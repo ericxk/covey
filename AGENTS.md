@@ -469,6 +469,8 @@
 | `core/avatars.py` | The avatars of the private chat's cards: which picture a speaker has, and the image keys Feishu gave them |
 | `core/background.py` | The work a task runner finishes before it exits |
 | `core/backup.py` | The daily backup of a state directory |
+| `core/bg.py` | 长命令 (covey bg): data contract, safe file readers, process-group verification and per-topic records |
+| `core/bg_cli.py` | `covey bg`: start, list, stop and watch local 长命令 from inside a topic turn |
 | `core/board_read.py` | What the owner's private chat's topics are doing, as the records say it |
 | `core/browser_env.py` | Where the headless browser lives and how it starts, and which interpreter has Playwright (`playwright_python`) |
 | `core/butler.py` | The butler (管家): the owner's private chat with the bot, at its top level, talks to one long-lived Claude Code … |
@@ -643,6 +645,7 @@
 | `core/topic_pins.py` | The topics the owner pinned (置顶) on the web workbench, top of its sidebar |
 | `core/topic_repos.py` | The repositories a topic uses (`topic.json` `repos`), the repository of a path, and a task's requests to use … |
 | `core/topic_seen.py` | When the owner last saw each topic |
+| `core/topic_wake.py` | Shared topic eligibility gate for 条件回看 and 长命令 (covey bg) |
 | `core/topics.py` | Durable, chat-scoped Feishu topic -> Harness session bindings, and the readers and writers of a topic's … |
 | `core/trace.py` | A turn's execution trace as data (ToolTrace) |
 | `core/trace_store.py` | Process records on disk: one append-only file per task, outside the job record |
@@ -815,7 +818,7 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->
 
 ## 最容易改坏的规则

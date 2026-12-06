@@ -192,15 +192,16 @@ __pycache__/
 *.log
 """
 SHIM_TEXT = """#!/bin/sh
-# Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey history …、covey figure …、covey ui …
+# Covey 的命令入口（Covey 生成，升级时重写）：covey repo …、covey memory …、covey device …、covey bg …、covey history …、covey figure …、covey ui …
 case "$1" in
   repo) shift; exec "{python}" -B "{bin}/covey_repo.py" "$@" ;;
   memory) shift; exec "{python}" -B "{bin}/covey_memory.py" "$@" ;;
   device) shift; exec "{python}" -B "{bin}/covey_device.py" "$@" ;;
+  bg) shift; exec "{python}" -B "{bin}/covey_bg.py" "$@" ;;
   history) shift; exec "{python}" -B "{bin}/covey_history.py" "$@" ;;
   figure) shift; exec "{python}" -B "{bin}/covey_figure.py" "$@" ;;
   ui) shift; exec "{python}" -B "{bin}/covey_ui.py" "$@" ;;
-  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job … ；covey history --state-dir <状态目录> search|build|stats … ；covey figure guide|render … ；covey ui guide|check …" >&2; exit 2 ;;
+  *) echo "用法：covey repo list|use|status|add|set|remove|prune-plan … ；covey memory … ；covey device list|run|ls|stat|get|put|job … ；covey bg start|list|stop|watch … ；covey history --state-dir <状态目录> search|build|stats … ；covey figure guide|render … ；covey ui guide|check …" >&2; exit 2 ;;
 esac
 """
 

@@ -258,7 +258,7 @@ CHECKPOINT_RULES = "\n".join((
     "单选题推荐项排第一且 label 末加“（推荐）”（一题只标一个），description 一句话写不选它的代价；卡住才问的写清缺什么和已试结果。",
     "- 回答处理：单题可直接回复，多题等用户提交问题卡；用户若只发补充说明而非逐题作答，据此重新评估，不把未答项当成同意。",
     PLAN_RULE,
-    "- 最终回复先交代完整结论或方案与依据，再列待确认项（同时写进 questions）；缺材料直说缺什么，不编造内容。长命令保留外部任务查询方式；开工、恢复、补投或部署前先核查现场状态，不凭旧记录假定成功或重复提交。",
+    "- 最终回复先交代完整结论或方案与依据，再列待确认项（同时写进 questions）；缺材料直说缺什么，不编造内容。跑得久的命令保留外部任务查询方式；开工、恢复、补投或部署前先核查现场状态，不凭旧记录假定成功或重复提交。",
     "- 交付文件登记进 artifacts 即可，任务卡自带发送入口，不因此设 requires_user=true，也不自己用 lark-cli 往飞书发消息或文件。",
 ))
 # Slim checkpoint contract for butler turns: butler only writes checkpoints when asking the user or noting memory.

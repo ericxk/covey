@@ -19,11 +19,34 @@ from __future__ import annotations
 
 import contextlib
 import os
+import pwd
 import shutil
 import tempfile
 from pathlib import Path
 
 SPARE = ".covey-link"  # A link being put in place of another (``relink``).
+SANDBOX_HOME_PREFIXES = ("agy-home-", "agy-scratch-", "agy-account-")
+
+
+def is_sandbox_home(home) -> bool:
+    """Whether ``home`` is empty or points inside an isolated Antigravity sandbox HOME."""
+    if not home or not str(home).strip():
+        return True
+    return any(part.startswith(SANDBOX_HOME_PREFIXES) for part in Path(str(home)).parts)
+
+
+def real_home(home=None) -> Path:
+    """Return the user's real home, falling back to passwd when ``home`` (or ``$HOME``) is a sandbox dir."""
+    candidate = os.environ.get("HOME") if home is None else str(home)
+    if not is_sandbox_home(candidate):
+        return Path(candidate)
+    try:
+        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+        if pw_dir:
+            return Path(pw_dir)
+    except (KeyError, OSError):
+        pass
+    return Path.home()
 
 
 def private_dir(path) -> Path:

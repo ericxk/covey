@@ -71,13 +71,11 @@ from pathlib import Path
 
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core import background
-from covey.core import projects as project_records
 from covey.core import home as homes
 from covey.core import revisit_checks as checks
 from covey.core import revisits as records
-from covey.core import schedules, topic_first, turn_source, waiting
+from covey.core import schedules, topic_first, topic_wake, turn_source, waiting
 from covey.core.board_read import ended_at, launch_form, unrun
-from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
 from covey.core import gates
 from covey.core.harness import backend_capabilities
@@ -88,7 +86,6 @@ from covey.core.process_env import child_process_env
 from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped, select_job_records, stopped_by_owner,
                              topic_job_records)
 from covey.core.loops import every
-from covey.core.projects import topic_project
 from covey.core.statuses import ENDED, retry_pending, retry_queued
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.store import directory_store
@@ -146,45 +143,9 @@ def revisit_rule(checks_too=False) -> str:
             + (SCHEDULE_HINT if schedules.enabled() and butler_asks.enabled() else ""))
 
 
-UNREAD = "话题记录读不到"  # ``checks_allowed``'s one reason that may pass: a check that runs is not taken away for it.
-
-
-def checks_allowed(state_dir, topic_id, chat_id) -> str:
-    """'' when a revisit of the topic may have a check (core/revisit_checks.py, on by default): a topic of the owner's private
-    chat (core/memory_words.py owner_chat: not a group's, whose members' turns run as his) whose topic.json says it works
-    on this machine (an absolute workdir, not a device's ``alias:/path``; not one that keeps off this machine's files,
-    ``origin.local`` false); else why not, in words told to the topic. Never raises."""
-    if not checks.enabled():
-        return "条件回看没开"
-    try:
-        if not chat_id or str(chat_id) != owner_chat(state_dir):
-            return "只有用户私聊里的话题能设"
-        data = load_topic(Path(state_dir), topic_id)
-    except (OSError, ValueError):
-        return UNREAD
-    origin = data.get("origin") if isinstance(data, dict) else None
-    if isinstance(origin, dict) and origin.get("local") is False:
-        return "不在本机干活的话题不能设"
-    workdir = data.get("workdir") if isinstance(data, dict) else None
-    if not isinstance(workdir, str) or not os.path.isabs(workdir.strip()):
-        return "设备上的话题不能设"
-    return ""
-
-
-def ordinary(state_dir, topic_id, chat_id) -> bool:
-    """Whether a topic is an ordinary one: not the butler's family (its leads too), not a project's, not 代答's. Who may
-    ask for a revisit is ``may_revisit``; app/panels/schedules.py's 周期任务 go by this one."""
-    if not topic_id or is_butler_topic(topic_id, chat_id) or topic_project(state_dir, topic_id) is not None:
-        return False
-    return not _proxy(state_dir, topic_id)
-
-
-def _proxy(state_dir, topic_id) -> bool:
-    """Whether the topic is a 代答 one (True also when its topic.json cannot be read: the topic may not)."""
-    try:
-        return bool(load_topic(Path(state_dir), topic_id).get("proxy"))
-    except (OSError, ValueError):
-        return True
+UNREAD = topic_wake.UNREAD
+checks_allowed = topic_wake.checks_allowed
+ordinary = topic_wake.ordinary
 
 
 def may_revisit(state_dir, topic_id, chat_id) -> bool:
@@ -192,10 +153,7 @@ def may_revisit(state_dir, topic_id, chat_id) -> bool:
     a project's member topic, which waits on its own line (not the lead, not the butler's family, not a 代答 one)."""
     if ordinary(state_dir, topic_id, chat_id):
         return True
-    if not topic_first.enabled() or not topic_id or is_butler_topic(topic_id, chat_id):
-        return False
-    found = topic_project(state_dir, topic_id)
-    return found is not None and found.role == project_records.MEMBER and not _proxy(state_dir, topic_id)
+    return topic_wake.may_revisit_member(state_dir, topic_id, chat_id)
 
 
 def drop(state_dir, topic_id, why, log=None, set_at=None) -> bool:

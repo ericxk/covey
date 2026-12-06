@@ -481,10 +481,10 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py` | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |
 | `COVEY_REQUIRED_MOUNT` | `service/manager.py` | 开机守护设置，不要手设 | 否 |
 | `COVEY_RUNNER_PYTHONPATH` | `app/turns/runner.py` | Bridge 交给任务进程，不要手设 | 否 |
-| `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py` | 任务进程给本轮命令设置，不要手设 | 否 |
-| `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
+| `COVEY_TASK_DIR` | `app/turns/leftovers.py`、`core/device_link.py`、`core/topic_repos.py`、`core/device_access.py`、`core/bg_cli.py` | 任务进程给本轮命令设置，不要手设 | 否 |
+| `COVEY_STATE` | `core/repomap.py`、`core/device_access.py`、`core/git_guard.py`、`core/bg_cli.py` | Bridge 给每个本机 Harness 进程设成状态目录，不要手设 | 否 |
 | `COVEY_HOME` | `core/repomap.py`、`core/home_search.py` | Bridge 给每个本机 Harness 进程设成主目录，不要手设 | 否 |
-| `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
+| `COVEY_TOPIC` | `core/repomap.py`、`core/device_access.py`、`core/bg_cli.py` | Bridge 给每个本机 Harness 进程设成这一轮的话题 id，不要手设 | 否 |
 | `COVEY_BUTLER_STATE`（旧名 COVEY_MAIN_STATE、LARK_BRIDGE_MAIN_STATE）、`COVEY_BUTLER_JOB`（旧名 COVEY_MAIN_JOB、LARK_BRIDGE_MAIN_JOB） | `core/butler_mcp.py`（管家任务的 MCP 配置写进去） | 运行时注入，不要手设 | 否 |
 | `COVEY_PROJECT_LEAD` | `core/butler_tool_specs.py`（MCP 服务据此只列负责人的工具） | 运行时注入，不要手设 | 否 |
 | `CODEX_HOME` | `core/paths.py`、`core/agent_history.py`、`core/model_settings.py`、`backends/codex/consult.py`、`core/same_account.py` | `~/.codex` | 否 |
@@ -559,6 +559,7 @@ Bridge 的参数：默认 Harness（Codex）和 Bridge 自己的写在服务命�
 | `--state`、`--limit`、`--json` | `core/inbound_ledger.py`（`bin/covey_inbound.py`，查用户消息的去向） | 状态目录（必填）、`recent` 最多列几条（10）、JSON 输出；子命令 `where <消息 id>`、`recent` | 否 |
 | `--state-dir`、`--no-probe`、`--json` | `service/device_check.py`（`bin/covey_devices.py`） | 见 `--help`；见[多设备](#多设备)的「自检」 | 否 |
 | `--json`、`--write`、`--dir`、`--timeout`、`--approved` | `core/device_cli.py`（`bin/covey_device.py`：子命令 `list`、`run`、`ls`、`stat`、`get`、`put`、`job`（`start`、`log`、`status`、`stop`）） | `--json` 打一个 JSON 对象；`--write` 是 `put` 的：设备上已有、这个话题又没取回过的文件确定整个覆盖；`--dir` 是 `run` 和 `job start` 的：设备上的工作目录（默认设备的家目录）；`--timeout` 是 `run` 的：最多等几秒（默认 120，1 到 3600），超时按进程组杀掉、退出 124；`--approved` 是 `run` 和 `job start` 的：用户回答的问题号，危险命令先被拦下，用户在问题卡上同意后带它重跑，只认本话题里用户本人的回答，也记进审计（见[设备通道](#设备通道)的“危险命令要用户先答应”）。见[设备通道](#设备通道) | 否 |
+| `--label`、`--log`、`--all` | `core/bg_cli.py`（`bin/covey_bg.py`：`covey bg start\|list\|stop\|watch`） | `--label` 给长命令或外部进程起短名字；`--log` 指定日志输出路径（默认写在本轮运行目录 `out.log`）；`--all` 停掉当前话题全部可停长命令 | 否 |
 | `--root`、`--extra-root` | `backends/codex/workspace_reader.py` | 见 `--help`（不给 `--root` 时只有设备工具，要带 `--state`、`--run-dir`） | 否 |
 | `--state`、`--run-dir` | `backends/codex/workspace_reader.py`：只读轮的设备工具（`core/device_tools.py`），给了这两个才多 `device_list`、`device_ls`、`device_stat`、`device_get`，Bridge 自己传，见 [Harness · 设备通道](harnesses.md#设备通道) | 空：没有设备工具 | 否 |
 | `--mode`、`--notes`、`--home` | `backends/claude/tool_guard.py`（`bin/covey_tool_guard.py`：Claude Code 的 PreToolUse 钩子，Bridge 自己写进那一轮的 `--settings`。`--mode proxy` 是代答话题的，`--notes` 是联系人的笔记目录；`--mode home-search` 是从主目录启动的一轮的，`--home` 是主目录，只拦目标是主目录根（或它的上级）又没限深度的递归搜索，`cd <仓库> && rg`、具体子目录、`find -maxdepth` 照常跑，自己出错时放行；`--mode shim <命令名> <参数…>` 是 `<数据根>/bin` 里的搜索垫片问的（主目录取 `$COVEY_HOME`，规则同上，拒绝退出码 3，由垫片转成 2，出错一律放行）） | `proxy`；`--notes` 空：编辑工具哪里都不能写 | 否 |

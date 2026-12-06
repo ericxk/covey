@@ -45,28 +45,30 @@ import threading
 import time
 
 OWNER = 'lark-bridge-memguard'
-SANDBOX_HOME_PREFIXES = ('agy-home-', 'agy-scratch-', 'agy-account-')
 
+try:
+    from covey.core.private_home import SANDBOX_HOME_PREFIXES, is_sandbox_home, real_home
+except ImportError:  # Installed standalone copy (INSTALLED) runs outside the package tree.
+    SANDBOX_HOME_PREFIXES = ('agy-home-', 'agy-scratch-', 'agy-account-')
 
-def is_sandbox_home(home):
-    """Whether ``home`` is empty or points inside an isolated agy sandbox HOME."""
-    if not home or not str(home).strip():
-        return True
-    return any(part.startswith(SANDBOX_HOME_PREFIXES) for part in Path(str(home)).parts)
+    def is_sandbox_home(home):
+        """Whether ``home`` is empty or points inside an isolated agy sandbox HOME."""
+        if not home or not str(home).strip():
+            return True
+        return any(part.startswith(SANDBOX_HOME_PREFIXES) for part in Path(str(home)).parts)
 
-
-def real_home(home=None):
-    """Return the user's real home, falling back to passwd when ``home`` (or $HOME) is a sandbox dir."""
-    candidate = os.environ.get('HOME') if home is None else str(home)
-    if not is_sandbox_home(candidate):
-        return Path(candidate)
-    try:
-        pw_dir = pwd.getpwuid(os.getuid()).pw_dir
-        if pw_dir:
-            return Path(pw_dir)
-    except (KeyError, OSError):
-        pass
-    return Path.home()
+    def real_home(home=None):
+        """Return the user's real home, falling back to passwd when ``home`` (or $HOME) is a sandbox dir."""
+        candidate = os.environ.get('HOME') if home is None else str(home)
+        if not is_sandbox_home(candidate):
+            return Path(candidate)
+        try:
+            pw_dir = pwd.getpwuid(os.getuid()).pw_dir
+            if pw_dir:
+                return Path(pw_dir)
+        except (KeyError, OSError):
+            pass
+        return Path.home()
 
 
 HOME = real_home()
