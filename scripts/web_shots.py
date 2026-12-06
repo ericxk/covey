@@ -138,6 +138,13 @@ STRESS_STEPS = 200
 STRESS_ANSWER = "c" * 32
 STRESS_LONG = "d" * 32
 STRESS_CONFIG = {"model": "claude:claude-opus-5-5", "effort": "xhigh", "work_mode": "auto", "workspace": "demo-app"}
+# 看板「在做」的长短标题：(标题, 这一步, 跑了多久秒, (第几步, 共几步))；这一步为空的没有进度，第二行只写「在做」和跑了多久
+STRESS_RUNNING = (
+    ("手机看板在做一栏的长标题折成两行，这一步也写得很长，而且已经跑了一个多小时", "提交改动并通过批量合入上线核验", 4020, (4, 5)),
+    ("对话区源码架构根因与重设计方案", "第 0 步数据修正：开工核对", 3060, (0, 6)),
+    ("品鉴seed-serving模型对比", "调研现有评测题集、真实仓库题源与 Kimi 基线的差距", 360, (0, 3)),
+    ("修错字", "", 60, (0, 0)),
+)
 # The README's screenshots: shot -> (its name in docs/media/screenshots, width in pixels).
 README = {
     "web-board-desktop-dark.png": ("10-web-board.png", 1600),
@@ -860,7 +867,8 @@ def demo_stress(now):
     直接做成同步条目推上去（轮次的起止时间要分散在 18 天里，经 Covey 的记录写不出来）：
     一个 40 字的专项和它名字一样长的负责人，成员话题的轮次铺满 18 天（简报的日期条一天一项，手机上约 988px），两个话题在同一刻
     刚做完（时间轴末端的两个勾叠在一起）；一个回答带 30 列的表、原样的 Markdown 链接和凑齐的回答底栏（用时、用量、配置）；
-    一个在跑 200 步、步骤里是很长的命令的话题；换配置要的模型目录（设置里的 ``launch``）和话题的 ``config``。"""
+    一个在跑 200 步、步骤里是很长的命令的话题；看板「在做」长短标题混在一起的几个在跑话题（``STRESS_RUNNING``）；
+    换配置要的模型目录（设置里的 ``launch``）和话题的 ``config``。"""
     from covey.core import web_sync
     hour, day = 3600, 86400
     items = []
@@ -935,7 +943,19 @@ def demo_stress(now):
     turn(STRESS_LONG, 1, "owner", "把手机矩阵跑两百遍，看探针稳不稳", now - 1800, None)
     turn(STRESS_LONG, 2, "agent", "正在跑第 200 遍。", now - 1790, None, status="running", steps=steps, total_steps=STRESS_STEPS)
 
-    # 4. 换配置要的模型目录：话题页输入栏的「换配置」才画成能点的按钮
+    # 4. 看板「在做」长短混在一起：折两行的长标题、这一步写得很长、跑了一个多小时的，和只有两三个字的。
+    #    手机上这一栏曾整块居中、长的第二行顶出屏幕，演示数据里只有一条短标题时看不出来
+    for n, (title, phase, ran_for, plan) in enumerate(STRESS_RUNNING, 1):
+        key = f"ab{n:030x}"
+        progress = {"phase": phase, "plan_done": plan[0], "plan_total": plan[1]} if phase else {}
+        if phase and n == 1:
+            progress["command"] = {"since": now - 600, "seconds": 600}
+        topic(key, 72 + n, title, tone="running", state="在做", updated=now - 20 * n, begun=now - ran_for, progress=progress)
+        turn(key, 1, "owner", title, now - ran_for, None)
+        turn(key, 2, "agent", "在做。", now - ran_for + 5, None, status="running",
+             steps=[{"id": "st-1", "kind": "command", "label": phase or title, "started_at": now - 60, "status": "running"}])
+
+    # 5. 换配置要的模型目录：话题页输入栏的「换配置」才画成能点的按钮
     launch = {"models": [{"key": f"claude:{model}", "harness": "claude", "harness_title": TITLES["claude"], "provider": "",
                           "provider_title": "自带", "label": label, "budgets": [{"value": v, "text": v} for v in ("high", "xhigh")],
                           "default_budget": "high", "start_budget": "xhigh", "bridge_tools": True, "compaction": True,
@@ -1318,6 +1338,7 @@ PROBES = {
     "safe-area": "安全区：没开 viewport-fit=cover，或控件压在状态栏、Home 条下面",
     "keyboard": "键盘弹起后对话区不到 240px",
     "corner": "主确认键、发送键在右下角浮标区（120×56）",
+    "align": "列表行的内容被意外居中，或伸过行的右内边距",
     "cold-start": "专项冷启动首帧空着、负责人的轮次不出来",
     "deep-link": "从链接打开后两步返回不到一级页、换专项超过两步",
 }
@@ -1345,7 +1366,7 @@ PROBE = """(o) => {
       if (s.position === 'fixed') break; }
     clips.set(e, c); return c; };
   const xClipped = (e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { if (cs(p).overflowX !== 'visible') return true; if (cs(p).position === 'fixed') return false; } return false; };
-  const out = { overflow: [], clipped: [], overlap: [], 'hit-size': [], 'hit-overlap': [], 'safe-area': [], keyboard: [], corner: [] };
+  const out = { overflow: [], clipped: [], overlap: [], 'hit-size': [], 'hit-overlap': [], 'safe-area': [], keyboard: [], corner: [], align: [] };
   const add = (k, what) => out[k].push(what);
   const all = [...document.querySelectorAll('body *')].filter((e) => !e.closest('.kp-off'));
 
@@ -1458,6 +1479,49 @@ PROBE = """(o) => {
     if (e.closest('.kp-off') || !shown(e)) continue; const r = R(e.getBoundingClientRect()); const a = area(r); if (!a) continue;
     const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2; const covered = area(cap(r, zone)) / a;
     if ((cx >= zone.l && cy >= zone.t && cx <= vw && cy <= vh) || covered >= 0.5) add('corner', name(e) + ' 在右下角浮标区，被盖 ' + Math.round(covered * 100) + '%'); }
+
+  // ⑨ 列表行对齐：占满一行宽的行（链接、按钮）里的字、图标、图片和状态点这类画出来的空元素，整体被居中，或者竖排的某一层被居中，
+  //    或者伸过行的右内边距。手机看板「在做」曾挂着电脑那行的类，跟着它的 align-items:center 整块居中、长的第二行顶出屏幕；
+  //    静态规则（phone-rules 的 column-align）只认写死的 className，这里量画出来的样子：祖先传下来的 text-align、拼出来的类都算。
+  //    滚出屏幕的行也量（「在做」常在折下面），字和图标只按行里面（到行为止）的横向裁切算；
+  //    横排又写明 justify-content:center 的（提交、回看板这类按钮）是有意居中，不量
+  const ROW = 'a[href], [role=link], [role=button], [role=option], [role=menuitem], button';
+  const px = (v) => parseFloat(v) || 0;
+  const paints = (e) => { const s = cs(e); return s.backgroundColor !== 'rgba(0, 0, 0, 0)' || s.backgroundImage !== 'none' || px(s.borderTopWidth) > 0 || s.boxShadow !== 'none'; };
+  const span = (xs) => xs.reduce((u, x) => ({ l: Math.min(u.l, x.l), r: Math.max(u.r, x.r) }), { l: Infinity, r: -Infinity });
+  for (const row of document.querySelectorAll(ROW)) {
+    const par = row.parentElement;
+    if (!par || row.closest('.kp-off') || par.closest(ROW) || !shown(row) || inText(row)) continue;
+    const s = cs(row), ps = cs(par), r = row.getBoundingClientRect();
+    if (r.width < 240 || r.height < 1 || r.width < (par.clientWidth - px(ps.paddingLeft) - px(ps.paddingRight)) * 0.9) continue;
+    if (/flex/.test(s.display) && !/column/.test(s.flexDirection) && /center/.test(s.justifyContent)) continue;
+    let cl = r.left + px(s.borderLeftWidth) + px(s.paddingLeft), cr = r.right - px(s.borderRightWidth) - px(s.paddingRight);
+    const free = (e) => { for (let p = e; p && p !== row; p = p.parentElement) { const q = cs(p).position; if (q === 'absolute' || q === 'fixed') return false; } return true; };
+    // 行里只有一个占满宽度的包裹层（简报条那种内边距写在里层的）：往里找到真正排内容的那层，按它的内边距量
+    let box = row;
+    for (;;) { const only = [...box.children].filter((k) => shown(k) && free(k)); if (only.length !== 1) break;
+      const k = only[0], q = k.getBoundingClientRect(), ks = cs(k); if (q.left > cl + 1 || q.right < cr - 1) break;
+      cl = q.left + px(ks.borderLeftWidth) + px(ks.paddingLeft); cr = q.right - px(ks.borderRightWidth) - px(ks.paddingRight); box = k; }
+    const clip = (e, q) => { let l = q.left, rr = q.right;
+      for (let p = e; p && p !== par; p = p.parentElement) if (cs(p).overflowX !== 'visible') { const b = p.getBoundingClientRect(); l = Math.max(l, b.left); rr = Math.min(rr, b.right); }
+      return rr - l > 1 ? { e, l, r: rr } : null; };
+    const marks = [];
+    const tw = document.createTreeWalker(row, NodeFilter.SHOW_TEXT);
+    for (let n = tw.nextNode(); n; n = tw.nextNode()) { const p = n.parentElement; if (!n.nodeValue.trim() || !p || !shown(p) || !free(p)) continue;
+      const range = document.createRange(); range.selectNodeContents(n);
+      for (const q of range.getClientRects()) { const m = q.height > 1 && clip(p, { left: q.left + 0.5, right: q.right - 0.5 }); if (m) marks.push(m); } }
+    for (const e of row.querySelectorAll('*')) { if (!shown(e) || !free(e) || (e.parentElement && e.parentElement.closest('svg'))) continue;
+      const tag = e.tagName.toLowerCase(); if (tag !== 'svg' && tag !== 'img' && (e.childElementCount || e.textContent.trim() || !paints(e))) continue;
+      const q = e.getBoundingClientRect(); const m = q.width >= 2 && q.height >= 2 && clip(e, q); if (m) marks.push(m); }
+    if (marks.length < 2) continue;
+    const whole = span(marks);
+    const mid = (u) => u.l - cl >= 8 && Math.abs((u.l - cl) - (cr - u.r)) <= 3;
+    if (whole.r > cr + 1.5) { add('align', name(row) + ' 内容伸过右内边距 ' + Math.round(whole.r - cr) + 'px'); continue; }
+    if (mid(whole)) { add('align', name(row) + ' 整行内容居中，左右各空 ' + Math.round(whole.l - cl) + 'px'); continue; }
+    const kids = [...box.children].filter((k) => shown(k) && free(k)).map((k) => [k, k.getBoundingClientRect()]).sort((a, b) => a[1].top - b[1].top);
+    if (kids.length < 2 || kids.some(([, q], i) => i > 0 && q.top < kids[i - 1][1].bottom - 1)) continue;  // 不是上下摞着的几层
+    const off = kids.find(([k]) => { const own = marks.filter((x) => k.contains(x.e)); return own.length > 0 && mid(span(own)); });
+    if (off) add('align', name(row) + ' 里竖排的一层 ' + name(off[0]) + ' 居中'); }
 
   const counts = {}; const lists = {};
   for (const [k, v] of Object.entries(out)) { counts[k] = v.length; lists[k] = v.length > 40 ? [...v.slice(0, 40), '…另 ' + (v.length - 40) + ' 处'] : v; }

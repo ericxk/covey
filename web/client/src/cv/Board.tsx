@@ -297,11 +297,12 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
   const step: string = v.waiting || !note ? phase : prog?.stopping && !(prog?.phase || r?.plan_doing) ? note : `${phase} · ${note}`;
   if (!desktop) {
     // 手机两行：第一行状态点、T 号和完整标题（最多两行）；第二行这一步在做什么，右边几步里第几步和已经跑了多久。
-    // 步骤格和预计时长不挤在标题那一行，430 宽的屏上标题也不被截
+    // 步骤格和预计时长不挤在标题那一行，430 宽的屏上标题也不被截。
+    // 不带电脑上那行的 nb-trow：它是横排网格，align-items:center 会把这里竖排的两行整块居中、长的第二行顶出屏幕
     const took: string = r?.started_at ? waitText(Math.max(60, now - r.started_at)) : '';
     return (
       <div
-        className="nb-trow nb-mrun tone-running"
+        className="nb-mrun tone-running"
         role="link"
         tabIndex={0}
         onClick={() => nav(where)}

@@ -7,31 +7,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
+import { cmp, specificity } from './css-specificity.mjs';
 
 const CV = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 
-/** 选择器的优先级 [id, 类/属性/伪类, 元素]：:is()/:not()/:has() 取参数里最高的，:where() 算 0（够这里比较用） */
-export function specificity(sel) {
-  let s = sel;
-  const extra = [0, 0, 0];
-  const add = (v) => { for (let i = 0; i < 3; i += 1) extra[i] += v[i]; };
-  // 先把带参数的伪类拿掉（从里往外）
-  for (;;) {
-    const m = /:(is|not|has|where|matches)\(([^()]*)\)/u.exec(s);
-    if (!m) break;
-    if (m[1] !== 'where') {
-      const best = m[2].split(',').map((x) => specificity(x.trim())).sort((a, b) => cmp(b, a))[0] ?? [0, 0, 0];
-      add(best);
-    }
-    s = s.slice(0, m.index) + ' ' + s.slice(m.index + m[0].length);
-  }
-  s = s.replace(/::?(before|after|placeholder|selection|marker|-webkit-[\w-]+)/gu, ' x ');
-  const ids = (s.match(/#[\w-]+/gu) || []).length;
-  const cls = (s.match(/\.[\w-]+|\[[^\]]*\]|:[\w-]+/gu) || []).length;
-  const els = (s.replace(/[.#][\w-]+|\[[^\]]*\]|:[\w-]+/gu, ' ').match(/(^|[\s>+~])[a-z][\w-]*/giu) || []).length;
-  return [ids + extra[0], cls + extra[1], els + extra[2]];
-}
-const cmp = (a, b) => a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 
 /** 嵌套写法（.cv{ & .x{} }）展开成完整选择器 */
 function fullSelectors(rule) {

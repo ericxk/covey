@@ -79,6 +79,7 @@
    "cv/workspace.css": 4
   },
   "actions": {},
-  "tokens": {}
+  "tokens": {},
+  "column-align": {}
  }
 }

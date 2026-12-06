@@ -12,6 +12,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import postcss from 'postcss';
+import { specificity } from './css-specificity.mjs';
 
 const require = createRequire(import.meta.url);
 const { LEGACY, wrapLegacy } = require('./wrap-legacy-layer.cjs');
@@ -34,6 +35,7 @@ export const RULES = {
   nowrap: 'white-space:nowrap 要配省略号（text-overflow:ellipsis），或者是 tags.css 短标签表里的类、HScroll 横滑框里的东西',
   actions: 'cv/actions.ts 里每个动作写明手机上从哪进（phone），或者写明只在电脑上有和理由（desktopOnly）',
   tokens: 'cv/tokens.css 里有的变量别处不在同一处（:root，或 .cv、.cv.light、.cv:not(.light) 这类）再定义一份：旧样式表的层在令牌上面，一定义就把令牌盖了',
+  'column-align': '手机上竖过来的 flex 行要在竖过来的那条规则里自己定横向对齐：更早的 align-items:center、text-align:center（多半是它横排时的旧写法）会让整块内容居中、长行顶出屏幕；<button> 竖过来还要写 text-align，不然字跟着按钮默认居中',
 };
 
 const ALLOWED_WIDTHS = { max: new Set([767, 767.98, 1023, 1023.98]), min: new Set([768, 1024]) };
@@ -211,6 +213,90 @@ export function codeFindings(files) {
   return out;
 }
 
+const LAYER_RANK = Object.fromEntries(require('./layer-order.cjs').NAMES.map((name, i) => [name, i]));
+/** 规则所在的层排第几（没进层的压过所有层） */
+const layerRank = (rule) => {
+  const at = ancestors(rule).find((p) => p.type === 'atrule' && p.name === 'layer');
+  return at ? (LAYER_RANK[at.params.trim()] ?? -1) : Infinity;
+};
+/** 选择器最后一段（伪元素、:hover 这类状态的不算默认样子，返回 null） */
+const lastCompound = (sel) => {
+  const last = sel.trim().split(/\s*[>+~]\s*|\s+/u).pop() || '';
+  return /::?(before|after|placeholder|marker)|:(hover|active|focus|focus-visible|focus-within|disabled|checked)\b/u.test(last) ? null : last;
+};
+const OUTER_ROOTS = new Set(['cv', 'm', 'light', 'dark', 'narrow', 'notabs']);
+const ALIGN_PROPS = ['display', 'flex-direction', 'flex-flow', 'align-items', 'place-items', 'text-align'];
+const CENTER = /^(?:safe\s+|unsafe\s+)?center\b/u;
+
+/** 页面代码里写死的 className：{file, line, tag, classes}。模板字符串只取写死的那几段，拼出来的类（tone-${x}、条件加的 on）不算 */
+export function classLists(files) {
+  const out = [];
+  for (const [name, text] of files) {
+    for (const m of text.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/gu)) {
+      const raw = m[1] ?? m[2].replace(/\$\{(?:[^{}]|\{[^{}]*\})*\}/gu, ' \u0000 ');
+      const classes = raw.split(/\s+/u).filter((c) => c && !c.includes('\u0000') && /^[\w-]+$/u.test(c) && !c.endsWith('-'));
+      if (classes.length === 0) continue;
+      const open = text.lastIndexOf('<', m.index);
+      const tag = (/^<([A-Za-z][\w.]*)/u.exec(text.slice(open, m.index)) || [])[1] || '';
+      out.push({ file: name, line: lineOf(text, m.index), tag, classes: new Set(classes) });
+    }
+  }
+  return out;
+}
+
+/** 手机上竖排的 flex 行没写自己的横向对齐（column-align）。一个元素在手机上胜出的 display、flex-direction 让它成了竖排的 flex，
+ *  把它竖过来的那条规则（两者里胜出更晚的那条）却没定横向怎么对齐：
+ *  - 胜出的 align-items:center 或 text-align:center 来自比它更早、更低的规则：多半是旧样式表里横排时的写法（同一个类的也算），
+ *    竖过来以后整块内容居中，按最小内容宽度排的长行顶出右边；真要居中，就在竖过来的那条里再写一遍；
+ *  - <button> 竖过来，没有哪条规则写 text-align（按钮默认字居中），又没写 align-items:center 表明就要居中。
+ *  胜出按 @layer 先后、优先级、出现先后比；只看最后一段的类都在这个元素上、手机上生效、不带 :hover 这类状态的规则。 */
+export function columnAlignFindings(cssFiles, codeFiles) {
+  const entries = [];
+  let order = 0;
+  for (const [name, css] of cssFiles) {
+    const root = postcss.parse(css, { from: name });
+    (LEGACY_FILES.has(name) ? wrapLegacy(root, postcss.AtRule, name) : root).walkRules((rule) => {
+      order += 1;
+      if (inKeyframes(rule)) return;
+      const d = declsOf(rule);
+      if (!ALIGN_PROPS.some((p) => p in d)) return;
+      const decls = { display: d.display, dir: d['flex-direction'] || (/\b(?:row|column)(?:-reverse)?\b/u.exec(d['flex-flow'] || '') || [])[0],
+        align: d['align-items'] || d['place-items'], text: d['text-align'] };
+      for (const sel of fullSelectors(rule)) {
+        const last = lastCompound(sel);
+        if (!last || !onPhone(rule, sel)) continue;
+        const classes = [...last.replace(/:(is|not|has|where)\([^()]*\)/gu, '').matchAll(/\.([\w-]+)/gu)].map((x) => x[1]).filter((c) => c !== 'cv' && c !== 'm');
+        if (classes.length === 0) continue;
+        // 前面几段里 .cv、.m、.light 这类根以外的类：要在同一个页面文件里出现过才算这条规则落得到（.bc .cur 不套到别处的 .cur 上）
+        const outer = [...sel.trim().slice(0, sel.trim().length - last.length).matchAll(/\.([\w-]+)/gu)].map((x) => x[1]).filter((c) => !OUTER_ROOTS.has(c));
+        entries.push({ sel: `${name}: ${sel.trim()}`, classes, outer, rank: [layerRank(rule), ...specificity(sel), order], ...decls });
+      }
+    });
+  }
+  const later = (a, b) => { for (let i = 0; i < a.rank.length; i += 1) if (a.rank[i] !== b.rank[i]) return a.rank[i] > b.rank[i]; return false; };
+  const win = (list, key) => list.filter((e) => e[key]).reduce((best, e) => (!best || later(e, best) ? e : best), null);
+  const lists = classLists(codeFiles);
+  const inFile = new Map();
+  for (const el of lists) inFile.set(el.file, new Set([...(inFile.get(el.file) || []), ...el.classes]));
+  const out = [];
+  for (const el of lists) {
+    const seen = inFile.get(el.file);
+    const here = entries.filter((e) => e.classes.every((c) => el.classes.has(c)) && e.outer.every((c) => seen.has(c)));
+    const display = win(here, 'display');
+    const dir = win(here, 'dir');
+    if (!display || !/flex/u.test(display.display) || !dir || !/^column/u.test(dir.dir)) continue;
+    const turned = later(dir, display) ? dir : display;
+    const align = win(here, 'align');
+    const text = win(here, 'text');
+    const at = (what) => out.push({ rule: 'column-align', file: el.file, line: el.line,
+      what: `<${el.tag || '?'} class="${[...el.classes].join(' ')}">：竖排 ${turned.sel}，${what}` });
+    if (align && CENTER.test(align.align) && later(turned, align)) at(`align-items:center 来自更早的 ${align.sel}`);
+    else if (text && CENTER.test(text.text) && later(turned, text)) at(`text-align:center 来自更早的 ${text.sel}`);
+    else if (el.tag === 'button' && !text && !(align && CENTER.test(align.align))) at('按钮没写 text-align，字默认居中');
+  }
+  return out;
+}
+
 /** cv/actions.ts（共用操作清单）里没写手机入口、也没写只在电脑上有的动作。文件还没有时是空的 */
 export function actionFindings(text, name = 'cv/actions.ts') {
   if (!text) return [];
@@ -227,7 +313,7 @@ export function actionFindings(text, name = 'cv/actions.ts') {
 export function allFindings() {
   const { css, code } = sources();
   const actions = code.find(([name]) => name === 'cv/actions.ts');
-  return [...cssFindings(css), ...codeFindings(code), ...actionFindings(actions ? actions[1] : '')];
+  return [...cssFindings(css), ...codeFindings(code), ...columnAlignFindings(css, code), ...actionFindings(actions ? actions[1] : '')];
 }
 
 /** {规则: {文件: 处数}}，键都排好序，写进基线 */
@@ -351,6 +437,32 @@ test('nowrap：同一条或同一个类别处配了省略号、在短标签表�
     '.cv [data-hscroll] .x{white-space:nowrap}}'].join('\n');
   const found = cssFindings([['cv/tags.css', tags], ['cv/x.css', css]]).filter((f) => f.rule === 'nowrap');
   assert.deepEqual(found.map((f) => [f.file, f.line]), [['cv/x.css', 2]]);
+});
+
+test('竖排对齐：把行竖过来的那条规则没定横向对齐，更早的 align-items/text-align:center 就算；同一条里、更晚写明的不算', () => {
+  // 看板「在做」那次：电脑那行（旧样式表、横排网格）的 align-items:center，手机层把同一个元素改成竖排 flex 却没改对齐
+  const legacy = ['.nb-trow{display:grid;align-items:center}', '.nb-row{display:flex;align-items:center}', '.card{text-align:center}'].join('\n');
+  const phone = ['@layer phone{.cv.m .nb-mrun{display:flex;flex-direction:column}',
+    '.cv.m .nb-row{flex-direction:column}',
+    '.cv.m .ok1{display:flex;flex-direction:column;align-items:center}',
+    '.cv.m .ok2{display:flex;flex-direction:column;align-items:stretch;text-align:left}',
+    '.cv.m .card{display:flex;flex-direction:column}',
+    '.cv.m .mb{display:flex;flex-direction:column}',
+    '.cv.m .mb2{display:flex;flex-direction:column;text-align:left}}'].join('\n');
+  const code = [
+    '<div className="nb-trow nb-mrun">', '<a className="nb-row">', '<div className="nb-trow ok1">', '<div className="nb-trow ok2">',
+    '<div className={`card ${on ? "on" : ""}`}>', '<button className="mb">', '<button className="mb2">', '<div className="nb-mrun"><b className="x">',
+  ].join('\n');
+  const found = columnAlignFindings([['cv/v2.css', legacy], ['cv/m/x.css', phone]], [['cv/X.tsx', code]]);
+  assert.deepEqual(found.map((f) => [f.line, f.what.replace(/^.*?：竖排 [^，]*，/u, '')]), [
+    [1, 'align-items:center 来自更早的 cv/v2.css: .nb-trow'],
+    [2, 'align-items:center 来自更早的 cv/v2.css: .nb-row'],
+    [5, 'text-align:center 来自更早的 cv/v2.css: .card'],
+    [6, '按钮没写 text-align，字默认居中'],
+  ], '同一个类的旧横排写法也算；竖过来的那条自己写了 align-items 或 text-align 的不算；只挂了 nb-mrun 的那一行没有旧类，不算');
+  // 只在宽屏生效、写明 :not(.m) 的竖排不管
+  const wide = '@layer desktop{@media (min-width:1024px){.cv .w{display:flex;flex-direction:column}}.cv:not(.m) .v{display:flex;flex-direction:column}}';
+  assert.deepEqual(columnAlignFindings([['cv/v2.css', '.w,.v{align-items:center}'], ['cv/m/y.css', wide]], [['cv/Y.tsx', '<div className="w v">']]), []);
 });
 
 test('actions.ts：每个动作写 phone 或 desktopOnly；文件还没有时不算', () => {

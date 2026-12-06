@@ -13,7 +13,8 @@
 & .nb-actt{display:flex;align-items:center;gap:8px;min-width:0}
 & .nb-actt .nb-who{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 & .nb-actt .a-avatar{flex:none;border-radius:50%}
-& .nb-trow{grid-template-columns:6px auto minmax(0,1fr) auto auto 36px}
+/* 最右的步数列按字宽撑开：199/200 这种三位数比 36px 宽，固定宽时会伸出行的右内边距 */
+& .nb-trow{grid-template-columns:6px auto minmax(0,1fr) auto auto minmax(36px,max-content)}
 & .nb-trow .a-tbadge,& .nb-rowh .a-tbadge{justify-self:start}
 & .nb-rowh .a-tbadge{flex:none}
 & .nb-btns.rc-acts{gap:8px}

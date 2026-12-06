@@ -166,8 +166,8 @@ class PhoneMatrixTest(unittest.TestCase):
         # 第二段要的数据推在第一段量完之后：第一段的页面和以前一样
         self.assertFalse(set(web_shots.MATRIX_DATA) & set(web_shots.STABLE_DATA))
 
-    def test_ten_probes(self):
-        self.assertEqual(len(web_shots.PROBES), 10)
+    def test_eleven_probes(self):
+        self.assertEqual(len(web_shots.PROBES), 11)
         for probe in set(web_shots.PROBES) - {"cold-start", "deep-link"}:
             self.assertIn(f"'{probe}'" if "-" in probe else f"{probe}:", web_shots.PROBE)
 
@@ -191,6 +191,15 @@ class PhoneMatrixTest(unittest.TestCase):
         self.assertIn("](https://example.com/docs/rollback)", answer)
         long = next(t["data"] for t in by["turn"] if t["key"] == f"{web_shots.STRESS_LONG}:2")
         self.assertEqual(len(long["steps"]), web_shots.STRESS_STEPS)
+        # 看板「在做」长短标题混在一起：有折两行的长标题、两三个字的短标题，有跑了一个多小时的，在跑的一轮带开始时间（算跑了多久）
+        running = [t for t in by["topic"] if t["data"]["tone"] == "running"]
+        self.assertGreaterEqual(len(running), 5)
+        lengths = [len(t["data"]["title"]) for t in running]
+        self.assertGreaterEqual(max(lengths), 30)
+        self.assertLessEqual(min(lengths), 4)
+        live = {t["data"]["topic_key"]: t["data"] for t in by["turn"] if t["data"]["status"] == "running"}
+        self.assertEqual({t["key"] for t in running} - set(live), set())
+        self.assertGreaterEqual(max(now - turn["started_at"] for turn in live.values()), 3600)
         # 换配置：话题有 config、能 switch，设置里有它的模型
         topic = next(t["data"] for t in by["topic"] if t["key"] == web_shots.STRESS_ANSWER)
         self.assertIn("switch", topic["actions"])
