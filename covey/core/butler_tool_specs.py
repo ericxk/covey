@@ -445,6 +445,18 @@ PROJECT_TOOLS = (
          "decision": {"type": "boolean", "description": "这是一条定下来的决定为 true"}}}},
     PROJECT_ASK,
     PROJECT_ASK_CLOSE,
+    {"name": "project_ask_butler",
+     "description": "把本专项管不了的衍生需求转交给管家（只用于用户亲自发言或答问题卡的这一轮）："
+                    "另开新专项、转给别的专项、开专项外独立话题，或建、改、停周期任务。"
+                    "本专项内的任务拆分和派活照旧自己做，不要转管家；首期不做自动交回，不用等管家结果。"
+                    "提交后回复里说一句已转给管家即可，本轮结束时 Bridge 连同用户本轮原话、引用、合并转发和附件一并交给管家，管家办完把回执发回这里。",
+     "input_schema": {"type": "object", "required": ["ask", "why"], "properties": {
+         "ask": {"type": "string",
+                 "description": "要管家办什么（用用户的说法写清楚：新专项名与目标、要转给的专项、独立话题要做什么，或周期任务的规则与每次要做的事）"},
+         "why": {"type": "string",
+                 "description": "一句说明：为什么本专项办不了、要转给管家"},
+         "context": {"type": "string",
+                     "description": "可选：管家办这件事要知道、用户原话里没说全的背景（如周期任务每次要看哪里、怎么算正常、异常怎么办）"}}}},
     {"name": "project_goal",
      "description": f"写下这个专项的目标和完成标准：给用户看的一两句（要做成什么、做到什么算完，最多 {limits.PROJECT_GOAL_ZI} 字），网页工作台的专项标题下就显示它。"
                     "第一轮写一次；用户改了要求、目标变了再更新。只写目标，不写进度、状态和派活的安排。",
@@ -742,6 +754,7 @@ SECONDARY |= {"project_ask_close"}  # Seldom (a card the owner settled elsewhere
 SECONDARY |= {DOWNGRADE_TOOL["name"]}  # 话题优先: at most once a project, in its first turns; agy reads its schema when it calls it.
 SECONDARY |= {"project_escalate"}  # Only when COVEY_PROJECT_TRIAGE=1 and a held question goes back to the owner.
 SECONDARY |= {"project_topic_fork"}  # A lead forks a finished member topic occasionally; agy reads its schema when called.
+SECONDARY |= {"project_ask_butler"}  # A lead hands out-of-project derived requests to the butler occasionally; agy reads its schema when called.
 assert SECONDARY | HANDING <= set(ALL_NAMES + BUTLER_PROJECT_NAMES + PROJECT_NAMES) and not SECONDARY & HANDING
 
 

@@ -833,10 +833,11 @@ PROJECT_RULE = (
 )
 
 
-# A topic hands the butler what only it can do (app/butler/butler_asks.py, COVEY_PROJECTS=1): its message starts with HEAD.
+# A topic or project lead hands the butler what only it can do (app/butler/butler_asks.py, COVEY_PROJECTS=1): its message starts with HEAD.
 ASKED_RULE = (
-    "- 以“↪ T12 转给管家”开头的消息是话题替用户转来的：以“你在 T12 说”后面的原话为准，转交说明只作参考，原话没要的不做。"
-    "开专项或归进已有专项时把 T12 放进 topics，拿不准先问用户；不要推回 T12 或让用户重说。需要交回 T12 的结果由 Bridge 自动带回。"
+    "- 以“↪ T12 转给管家”或“↪ 专项「名称」负责人 转给管家”开头的消息是替用户转来的：以“你在 … 说”后面的原话为准，转交说明只作参考，原话没要的不做。"
+    "普通话题转来开专项或归进已有专项时把 T12 放进 topics，拿不准先问用户，不要推回原话题或让用户重说，需要交回的结果由 Bridge 自动带回；"
+    "专项负责人转来的是该专项外的衍生需求，不要用 project_send 弹回来源专项，也不要把负责人话题塞进 topics。"
 )
 
 

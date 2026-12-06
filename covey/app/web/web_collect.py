@@ -15,6 +15,7 @@ import time
 from pathlib import Path
 
 from covey.app import topic_links
+from covey.app.butler import butler_asks
 from covey.app.panels import owner_ledger, pins, revisits as revisit_rules
 from covey.app.turns import live
 from covey.app.web import web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
@@ -578,7 +579,7 @@ class Collector:
         self.due = math.inf  # When the items of the topic being built change by themselves (``files_due``): it is built again by then.
         # What this look of the pass read for every topic's inputs (``look_inputs``): its share of them (a hash), the 到点回来看 by topic
         # and the 代发 drafts by topic (``folder``: path -> (the folder's stamp, when listed, what was made of it)).
-        self.look_rev, self.later, self.drafts, self.folders = "", {}, {}, {}
+        self.look_rev, self.later, self.drafts, self.butler_answers, self.folders = "", {}, {}, None, {}
         self.pinned = {}  # This look's 置顶 of the chat (core/topic_pins.py read): topic id -> when it was pinned.
         # The old topics the page fetched back (topic_fetch, v68; core/web_sync.py fetched): kept on the page as the pinned ones are.
         self.fetched = {}
@@ -1049,6 +1050,7 @@ class Collector:
                                       self.shared.page_ui])
         self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits.enabled() else {}
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send.enabled() else {}
+        self.butler_answers = self.folder(Path(state) / butler_asks.FOLDER, ask_answers_by_topic) if butler_asks.enabled() else {}
 
     def folder(self, path, make) -> dict:
         """``make(the folder's *.json files)``, made again only when the folder changed or FOLDER_SECONDS after it was last made (every
@@ -1098,7 +1100,9 @@ class Collector:
         return web_sync.rev([records, questions, files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev,
+                             self.later.get(topic), self.drafts.get(topic),
+                             self.butler_answers.get(topic) if self.butler_answers is not None else None,
+                             self.pinned.get(topic), self.look_rev,
                              self.scope.get(chat) if chat in self.scope else None])
 
     def hot_inputs(self, state, chat, topic, records):
@@ -1142,7 +1146,9 @@ class Collector:
         return web_sync.rev([records, questions, files, involved, joined, lead_mark,
                              [self.room.relayed_at(record) for record in records],
                              self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic), self.drafts.get(topic), self.pinned.get(topic), self.look_rev,
+                             self.later.get(topic), self.drafts.get(topic),
+                             self.butler_answers.get(topic) if self.butler_answers is not None else None,
+                             self.pinned.get(topic), self.look_rev,
                              self.scope.get(chat) if chat in self.scope else None])
 
     def unchanged(self, topic, inputs, now, sent) -> bool:
@@ -1664,7 +1670,7 @@ class Collector:
                                             topic=lambda member: self.kept_json(topic_file(state, member))[0])
         answered = web_pairing.answered(questions, records)
         entries = (self.lead_entries(state, topic, project, rows, records, wakes, answered, questions) if project is not None
-                   else self.entries(rows, records, answered, questions, topic=topic))
+                   else self.entries(rows, records, answered, questions, topic=topic, state=state))
         if (file_cache.active() is not None and latest is not None
                 and latest.get("status") in ("done", "waiting_user")):
             jid = str(latest.get("job_id") or "")
@@ -1855,7 +1861,7 @@ class Collector:
                    **({"sender_id": job["sender_id"]} if job.get("sender_id") else {})}
         return self._owner_entry(syn_row, job, None, topic, at, {}, answered, include_topic_root=include_topic_root)
 
-    def entries(self, rows, records, answered=None, questions=(), topic="") -> list:
+    def entries(self, rows, records, answered=None, questions=(), topic="", state=None) -> list:
         """[(time, turn data, job record or None)] of a topic's history lines; the job only on an assistant line. ``answered``
         (``answered``): the turns that answered a question card get its ``answers``. An owner line says who said it and
         what the page shows of it (``said``)."""
@@ -1895,6 +1901,13 @@ class Collector:
                 self.mark_collab(data, job.get("message_id"))
             web_pairing.put_answers(data, answered, job, False)
             out.append((at, data, job))
+        base = state if state is not None else getattr(self.env, "state_dir", None)
+        if topic and base:
+            extra = self.butler_ask_answers(base, topic)
+            if extra:
+                for at, words in extra:
+                    out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
+                out.sort(key=lambda entry: entry[0])
         return out
 
     @staticmethod
@@ -2059,8 +2072,18 @@ class Collector:
                              "artifacts": [], "started_topics": started}, None))
         for at, words in self.member_ends(state, project):
             out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
+        for at, words in self.butler_ask_answers(state, topic):
+            out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
         out.sort(key=lambda entry: entry[0])
         return out
+
+    def butler_ask_answers(self, state, topic) -> list:
+        """[(time, '↩ 管家回复（...）：...')] saved by app/butler/butler_asks.py answered for ``topic``."""
+        if not topic or not butler_asks.enabled():
+            return []
+        rows = (self.butler_answers if self.butler_answers is not None
+                else self.folder(Path(state) / butler_asks.FOLDER, ask_answers_by_topic))
+        return list(rows.get(topic) or ())
 
     @staticmethod
     def reported_by(state, topic, project):
@@ -2430,6 +2453,20 @@ def drafts_by_topic(files) -> dict:
         record = read_object(file)
         found.setdefault(str(record.get("topic_id") or ""), []).append([file.name, record])
     return {topic: web_sync.rev(rows) for topic, rows in found.items()}
+
+
+def ask_answers_by_topic(files) -> dict:
+    """{topic id: [(answered_at, answered_line), ...]} of <state>/butler-asks/ (app/butler/butler_asks.py answered):
+    one-line butler receipts saved on handover asks, sorted oldest first."""
+    found = {}
+    for file in files:
+        record = read_object(file)
+        topic = str(record.get("topic_id") or "")
+        line = str(record.get("answered_line") or "").strip()
+        at = float(record.get("answered_at") or 0)
+        if topic and line and at > 0:
+            found.setdefault(topic, []).append((at, line))
+    return {topic: sorted(rows, key=lambda row: row[0]) for topic, rows in found.items()}
 
 
 def parties(record) -> set:

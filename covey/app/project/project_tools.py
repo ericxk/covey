@@ -67,7 +67,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.app.butler import butler_topics
+from covey.app.butler import butler_asks, butler_topics
 from covey.app.project import lead_thread, project_approvals, project_end, project_lead, triage as triage_flow
 from covey.app.butler.butler_handoff import choice_error
 from covey.app.butler.butler_env import reply
@@ -947,6 +947,55 @@ def project_ask_close(env, request):
                  "这不算用户的回答，也不算同意或授权：还要他定的，用 project_ask 再问。", closed=1, token=target["token"])
 
 
+def project_ask_butler(env, request):
+    """Hand an out-of-project derived request from a project's lead directly to the butler: only in the owner's own direct
+    turn (Feishu/web/talk/question-card answer, checked by app/butler/butler_asks.py direct), never in a wake-up, butler
+    relay, revisit or automatic retry. Writes ``ask_butler`` into the lead turn's checkpoint under its lock (same pattern as
+    project_ask; the lead keeps its read-only sandbox with no checkpoint contract), and after_job -> butler_asks.collect
+    hands it on once the turn ends well. Phase 1 refuses ``back: true`` (no automatic hand-back)."""
+    pid, record = lead(env, request)
+    if not butler_asks.enabled():
+        raise ValueError("管家现在没有开，没法转交管家；请让用户直接在私聊里对管家说")
+    if request.args.get("back"):
+        raise ValueError("负责人转交管家首期不支持自动交回（back），请去掉 back 再转交")
+    state = Path(env.state_dir)
+    job = find_job_record(state, request.job_key) or {}
+    access = getattr(getattr(env, "runtime", None), "access", None)
+    if not job or access is None or not butler_asks.direct(job, access, state):
+        raise ValueError("只有用户亲自发言或答问题卡的这一轮才能转交管家；叫醒轮、话题回执、管家转来或自动重试的轮次不能转交")
+    topic = str(job["topic_id"])
+    chat = str(record["chat_id"])
+    if not butler_asks.topic_ok(state, topic, chat, access):
+        raise ValueError("当前会话没有开启管家，没法转交管家")
+    raw_ask = " ".join(str(request.args.get("ask") or "").split())
+    raw_why = " ".join(str(request.args.get("why") or "").split())
+    if not raw_ask:
+        raise ValueError("ask 不能为空：用用户的说法写清楚要管家办什么")
+    if not raw_why:
+        raise ValueError("why 不能为空：一句说明为什么本专项办不了、要转给管家")
+    parsed = butler_asks.wanted({butler_asks.FIELD: {
+        "ask": raw_ask, "why": raw_why, "background": str(request.args.get("context") or ""),
+    }})
+    if not parsed:
+        raise ValueError("ask 不能为空：用用户的说法写清楚要管家办什么")
+    parsed.pop("back", None)
+    if butler_asks.handed_before(state, topic, parsed["ask"], time.time()):
+        return reply(True, "同一件事近期已经转交给管家了，这次不再重复转交。", ask=parsed["ask"], duplicate=True)
+    path = checkpoint_file(state, request.job_key)
+    with resource_lock("checkpoint", path):
+        cp = read_checkpoint(path)
+        replaced = bool(butler_asks.wanted(cp))
+        cp[butler_asks.FIELD] = parsed
+        write_private_text(path, json.dumps(cp, ensure_ascii=False))
+    acted(env, pid, request, "ask_butler")
+    return reply(
+        True,
+        "已登记转交管家，这一轮结束后 Bridge 会连同用户本轮原话、引用、合并转发和附件一并交给管家，"
+        "管家办完会把回执发回这里（首期不做自动交回）。回复里说一句已转给管家即可。",
+        ask=parsed["ask"], replaced=replaced,
+    )
+
+
 def project_goal(env, request):
     """The project's goal as the lead keeps it: the record's ``lead_goal`` {text, at, job}. The record's ``goal`` stays what
     the project was opened with (the owner's words, or the work it took over), which reads as no goal. With 协作 on also its
@@ -1439,6 +1488,7 @@ def project_escalate(env, request):
 TOOLS = {"project_topic_start": project_topic_start, "project_topic_send": project_topic_send,
          "project_topic_fork": project_topic_fork, "project_topic_stop": project_topic_stop,
          "project_note": project_note, "project_ask": project_ask, "project_ask_close": project_ask_close,
+         "project_ask_butler": project_ask_butler,
          "project_goal": project_goal, "project_remember": project_remember,
          "project_memory_revise": project_memory_revise, "project_style": project_style,
          "project_finish": project_finish, "project_answer": project_answer, "project_escalate": project_escalate,

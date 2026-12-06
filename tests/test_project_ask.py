@@ -509,6 +509,118 @@ class AnswerApprovalTest(TopicFixture, unittest.TestCase):
         self.assertNotIn("approval=", job.prompt_text or job.user_text)
 
 
+class AskButlerToolTest(ToolsCase):
+    """project_ask_butler: read-only Bridge tool for a project's lead to hand out-of-project derived requests to the
+    butler in owner-direct turns only, preserving LEAD read-only sandbox and rejecting phase-1 back=True."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.runtime.access.remember_owner_chat(CHAT)
+        self.owner_id = "ou_owner"
+        self.app.runtime.access.owner_turn = lambda chat, sender: chat == CHAT and sender in ("", self.owner_id)
+        self.app.runtime.access.agent_chat = lambda chat, group=None: chat == CHAT
+
+    def owner_lead_job(self, key="om_owner_lead", **fields):
+        defaults = {"topic_id": LEAD, "chat_id": CHAT, "job_id": 9, "status": "running",
+                    "message_id": key, "sender_id": self.owner_id, "user_text": "另开一个专项做报表"}
+        defaults.update(fields)
+        write_job(self.state, key, **defaults)
+        return key
+
+    def test_owner_direct_turn_writes_ask_butler_into_checkpoint_and_keeps_lead_read_only(self):
+        from covey.app.project import project_lead as lead_mod
+        from covey.core import turn_source
+        from support import make_context
+
+        key = self.owner_lead_job("om_direct_1")
+        answer = self.tool("project_ask_butler", job=key, ask="另开专项「报表升级」", why="超出本专项范围",
+                           context="涉及独立仓库 reports-svc")
+        self.assertTrue(answer["ok"], answer)
+        cp = checkpoint.read_checkpoint(checkpoint_file(self.state, key))
+        self.assertEqual(cp["ask_butler"], {
+            "ask": "另开专项「报表升级」", "why": "超出本专项范围", "background": "涉及独立仓库 reports-svc",
+        })
+        self.assertNotIn("back", cp["ask_butler"])
+        self.assertEqual([row["whats"] for row in self.reload()["acted"]], [["ask_butler"]])
+        # Lead read-only sandbox and no-checkpoint rule stay intact.
+        self.assertEqual(lead_mod.held(make_context(self.state)).options.get(TOOL_LIMIT), HELD)
+        runs = Runs.__new__(Runs)
+        ctx = SimpleNamespace(options={TOOL_LIMIT: HELD}, topic_id=LEAD)
+        job = SimpleNamespace(topic_id=LEAD, chat_id=CHAT)
+        with mock.patch("covey.app.turns.runs.is_lead", return_value=True):
+            self.assertEqual(Runs.checkpoint_rules(runs, ctx, job), LEAD_RULE)
+
+        # Second call in same turn replaces cleanly; talk- card and owner question-card answers also work.
+        again = self.tool("project_ask_butler", job=key, ask="另开专项「月报重构」", why="新专项")
+        self.assertTrue(again["ok"] and again["data"]["replaced"])
+        self.assertEqual(checkpoint.read_checkpoint(checkpoint_file(self.state, key))["ask_butler"]["ask"],
+                         "另开专项「月报重构」")
+
+        talk_key = self.owner_lead_job(
+            "talk-src1",
+            turn_source=turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER,
+                                         origin={"message_id": "om_card"}, via="card"),
+        )
+        self.assertTrue(self.tool("project_ask_butler", job=talk_key, ask="每周五 18:00 跑周报", why="周期任务")["ok"])
+
+        qpath = self.state / "questions" / "qok.json"
+        qpath.parent.mkdir(parents=True, exist_ok=True)
+        qpath.write_text(json.dumps({"token": "qok", "topic_id": LEAD, "chat_id": CHAT, "status": "answered",
+                                     "answer_event": "evt-card"}))
+        ans_key = self.owner_lead_job("answer-qok")
+        self.assertTrue(self.tool("project_ask_butler", job=ans_key, ask="转给另一个专项", why="跨专项")["ok"])
+
+    def test_refuses_non_direct_turns_back_true_and_missing_fields(self):
+        from covey.core import butler, turn_source
+        from covey.core.butler_requests import Request
+
+        # Default ToolsCase job is lead-pid-1 (wake-up): refused.
+        self.assertIn("只有用户亲自发言或答问题卡", self.refused("project_ask_butler", ask="开新专项", why="跨专项"))
+        for key, fields in (
+            ("main-relay1", {"turn_source": turn_source.make(turn_source.RELAY, asserted_by="butler",
+                                                             origin={"message_id": "om_1"})}),
+            ("revisit-1", {}),
+            ("om_retried", {"auto_retry": 1}),
+            ("om_stranger", {"sender_id": "ou_other"}),
+        ):
+            self.owner_lead_job(key, **fields)
+            ans = butler_tools.ButlerTools(self.env, butler_tools.TOOLS).execute(
+                Request("rx", "project_ask_butler", {"ask": "开新专项", "why": "跨专项"}, key, 0.0)
+            )
+            self.assertFalse(ans["ok"], key)
+            self.assertIn("只有用户亲自发言或答问题卡", ans["text"])
+
+        key = self.owner_lead_job("om_direct_err")
+        for args, words in (
+            ({"ask": "开新专项", "why": "跨专项", "back": True}, "不支持自动交回"),
+            ({"ask": "  ", "why": "跨专项"}, "ask 不能为空"),
+            ({"ask": "开新专项", "why": " "}, "why 不能为空"),
+        ):
+            ans = butler_tools.ButlerTools(self.env, butler_tools.TOOLS).execute(
+                Request("rx", "project_ask_butler", args, key, 0.0)
+            )
+            self.assertFalse(ans["ok"], words)
+            self.assertIn(words, ans["text"])
+        self.assertNotIn("ask_butler", checkpoint.read_checkpoint(checkpoint_file(self.state, key)))
+
+        with mock.patch.object(butler, "enabled", return_value=False):
+            ans = butler_tools.ButlerTools(self.env, butler_tools.TOOLS).execute(
+                Request("rx", "project_ask_butler", {"ask": "开新专项", "why": "跨专项"}, key, 0.0)
+            )
+            self.assertFalse(ans["ok"])
+            self.assertIn("管家现在没有开", ans["text"])
+
+    def test_duplicate_ask_within_same_days_is_short_circuited(self):
+        from covey.app.butler import butler_asks
+
+        key = self.owner_lead_job("om_dup_lead")
+        butler_asks.write_json(butler_asks.record_path(self.state, "om_old"),
+                               {"topic_id": LEAD, "ask": "另开专项「报表升级」", "state": "sent", "at": time.time()})
+        ans = self.tool("project_ask_butler", job=key, ask="另开专项「报表升级」", why="超出范围")
+        self.assertTrue(ans["ok"] and ans["data"]["duplicate"])
+        self.assertNotIn("ask_butler", checkpoint.read_checkpoint(checkpoint_file(self.state, key)))
+
+
 class ToolListTest(unittest.TestCase):
     def test_project_ask_is_the_leads_handing_tool_and_goal_remember_stop_are_secondary(self):
         from covey.core import butler_mcp
@@ -516,13 +628,21 @@ class ToolListTest(unittest.TestCase):
         listed = [tool["name"] for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID})]
         self.assertIn("project_ask", listed)
         self.assertIn("project_ask", HANDING)
-        self.assertLessEqual({"project_goal", "project_remember", "project_topic_stop", "project_ask_close"}, SECONDARY)
+        self.assertLessEqual({"project_goal", "project_remember", "project_topic_stop", "project_ask_close",
+                              "project_ask_butler"}, SECONDARY)
         self.assertIn("project_ask_close", listed)  # T1043: the lead's, never the butler's.
         self.assertNotIn("project_ask_close", [tool["name"] for tool in butler_mcp.tool_list({})])
+        self.assertIn("project_ask_butler", listed)
+        self.assertNotIn("project_ask_butler", [tool["name"] for tool in butler_mcp.tool_list({})])
+        self.assertNotIn("project_ask_butler", HANDING)
+        ask_butler_spec = next(tool for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID})
+                               if tool["name"] == "project_ask_butler")
+        self.assertNotIn("back", ask_butler_spec["inputSchema"]["properties"])
         note = next(tool for tool in butler_mcp.tool_list({"COVEY_PROJECT_LEAD": PID}) if tool["name"] == "project_note")
         self.assertNotIn("ask", note["inputSchema"]["properties"]["kind"]["enum"])
         self.assertIn("project_ask", butler_tools.TOOLS)
         self.assertIn("project_ask_close", butler_tools.TOOLS)
+        self.assertIn("project_ask_butler", butler_tools.TOOLS)
 
 
 if __name__ == "__main__":

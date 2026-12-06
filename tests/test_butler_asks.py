@@ -551,5 +551,185 @@ class TaskRunnerTest(ButlerUnifiedCase):
         self.assertEqual([job.message_id for job in self.butler_jobs()], ["om_handed"])
 
 
+class LeadHandOnTest(Case):
+    """Project lead hand-on to the butler: allowed in owner-direct turns via project_ask_butler, header
+    '↪ 专项「名称」负责人 转给管家', lossless full words/quotes/forwards/attachments, anti-bounce note, phase-1
+    no back_of, and Feishu + Web receipt via answered() without waking the lead."""
+
+    PID = "a1b2c3d4e5f6"
+    ASK = {"ask": "另开新专项「报表升级」，把月报和周报统一重构", "why": "超出本专项范围，需要另开新专项"}
+
+    def setUp(self):
+        super().setUp()
+        self.lead = projects.lead_topic_id(CHAT, self.PID)
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="迁移订单库", goal="迁订单库",
+                                                        project_id=self.PID, now=time.time()))
+        projects.update_card(self.state, self.PID, message_id="om_project_card")
+        write_topic(self.state, topic_id=self.lead, chat_id=CHAT, root_id="", thread_id="",
+                    project=projects.project_field(self.PID, projects.LEAD))
+
+    def lead_turn(self, key="om_lead1", ask=None, **fields):
+        checkpoint = self.state / f"{key}.cp.json"
+        checkpoint.write_text(json.dumps({"phase": "完成", **({asks.FIELD: ask} if ask is not None else {})}, ensure_ascii=False))
+        upsert_job_record(self.state, key, **{"status": "done", "verified_reply_authorized": True, "job_id": 11,
+                                              "topic_id": self.lead, "chat_id": CHAT, "message_id": key, "sender_id": OWNER,
+                                              "user_text": "顺便另开一个报表升级专项", "checkpoint_path": str(checkpoint), **fields})
+        return SimpleNamespace(message_id=key, job_id=11, topic_id=self.lead, chat_id=CHAT)
+
+    def test_lead_is_allowed_in_topic_ok_but_never_offered_checkpoint_rule(self):
+        from covey.core import butler_tracks
+
+        owner_job = {"message_id": "om_l1", "chat_id": CHAT, "sender_id": OWNER, "topic_id": self.lead}
+        self.assertTrue(asks.topic_ok(self.state, self.lead, CHAT, self.access))
+        self.assertFalse(asks.offered(self.access, self.state, owner_job))  # Leads use Bridge tool, not checkpoint rules.
+        self.assertFalse(asks.topic_ok(self.state, butler.butler_topic_id(CHAT), CHAT, self.access))
+        self.assertFalse(asks.topic_ok(self.state, butler_tracks.track_topic_id(CHAT, 1), CHAT, self.access))
+        write_topic(self.state, topic_id="d4" * 16, chat_id=CHAT, proxy={"contact": "colleague"})
+        self.assertFalse(asks.topic_ok(self.state, "d4" * 16, CHAT, self.access))
+
+    def test_lead_handover_uses_lead_header_carries_full_context_and_adds_anti_bounce_note(self):
+        from covey.app.butler import butler_topics
+        from covey.core.attachments import ATTACHMENTS_HEADER
+
+        media = self.state / "topics" / self.lead / "incoming_media"
+        media.mkdir(parents=True)
+        image = media / "om_lead1-1.png"
+        image.write_bytes(b"\x89PNG fake")
+        whole = ("引用的消息：月报接口老超时\n\n合并转发消息，共 2 条记录。\n\n1. 王五：报表要重构\n2. 赵六：另立项目\n\n"
+                 + "\n".join((ATTACHMENTS_HEADER, f"- 图片 1: `{image}`", "请在需要理解图片或文件内容时读取上述本地路径。")))
+        ask = {**self.ASK, "background": "财务报表独立仓库在 reports-svc"}
+        asks.collect(self.gateway, self.lead_turn("om_lead1", ask=ask, user_text="顺便另开报表专项\n附件：图片 1 张",
+                                                  prompt_text=whole), self.ctx)
+        (_, chat, text, _), _ = self.send_text.call_args
+        self.assertEqual(chat, CHAT)
+        self.assertEqual(text.splitlines()[0], "↪ 专项「迁移订单库」负责人 转给管家")
+        self.assertIn("你在 专项「迁移订单库」负责人 说：顺便另开报表专项", text)
+        self.assertIn("专项「迁移订单库」负责人 转交说明：另开新专项「报表升级」", text)
+        self.assertNotIn("incoming_media", text)
+        self.assertEqual(butler_topics.handover_words(text), "顺便另开报表专项")
+        _, kwargs = self.enqueue.call_args
+        prompt = kwargs["prompt_content"]
+        self.assertIn("1. 王五：报表要重构", prompt)
+        self.assertIn("引用的消息：月报接口老超时", prompt)
+        self.assertIn(f"`{image.resolve()}`", prompt)
+        self.assertIn("财务报表独立仓库在 reports-svc", prompt)
+        self.assertIn("来源专项：「迁移订单库」", prompt)
+        self.assertIn(self.PID, prompt)
+        self.assertIn("不要用 project_send 弹回「迁移订单库」", prompt)
+        self.assertNotIn("Bridge 会把结论交回", prompt)
+        self.assertEqual(kwargs["source"]["origin"],
+                         {"topic": self.lead, "message_id": "om_lead1", "chat": CHAT})
+        self.assertEqual(kwargs["handoff"]["by"], "lead")
+        self.assertEqual(kwargs["handoff"]["project_id"], self.PID)
+        saved = read_object(asks.record_path(self.state, "om_lead1"))
+        self.assertEqual((saved["state"], saved["from_lead"], saved["project_id"], saved["project_name"]),
+                         ("sent", True, self.PID, "迁移订单库"))
+        self.assertIn("↪ 专项「名称」负责人 转给管家", prompts.ASKED_RULE)
+        self.assertIn("不要用 project_send 弹回来源专项", prompts.ASKED_RULE)
+
+    def test_lead_talk_card_and_question_answer_pass_direct_and_carry_whole_words(self):
+        talk_src = turn_source.make(turn_source.OWNER, asserted_by=turn_source.PARTY_OWNER,
+                                    origin={"message_id": "om_card_src"}, via="card")
+        asks.collect(self.gateway, self.lead_turn(
+            "talk-card1", ask=self.ASK, turn_source=talk_src,
+            user_text="另建周期任务", prompt_text="另建周期任务\n\n详细要求：每个工作日 09:00 汇总报错并检查队列",
+        ), self.ctx)
+        self.assertEqual(self.send_text.call_count, 1)
+        self.assertIn("每个工作日 09:00 汇总报错", self.enqueue.call_args.kwargs["prompt_content"])
+
+        questions = self.state / "questions"
+        questions.mkdir(parents=True, exist_ok=True)
+        (questions / "qlead1.json").write_text(json.dumps({
+            "token": "qlead1", "topic_id": self.lead, "chat_id": CHAT, "status": "answered", "answer_event": "evt-1",
+        }))
+        asks.collect(self.gateway, self.lead_turn(
+            "answer-qlead1", ask={"ask": "另开独立话题调研监控", "why": "独立需求"},
+            user_text="用户补充回答：\n顺便另开一个监控调研话题",
+        ), self.ctx)
+        self.assertEqual(self.send_text.call_count, 2)
+        self.assertEqual(self.enqueue.call_args.kwargs["source"]["origin"]["question"], "qlead1")
+
+    def test_lead_non_direct_turns_are_rejected_and_retry_notifies_project_card_thread(self):
+        wake_src = turn_source.make(turn_source.WAKE, asserted_by="bridge", origin={"project": self.PID})
+        relay_src = turn_source.make(turn_source.RELAY, asserted_by="butler", origin={"message_id": "om_orig"})
+        for key, fields in (
+            (projects.wake_id(self.PID, 1), {"turn_source": wake_src}),
+            ("main-req1", {"turn_source": relay_src}),
+            ("revisit-lead-1", {}),
+            ("om_other_user", {"sender_id": "ou_colleague"}),
+        ):
+            asks.collect(self.gateway, self.lead_turn(key, ask=self.ASK, **fields), self.ctx)
+        self.send_text.assert_not_called()
+        self.enqueue.assert_not_called()
+
+        with mock.patch.object(asks, "context_for_job", return_value=SimpleNamespace(profile="prof", reply_to_message_id="")):
+            asks.collect(self.gateway, self.lead_turn("om_lead_retry", ask=self.ASK, auto_retry=1, retry_of="om_lead0"), self.ctx)
+        self.send_text.assert_not_called()
+        (_, chat, text, _), kwargs = self.send_message.call_args
+        self.assertEqual((chat, kwargs["reply_to_message_id"]), (CHAT, "om_project_card"))
+        self.assertIn("自动重试", text)
+
+    def test_lead_phase_one_ignores_back_and_blocks_back_of(self):
+        with mock.patch.dict(os.environ, {turn_source.SWITCH: "1"}):
+            asks.collect(self.gateway, self.lead_turn("om_lead_back", ask={**self.ASK, "back": True}), self.ctx)
+            _, kwargs = self.enqueue.call_args
+            self.assertNotIn("Bridge 会把结论交回", kwargs["prompt_content"])
+            saved = read_object(asks.record_path(self.state, "om_lead_back"))
+            self.assertNotIn("back", saved)
+            upsert_job_record(self.state, "om_handed", status="running", job_id=12, topic_id=butler.butler_topic_id(CHAT),
+                              chat_id=CHAT, message_id="om_handed", turn_source=kwargs["source"])
+            self.assertEqual(asks.back_of(self.state, "om_handed"), {})
+            # Even if a record on disk has back=True, back_of refuses lead topics.
+            asks.write_json(asks.record_path(self.state, "om_lead_back"), {**saved, "back": True})
+            self.assertEqual(asks.back_of(self.state, "om_handed"), {})
+
+    def test_answered_writes_receipt_to_lead_card_thread_and_web_without_waking_lead(self):
+        from covey.app.project import project_lead as lead_mod
+        from covey.app.web import web_collect
+
+        asks.collect(self.gateway, self.lead_turn("om_lead_ans", ask=self.ASK), self.ctx)
+        _, kwargs = self.enqueue.call_args
+        upsert_job_record(self.state, "om_handed", status="done", verified_reply_authorized=True, job_id=12,
+                          topic_id=butler.butler_topic_id(CHAT), chat_id=CHAT, message_id="om_handed",
+                          turn_source=kwargs["source"])
+        sent_callbacks = []
+
+        def fake_send(*args, **kw):
+            cb = kw.get("on_sent")
+            if cb is not None:
+                cb("om_receipt_1")
+                sent_callbacks.append("om_receipt_1")
+            return "om_receipt_1"
+
+        self.send_message.side_effect = fake_send
+        with mock.patch.object(asks, "saved_reply", return_value="已另开专项「报表升级」并由负责人推进。"):
+            asks.answered(self.gateway, SimpleNamespace(message_id="om_handed", job_id=12), self.ctx)
+
+        (_, chat, text, _), kw = self.send_message.call_args
+        self.assertEqual((chat, kw["reply_to_message_id"]), (CHAT, "om_project_card"))
+        self.assertEqual(text, "↩ 管家回复（专项「迁移订单库」负责人 转的事）：已另开专项「报表升级」并由负责人推进。")
+        self.assertEqual(sent_callbacks, ["om_receipt_1"])
+        self.assertEqual(message_topic(self.state, CHAT, "om_receipt_1"), self.lead)
+        # Must not write to project inbox or lead history.jsonl (zero re-wake / re-handover).
+        self.assertEqual(lead_mod.inbox_items(self.state, self.PID), [])
+        self.assertFalse((topic_file(self.state, self.lead).parent / "history.jsonl").exists())
+        saved = read_object(asks.record_path(self.state, "om_lead_ans"))
+        self.assertEqual(saved["answered_line"], text)
+        self.assertGreater(saved["answered_at"], 0)
+        # Web workbench lead timeline surfaces the receipt as a read-only event entry.
+        collector = web_collect.Collector(SimpleNamespace(state_dir=self.state))
+        collector.look_inputs(self.state, CHAT)
+        entries = collector.lead_entries(self.state, self.lead, projects.read_record(self.state, self.PID), [], [], {})
+        self.assertTrue(any(data["role"] == "event" and data["body"] == text for _, data, _ in entries))
+
+        # Without a Feishu card message yet, answered() still records for Web and skips Feishu send cleanly.
+        self.send_message.reset_mock()
+        projects.update(self.state, self.PID, lambda rec: rec.pop("card", None))
+        with mock.patch.object(asks, "saved_reply", return_value="已建好周期任务。"):
+            asks.answered(self.gateway, SimpleNamespace(message_id="om_handed", job_id=12), self.ctx)
+        self.send_message.assert_not_called()
+        self.assertIn("已建好周期任务", read_object(asks.record_path(self.state, "om_lead_ans"))["answered_line"])
+
+
 if __name__ == "__main__":
     unittest.main()

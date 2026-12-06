@@ -50,9 +50,9 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import context_for_job, find_job_record, job_field
 from covey.core.locks import resource_lock
-from covey.core.state import read_object, write_json
+from covey.core.state import read_for_write, read_object, write_json
 from covey.core.text import cut
-from covey.core.topics import load_topic, remember_topic_message, topic_file, topic_label
+from covey.core.topics import load_topic, remember_topic_message, route_message, topic_file, topic_label
 
 FIELD = "ask_butler"
 FOLDER = "butler-asks"
@@ -88,6 +88,11 @@ BACK_RULE = ("要别的话题做完把结论交回这里时（换一家模型另
 # What the butler's model reads of an ask with ``back`` (``butler_prompt``), with 协作 on.
 BACK_NOTE = ("{label} 要这件事做完把结论交回它：你照常开话题或交给已有话题，那个话题做完 Bridge 会把结论交回 {label}，"
              "它接着合起来交给用户；你不用转述，也不用等。")
+# What the butler's model reads of an ask from a project's lead (``butler_prompt``): identify the source project and
+# prevent bouncing derived out-of-project requests back via project_send.
+LEAD_NOTE = ("来源专项：「{project_name}」（id={project_id}）。这是该专项负责人转出的本专项外衍生需求，"
+             "不要用 project_send 弹回「{project_name}」，也不要把负责人话题塞进 topics；"
+             "请按用户原话决定另开新专项、转给别的专项、开独立话题或建、改、停周期任务。")
 # The butler's answer to a topic's ask, one line in that topic's thread (``answered``): what became of it is seen where it
 # was asked, not only at the top level.
 ANSWERED_LINE = "↩ 管家回复（{label} 转的事）：{text}"
@@ -146,10 +151,65 @@ def direct(job, access, state_dir="") -> bool:
             and bool(access.owner_turn(str(job_field(job, "chat_id") or ""), str(job_field(job, "sender_id") or ""))))
 
 
+def is_lead_topic(state_dir, topic_id, chat_id="") -> bool:
+    """Whether ``topic_id`` is a project's lead topic in ``state_dir`` (works whether or not butler.configure_state ran)."""
+    if not topic_id:
+        return False
+    return (butler.is_lead(topic_id, chat_id)
+            or (bool(state_dir) and projects.is_lead_topic(Path(state_dir), topic_id, str(chat_id or "") or None)))
+
+
+def lead_project(state_dir, topic_id, chat_id="") -> dict:
+    """The project record when ``topic_id`` is a project's lead topic; {} otherwise."""
+    if not topic_id or not state_dir or not is_lead_topic(state_dir, topic_id, chat_id):
+        return {}
+    state = Path(state_dir)
+    record = projects.lead_record(state, topic_id, str(chat_id or "") or None)
+    if record:
+        return record
+    found = projects.topic_project(state, topic_id)
+    if found is not None and found.role == projects.LEAD:
+        return projects.read_record(state, found.id)
+    return {}
+
+
+def asker_label(state_dir, topic_id, chat_id="") -> str:
+    """How ``topic_id`` is named in HEAD, message_text, NOT_HANDED and ANSWERED_LINE:
+    '专项「名称」负责人' for a project's lead, else its topic label (T12) or short id."""
+    if topic_id and is_lead_topic(state_dir, topic_id, chat_id):
+        record = lead_project(state_dir, topic_id, chat_id)
+        name = cut(" ".join(str(record.get("name") or "").split()), projects.NAME_CHARS) or "专项"
+        return f"专项「{name}」负责人"
+    return topic_label(state_dir, topic_id) or str(topic_id or "")[:8]
+
+
+def reply_root(state_dir, topic_id, chat_id) -> tuple[str, bool]:
+    """``(feishu_root_message_id, same_chat)`` for ``topic_id`` in ``chat_id``: a project lead's thread root is its
+    专项卡 message id (its topic.json keeps root_id empty); an ordinary topic uses root_id."""
+    state = Path(state_dir)
+    if not topic_id or not chat_id:
+        return "", False
+    if is_lead_topic(state, topic_id, chat_id):
+        proj = lead_project(state, topic_id, chat_id)
+        if proj:
+            if str(proj.get("chat_id") or "") != chat_id:
+                return "", False
+            return projects.card_message(proj), True
+    try:
+        data = load_topic(state, topic_id)
+    except (OSError, ValueError):
+        return "", False
+    if not data or str(data.get("chat_id") or "") != chat_id:
+        return "", False
+    return str(data.get("root_id") or ""), True
+
+
 def topic_ok(state_dir, topic_id, chat_id, access) -> bool:
-    """Whether ``topic_id`` may hand on: an ordinary topic or a project's topic of a chat with a butler; not the butler's
-    family (a lead is of it), not a 代答 topic."""
-    if not topic_id or butler.is_butler_topic(topic_id, chat_id) or not access.agent_chat(chat_id):
+    """Whether ``topic_id`` may hand on: an ordinary topic, a project's topic, or a project's lead of a chat with a
+    butler; never the butler's own root or tracks, never a 代答 topic."""
+    if not topic_id or not access.agent_chat(chat_id):
+        return False
+    if butler.is_butler_topic(topic_id, chat_id) and not is_lead_topic(state_dir, topic_id, chat_id):
         return False
     try:
         return not load_topic(Path(state_dir), topic_id).get("proxy")
@@ -158,11 +218,12 @@ def topic_ok(state_dir, topic_id, chat_id, access) -> bool:
 
 
 def offered(access, state_dir, job, topic_id="") -> bool:
-    """Whether ``job``'s turn message carries the rule (``rule``): on (``enabled``), the owner's own turn, a topic that may hand on
-    (``topic_id``, else the job's)."""
+    """Whether ``job``'s turn message carries the checkpoint rule (``rule``): on (``enabled``), the owner's own turn,
+    a non-lead topic that may hand on (``topic_id``, else the job's; a lead uses project_ask_butler)."""
     topic_id = str(topic_id or job_field(job, "topic_id") or "")
-    return (enabled() and direct(job, access, state_dir)
-            and topic_ok(state_dir, topic_id, str(job_field(job, "chat_id") or ""), access))
+    chat_id = str(job_field(job, "chat_id") or "")
+    return (enabled() and not is_lead_topic(state_dir, topic_id, chat_id) and direct(job, access, state_dir)
+            and topic_ok(state_dir, topic_id, chat_id, access))
 
 
 def wanted(cp) -> dict | None:
@@ -246,16 +307,22 @@ WHOLE_HEAD = "用户在 {label} 的原话全文（含合并转发和引用的消
 BACKGROUND_HEAD = "{label} 补充的背景（只给你看；建周期任务时写进 prompt，到点那一轮看不到 {label} 的对话）："
 
 
+def _owner_direct_message(record) -> bool:
+    from covey.app.project.project_lead import OWNER_PREFIXES
+
+    mid = str((record or {}).get("message_id") or "")
+    return mid.startswith(OWNER_PREFIXES) or mid.startswith("talk-") or turn_source.kind(record) == turn_source.OWNER
+
+
 def whole_words(record, words, state_dir=None) -> str:
     """The owner's full words of the topic's turn ``record``, including merged forwards, quoted messages, question-card
     answers, and mid-run supplements (when ``state_dir`` is given); '' when it adds nothing beyond ``words``."""
     from covey.app.butler.butler_handoff import model_words
-    from covey.app.project.project_lead import OWNER_PREFIXES
 
     record = record or {}
     mid = str(record.get("message_id") or "")
     key = str(record.get("key") or "")
-    if mid.startswith(OWNER_PREFIXES):
+    if _owner_direct_message(record):
         if state_dir and key:
             owner = asked(state_dir, key)
             whole = owner.model_words or model_words(str(record.get("prompt_text") or ""))
@@ -276,11 +343,12 @@ def whole_words(record, words, state_dir=None) -> str:
     return whole if whole and " ".join(whole.split()) != " ".join(str(words or "").split()) else ""
 
 
-def butler_prompt(text, label, whole, items=(), background="", back=False) -> str:
+def butler_prompt(text, label, whole, items=(), background="", back=False, *, lead_project=None) -> str:
     """What the butler's model reads of the handed-on message ``text``: the message itself, then the owner's words whole when
     there is more of them (``whole_words``), then the topic's ``background`` (``wanted``), then the attachments of his message
-    (``items``, by the paths the topic got them at: ``carried``), then, for an ask with ``back`` and 协作 on, that
-    the result goes back to the topic by itself (``BACK_NOTE``); the card and the history show ``text`` alone."""
+    (``items``, by the paths the topic got them at: ``carried``), then either ``LEAD_NOTE`` (anti-bounce for a project lead,
+    no auto hand-back in phase 1) or, for an ordinary topic's ask with ``back`` and 协作 on, ``BACK_NOTE``; the card and
+    history show ``text`` alone."""
     out = text
     if whole:
         out += "\n\n" + WHOLE_HEAD.format(label=label) + "\n" + "\n".join("> " + line for line in whole.split("\n"))
@@ -289,7 +357,11 @@ def butler_prompt(text, label, whole, items=(), background="", back=False) -> st
     if items:
         out += f"\n\n用户在 {label} 的这条消息带了附件：{summary(items)}（本机路径列在下面，直接读取）\n" \
                + "\n".join(attachment_block(items))
-    if back and turn_source.enabled():
+    if lead_project:
+        pid = str(lead_project.get("id") or "")
+        pname = cut(" ".join(str(lead_project.get("name") or "").split()), projects.NAME_CHARS) or "专项"
+        out += "\n\n" + LEAD_NOTE.format(project_name=pname, project_id=pid or "未知")
+    elif back and turn_source.enabled():
         out += "\n\n" + BACK_NOTE.format(label=label)
     return out
 
@@ -297,11 +369,9 @@ def butler_prompt(text, label, whole, items=(), background="", back=False) -> st
 def carried(state_dir, record, chat) -> list:
     """The attachments of the owner's turn ``record`` (direct message, question-card continuation, and any mid-run
     supplements), validated under the topic's or state directory's incoming_media; [] when none."""
-    from covey.app.project.project_lead import OWNER_PREFIXES
-
     record = record or {}
     mid = str(record.get("message_id") or "")
-    if not (mid.startswith(OWNER_PREFIXES) or mid.startswith(ANSWER)):
+    if not (_owner_direct_message(record) or mid.startswith(ANSWER)):
         return []
     state, topic = Path(state_dir), str(record.get("topic_id") or "")
     roots = (state / "topics" / topic / "incoming_media", state / "incoming_media")
@@ -343,10 +413,15 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
     if reason or not key:
         gateway.runtime.log(f"butler ask ignored reason={reason or 'no-key'} job=#{record.get('job_id')}")
         if reason == "retry" and topic_ok(state, topic, chat, access):
-            tell(gateway, job, ctx, record, "retry", topic_label(state, topic) or topic[:8])
+            tell(gateway, job, ctx, record, "retry", asker_label(state, topic, chat))
         return
     path, now = record_path(state, key), time.time()
-    label = topic_label(state, topic) or topic[:8]
+    from_lead = is_lead_topic(state, topic, chat)
+    proj = lead_project(state, topic, chat) if from_lead else {}
+    pid = str(proj.get("id") or "")
+    pname = cut(" ".join(str(proj.get("name") or "").split()), projects.NAME_CHARS) if proj else ""
+    label = asker_label(state, topic, chat)
+    want_back = bool(ask.get("back")) and not from_lead  # Phase 1: no auto hand-back for project leads.
     with resource_lock("butler-ask", str(path)):  # The Bridge's own lock: collect runs in the Bridge alone.
         if read_object(path):
             return  # Handed on (or tried) once already: a turn read twice hands on once.
@@ -358,17 +433,19 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         items = carried(state, record, chat)
         text = message_text(label, ask["ask"], words)
         prompt = butler_prompt(text, label, full_words, items,
-                               ask.get("background", ""), back=bool(ask.get("back")))
+                               ask.get("background", ""), back=want_back, lead_project=proj or None)
         handoff = build_handoff(
-            "handover", by="topic", task_text=ask["ask"], origin_text=full_words, items=items,
+            "handover", by="lead" if from_lead else "topic", task_text=ask["ask"], origin_text=full_words, items=items,
             meta={"from_job_key": key, "source_topic_id": topic,
-                  "source_message_id": str(record.get("message_id") or ""), "at": now},
+                  "source_message_id": str(record.get("message_id") or ""), "at": now,
+                  **({"project_id": pid} if from_lead and pid else {})},
         )
         group = chat in getattr(getattr(access, "spaces", None), "personal_groups", ())
         mine = {"job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat, "ask": ask["ask"],
                 "why": ask["why"], **({"background": ask["background"]} if ask.get("background") else {}),
-                **({"back": True} if ask.get("back") else {}), "text": text,
-                "group": group, "state": "sending", "at": now}
+                **({"back": True} if want_back else {}),
+                **({"from_lead": True, "project_id": pid, "project_name": pname} if from_lead else {}),
+                "text": text, "group": group, "state": "sending", "at": now}
         write_json(path, mine, ensure_ascii=False, indent=2)
     base = gateway.topics.apps[gateway.topics.default].harness.context
     owner = gateway.runtime.owner_open_id or ""
@@ -394,7 +471,8 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
                 stage, mine = "not_queued", {**mine, "message_id": message, "sent_at": time.time()}
                 write_json(path, {**mine, "state": "sent"}, ensure_ascii=False, indent=2)
                 queued = queue_turn(gateway, base, app, chat, message, text, owner,
-                                    (topic, str(record.get("message_id") or "")), prompt=prompt, handoff=handoff)
+                                    (topic, str(record.get("message_id") or "")),
+                                    prompt=prompt, handoff=handoff)
                 outcome = "" if queued is not None else "not_queued"
     except Exception as exc:  # noqa: BLE001 - said in the topic as what became of it
         gateway.runtime.log(f"butler ask raised job=#{record.get('job_id')} as {stage}: "
@@ -438,16 +516,20 @@ def settle(gateway, job, ctx, record, path, mine, outcome, label) -> None:
 
 def tell(gateway, job, ctx, record, outcome, label) -> None:
     jctx = context_for_job(ctx, job)
-    gateway.messenger.send_message(jctx.profile, str(record.get("chat_id") or ""), NOT_HANDED[outcome].format(label=label),
+    chat, topic = str(record.get("chat_id") or ""), str(record.get("topic_id") or "")
+    reply_to = jctx.reply_to_message_id
+    if not reply_to and is_lead_topic(ctx.state_dir, topic, chat):
+        reply_to, _ = reply_root(ctx.state_dir, topic, chat)
+    gateway.messenger.send_message(jctx.profile, chat, NOT_HANDED[outcome].format(label=label),
                                    gateway.voice.key("butler-ask-" + outcome, record.get("key") or ""), voice=gateway.voice,
-                                   reply_to_message_id=jctx.reply_to_message_id)
+                                   reply_to_message_id=reply_to)
 
 
 def back_of(state_dir, butler_job_key) -> dict:
     """交回 (T1142): the topic a butler turn hands results back to, when ``butler_job_key`` is its turn on a topic's ask
     (turn source ``handover``) and that ask said ``back``: {topic, chat, message_id (the owner's message the topic's turn
-    began with), job_key, job_id, words (his words), ask}; {} otherwise. Read from the records alone: the butler's job, the
-    topic's job its origin names, and the ask's record (``record_path`` of that job's key)."""
+    began with), job_key, job_id, words (his words), ask}; {} otherwise. Project leads never open ``back_of`` links in
+    phase 1. Read from the records alone: the butler's job, the topic's job its origin names, and the ask's record."""
     state = Path(state_dir)
     job = find_job_record(state, str(butler_job_key or "")) or {}
     if turn_source.kind(job) != turn_source.HANDOVER:
@@ -459,39 +541,75 @@ def back_of(state_dir, butler_job_key) -> dict:
         return {}
     key = str(asker.get("key") or "")
     mine = read_object(record_path(state, key)) if key else {}
-    if not mine.get("back") or mine.get("topic_id") != topic:
+    chat = str(job.get("chat_id") or "")
+    if not chat:
+        chat = str(mine.get("chat_id") or "")
+    if not mine.get("back") or mine.get("topic_id") != topic or mine.get("from_lead") or is_lead_topic(state, topic, chat):
         return {}
-    return {"topic": topic, "chat": str(job.get("chat_id") or mine.get("chat_id") or ""), "message_id": said,
+    return {"topic": topic, "chat": chat, "message_id": said,
             "job_key": key, "job_id": int(asker.get("job_id") or 0), "ask": str(mine.get("ask") or ""),
             "words": owner_words(state, topic, said, key)}
 
 
+def _record_answer(state: Path, topic: str, said: str, butler_key: str, line: str, now: float) -> None:
+    """Persist the butler's receipt onto the asking turn's butler-asks record so the web workbench shows it in the
+    asking topic/lead timeline without touching history.jsonl or project inbox (never wakes the lead)."""
+    asker = find_job_record(state, said) if topic and said else None
+    ask_key = str((asker or {}).get("key") or "")
+    if not ask_key:
+        return
+    path = record_path(state, ask_key)
+    with resource_lock("butler-ask", str(path)):
+        if not path.exists():
+            return
+        mine = read_for_write(path)
+        if not mine or mine.get("topic_id") != topic:
+            return
+        if mine.get("answered_by") == butler_key and mine.get("answered_line") == line:
+            return
+        write_json(path, {**mine, "answered_at": now, "answered_line": line, "answered_by": butler_key},
+                   ensure_ascii=False, indent=2)
+
+
 def answered(gateway, job, ctx) -> None:
-    """After the butler's turn on a topic's ask (turn source ``handover``) ended done with its reply authorized: that reply,
-    cut, as one line in the asking topic's thread (``ANSWERED_LINE``), so what became of it is seen where it was asked; the
-    reply goes as the butler's turn saved it (rule 5), once a turn (the Bridge's own key). Never raises; nothing in a task
-    runner or without a butler to hand to (``enabled``)."""
+    """After the butler's turn on a topic's or project lead's ask (turn source ``handover``) ended done with its reply
+    authorized: that reply, cut, as one line in the asking topic's or lead's thread (``ANSWERED_LINE``), and saved on the
+    butler-asks record for the web workbench. Never writes to project inbox or history.jsonl (cannot wake the lead or
+    re-trigger handover). Never raises; nothing in a task runner or without a butler to hand to (``enabled``)."""
     if getattr(gateway.runtime, "in_runner", False) or not enabled():
         return
     try:
-        record = find_job_record(Path(ctx.state_dir), str(getattr(job, "message_id", "") or "")) or {}
+        state = Path(ctx.state_dir)
+        record = find_job_record(state, str(getattr(job, "message_id", "") or "")) or {}
         if (turn_source.kind(record) != turn_source.HANDOVER or record.get("status") != "done"
                 or not record.get("verified_reply_authorized")):
             return
-        topic, chat = turn_source.origin(record).get("topic", ""), str(record.get("chat_id") or "")
-        data = load_topic(Path(ctx.state_dir), topic) if topic else {}
-        root = str(data.get("root_id") or "")
-        if not root or data.get("chat_id") != chat:
-            return  # A topic with no thread of its own (or another chat's): the top level says it already.
+        origin = turn_source.origin(record)
+        topic, said, chat = origin.get("topic", ""), origin.get("message_id", ""), str(record.get("chat_id") or "")
+        root, same_chat = reply_root(state, topic, chat)
+        if not same_chat:
+            return
+        from_lead = is_lead_topic(state, topic, chat)
+        if not root and not from_lead:
+            return  # An ordinary topic with no thread of its own (or another chat's): the top level says it already.
         text = saved_reply(gateway, record)
         if not text:
             return
-        label = topic_label(Path(ctx.state_dir), topic) or topic[:8]
+        label = asker_label(state, topic, chat)
         line = ANSWERED_LINE.format(label=label, text=cut(" ".join(text.split()), ANSWERED_CHARS))
+        butler_key = str(record.get("key") or "")
+        _record_answer(state, topic, said, butler_key, line, time.time())
+        if not root:
+            return
         jctx = context_for_job(ctx, job)
+        send_kwargs = {"voice": gateway.voice, "reply_to_message_id": root}
+        if from_lead:
+            def on_sent(message):
+                remember_topic_message(state, topic, chat, message)
+                route_message(state, chat, message, topic, holder=topic)
+            send_kwargs["on_sent"] = on_sent
         gateway.messenger.send_message(jctx.profile, chat, line,
-                                       gateway.voice.key("butler-answered", str(record.get("key") or "")),
-                                       voice=gateway.voice, reply_to_message_id=root)
+                                       gateway.voice.key("butler-answered", butler_key), **send_kwargs)
     except Exception as exc:  # noqa: BLE001 - the top level has the answer all the same
         gateway.runtime.log(f"butler ask answer not told job=#{getattr(job, 'job_id', '?')}: "
                             f"{type(exc).__name__}: {str(exc)[:160]}")
