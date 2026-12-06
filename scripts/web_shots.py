@@ -76,7 +76,9 @@ EXTRA = {"pins": "/", "pinlist": "/topics", "assist": "/settings/config", "proxy
          "projects": "/projects", "search": "/search", "new": "/new", "topics": "/topics",
          "settings": "/settings",  # Shot only when named. 设置 itself: a list on a phone (U27), its first tab on a computer.
          # 群里的话题 (v61, U36): the sidebar's 群聊 and the board, the phone's 话题 page, a group's topics, a group's topic page (demo_groups).
-         "groups": "/", "grouplist": "/topics", "groupone": "/topics?group=" + GROUP_KEY, "grouptopic": "/topics/" + "b" * 32}
+         "groups": "/", "grouplist": "/topics", "groupone": "/topics?group=" + GROUP_KEY, "grouptopic": "/topics/" + "b" * 32,
+         # 专项简报（时间轴、预计与实际、token 表），和停住的话题（结论带里的恢复按钮）：手机上都出过框、被裁过
+         "brief": f"/projects/{PID}/brief", "stopped": "/topics/" + "5" * 32}
 FOCUS = {"tidy": ".td-panel", "rail": ".br-del", "usage_table": ".us-table", "rules": "#ws-rules", "turns": "#ws-turns"}  # What of the page is shot (scrolled to).
 # Done on the page before it is shot: 账号与额度 opens the gateway's pool (folded by default) to show its rows under the averages.
 PREPARE = {"quota": "() => { for (const row of document.querySelectorAll('.mq-fold')) { if (row.textContent.includes('Claude 网关')) row.click(); } }",
