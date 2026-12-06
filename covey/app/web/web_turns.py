@@ -23,6 +23,11 @@ the checkpoint's plan, the token figures, the time it took and the notes of the 
 - ``failure`` (data contracts v4, v10, v33): why the turn did not succeed and what next (core/failure.py failure_view), with what the
   page needs to act as the task card's buttons do (``failure_of``): each button's words, how the page carries it out, and a pending
   automatic retry.
+- ``source`` and ``auto`` (data contract v78): what started the turn (core/turn_source.py ``kind``; for an older job without the
+  field, what its message id says: ``LEGACY_SOURCES``), on the owner's line and on the answer alike, and whether the Bridge started it
+  rather than the owner's words (``AUTO_SOURCES``: 周期任务, 到点回来看和长命令的叫醒, 叫醒负责人). An owner line the Bridge wrote
+  (``SYSTEM_SOURCES``) also gets a one-line ``display`` (``system_words``), so a page that draws it as the owner's still shows one
+  short line, not the instructions written to the model (``put_source``).
 
 A field is left out when nothing is known; the page draws what it gets. Nothing here reads more than the trace file and the checkpoint of
 one turn, and never raises."""
@@ -39,6 +44,7 @@ from covey.cards import facts
 from covey.core import criteria, failure
 from covey.core.butler import LEAD, LEAD_OFF, traits_of
 from covey.core.checkpoint import artifact_key, artifact_paths, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
+from covey.core import projects, revisits, turn_source
 from covey.core.checkpoint import current as current_checkpoint
 from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
@@ -57,6 +63,16 @@ FULL_STEPS_BYTES = 1_500_000
 FULL_NOTES_MAX = 400
 FULL_NOTES_BYTES = 250_000
 RUNNING_STEP = 10  # Seconds: the 用时 of a running turn moves by this much.
+# What started a turn, as the page is told (``source``): every kind but the owner's own words, which need no word.
+WEB_SOURCES = turn_source.KINDS - {turn_source.OWNER}
+AUTO_SOURCES = frozenset({turn_source.SCHEDULE, turn_source.BRIDGE_WAKE, turn_source.WAKE})  # Started by the Bridge, not by words.
+SYSTEM_SOURCES = AUTO_SOURCES | {turn_source.HANDOVER}  # Their owner line is the Bridge's writing: one short line on the page.
+# A job written before turn_source, by its message id: the revisit and 长命令 wake-ups, a lead's wake-up.
+LEGACY_SOURCES = ((revisits.PREFIX, turn_source.BRIDGE_WAKE), ("bg-wake-", turn_source.BRIDGE_WAKE),
+                  (projects.WAKE_PREFIX, turn_source.WAKE))
+BRIDGE_WAKE_HEAD = re.compile(r"^\[Bridge (?:叫醒|唤醒)\]\s*")
+REVISIT_HEAD = "到了上一轮约定的回看时间，要看的是："
+SYSTEM_LINE_CHARS = 80
 LABEL_CHARS = 80
 CHECKPOINT_TITLE = "更新检查点"  # core/trace.py CHECKPOINT_STEP: a command that writes the task's checkpoint.
 DETAIL_CHARS = 400
@@ -558,3 +574,45 @@ def event_words(text) -> str:
     if len(head) >= 4 and head[1] == "的任务" and head[3] in RESULT_WORDS:
         return f"{head[0]} {RESULT_WORDS[head[3]]}"
     return ""
+
+
+def source_of(job, message_id="") -> str:
+    """What started a turn, for the page: ``job``'s turn_source kind when it has one (owner's words: ''), else what the message id
+    (the job's, or ``message_id`` of a history line without a job) says of an older job (``LEGACY_SOURCES``), else ''."""
+    kind = turn_source.kind(job) if isinstance(job, dict) else turn_source.LEGACY
+    if kind in WEB_SOURCES:
+        return kind
+    if kind != turn_source.LEGACY:
+        return ""
+    mid = str(message_id or (job.get("message_id") if isinstance(job, dict) else "") or "")
+    return next((source for prefix, source in LEGACY_SOURCES if mid.startswith(prefix)), "")
+
+
+def system_words(source, text) -> str:
+    """The one line the page shows for an owner line the Bridge wrote: its first line without the ``[Bridge 叫醒]`` head, a
+    revisit's as 到点回来看：<what to look at>, cut to SYSTEM_LINE_CHARS with an ellipsis."""
+    first = next((line.strip() for line in str(text or "").splitlines() if line.strip()), "")
+    first = BRIDGE_WAKE_HEAD.sub("", first)
+    if first.startswith(REVISIT_HEAD):
+        first = "到点回来看：" + first[len(REVISIT_HEAD):].strip()
+    elif source == turn_source.WAKE and not first:
+        first = "叫醒负责人"
+    return first if len(first) <= SYSTEM_LINE_CHARS else first[:SYSTEM_LINE_CHARS - 1] + "…"
+
+
+def put_source(turn, job, message_id="") -> None:
+    """Write ``source`` and ``auto`` on ``turn`` (an owner line or an answer) from ``job`` (or the line's ``message_id``), or take
+    them off when nothing is known (a cached turn read again); an owner line the Bridge wrote also gets its one-line ``display``."""
+    source = source_of(job, message_id)
+    if not source:
+        turn.pop("source", None)
+        turn.pop("auto", None)
+        return
+    turn["source"] = source
+    if source in AUTO_SOURCES:
+        turn["auto"] = True
+    else:
+        turn.pop("auto", None)
+    if turn.get("role") == "owner" and source in SYSTEM_SOURCES:
+        turn["display"] = system_words(source, turn["body"])
+

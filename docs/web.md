@@ -810,6 +810,16 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **发件操作 `bg_stop`**：`POST /api/outbox` 发 `{kind: "bg_stop", topic_key, payload: {bg_id}}`（`bg_id` 格式 `bg-` 后跟 6 到 16 位十六进制字符）。Bridge 校验发送方为主私聊话题后调用 `BgCommands.stop_command(topic_id, bg_id)`，经四项进程身份核验（`boot_id`、PID、`start_ticks`、进程组）后再停掉对应进程组，对外部 `watch` 进程一律拒绝；完成后立即可经 `web-touch` 推回最新话题快照。
 - **前端绘制与兼容**：网页看板右栏在「Covey 定时回看」上方展示「本机长命令」卡片，话题页总览将长命令与定时回看并列放在「在等什么」下，展示标签、已跑时间、日志大小、最后写入活跃度与命令/日志简短路径；前端同时检查 `settings.ops` 包含 `bg_stop` 且条目 `can_stop === true` 才显示「停掉」按钮（外部 `watch` 进程绝不显示按钮）。新字段与新操作均可选，旧网页忽略 `bg_commands`，面对旧版 Bridge 时自动隐藏「停掉」按钮。
 
+### 数据约定 v78：轮次来源与事件小类
+
+让网页分得清“你说的”和“Covey 自己起的”，不再按正文开头猜：
+
+- **轮次可选字段 `source` 和 `auto`**：你说的那一行和回答都带。`source` 取任务记录里的轮次来源（`core/turn_source.py`：`handover`、`relay`、`lead`、`wake`、`answer`、`answer_for`、`schedule`、`bridge_wake`、`collab_ask`、`collab_reply`）；你自己说的不带。没有轮次来源的旧任务按消息 id 推断（`revisit-`、`bg-wake-` 是 `bridge_wake`，`lead-` 是 `wake`），推不出就不带。周期任务、到点回来看和长命令的叫醒、叫醒负责人这几种是 Covey 自己起的，另带 `auto: true`。
+- **Covey 写的那一行带一行 `display`**：周期任务、叫醒和话题转给管家那一轮的用户行，`display` 是一行字（回看写“到点回来看：要看什么”），记录里的原文不变。
+- **事件行可选字段 `event`**：`wake`（负责人调度）、`dispatch`（负责人派出了）、`member_end`（成员话题做完了）、`handover`（转交回执）、`collab_helper`（协助方回执）。
+- **大厅不拿负责人的事件行占名额**：大厅取负责人那一路时滤掉 `role` 为 `event` 的行（页面本来也不画），专项页照旧取调度行和转交回执行。
+- **前端绘制与兼容**：Covey 自己起的那一行画成对话里一行灰字，不画成你的气泡；没有 `source` 的旧行按正文开头兜底（`[Bridge 叫醒]`、`[Bridge 唤醒]`、`⏰ 周期任务`、`⚡ 周期任务`，或首行 `↪ … 转给管家`），因为更早的轮次不会再推。大厅里你说的话只配给它自己那条回答（`buildRoom` 算的 `answer_key`），管家还没答完时插进来的负责人回答或话题结论不再认领它。新字段都是可选的：旧网页忽略它们，旧 Covey 不带时网页走兜底。
+
 ### 协作与三层记忆
 
 本节已实现（数据约定 v31），默认开启（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。协作未启用或 Bridge 未装配 `collab` 部件时，不读 `collab/`、不推 `collab` 条目、一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -931,5 +941,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v75 | 对话区待执行气泡与排队消息原地修改（[数据约定 v75](#数据约定-v75对话区待执行气泡与排队消息原地修改)）：`queued_jobs` 正文上限提升至 4000 字并新增可选 `truncated`、`attachments`、`body_empty`；发件多 `queue_edit`（`{job_id, text}`）支持在任务启动前原地更新内容并保留队列顺序、附件块与同步飞书任务卡；前端改为对话区底部待执行气泡与可放大原地编辑器，按 `settings.ops` 自动探测旧版 Bridge 兼容降级 |
 | v76 | 单调版本同步、删除墓碑、首屏轻快照与增量冷启（[数据约定 v76](#数据约定-v76单调版本同步删除墓碑首屏轻快照与增量冷启)）：同步条目与删除新增单调 `ver` 防旧批覆盖；删话题联删 `turns` / `questions` 并写 `sync_tombstones` 经快照与轮次增量下发 `deleted`；补 `idx_turns_ended_at` 索引；`compact=1` 首屏保留全部话题键并剥离重字段，IndexedDB v3 持久化游标支持增量冷启与换库自动回退 |
 | v77 | 本机长命令展示与停掉（[数据约定 v77](#数据约定-v77本机长命令展示与停掉)）：话题条目新增可选 `bg_commands`（含纯 `os.stat` 的日志活跃度与 `can_stop` 标记），发件新增 `bg_stop` 经四项核验停进程组并拒绝停外部 `watch` 进程；前端在看板右栏与话题页「在等什么」区域并列展示长命令与定时回看，均可选并向后兼容 |
+| v78 | 轮次来源与事件小类（[数据约定 v78](#数据约定-v78轮次来源与事件小类)）：你说的那一行和回答多可选 `source`（任务记录里的轮次来源，旧任务按消息 id 推断）和 `auto`（Covey 自己起的），Covey 写的用户行多一行 `display`，事件行多可选 `event`；大厅取负责人那一路时滤掉事件行；前端把 Covey 起的那一行画成一行灰字，大厅按 `answer_key` 配对你说的话和回答 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

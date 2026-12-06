@@ -59,6 +59,8 @@ export type RoomTurn = TurnView & {
   routeView?: RouteView;
   /** 你说的这句最后到了哪些话题、负责人（专项页按负责人筛） */
   targets?: string[];
+  /** 你说的这句配给哪一条回答（分组按它配，不按相邻）：它所在对话里紧跟着的那条回答的 key；还没有回答时是空串，单独成组 */
+  answer_key?: string;
 };
 
 const LIVE_PROJECT = new Set<string>(['在做', '等你', '停住', '收起']);
@@ -184,6 +186,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
           row.route = routeWords(answer?.handed);
           row.targets = (answer?.handed ?? []).map((h: HandedTarget) => h.key);
           row.routeView = { via: 'butler', to: row.targets };
+          row.answer_key = answerKey(list, i);
         }
         out.push(row);
       } else if (lead) {
@@ -193,6 +196,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
           row.route = `→ ${leadName(lead.title)}`;
           row.targets = [key];
           row.routeView = { to: [key] };
+          row.answer_key = answerKey(list, i);
         }
         out.push(row);
       } else if (t.role !== 'owner' && t.relayed_at && topics.has(key)) {
@@ -235,6 +239,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
     const at: number = Date.parse(o.created_at) / 1000 || 0;
     const row: RoomTurn = { ...synth(`ob-${o.op_id}`, o.topic_key, at, 'sent', text), role: 'owner' };
     row.ref = o.topic_key;
+    row.answer_key = '';  // 话题对它的回答是一条结论行，不认领这句：单独成组
     row.route = `→ ${t?.number ? `T${t.number}` : t?.title ?? '话题'}`;
     row.targets = [o.topic_key];
     row.routeView = { to: [o.topic_key] };
@@ -323,6 +328,11 @@ export function roomQuestion<Q>(lead: boolean, own: { question?: Q | null; outbo
   const mine: OutboxView[] = own?.outbox ?? [];
   const seen = new Set<string>(mine.map((o: OutboxView) => o.op_id));
   return { question: own?.question ?? null, ops: [...mine, ...roomOutbox.filter((o: OutboxView) => !seen.has(o.op_id))] };
+}
+
+/** 一个对话（按 seq 排好）里第 i 行你说的话该配的回答：它后面第一条回答（role agent）的 key，没有就是空串 */
+function answerKey(list: TurnView[], i: number): string {
+  return list.slice(i + 1).find((x: TurnView) => x.role === 'agent')?.key ?? '';
 }
 
 function synth(key: string, topic: string, at: number, kind: 'project' | 'question' | 'sent', body: string): RoomTurn {

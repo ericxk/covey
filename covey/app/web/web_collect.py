@@ -531,7 +531,7 @@ def wake_entry(woke, said, at, started) -> dict:
     if not first and started:
         first = "派出了 " + "、".join((f"T{each['number']} " if each.get("number") else "") + str(each.get("title") or "") for each in started)
     line = first if len(first) <= WAKE_LINE_CHARS else first[:WAKE_LINE_CHARS - 1] + "…"
-    data = {"role": "event", "body": "负责人调度：" + (line or "看了一眼收件箱，没有动作"), "status": "done", "job_id": "",
+    data = {"role": "event", "event": "wake", "body": "负责人调度：" + (line or "看了一眼收件箱，没有动作"), "status": "done", "job_id": "",
             "started_at": at, "ended_at": at, "artifacts": [],
             "wake": {"why": why or "Bridge 唤醒", "text": text if len(text) <= WAKE_TEXT_CHARS else text[:WAKE_TEXT_CHARS] + "…"}}
     if started:
@@ -1341,7 +1341,7 @@ class Collector:
             before = [turn["seq"] for turn in turns if (turn.get("started_at") or 0) <= at]
             seq = min(max(before, default=min(turn["seq"] for turn in turns)), last)
             words = f"正在协助 {label}" if live else f"已协助 {label}" if helped else f"没能协助 {label}"
-            out.append((str(record["id"]), {"topic_key": topic, "seq": seq, "role": "event", "body": f"{words}（看这次协作）",
+            out.append((str(record["id"]), {"topic_key": topic, "seq": seq, "role": "event", "event": "collab_helper", "body": f"{words}（看这次协作）",
                                             "status": "running" if running else "done", "job_id": "", "started_at": int(at),
                                             "ended_at": 0 if running else int(at), "artifacts": [],
                                             "collab": {"key": str(record["id"]), "role": "helper"}}))
@@ -1803,6 +1803,7 @@ class Collector:
                 turn["started_topics"] = wakes[job_key(entry_job.get("message_id"), entry_job.get("job_id"))]
             if entry_job is not None and data.get("role") == "agent":
                 self.room_fields(state, turn, entry_job, butler=butler, lead=project is not None)
+                web_turns.put_source(turn, entry_job)
             out.append(turn)
         if job is not None:
             out.append(self.live_turn(state, topic, total + 1, job, wakes, now, butler=butler))
@@ -1816,6 +1817,7 @@ class Collector:
             fail = web_turns.failure_of(latest)
             if fail:  # A stop the owner did not make (官方拒绝, a guard) did not succeed either (data contract v10).
                 ended["failure"], ended["status"] = fail, "failed"
+            web_turns.put_source(ended, latest)
             self.mark_collab(ended, latest.get("message_id"))
             out.append(ended)
         elif (records and records[-1].get("status") == "cancelled" and records[-1].get("never_started")
@@ -1875,6 +1877,7 @@ class Collector:
         self._attach_owner_source_op(data, row, job, own=bool(own))
         prompt = str(job.get("prompt_text") or "") if own else ""
         self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root)
+        web_turns.put_source(data, job if own else None, row.get("message_id"))
         self.spoke(data, row, job, topic)
         web_pairing.put_images(data, row.get("images"))
         self.merge_edit(data, str(row.get("message_id") or ""), by_message)
@@ -2071,6 +2074,7 @@ class Collector:
                     own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
                     self._attach_owner_source_op(data, row, job, own=bool(own))
                     self.said(data, row, asked, prompt=str(job.get("prompt_text") or "") if own else "")
+                    web_turns.put_source(data, job if own else None, row.get("message_id"))
                     web_pairing.put_images(data, row.get("images"))
                     web_pairing.put_answers(data, answered, job, True)
                     self.mark_collab(data, row.get("message_id"), prompt=True)
@@ -2105,10 +2109,10 @@ class Collector:
                 continue
             at = next((board_read.started_at(job) for job in records if job_key(job.get("message_id"), job.get("job_id")) == key), 0)
             words = "、".join((f"T{each['number']} " if each["number"] else "") + each["title"] for each in started)
-            out.append((at, {"role": "event", "body": "负责人派出了 " + words, "status": "done", "job_id": "", "started_at": at, "ended_at": at,
+            out.append((at, {"role": "event", "event": "dispatch", "body": "负责人派出了 " + words, "status": "done", "job_id": "", "started_at": at, "ended_at": at,
                              "artifacts": [], "started_topics": started}, None))
         for at, words in self.member_ends(state, project):
-            out.append((at, {"role": "event", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
+            out.append((at, {"role": "event", "event": "member_end", "body": words, "status": "done", "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}, None))
         out.extend(self.butler_ask_entries(state, topic))
         out.sort(key=lambda entry: entry[0])
         return out
@@ -2127,6 +2131,7 @@ class Collector:
             at = item["at"]
             out.append((at, {
                 "role": "event",
+                "event": "handover",
                 "body": item["line"],
                 "status": "done",
                 "job_id": "",
@@ -2311,6 +2316,7 @@ class Collector:
             turn["started_topics"] = started
         if butler:  # What it handed on so far (a running butler turn: its line under the owner's words, before it ends).
             self.room_fields(state, turn, job, butler=True)
+        web_turns.put_source(turn, job)
         return turn
 
     # -- projects -------------------------------------------------------------------------------------------------------

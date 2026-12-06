@@ -122,7 +122,7 @@ export class RoomReads {
           ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
               order by u.seq desc limit ${ROOM_LEAD}`)
           : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc) as rn
-              from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
+              from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') and u.role <> 'event' ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
         this.db.execute(sql`select ${cols} from turns u
             where ${RELAYED}${scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``} ${fresh} order by ${RELAYED_AT} desc limit ${ROOM_RELAYED}`),
         this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
@@ -225,7 +225,7 @@ export class RoomReads {
         parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${butler ?? ''}${olderThan}${at} order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
         parts.push(sql`(select x.key, x.room_at from (select u.key, ${ROOM_AT} as room_at,
             row_number() over (partition by u.topic_key order by ${ROOM_AT} desc, u.key desc) as rn
-          from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead')${olderThan}${at}) x where x.rn <= ${cap})`);
+          from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') and u.role <> 'event'${olderThan}${at}) x where x.rn <= ${cap})`);
       } else {
         // 管家交给这位负责人的那几轮：你说的那句和回答各按自己的时刻排（往前翻的起点是页面上最早那条的时刻，配对的那句不能比它早还不算进这一页）
         if (butler && scope.lead) {

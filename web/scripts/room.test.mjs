@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as R from '../client/src/cv/room.ts';
+import * as C from '../client/src/cv/collab.ts';
 
 const B = 'butler';
 const L = 'lead1';
@@ -271,4 +272,35 @@ test('回你哪句：摘前 24 个字，去掉引用、代码、图和链接网�
   assert.equal(replyExcerpt('> 别人的话\n看 [T12](covey:abc) 的 `日志` ![图](x.png)'), '看 T12 的 日志');
   assert.equal(replyExcerpt('一二三四五六七八九十一二三四五六七八九十一二三四五六'), '一二三四五六七八九十一二三四五六七八九十一二三四…');
   assert.equal(replyExcerpt('```\ncode\n```'), '');
+});
+
+test('大厅配对：你的话只配给它自己的回答；管家没答完时插进来的负责人回答、话题结论不认领它，它也不会不见', () => {
+  const turns = [
+    turn(B, 1, 'owner', 200),
+    turn(L, 1, 'owner', 190, { by: 'owner' }),
+    turn(L, 2, 'agent', 201),
+    turn(T, 3, 'agent', 202, { relayed_at: 207 }),
+    turn(B, 2, 'agent', 230),
+  ];
+  const rows = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  assert.equal(rows.find((r) => r.key === `${B}:1`).answer_key, `${B}:2`);
+  assert.equal(rows.find((r) => r.key === `${L}:1`).answer_key, `${L}:2`);
+  const groups = C.groupTurns(rows.filter((r) => !r.synth));
+  const shape = groups.map((g) => [g.owner.map((o) => o.key), g.agent?.key ?? null]);
+  // 管家那句不被负责人回答和话题结论认领：先单独一组；负责人那句配负责人的回答；管家的回答到了单独一组
+  assert.deepEqual(shape, [[[`${B}:1`], null], [[`${L}:1`], `${L}:2`], [[], `${T}:3`], [[], `${B}:2`]]);
+  // 每句你说的话都还在
+  assert.equal(groups.flatMap((g) => g.owner).length, 2);
+  // 话题页（没有 answer_key）照旧和紧跟着的回答配
+  const topicGroups = C.groupTurns([turn(T, 1, 'owner', 1), turn(T, 2, 'agent', 2)]);
+  assert.deepEqual(topicGroups.map((g) => [g.owner.length, g.agent?.key]), [[1, `${T}:2`]]);
+});
+
+test('大厅里发给普通话题的那句（发件行）单独成组，不被话题的结论行吞掉', () => {
+  const outbox = [{ op_id: 'o9', kind: 'say', topic_key: T, state: 'done', created_at: new Date(300 * 1000).toISOString(), payload: { text: '接着看密度' } }];
+  const rows = R.buildRoom({ turns: [turn(T, 4, 'agent', 310, { relayed_at: 320 })], outbox, snap, butler: B });
+  const sent = rows.find((r) => r.synth === 'sent');
+  assert.equal(sent.answer_key, '');
+  const groups = C.groupTurns(rows.filter((r) => r.synth !== 'project' && r.synth !== 'question'));
+  assert.deepEqual(groups.map((g) => [g.owner.map((o) => o.key), g.agent?.key ?? null]), [[['ob-o9'], null], [[], `${T}:4`]]);
 });

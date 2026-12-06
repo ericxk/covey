@@ -13,6 +13,7 @@ import {
 } from '@shared/collab';
 import { leadName, members, type Member, type RoomTurn } from './room';
 import { mentionKeys } from './mention';
+import { asSystemEvent, isSystemOwner } from './systemTurn';
 
 /** 点名框里的一位：参与者 + 界面上的名字 */
 export interface Candidate extends Participant {
@@ -489,28 +490,45 @@ export interface Group {
   n: number;
 }
 
+/** 大厅里这句话该配给的回答（buildRoom 算好的 answer_key）；话题页的行没有这个字段，照旧和紧跟着的回答配 */
+const answerOf = (t: TurnView): string | undefined => (t as RoomTurn).answer_key;
+
 export function groupTurns(rows: TurnView[]): Group[] {
   const out: Group[] = [];
   let owner: TurnView[] = [];
   let n = 0;
+  const flush = (): void => {
+    if (owner.length) out.push({ owner, agent: null, n: 0 });
+    owner = [];
+  };
   for (const t of rows) {
     const synth: string | undefined = (t as RoomTurn).synth;
     // v19：用户编辑的那一行已经并进原消息那一行，不再单画
     if (t.role === 'owner') {
-      if (!t.merged) owner.push(t);
-    } else if (t.role === 'event') {
-      if ((synth === 'collab' || synth === 'receipt') && owner.length) {
-        out.push({ owner, agent: null, n: 0 });
-        owner = [];
+      if (t.merged) continue;
+      // v78：Covey 自己起的这一轮（周期任务、叫醒、转给管家）不是你说的话，画成一行事件，不画成你的气泡
+      if (isSystemOwner(t)) {
+        flush();
+        out.push({ owner: [], agent: asSystemEvent(t), n: 0 });
+        continue;
       }
+      owner.push(t);
+    } else if (t.role === 'event') {
+      if ((synth === 'collab' || synth === 'receipt') && owner.length) flush();
       out.push({ owner: [], agent: t, n: 0 });
     } else {
+      // 大厅：管家还没答完时插进来别人的回答或话题结论，不认领你刚说的话；那几句先单独成组，排在它前面
+      const others: TurnView[] = owner.filter((o: TurnView) => answerOf(o) !== undefined && answerOf(o) !== t.key);
+      if (others.length) {
+        out.push({ owner: others, agent: null, n: 0 });
+        owner = owner.filter((o: TurnView) => !others.includes(o));
+      }
       n += 1;
       out.push({ owner, agent: t, n });
       owner = [];
     }
   }
-  if (owner.length) out.push({ owner, agent: null, n: 0 });
+  flush();
   return out;
 }
 

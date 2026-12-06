@@ -268,7 +268,7 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 77)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 78)
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
@@ -279,13 +279,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v77)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v78)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v77)",
-                                                 "web contract: page reports v59 (this Bridge v77)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v78)",
+                                                 "web contract: page reports v59 (this Bridge v78)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 
@@ -2467,6 +2467,38 @@ class ExtrasTest(WebCase):
         member_wait = app_collect.topic_view("waiting", kind="topic", by_member=True)
         self.assertEqual((member_wait["group"], member_wait["pressing"], member_wait["live"]), ("act", False, True))
 
+    def test_turns_the_bridge_started_say_so_and_are_not_the_owners_words(self):
+        """Data contract v78: a turn the Bridge started (到点回来看, 长命令结束的叫醒) has its owner line and its answer say
+        ``source`` and ``auto``, and the owner line a one-line ``display`` instead of the instructions written to the model; an older
+        job without ``turn_source`` is known by its message id. The owner's own words say nothing of the kind."""
+        from covey.app.panels import revisits as revisit_panel
+        from covey.core import revisits as revisit_records
+        write_topic(self.state, topic_id=TOPIC, chat_id=CHAT, harness_id="codex", topic_number=7, origin={"title": "盯 CI"})
+        history = self.state / "topics" / TOPIC / "history.jsonl"
+        wake_mid, bg_mid = revisit_records.PREFIX + "cccc-1-0", "bg-wake-cccc-1"
+        bridge = turn_source.make(turn_source.BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE, origin={"chat": CHAT, "topic": TOPIC})
+        write_job(self.state, f"k-{TOPIC[:4]}-1", topic_id=TOPIC, chat_id=CHAT, job_id=1, status="done", message_id="om_ci",
+                  timings={"received": T0 - 300})
+        write_job(self.state, f"k-{TOPIC[:4]}-2", topic_id=TOPIC, chat_id=CHAT, job_id=2, status="done", message_id=wake_mid,
+                  turn_source=bridge, timings={"received": T0 - 200})
+        write_job(self.state, f"k-{TOPIC[:4]}-3", topic_id=TOPIC, chat_id=CHAT, job_id=3, status="done", message_id=bg_mid,
+                  timings={"received": T0 - 100})
+        append_history(history, "user", "帮我盯一下 CI", {"message_id": "om_ci"})
+        append_history(history, "assistant", "好，我约了回看", {"job_id": 1})
+        append_history(history, "user", revisit_panel.WAKE.format(look="CI 跑完没有"), {"message_id": wake_mid})
+        append_history(history, "assistant", "CI 还在跑", {"job_id": 2})
+        append_history(history, "user", "[Bridge 叫醒] 长命令 bg-1a2b 结束了\n先看日志。", {"message_id": bg_mid})
+        append_history(history, "assistant", "日志看完了", {"job_id": 3})
+        self.sync.push_once(T0)
+        turns = sorted((item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == TOPIC), key=lambda turn: turn["seq"])
+        shown = [(turn["role"], turn.get("source"), turn.get("auto"), turn.get("display")) for turn in turns]
+        self.assertEqual(shown, [
+            ("owner", None, None, None), ("agent", None, None, None),
+            ("owner", "bridge_wake", True, "到点回来看：CI 跑完没有"), ("agent", "bridge_wake", True, None),
+            ("owner", "bridge_wake", True, "长命令 bg-1a2b 结束了"), ("agent", "bridge_wake", True, None),
+        ])
+        self.assertTrue(turns[2]["body"].startswith("[Bridge 叫醒]"), "the history keeps the words; only the display is one line")
+
     def test_a_topic_waiting_for_start_says_what_it_waits_for_and_runs_with(self):
         """2026-11-21 T622, a reply to a node's alert whose task waited 21 minutes for 开始 on its launch card: the page said
         等你 · 第 1 轮 over 再早的 1 轮网页上没有载入 and 第 2 轮 · 排队中… (the topic's ``round`` counted the task, no turn stood for
@@ -2861,6 +2893,26 @@ class LeadTest(WebCase):
         self.assertEqual(started, [{"key": OTHER, "number": 831, "title": "页面改版", "harness": "claude"}])
         self.assertEqual([turn["seq"] for turn in turns], list(range(1, len(turns) + 1)))
         self.assertNotIn(("topic", OTHER + "x"), by)
+
+    def test_the_leads_lines_say_who_started_them_and_what_kind_of_event_they_are(self):
+        """Data contract v78: the lead's wake-up turn meant for the owner is its answer and says ``source`` wake and ``auto``; the
+        folded wake-up line, the member's end and the topics it started are events of their kinds; the owner's words say nothing."""
+        now = self.conversation()
+        project_lead.add_receipt(self.state, PID, "thread_end", "T831 的任务 #831 完成：改完了", thread=OTHER, at=now)
+        with mock.patch.object(app_collect.project_loop, "report_rows", return_value=[{"kind": "report", "text": "已派出 T831"}]):
+            self.sync.push_once(T0)
+        turns = sorted((item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == LEAD), key=lambda turn: turn["seq"])
+        owner = next(turn for turn in turns if turn["role"] == "owner")
+        self.assertNotIn("source", owner)
+        reported = next(turn for turn in turns if turn["body"] == "已派出 T831")
+        self.assertEqual((reported["role"], reported.get("source"), reported.get("auto")), ("agent", "wake", True))
+        answer = next(turn for turn in turns if turn["body"] == "好，我先拆一下")
+        self.assertNotIn("auto", answer)
+        self.assertEqual(sorted(turn.get("event") for turn in turns if turn["role"] == "event"), ["member_end"])
+        self.sync.collector.touch(LEAD)
+        self.sync.push_once(T0 + 1)  # Told nothing: the wake-up turn is a folded line of kind wake.
+        folded = [item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == LEAD and item["data"].get("wake")]
+        self.assertTrue(folded and all(turn.get("event") == "wake" for turn in folded), folded)
 
     def test_a_wake_up_reply_the_lead_meant_for_the_owner_is_its_answer(self):
         self.conversation()

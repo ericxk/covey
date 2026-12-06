@@ -429,3 +429,31 @@ test('认定的对象：负责人对话是负责人，话题页是这个话题�
   const desk = C.plan(base());
   assert.equal(C.strayed(L1, desk, snap, B), '没发出：这句话该交给 夜航改版 负责人，算出来却是交给 管家。请刷新页面再发');
 });
+
+test('Covey 自己起的那一行（v78 source，或旧行按开头认）画成一行事件，不当你说的话，也不吞掉前面你说的', () => {
+  const S = 'k700';
+  const turns = [
+    turn(S, 1, 'owner', 100),
+    turn(S, 2, 'agent', 105),
+    turn(S, 3, 'owner', 200, { source: 'bridge_wake', auto: true, body: '[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：CI 跑完没有\n先看现在的状态。', display: '到点回来看：CI 跑完没有' }),
+    turn(S, 4, 'agent', 205),
+    turn(S, 5, 'owner', 300, { body: '[Bridge 叫醒] 长命令 bg-1a2b 结束了' }),
+    turn(S, 6, 'agent', 305),
+    turn(S, 7, 'owner', 400, { source: 'handover', body: '↪ T12 转给管家\n你在 T12 说：帮我开个专项', display: '↪ T12 转给管家' }),
+  ];
+  const groups = C.groupTurns(turns);
+  assert.deepEqual(groups.map((g) => [g.owner.map((o) => o.seq), g.agent?.role ?? null, g.agent?.body ?? null]), [
+    [[1], 'agent', 'k700-2'],
+    [[], 'event', '到点回来看：CI 跑完没有'],
+    [[], 'agent', 'k700-4'],
+    [[], 'event', '长命令 bg-1a2b 结束了'],
+    [[], 'agent', 'k700-6'],
+    [[], 'event', 'T12 转给管家'],
+  ]);
+  // 画成事件的那一行不能被认成转交回执（回执按 ↪ 开头认）
+  assert.equal(R.isHandoverReceipt(groups[5].agent), false);
+  // 你自己说的、answer 续接、经管家转来的都不算
+  assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { source: 'answer' })])[0].owner.length, 1);
+  assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { source: 'relay', by: 'butler' })])[0].owner.length, 1);
+  assert.equal(C.groupTurns([turn(S, 1, 'owner', 1, { body: '⏰ 周期任务「晨会」到点了（工作日 09:00）：看看昨天的进展' })])[0].agent?.role, 'event');
+});

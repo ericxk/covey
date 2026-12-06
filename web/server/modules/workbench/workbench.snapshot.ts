@@ -6,6 +6,8 @@ import { NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   artifactsOf,
+  TURN_EVENTS,
+  TURN_SOURCES,
   TURNS_LIMIT_MAX,
   type BriefAction,
   type ChecklistItem,
@@ -29,7 +31,9 @@ import {
   type TopicKind,
   type TopicView,
   type TurnImage,
+  type TurnEvent,
   type TurnRanWith,
+  type TurnSource,
   type TurnsResponse,
   type TurnView,
 } from '@shared/api.interface';
@@ -362,6 +366,10 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const handed: HandedTarget[] = handedOf(d.handed);
   if (handed.length) out.handed = handed;
   if (typeof d.relayed_at === 'number' && d.relayed_at > 0) out.relayed_at = d.relayed_at;
+  // v78：这一轮是谁起的（source）、是不是 Covey 自己起的（auto），事件行的小类（event）；只放行认得的值
+  if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
+  if (d.auto === true) out.auto = true;
+  if (typeof d.event === 'string' && (TURN_EVENTS as readonly string[]).includes(d.event)) out.event = d.event as TurnEvent;
   const ran: TurnRanWith = ranWithOf(d.ran_with);
   if (Object.keys(ran).length) out.ran_with = ran;
   return out;

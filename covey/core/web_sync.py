@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v77: topics carry optional ``bg_commands`` with stat-only
+# The data contract this Covey speaks (docs/web.md 数据约定 v78: an owner line and an answer carry optional ``source`` (what
+# started the turn, core/turn_source.py) and ``auto`` (the Bridge started it), an owner line the Bridge wrote a one-line
+# ``display``, and an event line its kind ``event``; v77: topics carry optional ``bg_commands`` with stat-only
 # ``log_activity`` and ``can_stop``, and outbox adds ``bg_stop`` calling BgCommands.stop_command with 4-point
 # verification while refusing external ``watch`` processes; v76: synced items and deletions carry a monotonic ``ver`` stamped at
 # disk-read start to guard out-of-order writes, topic deletion cascades turns/questions with sync tombstones, compact first-screen
@@ -54,7 +56,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 77
+CONTRACT_VERSION = 78
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
