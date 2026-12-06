@@ -61,16 +61,21 @@ class Feature:
     label: str
     batch: bool = False  # A refusal cools the feature on that Harness (BATCH); else only the item it was about.
     row: str = ""  # The feature whose 后台活最近一次 row its calls are kept under ('' its own).
+    max_effort: str = ""  # Optional upper bound on reasoning effort for latency-sensitive editing ('' keeps the setting's).
 
 
-TRACK, TIDY, BACKFILL, LEARN, IMPORT = "track", "tidy", "backfill", "learn", "import"
+TRACK, TIDY, BACKFILL, LEARN, IMPORT, REPLY_POLISH = "track", "tidy", "backfill", "learn", "import", "reply_polish"
 FEATURES = {
     TRACK: Feature("分流"),
     TIDY: Feature("整理专项", batch=True),
     BACKFILL: Feature("补话题要点", row=TIDY),  # Only inside a 整理 run (app/project/tidy_run.py), before it judges.
     LEARN: Feature("自动记记忆"),
     IMPORT: Feature("首次导入"),  # 全部导入 on the 首次导入 card (app/panels/first_import.py), the owner's click.
+    # Plain-language editing sits on the reply delivery path and does not benefit from heavy reasoning (xhigh thinking
+    # alone times out before emitting text), so cap heavy budgets to low while staying on the owner's Harness and model.
+    REPLY_POLISH: Feature("白话精修", max_effort="low"),
 }
+_HEAVY_EFFORTS = frozenset({"medium", "high", "xhigh", "max", "ultra"})
 # The web page's 后台活最近一次 lists these, in this order.
 SHOWN = (TRACK, TIDY, LEARN)
 NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
@@ -345,12 +350,17 @@ def claude_model(choice) -> str:
     return choice.follow or proposals.model()
 
 
-def effort_of(choice, model) -> str:
+def effort_of(choice, model, feature: str = "") -> str:
     """The budget a call through ``choice`` is asked at: the setting's, when it runs on that setting's model ('' otherwise:
-    the Harness's own). A native Harness's own CLI checks it again against its catalog (``choose``)."""
+    the Harness's own). Features that declare ``max_effort`` cap heavy budgets to that ceiling so delivery-path editing
+    does not spend its timeout thinking."""
+    cap = FEATURES[feature].max_effort if feature in FEATURES else ""
     if not choice.effort:
-        return ""
-    return choice.effort if not track_judge.bridge_one_shot(choice.backend, choice.ctx) or model == choice.follow else ""
+        return cap if (cap and not track_judge.bridge_one_shot(choice.backend, choice.ctx)) else ""
+    budget = choice.effort if not track_judge.bridge_one_shot(choice.backend, choice.ctx) or model == choice.follow else ""
+    if cap and budget in _HEAVY_EFFORTS:
+        return cap
+    return budget
 
 
 def failed_of(route_) -> Failed:
@@ -396,7 +406,7 @@ def ask(feature, system, data, *, topics, limit, cwd, manual=False, state=None,
             # model and budget against its catalog, backends/agy/judge.py, backends/codex/judge.py ``choose``).
             asked = claude_model(choice)
             raw = track_judge.ask(system, data, backend=choice.backend, ctx=choice.ctx, limit=limit, cwd=cwd,
-                                  model=asked, follow=choice.follow, effort=effort_of(choice, asked))
+                                  model=asked, follow=choice.follow, effort=effort_of(choice, asked, feature))
             track_judge.answer_text(raw)  # An error envelope is a failure of the call, with its reason.
         except Failed as exc:
             ms = round((time.monotonic() - started) * 1000)

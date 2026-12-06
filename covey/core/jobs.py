@@ -71,6 +71,9 @@ class BridgeReplyJob:
     session_id: str | None = None
     diff_artifact_path: str = ""
     diff_json_path: str = ""
+    # Archived pre-polish reply path and polish flag (app/turns/reply_polish.py); saved only when set.
+    raw_reply_artifact_path: str = _state("")
+    polished_reply: bool = _state(False)
     recent_questions: list[str] = field(default_factory=list)
     # History as seen at enqueue time. The worker must build prompts from this
     # snapshot, not from a fresh read: with a queue backlog, re-reading would
@@ -610,6 +613,10 @@ def record_bridge_job_state(
         payload["handoff"] = dict(job.handoff)
     if getattr(job, "top_message", ""):
         payload["top_message"] = job.top_message  # A retry and a recovery card react there (app/clicks/task_controls.py).
+    if getattr(job, "raw_reply_artifact_path", ""):
+        payload["raw_reply_artifact_path"] = str(job.raw_reply_artifact_path)
+    if getattr(job, "polished_reply", False):
+        payload["polished_reply"] = True
     resolved_sessions_dir = getattr(job, "sessions_dir", None) or sessions_dir
     if resolved_sessions_dir:
         payload["sessions_dir"] = str(resolved_sessions_dir)

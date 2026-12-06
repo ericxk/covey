@@ -1121,7 +1121,7 @@ class AssistExitTest(unittest.TestCase):
                     "app/patrol_rules.py", "core/patrol.py", "app/memory_candidates.py", "app/memory_harvest.py",
                     "core/harness_memory.py"):
             self.assertFalse((PACKAGE / rel).exists(), rel)
-        self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import"})
+        self.assertEqual(set(assist.FEATURES), {"track", "tidy", "backfill", "learn", "import", "reply_polish"})
         self.assertEqual(assist.SHOWN, ("track", "tidy", "learn"))
         for rel in ("app/turns/stuck_check.py", "app/memory/memory_tidy.py"):
             with self.subTest(rel=rel):
@@ -1135,7 +1135,8 @@ class AssistExitTest(unittest.TestCase):
     def test_every_feature_is_asked_through_the_exit(self):
         from covey.app import assist
         users = {"track": "app/butler/butler_tracks.py", "tidy": "app/project/tidy_run.py", "backfill": "app/project/project_sorter.py",
-                 "learn": "app/memory/memory_learn.py", "import": "app/panels/first_import.py"}
+                 "learn": "app/memory/memory_learn.py", "import": "app/panels/first_import.py",
+                 "reply_polish": "app/turns/reply_polish.py"}
         self.assertEqual(set(users), set(assist.FEATURES))
         for feature, rel in users.items():
             with self.subTest(feature=feature):

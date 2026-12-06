@@ -148,7 +148,9 @@ def say_outcome(delivery) -> bool:
         if placement.layout() == placement.TOPICS:
             return False
         reply = turn.verified_delivery
-        text = reply.text if reply is not None and saved_delivery_kind(reply, turn.verified_outcome) != "file" else ""
+        polished = getattr(delivery, "polished_text", None)
+        text = (polished if polished
+                else reply.text if reply is not None and saved_delivery_kind(reply, turn.verified_outcome) != "file" else "")
         line = outcome_words(ctx.state_dir, job_key(job.message_id, job.job_id), text, lead=role == placement.LEAD_ROLE)
         return bool(line) and delivery.cards.say_outcome(ctx, job, line)
     except Exception as exc:  # noqa: BLE001 - the card keeps its outcome line

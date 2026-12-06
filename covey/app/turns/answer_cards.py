@@ -597,7 +597,7 @@ def saved_answer_pages(ctx, job_id, status, reply, text, tail=(), head=(), bare=
     for one: the same preview on each, with which of them it is; ``link`` and ``finish`` as answer_pages takes them."""
     from covey.cards.pages import answer_pages
 
-    lead = answer_lead(reply.text)
+    lead = answer_lead(reply.text) if text.endswith(reply.text) else (answer_lead(text) or answer_lead(reply.text))
     label = topic_label(ctx.state_dir, ctx.topic_id) or f"#{job_id}"
     return answer_pages(optimize_markdown(text, step_headings=False),
                         bare_answer_summary(status, lead) if bare else answer_summary(label, status, lead), tail, head,
@@ -611,7 +611,7 @@ def saved_answer_card(ctx, job_id, status, reply, text, tail=(), head=(), bare=F
     of the saved reply, the topic and the turn's status alone, so each retry sends the same card under the
     same key. ``bare``: a butler turn that sent no card (app/butler/quiet_delivery.py QuietDelivery.bare), previewed without its task number
     (cards/review.py bare_answer_summary)."""
-    lead = answer_lead(reply.text)
+    lead = answer_lead(reply.text) if text.endswith(reply.text) else (answer_lead(text) or answer_lead(reply.text))
     label = topic_label(ctx.state_dir, ctx.topic_id) or f"#{job_id}"
     return answer_card(optimize_markdown(text, step_headings=False),
                        bare_answer_summary(status, lead) if bare else answer_summary(label, status, lead), tail, head)

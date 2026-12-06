@@ -12,7 +12,7 @@ from covey.cards.project_card import SEND_LABEL, TALK_KIND
 from covey.core import placement, projects
 from covey.app.launch.switch_handoff import topic_controls
 from covey.core.jobs import find_job_record, job_key, quick_held
-from covey.core.saved_results import saved_delivery_key, saved_delivery_kind
+from covey.core.saved_results import FILE_BYTES, display_saved_reply, saved_delivery_key, saved_delivery_kind
 from covey.feishu.transport import last_failure, set_failure
 
 # The line after a saved reply Feishu's audit refused even masked (feishu/delivery.py), sent as a file instead (#24).
@@ -47,11 +47,16 @@ class AnswerParts:
         # In a 话题区's thread it leads with the turn's status, T number and title instead.
         headed = not top and self.headed(row)
         head = saved_send.heads(top, headed, self.ask_block, self.answer_head)
+        authorized_text = display_saved_reply(turn.verified_delivery, turn.verified_outcome)
+        as_file = (len(delivery_text.encode("utf-8")) > FILE_BYTES if getattr(self, "polished_text", None)
+                   else saved_delivery_kind(turn.verified_delivery, turn.verified_outcome) == "file")
         outgoing = saved_send.plan(
             ctx, job.job_id, turn.status, turn.verified_delivery, delivery_text, key=key,
-            file=saved_delivery_kind(turn.verified_delivery, turn.verified_outcome) == "file", top=top, tail=tail,
+            file=as_file, top=top, tail=tail,
             head=head, bare=self.bare(), files=files, upload_status=status, chat_id=str(job.chat_id or ""),
             log=self.runtime.log, plain=row.plain)
+        if getattr(self, "polished_text", None) and delivery_text != authorized_text:
+            outgoing = saved_send.signed(outgoing, authorized_text)
         saved_send.keep(ctx.state_dir, job_key(job.message_id, job.job_id), outgoing, self.runtime.log)
         sent.delivered, self.answer_message = saved_send.send_saved(
             ctx, job, delivery_text, outgoing, send=self.send_text, artifacts=self.artifacts, log=self.runtime.log)

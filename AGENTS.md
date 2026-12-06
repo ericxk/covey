@@ -354,6 +354,7 @@
 | `app/turns/recovery_cards.py` | The card of a task that did not end as it should (interrupted, failed, or its result not delivered) and the … |
 | `app/turns/redelivery.py` | Sending a recorded task's saved result or question again, without running the model (检查并继续 on a task whose … |
 | `app/turns/reply_docs.py` | 全文文档: a long reply's whole text in a Feishu cloud document, its card keeping only the conclusion, what it … |
+| `app/turns/reply_polish.py` | Conditional plain-language polishing gate for long, dense outbound replies |
 | `app/turns/repos_turn.py` | The repositories' part of a turn |
 | `app/turns/runner.py` | The task runner process: one job of the Bridge, to completion |
 | `app/turns/runner_spawn.py` | Starting a job's task runner, the Bridge side of app/turns/detached.py |
@@ -604,7 +605,7 @@
 | `core/quota_hold.py` | A model gateway's spent daily quota, held until it resets so that new requests on it fail here at once |
 | `core/quota_sources.py` | 额度来源: who gives the snapshots core/quota.py keeps, and reading one |
 | `core/recovery.py` | What a failed, interrupted or stopped task's record allows next, decided in one place |
-| `core/reply_check.py` | Deterministic readability triage, jargon/calque guards, and report density checks |
+| `core/reply_check.py` | Deterministic readability triage, jargon/calque guards, report density checks, and fact preservation … |
 | `core/reply_state.py` | The verified reply and the outcome of one turn of Codex or dsh |
 | `core/repo_check.py` | 仓库出口检查: what a turn wrote into repositories that are not Covey's own, read for Covey's inside words |
 | `core/repo_words.py` | Covey's inside words in what is written into a repository: the patterns 仓库出口检查 and its commit guard share |

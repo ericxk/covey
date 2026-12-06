@@ -14,8 +14,8 @@ from covey.core.turn_words import retry_hint
 from covey.core.recovery import REDELIVER_LABEL
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
-from covey.core.saved_results import display_saved_reply, saved_delivery_kind, paused_question_delivery_key
-from covey.core.jobs import job_key, owner_stopped, quick_held
+from covey.core.saved_results import FILE_BYTES, display_saved_reply, saved_delivery_kind, paused_question_delivery_key
+from covey.core.jobs import job_key, owner_stopped, quick_held, upsert_job_record
 from covey.core import background, failure, memory_words, placement, repo_check, topic_repos, turn_source, turn_words
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
@@ -30,7 +30,7 @@ from covey.feishu.transport import last_failure, set_failure
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, record_attempt
 from covey.app import topic_links
 from covey.app.panels import bg_commands, revisits
-from covey.app.turns import auto_retry, saved_send
+from covey.app.turns import auto_retry, reply_polish, saved_send
 from covey.app.butler import butler_reply
 from covey.app.project import project_loop
 from covey.app.turns.answer_delivery import AnswerParts
@@ -105,6 +105,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.record_job_state, self.send_text, self.retry = record_job_state, send_text, retry
         self.capped = 0 if retry is not None else capped
         self.relay, self.react, self.retry_promised, self.ledger = relay, react, retry_promised, ledger
+        self.polished_text: str | None = None  # Outbound plain-language polished reply when applied; None otherwise.
         self.reacted = False  # A quiet butler turn's end reaction is on the owner's message (butler_reply.handed_quietly).
         self.cut = False  # The card took the result cut short (send): the full text went elsewhere.
         self.in_place = False  # A butler turn's verified reply is on its task card, no answer card (butler_reply).
@@ -135,6 +136,14 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                                 if turn.outcome and turn.outcome.policy_event else {}),
                              **self.failure_fields())
         display_text, delivery_text, question_omitted = self.texts(snapshot)
+        if self.polished_text and (getattr(job, "raw_reply_artifact_path", "") or getattr(job, "polished_reply", False)):
+            try:
+                upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id),
+                                  **({"raw_reply_artifact_path": job.raw_reply_artifact_path}
+                                     if getattr(job, "raw_reply_artifact_path", "") else {}),
+                                  polished_reply=True)
+            except (OSError, ValueError) as exc:
+                self.runtime.log(f"polish artifact record update failed job=#{job.job_id}: {type(exc).__name__}")
         # Above a 话题区's question copied to the top level (butler_relay.after_turn); none for a question alone.
         self.display_text = "" if display_text == QUESTION_ONLY_REPLY else display_text
         final_card = cards.render_stream_final(job, self.card_text(display_text), status=turn.status)
@@ -235,6 +244,17 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if turn.verified_delivery is not None and turn.verified_outcome.status != "completed":
             display_text = display_saved_reply(turn.verified_delivery, turn.verified_outcome)
             delivery_text = display_text
+        skip_polish = (not turn_source.behavior(job).own_delivery
+                       or (turn.verified_delivery is not None
+                           and (revisits.silent(self) or bg_commands.silent(self) or project_loop.silent(self))))
+        polished = reply_polish.maybe_polish_delivery(self, display_text, silent=skip_polish)
+        if polished.applied:
+            self.polished_text = polished.text
+            display_text = polished.text
+            delivery_text = polished.text
+            job.polished_reply = True
+            if polished.raw_artifact_path:
+                job.raw_reply_artifact_path = polished.raw_artifact_path
         display_text = self.owner_words(display_text)  # Display only: delivery_text, the saved reply, stays as it was.
         display_text = outgoing_markdown(display_text, ctx)
         if traits_of(job).linkify_body:
@@ -422,8 +442,12 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         fallback and a 代答 turn's "↓ 不代你回复…" lines, which the topic's ⏸ card or line explains."""
         reply, outcome = self.turn.verified_delivery, self.turn.verified_outcome
         # A reply the audit refused went as a file (AnswerParts.refused_as_file): its words stay off the card too.
-        lead = (answer_lead(reply.text) if reply is not None and saved_delivery_kind(reply, outcome) != "file"
-                and not self.audit_file else "")
+        if self.polished_text:
+            lead = (answer_lead(self.polished_text)
+                    if len(self.polished_text.encode("utf-8")) <= FILE_BYTES and not self.audit_file else "")
+        else:
+            lead = (answer_lead(reply.text) if reply is not None and saved_delivery_kind(reply, outcome) != "file"
+                    and not self.audit_file else "")
         if lead and proxy_topic(self.ctx):
             # A 代答 turn that sends nothing leads with its control mark, which the topic's ⏸ card or line
             # below says in words (repo review U5: "↓ [不回复]").

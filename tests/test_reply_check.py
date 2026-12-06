@@ -144,5 +144,99 @@ class TriageTest(unittest.TestCase):
         self.assertFalse(triaged.metrics.wide_table)
 
 
+class FactPreservationTest(unittest.TestCase):
+    def test_accepts_faithful_polish_with_format_equivalents(self):
+        orig = (
+            "核心结论：本轮共测了 11,524 条样本，通过率从 55.6% 提到 60.0%，净涨 +4.4 pp，\n"
+            "其中关键批为 14/18，对应提交 ea0e343339854772c430ba1b6db8cfb64577b89d，"
+            "涉及 MR 248/249 与 case027、case051/060。\n\n"
+            "| 指标 | 数值(%) |\n| --- | --- |\n| 拦截率 | 72.5 |\n"
+        )
+        cand = (
+            "**结论：这一轮一共跑了 11524 条样本，通过率从 55.6% 升到 60%，涨了 4.4 个百分点。**\n\n"
+            "- 核心对照批里通过 14/18（77.8%），拦截率 72.5%，对应提交 `ea0e343`。\n"
+            "- 涉及 MR 248 和 MR 249，代表样例有 case027（仿真缺行人）、case051 和 case060。\n"
+        )
+        res = reply_check.check_fact_preservation(orig, cand)
+        self.assertTrue(res.ok, res.detail)
+        self.assertGreaterEqual(res.preservation_rate, 0.99)
+
+        # Case chains with spaces around slashes must expand all IDs and not be misread as ratios.
+        spaced_orig = (
+            "先处理 `case036 / 040 / 049 / 058` 这四道题，其中低档通过率高出 12.5%（3/8），提交 `ea0e3433` 已合入。"
+            + "补齐背景说明与核对过程，方便后续人工抽检与复查。" * 10
+        )
+        spaced_cand = (
+            "**结论：先修 `case036`、`case040`、`case049` 和 `case058` 这四题，低档高出 12.5%（3/8），提交 `ea0e3433` 已合入。**\n\n"
+            + "- 每道题的详细定位过程已经留在原稿附件里，方便随时回查。" * 4
+        )
+        self.assertTrue(reply_check.check_fact_preservation(spaced_orig, spaced_cand).ok)
+
+        # Full-pass N/N counts phrased naturally in prose (e.g. "1,040 条全部通过") count as preserved.
+        pass_orig = (
+            "本轮校验通过 1040/1040、前端 45/45、接口 20/20，提交 `ea0e3433` 已合入主干。"
+            + "补齐逐项验证说明与脚本执行明细，方便后续复核。" * 10
+        )
+        pass_cand = (
+            "**结论：核心 1,040 条、前端 45 条和接口 20 条测试已经全部通过，提交 `ea0e3433` 已合入主干。**\n\n"
+            + "- 完整验证明细见下方附件，本文只保留核心数字与结论。" * 4
+        )
+        self.assertTrue(reply_check.check_fact_preservation(pass_orig, pass_cand).ok)
+
+    def test_rejects_mutated_percentage_ratio_commit_and_id(self):
+        orig = (
+            "本轮核心指标：通过率 55.6%，对照 14/18，提交 ea0e3433，代表题 case027。\n"
+            + ("这里是补充细节说明，交代具体排查背景和验证结果。" * 6)
+        )
+        base_ok = (
+            "**结论：通过率 55.6%，对照 14/18，对应提交 ea0e3433，代表题 case027。**\n"
+            + ("这是精简后的日常大白话说明，保留核心结论与证据。" * 4)
+        )
+        self.assertTrue(reply_check.check_fact_preservation(orig, base_ok).ok)
+
+        bad_pct = base_ok.replace("55.6%", "58.6%")
+        r_pct = reply_check.check_fact_preservation(orig, bad_pct)
+        self.assertFalse(r_pct.ok)
+        self.assertEqual(r_pct.reason, "mutated_numbers")
+
+        bad_ratio = base_ok.replace("14/18", "15/18")
+        r_ratio = reply_check.check_fact_preservation(orig, bad_ratio)
+        self.assertFalse(r_ratio.ok)
+        self.assertEqual(r_ratio.reason, "mutated_ratios")
+
+        bad_commit = base_ok.replace("ea0e3433", "ea0e3439")
+        r_commit = reply_check.check_fact_preservation(orig, bad_commit)
+        self.assertFalse(r_commit.ok)
+        self.assertEqual(r_commit.reason, "mutated_commits")
+
+        bad_id = base_ok.replace("case027", "case099")
+        r_id = reply_check.check_fact_preservation(orig, bad_id)
+        self.assertFalse(r_id.ok)
+        self.assertEqual(r_id.reason, "mutated_ids")
+
+    def test_rejects_large_number_loss_and_missing_rich_blocks(self):
+        orig = (
+            "结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。\n"
+            "```figure\n{\"title\": \"demo\"}\n```\n"
+            + ("补充技术细账和背景说明。" * 8)
+        )
+        lost_nums = (
+            "**结论：整体表现变好了很多，已经修复完毕，细节请看完整原稿附件。**\n"
+            "```figure\n{\"title\": \"demo\"}\n```\n"
+            + ("这是一段完全没有留住关键实测数据的空泛改写说明。" * 4)
+        )
+        r_loss = reply_check.check_fact_preservation(orig, lost_nums)
+        self.assertFalse(r_loss.ok)
+        self.assertEqual(r_loss.reason, "critical_loss")
+
+        lost_fig = (
+            "**结论：通过率 55.6%，拦坏题 60.0%，错杀 4.2%，对照 14/18，提交 ea0e3433。**\n"
+            + ("这是一段丢掉了图解代码块的改写说明。" * 5)
+        )
+        r_fig = reply_check.check_fact_preservation(orig, lost_fig)
+        self.assertFalse(r_fig.ok)
+        self.assertEqual(r_fig.reason, "rich_block_lost")
+
+
 if __name__ == "__main__":
     unittest.main()

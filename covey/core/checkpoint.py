@@ -135,6 +135,8 @@ def artifact_paths(record):
         paths.append(record["result_file_path"])
     if record.get("diff_artifact_path"):
         paths.append(record["diff_artifact_path"])
+    if record.get("raw_reply_artifact_path"):
+        paths.append(record["raw_reply_artifact_path"])
     return list(dict.fromkeys(paths))
 
 

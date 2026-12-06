@@ -1,4 +1,4 @@
-"""Deterministic readability triage, jargon/calque guards, and report density checks."""
+"""Deterministic readability triage, jargon/calque guards, report density checks, and fact preservation verification."""
 from __future__ import annotations
 
 import dataclasses
@@ -627,4 +627,377 @@ def triage_reply(text: str, request: str = "") -> ReplyTriage:
         signals=sig_tuple,
         reasons=tuple(sig.summary for sig in sig_tuple),
         metrics=metrics,
+    )
+
+
+# Deterministic key-number and identifier preservation checks for reply polishing -----------------------------------
+
+FACT_LEAD_CHARS = 800
+FACT_MIN_CANDIDATE_CHARS = 80
+FACT_MIN_LONG_CANDIDATE_CHARS = 150
+FACT_MAX_GROWTH_RATIO = 1.15
+FACT_MAX_GROWTH_EXTRA = 400
+FACT_MIN_RATE_SMALL = 1.0  # 1-2 critical anchors: keep all of them.
+FACT_MIN_RATE_MEDIUM = 0.60  # 3-5 critical anchors.
+FACT_MIN_RATE_LARGE = 0.40  # 6-15 critical anchors when breakdowns are condensed and raw is archived.
+FACT_MIN_RATE_DENSE = 0.30  # 16+ critical anchors (multi-case dense tables condensed with raw-reply.md archived).
+FACT_MIN_DENSE_COUNT = 6
+FACT_MIN_LEAD_RATE = 0.50  # Opening conclusion anchors (2-8 anchors).
+FACT_MIN_LEAD_RATE_DENSE = 0.30  # Dense opening wide table (9+ anchors in first 800 chars).
+FACT_MIN_LEAD_DENSE_COUNT = 4
+
+_UUID_RE = re.compile(r"\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b", re.I)
+_DATE_TIME_RE = re.compile(r"\b20\d{2}[-/]\d{1,2}[-/]\d{1,2}\b|\b\d{1,2}:\d{2}(?::\d{2})?\b")
+_MD_LINK_LABEL_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_PCT_RE = re.compile(
+    r"(?<![0-9A-Za-z_.])([+-]?\d{1,3}(?:,\d{3})*(?:\.\d+)?|[+-]?\d+(?:\.\d+)?)[ \t]*(%|％|pp\b|个?百分点)",
+    re.I,
+)
+_RATIO_RE = re.compile(r"(?<![0-9A-Za-z_./:-])(\d{1,5})[ \t]*/[ \t]*(\d{1,5})(?![0-9A-Za-z_./:%-])")
+_COMMIT_RE = re.compile(r"(?<![0-9A-Za-z_./:-])([0-9a-f]{7,12}|[0-9a-f]{40})(?![0-9A-Za-z_./:-])")
+_CASE_CHAIN_RE = re.compile(
+    r"(?<![0-9A-Za-z_])(?:b\d+[_/-])?case[_ \t]?(\d{2,4})((?:[ \t]*[/、,，][ \t]*\d{2,4})*)(?![0-9A-Za-z_])",
+    re.I,
+)
+_TOPIC_ID_RE = re.compile(r"(?<![0-9A-Za-z_])(T\d{3,4})(?![0-9A-Za-z_])")
+_MR_CHAIN_RE = re.compile(r"(?<![0-9A-Za-z_])MR[ \t]*!?(\d{2,5})((?:[ \t]*/[ \t]*\d{2,5})*)(?![0-9A-Za-z_])", re.I)
+_ANY_NUM_RE = re.compile(r"(?<![0-9A-Za-z_.])(\d{1,3}(?:,\d{3})*(?:\.\d+)?|\d+(?:\.\d+)?)(?![0-9A-Za-z_.])")
+_WAN_NUM_RE = re.compile(r"(?<![0-9A-Za-z_.])(\d+(?:\.\d+)?)[ \t]*万")
+_RICH_FIGURE_RE = re.compile(r"^\s*```figure\b", re.M | re.I)
+_RICH_UI_RE = re.compile(r"^\s*```ui\b", re.M | re.I)
+_MD_IMAGE_RE = re.compile(r"!\[[^\]]*\]\([^)]+\)")
+
+
+@dataclasses.dataclass(frozen=True)
+class FactAnchors:
+    """Normalized key numbers and identifiers extracted from a reply."""
+
+    percentages: tuple[str, ...] = ()
+    ratios: tuple[str, ...] = ()
+    commits: tuple[str, ...] = ()
+    ids: tuple[str, ...] = ()
+    lead_critical: tuple[str, ...] = ()
+    numbers: frozenset[str] = frozenset()
+
+
+@dataclasses.dataclass(frozen=True)
+class FactCheckResult:
+    """Outcome of deterministic fact-preservation verification between raw and polished text."""
+
+    ok: bool
+    reason: str
+    detail: str
+    preservation_rate: float
+    total_anchors: int
+    preserved_anchors: int
+    missing: tuple[str, ...] = ()
+    invented: tuple[str, ...] = ()
+
+
+def _norm_number(raw: str) -> str:
+    cleaned = raw.replace(",", "").strip()
+    if cleaned.startswith("+"):
+        cleaned = cleaned[1:]
+    neg = cleaned.startswith("-")
+    body = cleaned[1:] if neg else cleaned
+    if "." in body:
+        body = body.rstrip("0").rstrip(".")
+    body = body.lstrip("0") or "0"
+    if body == "0":
+        return "0"
+    return f"-{body}" if neg else body
+
+
+def _fact_scan_text(text: str) -> str:
+    """Prepare text for fact anchor extraction: keep inline code & numbers, drop URLs, paths, UUIDs and timestamps."""
+    s = str(text or "")
+    s = s.replace("，", ",").replace("％", "%").replace("（", "(").replace("）", ")")
+    s = s.replace("－", "-").replace("–", "-")
+    s = _MD_LINK_LABEL_RE.sub(r"\1", s)
+    s = LINK_FULL_RE.sub(" ", s)
+    s = PATH_RE.sub(" ", s)
+    s = _UUID_RE.sub(" ", s)
+    s = _DATE_TIME_RE.sub(" ", s)
+    return s
+
+
+def _extract_from_cleaned(cleaned: str) -> tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...], tuple[str, ...], frozenset[str]]:
+    pcts: list[str] = []
+    for match in _PCT_RE.finditer(cleaned):
+        val = _norm_number(match.group(1))
+        unit = "%" if match.group(2) in ("%", "％") else "pp"
+        pcts.append(f"{val}{unit}")
+
+    commits: list[str] = []
+    for match in _COMMIT_RE.finditer(cleaned):
+        tok = match.group(1)
+        if any(c.isdigit() for c in tok) and any("a" <= c <= "f" for c in tok):
+            commits.append(tok)
+
+    ids: list[str] = []
+    id_spans: list[tuple[int, int]] = []
+    for match in _CASE_CHAIN_RE.finditer(cleaned):
+        id_spans.append(match.span())
+        ids.append(f"case{match.group(1).lower()}")
+        tail = match.group(2) or ""
+        for part in re.split(r"[/、,，]+", tail):
+            digits = part.strip()
+            if digits:
+                ids.append(f"case{digits.lower()}")
+    for match in _TOPIC_ID_RE.finditer(cleaned):
+        ids.append(match.group(1))
+    for match in _MR_CHAIN_RE.finditer(cleaned):
+        id_spans.append(match.span())
+        ids.append(f"MR {match.group(1)}")
+        tail = match.group(2) or ""
+        for part in tail.split("/"):
+            digits = part.strip()
+            if digits:
+                ids.append(f"MR {digits}")
+
+    ratios: list[str] = []
+    ratio_source = cleaned
+    if id_spans:
+        chars = list(cleaned)
+        for start, end in id_spans:
+            for pos in range(start, end):
+                chars[pos] = " "
+        ratio_source = "".join(chars)
+    for match in _RATIO_RE.finditer(ratio_source):
+        num_s, den_s = match.group(1), match.group(2)
+        if (len(num_s) > 1 and num_s.startswith("0")) or den_s.startswith("0"):
+            continue
+        if int(den_s) == 0:
+            continue
+        ratios.append(f"{int(num_s)}/{int(den_s)}")
+
+    numbers: set[str] = set()
+    for match in _ANY_NUM_RE.finditer(cleaned):
+        numbers.add(_norm_number(match.group(1)))
+    for match in _WAN_NUM_RE.finditer(cleaned):
+        try:
+            scaled = float(match.group(1)) * 10000
+            numbers.add(_norm_number(f"{scaled:.4f}"))
+        except ValueError:
+            continue
+
+    return (
+        tuple(dict.fromkeys(pcts)),
+        tuple(dict.fromkeys(ratios)),
+        tuple(dict.fromkeys(commits)),
+        tuple(dict.fromkeys(ids)),
+        frozenset(numbers),
+    )
+
+
+def extract_fact_anchors(text: str) -> FactAnchors:
+    """Extract normalized percentages/pp, ratios, commit short SHAs, key IDs, and raw numbers."""
+    raw = str(text or "")
+    cleaned = _fact_scan_text(raw)
+    pcts, ratios, commits, ids, numbers = _extract_from_cleaned(cleaned)
+    lead_cleaned = _fact_scan_text(raw[:FACT_LEAD_CHARS])
+    l_pcts, l_ratios, l_commits, _, _ = _extract_from_cleaned(lead_cleaned)
+    lead_critical = tuple(dict.fromkeys((*l_pcts, *l_ratios, *l_commits)))
+    return FactAnchors(
+        percentages=pcts,
+        ratios=ratios,
+        commits=commits,
+        ids=ids,
+        lead_critical=lead_critical,
+        numbers=numbers,
+    )
+
+
+def _ratio_matches_pct(pct_token: str, allowed_ratios: set[str]) -> bool:
+    if not pct_token.endswith("%"):
+        return False
+    try:
+        target = abs(float(pct_token[:-1]))
+    except ValueError:
+        return False
+    for ratio in allowed_ratios:
+        num_s, den_s = ratio.split("/", 1)
+        den = int(den_s)
+        if den <= 0:
+            continue
+        derived = (int(num_s) * 100.0) / den
+        if abs(derived - target) <= 0.15:
+            return True
+    return False
+
+
+def _pct_in_allowed(token: str, allowed_pcts: set[str], allowed_numbers: set[str], allowed_ratios: set[str]) -> bool:
+    if token in allowed_pcts:
+        return True
+    unit = "pp" if token.endswith("pp") else "%"
+    core = token[:-len(unit)]
+    unsigned = core[1:] if core.startswith("-") else core
+    if unsigned in allowed_numbers:
+        return True
+    if unit == "%" and _ratio_matches_pct(token, allowed_ratios):
+        return True
+    return False
+
+
+def _commit_matches(token: str, allowed_commits: Iterable[str]) -> bool:
+    for other in allowed_commits:
+        if token.startswith(other) or other.startswith(token):
+            return True
+    return False
+
+
+def _critical_present(anchor: str, cand: FactAnchors) -> bool:
+    if anchor in cand.percentages or anchor in cand.ratios:
+        return True
+    if _commit_matches(anchor, cand.commits):
+        return True
+    if "/" in anchor:
+        num_s, den_s = anchor.split("/", 1)
+        if num_s == den_s and num_s in cand.numbers:
+            return True
+    if anchor.endswith("pp") or anchor.endswith("%"):
+        unit = "pp" if anchor.endswith("pp") else "%"
+        core = anchor[:-len(unit)]
+        unsigned = core[1:] if core.startswith("-") else core
+        if f"{unsigned}{unit}" in cand.percentages:
+            return True
+    return False
+
+
+def check_fact_preservation(original: str, candidate: str, request: str = "") -> FactCheckResult:
+    """Verify a polished reply preserves key numbers/IDs without inventing or mutating critical figures."""
+    orig_text = str(original or "").strip()
+    cand_text = str(candidate or "").strip()
+    min_len = FACT_MIN_LONG_CANDIDATE_CHARS if len(orig_text) >= TRIAGE_MIN_CHARS else FACT_MIN_CANDIDATE_CHARS
+    if len(cand_text) < min_len:
+        return FactCheckResult(False, "too_short", f"改写稿过短（{len(cand_text)} 字）", 0.0, 0, 0)
+    max_len = max(int(len(orig_text) * FACT_MAX_GROWTH_RATIO), len(orig_text) + FACT_MAX_GROWTH_EXTRA)
+    if orig_text and len(cand_text) > max_len:
+        return FactCheckResult(False, "too_long", f"改写稿反而膨胀（{len(orig_text)} -> {len(cand_text)} 字）", 1.0, 0, 0)
+
+    # Protect special rich blocks and embedded images so polishing never silently strips visual output.
+    for label, pattern in (("figure 块", _RICH_FIGURE_RE), ("ui 块", _RICH_UI_RE), ("图片", _MD_IMAGE_RE)):
+        orig_n, cand_n = len(pattern.findall(orig_text)), len(pattern.findall(cand_text))
+        if orig_n > 0 and cand_n < orig_n:
+            return FactCheckResult(False, "rich_block_lost", f"丢失{label}（{orig_n} -> {cand_n}）", 0.0, orig_n, cand_n)
+
+    orig = extract_fact_anchors(orig_text)
+    req = extract_fact_anchors(request) if request else FactAnchors()
+    cand = extract_fact_anchors(cand_text)
+
+    allowed_pcts = set(orig.percentages) | set(req.percentages)
+    allowed_ratios = set(orig.ratios) | set(req.ratios)
+    allowed_commits = set(orig.commits) | set(req.commits)
+    allowed_ids = set(orig.ids) | set(req.ids)
+    allowed_numbers = set(orig.numbers) | set(req.numbers)
+    has_mr_context = bool(re.search(r"\bMR\b|!?\d{2,5}", orig_text + " " + request, re.I)) and bool(
+        re.search(r"\bMR\b", orig_text + " " + request, re.I)
+    )
+
+    # 1. Reject mutated or fabricated critical percentages, ratios, commits, and IDs.
+    invented_pcts = [p for p in cand.percentages if not _pct_in_allowed(p, allowed_pcts, allowed_numbers, allowed_ratios)]
+    if invented_pcts:
+        return FactCheckResult(
+            False, "mutated_numbers", f"改写稿出现原稿未出现的百分比/百分点（{'、'.join(invented_pcts[:4])}）",
+            0.0, len(orig.percentages), 0, invented=tuple(invented_pcts[:6]),
+        )
+
+    orig_dens = {r.split("/", 1)[1] for r in allowed_ratios}
+    invented_ratios: list[str] = []
+    for ratio in cand.ratios:
+        if ratio in allowed_ratios:
+            continue
+        num_s, den_s = ratio.split("/", 1)
+        if den_s in orig_dens or num_s not in allowed_numbers or den_s not in allowed_numbers:
+            invented_ratios.append(ratio)
+    if invented_ratios:
+        return FactCheckResult(
+            False, "mutated_ratios", f"改写稿出现原稿未出现的分数（{'、'.join(invented_ratios[:4])}）",
+            0.0, len(orig.ratios), 0, invented=tuple(invented_ratios[:6]),
+        )
+
+    invented_commits = [c for c in cand.commits if not _commit_matches(c, allowed_commits)]
+    if invented_commits:
+        return FactCheckResult(
+            False, "mutated_commits", f"改写稿出现原稿未出现的提交短号（{'、'.join(invented_commits[:4])}）",
+            0.0, len(orig.commits), 0, invented=tuple(invented_commits[:6]),
+        )
+
+    invented_ids: list[str] = []
+    for ident in cand.ids:
+        if ident in allowed_ids:
+            continue
+        if ident.startswith("MR ") and has_mr_context and ident[3:] in allowed_numbers:
+            continue
+        invented_ids.append(ident)
+    if invented_ids:
+        return FactCheckResult(
+            False, "mutated_ids", f"改写稿出现原稿未出现的题号或标识（{'、'.join(invented_ids[:4])}）",
+            0.0, len(orig.ids), 0, invented=tuple(invented_ids[:6]),
+        )
+
+    # 2. Reject large-scale loss of critical numbers, commits, or opening conclusion figures.
+    critical = tuple(dict.fromkeys((*orig.percentages, *orig.ratios, *orig.commits)))
+    preserved_crit = [a for a in critical if _critical_present(a, cand)]
+    missing_crit = tuple(a for a in critical if not _critical_present(a, cand))
+    crit_total = len(critical)
+    crit_rate = round(len(preserved_crit) / crit_total, 4) if crit_total else 1.0
+
+    if crit_total > 0:
+        if crit_total <= 2:
+            too_low = crit_rate < FACT_MIN_RATE_SMALL
+        elif crit_total <= 5:
+            too_low = crit_rate < FACT_MIN_RATE_MEDIUM
+        elif crit_total <= 15:
+            too_low = crit_rate < FACT_MIN_RATE_LARGE
+        else:
+            too_low = crit_rate < FACT_MIN_RATE_DENSE or len(preserved_crit) < FACT_MIN_DENSE_COUNT
+        if too_low:
+            return FactCheckResult(
+                False, "critical_loss",
+                f"核心实测数字/提交号丢失过多（保留 {len(preserved_crit)}/{crit_total}，缺 {'、'.join(missing_crit[:5])}）",
+                crit_rate, crit_total, len(preserved_crit), missing=missing_crit[:8],
+            )
+
+    if orig.commits:
+        kept_commits = sum(1 for c in orig.commits if _commit_matches(c, cand.commits))
+        if len(orig.commits) == 1:
+            min_commits = 1
+        elif len(orig.commits) <= 4:
+            min_commits = len(orig.commits) - 1
+        else:
+            min_commits = max(3, int(len(orig.commits) * 0.25))
+        if kept_commits < min_commits:
+            missing_commits = tuple(c for c in orig.commits if not _commit_matches(c, cand.commits))
+            return FactCheckResult(
+                False, "commits_loss",
+                f"提交短号丢失过多（保留 {kept_commits}/{len(orig.commits)}，缺 {'、'.join(missing_commits[:4])}）",
+                crit_rate, crit_total, len(preserved_crit), missing=missing_commits[:6],
+            )
+
+    if len(orig.lead_critical) >= 2:
+        lead_kept = sum(1 for a in orig.lead_critical if _critical_present(a, cand))
+        lead_rate = lead_kept / len(orig.lead_critical)
+        lead_bad = (
+            (lead_rate < FACT_MIN_LEAD_RATE_DENSE or lead_kept < FACT_MIN_LEAD_DENSE_COUNT)
+            if len(orig.lead_critical) >= 9
+            else (lead_rate < FACT_MIN_LEAD_RATE)
+        )
+        if lead_bad:
+            missing_lead = tuple(a for a in orig.lead_critical if not _critical_present(a, cand))
+            return FactCheckResult(
+                False, "lead_loss",
+                f"开头结论核心数字丢失过多（保留 {lead_kept}/{len(orig.lead_critical)}，缺 {'、'.join(missing_lead[:4])}）",
+                crit_rate, crit_total, len(preserved_crit), missing=missing_lead[:6],
+            )
+
+    if orig.ids and not any(ident in cand.ids for ident in orig.ids):
+        return FactCheckResult(
+            False, "ids_loss",
+            f"原稿关键题号/标识全部丢失（共 {len(orig.ids)} 个，如 {'、'.join(orig.ids[:3])}）",
+            crit_rate, crit_total, len(preserved_crit), missing=orig.ids[:6],
+        )
+
+    return FactCheckResult(
+        True, "", "ok", crit_rate, crit_total, len(preserved_crit), missing=missing_crit[:8],
     )

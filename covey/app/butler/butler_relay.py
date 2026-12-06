@@ -135,10 +135,10 @@ def _stages(job) -> list:
     return stage_notes(dict(trace.steps)) if trace is not None else []
 
 
-def _facts(state_dir, job, turn, outcome):
+def _facts(state_dir, job, turn, outcome, *, text=None):
     if outcome == DONE:
-        # The saved reply, then what the turn reported on its way (a long turn's stage reports live in its 进展说明).
-        return {"text": with_stage_notes(turn.verified_delivery.text, _stages(job))}  # after_turn adds the answer card's parts.
+        # The saved reply (or its outbound plain-language polished version), then what the turn reported on its way.
+        return {"text": with_stage_notes(text or turn.verified_delivery.text, _stages(job))}  # after_turn adds the answer card's parts.
     if outcome == WAITING:
         return {"question": _question(state_dir, job)}
     # Why and what next as the task card says them, never the status line (技术详情 there), and its buttons.
@@ -408,7 +408,7 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
             outcome = None
             return None  # The butler's answer went to the top level itself (app/turns/worker.py); nothing to relay.
         send = messenger_send(messenger, profile, voice)
-        facts = _facts(state_dir, job, turn, outcome)
+        facts = _facts(state_dir, job, turn, outcome, text=getattr(delivery, "polished_text", None))
         record = None
         if outcome == DONE:
             # The answer card's parts (app/turns/answer_cards.py), as the topic's answer card has them.
