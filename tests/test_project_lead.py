@@ -360,19 +360,13 @@ class RebuildTest(Case):
     def reason(self, model="claude-opus-5", now=NOW):
         return project_lead.rebuild(self.state, LEAD, "lead-2", model, now)[1]
 
-    def test_a_first_turn_and_a_recent_small_one_on_the_same_model_go_on(self):
+    def test_a_first_turn_and_large_conversations_on_the_same_model_go_on(self):
         self.assertEqual(self.reason(), "")
         self.last(context_tokens=299_999)
         self.assertEqual(self.reason(), "")
-
-    def test_a_conversation_over_300_thousand_tokens_idle_over_a_day_or_another_model_each_rebuild(self):
-        self.last(context_tokens=300_001)
-        self.assertIn("300001", self.reason())
-        self.assertEqual(self.reason(now=NOW + 24 * 3600 - 60), "上一轮结束时对话有 300001 token")
-
-    def test_what_every_request_of_the_turn_read_together_is_not_the_conversations_size(self):
-        # T776: 41 requests on a 200K conversation read 918K; the lead started a new session at every turn.
-        self.last(input_tokens=917_605, context_tokens=199_272)
+        self.last(context_tokens=600_000)
+        self.assertEqual(self.reason(), "")
+        self.last(input_tokens=917_605, context_tokens=950_000)
         self.assertEqual(self.reason(), "")
 
     def test_idle_and_model(self):
@@ -382,68 +376,55 @@ class RebuildTest(Case):
         self.assertIn("换了模型", self.reason(model="claude-sonnet-5"))
         self.assertEqual(self.reason(model=""), "")
 
-    def test_a_record_without_its_context_size_counts_turns_on_the_session_not_the_input_tokens(self):
-        # WAVE12 C9: 2 of agy's 34 turns without context_tokens rebuilt on their summed input_tokens; now the turns in a row
-        # on the session stand in (REBUILD_TURNS_FALLBACK), whatever the input tokens say.
-        from covey.app.memory.rules_sent import REBUILD_TURNS_FALLBACK
-
+    def test_many_turns_without_context_tokens_do_not_rebuild(self):
         self.last(input_tokens=400_000, session_id="sid-1")
-        self.assertEqual(self.reason(), "")
+        for number in range(2, 16):
+            self.lead_job(f"lead-0{number}", job_id=100 + number, status="done", model="claude-opus-5",
+                          session_id="sid-1", timings={"execution_finished": NOW - 60})
         self.assertEqual(project_lead.rebuild(self.state, LEAD, "lead-2", "claude-opus-5", NOW, "sid-1"), ("", ""))
-        for number in range(2, REBUILD_TURNS_FALLBACK):
-            self.lead_job(f"lead-0{number}", job_id=100 + number, status="done", model="claude-opus-5", session_id="sid-1",
-                          timings={"execution_finished": NOW - 60})
-        self.assertEqual(project_lead.session_turns(self.state, LEAD, "lead-2", "sid-1"), REBUILD_TURNS_FALLBACK - 1)
-        self.assertEqual(project_lead.rebuild(self.state, LEAD, "lead-2", "claude-opus-5", NOW, "sid-1")[0], "")
-        self.lead_job("lead-0x", job_id=200, status="done", model="claude-opus-5", session_id="sid-1", input_tokens=10,
-                      timings={"execution_finished": NOW - 60})
-        code, words = project_lead.rebuild(self.state, LEAD, "lead-2", "claude-opus-5", NOW, "sid-1")
-        self.assertEqual(code, "tokens")
-        self.assertIn(f"连着 {REBUILD_TURNS_FALLBACK} 轮", words)
-        # Another session, or a turn in between that failed, starts the count again.
-        self.assertEqual(project_lead.session_turns(self.state, LEAD, "lead-2", "sid-2"), 0)
-        self.lead_job("lead-0y", job_id=300, status="failed", model="claude-opus-5", session_id="sid-1",
-                      timings={"execution_finished": NOW - 60})
-        self.assertEqual(project_lead.session_turns(self.state, LEAD, "lead-2", "sid-1"), 0)
 
     def test_every_lead_turn_records_why_its_session_is_new(self):
         runtime = SimpleNamespace(session_lock=__import__("threading").RLock(), log=self.logs.append)
         sessions = SimpleNamespace(clear_session=lambda ctx, revision, sid: True, capture_session=lambda ctx: (8, None))
         ctx = SimpleNamespace(state_dir=self.state, model="claude-opus-5")
 
-        def turn(key, number, sid):
-            job = SimpleNamespace(topic_id=LEAD, chat_id=CHAT, message_id=key, job_id=number, model="claude-opus-5")
-            self.lead_job(key, job_id=number, status="running", model="claude-opus-5")
-            project_lead.settle_session(ctx, job, sessions, runtime, 7, sid)
+        def turn(key, number, sid, model="claude-opus-5", now=NOW):
+            job = SimpleNamespace(topic_id=LEAD, chat_id=CHAT, message_id=key, job_id=number, model=model)
+            self.lead_job(key, job_id=number, status="running", model=model)
+            project_lead.settle_session(ctx, job, sessions, runtime, 7, sid, now=now)
             return read_job_record(job_path(self.state, key)).get("session_rebuild_reason")
 
         self.assertEqual(turn("lead-1", 1, None), "")  # The first turn.
-        self.lead_job("lead-1", job_id=1, status="done", model="claude-opus-5", context_tokens=10,
+        self.lead_job("lead-1", job_id=1, status="done", model="claude-opus-5", context_tokens=600_000,
                       timings={"execution_finished": NOW - 60}, session_id="sid-1")
-        self.assertEqual(turn("lead-2", 2, "sid-1"), "")  # Goes on.
-        self.lead_job("lead-2", job_id=2, status="done", model="claude-opus-5", context_tokens=400_000,
+        self.assertEqual(turn("lead-2", 2, "sid-1"), "")  # High context stays on the session for native CLI compaction.
+        self.lead_job("lead-2", job_id=2, status="done", model="claude-opus-5", context_tokens=600_000,
                       timings={"execution_finished": NOW - 60}, session_id="sid-1")
-        self.assertEqual(turn("lead-3", 3, "sid-1"), "tokens")
-        self.lead_job("lead-3", job_id=3, status="failed", model="claude-opus-5", timings={"execution_finished": NOW - 60})
-        self.assertEqual(turn("lead-4", 4, None), "prev_failed")
-        self.lead_job("lead-4", job_id=4, status="done", model="claude-opus-5", harness_id="agy", binding_revision=1,
+        self.assertEqual(turn("lead-3", 3, "sid-1", now=NOW + 25 * 3600), "idle")
+        self.lead_job("lead-3", job_id=3, status="done", model="claude-opus-5", context_tokens=50_000,
+                      timings={"execution_finished": NOW - 60}, session_id="sid-2")
+        self.assertEqual(turn("lead-4", 4, "sid-2", model="claude-sonnet-5"), "model")
+        self.lead_job("lead-4", job_id=4, status="failed", model="claude-sonnet-5", timings={"execution_finished": NOW - 60})
+        self.assertEqual(turn("lead-5", 5, None, model="claude-sonnet-5"), "prev_failed")
+        self.lead_job("lead-5", job_id=5, status="done", model="claude-sonnet-5", harness_id="agy", binding_revision=1,
                       context_tokens=10, timings={"execution_finished": NOW - 60})
         topic = json.loads(topic_file(self.state, LEAD).read_text()) if topic_file(self.state, LEAD).is_file() else {}
         write_json(topic_file(self.state, LEAD), {**topic, "harness_id": "claude", "binding_revision": 2})
-        self.assertEqual(turn("lead-5", 5, None), "binding")
+        self.assertEqual(turn("lead-6", 6, None, model="claude-sonnet-5"), "binding")
         self.assertEqual(set(project_lead.REBUILD_CODES), {"", "tokens", "idle", "model", "binding", "prev_failed"})
 
     def test_settle_session_clears_the_pointer_and_logs_why(self):
-        self.last(context_tokens=400_000)
+        self.lead_job("lead-1", status="done", model="claude-opus-5", context_tokens=100_000,
+                      timings={"execution_finished": NOW - 25 * 3600})
         job = SimpleNamespace(topic_id=LEAD, chat_id=CHAT, message_id="lead-2", job_id=2, model="claude-opus-5")
         calls = []
         sessions = SimpleNamespace(clear_session=lambda ctx, revision, sid: calls.append((revision, sid)) or True,
                                    capture_session=lambda ctx: (8, None))
         runtime = SimpleNamespace(session_lock=__import__("threading").RLock(), log=self.logs.append)
         ctx = SimpleNamespace(state_dir=self.state, model="claude-opus-5")
-        self.assertEqual(project_lead.settle_session(ctx, job, sessions, runtime, 7, "sid-1"), (8, None))
+        self.assertEqual(project_lead.settle_session(ctx, job, sessions, runtime, 7, "sid-1", now=NOW), (8, None))
         self.assertEqual(calls, [(7, "sid-1")])
-        self.assertTrue(any("lead session rebuilt" in line and "上一轮结束时对话有 400000 token" in line for line in self.logs))
+        self.assertTrue(any("lead session rebuilt" in line and "空闲超过 24 小时" in line for line in self.logs))
 
     def test_a_session_that_may_go_on_and_other_topics_are_not_touched(self):
         self.last(input_tokens=10)
@@ -494,7 +475,7 @@ class SessionPointerTest(unittest.TestCase):
 class StartTurnTest(Case):
     """app/turns/worker.py ``_start_turn``: the lead's session pointer is dropped before the turn takes it."""
 
-    def start(self, topic_id, sid):
+    def start(self, topic_id, sid, message_id="lead-2", job_id=2):
         import re
         import threading
 
@@ -506,19 +487,26 @@ class StartTurnTest(Case):
         ctx.session_path.write_text(sid)
         runtime = SimpleNamespace(session_lock=threading.RLock(), log=self.logs.append)
         sessions = Sessions(SimpleNamespace(spec=SimpleNamespace(session_pattern=pattern, name="claude")), runtime=runtime)
-        job = SimpleNamespace(topic_id=topic_id, chat_id=CHAT, message_id="lead-2", job_id=2, model="claude-opus-5")
+        job = SimpleNamespace(topic_id=topic_id, chat_id=CHAT, message_id=message_id, job_id=job_id, model="claude-opus-5")
         with mock.patch.object(worker, "timing"):
             return worker._start_turn(ctx, job, sessions=sessions, runtime=runtime, record_job_state=lambda *a, **k: None), job
 
-    def test_a_big_previous_turn_starts_the_lead_on_a_new_session_and_a_topic_keeps_its_own(self):
+    def test_large_previous_turn_resumes_and_idle_starts_a_new_lead_session(self):
         sid = "11111111-1111-4111-8111-111111111111"
-        self.lead_job("lead-1", status="done", model="claude-opus-5", context_tokens=400_000)
-        write_job(self.state, "top-1", topic_id="ee" * 16, chat_id=CHAT, job_id=8, status="done", context_tokens=900_000)
-        (_, session_id), job = self.start(LEAD, sid)
+        self.lead_job("lead-1", job_id=1, status="done", model="claude-opus-5", context_tokens=600_000,
+                      timings={"execution_finished": time.time() - 60})
+        write_job(self.state, "top-1", topic_id="ee" * 16, chat_id=CHAT, job_id=8, status="done", context_tokens=900_000,
+                  timings={"execution_finished": time.time() - 25 * 3600})
+        (_, session_id), job = self.start(LEAD, sid, "lead-2", 2)
+        self.assertEqual((session_id, job.session_id), (sid, sid))
+        # Idle over 24h still starts a new session for the lead while ordinary topics keep theirs.
+        self.lead_job("lead-idle", job_id=3, status="done", model="claude-opus-5", context_tokens=100_000,
+                      timings={"execution_finished": time.time() - 25 * 3600})
+        (_, session_id), job = self.start(LEAD, sid, "lead-4", 4)
         self.assertIsNone(session_id)
         self.assertIsNone(job.session_id)
         self.assertFalse((self.state / "session").exists())
-        (_, session_id), job = self.start("ee" * 16, sid)
+        (_, session_id), job = self.start("ee" * 16, sid, "top-2", 9)
         self.assertEqual((session_id, job.session_id), (sid, sid))
 
     def test_a_small_recent_one_resumes(self):
@@ -595,6 +583,35 @@ class TurnTest(Case):
         _, message = session.butler_turn(self.context(), lost, "叫醒", "sid", mock.Mock(), self.logs.append)
         self.assertNotIn("[负责人规则]", message)
         self.assertIn("把账单迁到新库", message)  # The goal: the whole pack after a compaction.
+
+    def test_native_compaction_or_context_drop_resends_full_pack_and_refreshes_rules(self):
+        from covey.app.memory import rules_sent
+        from covey.core import project_library
+
+        ctx = dataclasses.replace(self.context(), topic_id=LEAD, model="gemini-4-neon")
+        job_rec = self.job(result_backend="agy")
+        old_rules, new_rules = "old rules", "new rules"
+        old_ver, new_ver = rules_sent.version(old_rules), rules_sent.version(new_rules)
+        rules_sent.record(ctx, job_rec, "sid", rules_sent.Plan(rules_sent.SYSTEM, "new_session", old_ver,
+                                                               rules_sent.REREAD, True, text=old_rules))
+        project_library.add_ref(self.state, PID, "link", "https://example.com/old-doc", name="old-doc.md", now=NOW - 3600)
+        self.lead_job("lead-prev", job_id=1, status="done", model="gemini-4-neon", session_id="sid",
+                      timings={"backend_started": NOW - 120, "execution_finished": NOW - 60})
+
+        # Both an explicit native compaction count and an unannounced >30% context drop mark intact=False.
+        with mock.patch.dict(os.environ, {"COVEY_PROJECT_MEMORY": "1"}):
+            for prev, before in (({"status": "done", "compactions": 1, "context_tokens": 220_000}, {"context_tokens": 200_000}),
+                                 ({"status": "done", "context_tokens": 220_000}, {"context_tokens": 490_000})):
+                plan = rules_sent.make(ctx, job_rec, "sid", current=new_ver, refresh=rules_sent.REREAD,
+                                       previous=prev, before=before, text=new_rules)
+                self.assertFalse(plan.intact)
+                self.assertEqual(plan.mode, rules_sent.SYSTEM)
+                self.assertEqual(plan.pinned, "")  # REREAD refreshes system rules after compaction.
+                next_job = SimpleNamespace(topic_id=LEAD, chat_id=CHAT, message_id="lead-2", job_id=2, kind="chat",
+                                           rules_plan=plan)
+                _, message = session.butler_turn(ctx, next_job, "继续", "sid", mock.Mock(), self.logs.append)
+                self.assertIn("把账单迁到新库", message)
+                self.assertIn("old-doc.md", message)
 
     def test_a_lead_whose_record_is_gone_goes_on_unchanged_and_says_so(self):
         projects.record_path(self.state, PID).unlink()

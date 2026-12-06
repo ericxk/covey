@@ -52,7 +52,6 @@ SYSTEM, OVERRIDE = "system", "override"
 MODES = (SYSTEM, OVERRIDE)
 FULL = "full"  # What a turn without system rules sends (its job record's ``rules_sent``), as before.
 N_FULL = 8  # Turns after an override before it is told again.
-REBUILD_TURNS_FALLBACK = 12  # A lead's turn without context_tokens: its session is rebuilt after this many in a row (project_lead.py).
 DROP = 0.3  # The previous turn's context this much smaller than the one before: a compaction no event said.
 FILE = "rules-sent.json"
 SESSIONS_KEPT = 20  # Sessions a topic's record keeps; the oldest go.

@@ -15,12 +15,12 @@ const butler = (more = {}, next = { code: 'below', what: 'none', when: '' }) => 
     compactions: 9, compacted_at: at('11-29', 11, 22), tokens: 67_295, ended_at: at('11-29', 11, 48), next, ...more,
   },
 });
-const lead = (more = {}, next = { code: 'below', what: 'none', when: '' }) => ({
+const lead = (more = {}, next = { code: 'below', what: 'none', when: '' }, limit = 1_000_000) => ({
   kind: 'lead',
-  context: { used: 243_000, limit: 1_000_000 },
+  context: { used: 243_000, limit },
   session: {
-    mode: 'rebuild', threshold: 300_000, turns: 3, started_at: at('11-29', 10, 28), started_why: 'tokens', compactions: 0,
-    compacted_at: null, tokens: 288_088, ended_at: at('11-29', 11, 43), idle_reset: 86400, next, ...more,
+    mode: 'window', threshold: 0, turns: 3, started_at: at('11-29', 10, 28), started_why: 'tokens', compactions: 0,
+    compacted_at: null, tokens: 420_000, ended_at: at('11-29', 11, 43), window: limit || undefined, idle_reset: 86400, next, ...more,
   },
 });
 const topic = (more = {}, next = { code: 'below', what: 'none', when: '' }, limit = 1_000_000) => ({
@@ -113,30 +113,50 @@ test('在跑时看此刻上下文；压缩线是 0 时按窗口画，未知窗�
   assert.equal(blind.hero.showBar, false);
 });
 
-test('负责人：新开线 30 万，比窗口小时按新开线并注模型窗口；比窗口大时按窗口', () => {
+test('负责人：与普通话题对齐走窗口与原生自动压缩，同时保留 24h 空闲/换模型新开与旧版快照兼容', () => {
   const v = healthView(lead(), NOW);
   assert.equal(v.head, '会话 · 负责人');
-  assert.equal(v.tone, 'near');
-  assert.equal(v.hero.denText, '/ 新开线 30 万');
-  assert.equal(v.hero.rightText, '96% · 差 1.2 万');
-  assert.equal(v.hero.note, '模型窗口 100 万');
-  assert.equal(v.rows[0].text, '不压缩 · 超 30 万 新开');
+  assert.equal(v.line, 1_000_000);
+  assert.equal(v.tone, 'calm');
+  assert.equal(v.hero.denText, '/ 窗口 100 万');
+  assert.equal(v.hero.rightText, '42% · 剩 58 万');
+  assert.equal(v.hero.note, undefined);
+  assert.equal(v.rows[0].text, '未压缩 · 原生自动');
   assert.equal(v.rows[1].text, '3 轮 · 今天 10:28 起');
-  assert.equal(v.rows[1].sub, '超 30 万 新开');
-  assert.equal(v.rows[2].text, '继续 · 超 30 万 新开');
+  assert.equal(v.rows[1].sub, '上下文超限新开');
+  assert.equal(v.rows[2].text, '继续当前会话');
   assert.equal(v.rows[2].sub, '空闲 24h（明天 11:43 后）也会新开');
-  const small = healthView({ ...lead(), context: { used: 150_000, limit: 200_000 } }, NOW);
-  assert.equal(small.line, 200_000);
-  assert.equal(small.hero.denText, '/ 窗口 20 万');
+
+  // 小窗口（如 Codex 25.8 万）：按真实窗口展示，高水位带 24h 空闲提示
+  const smallHigh = healthView(lead({ tokens: 180_000 }, { code: 'window_high', what: 'none', when: '' }, 258_400), NOW);
+  assert.equal(smallHigh.line, 258_400);
+  assert.equal(smallHigh.tone, 'due');
+  assert.equal(smallHigh.hero.denText, '/ 窗口 25.8 万');
+  assert.equal(smallHigh.rows[2].text, '继续 · 接近窗口上限');
+  assert.equal(smallHigh.rows[2].sub, '空闲 24h（明天 11:43 后）也会新开');
+
+  // 未知窗口（如 Antigravity）：虚线环不编造百分比，保留 24h 空闲提示
+  const unknownWin = healthView(lead({ tokens: 216_000, window: undefined }, { code: 'below', what: 'none', when: '' }, 0), NOW);
+  assert.equal(unknownWin.tone, 'unknown');
+  assert.equal(unknownWin.hero.rightText, '窗口未知');
+  assert.equal(unknownWin.rows[2].text, '继续当前会话');
+  assert.equal(unknownWin.rows[2].sub, '空闲 24h（明天 11:43 后）也会新开');
+
+  // 兼容旧版 Covey 推来的 mode=rebuild 快照
+  const legacy = healthView(lead({ mode: 'rebuild', threshold: 300_000, tokens: 288_088 }), NOW);
+  assert.equal(legacy.hero.denText, '/ 新开线 30 万');
+  assert.equal(legacy.rows[0].text, '不压缩 · 超 30 万 新开');
+  assert.equal(legacy.rows[1].sub, '超 30 万 新开');
+  assert.equal(legacy.rows[2].text, '继续 · 超 30 万 新开');
 });
 
-test('负责人下一轮新开的三种原因', () => {
+test('负责人下一轮新开的原因（空闲超 24h、换模型，以及旧版快照超阈值兼容）', () => {
   const s = lead().session;
-  assert.equal(nextWords({ ...s, tokens: 310_000, next: { code: 'tokens', what: 'rebuild', when: 'before_turn' } }, NOW).text, '下轮新开 · 超 30 万');
   assert.equal(nextWords({ ...s, next: { code: 'idle_day', what: 'rebuild', when: 'before_turn' } }, NOW).text, '下轮新开 · 空闲超 24h');
   assert.deepEqual(nextWords({ ...s, next: { code: 'model', what: 'rebuild', when: 'before_turn', before: 'Opus 5.5', after: 'Sonnet 5.5' } }, NOW),
     { text: '下轮新开 · 已换模型', sub: 'Opus 5.5 → Sonnet 5.5' });
-  assert.equal(healthView(lead({}, { code: 'tokens', what: 'rebuild', when: 'before_turn' }), NOW).tone, 'due');
+  assert.equal(healthView(lead({}, { code: 'idle_day', what: 'rebuild', when: 'before_turn' }), NOW).tone, 'due');
+  assert.equal(nextWords({ ...s, mode: 'rebuild', threshold: 300_000, tokens: 310_000, next: { code: 'tokens', what: 'rebuild', when: 'before_turn' } }, NOW).text, '下轮新开 · 超 30 万');
 });
 
 test('普通话题：对齐窗口、渲染构成和实测效率；无窗口上限时按当前上下文 100% 占比展示', () => {

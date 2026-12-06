@@ -129,7 +129,7 @@ class DecideTest(Case):
 
     def test_the_switch(self):
         self.assertTrue(rules_sent.enabled({}))
-        self.assertEqual((rules_sent.N_FULL, rules_sent.REBUILD_TURNS_FALLBACK), (8, 12))
+        self.assertEqual(rules_sent.N_FULL, 8)
 
 
 class RecordTest(Case):

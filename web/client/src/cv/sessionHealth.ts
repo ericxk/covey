@@ -91,7 +91,7 @@ export function when(sec: number, now: number): string {
 }
 
 const WHY: Record<string, (s: SessionHealth) => string> = {
-  tokens: (s) => `超 ${wan(s.threshold)} 新开`,
+  tokens: (s) => (s.mode === 'rebuild' && s.threshold > 0 ? `超 ${wan(s.threshold)} 新开` : '上下文超限新开'),
   idle: () => '空闲超 24h 新开',
   model: () => '换模型新开',
   binding: () => '换配置新开',
@@ -111,10 +111,17 @@ function startedWhy(s: SessionHealth): string {
   return f ? f(s) : '';
 }
 
+function idleResetSub(s: SessionHealth, now: number): string {
+  return s.idle_reset && s.ended_at
+    ? `空闲 ${Math.round(s.idle_reset / 3600)}h（${when(s.ended_at + s.idle_reset, now)} 后）也会新开`
+    : '';
+}
+
 /** 下一轮那一行：精简直白，不堆废话 */
 export function nextWords(s: SessionHealth, now: number): { text: string; sub?: string } {
   const line: string = wan(s.threshold);
   const n = s.next;
+  const idleSub: string = idleResetSub(s, now);
   switch (n.code) {
     case 'running':
       return { text: '本轮在做' };
@@ -135,7 +142,7 @@ export function nextWords(s: SessionHealth, now: number): { text: string; sub?: 
     case 'over':
       return { text: '继续 · 未触发压缩' };
     case 'window_high':
-      return { text: '继续 · 接近窗口上限' };
+      return { text: '继续 · 接近窗口上限', ...(idleSub ? { sub: idleSub } : {}) };
     case 'tokens':
       return { text: `下轮新开 · 超 ${line}` };
     case 'idle_day':
@@ -147,13 +154,9 @@ export function nextWords(s: SessionHealth, now: number): { text: string; sub?: 
         return { text: s.threshold > 0 ? `继续 · 达 ${line} 空闲压缩` : '继续当前会话' };
       }
       if (s.mode === 'rebuild') {
-        const sub: string =
-          s.idle_reset && s.ended_at
-            ? `空闲 ${Math.round(s.idle_reset / 3600)}h（${when(s.ended_at + s.idle_reset, now)} 后）也会新开`
-            : '';
-        return { text: `继续 · 超 ${line} 新开`, ...(sub ? { sub } : {}) };
+        return { text: `继续 · 超 ${line} 新开`, ...(idleSub ? { sub: idleSub } : {}) };
       }
-      return { text: '继续当前会话' };
+      return { text: '继续当前会话', ...(idleSub ? { sub: idleSub } : {}) };
     }
   }
 }

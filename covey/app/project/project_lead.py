@@ -10,9 +10,9 @@ how its session lives. Only a lead topic's turn (core/butler.py ``is_lead``) com
   voided since the lead's previous turn, so a delete is gone at the next turn's start.
 - ``lead_rules``: the lead's rules in layers (identity, tools, style, the practice layer ``PRACTICE``: how a lead hands
   work out, reports and asks), then what the owner added to them (core/role_rules.py, 我的追加).
-- ``settle_session`` (app/turns/worker.py ``_start_turn``): the session is dropped, and the pack sent again, when the previous
-  turn's conversation ended over ``RESET_TOKENS`` (a record without its size: ``REBUILD_TURNS_FALLBACK`` turns in a row),
-  the topic has been idle ``RESET_IDLE`` seconds, or the model changed; why, on the turn's record (``session_rebuild_reason``).
+- ``settle_session`` (app/turns/worker.py ``_start_turn``): the session is dropped, and the pack sent again, when the topic
+  has been idle ``RESET_IDLE`` seconds or the model changed; why, on the turn's record (``session_rebuild_reason``). Context
+  compaction is left to each Harness CLI natively, aligned with ordinary topics.
 - ``lead_turn`` (app/butler/butler.py ``butler_turn``): the turn's context (its Bridge tools, the turn held to reading on
   whichever Harness it runs: LEAD, ``held``) and message (rules, pack, then the turn's own message).
 - The inbox, ``projects/<id>/inbox/<n>.json`` ({id, kind, thread, label, text, at, taken_by}): receipts of what happened since
@@ -58,9 +58,6 @@ from covey.core.topics import topic_file, topic_label, topic_title
 from covey.core.turn_words import RESULTS, UNSET_PHASES
 from covey.core.web_sync import PREFIX as WEB_PREFIX
 
-# A previous turn whose conversation ended over this (its context_tokens): the next starts a new session. The leads' on
-# one day (T776) ended between 99K and 316K; 300K lets all but the longest go on and read the cache.
-RESET_TOKENS = 300_000
 RESET_IDLE = 24 * 3600  # Idle this long: the cached prompt is long gone, a new session costs no more.
 DECISIONS = limits.PROJECT_DECISIONS_IN_PACK  # Entries of the decision log in the pack.
 NOTES_KEPT, DECISIONS_KEPT = limits.PROJECT_NOTES_KEPT, limits.PROJECT_DECISIONS_KEPT  # What the record keeps of each list (the memory is core/project_memory.py's).
@@ -1535,50 +1532,17 @@ def previous_turn(state_dir, topic_id, key, records=None):
     return max(found, key=lambda record: int(record.get("job_id") or 0), default=None)
 
 
-REBUILD_CODES = ("", "tokens", "idle", "model", "binding", "prev_failed")  # A lead turn's ``session_rebuild_reason``.
-
-
-def session_turns(state_dir, topic_id, key, session_id, records=None) -> int:
-    """How many of the lead topic's turns before ``key`` in a row, newest first, ran on ``session_id`` and ended well."""
-    if not session_id:
-        return 0
-    found = sorted((record for record in (topic_job_records(state_dir, topic_id) if records is None else records)
-                    if record.get("key") != key),
-                   key=lambda record: int(record.get("job_id") or 0), reverse=True)
-    count = 0
-    for record in found:
-        if record.get("status") in {"waiting_workspace"} or (record.get("status") not in ENDED and not record.get("session_id")):
-            continue  # Never started, or not over: neither breaks nor adds to the run.
-        if record.get("session_id") != session_id or record.get("status") not in GOOD_ENDS:
-            break
-        count += 1
-    return count
+REBUILD_CODES = ("", "tokens", "idle", "model", "binding", "prev_failed")  # A lead turn's ``session_rebuild_reason`` (``tokens`` kept for historical records).
 
 
 def rebuild(state_dir, topic_id, key, model, now=None, session_id="", records=None) -> tuple[str, str]:
     """(code, words) of why the lead's session must be built again (('', '') when it may go on; ``code`` one of
-    ``REBUILD_CODES``): the previous turn ended with its conversation over RESET_TOKENS, the topic was idle over
-    RESET_IDLE, or the model is not the previous turn's.
-
-    The conversation's size is the previous turn's ``context_tokens`` (what its next request would start from), never its
-    ``input_tokens``: those add up every request of the turn, each of which read the whole conversation again (T776: a
-    lead turn of 41 steps on a 200K conversation had read 918K, and every turn of the lead started a new session, its
-    first request reading nothing from the cache; WAVE12 §1.1: 2 of agy's 34 turns without it rebuilt so). A record without
-    it counts the turns in a row on ``session_id`` instead: ``REBUILD_TURNS_FALLBACK`` of them build a new one. ``records``: the
-    topic's job records when the caller has them (the web page's 会话体检, app/web/web_session.py), else read here."""
-    from covey.app.memory.rules_sent import REBUILD_TURNS_FALLBACK
-
+    ``REBUILD_CODES``): the topic was idle over RESET_IDLE or the model is not the previous turn's. Context compaction
+    is handled natively by each Harness CLI, aligned with ordinary topics. ``records``: the topic's job records when
+    the caller has them (app/web/web_session.py), else read here."""
     last = previous_turn(state_dir, topic_id, key, records)
     if last is None:
         return "", ""
-    tokens = last.get("context_tokens")
-    if type(tokens) is int:
-        if tokens > RESET_TOKENS:
-            return "tokens", f"上一轮结束时对话有 {tokens} token"
-    else:
-        turns = session_turns(state_dir, topic_id, key, session_id, records)
-        if turns >= REBUILD_TURNS_FALLBACK:
-            return "tokens", f"上一轮没有记下上下文大小，这个会话已连着 {turns} 轮"
     ended = board_read.ended_at(last)
     if ended and now_of(now) - ended > RESET_IDLE:
         return "idle", "空闲超过 24 小时"
@@ -1674,7 +1638,7 @@ def lead_turn(ctx, job, prompt, session_id, log, release, now=None):
     job.pack_pending = None  # This turn's alone (``pack_settle``): never one an earlier try of the job left.
     try:
         pack = state_pack(ctx.state_dir, record, key, full=whole,
-                          since=board_read.previous_start(ctx.state_dir, job.topic_id, job.job_id) if session_id else None,
+                          since=board_read.previous_start(ctx.state_dir, job.topic_id, job.job_id) if session_id and not whole else None,
                           sent=pack_sent(ctx.state_dir, record["id"], job, session_id) if at_system and not whole else None,
                           keep=keep, words=turn_words(ctx, job))
         if plan is not None:

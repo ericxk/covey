@@ -864,8 +864,9 @@ export interface SessionMetrics {
   memory_count?: number;
 }
 
-/** v47 / v71 会话状态。mode=compact（管家：上下文到 threshold 后压缩，0 是不压）、rebuild（负责人：超 threshold 新开）、
- * window（普通话题：对齐模型窗口上限，不做回合间压缩） */
+/** v47 / v71 会话状态。mode=compact（管家：上下文到 threshold 后压缩，0 是不压）、
+ * window（普通话题与负责人：对齐模型窗口上限，交由各 CLI 原生压缩；负责人另带 idle_reset 提示 24h 空闲新开）、
+ * rebuild（兼容旧版 Covey 推来的负责人快照：超 threshold 新开） */
 export interface SessionHealth {
   mode: 'compact' | 'rebuild' | 'window';
   threshold: number;

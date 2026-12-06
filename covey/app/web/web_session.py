@@ -16,9 +16,10 @@ words them (web ``sessionHealth.ts``).
   the records show: another Harness or binding revision (``binding``), or a turn before that did not end well (``prev_failed``);
   '' when they show neither.
 - What the next turn does: the butler's from its compaction files and threshold (app/butler/compaction.py,
-  app/butler/idle_compaction.py); a lead's from app/project/project_lead.py ``rebuild`` on the same records, at
-  ``RESET_TOKENS``; an ordinary topic's from its native window headroom (app/prompts.py ``context_high``) or any
-  manual pre-turn compaction flag, never between-turn auto-compaction.
+  app/butler/idle_compaction.py); a lead's aligns with an ordinary topic's native window headroom
+  (app/prompts.py ``context_high``) and manual pre-turn compaction flag, plus app/project/project_lead.py ``rebuild``
+  for 24h idle or model change; an ordinary topic's from its native window headroom or any manual pre-turn compaction
+  flag, never between-turn auto-compaction.
 """
 from __future__ import annotations
 
@@ -49,12 +50,12 @@ NEXT = {
     "off": (NONE, ""),                   # compact_tokens 0: never compacted between turns.
     "over": (NONE, ""),                  # Past the line with no request: its Harness does not compact between turns here.
     "below": (NONE, ""),                 # Under the line / window headroom healthy.
-    "window_high": (NONE, ""),           # Ordinary topic near native model window: context_high reminder active.
-    "tokens": (REBUILD, "before_turn"),  # A lead's last turn ended over RESET_TOKENS (or ran REBUILD_TURNS_FALLBACK on it).
+    "window_high": (NONE, ""),           # Topic or lead near native model window: context_high headroom warning.
+    "tokens": (REBUILD, "before_turn"),  # Legacy rebuild code retained for historical records and older snapshots.
     "idle_day": (REBUILD, "before_turn"),  # A lead idle over RESET_IDLE.
     "model": (REBUILD, "before_turn"),   # A lead's model is not its last turn's.
 }
-LEAD_CODES = {"tokens": "tokens", "idle": "idle_day", "model": "model"}  # project_lead.rebuild's code -> ``next.code``.
+LEAD_CODES = {"idle": "idle_day", "model": "model"}  # project_lead.rebuild's code -> ``next.code``.
 
 
 def _int(value) -> int:
@@ -140,16 +141,18 @@ def butler_next(state, topic, threshold, tokens, idle_after) -> dict:
 
 
 def lead_next(state, topic, records, run, model, now) -> dict:
-    """What a lead's next turn does to its session (``next``): app/project/project_lead.py ``rebuild`` on ``records``."""
+    """What a lead's next turn does to its session (``next``): rebuild on 24h idle or model change, else match an
+    ordinary topic's manual compaction or native window headroom."""
     session = run[-1].get("session_id", "") if run else ""
     code, _ = project_lead.rebuild(state, topic, "", model, now, session, records=records)
-    if code not in LEAD_CODES:
-        return {"code": "below"}
-    found = {"code": LEAD_CODES[code]}
-    if code == "model":
-        last = project_lead.previous_turn(state, topic, "", records=records) or {}
-        found.update(before=model_name(str(last.get("model") or "")), after=model_name(model))
-    return found
+    if code in LEAD_CODES:
+        found = {"code": LEAD_CODES[code]}
+        if code == "model":
+            last = project_lead.previous_turn(state, topic, "", records=records) or {}
+            found.update(before=model_name(str(last.get("model") or "")), after=model_name(model))
+        return found
+    ended = [record for record in run if record.get("status") not in RUNNING]
+    return topic_next(state, topic, ended)
 
 
 def topic_next(state, topic, ended: list) -> dict:
@@ -241,8 +244,8 @@ def health(state, topic, records, *, butler: bool, lead: bool | None = None, mod
         threshold = butler_settings.load(state).compact_tokens
         found = {"code": "running"} if running else butler_next(state, topic, threshold, tokens, idle_after)
     elif is_lead:
-        mode = REBUILD
-        threshold = project_lead.RESET_TOKENS
+        mode = WINDOW
+        threshold = 0
         found = {"code": "running"} if running else lead_next(state, topic, records, run, model, now)
     else:
         mode = WINDOW

@@ -119,33 +119,47 @@ class LeadTest(unittest.TestCase):
     def health(self, records, model="claude-opus-5", now=NOW, running=False):
         return web_session.health(self.state, LEAD, records, butler=False, model=model, running=running, now=now)
 
-    def test_its_line_is_a_new_session_and_the_next_turn_says_why(self):
+    def test_lead_uses_window_mode_and_reports_idle_model_or_window_high(self):
         records = [turn(1, "s0", tokens=310_000, model="claude-opus-5"),
-                   turn(2, tokens=240_000, model="claude-opus-5", session_rebuild_reason="tokens"),
-                   turn(3, tokens=288_000, model="claude-opus-5")]
+                   turn(2, tokens=240_000, context_window=1_000_000, model="claude-opus-5",
+                        session_rebuild_reason="tokens"),
+                   turn(3, tokens=480_000, context_window=1_000_000, model="claude-opus-5")]
         found = self.health(records)
-        self.assertEqual((found["mode"], found["threshold"], found["idle_reset"]), ("rebuild", project_lead.RESET_TOKENS, project_lead.RESET_IDLE))
-        self.assertEqual((found["turns"], found["started_why"], found["tokens"]), (2, "tokens", 288_000))
+        self.assertEqual((found["mode"], found["threshold"], found["idle_reset"], found["window"]),
+                         ("window", 0, project_lead.RESET_IDLE, 1_000_000))
+        self.assertEqual((found["turns"], found["started_why"], found["tokens"]), (2, "tokens", 480_000))
         self.assertEqual(found["next"], {"code": "below", "what": "none", "when": ""})
         self.assertEqual(found["ended_at"], records[-1]["timings"]["execution_finished"])
-        over = records + [turn(4, tokens=300_001, model="claude-opus-5")]
-        self.assertEqual(self.health(over)["next"], {"code": "tokens", "what": "rebuild", "when": "before_turn"})
-        self.assertEqual(self.health(records, now=NOW + 25 * 3600)["next"]["code"], "idle_day")
-        moved = self.health(records, model="claude-sonnet-5")["next"]
+
+        # High context near model window reports window_high (aligned with ordinary topics), not token rebuild.
+        high = records + [turn(4, tokens=750_000, context_window=1_000_000, model="claude-opus-5")]
+        self.assertEqual(self.health(high)["next"], {"code": "window_high", "what": "none", "when": ""})
+
+        # Idle over 24h and model change still trigger rebuild and take precedence over window_high.
+        self.assertEqual(self.health(high, now=NOW + 25 * 3600)["next"]["code"], "idle_day")
+        moved = self.health(high, model="claude-sonnet-5")["next"]
         self.assertEqual((moved["code"], moved["what"]), ("model", "rebuild"))
         self.assertTrue(moved["before"] and moved["after"] and moved["before"] != moved["after"])
+
+        # Manual pre-turn compaction flag still shows pending when not rebuilding.
+        flag = self.state / "topics" / LEAD / compaction.FLAG
+        write_json(flag, {"at": NOW})
+        self.assertEqual(self.health(records)["next"], {"code": "pending", "what": "compact", "when": "before_turn"})
+        flag.unlink()
+
         running = self.health(records + [turn(4, status="running", model="claude-opus-5")], running=True)
-        self.assertEqual((running["next"]["code"], running["ended_at"], running["tokens"]), ("running", None, 288_000))
+        self.assertEqual((running["next"]["code"], running["ended_at"], running["tokens"]), ("running", None, 480_000))
 
     def test_rebuild_reads_the_records_it_is_given_as_it_reads_its_own(self):
         # app/project/project_lead.py rebuild with ``records`` (the page's) says what it says reading them from the state.
         write_job(self.state, "lead-1", topic_id=LEAD, chat_id="oc_x", job_id=1, status="done", model="claude-opus-5",
-                  context_tokens=300_001, session_id="s1", timings={"execution_finished": NOW - 60})
+                  context_tokens=600_000, session_id="s1", timings={"execution_finished": NOW - 25 * 3600})
         from covey.core.jobs import topic_job_records
 
         records = topic_job_records(self.state, LEAD)
         self.assertEqual(project_lead.rebuild(self.state, LEAD, "", "claude-opus-5", NOW, "s1", records=records),
                          project_lead.rebuild(self.state, LEAD, "", "claude-opus-5", NOW, "s1"))
+        self.assertEqual(project_lead.rebuild(self.state, LEAD, "", "claude-opus-5", NOW, "s1", records=records)[0], "idle")
         self.assertEqual(project_lead.rebuild(self.state, LEAD, "", "claude-opus-5", NOW, "s1", records=[]), ("", ""))
 
 

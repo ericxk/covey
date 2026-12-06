@@ -668,8 +668,8 @@ def compact_butler(compaction, ctx, job) -> None:
     and the next turn compacts first only when that did not happen in time (app/butler/compaction.py left_for_idle)."""
     traits = contract.traits_of(job)
     if not traits.own_turn or traits is contract.LEAD or butler_tracks.track_of(job.topic_id, job.chat_id):
-        # A track (slot 1..) has no compaction: the butler's own does it for the family. A project's lead has none
-        # either: its session is rebuilt from the disk (app/project/project_lead.py settle_session).
+        # A track (slot 1..) has no compaction: the butler's own does it for the family. A project's lead aligns
+        # with ordinary topics and leaves compaction to its Harness CLI natively.
         return
     try:
         threshold = butler_settings.load(ctx.state_dir).compact_tokens

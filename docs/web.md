@@ -248,11 +248,11 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 
 **会话体检**（v47 / v74，`app/web/web_session.py`，网页的字在 `web/client/src/cv/sessionHealth.ts`）：管家（开着时）、负责人和普通话题条目带 `session`，说它的会话离压缩、新开或窗口上限还有多远、当前上下文构成和实测效率；跑过一轮才有。
 
-- `mode`：`compact`（管家：一轮结束时上下文到 `threshold`，即设置里的压缩阈值 `compact_tokens`，就在空闲时后台压缩，0 是不压）、`rebuild`（负责人：上一轮结束时超过 `threshold`，即 `RESET_TOKENS` 30 万，下一轮新开会话；空闲超过 `idle_reset` 秒、换了模型也新开，见 [projects.md](projects.md)）或 `window`（v74，普通话题：`threshold` 为 0，不做回合间压缩，圆环对齐模型窗口）。
+- `mode`：`compact`（管家：一轮结束时上下文到 `threshold`，即设置里的压缩阈值 `compact_tokens`，就在空闲时后台压缩，0 是不压）、`window`（v74，普通话题与负责人：`threshold` 为 0，不做 Covey 外部回合间自动压缩，圆环对齐模型窗口、交由各 CLI 原生压缩；负责人另带 `idle_reset`，空闲超过 24 小时或换模型仍新开会话）或 `rebuild`（兼容旧版 Covey 推来的负责人快照）。
 - 这个会话：最近一个跑起来的任务的会话，连同它前面连着同一个会话的轮（没跑起来的不算、也不打断）。`turns` 几轮，`started_at` 第一轮开始的时刻；`started_why` 为什么新开：负责人每轮自己记的原因（tokens、idle、model、binding、prev_failed），否则看记录：换了 Harness 或配置是 binding，前一轮没正常结束是 prev_failed，看不出来是空串。
 - `compactions`、`compacted_at`：这个会话压过几次、上一次在什么时候。算一次的有：一轮记下的轮内压缩（任务记录的 `compactions`）、轮前压缩（`compaction_requested`）、比上一轮的上下文少了三成以上（和 `app/memory/rules_sent.py` 认压缩的口径一样），以及上一轮之后的空闲压缩（`compacted.json`，同一个会话）。
 - `tokens`、`ended_at`、`window`（v74，可选）：上一轮结束时的上下文、结束时刻和模型窗口上限（在跑时 `ended_at` 为 null，网页优先看 `context`，缺窗口时以 `session.window` 兜底）。
-- `next`：下一轮对会话做什么，`{code, what, when}`。`what` 是 compact、rebuild、none，`when` 是 now、idle、before_turn、after_turn 或空串。管家的 `code`：running、compacting、idle、failed、fallback、pending、compacted、off、over、below；负责人的：running、tokens、idle_day、model（带 `before`、`after` 两个模型名）、below；普通话题（v74）：running、pending（手动安排了轮前压缩）、window_high（达到 `app/prompts.py` `context_high` 窗口提醒线）、below。
+- `next`：下一轮对会话做什么，`{code, what, when}`。`what` 是 compact、rebuild、none，`when` 是 now、idle、before_turn、after_turn 或空串。管家的 `code`：running、compacting、idle、failed、fallback、pending、compacted、off、over、below；负责人的：running、idle_day、model（带 `before`、`after` 两个模型名）、pending、window_high、below；普通话题（v74）：running、pending（手动安排了轮前压缩）、window_high（达到 `app/prompts.py` `context_high` 窗口提醒线）、below。
 - `metrics`（v74，可选）：当前会话已结束轮次的实测效率指标：`cache_hit`（末轮缓存命中百分比）、`delta`（末轮相对前一轮的上下文净变化）、`session_total`（本会话累计 token）、`memory_count`（末轮带入记忆条数）。
 - `breakdown`（v74，可选）：`{estimated: true, total, items: [{key, tokens, pct, residual?}]}`，由 worker 在每轮结束后读取最后一次压缩边界之后的原生会话记录并结合 Covey 注入规则估算落盘（`core/context_breakdown.py`、`app/turns/context_summary.py`），`key` 取 `tools`、`chat`、`system`、`rules`、`thinking`；同步热路径只读已落盘摘要，不扫描原生日志。
 - 只读：任务记录、管家的 `compact-next.json`、`compacted.json`、压缩中的标记和设置，不加锁、不调飞书。

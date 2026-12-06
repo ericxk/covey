@@ -81,7 +81,7 @@ def _start_turn(ctx, job, *, sessions, runtime, record_job_state):
     timing.mark("started")
     record_job_state(ctx, job, "running", "后台 worker 已开始处理")
     revision, session_id = sessions.capture_session(ctx)
-    # A project's lead keeps its session only as a cache (app/project/project_lead.py): rebuilt when it is old, big or on another model.
+    # A project's lead leaves compaction to its Harness CLI like an ordinary topic and rebuilds after 24h idle or a model change.
     revision, session_id = project_lead.settle_session(ctx, job, sessions, runtime, revision, session_id)
     # A track of the butler goes on in a session kept for a reply to its answer, or forks again past it (app/butler/butler_tracks.py).
     revision, session_id = butler_tracks.settle_session(ctx, job, sessions, runtime, revision, session_id)
