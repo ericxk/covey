@@ -510,7 +510,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   const canLoadOlderTrace: boolean = !live && model.shownSteps === 0 && !!cacheKey;
   const canExpandBody: boolean = model.chapters.length > 0 || model.steps.length > 0 || canLoadOlderTrace || !!footer;
-  const defaultChapterKeep: number = live ? (brief ? 1 : 2) : 8;
+  const defaultChapterKeep: number = live ? (brief ? 1 : 3) : 8;
   const expandEarlierLocal = (): void => {
     captureViewportAnchor();
     if (model.mode === 'narrative') {
@@ -597,7 +597,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                 data-testid="process-slow-filter"
                 onClick={() => setSlowOnly((v: boolean) => !v)}
               >
-                {desktop ? <>仅慢步骤（&gt;{SLOW_STEP_SEC} 秒）</> : '慢步骤'}
+                <span className="ps-chip-in short">{desktop ? <>仅慢步骤（&gt;{SLOW_STEP_SEC} 秒）</> : '慢步骤'}</span>
               </button>
             ) : null}
             {showAllToolsAction ? (
@@ -610,7 +610,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                 data-testid="process-all-tools-toggle"
                 onClick={handleAllToolsClick}
               >
-                {fetchState.status === 'loading' ? '加载中…' : allToolsOpen ? '收起工具' : '全部工具'}
+                <span className="ps-chip-in short">{fetchState.status === 'loading' ? '加载中…' : allToolsOpen ? '收起工具' : '全部工具'}</span>
               </button>
             ) : null}
           </div>
@@ -619,97 +619,112 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
       {cardOpen && canExpandBody ? (
         <div className="ps-body" data-testid={live ? 'live-progress-notes' : 'process-stream-body'}>
-          {model.truncated ? (
-            <div className="wf-trunc" data-testid="steps-truncated-note" role="status">
-              <span className="wf-trunc-main">
-                {fetchState.status === 'loading' ? (
-                  <>
-                    <Dot tone="running" />
-                    <span data-testid="steps-fetch-loading">正在加载全部 {model.totalSteps} 步…</span>
-                  </>
-                ) : merged.gap ? (
-                  <span data-testid="steps-gap-note">
-                    已展示第 1–{model.shownSteps} 步，后面新增约 {merged.staleNewCount} 步（共 {model.totalSteps} 步）{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}
+          {model.truncated ? (() => {
+            const plainTruncIdle: boolean = fetchState.status === 'idle' && !merged.gap && !(opsKnown && !supportsFetch && !!cacheKey);
+            const mobileInlineMerged: boolean = !desktop && plainTruncIdle && foldPlan.mergedIntoTrunc;
+            const earlierCount: number = model.mode === 'narrative' ? chapterSlice.earlierCount : plainSlice.earlierCount;
+            const batchSize: number = model.mode === 'narrative' ? CHAPTERS_PAGE_SIZE : STEPS_PAGE_SIZE;
+            const unit: string = model.mode === 'narrative' ? '段' : '步';
+            const showFoldedTotal: boolean = earlierCount > batchSize;
+            return (
+              <div className={`wf-trunc${mobileInlineMerged ? ' is-inline' : ''}`} data-testid="steps-truncated-note" role="status">
+                {!mobileInlineMerged ? (
+                  <span className="wf-trunc-main">
+                    {fetchState.status === 'loading' ? (
+                      <>
+                        <Dot tone="running" />
+                        <span data-testid="steps-fetch-loading">正在加载全部 {model.totalSteps} 步…</span>
+                      </>
+                    ) : merged.gap ? (
+                      <span data-testid="steps-gap-note">
+                        已展示第 1–{model.shownSteps} 步，后面新增约 {merged.staleNewCount} 步（共 {model.totalSteps} 步）{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}
+                      </span>
+                    ) : fetchState.status === 'loaded' && !fetchState.complete ? (
+                      <span>已加载最近 {model.shownSteps} 步（共 {model.totalSteps} 步，已达单次拉取上限）{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}</span>
+                    ) : fetchState.status === 'unsupported' || (opsKnown && !supportsFetch && !!cacheKey) ? (
+                      <span data-testid="steps-fetch-note">
+                        仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）· 当前 Covey 版本暂不支持加载更早步骤{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}
+                      </span>
+                    ) : fetchState.status === 'fallback' ? (
+                      <span data-testid="steps-fetch-note">
+                        仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）· {fetchState.note}{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}
+                      </span>
+                    ) : !desktop ? (
+                      <span>最近 {model.shownSteps} / {model.totalSteps} 步</span>
+                    ) : (
+                      <span>仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}</span>
+                    )}
                   </span>
-                ) : fetchState.status === 'loaded' && !fetchState.complete ? (
-                  <span>已加载最近 {model.shownSteps} 步（共 {model.totalSteps} 步，已达单次拉取上限）{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}</span>
-                ) : fetchState.status === 'unsupported' || (opsKnown && !supportsFetch && !!cacheKey) ? (
-                  <span data-testid="steps-fetch-note">
-                    仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）· 当前 Covey 版本暂不支持加载更早步骤{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}
-                  </span>
-                ) : fetchState.status === 'fallback' ? (
-                  <span data-testid="steps-fetch-note">
-                    仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）· {fetchState.note}{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}
-                  </span>
-                ) : (
-                  <span>仅展示最近 {model.shownSteps} 步（共 {model.totalSteps} 步）{foldPlan.mergedNote ? ` · ${foldPlan.mergedNote}` : ''}</span>
-                )}
-              </span>
-              <span className="wf-trunc-acts">
-                {foldPlan.mergedIntoTrunc ? (
-                  <button
-                    type="button"
-                    className="ps-trunc-btn"
-                    aria-expanded={earlierOpen}
-                    data-testid="live-progress-toggle"
-                    onClick={expandEarlierLocal}
-                  >
-                    <ChevronRight />
-                    {foldPlan.expandLabel}
-                  </button>
                 ) : null}
-                {fetchState.status === 'loading' ? null : fetchState.status === 'fallback' && fetchState.retryable ? (
-                  <button
-                    type="button"
-                    className="ps-trunc-btn"
-                    data-testid="load-full-steps-btn"
-                    onClick={() => {
-                      setAllToolsOpen(true);
-                      void triggerFetchFull();
-                    }}
-                  >
-                    重试
-                  </button>
-                ) : merged.gap && canRequestFetch ? (
-                  <button
-                    type="button"
-                    className="ps-trunc-btn"
-                    data-testid="load-full-steps-btn"
-                    onClick={() => {
-                      setAllToolsOpen(true);
-                      void triggerFetchFull();
-                    }}
-                  >
-                    补齐最新 {model.totalSteps} 步
-                  </button>
-                ) : fetchState.status === 'idle' && canRequestFetch ? (
-                  <button
-                    type="button"
-                    className="ps-trunc-btn"
-                    data-testid="load-full-steps-btn"
-                    onClick={() => {
-                      setAllToolsOpen(true);
-                      void triggerFetchFull();
-                    }}
-                  >
-                    加载全部 {model.totalSteps} 步
-                  </button>
-                ) : fetchState.status === 'loaded' && fetchState.complete && canRequestFetch ? (
-                  <button
-                    type="button"
-                    className="ps-trunc-btn"
-                    data-testid="load-full-steps-btn"
-                    onClick={() => {
-                      setAllToolsOpen(true);
-                      void triggerFetchFull();
-                    }}
-                  >
-                    补齐最新 {model.totalSteps} 步
-                  </button>
-                ) : null}
-              </span>
-            </div>
-          ) : canLoadOlderTrace ? (
+                <span className="wf-trunc-acts">
+                  {foldPlan.mergedIntoTrunc ? (
+                    <button
+                      type="button"
+                      className="ps-trunc-btn is-expand"
+                      aria-expanded={earlierOpen}
+                      data-testid="live-progress-toggle"
+                      onClick={expandEarlierLocal}
+                    >
+                      <ChevronRight />
+                      <span>
+                        {foldPlan.expandLabel}
+                        {mobileInlineMerged && showFoldedTotal ? <em className="ps-trunc-sub">（已折 {earlierCount} {unit}）</em> : null}
+                      </span>
+                    </button>
+                  ) : null}
+                  {fetchState.status === 'loading' ? null : fetchState.status === 'fallback' && fetchState.retryable ? (
+                    <button
+                      type="button"
+                      className="ps-trunc-btn is-load short"
+                      data-testid="load-full-steps-btn"
+                      onClick={() => {
+                        setAllToolsOpen(true);
+                        void triggerFetchFull();
+                      }}
+                    >
+                      重试
+                    </button>
+                  ) : merged.gap && canRequestFetch ? (
+                    <button
+                      type="button"
+                      className="ps-trunc-btn is-load short"
+                      data-testid="load-full-steps-btn"
+                      onClick={() => {
+                        setAllToolsOpen(true);
+                        void triggerFetchFull();
+                      }}
+                    >
+                      补齐最新 {model.totalSteps} 步
+                    </button>
+                  ) : fetchState.status === 'idle' && canRequestFetch ? (
+                    <button
+                      type="button"
+                      className="ps-trunc-btn is-load short"
+                      data-testid="load-full-steps-btn"
+                      onClick={() => {
+                        setAllToolsOpen(true);
+                        void triggerFetchFull();
+                      }}
+                    >
+                      加载全部 {model.totalSteps} 步
+                    </button>
+                  ) : fetchState.status === 'loaded' && fetchState.complete && canRequestFetch ? (
+                    <button
+                      type="button"
+                      className="ps-trunc-btn is-load short"
+                      data-testid="load-full-steps-btn"
+                      onClick={() => {
+                        setAllToolsOpen(true);
+                        void triggerFetchFull();
+                      }}
+                    >
+                      补齐最新 {model.totalSteps} 步
+                    </button>
+                  ) : null}
+                </span>
+              </div>
+            );
+          })() : canLoadOlderTrace ? (
             <div className="wf-trunc" data-testid="older-steps-fetch-bar" role="status">
               <span className="wf-trunc-main">
                 {fetchState.status === 'loading' ? (
@@ -896,15 +911,17 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                               data-testid="process-tool-pill"
                               onClick={() => toggleChapterTools(ch.id, false)}
                             >
-                              <span className="ps-tpill-ico" aria-hidden="true">{ICON[firstKind] ?? ICON.command}</span>
-                              <span>
-                                {ch.lead ? '前置工具' : '工具'} {ch.steps.length} · {fmtStepDur(ch.toolSec)}
+                              <span className="ps-tpill-in">
+                                <span className="ps-tpill-ico" aria-hidden="true">{ICON[firstKind] ?? ICON.command}</span>
+                                <span>
+                                  {ch.lead ? '前置工具' : '工具'} {ch.steps.length} · {fmtStepDur(ch.toolSec)}
+                                </span>
+                                {ch.hasFailed ? <span className="ps-fail-tag">含出错</span> : null}
+                                {!ch.hasFailed && ch.slowestSec >= PILL_SLOW_TAG_SEC ? (
+                                  <span className="ps-slow-tag">含慢步骤 {fmtStepDur(ch.slowestSec)}</span>
+                                ) : null}
+                                <ChevronRight />
                               </span>
-                              {ch.hasFailed ? <span className="ps-fail-tag">含出错</span> : null}
-                              {!ch.hasFailed && ch.slowestSec >= PILL_SLOW_TAG_SEC ? (
-                                <span className="ps-slow-tag">含慢步骤 {fmtStepDur(ch.slowestSec)}</span>
-                              ) : null}
-                              <ChevronRight />
                             </button>
                           )
                         ) : null}

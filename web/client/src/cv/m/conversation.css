@@ -36,8 +36,12 @@
     margin: 2px 0;
     line-height: 1.56;
   }
+  .cv.m .conv .feed > .col {
+    padding-left: 0;
+    padding-right: 0;
+  }
   .cv.m .conv.conv-room .feed {
-    padding: 12px 8px 16px;
+    padding: 10px 8px 48px;
   }
   .cv.m .conv.conv-room .feed .msg {
     margin: 10px 0 12px;
@@ -45,7 +49,7 @@
     border-radius: 12px;
   }
   .cv.m .conv.conv-topic .feed {
-    padding: 12px 12px 16px;
+    padding: 10px 12px 48px;
   }
   .cv.m .conv.conv-topic .feed .msg {
     margin: 12px 0 16px;
@@ -92,6 +96,7 @@
     .mcomp-bar .send,
     .mcomp-bar .stopb,
     .mcomp-bar .cp-qbtn,
+    .a-fail .btn,
     .qc button
   )::after {
     content: none;
@@ -324,7 +329,7 @@
 
   /* 4. 手机单行 60px 紧凑输入底座（预留左端 44×44 切换圆钮挂载槽，无 --badge-lift 底部抬高） */
   .cv.m .mdock {
-    padding: 8px 10px;
+    padding: 8px;
     border-top: 1px solid var(--line);
     background: var(--bg);
     gap: 6px;
@@ -349,7 +354,7 @@
     display: flex;
     flex-direction: row;
     align-items: flex-end;
-    gap: 8px;
+    gap: 6px;
   }
   .cv.m .mcomp-slot:empty {
     display: none;
@@ -367,9 +372,9 @@
     min-width: 0;
     display: flex;
     align-items: flex-end;
-    gap: 4px;
+    gap: 2px;
     min-height: var(--hit);
-    padding: 0 4px 0 12px;
+    padding: 0 2px 0 10px;
     border-radius: 22px;
     border: 1px solid color-mix(in srgb, var(--line2) 45%, transparent);
     background: var(--s2);
@@ -414,10 +419,17 @@
     color: var(--t1);
     box-sizing: border-box;
   }
+  .cv.m .mcomp .mcomp-bar .in textarea::placeholder {
+    font-size: 14px;
+    line-height: 24px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .cv.m .mcomp .mcomp-bar .cp-right {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 2px;
     flex: none;
     padding: 0;
   }
@@ -437,14 +449,52 @@
     width: 18px;
     height: 18px;
   }
+  /* 运行态停止与排队按钮：保持 44px 真实触控高与 ≥44px 宽，内缩为 28px 高轻量胶囊，为左侧输入框留出充裕打字宽 */
   .cv.m .mcomp .mcomp-bar .stopb,
   .cv.m .mcomp .mcomp-bar .cp-qbtn.m {
+    position: relative;
+    isolation: isolate;
     height: var(--hit);
     min-width: var(--hit);
-    padding: 0 10px;
-    border-radius: var(--r-pill);
-    font-size: 13px;
+    padding: 0 5px;
+    gap: 3px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
     flex: none;
+  }
+  .cv.m .mcomp .mcomp-bar .stopb::before,
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before {
+    content: "";
+    position: absolute;
+    left: 1px;
+    right: 1px;
+    top: 50%;
+    height: 28px;
+    transform: translateY(-50%);
+    border-radius: var(--r-pill);
+    pointer-events: none;
+    z-index: -1;
+  }
+  .cv.m .mcomp .mcomp-bar .stopb::before {
+    background: color-mix(in srgb, var(--fail) 10%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fail) 38%, transparent);
+  }
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before {
+    background: var(--s3);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line2) 50%, transparent);
+  }
+  .cv.m .mcomp .mcomp-bar .stopb svg {
+    width: 10px;
+    height: 10px;
+  }
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m svg {
+    width: 12px;
+    height: 12px;
   }
   /* 发送钮真实热区 44×44px，内嵌 34×34px 实心视觉圆钮，防热区不足且紧致贴合 44px 胶囊 */
   .cv.m .mcomp .mcomp-bar .send {
@@ -640,26 +690,65 @@
     text-decoration: none;
   }
 
-  /* 6. 浮动胶囊 ↓ 回到最新：贴底右置、--z-float、柔和背板 */
+  /* 6. 浮动胶囊 ↓ 回到最新（44px 透明真热区 + 28px 轻浮丸）与底部运行提示实体轻栏 */
   .cv.m .to-latest {
     left: auto;
-    right: 12px;
-    bottom: 12px;
+    right: 10px;
+    bottom: 4px;
     transform: none;
     z-index: var(--z-float);
     height: var(--hit);
     min-width: var(--hit);
-    padding: 0 16px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .cv.m .to-latest-in {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    height: 28px;
+    padding: 0 11px;
     border-radius: var(--r-pill);
-    background: color-mix(in srgb, var(--s1) 92%, transparent);
-    border: 1px solid var(--line2);
+    background: color-mix(in srgb, var(--s2) 94%, transparent);
+    border: 1px solid color-mix(in srgb, var(--line2) 70%, transparent);
     color: var(--t1);
-    font-size: 13px;
-    box-shadow: var(--shadow-sm);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    box-shadow: 0 4px 14px -4px rgba(0, 0, 0, 0.35);
+  }
+  .cv.m .to-latest-in svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
   }
   .cv.m .to-latest.to-unread {
-    border-color: color-mix(in srgb, var(--a1) 45%, var(--line2));
+    border: 0;
+    background: transparent;
+  }
+  .cv.m .to-latest.to-unread .to-latest-in {
+    background: color-mix(in srgb, var(--accent-bg) 92%, var(--s1));
+    border-color: color-mix(in srgb, var(--a1) 48%, var(--line2));
     color: var(--accent-t);
+  }
+  /* 仅在上翻远历史或运行轮次未渲染时出现：贴在 .mdock 上方正常文档流内，实体底色与顶线分界清晰，绝不叠压过程卡 */
+  .cv.m .livepill {
+    width: 100%;
+    max-width: none;
+    margin: 0;
+    padding: 6px 12px;
+    border-radius: 0;
+    border-top: 1px solid var(--line);
+    background: var(--s1);
+    box-shadow: none;
+    font-size: 12px;
+    line-height: 18px;
+    min-height: 30px;
+    gap: 6px;
   }
 
   /* 7. 展开全文、过程轻条、引用按钮与派活胶囊：真实 ≥44px 热区、零互撞 */
@@ -758,58 +847,240 @@
     font-size: var(--fs-input);
   }
 
-  /* 9. 过程流 Waterfall.tsx：标题与折叠箭头同行右对齐、单行轻切换、长命令按词换行、恢复手机 .ps-wait 胶囊 */
+  /* 9. 过程流 Waterfall.tsx：单行 44px 紧凑顶头、去掉内层套框改为单行细提示条、44px 透明热区与 26px 轻量胶囊分离 */
+  .cv.m .ps-card {
+    margin: 6px 0 8px;
+  }
   .cv.m .ps-head {
-    flex-direction: column;
-    align-items: stretch;
-    gap: 6px;
-    padding: 6px 10px;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0;
+    min-height: var(--hit);
+    padding: 0 0 0 10px;
+  }
+  .cv.m .ps-head:not(:has(.ps-chev)) {
+    padding-right: 6px;
   }
   .cv.m .ps-head-top {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    min-width: 0;
+    display: contents;
   }
   .cv.m .ps-head-main {
+    order: 1;
     min-height: var(--hit);
     flex: 1 1 auto;
     min-width: 0;
-    flex-wrap: wrap;
-    row-gap: 4px;
+    gap: 6px;
+    flex-wrap: nowrap;
   }
-  .cv.m .ps-chev {
-    width: var(--hit);
-    height: var(--hit);
-    margin-left: auto;
-    flex: none;
-  }
-  .cv.m .ps-wait {
-    display: inline-flex;
-    align-items: center;
+  .cv.m .ps-head-main .ps-wait,
+  .cv.m .ps-head-main .ps-split {
+    display: block;
+    flex: 0 1 auto;
+    min-width: 0;
     max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .cv.m .ps-actions {
+    order: 2;
+    margin-left: 4px;
+    display: inline-flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 2px;
+    width: auto;
+    flex: none;
+  }
+  .cv.m .ps-chev {
+    order: 3;
+    width: var(--hit);
+    height: var(--hit);
     margin-left: 0;
+    flex: none;
+  }
+  .cv.m .ps-chip {
+    height: var(--hit);
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 2px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    justify-content: center;
+  }
+  .cv.m .ps-chip-in {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 26px;
+    padding: 0 7px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    background: color-mix(in srgb, var(--bg-canvas) 75%, transparent);
+    color: var(--t2);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+  }
+  .cv.m .ps-chip.active .ps-chip-in {
+    background: var(--run-bg);
+    color: var(--run);
+    border-color: color-mix(in srgb, var(--run) 38%, transparent);
+  }
+  .cv.m .ps-body {
+    padding: 4px 10px 8px 8px;
+    gap: 4px;
+  }
+  .cv.m .wf-trunc {
+    margin: 0;
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: 8px;
-    width: 100%;
+    justify-content: space-between;
+    gap: 0 4px;
+    min-height: var(--hit);
   }
-  .cv.m .ps-chip,
+  .cv.m .wf-trunc-main {
+    flex: 1 1 auto;
+    min-width: 0;
+    padding: 6px 0;
+    font-size: 12px;
+    line-height: 1.4;
+    color: var(--t3);
+  }
+  .cv.m .wf-trunc-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 4px;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .cv.m .wf-trunc.is-inline .wf-trunc-acts {
+    flex: 1 1 100%;
+    justify-content: space-between;
+  }
+  .cv.m .ps-trunc-btn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 2px;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--t2);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.3;
+    gap: 3px;
+    white-space: normal;
+    text-align: left;
+  }
+  .cv.m .ps-trunc-btn.is-load {
+    color: var(--accent-t);
+    margin-left: auto;
+    justify-content: flex-end;
+  }
+  .cv.m .ps-trunc-sub {
+    font-style: normal;
+    font-size: 11px;
+    color: var(--t3);
+    font-weight: 400;
+  }
+  .cv.m .ps-fold-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0 8px;
+    margin-bottom: 4px;
+    border-bottom: 1px solid color-mix(in srgb, var(--line) 75%, transparent);
+  }
   .cv.m .ps-fold-btn,
-  .cv.m .ps-more-btn,
-  .cv.m .ps-trunc-btn,
-  .cv.m .ps-tpill,
+  .cv.m .ps-more-btn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 4px;
+    margin-bottom: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+  }
+  .cv.m .ps-more-btn {
+    color: var(--accent-t);
+  }
+  .cv.m .ps-ch {
+    grid-template-columns: 12px minmax(0, 1fr);
+    column-gap: 8px;
+  }
+  .cv.m .ps-rail {
+    padding-top: 5px;
+  }
+  .cv.m .ps-ch-body {
+    padding-bottom: 8px;
+  }
+  .cv.m .ps-ch-body:has(> .ps-tpill) {
+    padding-bottom: 2px;
+  }
+  .cv.m .ps-ch:last-child .ps-ch-body {
+    padding-bottom: 0;
+  }
+  .cv.m .ps-ch-content {
+    gap: 1px;
+  }
+  .cv.m .ps-clock {
+    font-size: 11px;
+    line-height: 1.3;
+  }
+  .cv.m .ps-ch-md .mdans,
+  .cv.m .ps-ch-md .mdans .prose,
+  .cv.m .ps-ch-md .mdans :is(p, li, td, th, span, h1, h2, h3, h4, h5) {
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .cv.m .ps-ch-md .mdans p {
+    margin: 0 0 4px;
+  }
+  .cv.m .ps-tpill {
+    margin-top: 0;
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    max-width: 100%;
+  }
+  .cv.m .ps-tpill-in {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    min-height: 26px;
+    padding: 3px 8px;
+    border-radius: 6px;
+    border: 1px solid color-mix(in srgb, var(--line) 85%, transparent);
+    background: color-mix(in srgb, var(--s2) 85%, transparent);
+    color: var(--t2);
+    font-size: 12px;
+    line-height: 1.25;
+    max-width: 100%;
+  }
+  .cv.m .ps-tbox {
+    margin-top: 4px;
+    padding: 4px 8px 6px;
+  }
   .cv.m .ps-tbox-hd {
     min-height: var(--hit);
-    padding: 0 12px;
+    padding: 0 2px;
+    margin-bottom: 2px;
   }
-  .cv.m .ps-fold-row,
-  .cv.m .ps-ch-more,
-  .cv.m .wf-trunc-acts {
+  .cv.m .ps-ch-more {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
@@ -817,8 +1088,9 @@
   }
   .cv.m .ps-srow {
     min-height: var(--hit);
-    padding: 8px 6px;
-    grid-template-columns: 16px minmax(0, 1fr) 48px minmax(48px, max-content);
+    padding: 6px 4px;
+    column-gap: 6px;
+    grid-template-columns: 16px minmax(0, 1fr) 44px minmax(48px, max-content);
   }
   .cv.m .ps-sname {
     word-break: normal;
@@ -985,6 +1257,13 @@
     display: flex;
     align-items: center;
   }
+  .cv.m .conv .a-fail .a-fb {
+    gap: 8px;
+  }
+  .cv.m .conv .a-fail .btn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+  }
 }
 
 @layer state {
@@ -1004,6 +1283,9 @@
   .cv.m.kb-open .mcomp .mcomp-bar .in .cp-richbox {
     padding: 10px 0;
     max-height: 92px;
+  }
+  .cv.m.kb-open .conv .feed {
+    padding-bottom: 12px;
   }
   .cv.m.kb-open .g-member-note {
     display: none;

@@ -373,7 +373,10 @@
     border-left: 1px solid var(--line);
     border-right: 1px solid var(--line);
   }
-  .cv:not(.m) .ps-head-top {
+  .cv:not(.m) .ps-head-top,
+  .cv:not(.m) .ps-chip-in,
+  .cv:not(.m) .ps-tpill-in,
+  .cv:not(.m) .to-latest-in {
     display: contents;
   }
 }

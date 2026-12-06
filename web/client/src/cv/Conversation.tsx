@@ -54,7 +54,7 @@ import { QueuedBubbles } from './QueuedBubbles';
 import { canDo } from './webOps';
 
 import { useFeedScroll } from './useFeedScroll';
-import { shouldShowAskJump } from './scrollFollow';
+import { shouldShowAskJump, shouldShowLivePill } from './scrollFollow';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
 import { runningTargetJobId, useConvStop } from './useConvStop';
@@ -227,7 +227,7 @@ export const Conversation: React.FC<{
     : topic?.queued_total;
   const showQueuedBubbles: boolean = !butler && (!room || !!room.lead);
 
-  const { box, askSeen, userAt, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
+  const { box, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
   });
   const pageVisible: boolean = usePageVisible();
@@ -750,16 +750,16 @@ export const Conversation: React.FC<{
       {sel ? <SelectionQuote at={{ x: sel.x, y: sel.y }} onClick={() => quoteOf(sel.turn, sel.text)} /> : null}
       {askSeen || queueEditing ? null : stage === 'unread' ? (
         <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
-          <ArrowDown /> {U.unreadWords(unread.n)}
+          <span className="to-latest-in short"><ArrowDown /> {U.unreadWords(unread.n)}</span>
         </button>
       ) : stage === 'latest' ? (
         <button type="button" className="btn sm to-latest" onClick={toLatest} data-testid="to-latest">
-          <ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}
+          <span className="to-latest-in short"><ArrowDown /> {showQueuedBubbles && queuedJobs.length > 0 ? `回到最新 · ${queuedTotal && queuedTotal > queuedJobs.length ? queuedTotal : queuedJobs.length} 条排队` : '回到最新'}</span>
         </button>
       ) : null}
       </div>
-      {/* 运行中的状态已收进对话底部一体化过程卡；仅当尚未出现运行轮次或用户上翻看历史时保留底部轻提示胶囊，任一排队编辑器打开时统一收起避让 */}
-      {!queueEditing && running && topic && !butler && (!hasRunningTurn || stage === 'latest') ? <LivePill topic={topic} /> : null}
+      {/* 运行中的状态已收进对话底部一体化过程卡；仅当尚未出现运行轮次，或用户上翻历史把运行过程卡滚出可视区后，才在输入底座上方显示实体底色运行提示条 */}
+      {!queueEditing && running && topic && !butler && shouldShowLivePill({ hasRunningTurn, stage, liveCardVisible: liveCardSeen }) ? <LivePill topic={topic} /> : null}
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>

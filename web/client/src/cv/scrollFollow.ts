@@ -127,6 +127,17 @@ interface Edges {
 export const questionInView = (panel: Edges | null, view: Edges): boolean =>
   !!panel && panel.top < view.bottom - 1 && panel.bottom > view.top + 1;
 
+/** 运行中过程卡（live-process-card）仍在滚动区可视范围内：已在眼前展示运行进展，不再重复弹出底部运行胶囊挤压卡片底边 */
+export const liveCardInView = (card: Edges | null, view: Edges): boolean =>
+  !!card && card.top < view.bottom - 1 && card.bottom > view.top + 1;
+
+/** 运行中话题的底部提示条是否需要露出：尚未同步出运行轮次，或上翻历史把运行中过程卡滚出可视区后才显示 */
+export const shouldShowLivePill = (p: {
+  hasRunningTurn: boolean;
+  stage: string;
+  liveCardVisible: boolean;
+}): boolean => !p.hasRunningTurn || (p.stage === 'latest' && !p.liveCardVisible);
+
 /** 专项负责人对话顶部「等你 · 去回答」单行跳转条显示条件：底部完整问题卡已挂载且滚出可视区时才显示 */
 export const shouldShowAskJump = (p: {
   isLeadRoom: boolean;

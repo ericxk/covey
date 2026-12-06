@@ -43,7 +43,7 @@ export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
   const stuck: boolean = live && note.stuck;
   const text: string = live || topic.progress?.stopping ? note.text : '';
   return (
-    <div className={`livepill${stuck ? ' stuck' : ''}`} role="status">
+    <div className={`livepill${stuck ? ' stuck' : ''}`} role="status" data-testid="live-pill">
       <Dot tone={stuck ? 'stuck' : 'running'} />
       <span>{text || topic.progress?.phase || '在做'}</span>
     </div>

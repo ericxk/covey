@@ -221,3 +221,23 @@ test('问题卡露在可视区里（哪怕只露上沿一截）不画「回到�
   assert.match(conv, /setAskSeen\(F\.questionInView\(panel \? panel\.getBoundingClientRect\(\) : null, el\.getBoundingClientRect\(\)\)\)/u);
   assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /\{askSeen \|\| queueEditing \? null : stage === 'unread' \?/u, '两种浮动按钮（回到最新、N 条未读）在问题卡可见或排队编辑时都让开');
 });
+
+test('运行中过程卡仍在可视区时不重复弹出底部运行提示胶囊，仅在未出轮次或上翻离场后显示', () => {
+  const view = { top: 46, bottom: 760 };
+  assert.equal(F.liveCardInView(null, view), false);
+  assert.equal(F.liveCardInView({ top: 120, bottom: 680 }, view), true, '过程卡完全在可视区内');
+  assert.equal(F.liveCardInView({ top: -120, bottom: 520 }, view), true, '微上滑时过程卡仍在视口中');
+  assert.equal(F.liveCardInView({ top: 760, bottom: 1100 }, view), false, '上翻历史后过程卡已完全滚到视口下方');
+  assert.equal(F.liveCardInView({ top: -600, bottom: 46 }, view), false, '滚出视口上方');
+
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'latest', liveCardVisible: true }), false, '微微上滑、过程卡就在眼前时不重复弹出 LivePill');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'latest', liveCardVisible: false }), true, '上翻看远历史把过程卡滚出视口后显示 LivePill');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: false, stage: 'none', liveCardVisible: false }), true, '尚未同步出运行轮次时显示 LivePill');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'none', liveCardVisible: false }), false, '已贴底且存在运行轮次时不显示 LivePill');
+  assert.equal(F.shouldShowLivePill({ hasRunningTurn: true, stage: 'unread', liveCardVisible: false }), false, '非 latest 阶段不误弹');
+
+  const scrollSrc = readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8');
+  assert.match(scrollSrc, /querySelector<HTMLElement>\('\[data-testid="live-process-card"\]'\)/u);
+  assert.match(scrollSrc, /setLiveCardSeen\(F\.liveCardInView\(/u);
+  assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /shouldShowLivePill\(\{/u);
+});

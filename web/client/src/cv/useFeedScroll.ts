@@ -44,6 +44,8 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   const [latest, setLatest] = useState<boolean>(false);
   // 问题卡露在可视区里时「回到最新」不画（scrollFollow.ts questionInView）：窄屏话题页按钮会压住问题卡上沿
   const [askSeen, setAskSeen] = useState<boolean>(false);
+  // 运行中过程卡还在可视区里时不重复弹底部运行提示胶囊，避免挤压滚动区截断过程卡底边
+  const [liveCardSeen, setLiveCardSeen] = useState<boolean>(true);
   const restored = useRef<boolean>(false);
   const restoredKey = useRef<string>(topicKey);
   /** 恢复历史阅读位置时，若内容（Markdown/图片/末屏窗口）还在撑高，记住目标 scrollTop 等容器够高后落到位 */
@@ -162,6 +164,8 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     setLatest(F.showLatest(fs.current, metrics(el)));
     const panel: HTMLElement | null = el.querySelector<HTMLElement>('#a-question');
     setAskSeen(F.questionInView(panel ? panel.getBoundingClientRect() : null, el.getBoundingClientRect()));
+    const liveCard: HTMLElement | null = el.querySelector<HTMLElement>('[data-testid="live-process-card"]');
+    setLiveCardSeen(F.liveCardInView(liveCard ? liveCard.getBoundingClientRect() : null, el.getBoundingClientRect()));
     if (hall) {
       // 分界线（第一条未读）还在可视区下面：浮动按钮写“↓ N 条未读”，点了滚过去
       const ln: Element | null = el.querySelector('[data-unread-line]');
@@ -360,5 +364,5 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
   };
-  return { box, fs, askSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest };
+  return { box, fs, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest };
 }

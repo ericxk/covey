@@ -456,7 +456,7 @@ export function sliceChapters(
       earlierSteps,
     };
   }
-  const keep: number = opts.live ? (opts.brief ? 1 : 2) : (chapters.length > 8 ? 4 : chapters.length);
+  const keep: number = opts.live ? (opts.brief ? 1 : 3) : (chapters.length > 8 ? 4 : chapters.length);
   if (chapters.length <= keep) {
     return { shown: chapters, earlierCount: 0, earlierSteps: 0 };
   }
