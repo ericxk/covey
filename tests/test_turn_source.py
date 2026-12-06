@@ -18,12 +18,12 @@ from covey.app.turns.runner_spawn import dump_job, load_job
 from covey.core import turn_source
 from covey.core.harness import HarnessCapabilities
 from covey.core.jobs import BridgeReplyJob, find_job_record, record_bridge_job_state, upsert_job_record
-from covey.core.turn_source import ASK, HANDOVER, LEGACY, MALFORMED, OWNER, REPLY
+from covey.core.turn_source import ASK, BRIDGE_WAKE, HANDOVER, LEGACY, MALFORMED, OWNER, REPLY
 
 REPO = Path(__file__).resolve().parent.parent
 FULL = HarnessCapabilities(read_only=True, collab=True)
 NEW_KINDS = frozenset({"relay", "lead", "wake", "answer", "answer_for"})  # WAVE12 C1: read and run from W1-0, stamped later.
-ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule"})  # 周期任务 (T991): app/panels/schedules.py queues it.
+ALL_KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, *NEW_KINDS, "schedule", BRIDGE_WAKE})
 
 
 def asked(**extra):
@@ -100,6 +100,15 @@ class KindsTest(unittest.TestCase):
         handover = turn_source.BEHAVIOR[HANDOVER]
         self.assertTrue(handover.owner_words)  # The owner's words, by the message they came in with.
         self.assertFalse(handover.answers_questions)
+        bridge_wake = turn_source.BEHAVIOR[BRIDGE_WAKE]
+        self.assertEqual(
+            (bridge_wake.owner_words, bridge_wake.answers_questions, bridge_wake.steers,
+             bridge_wake.read_only, bridge_wake.own_delivery, bridge_wake.owner_send, bridge_wake.joinable),
+            (False, False, False, False, True, False, False),
+        )
+        wake_made = turn_source.make(BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE, origin={"chat": "c", "topic": "t"})
+        self.assertEqual((wake_made["kind"], wake_made["asserted_by"], wake_made["level"]), (BRIDGE_WAKE, "bridge", "agent"))
+        self.assertEqual(turn_source.refusal({"turn_source": wake_made}, capabilities=HarnessCapabilities()), "")
         self.assertEqual(set(turn_source.BEHAVIOR), {LEGACY, *ALL_KINDS})
         self.assertEqual(turn_source.KINDS, ALL_KINDS)
         self.assertEqual(turn_source.RUNS, ALL_KINDS)
@@ -448,6 +457,8 @@ class ConsumersTest(unittest.TestCase):
         proxy = mock.Mock()
         gateway = SimpleNamespace(proxy=proxy)
         owner_send.collect(gateway, SimpleNamespace(turn_source=asked()), SimpleNamespace())
+        owner_send.collect(gateway, SimpleNamespace(
+            turn_source=turn_source.make(BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE)), SimpleNamespace())
         proxy.owner_send.collect.assert_not_called()
         owner_send.collect(gateway, SimpleNamespace(turn_source={}), SimpleNamespace())
         proxy.owner_send.collect.assert_called_once()

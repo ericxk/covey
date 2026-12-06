@@ -125,6 +125,25 @@ class CheckpointTest(BookCase):
             watch.stop()
         self.assertEqual(sent, [("om_a", "one"), ("om_a", "two, longer")])
 
+    def test_checkpoint_watch_skips_symlink_fifo_and_oversized_without_blocking(self):
+        import os
+        sent = []
+        fake = mock.Mock(checkpoint=lambda key, path, stamp, body: sent.append((key, body)))
+        target = self.root / "real.json"
+        target.write_text(json.dumps({"phase": "secret"}))
+        link = self.root / "link.json"
+        link.symlink_to(target)
+        live.CheckpointWatch(fake, "om_link", link).look()
+
+        fifo = self.root / "pipe.json"
+        os.mkfifo(fifo)
+        live.CheckpointWatch(fake, "om_fifo", fifo).look()
+
+        huge = self.root / "huge.json"
+        huge.write_bytes(b'{"phase":"' + b"x" * (checkpoint.MAX_CHECKPOINT_BYTES + 16) + b'"}')
+        live.CheckpointWatch(fake, "om_huge", huge).look()
+        self.assertEqual(sent, [])
+
 
 if __name__ == "__main__":
     unittest.main()

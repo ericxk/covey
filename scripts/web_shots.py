@@ -588,18 +588,15 @@ def demo_pins(state, now) -> None:
 def demo_rail(state, now):
     """The 看板's right rail with all its parts (T973): a 定时回看 of T8 in 40 minutes with an optional conditional check
     (core/revisits.py's record, as the Bridge writes it); its 额度 is demo_quota's, pushed with it."""
-    from unittest import mock
-
     from covey.core import revisits
     from covey.core.state import write_json
     t8 = "8" * 32
-    with mock.patch.dict(os.environ, {"COVEY_REVISIT_CHECKS": "1"}):
-        armed = revisits.armed(
-            t8, CHAT,
-            {"minutes": 40, "look": "全量测试跑完没有",
-             "check": {"run": ["test", "-f", "/absolute/work/demo-app/.ci-done"], "every": 5}},
-            by="demo-job-8", round_=1, now=now,
-        )
+    armed = revisits.armed(
+        t8, CHAT,
+        {"minutes": 40, "look": "全量测试跑完没有",
+         "check": {"run": ["test", "-f", "/absolute/work/demo-app/.ci-done"], "every": 5}},
+        by="demo-job-8", round_=1, now=now,
+    )
     write_json(revisits.path(state, t8), {"schema_version": 1, **armed})
 
 
@@ -643,16 +640,14 @@ def demo_schedules(state, now):
          {"every": "week", "at": "17:00", "days": [5]}, enabled=False, next_at=None)
     made("看训练曲线", "看 demo-app 的训练 loss 和验证集准确率，比上次差了就说哪里不对。",
          {"every": "hours", "at": "09:00", "hours": 2})
-    with mock.patch.dict(os.environ, {"COVEY_REVISIT_CHECKS": "1"}):
-        check_rule = records.rule_of({"every": "check", "minutes": 5})
-        check_spec = records.check_of({"run": ["curl", "-fsS", "https://status.example.com/ci/green"]}, 5)
-        rec = {**records.made(CHAT, "主干 CI 变绿后汇总",
-                              "检查本次主干回归的测试报告，把通过率和性能变化整理成三行发给我。",
-                              check_rule, by="web", now=now, check=check_spec),
-               "created_at": now - 3 * 86400}
-        write_json(records.path(state, rec["id"]), {"schema_version": 1, **rec})
-    with mock.patch.object(butler, "enabled", return_value=True), \
-            mock.patch.dict(os.environ, {"COVEY_REVISIT_CHECKS": "1"}):
+    check_rule = records.rule_of({"every": "check", "minutes": 5})
+    check_spec = records.check_of({"run": ["curl", "-fsS", "https://status.example.com/ci/green"]}, 5)
+    rec = {**records.made(CHAT, "主干 CI 变绿后汇总",
+                          "检查本次主干回归的测试报告，把通过率和性能变化整理成三行发给我。",
+                          check_rule, by="web", now=now, check=check_spec),
+           "created_at": now - 3 * 86400}
+    write_json(records.path(state, rec["id"]), {"schema_version": 1, **rec})
+    with mock.patch.object(butler, "enabled", return_value=True):
         return [web_sync.item("settings", web_sync.SCHEDULES_KEY, schedules.view(state, CHAT, now))]
 
 

@@ -1417,13 +1417,24 @@ class AskedOutsideTest(AskedOutsideCase):
         target = relay_targets.awaited_target(self.state, self.job("om_in_thread", 50))
         self.assertEqual(("", "steer", job_key("web-steer1", 51)), (target["reply_to"], target["kind"], target["main_key"]))
 
-        # Revisit on a member topic relays only on abnormal stop, never on normal completion.
+        # Revisit on a member topic relays only on abnormal stop, never on normal completion (legacy unstamped & BRIDGE_WAKE).
         revisit_mid = "revisit-abababababab-1700000000-0"
         upsert_job_record(self.state, job_key(revisit_mid, 52), job_id=52, message_id=revisit_mid, chat_id=CHAT,
                           topic_id=TOPIC, status="failed")
         self.assertIsNone(relay_targets.awaited_target(self.state, self.job(revisit_mid, 52)))
         stopped = relay_targets.awaited_target(self.state, self.job(revisit_mid, 52), outcome="stopped")
         self.assertEqual((CHAT, "", "follow"), (stopped["chat_id"], stopped["reply_to"], stopped["kind"]))
+
+        from covey.core import turn_source
+
+        bg_mid = "bg-3f9a2c-1"
+        bg_source = turn_source.make(turn_source.BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE,
+                                     origin={"chat": CHAT, "topic": TOPIC})
+        upsert_job_record(self.state, job_key(bg_mid, 53), job_id=53, message_id=bg_mid, chat_id=CHAT,
+                          topic_id=TOPIC, status="failed", turn_source=bg_source)
+        self.assertIsNone(relay_targets.awaited_target(self.state, self.job(bg_mid, 53)))
+        stopped_bg = relay_targets.awaited_target(self.state, self.job(bg_mid, 53), outcome="stopped")
+        self.assertEqual((CHAT, "", "follow"), (stopped_bg["chat_id"], stopped_bg["reply_to"], stopped_bg["kind"]))
 
     def test_a_turn_the_lead_handed_on_still_relays_as_it_did(self):
         self.lead_turn("main-lead1")

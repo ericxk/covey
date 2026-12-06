@@ -1,8 +1,8 @@
-"""条件回看 (COVEY_REVISIT_CHECKS, core/revisit_checks.py, app/panels/revisits.py): a revisit may name one command the Bridge
+"""条件回看 (core/revisit_checks.py, app/panels/revisits.py, on by default): a revisit may name one command the Bridge
 runs every few minutes with no model, and the topic is woken the moment it is met, or once its errors give up; the
 minutes asked for are the latest it looks. Before it a topic waiting on a condition (a training's end, an access that
 takes effect) was looked at by time only: late by up to the interval, and a whole model turn for each look that found
-nothing (T1221). Only the owner's private chat's topics on this machine may have one; off, nothing of it is read."""
+nothing (T1221). Only the owner's private chat's topics on this machine may have one."""
 from __future__ import annotations
 
 import os
@@ -19,6 +19,7 @@ from covey.app.panels import revisits  # noqa: E402
 from covey.app.turns.runs import Runs  # noqa: E402
 from covey.core import revisit_checks as checks  # noqa: E402
 from covey.core import revisits as records  # noqa: E402
+from covey.core import turn_source  # noqa: E402
 from covey.core.state import write_json  # noqa: E402
 
 MINUTE = 60
@@ -148,6 +149,7 @@ class FlowTest(CheckCase):
         self.assertEqual((saved["check"]["every"], saved["check"]["runs"], saved.get("note")), (2, 0, None))
         self.tick()  # Its first run is at once.
         turn = self.queue().get_nowait()
+        self.assertEqual(turn_source.kind(turn), turn_source.BRIDGE_WAKE)
         self.assertIn("你约的条件满足了", turn.user_text)
         self.assertIn("done 42", turn.user_text)
         self.assertEqual((self.record()["hit"]["why"], self.record()["state"]), (checks.MET, records.FIRED))
@@ -174,6 +176,7 @@ class FlowTest(CheckCase):
         self.end(self.first, revisit={"minutes": 60, "check": broken})
         self.tick()
         turn = self.queue().get_nowait()
+        self.assertEqual(turn_source.kind(turn), turn_source.BRIDGE_WAKE)
         self.assertIn("条件检查出错", turn.user_text)
         self.assertIn("找不到命令", turn.user_text)
         self.end(turn, revisit={"minutes": 60, "check": broken})  # Set again as it was.
@@ -228,6 +231,7 @@ class FlowTest(CheckCase):
         self.assertTrue(self.record()["owner_at"])
         self.tick()
         turn = self.queue().get_nowait()
+        self.assertEqual(turn_source.kind(turn), turn_source.BRIDGE_WAKE)
         self.assertIn("你约的条件满足了", turn.user_text)
         self.assertIn("亲自推进过一轮", turn.user_text)
 

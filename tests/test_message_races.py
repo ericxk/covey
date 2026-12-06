@@ -211,7 +211,8 @@ class JoinableKindsTest(UnifiedCase):
     def test_only_a_turn_on_the_owners_own_words_takes_his_unquoted_message(self):
         table = {turn_source.LEGACY: True, turn_source.OWNER: True, turn_source.ANSWER: True, turn_source.RELAY: True,
                  turn_source.LEAD: True, turn_source.HANDOVER: False, turn_source.WAKE: False,
-                 turn_source.ANSWER_FOR: False, turn_source.ASK: False, turn_source.REPLY: False}
+                 turn_source.ANSWER_FOR: False, turn_source.ASK: False, turn_source.REPLY: False,
+                 turn_source.SCHEDULE: False, turn_source.BRIDGE_WAKE: False}
         for kind, joins in table.items():
             with self.subTest(kind=kind):
                 self.assertIs(turn_source.BEHAVIOR[kind].joinable, joins)

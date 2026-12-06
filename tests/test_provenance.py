@@ -54,6 +54,7 @@ class OwnerSaidTest(unittest.TestCase):
             "the butler's hand-on of his message": job("relay-3", source=source("relay", "owner", {"message_id": "om_2"})),
             "a lead's work": job("lead-5", source=source("lead", "lead", {"topic": "t1"})),
             "a wake-up": job("wake-6", source=source("wake", "bridge")),
+            "a bridge topic wake": job("revisit-6", source=source("bridge_wake", "bridge")),
             "a lead's answer for him": job("answer-0123", source=source("answer_for", "lead", {"question": "0123456789abcdef"})),
             "a newer release's kind": job("om_1", source={"v": 1, "kind": "lead_wake", "asserted_by": "owner",
                                                           "recorded_by": "bridge", "origin": {"message_id": "om_1"}}),
@@ -179,7 +180,8 @@ class SyntheticTest(unittest.TestCase):
     def test_the_bridges_and_the_agents_turns_are_synthetic_and_the_owners_are_not(self):
         from covey.app.questions.provenance import SYNTHETIC, synthetic
 
-        self.assertEqual(SYNTHETIC, {"relay", "lead", "wake", "answer_for", "collab_ask", "collab_reply", "schedule"})
+        self.assertEqual(SYNTHETIC, {"relay", "lead", "wake", "answer_for", "collab_ask", "collab_reply", "schedule",
+                                     "bridge_wake"})
         for kind_ in sorted(SYNTHETIC):
             made = source(kind_, "bridge")
             with self.subTest(kind=kind_):

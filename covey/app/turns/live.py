@@ -7,6 +7,7 @@ from __future__ import annotations
 import collections
 import json
 import os
+import stat
 import threading
 import time
 from pathlib import Path
@@ -287,13 +288,14 @@ class CheckpointWatch:
     def look(self):
         try:
             with storage_watch.watched("查文件 " + storage_watch.named(self.path)):
-                info = os.stat(self.path)
+                info = os.lstat(self.path)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > checkpoints.MAX_CHECKPOINT_BYTES:
+                return
             stamp = (info.st_ino, info.st_mtime_ns, info.st_size)
             if stamp == self.stamp:
                 return
-            with storage_watch.watched("读文件 " + storage_watch.named(self.path)):
-                data = Path(self.path).read_bytes()
-            if not isinstance(json.loads(data), dict):
+            data = checkpoints.read_checkpoint_bytes(Path(self.path))
+            if data is None or not isinstance(json.loads(data), dict):
                 return
         except (OSError, ValueError):
             return

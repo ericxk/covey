@@ -4,7 +4,7 @@ turn of the butler with it, which decides who does it (app/panels/schedules.py).
 
 A rule is ``{"every": "day"|"workday"|"week"|"hours", "at": "HH:MM", "days": [1..7], "hours": N}`` in UTC+8 (core/quiet_hours.py
 ZONE, no summer time): ``days`` (1 Monday … 7 Sunday) only for ``week``, ``hours`` (1..HOURS_MAX) only for ``hours``, which is
-every N hours of each day from ``at`` to the day's end. With 条件检查 on (core/revisit_checks.py, COVEY_REVISIT_CHECKS) a rule may
+every N hours of each day from ``at`` to the day's end. With 条件触发 (core/revisit_checks.py, on by default) a rule may
 also be ``{"every": "check", "at": "", "days": [], "hours": 0, "minutes": N}``: every N minutes the record's ``check`` (a command,
 ``check_of``) is run, and its time comes when the command's result turns met (app/panels/schedules.py). ``workday`` is Monday to Friday; no public holiday is known. ``text``
 says a rule in words (工作日 09:00), ``next_after`` finds its next time, ``latest`` its last one so far, and web/client's
@@ -36,7 +36,7 @@ from covey.core.state import read_for_write, read_object, write_json
 SWITCH = "COVEY_SCHEDULES"
 FOLDER = "schedules"
 EVERY = ("day", "workday", "week", "hours")
-CHECK = "check"  # The rule of a schedule whose time is its check's (core/revisit_checks.py), with the switch on.
+CHECK = "check"  # The rule of a schedule whose time is its check's (core/revisit_checks.py, on by default).
 HOURS_MAX = limits.SCHEDULE_HOURS_MAX
 TITLE_CHARS, PROMPT_CHARS, COUNT = limits.SCHEDULE_TITLE_CHARS, limits.SCHEDULE_PROMPT_CHARS, limits.SCHEDULE_COUNT
 RUNS_KEPT = 20

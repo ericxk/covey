@@ -169,6 +169,21 @@ class WaitingOnModelTest(unittest.TestCase):
                                     "title": "测试专项", "goal": "目标", "state": projects.ACTIVE, "threads": ["t1"]})
             self.assertTrue(tidy_facts.foldable(state, pid))
 
+            # An armed revisit on a member topic wires has_revisit=True into waiting_on(), preventing premature fold.
+            import os
+            from covey.app.panels import revisits as revisit_panel
+            from covey.core import revisits as revisit_records
+            with mock.patch.dict(os.environ, {revisit_records.SWITCH: "1"}):
+                revisit_records.change(state, "t1", lambda _: revisit_records.armed(
+                    "t1", "c1", {"minutes": 10, "look": "看结果"}, by=key, round_=1, now=now))
+                self.assertFalse(tidy_facts.foldable(state, pid))
+                revisit_records.change(state, "t1", lambda _: None)
+                self.assertTrue(tidy_facts.foldable(state, pid))
+
+            # revisits.busy() aligns with waiting_on(): set_aside alone does not block firing.
+            fake_runtime = SimpleNamespace(jobs=SimpleNamespace(open_in_topic=lambda topic, chat: False))
+            self.assertFalse(revisit_panel.Revisits(fake_runtime, SimpleNamespace()).busy(state, "t1", "c1"))
+
             # Unshown pending owner question past GRACE is picked up by owner_ledger.unshown via waiting.classify_question.
             write_json(state / "questions" / ("b" * 16 + ".json"), {
                 "token": "b" * 16, "topic_id": "t2", "chat_id": "c1", "job_key": "om_u",

@@ -3,10 +3,21 @@ normalize_questions, question_summary, needs_owner): what a model writes loosely
 back as it was, a secret is never asked."""
 from __future__ import annotations
 
+import gzip
 import json
+import os
+import tempfile
 import unittest
+from pathlib import Path
 
-from covey.core.checkpoint import needs_owner, normalize_questions, question_summary
+from covey.core import checkpoint as cp_mod
+from covey.core.checkpoint import (
+    MAX_CHECKPOINT_BYTES,
+    needs_owner,
+    normalize_questions,
+    question_summary,
+    read_checkpoint,
+)
 
 
 class NormalizeTest(unittest.TestCase):
@@ -80,6 +91,77 @@ class OwnerTest(unittest.TestCase):
         self.assertFalse(needs_owner({"requires_user": "true", "question": "按 A 做？"}))
         self.assertFalse(needs_owner({"question": "按 A 做？"}))
         self.assertFalse(needs_owner(None))
+
+
+class SafeReadTest(unittest.TestCase):
+    """Safety guards for ``read_checkpoint``: O_NOFOLLOW, regular-file check, size cap, and warning logs."""
+
+    def test_reads_regular_json_and_gzip_files_and_missing_is_silent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            plain = root / "cp.json"
+            plain.write_text(json.dumps({"phase": "运行中"}), encoding="utf-8")
+            self.assertEqual(read_checkpoint(plain), {"phase": "运行中"})
+
+            gz_path = root / "cp.json.gz"
+            with gzip.open(gz_path, "wb") as stream:
+                stream.write(json.dumps({"phase": "已归档"}).encode("utf-8"))
+            self.assertEqual(read_checkpoint(gz_path), {"phase": "已归档"})
+
+            with self.assertNoLogs(cp_mod.LOG, level="WARNING"):
+                self.assertEqual(read_checkpoint(root / "missing.json"), {})
+
+    def test_refuses_symlink_fifo_and_directory_with_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "real.json"
+            target.write_text(json.dumps({"phase": "real"}), encoding="utf-8")
+            link = root / "link.json"
+            link.symlink_to(target)
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(link), {})
+            self.assertTrue(any("symlink" in line for line in logs.output), logs.output)
+
+            fifo = root / "pipe.json"
+            os.mkfifo(fifo)
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(fifo), {})
+            self.assertTrue(any("not regular file" in line for line in logs.output), logs.output)
+
+            folder = root / "dir.json"
+            folder.mkdir()
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(folder), {})
+            self.assertTrue(any("not regular file" in line for line in logs.output), logs.output)
+
+    def test_refuses_oversized_plain_and_gzip_bomb_and_malformed_json_with_warning(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            huge = root / "huge.json"
+            huge.write_bytes(b'{"phase":"' + b"a" * (MAX_CHECKPOINT_BYTES + 32) + b'"}')
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(huge), {})
+            self.assertTrue(any("too large" in line for line in logs.output), logs.output)
+
+            bomb = root / "bomb.json.gz"
+            with gzip.open(bomb, "wb") as stream:
+                stream.write(b'{"phase":"' + b"z" * (MAX_CHECKPOINT_BYTES + 128) + b'"}')
+            self.assertLess(bomb.stat().st_size, MAX_CHECKPOINT_BYTES)
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(bomb), {})
+            self.assertTrue(any("too large" in line for line in logs.output), logs.output)
+
+            bad_json = root / "bad.json"
+            bad_json.write_text("{broken", encoding="utf-8")
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(bad_json), {})
+            self.assertTrue(any("parse failed" in line for line in logs.output), logs.output)
+
+            not_obj = root / "list.json"
+            not_obj.write_text("[1, 2, 3]", encoding="utf-8")
+            with self.assertLogs(cp_mod.LOG, level="WARNING") as logs:
+                self.assertEqual(read_checkpoint(not_obj), {})
+            self.assertTrue(any("not json object" in line for line in logs.output), logs.output)
 
 
 if __name__ == "__main__":

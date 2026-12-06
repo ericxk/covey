@@ -827,7 +827,7 @@ class CollectTest(StateCase):
 
     def test_a_failure_to_write_is_a_log_line_not_an_error(self):
         job = self.turn()
-        with mock.patch.object(knowledge.os, "open", side_effect=OSError("NAS gone")):
+        with mock.patch.object(knowledge, "_append", side_effect=OSError("NAS gone")):
             self.collect(job)
         self.assertEqual(self.written(), [])
         self.assertEqual(self.logs, ["knowledge remember failed job=#5: OSError"])

@@ -143,6 +143,10 @@ class OfferTest(Case):
         self.turn(text="改代码把打分接上")
         self.turn(wake, text="[Bridge 叫醒] 到了约定的回看时间：重构打分模块后跑实验的结果", tokens=900_000, seconds=3600)
         self.turn(text="跑实验", retry_of=wake, tokens=900_000, seconds=3600)  # Its automatic retry is a wake too.
+        bg_wake = "bg-3f9a2c-1"
+        bg_source = turn_source.make(turn_source.BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE)
+        self.turn(bg_wake, text="[Bridge 叫醒] 长命令结束：重构打分模块后跑实验的结果", tokens=900_000, seconds=3600, source=bg_source)
+        self.turn(text="跑实验", retry_of=bg_wake, tokens=900_000, seconds=3600)  # Retry of BRIDGE_WAKE is a wake too.
         self.assertEqual(self.sent, [])
         self.assertEqual(self.flags(), {})
         self.turn(text="[Bridge 说明] 重构完再跑实验")  # The Bridge's words in a legacy turn: not his.

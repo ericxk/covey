@@ -475,8 +475,9 @@ def _owner_direct_outside(state_dir, message_id, record) -> bool:
 def asked_outside(state_dir, job, topic_id, chat, *, outcome=""):
     """``awaited_target`` of a member's turn the owner asked for from outside the topic's thread: his message quoting a
     card of the topic at the top level (``_top_of``), his own answer to a question card or web follow-up
-    (``_owner_direct_outside``), an abnormal stop on a scheduled revisit (``revisits.is_revisit``), or a top-level quote /
-    web supplement taken into a running task (``_steered_outside``). None for a turn started directly inside the thread."""
+    (``_owner_direct_outside``), an abnormal stop on a Bridge-woken turn (``turn_source.BRIDGE_WAKE`` or legacy
+    ``revisits.is_revisit``), or a top-level quote / web supplement taken into a running task (``_steered_outside``).
+    None for a turn started directly inside the thread."""
     label = topic_label(Path(state_dir), topic_id) or "话题"
     top = _top_of(state_dir, job)
     if top:
@@ -484,7 +485,12 @@ def asked_outside(state_dir, job, topic_id, chat, *, outcome=""):
                 "main_key": ""}
     orig_mid, orig_jid = _origin_job(state_dir, job)
     orig_rec = find_job_record(Path(state_dir), job_key(orig_mid, orig_jid)) or job
-    if _owner_direct_outside(state_dir, orig_mid, orig_rec) or (outcome == "stopped" and revisits.is_revisit(orig_mid)):
+    is_bridge_wake = (
+        turn_source.kind(orig_rec) == turn_source.BRIDGE_WAKE
+        if turn_source.of(orig_rec) is not None
+        else revisits.is_revisit(orig_mid)
+    )
+    if _owner_direct_outside(state_dir, orig_mid, orig_rec) or (outcome == "stopped" and is_bridge_wake):
         return {"chat_id": chat, "reply_to": "", "label": label, "token": "", "kind": "follow", "topic_id": topic_id,
                 "main_key": ""}
     steered = _steered_outside(state_dir, job, topic_id, chat)

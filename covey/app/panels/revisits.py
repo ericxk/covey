@@ -50,7 +50,7 @@ thread, no record, nothing read.
   app/clicks/interaction.py's tool reminder), to say where it stands and end; its 执行过程 gets a line of the Bridge's. Never a
   stop: a turn with real work left finishes it. Only where its revisit would be set (``linger``: the switch on, a topic
   that may ask for one, a turn that delivers its own result) and its Harness takes words mid-turn (``steering``).
-- 条件回看 (core/revisit_checks.py, COVEY_REVISIT_CHECKS, off unless set): a revisit may name a check, one command the Bridge
+- 条件回看 (core/revisit_checks.py, on by default): a revisit may name a check, one command the Bridge
   runs every few minutes with no model (``watch``, on this thread's tick: at most WORKERS at once on a small pool, so its
   marks go through the same record lock as the rest). Taken only for a topic of the owner's private chat that works on this
   machine (``checks_allowed``): a group's (whose members' turns run as his), a device's or one that keeps off this
@@ -75,8 +75,8 @@ from covey.core import projects as project_records
 from covey.core import home as homes
 from covey.core import revisit_checks as checks
 from covey.core import revisits as records
-from covey.core import schedules, topic_first, turn_source
-from covey.core.board_read import ended_at, unrun
+from covey.core import schedules, topic_first, turn_source, waiting
+from covey.core.board_read import ended_at, launch_form, unrun
 from covey.core.butler import is_butler_topic
 from covey.core.checkpoint import read_checkpoint
 from covey.core import gates
@@ -89,8 +89,9 @@ from covey.core.jobs import (find_job_record, job_field, job_key, owner_stopped,
                              topic_job_records)
 from covey.core.loops import every
 from covey.core.projects import topic_project
-from covey.core.statuses import ENDED, NOT_ENDED, retry_pending, retry_queued
+from covey.core.statuses import ENDED, retry_pending, retry_queued
 from covey.core.steer import SteerRefused, SteerUncertain
+from covey.core.store import directory_store
 from covey.core.topic_seen import read_seen, record_reads
 from covey.core.topics import label_title, load_topic, remember_topic_message
 
@@ -117,7 +118,7 @@ SCHEDULE_HINT = ("盯到出结果为止的（训练、评测跑完）用 revisit
                  "其余的轮在回复里请用户对管家说。")
 
 
-# With 条件回看 on, where a check would be taken (``checks_allowed``): after REVISIT_RULE.
+# 条件回看 (on by default), where a check would be taken (``checks_allowed``): after REVISIT_RULE.
 CHECK_RULE = ("要等的事能用一条命令判断时，revisit 里再写 check，如 "
               "\"check\":{\"run\":[\"ssh\",\"-o\",\"BatchMode=yes\",\"主机\",\"true\"],\"every\":10}："
               "Bridge 每 every 分钟（默认 5，最短 1）自己跑一次，不经模型；退出码 0 就马上叫醒你，1 是还没有，"
@@ -149,7 +150,7 @@ UNREAD = "话题记录读不到"  # ``checks_allowed``'s one reason that may pas
 
 
 def checks_allowed(state_dir, topic_id, chat_id) -> str:
-    """'' when a revisit of the topic may have a check (core/revisit_checks.py): 条件回看 on, a topic of the owner's private
+    """'' when a revisit of the topic may have a check (core/revisit_checks.py, on by default): a topic of the owner's private
     chat (core/memory_words.py owner_chat: not a group's, whose members' turns run as his) whose topic.json says it works
     on this machine (an absolute workdir, not a device's ``alias:/path``; not one that keeps off this machine's files,
     ``origin.local`` false); else why not, in words told to the topic. Never raises."""
@@ -275,6 +276,17 @@ def after_runner(log, state_dir, job) -> None:
 HOPS = 8  # Automatic retries followed from a revisit turn at most.
 
 
+def _is_revisit_turn(record) -> bool:
+    """Whether ``record`` is a revisit turn: stamped ``bridge_wake`` with a ``revisit-`` message id, or an unstamped
+    legacy record whose message id starts with ``revisit-``."""
+    message = str((record or {}).get("message_id") or "")
+    if not records.is_revisit(message):
+        return False
+    if turn_source.of(record) is None:
+        return True
+    return turn_source.kind(record) == turn_source.BRIDGE_WAKE
+
+
 def lineage(state, record):
     """(the message of the revisit turn ``record`` belongs to or its own, the record that settles it, whether it is
     still to come): a revisit turn that failed has an automatic retry scheduled, queued or running (app/turns/auto_retry.py),
@@ -287,7 +299,7 @@ def lineage(state, record):
             break
         origin = before
     message = str(origin.get("message_id") or "")
-    if not records.is_revisit(message):
+    if not _is_revisit_turn(origin):
         return str(record.get("message_id") or ""), record, False
     current = origin
     for _ in range(HOPS):
@@ -317,7 +329,7 @@ def settle(log, state, record, now=None) -> None:
         if existing:
             purge(state, existing, log)  # Left from before the topic became a project's.
         return
-    revisit_turn = records.is_revisit(message)
+    revisit_turn = _is_revisit_turn({"message_id": message, turn_source.FIELD: turn_source.of(record)})
     checkpoint = read_checkpoint(Path(record["checkpoint_path"])) if record.get("checkpoint_path") else {}
     want = records.wanted(checkpoint) if status == "done" else None
     now = time.time() if now is None else now
@@ -344,7 +356,9 @@ def settle(log, state, record, now=None) -> None:
             if data and data.get("state") == records.PENDING and status == "cancelled" and owner_stopped(record):
                 said.append(f"revisit dropped topic={topic[-8:]}: the owner stopped the topic")
                 return None  # He stopped the topic himself: nothing of the Bridge's wakes it (T990).
+            # Non-revisit Bridge wakes (such as a background command wake) are not owner turns that moved the topic on.
             through = (data and status == "done" and data.get("state") == records.PENDING
+                       and turn_source.kind(record) != turn_source.BRIDGE_WAKE
                        and ended_at(record) > float(data.get("set_at") or 0))
             if through and data.get("hit"):
                 # 条件回看: what its check found may be news to the owner's turn; its words say when he was through.
@@ -388,9 +402,11 @@ def silent(delivery) -> bool:
             return False
         state = Path(delivery.ctx.state_dir)
         message_id = str(job_field(job, "message_id") or "")
-        record = find_job_record(state, job_key(message_id, job_field(job, "job_id"))) or {"message_id": message_id}
-        message, _, _ = lineage(state, record)
-        if not records.is_revisit(message):
+        job_source = turn_source.of(job)
+        fallback = {"message_id": message_id, **({turn_source.FIELD: job_source} if job_source is not None else {})}
+        record = find_job_record(state, job_key(message_id, job_field(job, "job_id"))) or fallback
+        message, settled, _ = lineage(state, record)
+        if not _is_revisit_turn({"message_id": message, turn_source.FIELD: turn_source.of(settled)}):
             return False
         checkpoint = read_checkpoint(Path(job.checkpoint_path)) if job.checkpoint_path else {}
         current = records.read(delivery.ctx.state_dir, job.topic_id)
@@ -411,7 +427,7 @@ def quiet_turn(state_dir, record) -> bool:
         if not records.enabled() or record.get("status") != "done":
             return False
         message, settled, waiting = lineage(Path(state_dir), record)
-        if waiting or not records.is_revisit(message) or settled.get("status") != "done":
+        if waiting or not _is_revisit_turn({"message_id": message, turn_source.FIELD: turn_source.of(settled)}) or settled.get("status") != "done":
             return False
         path = str(settled.get("checkpoint_path") or "")
         checkpoint = read_checkpoint(Path(path)) if path else {}
@@ -637,9 +653,17 @@ class Revisits:
             executor.shutdown(wait=False, cancel_futures=True)
 
     def busy(self, state, topic, chat) -> bool:
-        """Whether the topic has a turn queued, running or waiting for the owner: the revisit waits for it."""
-        return bool(self.runtime.jobs.open_in_topic(topic, chat)) or any(
-            job.get("status") in NOT_ENDED for job in topic_job_records(state, topic, chat_id=chat))
+        """Whether the topic has a turn queued, running or waiting (aligned with ``core/waiting.py`` ``waiting_on``)."""
+        if self.runtime.jobs.open_in_topic(topic, chat):
+            return True
+        jobs = topic_job_records(state, topic, chat_id=chat)
+        qstore = directory_store(Path(state) / "questions")
+        rows = qstore.query(topic_id=topic, chat_id=chat) if chat else qstore.query(topic_id=topic)
+        questions = [row for _, row in rows]
+        form = (launch_form(state, topic, chat) or None) if chat else None
+        # Evaluate non-revisit activity only: this call decides whether the armed revisit itself may fire.
+        wait = waiting.waiting_on(jobs, questions, launch_form=form, has_revisit=False)
+        return not wait.idle or wait.blocks_queue
 
     def again(self, state, record, now) -> None:
         set_at = record.get("set_at")
@@ -690,8 +714,15 @@ class Revisits:
         text = wake_text(record)
         if int(record.get("round") or 0) >= records.MAX_ROUND:
             text += LAST.format(n=records.MAX_ROUND)  # Its own revisit would make one past MAX_ROUND (``settle``).
+        source = turn_source.make(
+            turn_source.BRIDGE_WAKE,
+            asserted_by=turn_source.PARTY_BRIDGE,
+            origin={"chat": chat, "topic": topic},
+        )
         append_history(ctx.history_path, "user", text, {"message_id": message})
-        return app.submission.enqueue_chat_job(ctx, text, chat, message, prompt_content=text) is not None
+        return app.submission.enqueue_chat_job(
+            ctx, text, chat, message, prompt_content=text, source=source,
+        ) is not None
 
 
 # -- 写了回看却不结束 (the module's last item) ------------------------------------------------------------------------------

@@ -77,23 +77,22 @@ def latest(conclusions) -> str:
 
 
 def foldable(state, pid) -> bool:
-    """Whether project ``pid`` is active and nothing of it runs or waits for the owner (so folding it away loses nothing)."""
-    from covey.core import waiting
-    from covey.core.store import directory_store
+    """Whether project ``pid`` is active and nothing of it runs, waits for the owner, or has an armed revisit."""
+    from covey.core import revisits, waiting
 
     record = projects.read_record(state, pid)
     if record.get("state") != projects.ACTIVE:
         return False
     topics = [record.get("lead_topic_id"), *(record.get("threads") or ())]
     qstore = directory_store(Path(state) / "questions")
+    revisit_on = revisits.enabled()
     for topic in topics:
         if not topic:
             continue
         jobs = topic_job_records(state, topic)
-        if any(job.get("status") in RUNNING for job in jobs):
-            return False
         qs = [row for _, row in qstore.query(topic_id=topic)]
-        if waiting.waiting_on(jobs, qs).party != waiting.NONE:
+        has_revisit = bool(revisit_on and revisits.read(state, topic))
+        if not waiting.waiting_on(jobs, qs, has_revisit=has_revisit).idle:
             return False
     return True
 

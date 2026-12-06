@@ -18,7 +18,7 @@ from covey.app.panels import revisits
 from covey.app.turns.runs import Runs
 from covey.app.turns.turn_delivery import TurnDelivery
 from covey.cards.board import REVISIT_KIND, board_card
-from covey.core import projects
+from covey.core import projects, turn_source
 from covey.core import revisits as records
 from covey.core.board_read import ended_at
 from covey.core.jobs import find_job_record, job_key, upsert_job_record
@@ -124,6 +124,10 @@ class FlowTest(RevisitCase):
         self.assertEqual((fired["state"], fired["message"], turn.message_id, turn.topic_id),
                          (records.FIRED, turn.message_id, fired["message"], self.topic))
         self.assertTrue(records.is_revisit(turn.message_id))
+        self.assertEqual(turn_source.kind(turn), turn_source.BRIDGE_WAKE)
+        self.assertEqual((turn.turn_source["asserted_by"], turn_source.level(turn)),
+                         (turn_source.PARTY_BRIDGE, turn_source.LEVEL_AGENT))
+        self.assertFalse(projects.wake_turn(turn))
         self.assertIn("看训练 loss", turn.user_text)
         self.assertIn('"unchanged": true', turn.user_text)
         self.tick(after=40 * MINUTE)
@@ -155,6 +159,119 @@ class FlowTest(RevisitCase):
         turn = self.app.runtime.jobs.queue.get_nowait()
         self.end(turn, status="cancelled")
         self.assertEqual(self.record(), {})
+
+    def test_busy_aligns_with_waiting_on_for_questions_set_aside_launch_card_and_orphan(self):
+        from covey.core.store import invalidate_directory
+
+        self.end(self.first, revisit={"minutes": 5, "look": "等结果"})
+        qdir = self.state / "questions"
+        q_token = "a" * 16
+        q_path = qdir / f"{q_token}.json"
+
+        # 1. Pending owner question blocks firing even when all jobs ended.
+        write_json(q_path, {
+            "token": q_token, "topic_id": self.topic, "chat_id": "chat", "job_key": "k_done",
+            "status": "pending", "question_message_id": "om_q1", "created_at": time.time(),
+        })
+        invalidate_directory(qdir)
+        self.assertTrue(self.app.revisits.busy(self.state, self.topic, "chat"))
+        self.tick(after=6 * MINUTE)
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+
+        # 2. Triage held / submitting / uncertain / unshown question also blocks firing.
+        for extra in (
+            {"status": "pending", "display_pending": True, "triage": {"state": "held"}},
+            {"status": "submitting"},
+            {"status": "uncertain"},
+            {"status": "pending", "display_pending": True},
+        ):
+            with self.subTest(extra=extra):
+                write_json(q_path, {
+                    "token": q_token, "topic_id": self.topic, "chat_id": "chat", "job_key": "k_done",
+                    "created_at": time.time(), **extra,
+                })
+                invalidate_directory(qdir)
+                self.assertTrue(self.app.revisits.busy(self.state, self.topic, "chat"))
+
+        # 3. Orphaned native_live_question whose owning job already finished does NOT block firing.
+        done_key = job_key("om_live_done", 77)
+        upsert_job_record(self.state, done_key, job_id=77, topic_id=self.topic, chat_id="chat",
+                          message_id="om_live_done", status="done")
+        write_json(q_path, {
+            "token": q_token, "topic_id": self.topic, "chat_id": "chat", "job_key": done_key,
+            "status": "pending", "native_live_question": True, "question_message_id": "om_live",
+            "created_at": time.time(),
+        })
+        invalidate_directory(qdir)
+        self.assertFalse(self.app.revisits.busy(self.state, self.topic, "chat"))
+
+        # 4. Plain waiting_user job (no question record) blocks firing.
+        q_path.unlink()
+        invalidate_directory(qdir)
+        wait_key = job_key("om_wait", 78)
+        upsert_job_record(self.state, wait_key, job_id=78, topic_id=self.topic, chat_id="chat",
+                          message_id="om_wait", status="waiting_user")
+        self.assertTrue(self.app.revisits.busy(self.state, self.topic, "chat"))
+
+        # 5. set_aside question on that waiting_user job does NOT block firing.
+        write_json(q_path, {
+            "token": q_token, "topic_id": self.topic, "chat_id": "chat", "job_key": wait_key,
+            "job_id": 78, "status": "set_aside", "created_at": time.time(),
+            "questions": [{"id": "q1", "question": "要继续吗？"}],
+        })
+        invalidate_directory(qdir)
+        self.assertFalse(self.app.revisits.busy(self.state, self.topic, "chat"))
+        self.tick(after=6 * MINUTE)
+        turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertEqual(turn_source.kind(turn), turn_source.BRIDGE_WAKE)
+        self.end(turn)
+
+        # 6. waiting_workspace with clickable launch card blocks firing.
+        ws_key = job_key("om_ws", 79)
+        upsert_job_record(self.state, ws_key, job_id=79, topic_id=self.topic, chat_id="chat",
+                          message_id="om_ws", status="waiting_workspace")
+        form_dir = self.state / "launch-forms"
+        write_json(form_dir / "f1.json", {
+            "topic_id": self.topic, "chat_id": "chat", "status": "ready", "message_id": "om_launch",
+            "updated_at": "2026-12-06T09:00:00Z",
+        })
+        invalidate_directory(form_dir)
+        self.assertTrue(self.app.revisits.busy(self.state, self.topic, "chat"))
+
+    def test_non_revisit_bridge_wake_does_not_drop_overdue_revisit_as_owner_move_on(self):
+        self.end(self.first, revisit={"minutes": 5, "look": "看 CI"})
+        records.change(self.state, self.topic, lambda data: {**data, "set_at": data["set_at"] - 600, "due_at": time.time() - 60})
+        now = time.time()
+        bg_mid = "bg-3f9a2c-1"
+        bg_key = job_key(bg_mid, 88)
+        cp_path = self.root / "checkpoint-bg.json"
+        write_json(cp_path, {"phase": "已处理长命令"})
+        bg_source = turn_source.make(turn_source.BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE,
+                                     origin={"chat": "chat", "topic": self.topic})
+        upsert_job_record(self.state, bg_key, job_id=88, topic_id=self.topic, chat_id="chat", message_id=bg_mid,
+                          status="done", checkpoint_path=str(cp_path), turn_source=bg_source,
+                          timings={"backend_requested": now - 5, "execution_finished": now})
+        revisits.settle(self.app.runtime.log, self.state, find_job_record(self.state, bg_key))
+        self.assertEqual(self.record()["state"], records.PENDING)
+
+    def test_legacy_unstamped_revisit_record_still_settles_quietly(self):
+        self.end(self.first, revisit={"minutes": 5, "look": "看训练"})
+        legacy_mid = records.message_id({**self.record(), "tries": 1})
+        records.change(self.state, self.topic, lambda data: {**data, "state": records.FIRED, "tries": 1,
+                                                             "fired_at": time.time() - 10, "message": legacy_mid})
+        cp_path = self.root / "checkpoint-legacy.json"
+        write_json(cp_path, {"unchanged": True, "revisit": {"minutes": 10, "look": "看训练"}})
+        now = time.time()
+        legacy_key = job_key(legacy_mid, 91)
+        # No turn_source field: simulates a revisit turn queued by an earlier release.
+        upsert_job_record(self.state, legacy_key, job_id=91, topic_id=self.topic, chat_id="chat",
+                          message_id=legacy_mid, status="done", checkpoint_path=str(cp_path),
+                          timings={"backend_requested": now - 5, "execution_finished": now})
+        rec = find_job_record(self.state, legacy_key)
+        self.assertTrue(revisits.quiet_turn(self.state, rec))
+        revisits.settle(self.app.runtime.log, self.state, rec)
+        self.assertEqual((self.record()["state"], self.record()["round"]), (records.PENDING, 2))
+        self.assertTrue(revisits.quiet_turn(self.state, rec))
 
     def test_a_turn_marked_but_never_queued_is_queued_again_after_a_restart(self):
         self.end(self.first, revisit={"minutes": 5})
@@ -370,7 +487,10 @@ class SilentTest(unittest.TestCase):
         return revisits.silent(SimpleNamespace(job=job, turn=turn or self.turn(), ctx=self.ctx, runtime=mock.Mock()))
 
     def test_only_a_quiet_look_that_goes_on(self):
-        self.assertTrue(self.silent(self.job(unchanged=True, revisit={"minutes": 5})))
+        self.assertTrue(self.silent(self.job(unchanged=True, revisit={"minutes": 5})))  # Legacy unstamped revisit.
+        stamped = self.job(unchanged=True, revisit={"minutes": 5})
+        stamped.turn_source = turn_source.make(turn_source.BRIDGE_WAKE, asserted_by=turn_source.PARTY_BRIDGE)
+        self.assertTrue(self.silent(stamped))
         self.assertFalse(self.silent(self.job(unchanged=True)))  # The last look reports.
         self.assertFalse(self.silent(self.job(revisit={"minutes": 5})))  # Something changed.
         self.assertFalse(self.silent(self.job(message="om_owner", unchanged=True, revisit={"minutes": 5})))

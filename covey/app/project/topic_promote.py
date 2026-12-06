@@ -83,11 +83,16 @@ def heavy_now(start, words) -> bool:
 
 
 def woken(records, record) -> bool:
-    """Whether ``record``'s turn is one the Bridge woke (a revisit's, app/panels/revisits.py) or a retry of one."""
+    """Whether ``record``'s turn is one the Bridge woke (``turn_source.BRIDGE_WAKE`` or legacy ``revisit-``) or a retry of one."""
     by_key = {str(row[name]): row for row in records for name in ("key", "message_id") if row.get(name)}
     current = record
     for _ in range(8):  # An automatic retry's ``retry_of`` is the key of the turn it retries.
-        if revisits.is_revisit(current.get("message_id")):
+        is_wake = (
+            turn_source.kind(current) == turn_source.BRIDGE_WAKE
+            if turn_source.of(current) is not None
+            else revisits.is_revisit(current.get("message_id"))
+        )
+        if is_wake:
             return True
         current = by_key.get(str(current.get("retry_of") or ""))
         if current is None:

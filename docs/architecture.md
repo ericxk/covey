@@ -192,7 +192,7 @@ continued、done、failed、cancelled、interrupted：终态
 - `done.json`：Bridge 见到它（`job_done`）先交还调度槽位，同话题的下一条照常进行；点击仍转给活着的任务进程；outbox 和自动重试等它退出。开着[本机实时通道](runtime-locks.md#本机实时通道)时，任务进程写完 `done.json`、`exit.json` 和 `requests/` 里的请求后各发一个信号叫醒 `watch_until_exit`，不等那 0.5 秒；`runs/` 里的文件和内容不变，信号丢了照旧轮询。
 - 遗留进程：任务进程把 `COVEY_TASK_DIR` 设为运行目录，每条命令都继承。后端返回后 `app/turns/leftovers.py` 用 `core/task_processes.py` 找出带标记、已脱离任务进程的存活进程：搜索工具（`SEARCH_TOOLS`）先 SIGTERM 再 SIGKILL，其余只在执行过程里列出。内存看门狗也读这个标记，把告警发到任务所在的话题。
 - `runner_alive` 要求 pid 的启动时间、boot ID 和记录一致且 cmdline 含运行目录。读 `runner.json` 失败（`OSError`，或 JSON 不完整）而目录还在时，隔 10、40 毫秒再读（`read_steady`，`READ_PAUSES`），目录不在不等；认领时读 `handoff.json`、任务进程读交接、`end_stranded` 也这样读。决定再起一个或收尾的地方（`watch_until_exit`、`relaunch_unstarted`、`start_runner`、`prestart_runner`），以及重启认领（`adopt_runners`）和 Bridge 正看着的任务的点击转发（`runner_for`）用 `runner_here`：`runner.json` 说不活时，再看 `wake.json` 写的进程，最后看运行锁有没有人持着。前两个都是读 NAS 上的文件，ByteFuse 上读一次可能失败；锁不靠读文件，所以几次读都失败时 Bridge 也不会把还在跑的任务进程当成没了，清它的目录再起一个（两个任务进程写同一张卡，卡片更新会被飞书以 300315 Duplicate ID 反复拒绝）。
-- 到点回来看（默认开，`COVEY_REVISIT=0` 关，`app/panels/revisits.py`）：一轮结束后 Bridge 读它检查点的 `revisit`（几分钟后、看什么），写 `revisits/<话题>.json`；`revisits` 线程每 30 秒看一遍，到点且话题没有在跑、排队或等回答的任务时，先在锁内记 `fired` 和这一轮的消息 ID（`revisit-…`），再在锁外像 `app/project/project_loop.py` 叫醒负责人那样把它当话题里的一条消息入队；记了没入队的 120 秒后重排，Bridge 停着时结束的那一轮由线程补结算。检查点写 `"unchanged": true` 又约了下一次的那一轮，任务进程里 `TurnDelivery` 不发（`revisits.silent`，同专项叫醒的 `silent`，保存的回复算已投递，也不回带）。没有变化以外的结果、最后一次和第 168 次（`core/revisits.py` 的 `MAX_ROUND`；第 168 次的叫醒消息带 `LAST`，告诉它之后不再叫醒）照常投递。回看要等一轮结束才记下，所以一轮在检查点写了 `revisit` 却接着跑的是白占名额：任务进程里任务监视器（`core/longtask.py` 的 `watch`，`app/turns/worker.py` 交给它）每 30 秒读一次检查点，`revisit` 出现后这一轮又跑满 10 分钟（`LINGER`）就往这一轮递一次 Bridge 自己的话（`app/panels/revisits.py` 的 `Linger`，`deliver_steer` 的 `internal`，同管家的工具提醒），请它交代现状后结束这一轮，执行过程里记一行“机器人”；每轮最多一次、从不停任务；只在这一轮的回看会被记下（开关开着、`may_revisit`、交付归自己）且 Harness 能在跑的轮里收话（`steering`）时才看。
+- 到点回来看（默认开，`COVEY_REVISIT=0` 关，`app/panels/revisits.py`）：一轮结束后 Bridge 读它检查点的 `revisit`（几分钟后、看什么），写 `revisits/<话题>.json`；`revisits` 线程每 30 秒看一遍，到点且话题没有在跑、排队或等回答的任务（统一由 `core/waiting.py` 的 `waiting_on` 判定）时，先在锁内记 `fired` 和这一轮的消息 ID（`revisit-…`），再在锁外按轮次来源 `bridge_wake`（`core/turn_source.py`：`asserted_by="bridge"`、`level="agent"`）把它当话题里的一条消息入队；记了没入队的 120 秒后重排，Bridge 停着时结束的那一轮由线程补结算。检查点写 `"unchanged": true` 又约了下一次的那一轮，任务进程里 `TurnDelivery` 不发（`revisits.silent`，同专项叫醒的 `silent`，保存的回复算已投递，也不回带）。没有变化以外的结果、最后一次和第 168 次（`core/revisits.py` 的 `MAX_ROUND`；第 168 次的叫醒消息带 `LAST`，告诉它之后不再叫醒）照常投递。回看要等一轮结束才记下，所以一轮在检查点写了 `revisit` 却接着跑的是白占名额：任务进程里任务监视器（`core/longtask.py` 的 `watch`，`app/turns/worker.py` 交给它）每 30 秒读一次检查点，`revisit` 出现后这一轮又跑满 10 分钟（`LINGER`）就往这一轮递一次 Bridge 自己的话（`app/panels/revisits.py` 的 `Linger`，`deliver_steer` 的 `internal`，同管家的工具提醒），请它交代现状后结束这一轮，执行过程里记一行“机器人”；每轮最多一次、从不停任务；只在这一轮的回看会被记下（开关开着、`may_revisit`、交付归自己）且 Harness 能在跑的轮里收话（`steering`）时才看。
 - 周期任务（默认开，`COVEY_SCHEDULES=0` 关，`core/schedules.py` 记录和规则，`app/panels/schedules.py` 线程）：`schedules/<id>.json` 一个周期任务一个，只有 Bridge 写（锁 `schedule`，锁内不发飞书）。`schedules` 线程每 30 秒看一遍：到了 `next_at` 的，按“现在往前最近的那个时间”跑一次，中间错过的只计数（`missed`），离那个时间超过 5 分钟记 `late`；上一次排出去的那一轮（`current.message` 的任务记录），或管家从它交出去的那一轮（来源的 `origin.message_id` 是那条提醒，按状态索引只读没结束的记录）没结束就跳过并记原因。每次都交给这个私聊的管家（`core/butler.py` 的 `butler_topic_id`，`Butler.app_for`、`keep_topic` 定 Harness 和会话），由它照管家规则判断自己答、`topic_start`、`topic_send` 还是 `project_send`；第一版记了 `target` 是话题的，只作为提示写进这一轮（话题还是普通话题时）。先在锁内记这一次和下一个 `next_at`，再在锁外发：私聊顶层一条机器人消息加上它下面管家的一轮（同话题转交管家）。轮次来源 `schedule`（`core/turn_source.py`：不是用户的话，不答题、不并进别的消息，结果照常投递）。发不出去、排不进去记 `failed`，不重发（规则 1）。网页的 `schedule_save`、`schedule_remove` 和管家的 `schedule_set` 都经 `app/panels/schedules.py` 的 `save`、`remove` 改记录；话题没有这两个工具，用户在话题里要的周期任务经[话题转交管家](#话题转交管家)由管家建。
 
 ### 重启认领
@@ -894,8 +894,8 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
 ### 轮次来源
 
 - **字段** `turn_source`（`core/turn_source.py`，任务上是 `BridgeReplyJob.turn_source`）：`{v, kind, asserted_by, recorded_by, origin, level, collab, ask}`，只由 Bridge 建任务时写（`make`），有值时才进任务记录、`queued/` 和 `handoff.json` 的 `extras`。
-- **没有这个字段就是旧来源**（`LEGACY`）：用户的消息、唤醒轮、到点回来看、自动重试，以及更早版本排下的转交和续接，都照原来的判断（消息 id 的前缀、发送者、话题的角色）。用户的消息仍不盖章；带这个字段的是咨询轮（`collab_ask`）、续接轮（`collab_reply`）、转交管家的那一轮（`handover`），以及 W1-B 起盖章的转交和续接（下面四个 kind）。
-- **kind**（v1）：`owner`（盖了章的用户消息，还没有哪个版本盖）、`collab_ask`（协作咨询）、`collab_reply`（协作答复续接：答复到齐或到期后汇总方接着做的那一轮）、`handover`（话题转交管家，见下）。加新 kind 就是改协议：旧版本不认识的一律不跑，所以给已有来源补 kind 之前，回滚的目标版本要先认识它。
+- **没有这个字段就是旧来源**（`LEGACY`）：用户的消息、自动重试，以及更早版本排下的转交、续接和回看，都照原来的判断（消息 id 的前缀、发送者、话题的角色）。用户的消息仍不盖章；带这个字段的是咨询轮（`collab_ask`）、续接轮（`collab_reply`）、转交管家的那一轮（`handover`）、周期任务（`schedule`）、Bridge 叫醒话题（`bridge_wake`，供到点回来看、条件回看及长命令共用），以及 W1-B 起盖章的转交和续接（下面五个 kind）。
+- **kind**（v1）：`owner`（盖了章的用户消息，还没有哪个版本盖）、`collab_ask`（协作咨询）、`collab_reply`（协作答复续接：答复到齐或到期后汇总方接着做的那一轮）、`handover`（话题转交管家，见下）、`schedule`（周期任务）、`bridge_wake`（Bridge 叫醒话题，与专项负责人唤醒 `wake` 分开，不触发负责人的静默回执逻辑）。加新 kind 就是改协议：旧版本不认识的一律不跑，所以给已有来源补 kind 之前，回滚的目标版本要先认识它。
 - **转交和续接的五个 kind**（W1-0 读者先行，认识、照行为表跑；W1-B 起各入口经 `stamp` 盖章，回滚到 W1-0 的 release 仍照表跑，回滚到更早的版本才会被取消，所以 W1-0 是回滚下限）：`relay`（管家转交）、`lead`（负责人派活）、`wake`（叫醒负责人，W1-A 盖）、`answer`（用户作答续接）、`answer_for`（负责人替答续接）。
   - **盖章口** `stamp(kind, *, asserted_by="", origin=None, via="")`：`asserted_by` 不给就按 kind 取（`STAMP_BY`：`relay` 管家、`lead` 负责人、`wake` Bridge、`answer` 用户、`answer_for` 负责人）。模块常量 `STAMPING` 改成 False 就全部返回 None，这些任务回到旧来源（单点急停，不读环境变量）。
   - **谁盖**：管家的 `topic_start`、`topic_send`、`topic_fork`（`app/butler/butler_topics.py` 的 `source_of`）和 `project_send`（`app/butler/butler_projects.py`）盖 `relay`：管家这一轮回答的是用户的一条消息（`butler_handoff.asked` 的 `message_id`）时 `asserted_by` 是用户、`origin.message_id` 是那条消息，否则是管家；负责人经同一组工具派活盖 `lead`（`origin.topic` 是负责人话题）。答题的续接（`app/questions/questions.py` 的 `_queue_continuation`，在任务进程里经 `enqueue_answer` 的 `turn_source` 键交给 Bridge）按问题记录的 `answer_by` 盖：用户自己的、管家带用户消息代答的盖 `answer`（`origin.question` 是问题 token，管家代答另带 `origin.message_id`），负责人替答的盖 `answer_for`；不知道是谁答的（旧任务进程只给 open_id）不盖。字段另可带顶层的 `via`（`butler`、`lead`、`web`、`card`、`message`）。读口：`level`（用户的话还是别人的：旧来源看消息 id 是不是 `om_`、`web-` 开头，盖了章的看 `provenance`）、`origin`、`via`、`downstream`（某条用户消息派生出来的在跑任务）；app 层判断“是不是用户本人的原话”统一用 `app/questions/provenance.py` 的 `owner_said`（再加 `Access.owner_turn` 和不是自动重试），`synthetic` 说这一轮是不是 Bridge 或模型造的。
@@ -911,15 +911,15 @@ Codex 话题把可写设备挂成 Codex 自己的执行环境（remote exec 按 
   | `owner_send`：可以出代发草稿 | 是 | 否 | 是，用户在卡上确认 | 否 |
   | `joinable`：顶层没引用它的用户新消息可以并进它（补充，或排队时并进请求） | 是 | 否 | 否 | 否，只认引用了转交消息或它的任务卡的 |
 
-  转交和续接的五个 kind（`read_only` 都是否，照任务；`own_delivery` 都是是）：
+  转交、续接与定时/叫醒的 kind（`read_only` 都是否，照任务；`own_delivery` 都是是）：
 
-  | 行为 | `relay` | `lead` | `wake` | `answer` | `answer_for` |
-  | --- | --- | --- | --- | --- | --- |
-  | `owner_words` | 否（用户原话在 `origin` 里） | 否 | 否 | 是 | 否 |
-  | `answers_questions` | 否 | 否 | 否 | 是 | 是 |
-  | `steers` | 是 | 是 | 否 | 否 | 否 |
-  | `owner_send` | 是 | 是 | 否 | 是 | 否 |
-  | `joinable` | 是 | 是 | 否 | 是 | 否 |
+  | 行为 | `relay` | `lead` | `wake` | `answer` | `answer_for` | `schedule` | `bridge_wake` |
+  | --- | --- | --- | --- | --- | --- | --- | --- |
+  | `owner_words` | 否（用户原话在 `origin` 里） | 否 | 否 | 是 | 否 | 否 | 否 |
+  | `answers_questions` | 否 | 否 | 否 | 是 | 是 | 否 | 否 |
+  | `steers` | 是 | 是 | 否 | 否 | 否 | 否 | 否 |
+  | `owner_send` | 是 | 是 | 否 | 是 | 否 | 是 | 否 |
+  | `joinable` | 是 | 是 | 否 | 是 | 否 | 否 | 否 |
 
 - **已接上的消费者**：用户纠正的记忆（`app/memory/memory_collect.py`）和记一下（`app/memory/knowledge_collect.py`）的 `reason_to_ignore` 多一个 `not-owner-words`；代发草稿（`app/proxy/owner_send.py` 的 `collect`）；`Submission.enqueue_chat_job` 的 `source`：不是用户的话不触发负责人的用户触发轮（`project_loop.owner_turn`；管家的 `project_send` 开的新一轮自己补调一次），也不当补充送进在跑的任务；`TaskControls.acknowledge_waiting_answer` 和 `Runs._continue_previous` 都问 `answers_questions`，转交和派活不收尾话题里等回答的那一轮。
 - **谁答的** `AnswerBy`（`app/answers.py`，`party`、`channel`、`open_id`、`message_id`）：话题里的话（`owner/message`，消息 id）、卡上点（`owner/card`）、网页（`owner/web`，操作 id）、管家 `question_answer`（`butler/tool`，用户那条消息的 id，取不到就不代答）、负责人 `project_answer`（`lead/tool`）；发的人不是用户（群成员在自己的话题里答）时 `party` 为空。问题进 `submitting` 的同一次写落 `answer_by`（`party`、`channel`、`message_id`），群成员答的另落 `answer_by_id`（他的 open_id）；交给任务进程时 `by` 仍是 open_id 字符串（旧任务进程只读它），另加可选的 `answer_by`。只有用户自己的（他的 open_id）或管家带用户消息代答的记成用户的决定（`origin` 带 `question`、`message_id`、`via`）；卡上附带的“以后这类按推荐走”只认用户点卡和网页（`owner_clicked`）。

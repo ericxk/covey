@@ -51,15 +51,16 @@ WAKE = "wake"  # 叫醒负责人: the Bridge wakes a project's lead (app/project
 ANSWER = "answer"  # 用户作答续接: the continuation of the owner's own answer (or of the butler's, carrying his message).
 ANSWER_FOR = "answer_for"  # 负责人替答续接: the continuation of an answer a lead gave for him (project_answer).
 SCHEDULE = "schedule"  # 周期任务: the Bridge starts a turn of the butler or a topic at a time the owner set (app/panels/schedules.py).
+BRIDGE_WAKE = "bridge_wake"  # Bridge 叫醒: the Bridge wakes a topic (到点回来看, 条件回看, 长命令), distinct from a lead's WAKE.
 MALFORMED = "?"  # A field that is not an object, or whose kind is not a string.
-KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
+KINDS = frozenset({OWNER, ASK, REPLY, HANDOVER, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE, BRIDGE_WAKE})
 # The kinds this release runs, LEGACY aside. A package that runs another adds it here: ``handover`` since 话题转交管家
 # (app/butler/butler_asks.py) queues such a turn of the butler's; the two of 协作 since app/collab/collab_flow.py queues them (with the
 # switch, on a Harness that declares NEEDS: its consumers ask ``behavior``). The five of the hands-on and continuations run
 # from W1-0, before any release stamps them (readers first: a rollback to this release still runs what the next one stamped).
-# ``schedule`` since 周期任务 (app/panels/schedules.py) queues such turns; a release before it does not run one (it never takes
-# a schedule's words for the owner's message).
-RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE})
+# ``schedule`` since 周期任务 (app/panels/schedules.py) queues such turns; ``bridge_wake`` since Bridge-initiated topic wakes
+# (到点回来看, 条件回看, 长命令) share one formal source. A release before either does not run one (never taking it for the owner's words).
+RUNS = frozenset({OWNER, HANDOVER, ASK, REPLY, RELAY, LEAD, WAKE, ANSWER, ANSWER_FOR, SCHEDULE, BRIDGE_WAKE})
 SWITCHED = frozenset({ASK, REPLY})  # Run only with SWITCH on.
 # HarnessCapabilities fields each kind needs: an ask runs in a fork of its helper's session held to CONSULT
 # (app/collab/collab_channel.py; with no session to fork, from the helper's record). A continuation is the integrator's own turn in
@@ -136,6 +137,10 @@ BEHAVIOR = {
     # 代发 it drafts waits for his confirmation on its card as every one does.
     SCHEDULE: Behavior(owner_words=False, answers_questions=False, steers=False, read_only=False, own_delivery=True,
                        owner_send=True, joinable=False),
+    # The Bridge wakes a topic on its own (到点回来看, 条件回看, 长命令): not the owner's words, answers no question,
+    # never steers or joins, delivers as the topic's own turn (quiet when unchanged and still watching), drafts no 代发.
+    BRIDGE_WAKE: Behavior(owner_words=False, answers_questions=False, steers=False, read_only=False, own_delivery=True,
+                          owner_send=False, joinable=False),
 }
 
 

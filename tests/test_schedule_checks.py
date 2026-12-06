@@ -1,4 +1,4 @@
-"""周期任务的条件触发 (a rule of core/schedules.py CHECK, app/panels/schedules.py, with COVEY_REVISIT_CHECKS on): every few minutes
+"""周期任务的条件触发 (a rule of core/schedules.py CHECK, app/panels/schedules.py, on by default): every few minutes
 the schedule's command runs with no model, and the butler gets a turn each time its result turns met (exit 0 after a run
 that was not, or a different result with ``changed``); what is there when it is set counts as seen. Held, not lost, while the
 turn before has not ended; at most so many an hour; errors in a row turn it off and the owner is told. Before it a 周期任务

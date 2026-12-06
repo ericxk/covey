@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import errno
 import gzip
 import hashlib
 import json
+import logging
 import os
 import re
+import stat
+import zlib
 from pathlib import Path
 
-from covey.core import ask_kinds, file_cache
+from covey.core import ask_kinds, storage_watch
 from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
 from covey.core.state import read_object, utc_now_iso, write_private_text
 from covey.core.turn_words import UNSET_PHASES
+
+LOG = logging.getLogger(__name__)
+MAX_CHECKPOINT_BYTES = 1 << 20  # 1 MiB cap: stops oversized files or gzip bombs from stalling Bridge threads.
+_OPEN_FLAGS = (
+    os.O_RDONLY
+    | getattr(os, "O_NOFOLLOW", 0)
+    | getattr(os, "O_NONBLOCK", 0)
+    | getattr(os, "O_CLOEXEC", 0)
+)
 
 UPLOADS = "artifact-drive"  # <state>/artifact-drive/: each job's ledger of its artifacts' upload to the cloud space (app/artifacts.py).
 
@@ -41,17 +54,74 @@ def current(record) -> dict:
     return read_checkpoint(Path(path))
 
 
+def read_checkpoint_bytes(path: Path) -> bytes | None:
+    """Safely read raw UTF-8 JSON bytes from a checkpoint file without following symlinks or blocking on FIFOs.
+
+    Opens with ``O_NOFOLLOW | O_NONBLOCK``, verifies ``S_ISREG`` on the opened descriptor, and enforces
+    ``MAX_CHECKPOINT_BYTES`` (including decompressed ``.gz`` archives). Returns ``None`` silently when absent;
+    logs a warning and returns ``None`` on symlink, special file, oversized file, or I/O error.
+    """
+    target = Path(path)
+    with storage_watch.watched("读文件 " + storage_watch.named(target)):
+        try:
+            fd = os.open(target, _OPEN_FLAGS)
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                LOG.warning("checkpoint refused (symlink): %s", target.name)
+            else:
+                LOG.warning("checkpoint open failed (%s): %s", type(exc).__name__, target.name)
+            return None
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                LOG.warning("checkpoint refused (not regular file): %s", target.name)
+                os.close(fd)
+                return None
+            if info.st_size > MAX_CHECKPOINT_BYTES:
+                LOG.warning("checkpoint refused (too large: %d > %d bytes): %s",
+                            info.st_size, MAX_CHECKPOINT_BYTES, target.name)
+                os.close(fd)
+                return None
+        except OSError as exc:
+            os.close(fd)
+            LOG.warning("checkpoint stat failed (%s): %s", type(exc).__name__, target.name)
+            return None
+        except BaseException:
+            os.close(fd)
+            raise
+        try:
+            with os.fdopen(fd, "rb") as handle:
+                if target.suffix == ".gz":
+                    with gzip.GzipFile(fileobj=handle, mode="rb") as stream:
+                        raw = stream.read(MAX_CHECKPOINT_BYTES + 1)
+                else:
+                    raw = handle.read(MAX_CHECKPOINT_BYTES + 1)
+        except (OSError, EOFError, zlib.error) as exc:
+            LOG.warning("checkpoint read failed (%s): %s", type(exc).__name__, target.name)
+            return None
+    if len(raw) > MAX_CHECKPOINT_BYTES:
+        LOG.warning("checkpoint refused (too large > %d bytes): %s", MAX_CHECKPOINT_BYTES, target.name)
+        return None
+    return raw
+
+
 def read_checkpoint(path: Path) -> dict:
-    try:
-        if path.suffix == ".gz":
-            with gzip.open(path, "rt", encoding="utf-8") as stream:
-                text = stream.read()
-        else:
-            text = file_cache.read_text(path)  # From memory on the web page's threads with the 本机实时通道 on.
-        data = json.loads(text)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
+    """Read a checkpoint JSON object safely, returning ``{}`` when absent or invalid."""
+    target = Path(path)
+    raw = read_checkpoint_bytes(target)
+    if raw is None:
         return {}
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as exc:
+        LOG.warning("checkpoint parse failed (%s): %s", type(exc).__name__, target.name)
+        return {}
+    if not isinstance(data, dict):
+        LOG.warning("checkpoint refused (not json object): %s", target.name)
+        return {}
+    return data
 
 
 def artifact_paths(record):

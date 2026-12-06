@@ -19,7 +19,7 @@ nothing read or written, the page draws no entry.
   a line from the bot at the top level of the chat (``SHOWN``) and the butler's turn on it (as app/butler/butler_asks.py queue_turn
   hands a topic's request to it). The turn source is ``schedule`` (core/turn_source.py): not the owner's words now. A line
   that was not sent or a turn that was not queued makes the run FAILED with why, and nothing is sent again (rule 1).
-- 条件触发 (a rule of core/schedules.py CHECK, with 条件检查 on: core/revisit_checks.py COVEY_REVISIT_CHECKS): at each
+- 条件触发 (a rule of core/schedules.py CHECK, core/revisit_checks.py, on by default): at each
   ``next_at`` its command runs on a small pool (``watch``, at most WORKERS at once, never through a shell), and its time comes
   when the result turns met (core/revisit_checks.py ``edge``; its first run takes what is there as seen). Then, under the
   record's lock (``found``): the turn before not ended, the change is kept (``pending``) and found again at the next run; past

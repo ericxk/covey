@@ -194,8 +194,10 @@ def _is_quiet_revisit(record: dict) -> bool:
     if cp_unchanged is True:
         return True
     msg = str(record.get("message_id") or "")
+    source = record.get("turn_source")
+    is_wake = (isinstance(source, dict) and source.get("kind") == "bridge_wake") or msg.startswith("revisit-")
     status_msg = str(record.get("status_message") or "")
-    return msg.startswith("revisit-") and ("没有变化" in status_msg or "无变化" in status_msg)
+    return is_wake and ("没有变化" in status_msg or "无变化" in status_msg)
 
 
 def _member_joined_at(proj: dict, topic_id: str) -> float:

@@ -807,6 +807,39 @@ class HandedRowTest(HarnessCellsCase):
                 app.steering.hold.assert_called_once()
 
 
+class BridgeWakeRowTest(HarnessCellsCase):
+    """Bridge 叫醒 × Harness: revisits enqueue under ``turn_source.BRIDGE_WAKE`` (never lead ``WAKE`` or ``LEGACY``),
+    with ``asserted_by=bridge`` / ``level=agent``, and every core Harness runs them without refusal."""
+
+    def test_revisit_wake_uses_bridge_wake_and_runs_on_every_harness(self):
+        from covey.core import projects, revisits as revisit_records, turn_source
+
+        for name in CORE_HARNESSES:
+            with self.subTest(harness=name):
+                app = self.apps[name]
+                key = f"om_revisit_{name}"
+                ctx = app.submission.event_context(app.harness.context, {"chat_id": self.chat, "message_id": key,
+                                                                         "root_id": key, "thread_id": "omt_" + key})
+                topic = ctx.history_path.parent / "topic.json"
+                write_json(topic, {**json.loads(topic.read_text()), "harness_id": name, "topic_number": 11})
+                record = {
+                    **revisit_records.armed(ctx.topic_id, self.chat, {"minutes": 5, "look": "看结果"},
+                                            by=key, round_=1, now=100.0),
+                    "state": revisit_records.FIRED,
+                    "tries": 1,
+                }
+                record["message"] = revisit_records.message_id(record)
+                self.assertTrue(self.app.revisits.enqueue(self.state, record))
+                queued = [j for j in list(app.runtime.jobs.queue.queue) if j.message_id == record["message"]]
+                self.assertEqual(len(queued), 1)
+                job = queued[0]
+                self.assertEqual(turn_source.kind(job), turn_source.BRIDGE_WAKE)
+                self.assertEqual((job.turn_source["asserted_by"], turn_source.level(job)),
+                                 (turn_source.PARTY_BRIDGE, turn_source.LEVEL_AGENT))
+                self.assertEqual(turn_source.refusal(job, capabilities=self.capabilities(name)), "")
+                self.assertFalse(projects.wake_turn(job))
+
+
 class FeishuSurfaceTest(unittest.TestCase):
     """界面 · 飞书: each entry's turn has a place in the private chat (core/placement.py), whatever its Harness."""
 

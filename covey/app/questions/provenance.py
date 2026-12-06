@@ -4,7 +4,7 @@ served is known (app/access.py), on top of core/turn_source.py, which cannot see
 - ``owner_said``: the words are the owner's level (core/turn_source.py ``level``: his own message the Bridge took in, or a
   stamped source with his origin), the turn is his (app/access.py ``owner_turn``) and it is no automatic retry.
 - ``synthetic``: the turn was made by the Bridge or an agent, not by the owner's message: a hand-on of the butler's or a
-  lead's, a lead's wake-up, a lead's answer for him, a turn of 协作, a 周期任务's turn.
+  lead's, a lead's wake-up, a Bridge topic wake-up, a lead's answer for him, a turn of 协作, a 周期任务's turn.
 
 Every reader of the app layer that asks whether a turn's words are the owner's asks ``owner_said`` (W1-B: no message id
 prefix is compared for it elsewhere), and whether a turn was made by the Bridge or an agent asks ``synthetic``.
@@ -17,7 +17,7 @@ from covey.core import turn_source
 from covey.core.jobs import job_field
 
 SYNTHETIC = frozenset({turn_source.RELAY, turn_source.LEAD, turn_source.WAKE, turn_source.ANSWER_FOR, turn_source.ASK,
-                       turn_source.REPLY, turn_source.SCHEDULE})
+                       turn_source.REPLY, turn_source.SCHEDULE, turn_source.BRIDGE_WAKE})
 
 
 def retried(item) -> bool:
