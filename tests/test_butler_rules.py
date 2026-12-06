@@ -166,6 +166,16 @@ class ButlerRulesTest(unittest.TestCase):
         self.assertTrue(any("memory_save" in line for line in rules))
         self.assertEqual(rules[0], "[管家规则]")
 
+    def test_butler_rules_narrow_pure_merge_forward_without_routing_question_card(self):
+        from covey.app.prompts import LATER_PICK
+        self.env()
+        for ask in (None, {"tool": "", "pick": LATER_PICK, "route": ""}):
+            rules = butler_rules(ask)
+            self.assertIn("未附言指明归属的纯合并转发默认由你直接接手或派出去", rules)
+            self.assertIn("不发问题卡追问“转发给谁”", rules)
+            self.assertIn("归属拿不准就直接另开普通话题", rules)
+            self.assertIn("若附带文字点名归属，或结合上下文有两个以上候选话题对得上，仍按上面问清楚、不硬猜", rules)
+
 
 class ButlerToolsTest(unittest.TestCase):
     """topic_start's description follows the rules (2026-11-15, B1): with COVEY_BUTLER_RULES=1 it no longer says the butler

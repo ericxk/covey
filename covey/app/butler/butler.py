@@ -133,23 +133,18 @@ class Butler:
         self.tracks = Tracks(self)  # 多路并行 (app/butler/butler_tracks.py); idle when COVEY_BUTLER_TRACKS is 0 or the butler is off.
         self._bare_lock = threading.Lock()
         self._pending_bare: dict[str, dict] = {}
-        self.on_bare_hold = None  # Hook wired by unified.py to watch pure merge_forward holds without butler -> project import.
 
     def begin_pending_bare(self, chat: str, event: dict, message: str, topic_id: str) -> dict:
         """Register a bare message entering butler hold before media enrichment finishes so a concurrent /p note
         arriving within milliseconds can still claim it atomically."""
-        kind = event_text(event)[0]
         entry = {
             "chat_id": chat,
             "message_id": message,
             "event": dict(event),
             "topic_id": topic_id,
             "at": time.time(),
-            "merge_forward": kind == "merge_forward",
             "job": None,
             "claimed": False,
-            "pick_card_mid": "",
-            "on_settled": None,
         }
         with self._bare_lock:
             self._pending_bare[chat] = entry
@@ -157,12 +152,12 @@ class Butler:
 
     def finish_pending_bare(self, ctx, chat: str, entry: dict) -> None:
         """Bind the held job to ``entry`` after ``app.handle_event`` returns; if already claimed while enriching,
-        cancel the just-enqueued held job immediately so it never runs on the butler."""
+        cancel the just-enqueued held job immediately so it never runs on the butler. Unclaimed bare forwards stay
+        on the butler by default without popping a routing card."""
         topic_id = entry["topic_id"]
         message = entry["message_id"]
         jobs = self.runtime.jobs.topic_jobs(topic_id, chat)
         job = next((each for each in reversed(jobs) if str(getattr(each, "message_id", "") or "") == message), None)
-        notify = False
         with self._bare_lock:
             entry["job"] = job
             if entry["claimed"]:
@@ -182,9 +177,6 @@ class Butler:
                     self._pending_bare.pop(chat, None)
                 return
             entry["at"] = time.time()
-            notify = bool(entry["merge_forward"] and self.on_bare_hold is not None)
-        if notify:
-            self.on_bare_hold(ctx, chat, entry["event"], job)
 
     def _is_entry_held(self, entry: dict, now: float) -> bool:
         if entry.get("claimed"):
@@ -196,36 +188,6 @@ class Butler:
                 or getattr(job, "answer_finalized", False) or getattr(job, "execution_started", False)):
             return False
         return (getattr(job, "start_held_until", 0) or 0) > now
-
-    def is_pending_bare_held(self, chat: str, message_id: str) -> bool:
-        now = time.time()
-        with self._bare_lock:
-            entry = self._pending_bare.get(chat)
-            if not entry or entry.get("message_id") != message_id:
-                return False
-            return self._is_entry_held(entry, now)
-
-    def extend_pending_bare(self, chat: str, message_id: str, extra_seconds: float, *,
-                            pick_card_mid: str = "", on_settled=None) -> bool:
-        """Extend an active held bare job when its pure-forward routing card is posted."""
-        now = time.time()
-        with self._bare_lock:
-            entry = self._pending_bare.get(chat)
-            if not entry or entry.get("message_id") != message_id or not self._is_entry_held(entry, now):
-                return False
-            job = entry.get("job")
-            if job is None:
-                return False
-            lock = getattr(job, "execution_lock", None)
-            with lock if lock is not None else contextlib.nullcontext():
-                if not self._is_entry_held(entry, now):
-                    return False
-                job.start_held_until = max(float(getattr(job, "start_held_until", 0) or 0), now + extra_seconds)
-            if pick_card_mid:
-                entry["pick_card_mid"] = pick_card_mid
-            if on_settled is not None:
-                entry["on_settled"] = on_settled
-            return True
 
     def claim_pending_bare(self, chat: str, message_id: str = "", max_age: float = contract.HOLD_SECONDS) -> dict | None:
         """Atomically claim an unstarted held bare message (e.g. a merge_forward followed by /p) and cancel its
@@ -260,7 +222,7 @@ class Butler:
             return dict(entry)
 
     def release_pending_bare(self, chat: str, message_id: str) -> bool:
-        """Immediately release a held bare job so the butler runs it now (e.g. '交给管家' click)."""
+        """Immediately release a held bare job so the butler runs it now (e.g. legacy '交给管家' card click)."""
         now = time.time()
         with self._bare_lock:
             entry = self._pending_bare.get(chat)
@@ -269,23 +231,21 @@ class Butler:
             job = entry.get("job")
             if job is None:
                 return False
-            job.start_held_until = 0
+            lock = getattr(job, "execution_lock", None)
+            with lock if lock is not None else contextlib.nullcontext():
+                if not self._is_entry_held(entry, now):
+                    self._pending_bare.pop(chat, None)
+                    return False
+                job.start_held_until = 0
             self._pending_bare.pop(chat, None)
             return True
 
-    def settle_pending_bare(self, chat: str, job, reason: str) -> None:
-        """Clear pending bare state when a normal follow-up text merges into the held job and notify any card."""
-        cb = None
+    def settle_pending_bare(self, chat: str, job) -> None:
+        """Clear pending bare state when a normal follow-up text merges into the held job."""
         with self._bare_lock:
             entry = self._pending_bare.get(chat)
             if entry and (entry.get("job") is job or str(entry.get("message_id") or "") == str(getattr(job, "message_id", "") or "")):
                 self._pending_bare.pop(chat, None)
-                cb = entry.get("on_settled")
-        if cb is not None:
-            try:
-                cb(reason)
-            except Exception as exc:  # noqa: BLE001 - never block supplement delivery
-                self.runtime.log(f"pending bare card settle failed: {type(exc).__name__}")
 
     def harness_app(self, state_dir):
         """(name, app) of the Harness the butler runs on (app/butler_harness.py chosen): the settings', else Claude Code
@@ -553,7 +513,7 @@ class Butler:
                 job.start_held_until = time.time() + contract.HOLD_SECONDS if bare else 0
                 self.runtime.log(f"main thread hold {'renewed' if bare else 'released'} job=#{job.job_id}")
                 if not bare:
-                    self.settle_pending_bare(chat, job, "merged")
+                    self.settle_pending_bare(chat, job)
         except SteerUncertain:
             self.runtime.log(f"main thread supplement uncertain job=#{job.job_id} message={message[-10:]}")
             app.reply(ctx, chat, SUPPLEMENT_UNCERTAIN, app.key("main-supplement", message))

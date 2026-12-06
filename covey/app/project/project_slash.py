@@ -24,7 +24,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.project.project_talk import browse_card_lock, card_url_of, repaint_card, write_card_locked
 from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
-from covey.core import app_manifest, butler as butler_contract, file_cache, inbound_ledger, project_slash as core, projects, timing
+from covey.core import app_manifest, file_cache, inbound_ledger, project_slash as core, projects, timing
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
 from covey.core.text import cut
@@ -80,8 +80,6 @@ class ProjectSlash:
         self.butler = butler
         self._sync_fn = sync_fn
         self._sync_lock = threading.Lock()
-        self._forward_timers_lock = threading.Lock()
-        self._forward_timers: dict[str, threading.Timer] = {}
 
     # BotMenu integration (/p picker card keeps only newest + supports fold/unfold) ----------------
 
@@ -168,12 +166,8 @@ class ProjectSlash:
             if claimed_bare is not None:
                 bare_mid = str(claimed_bare.get("message_id") or "")
                 if bare_mid:
-                    self._cancel_forward_timer(chat)
                     event = {**event, "parent_id": bare_mid}
                     quoted = bare_mid
-                pick_mid = str(claimed_bare.get("pick_card_mid") or "")
-                if pick_mid:
-                    self._settle_forward_card(ctx, chat, pick_mid, "已随 /p 指令转交", "合并转发已与附言合并直达负责人。")
         chat_records, activity = _load_projects(Path(ctx.state_dir), chat)
 
         if kind == "dynamic":
@@ -528,76 +522,7 @@ class ProjectSlash:
         self.project_talk.deliver_text(ctx, chat, record, source, preview,
                                        on_retry=on_pick_retry, event_id=event_id)
 
-    # Pure merge_forward routing card after calibrated wait ---------------------------------------
-
-    def watch_bare_forward(self, ctx, chat: str, event: dict, job) -> None:
-        """After ``FORWARD_PICK_WAIT_SECONDS``, if a bare merged forward is still waiting on butler hold with no
-        follow-up words, post a compact routing card and extend the hold window so the owner can pick a lead."""
-        if not projects.enabled() or self.butler is None:
-            return
-        mid = str(event.get("message_id") or "")
-        if not mid:
-            return
-        wait = butler_contract.FORWARD_PICK_WAIT_SECONDS
-
-        def fire() -> None:
-            with self._forward_timers_lock:
-                self._forward_timers.pop(chat, None)
-            if self.runtime.shutdown.is_set():
-                return
-            if not self.butler.is_pending_bare_held(chat, mid):
-                return
-            state = Path(ctx.state_dir)
-            recs, activity = _load_projects(state, chat)
-            rows = _project_rows(recs, topic_activity=activity)
-            if not rows:
-                return
-            if not self.butler.extend_pending_bare(chat, mid, butler_contract.FORWARD_PICK_HOLD_EXTEND):
-                return
-            built = cards.forward_pick_card(rows, wait_seconds=wait)
-            sent = deliver_card(self.messenger, CardWriteOp.CREATE_AND_SEND, ctx.profile,
-                                chat_id=chat, card=built, key=self.voice.key("project-forward-pick", mid),
-                                voice=self.voice)
-            cid, card_mid = sent.card_id, sent.message_id
-            if not card_mid:
-                return
-            self._save_card(state, card_mid, {
-                "kind": "project_pick",
-                "mode": "forward_pick",
-                "chat_id": chat,
-                "card_id": cid,
-                "sequence": 0,
-                "query": "",
-                "has_body": True,
-                "preview": "合并转发聊天记录",
-                "source_event": dict(event),
-                "source_message_id": mid,
-                "has_media": True,
-                "has_quote": False,
-                "sent": False,
-            })
-            ok = self.butler.extend_pending_bare(
-                chat, mid, butler_contract.FORWARD_PICK_HOLD_EXTEND, pick_card_mid=card_mid,
-                on_settled=lambda _reason: self._settle_forward_card(
-                    ctx, chat, card_mid, "已按你的补充交给管家处理", "合并转发已与后续消息一起发送给管家。"),
-            )
-            if not ok:
-                self._settle_forward_card(ctx, chat, card_mid, "这条合并转发已在处理", "无需再次选择。")
-
-        timer = threading.Timer(wait, fire)
-        timer.daemon = True
-        with self._forward_timers_lock:
-            prev = self._forward_timers.pop(chat, None)
-            if prev is not None:
-                prev.cancel()
-            self._forward_timers[chat] = timer
-        timer.start()
-
-    def _cancel_forward_timer(self, chat: str) -> None:
-        with self._forward_timers_lock:
-            prev = self._forward_timers.pop(chat, None)
-        if prev is not None:
-            prev.cancel()
+    # Legacy forward_pick card callbacks (already-sent cards still settle safely) -----------------
 
     def _handle_forward_butler(self, ctx, chat: str, source: str, saved: dict, *, event_id: str = "") -> None:
         state = Path(ctx.state_dir)
@@ -618,16 +543,6 @@ class ProjectSlash:
         summary = "已交给管家处理" if released else "这条合并转发已在处理中"
         self._repaint(ctx, chat, source, cards.forward_settled_card(summary),
                       fallback_text=summary, event_id=event_id)
-
-    def _settle_forward_card(self, ctx, chat: str, card_mid: str, summary: str, detail: str = "") -> None:
-        state = Path(ctx.state_dir)
-        path = self._card_path(state, card_mid)
-        with browse_card_lock(state, self.voice, card_mid):
-            current = read_for_write(path)
-            if not current or current.get("sent"):
-                return
-            write_json(path, {**current, "sent": True, "sent_mode": "settled"})
-        self._repaint(ctx, chat, card_mid, cards.forward_settled_card(summary, detail=detail), fallback_text=summary)
 
     def _repaint(self, ctx, chat: str, source: str, built: dict, *, fallback_text: str = "",
                  event_id: str = "") -> None:
