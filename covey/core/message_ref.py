@@ -36,6 +36,7 @@ BRIDGE_SYNTHETIC_PREFIXES = (
     "collab-",
     "main-",
     "revisit-",
+    "bg-wake-",
     "recover-",
     "retry-",
     "auto-retry-",

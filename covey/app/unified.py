@@ -139,7 +139,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
-             'welcome', 'revisits', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'batch_switch',
+             'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
 
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
@@ -227,6 +227,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.panels.weekly_usage import WeeklyUsage
         from covey.app.panels.welcome import Welcome
         from covey.app.panels.revisits import Revisits
+        from covey.app.panels.bg_commands import BgCommands
         from covey.app.panels.schedules import Schedules
         from covey.app.panels.owner_ledger import Reconcile as OwnerLedger
         from covey.app.panels.quota_watch import QuotaWatch
@@ -343,6 +344,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
             # 到点回来看 (app/panels/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.
             self.revisits = Revisits(self.runtime, self.topics)
+            # 长命令 (app/panels/bg_commands.py): single-thread /proc monitor and 3 s batched BRIDGE_WAKE dispatcher.
+            self.bg_commands = BgCommands(self.runtime, self.topics)
             # 周期任务 (app/panels/schedules.py): the thread that starts a turn of the butler or a topic at each time a schedule's rule
             # names, unless COVEY_SCHEDULES=0.
             self.schedules = Schedules(self.runtime, self.topics, self.messenger, self.voice, self.butler)
@@ -370,7 +373,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                         self.welcome, self.first_import,
                         self.dispatch_cards, self.project_cards, self.project_slash, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,
-                        self.revisits, self.schedules, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)
+                        self.revisits, self.bg_commands, self.schedules, self.collab, self.owner_ledger, self.quota_watch, *self.extension_features)
             # The bot menu's items (app/panels/bot_menu.py): each answers in the owner's private chat, its card
             # replacing the one it sent before, or folding and unfolding it while it is the newest (``menu_folds()``).
             self.menu = BotMenu(self.runtime, INBOUND_DIR,

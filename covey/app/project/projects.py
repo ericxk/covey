@@ -407,6 +407,8 @@ class Projects:
         with topic_lock(topic_ctx(state, topic)):
             set_topic_project(state, topic, record["id"], projects.MEMBER)
         revisits.drop_for_project(state, topic, self.env.runtime.log)
+        from covey.app.panels import bg_commands
+        bg_commands.drop_for_project(state, topic, self.env.runtime.log)
         projects.add_member(state, record["id"], topic)
         return True
 
@@ -526,6 +528,8 @@ class Projects:
             with topic_lock(topic_ctx(state, topic)):
                 set_topic_project(state, topic, pid, projects.MEMBER)
             revisits.drop_for_project(state, topic, self.env.runtime.log)
+            from covey.app.panels import bg_commands
+            bg_commands.drop_for_project(state, topic, self.env.runtime.log)
             logged = projects.add_member(state, pid, topic).get("joins") or ()
             if not any(isinstance(item, dict) and item.get("topic") == topic for item in logged):
                 direct = (record.get("origin") or {}).get("kind") == "direct"

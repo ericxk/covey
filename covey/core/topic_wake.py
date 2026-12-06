@@ -13,7 +13,7 @@ from pathlib import Path
 from covey.core import collab, projects as project_records, revisit_checks as checks, topic_first, turn_source
 from covey.core.butler import is_butler_topic
 from covey.core.memory_words import owner_chat
-from covey.core.topics import load_topic
+from covey.core.topics import load_topic, retired_topic
 
 UNREAD = "话题记录读不到"  # ``checks_allowed``'s one reason that may pass: a check that runs is not taken away for it.
 
@@ -95,6 +95,8 @@ def bg_refusal(state_dir, topic_id, chat_id, job_record=None) -> str:
         return "协作咨询通道不能用长命令"
     if _is_butler_or_lead(state_dir, topic_id, chat_id):
         return "管家和专项负责人不能用长命令"
+    if retired_topic(state_dir, topic_id):
+        return "已停用的话题不能用长命令"
     local_err = local_topic_refusal(state_dir, topic_id, chat_id)
     if local_err:
         return local_err.replace("能设", "能用长命令")

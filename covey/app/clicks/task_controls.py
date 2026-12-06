@@ -11,13 +11,13 @@ import time
 from types import SimpleNamespace
 from pathlib import Path
 
-from covey.core import by_line, placement, recovery, timing, turn_source, waiting
+from covey.core import by_line, placement, recovery, timing, topic_repos, turn_source, waiting
 from covey.core.butler import traits, worded
 from covey.core.checkpoint import read_checkpoint
 from covey.core.harness import BridgeContext
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import (MEMBER, RECALLED, STOP_SOURCES, carry_device, context_for_job, find_job_record,
-                             parse_job_stop_action_value, transition_job_record, upsert_job_record)
+                             owner_stopped, parse_job_stop_action_value, transition_job_record, upsert_job_record)
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
@@ -36,6 +36,7 @@ from covey.core.statuses import OPEN_QUESTIONS, retry_pending
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.store import directory_store
 from covey.app import butler_reactions
+from covey.app.panels import bg_commands
 from covey.app.turns import auto_retry, policy_retry, subagent_recovery
 from covey.app.butler import relay_stops
 from covey.app.turns.recovery_cards import paint_answered, recovery_card
@@ -617,7 +618,8 @@ class TaskControls(Redelivery):
                 self.runtime.log(f"job cancelled {'for its recalled message' if recalled else 'from the page'} job=#{job.job_id}")
                 return True
             if not getattr(job.progress, "stop_shown", False):  # Its card says it, the other tracks too (close_unstarted_job).
-                self.messenger.reply(ctx, chat_id, f"已撤下排着的 #{job.job_id}{stopped_brief(job)}，其他任务照常。{also}{guessed_note(action)}",
+                bg_note = bg_commands.remaining_stop_note(ctx.state_dir, job.topic_id) if owner_stopped(job) else ""
+                self.messenger.reply(ctx, chat_id, f"已撤下排着的 #{job.job_id}{stopped_brief(job)}，其他任务照常。{also}{guessed_note(action)}{bg_note}",
                                      self.voice.key("cancel-queued-ack", message_id), voice=self.voice)
             return True
         hard_stop_later(job, self.runtime.log)  # Before any record or card write: those may wait on the disk.
@@ -639,10 +641,13 @@ class TaskControls(Redelivery):
                 )
             self.steering.close_task_controls(ctx, job)
         elif not quiet:
+            bg_note = (bg_commands.remaining_stop_note(
+                ctx.state_dir, job.topic_id, topic_repos.task_dir_of(ctx.state_dir, job))
+                if owner_stopped(job) else "")
             self.messenger.reply(
                 ctx,
                 chat_id,
-                f"正在停 #{job.job_id}{stopped_brief(job)}，马上就停。{also}{guessed_note(action)}",
+                f"正在停 #{job.job_id}{stopped_brief(job)}，马上就停。{also}{guessed_note(action)}{bg_note}",
                 self.voice.key("job-stop", message_id),
                 voice=self.voice,
             )
@@ -658,6 +663,8 @@ class TaskControls(Redelivery):
             others = getattr(job, "stop_others", 0)
             if isinstance(others, int) and others > 0:
                 line += f"还有 {others} 件事在做。"  # As app/turns/worker.py _others_note says it.
+            if owner_stopped(job):
+                line += bg_commands.remaining_stop_note(ctx.state_dir, job.topic_id)
             self.cards.leave_streaming(ctx, job)
             shown = self.cards.show_outcome(ctx, job, status, stopped=True)  # The top first, with the buttons' removal.
             shown = self.cards.update_job_streaming_reply(ctx, job, self.cards.render_stream_status(job, status, [line]),

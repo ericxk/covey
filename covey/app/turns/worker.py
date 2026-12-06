@@ -21,8 +21,8 @@ from covey.core.diff import capture_job_diff_snapshot
 from covey.core.harness import JobCancelled, backend_capabilities, normalize_run_result
 from covey.core.saved_results import reruns_after_withdrawal, observe_verified_reply
 from covey.app.nodes import devices as device_turns
-from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key, quick_held,
-                             topic_job_records)
+from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGTERM_STATUS, context_for_job, job_key,
+                             owner_stopped, quick_held, topic_job_records)
 from covey.core.progress import turn_seconds
 from covey.core import loop_guard, timing, topic_repos, turn_source
 from covey.core.result import ExecutionOutcome
@@ -34,7 +34,7 @@ from covey.core.state import write_json
 from covey.core.logs import append_private_text
 from covey.core.butler import worded
 from covey.app import butler_reactions
-from covey.app.panels import quota_return, revisits
+from covey.app.panels import bg_commands, quota_return, revisits
 from covey.app.turns import auto_retry, context_summary, live, policy_retry, repos_turn
 from covey.app.butler import butler_relay, butler_reply, butler_tracks, track_digest, unstick
 from covey.app.project import project_lead
@@ -402,6 +402,12 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
         turn.allow_resume = False
         for name, value in _turn_from_exception(exc, job, settling).items():
             setattr(turn, name, value)
+        if (turn.status == "cancelled" and turn.final_text and owner_stopped(job)
+                and not getattr(job, "hung_stop", None) and not getattr(job, "loop_stop", None)):
+            bg_note = bg_commands.remaining_stop_note(
+                ctx.state_dir, job.topic_id, topic_repos.task_dir_of(ctx.state_dir, job))
+            if bg_note:
+                turn.final_text += bg_note
         if not isinstance(exc, (subprocess.TimeoutExpired, JobCancelled)):
             # A backend stopped under a SIGTERM may fail in its own way.
             runtime.log(f"interrupted job #{job.job_id} ended in {type(exc).__name__}" if turn.status == "interrupted"

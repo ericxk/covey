@@ -184,6 +184,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ top-notices.json             发在私聊顶层的告警（回复它交给管家）
 │  ├─ topic-links.json             卡上 T 号的话题链接
 │  ├─ revisits/                    到点回来看（`COVEY_REVISIT`）：每个话题一个，几点回来看、看什么、排出的那一轮
+│  ├─ bg/                          长命令（`covey bg`）：每个话题一个，还在跑和待叫醒的长命令记录
 │  ├─ limit-notices/               几个话题同一原因停下的合并提示（`COVEY_LIMIT_NOTICE`）：每组一个，发没发过
 │  ├─ digest.json                  早晚汇总
 │  ├─ memory-candidates.json       旧版晚间汇总里“你反复说的”候选和用户点的「记下」「不用」（旧版留下，只读兼容：晚间候选已下线，新版不再读写，备份照带）

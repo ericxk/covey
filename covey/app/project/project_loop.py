@@ -1084,8 +1084,11 @@ def after_runner(log, state_dir, job) -> None:
         is_lead = found is not None and found.role == projects.LEAD
         is_member = found is not None and found.role == projects.MEMBER
         whole = ""
+        from covey.app.panels import bg_commands
+
         held = status in RECEIPT_ENDS and topic_first.enabled() and retry_pending(record, include_queued=True)
-        quiet = status in RECEIPT_ENDS and not held and topic_first.enabled() and revisits.quiet_turn(state_dir, record)
+        quiet = (status in RECEIPT_ENDS and not held and topic_first.enabled()
+                 and (revisits.quiet_turn(state_dir, record) or bg_commands.quiet_turn(state_dir, record)))
         if found is not None and not (is_lead and not projects.is_lead_topic(state_dir, topic, chat)):
             proj = projects.read_record(state_dir, found.id)
             if not proj:

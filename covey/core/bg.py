@@ -21,7 +21,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import file_cache, procfs, storage_watch
+from covey.core import file_cache, procfs, run_dir, storage_watch
 from covey.core.locks import resource_lock
 from covey.core.state import ensure_private_dir, read_for_write, read_object, write_json
 from covey.core.task_processes import OLD_TASK_DIR_ENV, TASK_DIR_ENV
@@ -29,6 +29,7 @@ from covey.core.task_processes import OLD_TASK_DIR_ENV, TASK_DIR_ENV
 LOG = logging.getLogger(__name__)
 
 FOLDER = "bg"
+WAKE_PREFIX = "bg-wake-"
 BG_FILE = "bg.json"
 PGID_FILE = "pgid"
 EXIT_FILE = "exit.json"
@@ -41,7 +42,7 @@ MAX_PGID_BYTES = 128
 STOP_GRACE = 10.0  # Seconds after SIGTERM before escalating to SIGKILL.
 KILL_WAIT = 2.0
 FAST_FAIL_SECONDS = 3.0
-READ_PAUSES = (0.01, 0.04)  # Brief steady-read retries for network-disk rename visibility.
+READ_PAUSES = run_dir.READ_PAUSES  # Reuse core/run_dir.py steady-read pauses for network-disk visibility.
 ID_RE = re.compile(r"^bg-[0-9a-f]{6,16}$")
 
 _OPEN_FLAGS = (
@@ -150,6 +151,7 @@ class BgCommand:
     wake_message_id: str = ""
     wake_tries: int = 0
     wake_fired_at: float | None = None
+    wake_after: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -176,6 +178,7 @@ class BgCommand:
             "wake_message_id": self.wake_message_id,
             "wake_tries": self.wake_tries,
             "wake_fired_at": self.wake_fired_at,
+            "wake_after": self.wake_after,
         }
 
     @classmethod
@@ -222,6 +225,9 @@ class BgCommand:
         wake_fired_at = data.get("wake_fired_at")
         if wake_fired_at is not None and (isinstance(wake_fired_at, bool) or not isinstance(wake_fired_at, (int, float))):
             wake_fired_at = None
+        wake_after = data.get("wake_after")
+        if wake_after is not None and (isinstance(wake_after, bool) or not isinstance(wake_after, (int, float))):
+            wake_after = None
         return cls(
             id=str(bg_id),
             kind=str(kind),
@@ -245,6 +251,7 @@ class BgCommand:
             wake_message_id=str(data.get("wake_message_id") or ""),
             wake_tries=wake_tries,
             wake_fired_at=float(wake_fired_at) if wake_fired_at is not None else None,
+            wake_after=float(wake_after) if wake_after is not None else None,
         )
 
 
@@ -340,6 +347,18 @@ class StopOutcome:
 def valid_id(value) -> bool:
     """Whether ``value`` is a well-formed 长命令 id (``bg-<hex>``)."""
     return isinstance(value, str) and ID_RE.fullmatch(value) is not None
+
+
+def wake_message_id(topic_id: str, stamp: float, tries: int, tag: str = "") -> str:
+    """Synthetic message id for a Bridge wake turn carrying completed 长命令 of ``topic_id``."""
+    head = str(topic_id)[:12]
+    suffix = f"-{tag}" if tag else ""
+    return f"{WAKE_PREFIX}{head}{suffix}-{int(stamp)}-{int(tries)}"
+
+
+def is_bg_wake(message) -> bool:
+    """Whether ``message`` is a Bridge synthetic message id for a 长命令 wake turn."""
+    return isinstance(message, str) and message.startswith(WAKE_PREFIX)
 
 
 def run_bg_root(task_dir: Path | str) -> Path:

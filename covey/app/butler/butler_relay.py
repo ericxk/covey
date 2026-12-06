@@ -289,10 +289,11 @@ def after_runner(gateway, job, ctx) -> None:
     """The Bridge, once ``job``'s run has ended (app/turns/detached.py finish_detached; app/unified.py for a run here). A
     butler turn whose card handed on to one topic alone gives the card to it: quoting the card goes there (引用直达).
     Never raises."""
-    from covey.app.panels import revisits
+    from covey.app.panels import bg_commands, revisits
     from covey.app.project import project_loop
 
     revisits.after_runner(gateway.runtime.log, ctx.state_dir, job)  # 到点回来看: settle the topic's next look before project receipts read it.
+    bg_commands.after_runner(gateway.runtime.log, ctx.state_dir, job, manager=gateway.__dict__.get("bg_commands"))
     project_loop.after_runner(gateway.runtime.log, ctx.state_dir, job)  # A project's task: its tokens, a thread's receipt.
     try:
         if not butler.available():

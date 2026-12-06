@@ -117,6 +117,7 @@ NOT_BACKED_UP = {
     "event-spool": "events taken in and not handled yet, which the next start hands over: a restore hands none over",
     "turn-ends": "turns handed to a task runner whose end the next start runs: a restore runs none",
     "revisits": "到点回来看's turns to queue: a restore starts no task",
+    "bg": "长命令's running records (core/bg.py): a restore starts no task and watches no old process",
     "limit-notices": "the once-only record of a notice already sent: a restore sends nothing again",
     "stranger-replies": "marks of the one line a day a person who is not the owner got, kept 7 days",
     "answer-cards": "answer cards of the last 7 days, for their 产物 links",

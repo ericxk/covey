@@ -95,6 +95,8 @@ def join_topic(state, pid, topic, *, why="", by="tidy", log=None) -> dict:
         with topic_lock(topic_ctx(state, topic)):
             set_topic_project(state, topic, pid, projects.MEMBER)
     revisits.drop_for_project(state, topic, log)
+    from covey.app.panels import bg_commands
+    bg_commands.drop_for_project(state, topic, log)
     if topic not in (record.get("threads") or ()):
         projects.add_member(state, pid, topic)
         record = projects.log_join(state, pid, topic, by, why)

@@ -1169,6 +1169,12 @@ class Ops:
         collab_part = self.collab
         if hasattr(collab_part, "stop_topic"):
             collab_part.stop_topic(ctx, chat, topic, by="web")
+        from covey.app.panels import bg_commands
+        from covey.core import topic_repos
+        bg_note = bg_commands.remaining_stop_note(
+            state, topic, topic_repos.task_dir_of(state, job) if job is not None else None)
+        if bg_note:
+            said.append(bg_note.rstrip("。"))
         return "；".join(said)
 
     def cancel_queued_job(self, state, chat, row, raw_job: str) -> str:

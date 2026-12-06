@@ -15,8 +15,8 @@ from covey.core.recovery import REDELIVER_LABEL
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
 from covey.core.saved_results import display_saved_reply, saved_delivery_kind, paused_question_delivery_key
-from covey.core.jobs import job_key, quick_held
-from covey.core import background, failure, memory_words, placement, repo_check, turn_source, turn_words
+from covey.core.jobs import job_key, owner_stopped, quick_held
+from covey.core import background, failure, memory_words, placement, repo_check, topic_repos, turn_source, turn_words
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
 from covey.core.topics import proxy_topic
@@ -29,7 +29,7 @@ from covey.core.paths import tool_root
 from covey.feishu.transport import last_failure, set_failure
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, record_attempt
 from covey.app import topic_links
-from covey.app.panels import revisits
+from covey.app.panels import bg_commands, revisits
 from covey.app.turns import auto_retry, saved_send
 from covey.app.butler import butler_reply
 from covey.app.project import project_loop
@@ -144,7 +144,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if standalone_verified and not self.in_place:
             # A quiet butler turn with no card that only handed work on: its Get reaction says it (D1).
             self.in_place = butler_reply.handed_quietly(self)
-        self.quiet_revisit = standalone_verified and not self.in_place and revisits.silent(self)
+        self.quiet_revisit = standalone_verified and not self.in_place and (revisits.silent(self) or bg_commands.silent(self))
         # A lead's wake-up the owner was not in (W1-A C4): its reply is held back, its report notes go (report_out below).
         self.lead_quiet = not self.quiet_revisit and standalone_verified and not self.in_place and project_loop.silent(self)
         self.silent = self.quiet_revisit or self.lead_quiet
@@ -293,6 +293,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                     note = "已到任务的时间上限，本轮最后一条完整回复会发在下面。"
                 elif turn.verified_outcome.status == "cancelled":
                     note = "任务已停止，停止前最后一条完整回复会发在下面。"
+                    if owner_stopped(job):
+                        note += bg_commands.remaining_stop_note(
+                            ctx.state_dir, job.topic_id, topic_repos.task_dir_of(ctx.state_dir, job))
                 elif turn.verified_outcome.status != "completed":
                     note = "本轮没做完，已保存的回复会发在下面；下次会开新会话接着做。"
                 self._paint(cards.render_stream_final(job, note, status=turn.status, answer_elsewhere=True),

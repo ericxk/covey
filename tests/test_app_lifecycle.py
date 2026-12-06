@@ -386,7 +386,7 @@ class WorkerTargetsTest(unittest.TestCase):
         # The Feishu app's check (app/panels/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
         # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.
-        app_setup = ["digest", "app-setup", "source-watch", "owner-ledger", "auto-upgrade"]
+        app_setup = ["digest", "app-setup", "source-watch", "bg-commands", "owner-ledger", "auto-upgrade"]
         # 工作区, 脱敏 and 群聊 are tabs of 设置; their old keys are off the app's menu (core/app_manifest.py STALE_MENU_KEYS) and
         # answered by one line of where they went (app/panels/bot_menu.py), last.
         menu = ["weekly_usage", *(["proxy_settings"] if proxy else []), "bridge_settings"]
