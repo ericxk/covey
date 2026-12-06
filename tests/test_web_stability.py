@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -130,6 +131,103 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(running_turns[0]["data"]["total_steps"], web_shots.SCALE_COUNTS["running_steps"])
         self.assertEqual(set(web_shots.SCALE_SIZES), {"desktop", "narrow", "phone"})
         self.assertEqual(set(web_shots.SCALE_SWITCHES), {"desktop", "narrow", "phone"})
+
+
+def found(**counts):
+    """一页量到的（PROBE 的返回）：每个探针几处，每处一句"""
+    return {"counts": counts, "lists": {probe: [f"{probe} 第 {i} 处" for i in range(n)] for probe, n in counts.items()}}
+
+
+class PhoneMatrixTest(unittest.TestCase):
+    """--stability 第二段，手机矩阵（docs/testing.md 手机矩阵）：量哪些视口和页面、压力夹具长什么样、红灯怎么和基线比"""
+
+    def test_seven_sizes_with_a_keyboard_and_touch(self):
+        sizes = {size: (o["viewport"]["width"], o["viewport"]["height"]) for size, o in web_shots.MATRIX_SIZES.items()}
+        self.assertEqual(sizes, {"375x667": (375, 667), "390x844": (390, 844), "402x874": (402, 874), "402x768": (402, 768),
+                                 "402x432": (402, 432), "430x932": (430, 932), "820x1180": (820, 1180)})
+        # 手机几档按手指量（触屏、手机视口），窄电脑外壳按鼠标量
+        self.assertEqual({size for size, o in web_shots.MATRIX_SIZES.items() if o.get("has_touch") and o.get("is_mobile")},
+                         set(web_shots.MATRIX_SIZES) - {"820x1180"})
+        self.assertEqual(web_shots.KEYBOARD, "402x432")
+        self.assertEqual(set(web_shots.SAFE_AREAS), set(web_shots.MATRIX_SIZES))
+        self.assertEqual(web_shots.SAFE_AREAS["402x874"], (62, 34))
+        self.assertIn(web_shots.COLD, web_shots.MATRIX_SIZES)
+        self.assertIn(web_shots.LINK, web_shots.MATRIX_SIZES)
+
+    def test_every_route_and_the_open_dialogs_are_measured(self):
+        paths = set(web_shots.MATRIX_PAGES.values())
+        pid = web_shots.PID
+        for path in ("/", "/butler", "/projects", "/topics", "/new", "/schedules", "/memory", f"/projects/{pid}/brief",
+                     f"/projects/{pid}/rail", f"/projects/{pid}/memory", "/settings", "/settings/usage?r=7", "/settings/quota",
+                     "/settings/workspace?at=devices", "/settings/about"):
+            self.assertIn(path, paths)
+        self.assertTrue({"usage_cal", "cfg_pop"} <= set(web_shots.MATRIX_OPEN) <= set(web_shots.MATRIX_PAGES))
+        self.assertTrue(set(web_shots.CONVERSATIONS) <= set(web_shots.MATRIX_PAGES))
+        # 第二段要的数据推在第一段量完之后：第一段的页面和以前一样
+        self.assertFalse(set(web_shots.MATRIX_DATA) & set(web_shots.STABLE_DATA))
+
+    def test_ten_probes(self):
+        self.assertEqual(len(web_shots.PROBES), 10)
+        for probe in set(web_shots.PROBES) - {"cold-start", "deep-link"}:
+            self.assertIn(f"'{probe}'" if "-" in probe else f"{probe}:", web_shots.PROBE)
+
+    def test_the_stress_fixture_has_what_broke_phones(self):
+        now = 1_796_000_000.0
+        items, launch = web_shots.demo_stress(now)
+        by = {}
+        for item in items:
+            by.setdefault(item["type"], []).append(item)
+        project = next(p["data"] for p in by["project"] if p["key"] == web_shots.STRESS_PID)
+        self.assertEqual(len(project["title"]), 40)
+        lead = next(t["data"] for t in by["topic"] if t["key"] == project["lead_topic_key"])
+        self.assertGreater(len(lead["title"]), 40)  # 名字和专项一样长的负责人
+        member_turns = [t["data"] for t in by["turn"] if t["data"]["topic_key"] in project["topic_keys"]]
+        span = max(t["started_at"] for t in member_turns) - min(t["started_at"] for t in member_turns)
+        self.assertGreaterEqual(span, (web_shots.STRESS_DAYS - 2) * 86400)  # 简报的日期条一天一项
+        ends = [max(t.get("ended_at", 0) for t in member_turns if t["topic_key"] == key) for key in project["topic_keys"]]
+        self.assertEqual(ends.count(now - 120), 2)  # 两个话题同一刻刚做完
+        answer = next(t["data"]["body"] for t in by["turn"] if t["key"] == f"{web_shots.STRESS_ANSWER}:2")
+        self.assertIn("第30列", answer)
+        self.assertIn("](https://example.com/docs/rollback)", answer)
+        long = next(t["data"] for t in by["turn"] if t["key"] == f"{web_shots.STRESS_LONG}:2")
+        self.assertEqual(len(long["steps"]), web_shots.STRESS_STEPS)
+        # 换配置：话题有 config、能 switch，设置里有它的模型
+        topic = next(t["data"] for t in by["topic"] if t["key"] == web_shots.STRESS_ANSWER)
+        self.assertIn("switch", topic["actions"])
+        self.assertIn(topic["config"]["model"], {m["key"] for m in launch["models"]})
+
+    def test_counts_take_the_worse_theme_and_leave_out_zeros(self):
+        results = {("402x874", "dark"): {"brief": found(overflow=2, clipped=0)}, ("402x874", "light"): {"brief": found(overflow=3)},
+                   ("402x432", "dark"): {"topic": found(keyboard=1)}}
+        counts = web_shots.matrix_counts(results)
+        self.assertEqual(counts["overflow"], {"brief@402x874": 3})
+        self.assertEqual(counts["clipped"], {})
+        self.assertEqual(counts["keyboard"], {"topic@402x432": 1})
+        self.assertEqual(set(counts), set(web_shots.PROBES))
+
+    def test_more_than_the_baseline_fails_and_fewer_says_tighten(self):
+        known = {"overflow": {"brief@402x874": 2, "board@375x667": 1}, "corner": {"usage_cal@402x874": 1}}
+        counts = {probe: {} for probe in web_shots.PROBES}
+        counts["overflow"] = {"brief@402x874": 3}
+        more, fewer = web_shots.matrix_ratchet(counts, known, {"402x874", "375x667"})
+        self.assertEqual(more, [("overflow", "brief@402x874", 3, 2)])
+        self.assertEqual(fewer, [("overflow", "board@375x667", 0, 1), ("corner", "usage_cal@402x874", 0, 1)])
+        # 这次没量的视口不比
+        self.assertEqual(web_shots.matrix_ratchet(counts, known, {"402x874"})[1], [("corner", "usage_cal@402x874", 0, 1)])
+        results = {("402x874", "dark"): {"brief": found(overflow=3)}}
+        line = web_shots.matrix_problems(results, more)[0]
+        self.assertTrue(line.startswith("手机 brief@402x874 越界"), line)
+        self.assertIn("3 处，基线 2 处", line)
+
+    def test_the_baseline_names_only_probes_pages_and_sizes_there_are(self):
+        known = json.loads(web_shots.PHONE_GOLDEN.read_text(encoding="utf-8"))["lights"]
+        self.assertEqual(set(known), set(web_shots.PROBES))
+        for rows in known.values():
+            for key, n in rows.items():
+                page, _, size = key.rpartition("@")
+                self.assertIn(page, {*web_shots.MATRIX_PAGES, "cold", "deeplink"}, key)
+                self.assertIn(size, web_shots.MATRIX_SIZES, key)
+                self.assertGreater(n, 0, key)
 
 
 class RouteSpy:

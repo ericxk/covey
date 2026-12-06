@@ -127,6 +127,14 @@ SCALE_SIZES = {"desktop": SIZES["desktop"],
 # 大样本稳定性夹具（--stability --scale）：500 话题、50 专项、1 个 1000 轮管家、1 个 200 步在跑话题
 SCALE_COUNTS = {"topics": 500, "projects": 50, "butler_turns": 1000, "running_steps": 200}
 SCALE_RUNNING_ID = "a" * 32
+# 手机矩阵的压力夹具（demo_stress）：40 字的专项、轮次铺满 18 天、带 30 列表格和 Markdown 链接的回答、在跑 200 步长命令的话题
+STRESS_PID = "a7c3e5d9b1f2"
+STRESS_PROJECT = "手机端工作台大重构第零批：门禁先行、红灯基线、七档视口矩阵和改造前的全站截图基线"
+STRESS_DAYS = 18
+STRESS_STEPS = 200
+STRESS_ANSWER = "c" * 32
+STRESS_LONG = "d" * 32
+STRESS_CONFIG = {"model": "claude:claude-opus-5-5", "effort": "xhigh", "work_mode": "auto", "workspace": "demo-app"}
 # The README's screenshots: shot -> (its name in docs/media/screenshots, width in pixels).
 README = {
     "web-board-desktop-dark.png": ("10-web-board.png", 1600),
@@ -844,6 +852,134 @@ def demo_scale_items(now):
     return items
 
 
+def demo_stress(now):
+    """手机矩阵的压力夹具（--stability 第二段，docs/testing.md 手机矩阵）：真实使用里把手机页面撑坏过的几种结构，演示的字，
+    直接做成同步条目推上去（轮次的起止时间要分散在 18 天里，经 Covey 的记录写不出来）：
+    一个 40 字的专项和它名字一样长的负责人，成员话题的轮次铺满 18 天（简报的日期条一天一项，手机上约 988px），两个话题在同一刻
+    刚做完（时间轴末端的两个勾叠在一起）；一个回答带 30 列的表、原样的 Markdown 链接和凑齐的回答底栏（用时、用量、配置）；
+    一个在跑 200 步、步骤里是很长的命令的话题；换配置要的模型目录（设置里的 ``launch``）和话题的 ``config``。"""
+    from covey.core import web_sync
+    hour, day = 3600, 86400
+    items = []
+    started = now - STRESS_DAYS * day
+    lead_key = "f" * 32
+    ran = {"harness": "Claude Code", "provider": "Anthropic", "model": "Opus 5.5", "effort": "xhigh", "workspace": "demo-app"}
+
+    def topic(key, number, title, *, project="", tone="done", state="做完", updated=now, begun=started, **more):
+        items.append(web_sync.item("topic", key, {
+            "number": number, "title": title, "project_key": project, "state": state, "tone": tone,
+            "board": {"running": "running", "waiting": "waiting", "stopped": "stopped"}.get(tone, "done"),
+            "workspace": "demo-app", "harness": "claude", "harness_title": TITLES["claude"], "model": "claude-opus-5-5",
+            "model_name": "Opus 5.5", "actions": ["steer", "switch", "rewind"], "updated_at": updated, "started_at": begun,
+            "unseen": False, "kind": "topic", "round": 1, "last_seq": 0,
+            "config": dict(STRESS_CONFIG), **more}))
+
+    def turn(key, seq, role, body, at, seconds, **more):
+        items.append(web_sync.item("turn", f"{key}:{seq}", {
+            "topic_key": key, "seq": seq, "role": role, "status": more.pop("status", "done"), "body": body,
+            "started_at": at, **({} if seconds is None else {"ended_at": at + seconds, "seconds": seconds}), **more}))
+
+    # 1. 40 字的专项：成员话题的轮次铺满 18 天，两个话题同一刻刚做完
+    members = [f"e{n:031x}" for n in range(1, 7)]
+    items.append(web_sync.item("topic", lead_key, {
+        "number": 0, "title": f"{STRESS_PROJECT}负责人", "project_key": STRESS_PID, "state": "空闲", "tone": "idle",
+        "workspace": "demo-app", "harness": "claude", "harness_title": TITLES["claude"], "actions": ["steer", "switch"],
+        "model": "claude-opus-5-5", "model_name": "Opus 5.5", "updated_at": now - 600, "started_at": started, "unseen": False,
+        "kind": "lead", "round": 3, "last_seq": 4, "config": dict(STRESS_CONFIG)}))
+    turn(lead_key, 1, "owner", "这个专项先把手机端门禁和红灯基线做出来", started + 300, None)
+    turn(lead_key, 2, "agent", "目标检查表 3 条：静态规则、手机矩阵、改造前截图。第一条交给 T61，后两条交给 T62。", started + 360, 240,
+         usage={"input": 420_000, "output": 9_000, "cache_read": 380_000, "total": 429_000}, ran_with=ran, speed=61)
+    for n, key in enumerate(members):
+        done = n >= 4  # 最后两个：同一刻刚做完
+        end = now - 120 if done else now - (5 - n) * 3 * day
+        topic(key, 61 + n, f"手机矩阵第 {n + 1} 组：{'键盘态阅读区' if n % 2 else '弹窗确认键避让'}", project=STRESS_PID,
+              updated=end, begun=started + n * day)
+        for d in range(0, STRESS_DAYS, 3):  # 每三天一轮，起点错开，日期条每天都有
+            at = started + (d + n % 3) * day + 2 * hour
+            if at >= end:
+                break
+            turn(key, 1 + d, "owner" if d == 0 else "agent", f"第 {d + 1} 天的进展：量了一遍，记下红灯。", at, None if d == 0 else 1800)
+        turn(key, 99, "agent", "**结论**：这一组量完了。", end - 90, 90)
+    items.append(web_sync.item("project", STRESS_PID, {
+        "title": STRESS_PROJECT, "goal": "手机端大重构之前先把自动化尺子造好，量出现状红灯并存好改造前的截图",
+        "status": "在做", "status_reason": "", "lead_topic_key": lead_key, "topic_keys": members, "memory": [], "memory_version": "1",
+        "library": [], "started_at": started, "updated_at": now - 120,
+        "checklist": [{"id": f"c{i}", "criterion": words, "topic": members[i - 1], "state": state, "at": now - i * day}
+                      for i, (words, state) in enumerate((("静态规则挂进合入门禁", "done"), ("七档视口的手机矩阵量出红灯", "open"),
+                                                          ("改造前全站截图存好", "blocked")), 1)],
+        "actions": [{"id": "a1", "title": "补齐压力夹具", "note": "长名字、长跨度、宽表格", "items": ["c2"], "topics": members[:2],
+                     "state": "open", "at": now - day}]}))
+
+    # 2. 一个回答：30 列的表、原样的 Markdown 链接、回答底栏凑齐（用时、用量、配置都有，出「详情」）
+    head = "| " + " | ".join(f"第{i}列" for i in range(1, 31)) + " |"
+    table = "\n".join([head, "|" + "---|" * 30, *("| " + " | ".join(f"{r}.{c}" for c in range(1, 31)) + " |" for r in range(1, 4))])
+    links = "部署按 [部署文档](https://example.com/docs/deploy) 走，出事按 [回滚手册](https://example.com/docs/rollback) 回退。"
+    topic(STRESS_ANSWER, 71, "回滚手册和三十列的对照表", updated=now - 900, begun=now - 4 * hour,
+          latest=links)
+    turn(STRESS_ANSWER, 1, "owner", "把三十个指标排成一张表，顺便写清楚出事怎么回滚", now - 4 * hour, None)
+    turn(STRESS_ANSWER, 2, "agent", f"**结论**：表在下面，{links}\n\n{table}\n\n- 每列一个指标\n- 原始链接：https://example.com/docs/rollback",
+         now - 4 * hour + 60, 1260, usage={"input": 860_000, "output": 24_000, "cache_read": 731_000, "total": 884_000},
+         ran_with=ran, speed=79)
+
+    # 3. 在跑 200 步、步骤是很长的命令
+    command = ("python3 -B scripts/web_shots.py --build /absolute/covey-web --out /absolute/check --stability "
+               "--browser /absolute/headless_shell")
+    steps = [{"id": f"st-{i}", "kind": "command", "label": f"{command} # 第 {i} 步", "started_at": now - 1800 + i * 8,
+              **({} if i == STRESS_STEPS else {"ended_at": now - 1800 + i * 8 + 5}), "status": "running" if i == STRESS_STEPS else "done"}
+             for i in range(1, STRESS_STEPS + 1)]
+    topic(STRESS_LONG, 72, "跑两百步的长命令", tone="running", state="在做", updated=now - 5, begun=now - 1800,
+          progress={"phase": "跑全量回归", "plan_done": STRESS_STEPS - 1, "plan_total": STRESS_STEPS})
+    turn(STRESS_LONG, 1, "owner", "把手机矩阵跑两百遍，看探针稳不稳", now - 1800, None)
+    turn(STRESS_LONG, 2, "agent", "正在跑第 200 遍。", now - 1790, None, status="running", steps=steps, total_steps=STRESS_STEPS)
+
+    # 4. 换配置要的模型目录：话题页输入栏的「换配置」才画成能点的按钮
+    launch = {"models": [{"key": f"claude:{model}", "harness": "claude", "harness_title": TITLES["claude"], "provider": "",
+                          "provider_title": "自带", "label": label, "budgets": [{"value": v, "text": v} for v in ("high", "xhigh")],
+                          "default_budget": "high", "start_budget": "xhigh", "bridge_tools": True, "compaction": True,
+                          "work_modes": ["auto"], "work_mode_texts": {"auto": "自动（按任务挑）"}}
+                         for model, label in (("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5"))],
+              "supports_project": True, "preselect": {key: STRESS_CONFIG[key] for key in ("model", "effort", "work_mode")}}
+    return items, launch
+
+
+def demo_extra(state, now, scratch, names, extra=()):
+    """The demo data the pages ``names`` read beyond demo_state's, added to ``extra`` (the items made before it): records
+    written into ``state``, items to push next to them. Called again with more names (the phone matrix's MATRIX_DATA) it adds
+    only theirs, into the 设置 item made the first time."""
+    from covey.core import web_sync
+    extra = list(extra)
+    if not any(each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY for each in extra) and any(name in EXTRA for name in names):
+        extra += [each for each in demo_assist(state, now) if "tidy" in names or not (each["type"] == "settings" and each["key"] == web_sync.TIDY_KEY)]
+    if "pins" in names or "pinlist" in names:
+        demo_pins(state, now)
+    if any(name.startswith("group") for name in names):
+        demo_groups(state, now)
+    if "rail" in names:
+        demo_rail(state, now)
+    if "drafts" in names:
+        demo_drafts(state, now)
+    if any(name.startswith("usage") for name in names):
+        demo_usage(state, now)
+    if "memory" in names:
+        demo_memory(state, now)
+    if "quota" in names or "rail" in names:
+        extra += demo_quota(state, now)
+    if "schedules" in names or "schedule_form" in names:
+        extra += demo_schedules(state, now)
+    if "devices" in names:  # 工作空间 (路径与设备): its parts go into the 设置 item demo_assist made.
+        parts = demo_devices(state, now, scratch)
+        extra = [web_sync.item("settings", web_sync.SETTINGS_KEY,
+                               {**each["data"], **parts, "tabs": [*each["data"]["tabs"], {"key": "repos", "label": "常用路径"},
+                                                                  {"key": "nodes", "label": "设备"}]})
+                 if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
+    if "rules" in names or "turns" in names:  # 角色规则 (v57): the home block and the home_files item with its roles.
+        block, files = demo_rules(state, now, scratch)
+        extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "home": block})
+                 if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
+        extra.append(web_sync.item("settings", web_sync.HOME_FILES_KEY, files))
+    return extra
+
+
 def push(state, base, key_file, now, extra=()):
     """Push the demo with Covey's own sync (two passes: what the first look learned, the lead's project, goes too), and
     本周用量 as app/web/web_settings.py counts it (the Bridge pushes it with its settings, which this demo has none of)."""
@@ -1115,6 +1251,500 @@ def stability(base, cookie, out, browser, *, scale=False):
     return bad
 
 
+# 手机矩阵（--stability 第二段，docs/testing.md 手机矩阵）：7 档视口 × 深浅色 × 全路由，每页跑一遍 PROBE、存一张截图（--out 的
+# album/），再跑冷启动和深链两段流程。量到的红灯按「探针 → 页@视口 → 处数」（深浅色取多的）和 tests/golden/phone-probes.json 比：
+# 多了算新毛病、退出码 1；少了提示用 --write-known 把基线收紧
+TOUCH = dict(is_mobile=True, has_touch=True)
+MATRIX_SIZES = {
+    "375x667": dict(viewport={"width": 375, "height": 667}, device_scale_factor=2, **TOUCH),  # iPhone SE：最窄
+    "390x844": dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, **TOUCH),  # iPhone 14/15/16
+    "402x874": dict(viewport={"width": 402, "height": 874}, device_scale_factor=3, **TOUCH),  # iPhone 18 Pro：主基准
+    "402x768": dict(viewport={"width": 402, "height": 768}, device_scale_factor=3, **TOUCH),  # 同一台手机的飞书内置浏览器
+    "402x432": dict(viewport={"width": 402, "height": 432}, device_scale_factor=3, **TOUCH),  # 飞书里弹出中文键盘
+    "430x932": dict(viewport={"width": 430, "height": 932}, device_scale_factor=3, **TOUCH),  # Pro Max
+    "820x1180": dict(viewport={"width": 820, "height": 1180}, device_scale_factor=2),  # 窄电脑外壳：鼠标，不量 44px 热区
+}
+# 键盘态：对话页先按 402×768 打开、聚焦输入框打一段字，再缩到 432 高，走页面自己的 visualViewport 逻辑（pageMotion.ts）
+KEYBOARD = "402x432"
+KEYBOARD_FROM = 768
+TYPED = "键盘弹起来以后，对话还剩多高能看：这一段字长到折成三四行，输入框跟着长高，看看对话区被挤成多少。"
+# 每档的安全区（上，下）px：状态栏和灵动岛、Home 条；飞书内置浏览器顶上是飞书自己的导航栏，不算页面的
+SAFE_AREAS = {"375x667": (20, 0), "390x844": (47, 34), "402x874": (62, 34), "402x768": (0, 34), "402x432": (0, 0),
+              "430x932": (59, 34), "820x1180": (0, 0)}
+CORNER = (120, 56)  # 右下角平台浮标（妙搭生成）会盖住的地方：主确认键、发送键不放这里（宽, 高）
+MIN_HIT = 44
+MIN_READ = 240
+MATRIX_SETTLE = 600  # 页面放开动画（外壳去掉 cv-boot）、同步提示条收起以后，再等这么久量（ms）
+# 页面拿到线上快照了：外壳去掉 cv-boot（首份快照落地后 600ms），“正在同步最新状态”的提示条和专项页的同步占位都收起
+SETTLED = "() => !!document.querySelector('.cv') && !document.querySelector('.cv.cv-boot, [data-testid=boot-sync-bar], .cv .sync-wait')"
+# 对话页另要对话区出来、「载入对话…」收起
+TALK_SETTLED = "() => !!document.querySelector('.cv .feed') && !document.querySelector('.cv .feed.wait, .cv .feed-wait')"
+# 各个竖着滚的区域停住了：对话载入后会自己滚到最新，量的时候不能还在滚
+SCROLLS = "() => [...document.querySelectorAll('" + PAGE_SCROLLERS + "')].map((e) => e.scrollTop).join(',')"
+COMPOSER = ".cv .mcomp textarea, .cv .mcomp .ProseMirror, .cv .composer textarea, .cv .composer .ProseMirror"
+MATRIX_PAGES = {
+    "board": "/", "hall": "/butler", "projects": "/projects", "topics": "/topics", "search": "/search?q=回滚手册", "new": "/new",
+    "schedules": "/schedules", "memory": "/memory",
+    "project": f"/projects/{PID}", "brief": f"/projects/{PID}/brief", "rail": f"/projects/{PID}/rail", "pmemory": f"/projects/{PID}/memory",
+    "project2": f"/projects/{STRESS_PID}", "brief2": f"/projects/{STRESS_PID}/brief",
+    "topic": "/topics/" + "7" * 32, "idle": "/topics/" + "6" * 32, "running": "/topics/" + "8" * 32, "stopped": "/topics/" + "5" * 32,
+    "answer": f"/topics/{STRESS_ANSWER}", "longcmd": f"/topics/{STRESS_LONG}", "cfg_pop": f"/topics/{STRESS_ANSWER}",
+    "settings": "/settings", "general": "/settings/general", "config": "/settings/config", "proxy": "/settings/proxy",
+    "workspace": "/settings/workspace", "devices": "/settings/workspace?at=devices", "rules": "/settings/workspace?at=rules",
+    "smemory": "/settings/memory", "usage": "/settings/usage?r=7", "usage_cal": "/settings/usage?r=7", "quota": "/settings/quota",
+    "upgrade": "/settings/upgrade", "about": "/settings/about",
+}
+# 打开着的弹窗：用量的日历、话题页的换配置
+MATRIX_OPEN = {"usage_cal": PREPARE["usage_cal"], "cfg_pop": "() => document.querySelector('[data-testid=config-bar]')?.click()"}
+CONVERSATIONS = ("hall", "project", "project2", "topic", "idle", "running", "stopped", "answer", "longcmd")
+# 矩阵另要的演示数据（推在第一段量完之后，第一段的页面照旧）：额度（两个窗口差得很远的账号）、记忆、看板右栏、设备、角色规则
+MATRIX_DATA = ("quota", "memory", "rail", "devices", "rules")
+FIRST_LEVEL = ("/", "/butler", "/projects", "/topics", "/settings")
+COLD = "402x768"  # 冷启动在飞书这档量（对话接口压慢 3 秒，看 800ms 时有没有东西）
+LINK = "402x874"  # 深链返回和跨专项切换
+PROBES = {
+    "overflow": "越界：整页横向溢出、没标 data-hscroll 的横滑、伸出屏幕",
+    "clipped": "硬裁：内容比盒子宽，被裁掉又没有省略号",
+    "overlap": "重叠：字、图标互相压住，或图标画得比给的尺寸大",
+    "hit-size": "热区小于 44px（按真打点量）",
+    "hit-overlap": "相邻控件的热区叠在一起",
+    "safe-area": "安全区：没开 viewport-fit=cover，或控件压在状态栏、Home 条下面",
+    "keyboard": "键盘弹起后对话区不到 240px",
+    "corner": "主确认键、发送键在右下角浮标区（120×56）",
+    "cold-start": "专项冷启动首帧空着、负责人的轮次不出来",
+    "deep-link": "从链接打开后两步返回不到一级页、换专项超过两步",
+}
+# 每页载入前：主题、12 个最近打开（工作标签）、安全区变量（tokens.css 的 --sa-*，以后的页面读它们）
+MATRIX_INIT = """((o) => { try { localStorage.setItem('covey.theme', o.theme); localStorage.setItem('covey.workTabs.v1', JSON.stringify(o.tabs)); } catch (e) {}
+  document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style');
+    s.textContent = ':root,.cv{--sa-t:' + o.safe[0] + 'px!important;--sa-b:' + o.safe[1] + 'px!important;--sa-l:0px!important;--sa-r:0px!important}';
+    document.head.appendChild(s); }); })(%s);"""
+PROBE = """(o) => {
+  const vw = window.innerWidth, vh = window.innerHeight, de = document.documentElement, VIEW = { l: 0, t: 0, r: vw, b: vh };
+  const memo = new Map(); const cs = (e) => { let s = memo.get(e); if (!s) { s = getComputedStyle(e); memo.set(e, s); } return s; };
+  const shown = (e) => e.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+  const R = (r) => ({ l: r.left, t: r.top, r: r.right, b: r.bottom });
+  const cap = (a, b) => ({ l: Math.max(a.l, b.l), t: Math.max(a.t, b.t), r: Math.min(a.r, b.r), b: Math.min(a.b, b.b) });
+  const area = (a) => Math.max(0, a.r - a.l) * Math.max(0, a.b - a.t);
+  const name = (e) => { if (!e) return '?'; const cls = [...e.classList].slice(0, 2).map((c) => '.' + c).join('');
+    const words = (e.getAttribute('aria-label') || e.getAttribute('title') || e.textContent || '').trim().replace(/\\s+/g, ' ');
+    return e.tagName.toLowerCase() + cls + (words ? '「' + words.slice(0, 12) + (words.length > 12 ? '…' : '') + '」' : ''); };
+  const clips = new Map();
+  const clipOf = (e) => { if (clips.has(e)) return clips.get(e); const c = { ...VIEW };
+    for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { const s = cs(p);
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') { const q = R(p.getBoundingClientRect());
+        if (s.overflowX !== 'visible') { c.l = Math.max(c.l, q.l); c.r = Math.min(c.r, q.r); }
+        if (s.overflowY !== 'visible') { c.t = Math.max(c.t, q.t); c.b = Math.min(c.b, q.b); } }
+      if (s.position === 'fixed') break; }
+    clips.set(e, c); return c; };
+  const xClipped = (e) => { for (let p = e.parentElement; p && p !== document.body; p = p.parentElement) { if (cs(p).overflowX !== 'visible') return true; if (cs(p).position === 'fixed') return false; } return false; };
+  const out = { overflow: [], clipped: [], overlap: [], 'hit-size': [], 'hit-overlap': [], 'safe-area': [], keyboard: [], corner: [] };
+  const add = (k, what) => out[k].push(what);
+  const all = [...document.querySelectorAll('body *')].filter((e) => !e.closest('.kp-off'));
+
+  // ① 越界
+  if (de.scrollWidth > de.clientWidth + 1) add('overflow', '整页横向溢出 ' + de.scrollWidth + '/' + de.clientWidth);
+  const spilled = [];
+  for (const e of all) { const s = cs(e);
+    if ((s.overflowX === 'auto' || s.overflowX === 'scroll') && e.clientWidth > 0 && e.scrollWidth > e.clientWidth + 1 && !e.closest('[data-hscroll]') && shown(e))
+      add('overflow', name(e) + ' 横着能滚 ' + e.scrollWidth + '/' + e.clientWidth + '，没标 data-hscroll');
+    const r = e.getBoundingClientRect();
+    if (r.width < 1 || r.right <= 0 || r.left >= vw || (r.right <= vw + 1 && r.left >= -1)) continue;
+    if (spilled.some((x) => x.contains(e)) || xClipped(e) || !shown(e)) continue;
+    spilled.push(e); add('overflow', name(e) + ' 伸出屏幕 ' + Math.round(Math.max(r.right - vw, -r.left)) + 'px'); }
+
+  // ② 硬裁
+  for (const e of all) { const s = cs(e);
+    if ((s.overflowX !== 'hidden' && s.overflowX !== 'clip') || e.clientWidth < 1 || e.scrollWidth <= e.clientWidth + 1) continue;
+    // flex、grid 盒子直接写的字是匿名项，它的 text-overflow 管不到：照样算硬裁（手机页头标题就是这样裁掉半个字的）
+    if ((s.textOverflow === 'ellipsis' && !/flex|grid/.test(s.display)) || (s.webkitLineClamp && s.webkitLineClamp !== 'none') || e.closest('[data-hscroll]')) continue;
+    if (!shown(e) || area(cap(R(e.getBoundingClientRect()), VIEW)) < 1) continue;
+    add('clipped', name(e) + ' 内容比盒子宽 ' + (e.scrollWidth - e.clientWidth) + 'px，被裁掉、没有省略号'); }
+
+  // ③ 重叠：字（每行的字形中间那段）、图标、图片两两比，叠出 2px² 以上算；同一层（都不在吸顶/固定层里，或在同一个里）才比
+  const ids = new Map(); const id = (e) => { if (!ids.has(e)) ids.set(e, ids.size); return ids.get(e); };
+  const layer = (e) => { for (let p = e; p && p !== document.body; p = p.parentElement) { const q = cs(p).position; if (q === 'fixed' || q === 'sticky') return p; } return null; };
+  const leaves = [];
+  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  for (let n = tw.nextNode(); n; n = tw.nextNode()) { if (!n.nodeValue.trim()) continue; const p = n.parentElement;
+    if (!p || p.closest('.kp-off, script, style, noscript, svg') || !shown(p)) continue;
+    const range = document.createRange(); range.selectNodeContents(n); const ps = cs(p); let clip = clipOf(p);
+    if (ps.overflowX !== 'visible' || ps.overflowY !== 'visible') { const q = R(p.getBoundingClientRect());
+      clip = cap(clip, { l: ps.overflowX !== 'visible' ? q.l : -1e9, t: ps.overflowY !== 'visible' ? q.t : -1e9, r: ps.overflowX !== 'visible' ? q.r : 1e9, b: ps.overflowY !== 'visible' ? q.b : 1e9 }); }
+    for (const r of range.getClientRects()) { const h = r.bottom - r.top;
+      const c = cap({ l: r.left + 0.5, t: r.top + h * 0.2, r: r.right - 0.5, b: r.bottom - h * 0.2 }, clip);
+      if (area(c) > 2) leaves.push({ e: p, c }); } }
+  for (const e of document.querySelectorAll('svg, img')) {
+    if (e.closest('.kp-off') || (e.parentElement && e.parentElement.closest('svg')) || !shown(e)) continue;
+    const c = cap(R(e.getBoundingClientRect()), clipOf(e)); if (area(c) <= 2) continue; leaves.push({ e, c });
+    const asked = parseFloat(e.getAttribute('width') || ''); const drawn = e.getBoundingClientRect().width;
+    if (e.tagName.toLowerCase() === 'svg' && asked > 0 && drawn >= asked * 1.5) add('overlap', name(e.parentElement) + ' 里的图标给的 ' + asked + 'px，画成 ' + Math.round(drawn) + 'px'); }
+  const grid = new Map(); const G = 48;
+  leaves.forEach((x, i) => { for (let gx = Math.floor(x.c.l / G); gx <= Math.floor(x.c.r / G); gx++) for (let gy = Math.floor(x.c.t / G); gy <= Math.floor(x.c.b / G); gy++) {
+    const k = gx + ',' + gy; if (!grid.has(k)) grid.set(k, []); grid.get(k).push(i); } });
+  const pairs = new Set();
+  for (const cell of grid.values()) for (let a = 0; a < cell.length; a++) for (let b = a + 1; b < cell.length; b++) {
+    const x = leaves[cell[a]], y = leaves[cell[b]];
+    if (x.e === y.e || x.e.contains(y.e) || y.e.contains(x.e) || layer(x.e) !== layer(y.e)) continue;
+    const ov = cap(x.c, y.c); if (area(ov) <= 2) continue;
+    const key = Math.min(id(x.e), id(y.e)) + '-' + Math.max(id(x.e), id(y.e)); if (pairs.has(key)) continue; pairs.add(key);
+    add('overlap', name(x.e) + ' 和 ' + name(y.e) + ' 叠了 ' + Math.round(ov.r - ov.l) + '×' + Math.round(ov.b - ov.t)); }
+
+  // ④⑤ 控件：真打点量热区宽高（沿中线逐 2px 用 elementFromPoint 看点中的是谁）；热区（边框盒并上 ::after 扩出去的框，扣掉祖先裁切）两两比
+  const ACT = 'a[href], button, [role=button], [role=tab], [role=link], [role=menuitem], [role=option], [role=checkbox], [role=radio], [role=switch], input:not([type=hidden]), select, textarea, summary';
+  const act = (e) => (e && e.closest ? e.closest(ACT) : null);
+  const ctrls = [...document.querySelectorAll(ACT)].filter((e) => { if (e.closest('.kp-off') || e.disabled || !shown(e) || cs(e).pointerEvents === 'none') return false;
+    const r = e.getBoundingClientRect(); const x = (r.left + r.right) / 2, y = (r.top + r.bottom) / 2; return r.width > 0 && r.height > 0 && x >= 0 && x < vw && y >= 0 && y < vh; });
+  const inText = (e) => cs(e).display === 'inline' && !!e.parentElement && !!e.parentElement.closest('p, li, td, th, blockquote');
+  const coarse = matchMedia('(pointer: coarse)').matches;  // 44px 只对手指；鼠标（窄电脑外壳）不量
+  for (const e of coarse ? ctrls : []) { if (inText(e)) continue;
+    const r = e.getBoundingClientRect(); const cx = (r.left + r.right) / 2, cy = (r.top + r.bottom) / 2;
+    let lo = Infinity, hi = -Infinity;
+    for (let x = Math.max(0, r.left - 24); x <= Math.min(vw - 1, r.right + 24); x += 2) if (act(document.elementFromPoint(x, cy)) === e) { lo = Math.min(lo, x); hi = Math.max(hi, x); }
+    const w = hi >= lo ? hi - lo + 2 : 0; lo = Infinity; hi = -Infinity;
+    for (let y = Math.max(0, r.top - 24); y <= Math.min(vh - 1, r.bottom + 24); y += 2) if (act(document.elementFromPoint(cx, y)) === e) { lo = Math.min(lo, y); hi = Math.max(hi, y); }
+    const h = hi >= lo ? hi - lo + 2 : 0;
+    if (w && h && (w < o.minHit - 1 || h < o.minHit - 1)) add('hit-size', name(e) + ' ' + Math.round(w) + '×' + Math.round(h)); }
+  const hitBox = (e) => { const r = R(e.getBoundingClientRect()); const a = getComputedStyle(e, '::after'); let box = r;
+    if (a.content && a.content !== 'none' && a.position === 'absolute' && a.pointerEvents !== 'none') { const w = parseFloat(a.width), h = parseFloat(a.height);
+      if (w > 0 && h > 0) { const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2;
+        box = { l: Math.min(r.l, cx - w / 2), t: Math.min(r.t, cy - h / 2), r: Math.max(r.r, cx + w / 2), b: Math.max(r.b, cy + h / 2) }; } }
+    return cap(box, clipOf(e)); };
+  // 只比点得到的：中心被遮罩这类不能点的东西盖住的（弹窗下面的页面）不算；被别的控件盖住的照算，那正是互撞。
+  // 固定、吸顶层里的控件只和同一层的比：正文从底栏下面滚过去是设计如此
+  const open = (e) => { const r = e.getBoundingClientRect(); const hit = document.elementFromPoint((r.left + r.right) / 2, (r.top + r.bottom) / 2);
+    return !!hit && (e.contains(hit) || !!act(hit)); };
+  const boxes = ctrls.filter((e) => !inText(e) && open(e)).map((e) => [e, hitBox(e)]);
+  for (let i = 0; i < boxes.length; i++) for (let j = i + 1; j < boxes.length; j++) { const [a, ra] = boxes[i], [b, rb] = boxes[j];
+    if (a.contains(b) || b.contains(a) || layer(a) !== layer(b)) continue; const ov = cap(ra, rb); const w = ov.r - ov.l, h = ov.b - ov.t; if (w <= 4 || h <= 4) continue;
+    const who = act(document.elementFromPoint((ov.l + ov.r) / 2, (ov.t + ov.b) / 2));
+    add('hit-overlap', name(a) + ' × ' + name(b) + ' 叠 ' + Math.round(w) + '×' + Math.round(h) + '，点中间算' + (who === a ? '前一个' : who === b ? '后一个' : '别的')); }
+
+  // ⑥ 安全区
+  const meta = (document.querySelector('meta[name=viewport]') || {}).content || '';
+  const cover = /viewport-fit\\s*=\\s*cover/.test(meta);
+  if (o.safe[0] || o.safe[1]) { if (!cover) add('safe-area', 'viewport 没写 viewport-fit=cover：iPhone 上 env(safe-area-*) 一直是 0，刘海和 Home 条那块由系统空着');
+    else for (const e of ctrls) { const r = e.getBoundingClientRect();
+      if (o.safe[0] && r.top < o.safe[0] && r.bottom > 0) add('safe-area', name(e) + ' 压在状态栏下面');
+      else if (o.safe[1] && r.bottom > vh - o.safe[1] && r.top < vh) add('safe-area', name(e) + ' 压在 Home 条上'); } }
+
+  // ⑦ 对话区净高：沿对话区中线逐 2px 打点，点中的是对话本身（不是叠在上面的回到最新、等你跳转条、吸顶或固定的东西）才算
+  let read = null; const bars = {};
+  for (const [k, sel] of [['top', '.cv .mtop'], ['dock', '.cv .mdock']]) { const e = document.querySelector(sel); if (e && shown(e)) bars[k] = Math.round(e.getBoundingClientRect().height); }
+  const feed = [...document.querySelectorAll('.cv .feed')].find((e) => shown(e) && !e.closest('.kp-off'));
+  if (o.conv && feed) { const r = feed.getBoundingClientRect(); const x = Math.round((r.left + r.right) / 2); read = 0;
+    for (let y = Math.max(0, Math.ceil(r.top)); y < Math.min(vh, r.bottom); y += 2) { const hit = document.elementFromPoint(x, y);
+      if (!hit || !feed.contains(hit) || hit.closest('.to-latest, .ask-jump-wrap, .livepill')) continue;
+      let floating = false; for (let p = hit; p && p !== feed; p = p.parentElement) { const q = cs(p).position; if (q === 'fixed' || q === 'sticky') { floating = true; break; } }
+      if (!floating) read += 2; }
+    if (o.keyboard && read < o.minRead) add('keyboard', '键盘弹起后对话区只剩 ' + read + 'px（要 ≥ ' + o.minRead + 'px；页头 ' + (bars.top || 0) + 'px、底部 ' + (bars.dock || 0) + 'px）' + (document.querySelector('.cv.kb-open') ? '' : '，页面没进键盘态')); }
+
+  // ⑧ 右下角浮标区
+  const zone = { l: vw - o.corner[0], t: vh - o.corner[1], r: vw, b: vh };
+  for (const e of document.querySelectorAll('.btn.pri, button.pri, [data-testid=switch-confirm], button[type=submit], .send')) {
+    if (e.closest('.kp-off') || !shown(e)) continue; const r = R(e.getBoundingClientRect()); const a = area(r); if (!a) continue;
+    const cx = (r.l + r.r) / 2, cy = (r.t + r.b) / 2; const covered = area(cap(r, zone)) / a;
+    if ((cx >= zone.l && cy >= zone.t && cx <= vw && cy <= vh) || covered >= 0.5) add('corner', name(e) + ' 在右下角浮标区，被盖 ' + Math.round(covered * 100) + '%'); }
+
+  const counts = {}; const lists = {};
+  for (const [k, v] of Object.entries(out)) { counts[k] = v.length; lists[k] = v.length > 40 ? [...v.slice(0, 40), '…另 ' + (v.length - 40) + ' 处'] : v; }
+  return { counts, lists, read, bars, cover, kb: !!document.querySelector('.cv.kb-open'),
+           coarse, path: location.pathname + location.search, title: ((document.querySelector('.cv .mtop h1, .cv .main .hd h1') || {}).textContent || '').trim().slice(0, 40) };
+}"""
+# 冷启动那几下：对话有几条、有没有骨架、是不是只写着「载入对话…」
+COLD_LOOK = """() => ({ msgs: document.querySelectorAll('.cv .feed .msg').length, skeleton: !!document.querySelector('.cv [class*=skel]'),
+  waiting: !!document.querySelector('.cv .feed-wait, .cv .sync-wait'), list: !!document.querySelector('.cv .scroll .rps') })"""
+VISIBLE_LINK = "(h) => [...document.querySelectorAll('a[href]')].some((a) => a.getAttribute('href') === h && a.checkVisibility())"
+CLICK_LINK = "(h) => [...document.querySelectorAll('a[href]')].find((a) => a.getAttribute('href') === h && a.checkVisibility())?.click()"
+BACK = '.cv .mtop button[aria-label="返回"]'
+
+
+def visit(page, url):
+    """打开一页：DOM 好了就算（数据到没到由 settle 等），30 秒没打开再试一次；还打不开返回原因，打开了返回空串"""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    why = ""
+    for _ in range(2):
+        try:
+            page.goto(url, wait_until="domcontentloaded")
+            return ""
+        except PlaywrightTimeout as error:
+            why = str(error).splitlines()[0]
+    return why
+
+
+def shot(page, path):
+    """截一张进图册（按 CSS 像素）；30 秒没截成再截一次，还不成返回原因（图册缺这张，量到的照用），截成返回空串"""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    why = ""
+    for _ in range(2):
+        try:
+            page.screenshot(path=str(path), scale="css")
+            return ""
+        except PlaywrightTimeout as error:
+            why = str(error).splitlines()[0]
+    return why
+
+
+def settle(page, talk=False):
+    """等页面拿到线上快照（SETTLED；对话页 ``talk`` 还等对话载入，TALK_SETTLED），各等最多 8 秒，再等各滚动区停住（最多 3 秒）
+    和 MATRIX_SETTLE：量的是数据到齐、动画放开、滚到位以后的样子。没等到返回 False（照样往下量，phone.json 里这页记
+    settled false，汇总时列出来）。"""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    try:
+        page.wait_for_function(SETTLED, timeout=8000)
+        if talk:
+            page.wait_for_function(TALK_SETTLED, timeout=8000)
+    except PlaywrightTimeout:
+        return False
+    was = page.evaluate(SCROLLS)
+    for _ in range(12):
+        page.wait_for_timeout(250)
+        now = page.evaluate(SCROLLS)
+        if now == was:
+            break
+        was = now
+    page.wait_for_timeout(MATRIX_SETTLE)
+    return True
+
+
+def cold_start(fresh, base):
+    """⑨ 专项冷启动：对话接口压住 3 秒，新上下文（什么都没缓存）和同一上下文再开一次，各在 300/800/1500ms 看对话区；放开以后
+    负责人的轮次要出来。返回 {counts, lists, samples}。"""
+    from playwright.sync_api import TimeoutError as PlaywrightTimeout
+    found = []
+    context, page = fresh()
+    held = []
+
+    def hold(route):  # 先不放行：800ms 时还没有对话，看页面拿什么占着
+        held.append(route)
+
+    page.route("**/api/topics/*/turns*", hold)
+    samples = {}
+    for run in ("cold", "warm"):
+        started = time.monotonic()
+        if run == "cold":
+            page.goto(base + f"/projects/{PID}", wait_until="commit")
+        else:
+            page.reload(wait_until="commit")
+        for at in (300, 800, 1500):
+            page.wait_for_timeout(max(0, at - (time.monotonic() - started) * 1000))
+            samples[f"{run}@{at}"] = page.evaluate(COLD_LOOK)
+        while held:
+            held.pop().continue_()
+        page.unroute("**/api/topics/*/turns*")
+        settle(page, talk=True)
+        try:  # 放开以后给 10 秒：负责人的轮次要出来
+            page.wait_for_function("() => !!document.querySelector('.cv .feed .msg')", timeout=10000)
+        except PlaywrightTimeout:
+            pass  # 没出来照实记在 samples 里，下面算一处红灯
+        samples[f"{run}@end"] = page.evaluate(COLD_LOOK)
+        page.route("**/api/topics/*/turns*", hold)
+        at800 = samples[f"{run}@800"]
+        if not at800["msgs"] and not at800["skeleton"]:
+            found.append("冷启动 800ms 时对话区还空着（没有缓存的上一屏，也没有骨架）" if run == "cold"
+                         else "再打开一次也没用上缓存：800ms 时对话区还空着")
+        if not samples[f"{run}@end"]["msgs"] or samples[f"{run}@end"]["list"]:
+            found.append(f"{'冷' if run == 'cold' else '热'}启动放开以后 10 秒，负责人的轮次还没出来")
+    while held:
+        held.pop().continue_()
+    context.close()
+    return {"counts": {"cold-start": len(found)}, "lists": {"cold-start": found}, "samples": samples}
+
+
+def deep_link(fresh, base):
+    """⑩ 从链接直接打开专项里的话题，按页头返回两次内要到一级页；从一个专项到另一个专项两次点击内要到。返回 {counts, lists, steps}。"""
+    found = []
+    context, page = fresh()
+    visit(page, base + "/topics/" + "7" * 32)
+    settle(page)
+    went = []
+    for _ in range(2):
+        back = page.locator(BACK).first
+        if not back.count() or not back.is_visible():
+            break
+        back.click()
+        page.wait_for_timeout(1200)
+        went.append(page.evaluate("location.pathname"))
+        if went[-1] in FIRST_LEVEL:
+            break
+    if not went or went[-1] not in FIRST_LEVEL:
+        found.append(f"从链接打开专项里的话题，返回两次还没到一级页：{' → '.join(went) or '页头没有返回键'}")
+    home, there = f"/projects/{PID}", f"/projects/{STRESS_PID}"
+    visit(page, base + home)
+    settle(page)
+    clicks = 1 if page.evaluate(VISIBLE_LINK, there) else None
+    if clicks is None:
+        hrefs = page.evaluate("""() => [...new Set([...document.querySelectorAll('a[href]')].filter((a) => { const r = a.getBoundingClientRect();
+            return a.checkVisibility() && r.bottom > 0 && r.top < innerHeight && a.getAttribute('href').startsWith('/'); }).map((a) => a.getAttribute('href')))]""")
+        for first in [BACK, *hrefs]:  # 首屏看得见的站内链接，一般十几个
+            visit(page, base + home)
+            settle(page)
+            if first == BACK:
+                back = page.locator(BACK).first
+                if not back.count() or not back.is_visible():
+                    continue
+                back.click()
+            else:
+                page.evaluate(CLICK_LINK, first)
+            page.wait_for_timeout(1200)
+            if page.evaluate(VISIBLE_LINK, there):
+                clicks = 2
+                break
+    if clicks is None:
+        found.append("从一个专项到另一个专项，两次点击内到不了")
+    context.close()
+    return {"counts": {"deep-link": len(found)}, "lists": {"deep-link": found}, "steps": {"back": went, "switch_clicks": clicks}}
+
+
+def matrix_run(job):
+    """手机矩阵的一档视口、一种主题，在自己的进程里（自己的浏览器）跑：MATRIX_PAGES 每页量一遍 PROBE、截一张图进 album/<视口>/<主题>/，
+    COLD、LINK 两档的深色再跑冷启动和深链。返回 {页: 量到的}。"""
+    base, cookie, out, browser, size, theme, now, tabs = job
+    from playwright.sync_api import sync_playwright
+    options = MATRIX_SIZES[size]
+    width, height = options["viewport"]["width"], options["viewport"]["height"]
+    safe = SAFE_AREAS[size]
+    album = Path(out) / "album" / size / theme
+    album.mkdir(parents=True, exist_ok=True)
+    found = {}
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(base + "/", timeout=30) as response:
+        cover = "viewport-fit=cover" in response.read().decode("utf-8", "replace").replace(" ", "")
+    with sync_playwright() as pw:
+        chromium = pw.chromium.launch(**({"executable_path": browser} if browser else {}))
+
+        def fresh():
+            context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
+            context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
+            context.add_init_script(MATRIX_INIT % json.dumps({"theme": theme, "tabs": tabs, "safe": safe}))
+            context.clock.set_fixed_time(now)  # 相对时间（“7 分钟前”）每次一样，量出来的数才能和基线比
+            page = context.new_page()
+            if cover and any(safe):  # env(safe-area-inset-*)：iPhone 上页面开了 viewport-fit=cover 才不是 0
+                context.new_cdp_session(page).send("Emulation.setSafeAreaInsetsOverride",
+                                                   {"insets": {"top": safe[0], "bottom": safe[1], "left": 0, "right": 0}})
+            return context, page
+
+        context, page = fresh()
+        for name, path in MATRIX_PAGES.items():
+            typing = size == KEYBOARD and name in CONVERSATIONS
+            page.set_viewport_size({"width": width, "height": KEYBOARD_FROM if typing else height})
+            why = visit(page, base + path)
+            if why:  # 这页这次没量成：不算红灯、不和基线比，汇总时列出来，退出码 1
+                found[name] = {"counts": {}, "lists": {}, "error": why}
+                continue
+            settled = settle(page, talk=name in CONVERSATIONS)
+            if name in MATRIX_OPEN:
+                page.evaluate(MATRIX_OPEN[name])
+                page.wait_for_timeout(600)
+            if typing:
+                box = page.locator(COMPOSER).first
+                if box.count() and box.is_visible():
+                    box.focus()
+                    page.keyboard.insert_text(TYPED)
+                page.set_viewport_size({"width": width, "height": height})
+                page.wait_for_timeout(500)
+            found[name] = page.evaluate(PROBE, {"safe": list(safe), "corner": list(CORNER), "minHit": MIN_HIT, "minRead": MIN_READ,
+                                                "conv": name in CONVERSATIONS, "keyboard": size == KEYBOARD})
+            found[name]["settled"] = settled
+            found[name]["shot"] = shot(page, album / f"{name}.png")
+        context.close()
+        if theme == "dark" and size == COLD:
+            found["cold"] = cold_start(fresh, base)
+        if theme == "dark" and size == LINK:
+            found["deeplink"] = deep_link(fresh, base)
+        chromium.close()
+    return found
+
+
+def matrix_counts(results):
+    """``results``（{(视口, 主题): {页: 量到的}}）里每个探针在每个「页@视口」的处数，深浅色取多的；只留不是 0 的，键排好序"""
+    counts = {probe: {} for probe in PROBES}
+    for (size, _theme), pages in results.items():
+        for page, found in pages.items():
+            for probe, n in found["counts"].items():
+                key = f"{page}@{size}"
+                if n:
+                    counts[probe][key] = max(counts[probe].get(key, 0), n)
+    return {probe: dict(sorted(rows.items())) for probe, rows in counts.items()}
+
+
+def matrix_ratchet(counts, known, sizes):
+    """和基线 ``known`` 比（只比这次量了的视口 ``sizes``）：(多了的, 少了的)，每项 (探针, 页@视口, 现在, 基线)"""
+    more, fewer = [], []
+    for probe in PROBES:
+        now_rows, base_rows = counts.get(probe, {}), known.get(probe, {})
+        for key in sorted(set(now_rows) | set(base_rows)):
+            if key.rpartition("@")[2] not in sizes:
+                continue
+            now_n, base_n = now_rows.get(key, 0), base_rows.get(key, 0)
+            if now_n > base_n:
+                more.append((probe, key, now_n, base_n))
+            elif now_n < base_n:
+                fewer.append((probe, key, now_n, base_n))
+    return more, fewer
+
+
+def matrix_problems(results, more):
+    """多出来的红灯写成人看的几行：哪个探针、哪页哪档，连同这页量到的那几处"""
+    lines = []
+    for probe, key, now_n, base_n in more:
+        page, _, size = key.rpartition("@")
+        seen = [w for (s, _t), pages in sorted(results.items()) if s == size and page in pages
+                for w in pages[page]["lists"].get(probe, [])]
+        lines.append(f"手机 {key} {PROBES[probe]}：{now_n} 处，基线 {base_n} 处（{'；'.join(dict.fromkeys(seen))}）")
+    return lines
+
+
+PHONE_GOLDEN = REPO / "tests" / "golden" / "phone-probes.json"
+
+
+def phone_matrix(base, cookie, out, browser, now, sizes, write_known=False):
+    """跑手机矩阵（每档视口、每种主题一个进程），写 phone.json，返回比基线多出来的红灯（--write-known 时改写基线、不报）。"""
+    import concurrent.futures
+    import multiprocessing
+    from covey.core.butler import butler_topic_id
+    tabs = [{"type": "butler", "key": butler_topic_id(CHAT)}, {"type": "project", "key": PID}, {"type": "project", "key": STRESS_PID},
+            *({"type": "topic", "key": key} for key in ("7" * 32, "8" * 32, "5" * 32, "6" * 32, "9" * 32, "4" * 32, STRESS_ANSWER,
+                                                        STRESS_LONG, "e" + "0" * 30 + "1"))]
+    jobs = [(base, cookie, str(out), browser, size, theme, now, tabs) for size in sizes for theme in ("dark", "light")]
+    with concurrent.futures.ProcessPoolExecutor(max_workers=len(jobs), mp_context=multiprocessing.get_context("spawn")) as pool:
+        results = dict(zip([(job[4], job[5]) for job in jobs], pool.map(matrix_run, jobs)))
+    counts = matrix_counts(results)
+    known = json.loads(PHONE_GOLDEN.read_text(encoding="utf-8"))["lights"] if PHONE_GOLDEN.is_file() else {}
+    failed = {f"{page}@{size}": f"手机 {page}@{size}/{theme} 没打开，这次没量：{got['error']}"
+              for (size, theme), pages in sorted(results.items()) for page, got in pages.items() if got.get("error")}
+    more, fewer = matrix_ratchet(counts, known, set(sizes))
+    more, fewer = [row for row in more if row[1] not in failed], [row for row in fewer if row[1] not in failed]
+    if write_known and failed:
+        raise SystemExit("有页没打开，基线没改：\n" + "\n".join(failed.values()))
+    if write_known:  # 这次没量的视口照旧留着；写的就是这次量到的，没有多出来、少了的
+        merged = {probe: dict(sorted({**{k: v for k, v in known.get(probe, {}).items() if k.rpartition("@")[2] not in sizes},
+                                      **counts[probe]}.items())) for probe in PROBES}
+        PHONE_GOLDEN.write_text(json.dumps({"why": PHONE_WHY, "lights": merged}, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        more, fewer = [], []
+    (out / "phone.json").write_text(json.dumps({
+        "sizes": sizes, "pages": MATRIX_PAGES, "probes": PROBES, "counts": counts,
+        "more": [list(row) for row in more], "fewer": [list(row) for row in fewer],
+        "results": {size: {theme: pages for (s, theme), pages in results.items() if s == size} for size in sizes}},
+        ensure_ascii=False, indent=1), encoding="utf-8")
+    late = sorted(f"{page}@{size}/{theme}" for (size, theme), pages in results.items() for page, got in pages.items()
+                  if got.get("settled") is False)
+    if late:
+        print(f"这几页 8 秒内没等到线上快照，量的是当时的样子（{len(late)} 页）：" + "、".join(late))
+    unshot = sorted(f"{page}@{size}/{theme}" for (size, theme), pages in results.items() for page, got in pages.items() if got.get("shot"))
+    if unshot:
+        print(f"这几页没截成图，图册里缺（{len(unshot)} 页）：" + "、".join(unshot))
+    totals = {probe: sum(rows.values()) for probe, rows in counts.items()}
+    print("手机矩阵红灯（深浅色取多的）：" + "，".join(f"{probe} {n}" for probe, n in totals.items()), out / "phone.json")
+    if fewer:
+        print("比基线少了（改好了：--write-known 把 tests/golden/phone-probes.json 收紧再提交）："
+              + "；".join(f"{probe} {key} {base_n}→{now_n}" for probe, key, now_n, base_n in fewer))
+    return [*failed.values(), *matrix_problems(results, more)]
+
+
+PHONE_WHY = ("手机矩阵的红灯基线：探针 → 页@视口 → 处数（深浅色取多的），只减不增。scripts/web_shots.py --stability 比它，"
+             "多了退出码 1；改好了加 --write-known 收紧（docs/testing.md 手机矩阵）")
+
+
 # 改前改后对比（--against，docs/testing.md 改样式不改样子）：同一个服务、同一份演示数据、钉住的时钟，改前那份只换前端静态文件
 # Every element's computed style (and of its ::before/::after when drawn), hashed: index -> [what it is, hash].
 STYLE_PRINT = """() => { const h = (s) => { let x = 2166136261; for (let i = 0; i < s.length; i += 1) { x ^= s.charCodeAt(i);
@@ -1317,6 +1947,10 @@ def main(argv=None):
                              "same server, data and clock; exit 1 when a pixel or an element's computed style differs")
     parser.add_argument("--stability", action="store_true",
                         help="shoot nothing: check the page holds still (first-screen shift, title height, no page scroll or zoom, 16px phone input); exit 1 when it does not")
+    parser.add_argument("--sizes", default="",
+                        help=f"--stability's phone matrix at only these sizes (default all: {', '.join(MATRIX_SIZES)})")
+    parser.add_argument("--write-known", action="store_true",
+                        help="--stability: write the phone matrix's red lights as the baseline (tests/golden/phone-probes.json) instead of checking against it")
     parser.add_argument("--scale", action="store_true",
                         help="use realistic large-scale demo data (500 topics, 50 projects, 1000 butler turns, 200-step running topic) and check 1440/1024/390 first-screen + route switches")
     args = parser.parse_args(argv)
@@ -1359,51 +1993,37 @@ def main(argv=None):
             pages = [name for name in args.pages.split(",") if name]
             if args.stability:
                 pages = [*pages, *(SCALE_DATA if args.scale else STABLE_DATA)]
-            extra = demo_assist(state, now) if any(name in EXTRA for name in pages) else ()
-            if "tidy" not in pages and extra:
-                from covey.core import web_sync as _ws
-                extra = [each for each in extra if not (each["type"] == "settings" and each["key"] == _ws.TIDY_KEY)]
-            if "pins" in pages or "pinlist" in pages:
-                demo_pins(state, now)
-            if any(name.startswith("group") for name in pages):
-                demo_groups(state, now)
-            if "rail" in pages:
-                demo_rail(state, now)
-            if "drafts" in pages:
-                demo_drafts(state, now)
-            if any(name.startswith("usage") for name in pages):
-                demo_usage(state, now)
-            if "memory" in pages:
-                demo_memory(state, now)
-            if "quota" in pages or "rail" in pages:
-                extra = [*extra, *demo_quota(state, now)]
-            if "schedules" in pages or "schedule_form" in pages:
-                extra = [*extra, *demo_schedules(state, now)]
-            if "devices" in pages:  # 工作空间 (路径与设备): its parts go into the 设置 item demo_assist made.
-                from covey.core import web_sync
-                parts = demo_devices(state, now, scratch)
-                extra = [web_sync.item("settings", web_sync.SETTINGS_KEY,
-                                       {**each["data"], **parts, "tabs": [*each["data"]["tabs"], {"key": "repos", "label": "常用路径"},
-                                                                          {"key": "nodes", "label": "设备"}]})
-                         if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
-            if "rules" in pages or "turns" in pages:  # 角色规则 (v57): the home block and the home_files item with its roles.
-                from covey.core import web_sync
-                block, files = demo_rules(state, now, scratch)
-                extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "home": block})
-                         if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each for each in extra]
-                extra = [*extra, web_sync.item("settings", web_sync.HOME_FILES_KEY, files)]
+            extra = demo_extra(state, now, scratch, pages)
             if args.scale:
                 extra = [*extra, *demo_scale_items(now)]
             from unittest import mock
 
             from covey.app.proxy import owner_send
             # 代发要一个代答发送器（公司扩展才有）：演示里假装有，草稿才推到页面上
-            with mock.patch.object(owner_send, "available", return_value=True) if "drafts" in pages else contextlib.nullcontext():
+            drafts = mock.patch.object(owner_send, "available", return_value=True) if "drafts" in pages else contextlib.nullcontext()
+            with drafts:
                 print("pushed", push(state, base, key_file, now, extra), "items")
             if args.stability:
-                bad = stability(base, login(base, key_file.read_text().strip()), out, args.browser, scale=args.scale)
+                cookie = login(base, key_file.read_text().strip())
+                bad = stability(base, cookie, out, args.browser, scale=args.scale)
                 print("\n".join(bad) if bad else "页面稳定：首屏位移、标题高度、整页滚动和缩放、对话从顶上排、设置里的控件、手机输入框和标签栏、控制台报错都在规矩内", out / "stability.json")
-                return 1 if bad else 0
+                if args.scale:
+                    return 1 if bad else 0
+                # 第二段，手机矩阵：它另要的数据推在第一段量完之后，第一段量的页面和以前一样
+                from covey.core import web_sync
+                stress, launch = demo_stress(now)
+                extra = [web_sync.item("settings", web_sync.SETTINGS_KEY, {**each["data"], "launch": launch})
+                         if each["type"] == "settings" and each["key"] == web_sync.SETTINGS_KEY else each
+                         for each in demo_extra(state, now, scratch, [name for name in MATRIX_DATA if name not in pages], extra)]
+                with drafts:
+                    print("pushed", push(state, base, key_file, now, [*extra, *stress]), "items for the phone matrix")
+                sizes = [size for size in args.sizes.split(",") if size] if args.sizes else list(MATRIX_SIZES)
+                unknown = set(sizes) - set(MATRIX_SIZES)
+                if unknown:
+                    raise SystemExit(f"--sizes: no {', '.join(sorted(unknown))} (have {', '.join(MATRIX_SIZES)})")
+                more = phone_matrix(base, cookie, out, args.browser, now, sizes, write_known=args.write_known)
+                print("\n".join(more) if more else "手机矩阵没有比基线多出来的红灯")
+                return 1 if bad or more else 0
             if args.against:
                 older = Path(args.against).expanduser().resolve()
                 older = older / "dist-selfhost" / "client" if (older / "dist-selfhost" / "client").is_dir() else older

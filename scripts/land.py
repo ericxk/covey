@@ -79,6 +79,7 @@ WEB_CORE_TESTS = (
     "queue-send.test.mjs",
     "launch-repos.test.mjs",
     "harness-actions.test.mjs",
+    "phone-rules.test.mjs",
 )
 WEB_VIEW_GUARD_TESTS = (
     "cross-view-consistency.test.mjs",

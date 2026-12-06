@@ -198,7 +198,58 @@ python3 -B scripts/web_shots.py --out /absolute/shots --install                 
 - 设置各页画出来的输入框、下拉和按钮（`SETTINGS_CONTROLS`）都有宽度，也不被外面 `overflow` 是 `hidden`、`clip` 的盒子横着裁掉（`auto`、`scroll` 的能滚过去，不算）：扩展自己的一节曾把几行套在带 `container-type:inline-size` 的盒子里，放进按内容收缩宽度的一列后量成 0 宽，控件全被裁掉、那一节只剩大片空白。演示数据的「模型」页带一节扩展设置（一个文字框、三个下拉）；
 - 手机上：一级页（看板、大厅、专项、话题、设置；`PHONE_FIRST`）都有底部标签栏（U27）、话题页和专项详情页没有（U24），话题页输入框至少 16px（iOS 对更小的字聚焦时整页放大），`viewport` 禁缩放、`html` 的 `touch-action` 只留滑动。
 
-改了网页的样子或外壳（`web/client/src/cv/` 的页面、`Shell.tsx`、`feel.css`、入口 HTML）时，截图验收前跑一次；规则本身的单测在 `tests/test_web_stability.py`。
+量完这几条接着跑第二段[手机矩阵](#手机矩阵)（`--scale` 时不跑），退出码两段一起算。改了网页的样子或外壳（`web/client/src/cv/` 的页面、`Shell.tsx`、`feel.css`、入口 HTML）时，截图验收前跑一次；规则本身的单测在 `tests/test_web_stability.py`。
+
+### 手机矩阵
+
+`--stability` 的第二段。先另推一批压力夹具：`demo_stress` 造的 40 字专项和同样长名字的负责人、铺满 18 天的成员轮次（简报的日期条一天一项）、同一刻刚做完的两个话题、带 30 列表格和原样 Markdown 链接的回答、在跑 200 步长命令的话题、换配置要的模型目录，加上额度（两个窗口用量差得很远的账号）、记忆、看板右栏、设备、角色规则几份演示数据。它们推在第一段量完之后，第一段量到的页面和以前一样。
+
+然后按 7 档视口（`MATRIX_SIZES`：375×667、390×844、402×874、402×768 飞书内置浏览器、402×432 飞书加中文键盘、430×932、820×1180 窄电脑外壳）× 深浅色，每档每色一个进程、一个浏览器，把全部路由（`MATRIX_PAGES`：看板、大厅、专项一览，专项的对话、简报、规矩与文件、记忆，长名字专项和它的简报，等你、做完、在做、停住的话题，宽表格回答，200 步长命令，搜索，新话题，周期任务，设置和它的各页，打开着的用量日历和换配置）各打开一次，每页截一张图、跑一遍探针（`PROBE`，名字和说明在 `PROBES`）：
+
+1. 越界：整页横向溢出；能横着滚却没标 `data-hscroll` 的盒子；伸出屏幕、又没被祖先裁住的元素。
+2. 硬裁：`overflow-x` 是 `hidden`、`clip` 的盒子内容比它宽，又没有省略号或 `line-clamp`。
+3. 重叠：每行字的字形中间那段、图标、图片两两比，叠出 2px² 以上算（先扣掉祖先的裁切；吸顶和固定层里的只和同一层比）；图标给了尺寸却画到 1.5 倍以上也算。
+4. 热区小：每个能点的控件沿中线逐 2px 用 `elementFromPoint` 打点，量出真点得中的宽高，有一边小于 44px 算（段落里的行内链接不算；窄电脑外壳按鼠标量，不量这条）。
+5. 热区互撞：控件的边框盒并上 `::after` 扩出去的框、扣掉祖先裁切，两两叠出宽高都超过 4px 算一对，写明点中间算谁的；只比点得到的（被遮罩盖住的不算）、同一层的（正文从固定底栏下面滚过不算）。
+6. 安全区：按每档的状态栏和 Home 条（`SAFE_AREAS`，用 Chromium 的安全区模拟，同时把 `--sa-t`、`--sa-b` 设成这两个数），页面没开 `viewport-fit=cover` 算一处；开了以后控件压在这两条里的算。
+7. 键盘态：402×432 这档的对话页先按 402×768 打开，聚焦输入框打一段字，再缩到 432 高，走页面自己的键盘逻辑；沿对话区中线打点，点中的是对话本身（不是叠在上面的回到最新、等你跳转条）才算能看的高度，不到 240px 算。别的视口也记下这个高度。
+8. 右下角：主确认键（`.btn.pri`、换配置的确认）和发送键，中心落在右下角 120×56 的平台浮标区，或一半以上被它盖住，算。
+9. 冷启动（402×768 深色）：专项页的对话接口先压住，800ms 时对话区既没有上一屏的缓存也没有骨架算一处，同一个浏览器再开一次还空着再算一处；放开以后负责人的轮次要出来。
+10. 深链（402×874 深色）：从链接直接打开专项里的话题，按页头返回两次内要到一级页；从一个专项到另一个专项，两次点击内要到。
+
+量到的都写在 `--out` 下的 `phone.json`（每档、每种主题、每页：几处、每处一句，对话区能看的高度，页头和底部各多高），截图在 `album/<视口>/<主题>/<页>.png`（按 CSS 像素存）。红灯按「探针 → 页@视口 → 处数」（深浅色取多的那边）和 `tests/golden/phone-probes.json` 比：多了列出来、退出码 1；少了提示收紧。改好一批红灯后加 `--write-known` 重跑，把基线收紧，和改动一起提交：
+
+```bash
+/absolute/venv/bin/python -B scripts/web_shots.py --build /absolute/covey-web --out /absolute/check --stability [--sizes 402x432,402x768] [--write-known]
+```
+
+- `--sizes` 只跑其中几档（只改键盘态时跑 402x432 快得多），也只和这几档的基线比；`--write-known` 时没跑的档在基线里照旧留着。
+- 浏览器时钟钉在推演示数据的那一刻，相对时间每次都一样，处数才能和基线比；每页等拿到线上快照（外壳去掉 `cv-boot`、同步提示条收起）再等 0.6 秒才量。一页 30 秒没打开再试一次，还打不开就列出来、退出码 1，这页不和基线比。
+- 只跑 Chromium：Playwright 的 WebKit 在 Linux 上要 GTK4、GStreamer 等系统库，机器上没装时起不来。
+- 改动前后各跑一次，两份 `album/` 对着看，就是这批改动的前后截图；规则的单测在 `tests/test_web_stability.py` 的 `PhoneMatrixTest`。
+
+### 手机端静态规则
+
+`web/scripts/phone-rules.test.mjs`（`npm run test:phonerules`，也在 `scripts/land.py` 的 `WEB_CORE_TESTS` 里）秒级读样式表和页面代码，数几类在手机上反复出问题的写法：
+
+| 规则 | 管什么 |
+| --- | --- |
+| `breakpoint` | 屏宽断点只用 767/768（手机）和 1023/1024（窄电脑），组件按自己的宽度变用 `@container`；`matchMedia` 里的宽度也查 |
+| `layer` | 样式规则都写在 `@layer` 里：没进层的样式压过所有层 |
+| `safe-area` | `env(safe-area-inset-*)` 只在 `cv/tokens.css` 里读，别处用它定义的变量 |
+| `vh` | 手机上生效的样式和行内样式不用裸 `vh`，用 `dvh` 或 `--app-h` |
+| `fixed-width` | 手机上生效的样式不写没有 `max-width` 的 360px 以上固定宽，行内样式里的 `width: 376` 也算 |
+| `badge-lift` | 不为右下角平台浮标整块抬高底部（`--badge-lift`、`--badge-safe`、`usePlatformBadge`） |
+| `global-svg` | 不对 `.cv` 下所有 `svg` 写死宽高和描边 |
+| `nowrap` | `white-space:nowrap` 要配省略号（同一条，或同一个类在别处配了），或者是 `tags.css` 短标签表里的类、`[data-hscroll]` 里的东西 |
+| `actions` | `cv/actions.ts`（共用操作清单）每个动作写 `phone`（手机上从哪进）或 `desktopOnly`（只在电脑上有，和理由）；文件还没有时不数 |
+
+“手机上生效”看祖先的 `@media`（`min-width` 768 以上、`hover:hover`、`pointer:fine` 的不算）和选择器（`:not(.m)`、`.cv.narrow` 的不算）。每条规则在每个文件里现有几处记在棘轮基线 `tests/golden/phone-rules.json`：比它多就失败，列出这个文件里每一处的行号；比它少也失败，提示收紧。改好以后：
+
+```bash
+node web/scripts/phone-rules.test.mjs --write   # 重写基线，和改动一起提交
+node web/scripts/phone-rules.test.mjs --list    # 列出现在每一处：规则、文件:行、写法
+```
 
 ### 改样式不改样子：改前改后截图对比
 

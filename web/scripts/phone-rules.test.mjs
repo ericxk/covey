@@ -1,0 +1,336 @@
+// 手机端静态规则（docs/testing.md 手机端静态规则）：网页样式表和页面代码里几类在手机上反复出问题的写法，按文件数出来，
+// 和 tests/golden/phone-rules.json 的基线比：哪个文件多了就失败（新毛病当场拦下），少了也失败（改好了要把基线收紧，
+// 免得以后悄悄退回去）。改好之后跑 `node web/scripts/phone-rules.test.mjs --write` 重写基线，和改动一起提交；
+// `--list` 列出现在每一处，带文件和行号。
+// 解析沿用 phone-overflow.test.mjs 的做法：PostCSS 读样式表，嵌套写法（.cv{ & .x{} }）展开成完整选择器，
+// 祖先里的 @media 决定这条规则在不在手机上生效。真浏览器里量的是 scripts/web_shots.py --stability 的手机矩阵。
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const SRC = path.resolve(HERE, '..', 'client', 'src');
+const CV = path.join(SRC, 'cv');
+const GOLDEN = path.resolve(HERE, '..', '..', 'tests', 'golden', 'phone-rules.json');
+
+/** 规则的键（基线里用它）和一句话说明 */
+export const RULES = {
+  breakpoint: '屏宽断点只用 767/768（手机）和 1023/1024（窄电脑），组件自己按容器宽度变用 @container',
+  layer: '样式规则都写在 @layer 里：没进层的样式压过所有层，分层就破了',
+  'safe-area': 'env(safe-area-inset-*) 只在 cv/tokens.css 里读一次，别处用它定义的变量',
+  vh: '手机上生效的样式不用裸 vh（飞书和 Safari 的工具栏一伸一缩，vh 比看得见的高），用 dvh 或 --app-h',
+  'fixed-width': '手机上生效的样式不写没有上限的 360px 以上固定宽（375 宽的手机直接出框），要配 max-width',
+  'badge-lift': '不为右下角平台浮标整块抬高底部（--badge-lift、--badge-safe、usePlatformBadge），按钮自己避开右下角',
+  'global-svg': '不对所有 svg 写死宽高和描边（.cv svg{width;stroke}）：会把显式给了尺寸的图标和图表里的 svg 一起改掉',
+  nowrap: 'white-space:nowrap 要配省略号（text-overflow:ellipsis），或者是 tags.css 短标签表里的类、HScroll 横滑框里的东西',
+  actions: 'cv/actions.ts 里每个动作写明手机上从哪进（phone），或者写明只在电脑上有和理由（desktopOnly）',
+};
+
+const ALLOWED_WIDTHS = { max: new Set([767, 767.98, 1023, 1023.98]), min: new Set([768, 1024]) };
+const SAFE_AREA_HOME = 'cv/tokens.css';
+const BARE_VH = /(?<![\w-])(\d+(?:\.\d+)?)vh\b/gu;
+const ROOTS = new Set(['.cv', '.cv.m', '.cv.narrow', '.cv.light', '.cv.dark', '.cv.m.notabs', 'html', 'body', ':root', '#root']);
+
+function walkFiles(dir, exts) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...walkFiles(full, exts));
+    else if (exts.some((ext) => entry.name.endsWith(ext)) && !entry.name.endsWith('.d.ts')) out.push(full);
+  }
+  return out;
+}
+
+/** cv/ 下的样式表和 client/src 下的页面代码：[相对 client/src 的路径, 内容] */
+export function sources() {
+  const read = (files) => files.sort().map((f) => [path.relative(SRC, f).split(path.sep).join('/'), fs.readFileSync(f, 'utf8')]);
+  return { css: read(walkFiles(CV, ['.css'])), code: read(walkFiles(SRC, ['.ts', '.tsx'])) };
+}
+
+/** 嵌套写法展开成完整选择器 */
+function fullSelectors(rule) {
+  let sels = rule.selectors;
+  for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+    if (p.type !== 'rule') continue;
+    sels = p.selectors.flatMap((ps) => sels.map((s) => (s.includes('&') ? s.replaceAll('&', ps) : `${ps} ${s}`)));
+  }
+  return sels;
+}
+
+const ancestors = (node) => { const out = []; for (let p = node.parent; p && p.type !== 'root'; p = p.parent) out.push(p); return out; };
+const inKeyframes = (node) => ancestors(node).some((p) => p.type === 'atrule' && /keyframes$/u.test(p.name));
+
+/** 这条规则在手机上生效吗：祖先 @media 只在宽屏（min-width ≥ 768）、能悬停的指针下生效，或选择器写明 :not(.m)，就不算 */
+export function onPhone(rule, sel) {
+  for (const p of ancestors(rule)) {
+    if (p.type !== 'atrule' || p.name !== 'media') continue;
+    const min = /min-width\s*:\s*([\d.]+)px/u.exec(p.params) || /width\s*>=?\s*([\d.]+)px/u.exec(p.params);
+    if (min && Number(min[1]) >= 768) return false;
+    if (/\(hover\s*:\s*hover\)|\(pointer\s*:\s*fine\)/u.test(p.params)) return false;
+  }
+  return !/:not\(\.m\)|\.cv\.narrow\b/u.test(sel);
+}
+
+const finding = (rule, file, node, what) => ({ rule, file, line: node?.source?.start?.line ?? 0, what: what.replace(/\s+/gu, ' ') });
+const declsOf = (rule) => { const d = {}; rule.each((n) => { if (n.type === 'decl') d[n.prop.toLowerCase()] = n.value.trim(); }); return d; };
+
+/** tags.css 短标签表里的类（.cv :where(.short, .tag, …){white-space:nowrap}） */
+export function shortTags(css) {
+  const names = new Set();
+  postcss.parse(css).walkRules((rule) => {
+    if (!/white-space\s*:\s*nowrap/u.test(rule.toString())) return;
+    for (const m of rule.selector.matchAll(/\.([\w-]+)/gu)) names.add(m[1]);
+  });
+  names.delete('cv');
+  return names;
+}
+
+/** 选择器最后一段里的第一个类：认它是给哪种盒子写的 */
+const target = (sel) => {
+  const last = sel.trim().split(/\s*[>+~]\s*|\s+/u).pop() || '';
+  return (/\.([\w-]+)/u.exec(last.replace(/:(is|not|has|where)\([^()]*\)/gu, '')) || [])[1] || '';
+};
+
+/** 选择器是不是只落在“所有 svg”上：最后一段是不带类和属性的 svg，前面只有 .cv、html 这类根 */
+export function globalSvg(sel) {
+  const parts = sel.trim().replace(/\s*([>+~])\s*/gu, ' ').split(/\s+/u);
+  const last = parts.pop() || '';
+  if (!/^svg(:[\w-]+(\([^()]*\))?)*$/u.test(last)) return false;
+  return parts.every((p) => ROOTS.has(p));
+}
+
+/** 媒体查询里不在允许表里的屏宽 */
+export function badWidths(params) {
+  const bad = [];
+  for (const m of params.matchAll(/(max|min)-width\s*:\s*([\d.]+)px/gu)) if (!ALLOWED_WIDTHS[m[1]].has(Number(m[2]))) bad.push(`${m[1]}-width:${m[2]}px`);
+  for (const m of params.matchAll(/width\s*(<=?|>=?)\s*([\d.]+)px/gu)) {
+    const n = Number(m[2]);
+    const ok = { '<': [768, 1024], '<=': [767, 767.98, 1023, 1023.98], '>': [767, 767.98, 1023, 1023.98], '>=': [768, 1024] }[m[1]];
+    if (!ok.includes(n)) bad.push(`width${m[1]}${m[2]}px`);
+  }
+  return bad;
+}
+
+/** 样式表里的违规：每处一条 {rule, file, line, what} */
+export function cssFindings(files) {
+  const out = [];
+  const tagsFile = files.find(([name]) => name === 'cv/tags.css');
+  const shorts = tagsFile ? shortTags(tagsFile[1]) : new Set();
+  const parsed = files.map(([name, css]) => [name, postcss.parse(css, { from: name })]);
+  // 哪些盒子在别处配了省略号（同一个类的 nowrap 和 ellipsis 常分两条写）
+  const ellipsis = new Set();
+  for (const [, root] of parsed) {
+    root.walkRules((rule) => {
+      if (!/ellipsis/u.test(declsOf(rule)['text-overflow'] || '')) return;
+      for (const sel of fullSelectors(rule)) ellipsis.add(target(sel));
+    });
+  }
+  for (const [name, root] of parsed) {
+    root.walkAtRules('media', (at) => {
+      for (const w of badWidths(at.params)) out.push(finding('breakpoint', name, at, `@media ${at.params.trim()}（${w}）`));
+    });
+    root.walkDecls((decl) => {
+      if (name !== SAFE_AREA_HOME && /env\(\s*safe-area-inset-/u.test(decl.value)) out.push(finding('safe-area', name, decl, `${decl.prop}: ${decl.value}`));
+      if (/--badge-(lift|safe)\b/u.test(decl.prop + decl.value)) out.push(finding('badge-lift', name, decl, `${decl.prop}: ${decl.value}`));
+    });
+    root.walkRules((rule) => {
+      if (inKeyframes(rule)) return;
+      const sels = fullSelectors(rule);
+      const sel = sels.join(', ');
+      const decls = declsOf(rule);
+      const hasDecls = Object.keys(decls).length > 0;
+      if (hasDecls && !ancestors(rule).some((p) => p.type === 'atrule' && p.name === 'layer')) out.push(finding('layer', name, rule, sel));
+      const phone = sels.some((s) => onPhone(rule, s));
+      if (phone) {
+        rule.each((n) => {
+          if (n.type !== 'decl') return;
+          for (const m of n.value.matchAll(BARE_VH)) out.push(finding('vh', name, n, `${sel} { ${n.prop}: ${n.value} }（${m[0]}）`));
+          if (!['width', 'min-width'].includes(n.prop)) return;
+          const px = /^([\d.]+)px$/u.exec(n.value);
+          const capped = decls['max-width'] && decls['max-width'] !== 'none';
+          if (px && Number(px[1]) >= 360 && !capped) out.push(finding('fixed-width', name, n, `${sel} { ${n.prop}: ${n.value} }`));
+        });
+      }
+      if (['width', 'height', 'stroke', 'stroke-width'].some((p) => p in decls) && sels.some(globalSvg)) {
+        out.push(finding('global-svg', name, rule, `${sel} { ${['width', 'height', 'stroke', 'stroke-width'].filter((p) => p in decls).join(', ')} }`));
+      }
+      if (/^nowrap\b/u.test(decls['white-space'] || '') && name !== 'cv/tags.css') {
+        const fine = /ellipsis/u.test(decls['text-overflow'] || '') || /\[data-hscroll\]/u.test(sel)
+          || sels.every((s) => shorts.has(target(s)) || ellipsis.has(target(s)));
+        if (!fine) out.push(finding('nowrap', name, rule, sel));
+      }
+    });
+  }
+  return out;
+}
+
+const lineOf = (text, index) => text.slice(0, index).split('\n').length;
+
+/** 页面代码里的违规：行内样式的 vh、safe-area、写死的宽，平台浮标抬高，JS 里的屏宽断点 */
+export function codeFindings(files) {
+  const out = [];
+  for (const [name, text] of files) {
+    const at = (rule, index, what) => out.push({ rule, file: name, line: lineOf(text, index), what });
+    for (const m of text.matchAll(/--badge-(lift|safe)\b|\busePlatformBadge\b/gu)) at('badge-lift', m.index, m[0]);
+    for (const m of text.matchAll(/(['"`])[^'"`\n]*?\b\d+(?:\.\d+)?vh\b[^'"`\n]*?\1/gu)) at('vh', m.index, m[0]);
+    for (const m of text.matchAll(/env\(\s*safe-area-inset-[\w-]+/gu)) at('safe-area', m.index, m[0]);
+    for (const m of text.matchAll(/(?<![\w-])(width|minWidth)\s*:\s*(\d{3,4})(?![\d.]|\s*[*/+-])/gu)) {
+      if (Number(m[2]) >= 360) at('fixed-width', m.index, m[0]);
+    }
+    for (const m of text.matchAll(/matchMedia\(\s*(['"`])([^'"`]*)\1/gu)) for (const w of badWidths(m[2])) at('breakpoint', m.index, `matchMedia('${m[2]}')（${w}）`);
+  }
+  return out;
+}
+
+/** cv/actions.ts（共用操作清单）里没写手机入口、也没写只在电脑上有的动作。文件还没有时是空的 */
+export function actionFindings(text, name = 'cv/actions.ts') {
+  if (!text) return [];
+  const out = [];
+  for (const m of text.matchAll(/\{[^{}]*?\bid\s*:\s*(['"`])([\w.-]+)\1[^{}]*\}/gsu)) {
+    const body = m[0];
+    const phone = /\bphone\s*:\s*(['"`])\S[^'"`]*\1/u.test(body);
+    const desktop = /\bdesktopOnly\s*:\s*(['"`])\S[^'"`]*\1/u.test(body);
+    if (!phone && !desktop) out.push({ rule: 'actions', file: name, line: lineOf(text, m.index), what: `动作 ${m[2]} 没写 phone 或 desktopOnly` });
+  }
+  return out;
+}
+
+export function allFindings() {
+  const { css, code } = sources();
+  const actions = code.find(([name]) => name === 'cv/actions.ts');
+  return [...cssFindings(css), ...codeFindings(code), ...actionFindings(actions ? actions[1] : '')];
+}
+
+/** {规则: {文件: 处数}}，键都排好序，写进基线 */
+export function counts(findings) {
+  const out = Object.fromEntries(Object.keys(RULES).map((r) => [r, {}]));
+  for (const f of findings) out[f.rule][f.file] = (out[f.rule][f.file] || 0) + 1;
+  for (const r of Object.keys(out)) out[r] = Object.fromEntries(Object.entries(out[r]).sort(([a], [b]) => a.localeCompare(b)));
+  return out;
+}
+
+/** 和基线比：多了的（新毛病）、少了的（改好了没收紧基线） */
+export function ratchet(now, base) {
+  const more = [];
+  const fewer = [];
+  for (const rule of Object.keys(RULES)) {
+    const files = new Set([...Object.keys(now[rule] || {}), ...Object.keys(base[rule] || {})]);
+    for (const file of files) {
+      const a = (now[rule] || {})[file] || 0;
+      const b = (base[rule] || {})[file] || 0;
+      if (a > b) more.push({ rule, file, now: a, base: b });
+      if (a < b) fewer.push({ rule, file, now: a, base: b });
+    }
+  }
+  return { more, fewer };
+}
+
+const WHY = '手机端静态规则的棘轮基线：每条规则在每个文件里现有几处，只减不增。改好了跑 node web/scripts/phone-rules.test.mjs --write 收紧（docs/testing.md 手机端静态规则）';
+
+if (process.argv.includes('--write')) {
+  const rules = counts(allFindings());
+  fs.writeFileSync(GOLDEN, JSON.stringify({ why: WHY, rules }, null, 1) + '\n');
+  const total = Object.entries(rules).map(([r, files]) => `${r} ${Object.values(files).reduce((a, b) => a + b, 0)}`).join('，');
+  console.log(`已写 ${path.relative(process.cwd(), GOLDEN)}：${total}`);
+  process.exit(0);
+}
+if (process.argv.includes('--list')) {
+  for (const f of allFindings()) console.log(`${f.rule}\t${f.file}:${f.line}\t${f.what}`);
+  process.exit(0);
+}
+
+test('断点：767/768、1023/1024 放行，别的宽度和范围写法都算', () => {
+  assert.deepEqual(badWidths('(max-width:767px)'), []);
+  assert.deepEqual(badWidths('(min-width: 768px) and (max-width: 1023px)'), []);
+  assert.deepEqual(badWidths('(width < 1024px)'), []);
+  assert.deepEqual(badWidths('(max-width:640px)'), ['max-width:640px']);
+  assert.deepEqual(badWidths('(width <= 760px)'), ['width<=760px']);
+  const found = cssFindings([['cv/x.css', '@layer legacy{@media (max-width:520px){.cv .a{color:red}}}']]);
+  assert.deepEqual(found.map((f) => f.rule), ['breakpoint']);
+  const js = codeFindings([['cv/x.ts', "const m = window.matchMedia('(max-width: 760px)');"]]);
+  assert.deepEqual(js.map((f) => [f.rule, f.line]), [['breakpoint', 1]]);
+});
+
+test('@layer：层外的每条样式规则都算，层里的、@keyframes 里的不算', () => {
+  const css = '@layer base{.cv .a{color:red}}\n.cv .b{color:red}\n@keyframes k{from{opacity:0}to{opacity:1}}\n@media (max-width:767px){.cv .c{color:red}}';
+  assert.deepEqual(cssFindings([['cv/x.css', css]]).filter((f) => f.rule === 'layer').map((f) => f.line), [2, 4]);
+});
+
+test('safe-area 只在 tokens.css 里读：别的样式表和行内样式里读都算', () => {
+  const css = '@layer phone{.cv .a{padding-bottom:calc(8px + env(safe-area-inset-bottom))}}';
+  assert.equal(cssFindings([['cv/tokens.css', css]]).filter((f) => f.rule === 'safe-area').length, 0);
+  assert.equal(cssFindings([['cv/feel.css', css]]).filter((f) => f.rule === 'safe-area').length, 1);
+  assert.equal(codeFindings([['cv/A.tsx', "style={{ paddingBottom: 'env(safe-area-inset-bottom)' }}"]]).filter((f) => f.rule === 'safe-area').length, 1);
+});
+
+test('裸 vh：手机上生效的才算，dvh、只在宽屏生效的、:not(.m) 的不算；行内样式字符串里的也算', () => {
+  const css = ['@layer x{.cv .a{max-height:78vh}', '.cv .b{max-height:78dvh}', '.cv:not(.m) .c{height:100vh}',
+    '@media (min-width:1024px){.cv .d{height:100vh}}', '.cv .e{max-height:min(70vh,620px)}}'].join('\n');
+  assert.deepEqual(cssFindings([['cv/x.css', css]]).filter((f) => f.rule === 'vh').map((f) => f.line), [1, 5]);
+  assert.equal(codeFindings([['cv/Q.tsx', "style={desktop ? undefined : { maxHeight: '55vh' }}"]]).filter((f) => f.rule === 'vh').length, 1);
+});
+
+test('固定宽：手机上 ≥360px 又没有 max-width 才算', () => {
+  const css = ['@layer x{.cv .a{width:376px}', '.cv .b{width:376px;max-width:calc(100vw - 16px)}', '.cv .c{width:340px}',
+    '.cv:not(.m) .d{width:420px}', '.cv .e{min-width:400px}}'].join('\n');
+  assert.deepEqual(cssFindings([['cv/x.css', css]]).filter((f) => f.rule === 'fixed-width').map((f) => f.line), [1, 5]);
+  assert.deepEqual(codeFindings([['cv/S.tsx', 'const pop = { width: 376, zIndex: 70 }; const w = { width: 340 };']]).filter((f) => f.rule === 'fixed-width').map((f) => f.what), ['width: 376']);
+});
+
+test('平台浮标抬高：样式表和代码里的 --badge-lift、--badge-safe、usePlatformBadge 都算', () => {
+  const css = '@layer x{.cv.m.notabs .mcomp{margin-bottom:calc(8px + var(--badge-lift, 0px))}}';
+  assert.equal(cssFindings([['cv/feel.css', css]]).filter((f) => f.rule === 'badge-lift').length, 1);
+  const code = "const badge = usePlatformBadge();\nconst s = { '--badge-safe': '40px' };";
+  assert.deepEqual(codeFindings([['cv/Shell.tsx', code]]).filter((f) => f.rule === 'badge-lift').map((f) => f.line), [1, 2]);
+});
+
+test('全局 svg：.cv 下所有 svg 写死宽高或描边才算，按钮里的、带类的不算', () => {
+  assert.ok(globalSvg('.cv svg'));
+  assert.ok(globalSvg('svg'));
+  assert.ok(!globalSvg('.cv .btn svg'));
+  assert.ok(!globalSvg('.cv svg.lucide'));
+  assert.ok(!globalSvg('.cv :where(svg.lucide:not([width]))'));
+  const css = '@layer x{.cv{svg{width:16px;stroke:currentColor}}\n.cv .btn svg{width:14px}\n.cv svg{color:red}}';
+  assert.deepEqual(cssFindings([['cv/covey.css', css]]).filter((f) => f.rule === 'global-svg').map((f) => f.line), [1]);
+});
+
+test('nowrap：同一条或同一个类别处配了省略号、在短标签表里、在横滑框里的不算', () => {
+  const tags = '.cv :where(.short, .tag, .kbd){white-space:nowrap;flex-shrink:0}';
+  const css = ['@layer x{.cv .a{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}', '.cv .b{white-space:nowrap}',
+    '.cv .c{white-space:nowrap}', '.cv .c{overflow:hidden;text-overflow:ellipsis}', '.cv .row .tag{white-space:nowrap}',
+    '.cv [data-hscroll] .x{white-space:nowrap}}'].join('\n');
+  const found = cssFindings([['cv/tags.css', tags], ['cv/x.css', css]]).filter((f) => f.rule === 'nowrap');
+  assert.deepEqual(found.map((f) => [f.file, f.line]), [['cv/x.css', 2]]);
+});
+
+test('actions.ts：每个动作写 phone 或 desktopOnly；文件还没有时不算', () => {
+  assert.deepEqual(actionFindings(''), []);
+  const text = "export const ACTIONS = [\n  { id: 'pin', phone: '页头 ⋯' },\n  { id: 'rename' },\n  { id: 'drag', desktopOnly: '拖拽排序要鼠标' },\n];";
+  assert.deepEqual(actionFindings(text).map((f) => [f.line, f.what]), [[3, '动作 rename 没写 phone 或 desktopOnly']]);
+});
+
+test('棘轮：多了算新毛病，少了要收紧基线', () => {
+  const base = { breakpoint: { 'cv/a.css': 2 }, vh: { 'cv/b.css': 1 } };
+  assert.deepEqual(ratchet({ breakpoint: { 'cv/a.css': 2 }, vh: { 'cv/b.css': 1 } }, base), { more: [], fewer: [] });
+  const moved = ratchet({ breakpoint: { 'cv/a.css': 3 }, vh: {} }, base);
+  assert.deepEqual(moved.more, [{ rule: 'breakpoint', file: 'cv/a.css', now: 3, base: 2 }]);
+  assert.deepEqual(moved.fewer, [{ rule: 'vh', file: 'cv/b.css', now: 0, base: 1 }]);
+});
+
+test('网页的样式表和页面代码对得上棘轮基线（tests/golden/phone-rules.json）：只减不增', () => {
+  const golden = JSON.parse(fs.readFileSync(GOLDEN, 'utf8'));
+  assert.deepEqual(Object.keys(golden.rules).sort(), Object.keys(RULES).sort(), '基线里的规则和 RULES 对不上：跑 --write 重写');
+  const findings = allFindings();
+  const { more, fewer } = ratchet(counts(findings), golden.rules);
+  const lines = more.map(({ rule, file, now, base }) => {
+    const here = findings.filter((f) => f.rule === rule && f.file === file).map((f) => `    ${f.file}:${f.line} ${f.what}`);
+    const shown = here.length > 12 ? [...here.slice(0, 12), `    …另 ${here.length - 12} 处（--list 看全部）`] : here;
+    return `${RULES[rule]}\n  ${file} 现在 ${now} 处，基线 ${base} 处：\n${shown.join('\n')}`;
+  });
+  assert.equal(lines.length, 0, `比基线多了，新写法要守规则：\n${lines.join('\n')}`);
+  const tighter = fewer.map(({ rule, file, now, base }) => `  ${rule} ${file}：${base} → ${now}`);
+  assert.equal(tighter.length, 0, `改好了几处，跑 node web/scripts/phone-rules.test.mjs --write 把基线收紧再提交：\n${tighter.join('\n')}`);
+});

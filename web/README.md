@@ -61,6 +61,8 @@ node scripts/gen-look.mjs --check   # look.gen.ts、look.gen.css 和 look.json �
 
 另有 `test:phonewide`：样式表里竖排的 flex 盒子在哪种屏宽下都不会同时允许换列（竖排一换列，每列按最长那一项的整行宽度排，省略号失效、整页被撑宽能左右拖），手机一级页竖着滚的滚动区横向不滚；真浏览器里量页滚动区宽度的是 `scripts/web_shots.py --stability`（见 [测试与验收](../docs/testing.md)）。
 
+另有 `test:phonerules`：手机端静态规则（断点、`@layer`、安全区、裸 `vh`、固定宽、浮标抬高、全局 `svg`、`nowrap`、共用操作清单），每条规则在每个文件里的处数和棘轮基线 `tests/golden/phone-rules.json` 比，只减不增（见 [测试与验收 · 手机端静态规则](../docs/testing.md#手机端静态规则)）。
+
 部署脚本的测试（不连飞书，用假的 lark-cli 和本机 git 仓库），在 covey 仓库根目录（或在 `web/` 里 `npm run check:deploy`，CI 跑的就是它）：
 
 ```bash
