@@ -231,7 +231,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
       } else if (lead) {
         if (t.role === 'event' && !(wakes && (t.wake || isHandoverReceipt(t)))) return;
         if (t.role === 'owner') {
-          if (t.via === 'butler' || (t.by && t.by !== 'owner')) return;
+          if (t.via === 'butler' || t.source === 'relay' || (t.by && t.by !== 'owner')) return;
           row.route = `→ ${leadName(lead.title)}`;
           row.targets = [key];
           row.routeView = { to: [key] };

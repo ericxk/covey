@@ -2959,6 +2959,86 @@ class LeadTest(WebCase):
         folded = [item["data"] for item in self.web.items("turn") if item["data"]["topic_key"] == LEAD and item["data"].get("wake")]
         self.assertTrue(folded and all(turn.get("event") == "wake" for turn in folded), folded)
 
+    def test_lead_relayed_answers_edits_requeues_and_expired_handons_keep_via_butler_without_touching_direct_repeats(self):
+        """Every butler-relayed owner row on a project lead (answers/feedback/edits, downstream edits of relayed messages,
+        requeued relays, and aged main-* rows whose opened record was pruned) carries via=butler or merges into its relayed
+        turn so the hall/lead room never draws the same owner message twice; separate direct messages with identical short
+        text keep by=owner and no via."""
+        now = time.time()
+        relay_answer = turn_source.stamp(turn_source.RELAY, via="butler")
+        relay_owner = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER,
+                                        origin={"message_id": "om_src1"}, via="butler")
+        relay_requeue = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER,
+                                          origin={"message_id": "om_src2"}, via="butler")
+        self.lead_job("main-ans1", job_id=10, status="done", message_id="main-ans1",
+                      turn_source=relay_answer, timings={"backend_started": now - 90})
+        self.lead_job("main-old1", job_id=11, status="done", message_id="main-old1",
+                      timings={"backend_started": now - 80})
+        self.lead_job("main-ed1", job_id=12, status="done", message_id="main-ed1",
+                      turn_source=relay_owner, timings={"backend_started": now - 70})
+        self.lead_job("requeue-rq1", job_id=13, status="done", message_id="requeue-rq1",
+                      turn_source=relay_requeue, timings={"backend_started": now - 60})
+        self.lead_job("om_direct_a", job_id=14, status="done", message_id="om_direct_a",
+                      timings={"backend_started": now - 50})
+        self.lead_job("om_direct_b", job_id=15, status="done", message_id="om_direct_b",
+                      timings={"backend_started": now - 40})
+        self.lead_job("om_direct_edit", job_id=16, status="done", message_id="om_direct_edit",
+                      timings={"backend_started": now - 30})
+        self.history(
+            ("user", answer_words.ANSWER_START + "\n是否下线？\n立即下线", "main-ans1"),
+            ("assistant", "已按你的决定处理", ""),
+            ("user", "老记录已过期但仍是管家转来的", "main-old1"),
+            ("assistant", "收到", ""),
+            ("user", "原转发消息", "main-ed1"),
+            ("user", source_watch.edited_text("改后的转发消息"), "edit-om_src1-1796520160637"),
+            ("assistant", "按改后内容执行", ""),
+            ("user", "未读补充转成新轮", "requeue-rq1"),
+            ("assistant", "已处理重排轮", ""),
+            ("user", "好的", "om_direct_a"),
+            ("assistant", "明白", ""),
+            ("user", "好的", "om_direct_b"),
+            ("assistant", "收到第二次", ""),
+            ("user", "直发原句", "om_direct_edit"),
+            ("user", source_watch.edited_text("直发改后"), "edit-om_direct_edit-1796520200000"),
+            ("assistant", "按直发改后执行", ""),
+            ("user", "历史直发原句", "om_legacy_edit"),
+            ("user", source_watch.edited_text("历史直发改后").replace("用户", "主人", 1), "edit-om_legacy_edit-1796520300000"),
+            ("assistant", "按历史改后执行", ""),
+        )
+        self.sync.push_once(T0)
+        owners = sorted(
+            (item["data"] for item in self.web.items("turn")
+             if item["data"]["topic_key"] == LEAD and item["data"]["role"] == "owner"),
+            key=lambda turn: turn["seq"],
+        )
+        by_body = {turn["body"]: turn for turn in owners}
+        ans = next(turn for turn in owners if turn["body"].startswith(answer_words.ANSWER_START))
+        self.assertEqual((ans["by"], ans.get("via"), ans.get("display")), ("owner", "butler", "答了 1 题：立即下线"))
+        old = by_body["老记录已过期但仍是管家转来的"]
+        self.assertEqual((old["by"], old.get("via")), ("owner", "butler"))
+        relayed_orig = by_body["原转发消息"]
+        relayed_edit = next(turn for turn in owners if "改后的转发消息" in turn["body"])
+        self.assertEqual((relayed_orig["by"], relayed_orig.get("via"), relayed_orig.get("edited"), relayed_orig.get("display")),
+                         ("owner", "butler", True, "改后的转发消息"))
+        self.assertEqual((relayed_edit.get("merged"), relayed_edit.get("via")), (True, "butler"))
+        requeued = by_body["未读补充转成新轮"]
+        self.assertEqual((requeued["by"], requeued.get("via")), ("owner", "butler"))
+        # Two distinct direct "好的" turns remain owner-authored without via or merged.
+        oks = [turn for turn in owners if turn["body"] == "好的"]
+        self.assertEqual(len(oks), 2)
+        self.assertTrue(all(turn["by"] == "owner" and not turn.get("via") and not turn.get("merged") for turn in oks))
+        # Direct edit on lead merges into its original direct turn without marking via=butler.
+        direct_orig = by_body["直发原句"]
+        direct_edit = next(turn for turn in owners if "直发改后" in turn["body"])
+        self.assertEqual((direct_orig["by"], direct_orig.get("via"), direct_orig.get("edited"), direct_orig.get("display")),
+                         ("owner", None, True, "直发改后"))
+        self.assertEqual((direct_edit.get("merged"), direct_edit.get("via")), (True, None))
+        legacy_orig = by_body["历史直发原句"]
+        legacy_edit = next(turn for turn in owners if "历史直发改后" in turn["body"])
+        self.assertEqual((legacy_orig["by"], legacy_orig.get("via"), legacy_orig.get("edited"), legacy_orig.get("display")),
+                         ("owner", None, True, "历史直发改后"))
+        self.assertEqual((legacy_edit.get("merged"), legacy_edit.get("via")), (True, None))
+
     def test_a_wake_up_reply_the_lead_meant_for_the_owner_is_its_answer(self):
         self.conversation()
         with mock.patch.object(app_collect.project_loop, "report_rows", return_value=[{"kind": "report", "text": "已派出 T831"}]):
@@ -3465,6 +3545,30 @@ class SpeakerTest(WebCase):
         said = [(turn["body"], turn["by"], turn.get("via", "")) for turn in self.owner_turns(OTHER)]
         self.assertEqual(said, [("T538 合进 main 了，部署时带上", "lead", ""), ("把对账表也导出", "owner", "butler"),
                                 ("先停一下", "butler", ""), ("老记录没了", "owner", ""), ("我自己说的", "owner", "")])
+
+    def test_hand_on_answers_web_origins_and_downstream_edits_keep_via_and_merge(self):
+        """A butler-relayed web message (steered with no main-* job record), a relayed answer/feedback, and a downstream
+        edit of a relayed topic turn each keep via=butler and merge edits onto the relayed line."""
+        self.thread(OTHER, "对账", 8)
+        write_json(butler_opened.folder(self.state) / "web1.json", {"job_key": "k-bweb", "chat_id": CHAT, "topic_id": OTHER})
+        write_job(self.state, "k-bweb", topic_id=BUTLER, chat_id=CHAT, job_id=94, status="done", message_id="web-op-1")
+        relay_src = turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER,
+                                      origin={"message_id": "om_top9"}, via="butler")
+        write_job(self.state, "main-rel9", topic_id=OTHER, chat_id=CHAT, job_id=95, status="done",
+                  message_id="main-rel9", turn_source=relay_src)
+        history = self.state / "topics" / OTHER / "history.jsonl"
+        append_history(history, "user", "网页发给管家再转来", {"message_id": "main-web1"})
+        append_history(history, "user", answer_words.FEEDBACK_START + "改用 B 方案", {"message_id": "main-web1"})
+        append_history(history, "user", "原话给话题", {"message_id": "main-rel9"})
+        append_history(history, "user", source_watch.edited_text("改后给话题"), {"message_id": "edit-om_top9-1796520300000"})
+        self.sync.push_once(T0)
+        owners = self.owner_turns(OTHER)
+        self.assertEqual((owners[0]["by"], owners[0].get("via")), ("owner", "butler"))
+        self.assertEqual((owners[1]["by"], owners[1].get("via"), owners[1].get("display")),
+                         ("owner", "butler", "没答，补充：改用 B 方案"))
+        self.assertEqual((owners[2]["by"], owners[2].get("via"), owners[2].get("edited"), owners[2].get("display")),
+                         ("owner", "butler", True, "改后给话题"))
+        self.assertEqual((owners[3].get("merged"), owners[3].get("via")), (True, "butler"))
 
     def test_the_model_is_pushed_by_its_readable_name(self):
         self.topic()

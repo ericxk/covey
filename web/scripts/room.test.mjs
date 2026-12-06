@@ -345,3 +345,31 @@ test('管家同时做几件事：其余几路的行和管家自己的同号也�
   const hit = R.resolveRoomSeqTarget(rows, B, 1);
   assert.equal(rows.find((r) => r.seq === hit.displaySeq).key, `${B}:1`);
 });
+
+test('管家转给负责人的原话不画两遍（via=butler 或 source=relay），用户分两次发的相同短句两边都保留', () => {
+  const turns = [
+    turn(B, 1, 'owner', 100, { body: '答了 1 题：立即下线' }),
+    turn(B, 2, 'agent', 101, { handed: [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
+    // 旧库里尚未重推 via、但已带 source=relay 的负责人侧转交行，也必须滤掉
+    turn(L, 1, 'owner', 102, { body: '答了 1 题：立即下线', by: 'owner', source: 'relay' }),
+    turn(L, 2, 'agent', 110),
+    // 用户分两次发相同短句“好的”：先对管家说一次，隔几分钟又直接对负责人说一次，以及对负责人再说一次，全部保留
+    turn(B, 3, 'owner', 200, { body: '好的', by: 'owner' }),
+    turn(B, 4, 'agent', 201),
+    turn(L, 3, 'owner', 260, { body: '好的', by: 'owner' }),
+    turn(L, 4, 'agent', 265),
+    turn(L, 5, 'owner', 320, { body: '好的', by: 'owner' }),
+    turn(L, 6, 'agent', 325),
+  ];
+  const hall = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  const hallOwners = hall.filter((r) => r.role === 'owner' && !r.synth);
+  assert.deepEqual(
+    hallOwners.map((r) => [r.key, r.body]),
+    [[`${B}:1`, '答了 1 题：立即下线'], [`${B}:3`, '好的'], [`${L}:3`, '好的'], [`${L}:5`, '好的']],
+  );
+  const leadPage = R.onlyLead(hall, L, 'p1', snap, B).filter((r) => r.role === 'owner' && !r.synth);
+  assert.deepEqual(
+    leadPage.map((r) => [r.key, r.body]),
+    [[`${B}:1`, '答了 1 题：立即下线'], [`${L}:3`, '好的'], [`${L}:5`, '好的']],
+  );
+});

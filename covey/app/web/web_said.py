@@ -35,6 +35,8 @@ CHOICE_CHARS = 60
 QUOTE_CHARS = 8000
 CARD_FALLBACK_DISPLAY = "转发了一条卡片消息"
 _FONT_TAG = re.compile(r"</?font(?:\s[^>]*)?>", re.I)
+_EDIT_HEAD = re.compile(r"^" + re.escape(EDIT_HEAD).replace("用户", "(?:用户|主人)", 1))
+_EDIT_HEAD_ANY = re.compile(re.escape(EDIT_HEAD).replace("用户", "(?:用户|主人)", 1))
 _UPGRADE_LINE = re.compile(r"请升级至最新版本客户端[，,]?\s*以查看内容[。.]?")
 _REPLY_SECTION = re.compile(r"(?:^|\n)[ \t]*(回复上下文|话题起始消息（背景参考）)[：:]\s*")
 _STOP_SECTION = re.compile(
@@ -50,6 +52,19 @@ _OPAQUE_USER = re.compile(r"^user\s*\([0-9a-f]{6,16}\)$", re.I)
 _OTHER_USER = re.compile(r"^user\s*\([0-9a-f]{6,16}[，,]\s*非用户本人\)$", re.I)
 _FORWARD_TS = re.compile(r"[　\s]+时间戳：\S+")
 _UNUSEFUL_QUOTE = re.compile(r"^(?:-\s*被回复消息获取失败：|\[被回复消息无可提取文本\]$)")
+
+
+def _stamped_origin(record) -> tuple[str, str] | None:
+    """Resolve ``(by, via)`` from a job record's ``turn_source`` when it is a relay or lead hand-on."""
+    found = turn_source.kind(record) if record else turn_source.LEGACY
+    if found == turn_source.LEAD:
+        return "lead", ""
+    if found != turn_source.RELAY:
+        return None
+    if turn_source.level(record) != turn_source.LEVEL_OWNER:
+        return "butler", ""
+    via = turn_source.via(record)
+    return "owner", via if via in ("butler", "lead") else "butler"  # The page names who handed it on, not the entry.
 
 
 class Origins:
@@ -75,16 +90,7 @@ class Origins:
         """(by, via) of a hand-on whose job record carries a ``turn_source`` of a relay or a lead's (core/turn_source.py): a
         lead's is the lead's; a relay is the owner's when it carries his message (``level``), shown through ``via`` (the
         butler's unless it says a lead), else the butler's. None for a record without one: ``read`` goes on as before."""
-        record = find_job_record(self.state, message_id)
-        found = turn_source.kind(record) if record else turn_source.LEGACY
-        if found == turn_source.LEAD:
-            return "lead", ""
-        if found != turn_source.RELAY:
-            return None
-        if turn_source.level(record) != turn_source.LEVEL_OWNER:
-            return "butler", ""
-        via = turn_source.via(record)
-        return "owner", via if via in ("butler", "lead") else "butler"  # The page names who handed it on, not the entry.
+        return _stamped_origin(find_job_record(self.state, message_id))
 
     def read(self, message_id) -> tuple:
         from covey.app.butler.relay_targets import butler_job_owner_message
@@ -100,7 +106,8 @@ class Origins:
         if not job:
             return "owner", ""  # Its records are gone: the line stays the owner's, as the page had it.
         role = "lead" if projects.is_lead_topic(self.state, str(job.get("topic_id") or ""), job.get("chat_id") or self.chat) else "butler"
-        return ("owner", role) if butler_job_owner_message(self.state, key) else (role, "")
+        is_owner = bool(butler_job_owner_message(self.state, key)) or turn_source.level(job) == turn_source.LEVEL_OWNER
+        return ("owner", role) if is_owner else (role, "")
 
 
 def clean_card_markup(text: str) -> str:
@@ -229,37 +236,50 @@ def _strip_upgrade_placeholder(text: str, has_quote: bool) -> str:
     return text
 
 
-def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root: bool = False) -> dict:
+def said(row, record=None, origins=None, *, prompt: str = "", include_topic_root: bool = False, job=None) -> dict:
     """The fields the page reads of the owner line ``row`` (a history row): {by, via?, display?, edited?, answers?, note?, quote?}.
     ``record``: the question record an answer's line answers (``answer_record``), None when it is not one or none matched;
     ``origins``: an ``Origins`` for the hand-ons (without it, a hand-on is the owner's); ``prompt``: the paired task's
-    prompt_text so handoff attached materials can be shown as a quote without leaking Bridge instructions or local paths."""
-    body = str(row.get("display_content") or row.get("content") or "")
+    prompt_text so handoff attached materials can be shown as a quote without leaking Bridge instructions or local paths;
+    ``job``: the paired task record when owned by ``row``, so requeued or structured hand-ons keep their ``by``/``via``."""
+    raw_body = row["display_content"] if row.get("display_content") else row.get("content")
+    body = str(raw_body or "")
     message_id = str(row.get("message_id") or "")
     text = body.lstrip()
     out = {"by": "owner"}
+    special = True
     if text.startswith(ANSWER_START):
         out.update(answer_view(text, record))
     elif text.startswith(FEEDBACK_START):
         out["display"] = "没答，补充：" + text[len(FEEDBACK_START):].strip()
         out["by"] = answered_by(text, record)
-    elif text.startswith(EDIT_HEAD):
-        out["display"], out["edited"] = text[len(EDIT_HEAD):].strip(), True
+    elif (edited := _EDIT_HEAD.match(text)) is not None:
+        out["display"], out["edited"] = text[edited.end():].strip(), True
     elif text.startswith(RECALL_HEAD):
         out["display"] = "撤回了刚才那条补充" + (("：" + text.split("：", 1)[1]) if "：" in text else "")
-    elif FIX.match(text):
-        found = FIX.match(text)
+    elif (found := FIX.match(text)) is not None:
         out["display"] = f"纠正负责人替你答的「{cut(found[1], CHOICE_CHARS)}」：{text[found.end():].strip()}"
-    elif message_id.startswith(HANDED) and origins is not None:
-        by, via = origins.of(message_id)
-        out["by"] = by
-        if via:
-            out["via"] = via
-    if "display" not in out and EDIT_HEAD in text:
+    else:
+        special = False
+    origin = _stamped_origin(job) if job is not None else None
+    if origin is None and message_id.startswith(HANDED) and origins is not None:
+        origin = origins.of(message_id)
+    if origin is not None:
+        by, via = origin
+        if not special:
+            out["by"] = by
+            if via:
+                out["via"] = via
+        elif out.get("by", "owner") == "owner":
+            # A handed-on answer/feedback/edit/recall/fix keeps its parsed display and owner authorship while marking who relayed it.
+            relayer = via or (by if by in ("butler", "lead") else "")
+            if relayer:
+                out["via"] = relayer
+    if "display" not in out and (edited_any := _EDIT_HEAD_ANY.search(text)) is not None:
         # A line that carries the owner's message and, after it, his edit of it (a hand-on of a message he edited while the
         # butler read it): the page shows the edited text alone, marked edited; the line itself is what the
         # model was sent and is not changed.
-        out["display"], out["edited"] = text.split(EDIT_HEAD, 1)[1].strip(), True
+        out["display"], out["edited"] = text[edited_any.end():].strip(), True
     shown = clean_card_markup(out["display"] if "display" in out else body)
     quote = extract_quote(row, prompt=prompt, shown=shown, include_topic_root=include_topic_root)
     shown = _strip_upgrade_placeholder(shown, quote is not None)

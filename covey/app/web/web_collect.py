@@ -1924,18 +1924,20 @@ class Collector:
 
     def _owner_entry(self, row, job, asked, topic, at, by_message, answered, *, include_topic_root: bool = False) -> tuple:
         row = self.owner_row(row, topic, at, job)
-        body = row.get("display_content") if row.get("display_content") else row.get("content")
+        body = row["display_content"] if row.get("display_content") else row.get("content")
         data = {"role": "owner", "body": web_sync.clip(body), "status": "done", "job_id": "",
                 "started_at": at, "ended_at": at, "artifacts": []}
-        own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
-        self._attach_owner_source_op(data, row, job, own=bool(own))
+        mid = str(row.get("message_id") or "")
+        own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
+        self._attach_owner_source_op(data, row, job, own=own)
         prompt = str(job.get("prompt_text") or "") if own else ""
-        self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root)
-        web_turns.put_source(data, job if own else None, row.get("message_id"))
+        self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root, job=job if own else None)
+        web_turns.put_source(data, job if own else None, mid)
         self.spoke(data, row, job, topic)
         web_pairing.put_images(data, row.get("images"))
-        self.merge_edit(data, str(row.get("message_id") or ""), by_message)
-        self.mark_collab(data, row.get("message_id"), prompt=True)
+        origin_mid = str(turn_source.origin(job).get("message_id") or "") if own else ""
+        self.merge_edit(data, mid, by_message, origin_message_id=origin_mid)
+        self.mark_collab(data, mid, prompt=True)
         web_pairing.put_answers(data, answered, job, True)
         return at, data, None
 
@@ -2004,22 +2006,27 @@ class Collector:
         return out
 
     @staticmethod
-    def merge_edit(data, message_id, by_message) -> None:
+    def merge_edit(data, message_id, by_message, origin_message_id: str = "") -> None:
         """The owner's edit of a message sent into the running task as a line of its own (app/steer/source_watch.py, message id
         ``edit-<message id>-<stamp>``) goes onto the line of the message it edits: that one shows the edited text, marked edited
-        (its ``body`` stays the original), and the edit's own line is ``merged`` (the page leaves it out). Without the first line
-        among these (older than the turns kept) the edit stays a line of its own. Data contract v19 (not both, the second as
-        改过)."""
+        (its ``body`` stays the original), and the edit's own line is ``merged`` (the page leaves it out). Handed-on rows also
+        register their ``origin_message_id`` so downstream edits merge onto the relayed turn and inherit its ``via``/``by``."""
         if message_id.startswith(EDIT_PREFIX) and data.get("edited"):
             first = by_message.get(message_id[len(EDIT_PREFIX):].rsplit("-", 1)[0])
             if first is not None:
                 first["display"], first["edited"] = data["display"], True
                 if data.get("quote"):
                     first["quote"] = data["quote"]
+                if first.get("via") and not data.get("via"):
+                    data["via"] = first["via"]
+                if first.get("by") in ("butler", "lead") and data.get("by", "owner") == "owner":
+                    data["by"] = first["by"]
                 data["merged"] = True
                 return
         if message_id:
             by_message[message_id] = data
+        if origin_message_id:
+            by_message[origin_message_id] = data
 
     def figure_words(self, text, topic, at) -> str:
         """An agent's words ``text`` as the page draws its figures (core/rich_md.py figure, data contract FIGURES_FROM): each
@@ -2089,10 +2096,10 @@ class Collector:
         clean["images"] = images
         return clean
 
-    def said(self, data, row, asked, *, prompt: str = "", include_topic_root: bool = False) -> None:
+    def said(self, data, row, asked, *, prompt: str = "", include_topic_root: bool = False, job=None) -> None:
         """``data`` (an owner line's turn) takes web_said's fields (data contract v11): ``by`` always, ``display`` clipped as the
         body is; the answers of the question record ``asked`` when it has them (``put_answers`` may put them again)."""
-        found = web_said.said(row, asked, self.origins, prompt=prompt, include_topic_root=include_topic_root)
+        found = web_said.said(row, asked, self.origins, prompt=prompt, include_topic_root=include_topic_root, job=job)
         if found.get("display"):
             found["display"] = web_sync.clip(found["display"])
         if asked is not None and web_pairing.answer_rows(asked):
@@ -2107,7 +2114,7 @@ class Collector:
         line of the page's own (role event, ``wake``: why it woke and its 调度记录, with the topics it started), so the page shows the
         lead at work without the record filling it (data contract v68). What a wake-up turn nobody sees started is a line of its own (role
         event); so is a member's end (the inbox's ``thread_end`` receipt). All in the order they happened."""
-        out, shown, waking, woke, floor = [], set(), False, "", 0.0
+        out, by_message, shown, waking, woke, floor = [], {}, set(), False, "", 0.0
         running = {job_key(job.get("message_id"), job.get("job_id")) for job in records if job.get("status") in RUNNING or job.get("status") == "waiting_user"}
         reported = self.reported_by(state, topic, project)
         for row, job, asked in web_pairing.order_queued_users(web_pairing.pair(rows, records, questions)):
@@ -2124,15 +2131,23 @@ class Collector:
                         at = floor
                     floor = max(floor, at)
                     row = self.owner_row(row, topic, at, job)
-                    data = {"role": "owner", "body": web_sync.clip(row.get("display_content") or row.get("content")), "status": "done",
+                    body = row["display_content"] if row.get("display_content") else row.get("content")
+                    data = {"role": "owner", "body": web_sync.clip(body), "status": "done",
                             "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}
-                    own = job is not None and row.get("message_id") and str(job.get("message_id") or "") == str(row.get("message_id"))
-                    self._attach_owner_source_op(data, row, job, own=bool(own))
-                    self.said(data, row, asked, prompt=str(job.get("prompt_text") or "") if own else "")
-                    web_turns.put_source(data, job if own else None, row.get("message_id"))
+                    mid = str(row.get("message_id") or "")
+                    own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
+                    self._attach_owner_source_op(data, row, job, own=own)
+                    self.said(data, row, asked, prompt=str(job.get("prompt_text") or "") if own else "",
+                              job=job if own else None)
+                    # Only the butler's project_send writes main-* rows to a lead, so keep via=butler even after opened records age out.
+                    if mid.startswith(web_said.HANDED) and data.get("by", "owner") == "owner" and not data.get("via"):
+                        data["via"] = "butler"
+                    web_turns.put_source(data, job if own else None, mid)
                     web_pairing.put_images(data, row.get("images"))
+                    origin_mid = str(turn_source.origin(job).get("message_id") or "") if own else ""
+                    self.merge_edit(data, mid, by_message, origin_message_id=origin_mid)
                     web_pairing.put_answers(data, answered, job, True)
-                    self.mark_collab(data, row.get("message_id"), prompt=True)
+                    self.mark_collab(data, mid, prompt=True)
                     out.append((at, data, None))
                 continue
             key = job_key(job.get("message_id"), job.get("job_id")) if job is not None else ""
