@@ -45,7 +45,8 @@ def stop_task_leftovers(runtime, interaction, ctx, job) -> None:
     try:
         active_bg = bg.active_turn_commands(run_path)
         bg_sessions = bg.managed_sessions(active_bg)
-        stopped, running = stop_leftovers(run_path, skip_sessions=bg_sessions)
+        bg_watched = bg.watched_pids(active_bg)
+        stopped, running = stop_leftovers(run_path, skip_sessions=bg_sessions, skip_pids=bg_watched)
     except Exception as exc:  # noqa: BLE001 - a check after the turn; its text may name paths
         runtime.log(f"task leftovers not checked: {type(exc).__name__}")
         return

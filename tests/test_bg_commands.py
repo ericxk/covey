@@ -827,5 +827,240 @@ class OwnerStopPolicyAndApiTest(BgCase):
         self.assertEqual(after, {"bg-910002"})
 
 
+class UnwatchAndTimeoutHookTest(BgCase):
+    def test_unwatch_settle_and_api_remove_watch_only_without_signalling(self):
+        tdir1 = self.task_dir_of(self.first)
+        ext1 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        ext2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self._procs.extend([ext1, ext2])
+        ident1, ident2 = process_identity(ext1.pid), process_identity(ext2.pid)
+        w1 = bg.BgCommand(
+            id="bg-a10001", kind=bg.KIND_WATCH, label="ext-1", command=("python3",), command_text="python3",
+            cwd=str(tdir1), log_path="", task_dir=str(tdir1), pid=ext1.pid,
+            start_ticks=str(ident1["start_ticks"]), boot_id=str(ident1["boot_id"]), pgid=0, started_at=time.time(),
+        )
+        w2 = bg.BgCommand(
+            id="bg-a10002", kind=bg.KIND_WATCH, label="ext-2", command=("python3",), command_text="python3",
+            cwd=str(tdir1), log_path="", task_dir=str(tdir1), pid=ext2.pid,
+            start_ticks=str(ident2["start_ticks"]), boot_id=str(ident2["boot_id"]), pgid=0, started_at=time.time(),
+        )
+        managed = self.track_item(_spawn_managed_bg(
+            self.state, tdir1, self.topic, "chat", [sys.executable, "-c", "import time; time.sleep(60)"],
+            label="managed-stay", bg_id="bg-a10003",
+        ))
+        bg.write_bg_meta(bg.run_bg_dir(tdir1, w1.id), w1)
+        bg.write_bg_meta(bg.run_bg_dir(tdir1, w2.id), w2)
+        self.end_job(self.first)
+        self.assertEqual({i.id for i in bg.read_topic_record(self.state, self.topic).items},
+                         {w1.id, w2.id, managed.id})
+
+        # Turn 2 unwatches w1 and tries to spoof an unwatch mark for managed; also watches + unwatches a same-turn pid.
+        turn2 = self.next_owner_turn("m_unw", "取消外部监听")
+        tdir2 = self.task_dir_of(turn2)
+        bg.write_unwatch_mark(tdir2, w1.id)
+        bg.write_unwatch_mark(tdir2, managed.id)  # Must be ignored by Bridge for KIND_MANAGED.
+        same_turn_w = dataclasses.replace(w1, id="bg-a10004", task_dir=str(tdir2))
+        bg.write_bg_meta(bg.run_bg_dir(tdir2, same_turn_w.id), same_turn_w)
+        bg.write_unwatch_mark(tdir2, same_turn_w.id)
+        self.end_job(turn2)
+
+        ids_after = {i.id for i in bg.read_topic_record(self.state, self.topic).items}
+        self.assertEqual(ids_after, {w2.id, managed.id})
+        self.assertIsNone(ext1.poll())
+
+        # Bridge API unwatch_command refuses managed and removes external watch without signalling.
+        refused = self.app.bg_commands.unwatch_command(self.topic, managed.id)
+        self.assertFalse(refused.ok)
+        ok_unw = self.app.bg_commands.unwatch_command(self.topic, w2.id)
+        self.assertTrue(ok_unw.ok)
+        self.assertFalse(ok_unw.stopped)
+        self.assertIsNone(ext2.poll())
+        self.assertEqual([i.id for i in bg.read_topic_record(self.state, self.topic).items], [managed.id])
+
+    def test_timeout_hook_fires_non_terminal_wake_keeps_listening_folds_and_allows_quiet(self):
+        tdir = self.task_dir_of(self.first)
+        now = time.time()
+        boot = procfs.boot_id()
+        log_path = tdir / "train.log"
+        log_path.write_text("epoch 1\n", encoding="utf-8")
+        item = bg.BgCommand(
+            id="bg-b20001", kind=bg.KIND_MANAGED, label="train-1", command=("python3", "train.py"),
+            command_text="python3 train.py", cwd=str(tdir), log_path=str(log_path), task_dir=str(tdir),
+            pid=31111, start_ticks="100", boot_id=boot, pgid=31112, started_at=now,
+            timeout_hook_seconds=60,
+        )
+        bg.write_bg_meta(bg.run_bg_dir(tdir, item.id), item)
+        self.end_job(self.first, now=now)
+
+        # Before timeout expires -> zero disk I/O while running.
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 10)
+            with mock.patch.object(bg, "change_topic_record", side_effect=AssertionError("must not write disk")):
+                self.app.bg_commands.tick(self.ctx, now=now + 30)
+            self.assertTrue(self.app.runtime.jobs.queue.empty())
+
+            # At now+65: first timeout expires -> marks hook_due_at, waits 3s batch window, then fires BRIDGE_WAKE.
+            self.app.bg_commands.tick(self.ctx, now=now + 65)
+            self.assertTrue(self.app.runtime.jobs.queue.empty())
+            with mock.patch("builtins.open", side_effect=AssertionError("must never read log body")):
+                self.app.bg_commands.tick(self.ctx, now=now + 69)
+
+        wake1 = self.app.runtime.jobs.queue.get_nowait()
+        self.assertEqual(turn_source.kind(wake1), turn_source.BRIDGE_WAKE)
+        self.assertIn("已超时未结束", wake1.user_text)
+        self.assertIn("第 1 次超时提醒", wake1.user_text)
+        self.assertIn("bg-b20001「train-1」", wake1.user_text)
+        self.assertIn(str(log_path), wake1.user_text)
+        self.assertIn('"unchanged": true', wake1.user_text)
+
+        # Pure timeout-hook turn allows quiet ("unchanged": true) while command is still alive.
+        cp_path = self.root / "cp-hook-quiet.json"
+        write_json(cp_path, {"unchanged": True})
+        wake1.checkpoint_path = str(cp_path)
+        delivery = SimpleNamespace(
+            job=wake1, ctx=self.topic_ctx, runtime=self.app.runtime,
+            turn=SimpleNamespace(
+                status="done",
+                verified_delivery=SimpleNamespace(text="正常推进中"),
+                verified_outcome=SimpleNamespace(status="completed"),
+            ),
+        )
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.assertTrue(bg_commands.silent(delivery))
+        record_reads(self.state, {self.topic: ended_at(find_job_record(self.state, job_key(self.first.message_id, self.first.job_id)))})
+        self.end_job(wake1, status="done", checkpoint={"unchanged": True}, now=now + 75)
+
+        # After hook turn completes, command stays STATE_RUNNING with cleared wake & hook_due_at.
+        rec = bg.read_topic_record(self.state, self.topic)
+        self.assertEqual(len(rec.items), 1)
+        kept = rec.items[0]
+        self.assertEqual(kept.state, bg.STATE_RUNNING)
+        self.assertEqual(kept.wake_message_id, "")
+        self.assertEqual(kept.wake_kind, "")
+        self.assertIsNone(kept.hook_due_at)
+        self.assertEqual(kept.hook_count, 1)
+        self.assertGreaterEqual(kept.last_hook_at, now + 65)
+
+        # While topic is busy across multiple timeout periods, reminders fold into a single wake.
+        from covey.core.store import invalidate_directory
+
+        qdir = self.state / "questions"
+        qpath = qdir / ("b" * 16 + ".json")
+        write_json(qpath, {"token": "b" * 16, "topic_id": self.topic, "chat_id": "chat",
+                           "job_key": "k_wait", "status": "pending", "question_message_id": "om_qb",
+                           "created_at": now + 80})
+        invalidate_directory(qdir)
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 140)
+            self.app.bg_commands.tick(self.ctx, now=now + 210)
+            self.assertTrue(self.app.runtime.jobs.queue.empty())
+            qpath.unlink()
+            invalidate_directory(qdir)
+            self.app.bg_commands.tick(self.ctx, now=now + 215)
+        wake2 = self.app.runtime.jobs.queue.get_nowait()
+        self.assertTrue(self.app.runtime.jobs.queue.empty())
+        self.assertIn("第 3 次超时提醒", wake2.user_text)
+
+    def test_terminal_exit_supersedes_hook_survives_exit_during_hook_and_batches_mixed(self):
+        tdir = self.task_dir_of(self.first)
+        now = time.time()
+        boot = procfs.boot_id()
+
+        # Case 1: unconsumed timeout hook is superseded when the command exits before wake fires.
+        cmd_a = bg.BgCommand(
+            id="bg-c30001", kind=bg.KIND_MANAGED, label="supersede", command=("run",), command_text="run",
+            cwd=str(tdir), log_path="", task_dir=str(tdir), pid=41111, start_ticks="100", boot_id=boot,
+            pgid=41112, started_at=now, timeout_hook_seconds=60,
+        )
+        bg.write_bg_meta(bg.run_bg_dir(tdir, cmd_a.id), cmd_a)
+        self.end_job(self.first, now=now)
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 65)
+        self.assertIsNotNone(bg.read_topic_record(self.state, self.topic).items[0].hook_due_at)
+
+        write_json(bg.run_bg_dir(tdir, cmd_a.id) / bg.EXIT_FILE, {"rc": 0, "ended_at": now + 66})
+        with mock.patch.object(bg, "probe_identity", return_value=(False, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 66.5)
+            self.assertIsNone(bg.read_topic_record(self.state, self.topic).items[0].hook_due_at)
+            self.app.bg_commands.tick(self.ctx, now=now + 70)
+        wake_a = self.app.runtime.jobs.queue.get_nowait()
+        self.assertIn("有结束的了", wake_a.user_text)
+        self.assertNotIn("已超时未结束", wake_a.user_text)
+        self.end_job(wake_a, status="done", now=now + 72)
+        self.assertEqual(bg.read_topic_record(self.state, self.topic).items, ())
+
+        # Case 2: command exits WHILE its timeout-hook wake turn is running -> settle keeps it for terminal wake!
+        cmd_b = bg.BgCommand(
+            id="bg-c30002", kind=bg.KIND_MANAGED, label="race-exit", command=("run2",), command_text="run2",
+            cwd=str(tdir), log_path="", task_dir=str(tdir), pid=42222, start_ticks="200", boot_id=boot,
+            pgid=42223, started_at=now + 100, timeout_hook_seconds=60,
+        )
+        bg.change_topic_record(self.state, self.topic, lambda _: bg.TopicBgRecord(self.topic, "chat", (cmd_b,)))
+        self.app.bg_commands.reload(self.state)
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 165)
+            self.app.bg_commands.tick(self.ctx, now=now + 170)
+        hook_turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertIn("已超时未结束", hook_turn.user_text)
+
+        # While hook_turn is still running, cmd_b exits cleanly!
+        write_json(bg.run_bg_dir(tdir, cmd_b.id) / bg.EXIT_FILE, {"rc": 0, "ended_at": now + 172})
+        with mock.patch.object(bg, "probe_identity", return_value=(False, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 173)
+        self.end_job(hook_turn, status="done", now=now + 174)
+        # Must NOT have been deleted by hook_turn settlement!
+        rec_b = bg.read_topic_record(self.state, self.topic)
+        self.assertEqual(len(rec_b.items), 1)
+        self.assertEqual((rec_b.items[0].state, rec_b.items[0].wake_message_id), (bg.STATE_EXITED, ""))
+
+        self.app.bg_commands.tick(self.ctx, now=now + 178)
+        term_turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertIn("有结束的了", term_turn.user_text)
+        self.assertIn("退出码 0", term_turn.user_text)
+        self.end_job(term_turn, status="done", now=now + 180)
+        self.assertEqual(bg.read_topic_record(self.state, self.topic).items, ())
+
+        # Case 3: mixed batch (one ended + one timed-out) wakes once; settle deletes ended and keeps timed-out running.
+        cmd_c = bg.BgCommand(
+            id="bg-c30003", kind=bg.KIND_MANAGED, label="mix-end", command=("c",), command_text="c",
+            cwd=str(tdir), log_path="", task_dir=str(tdir), pid=43333, start_ticks="300", boot_id=boot,
+            pgid=43334, started_at=now + 200, state=bg.STATE_EXITED, rc=0,
+            ended_at=now + 265, end_reason=bg.END_OK,
+        )
+        cmd_d = bg.BgCommand(
+            id="bg-c30004", kind=bg.KIND_MANAGED, label="mix-hook", command=("d",), command_text="d",
+            cwd=str(tdir), log_path="", task_dir=str(tdir), pid=44444, start_ticks="400", boot_id=boot,
+            pgid=44445, started_at=now + 200, timeout_hook_seconds=60, hook_count=1,
+            last_hook_at=now + 266, hook_due_at=now + 266,
+        )
+        bg.change_topic_record(self.state, self.topic, lambda _: bg.TopicBgRecord(self.topic, "chat", (cmd_c, cmd_d)))
+        self.app.bg_commands.reload(self.state)
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 270)
+        mix_turn = self.app.runtime.jobs.queue.get_nowait()
+        self.assertIn("bg-c30003「mix-end」", mix_turn.user_text)
+        self.assertIn("bg-c30004「mix-hook」", mix_turn.user_text)
+        self.assertIn("已超时未结束", mix_turn.user_text)
+        self.end_job(mix_turn, status="done", now=now + 272)
+        after_mix = bg.read_topic_record(self.state, self.topic)
+        self.assertEqual([i.id for i in after_mix.items], ["bg-c30004"])
+        self.assertEqual(after_mix.items[0].state, bg.STATE_RUNNING)
+
+        # Case 4: timeout-hook wake failing MAX_TRIES times drops only the hook reminder, never the running command.
+        exhausted = dataclasses.replace(
+            after_mix.items[0], wake_message_id="bg-wake-fail-5", wake_kind=bg.WAKE_HOOK,
+            wake_tries=bg_commands.MAX_TRIES, wake_fired_at=now + 280, hook_due_at=now + 280,
+        )
+        bg.change_topic_record(self.state, self.topic, lambda _: bg.TopicBgRecord(self.topic, "chat", (exhausted,)))
+        self.app.bg_commands.reload(self.state)
+        with mock.patch.object(bg, "probe_identity", return_value=(True, False)):
+            self.app.bg_commands.tick(self.ctx, now=now + 280 + bg_commands.LOST + 5)
+        kept_after_drop = bg.read_topic_record(self.state, self.topic)
+        self.assertEqual(len(kept_after_drop.items), 1)
+        self.assertEqual((kept_after_drop.items[0].state, kept_after_drop.items[0].wake_message_id,
+                          kept_after_drop.items[0].hook_due_at, kept_after_drop.items[0].wake_tries),
+                         (bg.STATE_RUNNING, "", None, 0))
+
+
 if __name__ == "__main__":
     unittest.main()

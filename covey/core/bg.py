@@ -36,7 +36,14 @@ PGID_FILE = "pgid"
 EXIT_FILE = "exit.json"
 SEEN_FILE = "seen.json"
 STOP_FILE = "stop.json"
+UNWATCH_FILE = "unwatch.json"
 DEFAULT_LOG = "out.log"
+DEFAULT_TIMEOUT_HOOK = 3600  # Default periodic timeout check-in reminder (seconds; 0 disables, never kills).
+
+# Wake kinds carried in BgCommand.wake_kind to separate terminal exit wakes from non-terminal timeout reminders.
+WAKE_EXIT = "exit"
+WAKE_HOOK = "hook"
+WAKE_KINDS = frozenset({"", WAKE_EXIT, WAKE_HOOK})
 
 MAX_JSON_BYTES = 16 * 1024  # 16 KiB cap on model-writable JSON files.
 MAX_PGID_BYTES = 128
@@ -153,6 +160,11 @@ class BgCommand:
     wake_tries: int = 0
     wake_fired_at: float | None = None
     wake_after: float | None = None
+    wake_kind: str = ""
+    timeout_hook_seconds: int = 0
+    hook_count: int = 0
+    last_hook_at: float | None = None
+    hook_due_at: float | None = None
 
     def to_dict(self) -> dict:
         return {
@@ -180,6 +192,11 @@ class BgCommand:
             "wake_tries": self.wake_tries,
             "wake_fired_at": self.wake_fired_at,
             "wake_after": self.wake_after,
+            "wake_kind": self.wake_kind,
+            "timeout_hook_seconds": self.timeout_hook_seconds,
+            "hook_count": self.hook_count,
+            "last_hook_at": self.last_hook_at,
+            "hook_due_at": self.hook_due_at,
         }
 
     @classmethod
@@ -229,6 +246,21 @@ class BgCommand:
         wake_after = data.get("wake_after")
         if wake_after is not None and (isinstance(wake_after, bool) or not isinstance(wake_after, (int, float))):
             wake_after = None
+        wake_kind = str(data.get("wake_kind") or "")
+        if wake_kind not in WAKE_KINDS:
+            wake_kind = ""
+        timeout_hook_seconds = data.get("timeout_hook_seconds", 0)
+        if isinstance(timeout_hook_seconds, bool) or not isinstance(timeout_hook_seconds, int) or timeout_hook_seconds < 0:
+            timeout_hook_seconds = 0
+        hook_count = data.get("hook_count", 0)
+        if isinstance(hook_count, bool) or not isinstance(hook_count, int) or hook_count < 0:
+            hook_count = 0
+        last_hook_at = data.get("last_hook_at")
+        if last_hook_at is not None and (isinstance(last_hook_at, bool) or not isinstance(last_hook_at, (int, float))):
+            last_hook_at = None
+        hook_due_at = data.get("hook_due_at")
+        if hook_due_at is not None and (isinstance(hook_due_at, bool) or not isinstance(hook_due_at, (int, float))):
+            hook_due_at = None
         return cls(
             id=str(bg_id),
             kind=str(kind),
@@ -253,6 +285,11 @@ class BgCommand:
             wake_tries=wake_tries,
             wake_fired_at=float(wake_fired_at) if wake_fired_at is not None else None,
             wake_after=float(wake_after) if wake_after is not None else None,
+            wake_kind=wake_kind,
+            timeout_hook_seconds=timeout_hook_seconds,
+            hook_count=hook_count,
+            last_hook_at=float(last_hook_at) if last_hook_at is not None else None,
+            hook_due_at=float(hook_due_at) if hook_due_at is not None else None,
         )
 
 
@@ -286,12 +323,21 @@ class StopMark:
 
 
 @dataclass(frozen=True)
+class UnwatchMark:
+    """Per-turn marker cancelling supervision of an external ``watch`` process without signalling it."""
+
+    id: str
+    unwatched_at: float
+
+
+@dataclass(frozen=True)
 class TurnBgSnapshot:
     """Everything a single turn wrote under ``<task_dir>/bg/``."""
 
     started: tuple[BgCommand, ...] = ()
     seen_ids: tuple[str, ...] = ()
     stop_marks: tuple[StopMark, ...] = ()
+    unwatched_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -574,8 +620,31 @@ def read_stop_mark(bg_dir: Path | str) -> StopMark | None:
     )
 
 
+def write_unwatch_mark(task_dir: Path | str, bg_id: str) -> Path:
+    """Record inside the current turn's run directory that external watch ``bg_id`` was cancelled without signalling."""
+    folder = run_bg_dir(task_dir, bg_id)
+    ensure_private_dir(folder)
+    target = folder / UNWATCH_FILE
+    payload = {"schema_version": 1, "id": bg_id, "unwatched_at": time.time()}
+    write_json(target, payload, ensure_ascii=False)
+    return target
+
+
+def read_unwatch_mark(bg_dir: Path | str) -> UnwatchMark | None:
+    """Safely read ``<bg_dir>/unwatch.json``; None when absent or invalid."""
+    status, data, _ = _read_safe_object(Path(bg_dir) / UNWATCH_FILE, MAX_JSON_BYTES, "unwatch.json")
+    if status != READ_OK or data is None:
+        return None
+    bg_id = data.get("id")
+    unwatched_at = data.get("unwatched_at")
+    if not valid_id(bg_id) or isinstance(unwatched_at, bool) or not isinstance(unwatched_at, (int, float)):
+        LOG.warning("unwatch.json refused (invalid schema): %s", Path(bg_dir).name)
+        return None
+    return UnwatchMark(id=str(bg_id), unwatched_at=float(unwatched_at))
+
+
 def scan_turn_bg(task_dir: Path | str) -> TurnBgSnapshot:
-    """Safely scan ``<task_dir>/bg/*/`` for newly started commands, seen marks and stop marks."""
+    """Safely scan ``<task_dir>/bg/*/`` for newly started commands, seen marks, stop marks and unwatch marks."""
     root = run_bg_root(task_dir)
     if root.is_symlink():
         LOG.warning("turn bg root refused (symlink): %s", root)
@@ -585,6 +654,7 @@ def scan_turn_bg(task_dir: Path | str) -> TurnBgSnapshot:
     started: list[BgCommand] = []
     seen_ids: list[str] = []
     stop_marks: list[StopMark] = []
+    unwatched_ids: list[str] = []
     try:
         entries = sorted(os.scandir(root), key=lambda entry: entry.name)
     except OSError as exc:
@@ -611,7 +681,11 @@ def scan_turn_bg(task_dir: Path | str) -> TurnBgSnapshot:
         stop = read_stop_mark(folder)
         if stop is not None and stop.id == entry.name:
             stop_marks.append(stop)
-    return TurnBgSnapshot(started=tuple(started), seen_ids=tuple(seen_ids), stop_marks=tuple(stop_marks))
+        unwatch = read_unwatch_mark(folder)
+        if unwatch is not None and unwatch.id == entry.name:
+            unwatched_ids.append(unwatch.id)
+    return TurnBgSnapshot(started=tuple(started), seen_ids=tuple(seen_ids),
+                          stop_marks=tuple(stop_marks), unwatched_ids=tuple(unwatched_ids))
 
 
 def classify_exit(kind: str, exit_read: ExitRead, rebooted: bool = False) -> tuple[str, str, int | None, float | None]:
@@ -817,12 +891,13 @@ def normalize_task_dir(path: Path | str) -> Path:
 
 
 def active_turn_commands(task_dir: Path | str, current_boot: str | None = None) -> list[BgCommand]:
-    """Running 长命令 started in ``task_dir`` that were not seen/stopped and whose process identity is still alive."""
+    """Running 长命令 started in ``task_dir`` that were not seen/stopped/unwatched and whose identity is still alive."""
     snap = scan_turn_bg(task_dir)
     if not snap.started:
         return []
     seen_set = set(snap.seen_ids)
     stopped_set = {mark.id for mark in snap.stop_marks if mark.stopped or mark.pending_bridge}
+    unwatched_set = set(snap.unwatched_ids)
     try:
         boot = procfs.boot_id() if current_boot is None else current_boot
     except OSError:
@@ -830,7 +905,7 @@ def active_turn_commands(task_dir: Path | str, current_boot: str | None = None) 
     active: list[BgCommand] = []
     for item in snap.started:
         if (item.state != STATE_RUNNING or item.seen or item.stopped
-                or item.id in seen_set or item.id in stopped_set):
+                or item.id in seen_set or item.id in stopped_set or item.id in unwatched_set):
             continue
         alive, _ = probe_identity(item, boot)
         if alive:
@@ -848,6 +923,18 @@ def managed_sessions(items: Iterable[BgCommand]) -> set[int]:
         if info is not None and info.state != "Z" and info.session == item.pid:
             sessions.add(item.pid)
     return sessions
+
+
+def watched_pids(items: Iterable[BgCommand]) -> set[int]:
+    """Verified PIDs of live external ``watch`` commands in ``items``, for leftover-scan exclusion."""
+    pids: set[int] = set()
+    for item in items:
+        if item.kind != KIND_WATCH:
+            continue
+        info = procfs.stat(item.pid)
+        if info is not None and info.state != "Z" and str(info.start_ticks) == item.start_ticks:
+            pids.add(item.pid)
+    return pids
 
 
 def active_run_dirs(state_dir: Path | str) -> set[Path]:

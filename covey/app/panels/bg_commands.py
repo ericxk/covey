@@ -52,8 +52,8 @@ HOPS = 8  # Automatic retry hops followed from a bg-wake turn.
 REMAINING_STOP_NOTE = "这个话题还有 {n} 条长命令在跑，跑完会叫醒；要停在网页上点停掉或在话题里说一声。"
 BG_RULE = (
     "本机长命令：几分钟以上的本机命令用 covey bg start --label 名字 -- 命令 启动，"
-    "跑完后 Covey 会带退出码、用时和日志路径自动叫醒，不用写 revisit 或 sleep 死守。"
-    "查询和停止用 covey bg list / stop，盯已有外部进程用 watch。"
+    "跑完带退出码和日志自动叫醒（每小时超时提醒不杀进程，--timeout-hook 设秒或 0 关），不用 revisit/sleep。"
+    "查停用 list/stop，盯或取消外部进程用 watch/unwatch。"
 )
 
 _LIVE_MANAGERS: weakref.WeakSet[BgCommands] = weakref.WeakSet()
@@ -155,29 +155,55 @@ def lineage(state: Path, record: dict) -> tuple[str, dict, bool]:
 
 def wake_text(ended_items: list[bg.BgCommand] | tuple[bg.BgCommand, ...],
               running_items: list[bg.BgCommand] | tuple[bg.BgCommand, ...] = (),
-              now: float | None = None) -> str:
-    """Format the ``[Bridge 叫醒]`` prompt for completed and still-running 长命令 without reading log contents."""
+              now: float | None = None,
+              timed_out_items: list[bg.BgCommand] | tuple[bg.BgCommand, ...] = ()) -> str:
+    """Format the ``[Bridge 叫醒]`` prompt for completed, timed-out and still-running 长命令 without reading logs."""
     now_ts = time.time() if now is None else float(now)
-    lines = ["[Bridge 叫醒] 这个话题起的长命令有结束的了："]
-    for item in ended_items[:MAX_WAKE_ITEMS]:
-        tag = f"「{item.label}」" if item.label else ""
-        status = bg.describe_end(item.state, item.end_reason, item.rc)
-        if item.state == bg.STATE_EXITED and bg.likely_signal(item.rc) == 9:
-            status += "（看任务卡上有没有内存告警）"
-        end_ts = item.ended_at if item.ended_at and item.ended_at > 0 else now_ts
-        duration = _format_duration(max(0.0, end_ts - item.started_at))
-        end_clock = _format_clock(end_ts, now_ts)
-        head = f"{item.id}{tag} {status}，跑了 {duration}，{end_clock} 结束"
-        details: list[str] = []
-        if item.command_text:
-            cmd = item.command_text if len(item.command_text) <= MAX_CMD_CHARS else item.command_text[:MAX_CMD_CHARS] + "…"
-            details.append(f"命令 {cmd}")
-        if item.log_path:
-            act = bg.log_activity(item.log_path, now=now_ts)
-            details.append(f"日志 {item.log_path}（{bg.format_log_activity(act)}）")
-        lines.append("- " + head + ("；" + "；".join(details) if details else ""))
-    if len(ended_items) > MAX_WAKE_ITEMS:
-        lines.append(f"- 还有 {len(ended_items) - MAX_WAKE_ITEMS} 条已结束的长命令未展开（可用 covey bg list 查看）。")
+    lines: list[str] = []
+    if ended_items:
+        lines.append("[Bridge 叫醒] 这个话题起的长命令有结束的了：")
+        for item in ended_items[:MAX_WAKE_ITEMS]:
+            tag = f"「{item.label}」" if item.label else ""
+            status = bg.describe_end(item.state, item.end_reason, item.rc)
+            if item.state == bg.STATE_EXITED and bg.likely_signal(item.rc) == 9:
+                status += "（看任务卡上有没有内存告警）"
+            end_ts = item.ended_at if item.ended_at and item.ended_at > 0 else now_ts
+            duration = _format_duration(max(0.0, end_ts - item.started_at))
+            end_clock = _format_clock(end_ts, now_ts)
+            head = f"{item.id}{tag} {status}，跑了 {duration}，{end_clock} 结束"
+            details: list[str] = []
+            if item.command_text:
+                cmd = item.command_text if len(item.command_text) <= MAX_CMD_CHARS else item.command_text[:MAX_CMD_CHARS] + "…"
+                details.append(f"命令 {cmd}")
+            if item.log_path:
+                act = bg.log_activity(item.log_path, now=now_ts)
+                details.append(f"日志 {item.log_path}（{bg.format_log_activity(act)}）")
+            lines.append("- " + head + ("；" + "；".join(details) if details else ""))
+        if len(ended_items) > MAX_WAKE_ITEMS:
+            lines.append(f"- 还有 {len(ended_items) - MAX_WAKE_ITEMS} 条已结束的长命令未展开（可用 covey bg list 查看）。")
+
+    if timed_out_items:
+        lines.append(
+            "以下长命令已超时未结束（进程仍在运行，未停掉），请巡检是否卡住："
+            if ended_items else
+            "[Bridge 叫醒] 这个话题起的长命令已超时未结束（进程仍在运行，未停掉），请巡检是否卡住："
+        )
+        for item in timed_out_items[:MAX_WAKE_ITEMS]:
+            tag = f"「{item.label}」" if item.label else ""
+            elapsed = _format_duration(max(0.0, now_ts - item.started_at))
+            interval = _format_duration(item.timeout_hook_seconds)
+            count = max(1, int(item.hook_count))
+            head = f"{item.id}{tag} 仍在运行（第 {count} 次超时提醒，阈值 {interval}），已跑 {elapsed}，PID {item.pid}"
+            details = []
+            if item.command_text:
+                cmd = item.command_text if len(item.command_text) <= MAX_CMD_CHARS else item.command_text[:MAX_CMD_CHARS] + "…"
+                details.append(f"命令 {cmd}")
+            if item.log_path:
+                act = bg.log_activity(item.log_path, now=now_ts)
+                details.append(f"日志 {item.log_path}（{bg.format_log_activity(act)}）")
+            lines.append("- " + head + ("；" + "；".join(details) if details else ""))
+        if len(timed_out_items) > MAX_WAKE_ITEMS:
+            lines.append(f"- 还有 {len(timed_out_items) - MAX_WAKE_ITEMS} 条超时提醒未展开（可用 covey bg list 查看）。")
 
     if running_items:
         lines.append("还在跑的长命令（结束时会再叫醒你）：")
@@ -191,6 +217,11 @@ def wake_text(ended_items: list[bg.BgCommand] | tuple[bg.BgCommand, ...],
             lines.append(f"- {item.id}{tag}，已跑 {elapsed}{log_part}")
         if len(running_items) > MAX_WAKE_ITEMS:
             lines.append(f"- 还有 {len(running_items) - MAX_WAKE_ITEMS} 条仍在运行。")
+
+    if timed_out_items and not ended_items:
+        lines.append('请检查进程状态和日志活跃度判断是在推进还是卡死（进程仍在跑，结束后还会自动叫醒）；不用写 revisit。'
+                     '如果一切正常无需打扰用户，可以在检查点写 "unchanged": true 静音留档。')
+    elif running_items or timed_out_items:
         lines.append('先看日志末尾判断结果，照常回复；不用写 revisit。如果这次结束的没有需要告诉用户的新进展，'
                      '可以在检查点写 "unchanged": true 静音留档。')
     else:
@@ -353,6 +384,28 @@ def stop_command(state_dir: Path | str, topic_id: str, bg_id: str, log=None) -> 
                              message="已强制停掉" if forced else "已停掉")
 
 
+def unwatch_command(state_dir: Path | str, topic_id: str, bg_id: str, log=None) -> StopCommandResult:
+    """Remove one external ``watch`` record for ``topic_id`` without sending any signal to the external process."""
+    if not state_dir or not topic_id or not bg.valid_id(bg_id):
+        return StopCommandResult(ok=False, stopped=False, message="长命令编号或话题无效")
+    record = bg.read_topic_record(state_dir, topic_id)
+    target = next((item for item in record.items if item.id == bg_id), None)
+    if target is None:
+        return StopCommandResult(ok=False, stopped=False, message=f"这个话题里找不到长命令 {bg_id}")
+    if target.kind != bg.KIND_WATCH:
+        return StopCommandResult(ok=False, stopped=False, message="这是 Covey 启动的托管长命令，不支持只取消监听；要停掉请用停掉操作")
+
+    def drop_watch(current: bg.TopicBgRecord):
+        kept = tuple(item for item in current.items if not (item.id == bg_id and item.kind == bg.KIND_WATCH))
+        return dataclasses.replace(current, items=kept) if kept else None
+
+    updated = bg.change_topic_record(state_dir, topic_id, drop_watch)
+    _notify_managers(state_dir, topic_id, updated)
+    if log is not None:
+        log(f"bg unwatched topic={topic_id[-8:]} id={bg_id} (process untouched)")
+    return StopCommandResult(ok=True, stopped=False, message="已取消监听外部进程（原进程保持运行未发信号）")
+
+
 def remaining_running_count(state_dir: Path | str, topic_id: str, exclude_task_dir: Path | str | None = None) -> int:
     """How many earlier turns' 长命令 of ``topic_id`` are still alive and running (excluding ``exclude_task_dir``)."""
     if not state_dir or not topic_id:
@@ -394,7 +447,8 @@ def _other_running_exists(state: Path, topic_id: str, wake_msg: str, turn_task_d
         boot = ""
     current = bg.read_topic_record(state, topic_id)
     for item in current.items:
-        if item.wake_message_id == wake_msg or item.seen or item.stopped or item.state != bg.STATE_RUNNING:
+        if ((item.wake_message_id == wake_msg and item.wake_kind != bg.WAKE_HOOK)
+                or item.seen or item.stopped or item.state != bg.STATE_RUNNING):
             continue
         alive, _ = bg.probe_identity(item, boot)
         if alive:
@@ -402,9 +456,10 @@ def _other_running_exists(state: Path, topic_id: str, wake_msg: str, turn_task_d
     if turn_task_dir is not None:
         snap = bg.scan_turn_bg(turn_task_dir)
         seen_set = set(snap.seen_ids)
+        unwatched_set = set(snap.unwatched_ids)
         stopped_set = {mark.id for mark in snap.stop_marks if mark.stopped or mark.pending_bridge}
         for item in snap.started:
-            if item.seen or item.stopped or item.id in seen_set or item.id in stopped_set:
+            if item.seen or item.stopped or item.id in seen_set or item.id in stopped_set or item.id in unwatched_set:
                 continue
             alive, _ = bg.probe_identity(item, boot)
             if alive:
@@ -573,12 +628,14 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
     wake_msg, settled_rec, waiting_retry = lineage(state, record)
     is_wake = is_bg_wake_turn({"message_id": wake_msg, turn_source.FIELD: turn_source.of(settled_rec)})
     has_bg_file = bg.topic_path(state, topic_id).exists()
-    if not snap.started and not snap.seen_ids and not snap.stop_marks and not (is_wake and has_bg_file):
+    if (not snap.started and not snap.seen_ids and not snap.stop_marks
+            and not snap.unwatched_ids and not (is_wake and has_bg_file)):
         return
 
     owner_cancel = status == "cancelled" and owner_stopped(record)
     stopped_ids = _stop_targets_outside_lock(state, topic_id, turn_dir_str, snap, owner_cancel, log)
     seen_set = set(snap.seen_ids)
+    unwatched_set = set(snap.unwatched_ids)
 
     wake_action, wants_keep_seen = "", False
     if is_wake and not waiting_retry:
@@ -592,30 +649,62 @@ def settle(log, state: Path, record: dict, now: float | None = None, manager: Bg
         kept: list[bg.BgCommand] = []
         existing_ids: set[str] = set()
         for item in current.items:
+            if item.id in unwatched_set and item.kind == bg.KIND_WATCH:
+                logs.append(f"bg unwatched topic={topic_id[-8:]} id={item.id} (process untouched)")
+                continue
             if item.id in stopped_ids or item.id in seen_set:
                 logs.append(f"bg removed stopped topic={topic_id[-8:]} id={item.id}")
                 continue
             if owner_cancel and item.task_dir and str(Path(item.task_dir).absolute()) == turn_dir_str:
                 logs.append(f"bg removed owner-stopped turn item topic={topic_id[-8:]} id={item.id}")
                 continue
-            if wake_action and item.wake_message_id == wake_msg and item.state in bg.ENDED_STATES:
-                if wake_action == "clear":
-                    logs.append(f"bg cleared after wake topic={topic_id[-8:]} id={item.id} message={wake_msg}")
-                    continue
-                if item.wake_tries >= MAX_TRIES:
-                    logs.append(f"bg wake dropped topic={topic_id[-8:]} id={item.id}: failed {MAX_TRIES} times")
-                    continue
-                delay = _retry_delay(item.wake_tries)
-                logs.append(f"bg wake rescheduled topic={topic_id[-8:]} id={item.id} "
-                            f"status={settled_rec.get('status')} next_in={int(delay)}s")
-                item = dataclasses.replace(item, wake_message_id="", wake_fired_at=None, wake_after=now_ts + delay)
+            if wake_action and item.wake_message_id == wake_msg:
+                if item.wake_kind == bg.WAKE_HOOK:
+                    if item.state in bg.ENDED_STATES:
+                        # The command actually exited while the timeout-hook turn was running; keep it for terminal wake.
+                        logs.append(f"bg hook wake cleared before terminal wake topic={topic_id[-8:]} id={item.id}")
+                        item = dataclasses.replace(item, wake_message_id="", wake_kind="", wake_fired_at=None,
+                                                   wake_after=None, wake_tries=0, hook_due_at=None)
+                    elif wake_action == "clear":
+                        logs.append(f"bg timeout hook cleared topic={topic_id[-8:]} id={item.id} "
+                                    f"count={item.hook_count} message={wake_msg}")
+                        item = dataclasses.replace(
+                            item, wake_message_id="", wake_kind="", wake_fired_at=None, wake_after=None,
+                            wake_tries=0, hook_due_at=None, last_hook_at=max(float(item.last_hook_at or 0.0), now_ts),
+                        )
+                    elif item.wake_tries >= MAX_TRIES:
+                        logs.append(f"bg timeout hook dropped topic={topic_id[-8:]} id={item.id}: "
+                                    f"failed {MAX_TRIES} times (keeping command)")
+                        item = dataclasses.replace(
+                            item, wake_message_id="", wake_kind="", wake_fired_at=None, wake_after=None,
+                            wake_tries=0, hook_due_at=None, last_hook_at=max(float(item.last_hook_at or 0.0), now_ts),
+                        )
+                    else:
+                        delay = _retry_delay(item.wake_tries)
+                        logs.append(f"bg timeout hook rescheduled topic={topic_id[-8:]} id={item.id} "
+                                    f"status={settled_rec.get('status')} next_in={int(delay)}s")
+                        item = dataclasses.replace(item, wake_message_id="", wake_kind="",
+                                                   wake_fired_at=None, wake_after=now_ts + delay)
+                elif item.state in bg.ENDED_STATES:
+                    if wake_action == "clear":
+                        logs.append(f"bg cleared after wake topic={topic_id[-8:]} id={item.id} message={wake_msg}")
+                        continue
+                    if item.wake_tries >= MAX_TRIES:
+                        logs.append(f"bg wake dropped topic={topic_id[-8:]} id={item.id}: failed {MAX_TRIES} times")
+                        continue
+                    delay = _retry_delay(item.wake_tries)
+                    logs.append(f"bg wake rescheduled topic={topic_id[-8:]} id={item.id} "
+                                f"status={settled_rec.get('status')} next_in={int(delay)}s")
+                    item = dataclasses.replace(item, wake_message_id="", wake_kind="",
+                                               wake_fired_at=None, wake_after=now_ts + delay)
             kept.append(item)
             existing_ids.add(item.id)
 
         if not owner_cancel:
             for raw_item in snap.started:
                 if (raw_item.seen or raw_item.stopped or raw_item.id in seen_set
-                        or raw_item.id in stopped_ids or raw_item.id in existing_ids):
+                        or raw_item.id in stopped_ids or raw_item.id in existing_ids
+                        or (raw_item.id in unwatched_set and raw_item.kind == bg.KIND_WATCH)):
                     continue
                 claimed = dataclasses.replace(raw_item, task_dir=turn_dir_str)
                 kept.append(claimed)
@@ -738,6 +827,13 @@ class BgCommands:
             return StopCommandResult(ok=False, stopped=False, message="缺少状态目录，无法停掉长命令")
         return stop_command(state, topic_id, bg_id, log=self.runtime.log)
 
+    def unwatch_command(self, topic_id: str, bg_id: str, state_dir: Path | str | None = None) -> StopCommandResult:
+        """Remove one external ``watch`` record without sending any signal; refuses managed commands."""
+        state = self._resolve_state(state_dir)
+        if state is None:
+            return StopCommandResult(ok=False, stopped=False, message="缺少状态目录，无法取消监听")
+        return unwatch_command(state, topic_id, bg_id, log=self.runtime.log)
+
     def tick(self, ctx, now: float | None = None) -> None:
         """One 2-second monitor pass: check /proc for running items, settle finished wakes, and fire batched wakes."""
         state = Path(ctx.state_dir)
@@ -765,13 +861,19 @@ class BgCommands:
 
     def _poll_running(self, state: Path, record: bg.TopicBgRecord, current_boot: str,
                       now: float) -> bg.TopicBgRecord | None:
-        """Check only local ``/proc`` for running items; read ``exit.json`` and touch disk ONLY when one exits."""
+        """Check only local ``/proc`` for running items; touch disk ONLY on exit or periodic timeout-hook expiry."""
         transitions: dict[str, tuple[str, str, int | None, float]] = {}
+        hook_triggers: dict[str, float] = {}
         for item in record.items:
             if item.state != bg.STATE_RUNNING:
                 continue
             alive, rebooted = bg.probe_identity(item, current_boot)
             if alive:
+                if (item.timeout_hook_seconds > 0 and not item.seen and not item.stopped
+                        and not item.wake_message_id):
+                    anchor = item.last_hook_at if item.last_hook_at is not None else item.started_at
+                    if now - anchor >= item.timeout_hook_seconds:
+                        hook_triggers[item.id] = now
                 continue
             if item.kind == bg.KIND_WATCH:
                 new_state, reason, rc, ended_ts = bg.classify_exit(
@@ -784,7 +886,7 @@ class BgCommands:
                              if item.task_dir else bg.ExitRead(bg.READ_MISSING))
                 new_state, reason, rc, ended_ts = bg.classify_exit(bg.KIND_MANAGED, exit_read, rebooted=False)
             transitions[item.id] = (new_state, reason, rc, ended_ts if ended_ts and ended_ts > 0 else now)
-        if not transitions:
+        if not transitions and not hook_triggers:
             return record
 
         logged: list[str] = []
@@ -797,9 +899,31 @@ class BgCommands:
                 change = transitions.get(item.id)
                 if change is not None and item.state == bg.STATE_RUNNING:
                     new_state, reason, rc, ended_ts = change
-                    item = dataclasses.replace(item, state=new_state, end_reason=reason, rc=rc, ended_at=ended_ts)
+                    # Terminal exit automatically supersedes any unconsumed timeout-hook reminder.
+                    if not item.wake_message_id:
+                        item = dataclasses.replace(
+                            item, state=new_state, end_reason=reason, rc=rc, ended_at=ended_ts,
+                            hook_due_at=None, wake_kind="", wake_tries=0, wake_after=None,
+                        )
+                    else:
+                        item = dataclasses.replace(
+                            item, state=new_state, end_reason=reason, rc=rc, ended_at=ended_ts, hook_due_at=None,
+                        )
                     logged.append(f"bg ended topic={record.topic_id[-8:]} id={item.id} "
                                   f"state={new_state} reason={reason} rc={rc}")
+                elif (item.id in hook_triggers and item.state == bg.STATE_RUNNING
+                        and item.timeout_hook_seconds > 0 and not item.seen and not item.stopped
+                        and not item.wake_message_id):
+                    trigger_now = hook_triggers[item.id]
+                    anchor = item.last_hook_at if item.last_hook_at is not None else item.started_at
+                    if trigger_now - anchor >= item.timeout_hook_seconds:
+                        # Collapse multiple elapsed periods into one fresh pending reminder.
+                        next_count = item.hook_count + 1
+                        item = dataclasses.replace(
+                            item, hook_count=next_count, last_hook_at=trigger_now, hook_due_at=trigger_now,
+                        )
+                        logged.append(f"bg timeout hook due topic={record.topic_id[-8:]} id={item.id} "
+                                      f"count={next_count} elapsed={int(max(0.0, trigger_now - item.started_at))}s")
                 updated_items.append(item)
             return dataclasses.replace(current, items=tuple(updated_items))
 
@@ -817,8 +941,13 @@ class BgCommands:
             self._check_fired(state, record, fired, now)
             return
 
-        pending = [item for item in record.items
-                   if item.state in (bg.STATE_EXITED, bg.STATE_ABNORMAL) and not item.seen and not item.stopped]
+        pending = [
+            item for item in record.items
+            if not item.seen and not item.stopped and (
+                item.state in (bg.STATE_EXITED, bg.STATE_ABNORMAL)
+                or (item.state == bg.STATE_RUNNING and item.hook_due_at is not None)
+            )
+        ]
         if not pending:
             return
         if not self._batch_ready(pending, now):
@@ -839,8 +968,11 @@ class BgCommands:
         """Whether the 3-second coalescing window (or retry backoff) has elapsed for ``pending``."""
         fresh = [item for item in pending if item.wake_after is None]
         if fresh:
-            latest_end = max(float(item.ended_at or 0.0) for item in fresh)
-            return now - latest_end >= BATCH_SECONDS
+            latest_event = max(
+                float((item.ended_at if item.state in bg.ENDED_STATES else item.hook_due_at) or 0.0)
+                for item in fresh
+            )
+            return now - latest_event >= BATCH_SECONDS
         earliest_retry = min(float(item.wake_after or 0.0) for item in pending)
         return now >= earliest_retry
 
@@ -856,15 +988,32 @@ class BgCommands:
             if now - fired_at <= LOST:
                 return
             dropped: list[str] = []
+            dropped_hooks: list[str] = []
 
             def release_lost(current: bg.TopicBgRecord):
                 kept: list[bg.BgCommand] = []
                 for item in current.items:
                     if item.wake_message_id == wake_msg:
-                        if item.wake_tries >= MAX_TRIES:
-                            dropped.append(item.id)
-                            continue
-                        item = dataclasses.replace(item, wake_message_id="", wake_fired_at=None, wake_after=now)
+                        if item.wake_kind == bg.WAKE_HOOK:
+                            if item.state in bg.ENDED_STATES:
+                                item = dataclasses.replace(item, wake_message_id="", wake_kind="", wake_fired_at=None,
+                                                           wake_after=None, wake_tries=0, hook_due_at=None)
+                            elif item.wake_tries >= MAX_TRIES:
+                                dropped_hooks.append(item.id)
+                                item = dataclasses.replace(
+                                    item, wake_message_id="", wake_kind="", wake_fired_at=None, wake_after=None,
+                                    wake_tries=0, hook_due_at=None,
+                                    last_hook_at=max(float(item.last_hook_at or 0.0), now),
+                                )
+                            else:
+                                item = dataclasses.replace(item, wake_message_id="", wake_kind="",
+                                                           wake_fired_at=None, wake_after=now)
+                        else:
+                            if item.wake_tries >= MAX_TRIES:
+                                dropped.append(item.id)
+                                continue
+                            item = dataclasses.replace(item, wake_message_id="", wake_kind="",
+                                                       wake_fired_at=None, wake_after=now)
                     kept.append(item)
                 return dataclasses.replace(current, items=tuple(kept)) if kept else None
 
@@ -872,7 +1021,10 @@ class BgCommands:
             self.track_record(topic_id, updated)
             if dropped:
                 self.runtime.log(f"bg wake dropped topic={topic_id[-8:]} ids={','.join(dropped)}: lost {MAX_TRIES} times")
-            else:
+            if dropped_hooks:
+                self.runtime.log(f"bg timeout hook dropped topic={topic_id[-8:]} ids={','.join(dropped_hooks)}: "
+                                 f"lost {MAX_TRIES} times (keeping command)")
+            if not dropped and not dropped_hooks:
                 self.runtime.log(f"bg wake requeued after lost job topic={topic_id[-8:]} message={wake_msg}")
             return
 
@@ -894,38 +1046,75 @@ class BgCommands:
         return not wait.idle or wait.blocks_queue
 
     def fire(self, state: Path, record: bg.TopicBgRecord, now: float) -> None:
-        """Mark pending ended 长命令 with a synthetic ``bg-wake-`` message id under lock, then enqueue outside lock."""
+        """Mark pending ended or timed-out 长命令 with a synthetic ``bg-wake-`` message id, then enqueue outside lock."""
         topic_id = record.topic_id
-        marked: list[tuple[str, str, list[bg.BgCommand], list[bg.BgCommand]]] = []
+        marked: list[tuple[str, str, list[bg.BgCommand], list[bg.BgCommand], list[bg.BgCommand]]] = []
         dropped_ids: list[str] = []
+        dropped_hook_ids: list[str] = []
 
         def mark(current: bg.TopicBgRecord):
             if not current.items or any(item.wake_message_id for item in current.items):
                 return current if current.items else None
-            ready = [item for item in current.items
-                     if item.state in (bg.STATE_EXITED, bg.STATE_ABNORMAL) and not item.seen and not item.stopped]
+            ready_ended = [item for item in current.items
+                           if item.state in (bg.STATE_EXITED, bg.STATE_ABNORMAL) and not item.seen and not item.stopped]
+            ready_hooks = [item for item in current.items
+                           if item.state == bg.STATE_RUNNING and item.hook_due_at is not None
+                           and not item.seen and not item.stopped]
+            ready = [*ready_ended, *ready_hooks]
             if not ready or not self._batch_ready(ready, now):
                 return current
-            tries = max(item.wake_tries for item in ready) + 1
-            if tries > MAX_TRIES:
-                ready_ids = {item.id for item in ready}
-                dropped_ids.extend(sorted(ready_ids))
-                kept = tuple(item for item in current.items if item.id not in ready_ids)
-                return dataclasses.replace(current, items=kept) if kept else None
-            msg_id = bg.wake_message_id(topic_id, now, tries, tag=ready[0].id)
-            ready_ids = {item.id for item in ready}
+
+            expired_ended = {item.id for item in ready_ended if item.wake_tries >= MAX_TRIES}
+            expired_hooks = {item.id for item in ready_hooks if item.wake_tries >= MAX_TRIES}
+            active_ended = [item for item in ready_ended if item.id not in expired_ended]
+            active_hooks = [item for item in ready_hooks if item.id not in expired_hooks]
+            dropped_ids.extend(sorted(expired_ended))
+            dropped_hook_ids.extend(sorted(expired_hooks))
+
+            active_all = [*active_ended, *active_hooks]
+            if not active_all:
+                kept: list[bg.BgCommand] = []
+                for item in current.items:
+                    if item.id in expired_ended:
+                        continue
+                    if item.id in expired_hooks:
+                        item = dataclasses.replace(
+                            item, wake_message_id="", wake_kind="", wake_fired_at=None, wake_after=None,
+                            wake_tries=0, hook_due_at=None, last_hook_at=max(float(item.last_hook_at or 0.0), now),
+                        )
+                    kept.append(item)
+                return dataclasses.replace(current, items=tuple(kept)) if kept else None
+
+            tries = max(item.wake_tries for item in active_all) + 1
+            lead_tag = active_ended[0].id if active_ended else active_hooks[0].id
+            msg_id = bg.wake_message_id(topic_id, now, tries, tag=lead_tag)
+            ended_ids = {item.id for item in active_ended}
+            hook_ids = {item.id for item in active_hooks}
             updated_items: list[bg.BgCommand] = []
-            marked_ready: list[bg.BgCommand] = []
+            marked_ended: list[bg.BgCommand] = []
+            marked_hooks: list[bg.BgCommand] = []
             running_now: list[bg.BgCommand] = []
             for item in current.items:
-                if item.id in ready_ids:
-                    item = dataclasses.replace(item, wake_message_id=msg_id, wake_tries=tries,
-                                               wake_fired_at=now, wake_after=None)
-                    marked_ready.append(item)
+                if item.id in expired_ended:
+                    continue
+                if item.id in expired_hooks:
+                    item = dataclasses.replace(
+                        item, wake_message_id="", wake_kind="", wake_fired_at=None, wake_after=None,
+                        wake_tries=0, hook_due_at=None, last_hook_at=max(float(item.last_hook_at or 0.0), now),
+                    )
+                    running_now.append(item)
+                elif item.id in ended_ids:
+                    item = dataclasses.replace(item, wake_message_id=msg_id, wake_kind=bg.WAKE_EXIT,
+                                               wake_tries=item.wake_tries + 1, wake_fired_at=now, wake_after=None)
+                    marked_ended.append(item)
+                elif item.id in hook_ids:
+                    item = dataclasses.replace(item, wake_message_id=msg_id, wake_kind=bg.WAKE_HOOK,
+                                               wake_tries=item.wake_tries + 1, wake_fired_at=now, wake_after=None)
+                    marked_hooks.append(item)
                 elif item.state == bg.STATE_RUNNING and not item.seen and not item.stopped:
                     running_now.append(item)
                 updated_items.append(item)
-            marked.append((msg_id, current.chat_id, marked_ready, running_now))
+            marked.append((msg_id, current.chat_id, marked_ended, marked_hooks, running_now))
             return dataclasses.replace(current, items=tuple(updated_items))
 
         updated = bg.change_topic_record(state, topic_id, mark)
@@ -933,17 +1122,24 @@ class BgCommands:
         if dropped_ids:
             self.runtime.log(f"bg wake dropped topic={topic_id[-8:]} ids={','.join(dropped_ids)}: "
                              f"not queued {MAX_TRIES} times")
+        if dropped_hook_ids:
+            self.runtime.log(f"bg timeout hook dropped topic={topic_id[-8:]} ids={','.join(dropped_hook_ids)}: "
+                             f"not queued {MAX_TRIES} times (keeping command)")
         if not marked:
             return
-        msg_id, chat_id, ended_batch, running_batch = marked[0]
+        msg_id, chat_id, ended_batch, hook_batch, running_batch = marked[0]
         try:
-            queued = self.enqueue(state, topic_id, chat_id, msg_id, ended_batch, running_batch, now)
+            queued = (self.enqueue(state, topic_id, chat_id, msg_id, ended_batch, running_batch, now,
+                                   timed_out_items=hook_batch)
+                      if hook_batch else
+                      self.enqueue(state, topic_id, chat_id, msg_id, ended_batch, running_batch, now))
         except Exception as exc:  # noqa: BLE001 - revert wake mark into backoff instead of waiting for LOST
             self.runtime.log(f"bg wake enqueue failed topic={topic_id[-8:]} message={msg_id}: {type(exc).__name__}")
             queued = False
         if queued:
+            hook_part = f" hooks={len(hook_batch)}" if hook_batch else ""
             self.runtime.log(f"bg wake queued topic={topic_id[-8:]} message={msg_id} "
-                             f"ended={len(ended_batch)} running={len(running_batch)}")
+                             f"ended={len(ended_batch)}{hook_part} running={len(running_batch)}")
             return
         self.runtime.log(f"bg wake not queued topic={topic_id[-8:]} message={msg_id}")
 
@@ -954,7 +1150,8 @@ class BgCommands:
             for item in current.items:
                 if item.wake_message_id == msg_id:
                     delay = _retry_delay(item.wake_tries)
-                    item = dataclasses.replace(item, wake_message_id="", wake_fired_at=None, wake_after=now + delay)
+                    item = dataclasses.replace(item, wake_message_id="", wake_kind="",
+                                               wake_fired_at=None, wake_after=now + delay)
                 out.append(item)
             return dataclasses.replace(current, items=tuple(out))
 
@@ -962,8 +1159,9 @@ class BgCommands:
         self.track_record(topic_id, reverted)
 
     def enqueue(self, state: Path, topic_id: str, chat_id: str, message_id: str,
-                ended_items: list[bg.BgCommand], running_items: list[bg.BgCommand], now: float) -> bool:
-        """Queue one ``BRIDGE_WAKE`` turn for ``topic_id`` carrying the completed 长命令 summary."""
+                ended_items: list[bg.BgCommand], running_items: list[bg.BgCommand], now: float,
+                timed_out_items: list[bg.BgCommand] | tuple[bg.BgCommand, ...] = ()) -> bool:
+        """Queue one ``BRIDGE_WAKE`` turn for ``topic_id`` carrying completed and/or timed-out 长命令 summaries."""
         try:
             data = load_topic(state, topic_id)
         except (OSError, ValueError):
@@ -975,7 +1173,7 @@ class BgCommands:
         ctx = app.submission.event_context(app.harness.context, {"chat_id": chat_id, "message_id": message_id})
         if ctx.topic_id != topic_id:
             return False
-        text = wake_text(ended_items, running_items, now=now)
+        text = wake_text(ended_items, running_items, now=now, timed_out_items=timed_out_items)
         source = turn_source.make(
             turn_source.BRIDGE_WAKE,
             asserted_by=turn_source.PARTY_BRIDGE,

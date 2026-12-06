@@ -271,9 +271,9 @@ class WordingTest(unittest.TestCase):
         from covey.core.state import write_json
         from covey.core.topics import set_topic_project, topic_file
 
-        # Prompt rule stays concise (~110 chars) and never leaks into disallowed topic types.
+        # Prompt rule stays concise (~148 chars) and never leaks into disallowed topic types.
         self.assertLessEqual(len(bg_commands.BG_RULE), 160)
-        for token in ("covey bg start", "list", "stop", "watch"):
+        for token in ("covey bg start", "list", "stop", "watch", "unwatch", "--timeout-hook"):
             self.assertIn(token, bg_commands.BG_RULE)
 
         bg_and_rev = prompts.constraints("claude", waits=prompts.WAIT_BG_REVISIT)

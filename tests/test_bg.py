@@ -83,6 +83,52 @@ class PrivateHomeShareTest(unittest.TestCase):
             self.assertFalse(private_home.is_sandbox_home("/custom/normal/home"))
             self.assertEqual(private_home.real_home("/custom/normal/home"), Path("/custom/normal/home"))
 
+    def test_restore_sandbox_env_rebases_path_xdg_and_preserves_linked_multi_account_home(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            acct_home = root / "acct-home"
+            dotfiles = root / "dotfiles"
+            acct_home.mkdir()
+            dotfiles.mkdir()
+            (dotfiles / ".bashrc").write_text("# dot\n", encoding="utf-8")
+            (acct_home / ".bashrc").symlink_to(dotfiles / ".bashrc")
+            (acct_home / ".gitconfig").write_text("[user]\n", encoding="utf-8")
+
+            # Nested agy-home-* -> agy-account-* -> persistent non-passwd acct_home.
+            acct_sandbox = root / "tmp" / "agy-account-111"
+            turn_sandbox = root / "tmp" / "agy-home-222"
+            acct_sandbox.mkdir(parents=True)
+            turn_sandbox.mkdir(parents=True)
+            (acct_sandbox / ".bashrc").symlink_to(acct_home / ".bashrc")
+            (acct_sandbox / ".gitconfig").symlink_to(acct_home / ".gitconfig")
+            (turn_sandbox / ".bashrc").symlink_to(acct_sandbox / ".bashrc")
+            (turn_sandbox / ".gitconfig").symlink_to(acct_sandbox / ".gitconfig")
+            (turn_sandbox / ".gemini").mkdir()
+
+            with mock.patch.object(pwd, "getpwuid", return_value=SimpleNamespace(pw_dir="/unused/passwd/home")):
+                self.assertEqual(private_home.real_home(turn_sandbox), acct_home)
+                restored = private_home.restore_sandbox_env({
+                    "HOME": str(turn_sandbox),
+                    "XDG_CONFIG_HOME": f"{turn_sandbox}/.config",
+                    "PATH": f"{turn_sandbox}/.local/bin:{turn_sandbox}-other/bin:/usr/bin:",
+                    "COVEY_TASK_DIR": "/run/dir",
+                })
+            self.assertEqual(restored["HOME"], str(acct_home))
+            self.assertEqual(restored["XDG_CONFIG_HOME"], f"{acct_home}/.config")
+            self.assertEqual(
+                restored["PATH"],
+                f"{acct_home}/.local/bin:{turn_sandbox}-other/bin:/usr/bin:",
+            )
+            self.assertEqual(restored["COVEY_TASK_DIR"], "/run/dir")
+
+            # Non-sandbox HOME leaves PATH and XDG_CONFIG_HOME untouched.
+            plain_env = {
+                "HOME": str(acct_home),
+                "XDG_CONFIG_HOME": f"{acct_home}/.config",
+                "PATH": f"{acct_home}/.local/bin:/usr/bin",
+            }
+            self.assertEqual(private_home.restore_sandbox_env(plain_env), plain_env)
+
 
 class TopicWakeGateTest(unittest.TestCase):
     def setUp(self):
@@ -272,6 +318,40 @@ class SafeReadAndRecordsTest(unittest.TestCase):
     def test_home_shim_dispatches_bg_subcommand(self):
         text = homes.shim_text(Path("/opt/covey/bin"), python="/usr/bin/python3")
         self.assertIn('bg) shift; exec "/usr/bin/python3" -B "/opt/covey/bin/covey_bg.py" "$@" ;;', text)
+
+    def test_unwatch_mark_safe_read_and_timeout_hook_fields_round_trip(self):
+        task_dir = self.root / "turn"
+        bg.write_unwatch_mark(task_dir, "bg-112233")
+        snap = bg.scan_turn_bg(task_dir)
+        self.assertEqual(snap.unwatched_ids, ("bg-112233",))
+
+        # Symlinked unwatch.json is refused fail-closed.
+        real_mark = self.root / "real_unwatch.json"
+        write_json(real_mark, {"schema_version": 1, "id": "bg-445566", "unwatched_at": 10.0})
+        sym_dir = bg.run_bg_dir(task_dir, "bg-445566")
+        sym_dir.mkdir(parents=True)
+        (sym_dir / bg.UNWATCH_FILE).symlink_to(real_mark)
+        with self.assertLogs(bg.LOG, level="WARNING"):
+            self.assertIsNone(bg.read_unwatch_mark(sym_dir))
+
+        # Round-trip new timeout-hook and wake_kind fields, plus backward-compatible load of older records.
+        item = bg.BgCommand(
+            id="bg-778899", kind=bg.KIND_MANAGED, label="hooked", command=("sleep", "60"),
+            command_text="sleep 60", cwd="/tmp", log_path="/tmp/out.log", task_dir="/tmp/run",
+            pid=1234, start_ticks="555", boot_id="boot-1", pgid=1235, started_at=100.0,
+            wake_kind=bg.WAKE_HOOK, timeout_hook_seconds=1800, hook_count=2,
+            last_hook_at=3700.0, hook_due_at=3700.0,
+        )
+        loaded = bg.BgCommand.from_dict(item.to_dict())
+        self.assertEqual(loaded, item)
+
+        legacy = item.to_dict()
+        for key in ("wake_kind", "timeout_hook_seconds", "hook_count", "last_hook_at", "hook_due_at"):
+            legacy.pop(key)
+        compat = bg.BgCommand.from_dict(legacy)
+        self.assertIsNotNone(compat)
+        self.assertEqual((compat.wake_kind, compat.timeout_hook_seconds, compat.hook_count,
+                          compat.last_hook_at, compat.hook_due_at), ("", 0, 0, None, None))
 
 
 class BgCliEndToEndTest(unittest.TestCase):
@@ -547,6 +627,154 @@ class BgCliEndToEndTest(unittest.TestCase):
             watch_args = SimpleNamespace(pid=12345, label="")
             self.assertEqual(bg_cli.cmd_watch(watch_args, ctx), bg_cli.REFUSED)
         self.assertIn("独立 PID 命名空间", err.getvalue())
+
+    def test_start_supports_cwd_timeout_hook_json_and_restores_path_xdg(self):
+        work_sub = Path(self.tmp.name) / "subdir"
+        work_sub.mkdir()
+        sandbox_home = Path(self.tmp.name) / "tmp" / "agy-home-cafebabe"
+        sandbox_home.mkdir(parents=True)
+        custom_log = Path(self.tmp.name) / "cwd-check.log"
+        cmd = (
+            "import os, time; "
+            "print('CWD=' + os.getcwd(), flush=True); "
+            "print('HOME=' + os.environ.get('HOME', ''), flush=True); "
+            "print('XDG=' + os.environ.get('XDG_CONFIG_HOME', ''), flush=True); "
+            "print('PATH=' + os.environ.get('PATH', ''), flush=True); "
+            "time.sleep(30)"
+        )
+        env = self._env(
+            HOME=str(sandbox_home),
+            XDG_CONFIG_HOME=f"{sandbox_home}/.config",
+            PATH=f"{sandbox_home}/.local/bin:{os.environ.get('PATH', '')}",
+        )
+        res = _run_bg_cli(
+            ["start", "--label", "cwd-job", "--cwd", str(work_sub), "--log", str(custom_log),
+             "--timeout-hook", "120", "--json", "--", sys.executable, "-c", cmd],
+            env,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        payload = json.loads(res.stdout)
+        self.assertTrue(payload["ok"])
+        self.assertEqual(payload["op"], "start")
+        self.assertFalse(payload["fast_failed"])
+        self.assertEqual(payload["cwd"], str(work_sub.absolute()))
+        self.assertEqual(payload["timeout_hook_seconds"], 120)
+        item = bg.scan_turn_bg(self.task_dir).started[0]
+        self._register_cleanup(item)
+        self.assertEqual(item.timeout_hook_seconds, 120)
+
+        log_text = custom_log.read_text(encoding="utf-8")
+        expected_real = pwd.getpwuid(os.getuid()).pw_dir
+        self.assertIn(f"CWD={work_sub.resolve()}", log_text)
+        self.assertIn(f"HOME={expected_real}", log_text)
+        self.assertIn(f"XDG={expected_real}/.config", log_text)
+        self.assertIn(f"PATH={expected_real}/.local/bin:", log_text)
+        self.assertNotIn(str(sandbox_home), log_text)
+
+        # Missing --cwd and negative --timeout-hook return exit code 2 with JSON error when --json is set.
+        bad_cwd = _run_bg_cli(["start", "--cwd", str(self.state / "no-such-dir"), "--json", "--", "true"], self._env())
+        self.assertEqual(bad_cwd.returncode, 2)
+        self.assertFalse(json.loads(bad_cwd.stdout)["ok"])
+
+        bad_hook = _run_bg_cli(["start", "--timeout-hook", "-5", "--json", "--", "true"], self._env())
+        self.assertEqual(bad_hook.returncode, 2)
+        self.assertFalse(json.loads(bad_hook.stdout)["ok"])
+
+        # Fast-failing command with --json and --timeout-hook 0 reports rc and tail cleanly.
+        fast = _run_bg_cli(
+            ["start", "--timeout-hook", "0", "--json", "--", sys.executable, "-c", "import sys; print('hi'); sys.exit(3)"],
+            self._env(),
+        )
+        self.assertEqual(fast.returncode, 3)
+        fast_data = json.loads(fast.stdout)
+        self.assertTrue(fast_data["fast_failed"])
+        self.assertEqual(fast_data["rc"], 3)
+        self.assertEqual(fast_data["timeout_hook_seconds"], 0)
+        self.assertIn("hi", fast_data["tail"])
+
+    def test_watch_log_start_ticks_json_and_unwatch_without_signalling(self):
+        ext1 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+        ext2 = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+
+        def _cleanup_exts():
+            for proc in (ext1, ext2):
+                if proc.poll() is None:
+                    proc.kill()
+                proc.wait(timeout=5)
+
+        self.addCleanup(_cleanup_exts)
+        from covey.core.process import process_identity
+
+        ident1 = process_identity(ext1.pid)
+        self.assertIsNotNone(ident1)
+        ticks1 = str(ident1["start_ticks"])
+
+        # Mismatched or invalid --start-ticks is rejected before registering.
+        bad_ticks = _run_bg_cli(["watch", str(ext1.pid), "--start-ticks", "999999999999"], self._env())
+        self.assertEqual(bad_ticks.returncode, 1)
+        self.assertIn("start-ticks", bad_ticks.stderr)
+
+        non_digit = _run_bg_cli(["watch", str(ext1.pid), "--start-ticks", "not-a-num"], self._env())
+        self.assertEqual(non_digit.returncode, 2)
+
+        ext_log = Path(self.tmp.name) / "ext1.log"
+        ext_log.write_text("step 1\n", encoding="utf-8")
+        res1 = _run_bg_cli(
+            ["watch", str(ext1.pid), "--label", "ext-1", "--log", str(ext_log),
+             "--start-ticks", ticks1, "--timeout-hook", "600", "--json"],
+            self._env(),
+        )
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+        w1 = json.loads(res1.stdout)
+        self.assertTrue(w1["ok"])
+        self.assertEqual(w1["log_path"], str(ext_log))
+        self.assertEqual(w1["timeout_hook_seconds"], 600)
+        self.assertEqual(w1["start_ticks"], ticks1)
+
+        # Register a second watch and a managed command to test list --json, stop hint and unwatch guards.
+        res2 = _run_bg_cli(["watch", str(ext2.pid), "--label", "ext-2", "--timeout-hook", "0"], self._env())
+        self.assertEqual(res2.returncode, 0, res2.stderr)
+
+        m_res = _run_bg_cli(["start", "--label", "managed-1", "--json", "--",
+                             sys.executable, "-c", "import time; time.sleep(30)"], self._env())
+        self.assertEqual(m_res.returncode, 0, m_res.stderr)
+        m_id = json.loads(m_res.stdout)["id"]
+        for entry in bg.scan_turn_bg(self.task_dir).started:
+            if entry.id == m_id:
+                self._register_cleanup(entry)
+
+        list_json = _run_bg_cli(["--json", "list"], self._env())
+        self.assertEqual(list_json.returncode, 0, list_json.stderr)
+        listed = {row["id"]: row for row in json.loads(list_json.stdout)["items"]}
+        self.assertIn(w1["id"], listed)
+        self.assertTrue(listed[w1["id"]]["log_activity"]["exists"])
+        self.assertEqual(listed[w1["id"]]["timeout_hook_seconds"], 600)
+
+        # stop on watch refuses and hints unwatch; unwatch on managed refuses and hints stop.
+        stop_w = _run_bg_cli(["stop", w1["id"]], self._env())
+        self.assertEqual(stop_w.returncode, bg_cli.REFUSED)
+        self.assertIn("unwatch", stop_w.stderr)
+
+        unwatch_m = _run_bg_cli(["unwatch", m_id], self._env())
+        self.assertEqual(unwatch_m.returncode, bg_cli.REFUSED)
+        self.assertIn("covey bg stop", unwatch_m.stderr)
+
+        # unwatch single external watch writes mark, hides from list, and leaves ext1 alive.
+        unw1 = _run_bg_cli(["unwatch", w1["id"], "--json"], self._env())
+        self.assertEqual(unw1.returncode, 0, unw1.stderr)
+        self.assertTrue(json.loads(unw1.stdout)["ok"])
+        self.assertIsNone(ext1.poll())
+        after_one = {row["id"] for row in json.loads(_run_bg_cli(["list", "--json"], self._env()).stdout)["items"]}
+        self.assertNotIn(w1["id"], after_one)
+
+        # unwatch --all cancels remaining external watch without touching ext2 or managed command.
+        unw_all = _run_bg_cli(["unwatch", "--all", "--json"], self._env())
+        self.assertEqual(unw_all.returncode, 0, unw_all.stderr)
+        unw_all_data = json.loads(unw_all.stdout)
+        self.assertEqual(len(unw_all_data["unwatched"]), 1)
+        self.assertIsNone(ext2.poll())
+        after_all = {row["id"] for row in json.loads(_run_bg_cli(["list", "--json"], self._env()).stdout)["items"]}
+        self.assertEqual(after_all, {m_id})
 
 
 if __name__ == "__main__":

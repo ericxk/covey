@@ -22,10 +22,13 @@ import os
 import pwd
 import shutil
 import tempfile
+from collections import Counter
+from collections.abc import Mapping
 from pathlib import Path
 
 SPARE = ".covey-link"  # A link being put in place of another (``relink``).
 SANDBOX_HOME_PREFIXES = ("agy-home-", "agy-scratch-", "agy-account-")
+_SKIP_LINK_NAMES = frozenset({".gemini", ".config"})
 
 
 def is_sandbox_home(home) -> bool:
@@ -35,11 +38,49 @@ def is_sandbox_home(home) -> bool:
     return any(part.startswith(SANDBOX_HOME_PREFIXES) for part in Path(str(home)).parts)
 
 
+def _linked_real_home(sandbox_dir: Path) -> Path | None:
+    """Infer a persistent backing HOME from top-level symlinks inside ``sandbox_dir`` (preserving non-passwd homes)."""
+    try:
+        entries = list(os.scandir(sandbox_dir))
+    except OSError:
+        return None
+    parents: Counter[Path] = Counter()
+    for entry in entries:
+        if (not entry.name.startswith(".") or entry.name in _SKIP_LINK_NAMES
+                or entry.name.endswith(SPARE) or not entry.is_symlink()):
+            continue
+        target: Path | None = Path(entry.path)
+        for _ in range(4):
+            try:
+                raw = os.readlink(target)
+            except OSError:
+                target = None
+                break
+            nxt = Path(raw)
+            joined = nxt if nxt.is_absolute() else (target.parent / nxt)
+            target = Path(os.path.normpath(str(joined)))
+            if not is_sandbox_home(target.parent):
+                break
+        if target is None:
+            continue
+        parent = target.parent
+        if parent == target or is_sandbox_home(parent) or not parent.is_dir():
+            continue
+        parents[parent] += 1
+    if not parents:
+        return None
+    return parents.most_common(1)[0][0]
+
+
 def real_home(home=None) -> Path:
-    """Return the user's real home, falling back to passwd when ``home`` (or ``$HOME``) is a sandbox dir."""
+    """Return the user's real home, preserving linked multi-account/custom homes and falling back to passwd."""
     candidate = os.environ.get("HOME") if home is None else str(home)
     if not is_sandbox_home(candidate):
         return Path(candidate)
+    if candidate and str(candidate).strip():
+        inferred = _linked_real_home(Path(candidate))
+        if inferred is not None:
+            return inferred
     try:
         pw_dir = pwd.getpwuid(os.getuid()).pw_dir
         if pw_dir:
@@ -47,6 +88,37 @@ def real_home(home=None) -> Path:
     except (KeyError, OSError):
         pass
     return Path.home()
+
+
+def _rebase_path(raw: str, old_home: str, new_home: str) -> str:
+    """Replace a leading ``old_home`` directory prefix in ``raw`` with ``new_home`` on path-component boundaries."""
+    if not raw:
+        return raw
+    norm = os.path.normpath(raw)
+    if norm == old_home:
+        return new_home
+    if norm.startswith(old_home + os.sep):
+        return new_home + norm[len(old_home):]
+    return raw
+
+
+def restore_sandbox_env(environ: Mapping[str, str]) -> dict[str, str]:
+    """Return a copy of ``environ`` with ephemeral sandbox HOME, XDG_CONFIG_HOME and PATH segments restored."""
+    env = dict(environ)
+    current_home = str(env.get("HOME") or "")
+    if not current_home or not is_sandbox_home(current_home):
+        return env
+    old_home = os.path.normpath(current_home)
+    new_home = str(real_home(current_home))
+    env["HOME"] = new_home
+    if old_home and old_home != new_home:
+        xdg = env.get("XDG_CONFIG_HOME")
+        if xdg:
+            env["XDG_CONFIG_HOME"] = _rebase_path(xdg, old_home, new_home)
+        path_val = env.get("PATH")
+        if path_val:
+            env["PATH"] = os.pathsep.join(_rebase_path(part, old_home, new_home) for part in path_val.split(os.pathsep))
+    return env
 
 
 def private_dir(path) -> Path:

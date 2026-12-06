@@ -292,6 +292,41 @@ class NoteTests(LeftoverCase):
         self.assertIn("本轮起了 1 条长命令在跑，结束时会叫醒这个话题。", events[0][0][3]["text"])
         self.assertIn("bg=1", log[0])
 
+    def test_a_runner_skips_registered_watch_process_in_leftovers(self):
+        watched = self.orphan([SLEEP, "65"], self.env())
+        info = procfs.stat(watched)
+        self.assertIsNotNone(info)
+        item = bg.BgCommand(
+            id="bg-556677",
+            kind=bg.KIND_WATCH,
+            label="ext-train",
+            command=(SLEEP, "65"),
+            command_text=f"{SLEEP} 65",
+            cwd=str(self.run_dir),
+            log_path="",
+            task_dir=str(self.run_dir),
+            pid=watched,
+            start_ticks=str(info.start_ticks),
+            boot_id=procfs.boot_id(),
+            pgid=0,
+            started_at=time.time(),
+        )
+        bg.write_bg_meta(bg.run_bg_dir(self.run_dir, item.id), item)
+        events, log = [], []
+        interaction = SimpleNamespace(structured_harness_event=lambda *args, **kwargs: events.append((args, kwargs)))
+        runtime = SimpleNamespace(log=log.append)
+        job = SimpleNamespace(job_id=10, tool_trace=object())
+
+        with mock.patch.dict(os.environ, {TASK_DIR_ENV: str(self.run_dir)}):
+            stop_task_leftovers(runtime, interaction, "ctx", job)
+
+        self.assertTrue(alive(watched))
+        self.assertEqual(len(events), 1, log)
+        text = events[0][0][3]["text"]
+        self.assertNotIn("留下的", text)
+        self.assertIn("本轮起了 1 条长命令在跑，结束时会叫醒这个话题。", text)
+        self.assertIn("running=0 bg=1", log[0])
+
 
 class TurnTests(LeftoverCase):
     """The turn in a runner: once the backend returns, or fails, its Harness is closed and the turn's leftovers go."""
