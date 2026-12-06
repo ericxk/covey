@@ -141,10 +141,13 @@ class CodexConsultTest(unittest.TestCase):
         pairs = dict(flags[i + 1].split("=", 1) for i in range(0, len(flags), 2))
         for key in ("features.apps", "features.plugins", "features.remote_plugin", "features.memories",
                     "memories.generate_memories", "memories.use_memories", "features.hooks", "features.goals",
-                    "features.image_generation", "features.default_mode_request_user_input"):
+                    "features.image_generation", "features.default_mode_request_user_input",
+                    "allow_login_shell", "features.shell_snapshot"):
             self.assertEqual(pairs.get(key), "false", key)  # codex-cli 0.171.0 takes a key it does not know silently.
         self.assertEqual(pairs.get("web_search"), '"disabled"')
-        self.assertEqual(appserver.server_flags(self.ctx()), ["-c", "features.default_mode_request_user_input=true"])  # As before.
+        self.assertEqual(appserver.server_flags(self.ctx()),
+                         ["-c", "features.default_mode_request_user_input=true",
+                          "-c", "allow_login_shell=false", "-c", "features.shell_snapshot=false"])
 
     def test_an_asks_request_for_the_owners_input_is_refused(self):
         sent, events = [], []
@@ -224,7 +227,8 @@ class CodexReadingTest(unittest.TestCase):
             flags = appserver.server_flags(self.ctx(**{TOOL_LIMIT: limit}))
             pairs = dict(flags[i + 1].split("=", 1) for i in range(0, len(flags), 2))
             for key in ("features.apps", "features.plugins", "features.remote_plugin", "features.memories",
-                        "memories.generate_memories", "memories.use_memories", "features.hooks"):
+                        "memories.generate_memories", "memories.use_memories", "features.hooks",
+                        "allow_login_shell", "features.shell_snapshot"):
                 self.assertEqual(pairs.get(key), "false", (limit, key))
             self.assertEqual(pairs.get("features.default_mode_request_user_input"), "true")  # Its question, as before.
             self.assertNotIn("web_search", pairs)

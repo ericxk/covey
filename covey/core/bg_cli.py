@@ -30,19 +30,23 @@ REFUSED = 3
 TAIL_LINES = 20
 TAIL_MAX_BYTES = 64 * 1024
 
-# Bash wrapper run in the detached grandchild (its own session and PGID): ``set -m`` places the target command in its
-# own process group ($!), writes that pgid, waits for completion even if the command group receives SIGKILL, and
-# atomically replaces ``exit.json`` before exiting.
+# Bash wrapper run in the detached grandchild (its own session and PGID): save the inherited log fd on fd 3 and
+# point the wrapper's own stdout/stderr at /dev/null so bash ``set -m`` job-control notifications (``[1]+  Exit N ...``)
+# never pollute ``out.log``; ``set -m`` places the target command in its own process group ($!) with stdout/stderr
+# restored to fd 3 (and fd 3 closed), writes that pgid, waits for completion even if the command group receives
+# SIGKILL, and atomically replaces ``exit.json`` before exiting.
 WRAPPER_SCRIPT = (
+    "exec 3>&1 >/dev/null 2>&1\n"
     "set -m\n"
     "dir=$1\n"
     "shift\n"
-    "\"$@\" &\n"
+    "\"$@\" 1>&3 2>&3 3>&- &\n"
     "child=$!\n"
+    "exec 3>&-\n"
     "printf '%s\\n' \"$child\" > \"$dir/.pgid.tmp.$$\" && mv -f \"$dir/.pgid.tmp.$$\" \"$dir/pgid\"\n"
-    "wait \"$child\" 2>/dev/null\n"
+    "wait \"$child\"\n"
     "rc=$?\n"
-    "now=$(date +%s 2>/dev/null || echo 0)\n"
+    "now=$(date +%s || echo 0)\n"
     "printf '{\"rc\":%d,\"ended_at\":%s}\\n' \"$rc\" \"$now\" > \"$dir/.exit.tmp.$$\" "
     "&& mv -f \"$dir/.exit.tmp.$$\" \"$dir/exit.json\"\n"
     "exit 0\n"

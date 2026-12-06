@@ -53,17 +53,21 @@ class CodexMemoriesTest(unittest.TestCase):
     def test_a_proxy_turns_server_neither_reads_nor_makes_memories_and_keeps_its_question(self):
         pairs = flag_pairs(appserver.server_flags(self.ctx(**{TOOL_LIMIT: PROXY})))
         self.assertEqual(pairs, {"features.default_mode_request_user_input": "true", "features.memories": "false",
-                                 "memories.generate_memories": "false", "memories.use_memories": "false"})
+                                 "memories.generate_memories": "false", "memories.use_memories": "false",
+                                 "allow_login_shell": "false", "features.shell_snapshot": "false"})
 
-    def test_an_ordinary_turn_has_the_question_alone_as_before(self):
-        self.assertEqual(appserver.server_flags(self.ctx()), ["-c", "features.default_mode_request_user_input=true"])
+    def test_an_ordinary_turn_has_the_question_and_local_shell_flags(self):
+        self.assertEqual(appserver.server_flags(self.ctx()),
+                         ["-c", "features.default_mode_request_user_input=true",
+                          "-c", "allow_login_shell=false", "-c", "features.shell_snapshot=false"])
 
     def test_a_gateway_models_server_neither_reads_nor_makes_memories(self):
         """T1167: a server that makes memories goes through the other threads of its CODEX_HOME as it starts and sends
         them to its own provider, a gateway for a gateway model's turn (codex-cli 0.172.0)."""
         pairs = flag_pairs(appserver.server_flags(self.ctx(model_provider="my-gateway")))
         self.assertEqual(pairs, {"features.default_mode_request_user_input": "true", "features.memories": "false",
-                                 "memories.generate_memories": "false", "memories.use_memories": "false"})
+                                 "memories.generate_memories": "false", "memories.use_memories": "false",
+                                 "allow_login_shell": "false", "features.shell_snapshot": "false"})
 
     def test_a_proxy_turns_thread_is_marked_out_of_memories_without_waiting_for_the_answer(self):
         posted = []

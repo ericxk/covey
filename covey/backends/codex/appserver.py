@@ -302,6 +302,12 @@ def device_note(ctx) -> str:
 
 
 NO_PROJECT_DOC = "project_doc_max_bytes=0"  # No AGENTS.md of the working directory or above it (``server_flags``).
+# Local turns inherit Bridge's full PATH with <数据根>/bin first (core/home.py env); Codex's default login shell
+# (allow_login_shell=true / shell_snapshot via `bash -lc`) sources /etc/profile and resets PATH on Debian/Ubuntu,
+# dropping <数据根>/bin (covey and the search/git shims) along with the service's own PATH entries. Disabling login
+# shell and its unused snapshot keeps the inherited PATH (as Claude Code and Antigravity do) without touching host
+# profile files or weakening shell_environment_policy secret exclusions.
+LOCAL_SHELL_FLAGS = ("allow_login_shell=false", "features.shell_snapshot=false")
 
 
 def server_flags(ctx) -> list:
@@ -314,9 +320,12 @@ def server_flags(ctx) -> list:
     the gateway (codex-cli 0.172.0, measured against a local fake gateway, T1167), and those it read would go there in the
     turn's own requests. A turn of a topic that keeps off
     this machine's files (``options[EXTERNAL]``) reads no project doc (``NO_PROJECT_DOC``): not the home's AGENTS.md, nor
-    one above it; the user's own in CODEX_HOME is still read."""
+    one above it; the user's own in CODEX_HOME is still read. Every local turn (not on a remote device) also adds
+    ``LOCAL_SHELL_FLAGS`` so Codex runs commands in a non-login shell and keeps Bridge's inherited ``PATH``."""
     flags = by_limit(ctx, {CONSULT: consult.FLAGS, READ: consult.READING_FLAGS, LEAD: consult.READING_FLAGS, PROXY: PROXY_FLAGS},
                      PROXY_FLAGS if ctx.options.get("model_provider") else (QUESTION_FLAG,))
+    if not device_of(ctx):
+        flags = (*flags, *LOCAL_SHELL_FLAGS)
     if ctx.options.get(EXTERNAL):
         flags = (*flags, NO_PROJECT_DOC)
     return [part for flag in flags for part in ("-c", flag)]

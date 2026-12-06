@@ -339,11 +339,53 @@ class BgCliEndToEndTest(unittest.TestCase):
         self.assertIn("line-24", res.stdout)
         self.assertNotIn("line-0\n", res.stdout)
         self.assertIn("仅显示最后 20 行", res.stdout)
+        self.assertNotIn("[1]+", res.stdout)
         snap = bg.scan_turn_bg(self.task_dir)
         self.assertEqual(len(snap.started), 1)
         self.assertEqual(snap.started[0].rc, 7)
         self.assertTrue(snap.started[0].seen)
         self.assertEqual(snap.seen_ids, (snap.started[0].id,))
+        out_lines = Path(snap.started[0].log_path).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(out_lines, [f"line-{i}" for i in range(25)])
+        tail_lines = [line for line in res.stdout.splitlines() if line.startswith("line-")]
+        self.assertEqual(tail_lines, [f"line-{i}" for i in range(5, 25)])
+
+    def test_wrapper_omits_job_control_noise_on_silent_error_missing_command_and_sigkill(self):
+        # 1. Silent non-zero exit leaves out.log completely empty (no "[1]+  Exit 7" line).
+        silent = _run_bg_cli(["start", "--label", "silent-err", "--", sys.executable, "-c", "import sys; sys.exit(7)"],
+                             self._env())
+        self.assertEqual(silent.returncode, 7, silent.stderr)
+        self.assertIn("（日志为空）", silent.stdout)
+        self.assertNotIn("[1]+", silent.stdout)
+        silent_item = [it for it in bg.scan_turn_bg(self.task_dir).started if it.label == "silent-err"][0]
+        self.assertEqual(Path(silent_item.log_path).read_text(encoding="utf-8"), "")
+
+        # 2. Command not found keeps the real shell diagnostic in out.log without job-control noise.
+        missing = _run_bg_cli(["start", "--label", "missing-cmd", "--", "covey_nonexistent_cmd_unit_test"],
+                              self._env())
+        self.assertEqual(missing.returncode, 127, missing.stderr)
+        self.assertNotIn("[1]+", missing.stdout)
+        missing_item = [it for it in bg.scan_turn_bg(self.task_dir).started if it.label == "missing-cmd"][0]
+        missing_log = Path(missing_item.log_path).read_text(encoding="utf-8")
+        self.assertIn("covey_nonexistent_cmd_unit_test", missing_log)
+        self.assertNotIn("[1]+", missing_log)
+
+        # 3. Target command inherits stdout/stderr on out.log with fd 3 closed and keeps its own PGID.
+        fd_script = (
+            "import os, sys; "
+            "fds = sorted(int(x) for x in os.listdir('/proc/self/fd') if x.isdigit()); "
+            "print('OUT_OK', flush=True); "
+            "print('ERR_OK', file=sys.stderr, flush=True); "
+            "print('HAS_FD3=' + str(3 in [f for f in fds if os.path.exists(f'/proc/self/fd/{f}')]), flush=True); "
+            "sys.exit(9)"
+        )
+        fd_res = _run_bg_cli(["start", "--label", "fd-check", "--", sys.executable, "-c", fd_script], self._env())
+        self.assertEqual(fd_res.returncode, 9, fd_res.stderr)
+        fd_item = [it for it in bg.scan_turn_bg(self.task_dir).started if it.label == "fd-check"][0]
+        self.assertGreater(fd_item.pgid, 0)
+        self.assertNotEqual(fd_item.pgid, fd_item.pid)
+        fd_log = Path(fd_item.log_path).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(fd_log, ["OUT_OK", "ERR_OK", "HAS_FD3=False"])
 
     def test_start_background_restores_sandbox_home_keeps_task_dir_and_survives_kill9_on_group(self):
         sandbox_home = Path(self.tmp.name) / "tmp" / "agy-home-deadbeef"
@@ -390,6 +432,10 @@ class BgCliEndToEndTest(unittest.TestCase):
         self.assertEqual(exit_read.status, bg.READ_OK)
         self.assertIsNotNone(exit_read.info)
         self.assertEqual(exit_read.info.rc, 137)
+        # Wrapper must not append bash job-control "[1]+  Killed ..." lines into out.log.
+        final_log = custom_log.read_text(encoding="utf-8")
+        self.assertNotIn("[1]+", final_log)
+        self.assertNotIn("Killed", final_log)
 
     def test_start_preserves_non_sandbox_custom_home(self):
         normal_home = Path(self.tmp.name) / "custom-home"

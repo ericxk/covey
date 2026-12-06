@@ -188,13 +188,16 @@ class LeadLimitTest(Case):
                              self.ctx(**{TOOL_LIMIT: LEAD}), "hi", None)
         self.assertEqual(sent["sandboxPolicy"], {"type": "readOnly"})
         flags = appserver.server_flags(self.ctx(**{TOOL_LIMIT: LEAD}))
-        self.assertEqual(flags, [part for flag in appserver.consult.READING_FLAGS for part in ("-c", flag)])
+        self.assertEqual(flags, [part for flag in (*appserver.consult.READING_FLAGS, *appserver.LOCAL_SHELL_FLAGS)
+                                 for part in ("-c", flag)])
 
     def test_the_butlers_codex_turn_is_as_before(self):
         params, _ = appserver.thread_params(self.ctx(mcp_config=BRIDGE_TOOLS), None)
         self.assertNotEqual(params["sandbox"], "read-only")
         self.assertNotIn("mcp_servers.bridge.default_tools_approval_mode", params["config"])
-        self.assertEqual(appserver.server_flags(self.ctx()), ["-c", "features.default_mode_request_user_input=true"])
+        self.assertEqual(appserver.server_flags(self.ctx()),
+                         [part for flag in (appserver.QUESTION_FLAG, *appserver.LOCAL_SHELL_FLAGS)
+                          for part in ("-c", flag)])
 
     def test_a_resumed_codex_lead_runs_in_a_home_without_the_owners_rules_and_hooks(self):
         backend = CodexBackend()

@@ -1163,3 +1163,47 @@ class CodexHandoffSummaryTests(unittest.TestCase):
         for limit in (CONSULT, LEAD, READ, PROXY):
             self.assertEqual(backend.prompt_notes(dataclasses.replace(self.ctx, options={TOOL_LIMIT: limit})), (), limit)
         self.assertEqual(backend.prompt_notes(dataclasses.replace(self.ctx, device="gpu1")), ())
+
+    def test_local_turns_disable_login_shell_and_snapshot_to_preserve_covey_bin_path(self):
+        from covey.backends.codex import appserver
+        from covey.core import home as covey_home
+        from covey.core.harness import CONSULT, EXTERNAL, LEAD, PROXY, READ, TOOL_LIMIT
+
+        cases = [
+            {},
+            {"sandbox": "danger-full-access"},
+            {"sandbox": "workspace-write"},
+            {"sandbox": "read-only"},
+            {TOOL_LIMIT: CONSULT},
+            {TOOL_LIMIT: READ},
+            {TOOL_LIMIT: LEAD},
+            {TOOL_LIMIT: PROXY},
+            {"model_provider": "gw"},
+            {EXTERNAL: {"dir": "/out", "home": "/h"}},
+        ]
+        for options in cases:
+            with self.subTest(options=options):
+                flags = appserver.server_flags(dataclasses.replace(self.ctx, options=options))
+                for flag in appserver.LOCAL_SHELL_FLAGS:
+                    self.assertIn(flag, flags)
+                    self.assertEqual(flags[flags.index(flag) - 1], "-c")
+
+        # Remote device turns do not inject hub <COVEY_DATA_HOME>/bin and keep remote login-shell settings intact.
+        remote_flags = appserver.server_flags(dataclasses.replace(self.ctx, device="gpu1", remote_workdir="/remote"))
+        for flag in appserver.LOCAL_SHELL_FLAGS:
+            self.assertNotIn(flag, remote_flags)
+
+        # End-to-end argv + env handoff through CodexBackend.run keeps <COVEY_DATA_HOME>/bin first on PATH.
+        seen = []
+        rpc = FakeRpc([finished()])
+
+        def factory(argv, cwd, env, **kwargs):
+            seen.append((argv, env))
+            return rpc
+
+        with mock.patch("covey.backends.codex.appserver.AppServer", side_effect=factory):
+            CodexBackend().run(RunRequest(dataclasses.replace(self.ctx, options={"sandbox": "workspace-write"}), "probe"))
+        argv, env = seen[0]
+        self.assertEqual(env["PATH"].split(os.pathsep)[0], str(covey_home.bin_dir()))
+        for flag in appserver.LOCAL_SHELL_FLAGS:
+            self.assertIn(flag, argv)
