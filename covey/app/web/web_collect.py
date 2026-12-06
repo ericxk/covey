@@ -2459,17 +2459,29 @@ def drafts_by_topic(files) -> dict:
 
 
 def ask_answers_by_topic(files) -> dict:
-    """{topic id: [(answered_at, answered_line), ...]} of <state>/butler-asks/ (app/butler/butler_asks.py answered):
-    one-line butler receipts saved on handover asks, sorted oldest first."""
+    """{topic id: [(at, line), ...]} of <state>/butler-asks/ (app/butler/butler_asks.py answered &
+    app/project/member_asks.py answered): lifecycle status and reply receipts saved on handover asks, sorted oldest first."""
     found = {}
     for file in files:
         record = read_object(file)
         topic = str(record.get("topic_id") or "")
+        if not topic:
+            continue
+        entries = found.setdefault(topic, [])
+        seen = {(row[1],) for row in entries}
+        for item in record.get("status_receipts") or ():
+            if not isinstance(item, dict):
+                continue
+            line = str(item.get("line") or "").strip()
+            at = float(item.get("at") or 0)
+            if line and at > 0 and (line,) not in seen:
+                seen.add((line,))
+                entries.append((at, line))
         line = str(record.get("answered_line") or "").strip()
         at = float(record.get("answered_at") or 0)
-        if topic and line and at > 0:
-            found.setdefault(topic, []).append((at, line))
-    return {topic: sorted(rows, key=lambda row: row[0]) for topic, rows in found.items()}
+        if line and at > 0 and (line,) not in seen:
+            entries.append((at, line))
+    return {topic: sorted(rows, key=lambda row: row[0]) for topic, rows in found.items() if rows}
 
 
 def parties(record) -> set:

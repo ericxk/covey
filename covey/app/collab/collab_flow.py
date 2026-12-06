@@ -113,6 +113,8 @@ GAVE_UP_LINE = ("⚠️ 协作 {short} 停了：{who} 收到答复后接着汇�
 # 交回 (``hand_back``): what the integrator's continuation opens with, the lines in the threads, its turns' note meanwhile.
 HAND_BACK_HEAD = ("[Bridge 交回] 你在任务 #{job} 里转给管家、请别的话题去做的事，{why}（协作 {short}）。用户不在场："
                   "先核对，再接着做用户要的事，把你这边和它们的结论合起来交给用户，写明哪些来自谁、依据是什么。")
+LEAD_HAND_BACK_HEAD = ("[Bridge 交回] 你在任务 #{job} 里交给本专项负责人、请同专项别的话题去做的事，{why}（协作 {short}）。用户不在场："
+                       "先核对，再接着做用户要的事，把你这边和它们的结论合起来交给用户，写明哪些来自谁、依据是什么。")
 HAND_BACK_START = "已请 {who} 去做，做完交回"
 HANDED_BACK_LINE = "↩ 这一轮的结论已交回 {asker}，它会接着合起来交给用户。"
 NONE_BACK_LINE = ("⚠️ 协作 {short}：{who} 过了 {hours} 小时还没有做完，不再等它交回；它做完的结论在它自己的话题里看，"
@@ -422,7 +424,7 @@ class Collaboration:
         self.cards.refresh(ctx, collab_id, create=False)
         return {"collab": records.view(records.read(state, collab_id))}
 
-    def hand_back(self, ctx, chat, *, root, integrator, helper, text, after=0, now=None) -> dict:
+    def hand_back(self, ctx, chat, *, root, integrator, helper, text, after=0, now=None, via="butler") -> dict:
         """交回: ``helper``, a topic the butler opened or handed work to for the topic ``integrator`` that asked it to with
         ``back`` (app/butler/butler_asks.py, app/butler/butler_topics.py link_back), answers in a turn of its own after its task ``after``,
         and its authorized reply goes back to ``integrator`` as a continuation. ``root``: the owner's message the
@@ -464,6 +466,8 @@ class Collaboration:
                     helpers=[], goal_rev=int(root.get("job_id") or 0), source=source, now=now,
                     window=collab.TOPIC_WINDOW_SECONDS)
                 current["hand_back"] = True
+                if via == "lead":
+                    current["hand_back_via"] = "lead"
             current["helpers"] = [*(current.get("helpers") or []), row]
             current["asks"] = [*(current.get("asks") or []), ask]
             return current
@@ -1025,7 +1029,8 @@ class Collaboration:
         answered = sum(1 for ask in mine if ask.get("state") in (collab.REPLIED, collab.READ))
         why = ("答复齐了" if answered == len(mine) else f"{answered} 位答复了，其余没有答复（原因见下）")
         root = record.get("root") or {}
-        head = HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD
+        head = (LEAD_HAND_BACK_HEAD if record.get("hand_back_via") == "lead"
+                else HAND_BACK_HEAD if record.get("hand_back") else REPLY_HEAD)
         rows = [head.format(job=root.get("job_id") or "?", short=record["id"][:8], why=why)]
         if root.get("words"):
             from covey.app.butler.butler_handoff import model_words

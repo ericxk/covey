@@ -100,9 +100,119 @@ def _entry(state_dir, key):
         return None
 
 
+def _owner_only_text(text: str) -> str:
+    """Keep only the owner's own words from ``text``: strip relayed non-owner notes in question answers and drop
+    attached materials (merged forwards, quoted messages, Bridge attachment blocks)."""
+    from covey.app import answers
+    from covey.app.butler import butler_handoff
+
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    if raw.lstrip().startswith(answers.ANSWER_START):
+        parts = answers.answer_parts(raw)
+        if parts:
+            kept = [body for kind, body in parts if kind in ("question", "answer", "note") and body]
+            if kept:
+                return "\n".join(kept)
+    own, _ = butler_handoff.materials("", raw)
+    return own.strip()
+
+
+def _extract_handover_owner(text: str) -> str:
+    """Extract only the owner's words from a handover prompt/message (WHOLE_HEAD or '你在 … 说：'), never the asking
+    topic's summary ('转交说明'), background, or trailing notes."""
+    from covey.app.butler import butler_asks
+
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    extracted = butler_asks.handover_words(raw)
+    if extracted == raw and raw.startswith("↪ ") and "转给管家" in raw.splitlines()[0]:
+        return ""
+    return _owner_only_text(extracted)
+
+
+def _turn_owner_sources(state_dir, job_key, project_id="") -> list[str]:
+    """Complete verified owner words carried by ``job_key`` (and its retry / owner-answered continuation chain):
+    covers direct messages, full handover text (not only the 200-char display summary), question-card supplements,
+    butler-relayed quotes on lead turns, and member-topic requests taken by a project lead. Never includes agent-written
+    handover notes, relayed non-owner notes, or attached materials."""
+    from covey.app.butler import butler_asks, butler_handoff
+    from covey.core import projects, turn_source
+    from covey.core.jobs import find_job_record
+    from covey.core.state import read_object
+
+    state = Path(state_dir)
+    _, _, chain = butler_asks.handover_chain(state, job_key)
+    if not chain:
+        owner = butler_handoff.asked(state, job_key)
+        return [owner.words] if owner.words else []
+    sources: list[str] = []
+
+    def add(value: str) -> None:
+        cleaned = str(value or "").strip()
+        if cleaned and cleaned not in sources:
+            sources.append(cleaned)
+
+    for key, rec in chain:
+        is_handover = turn_source.kind(rec) == turn_source.HANDOVER
+        owner = butler_handoff.asked(state, key)
+        said_items = getattr(owner, "said", None)
+        if not said_items:
+            raw_words = str(getattr(owner, "words", "") or "")
+            if raw_words:
+                if is_handover or (raw_words.startswith("↪ ") and "转给管家" in raw_words.splitlines()[0]):
+                    add(_extract_handover_owner(raw_words))
+                else:
+                    add(_owner_only_text(raw_words))
+        else:
+            raw_full = getattr(owner, "full", ()) or ()
+            fulls = raw_full if len(raw_full) == len(said_items) else tuple(w for w, _ in said_items)
+            for (words, _), full in zip(said_items, fulls):
+                if is_handover or (words.startswith("↪ ") and "转给管家" in words.splitlines()[0]):
+                    add(_extract_handover_owner(full))
+                    add(_extract_handover_owner(words))
+                else:
+                    if words.startswith(butler_handoff.NOTE) or full.startswith(butler_handoff.NOTE):
+                        add(_owner_only_text(butler_handoff.quoted_words(full or words)))
+                    else:
+                        add(_owner_only_text(words))
+                        if full and full != words:
+                            own, _ = butler_handoff.materials(words, full)
+                            add(_owner_only_text(own))
+        if is_handover:
+            handoff = rec.get("handoff") if isinstance(rec.get("handoff"), dict) else {}
+            add(_owner_only_text(str(handoff.get("origin_text") or "")))
+            origin = turn_source.origin(rec)
+            orig_topic, orig_mid = origin.get("topic", ""), origin.get("message_id", "")
+            asker = find_job_record(state, orig_mid) if orig_topic and orig_mid else None
+            ask_key = str((asker or {}).get("key") or "")
+            if ask_key:
+                saved = read_object(butler_asks.record_path(state, ask_key))
+                add(_owner_only_text(str(saved.get("owner_words") or "")))
+                add(_owner_only_text(butler_asks.owner_words(state, orig_topic, orig_mid, ask_key)))
+        if project_id:
+            for item in butler_asks.taken_member_asks(state, project_id, key):
+                ask_rec = item["ask"]
+                receipt = item["receipt"]
+                add(_owner_only_text(str(ask_rec.get("owner_words") or "")))
+                full_file = str(ask_rec.get("full_text_file") or "")
+                if not full_file:
+                    full_file = str(receipt.get("full_text_file") or "")
+                if full_file:
+                    content = projects.read_full_text_file(full_file)
+                    if content:
+                        add(_owner_only_text(content))
+                topic_id = str(receipt.get("thread") or "")
+                mid = str(receipt.get("message_id") or "")
+                if topic_id and mid and item["ask_key"]:
+                    add(_owner_only_text(butler_asks.owner_words(state, topic_id, mid, item["ask_key"])))
+    return sources
+
+
 def check(state_dir, job_key, basis, *, project_id="") -> tuple[str, str]:
     """(what the cards say of ``basis``, '') when it is found as the module says; ('', why not) otherwise."""
-    from covey.app.butler.butler_handoff import asked
     from covey.core.jobs import find_job_record
 
     basis = arg_text(basis, 300)
@@ -130,8 +240,8 @@ def check(state_dir, job_key, basis, *, project_id="") -> tuple[str, str]:
             return short(entry.title or entry.text), ""
     wanted = compact(re.sub(PRINCIPLE_ID.pattern + "|" + MEMORY_ID.pattern, "", basis))  # A code-like word may be a quote's.
     if len(wanted) >= SHORTEST:
-        said = asked(state_dir, job_key).words
-        sources = [said, *(str(row.get("text") or "") for row in rows), *_owner_texts(state_dir),
+        sources = [*_turn_owner_sources(state_dir, job_key, project_id=project_id),
+                   *(str(row.get("text") or "") for row in rows), *_owner_texts(state_dir),
                    *_project_lines(state_dir, project_id)]
         if any(wanted in compact(source) for source in sources if source):
             return short(basis), ""

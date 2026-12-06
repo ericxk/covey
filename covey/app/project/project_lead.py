@@ -38,6 +38,7 @@ import sys
 import time
 from pathlib import Path
 
+from covey.app.butler import butler_asks
 from covey.app.project import project_approvals, project_context
 from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
@@ -967,7 +968,7 @@ OWNER_WORDS_HEAD = "用户在专项里说过的话（最近几条，替用户答
 OWNER_PREFIXES = ("om_", WEB_PREFIX)  # The message ids of the owner's own words the Bridge took in: Feishu's, the web page's.
 OWNER_WORDS_SHOWN = 5
 OWNER_WORDS_TEXT = 240
-FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "owner_said")  # The receipts the lead looks at first.
+FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "member_ask", "owner_said")  # The receipts the lead looks at first.
 CONSULTS_SHOWN = 3  # The consults' receipts the inbox shows; the others are counted.
 
 
@@ -1195,9 +1196,35 @@ def unlock_words(entries, mine) -> str:
     return "；满足后 " + "、".join(words) if words else ""
 
 
+def _member_ask_lines(state_dir, item) -> list[str]:
+    """Structured detail lines appended under a ``member_ask`` receipt in ``inbox_block``: background, attachment paths
+    and explicit back-link note from its ``butler-asks`` record."""
+    if item.get("kind") != butler_asks.MEMBER_ASK_KIND:
+        return []
+    ask_key = str(item.get("job") or "")
+    if not ask_key:
+        return []
+    mine = read_object(butler_asks.record_path(Path(state_dir), ask_key))
+    if not mine:
+        return []
+    lines = []
+    bg = str(mine.get("background") or "").strip()
+    if bg:
+        lines.append("  补充背景：" + cut(" ".join(bg.split()), 500))
+    atts = [row for row in mine.get("attachments") or () if isinstance(row, dict) and row.get("path")]
+    if atts:
+        shown = "、".join(f"`{row['path']}`" for row in atts[:6])
+        more = f"（共 {len(atts)} 个，列前 6 个）" if len(atts) > 6 else ""
+        lines.append(f"  随附附件路径：{shown}{more}")
+    if mine.get("back") and turn_source.enabled():
+        label = topic_label_of(item)
+        lines.append(f"  交回要求：用 project_topic_start 或 project_topic_send 派出话题后，做完 Bridge 会自动把结论交回 {label}。")
+    return lines
+
+
 def inbox_block(state_dir, receipts, record) -> str:
     """The inbox as the pack says it. With 协作 on (COVEY_COLLAB=1) in groups, each in the order it came: what to look at
-    first (a 协作 gap, a question, the owner's choice or word, a start), the topics' deliveries (``thread_end``, with the
+    first (a 协作 gap, a question, the owner's choice or word, a start, a member_ask), the topics' deliveries (``thread_end``, with the
     items of the 目标检查表 a topic delivers that are not met yet), the rest, and last the consults' receipts, folded (the
     newest CONSULTS_SHOWN and a count: they wake nobody, and their integrator delivers); off, a line each as before. Either
     way the receipts the turn was not given (``Taken.left``) are counted last."""
@@ -1207,7 +1234,11 @@ def inbox_block(state_dir, receipts, record) -> str:
     left = getattr(receipts, "left", 0)
     more = f"\n另有 {left} 条较早的回执这一轮没给，下一轮接着给。" if left else ""
     if not turn_source.enabled():
-        return head + "\n" + "\n".join(map(receipt_line, receipts)) + more
+        rows = []
+        for item in receipts:
+            rows.append(receipt_line(item))
+            rows.extend(_member_ask_lines(state_dir, item))
+        return head + "\n" + "\n".join(rows) + more
     named = [{**item, "label": topic_label(state_dir, item["thread"]) or ""} if item.get("thread") and not item.get("label")
              else item for item in receipts]
     first = [item for item in named if item.get("kind") in FIRST_KINDS]
@@ -1218,8 +1249,13 @@ def inbox_block(state_dir, receipts, record) -> str:
     open_items = [item for item in entries if item["state"] not in project_checklist.MET]
     out = [head]
     if first:
-        out += ["先看：", *(receipt_line(item).replace("- ", "- ⚠️ ", 1) if item.get("kind") == collab.RECEIPT_GAP
-                            else receipt_line(item) for item in first)]
+        out.append("先看：")
+        for item in first:
+            line = receipt_line(item)
+            if item.get("kind") == collab.RECEIPT_GAP:
+                line = line.replace("- ", "- ⚠️ ", 1)
+            out.append(line)
+            out.extend(_member_ask_lines(state_dir, item))
     if ends:
         out.append(f"话题的交付和结束（{len(ends)} 条，对照目标检查表看各覆盖了哪条）：")
         for item in ends:
@@ -1286,6 +1322,44 @@ def asks_block(state_dir, record) -> str:
         questions = [q for q in row.get("questions") or () if isinstance(q, dict)]
         heads = "；".join(cut(str(q.get("header") or q.get("question") or ""), 24) for q in questions[:4])
         lines.append(f"- token={row.get('token')} · {stamp(row.get('created_at'))} 问的 {len(questions)} 题：{heads}")
+    return "\n".join(lines)
+
+
+HANDOVER_PHASE_WORDS = {
+    "queued": "排队中",
+    "running": "处理中",
+    "waiting_user": "等用户确认",
+    "done": "已处理",
+    "failed": "未完成",
+}
+
+
+def handovers_block(state_dir, record) -> str:
+    """In-flight and recent (24h) butler handovers belonging to this project (lead or member topics), with explicit
+    anti-duplication rules so the lead never opens duplicate question cards or duplicate topics while the butler is
+    still handling or waiting for confirmation."""
+    rows = butler_asks.project_handovers(state_dir, record)
+    if not rows:
+        return ""
+    lines = ["本专项近期的转交管家记录（管家正在排队、处理或等用户确认的，不要再发问题卡催促或重复开话题；已开出话题的直接跟进现有话题，确认失败了再按需由本专项接手）："]
+    for row in rows:
+        phase = str(row.get("phase") or "queued")
+        detail = row.get("detail") if isinstance(row.get("detail"), dict) else {}
+        status_text = HANDOVER_PHASE_WORDS.get(phase, phase)
+        if phase == "waiting_user":
+            headers = [str(h) for h in detail.get("headers") or () if h]
+            if headers:
+                status_text += "：「" + "；".join(headers[:2]) + "」"
+        elif phase == "done":
+            opened_text = butler_asks.format_opened_topics(detail.get("opened") or ())
+            if opened_text:
+                status_text += f"（{opened_text}）"
+        elif phase == "failed":
+            reason = str(detail.get("reason") or "").strip()
+            if reason:
+                status_text += f"（{cut(reason, 48)}）"
+        back_tag = " · 要求交回" if row.get("back") else ""
+        lines.append(f"- {row['source']} · {stamp(row.get('at'))} 转给管家 · {status_text}{back_tag} · {row['ask']}")
     return "\n".join(lines)
 
 
@@ -1379,6 +1453,9 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     asked = asks_block(state_dir, record)
     if asked:
         out.append(asked)
+    handovers = handovers_block(state_dir, record)
+    if handovers:
+        out.append(handovers)
     out.append("风格：" + "；".join(f"{name}={value}" for name, value in style.items()))
     decisions = [row for row in record.get("decisions") or () if isinstance(row, dict) and row.get("text")][-DECISIONS:]
     ids = [str(row.get("id") or row.get("at") or "") for row in decisions]

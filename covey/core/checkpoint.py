@@ -161,8 +161,8 @@ PARALLEL_RULE = (
     "改文件、提交、部署以及对外发送和提问只由你自己做。结束前等子 Agent 交回再汇总；跑几分钟以上的外部任务不让子 Agent 守着，能到点回来看就约 revisit。"
 )
 SECOND_LOOK_RULE = (
-    "- 需要换一家模型做或审时：带了“请别的话题帮忙”的用 collab_ask 问别家模型话题；带了“要管家办的事”的写 ask_butler 请管家另开只读话题；"
-    "两项都没带就在结论里写明建议换哪家看什么。"
+    "- 需要换一家模型做或审时：带了“请别的话题帮忙”的用 collab_ask 问别家模型话题；带了“要本专项负责人办的事”的写 ask_lead 请本专项负责人另开只读话题；"
+    "带了“要管家办的事”的写 ask_butler 请管家另开只读话题；都没带就在结论里写明建议换哪家看什么。"
 )
 KIND_RULE = f'每题可加 "kind"（{"、".join(ask_kinds.QUESTION_KINDS)}），不填按题面判，命中{ASK_SHORT}自动按高危算。'
 MEMBER_DEPLOY_RULE = (

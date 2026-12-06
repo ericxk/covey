@@ -266,6 +266,7 @@
 | `app/project/dispatch_cards.py` | 派发卡, when COVEY_DISPATCH_CARD=1 |
 | `app/project/lead_harness.py` | What Harness, model and budget a project's lead runs with, COVEY_PROJECTS=1 |
 | `app/project/lead_thread.py` | 负责人话题串: what a project's lead hands its topics, said in the thread under its 专项卡, one message for each call … |
+| `app/project/member_asks.py` | 专项子话题直交本专项负责人：活跃专项的子话题在用户亲发或亲答轮次里需要本专项内协作（换模型独立审视、开同专项并行子话题、请同专项话题配合并交回结果）时，直接写入本专项负责人收件箱并唤醒负责人，不绕路找顶层管家，同时保留原 … |
 | `app/project/project_approvals.py` | Deploy approvals of a project (WAVE12 C4) |
 | `app/project/project_cards.py` | 专项卡, when COVEY_PROJECTS=1 |
 | `app/project/project_clicks.py` | What the buttons of a 专项卡 run |

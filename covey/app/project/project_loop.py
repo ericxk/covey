@@ -121,7 +121,7 @@ HOUR = 3600
 DAY = 24 * HOUR  # Window for matching external topic watch notes.
 SUCCESS_ENDS = frozenset({"done", "waiting_user", "continued"})  # Lead wake-up outcomes that finished normally.
 PROGRESS_RECEIPTS = frozenset({"thread_end", "external_end", "owner_said", "collab_answered"})
-ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", "question"})
+ACTION_REQUIRED_RECEIPTS = frozenset({"stalled", "question", "member_ask"})
 # The reply of a wake-up turn reaches no one (T1261: 六成 of a lead's replies, written as a third person's report, came back
 # as its own context): a few lines of what it did and what it waits for. What the owner is to read goes by project_note.
 WAKE_TEXT = ("[Bridge 唤醒] 收件箱有新回执，用户这一轮不在。按回执决定下一步："
@@ -138,7 +138,7 @@ SAID = 600  # Characters of the owner's words in an ``owner_said`` receipt.
 RECEIPT_CHARS = project_lead.RECEIPT_CHARS  # Shared receipt budget so full-text paths are never chopped off.
 END_SUMMARY_CHARS = 600  # Characters of a member's summary kept in a ``thread_end`` receipt.
 RETOLD = ("thread",)  # Only single-topic completion recaps are suppressed when the relay already told the owner.
-ALWAYS_WAKE = ("start", "owner_choice", "question")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
+ALWAYS_WAKE = ("start", "owner_choice", "question", "member_ask")  # The receipts that wake the lead without COVEY_PROJECT_AUTOWAKE=1.
 CHOICE_RECEIPT = {
     "continue": "用户看了停住的原因（{why}），选了继续：专项已经重新开始，叫醒次数清零。接着按专项状态判断下一步。",
     "finish": "用户看了停住的原因（{why}），选了收尾：这个专项不再开新的话题。请总结做完了什么、还有什么没做完，"
@@ -153,7 +153,7 @@ BATCH_SECONDS = 20
 BATCH_STRETCH = 4  # The oldest receipt of a batch waits at most this many windows, however many keep coming.
 QUICK_SECONDS = 5  # Urgent receipts (a held question, a 协作 gap) are gathered this long (``settling``, W2-C).
 LIMIT_REST = 600  # A lead turn that failed on a limit with no retry to come: the next wake waits this long after it ended.
-OWN_WAKES = ("start", "owner_choice")  # The owner's own doing: wakes the lead once even while it waits out a limit.
+OWN_WAKES = ("start", "owner_choice", "member_ask")  # The owner's own doing: wakes the lead once even while it waits out a limit.
 RETRY_COMING = ("pending", "submitting")  # app/turns/auto_retry.py AUTO_RETRY_TRANSITIONS: the retry has not been queued yet.
 # 话题优先 (core/topic_first.py): how the lead is woken less.
 QUIET_KINDS = ("joined", "left", "asked")  # Receipts that wake nobody: the lead's next wake-up reads them.

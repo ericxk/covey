@@ -104,26 +104,30 @@ def source_of(env, request, owner) -> dict | None:
 
 
 def link_back(env, request, ctx, topic_id, *, text, after=None) -> str:
-    """交回 (T1142): the topic ``topic_id`` this call of the butler's opened or handed work to (``text``: what it was asked)
-    answers the topic whose ask the butler's turn answers, when that ask said ``back`` and 协作 is on (app/butler/butler_asks.py
-    back_of, app/collab/collab_flow.py hand_back; ``env.collab`` is None with it off). What the call's answer says of it ('' when
-    nothing is linked: no such ask, a lead's call, the asking topic itself). ``after``: the topic's latest ended task, which
+    """交回: the topic ``topic_id`` this call of the butler or a project's lead opened or handed work to (``text``: what
+    it was asked) answers the topic whose ask the turn answers, when that ask said ``back`` and 协作 is on
+    (app/butler/butler_asks.py back_of, app/collab/collab_flow.py hand_back; ``env.collab`` is None with it off).
+    A project lead only links back when responding to a member topic's ``ask_lead(back=True)`` (``via == "lead"``).
+    What the call's answer says of it ('' when nothing is linked). ``after``: the topic's latest ended task, which
     does not answer it (the topic's ended tasks now when not given); 0 for a topic just opened."""
     feature = getattr(env, "collab", None)
-    if feature is None or lead_of(env, request) is not None:
+    if feature is None:
         return ""
     from covey.app.butler import butler_asks
 
     back = butler_asks.back_of(env.state_dir, request.job_key)
     if not back or back["topic"] == topic_id:
         return ""
+    if lead_of(env, request) is not None and back.get("via") != butler_asks.TARGET_LEAD:
+        return ""
     chat = back["chat"] or env.chat()
     if after is None:
         after = max((int(row.get("job_id") or 0) for row in topic_job_records(Path(env.state_dir), topic_id, chat_id=chat)
                      if row.get("status") in ENDED), default=0)
     root = {"message_id": back["message_id"], "job_key": back["job_key"], "job_id": back["job_id"], "words": back["words"]}
+    extra_kw = {"via": butler_asks.TARGET_LEAD} if back.get("via") == butler_asks.TARGET_LEAD else {}
     found = feature.hand_back(ctx, chat, root=root, integrator=back["topic"], helper=topic_id, text=text or back["ask"],
-                              after=after)
+                              after=after, **extra_kw)
     label = topic_label(Path(env.state_dir), back["topic"]) or "发起的话题"
     if found.get("refused"):
         return f"没能约好做完交回 {label}（{found['refused']}）：回复里告诉用户结论要到这个话题里看"
@@ -306,20 +310,76 @@ def _asked_chain(state_dir, job_key) -> butler_handoff.Asked:
                                 message_id=base.message_id or latest.message_id, ids=tuple(ids), parts=tuple(parts))
 
 
+def _member_ask_payload(state_dir, job_key) -> tuple[butler_handoff.Asked, tuple, tuple]:
+    """Owner words, carried attachments and media roots from any ``member_ask`` inbox receipts taken by the lead turn
+    ``job_key`` (or its retry / owner-answered continuation chain)."""
+    from covey.app.butler import butler_asks
+    from covey.core.attachments import attachments_from_dicts, dedup_attachments
+
+    state = Path(state_dir)
+    _, _, chain = butler_asks.handover_chain(state, job_key)
+    if not chain:
+        return butler_handoff.Asked(), (), ()
+    head_rec = chain[0][1]
+    lead_topic = str(head_rec.get("topic_id") or "")
+    chat = str(head_rec.get("chat_id") or "")
+    proj = butler_asks.lead_project(state, lead_topic, chat) if butler_asks.is_lead_topic(state, lead_topic, chat) else {}
+    pid = str(proj.get("id") or "")
+    if not pid:
+        return butler_handoff.Asked(), (), ()
+    said, full, items, roots, seen = [], [], [], [state / "incoming_media"], set()
+    for k, _ in reversed(chain):
+        for row in butler_asks.taken_member_asks(state, pid, k):
+            ask_key = row["ask_key"]
+            if not ask_key or ask_key in seen:
+                continue
+            seen.add(ask_key)
+            receipt, mine = row["receipt"], row["ask"]
+            topic = str(receipt.get("thread") or "")
+            if not topic:
+                topic = str(mine.get("topic_id") or "")
+            at = float(mine.get("at") or 0)
+            if not at:
+                at = float(receipt.get("at") or 0)
+            full_text = ""
+            full_file = str(mine.get("full_text_file") or "")
+            if not full_file:
+                full_file = str(receipt.get("full_text_file") or "")
+            if full_file:
+                read_back = projects.read_full_text_file(full_file)
+                if read_back:
+                    full_text = butler_handoff.model_words(read_back)
+            if not full_text:
+                full_text = butler_handoff.model_words(str(mine.get("owner_words") or ""))
+            if full_text:
+                said.append((butler_asks.summarize_words(full_text), at))
+                full.append(full_text)
+            if topic:
+                roots.insert(0, state / "topics" / topic / "incoming_media")
+            for att in attachments_from_dicts(mine.get("attachments")):
+                items.append(att)
+    heard = butler_handoff.Asked(said=tuple(said), full=tuple(full)) if said else butler_handoff.Asked()
+    return heard, dedup_attachments(items), tuple(dict.fromkeys(roots))
+
+
 def _lead_turn_attachments(state_dir, job_key) -> tuple[tuple, tuple, bool, bool]:
     """(attachments, roots, is_wake, owner_steered) for a lead turn across its entire retry chain
-    so mid-run steer attachments and pure-text steers from any intermediate attempt are preserved."""
+    (plus any attachments carried by ``member_ask`` receipts it took) so mid-run steer attachments and
+    member-topic handover files are preserved."""
     from covey.core.attachments import dedup_attachments
 
     chain = _retry_chain(state_dir, job_key)
+    _, member_items, member_roots = _member_ask_payload(state_dir, job_key)
     if not chain:
         turn = butler_handoff.asked(state_dir, job_key)
-        return turn.attachments, turn.roots, False, len(turn.parts) > 1
+        merged = dedup_attachments((*turn.attachments, *member_items))
+        roots = tuple(dict.fromkeys((*turn.roots, *member_roots)))
+        return merged, roots, False, len(turn.parts) > 1
     turns = [butler_handoff.asked(state_dir, key) for key, _ in chain]
     wake = any(projects.wake_turn(rec) for _, rec in chain)
     steered = any(len(t.parts) > 1 for t in turns)
-    merged = dedup_attachments(item for t in turns for item in t.attachments)
-    roots = tuple(dict.fromkeys(root for t in reversed(turns) for root in t.roots))
+    merged = dedup_attachments((*(item for t in turns for item in t.attachments), *member_items))
+    roots = tuple(dict.fromkeys((*(root for t in reversed(turns) for root in t.roots), *member_roots)))
     return merged, roots, wake, steered
 
 
@@ -770,7 +830,8 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
                if pairs else Asked())
         prior = _lead_heard(state_dir, chain[1][0], seen) if len(chain) > 1 else Asked()
         if not prior.said:
-            prior = _latest_project_words(state_dir, record)
+            member_words, _, _ = _member_ask_payload(state_dir, key)
+            prior = member_words if member_words.said else _latest_project_words(state_dir, record)
         return _merge_asked(prior, ans)
     retry_hops = _retry_chain(state_dir, chain[0][0])
     if any(projects.wake_turn(rec) for _, rec in retry_hops) or projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
@@ -793,7 +854,8 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
                                       full=tuple(part.full for part in fresh_parts))
                         steered = _merge_asked(steered, _spoken(extra))
         started = next((w for _, rec in wake_hops if (w := start_words(state_dir, rec)).said), Asked())
-        combined = _merge_asked(started, steered)
+        member_words, _, _ = _member_ask_payload(state_dir, key)
+        combined = _merge_asked(member_words, started, steered)
         return combined if combined.said else _latest_project_words(state_dir, record)
     if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
@@ -832,26 +894,10 @@ def start_words(state_dir, job) -> butler_handoff.Asked:
 
 
 def handover_words(text) -> str:
-    """The owner's words of a 话题转交管家 message (app/butler/butler_asks.py ``message_text``: "↪ T12 转给管家", "你在 T12 说：…",
-    "T12 的理解：…", then his message whole after ``WHOLE_HEAD`` when it was longer): his message whole when it is there,
-    else what follows 说：; never the topic's reading, background or trailing notes. ``text`` as it is for any other message."""
-    lines = str(text or "").split("\n")
-    if not lines or not lines[0].startswith("↪ ") or "转给管家" not in lines[0]:
-        return text
-    for at, line in enumerate(lines):
-        if line.startswith("用户在 ") and "的原话全文" in line:
-            body = []
-            for after in lines[at + 1:]:
-                if after.startswith(">"):
-                    body.append(after[1:].removeprefix(" "))
-                elif body:
-                    break
-                else:
-                    body.append(after)
-                    break
-            return "\n".join(body).strip()
-    said = [line.split("说：", 1)[1] for line in lines[1:2] if line.startswith("你在 ") and "说：" in line]
-    return "\n".join(said).strip()
+    """The owner's words of a 话题转交管家 message (delegates to ``app/butler/butler_asks.py handover_words``)."""
+    from covey.app.butler import butler_asks
+
+    return butler_asks.handover_words(text)
 
 
 def _spoken(owner) -> butler_handoff.Asked:
