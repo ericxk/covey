@@ -1011,7 +1011,8 @@ def mirror_fit(record, topic="", output="", ask=None, files=None) -> Fit:
     # The turn's output first (the owner, 2026-11-22: without it the questions cannot be understood), then the question.
     # A thin rule between them (as cards/proxy_panel.py RULE), a dict of its own on each card.
     # Its 富文本块 in words (rich False): the copy's form and samples need its nodes (T884).
-    said = [*reply_shown(reply_body(output), OUTPUT_ID, label=OUTPUT_LABEL, rich=False), {"tag": "hr"}] if output else []
+    body = reply_body(output) if output else ""
+    said = [*reply_shown(body, OUTPUT_ID, label=OUTPUT_LABEL, rich=False), {"tag": "hr"}] if body else []
     words = [part for part in (words_fold(meta),) if part] if meta else []  # What he said, one line that opens.
     if settled and meta and not legacy:  # It no longer asks: "关于你 20:33 的问题", not "要你定".
         # A project's topic doing its lead's work says that still, "办负责人派的事" (cards/answer_card.py SAYS), not

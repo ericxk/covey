@@ -15,6 +15,7 @@ upload's end and a 重新上传 repaint it whole (``repaint_copy``, app/artifact
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 import json
 import time
@@ -31,7 +32,7 @@ from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, WEB_URL, ans
                                         question_card, question_element, triage_element)
 from covey.core import butler, by_line, memory_words, placement, triage, web_sync
 from covey.core.turn_source import PARTY_OWNER
-from covey.core.jobs import find_job_record
+from covey.core.jobs import find_job_record, job_field, job_key
 from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
 from covey.core.message_ref import is_feishu_message_id
@@ -291,6 +292,28 @@ class QuestionDisplay:
                 return ask
         return self.member_speaker(ctx, record, job)
 
+    @staticmethod
+    def _answer_at_top(ctx, record, place, job=None) -> bool:
+        """Whether this turn's reply was already sent straight to the chat's top level (``row.answer`` TOP):
+        the top-level question copy then leaves out ``mirror_output`` and skips ``output_apart`` so the reply
+        is not posted twice. Live and paused native questions whose body did not go to the top level keep it."""
+        if place.row.answer != placement.TOP:
+            return False
+        if record.get("native_live_question") is True or record.get("native_paused_question") is True:
+            return False
+        key = str(record.get("job_key") or "")
+        if not key and job is not None:
+            mid = str(job_field(job, "message_id") or "")
+            key = job_key(mid, job_field(job, "job_id")) if mid else ""
+        saved = find_job_record(ctx.state_dir, key) if key else None
+        if not saved and isinstance(job, Mapping):
+            saved = job
+        if not saved or saved.get("paused_question_delivery") is not None:
+            return False
+        if is_feishu_message_id(saved.get("answer_message_id")):
+            return True
+        return saved.get("delivery_ok") is True and saved.get("verified_reply_authorized") is True
+
     # The top-level copy of a 话题区's question.
     def mirror(self, ctx, record, output="", job=None, *, quiet=False):
         """Show the pending question ``record`` at the top level too, once, when its topic is a 话题区, or the butler's
@@ -299,7 +322,9 @@ class QuestionDisplay:
         it is a message of its own with a "你问" block (``job``: the turn that asks), quoting no card. Each try is one
         log line ``main relay state=… outcome=question``, as a relay's (app/butler/relay_send.py send_once). A copy that could
         not be shown gets one line in its place, saying why and where to answer (``answer_where``), unless ``quiet``: the
-        caller's 等你 relay follows and says that (app/butler/butler_relay.py after_turn)."""
+        caller's 等你 relay follows and says that (app/butler/butler_relay.py after_turn). When the turn's reply already
+        went straight to the chat's top level (``_answer_at_top``), the copy omits ``mirror_output`` and skips
+        ``output_apart``."""
         from covey.app.butler.relay_targets import area_target, ask_for
 
         chat, token = record.get("chat_id") or "", record.get("token") or ""
@@ -327,7 +352,7 @@ class QuestionDisplay:
                    if place.row.ask_block and job is not None else None)
         reply_to = "" if place.row.question_copy == placement.TOP else target["reply_to"]
         path = ctx.state_dir / "questions" / (token + ".json")
-        text = str(output or "").strip()
+        text = "" if self._answer_at_top(ctx, record, place, job) else str(output or "").strip()
         apart = len(text.encode("utf-8")) > MIRROR_OUTPUT_BYTES
         with question_card_lock(path):
             files, drawn = self.copy_files(ctx, record)

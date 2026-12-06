@@ -328,13 +328,21 @@ def question_asked(ctx, job, question, *, messenger, voice, log):
 
 def mirror_questions(delivery, *, quiet=False):
     """A waiting 话题区 turn's pending questions shown at the top level too (app/questions/question_display.py mirror), with
-    the reply it delivered above them; whether any is there now. ``quiet``: a copy that could not be shown gets no line
-    in its place, the 等你 relay that follows says where to answer (``after_turn``)."""
+    the reply it delivered above them; whether any is there now. When the turn's verified reply was already sent straight
+    to the chat's top level (``row.answer`` TOP, e.g. the butler's), the copy leaves out the output so it is not posted
+    twice. ``quiet``: a copy that could not be shown gets no line in its place, the 等你 relay that follows says where to
+    answer (``after_turn``)."""
     job, turn, ctx = delivery.job, delivery.turn, delivery.ctx
-    output = getattr(delivery, "display_text", None)  # As the topic's card shows it: without the question.
-    if output is None:
-        output = turn.verified_delivery.text if getattr(turn, "verified_delivery", None) is not None else ""
-    output = with_stage_notes(output, _stages(job))
+    row = placement.plan(ctx.state_dir, job).row
+    answer_at_top = (row.answer == placement.TOP and getattr(turn, "verified_delivery", None) is not None
+                     and not getattr(delivery, "in_place", False) and not getattr(delivery, "silent", False))
+    if answer_at_top:
+        output = ""
+    else:
+        output = getattr(delivery, "display_text", None)  # As the topic's card shows it: without the question.
+        if output is None:
+            output = turn.verified_delivery.text if getattr(turn, "verified_delivery", None) is not None else ""
+        output = with_stage_notes(output, _stages(job))
     rows = directory_store(Path(ctx.state_dir) / "questions").query(job_id=job_field(job, "job_id"),
                                                                     topic_id=job_field(job, "topic_id"), status="pending")
     shown = False
