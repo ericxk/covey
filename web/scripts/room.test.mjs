@@ -304,3 +304,23 @@ test('大厅里发给普通话题的那句（发件行）单独成组，不被�
   const groups = C.groupTurns(rows.filter((r) => r.synth !== 'project' && r.synth !== 'question'));
   assert.deepEqual(groups.map((g) => [g.owner.map((o) => o.key), g.agent?.key ?? null]), [[['ob-o9'], null], [[], `${T}:4`]]);
 });
+
+test('管家同时做几件事：其余几路的行和管家自己的同号也各配各的回答，链接里的 seq 只认管家自己那条', () => {
+  const turns = [
+    turn(B, 1, 'owner', 100),
+    { ...turn(B, 1, 'owner', 110), key: `${B}:t1-1`, track: 1, track_seq: 1 },
+    { ...turn(B, 1, 'agent', 120), key: `${B}:t1-2`, track: 1, track_seq: 2 },
+    turn(B, 2, 'agent', 130),
+  ];
+  const rows = R.buildRoom({ turns, outbox: [], snap, butler: B });
+  assert.equal(rows.find((r) => r.key === `${B}:1`).answer_key, `${B}:2`);
+  assert.equal(rows.find((r) => r.key === `${B}:t1-1`).answer_key, `${B}:t1-2`);
+  const groups = C.groupTurns(rows.filter((r) => !r.synth));
+  assert.deepEqual(groups.map((g) => [g.owner.map((o) => o.key), g.agent?.key ?? null]),
+    [[[`${B}:1`], null], [[`${B}:t1-1`], `${B}:t1-2`], [[], `${B}:2`]]);
+  // 说话人都是管家
+  assert.ok(rows.filter((r) => !r.synth).every((r) => R.speaker(r, snap, B).kind === 'butler'));
+  // ?seq=1 指管家自己的第 1 条，不是第 1 路那条
+  const hit = R.resolveRoomSeqTarget(rows, B, 1);
+  assert.equal(rows.find((r) => r.seq === hit.displaySeq).key, `${B}:1`);
+});

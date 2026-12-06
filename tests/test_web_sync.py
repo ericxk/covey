@@ -507,6 +507,50 @@ class PushTest(WebCase):
             self.assertEqual(item["rev"], web_sync.rev(item["data"]))
         self.assertEqual(self.sync.push_once(T0 + 1), 0)  # Nothing changed, nothing goes again.
 
+    def test_the_butlers_other_tracks_are_lines_of_the_butlers_conversation(self):
+        """多路并行 (core/butler_tracks.py): what the owner said to the butler and its answers on slots 1..4 were never on the page.
+        Each history line of slot k is the butler's turn ``<butler>:t<k>-<n>`` (``track``, ``track_seq``), its seq the butler's own lines
+        no later than it, so the hall shows every track's words and answers in one line of time with the butler speaking; a track is no
+        topic of its own, not even after a touch of it (its task ended), and with the switch off nothing changes."""
+        from covey.core import butler_tracks
+        self.enterContext(mock.patch.dict(os.environ, {butler_tracks.ENV: "1"}))  # Off in every test (support.UNSET_OFF), on as deployed.
+        track = butler_tracks.track_topic_id(CHAT, 1)
+
+        def lines(topic, *rows):
+            path = self.state / "topics" / topic / "history.jsonl"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("a", encoding="utf-8") as out:
+                for at, role, text, extra in rows:
+                    stamp = datetime.datetime.fromtimestamp(at).astimezone().isoformat(timespec="seconds")
+                    out.write(json.dumps({"time": stamp, "role": role, "content": text, **extra}, ensure_ascii=False) + "\n")
+
+        write_topic(self.state, topic_id=BUTLER, chat_id=CHAT, harness_id="claude", main_thread=True, workspace_name="ws1",
+                    workdir=str(self.state))
+        write_job(self.state, "k-butler-3", topic_id=BUTLER, chat_id=CHAT, job_id=3, status="done", model="opus", message_id="om_b1")
+        write_job(self.state, "k-butler-4", topic_id=BUTLER, chat_id=CHAT, job_id=4, status="done", model="opus", message_id="om_b2")
+        write_job(self.state, "k-track-5", topic_id=track, chat_id=CHAT, job_id=5, status="done", model="opus", message_id="om_t1")
+        lines(BUTLER, (T0 - 300, "user", "今天先做什么", {"message_id": "om_b1"}), (T0 - 290, "assistant", "先整理账单", {"job_id": 3}),
+              (T0 - 100, "user", "再看看日志", {"message_id": "om_b2"}), (T0 - 95, "assistant", "日志正常", {"job_id": 4}))
+        lines(track, (T0 - 200, "user", "顺便查下额度", {"message_id": "om_t1"}), (T0 - 195, "assistant", "额度还剩三成", {"job_id": 5}))
+        self.sync.push_once(T0)
+        by = {(item["type"], item["key"]): item["data"] for item in self.web.items()}
+        own = [(by[("turn", f"{BUTLER}:{n}")]["role"], by[("turn", f"{BUTLER}:{n}")]["body"]) for n in (1, 2, 3, 4)]
+        self.assertEqual(own, [("owner", "今天先做什么"), ("agent", "先整理账单"), ("owner", "再看看日志"), ("agent", "日志正常")])
+        merged = [by[("turn", f"{BUTLER}:t1-{n}")] for n in (1, 2)]
+        self.assertEqual([(turn["topic_key"], turn["role"], turn["body"], turn["seq"], turn["track"], turn["track_seq"]) for turn in merged],
+                         [(BUTLER, "owner", "顺便查下额度", 2, 1, 1), (BUTLER, "agent", "额度还剩三成", 2, 1, 2)])
+        self.assertEqual(merged[1]["job_id"], "5")
+        self.assertEqual(by[("topic", BUTLER)]["last_seq"], 4)
+        self.assertNotIn(("topic", track), by)
+        self.sync.collector.touch(track)  # Its task ended (app/turns/detached.py): the butler is built, no topic 话题未知.
+        self.sync.push_once(T0 + 1)
+        self.assertNotIn(track, [item["key"] for item in self.web.items("topic")])
+        with mock.patch.dict(os.environ, {butler_tracks.ENV: "0"}):
+            self.assertEqual(app_collect.Collector.track_turns(self.sync.collector, self.state, BUTLER, [], [T0]), [])
+            items = self.sync.collector.topic_items(self.state, CHAT, BUTLER, sorted(
+                app_collect.topic_job_records(self.state, BUTLER), key=app_collect.board_read.job_number), T0 + 2)
+        self.assertFalse([item for item in items if item["type"] == "turn" and ":t1-" in item["key"]])
+
     def test_the_butler_carries_its_session_and_a_topic_does_not(self):
         # Data contract v47 会话体检 (app/web/web_session.py): only once a turn ran on a session.
         self.topic()

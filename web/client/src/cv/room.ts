@@ -176,13 +176,14 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
   }
   const out: RoomTurn[] = [];
   for (const [key, list] of byTopic) {
-    list.sort((a: TurnView, b: TurnView) => a.seq - b.seq);
+    // 管家其余几路的行和管家自己的行可能同号（seq 是它前面管家有几条）：同号时管家自己的在前，几路按路、按那一路里的先后
+    list.sort((a: TurnView, b: TurnView) => a.seq - b.seq || (a.track ?? 0) - (b.track ?? 0) || (a.track_seq ?? 0) - (b.track_seq ?? 0));
     const lead: SnapshotProject | undefined = leads.get(key);
     list.forEach((t: TurnView, i: number) => {
       const row: RoomTurn = { ...t, topic_key: key, room_at: turnAt(t), orig_seq: t.seq };
       if (key === butler) {
         if (t.role === 'owner') {
-          const answer: TurnView | undefined = list.slice(i + 1).find((x: TurnView) => x.role !== 'owner');
+          const answer: TurnView | undefined = list.slice(i + 1).find((x: TurnView) => x.role !== 'owner' && sameTrack(x, t));
           row.route = routeWords(answer?.handed);
           row.targets = (answer?.handed ?? []).map((h: HandedTarget) => h.key);
           row.routeView = { via: 'butler', to: row.targets };
@@ -253,7 +254,8 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
     }
     out.push(row);
   }
-  out.sort((a: RoomTurn, b: RoomTurn) => a.room_at - b.room_at || (a.topic_key === b.topic_key ? a.seq - b.seq : 0));
+  out.sort((a: RoomTurn, b: RoomTurn) => a.room_at - b.room_at
+    || (a.topic_key === b.topic_key ? a.seq - b.seq || (a.track ?? 0) - (b.track ?? 0) || (a.track_seq ?? 0) - (b.track_seq ?? 0) : 0));
   return out.map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
@@ -311,8 +313,9 @@ export function resolveRoomSeqTarget(
   topicKey: string,
   rawSeq: number,
 ): RoomSeqResolution {
+  // 管家其余几路的行和管家自己的行同号，链接里的 seq 指的是管家自己那一条
   const hit: RoomTurn | undefined = roomTurns.find(
-    (t: RoomTurn) => !t.synth && t.topic_key === topicKey && (t.orig_seq ?? t.seq) === rawSeq,
+    (t: RoomTurn) => !t.synth && !t.track && t.topic_key === topicKey && (t.orig_seq ?? t.seq) === rawSeq,
   );
   if (hit) return { displaySeq: hit.seq, fetchSeq: rawSeq, loaded: true };
   return { displaySeq: null, fetchSeq: rawSeq, loaded: false };
@@ -330,9 +333,12 @@ export function roomQuestion<Q>(lead: boolean, own: { question?: Q | null; outbo
   return { question: own?.question ?? null, ops: [...mine, ...roomOutbox.filter((o: OutboxView) => !seen.has(o.op_id))] };
 }
 
-/** 一个对话（按 seq 排好）里第 i 行你说的话该配的回答：它后面第一条回答（role agent）的 key，没有就是空串 */
+/** 管家其余几路的行只和同一路的配（没有 track 的是管家自己那一路） */
+const sameTrack = (a: TurnView, b: TurnView): boolean => (a.track ?? 0) === (b.track ?? 0);
+
+/** 一个对话（按 seq 排好）里第 i 行你说的话该配的回答：它后面同一路里第一条回答（role agent）的 key，没有就是空串 */
 function answerKey(list: TurnView[], i: number): string {
-  return list.slice(i + 1).find((x: TurnView) => x.role === 'agent')?.key ?? '';
+  return list.slice(i + 1).find((x: TurnView) => x.role === 'agent' && sameTrack(x, list[i]))?.key ?? '';
 }
 
 function synth(key: string, topic: string, at: number, kind: 'project' | 'question' | 'sent', body: string): RoomTurn {

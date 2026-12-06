@@ -3,6 +3,7 @@ the page is sent; a topic of a group the page shows (``scope``, data contract v6
 
 from __future__ import annotations
 
+import bisect
 import copy
 import hashlib
 import html
@@ -23,7 +24,7 @@ from covey.app.web import web_images, web_pairing, web_room, web_said, web_sessi
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import bg, board_read, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
+from covey.core import bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
@@ -834,8 +835,14 @@ class Collector:
         (a record of a shape the build does not know, a read that failed) is left out of this look and logged once per topic and error;
         the others go on. A busy index (core/store.py Busy) ends the look: nothing of it is sent. ``sent``: the pass's (``build``); the
         topics in ``always`` are built whatever their inputs (the butler's and the leads' conversations read other topics' files); those
-        in ``hot`` (the quick look's, not acted on) may be their last build again (``build`` ``hot``)."""
+        in ``hot`` (the quick look's, not acted on) may be their last build again (``build`` ``hot``). The butler's other tracks
+        (core/butler_tracks.py slots 1..SLOTS) are built as the butler: their lines are the butler's conversation's (``track_turns``),
+        never a topic of their own (a touch of one, its task ended, built it as 话题未知 until the next pass took it off)."""
         groups, failed, kept = [], [], []
+        family = butler_tracks.family_ids(chat)
+        if len(family) > 1:
+            others = set(family[1:])
+            topics = list(dict.fromkeys(family[0] if topic in others else topic for topic in topics))
         for topic in topics:
             try:
                 seq, mine = self.build(state, chat, topic, now, None if topic in always else sent, hot=topic in hot)
@@ -1395,7 +1402,8 @@ class Collector:
         queued_items, queued_total = queued_jobs_of(
             records, active_live_job(records, questions, top_level=top_level), butler=butler, paused=paused,
         )
-        turns, count = self.turns(state, topic, records, latest, word, project, now, questions, form=form, butler=butler)
+        tracks = [(slot, track) for slot, track in enumerate(butler_tracks.family_ids(chat)[1:], 1)] if butler else []
+        turns, count = self.turns(state, topic, records, latest, word, project, now, questions, form=form, butler=butler, tracks=tracks)
         turns = [owner_turn(state, chat, turn) for turn in turns]  # Display only: the history keeps the model's words.
         self.put_ran_with(turns, records, data)
         number = int(label[1:]) if label[1:].isdigit() else 0
@@ -1467,7 +1475,8 @@ class Collector:
         if joined:
             body["joined_at"] = joined
         out = [web_sync.item("topic", topic, body)]
-        out += [web_sync.item("turn", f"{topic}:{turn['seq']}", turn) for turn in turns]
+        out += [web_sync.item("turn", f"{topic}:t{turn['track']}-{turn['track_seq']}" if turn.get("track") else f"{topic}:{turn['seq']}", turn)
+                for turn in turns]
         if not butler:
             topic_live = body["tone"] in ("running", "stuck", "queued", "waiting")
             out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn)
@@ -1687,7 +1696,7 @@ class Collector:
         self.shared.keep(self.history, topic, (stamp, rows), HISTORY_KEPT)
         return rows
 
-    def turns(self, state, topic, records, latest, word, project=None, now=0.0, questions=(), form=None, butler=False) -> tuple:
+    def turns(self, state, topic, records, latest, word, project=None, now=0.0, questions=(), form=None, butler=False, tracks=()) -> tuple:
         """([turn data with seq], number of turns in the history) for ``topic``: the newest TURNS_KEPT, and one more for the task that runs
         (its progress notes as the body), waits (for an answer, or for 开始 on the launch card ``form``: ``start_turn``) or ended without an
         answer. The newest EXTRA_TURNS answers of a task also carry its process, plan and figures (core web_turns.py). A project's lead
@@ -1762,48 +1771,8 @@ class Collector:
             if seq <= total - TURNS_KEPT:
                 continue
             turn = {"topic_key": topic, "seq": seq, **data}
-            if entry_job is not None and data.get("role") == "agent":
-                turn["job_id"] = str(entry_job.get("job_id") or "")
-                web_pairing.put_images(turn, self.images.shown(entry_job, topic, data.get("started_at"), self.now) if self.images else [])
-                files = self.artifacts(state, entry_job)
-                if files:
-                    turn["artifacts"] = files
-            if entry_job is not None:
-                extra = self.ended_extras(state, entry_job) if seq > total - EXTRA_TURNS else self.ended_figures(state, entry_job)
-                if ("steps" in extra or "progress_notes" in extra) and steps_expired(turn, self.now):
-                    extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
-                turn.update(extra)
-                self.fold_usage(state, turn, before.get(id(entry_job)) or ())
-                # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
-                # second as its end: read them from the record every time, not from the cache.
-                notes = web_turns.notes_of(entry_job)
-                if notes:
-                    turn["notes"] = notes
-                else:
-                    turn.pop("notes", None)
-            if entry_job is not None:
-                # Why it did not succeed and what next, with what the page's buttons do (web_turns.failure_of). Not of a task
-                # still running: its answer line is written once its result has gone out and before its record says so
-                # (app/turns/worker.py deliver), and a look in between read it as 没发出去.
-                fail = web_turns.failure_of(entry_job) if entry_job.get("status") not in RUNNING else None
-                if fail:
-                    turn["failure"] = fail
-                    if turn.get("role") == "agent":
-                        # The line the history has is the stop's own words (or an answer that never went out), not an answer
-                        # (data contract v10): an 官方拒绝 is no finished turn with the stop message as its conclusion.
-                        turn["status"] = "failed"
-                else:
-                    turn.pop("failure", None)
-                    if turn.get("role") == "agent" and entry_job.get("status") == "cancelled":
-                        # Only owner-cancelled turns read stopped; stops by members, leads, guards or unknown sources stay failed.
-                        turn["status"] = "stopped" if failure.is_owner_cancel(entry_job) else "failed"
-            if entry_job is not None:
-                estimate_of(entry_job, turn)
-            if entry_job is not None and wakes.get(job_key(entry_job.get("message_id"), entry_job.get("job_id"))):
-                turn["started_topics"] = wakes[job_key(entry_job.get("message_id"), entry_job.get("job_id"))]
-            if entry_job is not None and data.get("role") == "agent":
-                self.room_fields(state, turn, entry_job, butler=butler, lead=project is not None)
-                web_turns.put_source(turn, entry_job)
+            self.dress(state, topic, turn, entry_job, recent=seq > total - EXTRA_TURNS, before=before, wakes=wakes,
+                       butler=butler, lead=project is not None)
             out.append(turn)
         if job is not None:
             out.append(self.live_turn(state, topic, total + 1, job, wakes, now, butler=butler))
@@ -1832,7 +1801,82 @@ class Collector:
                         "ended_at": epoch_seconds(unstarted.get("updated_at")) or 0, "artifacts": []})
         elif form and latest is not None and (not rows or rows[-1].get("role") == "user"):
             out.append(self.start_turn(state, topic, total + 1, latest, form))
+        if tracks:
+            out += self.track_turns(state, topic, tracks, sorted(at for at, _, _ in entries))
         return out, total
+
+    def track_turns(self, state, topic, tracks, anchors) -> list:
+        """The history lines of the butler's other tracks (core/butler_tracks.py: ``tracks`` is [(slot, topic id)] of slots 1..SLOTS) as
+        lines of the butler's own conversation ``topic``, so the page shows the owner's words and the butler's answers of every track in one
+        line of time, the butler speaking. Line n of slot k is the item ``<topic>:t<k>-<n>`` (``track``, ``track_seq``; fixed, as the
+        tracks' histories only grow), its seq the number of the butler's own lines no later than it (``anchors``, their times sorted):
+        never past the butler's ``last_seq``, so the page's drop of stale turns leaves it. The newest TURNS_KEPT of each track, the whole
+        process of its newest EXTRA_TURNS, as for the butler's own. A track's task still running shows once its answer is written."""
+        out = []
+        for slot, track in tracks:
+            records = sorted(topic_job_records(state, track), key=board_read.job_number)
+            rows = self.rows(state, track)
+            if not records and not rows:
+                continue
+            entries = self.entries(rows, records, topic=topic, state=state, receipts=False)
+            total = len(entries)
+            before = web_pairing.retried(records, entries)
+            for n, (at, data, entry_job) in enumerate(entries, 1):
+                if n <= total - TURNS_KEPT:
+                    continue
+                turn = {"topic_key": topic, "seq": max(1, bisect.bisect_right(anchors, at)), **data, "track": slot, "track_seq": n}
+                self.dress(state, topic, turn, entry_job, recent=n > total - EXTRA_TURNS, before=before, wakes={}, butler=True)
+                out.append(turn)
+        return out
+
+    def dress(self, state, topic, turn, entry_job, *, recent, before, wakes, butler=False, lead=False) -> None:
+        """Put on ``turn`` (one line of ``entries``, its data already in it) what its task ``entry_job`` tells the page: the answer's task,
+        images and 产物, the process and figures (the whole process only when ``recent``: one of the newest EXTRA_TURNS), the memory notes,
+        why it did not succeed, the estimate, what a lead's wake-up started (``wakes``), the butler's and a lead's room fields and what
+        started it. ``before``: web_pairing.retried's, the earlier tries of each task. Every line of a topic is dressed the same way, the
+        butler's other tracks' too (``track_turns``)."""
+        if entry_job is not None and turn.get("role") == "agent":
+            turn["job_id"] = str(entry_job.get("job_id") or "")
+            web_pairing.put_images(turn, self.images.shown(entry_job, topic, turn.get("started_at"), self.now) if self.images else [])
+            files = self.artifacts(state, entry_job)
+            if files:
+                turn["artifacts"] = files
+        if entry_job is not None:
+            extra = self.ended_extras(state, entry_job) if recent else self.ended_figures(state, entry_job)
+            if ("steps" in extra or "progress_notes" in extra) and steps_expired(turn, self.now):
+                extra = {key: value for key, value in extra.items() if key not in ("steps", "total_steps", "progress_notes")}  # Not the cached dict: others read it.
+            turn.update(extra)
+            self.fold_usage(state, turn, before.get(id(entry_job)) or ())
+            # The memory notes are written after the turn has ended (app/memory/memory_collect.py), maybe within the same
+            # second as its end: read them from the record every time, not from the cache.
+            notes = web_turns.notes_of(entry_job)
+            if notes:
+                turn["notes"] = notes
+            else:
+                turn.pop("notes", None)
+        if entry_job is not None:
+            # Why it did not succeed and what next, with what the page's buttons do (web_turns.failure_of). Not of a task
+            # still running: its answer line is written once its result has gone out and before its record says so
+            # (app/turns/worker.py deliver), and a look in between read it as 没发出去.
+            fail = web_turns.failure_of(entry_job) if entry_job.get("status") not in RUNNING else None
+            if fail:
+                turn["failure"] = fail
+                if turn.get("role") == "agent":
+                    # The line the history has is the stop's own words (or an answer that never went out), not an answer
+                    # (data contract v10): an 官方拒绝 is no finished turn with the stop message as its conclusion.
+                    turn["status"] = "failed"
+            else:
+                turn.pop("failure", None)
+                if turn.get("role") == "agent" and entry_job.get("status") == "cancelled":
+                    # Only owner-cancelled turns read stopped; stops by members, leads, guards or unknown sources stay failed.
+                    turn["status"] = "stopped" if failure.is_owner_cancel(entry_job) else "failed"
+        if entry_job is not None:
+            estimate_of(entry_job, turn)
+        if entry_job is not None and wakes.get(job_key(entry_job.get("message_id"), entry_job.get("job_id"))):
+            turn["started_topics"] = wakes[job_key(entry_job.get("message_id"), entry_job.get("job_id"))]
+        if entry_job is not None and turn.get("role") == "agent":
+            self.room_fields(state, turn, entry_job, butler=butler, lead=lead)
+            web_turns.put_source(turn, entry_job)
 
     @staticmethod
     def start_turn(state, topic, seq, job, form) -> dict:
@@ -1900,10 +1944,11 @@ class Collector:
                    **({"sender_id": job["sender_id"]} if job.get("sender_id") else {})}
         return self._owner_entry(syn_row, job, None, topic, at, {}, answered, include_topic_root=include_topic_root)
 
-    def entries(self, rows, records, answered=None, questions=(), topic="", state=None) -> list:
+    def entries(self, rows, records, answered=None, questions=(), topic="", state=None, receipts=True) -> list:
         """[(time, turn data, job record or None)] of a topic's history lines; the job only on an assistant line. ``answered``
         (``answered``): the turns that answered a question card get its ``answers``. An owner line says who said it and
-        what the page shows of it (``said``)."""
+        what the page shows of it (``said``). With ``receipts`` the topic's handover receipts (``butler_ask_entries``) go in too:
+        not for the butler's other tracks, whose lines join the butler's own (``track_turns``)."""
         out, by_message = [], {}
         seen_mids, seen_jobs = set(), set()
         seen_owner = False
@@ -1941,7 +1986,7 @@ class Collector:
             web_pairing.put_answers(data, answered, job, False)
             out.append((at, data, job))
         base = state if state is not None else getattr(self.env, "state_dir", None)
-        if topic and base:
+        if topic and base and receipts:
             extra = self.butler_ask_entries(base, topic)
             if extra:
                 out.extend(extra)

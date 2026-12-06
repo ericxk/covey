@@ -23,10 +23,10 @@ there is no thread and no request.
   every pass built the 598 live topics again, 44-83 s and up to 277 thousand file calls warm). Each topic's read has a seq: a read older
   than what the page has of a topic is never sent after it.
   A topic's state and "做完没看" are the board's reading (core/board_read.py, app/panels/pins.py
-  board_results), not a scan of every job record each second. The butler's conversation (core/butler.py butler_topic_id; the other tracks
-  of the family and the leads are not) is one more topic item, ``kind`` "butler", number 0, title 管家, no project, never unseen: its
-  turns are its history's (the owner's top-level words, the butler's answers), looked at while its task runs, after an operation of the page
-  touched it and in the full look. A running turn's body is its progress notes as the trace file has them, each time it changes.
+  board_results), not a scan of every job record each second. The butler's conversation (core/butler.py butler_topic_id; the leads are
+  not) is one more topic item, ``kind`` "butler", number 0, title 管家, no project, never unseen: its turns are its history's (the
+  owner's top-level words, the butler's answers) and its other tracks' (core/butler_tracks.py, no topic of their own: their lines join
+  the butler's, ``track``/``track_seq``), looked at while its task runs, after an operation of the page touched it and in the full look. A running turn's body is its progress notes as the trace file has them, each time it changes.
 - A project's lead (COVEY_PROJECTS=1) is looked at the same way and is a topic of ``kind`` "lead" (title 负责人, number 0, its project's id as
   ``project_key``): the owner's words and its answers, a wake-up turn left out (its reply only when the lead meant it for the owner), and
   a line of the page's own (role event) for a member's end and for what a silent wake-up started; ``started_topics`` says which turn started

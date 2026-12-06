@@ -370,6 +370,9 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
   if (d.auto === true) out.auto = true;
   if (typeof d.event === 'string' && (TURN_EVENTS as readonly string[]).includes(d.event)) out.event = d.event as TurnEvent;
+  // 管家同时做几件事时其余几路（1–4 号槽）的行并在管家这一个对话里：第几路、那一路里的第几条
+  if (typeof d.track === 'number' && Number.isInteger(d.track) && d.track >= 1 && d.track <= 4) out.track = d.track;
+  if (typeof d.track_seq === 'number' && Number.isInteger(d.track_seq) && d.track_seq >= 1) out.track_seq = d.track_seq;
   const ran: TurnRanWith = ranWithOf(d.ran_with);
   if (Object.keys(ran).length) out.ran_with = ran;
   return out;

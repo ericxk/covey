@@ -476,6 +476,10 @@ export interface TurnView {
   auto?: boolean;
   /** v78：事件行的小类（只在 role 是 event 的行上） */
   event?: TurnEvent;
+  /** v78：管家同时做几件事时，这一行来自其余几路的哪一路（1–4），并在管家的对话里；track_seq 是它在那一路里的第几条。
+   *  这种行的 seq 是它前面管家自己有几条（和管家的行同号），排序和配对要先看路 */
+  track?: number;
+  track_seq?: number;
   /** v58：在跑的这一轮已请求停止、还没停下（同话题 progress.stopping）：这一轮的“在做”写成“正在停…” */
   stopping?: boolean;
   /** v31 新增，可选：这一轮属于哪次协作、是汇总方还是协助方 */

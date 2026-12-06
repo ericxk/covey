@@ -234,7 +234,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **从没开工的话题**：任务都没跑过、最后一个没开工就取消了（启动卡被停掉收起），推成“已停止”（`tone: cancelled`），不算空闲。
 - **等你点开始的话题**：最新的任务在等你在启动卡上点开始（启动卡还能用）时，话题是“等你”（`tone: waiting`，开了看板时 `board` 也是 waiting），`harness`、`model`、`model_name`、`workspace` 是启动卡上现在选的（点开始就用它们），不是话题等开始时先占着的绑定（回复告警卡这类消息开的话题先绑默认的 Harness 和工作区）；不带 `config`，配置由启动卡定，点了开始才能在网页上换。
 
-**管家**：私聊的管家话题推成一个话题条目（只推槽 0，[同时做几件事](butler.md#同时做几件事)的其余几路不推）。
+**管家**：私聊的管家话题推成一个话题条目。[同时做几件事](butler.md#同时做几件事)的其余几路不单推成话题，它们的历史行并进管家这一个对话：第 k 路第 n 条是管家的轮次 `<管家>:t<k>-<n>`，带 `track`（1–4）和 `track_seq`（n），`seq` 是管家自己不晚于它的行有几条（不超过管家的 `last_seq`），每路推最新 100 条；大厅里说话人都是管家，排序和配对先看路。几路里在跑的那一轮等答完才出现（数据约定 v78）。
 
 - `kind: butler`，`number` 为 0，标题“管家”，不属于专项，`unseen` 恒为 false，状态照话题的算（有任务在跑是“在做”，在等你答题是“等你”）。
 - 各轮来自它的历史：你在私聊顶层说的话（`owner`）和管家的回答（`agent`）；任务在跑时和话题一样推一条进行中的一轮。正文里照原样写 T 号，网页把 `T\d+` 链到那个话题。
@@ -817,6 +817,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **轮次可选字段 `source` 和 `auto`**：你说的那一行和回答都带。`source` 取任务记录里的轮次来源（`core/turn_source.py`：`handover`、`relay`、`lead`、`wake`、`answer`、`answer_for`、`schedule`、`bridge_wake`、`collab_ask`、`collab_reply`）；你自己说的不带。没有轮次来源的旧任务按消息 id 推断（`revisit-`、`bg-wake-` 是 `bridge_wake`，`lead-` 是 `wake`），推不出就不带。周期任务、到点回来看和长命令的叫醒、叫醒负责人这几种是 Covey 自己起的，另带 `auto: true`。
 - **Covey 写的那一行带一行 `display`**：周期任务、叫醒和话题转给管家那一轮的用户行，`display` 是一行字（回看写“到点回来看：要看什么”），记录里的原文不变。
 - **事件行可选字段 `event`**：`wake`（负责人调度）、`dispatch`（负责人派出了）、`member_end`（成员话题做完了）、`handover`（转交回执）、`collab_helper`（协助方回执）。
+- **管家其余几路并进管家对话**：轮次可选字段 `track`、`track_seq`（见上文“管家”），前端同号时管家自己的在前、几路按路和先后排，你说的话只配同一路的回答，链接里的 `?seq=` 只认管家自己那一条。
 - **大厅不拿负责人的事件行占名额**：大厅取负责人那一路时滤掉 `role` 为 `event` 的行（页面本来也不画），专项页照旧取调度行和转交回执行。
 - **前端绘制与兼容**：Covey 自己起的那一行画成对话里一行灰字，不画成你的气泡；没有 `source` 的旧行按正文开头兜底（`[Bridge 叫醒]`、`[Bridge 唤醒]`、`⏰ 周期任务`、`⚡ 周期任务`，或首行 `↪ … 转给管家`），因为更早的轮次不会再推。大厅里你说的话只配给它自己那条回答（`buildRoom` 算的 `answer_key`），管家还没答完时插进来的负责人回答或话题结论不再认领它。新字段都是可选的：旧网页忽略它们，旧 Covey 不带时网页走兜底。
 
