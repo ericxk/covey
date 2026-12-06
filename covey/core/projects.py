@@ -231,8 +231,11 @@ def update(state_dir, project_id, change, *, stamp=True) -> dict:
             transition(record, after)
         if record == before:
             return record
+        now = time.time()
+        if state not in (ACTIVE, PAUSED) and after in (ACTIVE, PAUSED):
+            record["activated_at"] = now
         if stamp:
-            record["updated_at"] = time.time()
+            record["updated_at"] = now
         write_json(path, record, ensure_ascii=False, indent=2)
         return record
 
@@ -252,7 +255,9 @@ def revive(state_dir, project_id, change) -> dict:
             raise ValueError("project was not turned back")
         change(record)
         record["state"], record["state_reason"] = PAUSED, OWNER_STOP
-        record["updated_at"] = time.time()
+        now = time.time()
+        record["updated_at"] = now
+        record["activated_at"] = now
         write_json(path, record, ensure_ascii=False, indent=2)
         return record
 

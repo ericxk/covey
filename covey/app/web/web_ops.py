@@ -385,6 +385,7 @@ class Ops:
             return self.answer_with_words(state, chat, topic, row, raw_text, attachments=attachments_block)
         if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
             projects.update(state, lead["id"], project_loop.owner_spoke)
+            avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
         op_id = str(row.get("op_id") or "").strip()
         message = PREFIX + op_id
         owner = self.runtime.owner_open_id or ""
@@ -1661,6 +1662,7 @@ class Ops:
             return "这个专项已经在做了"
         if record.get("state") == projects.DONE:
             projects.update(state, pid, project_loop.owner_spoke)
+            avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
             return "已重新打开，负责人等你的新要求"
         if record.get("state_reason") not in projects.RESUMABLE:
             raise ValueError("这个专项现在的停住原因不能由网页重开，请在飞书里处理")

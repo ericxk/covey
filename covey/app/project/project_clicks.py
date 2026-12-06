@@ -20,7 +20,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.card_publish import words
 from covey.cards.project_card import ASK_KINDS, LIB_ASK, LIB_NO, LIB_YES
 from covey.core import dispatch_records as drecords
-from covey.core import project_library, projects
+from covey.core import avatars, project_library, projects
 from covey.core.jobs import job_key
 from covey.core.locks import topic_lock
 from covey.core.state import read_object
@@ -383,6 +383,7 @@ def undo_downgrade(host, ctx, event) -> bool:
         projects.revive(state, pid, mark)
     except ValueError:  # Another click got there first.
         return say(host, ctx, event, f"专项「{name}」刚刚已经变了，没有撤销。", "project-undo-gone")
+    avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
     after_ack(lambda: say(host, ctx, event, restore(ctx, pid, name), "project-undo"))
     return True
 

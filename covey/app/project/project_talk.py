@@ -15,7 +15,7 @@ from covey.app.card_actions import form_fields
 from covey.app.card_lanes import after_ack
 from covey.app.topic_links import link_for
 from covey.cards.steer_form import TALK_KIND, TALK_SEND_KIND, project_talk_form, project_talk_sent
-from covey.core import projects, turn_source
+from covey.core import avatars, projects, turn_source
 from covey.core.card_sequence import file_card, reserve
 from covey.core.deliveries import delivery_path, read_delivery
 from covey.core.history_storage import append_history
@@ -260,6 +260,8 @@ class ProjectTalk:
                 projects.update(state, pid, project_loop.owner_spoke)
             except (KeyError, ValueError, OSError):
                 pass
+            if record.get("state") == projects.DONE:
+                avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
             self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url),
                           fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
             return

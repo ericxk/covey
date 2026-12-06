@@ -18,7 +18,7 @@ from pathlib import Path
 from covey.app.butler import butler
 from covey.app.project import project_facts
 from covey.app.butler.butler_env import arg_text, reply
-from covey.core import butler_opened, limits, project_library, project_proposals, projects, topic_first, turn_source
+from covey.core import avatars, butler_opened, limits, project_library, project_proposals, projects, topic_first, turn_source
 from covey.core.butler_opened import done
 from covey.core.jobs import find_job_record
 from covey.core.state import read_object
@@ -187,6 +187,7 @@ def _send(env, request, chat, state, text, path, token):
             projects.update(state, record["id"], project_loop.owner_spoke)
         except (KeyError, ValueError, OSError):
             return reply(False, f"专项「{name}」已收尾，重开没有成功，这次没有转。")
+        avatars.reopen_lead(state, str(record.get("chat_id") or chat), record["id"])
     joined, unjoined = take_topics(env, chat, record, request.args.get("topics"))
     # No ``topic_id``: the readers of main-thread/opened (core/butler_opened.py) take a record with one for a topic the request handed
     # on to, and the lead is not one (it is not relayed, has no T number and no thread of its own).

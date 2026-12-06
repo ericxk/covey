@@ -58,7 +58,6 @@
   "app/web/web_launch.py:launch",
   "app/web/web_login.py:WebLogin.put",
   "app/web/web_panels.py:write_join",
-  "core/avatars.py:lead_name",
   "core/avatars.py:remember_key",
   "core/backup.py:back_up",
   "core/collab_records.py:change",

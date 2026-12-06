@@ -2,9 +2,10 @@
 
 The pictures are in covey/assets/avatars/: ``butler.png`` for the butler (replace the file to change it) and ``POOL``
 for the project leads; a topic has no picture, its T number is its badge (cards/ui.py topic_badge). A lead's picture is picked once from its project id and kept in
-``<state>/avatars.json`` (``leads``: {chat: {project id: name}}): the id's stable hash picks one of the 20, a name another
-project of the same chat has is passed over for the next free one, a project that no longer exists frees its name. The
-same file holds the image keys (``keys``: {profile: {sha256 of the file: image_key}}), so a picture uploaded once is
+``<state>/avatars.json`` (``leads``: {chat: {project id: name}}, optional ``manual``: {chat: [project id, ...]}): the id's stable hash picks one of the 20, a name another
+project of the same chat has is passed over for the next free one, a project that no longer exists frees its name. When two live (active/paused) projects share a picture and
+the later or reopened one was not manually assigned via ``set_lead_name``, it automatically re-picks an active-unused (or strictly less-used) picture and refreshes the file.
+The same file holds the image keys (``keys``: {profile: {sha256 of the file: image_key}}), so a picture uploaded once is
 used again, and one whose file changed is uploaded again (feishu/avatars.py). Nothing here does network."""
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ BUTLER = "butler"
 POOL = ("G-1", "G-2", "G-3", "G-6", "G-7", "G-9",
         "M-2", "M-3", "M-5", "M-9", "M-11", "M-12",
         "sea-crab", "sea-jellyfish", "sea-octopus", "sea-puffer", "sea-sponge", "sea-starfish", "sea-turtle", "sea-whale")
+LIVE_STATES = (projects.ACTIVE, projects.PAUSED)
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "avatars"
 FILE = "avatars.json"
 
@@ -65,34 +67,143 @@ def _active_counts(state_dir, leads, exclude_pid=None) -> dict:
         if pid == exclude_pid or name not in POOL:
             continue
         rec = projects.read_record(state_dir, pid)
-        if rec and projects.state_of(rec) in (projects.ACTIVE, projects.PAUSED):
+        if rec and projects.state_of(rec) in LIVE_STATES:
             counts[name] = counts.get(name, 0) + 1
     return counts
 
 
-def lead_name(state_dir, chat_id, project_id) -> str:
-    """The name of the picture the lead of ``project_id`` has in ``chat_id`` (``pick`` the first time, then the one
-    kept in <state>/avatars.json); '' when it cannot be kept (no state directory, a file that cannot be written)."""
+def _manual_map(data) -> dict[str, list[str]]:
+    """Normalized ``manual`` map ({chat_id: [project_id, ...]}), compatible with legacy files lacking the field."""
+    raw = data.get("manual")
+    if not isinstance(raw, dict):
+        return {}
+    result: dict[str, list[str]] = {}
+    for chat, items in raw.items():
+        if not isinstance(chat, str) or not isinstance(items, list):
+            continue
+        seen: list[str] = []
+        for pid in items:
+            if isinstance(pid, str) and pid and pid not in seen:
+                seen.append(pid)
+        if seen:
+            result[chat] = seen
+    return result
+
+
+def _clean_leads(state_dir, leads: dict, exclude_pid: str) -> dict[str, str]:
+    """Keep valid avatar entries for projects other than ``exclude_pid`` whose records still exist on disk."""
+    return {
+        pid: pic for pid, pic in leads.items()
+        if pic in POOL and pid != exclude_pid and projects.read_record(state_dir, pid)
+    }
+
+
+def _prune_manual(manual_chats: dict[str, list[str]], chat_id: str, kept_leads: dict[str, str]) -> None:
+    """Drop removed projects from ``manual_chats[chat_id]`` so stale ids do not linger."""
+    kept = [pid for pid in manual_chats.get(chat_id, ()) if pid in kept_leads]
+    if kept:
+        manual_chats[chat_id] = kept
+    else:
+        manual_chats.pop(chat_id, None)
+
+
+def _write_ledger(path: Path, data: dict, chats: dict, chat_id: str, leads: dict, manual_chats: dict) -> None:
+    """Persist ``leads`` and optional ``manual`` back to ``avatars.json`` while preserving unrelated keys."""
+    updated = {**data, "leads": {**chats, chat_id: leads}}
+    if manual_chats:
+        updated["manual"] = manual_chats
+    else:
+        updated.pop("manual", None)
+    write_json(path, updated, ensure_ascii=False, indent=1)
+
+
+def _active_since(record: dict, project_id: str) -> tuple[float, str]:
+    """Deterministic seniority key for live-avatar tie-breaking: earlier active holder keeps its picture."""
+    since = 0.0
+    for field in ("created_at", "activated_at"):
+        raw = record.get(field)
+        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and float(raw) > since:
+            since = float(raw)
+    reopened = record.get("reopened")
+    if isinstance(reopened, list):
+        for row in reopened:
+            at = row.get("at") if isinstance(row, dict) else None
+            if isinstance(at, (int, float)) and not isinstance(at, bool) and float(at) > since:
+                since = float(at)
+    undo = record.get("undo")
+    used = undo.get("used_at") if isinstance(undo, dict) else None
+    if isinstance(used, (int, float)) and not isinstance(used, bool) and float(used) > since:
+        since = float(used)
+    return since, project_id
+
+
+def _needs_rebalance(state_dir, leads: dict, project_id: str, current: str, prefer_yield: bool) -> bool:
+    """Whether live project ``project_id`` shares ``current`` with an earlier (or, on reopen, any) live peer."""
+    peers = [pid for pid, pic in leads.items() if pid != project_id and pic == current]
+    if not peers:
+        return False
+    own = projects.read_record(state_dir, project_id)
+    if not own or projects.state_of(own) not in LIVE_STATES:
+        return False
+    own_key = _active_since(own, project_id)
+    for peer_id in peers:
+        peer = projects.read_record(state_dir, peer_id)
+        if not peer or projects.state_of(peer) not in LIVE_STATES:
+            continue
+        if prefer_yield or _active_since(peer, peer_id) < own_key:
+            return True
+    return False
+
+
+def _resolve_lead(state_dir, chat_id, project_id, *, create: bool, prefer_yield: bool) -> str:
     if not state_dir or not chat_id or not project_id:
         return ""
     path = Path(state_dir) / FILE
+    if not create and not path.is_file():
+        return ""
     try:
         with shared_file_lock(path):
-            data = read_object(path)
+            data = read_for_write(path)
             chats = data["leads"] if isinstance(data.get("leads"), dict) else {}
             leads = chats.get(chat_id) if isinstance(chats.get(chat_id), dict) else {}
-            if leads.get(project_id) in POOL:
-                return leads[project_id]
+            manual_chats = _manual_map(data)
+            manual_set = set(manual_chats.get(chat_id, ()))
+            current = leads.get(project_id)
+            if current in POOL:
+                if project_id in manual_set or not _needs_rebalance(state_dir, leads, project_id, current, prefer_yield):
+                    return current
+                cleaned = _clean_leads(state_dir, leads, project_id)
+                active_counts = _active_counts(state_dir, cleaned, project_id)
+                candidate = pick(project_id, set(cleaned.values()), active_counts=active_counts)
+                if candidate == current or active_counts.get(candidate, 0) >= active_counts.get(current, 0):
+                    return current
+                cleaned[project_id] = candidate
+                _prune_manual(manual_chats, chat_id, cleaned)
+                _write_ledger(path, data, chats, chat_id, cleaned, manual_chats)
+                return candidate
+            if not create:
+                return ""
             # A project that is gone (no record) lets go of its picture.
-            leads = {pid: name for pid, name in leads.items() if name in POOL and pid != project_id
-                     and projects.read_record(state_dir, pid)}
-            active_counts = _active_counts(state_dir, leads, project_id)
-            name = pick(project_id, set(leads.values()), active_counts=active_counts)
-            write_json(path, {**data, "leads": {**chats, chat_id: {**leads, project_id: name}}},
-                       ensure_ascii=False, indent=1)
+            cleaned = _clean_leads(state_dir, leads, project_id)
+            active_counts = _active_counts(state_dir, cleaned, project_id)
+            name = pick(project_id, set(cleaned.values()), active_counts=active_counts)
+            cleaned[project_id] = name
+            _prune_manual(manual_chats, chat_id, cleaned)
+            _write_ledger(path, data, chats, chat_id, cleaned, manual_chats)
             return name
     except OSError:
         return ""
+
+
+def lead_name(state_dir, chat_id, project_id) -> str:
+    """The name of the picture the lead of ``project_id`` has in ``chat_id`` (``pick`` the first time, then the one
+    kept in <state>/avatars.json, healing live collisions for non-manual projects); '' when it cannot be kept."""
+    return _resolve_lead(state_dir, chat_id, project_id, create=True, prefer_yield=False)
+
+
+def reopen_lead(state_dir, chat_id, project_id) -> str:
+    """Re-check a reopened project's cached avatar and yield if another live project already uses it."""
+    return _resolve_lead(state_dir, chat_id, project_id, create=False, prefer_yield=True)
 
 
 def set_lead_name(state_dir, chat_id, project_id, name) -> tuple[bool, str]:
@@ -106,13 +217,19 @@ def set_lead_name(state_dir, chat_id, project_id, name) -> tuple[bool, str]:
         data = read_for_write(path)
         chats = data["leads"] if isinstance(data.get("leads"), dict) else {}
         leads = chats.get(chat_id) if isinstance(chats.get(chat_id), dict) else {}
-        if leads.get(project_id) == name:
+        manual_chats = _manual_map(data)
+        chat_manual = list(manual_chats.get(chat_id, ()))
+        same_pic = leads.get(project_id) == name
+        if same_pic and project_id in chat_manual:
             return False, name
-        cleaned = {pid: pic for pid, pic in leads.items() if pic in POOL and pid != project_id
-                   and projects.read_record(state_dir, pid)}
+        cleaned = _clean_leads(state_dir, leads, project_id)
         cleaned[project_id] = name
-        write_json(path, {**data, "leads": {**chats, chat_id: cleaned}}, ensure_ascii=False, indent=1)
-        return True, name
+        if project_id not in chat_manual:
+            chat_manual.append(project_id)
+        manual_chats[chat_id] = chat_manual
+        _prune_manual(manual_chats, chat_id, cleaned)
+        _write_ledger(path, data, chats, chat_id, cleaned, manual_chats)
+        return (not same_pic), name
 
 
 def cached_key(state_dir, profile, name) -> str:

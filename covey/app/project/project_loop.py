@@ -91,7 +91,7 @@ from covey.app.panels import revisits
 from covey.app.turns import auto_retry
 from covey.app.project import lead_harness, project_context, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
-from covey.core import (board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
+from covey.core import (avatars, board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
                         turn_source, waiting)
 from covey.core.checkpoint import read_checkpoint, turn_summary
 from covey.core.history_storage import append_history
@@ -822,7 +822,10 @@ def owner_turn(state_dir, topic_id, chat_id, message_id) -> None:
         if not projects.enabled() or projects.is_wake(message_id) or not projects.is_lead_topic(state_dir, topic_id, chat_id):
             return
         found = projects.topic_project(state_dir, topic_id)
-        projects.update(state_dir, found.id, owner_spoke)
+        before = projects.read_record(state_dir, found.id)
+        updated = projects.update(state_dir, found.id, owner_spoke)
+        if before and projects.state_of(before) not in (projects.ACTIVE, projects.PAUSED):
+            avatars.reopen_lead(state_dir, str(updated.get("chat_id") or chat_id or ""), found.id)
     except (KeyError, ValueError, OSError):
         return
 

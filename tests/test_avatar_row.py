@@ -483,6 +483,144 @@ class AvatarsTest(unittest.TestCase):
         self.assertEqual("", avatars.lead_name(self.state, "", "p"))
         self.assertEqual("", avatars.lead_name(self.state, "oc_1", ""))
 
+    def _seed_project(self, pid, *, state=None, created_at=1000.0, state_reason=""):
+        from covey.core import projects
+
+        rec = projects.new_record(chat_id="oc_1", name=f"专项{pid}", project_id=pid, now=created_at)
+        if state is not None:
+            rec["state"] = state
+        if state_reason:
+            rec["state_reason"] = state_reason
+        projects.create(self.state, rec)
+        return rec
+
+    def _fill_archived_pool(self, leads, prefix="pdone"):
+        from covey.core import projects
+
+        for i, pic in enumerate(avatars.POOL):
+            pid = f"{prefix}{i:04d}"
+            self._seed_project(pid, state=projects.DONE, created_at=100.0 + i)
+            leads[pid] = pic
+
+    def test_duplicate_active_avatars_heal_by_keeping_earlier_and_repicking_later(self):
+        from covey.core import projects
+
+        leads = {}
+        self._fill_archived_pool(leads)
+        self._seed_project("polder01", state=projects.ACTIVE, created_at=1000.0)
+        self._seed_project("pnewer02", state=projects.ACTIVE, created_at=2000.0)
+        self._seed_project("pother03", state=projects.PAUSED, created_at=1500.0)
+        leads["polder01"] = "G-9"
+        leads["pnewer02"] = "G-9"
+        leads["pother03"] = "M-2"
+        # Legacy avatars.json without the optional ``manual`` field.
+        (self.state / avatars.FILE).write_text(json.dumps({"leads": {"oc_1": leads}}, ensure_ascii=False))
+
+        # Earlier active project keeps G-9; later active project heals to an active-unused avatar.
+        self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "polder01"))
+        healed = avatars.lead_name(self.state, "oc_1", "pnewer02")
+        self.assertIn(healed, avatars.POOL)
+        self.assertNotIn(healed, {"G-9", "M-2"})
+        self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "polder01"))
+        self.assertEqual(healed, avatars.lead_name(self.state, "oc_1", "pnewer02"))
+        saved = json.loads((self.state / avatars.FILE).read_text())
+        self.assertEqual("G-9", saved["leads"]["oc_1"]["polder01"])
+        self.assertEqual(healed, saved["leads"]["oc_1"]["pnewer02"])
+
+        # Same created_at tie-breaks deterministically by project id.
+        self._seed_project("ptie000a", state=projects.ACTIVE, created_at=3000.0)
+        self._seed_project("ptie000b", state=projects.ACTIVE, created_at=3000.0)
+        saved["leads"]["oc_1"]["ptie000a"] = "G-3"
+        saved["leads"]["oc_1"]["ptie000b"] = "G-3"
+        (self.state / avatars.FILE).write_text(json.dumps(saved, ensure_ascii=False))
+        self.assertEqual("G-3", avatars.lead_name(self.state, "oc_1", "ptie000a"))
+        tie_healed = avatars.lead_name(self.state, "oc_1", "ptie000b")
+        self.assertNotIn(tie_healed, {"G-9", "M-2", healed, "G-3"})
+
+        # Pool saturated (>20 active projects): stays stable on a least-used avatar without churning.
+        full_leads = {}
+        for i, pic in enumerate(avatars.POOL):
+            pid = f"pfull{i:03d}"
+            self._seed_project(pid, state=projects.ACTIVE, created_at=4000.0 + i)
+            full_leads[pid] = pic
+        self._seed_project("pextra21", state=projects.ACTIVE, created_at=5000.0)
+        full_leads["pextra21"] = "G-1"
+        (self.state / avatars.FILE).write_text(json.dumps({"leads": {"oc_1": full_leads}}, ensure_ascii=False))
+        self.assertEqual("G-1", avatars.lead_name(self.state, "oc_1", "pextra21"))
+
+    def test_reopened_archived_project_avoids_active_avatar_collision(self):
+        from covey.app.project import project_loop
+        from covey.core import projects
+
+        leads = {}
+        self._fill_archived_pool(leads)
+        # Case 1: newer archived project collides with earlier active holder on G-1.
+        self._seed_project("pkeep001", state=projects.ACTIVE, created_at=1000.0)
+        self._seed_project("preop002", state=projects.DONE, created_at=2000.0)
+        leads["pkeep001"] = "G-1"
+        leads["preop002"] = "G-1"
+        # Case 2: older archived project collides with an active project created later on M-5.
+        self._seed_project("poldd003", state=projects.DONE, created_at=500.0)
+        self._seed_project("pcurr004", state=projects.ACTIVE, created_at=1500.0)
+        leads["poldd003"] = "M-5"
+        leads["pcurr004"] = "M-5"
+        # Case 3: cancelled (downgraded) project revived to paused collides with active holder on sea-crab.
+        self._seed_project("pstay005", state=projects.ACTIVE, created_at=1200.0)
+        self._seed_project("pcanc006", state=projects.CANCELLED, created_at=800.0, state_reason=projects.DOWNGRADED)
+        leads["pstay005"] = "sea-crab"
+        leads["pcanc006"] = "sea-crab"
+        (self.state / avatars.FILE).write_text(json.dumps({"leads": {"oc_1": leads}}, ensure_ascii=False))
+
+        # While still archived, active holders keep their avatars unchanged.
+        self.assertEqual("G-1", avatars.lead_name(self.state, "oc_1", "pkeep001"))
+        self.assertEqual("M-5", avatars.lead_name(self.state, "oc_1", "pcurr004"))
+        self.assertEqual("sea-crab", avatars.lead_name(self.state, "oc_1", "pstay005"))
+
+        projects.update(self.state, "preop002", project_loop.owner_spoke)
+        reop_pic = avatars.lead_name(self.state, "oc_1", "preop002")
+        self.assertNotIn(reop_pic, {"G-1", "M-5", "sea-crab"})
+        self.assertEqual("G-1", avatars.lead_name(self.state, "oc_1", "pkeep001"))
+
+        projects.update(self.state, "poldd003", project_loop.owner_spoke)
+        old_reop_pic = avatars.lead_name(self.state, "oc_1", "poldd003")
+        self.assertNotIn(old_reop_pic, {"G-1", "M-5", "sea-crab", reop_pic})
+        self.assertEqual("M-5", avatars.lead_name(self.state, "oc_1", "pcurr004"))
+
+        projects.revive(self.state, "pcanc006", lambda data: None)
+        revived_pic = avatars.reopen_lead(self.state, "oc_1", "pcanc006")
+        self.assertNotIn(revived_pic, {"G-1", "M-5", "sea-crab", reop_pic, old_reop_pic})
+        self.assertEqual("sea-crab", avatars.lead_name(self.state, "oc_1", "pstay005"))
+        saved = json.loads((self.state / avatars.FILE).read_text())
+        self.assertEqual(revived_pic, saved["leads"]["oc_1"]["pcanc006"])
+
+    def test_manual_avatar_is_recorded_and_protected_from_auto_rewrite(self):
+        from covey.app.project import project_loop
+        from covey.core import projects
+
+        self._seed_project("pfirst01", state=projects.ACTIVE, created_at=1000.0)
+        self._seed_project("psecnd02", state=projects.ACTIVE, created_at=2000.0)
+        self._seed_project("pthird03", state=projects.ACTIVE, created_at=3000.0)
+        (self.state / avatars.FILE).write_text(json.dumps({
+            "leads": {"oc_1": {"pfirst01": "G-9", "psecnd02": "M-2", "pthird03": "G-9"}},
+        }, ensure_ascii=False))
+
+        # Explicit change via set_lead_name records manual protection even when colliding with an earlier project.
+        self.assertEqual((True, "G-9"), avatars.set_lead_name(self.state, "oc_1", "psecnd02", "G-9"))
+        saved = json.loads((self.state / avatars.FILE).read_text())
+        self.assertIn("psecnd02", saved.get("manual", {}).get("oc_1", []))
+        self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "psecnd02"))
+        self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "pfirst01"))
+
+        # Confirming an already-held picture also locks it into manual without reporting a picture change.
+        self.assertEqual((False, "G-9"), avatars.set_lead_name(self.state, "oc_1", "pthird03", "G-9"))
+        self.assertEqual((False, "G-9"), avatars.set_lead_name(self.state, "oc_1", "pthird03", "G-9"))
+        self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "pthird03"))
+
+        # Manual protection survives archive and reopen.
+        projects.set_state(self.state, "psecnd02", projects.DONE)
+        projects.update(self.state, "psecnd02", project_loop.owner_spoke)
+        self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "psecnd02"))
+
 
 class UploadTest(unittest.TestCase):
     def setUp(self):
