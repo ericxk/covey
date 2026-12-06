@@ -228,3 +228,47 @@ test('专项负责人转交管家回执：负责人对话页保留全部状态�
   assert.match(convSrc, /isHandoverReceipt\(g\.agent\)/u);
   assert.match(convSrc, /<HandoverLine\b/u);
 });
+
+// 回答上面那一行“回你哪句”（docs/ui.md U30）：按归属对上，不串人
+import { replyExcerpt, replyRefs } from '../client/src/cv/replyRef.ts';
+
+const said = (key, topic, at, body, extra = {}) => ({ key, seq: at, role: 'owner', status: 'done', body, job_id: null, started_at: at, ended_at: at, artifacts: [], topic_key: topic, ...extra });
+const answer = (key, topic, at) => ({ key, seq: at, role: 'assistant', status: 'done', body: '好', job_id: 'j' + key, started_at: at, ended_at: at + 1, artifacts: [], topic_key: topic });
+
+test('回你哪句：大厅按话题对，隔着别人的几条也不串人', () => {
+  const groups = [
+    { owner: [said('o1', B, 100, '帮我看看昨天的部署'), said('o2', L, 110, '> 引用的一段\n专项现在卡在哪')], agent: answer('a1', B, 120) },
+    { owner: [], agent: answer('a2', L, 130) },
+  ];
+  const refs = replyRefs(groups, (t) => t.topic_key ?? '');
+  assert.deepEqual(refs.get('a1'), { kind: 'reply', at: 100, text: '帮我看看昨天的部署' });
+  assert.deepEqual(refs.get('a2'), { kind: 'reply', at: 110, text: '专项现在卡在哪' });
+});
+
+test('回你哪句：就在那句正下面不写，回过以后又来一轮写同步进展，没说过话的不写', () => {
+  const groups = [
+    { owner: [], agent: answer('a0', T, 90) },
+    { owner: [said('o1', T, 100, '开工')], agent: answer('a1', T, 110) },
+    { owner: [], agent: answer('a2', T, 200) },
+  ];
+  const refs = replyRefs(groups, () => T);
+  assert.equal(refs.has('a0'), false);
+  assert.equal(refs.has('a1'), false);
+  assert.deepEqual(refs.get('a2'), { kind: 'sync', at: 200 });
+});
+
+test('回你哪句：负责人、管家转来的话和群里同事说的不算你说的，回的是他们那句时不写', () => {
+  const groups = [
+    { owner: [said('o1', L, 100, '原话'), said('o2', L, 105, '转来的', { by: 'butler' })], agent: answer('a1', L, 110) },
+    { owner: [said('o3', L, 120, '同事说的', { by: 'member' })], agent: answer('a2', L, 130) },
+  ];
+  const refs = replyRefs(groups, () => L);
+  assert.deepEqual(refs.get('a1'), { kind: 'reply', at: 100, text: '原话' });
+  assert.equal(refs.has('a2'), false);
+});
+
+test('回你哪句：摘前 24 个字，去掉引用、代码、图和链接网址', () => {
+  assert.equal(replyExcerpt('> 别人的话\n看 [T12](covey:abc) 的 `日志` ![图](x.png)'), '看 T12 的 日志');
+  assert.equal(replyExcerpt('一二三四五六七八九十一二三四五六七八九十一二三四五六'), '一二三四五六七八九十一二三四五六七八九十一二三四…');
+  assert.equal(replyExcerpt('```\ncode\n```'), '');
+});

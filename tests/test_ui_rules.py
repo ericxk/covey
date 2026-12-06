@@ -1217,25 +1217,28 @@ class DayQuotaTableTest(unittest.TestCase):
 
 
 class HallBriefTest(unittest.TestCase):
-    """U30: in the 大厅 and a project's 对话 the butler's and a lead's answer over BRIEF_MIN characters shows its first
-    paragraph (one that only heads or opens with a colon takes the next along, a lead's lines of where work went stay
-    whole) and 展开全文 · N 字; a topic's page shows its answers whole."""
+    """U30: in the 大厅 and a project's 对话 the butler's and a lead's answer over BRIEF_MIN (1200) characters shows its
+    opening conclusion plus first section points (~320-400 chars, never breaking mid-list or leaving a bare heading) and
+    展开剩余全文 · 约 N 字 (disappearing cleanly once expanded); each answer binds an exact replyRef anchor without mixing
+    speakers; a topic's page shows its answers whole."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
-    def test_the_room_folds_long_answers_to_their_first_paragraph(self):
+    def test_the_room_folds_long_answers_to_their_first_section(self):
         brief = (self.WEB_CV / "answerBrief.ts").read_text(encoding="utf-8")
-        self.assertIn("export const BRIEF_MIN = 400;", brief)
+        self.assertIn("export const BRIEF_MIN = 1200;", brief)
         self.assertIn("const isOpener = (block: string): boolean => /[：:]\\s*$/.test(block.trim());", brief)
         self.assertIn("const isRoute = (block: string): boolean => block.split('\\n').every((line: string) => /^\\s*(→|->)\\s*\\S/.test(line));", brief)
         turn = (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8")
         self.assertIn("const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);", turn)
-        self.assertIn("{whole ? '收起' : `展开全文 · ${folded.total} 字`}", turn)
+        self.assertIn("展开剩余全文 · 约 {aboutChars(folded.rest)} 字", turn)
+        self.assertIn('data-testid="reply-ref"', turn)
 
     def test_only_the_room_folds(self):
         room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
         self.assertEqual(room.count("                          brief\n"), 1)  # The room's AgentTurn alone.
-        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} />",
+        self.assertIn("replyRefs(", room)
+        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} />",
                       (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) does not.
 
 class RoleRulesPageTest(unittest.TestCase):
@@ -1309,6 +1312,10 @@ class QuietLookTest(unittest.TestCase):
         self.assertIn("const detail = rows.filter((r) => r.label !== '改动');", foot)
         self.assertIn("{change ? rowOf(change) : null}", foot)
         self.assertIn("<b>完成标准</b>", foot)
+        self.assertIn('data-testid="afoot-more-sheet"', foot)
+        conv_c = self.read("conversation-c.css")
+        self.assertIn(".cv .conv .msg .afoot", conv_c)
+        self.assertIn("border-top: 1px solid var(--line)", conv_c)
 
 class RailTabsTest(unittest.TestCase):
     """U33: a topic's page on a computer as the owner's chosen sample B has it (2026-12-02): one main button at the head's right

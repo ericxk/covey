@@ -1,12 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Search, Users } from 'lucide-react';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { TOPIC } from '@shared/collab';
 import { candidates, mentionInfo, searchCandidates, type Candidate } from './collab';
 import { requestMention } from './mentionEnv';
 import { Who } from './RoomBits';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
+import { Sheet } from './m/Sheet';
 import './collab.css';
 
 /** 没搜的时候“最近话题”列几个 */
@@ -17,6 +19,7 @@ const RECENT = 12;
  * 点一位就在输入框光标处插入一枚 @ 胶囊（交给 Conversation 的输入框）。N 是管家加没结束的专项的负责人。
  */
 export const MemberMenu: React.FC = () => {
+  const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const [open, setOpen] = useState<boolean>(false);
   const [q, setQ] = useState<string>('');
@@ -30,17 +33,18 @@ export const MemberMenu: React.FC = () => {
     setQ('');
   }, []);
   const popStyle = useFloatingPop({
-    open,
+    open: open && desktop,
     triggerRef: box,
     popRef: pop,
     width: 340,
     estHeight: 420,
     align: 'right',
+    enabled: desktop,
     onClose: close,
   });
   useEffect(() => {
-    if (open) field.current?.focus();
-  }, [open]);
+    if (open && desktop) field.current?.focus();
+  }, [open, desktop]);
   const people: Candidate[] = list.filter((c: Candidate) => c.role !== TOPIC);
   const shown: Candidate[] = q.trim() ? searchCandidates(list, q, 40) : [...people, ...list.filter((c: Candidate) => c.role === TOPIC).slice(0, RECENT)];
   const groups: { name: string; rows: Candidate[] }[] = [
@@ -54,6 +58,28 @@ export const MemberMenu: React.FC = () => {
     close();
   };
   if (!snap) return null;
+  const menuContent: React.ReactNode = (
+    <>
+      <label className="mm-search">
+        <Search />
+        <input ref={field} value={q} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQ(e.target.value)} placeholder="搜索成员、T 号或话题标题" aria-label="找成员" />
+      </label>
+      <div className="mm-list">
+        {groups.length ? groups.map((g: { name: string; rows: Candidate[] }) => (
+          <div className="mm-grp" key={g.name}>
+            <div className="mm-gh">{g.name}</div>
+            {g.rows.map((c: Candidate) => (
+              <button type="button" className={`mm-row${c.dim ? ' dim' : ''}`} key={c.key} onClick={() => pick(c)} data-key={c.key}>
+                <Who info={mentionInfo(c.key, snap, butler)} />
+                <span className="mm-t">{c.role === TOPIC ? c.title : ''}</span>
+                <span className="mm-s t3">{c.role === TOPIC ? c.state : c.dim ? '收起了' : ''}</span>
+              </button>
+            ))}
+          </div>
+        )) : <p className="t3 mm-none">未找到匹配成员或话题</p>}
+      </div>
+    </>
+  );
   return (
     <div className="mm" ref={box}>
       <button
@@ -67,7 +93,7 @@ export const MemberMenu: React.FC = () => {
       >
         <Users /><span className="mm-lbl">成员</span><span className="mm-n">{people.length}</span>
       </button>
-      {open
+      {open && desktop
         ? createPortal(
             <div
               ref={pop}
@@ -77,28 +103,16 @@ export const MemberMenu: React.FC = () => {
               data-testid="member-pop"
               style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 340, zIndex: 70, visibility: 'hidden' }}
             >
-              <label className="mm-search">
-                <Search />
-                <input ref={field} value={q} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setQ(e.target.value)} placeholder="搜索成员、T 号或话题标题" aria-label="找成员" />
-              </label>
-              <div className="mm-list">
-                {groups.length ? groups.map((g: { name: string; rows: Candidate[] }) => (
-                  <div className="mm-grp" key={g.name}>
-                    <div className="mm-gh">{g.name}</div>
-                    {g.rows.map((c: Candidate) => (
-                      <button type="button" className={`mm-row${c.dim ? ' dim' : ''}`} key={c.key} onClick={() => pick(c)} data-key={c.key}>
-                        <Who info={mentionInfo(c.key, snap, butler)} />
-                        <span className="mm-t">{c.role === TOPIC ? c.title : ''}</span>
-                        <span className="mm-s t3">{c.role === TOPIC ? c.state : c.dim ? '收起了' : ''}</span>
-                      </button>
-                    ))}
-                  </div>
-                )) : <p className="t3 mm-none">未找到匹配成员或话题</p>}
-              </div>
+              {menuContent}
             </div>,
             portalRoot(),
           )
         : null}
+      {!desktop ? (
+        <Sheet open={open} onClose={close} title={`成员（${people.length}）`} className="mm-sheet">
+          {menuContent}
+        </Sheet>
+      ) : null}
     </div>
   );
 };

@@ -1,0 +1,1011 @@
+/* 手机端对话流、输入区、过程卡、富文本与弹层样式（第 5 批独占 @layer phone / @layer state）。
+   所有尺寸、间距、圆角、层级与安全区均读 tokens.css 令牌；不写裸 vh，不直接读 env(safe-area-*)，不加底部浮标抬高。 */
+
+@layer phone {
+  /* 1. 方案 C 手机端字阶与列宽（大厅/专项轻卡净宽 ≥ 348px；普通话题满宽带净宽 ≥ 370px） */
+  .cv.m .conv .mdans .prose {
+    font-size: 14px;
+    line-height: 1.56;
+  }
+  .cv.m .conv .mdans p {
+    margin: 0 0 8px;
+    line-height: 1.56;
+  }
+  .cv.m .conv .mdans h1,
+  .cv.m .conv .mdans h2 {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.45;
+    margin: 10px 0 4px;
+  }
+  .cv.m .conv .mdans h3 {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.45;
+    margin: 8px 0 4px;
+  }
+  .cv.m .conv .mdans h4,
+  .cv.m .conv .mdans h5,
+  .cv.m .conv .mdans h6 {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+    margin: 8px 0 4px;
+  }
+  .cv.m .conv .mdans li {
+    margin: 2px 0;
+    line-height: 1.56;
+  }
+  .cv.m .conv.conv-room .feed {
+    padding: 12px 8px 16px;
+  }
+  .cv.m .conv.conv-room .feed .msg {
+    margin: 10px 0 12px;
+    padding: 10px 12px 8px;
+    border-radius: 12px;
+  }
+  .cv.m .conv.conv-topic .feed {
+    padding: 12px 12px 16px;
+  }
+  .cv.m .conv.conv-topic .feed .msg {
+    margin: 12px 0 16px;
+  }
+  .cv.m .conv.conv-topic .msg > .who {
+    margin: 0 -12px 8px;
+    padding: 6px 12px;
+    border-radius: 0;
+  }
+  .cv.m .conv .feed .um {
+    margin: 20px 0 10px auto;
+  }
+  .cv.m .conv .feed .um + .um {
+    margin-top: 6px;
+  }
+
+  /* 2. 关闭 a11y.css 密集组透明 ::after 扩区，统一改为真实 ≥44px 触控尺寸 + ≥8px 间距 */
+  .cv.m :is(
+    .afoot-copy,
+    .afoot-more,
+    .afoot-crit,
+    .brief-more,
+    .rm-act,
+    .rm-qbtn,
+    .rm-rhead,
+    .rm-invite,
+    .mdk-copy,
+    .mdk-wrap,
+    .mdt-copy,
+    .mdt-zoom,
+    .fold,
+    .chip,
+    .mm-btn,
+    .cfg-btn,
+    .ps-chev,
+    .ps-chip,
+    .ps-fold-btn,
+    .ps-more-btn,
+    .ps-trunc-btn,
+    .ps-tpill,
+    .ps-tbox-hd,
+    .ps-srow,
+    .mcomp-bar .pl,
+    .mcomp-bar .send,
+    .mcomp-bar .stopb,
+    .mcomp-bar .cp-qbtn,
+    .qc button
+  )::after {
+    content: none;
+  }
+
+  /* 3. 话题与管家手机 3 槽顶栏与 ⋯ 面板 */
+  .cv.m .mtop h1 .a-tbadge {
+    vertical-align: middle;
+    margin-right: 6px;
+  }
+  .cv.m .mtop-more {
+    position: relative;
+    min-width: var(--hit);
+    height: var(--hit);
+    padding: 0 8px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--t1);
+    cursor: pointer;
+    flex: none;
+  }
+  .cv.m .mtop-more svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
+  .cv.m .mtop-more-dot {
+    min-width: 16px;
+    height: 16px;
+    padding: 0 4px;
+    border-radius: var(--r-pill);
+    background: var(--accent-bg);
+    border: 1px solid color-mix(in srgb, var(--a1) 35%, transparent);
+    color: var(--accent-t);
+    font-size: 11px;
+    font-weight: 600;
+    line-height: 14px;
+    text-align: center;
+    flex: none;
+  }
+  .cv.m .tm-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 0 0 12px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid var(--line);
+  }
+  .cv.m .tm-meta-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .cv.m .tm-meta-sub {
+    font-size: 12px;
+    line-height: 1.5;
+    color: var(--t3);
+    overflow-wrap: anywhere;
+  }
+  .cv.m .tm-sess {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: var(--hit);
+    padding: 4px 0;
+  }
+  .cv.m .tm-sess-lbl {
+    font-size: 13px;
+    color: var(--t2);
+    font-weight: 500;
+  }
+  .cv.m .tm-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .cv.m .tm-item {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: 100%;
+    min-height: var(--hit);
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--s2);
+    color: var(--t1);
+    font-size: 14px;
+    font-weight: 500;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .cv.m .tm-item.pri {
+    border-color: color-mix(in srgb, var(--a1) 45%, var(--line));
+    background: var(--accent-bg);
+    color: var(--accent-t);
+  }
+  .cv.m .tm-item:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  .cv.m .tm-item svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    color: var(--t2);
+  }
+  .cv.m .tm-item.pri svg {
+    color: var(--accent-t);
+  }
+  .cv.m .tm-item-tx {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
+  .cv.m .tm-item-sub {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--t3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cv.m .tm-item-val {
+    padding: 2px 8px;
+    border-radius: var(--r-pill);
+    background: var(--s3);
+    color: var(--t2);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .cv.m .tm-sec {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+  }
+  .cv.m .tm-sec-h {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--t3);
+    margin: 0 0 8px;
+  }
+  .cv.m .tm-rounds {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .cv.m .tm-round {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-height: var(--hit);
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-sm);
+    background: var(--s1);
+    color: var(--t1);
+    font-size: 13px;
+    text-align: left;
+    cursor: pointer;
+  }
+  .cv.m .tm-round b {
+    flex: none;
+    font-weight: 600;
+    color: var(--t2);
+  }
+  .cv.m .tm-round span {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--t2);
+  }
+  .cv.m .tm-rename-box {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px 12px;
+    border: 1px solid var(--a1);
+    border-radius: var(--r-md);
+    background: var(--s1);
+  }
+  .cv.m .tm-rename-box .rn-edit {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+  }
+  .cv.m .tm-rename-box .rn-input {
+    width: 100%;
+    min-height: var(--hit);
+    font-size: 16px;
+    padding: 8px 10px;
+  }
+  .cv.m .bt-sheet-seg {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-bottom: 12px;
+  }
+  .cv.m .bt-sheet-seg button {
+    min-height: var(--hit);
+    padding: 0 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--s2);
+    color: var(--t2);
+    font-size: 14px;
+    font-weight: 500;
+    cursor: pointer;
+  }
+  .cv.m .bt-sheet-seg button.on {
+    border-color: var(--a1);
+    background: var(--accent-bg);
+    color: var(--accent-t);
+    font-weight: 600;
+  }
+
+  /* 4. 手机单行 60px 紧凑输入底座（预留左端 44×44 切换圆钮挂载槽，无 --badge-lift 底部抬高） */
+  .cv.m .mdock {
+    padding: 8px 10px;
+    border-top: 1px solid var(--line);
+    background: var(--bg);
+    gap: 6px;
+  }
+  .cv.m:not(.notabs) .mdock {
+    padding-bottom: calc(8px + var(--tabbar-h) + var(--sa-b));
+  }
+  .cv.m .mdock .mcroute:empty,
+  .cv.m .mdock .mcchip:empty,
+  .cv.m .mdock .mcatts:empty {
+    display: none;
+  }
+  .cv.m.notabs .mcomp {
+    margin-bottom: 0;
+  }
+  .cv.m .mcomp {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    gap: 8px;
+  }
+  .cv.m .mcomp-slot:empty {
+    display: none;
+  }
+  .cv.m .mcomp-slot:not(:empty) {
+    flex: none;
+    width: var(--hit);
+    height: var(--hit);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cv.m .mcomp .mcomp-bar {
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: flex-end;
+    gap: 4px;
+    min-height: var(--hit);
+    padding: 0 4px 0 12px;
+    border-radius: 22px;
+    border: 1px solid color-mix(in srgb, var(--line2) 45%, transparent);
+    background: var(--s2);
+  }
+  .cv.m .mcomp:focus-within .mcomp-bar {
+    border-color: color-mix(in srgb, var(--a1) 55%, var(--line2));
+  }
+  /* 平台浮标未关且 Home 条不够高时，在单行内右侧横向让位，零纵向高度损耗 */
+  .cv.m.has-plat-badge .mcomp .mcomp-bar {
+    margin-right: clamp(0px, calc((32px - var(--sa-b)) * 100), 104px);
+    padding-right: 4px;
+  }
+  .cv.m .mcomp .mcomp-bar .cp-left {
+    position: absolute;
+    width: 0;
+    height: 0;
+    overflow: hidden;
+    opacity: 0;
+    pointer-events: none;
+  }
+  .cv.m .mcomp .mcomp-bar .in {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: var(--hit);
+    padding: 0;
+    display: flex;
+    align-items: center;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .cv.m .mcomp .mcomp-bar .in textarea,
+  .cv.m .mcomp .mcomp-bar .in .cp-richbox {
+    width: 100%;
+    min-height: var(--hit);
+    max-height: 112px;
+    font-size: var(--fs-input);
+    line-height: 24px;
+    padding: 10px 0;
+    margin: 0;
+    color: var(--t1);
+    box-sizing: border-box;
+  }
+  .cv.m .mcomp .mcomp-bar .cp-right {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+    padding: 0;
+  }
+  .cv.m .mcomp .mcomp-bar .pl {
+    width: var(--hit);
+    height: var(--hit);
+    padding: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--t2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .cv.m .mcomp .mcomp-bar .pl svg {
+    width: 18px;
+    height: 18px;
+  }
+  .cv.m .mcomp .mcomp-bar .stopb,
+  .cv.m .mcomp .mcomp-bar .cp-qbtn.m {
+    height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 10px;
+    border-radius: var(--r-pill);
+    font-size: 13px;
+    flex: none;
+  }
+  /* 发送钮真实热区 44×44px，内嵌 34×34px 实心视觉圆钮，防热区不足且紧致贴合 44px 胶囊 */
+  .cv.m .mcomp .mcomp-bar .send {
+    width: var(--hit);
+    height: var(--hit);
+    padding: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .cv.m .mcomp .mcomp-bar .send .send-ic {
+    width: 34px;
+    height: 34px;
+    border-radius: var(--r-pill);
+    background: var(--btn-pri);
+    color: var(--btn-pri-ink);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+  .cv.m .mcomp .mcomp-bar .send:disabled .send-ic {
+    opacity: 0.35;
+  }
+  .cv.m .mcomp .mcomp-bar .send svg {
+    width: 17px;
+    height: 17px;
+  }
+  .cv.m .mdock .mcroute {
+    margin: 0;
+    padding: 0;
+  }
+  .cv.m .mdock .mcchip {
+    margin: 0;
+  }
+  .cv.m .mdock .mcatts {
+    margin: 0;
+  }
+  .cv.m .mdock .rm-x {
+    width: var(--hit);
+    height: var(--hit);
+  }
+  .cv.m .mdock .rm-pick {
+    min-height: var(--hit);
+  }
+
+  /* 换配置抽屉（.cfg-pop.sheet）：用 --app-h 和 --sa-b，主确认键靠左、取消紧跟，彻底避开右下角浮标区 */
+  .cv.m .cfg-scrim {
+    z-index: var(--z-mask);
+  }
+  .cv.m .cfg-pop.sheet {
+    z-index: var(--z-sheet);
+    max-height: calc(var(--app-h, 100dvh) - 48px);
+    padding: 16px 16px 0;
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    padding: 10px 0 calc(12px + var(--sa-b));
+    justify-content: flex-start;
+    gap: 8px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot .cfg-note {
+    order: -2;
+    flex: 1 0 100%;
+    margin: 0 0 2px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot .btn {
+    flex: 0 0 auto;
+    min-width: 96px;
+    height: var(--hit);
+    padding: 0 16px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-foot [data-testid="switch-confirm"] {
+    order: -1;
+    min-width: 112px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-busy-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+    margin-bottom: 10px;
+    border-radius: var(--r-sm);
+    background: var(--wait-bg);
+    color: var(--wait);
+    font-size: 13px;
+  }
+  .cv.m .cfg-pop.sheet .cfg-busy-bar .btn {
+    min-height: var(--hit);
+    padding: 0 12px;
+  }
+
+  /* 5. 回答尾栏 AnswerFoot：单行「用时 · 复制 · 转交 · ⋯」，真实 44px 高、间距 ≥8px、零溢出零互撞 */
+  .cv.m .afoot {
+    gap: 6px;
+  }
+  .cv.m .afoot-row {
+    width: 100%;
+    align-items: center;
+  }
+  .cv.m .afoot-sum .afoot-bits {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    max-width: 100%;
+    overflow: visible;
+  }
+  .cv.m .afoot-sum .afoot-bits > span::before {
+    display: none;
+  }
+  .cv.m .afoot-took {
+    font-size: 12px;
+    color: var(--t3);
+    margin-right: auto;
+    font-variant-numeric: tabular-nums;
+  }
+  .cv.m .afoot-copy,
+  .cv.m .afoot-more,
+  .cv.m .afoot-crit {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    height: auto;
+    padding: 0 10px;
+    margin-left: 0;
+    border-radius: var(--r-sm);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+  }
+  .cv.m .afoot-mbtn {
+    width: var(--hit);
+    height: var(--hit);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--t3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    flex: none;
+  }
+  .cv.m .afoot-mbtn svg {
+    width: 16px;
+    height: 16px;
+  }
+  .cv.m .afoot-sheet-sec {
+    margin-top: 12px;
+    padding-top: 12px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .cv.m .afoot-sheet-row {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 13px;
+    line-height: 1.5;
+    color: var(--t2);
+  }
+  .cv.m .afoot-sheet-row b {
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--t3);
+  }
+  .cv.m .afoot-sheet-mems {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 4px;
+  }
+  .cv.m .afoot-sheet-mems a {
+    display: flex;
+    align-items: center;
+    min-height: var(--hit);
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    background: var(--s2);
+    color: var(--accent-t);
+    font-size: 13px;
+    text-decoration: none;
+  }
+
+  /* 6. 浮动胶囊 ↓ 回到最新：贴底右置、--z-float、柔和背板 */
+  .cv.m .to-latest {
+    left: auto;
+    right: 12px;
+    bottom: 12px;
+    transform: none;
+    z-index: var(--z-float);
+    height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 16px;
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--s1) 92%, transparent);
+    border: 1px solid var(--line2);
+    color: var(--t1);
+    font-size: 13px;
+    box-shadow: var(--shadow-sm);
+  }
+  .cv.m .to-latest.to-unread {
+    border-color: color-mix(in srgb, var(--a1) 45%, var(--line2));
+    color: var(--accent-t);
+  }
+
+  /* 7. 展开全文、过程轻条、引用按钮与派活胶囊：真实 ≥44px 热区、零互撞 */
+  .cv.m .conv .brief-more {
+    min-height: var(--hit);
+    padding: 0 12px;
+  }
+  .cv.m .conv .msg > .fold:not(.livefold) {
+    min-height: var(--hit);
+    padding: 0 10px;
+  }
+  .cv.m .conv.conv-topic .msg > .fold:not(.livefold) {
+    min-height: var(--hit);
+    padding: 0 8px 0 10px;
+  }
+  .cv.m .conv .msg > .who .rm-qbtn {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 10px;
+  }
+  .cv.m .conv .msg .chips {
+    gap: 8px;
+  }
+  .cv.m .conv .msg .chips .chip {
+    min-height: var(--hit);
+    padding: 6px 12px;
+    border-radius: var(--r-sm);
+  }
+  .cv.m .rm-rhead {
+    min-height: var(--hit);
+    padding: 8px 10px;
+  }
+  .cv.m .rm-acts {
+    gap: 8px;
+    padding: 4px 10px 8px 20px;
+  }
+  .cv.m .rm-act {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 10px;
+  }
+  .cv.m .cb-head {
+    min-height: var(--hit);
+  }
+  .cv.m .cb-stop {
+    min-height: var(--hit);
+  }
+  .cv.m .cb-line,
+  .cv.m .cb-rline {
+    gap: 8px;
+  }
+  .cv.m .um-quote-toggle {
+    min-height: var(--hit);
+  }
+  .cv.m .afiles-h {
+    min-height: var(--hit);
+  }
+
+  /* 8. 问题卡 Question.tsx：取消 55vh 内层双滚动，选项与按钮真实 ≥44px、间距 ≥8px */
+  .cv.m .qc {
+    max-height: none;
+    overflow: visible;
+  }
+  .cv.m .qc .qh {
+    gap: 8px;
+  }
+  .cv.m .qc .qh button {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 8px;
+  }
+  .cv.m .qc .opts {
+    gap: 8px;
+  }
+  .cv.m .qc .opt {
+    height: auto;
+    min-height: var(--hit);
+    padding: 10px 12px;
+  }
+  .cv.m .qc .q-lesser {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .cv.m .qc .q-lesser .btn,
+  .cv.m .qc .qf .btn {
+    min-height: var(--hit);
+    padding: 0 12px;
+  }
+  .cv.m .qc .qf {
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .cv.m .qc .qa {
+    font-size: var(--fs-input);
+  }
+
+  /* 9. 过程流 Waterfall.tsx：标题与折叠箭头同行右对齐、单行轻切换、长命令按词换行、恢复手机 .ps-wait 胶囊 */
+  .cv.m .ps-head {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    padding: 6px 10px;
+  }
+  .cv.m .ps-head-top {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+    min-width: 0;
+  }
+  .cv.m .ps-head-main {
+    min-height: var(--hit);
+    flex: 1 1 auto;
+    min-width: 0;
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .cv.m .ps-chev {
+    width: var(--hit);
+    height: var(--hit);
+    margin-left: auto;
+    flex: none;
+  }
+  .cv.m .ps-wait {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+  }
+  .cv.m .ps-actions {
+    margin-left: 0;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    width: 100%;
+  }
+  .cv.m .ps-chip,
+  .cv.m .ps-fold-btn,
+  .cv.m .ps-more-btn,
+  .cv.m .ps-trunc-btn,
+  .cv.m .ps-tpill,
+  .cv.m .ps-tbox-hd {
+    min-height: var(--hit);
+    padding: 0 12px;
+  }
+  .cv.m .ps-fold-row,
+  .cv.m .ps-ch-more,
+  .cv.m .wf-trunc-acts {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+  }
+  .cv.m .ps-srow {
+    min-height: var(--hit);
+    padding: 8px 6px;
+    grid-template-columns: 16px minmax(0, 1fr) 48px minmax(48px, max-content);
+  }
+  .cv.m .ps-sname {
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+  .cv.m .ps-sdet {
+    margin: 4px 0 8px 8px;
+  }
+
+  /* 10. 表格 MdTable.tsx 与代码块 RichBody.tsx：轻工具条放上方不压表头，全屏弹窗列宽 min(13em, 48vw) + HScroll */
+  .cv.m .mdt {
+    margin: 8px 0 12px;
+  }
+  .cv.m .mdt::before,
+  .cv.m .mdt::after {
+    display: none;
+  }
+  .cv.m .mdt-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-bottom: 4px;
+  }
+  .cv.m .mdt-bar .mdt-copy,
+  .cv.m .mdt-bar .mdt-zoom {
+    position: static;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    width: auto;
+    min-width: var(--hit);
+    height: var(--hit);
+    padding: 0 12px;
+    border-radius: var(--r-sm);
+    border: 1px solid var(--line);
+    background: var(--s2);
+    color: var(--t2);
+    font-size: 12px;
+    opacity: 1;
+  }
+  .cv.m .mdt-bar .mdt-zoom svg,
+  .cv.m .mdt-bar .mdt-copy svg {
+    width: 14px;
+    height: 14px;
+  }
+  .cv.m .mdt td {
+    max-width: min(13em, 48vw);
+    overflow-wrap: break-word;
+  }
+  .cv.m .mdt-modal {
+    z-index: var(--z-viewer);
+    padding: 0;
+  }
+  .cv.m .mdt-panel {
+    width: 100%;
+    min-width: 0;
+    height: var(--app-h, 100dvh);
+    max-height: var(--app-h, 100dvh);
+    padding-top: var(--sa-t);
+    padding-bottom: var(--sa-b);
+    border-radius: 0;
+    border: 0;
+  }
+  .cv.m .mdt-head {
+    min-height: 46px;
+    padding: 0 8px 0 16px;
+  }
+  .cv.m .mdt-head .mdt-head-acts .mdt-copy {
+    display: inline-flex;
+    height: var(--hit);
+    padding: 0 12px;
+  }
+  .cv.m .mdt-close {
+    width: var(--hit);
+    height: var(--hit);
+  }
+  .cv.m .mdt-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 12px;
+  }
+  .cv.m .mdt-body td,
+  .cv.m .mdt-body th {
+    max-width: min(13em, 48vw);
+    overflow-wrap: break-word;
+    white-space: normal;
+  }
+  .cv.m .mdk-h {
+    padding: 0 4px 0 10px;
+    min-height: var(--hit);
+  }
+  .cv.m .mdk-acts {
+    gap: 8px;
+  }
+  .cv.m .mdk-wrap,
+  .cv.m .mdk-copy {
+    min-height: var(--hit);
+    min-width: var(--hit);
+    padding: 0 10px;
+    font-size: 12px;
+  }
+
+  /* 11. 管家成员抽屉 MemberMenu.tsx（走统一 Sheet 原语） */
+  .cv.m .mm-btn {
+    min-width: var(--hit);
+    height: var(--hit);
+    padding: 0 10px;
+    border-radius: var(--r-md);
+  }
+  .cv.m .mm-sheet .mm-search {
+    padding: 0 0 10px;
+    margin-bottom: 8px;
+  }
+  .cv.m .mm-sheet .mm-search input {
+    min-height: var(--hit);
+    font-size: var(--fs-input);
+  }
+  .cv.m .mm-sheet .mm-list {
+    padding: 0;
+    overflow-x: hidden;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .cv.m .mm-sheet .mm-grp {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    min-width: 0;
+  }
+  .cv.m .mm-sheet .mm-row {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    min-height: var(--hit);
+    height: auto;
+    padding: 8px 10px;
+    border-radius: var(--r-sm);
+    font-size: 14px;
+    overflow: hidden;
+  }
+  .cv.m .mm-sheet .mm-row .who {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+  }
+  .cv.m .mm-sheet .mm-row .who-n {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* 12. 对话流内其余零星触控目标（总览轮次跳转、失败技术详情折叠行）补足 44px 热区 */
+  .cv.m .conv .a-ov .a-lnk {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--hit);
+    padding: 0 4px;
+  }
+  .cv.m .conv .a-fail details > summary {
+    min-height: var(--hit);
+    display: flex;
+    align-items: center;
+  }
+}
+
+@layer state {
+  /* 飞书键盘态（402×432）：压紧输入底座上下距并去掉底栏避让，净阅读高稳超 260px */
+  .cv.m.kb-open .mdock,
+  .cv.m.kb-open:not(.notabs) .mdock {
+    padding: 4px 8px;
+    gap: 4px;
+  }
+  .cv.m.kb-open .mcomp {
+    margin-bottom: 0;
+  }
+  .cv.m.kb-open .mcomp .mcomp-bar .in {
+    padding: 0;
+  }
+  .cv.m.kb-open .mcomp .mcomp-bar .in textarea,
+  .cv.m.kb-open .mcomp .mcomp-bar .in .cp-richbox {
+    padding: 10px 0;
+    max-height: 92px;
+  }
+  .cv.m.kb-open .g-member-note {
+    display: none;
+  }
+}

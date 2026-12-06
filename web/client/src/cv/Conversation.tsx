@@ -10,7 +10,7 @@ import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { seenToken } from '../data/topicSeen';
 import { sendQuiet } from './sendOp';
-import { markSeenSent, setDraft } from '@client/src/lib/conv-store';
+import { markSeenSent, getDraft, setDraft } from '@client/src/lib/conv-store';
 import { ageMs, dateDividerLabel, dayKey, fmtDur, loadErrorText, shortWhen } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
 import { Dot, useTick } from './ui';
@@ -41,6 +41,9 @@ import { type Mark } from './jumpMarks';
 import * as U from './unread';
 import './images.css';
 import './unread.css';
+import './conversation-c.css';
+import './m/conversation.css';
+import { replyRefs, type ReplyRef } from './replyRef';
 import { buildRoom, isHandoverReceipt, onlyButler, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
 import { ProjectEvent, QuestionRow, RelayTurn, RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
 import { CollabBlock, CollabReceipt } from './CollabBits';
@@ -110,7 +113,9 @@ export const Conversation: React.FC<{
   hold?: boolean;
   /** v61：网页上只能看的话题（群里的话题，ops 里没有 say）：不画输入框，画这一块；问题卡照样画，选项点不动 */
   readonly?: React.ReactNode;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly }) => {
+  /** 手机页头 ⋯ 菜单触发「请人一起看」：每次递增在输入框末尾补 @ 拉起成员候选 */
+  inviteSignal?: number;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0 }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const webContract: number | undefined = useWebContract();
@@ -244,6 +249,10 @@ export const Conversation: React.FC<{
     prevGroups.current = st;
     return st;
   }, [rows]);
+  const replyMap: Map<string, ReplyRef> = useMemo(
+    () => replyRefs(groups, room ? (t: TurnView) => t.topic_key ?? '' : () => topicKey),
+    [groups, room, topicKey],
+  );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
   const { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab } = useFeedWindow({
     topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, userAt, hold, loaded, paneActive, turns, location, syncLatest, setHl,
@@ -394,6 +403,14 @@ export const Conversation: React.FC<{
     return () => io.disconnect();
   }, [room?.lead, askMounted, hold, paneActive, leadAskKey]);
 
+  const prevInviteRef = useRef<number>(inviteSignal);
+  useEffect(() => {
+    if (inviteSignal <= prevInviteRef.current) return;
+    prevInviteRef.current = inviteSignal;
+    const curText: string = getDraft(topicKey);
+    input.current?.insert(curText && !/\s$/u.test(curText) ? ' @' : '@');
+  }, [inviteSignal, topicKey]);
+
   if (isError && !data) {
     return (
       <div className="conv" style={{ placeItems: 'center', display: 'grid', textAlign: 'center' }}>
@@ -484,9 +501,11 @@ export const Conversation: React.FC<{
     questionVisible: typeof IntersectionObserver === 'undefined' ? askSeen : leadAskVisible,
   });
 
+  const sceneCls: string = room ? ' conv-room' : mode === 'topic' ? ' conv-topic' : '';
+
   return (
     <TurnActionsCtx.Provider value={turnActions}>
-    <div className="conv">
+    <div className={`conv${sceneCls}`}>
       {head}
       {room?.scope === 'butler' && hiddenByScope > 0 ? (
         <div className="rm-scope-bar" role="status" data-testid="butler-scope-banner">
@@ -627,6 +646,7 @@ export const Conversation: React.FC<{
                     hideBody={!!g.agent && stopWords(g.agent)}
                     topicKey={topicKey}
                     liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
+                    replyRef={g.agent ? replyMap.get(g.agent.key) : undefined}
                   />
                 ) : room && rt && g.agent && speaker(rt, snap, butlerKey).kind === 'topic' ? (
                   <>
@@ -654,6 +674,7 @@ export const Conversation: React.FC<{
                           onQuote={quoteFn(rt)}
                           roomKey={rt.key}
                           brief
+                          replyRef={replyMap.get(ag.key)}
                           liveTopic={isRunningTurn(ag) ? turnTopic(rt.topic_key) : undefined}
                           // 停住的那一轮，正文是停下时的原话（已在技术详情里），不当回答画（同话题页）
                           hideBody={stopWords(ag)}

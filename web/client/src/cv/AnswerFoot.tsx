@@ -1,9 +1,11 @@
 import React, { useContext, useState } from 'react';
-import { Check, Copy, Forward, Share2 } from 'lucide-react';
+import { Check, Copy, Forward, MoreHorizontal, Share2 } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { TurnRanWith, TurnView } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useMemoryIndex } from '@client/src/hooks/use-workbench';
+import { Sheet } from './m/Sheet';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
 import { turnStats } from './lib';
 import { fmtDur, fmtTok } from './format';
@@ -48,11 +50,13 @@ export const AnswerFoot: React.FC<{
   /** 复制什么（默认是回答正文）；停住那一轮正文是停下时的原话、不画，复制的是原因和技术详情 */
   copy?: { text: string; label: string };
 }> = ({ turn, copy: what }) => {
+  const desktop: boolean = useIsDesktop();
   const actions = useContext(TurnActionsCtx);
   const [done, setDone] = useState<boolean>(false);
   const [open, setOpen] = useState<boolean>(false);
   const [memOpen, setMemOpen] = useState<boolean>(false);
   const [more, setMore] = useState<boolean>(false);
+  const [sheetOpen, setSheetOpen] = useState<boolean>(false);
   const rows: { label: string; tip: string; bits: string[] }[] = [
     { label: '输入', tip: '这一轮用的配置', bits: inputBits(turn.ran_with) },
     { label: '输出', tip: '这一轮的用时和用量', bits: outputBits(turn) },
@@ -63,7 +67,7 @@ export const AnswerFoot: React.FC<{
   const crit = criteriaSummary(turn.criteria);
   // v43：这一轮带了几条记忆；点开先列“用到”的，再列这一轮带入的全部短码，每条是链接，去记忆中心按短码看
   const mem = turn.memory && (turn.memory.count > 0 || turn.memory.used.length > 0 || turn.memory.codes.length > 0) ? turn.memory : null;
-  const memIndex = useMemoryIndex(memOpen).data?.data;
+  const memIndex = useMemoryIndex(memOpen || sheetOpen).data?.data;
   const memRows = mem ? turnMemoryRows(mem, memIndex?.titles) : null;
   const memCount: number = mem ? Math.max(mem.count, mem.codes.length) : 0;
   // 有短码或用到的条目才能展开；旧格式的任务记录只记了 M 号、没有短码时只写“带了 N 条”，不给一个点开是空的按钮
@@ -123,46 +127,79 @@ export const AnswerFoot: React.FC<{
       <span className="afoot-bits">{r.bits.map((x: string, j: number) => <span key={j} title={r.tip}>{x}</span>)}</span>
     </div>
   );
+  const hasSheet: boolean = !desktop && (Boolean(actions && turn.key) || hasMore);
   return (
     <div className="afoot">
       <div className="afoot-row afoot-sum">
         <span className="afoot-bits">
-          {took ? <span title="这一轮的用时">{took}</span> : null}
+          {took ? <span className={desktop ? undefined : 'afoot-took'} title="这一轮的用时">{took}</span> : null}
           {button}
-          {actions && turn.key ? (
+          {desktop ? (
             <>
-              <button
-                type="button"
-                className="afoot-copy"
-                onClick={() => actions.onShare(turn.key)}
-                title="分享为长图、飞书文档或网页"
-                aria-label="分享这条对话"
-                data-testid="turn-share"
-              >
-                <Share2 />
-                <span>分享</span>
-              </button>
-              <button
-                type="button"
-                className="afoot-copy"
-                onClick={() => actions.onForward(turn.key)}
-                title="转发给特定专项负责人"
-                aria-label="转发给负责人"
-                data-testid="turn-forward"
-              >
-                <Forward />
-                <span>转负责人</span>
-              </button>
+              {actions && turn.key ? (
+                <>
+                  <button
+                    type="button"
+                    className="afoot-copy"
+                    onClick={() => actions.onShare(turn.key)}
+                    title="分享为长图、飞书文档或网页"
+                    aria-label="分享这条对话"
+                    data-testid="turn-share"
+                  >
+                    <Share2 />
+                    <span>分享</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="afoot-copy"
+                    onClick={() => actions.onForward(turn.key)}
+                    title="转发给特定专项负责人"
+                    aria-label="转发给负责人"
+                    data-testid="turn-forward"
+                  >
+                    <Forward />
+                    <span>转负责人</span>
+                  </button>
+                </>
+              ) : null}
+              {hasMore ? (
+                <button type="button" className="afoot-crit afoot-more" aria-expanded={more} onClick={() => setMore(!more)}>
+                  {more ? '收起' : '详情'}
+                </button>
+              ) : null}
             </>
-          ) : null}
-          {hasMore ? (
-            <button type="button" className="afoot-crit afoot-more" aria-expanded={more} onClick={() => setMore(!more)}>
-              {more ? '收起' : '详情'}
-            </button>
-          ) : null}
+          ) : (
+            <>
+              {actions && turn.key ? (
+                <button
+                  type="button"
+                  className="afoot-copy"
+                  onClick={() => actions.onForward(turn.key)}
+                  title="转发给特定专项负责人"
+                  aria-label="转交"
+                  data-testid="turn-forward"
+                >
+                  <Forward />
+                  <span>转交</span>
+                </button>
+              ) : null}
+              {hasSheet ? (
+                <button
+                  type="button"
+                  className="afoot-mbtn"
+                  aria-label="更多操作与详情"
+                  aria-expanded={sheetOpen}
+                  onClick={() => setSheetOpen(true)}
+                  data-testid="afoot-more-sheet"
+                >
+                  <MoreHorizontal aria-hidden="true" />
+                </button>
+              ) : null}
+            </>
+          )}
         </span>
       </div>
-      {more ? (
+      {desktop && more ? (
         <>
           {detail.some((r) => r.label === '输入') ? null : memRow}
           {detail.map((r) => (
@@ -172,6 +209,58 @@ export const AnswerFoot: React.FC<{
             </React.Fragment>
           ))}
         </>
+      ) : null}
+      {hasSheet ? (
+        <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="这条回答">
+          <div className="tm-list">
+            {actions && turn.key ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="turn-share"
+                onClick={() => {
+                  setSheetOpen(false);
+                  actions.onShare(turn.key);
+                }}
+              >
+                <Share2 aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>分享这条对话</span>
+                  <span className="tm-item-sub">生成长图、飞书文档或网页链接</span>
+                </span>
+              </button>
+            ) : null}
+          </div>
+          {hasMore ? (
+            <div className="afoot-sheet-sec">
+              {detail.map((r) => (
+                <div className="afoot-sheet-row" key={r.label}>
+                  <b>{r.label}</b>
+                  <span>{r.bits.join(' ｜ ')}</span>
+                </div>
+              ))}
+              {mem && memRows ? (
+                <div className="afoot-sheet-row">
+                  <b>记忆</b>
+                  <span>{memText}</span>
+                  {memCanOpen ? (
+                    <div className="afoot-sheet-mems">
+                      {[...memRows.used, ...memRows.carried].map((r: TurnMemoryRow, i: number) =>
+                        r.code ? (
+                          <Link key={`${r.code}-${i}`} to={codeHref(r.code)} onClick={() => setSheetOpen(false)}>
+                            {r.title || '查看这条记忆'}
+                          </Link>
+                        ) : (
+                          <span key={`m-${i}`}>{r.title}</span>
+                        ),
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </Sheet>
       ) : null}
       {change ? rowOf(change) : null}
       {crit.text ? (

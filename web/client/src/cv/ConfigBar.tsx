@@ -1,4 +1,5 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -15,6 +16,7 @@ import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
 import { changedFields, fromConfig, leadData, switchBlock, type SwitchSel } from './switchConfig';
 import { topicAllows } from './groups';
+import { portalRoot } from './useFloatingPop';
 import './launch.css';
 import './composer.css';
 
@@ -56,6 +58,7 @@ export const ConfigBar: React.FC<{
   const [message, setMessage] = useState<string>('');
   const alive = useRef<boolean>(true);
   const wrap = useRef<HTMLSpanElement | null>(null);
+  const popRef = useRef<HTMLDivElement | null>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
@@ -127,7 +130,8 @@ export const ConfigBar: React.FC<{
   useEffect(() => {
     if (!open) return undefined;
     const away = (e: MouseEvent): void => {
-      if (phase !== 'sending' && wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (phase !== 'sending' && wrap.current && !wrap.current.contains(target) && !popRef.current?.contains(target)) setOpen(false);
     };
     const esc = (e: KeyboardEvent): void => {
       if (e.key === 'Escape' && phase !== 'sending') setOpen(false);
@@ -148,8 +152,13 @@ export const ConfigBar: React.FC<{
   const engine: string = model ? [model.harness_title, shownModel].filter(Boolean).join(' · ') : engineText(topic);
   const label: string = [where, engine].filter(Boolean).join(' · ');
   if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) {
+    const roWhy: string = topic && !topicAllows(topic, 'switch')
+      ? '当前话题暂不可换配置'
+      : !all || !data
+        ? '未加载模型目录，可在设置或飞书查看'
+        : '当前配置暂不可换';
     return (
-      <span className="t3 cfg-ro" style={{ fontSize: 12 }} title={label}>
+      <span className="t3 cfg-ro" style={{ fontSize: 12 }} title={label ? `${label}（${roWhy}）` : roWhy} aria-label={roWhy} data-ro-why={roWhy}>
         {where && engine ? <span className="cfg-where">{where} · </span> : null}
         <span className="cfg-eng">{engine || where}</span>
       </span>
@@ -228,11 +237,39 @@ export const ConfigBar: React.FC<{
       </button>
     </div>
   );
+  const popNode: React.ReactNode = open ? (
+    <>
+      {sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
+      <div
+        ref={popRef}
+        className={`cfg-pop${sheet ? ' sheet' : place ? ' fixed' : ''}`}
+        role="dialog"
+        aria-label={forModel ? '换个模型' : lead ? '换负责人的配置' : '换配置'}
+        style={!sheet && place ? ({ left: place.left, width: place.width, bottom: place.bottom, '--room': `${place.room}px` } as React.CSSProperties) : undefined}
+      >
+        <div className="cfg-head">
+          <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
+          <span className="t3">{forModel ? '其余配置不变' : '下一轮生效'}</span>
+        </div>
+        {busy ? (
+          <div className="cfg-busy-bar" role="status" data-testid="config-busy-bar">
+            <span>{lead ? '负责人运行中，请等待本轮结束后再换配置' : '运行中暂不可换配置，请先停止当前任务'}</span>
+            {!lead && onStop ? (
+              <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
+                {stopping ? (stopLabel || '正在停…') : '先停止再换'}
+              </button>
+            ) : null}
+          </div>
+        ) : null}
+        <LaunchPanel box={box} className="flat" foot={foot} />
+      </div>
+    </>
+  ) : null;
   return (
     <span className="cfg" ref={wrap}>
       <button
         type="button"
-        className={`cfg-btn${open ? ' on' : ''}`}
+        className={`cfg-btn${open ? ' on' : ''}${busy ? ' is-busy' : ''}`}
         onClick={toggle}
         aria-expanded={open}
         title={busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}
@@ -246,31 +283,7 @@ export const ConfigBar: React.FC<{
         {busy ? <span className="cfg-busy-note" data-testid="config-busy-note">运行中暂不可换</span> : null}
         {open ? <ChevronUp /> : <ChevronDown />}
       </button>
-      {open && sheet ? <div className="cfg-scrim" aria-hidden="true" onClick={() => phase !== 'sending' && setOpen(false)} /> : null}
-      {open ? (
-        <div
-          className={`cfg-pop${sheet ? ' sheet' : place ? ' fixed' : ''}`}
-          role="dialog"
-          aria-label={forModel ? '换个模型' : lead ? '换负责人的配置' : '换配置'}
-          style={!sheet && place ? ({ left: place.left, width: place.width, bottom: place.bottom, '--room': `${place.room}px` } as React.CSSProperties) : undefined}
-        >
-          <div className="cfg-head">
-            <b>{forModel ? (lead ? '给负责人换个模型' : '换个模型') : lead ? '换负责人的配置' : '换配置'}</b>
-            <span className="t3">{forModel ? '其余配置不变' : '下一轮生效'}</span>
-          </div>
-          {busy ? (
-            <div className="cfg-busy-bar" role="status" data-testid="config-busy-bar">
-              <span>{lead ? '负责人运行中，请等待本轮结束后再换配置' : '运行中暂不可换配置，请先停止当前任务'}</span>
-              {!lead && onStop ? (
-                <button type="button" className="btn sm" disabled={stopping} onClick={onStop} data-testid="config-stop-first">
-                  {stopping ? (stopLabel || '正在停…') : '先停止再换'}
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-          <LaunchPanel box={box} className="flat" foot={foot} />
-        </div>
-      ) : null}
+      {sheet && popNode ? createPortal(popNode, portalRoot()) : popNode}
     </span>
   );
 };

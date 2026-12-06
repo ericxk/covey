@@ -6,6 +6,7 @@ import { copyText } from '@client/src/lib/clipboard';
 import { FigureImages } from './TurnImages';
 import { UiBlock } from './UiBlock';
 import type { UiSpec } from './uiSpec';
+import { HScroll } from './m/HScroll';
 
 /**
  * 富文本块的样子（covey docs/ui.md 富文本块，T943）。切块在 richBlocks.ts（和 Bridge 一样的规则），这里只画：
@@ -228,8 +229,9 @@ function textOf(node: HastNode | undefined): string {
   return (node.children ?? []).map(textOf).join('');
 }
 
-/** Markdown 的 <pre>：语言标签和复制在右上角一行，diff 一行一色，认得的语言按需高亮 */
+/** Markdown 的 <pre>：语言标签、换行/横滑轻切与复制在右上角一行，代码块套 HScroll 带双端渐隐，diff 一行一色 */
 export const CodeBlock: React.FC<{ node?: HastNode; children?: React.ReactNode }> = ({ node, children }) => {
+  const [wrap, setWrap] = useState<boolean>(false);
   const inner: HastNode | undefined = node?.children?.find((c: HastNode) => c.type === 'element' && c.tagName === 'code');
   if (!inner) return <pre>{children}</pre>;
   const cls = inner.properties?.className;
@@ -240,11 +242,27 @@ export const CodeBlock: React.FC<{ node?: HastNode; children?: React.ReactNode }
     <div className="mdk">
       <div className="mdk-h">
         <span className="mdk-l">{lang || '代码'}</span>
-        <CopyButton text={() => code} label="复制代码" />
+        <span className="mdk-acts">
+          <button
+            type="button"
+            className={`mdk-wrap${wrap ? ' on' : ''}`}
+            aria-pressed={wrap}
+            title={wrap ? '切换为横向滑动' : '切换为自动换行'}
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              setWrap(!wrap);
+            }}
+          >
+            {wrap ? '横滑' : '换行'}
+          </button>
+          <CopyButton text={() => code} label="复制代码" />
+        </span>
       </div>
-      <pre className={DIFF.has(lang) ? 'mdk-pre mdk-diff' : 'mdk-pre'}>
-        <CodeBody lang={lang} code={code} />
-      </pre>
+      <HScroll className={`mdk-hs${wrap ? ' is-wrap' : ''}`} label={`${lang || '代码'}代码块`}>
+        <pre className={DIFF.has(lang) ? 'mdk-pre mdk-diff' : 'mdk-pre'}>
+          <CodeBody lang={lang} code={code} />
+        </pre>
+      </HScroll>
     </div>
   );
 };

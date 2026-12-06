@@ -31,6 +31,18 @@ export function mainBoundsOf(trigger: HTMLElement | null, vw: number, edge: numb
   };
 }
 
+export function visibleViewport(): { width: number; height: number } {
+  const vv: VisualViewport | null | undefined = typeof window !== 'undefined' ? window.visualViewport : undefined;
+  const cv: Element | null = typeof document !== 'undefined' ? document.querySelector('.cv') : null;
+  const rawAppH: string = cv ? getComputedStyle(cv).getPropertyValue('--app-h').trim() : '';
+  const appH: number = rawAppH.endsWith('px') ? parseFloat(rawAppH) : NaN;
+  const width: number = vv?.width && vv.width > 0 ? Math.min(window.innerWidth, vv.width) : window.innerWidth;
+  const heights: number[] = [window.innerHeight];
+  if (vv?.height && vv.height > 0) heights.push(vv.height);
+  if (Number.isFinite(appH) && appH > 0) heights.push(appH);
+  return { width, height: Math.min(...heights) };
+}
+
 export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefined {
   const { open, triggerRef, popRef, width, estHeight = 280, align = 'right', prefer = 'below', gap = 6, edge = 8, enabled = true, onClose } = opts;
   const [box, setBox] = useState<AnchorPopBox | null>(null);
@@ -44,8 +56,7 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
       const trig: HTMLElement | null = triggerRef.current;
       if (!trig) return;
       const tr: DOMRect = trig.getBoundingClientRect();
-      const vw: number = window.innerWidth;
-      const vh: number = window.innerHeight;
+      const { width: vw, height: vh } = visibleViewport();
       const measuredH: number = popRef.current?.offsetHeight || estHeight;
       const next: AnchorPopBox = anchorPop({
         trigger: { left: tr.left, right: tr.right, top: tr.top, bottom: tr.bottom },
@@ -69,11 +80,16 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
     const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
     if (popRef.current) ro?.observe(popRef.current);
     if (triggerRef.current) ro?.observe(triggerRef.current);
+    const vv: VisualViewport | null | undefined = window.visualViewport;
+    vv?.addEventListener('resize', fit);
+    window.addEventListener('cv-kb', fit);
     window.addEventListener('resize', fit);
     window.addEventListener('scroll', fit, true);
     return () => {
       window.cancelAnimationFrame(raf);
       ro?.disconnect();
+      vv?.removeEventListener('resize', fit);
+      window.removeEventListener('cv-kb', fit);
       window.removeEventListener('resize', fit);
       window.removeEventListener('scroll', fit, true);
     };

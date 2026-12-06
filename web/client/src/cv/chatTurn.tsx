@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
 import type { SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot } from './AnswerFoot';
-import { answerBrief, routeBreaks } from './answerBrief';
+import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
+import type { ReplyRef } from './replyRef';
 import { ArtifactFold } from './ArtifactFold';
 import { Md } from './Md';
 import { QuoteButton } from './RoomBits';
@@ -143,7 +144,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：谁、几点 → 工具（点开是过程）→ 正文 → 图、说明、开的话题、产物 → 没做完时的那一块 */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief, liveTopic }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief, liveTopic, replyRef }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -158,10 +159,12 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   roomKey?: string;
   /** 这一轮所在的话题（记忆的「不对」发给它，v34）；大厅里的轮次自己带 topic_key */
   topicKey?: string;
-  /** 大厅和专项页的负责人对话（T1086，U30）：长回答先只给第一段，「展开全文 · N 字」看全文 */
+  /** 大厅和专项页的负责人对话（U30）：长回答先给首结论与首节要点，「展开剩余全文 · 约 N 字」看全文 */
   brief?: boolean;
   /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里，消除三层割裂 */
   liveTopic?: SnapshotTopic;
+  /** 回答上方的承接锚点：回你哪句或异步同步进展 */
+  replyRef?: ReplyRef;
 }) {
   const ops = useWebOps();
   const snapLive: boolean = useSnapshotLive();
@@ -212,6 +215,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         {live && (roomKey || brief) ? <Pill tone="running" /> : null}
         {onQuote && !live ? <QuoteButton onClick={onQuote} /> : null}
       </div>
+      {replyRef ? (
+        <div className={`msg-ref${replyRef.kind === 'sync' ? ' msg-ref-sync' : ''}`} data-testid="reply-ref">
+          {replyRef.kind === 'reply' ? <CornerUpLeft aria-hidden="true" /> : null}
+          <span>
+            {replyRef.kind === 'reply'
+              ? `回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`
+              : `同步进展${replyRef.at ? ` · ${shortWhen(replyRef.at)}` : ''}`}
+          </span>
+        </div>
+      ) : null}
       {chip ? (
         <button type="button" className="fold" onClick={() => setOpen(!open)} aria-expanded={open} style={{ border: 0, cursor: 'pointer' }}>
           {open ? <ChevronDown /> : <ChevronRight />}
@@ -262,18 +275,13 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         />
       ) : null}
       {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(folded && !whole ? folded.head : turn.body) : turn.body} dim={false} /> : null}
-      {folded && !live && !hideBody ? (
-        <button type="button" className="brief-more" onClick={() => setWhole(!whole)} aria-expanded={whole}>
-          {whole ? <ChevronDown /> : <ChevronRight />}
-          {whole ? '收起' : `展开全文 · ${folded.total} 字`}
+      {folded && !whole && !live && !hideBody ? (
+        <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
+          <ChevronDown aria-hidden="true" />
+          展开剩余全文 · 约 {aboutChars(folded.rest)} 字
         </button>
       ) : null}
       {live ? null : <ArtifactFold items={turn.artifacts} />}
-      {/* 停住的那一轮也有底栏（输入、输出两行，T647 P2）：正文是停下时的原话不画时，复制的是原因和技术详情 */}
-      {!live && turn.body && !hideBody ? <AnswerFoot turn={turn} /> : null}
-      {!live && hideBody && turn.status === 'failed' ? (
-        <AnswerFoot turn={turn} copy={{ text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'), label: '复制停住的原因' }} />
-      ) : null}
       {turn.images?.length ? <ShownImages images={turn.images} /> : null}
       {live && !hasLiveCard ? (
         <div className="typing">
@@ -283,6 +291,11 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : null}
       {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}
       {turn.started_topics?.length ? <StartedChips items={turn.started_topics} /> : null}
+      {/* 尾栏放在卡内最底封口；停住那一轮正文不画时，复制的是原因和技术详情 */}
+      {!live && turn.body && !hideBody ? <AnswerFoot turn={turn} /> : null}
+      {!live && hideBody && turn.status === 'failed' ? (
+        <AnswerFoot turn={turn} copy={{ text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'), label: '复制停住的原因' }} />
+      ) : null}
       {turn.status === 'failed' ? fail ?? <p style={{ color: 'var(--fail)', fontSize: 12 }}>这一轮停住了</p> : null}
       {turn.status === 'stopped' ? <p className="t3" style={{ fontSize: 12 }}>这一轮已停止</p> : null}
     </div>
@@ -290,7 +303,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic, replyRef }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -300,13 +313,14 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   hideBody?: boolean;
   topicKey?: string;
   liveTopic?: SnapshotTopic;
+  replyRef?: ReplyRef;
 }) {
   return (
     <>
       {owner.map((o: TurnView) => (
         <OwnerBubble key={o.key} o={o} answers={agent?.answers} hl={hl === o.seq} />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} /> : null}
     </>
   );
 });

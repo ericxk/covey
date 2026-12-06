@@ -1,6 +1,6 @@
-import React, { startTransition, useEffect, useState } from 'react';
-import { Link, useLocation } from 'react-router-dom';
-import { PanelRight, Share2, X } from 'lucide-react';
+import React, { startTransition, useEffect, useMemo, useState } from 'react';
+import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { BookOpen, ExternalLink, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
 import type { SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
@@ -8,6 +8,7 @@ import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { Pill } from './ui';
+import { Sheet } from './m/Sheet';
 import { engineText, harnessTitle, toneWord, type ToneKey } from './lib';
 import {
   isFailedTurn,
@@ -23,14 +24,17 @@ import { isRepoMode, repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
-import { lastAgent } from './topicText';
+import { firstParagraph, groupRounds, lastAgent, topicDisplayTitle, type Round } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
-import { PinButton, useCanPin } from './PinBits';
-import { TitleEdit } from './TitleEdit';
+import { PinButton, pinnedNow, useCanPin, usePinTopic } from './PinBits';
+import { RenameInput, TitleEdit, useCanRename } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
+import { MemoryList, useV43TopicEntries } from './MemoryList';
+import { briefOf } from './memoryCenter';
+import { useTopicOverlayOps } from './sendOp';
 
 /** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
 const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
@@ -44,26 +48,46 @@ const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
   </div>
 );
 
-/** 页头：T 号、标题、状态和轮次；右侧精简元信息、专项入口、按需「进度与产物」抽屉钮和主按钮 */
+/** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead: React.FC<{
   t: SnapshotTopic | undefined;
   qKeys: ReadonlySet<string>;
   workspace: string;
+  turns: TurnView[];
   turnsReady: boolean;
   running: boolean;
   failed: boolean;
   lastStatus?: string;
   drawerCount: string;
   onOpenDrawer: () => void;
-}> = ({ t, qKeys, workspace, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer }) => {
+  onInvite: () => void;
+}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, onInvite }) => {
   const desktop: boolean = useIsDesktop();
+  const nav = useNavigate();
   const canPin: boolean = useCanPin();
+  const canRename: boolean = useCanRename();
+  const pinTopic = usePinTopic();
   const snapLive: boolean = useSnapshotLive();
   const { data: settings } = useSettings();
   const launch = settings?.data?.launch;
+  const [moreOpen, setMoreOpen] = useState<boolean>(false);
+  const [renaming, setRenaming] = useState<boolean>(false);
+  const [roundsOpen, setRoundsOpen] = useState<boolean>(false);
+  const topicKey: string = t?.key ?? '';
+  const overlayOps = useTopicOverlayOps(topicKey);
+  const v43 = useV43TopicEntries(topicKey, !desktop);
+  const ruleCount: number = useMemo(() => (Array.isArray(v43) ? briefOf(v43).total : 0), [v43]);
+  const rounds: Round[] = useMemo(() => (moreOpen && !desktop ? groupRounds(turns, t?.round ?? 0).filter((r: Round) => !r.event) : []), [moreOpen, desktop, turns, t?.round]);
+  useEffect(() => {
+    setMoreOpen(false);
+    setRenaming(false);
+    setRoundsOpen(false);
+  }, [topicKey]);
   if (!t) return <Head title="话题" back="/" />;
-  // 置顶（v59）：普通话题且允许置顶时显示；手机顶栏省略文字留出标题和会话胶囊空间
-  const pin = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin') ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
+  // 置顶（v59）：桌面顶栏直出，手机收进 ⋯ 面板释放标题宽度
+  const pinAllowed: boolean = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin');
+  const pin = pinAllowed ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
+  const isPinnedNow: boolean = pinnedNow(t, overlayOps);
   // 停住的跟看板走，且轮次就绪后与 turns 单源对齐，不再被滞后快照拖回“在做”
   const tn: ToneKey = resolveTopicHeadTone({
     topic: t,
@@ -78,8 +102,6 @@ const TopicHead: React.FC<{
   });
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
-  // 手机顶栏右侧已展示状态胶囊，副标题不再重复同一状态词
-  const mobileSub: string = [groupLine(t), t.round ? `第 ${t.round} 轮` : ''].filter(Boolean).join(' · ');
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
   const place: string = repoLabel(t.repos) || (launch && !isRepoMode(launch) ? workspace : '');
   const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
@@ -96,40 +118,196 @@ const TopicHead: React.FC<{
       {isLeftGroup(t) ? <span className="tag" data-testid="topic-left-tag">已退群</span> : null}
     </>
   );
+  const mobileTitle: string = topicDisplayTitle(t, turns) || '未命名话题';
+  const closeMore = (): void => {
+    setMoreOpen(false);
+    setRenaming(false);
+    setRoundsOpen(false);
+  };
   return (
-    <Head
-      title={desktop || !t.number ? <TitleEdit t={t} /> : <><TopicBadge number={t.number} /><TitleEdit t={t} /></>}
-      sub={desktop ? undefined : (mobileSub || undefined)}
-      back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
-      tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}
-      badge={badgeEl}
-      right={
-        desktop ? (
-          <span className="a-hmeta" title={meta || undefined}>
-            <span>{meta}</span>
+    <>
+      <Head
+        title={desktop ? <TitleEdit t={t} /> : <>{t.number ? <TopicBadge number={t.number} /> : null}{mobileTitle}</>}
+        back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
+        tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}
+        badge={desktop ? badgeEl : undefined}
+        right={
+          desktop ? (
+            <span className="a-hmeta" title={meta || undefined}>
+              <span>{meta}</span>
+              {t.project_key ? (
+                <Link className="btn sm" to={`/projects/${encodeURIComponent(t.project_key)}`}>
+                  <Share2 /> 在专项里看
+                </Link>
+              ) : null}
+              {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
+              {pin}
+              <SessionChip topic={t} />
+              <button type="button" className="btn sm tdr-btn" onClick={onOpenDrawer} data-testid="topic-drawer-open">
+                <PanelRight aria-hidden="true" />
+                <span>进度与产物</span>
+                {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
+              </button>
+              {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
+            </span>
+          ) : (
+            <button
+              type="button"
+              className="mtop-more"
+              aria-label="话题更多操作"
+              aria-expanded={moreOpen}
+              onClick={() => setMoreOpen(true)}
+              data-testid="topic-more-btn"
+            >
+              <MoreHorizontal aria-hidden="true" />
+              {ruleCount > 0 ? <span className="mtop-more-dot" aria-label={`${ruleCount} 条规矩`}>{ruleCount}</span> : null}
+            </button>
+          )
+        }
+      />
+      {!desktop ? (
+        <Sheet open={moreOpen} onClose={closeMore} title={t.number ? `T${t.number} ${mobileTitle}` : mobileTitle}>
+          <div className="tm-meta">
+            <div className="tm-meta-row">{badgeEl}</div>
+            {meta ? <div className="tm-meta-sub">{meta}</div> : null}
+            {t.session ? (
+              <div className="tm-sess">
+                <span className="tm-sess-lbl">会话上下文</span>
+                <SessionChip topic={t} />
+              </div>
+            ) : null}
+          </div>
+          {renaming ? (
+            <div className="tm-rename-box">
+              <RenameInput t={t} onDone={() => setRenaming(false)} hint />
+            </div>
+          ) : null}
+          <div className="tm-list">
+            {shown ? (
+              <button
+                type="button"
+                className="tm-item pri"
+                onClick={() => {
+                  closeMore();
+                  window.requestAnimationFrame(go);
+                }}
+              >
+                <span className="tm-item-tx"><span>{shown.label}</span></span>
+              </button>
+            ) : null}
+            <button
+              type="button"
+              className="tm-item"
+              data-testid="topic-drawer-open"
+              onClick={() => {
+                closeMore();
+                onOpenDrawer();
+              }}
+            >
+              <PanelRight aria-hidden="true" />
+              <span className="tm-item-tx">
+                <span>进度与产物</span>
+                <span className="tm-item-sub">查看步骤、交付物与改动记录</span>
+              </span>
+              {drawerCount ? <span className="tm-item-val short">{drawerCount}</span> : null}
+            </button>
+            {pinAllowed ? (
+              <button
+                type="button"
+                className="tm-item"
+                onClick={() => {
+                  pinTopic(t, !isPinnedNow);
+                  closeMore();
+                }}
+              >
+                <Pin aria-hidden="true" />
+                <span className="tm-item-tx"><span>{isPinnedNow ? '取消置顶' : '置顶话题'}</span></span>
+              </button>
+            ) : null}
+            {canRename && t.kind === 'topic' ? (
+              <button type="button" className="tm-item" onClick={() => setRenaming(true)}>
+                <Pencil aria-hidden="true" />
+                <span className="tm-item-tx"><span>改名</span></span>
+              </button>
+            ) : null}
+            {t.kind === 'topic' && topicAllows(t, 'say') ? (
+              <button
+                type="button"
+                className="tm-item"
+                onClick={() => {
+                  closeMore();
+                  onInvite();
+                }}
+              >
+                <UserPlus aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>请人一起看</span>
+                  <span className="tm-item-sub">在输入框里 @ 其他成员或话题协作</span>
+                </span>
+              </button>
+            ) : null}
+            {rounds.length > 1 ? (
+              <button type="button" className="tm-item" aria-expanded={roundsOpen} onClick={() => setRoundsOpen(!roundsOpen)}>
+                <ListOrdered aria-hidden="true" />
+                <span className="tm-item-tx"><span>跳转轮次</span></span>
+                <span className="tm-item-val short">{rounds.length} 轮</span>
+              </button>
+            ) : null}
+            <Link className="tm-item" to="/settings/memory?scope=topics" onClick={closeMore}>
+              <BookOpen aria-hidden="true" />
+              <span className="tm-item-tx">
+                <span>这个话题的规矩</span>
+                <span className="tm-item-sub">{ruleCount > 0 ? `已生效 ${ruleCount} 条` : '当前还没有针对这个话题记下的规矩'}</span>
+              </span>
+              {ruleCount > 0 ? <span className="tm-item-val short">{ruleCount}</span> : null}
+            </Link>
             {t.project_key ? (
-              <Link className="btn sm" to={`/projects/${encodeURIComponent(t.project_key)}`}>
-                <Share2 /> 在专项里看
+              <Link className="tm-item" to={`/projects/${encodeURIComponent(t.project_key)}`} onClick={closeMore}>
+                <Share2 aria-hidden="true" />
+                <span className="tm-item-tx"><span>在专项里看</span></span>
               </Link>
             ) : null}
-            {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
-            {pin}
-            <SessionChip topic={t} />
-            <button type="button" className="btn sm tdr-btn" onClick={onOpenDrawer} data-testid="topic-drawer-open">
-              <PanelRight aria-hidden="true" />
-              <span>进度与产物</span>
-              {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
-            </button>
-            {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
-          </span>
-        ) : t.session || pin ? (
-          <span className="a-mright">
-            <SessionChip topic={t} />
-            {pin}
-          </span>
-        ) : undefined
-      }
-    />
+            {t.chat?.open_url ? (
+              <a className="tm-item" href={t.chat.open_url} target="_blank" rel="noreferrer" onClick={closeMore}>
+                <ExternalLink aria-hidden="true" />
+                <span className="tm-item-tx"><span>在飞书打开</span></span>
+              </a>
+            ) : null}
+          </div>
+          {roundsOpen && rounds.length > 1 ? (
+            <div className="tm-sec">
+              <div className="tm-sec-h">跳到指定轮次</div>
+              <div className="tm-rounds">
+                {[...rounds].reverse().slice(0, 20).map((r: Round) => {
+                  const targetSeq: number | undefined = r.owner[0]?.seq ?? r.agent?.seq;
+                  const snippet: string = firstParagraph(r.owner[0]?.body || r.agent?.body || '', 36) || '这一轮';
+                  if (!targetSeq) return null;
+                  return (
+                    <button
+                      type="button"
+                      key={r.n}
+                      className="tm-round"
+                      onClick={() => {
+                        closeMore();
+                        void nav(`?seq=${targetSeq}`, { replace: true });
+                      }}
+                    >
+                      <b>第 {r.n} 轮</b>
+                      <span>{snippet}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+          {ruleCount > 0 && Array.isArray(v43) ? (
+            <div className="tm-sec" onClick={closeMore}>
+              <MemoryList entries={v43} scope="topics" />
+            </div>
+          ) : null}
+        </Sheet>
+      ) : null}
+    </>
   );
 };
 
@@ -161,6 +339,7 @@ const TopicPage: React.FC = () => {
   // 方案 1：话题页不再常驻右侧 300px 进度栏挤压对话；改为按需滑出抽屉，带 ?rail= 参数时自动展开
   const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
   const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
+  const [inviteSignal, setInviteSignal] = useState<number>(0);
   useEffect(() => {
     if (hasRailParam) setDrawerOpen(true);
   }, [hasRailParam, key]);
@@ -205,13 +384,14 @@ const TopicPage: React.FC = () => {
     <div className="a-topic">
       <div className="a-center">
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
-        <TopicHead t={t} qKeys={qKeys} workspace={workspace} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} />
+        <TopicHead t={t} qKeys={qKeys} workspace={workspace} turns={turns} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} onInvite={() => setInviteSignal((n: number) => n + 1)} />
         <Conversation
           key={key}
           topicKey={key}
           mode="topic"
           placeholder={placeholder}
           hold={hold}
+          inviteSignal={inviteSignal}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           // 总览卡是对话最上面的一块，随对话滚走
           lead={
@@ -226,7 +406,7 @@ const TopicPage: React.FC = () => {
               </>
             )
           }
-          tail={desktop && wide ? undefined : <MobileTopicMemory topicKey={key} />}
+          tail={desktop && !wide ? <MobileTopicMemory topicKey={key} /> : undefined}
         />
       </div>
       {desktop && drawerOpen ? (
@@ -241,6 +421,11 @@ const TopicPage: React.FC = () => {
             <ProgressRail topicKey={key} />
           </div>
         </div>
+      ) : null}
+      {!desktop ? (
+        <Sheet open={drawerOpen} onClose={() => setDrawerOpen(false)} title="进度与产物">
+          <ProgressRail topicKey={key} />
+        </Sheet>
       ) : null}
     </div>
   );

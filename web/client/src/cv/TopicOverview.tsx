@@ -22,6 +22,7 @@ import { fmtDur, shortWhen } from './format';
 import { TopicMemory } from './MemoryPanel';
 import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
+import { briefOf } from './memoryCenter';
 import {
   FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, liveProgressNote, splitTitle, topicGoal, type Round,
 } from './topicText';
@@ -314,7 +315,7 @@ export const MobileTopicMemory: React.FC<{ topicKey: string }> = ({ topicKey }) 
   }, []);
   const v43 = useV43TopicEntries(topicKey, later);
   if (Array.isArray(v43)) {
-    return v43.length ? <div className="a-mobmem"><MemoryList entries={v43} scope="topics" /></div> : null;
+    return briefOf(v43).total > 0 ? <div className="a-mobmem"><MemoryList entries={v43} scope="topics" /></div> : null;
   }
   return data?.memory?.length ? <div className="a-mobmem"><TopicMemory topicKey={topicKey} items={data.memory} /></div> : null;
 };

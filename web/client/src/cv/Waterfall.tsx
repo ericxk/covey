@@ -3,6 +3,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { Bot, ChevronDown, ChevronRight, Circle, FileText, Globe, Lightbulb, Pencil, Search, Terminal } from 'lucide-react';
 import type { StepView, StepsFetchResult, TurnProgressNote } from '@shared/api.interface';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { STEP_CLS } from './lib';
 import { fmtDur, shortWhen } from './format';
 import { Md } from './Md';
@@ -215,6 +216,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   footer,
 }) => {
   const qc = useQueryClient();
+  const desktop: boolean = useIsDesktop();
   const ops = useWebOps();
   const now: number = useTick(live ? 1000 : 3600000);
   const cacheKey: string = topicKey && jobId ? `${topicKey}:${jobId}` : '';
@@ -547,31 +549,44 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
       data-testid={live ? 'live-process-card' : 'process-stream-card'}
     >
       <div className="ps-head">
-        {collapsible && canExpandBody ? (
-          <button
-            type="button"
-            className="ps-head-main"
-            onClick={toggleCard}
-            aria-expanded={cardOpen}
-            title={cardOpen ? '收起过程' : '展开过程'}
-          >
-            <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
-            {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
-            {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
-            {!cardOpen && liveHeadline ? <span className="ps-now">{liveHeadline}</span> : null}
-            {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
-            {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
-          </button>
-        ) : (
-          <div className="ps-head-main static">
-            <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
-            {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
-            {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
-            {live && liveHeadline && !hasNarrative ? <span className="ps-now">{liveHeadline}</span> : null}
-            {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
-            {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
-          </div>
-        )}
+        <div className="ps-head-top">
+          {collapsible && canExpandBody ? (
+            <button
+              type="button"
+              className="ps-head-main"
+              onClick={toggleCard}
+              aria-expanded={cardOpen}
+              title={cardOpen ? '收起过程' : '展开过程'}
+            >
+              <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
+              {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
+              {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
+              {!cardOpen && liveHeadline ? <span className="ps-now">{liveHeadline}</span> : null}
+              {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+              {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
+            </button>
+          ) : (
+            <div className="ps-head-main static">
+              <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
+              {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
+              {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
+              {live && liveHeadline && !hasNarrative ? <span className="ps-now">{liveHeadline}</span> : null}
+              {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
+              {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
+            </div>
+          )}
+          {collapsible && canExpandBody ? (
+            <button
+              type="button"
+              className="ps-chev"
+              onClick={toggleCard}
+              aria-label={cardOpen ? '收起过程' : '展开过程'}
+              aria-expanded={cardOpen}
+            >
+              {cardOpen ? <ChevronDown /> : <ChevronRight />}
+            </button>
+          ) : null}
+        </div>
         {cardOpen && (model.slowCount > 0 || showAllToolsAction) ? (
           <div className="ps-actions">
             {model.slowCount > 0 ? (
@@ -582,7 +597,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                 data-testid="process-slow-filter"
                 onClick={() => setSlowOnly((v: boolean) => !v)}
               >
-                仅慢步骤（&gt;{SLOW_STEP_SEC} 秒）
+                {desktop ? <>仅慢步骤（&gt;{SLOW_STEP_SEC} 秒）</> : '慢步骤'}
               </button>
             ) : null}
             {showAllToolsAction ? (
@@ -599,17 +614,6 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
               </button>
             ) : null}
           </div>
-        ) : null}
-        {collapsible && canExpandBody ? (
-          <button
-            type="button"
-            className="ps-chev"
-            onClick={toggleCard}
-            aria-label={cardOpen ? '收起过程' : '展开过程'}
-            aria-expanded={cardOpen}
-          >
-            {cardOpen ? <ChevronDown /> : <ChevronRight />}
-          </button>
         ) : null}
       </div>
 

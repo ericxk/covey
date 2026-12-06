@@ -351,7 +351,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
     );
   }
   return (
-    <div className="qc" aria-label="等你 · 要你定" style={desktop ? undefined : { maxHeight: '55vh', overflowY: 'auto' }}>
+    <div className="qc" aria-label="等你 · 要你定">
       <div className="qh">
         <CircleHelp />
         等你 · 要你定
@@ -399,7 +399,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
                     disabled={locked}
                     aria-pressed={on}
                     className={`opt${on ? ' sel' : ''}`}
-                    style={{ height: 'auto', minHeight: 32, padding: '6px 10px' }}
+                    style={desktop ? { height: 'auto', minHeight: 32, padding: '6px 10px' } : undefined}
                     onClick={() => {
                       form.pick(q, o);
                       if (form.single) onWrite();
@@ -418,7 +418,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
             </div>
             )}
             {free(q) ? answerBox : null}
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
+            <div className="q-lesser" style={desktop ? { display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 } : undefined}>
               {free(q) ? null : (
                 <Lesser
                   on={c.other}

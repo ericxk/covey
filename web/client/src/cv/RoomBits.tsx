@@ -4,6 +4,7 @@ import { Link } from 'react-router-dom';
 import { AlertTriangle, Check, ChevronDown, ChevronRight, CornerUpLeft, Handshake, Quote as QuoteIcon, UserPlus, X } from 'lucide-react';
 import type { QuestionView, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { TOPIC } from '@shared/collab';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Md } from './Md';
 import { hasPicture, RoleAvatar as Picture, TopicBadge } from './RoleAvatar';
 import { AnswerFoot } from './AnswerFoot';
@@ -119,7 +120,11 @@ export const RouteTop: React.FC<{
   onInvite?: () => void;
   /** 正文里已经有人了 */
   hasPicks: boolean;
-}> = ({ plan, quote, found, active, info, onPick, onClearQuote, onInvite, hasPicks }) => (
+}> = ({ plan, quote, found, active, info, onPick, onClearQuote, onInvite, hasPicks }) => {
+  const desktop: boolean = useIsDesktop();
+  const showInvite: boolean = Boolean(desktop && onInvite && !hasPicks && !found && !quote);
+  if (!found && !quote && !showInvite) return null;
+  return (
   <div className="rm-top">
     {found ? (
       <div className="rm-picks" role="listbox" aria-label="@ 谁" data-testid="mention-list">
@@ -153,13 +158,14 @@ export const RouteTop: React.FC<{
         <button type="button" className="rm-x" onClick={onClearQuote} aria-label="取消引用" title="取消引用"><X /></button>
       </div>
     ) : null}
-    {onInvite && !hasPicks && !found && !quote ? (
+    {desktop && onInvite && !hasPicks && !found && !quote ? (
       <button type="button" className="rm-invite" onClick={onInvite} title="邀请其他成员或话题协作" data-testid="invite">
         <UserPlus />请人一起看
       </button>
     ) : null}
   </div>
-);
+  );
+};
 
 /** 你说的那句下面的去向：“→ [头像] 汇总 · 协助 [头像][头像]”“→ 管家 → [T12]”；认不全时画文字 */
 export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefined; butler: string | null }> = ({ t, snap, butler }) => {

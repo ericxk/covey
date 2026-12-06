@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Code2, ListEnd, Maximize2, Minimize2, Plus, Square, Type } from 'lucide-react';
+import { ArrowUp, Code2, ListEnd, Maximize2, Minimize2, Paperclip, Plus, SlidersHorizontal, Square, Type, UserPlus } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { SayDelivery, SayFile, SayPayload } from '@shared/api.interface';
@@ -26,6 +26,7 @@ import type { MentionAttrs } from './mention';
 import './composer.css';
 import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
+import { Sheet } from './m/Sheet';
 
 /* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
  * 电脑先画文本框、浏览器空闲时换成编辑器（在打字就等失焦再换）；编辑器的代码单独一个包，用到才下载。 */
@@ -160,7 +161,9 @@ export const Composer: React.FC<{
   autoQueue?: boolean;
   /** 当前话题正在运行的任务号：发送补充时带上，任务已结束则由后端拦截不误并入下一轮 */
   targetJobId?: string;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId }) => {
+  /** 手机底座左端预留 44px 切换圆钮槽位（供方向 B 外壳直接挂载） */
+  leading?: React.ReactNode;
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId, leading }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -173,6 +176,8 @@ export const Composer: React.FC<{
   const say = useSay(topicKey);
   const att = useAttachments(topicKey);
   const [big, setBig] = useState<boolean>(false);
+  const [plusOpen, setPlusOpen] = useState<boolean>(false);
+  const cfgHostRef = useRef<HTMLDivElement | null>(null);
   /** Enter 发送还是换行：收着时发送，放大后、触屏手机上换行 */
   const sendOnEnter: boolean = !big && !touchFirst();
   /** 看 Markdown 源码（纯文字框）；默认边写边渲染。记在本机 */
@@ -302,7 +307,8 @@ export const Composer: React.FC<{
     const chrome: number = (shell ? shell.offsetHeight - el.offsetHeight : 60) + (desktop ? 34 : 16);
     // 不在对话区里（新话题页）：从编辑区顶上到窗口底，留出下面的按钮栏和提示行
     const below: number = shell ? shell.getBoundingClientRect().bottom - el.getBoundingClientRect().bottom + 34 : 60;
-    const max: number = composerMaxHeight({
+    const kbOpen: boolean = !!el.closest('.cv.kb-open');
+    const rawMax: number = composerMaxHeight({
       desktop,
       big,
       innerHeight: vh,
@@ -312,8 +318,9 @@ export const Composer: React.FC<{
       belowHeight: below,
       elTop: el.getBoundingClientRect().top,
       inConv: !!conv,
-      kbOpen: !!el.closest('.cv.kb-open'),
+      kbOpen,
     });
+    const max: number = !desktop && !big ? Math.min(kbOpen ? 92 : 112, rawMax) : rawMax;
     if (big) {
       el.style.maxHeight = '';
       el.style.height = `${max}px`;
@@ -523,7 +530,11 @@ export const Composer: React.FC<{
     </>
   );
   if (!desktop) {
-    // 手机一体化输入卡：上方全宽文本框（16px 防 iOS 缩放），下方内嵌工具底栏（左：+ 附件、精简配置入口、T 模式切换；右：运行中停止、发送）
+    const cfgBtn = cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]') ?? null;
+    const cfgRo = cfgHostRef.current?.querySelector<HTMLElement>('.cfg-ro') ?? null;
+    const cfgLabel: string = (cfgBtn?.querySelector('.cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
+    const cfgBusy: boolean = !!cfgBtn?.querySelector('[data-testid="config-busy-note"]');
+    // 手机单行 60px 紧凑输入底座：左端预留 44px 切换圆钮槽位，右侧一体化圆角输入胶囊（输入 +「+」工具抽屉 + 发送）
     return (
       <div className="mdock">
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
@@ -534,24 +545,27 @@ export const Composer: React.FC<{
         {chips ? <div className="mcatts">{chips}</div> : null}
         <div className={`mcomp${drag ? ' drag' : ''}`} data-testid="mobile-composer" {...dropProps}>
           {fileInput}
-          <div className="in">
-            {area}
-          </div>
+          <div className="mcomp-slot" data-switcher-slot="" aria-hidden={leading ? undefined : true}>{leading}</div>
           <div className="mcomp-bar" data-testid="mobile-composer-bar">
-            <div className="cp-left">
-              <button type="button" className="pl" onClick={() => pick.current?.click()} disabled={!!noFiles} aria-label="添加图片或文件" title={noFiles || '添加图片或文件'} style={{ border: 0 }}>
-                <Plus />
-              </button>
+            <div className="cp-left" ref={cfgHostRef}>
               {config ? <div className="mcfg">{config}</div> : null}
-              {/* 轻量和富文本两种输入框：手机默认轻量（原生文本框，打字不卡），点这里换成边写边渲染，记在本机 */}
-              {source ? null : (
-                <button type="button" className={`pl cp-mode${mode === 'rich' ? ' on' : ''}`} onClick={() => { setRichPref(mode !== 'rich'); window.requestAnimationFrame(focus); }}
-                  aria-pressed={mode === 'rich'} aria-label={mode === 'rich' ? '换成轻量输入' : '换成富文本输入'} title={mode === 'rich' ? '换成轻量输入（原生文本框）' : '换成富文本输入（边写边渲染）'} style={{ border: 0 }}>
-                  <Type />
-                </button>
-              )}
+            </div>
+            <div className="in">
+              {area}
             </div>
             <div className="cp-right">
+              <button
+                type="button"
+                className="pl"
+                onClick={() => setPlusOpen(true)}
+                aria-label="更多输入工具"
+                aria-expanded={plusOpen}
+                title="附件、请人一起看与换配置"
+                data-testid="mobile-composer-plus"
+                style={{ border: 0 }}
+              >
+                <Plus />
+              </button>
               {onStop ? (
                 <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : '停止'} title={stopping && stopTitle ? stopTitle : undefined}>
                   <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
@@ -563,11 +577,86 @@ export const Composer: React.FC<{
                 </button>
               ) : null}
               <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : autoQueue ? '排到下一轮' : sendLabel)} style={{ border: 0 }}>
-                <ArrowUp />
+                <span className="send-ic" aria-hidden="true"><ArrowUp /></span>
               </button>
             </div>
           </div>
         </div>
+        <Sheet open={plusOpen} onClose={() => setPlusOpen(false)} title="输入工具">
+          <div className="tm-list">
+            <button
+              type="button"
+              className="tm-item"
+              disabled={!!noFiles}
+              onClick={() => {
+                setPlusOpen(false);
+                pick.current?.click();
+              }}
+            >
+              <Paperclip aria-hidden="true" />
+              <span className="tm-item-tx">
+                <span>添加图片或文件</span>
+                <span className="tm-item-sub">{noFiles || '拍照、相册或本地文件'}</span>
+              </span>
+            </button>
+            {route?.onTrigger ? (
+              <button
+                type="button"
+                className="tm-item"
+                onClick={() => {
+                  setPlusOpen(false);
+                  insert(shownText && !/\s$/u.test(shownText) ? ' @' : '@');
+                }}
+              >
+                <UserPlus aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>请人一起看</span>
+                  <span className="tm-item-sub">插入 @ 邀请其他成员或话题协作</span>
+                </span>
+              </button>
+            ) : null}
+            {config ? (
+              <button
+                type="button"
+                className="tm-item"
+                disabled={!cfgBtn}
+                onClick={() => {
+                  setPlusOpen(false);
+                  cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]')?.click();
+                }}
+              >
+                <SlidersHorizontal aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>换配置</span>
+                  <span className="tm-item-sub">
+                    {!cfgBtn
+                      ? `${cfgLabel || '当前配置'} · 暂不可切换`
+                      : cfgBusy
+                        ? `${cfgLabel || '当前配置'} · 运行中暂不可换（点开可先停止）`
+                        : cfgLabel || '切换 Harness、模型或思考预算'}
+                  </span>
+                </span>
+              </button>
+            ) : null}
+            {source ? null : (
+              <button
+                type="button"
+                className="tm-item"
+                onClick={() => {
+                  setRichPref(mode !== 'rich');
+                  setPlusOpen(false);
+                  window.requestAnimationFrame(focus);
+                }}
+              >
+                <Type aria-hidden="true" />
+                <span className="tm-item-tx">
+                  <span>{mode === 'rich' ? '切回轻量输入' : '切换到富文本输入'}</span>
+                  <span className="tm-item-sub">{mode === 'rich' ? '原生文本框，长段打字更跟手' : '边写边渲染 Markdown 样式'}</span>
+                </span>
+              </button>
+            )}
+          </div>
+        </Sheet>
       </div>
     );
   }

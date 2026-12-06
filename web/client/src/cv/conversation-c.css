@@ -1,0 +1,379 @@
+/* 方案 C · 场景分治与全端正文排版（docs/ui.md 2.4、U30、U32）：
+   - 管家大厅与专项负责人页（.conv-room）：轻卡片强分界，卡内一体收口（头像头带、承接锚点、无框过程轻条、紧致派活条、顶沿 1px 封底尾栏）；
+   - 普通话题页（.conv-topic）：满宽淡底身份头带，零外框保最大净宽，正文永不折叠，代码块与宽表格零双层套框；
+   - 全端严格整数刻度（正文 14px、发言人名 14px/600、h1/h2 15px/600、h3 14px/600、h4..h6 13px/600），不动侧栏与顶部工作标签栏。 */
+
+@layer ui {
+  /* 全端字阶校准：严格整数刻度，仅用 400/500/600 字重 */
+  .cv .conv .msg > .who {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .cv .conv .msg > .who b {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.35;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cv .conv .msg > .who > span:not(.rm-pic):not(.avc):not(.a-tbadge):not(.pill) {
+    font-size: 12px;
+    flex: none;
+    color: var(--t3);
+  }
+  .cv .conv .msg > .who .rm-pic .a-avatar,
+  .cv .conv .msg > .who .rm-av,
+  .cv .conv .msg > .who span.avc {
+    width: 24px;
+    height: 24px;
+    font-size: 12px;
+  }
+  .cv .conv .msg > .who .rm-qbtn {
+    margin-left: auto;
+  }
+
+  /* 正文与文内标题：正文 14px，h1/h2 15px/600，h3 14px/600，h4..h6 13px/600 */
+  .cv .conv .mdans .prose {
+    font-size: 14px;
+    line-height: 1.62;
+  }
+  .cv .conv .mdans p {
+    margin: 0 0 8px;
+    line-height: 1.62;
+  }
+  .cv .conv .mdans .prose > :last-child {
+    margin-bottom: 0;
+  }
+  .cv .conv .mdans h1,
+  .cv .conv .mdans h2 {
+    font-size: 15px;
+    font-weight: 600;
+    line-height: 1.45;
+    margin: 12px 0 6px;
+  }
+  .cv .conv .mdans h3 {
+    font-size: 14px;
+    font-weight: 600;
+    line-height: 1.45;
+    margin: 10px 0 4px;
+  }
+  .cv .conv .mdans h4,
+  .cv .conv .mdans h5,
+  .cv .conv .mdans h6 {
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.5;
+    margin: 8px 0 4px;
+  }
+  .cv .conv .mdans ul,
+  .cv .conv .mdans ol {
+    margin: 2px 0 8px;
+    padding-left: 20px;
+  }
+  .cv .conv .mdans li {
+    margin: 4px 0;
+    line-height: 1.62;
+  }
+  /* 过程流里的进展说明保持 13px 次级层次，不被正文 14px 抬大 */
+  .cv .conv .ps-ch-md .mdans,
+  .cv .conv .ps-ch-md .mdans .prose {
+    font-size: 13px;
+    line-height: 1.55;
+  }
+  .cv .conv .ps-ch-md .mdans p {
+    margin: 0 0 6px;
+    line-height: 1.55;
+  }
+
+  /* 承接锚点：回你 HH:MM「原话前 24 字…」 / 同步进展 · HH:MM */
+  .cv .conv .msg-ref {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0 0 8px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    background: var(--s2);
+    color: var(--t3);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .cv .conv .msg-ref svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    color: var(--t3);
+  }
+  .cv .conv .msg-ref > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cv .conv .msg-ref.msg-ref-sync {
+    background: transparent;
+    padding: 0 2px;
+  }
+
+  /* U30 放宽首段折叠后的展开按钮：淡描边清晰可点，展开后消失不留冗余收起 */
+  .cv .conv .brief-more {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 8px 0 2px;
+    padding: 4px 12px;
+    min-height: 30px;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--s2);
+    color: var(--accent-t);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+    cursor: pointer;
+  }
+  .cv .conv .brief-more:hover {
+    border-color: color-mix(in srgb, var(--a1) 45%, var(--line));
+    background: var(--hover);
+  }
+  .cv .conv .brief-more svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  /* 场景 1：管家大厅与专项负责人页（.conv-room）—— 轻卡片强分界 */
+  .cv.light .conv.conv-room .feed {
+    background: #f2f4f7;
+  }
+  .cv:not(.light) .conv.conv-room .feed {
+    background: #0d0f13;
+  }
+  .cv.light .conv.conv-room .feedwrap::before {
+    background: linear-gradient(180deg, #f2f4f7, transparent);
+  }
+  .cv:not(.light) .conv.conv-room .feedwrap::before {
+    background: linear-gradient(180deg, #0d0f13, transparent);
+  }
+  .cv.light .conv.conv-room .feed .um {
+    background: #e8f0fe;
+    border: 1px solid #d2e1fc;
+  }
+  .cv:not(.light) .conv.conv-room .feed .um {
+    background: #1b2840;
+    border: 1px solid #2a3d61;
+  }
+  .cv .conv.conv-room .feed .msg {
+    margin: 12px 0 16px;
+    padding: 12px 16px 10px;
+    border-radius: 12px;
+    background: #161921;
+    border: 1px solid #262c38;
+    box-shadow: none;
+  }
+  .cv.light .conv.conv-room .feed .msg {
+    background: #ffffff;
+    border: 1px solid #e3e7ee;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
+  }
+  .cv .conv.conv-room .msg > .who {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--line);
+  }
+  /* 卡内过程轻条：无外框浅底 24px 轻条；运行中过程卡去重框 */
+  .cv .conv.conv-room .msg > .fold:not(.livefold) {
+    display: inline-flex;
+    align-items: center;
+    height: 24px;
+    padding: 0 8px;
+    margin: 0 0 8px;
+    border-radius: 6px;
+    background: var(--s2);
+    box-shadow: none;
+    color: var(--t2);
+    font-size: 12px;
+  }
+  .cv .conv.conv-room .msg > .ps-card {
+    border: 0;
+    border-radius: 8px;
+    background: var(--s2);
+    margin: 0 0 8px;
+  }
+  .cv .conv.conv-room .msg > .ps-card .ps-head {
+    background: transparent;
+  }
+  /* 卡内派活胶囊：浅底轻边框 24px 紧凑条 */
+  .cv .conv.conv-room .msg .chips {
+    margin: 8px 0 0;
+    gap: 6px;
+  }
+  .cv .conv.conv-room .msg .chips .chip {
+    min-height: 24px;
+    padding: 2px 8px;
+    border-radius: 6px;
+    border: 1px solid var(--line);
+    background: var(--s2);
+    font-size: 12px;
+  }
+
+  /* 场景 2：普通话题页（.conv-topic）—— 满宽淡底身份头带、零外框 */
+  .cv.light .conv.conv-topic .feed {
+    background: #ffffff;
+  }
+  .cv:not(.light) .conv.conv-topic .feed {
+    background: #14161a;
+  }
+  .cv .conv.conv-topic .feed .msg {
+    margin: 16px 0 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .cv.light .conv.conv-topic .msg > .who {
+    padding: 6px 12px;
+    margin: 0 0 8px;
+    border-top: 1px solid #dfe4ec;
+    border-bottom: 1px solid #eaeef4;
+    background: #f4f6f9;
+  }
+  .cv:not(.light) .conv.conv-topic .msg > .who {
+    padding: 6px 12px;
+    margin: 0 0 8px;
+    border-top: 1px solid #272c37;
+    border-bottom: 1px solid #242934;
+    background: #1a1e26;
+  }
+  .cv .conv.conv-topic .msg-ref {
+    background: transparent;
+    padding: 0 2px;
+    margin: 0 0 8px;
+  }
+  /* 话题页已完成过程轻条：左 2px 发丝缩进，无圆角框 */
+  .cv .conv.conv-topic .msg > .fold:not(.livefold) {
+    display: inline-flex;
+    align-items: center;
+    height: auto;
+    min-height: 24px;
+    padding: 2px 0 2px 10px;
+    margin: 0 0 8px;
+    border: 0;
+    border-left: 2px solid var(--line2);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--t3);
+    font-size: 12px;
+  }
+  .cv .conv.conv-topic .msg > .fold:not(.livefold):hover {
+    color: var(--t1);
+  }
+
+  /* U32 尾栏顶沿 1px 细线封底收口 */
+  .cv .conv .msg .afoot {
+    width: 100%;
+    margin: 10px 0 0;
+    padding-top: 8px;
+    border-top: 1px solid var(--line);
+  }
+
+  /* 过程流长命令按词换行，避免中文与命令路径孤字断裂 */
+  .cv .ps-sdet-c {
+    word-break: normal;
+    overflow-wrap: break-word;
+  }
+
+  /* 代码块：头栏右侧操作组（换行/横滑轻切 + 复制）+ HScroll 容器 */
+  .cv .mdk-acts {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: none;
+  }
+  .cv .mdk-wrap {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 22px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--t3);
+    font: 11px/1 var(--font);
+    cursor: pointer;
+    flex: none;
+  }
+  .cv .mdk-wrap:hover {
+    color: var(--t1);
+    background: var(--hover);
+  }
+  .cv .mdk-wrap.on {
+    color: var(--accent-t);
+    background: var(--accent-bg);
+  }
+  .cv .mdk-hs {
+    display: block;
+    width: 100%;
+  }
+  .cv .mdk-hs.is-wrap {
+    overflow-x: hidden;
+  }
+  .cv .mdk-hs.is-wrap .mdk-pre,
+  .cv .mdk-hs.is-wrap .mdk-pre code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    width: auto;
+  }
+  .cv .mdk-hs.is-wrap .mdk-diff code > span {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .cv .mdt-mscroll {
+    width: 100%;
+  }
+  .cv .mdt-head-acts {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    flex: none;
+  }
+  .cv .mdt-head-acts .mdt-copy {
+    position: static;
+    opacity: 1;
+    height: 28px;
+    padding: 0 8px;
+    border: 1px solid var(--line2);
+    background: var(--s2);
+  }
+  .cv .mdt-head .mdt-head-acts .mdt-close {
+    margin-left: 0;
+  }
+
+  /* 配置栏只读/不可切状态清晰轻提示 */
+  .cv .cfg-ro-hint {
+    color: var(--t3);
+    font-size: 12px;
+    margin-left: 4px;
+  }
+}
+
+@layer desktop {
+  .cv:not(.m) .conv.conv-topic .msg > .who {
+    border-radius: 8px;
+    border-left: 1px solid var(--line);
+    border-right: 1px solid var(--line);
+  }
+  .cv:not(.m) .ps-head-top {
+    display: contents;
+  }
+}
