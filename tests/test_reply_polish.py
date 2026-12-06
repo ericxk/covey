@@ -140,13 +140,99 @@ class PolishTextTest(unittest.TestCase):
 
         bad_cand = _clean_polished().replace("55.6%", "58.9%")
         with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
-                mock.patch("covey.app.assist.ask", return_value=_envelope(bad_cand)):
+                mock.patch("covey.app.assist.ask", return_value=_envelope(bad_cand)) as ask_mock:
             out = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
                                            state_dir=self.state, log=self.logs.append)
             self.assertFalse(out.applied)
             self.assertEqual(out.text, raw)
             self.assertEqual(out.reason, "fact_check:mutated_numbers")
-            self.assertTrue(any("reply polish reverted reason=mutated_numbers" in line for line in self.logs))
+            self.assertEqual(ask_mock.call_count, 2)
+            self.assertTrue(any("reply polish retry reason=mutated_numbers" in line for line in self.logs))
+            self.assertTrue(any("reply polish reverted reason=mutated_numbers after_retry=1" in line for line in self.logs))
+
+    def test_retries_once_with_error_detail_even_after_slow_first_call_and_adopts_fix(self):
+        raw = _dense_reply()
+        bad_id = _clean_polished().replace("case027", "case250")
+        calls: list[dict] = []
+
+        def fake_ask(feature, system, data, **kw):
+            calls.append({"feature": feature, "data": data, "limit": kw["limit"]})
+            return _envelope(bad_id if len(calls) == 1 else _clean_polished())
+
+        # First call takes 53.3 s (near the 60 s first-pass limit); retry must still get its full 45 s window.
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", side_effect=fake_ask), \
+                mock.patch("covey.app.turns.reply_polish.time.monotonic", side_effect=[0.0, 53.3, 53.3, 82.0]):
+            out = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
+                                           state_dir=self.state, log=self.logs.append)
+
+        self.assertTrue(out.applied)
+        self.assertEqual(out.reason, "polished")
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls[0]["limit"], reply_polish.POLISH_TIMEOUT_SECONDS)
+        self.assertEqual(calls[1]["limit"], reply_polish.POLISH_RETRY_TIMEOUT_SECONDS)
+        self.assertNotIn("本次重试请重点修正", calls[0]["data"])
+        self.assertIn("本次重试请重点修正", calls[1]["data"])
+        self.assertIn("case250", calls[1]["data"])
+        self.assertTrue(any("reply polish retry reason=mutated_ids" in line for line in self.logs))
+        self.assertTrue(any("reply polish retry_ok first_reason=mutated_ids" in line for line in self.logs))
+
+    def test_retries_critical_loss_and_too_long_and_reverts_cleanly_on_retry_timeout_or_budget_exhausted(self):
+        raw = _dense_reply()
+
+        # 1. critical_loss retries with missing-figure detail and adopts on second pass.
+        lost_numbers = (
+            "**结论：本轮对比完成，整体表现有提升，代表案例和主干改动已经核对完毕。**\n\n"
+            + "\n".join(f"- 第 {i} 条只讲方向与排查过程，不重复展开原始明细。" for i in range(1, 8))
+        )
+        calls_loss: list[str] = []
+
+        def fake_loss(_f, _s, data, **_kw):
+            calls_loss.append(data)
+            return _envelope(lost_numbers if len(calls_loss) == 1 else _clean_polished())
+
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", side_effect=fake_loss):
+            out_loss = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
+                                                state_dir=self.state, log=self.logs.append)
+        self.assertTrue(out_loss.applied)
+        self.assertEqual(len(calls_loss), 2)
+        self.assertIn("核心实测数字/提交号丢失过多", calls_loss[1])
+
+        # 2. too_long retries with length detail and reverts cleanly if retry times out.
+        bloated = _clean_polished() + "\n\n" + ("重复展开的细账说明文字。" * 400)
+        calls_long: list[str] = []
+
+        def fake_long(_f, _s, data, **_kw):
+            calls_long.append(data)
+            if len(calls_long) == 1:
+                return _envelope(bloated)
+            raise Failed("timeout")
+
+        self.logs.clear()
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", side_effect=fake_long):
+            out_long = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
+                                                state_dir=self.state, log=self.logs.append)
+        self.assertFalse(out_long.applied)
+        self.assertEqual(out_long.text, raw)
+        self.assertEqual(out_long.reason, "fact_check:too_long")
+        self.assertEqual(len(calls_long), 2)
+        self.assertIn("改写稿反而膨胀", calls_long[1])
+        self.assertTrue(any("after_retry=1 retry_error=assist:timeout" in line for line in self.logs))
+
+        # 3. If the first pass already exhausts the total safety cap, skip retry and revert immediately.
+        self.logs.clear()
+        with mock.patch("covey.app.assist.route", return_value=_route_ready()), \
+                mock.patch("covey.app.assist.ask", return_value=_envelope(bloated)) as ask_mock, \
+                mock.patch("covey.app.turns.reply_polish.time.monotonic", side_effect=[0.0, 102.0, 102.0]):
+            out_cap = reply_polish.polish_text(raw, owner_request="讲清楚", topics=self.topics,
+                                               state_dir=self.state, log=self.logs.append)
+        self.assertFalse(out_cap.applied)
+        self.assertEqual(out_cap.text, raw)
+        self.assertEqual(out_cap.reason, "fact_check:too_long")
+        self.assertEqual(ask_mock.call_count, 1)
+        self.assertTrue(any("retry_skipped=budget_exhausted" in line for line in self.logs))
 
     def test_applies_polish_with_compact_input_and_bounded_timeout(self):
         raw = _dense_reply()
@@ -171,7 +257,8 @@ class PolishTextTest(unittest.TestCase):
         self.assertFalse(out.text.startswith("好的"))
         self.assertIn("55.6%", out.text)
 
-    def test_build_polish_payload_controls_mid_and_long_lengths_and_flags_local_links(self):
+    def test_build_polish_payload_three_tier_length_quoted_terms_and_local_links(self):
+        # Tier 1 (1,200 - 2,200 chars): allow up to 1.15x (capped at 2,200) for expanding abbreviations.
         mid_raw = (
             "**结论：这一轮核验 0 报错。**\n\n"
             "详细记录见 [report.md](file:///abs/runs/demo/report.md)。\n\n"
@@ -180,21 +267,45 @@ class PolishTextTest(unittest.TestCase):
         self.assertTrue(1200 < len(mid_raw) <= 2200)
         mid_triage = reply_polish.reply_check.triage_reply(mid_raw)
         mid_payload = reply_polish.build_polish_payload("讲清楚结论", mid_raw, mid_triage)
-        self.assertIn("总字数不超过原稿", mid_payload)
+        expected_mid_cap = min(int(len(mid_raw) * reply_polish.POLISH_MID_MAX_RATIO), reply_polish.reply_check.FACT_MID_MAX_CHARS)
+        self.assertIn(f"约 {expected_mid_cap} 字", mid_payload)
+        self.assertIn("原稿 1.15 倍以内且不超过 2,200 字", mid_payload)
         self.assertIn("本地文件链接", mid_payload)
 
+        # Near-2,200 mid reply caps at 2,200 rather than exceeding it.
+        near_2200 = mid_raw + "\n\n" + ("补充说明文字内容。" * 60)
+        self.assertTrue(2000 <= len(near_2200) <= 2200)
+        near_payload = reply_polish.build_polish_payload("讲清楚结论", near_2200, reply_polish.reply_check.triage_reply(near_2200))
+        self.assertIn("约 2200 字", near_payload)
+
+        # Tier 2 (2,201 - 5,000 chars): 1,300 - 1,800 chars, grouped logically without rigid 3-section/14-item cap.
         long_raw = mid_raw + "\n\n" + ("附表细账记录行内容。" * 100)
-        self.assertGreater(len(long_raw), 2200)
+        self.assertTrue(2200 < len(long_raw) <= 5000)
         long_triage = reply_polish.reply_check.triage_reply(long_raw)
         long_payload = reply_polish.build_polish_payload("讲清楚结论", long_raw, long_triage)
-        self.assertIn("1,200 到 1,600 字", long_payload)
-        self.assertIn("绝不超过 1,800 字", long_payload)
+        self.assertIn("1,300 到 1,800 字", long_payload)
+        self.assertIn("小节标题写几项就对应几条", long_payload)
+        self.assertNotIn("最多 3 个小节", long_payload)
+        self.assertNotIn("不超过 14 条", long_payload)
+
+        # Tier 3 (> 5,000 chars): allow 1 compact 3-4 col table, 1,600 - 2,200 chars (hard cap 2,400).
+        huge_raw = mid_raw + "\n\n" + ("附表细账记录行内容。" * 420)
+        self.assertGreater(len(huge_raw), 5000)
+        huge_triage = reply_polish.reply_check.triage_reply(huge_raw)
+        huge_payload = reply_polish.build_polish_payload("讲清楚结论", huge_raw, huge_triage, retry_note="修正错号 case250")
+        self.assertIn("1 张 3 到 4 列精简对比表", huge_payload)
+        self.assertIn("1,600 到 2,200 字（绝不超过 2,400 字）", huge_payload)
+        self.assertIn("本次重试请重点修正", huge_payload)
+        self.assertIn("修正错号 case250", huge_payload)
 
         img_only = mid_raw.replace("[report.md](file:///abs/runs/demo/report.md)", "![chart](/abs/runs/demo/chart.png)")
         img_payload = reply_polish.build_polish_payload("讲清楚结论", img_only, reply_polish.reply_check.triage_reply(img_only))
         self.assertNotIn("本地文件链接", img_payload)
         self.assertIn("同一列单位必须统一", reply_polish.POLISH_SYSTEM)
         self.assertIn("file://", reply_polish.POLISH_SYSTEM)
+        self.assertIn("引号里专门举例讨论的原词", reply_polish.POLISH_SYSTEM)
+        self.assertNotIn("最多 3 个小节", reply_polish.POLISH_SYSTEM)
+        self.assertNotIn("不超过 14 条", reply_polish.POLISH_SYSTEM)
 
 
 class DeliveryIntegrationTest(unittest.TestCase):
