@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import time
 from pathlib import Path
 
@@ -18,7 +19,10 @@ from covey.core.statuses import retry_pending, retry_queued
 from covey.core.text import cut
 
 
-def _save_member_words(state: Path, project_id: str, key: str, full_text: str) -> str:
+_log = logging.getLogger(__name__)
+
+
+def _save_member_words(state: Path, project_id: str, key: str, full_text: str, log=None) -> str:
     """Persist lossless owner full words under ``projects/<pid>/requests/member-<hash>.md``; '' when empty."""
     cleaned = str(full_text or "").strip()
     if not cleaned:
@@ -28,20 +32,25 @@ def _save_member_words(state: Path, project_id: str, key: str, full_text: str) -
     try:
         write_private_text(target, cleaned + "\n")
         return str(target)
-    except OSError:
+    except OSError as exc:
+        msg = f"member ask full text not saved project={str(project_id)[:8]}: {type(exc).__name__}"
+        if log is not None:
+            log(msg)
+        else:
+            _log.warning("%s", msg)
         return ""
 
 
-def _pick_member_ask(cp: dict) -> dict | None:
-    """Extract an in-project ask from checkpoint ``cp``: explicit ``ask_lead`` first, else an in-project ``ask_butler``
-    with ``back: true`` that is not a butler-only action."""
+def _pick_member_ask(cp: dict) -> tuple[dict | None, bool]:
+    """Extract an in-project ask from checkpoint ``cp`` as ``(ask, redirected_from_butler)``:
+    explicit ``ask_lead`` first, else an in-project ``ask_butler`` with ``back: true``."""
     ask = butler_asks.wanted_lead(cp)
     if ask is not None:
-        return ask
+        return ask, False
     fallback = butler_asks.wanted(cp)
     if fallback is not None and butler_asks.should_redirect_to_lead(fallback):
-        return fallback
-    return None
+        return fallback, True
+    return None, False
 
 
 def _build_receipt_text(label: str, ask: dict, words: str, *, full_file: str, back: bool, items: list) -> str:
@@ -63,9 +72,9 @@ def _build_receipt_text(label: str, ask: dict, words: str, *, full_file: str, ba
     return body
 
 
-def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict) -> bool:
+def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict, *, redirected: bool = False) -> bool:
     """Deliver an active member topic's in-project ask directly to its project lead's inbox and notify the member
-    topic thread. Returns True when handled (including dedup/retry refusal so ``butler_asks.collect`` skips it)."""
+    topic thread. Returns True when handled (including dedup/retry refusal)."""
     state, access = Path(ctx.state_dir), gateway.runtime.access
     topic = str(record.get("topic_id") or "")
     chat = str(record.get("chat_id") or "")
@@ -89,7 +98,7 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict) -> bool
     pname = cut(" ".join(str(proj.get("name") or "").split()), projects.NAME_CHARS) or "专项"
     label = butler_asks.asker_label(state, topic, chat)
     want_back = bool(ask.get("back")) and turn_source.enabled()
-    path, now = butler_asks.record_path(state, key), time.time()
+    path, now = butler_asks.lead_record_path(state, key), time.time()
     rid = "mask-" + hashlib.sha256(str(key).encode("utf-8")).hexdigest()[:16]
     mid = str(record.get("message_id") or "")
 
@@ -98,6 +107,14 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict) -> bool
         if existing:
             return True
         if butler_asks.handed_before(state, topic, ask["ask"], now, target=butler_asks.TARGET_LEAD):
+            dup = {
+                "job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat,
+                "message_id": mid, "ask": ask["ask"], "why": ask["why"],
+                "target": butler_asks.TARGET_LEAD, "project_id": pid, "project_name": pname,
+                "state": "skipped_duplicate", "lifecycle": "skipped", "lifecycle_at": now, "at": now,
+                **({"redirected_from_butler": True} if redirected else {}),
+            }
+            write_json(path, dup, ensure_ascii=False, indent=2)
             gateway.runtime.log(f"member ask skipped job=#{record.get('job_id')}: the same words were handed to lead")
             return True
         words = butler_asks.owner_words(state, topic, mid, key)
@@ -108,13 +125,14 @@ def hand_on_lead(gateway, job, ctx, record: dict, proj: dict, ask: dict) -> bool
         if len(saved_owner) > butler_asks.OWNER_WORDS_MAX:
             saved_owner = saved_owner[:butler_asks.OWNER_WORDS_MAX - 1].rstrip() + "…"
         items = butler_asks.carried(state, record, chat)
-        full_file = _save_member_words(state, pid, key, full_owner)
+        full_file = _save_member_words(state, pid, key, full_owner, log=gateway.runtime.log)
         receipt_text = _build_receipt_text(label, ask, words, full_file=full_file, back=want_back, items=items)
         mine = {
             "job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat,
             "message_id": mid, "ask": ask["ask"], "why": ask["why"],
             "target": butler_asks.TARGET_LEAD, "project_id": pid, "project_name": pname,
             "receipt_id": rid, "state": "sent", "lifecycle": "queued", "lifecycle_at": now, "at": now,
+            **({"redirected_from_butler": True} if redirected else {}),
             **({"background": ask["background"]} if ask.get("background") else {}),
             **({"back": True} if want_back else {}),
             **({"owner_words": saved_owner} if saved_owner else {}),
@@ -164,13 +182,23 @@ def collect(gateway, job, ctx) -> bool:
         topic = str(record.get("topic_id") or "")
         chat = str(record.get("chat_id") or "")
         proj = butler_asks.member_project(ctx.state_dir, topic, chat)
-        if not proj:
-            return False
         cp_path = str(record.get("checkpoint_path") or "")
-        ask = _pick_member_ask(read_checkpoint(Path(cp_path))) if cp_path else None
+        cp = read_checkpoint(Path(cp_path)) if cp_path else {}
+        if not proj:
+            if butler_asks.wanted_lead(cp) is not None:
+                found = projects.topic_project(Path(ctx.state_dir), topic) if topic else None
+                proj_state = ""
+                if found is not None and found.role == projects.MEMBER:
+                    proj_state = str(projects.read_record(Path(ctx.state_dir), found.id).get("state") or "missing")
+                gateway.runtime.log(
+                    f"member ask ignored reason=project-inactive state={proj_state or 'none'} "
+                    f"job=#{record.get('job_id')} topic={topic[-8:]}"
+                )
+            return False
+        ask, redirected = _pick_member_ask(cp)
         if not ask:
             return False
-        return hand_on_lead(gateway, job, ctx, record, proj, ask)
+        return hand_on_lead(gateway, job, ctx, record, proj, ask, redirected=redirected)
     except Exception as exc:  # noqa: BLE001 - the turn's ending goes on; the checkpoint keeps the ask
         gateway.runtime.log(f"member ask collect failed job=#{getattr(job, 'job_id', '?')}: "
                             f"{type(exc).__name__}: {cut(str(exc), 200)}")
@@ -205,6 +233,7 @@ def answered(gateway, job, ctx) -> None:
         chat = str(record.get("chat_id") or "")
         if not butler_asks.is_lead_topic(state, lead_topic, chat):
             return
+        butler_asks.reconcile_waiting(gateway, ctx, target=butler_asks.TARGET_LEAD)
         proj = butler_asks.lead_project(state, lead_topic, chat)
         pid = str(proj.get("id") or "")
         if not pid:
@@ -239,6 +268,7 @@ def answered(gateway, job, ctx) -> None:
                 butler_asks.update_lifecycle(
                     state, ask_key, topic, lifecycle="waiting_user", job_key_str=current_key, now=now,
                     receipt_line=line, detail={"opened_topics": opened, "waiting_question": wq},
+                    target=butler_asks.TARGET_LEAD,
                 )
                 butler_asks.send_topic_receipt(
                     gateway, state, job, ctx, topic, chat, line,
@@ -259,6 +289,7 @@ def answered(gateway, job, ctx) -> None:
                 butler_asks.update_lifecycle(
                     state, ask_key, topic, lifecycle="done", job_key_str=current_key, now=now,
                     receipt_line=line, detail={"opened_topics": opened}, answer_line=line,
+                    target=butler_asks.TARGET_LEAD,
                 )
                 butler_asks.send_topic_receipt(
                     gateway, state, job, ctx, topic, chat, line,
@@ -275,6 +306,7 @@ def answered(gateway, job, ctx) -> None:
                 butler_asks.update_lifecycle(
                     state, ask_key, topic, lifecycle="failed", job_key_str=current_key, now=now,
                     receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason or status},
+                    target=butler_asks.TARGET_LEAD,
                 )
                 butler_asks.send_topic_receipt(
                     gateway, state, job, ctx, topic, chat, line,

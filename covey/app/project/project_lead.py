@@ -1204,8 +1204,8 @@ def _member_ask_lines(state_dir, item) -> list[str]:
     ask_key = str(item.get("job") or "")
     if not ask_key:
         return []
-    mine = read_object(butler_asks.record_path(Path(state_dir), ask_key))
-    if not mine:
+    mine = read_object(butler_asks.ask_record_path(Path(state_dir), ask_key, butler_asks.TARGET_LEAD))
+    if not mine or mine.get("target") != butler_asks.TARGET_LEAD:
         return []
     lines = []
     bg = str(mine.get("background") or "").strip()
@@ -1360,6 +1360,9 @@ def handovers_block(state_dir, record) -> str:
                 status_text += f"（{cut(reason, 48)}）"
         back_tag = " · 要求交回" if row.get("back") else ""
         lines.append(f"- {row['source']} · {stamp(row.get('at'))} 转给管家 · {status_text}{back_tag} · {row['ask']}")
+    more = getattr(rows, "more", 0)
+    if more:
+        lines.append(f"- 另有 {more} 条近期转交记录未列出")
     return "\n".join(lines)
 
 

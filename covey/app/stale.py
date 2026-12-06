@@ -78,6 +78,12 @@ def _close_question(gateway, ctx, token):
             app.questions.paint_question_state(_topic_context(app, ctx, updated["topic_id"], updated["chat_id"]), updated)
     gateway.runtime.log(f"stale question closed job=#{updated.get('job_id')} was={record.get('status')} "
                         f"card={'updated' if painted else 'none'}")
+    if updated.get("job_key"):
+        try:
+            from covey.app.butler import butler_asks
+            butler_asks.reconcile_waiting(gateway, ctx, target_job=str(updated["job_key"]))
+        except Exception as exc:  # noqa: BLE001 - stale close stays independent of handover receipts
+            gateway.runtime.log(f"stale question handover sync failed job=#{updated.get('job_id')}: {type(exc).__name__}")
     return [f"question of job #{updated.get('job_id')}"]
 
 
@@ -103,6 +109,11 @@ def _close_waiting_user(gateway, ctx, key):
         except Exception as exc:  # noqa: BLE001 - the record already says it; the card is best effort
             card = type(exc).__name__
     gateway.runtime.log(f"stale job closed job=#{updated.get('job_id')} was=waiting_user card={card}")
+    try:
+        from covey.app.butler import butler_asks
+        butler_asks.reconcile_waiting(gateway, ctx, target_job=str(key))
+    except Exception as exc:  # noqa: BLE001 - stale close stays independent of handover receipts
+        gateway.runtime.log(f"stale job handover sync failed job=#{updated.get('job_id')}: {type(exc).__name__}")
     return [f"job #{updated.get('job_id')} waiting_user"]
 
 

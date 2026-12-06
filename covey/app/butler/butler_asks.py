@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import time
 from pathlib import Path
 
@@ -51,13 +52,14 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines
 from covey.core.jobs import context_for_job, find_job_record, job_field, job_key
 from covey.core.locks import resource_lock
-from covey.core.state import read_for_write, read_object, write_json
-from covey.core.statuses import OPEN_QUESTIONS, RUNNING, retry_pending, retry_queued
+from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
+from covey.core.statuses import OPEN_QUESTIONS, retry_pending, retry_queued
 from covey.core.store import directory_store
 from covey.core.text import cut
 from covey.core.topics import load_topic, remember_topic_message, route_message, topic_file, topic_label
 
 FIELD = "ask_butler"
+_log = logging.getLogger(__name__)
 LEAD_FIELD = "ask_lead"
 FOLDER = "butler-asks"
 ASK_CHARS, WHY_CHARS, WORDS_CHARS = 400, 120, 200
@@ -72,9 +74,13 @@ ANSWER = "answer-"  # An answer's continuation: "answer-<question token>" (app/q
 NOT_HIS = ("main-", "lead-")  # The answer events of the butler's question_answer and a lead's project_answer.
 SAME_DAYS = 7
 TARGET_BUTLER, TARGET_LEAD = "butler", "lead"
+LEAD_KEY_SUFFIX = ":lead"
 MEMBER_ASK_KIND = "member_ask"
-BUTLER_ONLY_HINT = ("新专项", "开专项", "开一个专项", "开个专项", "另开专项", "别的专项", "其他专项", "迁入", "移出专项",
-                    "周期任务", "定期", "定时提醒", "每天", "每周", "工作日", "每隔")
+BUTLER_ONLY_HINT = (
+    "新专项", "开专项", "开一个专项", "开个专项", "另开专项", "别的专项", "其他专项", "迁入", "移出专项",
+    "专项外", "跨专项", "独立话题", "不属于本专项", "不属于这个专项", "专项以外",
+    "周期任务", "定期", "定时提醒", "每天", "每周", "工作日", "每隔",
+)
 # Put after the checkpoint file in the owner's own turns of a topic (app/turns/runs.py ``_ask_note``), only where ``offered``.
 RULE = ("要管家办的事：用户这一轮要的事只有管家能办（开专项、把这个话题收进某个专项、另开一个话题、交给别的话题）时，"
         "不要请他再去对管家说一遍：在检查点写 ask_butler：{\"ask\":\"要管家办什么，用用户的说法写清楚：专项名、目标、"
@@ -334,6 +340,30 @@ def record_path(state_dir, key) -> Path:
     return Path(state_dir) / FOLDER / (hashlib.sha256(str(key).encode()).hexdigest()[:32] + ".json")
 
 
+def lead_record_path(state_dir, key) -> Path:
+    """Dedicated record file for a member-to-lead handover so same-turn ask_lead and ask_butler never collide."""
+    raw = str(key or "")
+    lead_key = raw if raw.endswith(LEAD_KEY_SUFFIX) else raw + LEAD_KEY_SUFFIX
+    return record_path(state_dir, lead_key)
+
+
+def ask_record_path(state_dir, key, target: str = TARGET_BUTLER) -> Path:
+    """Resolve the record file for ``(key, target)``, falling back to legacy unsuffixed files for old lead records."""
+    if target == TARGET_LEAD:
+        dedicated = lead_record_path(state_dir, key)
+        if dedicated.exists():
+            return dedicated
+        legacy = record_path(state_dir, key)
+        if legacy.exists():
+            try:
+                if read_for_write(legacy).get("target") == TARGET_LEAD:
+                    return legacy
+            except (OSError, ValueError) as exc:
+                _log.warning("ask_record_path legacy unreadable key=%s: %s", str(key)[:16], type(exc).__name__)
+        return dedicated
+    return record_path(state_dir, key)
+
+
 def same_words(text) -> str:
     return "".join(str(text or "").split())
 
@@ -551,20 +581,29 @@ def collect(gateway, job, ctx) -> None:
 def hand_on(gateway, job, ctx, record, ask) -> None:
     state, access = Path(ctx.state_dir), gateway.runtime.access
     topic, chat, key = str(record.get("topic_id") or ""), str(record.get("chat_id") or ""), str(record.get("key") or "")
+    from_lead = is_lead_topic(state, topic, chat)
+    member_proj = {} if from_lead else member_project(state, topic, chat)
+    redirected_candidate = bool(member_proj) and should_redirect_to_lead(ask)
     reason = ("not-finished" if record.get("status") not in ENDED_WELL
               else "not-authorized" if not record.get("verified_reply_authorized")
               else "retry" if retried(record) or retried(job)
               else "not-the-owners" if not direct(record, access, state)
               else "topic" if not topic_ok(state, topic, chat, access) else "")
     if reason or not key:
+        if reason == "retry" and redirected_candidate:
+            gateway.runtime.log(f"butler ask ignored reason=retry-redirected-to-lead job=#{record.get('job_id')}")
+            return
         gateway.runtime.log(f"butler ask ignored reason={reason or 'no-key'} job=#{record.get('job_id')}")
         if reason == "retry" and topic_ok(state, topic, chat, access):
             tell(gateway, job, ctx, record, "retry", asker_label(state, topic, chat))
         return
     path, now = record_path(state, key), time.time()
-    from_lead = is_lead_topic(state, topic, chat)
+    if redirected_candidate:
+        lead_rec = read_object(ask_record_path(state, key, TARGET_LEAD))
+        if lead_rec.get("redirected_from_butler") or handed_before(state, topic, ask["ask"], now, target=TARGET_LEAD):
+            gateway.runtime.log(f"butler ask skipped job=#{record.get('job_id')}: handled via project lead")
+            return
     proj = lead_project(state, topic, chat) if from_lead else {}
-    member_proj = {} if from_lead else member_project(state, topic, chat)
     pid = str(proj.get("id") or "")
     pname = cut(" ".join(str(proj.get("name") or "").split()), projects.NAME_CHARS) if proj else ""
     member_pid = str(member_proj.get("id") or "")
@@ -572,7 +611,7 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
     label = asker_label(state, topic, chat)
     want_back = bool(ask.get("back")) and not from_lead  # Phase 1: no auto hand-back for project leads.
     with resource_lock("butler-ask", str(path)):  # The Bridge's own lock: collect runs in the Bridge alone.
-        if read_object(path):
+        if path.exists() and read_for_write(path):
             return  # Handed on (or tried) once already: a turn read twice hands on once.
         if handed_before(state, topic, ask["ask"], now, target=TARGET_BUTLER):
             gateway.runtime.log(f"butler ask skipped job=#{record.get('job_id')}: the same words were handed on")
@@ -627,7 +666,10 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
                 outcome = "failed" if failure is not None and not failure.ambiguous else "uncertain"
             else:
                 stage, mine = "not_queued", {**mine, "message_id": message, "sent_at": time.time()}
-                write_json(path, {**mine, "state": "sent"}, ensure_ascii=False, indent=2)
+                with resource_lock("butler-ask", str(path)):
+                    current = read_for_write(path) if path.exists() else {}
+                    write_json(path, {**mine, **current, "message_id": message, "sent_at": mine["sent_at"],
+                                      "state": "sent"}, ensure_ascii=False, indent=2)
                 queued = queue_turn(gateway, base, app, chat, message, text, owner,
                                     (topic, str(record.get("message_id") or "")),
                                     prompt=prompt, handoff=handoff)
@@ -638,8 +680,14 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         outcome = stage
     if outcome:
         return settle(gateway, job, ctx, record, path, mine, outcome, label)
-    write_json(path, {**mine, "state": "sent", "butler_job": queued, "lifecycle": "queued", "lifecycle_at": time.time(),
-                      "lifecycle_job": queued}, ensure_ascii=False, indent=2)
+    with resource_lock("butler-ask", str(path)):
+        current = read_for_write(path) if path.exists() else {}
+        merged = {**mine, **current, "state": "sent", "butler_job": queued}
+        if not current.get("lifecycle"):
+            merged["lifecycle"] = "queued"
+            merged["lifecycle_at"] = time.time()
+            merged["lifecycle_job"] = queued
+        write_json(path, merged, ensure_ascii=False, indent=2)
     gateway.runtime.log(f"butler ask handed on job=#{record.get('job_id')} topic={topic[-8:]} "
                         f"message={mine['message_id'][-8:]}")
 
@@ -668,8 +716,10 @@ def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt
 
 def settle(gateway, job, ctx, record, path, mine, outcome, label) -> None:
     """Not handed on: the record says why, and a line in the topic's thread tells the owner to say it himself."""
-    write_json(path, {**mine, "state": outcome, "lifecycle": "failed", "lifecycle_at": time.time(),
-                      "failure_reason": outcome}, ensure_ascii=False, indent=2)
+    with resource_lock("butler-ask", str(path)):
+        current = read_for_write(path) if path.exists() else {}
+        write_json(path, {**mine, **current, "state": outcome, "lifecycle": "failed", "lifecycle_at": time.time(),
+                          "failure_reason": outcome}, ensure_ascii=False, indent=2)
     gateway.runtime.log(f"butler ask not handed on job=#{record.get('job_id')}: {outcome}")
     tell(gateway, job, ctx, record, outcome, label)
 
@@ -765,7 +815,7 @@ def taken_member_asks(state_dir, project_id, lead_job_key) -> list[dict]:
         ask_key = str(item.get("ask_key") or "")
         if not ask_key:
             ask_key = str(item.get("job") or "")
-        ask_rec = read_object(record_path(state, ask_key)) if ask_key else {}
+        ask_rec = read_object(ask_record_path(state, ask_key, TARGET_LEAD)) if ask_key else {}
         found.append({"receipt": item, "ask": ask_rec, "ask_key": ask_key})
     found.sort(key=lambda row: (float(row["receipt"].get("at") or 0), str(row["receipt"].get("id") or "")))
     return found
@@ -891,7 +941,8 @@ def format_opened_topics(topics: list[dict]) -> str:
 
 
 def update_lifecycle(state: Path, ask_key: str, topic: str, *, lifecycle: str, job_key_str: str, now: float,
-                     receipt_line: str = "", detail: dict | None = None, answer_line: str = "") -> bool:
+                     receipt_line: str = "", detail: dict | None = None, answer_line: str = "",
+                     target: str = TARGET_BUTLER) -> bool:
     """Persist lifecycle state and status receipt onto ``butler-asks/<ask_key>.json`` via ``read_for_write``.
     ``detail`` may carry ``opened_topics``, ``waiting_question`` and ``failure_reason``.
     Returns True if this transition added a new receipt (not already recorded for ``(lifecycle, job_key_str)``)."""
@@ -901,7 +952,7 @@ def update_lifecycle(state: Path, ask_key: str, topic: str, *, lifecycle: str, j
     opened_topics = info.get("opened_topics")
     waiting_question = info.get("waiting_question")
     failure_reason = str(info.get("failure_reason") or "")
-    path = record_path(state, ask_key)
+    path = ask_record_path(state, ask_key, target)
     changed = False
     with resource_lock("butler-ask", str(path)):
         if not path.exists():
@@ -948,10 +999,66 @@ def update_lifecycle(state: Path, ask_key: str, topic: str, *, lifecycle: str, j
     return changed
 
 
+CLOSED_QUESTIONS = frozenset({"cancelled", "superseded", "set_aside"})
+
+
+class HandoverList(list):
+    """Recent handovers shown to a project lead, carrying ``more`` when additional items were omitted."""
+    more = 0
+
+
+def _record_time(record: dict) -> float:
+    for field in ("stale_closed_at", "interrupted_at", "cancelled_at", "updated_at", "finished_at"):
+        raw = record.get(field)
+        if isinstance(raw, (int, float)) and raw > 0:
+            return float(raw)
+        parsed = epoch_seconds(raw)
+        if parsed is not None and parsed > 0:
+            return parsed
+    return 0.0
+
+
+def _question_close_reason(qrec: dict) -> str:
+    qstatus = str(qrec.get("status") or "")
+    if qstatus == "superseded":
+        return "确认问题已被后续问题收起"
+    if qstatus == "set_aside":
+        return "用户已选择暂不处理"
+    cancel_reason = str(qrec.get("cancel_reason") or "").strip()
+    if cancel_reason == "stale":
+        return "长时间未回答已关闭"
+    if cancel_reason:
+        return f"确认问题已关闭（{cancel_reason}）"
+    return "确认问题已关闭"
+
+
+def _closed_question_info(state: Path, token: str, job_key_str: str) -> tuple[bool, str, float]:
+    """Return ``(closed, reason, closed_at)`` when the question card(s) of a waiting turn are closed/superseded."""
+    if token and "/" not in token and not token.startswith("."):
+        qpath = state / "questions" / f"{token}.json"
+        if qpath.exists():
+            qrec = read_object(qpath)
+            qstatus = str(qrec.get("status") or "")
+            if qstatus in CLOSED_QUESTIONS:
+                return True, _question_close_reason(qrec), _record_time(qrec)
+            return False, "", 0.0
+    if not job_key_str:
+        return False, "", 0.0
+    rows = [row for _, row in directory_store(state / "questions").query(
+        where=lambda item: item.get("job_key") == job_key_str)]
+    if not rows:
+        return False, "", 0.0
+    if any(str(row.get("status") or "pending") in OPEN_QUESTIONS | {"answered"} for row in rows):
+        return False, "", 0.0
+    latest = max(rows, key=lambda item: (_record_time(item), float(item.get("created_at") or 0)))
+    return True, _question_close_reason(latest), _record_time(latest)
+
+
 def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
     """Derive current live lifecycle ``(phase, detail)`` of a ``butler-asks`` record without writing anything:
     ``phase`` is one of ``queued``, ``running``, ``waiting_user``, ``done``, ``failed``; ``detail`` carries
-    ``headers`` (when waiting_user), ``opened`` (list of opened topic dicts) and ``reason`` (when failed)."""
+    ``headers`` (when waiting_user), ``opened`` (list of opened topic dicts), ``reason`` (when failed), and
+    optional ``closed_at`` / ``terminal_job`` when an in-flight waiting turn ended without a final sync."""
     state = Path(state_dir)
     if str(record.get("state") or "") != "sent":
         reason = str(record.get("failure_reason") or "")
@@ -967,71 +1074,101 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
         return "done", {"opened": opened}
     if saved == "failed":
         return "failed", {"reason": str(record.get("failure_reason") or "未完成"), "opened": opened}
-    if saved == "waiting_user":
-        wq = record.get("waiting_question") if isinstance(record.get("waiting_question"), dict) else {}
-        token = str(wq.get("token") or "")
-        if token:
-            cont = find_job_record(state, ANSWER + token)
-            if cont:
-                cstatus = str(cont.get("status") or "")
-                if cstatus in RUNNING:
-                    return ("queued" if cstatus == "queued" else "running"), {"opened": opened}
-                if cstatus == "done":
-                    _, _, chain = handover_chain(state, str(cont.get("key") or ANSWER + token))
-                    return "done", {"opened": opened_topics_for_chain(state, [k for k, _ in chain]) or opened}
-                if cstatus in FAILED_STATUSES:
-                    return "failed", {"reason": str(cont.get("status_message") or cstatus), "opened": opened}
-        return "waiting_user", {"headers": list(wq.get("headers") or ()), "token": token, "opened": opened}
-    target_job = str(record.get("lifecycle_job") or "")
-    if not target_job:
-        target_job = str(record.get("butler_job") or "")
-    job = find_job_record(state, target_job) if target_job else None
-    if not job:
+    saved_wq = record.get("waiting_question") if isinstance(record.get("waiting_question"), dict) else {}
+    saved_job = str(record.get("lifecycle_job") or "")
+    cur_key = saved_job if saved_job else str(record.get("butler_job") or "")
+    seen: set[str] = set()
+    for _ in range(HANDOVER_HOPS):
+        if cur_key in seen:
+            break
+        if cur_key:
+            seen.add(cur_key)
+        job = find_job_record(state, cur_key) if cur_key else None
+        if not job:
+            if saved == "waiting_user" and len(seen) <= 1:
+                token = str(saved_wq.get("token") or "")
+                if token and (ANSWER + token) not in seen and find_job_record(state, ANSWER + token):
+                    cur_key = ANSWER + token
+                    continue
+                closed, close_reason, close_at = _closed_question_info(state, token, cur_key)
+                if closed:
+                    return "failed", {"reason": close_reason, "opened": opened,
+                                      "closed_at": close_at, "terminal_job": cur_key}
+                return "waiting_user", {"headers": list(saved_wq.get("headers") or ()),
+                                        "token": token, "opened": opened}
+            return "queued", {"opened": opened}
+        job_k = str(job.get("key") or cur_key)
+        seen.add(job_k)
+        jstatus = str(job.get("status") or "")
+        if jstatus == "queued":
+            return "queued", {"opened": opened}
+        if jstatus in ("running", "cancel_requested"):
+            return "running", {"opened": opened}
+        if jstatus == "done":
+            _, _, chain = handover_chain(state, job_k)
+            keys = [k for k, _ in chain] or [job_k]
+            return "done", {"opened": opened_topics_for_chain(state, keys) or opened}
+        if jstatus in FAILED_STATUSES:
+            retried_by = str(job.get("retried_by") or "")
+            if retried_by and retried_by not in seen and find_job_record(state, retried_by):
+                cur_key = retried_by
+                continue
+            if retry_pending(job, include_queued=True) or retry_queued(job):
+                return "queued", {"opened": opened}
+            raw_reason = str(job.get("status_message") or "").strip()
+            if not raw_reason:
+                raw_reason = str(job.get("error") or "").strip()
+            return "failed", {"reason": raw_reason or jstatus, "opened": opened,
+                              "closed_at": _record_time(job), "terminal_job": job_k}
+        if jstatus == "continued":
+            resumed = str(job.get("resumed_by") or "")
+            if resumed.startswith(ANSWER):
+                if resumed not in seen and find_job_record(state, resumed):
+                    cur_key = resumed
+                    continue
+                token = resumed.removeprefix(ANSWER)
+                qpath = state / "questions" / f"{token}.json" if token and "/" not in token and not token.startswith(".") else None
+                if qpath is not None and qpath.exists() and read_object(qpath).get("status") == "answered":
+                    return "queued", {"opened": opened}
+            raw_reason = str(job.get("status_message") or "").strip()
+            return "failed", {"reason": raw_reason or "确认已跳过（被后续消息接走）", "opened": opened,
+                              "closed_at": _record_time(job), "terminal_job": job_k}
+        if jstatus == "waiting_user":
+            wq = waiting_question_info(state, job_k)
+            token = str(wq.get("token") or "")
+            if not token and job_k == saved_job:
+                token = str(saved_wq.get("token") or "")
+            if token and (ANSWER + token) not in seen and find_job_record(state, ANSWER + token):
+                cur_key = ANSWER + token
+                continue
+            closed, close_reason, close_at = _closed_question_info(state, token, job_k)
+            if closed:
+                return "failed", {"reason": close_reason, "opened": opened,
+                                  "closed_at": close_at or _record_time(job), "terminal_job": job_k}
+            headers = list(wq.get("headers") or ())
+            if not headers and job_k == saved_job:
+                headers = list(saved_wq.get("headers") or ())
+            return "waiting_user", {"headers": headers, "token": token, "opened": opened}
         return "queued", {"opened": opened}
-    jstatus = str(job.get("status") or "")
-    if jstatus == "queued":
-        return "queued", {"opened": opened}
-    if jstatus in ("running", "cancel_requested"):
-        return "running", {"opened": opened}
-    if jstatus == "waiting_user":
-        wq = waiting_question_info(state, str(job.get("key") or target_job))
-        return "waiting_user", {"headers": list(wq.get("headers") or ()), "token": wq.get("token", ""), "opened": opened}
-    if jstatus == "continued":
-        resumed = str(job.get("resumed_by") or "")
-        next_job = find_job_record(state, resumed) if resumed else None
-        if next_job:
-            nstatus = str(next_job.get("status") or "")
-            if nstatus in RUNNING:
-                return ("queued" if nstatus == "queued" else "running"), {"opened": opened}
-            if nstatus == "done":
-                _, _, chain = handover_chain(state, str(next_job.get("key") or resumed))
-                return "done", {"opened": opened_topics_for_chain(state, [k for k, _ in chain]) or opened}
-            if nstatus == "waiting_user":
-                wq = waiting_question_info(state, str(next_job.get("key") or resumed))
-                return "waiting_user", {"headers": list(wq.get("headers") or ()), "token": wq.get("token", ""), "opened": opened}
-    if jstatus == "done":
-        return "done", {"opened": opened_topics_for_chain(state, [str(job.get("key") or target_job)]) or opened}
-    if jstatus in FAILED_STATUSES:
-        return "failed", {"reason": str(job.get("status_message") or jstatus), "opened": opened}
     return "queued", {"opened": opened}
 
 
-def project_handovers(state_dir, project_record: dict, now: float | None = None, limit: int = 6) -> list[dict]:
+def project_handovers(state_dir, project_record: dict, now: float | None = None, limit: int = 6) -> HandoverList:
     """Active (queued / running / waiting_user) and recent (within 24h) butler handovers belonging to ``project_record``
     (originated by its lead or any of its member topics), newest first, for surfacing in the project lead's state pack."""
     if not state_dir or not isinstance(project_record, dict) or not enabled():
-        return []
+        return HandoverList()
     state = Path(state_dir)
     pid = str(project_record.get("id") or "")
     lead_topic = str(project_record.get("lead_topic_id") or "")
     members = {str(t) for t in project_record.get("threads") or () if isinstance(t, str)}
     if not pid:
-        return []
+        return HandoverList()
     now = time.time() if now is None else now
     try:
         paths = list((state / FOLDER).glob("*.json"))
     except OSError:
-        return []
+        return HandoverList()
     found = []
     for path in paths:
         rec = read_object(path)
@@ -1055,6 +1192,9 @@ def project_handovers(state_dir, project_record: dict, now: float | None = None,
             updated = float(rec.get("answered_at") or 0)
         if not updated:
             updated = at
+        closed_at = float(detail.get("closed_at") or 0)
+        if closed_at > updated:
+            updated = closed_at
         if phase in ("done", "failed") and now - updated > HANDOVER_RECENT_SECONDS:
             continue
         source = "负责人" if rec.get("from_lead") or topic == lead_topic else (topic_label(state, topic) or topic[:8])
@@ -1064,7 +1204,9 @@ def project_handovers(state_dir, project_record: dict, now: float | None = None,
             "back": bool(rec.get("back")),
         })
     found.sort(key=lambda row: (0 if row["phase"] in ("waiting_user", "running", "queued") else 1, -row["updated_at"]))
-    return found[:limit]
+    shown = HandoverList(found[:limit])
+    shown.more = max(0, len(found) - len(shown))
+    return shown
 
 
 def send_topic_receipt(gateway, state: Path, job, ctx, topic: str, chat: str, line: str, voice_key: str,
@@ -1073,7 +1215,7 @@ def send_topic_receipt(gateway, state: Path, job, ctx, topic: str, chat: str, li
     root, same_chat = reply_root(state, topic, chat)
     if not same_chat or not root:
         return
-    jctx = context_for_job(ctx, job)
+    jctx = context_for_job(ctx, job) if job is not None else ctx
     send_kwargs = {"voice": gateway.voice, "reply_to_message_id": root}
     if from_lead:
         def on_sent(message):
@@ -1081,6 +1223,60 @@ def send_topic_receipt(gateway, state: Path, job, ctx, topic: str, chat: str, li
             route_message(state, chat, message, topic, holder=topic)
         send_kwargs["on_sent"] = on_sent
     gateway.messenger.send_message(jctx.profile, chat, line, voice_key, **send_kwargs)
+
+
+def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -> int:
+    """Settle any ``butler-asks`` record still saved as ``waiting_user`` whose live job was continued by an unrelated
+    message, cancelled/interrupted, or whose question card closed, persisting terminal ``failed`` state and posting a
+    closing receipt once to the asking topic."""
+    if getattr(gateway.runtime, "in_runner", False) or not projects.enabled():
+        return 0
+    state = Path(ctx.state_dir)
+    try:
+        paths = sorted((state / FOLDER).glob("*.json"))
+    except OSError:
+        return 0
+    settled = 0
+    now = time.time()
+    for path in paths:
+        rec = read_object(path)
+        if not rec or str(rec.get("state") or "") != "sent" or str(rec.get("lifecycle") or "") != "waiting_user":
+            continue
+        rec_target = str(rec.get("target") or TARGET_BUTLER)
+        if target and rec_target != target:
+            continue
+        lifecycle_job = str(rec.get("lifecycle_job") or "")
+        if target_job and lifecycle_job != target_job:
+            continue
+        phase, detail = live_lifecycle(state, rec)
+        if phase != "failed":
+            continue
+        ask_key = str(rec.get("job_key") or "")
+        topic = str(rec.get("topic_id") or "")
+        chat = str(rec.get("chat_id") or "")
+        if not ask_key or not topic or not chat:
+            continue
+        label = asker_label(state, topic, chat)
+        reason = cut(" ".join(str(detail.get("reason") or "已关闭").split()), 120) or "已关闭"
+        terminal_job = str(detail.get("terminal_job") or lifecycle_job)
+        if rec_target == TARGET_LEAD:
+            pname = cut(" ".join(str(rec.get("project_name") or "").split()), projects.NAME_CHARS) or "专项"
+            line = LEAD_FAILED_LINE.format(project_name=pname, label=label, text=reason)
+            voice_key = gateway.voice.key("lead-ask-closed", f"{ask_key[:16]}-{terminal_job[:16]}")
+            from_lead = False
+        else:
+            line = FAILED_LINE.format(label=label, text=reason)
+            voice_key = gateway.voice.key("butler-closed", f"{ask_key[:16]}-{terminal_job[:16]}")
+            from_lead = is_lead_topic(state, topic, chat)
+        changed = update_lifecycle(
+            state, ask_key, topic, lifecycle="failed", job_key_str=terminal_job, now=now,
+            receipt_line=line, detail={"opened_topics": detail.get("opened"), "failure_reason": reason},
+            target=rec_target,
+        )
+        if changed:
+            send_topic_receipt(gateway, state, None, ctx, topic, chat, line, voice_key, from_lead=from_lead)
+            settled += 1
+    return settled
 
 
 def answered(gateway, job, ctx) -> None:
@@ -1096,6 +1292,10 @@ def answered(gateway, job, ctx) -> None:
         record = find_job_record(state, current_id) or {}
         if not record:
             return
+        cur_topic = str(record.get("topic_id") or "")
+        cur_chat = str(record.get("chat_id") or "")
+        if cur_topic and butler.is_butler_topic(cur_topic, cur_chat) and not is_lead_topic(state, cur_topic, cur_chat):
+            reconcile_waiting(gateway, ctx, target=TARGET_BUTLER)
         current_key = str(record.get("key") or job_key(current_id, getattr(job, "job_id", 0)))
         kind, handover_rec, chain = handover_chain(state, current_key)
         if kind != turn_source.HANDOVER or handover_rec is None:

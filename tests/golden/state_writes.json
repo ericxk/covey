@@ -10,7 +10,6 @@
   "app/panels/bot_menu.py:Panels.shown",
   "app/butler/butler.py:Butler.write_topic",
   "app/butler/butler.py:take_snapshot",
-  "app/butler/butler_asks.py:hand_on",
   "app/butler/butler_tools.py:topic_priority",
   "app/collab/collab_channel.py:open_channel",
   "app/butler/compact_runner.py:compact_main",

@@ -816,7 +816,7 @@ class MemberAskRoutingTest(Case):
         self.enqueue.assert_not_called()
         self.assertIn("已交给本专项「退出唤醒重构」负责人处理", self.send_message.call_args.args[2])
 
-        saved = read_object(asks.record_path(self.state, "answer-qmem1"))
+        saved = read_object(asks.lead_record_path(self.state, "answer-qmem1"))
         self.assertEqual((saved["target"], saved["project_id"], saved["back"], saved["lifecycle"]),
                          (asks.TARGET_LEAD, self.PID, True, "queued"))
         self.assertIn("Opus 5.5", saved["owner_words"])
@@ -892,7 +892,7 @@ class MemberAskRoutingTest(Case):
         (_, chat, text, _), kwargs = self.send_message.call_args
         self.assertEqual((chat, kwargs["reply_to_message_id"]), (CHAT, "om_root12"))
         self.assertIn("专项「退出唤醒重构」负责人已处理（T12 转的事）：已开 T40「第一性原理独立审视」，做完会自动交回这里", text)
-        after = read_object(asks.record_path(self.state, "answer-qmem1"))
+        after = read_object(asks.lead_record_path(self.state, "answer-qmem1"))
         self.assertEqual(after["lifecycle"], "done")
         self.assertEqual(after["opened_topics"][0]["label"], "T40")
         rows = web_collect.ask_answers_by_topic(list((self.state / asks.FOLDER).glob("*.json")))
@@ -907,7 +907,7 @@ class MemberAskRoutingTest(Case):
         self.assertTrue(member_asks.collect(self.gateway, j1, self.ctx))
         asks.collect(self.gateway, j1, self.ctx)
         self.send_text.assert_not_called()
-        self.assertEqual(read_object(asks.record_path(self.state, "om_redirect"))["target"], asks.TARGET_LEAD)
+        self.assertEqual(read_object(asks.lead_record_path(self.state, "om_redirect"))["target"], asks.TARGET_LEAD)
         self.assertEqual(len(project_lead.inbox_items(self.state, self.PID)), 1)
 
         # Out-of-project butler-only request (open a new project) still goes to butler and tags member_project_id.
@@ -977,7 +977,112 @@ class MemberAskRoutingTest(Case):
         member_asks.answered(self.gateway, SimpleNamespace(message_id="answer-qlm1", job_id=73), self.ctx)
         self.assertIn("⚠️ 专项「退出唤醒重构」负责人处理未完成（T12 转的事）：上下文超限",
                       self.send_message.call_args.args[2])
-        self.assertEqual(read_object(asks.record_path(self.state, "om_mwait"))["lifecycle"], "failed")
+        self.assertEqual(read_object(asks.lead_record_path(self.state, "om_mwait"))["lifecycle"], "failed")
+
+    def test_same_turn_ask_lead_and_cross_project_ask_butler_both_deliver_without_collision(self):
+        from covey.app.project import member_asks, project_lead
+
+        cp = self.state / "om_both.cp.json"
+        cp.write_text(json.dumps({
+            "phase": "完成",
+            asks.LEAD_FIELD: {"ask": "换 Opus 审一下设计并交回", "why": "同专项换模型审视", "background": "看锁边界", "back": True},
+            asks.FIELD: {"ask": "另开一个新专项做监控告警升级", "why": "属于本专项外"},
+        }, ensure_ascii=False))
+        upsert_job_record(
+            self.state, "om_both", status="done", verified_reply_authorized=True, job_id=81,
+            topic_id=TOPIC, chat_id=CHAT, message_id="om_both", sender_id=OWNER,
+            user_text="先用 Opus 审一下并交回，顺便另开一个新专项做监控告警升级", checkpoint_path=str(cp),
+        )
+        job = SimpleNamespace(message_id="om_both", job_id=81, topic_id=TOPIC, chat_id=CHAT)
+        self.assertTrue(member_asks.collect(self.gateway, job, self.ctx))
+        asks.collect(self.gateway, job, self.ctx)
+
+        self.send_text.assert_called_once()
+        self.enqueue.assert_called_once()
+        self.assertEqual(len(project_lead.inbox_items(self.state, self.PID)), 1)
+        lead_rec = read_object(asks.lead_record_path(self.state, "om_both"))
+        butler_rec = read_object(asks.record_path(self.state, "om_both"))
+        self.assertEqual((lead_rec["target"], lead_rec["state"], lead_rec["back"]), (asks.TARGET_LEAD, "sent", True))
+        self.assertEqual((butler_rec["target"], butler_rec["state"], butler_rec["member_project_id"]),
+                         (asks.TARGET_BUTLER, "sent", self.PID))
+
+        lead_key = projects.wake_id(self.PID, 3)
+        upsert_job_record(self.state, lead_key, status="running", job_id=82, topic_id=self.lead, chat_id=CHAT,
+                          message_id=lead_key)
+        pack = project_lead.state_pack(self.state, projects.read_record(self.state, self.PID), lead_key, full=True)
+        self.assertIn("看锁边界", pack)
+        self.assertIn("本专项近期的转交管家记录", pack)
+        self.assertIn("另开一个新专项做监控告警升级", pack)
+
+    def test_copied_redirected_ask_butler_in_later_turn_does_not_leak_to_butler(self):
+        from covey.app.project import member_asks, project_lead
+
+        ask = {"ask": "另开一个 Opus 5.5 只读话题独立审视设计并交回", "why": "换模型审视", "back": True}
+        j1 = self.turn("om_dup1", ask=ask, user_text="拿一个 Opus 5.5 帮我审一下")
+        self.assertTrue(member_asks.collect(self.gateway, j1, self.ctx))
+        asks.collect(self.gateway, j1, self.ctx)
+        self.send_text.assert_not_called()
+        self.assertEqual(len(project_lead.inbox_items(self.state, self.PID)), 1)
+
+        # Next user turn copies the same redirected ask_butler in checkpoint: stays on lead dedup, never leaks to butler.
+        j2 = self.turn("om_dup2", ask=ask, user_text="继续刚才的方案")
+        self.assertTrue(member_asks.collect(self.gateway, j2, self.ctx))
+        asks.collect(self.gateway, j2, self.ctx)
+        self.send_text.assert_not_called()
+        self.enqueue.assert_not_called()
+        self.assertEqual(len(project_lead.inbox_items(self.state, self.PID)), 1)
+        self.assertEqual(read_object(asks.record_path(self.state, "om_dup2")), {})
+        dup_rec = read_object(asks.lead_record_path(self.state, "om_dup2"))
+        self.assertEqual((dup_rec["target"], dup_rec["state"], dup_rec["redirected_from_butler"]),
+                         (asks.TARGET_LEAD, "skipped_duplicate", True))
+
+    def test_out_of_project_independent_topic_with_back_goes_to_butler(self):
+        from covey.app.project import member_asks
+
+        ask = {"ask": "开本专项外的独立话题查一下网关日志并交回", "why": "不属于本专项", "back": True}
+        job = self.turn("om_indep", ask=ask, user_text="开本专项外的独立话题查一下网关日志并交回")
+        self.assertFalse(member_asks.collect(self.gateway, job, self.ctx))
+        asks.collect(self.gateway, job, self.ctx)
+        self.send_text.assert_called_once()
+        saved = read_object(asks.record_path(self.state, "om_indep"))
+        self.assertEqual((saved["target"], saved["state"], saved["back"]), (asks.TARGET_BUTLER, "sent", True))
+
+    def test_retry_redirected_ask_butler_sends_only_lead_retry_notice(self):
+        from covey.app.project import member_asks
+
+        ask = {"ask": "另开一个 Opus 5.5 只读话题独立审视设计并交回", "why": "换模型审视", "back": True}
+        job = self.turn("om_mretry", ask=ask, auto_retry=1, retry_of="om_prev")
+        self.assertTrue(member_asks.collect(self.gateway, job, self.ctx))
+        asks.collect(self.gateway, job, self.ctx)
+        self.send_text.assert_not_called()
+        self.assertEqual(self.send_message.call_count, 1)
+        self.assertEqual(self.send_message.call_args.args[2], asks.LEAD_RETRY_LINE)
+
+    def test_save_member_words_logs_oserror_and_inactive_project_logs_ignored_ask_lead(self):
+        from covey.app.project import member_asks
+
+        cp = self.state / "om_err.cp.json"
+        cp.write_text(json.dumps({asks.LEAD_FIELD: {"ask": "请同专项配合排查", "why": "同专项"}}, ensure_ascii=False))
+        upsert_job_record(self.state, "om_err", status="done", verified_reply_authorized=True, job_id=83,
+                          topic_id=TOPIC, chat_id=CHAT, message_id="om_err", sender_id=OWNER,
+                          user_text="请同专项配合排查", checkpoint_path=str(cp))
+        with mock.patch("covey.app.project.member_asks.write_private_text", side_effect=OSError("disk full")):
+            self.assertTrue(member_asks.collect(
+                self.gateway, SimpleNamespace(message_id="om_err", job_id=83, topic_id=TOPIC, chat_id=CHAT), self.ctx,
+            ))
+        self.assertTrue(any("member ask full text not saved" in line for line in self.logs))
+
+        projects.update(self.state, self.PID, lambda d: d.update(state=projects.PAUSED, state_reason=projects.OWNER_STOP))
+        cp2 = self.state / "om_paused.cp.json"
+        cp2.write_text(json.dumps({asks.LEAD_FIELD: {"ask": "请负责人安排并行排查", "why": "同专项"}}, ensure_ascii=False))
+        upsert_job_record(self.state, "om_paused", status="done", verified_reply_authorized=True, job_id=84,
+                          topic_id=TOPIC, chat_id=CHAT, message_id="om_paused", sender_id=OWNER,
+                          user_text="请负责人安排并行排查", checkpoint_path=str(cp2))
+        self.logs.clear()
+        self.assertFalse(member_asks.collect(
+            self.gateway, SimpleNamespace(message_id="om_paused", job_id=84, topic_id=TOPIC, chat_id=CHAT), self.ctx,
+        ))
+        self.assertTrue(any("project-inactive" in line and "paused" in line for line in self.logs))
 
 
 class SkippedQuestionTruncationAndBasisTest(Case):
@@ -1289,6 +1394,148 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
         self.assertIn("⚠️ 管家处理未完成（T12 转的事）：模型请求超时", self.send_message.call_args.args[2])
         pack_fail = project_lead.state_pack(self.state, proj, "lead-check-5", full=False, receipts=[])
         self.assertIn("未完成（模型请求超时）", pack_fail)
+
+    def test_waiting_user_continued_cancelled_or_question_closed_exits_wait_and_notifies_source(self):
+        from covey.app.project import project_lead
+
+        butler_tid = butler.butler_topic_id(CHAT)
+        now = time.time()
+
+        # Case 1: butler turn in waiting_user gets continued by an unrelated new message (non-answer-).
+        self.send_text.return_value = "om_b_cont"
+        asks.collect(self.gateway, self.turn("om_w1", ask={"ask": "另开新专项做指标看板", "why": "跨专项"}), self.ctx)
+        _, kw1 = self.enqueue.call_args
+        upsert_job_record(self.state, "om_b_cont", status="waiting_user", job_id=91, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_b_cont", turn_source=kw1["source"])
+        qdir = self.state / "questions"
+        qdir.mkdir(parents=True, exist_ok=True)
+        (qdir / "qw1.json").write_text(json.dumps({
+            "token": "qw1", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_b_cont",
+            "status": "pending", "created_at": now,
+            "questions": [{"id": "q1", "header": "确认看板范围", "question": "要哪几个指标？"}],
+        }, ensure_ascii=False))
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_b_cont", job_id=91), self.ctx)
+        self.assertEqual(read_object(asks.record_path(self.state, "om_w1"))["lifecycle"], "waiting_user")
+
+        upsert_job_record(self.state, "om_b_cont", status="continued",
+                          status_message="#92 已接着开始，这组问题没有回答", resumed_by="om_next")
+        upsert_job_record(self.state, "om_next", status="done", job_id=92, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_next", verified_reply_authorized=True)
+        phase1, detail1 = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w1")))
+        self.assertEqual(phase1, "failed")
+        self.assertIn("这组问题没有回答", detail1["reason"])
+
+        # Finishing the unrelated butler turn reconciles stale waiting handovers and sends one closing receipt.
+        self.send_message.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_next", job_id=92), self.ctx)
+        self.send_message.assert_called_once()
+        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：#92 已接着开始，这组问题没有回答",
+                      self.send_message.call_args.args[2])
+        self.assertEqual(read_object(asks.record_path(self.state, "om_w1"))["lifecycle"], "failed")
+        # Idempotent on repeated call.
+        self.send_message.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_next", job_id=92), self.ctx)
+        self.send_message.assert_not_called()
+
+        # Respects 24h visibility window in project_handovers instead of hanging for 7 days.
+        proj = projects.read_record(self.state, self.PID)
+        self.assertEqual(len(asks.project_handovers(self.state, proj, now=now + 3600)), 1)
+        self.assertEqual(asks.project_handovers(self.state, proj, now=now + asks.HANDOVER_RECENT_SECONDS + 120), [])
+
+        # Case 2: waiting_user job cancelled by stale cleanup -> failed + source receipt via stale._close_waiting_user.
+        from covey.app import stale
+
+        self.send_text.return_value = "om_b_can"
+        asks.collect(self.gateway, self.turn("om_w2", ask={"ask": "另开新专项做灰度清理", "why": "跨专项"}), self.ctx)
+        _, kw2 = self.enqueue.call_args
+        upsert_job_record(self.state, "om_b_can", status="waiting_user", job_id=93, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_b_can", turn_source=kw2["source"])
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_b_can", job_id=93), self.ctx)
+        self.gateway.runtime.jobs = SimpleNamespace(has_key=lambda k: False)
+        self.gateway.apps = {}
+        self.send_message.reset_mock()
+        closed = stale._close_waiting_user(self.gateway, self.ctx, "om_b_can")
+        self.assertEqual(len(closed), 1)
+        phase2, detail2 = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w2")))
+        self.assertEqual(phase2, "failed")
+        self.assertIn("自动关闭", detail2["reason"])
+        self.send_message.assert_called_once()
+        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：", self.send_message.call_args.args[2])
+        self.assertEqual(read_object(asks.record_path(self.state, "om_w2"))["lifecycle"], "failed")
+
+        # Case 3: question card closed/superseded while job record still says waiting_user -> failed.
+        self.send_text.return_value = "om_b_sup"
+        asks.collect(self.gateway, self.turn("om_w3", ask={"ask": "另开新专项做归档", "why": "跨专项"}), self.ctx)
+        _, kw3 = self.enqueue.call_args
+        upsert_job_record(self.state, "om_b_sup", status="waiting_user", job_id=94, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_b_sup", turn_source=kw3["source"])
+        (qdir / "qw3.json").write_text(json.dumps({
+            "token": "qw3", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_b_sup",
+            "status": "pending", "created_at": now,
+            "questions": [{"id": "q1", "header": "确认归档范围", "question": "归档哪几个目录？"}],
+        }, ensure_ascii=False))
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_b_sup", job_id=94), self.ctx)
+        (qdir / "qw3.json").write_text(json.dumps({
+            "token": "qw3", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_b_sup",
+            "status": "superseded", "superseded_by": "qw_newer", "created_at": now,
+        }, ensure_ascii=False))
+        phase3, detail3 = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w3")))
+        self.assertEqual(phase3, "failed")
+        self.assertIn("收起", detail3["reason"])
+
+        # Project handovers pack lists all three as 未完成 rather than sticking at 等用户确认.
+        pack_items = project_lead.handovers_block(self.state, proj).splitlines()[1:]
+        self.assertEqual(len(pack_items), 3)
+        self.assertTrue(all("未完成" in line and "等用户确认" not in line for line in pack_items))
+
+    def test_project_handovers_truncation_shows_more_count(self):
+        from covey.app.project import project_lead
+
+        butler_tid = butler.butler_topic_id(CHAT)
+        for idx in range(8):
+            self.send_text.return_value = f"om_bh_{idx}"
+            asks.collect(self.gateway, self.turn(f"om_h_{idx}", ask={"ask": f"另开新专项任务 {idx}", "why": "跨专项"}), self.ctx)
+            upsert_job_record(self.state, f"om_bh_{idx}", status="queued", job_id=100 + idx,
+                              topic_id=butler_tid, chat_id=CHAT, message_id=f"om_bh_{idx}")
+        proj = projects.read_record(self.state, self.PID)
+        rows = asks.project_handovers(self.state, proj)
+        self.assertEqual((len(rows), rows.more), (6, 2))
+        block = project_lead.handovers_block(self.state, proj)
+        self.assertIn("另有 2 条", block)
+
+    def test_hand_on_final_write_preserves_concurrent_lifecycle_update(self):
+        def fast_queue(gateway, base, app, chat, message, text, owner, origin, **kwargs):
+            asks.update_lifecycle(
+                self.state, "om_race", TOPIC, lifecycle="done", job_key_str=message, now=time.time(),
+                receipt_line="↩ 管家回复（T12 转的事）：已秒速处理", answer_line="↩ 管家回复（T12 转的事）：已秒速处理",
+            )
+            return message
+
+        with mock.patch.object(asks, "queue_turn", side_effect=fast_queue):
+            asks.collect(self.gateway, self.turn("om_race", ask={"ask": "另开新专项验证并发写", "why": "跨专项"}), self.ctx)
+        saved = read_object(asks.record_path(self.state, "om_race"))
+        self.assertEqual((saved["state"], saved["butler_job"], saved["lifecycle"]), ("sent", "om_handed", "done"))
+        self.assertEqual(saved["answered_line"], "↩ 管家回复（T12 转的事）：已秒速处理")
+        self.assertEqual(len(saved["status_receipts"]), 1)
+
+    def test_web_timeline_keeps_same_receipt_text_from_distinct_handovers(self):
+        from covey.app.web import web_collect
+
+        now = time.time()
+        same_wait = asks.WAITING_PLAIN.format(label="T12")
+        same_done = "↩ 管家回复（T12 转的事）：已处理"
+        asks.write_json(asks.record_path(self.state, "om_wt1"), {
+            "job_key": "om_wt1", "topic_id": TOPIC, "target": asks.TARGET_BUTLER,
+            "status_receipts": [{"at": now - 40, "lifecycle": "waiting_user", "job": "b1", "line": same_wait},
+                                {"at": now - 30, "lifecycle": "done", "job": "b1", "line": same_done}],
+            "answered_at": now - 30, "answered_line": same_done,
+        })
+        asks.write_json(asks.record_path(self.state, "om_wt2"), {
+            "job_key": "om_wt2", "topic_id": TOPIC, "target": asks.TARGET_BUTLER,
+            "status_receipts": [{"at": now - 10, "lifecycle": "waiting_user", "job": "b2", "line": same_wait}],
+        })
+        timeline = web_collect.ask_answers_by_topic(list((self.state / asks.FOLDER).glob("*.json"))).get(TOPIC, [])
+        self.assertEqual([line for _, line in timeline], [same_wait, same_done, same_wait])
 
 
 if __name__ == "__main__":
