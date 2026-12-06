@@ -64,8 +64,8 @@
    "cv/quickswitch.css": 4,
    "cv/quota.css": 3,
    "cv/rich.css": 1,
-   "cv/room.css": 3,
-   "cv/scheme1.css": 15,
+   "cv/room.css": 1,
+   "cv/scheme1.css": 14,
    "cv/search.css": 2,
    "cv/session.css": 9,
    "cv/settings.css": 2,
@@ -73,7 +73,6 @@
    "cv/unread.css": 2,
    "cv/usage.css": 3,
    "cv/v2.css": 1,
-   "cv/wake.css": 1,
    "cv/webops.css": 1,
    "cv/workspace.css": 4
   },

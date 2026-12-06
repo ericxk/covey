@@ -1334,11 +1334,14 @@ class QuietLookTest(unittest.TestCase):
 
     def test_one_line_under_an_answer(self):
         foot = self.read("AnswerFoot.tsx")
+        self.assertIn("export const TurnAttachments", foot)
+        self.assertIn('data-testid="turn-attachments"', foot)
+        self.assertIn('data-testid="att-delivery"', foot)
+        self.assertIn('data-testid="att-criteria"', foot)
+        self.assertIn('data-testid="turn-process"', foot)
         self.assertIn("{more ? '收起' : '详情'}", foot)
-        self.assertIn("const detail = rows.filter((r) => r.label !== '改动');", foot)
-        self.assertIn("{change ? rowOf(change) : null}", foot)
-        self.assertIn("<b>完成标准</b>", foot)
         self.assertIn('data-testid="afoot-more-sheet"', foot)
+        self.assertIn('data-testid="turn-forward"', foot)
         conv_c = self.read("conversation-c.css")
         self.assertIn(".cv .conv .msg .afoot", conv_c)
         self.assertIn("border-top: 1px solid var(--line)", conv_c)
@@ -1554,7 +1557,7 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         self.assertLess(tree.index("<ButlerGroup"), tree.index("{live.map("))
         butler = self.read("ButlerPage.tsx")
         self.assertIn('title="管家"', butler)
-        self.assertIn('data-testid="butler-scope-toggle"', butler)
+        self.assertNotIn('data-testid="butler-scope-toggle"', butler)
         self.assertNotIn("useLaunchBox", butler)
         new_page = self.read("NewTopic.tsx")
         self.assertIn('data-testid="new-topic-target"', new_page)
@@ -1576,6 +1579,48 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         self.assertIn('data-testid="qs-scope-chip"', qs)
 
 
+class FeedTiersTest(unittest.TestCase):
+    """U48: web conversation rooms (butler, project lead, topic) share one timeline with three row kinds
+    (dialog, act, cluster), never clustering waiting/failed/owner entries, unifying legacy row components
+    into ActRow while preserving handover receipts with destination chips and mobile running process card."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name):
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_three_row_kinds_and_never_cluster_guards(self):
+        feed = self.read("feedRows.ts")
+        self.assertIn("export type FeedRow = DialogRow | ActRowItem | ClusterRow;", feed)
+        self.assertIn("export function buildFeedRows(", feed)
+        self.assertIn("if (row.kind === 'dialog' || row.pinned)", feed)
+        self.assertIn("if (rt.synth === 'question')", feed)
+        self.assertIn("pinned: true,", feed)
+        self.assertIn("parsed.phase === 'waiting_user' || parsed.phase === 'failed'", feed)
+
+    def test_unified_act_row_and_simplified_conversation(self):
+        act = self.read("ActRow.tsx")
+        self.assertIn("export const ActRow", act)
+        self.assertIn("export const ActCluster", act)
+        self.assertIn('data-testid="handover-receipt"', act)
+        self.assertIn('data-testid="handover-go"', act)
+        self.assertIn("handoverGoes(t, snap)", act)
+        self.assertFalse((self.WEB_CV / "WakeLine.tsx").exists())
+        self.assertFalse((self.WEB_CV / "wake.css").exists())
+        self.assertFalse((self.WEB_CV / "HandoverLine.tsx").exists())
+        self.assertFalse((self.WEB_CV / "handover.css").exists())
+        conv = self.read("Conversation.tsx")
+        self.assertIn("buildFeedRows(", conv)
+        self.assertIn("<ActRow", conv)
+        self.assertIn("<ActCluster", conv)
+        self.assertNotIn("foldBelow", conv)
+        self.assertNotIn("rm-scope-bar", conv)
+        self.assertNotIn("这一轮没有做完", conv)
+        butler = self.read("ButlerPage.tsx")
+        self.assertNotIn("butler.scope", butler)
+        self.assertNotIn("onlyButler", self.read("room.ts"))
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -1584,7 +1629,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
-         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest"}
+         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest"}
 
 
 def decisions() -> list:

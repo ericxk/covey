@@ -1,27 +1,28 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
-import type { SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
+import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
-import { AnswerFoot } from './AnswerFoot';
-import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
+import { AnswerFoot, TurnAttachments } from './AnswerFoot';
+import { aboutChars, answerBrief, answerBriefAuto, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
-import { ArtifactFold } from './ArtifactFold';
 import { Md } from './Md';
-import { QuoteButton } from './RoomBits';
 import { ProcessStream } from './Waterfall';
 import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
 import { isAnswerBody, liveProgressNote, quotePreview, saidLabel, shownText } from './topicText';
-import { Notes, StartedChips } from './turnBits';
-import { STOPPING_WORD } from './opWords';
+import { Notes } from './turnBits';
+import { opLine, STOPPING_WORD } from './opWords';
+import { isOutboxFailed } from './topicSelectors';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 
-/* 一轮对话在大厅（管家、负责人）和话题页里画法一样（T623）：你说的是靠右的气泡，回答前一行是谁、几点，
-   下面一颗“工具 N · 用时”点开是过程（瀑布和 token、速度、上下文），再是正文、产物（折叠，T645）、输入/输出两行、图。
-   话题页只多一行“第 N 轮 → 结论”当目录。 */
+/* 回答四块在话题页、管家页、专项负责人页完全一致：
+   1. 头行（头像、谁、时间）+ 承接锚点（回你 / 自己醒来 / 同步进展）；
+   2. 正文（或运行中过程卡）；
+   3. 附带条（开的话题、产物、改动、完成标准收成一排小块）；
+   4. 尾行（左：执行过程入口或用时；右：紧凑操作）+ 展开态过程流 + 停住/停止说明。 */
 
 /** 回答问题卡的那一句：问题 → 选择。bare 时不画自己的标题（在气泡里，标题是气泡那一行） */
 const AnswerTable: React.FC<{ answers: TurnAnswer[]; label?: string; bare?: boolean }> = ({ answers, label = '你的回答', bare }) => (
@@ -50,12 +51,14 @@ const isAnswer = (o: TurnView): boolean => !!o.answers?.length || isAnswerBody(o
 const JUMP_RING = '0 0 0 2px color-mix(in srgb, var(--a1) 70%, transparent)';
 
 /** 你说的一句（或负责人、管家替你说的）：靠右的气泡。答题的那句画成“问题 → 选择”的表，选项外写的字跟在下面；改过的能看原文 */
-/* 这几个行组件都是 memo（T1081）：对话每 1–2 秒轮询、快照每秒更新，没变的那一轮（同一个对象、同样的标记）不重画。
- * 调用方要传稳定的 props（Conversation 里头像、失败块、引用按钮的回调都按内容缓存成同一个对象）。 */
-export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, route }: {
-  o: TurnView; answers?: TurnAnswer[] | null; hl?: boolean;
-  /** 大厅（T624）：这句交给了谁（“→ 管家 → T12”），写在时间后面 */
+export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, route, opNotes }: {
+  o: TurnView;
+  answers?: TurnAnswer[] | null;
+  hl?: boolean;
+  /** 这句交给了谁（“→ 管家 → T12”），写在时间后面 */
   route?: React.ReactNode;
+  /** 附着在这条气泡下方的网页操作回执小字 */
+  opNotes?: OutboxView[];
 }) {
   const [raw, setRaw] = useState<boolean>(false);
   const [quoteOpen, setQuoteOpen] = useState<boolean>(false);
@@ -63,7 +66,8 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   const qa: TurnAnswer[] | null = answer ? (o.answers?.length ? o.answers : answers ?? null) : null;
   const label: string | null = answer || (o.by && o.by !== 'owner') || o.via || o.edited ? saidLabel(o, answer) : null;
   const quote = o.quote?.text ? quotePreview(o.quote.text) : null;
-  // 刚从本页发出的这一行（T933）：Covey 的图没到时画本页留下的图；到了用 Covey 的编号和尺寸，图还是画本页已有的那张，不再取一遍、不闪
+  const quoteRest: number = quote ? Math.max(1, quote.total - Array.from(quote.collapsed).length) : 0;
+  // 刚从本页发出的这一行：Covey 的图没到时画本页留下的图；到了沿用本页已有的那张，不再取一遍、不闪
   const local: LocalImage[] = useLocalImages(o.key);
   const imgs: DrawnImage[] | undefined = o.images?.length
     ? local.length === o.images.length ? o.images.map((img: TurnImage, i: number): DrawnImage => (img.gone ? img : { ...img, src: local[i].src })) : o.images
@@ -103,8 +107,8 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
                 aria-expanded={quoteOpen}
                 onClick={() => setQuoteOpen(!quoteOpen)}
               >
-                {quoteOpen ? <ChevronDown /> : <ChevronRight />}
-                {quoteOpen ? '收起' : `展开全文 · ${quote.total} 字`}
+                {quoteOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                {quoteOpen ? '收起' : `展开剩余全文 · 约 ${aboutChars(quoteRest)} 字`}
               </button>
             ) : null}
           </div>
@@ -115,6 +119,15 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         {route ? <span className="rm-route"> {route}</span> : null}
       </span>
       {imgs?.length ? <SentImages images={imgs} /> : null}
+      {opNotes?.length ? (
+        <div className="um-ops" data-testid="owner-op-notes">
+          {opNotes.map((op: OutboxView) => (
+            <span key={op.op_id} className={`um-op${isOutboxFailed(op) ? ' bad' : ''}`} role={isOutboxFailed(op) ? 'alert' : undefined}>
+              {opLine(op)}
+            </span>
+          ))}
+        </div>
+      ) : null}
     </div>
   );
 });
@@ -143,27 +156,29 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
   );
 };
 
-/** 回答的那一轮：谁、几点 → 工具（点开是过程）→ 正文 → 图、说明、开的话题、产物 → 没做完时的那一块 */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief, liveTopic, replyRef }: {
+/** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief, autoReport, liveTopic, replyRef }: {
   turn: TurnView;
   hl: boolean;
   who: string;
   /** 头像：不给就是名字的第一个字 */
   avatar?: React.ReactNode;
-  /** 没做完时画在最后的（话题页是原因和按钮）；不给就是一行字 */
+  /** 没做完时画在最后的（原因和恢复按钮）；不给就是一行字 */
   fail?: React.ReactNode;
-  /** 这一轮的正文不画（话题页：停止时只有一句“已停止”） */
+  /** 这一轮的正文不画（停止时只有一句停下原话，已在技术详情里） */
   hideBody?: boolean;
-  /** 大厅（T624）：名字旁的“引用”，和选中一段时认出是哪一条 */
+  /** 移入尾行的「引用」回调 */
   onQuote?: () => void;
   roomKey?: string;
-  /** 这一轮所在的话题（记忆的「不对」发给它，v34）；大厅里的轮次自己带 topic_key */
+  /** 这一轮所在的话题（记忆的「不对」发给它）；大厅里的轮次自己带 topic_key */
   topicKey?: string;
   /** 大厅和专项页的负责人对话（U30）：长回答先给首结论与首节要点，「展开剩余全文 · 约 N 字」看全文 */
   brief?: boolean;
-  /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里，消除三层割裂 */
+  /** 主角自己醒来主动汇报（无紧邻用户原话）：超过 280 字即收起，并在承接行标明“自己醒来” */
+  autoReport?: boolean;
+  /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里 */
   liveTopic?: SnapshotTopic;
-  /** 回答上方的承接锚点：回你哪句或异步同步进展 */
+  /** 回答上方的承接锚点：回你哪句或同步进展 */
   replyRef?: ReplyRef;
 }) {
   const ops = useWebOps();
@@ -184,6 +199,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
     ));
   }, []);
   const folded = useMemo(() => (brief ? answerBrief(turn.body) : null), [brief, turn.body]);
+  const autoFolded = useMemo(() => (!folded && autoReport ? answerBriefAuto(turn.body) : null), [folded, autoReport, turn.body]);
+  const activeFold = folded ?? autoFolded;
   const st = turnStats(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const chipElapsed: number | null = elapsed ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
@@ -205,15 +222,32 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== cur.label ? liveNote.text : '';
   const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || hasFigs);
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
+
+  const processLabel: string = st
+    ? `工具 ${st.tools}${st.thinks ? ` · 思考 ${st.thinks}` : ''}${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
+    : loadedMeta && loadedMeta.totalSteps > 0
+      ? `工具 ${loadedMeta.totalSteps}${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
+      : hasProgressNotes
+        ? `进展 ${turn.progress_notes!.length}${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
+        : canLoadOlderSteps
+          ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
+          : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
+  const processEntry = chip
+    ? { label: processLabel, open, onToggle: () => setOpen((v: boolean) => !v) }
+    : undefined;
+
+  const showNormalFoot: boolean = !live && ((Boolean(turn.body) && !hideBody) || Boolean(processEntry));
+  const showFailedFoot: boolean = !live && Boolean(hideBody) && turn.status === 'failed';
+  const bodySource: string = activeFold && !whole ? activeFold.head : turn.body;
+
   return (
     <div className="msg" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} style={ring}>
+      {/* 第 1 块：头行 + 承接锚点 */}
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>
         <span>{shortWhen(turn.ended_at || turn.started_at)}</span>
-        {/* 话题页里在做由页头胶囊和过程卡说（T1253）；大厅、负责人对话里一行行是不同的人在做，照旧标 */}
         {live && (roomKey || brief) ? <Pill tone="running" /> : null}
-        {onQuote && !live ? <QuoteButton onClick={onQuote} /> : null}
       </div>
       {replyRef ? (
         <div className={`msg-ref${replyRef.kind === 'sync' ? ' msg-ref-sync' : ''}`} data-testid="reply-ref">
@@ -221,25 +255,16 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           <span>
             {replyRef.kind === 'reply'
               ? `回你${replyRef.at ? ` ${shortWhen(replyRef.at)}` : ''}${replyRef.text ? `「${replyRef.text}」` : ''}`
-              : `同步进展${replyRef.at ? ` · ${shortWhen(replyRef.at)}` : ''}`}
+              : `${autoReport ? '自己醒来 · 同步进展' : '同步进展'}${replyRef.at ? ` · ${shortWhen(replyRef.at)}` : ''}`}
           </span>
         </div>
+      ) : autoReport ? (
+        <div className="msg-ref msg-ref-sync" data-testid="reply-ref">
+          <span>自己醒来</span>
+        </div>
       ) : null}
-      {chip ? (
-        <button type="button" className="fold" onClick={() => setOpen(!open)} aria-expanded={open} style={{ border: 0, cursor: 'pointer' }}>
-          {open ? <ChevronDown /> : <ChevronRight />}
-          {st
-            ? <>工具 {st.tools}{st.thinks ? ` · 思考 ${st.thinks}` : ''}</>
-            : loadedMeta && loadedMeta.totalSteps > 0
-              ? <>工具 {loadedMeta.totalSteps}</>
-              : hasProgressNotes
-                ? `进展 ${turn.progress_notes!.length}`
-                : canLoadOlderSteps
-                  ? '查看执行过程'
-                  : '过程'}
-          {chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}
-        </button>
-      ) : null}
+
+      {/* 第 2 块：正文或运行中过程卡 */}
       {hasLiveCard ? (
         <ProcessStream
           topicKey={turn.topic_key ?? topicKey}
@@ -258,6 +283,41 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           collapsible={true}
         />
       ) : null}
+      {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} /> : null}
+      {folded && !whole && !live && !hideBody ? (
+        <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
+          <ChevronDown aria-hidden="true" />
+          展开剩余全文 · 约 {aboutChars(folded.rest)} 字
+        </button>
+      ) : autoFolded && !whole && !live && !hideBody ? (
+        <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
+          <ChevronDown aria-hidden="true" />
+          展开剩余全文 · 约 {aboutChars(autoFolded.rest)} 字
+        </button>
+      ) : null}
+      {turn.images?.length ? <ShownImages images={turn.images} /> : null}
+      {live && !hasLiveCard ? (
+        <div className="typing">
+          <span className="dots" role="img" aria-label="在做"><i /><i /><i /></span>
+          {turn.stopping ? STOPPING_WORD : roomKey || brief ? (turn.steps?.length ? '正在做' : '在做…') : null}
+        </div>
+      ) : null}
+      {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}
+
+      {/* 第 3 块：附带条（开的话题 / 产物 / 改动 / 完成标准） */}
+      {live ? null : <TurnAttachments turn={turn} />}
+
+      {/* 第 4 块：尾行（左：执行过程入口或用时；右：紧凑操作）+ 展开态过程流 + 停住块 */}
+      {showFailedFoot ? (
+        <AnswerFoot
+          turn={turn}
+          process={processEntry}
+          onQuote={onQuote}
+          copy={{ text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'), label: '复制停住的原因' }}
+        />
+      ) : showNormalFoot ? (
+        <AnswerFoot turn={turn} process={processEntry} onQuote={onQuote} />
+      ) : null}
       {!live && showProcess ? (
         <ProcessStream
           topicKey={effectiveTopicKey}
@@ -274,28 +334,6 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           footer={<Figures turn={turn} />}
         />
       ) : null}
-      {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(folded && !whole ? folded.head : turn.body) : turn.body} dim={false} /> : null}
-      {folded && !whole && !live && !hideBody ? (
-        <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
-          <ChevronDown aria-hidden="true" />
-          展开剩余全文 · 约 {aboutChars(folded.rest)} 字
-        </button>
-      ) : null}
-      {live ? null : <ArtifactFold items={turn.artifacts} />}
-      {turn.images?.length ? <ShownImages images={turn.images} /> : null}
-      {live && !hasLiveCard ? (
-        <div className="typing">
-          <span className="dots" role="img" aria-label="在做"><i /><i /><i /></span>
-          {turn.stopping ? STOPPING_WORD : roomKey || brief ? (turn.steps?.length ? '正在做' : '在做…') : null}
-        </div>
-      ) : null}
-      {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}
-      {turn.started_topics?.length ? <StartedChips items={turn.started_topics} /> : null}
-      {/* 尾栏放在卡内最底封口；停住那一轮正文不画时，复制的是原因和技术详情 */}
-      {!live && turn.body && !hideBody ? <AnswerFoot turn={turn} /> : null}
-      {!live && hideBody && turn.status === 'failed' ? (
-        <AnswerFoot turn={turn} copy={{ text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'), label: '复制停住的原因' }} />
-      ) : null}
       {turn.status === 'failed' ? fail ?? <p style={{ color: 'var(--fail)', fontSize: 12 }}>这一轮停住了</p> : null}
       {turn.status === 'stopped' ? <p className="t3" style={{ fontSize: 12 }}>这一轮已停止</p> : null}
     </div>
@@ -303,7 +341,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic, replyRef }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic, replyRef, opNotes, lastOwnerKey }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -314,11 +352,19 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   topicKey?: string;
   liveTopic?: SnapshotTopic;
   replyRef?: ReplyRef;
+  opNotes?: OutboxView[];
+  lastOwnerKey?: string | null;
 }) {
   return (
     <>
       {owner.map((o: TurnView) => (
-        <OwnerBubble key={o.key} o={o} answers={agent?.answers} hl={hl === o.seq} />
+        <OwnerBubble
+          key={o.key}
+          o={o}
+          answers={agent?.answers}
+          hl={hl === o.seq}
+          opNotes={opNotes?.length && o.key === lastOwnerKey ? opNotes : undefined}
+        />
       ))}
       {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} /> : null}
     </>

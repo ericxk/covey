@@ -1,29 +1,44 @@
 import React, { useContext, useState } from 'react';
-import { Check, Copy, Forward, MoreHorizontal, Share2 } from 'lucide-react';
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  CornerUpLeft,
+  ExternalLink,
+  FileText,
+  Forward,
+  GitCommitHorizontal,
+  MoreHorizontal,
+  Paperclip,
+  Share2,
+} from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
-import type { TurnRanWith, TurnView } from '@shared/api.interface';
+import type { ArtifactItem, SnapshotTopic, StartedTopic, TurnRanWith, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useMemoryIndex } from '@client/src/hooks/use-workbench';
+import { useMemoryIndex, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Sheet } from './m/Sheet';
+import { artifactFold, fileSize, type ArtifactFold as Fold } from './artifactList';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
-import { turnStats } from './lib';
+import { harnessName, isRunning, isWaiting, turnStats } from './lib';
 import { fmtDur, fmtTok } from './format';
 import { criteriaSummary, deliveryBits } from './deliveryWords';
 import './webops.css';
 import './launch.css';
+import './act.css';
 import { copyText } from '@client/src/lib/clipboard';
 
-/* 回答下面的输入、输出两行和「复制」（T645）：话题页、大厅的回答和大厅里展开的话题结论（回带）共用，和飞书答案卡、回带卡一样 */
+/* 回答第 3 块（附带条）与第 4 块（尾行）：话题页、管家页、专项负责人对话以及展开后的动作行共用。 */
 
-/** 回答下面一行的“输入”：Harness ｜ 供应商 ｜ 模型 ｜ 思考 ｜ 工作区（v27 ran_with，没有的不写） */
+/** 回答下面一行的“输入”：Harness ｜ 供应商 ｜ 模型 ｜ 思考 ｜ 工作区 */
 function inputBits(r: TurnRanWith | undefined): string[] {
   if (!r) return [];
   return [r.harness, r.provider, r.model, r.effort ? `思考 ${r.effort}` : '', r.workspace]
     .filter((x): x is string => !!x);
 }
 
-/** “输出”：用时 ｜ 速度 ｜ token ｜ 缓存命中（缓存读到的占输入的几成） */
+/** “输出”：用时 ｜ 速度 ｜ token ｜ 缓存命中 */
 function outputBits(t: TurnView): string[] {
   const out: string[] = [];
   const secs: number | null | undefined = turnStats(t)?.seconds ?? t.seconds;
@@ -35,6 +50,155 @@ function outputBits(t: TurnView): string[] {
   return out;
 }
 
+/** 回答第 3 块：附带条，把开的话题、产物、改动与完成标准收成一排小块，点开看明细 */
+export const TurnAttachments: React.FC<{ turn: TurnView }> = ({ turn }) => {
+  const { data: snap } = useSnapshot();
+  const started: StartedTopic[] = turn.started_topics ?? [];
+  const artFold: Fold | null = artifactFold(turn.artifacts);
+  const delivBits: string[] = deliveryBits(turn.delivery);
+  const crit = criteriaSummary(turn.criteria);
+  const [artOpen, setArtOpen] = useState<boolean | null>(null);
+  const [delivOpen, setDelivOpen] = useState<boolean>(false);
+  const [critOpen, setCritOpen] = useState<boolean>(false);
+
+  if (!started.length && !artFold && !delivBits.length && !crit.text) return null;
+
+  const artShown: boolean = artFold ? (artOpen ?? artFold.open) : false;
+  const hasDelivDetail: boolean = Boolean(turn.delivery?.verified);
+  const validArtifacts: ArtifactItem[] = (turn.artifacts ?? []).filter((a: ArtifactItem) => !!a?.name);
+
+  return (
+    <div className="turn-atts" data-testid="turn-attachments">
+      <div className="turn-atts-row">
+        {started.map((s: StartedTopic) => {
+          const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === s.key);
+          const cls: string = t && isWaiting(t) ? ' wait' : t && isRunning(t) ? ' run' : '';
+          return (
+            <Link key={s.key} to={`/topics/${encodeURIComponent(s.key)}`} className={`att-chip${cls}`}>
+              <span className="att-chip-in">
+                <span className="att-chip-t">
+                  → <b>T{s.number}</b> {s.title}
+                  {s.harness ? ` · ${harnessName(s.harness, t?.harness_title)}` : ''}
+                </span>
+              </span>
+            </Link>
+          );
+        })}
+
+        {artFold ? (
+          <button
+            type="button"
+            className={`att-chip${artShown ? ' on' : ''}${artFold.bad ? ' is-warn' : ''}`}
+            aria-expanded={artShown}
+            onClick={() => setArtOpen(!artShown)}
+            data-testid="artifacts"
+          >
+            <span className="att-chip-in">
+              {artShown ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <Paperclip aria-hidden="true" />
+              <span className="att-chip-t">{artFold.title}</span>
+              {artFold.bad ? <span className="att-chip-bad">· {artFold.bad}</span> : null}
+            </span>
+          </button>
+        ) : null}
+
+        {delivBits.length > 0 ? (
+          hasDelivDetail ? (
+            <button
+              type="button"
+              className={`att-chip${delivOpen ? ' on' : ''}`}
+              aria-expanded={delivOpen}
+              onClick={() => setDelivOpen((v: boolean) => !v)}
+              title={`自检：${turn.delivery?.verified ?? ''}`}
+              data-testid="att-delivery"
+            >
+              <span className="att-chip-in">
+                {delivOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                <GitCommitHorizontal aria-hidden="true" />
+                <span className="att-chip-t">改动 · {delivBits.join(' · ')}</span>
+              </span>
+            </button>
+          ) : (
+            <span className="att-chip" data-testid="att-delivery">
+              <span className="att-chip-in">
+                <GitCommitHorizontal aria-hidden="true" />
+                <span className="att-chip-t">改动 · {delivBits.join(' · ')}</span>
+              </span>
+            </span>
+          )
+        ) : null}
+
+        {crit.text ? (
+          <button
+            type="button"
+            className={`att-chip${critOpen ? ' on' : ''}${crit.unmet ? ' is-warn' : ''}`}
+            aria-expanded={critOpen}
+            onClick={() => setCritOpen((v: boolean) => !v)}
+            data-testid="att-criteria"
+          >
+            <span className="att-chip-in">
+              {critOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <span className="att-chip-t">完成标准 · {crit.text}</span>
+            </span>
+          </button>
+        ) : null}
+      </div>
+
+      {artFold && artShown ? (
+        <div className="att-panel" data-testid="att-artifacts-panel">
+          <ul className="afiles-list">
+            {validArtifacts.map((a: ArtifactItem, i: number) => (
+              <li key={i}>
+                <FileText className="afiles-fi" />
+                {a.link ? (
+                  <a href={a.link} target="_blank" rel="noreferrer" title={`在云空间打开 ${a.name}`}>
+                    <span className="afiles-n">{a.name}</span>
+                    <ExternalLink className="afiles-go" />
+                  </a>
+                ) : (
+                  <span className="afiles-n">{a.name}</span>
+                )}
+                {a.link && a.size !== undefined ? <span className="afiles-sz">{fileSize(a.size)}</span> : null}
+                {!a.link && a.error ? <span className="afiles-err">{a.error}</span> : null}
+                {!a.link && !a.error ? <span className="afiles-sz">{a.uploading ? '上传中' : '未上传'}</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : null}
+
+      {delivBits.length > 0 && hasDelivDetail && delivOpen ? (
+        <div className="att-panel" data-testid="att-delivery-panel">
+          <div className="att-panel-row">
+            <span className="att-panel-k">改动</span>
+            <span className="att-panel-v">{delivBits.join(' ｜ ')}</span>
+          </div>
+          {turn.delivery?.verified ? (
+            <div className="att-panel-row">
+              <span className="att-panel-k">自检</span>
+              <span className="att-panel-v">{turn.delivery.verified}</span>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {crit.text && critOpen ? (
+        <div className="att-panel" data-testid="att-criteria-panel">
+          {(turn.criteria ?? []).map((c, i: number) => (
+            <div className="att-panel-row" key={i}>
+              <span className={`att-crit-st${c.state === '满足' ? '' : ' no'}`}>{c.state}</span>
+              <span className="att-panel-v">
+                {c.item}
+                {c.evidence ? `（${c.evidence}）` : ''}
+              </span>
+            </div>
+          ))}
+        </div>
+      ) : null}
+    </div>
+  );
+};
+
 /** 回答页脚上的「分享 / 转负责人」动作上下文：由 Conversation 稳定提供，避免打断 React.memo */
 export interface TurnActions {
   onShare: (turnKey: string) => void;
@@ -42,42 +206,43 @@ export interface TurnActions {
 }
 export const TurnActionsCtx = React.createContext<TurnActions | null>(null);
 
-/** 回答下面的页脚。T1157（石墨/纸面换视觉，用户 12-02 定）起默认只留一行：用时 · 复制 · 详情；
- *  输入（用的什么配置）、记忆（带了几条）、输出（速度、token、缓存命中）收进「详情」，点开才是原来那几行，两个字左对齐。
- *  改动（提交、部署、自检）和完成标准是结论，照常露在外面。 */
+/** 回答第 4 块（尾行）：左侧放统一执行过程入口（无过程时放用时），右侧放操作（桌面：复制 / 引用 / 分享 / 转负责人 / 详情；手机只留复制与 ⋯）。
+ *  输入、输出与记忆默认收进「详情」（桌面）或底部弹层（手机）；改动与完成标准已收进上方附带条 TurnAttachments。 */
 export const AnswerFoot: React.FC<{
   turn: TurnView;
-  /** 复制什么（默认是回答正文）；停住那一轮正文是停下时的原话、不画，复制的是原因和技术详情 */
+  /** 复制什么（默认是回答正文）；停住那一轮正文不画时复制原因和技术详情 */
   copy?: { text: string; label: string };
-}> = ({ turn, copy: what }) => {
+  /** 统一收进尾行左侧的过程折叠入口 */
+  process?: { label: string; open: boolean; onToggle: () => void };
+  /** 移入尾行的引用入口 */
+  onQuote?: () => void;
+}> = ({ turn, copy: what, process, onQuote }) => {
   const desktop: boolean = useIsDesktop();
   const actions = useContext(TurnActionsCtx);
   const [done, setDone] = useState<boolean>(false);
-  const [open, setOpen] = useState<boolean>(false);
   const [memOpen, setMemOpen] = useState<boolean>(false);
   const [more, setMore] = useState<boolean>(false);
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
-  const rows: { label: string; tip: string; bits: string[] }[] = [
+
+  const detail: { label: string; tip: string; bits: string[] }[] = [
     { label: '输入', tip: '这一轮用的配置', bits: inputBits(turn.ran_with) },
     { label: '输出', tip: '这一轮的用时和用量', bits: outputBits(turn) },
-    // v34：和飞书答案卡一样，改了代码的一轮再加一行“改动 提交号 ｜ 部署到哪 ｜ 已自检”
-    { label: '改动', tip: turn.delivery?.verified ? `自检：${turn.delivery.verified}` : '这一轮的提交和部署', bits: deliveryBits(turn.delivery) },
   ].filter((r) => r.bits.length > 0);
-  // v34：完成标准一行：几条满足，点开是每一条和它的依据
-  const crit = criteriaSummary(turn.criteria);
-  // v43：这一轮带了几条记忆；点开先列“用到”的，再列这一轮带入的全部短码，每条是链接，去记忆中心按短码看
+
   const mem = turn.memory && (turn.memory.count > 0 || turn.memory.used.length > 0 || turn.memory.codes.length > 0) ? turn.memory : null;
   const memIndex = useMemoryIndex(memOpen || sheetOpen).data?.data;
   const memRows = mem ? turnMemoryRows(mem, memIndex?.titles) : null;
   const memCount: number = mem ? Math.max(mem.count, mem.codes.length) : 0;
-  // 有短码或用到的条目才能展开；旧格式的任务记录只记了 M 号、没有短码时只写“带了 N 条”，不给一个点开是空的按钮
+  // 有短码或用到的条目才能展开；旧格式的任务记录没有短码时只写“带了 N 条”，不给点开是空的按钮
   const memCanOpen: boolean = !!memRows && (memRows.used.length > 0 || memRows.carried.length > 0);
   const memText: string = mem ? `带了 ${memCount} 条记忆${mem.used.length ? ` · 用到 ${mem.used.length} 条` : ''}` : '';
+
   const memItem = (r: TurnMemoryRow, i: number): React.ReactNode => (
     <span key={`${r.code}-${i}`}>
       {r.code ? <Link to={codeHref(r.code)}>{r.title || '查看这条记忆'}</Link> : r.title}
     </span>
   );
+
   const memRow: React.ReactNode = mem && memRows ? (
     <>
       <div className="afoot-row" key="memory">
@@ -100,8 +265,11 @@ export const AnswerFoot: React.FC<{
       ) : null}
     </>
   ) : null;
+
+  const copyPayload: string = what?.text ?? turn.body ?? '';
+  const canCopy: boolean = Boolean(copyPayload.trim());
   const copy = (): void => {
-    void copyText(what?.text ?? turn.body, { readonly: true }).then((ok: boolean) => {
+    void copyText(copyPayload, { readonly: true }).then((ok: boolean) => {
       if (!ok) {
         toast.error('没复制上，请手动选中');
         return;
@@ -110,16 +278,15 @@ export const AnswerFoot: React.FC<{
       window.setTimeout(() => setDone(false), 1500);
     });
   };
-  const button: React.ReactNode = (
+
+  const button: React.ReactNode = canCopy ? (
     <button type="button" className="afoot-copy" onClick={copy} title={what?.label ?? '复制这条回答'} aria-label={what?.label ?? '复制这条回答'}>
       {done ? <Check /> : <Copy />}
       <span>{done ? '已复制' : '复制'}</span>
     </button>
-  );
-  // 默认那一行：用时（没有就不写）、复制、详情（有可展开的才给）
+  ) : null;
+
   const took: string | undefined = outputBits(turn).find((x: string) => x.startsWith('用时 '));
-  const detail = rows.filter((r) => r.label !== '改动');
-  const change = rows.find((r) => r.label === '改动');
   const hasMore: boolean = detail.length > 0 || !!memRow;
   const rowOf = (r: { label: string; tip: string; bits: string[] }): React.ReactNode => (
     <div className="afoot-row" key={r.label}>
@@ -127,15 +294,44 @@ export const AnswerFoot: React.FC<{
       <span className="afoot-bits">{r.bits.map((x: string, j: number) => <span key={j} title={r.tip}>{x}</span>)}</span>
     </div>
   );
-  const hasSheet: boolean = !desktop && (Boolean(actions && turn.key) || hasMore);
+  const hasSheet: boolean = !desktop && (Boolean(onQuote) || Boolean(actions && turn.key) || hasMore);
+
   return (
     <div className="afoot">
       <div className="afoot-row afoot-sum">
-        <span className="afoot-bits">
-          {took ? <span className={desktop ? undefined : 'afoot-took'} title="这一轮的用时">{took}</span> : null}
+        <span className="afoot-l">
+          {process ? (
+            <button
+              type="button"
+              className={`afoot-proc short${process.open ? ' on' : ''}`}
+              aria-expanded={process.open}
+              onClick={process.onToggle}
+              data-testid="turn-process"
+            >
+              {process.open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <span className="afoot-proc-t">{process.label}</span>
+            </button>
+          ) : took ? (
+            <span className="afoot-took short" title="这一轮的用时">{took}</span>
+          ) : null}
+        </span>
+        <span className="afoot-r">
           {button}
           {desktop ? (
             <>
+              {onQuote ? (
+                <button
+                  type="button"
+                  className="afoot-copy"
+                  onClick={onQuote}
+                  title="引用此条消息"
+                  aria-label="引用此条消息"
+                  data-testid="turn-quote"
+                >
+                  <CornerUpLeft />
+                  <span>引用</span>
+                </button>
+              ) : null}
               {actions && turn.key ? (
                 <>
                   <button
@@ -169,36 +365,22 @@ export const AnswerFoot: React.FC<{
               ) : null}
             </>
           ) : (
-            <>
-              {actions && turn.key ? (
-                <button
-                  type="button"
-                  className="afoot-copy"
-                  onClick={() => actions.onForward(turn.key)}
-                  title="转发给特定专项负责人"
-                  aria-label="转交"
-                  data-testid="turn-forward"
-                >
-                  <Forward />
-                  <span>转交</span>
-                </button>
-              ) : null}
-              {hasSheet ? (
-                <button
-                  type="button"
-                  className="afoot-mbtn"
-                  aria-label="更多操作与详情"
-                  aria-expanded={sheetOpen}
-                  onClick={() => setSheetOpen(true)}
-                  data-testid="afoot-more-sheet"
-                >
-                  <MoreHorizontal aria-hidden="true" />
-                </button>
-              ) : null}
-            </>
+            hasSheet ? (
+              <button
+                type="button"
+                className="afoot-mbtn"
+                aria-label="更多操作与详情"
+                aria-expanded={sheetOpen}
+                onClick={() => setSheetOpen(true)}
+                data-testid="afoot-more-sheet"
+              >
+                <MoreHorizontal aria-hidden="true" />
+              </button>
+            ) : null
           )}
         </span>
       </div>
+
       {desktop && more ? (
         <>
           {detail.some((r) => r.label === '输入') ? null : memRow}
@@ -210,27 +392,64 @@ export const AnswerFoot: React.FC<{
           ))}
         </>
       ) : null}
+
       {hasSheet ? (
         <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="这条回答">
-          <div className="tm-list">
-            {actions && turn.key ? (
-              <button
-                type="button"
-                className="tm-item"
-                data-testid="turn-share"
-                onClick={() => {
-                  setSheetOpen(false);
-                  actions.onShare(turn.key);
-                }}
-              >
-                <Share2 aria-hidden="true" />
-                <span className="tm-item-tx">
-                  <span>分享这条对话</span>
-                  <span className="tm-item-sub">生成长图、飞书文档或网页链接</span>
-                </span>
-              </button>
-            ) : null}
-          </div>
+          {(onQuote || (actions && turn.key)) ? (
+            <div className="tm-list">
+              {onQuote ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  data-testid="turn-quote"
+                  onClick={() => {
+                    setSheetOpen(false);
+                    onQuote();
+                  }}
+                >
+                  <CornerUpLeft aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>引用这条回答</span>
+                    <span className="tm-item-sub">把这条内容带进输入框继续追问</span>
+                  </span>
+                </button>
+              ) : null}
+              {actions && turn.key ? (
+                <>
+                  <button
+                    type="button"
+                    className="tm-item"
+                    data-testid="turn-share"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      actions.onShare(turn.key);
+                    }}
+                  >
+                    <Share2 aria-hidden="true" />
+                    <span className="tm-item-tx">
+                      <span>分享这条对话</span>
+                      <span className="tm-item-sub">生成长图、飞书文档或网页链接</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="tm-item"
+                    data-testid="turn-forward"
+                    onClick={() => {
+                      setSheetOpen(false);
+                      actions.onForward(turn.key);
+                    }}
+                  >
+                    <Forward aria-hidden="true" />
+                    <span className="tm-item-tx">
+                      <span>转发给负责人</span>
+                      <span className="tm-item-sub">把这条结论转交给指定专项负责人</span>
+                    </span>
+                  </button>
+                </>
+              ) : null}
+            </div>
+          ) : null}
           {hasMore ? (
             <div className="afoot-sheet-sec">
               {detail.map((r) => (
@@ -261,24 +480,6 @@ export const AnswerFoot: React.FC<{
             </div>
           ) : null}
         </Sheet>
-      ) : null}
-      {change ? rowOf(change) : null}
-      {crit.text ? (
-        <div className="afoot-row">
-          <b>完成标准</b>
-          <span className="afoot-bits">
-            <button type="button" className={`afoot-crit${crit.unmet ? ' unmet' : ''}`} aria-expanded={open} onClick={() => setOpen(!open)}>
-              {crit.text}{open ? ' · 收起' : ' · 展开'}
-            </button>
-          </span>
-        </div>
-      ) : null}
-      {crit.text && open ? (
-        <div className="afoot-list">
-          {(turn.criteria ?? []).map((c, i: number) => (
-            <span key={i}><span className={`st${c.state === '满足' ? '' : ' no'}`}>{c.state}</span>{c.item}{c.evidence ? `（${c.evidence}）` : ''}</span>
-          ))}
-        </div>
       ) : null}
     </div>
   );

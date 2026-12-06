@@ -144,8 +144,8 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(qs, /data-testid="qs-scopes"/);
   assert.match(qs, /\/\^\[1-9\]\$\/u\.test\(e\.key\)/);
   assert.match(src('Search.tsx'), /useSearchResult\(term\)/);
-  assert.match(src('Conversation.tsx'), /g\.agent\.wake\) \{\n\s+return <React\.Fragment key=\{g\.agent\.key\}>\{daySep\}<WakeLine/);
-  assert.match(src('WakeLine.tsx'), /aria-expanded=\{open\}/);
+  assert.match(src('Conversation.tsx'), /<ActRow\b/u);
+  assert.match(src('ActRow.tsx'), /aria-expanded=\{open\}/u);
   assert.match(src('TopicPage.tsx'), /<ArchiveFetch topicKey=\{key\} here=\{false\} \/>/);
   assert.match(src('ArchiveFetch.tsx'), /kind: 'topic_fetch'/);
 });

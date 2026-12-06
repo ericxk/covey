@@ -1,0 +1,212 @@
+// 对话流三层分层与并组纯函数单测（docs/ui.md 5.5 节）：跑 npm run test:feedrows
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as F from '../client/src/cv/feedRows.ts';
+import * as C from '../client/src/cv/collab.ts';
+import * as R from '../client/src/cv/room.ts';
+
+const B = 'butler';
+const L1 = 'lead1';
+const L2 = 'lead2';
+const T1 = 'topic1486';
+const T2 = 'topic1481';
+const T3 = 'topic1484';
+const T4 = 'topic1490';
+
+const snap = {
+  butler_key: B,
+  projects: [
+    { key: 'p1', title: '夜航改版', lead_topic_key: L1, status: '在做', started_at: 100, updated_at: 500 },
+    { key: 'p2', title: '数据平台', lead_topic_key: L2, status: '在做', started_at: 100, updated_at: 500 },
+  ],
+  topics: [
+    { key: T1, number: 1486, title: '字体校准', kind: 'topic', project_key: 'p1', state: '做完', updated_at: 300 },
+    { key: T2, number: 1481, title: '导航抽屉', kind: 'topic', project_key: 'p1', state: '做完', updated_at: 300 },
+    { key: T3, number: 1484, title: '真机通道', kind: 'topic', project_key: 'p1', state: '做完', updated_at: 300 },
+    { key: T4, number: 1490, title: '性能压测', kind: 'topic', project_key: 'p1', state: '做完', updated_at: 300 },
+  ],
+};
+
+// 2026-12-06 10:00:00 CST（同天内递增时间戳，避免跨天拆组干扰断言）
+const BASE = 1796522400;
+const mk = (topic_key, seq, role, offsetSec, extra = {}) => ({
+  key: `${topic_key}:${seq}`,
+  seq,
+  role,
+  status: 'done',
+  body: `${topic_key}-${seq}`,
+  job_id: role === 'agent' ? `j-${topic_key}-${seq}` : null,
+  started_at: BASE + offsetSec,
+  ended_at: BASE + offsetSec + 5,
+  room_at: BASE + offsetSec,
+  artifacts: [],
+  topic_key,
+  ...extra,
+});
+
+test('边界：0 条与 1 条输入不崩溃，单条非对话不并组', () => {
+  const ctx = { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap };
+  assert.deepEqual(F.buildFeedRows([], ctx), []);
+  const oneWake = C.groupTurns([mk(L1, 1, 'event', 10, { event: 'wake', wake: { why: '收件箱有新回执', text: '巡检' } })]);
+  const rows = F.buildFeedRows(oneWake, ctx);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, 'act');
+  assert.equal(rows[0].actKind, 'wake');
+  assert.equal(rows[0].tier, 3);
+});
+
+test('负责人页：相邻 >=2 条调度和子话题交回自动并成动态组，对话块打断并组', () => {
+  const raw = [
+    mk(L1, 1, 'owner', 10, { body: '看下这批进度' }),
+    mk(L1, 2, 'agent', 20, { body: '好的，我来跟进。' }),
+    mk(L1, 3, 'event', 30, { event: 'wake', wake: { why: '收件箱有新回执', text: '巡检 1' } }),
+    mk(T1, 2, 'agent', 40, { relayed_at: BASE + 40, body: 'T1486 改完' }),
+    mk(T2, 2, 'agent', 50, { relayed_at: BASE + 50, body: 'T1481 改完' }),
+    mk(T3, 2, 'agent', 60, { relayed_at: BASE + 60, body: 'T1484 改完' }),
+    mk(T4, 2, 'agent', 70, { relayed_at: BASE + 70, body: 'T1490 改完' }),
+    mk(L1, 4, 'event', 80, { event: 'wake', wake: { why: '收件箱有新回执', text: '巡检 2' } }),
+    mk(L1, 5, 'agent', 90, { source: 'wake', auto: true, body: '第一段汇报结论。\n\n详细拆账……' }),
+  ];
+  const groups = C.groupTurns(raw);
+  const rows = F.buildFeedRows(groups, { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap });
+  assert.deepEqual(rows.map((r) => r.kind), ['dialog', 'cluster', 'dialog']);
+  assert.equal(rows[1].items.length, 6);
+  assert.equal(rows[1].summary, '期间 6 条动态 · T1486、T1481、T1484 等交回 4 次 · 调度 2 次');
+  // 本房间主角自己醒来的汇报仍是对话块并带 autoReport 标记
+  assert.equal(rows[2].kind, 'dialog');
+  assert.equal(rows[2].autoReport, true);
+});
+
+test('等你、出错/卡住、用户原话绝不并组', () => {
+  const raw = [
+    mk(L1, 1, 'event', 10, { event: 'wake', wake: { why: '回执', text: '1' } }),
+    mk(L1, 2, 'event', 20, { event: 'wake', wake: { why: '回执', text: '2' } }),
+    // 别处等你（synth=question）绝不并组
+    mk(T1, 3, 'event', 30, { synth: 'question', body: '选哪版？', ref: T1 }),
+    // 转交回执等你确认（waiting_user）绝不并组
+    mk(L1, 4, 'event', 40, { event: 'handover', body: '⏳ 管家正在等你确认：是否发版', handover: { target: 'butler', phase: 'waiting_user' } }),
+    // 出错的子话题交回绝不并组
+    mk(T2, 5, 'agent', 50, { status: 'failed', relayed_at: BASE + 50, body: '测试未通过' }),
+    // 出错的转交回执绝不并组
+    mk(L1, 6, 'event', 60, { event: 'handover', body: '⚠️ 管家处理未完成：超时', handover: { target: 'butler', phase: 'failed' } }),
+    // 随后两条普通调度照常并组
+    mk(L1, 7, 'event', 70, { event: 'wake', wake: { why: '回执', text: '3' } }),
+    mk(L1, 8, 'event', 80, { event: 'wake', wake: { why: '回执', text: '4' } }),
+    // 用户原话单独存在（尚无回答）也绝不并组
+    mk(L1, 9, 'owner', 90, { body: '继续往下推进' }),
+  ];
+  const groups = C.groupTurns(raw);
+  const rows = F.buildFeedRows(groups, { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap });
+  assert.deepEqual(
+    rows.map((r) => (r.kind === 'act' ? `act:${r.actKind}:pin=${r.pinned}` : r.kind)),
+    [
+      'cluster',
+      'act:question:pin=true',
+      'act:handover:pin=true',
+      'act:relay:pin=true',
+      'act:handover:pin=true',
+      'cluster',
+      'dialog',
+    ],
+  );
+});
+
+test('管家页：管家对话和回你的负责人回答为对话块；别的负责人自醒汇报、话题交回与专项进出降为动作行并自动并组', () => {
+  const raw = [
+    mk(B, 1, 'owner', 10, { body: '查一下数据平台进展' }),
+    mk(B, 2, 'agent', 15, { body: '已转给数据平台负责人。' }),
+    // 回你的负责人回答（source=relay / 非 auto）：保留为对话块
+    mk(L2, 1, 'agent', 25, { source: 'relay', body: '数据平台已跑完基线。' }),
+    // 别的负责人自己醒来的汇报（auto=true）：二级动作行
+    mk(L1, 1, 'agent', 35, { source: 'wake', auto: true, body: '夜航改版同步进展：子话题继续跑。' }),
+    // 话题交回：二级动作行
+    mk(T1, 2, 'agent', 45, { relayed_at: BASE + 45, body: 'T1486 已合入' }),
+    // 专项建好事件：三级动作行
+    mk(L2, 2, 'event', 55, { synth: 'project', body: '专项「数据平台」建好了' }),
+  ];
+  const groups = C.groupTurns(raw);
+  const rows = F.buildFeedRows(groups, { mode: 'chat', room: {}, topicKey: B, butlerKey: B, snap });
+  assert.deepEqual(rows.map((r) => r.kind), ['dialog', 'dialog', 'cluster']);
+  assert.equal(rows[2].items.length, 3);
+  assert.deepEqual(rows[2].items.map((x) => x.actKind), ['lead_auto', 'relay', 'project']);
+  assert.equal(rows[2].summary, '期间 3 条动态 · T1486 交回 1 次 · 负责人同步 1 次 · 专项动态 1 次');
+});
+
+test('老数据前缀回退：无 source/auto/event 时仍准确区分系统叫醒、老转交回执与老负责人自醒汇报', () => {
+  // 1. 普通话题页：[Bridge 叫醒] 与 周期任务 转为系统动作行，相邻两条合并，不画成用户气泡
+  const topicRaw = [
+    mk(T1, 1, 'owner', 10, { body: '[Bridge 叫醒] 到了上一轮约定的回看时间，要看的是：编译结果' }),
+    mk(T1, 2, 'owner', 20, { body: '⏰ 周期任务：晨间巡检' }),
+    mk(T1, 3, 'agent', 30, { body: '已巡检完，无异常。' }),
+    // 老转交回执无 handover/event 字段，靠 ↩ 前缀识别
+    mk(T1, 4, 'event', 40, { body: '↩ 管家回复（T1486 转的事）：已交给夜航改版负责人。' }),
+  ];
+  const topicGroups = C.groupTurns(topicRaw);
+  const topicRows = F.buildFeedRows(topicGroups, { mode: 'topic', topicKey: T1, snap });
+  assert.deepEqual(topicRows.map((r) => (r.kind === 'act' ? `act:${r.actKind}` : r.kind)), ['cluster', 'dialog', 'act:handover']);
+  assert.equal(topicRows[0].items.every((x) => x.actKind === 'system'), true);
+
+  // 2. 管家页老数据：负责人无 source/auto，但 replyRef 为 sync 或正文以「同步进展」打头，降为 lead_auto
+  const replyMap = new Map([[`${L1}:2`, { kind: 'sync', at: BASE + 20 }]]);
+  const legacyRoom = C.groupTurns([
+    mk(L1, 2, 'agent', 20, { body: '夜航改版继续推进' }),
+    mk(L2, 2, 'agent', 30, { body: '同步进展：今天合入两笔改动' }),
+  ]);
+  const legacyRows = F.buildFeedRows(legacyRoom, { mode: 'chat', room: {}, topicKey: B, butlerKey: B, snap, replyMap });
+  assert.equal(legacyRows.length, 1);
+  assert.equal(legacyRows[0].kind, 'cluster');
+  assert.deepEqual(legacyRows[0].items.map((x) => x.actKind), ['lead_auto', 'lead_auto']);
+});
+
+test('跨天不跨组，全是系统条目以及上千条压测性能与结果正确', () => {
+  // 跨天：昨天 1 条调度 + 今天 1 条调度不并成同一组
+  const crossDay = C.groupTurns([
+    mk(L1, 1, 'event', 0, { event: 'wake', wake: { why: '昨', text: '昨' } }),
+    mk(L1, 2, 'event', 86400 + 10, { event: 'wake', wake: { why: '今', text: '今' } }),
+  ]);
+  const crossRows = F.buildFeedRows(crossDay, { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap });
+  assert.deepEqual(crossRows.map((r) => r.kind), ['act', 'act']);
+
+  // 全是系统条目：1200 条同天调度收成一个动态组，耗时极短且计数准确
+  const many = [];
+  for (let i = 1; i <= 1200; i += 1) {
+    many.push(mk(L1, i, 'event', i, { event: 'wake', wake: { why: '回执', text: `记录 ${i}` } }));
+  }
+  const t0 = Date.now();
+  const manyRows = F.buildFeedRows(C.groupTurns(many), { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap });
+  const cost = Date.now() - t0;
+  assert.equal(manyRows.length, 1);
+  assert.equal(manyRows[0].kind, 'cluster');
+  assert.equal(manyRows[0].items.length, 1200);
+  assert.equal(manyRows[0].summary, '期间 1200 条动态 · 调度 1200 次');
+  assert.ok(cost < 500, `1200 条归组耗时 ${cost}ms 过慢`);
+});
+
+test('目标定位：rowMatchesTarget 与 rowHasTurnKey 能穿透动态组识别高亮与未读线', () => {
+  const raw = [
+    mk(L1, 1, 'event', 10, { event: 'wake', wake: { why: '回执', text: '1' } }),
+    mk(T1, 2, 'agent', 20, { relayed_at: BASE + 20, body: '结论' }),
+  ];
+  const rows = F.buildFeedRows(C.groupTurns(raw), { mode: 'chat', room: { lead: { key: L1, project: 'p1' } }, topicKey: L1, butlerKey: B, snap });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].kind, 'cluster');
+  assert.equal(F.rowMatchesTarget(rows[0], { seq: 2, topicKey: T1 }, null), true);
+  assert.equal(F.rowMatchesTarget(rows[0], { seq: 99, topicKey: T1 }, null), false);
+  assert.equal(F.rowHasTurnKey(rows[0], `${T1}:2`), true);
+  assert.equal(F.rowHasTurnKey(rows[0], `${T2}:2`), false);
+  // 顺带核对 buildRoom 产出的交错流经 buildFeedRows 仍保留原话去重
+  const built = R.buildRoom({
+    turns: [
+      mk(B, 1, 'owner', 10, { body: '帮我查' }),
+      mk(B, 2, 'agent', 15, { handed: [{ key: L1, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
+      mk(L1, 1, 'owner', 16, { body: '帮我查', via: 'butler', source: 'relay' }),
+      mk(L1, 2, 'agent', 25, { source: 'relay', body: '已查清' }),
+    ],
+    outbox: [],
+    snap,
+    butler: B,
+  });
+  const hallRows = F.buildFeedRows(C.groupTurns(built), { mode: 'chat', room: {}, topicKey: B, butlerKey: B, snap });
+  const ownerCount = hallRows.filter((r) => r.kind === 'dialog').flatMap((r) => r.group.owner).length;
+  assert.equal(ownerCount, 1);
+});

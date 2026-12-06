@@ -548,9 +548,9 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   const devHits = PD.searchDevices({ rows: [{ alias: 'office-mac', title: '办公 Mac', note: '跑浏览器验收', local: false, access: 'write' }] }, 'mac 验收');
   assert.equal(devHits.length, 1);
 
-  // 6. WakeLine 去内部词、Workspace 深链含 advOpen、侧栏精简「只看活跃」与零位移放置区
-  assert.doesNotMatch(readCv('WakeLine.tsx'), /Bridge/u);
-  assert.match(readCv('WakeLine.tsx'), /hl = false/u);
+  // 6. ActRow 去内部词、Workspace 深链含 advOpen、侧栏精简「只看活跃」与零位移放置区
+  assert.doesNotMatch(readCv('ActRow.tsx'), /Bridge/u);
+  assert.match(readCv('ActRow.tsx'), /hl = false/u);
   assert.match(readCv('Workspace.tsx'), /\[target, ready, advOpen,/u);
   assert.match(readCv('Sidebar.tsx'), /<span>只看活跃<\/span>/u);
   assert.doesNotMatch(readCv('Sidebar.tsx'), /<span>失败<\/span>/u);
@@ -1063,7 +1063,7 @@ test('管家与全部分组统一减法规则（活的全露、最近 3 条微�
   assert.match(side, /data-testid="side-group-more"/u);
   assert.match(side, /data-testid="side-group-hide-calm"/u);
   assert.match(readCv('WorkTabBar.tsx'), /isQuickSwitchOpen\(\)/u);
-  assert.match(readCv('ButlerPage.tsx'), /data-testid="butler-scope-toggle"/u);
+  assert.doesNotMatch(readCv('ButlerPage.tsx'), /data-testid="butler-scope-toggle"/u);
   assert.doesNotMatch(readCv('ButlerPage.tsx'), /launch=\{/u);
   assert.match(readCv('NewTopic.tsx'), /data-testid="new-topic-target"/u);
   assert.doesNotMatch(readCv('NewTopic.tsx'), /<Navigate to="\/butler"/u);

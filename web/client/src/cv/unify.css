@@ -5,7 +5,7 @@
 & .dot.tone-waiting,& .dot.tone-stopped{animation:none}
 
 /* ---------- 跳到某一轮、某次协作、搜索命中：用品牌色框，不用等你的橙色（橙色只说等你和可能卡住，docs/ui.md 2.2） ---------- */
-& .cb.hl,& .rm-relay.hl{box-shadow:0 0 0 2px color-mix(in srgb,var(--a1) 70%,transparent)}
+& .cb.hl{box-shadow:0 0 0 2px color-mix(in srgb,var(--a1) 70%,transparent)}
 & mark.a-hit{background:color-mix(in srgb,var(--a1) 26%,transparent);color:inherit;border-radius:3px}
 
 /* ---------- 看板：卡和行里的 T 号头像（--tw 是最长号码的字数，Board.tsx 算），管家、负责人是头像 ---------- */

@@ -15,31 +15,10 @@
 .rm-x svg{width:12px;height:12px}
 .mcroute{padding:0 12px 6px}
 
-.rm-relay{position:relative;margin:10px 0;border:1px solid var(--line);border-radius:10px;background:var(--s1);overflow:hidden}
-.rm-relay.hl{box-shadow:0 0 0 2px var(--st-waiting)}
-.rm-rhead{display:flex;align-items:center;gap:8px;width:100%;min-height:32px;padding:4px 10px;border:0;background:none;color:var(--t1);font-size:13px;text-align:left;cursor:pointer}
-.rm-rhead svg{width:13px;height:13px;color:var(--t3);flex:none}
-.rm-rhead b{white-space:nowrap;flex:none;max-width:40%;overflow:hidden;text-overflow:ellipsis}
-.rm-first{flex:1;min-width:0;color:var(--t2);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rm-st{flex:none;white-space:nowrap}
-.rm-tm{flex:none;font-size:12px;white-space:nowrap}
-.rm-bad{color:var(--st-stopped);flex:none}
-.rm-rbody{padding:0 12px 6px 32px}
-.rm-acts{position:absolute;top:5px;right:8px;display:flex;gap:2px;padding-left:24px;background:linear-gradient(90deg,transparent,var(--s1) 22px);opacity:0;transition:opacity .12s}
-.rm-relay:hover .rm-acts,.rm-relay:focus-within .rm-acts{opacity:1}
-@media (hover:none){.rm-acts{position:static;opacity:1;background:none;padding:0 8px 4px 32px}}
 .rm-act{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:6px;background:none;color:var(--t3);font-size:12px;cursor:pointer;text-decoration:none}
 .rm-act:hover{color:var(--accent-t);background:var(--hover)}
 .rm-act svg{width:12px;height:12px}
-.msg .rm-qbtn{opacity:0;transition:opacity .12s}
-.msg:hover .rm-qbtn,.msg:focus-within .rm-qbtn{opacity:1}
-@media (hover:none){.msg .rm-qbtn{opacity:1}}
-.rm-ask{display:flex;align-items:center;gap:8px;margin:8px 0;padding:6px 10px;border-radius:10px;border:1px solid var(--line);background:var(--s1);font-size:13px;min-width:0}
-.rm-wait{flex:none;font-size:12px;font-weight:500;color:var(--st-waiting)}
-.rm-ask .t2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.rm-event{display:flex;justify-content:center;gap:8px;margin:10px 0;font-size:12px;color:var(--t3)}
-.rm-event span:first-child{color:var(--t2)}
-/* 时间后面的去向：放不下时整段换到下一行（手机上时间那一栏占满整行），不顶出气泡（T720）；去向自己（.rt）照旧不折字 */
+/* 时间后面的去向：放不下时整段换到下一行（手机上时间那一栏占满整行），不顶出气泡；去向自己（.rt）照旧不折字 */
 .rm-route{color:var(--t3);font-size:12px}
 .rm-selq{position:fixed;z-index:30;display:inline-flex;align-items:center;gap:4px;height:26px;padding:0 10px;border:1px solid var(--line2);border-radius:13px;background:var(--s3);color:var(--t1);font-size:12px;cursor:pointer;box-shadow:0 4px 14px rgba(0,0,0,.25);transform:translate(-50%,-100%)}
 .rm-selq svg{width:12px;height:12px;color:var(--accent-t)}
@@ -53,8 +32,6 @@
 .cv .msg>.who .rm-pic .a-avatar{width:28px;height:28px}
 .cv .msg>.who .rm-av,.cv .msg>.who span.avc{width:28px;height:28px;border-radius:50%;color:#fff;font-size:12px}
 .cv .msg>.who .a-tbadge{height:24px;min-width:26px;padding:0 8px;border-radius:7px;color:#fff;font-size:12px}
-.cv .rm-rhead .a-tbadge,.cv .rm-ask .a-tbadge{height:20px;min-width:20px;padding:0 4px;border-radius:6px;font-size:11px}
-.cv .rm-ask .rm-pic .a-avatar{width:20px;height:20px}
 .rm-av.butler{background:linear-gradient(135deg,var(--a1),var(--a2))}
 .rm-av.lead{background:linear-gradient(135deg,#d08a2e,#b5651d)}
 .rm-av.topic{width:18px;height:18px;border-radius:5px;font-size:11px;background:linear-gradient(135deg,#3a8f7a,#2a6b5b);flex:none}
@@ -62,11 +39,4 @@
   .rm-lead-note{padding:0 12px}
   .rm-askband{padding:0 12px 6px}
   .rm-askband .ov2-head{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-  /* 手机窄屏下中继行拆成两行：首行编号、标题、状态与时间，次行单行摘要，避免摘要被挤成 1–2 个字 */
-  .rm-rhead{flex-wrap:wrap;gap:4px 6px;padding:8px 10px}
-  .rm-rhead b{flex:1 1 0;min-width:0;max-width:none}
-  .rm-rhead .rm-st{font-size:12px}
-  .rm-rhead .rm-first{order:10;flex:1 0 100%;padding-left:20px;font-size:12px;line-height:1.45}
-  .rm-rhead .rm-first:empty{display:none}
-  .rm-rbody{padding:0 12px 8px 20px}
 }

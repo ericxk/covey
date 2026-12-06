@@ -158,33 +158,13 @@ test('大厅与负责人页外部 ?seq= 按原始 orig_seq + topic_key 映射到
   assert.deepEqual(R.resolveRoomSeqTarget(leadRows, L, 12), { displaySeq: null, fetchSeq: 12, loaded: false }, '不误把子话题/管家的 orig_seq=12 当成负责人自己的');
 });
 
-test('只看管家（onlyButler）：保留管家对话与独立话题回带/发送，收起专项负责人动态、专项进出与专项内话题', () => {
-  const turns = [
-    turn(B, 1, 'owner', 200),
-    turn(B, 2, 'agent', 201, { handed: [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }] }),
-    turn(L, 2, 'agent', 210),
-    turn(T, 2, 'agent', 220, { relayed_at: 221 }),
-    turn('other', 2, 'agent', 230, { relayed_at: 231 }),
-  ];
-  const outbox = [
-    { seq: 1, op_id: 'o-proj', kind: 'say', topic_key: T, project_key: null, payload: { text: '专项内回复', room: true }, state: 'done', message: '', created_at: new Date(240_000).toISOString() },
-    { seq: 2, op_id: 'o-loose', kind: 'say', topic_key: 'other', project_key: null, payload: { text: '独立话题回复', room: true }, state: 'done', message: '', created_at: new Date(245_000).toISOString() },
-  ];
-  const all = R.buildRoom({ turns, outbox, snap, butler: B });
-  const only = R.onlyButler(all, B, snap);
-  assert.deepEqual(only.map((r) => r.key), [`${B}:1`, `${B}:2`, 'other:2', 'ob-o-loose']);
-  assert.deepEqual(only.map((r) => r.seq), [1, 2, 3, 4]);
-});
-
-test('手机窄屏下专项中继行 .rm-rhead 拆成两行：首行编号标题状态时间，次行单行摘要', () => {
-  const bits = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'RoomBits.tsx'), 'utf8');
-  assert.match(bits, /rm-st rm-bad/u);
-  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'room.css'), 'utf8');
-  const phone = css.slice(css.indexOf('@media (max-width:767px)'));
-  assert.match(phone, /\.rm-rhead\{[^}]*flex-wrap:wrap/u);
-  assert.match(phone, /\.rm-rhead b\{[^}]*max-width:none/u);
-  assert.match(phone, /\.rm-rhead \.rm-first\{[^}]*order:10;flex:1 0 100%/u);
-  assert.match(phone, /\.rm-rhead \.rm-first:empty\{display:none\}/u);
+test('手机窄屏下统一动作行 .act-head 与动态组 .act-cl-head 保 44px 触控高度且摘要单行截断', () => {
+  const actSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'ActRow.tsx'), 'utf8');
+  assert.match(actSrc, /act-st\$\{failed \? ' is-bad' : ''\}/u);
+  const css = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'act.css'), 'utf8');
+  const phone = css.slice(css.indexOf('@layer phone'));
+  assert.match(phone, /\.cv\.m \.act-head,\s*\.cv\.m \.act-cl-head\s*\{[^}]*min-height:\s*var\(--hit\)/u);
+  assert.match(phone, /\.cv\.m \.act-ask \.act-first\s*\{[^}]*-webkit-line-clamp:\s*2/u);
 });
 
 test('专项负责人转交管家回执：负责人对话页保留全部状态回执（结构化与旧库前缀兼容），仍过滤内部事件行；大厅不重复画', () => {
@@ -224,13 +204,14 @@ test('专项负责人转交管家回执：负责人对话页保留全部状态�
   const leadTarget = R.parseHandoverLine({ body: '↩ 专项「夜航改版」负责人已处理（T12 转的事）：已开 T40', handover: { target: 'lead', phase: 'done' } });
   assert.deepEqual([leadTarget.target, leadTarget.badge, leadTarget.body], ['lead', '负责人回执', '已开 T40']);
 
-  // Conversation.tsx 将所有转交回执统一路由到 HandoverLine 渲染（普通话题与负责人对话一致）
+  // feedRows.ts + ActRow.tsx 将所有转交回执统一归入动作行渲染（普通话题与负责人对话一致）
+  const feedSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'feedRows.ts'), 'utf8');
   const convSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Conversation.tsx'), 'utf8');
-  assert.match(convSrc, /isHandoverReceipt\(g\.agent\)/u);
-  assert.match(convSrc, /<HandoverLine\b/u);
+  assert.match(feedSrc, /isHandoverReceipt\(rt\)/u);
+  assert.match(convSrc, /<ActRow\b/u);
 });
 
-test('转交回执的去向（T1507）：交给的专项链到专项页，负责人开出的话题链到话题页并带此刻的状态', () => {
+test('转交回执的去向：交给的专项链到专项页，负责人开出的话题链到话题页并带此刻的状态', () => {
   const receipt = {
     handed: [
       { key: 'lead2', kind: 'lead', number: 0, title: '旧名字', project_key: 'p2', how: 'send' },
@@ -246,9 +227,9 @@ test('转交回执的去向（T1507）：交给的专项链到专项页，负责
     { key: 'topic:gone', to: '/topics/gone', tag: 'T40', text: '找不到的话题', state: '', tone: '' },
   ]);
   assert.deepEqual(R.handoverGoes({}, snap), [], '没有去向的回执（排队中、旧数据）不画');
-  const lineSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'HandoverLine.tsx'), 'utf8');
-  assert.match(lineSrc, /handoverGoes\(t, data\)/u);
-  assert.match(lineSrc, /<Link key=\{g\.key\} to=\{g\.to\}/u);
+  const actSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'ActRow.tsx'), 'utf8');
+  assert.match(actSrc, /handoverGoes\(t, snap\)/u);
+  assert.match(actSrc, /<Link key=\{g\.key\} to=\{g\.to\}/u);
 });
 
 // 回答上面那一行“回你哪句”（docs/ui.md U30）：按归属对上，不串人

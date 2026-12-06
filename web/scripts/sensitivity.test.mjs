@@ -376,7 +376,7 @@ test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问�
   const conv = convAll();
   assert.match(conv, /const FEED_WINDOW = 8;/u);
   assert.match(conv, /const FEED_WINDOW_PHONE = 8;/u);
-  assert.match(conv, /\{\(hold \? NO_GROUPS : shown\)\.map\(/u, 'hold 时不画对话');
+  assert.match(conv, /\{\(hold \? NO_ROWS : feedRows\)\.map\(/u, 'hold 时不画对话');
   assert.match(conv, /chatMarks\(groups\)/u, '刻度栏按取到的全部组算（首屏只画 8 组，刻度栏不缩）');
   assert.match(conv, /if \(el && el\.clientHeight > 0 && !el\.closest\('\.kp-off'\) && el\.scrollHeight <= el\.clientHeight \+ 4\) setWin\(\(w: number\) => Math\.max\(w, groups\.length - start\) \+ FEED_WINDOW_FIRST\);/u, '8 组撑不满一屏时下一帧再挂一段；藏着的页不量（量出来是 0）');
   assert.match(conv, /if \(hold \|\| !loaded \|\| start <= 0 \|\| !paneActive\) return undefined;/u);

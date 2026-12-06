@@ -112,21 +112,40 @@ export function seedBootMeta(): void {
   }
 }
 
+let pageUnloading = false;
+const inflightSnaps = new Set<AbortController>();
+
+function isAbortError(e: unknown): boolean {
+  if (!e || typeof e !== 'object') return false;
+  const err = e as { name?: unknown; code?: unknown };
+  return err.code === 'ERR_CANCELED' || err.name === 'AbortError' || err.name === 'CanceledError';
+}
+
 /** 取快照：能带 since 就取增量并进上一份，并不进去（缓存和响应对不上或库版本代际切换）就再取一份整份；要不要整份照 planSnapshot。
  * 取失败了记下来（calibFailed：按次数退避，连着失败满 10 分钟后的那次成功取整份）。数据没变（unchanged）沿用上一份 */
-export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'poll'): Promise<SnapshotResponse> {
+export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'poll', signal?: AbortSignal): Promise<SnapshotResponse> {
   const prevRev: string | null = dataRev;
   const plan = planSnapshot(snapCursor, !!qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), calib, Date.now());
   calib = plan.next;
   const get = async (since: string | null): Promise<SnapshotReply> => {
+    const ctrl = new AbortController();
+    const onAbort = (): void => ctrl.abort();
+    if (signal?.aborted || pageUnloading) ctrl.abort();
+    else signal?.addEventListener('abort', onAbort, { once: true });
+    inflightSnaps.add(ctrl);
     try {
-      const r: SnapshotReply = await fetchSnapshot(since, { rev: dataRev, khash: keysHash, qhash: questionsHash, intent });
+      const r: SnapshotReply = await fetchSnapshot(since, { rev: dataRev, khash: keysHash, qhash: questionsHash, intent, signal: ctrl.signal });
       if (since && isSnapshotUnchanged(r)) return r;
       if (!isSnapshot(r)) throw new Error('快照响应不完整');
       return r as SnapshotWire;
     } catch (e) {
-      calib = calibFailed(calib, Date.now());
+      if (!ctrl.signal.aborted && !pageUnloading && !isAbortError(e)) {
+        calib = calibFailed(calib, Date.now());
+      }
       throw e;
+    } finally {
+      inflightSnaps.delete(ctrl);
+      signal?.removeEventListener('abort', onAbort);
     }
   };
   const got: SnapshotReply = await get(plan.since);
@@ -231,10 +250,21 @@ function watchPage(qc: QueryClient): () => void {
       // 放慢以后一碰页面、离上次取到超过 2 秒就马上补取一次（不等那一拍）
       if (touchedAt - lastSnapAt > 2000) void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
     };
+    const onPageHide = (): void => {
+      pageUnloading = true;
+      for (const ctrl of inflightSnaps) ctrl.abort();
+      inflightSnaps.clear();
+    };
+    const onPageShow = (): void => {
+      pageUnloading = false;
+    };
     const opts: AddEventListenerOptions = { passive: true, capture: true };
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('online', onOnline);
     window.addEventListener('offline', onOffline);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('beforeunload', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('pointerdown', onTouch, opts);
     document.addEventListener('keydown', onTouch, opts);
     document.addEventListener('wheel', onTouch, opts);
@@ -242,6 +272,9 @@ function watchPage(qc: QueryClient): () => void {
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('beforeunload', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('pointerdown', onTouch, opts);
       document.removeEventListener('keydown', onTouch, opts);
       document.removeEventListener('wheel', onTouch, opts);
@@ -269,7 +302,7 @@ export const useSnapshot = () => {
   useEffect(() => watchPage(qc), [qc]);
   const res = useQuery<SnapshotResponse>({
     queryKey: SNAPSHOT_KEY,
-    queryFn: () => fetchSnapshotMerged(qc),
+    queryFn: ({ signal }) => fetchSnapshotMerged(qc, 'poll', signal),
     ...quietWhenHidden(live),
     refetchInterval: (q): number => pagePollMs(calib, page, Date.now() - touchedAt, anyRunning(q.state.data)),
     staleTime: 500,

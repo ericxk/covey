@@ -32,9 +32,6 @@
     height: 24px;
     font-size: 12px;
   }
-  .cv .conv .msg > .who .rm-qbtn {
-    margin-left: auto;
-  }
 
   /* 正文与文内标题：正文 14px，h1/h2 15px/600，h3 14px/600，h4..h6 13px/600 */
   .cv .conv .mdans .prose {
@@ -187,19 +184,7 @@
     margin-bottom: 8px;
     border-bottom: 1px solid var(--line);
   }
-  /* 卡内过程轻条：无外框浅底 24px 轻条；运行中过程卡去重框 */
-  .cv .conv.conv-room .msg > .fold:not(.livefold) {
-    display: inline-flex;
-    align-items: center;
-    height: 24px;
-    padding: 0 8px;
-    margin: 0 0 8px;
-    border-radius: 6px;
-    background: var(--s2);
-    box-shadow: none;
-    color: var(--t2);
-    font-size: 12px;
-  }
+  /* 卡内运行中过程卡去重框 */
   .cv .conv.conv-room .msg > .ps-card {
     border: 0;
     border-radius: 8px;
@@ -256,25 +241,6 @@
     background: transparent;
     padding: 0 2px;
     margin: 0 0 8px;
-  }
-  /* 话题页已完成过程轻条：左 2px 发丝缩进，无圆角框 */
-  .cv .conv.conv-topic .msg > .fold:not(.livefold) {
-    display: inline-flex;
-    align-items: center;
-    height: auto;
-    min-height: 24px;
-    padding: 2px 0 2px 10px;
-    margin: 0 0 8px;
-    border: 0;
-    border-left: 2px solid var(--line2);
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    color: var(--t3);
-    font-size: 12px;
-  }
-  .cv .conv.conv-topic .msg > .fold:not(.livefold):hover {
-    color: var(--t1);
   }
 
   /* U32 尾栏顶沿 1px 细线封底收口 */

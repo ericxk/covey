@@ -116,14 +116,23 @@ export const ConfigBar: React.FC<{
       setPlace((cur: PopPlace | null) => (cur && cur.left === next.left && cur.width === next.width && cur.bottom === next.bottom && cur.room === next.room ? cur : next));
     };
     fit();
-    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    let roRaf = 0;
+    const scheduleFit = (): void => {
+      if (roRaf) return;
+      roRaf = window.requestAnimationFrame(() => {
+        roRaf = 0;
+        fit();
+      });
+    };
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleFit);
     ro?.observe(host);
-    window.addEventListener('resize', fit);
-    window.addEventListener('scroll', fit, true);
+    window.addEventListener('resize', scheduleFit);
+    window.addEventListener('scroll', scheduleFit, true);
     return () => {
+      if (roRaf) window.cancelAnimationFrame(roRaf);
       ro?.disconnect();
-      window.removeEventListener('resize', fit);
-      window.removeEventListener('scroll', fit, true);
+      window.removeEventListener('resize', scheduleFit);
+      window.removeEventListener('scroll', scheduleFit, true);
     };
   }, [open]);
   // 点面板外面、按 Esc 收起（发送中不收，免得回执没人看）

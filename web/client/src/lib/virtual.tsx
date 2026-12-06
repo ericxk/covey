@@ -79,6 +79,7 @@ function Virtual<T>({
   // 群聊一节上线后上面的组变高，超出 overscan 盖得住的范围）。现在：每次提交后量一次（上面的组随数据变高变矮也跟上），
   // 挂上后的 passive effect（那时父元素的 ref 已挂好）再量一次；滚动区本身和它里面的每一块（顶栏、上面各组）变大小都重量
   const ro = useRef<ResizeObserver | null>(null);
+  const roRaf = useRef<number>(0);
   const watch = (): void => {
     const el: HTMLDivElement | null = box.current;
     const sc: HTMLElement | null = scroller.current;
@@ -89,11 +90,15 @@ function Virtual<T>({
     if (typeof ResizeObserver === 'undefined') return;
     if (!ro.current) {
       ro.current = new ResizeObserver(() => {
-        const b: HTMLDivElement | null = box.current;
-        const s: HTMLElement | null = scroller.current;
-        if (!b || !s || !shown(s)) return;
-        const n: number = Math.round(offsetIn(b, s));
-        setMargin((cur: number) => (Math.abs(cur - n) < 1 ? cur : n));
+        if (roRaf.current) return;
+        roRaf.current = window.requestAnimationFrame(() => {
+          roRaf.current = 0;
+          const b: HTMLDivElement | null = box.current;
+          const s: HTMLElement | null = scroller.current;
+          if (!b || !s || !shown(s)) return;
+          const n: number = Math.round(offsetIn(b, s));
+          setMargin((cur: number) => (Math.abs(cur - n) < 1 ? cur : n));
+        });
       });
       ro.current.observe(sc);
     }
@@ -103,6 +108,10 @@ function Virtual<T>({
   useLayoutEffect(watch);
   useEffect(watch, []);
   useEffect(() => () => {
+    if (roRaf.current) {
+      window.cancelAnimationFrame(roRaf.current);
+      roRaf.current = 0;
+    }
     ro.current?.disconnect();
     ro.current = null;
   }, []);

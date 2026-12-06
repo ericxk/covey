@@ -28,7 +28,7 @@ const LEGACY = Object.freeze([
   'cv/room.css', 'cv/schedules.css', 'cv/scheme1.css', 'cv/search.css', 'cv/session.css', 'cv/settings.css',
   'cv/share.css', 'cv/sidebar.css', 'cv/snappy.css', 'cv/table.css', 'cv/tags.css', 'cv/tidy.css',
   'cv/unify.css', 'cv/unread.css', 'cv/upgrade.css', 'cv/usage.css', 'cv/v2.css', 'cv/v3.css',
-  'cv/wake.css', 'cv/webops.css', 'cv/workspace.css',
+  'cv/webops.css', 'cv/workspace.css',
 ]);
 const LEGACY_SET = new Set(LEGACY);
 const OUTSIDE = new Set(['charset', 'import', 'namespace']);

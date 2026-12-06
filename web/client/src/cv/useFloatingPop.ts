@@ -77,21 +77,30 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
     };
     fit();
     const raf: number = window.requestAnimationFrame(fit);
-    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(fit);
+    let roRaf = 0;
+    const scheduleFit = (): void => {
+      if (roRaf) return;
+      roRaf = window.requestAnimationFrame(() => {
+        roRaf = 0;
+        fit();
+      });
+    };
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleFit);
     if (popRef.current) ro?.observe(popRef.current);
     if (triggerRef.current) ro?.observe(triggerRef.current);
     const vv: VisualViewport | null | undefined = window.visualViewport;
-    vv?.addEventListener('resize', fit);
-    window.addEventListener('cv-kb', fit);
-    window.addEventListener('resize', fit);
-    window.addEventListener('scroll', fit, true);
+    vv?.addEventListener('resize', scheduleFit);
+    window.addEventListener('cv-kb', scheduleFit);
+    window.addEventListener('resize', scheduleFit);
+    window.addEventListener('scroll', scheduleFit, true);
     return () => {
       window.cancelAnimationFrame(raf);
+      if (roRaf) window.cancelAnimationFrame(roRaf);
       ro?.disconnect();
-      vv?.removeEventListener('resize', fit);
-      window.removeEventListener('cv-kb', fit);
-      window.removeEventListener('resize', fit);
-      window.removeEventListener('scroll', fit, true);
+      vv?.removeEventListener('resize', scheduleFit);
+      window.removeEventListener('cv-kb', scheduleFit);
+      window.removeEventListener('resize', scheduleFit);
+      window.removeEventListener('scroll', scheduleFit, true);
     };
   }, [open, enabled, triggerRef, popRef, width, estHeight, align, prefer, gap, edge]);
 

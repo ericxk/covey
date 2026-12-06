@@ -263,18 +263,23 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   useEffect(() => {
     const el: HTMLDivElement | null = box.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
+    let roRaf = 0;
     const ro = new ResizeObserver(() => {
-      if (!paneActive || !isLayoutReady(el)) return;
-      if (pendingTop.current !== null && userAt.current === 0) {
-        const maxTop: number = Math.max(0, el.scrollHeight - el.clientHeight);
-        setOwnTop(el, Math.min(pendingTop.current, maxTop), false);
-        if (maxTop >= pendingTop.current - 4) pendingTop.current = null;
-      } else if (Date.now() - clickAt.current < 1000) {
-        fs.current = F.clickedResize(fs.current, metrics(el));
-      } else {
-        pull();
-      }
-      syncLatest();
+      if (roRaf) return;
+      roRaf = window.requestAnimationFrame(() => {
+        roRaf = 0;
+        if (!paneActive || !isLayoutReady(el)) return;
+        if (pendingTop.current !== null && userAt.current === 0) {
+          const maxTop: number = Math.max(0, el.scrollHeight - el.clientHeight);
+          setOwnTop(el, Math.min(pendingTop.current, maxTop), false);
+          if (maxTop >= pendingTop.current - 4) pendingTop.current = null;
+        } else if (Date.now() - clickAt.current < 1000) {
+          fs.current = F.clickedResize(fs.current, metrics(el));
+        } else {
+          pull();
+        }
+        syncLatest();
+      });
     });
     const onExpandUnfollow = (): void => {
       clickAt.current = Date.now();
@@ -287,6 +292,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     const col: Element | null = el.firstElementChild;
     if (col) ro.observe(col);
     return () => {
+      if (roRaf) window.cancelAnimationFrame(roRaf);
       el.removeEventListener('covey:feed-unfollow', onExpandUnfollow);
       ro.disconnect();
     };

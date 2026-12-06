@@ -73,8 +73,6 @@
     .afoot-crit,
     .brief-more,
     .rm-act,
-    .rm-qbtn,
-    .rm-rhead,
     .rm-invite,
     .mdk-copy,
     .mdk-wrap,
@@ -302,29 +300,6 @@
     min-height: var(--hit);
     font-size: 16px;
     padding: 8px 10px;
-  }
-  .cv.m .bt-sheet-seg {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 8px;
-    margin-bottom: 12px;
-  }
-  .cv.m .bt-sheet-seg button {
-    min-height: var(--hit);
-    padding: 0 12px;
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--s2);
-    color: var(--t2);
-    font-size: 14px;
-    font-weight: 500;
-    cursor: pointer;
-  }
-  .cv.m .bt-sheet-seg button.on {
-    border-color: var(--a1);
-    background: var(--accent-bg);
-    color: var(--accent-t);
-    font-weight: 600;
   }
 
   /* 4. 手机单行 60px 紧凑输入底座（预留左端 44×44 切换圆钮挂载槽，无 --badge-lift 底部抬高） */
@@ -593,7 +568,7 @@
     padding: 0 12px;
   }
 
-  /* 5. 回答尾栏 AnswerFoot：单行「用时 · 复制 · 转交 · ⋯」，真实 44px 高、间距 ≥8px、零溢出零互撞 */
+  /* 5. 回答尾栏 AnswerFoot：左侧过程入口或用时，右侧只留「复制」与「⋯」，真实 44px 高、零溢出零互撞 */
   .cv.m .afoot {
     gap: 6px;
   }
@@ -601,22 +576,9 @@
     width: 100%;
     align-items: center;
   }
-  .cv.m .afoot-sum .afoot-bits {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    max-width: 100%;
-    overflow: visible;
-  }
-  .cv.m .afoot-sum .afoot-bits > span::before {
-    display: none;
-  }
   .cv.m .afoot-took {
     font-size: 12px;
     color: var(--t3);
-    margin-right: auto;
     font-variant-numeric: tabular-nums;
   }
   .cv.m .afoot-copy,
@@ -751,23 +713,10 @@
     gap: 6px;
   }
 
-  /* 7. 展开全文、过程轻条、引用按钮与派活胶囊：真实 ≥44px 热区、零互撞 */
+  /* 7. 展开全文、引用折叠与协作行：真实 ≥44px 热区、零互撞 */
   .cv.m .conv .brief-more {
     min-height: var(--hit);
     padding: 0 12px;
-  }
-  .cv.m .conv .msg > .fold:not(.livefold) {
-    min-height: var(--hit);
-    padding: 0 10px;
-  }
-  .cv.m .conv.conv-topic .msg > .fold:not(.livefold) {
-    min-height: var(--hit);
-    padding: 0 8px 0 10px;
-  }
-  .cv.m .conv .msg > .who .rm-qbtn {
-    min-height: var(--hit);
-    min-width: var(--hit);
-    padding: 0 10px;
   }
   .cv.m .conv .msg .chips {
     gap: 8px;
@@ -776,14 +725,6 @@
     min-height: var(--hit);
     padding: 6px 12px;
     border-radius: var(--r-sm);
-  }
-  .cv.m .rm-rhead {
-    min-height: var(--hit);
-    padding: 8px 10px;
-  }
-  .cv.m .rm-acts {
-    gap: 8px;
-    padding: 4px 10px 8px 20px;
   }
   .cv.m .rm-act {
     min-height: var(--hit);
@@ -801,9 +742,6 @@
     gap: 8px;
   }
   .cv.m .um-quote-toggle {
-    min-height: var(--hit);
-  }
-  .cv.m .afiles-h {
     min-height: var(--hit);
   }
 

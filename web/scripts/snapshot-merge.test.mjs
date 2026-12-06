@@ -142,7 +142,7 @@ test('快照请求：整份也必带 pinc=1、compact=1；增量必带 since、r
   const bare = snapshotQuery('c9');
   for (const k of ['pinc', 'compact', 'since', 'rev', 'khash', 'qhash']) assert.ok(k in bare, k);
   const hook = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'hooks', 'use-snapshot.ts'), 'utf8');
-  assert.match(hook, /fetchSnapshot\(since, \{ rev: dataRev, khash: keysHash, qhash: questionsHash, intent \}\)/u, '增量真把上一份的哈希带上');
+  assert.match(hook, /fetchSnapshot\(since, \{ rev: dataRev, khash: keysHash, qhash: questionsHash, intent(?:, signal: ctrl\.signal)? \}\)/u, '增量真把上一份的哈希带上');
 });
 
 test('K7：话题集合没变（keys_unchanged）沿用上一份的话题，变过的盖掉、按 updated_at 倒序重排；问题没变（questions_unchanged）沿用同一个数组', () => {

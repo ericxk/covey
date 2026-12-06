@@ -1,5 +1,5 @@
-import React, { useCallback, useMemo, useState } from 'react';
-import { Link, useSearchParams } from 'react-router-dom';
+import React, { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { MoreHorizontal, Plus } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
@@ -10,60 +10,18 @@ import { RoleAvatar } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { Sheet } from './m/Sheet';
 import { Pill } from './ui';
-import { engineText, isRunning, isWaiting, pref, setPref, toneOf } from './lib';
-
-type ButlerScope = 'all' | 'butler';
+import { engineText, isRunning, isWaiting, toneOf } from './lib';
 
 const ButlerPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data } = useSnapshot();
   const launchOn: boolean = !!useSettings().data?.data?.launch;
-  const [params, setParams] = useSearchParams();
-  const [savedScope, setSavedScope] = useState<ButlerScope>(() => (pref('butler.scope', 'all') === 'butler' ? 'butler' : 'all'));
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
-  const urlView: string | null = params.get('view');
-  const scope: ButlerScope = urlView === 'butler' ? 'butler' : urlView === 'all' ? 'all' : savedScope;
 
-  const setScope = useCallback((next: ButlerScope): void => {
-    setPref('butler.scope', next);
-    setSavedScope(next);
-    setParams((prev: URLSearchParams) => {
-      if (!prev.has('view')) return prev;
-      const updated = new URLSearchParams(prev);
-      updated.set('view', next);
-      return updated;
-    }, { replace: true });
-  }, [setParams]);
-
-  const room = useMemo(() => ({ scope, onShowAll: () => setScope('all') }), [scope, setScope]);
+  const room = useMemo(() => ({}), []);
   const key: string | null = data?.butler_key ?? null;
   const t = data?.topics.find((x) => x.key === key);
   const busy: boolean = !!t && (isRunning(t) || isWaiting(t));
-
-  const scopeToggle: React.ReactNode = (
-    <div className="bt-seg" role="tablist" aria-label="时间线范围" data-testid="butler-scope-toggle">
-      <button
-        type="button"
-        role="tab"
-        aria-selected={scope === 'all'}
-        className={scope === 'all' ? 'on' : ''}
-        data-testid="butler-scope-all"
-        onClick={() => setScope('all')}
-      >
-        全部
-      </button>
-      <button
-        type="button"
-        role="tab"
-        aria-selected={scope === 'butler'}
-        className={scope === 'butler' ? 'on' : ''}
-        data-testid="butler-scope-only"
-        onClick={() => setScope('butler')}
-      >
-        只看管家
-      </button>
-    </div>
-  );
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
@@ -75,7 +33,6 @@ const ButlerPage: React.FC = () => {
         right={key ? (
           desktop ? (
             <>
-              {scopeToggle}
               <SessionChip topic={t} />
               <MemberMenu />
             </>
@@ -91,7 +48,6 @@ const ButlerPage: React.FC = () => {
                 data-testid="butler-more-btn"
               >
                 <MoreHorizontal aria-hidden="true" />
-                {scope === 'butler' ? <span className="mtop-more-dot" aria-label="仅看管家">1</span> : null}
               </button>
             </>
           )
@@ -99,33 +55,6 @@ const ButlerPage: React.FC = () => {
       />
       {!desktop && key ? (
         <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="管家大厅">
-          <div className="tm-sec-h">显示范围</div>
-          <div className="bt-sheet-seg" role="tablist" aria-label="时间线范围">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'all'}
-              className={scope === 'all' ? 'on' : ''}
-              onClick={() => {
-                setScope('all');
-                setMoreOpen(false);
-              }}
-            >
-              全部
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={scope === 'butler'}
-              className={scope === 'butler' ? 'on' : ''}
-              onClick={() => {
-                setScope('butler');
-                setMoreOpen(false);
-              }}
-            >
-              只看管家
-            </button>
-          </div>
           {t?.session ? (
             <div className="tm-meta">
               <div className="tm-sess">

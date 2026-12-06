@@ -5,10 +5,15 @@
 
 /** 全文超过这么多字才收（中文按字数，和飞书私聊里看到的一样长） */
 export const BRIEF_MIN = 1200;
+/** 主角自醒主动汇报超过这么多字即先收成开头摘要 */
+export const AUTO_BRIEF_MIN = 280;
 /** 收起时大约留这么多字：够了就停在段落边界上 */
 const HEAD_AIM = 320;
 /** 为了把一个列表、一节留完整，最多放宽到这么多字；再长就停在它前面 */
 const HEAD_CAP = 480;
+/** 自醒汇报收起时保留的目标字数与上限 */
+const AUTO_HEAD_AIM = 180;
+const AUTO_HEAD_CAP = 260;
 /** 第一段短于这么多字时再带下一段（“结论：”“先说结论”这类只起个头的） */
 const HEAD_SHORT = 16;
 /** 收起后留下的超过全文这个比例就不收：收了也省不了多少 */
@@ -45,10 +50,9 @@ const isRoute = (block: string): boolean => block.split('\n').every((line: strin
 /** 列表的一块（“- ”“1. ”开头）：松散列表的几项之间有空行，切出来是几块，要一起留或一起不留 */
 const isList = (block: string): boolean => /^\s*([-*+]|\d+[.)])\s/u.test(block);
 
-/** 回答 ``body`` 收起时给的开头；不用收（不长、只有一段、开头是代码、收了省不了多少）时为 null */
-export function answerBrief(body: string | null | undefined): AnswerBrief | null {
+function cutBrief(body: string | null | undefined, minChars: number, headAim: number, headCap: number): AnswerBrief | null {
   const text: string = (body ?? '').trim();
-  if (text.length <= BRIEF_MIN) return null;
+  if (text.length <= minChars) return null;
   const blocks: string[] = blocksOf(text);
   if (blocks.length < 2 || blocks[0].trim().startsWith('```')) return null;
   const head: string[] = [blocks[0]];
@@ -61,11 +65,11 @@ export function answerBrief(body: string | null | undefined): AnswerBrief | null
     }
   }
   const size = (): number => head.join('\n\n').length;
-  // 结论之后接着带第一节的要点，到大约 HEAD_AIM 字停在段落边界；下一节的小标题来了就停
-  while (i + 1 < blocks.length && size() < HEAD_AIM) {
+  // 结论之后接着带第一节的要点，到大约 headAim 字停在段落边界；下一节的小标题来了就停
+  while (i + 1 < blocks.length && size() < headAim) {
     const next: string = blocks[i + 1];
     if (isHeading(next) && head.some((b: string) => !isHeading(b) && !isRoute(b)) && head.length > 1) break;
-    if (size() + next.length + 2 > HEAD_CAP) break;
+    if (size() + next.length + 2 > headCap) break;
     i += 1;
     head.push(next);
   }
@@ -77,7 +81,7 @@ export function answerBrief(body: string | null | undefined): AnswerBrief | null
       extra += blocks[j + 1].length + 2;
       j += 1;
     }
-    if (size() + extra <= HEAD_CAP) {
+    if (size() + extra <= headCap) {
       head.push(...blocks.slice(i + 1, j + 1));
     } else {
       while (head.length > 1 && isList(head[head.length - 1])) head.pop();
@@ -88,6 +92,16 @@ export function answerBrief(body: string | null | undefined): AnswerBrief | null
   const shown: string = head.join('\n\n');
   if (shown.length > text.length * KEEP_MAX || head.length >= blocks.length) return null;
   return { head: shown, total: text.length, rest: text.length - shown.length };
+}
+
+/** 回答 ``body`` 收起时给的开头；不用收（不长、只有一段、开头是代码、收了省不了多少）时为 null */
+export function answerBrief(body: string | null | undefined): AnswerBrief | null {
+  return cutBrief(body, BRIEF_MIN, HEAD_AIM, HEAD_CAP);
+}
+
+/** 主角自醒主动汇报的收起开头：超过 280 字即先留首结论 */
+export function answerBriefAuto(body: string | null | undefined): AnswerBrief | null {
+  return cutBrief(body, AUTO_BRIEF_MIN, AUTO_HEAD_AIM, AUTO_HEAD_CAP);
 }
 
 /** 按钮上的“约 N 字”：百字以内照写，千字以内取整十，再长取整百 */
