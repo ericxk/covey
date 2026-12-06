@@ -34,9 +34,13 @@ the one a card's write needs for its sequence (rule 3).
 """
 from __future__ import annotations
 
+import logging
 import re
+import stat
 import time
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 from covey.app.butler import config_basis, butler_handoff
 from covey.app.launch import repo_peers
@@ -225,120 +229,278 @@ def granted(request) -> str:
     return line.strip() if isinstance(line, str) else ""
 
 
-def _lead_turn_attachments(state_dir, job_key) -> tuple[tuple, tuple, bool, bool]:
-    """(attachments, roots, is_wake, owner_steered) for a lead turn, following automatic retries back to their origin job
-    so mid-run steer attachments from a failed attempt are preserved."""
-    from covey.app.butler import relay_targets
-    from covey.core.jobs import job_key as key_of
+def _resolve_path(raw) -> Path | None:
+    try:
+        return Path(str(raw)).resolve()
+    except (OSError, RuntimeError, ValueError) as exc:
+        _log.warning("attachment path resolve failed path=%s error=%s", raw, exc)
+        return None
 
-    turn = butler_handoff.asked(state_dir, job_key)
-    record = find_job_record(Path(state_dir), str(job_key or "")) or {}
-    origin_record, origin_turn = {}, butler_handoff.Asked()
-    if record:
-        first, job_id = relay_targets._origin_job(state_dir, record)
-        if first and first != str(record.get("message_id") or ""):
-            origin_key = key_of(first, job_id)
-            origin_record = find_job_record(Path(state_dir), origin_key) or {}
-        elif record.get("retry_of"):
-            origin_key = str(record["retry_of"])
-            origin_record = find_job_record(Path(state_dir), origin_key) or {}
-        if origin_record:
-            origin_turn = butler_handoff.asked(state_dir, origin_key)
-    wake = projects.wake_turn(record) or projects.wake_turn(origin_record)
-    steered = len(turn.parts) > 1 or len(origin_turn.parts) > 1
-    merged, seen = [], set()
-    for item in (*origin_turn.attachments, *turn.attachments):
-        try:
-            key = str(Path(item.path).resolve())
-        except (OSError, RuntimeError):
-            key = item.path
-        if key not in seen:
-            seen.add(key)
-            merged.append(item)
-    roots = tuple(dict.fromkeys((*turn.roots, *origin_turn.roots)))
-    return tuple(merged), roots, wake, steered
+
+def _file_size(path: Path | None) -> int:
+    if path is None:
+        return -1
+    try:
+        st = path.stat()
+    except (FileNotFoundError, NotADirectoryError):
+        return -1
+    except OSError as exc:
+        _log.warning("attachment stat failed path=%s error=%s", path, exc)
+        return -1
+    return st.st_size if stat.S_ISREG(st.st_mode) else -1
+
+
+def _record_epoch(value) -> float:
+    from covey.core.state import epoch_seconds
+
+    if isinstance(value, (int, float)):
+        return float(value)
+    return float(epoch_seconds(value) or 0.0) if isinstance(value, str) else 0.0
+
+
+def _retry_chain(state_dir, job_key, max_hops: int = 16) -> list[tuple[str, dict]]:
+    """``[(key, record), ...]`` from the oldest reachable retry origin to ``job_key`` (cycle-safe, covering automatic,
+    manual, and policy retries so intermediate mid-run supplements are never dropped)."""
+    state = Path(state_dir)
+    chain: list[tuple[str, dict]] = []
+    seen: set[str] = set()
+    current = str(job_key or "")
+    while current and current not in seen and len(chain) < max_hops:
+        seen.add(current)
+        rec = find_job_record(state, current)
+        if not rec:
+            break
+        chain.append((current, rec))
+        current = str(rec.get("retry_of") or "")
+    chain.reverse()
+    return chain
+
+
+def _asked_chain(state_dir, job_key) -> butler_handoff.Asked:
+    """``butler_handoff.asked`` across the full ``retry_of`` chain so retried butler turns keep mid-run steer attachments."""
+    chain = _retry_chain(state_dir, job_key)
+    if len(chain) <= 1:
+        return butler_handoff.asked(state_dir, job_key)
+    asked_list = [butler_handoff.asked(state_dir, key) for key, _ in chain]
+    latest = asked_list[-1]
+    base = next((a for a in asked_list if a.message_id), latest)
+    said, full, ids, parts = list(base.said), list(base.full), list(base.ids), list(base.parts)
+    seen_parts = {(p.words, p.full, tuple(i.path for i in p.attachments)) for p in parts}
+    for entry in asked_list:
+        if entry is base:
+            continue
+        for part in entry.parts[1:] if len(entry.parts) > 1 else ():
+            sig = (part.words, part.full, tuple(i.path for i in part.attachments))
+            if sig in seen_parts:
+                continue
+            seen_parts.add(sig)
+            parts.append(part)
+            said.append((part.words, part.at))
+            full.append(part.full)
+            ids.append(part.id)
+    from covey.core.attachments import dedup_attachments
+
+    merged_att = dedup_attachments(item for entry in asked_list for item in entry.attachments)
+    roots = tuple(dict.fromkeys(root for entry in asked_list for root in entry.roots))
+    return butler_handoff.Asked(tuple(said), merged_att, roots, full=tuple(full),
+                                message_id=base.message_id or latest.message_id, ids=tuple(ids), parts=tuple(parts))
+
+
+def _lead_turn_attachments(state_dir, job_key) -> tuple[tuple, tuple, bool, bool]:
+    """(attachments, roots, is_wake, owner_steered) for a lead turn across its entire retry chain
+    so mid-run steer attachments and pure-text steers from any intermediate attempt are preserved."""
+    from covey.core.attachments import dedup_attachments
+
+    chain = _retry_chain(state_dir, job_key)
+    if not chain:
+        turn = butler_handoff.asked(state_dir, job_key)
+        return turn.attachments, turn.roots, False, len(turn.parts) > 1
+    turns = [butler_handoff.asked(state_dir, key) for key, _ in chain]
+    wake = any(projects.wake_turn(rec) for _, rec in chain)
+    steered = any(len(t.parts) > 1 for t in turns)
+    merged = dedup_attachments(item for t in turns for item in t.attachments)
+    roots = tuple(dict.fromkeys(root for t in reversed(turns) for root in t.roots))
+    return merged, roots, wake, steered
 
 
 _UNSEEN_JOB_STATUSES = frozenset({"failed", "cancelled", "interrupted"})
+_HELD_NOTE_DELIVERED = frozenset({"held", "next_round", "attached", "queued"})
+_DELIVERY_DELIVERED = frozenset({"submitting", "sent", "read", "held", "uncertain"})
+_QUESTION_DELIVERED = frozenset({"submitting", "answered", "uncertain"})
+_CONTENT_DEDUP_HISTORY_LIMIT = 64  # Cap NFS stat() RPCs when content-hashing historical attachments.
+
+
+def _is_started_or_active(record) -> bool:
+    if record.get("status") not in _UNSEEN_JOB_STATUSES:
+        return True
+    timings = record.get("timings")
+    started = isinstance(timings, dict) and bool(timings.get("backend_started"))
+    return record.get("never_started") is not True and (started or bool(record.get("session_id")))
 
 
 def _is_lead_owner_input(record) -> bool:
-    """Whether a lead topic's job record is a direct owner input (Feishu/web message, talk form, or question answer)."""
+    """Whether a lead topic's job record is a direct owner input (Feishu/web message, talk form, requeued steer,
+    or question answer)."""
     mid = str(record.get("message_id") or "")
     own = (mid.startswith(turn_source.DIRECT)
            or mid.startswith("talk-")
+           or mid.startswith("requeue-")
            or (mid.startswith(placement.CONTINUATION) and turn_source.kind(record) == turn_source.ANSWER))
     return own and turn_source.level(record) == turn_source.LEVEL_OWNER
 
 
-def _topic_delivered_attachments(state_dir, ctx, carried) -> set[Path]:
-    """Resolved paths of attachments already delivered to ``ctx``'s topic in an earlier turn (including an interrupted or
-    cancelled turn that already started executing), a pending held note, or a delivered supplement, so default and
-    wake-up wildcard forwarding do not re-attach the same files on later turns."""
+def _topic_delivered_attachments(state_dir, ctx, carried) -> dict[Path, float]:
+    """Resolved paths (mapped to their latest seen epoch seconds) of attachments already delivered to ``ctx``'s topic
+    in an earlier turn (including an interrupted or cancelled turn that already started executing, from both prompt text
+    and structured ``handoff.attachments``), a held/attached/queued note, an answered/in-flight question, or an
+    active/sent supplement."""
     topic_id = getattr(ctx, "topic_id", "") if ctx is not None else ""
     if not topic_id or not carried:
-        return set()
+        return {}
     from covey.core.attachments import listed_attachments
     from covey.core.deliveries import CLOCK_SLACK, read_delivery, written_since
-    from covey.core.state import epoch_seconds
 
     state = Path(state_dir)
     records = topic_job_records(state, topic_id)
-    if not records:
-        return set()
-    seen: set[Path] = set()
+    seen: dict[Path, float] = {}
+
+    def mark(raw_path, at: float) -> None:
+        resolved = _resolve_path(raw_path)
+        if resolved is not None and (resolved not in seen or at > seen[resolved]):
+            seen[resolved] = at
+
     earliest = 0.0
     for record in records:
-        if record.get("status") in _UNSEEN_JOB_STATUSES:
-            timings = record.get("timings")
-            started = isinstance(timings, dict) and bool(timings.get("backend_started"))
-            if record.get("never_started") is True or (not started and not record.get("session_id")):
-                continue
-        created = epoch_seconds(record.get("created_at")) or 0.0
+        created = _record_epoch(record.get("created_at"))
         if created and (not earliest or created < earliest):
             earliest = created
+        if not _is_started_or_active(record):
+            continue
         for item in listed_attachments(str(record.get("prompt_text") or "")):
-            try:
-                seen.add(Path(item.path).resolve())
-            except (OSError, RuntimeError):
-                continue
-    wanted = {Path(item.path).resolve() for item in carried}
-    if wanted <= seen:
+            mark(item.path, created)
+        handoff = record.get("handoff")
+        if isinstance(handoff, dict) and isinstance(handoff.get("attachments"), list):
+            for entry in handoff["attachments"]:
+                if isinstance(entry, dict) and entry.get("path"):
+                    mark(entry["path"], _record_epoch(entry.get("at")) or created)
+    wanted = {p for item in carried if (p := _resolve_path(item.path)) is not None}
+    if wanted and wanted <= seen.keys():
         return seen
-    for _, note in directory_store(state / "held-notes").query(topic_id=topic_id, status="held"):
+    for _, note in directory_store(state / "held-notes").query(topic_id=topic_id):
+        if str(note.get("status") or "") not in _HELD_NOTE_DELIVERED:
+            continue
+        note_at = _record_epoch(note.get("created_at"))
         for item in listed_attachments(str(note.get("attachments") or "")):
-            try:
-                seen.add(Path(item.path).resolve())
-            except (OSError, RuntimeError):
-                continue
-    if wanted <= seen:
+            mark(item.path, note_at)
+    if wanted and wanted <= seen.keys():
         return seen
-    since = max(0.0, earliest - CLOCK_SLACK) if earliest else 0.0
-    for path in written_since(state, since):
-        delivery = read_delivery(path)
-        if (isinstance(delivery, dict) and delivery.get("topic_id") == topic_id
-                and delivery.get("status") in {"sent", "read", "held"}
-                and not delivery.get("target_ended")
-                and not delivery.get("requeue_auto") and not delivery.get("requeue_next")):
-            for item in listed_attachments(str(delivery.get("text") or "")):
-                try:
-                    seen.add(Path(item.path).resolve())
-                except (OSError, RuntimeError):
-                    continue
+    for _, qrec in directory_store(state / "questions").query(topic_id=topic_id):
+        if str(qrec.get("status") or "") not in _QUESTION_DELIVERED:
+            continue
+        raw_att = qrec.get("attachments")
+        if raw_att:
+            q_at = _record_epoch(qrec.get("answered_at"))
+            if not q_at:
+                q_at = _record_epoch(qrec.get("created_at"))
+            for item in listed_attachments(str(raw_att)):
+                mark(item.path, q_at)
+    if wanted and wanted <= seen.keys():
+        return seen
+    deliveries_dir = state / "interaction-deliveries"
+    if deliveries_dir.is_dir():
+        since = max(0.0, earliest - CLOCK_SLACK) if earliest else 0.0
+        for path in written_since(state, since):
+            delivery = read_delivery(path)
+            if (isinstance(delivery, dict) and delivery.get("topic_id") == topic_id
+                    and delivery.get("status") in _DELIVERY_DELIVERED
+                    and not delivery.get("target_ended")
+                    and not delivery.get("requeue_auto") and not delivery.get("requeue_next")):
+                d_at = _record_epoch(delivery.get("saved_at"))
+                for item in listed_attachments(str(delivery.get("text") or "")):
+                    mark(item.path, d_at)
     return seen
+
+
+def _filter_undelivered(state_dir, contexts, carried) -> list:
+    """Drop items from ``carried`` already delivered to any topic in ``contexts``, matching first by resolved path
+    (zero ``stat()`` RPCs) and then, for remaining files up to ``FINGERPRINT_MAX_BYTES``, by SHA-256 content fingerprint
+    against at most the ``_CONTENT_DEDUP_HISTORY_LIMIT`` most recent historical attachment paths."""
+    if not carried:
+        return []
+    from covey.core.attachments import FINGERPRINT_MAX_BYTES, file_fingerprint
+
+    wanted_paths = {p for item in carried if (p := _resolve_path(item.path)) is not None}
+    seen_at: dict[Path, float] = {}
+    for ctx in contexts:
+        if ctx is None:
+            continue
+        for path, at in _topic_delivered_attachments(state_dir, ctx, carried).items():
+            if path not in seen_at or at > seen_at[path]:
+                seen_at[path] = at
+        if wanted_paths and wanted_paths <= seen_at.keys():
+            break
+    if not seen_at:
+        return list(carried)
+    remaining = []
+    for item in carried:
+        resolved = _resolve_path(item.path)
+        if resolved is not None and resolved in seen_at:
+            continue
+        remaining.append((item, resolved))
+    if not remaining:
+        return []
+    wanted_sizes: set[int] = set()
+    rem_sizes: list[tuple[object, Path | None, int]] = []
+    for item, resolved in remaining:
+        size = _file_size(resolved)
+        if 0 < size <= FINGERPRINT_MAX_BYTES:
+            wanted_sizes.add(size)
+        rem_sizes.append((item, resolved, size))
+    seen_hashes_by_size: dict[int, set[str]] = {}
+    if wanted_sizes:
+        ordered_seen = [pair[1][0] for pair in sorted(
+            enumerate(seen_at.items()),
+            key=lambda pair: (pair[1][1], pair[0]),
+            reverse=True,
+        )]
+        if len(ordered_seen) > _CONTENT_DEDUP_HISTORY_LIMIT:
+            _log.debug(
+                "attachment content dedup capped historical stat candidates %d -> %d",
+                len(ordered_seen),
+                _CONTENT_DEDUP_HISTORY_LIMIT,
+            )
+            recent_seen = ordered_seen[:_CONTENT_DEDUP_HISTORY_LIMIT]
+        else:
+            recent_seen = ordered_seen
+        for sp in recent_seen:
+            ssize = _file_size(sp)
+            if ssize in wanted_sizes:
+                fp = file_fingerprint(sp)
+                if fp is not None:
+                    seen_hashes_by_size.setdefault(ssize, set()).add(fp[1])
+    out = []
+    for item, resolved, size in rem_sizes:
+        if 0 < size <= FINGERPRINT_MAX_BYTES and size in seen_hashes_by_size and resolved is not None:
+            fp = file_fingerprint(resolved)
+            if fp is not None and fp[1] in seen_hashes_by_size[size]:
+                continue
+        out.append(item)
+    return out
 
 
 SAVED_ATTACHMENT_TTL = 24 * 3600  # Wake-up fallback only reuses owner attachments saved within 24 hours.
 
 
-def handed(env, request, ctx):
+def handed(env, request, ctx, *, extra_seen=()):
     """(the owner's message the request's butler turn answers, the attachments of it the call hands ``ctx``'s
-    topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words (Asked with ``lead``; nothing
-    said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted after its task: ``lead_heard``) and
-    the files of its own turn (all by default when ``attachments`` is omitted; none for ``[]``/``["none"]``; or only those named).
-    Omitted ``attachments`` on a pure wake-up with no attachments of its own never pulls historical saved attachments;
-    only explicit ``attachments`` (such as ``["图片 1"]`` or ``["all"]``) falls back to the latest saved owner attachments
-    within SAVED_ATTACHMENT_TTL (wildcard ``["all"]`` on wake-up fallback is deduplicated against files already delivered)."""
+    topic, by the paths the Bridge saved them at: butler_handoff.carry). A project's lead's call hands on its own words
+    (Asked with ``lead``; nothing said, but with 话题优先 on what the owner said in the lead's turn he is in, quoted
+    after its task: ``lead_heard``) and the files of its own turn (all by default when ``attachments`` is omitted; none
+    for ``[]``/``["none"]``; or only those named). Omitted ``attachments`` on a pure wake-up with no attachments of its
+    own never pulls historical saved attachments; only explicit ``attachments`` (such as ``["图片 1"]`` or ``["all"]``)
+    falls back to the latest saved owner attachments within SAVED_ATTACHMENT_TTL. Default forwarding and wake-up
+    wildcard ``["all"]`` skip files already delivered to ``ctx`` (or ``extra_seen``, e.g. fork sources) by path or
+    content fingerprint."""
     lead = lead_of(env, request)
     if lead is not None:
         chosen = request.args.get("attachments")
@@ -359,13 +521,16 @@ def handed(env, request, ctx):
         dedup = chosen is None or (used_fallback and (chosen == "all" or isinstance(chosen, list)
                                                       and "all" in [str(entry).strip() for entry in chosen]))
         if carried and dedup:
-            seen = _topic_delivered_attachments(env.state_dir, ctx, carried)
-            carried = [item for item in carried if Path(item.path).resolve() not in seen]
+            carried = _filter_undelivered(env.state_dir, (ctx, *extra_seen), carried)
         return owner, carried
     # A call that names one of the turn's messages (``message``) hands on that message's words and files alone.
-    owner, items = butler_handoff.chosen(butler_handoff.asked(env.state_dir, request.job_key), request.args.get("message"),
-                                         request.args.get("attachments"))
-    return owner, butler_handoff.carry(items, owner.roots) if items else []
+    chosen_arg = request.args.get("attachments")
+    owner, items = butler_handoff.chosen(_asked_chain(env.state_dir, request.job_key), request.args.get("message"),
+                                         chosen_arg)
+    carried = butler_handoff.carry(items, owner.roots) if items else []
+    if carried and chosen_arg is None:
+        carried = _filter_undelivered(env.state_dir, (ctx, *extra_seen), carried)
+    return owner, carried
 
 
 def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, source_topic_id: str = "") -> dict | None:
@@ -374,8 +539,8 @@ def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, so
     try:
         lead = lead_of(env, request)
         if lead is not None:
-            lead_job = find_job_record(Path(env.state_dir), request.job_key) or {}
-            source_mid = butler_handoff.owner_message(lead_job)
+            chain = _retry_chain(env.state_dir, request.job_key)
+            source_mid = next((mid for _, rec in chain if (mid := butler_handoff.owner_message(rec))), "")
         else:
             source_mid = said_message(env, request) or owner.message_id
         meta = {
@@ -403,11 +568,12 @@ def handed_summary(owner, items) -> dict:
 
 
 def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple]:
-    """Attachments carried by the project's single latest prior owner input (relayed hand-on, direct/answer/talk lead
-    turn, or kickoff origin when no later owner input exists), for wake-up dispatches when the turn has no attachments of its
-    own; returns ((), ()) when that latest prior owner input had no attachments or is older than SAVED_ATTACHMENT_TTL."""
-    from covey.core.attachments import attachments_from_dicts
-    from covey.core.state import epoch_seconds
+    """Attachments carried by the project's single latest prior owner input (relayed hand-on, direct/answer/talk/requeue
+    lead turn, mid-wake direct steer, or kickoff origin when no later owner input exists), for explicit wake-up
+    dispatches when the turn has no attachments of its own; returns ((), ()) when that latest prior owner input had no
+    attachments or is older than SAVED_ATTACHMENT_TTL."""
+    from covey.core.attachments import attachments_from_dicts, listed_attachments
+    from covey.core.deliveries import CLOCK_SLACK, read_delivery, written_since
 
     state = Path(state_dir)
     try:
@@ -415,28 +581,68 @@ def lead_saved_attachments(state_dir, project_id, job_key) -> tuple[tuple, tuple
     except (KeyError, OSError, ValueError):
         return (), ()
     lead = str(record.get("lead_topic_id") or "")
+    chain = _retry_chain(state, job_key)
+    skip_keys = {k for k, _ in chain} | ({str(job_key)} if job_key else set())
+    skip_mids = {str(r.get("message_id") or "") for _, r in chain} | skip_keys
+    cur_job_id = max((int(r.get("job_id") or 0) for _, r in chain), default=0)
     now = time.time()
     candidates = []
+    relayed_jobs: set[str] = set()
     for index, row in enumerate(record.get("relayed") or ()):
         if not isinstance(row, dict):
             continue
+        rjob = str(row.get("job") or "")
+        if rjob:
+            relayed_jobs.add(rjob)
+        if rjob and rjob in skip_mids:
+            continue
         has_body = bool(str(row.get("text") or "").strip() or str(row.get("full") or "").strip())
         items = attachments_from_dicts(row.get("attachments"))
-        if has_body or items:
-            candidates.append((float(row.get("at") or 0), index, "relayed", items))
+        if has_body or items or row.get("empty_forward"):
+            candidates.append((float(row.get("at") or 0), 0, index, "relayed", items))
     for prior in topic_job_records(state, lead) if lead else ():
         key = str(prior.get("key") or "")
-        if key and key != str(job_key or "") and _is_lead_owner_input(prior):
-            candidates.append((epoch_seconds(prior.get("created_at")) or 0, len(candidates), "job", key))
+        if not key or key in skip_keys or not _is_lead_owner_input(prior):
+            continue
+        if not _is_started_or_active(prior):
+            continue
+        pjid = int(prior.get("job_id") or 0)
+        if cur_job_id and prior.get("status") == "queued" and pjid > cur_job_id:
+            continue
+        candidates.append((_record_epoch(prior.get("created_at")), 1, pjid, "job", key))
+    # Direct/web/talk owner steers delivered during a prior wake turn are written to interaction-deliveries without a
+    # standalone owner job record; scan only deliveries newer than the latest candidate so pure-text steers eclipse old images.
+    deliveries_dir = state / "interaction-deliveries"
+    if lead and deliveries_dir.is_dir() and any(deliveries_dir.iterdir()):
+        latest_candidate_at = max((entry[0] for entry in candidates), default=0.0)
+        since = max(0.0, latest_candidate_at - CLOCK_SLACK) if latest_candidate_at else 0.0
+        for dpath in written_since(state, since):
+            delivery = read_delivery(dpath)
+            if not isinstance(delivery, dict) or delivery.get("topic_id") != lead:
+                continue
+            if (delivery.get("status") not in {"sent", "read", "held"}
+                    or any(delivery.get(flag) for flag in ("internal", "target_ended", "requeue_auto", "requeue_next"))):
+                continue
+            djob = str(delivery.get("job_key") or "")
+            dmid = str(delivery.get("mid") or "")
+            if djob in skip_keys or (dmid and dmid in relayed_jobs):
+                continue
+            dtext = str(delivery.get("text") or "")
+            if not dtext.strip():
+                continue
+            dat = _record_epoch(delivery.get("saved_at"))
+            candidates.append((dat, 2, 0, "steer", listed_attachments(dtext)))
     if candidates:
-        candidates.sort(key=lambda entry: (entry[0], entry[1]))
-        latest_at, _, kind, payload = candidates[-1]
+        candidates.sort(key=lambda entry: (entry[0], entry[1], entry[2]))
+        latest_at, _, _, kind, payload = candidates[-1]
         if latest_at and now - latest_at > SAVED_ATTACHMENT_TTL:
             return (), ()
-        saved = payload if kind == "relayed" else list(butler_handoff.asked(state, payload).attachments)
+        saved = list(butler_handoff.asked(state, payload).attachments) if kind == "job" else list(payload)
     else:
         origin = record.get("origin") if isinstance(record.get("origin"), dict) else {}
-        origin_at = float(origin.get("at") or 0) or epoch_seconds(record.get("created_at")) or 0.0
+        origin_at = _record_epoch(origin.get("at"))
+        if not origin_at:
+            origin_at = _record_epoch(record.get("created_at"))
         if origin_at and now - origin_at > SAVED_ATTACHMENT_TTL:
             return (), ()
         saved = attachments_from_dicts(origin.get("attachments"))
@@ -482,13 +688,15 @@ def _origin_asked(state: Path, record: dict) -> butler_handoff.Asked:
     req_file = str(origin["request_file"] or "")
     full_file = projects.read_full_text_file(req_file)
     if full_file:
-        return butler_handoff.Asked(said=((full_file, created_at),), full=(full_file,))
+        clean = butler_handoff.model_words(full_file)
+        return butler_handoff.Asked(said=((clean, created_at),), full=(clean,))
     text = str(origin["text"] or "").strip()
     if req_file and full_file is None:
-        notice = projects.unreadable_full_text_notice(req_file, text)
+        notice = butler_handoff.model_words(projects.unreadable_full_text_notice(req_file, text))
         return butler_handoff.Asked(said=((notice, created_at),), full=(notice,))
     if text:
-        return butler_handoff.Asked(said=((text, created_at),), full=(text,))
+        clean = butler_handoff.model_words(text)
+        return butler_handoff.Asked(said=((clean, created_at),), full=(clean,))
     return butler_handoff.Asked()
 
 
@@ -509,8 +717,8 @@ def _latest_project_words(state_dir, job) -> butler_handoff.Asked:
     for index, row in enumerate(record.get("relayed") or ()):
         if not isinstance(row, dict):
             continue
-        raw_text = str(row.get("text") or "")
-        raw_full = str(row.get("full") or "")
+        raw_text = butler_handoff.model_words(str(row.get("text") or ""))
+        raw_full = butler_handoff.model_words(str(row.get("full") or ""))
         text = raw_text or raw_full
         if text:
             full = raw_full or text
@@ -564,13 +772,16 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
         if not prior.said:
             prior = _latest_project_words(state_dir, record)
         return _merge_asked(prior, ans)
-    if projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
+    retry_hops = _retry_chain(state_dir, chain[0][0])
+    if any(projects.wake_turn(rec) for _, rec in retry_hops) or projects.wake_turn(chain[0][1]) or projects.wake_turn(record):
         deliveries = Path(state_dir) / "interaction-deliveries"
         has_deliveries = deliveries.is_dir() and any(deliveries.iterdir())
         steered = Asked()
         seen_parts: set[tuple[str, str]] = set()
-        for wake_key, wake_rec in dict.fromkeys(((key, id(record)), (chain[0][0], id(chain[0][1])))):
-            rec = record if wake_rec == id(record) else chain[0][1]
+        wake_hops = list(retry_hops) if retry_hops else [(chain[0][0], chain[0][1])]
+        if all(wkey != key for wkey, _ in wake_hops):
+            wake_hops.insert(0, (key, record))
+        for wake_key, rec in wake_hops:
             if has_deliveries or butler_handoff.MERGED in str(rec.get("prompt_text") or ""):
                 wake_asked = asked(state_dir, wake_key)
                 if len(wake_asked.parts) > 1:
@@ -581,15 +792,13 @@ def _lead_heard(state_dir, job_key, seen: set[str]) -> butler_handoff.Asked:
                         extra = Asked(said=tuple((part.words, part.at) for part in fresh_parts),
                                       full=tuple(part.full for part in fresh_parts))
                         steered = _merge_asked(steered, _spoken(extra))
-        started = start_words(state_dir, record)
-        if not started.said and chain[0][1] is not record:
-            started = start_words(state_dir, chain[0][1])
+        started = next((w for _, rec in wake_hops if (w := start_words(state_dir, rec)).said), Asked())
         combined = _merge_asked(started, steered)
         return combined if combined.said else _latest_project_words(state_dir, record)
     if turn_source.level(record) != turn_source.LEVEL_OWNER:
         return Asked()
-    if len(chain) == 1 or first.startswith(turn_source.DIRECT):
-        return _spoken(asked(state_dir, key)) if first.startswith(turn_source.DIRECT) else Asked()
+    if len(chain) == 1 or first.startswith(turn_source.DIRECT) or first.startswith("talk-"):
+        return _spoken(asked(state_dir, key)) if (first.startswith(turn_source.DIRECT) or first.startswith("talk-")) else Asked()
     owner = asked(state_dir, chain[1][0])  # The butler's turn that took his message.
     if not owner.message_id:
         return Asked()
@@ -896,7 +1105,7 @@ def message_refusal(env, request) -> str:
     value = request.args.get("message")
     if value is None or lead_of(env, request) is not None:
         return ""
-    return butler_handoff.message_error(value, butler_handoff.asked(env.state_dir, request.job_key))
+    return butler_handoff.message_error(value, _asked_chain(env.state_dir, request.job_key))
 
 
 def picker(lead) -> str:
@@ -1420,7 +1629,7 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
     if not (find_job_record(Path(env.state_dir), mid) or target_app.runtime.jobs.settling(mid)):
         target = target_app.submission.event_context(
             target_app.harness.context, {"chat_id": chat, "message_id": fork["root_id"]})
-        owner, items = handed(env, request, target)
+        owner, items = handed(env, request, target, extra_seen=(ctx,))
         content = butler_handoff.shown(owner, prompt, items)
         sent = butler_handoff.handoff_prompt(butler_handoff.FORK, label=new_label, title=title, task=prompt, owner=owner,
                                            items=items, source=label)

@@ -426,6 +426,7 @@ PROJECT_TOOLS = (
          "thread": THREAD,
          "title": {"type": "string", "description": f"新话题标题：中文、中文标点，{limits.TOPIC_DISPATCH_TITLE_CHARS} 字以内"},
          "prompt": {"type": "string", "description": "交给新话题的任务说明。" + ASK_NOTE},
+         "attachments": LEAD_ATTACHMENTS,
          "memory": MEMORY_ARG}}},
     {"name": "project_topic_stop",
      "description": "用户要停这个专项里的某个话题时用：停掉它排队和在跑的任务，也收掉它还在等用户回答的问题（话题不再等回答），"

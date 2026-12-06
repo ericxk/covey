@@ -923,7 +923,7 @@ class HandoffTest(ButlerTopicsCase):
         self.assertEqual(self.image.stat().st_nlink, 1)  # Not linked either.
 
     def test_a_supplement_shows_the_owners_words_in_the_thread_and_sends_the_note(self):
-        data = self.start("open")["data"]
+        data = self.start("open", attachments="none")["data"]
         job = self.job("open")
         job.execution_started = True
         job.backend_control = SimpleNamespace(steer=mock.Mock(return_value=None), remote=False)
@@ -997,7 +997,7 @@ class HandoffTest(ButlerTopicsCase):
         from covey.app.turns import answer_cards
         from covey.core.text import literal
         upsert_job_record(self.ctx.state_dir, "main-job", message_id="om_owner")
-        data = self.start("open")["data"]
+        data = self.start("open", attachments="none")["data"]
         job = self.job("open")
         self.app.runtime.unregister_reply_job(job)
         upsert_job_record(self.ctx.state_dir, job.message_id, status="done")
@@ -1019,7 +1019,7 @@ class HandoffTest(ButlerTopicsCase):
         self.assertEqual([c.kwargs.get("card") for c in sent], [None])
 
     def test_a_fork_says_where_it_came_from(self):
-        data = self.start("open")["data"]
+        data = self.start("open", attachments="none")["data"]
         job = self.job("open")
         self.app.runtime.unregister_reply_job(job)
         upsert_job_record(self.ctx.state_dir, job.message_id, status="done")

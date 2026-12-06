@@ -353,6 +353,50 @@ class UpgradeTest(UpCase):
                                                            origin={"topic_id": "ab" * 16}), "state": "cancelled", "state_reason": "stopped"})
         self.assertFalse(self.up.turned_back("ab" * 16))
 
+    def test_upgrade_preserves_first_turn_attachments_on_text_trigger_and_replaces_when_trigger_has_attachments(self):
+        """First turn with image + later pure-text upgrade keeps first-turn attachment; trigger turn with its own
+        attachment replaces instead of merging stale first-turn attachments."""
+        from covey.core.attachments import ATTACHMENTS_HEADER
+
+        # Case 1: first turn has img_first, later pure-text trigger turn upgrades -> retain img_first.
+        topic1, dispatch1 = self.plain("up-img-1")
+        media1 = self.state / "topics" / topic1 / "incoming_media"
+        media1.mkdir(parents=True, exist_ok=True)
+        img_first = media1 / "first.png"
+        img_first.write_bytes(b"\x89PNG-first")
+        first_key1 = "main-" + butler_opened.request_token(SimpleNamespace(id="open"))
+        upsert_job_record(self.state, first_key1, job_id=1, topic_id=topic1, chat_id=CHAT, message_id=first_key1,
+                          user_text="首轮带图",
+                          prompt_text=f"首轮带图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{img_first}`")
+        trig_text_key = dispatch1["mid"]
+        upsert_job_record(self.state, trig_text_key, job_id=2, topic_id=topic1, chat_id=CHAT, message_id=trig_text_key,
+                          user_text="后面纯文字说长期做", prompt_text="后面纯文字说长期做")
+        pid1 = self.up.upgrade(dispatch1, "butler")
+        proj1 = projects.read_record(self.state, pid1)
+        self.assertEqual([item["path"] for item in proj1["origin"].get("attachments") or ()],
+                         [str(img_first.resolve())])
+
+        # Case 2: first turn has img_old, later trigger turn has img_new -> replace with img_new alone (no stale merge).
+        topic2 = self.start("open2")["data"]["topic_id"]
+        first_key2 = "main-" + butler_opened.request_token(SimpleNamespace(id="open2"))
+        media2 = self.state / "topics" / topic2 / "incoming_media"
+        media2.mkdir(parents=True, exist_ok=True)
+        img_old = media2 / "old.png"
+        img_new = media2 / "new.png"
+        img_old.write_bytes(b"\x89PNG-old")
+        img_new.write_bytes(b"\x89PNG-new")
+        upsert_job_record(self.state, first_key2, job_id=11, topic_id=topic2, chat_id=CHAT, message_id=first_key2,
+                          user_text="首轮旧图",
+                          prompt_text=f"首轮旧图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{img_old}`")
+        dispatch2 = self.second_dispatch(topic2, "e" * 16)
+        upsert_job_record(self.state, dispatch2["mid"], job_id=12, topic_id=topic2, chat_id=CHAT,
+                          message_id=dispatch2["mid"], user_text="触发轮新图",
+                          prompt_text=f"触发轮新图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{img_new}`")
+        pid2 = self.up.upgrade(dispatch2, "butler")
+        proj2 = projects.read_record(self.state, pid2)
+        self.assertEqual([item["path"] for item in proj2["origin"].get("attachments") or ()],
+                         [str(img_new.resolve())])
+
     def test_a_dispatch_record_that_ended_some_other_way_gives_the_project_a_card_of_its_own(self):
         topic, dispatch = self.plain()
         path = records.record_path(self.state, dispatch["token"])

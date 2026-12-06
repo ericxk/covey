@@ -1297,6 +1297,376 @@ class AttachmentPassthroughRegressionTest(ToolsCase):
         self.assertIn(img_new.path, sent_prompt)
         self.assertNotIn(img_old.path, sent_prompt)
 
+    def test_asked_chain_multi_hop_with_mid_run_steer_keeps_part_id_and_never_crashes(self):
+        """Retried butler turns with mid-run supplements merge via part.id without AttributeError across handed() and project_send."""
+        butler_tid = butler.butler_topic_id(CHAT)
+        hop1_img, hop2_img, hop3_img = self.make_media(butler_tid, "hop1.png", "hop2.png", "hop3.png")
+        write_job(self.state, "bh-1", message_id="om_bh_orig", topic_id=butler_tid, chat_id=CHAT, job_id=301,
+                  user_text="先查日志", prompt_text=f"先查日志\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{hop1_img.path}`",
+                  status="failed", created_at=self.at)
+        write_job(self.state, "bh-2", message_id="retry-301", topic_id=butler_tid, chat_id=CHAT, job_id=302,
+                  user_text="先查日志", prompt_text=f"先查日志\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{hop1_img.path}`",
+                  status="failed", retry_of="bh-1", created_at=self.at + 10)
+        save_delivery(delivery_path(self.state, butler_tid, "om_bh2_steer"),
+                      {"status": "sent", "text": f"补第二张图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{hop2_img.path}`",
+                       "topic_id": butler_tid, "chat_id": CHAT, "job_id": 302, "job_key": "bh-2",
+                       "mid": "om_bh2_steer", "saved_at": self.at + 15})
+        write_job(self.state, "bh-3", message_id="retry-302", topic_id=butler_tid, chat_id=CHAT, job_id=303,
+                  user_text="先查日志", prompt_text=f"先查日志\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{hop1_img.path}`",
+                  status="running", retry_of="bh-2", created_at=self.at + 20)
+        save_delivery(delivery_path(self.state, butler_tid, "om_bh3_steer"),
+                      {"status": "sent", "text": f"再补第三张\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{hop3_img.path}`",
+                       "topic_id": butler_tid, "chat_id": CHAT, "job_id": 303, "job_key": "bh-3",
+                       "mid": "om_bh3_steer", "saved_at": self.at + 25})
+
+        merged = butler_topics._asked_chain(self.state, "bh-3")
+        self.assertEqual(merged.message_id, "om_bh_orig")
+        self.assertEqual(merged.ids, ("om_bh_orig", "om_bh2_steer", "om_bh3_steer"))
+        self.assertEqual([part.id for part in merged.parts], ["om_bh_orig", "om_bh2_steer", "om_bh3_steer"])
+        self.assertEqual([item.path for item in merged.attachments], [hop1_img.path, hop2_img.path, hop3_img.path])
+
+        # message_refusal accepts message=2 (mid-run steer on intermediate hop) and handed() succeeds cleanly.
+        req_msg2 = SimpleNamespace(id="r-bh-m2", job_key="bh-3", args={"message": 2})
+        self.assertEqual(butler_topics.message_refusal(self.env, req_msg2), "")
+        owner_m2, items_m2 = butler_topics.handed(self.env, req_msg2, SimpleNamespace(topic_id="brand-new-topic"))
+        self.assertEqual(owner_m2.message_id, "om_bh2_steer")
+        self.assertEqual([item.path for item in items_m2], [hop2_img.path])
+
+        # project_send on retried butler turn runs end-to-end without AttributeError and writes aligned handoff.
+        write_topic(self.state, topic_id=LEAD, chat_id=CHAT, harness_id="claude",
+                    project=projects.project_field(PID, projects.LEAD), workspace_name="project",
+                    workdir=str(self.ctx.default_workdir), workspace_locked=True, harness_locked=True,
+                    model="claude-opus-x", effort="medium", model_settings_snapshot=True)
+        req_send = butler_requests.Request(id="r-ps-chain", tool="project_send", job_key="bh-3",
+                                           args={"pid": PID, "text": "交给负责人看这三张图"}, created_at=self.at + 26)
+        ans = butler_projects.project_send(self.env, req_send)
+        self.assertTrue(ans["ok"], ans)
+        sent_mid = "main-" + butler_opened.request_token(req_send)
+        sent_job = self.app.runtime.jobs.find(0, sent_mid)
+        self.assertIsNotNone(sent_job)
+        self.assertEqual([entry["path"] for entry in sent_job.handoff["attachments"]],
+                         [hop1_img.path, hop2_img.path, hop3_img.path])
+
+        # Repeating project_send to the same lead without explicit attachments skips all 3 already-delivered images.
+        self.app.runtime.unregister_reply_job(sent_job)
+        write_job(self.state, sent_mid, topic_id=LEAD, chat_id=CHAT, status="done",
+                  prompt_text=sent_job.prompt_text, user_text=sent_job.user_text,
+                  handoff=sent_job.handoff, created_at=self.at + 30)
+        req_send2 = butler_requests.Request(id="r-ps-dedup", tool="project_send", job_key="bh-3",
+                                            args={"pid": PID, "text": "再催一次进度"}, created_at=self.at + 31)
+        ans2 = butler_projects.project_send(self.env, req_send2)
+        self.assertTrue(ans2["ok"], ans2)
+        sent_job2 = self.app.runtime.jobs.find(0, "main-" + butler_opened.request_token(req_send2))
+        self.assertEqual(sent_job2.handoff["attachments"], [])
+        self.assertNotIn("收到的附件", sent_job2.prompt_text)
+
+    def test_pure_wake_omitted_attachments_never_pulls_old_images_or_writes_att_dispatched(self):
+        """Pure wake-up without attachments never pulls historical images and never writes att_dispatched or bumps updated_at."""
+        old_img = self.make_media(butler.butler_topic_id(CHAT), "om_pure-1.png")[0]
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_pure", said=(("旧图需求", self.at - 60),), full=("旧图需求",)),
+            "main-pure", steer=False, items=[old_img],
+        )
+        before_rec = self.reload()
+        before_updated = before_rec.get("updated_at")
+        self.assertNotIn("att_dispatched", before_rec)
+
+        self.lead_turn(f"lead-{PID}-pw1", key="lead-pw1", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at)
+
+        # Direct handed() calls (both omitted and explicit attachments=["all"]) must never write projects/<id>.json or
+        # bump updated_at or create att_dispatched.
+        with mock.patch.object(projects, "update", side_effect=AssertionError("handed() must not write project record")):
+            _, omit_items = butler_topics.handed(
+                self.env, SimpleNamespace(id="h-omit", job_key="lead-pw1", args={}), SimpleNamespace(topic_id="t-h1"))
+            self.assertEqual(omit_items, [])
+            _, exp_items = butler_topics.handed(
+                self.env, SimpleNamespace(id="h-exp", job_key="lead-pw1", args={"attachments": ["all"]}),
+                SimpleNamespace(topic_id="t-h2"))
+            self.assertEqual([item.path for item in exp_items], [old_img.path])
+        after_handed = self.reload()
+        self.assertNotIn("att_dispatched", after_handed)
+        self.assertEqual(after_handed.get("updated_at"), before_updated)
+
+        ans_omit = self.tool("project_topic_start", job="lead-pw1", request_id="pw-omit",
+                             title="纯唤醒巡检", prompt="检查测试状态", workspace="project", why="唤醒巡检")
+        self.assertTrue(ans_omit["ok"], ans_omit)
+        self.assertNotIn(old_img.path, self.job("pw-omit").prompt_text)
+        self.assertEqual(self.job("pw-omit").handoff["attachments"], [])
+        self.assertNotIn("att_dispatched", self.reload())
+
+        # Explicit attachments=["all"] within 24h TTL still falls back and still does not write att_dispatched.
+        ans_exp = self.tool("project_topic_start", job="lead-pw1", request_id="pw-exp",
+                            title="显式带图", prompt="按图核对", workspace="project", why="显式引用",
+                            attachments=["all"])
+        self.assertTrue(ans_exp["ok"], ans_exp)
+        self.assertIn(old_img.path, self.job("pw-exp").prompt_text)
+        self.assertEqual([entry["path"] for entry in self.job("pw-exp").handoff["attachments"]], [old_img.path])
+        self.assertNotIn("att_dispatched", self.reload())
+
+        # Pure-text direct steer during a prior wake-up eclipses older images on the next wake-up's lead_saved_attachments.
+        save_delivery(delivery_path(self.state, LEAD, "web_mid_txt"),
+                      {"status": "sent", "text": "不用看图了改做文档", "topic_id": LEAD, "chat_id": CHAT, "job_id": 10,
+                       "job_key": "lead-pw1", "mid": "web_mid_txt", "saved_at": self.at + 5})
+        self.lead_turn(f"lead-{PID}-pw2", key="lead-pw2", prompt="[Bridge 唤醒]", user_text="[Bridge 唤醒]",
+                       turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 10)
+        self.assertEqual(butler_topics.lead_saved_attachments(self.state, PID, "lead-pw2")[0], ())
+        ans_w2 = self.tool("project_topic_start", job="lead-pw2", request_id="pw-w2",
+                           title="纯文字后续", prompt="写文档", workspace="project", why="后续任务",
+                           attachments=["all"])
+        self.assertTrue(ans_w2["ok"], ans_w2)
+        self.assertNotIn(old_img.path, self.job("pw-w2").prompt_text)
+
+        # relayed() records latest part timestamp and pure-image empty_forward marker to eclipse older images.
+        prev_img = self.make_media(LEAD, "prev-rel.png")[0]
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_r_old", said=(("旧图", self.at + 100),), full=("旧图",)),
+            "main-r-old", steer=False, items=[prev_img],
+        )
+        sup_img = self.make_media(LEAD, "sup-rel.png")[0]
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_r_empty", said=(("", self.at + 120),), full=("",),
+                                 attachments=(sup_img,)),
+            "main-r-empty", steer=False, items=(),
+        )
+        self.assertEqual(butler_topics.lead_saved_attachments(self.state, PID, "lead-after-empty")[0], ())
+        butler_projects.relayed(
+            self.state, PID,
+            butler_handoff.Asked(message_id="om_r_multi",
+                                 said=(("开头", self.at + 50), ("补充", self.at + 200)),
+                                 full=("开头", "补充")),
+            "main-r-multi", steer=False, items=(),
+        )
+        self.assertEqual(self.reload()["relayed"][-1]["at"], self.at + 200)
+
+    def test_delivered_attachment_scan_covers_all_statuses_handoff_and_content_dedup(self):
+        """Delivered scan covers held-notes, questions, deliveries full statuses, handoff.attachments, content hash,
+        multi-hop lead retries, butler non-lead dedup, and legacy origin/relayed path redaction."""
+        b_tid = butler.butler_topic_id(CHAT)
+        # 1. Cross-path content-hash dedup across distinct filenames with identical bytes.
+        b_media = self.state / "topics" / b_tid / "incoming_media"
+        b_media.mkdir(parents=True, exist_ok=True)
+        dup_a = b_media / "om_m1-1.png"
+        dup_b = b_media / "om_m2-1.png"
+        payload = b"\x89PNG-identical-image-payload-123456"
+        dup_a.write_bytes(payload)
+        dup_b.write_bytes(payload)
+        dup_ctx = SimpleNamespace(topic_id="topic-content-dedup")
+        write_job(self.state, "prev-dup", topic_id=dup_ctx.topic_id, chat_id=CHAT, status="done",
+                  prompt_text=f"先收图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{dup_a}`", user_text="先收图",
+                  created_at=self.at + 1)
+        self.assertEqual(butler_topics._filter_undelivered(
+            self.state, (dup_ctx,), [ListedAttachment("image", "b.png", str(dup_b))]), [])
+
+        # 2. Job record carrying attachment only in structured handoff.attachments (11d054ba) counts as delivered.
+        hf_img = self.make_media(LEAD, "hf-only.png")[0]
+        hf_ctx = SimpleNamespace(topic_id="topic-handoff-att")
+        write_job(self.state, "hf-job", topic_id=hf_ctx.topic_id, chat_id=CHAT, status="done",
+                  prompt_text="无内联块的记录", user_text="无内联块",
+                  handoff={"v": 1, "kind": "start", "attachments": [{"path": hf_img.path, "at": self.at + 2}]},
+                  created_at=self.at + 2)
+        self.assertEqual(butler_topics._filter_undelivered(self.state, (hf_ctx,), [hf_img]), [])
+
+        # 3. held-notes full statuses: held/next_round/attached/queued count; withdrawn does NOT.
+        empty_ctx = SimpleNamespace(topic_id="topic-no-jobs-yet")
+        for status in ("held", "next_round", "attached", "queued"):
+            n_img = self.make_media(LEAD, f"hn-{status}.png")[0]
+            write_json(self.state / "held-notes" / f"hn-{status}.json", {
+                "token": f"hn-{status}", "topic_id": empty_ctx.topic_id, "chat_id": CHAT, "status": status,
+                "created_at": self.at + 3, "attachments": "\n".join(butler_handoff.attachment_block([n_img])),
+            })
+            self.assertEqual(butler_topics._filter_undelivered(self.state, (empty_ctx,), [n_img]), [], status)
+        w_img = self.make_media(LEAD, "hn-withdrawn.png")[0]
+        write_json(self.state / "held-notes" / "hn-withdrawn.json", {
+            "token": "hn-withdrawn", "topic_id": empty_ctx.topic_id, "chat_id": CHAT, "status": "withdrawn",
+            "created_at": self.at + 4, "attachments": "\n".join(butler_handoff.attachment_block([w_img])),
+        })
+        self.assertEqual(butler_topics._filter_undelivered(self.state, (empty_ctx,), [w_img]), [w_img])
+
+        # 4. questions full statuses: submitting/answered/uncertain count; pending/cancelled do NOT.
+        for status in ("submitting", "answered", "uncertain"):
+            q_img = self.make_media(LEAD, f"q-{status}.png")[0]
+            write_json(self.state / "questions" / f"q-{status}.json", {
+                "token": f"q-{status}", "topic_id": empty_ctx.topic_id, "chat_id": CHAT, "status": status,
+                "answered_at": self.at + 5, "attachments": "\n".join(butler_handoff.attachment_block([q_img])),
+            })
+            self.assertEqual(butler_topics._filter_undelivered(self.state, (empty_ctx,), [q_img]), [], status)
+        for status in ("pending", "cancelled"):
+            q_img = self.make_media(LEAD, f"q-{status}.png")[0]
+            write_json(self.state / "questions" / f"q-{status}.json", {
+                "token": f"q-{status}", "topic_id": empty_ctx.topic_id, "chat_id": CHAT, "status": status,
+                "created_at": self.at + 5, "attachments": "\n".join(butler_handoff.attachment_block([q_img])),
+            })
+            self.assertEqual(butler_topics._filter_undelivered(self.state, (empty_ctx,), [q_img]), [q_img], status)
+
+        # 5. deliveries full statuses: submitting/sent/read/held/uncertain count; refused/target_ended do NOT.
+        for status in ("submitting", "sent", "read", "held", "uncertain"):
+            d_img = self.make_media(LEAD, f"d-{status}.png")[0]
+            save_delivery(delivery_path(self.state, empty_ctx.topic_id, f"mid-{status}"),
+                          {"status": status, "text": f"补充\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{d_img.path}`",
+                           "topic_id": empty_ctx.topic_id, "chat_id": CHAT, "saved_at": self.at + 6})
+            self.assertEqual(butler_topics._filter_undelivered(self.state, (empty_ctx,), [d_img]), [], status)
+        ref_img = self.make_media(LEAD, "d-refused.png")[0]
+        save_delivery(delivery_path(self.state, empty_ctx.topic_id, "mid-refused"),
+                      {"status": "refused", "text": f"拒绝\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{ref_img.path}`",
+                       "topic_id": empty_ctx.topic_id, "chat_id": CHAT, "saved_at": self.at + 7})
+        self.assertEqual(butler_topics._filter_undelivered(self.state, (empty_ctx,), [ref_img]), [ref_img])
+
+        # 6. Multi-hop retry chain (>2 hops) preserves intermediate attempt's steer image & words.
+        mid_img = self.make_media(LEAD, "mid-hop.png")[0]
+        write_job(self.state, "hop-1", message_id=f"lead-{PID}-hop", topic_id=LEAD, chat_id=CHAT, job_id=101,
+                  user_text="[Bridge 唤醒]", prompt_text="[Bridge 唤醒]", status="failed",
+                  turn_source=turn_source.stamp(turn_source.WAKE), created_at=self.at + 10)
+        write_job(self.state, "hop-2", message_id="retry-101", topic_id=LEAD, chat_id=CHAT, job_id=102,
+                  user_text="[Bridge 唤醒]", prompt_text="[Bridge 唤醒]", status="failed", retry_of="hop-1",
+                  created_at=self.at + 20)
+        save_delivery(delivery_path(self.state, LEAD, "om_hop2_steer"),
+                      {"status": "sent", "text": f"中间补图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{mid_img.path}`",
+                       "topic_id": LEAD, "chat_id": CHAT, "job_id": 102, "job_key": "hop-2",
+                       "mid": "om_hop2_steer", "saved_at": self.at + 25})
+        write_job(self.state, "hop-3", message_id="retry-102", topic_id=LEAD, chat_id=CHAT, job_id=103,
+                  user_text="[Bridge 唤醒]", prompt_text="[Bridge 唤醒]", retry_of="hop-2", created_at=self.at + 30)
+        hop_atts, _, hop_wake, hop_steered = butler_topics._lead_turn_attachments(self.state, "hop-3")
+        self.assertTrue(hop_wake)
+        self.assertTrue(hop_steered)
+        self.assertEqual([item.path for item in hop_atts], [mid_img.path])
+        self.assertIn("中间补图", butler_topics.lead_heard(self.state, "hop-3").words)
+
+        # 7. Butler non-lead handoff deduplicates when attachments is omitted for the same target topic.
+        b_shot = self.make_media(b_tid, "butler-dedup.png")[0]
+        write_job(self.state, "b-dedup", message_id="om_bd", topic_id=b_tid, chat_id=CHAT, job_id=201,
+                  user_text="看图", prompt_text=f"看图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{b_shot.path}`",
+                  created_at=self.at + 40)
+        req = SimpleNamespace(id="r-bd", job_key="b-dedup", args={})
+        t_ctx = SimpleNamespace(topic_id="t-already-saw")
+        write_job(self.state, "t-prev", topic_id=t_ctx.topic_id, chat_id=CHAT, status="done",
+                  prompt_text=f"旧轮\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{b_shot.path}`", user_text="旧轮",
+                  created_at=self.at + 41)
+        _, b_carried = butler_topics.handed(self.env, req, t_ctx)
+        self.assertEqual(b_carried, [])
+
+        # 8. Legacy origin / relayed text containing inline media paths is redacted on read.
+        dirty_rec = {
+            **self.reload(),
+            "origin": {"kind": "direct", "text": f"看这张 [图片: {b_shot.path}]"},
+            "relayed": [{"message_id": "om_dirty", "text": f"历史 [图片: {b_shot.path}]", "at": self.at + 50}],
+        }
+        self.assertNotIn(b_shot.path, butler_topics._origin_asked(self.state, dirty_rec).words)
+        projects.update(self.state, PID, lambda r: r.update(relayed=dirty_rec["relayed"]))
+        self.assertNotIn(b_shot.path, butler_topics._latest_project_words(self.state, {"topic_id": LEAD}).words)
+
+    def test_filter_undelivered_caps_historical_stats_and_skips_oversize_files(self):
+        """Pure-path matches trigger 0 stats; oversize (>32 MiB) skips history stat/hash; long history caps stat count."""
+        from covey.core import attachments as core_attachments
+
+        limit = butler_topics._CONTENT_DEDUP_HISTORY_LIMIT
+        total_hist = limit + 20
+        hist_ctx = SimpleNamespace(topic_id="topic-long-history")
+        media = self.state / "topics" / hist_ctx.topic_id / "incoming_media"
+        media.mkdir(parents=True, exist_ok=True)
+        hist_files = []
+        for idx in range(total_hist):
+            fp = media / f"hist-{idx:03d}.png"
+            fp.write_bytes(f"unique-content-{idx:03d}-payload".encode("utf-8"))
+            hist_files.append(fp)
+            write_job(self.state, f"hj-{idx:03d}", topic_id=hist_ctx.topic_id, chat_id=CHAT, job_id=idx + 1,
+                      status="done", user_text=f"图 {idx}",
+                      prompt_text=f"图 {idx}\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{fp}`",
+                      created_at=self.at + idx)
+
+        # 1. Exact path match -> 0 _file_size calls (zero NFS stat RPCs).
+        exact_item = ListedAttachment("image", "exact.png", str(hist_files[0]))
+        with mock.patch.object(butler_topics, "_file_size", wraps=butler_topics._file_size) as stat_spy:
+            self.assertEqual(butler_topics._filter_undelivered(self.state, (hist_ctx,), [exact_item]), [])
+        self.assertEqual(stat_spy.call_count, 0)
+
+        # 2. Remaining file over FINGERPRINT_MAX_BYTES -> skips historical stats and skips file_fingerprint.
+        big_file = media / "oversize.bin"
+        big_file.write_bytes(b"placeholder")
+        big_item = ListedAttachment("file", "oversize.bin", str(big_file))
+        with (mock.patch.object(butler_topics, "_file_size", return_value=core_attachments.FINGERPRINT_MAX_BYTES + 1) as sz_spy,
+              mock.patch.object(core_attachments, "file_fingerprint", side_effect=AssertionError("must not hash oversize"))):
+            res_big = butler_topics._filter_undelivered(self.state, (hist_ctx,), [big_item])
+        self.assertEqual(res_big, [big_item])
+        self.assertEqual(sz_spy.call_count, 1)  # Only the 1 remaining item was stat'd; 0 historical files stat'd.
+
+        # 3. Remaining small file with new path -> caps historical stats at _CONTENT_DEDUP_HISTORY_LIMIT and still
+        #    catches a duplicate of the MOST RECENT historical file.
+        dup_recent = media / "dup-recent.png"
+        dup_recent.write_bytes(hist_files[-1].read_bytes())
+        dup_recent_item = ListedAttachment("image", "dup-recent.png", str(dup_recent))
+        with mock.patch.object(butler_topics, "_file_size", wraps=butler_topics._file_size) as stat_spy:
+            res_recent = butler_topics._filter_undelivered(self.state, (hist_ctx,), [dup_recent_item])
+        self.assertEqual(res_recent, [])
+        # 1 stat for the remaining item + at most limit stats for recent history (strictly less than 1 + total_hist).
+        self.assertEqual(stat_spy.call_count, 1 + limit)
+
+        # 4. Very old historical file past the recency cap is NOT stat'd (bounds NFS RPCs on long topics).
+        dup_ancient = media / "dup-ancient.png"
+        dup_ancient.write_bytes(hist_files[0].read_bytes())
+        dup_ancient_item = ListedAttachment("image", "dup-ancient.png", str(dup_ancient))
+        with mock.patch.object(butler_topics, "_file_size", wraps=butler_topics._file_size) as stat_spy:
+            res_ancient = butler_topics._filter_undelivered(self.state, (hist_ctx,), [dup_ancient_item])
+        self.assertEqual(res_ancient, [dup_ancient_item])
+        self.assertEqual(stat_spy.call_count, 1 + limit)
+
+    def test_project_topic_fork_forwards_attachments_and_dedups_source_topic(self):
+        """project_topic_fork schema exposes attachments, forwards explicit choices, and deduplicates against source topic."""
+        from covey.core.butler_tool_specs import PROJECT_TOOLS
+        from covey.core.topics import load_topic
+
+        fork_spec = next(t for t in PROJECT_TOOLS if t["name"] == "project_topic_fork")
+        self.assertIn("attachments", fork_spec["input_schema"]["properties"])
+
+        img_seen, img_new = self.make_media(LEAD, "fork-seen.png", "fork-new.png")
+        self.lead_turn("om_fk_src", key="lead-fk-src", user_text="源话题看图", created_at=self.at,
+                       prompt=f"源话题看图\n\n{ATTACHMENTS_HEADER}\n- 图片 1: `{img_seen.path}`")
+        started = self.tool("project_topic_start", job="lead-fk-src", request_id="fk-src",
+                            title="源话题", prompt="先查第一张图", workspace="project", why="查源图")
+        self.assertTrue(started["ok"], started)
+        src_data = started["data"]
+        src_job = self.job("fk-src")
+        self.app.runtime.unregister_reply_job(src_job)
+        write_job(self.state, job_key(src_job.message_id, src_job.job_id), job_id=src_job.job_id,
+                  message_id=src_job.message_id, topic_id=src_data["topic_id"], chat_id=CHAT, status="done",
+                  prompt_text=src_job.prompt_text, user_text=src_job.user_text, created_at=self.at + 5)
+
+        # Lead turn now carries BOTH img_seen (already delivered to source) and img_new.
+        self.lead_turn("om_fk_now", key="lead-fk-now", user_text="分叉带两张图", created_at=self.at + 10,
+                       prompt=(f"分叉带两张图\n\n{ATTACHMENTS_HEADER}\n"
+                               f"- 图片 1: `{img_seen.path}`\n- 图片 2: `{img_new.path}`"))
+        src_app = self.app.topics.apps[load_topic(self.state, src_data["topic_id"])["harness_id"]]
+        with mock.patch.object(src_app.forks, "forward_thread", return_value=None):
+            # 1. Omitted attachments: source-delivered img_seen is deduplicated, only img_new reaches the fork & handoff.
+            fk_dedup = self.tool("project_topic_fork", job="lead-fk-now", request_id="fk-dedup",
+                                 thread=src_data["label"], title="默认去重分叉", prompt="核对新图")
+            self.assertTrue(fk_dedup["ok"], fk_dedup)
+            fk_job1 = self.job("fk-dedup")
+            self.assertNotIn(img_seen.path, fk_job1.prompt_text)
+            self.assertIn(img_new.path, fk_job1.prompt_text)
+            self.assertEqual([entry["path"] for entry in fk_job1.handoff["attachments"]], [img_new.path])
+
+            # 2. Explicit attachments=["none"] suppresses all attachments.
+            fk_none = self.tool("project_topic_fork", job="lead-fk-now", request_id="fk-none",
+                                thread=src_data["label"], title="无图分叉", prompt="纯文字分叉", attachments=["none"])
+            self.assertTrue(fk_none["ok"], fk_none)
+            fk_job2 = self.job("fk-none")
+            self.assertNotIn("收到的附件", fk_job2.prompt_text)
+            self.assertEqual(fk_job2.handoff["attachments"], [])
+
+            # 3. Explicit attachments=["图片 1"] honors the explicit request even though source already received it.
+            fk_exp = self.tool("project_topic_fork", job="lead-fk-now", request_id="fk-exp",
+                               thread=src_data["label"], title="显式带旧图分叉", prompt="复核第一张图",
+                               attachments=["图片 1"])
+            self.assertTrue(fk_exp["ok"], fk_exp)
+            fk_job3 = self.job("fk-exp")
+            self.assertIn(img_seen.path, fk_job3.prompt_text)
+            self.assertNotIn(img_new.path, fk_job3.prompt_text)
+            self.assertEqual([entry["path"] for entry in fk_job3.handoff["attachments"]], [img_seen.path])
+
 
 if __name__ == "__main__":
     unittest.main()

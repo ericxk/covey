@@ -264,12 +264,10 @@ class Projects:
             carried = butler_handoff.carry(owner.attachments, owner.roots) if owner.attachments else []
             if trigger_key and trigger_key != first_key:
                 trig_owner = butler_handoff.asked(state, trigger_key)
-                seen_paths = {item.path for item in carried}
-                for item in (butler_handoff.carry(trig_owner.attachments, trig_owner.roots)
-                             if trig_owner.attachments else ()):
-                    if item.path not in seen_paths:
-                        carried.append(item)
-                        seen_paths.add(item.path)
+                trig_carried = (butler_handoff.carry(trig_owner.attachments, trig_owner.roots)
+                                if trig_owner.attachments else [])
+                if trig_carried:
+                    carried = trig_carried
                 if not spoken.said and trig_owner.said:
                     spoken = butler_topics._spoken(trig_owner)
             items = attachment_dicts(carried)

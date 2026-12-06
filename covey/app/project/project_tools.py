@@ -570,7 +570,8 @@ def project_topic_fork(env, request):
         label = topic_label(Path(env.state_dir), source_topic) or source_topic[:8]
         return reply(False, f"{label} 不是这个专项的成员话题，不能从这里分叉。")
     args = {"topic": source_topic, "title": request.args.get("title"),
-            "prompt": unforged(request.args.get("prompt")), "memory": request.args.get("memory")}
+            "prompt": unforged(request.args.get("prompt")), "memory": request.args.get("memory"),
+            **({"attachments": request.args["attachments"]} if "attachments" in request.args else {})}
     answer = butler_topics.topic_fork(env, dataclasses.replace(request, args=args))
     topic = answer.get("data", {}).get("topic_id")
     if topic:

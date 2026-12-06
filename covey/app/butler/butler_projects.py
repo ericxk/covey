@@ -140,7 +140,7 @@ def lead_prompt(name, text, owner, items=()) -> str:
 def project_send(env, request):
     """Hand the owner's words to a project's lead: a supplement to the turn it is in, else its next turn (message id
     "main-<token>": the owner's, not a wake-up). Once a request."""
-    from covey.app.butler import butler_handoff
+    from covey.app.butler import butler_handoff, butler_topics
 
     refused = butler_only(env, request)
     if refused is not None:
@@ -153,7 +153,7 @@ def project_send(env, request):
         return reply(False, "text 不能为空：写这次交给负责人的事。")
     if butler_handoff.choice_error(request.args.get("attachments")):
         return reply(False, butler_handoff.choice_error(request.args.get("attachments")))
-    refused = butler_handoff.message_error(request.args.get("message"), butler_handoff.asked(state, request.job_key)) \
+    refused = butler_handoff.message_error(request.args.get("message"), butler_topics._asked_chain(state, request.job_key)) \
         if request.args.get("message") is not None else ""
     if refused:
         return reply(False, refused)
@@ -197,9 +197,12 @@ def _send(env, request, chat, state, text, path, token):
     # feeds unless it narrows or suppresses ``attachments``. Those the call names (``attachments``, all by default): one
     # message for two projects, or a project and a topic (W2-B). A call that names one of the turn's messages (``message``,
     # T957) hands on that message's words and files alone.
-    owner, chosen = butler_handoff.chosen(butler_handoff.asked(state, request.job_key), request.args.get("message"),
-                                          request.args.get("attachments"))
+    chosen_arg = request.args.get("attachments")
+    owner, chosen = butler_handoff.chosen(butler_topics._asked_chain(state, request.job_key), request.args.get("message"),
+                                          chosen_arg)
     items = butler_handoff.carry(chosen, owner.roots) if chosen else []
+    if items and chosen_arg is None:
+        items = butler_topics._filter_undelivered(state, (ctx,), items)
     if items and projects.memory_enabled():
         topics_root = (state / "topics").resolve()
         for item in items[:5]:
@@ -283,14 +286,17 @@ def relayed(state_dir, project_id, owner, job_key, *, steer, items=(), log=None)
     from covey.core.attachments import attachment_dicts
 
     text = owner.words.strip() or owner.model_words.strip()
-    if not owner.message_id or not (text or items):
+    empty_forward = bool(owner.attachments) and not items and not text
+    if not owner.message_id or not (text or items or empty_forward):
         return
     full = owner.model_words.strip()
     saved_items = attachment_dicts(items) if items else []
-    row = {"message_id": owner.message_id, "text": cut(text, RELAYED_TEXT), "at": owner.at or time.time(),
+    latest_at = max((float(at) for _, at in owner.said if at), default=0.0) or owner.at or time.time()
+    row = {"message_id": owner.message_id, "text": cut(text, RELAYED_TEXT), "at": latest_at,
            "job": str(job_key or ""), "steer": bool(steer),
            **({"full": cut(full, RELAYED_FULL)} if full and full != text else {}),
-           **({"attachments": saved_items} if saved_items else {})}
+           **({"attachments": saved_items} if saved_items else {}),
+           **({"empty_forward": True} if empty_forward else {})}
 
     def change(record):
         rows = [item for item in record.get(RELAYED) or () if isinstance(item, dict)
