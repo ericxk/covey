@@ -223,6 +223,7 @@ def answered(gateway, job, ctx) -> None:
     or history.jsonl)."""
     if getattr(gateway.runtime, "in_runner", False) or not projects.enabled():
         return
+    should_reconcile = False
     try:
         state = Path(ctx.state_dir)
         current_id = str(getattr(job, "message_id", "") or "")
@@ -233,7 +234,7 @@ def answered(gateway, job, ctx) -> None:
         chat = str(record.get("chat_id") or "")
         if not butler_asks.is_lead_topic(state, lead_topic, chat):
             return
-        butler_asks.reconcile_waiting(gateway, ctx, target=butler_asks.TARGET_LEAD)
+        should_reconcile = True
         proj = butler_asks.lead_project(state, lead_topic, chat)
         pid = str(proj.get("id") or "")
         if not pid:
@@ -298,14 +299,11 @@ def answered(gateway, job, ctx) -> None:
             elif status in butler_asks.FAILED_STATUSES:
                 if retry_pending(record, include_queued=True) or retry_queued(record) or record.get("retried_by"):
                     continue
-                raw_reason = str(record.get("status_message") or "").strip()
-                if not raw_reason:
-                    raw_reason = str(record.get("error") or "").strip()
-                reason = cut(" ".join((raw_reason or status).split()), 120)
-                line = butler_asks.LEAD_FAILED_LINE.format(project_name=pname, label=label, text=reason or "执行中断")
+                reason = butler_asks.failed_reason(record, butler_asks.TARGET_LEAD)
+                line = butler_asks.LEAD_FAILED_LINE.format(project_name=pname, label=label, text=reason)
                 butler_asks.update_lifecycle(
                     state, ask_key, topic, lifecycle="failed", job_key_str=current_key, now=now,
-                    receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason or status},
+                    receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason},
                     target=butler_asks.TARGET_LEAD,
                 )
                 butler_asks.send_topic_receipt(
@@ -315,3 +313,10 @@ def answered(gateway, job, ctx) -> None:
     except Exception as exc:  # noqa: BLE001 - lead turn's ending goes on
         gateway.runtime.log(f"member ask answer sync failed job=#{getattr(job, 'job_id', '?')}: "
                             f"{type(exc).__name__}: {cut(str(exc), 160)}")
+    finally:
+        if should_reconcile:
+            try:
+                butler_asks.reconcile_waiting(gateway, ctx, target=butler_asks.TARGET_LEAD)
+            except Exception as exc:  # noqa: BLE001 - reconcile stays isolated from lead turn ending
+                gateway.runtime.log(f"member ask reconcile failed job=#{getattr(job, 'job_id', '?')}: "
+                                    f"{type(exc).__name__}: {cut(str(exc), 160)}")

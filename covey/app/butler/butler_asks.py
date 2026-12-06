@@ -1018,17 +1018,44 @@ def _record_time(record: dict) -> float:
     return 0.0
 
 
+def failed_reason(job: dict, target: str = TARGET_BUTLER) -> str:
+    """Plain Chinese failure reason for a terminal or unresumed job without exposing internal task-card status_message."""
+    if job.get("stale_closed_at"):
+        return "长时间未处理，已自动关闭"
+    jstatus = str(job.get("status") or "")
+    if jstatus == "cancelled":
+        return "已取消"
+    if jstatus == "interrupted":
+        return "中途停住了"
+    return "负责人那边这件事没做完" if target == TARGET_LEAD else "管家那边这件事没做完"
+
+
+def _followup_job(state: Path, current_job: dict, key: str, seen: set[str]) -> dict | None:
+    """Return the follow-up job record ``key`` points to when it exists in the same topic/chat and is not in ``seen``."""
+    ref = str(key or "").strip()
+    if not ref or ref in seen:
+        return None
+    nxt = find_job_record(state, ref)
+    if not nxt:
+        return None
+    nxt_key = str(nxt.get("key") or ref)
+    if nxt_key in seen:
+        return None
+    cur_topic, nxt_topic = str(current_job.get("topic_id") or ""), str(nxt.get("topic_id") or "")
+    cur_chat, nxt_chat = str(current_job.get("chat_id") or ""), str(nxt.get("chat_id") or "")
+    if (cur_topic and nxt_topic and nxt_topic != cur_topic) or (cur_chat and nxt_chat and nxt_chat != cur_chat):
+        return None
+    return nxt
+
+
 def _question_close_reason(qrec: dict) -> str:
     qstatus = str(qrec.get("status") or "")
     if qstatus == "superseded":
         return "确认问题已被后续问题收起"
     if qstatus == "set_aside":
         return "用户已选择暂不处理"
-    cancel_reason = str(qrec.get("cancel_reason") or "").strip()
-    if cancel_reason == "stale":
+    if str(qrec.get("cancel_reason") or "").strip() == "stale":
         return "长时间未回答已关闭"
-    if cancel_reason:
-        return f"确认问题已关闭（{cancel_reason}）"
     return "确认问题已关闭"
 
 
@@ -1066,6 +1093,7 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
             reason = str(record.get("state") or "未送达")
         return "failed", {"reason": reason}
     saved = str(record.get("lifecycle") or "")
+    target = str(record.get("target") or TARGET_BUTLER)
     opened = [row for row in record.get("opened_topics") or () if isinstance(row, dict)]
     if saved == "done" or record.get("answered_line"):
         if not opened and record.get("lifecycle_job"):
@@ -1078,6 +1106,7 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
     saved_job = str(record.get("lifecycle_job") or "")
     cur_key = saved_job if saved_job else str(record.get("butler_job") or "")
     seen: set[str] = set()
+    walked: list[str] = []
     for _ in range(HANDOVER_HOPS):
         if cur_key in seen:
             break
@@ -1099,6 +1128,7 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
             return "queued", {"opened": opened}
         job_k = str(job.get("key") or cur_key)
         seen.add(job_k)
+        walked.append(job_k)
         jstatus = str(job.get("status") or "")
         if jstatus == "queued":
             return "queued", {"opened": opened}
@@ -1106,41 +1136,49 @@ def live_lifecycle(state_dir, record: dict) -> tuple[str, dict]:
             return "running", {"opened": opened}
         if jstatus == "done":
             _, _, chain = handover_chain(state, job_k)
-            keys = [k for k, _ in chain] or [job_k]
-            return "done", {"opened": opened_topics_for_chain(state, keys) or opened}
+            keys = list(dict.fromkeys([*(k for k, _ in chain), *reversed(walked)]))
+            return "done", {"opened": opened_topics_for_chain(state, keys) or opened,
+                            "closed_at": _record_time(job), "terminal_job": job_k}
         if jstatus in FAILED_STATUSES:
             retried_by = str(job.get("retried_by") or "")
-            if retried_by and retried_by not in seen and find_job_record(state, retried_by):
-                cur_key = retried_by
+            nxt = _followup_job(state, job, retried_by, seen)
+            if nxt is not None:
+                cur_key = str(nxt.get("key") or retried_by)
                 continue
             if retry_pending(job, include_queued=True) or retry_queued(job):
                 return "queued", {"opened": opened}
-            raw_reason = str(job.get("status_message") or "").strip()
-            if not raw_reason:
-                raw_reason = str(job.get("error") or "").strip()
-            return "failed", {"reason": raw_reason or jstatus, "opened": opened,
+            return "failed", {"reason": failed_reason(job, target), "opened": opened,
                               "closed_at": _record_time(job), "terminal_job": job_k}
         if jstatus == "continued":
-            resumed = str(job.get("resumed_by") or "")
-            if resumed.startswith(ANSWER):
-                if resumed not in seen and find_job_record(state, resumed):
-                    cur_key = resumed
-                    continue
+            # Follow any valid resumed_by job before checking whether the prior turn's question card closed:
+            # a direct user reply transitions the prior turn to continued and may close/fold its card while
+            # the new turn continues handling the handover.
+            resumed = str(job.get("resumed_by") or "").strip()
+            nxt = _followup_job(state, job, resumed, seen)
+            if nxt is not None:
+                cur_key = str(nxt.get("key") or resumed)
+                continue
+            if resumed.startswith(ANSWER) and resumed not in seen:
                 token = resumed.removeprefix(ANSWER)
-                qpath = state / "questions" / f"{token}.json" if token and "/" not in token and not token.startswith(".") else None
+                qpath = (state / "questions" / f"{token}.json"
+                         if token and "/" not in token and not token.startswith(".") else None)
                 if qpath is not None and qpath.exists() and read_object(qpath).get("status") == "answered":
                     return "queued", {"opened": opened}
-            raw_reason = str(job.get("status_message") or "").strip()
-            return "failed", {"reason": raw_reason or "确认已跳过（被后续消息接走）", "opened": opened,
-                              "closed_at": _record_time(job), "terminal_job": job_k}
+            token = str(saved_wq.get("token") or "") if job_k == saved_job else ""
+            closed, close_reason, close_at = _closed_question_info(state, token, job_k)
+            return "failed", {"reason": close_reason if closed else failed_reason(job, target),
+                              "opened": opened, "closed_at": close_at or _record_time(job),
+                              "terminal_job": job_k}
         if jstatus == "waiting_user":
             wq = waiting_question_info(state, job_k)
             token = str(wq.get("token") or "")
             if not token and job_k == saved_job:
                 token = str(saved_wq.get("token") or "")
-            if token and (ANSWER + token) not in seen and find_job_record(state, ANSWER + token):
-                cur_key = ANSWER + token
-                continue
+            if token:
+                nxt = _followup_job(state, job, ANSWER + token, seen)
+                if nxt is not None:
+                    cur_key = str(nxt.get("key") or (ANSWER + token))
+                    continue
             closed, close_reason, close_at = _closed_question_info(state, token, job_k)
             if closed:
                 return "failed", {"reason": close_reason, "opened": opened,
@@ -1226,9 +1264,9 @@ def send_topic_receipt(gateway, state: Path, job, ctx, topic: str, chat: str, li
 
 
 def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -> int:
-    """Settle any ``butler-asks`` record still saved as ``waiting_user`` whose live job was continued by an unrelated
-    message, cancelled/interrupted, or whose question card closed, persisting terminal ``failed`` state and posting a
-    closing receipt once to the asking topic."""
+    """Settle recent ``butler-asks`` records still saved as ``waiting_user`` whose live chain has ended: silently
+    persist ``done`` when a follow-up turn finished it, or persist ``failed`` and post one closing receipt to the
+    asking topic when the turn was cancelled, interrupted, failed, or its question card closed without a follow-up."""
     if getattr(gateway.runtime, "in_runner", False) or not projects.enabled():
         return 0
     state = Path(ctx.state_dir)
@@ -1238,27 +1276,45 @@ def reconcile_waiting(gateway, ctx, *, target_job: str = "", target: str = "") -
         return 0
     settled = 0
     now = time.time()
+    cutoff = now - SAME_DAYS * 86400
     for path in paths:
+        if not target_job:
+            try:
+                if path.stat().st_mtime < cutoff:
+                    continue
+            except OSError:
+                continue
         rec = read_object(path)
         if not rec or str(rec.get("state") or "") != "sent" or str(rec.get("lifecycle") or "") != "waiting_user":
             continue
+        if not target_job:
+            rec_at = max(float(rec.get("lifecycle_at") or 0), float(rec.get("at") or 0))
+            if rec_at and rec_at < cutoff:
+                continue
         rec_target = str(rec.get("target") or TARGET_BUTLER)
         if target and rec_target != target:
             continue
         lifecycle_job = str(rec.get("lifecycle_job") or "")
-        if target_job and lifecycle_job != target_job:
-            continue
         phase, detail = live_lifecycle(state, rec)
-        if phase != "failed":
+        if phase not in ("done", "failed"):
+            continue
+        terminal_job = str(detail.get("terminal_job") or lifecycle_job)
+        if target_job and target_job not in (lifecycle_job, terminal_job):
             continue
         ask_key = str(rec.get("job_key") or "")
         topic = str(rec.get("topic_id") or "")
         chat = str(rec.get("chat_id") or "")
         if not ask_key or not topic or not chat:
             continue
+        if phase == "done":
+            update_lifecycle(
+                state, ask_key, topic, lifecycle="done", job_key_str=terminal_job, now=now,
+                detail={"opened_topics": detail.get("opened")}, target=rec_target,
+            )
+            settled += 1
+            continue
         label = asker_label(state, topic, chat)
         reason = cut(" ".join(str(detail.get("reason") or "已关闭").split()), 120) or "已关闭"
-        terminal_job = str(detail.get("terminal_job") or lifecycle_job)
         if rec_target == TARGET_LEAD:
             pname = cut(" ".join(str(rec.get("project_name") or "").split()), projects.NAME_CHARS) or "专项"
             line = LEAD_FAILED_LINE.format(project_name=pname, label=label, text=reason)
@@ -1286,6 +1342,7 @@ def answered(gateway, job, ctx) -> None:
     to the asking topic's or lead's thread. Never writes to project inbox or history.jsonl (zero re-wake)."""
     if getattr(gateway.runtime, "in_runner", False) or not enabled():
         return
+    should_reconcile = False
     try:
         state = Path(ctx.state_dir)
         current_id = str(getattr(job, "message_id", "") or "")
@@ -1294,8 +1351,8 @@ def answered(gateway, job, ctx) -> None:
             return
         cur_topic = str(record.get("topic_id") or "")
         cur_chat = str(record.get("chat_id") or "")
-        if cur_topic and butler.is_butler_topic(cur_topic, cur_chat) and not is_lead_topic(state, cur_topic, cur_chat):
-            reconcile_waiting(gateway, ctx, target=TARGET_BUTLER)
+        should_reconcile = bool(cur_topic and butler.is_butler_topic(cur_topic, cur_chat)
+                                and not is_lead_topic(state, cur_topic, cur_chat))
         current_key = str(record.get("key") or job_key(current_id, getattr(job, "job_id", 0)))
         kind, handover_rec, chain = handover_chain(state, current_key)
         if kind != turn_source.HANDOVER or handover_rec is None:
@@ -1353,18 +1410,22 @@ def answered(gateway, job, ctx) -> None:
         if status in FAILED_STATUSES:
             if retry_pending(record, include_queued=True) or retry_queued(record) or record.get("retried_by"):
                 return
-            raw_reason = str(record.get("status_message") or "").strip()
-            if not raw_reason:
-                raw_reason = str(record.get("error") or "").strip()
-            reason = cut(" ".join((raw_reason or status).split()), 120)
-            line = FAILED_LINE.format(label=label, text=reason or "执行中断")
+            reason = failed_reason(record, TARGET_BUTLER)
+            line = FAILED_LINE.format(label=label, text=reason)
             update_lifecycle(state, ask_key, topic, lifecycle="failed", job_key_str=current_key, now=now,
-                             receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason or status})
+                             receipt_line=line, detail={"opened_topics": opened, "failure_reason": reason})
             send_topic_receipt(gateway, state, job, ctx, topic, chat, line,
                                gateway.voice.key("butler-failed", current_key), from_lead=from_lead)
     except Exception as exc:  # noqa: BLE001 - the top level has the answer all the same
         gateway.runtime.log(f"butler ask answer not told job=#{getattr(job, 'job_id', '?')}: "
                             f"{type(exc).__name__}: {str(exc)[:160]}")
+    finally:
+        if should_reconcile:
+            try:
+                reconcile_waiting(gateway, ctx, target=TARGET_BUTLER)
+            except Exception as exc:  # noqa: BLE001 - reconcile stays isolated from turn ending
+                gateway.runtime.log(f"butler ask reconcile failed job=#{getattr(job, 'job_id', '?')}: "
+                                    f"{type(exc).__name__}: {cut(str(exc), 160)}")
 
 
 def saved_reply(gateway, record) -> str:

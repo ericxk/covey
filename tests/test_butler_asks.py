@@ -971,12 +971,14 @@ class MemberAskRoutingTest(Case):
         self.assertEqual((back["topic"], back["via"], back["job_key"]), (TOPIC, asks.TARGET_LEAD, "om_mwait"))
         self.assertEqual(config_basis.check(self.state, "answer-qlm1", "请用 Opus 5.5 独立审", project_id=self.PID)[1], "")
 
-        # Terminal failure on lead continuation syncs failure notice to member topic.
-        upsert_job_record(self.state, "answer-qlm1", status="failed", status_message="上下文超限")
+        # Terminal failure on lead continuation syncs a single readable failure notice without leaking status_message.
+        upsert_job_record(self.state, "answer-qlm1", status="failed", status_message="task runner failed internally")
         self.send_message.reset_mock()
         member_asks.answered(self.gateway, SimpleNamespace(message_id="answer-qlm1", job_id=73), self.ctx)
-        self.assertIn("⚠️ 专项「退出唤醒重构」负责人处理未完成（T12 转的事）：上下文超限",
-                      self.send_message.call_args.args[2])
+        self.send_message.assert_called_once()
+        fail_notice = self.send_message.call_args.args[2]
+        self.assertIn("⚠️ 专项「退出唤醒重构」负责人处理未完成（T12 转的事）：负责人那边这件事没做完", fail_notice)
+        self.assertNotIn("task runner failed internally", fail_notice)
         self.assertEqual(read_object(asks.lead_record_path(self.state, "om_mwait"))["lifecycle"], "failed")
 
     def test_same_turn_ask_lead_and_cross_project_ask_butler_both_deliver_without_collision(self):
@@ -1391,9 +1393,12 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
 
         upsert_job_record(self.state, "om_handed_fail", auto_retry_state="cancelled")
         asks.answered(self.gateway, SimpleNamespace(message_id="om_handed_fail", job_id=63), self.ctx)
-        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：模型请求超时", self.send_message.call_args.args[2])
+        self.send_message.assert_called_once()
+        fail_line = self.send_message.call_args.args[2]
+        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：管家那边这件事没做完", fail_line)
+        self.assertNotIn("模型请求超时", fail_line)
         pack_fail = project_lead.state_pack(self.state, proj, "lead-check-5", full=False, receipts=[])
-        self.assertIn("未完成（模型请求超时）", pack_fail)
+        self.assertIn("未完成（管家那边这件事没做完）", pack_fail)
 
     def test_waiting_user_continued_cancelled_or_question_closed_exits_wait_and_notifies_source(self):
         from covey.app.project import project_lead
@@ -1401,7 +1406,8 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
         butler_tid = butler.butler_topic_id(CHAT)
         now = time.time()
 
-        # Case 1: butler turn in waiting_user gets continued by an unrelated new message (non-answer-).
+        # Case 1: direct typed reply continues a waiting butler turn (non-answer- resumed_by), even if the old
+        # question card was closed/folded in sync — must follow resumed_by first without false failure.
         self.send_text.return_value = "om_b_cont"
         asks.collect(self.gateway, self.turn("om_w1", ask={"ask": "另开新专项做指标看板", "why": "跨专项"}), self.ctx)
         _, kw1 = self.enqueue.call_args
@@ -1417,30 +1423,101 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
         asks.answered(self.gateway, SimpleNamespace(message_id="om_b_cont", job_id=91), self.ctx)
         self.assertEqual(read_object(asks.record_path(self.state, "om_w1"))["lifecycle"], "waiting_user")
 
+        # Prior question card closes while direct typed reply starts a new turn.
+        (qdir / "qw1.json").write_text(json.dumps({
+            "token": "qw1", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_b_cont",
+            "status": "cancelled", "cancel_reason": "superseded", "created_at": now,
+        }, ensure_ascii=False))
         upsert_job_record(self.state, "om_b_cont", status="continued",
                           status_message="#92 已接着开始，这组问题没有回答", resumed_by="om_next")
-        upsert_job_record(self.state, "om_next", status="done", job_id=92, topic_id=butler_tid, chat_id=CHAT,
-                          message_id="om_next", verified_reply_authorized=True)
-        phase1, detail1 = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w1")))
-        self.assertEqual(phase1, "failed")
-        self.assertIn("这组问题没有回答", detail1["reason"])
 
-        # Finishing the unrelated butler turn reconciles stale waiting handovers and sends one closing receipt.
+        # 1a: follow-up turn running -> live_lifecycle is running (never failed).
+        upsert_job_record(self.state, "om_next", status="running", job_id=92, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_next")
+        self.assertEqual(asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w1")))[0], "running")
+
+        # 1b: follow-up turn asks a new question (waiting_user) -> live_lifecycle is waiting_user with new headers.
+        upsert_job_record(self.state, "om_next", status="waiting_user")
+        (qdir / "qw1_next.json").write_text(json.dumps({
+            "token": "qw1_next", "topic_id": butler_tid, "chat_id": CHAT, "job_key": "om_next",
+            "status": "pending", "created_at": now + 1,
+            "questions": [{"id": "q1", "header": "确认新专项名称", "question": "叫什么名字？"}],
+        }, ensure_ascii=False))
+        phase_w, detail_w = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w1")))
+        self.assertEqual(phase_w, "waiting_user")
+        self.assertEqual(detail_w["headers"], ["确认新专项名称"])
+
+        # 1c: user replies again (multi-hop continued -> om_next2 done) -> done, zero failure warning, quietly settled.
+        upsert_job_record(self.state, "om_next", status="continued",
+                          status_message="#93 已接着开始，这组问题没有回答", resumed_by="om_next2")
+        upsert_job_record(self.state, "om_next2", status="done", job_id=93, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_next2", verified_reply_authorized=True)
+        phase1, _ = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w1")))
+        self.assertEqual(phase1, "done")
         self.send_message.reset_mock()
-        asks.answered(self.gateway, SimpleNamespace(message_id="om_next", job_id=92), self.ctx)
-        self.send_message.assert_called_once()
-        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：#92 已接着开始，这组问题没有回答",
-                      self.send_message.call_args.args[2])
-        self.assertEqual(read_object(asks.record_path(self.state, "om_w1"))["lifecycle"], "failed")
-        # Idempotent on repeated call.
-        self.send_message.reset_mock()
-        asks.answered(self.gateway, SimpleNamespace(message_id="om_next", job_id=92), self.ctx)
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_next2", job_id=93), self.ctx)
         self.send_message.assert_not_called()
+        self.assertEqual(read_object(asks.record_path(self.state, "om_w1"))["lifecycle"], "done")
 
         # Respects 24h visibility window in project_handovers instead of hanging for 7 days.
         proj = projects.read_record(self.state, self.PID)
         self.assertEqual(len(asks.project_handovers(self.state, proj, now=now + 3600)), 1)
         self.assertEqual(asks.project_handovers(self.state, proj, now=now + asks.HANDOVER_RECENT_SECONDS + 120), [])
+
+        # Case 1d: direct-reply follow-up ends failed / cancelled / interrupted -> failed with readable Chinese reason
+        # (never exposing internal status_message), and single idempotent warning receipt.
+        for idx, (st, expected_reason) in enumerate((
+            ("cancelled", "已取消"), ("interrupted", "中途停住了"), ("failed", "管家那边这件事没做完"),
+        )):
+            prev_k, next_k = f"om_b_f_{idx}", f"om_next_f_{idx}"
+            upsert_job_record(self.state, prev_k, status="continued",
+                              status_message="#96 已接着开始，这组问题没有回答", resumed_by=next_k,
+                              topic_id=butler_tid, chat_id=CHAT, message_id=prev_k)
+            upsert_job_record(self.state, next_k, status=st, job_id=190 + idx, topic_id=butler_tid, chat_id=CHAT,
+                              message_id=next_k, status_message="task runner could not be started")
+            ph, det = asks.live_lifecycle(self.state, {"state": "sent", "lifecycle": "waiting_user",
+                                                       "lifecycle_job": prev_k})
+            self.assertEqual((ph, det["reason"]), ("failed", expected_reason))
+            self.assertNotIn("这组问题没有回答", det["reason"])
+            self.assertNotIn("task runner", det["reason"])
+
+        self.send_text.return_value = "om_b_f1"
+        asks.collect(self.gateway, self.turn("om_wf1", ask={"ask": "另开新专项做故障回放", "why": "跨专项"}), self.ctx)
+        _, kwf1 = self.enqueue.call_args
+        upsert_job_record(self.state, "om_b_f1", status="waiting_user", job_id=95, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_b_f1", turn_source=kwf1["source"])
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_b_f1", job_id=95), self.ctx)
+        upsert_job_record(self.state, "om_b_f1", status="continued",
+                          status_message="#96 已接着开始，这组问题没有回答", resumed_by="om_next_fail")
+        upsert_job_record(self.state, "om_next_fail", status="failed", job_id=96, topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_next_fail", status_message="task runner could not be started")
+        self.send_message.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_next_fail", job_id=96), self.ctx)
+        self.send_message.assert_called_once()
+        warn = self.send_message.call_args.args[2]
+        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：管家那边这件事没做完", warn)
+        self.assertNotIn("这组问题没有回答", warn)
+        self.assertNotIn("task runner", warn)
+        self.assertEqual(read_object(asks.record_path(self.state, "om_wf1"))["lifecycle"], "failed")
+        # Idempotent on repeated call.
+        self.send_message.reset_mock()
+        asks.answered(self.gateway, SimpleNamespace(message_id="om_next_fail", job_id=96), self.ctx)
+        self.send_message.assert_not_called()
+
+        # Continued with missing follow-up or cycle also resolves safely to failed without internal status_message.
+        upsert_job_record(self.state, "om_orphan", status="continued",
+                          status_message="#97 已接着开始，这组问题没有回答", resumed_by="om_missing",
+                          topic_id=butler_tid, chat_id=CHAT, message_id="om_orphan")
+        ph_orphan, det_orphan = asks.live_lifecycle(self.state, {"state": "sent", "lifecycle": "waiting_user",
+                                                                 "lifecycle_job": "om_orphan"})
+        self.assertEqual((ph_orphan, det_orphan["reason"]), ("failed", "管家那边这件事没做完"))
+        upsert_job_record(self.state, "om_cyc_a", status="continued", resumed_by="om_cyc_b",
+                          topic_id=butler_tid, chat_id=CHAT, message_id="om_cyc_a")
+        upsert_job_record(self.state, "om_cyc_b", status="continued", resumed_by="om_cyc_a",
+                          topic_id=butler_tid, chat_id=CHAT, message_id="om_cyc_b")
+        ph_cyc, _ = asks.live_lifecycle(self.state, {"state": "sent", "lifecycle": "waiting_user",
+                                                     "lifecycle_job": "om_cyc_a"})
+        self.assertEqual(ph_cyc, "failed")
 
         # Case 2: waiting_user job cancelled by stale cleanup -> failed + source receipt via stale._close_waiting_user.
         from covey.app import stale
@@ -1457,10 +1534,9 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
         closed = stale._close_waiting_user(self.gateway, self.ctx, "om_b_can")
         self.assertEqual(len(closed), 1)
         phase2, detail2 = asks.live_lifecycle(self.state, read_object(asks.record_path(self.state, "om_w2")))
-        self.assertEqual(phase2, "failed")
-        self.assertIn("自动关闭", detail2["reason"])
+        self.assertEqual((phase2, detail2["reason"]), ("failed", "长时间未处理，已自动关闭"))
         self.send_message.assert_called_once()
-        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：", self.send_message.call_args.args[2])
+        self.assertIn("⚠️ 管家处理未完成（T12 转的事）：长时间未处理，已自动关闭", self.send_message.call_args.args[2])
         self.assertEqual(read_object(asks.record_path(self.state, "om_w2"))["lifecycle"], "failed")
 
         # Case 3: question card closed/superseded while job record still says waiting_user -> failed.
@@ -1483,10 +1559,64 @@ class LifecycleSyncAndProjectVisibilityTest(Case):
         self.assertEqual(phase3, "failed")
         self.assertIn("收起", detail3["reason"])
 
-        # Project handovers pack lists all three as 未完成 rather than sticking at 等用户确认.
+        # Project handovers pack shows Case 1 as 已处理 and Cases 1d/2/3 as 未完成, none stuck at 等用户确认.
         pack_items = project_lead.handovers_block(self.state, proj).splitlines()[1:]
-        self.assertEqual(len(pack_items), 3)
-        self.assertTrue(all("未完成" in line and "等用户确认" not in line for line in pack_items))
+        self.assertEqual(len(pack_items), 4)
+        self.assertTrue(all("等用户确认" not in line for line in pack_items))
+        self.assertEqual(sum("已处理" in line for line in pack_items), 1)
+        self.assertEqual(sum("未完成" in line for line in pack_items), 3)
+
+    def test_reconcile_waiting_skips_records_older_than_seven_days_and_non_waiting(self):
+        butler_tid = butler.butler_topic_id(CHAT)
+        now = time.time()
+        old = now - (asks.SAME_DAYS + 2) * 86400
+
+        # 1. File older than 7 days by mtime -> skipped before reading.
+        p_mtime = asks.record_path(self.state, "om_old_mtime")
+        asks.write_json(p_mtime, {"job_key": "om_old_mtime", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                                  "target": asks.TARGET_BUTLER, "lifecycle": "waiting_user",
+                                  "lifecycle_job": "om_job_old_mtime", "at": old, "lifecycle_at": old})
+        os.utime(p_mtime, (old, old))
+        upsert_job_record(self.state, "om_job_old_mtime", status="cancelled", topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_job_old_mtime")
+
+        # 2. Record with fresh mtime but recorded timestamps older than 7 days -> skipped.
+        p_at = asks.record_path(self.state, "om_old_at")
+        asks.write_json(p_at, {"job_key": "om_old_at", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                               "target": asks.TARGET_BUTLER, "lifecycle": "waiting_user",
+                               "lifecycle_job": "om_job_old_at", "at": old, "lifecycle_at": old})
+        upsert_job_record(self.state, "om_job_old_at", status="cancelled", topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_job_old_at")
+
+        # 3. Recent record already settled as done -> skipped without calling live_lifecycle.
+        p_done = asks.record_path(self.state, "om_recent_done")
+        asks.write_json(p_done, {"job_key": "om_recent_done", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                                 "target": asks.TARGET_BUTLER, "lifecycle": "done",
+                                 "lifecycle_job": "om_job_done", "at": now - 60, "lifecycle_at": now - 60})
+
+        # 4. Recent waiting_user record whose job was cancelled -> settled and notified once.
+        p_recent = asks.record_path(self.state, "om_recent_wait")
+        asks.write_json(p_recent, {"job_key": "om_recent_wait", "topic_id": TOPIC, "chat_id": CHAT, "state": "sent",
+                                   "target": asks.TARGET_BUTLER, "lifecycle": "waiting_user",
+                                   "lifecycle_job": "om_job_recent", "at": now - 60, "lifecycle_at": now - 60})
+        upsert_job_record(self.state, "om_job_recent", status="cancelled", topic_id=butler_tid, chat_id=CHAT,
+                          message_id="om_job_recent")
+
+        self.send_message.reset_mock()
+        settled = asks.reconcile_waiting(self.gateway, self.ctx, target=asks.TARGET_BUTLER)
+        self.assertEqual(settled, 1)
+        self.assertEqual(read_object(p_mtime)["lifecycle"], "waiting_user")
+        self.assertEqual(read_object(p_at)["lifecycle"], "waiting_user")
+        self.assertEqual(read_object(p_done)["lifecycle"], "done")
+        self.assertEqual(read_object(p_recent)["lifecycle"], "failed")
+        self.send_message.assert_called_once()
+        self.assertIn("已取消", self.send_message.call_args.args[2])
+
+        # Explicit target_job (used by daily stale cleanup) still settles records older than 7 days.
+        self.send_message.reset_mock()
+        self.assertEqual(asks.reconcile_waiting(self.gateway, self.ctx, target_job="om_job_old_mtime"), 1)
+        self.assertEqual(read_object(p_mtime)["lifecycle"], "failed")
+        self.send_message.assert_called_once()
 
     def test_project_handovers_truncation_shows_more_count(self):
         from covey.app.project import project_lead
