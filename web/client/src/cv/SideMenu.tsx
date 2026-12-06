@@ -5,12 +5,12 @@ import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, Smile } from 'lucide-react';
-import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { isPinned } from '@client/src/data/topicPins';
-import { useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
-import { useCanPin, usePinTopic } from './PinBits';
-import { moveTopicToProject, useCanProjectAvatar, useCanProjectRename, useCanRename, useCanTopicMove } from './TitleEdit';
+import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { butlerActionFlags, copyActionLink, projectActionFlags, topicActionFlags, useActionCaps } from './actions';
+import { usePinTopic } from './PinBits';
+import { moveTopicToProject } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
 import { portalRoot } from './useFloatingPop';
 import './projectmenu.css';
@@ -79,10 +79,8 @@ export const useRenaming = (rid: string): boolean => useSyncExternalStore(subscr
 
 /** 侧栏要不要接管话题右键：电脑上、能改名、置顶或调整归属 */
 export function useSideMenuOn(): boolean {
-  const rename: boolean = useCanRename();
-  const pin: boolean = useCanPin();
-  const move: boolean = useCanTopicMove();
-  return rename || pin || move;
+  const caps = useActionCaps();
+  return caps.canRename || caps.canPin || caps.canMove;
 }
 
 /** 话题行上的右键：开菜单（mini 侧栏、不是普通话题的不接管，照浏览器原来的） */
@@ -140,13 +138,7 @@ export const SideMenu: React.FC = () => {
   const qc = useQueryClient();
   const nav = useNavigate();
   const { data: snap } = useSnapshot();
-  const launchCfg = useSettings().data?.data?.launch;
-  const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
-  const canPin: boolean = useCanPin();
-  const canRename: boolean = useCanRename();
-  const canProjectRename: boolean = useCanProjectRename();
-  const canProjectAvatar: boolean = useCanProjectAvatar();
-  const canMove: boolean = useCanTopicMove();
+  const caps = useActionCaps();
   const pin = usePinTopic();
   const box = useRef<HTMLDivElement>(null);
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null);
@@ -205,7 +197,7 @@ export const SideMenu: React.FC = () => {
     const W = 200;
     const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
     const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 160 - 8));
-    const launchOn: boolean = Boolean(launchCfg);
+    const bFlags = butlerActionFlags(caps);
     return createPortal(
       <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label="管家的菜单" data-testid="side-butler-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
         {m.onToggleScope ? (
@@ -219,7 +211,7 @@ export const SideMenu: React.FC = () => {
             <b><Filter aria-hidden="true" />{m.scoped ? '恢复全部负责人' : '只看此组'}</b>
           </button>
         ) : null}
-        {launchOn ? (
+        {bFlags.newTopic ? (
           <button
             type="button"
             role="menuitem"
@@ -239,9 +231,7 @@ export const SideMenu: React.FC = () => {
               type="button"
               role="menuitem"
               className="pj-mi"
-              onClick={act(() => {
-                void navigator.clipboard?.writeText(m.href).then(() => toast.message('已复制链接'), () => toast.error('没复制成'));
-              })}
+              onClick={act(() => copyActionLink(m.href))}
             >
               <b><Link2 aria-hidden="true" />复制链接</b>
             </button>
@@ -255,9 +245,7 @@ export const SideMenu: React.FC = () => {
     const W = 200;
     const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
     const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 180 - 8));
-    const editable: boolean = canProjectRename && m.p.status !== '已取消';
-    const avatarEditable: boolean = canProjectAvatar && m.p.status !== '已取消';
-    const canNewInProj: boolean = canProjectNew && m.p.status !== '做完' && m.p.status !== '已取消';
+    const pFlags = projectActionFlags(m.p, caps);
     return createPortal(
       <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`专项 ${m.p.title} 的菜单`} data-testid="side-project-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
         {m.onToggleScope ? (
@@ -271,7 +259,7 @@ export const SideMenu: React.FC = () => {
             <b><Filter aria-hidden="true" />{m.scoped ? '恢复全部负责人' : '只看此组'}</b>
           </button>
         ) : null}
-        {canNewInProj ? (
+        {pFlags.newTopic ? (
           <button
             type="button"
             role="menuitem"
@@ -282,12 +270,12 @@ export const SideMenu: React.FC = () => {
             <b><Plus aria-hidden="true" />新建话题</b>
           </button>
         ) : null}
-        {editable ? (
+        {pFlags.rename ? (
           <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-project-rename" onClick={act(() => { renaming = m.rid; emit(); })}>
             <b><Pen aria-hidden="true" />改名</b>
           </button>
         ) : null}
-        {avatarEditable ? (
+        {pFlags.avatar ? (
           <button
             type="button"
             role="menuitem"
@@ -309,9 +297,7 @@ export const SideMenu: React.FC = () => {
               type="button"
               role="menuitem"
               className="pj-mi"
-              onClick={act(() => {
-                void navigator.clipboard?.writeText(m.href).then(() => toast.message('已复制链接'), () => toast.error('没复制成'));
-              })}
+              onClick={act(() => copyActionLink(m.href))}
             >
               <b><Link2 aria-hidden="true" />复制链接</b>
             </button>
@@ -322,33 +308,30 @@ export const SideMenu: React.FC = () => {
     );
   }
   const pinned: boolean = isPinned(m.t);
-  const movable: boolean = canMove && m.t.kind === 'topic' && !m.t.chat;
-  const moveTargets: SnapshotProject[] = movable
-    ? (snap?.projects ?? []).filter((p: SnapshotProject) => p.key !== m.t.project_key && p.status !== '做完' && p.status !== '已取消').slice(0, 6)
-    : [];
+  const tFlags = topicActionFlags(m.t, caps, snap?.projects ?? []);
   const W = 224;
   const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
   const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 240 - 8));
   return createPortal(
     <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`T${m.t.number ?? ''} 的菜单`} data-testid="side-topic-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
-      {canRename ? (
+      {tFlags.rename ? (
         <button type="button" role="menuitem" className="pj-mi" onClick={act(() => { renaming = m.rid; emit(); })}>
           <b><Pen aria-hidden="true" />改名</b>
         </button>
       ) : null}
-      {canPin ? (
+      {tFlags.pin ? (
         <button type="button" role="menuitem" className="pj-mi" onClick={act(() => pin(m.t, !pinned, m.row))}>
           <b><Pin aria-hidden="true" className={pinned ? 'pin-on' : undefined} />{pinned ? '取消置顶' : '置顶'}</b>
         </button>
       ) : null}
-      {movable && (m.t.project_key || moveTargets.length > 0) ? (
+      {tFlags.move && (tFlags.moveOut || tFlags.moveTargets.length > 0) ? (
         <div className="tp-ctx-grp" role="group" aria-label="调整专项归属">
-          {m.t.project_key ? (
+          {tFlags.moveOut ? (
             <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-move-out" onClick={act(() => moveTopicToProject(qc, m.t, null))}>
               <b><FolderOutput aria-hidden="true" />移出专项</b>
             </button>
           ) : null}
-          {moveTargets.map((p: SnapshotProject) => (
+          {tFlags.moveTargets.map((p: SnapshotProject) => (
             <button
               key={p.key}
               type="button"
@@ -370,9 +353,7 @@ export const SideMenu: React.FC = () => {
             type="button"
             role="menuitem"
             className="pj-mi"
-            onClick={act(() => {
-              void navigator.clipboard?.writeText(m.href).then(() => toast.message('已复制链接'), () => toast.error('没复制成'));
-            })}
+            onClick={act(() => copyActionLink(m.href))}
           >
             <b><Link2 aria-hidden="true" />复制链接</b>
           </button>

@@ -2,9 +2,11 @@
 // 样式的层序和设计令牌最先引入（手机端重构第 1 批，docs/ui.md 样式分层与设计令牌）：先定死各层先后，后面的样式表再往层里放
 import './layers.css';
 import './tokens.css';
-// 手机布局原语和页头、滚动根、键盘态的公共约定（手机端重构第 2 批，cv/m/）：自己写了 @layer，引入的先后不影响层序
+// 手机布局原语与方向 B 外壳、切换面板样式：均带 @layer 声明，引入先后不影响层序
 import './m/primitives.css';
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import './m/shell.css';
+import './m/switcher.css';
+import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
@@ -20,7 +22,7 @@ import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 
-import { hidePhoneTabs, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
+import { useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { showSavedPanes } from './panes';
 import { useStaleReload } from './staleReload';
 import './covey.css';
@@ -49,9 +51,48 @@ import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
 import { WorkTabBar } from './WorkTabBar';
-import { isSettingsPath, parseWorkRoute, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import { isSettingsPath, parseWorkRoute, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 import { QuickSwitch } from './QuickSwitch';
+import { usePhoneActionTarget } from './actions';
+import { useSwitcherOpen } from './m/switcherStore';
+import { whenIdle } from '@client/src/lib/idle';
+
+const loadSwitcher = () => import('./m/SwitcherSheet').then((m) => ({ default: m.SwitcherSheet }));
+const loadPhoneAction = () => import('./m/PhoneActionSheet').then((m) => ({ default: m.PhoneActionSheet }));
+const LazySwitcherSheet = React.lazy(loadSwitcher);
+const LazyPhoneActionSheet = React.lazy(loadPhoneAction);
+
+const SwitcherSheet: React.FC = () => {
+  const open: boolean = useSwitcherOpen();
+  const [mounted, setMounted] = useState<boolean>(false);
+  useEffect(() => {
+    if (open && !mounted) setMounted(true);
+  }, [open, mounted]);
+  if (!mounted && !open) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazySwitcherSheet />
+    </Suspense>
+  );
+};
+
+const PhoneActionSheet: React.FC = () => {
+  const target = usePhoneActionTarget();
+  const [mounted, setMounted] = useState<boolean>(false);
+  useEffect(() => {
+    if (target && !mounted) setMounted(true);
+  }, [target, mounted]);
+  if (!mounted && !target) return null;
+  return (
+    <Suspense fallback={null}>
+      <LazyPhoneActionSheet />
+    </Suspense>
+  );
+};
+
+/** 手机冷启动首开落页与上次路由恢复：同一次 SPA 会话只触发一次，点面板回看板不再跳转 */
+let phoneBootDone = false;
 
 // 两侧栏拖过的宽度（T741）：模块载入时就放上，首屏按记下的宽度画
 try {
@@ -156,11 +197,18 @@ const Shell: React.FC = () => {
     // 快照按页分级节拍（话题、大厅慢一点，设置、记忆更慢，data/snapshotMerge.ts pagePollMs）
     setPollPath(loc.pathname);
   }, [loc.key, loc.pathname, how]);
-  // 首屏画出来以后，空闲时先取常去的几页的代码（cv/pages.tsx）
+  // 首屏画出来以后，空闲时先取常去的几页与手机切换面板代码，不和首屏数据抢
   const ready: boolean = !!data;
   useEffect(() => {
-    if (ready) preloadPages();
-  }, [ready]);
+    if (!ready) return;
+    preloadPages();
+    if (!desktop) {
+      whenIdle(() => {
+        void loadSwitcher().catch(() => undefined);
+        void loadPhoneAction().catch(() => undefined);
+      }, 2000);
+    }
+  }, [ready, desktop]);
   // 只看打开网页时的首屏：之后在页面间切换不再重排一轮预热（T870 Wave 3.5 复核）
   const [warmDelay] = useState<number>(() => warmupDelay(loc.pathname));
   useWarmup(warmDelay);
@@ -183,13 +231,31 @@ const Shell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
   useScrollMemory();
+  // 手机冷启动：新设备首次打开根路径 `/` 默认进入管家 `/butler`，同设备再开恢复上次停留路由（存 localStorage）
+  const bootRedirecting = useRef<boolean>(false);
+  useLayoutEffect(() => {
+    if (desktop || phoneBootDone) return;
+    phoneBootDone = true;
+    const target: string | null = resolvePhoneBootRoute(loc.pathname, loc.search, loc.hash, readSavedWorkPath());
+    if (target) {
+      bootRedirecting.current = true;
+      void navigate(target, { replace: true });
+    }
+  }, [desktop, loc.pathname, loc.search, loc.hash, navigate]);
+  // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；桌面端由 WorkTabBar 负责（保留刚关闭防回弹逻辑）
+  useEffect(() => {
+    if (desktop) return;
+    if (bootRedirecting.current && loc.pathname === '/') return;
+    bootRedirecting.current = false;
+    syncRouteToWorkTabs(loc.pathname, loc.search);
+  }, [desktop, loc.pathname, loc.search]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
-  // 手机上有返回键的二级页（话题、专项详情，设置的各页、周期任务、搜索、新话题）不画底部标签栏：底部全给内容和输入框，返回键回上一级
-  const hideTabs: boolean = !desktop && hidePhoneTabs(loc.pathname);
+  // 手机端方向 B 彻底取消常驻 5-Tab 底栏，全站页面主区一律不预留底栏占位
+  const hideTabs: boolean = !desktop;
   const inSettings: boolean = isSettingsPath(loc.pathname);
   const showSide: boolean = desktop && !inSettings;
   // 页面在后台时常驻动画停下（.bg）。深浅色不在这里订阅（换主题由 store.ts 直接切 .cv 的 class，外壳不重画），画 className 时现读一次
@@ -240,7 +306,6 @@ const Shell: React.FC = () => {
               <Skeleton className="h-20 w-full animate-none" />
             </div>
           </main>
-          {desktop || hideTabs ? null : <nav className="nb-tabs" aria-hidden="true" />}
         </div>
       </div>
     );
@@ -269,10 +334,12 @@ const Shell: React.FC = () => {
           <OfflineBar />
           <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} dynamic={dynamicKeep} location={loc} how={how} fallback={<Outlet />} />
         </main>
-        {desktop || hideTabs ? null : <TabBar />}
+        {desktop ? null : <TabBar />}
       </div>
       <ProjectAvatarPicker />
       <QuickSwitch />
+      {desktop ? null : <SwitcherSheet />}
+      {desktop ? null : <PhoneActionSheet />}
     </div>
   );
 };

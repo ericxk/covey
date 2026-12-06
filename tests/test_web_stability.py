@@ -22,8 +22,9 @@ def look(**over):
 
 def steady():
     return {"desktop": {"board": look(), "hall": look(), "topic": look(input_px=13.0)},
-            "phone": {"board": look(title_y=None, tabs=True), "topic": look(title_y=None), "running": look(title_y=None),
-                      "topics": look(title_y=None, tabs=True), "settings": look(title_y=None, tabs=True)}}
+            "phone": {"board": look(title_y=None, tabs=False, switcher=True), "topic": look(title_y=None, switcher=True),
+                      "running": look(title_y=None, switcher=True), "topics": look(title_y=None, tabs=False, switcher=True),
+                      "settings": look(title_y=None, tabs=False, switcher=True)}}
 
 
 class StabilityRulesTest(unittest.TestCase):
@@ -85,11 +86,15 @@ class StabilityRulesTest(unittest.TestCase):
         self.assertEqual(len(sections), 1)
         self.assertEqual({row["kind"] for row in sections[0]["rows"]}, {"text", "select"})
 
-    def test_a_phone_first_level_page_keeps_its_tab_bar(self):
+    def test_a_phone_first_level_page_uses_switcher_without_tab_bar(self):
         for name in ("board", "topics", "settings"):
             looks = steady()
-            looks["phone"][name] = look(title_y=None, tabs=False)
-            self.assertEqual(web_shots.stability_problems(looks), [f"phone {name}: 一级页没有底部标签栏"])
+            looks["phone"][name] = look(title_y=None, tabs=True, switcher=True)
+            problems = web_shots.stability_problems(looks)
+            self.assertTrue(problems and "底部标签栏" in problems[0], (name, problems))
+            looks2 = steady()
+            looks2["phone"][name] = look(title_y=None, tabs=False, switcher=False)
+            self.assertEqual(web_shots.stability_problems(looks2), [f"phone {name}: 一级页缺少方向 B 切换入口"])
 
     def test_a_short_conversation_starts_at_the_top(self):
         # T1070：消息少时对话贴底排，内容压在输入框上面、顶上空一大块

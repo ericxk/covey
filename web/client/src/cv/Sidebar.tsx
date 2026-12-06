@@ -33,12 +33,11 @@ import { schedulesOn } from './schedules';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinTopic } from './PinBits';
 import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, startRename, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
+import { projectActionFlags, useActionCaps } from './actions';
 import {
   moveTopicToProject,
   ProjectRenameInput,
   RenameInput,
-  useCanProjectAvatar,
-  useCanProjectRename,
   useCanRename,
   useCanTopicMove,
 } from './TitleEdit';
@@ -655,10 +654,11 @@ const ProjectGroup: React.FC<{
   const drag: SideDragActions | null = useContext(SideDragCtx);
   const { p } = x;
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
-  const canPin: boolean = useCanPin();
-  const pStatus = selectProjectStatus(p);
-  const canProjectRename: boolean = useCanProjectRename() && pStatus.canEditMeta;
-  const canProjectAvatar: boolean = useCanProjectAvatar() && pStatus.canEditMeta;
+  const caps = useActionCaps();
+  const canPin: boolean = caps.canPin;
+  const pFlags = projectActionFlags(p, caps);
+  const canProjectRename: boolean = pFlags.rename;
+  const canProjectAvatar: boolean = pFlags.avatar;
   const rid: string = React.useId();
   const editingProj: boolean = useRenaming(rid);
   const projDragCls: string = useProjectDragCls(p.key);
@@ -739,7 +739,7 @@ const ProjectGroup: React.FC<{
   }), [p.key, zoneDraggable]);
   const canDragProj: boolean = dragEnabled && draggableProject && !filtering && !!drag && !editingProj;
   const canAcceptDrop: boolean = dragEnabled && !filtering && !!drag && !editingProj;
-  const canNewHere: boolean = canNew && pStatus.canCreateTopic;
+  const canNewHere: boolean = canNew && pFlags.newTopic;
   const projectMenuOn: boolean = canProjectRename || canProjectAvatar || canNewHere || Boolean(onToggleScope);
   const projActCls: string = canProjectRename && canNewHere ? ' has-proj-two' : canProjectRename || canNewHere ? ' has-proj-edit' : '';
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;

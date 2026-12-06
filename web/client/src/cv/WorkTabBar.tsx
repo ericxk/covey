@@ -219,15 +219,24 @@ export const WorkTabBar: React.FC = () => {
       syncFade();
       setMenu((m) => (m?.kind === 'tab' ? null : m));
     };
+    let roRaf = 0;
+    const scheduleFade = (): void => {
+      if (roRaf) return;
+      roRaf = window.requestAnimationFrame(() => {
+        roRaf = 0;
+        syncFade();
+      });
+    };
     el.addEventListener('wheel', onWheel, { passive: false });
     el.addEventListener('scroll', onScroll, { passive: true });
-    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncFade);
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleFade);
     ro?.observe(el);
     syncFade();
     return () => {
       el.removeEventListener('wheel', onWheel);
       el.removeEventListener('scroll', onScroll);
       ro?.disconnect();
+      if (roRaf) window.cancelAnimationFrame(roRaf);
     };
   }, [tabs.length, syncFade]);
 

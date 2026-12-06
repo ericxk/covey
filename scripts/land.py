@@ -80,6 +80,7 @@ WEB_CORE_TESTS = (
     "launch-repos.test.mjs",
     "harness-actions.test.mjs",
     "phone-rules.test.mjs",
+    "actions.test.mjs",
     "wrap-legacy-layer.test.mjs",
     "layer-order.test.mjs",
     "virtual-hidden.test.mjs",

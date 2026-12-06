@@ -47,6 +47,38 @@ export function parseWorkRoute(pathname: string): WorkTab | null {
 
 export const isSettingsPath = (pathname: string): boolean => pathname === '/settings' || pathname.startsWith('/settings/');
 
+/** 能否作为手机再次打开时自动恢复的工作路由：排除设置、新话题草稿、搜索与旧跳板路径 */
+export function isRestorableWorkPath(path: string): boolean {
+  if (!path.startsWith('/')) return false;
+  const pathname: string = path.split(/[?#]/u)[0] || '/';
+  if (isSettingsPath(pathname)) return false;
+  if (pathname === '/new' || pathname === '/search' || pathname === '/schedules' || pathname === '/memory') return false;
+  return true;
+}
+
+/** 手机冷启动进入根路径 `/` 时的落页决策（纯函数，供单测）：
+ *  - 新设备首次打开（localStorage 无记录）：默认进入管家对话 `/butler`；
+ *  - 同设备再次打开：自动恢复上次停留的工作路由（若上次明确停在看板 `/` 则留在看板）；
+ *  - 带参数或深链直接进入其他路由：保持原路由不跳转。 */
+export function resolvePhoneBootRoute(pathname: string, search: string, hash: string, savedPath: string | null): string | null {
+  if (pathname !== '/' || search || hash) return null;
+  if (savedPath === null) return '/butler';
+  if (!isRestorableWorkPath(savedPath) || savedPath === '/') return null;
+  return savedPath;
+}
+
+/** 读取本设备持久化保存的上次停留工作路径；首次打开返回 null */
+export function readSavedWorkPath(): string | null {
+  try {
+    if (typeof window === 'undefined') return null;
+    const raw: string | null = window.localStorage.getItem(LAST_WORK_KEY);
+    if (raw === null) return null;
+    return isRestorableWorkPath(raw) ? raw : '/';
+  } catch {
+    return null;
+  }
+}
+
 /** 往标签列表里加入一项：已存在则保持原位置不变，超出上限则移除最早打开且非当前的那一项 */
 export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
@@ -191,6 +223,14 @@ let lastWorkPathState: string = (() => {
   }
 })();
 
+let lastWorkPersisted: boolean = (() => {
+  try {
+    return typeof window !== 'undefined' && window.localStorage.getItem(LAST_WORK_KEY) !== null;
+  } catch {
+    return false;
+  }
+})();
+
 const tabListeners = new Set<() => void>();
 const workPathListeners = new Set<() => void>();
 
@@ -206,8 +246,10 @@ function saveTabs(next: WorkTab[]): void {
 }
 
 function saveLastWorkPath(path: string): void {
-  if (!path.startsWith('/') || isSettingsPath(path) || path === lastWorkPathState) return;
+  if (!isRestorableWorkPath(path)) return;
+  if (path === lastWorkPathState && lastWorkPersisted) return;
   lastWorkPathState = path;
+  lastWorkPersisted = true;
   try {
     window.localStorage.setItem(LAST_WORK_KEY, path);
   } catch {

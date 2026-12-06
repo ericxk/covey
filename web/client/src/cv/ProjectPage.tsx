@@ -1,9 +1,9 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus, X } from 'lucide-react';
+import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, Link2, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useReport, useRoomTurns, useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
@@ -12,7 +12,8 @@ import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPi
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
-import { ProjectTitleEdit, useCanProjectAvatar, useCanProjectRename } from './TitleEdit';
+import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
+import { ProjectTitleEdit } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
 import { briefOf, type Brief } from './briefData';
 import { oneBrief, stripWords, type OneBrief } from './briefOne';
@@ -22,7 +23,7 @@ import { Sheet } from './m/Sheet';
 import './recover.css';
 import './mproj.css';
 import { byUpdated } from './lib';
-import { openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
+import { openQuestionKeys, selectTopicView } from './topicSelectors';
 import './projects.css';
 import './projectmenu.css';
 // 简报的两张样式表跟着专项页一起挂（简报本身按需载入）：它们一直随专项页这一块载入，里面几条通用类名（.st-run 这类）
@@ -238,6 +239,7 @@ const ProjectSheet: React.FC<{
         {newTo ? <SheetRow icon={<Plus />} label="在这个专项开新话题" to={newTo} onClick={onClose} testid="project-sheet-new" /> : null}
         {onRename ? <SheetRow icon={<Pencil />} label="改专项名" onClick={later(onRename)} testid="project-sheet-rename" /> : null}
         {onAvatar ? <SheetRow icon={<ImageIcon />} label="换负责人头像" onClick={later(onAvatar)} testid="project-sheet-avatar" /> : null}
+        <SheetRow icon={<Link2 />} label="复制链接" onClick={later(() => copyActionLink(projectHref(p.key)))} testid="project-sheet-copy-link" />
         <SheetRow icon={<Home />} label="前往管家" to="/butler" onClick={onClose} testid="project-sheet-butler" />
       </div>
       {halted ? null : <ProjectOps p={p} className="pj-sh-ops" />}
@@ -258,10 +260,7 @@ const ProjectPage: React.FC = () => {
   const { data: snap } = useSnapshot();
   const tier: SnapshotTier = useSnapshotTier();
   const live: boolean = tier === 'live';
-  const launchCfg = useSettings().data?.data?.launch;
-  const canProjectNew: boolean = Boolean(launchCfg && launchCfg.supports_project);
-  const canProjectAvatar: boolean = useCanProjectAvatar();
-  const canProjectRename: boolean = useCanProjectRename();
+  const caps = useActionCaps();
   const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
   const needReport: boolean = rest.startsWith('/brief');
   const { data: rep } = useReport(key, needReport);
@@ -319,7 +318,7 @@ const ProjectPage: React.FC = () => {
   const lead: SnapshotTopic | undefined = leadNow;
   const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
   const halted: boolean = isHalted(p);
-  const pStatus = selectProjectStatus(p);
+  const pFlags = projectActionFlags(p, caps);
   const m: ProjectMetrics = metrics(rep, p, topics);
   const { tone: pillTone, text: pillText } = projectPill(
     p,
@@ -329,9 +328,9 @@ const ProjectPage: React.FC = () => {
   );
   const started: string = m.startedAt ? `${dayKey(m.startedAt) === dayKey(Date.now() / 1000) ? '今天 ' : ''}${shortWhen(m.startedAt)} 起` : '';
   const selTopic: string | undefined = rest.startsWith('/t/') ? decodeURIComponent(rest.slice(3)) : undefined;
-  const canEditAvatar: boolean = canProjectAvatar && pStatus.canEditMeta;
-  const canRenameProj: boolean = canProjectRename && pStatus.canEditMeta;
-  const canNewHere: boolean = canProjectNew && pStatus.canCreateTopic;
+  const canEditAvatar: boolean = pFlags.avatar;
+  const canRenameProj: boolean = pFlags.rename;
+  const canNewHere: boolean = pFlags.newTopic;
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   const startRename: (() => void) | undefined = canRenameProj ? () => setRenaming(true) : undefined;
   const pickAvatar = (r: DOMRect, inMain: boolean): void => openAvatarPicker(p.key, { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, inMain);
@@ -368,7 +367,9 @@ const ProjectPage: React.FC = () => {
   const panelWord: string = view === 'rail' ? '子话题与文件' : view === 'memory' ? '记忆' : '';
   const phoneTitle: React.ReactNode = panelWord
     ? <>{panelWord}<span className="pj-ttl-p"> · {p.title}</span></>
-    : <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={false} />;
+    : view === 'brief' && !renaming
+      ? <>{p.title}<span className="pj-ttl-suf"> · 简报</span></>
+      : <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={false} />;
   const phoneRight: React.ReactNode = (
     <>
       {view === 'chat' || view === 'brief' ? <SwitchCap to={view === 'brief' ? base : `${base}/brief`} brief={view === 'brief'} /> : null}
@@ -394,6 +395,7 @@ const ProjectPage: React.FC = () => {
         tags={desktop ? avatarTag : undefined}
         back={desktop ? undefined : panelWord ? base : '/projects'}
         expand={desktop}
+        editing={!desktop && renaming}
         right={
           desktop ? (
             <>

@@ -381,7 +381,8 @@
 
   .cv .qs-foot > span:not(.qs-state),
   .cv .qs-scopes-tip,
-  .cv .qs .qs-num {
+  .cv .qs .qs-num,
+  .cv .qs-in > kbd {
     display: none;
   }
 }

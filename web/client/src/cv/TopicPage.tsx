@@ -1,7 +1,8 @@
 import React, { startTransition, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { BookOpen, ExternalLink, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
-import type { SnapshotTopic, TurnView } from '@shared/api.interface';
+import { useQueryClient } from '@tanstack/react-query';
+import { BookOpen, ExternalLink, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
+import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
@@ -27,8 +28,9 @@ import { withTurnsConfig } from '../data/feedPage';
 import { firstParagraph, groupRounds, lastAgent, topicDisplayTitle, type Round } from './topicText';
 import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
-import { PinButton, pinnedNow, useCanPin, usePinTopic } from './PinBits';
-import { RenameInput, TitleEdit, useCanRename } from './TitleEdit';
+import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
+import { PinButton, pinnedNow, usePinTopic } from './PinBits';
+import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
 import { scrollBehavior } from './scrollMotion';
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
@@ -64,8 +66,9 @@ const TopicHead: React.FC<{
 }> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, onInvite }) => {
   const desktop: boolean = useIsDesktop();
   const nav = useNavigate();
-  const canPin: boolean = useCanPin();
-  const canRename: boolean = useCanRename();
+  const qc = useQueryClient();
+  const { data: snap } = useSnapshot();
+  const caps = useActionCaps();
   const pinTopic = usePinTopic();
   const snapLive: boolean = useSnapshotLive();
   const { data: settings } = useSettings();
@@ -84,9 +87,9 @@ const TopicHead: React.FC<{
     setRoundsOpen(false);
   }, [topicKey]);
   if (!t) return <Head title="话题" back="/" />;
-  // 置顶（v59）：桌面顶栏直出，手机收进 ⋯ 面板释放标题宽度
-  const pinAllowed: boolean = canPin && t.kind === 'topic' && topicAllows(t, 'topic_pin');
-  const pin = pinAllowed ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
+  // 共用操作判定（cv/actions.ts）：桌面与手机页头 ⋯ 保持同一套可见性与动作集合
+  const tFlags = topicActionFlags(t, caps, snap?.projects ?? []);
+  const pin = tFlags.pin ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
   const isPinnedNow: boolean = pinnedNow(t, overlayOps);
   // 停住的跟看板走，且轮次就绪后与 turns 单源对齐，不再被滞后快照拖回“在做”
   const tn: ToneKey = resolveTopicHeadTone({
@@ -211,7 +214,7 @@ const TopicHead: React.FC<{
               </span>
               {drawerCount ? <span className="tm-item-val short">{drawerCount}</span> : null}
             </button>
-            {pinAllowed ? (
+            {tFlags.pin ? (
               <button
                 type="button"
                 className="tm-item"
@@ -224,10 +227,58 @@ const TopicHead: React.FC<{
                 <span className="tm-item-tx"><span>{isPinnedNow ? '取消置顶' : '置顶话题'}</span></span>
               </button>
             ) : null}
-            {canRename && t.kind === 'topic' ? (
+            {tFlags.rename ? (
               <button type="button" className="tm-item" onClick={() => setRenaming(true)}>
                 <Pencil aria-hidden="true" />
                 <span className="tm-item-tx"><span>改名</span></span>
+              </button>
+            ) : null}
+            {tFlags.move && (tFlags.moveOut || tFlags.moveTargets.length > 0) ? (
+              <>
+                <div className="tm-grp-lbl">调整专项归属</div>
+                {tFlags.moveOut ? (
+                  <button
+                    type="button"
+                    className="tm-item"
+                    data-testid="topic-more-move-out"
+                    onClick={() => {
+                      moveTopicToProject(qc, t, null);
+                      closeMore();
+                    }}
+                  >
+                    <FolderOutput aria-hidden="true" />
+                    <span className="tm-item-tx"><span>移出专项</span></span>
+                  </button>
+                ) : null}
+                {tFlags.moveTargets.map((proj: SnapshotProject) => (
+                  <button
+                    key={proj.key}
+                    type="button"
+                    className="tm-item"
+                    data-testid="topic-more-move-in"
+                    onClick={() => {
+                      moveTopicToProject(qc, t, proj.key, proj.title);
+                      closeMore();
+                    }}
+                  >
+                    <FolderInput aria-hidden="true" />
+                    <span className="tm-item-tx"><span>归入「{proj.title}」</span></span>
+                  </button>
+                ))}
+              </>
+            ) : null}
+            {tFlags.copyLink ? (
+              <button
+                type="button"
+                className="tm-item"
+                data-testid="topic-more-copy-link"
+                onClick={() => {
+                  copyActionLink(topicHref(t.key));
+                  closeMore();
+                }}
+              >
+                <Link2 aria-hidden="true" />
+                <span className="tm-item-tx"><span>复制链接</span></span>
               </button>
             ) : null}
             {t.kind === 'topic' && topicAllows(t, 'say') ? (

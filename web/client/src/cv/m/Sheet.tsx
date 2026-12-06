@@ -28,8 +28,9 @@ export const Sheet: React.FC<{
   /** 底部一行：主按钮贴左，「取消」紧跟在右边 */
   foot?: { primary: Act; cancel?: string };
   className?: string;
+  scrimClassName?: string;
   children: React.ReactNode;
-}> = ({ open, onClose, title, done, foot, className, children }) => {
+}> = ({ open, onClose, title, done, foot, className, scrimClassName, children }) => {
   const ref = useRef<HTMLDivElement | null>(null);
   const titleId: string = useId();
   // 按下把手的位置和时刻：松手时按拖了多远、多快决定关不关
@@ -73,7 +74,7 @@ export const Sheet: React.FC<{
   const grip = { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: up };
   return createPortal(
     <>
-      <div className="m-scrim" aria-hidden="true" onClick={onClose} />
+      <div className={`m-scrim${scrimClassName ? ` ${scrimClassName}` : ''}`} aria-hidden="true" onClick={onClose} />
       <div
         ref={ref}
         className={`m-sheet${className ? ` ${className}` : ''}`}

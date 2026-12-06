@@ -96,17 +96,16 @@
      搜索这类 .scroll）。横向一律不滚（T1093：overflow-y:auto 会把没写的 overflow-x 也算成 auto，哪一行没收住宽度整页就能被左右拖），
      滚到头不把手势传出去。越界的行照样要在它自己那里收住，--stability 量的是这几个滚动区的 scrollWidth。 */
   .cv.m :is([data-mscroll],.nb-scroll,.tl-page,.pl-page,.feed,.bo-page,.a-prmob,.pm-scroll,.scroll){overflow-x:hidden;overscroll-behavior-y:contain}
-  /* Home 条：有返回键的二级页没有底部标签栏，由主栏整块让出 Home 条（feel.css 的 .cv.m.notabs .main），页面里的东西都不画在它下面；
-     有标签栏的页，标签栏自己连着 Home 条，内容底部让出两者 */
-  .cv.m .m-screen:not(.has-foot)>.m-body{padding-bottom:calc(var(--sp-5) + var(--tabbar-h) + var(--sa-b))}
-  .cv.m.notabs .m-screen:not(.has-foot)>.m-body{padding-bottom:var(--sp-5)}
-  .cv.m.notabs .scroll{padding-bottom:var(--sp-6)}
+  /* Home 条由 .cv.m .main 的 var(--sa-b) 统一让位；非对话浏览页底部滚动区留 76px 防左下 48px 悬浮切换圆钮压住末行 */
+  .cv.m .m-screen:not(.has-foot)>.m-body{padding-bottom:76px}
+  .cv.m.notabs .m-screen:not(.has-foot)>.m-body{padding-bottom:76px}
+  .cv.m.notabs .scroll{padding-bottom:76px}
 }
 
 @layer state {
   /* 键盘开着（pageMotion.ts 的 useKeyboardFit 挂 kb-open，点进输入框那一刻就挂）：只留页头和输入框。
-     页头压到 44px（里面的按钮还是 44px 见方，点得到）、副标题收起；底部标签栏、专项的分段和负责人条、回到最新、等你跳转条、在做的胶囊、输入框上面那一行（请人一起看这类）都收起 */
-  .cv.m.kb-open :is(.nb-tabs,.mseg,.rm-lead-head,.to-latest,.ask-jump-wrap,.livepill,.mdock .mcroute){display:none}
+     页头由 m/shell.css 微收至 40px（内部按钮保 44px 真实热区）、副标题收起；负责人条、回到最新、等你跳转条、在做的胶囊、输入框上面副条都收起 */
+  .cv.m.kb-open :is(.rm-lead-head,.to-latest,.ask-jump-wrap,.livepill,.mdock .mcroute){display:none}
   .cv.m.kb-open .mtop{height:var(--hit);min-height:var(--hit);padding-top:0;padding-bottom:0;align-items:center}
   .cv.m.kb-open .mtop h1{white-space:nowrap;overflow:hidden}
   .cv.m.kb-open .mtop .tt .ms{display:none}

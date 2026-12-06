@@ -1076,7 +1076,7 @@ def shoot(base, cookie, out, browser, pages, variants=False):
             for theme in ("dark", "light"):
                 context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
                 context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
-                context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); }} catch (e) {{}}")
+                context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
                 page = context.new_page()
                 for name in pages:
                     looks = [("A", None)] + ([(v, v) for v, sizes in VARIANTS.get(name, {}).items() if size in sizes]
@@ -1137,11 +1137,11 @@ SCALE_SWITCHES = {
         ("switch_quota", '[data-testid="settings-nav-quota"]', "/settings/quota"),
     ),
     "phone": (
-        ("switch_hall", '.nb-tabs a[href="/butler"]', "/butler"),
-        ("switch_topics", '.nb-tabs a[href="/topics"]', "/topics"),
-        ("switch_projects", '.nb-tabs a[href="/projects"]', "/projects"),
-        ("switch_settings", '.nb-tabs a[href="/settings"]', "/settings"),
-        ("switch_board", '.nb-tabs a[href="/"]', "/"),
+        ("switch_hall", '[data-testid="switcher-butler-row"] a', "/butler"),
+        ("switch_topics", 'a[href="/topics"]', "/topics"),
+        ("switch_projects", 'a[href="/projects"]', "/projects"),
+        ("switch_settings", '[data-testid="switcher-nav-settings"]', "/settings"),
+        ("switch_board", '[data-testid="switcher-nav-board"]', "/"),
     ),
 }
 # The demo data those pages read, pushed as for --pages (设置's item, 周期任务, 用量), and 代发 drafts long enough to need
@@ -1177,6 +1177,7 @@ LOOK = """() => { const PAGE_SCROLLERS = '""" + PAGE_SCROLLERS + """'; const de 
                .map((e) => e.tagName.toLowerCase() + (e.getAttribute('aria-label') ? '「' + e.getAttribute('aria-label') + '」' : '')
                  + ' ' + Math.round(e.getBoundingClientRect().width) + 'px').slice(0, 8),
              title_y: h1 ? Math.round(h1.getBoundingClientRect().top) : null, tabs: !!document.querySelector('.cv .nb-tabs a'),
+             switcher: !!document.querySelector('[data-testid="phone-switch-inline"], [data-testid="phone-switch-float"], [data-testid="mtop-switcher-btn"]'),
              input_px: box ? parseFloat(getComputedStyle(box).fontSize) : null,
              viewport: (document.querySelector('meta[name=viewport]') || {}).content || '',
              touch_action: getComputedStyle(de).touchAction }; }"""
@@ -1207,15 +1208,16 @@ def stability_problems(looks):
             if ys and max(ys.values()) - min(ys.values()) > 1:
                 bad.append(f"{size}: 各页标题高度不一样 {ys}")
         if size == "phone":
+            for name, look in pages.items():
+                if look["tabs"]:
+                    bad.append(f"phone {name}: 方向 B 已取消常驻底部标签栏，但页面仍渲染 .nb-tabs")
             for name in ("topic", "running"):
                 look = pages.get(name)
-                if look and look["tabs"]:
-                    bad.append(f"phone {name}: 话题页还画着底部标签栏")
                 if look and (look["input_px"] or 0) < 16:
                     bad.append(f"phone {name}: 输入框 {look['input_px']}px，小于 16px（iOS 聚焦会放大整页）")
             for name in PHONE_FIRST:
-                if pages.get(name) and not pages[name]["tabs"]:
-                    bad.append(f"phone {name}: 一级页没有底部标签栏")
+                if pages.get(name) and pages[name].get("switcher") is False:
+                    bad.append(f"phone {name}: 一级页缺少方向 B 切换入口")
             if any(look["touch_action"] != "pan-x pan-y" for look in pages.values()):
                 bad.append(f"phone: html 的 touch-action 不是 pan-x pan-y（{[look['touch_action'] for look in pages.values()]}）")
     return bad
@@ -1233,7 +1235,7 @@ def stability(base, cookie, out, browser, *, scale=False):
         for size, options in sizes.items():
             context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
-            context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); } catch (e) {}")
+            context.add_init_script("try { localStorage.setItem('covey.theme', 'dark'); localStorage.setItem('covey.lastWorkPath.v1', '/'); } catch (e) {}")
             context.add_init_script(SHIFTS)
             page = context.new_page()
             console_errors = []
@@ -1343,7 +1345,7 @@ PROBES = {
     "deep-link": "从链接打开后两步返回不到一级页、换专项超过两步",
 }
 # 每页载入前：主题、12 个最近打开（工作标签）、安全区变量（tokens.css 的 --sa-*，以后的页面读它们）
-MATRIX_INIT = """((o) => { try { localStorage.setItem('covey.theme', o.theme); localStorage.setItem('covey.workTabs.v1', JSON.stringify(o.tabs)); } catch (e) {}
+MATRIX_INIT = """((o) => { try { localStorage.setItem('covey.theme', o.theme); localStorage.setItem('covey.workTabs.v1', JSON.stringify(o.tabs)); localStorage.setItem('covey.lastWorkPath.v1', '/'); } catch (e) {}
   document.addEventListener('DOMContentLoaded', () => { const s = document.createElement('style');
     s.textContent = ':root,.cv{--sa-t:' + o.safe[0] + 'px!important;--sa-b:' + o.safe[1] + 'px!important;--sa-l:0px!important;--sa-r:0px!important}';
     document.head.appendChild(s); }); })(%s);"""
@@ -1653,6 +1655,17 @@ def deep_link(fresh, base):
     visit(page, base + home)
     settle(page)
     clicks = 1 if page.evaluate(VISIBLE_LINK, there) else None
+    recent_clicks = None
+    # 方向 B：点可见的切换圆钮或页头标题按钮打开 SwitcherSheet，检查 2 下直达另一专项与最近打开胶囊
+    if clicks is None:
+        trigger = page.locator(':is([data-testid="phone-switch-inline"], [data-testid="phone-switch-float"], [data-testid="mtop-switcher-btn"]):visible').first
+        if trigger.count() and trigger.is_visible():
+            trigger.click()
+            page.wait_for_timeout(400)
+            if page.evaluate(VISIBLE_LINK, there):
+                clicks = 2
+            if page.locator('[data-testid="switcher-recent-item"]').count() > 0:
+                recent_clicks = 2
     if clicks is None:
         hrefs = page.evaluate("""() => [...new Set([...document.querySelectorAll('a[href]')].filter((a) => { const r = a.getBoundingClientRect();
             return a.checkVisibility() && r.bottom > 0 && r.top < innerHeight && a.getAttribute('href').startsWith('/'); }).map((a) => a.getAttribute('href')))]""")
@@ -1672,8 +1685,10 @@ def deep_link(fresh, base):
                 break
     if clicks is None:
         found.append("从一个专项到另一个专项，两次点击内到不了")
+    if recent_clicks is None:
+        found.append("通过切换面板点最近打开，两次点击内到不了")
     context.close()
-    return {"counts": {"deep-link": len(found)}, "lists": {"deep-link": found}, "steps": {"back": went, "switch_clicks": clicks}}
+    return {"counts": {"deep-link": len(found)}, "lists": {"deep-link": found}, "steps": {"back": went, "switch_clicks": clicks, "recent_clicks": recent_clicks}}
 
 
 def matrix_run(job):
@@ -1969,7 +1984,7 @@ def compare(base, cookie, out, browser, pages, against, current, now, sizes):
             """A page of its own (nothing a page before it left in the browser's storage), files from ``files``."""
             context = chromium.new_context(locale="zh-CN", timezone_id="Asia/Shanghai", **options)
             context.add_cookies([{"name": cookie[0], "value": cookie[1], "url": base}])
-            context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); }} catch (e) {{}}")
+            context.add_init_script(f"try {{ localStorage.setItem('covey.theme', '{theme}'); localStorage.setItem('covey.lastWorkPath.v1', '/'); }} catch (e) {{}}")
             context.clock.set_fixed_time(now)  # Seconds: relative times read the same in both.
             context.route("**/*", static_router(files, build))
             return context.new_page()

@@ -1,10 +1,11 @@
-import React, { useRef, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Search, Sparkles, X } from 'lucide-react';
-import type { SnapshotTopic } from '@shared/api.interface';
+import { MoreHorizontal, Search, Sparkles, X } from 'lucide-react';
+import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { VirtualRows, type RowProps } from '@client/src/lib/virtual';
+import { openPhoneAction } from './actions';
 import { Head } from './Shell';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
@@ -28,10 +29,38 @@ const ROW_H = 61;
 /** 行尾的操作菜单（置顶、改名、归入专项这类共用动作接上以后传进来）：给了才占一格 */
 type RowMenu = (r: ListRow) => React.ReactNode;
 
-/** 手机上的一行：状态点单独一列排在最左（不再压在 T 号头像右下角盖住末位数字），没有要紧状态时这一列空着、标题照样对齐 */
+/** 手机上的一行：状态点单独一列排在最左（不再压在 T 号头像右下角盖住末位数字），行尾接共用操作槽位（div 外壳避免 a 内嵌 button） */
 const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: RowMenu }> = React.memo(function PhoneRow({ r, now, p, menu }) {
   const tone = r.tone as ToneKey;
   const loud: boolean = r.kind === 'topic' || r.kind === 'group' ? LOUD.has(tone) : true;
+  const moreNode: React.ReactNode = menu ? menu(r) : null;
+  if (moreNode) {
+    return (
+      <div className={`tl-mrow-wrap${r.unseen ? ' unseen' : ''}`} {...(p ?? {})}>
+        <Link to={r.to} className={`tl-row tl-mrow tl-mrow-link${r.unseen ? ' unseen' : ''}`}>
+          <span className="tl-st" aria-hidden={!loud}>{loud ? <Dot tone={tone} /> : null}</span>
+          {r.kind === 'group' ? (
+            <span className="tl-av"><span className="g-av" aria-hidden="true">#</span></span>
+          ) : r.kind === 'topic' ? (
+            <span className="a-tlogo tl-logo"><TopicBadge number={r.number} /></span>
+          ) : (
+            <span className="tl-av">
+              {r.kind === 'tidy' ? <Sparkles width={22} height={22} aria-hidden="true" /> : <RoleAvatar name={r.kind === 'butler' ? 'butler' : r.avatar} size={28} />}
+            </span>
+          )}
+          <span className="tl-main">
+            <span className="tl-t">{r.title}</span>
+            <span className="tl-s">{r.sub}</span>
+          </span>
+          <span className="tl-m">
+            {r.plan ?? (r.at ? sinceWords(Math.max(0, now - r.at)) : '')}
+            {r.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
+          </span>
+        </Link>
+        {moreNode}
+      </div>
+    );
+  }
   return (
     <Link to={r.to} className={`tl-row tl-mrow${r.unseen ? ' unseen' : ''}`} {...(p ?? {})}>
       <span className="tl-st" aria-hidden={!loud}>{loud ? <Dot tone={tone} /> : null}</span>
@@ -52,7 +81,6 @@ const PhoneRow: React.FC<{ r: ListRow; now: number; p: RowProps | null; menu?: R
         {r.plan ?? (r.at ? sinceWords(Math.max(0, now - r.at)) : '')}
         {r.unseen ? <i className="a-blue" aria-label="做完还没看" /> : null}
       </span>
-      {menu ? <span className="tl-more">{menu(r)}</span> : null}
     </Link>
   );
 });
@@ -155,6 +183,65 @@ const TopicsPage: React.FC = () => {
     setParams(next, { replace: true });
     scroller.current?.scrollTo({ top: 0 });
   };
+  const topicMap = useMemo(() => {
+    const m = new Map<string, SnapshotTopic>();
+    for (const t of data?.topics ?? []) m.set(t.key, t);
+    return m;
+  }, [data?.topics]);
+  const projectMap = useMemo(() => {
+    const m = new Map<string, SnapshotProject>();
+    for (const p of data?.projects ?? []) m.set(p.key, p);
+    return m;
+  }, [data?.projects]);
+  const phoneRowMenu: RowMenu | undefined = useMemo(() => {
+    if (desktop) return undefined;
+    return (r: ListRow): React.ReactNode => {
+      if (r.kind === 'topic') {
+        const topic = topicMap.get(r.key);
+        if (!topic || topic.kind !== 'topic') return null;
+        return (
+          <button
+            type="button"
+            className="tl-more-btn"
+            aria-label={`更多操作：${r.title}`}
+            data-testid="topics-row-more"
+            onClick={() => openPhoneAction({ kind: 'topic', topic })}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </button>
+        );
+      }
+      if (r.kind === 'project') {
+        const project = projectMap.get(r.key);
+        if (!project) return null;
+        return (
+          <button
+            type="button"
+            className="tl-more-btn"
+            aria-label={`更多操作：${r.title}`}
+            data-testid="topics-row-more"
+            onClick={() => openPhoneAction({ kind: 'project', project })}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </button>
+        );
+      }
+      if (r.kind === 'butler') {
+        return (
+          <button
+            type="button"
+            className="tl-more-btn"
+            aria-label="管家的更多操作"
+            data-testid="topics-row-more"
+            onClick={() => openPhoneAction({ kind: 'butler' })}
+          >
+            <MoreHorizontal aria-hidden="true" />
+          </button>
+        );
+      }
+      return null;
+    };
+  }, [desktop, topicMap, projectMap]);
   if (!group && scope === 'butler') return <Navigate to="/butler" replace />;
   if (!data) return null;
   const found = asks(data, now, tidy);
@@ -226,7 +313,7 @@ const TopicsPage: React.FC = () => {
             <HScroll className="tl-filters" label="筛选"><div className="tl-fl" role="tablist" aria-label="筛选">{filters}</div></HScroll>
           )}
         </div>
-        {view.sections.map((s: ListSection) => <Section key={`${filter}-${s.key}-${s.group ?? ''}`} s={s} now={now} root={scroller} phone={!desktop} />)}
+        {view.sections.map((s: ListSection) => <Section key={`${filter}-${s.key}-${s.group ?? ''}`} s={s} now={now} root={scroller} phone={!desktop} menu={phoneRowMenu} />)}
         {q ? (
           <Link className="tl-deep" to={`/search?q=${encodeURIComponent(q)}`}>
             <Search aria-hidden="true" />在对话里搜「{q}」

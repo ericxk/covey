@@ -27,6 +27,7 @@ import './composer.css';
 import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
 import { Sheet } from './m/Sheet';
+import { SwitchButton } from './TabBar';
 
 /* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
  * 电脑先画文本框、浏览器空闲时换成编辑器（在打字就等失焦再换）；编辑器的代码单独一个包，用到才下载。 */
@@ -345,21 +346,31 @@ export const Composer: React.FC<{
   }, [shownText, liveRich, fitArea]);
   useEffect(() => {
     const conv: Element | null | undefined = (liveRich ? rich.current?.box() : localRef.current)?.closest('.conv');
+    let raf = 0;
     const bump = (): void => {
       const h: number = conv ? conv.clientHeight : Math.round(window.visualViewport?.height ?? window.innerHeight ?? 0);
-      setRoom((cur: number) => (cur === h ? h + 0.01 : h));
+      setRoom((cur: number) => (cur === h ? cur : h));
     };
-    const ro: ResizeObserver | null = conv && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(bump) : null;
+    // 用 requestAnimationFrame 节流回写，避免 WebKit 下 ResizeObserver 同帧触发循环告警
+    const scheduleBump = (): void => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        bump();
+      });
+    };
+    const ro: ResizeObserver | null = conv && typeof ResizeObserver !== 'undefined' ? new ResizeObserver(scheduleBump) : null;
     if (conv && ro) ro.observe(conv);
     const vv: VisualViewport | null | undefined = typeof window !== 'undefined' ? window.visualViewport : undefined;
-    vv?.addEventListener('resize', bump);
-    window.addEventListener('resize', bump);
-    window.addEventListener('cv-kb', bump);
+    vv?.addEventListener('resize', scheduleBump);
+    window.addEventListener('resize', scheduleBump);
+    window.addEventListener('cv-kb', scheduleBump);
     return () => {
       ro?.disconnect();
-      vv?.removeEventListener('resize', bump);
-      window.removeEventListener('resize', bump);
-      window.removeEventListener('cv-kb', bump);
+      vv?.removeEventListener('resize', scheduleBump);
+      window.removeEventListener('resize', scheduleBump);
+      window.removeEventListener('cv-kb', scheduleBump);
+      if (raf) window.cancelAnimationFrame(raf);
     };
   }, [liveRich, richReady]);
   // 编辑器挂上了（按需加载完）：重算一次上限、接上对话区的高
@@ -534,7 +545,8 @@ export const Composer: React.FC<{
     const cfgRo = cfgHostRef.current?.querySelector<HTMLElement>('.cfg-ro') ?? null;
     const cfgLabel: string = (cfgBtn?.querySelector('.cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
     const cfgBusy: boolean = !!cfgBtn?.querySelector('[data-testid="config-busy-note"]');
-    // 手机单行 60px 紧凑输入底座：左端预留 44px 切换圆钮槽位，右侧一体化圆角输入胶囊（输入 +「+」工具抽屉 + 发送）
+    const slotNode: React.ReactNode = leading !== undefined ? leading : <SwitchButton variant="inline" />;
+    // 手机单行 60px 紧凑输入底座：左端挂载 44×44 切换圆钮槽位，右侧一体化圆角输入胶囊（输入 +「+」工具抽屉 + 发送）
     return (
       <div className="mdock">
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
@@ -545,7 +557,7 @@ export const Composer: React.FC<{
         {chips ? <div className="mcatts">{chips}</div> : null}
         <div className={`mcomp${drag ? ' drag' : ''}`} data-testid="mobile-composer" {...dropProps}>
           {fileInput}
-          <div className="mcomp-slot" data-switcher-slot="" aria-hidden={leading ? undefined : true}>{leading}</div>
+          <div className="mcomp-slot" data-switcher-slot="" aria-hidden={slotNode ? undefined : true}>{slotNode}</div>
           <div className="mcomp-bar" data-testid="mobile-composer-bar">
             <div className="cp-left" ref={cfgHostRef}>
               {config ? <div className="mcfg">{config}</div> : null}

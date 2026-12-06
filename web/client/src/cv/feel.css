@@ -14,8 +14,8 @@ html.cv-on{touch-action:pan-x pan-y}
 
 /* 3. 触屏：点下去那一刻就有反馈（变淡），去掉双击缩放的等待；按钮、导航的字不会被长按选中、拖走 */
 .cv :is(a,button,[role=button],summary,label,input,textarea,select){touch-action:manipulation}
-.cv :is(button,[role=button],.btn,.pill,.nb-tabs,.mtop,.a-tp,.row,.side a){-webkit-user-select:none;user-select:none}
-.cv :is(.nb-tabs,.side,.mtop) :is(a,img){-webkit-touch-callout:none;-webkit-user-drag:none}
+.cv :is(button,[role=button],.btn,.pill,.mtop,.a-tp,.row,.side a){-webkit-user-select:none;user-select:none}
+.cv :is(.side,.mtop) :is(a,img){-webkit-touch-callout:none;-webkit-user-drag:none}
 @media (hover:none){
   .cv :is(a,button,[role=button],summary):active{opacity:.62}
 }

@@ -55,28 +55,41 @@ const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   all: <Search aria-hidden="true" />,
 };
 
-interface ScopeChipOption {
+export interface ScopeChipOption {
   scope: QuickScope;
   label: string;
   avatar?: string;
 }
 
-/** onClose(false)：去了别的页，焦点不回原处（原处多半在藏起来的页里） */
-const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => void }> = ({ startScope, onClose }) => {
-  const nav = useNavigate();
-  const qc = useQueryClient();
-  const mac: boolean = useMemo(() => isMacPlatform(), []);
+export interface QuickSwitchSearchState {
+  scope: QuickScope;
+  setScope: React.Dispatch<React.SetStateAction<QuickScope>>;
+  q: string;
+  setQ: React.Dispatch<React.SetStateAction<string>>;
+  effectiveQ: string;
+  parsed: ReturnType<typeof parseAtScope>;
+  scopeOptions: ScopeChipOption[];
+  activeScopeOpt: ScopeChipOption | undefined;
+  sections: QuickSection[];
+  items: QuickItem[];
+  terms: ReturnType<typeof searchTerms>;
+  waiting: boolean;
+  server: SearchResult | null;
+  hasButler: boolean;
+  projects: readonly SnapshotProject[];
+  pickScope: (next: QuickScope, focusEl?: HTMLInputElement | null) => void;
+  handleInputChange: (val: string, isComposing?: boolean) => void;
+  reset: () => void;
+}
+
+/** 桌面 ⌘K 与手机 SwitcherSheet 底部搜索栏共用的实时过滤内核（本地索引 + @负责人作用域 + 220ms 服务端补搜） */
+export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = true): QuickSwitchSearchState {
   const [scope, setScope] = useState<QuickScope>(startScope);
   const [q, setQ] = useState<string>('');
   const [asked, setAsked] = useState<string>('');
-  const [active, setActive] = useState<number>(0);
-  const composing = useRef<boolean>(false);
-  const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
   const { data: snap } = useSnapshot();
   const memIdx = useMemoryIndex().data?.data;
   const now: number = useTick(60000);
-  const navMoved = useRef<boolean>(false);
 
   const projects: readonly SnapshotProject[] = useMemo(() => snap?.projects ?? [], [snap?.projects]);
   const topics = useMemo(() => snap?.topics ?? [], [snap?.topics]);
@@ -118,12 +131,17 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   }, [scope, searchIndex.projectMap]);
 
   useEffect(() => {
+    if (!enabled) {
+      setAsked('');
+      return undefined;
+    }
     const id: number = window.setTimeout(() => setAsked(effectiveQ), DEBOUNCE_MS);
     return () => window.clearTimeout(id);
-  }, [effectiveQ]);
-  const { data: found, isFetching } = useSearchResult(asked);
-  const server: SearchResult | null = asked && asked === effectiveQ ? found ?? null : null;
+  }, [effectiveQ, enabled]);
+  const { data: found, isFetching } = useSearchResult(enabled ? asked : '');
+  const server: SearchResult | null = enabled && asked && asked === effectiveQ ? found ?? null : null;
   const sections: QuickSection[] = useMemo(() => {
+    if (!enabled) return [];
     const mem = memIdx?.on && effectiveQ && scope === 'all'
       ? searchMemoryIndexed(memIdx.titles, effectiveQ, 4, searchIndex.projectIds)
       : [];
@@ -139,9 +157,70 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       qKeys,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [q, effectiveQ, scope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys]);
+  }, [enabled, q, effectiveQ, scope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(effectiveQ), [effectiveQ]);
+
+  const pickScope = (next: QuickScope, focusEl?: HTMLInputElement | null): void => {
+    setScope(next);
+    if (q.trimStart().startsWith('@')) setQ('');
+    focusEl?.focus();
+  };
+
+  const handleInputChange = (val: string, isComposing = false): void => {
+    if (scope === 'all' && !isComposing) {
+      const hit = parseAtScope(val, projects, hasButler, searchIndex.projects);
+      if (hit.scope) {
+        setScope(hit.scope);
+        setQ(hit.rest);
+        return;
+      }
+    }
+    setQ(val);
+  };
+
+  const reset = (): void => {
+    setScope('all');
+    setQ('');
+    setAsked('');
+  };
+
+  const waiting: boolean = enabled && !!effectiveQ && (asked !== effectiveQ || (isFetching && !server));
+  return {
+    scope,
+    setScope,
+    q,
+    setQ,
+    effectiveQ,
+    parsed,
+    scopeOptions,
+    activeScopeOpt,
+    sections,
+    items,
+    terms,
+    waiting,
+    server,
+    hasButler,
+    projects,
+    pickScope,
+    handleInputChange,
+    reset,
+  };
+}
+
+/** onClose(false)：去了别的页，焦点不回原处（原处多半在藏起来的页里） */
+const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => void }> = ({ startScope, onClose }) => {
+  const nav = useNavigate();
+  const qc = useQueryClient();
+  const mac: boolean = useMemo(() => isMacPlatform(), []);
+  const qs = useQuickSwitchSearch(startScope, true);
+  const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, items, terms, waiting, server, hasButler, projects } = qs;
+  const [active, setActive] = useState<number>(0);
+  const composing = useRef<boolean>(false);
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const navMoved = useRef<boolean>(false);
+
   useEffect(() => {
     navMoved.current = false;
     setActive(0);
@@ -152,23 +231,8 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [pick]);
 
-  const pickScope = (next: QuickScope): void => {
-    setScope(next);
-    if (q.trimStart().startsWith('@')) setQ('');
-    input.current?.focus();
-  };
-
-  const handleInputChange = (val: string): void => {
-    if (scope === 'all' && !composing.current) {
-      const hit = parseAtScope(val, projects, hasButler, searchIndex.projects);
-      if (hit.scope) {
-        setScope(hit.scope);
-        setQ(hit.rest);
-        return;
-      }
-    }
-    setQ(val);
-  };
+  const pickScope = (next: QuickScope): void => qs.pickScope(next, input.current);
+  const handleInputChange = (val: string): void => qs.handleInputChange(val, composing.current);
 
   const go = (it: QuickItem | undefined): void => {
     if (!it) return;
@@ -226,7 +290,6 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     }
     go(items[pick]);
   };
-  const waiting: boolean = !!effectiveQ && (asked !== effectiveQ || (isFetching && !server));
   let i = -1;
   return (
     <div className="qs-scrim" role="presentation" onMouseDown={(e: React.MouseEvent) => { if (e.target === e.currentTarget) onClose(); }}>

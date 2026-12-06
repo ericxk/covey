@@ -81,7 +81,7 @@ def settings_tsx() -> str:
     return "\n".join((cv / name).read_text(encoding="utf-8") for name in SETTINGS_PARTS)
 
 
-SHELL_PARTS = ("Shell.tsx", "Sidebar.tsx", "TabBar.tsx", "Head.tsx", "shellNav.tsx")
+SHELL_PARTS = ("Shell.tsx", "Sidebar.tsx", "TabBar.tsx", "m/SwitcherSheet.tsx", "Head.tsx", "shellNav.tsx")
 
 
 def shell_tsx() -> str:
@@ -573,8 +573,8 @@ class IconsTest(unittest.TestCase):
         self.assertRegex(shell, r'<img className="logo" src=\{brandMark\}')
         self.assertIn("const HallIcon = MessagesSquare;", shell)
         hall = re.findall(r'<Link to="/butler"[^>]*>\s*<(\w+)', shell)
-        self.assertEqual(hall.count("HallIcon"), 2, "收起态侧栏和手机底栏的管家导航都用 HallIcon")
-        self.assertIn('<RoleAvatar name="butler" />', shell, "展开态侧栏置顶管家节点使用管家固定头像")
+        self.assertEqual(hall.count("HallIcon"), 1, "收起态侧栏的管家导航用 HallIcon")
+        self.assertGreaterEqual(len(re.findall(r'<RoleAvatar name="butler"(?:\s|/>)', shell)), 2, "展开态侧栏与手机切换面板的置顶管家节点都使用管家固定头像")
         butler = REPO / "covey" / "assets" / "avatars" / "butler.svg"
         brand = self.WEB_CV / "brand" / "covey.svg"
         self.assertNotEqual(butler.read_text(encoding="utf-8"), brand.read_text(encoding="utf-8"))
@@ -651,11 +651,11 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertNotIn("nav-memory", shell)
         self.assertNotIn("Brain", shell)
         self.assertIn('data-testid="settings-pending"', shell)
-        self.assertIn('data-testid="tab-settings-pending"', shell)
+        self.assertIn('data-testid="switcher-settings-dot"', shell)
         self.assertIn("return { memory, workspace, total: memory + workspace };", shell)
         # 侧栏左下角的「设置」固定进 /settings，待审核数通过角标提示（U18 方案 A）
         self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
-        self.assertIn('<Link to="/settings" className=', shell)
+        self.assertIn('to="/settings"', shell)
         self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}", settings_tsx())
         logic = self.read("pathsDevices.ts")
         self.assertIn("export const settingsTo = (_memory: number, _workspace: number, _upMark: string): string => '/settings';", logic)
@@ -1015,15 +1015,17 @@ class AppFeelTest(unittest.TestCase):
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
-        self.assertIn("const hideTabs: boolean = !desktop && hidePhoneTabs(loc.pathname);", shell)
-        self.assertIn("{desktop || hideTabs ? null : <TabBar />}", shell)
+        # 方向 B（U47）：手机端彻底取消常驻 5-Tab 底栏，所有手机页均无 .nb-tabs 占位
+        self.assertNotIn("nb-tabs", shell)
+        self.assertIn("const hideTabs: boolean = !desktop;", shell)
+        self.assertIn("{desktop ? null : <TabBar />}", shell)
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
         self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|schedules|search|new)(?=\\/|$)/u;", motion)
         feel = (self.WEB_CV / "feel.css").read_text(encoding="utf-8")
         self.assertIn(".cv.m.notabs .main{padding-bottom:var(--sa-b)}", feel)
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:8px}", feel)
-        # 右下角的平台浮标不再抬高输入框、不再挤底栏（用户 12-06 定的）：浮标在时只在输入框底栏那一行里往左让
+        # 右下角的平台浮标不再抬高输入框、不再挤底栏：浮标在时只在输入框底栏那一行里往左让
         for name in ("Shell.tsx", "TabBar.tsx", "feel.css"):
             text = (self.WEB_CV / name).read_text(encoding="utf-8")
             for gone in ("--badge-lift", "usePlatformBadge", "paddingRight"):
@@ -1092,27 +1094,52 @@ class AppFrameTest(unittest.TestCase):
 
 
 class PhoneNavTest(unittest.TestCase):
-    """U27: a phone's navigation is its tab bar alone (no menu key, no sidebar drawer, no theme key on the head); 话题 is a page of
-    its own (/topics) with every topic; a new topic starts in the 大厅 only (/new goes there while there is one); a phone's 设置
-    opens on a list a category a row, 外观 among them; its pickers open at the bottom over a scrim; a phone's composer is one dock
-    (read off the page's source, as the page's own tests do)."""
+    """U47: direction-B phone shell (replaces old U27 5-tab bar). No persistent 5-tab bar or sidebar drawer; 46px single-row
+    head taps title to open SwitcherSheet; chat pages embed a 44px switcher button at composer left and browse pages float a
+    48px frosted button at bottom-left; SwitcherSheet shares workTabs, sideGroupTopics, QuickSwitch search (no Esc kbd) and
+    cv/actions.ts parity with desktop; /topics, /new, grouped settings home and bottom-sheet pickers remain intact."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
     def read(self, name):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_the_tab_bar_alone(self):
+    def test_direction_b_shell_without_tab_bar(self):
         shell = shell_tsx()
-        for gone in ("setMenu", "drawer-side", 'aria-label="菜单"', "useDrawerPhase"):
+        for gone in ("setMenu", "drawer-side", 'aria-label="菜单"', "useDrawerPhase", "nb-tabs"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, shell)
-        self.assertIn('<Link to="/topics"', shell)
-        # The head moved into Head.tsx, its last thing (T1171): cut to the file's end (it ran up to 两侧栏拖过的宽度 in Shell.tsx).
+        self.assertIn("<SwitcherSheet />", shell)
+        self.assertIn("<PhoneActionSheet />", shell)
+        self.assertIn("resolvePhoneBootRoute", shell)
         head = self.read("Head.tsx")
         mobile = head[head.index("<div className={`mtop"):]
         self.assertNotIn("ThemeToggle", mobile)
+        self.assertIn('data-testid="mtop-switcher-btn"', mobile)
+        self.assertIn("openSwitcher()", mobile)
         self.assertNotIn("drawer-side", self.read("covey.css"))
+        self.assertNotIn(".nb-tabs", self.read("night.css"))
+        tab_bar = self.read("TabBar.tsx")
+        self.assertIn("isPhoneChatRoute", tab_bar)
+        self.assertIn('phone-switch-inline', tab_bar)
+        self.assertIn('phone-switch-float', tab_bar)
+        self.assertIn("toggleSwitcher()", tab_bar)
+        comp = self.read("Composer.tsx")
+        self.assertIn('<SwitchButton variant="inline" />', comp)
+        sw = (self.WEB_CV / "m" / "SwitcherSheet.tsx").read_text(encoding="utf-8")
+        for marker in ('data-testid="switcher-recent"', 'data-testid="switcher-asks"', 'data-testid="switcher-butler-row"',
+                       'data-testid="switcher-projects"', 'data-testid="switcher-search-input"',
+                       'data-testid="switcher-nav-board"', 'data-testid="switcher-nav-settings"'):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, sw)
+        self.assertNotIn("<kbd>Esc</kbd>", sw)
+
+    def test_shared_actions_parity(self):
+        actions = self.read("actions.ts")
+        self.assertIn("export const ACTIONS", actions)
+        for consumer in ("SideMenu.tsx", "Sidebar.tsx", "TopicsPage.tsx", "TopicPage.tsx", "ProjectPage.tsx", "m/SwitcherSheet.tsx", "m/PhoneActionSheet.tsx"):
+            with self.subTest(consumer=consumer):
+                self.assertIn("actions", (self.WEB_CV / consumer).read_text(encoding="utf-8"))
 
     def test_topics_is_a_page(self):
         app = (REPO / "web" / "client" / "src" / "app.tsx").read_text(encoding="utf-8")
@@ -1121,6 +1148,7 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn('<Head title="话题"', page)
         self.assertIn('className="tl-search"', page)
         self.assertIn("FILTERS.map(", page)
+        self.assertIn('data-testid="topics-row-more"', page)
         self.assertIn("{ key: 'act', label: '要你处理' }", self.read("topicsList.ts"))
 
     def test_new_topics_start_on_clean_draft_page(self):
@@ -1143,8 +1171,6 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn(".cv.m .st-popx{left:0;right:0;bottom:0;", self.read("mobile.css"))
 
     def test_the_switch_is_a_bottom_sheet(self):
-        # T1156: on a phone, 换配置 opens at the bottom over a scrim, as wide as the screen, a row a field (it was as wide as the
-        # config bar beside 请人一起看, two fields a row cut to "A…", "Antigr…")
         bar = self.read("ConfigBar.tsx")
         self.assertIn("wrap.current?.closest('.mdock')", bar)
         self.assertIn('<div className="cfg-scrim" aria-hidden="true"', bar)
@@ -1153,8 +1179,8 @@ class PhoneNavTest(unittest.TestCase):
 
     def test_the_composer_is_one_dock(self):
         self.assertIn('<div className="mdock">', self.read("Composer.tsx"))
-        self.assertIn(".cv .mdock{flex:none;display:flex;flex-direction:column;min-width:0;padding-top:8px;border-top:1px solid var(--line)}",
-                      self.read("mobile.css"))
+        self.assertIn(".cv.m .mdock {", (self.WEB_CV / "m" / "conversation.css").read_text(encoding="utf-8"))
+        self.assertIn(".cv.m .sw-btn.inline {", (self.WEB_CV / "m" / "shell.css").read_text(encoding="utf-8"))
 
 
 class AlongsideTest(unittest.TestCase):
@@ -1538,8 +1564,9 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         self.assertIn('data-testid="projects-card-new-btn"', projects)
         self.assertIn('data-testid="projects-active-toggle"', projects)
         self.assertNotIn('scope=butler', projects)
-        tab_bar = self.read("TabBar.tsx")
-        self.assertIn("<span>管家</span>", tab_bar)
+        switcher = (self.WEB_CV / "m" / "SwitcherSheet.tsx").read_text(encoding="utf-8")
+        self.assertIn('data-testid="switcher-butler-row"', switcher)
+        self.assertIn(">管家<", switcher)
         group_topics = self.read("sideGroupTopics.ts")
         self.assertIn("export const GROUP_CALM_DEFAULT = 3;", group_topics)
         self.assertIn("export const GROUP_EXPAND_STEP = 25;", group_topics)
@@ -1554,10 +1581,10 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
          "U18": "MemoryPathsTest", "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest",
          "U22": "ProgressLineTest", "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
-         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U27": "PhoneNavTest", "U28": "AlongsideTest",
+         "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
-         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest"}
+         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest"}
 
 
 def decisions() -> list:

@@ -35,9 +35,6 @@
 /* 侧栏专项名后面的数：专项自己被护栏停住时是红的（算进停住了） */
 .cv .a-cnt.halt{color:var(--fail)}
 .cv .mem .mem-undo{margin-left:6px;font-size:12px}
-/* 手机话题页顶栏：标题前是 T 号头像（电脑在标题左边的标签位） */
-/* .mtop .tt span 是给副标题的（display:block、灰字、11px），头像不吃它 */
-.cv .mtop h1 .a-tbadge{display:inline-flex;height:18px;min-width:0;padding:0 4px;border-radius:5px;font-size:11px;line-height:1;color:#fff;margin-right:6px;vertical-align:2px}
 /* 设置页格子：等满了还没回音不是失败，浮条用中性色（P1-C2） */
 .cv .st-cell .st-pop.late{border-color:var(--line2);color:var(--t2)}
 /* 看板结论带：Covey 停推的那句单独一行 */

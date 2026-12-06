@@ -74,9 +74,6 @@
 .nb-ph{display:flex;align-items:center;gap:8px;font-size:13px;font-weight:600;margin:0 0 8px;color:var(--t1)}
 .nb-ph em{font-style:normal;font-weight:400;font-size:12px;color:var(--t3)}
 .nb-mrail{display:flex;flex-direction:column;gap:12px;margin-top:6px}
-
-/* 底部标签栏：只在 <768px */
-.nb-tabs{display:none}
 }
 
 @keyframes nb-slidein{from{opacity:0;transform:translateY(-6px)}to{opacity:1;transform:none}}
@@ -102,15 +99,5 @@
   .cv .nb-btns .nb-proj{display:none}
   .cv .nb-inl{display:none}
   .cv .a-scroll{padding-bottom:84px}
-  /* 标签栏 58px + 安全区：输入框、搜索结果的底部都留出来，不被压住 */
-  .cv .mcomp{margin-bottom:calc(8px + 58px + var(--sa-b))}
-  .cv .scroll{padding-bottom:calc(24px + 58px + var(--sa-b))}
 }
-/* 底部标签栏跟着手机外壳走（.cv.m，和 use-breakpoint.ts 同一个断点 <768px）：768px 起是电脑外壳，侧栏导航，没有标签栏 */
-.cv.m .nb-tabs{display:flex;position:fixed;left:0;right:0;bottom:0;z-index:40;height:calc(58px + var(--sa-b));padding-bottom:var(--sa-b);
-  background:color-mix(in srgb,var(--s1) 97%,transparent);border-top:1px solid var(--line)}
-.cv.m .nb-tabs a,.cv.m .nb-tabs button{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;font-size:11px;color:var(--t3);background:none;border:0;position:relative;min-height:44px}
-.cv.m .nb-tabs svg{width:20px;height:20px}
-.cv.m .nb-tabs .on{color:var(--a1)}
-.cv.m .nb-tabs em{position:absolute;top:6px;left:calc(50% + 6px);font:600 11px/16px var(--mono);font-style:normal;min-width:16px;height:16px;padding:0 4px;border-radius:8px;background:var(--st-waiting);color:#111}
 @media (prefers-reduced-motion:reduce){.cv .dot.tone-waiting,.cv .dot.tone-stopped,.cv .nb-act{animation:none!important}}

@@ -471,6 +471,29 @@ test('actions.ts：每个动作写 phone 或 desktopOnly；文件还没有时不
   assert.deepEqual(actionFindings(text).map((f) => [f.line, f.what]), [[3, '动作 rename 没写 phone 或 desktopOnly']]);
 });
 
+test('actions.ts 双端对等：共用操作清单存在、覆盖话题/专项/管家，且桌面与手机入口均引用', () => {
+  const actionsPath = path.join(CV, 'actions.ts');
+  assert.ok(fs.existsSync(actionsPath), '缺少 cv/actions.ts 共用操作清单');
+  const actionsText = fs.readFileSync(actionsPath, 'utf8');
+  assert.deepEqual(actionFindings(actionsText), []);
+  for (const id of ['topic.rename', 'topic.pin', 'topic.move', 'topic.copyLink', 'project.newTopic', 'project.rename', 'project.avatar', 'butler.newTopic']) {
+    assert.match(actionsText, new RegExp(`id\\s*:\\s*['"\`]${id.replace('.', '\\.')}['"\`]`, 'u'), `缺少共用动作 ${id}`);
+  }
+  const consumers = [
+    'SideMenu.tsx',
+    'Sidebar.tsx',
+    'TopicsPage.tsx',
+    'TopicPage.tsx',
+    'ProjectPage.tsx',
+    'm/SwitcherSheet.tsx',
+    'm/PhoneActionSheet.tsx',
+  ];
+  for (const rel of consumers) {
+    const src = fs.readFileSync(path.join(CV, rel), 'utf8');
+    assert.match(src, /from\s+['"]\.\.?\/actions['"]/u, `${rel} 应从 cv/actions.ts 引入共用操作`);
+  }
+});
+
 test('棘轮：多了算新毛病，少了要收紧基线', () => {
   const base = { breakpoint: { 'cv/a.css': 2 }, vh: { 'cv/b.css': 1 } };
   assert.deepEqual(ratchet({ breakpoint: { 'cv/a.css': 2 }, vh: { 'cv/b.css': 1 } }, base), { more: [], fewer: [] });

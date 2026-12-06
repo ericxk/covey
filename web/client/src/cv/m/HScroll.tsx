@@ -25,11 +25,22 @@ export const HScroll: React.FC<{
   useEffect(() => {
     const el: HTMLDivElement | null = ref.current;
     if (!el) return undefined;
+    let raf = 0;
+    const schedule = (): void => {
+      if (raf) return;
+      raf = window.requestAnimationFrame(() => {
+        raf = 0;
+        mark();
+      });
+    };
     mark();
-    const ro = new ResizeObserver(mark);
+    const ro = new ResizeObserver(schedule);
     ro.observe(el);
     if (el.firstElementChild) ro.observe(el.firstElementChild);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (raf) window.cancelAnimationFrame(raf);
+    };
   }, [mark]);
   return (
     <div className={`m-hs${className ? ` ${className}` : ''}`} data-hscroll="" ref={ref} onScroll={mark} role={label ? 'region' : undefined} aria-label={label}>

@@ -356,11 +356,11 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
   const side = shell.slice(shell.indexOf('const Sidebar: React.FC'), shell.indexOf('/** 妙搭平台在右下角悬浮'));
   assert.doesNotMatch(side, /useNavIntentStore/u, '侧栏整块不订阅去向');
   assert.match(side, /const view = useMemo\(\(\) => \(data \? sideView\(data, now, tidy, snapLive\) : null\), \[data, now, tidy, snapLive\]\);/u);
-  const tab = shell.slice(shell.indexOf('const TabBar: React.FC'), shell.indexOf('/** 返回键'));
-  assert.doesNotMatch(tab, /useNavIntentStore/u, '底栏整块不订阅去向');
+  const tab = shell.slice(shell.indexOf('export function useSwitchBadge'), shell.indexOf('/** 返回键'));
+  assert.doesNotMatch(tab, /useNavIntentStore/u, '切换圆钮整块不订阅去向');
   assert.match(tab, /useMemo\(\(\) => \{[\s\S]*asks\(data, now, tidy\)[\s\S]*\}, \[data, now, tidy, snapLive\]\)/u);
   assert.match(shell, /function useHere\(match: \(p: string\) => boolean\): boolean \{\n {2}const loc = useLocation\(\);\n {2}return useNavOn\(match, loc\.pathname\);/u, '各项自己订阅');
-  for (const c of ['SideNew', 'SideHall', 'SideBoard', 'SideSchedules', 'SideSettings', 'TabBoard', 'TabHall', 'TabProjects', 'TabTopics', 'SettingsTab']) {
+  for (const c of ['SideNew', 'SideHall', 'SideBoard', 'SideSchedules', 'SideSettings']) {
     assert.match(shell, new RegExp(`const ${c}: React\\.FC[^=]*= \\([^)]*\\) => \\{\\n {2}const on: boolean = useHere\\(`, 'u'), c);
   }
   assert.match(shell, /setNavigator\(\(to: string, o\?: NavOpts\) => navigate\(to, o\)\);\n {4}return \(\) => setNavigator\(null\);/u);
