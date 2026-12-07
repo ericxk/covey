@@ -257,7 +257,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # The butler's tools (app/butler/butler_tools.py), unless COVEY_BUTLER=0: the state directory and
             # profile are filled in by build_context, before any thread runs.
             self.butler_env = ButlerEnv(self.runtime, self.topics, self.messenger, self.voice, state_dir=None, profile='',
-                                    settings=self.settings_hub)
+                                    settings=self.settings_hub, owner_send=self.proxy.owner_send)
             if self.butler_paths is not None:
                 self.butler_env.state_dir, self.butler_env.profile = self.butler_paths
             # Every tool core/butler_tool_specs.py names, by the module that runs it.
@@ -340,6 +340,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
                                       lambda *args, **kwargs: self.web_sync.client.request(*args, **kwargs))
             self.web_sync = WebSync(self.runtime, self.butler_env, self.web_message, login=self.web_login)
             self.topic_seen.on_seen = self.web_sync.topics_seen
+            self.proxy.owner_send.on_change = self.web_sync.owner_send_changed
             # The owner's recalled or edited messages (app/steer/source_watch.py): one thread unless COVEY_SOURCE_WATCH=0.
             self.source_watch = SourceWatch(self.runtime, self.topics, self.messenger, self.voice)
             # 到点回来看 (app/panels/revisits.py): the thread that queues a topic's turn at the time it asked, COVEY_REVISIT=1.

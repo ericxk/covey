@@ -21,14 +21,16 @@ from unittest import mock
 from support import UNSET_OFF, make_context, quiet
 from support.fake_backends import FakeBackend
 from support.world import harness_app
+from covey.app.proxy import owner_send as owner_send_app
 from covey.app.turns import home_turn, repos_turn
-from covey.app.web import web_files, web_memory, web_ops, web_settings
+from covey.app.web import web_collect, web_files, web_memory, web_ops, web_settings
+from covey.cards import owner_send as owner_send_cards
 from covey.app.memory import memory_turn
 from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
+from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, owner_send as owner_send_core, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
                         topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
@@ -169,6 +171,10 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(list(quota.STATES), ts_array("QUOTA_STATES"))
         self.assertEqual(list(quota.SOURCE_KINDS), ts_array("QUOTA_KINDS"))
         self.assertEqual(list(home_switch.STATES), ts_array("HOME_SWITCH_STATES"))
+        self.assertEqual(list(web_collect.DRAFT_STATES), ts_array("OWNER_SEND_STATES"))
+        self.assertEqual(list(owner_send_app.WEB_ACTIONS), ts_array("OWNER_SEND_ACTIONS"))
+        self.assertEqual(owner_send_core.TEXT_LIMIT, ts_number("OWNER_SEND_TEXT_MAX"))
+        self.assertEqual(owner_send_cards.PICKS, ts_number("OWNER_SEND_PICKS_MAX"))
         # A role's addition: Covey cuts at role_rules.LIMIT after trimming; the page's server only checks the shape with room
         # to spare (blank lines around the text) and says Covey's number when it refuses.
         self.assertGreaterEqual(ts_number("ROLE_RULE_TEXT_MAX", MEMORY_EDIT_TS), role_rules.LIMIT)

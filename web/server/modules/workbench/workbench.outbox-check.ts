@@ -3,7 +3,23 @@
  * 能不能做由 Covey 定（不行它回 failed），这里只挡形状不对的。纯函数，不碰库；单测在 scripts/recover.test.mjs、v34.test.mjs 等。
  */
 import { BadRequestException } from '@nestjs/common';
-import { LAUNCH_RUN_MODES, PROJECT_AVATARS, PROJECT_TITLE_MAX, PROXY_OPS, RECOVER_ACTIONS, SETTINGS_WHATS, TOPIC_TITLE_MAX, UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type OutboxRequest, type SayFile } from '@shared/api.interface';
+import {
+  LAUNCH_RUN_MODES,
+  OWNER_SEND_ACTIONS,
+  OWNER_SEND_PICKS_MAX,
+  OWNER_SEND_TEXT_MAX,
+  PROJECT_AVATARS,
+  PROJECT_TITLE_MAX,
+  PROXY_OPS,
+  RECOVER_ACTIONS,
+  SETTINGS_WHATS,
+  TOPIC_TITLE_MAX,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_FILES,
+  type OutboxRequest,
+  type OwnerSendActPayload,
+  type SayFile,
+} from '@shared/api.interface';
 import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
 } from './workbench.memory-edit';
@@ -209,6 +225,58 @@ export function bgStopShape(payload: Record<string, unknown>, topicKey: string, 
   const id: string = str(payload.bg_id).trim();
   if (!BG_ID_RE.test(id)) return { error: 'bg_stop 的 bg_id 不合法' };
   return { bg_id: id };
+}
+
+const DRAFT_ID_RE = /^[0-9a-f]{32}$/u;
+const DRAFT_DIGEST_RE = /^[0-9a-f]{12}$/u;
+
+/** v79：网页确认代发草稿（发送/改后发送、不发送、选收件人、先问一句）：要 topic_key、不带 project_key */
+export function ownerSendActShape(
+  payload: Record<string, unknown>,
+  topicKey: string,
+  projectKey: string,
+): OwnerSendActPayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'owner_send_act 要 topic_key、不带 project_key' };
+  const draftId: string = str(payload.draft_id).trim();
+  if (!DRAFT_ID_RE.test(draftId)) return { error: 'owner_send_act 的 draft_id 不合法' };
+  const action: string = str(payload.action).trim();
+  if (!(OWNER_SEND_ACTIONS as readonly string[]).includes(action)) {
+    return { error: 'owner_send_act 的 action 只能是 send、drop、pick 或 ask' };
+  }
+  const allowed: readonly string[] = action === 'send'
+    ? ['draft_id', 'action', 'text', 'digest']
+    : action === 'pick'
+      ? ['draft_id', 'action', 'pick']
+      : action === 'ask'
+        ? ['draft_id', 'action', 'words']
+        : ['draft_id', 'action'];
+  const extra: string | undefined = Object.keys(payload).find((k: string) => !allowed.includes(k));
+  if (extra) return { error: `owner_send_act(${action}) 不认识 ${extra}` };
+  if (action === 'drop') return { draft_id: draftId, action: 'drop' };
+  if (action === 'pick') {
+    const p: unknown = payload.pick;
+    if (typeof p !== 'number' || !Number.isInteger(p) || p < 0 || p >= OWNER_SEND_PICKS_MAX) {
+      return { error: `owner_send_act 的 pick 要是 0–${OWNER_SEND_PICKS_MAX - 1} 的整数` };
+    }
+    return { draft_id: draftId, action: 'pick', pick: p };
+  }
+  if (action === 'ask') {
+    if (typeof payload.words !== 'string') return { error: 'owner_send_act(ask) 的 words 要是文字' };
+    const words: string = payload.words.trim();
+    if (!words) return { error: '先问一句的内容不能为空' };
+    if (Array.from(words).length > OWNER_SEND_TEXT_MAX) return { error: `追问内容超过 ${OWNER_SEND_TEXT_MAX} 字` };
+    return { draft_id: draftId, action: 'ask', words };
+  }
+  const digest: string = str(payload.digest).trim();
+  if (!DRAFT_DIGEST_RE.test(digest)) return { error: 'owner_send_act(send) 要 12 位正文摘要 digest' };
+  if (payload.text !== undefined) {
+    if (typeof payload.text !== 'string') return { error: 'owner_send_act(send) 的 text 要是文字' };
+    const text: string = payload.text.trim();
+    if (!text) return { error: '正文不能为空' };
+    if (Array.from(text).length > OWNER_SEND_TEXT_MAX) return { error: `正文超过 ${OWNER_SEND_TEXT_MAX} 字` };
+    return { draft_id: draftId, action: 'send', digest, text };
+  }
+  return { draft_id: draftId, action: 'send', digest };
 }
 
 /** settings 发件的 what 和各自的字段 */
@@ -493,6 +561,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = bgStopShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.bg_id = shape.bg_id;
+    return;
+  }
+  if (kind === 'owner_send_act') {
+    // v79：在网页上确认代发草稿（发送/改后发送、不发送、选收件人、先问一句）
+    const shape = ownerSendActShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
     return;
   }
   if (kind === 'recover') {

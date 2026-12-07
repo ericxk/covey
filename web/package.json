@@ -81,6 +81,7 @@
     "test:recover": "node --import ./scripts/alias.mjs --test scripts/recover.test.mjs",
     "test:words": "node --import ./scripts/alias.mjs --test scripts/words.test.mjs",
     "test:v34": "node --import ./scripts/alias.mjs --test scripts/v34.test.mjs",
+    "test:owner-send": "node --import ./scripts/alias.mjs --test scripts/owner-send.test.mjs",
     "test:bg": "node --import ./scripts/alias.mjs --test scripts/bg-commands.test.mjs",
     "test:canvas": "node --test scripts/canvas-look.test.mjs",
     "test:status": "node --import ./scripts/alias.mjs --test scripts/status-groups.test.mjs",

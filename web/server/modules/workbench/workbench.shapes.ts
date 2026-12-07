@@ -8,6 +8,9 @@ import {
   FAILURE_ACTIONS,
   FAILURE_HOWS,
   HARNESS_ACTIONS,
+  OWNER_SEND_PICKS_MAX,
+  OWNER_SEND_STATES,
+  OWNER_SEND_TEXT_MAX,
   type ActionStoredState,
   type BgCommandKind,
   type BgCommandState,
@@ -17,7 +20,10 @@ import {
   type ChecklistState,
   type FailureAction,
   type HarnessAction,
+  type OwnerSendCandidate,
   type OwnerSendDraft,
+  type OwnerSendRecipient,
+  type OwnerSendState,
   type ProjectGap,
   type ProjectNote,
   type BreakdownKey,
@@ -700,7 +706,48 @@ export function harnessActionsOf(v: unknown): HarnessAction[] | undefined {
   return [...new Set(v.filter((x: unknown): x is HarnessAction => typeof x === 'string' && known.has(x)))];
 }
 
-/** 等你确认的代发草稿：只留认得的字段，链接只认 https；最多 5 条 */
+const OWNER_SEND_KNOWN_STATES: ReadonlySet<string> = new Set([...OWNER_SEND_STATES, 'waiting', 'failed']);
+const DRAFT_DIGEST_RE = /^[0-9a-f]{12}$/u;
+
+function ownerSendRecipientOf(v: unknown): OwnerSendRecipient | undefined {
+  if (!isObj(v)) return undefined;
+  const d: Record<string, unknown> = obj(v);
+  const name: string = clip(d.name, 80);
+  const department: string = clip(d.department, 120);
+  const email: string = clip(d.email, 160);
+  if (!name && !department && !email) return undefined;
+  return {
+    ...(name ? { name } : {}),
+    ...(department ? { department } : {}),
+    ...(email ? { email } : {}),
+  };
+}
+
+function ownerSendCandidatesOf(v: unknown): OwnerSendCandidate[] | undefined {
+  if (!Array.isArray(v) || !v.length) return undefined;
+  const out: OwnerSendCandidate[] = [];
+  for (let i = 0; i < v.length && out.length < OWNER_SEND_PICKS_MAX; i += 1) {
+    if (!isObj(v[i])) continue;
+    const d: Record<string, unknown> = obj(v[i]);
+    const name: string = clip(d.name, 80);
+    const department: string = clip(d.department, 120);
+    const email: string = clip(d.email, 160);
+    if (!name && !email) continue;
+    const idxRaw: number | undefined = finite(d.index);
+    const index: number = idxRaw !== undefined && Number.isInteger(idxRaw) && idxRaw >= 0 && idxRaw < OWNER_SEND_PICKS_MAX
+      ? idxRaw
+      : i;
+    out.push({
+      index,
+      name,
+      ...(department ? { department } : {}),
+      ...(email ? { email } : {}),
+    });
+  }
+  return out.length ? out : undefined;
+}
+
+/** 等你确认的代发草稿（v34 / v79）：保留旧字段并透传 v79 完整确认字段，链接只认 https；最多 5 条 */
 export function ownerSendOf(v: unknown): OwnerSendDraft[] | undefined {
   if (!Array.isArray(v)) return undefined;
   const out: OwnerSendDraft[] = [];
@@ -710,9 +757,36 @@ export function ownerSendOf(v: unknown): OwnerSendDraft[] | undefined {
     if (!id) continue;
     const link: string = str(d.link).trim();
     const at: number | undefined = finite(d.created_at);
+    const updatedAt: number | undefined = finite(d.updated_at);
+    const rawState: string = clip(d.state, 20);
+    const state: OwnerSendState = OWNER_SEND_KNOWN_STATES.has(rawState) ? (rawState as OwnerSendState) : 'waiting';
+    const toKind: 'p2p' | 'group' | undefined = d.to_kind === 'p2p' || d.to_kind === 'group' ? d.to_kind : undefined;
+    const recipient: OwnerSendRecipient | undefined = ownerSendRecipientOf(d.recipient);
+    const why: string = clip(d.why, 200);
+    const text: string = typeof d.text === 'string' ? clip(d.text, OWNER_SEND_TEXT_MAX) : '';
+    const digestRaw: string = str(d.digest).trim();
+    const digest: string = DRAFT_DIGEST_RE.test(digestRaw) ? digestRaw : '';
+    const reason: string = clip(d.reason, 300);
+    const candidates: OwnerSendCandidate[] | undefined = ownerSendCandidatesOf(d.candidates);
+    const placeholders: string[] | undefined = Array.isArray(d.placeholders)
+      ? d.placeholders.map((p: unknown) => clip(p, 60)).filter(Boolean).slice(0, 10)
+      : undefined;
     out.push({
-      id, to: clip(d.to, 60), state: clip(d.state, 20) || 'waiting', preview: clip(d.preview, 120), created_at: at !== undefined && at > 0 ? at : null,
-      ...(/^https:\/\//u.test(link) ? { link: link.slice(0, 500) } : {}),
+      id,
+      to: clip(d.to, 60),
+      state,
+      preview: clip(d.preview, 120),
+      created_at: at !== undefined && at > 0 ? at : null,
+      ...(/^https:\/\/[^\s]+$/u.test(link) ? { link: link.slice(0, 500) } : {}),
+      ...(toKind ? { to_kind: toKind } : {}),
+      ...(recipient ? { recipient } : {}),
+      ...(why ? { why } : {}),
+      ...(text ? { text } : {}),
+      ...(digest ? { digest } : {}),
+      ...(reason ? { reason } : {}),
+      ...(candidates ? { candidates } : {}),
+      ...(placeholders?.length ? { placeholders } : {}),
+      ...(updatedAt !== undefined && updatedAt > 0 ? { updated_at: updatedAt } : {}),
     });
   }
   return out.length ? out.slice(0, 5) : undefined;

@@ -284,7 +284,7 @@ class Ops:
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
-                       "queue_edit": self.queue_edit}.get(kind)
+                       "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_chat()
@@ -1626,6 +1626,42 @@ class Ops:
             raise ValueError(result.message or "无法停掉这条长命令")
         self.runtime.log(f"bg command stopped from the page topic={topic[-8:]} id={bg_id}")
         return result.message or "已停掉"
+
+    # -- 代发草稿的网页确认 (data contract v79) ------------------------------------------------------------------------------
+
+    def owner_send_act(self, state, chat, row, payload) -> str:
+        """Confirm, edit & send, drop, pick recipient, or ask about a 代发 draft from the web workbench."""
+        topic = str(row.get("topic_key") or "")
+        if not TOPIC_ID.fullmatch(topic):
+            raise ValueError("没有话题编号")
+        if row.get("project_key"):
+            raise ValueError("owner_send_act 不带专项编号")
+        extra = set(payload) - {"draft_id", "action", "text", "digest", "pick", "words"}
+        if extra:
+            raise ValueError(f"owner_send_act 不认识 {sorted(extra)[0]}")
+        is_owner = self.runtime.access.is_owner(self.runtime.owner_open_id or "") is True
+        if not is_owner:
+            raise ValueError("只有机器人的使用者能操作代发草稿")
+        _, ctx = self.topic(state, chat, topic)
+        sender = getattr(self.env, "owner_send", None)
+        if sender is None:
+            raise ValueError("当前服务未启用代发功能")
+        draft_id = str(payload.get("draft_id") or "").strip()
+        action = str(payload.get("action") or "").strip()
+        ok, message = sender.web_act(
+            ctx,
+            draft_id,
+            action,
+            payload,
+            owner=is_owner,
+            operator_id=str(self.runtime.owner_open_id or ""),
+            op_id=str(row.get("op_id") or ""),
+            chat_id=chat,
+        )
+        if not ok:
+            raise ValueError(message or "代发操作没有执行")
+        self.runtime.log(f"owner send acted from the page topic={topic[-8:]} action={action} draft={draft_id[:8]}")
+        return message or "已执行"
 
     def schedule_owner(self, row, kind) -> None:
         if row.get("topic_key") or row.get("project_key"):

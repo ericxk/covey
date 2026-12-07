@@ -23,6 +23,7 @@ from covey.app.turns import live
 from covey.app.web import web_images, web_pairing, web_room, web_said, web_session, web_switch, web_turns
 from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
+from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
 from covey.core import bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
 from covey.core import owner_send as owner_send_records
@@ -2971,11 +2972,117 @@ def project_of(data):
     return None
 
 
+def _clip_draft_words(text: str, limit: int) -> str:
+    clean = str(text or "").strip()
+    if len(clean) <= limit:
+        return clean
+    return clean[:limit - 1].rstrip() + "…"
+
+
+def draft_view(row: dict) -> dict:
+    """One ``owner_send`` item of a topic (data contract v34 / v79): keeps legacy ``id``/``to``/``preview``/``created_at``/``link``
+    and adds full web-confirmation fields (``state``, ``to_kind``, ``recipient``, ``why``, ``text``, ``digest``, ``reason``,
+    ``candidates``, ``placeholders``, ``updated_at``)."""
+    status = str(row.get("status") or "")
+    view = row.get("view") if isinstance(row.get("view"), dict) else {}
+    recipient_raw = row.get("recipient") if isinstance(row.get("recipient"), dict) else {}
+    candidates_raw = row.get("candidates") if isinstance(row.get("candidates"), list) else []
+    if status == "drafted" and (view.get("state") == "choose" or (not recipient_raw and bool(candidates_raw))):
+        state = "choose"
+    else:
+        state = status
+
+    to_label = str(row.get("to_label") or "").strip()
+    if not to_label:
+        rec_name = str(recipient_raw.get("name") or "").strip()
+        if rec_name:
+            to_label = rec_name
+        else:
+            raw_to = row.get("to")
+            if isinstance(raw_to, dict):
+                for field in ("name", "email", "chat_id", "open_id"):
+                    val = str(raw_to.get(field) or "").strip()
+                    if val:
+                        to_label = val
+                        break
+            elif isinstance(raw_to, str):
+                to_label = raw_to.strip()
+
+    raw_text = str(row.get("text") or "").strip()
+    created_raw = row.get("created_at")
+    created_at = round(created_raw) if isinstance(created_raw, (int, float)) and not isinstance(created_raw, bool) else None
+    item: dict = {
+        "id": str(row.get("id") or ""),
+        "to": _clip_draft_words(to_label, 60),
+        "state": state,
+        "preview": _clip_draft_words(" ".join(raw_text.split()), 120),
+        "created_at": created_at,
+    }
+    link = str(row.get("link") or "").strip()
+    if link.startswith("https://"):
+        item["link"] = link
+
+    rec_kind = str(recipient_raw.get("kind") or "")
+    if rec_kind in ("p2p", "group"):
+        item["to_kind"] = rec_kind
+    elif state == "choose" and candidates_raw and isinstance(candidates_raw[0], dict):
+        cand_kind = str(candidates_raw[0].get("kind") or "")
+        if cand_kind in ("p2p", "group"):
+            item["to_kind"] = cand_kind
+
+    recipient: dict = {}
+    for field, limit in (("name", 80), ("department", 120), ("email", 160)):
+        val = _clip_draft_words(str(recipient_raw.get(field) or ""), limit)
+        if val:
+            recipient[field] = val
+    if recipient:
+        item["recipient"] = recipient
+
+    why = _clip_draft_words(str(row.get("why") or ""), owner_send_records.WHY_CHARS)
+    if why:
+        item["why"] = why
+
+    if raw_text:
+        item["text"] = _clip_draft_words(raw_text, owner_send_records.TEXT_LIMIT)
+        item["digest"] = owner_send_records.digest(raw_text)
+        blanks = owner_send_records.placeholders(raw_text)
+        if blanks:
+            item["placeholders"] = blanks[:10]
+
+    reason = _clip_draft_words(str(row.get("reason") or ""), 300)
+    if reason:
+        item["reason"] = reason
+
+    if state == "choose" and candidates_raw:
+        cands = []
+        for idx, cand in enumerate(candidates_raw[:DRAFT_PICKS]):
+            if not isinstance(cand, dict):
+                continue
+            name = _clip_draft_words(str(cand.get("name") or ""), 80)
+            dept = _clip_draft_words(str(cand.get("department") or ""), 120)
+            email = _clip_draft_words(str(cand.get("email") or ""), 160)
+            if not name and not email:
+                continue
+            entry: dict = {"index": idx, "name": name}
+            if dept:
+                entry["department"] = dept
+            if email:
+                entry["email"] = email
+            cands.append(entry)
+        if cands:
+            item["candidates"] = cands
+
+    updated_raw = row.get("updated_at")
+    if isinstance(updated_raw, (int, float)) and not isinstance(updated_raw, bool) and updated_raw > 0:
+        item["updated_at"] = round(updated_raw)
+
+    return item
+
+
 def later_and_drafts(state, topic) -> dict:
     """A topic's ``revisit`` {at, what, set_at, running}: its 定时回看 (core/revisits.py, COVEY_REVISIT=1, state pending or, ``running``, fired: Covey's turn is out), and its
-    ``owner_send``: the 代发 drafts that wait for the owner on their card in Feishu (core/owner_send.py drafted, or unsent and to be
-    sent again; COVEY_OWNER_SEND, with a 代答 sender), each {id, to, state, preview, created_at}, newest first, at most
-    DRAFTS_SHOWN. The page shows them and sends nobody anything: a draft goes out only from its card. {} for neither."""
+    ``owner_send``: the active 代发 drafts (drafted / choose / unsent / sending, plus recent uncertain within 24 h) with full
+    web-confirmation fields (data contract v79), newest first, at most DRAFTS_SHOWN. {} for neither."""
     out = {}
     if revisits.enabled():
         found = revisits.read(state, topic)
@@ -2986,18 +3093,25 @@ def later_and_drafts(state, topic) -> dict:
             out["revisit"] = {"at": round(found["due_at"]), "what": revisits.shown_look(found)[:200],
                               "set_at": found.get("set_at"), "running": found.get("state") == revisits.FIRED}
     if owner_send.enabled():
-        drafts = [row for row in owner_send_records.topic_records(state, topic) if row.get("status") in DRAFT_WAITS]
+        now = time.time()
+        drafts = []
+        for row in owner_send_records.topic_records(state, topic):
+            status = row.get("status")
+            if status not in DRAFT_WAITS:
+                continue
+            if status == "uncertain":
+                ended = row.get("ended_at")
+                if isinstance(ended, (int, float)) and not isinstance(ended, bool) and ended > 0 and now - float(ended) > DRAFT_UNCERTAIN_SECONDS:
+                    continue
+            drafts.append(row)
         if drafts:
-            out["owner_send"] = [{
-                "id": str(row.get("id") or ""), "to": str(row.get("to_label") or row.get("to") or "")[:60],
-                "state": "waiting" if row.get("status") == "drafted" else "failed",
-                "preview": " ".join(str(row.get("text") or "").split())[:120],
-                "created_at": round(row["created_at"]) if isinstance(row.get("created_at"), (int, float)) else None,
-            } for row in drafts[:DRAFTS_SHOWN]]
+            out["owner_send"] = [draft_view(row) for row in drafts[:DRAFTS_SHOWN]]
     return out
 
 
-DRAFT_WAITS = ("drafted", "unsent")  # A draft that waits for the owner's 确认 on its card (app/proxy/owner_send.py decide).
+DRAFT_WAITS = ("drafted", "unsent", "sending", "uncertain")
+DRAFT_STATES = ("drafted", "choose", "unsent", "sending", "uncertain")
+DRAFT_UNCERTAIN_SECONDS = owner_send_records.NOTE_HOURS * 3600
 DRAFTS_SHOWN = 5
 BG_SHOWN = 20
 BG_CMD_CHARS = 160

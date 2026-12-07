@@ -4,6 +4,7 @@ and what came of it is kept, drawn and read by the topic's next turn."""
 import dataclasses
 import json
 import sys
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -639,6 +640,242 @@ class TopRefreshTests(OwnerSendCase):
         before = self.app.messenger.patch_card.call_count
         self.owner.refresh_top(self.ctx, {"id": "0" * 32, "topic_id": TOPIC}, "declined")
         self.assertEqual(self.app.messenger.patch_card.call_count, before)
+
+
+class WebActTests(OwnerSendCase):
+    """Web workbench actions (data contract v79): send/drop/pick/ask share the record lock and guards with Feishu."""
+
+    def setUp(self):
+        super().setUp()
+        self.app.messenger.patch_card = mock.Mock(return_value=True)
+        self.changed: list[str] = []
+        self.owner.on_change = self.changed.append
+        self.spawned: list[threading.Thread] = []
+        orig_thread = threading.Thread
+
+        def track_thread(*args, **kwargs):
+            t = orig_thread(*args, **kwargs)
+            self.spawned.append(t)
+            return t
+
+        self.enterContext(mock.patch.object(module.threading, "Thread", side_effect=track_thread))
+
+    def join_sends(self):
+        for thread in list(self.spawned):
+            thread.join(timeout=5)
+            self.assertFalse(thread.is_alive())
+
+    def test_send_with_edited_text_updates_feishu_cards_and_notifies_websync(self):
+        web_send = mock.Mock(return_value={"ok": True, "submitted": True, "message_id": "om_sent_web"})
+        self.enterContext(mock.patch.object(self.proxy.web, "web_send", web_send))
+        record = self.draft()
+        self.assertEqual(self.changed, [TOPIC])  # Created draft notifies WebSync once.
+        self.changed.clear()
+
+        ok, msg = self.owner.web_act(
+            self.jctx,
+            record["id"],
+            "send",
+            {"digest": records.digest(record["text"]), "text": "AK 已更新，请查收\n第二行"},
+            owner=True,
+            operator_id="ou_me",
+            op_id="op-send-1",
+            chat_id="oc_owner",
+        )
+        self.assertTrue(ok, msg)
+        self.assertIn("张三", msg)
+        self.join_sends()
+
+        final = records.read(self.state, record["id"])
+        self.assertEqual(final["status"], "sent")
+        self.assertEqual(final["text"], "AK 已更新，请查收\n第二行")
+        self.assertTrue(final["edited"])
+        self.assertEqual(web_send.call_count, 1)
+        self.assertEqual(web_send.call_args.args[4], "AK 已更新，请查收\n第二行")
+        # Both sending start and send completion notify WebSync.
+        self.assertEqual(self.changed, [TOPIC, TOPIC])
+        # Feishu draft card was updated (PUT) for sending + sent, and top card patched for settled sent.
+        put_calls = [c for c in self.lark.api.call_args_list if "PUT" in c.args]
+        self.assertGreaterEqual(len(put_calls), 2)
+        patched = json.dumps(self.app.messenger.patch_card.call_args.args[2], ensure_ascii=False)
+        self.assertIn("已发出", patched)
+
+    def test_send_guards_reject_non_owner_bad_digest_placeholders_too_long_and_uncertain(self):
+        record = self.draft()
+        digest = records.digest(record["text"])
+        cases = [
+            ("non-owner", {"digest": digest}, {"owner": False}, "仅机器人的使用者"),
+            ("wrong-topic", {"digest": digest}, {"ctx": dataclasses.replace(self.jctx, topic_id="x" * 64)}, "不属于当前话题"),
+            ("wrong-chat", {"digest": digest}, {"chat_id": "oc_other"}, "不在当前会话"),
+            ("bad-digest", {"digest": "0" * 12}, {}, "刚更新过"),
+            ("empty-text", {"digest": digest, "text": "   "}, {}, "正文是空的"),
+            ("too-long", {"digest": digest, "text": "字" * (records.TEXT_LIMIT + 1)}, {}, f"超过 {records.TEXT_LIMIT} 字"),
+            ("placeholder", {"digest": digest, "text": "请在【具体日期】前反馈"}, {}, "占位符"),
+        ]
+        for name, payload, extra, want in cases:
+            with self.subTest(name):
+                ctx = extra.pop("ctx", self.jctx)
+                ok, msg = self.owner.web_act(
+                    ctx,
+                    record["id"],
+                    "send",
+                    payload,
+                    owner=extra.get("owner", True),
+                    chat_id=extra.get("chat_id", "oc_owner"),
+                )
+                self.assertFalse(ok)
+                self.assertIn(want, msg)
+        self.assertEqual(records.read(self.state, record["id"])["status"], "drafted")
+
+        # Uncertain draft is never resent.
+        records.move(self.state, records.move(self.state, record, "sending"), "uncertain", reason="超时")
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "send", {"digest": digest}, owner=True, chat_id="oc_owner")
+        self.assertFalse(ok)
+        self.assertIn("不会自动重发", msg)
+
+    def test_unsent_draft_can_be_edited_and_resent_from_web(self):
+        web_send = mock.Mock(side_effect=[
+            {"ok": False, "submitted": False, "type": "failed", "error": "网络波动"},
+            {"ok": True, "submitted": True, "message_id": "om_retry_ok"},
+        ])
+        self.enterContext(mock.patch.object(self.proxy.web, "web_send", web_send))
+        record = self.draft()
+
+        ok, _ = self.owner.web_act(self.jctx, record["id"], "send", {"digest": records.digest(record["text"])}, owner=True, chat_id="oc_owner")
+        self.assertTrue(ok)
+        self.join_sends()
+        unsent = records.read(self.state, record["id"])
+        self.assertEqual(unsent["status"], "unsent")
+
+        ok, msg = self.owner.web_act(
+            self.jctx,
+            record["id"],
+            "send",
+            {"digest": records.digest(unsent["text"]), "text": "重试版正文"},
+            owner=True,
+            chat_id="oc_owner",
+        )
+        self.assertTrue(ok, msg)
+        self.join_sends()
+        sent = records.read(self.state, record["id"])
+        self.assertEqual((sent["status"], sent["text"], sent["attempts"]), ("sent", "重试版正文", 2))
+
+    def test_concurrent_web_and_feishu_send_only_dispatches_once(self):
+        web_send = mock.Mock(return_value={"ok": True, "submitted": True, "message_id": "om_once"})
+        self.enterContext(mock.patch.object(self.proxy.web, "web_send", web_send))
+        record = self.draft()
+        digest = records.digest(record["text"])
+        barrier = threading.Barrier(2)
+        results: dict[str, object] = {}
+
+        def do_web():
+            barrier.wait(timeout=5)
+            results["web"] = self.owner.web_act(self.jctx, record["id"], "send", {"digest": digest}, owner=True, chat_id="oc_owner")
+
+        def do_card():
+            barrier.wait(timeout=5)
+            results["card"] = self.click(record, SEND, box=record["text"], text=digest)
+
+        t1 = threading.Thread(target=do_web)
+        t2 = threading.Thread(target=do_card)
+        t1.start()
+        t2.start()
+        t1.join(timeout=5)
+        t2.join(timeout=5)
+        self.join_sends()
+
+        web_ok = results["web"][0]
+        card_ok = results["card"] == "owner_send"
+        self.assertNotEqual(web_ok, card_ok, f"expected exactly one winner, got {results}")
+        self.assertEqual(web_send.call_count, 1)
+        self.assertEqual(records.read(self.state, record["id"])["status"], "sent")
+
+    def test_drop_refreshes_cards_notifies_on_card_failure_and_triggers_websync(self):
+        record = self.draft()
+        self.changed.clear()
+        err = Failure("network_timeout", retryable=True, ambiguous=True)
+
+        def fail_put(*args, **kwargs):
+            set_failure(err)
+            return None
+
+        self.lark.api.side_effect = fail_put
+        self.app.messenger.tell_not_updated = mock.Mock()
+
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "drop", {}, owner=True, operator_id="ou_me", chat_id="oc_owner")
+        self.assertTrue(ok, msg)
+        self.assertEqual(records.read(self.state, record["id"])["status"], "declined")
+        self.app.messenger.tell_not_updated.assert_called_once()
+        self.assertIn("已作废", self.app.messenger.tell_not_updated.call_args.kwargs.get("where", ""))
+        self.assertIn("不发了", json.dumps(self.app.messenger.patch_card.call_args.args[2], ensure_ascii=False))
+        self.assertEqual(self.changed, [TOPIC])
+
+    def test_pick_in_choose_state_moves_to_drafted_and_refuses_send_before_pick(self):
+        z1 = user("ou_z1", "张敏", email="zm1@example.com", department="算法", p2p_chat_id="oc_z1")
+        z2 = user("ou_z2", "张敏", email="zm2@example.com", department="平台", p2p_chat_id="oc_z2")
+        record = self.draft(to={"name": "张敏"}, people=(z1, z2))
+        self.assertEqual(record["view"]["state"], "choose")
+        self.changed.clear()
+
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "send", {"digest": records.digest(record["text"])}, owner=True, chat_id="oc_owner")
+        self.assertFalse(ok)
+        self.assertIn("先选择收件人", msg)
+
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "pick", {"pick": 9}, owner=True, chat_id="oc_owner")
+        self.assertFalse(ok)
+        self.assertIn("不合法", msg)
+
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "pick", {"pick": 1}, owner=True, chat_id="oc_owner")
+        self.assertTrue(ok, msg)
+        picked = records.read(self.state, record["id"])
+        self.assertEqual(picked["recipient"]["open_id"], "ou_z2")
+        self.assertEqual(picked["candidates"], [])
+        self.assertEqual(picked["view"]["state"], "drafted")
+        self.assertEqual(self.changed, [TOPIC])
+
+        # Second pick is refused once already chosen.
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "pick", {"pick": 0}, owner=True, chat_id="oc_owner")
+        self.assertFalse(ok)
+        self.assertIn("无需再选", msg)
+
+    def test_ask_queues_on_source_topic_and_leaves_draft_untouched(self):
+        record = self.draft()
+        self.changed.clear()
+        api_before = self.lark.api.call_count
+        queue_ask = mock.Mock(return_value=SimpleNamespace(job_id=77))
+        fake_app = SimpleNamespace(questions=SimpleNamespace(queue_ask=queue_ask))
+        self.proxy.topics = SimpleNamespace(target=mock.Mock(return_value=(fake_app, self.jctx, None)))
+
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "ask", {"words": "  先核对下日期  "}, owner=True, operator_id="ou_me", op_id="op-ask-1", chat_id="oc_owner")
+        self.assertTrue(ok, msg)
+        queue_ask.assert_called_once()
+        self.assertEqual(queue_ask.call_args.args[2], "先核对下日期")
+        self.assertEqual(records.read(self.state, record["id"])["status"], "drafted")
+        self.assertEqual(self.lark.api.call_count, api_before)
+        self.assertEqual(self.changed, [])
+
+        # Missing topic returns explicit error without raising.
+        self.proxy.topics.target.return_value = None
+        ok, msg = self.owner.web_act(self.jctx, record["id"], "ask", {"words": "再问一句"}, owner=True, chat_id="oc_owner")
+        self.assertFalse(ok)
+        self.assertIn("找不到了", msg)
+
+    def test_withdraw_supersede_and_feishu_clicks_notify_websync(self):
+        self.draft()
+        self.changed.clear()
+        self.owner.withdraw(self.jctx, {"topic_id": TOPIC, "job_id": 10}, "zs")
+        self.assertEqual(self.changed, [TOPIC])
+
+        self.changed.clear()
+        self.finished([{"id": "k1", "to": {"email": "zhangsan@example.com"}, "text": "旧版"}], key="om_w1")
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id="om_w1", job_id=11, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        self.changed.clear()
+        self.finished([{"id": "k1", "to": {"email": "zhangsan@example.com"}, "text": "新版"}], key="om_w2")
+        with mock.patch("covey.app.proxy.proxy_commands.user_cli", lark([ZHANG])):
+            self.owner.collect(SimpleNamespace(message_id="om_w2", job_id=12, topic_id=TOPIC, chat_id="oc_owner"), self.ctx)
+        # Superseding old draft + creating new draft both trigger on_change.
+        self.assertGreaterEqual(self.changed.count(TOPIC), 2)
 
 
 if __name__ == "__main__":

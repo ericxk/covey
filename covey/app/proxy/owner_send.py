@@ -33,6 +33,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import re
+import threading
 import time
 from pathlib import Path
 
@@ -75,6 +76,14 @@ WITHDRAWN = "话题撤回了这条草稿"
 WITHDRAWN_NOTICE = "话题撤回了这条草稿，不发了。"
 REPEATS = ("drafted", "unsent", "sending", "sent", "uncertain")  # An older draft of the same id and text: no second card.
 TOP_SETTLED = frozenset({"sent", "unsent", "uncertain", "declined", "superseded"})  # Settled states repainted on the top card.
+WEB_ACTIONS = ("send", "drop", "pick", "ask")
+WEB_SETTLED_REASONS = {
+    "sending": "这条草稿正在发送中，请勿重复操作",
+    "sent": "这条草稿已经发出了",
+    "uncertain": "这条草稿可能已发出但没能确认，不会自动重发，请到会话里看一眼",
+    "declined": "这条草稿已经作废，不再发送",
+    "superseded": "这条草稿已被话题的新草稿替换",
+}
 
 
 def enabled() -> bool:
@@ -226,6 +235,16 @@ class OwnerSend:
 
     def __init__(self, proxy) -> None:
         self.proxy = proxy
+        self.on_change = None  # Optional callback(topic_id) when a draft is created or changes (e.g. WebSync).
+
+    def _notify_change(self, topic_id) -> None:
+        hook = self.on_change
+        if not topic_id or hook is None:
+            return
+        try:
+            hook(str(topic_id))
+        except Exception as exc:  # noqa: BLE001 - web sync notification must not disrupt draft handling
+            self.proxy.runtime.log(f"owner send on_change failed topic={str(topic_id)[-8:]}: {type(exc).__name__}")
 
     @staticmethod
     def lock(ctx, draft_id):
@@ -281,6 +300,7 @@ class OwnerSend:
             if moved:
                 self.notify_not_updated(ctx, moved, failed, where="话题已撤回这条草稿，不会发出，只是卡面没刷新")
                 self.refresh_top(ctx, moved, "declined")
+                self._notify_change(moved.get("topic_id"))
 
     def supersede(self, ctx, record, older, reason) -> None:
         """``older``, still waiting for the owner, superseded by ``record``: its card redrawn."""
@@ -295,6 +315,7 @@ class OwnerSend:
             self.proxy.runtime.log(f"owner send superseded draft={older['id'][:8]} by={record['id'][:8]}")
             self.notify_not_updated(ctx, moved, failed, where="这条草稿已被新草稿替换，只是旧卡面没刷新")
             self.refresh_top(ctx, moved, "superseded")
+            self._notify_change(moved.get("topic_id"))
 
     @staticmethod
     def repeated(state_dir, topic, job_key, draft) -> dict:
@@ -358,16 +379,23 @@ class OwnerSend:
                                        card=owner_send_card(record, view)).card_id
             if not card_id:
                 self.proxy.runtime.log(f"owner send card not created draft={draft_id[:8]}")
-                return
-            record = {**record, "card_id": card_id, "sequence": 0, "view": view}
-            records.write(state_dir, record)
-            message_id = deliver_card(
-                self.proxy.messenger, CardWriteOp.SEND, ctx.profile,
-                chat_id=record["chat_id"], card_id=card_id,
-                key=self.proxy.voice.key("owner-send", draft_id), voice=self.proxy.voice,
-                reply_to_message_id=record["reply_to"]).message_id
-            if message_id:
-                records.write(state_dir, {**record, "message_id": message_id})
+                if state in ("drafted", "choose"):
+                    records.write(state_dir, {**record, "view": view})
+                message_id = ""
+            else:
+                record = {**record, "card_id": card_id, "sequence": 0, "view": view}
+                records.write(state_dir, record)
+                message_id = deliver_card(
+                    self.proxy.messenger, CardWriteOp.SEND, ctx.profile,
+                    chat_id=record["chat_id"], card_id=card_id,
+                    key=self.proxy.voice.key("owner-send", draft_id), voice=self.proxy.voice,
+                    reply_to_message_id=record["reply_to"]).message_id
+                if message_id:
+                    records.write(state_dir, {**record, "message_id": message_id})
+        if not card_id:
+            if state in ("drafted", "choose"):
+                self._notify_change(topic)
+            return
         self.proxy.runtime.log(f"owner send drafted draft={draft_id[:8]} job=#{job_record.get('job_id')} state={state} "
                                f"card={'sent' if message_id else 'failed'}")
         if message_id and state == "drafted":
@@ -378,6 +406,8 @@ class OwnerSend:
                     self.supersede(ctx, record, older, f"话题给{record.get('to_label') or '对方'}写了新的草稿")
         if message_id:
             self.top_line(ctx, record, state=state)
+        if state in ("drafted", "choose"):
+            self._notify_change(topic)
 
     def top_line(self, ctx, record, state="drafted") -> None:
         """A small card at the chat's top level for a draft in its topic (personal spaces only: never in a team,
@@ -495,9 +525,13 @@ class OwnerSend:
         self.notify_not_updated(ctx, record, failed, where=where, defer=True)
         if outcome == "owner_send":
             self.proxy.runtime.log(f"owner send confirmed draft={draft_id[:8]} edited={bool(record.get('edited'))}")
+            self._notify_change(record.get("topic_id"))
             after_ack(functools.partial(self.send, ctx, draft_id))
         elif outcome == "owner_send_drop":
             self.refresh_top(ctx, record, "declined")
+            self._notify_change(record.get("topic_id"))
+        elif outcome == "owner_send_pick":
+            self._notify_change(record.get("topic_id"))
         return outcome
 
     def decide(self, ctx, record, value, event, shown):
@@ -541,12 +575,171 @@ class OwnerSend:
             words = BLANK if editable(record.get("text")) and not shown.get("hide") else BLANK_FIXED
             return {"state": state, "notice": words.format(shown="、".join(blanks[:3]))}, "owner_send_refused", record
         moved = records.move(ctx.state_dir, record, "sending", text=text,
-                             edited=bool(record.get("edited")) or text != record.get("text"),
+                             edited=bool(record.get("edited")) or text != str(record.get("text") or "").strip(),
                              confirmed_by=str(event.get("operator_id") or ""), attempts=int(record.get("attempts") or 0) + 1,
                              send_started_at=time.time(), reason="")
         return ({"state": "sending"}, "owner_send", moved) if moved else ({"state": status}, "owner_send_stale", record)
 
-    def ask(self, ctx, record, words, sender, event_id) -> None:
+    def _spawn_send(self, ctx, draft_id: str) -> None:
+        """Run ``send`` in a daemon thread so web confirmation never blocks the topic's outbox lane."""
+        def run() -> None:
+            try:
+                self.send(ctx, draft_id)
+            except Exception as exc:  # noqa: BLE001 - async send failure must be logged, never silent
+                detail = str(exc)
+                shown = detail if len(detail) <= 160 else detail[:159] + "…"
+                self.proxy.runtime.log(f"owner send web async failed draft={draft_id[:8]}: {type(exc).__name__}: {shown}")
+        threading.Thread(target=run, name=f"owner-send-{draft_id[:8]}", daemon=True).start()
+
+    def web_act(
+        self,
+        ctx,
+        draft_id: str,
+        action: str,
+        payload: dict | None = None,
+        *,
+        owner: bool = False,
+        operator_id: str = "",
+        op_id: str = "",
+        chat_id: str = "",
+    ) -> tuple[bool, str]:
+        """Handle a web workbench action on draft ``draft_id`` (``send`` / ``drop`` / ``pick`` / ``ask``).
+
+        Owner-only; reuses the record lock, state machine, digest guard, ``TEXT_LIMIT`` and placeholder checks,
+        updates the Feishu draft card and top notice card in sync, and notifies WebSync on every state change.
+        """
+        if not owner:
+            return False, "仅机器人的使用者可以操作代发草稿"
+        if not enabled():
+            return False, "当前部署未配置代答发送器，不能操作代发草稿"
+        if not isinstance(draft_id, str) or not re.fullmatch("[0-9a-f]{32}", draft_id):
+            return False, "草稿编号不合法"
+        if action not in WEB_ACTIONS:
+            shown = str(action) if len(str(action)) <= 20 else str(action)[:19] + "…"
+            return False, f"不支持的代发操作：{shown}"
+        data = payload if isinstance(payload, dict) else {}
+        expected_topic = str(getattr(ctx, "topic_id", "") or "")
+        failed = None
+        updated = None
+        ask_snapshot = None
+        ask_words = ""
+
+        with self.lock(ctx, draft_id):
+            record = records.read(ctx.state_dir, draft_id)
+            if not record or not record.get("id"):
+                return False, "找不到这条代发草稿"
+            if expected_topic and str(record.get("topic_id") or "") != expected_topic:
+                return False, "这条草稿不属于当前话题"
+            if chat_id and str(record.get("chat_id") or "") != chat_id:
+                return False, "这条草稿不在当前会话里"
+            status = str(record.get("status") or "")
+            shown = record.get("view") if isinstance(record.get("view"), dict) else {}
+            candidates = record.get("candidates") if isinstance(record.get("candidates"), list) else []
+            state = "choose" if status == "drafted" and (shown.get("state") == "choose" or (not record.get("recipient") and bool(candidates))) else status
+            if status not in ("drafted", "unsent"):
+                return False, WEB_SETTLED_REASONS.get(status, "这条草稿已处理，无法继续操作")
+
+            if action == "ask":
+                raw_words = data.get("words")
+                if not isinstance(raw_words, str) or not raw_words.strip():
+                    return False, "先写上你想问话题的话，再点先问一句"
+                ask_words = raw_words.strip()
+                if len(ask_words) > records.TEXT_LIMIT:
+                    return False, f"追问内容超过 {records.TEXT_LIMIT} 字"
+                ask_snapshot = dict(record)
+            elif action == "pick":
+                if state != "choose":
+                    return False, "这条草稿已选好收件人，无需再选"
+                pick = data.get("pick")
+                if not isinstance(pick, int) or isinstance(pick, bool) or not 0 <= pick < len(candidates):
+                    return False, "收件人选项不合法，请刷新后重试"
+                chosen = candidates[pick]
+                next_view = {"state": "drafted", **({"hide": True} if shown.get("hide") else {})}
+                updated = {**record, "recipient": chosen, "candidates": [], "to_label": str(chosen.get("name") or ""),
+                           "updated_at": time.time(), "view": next_view}
+                records.write(ctx.state_dir, updated)
+                if updated.get("card_id"):
+                    if not self.publish(ctx, updated, next_view):
+                        failed = (last_failure(), self.proxy.messenger.last_outcome())
+            elif action == "drop":
+                moved = records.move(ctx.state_dir, record, "declined", reason="用户点了不发", by=operator_id or "web")
+                if not moved:
+                    return False, "草稿状态刚发生变化，请刷新后再看"
+                next_view = {"state": "declined", **({"hide": True} if shown.get("hide") else {})}
+                if moved.get("card_id"):
+                    if not self.publish(ctx, moved, next_view):
+                        failed = (last_failure(), self.proxy.messenger.last_outcome())
+                else:
+                    records.write(ctx.state_dir, {**moved, "view": next_view})
+                updated = moved
+            else:
+                if state == "choose" or not record.get("recipient"):
+                    return False, "请先选择收件人再发送"
+                given_digest = str(data.get("digest") or "").strip()
+                if not given_digest or given_digest != records.digest(record.get("text")):
+                    return False, "草稿正文刚更新过，请刷新确认后再发送"
+                raw_text = data.get("text")
+                if raw_text is not None:
+                    if not isinstance(raw_text, str):
+                        return False, "正文要是文字"
+                    text = raw_text.strip()
+                else:
+                    text = str(record.get("text") or "").strip()
+                if not text:
+                    return False, "正文是空的，没有发送"
+                if len(text) > records.TEXT_LIMIT:
+                    return False, f"正文超过 {records.TEXT_LIMIT} 字，没有发送"
+                blanks = records.placeholders(text)
+                if blanks:
+                    return False, f"正文里还有没填的占位符（{'、'.join(blanks[:3])}），请改掉后再发送"
+                moved = records.move(
+                    ctx.state_dir,
+                    record,
+                    "sending",
+                    text=text,
+                    edited=bool(record.get("edited")) or text != str(record.get("text") or "").strip(),
+                    confirmed_by=operator_id or "web",
+                    attempts=int(record.get("attempts") or 0) + 1,
+                    send_started_at=time.time(),
+                    reason="",
+                )
+                if not moved:
+                    return False, "草稿状态刚发生变化，没有发送"
+                next_view = {"state": "sending", **({"hide": True} if shown.get("hide") else {})}
+                if moved.get("card_id"):
+                    if not self.publish(ctx, moved, next_view):
+                        failed = (last_failure(), self.proxy.messenger.last_outcome())
+                else:
+                    records.write(ctx.state_dir, {**moved, "view": next_view})
+                updated = moved
+
+        if action == "ask":
+            event_id = op_id or f"web-{int(time.time() * 1000)}"
+            job = self.ask(ctx, ask_snapshot, ask_words, operator_id, event_id, tell_missing=False)
+            if job is None:
+                return False, "写这条草稿的话题找不到了（换了 Harness 或已关闭），可以直接在话题里说"
+            return True, "已把追问发给话题，草稿保持原样未发出"
+
+        if action == "pick":
+            self.notify_not_updated(ctx, updated, failed, where="已选好收件人，只是飞书草稿卡面没刷新", defer=True)
+            self._notify_change(updated.get("topic_id"))
+            who = str(updated.get("to_label") or "对方")
+            return True, f"已选收件人：{who}"
+
+        if action == "drop":
+            self.notify_not_updated(ctx, updated, failed, where="这条草稿已作废，不会发出，只是飞书草稿卡面没刷新", defer=True)
+            self.refresh_top(ctx, updated, "declined")
+            self._notify_change(updated.get("topic_id"))
+            return True, "已作废这条代发草稿，不会发出"
+
+        self.proxy.runtime.log(f"owner send confirmed via web draft={draft_id[:8]} edited={bool(updated.get('edited'))}")
+        self.notify_not_updated(ctx, updated, failed, where="草稿已开始发送，结果会发在话题里，只是飞书草稿卡面没刷新", defer=True)
+        self._notify_change(updated.get("topic_id"))
+        after_ack(functools.partial(self._spawn_send, ctx, draft_id))
+        who = str(updated.get("to_label") or "对方")
+        return True, f"已开始以你的身份发给{who}，发送结果会同步到话题"
+
+    def ask(self, ctx, record, words, sender, event_id, *, tell_missing: bool = True):
         """先问一句 on draft ``record``'s card (T604 #13), after the click's acknowledgement: ``words`` go to the topic that
         drafted it the way a message of the topic goes (app/questions/questions.py queue_ask: into the task it runs, else as its
         next turn), with the drafting turn's checkpoint; the draft stays as it is, unsent. A line in the topic when
@@ -554,14 +747,16 @@ class OwnerSend:
         topic, chat = str(record.get("topic_id") or ""), str(record.get("chat_id") or "")
         found = self.proxy.topics.target(ctx.state_dir, topic, chat) if words else None
         if found is None:
-            self.tell(ctx, record, ASK_EMPTY if not words else ASK_GONE, f"ask-{event_id}")
-            return
+            if tell_missing:
+                self.tell(ctx, record, ASK_EMPTY if not words else ASK_GONE, f"ask-{event_id}")
+            return None
         app, target, _ = found
         drafted = find_job_record(ctx.state_dir, str(record.get("job_key") or "")) or {}
         prior = read_checkpoint(Path(drafted["checkpoint_path"])) if drafted.get("checkpoint_path") else None
         job = app.questions.queue_ask(target, chat, words, ask_message(record, words), ask_id(record["id"], event_id),
                                       title=ask_title(words), prior=prior, sender=sender)
         self.proxy.runtime.log(f"owner send asked draft={record['id'][:8]} job=#{getattr(job, 'job_id', None)}")
+        return job
 
     def tell(self, ctx, record, words, key) -> None:
         """``words`` as a line in the draft's topic thread. Never raises."""
@@ -613,14 +808,19 @@ class OwnerSend:
         with self.lock(ctx, draft_id):
             moved = records.move(ctx.state_dir, record, status, **fields)
             if moved:
-                if not self.publish(ctx, moved, {"state": status, **({"hide": True} if (record.get("view") or {}).get("hide") else {})}):
-                    failed = (last_failure(), self.proxy.messenger.last_outcome())
+                next_view = {"state": status, **({"hide": True} if (record.get("view") or {}).get("hide") else {})}
+                if moved.get("card_id"):
+                    if not self.publish(ctx, moved, next_view):
+                        failed = (last_failure(), self.proxy.messenger.last_outcome())
+                else:
+                    records.write(ctx.state_dir, {**moved, "view": next_view})
         proxy.runtime.log(f"owner send draft={draft_id[:8]} status={status} type={result.get('type')} "
                           f"message_id={fields.get('message_id') or None}")
         if moved:
             self.refresh_top(ctx, moved, status)
             self.say(ctx, moved)
             self.notify_not_updated(ctx, record, failed, where="发送结果以上一条消息为准，只是卡面没刷新")
+            self._notify_change(moved.get("topic_id"))
 
     def say(self, ctx, record) -> None:
         """The outcome as a line in the topic's thread. Never raises."""

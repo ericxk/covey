@@ -199,7 +199,7 @@ class LaterAndDraftsTest(WebCase):
             out = web_collect.later_and_drafts(self.state, TOPIC)
         self.assertEqual(out["revisit"], {"at": 1800000000, "what": "CI 跑完没有 再看一眼", "set_at": 1799999000.25, "running": False})
         self.assertEqual([(d["id"], d["to"], d["state"], d["preview"]) for d in out["owner_send"]],
-                         [("d1", "张三", "waiting", "周报已更新， 请看"), ("d3", "王五", "failed", "重发")])
+                         [("d1", "张三", "drafted", "周报已更新， 请看"), ("d3", "王五", "unsent", "重发")])
         self.assertEqual(out["owner_send"][0]["created_at"], 1700000001)
 
     def test_off_or_nothing_pending_adds_nothing(self):

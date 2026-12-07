@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 78;
+export const CONTRACT_VERSION = 79;
 
-/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -753,7 +753,7 @@ export interface SnapshotTopic {
   revisit?: TopicRevisit;
   /** v77：本机长命令（covey bg）活跃列表，带纯 os.stat 日志活跃度与 can_stop（外部 watch 恒为 false） */
   bg_commands?: TopicBgCommand[];
-  /** v34：等你在飞书卡上确认的代发草稿（开了代发、有草稿才有）；网页只读，确认和发送都在飞书原卡上 */
+  /** v34 / v79：等你确认的代发草稿（开了代发、有草稿才有）；v79 补齐网页确认所需完整字段，并配合 settings.ops 里的 owner_send_act 支持在网页直接操作 */
   owner_send?: OwnerSendDraft[];
   /** v47 会话体检：管家（kind=butler）和负责人（kind=lead）的会话离压缩或新开还有多远；跑过一轮才有（covey app/web/web_session.py） */
   session?: SessionHealth;
@@ -2025,17 +2025,68 @@ export interface TopicBgCommand {
 export interface BgStopPayload {
   bg_id: string;
 }
+/** v79：代发草稿在网页上可见的状态（兼容旧 Covey 推来的 waiting / failed） */
+export const OWNER_SEND_STATES = ['drafted', 'choose', 'unsent', 'sending', 'uncertain'] as const;
+export type OwnerSendState = (typeof OWNER_SEND_STATES)[number] | 'waiting' | 'failed';
+/** v79：网页确认代发草稿的 4 个动作：发送（可改正文）、不发送、选收件人、先问一句 */
+export const OWNER_SEND_ACTIONS = ['send', 'drop', 'pick', 'ask'] as const;
+export type OwnerSendAction = (typeof OWNER_SEND_ACTIONS)[number];
+/** v79：代发草稿正文上限与候选人数上限（与 Covey core/owner_send.py TEXT_LIMIT、cards/owner_send.py PICKS 对齐） */
+export const OWNER_SEND_TEXT_MAX = 4000;
+export const OWNER_SEND_PICKS_MAX = 5;
+export interface OwnerSendRecipient {
+  name?: string;
+  department?: string;
+  email?: string;
+}
+export interface OwnerSendCandidate {
+  index: number;
+  name: string;
+  department?: string;
+  email?: string;
+}
 export interface OwnerSendDraft {
   id: string;
   /** 发给谁（名字或群名，给人看的） */
   to: string;
-  /** 草稿的状态：waiting 等你确认，sending 在发，failed 没发出去 */
-  state: string;
-  /** 正文开头（给人认出是哪条，全文只在飞书卡上） */
+  /** 草稿状态：v79 为 drafted / choose / unsent / sending / uncertain；旧版 Covey 兼容 waiting / failed */
+  state: OwnerSendState | string;
+  /** 正文开头（兼容老网页只读摘要） */
   preview: string;
   created_at: number | null;
-  /** 打开飞书里那张草稿卡的链接（拿得到才有） */
+  /** 打开飞书里那张草稿卡的链接（拿得到才有，兼容老网页） */
   link?: string;
+  /** v79：收件会话类型（私聊或群聊） */
+  to_kind?: 'p2p' | 'group';
+  /** v79：已解析出的收件人详情 */
+  recipient?: OwnerSendRecipient;
+  /** v79：为什么以用户身份发这条消息 */
+  why?: string;
+  /** v79：完整正文（便于网页审阅与编辑） */
+  text?: string;
+  /** v79：正文校验摘要（12 位十六进制），send 时核对防覆盖 */
+  digest?: string;
+  /** v79：发送失败（unsent）或结果不确定（uncertain）的原因 */
+  reason?: string;
+  /** v79：choose 态下的多候选收件人列表 */
+  candidates?: OwnerSendCandidate[];
+  /** v79：正文里未填的占位符列表 */
+  placeholders?: string[];
+  /** v79：最近更新时刻（秒） */
+  updated_at?: number | null;
+}
+/** v79：outbox kind=owner_send_act 的 payload（要 topic_key、不带 project_key） */
+export interface OwnerSendActPayload {
+  draft_id: string;
+  action: OwnerSendAction;
+  /** action=send：修改后的正文（可选，省略则按草稿原文发出，≤4000 字） */
+  text?: string;
+  /** action=send：页面读取草稿时的 12 位正文摘要，防覆盖已被话题更新的草稿 */
+  digest?: string;
+  /** action=pick：choose 态下选中的候选人下标（0 起） */
+  pick?: number;
+  /** action=ask：先问来源话题一句的内容 */
+  words?: string;
 }
 export interface TurnCriterion {
   item: string;

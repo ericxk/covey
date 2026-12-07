@@ -307,6 +307,102 @@ test('话题 repos 透传：snapshot、turns 与 project brief 一致返回合�
   assert.equal(proj.topics.find((t) => t.key === 't-lead-repos')?.repos, undefined);
 });
 
+test('数据约定 v79：owner_send 完整草稿字段经 snapshot/turns 透传，owner_send_act 校验入发件箱', async () => {
+  const cookie = approved.session;
+  const now = Date.now() / 1000;
+  const draftId = 'a1b2c3d4e5f6a1b2c3d4e5f6a1b2c3d4';
+  const digest = '0123456789ab';
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        {
+          type: 'topic',
+          key: 't-owner-send',
+          rev: 'os1',
+          data: {
+            title: '代发草稿测试话题',
+            state: '空闲',
+            number: 18,
+            updated_at: now,
+            owner_send: [
+              {
+                id: draftId,
+                to: '张三',
+                state: 'drafted',
+                preview: '第一行 第二行',
+                created_at: Math.round(now - 30),
+                updated_at: Math.round(now - 5),
+                to_kind: 'p2p',
+                recipient: { name: '张三', department: '算法', email: 'zs@example.com' },
+                why: '同步结果',
+                text: '第一行\n第二行',
+                digest,
+                placeholders: ['【日期】'],
+              },
+              {
+                id: 'b'.repeat(32),
+                to: '张敏',
+                state: 'choose',
+                preview: '待选人',
+                created_at: Math.round(now - 20),
+                candidates: [{ index: 0, name: '张敏', department: '平台', email: 'zm@example.com' }],
+              },
+            ],
+          },
+        },
+        { type: 'turn', key: 't-owner-send:1', rev: 'os1', data: { topic_key: 't-owner-send', seq: 1, role: 'owner', status: 'done', body: '给张三发个结论' } },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+  const snap = await (await api('/api/snapshot', { cookie })).json();
+  const topic = snap.topics.find((t) => t.key === 't-owner-send');
+  assert.equal(topic?.owner_send?.length, 2);
+  assert.equal(topic.owner_send[0].text, '第一行\n第二行');
+  assert.equal(topic.owner_send[0].digest, digest);
+  assert.deepEqual(topic.owner_send[0].recipient, { name: '张三', department: '算法', email: 'zs@example.com' });
+  assert.deepEqual(topic.owner_send[0].placeholders, ['【日期】']);
+  assert.equal(topic.owner_send[1].state, 'choose');
+  assert.deepEqual(topic.owner_send[1].candidates, [{ index: 0, name: '张敏', department: '平台', email: 'zm@example.com' }]);
+
+  const turns = await (await api('/api/topics/t-owner-send/turns', { cookie })).json();
+  assert.equal(turns.topic.owner_send?.[0]?.text, '第一行\n第二行');
+
+  // 合法 owner_send_act(send/drop/pick/ask) 入发件箱，非法返回 400
+  const okSend = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'os-send-1', kind: 'owner_send_act', topic_key: 't-owner-send', payload: { draft_id: draftId, action: 'send', digest, text: '改后\n正文' } },
+  });
+  assert.equal(okSend.status < 300, true, await okSend.clone().text());
+  const okPick = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'os-pick-1', kind: 'owner_send_act', topic_key: 't-owner-send', payload: { draft_id: 'b'.repeat(32), action: 'pick', pick: 0 } },
+  });
+  assert.equal(okPick.status < 300, true, await okPick.clone().text());
+  const badDigest = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'os-bad-1', kind: 'owner_send_act', topic_key: 't-owner-send', payload: { draft_id: draftId, action: 'send', digest: 'bad' } },
+  });
+  assert.equal(badDigest.status, 400);
+  const badPick = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'os-bad-2', kind: 'owner_send_act', topic_key: 't-owner-send', payload: { draft_id: draftId, action: 'pick', pick: 9 } },
+  });
+  assert.equal(badPick.status, 400);
+
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  const sentOp = inbox.items.find((i) => i.op_id === 'os-send-1');
+  assert.equal(sentOp?.kind, 'owner_send_act');
+  assert.equal(sentOp?.payload?.text, '改后\n正文');
+  assert.ok(inbox.items.some((i) => i.op_id === 'os-pick-1' && i.payload?.pick === 0));
+});
+
 test('没刷新的旧页面：快照和发件带这一版的构建时刻；旧页面发的话拦下（409，写明刷新），新页面、没带的照收', async () => {
   const cookie = approved.session;
   const snap = await api('/api/snapshot', { cookie });

@@ -228,7 +228,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **专项报告的时间轴**：默认看最近 24 小时；那段时间里没有话题在做或动过（闲了一天以上的专项）时默认看全部，不先给一片空的时间轴（`reportView.ts` 的 `defaultWindow`）。
 - **话题要点**：开了[整理专项](projects.md#整理专项)时带 `gist`：`{essence, goal, involves, related, changed, updated_at}`，没有要点就没有这个字段。网页把 `goal` 当“目标”显示。
 - **Covey 定时回看**（v34，v35 加字段，`app/web/web_collect.py` 的 `later_and_drafts`）：开了[到点回来看](usage.md#到点回来看)（`COVEY_REVISIT` 没关）、话题有一条预约时，普通话题带 `revisit`：`{at, what, set_at, running}`，`at` 是约定的时刻（秒），`what` 是到点要看什么（一行，最多 200 字），`set_at`（v35）是这条预约约下的时刻（秒，带小数，「取消」带着它，防止误删换过的新预约），`running`（v35）为 true 表示 Covey 已经排出回看那一轮、正在回看（这时取消不了），还没到点或已到点没排出去的是 false。只有普通话题有：话题归进了专项、成了专项负责人或管家的话题，旧的预约不再推（Covey 在话题归进专项时删掉它，存量的由 `revisits` 线程下一次看到时删）。取消了、回看那一轮结束了、开关关着时没有这个字段。
-- **等你确认的代发草稿**（v34，同上）：部署有代答发送器、没关 `COVEY_OWNER_SEND` 时，普通话题带 `owner_send`：等你在飞书草稿卡上确认的草稿（`core/owner_send.py` 的 drafted，和发不出去、要在卡上再点一次的 unsent），最新的在前，最多 5 条，每条 `{id, to, state, preview, created_at}`：`to` 是发给谁（最多 60 字），`state` 是 `waiting`（等你确认）或 `failed`（没发出去），`preview` 是正文开头（一行，最多 120 字）。没有这样的草稿就没有这个字段。网页只读，「去飞书确认」打开飞书（`settings.feishu`）；**网页没有发送代发的操作**，确认和发出只在飞书原卡上。
+- **等你确认的代发草稿**（v34，v79 补全网页确认字段与操作，同上）：部署有代答发送器、没关 `COVEY_OWNER_SEND` 时，普通话题带 `owner_send`：待确认、待选收件人、待重发、发送中以及最近 24 小时内发送结果不确定的代发草稿（`core/owner_send.py` 的 `drafted`、`choose`、`unsent`、`sending`、`uncertain`），最新的在前，最多 5 条。基础字段 `{id, to, state, preview, created_at, link?}` 供旧网页兼容展示；v79 新增可选字段 `to_kind`、`recipient`、`why`、`text`、`digest`、`reason`、`candidates`、`placeholders`、`updated_at`，并开放 `owner_send_act` 操作（见[数据约定 v79](#数据约定-v79代发草稿网页确认)）。没有这类草稿就没有这个字段。
 - **当前配置**（v21）：普通话题带 `config`：`{model, effort, work_mode, workspace, run_mode}`，`model` 和 `settings.launch.models` 的 `key` 是同一套（绑的是预算预设的，换算成那个模型加预设的预算），`run_mode` 是 `direct` 或 `worktree`，`device` 是话题所在的设备（别名，本机是空串；旧 Covey 没有这个键，这时网页不写设备）（`app/web/web_switch.py` 的 `topic_config`，只读 topic.json）。网页的换配置面板从它开始选；`model` 不在目录里时要重选模型。专项负责人（`kind: lead`）也带（v36）：面板只列 `bridge_tools` 为 true 的模型，不画工作区和运行方式（照原样发回），换法同专项卡的「换配置」（[专项 · 负责人用哪个 Harness](projects.md#负责人用哪个-harness)）。管家不带。
 - **Harness 的名字和能做什么**（v62，[数据约定 v62](#数据约定-v62harness-能力契约)）：话题条目（管家、负责人也是）带 `harness_title`（Harness 声明的名字，卡片上写的同一个）和 `actions`（它的 Harness 在它下一轮的配置下能做什么，门控表 `core/gates.py` 的键）；网页按它们写名字、决定交互，不按 Harness 的名字猜。
 - **从没开工的话题**：任务都没跑过、最后一个没开工就取消了（启动卡被停掉收起），推成“已停止”（`tone: cancelled`），不算空闲。
@@ -821,6 +821,20 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **大厅不拿负责人的事件行占名额**：大厅取负责人那一路时滤掉 `role` 为 `event` 的行（页面本来也不画），专项页照旧取调度行和转交回执行。
 - **前端绘制与兼容**：Covey 自己起的那一行画成对话里一行灰字，不画成你的气泡；没有 `source` 的旧行按正文开头兜底（`[Bridge 叫醒]`、`[Bridge 唤醒]`、`⏰ 周期任务`、`⚡ 周期任务`，或首行 `↪ … 转给管家`），因为更早的轮次不会再推。大厅里你说的话只配给它自己那条回答（`buildRoom` 算的 `answer_key`），管家还没答完时插进来的负责人回答或话题结论不再认领它。新字段都是可选的：旧网页忽略它们，旧 Covey 不带时网页走兜底。
 
+### 数据约定 v79：代发草稿网页确认
+
+将[代发草稿](usage.md)确认的后端链路与数据契约接入网页工作台，支持在网页上直接发送、改正文再发、不发送、选收件人和追问来源话题，并与飞书原草稿卡和顶层提示卡双向同步：
+
+- **话题可选字段 `owner_send` 扩充**：保留原有 `id`、`to`、`preview`、`created_at`、`link?` 兼容旧网页，新增并向后兼容地推送：
+  - `state`：完整透出草稿状态 `drafted`（待确认）、`choose`（待选收件人）、`unsent`（未发出，可改后再发）、`sending`（正在发送中）、`uncertain`（结果不确定，仅在结束 24 小时内推送，禁止重发）；服务端继续兼容旧快照里的 `waiting` / `failed`。
+  - `to_kind`（`p2p` / `group`）、`recipient`（`{name, department?, email?}`，不暴露内部 ID）、`why`（发这条消息的原因，最多 200 字）、`text`（完整草稿正文，上限 4000 字，便于网页就地编辑）、`digest`（正文 12 位校验摘要）、`reason`（失败或不确定原因，最多 300 字）、`candidates`（`choose` 态最多 5 位候选人 `{index, name, department?, email?}`）、`placeholders`（正文里未填占位符列表，最多 10 项）、`updated_at`（最后更新或状态变化时刻）。
+- **发件操作 `owner_send_act`**：`POST /api/outbox` 发 `{kind: "owner_send_act", topic_key, payload: {draft_id, action, ...}}`，仅本人私聊且部署启用代发发送器时生效（`settings.ops` 带 `owner_send_act`，前端据此判断是否展示操作能力）：
+  - `action: "send"`：必填 `digest`（12 位十六进制），可选 `text`（修改后的完整正文，1 到 4000 字）；Bridge 在记录锁内校验本人身份、话题归属、正文摘要与未填占位符，流转 `sending` 后后台线程执行真实发送，完成后自动更新状态与卡片。
+  - `action: "drop"`：无额外参数；将 `drafted` / `choose` / `unsent` 草稿作废转为 `declined`。
+  - `action: "pick"`：必填整数 `pick`（0 到 4）；在 `choose` 态按索引选定收件人并流转为 `drafted`。
+  - `action: "ask"`：必填非空 `words`（1 到 4000 字）；把追问交给原 `OwnerSend.ask` 排入来源话题，不修改草稿也不触发发送。
+- **双向同步与防重发**：网页执行 `send` / `drop` / `pick` 均与飞书按钮共享同一把草稿记录锁，防止网页与飞书并发重复发送；状态切换后同步刷新飞书原草稿卡（卡片更新失败时按既有机制回退通知）和顶层待处理提示卡；草稿新建、变更、开始发送与发送结束时主动通过 `WebSync.owner_send_changed` 触发话题增量推送，且 `owner_send_act` 已纳入 K5 `/sync/ack` 随回执补丁。新字段与新操作均可选，旧网页忽略新增字段，旧版 Bridge 未在 `settings.ops` 声明 `owner_send_act` 时网页保持只读降级。
+
 ### 协作与三层记忆
 
 本节已实现（数据约定 v31），默认开启（规则见[多参与者协作](architecture.md#多参与者协作开发中默认关)）。旧网页不认的字段和条目忽略；没带这些字段的操作和 v30 一样。协作未启用或 Bridge 未装配 `collab` 部件时，不读 `collab/`、不推 `collab` 条目、一轮不带 `collab`，已推过的 `collab` 条目在下一次全量对时删掉；`say` 带了新字段也照单目标处理，要多选或引用协作的回 failed，`stop` 带了 `collab` 回 failed，**绝不**退成普通停止（那会停掉汇总方在跑的任务）。
@@ -943,5 +957,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v76 | 单调版本同步、删除墓碑、首屏轻快照与增量冷启（[数据约定 v76](#数据约定-v76单调版本同步删除墓碑首屏轻快照与增量冷启)）：同步条目与删除新增单调 `ver` 防旧批覆盖；删话题联删 `turns` / `questions` 并写 `sync_tombstones` 经快照与轮次增量下发 `deleted`；补 `idx_turns_ended_at` 索引；`compact=1` 首屏保留全部话题键并剥离重字段，IndexedDB v3 持久化游标支持增量冷启与换库自动回退 |
 | v77 | 本机长命令展示与停掉（[数据约定 v77](#数据约定-v77本机长命令展示与停掉)）：话题条目新增可选 `bg_commands`（含纯 `os.stat` 的日志活跃度与 `can_stop` 标记），发件新增 `bg_stop` 经四项核验停进程组并拒绝停外部 `watch` 进程；前端在看板右栏与话题页「在等什么」区域并列展示长命令与定时回看，均可选并向后兼容 |
 | v78 | 轮次来源与事件小类（[数据约定 v78](#数据约定-v78轮次来源与事件小类)）：你说的那一行和回答多可选 `source`（任务记录里的轮次来源，旧任务按消息 id 推断）和 `auto`（Covey 自己起的），Covey 写的用户行多一行 `display`，事件行多可选 `event`；大厅取负责人那一路时滤掉事件行；前端把 Covey 起的那一行画成一行灰字，大厅按 `answer_key` 配对你说的话和回答 |
+| v79 | 代发草稿网页确认（[数据约定 v79](#数据约定-v79代发草稿网页确认)）：话题 `owner_send` 保留 `preview` / `link` 兼容旧网页并补全可选 `state`（`drafted` / `choose` / `unsent` / `sending` / `uncertain`）、`to_kind`、`recipient`、`why`、`text`、`digest`、`reason`、`candidates`、`placeholders`、`updated_at`；发件新增 `owner_send_act`（`send` / `drop` / `pick` / `ask`）经 `settings.ops` 暴露能力，与飞书原卡共用记录锁并双向刷新飞书卡和网页同步 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

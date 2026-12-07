@@ -126,7 +126,7 @@ REREAD_MAX_LEFT = 2
 PACED = ("push",)  # The loops whose step times are logged by loop(); a touch logs its own (from its wake, not its wait).
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
-PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "bg_stop")
+PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "bg_stop", "owner_send_act")
 
 
 class PersistentVerClock(web_sync.VerClock):
@@ -1017,6 +1017,15 @@ class WebSync:
 
     def handover_changed(self, topic) -> None:
         """A topic's or project lead's handover receipt changed: rebuild and push it right away."""
+        if not topic or not web_sync.enabled():
+            return
+        tid = str(topic)
+        self.collector.touch(tid)
+        self.wake.set()
+        self.touch_soon([tid])
+
+    def owner_send_changed(self, topic) -> None:
+        """A topic's 代发 draft changed (app/proxy/owner_send.py): rebuild and push it right away."""
         if not topic or not web_sync.enabled():
             return
         tid = str(topic)
