@@ -217,6 +217,20 @@
     --ia-stage-bg: #141311;
     --ia-canvas-bg: #1E1D1A;
     --ia-ink-on-accent: #FFFFFF;
+
+    /* 桌面多窗格分屏语义色（暖石深色） */
+    --pane-head-idle: #191815;
+    --pane-divider: rgba(245, 240, 230, 0.11);
+    --pane-grip: rgba(245, 240, 230, 0.24);
+    --pane-focus-bar: #68A2FF;
+    --pane-idx-bg: rgba(245, 240, 230, 0.09);
+    --pane-idx-fg: #A6A094;
+    --pane-idx-focus-bg: #68A2FF;
+    --pane-idx-focus-fg: #111317;
+    --drop-bg: rgba(104, 162, 255, 0.14);
+    --drop-line: rgba(104, 162, 255, 0.62);
+    --drop-pill-bg: #1C2B42;
+    --drop-pill-fg: #D6E6FF;
   }
 
   .cv:not(.light) {
@@ -362,6 +376,20 @@
     --ia-stage-bg: #F3F1EB;
     --ia-canvas-bg: #FFFFFF;
     --ia-ink-on-accent: #FFFFFF;
+
+    /* 桌面多窗格分屏语义色（暖石浅色） */
+    --pane-head-idle: #F4F2EC;
+    --pane-divider: rgba(28, 27, 24, 0.10);
+    --pane-grip: rgba(28, 27, 24, 0.22);
+    --pane-focus-bar: #1F54C7;
+    --pane-idx-bg: rgba(28, 27, 24, 0.08);
+    --pane-idx-fg: #5B574E;
+    --pane-idx-focus-bg: #1F54C7;
+    --pane-idx-focus-fg: #FFFFFF;
+    --drop-bg: rgba(31, 84, 199, 0.10);
+    --drop-line: rgba(31, 84, 199, 0.54);
+    --drop-pill-bg: #1F54C7;
+    --drop-pill-fg: #FFFFFF;
   }
 }
 

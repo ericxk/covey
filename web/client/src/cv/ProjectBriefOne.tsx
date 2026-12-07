@@ -9,7 +9,8 @@
  * 手机（手机端重构第 3 批）：顶上一句状态摘要（等你 / 待核对 / 在做的数只写这一次）加要你处理的行动卡，块和块之间是发丝线不是卡片；
  * 脉络是按状态分组的列表，上下游是底部面板（BriefFlow.tsx）；时间轴、两块明细的手机样子在 ProjectReport.tsx。 */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { usePaneLocation, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import type { MemoryIndex, ReportResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useMemoryIndex, useTurns, useProjectFull, useSnapshotLive } from '@client/src/hooks/use-workbench';
@@ -238,7 +239,8 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   const desktop: boolean = useIsDesktop();
   const live: boolean = useSnapshotLive();
   const now: number = useTick(30000);
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
+  const paneRoot = usePaneRootRef();
   const [doneOpen, setDoneOpen] = useState<boolean>(false);
   const [openLead, setOpenLead] = useState<boolean>(false);
   const [openRun, setOpenRun] = useState<boolean>(false);
@@ -249,11 +251,13 @@ export const ProjectBriefOne: React.FC<{ p: SnapshotProject; snap: SnapshotRespo
   const close = useCallback((): void => setFocus(null), []);
   const b: Brief = useMemo(() => briefOf(p, snap, now), [p, snap, now]);
   const o: OneBrief = useMemo(() => oneBrief(b, p, snap, now), [b, p, snap, now]);
-  // 旧的 /report 链接跳回来时带着 #bo-timeline：滚到复盘 · 时间轴那块
-  const loc = useLocation();
+  // 旧的 /report 链接跳回来时带着 #bo-timeline：在当前窗格内定位时间轴，避免多窗格撞 ID
+  const loc = usePaneLocation();
   const jump = useCallback((smooth: boolean): void => {
-    document.getElementById(TIMELINE_ID)?.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'start' });
-  }, []);
+    const scope: ParentNode = paneRoot.current ?? document;
+    const el: HTMLElement | null = scope.querySelector<HTMLElement>(`#${TIMELINE_ID}`);
+    el?.scrollIntoView({ behavior: smooth ? scrollBehavior() : 'auto', block: 'start' });
+  }, [paneRoot]);
   useEffect(() => {
     if (loc.hash !== `#${TIMELINE_ID}`) return undefined;
     const id = window.setTimeout(() => jump(false), 60);

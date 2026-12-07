@@ -1,6 +1,7 @@
 /** 统一浮层定位与挂载：通过 Portal 挂到 .cv，用 fixed 坐标并按 .main / 视口安全区自适应对齐与夹紧，防止被侧栏或屏幕边缘裁切。 */
 import { useEffect, useLayoutEffect, useState, type CSSProperties, type RefObject } from 'react';
 import { anchorPop, type AnchorPopBox } from './popPlace';
+import { usePaneFocused } from './PaneContext';
 
 export interface FloatingPopOptions {
   open: boolean;
@@ -104,6 +105,7 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
     };
   }, [open, enabled, triggerRef, popRef, width, estHeight, align, prefer, gap, edge]);
 
+  const paneFocused: boolean = usePaneFocused();
   useEffect(() => {
     if (!open || !enabled || !onClose) return undefined;
     const away = (e: PointerEvent): void => {
@@ -113,7 +115,7 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
       onClose();
     };
     const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape' && paneFocused) onClose();
     };
     document.addEventListener('pointerdown', away, true);
     document.addEventListener('keydown', esc);
@@ -121,7 +123,7 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
       document.removeEventListener('pointerdown', away, true);
       document.removeEventListener('keydown', esc);
     };
-  }, [open, enabled, onClose, triggerRef, popRef]);
+  }, [open, enabled, onClose, triggerRef, popRef, paneFocused]);
 
   if (!open || !enabled || !box) return undefined;
   return {

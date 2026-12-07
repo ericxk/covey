@@ -34,6 +34,7 @@ import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './ac
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
 import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
+import { scrollPaneToQuestion, scrollPaneToRecover, usePaneFocused, usePaneLocation, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { scrollBehavior } from './scrollMotion';
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
@@ -71,7 +72,8 @@ const TopicHead: React.FC<{
   onInvite: () => void;
 }> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, onInvite }) => {
   const desktop: boolean = useIsDesktop();
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
+  const paneRoot = usePaneRootRef();
   const qc = useQueryClient();
   const { data: snap } = useSnapshot();
   const caps = useActionCaps();
@@ -117,8 +119,8 @@ const TopicHead: React.FC<{
   const act: HeadAction | null = headAction(tn);
   const shown: HeadAction | null = act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
   const go = (): void => {
-    if (act?.target === 'question') document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
-    else [...document.querySelectorAll('.rc-btns')].pop()?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+    if (act?.target === 'question') scrollPaneToQuestion(paneRoot.current);
+    else scrollPaneToRecover(paneRoot.current);
   };
   const badgeEl: React.ReactNode = (
     <>
@@ -369,7 +371,8 @@ const TopicHead: React.FC<{
 };
 
 const TopicPage: React.FC = () => {
-  const loc = useLocation();
+  const loc = usePaneLocation();
+  const paneFocused: boolean = usePaneFocused();
   const key: string = topicKeyOf(loc.pathname);
   // 768–1023 的电脑外壳没有右栏：进度和总览照手机放在对话最上面（T1253）
   const wide: boolean = useIsWide();
@@ -402,13 +405,13 @@ const TopicPage: React.FC = () => {
     if (hasRailParam) setDrawerOpen(true);
   }, [hasRailParam, key]);
   useEffect(() => {
-    if (!drawerOpen) return undefined;
+    if (!drawerOpen || !paneFocused) return undefined;
     const onEsc = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') setDrawerOpen(false);
     };
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
-  }, [drawerOpen]);
+  }, [drawerOpen, paneFocused]);
   const qKeys: Set<string> = openQuestionKeys(snap);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);

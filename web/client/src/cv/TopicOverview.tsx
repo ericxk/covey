@@ -27,6 +27,7 @@ import {
   FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, liveProgressNote, splitTitle, topicGoal, type Round,
 } from './topicText';
 import { topicAllows } from './groups';
+import { scrollPaneToQuestion, usePaneRootRef } from './PaneContext';
 import { scrollBehavior } from './scrollMotion';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 
@@ -109,6 +110,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
   const board: boolean = useBoardOn();
   // 电脑外壳的页头右上角已经有“去回答”（U33）：总览卡不再放第二个（T1253，一屏一个重点）；手机页头没有，照旧放
   const headGo: boolean = useIsDesktop();
+  const paneRoot = usePaneRootRef();
   const t: SnapshotTopic | undefined = v.topic;
   if (!t) return null;
   const qKeys: Set<string> = openQuestionKeys(snap);
@@ -214,7 +216,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
       <>
         <span>{question.questions.length} 件：{first}{question.questions.length > 1 ? ` 等 ${question.questions.length} 题` : ''}</span>
         {topicAllows(t, 'answer') && !headGo ? (
-          <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })}>
+          <button type="button" className="btn pri sm" onClick={() => scrollPaneToQuestion(paneRoot.current)}>
             去回答
           </button>
         ) : null}
@@ -274,7 +276,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compa
         {question ? (
           topicAllows(t, 'answer') && !headGo ? (
             <div className="ov2-act">
-              <button type="button" className="btn pri sm" onClick={() => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() })}>去回答</button>
+              <button type="button" className="btn pri sm" onClick={() => scrollPaneToQuestion(paneRoot.current)}>去回答</button>
             </div>
           ) : null
         ) : wait && v.failed ? <div className="ov2-act">{wait}</div> : null}

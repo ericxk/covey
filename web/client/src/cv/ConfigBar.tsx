@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
+import { usePaneFocused } from './PaneContext';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -137,7 +138,8 @@ export const ConfigBar: React.FC<{
       window.removeEventListener('scroll', scheduleFit, true);
     };
   }, [open]);
-  // 点面板外面、按 Esc 收起（发送中不收，免得回执没人看）
+  const paneFocused: boolean = usePaneFocused();
+  // 点面板外面、按 Esc 收起（发送中不收，非聚焦窗格不误响应 Esc）
   useEffect(() => {
     if (!open) return undefined;
     const away = (e: MouseEvent): void => {
@@ -145,7 +147,7 @@ export const ConfigBar: React.FC<{
       if (phase !== 'sending' && wrap.current && !wrap.current.contains(target) && !popRef.current?.contains(target)) setOpen(false);
     };
     const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && phase !== 'sending') setOpen(false);
+      if (e.key === 'Escape' && phase !== 'sending' && paneFocused) setOpen(false);
     };
     document.addEventListener('mousedown', away);
     document.addEventListener('keydown', esc);
@@ -153,7 +155,7 @@ export const ConfigBar: React.FC<{
       document.removeEventListener('mousedown', away);
       document.removeEventListener('keydown', esc);
     };
-  }, [open, phase]);
+  }, [open, phase, paneFocused]);
 
   const model: LaunchModel | undefined = all && config ? all.models.find((m: LaunchModel) => m.key === config.model) : undefined;
   // 话题实际关联仓库时写“仓库 a、b”；去工作区模式下未关联仓库与负责人对话不再回退拼出“主目录 x”，旧 Covey 照旧写工作区

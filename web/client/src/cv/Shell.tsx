@@ -6,16 +6,16 @@ import './tokens.css';
 import './m/primitives.css';
 import './m/shell.css';
 import './m/switcher.css';
-import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
+import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Outlet, useLocation, useNavigate, useNavigationType, useMatch, type Location, type NavigateOptions, type To } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
-import { abortPrefetch, setPollPath, topicOfPath, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
-import { cancelPendingGo, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
-import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec } from '@client/src/lib/keepAlive';
+import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
+import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
 import { ButlerPage, preloadPages, ProjectPage, TopicPage, TopicsPage } from './pages';
 import { loadErrorText } from './format';
@@ -49,12 +49,47 @@ import './a11y.css';
 import './plain.css';
 import './scheme1.css';
 import './desktop-v3.css';
+import './split-pane.css';
 import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
 import { WorkTabBar } from './WorkTabBar';
 import { fetchWanted } from './ArchiveFetch';
-import { isEditableElement, isSettingsPath, parseWorkRoute, promoteActivePreview, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import { isEditableElement, isSettingsPath, openWorkTabPermanent, parseWorkRoute, promoteActivePreview, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import {
+  closeSplitPane,
+  dockTargetToPane,
+  effectiveModeForViewport,
+  focusedPaneOf,
+  focusSplitPane,
+  getPendingHtmlDrag,
+  hitTestSplitPane,
+  isSplittableRoute,
+  openTargetInNewSplit,
+  openTargetInPane,
+  paneCornerOf,
+  paneGridPlacement,
+  paneSlotKey,
+  paneTargetPath,
+  paneTargetPathname,
+  paneTargetSearch,
+  parsePaneTarget,
+  pruneSplitPanes,
+  setPendingHtmlDrag,
+  setSplitDrag,
+  setSplitViewport,
+  syncExternalUrlToSplit,
+  targetToWorkTab,
+  toggleMaximizeSplitPane,
+  useSplitLayout,
+  useSplitViewport,
+  visiblePanesOf,
+  type PaneSlot,
+  type PaneTarget,
+  type SplitLayoutState,
+  type SplitMode,
+} from './splitLayout';
+import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
@@ -109,34 +144,40 @@ function useChromeColor(): void {
   useEffect(() => applyChrome(getUi().light), []);
 }
 
-/** 返回时回到原来的位置（T1002）：记下每次浏览（history 的一条）里主栏滚动区滚到哪，后退、前进回到这一条时还原。
+/** 返回时回到原来的位置：按窗格与历史条目分别记下主栏滚动区滚到哪，后退/前进时只在对应窗格内还原，避免多窗格互相覆写。
  *  对话区（.feed）自己按话题记（Conversation 的 getScroll），这里不管 */
-function useScrollMemory(): void {
+function useScrollMemory(focusedPaneId: string): void {
   const loc = useLocation();
   const how = useNavigationType();
   const at = useRef<string>(loc.key);
+  const focusRef = useRef<string>(focusedPaneId);
+  focusRef.current = focusedPaneId;
   const mem = useRef<Map<string, { cls: string; top: number }>>(new Map());
   useEffect(() => {
     const on = (e: Event): void => {
       const t: EventTarget | null = e.target;
       if (!(t instanceof HTMLElement) || !t.className || typeof t.className !== 'string') return;
       if (!t.closest('.cv .main') || t.closest('.feed')) return;
-      mem.current.set(at.current, { cls: t.className, top: t.scrollTop });
+      const pid: string = t.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId ?? 'main';
+      mem.current.set(`${pid}:${at.current}`, { cls: t.className, top: t.scrollTop });
     };
     document.addEventListener('scroll', on, true);
     return () => document.removeEventListener('scroll', on, true);
   }, []);
   useLayoutEffect(() => {
     at.current = loc.key;
-    const want = how === 'POP' ? mem.current.get(loc.key) : undefined;
+    const pid: string = focusRef.current || 'main';
+    const want = how === 'POP' ? (mem.current.get(`${pid}:${loc.key}`) ?? mem.current.get(`main:${loc.key}`)) : undefined;
     if (!want) return undefined;
-    const sel: string = `.cv .main .${want.cls.trim().split(/\s+/u).map((c: string) => CSS.escape(c)).join('.')}`;
+    const escapedCls: string = want.cls.trim().split(/\s+/u).map((c: string) => CSS.escape(c)).join('.');
+    const scopedSel: string = `.cv .main [data-pane-id="${CSS.escape(pid)}"] .${escapedCls}`;
+    const fallbackSel: string = `.cv .main .${escapedCls}`;
     let tries = 0;
     let id = 0;
     // 列表可能下一帧才画全：最多等 30 帧，够高了就放回去
     const put = (): void => {
-      // 保活池里藏着的页（display:none）可能有同样的 class：只认看得见的那个
-      const el: HTMLElement | null = [...document.querySelectorAll<HTMLElement>(sel)].find((x: HTMLElement) => x.getClientRects().length > 0) ?? null;
+      const scoped: HTMLElement | null = [...document.querySelectorAll<HTMLElement>(scopedSel)].find((x: HTMLElement) => x.getClientRects().length > 0) ?? null;
+      const el: HTMLElement | null = scoped ?? ([...document.querySelectorAll<HTMLElement>(fallbackSel)].find((x: HTMLElement) => x.getClientRects().length > 0) ?? null);
       if (el && (el.scrollHeight - el.clientHeight >= want.top || tries >= 30)) {
         el.scrollTop = want.top;
         return;
@@ -147,6 +188,23 @@ function useScrollMemory(): void {
     put();
     return () => window.cancelAnimationFrame(id);
   }, [loc.key, how]);
+}
+
+/** 从站内 <a> 链接提取路由 pathname 与 search，兼容根路径和托管子路径前缀 */
+function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: string } | null {
+  try {
+    const u = new URL(a.href, window.location.href);
+    if (u.origin !== window.location.origin) return null;
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
+    if (m) return { pathname: m[1], search: u.search };
+    const raw: string = a.getAttribute('href') ?? '';
+    if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search };
+    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|butler|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
+    if (basePrefix && u.pathname.replace(/\/+$/u, '') === basePrefix) return { pathname: '/', search: u.search };
+    return { pathname: u.pathname, search: u.search };
+  } catch {
+    return null;
+  }
 }
 
 /** 点了导航、新页面还没出来时主栏顶上那条细进度条（lib/navIntent.ts）：按下就挂上，CSS 里延迟 120 毫秒才显出来（快的导航不闪）；
@@ -180,12 +238,20 @@ const Shell: React.FC = () => {
   const how = useNavigationType();
   // 两阶段导航（lib/navIntent.ts）：链接、看板按钮点了先画高亮，下一帧再用这个 navigate 切页
   const navigate = useNavigate();
+  const splitState: SplitLayoutState = useSplitLayout();
+  const { viewportWidth } = useSplitViewport();
+  const stageRef = useRef<HTMLDivElement | null>(null);
+  const paneLocCache = useRef<Map<string, Location>>(new Map());
   useEffect(() => {
     setNavigator((to: string, o?: NavOpts) => navigate(to, o));
     return () => setNavigator(null);
   }, [navigate]);
+  // 外部路由、深链或浏览器前进后退同步到当前聚焦窗格（不清空其余分屏格）
+  useLayoutEffect(() => {
+    if (!desktop || isSettingsPath(loc.pathname)) return;
+    syncExternalUrlToSplit(loc.pathname, loc.search);
+  }, [desktop, loc.pathname, loc.search]);
   // 外层不滚、不回弹、不缩放（feel.css）只在工作台在时生效：给 <html> 挂 cv-on，卸下时摘掉（登录页没有它，照常能滚）。
-  // 以前写 html:has(.cv)：页面里每插一个节点、一份样式表，浏览器都要重新判断它，整页 4000 多个元素跟着重算样式（T1081 三期）
   useLayoutEffect(() => {
     const root: HTMLElement = document.documentElement;
     root.classList.add('cv-on');
@@ -193,13 +259,22 @@ const Shell: React.FC = () => {
   }, []);
   // 到了要去的地方（每次导航都换 key，点了当前这一页也算）：导航的高亮、进度条收起；排着的预取取消（只留正打开的话题）
   useLayoutEffect(() => {
-    // 浏览器前进后退（POP）：排着还没执行的那次切页作废，不让它晚到盖掉这次后退（T1120 F3；popstate 监听在 navIntent.ts 也有一道）
     if (how === 'POP') cancelPendingGo();
     settleIntent(loc.pathname);
     abortPrefetch(topicOfPath(loc.pathname));
-    // 快照按页分级节拍（话题、大厅慢一点，设置、记忆更慢，data/snapshotMerge.ts pagePollMs）
-    setPollPath(loc.pathname);
-  }, [loc.key, loc.pathname, how]);
+    if (!desktop || isSettingsPath(loc.pathname) || !isSplittableRoute(loc.pathname)) {
+      setPollPath(loc.pathname);
+    }
+  }, [desktop, loc.key, loc.pathname, how]);
+  // 多窗格在屏时按全部可见窗格的最紧急节拍驱动快照轮询
+  const visibleSplitPanes: PaneSlot[] = useMemo(
+    () => (desktop && !isSettingsPath(loc.pathname) && isSplittableRoute(loc.pathname) ? visiblePanesOf(splitState, viewportWidth) : []),
+    [desktop, loc.pathname, splitState, viewportWidth],
+  );
+  useLayoutEffect(() => {
+    if (!desktop || !visibleSplitPanes.length) return;
+    setPollPages(visibleSplitPanes.map((p: PaneSlot) => paneTargetPathname(p.target)));
+  }, [desktop, visibleSplitPanes]);
   // 首屏画出来以后，空闲时先取常去的几页与手机切换面板代码，不和首屏数据抢
   const ready: boolean = !!data;
   useEffect(() => {
@@ -233,7 +308,7 @@ const Shell: React.FC = () => {
     const t: number = window.setTimeout(end, bootQuietLeft(fetched, bootAt.current, Date.now()));
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
-  useScrollMemory();
+  useScrollMemory(splitState.focusedPaneId);
   // 手机冷启动：新设备首次打开根路径 `/` 默认进入管家 `/butler`，同设备再开恢复上次停留路由（存 localStorage）；
   // 仅在首挂载即为手机壳时生效，桌面拖窄窗口中途不误触发跳转
   const initDesktop = useRef<boolean>(desktop);
@@ -252,13 +327,12 @@ const Shell: React.FC = () => {
     if (!fetched || !data || (!data.topics.length && !data.projects.length)) return;
     const active: WorkTab | null = parseWorkRoute(loc.pathname);
     const keep: ReadonlySet<string> | undefined = active?.type === 'topic' && fetchWanted(loc.search) ? new Set([active.key]) : undefined;
-    pruneWorkTabs(
-      new Set(data.topics.map((t) => t.key)),
-      new Set(data.projects.map((p) => p.key)),
-      keep,
-      Boolean(data.butler_key),
-    );
-  }, [fetched, data, loc.pathname, loc.search]);
+    const topicKeys = new Set<string>(data.topics.map((t) => t.key));
+    const projectKeys = new Set<string>(data.projects.map((p) => p.key));
+    const hasButler: boolean = Boolean(data.butler_key);
+    pruneWorkTabs(topicKeys, projectKeys, keep, hasButler);
+    if (desktop) pruneSplitPanes(topicKeys, projectKeys, keep, hasButler);
+  }, [desktop, fetched, data, loc.pathname, loc.search]);
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认不存在的失效话题不写回，避免下次冷启陷入死循环
   useEffect(() => {
     if (desktop) return;
@@ -272,7 +346,24 @@ const Shell: React.FC = () => {
   }, [desktop, fetched, data, loc.pathname, loc.search]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
-  // 电脑临时预览标签自动转正：右侧主区滚过 40px、点击或打字即原地转为常驻签（排除顶部标签栏本身及刚挂载时的自动滚底）
+  // 监听桌面视口与主区舞台净宽（供 1024 自动 52px 图标轨与 <880 软退单屏使用，不增违规 matchMedia 断点）
+  useEffect(() => {
+    if (!desktop || typeof window === 'undefined') return undefined;
+    const sync = (): void => {
+      const vw: number = window.innerWidth;
+      const sw: number = pageRef.current?.clientWidth || Math.max(0, vw - 260);
+      setSplitViewport(vw, sw);
+    };
+    sync();
+    window.addEventListener('resize', sync);
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(sync);
+    if (pageRef.current) ro?.observe(pageRef.current);
+    return () => {
+      window.removeEventListener('resize', sync);
+      ro?.disconnect();
+    };
+  }, [desktop, pageRef]);
+  // 电脑临时预览标签自动转正：仅在聚焦窗格内滚过 40px、点击或打字即原地转为常驻签（排除顶签栏与非聚焦窗格）
   useEffect(() => {
     if (!desktop) return undefined;
     const mainEl: HTMLElement | null = pageRef.current;
@@ -281,7 +372,12 @@ const Shell: React.FC = () => {
     const origins = new WeakMap<HTMLElement, number>();
     let userScrolled = false;
     const inTabBar = (target: EventTarget | null): boolean =>
-      target instanceof Element && Boolean(target.closest('.wt-bar'));
+      target instanceof Element && Boolean(target.closest('.wt-bar, .sp-hd, .sp-div, .sp-div-cross'));
+    const inUnfocusedPane = (target: EventTarget | null): boolean => {
+      if (!(target instanceof Element)) return false;
+      const paneEl: HTMLElement | null = target.closest<HTMLElement>('.sp-stage.is-split > .kp[data-pane-id]');
+      return Boolean(paneEl && paneEl.dataset.paneFocused !== '1');
+    };
     const findScrollHost = (target: EventTarget | null): HTMLElement | null => {
       let cur: HTMLElement | null = target instanceof HTMLElement ? target : null;
       while (cur && cur !== mainEl) {
@@ -291,14 +387,14 @@ const Shell: React.FC = () => {
       return null;
     };
     const onWheel = (e: Event): void => {
-      if (inTabBar(e.target)) return;
+      if (inTabBar(e.target) || inUnfocusedPane(e.target)) return;
       userScrolled = true;
       const host: HTMLElement | null = findScrollHost(e.target);
       if (host && !origins.has(host)) origins.set(host, host.scrollTop);
     };
     const onScroll = (e: Event): void => {
       const t: EventTarget | null = e.target;
-      if (!(t instanceof HTMLElement) || inTabBar(t)) return;
+      if (!(t instanceof HTMLElement) || inTabBar(t) || inUnfocusedPane(t)) return;
       if (!userScrolled && Date.now() - enteredAt < 250) {
         origins.set(t, t.scrollTop);
         return;
@@ -313,15 +409,15 @@ const Shell: React.FC = () => {
       }
     };
     const onPointerDown = (e: Event): void => {
-      if (inTabBar(e.target)) return;
+      if (inTabBar(e.target) || inUnfocusedPane(e.target)) return;
       promoteActivePreview(loc.pathname);
     };
     const onInput = (e: Event): void => {
-      if (inTabBar(e.target)) return;
+      if (inTabBar(e.target) || inUnfocusedPane(e.target)) return;
       promoteActivePreview(loc.pathname);
     };
     const onKeyDown = (e: KeyboardEvent): void => {
-      if (inTabBar(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (inTabBar(e.target) || inUnfocusedPane(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableElement(e.target) && e.key.length === 1) {
         promoteActivePreview(loc.pathname);
       }
@@ -357,9 +453,23 @@ const Shell: React.FC = () => {
   const badgeOn: boolean = useBadgeOn();
   const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}${isKeyboardOpen() ? ' kb-open' : ''}`;
   const workTabs: readonly WorkTab[] = useWorkTabs();
+  // 分屏智能填充进来的话题/专项/管家同步挂入共享顶签池，便于显示 1/2/3/4 微标与保活
+  useEffect(() => {
+    if (!desktop || splitState.mode === 'single') return;
+    for (const p of splitState.panes) {
+      const wt: WorkTab | null = targetToWorkTab(p.target);
+      if (wt && !workTabs.some((t: WorkTab) => tabId(t) === tabId(wt))) {
+        openWorkTabPermanent(wt);
+      }
+    }
+  }, [desktop, splitState.mode, splitState.panes, workTabs]);
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
     const keepKeys = new Set<string>(workTabs.map((t: WorkTab) => tabId(t)));
+    for (const p of splitState.panes) {
+      const wt: WorkTab | null = targetToWorkTab(p.target);
+      if (wt && wt.type !== 'butler') keepKeys.add(tabId(wt));
+    }
     return {
       slot: (pathname: string): string | null => {
         const parsed: WorkTab | null = parseWorkRoute(pathname);
@@ -369,7 +479,215 @@ const Shell: React.FC = () => {
       keepKeys,
       render: (slotKey: string): React.ReactNode => (slotKey.startsWith('project:') ? <ProjectPage /> : <TopicPage />),
     };
-  }, [desktop, workTabs]);
+  }, [desktop, workTabs, splitState.panes]);
+
+  const syncUrlFromSplit = useCallback((next: SplitLayoutState, replace = false): void => {
+    const nextUrl: string = paneTargetPath(focusedPaneOf(next).target);
+    if (nextUrl !== `${loc.pathname}${loc.search}`) {
+      void navigate(nextUrl, replace ? { replace: true } : undefined);
+    }
+  }, [loc.pathname, loc.search, navigate]);
+
+  const onOpenInSplit = useCallback((target: PaneTarget): void => {
+    const wt: WorkTab | null = targetToWorkTab(target);
+    if (wt) openWorkTabPermanent(wt);
+    const next: SplitLayoutState = openTargetInNewSplit(target);
+    syncUrlFromSplit(next);
+  }, [syncUrlFromSplit]);
+
+  // 全局 Option/Alt + 点击任何站内工作链接直接分屏打开（侧栏、看板、问题卡上下文、对话内 T 号链接通用）
+  const onShellClickCapture = useCallback((e: React.MouseEvent<HTMLDivElement>): void => {
+    if (!desktop || !e.altKey || e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+    const a: HTMLAnchorElement | null = (e.target as Element | null)?.closest<HTMLAnchorElement>('a[href]') ?? null;
+    if (!a) return;
+    const parsedPath = appPathFromAnchor(a);
+    if (!parsedPath) return;
+    const target: PaneTarget | null = parsePaneTarget(parsedPath.pathname, parsedPath.search);
+    if (!target) return;
+    e.preventDefault();
+    e.stopPropagation();
+    cancelPendingGo();
+    clearIntent();
+    onOpenInSplit(target);
+  }, [desktop, onOpenInSplit]);
+
+  // 为桌面端构造多槽可见列表与平铺 CSS Grid 舞台；手机端完全传 undefined 保持零改动
+  const splitStageBundle = useMemo<{ visibleSlots?: VisiblePaneSlot[]; stage?: KeepStageProps }>(() => {
+    if (!desktop) return {};
+    const useSplitStage: boolean = !inSettings && isSplittableRoute(loc.pathname);
+    const effectiveMode: SplitMode = useSplitStage ? effectiveModeForViewport(splitState, viewportWidth) : 'single';
+    const isMaximizedView: boolean = useSplitStage && Boolean(splitState.maximizedPaneId) && viewportWidth >= 880;
+    const inSplitVisual: boolean = useSplitStage && (effectiveMode !== 'single' || isMaximizedView);
+    const visPanes: PaneSlot[] = useSplitStage ? visiblePanesOf(splitState, viewportWidth) : [];
+
+    const getPaneLocation = (pane: PaneSlot): Location => {
+      if (pane.id === splitState.focusedPaneId) return loc;
+      const pathname: string = paneTargetPathname(pane.target);
+      const search: string = paneTargetSearch(pane.target);
+      const cacheKey: string = `${pane.id}|${pathname}${search}`;
+      const cached: Location | undefined = paneLocCache.current.get(cacheKey);
+      if (cached) return cached;
+      const created: Location = { pathname, search, hash: '', state: null, key: `sp-${pane.id}-${pathname}` };
+      if (paneLocCache.current.size > 64) paneLocCache.current.clear();
+      paneLocCache.current.set(cacheKey, created);
+      return created;
+    };
+
+    const makePaneNav = (pane: PaneSlot) => (to: To | number, options?: NavigateOptions): void => {
+      if (typeof to === 'number') {
+        void navigate(to);
+        return;
+      }
+      const rawPath: string = typeof to === 'string'
+        ? to
+        : `${to.pathname ?? paneTargetPathname(pane.target)}${to.search ?? ''}`;
+      const resolved: string = rawPath.startsWith('?')
+        ? `${paneTargetPathname(pane.target)}${rawPath}`
+        : rawPath;
+      const target: PaneTarget | null = parsePaneTarget(resolved);
+      if (!target) {
+        void navigate(to, options);
+        return;
+      }
+      const wt: WorkTab | null = targetToWorkTab(target);
+      if (wt) openWorkTabPermanent(wt);
+      const res = openTargetInPane(target, { paneId: pane.id, flashIfAlreadyOpen: true });
+      syncUrlFromSplit(res.state, Boolean(options?.replace));
+    };
+
+    const slots: VisiblePaneSlot[] | undefined = useSplitStage
+      ? visPanes.map((pane: PaneSlot, idx: number): VisiblePaneSlot => {
+          const isFocused: boolean = pane.id === splitState.focusedPaneId;
+          const corner = paneCornerOf(effectiveMode, splitState.split2Dir, idx, isMaximizedView ? splitState.maximizedPaneId : null, pane.id);
+          const placement = inSplitVisual
+            ? paneGridPlacement(effectiveMode, splitState.split2Dir, idx, isMaximizedView)
+            : undefined;
+          const onFocusPane = (): void => {
+            if (!inSplitVisual || pane.id === splitState.focusedPaneId) return;
+            const next: SplitLayoutState = focusSplitPane(pane.id);
+            syncUrlFromSplit(next, true);
+          };
+          return {
+            slotKey: paneSlotKey(pane.target),
+            paneId: pane.id,
+            paneIndex: idx + 1,
+            inSplit: inSplitVisual,
+            focused: isFocused,
+            corner,
+            flashSeq: splitState.flashPaneId === pane.id ? splitState.flashSeq : undefined,
+            location: getPaneLocation(pane),
+            how,
+            style: placement,
+            onFocus: onFocusPane,
+            navigateInPane: makePaneNav(pane),
+            openInSplit: onOpenInSplit,
+            header: inSplitVisual ? (
+              <SplitPaneHeader
+                pane={pane}
+                paneIndex={idx + 1}
+                focused={isFocused}
+                maximized={isMaximizedView}
+                snap={data}
+                live={fetched}
+                onFocus={onFocusPane}
+                onToggleMaximize={() => {
+                  const next: SplitLayoutState = toggleMaximizeSplitPane(pane.id);
+                  syncUrlFromSplit(next, true);
+                }}
+                onClosePane={() => {
+                  const next: SplitLayoutState = closeSplitPane(pane.id);
+                  syncUrlFromSplit(next, true);
+                }}
+                onSwitchProjectSub={(sub: string) => {
+                  if (pane.target.kind !== 'project') return;
+                  const updated: PaneTarget = sub ? { kind: 'project', key: pane.target.key, sub } : { kind: 'project', key: pane.target.key };
+                  const res = openTargetInPane(updated, { paneId: pane.id, flashIfAlreadyOpen: false });
+                  syncUrlFromSplit(res.state);
+                }}
+                onCommitUrl={(u: string) => { void navigate(u); }}
+              />
+            ) : undefined,
+            overlay: <SplitDropOverlay paneId={pane.id} paneTarget={pane.target} />,
+          };
+        })
+      : undefined;
+
+    const stageStyle: React.CSSProperties | undefined = effectiveMode !== 'single'
+      ? ({
+          '--sp-col': `${(splitState.ratios.col * 100).toFixed(3)}%`,
+          '--sp-row': `${(splitState.ratios.row * 100).toFixed(3)}%`,
+          '--sp-row-r': `${(splitState.ratios.rowR * 100).toFixed(3)}%`,
+          '--sp-c1': `${(splitState.ratios.cols3[0] * 100).toFixed(3)}%`,
+          '--sp-c2': `${(splitState.ratios.cols3[1] * 100).toFixed(3)}%`,
+        } as React.CSSProperties)
+      : undefined;
+
+    const stageClass: string = effectiveMode !== 'single'
+      ? `sp-stage is-split mode-${effectiveMode}${effectiveMode === 'split-2' ? ` dir-${splitState.split2Dir}` : ''}`
+      : 'sp-stage is-single';
+
+    const onStageDragOver: React.DragEventHandler<HTMLDivElement> = (e) => {
+      const pending = getPendingHtmlDrag();
+      if (!pending) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      const hit = hitTestSplitPane(e.clientX, e.clientY);
+      setSplitDrag({
+        target: pending.target,
+        label: pending.label,
+        hoverPaneId: hit?.paneId ?? null,
+        hoverZone: hit?.zone ?? null,
+        clientX: e.clientX,
+        clientY: e.clientY,
+      });
+    };
+
+    const onStageDragLeave: React.DragEventHandler<HTMLDivElement> = (e) => {
+      if (!getPendingHtmlDrag()) return;
+      const rel = e.relatedTarget as Node | null;
+      if (rel && stageRef.current?.contains(rel)) return;
+      setSplitDrag(null);
+    };
+
+    const onStageDrop: React.DragEventHandler<HTMLDivElement> = (e) => {
+      const pending = getPendingHtmlDrag();
+      let target: PaneTarget | null = pending?.target ?? null;
+      if (!target) {
+        const raw: string = e.dataTransfer.getData('application/x-covey-pane');
+        if (raw) {
+          try {
+            target = JSON.parse(raw) as PaneTarget;
+          } catch {
+            target = null;
+          }
+        }
+      }
+      setPendingHtmlDrag(null);
+      setSplitDrag(null);
+      if (!target) return;
+      const hit = hitTestSplitPane(e.clientX, e.clientY);
+      if (!hit) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const wt: WorkTab | null = targetToWorkTab(target);
+      if (wt) openWorkTabPermanent(wt);
+      const next: SplitLayoutState = dockTargetToPane({ target }, hit.paneId, hit.zone);
+      syncUrlFromSplit(next);
+    };
+
+    return {
+      visibleSlots: slots,
+      stage: {
+        className: stageClass,
+        style: stageStyle,
+        stageRef,
+        extras: effectiveMode !== 'single' ? <SplitDividers state={splitState} effectiveMode={effectiveMode} stageRef={stageRef} /> : null,
+        onDragOver: onStageDragOver,
+        onDragLeave: onStageDragLeave,
+        onDrop: onStageDrop,
+      },
+    };
+  }, [desktop, inSettings, loc, how, splitState, viewportWidth, data, fetched, navigate, syncUrlFromSplit, onOpenInSplit]);
   if (isLoading) {
     // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (
@@ -415,19 +733,28 @@ const Shell: React.FC = () => {
     );
   }
   return (
-    <div className={cls}>
+    <div className={cls} onClickCapture={onShellClickCapture}>
       <div className="app">
         {showSide ? <SideArea /> : null}
         <main className="main" ref={pageRef}>
           {showSide ? <WorkTabBar /> : null}
           <NavProgress />
           <OfflineBar />
-          <KeepAlivePool specs={desktop ? KEEP_DESKTOP : KEEP_PHONE} dynamic={dynamicKeep} location={loc} how={how} fallback={<Outlet />} />
+          <KeepAlivePool
+            specs={desktop ? KEEP_DESKTOP : KEEP_PHONE}
+            dynamic={dynamicKeep}
+            location={loc}
+            how={how}
+            fallback={<Outlet />}
+            visibleSlots={splitStageBundle.visibleSlots}
+            stage={splitStageBundle.stage}
+          />
         </main>
         {desktop ? null : <TabBar />}
       </div>
       <ProjectAvatarPicker />
       <QuickSwitch />
+      {desktop ? <SplitDragGhost /> : null}
       {desktop ? null : <SwitcherSheet />}
       {desktop ? null : <PhoneActionSheet />}
       <Toaster />

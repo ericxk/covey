@@ -11,21 +11,23 @@ import './collab.css';
 /* 正文里的 @ 胶囊：TipTap 的行内原子节点（整块选中、整块删除），Markdown 里存成 [@T586](covey-mention:<key>)（cv/mention.ts） */
 
 import { clearMentionEnv, onMentionRequest, requestMention, setMentionEnv, useEnv, type Env } from './mentionEnv';
+import { usePaneFocused, usePaneId } from './PaneContext';
 
 /* 环境和请求在 mentionEnv.ts（不依赖 TipTap）；这里转一下，老的引用照旧 */
 export { clearMentionEnv, onMentionRequest, requestMention, setMentionEnv };
 
 
 /** 点正文里的胶囊弹出的小菜单：设为汇总方、移出这次（删掉正文里它的所有 @） */
-const MentionMenu: React.FC<{ at: DOMRect; info: MentionInfo; summarizer: boolean; canSet: boolean; onClose: () => void }> = ({ at, info, summarizer, canSet, onClose }) => {
-  const e: Env = useEnv();
+const MentionMenu: React.FC<{ at: DOMRect; info: MentionInfo; summarizer: boolean; canSet: boolean; paneId: string; onClose: () => void }> = ({ at, info, summarizer, canSet, paneId, onClose }) => {
+  const e: Env = useEnv(paneId);
+  const paneFocused: boolean = usePaneFocused();
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const away = (ev: MouseEvent): void => {
       if (!box.current?.contains(ev.target as globalThis.Node)) onClose();
     };
     const esc = (ev: KeyboardEvent): void => {
-      if (ev.key === 'Escape') onClose();
+      if (ev.key === 'Escape' && paneFocused) onClose();
     };
     document.addEventListener('mousedown', away);
     document.addEventListener('keydown', esc);
@@ -33,7 +35,7 @@ const MentionMenu: React.FC<{ at: DOMRect; info: MentionInfo; summarizer: boolea
       document.removeEventListener('mousedown', away);
       document.removeEventListener('keydown', esc);
     };
-  }, [onClose]);
+  }, [onClose, paneFocused]);
   const width = 220;
   const left: number = Math.max(8, Math.min(at.left, window.innerWidth - width - 8));
   const below: boolean = at.top < 150;
@@ -61,7 +63,8 @@ const MentionMenu: React.FC<{ at: DOMRect; info: MentionInfo; summarizer: boolea
 };
 
 const MentionView: React.FC<ReactNodeViewProps> = ({ node, selected }) => {
-  const e: Env = useEnv();
+  const paneId: string = usePaneId();
+  const e: Env = useEnv(paneId);
   const a = node.attrs as MentionAttrs;
   const known: MentionInfo | undefined = e.info.get(a.key);
   const info: MentionInfo = known ?? { key: a.key, kind: a.kind, label: a.label, ...(a.avatar ? { avatar: a.avatar } : {}), number: a.number ?? null };
@@ -89,7 +92,7 @@ const MentionView: React.FC<ReactNodeViewProps> = ({ node, selected }) => {
       {name ? <span className="mn-n">{name}</span> : null}
       {role ? <span className="mn-r">{role}</span> : null}
       {sum ? <span className="mn-sum">汇总</span> : null}
-      {at ? <MentionMenu at={at} info={info} summarizer={sum} canSet={e.canSet} onClose={close} /> : null}
+      {at ? <MentionMenu at={at} info={info} summarizer={sum} canSet={e.canSet} paneId={paneId} onClose={close} /> : null}
     </NodeViewWrapper>
   );
 };

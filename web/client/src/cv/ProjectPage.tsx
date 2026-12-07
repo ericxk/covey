@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { Link, Navigate, useParams } from 'react-router-dom';
+import { usePaneLocation, usePaneNavigate } from './PaneContext';
 import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -288,8 +289,8 @@ const ProjectSheet: React.FC<{
 
 const ProjectPage: React.FC = () => {
   const params = useParams();
-  const loc = useLocation();
-  const nav = useNavigate();
+  const loc = usePaneLocation();
+  const nav = usePaneNavigate();
   const key: string = projectKeyOfPath(loc.pathname) || params.key || '';
   const desktop: boolean = useIsDesktop();
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);

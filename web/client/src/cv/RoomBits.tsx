@@ -9,6 +9,7 @@ import { askBand } from './topicText';
 import type { RoomTurn, RouteView } from './room';
 import { knownKey, mentionInfo, type Candidate, type MentionInfo, type Plan, type QuoteRef } from './collab';
 import { clearMentionListInteraction, markMentionListInteraction } from './mentionEnv';
+import { scrollPaneToQuestion, usePaneRootRef } from './PaneContext';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './room.css';
 import './collab.css';
@@ -223,11 +224,14 @@ export const RouteWho: React.FC<{ t: RoomTurn; snap: SnapshotResponse | undefine
   );
 };
 
-/** 滚到底下的问题面板（Conversation 的 #a-question） */
-export const toQuestion = (): void => document.getElementById('a-question')?.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+/** 滚到指定窗格（默认当前文档）底下的问题面板（data-question-anchor） */
+export const toQuestion = (root?: ParentNode | null): void => {
+  scrollPaneToQuestion(root);
+};
 
 /** 专项页负责人对话的顶上：负责人在等你答的题，和话题页总览的“等你 · 要你定”同一条带子；去回答滚到底下的问题面板 */
 export const AskBand: React.FC<{ q: QuestionView }> = ({ q }) => {
+  const paneRoot = usePaneRootRef();
   const { label, head } = askBand(q);
   return (
     <div className="a-ovwrap rm-askband">
@@ -236,7 +240,7 @@ export const AskBand: React.FC<{ q: QuestionView }> = ({ q }) => {
           <div className="ov2-l1">{label}</div>
           <h2 className="ov2-head">{head}</h2>
           <div className="ov2-act">
-            <button type="button" className="btn pri sm" onClick={toQuestion}>去回答</button>
+            <button type="button" className="btn pri sm" onClick={() => toQuestion(paneRoot.current)}>去回答</button>
           </div>
         </div>
       </section>

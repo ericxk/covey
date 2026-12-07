@@ -104,6 +104,18 @@ export function pollPage(pathname: string): PollPage {
   return 'board';
 }
 
+/** 多窗格在屏时取所有可见窗格里最紧急的快照节拍：任一格是看板/列表即按 board，否则有对话按 conv，最后 quiet */
+export function pickPollPage(pathnames: readonly string[]): PollPage {
+  if (!pathnames.length) return 'board';
+  let best: PollPage = 'quiet';
+  for (const p of pathnames) {
+    const cur: PollPage = pollPage(p);
+    if (cur === 'board') return 'board';
+    if (cur === 'conv') best = 'conv';
+  }
+  return best;
+}
+
 /**
  * 快照隔多久取一次（T1081 二期，按页分级）：失败了照旧退避；对话页（大厅、话题）快照只管侧栏角标：碰过 20 秒内 2.5 秒、之后 4 秒；
  * 设置、记忆、搜索：碰过 10 秒内 2.5 秒、之后 5 秒；看板、专项简报、话题列表：碰过 10 秒内 1.5 秒，30 秒内有在跑的 1.5 秒、没有 2.5 秒，
@@ -342,6 +354,95 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotW
   // 没有话题变过、顺序也没变：沿用上一份的数组，别让依赖它的组件白重算
   const same: boolean = topics === prev.topics || (!res.topics.length && !delTopics.size && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]));
   return { ...strip(res), projects, questions, topics: same ? prev.topics : topics };
+}
+
+/** 对比前后两份快照中状态或版本发生变化的话题/负责人/管家，供分屏非聚焦空闲窗格按需补拉轮次 */
+export function changedTopicSignals(
+  prev: Pick<SnapshotResponse, 'topics'> | undefined,
+  next: Pick<SnapshotResponse, 'topics'>,
+): { topicKeys: string[]; leadProjects: string[]; butlerChanged: boolean } {
+  if (!prev) return { topicKeys: [], leadProjects: [], butlerChanged: false };
+  const before = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
+  const topicKeys: string[] = [];
+  const leadSet = new Set<string>();
+  let butlerChanged = false;
+  for (const t of next.topics) {
+    const b: SnapshotTopic | undefined = before.get(t.key);
+    if (
+      !b
+      || b.updated_at !== t.updated_at
+      || b.ver !== t.ver
+      || b.state !== t.state
+      || b.round !== t.round
+      || b.latest_job_id !== t.latest_job_id
+      || b.latest_status !== t.latest_status
+      || b.unseen !== t.unseen
+    ) {
+      topicKeys.push(t.key);
+      if (t.kind === 'lead' && t.project_key) leadSet.add(t.project_key);
+      if (t.kind === 'butler') butlerChanged = true;
+    }
+  }
+  return { topicKeys, leadProjects: [...leadSet], butlerChanged };
+}
+
+/** 非聚焦可见窗格在跑时的降频轮询间隔（毫秒）；安静态停定时轮询，改随全局快照变化按需刷新 */
+export const UNFOCUSED_POLL_MS = 2800;
+
+/** 切回前台时各可见窗格轮询错峰间隔（毫秒） */
+export const FOREGROUND_STAGGER_MS = 150;
+
+export type PollPaneTier = 'focused' | 'visible' | 'hidden';
+
+/** 按窗格三级活跃度计算对话轮次轮询间隔（纯函数，供单测验证）：
+ *  - hidden：false（停轮询）
+ *  - visible（分屏非聚焦）：在跑降频到 2.8s，空闲 false（改由快照 diff 按需刷新）
+ *  - focused（当前聚焦）：电脑 1s/2s，手机 2s/5s */
+export function panePollInterval(
+  tier: PollPaneTier,
+  running: boolean,
+  phone: boolean,
+  pollMs = 1000,
+  slowPollMs = 2000,
+): number | false {
+  if (tier === 'hidden') return false;
+  if (tier === 'visible') return running ? UNFOCUSED_POLL_MS : false;
+  return running ? (phone ? 2000 : pollMs) : (phone ? 5000 : slowPollMs);
+}
+
+/** 规划切回前台时的补拉时序（纯函数，供单测验证）：聚焦窗格 0ms 立即补拉，其余可见窗格按 150ms 递增错峰 */
+export function planStaggeredRefetch<T>(
+  items: readonly T[],
+  isFocused: (item: T) => boolean,
+  stepMs: number = FOREGROUND_STAGGER_MS,
+): { item: T; delayMs: number }[] {
+  const out: { item: T; delayMs: number }[] = [];
+  let bgIndex = 0;
+  for (const item of items) {
+    if (isFocused(item)) {
+      out.push({ item, delayMs: 0 });
+    } else {
+      bgIndex += 1;
+      out.push({ item, delayMs: bgIndex * stepMs });
+    }
+  }
+  return out;
+}
+
+/** 登记当前处于聚焦态的对话查询键，供切回前台时区分聚焦格（0ms）与其余可见格（150ms 错峰） */
+const focusedQueryKeys = new Map<string, number>();
+
+export function trackFocusedQueryKey(sig: string): () => void {
+  focusedQueryKeys.set(sig, (focusedQueryKeys.get(sig) ?? 0) + 1);
+  return () => {
+    const next: number = (focusedQueryKeys.get(sig) ?? 1) - 1;
+    if (next <= 0) focusedQueryKeys.delete(sig);
+    else focusedQueryKeys.set(sig, next);
+  };
+}
+
+export function isFocusedQueryKey(queryKey: readonly unknown[]): boolean {
+  return (focusedQueryKeys.get(JSON.stringify(queryKey)) ?? 0) > 0;
 }
 
 /** 去掉增量的记号（partial、keys、专项增量的几项、unchanged、data_rev、deleted），合出来的是一份和整份一样的数据；游标留着（调用方另存） */

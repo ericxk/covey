@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { activeIndex, cardTop, gap, pickIndex, resolveMarkTops, tickLength, type Mark } from './jumpMarks';
+import { activeIndex, cardTop, gap, pickIndex, resolveMarkTops, shouldShowJumpRail, tickLength, type Mark } from './jumpMarks';
 import './jumprail.css';
 
 /** 刻度区上下留的空：底下躲开「回到最新」 */
@@ -18,6 +18,7 @@ export const JumpRail: React.FC<{
   onJump: (seq: number, topicKey?: string) => void;
 }> = ({ marks, feed, onJump }) => {
   const [boxH, setBoxH] = useState<number>(0);
+  const [canShow, setCanShow] = useState<boolean>(false);
   const [active, setActive] = useState<number>(marks.length - 1);
   const [hover, setHover] = useState<number | null>(null);
   const [focus, setFocus] = useState<number | null>(null);
@@ -43,6 +44,7 @@ export const JumpRail: React.FC<{
       const tops: (number | null)[] = resolveMarkTops(marks, nodes);
       setActive(activeIndex(tops, { top: el.scrollTop, client: el.clientHeight, height: el.scrollHeight }));
       setBoxH(el.clientHeight);
+      setCanShow(shouldShowJumpRail(marks.length, { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, clientWidth: el.clientWidth }));
     };
     const later = (): void => {
       if (!raf) raf = window.requestAnimationFrame(measure);
@@ -64,7 +66,7 @@ export const JumpRail: React.FC<{
     if (shown !== null && card.current) setCardH(card.current.offsetHeight);
   }, [shown]);
 
-  if (marks.length < 2 || !boxH) return null;
+  if (marks.length < 2 || !boxH || !canShow) return null;
   const room: number = Math.max(0, boxH - PAD_TOP - PAD_BOTTOM);
   const liveG: number = gap(marks.length, room);
   const g: number = held ? held.g : liveG;

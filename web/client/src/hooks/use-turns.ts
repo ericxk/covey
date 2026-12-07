@@ -1,14 +1,22 @@
-import { useCallback, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import { fetchRoom, fetchTurns, ROOM_FIRST, TURNS_FIRST, TURNS_PAGE, type Intent, type RoomWire, type TurnsWire } from '@client/src/api/workbench';
 import { bootEntry, bootRoom, rememberRoom } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
-import { usePaneActive } from '@client/src/lib/keepAlive';
+import { usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
+import { panePollInterval, trackFocusedQueryKey, UNFOCUSED_POLL_MS } from '@client/src/data/snapshotMerge';
 import { isRunningTurn } from '@client/src/cv/lib';
 import { useIsDesktop } from './use-breakpoint';
 import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey } from './query-shared';
+
+export { panePollInterval, UNFOCUSED_POLL_MS };
+
+function useTrackFocusedQuery(queryKey: readonly unknown[], activeFocused: boolean): void {
+  const sig: string = JSON.stringify(queryKey);
+  useEffect(() => (activeFocused ? trackFocusedQueryKey(sig) : undefined), [sig, activeFocused]);
+}
 
 /** 增量取数的起点：最大 seq；最近几轮里还有在跑/等回答的，从它前一轮开始，好让它的最终正文覆盖旧的 */
 export function afterOf(prev: TurnsResponse | undefined): number | null {
@@ -75,8 +83,11 @@ const NO_OPS: readonly PendingOp[] = [];
 export function useTurns(key: string, enabled = true) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
-  // 手机慢一拍（在跑 2 秒、安静 5 秒），省主线程和流量；电脑照旧 1 秒、2 秒
+  const tier: PaneTier = usePaneTier();
+  // 手机慢一拍（在跑 2 秒、安静 5 秒），电脑聚焦 1 秒/2 秒，非聚焦可见在跑 2.8 秒、安静停定时轮询改随快照变化按需刷新
   const phone: boolean = !useIsDesktop();
+  const qk: readonly unknown[] = useMemo(() => turnsKey(key), [key]);
+  useTrackFocusedQuery(qk, enabled && !!key && live && tier === 'focused');
   const subscribe = useCallback(
     (cb: () => void) => (key ? pendingOps.subscribeTopicOverlay(key, cb) : NOOP_UNSUB),
     [key],
@@ -87,11 +98,11 @@ export function useTurns(key: string, enabled = true) {
     () => (key ? pendingOps.topicOverlayOps(key) : NO_OPS),
   );
   const q = useQuery<TurnsWire>({
-    queryKey: turnsKey(key),
+    queryKey: qk,
     queryFn: () => fetchMerged(qc, key),
     structuralSharing: keepCursor,
     enabled: enabled && !!key && live,
-    refetchInterval: (query): number => (query.state.data?.turns.some(isRunningTurn) ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS)),
+    refetchInterval: (query): number | false => panePollInterval(tier, Boolean(query.state.data?.turns.some(isRunningTurn)), phone, POLL_MS, SLOW_POLL_MS),
     staleTime: 500,
     gcTime: KEEP_MS,
     placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
@@ -162,8 +173,10 @@ const fetchedRooms = new Set<string>();
 export function useRoomTurns(enabled = true, project: string | null = null, viewKey: string | null = null) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
+  const tier: PaneTier = usePaneTier();
   const phone: boolean = !useIsDesktop();
-  const key: readonly unknown[] = roomKey(project);
+  const key: readonly unknown[] = useMemo(() => roomKey(project), [project]);
+  useTrackFocusedQuery(key, enabled && live && tier === 'focused');
   const roomId: string = project ? `p:${project}` : 'hall';
   // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。专项的负责人对话另存了最近几个专项的尾巴
   // （snapCache.ts bootRoom）：冷启动、关了再开时先画上次的那一屏，同一刻照常取线上的一整段整份替换
@@ -202,13 +215,13 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
     },
     structuralSharing: keepCursor,
     enabled: enabled && live,
-    refetchInterval: (q): number => {
-      if (q.state.data?.turns.some(isRunningTurn)) return phone ? 2000 : POLL_MS;
+    refetchInterval: (q): number | false => {
+      if (q.state.data?.turns.some(isRunningTurn)) return panePollInterval(tier, true, phone, POLL_MS, SLOW_POLL_MS);
       const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
       const busy: boolean = project
         ? !!snap?.topics.some((t: SnapshotTopic) => t.kind === 'lead' && t.project_key === project && t.state === '在做')
         : !!snap?.topics.some((t: SnapshotTopic) => (t.kind === 'butler' || t.kind === 'lead') && t.state === '在做');
-      return busy ? (phone ? 2000 : POLL_MS) : (phone ? 5000 : SLOW_POLL_MS);
+      return panePollInterval(tier, busy, phone, POLL_MS, SLOW_POLL_MS);
     },
     staleTime: 1000,
     gcTime: KEEP_MS,

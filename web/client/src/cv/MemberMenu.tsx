@@ -6,6 +6,7 @@ import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { TOPIC } from '@shared/collab';
 import { candidates, mentionInfo, searchCandidates, type Candidate } from './collab';
 import { requestMention } from './mentionEnv';
+import { usePaneId } from './PaneContext';
 import { Who } from './RoomBits';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { Sheet } from './m/Sheet';
@@ -19,6 +20,7 @@ const RECENT = 12;
  * 点一位就在输入框光标处插入一枚 @ 胶囊（交给 Conversation 的输入框）。N 是管家加没结束的专项的负责人。
  */
 export const MemberMenu: React.FC = () => {
+  const paneId: string = usePaneId();
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const [open, setOpen] = useState<boolean>(false);
@@ -54,7 +56,7 @@ export const MemberMenu: React.FC = () => {
   ].filter((g: { rows: Candidate[] }) => g.rows.length > 0);
   const pick = (c: Candidate): void => {
     const i = mentionInfo(c.key, snap, butler);
-    requestMention({ key: c.key, kind: i.kind, label: i.label, ...(i.avatar ? { avatar: i.avatar } : {}), number: i.number ?? null });
+    requestMention({ key: c.key, kind: i.kind, label: i.label, ...(i.avatar ? { avatar: i.avatar } : {}), number: i.number ?? null }, paneId);
     close();
   };
   if (!snap) return null;

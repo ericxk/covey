@@ -1,0 +1,444 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import {
+  AUTO_MINI_SIDE_MAX_W,
+  MIN_PANE_H,
+  MIN_PANE_W,
+  MIN_SPLIT_VIEWPORT_W,
+  canUseMode,
+  clampCols3,
+  clampSplitRatio,
+  closePanePure,
+  closeTabAcrossPanesPure,
+  createInitialSplitState,
+  dockTargetToPanePure,
+  effectiveModeForViewport,
+  matchSplitShortcut,
+  moveFocusByDirectionPure,
+  openInNewSplitPure,
+  openInPanePure,
+  paneCornerOf,
+  paneGridPlacement,
+  paneSlotKey,
+  paneTargetId,
+  paneTargetPath,
+  parsePaneTarget,
+  parseStoredSplitPref,
+  parseStoredSplitState,
+  pruneSplitPanesPure,
+  resetRatiosPure,
+  resolveDropZone,
+  setSplitModePure,
+  shouldAutoMiniSideForSplit,
+  smartFillTargets,
+  smartRefillOtherPanesPure,
+  toggleMaximizePanePure,
+} from '../client/src/cv/splitLayout.ts';
+import { matchTabShortcut } from '../client/src/cv/workTabs.ts';
+import {
+  clearMentionEnv,
+  getMentionEnv,
+  onMentionRequest,
+  requestMention,
+  setMentionEnv,
+} from '../client/src/cv/mentionEnv.ts';
+import {
+  FOREGROUND_STAGGER_MS,
+  UNFOCUSED_POLL_MS,
+  changedTopicSignals,
+  panePollInterval,
+  pickPollPage,
+  planStaggeredRefetch,
+} from '../client/src/data/snapshotMerge.ts';
+import { JUMP_RAIL_MIN_OVERFLOW, JUMP_RAIL_MIN_WIDTH, shouldShowJumpRail } from '../client/src/cv/jumpMarks.ts';
+
+const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
+
+function makeTopic(key, overrides = {}) {
+  return {
+    key,
+    kind: 'topic',
+    title: `话题 ${key}`,
+    state: '静着',
+    tone: 'idle',
+    round: 1,
+    number: 100,
+    updated_at: 1000,
+    started_at: 900,
+    project_key: null,
+    ver: 1,
+    ...overrides,
+  };
+}
+
+function makeSnap(overrides = {}) {
+  return {
+    butler_key: 'butler-1',
+    topics: [
+      makeTopic('butler-1', { kind: 'butler', title: '管家', updated_at: 900 }),
+      makeTopic('t-wait', { state: '等你', tone: 'waiting', updated_at: 2000, number: 101 }),
+      makeTopic('t-run', { state: '在做', tone: 'running', updated_at: 1900, number: 102 }),
+      makeTopic('t-idle', { state: '静着', tone: 'idle', updated_at: 1500, number: 103 }),
+      makeTopic('t-done', { state: '完成', tone: 'done', updated_at: 1200, number: 104 }),
+    ],
+    projects: [
+      { key: 'p-alpha', title: '专项 Alpha', updated_at: 2100, lead_topic_key: 'lead-alpha', counts: { topics: 2, waiting: 0, running: 1 } },
+    ],
+    questions: [{ token: 'q1', topic_key: 't-wait', state: 'open', questions: [] }],
+    asks: [],
+    synced_at: null,
+    ...overrides,
+  };
+}
+
+test('路由解析与规范标识：覆盖看板、管家、话题（含 query）与专项子视图', () => {
+  assert.deepEqual(parsePaneTarget('/'), { kind: 'board' });
+  assert.deepEqual(parsePaneTarget('/butler'), { kind: 'butler' });
+  assert.deepEqual(parsePaneTarget('/topics/t-1', '?seq=3'), { kind: 'topic', key: 't-1', search: '?seq=3' });
+  assert.deepEqual(parsePaneTarget('/projects/p1/brief'), { kind: 'project', key: 'p1', sub: '/brief' });
+  assert.equal(parsePaneTarget('/settings'), null);
+  assert.equal(parsePaneTarget('/search'), null);
+
+  assert.equal(paneTargetPath({ kind: 'project', key: 'p1', sub: '/memory' }), '/projects/p1/memory');
+  assert.equal(paneTargetId({ kind: 'topic', key: 't-1' }), 'topic:t-1');
+  assert.equal(paneSlotKey({ kind: 'board' }), '/');
+  assert.equal(paneSlotKey({ kind: 'butler' }), '/butler');
+  assert.equal(paneSlotKey({ kind: 'topic', key: 't-1' }), 'dyn:topic:t-1');
+  assert.equal(paneSlotKey({ kind: 'project', key: 'p1', sub: '/brief' }), 'dyn:project:p1');
+});
+
+test('模式切换与空槽智能填充：单/双/三(主次1+2)/三列/四开去重，优先级严格遵循未上屏标签→看板→活跃话题→管家→专项', () => {
+  const snap = makeSnap();
+  const tabs = [
+    { type: 'topic', key: 't-idle' },
+    { type: 'topic', key: 't-done', preview: true },
+  ];
+  const s1 = createInitialSplitState({ kind: 'topic', key: 't-idle' });
+
+  // 单→双：优先补未上屏工作标签 t-done
+  const s2 = setSplitModePure(s1, 'split-2', tabs, snap);
+  assert.equal(s2.mode, 'split-2');
+  assert.equal(s2.panes.length, 2);
+  assert.equal(paneTargetId(s2.panes[1].target), 'topic:t-done');
+
+  // 双→三（主次 1+2）：默认左列 0.52，补看板
+  const s3 = setSplitModePure(s2, 'split-3', tabs, snap);
+  assert.equal(s3.mode, 'split-3');
+  assert.equal(s3.panes.length, 3);
+  assert.equal(s3.ratios.col, 0.52);
+  assert.equal(paneTargetId(s3.panes[2].target), 'board');
+
+  // 三→四（2×2）：补最紧急话题 t-wait（等你优先于在做）
+  const s4 = setSplitModePure(s3, 'split-4', tabs, snap);
+  assert.equal(s4.mode, 'split-4');
+  assert.equal(s4.panes.length, 4);
+  assert.equal(paneTargetId(s4.panes[3].target), 'topic:t-wait');
+  const uniqueIds = new Set(s4.panes.map((p) => paneTargetId(p.target)));
+  assert.equal(uniqueIds.size, 4, '四开各格目标互不重复');
+
+  // 聚焦第 4 格时缩回双开：优先保留聚焦格
+  const focused4 = { ...s4, focusedPaneId: s4.panes[3].id };
+  const back2 = setSplitModePure(focused4, 'split-2', tabs, snap);
+  assert.equal(back2.panes.length, 2);
+  assert.ok(back2.panes.some((p) => p.id === s4.panes[3].id), '减格时必须保留当前聚焦格');
+
+  // 智能填充其余格
+  const refilled = smartRefillOtherPanesPure(s2, [], snap);
+  assert.equal(paneTargetId(refilled.panes[0].target), 'topic:t-idle');
+  assert.equal(paneTargetId(refilled.panes[1].target), 'board');
+
+  // smartFillTargets 独立顺序验证
+  const fills = smartFillTargets(new Set(['topic:t-idle']), 4, [], snap);
+  assert.deepEqual(fills.map(paneTargetId), ['board', 'topic:t-wait', 'topic:t-run', 'topic:t-done']);
+});
+
+test('右下角唯一叶子窗格判定（托管水印避让依据）与平铺 CSS Grid 定位', () => {
+  // single
+  assert.equal(paneCornerOf('single', 'row', 0, null, 'p1'), 'bottom-right');
+  // split-2 row & col：仅索引 1 为 bottom-right
+  assert.equal(paneCornerOf('split-2', 'row', 0, null, 'p1'), 'other');
+  assert.equal(paneCornerOf('split-2', 'row', 1, null, 'p2'), 'bottom-right');
+  assert.equal(paneCornerOf('split-2', 'col', 0, null, 'p1'), 'other');
+  assert.equal(paneCornerOf('split-2', 'col', 1, null, 'p2'), 'bottom-right');
+  // split-3 (1+2)：仅右下格（索引 2）为 bottom-right
+  assert.deepEqual([0, 1, 2].map((i) => paneCornerOf('split-3', 'row', i, null, `p${i + 1}`)), ['other', 'other', 'bottom-right']);
+  // split-3-cols：仅最右列（索引 2）为 bottom-right
+  assert.deepEqual([0, 1, 2].map((i) => paneCornerOf('split-3-cols', 'row', i, null, `p${i + 1}`)), ['other', 'other', 'bottom-right']);
+  // split-4 (2×2)：仅右下格（索引 3）为 bottom-right
+  assert.deepEqual([0, 1, 2, 3].map((i) => paneCornerOf('split-4', 'row', i, null, `p${i + 1}`)), ['other', 'other', 'other', 'bottom-right']);
+  // 临时最大化：只有最大化那一格是 bottom-right
+  assert.equal(paneCornerOf('split-4', 'row', 0, 'p1', 'p1'), 'bottom-right');
+  assert.equal(paneCornerOf('split-4', 'row', 3, 'p1', 'p4'), 'other');
+
+  // 平铺 CSS Grid 定位验证（三开左主跨两行）
+  assert.deepEqual(paneGridPlacement('split-3', 'row', 0, false), { gridColumn: '1', gridRow: '1 / 3' });
+  assert.deepEqual(paneGridPlacement('split-3', 'row', 1, false), { gridColumn: '2', gridRow: '1' });
+  assert.deepEqual(paneGridPlacement('split-3', 'row', 2, false), { gridColumn: '2', gridRow: '2' });
+  assert.deepEqual(paneGridPlacement('split-4', 'row', 3, false), { gridColumn: '2', gridRow: '2' });
+});
+
+test('分割比例夹紧（30%-70% 且 >=360x300px）、1024 自动 52px 图标轨与 <880 软退单屏保状态', () => {
+  assert.equal(clampSplitRatio(0.1, 1200, MIN_PANE_W), 0.3);
+  assert.equal(clampSplitRatio(0.95, 1200, MIN_PANE_W), 0.7);
+  // 窄舞台 800px 下，360/800 = 0.45，夹紧范围收窄到 [0.45, 0.55]
+  assert.equal(clampSplitRatio(0.32, 800, MIN_PANE_W), 0.45);
+  assert.equal(clampSplitRatio(0.68, 800, MIN_PANE_W), 0.55);
+  // 纵向 700px 下，300/700 ≈ 0.4286
+  assert.ok(clampSplitRatio(0.31, 700, MIN_PANE_H) >= 300 / 700 - 1e-6);
+
+  const [c1, c2] = clampCols3(0.05, 0.8, 1200);
+  assert.ok(c1 >= 360 / 1200 - 1e-6);
+  assert.ok(1 - c1 - c2 >= 360 / 1200 - 1e-6);
+
+  assert.equal(canUseMode('split-3-cols', 1000, 800), false);
+  assert.equal(canUseMode('split-3-cols', 1100, 800), true);
+  assert.equal(canUseMode('split-4', 900, 620), true);
+  assert.equal(canUseMode('split-4', 900, 560), false);
+
+  const s2 = setSplitModePure(createInitialSplitState({ kind: 'board' }), 'split-2', [], makeSnap());
+  assert.equal(effectiveModeForViewport(s2, 800), 'single', `<${MIN_SPLIT_VIEWPORT_W}px 软退单屏`);
+  assert.equal(s2.mode, 'split-2', '软退不破坏底层分屏状态');
+  assert.equal(effectiveModeForViewport(s2, 1024), 'split-2', '拉宽后自动恢复双开');
+  assert.equal(shouldAutoMiniSideForSplit(s2, 1024), true, '1024 分屏自动收 52px 图标轨');
+  assert.equal(shouldAutoMiniSideForSplit(s2, AUTO_MINI_SIDE_MAX_W + 1), false, '1200+ 保留正常侧栏');
+  assert.equal(shouldAutoMiniSideForSplit(createInitialSplitState(), 1024), false, '1024 单屏不强制折叠侧栏');
+});
+
+test('去重切焦轻闪、Option+点击新开分屏与 28% 边缘拖拽停靠', () => {
+  const s2 = openInNewSplitPure(createInitialSplitState({ kind: 'board' }), { kind: 'topic', key: 't1' });
+  assert.equal(s2.mode, 'split-2');
+  assert.equal(s2.focusedPaneId, 'p2');
+
+  // 侧栏点中已在别格（p1）打开的看板 → 直接切焦并触发轻闪，绝不双开
+  const res = openInPanePure(s2, { kind: 'board' });
+  assert.equal(res.focusedExisting, true);
+  assert.equal(res.state.focusedPaneId, 'p1');
+  assert.equal(res.state.flashPaneId, 'p1');
+  assert.equal(res.state.flashSeq, 1);
+  assert.equal(res.state.panes.length, 2);
+
+  // 28% 边缘热区与 44% 中央判定
+  const box = { left: 100, top: 100, width: 500, height: 400 };
+  assert.equal(resolveDropZone(120, 300, box), 'left');
+  assert.equal(resolveDropZone(580, 300, box), 'right');
+  assert.equal(resolveDropZone(350, 120, box), 'top');
+  assert.equal(resolveDropZone(350, 480, box), 'bottom');
+  assert.equal(resolveDropZone(350, 300, box), 'center');
+
+  // 单屏拖到上边缘 → 上下双开；双开拖到中央互换位置
+  const dockTop = dockTargetToPanePure(createInitialSplitState({ kind: 'board' }), { target: { kind: 'topic', key: 't2' } }, 'p1', 'top');
+  assert.equal(dockTop.mode, 'split-2');
+  assert.equal(dockTop.split2Dir, 'col');
+  assert.equal(paneTargetId(dockTop.panes[0].target), 'topic:t2');
+
+  const swapped = dockTargetToPanePure(dockTop, { target: { kind: 'topic', key: 't2' }, fromPaneId: dockTop.panes[0].id }, dockTop.panes[1].id, 'center');
+  assert.equal(paneTargetId(swapped.panes[0].target), 'board');
+  assert.equal(paneTargetId(swapped.panes[1].target), 'topic:t2');
+});
+
+test('Option+W 顺补未上屏标签、无候补收缩 4→3→2→1、固定看板不关与输入框豁免', () => {
+  const tabs = [
+    { type: 'topic', key: 't1' },
+    { type: 'topic', key: 't2' },
+    { type: 'topic', key: 't3' },
+    { type: 'topic', key: 't4' },
+    { type: 'topic', key: 't5' },
+  ];
+  let st = {
+    ...createInitialSplitState({ kind: 'topic', key: 't1' }),
+    mode: 'split-4',
+    panes: [
+      { id: 'p1', target: { kind: 'topic', key: 't1' } },
+      { id: 'p2', target: { kind: 'topic', key: 't2' } },
+      { id: 'p3', target: { kind: 'topic', key: 't3' } },
+      { id: 'p4', target: { kind: 'topic', key: 't4' } },
+    ],
+    focusedPaneId: 'p2',
+  };
+
+  // 关 t2 时有未上屏相邻签 t5 → 自动顺补进 p2，保持四开
+  let step = closeTabAcrossPanesPure(st, tabs, { type: 'topic', key: 't2' });
+  assert.equal(step.state.mode, 'split-4');
+  assert.equal(paneTargetId(step.state.panes[1].target), 'topic:t5');
+  assert.equal(step.nextTabs.length, 4);
+
+  // 继续关 t5：此时已无未上屏候补 → 自动收缩 4→3
+  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't5' });
+  assert.equal(step.state.mode, 'split-3');
+  assert.equal(step.state.panes.length, 3);
+
+  // 继续关 t3 → 3→2；再关 t4 → 2→1；最后关 t1 → 单屏回看板
+  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't3' });
+  assert.equal(step.state.mode, 'split-2');
+  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't4' });
+  assert.equal(step.state.mode, 'single');
+  step = closeTabAcrossPanesPure(step.state, step.nextTabs, { type: 'topic', key: 't1' });
+  assert.equal(step.state.mode, 'single');
+  assert.equal(paneTargetId(step.state.panes[0].target), 'board');
+
+  // 固定看板（activeId=''）按 Option+W 不触发关闭；输入框编辑态按 Option+W 严格豁免
+  const wEvt = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+  assert.equal(matchTabShortcut(wEvt, tabs, '', true, false), null, '看板不被 Option+W 关闭');
+  assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true), null, '输入框内 Option+W 严格豁免');
+  assert.equal(matchTabShortcut({ ...wEvt, isComposing: true }, tabs, 'topic:t1', true, false), null, '输入法组字期豁免');
+  assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, false)?.type, 'close');
+});
+
+test('分屏快捷键全集、几何切焦、最大化、复位与持久化容错', () => {
+  const base = { key: '', ctrlKey: false, metaKey: false, altKey: true, shiftKey: false };
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit1' }), { type: 'mode', mode: 'single' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit2' }), { type: 'mode', mode: 'split-2' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit3' }), { type: 'mode', mode: 'split-3' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit4' }), { type: 'mode', mode: 'split-4' });
+  assert.deepEqual(matchSplitShortcut({ ...base, code: 'Backslash' }), { type: 'toggle-split-2' });
+  assert.deepEqual(matchSplitShortcut({ ...base, code: 'ArrowRight' }), { type: 'focus-dir', dir: 'right' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'Enter' }), { type: 'toggle-maximize' });
+  assert.deepEqual(matchSplitShortcut({ ...base, shiftKey: true, code: 'KeyW' }), { type: 'close-pane' });
+  assert.equal(matchSplitShortcut({ ...base, shiftKey: true, code: 'Digit2' }, true), null, '编辑态豁免分屏快捷键');
+  assert.equal(matchSplitShortcut({ ...base, code: 'Backslash', isComposing: true }, false), null, '组字态豁免');
+
+  // 2×2 四开几何切焦
+  const s4 = {
+    ...createInitialSplitState(),
+    mode: 'split-4',
+    panes: [
+      { id: 'p1', target: { kind: 'board' } },
+      { id: 'p2', target: { kind: 'butler' } },
+      { id: 'p3', target: { kind: 'topic', key: 'a' } },
+      { id: 'p4', target: { kind: 'topic', key: 'b' } },
+    ],
+    focusedPaneId: 'p1',
+  };
+  const right = moveFocusByDirectionPure(s4, 'right');
+  assert.equal(right.focusedPaneId, 'p2');
+  const down = moveFocusByDirectionPure(right, 'down');
+  assert.equal(down.focusedPaneId, 'p4');
+  const left = moveFocusByDirectionPure(down, 'left');
+  assert.equal(left.focusedPaneId, 'p3');
+
+  // 最大化与复位比例、关格与快照裁剪
+  const maxed = toggleMaximizePanePure(s4, 'p3');
+  assert.equal(maxed.maximizedPaneId, 'p3');
+  assert.equal(toggleMaximizePanePure(maxed, 'p3').maximizedPaneId, null);
+  assert.equal(resetRatiosPure({ ...s4, ratios: { col: 0.65, row: 0.35, rowR: 0.4, cols3: [0.4, 0.3] } }).ratios.col, 0.5);
+  assert.equal(closePanePure(s4, 'p2').mode, 'split-3');
+
+  const pruned = pruneSplitPanesPure(s4, new Set(['a']), new Set(), undefined, true);
+  assert.equal(pruned.panes.length, 3);
+  assert.equal(pruned.mode, 'split-3');
+
+  // 持久化反序列化去重与容错
+  const restored = parseStoredSplitState(JSON.stringify({
+    mode: 'split-2',
+    split2Dir: 'col',
+    panes: [
+      { id: 'p1', target: { kind: 'board' } },
+      { id: 'p2', target: { kind: 'board' } }, // 重复目标应被去重
+      { id: 'p3', target: { kind: 'topic', key: 'a' } },
+    ],
+    focusedPaneId: 'p3',
+    ratios: { col: 0.99, row: 0.12, rowR: 0.5, cols3: [0.33, 0.33] },
+  }));
+  assert.ok(restored);
+  assert.equal(restored.panes.length, 2);
+  assert.equal(restored.ratios.col, 0.7);
+  assert.equal(restored.ratios.row, 0.3);
+  assert.equal(parseStoredSplitPref(JSON.stringify({ lastSplitMode: 'split-3', split2Dir: 'row', ratios: { col: 0.55 } }))?.lastSplitMode, 'split-3');
+});
+
+test('mentionEnv 按 paneId 严格隔离：卸载或广播互不串扰', () => {
+  const env1 = { info: new Map(), summarizer: 'a', canSet: true, setIntegrator: () => undefined, remove: () => undefined };
+  const env2 = { info: new Map(), summarizer: 'b', canSet: false, setIntegrator: () => undefined, remove: () => undefined };
+  setMentionEnv(env1, 'p1');
+  setMentionEnv(env2, 'p2');
+  assert.equal(getMentionEnv('p1').summarizer, 'a');
+  assert.equal(getMentionEnv('p2').summarizer, 'b');
+
+  const got1 = [];
+  const got2 = [];
+  const u1 = onMentionRequest((m) => got1.push(m.key), 'p1');
+  const u2 = onMentionRequest((m) => got2.push(m.key), 'p2');
+  requestMention({ key: 'k1', kind: 'topic', label: 'T1' }, 'p1');
+  assert.deepEqual(got1, ['k1']);
+  assert.deepEqual(got2, [], '向 p1 插 @ 绝不广播到 p2');
+
+  clearMentionEnv('p1');
+  assert.equal(getMentionEnv('p1').summarizer, null);
+  assert.equal(getMentionEnv('p2').summarizer, 'b', '卸载 p1 不清空 p2 环境');
+  clearMentionEnv('p2');
+  u1();
+  u2();
+});
+
+test('三级轮询控量、多窗格节拍合并、快照 diff 按需刷新与切回前台 150ms 错峰补拉', () => {
+  // setPollPages 最紧急胜出
+  assert.equal(pickPollPage(['/topics/a', '/']), 'board');
+  assert.equal(pickPollPage(['/topics/a', '/settings']), 'conv');
+  assert.equal(pickPollPage(['/settings', '/memory']), 'quiet');
+
+  // 三级活跃度间隔
+  assert.equal(panePollInterval('focused', true, false), 1000);
+  assert.equal(panePollInterval('focused', false, false), 2000);
+  assert.equal(panePollInterval('focused', true, true), 2000);
+  assert.equal(panePollInterval('focused', false, true), 5000);
+  assert.equal(panePollInterval('visible', true, false), UNFOCUSED_POLL_MS);
+  assert.ok(UNFOCUSED_POLL_MS >= 2500 && UNFOCUSED_POLL_MS <= 3000);
+  assert.equal(panePollInterval('visible', false, false), false, '非聚焦空闲窗格停定时轮询');
+  assert.equal(panePollInterval('hidden', true, false), false, '隐藏窗格零轮询');
+
+  // 快照 diff 识别变化话题、负责人与管家
+  const prev = makeSnap();
+  const next = makeSnap({
+    topics: prev.topics.map((t) => (t.key === 't-idle' ? { ...t, updated_at: 9999, ver: 2 } : t)),
+  });
+  const diff = changedTopicSignals(prev, next);
+  assert.deepEqual(diff.topicKeys, ['t-idle']);
+  assert.deepEqual(diff.leadProjects, []);
+  assert.equal(diff.butlerChanged, false);
+
+  // 切回前台错峰补拉：聚焦格 0ms，其余可见格按 150ms 递增
+  const plan = planStaggeredRefetch(['q-focus', 'q-bg1', 'q-bg2', 'q-bg3'], (x) => x === 'q-focus');
+  assert.deepEqual(plan, [
+    { item: 'q-focus', delayMs: 0 },
+    { item: 'q-bg1', delayMs: FOREGROUND_STAGGER_MS },
+    { item: 'q-bg2', delayMs: FOREGROUND_STAGGER_MS * 2 },
+    { item: 'q-bg3', delayMs: FOREGROUND_STAGGER_MS * 3 },
+  ]);
+});
+
+test('JumpRail 溢出与宽屏守卫：短对话或窄分屏不画悬空黑横线', () => {
+  assert.equal(shouldShowJumpRail(2, { scrollHeight: 500, clientHeight: 500, clientWidth: 1100 }), false, '无溢出短对话不渲染左侧刻度条');
+  assert.equal(shouldShowJumpRail(2, { scrollHeight: 500 + JUMP_RAIL_MIN_OVERFLOW, clientHeight: 500, clientWidth: 1100 }), false, '轻微误差不渲染');
+  assert.equal(shouldShowJumpRail(4, { scrollHeight: 1600, clientHeight: 600, clientWidth: JUMP_RAIL_MIN_WIDTH - 20 }), false, '窄分屏窗格不渲染以免压正文');
+  assert.equal(shouldShowJumpRail(1, { scrollHeight: 1600, clientHeight: 600, clientWidth: 1100 }), false, '少于 2 条不渲染');
+  assert.equal(shouldShowJumpRail(3, { scrollHeight: 1600, clientHeight: 600, clientWidth: JUMP_RAIL_MIN_WIDTH }), true, '长对话宽屏正常显示');
+});
+
+test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印局部避让守卫', () => {
+  const conv = read('cv/Conversation.tsx');
+  assert.doesNotMatch(conv, /id="a-question"/u, '取消硬编码全局 id="a-question"');
+  assert.match(conv, /data-question-anchor="1"/u);
+  assert.match(conv, /!paneActive \|\| !pageVisible \|\| !topicUnread \|\| !paneFocused/u, 'seen 严格要求聚焦且前屏');
+
+  const feedScroll = read('cv/useFeedScroll.ts');
+  assert.match(feedScroll, /usePageVisible\(\) && paneActive && paneFocused/u, '读游标严格按聚焦门控');
+  assert.match(feedScroll, /!paneFocusedRef\.current/u, '非焦点窗格不强抢滚动条');
+
+  const qs = read('cv/QuickSwitch.tsx');
+  assert.match(qs, /data-testid="qs-split-btn"/u);
+  assert.match(qs, /e\.altKey && !e\.metaKey/u);
+
+  const css = read('cv/split-pane.css');
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/u, 'split-pane.css 禁止裸 hex');
+  assert.doesNotMatch(css, /--badge-lift|--badge-safe|usePlatformBadge/u);
+  assert.doesNotMatch(css, /@media\b/u, 'split-pane.css 不新增 @media 断点，全用 @container pane');
+  assert.match(css, /@layer desktop/u);
+  assert.match(css, /\[data-corner="bottom-right"\][\s\S]*padding-right:\s*var\(--wm-clear\)/u);
+  assert.match(css, /\[data-corner="other"\][\s\S]*padding-right:\s*0/u);
+  assert.match(css, /\.side\.a-side\.mini\.split-mini[\s\S]*width:\s*52px/u);
+});

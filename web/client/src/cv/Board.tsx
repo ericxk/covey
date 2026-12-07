@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
+import { usePaneNavigate } from './PaneContext';
 import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Play } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
@@ -77,7 +78,7 @@ const GroupTag: React.FC<{ t: SnapshotTopic }> = ({ t }) =>
 /** 话题、管家、负责人的“要你处理”卡：等你、停住了、可能卡住。一张卡最多一个主按钮。
  * 等你：管家的题只能在飞书里答（Covey 不收网页替管家答），负责人的题在它的话题页答；停住了：按钮照 v33 的 failure 画，点了发 recover */
 const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotResponse; q?: QuestionView }> = ({ t, tone, snap, q }) => {
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
   // 手机上快速答题先选后交：点选项只是选中，选中后卡底出来「提交所选」，点它才发出去（单手上下滑看板时误碰一下不会直接替你答了）
@@ -263,7 +264,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
 
 /** 护栏停住的专项（T647 P0-3，docs/ui.md 2.2）：红色“停住了 · 原因”和「继续」（发 reopen，同飞书停住卡的继续），算进要你处理 */
 const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const op = useOutboxOp();
   const base: string = `/projects/${encodeURIComponent(p.key)}`;
   return (
@@ -323,7 +324,7 @@ const BoardLeadLivePanel: React.FC<{ topic: SnapshotTopic; open: boolean }> = ({
 
 /** 话题行 topic_row（在做，含排队与在跑、排队或等你的专项负责人）：状态点、头像、标题和一行“现在”，右边预计、步骤格和步数 */
 const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlySet<string> }> = ({ t, p, qKeys }) => {
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
   const now: number = useTick(30000);
@@ -429,7 +430,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
 
 /** 有结果没看：一行，右边「记为看过」。点了先乐观记为看过（sendOp.sendQuiet），这一行跟着从“有结果没看”里拿掉，Covey 没办成再回来 */
 const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const qc = useQueryClient();
   const [seen, setSeen] = useState<boolean>(false);
   const line: string = t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';

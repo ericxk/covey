@@ -2,6 +2,7 @@ import React, { useEffect } from 'react';
 import type { SayDelivery } from '@shared/api.interface';
 import { enterAction, lineBreak, listEnter, listIndent, type TextEdit } from './composerText';
 import type { ComposerRoute } from './Composer';
+import { usePaneFocused } from './PaneContext';
 
 /**
  * 输入框的按键：Enter 发送、⌘/Ctrl+Enter 按需排到下一轮、Shift+Enter 换行，列表里续下一项、Tab 缩进；
@@ -18,15 +19,16 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = fa
   change: (v: string) => void;
   fromShown: (v: string) => string;
 }): (e: React.KeyboardEvent<HTMLTextAreaElement>) => void {
-  // 放大时 Esc 收回：焦点在放大钮、预览上也算
+  const paneFocused: boolean = usePaneFocused();
+  // 放大时 Esc 收回：仅当前聚焦窗格生效，避免影响其他分屏窗格
   useEffect(() => {
-    if (!big) return undefined;
+    if (!big || !paneFocused) return undefined;
     const esc = (e: KeyboardEvent): void => {
       if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) setBig(false);
     };
     document.addEventListener('keydown', esc);
     return () => document.removeEventListener('keydown', esc);
-  }, [big]);
+  }, [big, paneFocused, setBig]);
   const apply = (r: TextEdit | null, e: React.KeyboardEvent): boolean => {
     if (!r) return false;
     e.preventDefault();

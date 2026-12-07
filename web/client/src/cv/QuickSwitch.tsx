@@ -5,9 +5,10 @@ import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } fro
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowRight, Clock, FileText, FolderKanban, History, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
+import { ArrowRight, Clock, Columns2, FileText, FolderKanban, History, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
 import type { SearchResult, SnapshotProject } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, useMemoryIndex, useSearchResult, useSnapshot } from '@client/src/hooks/use-workbench';
 import { codeHref, hrefIn, KIND_WORD, kindOf } from './memoryCenter';
 import { flatItems, moveIndex, parseAtScope, quickSections, type QuickItem, type QuickScope, type QuickSection } from './quickSwitch';
@@ -18,7 +19,8 @@ import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { useBackgroundInert } from './bgInert';
-import { isMacPlatform } from './workTabs';
+import { isMacPlatform, openWorkTabPermanent } from './workTabs';
+import { focusedPaneOf, openTargetInNewSplit, openTargetInPane, paneTargetPath, parsePaneTarget, targetToWorkTab } from './splitLayout';
 import './quickswitch.css';
 
 /* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它；支持可选初始作用域 */
@@ -213,6 +215,7 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
 const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => void }> = ({ startScope, onClose }) => {
   const nav = useNavigate();
   const qc = useQueryClient();
+  const desktop: boolean = useIsDesktop();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const qs = useQuickSwitchSearch(startScope, true);
   const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, items, terms, waiting, server, hasButler, projects } = qs;
@@ -238,11 +241,41 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const go = (it: QuickItem | undefined): void => {
     if (!it) return;
     onClose(false);
+    if (desktop) {
+      const target = parsePaneTarget(it.to);
+      if (target) {
+        const wt = targetToWorkTab(target);
+        if (wt) openWorkTabPermanent(wt);
+        const { state: nextState } = openTargetInPane(target);
+        void nav(paneTargetPath(focusedPaneOf(nextState).target));
+        return;
+      }
+    }
     nav(it.to);
+  };
+
+  const goSplit = (it: QuickItem | undefined): void => {
+    if (!it || !desktop) return;
+    const target = parsePaneTarget(it.to);
+    if (!target) {
+      go(it);
+      return;
+    }
+    onClose(false);
+    const wt = targetToWorkTab(target);
+    if (wt) openWorkTabPermanent(wt);
+    const nextState = openTargetInNewSplit(target);
+    void nav(paneTargetPath(focusedPaneOf(nextState).target));
   };
 
   const onDialogKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
     if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/u.test(e.key)) {
       e.preventDefault();
       e.stopPropagation();
@@ -287,6 +320,10 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     if ((e.metaKey || e.ctrlKey) && effectiveQ) {
       onClose(false);
       nav(`/search?q=${encodeURIComponent(effectiveQ)}`);
+      return;
+    }
+    if (desktop && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
+      goSplit(items[pick]);
       return;
     }
     go(items[pick]);
@@ -397,6 +434,23 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                       {it.fetch ? <span className="qs-fetch">取回</span> : null}
                       {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
                     </span>
+                    {desktop && it.kind !== 'all' && parsePaneTarget(it.to) ? (
+                      <button
+                        type="button"
+                        className="qs-split-btn"
+                        data-testid="qs-split-btn"
+                        aria-label={`分屏打开 ${it.title}`}
+                        title={`在分屏中打开（${mac ? '⌥回车' : 'Alt+回车'}）`}
+                        onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
+                        onClick={(e: React.MouseEvent) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          goSplit(it);
+                        }}
+                      >
+                        <Columns2 aria-hidden="true" />
+                      </button>
+                    ) : null}
                     {n === pick ? <ArrowRight className="qs-go" aria-hidden="true" /> : null}
                   </div>
                 );
@@ -408,6 +462,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
         <div className="qs-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
           <span><kbd>回车</kbd> 打开</span>
+          {desktop ? <span><kbd>{mac ? '⌥' : 'Alt'}</kbd><kbd>回车</kbd> 分屏</span> : null}
           <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>1–9</kbd> 直达</span>
           <span><kbd>{mac ? '⌘' : 'Ctrl'}</kbd><kbd>回车</kbd> 全部结果</span>
           <span className="qs-state" aria-live="polite">{waiting ? <><Clock aria-hidden="true" />在搜对话与归档…</> : server?.more ? '对话只列了最近的会话' : ''}</span>
@@ -440,7 +495,15 @@ export const QuickSwitch: React.FC = () => {
     }
     const el: HTMLElement | null = back.current;
     back.current = null;
-    if (restore.current && el && document.contains(el)) el.focus({ preventScroll: true });
+    if (restore.current) {
+      const focusedPane: HTMLElement | null = document.querySelector<HTMLElement>('.sp-stage > .kp[data-pane-focused="1"]:not(.kp-off)');
+      if (el && document.contains(el) && (!focusedPane || focusedPane.contains(el) || !el.closest('.sp-stage'))) {
+        el.focus({ preventScroll: true });
+      } else if (focusedPane) {
+        const composer: HTMLElement | null = focusedPane.querySelector<HTMLElement>('[contenteditable="true"], textarea, input, button');
+        composer?.focus({ preventScroll: true });
+      }
+    }
     restore.current = true;
     return undefined;
   }, [open]);

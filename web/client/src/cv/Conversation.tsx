@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation, useNavigate } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
+import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, OutboxView, QueuedJobView, QuestionView, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
@@ -229,13 +230,15 @@ export const Conversation: React.FC<{
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
   });
   const pageVisible: boolean = usePageVisible();
+  const paneFocused: boolean = usePaneFocused();
+  const paneRoot = usePaneRootRef();
   const seenSig: string = topic ? seenToken(topic) : '';
   const topicUnread: boolean = Boolean(topicView?.unreadResult);
   useEffect(() => {
-    if (butler || !paneActive || !pageVisible || !topicUnread || !topic || topic.kind !== 'topic' || !topicAllows(topic, 'seen')) return;
+    if (butler || !paneActive || !pageVisible || !topicUnread || !paneFocused || !topic || topic.kind !== 'topic' || !topicAllows(topic, 'seen')) return;
     if (!markSeenSent(topicKey, seenSig)) return;
     sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: topicKey, payload: {} });
-  }, [butler, paneActive, pageVisible, topicUnread, topic, seenSig, topicKey, qc]);
+  }, [butler, paneActive, paneFocused, pageVisible, topicUnread, topic, seenSig, topicKey, qc]);
 
   // 分组：你说的几句 + 回答（cv/collab.ts groupTurns）
   const rows: TurnView[] = useMemo(() => (room ? turns : topicRows(turns, collabs, topicKey)), [room, turns, collabs, topicKey]);
@@ -325,7 +328,7 @@ export const Conversation: React.FC<{
     : room?.lead && !butler && isLeadTopic(topic)
       ? <ConfigBar topic={topic} workspace={tq.data?.topic.workspace ?? ''} busy={leadBusy} />
       : undefined;
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const leadSwitch = (key: string): (() => void) | undefined => {
     const t: SnapshotTopic | undefined = turnTopic(key);
     if (room?.lead || !isLeadTopic(t) || !t?.project_key) return undefined;
@@ -447,7 +450,7 @@ export const Conversation: React.FC<{
     }
     form.nudge();
     window.requestAnimationFrame(() => {
-      const panel: HTMLElement | null = document.getElementById('a-question');
+      const panel: HTMLElement | null = askEl.current ?? paneRoot.current?.querySelector<HTMLElement>('[data-question-anchor="1"]') ?? null;
       (panel?.querySelector<HTMLElement>('[data-missing="1"]') ?? panel)?.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
     });
     if (form.missing) toast.message(`还差 ${form.missing} 题没答：答完，或写一句补充说明再提交`);
@@ -555,7 +558,7 @@ export const Conversation: React.FC<{
                     onQuote={room ? stableQuote : undefined}
                     onPutQuote={stablePutQuote}
                     onReplyCollab={stableReplyCollab}
-                    onAnswerHere={askingLeadKey ? toQuestion : undefined}
+                    onAnswerHere={askingLeadKey ? () => scrollPaneToQuestion(paneRoot.current) : undefined}
                     askingLeadKey={askingLeadKey}
                   />
                 </React.Fragment>
@@ -582,7 +585,7 @@ export const Conversation: React.FC<{
                     onQuote={room ? stableQuote : undefined}
                     onPutQuote={stablePutQuote}
                     onReplyCollab={stableReplyCollab}
-                    onAnswerHere={askingLeadKey ? toQuestion : undefined}
+                    onAnswerHere={askingLeadKey ? () => scrollPaneToQuestion(paneRoot.current) : undefined}
                     askingLeadKey={askingLeadKey}
                   />
                 </React.Fragment>
@@ -698,7 +701,7 @@ export const Conversation: React.FC<{
             </div>
           ) : null}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
-            <div id="a-question" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
+            <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} readonly={!!readonly} />
             </div>
           ) : null}
@@ -707,7 +710,7 @@ export const Conversation: React.FC<{
       </div>
       {showAskJump && asking ? (
         <div className="ask-jump-wrap" role="region" aria-label="待答问题快捷跳转">
-          <button type="button" className="ask-jump" onClick={toQuestion} data-testid="lead-ask-jump">
+          <button type="button" className="ask-jump" onClick={() => toQuestion(paneRoot.current)} data-testid="lead-ask-jump">
             <Dot tone="waiting" />
             <span className="ask-jump-l">等你</span>
             <span className="ask-jump-q">{askBand(asking).head}</span>

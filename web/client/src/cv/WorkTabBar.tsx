@@ -29,6 +29,7 @@ import {
   promoteWorkTab,
   pruneWorkTabs,
   reorderWorkTabs,
+  replaceWorkTabs,
   syncRouteToWorkTabs,
   tabId,
   tabPath,
@@ -37,6 +38,24 @@ import {
   useWorkTabs,
   type WorkTab,
 } from './workTabs';
+import {
+  closeSplitPane,
+  focusedPaneOf,
+  matchSplitShortcut,
+  moveFocusByDirection,
+  paneTargetId,
+  paneTargetPath,
+  setSplitMode,
+  syncCloseTabToSplit,
+  toggleMaximizeSplitPane,
+  useSplitLayout,
+  useSplitViewport,
+  visiblePanesOf,
+  workTabToTarget,
+  type PaneSlot,
+  type SplitLayoutState,
+} from './splitLayout';
+import { SplitSwitcher, startSplitPointerDrag } from './SplitChrome';
 
 type TabMenuState =
   | { kind: 'bar'; trigger: RectBox }
@@ -66,6 +85,8 @@ export const WorkTabBar: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [live, snap]);
   const tabs: readonly WorkTab[] = useWorkTabs();
+  const split: SplitLayoutState = useSplitLayout();
+  const { viewportWidth, stageWidth } = useSplitViewport();
   const stripRef = useRef<HTMLDivElement>(null);
   const menuBtnRef = useRef<HTMLButtonElement>(null);
   const menuPopRef = useRef<HTMLDivElement>(null);
@@ -101,6 +122,29 @@ export const WorkTabBar: React.FC = () => {
   const active: WorkTab | null = parseWorkRoute(loc.pathname);
   const activeId: string = active ? tabId(active) : '';
   const fetchingTopicKey: string = active?.type === 'topic' && fetchWanted(loc.search) ? active.key : '';
+
+  const visiblePanes: PaneSlot[] = useMemo(() => visiblePanesOf(split, viewportWidth), [split, viewportWidth]);
+  const inSplitView: boolean = visiblePanes.length > 1;
+  const paneBadgeMap = useMemo(() => {
+    const m = new Map<string, { index: number; focused: boolean }>();
+    if (!inSplitView) return m;
+    visiblePanes.forEach((p: PaneSlot, idx: number) => {
+      m.set(paneTargetId(p.target), { index: idx + 1, focused: p.id === split.focusedPaneId });
+    });
+    return m;
+  }, [inSplitView, visiblePanes, split.focusedPaneId]);
+
+  const closeTabSynced = useCallback((tb: WorkTab): void => {
+    if (split.mode !== 'single' || split.panes.length > 1) {
+      const res = syncCloseTabToSplit(tabs, tb);
+      replaceWorkTabs(res.nextTabs);
+      const nextUrl: string = paneTargetPath(focusedPaneOf(res.state).target);
+      if (nextUrl !== `${loc.pathname}${loc.search}`) void nav(nextUrl);
+      return;
+    }
+    const next: string | null = closeWorkTab(tb, loc.pathname);
+    if (next) void nav(next);
+  }, [split.mode, split.panes.length, tabs, loc.pathname, loc.search, nav]);
 
   // 只在收到线上快照后再清理失效标签：冷启动本地缓存只保留部分话题，拿缓存裁剪会误删仍在的工作标签
   useEffect(() => {
@@ -156,24 +200,45 @@ export const WorkTabBar: React.FC = () => {
     setAltHeld(false);
   }, [loc.pathname]);
 
-  // 类浏览器快捷键：Ctrl+Tab / Ctrl+Shift+Tab、Cmd+1..9（macOS）、Option/Alt+1..9、Option+[ / ]、Option+W（输入框与组字态豁免）
+  // 类浏览器快捷键与分屏快捷键（全部基于物理键码，输入框与组字态严格豁免）
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
+      const splitAct = matchSplitShortcut(e, editing);
+      if (splitAct) {
+        e.preventDefault();
+        if (splitAct.type === 'mode') {
+          const next = setSplitMode(splitAct.mode, tabs, snap, { live });
+          void nav(paneTargetPath(focusedPaneOf(next).target));
+        } else if (splitAct.type === 'toggle-split-2') {
+          const nextMode = split.mode === 'single' ? 'split-2' : 'single';
+          const next = setSplitMode(nextMode, tabs, snap, { live });
+          void nav(paneTargetPath(focusedPaneOf(next).target));
+        } else if (splitAct.type === 'focus-dir') {
+          const next = moveFocusByDirection(splitAct.dir);
+          void nav(paneTargetPath(focusedPaneOf(next).target));
+        } else if (splitAct.type === 'toggle-maximize') {
+          const next = toggleMaximizeSplitPane();
+          void nav(paneTargetPath(focusedPaneOf(next).target));
+        } else if (splitAct.type === 'close-pane') {
+          const next = closeSplitPane(split.focusedPaneId);
+          void nav(paneTargetPath(focusedPaneOf(next).target));
+        }
+        return;
+      }
       const act = matchTabShortcut(e, tabs, activeId, mac, editing);
       if (!act) return;
       e.preventDefault();
       if (act.type === 'switch') {
         void nav(tabPath(act.tab));
       } else {
-        const next: string | null = closeWorkTab(act.tab, loc.pathname);
-        if (next) void nav(next);
+        closeTabSynced(act.tab);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tabs, activeId, loc.pathname, nav, mac]);
+  }, [tabs, activeId, loc.pathname, nav, mac, snap, live, split.mode, split.focusedPaneId, closeTabSynced]);
 
   // 左右溢出微渐隐状态同步
   const syncFade = useCallback((): void => {
@@ -266,8 +331,7 @@ export const WorkTabBar: React.FC = () => {
     e.stopPropagation();
     cancelPendingGo();
     clearIntent();
-    const next: string | null = closeWorkTab(tb, loc.pathname);
-    if (next) void nav(next);
+    closeTabSynced(tb);
   };
 
   // 双击预览标签原地转正为常驻签；双击常驻签不做关闭，避免误关正在看的工作页
@@ -281,36 +345,61 @@ export const WorkTabBar: React.FC = () => {
     }
   };
 
-  // 类浏览器指针横向拖拽换位（6px 阈值防误触，绝不越过最左固定的「看板」，不与单击/双击/中键打架）
-  const onTabPointerDown = (tb: WorkTab, e: React.PointerEvent<HTMLDivElement>): void => {
+  // 类浏览器指针横向拖拽换位 + 下拉出顶栏停靠到分屏边缘热区（6px 阈值防误触，绝不越过最左「看板」）
+  const onTabPointerDown = (tb: WorkTab, tabLabel: string, e: React.PointerEvent<HTMLDivElement>): void => {
     if (e.button !== 0) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('.wt-x')) return;
     const id: string = tabId(tb);
 
     const startX: number = e.clientX;
+    const startY: number = e.clientY;
     const grabOffset: number = startX - e.currentTarget.getBoundingClientRect().left;
     let curDx: number = 0;
     let lastClientX: number = startX;
     let dragging: boolean = false;
+    let dockSession: ReturnType<typeof startSplitPointerDrag> | null = null;
     let lastSwapAt: number = 0;
 
     const onMove = (ev: PointerEvent): void => {
       const strip: HTMLDivElement | null = stripRef.current;
       if (!strip) return;
       lastClientX = ev.clientX;
-      if (!dragging) {
-        if (Math.abs(ev.clientX - startX) < DRAG_THRESHOLD) return;
-        dragging = true;
+      const stripRect: DOMRect = strip.getBoundingClientRect();
+
+      if (!dragging && !dockSession) {
+        if (Math.hypot(ev.clientX - startX, ev.clientY - startY) < DRAG_THRESHOLD) return;
         suppressClickRef.current = true;
         cancelPendingGo();
         clearIntent();
         setMenu(null);
       }
 
+      // 下拉超过标签栏底沿 14px 进入分屏边缘停靠模式
+      if (ev.clientY > stripRect.bottom + 14) {
+        if (!dockSession) {
+          dragging = false;
+          setDrag(null);
+          dockSession = startSplitPointerDrag({
+            target: workTabToTarget(tb),
+            label: tabLabel,
+            startX,
+            startY,
+            onCommitUrl: (u: string) => { void nav(u); },
+          });
+        }
+        dockSession.move(ev.clientX, ev.clientY);
+        return;
+      }
+
+      if (dockSession) {
+        dockSession.move(ev.clientX, ev.clientY);
+        return;
+      }
+
+      dragging = true;
       const curEl: HTMLElement | null = strip.querySelector<HTMLElement>(`[data-tab-id="${CSS.escape(id)}"]`);
       if (!curEl) return;
-      const stripRect: DOMRect = strip.getBoundingClientRect();
       const elRect: DOMRect = curEl.getBoundingClientRect();
       // 拖到边缘自动轻推横滚
       if (ev.clientX < stripRect.left + 24 && strip.scrollLeft > 0) {
@@ -363,11 +452,15 @@ export const WorkTabBar: React.FC = () => {
       setDrag({ id, dx: clampedDx });
     };
 
-    const finish = (): void => {
+    const finish = (ev: PointerEvent): void => {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', finish);
       window.removeEventListener('pointercancel', finish);
-      if (dragging) {
+      if (dockSession) {
+        dockSession.finish(ev.type === 'pointercancel');
+        dockSession = null;
+      }
+      if (dragging || suppressClickRef.current) {
         setDrag(null);
         window.setTimeout(() => {
           suppressClickRef.current = false;
@@ -408,6 +501,7 @@ export const WorkTabBar: React.FC = () => {
     setMenu({ kind: 'bar', trigger: { left: r.left, right: r.right, top: r.top, bottom: r.bottom } });
   };
 
+  const boardPaneBadge = paneBadgeMap.get('board');
   const onBoard: boolean = loc.pathname === '/';
   const keepClick = (e: React.MouseEvent): void => {
     if (e.button === 0) e.preventDefault();
@@ -442,7 +536,7 @@ export const WorkTabBar: React.FC = () => {
     >
       <Link
         to="/"
-        className={`wt-home${onBoard ? ' on' : ''}`}
+        className={`wt-home${onBoard ? ' on' : ''}${boardPaneBadge ? ' in-pane' : ''}${boardPaneBadge?.focused ? ' in-pane-focus' : ''}`}
         title="返回看板"
         draggable={false}
         onMouseDown={keepClick}
@@ -451,6 +545,7 @@ export const WorkTabBar: React.FC = () => {
       >
         <LayoutDashboard aria-hidden="true" />
         <span>看板</span>
+        {boardPaneBadge ? <span className="wt-pidx" data-testid="wt-pane-badge-board">{boardPaneBadge.index}</span> : null}
       </Link>
       <div className={`wt-strip-wrap${fade.left ? ' fade-l' : ''}${fade.right ? ' fade-r' : ''}`}>
         <div className="wt-strip" ref={stripRef} role="tablist" aria-label="已打开的话题与专项">
@@ -458,6 +553,7 @@ export const WorkTabBar: React.FC = () => {
             const id: string = tabId(tb);
             const to: string = tabPath(tb);
             const isOn: boolean = id === activeId;
+            const paneBadge = paneBadgeMap.get(id);
             const isPreview: boolean = Boolean(tb.preview);
             const isDragging: boolean = drag?.id === id;
             const shortcut: string = tabShortcutHint(idx, tabs.length, mac);
@@ -481,8 +577,8 @@ export const WorkTabBar: React.FC = () => {
                   role="tab"
                   aria-selected={isOn}
                   style={dragStyle}
-                  className={`wt-tab${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
-                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
+                  className={`wt-tab${isOn ? ' on' : ''}${paneBadge ? ' in-pane' : ''}${paneBadge?.focused ? ' in-pane-focus' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, '管家', e)}
                   onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                   onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
                 >
@@ -504,6 +600,7 @@ export const WorkTabBar: React.FC = () => {
                     </span>
                     {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                     <span className="wt-lbl">管家</span>
+                    {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
                   </Link>
                   <button
                     type="button"
@@ -536,8 +633,8 @@ export const WorkTabBar: React.FC = () => {
                   role="tab"
                   aria-selected={isOn}
                   style={dragStyle}
-                  className={`wt-tab${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
-                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
+                  className={`wt-tab${isOn ? ' on' : ''}${paneBadge ? ' in-pane' : ''}${paneBadge?.focused ? ' in-pane-focus' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, title, e)}
                   onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                   onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
                 >
@@ -559,6 +656,7 @@ export const WorkTabBar: React.FC = () => {
                     </span>
                     {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                     <span className="wt-lbl">{title}</span>
+                    {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
                   </Link>
                   <button
                     type="button"
@@ -589,8 +687,8 @@ export const WorkTabBar: React.FC = () => {
                 role="tab"
                 aria-selected={isOn}
                 style={dragStyle}
-                className={`wt-tab${isOn ? ' on' : ''}${isPreview ? ' is-preview' : ''}${tView?.unreadResult ? ' unseen' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
-                onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, e)}
+                className={`wt-tab${isOn ? ' on' : ''}${paneBadge ? ' in-pane' : ''}${paneBadge?.focused ? ' in-pane-focus' : ''}${isPreview ? ' is-preview' : ''}${tView?.unreadResult ? ' unseen' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, code ? `${code} ${label}` : label, e)}
                 onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
                 onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
               >
@@ -611,6 +709,7 @@ export const WorkTabBar: React.FC = () => {
                   {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                   {code ? <span className="wt-code">{code}</span> : null}
                   <span className="wt-lbl">{label}</span>
+                  {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
                 </Link>
                 <button
                   type="button"
@@ -650,6 +749,15 @@ export const WorkTabBar: React.FC = () => {
           <MoreHorizontal aria-hidden="true" />
         </button>
       ) : null}
+      <SplitSwitcher
+        state={split}
+        viewportWidth={viewportWidth}
+        stageWidth={stageWidth}
+        tabs={tabs}
+        snap={snap}
+        live={live}
+        onSyncUrl={(url: string) => { void nav(url); }}
+      />
       {menu && menuBox
         ? createPortal(
             <div
@@ -673,9 +781,8 @@ export const WorkTabBar: React.FC = () => {
                   className="wt-mi"
                   data-testid="wt-mi-close"
                   onClick={() => {
-                    const next: string | null = closeWorkTab(menu.tab, loc.pathname);
                     setMenu(null);
-                    if (next) void nav(next);
+                    closeTabSynced(menu.tab);
                   }}
                 >
                   关闭标签

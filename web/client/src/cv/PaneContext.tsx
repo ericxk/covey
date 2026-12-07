@@ -1,0 +1,99 @@
+/**
+ * 分屏窗格上下文与隔离路由 / 导航 Hook：
+ * - 单屏与手机端默认使用 fallback（聚焦态 = true，直通 react-router）；
+ * - 分屏态由 KeepAlivePool 为每个窗格注入独立 paneId、聚焦状态、位置与窗格内导航，
+ *   并在当前窗格根节点作用域内执行滚动定位与元素查询，彻底消除全局 DOM 单例冲突。
+ */
+import React, { createContext, useCallback, useContext } from 'react';
+import { useLocation, useNavigate, type Location, type NavigateOptions, type To } from 'react-router-dom';
+import type { PaneCorner, PaneTarget } from './splitLayout';
+import { scrollBehavior } from './scrollMotion';
+
+export interface PaneContextValue {
+  /** 窗格稳定标识（单屏默认 'main'，分屏为 'p1'..'p4'） */
+  paneId: string;
+  /** 窗格在当前可见分屏中的 1-based 序号（单屏为 1） */
+  paneIndex: number;
+  /** 当前窗格是否处于多窗格分屏模式 */
+  inSplit: boolean;
+  /** 是否为当前聚焦窗格（非聚焦可见窗格为 false，屏蔽 Esc / 自动已读 / 强抢滚动） */
+  isFocused: boolean;
+  /** 是否在当前屏幕中可见（与 KeepAlivePool 保活显隐一致） */
+  isVisible: boolean;
+  /** 是否为当前屏幕唯一的右下角叶子窗格（托管态水印避让依据） */
+  corner: PaneCorner;
+  /** 当前窗格根节点 DOM 引用（供 data-question-anchor 等窗格内查询） */
+  paneRootRef: React.RefObject<HTMLDivElement | null>;
+  /** 在本窗格内导航（若提供，切路由仅更新本窗格并在聚焦时同步地址栏） */
+  navigateInPane?: (to: To | number, options?: NavigateOptions) => void;
+  /** 将目标直接送到分屏（Option+点击 / ⌘K 送分屏） */
+  openInSplit?: (target: PaneTarget) => void;
+}
+
+const DEFAULT_REF: React.RefObject<HTMLDivElement | null> = { current: null };
+
+export const DEFAULT_PANE_CONTEXT: PaneContextValue = {
+  paneId: 'main',
+  paneIndex: 1,
+  inSplit: false,
+  isFocused: true,
+  isVisible: true,
+  corner: 'bottom-right',
+  paneRootRef: DEFAULT_REF,
+};
+
+export const PaneContext = createContext<PaneContextValue>(DEFAULT_PANE_CONTEXT);
+
+export const usePaneContext = (): PaneContextValue => useContext(PaneContext);
+
+export const usePaneId = (): string => useContext(PaneContext).paneId;
+
+export const usePaneFocused = (): boolean => useContext(PaneContext).isFocused;
+
+export const usePaneInSplit = (): boolean => useContext(PaneContext).inSplit;
+
+export const usePaneRootRef = (): React.RefObject<HTMLDivElement | null> => useContext(PaneContext).paneRootRef;
+
+/** 窗格隔离的 location：由于 KeepAlivePool 为每个窗格包了独立的 UNSAFE_LocationContext，直接返回本窗格路由位置 */
+export const usePaneLocation = (): Location => useLocation();
+
+/** 窗格隔离的 navigate：在分屏内优先调用窗格局部导航，单屏与手机端直接透传 react-router navigate */
+export function usePaneNavigate(): (to: To | number, options?: NavigateOptions) => void {
+  const routerNav = useNavigate();
+  const { navigateInPane } = useContext(PaneContext);
+  return useCallback(
+    (to: To | number, options?: NavigateOptions): void => {
+      if (navigateInPane) {
+        navigateInPane(to, options);
+        return;
+      }
+      if (typeof to === 'number') {
+        void routerNav(to);
+      } else {
+        void routerNav(to, options);
+      }
+    },
+    [navigateInPane, routerNav],
+  );
+}
+
+/** 在指定窗格根节点内查找待答问题锚点并平滑滚到视野中央（替代全局 #a-question） */
+export function scrollPaneToQuestion(root?: ParentNode | null): boolean {
+  const scope: ParentNode | null = root ?? (typeof document !== 'undefined' ? document : null);
+  if (!scope) return false;
+  const el: HTMLElement | null = scope.querySelector<HTMLElement>('[data-question-anchor="1"]');
+  if (!el) return false;
+  el.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+  return true;
+}
+
+/** 在指定窗格根节点内查找最后一个恢复操作按钮区并平滑滚入视野 */
+export function scrollPaneToRecover(root?: ParentNode | null): boolean {
+  const scope: ParentNode | null = root ?? (typeof document !== 'undefined' ? document : null);
+  if (!scope) return false;
+  const nodes: NodeListOf<HTMLElement> = scope.querySelectorAll<HTMLElement>('.rc-btns');
+  const last: HTMLElement | undefined = nodes.length ? nodes[nodes.length - 1] : undefined;
+  if (!last) return false;
+  last.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+  return true;
+}

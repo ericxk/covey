@@ -5,7 +5,7 @@ import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fet
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
 import { bootEntry, validBootSync, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
 import {
-  calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, isSnapshot, mergeSnapshot, pagePollMs, planSnapshot, pollPage, revEpochConflict,
+  FOREGROUND_STAGGER_MS, calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, changedTopicSignals, isFocusedQueryKey, isSnapshot, mergeSnapshot, pagePollMs, pickPollPage, planSnapshot, planStaggeredRefetch, revEpochConflict,
   type Calib, type PollPage,
 } from '@client/src/data/snapshotMerge';
 import { setSyncedAt } from '@client/src/lib/syncMeta';
@@ -13,7 +13,9 @@ import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
-import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, projectKey } from './query-shared';
+import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, projectKey, roomKey, turnsKey } from './query-shared';
+
+export { FOREGROUND_STAGGER_MS, planStaggeredRefetch };
 
 /** 当前登录的人（头像用）；取不到就是 null，页面画中性图标 */
 export const useMe = () =>
@@ -195,6 +197,13 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   // 专项有改动（增量里带回来了，或整份时 updated_at、记忆条数、文件份数变了）：开着的专项页重取一次详情（T1089 回归 B）。
   // 只失效 active 的：没开着专项页时一个请求也不发，静置流量不变
   if (isCompactSnap()) for (const k of changedProjects(prev, res)) void qc.invalidateQueries({ queryKey: projectKey(k), refetchType: 'active' }, no);
+  // 分屏非聚焦空闲窗格停定时轮询：当全局快照发现对应话题/负责人/管家有新变化时，按需触发该可见窗格补拉一次
+  if (prev) {
+    const diff = changedTopicSignals(prev, out);
+    for (const k of diff.topicKeys) void qc.invalidateQueries({ queryKey: turnsKey(k), refetchType: 'active' }, no);
+    for (const pk of diff.leadProjects) void qc.invalidateQueries({ queryKey: roomKey(pk), refetchType: 'active' }, no);
+    if (diff.butlerChanged) void qc.invalidateQueries({ queryKey: roomKey(null), refetchType: 'active' }, no);
+  }
   const { cursor: _cursor, ...data } = out;
   // 先用原始服务端快照驱动 pendingOps 收敛，再更新编号索引；视图叠加留到 useSnapshot 读取前执行
   pendingOps.reconcileSnapshot(data);
@@ -211,11 +220,15 @@ let unwatch: (() => void) | null = null;
 
 let touchedAt: number = Date.now();
 
-/** 现在在哪类页（Shell 在路由变化时告诉这里，快照按它分级节拍） */
+/** 现在在哪类页（Shell 在路由/分屏变化时告诉这里，快照按最紧急窗格分级节拍） */
 let page: PollPage = 'board';
 
+export const setPollPages = (visiblePages: readonly string[]): void => {
+  page = pickPollPage(visiblePages);
+};
+
 export const setPollPath = (pathname: string): void => {
-  page = pollPage(pathname);
+  setPollPages([pathname]);
 };
 
 /** 取数一律“上一次还没回来就跳过”，不取消在途的请求（同 cv/sendOp.ts） */
@@ -225,13 +238,43 @@ export function watchPage(qc: QueryClient): () => void {
   watchers += 1;
   if (watchers === 1 && typeof document !== 'undefined') {
     pageUnloading = false;
+    const staggerTimers = new Set<number>();
+    const clearStagger = (): void => {
+      for (const id of staggerTimers) window.clearTimeout(id);
+      staggerTimers.clear();
+    };
     const pull = (): void => {
+      clearStagger();
       void qc.refetchQueries({ queryKey: SNAPSHOT_KEY, type: 'active' }, no);
-      void qc.refetchQueries({ queryKey: ['turns'], type: 'active' }, no);
-      void qc.refetchQueries({ queryKey: ROOM_KEY, type: 'active' }, no);
+      const cache = typeof qc.getQueryCache === 'function' ? qc.getQueryCache() : null;
+      const activeConvQueries = cache
+        ? [
+            ...cache.findAll({ queryKey: ['turns'], type: 'active' }),
+            ...cache.findAll({ queryKey: ROOM_KEY, type: 'active' }),
+          ]
+        : [];
+      if (activeConvQueries.length <= 1) {
+        void qc.refetchQueries({ queryKey: ['turns'], type: 'active' }, no);
+        void qc.refetchQueries({ queryKey: ROOM_KEY, type: 'active' }, no);
+        return;
+      }
+      const plan = planStaggeredRefetch(activeConvQueries, (q) => isFocusedQueryKey(q.queryKey), FOREGROUND_STAGGER_MS);
+      for (const step of plan) {
+        if (step.delayMs <= 0) {
+          void qc.refetchQueries({ queryKey: step.item.queryKey, exact: true, type: 'active' }, no);
+        } else {
+          const timer: number = window.setTimeout(() => {
+            staggerTimers.delete(timer);
+            if (document.visibilityState === 'hidden') return;
+            void qc.refetchQueries({ queryKey: step.item.queryKey, exact: true, type: 'active' }, no);
+          }, step.delayMs);
+          staggerTimers.add(timer);
+        }
+      }
     };
     const onVisibility = (): void => {
       if (document.visibilityState === 'hidden') {
+        clearStagger();
         calib = calibHidden(calib, Date.now());
         return;
       }
@@ -272,6 +315,7 @@ export function watchPage(qc: QueryClient): () => void {
     document.addEventListener('keydown', onTouch, opts);
     document.addEventListener('wheel', onTouch, opts);
     unwatch = (): void => {
+      clearStagger();
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('online', onOnline);
       window.removeEventListener('offline', onOffline);

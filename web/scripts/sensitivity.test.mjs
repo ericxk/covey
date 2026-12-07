@@ -138,7 +138,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
   const shell = shellSrc();
-  assert.match(shell, /<KeepAlivePool specs=\{desktop \? KEEP_DESKTOP : KEEP_PHONE\} dynamic=\{dynamicKeep\} location=\{loc\} how=\{how\} fallback=\{<Outlet \/>\} \/>/u);
+  assert.match(shell, /<KeepAlivePool[\s\S]*?specs=\{desktop \? KEEP_DESKTOP : KEEP_PHONE\}[\s\S]*?dynamic=\{dynamicKeep\}[\s\S]*?location=\{loc\}[\s\S]*?how=\{how\}[\s\S]*?fallback=\{<Outlet \/>\}[\s\S]*?\/>/u);
   assert.match(shell, /<NavProgress \/>/u);
   assert.match(read('cv/TopicsPage.tsx'), /<VirtualRows/u);
   assert.match(read('lib/virtual.tsx'), /useVirtualizer/u);

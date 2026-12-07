@@ -8,7 +8,8 @@ import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/a
 import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src/lib/navIntent';
-import { isMacPlatform, isWorkTabPreview, markPendingPreview, openWorkTabPermanent } from './workTabs';
+import { isMacPlatform, isWorkTabPreview, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
+import { getSplitState, paneTargetId, parsePaneTarget, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, useSplitLayout, useSplitViewport } from './splitLayout';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
 import { byNumberDesc, byRecent, pref, setPref, steadyAt, toneWord, topicNumberOf, type ToneKey } from './lib';
@@ -1835,7 +1836,7 @@ const SideSortMenu: React.FC<{
   );
 };
 
-const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => void }> = ({ mini, narrowOpen = false, onToggle }) => {
+const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boolean; onToggle: () => void }> = ({ mini, narrowOpen = false, splitMini = false, onToggle }) => {
   const qc = useQueryClient();
   const pend = usePending();
   const pending: number = pend.total;
@@ -2221,8 +2222,51 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     && !chats.some(showChatInTree)
     && visibleLooseNoButler.length === 0;
 
+  const onAsideClickCapture = (e: React.MouseEvent<HTMLElement>): void => {
+    const a: HTMLAnchorElement | null = (e.target as Element | null)?.closest<HTMLAnchorElement>('a[href]') ?? null;
+    if (!a || e.altKey || e.metaKey || e.ctrlKey || e.shiftKey) return;
+    const st = getSplitState();
+    if (st.mode === 'single' || st.panes.length <= 1) return;
+    const otherIds = new Set<string>(
+      st.panes.filter((p) => p.id !== st.focusedPaneId).map((p) => paneTargetId(p.target)),
+    );
+    if (otherIds.size) promoteOtherVisiblePreviews(otherIds);
+  };
+
+  const onAsideDragStart = (e: React.DragEvent<HTMLElement>): void => {
+    const srcEl = e.target as Element | null;
+    const a: HTMLAnchorElement | null = srcEl?.closest<HTMLAnchorElement>('a[href]')
+      ?? srcEl?.querySelector<HTMLAnchorElement>('a[href]')
+      ?? null;
+    if (!a) return;
+    try {
+      const u = new URL(a.href, window.location.href);
+      const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
+      const pathname: string = m ? m[1] : (u.pathname === '/' ? '/' : u.pathname);
+      const target = parsePaneTarget(pathname, u.search);
+      if (!target) return;
+      const label: string = (a.getAttribute('title') || a.textContent || pathname).trim().split('\n')[0].slice(0, 48);
+      setPendingHtmlDrag({ target, label });
+      e.dataTransfer.setData('application/x-covey-pane', JSON.stringify(target));
+    } catch {
+      /* 忽略非站内链接 */
+    }
+  };
+
+  const onAsideDragEnd = (): void => {
+    setPendingHtmlDrag(null);
+    setSplitDrag(null);
+  };
+
   return (
-    <aside className={`side a-side${mini ? ' mini' : ''}${narrowOpen ? ' narrow-open' : ''}`} {...hold.bind} style={{ '--tw': logoChars } as React.CSSProperties}>
+    <aside
+      className={`side a-side${mini ? ' mini' : ''}${splitMini ? ' split-mini' : ''}${narrowOpen ? ' narrow-open' : ''}`}
+      {...hold.bind}
+      style={{ '--tw': logoChars } as React.CSSProperties}
+      onClickCapture={onAsideClickCapture}
+      onDragStart={onAsideDragStart}
+      onDragEnd={onAsideDragEnd}
+    >
       <div className="brand">
         <img className="logo" src={brandMark} alt="Covey" width={24} height={24} />
         {mini ? null : (
@@ -2662,13 +2706,20 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
   );
 };
 
-/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，窄桌面（768–1023px）默认图标轨、可按需浮层展开专项树 */
+/** 电脑侧栏和拖宽的把手：单独订阅“侧栏收起”，窄桌面（768–1023px）与 1024 分屏自动图标轨、可按需展开 */
 export const SideArea: React.FC = () => {
   const userCollapsed: boolean = useCollapsed();
   const wide: boolean = useIsWide();
   const loc = useLocation();
+  const split = useSplitLayout();
+  const { viewportWidth } = useSplitViewport();
   const [narrowOpen, setNarrowOpen] = useState<boolean>(false);
+  const [splitExpandOverride, setSplitExpandOverride] = useState<boolean>(false);
   const collapsed: boolean = userCollapsed || !wide;
+  const splitAutoMini: boolean = wide && shouldAutoMiniSideForSplit(split, viewportWidth);
+  useEffect(() => {
+    if (!splitAutoMini) setSplitExpandOverride(false);
+  }, [splitAutoMini]);
   useEffect(() => {
     if (wide) setNarrowOpen(false);
   }, [wide]);
@@ -2683,16 +2734,19 @@ export const SideArea: React.FC = () => {
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   }, [narrowOpen]);
-  const mini: boolean = wide ? userCollapsed : !narrowOpen;
+  const effectiveAutoMini: boolean = splitAutoMini && !splitExpandOverride;
+  const mini: boolean = wide ? (userCollapsed || effectiveAutoMini) : !narrowOpen;
   const onToggle = (): void => {
     if (!wide) setNarrowOpen((v: boolean) => !v);
+    else if (effectiveAutoMini) setSplitExpandOverride(true);
+    else if (splitAutoMini && splitExpandOverride && !userCollapsed) setSplitExpandOverride(false);
     else setCollapsed(!userCollapsed);
   };
   return (
     <>
       {!wide && narrowOpen ? <div className="side-narrow-scrim" aria-hidden="true" onClick={() => setNarrowOpen(false)} /> : null}
-      <Sidebar mini={mini} narrowOpen={!wide && narrowOpen} onToggle={onToggle} />
-      {collapsed ? null : <PaneHandle spec={SIDE_PANE} />}
+      <Sidebar mini={mini} narrowOpen={!wide && narrowOpen} splitMini={mini && effectiveAutoMini} onToggle={onToggle} />
+      {collapsed || effectiveAutoMini ? null : <PaneHandle spec={SIDE_PANE} />}
     </>
   );
 };

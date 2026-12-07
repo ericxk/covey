@@ -327,6 +327,25 @@ function saveLastWorkPath(path: string): void {
   workPathListeners.forEach((fn: () => void) => fn());
 }
 
+/** 直接写入更新后的工作标签数组（供分屏关闭标签并顺补相邻签时原子同步） */
+export function replaceWorkTabs(next: WorkTab[]): void {
+  saveTabs(next);
+}
+
+/** 将非聚焦可见窗格中正展示的预览签原地转正，避免聚焦格打开新预览签时把别格正在看的标签替换掉 */
+export function promoteOtherVisiblePreviews(protectedIds: ReadonlySet<string>): void {
+  if (!protectedIds.size) return;
+  let changed = false;
+  const next: WorkTab[] = tabsState.map((t: WorkTab) => {
+    if (t.preview && protectedIds.has(tabId(t))) {
+      changed = true;
+      return { type: t.type, key: t.key };
+    }
+    return t;
+  });
+  if (changed) saveTabs(next);
+}
+
 /** 标记即将通过单击侧栏进入的目标页应以临时预览签打开 */
 export function markPendingPreview(item: WorkTab): void {
   pendingPreview = { id: tabId(item), at: Date.now() };

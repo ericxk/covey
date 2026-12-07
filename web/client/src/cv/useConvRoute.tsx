@@ -13,6 +13,7 @@ import { quoteText, speaker, type RoomTurn } from './room';
 import { RouteChip, RouteTop } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
 import { clearMentionEnv, clearMentionListInteraction, onMentionRequest, setMentionEnv } from './mentionEnv';
+import { usePaneId } from './PaneContext';
 import type { Trigger } from './RichText';
 import {
   boxInput,
@@ -57,6 +58,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   /** 当前保活页是否处于前台展示 */
   paneActive?: boolean;
 }) {
+  const paneId: string = usePaneId();
   const send = useSendOutbox();
   const say = useSay(topicKey);
   // -- 点名、汇总方、引用（大厅和话题页，包 E）：正文里的 @ 胶囊就是参与者（按第一次插入的先后），不从手打的 @ 或 T 号猜；交给谁、谁汇总照 route --------
@@ -149,11 +151,11 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     const text: string = getDraft(topicKey);
     input.current?.insert(text && !/\s$/u.test(text) ? ' @' : '@');
   };
-  // 顶栏「成员」点了一位：胶囊插在输入框光标处
+  // 顶栏「成员」点了一位：按本窗格 paneId 接收，避免多窗格同开时串插到另一格
   useEffect(() => (canPick && paneActive ? onMentionRequest((a: MentionAttrs) => {
     input.current?.mention(a);
     focusInput();
-  }) : undefined), [canPick, paneActive]);
+  }, paneId) : undefined), [canPick, paneActive, paneId]);
   // 胶囊要的环境：每位的样子、汇总方（带“汇总”角标）、点胶囊的菜单
   const mentionKeys: string[] = picks;
   const infoMap = useMemo(
@@ -165,11 +167,11 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   const canSet: boolean = sayPlan.chip === 'collab' || sayPlan.chip === 'router';
   const setIntegrator = (k: string): void => setChosen(k);
   useEffect(() => {
-    if (!canPick) return undefined;
-    setMentionEnv({ info: infoMap, summarizer, canSet, setIntegrator, remove: dropKey });
+    if (!canPick || !paneActive) return undefined;
+    setMentionEnv({ info: infoMap, summarizer, canSet, setIntegrator, remove: dropKey }, paneId);
     return undefined;
   });
-  useEffect(() => () => clearMentionEnv(), []);
+  useEffect(() => () => clearMentionEnv(paneId), [paneId]);
   const isDirectHere = (p: Plan): boolean => p.chip === '' && (!p.topicKey || p.topicKey === topicKey);
   const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery): boolean => {
     // 正文里的胶囊记号发出去是纯文字 @T586、@管家：模型读得到谁做什么
