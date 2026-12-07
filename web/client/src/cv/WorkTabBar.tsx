@@ -26,7 +26,6 @@ import {
   isTabHintTrigger,
   matchTabShortcut,
   parseWorkRoute,
-  promoteWorkTab,
   pruneWorkTabs,
   reorderWorkTabs,
   replaceWorkTabs,
@@ -350,15 +349,13 @@ export const WorkTabBar: React.FC = () => {
     closeTabSynced(tb);
   };
 
-  // 双击预览标签原地转正为常驻签；双击常驻签不做关闭，避免误关正在看的工作页
+  // 双击任意工作标签（无论预览签或常驻签）直接关闭；预览签转正由正文滚动、点击与输入自动触发
   const onDoubleClickTab = (tb: WorkTab, e: React.MouseEvent): void => {
     e.preventDefault();
     e.stopPropagation();
     cancelPendingGo();
     clearIntent();
-    if (tb.preview) {
-      promoteWorkTab(tb);
-    }
+    closeTabSynced(tb);
   };
 
   // 类浏览器指针横向拖拽换位 + 下拉出顶栏停靠到分屏边缘热区（6px 阈值防误触，绝不越过最左「看板」）
@@ -586,7 +583,7 @@ export const WorkTabBar: React.FC = () => {
             const isPreview: boolean = Boolean(tb.preview);
             const isDragging: boolean = drag?.id === id;
             const shortcut: string = tabShortcutHint(idx, tabs.length, mac);
-            const previewNote: string = isPreview ? ' · 预览签（双击保留）' : '';
+            const previewNote: string = isPreview ? ' · 预览签 · 双击关闭' : ' · 双击关闭';
             const badge: string = altHeld ? tabShortcutBadge(idx, tabs.length) : '';
             const dragStyle: React.CSSProperties | undefined = isDragging
               ? { transform: `translate3d(${Math.round(drag?.dx ?? 0)}px, 0, 0)` }

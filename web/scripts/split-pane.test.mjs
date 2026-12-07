@@ -537,3 +537,51 @@ test('WorkTabBar 分屏态点已在屏标签（含看板）直接切焦并同步
   assert.match(barSrc, /data-target-pane=\{boardPaneBadge\?\.paneId\}/u, '顶栏看板按钮在分屏态也必须直切对应窗格焦点');
   assert.match(barSrc, /e\.currentTarget\.getAttribute\('data-target-pane'\)/u, '点击已在屏标签通过 data-target-pane 直接切焦');
 });
+
+test('分屏态双击关闭预览签与常驻签均走 closeTabSynced 自动补位或缩格', () => {
+  const perm1 = { type: 'topic', key: 't1' };
+  const preview2 = { type: 'topic', key: 't2', preview: true };
+  const perm3 = { type: 'topic', key: 't3' };
+  const split2 = {
+    ...createInitialSplitState({ kind: 'topic', key: 't1' }),
+    mode: 'split-2',
+    panes: [
+      { id: 'p1', target: { kind: 'topic', key: 't1' } },
+      { id: 'p2', target: { kind: 'topic', key: 't2' } },
+    ],
+    focusedPaneId: 'p2',
+  };
+
+  // 关闭在屏预览签且有未上屏相邻签 t3：移除预览签并自动顺补进 p2，保持双开
+  const filled = closeTabAcrossPanesPure(split2, [perm1, preview2, perm3], preview2);
+  assert.equal(filled.state.mode, 'split-2');
+  assert.equal(paneTargetId(filled.state.panes[1].target), 'topic:t3');
+  assert.deepEqual(filled.nextTabs, [perm1, perm3]);
+
+  // 关闭在屏预览签且无未上屏候补：移除预览签并自动从双开收缩为单屏
+  const shrunkPreview = closeTabAcrossPanesPure(split2, [perm1, preview2], preview2);
+  assert.equal(shrunkPreview.state.mode, 'single');
+  assert.equal(shrunkPreview.state.panes.length, 1);
+  assert.equal(paneTargetId(shrunkPreview.state.panes[0].target), 'topic:t1');
+  assert.deepEqual(shrunkPreview.nextTabs, [perm1]);
+
+  // 关闭在屏常驻签且无未上屏候补：移除常驻签并自动收缩为单屏，保留另一格预览签
+  const shrunkPerm = closeTabAcrossPanesPure(split2, [perm1, preview2], perm1);
+  assert.equal(shrunkPerm.state.mode, 'single');
+  assert.equal(shrunkPerm.state.panes.length, 1);
+  assert.equal(paneTargetId(shrunkPerm.state.panes[0].target), 'topic:t2');
+  assert.deepEqual(shrunkPerm.nextTabs, [preview2]);
+
+  // 关闭未上屏预览签：只移出标签栏，分屏窗格原样不变
+  const offscreenPreview = { type: 'topic', key: 't4', preview: true };
+  const untouched = closeTabAcrossPanesPure(split2, [perm1, { type: 'topic', key: 't2' }, offscreenPreview], offscreenPreview);
+  assert.equal(untouched.state, split2);
+  assert.deepEqual(untouched.nextTabs, [perm1, { type: 'topic', key: 't2' }]);
+
+  // 源码守卫：双击回调无 preview 分支，直接调用 closeTabSynced
+  const barSrc = read('cv/WorkTabBar.tsx');
+  const dbl = barSrc.match(/const onDoubleClickTab = \(tb: WorkTab, e: React\.MouseEvent\): void => \{[\s\S]*?\n\s*\};/u);
+  assert.ok(dbl, 'WorkTabBar 应保留 onDoubleClickTab');
+  assert.match(dbl[0], /closeTabSynced\(tb\);/u);
+  assert.doesNotMatch(dbl[0], /tb\.preview|promoteWorkTab/u);
+});

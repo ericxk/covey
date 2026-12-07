@@ -163,10 +163,16 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   const kept = WT.openPreviewTab(tabs, t1);
   assert.deepEqual(kept, tabs);
 
-  // 滚动 / 点击 / 双击转正：原地去掉 preview 标记
+  // 滚动 / 点击 / 输入转正：原地去掉 preview 标记
   const promoted = WT.promotePreviewTab(tabs, t3);
   assert.deepEqual(promoted, [{ type: 'topic', key: 't1' }, { type: 'topic', key: 't3' }]);
   assert.equal(WT.promotePreviewTab(promoted, t3), promoted, '已常驻签返回原引用');
+
+  // 预览签与常驻签关闭均直接移除标签并切到相邻签或看板
+  const closedPreview = WT.removeTab(tabs, { type: 'topic', key: 't3', preview: true }, '/topics/t3');
+  assert.deepEqual(closedPreview, { tabs: [{ type: 'topic', key: 't1' }], nextPath: '/topics/t1' });
+  const closedPermanent = WT.removeTab(promoted, t1, '/topics/t1');
+  assert.deepEqual(closedPermanent, { tabs: [{ type: 'topic', key: 't3' }], nextPath: '/topics/t3' });
 
   // Option/Alt + W：非输入框关闭当前签；输入框聚焦或输入法组字态严格返回 null
   const optW = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
@@ -176,13 +182,25 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.equal(WT.matchTabShortcut({ ...optW, keyCode: 229 }, promoted, 'topic:t3', true, false), null, 'keyCode 229 必须豁免');
   assert.equal(WT.matchTabShortcut(optW, promoted, '', true, false), null, '停在看板页时 Option+W 不关闭任何工作签');
 
-  // 双击预览签转正、双击常驻签不关闭；删除常驻提示字；Shell 监听滚动 >40px / 点击 / 打字转正
+  // 顶栏双击预览签和常驻签均直接关闭；删除常驻提示字；Shell 保持监听滚动 >40px / 点击 / 输入自动转正
   const bar = read('cv/WorkTabBar.tsx');
-  assert.match(bar, /if \(tb\.preview\)\s*\{\s*promoteWorkTab\(tb\);\s*\}/u);
+  const dblMatch = bar.match(/const onDoubleClickTab = \(tb: WorkTab, e: React\.MouseEvent\): void => \{[\s\S]*?\n\s*\};/u);
+  assert.ok(dblMatch, 'WorkTabBar 应定义 onDoubleClickTab');
+  assert.match(dblMatch[0], /e\.preventDefault\(\);/u);
+  assert.match(dblMatch[0], /e\.stopPropagation\(\);/u);
+  assert.match(dblMatch[0], /cancelPendingGo\(\);/u);
+  assert.match(dblMatch[0], /clearIntent\(\);/u);
+  assert.match(dblMatch[0], /closeTabSynced\(tb\);/u);
+  assert.doesNotMatch(dblMatch[0], /tb\.preview|promoteWorkTab/u, '双击顶栏工作标签不再区分预览签与常驻签');
+  assert.doesNotMatch(bar, /promoteWorkTab/u, 'WorkTabBar 不再在双击路径转正预览签');
+  assert.doesNotMatch(bar, /双击保留/u, '顶栏悬停提示不应再误写为双击保留');
+  assert.match(bar, /预览签 · 双击关闭/u);
   assert.doesNotMatch(bar, /data-testid="wt-shortcut-hint"/u);
   const sh = read('cv/Shell.tsx');
   assert.match(sh, /Math\.abs\(t\.scrollTop - base\) > 40/u);
-  assert.match(sh, /promoteActivePreview\(loc\.pathname\)/u);
+  assert.match(sh, /const onPointerDown = \(e: Event\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
+  assert.match(sh, /const onInput = \(e: Event\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
+  assert.match(sh, /const onKeyDown = \(e: KeyboardEvent\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
 });
 
 test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零禁用变量、含容器双栏与 960px 水印局部避让', () => {
