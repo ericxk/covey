@@ -95,6 +95,7 @@ const OP_NAME: Record<string, string> = {
   steps_fetch: '加载完整步骤',
   share_doc: '导出飞书文档',
   queue_edit: '修改排队消息',
+  owner_send_act: '代发草稿',
 };
 
 /** 话题页里一条动作（回答、补充说明、停止、换配置、恢复…）的结果行。换配置、恢复办好时直接写 Covey 的回执（从什么换成什么、任务几号） */
@@ -103,6 +104,6 @@ export function opLine(o: Pick<OutboxView, 'kind' | 'payload' | 'state' | 'messa
   const lesser: string = o.kind !== 'answer' ? '' : p.skip === true ? '补充说明' : p.ask === true ? '先问一句' : p.aside === true ? '不处理' : p.restore === true ? '撤销不处理' : '';
   const what: string = lesser || (o.kind === 'stop' && p.collab ? '停止本次协作' : o.kind === 'stop' && p.job_id ? '撤回排队消息' : OP_NAME[o.kind] ?? o.kind);
   const phase: OpPhase = rowPhase(o.state);
-  if ((o.kind === 'switch' || o.kind === 'recover' || o.kind === 'memory_undo' || o.kind === 'revisit_cancel' || o.kind === 'bg_stop') && phase === 'done' && plainReceipt(o.message)) return plainReceipt(o.message);
+  if ((o.kind === 'switch' || o.kind === 'recover' || o.kind === 'memory_undo' || o.kind === 'revisit_cancel' || o.kind === 'bg_stop' || o.kind === 'owner_send_act') && phase === 'done' && plainReceipt(o.message)) return plainReceipt(o.message);
   return `${what}：${opWords(phase, o.message)}`;
 }

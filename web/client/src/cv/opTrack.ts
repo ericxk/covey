@@ -90,6 +90,7 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   // stop：轮次里看到停下以后再取一次快照（T1130）。页头、停止钮、侧栏读快照，话题页的快照 2.5–4 秒才取一次，不补这一下，
   // 轮次已经停了，停止钮还要“正在停…”好几秒
   if (kind === 'stop' && turnsActive && own.length) return { all: [...own, { t: 'snapshot' }], follow: own, done: [{ t: 'snapshot' }] };
+  if (kind === 'owner_send_act') return { all: [...own, { t: 'snapshot' }], follow: [...own, { t: 'snapshot' }] };
   return { all: [...own, { t: 'snapshot' }], follow: turnsActive ? own : [...own, { t: 'snapshot' }] };
 }
 
@@ -201,6 +202,24 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
         if (v.turns) return !(v.turns.topic.bg_commands ?? []).some((c) => c.id === bgId);
         const t = v.snap?.topics.find((x) => x.key === key);
         return !!v.snap && !(t?.bg_commands ?? []).some((c) => c.id === bgId);
+      };
+    }
+    case 'owner_send_act': {
+      const draftId: string = bodyOf(p, 'draft_id');
+      const action: string = bodyOf(p, 'action');
+      const key: string = body.topic_key ?? '';
+      if (!draftId || action === 'ask') return null;
+      const draftsOf = (v: View) => {
+        const snapTopic = v.snap?.topics.find((x) => x.key === key);
+        return snapTopic?.owner_send ?? v.turns?.topic.owner_send ?? [];
+      };
+      return (v: View): boolean => {
+        if (!v.snap && !v.turns) return false;
+        const hit = draftsOf(v).find((d) => d.id === draftId);
+        if (action === 'drop') return !hit;
+        if (action === 'pick') return !hit || hit.state !== 'choose';
+        if (action === 'send') return !hit || (hit.state !== 'drafted' && hit.state !== 'unsent' && hit.state !== 'waiting' && hit.state !== 'failed');
+        return true;
       };
     }
     default:

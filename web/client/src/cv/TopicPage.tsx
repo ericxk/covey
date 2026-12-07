@@ -51,6 +51,7 @@ import { portalRoot } from './useFloatingPop';
 import { scrollBehavior } from './scrollMotion';
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
+import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 
@@ -562,6 +563,7 @@ const TopicPage: React.FC = () => {
       <div className="a-center">
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
         <TopicHead t={t} qKeys={qKeys} workspace={workspace} turns={turns} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={openDrawer} onInvite={triggerInvite} />
+        <OwnerSendTopicBanner topic={t} />
         <Conversation
           key={key}
           topicKey={key}

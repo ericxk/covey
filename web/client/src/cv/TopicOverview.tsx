@@ -89,14 +89,14 @@ export const SegBar: React.FC<{ done: number; total: number; state: SegState; cl
 };
 
 /** 话题页顶部轻提示带：不再常驻重复截断的「目标 + 最新结论 + 现在」大框卡；
- *  仅当话题有活跃本机长命令、到点回来看或待确认代发草稿时露一条轻巧无框提示带，无则零占位。 */
-export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean }> = ({ topicKey, mobile }) => {
+ *  仅当话题有活跃本机长命令、到点回来看或显式开启只读代发草稿时露一条轻巧无框提示带，无则零占位。 */
+export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; showDrafts?: boolean }> = ({ topicKey, mobile, showDrafts = false }) => {
   const { data } = useTurns(topicKey);
   const { data: snap } = useSnapshot();
   const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === topicKey) ?? (data?.topic as SnapshotTopic | undefined);
   const hasBg: boolean = useHasBgCommands(t);
   const hasRevisit: boolean = useHasRevisit(t);
-  const hasDrafts: boolean = Boolean(t?.owner_send?.length);
+  const hasDrafts: boolean = Boolean(showDrafts && t?.owner_send?.length);
   if (!t || (!hasBg && !hasRevisit && !hasDrafts)) return null;
   return (
     <section
@@ -107,7 +107,7 @@ export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean }> = (
       {hasBg || hasRevisit ? <div className="ov2-later-head">在等什么</div> : null}
       <BgCommandList t={t} />
       <LaterLine t={t} />
-      <DraftLines drafts={t.owner_send} />
+      {hasDrafts ? <DraftLines drafts={t.owner_send} /> : null}
     </section>
   );
 };

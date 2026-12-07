@@ -21,7 +21,7 @@ import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './gr
 import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { sendQuiet, useOutboxOp } from './sendOp';
-import { DraftPanel } from './LaterBits';
+import { OwnerSendBoardPanel } from './OwnerSendCard';
 import { TidyPanel } from './Tidy';
 import { ProjectOps } from './ProjectOps';
 import { BoardRail } from './BoardRail';
@@ -719,7 +719,7 @@ const Board: React.FC = () => {
         </section>
       ) : null}
       <TidyPanel />
-      <DraftPanel topics={topics} />
+      <OwnerSendBoardPanel topics={topics} />
       {unread.length > 0 ? (
         <section className="m-bsec" aria-label="有结果没看" data-testid="board-result-section">
           <h2 className="nb-sh">{STATES.result.heading}<em data-testid="board-res-cnt">{unread.length}</em></h2>
@@ -755,7 +755,7 @@ const Board: React.FC = () => {
         </div>
       ) : null}
       <TidyPanel />
-      <DraftPanel topics={topics} />
+      <OwnerSendBoardPanel topics={topics} />
       {unread.length ? (
         <>
           <h2 className="nb-sh">{STATES.result.heading}<em>{unread.length}</em></h2>
