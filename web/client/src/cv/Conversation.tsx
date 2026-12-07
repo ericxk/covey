@@ -9,7 +9,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
-import { hasOlder, withTurnsConfig } from '../data/feedPage';
+import { hasOlder, roomFloorOf, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, type PendingOp } from '../data/pendingOps';
 import { seenToken } from '../data/topicSeen';
 import { attachQueueDropRecall, sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
@@ -160,6 +160,7 @@ export const Conversation: React.FC<{
         butler: butlerId,
         wakes: !!room.lead,
         hasOlder: hasOlder(rq.data),
+        floor: roomFloorOf(rq.data),
       }),
       rq.data.collabs ?? NO_COLLABS,
       snap,

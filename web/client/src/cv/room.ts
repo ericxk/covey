@@ -3,7 +3,7 @@
  * 这里是纯函数：把 /api/room 的几路轮次排成一条线、补上专项的进出和等你回答的问题、算出每句话交给了谁、拼出发出去的话。
  */
 import type { HandedTarget, OutboxView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnHandoverPhase, TurnView } from '@shared/api.interface';
-import { turnAt } from '../data/feedPage';
+import { isRoomPinnedTurn, turnAt } from '../data/feedPage';
 import { isRunning, isWaiting, toneOf, toneWord } from './lib';
 
 /** 成员栏和 @ 的一位：管家，或一个没结束的专项的负责人 */
@@ -103,6 +103,8 @@ interface Build {
   wakes?: boolean;
   /** 服务端还有更早历史（has_more 为真）时不提前插入「专项建好了」及早于已加载最早轮次的离开事件，避免时间倒挂 */
   hasOlder?: boolean;
+  /** 常规分页窗口下界（秒，不含首屏保底并入的早开工在跑或等用户轮次）；有值时优先用于判断专项进出合成下界 */
+  floor?: number;
 }
 
 const LEGACY_HANDOVER_PREFIX = /^(?:↩ |⏳ |↪ |⚠️? )/u;
@@ -251,7 +253,7 @@ function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, te
  * - 补上：专项建好（负责人加入）、专项做完或降级（负责人离开）、等你回答的问题、引用转给话题的那句话（发件箱里的）。
  * 时刻相同按话题内的 seq；最后从 1 重新编号（刻度、跳转、刚发出的气泡都按它）。
  */
-export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder = false }: Build): RoomTurn[] {
+export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder = false, floor }: Build): RoomTurn[] {
   const leads = new Map<string, SnapshotProject>();
   for (const p of snap?.projects ?? []) if (p.lead_topic_key) leads.set(p.lead_topic_key, p);
   const topics = new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t]));
@@ -316,8 +318,13 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
   }
   let earliestAt: number | null = null;
   if (hasOlder) {
-    for (const row of out) {
-      if (row.room_at > 0 && (earliestAt === null || row.room_at < earliestAt)) earliestAt = row.room_at;
+    if (typeof floor === 'number' && Number.isFinite(floor) && floor > 0) {
+      earliestAt = floor;
+    } else {
+      for (const row of out) {
+        if (isRoomPinnedTurn(row)) continue;
+        if (row.room_at > 0 && (earliestAt === null || row.room_at < earliestAt)) earliestAt = row.room_at;
+      }
     }
   }
   for (const p of snap?.projects ?? []) {

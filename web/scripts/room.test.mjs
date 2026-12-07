@@ -491,3 +491,77 @@ test('仍有更早历史（hasOlder=true）时不提前插入早于已加载最�
   assert.equal(reachedStart.some((r) => r.key === 'pj-in-p4'), true);
   assert.equal(reachedStart.some((r) => r.key === 'pj-out-p2'), true);
 });
+
+test('大厅与专项首屏含早开工 running/waiting 轮次时，hasOlder=true 优先按服务端 floor（无 floor 时跳过保底轮次）算 earliestAt，不提前合成专项建好了/离开', () => {
+  const snapRich = {
+    ...snap,
+    projects: [
+      { key: 'p1', title: '夜航改版', goal: '', status: '在做', status_reason: '', lead_topic_key: L, started_at: 100, topic_keys: [T], memory: [], library: [], updated_at: 500, counts: { topics: 1, waiting: 0, running: 0 } },
+      { key: 'p2', title: '旧专项', goal: '', status: '做完', status_reason: '', lead_topic_key: 'lead2', started_at: 50, topic_keys: [], memory: [], library: [], updated_at: 300, counts: { topics: 0, waiting: 0, running: 0 } },
+      { key: 'p3', title: '节点', goal: '', status: '收起', status_reason: '', lead_topic_key: 'lead3', started_at: 60, topic_keys: [], memory: [], library: [], updated_at: 70, counts: { topics: 0, waiting: 0, running: 0 } },
+      { key: 'p4', title: '今日新建专项', goal: '', status: '在做', status_reason: '', lead_topic_key: 'lead4', started_at: 420, topic_keys: [], memory: [], library: [], updated_at: 460, counts: { topics: 0, waiting: 0, running: 0 } },
+      { key: 'p5', title: '刚做完专项', goal: '', status: '做完', status_reason: '', lead_topic_key: 'lead5', started_at: 120, topic_keys: [], memory: [], library: [], updated_at: 440, counts: { topics: 0, waiting: 0, running: 0 } },
+    ],
+  };
+  const regularTurns = [
+    turn(B, 20, 'owner', 400),
+    turn(B, 21, 'agent', 430),
+  ];
+  const earlyRunning = turn(L, 3, 'agent', 80, { status: 'running', ended_at: 0 });
+  const earlyWaiting = turn('lead3', 4, 'agent', 90, { status: 'waiting', ended_at: 95 });
+  const turns = [...regularTurns, earlyRunning, earlyWaiting];
+
+  // 1. 新服务端带常规分页下界 floor=400：早开工 running/waiting 轮次仍在时间线上，但绝不拉早 earliestAt
+  const withFloor = R.buildRoom({ turns, outbox: [], snap: snapRich, butler: B, hasOlder: true, floor: 400 });
+  assert.equal(withFloor.some((r) => r.key === earlyRunning.key), true, '早开工 running 轮次照常保留');
+  assert.equal(withFloor.some((r) => r.key === earlyWaiting.key), true, '早开工 waiting 轮次照常保留');
+  assert.equal(withFloor.some((r) => r.key === 'pj-in-p1'), false, '早开工轮次不得拉早 earliestAt 提前合成旧专项建好了');
+  assert.equal(withFloor.some((r) => r.key === 'pj-out-p2'), false, '早于常规下界的离开事件不得提前合成');
+  assert.equal(withFloor.some((r) => r.key === 'pj-in-p5'), false, '早于常规下界的建好了不得提前合成');
+  assert.equal(withFloor.some((r) => r.key === 'pj-in-p4'), true, '常规分页窗口内新建的专项照常合成建好了');
+  assert.equal(withFloor.some((r) => r.key === 'pj-out-p5'), true, '常规分页窗口内完成的专项照常合成离开');
+
+  // 专项负责人页同理：早开工 running 轮次不导致提前合成 pj-in-p1
+  const leadWithFloor = R.onlyLead(
+    R.buildRoom({ turns: [turn(L, 10, 'owner', 400, { by: 'owner' }), turn(L, 11, 'agent', 430), earlyRunning], outbox: [], snap: snapRich, butler: B, wakes: true, hasOlder: true, floor: 400 }),
+    L,
+    'p1',
+    snapRich,
+    B,
+  );
+  assert.equal(leadWithFloor.some((r) => r.key === 'pj-in-p1'), false, '专项负责人页有 floor 时不提前合成专项建好了');
+
+  // 2. 服务端 floor 优先于本地兜底：常规页边本身是在跑轮（floor=380）或增量重推带回更早终态旧轮（t=40）均严格按 floor 判界
+  const snapWithEdge = {
+    ...snapRich,
+    projects: [
+      ...snapRich.projects,
+      { key: 'p6', title: '页边新建专项', goal: '', status: '在做', status_reason: '', lead_topic_key: 'lead6', started_at: 390, topic_keys: [], memory: [], library: [], updated_at: 395, counts: { topics: 0, waiting: 0, running: 0 } },
+    ],
+  };
+  const edgeLive = turn(L, 9, 'agent', 380, { status: 'running', ended_at: 0 });
+  const withEdgeFloor = R.buildRoom({ turns: [...regularTurns, edgeLive], outbox: [], snap: snapWithEdge, butler: B, hasOlder: true, floor: 380 });
+  assert.equal(withEdgeFloor.some((r) => r.key === 'pj-in-p6'), true, '服务端 floor 指向页边在跑轮时，区间内新建专项照常合成');
+  const withBackfilledOld = R.buildRoom({ turns: [...regularTurns, turn(B, 1, 'agent', 40, { ended_at: 45 })], outbox: [], snap: snapRich, butler: B, hasOlder: true, floor: 400 });
+  assert.equal(withBackfilledOld.some((r) => r.key === 'pj-in-p1'), false, '有服务端 floor 时，增量重推的更早终态轮次也不提前拉早 earliestAt');
+
+  // 3. 旧服务端响应未带 floor：排除首屏保底并入的 running/waiting 轮次再算 earliestAt
+  const legacyBoth = R.buildRoom({ turns, outbox: [], snap: snapRich, butler: B, hasOlder: true });
+  assert.equal(legacyBoth.some((r) => r.key === 'pj-in-p1'), false, '无 floor 时跳过早开工 running/waiting，不提前合成建好了');
+  assert.equal(legacyBoth.some((r) => r.key === 'pj-out-p2'), false, '无 floor 时跳过早开工 running/waiting，不提前合成离开');
+  assert.equal(legacyBoth.some((r) => r.key === 'pj-in-p4'), true, '无 floor 时常规窗口内新建专项仍照常合成');
+  assert.equal(legacyBoth.some((r) => r.key === 'pj-out-p5'), true, '无 floor 时常规窗口内完成专项仍照常合成');
+
+  const legacyWaitingOnly = R.buildRoom({ turns: [...regularTurns, earlyWaiting], outbox: [], snap: snapRich, butler: B, hasOlder: true });
+  assert.equal(legacyWaitingOnly.some((r) => r.key === 'pj-in-p1'), false, '无 floor 仅含早开工 waiting 轮次时同样不拉早 earliestAt');
+  assert.equal(legacyWaitingOnly.some((r) => r.key === 'pj-out-p2'), false);
+  assert.equal(legacyWaitingOnly.some((r) => r.key === 'pj-in-p4'), true);
+
+  // 整页仅剩保底 running/waiting 且无 floor 时，hasOlder=true 下不提前合成任何专项进出行
+  const onlyPinned = R.buildRoom({ turns: [earlyRunning, earlyWaiting], outbox: [], snap: snapRich, butler: B, hasOlder: true });
+  assert.equal(onlyPinned.some((r) => r.synth === 'project'), false, '无常规轮次且无 floor 时不提前合成专项进出');
+
+  // 4. Conversation.tsx 必须把响应的 floor 传给 buildRoom
+  const convSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'Conversation.tsx'), 'utf8');
+  assert.match(convSrc, /buildRoom\(\{[\s\S]*?hasOlder:\s*hasOlder\(rq\.data\),[\s\S]*?floor:\s*roomFloorOf\(rq\.data\)/u, 'Conversation.tsx 应向 buildRoom 传入服务端 floor');
+});

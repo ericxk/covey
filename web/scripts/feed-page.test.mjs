@@ -312,3 +312,67 @@ test('首屏保底并入更早开工的在跑轮时，往上翻起点不被拉�
   const onlyLive = P.mergeRoomInc(undefined, room([earlyLive], { has_more: true }), { full: true, scopeKey: 'b' });
   assert.equal(P.olderRoomBefore(onlyLive), earlyLive.started_at);
 });
+
+test('旧服务端无 floor 时，首屏保底并入的早开工 waiting 轮次不拉早翻页下界，且不被 dedupeRoomRunning 与 opts.full 误清退', () => {
+  const room = (ts, extra = {}) => ({ butler_key: 'b', turns: ts, outbox: [], cursor: null, ...extra });
+  const now = 1765000000;
+  const page1 = Array.from({ length: 10 }, (_, i) => turn(100 + i, {
+    topic_key: 'b',
+    started_at: now - 400 + i * 40,
+    ended_at: now - 400 + i * 40 + 5,
+  }));
+  const pageMin = Math.min(...page1.map((t) => P.turnAt(t)));
+  const earlyWaiting = {
+    key: 'lead:8',
+    topic_key: 'lead',
+    seq: 8,
+    role: 'agent',
+    status: 'waiting',
+    body: '等你拍板',
+    started_at: now - 3 * 3600,
+    ended_at: now - 3 * 3600 + 20,
+    artifacts: [],
+    job_id: '88',
+  };
+
+  // 1. 旧服务端无 floor：首屏合并、增量合并、未合并原对象与往上翻均跳过早开工 waiting 轮次
+  const legacyFirst = P.mergeRoomInc(undefined, room([...page1, earlyWaiting], { has_more: true }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(legacyFirst), pageMin, '无 floor 的首屏不应被早开工 waiting 轮次拉早翻页起点');
+  const legacyInc = P.mergeRoomInc(legacyFirst, room([turn(110, { topic_key: 'b', started_at: now + 10, ended_at: now + 15 })], { cursor: 'c1' }), { scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(legacyInc), pageMin, '增量合并后仍保持在常规窗口下界');
+  const legacyRaw = room([...page1, earlyWaiting], { has_more: true });
+  assert.equal(P.olderRoomBefore(legacyRaw), pageMin, '直接传入未带 floor 的对象也不应被 waiting 轮次拉早');
+  const olderPage = [
+    turn(98, { topic_key: 'b', started_at: pageMin - 80, ended_at: pageMin - 75 }),
+    turn(99, { topic_key: 'b', started_at: pageMin - 40, ended_at: pageMin - 35 }),
+  ];
+  const mergedOlder = P.mergeRoomOlder(legacyRaw, room(olderPage, { has_more: true }));
+  assert.equal(P.olderRoomBefore(mergedOlder), pageMin - 75, '往上翻合并时旧页下界也不应被 prev 的 waiting 轮次拉早');
+
+  // 2. 新服务端常规页边本身就是 waiting 轮次时，显式 floor 仍优先于本地跳过兜底
+  const edgeWaiting = { ...earlyWaiting, key: 'b:99', topic_key: 'b', seq: 99, started_at: pageMin - 20, ended_at: pageMin - 20 };
+  const withEdgeWaiting = P.mergeRoomInc(undefined, room([...page1, edgeWaiting], { has_more: true, floor: pageMin - 20 }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(withEdgeWaiting), pageMin - 20, '服务端 floor 应高于本地跳过 waiting 的兜底');
+
+  // 3. 整页只有 waiting 轮次且无 floor 时仍可回退到 waiting 轮次时刻，不误判成 null
+  const onlyWaiting = P.mergeRoomInc(undefined, room([earlyWaiting], { has_more: true }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(onlyWaiting), P.turnAt(earlyWaiting));
+
+  // 4. dedupeRoomRunning 不得误清退同轨多条 waiting 轮次，或与 running 共存的 waiting 轮次
+  const secondWaiting = { ...earlyWaiting, key: 'lead:9', seq: 9, started_at: now - 1800, ended_at: now - 1790, job_id: '89' };
+  const leadRunning = { ...earlyWaiting, key: 'lead:10', seq: 10, status: 'running', started_at: now - 60, ended_at: 0, job_id: '90' };
+  const staleRunningSameJob = { ...earlyWaiting, key: 'lead:8-run', seq: 8, status: 'running', ended_at: 0, job_id: '88' };
+  const deduped = P.dedupeRoomRunning([earlyWaiting, secondWaiting, leadRunning, staleRunningSameJob]);
+  assert.deepEqual(
+    deduped.map((t) => t.key),
+    [earlyWaiting.key, secondWaiting.key, leadRunning.key],
+    'dedupeRoomRunning 应保留全部 waiting 轮次与最新 running，并照常清退同 job_id 残留 running',
+  );
+
+  // 5. opts.full 整页刷新只清退不在响应中的旧 running 行，绝不误清退 waiting 轮次
+  const staleRunning = { ...earlyWaiting, key: 'lead:6', seq: 6, status: 'running', started_at: now - 500, ended_at: 0, job_id: '66' };
+  const prevWithBoth = room([...page1, earlyWaiting, staleRunning], { has_more: true });
+  const fullRefreshed = P.mergeRoomInc(prevWithBoth, room([...page1], { has_more: true }), { full: true, scopeKey: 'b' });
+  assert.equal(fullRefreshed.turns.some((t) => t.key === earlyWaiting.key), true, 'opts.full 刷新不得误清退 waiting 轮次');
+  assert.equal(fullRefreshed.turns.some((t) => t.key === staleRunning.key), false, 'opts.full 刷新仍应清退不在首屏的陈旧 running 轮次');
+});

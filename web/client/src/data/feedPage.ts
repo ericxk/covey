@@ -160,19 +160,23 @@ export function roomNeedsFullRefetch(prev: Pick<RoomWire, 'butler_key'> | undefi
 const isLiveAgentTurn = (t: TurnView): boolean =>
   t.role !== 'owner' && t.role !== 'event' && t.status === 'running';
 
-function roomFloorOf(r: object | undefined): number | undefined {
+/** 首屏可能被服务端保底并入的非事件代理轮（在跑或等用户回答），计算常规分页下界时跳过 */
+export const isRoomPinnedTurn = (t: TurnView): boolean =>
+  t.role !== 'owner' && t.role !== 'event' && (t.status === 'running' || t.status === 'waiting');
+
+export function roomFloorOf(r: object | undefined): number | undefined {
   const f: number | undefined = floorOf(r);
   return f !== undefined && f > 0 ? f : undefined;
 }
 
 /**
- * 房间未带服务端 floor 时的翻页下界兜底：跳过可能由首屏保底并入的早开工在跑代理轮，
- * 仅当整页全是在跑代理轮时回退到全表最早时刻，避免误判为没有起点。
+ * 房间未带服务端 floor 时的翻页下界兜底：跳过可能由首屏保底并入的早开工在跑或等用户代理轮，
+ * 仅当整页全是这类轮次时回退到全表最早时刻，避免误判为没有起点。
  */
 function roomMinAt(ts: readonly TurnView[]): number | undefined {
   let min = Infinity;
   for (const t of ts) {
-    if (isLiveAgentTurn(t)) continue;
+    if (isRoomPinnedTurn(t)) continue;
     const at: number = turnAt(t);
     if (at > 0 && at < min) min = at;
   }
