@@ -1,0 +1,637 @@
+"""Integration tests for NDJSON bidirectional RPC, subprocess supervisor, multi-step auth flow and PluginManager."""
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import textwrap
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from covey.app.plugins import auth_flow, manager, supervisor
+from covey.core import plugin_logs, plugin_manifest, plugin_rpc, plugin_secrets, plugin_store
+from covey.core.process import process_identity
+
+
+FAKE_PLUGIN_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import os
+    import subprocess
+    import sys
+    import time
+
+    behavior = json.loads(os.environ.get("FAKE_BEHAVIOR_JSON", "{}") or "{}")
+    mode = behavior.get("mode", "normal")
+    if mode == "exit_immediately":
+        sys.exit(int(behavior.get("exit_code", 1)))
+    if mode == "block_stdin":
+        # Never read stdin; stay alive so host write buffer fills up and triggers write_timeout.
+        time.sleep(30)
+        sys.exit(0)
+
+    grandchild = None
+    if mode == "spawn_grandchild":
+        grandchild = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        pid_file = behavior.get("grandchild_pid_file")
+        if pid_file:
+            with open(pid_file, "w", encoding="utf-8") as fh:
+                fh.write(str(grandchild.pid))
+
+    auth_polls = 0
+    qr_refreshes = 0
+    config_updates = []
+    resumed_events = []
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") or {}
+
+        if method == "shutdown":
+            break
+        if method == "config.update":
+            config_updates.append(params)
+            continue
+        if method == "connection.resumed":
+            resumed_events.append(params)
+            continue
+
+        if method == "initialize":
+            if mode == "fail_init":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": False}})
+                continue
+            if mode == "emit_oversized_then_ok":
+                sys.stdout.write("x" * (4 * 1024 * 1024 + 128) + "\\n")
+                sys.stdout.flush()
+            sys.stderr.write(f"plugin boot secret={params.get('secrets', {}).get('api_key', '')}\\n")
+            sys.stderr.flush()
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "ok": True,
+                    "version": params.get("version", "1.0.0"),
+                    "capabilities": ["status", "auth"],
+                    "auth_state": behavior.get("init_auth_state", "ready"),
+                },
+            })
+            if mode == "crash_after_init":
+                time.sleep(0.15)
+                sys.exit(int(behavior.get("exit_code", 2)))
+            continue
+
+        if method == "ping":
+            if mode == "hang_ping":
+                time.sleep(30)
+            send({"jsonrpc": "2.0", "id": rid, "result": {"pong": True}})
+            continue
+
+        if method == "echo":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"echo": params, "updates": len(config_updates), "resumed": len(resumed_events)}})
+            continue
+
+        if method == "trigger_host_callback":
+            send({"jsonrpc": "2.0", "method": "channel.receive", "params": {"text": "hello-from-plugin"}})
+            send({"jsonrpc": "2.0", "id": "p-1", "method": "host.whoami", "params": {"ask": 1}})
+            # Read host's reply to p-1 before finishing trigger_host_callback.
+            reply_raw = sys.stdin.readline()
+            reply = json.loads(reply_raw) if reply_raw else {}
+            send({"jsonrpc": "2.0", "id": rid, "result": {"host_reply": reply.get("result")}})
+            continue
+
+        if method == "fail_with_code":
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "error": {
+                    "code": int(params.get("code", -32005)),
+                    "message": str(params.get("message", "err")),
+                    "data": params.get("data") or {},
+                },
+            })
+            continue
+
+        if method == "exit_auth":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"bye": True}})
+            sys.exit(3)
+
+        if method == "settings.check":
+            secret_val = (params.get("secrets") or {}).get("api_key", "")
+            if params.get("config", {}).get("reply_prefix") == "BAD":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": False, "message": f"upstream rejected key={secret_val}"}})
+            else:
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "message": "ok"}})
+            continue
+
+        if method == "auth.start":
+            auth_polls = 0
+            qr_refreshes = 0
+            flow = behavior.get("auth_flow", "wechat_pin")
+            if flow == "external_bad":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"step": "external_verify", "action_url": "https://evil.invalid/check", "instructions": "bad"}})
+            elif flow == "external_ok":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"step": "external_verify", "action_url": "https://api.example.com/verify", "instructions": "请在浏览器完成验证"}})
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "qr",
+                        "step_id": "s-qr-0",
+                        "qr_url": "https://example.com/qr/initial",
+                        "poll_interval_ms": 1500,
+                        "expires_in_seconds": 180,
+                    },
+                })
+            continue
+
+        if method == "auth.poll":
+            flow = behavior.get("auth_flow", "wechat_pin")
+            if flow == "qr_expire_loop":
+                if params.get("refresh_qr"):
+                    qr_refreshes += 1
+                    send({
+                        "jsonrpc": "2.0",
+                        "id": rid,
+                        "result": {
+                            "step": "qr",
+                            "step_id": f"s-qr-{qr_refreshes}",
+                            "qr_url": f"https://example.com/qr/r{qr_refreshes}",
+                            "poll_interval_ms": 1500,
+                            "expires_in_seconds": 180,
+                        },
+                    })
+                else:
+                    send({"jsonrpc": "2.0", "id": rid, "result": {"step": "qr_expired"}})
+                continue
+            auth_polls += 1
+            if auth_polls == 1:
+                send({"jsonrpc": "2.0", "id": rid, "result": {"step": "scanned", "step_id": "s-scan", "prompt": "请在微信确认"}})
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "pin",
+                        "step_id": "s-pin",
+                        "title": "输入安全 PIN 码",
+                        "prompt": "请输入手机微信上显示的 6 位数字验证码",
+                        "input_mode": "numeric",
+                        "min_length": 6,
+                        "max_length": 6,
+                        "attempts_left": 3,
+                    },
+                })
+            continue
+
+        if method == "auth.submit":
+            values = params.get("values") or {}
+            if "pin" in values and values["pin"] != "654321":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"step": "pin", "step_id": "s-pin", "attempts_left": 2, "error": "验证码错误"}})
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "succeeded",
+                        "account_id": "acct_demo_01",
+                        "display_name": "测试账号",
+                        "credentials": {"bot_token": "demo_sealed_token_999999"},
+                    },
+                })
+            continue
+
+        if method == "auth.cancel":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+            continue
+
+        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"unknown method {method}"}})
+    """
+)
+
+
+def install_fake_plugin(
+    paths: plugin_store.PluginPaths,
+    plugin_id: str,
+    version: str,
+    *,
+    activation: str = "on_startup",
+    idle_timeout: int = 600,
+    script: str = FAKE_PLUGIN_SCRIPT,
+    behavior: dict | None = None,
+    enabled: bool = True,
+    previous_version: str = "",
+) -> Path:
+    vdir = paths.plugin_version_dir(plugin_id, version)
+    vdir.mkdir(parents=True, exist_ok=True)
+    # Bake behavior JSON directly inside plugin script so build_plugin_env never needs extra env vars.
+    header = f"import os; os.environ['FAKE_BEHAVIOR_JSON'] = {json.dumps(json.dumps(behavior or {}))}\n"
+    (vdir / "plugin_main.py").write_text(header + script, encoding="utf-8")
+    manifest_data = {
+        "manifest_version": 1,
+        "id": plugin_id,
+        "name": f"测试插件 {plugin_id}",
+        "version": version,
+        "description": "测试用子进程插件",
+        "publisher": "covey-test",
+        "homepage": "https://example.com/plugins/" + plugin_id,
+        "license": "MIT",
+        "official_protocol": True,
+        "risk_notice": "",
+        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "runtime": {
+            "kind": "python_venv",
+            "entry": ["python", "-I", "plugin_main.py"],
+            "activation": activation,
+            "idle_timeout_seconds": idle_timeout,
+            "ready_timeout_seconds": 10,
+            "rpc_timeout_seconds": 10,
+        },
+        "contributes": {
+            "channel": {"id": "demo", "display_name": "示例", "connection_provider": "demo_proto", "capabilities": {"direct_chat": True}, "yields": []},
+            "connector": {"id": "demo-auth", "capabilities": ["status", "auth"], "connection_provider": "demo_proto"},
+            "declarative": {"skills": [], "prompts": []},
+            "mcp_servers": [],
+        },
+        "auth": {
+            "connection_provider": "demo_proto",
+            "mode": "multi_step",
+            "supported_steps": ["qr", "scanned", "pin", "external_verify"],
+            "requires_login_after_install": False,
+        },
+        "configuration": {
+            "type": "object",
+            "properties": {
+                "base_url": {
+                    "type": "string",
+                    "format": "uri",
+                    "default": "https://api.example.com",
+                    "clears_secrets": ["api_key"],
+                },
+                "reply_prefix": {"type": "string", "default": ""},
+            },
+        },
+        "secrets": [{"key": "api_key", "title": "接口密钥", "managed_by": "user", "required": False}],
+        "settings_check": {"enabled": True, "timeout_seconds": 5},
+        "permissions": {
+            "network_hosts": ["api.example.com"],
+            "local_data": True,
+            "connections": ["demo_proto:owner"],
+            "write_confirmation": "confirm_always",
+            "risk_level": "low",
+            "summary": ["本地集成测试插件"],
+        },
+    }
+    (vdir / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(manifest_data), encoding="utf-8")
+    plugin_store.upsert_installed(
+        paths,
+        plugin_id,
+        {
+            "id": plugin_id,
+            "name": manifest_data["name"],
+            "current_version": version,
+            "previous_version": previous_version,
+            "origin_market_id": "",
+            "source": "local",
+            "enabled": enabled,
+            "permissions_digest": plugin_manifest.permissions_digest(manifest_data["permissions"]),
+            "runtime_kind": "python_venv",
+            "activation": activation,
+            "official_protocol": True,
+            "skipped_versions": [],
+        },
+    )
+    return vdir
+
+
+class RpcTransportTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
+        plugin_store.ensure_layout(self.paths)
+
+    def test_build_plugin_env_strips_bridge_and_secret_vars(self):
+        dirty = {
+            "PATH": "/usr/bin:/bin",
+            "LANG": "C.UTF-8",
+            "COVEY_TASK_DIR": "/tmp/task",
+            "LARK_BRIDGE_TASK_DIR": "/tmp/old",
+            "LARK_BRIDGE_APP_SECRET": "secret1",
+            "COVEY_WEB_CONFIG": "/tmp/web.json",
+            "COVEY_EXTENSIONS": "foo",
+            "COVEY_EXTENSION_PATH": "/tmp/ext",
+            "OPENAI_API_KEY": "sk-fake",
+            "MY_BOT_TOKEN": "tok-fake",
+            "OTHER_SECRET": "sec-fake",
+        }
+        cleaned = plugin_rpc.build_plugin_env(
+            "demo-p", "1.0.0", self.root / "pkg", self.root / "data_p", self.root / "home_p", base_vars=dirty
+        )
+        self.assertEqual(cleaned["COVEY_PLUGIN_ID"], "demo-p")
+        self.assertEqual(cleaned["COVEY_PLUGIN_PROTOCOL"], "1")
+        for forbidden in ("COVEY_TASK_DIR", "LARK_BRIDGE_TASK_DIR", "LARK_BRIDGE_APP_SECRET",
+                          "COVEY_WEB_CONFIG", "COVEY_EXTENSIONS", "OPENAI_API_KEY", "MY_BOT_TOKEN", "OTHER_SECRET"):
+            self.assertNotIn(forbidden, cleaned)
+
+    def test_bidirectional_rpc_handshake_gate_error_codes_and_oversized_frame(self):
+        vdir = install_fake_plugin(self.paths, "demo-rpc", "1.0.0", behavior={"mode": "emit_oversized_then_ok"})
+        ring = plugin_logs.PluginLogRing("demo-rpc", log_path=self.paths.plugin_log_file("demo-rpc"))
+        ring.set_secrets(["superSecretKey987"])
+        client = plugin_rpc.PluginRpcClient("demo-rpc", log_ring=ring, write_timeout=2.0, rpc_timeout=5.0)
+        self.addCleanup(lambda: client.close(shutdown_grace=1.0, term_grace=1.0))
+
+        notifications: list[tuple[str, dict]] = []
+        client.set_notification_handler(lambda m, p: notifications.append((m, p)))
+        client.set_request_handler(lambda m, p: {"who": "host", "got": p})
+
+        child_env = plugin_rpc.build_plugin_env("demo-rpc", "1.0.0", vdir, self.paths.plugin_data_dir("demo-rpc"), self.root / "h")
+        client.start([sys.executable, "-I", "plugin_main.py"], cwd=vdir, env=child_env)
+
+        # Business RPC before initialize must be rejected.
+        with self.assertRaisesRegex(plugin_rpc.PluginRpcError, "initialize"):
+            client.call("echo", {"x": 1})
+
+        init_resp = client.initialize({"protocol": 1, "version": "1.0.0", "secrets": {"api_key": "superSecretKey987"}})
+        self.assertTrue(init_resp["ok"])
+        self.assertGreaterEqual(client.oversized_lines, 1)
+
+        # Bidirectional: plugin sends notification + incoming request to host.
+        res = client.call("trigger_host_callback", {})
+        self.assertEqual(res["host_reply"], {"who": "host", "got": {"ask": 1}})
+        self.assertEqual(notifications, [("channel.receive", {"text": "hello-from-plugin"})])
+
+        # Standardized send_uncertain (-32005) and send_not_sent (-32006).
+        with self.assertRaises(plugin_rpc.PluginRpcError) as ctx_unc:
+            client.call("fail_with_code", {"code": plugin_rpc.ERR_SEND_UNCERTAIN, "message": "timeout"})
+        self.assertEqual(ctx_unc.exception.kind, "send_uncertain")
+        self.assertEqual(ctx_unc.exception.sent, "unknown")
+
+        with self.assertRaises(plugin_rpc.PluginRpcError) as ctx_not:
+            client.call("fail_with_code", {"code": plugin_rpc.ERR_SEND_NOT_SENT, "message": "bad args"})
+        self.assertEqual(ctx_not.exception.kind, "send_not_sent")
+        self.assertEqual(ctx_not.exception.sent, "no")
+
+        # Secret printed on stderr must be redacted in log ring.
+        time.sleep(0.1)
+        all_logs = "\n".join(line["text"] for line in ring.tail()["lines"])
+        self.assertNotIn("superSecretKey987", all_logs)
+
+    def test_write_timeout_prevents_deadlock_on_full_pipe(self):
+        vdir = install_fake_plugin(self.paths, "demo-block", "1.0.0", behavior={"mode": "block_stdin"})
+        timeouts: list[str] = []
+        client = plugin_rpc.PluginRpcClient("demo-block", write_timeout=0.3, rpc_timeout=1.0)
+        client.set_write_timeout_handler(lambda reason: timeouts.append(reason))
+        self.addCleanup(lambda: client.close(shutdown_grace=0.5, term_grace=0.5))
+
+        child_env = plugin_rpc.build_plugin_env("demo-block", "1.0.0", vdir, self.paths.plugin_data_dir("demo-block"), self.root / "hb")
+        client.start([sys.executable, "-I", "plugin_main.py"], cwd=vdir, env=child_env)
+        big_chunk = "A" * 65536
+        timed_out = False
+        for i in range(64):
+            try:
+                client.notify("flood", {"i": i, "pad": big_chunk}, timeout=0.3)
+            except plugin_rpc.RpcTimeoutError as exc:
+                self.assertEqual(exc.kind, "write_timeout")
+                timed_out = True
+                break
+        self.assertTrue(timed_out, "expected bounded write_timeout when child stops reading stdin")
+        self.assertTrue(timeouts)
+
+    def test_process_group_shutdown_reaps_grandchild(self):
+        pid_file = self.root / "grandchild.pid"
+        vdir = install_fake_plugin(
+            self.paths,
+            "demo-pg",
+            "1.0.0",
+            behavior={"mode": "spawn_grandchild", "grandchild_pid_file": str(pid_file)},
+        )
+        client = plugin_rpc.PluginRpcClient("demo-pg", write_timeout=2.0, rpc_timeout=5.0)
+        child_env = plugin_rpc.build_plugin_env("demo-pg", "1.0.0", vdir, self.paths.plugin_data_dir("demo-pg"), self.root / "hp")
+        client.start([sys.executable, "-I", "plugin_main.py"], cwd=vdir, env=child_env)
+        client.initialize({"protocol": 1, "version": "1.0.0"})
+        deadline = time.monotonic() + 3.0
+        while not pid_file.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertTrue(pid_file.exists())
+        gc_pid = int(pid_file.read_text(encoding="utf-8").strip())
+        self.assertIsNotNone(process_identity(gc_pid))
+        self.assertTrue(client.close(shutdown_grace=0.5, term_grace=1.0))
+        # Wait briefly for kernel reap; grandchild must be gone.
+        reap_deadline = time.monotonic() + 2.0
+        while process_identity(gc_pid) is not None and time.monotonic() < reap_deadline:
+            time.sleep(0.05)
+        self.assertIsNone(process_identity(gc_pid))
+
+
+class SupervisorAuthManagerTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
+        plugin_store.ensure_layout(self.paths)
+
+    def test_on_call_demand_start_idle_reclaim_and_startup_runtime_reconcile(self):
+        install_fake_plugin(self.paths, "demo-tool", "1.0.0", activation="on_call", idle_timeout=30)
+        sup = supervisor.PluginSupervisor(self.paths, tick_interval=60.0)
+        self.addCleanup(lambda: sup.stop_all(total_timeout=3.0))
+
+        # Demand start on first RPC call.
+        res = sup.call("demo-tool", "echo", {"k": "v"})
+        self.assertEqual(res["echo"], {"k": "v"})
+        self.assertEqual(sup.get_managed("demo-tool").snapshot()["status"], "running")
+
+        # Advance virtual time past idle_timeout to trigger idle reclamation.
+        managed = sup.get_managed("demo-tool")
+        sup.tick_once(now=managed.last_activity_mono + 31.0)
+        self.assertEqual(managed.snapshot()["status"], "stopped")
+        self.assertFalse(managed.snapshot()["pid_alive"])
+
+        # Simulate dead Bridge leaving status="running" in runtime.json and verify startup reconciliation.
+        raw = {
+            "schema_version": 1,
+            "owner": {"pid": 99999999, "start_ticks": "1", "boot_id": "old-boot"},
+            "plugins": {"demo-tool": {"status": "running", "pid_alive": True, "uptime_sec": 42}},
+        }
+        self.paths.runtime_file.write_text(json.dumps(raw), encoding="utf-8")
+        reset = sup.reconcile_runtime_on_startup()
+        self.assertEqual(reset, 1)
+        reloaded = json.loads(self.paths.runtime_file.read_text(encoding="utf-8"))
+        self.assertEqual(reloaded["plugins"]["demo-tool"]["status"], "stopped")
+        self.assertFalse(reloaded["plugins"]["demo-tool"]["pid_alive"])
+
+    def test_five_crashes_trip_circuit_breaker_to_error_paused(self):
+        install_fake_plugin(self.paths, "demo-crash", "1.0.0", behavior={"mode": "exit_immediately", "exit_code": 2})
+        alerts: list[tuple[str, str, str]] = []
+        sup = supervisor.PluginSupervisor(
+            self.paths,
+            crash_window_seconds=600.0,
+            circuit_break_crashes=5,
+            backoff_schedule=(1, 2, 4),
+        )
+        sup.set_alert_handler(lambda pid, kind, msg: alerts.append((pid, kind, msg)))
+        self.addCleanup(lambda: sup.stop_all(total_timeout=5.0))
+
+        for _ in range(5):
+            with self.assertRaises(Exception):
+                sup.start_plugin("demo-crash")
+        snap = sup.get_managed("demo-crash").snapshot()
+        self.assertEqual(snap["status"], "error_paused")
+        self.assertTrue(snap["circuit_open"])
+        self.assertEqual(snap["crash_count_10m"], 5)
+        self.assertTrue(any(kind == "circuit_open" for _, kind, _ in alerts))
+
+        # Circuit open refuses start until reset_circuit().
+        with self.assertRaisesRegex(RuntimeError, "熔断"):
+            sup.start_plugin("demo-crash")
+        sup.reset_circuit("demo-crash")
+        self.assertFalse(sup.get_managed("demo-crash").snapshot()["circuit_open"])
+
+    def test_three_strike_kill_and_exit_auth_preserves_config_with_single_alert(self):
+        install_fake_plugin(self.paths, "demo-hang", "1.0.0", behavior={"mode": "hang_ping"})
+        sup = supervisor.PluginSupervisor(self.paths, ping_interval=1.0, ping_timeout=0.2)
+        self.addCleanup(lambda: sup.stop_all(total_timeout=5.0))
+        sup.start_plugin("demo-hang")
+        managed = sup.get_managed("demo-hang")
+        for step in range(1, 4):
+            sup.tick_once(now=managed.last_ping_mono + 2.0 * step)
+        self.assertFalse(managed.snapshot()["pid_alive"])
+        self.assertEqual(managed.snapshot()["status"], "error")
+
+        # Exit code 3 (auth_expired) must preserve config and emit only 1 alert for the current auth_epoch.
+        install_fake_plugin(self.paths, "demo-auth-exp", "1.0.0", behavior={"mode": "normal"})
+        plugin_store.write_config(self.paths, "demo-auth-exp", {"base_url": "https://api.example.com", "reply_prefix": "keepme"})
+        plugin_store.bump_auth_epoch(self.paths, "demo_proto:default", "demo-auth-exp", provider="demo_proto", auth_state="signed_in")
+        alerts: list[tuple[str, str, str]] = []
+        sup.set_alert_handler(lambda pid, kind, msg: alerts.append((pid, kind, msg)))
+        sup.start_plugin("demo-auth-exp")
+        sup.call("demo-auth-exp", "exit_auth", {})
+        deadline = time.monotonic() + 3.0
+        while sup.get_managed("demo-auth-exp").snapshot()["auth_state"] != "expired" and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual(sup.get_managed("demo-auth-exp").snapshot()["auth_state"], "expired")
+        self.assertEqual(plugin_store.read_config(self.paths, "demo-auth-exp")["reply_prefix"], "keepme")
+        auth_alerts = [a for a in alerts if a[1] == "auth_expired"]
+        self.assertEqual(len(auth_alerts), 1)
+        # Re-triggering within same epoch must NOT duplicate alert.
+        sup._mark_connections_expired_and_alert("demo-auth-exp", "repeat")
+        self.assertEqual(len([a for a in alerts if a[1] == "auth_expired"]), 1)
+
+    def test_multi_step_wechat_pin_qr_refresh_and_external_verify(self):
+        install_fake_plugin(self.paths, "wechat-sim", "1.0.0", behavior={"auth_flow": "wechat_pin"})
+        sup = supervisor.PluginSupervisor(self.paths)
+        flow = auth_flow.AuthFlowManager(self.paths, sup)
+        self.addCleanup(lambda: sup.stop_all(total_timeout=5.0))
+
+        s0 = flow.start("wechat-sim")
+        self.assertEqual(s0["state"], "qr")
+        self.assertIn("qr_matrix", s0)
+        png_bytes = auth_flow.render_qr_png(s0["qr_matrix"])
+        self.assertTrue(png_bytes.startswith(b"\x89PNG\r\n\x1a\n"))
+
+        s1 = flow.poll(s0["session_id"])
+        self.assertEqual(s1["state"], "scanned")
+        s2 = flow.poll(s0["session_id"])
+        self.assertEqual(s2["state"], "pin")
+        self.assertEqual(s2["input_mode"], "numeric")
+
+        # Wrong PIN stays in pin state with attempts_left decremented; right PIN succeeds & seals credentials.
+        s3 = flow.submit(s0["session_id"], {"pin": "000000"})
+        self.assertEqual(s3["state"], "pin")
+        self.assertEqual(s3["attempts_left"], 2)
+
+        s4 = flow.submit(s0["session_id"], {"pin": "654321"})
+        self.assertEqual(s4["state"], "succeeded")
+        self.assertNotIn("credentials", s4)
+        sealed = plugin_secrets.read_connection_secrets(self.paths, "demo_proto:default")
+        self.assertEqual(sealed["bot_token"], "demo_sealed_token_999999")
+        conn = plugin_store.get_connection(self.paths, "demo_proto:default")
+        self.assertEqual(conn["auth_state"], "signed_in")
+        self.assertEqual(conn["auth_epoch"], 1)
+        # PIN value must NEVER appear in logs.
+        log_dump = "\n".join(line["text"] for line in sup.log_ring("wechat-sim").tail()["lines"])
+        self.assertNotIn("654321", log_dump)
+
+        # QR expiry refreshes up to 3 times then transitions to expired.
+        install_fake_plugin(self.paths, "qr-loop", "1.0.0", behavior={"auth_flow": "qr_expire_loop"})
+        q0 = flow.start("qr-loop")
+        for expected in (1, 2, 3):
+            q_next = flow.poll(q0["session_id"])
+            self.assertEqual(q_next["state"], "qr")
+            self.assertEqual(q_next["qr_refresh_count"], expected)
+        q_end = flow.poll(q0["session_id"])
+        self.assertEqual(q_end["state"], "expired")
+
+        # External verify URL outside permissions.network_hosts must be rejected.
+        install_fake_plugin(self.paths, "ext-bad", "1.0.0", behavior={"auth_flow": "external_bad"})
+        with self.assertRaisesRegex(auth_flow.AuthFlowError, "白名单"):
+            flow.start("ext-bad")
+
+    def test_manager_static_view_settings_check_and_upgrade_auto_rollback(self):
+        # Task runner static view reads manifests with zero subprocess spawns.
+        install_fake_plugin(self.paths, "demo-static", "1.0.0", activation="on_startup")
+        static_view = manager.PluginStaticView(self.paths)
+        with mock.patch("subprocess.Popen", side_effect=AssertionError("task runner must not spawn plugins")):
+            manifests = static_view.enabled_manifests()
+        self.assertEqual([m.id for m in manifests], ["demo-static"])
+
+        # Manager settings.check redacts candidate secrets on failure and pushes config.update on success.
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        mgr.supervisor.start_plugin("demo-static")
+        bad = mgr.save_config(
+            "demo-static",
+            {"base_url": "https://api.example.com", "reply_prefix": "BAD"},
+            secret_updates={"api_key": "candidateSecret98765"},
+        )
+        self.assertFalse(bad["ok"])
+        self.assertNotIn("candidateSecret98765", bad["message"])
+        self.assertIn("[已隐藏]", bad["message"])
+
+        good = mgr.save_config(
+            "demo-static",
+            {"base_url": "https://api.example.com", "reply_prefix": "OK"},
+            secret_updates={"api_key": "candidateSecret98765"},
+        )
+        self.assertTrue(good["ok"])
+
+        # Upgrade of on_startup plugin that crashes during observation window auto-rolls back & records skipped version.
+        v2_src = self.root / "v2_src"
+        v2_src.mkdir()
+        header = f"import os; os.environ['FAKE_BEHAVIOR_JSON'] = {json.dumps(json.dumps({'mode': 'crash_after_init'}))}\n"
+        (v2_src / "plugin_main.py").write_text(header + FAKE_PLUGIN_SCRIPT, encoding="utf-8")
+        v1_mf = plugin_manifest.load_manifest(self.paths.plugin_version_dir("demo-static", "1.0.0")).to_dict()
+        v1_mf["version"] = "2.0.0"
+        (v2_src / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(v1_mf), encoding="utf-8")
+
+        plan = mgr.preview_install(str(v2_src))
+        self.assertTrue(plan["is_upgrade"])
+        commit = mgr.commit_install(
+            plan["plan_id"],
+            plan["plan_hash"],
+            risk_acknowledged=True,
+            install_deps=False,
+            observe_seconds=0.8,
+        )
+        self.assertFalse(commit["ok"])
+        self.assertTrue(commit["rolled_back"])
+        self.assertEqual(commit["current_version"], "1.0.0")
+        self.assertIn("2.0.0", commit["skipped_versions"])
+        self.assertEqual(plugin_store.get_installed(self.paths, "demo-static")["current_version"], "1.0.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

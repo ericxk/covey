@@ -1,39 +1,50 @@
-"""Extensions (插件) from the command line: which are found and enabled, and turning one on or off for this deployment.
+"""Extensions and v1 plugins from the command line: list, enable/disable, dual static markets, install/upgrade/rollback/uninstall, login, status, logs, doctor and deploy-check.
 
     python3 -B bin/covey_plugins.py list [--json]
     python3 -B bin/covey_plugins.py enable <package> | disable <package>
-    python3 -B bin/covey_plugins.py doctor
+    python3 -B bin/covey_plugins.py doctor [--json]
     python3 -B bin/covey_plugins.py deploy-check [--harness-config FILE]
+    python3 -B bin/covey_plugins.py market list|add|remove|refresh ...
+    python3 -B bin/covey_plugins.py install <id|path> [--market ID] [--dry-run] [--yes] [--json]
+    python3 -B bin/covey_plugins.py upgrade <id> [--dry-run] [--yes] [--json]
+    python3 -B bin/covey_plugins.py rollback <id> [--json]
+    python3 -B bin/covey_plugins.py uninstall <id> [--purge] [--yes] [--json]
+    python3 -B bin/covey_plugins.py status <id> [--json]
+    python3 -B bin/covey_plugins.py logs <id> [--limit N] [--json]
+    python3 -B bin/covey_plugins.py login <id> [--json]
 
-An extension is a package with a ``manifest`` module on the search path (core/extensions.py: ``extensions/`` of the
-code the Bridge runs, a release's included). Which are on is the release's ``extensions/enabled`` with the data
-home's own choices applied (``<COVEY_DATA_HOME>/extensions/enabled``, core/extensions.py ``choices``), unless
-``COVEY_EXTENSIONS`` is set, which overrides both. ``enable`` and ``disable`` write only that file of the data home:
-the release and the service manifest stay as deployed, and the choice holds across deploys. Before writing, the new
-list is loaded the way the Bridge loads it (each manifest, then the Harness and provider tables merged); a package
-that would not load or collides is refused and nothing is written. The Bridge reads the list when it starts:
-``covey_service.py restart`` (docs/operations.md 日常操作) puts a change into effect. Nothing here starts, stops or
-restarts anything.
-
-``deploy-check`` first imports every hook module and features module of each enabled package (a broken one is caught
-before the deploy, not at the first turn that uses it), then asks each package's ``deploy_check`` hook whether this code
-(a release about to be deployed: scripts/deploy_bridge.sh runs it there) can run on this machine, e.g. that an isolated
-interpreter matches the release; it prints one JSON line {'ok', 'problems', 'notes', 'packages'} ('packages': those with a
-problem) and exits 1 when there is a problem.
+Legacy Python extensions (``extensions/<pkg>/manifest.py``) remain fully compatible through
+``<COVEY_DATA_HOME>/extensions/enabled`` and ``deploy-check`` while v1 plugins live under
+``<COVEY_DATA_HOME>/plugins/`` and are projected side by side in the unified catalog.
 """
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import os
+import secrets
+import shutil
 import sys
+import time
 from pathlib import Path
+from typing import Any
 
-from covey.core import extensions
+from covey.core import (
+    extensions,
+    plugin_catalog,
+    plugin_logs,
+    plugin_manifest,
+    plugin_market,
+    plugin_rpc,
+    plugin_secrets,
+    plugin_store,
+    qr,
+)
 from covey.core.file_lock import file_lock
 from covey.core.state import atomic_write_bytes
 
-RESTART = "python3 -B bin/covey_service.py restart --state-dir \"$STATE_DIR\""
+RESTART = 'python3 -B bin/covey_service.py restart --state-dir "$STATE_DIR"'
 
 
 def found(environ=None, root: Path = extensions.ROOT) -> dict[str, Path]:
@@ -60,7 +71,7 @@ def summary(directory: Path) -> str:
     for line in lines:
         text = line.strip().lstrip("#").strip()
         if text:
-            return text[:120]
+            return text[:119] + "…" if len(text) > 120 else text
     return ""
 
 
@@ -68,10 +79,10 @@ def check(packages, environ=None, root: Path = extensions.ROOT) -> str:
     """'' when ``packages`` load together as the Bridge would load them, else why not (one line)."""
     from covey.core import providers, roster
 
-    environ = dict(os.environ if environ is None else environ)
-    environ[extensions.ENABLED_ENV] = ",".join(packages)
+    effective = dict(os.environ if environ is None else environ)
+    effective[extensions.ENABLED_ENV] = ",".join(packages)
     try:
-        loaded = extensions.load(environ, root)
+        loaded = extensions.load(effective, root)
         roster.merged(roster.CORE_HARNESSES, roster.CORE_RETIRED, loaded)
         providers.merged(providers.CORE_PROVIDERS, providers.CORE_RETIRED_PREFIXES, loaded)
         kinds = {}
@@ -82,7 +93,7 @@ def check(packages, environ=None, root: Path = extensions.ROOT) -> str:
                 kinds[kind] = extension.package
     except extensions.ExtensionError as error:
         return str(error)
-    return agy_switching(loaded, environ)
+    return agy_switching(loaded, effective)
 
 
 def _agy_account_switcher(extension) -> bool:
@@ -105,13 +116,17 @@ def agy_switching(loaded, environ=None) -> str:
             f"停用这个扩展，或在 {accounts.CONFIG_FILE} 里写 \"enabled\": false")
 
 
+def _plugin_paths(environ=None, root: Path = extensions.ROOT) -> plugin_store.PluginPaths:
+    return plugin_store.resolve_paths(environ=environ, repo_root=root)
+
+
 def listing(environ=None, root: Path = extensions.ROOT) -> dict:
-    """What ``list`` prints: where the list comes from, and each package found or enabled."""
-    environ = os.environ if environ is None else environ
-    overridden = extensions.cenv.has(extensions.ENABLED_ENV, environ)
-    on = extensions.enabled(environ, root)
-    chose_on, chose_off = extensions.choices(environ, root)
-    present = found(environ, root)
+    """What ``list`` prints: legacy extensions plus unified catalog projection including v1 plugins."""
+    effective = os.environ if environ is None else environ
+    overridden = extensions.cenv.has(extensions.ENABLED_ENV, effective)
+    on = extensions.enabled(effective, root)
+    chose_on, chose_off = extensions.choices(effective, root)
+    present = found(effective, root)
     rows = []
     for package in list(present) + [name for name in on if name not in present]:
         source = ("COVEY_EXTENSIONS" if overridden else "数据根启用" if package in chose_on
@@ -119,8 +134,16 @@ def listing(environ=None, root: Path = extensions.ROOT) -> dict:
         rows.append({"package": package, "enabled": package in on, "source": source,
                      "found": str(present[package]) if package in present else "",
                      "summary": summary(present[package]) if package in present else ""})
-    return {"enabled": on, "choice_file": str(extensions.choice_path(environ, root)),
-            "overridden_by_env": overridden, "packages": rows}
+    paths = _plugin_paths(effective, root)
+    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root)
+    return {
+        "enabled": on,
+        "choice_file": str(extensions.choice_path(effective, root)),
+        "overridden_by_env": overridden,
+        "packages": rows,
+        "items": catalog["items"],
+        "attention_count": catalog["attention_count"],
+    }
 
 
 def write_choice(package: str, sign: str, environ=None, root: Path = extensions.ROOT) -> Path:
@@ -142,31 +165,63 @@ def write_choice(package: str, sign: str, environ=None, root: Path = extensions.
 
 
 def turn(package: str, on: bool, environ=None, root: Path = extensions.ROOT) -> dict:
-    """Enable or disable ``package`` for this deployment: {'ok', 'message', 'enabled'}; nothing written unless ok."""
-    environ = os.environ if environ is None else environ
+    """Enable or disable a v1 plugin or legacy extension: ``{'ok', 'message', 'enabled'}``."""
+    effective = os.environ if environ is None else environ
+    paths = _plugin_paths(effective, root)
+    if plugin_manifest.validate_plugin_id(package) and plugin_store.get_installed(paths, package) is not None:
+        plugin_store.set_enabled(paths, package, on)
+        plugin_store.rebuild_active_skills(paths)
+        enabled_plugins = [pid for pid, rec in sorted(plugin_store.read_registry(paths).items()) if rec.get("enabled")]
+        return {
+            "ok": True,
+            "enabled": enabled_plugins,
+            "message": f"已{'启用' if on else '停用'}插件 {package}（无需重启 Bridge，热生效）",
+        }
+
     if not extensions.PACKAGE_NAME.fullmatch(package):
         return {"ok": False, "message": f"{package!r} 不是包名"}
-    current = extensions.enabled(environ, root)
-    if on and package not in found(environ, root):
-        return {"ok": False, "message": f"找不到扩展 {package}：搜索路径 {extensions.search_path(environ, root)} 下没有带 "
+    current = extensions.enabled(effective, root)
+    if on and package not in found(effective, root):
+        return {"ok": False, "message": f"找不到扩展 {package}：搜索路径 {extensions.search_path(effective, root)} 下没有带 "
                                         f"manifest.py 的 {package}/"}
     wanted = (current + [package] if package not in current else current) if on else [n for n in current if n != package]
-    problem = check(wanted, environ, root) if on else ""
+    problem = check(wanted, effective, root) if on else ""
     if problem:
         return {"ok": False, "message": f"没有启用：{problem}", "enabled": current}
-    path = write_choice(package, "+" if on else "-", environ, root)
+    path = write_choice(package, "+" if on else "-", effective, root)
     note = ""
-    if extensions.cenv.has(extensions.ENABLED_ENV, environ):
+    if extensions.cenv.has(extensions.ENABLED_ENV, effective):
         note = f"；注意：这个环境设了 {extensions.ENABLED_ENV}，它盖过数据根的选择，要先去掉它"
-    return {"ok": True, "enabled": extensions.enabled(environ, root),
+    return {"ok": True, "enabled": extensions.enabled(effective, root),
             "message": f"已{'启用' if on else '停用'} {package}（写在 {path}）。重启 Bridge 生效：{RESTART}{note}"}
 
 
 def doctor(environ=None, root: Path = extensions.ROOT) -> dict:
-    """Whether the enabled list loads as the Bridge would load it."""
-    on = extensions.enabled(environ, root)
-    problem = check(on, environ, root)
-    return {"ok": not problem, "enabled": on, "message": problem or "启用的扩展都能加载，没有冲突"}
+    """Whether enabled legacy extensions load cleanly and installed v1 plugins have valid compatible manifests."""
+    effective = os.environ if environ is None else environ
+    on = extensions.enabled(effective, root)
+    problem = check(on, effective, root)
+    paths = _plugin_paths(effective, root)
+    plugin_problems: list[str] = []
+    for pid, rec in sorted(plugin_store.read_registry(paths).items()):
+        version = str(rec.get("current_version", "")).strip()
+        vdir = paths.plugin_version_dir(pid, version) if version else None
+        if vdir is None or not (vdir / plugin_manifest.MANIFEST_FILENAME).is_file():
+            plugin_problems.append(f"{pid}: 缺少已安装版本 {version} 的 covey-plugin.json")
+            continue
+        try:
+            mf = plugin_manifest.load_manifest(vdir)
+            for issue in plugin_manifest.check_compatibility(mf):
+                plugin_problems.append(f"{pid}: {issue}")
+        except plugin_manifest.ManifestError as exc:
+            plugin_problems.append(f"{pid}: 清单无效（{exc}）")
+    all_problems = ([problem] if problem else []) + plugin_problems
+    return {
+        "ok": not all_problems,
+        "enabled": on,
+        "plugin_problems": plugin_problems,
+        "message": "；".join(all_problems) if all_problems else "启用的扩展与已装插件均正常，没有冲突",
+    }
 
 
 def deploy_check(harness_config: Path | None = None, environ=None, root: Path = extensions.ROOT) -> dict:
@@ -178,7 +233,7 @@ def deploy_check(harness_config: Path | None = None, environ=None, root: Path = 
     problems, notes, failed = [], [], []
     try:
         loaded = extensions.load(environ, root)
-    except extensions.ExtensionError as error:  # A manifest that does not load: nothing else of it can be asked.
+    except extensions.ExtensionError as error:
         return {"ok": False, "problems": [str(error)], "notes": [], "packages": [error.package]}
     switching = agy_switching(loaded, environ)
     if switching:
@@ -191,7 +246,7 @@ def deploy_check(harness_config: Path | None = None, environ=None, root: Path = 
             try:
                 said = extensions.import_hook(extension, "deploy_check").check(harness_config)
                 got = {key: [str(line) for line in said.get(key) or []] for key in ("problems", "notes")}
-            except Exception as error:  # A check that cannot run says nothing about the release: it is a problem.
+            except Exception as error:  # noqa: BLE001
                 got = {"problems": [f"check failed: {type(error).__name__}: {error}"], "notes": []}
         problems += [f"{package}: {line}" for line in got["problems"]]
         notes += [f"{package}: {line}" for line in got["notes"]]
@@ -200,17 +255,298 @@ def deploy_check(harness_config: Path | None = None, environ=None, root: Path = 
     return {"ok": not problems, "problems": problems, "notes": notes, "packages": failed}
 
 
-def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(prog="covey_plugins.py", description="查看、启用、停用扩展（插件）")
+def _adopt_locks() -> str:
+    from covey.core.paths import service_root
+    from covey.service.manager import adopt_lock_root
+    try:
+        adopt_lock_root(service_root())
+    except ValueError as error:
+        return str(error)
+    return ""
+
+
+def _render_terminal_qr(qr_url: str) -> str:
+    rows = qr.matrix(qr_url)
+    border = 2
+    width = len(rows[0]) + border * 2
+    padded = ["0" * width] * border + ["0" * border + r + "0" * border for r in rows] + ["0" * width] * border
+    lines: list[str] = []
+    for y in range(0, len(padded), 2):
+        top = padded[y]
+        bot = padded[y + 1] if y + 1 < len(padded) else "0" * width
+        chars = [
+            "█" if (t == "1" and b == "1") else ("▀" if t == "1" else ("▄" if b == "1" else " "))
+            for t, b in zip(top, bot)
+        ]
+        lines.append("".join(chars))
+    return "\n".join(lines)
+
+
+def _format_preview(plan: dict[str, Any]) -> str:
+    action = "升级" if plan.get("is_upgrade") else "安装"
+    lines = [
+        f"预览{action}：{plan['name']} ({plan['plugin_id']}) v{plan['version']}",
+        f"来源：{plan['trust_tier']}" + (f" ({plan['origin_market_id']})" if plan.get("origin_market_id") else ""),
+        f"计划哈希：{plan['plan_hash'][:16]}…（10 分钟内有效）",
+        "权限摘要：",
+    ]
+    perms = plan.get("permissions") or {}
+    for item in perms.get("summary") or ():
+        lines.append(f"  - {item}")
+    if perms.get("network_hosts"):
+        lines.append(f"  - 外联域名：{', '.join(perms['network_hosts'])}")
+    if not plan.get("official_protocol"):
+        lines.append(f"警告（非官方协议）：{plan.get('risk_notice', '')}")
+    diff = plan.get("permissions_diff") or {}
+    if diff.get("expanded"):
+        lines.append("警告：本次升级扩大了权限范围，请核对后再确认")
+    return "\n".join(lines)
+
+
+def _cli_login(paths: plugin_store.PluginPaths, plugin_id: str, as_json: bool = False) -> dict[str, Any]:
+    """Run an interactive terminal multi-step login against a v1 plugin (pure stdlib, no app/ import)."""
+    rec = plugin_store.get_installed(paths, plugin_id)
+    if rec is None:
+        return {"ok": False, "message": f"未安装插件: {plugin_id}"}
+    version = str(rec.get("current_version", ""))
+    vdir = paths.plugin_version_dir(plugin_id, version).resolve()
+    manifest = plugin_manifest.load_manifest(vdir)
+    if manifest.runtime is None:
+        return {"ok": False, "message": f"插件 {plugin_id} 是纯声明式包，无需登录"}
+
+    rt = manifest.runtime
+    entry = list(rt.entry)
+    if rt.kind == "python_venv":
+        venv_name = str(rec.get("venv_name", "")).strip()
+        venv_py = (paths.plugin_install_root(plugin_id) / venv_name / "bin" / "python") if venv_name else None
+        py_bin = str(venv_py) if (venv_py is not None and venv_py.is_file()) else sys.executable
+        argv = [py_bin, *entry[1:]] if entry[0] in ("python", "python3") else [py_bin, "-I", *entry]
+        if "-I" not in argv[1:3]:
+            argv.insert(1, "-I")
+    elif rt.kind == "binary":
+        argv = [str((vdir / entry[0]).resolve()), *entry[1:]]
+    else:
+        node_bin = shutil.which("node") or "node"
+        argv = [node_bin, *entry[1:]] if entry[0] == "node" else [node_bin, *entry]
+
+    data_dir = paths.plugin_data_dir(plugin_id)
+    child_env = plugin_rpc.build_plugin_env(plugin_id, version, vdir, data_dir, data_dir / ".home")
+    ring = plugin_logs.PluginLogRing(plugin_id, log_path=paths.plugin_log_file(plugin_id))
+    client = plugin_rpc.PluginRpcClient(plugin_id, log_ring=ring, rpc_timeout=float(rt.rpc_timeout_seconds))
+    client.start(argv, cwd=vdir, env=child_env)
+
+    provider = manifest.auth.connection_provider if manifest.auth is not None else plugin_id
+    cid = f"{provider}:default"
+    sid = f"cli-auth-{secrets.token_hex(6)}"
+    try:
+        client.initialize(
+            {
+                "protocol": plugin_rpc.PROTOCOL_VERSION,
+                "plugin_id": plugin_id,
+                "version": version,
+                "data_dir": str(data_dir.resolve()),
+                "config": plugin_store.read_config(paths, plugin_id),
+                "secrets": plugin_secrets.read_plugin_secrets(paths, plugin_id) if manifest.secrets else {},
+                "connections": {},
+            },
+            timeout=float(rt.ready_timeout_seconds),
+        )
+        resp = client.call("auth.start", {"session_id": sid, "connection_id": cid, "locale": "zh-CN"})
+        last_qr = ""
+        refreshes = 0
+        while isinstance(resp, dict):
+            step = str(resp.get("step", ""))
+            if step == "qr":
+                url = str(resp.get("qr_url", ""))
+                if url and url != last_qr:
+                    last_qr = url
+                    if not as_json:
+                        print("请使用手机扫码：")
+                        print(_render_terminal_qr(url))
+                time.sleep(max(1.5, min(5.0, float(resp.get("poll_interval_ms", 2000)) / 1000.0)))
+                resp = client.call("auth.poll", {"session_id": sid})
+            elif step == "qr_expired":
+                if refreshes >= 3:
+                    return {"ok": False, "message": "二维码已超时，请重新执行 login"}
+                refreshes += 1
+                resp = client.call("auth.poll", {"session_id": sid, "refresh_qr": True})
+            elif step == "scanned":
+                if not as_json:
+                    print(resp.get("prompt") or "已扫码，请在手机上确认登录…")
+                time.sleep(max(1.5, min(5.0, float(resp.get("poll_interval_ms", 2000)) / 1000.0)))
+                resp = client.call("auth.poll", {"session_id": sid})
+            elif step == "pin":
+                prompt = str(resp.get("prompt") or "请输入手机上显示的数字验证码")
+                code = getpass.getpass(f"{prompt}：").strip()
+                resp = client.call("auth.submit", {"session_id": sid, "step_id": resp.get("step_id", ""), "values": {"pin": code}})
+            elif step == "fields":
+                values: dict[str, Any] = {}
+                for field in resp.get("fields") or ():
+                    key = str(field.get("key", ""))
+                    label = str(field.get("title") or key)
+                    val = getpass.getpass(f"{label}：") if field.get("secret") else input(f"{label}：")
+                    values[key] = val.strip()
+                resp = client.call("auth.submit", {"session_id": sid, "step_id": resp.get("step_id", ""), "values": values})
+            elif step == "external_verify":
+                if not as_json:
+                    print(resp.get("instructions") or "请按提示完成外部验证")
+                    if resp.get("action_url"):
+                        print(f"验证地址：{resp['action_url']}")
+                input("完成后按回车继续…")
+                resp = client.call("auth.submit", {"session_id": sid, "step_id": resp.get("step_id", ""), "values": {"confirmed": True}})
+            elif step == "succeeded":
+                creds = resp.get("credentials")
+                if not isinstance(creds, dict):
+                    return {"ok": False, "message": "登录成功但插件未返回凭据"}
+                plugin_secrets.write_connection_secrets(paths, cid, creds)
+                conn = plugin_store.bump_auth_epoch(
+                    paths,
+                    cid,
+                    plugin_id,
+                    provider=provider,
+                    auth_state="signed_in",
+                    account_id=str(resp.get("account_id", "")),
+                    display_name=str(resp.get("display_name", "")),
+                )
+                return {
+                    "ok": True,
+                    "connection_id": cid,
+                    "auth_epoch": conn["auth_epoch"],
+                    "message": f"插件 {plugin_id} 登录成功，凭据已加密保存（连接 {cid}）",
+                }
+            else:
+                return {"ok": False, "message": f"登录未完成（{step}）：{resp.get('error', '')}"}
+        return {"ok": False, "message": "登录流程异常结束"}
+    finally:
+        client.close(shutdown_grace=2.0, term_grace=2.0)
+
+
+def _handle_market_cmd(args: argparse.Namespace, paths: plugin_store.PluginPaths) -> tuple[dict[str, Any], int]:
+    if args.market_command == "list":
+        markets = plugin_market.configured_markets(paths)
+        return {"ok": True, "markets": markets, "message": "\n".join(
+            f"{m['id']:<18} [{m['trust_tier']:<8}] {m['name']}  {m['url']}" for m in markets
+        ) or "（无市场源）"}, 0
+    if args.market_command == "add":
+        lock_err = _adopt_locks()
+        if lock_err:
+            return {"ok": False, "message": lock_err}, 1
+        entry = plugin_market.add_market_source(
+            paths,
+            args.market_id,
+            args.url,
+            name=args.name or "",
+            token_file=args.token_file or "",
+        )
+        return {"ok": True, "market": entry, "message": f"已添加市场源 {entry['id']}（{entry['url']}）"}, 0
+    if args.market_command == "remove":
+        lock_err = _adopt_locks()
+        if lock_err:
+            return {"ok": False, "message": lock_err}, 1
+        removed = plugin_market.remove_market_source(paths, args.market_id)
+        if not removed:
+            return {"ok": False, "message": f"未找到自定义市场源: {args.market_id}"}, 1
+        return {"ok": True, "message": f"已删除市场源 {args.market_id}"}, 0
+    if args.market_command == "refresh":
+        lock_err = _adopt_locks()
+        if lock_err:
+            return {"ok": False, "message": lock_err}, 1
+        results = plugin_market.refresh_all_markets(paths, market_id=args.market_id or "")
+        ok = all(r["ok"] for r in results)
+        lines = [
+            f"{'●' if r['ok'] else '×'} {r['market_id']}: "
+            + ("离线缓存兜底" if r["offline_cache"] else ("已刷新" if r["ok"] else f"出错: {r['error']}"))
+            for r in results
+        ]
+        return {"ok": ok, "results": results, "message": "\n".join(lines)}, (0 if ok else 1)
+    return {"ok": False, "message": "未知 market 子命令"}, 2
+
+
+def _confirm_or_refuse(prompt: str, yes: bool) -> bool:
+    if yes:
+        return True
+    if not sys.stdin.isatty():
+        return False
+    answer = input(f"{prompt} [y/N] ").strip().lower()
+    return answer in ("y", "yes")
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="covey_plugins.py", description="查看、装卸与管理扩展和插件")
     commands = parser.add_subparsers(dest="command", required=True)
-    shown = commands.add_parser("list", help="找到的扩展和是否启用")
+
+    shown = commands.add_parser("list", help="列出扩展与已安装插件")
     shown.add_argument("--json", action="store_true")
-    for name, help_text in (("enable", "为这个部署启用一个扩展"), ("disable", "为这个部署停用一个扩展")):
+
+    for name, help_text in (("enable", "启用扩展或插件"), ("disable", "停用扩展或插件")):
         commands.add_parser(name, help=help_text).add_argument("package")
-    commands.add_parser("doctor", help="检查启用的扩展能否一起加载")
+
+    doc_cmd = commands.add_parser("doctor", help="检查启用的扩展与已装插件能否正常加载")
+    doc_cmd.add_argument("--json", action="store_true")
+
     checking = commands.add_parser("deploy-check", help="部署前让启用的扩展检查这份代码能否在本机运行（打印一行 JSON）")
     checking.add_argument("--harness-config", type=Path, help="Harness 配置（默认：数据根的 harnesses.json）")
+
+    mkt = commands.add_parser("market", help="管理双静态插件市场源")
+    mkt_sub = mkt.add_subparsers(dest="market_command", required=True)
+    mlist = mkt_sub.add_parser("list", help="列出所有静态市场源")
+    mlist.add_argument("--json", action="store_true")
+    madd = mkt_sub.add_parser("add", help="添加一个自定义或私有市场源")
+    madd.add_argument("market_id", help="市场源 ID")
+    madd.add_argument("url", help="covey-plugins.json 静态地址（https:// 或 file://）")
+    madd.add_argument("--name", default="", help="市场显示名称")
+    madd.add_argument("--token-file", default="", help="只读鉴权令牌文件路径（须 0o600）")
+    madd.add_argument("--json", action="store_true")
+    mrm = mkt_sub.add_parser("remove", help="移除市场源")
+    mrm.add_argument("market_id", help="市场源 ID")
+    mrm.add_argument("--json", action="store_true")
+    mref = mkt_sub.add_parser("refresh", help="刷新市场静态索引缓存")
+    mref.add_argument("market_id", nargs="?", default="", help="可选：只刷新指定市场源")
+    mref.add_argument("--json", action="store_true")
+
+    inst = commands.add_parser("install", help="两步预览并安装插件（支持市场 ID 或本地路径）")
+    inst.add_argument("target", help="市场插件 ID 或本地目录/压缩包路径")
+    inst.add_argument("--market", default="", help="指定来源市场 ID")
+    inst.add_argument("--dry-run", action="store_true", help="仅做哈希与权限预览，不落盘")
+    inst.add_argument("--yes", action="store_true", help="跳过交互确认并确认风险提示")
+    inst.add_argument("--json", action="store_true")
+
+    upg = commands.add_parser("upgrade", help="从原绑定市场源升级已装插件")
+    upg.add_argument("plugin_id", help="已安装插件 ID")
+    upg.add_argument("--dry-run", action="store_true", help="仅预览升级与权限差异")
+    upg.add_argument("--yes", action="store_true", help="跳过交互确认并确认权限变化")
+    upg.add_argument("--json", action="store_true")
+
+    rb = commands.add_parser("rollback", help="单步回滚到上一保留版本")
+    rb.add_argument("plugin_id", help="已安装插件 ID")
+    rb.add_argument("--json", action="store_true")
+
+    uninst = commands.add_parser("uninstall", help="两阶段卸载插件（始终强制清空密钥）")
+    uninst.add_argument("plugin_id", help="已安装插件 ID")
+    uninst.add_argument("--purge", action="store_true", help="连同插件私有数据与配置目录一并删除")
+    uninst.add_argument("--yes", action="store_true", help="跳过交互确认")
+    uninst.add_argument("--json", action="store_true")
+
+    st = commands.add_parser("status", help="查看单个插件或扩展的详细状态")
+    st.add_argument("plugin_id", help="插件或扩展 ID")
+    st.add_argument("--json", action="store_true")
+
+    lg = commands.add_parser("logs", help="查看插件脱敏日志")
+    lg.add_argument("plugin_id", help="插件 ID")
+    lg.add_argument("--limit", type=int, default=200, help="最多显示多少行（默认 200）")
+    lg.add_argument("--json", action="store_true")
+
+    lgn = commands.add_parser("login", help="在终端触发插件多步登录（支持二维码与 PIN 码）")
+    lgn.add_argument("plugin_id", help="插件 ID")
+    lgn.add_argument("--json", action="store_true")
+    return parser
+
+
+def main(argv=None) -> int:
+    parser = _build_parser()
     args = parser.parse_args(argv)
+    as_json = bool(getattr(args, "json", False))
+
     if args.command == "deploy-check":
         try:
             result = deploy_check(args.harness_config)
@@ -218,36 +554,140 @@ def main(argv=None) -> int:
             result = {"ok": False, "problems": [str(error)], "notes": [], "packages": [error.package]}
         print(json.dumps(result, ensure_ascii=False))
         return 0 if result["ok"] else 1
+
+    paths = _plugin_paths()
     try:
         if args.command == "list":
             result = listing()
-            if args.json:
+            if as_json:
                 print(json.dumps(result, ensure_ascii=False, indent=1))
             else:
-                print(f"启用：{', '.join(result['enabled']) or '（无）'}"
+                print(f"启用扩展：{', '.join(result['enabled']) or '（无）'}"
                       f"{'（来自 COVEY_EXTENSIONS）' if result['overridden_by_env'] else ''}")
                 print(f"本部署的选择：{result['choice_file']}")
                 for row in result["packages"]:
                     mark = "●" if row["enabled"] else "○"
                     where = row["found"] or "找不到"
                     print(f"{mark} {row['package']:<20} {row['source'] or '未启用':<12} {row['summary']}  [{where}]")
+                v1_items = [item for item in result["items"] if item["runtime_kind"] != "core_hook"]
+                if v1_items:
+                    print("已安装插件：")
+                    for item in v1_items:
+                        mark = "●" if item["enabled"] else "○"
+                        print(f"{mark} {item['id']:<20} v{item['version']:<10} {item['status']:<12} auth={item['auth_state']}  {item['summary']}")
             return 0
+
         if args.command == "doctor":
             result = doctor()
-        else:
-            # The list file's lock is on the data home: in the lock directory the services use (docs/runtime-locks.md).
-            from covey.core.paths import service_root
-            from covey.service.manager import adopt_lock_root
-            try:
-                adopt_lock_root(service_root())
-            except ValueError as error:
-                print(error)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0 if result["ok"] else 1
+
+        if args.command in ("enable", "disable"):
+            lock_err = _adopt_locks()
+            if lock_err:
+                print(lock_err)
                 return 1
             result = turn(args.package, args.command == "enable")
-    except extensions.ExtensionError as error:
+            print(result["message"])
+            return 0 if result["ok"] else 1
+
+        if args.command == "market":
+            result, code = _handle_market_cmd(args, paths)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return code
+
+        if args.command in ("install", "upgrade"):
+            lock_err = _adopt_locks()
+            if lock_err:
+                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                return 1
+            target = args.target if args.command == "install" else args.plugin_id
+            market_id = getattr(args, "market", "")
+            plan = plugin_market.preview_install(paths, target, market_id=market_id)
+            if args.dry_run:
+                out = {"ok": True, "dry_run": True, "plan": plan}
+                print(json.dumps(out, ensure_ascii=False, indent=1) if as_json else _format_preview(plan))
+                return 0
+            if not as_json:
+                print(_format_preview(plan))
+            if not _confirm_or_refuse("确认执行安装/升级并接受以上权限与风险提示？", args.yes):
+                msg = "未确认（非交互模式请加 --yes），已取消且未改动现网"
+                print(json.dumps({"ok": False, "message": msg, "plan": plan}, ensure_ascii=False) if as_json else msg)
+                return 1
+            done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True)
+            msg = f"已装好 {done['plugin_id']} v{done['version']}" + ("（请运行 login 完成账号登录）" if done.get("next_action") == "auth" else "")
+            print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
+            return 0
+
+        if args.command == "rollback":
+            lock_err = _adopt_locks()
+            if lock_err:
+                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                return 1
+            done = plugin_market.rollback_plugin(paths, args.plugin_id)
+            msg = f"已将 {done['plugin_id']} 从 v{done['rolled_back_from']} 回滚到 v{done['current_version']}"
+            print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
+            return 0
+
+        if args.command == "uninstall":
+            lock_err = _adopt_locks()
+            if lock_err:
+                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                return 1
+            blockers = plugin_market.check_uninstall_blockers(paths, args.plugin_id)
+            if blockers:
+                msg = "；".join(blockers)
+                print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
+                return 1
+            prompt = f"确认卸载 {args.plugin_id}（将强制清除密钥{'并删除数据目录' if args.purge else '，保留本地数据目录'}）？"
+            if not _confirm_or_refuse(prompt, args.yes):
+                msg = "未确认（非交互模式请加 --yes），已取消卸载"
+                print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
+                return 1
+            done = plugin_market.uninstall_plugin(paths, args.plugin_id, keep_data=not args.purge)
+            msg = f"已卸载 {done['plugin_id']}（密钥已彻底清除）"
+            print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
+            return 0
+
+        if args.command == "status":
+            catalog = plugin_catalog.unified_catalog(paths)
+            match = next((item for item in catalog["items"] if item["id"] == args.plugin_id), None)
+            if match is None:
+                msg = f"找不到插件或扩展: {args.plugin_id}"
+                print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
+                return 1
+            if as_json:
+                print(json.dumps({"ok": True, "plugin": match}, ensure_ascii=False, indent=1))
+            else:
+                print(f"{match['name']} ({match['id']}) v{match['version']} [{match['runtime_kind']}]")
+                print(f"状态：{match['status']}  登录态：{match['auth_state']}  启用：{'是' if match['enabled'] else '否'}")
+                if match.get("status_note"):
+                    print(f"说明：{match['status_note']}")
+            return 0
+
+        if args.command == "logs":
+            lines = plugin_logs.read_disk_tail(paths.plugin_log_file(args.plugin_id), limit=args.limit)
+            if as_json:
+                print(json.dumps({"ok": True, "plugin_id": args.plugin_id, "lines": lines}, ensure_ascii=False, indent=1))
+            else:
+                print("\n".join(lines) if lines else f"插件 {args.plugin_id} 暂无落盘日志")
+            return 0
+
+        if args.command == "login":
+            lock_err = _adopt_locks()
+            if lock_err:
+                print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                return 1
+            result = _cli_login(paths, args.plugin_id, as_json=as_json)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0 if result["ok"] else 1
+
+    except (extensions.ExtensionError, plugin_market.MarketError, plugin_manifest.ManifestError,
+            plugin_secrets.CredentialError, plugin_rpc.PluginRpcError, ValueError, KeyError) as error:
         result = {"ok": False, "message": str(error)}
-    print(result["message"])
-    return 0 if result["ok"] else 1
+        print(json.dumps(result, ensure_ascii=False) if as_json else result["message"])
+        return 1
+    return 1
 
 
 if __name__ == "__main__":

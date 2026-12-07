@@ -1483,6 +1483,9 @@ RESTART_CELLS = {
         "飞书": "test_steer.QueuedSteerTest.test_an_unconfirmed_supplement_never_runs_the_message_again",
         "网页": "test_web_sync.InboxTest.test_a_restart_does_not_do_an_operation_again_and_an_unfinished_one_is_not_replayed"},
     "covey/core/longtask.py": {"飞书": "不适用：只在内存里算进度，不落盘", "网页": "不适用：只在内存里算进度，不落盘"},
+    "covey/core/plugin_ops.py": {
+        "飞书": "不适用：插件装卸与升级操作不在飞书卡片发起，重启由 reconcile_ops_on_startup 自动收尾",
+        "网页": "test_plugin_core.StoreSecretsLogsOpsTests.test_ops_restart_reconciliation_settles_dead_owner"},
     "covey/core/steps.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},
     "covey/core/trace.py": {"飞书": NOT_A_CLICK, "网页": NOT_A_CLICK},
     "covey/service/manager.py": {

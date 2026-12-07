@@ -260,6 +260,14 @@
 | `app/panels/weekly_usage.py` | 本周用量: the bot menu's item answered with a card of the last WINDOW_DAYS days' tasks |
 | `app/panels/welcome.py` | The welcome card: sent once per new deployment to the owner's private chat, its examples taken as his messages |
 
+### app/plugins
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/plugins/auth_flow.py` | Host-driven unified multi-step login state machine for plugins |
+| `app/plugins/manager.py` | High-level PluginManager coordinating store, secrets, markets, supervisor, auth flow and startup … |
+| `app/plugins/supervisor.py` | Subprocess supervisor for isolated Covey plugins: lifecycle, idle reclaim, heartbeat and crash circuit breaker |
+
 ### app/project
 
 | 文件 | 管什么 |
@@ -578,6 +586,15 @@
 | `core/path_probe.py` | What a path is, looked at with a bound on each look |
 | `core/paths.py` | Resolve service storage independently of the execution workspace |
 | `core/placement.py` | Where a turn's words go in the private chat: one table, the layout by the role |
+| `core/plugin_catalog.py` | Unified read-only plugin catalog projecting new plugins and legacy `core_hook` extensions |
+| `core/plugin_logs.py` | Per-plugin 2000-line memory ring logs with dual-layer redaction and rotating `0o600` disk storage |
+| `core/plugin_manifest.py` | Parse and validate `covey-plugin.json` v1 manifests, capability slots, SemVer ranges and permissions digests |
+| `core/plugin_market.py` | Dual static plugin markets (`covey-plugins.json`), SHA-256 verification, two-step install, rollback and … |
+| `core/plugin_ops.py` | Persisted async operation ledger with startup reconciliation |
+| `core/plugin_rpc.py` | Bidirectional NDJSON JSON-RPC 2.0 transport for isolated plugin subprocesses |
+| `core/plugin_schema.py` | Restricted JSON Schema subset for plugin configuration forms, value validation and upgrade checks |
+| `core/plugin_secrets.py` | Sealed credential storage for plugins and shared account connections |
+| `core/plugin_store.py` | Plugin storage layout and locked state records under `<COVEY_DATA_HOME>/plugins/` and `<state_dir>/plugins/` |
 | `core/policy_feed.py` | Validate metadata-only policy observations and bind them to a single task interval |
 | `core/policy_process.py` | Stop one identity-checked task tree, including children with their own sessions |
 | `core/principles.py` | The owner's principles |
@@ -723,7 +740,7 @@
 | `service/memguard.py` | Memory watchdog: stop runaway search tools before they exhaust the machine |
 | `service/pairing.py` | Issue a one-time owner pairing code for an explicitly configured bot app |
 | `service/personal_extensions.py` | Personal extensions: git checkouts under the data home's `extensions/` that every deploy packs into the … |
-| `service/plugins.py` | Extensions (插件) from the command line |
+| `service/plugins.py` | Extensions and v1 plugins from the command line |
 | `service/web_selfhost.py` | 自托管网页工作台的准备和托管参数: what configuring `COVEY_WEB_SELFHOST_DIR` asks of the Manager (`wanted`, `spec` |
 | `service/web_upgrade.py` | The self-hosted web page brought along when scripts/upgrade.sh upgrades the Bridge |
 

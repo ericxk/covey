@@ -1979,7 +1979,7 @@ class MidStateTest(unittest.TestCase):
 # what every subpackage uses, and the composition roots app/unified.py and app/app.py, which build the Bridge from all
 # of them and stand outside the order. A new module goes into the subpackage it belongs to.
 APP_LAYERS = ("web", "clicks", "steer", "turns", "collab", "launch", "panels", "proxy", "project", "butler", "memory",
-              "questions", "nodes")
+              "questions", "nodes", "plugins")
 APP_COMPOSITION = frozenset({"unified", "app"})
 APP_ROOT = APP_COMPOSITION | {
     "access", "answers", "artifact_policy", "artifacts", "assist", "availability", "binding", "butler_harness",

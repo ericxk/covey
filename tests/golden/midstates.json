@@ -73,6 +73,10 @@
       "states": ["running"],
       "restart": "在跑的一轮算进度用的临时记录，只在内存里，不落盘。"
     },
+    "covey/core/plugin_ops.py": {
+      "states": ["running"],
+      "restart": "插件安装、升级、回滚与卸载操作落盘前先记 running 与当前进程标识 owner；Bridge 重启时 reconcile_ops_on_startup 发现 owner 进程已退出，自动把滞留的 running 操作及运行中步骤收尾为 failed（retryable=true），不卡死也不重复执行。"
+    },
     "covey/core/steps.py": {
       "states": ["running"],
       "restart": "一轮里每一步的进度，跟着任务进程走；Bridge 重启时这一轮由启动恢复收尾（core/recovery.py），不靠点击。"
