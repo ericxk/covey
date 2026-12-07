@@ -155,6 +155,59 @@ test('话题轨排序与大小专项口径：活跃与有结果置顶；小专�
   assert.equal(calmSel.shown.length, O.BRIEF_TOPIC_PREVIEW);
   assert.equal(calmSel.shown[0].topic.number, 301);
 
+  // 专项简报话题轨稳定排序：大专项多在跑话题心跳更新 updated_at 时不跳位、不换批，与侧栏/看板一致
+  const running8 = Array.from({ length: 8 }, (_, i) =>
+    topic(`run${i}`, 400 + i, 'running', {
+      updated_at: NOW - (8 - i) * 10,
+      running: { started_at: NOW - (8 - i) * 600 },
+    }),
+  );
+  const done10 = Array.from({ length: 10 }, (_, i) =>
+    topic(`done${i}`, 300 + i, 'done', { updated_at: NOW - 5000 - i * 60 }),
+  );
+  const baseRunSel = O.selectBriefTopics([...running8, ...done10], { now: NOW, live: true });
+  assert.equal(baseRunSel.activeFilter, 'active');
+  const baseShownKeys = baseRunSel.shown.map((x) => x.topic.key);
+  assert.deepEqual(baseShownKeys, ['run7', 'run6', 'run5', 'run4', 'run3', 'run2']);
+
+  for (let tick = 1; tick <= 6; tick += 1) {
+    const mutated = [
+      ...running8.map((t, i) => ({
+        ...t,
+        updated_at: NOW + tick * 5 + ((i + tick) % 8) * 100,
+      })),
+      ...done10,
+    ];
+    const sel = O.selectBriefTopics(mutated, { now: NOW + tick * 5, live: true });
+    assert.deepEqual(
+      sel.shown.map((x) => x.topic.key),
+      baseShownKeys,
+      `tick=${tick} 心跳只改 updated_at 时简报默认露出的 6 条运行话题不得换批或跳位`,
+    );
+  }
+
+  // 排队同档同样按入队时间稳定排位，不受 updated_at 心跳影响
+  const queuedPair = [
+    topic('q-old', 501, 'queued', {
+      updated_at: NOW + 900,
+      queued_jobs: [{ job_id: 'j1', message_id: 'm1', text: 'a', created_at: NOW - 400 }],
+    }),
+    topic('q-new', 502, 'queued', {
+      updated_at: NOW - 50,
+      queued_jobs: [{ job_id: 'j2', message_id: 'm2', text: 'b', created_at: NOW - 100 }],
+    }),
+  ];
+  const qSel = O.selectBriefTopics(queuedPair, { now: NOW, live: true });
+  assert.deepEqual(qSel.shown.map((x) => x.topic.key), ['q-new', 'q-old']);
+
+  // 当 run0 转为等你时自然浮到最前
+  const promoted = [
+    ...running8.map((t) => (t.key === 'run0' ? { ...t, state: '等你', tone: 'waiting', running: undefined, updated_at: NOW + 200 } : t)),
+    ...done10,
+  ];
+  const promotedSel = O.selectBriefTopics(promoted, { now: NOW + 200, live: true });
+  assert.equal(promotedSel.shown[0].topic.key, 'run0');
+
   // 文件分类与倒序筛选
   const files = [
     { name: 'report.md', kind: 'doc', link: '/a/report.md', at: NOW - 300 },

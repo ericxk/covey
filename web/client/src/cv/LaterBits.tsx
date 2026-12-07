@@ -1,4 +1,4 @@
-/** Covey 定时回看和等你在飞书确认的代发草稿：话题总览、看板主栏和右栏的几行（T1171 从 V34Bits.tsx 拆出）。 */
+/** Covey 定时回看，以及旧版只读兼容的代发草稿条目组件（v79 起看板与话题页的主交互已迁至 OwnerSendCard.tsx）。 */
 import React, { useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { CalendarClock, Send } from 'lucide-react';
@@ -68,7 +68,7 @@ export const LaterLine: React.FC<{ t: LaterTopic }> = ({ t }) => {
   );
 };
 
-/** 等你在飞书卡上确认的代发草稿：网页只读，确认（可改正文）和发出都在飞书原卡上，这里只给去飞书的入口 */
+/** 旧版只读兼容的代发草稿行：仅在旧版入口或兜底展示时提供去飞书原卡的只读链接，v79 网页确认/改稿主路径在 OwnerSendCard.tsx */
 export const DraftLines: React.FC<{ drafts: OwnerSendDraft[] | undefined }> = ({ drafts }) => {
   const feishu: string = useSettings().data?.data?.feishu ?? '';
   if (!drafts?.length) return null;
@@ -87,7 +87,7 @@ export const DraftLines: React.FC<{ drafts: OwnerSendDraft[] | undefined }> = ({
   );
 };
 
-/** 看板主栏的代发草稿（要你去飞书确认，算要你动手的事，排在有结果、在做前面）：一个话题一行；没有就不画 */
+/** 旧版看板只读代发草稿分节（已由 OwnerSendCard.tsx 的 OwnerSendBoardPanel 取代，保留供兼容回归核对） */
 export const DraftPanel: React.FC<{ topics: SnapshotTopic[] }> = ({ topics }) => {
   const drafting: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => !!t.owner_send?.length);
   if (!drafting.length) return null;

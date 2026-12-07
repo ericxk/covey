@@ -1,6 +1,6 @@
 import type { Lane, Plan, ReportModel, Round } from './reportData';
 import { dayKey, hhmm, mmdd, shortWhen } from './format';
-import { isManualStoppedTurn, selectTopicView } from './topicSelectors';
+import { isManualStoppedTurn, isRunningTurn, isWaitingTurn, selectTopicView } from './topicSelectors';
 import type { ToneKey } from './look.gen';
 
 /** 报告页三块要显示什么，从 buildReport 的结果再算一层（纯函数）：时间轴的窗口、分组和合并的段，预计 vs 实际的结论，token 的结论 */
@@ -186,11 +186,17 @@ export interface PlanSummary {
   over: Overrun[];
   under: Overrun[];
   within: Overrun[];
-  /** 跑过但一轮都没估出来的话题 */
+  /** 已结束轮次均未估出来的话题 */
   never: Lane[];
+  /** 仅有未结束（在跑 / 等你）轮次或当前轮带预估尚未结束、暂不纳入对比的话题 */
+  inProgress: Lane[];
   overSec: number;
   underSec: number;
 }
+
+const isPendingRound = (r: Round): boolean => r.live || r.hold || isRunningTurn(r.turn) || isWaitingTurn(r.turn.status);
+
+const isComparableFinishedRound = (r: Round): boolean => !r.stopped && !isManualStoppedTurn(r.turn.status) && !isPendingRound(r);
 
 export function planSummary(model: ReportModel): PlanSummary {
   const byKey = new Map<string, Lane>(model.lanes.map((l: Lane) => [l.key, l]));
@@ -200,7 +206,8 @@ export function planSummary(model: ReportModel): PlanSummary {
     if (!lane || p.plan <= 0) continue;
     const d: number = p.act - p.plan;
     const pct: number = d / p.plan;
-    const est: Round[] = lane.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0 && !r.stopped && !isManualStoppedTurn(r.turn.status));
+    const est: Round[] = lane.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0 && isComparableFinishedRound(r));
+    if (!est.length) continue;
     const worst: Round | null = est.reduce<Round | null>((a, r) => (!a || r.seconds - (r.turn.estimate_seconds ?? 0) > a.seconds - (a.turn.estimate_seconds ?? 0) ? r : a), null);
     rows.push({ plan: p, lane, d, pct, over: d > OVER_SEC && pct > OVER_PCT, under: -d > OVER_SEC && -pct > OVER_PCT, worst, why: firstSentence(worst?.turn.head) });
   }
@@ -208,15 +215,28 @@ export function planSummary(model: ReportModel): PlanSummary {
   const under: Overrun[] = rows.filter((r) => r.under).sort((a, b) => a.d - b.d);
   const within: Overrun[] = rows.filter((r) => !r.over && !r.under);
   const estimated = new Set<string>(rows.map((r) => r.lane.key));
-  const never: Lane[] = model.lanes.filter((l: Lane) => !l.lead && l.rounds.length && !isIdle(l) && !estimated.has(l.key)).sort((a, b) => a.label.localeCompare(b.label, 'zh', { numeric: true }));
+  const never: Lane[] = [];
+  const inProgress: Lane[] = [];
+  for (const l of model.lanes) {
+    if (l.lead || !l.rounds.length || isIdle(l) || estimated.has(l.key)) continue;
+    const hasPending: boolean = l.rounds.some(isPendingRound);
+    const hasFinished: boolean = l.rounds.some(isComparableFinishedRound);
+    const hasPendingEst: boolean = l.rounds.some((r: Round) => isPendingRound(r) && (r.turn.estimate_seconds ?? 0) > 0);
+    if (hasPending && (!hasFinished || hasPendingEst)) inProgress.push(l);
+    else if (hasFinished) never.push(l);
+  }
+  const byLabel = (a: Lane, b: Lane): number => a.label.localeCompare(b.label, 'zh', { numeric: true });
+  never.sort(byLabel);
+  inProgress.sort(byLabel);
   return {
     rows,
     over,
     under,
     within,
     never,
+    inProgress,
     overSec: over.reduce((s: number, r) => s + r.d, 0),
-    underSec: -under.reduce((s: number, r) => s + r.d, 0),
+    underSec: under.reduce((s: number, r) => s - r.d, 0),
   };
 }
 

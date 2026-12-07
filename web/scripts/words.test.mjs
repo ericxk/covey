@@ -298,16 +298,16 @@ test('问题选项的推荐标只有一个认法（core/look.py RECOMMENDED_MARK
   assert.ok(look.recommended?.source, 'look.json 带 recommended（scripts/export_look.py 导出）');
 });
 
-test('运行中实时预估 liveEtaDisplay：仅在实时运行且未慢步/未卡住/未停止时给出预计剩余与悬停说明', () => {
+test('运行中实时预估 liveEtaDisplay：仅在实时运行且未慢步/未卡住/未停止时给出“预计还要约 N 分”与悬停说明', () => {
   assert.deepEqual(
     T.liveEtaDisplay({ eta_seconds: 480 }, { live: true, running: true }),
-    { short: '约 8 分', label: '预计约 8 分', tip: T.LIVE_ETA_TIP },
+    { short: '约 8 分', label: '预计还要约 8 分', tip: T.LIVE_ETA_TIP },
   );
   assert.deepEqual(
     T.liveEtaDisplay({ eta_seconds: 5400 }, { live: true, running: true }),
-    { short: '约 1 小时 30 分', label: '预计约 1 小时 30 分', tip: T.LIVE_ETA_TIP },
+    { short: '约 1 小时 30 分', label: '预计还要约 1 小时 30 分', tip: T.LIVE_ETA_TIP },
   );
-  assert.equal(T.liveEtaDisplay({ eta_seconds: 25 }, { live: true, running: true }).label, '预计约 1 分');
+  assert.equal(T.liveEtaDisplay({ eta_seconds: 25 }, { live: true, running: true }).label, '预计还要约 1 分');
 
   // 慢步、可能卡住、正在停、非实时或非运行、无效秒数均不展示实时预估
   const empty = { short: '', label: '', tip: '' };
@@ -320,6 +320,20 @@ test('运行中实时预估 liveEtaDisplay：仅在实时运行且未慢步/未�
   assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 0 }, { live: true, running: true }), empty);
   assert.deepEqual(T.liveEtaDisplay({ eta_seconds: null }, { live: true, running: true }), empty);
   assert.deepEqual(T.liveEtaDisplay(undefined, { live: true, running: true }), empty);
+});
+
+test('手机看板「在做」行右侧时长文案：明确带前缀区分剩余预估（还要约 N 分）与实测已跑（已跑 M 分钟）', () => {
+  assert.equal(typeof T.mobileRunMeta, 'function', 'topicText.ts 需导出 mobileRunMeta 供手机看板复用与单测');
+  assert.equal(T.mobileRunMeta({ done: 3, total: 7, etaShort: '约 8 分', took: '26 分钟' }), '3/7 · 还要约 8 分');
+  assert.equal(T.mobileRunMeta({ done: 3, total: 7, etaShort: '约 1 小时 30 分', took: '26 分钟' }), '3/7 · 还要约 1 小时 30 分');
+  assert.equal(T.mobileRunMeta({ done: 3, total: 7, etaShort: '', took: '26 分钟' }), '3/7 · 已跑 26 分钟');
+  assert.equal(T.mobileRunMeta({ done: 0, total: 0, etaShort: '约 8 分', took: '12 分钟' }), '还要约 8 分');
+  assert.equal(T.mobileRunMeta({ done: 0, total: 0, etaShort: '', took: '12 分钟' }), '已跑 12 分钟');
+  assert.equal(T.mobileRunMeta({ done: 0, total: 0, etaShort: '', took: '' }), '');
+
+  const board = readFileSync(join(CV, 'Board.tsx'), 'utf8');
+  assert.doesNotMatch(board, /runEta\.short\s*\|\|\s*took/u, '手机看板不得无前缀混放剩余预估与已跑时长');
+  assert.match(board, /mobileRunMeta\(\{/u);
 });
 
 test('话题页与看板实时预估接线：页头、过程卡、运行胶囊与手机看板共用 liveEtaDisplay，且不新增环境变量开关', () => {

@@ -328,6 +328,53 @@ test('预计 vs 实际小专项适配与时长差值文案：按真实分布精�
   assert.deepEqual([vNever.rows.length, vNever.filters.length, onlyNever.never.length], [0, 0, 1]);
 });
 
+test('预计 vs 实际用时排除还在跑和等你的未结束轮次：不误算成提前，也不误落进无预估话题', () => {
+  // 1. 仅有一轮在跑（预计 60 分、才跑 10 分）和一轮等你（预计 60 分、已跑 10 分）：都不得计入提前或无预估
+  const liveOnlyModel = buildReport({
+    project_key: 'live-only',
+    turns: [
+      turn('run1', 1, { status: 'running', started_at: NOW - 600, ended_at: null, seconds: 600, estimate_seconds: 3600 }),
+      turn('wait1', 2, { status: 'waiting', started_at: NOW - 600, ended_at: null, seconds: 600, estimate_seconds: 3600 }),
+    ],
+    questions: [],
+  }, [topic('run1', 1, '在做'), topic('wait1', 2, '等你')], undefined, NOW, NOW - 2 * H);
+
+  assert.equal(liveOnlyModel.plans.find((p) => p.key === 'run1')?.plan, 0, '在跑轮次不计入预计合计');
+  assert.equal(liveOnlyModel.plans.find((p) => p.key === 'wait1')?.plan, 0, '等你轮次不计入预计合计');
+  const liveSum = planSummary(liveOnlyModel);
+  assert.deepEqual([liveSum.rows.length, liveSum.over.length, liveSum.under.length, liveSum.within.length, liveSum.underSec], [0, 0, 0, 0, 0]);
+  assert.deepEqual(liveSum.never.map((l) => l.key), [], '未结束的带预估话题不得误落进无预估话题');
+  assert.deepEqual(liveSum.inProgress.map((l) => l.key), ['run1', 'wait1']);
+
+  // 2. 同一话题第 1 轮已结束（在预计内）+ 第 2 轮正在跑（预计 60 分、才跑 10 分）：只比较已结束的第 1 轮，不被第 2 轮拉成提前
+  const mixedModel = buildReport({
+    project_key: 'mixed',
+    turns: [
+      turn('t1', 1, { status: 'done', e: NOW - 2 * H, seconds: 2000, estimate_seconds: 1800, head: '第一轮收口。' }),
+      turn('t1', 1, { status: 'running', started_at: NOW - 600, ended_at: null, seconds: 600, estimate_seconds: 3600, head: '第二轮进行中。' }),
+      turn('t2', 2, { status: 'done', e: NOW - H, seconds: 4200, estimate_seconds: 1800, head: '确实超出。' }),
+      turn('t3', 3, { status: 'done', e: NOW - H, seconds: 300, estimate_seconds: null }),
+      turn('t4', 4, { status: 'running', started_at: NOW - 600, ended_at: null, seconds: 600, estimate_seconds: 3600 }),
+    ],
+    questions: [],
+  }, [
+    topic('t1', 1, '在做'),
+    topic('t2', 2, '做完'),
+    topic('t3', 3, '做完'),
+    topic('t4', 4, '在做'),
+  ], undefined, NOW, NOW - 4 * H);
+
+  const t1Plan = mixedModel.plans.find((p) => p.key === 't1');
+  assert.deepEqual([t1Plan?.plan, t1Plan?.act], [1800, 2000], '仅累加已结束轮次的预计与实际');
+  const mixedSum = planSummary(mixedModel);
+  assert.deepEqual(mixedSum.over.map((r) => r.lane.key), ['t2']);
+  assert.deepEqual(mixedSum.within.map((r) => r.lane.key), ['t1']);
+  assert.deepEqual(mixedSum.under.map((r) => r.lane.key), [], '在跑轮次不得被算成提前');
+  assert.deepEqual(mixedSum.never.map((l) => l.key), ['t3']);
+  assert.deepEqual(mixedSum.inProgress.map((l) => l.key), ['t4']);
+  assert.equal(mixedSum.within[0].worst?.n, 1, 'worst 只能来自已结束轮次');
+});
+
 test('ProjectReport 预计 vs 实际结构契约：去掉重复灰框卡与 T 号文字墙，保留可点击直达与折叠行', () => {
   const rep = readFileSync(join(CV, 'ProjectReport.tsx'), 'utf8');
   assert.doesNotMatch(rep, /className="rpt-it"|className="rpt-pv2"|超出 <b>|提前 <b>/u, '不得回潮旧三灰框卡或重复对比条');

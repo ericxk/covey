@@ -14,7 +14,7 @@ import { Head, SyncDot } from './Shell';
 import { ConclusionBand, Dot, Pill, RollNum, StateBar, StepCells, TodoBar, useTick } from './ui';
 import { type ToneKey } from './lib';
 import { STATES } from './look.gen';
-import { FALLBACK_FAILURE, liveEtaDisplay, progressNote, splitTitle } from './topicText';
+import { FALLBACK_FAILURE, liveEtaDisplay, mobileRunMeta, progressNote, splitTitle } from './topicText';
 import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, type Asks } from './projectData';
 import { isLeadTopic, isRunningTurn, openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
@@ -396,11 +396,11 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
     setProcOpen((cur: boolean) => !cur);
   };
   if (!desktop) {
-    // 手机两行：第一行状态点、T 号和完整标题（最多两行）；第二行这一步在做什么，右边几步里第几步和已经跑了多久。
+    // 手机两行：第一行状态点、T 号和完整标题（最多两行）；第二行这一步在做什么，右边几步里第几步和剩余预估或已跑时长。
     // 步骤格和预计时长不挤在标题那一行，430 宽的屏上标题也不被截。
     // 不带电脑上那行的 nb-trow：它是横排网格，align-items:center 会把这里竖排的两行整块居中、长的第二行顶出屏幕
     const took: string = r?.started_at ? waitText(Math.max(60, now - r.started_at)) : '';
-    const rightParts: string[] = [total ? `${done}/${total}` : '', runEta.short || took].filter(Boolean);
+    const rightText: string = mobileRunMeta({ done, total, etaShort: runEta.short, took });
     return (
       <div
         className="nb-mrun tone-running"
@@ -416,13 +416,13 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
         </span>
         <span className="nb-mr2">
           <span className="nb-mrs">{step}</span>
-          {rightParts.length ? (
+          {rightText ? (
             <span
               className="nb-mrp"
               title={runEta.short ? runEta.tip : undefined}
               data-testid={runEta.short ? 'board-mobile-eta' : undefined}
             >
-              {rightParts.join(' · ')}
+              {rightText}
             </span>
           ) : null}
         </span>

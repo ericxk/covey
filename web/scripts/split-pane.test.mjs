@@ -958,3 +958,104 @@ test('弹层与模态框内聚焦输入框按 Option+W 不误关底层工作签�
   assert.match(bar, /if \(inOverlay\) return;/u, '弹层打开或聚焦其中时提前拦截分屏与标签快捷键');
   assert.match(bar, /matchTabShortcut\(e,\s*tabs,\s*shortcutActiveId,\s*mac,\s*editing,\s*inOverlay\)/u);
 });
+
+test('保活隐藏页与 inert/aria-hidden 内的确认框或抽屉不锁死当前页快捷键，当前可见模态弹层仍拦截 Option+W', () => {
+  const tabs = [
+    { type: 'topic', key: 't1' },
+    { type: 'topic', key: 't2' },
+  ];
+  const wEvt = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+  const tab2Evt = { key: '™', code: 'Digit2', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+
+  // 最小 DOM 树模拟器：真实支持 closest、getAttribute、querySelector 与 querySelectorAll
+  const matchesSingle = (node, sel) => {
+    const s = sel.trim();
+    if (!s) return false;
+    if (s.startsWith('.')) return (node.classes ?? []).includes(s.slice(1));
+    const attr = /^\[([^=\]]+)(?:="([^"]*)")?\]$/u.exec(s);
+    if (attr) {
+      const val = node.attrs?.[attr[1]];
+      if (attr[2] === undefined) return val !== undefined && val !== null;
+      return val === attr[2];
+    }
+    return false;
+  };
+  const matchesAny = (node, selectorList) => selectorList.split(',').some((s) => matchesSingle(node, s));
+  const mkNode = ({ classes = [], attrs = {}, hidden = false, inert = false } = {}, children = []) => {
+    const node = {
+      classes,
+      attrs: { ...(inert ? { inert: '' } : {}), ...attrs },
+      hidden,
+      inert,
+      parent: null,
+      children,
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      },
+      closest(sel) {
+        let cur = this;
+        while (cur) {
+          if (matchesAny(cur, sel)) return cur;
+          cur = cur.parent;
+        }
+        return null;
+      },
+    };
+    for (const c of children) c.parent = node;
+    return node;
+  };
+  const mkDoc = (root) => {
+    const walk = (n, out) => {
+      out.push(n);
+      for (const c of n.children) walk(c, out);
+    };
+    const all = [];
+    walk(root, all);
+    return {
+      querySelector: (sel) => all.find((n) => matchesAny(n, sel)) ?? null,
+      querySelectorAll: (sel) => all.filter((n) => matchesAny(n, sel)),
+    };
+  };
+
+  // 场景 1：保活隐藏页（.kp-off + inert + aria-hidden）里留着未点掉的停止确认与抽屉，当前可见页按键不受影响
+  const hiddenConfirm = mkNode({ attrs: { role: 'alertdialog' } });
+  const hiddenModal = mkNode({ attrs: { role: 'dialog', 'aria-modal': 'true' } });
+  const hiddenModalInput = mkNode();
+  hiddenModal.children.push(hiddenModalInput);
+  hiddenModalInput.parent = hiddenModal;
+  const hiddenPane = mkNode({ classes: ['kp', 'kp-off'], attrs: { 'aria-hidden': 'true' }, inert: true }, [
+    hiddenConfirm,
+    hiddenModal,
+  ]);
+  const activeInput = mkNode();
+  const activePane = mkNode({ classes: ['kp'] }, [activeInput]);
+  const docHiddenOnly = mkDoc(mkNode({}, [hiddenPane, activePane]));
+
+  const inHiddenDoc = isInModalOverlay(activeInput, docHiddenOnly);
+  assert.equal(inHiddenDoc, false, '保活隐藏页里的 alertdialog / aria-modal 不得锁死当前页快捷键');
+  assert.deepEqual(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true, inHiddenDoc), { type: 'close', tab: tabs[0] });
+  assert.deepEqual(matchTabShortcut(tab2Evt, tabs, 'topic:t1', true, false, inHiddenDoc), { type: 'switch', tab: tabs[1] });
+  assert.equal(isInModalOverlay(hiddenModalInput, docHiddenOnly), false, '隐藏保活页内的残余焦点节点也不得误拦当前页');
+
+  // 场景 2：仅标记 [inert] 或 [aria-hidden="true"] 的容器内残留模态框同样排除
+  const inertWrap = mkNode({ inert: true }, [mkNode({ attrs: { 'aria-modal': 'true' } })]);
+  assert.equal(isInModalOverlay(activeInput, mkDoc(mkNode({}, [inertWrap, activePane]))), false);
+  const ariaHiddenWrap = mkNode({ attrs: { 'aria-hidden': 'true' } }, [mkNode({ attrs: { 'aria-modal': 'true' } })]);
+  assert.equal(isInModalOverlay(activeInput, mkDoc(mkNode({}, [ariaHiddenWrap, activePane]))), false);
+
+  // 场景 3：当前可见模态弹层（即使排在隐藏保活页之后）仍必须拦截 Option+W / Option+2
+  const visibleModal = mkNode({ attrs: { role: 'dialog', 'aria-modal': 'true' } });
+  const docWithVisibleModal = mkDoc(mkNode({}, [hiddenPane, activePane, visibleModal]));
+  assert.equal(isInModalOverlay(activeInput, docWithVisibleModal), true, '当前可见 aria-modal 必须继续拦截整页快捷键');
+  assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true, true), null);
+
+  // 场景 4：分屏另一格可见的内联 role="alertdialog"（非 aria-modal）——焦点在确认条内拦，在另一格不误拦
+  const confirmBtn = mkNode();
+  const inlineConfirm = mkNode({ attrs: { role: 'alertdialog' } }, [confirmBtn]);
+  const leftPane = mkNode({ classes: ['kp'] }, [inlineConfirm]);
+  const rightInput = mkNode();
+  const rightPane = mkNode({ classes: ['kp'] }, [rightInput]);
+  const docSplit = mkDoc(mkNode({}, [leftPane, rightPane]));
+  assert.equal(isInModalOverlay(confirmBtn, docSplit), true, '焦点在内联确认框内时仍应拦截 Option+W');
+  assert.equal(isInModalOverlay(rightInput, docSplit), false, '另一分屏窗格有内联确认框时不得锁死当前窗格快捷键');
+});

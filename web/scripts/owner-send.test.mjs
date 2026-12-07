@@ -381,6 +381,48 @@ test('不发送原位二次确认与先问一句交互状态机：互斥切换�
   assert.equal(ui.serverUpdated, false);
 });
 
+test('网页改稿后发送失败转未发出：服务端带回已改正文时清掉 dirty 且不误报草稿原文刚有更新', () => {
+  const initialDraft = mkDraft({ state: 'drafted', digest: 'aaa111222333', text: '原版：周五上线' });
+  let ui = OS.createDraftCardUiState(initialDraft, true);
+
+  // 用户在网页改稿（带首尾空白）并提交发送
+  ui = OS.draftCardUiReducer(ui, { type: 'edit_text', value: '  改后：周六上线  ' });
+  assert.equal(ui.dirty, true);
+  assert.equal(ui.serverUpdated, false);
+  const firstSend = OS.validateDraftSend(initialDraft, ui.text, ui.dirty);
+  assert.equal(firstSend.ok, true);
+  assert.equal(firstSend.payload.text, '改后：周六上线');
+
+  // 发送器失败转为 unsent，服务端快照带回已落盘的改后正文与新 digest
+  const unsentDraft = mkDraft({
+    state: 'unsent',
+    digest: 'bbb444555666',
+    text: '改后：周六上线',
+    reason: '飞书网页登录已失效',
+  });
+  ui = OS.draftCardUiReducer(ui, { type: 'sync_server', digest: unsentDraft.digest, text: unsentDraft.text });
+  assert.equal(ui.dirty, false, '服务端原文与当前框内一致时必须清掉 dirty，不再显示已修改/还原原文');
+  assert.equal(ui.serverUpdated, false, '不得误报“草稿原文刚有更新”');
+  assert.equal(ui.text, '改后：周六上线');
+  assert.equal(ui.syncedText, '改后：周六上线');
+  assert.equal(ui.syncedDigest, 'bbb444555666');
+
+  // 此时点「重新发送」直接按新 digest 发出，无需重复带 text
+  const retryVm = OS.resolveDraftViewModel({ draft: unsentDraft, ui, canAct: true, busy: false });
+  assert.equal(retryVm.sendLabel, '重新发送');
+  assert.equal(retryVm.sendDisabled, false);
+  const retryCheck = OS.validateDraftSend(unsentDraft, ui.text, ui.dirty);
+  assert.equal(retryCheck.ok, true);
+  assert.deepEqual(retryCheck.payload, { draft_id: DRAFT_ID, action: 'send', digest: 'bbb444555666' });
+
+  // 反例：若用户在改稿，而服务端发来了另一份不同正文，仍保留用户输入并提示原文刚有更新
+  ui = OS.draftCardUiReducer(ui, { type: 'edit_text', value: '改后：周日上线' });
+  ui = OS.draftCardUiReducer(ui, { type: 'sync_server', digest: 'ccc777888999', text: '飞书端改版：下周一上线' });
+  assert.equal(ui.dirty, true);
+  assert.equal(ui.serverUpdated, true);
+  assert.equal(ui.text, '改后：周日上线');
+});
+
 test('能力探测与旧版 Bridge 只读降级、看板聚合排序、发件追踪与 opLine 说法', () => {
   // settings.ops 不含 owner_send_act 或群话题仅允许 seen/topic_pin 时自动降级只读
   assert.equal(OS.canActOwnerSend(undefined), false);

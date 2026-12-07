@@ -315,16 +315,15 @@
     color: var(--st-running);
   }
   .cv.m .m-conv-sub:has(.m-conv-sub-eta) .m-conv-proj-btn {
-    flex: 0 1 auto;
-    max-width: 36%;
+    flex: 0 2 auto;
+    max-width: 34%;
     min-width: 0;
   }
   .cv.m .m-conv-sub:has(.m-conv-sub-eta) .m-conv-sub-txt {
     flex: 0 0 auto;
   }
   .cv.m .m-conv-sub-eta {
-    flex: 0 0 auto;
-    max-width: 48%;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     white-space: nowrap;

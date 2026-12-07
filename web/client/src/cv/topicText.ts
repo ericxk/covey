@@ -233,7 +233,7 @@ export const LIVE_ETA_TIP = '按已做完步骤的平均节奏自动推算';
 export interface LiveEta {
   /** 短时长：“约 8 分”“约 1 小时 30 分” */
   short: string;
-  /** 带前缀：“预计约 8 分” */
+  /** 带前缀：“预计还要约 8 分” */
   label: string;
   /** 悬停说明 */
   tip: string;
@@ -250,7 +250,23 @@ export function liveEtaDisplay(
     return { short: '', label: '', tip: '' };
   }
   const short: string = etaText(p.eta_seconds);
-  return short ? { short, label: `预计${short}`, tip: LIVE_ETA_TIP } : { short: '', label: '', tip: '' };
+  return short ? { short, label: `预计还要${short}`, tip: LIVE_ETA_TIP } : { short: '', label: '', tip: '' };
+}
+
+/** 手机看板「在做」行右侧次级信息：步骤进度 + 明确区分剩余预估（“还要约 8 分”）与实测已跑时长（“已跑 26 分钟”） */
+export function mobileRunMeta(opts: {
+  done: number;
+  total: number;
+  etaShort?: string;
+  took?: string;
+}): string {
+  const stepPart: string = opts.total > 0 ? `${opts.done}/${opts.total}` : '';
+  const timePart: string = opts.etaShort
+    ? `还要${opts.etaShort}`
+    : opts.took
+      ? `已跑 ${opts.took}`
+      : '';
+  return [stepPart, timePart].filter(Boolean).join(' · ');
 }
 
 /** 列表里的颜色：停住了的话题不在看板上了（看过 12 小时、点了“不管了”），就和已停止一样灰着，不再是红点 */

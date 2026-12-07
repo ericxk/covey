@@ -3,11 +3,18 @@
 import type { ChecklistItem, LibraryItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from './briefData';
 import { ownerSince, ownerTopic } from './progressData';
-import { openQuestionKeys, openQuestionMap, selectProjectStatus, selectTopicView, type SelectedTopicView } from './topicSelectors';
+import {
+  compareRunningTopics,
+  compareTopicsByRecent,
+  openQuestionKeys,
+  openQuestionMap,
+  selectProjectStatus,
+  selectTopicView,
+  type SelectedTopicView,
+} from './topicSelectors';
 import type { Lane, ReportModel } from './reportData';
 import { STATE_RANK, doneOrder, itemState, type ItemState } from './briefLinks';
 import { byId } from './progressData';
-import { byRecent } from './lib';
 import { toDate } from './format';
 
 /** 简报里话题与文件资源轨的锚点 ID（旧 /rail 链接和窄屏顶栏快捷入口都跳到这里） */
@@ -272,20 +279,20 @@ export function selectBriefTopics(
     pageLimit?: number;
   } = {},
 ): BriefTopicSelection {
+  const viewOpts = { qKeys: opts.qKeys, now: opts.now, live: opts.live };
   const all: BriefTopicItem[] = topics
     .map((topic: SnapshotTopic): BriefTopicItem => {
-      const view: SelectedTopicView = selectTopicView(topic, {
-        qKeys: opts.qKeys,
-        now: opts.now,
-        live: opts.live,
-      });
+      const view: SelectedTopicView = selectTopicView(topic, viewOpts);
       const rank: number = briefTopicRank(view);
       return { topic, view, priority: rank < 6, rank };
     })
-    .sort(
-      (a: BriefTopicItem, b: BriefTopicItem) =>
-        a.rank - b.rank || byRecent(a.topic, b.topic) || (b.topic.number ?? 0) - (a.topic.number ?? 0),
-    );
+    .sort((a: BriefTopicItem, b: BriefTopicItem) => {
+      if (a.rank !== b.rank) return a.rank - b.rank;
+      if ((a.view.doing || a.view.stuck) && (b.view.doing || b.view.stuck)) {
+        return compareRunningTopics(a.topic, b.topic);
+      }
+      return compareTopicsByRecent(a.topic, b.topic, viewOpts);
+    });
 
   const unread: BriefTopicItem[] = all.filter((x: BriefTopicItem) => x.view.unreadResult);
   const priorityCount: number = all.filter((x: BriefTopicItem) => x.priority).length;

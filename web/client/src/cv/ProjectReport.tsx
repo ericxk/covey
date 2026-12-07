@@ -543,7 +543,7 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary; desktop: bo
     () => selectPlanList(sum, { filter, expanded, preview: PLAN_PREVIEW }),
     [sum, filter, expanded],
   );
-  if (!model.plans.length && !sum.never.length) return null;
+  if (!sum.rows.length && !sum.never.length && !sum.inProgress.length) return null;
 
   const summaryParts: React.ReactNode[] = [];
   if (sum.over.length) {
@@ -565,7 +565,13 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary; desktop: bo
   }
 
   const head: React.ReactNode = !sum.rows.length ? (
-    <>这 {sum.never.length || model.plans.length} 个话题还没有耗时预估。</>
+    sum.inProgress.length > 0 && !sum.never.length ? (
+      <>{sum.inProgress.length} 个话题还在跑或等你，结束后再对比预计用时。</>
+    ) : sum.inProgress.length > 0 ? (
+      <>当前 {sum.inProgress.length} 个话题还在跑或等你（暂不比较），另有 {sum.never.length} 个已结束话题无耗时预估。</>
+    ) : (
+      <>这 {sum.never.length || model.plans.length} 个话题还没有耗时预估。</>
+    )
   ) : (
     <>
       共预估 {sum.rows.length} 个话题：
@@ -575,6 +581,7 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary; desktop: bo
           {part}
         </React.Fragment>
       ))}
+      {sum.inProgress.length ? `，${sum.inProgress.length} 个还在跑或等你暂不比较` : ''}
       {sum.never.length ? `，另有 ${sum.never.length} 个无预估` : ''}。
     </>
   );

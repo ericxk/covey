@@ -492,6 +492,9 @@
     content: '· ';
     color: var(--t4);
   }
+  .cv .ps-head-main:has(.ps-eta) .ps-now {
+    flex: 1 1 0%;
+  }
   .cv .livepill .livepill-txt {
     flex: 0 1 auto;
     min-width: 0;

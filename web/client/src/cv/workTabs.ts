@@ -514,19 +514,49 @@ export function isEditableElement(target: EventTarget | null): boolean {
 }
 
 const MODAL_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [data-radix-popper-content-wrapper], .sp-more-pop, .lb';
-const ACTIVE_MODAL_SELECTOR = '[aria-modal="true"], [role="alertdialog"]';
+const ACTIVE_MODAL_SELECTOR = '[aria-modal="true"]';
+const HIDDEN_OVERLAY_SELECTOR = '.kp-off, [inert], [aria-hidden="true"], [hidden]';
 
-/** 判断事件目标或焦点是否位于弹层/模态框内，或页面正打开模态对话框（阻止 Option+W 等全局快捷键穿透误关底层工作标签） */
+type OverlayNodeLike = {
+  closest?: (sel: string) => Element | null;
+  hidden?: boolean;
+  inert?: boolean;
+  getAttribute?: (name: string) => string | null;
+  style?: { display?: string; visibility?: string };
+};
+
+function isHiddenOverlayNode(node: OverlayNodeLike | null | undefined): boolean {
+  if (!node || typeof node !== 'object') return false;
+  if (node.hidden === true || node.inert === true) return true;
+  if (node.getAttribute?.('aria-hidden') === 'true' || node.getAttribute?.('inert') != null) return true;
+  if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return true;
+  return Boolean(node.closest?.(HIDDEN_OVERLAY_SELECTOR));
+}
+
+/** 判断事件目标或焦点是否位于可见弹层/模态框内，或页面当前正打开可见模态对话框（排除保活隐藏页与 inert/aria-hidden 节点，避免锁死当前页快捷键） */
 export function isInModalOverlay(
   target: EventTarget | null,
-  doc?: Pick<Document, 'querySelector'> | null,
+  doc?: (Pick<Document, 'querySelector'> & Partial<Pick<Document, 'querySelectorAll'>>) | null,
 ): boolean {
   if (target && typeof target === 'object') {
-    const el = target as { closest?: (sel: string) => Element | null };
-    if (el.closest?.(MODAL_OVERLAY_SELECTOR)) return true;
+    const el = target as OverlayNodeLike;
+    const hit: Element | null | undefined = el.closest?.(MODAL_OVERLAY_SELECTOR);
+    if (hit && !isHiddenOverlayNode(el) && !isHiddenOverlayNode(hit as unknown as OverlayNodeLike)) {
+      return true;
+    }
   }
-  if (doc && typeof doc.querySelector === 'function' && doc.querySelector(ACTIVE_MODAL_SELECTOR)) {
-    return true;
+  if (doc) {
+    if (typeof doc.querySelectorAll === 'function') {
+      const nodes: Iterable<Element> = doc.querySelectorAll(ACTIVE_MODAL_SELECTOR);
+      for (const node of nodes) {
+        if (!isHiddenOverlayNode(node as unknown as OverlayNodeLike)) return true;
+      }
+      return false;
+    }
+    if (typeof doc.querySelector === 'function') {
+      const hit: Element | null = doc.querySelector(ACTIVE_MODAL_SELECTOR);
+      if (hit && !isHiddenOverlayNode(hit as unknown as OverlayNodeLike)) return true;
+    }
   }
   return false;
 }

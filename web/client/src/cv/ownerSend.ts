@@ -384,11 +384,14 @@ export function draftCardUiReducer(state: DraftCardUiState, action: DraftCardUiA
           localError: '',
         };
       }
+      const stillDirty: boolean = state.text.trim() !== action.text.trim();
       return {
         ...state,
+        ...(stillDirty ? {} : { text: action.text, localError: '' }),
         syncedDigest: action.digest,
         syncedText: action.text,
-        serverUpdated: true,
+        dirty: stillDirty,
+        serverUpdated: stillDirty,
       };
     }
     case 'apply_server':

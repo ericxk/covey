@@ -277,15 +277,15 @@ export function buildReport(rep: ReportResponse | undefined, topics: SnapshotTop
   const plans: Plan[] = lanes
     .filter((l: Lane) => !l.lead && l.rounds.length)
     .map((l: Lane): Plan => {
-      // 超支统计只比较未手动停止（非 stopped / cancelled）的轮次，避免把中途停掉的轮次记成工时超支
-      const est: Round[] = l.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0 && !r.stopped);
+      // 预计 vs 实际只比较已结束且非手动停止的轮次，排除在跑、等你与手动停止轮次，避免未结束轮次被误算成提前
+      const est: Round[] = l.rounds.filter((r: Round) => (r.turn.estimate_seconds ?? 0) > 0 && !r.stopped && !r.live && !r.hold);
       return {
         key: l.key,
         label: l.label,
         plan: est.reduce((s: number, r: Round) => s + (r.turn.estimate_seconds ?? 0), 0),
         act: est.reduce((s: number, r: Round) => s + r.seconds, 0),
         total: l.rounds.reduce((s: number, r: Round) => s + r.seconds, 0),
-        live: l.rounds.some((r: Round) => r.live),
+        live: l.rounds.some((r: Round) => r.live || r.hold),
         failed: l.rounds.some((r: Round) => r.failed),
       };
     });
