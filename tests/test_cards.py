@@ -21,7 +21,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from support.cards import (TOPIC, remember_browse_card, sample_job, split_panel,
+from support.cards import (TOPIC, form_structure_problems, remember_browse_card, sample_job, split_panel,
                            stream_runtime, trace_panel)
 from covey.core import extensions
 from support.clock import FakeClock
@@ -214,6 +214,15 @@ def sample_cards(work=None):
             "id": "0" * 32, "reply": "收到 哥\n**这两条** 挺到位的", "reason": "网页端未登录", "messages": []}, "赵六")
            for state in ("failed", "again", "resending", "sent", "uncertain", "void", "dropped")},
     }
+    from covey.cards.owner_send import owner_send_card
+    draft = {"id": "d" * 32, "ref": "zs", "status": "drafted", "topic_label": "T9「通知」", "why": "把开好的 key 交给他",
+             "text": "key 开好了，在共享盘的 keys 目录", "recipient": {"name": "张三", "department": "算法", "kind": "p2p"}}
+    cards.update(
+        owner_send_drafted=owner_send_card(draft, {"state": "drafted"}),
+        owner_send_confirm=owner_send_card(draft, {"state": "drafted", "confirm": True}),
+        owner_send_unsent_confirm=owner_send_card({**draft, "status": "unsent", "reason": "网页端未登录"},
+                                                  {"state": "unsent", "confirm": True}),
+    )
     from covey.app.panels.welcome import EXAMPLES, TOPIC_EXAMPLES
     from covey.cards.welcome import NO_CLAUDE, SENT, welcome_card
     welcome = {"host": "devbox", "harnesses": ["Codex"], "down": [["Codex", "没登录"]], "workspace": "work",
@@ -271,6 +280,18 @@ class CardIdTests(unittest.TestCase):
                 bad = [i for i in ids if not isinstance(i, str) or not ELEMENT_ID.match(i)]
                 self.assertEqual(bad, [], f"{name}: element IDs CardKit rejects")
                 self.assertEqual(len(ids), len(set(ids)), f"{name}: duplicate element IDs {sorted(ids)}")
+
+    def test_every_card_form_container_meets_cardkit_rules(self):
+        cards = sample_cards()
+        for name, card in cards.items():
+            with self.subTest(card=name):
+                self.assertEqual(form_structure_problems(card), [], f"{name}: CardKit form violation")
+        # Negative check: the gate itself catches a form missing a submit button (CardKit 300123).
+        broken = {"body": {"elements": [{"tag": "form", "name": "f", "elements": [
+            {"tag": "input", "name": "box"},
+            {"tag": "button", "name": "b", "type": "danger", "text": {"tag": "plain_text", "content": "确认不发"}},
+        ]}]}}
+        self.assertTrue(any("300123" in err for err in form_structure_problems(broken)))
 
     def test_open_question_and_supplement_cards_preview_the_topics_state(self):
         # T314 2026-11-02: the topic list shows a topic's latest message's preview.

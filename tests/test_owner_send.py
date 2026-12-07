@@ -15,11 +15,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import require_hook  # noqa: E402
 require_hook("proxy_sender")  # The sender is an extension's (core/extensions.py hook proxy_sender).
+from support.cards import form_structure_problems  # noqa: E402
 from support.proxy import ProxyCase, lark, user  # noqa: E402
 from covey.app.proxy import owner_send as module  # noqa: E402
 from covey.cards.owner_send import DROP, PICK, SEND, TEXT_FIELD  # noqa: E402
 from covey.core import owner_send as records  # noqa: E402
 from covey.core.jobs import upsert_job_record  # noqa: E402
+from covey.feishu.transport import Failure, set_failure  # noqa: E402
 
 TOPIC = "t" * 64
 KEY = "om_job1"
@@ -282,6 +284,9 @@ class ClickTests(OwnerSendCase):
         shown = records.read(self.state, record["id"])["view"]
         self.assertTrue(shown["confirm"])
         card = module.owner_send_card(records.read(self.state, record["id"]), shown)
+        self.assertEqual(form_structure_problems(card), [])
+        self.assertFalse([e for e in walk(card) if e.get("tag") in ("form", "input")])
+        self.assertIn("AK 开好了", json.dumps(card, ensure_ascii=False))
         buttons = {e["text"]["content"]: e for e in walk(card) if e.get("tag") == "button"}
         self.assertEqual(sorted(buttons), ["取消", "确认不发"])  # 发送 and 先问一句 are gone with the row.
         self.assertEqual(buttons["确认不发"]["type"], "danger")
@@ -297,10 +302,93 @@ class ClickTests(OwnerSendCase):
         again = records.read(self.state, record["id"])
         self.assertEqual(again["status"], "drafted")
         self.assertFalse(again["view"].get("confirm"))
-        labels = [e["text"]["content"] for e in walk(module.owner_send_card(again, again["view"])) if e.get("tag") == "button"]
+        rebuilt = module.owner_send_card(again, again["view"])
+        self.assertEqual(form_structure_problems(rebuilt), [])
+        labels = [e["text"]["content"] for e in walk(rebuilt) if e.get("tag") == "button"]
         self.assertEqual(labels, ["发送", "不发送", "先问一句"])
         self.assertEqual(self.click(record, DROP, confirm=True), "owner_send_drop_ask")  # Nothing asked now: asks again.
         self.assertEqual(records.read(self.state, record["id"])["status"], "drafted")
+
+    def test_drop_confirm_card_masks_sensitive_data_and_respects_hide(self):
+        from covey.cards.owner_send import owner_send_card
+        base = {"id": "0" * 32, "status": "drafted", "text": "找 a@example.com 或 13812345678",
+                "recipient": {"name": "张三", "email": "zhangsan@example.com"}}
+        confirm = owner_send_card(base, {"state": "drafted", "confirm": True})
+        self.assertEqual(form_structure_problems(confirm), [])
+        self.assertFalse([e for e in walk(confirm) if e.get("tag") in ("form", "input")])
+        rendered = json.dumps(confirm, ensure_ascii=False)
+        self.assertNotIn("@example.com", rendered)
+        self.assertNotIn("13812345678", rendered)
+        self.assertIn("a@…", rendered)
+        self.assertIn("138&#42;&#42;&#42;&#42;5678", rendered)
+        hidden = owner_send_card(base, {"state": "drafted", "confirm": True, "hide": True})
+        self.assertEqual(form_structure_problems(hidden), [])
+        self.assertNotIn("138&#42;&#42;&#42;&#42;5678", json.dumps(hidden, ensure_ascii=False))
+        self.assertIn("内容审核拦下", json.dumps(hidden, ensure_ascii=False))
+
+    def test_failed_card_update_on_drop_tells_under_card_once_instead_of_silently_ignoring(self):
+        record = self.draft()
+        self.app.messenger.send_message.reset_mock()
+        err = Failure("api_rejected", code="300123", detail="ErrMsg: there is no submit button in the form container")
+
+        def reject(*args, **kwargs):
+            set_failure(err)
+            return None
+
+        self.lark.api.side_effect = reject
+        self.assertEqual(self.click(record, DROP), "owner_send_drop_ask")
+        # Record view was not updated on disk because CardKit rejected the write.
+        self.assertFalse(records.read(self.state, record["id"])["view"].get("confirm"))
+        self.assertEqual(self.app.messenger.send_message.call_count, 1)
+        call = self.app.messenger.send_message.call_args
+        self.assertEqual(call.args[1], "oc_owner")
+        self.assertEqual(call.kwargs.get("reply_to_message_id"), "om_draft")
+        self.assertIn("代发草稿卡没更新", call.args[2])
+        self.assertIn("300123", call.args[2])
+        # Repeated clicks on the same broken card do not spam duplicate error lines.
+        self.assertEqual(self.click(record, DROP), "owner_send_drop_ask")
+        self.assertEqual(self.app.messenger.send_message.call_count, 1)
+
+    def test_failed_card_update_on_confirm_drop_reports_draft_is_already_declined(self):
+        record = self.draft()
+        self.assertEqual(self.click(record, DROP), "owner_send_drop_ask")
+        self.app.messenger.send_message.reset_mock()
+        err = Failure("api_rejected", code="230031", detail="message expired")
+
+        def reject(*args, **kwargs):
+            set_failure(err)
+            return None
+
+        self.lark.api.side_effect = reject
+        self.assertEqual(self.click(record, DROP, confirm=True), "owner_send_drop")
+        self.assertEqual(records.read(self.state, record["id"])["status"], "declined")
+        self.assertEqual(self.app.messenger.send_message.call_count, 1)
+        call = self.app.messenger.send_message.call_args
+        self.assertEqual(call.kwargs.get("reply_to_message_id"), "om_draft")
+        self.assertIn("230031", call.args[2])
+        self.assertIn("草稿已作废", call.args[2])
+
+    def test_failed_card_update_after_send_replies_under_draft_card_not_recipient_message(self):
+        self.sent_with({"ok": True, "submitted": True, "message_id": "om_recipient_msg"})
+        record = self.draft()
+        self.app.messenger.send_message.reset_mock()
+        # First PUT (state=sending) succeeds; second PUT (state=sent) fails.
+        err = Failure("network_timeout", retryable=True, ambiguous=True)
+        outcomes = [{"code": 0}, None]
+
+        def put_effect(*args, **kwargs):
+            ans = outcomes.pop(0) if outcomes else {"code": 0}
+            if ans is None:
+                set_failure(err)
+            return ans
+
+        self.lark.api.side_effect = put_effect
+        self.assertEqual(self.click(record, SEND, box="AK 开好了", text=records.digest("AK 开好了")), "owner_send")
+        self.assertEqual(records.read(self.state, record["id"])["status"], "sent")
+        not_updated = [c for c in self.app.messenger.send_message.call_args_list if "代发草稿卡" in c.args[2]]
+        self.assertEqual(len(not_updated), 1)
+        self.assertEqual(not_updated[0].kwargs.get("reply_to_message_id"), "om_draft")
+        self.assertIn("可能没更新", not_updated[0].args[2])
 
     def test_the_sensitive_cards_cannot_be_forwarded_and_others_are_as_they_were(self):
         record = self.draft()

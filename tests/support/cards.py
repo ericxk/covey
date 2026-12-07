@@ -44,6 +44,66 @@ def walk_dicts(value):
             yield from walk_dicts(child)
 
 
+FORM_CONTROLS = frozenset({
+    "input", "select_static", "multi_select_static", "select_person", "multi_select_person",
+    "date_picker", "picker_time", "picker_datetime", "checker",
+})
+
+
+def form_structure_problems(card) -> list[str]:
+    """CardKit form container structural violations in ``card``: every form has a non-empty name, is not nested,
+    contains at least one submit button (CardKit 300123), keeps unique non-empty names on its controls and form
+    buttons, and no input or form_action_type button stands outside a form."""
+    problems = []
+
+    def scan_form(node, form_name, names, submits, *, root=False):
+        if isinstance(node, dict):
+            tag = node.get("tag")
+            if not root and tag == "form":
+                problems.append(f"nested form inside {form_name!r}")
+                return
+            if tag == "button" and node.get("form_action_type") == "submit":
+                submits.append(node)
+            if tag in FORM_CONTROLS or (tag == "button" and node.get("form_action_type")):
+                name = node.get("name")
+                if not isinstance(name, str) or not name.strip():
+                    problems.append(f"form {form_name!r} {tag} missing name")
+                elif name in names:
+                    problems.append(f"form {form_name!r} duplicate name {name!r}")
+                else:
+                    names.add(name)
+            for child in node.values():
+                scan_form(child, form_name, names, submits)
+        elif isinstance(node, list):
+            for child in node:
+                scan_form(child, form_name, names, submits)
+
+    def walk(node):
+        if isinstance(node, dict):
+            tag = node.get("tag")
+            if tag == "form":
+                fname = node.get("name")
+                if not isinstance(fname, str) or not fname.strip():
+                    problems.append("form missing name")
+                submits, names = [], set()
+                scan_form(node, fname, names, submits, root=True)
+                if not submits:
+                    problems.append(f"form {fname!r} has no submit button (CardKit 300123)")
+                return
+            if tag == "input":
+                problems.append(f"input {node.get('name')!r} outside form")
+            if tag == "button" and node.get("form_action_type"):
+                problems.append(f"button with form_action_type={node.get('form_action_type')!r} outside form")
+            for child in node.values():
+                walk(child)
+        elif isinstance(node, list):
+            for child in node:
+                walk(child)
+
+    walk(card)
+    return problems
+
+
 def walk_elements(elements):
     """Card elements in order, descending into ``elements`` and column ``elements``."""
     for element in elements:

@@ -54,6 +54,7 @@ from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
 from covey.core.topics import proxy_topic, topic_label
 from covey.feishu.messenger import CardWriteOp, deliver_card
+from covey.feishu.transport import last_failure
 
 ENDED_WELL = ("done", "waiting_user")
 WEB_WAIT = 120  # Seconds a confirmed send waits for the send tool (a 代答 send or its QR login holding it).
@@ -268,25 +269,31 @@ class OwnerSend:
         for older in records.topic_records(ctx.state_dir, topic):
             if older.get("ref") != ref or older.get("status") not in records.OPEN or older.get("job_key") == job_record.get("key"):
                 continue
+            failed = None
             with self.lock(ctx, older["id"]):
                 moved = records.move(ctx.state_dir, older, "declined", reason=WITHDRAWN)
                 if moved and moved.get("message_id"):
-                    self.publish(ctx, moved, {"state": "declined", "notice": WITHDRAWN_NOTICE,
-                                              **({"hide": True} if (moved.get("view") or {}).get("hide") else {})})
+                    if not self.publish(ctx, moved, {"state": "declined", "notice": WITHDRAWN_NOTICE,
+                                                     **({"hide": True} if (moved.get("view") or {}).get("hide") else {})}):
+                        failed = (last_failure(), self.proxy.messenger.last_outcome())
             self.proxy.runtime.log(f"owner send withdrawn draft={older['id'][:8]} job=#{job_record.get('job_id')} "
                                    f"{'ok' if moved else 'stale'}")
             if moved:
+                self.notify_not_updated(ctx, moved, failed, where="话题已撤回这条草稿，不会发出，只是卡面没刷新")
                 self.refresh_top(ctx, moved, "declined")
 
     def supersede(self, ctx, record, older, reason) -> None:
         """``older``, still waiting for the owner, superseded by ``record``: its card redrawn."""
+        failed = None
         with self.lock(ctx, older["id"]):
             moved = records.move(ctx.state_dir, older, "superseded", reason=reason, superseded_by=record["id"])
             if moved and moved.get("message_id"):
-                self.publish(ctx, moved, {"state": "superseded",
-                                          **({"hide": True} if (moved.get("view") or {}).get("hide") else {})})
+                if not self.publish(ctx, moved, {"state": "superseded",
+                                                 **({"hide": True} if (moved.get("view") or {}).get("hide") else {})}):
+                    failed = (last_failure(), self.proxy.messenger.last_outcome())
         if moved:
             self.proxy.runtime.log(f"owner send superseded draft={older['id'][:8]} by={record['id'][:8]}")
+            self.notify_not_updated(ctx, moved, failed, where="这条草稿已被新草稿替换，只是旧卡面没刷新")
             self.refresh_top(ctx, moved, "superseded")
 
     @staticmethod
@@ -434,6 +441,22 @@ class OwnerSend:
         return replace_form_card(ctx, path, record, {**record, "view": view}, owner_send_card(record, view),
                                  self.proxy.messenger, "owner-send")
 
+    def notify_not_updated(self, ctx, record, failed, *, where="", defer=False) -> None:
+        """Report a failed card update under the draft card outside the record lock."""
+        if failed is None or not record.get("message_id"):
+            return
+        failure, how = failed
+        work = functools.partial(
+            self.proxy.messenger.tell_not_updated,
+            ctx.profile, record["message_id"], failure, how,
+            voice=self.proxy.voice, chat_id=str(record.get("chat_id") or ""),
+            what="代发草稿卡", where=where,
+        )
+        if defer:
+            after_ack(work)
+        else:
+            work()
+
     @staticmethod
     def matches(value):
         return value.get("kind") in (SEND, DROP, PICK, ASK)
@@ -446,23 +469,30 @@ class OwnerSend:
         draft_id = value.get("draft")
         if not isinstance(draft_id, str) or not re.fullmatch("[0-9a-f]{32}", draft_id):
             return "owner_send_unknown"
+        failed = None
         with self.lock(ctx, draft_id):
             record = records.read(ctx.state_dir, draft_id)
             if not record.get("card_id") or record.get("message_id") != event.get("message_id"):
                 return "owner_send_unknown"
             shown = record.get("view") or {}
             if not owner:
-                self.publish(ctx, record, {**shown, "notice": OWNER_ONLY})
-                return "owner_only"
-            if value.get("kind") == ASK and record.get("status") in ("drafted", "unsent") and shown.get("state") != "choose":
-                # The card is not redrawn: what the owner changed in the draft's box stays (T604 #13).
+                if not self.publish(ctx, record, {**shown, "notice": OWNER_ONLY}):
+                    failed = (last_failure(), self.proxy.messenger.last_outcome())
+                outcome = "owner_only"
+            elif value.get("kind") == ASK and record.get("status") in ("drafted", "unsent") and shown.get("state") != "choose":
+                # The card is not redrawn: what the owner changed in the draft's box stays.
                 words = (form_fields(event) or {}).get(ASK_FIELD)
                 words = words.strip() if isinstance(words, str) else ""
                 after_ack(functools.partial(self.ask, ctx, record, words, str(event.get("operator_id") or ""),
                                             str(event.get("event_id") or event.get("message_id") or "")))
                 return "owner_send_ask" if words else "owner_send_ask_empty"
-            view, outcome, record = self.decide(ctx, record, value, event, shown)
-            self.publish(ctx, record, {**view, **({"hide": True} if shown.get("hide") else {})})
+            else:
+                view, outcome, record = self.decide(ctx, record, value, event, shown)
+                if not self.publish(ctx, record, {**view, **({"hide": True} if shown.get("hide") else {})}):
+                    failed = (last_failure(), self.proxy.messenger.last_outcome())
+        where = {"owner_send": "草稿已开始发送，结果会发在话题里",
+                 "owner_send_drop": "这条草稿已作废，不会发出，只是卡面没刷新"}.get(outcome, "")
+        self.notify_not_updated(ctx, record, failed, where=where, defer=True)
         if outcome == "owner_send":
             self.proxy.runtime.log(f"owner send confirmed draft={draft_id[:8]} edited={bool(record.get('edited'))}")
             after_ack(functools.partial(self.send, ctx, draft_id))
@@ -579,15 +609,18 @@ class OwnerSend:
                 proxy.web_login.login_gone(ctx)
         else:
             status, fields = "uncertain", {"reason": result.get("error") or "没有结果"}
+        failed = None
         with self.lock(ctx, draft_id):
             moved = records.move(ctx.state_dir, record, status, **fields)
             if moved:
-                self.publish(ctx, moved, {"state": status, **({"hide": True} if (record.get("view") or {}).get("hide") else {})})
+                if not self.publish(ctx, moved, {"state": status, **({"hide": True} if (record.get("view") or {}).get("hide") else {})}):
+                    failed = (last_failure(), self.proxy.messenger.last_outcome())
         proxy.runtime.log(f"owner send draft={draft_id[:8]} status={status} type={result.get('type')} "
                           f"message_id={fields.get('message_id') or None}")
         if moved:
             self.refresh_top(ctx, moved, status)
             self.say(ctx, moved)
+            self.notify_not_updated(ctx, record, failed, where="发送结果以上一条消息为准，只是卡面没刷新")
 
     def say(self, ctx, record) -> None:
         """The outcome as a line in the topic's thread. Never raises."""

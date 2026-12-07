@@ -25,7 +25,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # support, also when run as tests.test_card_golden
 
-from support.cards import TOPIC, sample_job, status_block, stream_runtime  # noqa: E402
+from support.cards import TOPIC, form_structure_problems, sample_job, status_block, stream_runtime  # noqa: E402
 
 GOLDEN = Path(__file__).resolve().parent / "golden" / "cards.json"
 PACKED = GOLDEN.with_name("cards.json.xz")  # The golden file packed (xz), read when cards.json is not there.
@@ -549,9 +549,12 @@ def proxy_cards():
     draft = {"id": "d" * 32, "ref": "zs", "status": "drafted", "topic_label": "T9「通知」", "why": "把开好的 key 交给他",
              "text": "key 开好了，在共享盘的 keys 目录", "recipient": {"name": "张三", "department": "算法", "kind": "p2p"}}
     cards["owner_send_drafted"] = owner_send_card(draft, {"state": "drafted"})
+    cards["owner_send_confirm"] = owner_send_card(draft, {"state": "drafted", "confirm": True})
     # The small card at the chat's top level that says a draft waits in its topic (app/proxy/owner_send.py top_line).
     cards["owner_send_top"] = top_card("T9「通知」", "张三", "https://applink.feishu.cn/client/thread/open?open_chat_id=oc_x&open_thread_id=omt_x")
     cards["owner_send_unsent"] = owner_send_card({**draft, "status": "unsent", "reason": "网页端未登录"}, {"state": "unsent"})
+    cards["owner_send_unsent_confirm"] = owner_send_card({**draft, "status": "unsent", "reason": "网页端未登录"},
+                                                         {"state": "unsent", "confirm": True})
     # A draft with a blank left in it (T604 #41): the card says so; and one whose text the card cannot edit.
     blank = {**draft, "text": "会议改到【日期】，请确认"}
     cards["owner_send_blank"] = owner_send_card(blank, {"state": "drafted"})
@@ -2147,6 +2150,12 @@ class CardGoldenTests(unittest.TestCase):
         twice = {sample: sorted({name for name in found if found.count(name) > 1})
                  for sample, card in render().items() for found in [names(card, [])]}
         self.assertEqual({sample: dup for sample, dup in twice.items() if dup}, {})
+
+    def test_every_form_container_meets_cardkit_rules(self):
+        # CardKit rejects form containers without a submit button (300123), nested forms, or stray inputs.
+        bad = {sample: problems for sample, card in render().items()
+               for problems in [form_structure_problems(card)] if problems}
+        self.assertEqual(bad, {})
 
     def test_button_labels_follow_the_ui_rules(self):
         """docs/ui.md 6: a button's label has no emoji (a standard_icon is the icon) and none of the words the table

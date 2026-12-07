@@ -5,9 +5,10 @@ question about the draft, and changes nothing here (T604 #13). Several people fo
 Then what came of it, the button back when it certainly did not go out (重新发送). Every value carries its kind and the
 draft's id; 发送 also the digest of the text drawn, so a click on an older drawing is told apart.
 
-不发送 asks in place (U38): the click draws the card again with ``view['confirm']``, the buttons' line replaced by the question,
-确认不发 (red border, not the main button) and 取消 (the same kind with ``cancel``); only 确认不发 (``confirm``) drops the draft. A click
-on an older card's 不发送 asks too. The card carries ``enable_forward: false``: a draft is the owner's alone."""
+不发送 asks in place: the click draws the card again with ``view['confirm']``, outside the form container (CardKit rejects
+a form container with no submit button, error 300123), showing the body read-only with the question, 确认不发 (red border,
+not the main button) and 取消 (the same kind with ``cancel``); only 确认不发 (``confirm``) drops the draft. A click on an older
+card's 不发送 asks too. The card carries ``enable_forward: false``: a draft is the owner's alone."""
 from __future__ import annotations
 
 import re
@@ -128,7 +129,21 @@ def owner_send_card(record, view) -> dict:
     if state == "unresolved":
         elements.append(md("没能按话题给的收件人找到对方（" + literal(record.get("reason") or "查不到") + "）。"
                            "这条没有发；可以在话题里告诉它对方的邮箱，让它重写草稿。"))
-    if form:
+    if form and view.get("confirm"):
+        if view.get("hide"):
+            elements.append(note("正文飞书不让卡片显示（被它的内容审核拦下），请到本话题这一轮的回答里核对正文；发出的是话题写的原文。"))
+        else:
+            elements.append(md("要发的正文：\n" + "\n".join(literal(line) for line in masked(text).split("\n"))))
+        elements.extend([
+            md("不发这条草稿？不会发给对方，草稿作废。"),
+            button_row([
+                {"tag": "button", "type": "danger", "size": "medium", "text": plain(CONFIRM_LABEL),
+                 "behaviors": callback(_value(DROP, record, confirm=True))},
+                {"tag": "button", "type": "default", "size": "medium", "text": plain(CANCEL_LABEL),
+                 "behaviors": callback(_value(DROP, record, cancel=True))},
+            ]),
+        ])
+    elif form:
         if view.get("hide"):
             body = [note("正文飞书不让卡片显示（被它的内容审核拦下），请到本话题这一轮的回答里核对正文；发出的是话题写的原文。")]
         elif editable(text):
@@ -151,26 +166,23 @@ def owner_send_card(record, view) -> dict:
             # 先问一句's words: one line, sent with the form only by its button (the draft's box is not read then).
             {"tag": "input", "name": ASK_FIELD, "width": "fill", "max_length": EDIT_LIMIT,
              "placeholder": plain(f"有疑问可以先问话题一句，写在这里点“{ASK_LABEL}”")},
-            *([md("不发这条草稿？不会发给对方，草稿作废。"),
-               button_row([
-                   {"tag": "button", "name": "owner_send_drop", "type": "danger", "size": "medium", "text": plain(CONFIRM_LABEL),
-                    "behaviors": callback(_value(DROP, record, confirm=True))},
-                   {"tag": "button", "name": "owner_send_keep", "type": "default", "size": "medium", "text": plain(CANCEL_LABEL),
-                    "behaviors": callback(_value(DROP, record, cancel=True))}])] if view.get("confirm") else [button_row([
+            button_row([
                 {"tag": "button", "name": "owner_send_go", "form_action_type": "submit", "type": "primary_filled",
                  "size": "medium", "text": plain("重新发送" if state == "unsent" else "发送"),
                  "behaviors": callback(_value(SEND, record, text=digest(text)))},
                 {"tag": "button", "name": "owner_send_drop", "type": "default", "size": "medium", "text": plain("不发送"),
                  "behaviors": callback(_value(DROP, record))},
                 {"tag": "button", "name": "owner_send_ask", "form_action_type": "submit", "type": "default",
-                 "size": "medium", "text": plain(ASK_LABEL), "behaviors": callback(_value(ASK, record))}])]),
+                 "size": "medium", "text": plain(ASK_LABEL), "behaviors": callback(_value(ASK, record))},
+            ]),
         ]})
     else:
         label = "发出的原文：" if state == "sent" else "正文："
         if not view.get("hide"):
             elements.append(md(label + "\n" + "\n".join(literal(line) for line in masked(text).split("\n"))))
     lines = {
-        "unsent": "没发出：" + literal(record.get("reason") or "发送失败") + "。改好正文可以点“重新发送”。",
+        "unsent": "没发出：" + literal(record.get("reason") or "发送失败")
+        + ("。" if view.get("confirm") else "。改好正文可以点“重新发送”。"),
         "sent": f"{record.get('sent_at_text') or ''} 发出" + ("，读回确认" if record.get("message_id") else "") + "。",
         "uncertain": "发送工具没给出结果（" + literal(record.get("reason") or "没有结果") + "），不会自动重发，请到会话里看一眼。",
         "sending": "以你的身份发送中，约 1 分钟。",
