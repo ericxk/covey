@@ -14,7 +14,7 @@ import { Head, SyncDot } from './Shell';
 import { ConclusionBand, Dot, Pill, RollNum, StateBar, StepCells, TodoBar, useTick } from './ui';
 import { type ToneKey } from './lib';
 import { STATES } from './look.gen';
-import { etaText, FALLBACK_FAILURE, progressNote, splitTitle } from './topicText';
+import { FALLBACK_FAILURE, liveEtaDisplay, progressNote, splitTitle } from './topicText';
 import { askCounts, asks, askSum, BOARD_SWITCH_GATE_MS, boardLayoutSignature, groupShare, haltWords, type Asks } from './projectData';
 import { isLeadTopic, isRunningTurn, openQuestionKeys, openQuestionMap, selectRunningTopics, selectTopicView, selectUnreadResults } from './topicSelectors';
 import { byMember, groupTag, isLeftGroup, starterWords, topicAllows } from './groups';
@@ -332,10 +332,12 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
 /** 看板原地展开的负责人实时过程面板：首次点开后常驻挂载，收起仅切换 hidden，不重建 DOM */
 const BoardLeadLivePanel: React.FC<{ topic: SnapshotTopic; open: boolean }> = ({ topic, open }) => {
   const { data } = useTurns(topic.key);
+  const live: boolean = useSnapshotLive();
   const runningTurn = useMemo(
     () => [...(data?.turns ?? [])].reverse().find(isRunningTurn),
     [data?.turns],
   );
+  const leadEta = liveEtaDisplay(topic.progress, { live, running: true, stopping: Boolean(runningTurn?.stopping) });
   return (
     <div
       className="nb-lead-live"
@@ -355,6 +357,8 @@ const BoardLeadLivePanel: React.FC<{ topic: SnapshotTopic; open: boolean }> = ({
         brief
         startedAt={runningTurn?.started_at ?? topic.running?.started_at}
         elapsed={runningTurn?.seconds ?? null}
+        liveEta={leadEta.label || undefined}
+        liveEtaTip={leadEta.tip || undefined}
         collapsible={false}
       />
     </div>
@@ -380,7 +384,8 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
   // 本地缓存里的“多久没有动静，可能卡住了”是按上次关页时的数据对比当前时钟算出来的，线上快照到达前不提示卡住
   const pn = progressNote(prog, now);
   const note: string = live || !pn.stuck ? pn.text : '';
-  const eta: string = etaText(prog?.eta_seconds);
+  const runEta = liveEtaDisplay(prog, { live, running: !v.waiting && !v.queued });
+  const eta: string = runEta.short;
   const isLead: boolean = isLeadTopic(t);
   const where: string = topicPath(t);
   // 正在停（v58）时没有阶段就只写“正在停…”，不拼成“在做 · 正在停…”
@@ -395,6 +400,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
     // 步骤格和预计时长不挤在标题那一行，430 宽的屏上标题也不被截。
     // 不带电脑上那行的 nb-trow：它是横排网格，align-items:center 会把这里竖排的两行整块居中、长的第二行顶出屏幕
     const took: string = r?.started_at ? waitText(Math.max(60, now - r.started_at)) : '';
+    const rightParts: string[] = [total ? `${done}/${total}` : '', runEta.short || took].filter(Boolean);
     return (
       <div
         className="nb-mrun tone-running"
@@ -410,7 +416,15 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
         </span>
         <span className="nb-mr2">
           <span className="nb-mrs">{step}</span>
-          {total || took ? <span className="nb-mrp">{[total ? `${done}/${total}` : '', took].filter(Boolean).join(' · ')}</span> : null}
+          {rightParts.length ? (
+            <span
+              className="nb-mrp"
+              title={runEta.short ? runEta.tip : undefined}
+              data-testid={runEta.short ? 'board-mobile-eta' : undefined}
+            >
+              {rightParts.join(' · ')}
+            </span>
+          ) : null}
         </span>
         {isLead ? (
           <>
@@ -446,7 +460,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
           <b>{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
           <small>{step}</small>
         </span>
-        <span className="nb-eta">{eta}</span>
+        <span className="nb-eta" title={runEta.tip || undefined}>{eta}</span>
         {total ? <StepCells done={done} total={total} /> : <span />}
         <span className="nb-frac">{total ? `${done}/${total}` : ''}</span>
         {isLead ? (

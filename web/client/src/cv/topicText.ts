@@ -227,6 +227,32 @@ export function etaText(sec: number | null | undefined): string {
   return r ? `约 ${h} 小时 ${r} 分` : `约 ${h} 小时`;
 }
 
+/** 运行中实时预估的悬停说明（与 core/progress.py 的 estimate 算法口径一致） */
+export const LIVE_ETA_TIP = '按已做完步骤的平均节奏自动推算';
+
+export interface LiveEta {
+  /** 短时长：“约 8 分”“约 1 小时 30 分” */
+  short: string;
+  /** 带前缀：“预计约 8 分” */
+  label: string;
+  /** 悬停说明 */
+  tip: string;
+}
+
+/** 运行态实时预估展示：仅在 live 且运行中、未请求停止、未可能卡住、未触发慢步骤且 eta_seconds > 0 时返回 */
+export function liveEtaDisplay(
+  p: TopicProgress | undefined,
+  opts: { live?: boolean; running?: boolean; stopping?: boolean } = {},
+): LiveEta {
+  if (opts.live === false || opts.running === false || opts.stopping) return { short: '', label: '', tip: '' };
+  if (!p || p.stopping || p.maybe_stuck || p.slow_step) return { short: '', label: '', tip: '' };
+  if (p.eta_seconds === null || p.eta_seconds === undefined || !Number.isFinite(p.eta_seconds) || p.eta_seconds <= 0) {
+    return { short: '', label: '', tip: '' };
+  }
+  const short: string = etaText(p.eta_seconds);
+  return short ? { short, label: `预计${short}`, tip: LIVE_ETA_TIP } : { short: '', label: '', tip: '' };
+}
+
 /** 列表里的颜色：停住了的话题不在看板上了（看过 12 小时、点了“不管了”），就和已停止一样灰着，不再是红点 */
 export function listTone(t: SnapshotTopic): ToneKey {
   const k: ToneKey = toneOf(t);

@@ -17,6 +17,10 @@ export const WAIT_LABEL = 3600;
 /** 明显超出（或提前）：差 10 分钟以上且 20% 以上 */
 const OVER_SEC = 600;
 const OVER_PCT = 0.2;
+/** 预计 vs 实际用时默认展示前几条（与 token 用量排行 FIRST = 6 一致） */
+export const PLAN_PREVIEW = 6;
+/** 预计用时口径说明：对应 core/progress.py 的 estimate 条件 */
+export const PLAN_EXPLAIN = '按任务跑满 1 分钟且完成前几步后的推进节奏自动推算，未列步骤或极短轮次无预估';
 
 export interface Seg {
   s: number;
@@ -214,6 +218,87 @@ export function planSummary(model: ReportModel): PlanSummary {
     overSec: over.reduce((s: number, r) => s + r.d, 0),
     underSec: -under.reduce((s: number, r) => s + r.d, 0),
   };
+}
+
+export type PlanFilter = 'over' | 'all' | 'under';
+
+export interface PlanFilterTab {
+  key: PlanFilter;
+  label: string;
+  count: number;
+}
+
+export interface PlanListView {
+  filters: PlanFilterTab[];
+  activeFilter: PlanFilter;
+  rows: Overrun[];
+  shown: Overrun[];
+  restCount: number;
+  scale: number;
+  foldTitle: string;
+}
+
+/** 预计 vs 实际列表的时长格式（统一分钟单位，方便直接核对差值） */
+export function planMins(sec: number): string {
+  return `${Math.max(0, Math.round(sec / 60))} 分`;
+}
+
+/** 预计 vs 实际右侧差值文本（如 +219 分 / -8 分 / 0 分） */
+export function planDeltaText(diffSec: number): string {
+  const m: number = Math.round(diffSec / 60);
+  if (m > 0) return `+${m} 分`;
+  if (m < 0) return `-${Math.abs(m)} 分`;
+  return '0 分';
+}
+
+/** 预计 vs 实际用时单一通纸排行视图：默认展示超出最多的前 PLAN_PREVIEW 条，超出与提前并存时提供「超出 / 全部 / 提前」切换 */
+export function selectPlanList(
+  sum: PlanSummary,
+  opts: { filter?: PlanFilter; expanded?: boolean; preview?: number } = {},
+): PlanListView {
+  const filters: PlanFilterTab[] = [];
+  if (sum.over.length > 0 && sum.under.length > 0) {
+    filters.push(
+      { key: 'over', label: '超出', count: sum.over.length },
+      { key: 'all', label: '全部', count: sum.rows.length },
+      { key: 'under', label: '提前', count: sum.under.length },
+    );
+  } else if (sum.over.length > 0 && sum.within.length > 0) {
+    filters.push(
+      { key: 'over', label: '超出', count: sum.over.length },
+      { key: 'all', label: '全部', count: sum.rows.length },
+    );
+  } else if (sum.under.length > 0 && sum.within.length > 0) {
+    filters.push(
+      { key: 'all', label: '全部', count: sum.rows.length },
+      { key: 'under', label: '提前', count: sum.under.length },
+    );
+  }
+
+  const defaultFilter: PlanFilter = sum.over.length > 0 && filters.some((f: PlanFilterTab) => f.key === 'over')
+    ? 'over'
+    : 'all';
+  const activeFilter: PlanFilter = opts.filter && (!filters.length || filters.some((f: PlanFilterTab) => f.key === opts.filter))
+    ? opts.filter
+    : defaultFilter;
+
+  const rows: Overrun[] = activeFilter === 'over'
+    ? sum.over
+    : activeFilter === 'under'
+      ? sum.under
+      : [...sum.rows].sort((a: Overrun, b: Overrun) => b.d - a.d || b.plan.act - a.plan.act);
+
+  const preview: number = Math.max(1, opts.preview ?? PLAN_PREVIEW);
+  const restCount: number = Math.max(0, rows.length - preview);
+  const shown: Overrun[] = opts.expanded ? rows : rows.slice(0, preview);
+  const scale: number = Math.max(1, ...rows.map((r: Overrun) => Math.max(r.plan.plan, r.plan.act)));
+  const foldTitle: string = activeFilter === 'over'
+    ? '其余超出预计的话题'
+    : activeFilter === 'under'
+      ? '其余提前的话题'
+      : '其余话题';
+
+  return { filters, activeFilter, rows, shown, restCount, scale, foldTitle };
 }
 
 /* ---- 手机上的时间轴（手机端重构第 3 批）：时间范围不再是一天一项的长条，完成勾按时刻聚在一起，点一行看那一处的时间 ---- */

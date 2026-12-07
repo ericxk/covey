@@ -939,6 +939,13 @@
     gap: 6px;
     flex-wrap: nowrap;
   }
+  .cv.m .ps-head-main:has(.ps-eta) {
+    gap: 4px;
+  }
+  .cv.m .ps-head-main:has(.ps-eta) .ps-dur,
+  .cv.m .ps-head-main .ps-eta {
+    font-size: 11px;
+  }
   .cv.m .ps-head-main .ps-wait,
   .cv.m .ps-head-main .ps-split {
     display: block;

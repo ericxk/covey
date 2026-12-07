@@ -314,6 +314,26 @@
   .cv.m .m-conv-sub-txt.tone-running {
     color: var(--st-running);
   }
+  .cv.m .m-conv-sub:has(.m-conv-sub-eta) .m-conv-proj-btn {
+    flex: 0 1 auto;
+    max-width: 36%;
+    min-width: 0;
+  }
+  .cv.m .m-conv-sub:has(.m-conv-sub-eta) .m-conv-sub-txt {
+    flex: 0 0 auto;
+  }
+  .cv.m .m-conv-sub-eta {
+    flex: 0 0 auto;
+    max-width: 48%;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    font-size: var(--fs-xs);
+    line-height: 1.3;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
   .cv.m .m-hdr-art-btn {
     min-height: var(--hit);
     min-width: var(--hit);

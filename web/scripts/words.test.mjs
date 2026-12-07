@@ -297,3 +297,45 @@ test('问题选项的推荐标只有一个认法（core/look.py RECOMMENDED_MARK
   const look = JSON.parse(readFileSync(join(CV, 'look.json'), 'utf8'));
   assert.ok(look.recommended?.source, 'look.json 带 recommended（scripts/export_look.py 导出）');
 });
+
+test('运行中实时预估 liveEtaDisplay：仅在实时运行且未慢步/未卡住/未停止时给出预计剩余与悬停说明', () => {
+  assert.deepEqual(
+    T.liveEtaDisplay({ eta_seconds: 480 }, { live: true, running: true }),
+    { short: '约 8 分', label: '预计约 8 分', tip: T.LIVE_ETA_TIP },
+  );
+  assert.deepEqual(
+    T.liveEtaDisplay({ eta_seconds: 5400 }, { live: true, running: true }),
+    { short: '约 1 小时 30 分', label: '预计约 1 小时 30 分', tip: T.LIVE_ETA_TIP },
+  );
+  assert.equal(T.liveEtaDisplay({ eta_seconds: 25 }, { live: true, running: true }).label, '预计约 1 分');
+
+  // 慢步、可能卡住、正在停、非实时或非运行、无效秒数均不展示实时预估
+  const empty = { short: '', label: '', tip: '' };
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 480, slow_step: { number: 3, seconds: 900, usual: 240 } }, { live: true, running: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 480, maybe_stuck: true }, { live: true, running: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 480, stopping: true }, { live: true, running: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 480 }, { live: true, running: true, stopping: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 480 }, { live: false, running: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 480 }, { live: true, running: false }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: 0 }, { live: true, running: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay({ eta_seconds: null }, { live: true, running: true }), empty);
+  assert.deepEqual(T.liveEtaDisplay(undefined, { live: true, running: true }), empty);
+});
+
+test('话题页与看板实时预估接线：页头、过程卡、运行胶囊与手机看板共用 liveEtaDisplay，且不新增环境变量开关', () => {
+  const topicPage = readFileSync(join(CV, 'TopicPage.tsx'), 'utf8');
+  const chatTurn = readFileSync(join(CV, 'chatTurn.tsx'), 'utf8');
+  const waterfall = readFileSync(join(CV, 'Waterfall.tsx'), 'utf8');
+  const convBits = readFileSync(join(CV, 'ConvBits.tsx'), 'utf8');
+  const board = readFileSync(join(CV, 'Board.tsx'), 'utf8');
+
+  assert.match(topicPage, /liveEtaDisplay\(t\.progress,\s*\{ live: snapLive, running: tn === 'running' \}\)/u);
+  assert.match(topicPage, /data-testid="topic-head-eta"/u);
+  assert.match(topicPage, /data-testid="mobile-topic-eta"/u);
+  assert.match(chatTurn, /liveEtaDisplay\(liveTopic\.progress,\s*\{ live: snapLive, running: true, stopping: Boolean\(turn\.stopping\) \}\)/u);
+  assert.match(waterfall, /data-testid="process-live-eta"/u);
+  assert.match(convBits, /liveEtaDisplay\(topic\.progress,\s*\{ live, running: true \}\)/u);
+  assert.match(convBits, /data-testid="live-pill-eta"/u);
+  assert.match(board, /liveEtaDisplay\(prog,\s*\{ live, running: !v\.waiting && !v\.queued \}\)/u);
+  assert.match(board, /data-testid=\{runEta\.short \? 'board-mobile-eta' : undefined\}/u);
+});

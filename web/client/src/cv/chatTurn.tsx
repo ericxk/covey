@@ -11,7 +11,7 @@ import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
 import { fmtDur, fmtTok, fmtWindow, shortWhen } from './format';
-import { isAnswerBody, liveProgressNote, quotePreview, saidLabel, shownText } from './topicText';
+import { isAnswerBody, liveEtaDisplay, liveProgressNote, quotePreview, saidLabel, shownText } from './topicText';
 import { Notes } from './turnBits';
 import { opLine, STOPPING_WORD } from './opWords';
 import { isFailedTurn, isOutboxFailed } from './topicSelectors';
@@ -218,13 +218,14 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const showProcess: boolean = open && (!!turn.steps?.length || hasFigs || hasProgressNotes || canLoadOlderSteps);
   const cur: StepView | undefined = live && turn.steps?.length ? ([...turn.steps].reverse().find((s: StepView) => s.status === 'running') ?? turn.steps[turn.steps.length - 1]) : undefined;
   const liveNote = live && liveTopic ? liveProgressNote(liveTopic.progress, now, snapLive) : null;
+  const liveEta = live && liveTopic ? liveEtaDisplay(liveTopic.progress, { live: snapLive, running: true, stopping: Boolean(turn.stopping) }) : null;
   const liveHeadline: string = turn.stopping
     ? STOPPING_WORD
     : cur
       ? cur.label
       : liveNote?.text || liveTopic?.progress?.phase || '正在做';
   const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== cur.label ? liveNote.text : '';
-  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || hasFigs);
+  const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs);
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
 
   const processLabel: string = st
@@ -351,6 +352,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           elapsed={elapsed}
           liveHeadline={liveHeadline}
           liveWaitSub={liveWaitSub}
+          liveEta={liveEta?.label || undefined}
+          liveEtaTip={liveEta?.tip || undefined}
           stuck={!!liveNote?.stuck}
           collapsible={true}
         />

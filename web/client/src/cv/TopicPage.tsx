@@ -27,7 +27,7 @@ import { isRepoMode, repoLabel } from './launchRepos';
 import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
-import { firstParagraph, groupRounds, lastAgent, topicDisplayTitle, type Round } from './topicText';
+import { firstParagraph, groupRounds, lastAgent, liveEtaDisplay, topicDisplayTitle, type Round } from './topicText';
 import { enterHold, hasOpenAsk, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
@@ -123,6 +123,7 @@ const TopicHead: React.FC<{
   });
   const word: string = toneWord(tn);
   const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
+  const headEta = liveEtaDisplay(t.progress, { live: snapLive, running: tn === 'running' });
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
   const place: string = repoLabel(t.repos) || (launch && !isRepoMode(launch) ? workspace : '');
   const meta: string = [groupLine(t), engineText(t), place, started].filter(Boolean).join(' · ');
@@ -135,6 +136,11 @@ const TopicHead: React.FC<{
   const badgeEl: React.ReactNode = (
     <>
       <Pill tone={tn} text={desktop ? stateText : word} />
+      {desktop && headEta.label ? (
+        <span className="a-heta short" title={headEta.tip} data-testid="topic-head-eta">
+          {headEta.label}
+        </span>
+      ) : null}
       {byMember(t) ? <span className="tag" data-testid="topic-member-tag">{starterWords(t)}</span> : null}
       {isLeftGroup(t) ? <span className="tag" data-testid="topic-left-tag">已退群</span> : null}
     </>
@@ -152,9 +158,9 @@ const TopicHead: React.FC<{
   const planTotal: number = prog?.plan_total ?? t.running?.plan_total ?? 0;
   const planDone: number = prog?.plan_total ? (prog.plan_done ?? 0) : (t.running?.plan_done ?? 0);
   const mobileStepLabel: string = tn === 'running' && planTotal > 0
-    ? `${word} · 第 ${planDone}/${planTotal} 步`
+    ? headEta.label ? `${word} ${planDone}/${planTotal}` : `${word} · 第 ${planDone}/${planTotal} 步`
     : tn === 'running' && t.running?.step_label
-      ? `${word} · ${t.running.step_label}`
+      ? headEta.label ? word : `${word} · ${t.running.step_label}`
       : t.round
         ? `${word} · 第 ${t.round} 轮`
         : word;
@@ -169,6 +175,14 @@ const TopicHead: React.FC<{
         </>
       ) : null}
       <span className={`m-conv-sub-txt tone-${tn}`} data-testid="mobile-topic-status">{mobileStepLabel}</span>
+      {headEta.label ? (
+        <>
+          <span className="m-conv-sub-sep">·</span>
+          <span className="m-conv-sub-eta" title={headEta.tip} data-testid="mobile-topic-eta">
+            {headEta.label}
+          </span>
+        </>
+      ) : null}
     </>
   );
   const closeMore = (): void => {

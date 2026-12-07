@@ -184,6 +184,8 @@ export interface ProcessStreamProps {
   elapsed?: number | null;
   liveHeadline?: string;
   liveWaitSub?: string;
+  liveEta?: string;
+  liveEtaTip?: string;
   stuck?: boolean;
   /** 是否允许顶栏整体折叠成一行（运行态启用；已完成轮次由外层按钮控制显隐时设为 false） */
   collapsible?: boolean;
@@ -211,6 +213,8 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   elapsed,
   liveHeadline,
   liveWaitSub,
+  liveEta,
+  liveEtaTip,
   stuck,
   collapsible = false,
   onStepsLoaded,
@@ -591,6 +595,11 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
               <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
               {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
               {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
+              {live && liveEta ? (
+                <span className="ps-eta" title={liveEtaTip} data-testid="process-live-eta">
+                  {liveEta}
+                </span>
+              ) : null}
               {!cardOpen && liveHeadline ? <span className="ps-now">{liveHeadline}</span> : null}
               {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
               {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}
@@ -600,6 +609,11 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
               <Dot tone={live ? (stuck ? 'stuck' : 'running') : 'done'} />
               {model.totalSteps > 0 ? <b>{model.totalSteps} 步</b> : <b>过程</b>}
               {totalSecLabel ? <span className="ps-dur">{totalSecLabel}</span> : null}
+              {live && liveEta ? (
+                <span className="ps-eta" title={liveEtaTip} data-testid="process-live-eta">
+                  {liveEta}
+                </span>
+              ) : null}
               {live && liveHeadline && !hasNarrative ? <span className="ps-now">{liveHeadline}</span> : null}
               {liveWaitSub ? <span className={`ps-wait${stuck ? ' stuck' : ''}`}>{liveWaitSub}</span> : null}
               {!live && splitLabel ? <span className="ps-split">{splitLabel}</span> : null}

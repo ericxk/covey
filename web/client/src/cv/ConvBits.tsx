@@ -8,7 +8,7 @@ import { ageMs, fmtWindow, shortWhen } from './format';
 import { Md } from './Md';
 import { QuestionPanel, type QuestionForm } from './Question';
 import { bubbleWords } from './opWords';
-import { progressNote, saidLabel, shownText } from './topicText';
+import { liveEtaDisplay, progressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine, type DrawnImage } from './TurnImages';
@@ -42,10 +42,16 @@ export const LivePill: React.FC<{ topic: SnapshotTopic }> = ({ topic }) => {
   const note = progressNote(topic.progress, now);
   const stuck: boolean = live && note.stuck;
   const text: string = live || topic.progress?.stopping ? note.text : '';
+  const eta = liveEtaDisplay(topic.progress, { live, running: true });
   return (
     <div className={`livepill${stuck ? ' stuck' : ''}`} role="status" data-testid="live-pill">
       <Dot tone={stuck ? 'stuck' : 'running'} />
-      <span>{text || topic.progress?.phase || '在做'}</span>
+      <span className="livepill-txt">{text || topic.progress?.phase || '在做'}</span>
+      {eta.label ? (
+        <span className="livepill-eta" title={eta.tip} data-testid="live-pill-eta">
+          · {eta.label}
+        </span>
+      ) : null}
     </div>
   );
 };

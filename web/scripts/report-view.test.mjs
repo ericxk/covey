@@ -2,8 +2,13 @@
 // 轮次起止往回推、连着几轮合成一段、时间轴分组、预计 vs 实际的结论。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { buildReport, ticks } from '../client/src/cv/reportData.ts';
-import { defaultWindow, doneMarks, firstSentence, groupLanes, laneTip, phoneDefault, phoneWindows, planSummary, segments, timelineFoldLabel, windows } from '../client/src/cv/reportView.ts';
+import { defaultWindow, doneMarks, firstSentence, groupLanes, laneTip, phoneDefault, phoneWindows, PLAN_EXPLAIN, PLAN_PREVIEW, planDeltaText, planMins, planSummary, segments, selectPlanList, timelineFoldLabel, windows } from '../client/src/cv/reportView.ts';
+
+const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 
 const NOW = 1_800_000_000;
 const H = 3600;
@@ -210,4 +215,127 @@ test('时间轴底部折叠行文案：自然简短日常中文且按时间窗�
     timelineFoldLabel('idle', 11, '24h', false),
   ].map((x) => `${x.title}${x.countText}`).join(' ');
   assert.doesNotMatch(joined, /这段时间还做完|停掉或专项里没跑过|已完成/u);
+});
+
+test('预计 vs 实际通纸列表：大专项默认展示超出前 6 条，可展开、切换「超出 / 全部 / 提前」并按各自口径排序', () => {
+  const turns = [];
+  const topics = [];
+  // 10 个超出（差值从 120 分到 30 分递减）
+  for (let i = 0; i < 10; i += 1) {
+    const key = `over_${i}`;
+    const plan = 60 * 60;
+    const act = plan + (120 - i * 10) * 60;
+    topics.push(topic(key, 100 + i, '做完'));
+    turns.push(turn(key, 100 + i, { e: NOW - (i + 1) * 600, seconds: act, estimate_seconds: plan, head: `超出原因 ${i}。` }));
+  }
+  // 4 个在预计内
+  for (let i = 0; i < 4; i += 1) {
+    const key = `in_${i}`;
+    topics.push(topic(key, 200 + i, '做完'));
+    turns.push(turn(key, 200 + i, { e: NOW - 8000 - i * 300, seconds: 42 * 60, estimate_seconds: 40 * 60 }));
+  }
+  // 8 个提前（省 80 分到 24 分）
+  for (let i = 0; i < 8; i += 1) {
+    const key = `under_${i}`;
+    const plan = 100 * 60;
+    const act = plan - (80 - i * 8) * 60;
+    topics.push(topic(key, 300 + i, '做完'));
+    turns.push(turn(key, 300 + i, { e: NOW - 12000 - i * 300, seconds: act, estimate_seconds: plan }));
+  }
+  // 3 个无预估
+  for (let i = 0; i < 3; i += 1) {
+    const key = `never_${i}`;
+    topics.push(topic(key, 400 + i, '做完'));
+    turns.push(turn(key, 400 + i, { e: NOW - 15000 - i * 300, seconds: 45, estimate_seconds: null }));
+  }
+
+  const sum = planSummary(buildReport({ project_key: 'big', turns, questions: [] }, topics, undefined, NOW, NOW - 24 * H));
+  assert.deepEqual([sum.over.length, sum.within.length, sum.under.length, sum.never.length], [10, 4, 8, 3]);
+
+  // 默认超出前 6 条，余下 4 条收进折叠行
+  const def = selectPlanList(sum);
+  assert.deepEqual(def.filters.map((f) => [f.key, f.label, f.count]), [['over', '超出', 10], ['all', '全部', 22], ['under', '提前', 8]]);
+  assert.equal(def.activeFilter, 'over');
+  assert.equal(def.shown.length, PLAN_PREVIEW);
+  assert.equal(def.restCount, 4);
+  assert.equal(def.shown[0].lane.label, 'T100');
+  assert.equal(def.shown[5].lane.label, 'T105');
+  assert.equal(def.foldTitle, '其余超出预计的话题');
+
+  // 展开超出组：展示全部 10 条
+  const exp = selectPlanList(sum, { filter: 'over', expanded: true });
+  assert.equal(exp.shown.length, 10);
+  assert.equal(exp.restCount, 4);
+
+  // 切到提前：默认前 6 条，省得最多的排最前
+  const under = selectPlanList(sum, { filter: 'under' });
+  assert.equal(under.activeFilter, 'under');
+  assert.equal(under.shown.length, PLAN_PREVIEW);
+  assert.equal(under.restCount, 2);
+  assert.equal(under.shown[0].lane.label, 'T300');
+  assert.equal(under.foldTitle, '其余提前的话题');
+
+  // 切到全部：按差值降序（超出在前、在预计内在中、提前在后）
+  const all = selectPlanList(sum, { filter: 'all', expanded: true });
+  assert.equal(all.shown.length, 22);
+  assert.equal(all.shown[0].lane.label, 'T100');
+  assert.equal(all.shown[21].lane.label, 'T300');
+});
+
+test('预计 vs 实际小专项适配与时长差值文案：按真实分布精简切页，空预估不画空列表', () => {
+  assert.equal(planMins(0), '0 分');
+  assert.equal(planMins(340 * 60), '340 分');
+  assert.equal(planDeltaText(219 * 60), '+219 分');
+  assert.equal(planDeltaText(-8 * 60), '-8 分');
+  assert.equal(planDeltaText(12), '0 分');
+  assert.match(PLAN_EXPLAIN, /跑满 1 分钟.*推进节奏/u);
+
+  // 只有超出 + 在预计内：只给「超出 / 全部」，不出现空的「提前」
+  const onlyOver = planSummary(buildReport({
+    project_key: 's1',
+    turns: [
+      turn('a', 1, { e: NOW - H, seconds: 55 * 60, estimate_seconds: 30 * 60 }),
+      turn('b', 2, { e: NOW - H, seconds: 22 * 60, estimate_seconds: 20 * 60 }),
+    ],
+    questions: [],
+  }, [topic('a', 1, '做完'), topic('b', 2, '做完')], undefined, NOW, NOW - 6 * H));
+  const vOver = selectPlanList(onlyOver);
+  assert.deepEqual(vOver.filters.map((f) => f.key), ['over', 'all']);
+  assert.equal(vOver.activeFilter, 'over');
+  assert.equal(vOver.restCount, 0);
+
+  // 全部在预计内：不画多余切页，直接展示全部
+  const allWithin = planSummary(buildReport({
+    project_key: 's2',
+    turns: [
+      turn('a', 1, { e: NOW - H, seconds: 22 * 60, estimate_seconds: 20 * 60 }),
+      turn('b', 2, { e: NOW - H, seconds: 19 * 60, estimate_seconds: 20 * 60 }),
+    ],
+    questions: [],
+  }, [topic('a', 1, '做完'), topic('b', 2, '做完')], undefined, NOW, NOW - 6 * H));
+  const vWithin = selectPlanList(allWithin);
+  assert.deepEqual(vWithin.filters, []);
+  assert.equal(vWithin.activeFilter, 'all');
+  assert.equal(vWithin.shown.length, 2);
+
+  // 全是无预估话题：列表为空，无预估收进 never
+  const onlyNever = planSummary(buildReport({
+    project_key: 's3',
+    turns: [turn('a', 1, { e: NOW - H, seconds: 40, estimate_seconds: null })],
+    questions: [],
+  }, [topic('a', 1, '做完')], undefined, NOW, NOW - 6 * H));
+  const vNever = selectPlanList(onlyNever);
+  assert.deepEqual([vNever.rows.length, vNever.filters.length, onlyNever.never.length], [0, 0, 1]);
+});
+
+test('ProjectReport 预计 vs 实际结构契约：去掉重复灰框卡与 T 号文字墙，保留可点击直达与折叠行', () => {
+  const rep = readFileSync(join(CV, 'ProjectReport.tsx'), 'utf8');
+  assert.doesNotMatch(rep, /className="rpt-it"|className="rpt-pv2"|超出 <b>|提前 <b>/u, '不得回潮旧三灰框卡或重复对比条');
+  assert.match(rep, /data-testid="pva-summary"/u);
+  assert.match(rep, /data-testid="pva-explain"[^>]*>\{PLAN_EXPLAIN\}/u);
+  assert.match(rep, /<Link[\s\S]*?to=\{`\/topics\/\$\{encodeURIComponent\(r\.lane\.key\)\}`\}[\s\S]*?data-testid="pva-row"/u);
+  assert.match(rep, /data-testid=\{testId\}/u);
+  assert.match(rep, /testId="pva-fold-more"/u);
+  assert.match(rep, /testId="pva-fold-never"/u);
+  assert.match(rep, /<Link[\s\S]*?to=\{`\/topics\/\$\{encodeURIComponent\(l\.key\)\}`\}[\s\S]*?data-testid="pva-never-row"/u);
 });

@@ -477,6 +477,31 @@
     overflow-wrap: break-word;
   }
 
+  /* 运行中过程卡顶行与输入框运行胶囊的实时预计剩余时间 */
+  .cv .ps-eta {
+    flex: 0 1 auto;
+    min-width: 0;
+    color: var(--t3);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .cv .ps-dur + .ps-eta::before {
+    content: '· ';
+    color: var(--t4);
+  }
+  .cv .livepill .livepill-txt {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+  .cv .livepill .livepill-eta {
+    flex: 0 0 auto;
+    color: var(--t3);
+    font-variant-numeric: tabular-nums;
+  }
+
   /* 代码块：头栏右侧操作组（换行/横滑轻切 + 复制）+ HScroll 容器 */
   .cv .mdk-acts {
     display: inline-flex;

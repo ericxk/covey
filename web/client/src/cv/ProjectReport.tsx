@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { Check, ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { usePaneNavigate } from './PaneContext';
 import { metrics, type ProjectMetrics } from './projectData';
-import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
-import { DONE_SHOWN, TIMELINE_ID, WAIT_LABEL, defaultWindow, doneMarks, groupLanes, lastAt, laneTip, phoneDefault, phoneWindows, planSummary, segments, tickLabels, timelineFoldLabel, windows, type DoneMark, type Overrun, type PhoneWindows, type PlanSummary, type Seg, type Window } from './reportView';
+import { buildReport, ticks, type Lane, type ReportModel, type Round } from './reportData';
+import { DONE_SHOWN, PLAN_EXPLAIN, PLAN_PREVIEW, TIMELINE_ID, WAIT_LABEL, defaultWindow, doneMarks, groupLanes, lastAt, laneTip, phoneDefault, phoneWindows, planDeltaText, planMins, planSummary, segments, selectPlanList, tickLabels, timelineFoldLabel, windows, type DoneMark, type Overrun, type PhoneWindows, type PlanFilter, type PlanSummary, type Seg, type Window } from './reportView';
 import { dayKey, fmtDur, fmtTok, hhmm, shortWhen } from './format';
 import { retroOf, waited, type Retro } from './briefOne';
 import { selectTopicView } from './topicSelectors';
@@ -213,7 +214,7 @@ const Fold: React.FC<{
  * 手机（手机端重构第 3 批）：时间范围是「今天 / 7 天 / 全部」加「日期」面板；一行 44px，点轨道弹小卡写那一处的起止时刻（不靠悬停的 title）；
  * 做完的勾聚在「做完 N」那一行、同一刻的合成 ✓×N，勾和预计做完的标记都夹在轨道里、不伸出“现在”那条线 */
 const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: number; desktop: boolean }> = ({ model, lead, now, desktop }) => {
-  const nav = useNavigate();
+  const nav = usePaneNavigate();
   const opts: Window[] = useMemo(() => windows(model.t0, now), [model.t0, now]);
   const popts: PhoneWindows = useMemo(() => phoneWindows(model.t0, now), [model.t0, now]);
   const [key, setKey] = useState<string>(() => (desktop ? defaultWindow(model.lanes, opts) : phoneDefault(model.lanes, popts)));
@@ -533,98 +534,163 @@ const TokenTable: React.FC<{ model: ReportModel; desktop: boolean; overs: Set<st
   );
 };
 
-/** 预计 vs 实际：先一句总体，再按超出从大到小列前 3 个（预计→实际、百分比、超得最多那一轮回答的第一句）；
- * 差 OVER_SEC 或 OVER_PCT 以内的折叠不点名；条形默认按偏差，可切回按 T 号 */
+/** 预计 vs 实际用时：通纸无框可点击排行，顶部一行统计摘要加预估来源白话说明，默认展示前 6 条，其余与无预估话题按需折叠展开 */
 const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary; desktop: boolean }> = ({ model, sum, desktop }) => {
-  const [by, setBy] = useState<'dev' | 'num'>('dev');
-  const [showAll, setShowAll] = useState<boolean>(false);
-  const rows: Overrun[] = sum.rows;
-  const plans: Plan[] = model.plans.filter((p: Plan) => p.plan > 0);
-  if (!model.plans.length) return null;
-  const head = !plans.length ? (
-    <>这 {model.plans.length} 个话题还没有耗时预估。</>
+  const [filter, setFilter] = useState<PlanFilter | undefined>(undefined);
+  const [expanded, setExpanded] = useState<boolean>(false);
+  const [neverOpen, setNeverOpen] = useState<boolean>(false);
+  const view = useMemo(
+    () => selectPlanList(sum, { filter, expanded, preview: PLAN_PREVIEW }),
+    [sum, filter, expanded],
+  );
+  if (!model.plans.length && !sum.never.length) return null;
+
+  const summaryParts: React.ReactNode[] = [];
+  if (sum.over.length) {
+    summaryParts.push(
+      <React.Fragment key="over">
+        <b className="is-over">{sum.over.length} 个超出预计</b>（多花 {fmtDur(sum.overSec, false)}）
+      </React.Fragment>,
+    );
+  }
+  if (sum.within.length) {
+    summaryParts.push(<b key="within">{sum.within.length} 个在预计内</b>);
+  }
+  if (sum.under.length) {
+    summaryParts.push(
+      <React.Fragment key="under">
+        <b className="is-under">{sum.under.length} 个提前</b>（省 {fmtDur(sum.underSec, false)}）
+      </React.Fragment>,
+    );
+  }
+
+  const head: React.ReactNode = !sum.rows.length ? (
+    <>这 {sum.never.length || model.plans.length} 个话题还没有耗时预估。</>
   ) : (
     <>
-      共预估 {rows.length} 个话题：<b>{sum.within.length} 个在预计内</b>
-      {sum.under.length ? `，${sum.under.length} 个提前（共省 ${fmtDur(sum.underSec, false)}）` : ''}
-      {sum.over.length ? (
-        <>
-          ，<b className="f">{sum.over.length} 个明显超出，合计多花 {fmtDur(sum.overSec, false)}</b>
-          {sum.over.length > 3 ? '，主要超出项：' : '：'}
-        </>
-      ) : '，无明显超出。'}
+      共预估 {sum.rows.length} 个话题：
+      {summaryParts.map((part: React.ReactNode, idx: number) => (
+        <React.Fragment key={idx}>
+          {idx > 0 ? '、' : null}
+          {part}
+        </React.Fragment>
+      ))}
+      {sum.never.length ? `，另有 ${sum.never.length} 个无预估` : ''}。
     </>
   );
-  const rest: Overrun[] = sum.over.slice(3);
-  const tail: string =
-    (rest.length ? `还有 ${rest.map((r) => `${r.lane.label} 多 ${mins(r.d)}`).join('、')}。` : '') +
-    (sum.never.length ? `另有 ${sum.never.length} 个无预估：${sum.never.map((l: Lane) => l.label).join('、')}（步骤较少）。` : '');
-  const listed: Overrun[] =
-    by === 'dev' ? (showAll ? [...rows].sort((a, b) => b.d - a.d) : [...sum.over, ...sum.under]) : [...rows].sort((a, b) => a.lane.label.localeCompare(b.lane.label, 'zh', { numeric: true }));
-  const scale: number = Math.max(1, ...rows.map((r) => Math.max(r.plan.plan, r.plan.act)));
+
+  const rowTitle = (r: Overrun): string => {
+    const base = `${r.lane.label} ${r.lane.title || '未命名话题'}：预计 ${planMins(r.plan.plan)} → 实际 ${planMins(r.plan.act)}（${planDeltaText(r.d)}）`;
+    if (!r.over || !r.worst) return base;
+    return `${base}；第 ${r.worst.n} 轮超得最多${r.why ? `：${r.why}` : ''}`;
+  };
+
   return (
-    <div className="card rpt-pva" style={{ minWidth: 0 }}>
+    <div className="card rpt-pva" data-testid="plan-vs-actual" style={{ minWidth: 0 }}>
       <div className="rpt-h">
         <b>预计 vs 实际用时</b>
-        <Switch desktop={desktop} items={[['dev', '按偏差'], ['num', '按 T 号']]} cur={by} onPick={(k: string) => setBy(k === 'num' ? 'num' : 'dev')} />
+        {view.filters.length > 1 ? (
+          <Switch
+            desktop={desktop}
+            items={view.filters.map((f): [string, string] => [f.key, f.label])}
+            cur={view.activeFilter}
+            onPick={(k: string) => {
+              setFilter(k as PlanFilter);
+              setExpanded(false);
+            }}
+          />
+        ) : null}
       </div>
-      <p className="rpt-big">{head}</p>
-      {sum.over.slice(0, 3).map((r) => (
-        <div className="rpt-it" key={r.lane.key}>
-          <div className="h">
-            <span className="mono t3 short">{r.lane.label}</span>
-            <b>{r.lane.title}</b>
-            <span className="d">+{mins(r.d)}（+{Math.round(r.pct * 100)}%）</span>
+      <p className="pva-sum" data-testid="pva-summary">{head}</p>
+      <p className="pva-explain" data-testid="pva-explain">{PLAN_EXPLAIN}</p>
+      {view.rows.length ? (
+        <>
+          <div className="pva-lg" aria-hidden="true">
+            <span><i className="pva-lg-p" />预计</span>
+            <span><i className="pva-lg-o" />超出</span>
+            <span><i className="pva-lg-u" />提前</span>
+            <span><i className="pva-lg-w" />在预计内</span>
           </div>
-          <div className="m">预计 {fmtDur(r.plan.plan, false)} → 实际 {fmtDur(r.plan.act, false)}</div>
-          {r.worst ? (
-            <div className="why">
-              第 {r.worst.n} 轮超得最多（预计 {fmtDur(r.worst.turn.estimate_seconds ?? 0, false)}，用了 {fmtDur(r.worst.seconds, false)}）{r.why ? `：${r.why}` : '。'}
+          <div className="pva-list" data-testid="pva-list">
+            {view.shown.map((r: Overrun) => (
+              <Link
+                key={r.lane.key}
+                to={`/topics/${encodeURIComponent(r.lane.key)}`}
+                className="pva-row"
+                data-testid="pva-row"
+                data-topic-key={r.lane.key}
+                title={rowTitle(r)}
+              >
+                <div className="pva-r1">
+                  <span className="pva-tno">{r.lane.label}</span>
+                  <span className="pva-ttl">{r.lane.title || '未命名话题'}</span>
+                  <span className={`pva-delta short${r.over ? ' is-over' : r.under ? ' is-under' : ''}`}>
+                    {planDeltaText(r.d)}
+                  </span>
+                </div>
+                <div className="pva-r2">
+                  <span className="pva-tr" aria-hidden="true">
+                    <i className="p" style={{ width: `${(r.plan.plan / view.scale) * 100}%` }} />
+                    <i
+                      className={`a${r.over ? ' o' : r.under ? ' u' : ''}`}
+                      style={{ width: `${Math.max((r.plan.act / view.scale) * 100, 1)}%` }}
+                    />
+                  </span>
+                  <span className="pva-dur short">
+                    预计 {planMins(r.plan.plan)} → 实际 {planMins(r.plan.act)}
+                  </span>
+                </div>
+              </Link>
+            ))}
+          </div>
+        </>
+      ) : null}
+      {view.restCount > 0 || sum.never.length > 0 ? (
+        <div className="pva-folds">
+          {view.restCount > 0 ? (
+            <Fold
+              open={expanded}
+              title={expanded ? `收起其余 ${view.restCount} 个` : view.foldTitle}
+              countText={expanded ? '' : `${view.restCount} 个`}
+              up
+              testId="pva-fold-more"
+              onToggle={() => setExpanded((v: boolean) => !v)}
+            />
+          ) : null}
+          {sum.never.length > 0 ? (
+            <div className="pva-never-grp">
+              <Fold
+                open={neverOpen}
+                title="无预估话题"
+                countText={`${sum.never.length} 个`}
+                testId="pva-fold-never"
+                onToggle={() => setNeverOpen((v: boolean) => !v)}
+              />
+              {neverOpen ? (
+                <div className="pva-never-list" data-testid="pva-never-list">
+                  {sum.never.map((l: Lane) => {
+                    const work: number = l.rounds.reduce((s: number, r: Round) => s + r.seconds, 0);
+                    return (
+                      <Link
+                        key={l.key}
+                        to={`/topics/${encodeURIComponent(l.key)}`}
+                        className="pva-never-row"
+                        data-testid="pva-never-row"
+                        data-topic-key={l.key}
+                      >
+                        <span className="pva-tno">{l.label}</span>
+                        <span className="pva-ttl">{l.title || '未命名话题'}</span>
+                        <span className="pva-never-meta short">
+                          {l.rounds.length} 轮{work ? ` · ${planMins(work)}` : ''}
+                        </span>
+                      </Link>
+                    );
+                  })}
+                </div>
+              ) : null}
             </div>
           ) : null}
         </div>
-      ))}
-      {tail ? <p className="rpt-note">{tail}</p> : null}
-      {rows.length ? (
-        <>
-          <div className="rpt-lg">
-            <span><i style={{ background: 'var(--s3)', boxShadow: 'inset 0 0 0 1px var(--line2)' }} />预计</span>
-            <span><i style={{ background: 'var(--fail)' }} />超出</span>
-            <span><i style={{ background: 'var(--done)' }} />提前</span>
-            <span><i style={{ background: GREY }} />在预计内</span>
-          </div>
-          {desktop ? null : listed.map((r) => (
-            // 手机：一个话题两行，上一行 T 号、完整标题和偏差，下一行通栏的预计、实际两条
-            <div className="rpt-pv2" key={r.lane.key}>
-              <div className="h">
-                <span className="mono t3">{r.lane.label}</span>
-                <span className="tt">{r.lane.title}</span>
-                <span className={`dd${r.over ? ' f' : r.under ? ' dn' : ' t3'}`}>{r.d >= 0 ? '+' : '−'}{mins(Math.abs(r.d))}</span>
-              </div>
-              <div className="tr" aria-label={`预计 ${mins(r.plan.plan)}，实际 ${mins(r.plan.act)}`}>
-                <i className="p" style={{ width: `${(r.plan.plan / scale) * 100}%` }} />
-                <i className={`a${r.over ? ' o' : r.under ? ' u' : ''}`} style={{ width: `${Math.max((r.plan.act / scale) * 100, 1)}%` }} />
-              </div>
-              <div className="m">预计 {mins(r.plan.plan)} · 实际 {mins(r.plan.act)}</div>
-            </div>
-          ))}
-          {desktop ? listed.map((r) => (
-            <div className="rpt-pv" key={r.lane.key} title={`${r.lane.label} ${r.lane.title}：预计 ${mins(r.plan.plan)}，实际 ${mins(r.plan.act)}`}>
-              <span className="nm"><span className="mono t3 short">{r.lane.label}</span> {r.lane.title}</span>
-              <div className="tr">
-                <i className="p" style={{ width: `${(r.plan.plan / scale) * 100}%` }} />
-                <i className={`a${r.over ? ' o' : r.under ? ' u' : ''}`} style={{ width: `${Math.max((r.plan.act / scale) * 100, 1)}%` }} />
-              </div>
-              <span className={`dd${r.over ? ' f' : r.under ? ' dn' : ' t3'}`}>{r.d >= 0 ? '+' : '−'}{mins(Math.abs(r.d))}</span>
-            </div>
-          )) : null}
-          {by === 'dev' && sum.within.length ? (
-            <button type="button" className={`rtl-fold${showAll ? ' is-open' : ''}`} aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
-              <ChevronRight className={`rtl-fold-ic${showAll ? ' is-rot' : ''}`} aria-hidden="true" />
-              <span className="lbl">{showAll ? '只看明显超出和提前的' : `其余 ${sum.within.length} 个在预计内（差 10 分钟或 20% 以内）`}</span>
-            </button>
-          ) : null}
-        </>
       ) : null}
     </div>
   );

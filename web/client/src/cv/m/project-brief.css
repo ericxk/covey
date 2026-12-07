@@ -153,9 +153,6 @@
   .cv.m .bo-tl .rt-card,.cv.m .bo-tl .rpt-pva,.cv.m .bo-tl .rpt-tok{padding:var(--sp-3) 0 0;border:0;border-radius:0;background:none;box-shadow:none}
   .cv.m .bo-tl .rpt-sum{padding:0;border:0;background:none;box-shadow:none}
   .cv.m .bo-tl .rpt-sum .bo-more{min-height:var(--hit)}
-  .cv.m .rpt-it{border:0;border-radius:0;background:none;padding:var(--sp-2) 0;margin:0;border-top:1px solid var(--line)}
-  .cv.m .rpt-it .h{flex-wrap:wrap}
-  .cv.m .rpt-it .h b{white-space:normal;overflow-wrap:anywhere}
   .cv.m .rpt-h{flex-wrap:wrap;gap:var(--sp-2)}
 
   /* 时间范围：今天 / 7 天 / 全部 / 日期 */
@@ -214,19 +211,14 @@
   .cv.m .rpt-lsub .mono{grid-row:1 / span 2;align-self:center;color:var(--t2)}
   .cv.m .rpt-lmore{width:100%;border:0;border-top:1px solid var(--line);background:none;color:var(--accent-t);font:inherit;font-size:var(--fs-sub);cursor:pointer}
 
-  /* 预计 vs 实际：一个话题两行（T 号、完整标题、偏差；下面通栏的预计和实际两条） */
-  .cv.m .rpt-pv2{display:flex;flex-direction:column;gap:6px;padding:var(--sp-2) 0;border-top:1px solid var(--line)}
-  .cv.m .rpt-pv2 .h{display:flex;align-items:baseline;gap:var(--sp-2);min-width:0;font-size:var(--fs-sub)}
-  .cv.m .rpt-pv2 .tt{flex:1;min-width:0;color:var(--t1);overflow-wrap:anywhere}
-  .cv.m .rpt-pv2 .dd{flex:none;font-family:var(--mono)}
-  .cv.m .rpt-pv2 .dd.f{color:var(--fail)}
-  .cv.m .rpt-pv2 .dd.dn{color:var(--done)}
-  .cv.m .rpt-pv2 .tr{position:relative;height:12px}
-  .cv.m .rpt-pv2 .p{position:absolute;left:0;top:2px;height:8px;border-radius:2px;background:var(--s3);box-shadow:inset 0 0 0 1px var(--line2)}
-  .cv.m .rpt-pv2 .a{position:absolute;left:0;top:4px;height:4px;border-radius:2px;background:var(--bar-actual)}
-  .cv.m .rpt-pv2 .a.o{background:var(--fail)}
-  .cv.m .rpt-pv2 .a.u{background:var(--done)}
-  .cv.m .rpt-pv2 .m{font-size:12px;color:var(--t3)}
+  /* 预计 vs 实际用时：通纸无框可点击行，标题最多两行，对比条通栏，触控热区 48px */
+  .cv.m .bo-tl .pva-row{min-height:48px;padding:var(--sp-2) 0;margin:0;border-radius:0;align-items:stretch}
+  .cv.m .bo-tl .pva-r1{align-items:flex-start}
+  .cv.m .bo-tl .pva-ttl{white-space:normal;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+  .cv.m .bo-tl .pva-r2{flex-wrap:wrap;gap:var(--sp-1) var(--sp-2)}
+  .cv.m .bo-tl .pva-tr{flex:1 1 100%}
+  .cv.m .bo-tl .pva-never-row{min-height:48px;padding:var(--sp-2) 0;margin:0;border-radius:0}
+  .cv.m .bo-tl .pva-folds{gap:0;margin-top:var(--sp-2);padding-top:var(--sp-1)}
 
   /* 这几页里的按钮、T 号、折叠行已经给了真实尺寸：a11y.css 撑的那圈看不见的框关掉，免得和隔壁叠在一起 */
   .cv.m :is(.bo-page,.pj-sheet,.bf-sheet,.rtl-days,.a-prmob,.pm-scroll,.pl-page,.pj-fb) :is(.btn,.bf-t,.rtl-nm,.bo-jump-res,.bo-bg-btn,.bo-chip,.bo-fcopy,.bo-rmore,.bo-tl-toggle,.bo-fold,.bo-more,.chip,.fold,.rn-name,.sx-btn,.pj-av-btn)::after{content:none}
