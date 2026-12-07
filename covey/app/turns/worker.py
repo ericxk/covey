@@ -224,7 +224,10 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
         if job.cancelled_before_start:
             return
         job.execution_started = True
-    butler_reactions.begin(messenger, ctx.state_dir, ctx.profile, job, runtime.log)  # 排队中 off, OnIt on (多路并行).
+    access = getattr(runtime, 'access', None)
+    feishu_ok = True if access is None or not hasattr(access, 'feishu_deliverable') else access.feishu_deliverable(job.chat_id)
+    if feishu_ok:
+        butler_reactions.begin(messenger, ctx.state_dir, ctx.profile, job, runtime.log)  # 排队中 off, OnIt on (多路并行).
     capabilities = backend_capabilities(getattr(harness, "backend", None), ctx)
     revision, session_id = _start_turn(ctx, job, sessions=sessions, runtime=runtime, record_job_state=record_job_state)
     timing.mark("turn")
@@ -443,11 +446,14 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
     # the top blank until the answer appeared lower down. The execution ended here: the status line's 用时 is the
     # answer card's and the relay's (core/metrics.py run_seconds; TurnDelivery.deliver's mark keeps this one).
     mark(job, 'execution_finished')
-    if quick_held(job) and not quick_answer(turn):
+    access = getattr(runtime, 'access', None)
+    feishu_ok = True if access is None or not hasattr(access, 'feishu_deliverable') else access.feishu_deliverable(job.chat_id)
+    if feishu_ok and quick_held(job) and not quick_answer(turn):
         # A topic's follow-up whose card is still held back (app/clicks/cards.py Cards.reveal) that did not just answer: its
         # card goes out now, and its failure, stop or question is said there as on any task card.
         cards.reveal_held(ctx, job, "ended")
-    show_outcome(cards, ctx, job, turn.status, runtime)
+    if feishu_ok:
+        show_outcome(cards, ctx, job, turn.status, runtime)
     # After the outcome is up, before the job is recorded finished.
     later = settle_repos(ctx, job, runtime, later=True, stopped=turn.status == "cancelled")
 
@@ -472,7 +478,8 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
         raise
     try:
         delivery.deliver(snapshot)
-        butler_reply.react_end(delivery)  # A quiet butler turn: OnIt on the owner's message becomes its end (D1).
+        if feishu_ok:
+            butler_reply.react_end(delivery)  # A quiet butler turn: OnIt on the owner's message becomes its end (D1).
     finally:
         noted_later(later, job, runtime)  # The repo map's file lock after the answer card, not before it.
         job.supplements_listed = delivery.listed  # Those still held at its end too (settle_held_at_end).

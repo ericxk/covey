@@ -223,8 +223,15 @@ class WiringTests(Case):
         self.assertIn("login", web_sync.KINDS)
 
     def test_the_operation_sends_the_card_and_says_so(self):
-        env = SimpleNamespace(runtime=SimpleNamespace(access=SimpleNamespace(owner_chat=lambda: "oc_dm"), log=self.logs.append),
-                              state_dir=self.state, profile="p")
+        env = SimpleNamespace(
+            runtime=SimpleNamespace(
+                access=SimpleNamespace(owner_chat=lambda: "oc_dm", owner_space=lambda: "oc_dm",
+                                       feishu_owner_chat=lambda: "oc_dm", feishu_deliverable=lambda c: True,
+                                       owner_id=lambda: "ou_owner"),
+                log=self.logs.append,
+            ),
+            state_dir=self.state, profile="p",
+        )
         ops = Ops(env, login=self.login)
         state, message = ops.run({"kind": "login", "op_id": "login-" + PAYLOAD["request_id"], "payload": PAYLOAD})
         self.assertEqual(state, "done")

@@ -800,9 +800,9 @@ class WebSettings:
                     del self.running[HOME]
 
     def owner_chat(self) -> str:
-        """The owner's chat, as the pushes build the item for it ('' when not known yet)."""
+        """The owner's primary space, as the pushes build the item for it ('' when not known yet)."""
         try:
-            return str(self.env.runtime.access.owner_chat() or "")
+            return str(self.env.runtime.access.owner_space() or "")
         except Exception:  # noqa: BLE001
             return ""
 
@@ -1440,7 +1440,7 @@ class WebSettings:
         from covey.app.card_lanes import after_ack
         if not ctx.default_workdir:
             raise ValueError("这个部署没有主目录")
-        chat = self.env.runtime.access.owner_chat() if getattr(self.env, "runtime", None) is not None else ""
+        chat = self.env.runtime.access.owner_space() if getattr(self.env, "runtime", None) is not None else ""
         record = home_switch.requested(ctx.state_dir, homes.home_dir(ctx.default_workdir), dict(payload),
                                        op=getattr(ctx, "op_id", ""), owner_chat=chat)
         self.home_moved()

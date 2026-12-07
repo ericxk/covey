@@ -560,13 +560,16 @@ def todo_row(manifest, health):
     itself before it writes anything: web/deploy/.)"""
     environment = manifest.get('environment') or {}
     todo = []
-    sdk = (health or {}).get('event_transport') == 'sdk' or feishu_sdk.available(manifest.get('profile'))
-    if not sdk:
-        todo.append('事件通道当前是 lark-cli 消费进程；装好 lark-oapi 和 cryptography 且用本地 keychain 凭据后会自动切到飞书 SDK')
-    try:
-        todo += app_setup_todo(manifest['state_dir'], environment)
-    except (OSError, ValueError, TypeError, AttributeError, KeyError):
-        pass  # a hint that cannot be worked out is left out
+    feishu_off = (health.get('event_transport') == 'none' if isinstance(health, dict)
+                  else not str(manifest.get('profile') or '').strip())
+    if not feishu_off:
+        sdk = (health or {}).get('event_transport') == 'sdk' or feishu_sdk.available(manifest.get('profile'))
+        if not sdk:
+            todo.append('事件通道当前是 lark-cli 消费进程；装好 lark-oapi 和 cryptography 且用本地 keychain 凭据后会自动切到飞书 SDK')
+        try:
+            todo += app_setup_todo(manifest['state_dir'], environment)
+        except (OSError, ValueError, TypeError, AttributeError, KeyError):
+            pass  # a hint that cannot be worked out is left out
     from covey.backends.agy import account_homes, accounts
     # agy-as left behind by Antigravity 多账号's move out of an extension (docs/quota.md); it matters only with the accounts on.
     problem = account_homes.link_problem() if accounts.configured({**os.environ, **environment}) else ''
@@ -627,7 +630,18 @@ def diagnose(root, *, check_events=True, probe=False):
             row['agy_accounts'] = found  # Antigravity 多账号: said, never makes the service degraded.
         if (found := upgrade_row(manifest, root)) is not None:
             row['upgrade'] = found  # How far behind, and the daily automatic upgrade: said, never makes the service degraded.
-        if check_events and (health or {}).get('event_transport') == 'sdk':
+        feishu_off = (health.get('event_transport') == 'none' if isinstance(health, dict)
+                      else not str(manifest.get('profile') or '').strip())
+        if check_events and feishu_off:
+            channels = (health or {}).get('channels') if isinstance(health, dict) else None
+            channels = channels if isinstance(channels, dict) else {}
+            connected = all(bool(one.get('ready')) for one in channels.values() if isinstance(one, dict))
+            row['events'] = {'status': 'ready' if connected else 'degraded', 'scope': 'web_only',
+                             'owned_required_consumers': connected, 'dropped': 0,
+                             **({'channels': channels} if channels else {})}
+            if not connected:
+                row['status'] = 'degraded'
+        elif check_events and (health or {}).get('event_transport') == 'sdk':
             # COVEY_EVENT_TRANSPORT=sdk: there is no lark-cli bus; the Bridge's own consumers say whether they are up.
             consumers = (health or {}).get('consumers') or {}
             connected = all((consumers.get(key) or {}).get('ready') for key in ('im.message.receive_v1', 'card.action.trigger'))

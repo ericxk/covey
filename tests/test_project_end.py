@@ -132,6 +132,7 @@ class SweepTest(LeadAsksCase):
         self.painted()
         runtime = mock.Mock()
         runtime.access.owner_chat.return_value = ""
+        runtime.access.owner_space.return_value = ""
         runtime.access.notify_chat.return_value = ""
         runtime.access.agent_groups = ()
         owner_ledger.Reconcile(runtime, self.env).tick(self.ctx)
@@ -204,6 +205,7 @@ class FrozenTopicTest(LeadAsksCase):
 
         runtime = mock.Mock()
         runtime.access.owner_chat.return_value = ""
+        runtime.access.owner_space.return_value = ""
         runtime.access.notify_chat.return_value = ""
         runtime.access.agent_groups = ()
         owner_ledger.Reconcile(runtime, self.env).tick(self.ctx)

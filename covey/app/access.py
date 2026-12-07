@@ -49,7 +49,8 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import devices, inbound_ledger
+from covey.core import devices, inbound_ledger, owner_identity
+from covey.core.channel_ids import FEISHU, LOCAL_OWNER_ACTOR, WEB, WEB_OWNER_SPACE, parse_channel
 from covey.core.locks import resource_lock  # owner-chats.json
 from covey.core.groups import activated, list_groups, read_group, save_group
 from covey.core.proxy import read_contacts, read_settings
@@ -62,6 +63,7 @@ from covey.feishu.transport import call, lark_argv
 
 OWNER_CHAT = 'owner-chat.json'
 OWNER_CHATS = 'owner-chats.json'
+OWNER_IDENTITY = owner_identity.FILE_NAME
 MEMBER_PAGES = 5  # Pages of 100 a member list reads: a group of more than 500 lists its first 500.
 LOOK_AGAIN = 600  # Seconds before a member's @ looks again at a group it opened nothing in (``member_message``).
 WEB_GROUPS_SECONDS = 30.0  # How long the web page's groups (``web_groups``) are kept before their folder is listed again.
@@ -95,7 +97,7 @@ def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
     if access is not None:
         if access.agent_chat(chat):
             return True
-        if access.proxy_chat(chat) or access.owner_chat() or access.account_chats():
+        if access.proxy_chat(chat) or access.owner_space() or access.owner_chat() or access.account_chats():
             return False
         if state_dir is None:
             return False
@@ -105,8 +107,11 @@ def top_level_allowed(state_dir, chat_id, ctx=None, access=None) -> bool:
         return False
     base = Path(state_dir)
     owner_saved = read_object(base / OWNER_CHAT)
+    identity_saved = owner_identity.parse_identity(read_object(base / OWNER_IDENTITY))
     chats_saved = read_object(base / OWNER_CHATS).get('chats')
-    private = {c for c in (owner_saved.get('chat_id'), *(chats_saved.values() if isinstance(chats_saved, dict) else ()))
+    private = {c for c in (owner_saved.get('chat_id'),
+                           identity_saved.primary_space if identity_saved is not None else '',
+                           *(chats_saved.values() if isinstance(chats_saved, dict) else ()))
                if isinstance(c, str) and CHAT_ID.fullmatch(c)}
     if chat in private:
         return True
@@ -174,9 +179,66 @@ class Access:
         """The IDs a mention of this bot carries: open_id in an event, app ID in a message detail."""
         return frozenset(i for i in (self.bot_open_id, self.app_id) if i)
 
+    def channel_enabled(self, channel_id: str) -> bool:
+        """Whether ``channel_id`` is currently enabled on this Bridge."""
+        cid = str(channel_id or '').strip().lower()
+        if cid == WEB:
+            return True
+        if cid == FEISHU:
+            return bool(getattr(self.runtime, 'feishu_enabled', True))
+        registry = getattr(self.runtime, 'channels', None)
+        return bool(cid and registry is not None and registry.get(cid) is not None)
+
+    def feishu_deliverable(self, chat_id: str = '') -> bool:
+        """Whether messages and cards for ``chat_id`` should be delivered through the Feishu channel."""
+        if not self.channel_enabled(FEISHU):
+            return False
+        chat = str(chat_id or '').strip()
+        if not chat:
+            return True
+        return parse_channel(chat) in (FEISHU, '')
+
+    def identity(self) -> owner_identity.OwnerIdentity | None:
+        """Logical owner identity from ``owner-identity.json`` or derived in-memory from legacy Feishu state."""
+        explicit = owner_identity.parse_identity(self.saved(OWNER_IDENTITY))
+        if explicit is not None:
+            return explicit
+        return owner_identity.derive_legacy(self.saved(owner_identity.BOT_IDENTITY_FILE), self.saved(OWNER_CHAT))
+
+    def owner_id(self) -> str:
+        """Logical owner actor ID across Feishu and Feishu-free deployments."""
+        owner = str(self.runtime.owner_open_id or '').strip()
+        if owner:
+            return owner
+        explicit = owner_identity.parse_identity(self.saved(OWNER_IDENTITY))
+        if explicit is not None and explicit.owner_id:
+            return explicit.owner_id
+        return '' if self.channel_enabled(FEISHU) else LOCAL_OWNER_ACTOR
+
     def is_owner(self, user_id) -> bool:
-        owner = self.runtime.owner_open_id
-        return bool(user_id and owner and (user_id == owner or user_id in self.spaces.owner_accounts))
+        actor = str(user_id or '').strip()
+        if not actor:
+            return False
+        owner = str(self.runtime.owner_open_id or '').strip()
+        if owner and (actor == owner or actor in self.spaces.owner_accounts):
+            return True
+        ident = self.identity()
+        if ident is not None:
+            if actor in ident.all_actors() or actor in self.spaces.owner_accounts:
+                return True
+            if ':' in actor:
+                ch, _, raw = actor.partition(':')
+                if ch == WEB and raw == ident.owner_id:
+                    return True
+                if raw and raw in ident.actors_for(ch):
+                    return True
+                if ch == FEISHU and owner and raw == owner:
+                    return True
+        elif ':' in actor:
+            ch, _, raw = actor.partition(':')
+            if ch == FEISHU and owner and (raw == owner or raw in self.spaces.owner_accounts):
+                return True
+        return not self.channel_enabled(FEISHU) and actor in (LOCAL_OWNER_ACTOR, f'{WEB}:{LOCAL_OWNER_ACTOR}')
 
     def group(self, chat_id) -> dict:
         """The group's record (core/groups.py); {} for a direct chat or a group the owner has not @-ed the bot in."""
@@ -230,8 +292,10 @@ class Access:
         if owner and not group:
             if sender == self.runtime.owner_open_id:  # Not another account's chat.
                 self.remember_owner_chat(chat)
-            else:
+            elif sender in self.spaces.owner_accounts:
                 self.remember_account_chat(sender, chat)
+            elif self.channel_enabled(FEISHU) and parse_channel(chat) == FEISHU:
+                self.remember_owner_chat(chat)
         return Admission(owner=owner, group=group)
 
     def stranger(self, event) -> str:
@@ -239,7 +303,7 @@ class Access:
         Bridge has an owner: whom app/panels/strangers.py may tell whose assistant this is. '' for any other message."""
         sender = str(event.get('sender_id') or '')
         if (event.get('chat_type') == 'group' or event.get('sender_type') not in (None, '', 'user') or not sender
-                or not self.runtime.owner_open_id or self.is_owner(sender)):
+                or not self.owner_id() or self.is_owner(sender)):
             return ''
         return sender
 
@@ -260,12 +324,14 @@ class Access:
 
     def owner_turn(self, chat_id, sender_id) -> bool:
         """Whether a turn is the owner's own, so it reads the owner's 通用 principles (app/turns/runs.py): when the message
-        that started it is the owner's (``is_owner``), and any turn in the owner's private chat, where only the owner
-        is served. A job that kept no sender (older records, continuations, retries) elsewhere is not."""
+        that started it is the owner's (``is_owner``), and any turn in the owner's primary space or private chat, where
+        only the owner is served. A job that kept no sender (older records, continuations, retries) elsewhere is not."""
         if sender_id:
             return self.is_owner(sender_id)
-        chat = self.owner_chat()
-        return bool(chat and chat_id == chat)
+        chat = str(chat_id or '')
+        if not chat:
+            return False
+        return chat in {c for c in (self.owner_space(), self.feishu_owner_chat()) if c}
 
     def saved(self, name) -> dict:
         """The state directory's small file ``name`` (owner-chat.json, owner-chats.json) as read last, read again only when its
@@ -297,25 +363,77 @@ class Access:
             return
         self.files[name] = ((stat.st_ino, stat.st_mtime_ns, stat.st_size), data)
 
-    def owner_chat(self) -> str:
-        """The owner's private chat with the bot as last seen; '' when unknown or saved for another owner."""
+    def _saved_feishu_chat(self) -> str:
         saved = self.saved(OWNER_CHAT)
-        chat_id, owner = saved.get('chat_id'), self.runtime.owner_open_id
-        return chat_id if owner and saved.get('owner') == owner and isinstance(chat_id, str) \
-            and CHAT_ID.fullmatch(chat_id) else ''
+        chat_id = saved.get('chat_id')
+        if not isinstance(chat_id, str) or not CHAT_ID.fullmatch(chat_id) or parse_channel(chat_id) == WEB:
+            return ''
+        saved_owner = str(saved.get('owner') or '').strip()
+        if not saved_owner:
+            return ''
+        owner = str(self.runtime.owner_open_id or '').strip()
+        if owner and saved_owner == owner:
+            return chat_id
+        explicit = owner_identity.parse_identity(self.saved(OWNER_IDENTITY))
+        if explicit is not None and saved_owner in explicit.all_actors():
+            return chat_id
+        return ''
+
+    def owner_space(self) -> str:
+        """The owner's logical primary space: ``owner-identity.json`` primary_space, legacy ``owner-chat.json``,
+        or ``ch_web_owner`` when Feishu is disabled."""
+        explicit = owner_identity.parse_identity(self.saved(OWNER_IDENTITY))
+        if explicit is not None and explicit.primary_space:
+            return explicit.primary_space
+        if self.channel_enabled(FEISHU):
+            return self.owner_chat()
+        legacy = self._saved_feishu_chat()
+        return legacy or WEB_OWNER_SPACE
+
+    def channel_owner_chat(self, channel_id: str) -> str:
+        """The owner's direct delivery chat ID on ``channel_id`` when that channel is enabled and bound, else ''."""
+        cid = str(channel_id or '').strip().lower()
+        if not cid or not self.channel_enabled(cid):
+            return ''
+        if cid == FEISHU:
+            saved = self._saved_feishu_chat()
+            if saved:
+                return saved
+        explicit = owner_identity.parse_identity(self.saved(OWNER_IDENTITY))
+        if explicit is not None:
+            bound = explicit.chat_for(cid)
+            if bound and (cid != FEISHU or parse_channel(bound) != WEB):
+                return bound
+        if cid == WEB:
+            return self.owner_space()
+        return ''
+
+    def feishu_owner_chat(self) -> str:
+        """The owner's bound Feishu private chat when Feishu is enabled, else ''."""
+        return self.channel_owner_chat(FEISHU)
+
+    def owner_chat(self) -> str:
+        """The owner's Feishu private chat as last seen when Feishu is enabled; '' when unknown or disabled.
+
+        Logical callers (web, butler, projects, revisits) should call ``owner_space()``; channel-specific
+        delivery callers should call ``channel_owner_chat(channel_id)`` or ``feishu_owner_chat()``.
+        """
+        return self.feishu_owner_chat()
 
     def notify_chat(self) -> str:
-        """Where the Bridge's own notices go (the early/late digest, 手上的事 and its board, alerts, the app setup card):
-        ``spaces.notify_space`` when set, else the owner's private chat as last seen (``owner_chat``)."""
-        return self.spaces.notify_space or self.owner_chat()
+        """Where Feishu notices go (the early/late digest, 手上的事 and its board, alerts, the app setup card):
+        '' when Feishu is disabled, else ``spaces.notify_space`` or ``feishu_owner_chat()``."""
+        if not self.channel_enabled(FEISHU):
+            return ''
+        return self.spaces.notify_space or self.feishu_owner_chat()
 
     def space_of(self, chat_id) -> str:
         """The space ``chat_id`` is (core/spaces.py KINDS; '' unbound): the settings' personal groups, the proxy's
-        groups, the owner's private chat, an active group."""
+        groups, the owner's primary space or private chat, an active group."""
         chat_id = str(chat_id or '')
+        private_chats = {c for c in (self.owner_space(), self.feishu_owner_chat(), *self.account_chats().values()) if c}
         return spaces.space_of(self.spaces, chat_id,
-                               private=bool(chat_id) and (chat_id == self.owner_chat()
-                                                          or chat_id in self.account_chats().values()),
+                               private=bool(chat_id) and chat_id in private_chats,
                                proxy=self.proxy_chat(chat_id), active=self.active(chat_id))
 
     def device_space(self, chat_id) -> str:
@@ -385,25 +503,29 @@ class Access:
 
     def agent_chat(self, chat_id, group=None) -> bool:
         """Whether the owner's top-level messages in ``chat_id`` go to its butler (app/butler/butler.py): a personal
-        group, the owner's private chat as last seen, or the private chat of one of the owner's other accounts.
-        ``group`` None: either; True: only a group; False: only a private chat."""
+        group, the owner's primary space or private chat as last seen, or the private chat of one of the owner's other
+        accounts. ``group`` None: either; True: only a group; False: only a private chat."""
         chat_id = str(chat_id or '')
         if not chat_id:
             return False
         if chat_id in self.spaces.personal_groups:
             return group is not False
-        return group is not True and (chat_id == self.owner_chat() or chat_id in self.account_chats().values())
+        private_chats = {c for c in (self.owner_space(), self.feishu_owner_chat(), *self.account_chats().values()) if c}
+        return group is not True and chat_id in private_chats
 
     def remember_owner_chat(self, chat_id) -> None:
-        """``chat_id`` is the owner's private chat: saved when it is not the one saved."""
-        owner = self.runtime.owner_open_id
-        if not owner or not CHAT_ID.fullmatch(chat_id or '') or self.runtime.state_dir is None \
-                or self.owner_chat() == chat_id:
+        """``chat_id`` is the owner's Feishu private chat: saved when it is not the one saved."""
+        owner = str(self.runtime.owner_open_id or '').strip()
+        if not owner or not CHAT_ID.fullmatch(chat_id or '') or parse_channel(chat_id) == WEB \
+                or self.runtime.state_dir is None or self.feishu_owner_chat() == chat_id:
             return
         try:
             data = {'owner': owner, 'chat_id': chat_id}
             write_json(self.runtime.state_dir / OWNER_CHAT, data)
             self.wrote(OWNER_CHAT, data)
+            if (self.runtime.state_dir / OWNER_IDENTITY).exists():
+                owner_identity.bind_channel_actor(self.runtime.state_dir, FEISHU, owner, chat_id=chat_id)
+                self.files.pop(OWNER_IDENTITY, None)
         except OSError as exc:
             self.runtime.log(f'owner chat not saved ({type(exc).__name__})')
 
@@ -499,9 +621,9 @@ class Access:
             found[record['chat_id']] = 'external' if record.get('external') is True else 'team'
         for chat in self.spaces.personal_groups:
             found[chat] = 'personal'
-        owner = self.owner_chat()
+        owners = {c for c in (self.owner_space(), self.feishu_owner_chat()) if c}
         found = {chat: kind for chat, kind in sorted(found.items())
-                 if chat != owner and CHAT_ID.fullmatch(chat) and not self.proxy_chat(chat)}
+                 if chat not in owners and CHAT_ID.fullmatch(chat) and not self.proxy_chat(chat)}
         self._web_groups = (now, found)
         return found
 

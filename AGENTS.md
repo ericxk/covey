@@ -118,7 +118,7 @@
 | `app/submission.py` | Submitting a topic's message as a job |
 | `app/topic_links.py` | Links that open a topic from a card |
 | `app/topics.py` | Topics: which Harness app a topic's messages, clicks and jobs go to |
-| `app/unified.py` | The Bridge: one Feishu ingress, immutable topic routes, one app per Harness |
+| `app/unified.py` | The Bridge: channel-agnostic core, optional Feishu ingress, immutable topic routes, one app per Harness |
 | `app/worktrees.py` | Topic worktrees under core/workspaces.py `worktree_root()`: which there are, which may go, and removing one |
 
 ### app/butler
@@ -590,6 +590,7 @@
 | `core/node_rules.py` | The rules that turn a node's samples into alerts, as pure functions |
 | `core/nodes.py` | Nodes (节点): the machines that keep a connection to this hub, the hub itself included, and what they report |
 | `core/one_shot.py` | One question to a Harness CLI and nothing else |
+| `core/owner_identity.py` | Logical owner identity and primary space, backwards-compatible with legacy Feishu files |
 | `core/owner_ledger.py` | 等用户的账: what waits for the owner in a chat, one entry a thing with the card it is opened on, and the record of … |
 | `core/owner_send.py` | 代发 records: a message a topic drafted for the owner to send as themselves, sent only once the owner confirmed … |
 | `core/path_ledger.py` | The paths the topics came across that the repo map does not list |
@@ -753,6 +754,7 @@
 | `service/pairing.py` | Issue a one-time owner pairing code for an explicitly configured bot app |
 | `service/personal_extensions.py` | Personal extensions: git checkouts under the data home's `extensions/` that every deploy packs into the … |
 | `service/plugins.py` | Extensions and v1 plugins from the command line |
+| `service/web_cli.py` | Terminal CLI for self-hosted web workbench login approval and one-time `/pair` links (`covey web`) |
 | `service/web_selfhost.py` | 自托管网页工作台的准备和托管参数: what configuring `COVEY_WEB_SELFHOST_DIR` asks of the Manager (`wanted`, `spec` |
 | `service/web_upgrade.py` | The self-hosted web page brought along when scripts/upgrade.sh upgrades the Bridge |
 
@@ -850,7 +852,7 @@
 
 ### bin
 
-入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
+入口壳，只解析参数后调 `covey` 里的函数：`agy_as.py`、`covey_app_console.py`、`covey_app_setup.py`、`covey_bg.py`、`covey_bridge.py`、`covey_butler_mcp.py`、`covey_device.py`、`covey_devices.py`、`covey_doctor.py`、`covey_feishu_web.py`、`covey_figure.py`、`covey_git_guard.py`、`covey_history.py`、`covey_import.py`、`covey_inbound.py`、`covey_install.py`、`covey_install_browser.py`、`covey_ledger.py`、`covey_maintenance.py`、`covey_memguard.py`、`covey_memory.py`、`covey_pairing.py`、`covey_paths.py`、`covey_plugins.py`、`covey_repo.py`、`covey_runner.py`、`covey_service.py`、`covey_service_install.py`、`covey_tool_guard.py`、`covey_ui.py`、`covey_web.py`、`covey_workspace_reader.py`、`covey_workspaces.py`。
 <!-- code-map:end -->
 
 ## 最容易改坏的规则

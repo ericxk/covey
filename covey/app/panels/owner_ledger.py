@@ -193,7 +193,7 @@ class Reconcile:
 
     def chats(self) -> list:
         access = self.runtime.access
-        found = [access.notify_chat() or access.owner_chat(), *sorted(access.agent_groups)]
+        found = [access.notify_chat() or access.owner_space(), *sorted(access.agent_groups)]
         return list(dict.fromkeys(chat for chat in found if chat))
 
     def tick(self, ctx, now=None) -> None:
@@ -202,7 +202,7 @@ class Reconcile:
         from covey.app.panels.pins import PinnedTopics
 
         state, now = Path(ctx.state_dir), time.time() if now is None else now
-        owner = self.runtime.access.owner_chat()
+        owner = self.runtime.access.owner_space()
         # What an ended project's lead still asks, and what a frozen topic asks, is owed to nobody: put away before the ledger
         # is counted.
         from covey.app import binding
@@ -215,6 +215,8 @@ class Reconcile:
             ledger = of(state, chat, now, looked, proposals=chat == owner)
             entries = ledger.entries()
             record = owner_ledger.looked(state, chat, entries, now)
+            if not self.runtime.access.feishu_deliverable(chat):
+                continue
             for found in ledger.unshown:
                 entry = missing_entry(found)
                 why = ours(state, found)
@@ -308,9 +310,13 @@ def now_view(state, chats, now) -> dict:
 
 
 def read_owner_chat(state) -> dict:
+    from covey.core import owner_identity
     from covey.core.state import read_object
 
     try:
+        space = owner_identity.owner_space_of(state)
+        if space:
+            return {"chat_id": space}
         return read_object(Path(state) / "owner-chat.json")
     except (OSError, ValueError):
         return {}

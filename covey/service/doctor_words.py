@@ -54,24 +54,33 @@ def bridge_problems(row) -> list:
         problems.append("进程不在")
     elif bridge is None:
         problems.append("进程在，但没有回应健康检查")
+    web_only = (_dict(bridge).get("event_transport") == "none"
+                or _dict(row.get("events")).get("scope") == "web_only")
     if bridge:
-        lost = _dict(bridge.get("remote_connection")).get("status")
-        if lost in LOST:
-            problems.append(f"和飞书的连接{LOST[lost]}")
-        consumers = _dict(bridge.get("consumers"))
-        down = [key for key in REQUIRED if consumers and not _dict(consumers.get(key)).get("ready")]
-        if down:
-            problems.append("收" + "和".join("消息" if key == REQUIRED[0] else "卡片点击" for key in down) + "的连接没就绪")
+        if not web_only:
+            lost = _dict(bridge.get("remote_connection")).get("status")
+            if lost in LOST:
+                problems.append(f"和飞书的连接{LOST[lost]}")
+            consumers = _dict(bridge.get("consumers"))
+            down = [key for key in REQUIRED if consumers and not _dict(consumers.get(key)).get("ready")]
+            if down:
+                problems.append("收" + "和".join("消息" if key == REQUIRED[0] else "卡片点击" for key in down) + "的连接没就绪")
+        channels = _dict(bridge.get("channels"))
+        down_channels = sorted(cid for cid, info in channels.items()
+                               if isinstance(info, dict) and not info.get("ready"))
+        if down_channels:
+            problems.append("渠道没就绪：" + "、".join(down_channels))
         stopped = sorted(name for name, alive in _dict(bridge.get("workers")).items() if alive is False)
         if stopped:
             problems.append("后台部件停了：" + "、".join(stopped))
     events = _dict(row.get("events"))
-    if events.get("status") == "unavailable":
-        problems.append("读不到 lark-cli 的事件状态" + (f"（退出码 {events['exit_code']}）" if events.get("exit_code") else ""))
-    elif events.get("owned_required_consumers") is False and not any("连接没就绪" in p for p in problems):
-        problems.append("收消息或卡片点击的连接没就绪")
-    if events.get("dropped"):
-        problems.append(f"丢了 {events['dropped']} 个事件")
+    if not web_only:
+        if events.get("status") == "unavailable":
+            problems.append("读不到 lark-cli 的事件状态" + (f"（退出码 {events['exit_code']}）" if events.get("exit_code") else ""))
+        elif events.get("owned_required_consumers") is False and not any("连接没就绪" in p for p in problems):
+            problems.append("收消息或卡片点击的连接没就绪")
+        if events.get("dropped"):
+            problems.append(f"丢了 {events['dropped']} 个事件")
     if row.get("permission_env"):
         problems.append("清单里留着已不生效的权限变量")
     if not problems and _dict(bridge).get("status") == "degraded":
@@ -96,7 +105,10 @@ def service_rows(row, state, root_arg) -> list:
         else:
             rows.append((INFO, f"机器人 {name} 已停用", f"要启用：{SERVICE}{root_arg} start{state_arg}"))
     elif row.get("status") == "ready":
-        rows.append((OK, f"机器人 {name} 正常：{generation}收消息和卡片点击都连着", ""))
+        web_only = (_dict(row.get("bridge")).get("event_transport") == "none"
+                    or _dict(row.get("events")).get("scope") == "web_only")
+        mode_words = "纯网页模式运行中" if web_only else "收消息和卡片点击都连着"
+        rows.append((OK, f"机器人 {name} 正常：{generation}{mode_words}", ""))
     else:
         problems = bridge_problems(row)
         if permission:

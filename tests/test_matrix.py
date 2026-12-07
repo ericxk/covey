@@ -913,8 +913,11 @@ class GroupSurfaceTest(WebCase):
         from covey.core import web_sync as core_web
         self.web.contract = core_web.GROUPS_FROM
         owner_chat = self.runtime.access.owner_chat
-        self.runtime.access = SimpleNamespace(owner_chat=owner_chat, web_groups=lambda: {self.GROUP: "team"},
-                                              is_owner=lambda user: user == "ou_owner")
+        self.runtime.access = SimpleNamespace(
+            owner_chat=owner_chat, owner_space=owner_chat, feishu_owner_chat=owner_chat,
+            feishu_deliverable=lambda c: True, owner_id=lambda: "ou_owner",
+            web_groups=lambda: {self.GROUP: "team"}, is_owner=lambda user: user == "ou_owner",
+        )
 
     def check(self, name):
         topic = "a" * 32
@@ -936,6 +939,69 @@ class GroupSurfaceTest(WebCase):
 
 for _name in CORE_HARNESSES:
     setattr(GroupSurfaceTest, f"test_a_groups_topic_shows_on_the_web_page_on_{_name}", lambda self, n=_name: self.check(n))
+
+
+class FeishuFreeWebSurfaceTest(WebCase):
+    """界面 · 纯网页（无飞书主启动）× Harness: with Feishu disabled and local owner-identity.json,
+    every core Harness can open a topic from web, push its topic and finished turn to the page without Feishu,
+    and settle any orphaned pure-web outbox record locally on restart."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.core import owner_identity
+        from covey.core.channel_ids import WEB_OWNER_SPACE
+        self.runtime.feishu_enabled = False
+        self.runtime.profile = ""
+        ident = owner_identity.ensure_local_identity(self.state)
+        self.runtime.owner_open_id = ident.owner_id
+        self.runtime.access = SimpleNamespace(
+            owner_chat=lambda: "",
+            owner_space=lambda: WEB_OWNER_SPACE,
+            feishu_owner_chat=lambda: "",
+            feishu_deliverable=lambda c: False,
+            channel_enabled=lambda ch: ch != "feishu",
+            owner_id=lambda: ident.owner_id,
+            is_owner=lambda uid: uid in (ident.owner_id, "web:" + ident.owner_id),
+            web_groups=lambda: {},
+        )
+        self.runtime.jobs.settling = lambda mid: False
+        self.chat = WEB_OWNER_SPACE
+
+    def check(self, name):
+        from covey.app.turns import outbox
+        from covey.core.jobs import find_job_record
+
+        topic_id = f"{name[:1]}" * 32
+        root_id = f"web-nf-{name}"
+        write_topic(self.state, topic_id=topic_id, chat_id=self.chat, harness_id=name, topic_number=1,
+                    root_id=root_id, origin={"kind": "web", "request": root_id, "title": f"纯网页任务 {name}"})
+        write_job(self.state, root_id, topic_id=topic_id, chat_id=self.chat, job_id=1, status="done",
+                  execution_status="done", model=f"{name}-model", harness_id=name, message_id=root_id,
+                  delivery_ok=False, outbox_version=1, outbox_state="pending", outbox_next_at=0.0,
+                  verified_reply_authorized=True, verified_reply_state="authorized",
+                  result_excerpt=f"{name} 纯网页回复", timings={"backend_started": time.time() - 30})
+        history = self.state / "topics" / topic_id / "history.jsonl"
+        append_history(history, "user", f"纯网页任务 {name}", {"message_id": root_id})
+        append_history(history, "assistant", f"{name} 纯网页回复", {})
+        # Simulate restart recovery: Outbox settles pure-web pending record locally without Feishu calls.
+        gateway = SimpleNamespace(runtime=self.runtime, apps={}, web_sync=self.sync)
+        ctx = SimpleNamespace(state_dir=self.state, profile="")
+        outbox.tick(gateway, ctx)
+        settled = find_job_record(self.state, root_id)
+        self.assertTrue(settled["delivery_ok"])
+        self.assertEqual(settled["outbox_state"], "delivered")
+        # WebSync pushes the pure-web topic and turn to the page.
+        self.sync.push_once(T0)
+        by = {(item["type"], item["key"]): item["data"] for item in self.web.items()}
+        item = by.get(("topic", topic_id))
+        self.assertIsNotNone(item, "pure-web topic not on the web page")
+        self.assertEqual((item["kind"], item["harness"]), ("topic", name))
+        turns = [data for (kind, _), data in by.items() if kind == "turn" and data.get("topic_key") == topic_id]
+        self.assertIn(f"{name} 纯网页回复", [turn.get("body") for turn in turns])
+
+
+for _name in CORE_HARNESSES:
+    setattr(FeishuFreeWebSurfaceTest, f"test_feishu_free_web_topic_works_on_{_name}", lambda self, n=_name: self.check(n))
 
 
 EXTERNAL_GOLDEN = Path(__file__).resolve().parent / "golden" / "external_topic_prompt.txt"

@@ -205,6 +205,9 @@ class CheckpointQuestions:
                     self.questions.triage.note(ctx, job, record)
                     continue
                 visible = question_dedup.drawn({**record, "display_pending": False})  # Its grey lines and extra question.
+                if not self.runtime.access.feishu_deliverable(job.chat_id):
+                    self.questions.display.commit_display(ctx, path, True)
+                    continue
                 # A question with samples goes on a card of its own: the task card is no place for two or three cards.
                 on_result_card = bool(use_result_card and not ui_samples.any_of(record.get("questions"))
                                       and self.cards.set_task_element(

@@ -116,7 +116,10 @@ class T852Tests(StateCase):
 
 class OpTests(StateCase):
     def ops(self, owner=True):
-        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: owner))
+        runtime = SimpleNamespace(
+            owner_open_id="ou_owner",
+            access=SimpleNamespace(is_owner=lambda open_id: owner, owner_id=lambda: "ou_owner"),
+        )
         return SimpleNamespace(runtime=runtime)
 
     def test_the_operation_is_the_owners_only_needs_the_memory_on_and_an_older_pages_is_refused(self):
@@ -163,7 +166,9 @@ class MemoryPushTest(WebCase):
     def test_an_older_pages_change_is_refused_and_nothing_is_written(self):
         self.sync.push_memory()
         self.web.op("memory_edit", 1, "op-m1", action="add", what="principle", scope="global", text="先给结论")
-        with mock.patch.object(self.runtime, "access", SimpleNamespace(owner_chat=lambda: "oc_chat", is_owner=lambda open_id: True)):
+        with mock.patch.object(self.runtime, "access", SimpleNamespace(
+                owner_chat=lambda: "oc_chat", owner_space=lambda: "oc_chat", feishu_owner_chat=lambda: "oc_chat",
+                feishu_deliverable=lambda c: True, owner_id=lambda: "ou_owner", is_owner=lambda open_id: True)):
             self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(principles.entries(self.state), [])
         self.assertEqual(self.web.acks[-1]["state"], "failed")

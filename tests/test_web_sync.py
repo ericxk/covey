@@ -189,9 +189,13 @@ class WebCase(Case):
         self.addCleanup(waits.stop)
         self.jobs = {}
         self.app = FakeApp(self)
-        self.runtime = SimpleNamespace(log=self.logs.append, shutdown=threading.Event(), owner_open_id="ou_owner",
-                                       access=SimpleNamespace(owner_chat=lambda: CHAT),
-                                       jobs=SimpleNamespace(topic_jobs=lambda topic, chat: self.jobs.get(topic, [])))
+        self.runtime = SimpleNamespace(
+            log=self.logs.append, shutdown=threading.Event(), owner_open_id="ou_owner", feishu_enabled=True,
+            access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT, feishu_owner_chat=lambda: CHAT,
+                                   feishu_deliverable=lambda c: True, channel_enabled=lambda ch: True,
+                                   owner_id=lambda: getattr(self.runtime, "owner_open_id", "")),
+            jobs=SimpleNamespace(topic_jobs=lambda topic, chat: self.jobs.get(topic, [])),
+        )
         self.env = SimpleNamespace(state_dir=self.state, runtime=self.runtime, topics=SimpleNamespace(target=self.target))
         self.sync = WebSync(self.runtime, self.env)
         self.sync.client.opener = http_upstream.opener(direct=True)

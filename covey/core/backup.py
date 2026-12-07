@@ -77,7 +77,8 @@ BACKUP_DIRS = {
 # 撤销 still works after a restore) and what of the Harnesses' own memory was read (not offered again). repos.json, the
 # repo map (core/repomap.py), and home.json, the home directory's settings (core/home.py): the owner's, written by hand or
 # by the 仓库 page.
-BACKUP_FILES = {"workspace-config.json", "session_index.jsonl", "bot-identity.json", "launch-defaults.json",
+BACKUP_FILES = {"workspace-config.json", "session_index.jsonl", "bot-identity.json", "owner-identity.json",
+                "launch-defaults.json",
                 "model-usage.json", "proxy/settings.json", "proxy/style.md", "proxy/owner-context.md",
                 "principles.json", "main-thread.json", "owner-chat.json", "migrations.json",
                 "pinned-overview.json", "pinned-topics.json", "board-priority.json", "topic-seen.json", "digest.json",

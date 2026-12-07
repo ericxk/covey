@@ -353,7 +353,11 @@ class ActionsTest(Case):
     def setUp(self):
         super().setUp()
         self.seed()
-        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: True), log=lambda line: None)
+        runtime = SimpleNamespace(
+            owner_open_id="ou_owner",
+            access=SimpleNamespace(is_owner=lambda open_id: True, owner_id=lambda: "ou_owner"),
+            log=lambda line: None,
+        )
         self.ops = SimpleNamespace(runtime=runtime)
 
     def run_op(self, op_id, action, keys=(), **payload):
@@ -657,7 +661,9 @@ class CenterPushTest(WebCase):
         self.sync.push_memory_center()
         self.web.outbox.append({"seq": 1, "op_id": "op-m1", "kind": "memory_edit", "topic_key": "", "project_key": "", "payload": {
             "v": 43, "action": "add", "keys": [], "title": "先给结论", "text": "回复先给结论", "kind": "rule", "scope": "global"}})
-        with mock.patch.object(self.runtime, "access", SimpleNamespace(owner_chat=lambda: "oc_chat", is_owner=lambda open_id: True)):
+        with mock.patch.object(self.runtime, "access", SimpleNamespace(
+                owner_chat=lambda: "oc_chat", owner_space=lambda: "oc_chat", feishu_owner_chat=lambda: "oc_chat",
+                feishu_deliverable=lambda c: True, owner_id=lambda: "ou_owner", is_owner=lambda open_id: True)):
             self.assertEqual(self.sync.inbox_once(), 1)
         self.assertEqual(self.web.acks[-1]["state"], "done")
         glob = [each for batch in self.web.upserts for each in batch["items"] if each["key"] == "memory:global"][-1]
@@ -754,7 +760,11 @@ class OriginM5Test(Case):
     def setUp(self):
         super().setUp()
         self.seed()
-        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: True), log=lambda line: None)
+        runtime = SimpleNamespace(
+            owner_open_id="ou_owner",
+            access=SimpleNamespace(is_owner=lambda open_id: True, owner_id=lambda: "ou_owner"),
+            log=lambda line: None,
+        )
         self.ops = SimpleNamespace(runtime=runtime)
 
     run_op = ActionsTest.run_op
@@ -792,7 +802,11 @@ class BatchTest(Case):
     def setUp(self):
         super().setUp()
         self.seed()
-        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: True), log=lambda line: None)
+        runtime = SimpleNamespace(
+            owner_open_id="ou_owner",
+            access=SimpleNamespace(is_owner=lambda open_id: True, owner_id=lambda: "ou_owner"),
+            log=lambda line: None,
+        )
         self.ops = SimpleNamespace(runtime=runtime)
         self.lead, _ = project_memory.add(self.state, PID, "导出都用旧版，兼容现有脚本", "constraint", "lead")
         self.lead_ref = f"project:{PID}:{self.lead['id']}"
@@ -959,7 +973,11 @@ class EnvSuggestionTest(Case):
         from covey.core import home as homes
 
         self.homes = homes
-        runtime = SimpleNamespace(owner_open_id="ou_owner", access=SimpleNamespace(is_owner=lambda open_id: True), log=lambda line: None)
+        runtime = SimpleNamespace(
+            owner_open_id="ou_owner",
+            access=SimpleNamespace(is_owner=lambda open_id: True, owner_id=lambda: "ou_owner"),
+            log=lambda line: None,
+        )
         self.moved = []
         self.where = {"home": None}
         settings = SimpleNamespace(context=lambda: None, home_moved=lambda: self.moved.append(1),

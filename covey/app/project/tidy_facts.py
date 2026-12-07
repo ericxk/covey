@@ -98,8 +98,8 @@ def foldable(state, pid) -> bool:
 
 
 def owner_chat(runtime) -> str:
-    """The owner's private chat ('' before the Bridge knows it)."""
-    return runtime.access.owner_chat() or ""
+    """The owner's primary space ('' before the Bridge knows it)."""
+    return runtime.access.owner_space() or ""
 
 
 def live_projects(state, chat) -> list:

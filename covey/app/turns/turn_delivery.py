@@ -118,6 +118,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         # pins it for a 话题区's result (app/panels/pins.py).
         self.answer_message = ""
         self.audit_file = False  # Feishu's audit refused the saved reply: it went as a file (AnswerParts.refused_as_file).
+        access = getattr(runtime, "access", None)
+        self.web_only = bool(access is not None and hasattr(access, "feishu_deliverable")
+                             and not access.feishu_deliverable(getattr(job, "chat_id", "")))
 
     def deliver(self, snapshot):
         """Record the finished turn, then show and send its result."""
@@ -201,7 +204,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         delivered = self.deliver_questions(delivered, updated, execution_status, final_card, delivery_text,
                                       question_omitted, standalone_verified, standalone_question)
         self.finish_card(delivered, execution_status, final_card, standalone_verified, standalone_question)
-        if self.relay is not None and not self.quiet_revisit:
+        if self.relay is not None and not self.quiet_revisit and not self.web_only:
             # A turn the butler started or handed on: its outcome back at the top level (after_turn never raises).
             self.relay(self, delivered, execution_status)
         if self.ledger is not None:
@@ -256,12 +259,13 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             if polished.raw_artifact_path:
                 job.raw_reply_artifact_path = polished.raw_artifact_path
         display_text = self.owner_words(display_text)  # Display only: delivery_text, the saved reply, stays as it was.
-        display_text = outgoing_markdown(display_text, ctx)
-        if traits_of(job).linkify_body:
-            # The owner taps a T number on the butler's card to open that topic (display only:
-            # delivery_text, the saved reply, stays as it was; app/topic_links.py).
-            display_text = topic_links.linkify(display_text, ctx.state_dir, job.chat_id, profile=ctx.profile,
-                                               skip=(job.topic_id,))
+        if not self.web_only:
+            display_text = outgoing_markdown(display_text, ctx)
+            if traits_of(job).linkify_body:
+                # The owner taps a T number on the butler's card to open that topic (display only:
+                # delivery_text, the saved reply, stays as it was; app/topic_links.py).
+                display_text = topic_links.linkify(display_text, ctx.state_dir, job.chat_id, profile=ctx.profile,
+                                                   skip=(job.topic_id,))
         display_text = butler_reply.unfollowed(self, display_text)  # #25: put off with no topic to bring it back.
         if (turn.status == "done" and not proxy_topic(ctx)
                 and turn_words.english_drift(getattr(job, "user_text", ""), display_text)):
@@ -342,6 +346,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if self.silent:
             self.runtime.log(f"wake-up reply kept, not sent job=#{job.job_id}")
             return True, False  # Saved and counted as delivered: nothing redelivers it (app/project/project_loop.py silent).
+        if self.web_only:
+            return True, False  # Pure-web delivery: saved reply + history are authoritative; no Feishu send.
         try:
             sent.updated = not (standalone_verified or standalone_question) and bool(job.progress) and self._paint(final_card, "final")
             if sent.updated:
@@ -479,6 +485,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
     def finish_card(self, delivered, execution_status, final_card, standalone_verified, standalone_question):
         """The task card's last words: delivery receipt, failure notice and result controls, then
         it stops streaming."""
+        if self.web_only:
+            return
         job, ctx, turn, prefix = self.job, self.ctx, self.turn, self.prefix
         cards, runtime, record_job_state, send_text = self.cards, self.runtime, self.record_job_state, self.send_text
         if turn.status != execution_status:

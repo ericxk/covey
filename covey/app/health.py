@@ -14,23 +14,47 @@ def bridge_snapshot(runtime, workers):
 
     consumers = consumers_snapshot()
     threads = {name: thread.is_alive() for name, thread in tuple(workers.items())}
-    required = ('im.message.receive_v1', 'card.action.trigger')
-    healthy = (all(consumers.get(key, {}).get('ready') and consumers[key]['handling_seconds'] < 60
-                   for key in required) and all(threads.values()))
+    feishu_enabled = bool(getattr(runtime, 'feishu_enabled', True))
+    channels_reg = getattr(runtime, 'channels', None)
+    channel_rows = {}
+    if channels_reg is not None and hasattr(channels_reg, 'status_snapshot'):
+        snap = channels_reg.status_snapshot()
+        if isinstance(snap, dict):
+            for cid, st in snap.items():
+                channel_rows[cid] = {
+                    'state': st.state,
+                    'ready': bool(st.ready),
+                    **({'detail': st.detail} if st.detail else {}),
+                    **({'error_code': st.error_code} if st.error_code else {}),
+                }
     connection = runtime.connection_health
-    if connection.get('status') in {'stalled', 'disconnected', 'unresponsive'}:
-        healthy = False
+    web_sync = getattr(runtime, 'web_sync_health', None)
+    if feishu_enabled:
+        required = ('im.message.receive_v1', 'card.action.trigger')
+        healthy = (all(consumers.get(key, {}).get('ready') and consumers[key]['handling_seconds'] < 60
+                       for key in required) and all(threads.values()))
+        if connection.get('status') in {'stalled', 'disconnected', 'unresponsive'}:
+            healthy = False
+        transport = {'event_transport': 'sdk'} if ws_intake.active() else {}  # Only when SDK intake started.
+        remote_connection = connection or {'status': 'starting'}
+    else:
+        healthy = all(threads.values())
+        if isinstance(web_sync, dict) and web_sync.get('status') == 'degraded':
+            healthy = False
+        if any(not row['ready'] for row in channel_rows.values()):
+            healthy = False
+        transport = {'event_transport': 'none'}
+        remote_connection = connection or {'status': 'none'}
     availability = runtime.availability_health
-    transport = {'event_transport': 'sdk'} if ws_intake.active() else {}  # Only when SDK intake started.
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
-    web_sync = getattr(runtime, 'web_sync_health', None)
     return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}),
-            **({'web_sync': dict(web_sync)} if isinstance(web_sync, dict) and web_sync else {}), 'schema_version': 1,
+            **({'web_sync': dict(web_sync)} if isinstance(web_sync, dict) and web_sync else {}),
+            **({'channels': channel_rows} if channel_rows else {}), 'schema_version': 1,
             'process': process_identity(os.getpid()),
             'status': 'ready' if healthy and not runtime.shutdown.is_set() else 'degraded',
             'consumers': consumers, 'workers': threads,
             'queued_jobs': runtime.jobs.queue.qsize(),
-            'remote_connection': connection or {'status': 'starting'},
+            'remote_connection': remote_connection,
             'model_access': availability or 'not_probed'}

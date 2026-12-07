@@ -98,7 +98,8 @@ class OneSetTest(unittest.TestCase):
         return self.numbers(groups.get("result", {}))
 
     def topics_list(self):
-        runtime = SimpleNamespace(log=lambda line: None, access=SimpleNamespace(owner_chat=lambda: CHAT))
+        runtime = SimpleNamespace(log=lambda line: None,
+                                  access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT))
         env = ButlerEnv(runtime, SimpleNamespace(harnesses={}, default="claude", target=lambda *args: None), None, None,
                       state_dir=self.state, profile="unit")
         answer = butler_tools.topics_list(env, butler_requests.Request("r1", "topics_list", {"group": "result", "limit": 60},
@@ -116,7 +117,8 @@ class OneSetTest(unittest.TestCase):
 
     def test_topics_list_still_takes_the_old_group_name(self):
         with mock.patch.dict(os.environ, ON):
-            runtime = SimpleNamespace(log=lambda line: None, access=SimpleNamespace(owner_chat=lambda: CHAT))
+            runtime = SimpleNamespace(log=lambda line: None,
+                                  access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT))
             env = ButlerEnv(runtime, SimpleNamespace(harnesses={}, default="claude", target=lambda *args: None), None,
                           None, state_dir=self.state, profile="unit")
             answer = butler_tools.topics_list(env, butler_requests.Request("r1", "topics_list", {"group": "unread"},

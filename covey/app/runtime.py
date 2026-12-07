@@ -228,6 +228,9 @@ class Runtime:
         self.session_lock = threading.Lock()
         self.log_sink = log_sink
         self.owner_open_id: str | None = None
+        self.feishu_enabled: bool = True
+        self.channels = None
+        self.plugins = None
         self.access = Access(self)
         self.adopted_keys: frozenset | set = frozenset()
         self.connection_health: dict = {}

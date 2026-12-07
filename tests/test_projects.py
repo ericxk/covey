@@ -749,7 +749,10 @@ class AuditTest(Case):
 
 
 def make_env(state):
-    runtime = mock.Mock(log=lambda line: None, access=mock.Mock(owner_chat=lambda: CHAT))
+    runtime = mock.Mock(log=lambda line: None, access=mock.Mock(
+        owner_chat=lambda: CHAT, owner_space=lambda: CHAT, feishu_owner_chat=lambda: CHAT,
+        feishu_deliverable=lambda c: True, owner_id=lambda: "ou_owner",
+    ))
     return ButlerEnv(runtime, mock.Mock(harnesses={}, default="claude", target=lambda *args: None), None, None,
                    state_dir=Path(state), profile="unit")
 

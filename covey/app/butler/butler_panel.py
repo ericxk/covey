@@ -346,7 +346,7 @@ class ButlerPanel:
     def resolved(self, ctx, defaults, choices, chat=''):
         """What a topic the butler of ``chat`` opens now runs with over ``defaults`` (app/butler/butler_topics.py resolve,
         that chat's last launch; '' the owner's private chat); None when it cannot say."""
-        found = resolve(self.topics, ctx.state_dir, chat or self.topics.runtime.access.owner_chat(), defaults,
+        found = resolve(self.topics, ctx.state_dir, chat or self.topics.runtime.access.owner_space(), defaults,
                         choices=choices)
         return None if isinstance(found, str) else found
 

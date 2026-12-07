@@ -409,11 +409,14 @@ class Submission:
             return False
 
     def publish_submission(self, ctx, job, plan):
+        access = getattr(self.runtime, "access", None)
+        web_only = access is not None and not access.feishu_deliverable(job.chat_id)
         if plan.get("wait") == "launching":
             timing.outcome("launch_waiting")
-            # The launch already submitted is creating the worktree; it starts this message too.
-            self.messenger.reply(ctx, job.chat_id, "独立 worktree 正在创建，本条消息会在任务开始后依次执行。",
-                                 self.voice.key("launch-waiting", job.message_id), voice=self.voice)
+            if not web_only:
+                # The launch already submitted is creating the worktree; it starts this message too.
+                self.messenger.reply(ctx, job.chat_id, "独立 worktree 正在创建，本条消息会在任务开始后依次执行。",
+                                     self.voice.key("launch-waiting", job.message_id), voice=self.voice)
             return
         if plan.get("wait"):
             # Every new topic starts as its launch card would preselect it, without the card; the launch card is shown
@@ -466,14 +469,14 @@ class Submission:
             # Being sent into the task before it, the card says no more than where it waits: its receipt follows.
             # A message that goes into the task before it gets no card (B7): DONE on it says it went in, the task's card
             # says "已补充"; one that did not go in gets its card then (Steering._card_for_unsent), or when it starts.
-            job.progress = None if job.card_deferred or steering else self.cards.create_streaming_reply(
+            job.progress = None if web_only or job.card_deferred or steering else self.cards.create_streaming_reply(
                 ctx, job, render_stream_status(job, status, [queue_hint(job)] if ahead and not steering
                                                else [full_line] if full_line else []),
                 **({"status": line} if line else {}))
-            if steering:
+            if steering and not web_only:
                 job.card_missing = True
             card_notice = ""
-            if not job.progress and self.cards.streaming and not job.card_deferred and not steering:
+            if not web_only and not job.progress and self.cards.streaming and not job.card_deferred and not steering:
                 # Read the failure now: later calls on this thread replace it.
                 card_notice = card_failure_notice(job)
             answered = self.controls.acknowledge_waiting_answer(ctx, job)
@@ -483,7 +486,7 @@ class Submission:
             timing.mark("recorded")
             # Read before it is queued: a task runner may take the job, and its card, at once (S37: the
             # card was gone by the time the answered card was repainted, and a text notice went out).
-            carded = job.progress is not None or job.card_deferred
+            carded = web_only or job.progress is not None or job.card_deferred
             self.runtime.enqueue_reply_job(job, self.harness.name)
             timing.outcome("queued_card" if carded else "queued_text")
         except BaseException as exc:
@@ -491,6 +494,8 @@ class Submission:
             if recorded and isinstance(exc, Exception):
                 self.controls.not_queued(ctx, job, exc)  # Nor may its record stay queued with nothing to run it.
             raise
+        if web_only:
+            return
         if answered is not None:
             # The answered task's card, once the continuation is queued, beside what its caller does next: the
             # answer's question card waited 470 ms for it (S48). Writes to one card still go one at a time.

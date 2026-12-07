@@ -230,6 +230,7 @@ ENTRIES = {
     "covey_device.py": "covey.core.device_cli",
     "covey_bg.py": "covey.core.bg_cli",
     "covey_plugins.py": "covey.service.plugins",
+    "covey_web.py": "covey.service.web_cli",
     "covey_feishu_web.py": "covey.feishu.web_client",
     "covey_workspace_reader.py": "covey.backends.codex.workspace_reader",
     "covey_tool_guard.py": "covey.backends.claude.tool_guard",

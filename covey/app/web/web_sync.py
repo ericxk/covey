@@ -565,7 +565,7 @@ class WebSync:
         is nothing else, so the page's 最后同步 moves on in a quiet minute), then 要你处理. How many items went out. A store whose lock
         another thread holds HOT_WAIT seconds (a scan stuck on the network disk) gives the step up: nothing is sent, the next look tries
         again. Raises WebError when the page did not take a batch (the batches before it count)."""
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not chat or not self.env.state_dir:
             return 0
         if not self.sent_loaded:
@@ -648,7 +648,7 @@ class WebSync:
 
     def topic_chat(self, topic) -> str:
         """The chat ``topic`` belongs to among the owner's chat and ``shown_groups``."""
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         shown = self.shown_groups()
         if not shown or not topic:
             return chat
@@ -1058,7 +1058,7 @@ class WebSync:
         with self.touch_lock:
             topics, self.touch_due = self.touch_due, set()
             asked, self.asked_due = self.asked_due, set()
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not (topics or asked) or not chat or not self.env.state_dir:
             return 0
         if not self.sent_loaded:
@@ -1168,7 +1168,7 @@ class WebSync:
         again the one most due, if any (``reread_due``), with the board's reading the last quick look left (Collector.collect_touched, as
         a touch) and posts it; how many items went out. Bounded as REREAD_* says; a reread that hangs too is left behind by the loop
         (start_over_reread)."""
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not chat or not self.env.state_dir or not self.sent_loaded:
             return 0
         clock = time.monotonic()
@@ -1290,7 +1290,7 @@ class WebSync:
         starts, with the 设置 and 整理专项 items built again; each step reads PASS_SLICE topics into the backlog, which the
         quick looks send a batch at a time after their own items; one that ended leaves its deletions to the next quick look. Then some
         images (push_images) and, now and then, what the page has (save_sent). How many items it put in the backlog."""
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not chat or not self.env.state_dir:
             return 0
         if not self.sent_loaded:
@@ -2445,7 +2445,7 @@ class WebSync:
         """Build ``topic`` freshly from disk with a read-start ``ver`` and post the topic item before the ack (riding on it
         when the page writes what an ack carries, K5), so the page sees the change at once without ever stamping a cached old
         item with a newer ``ver``. How many went (0 or 1); never raises."""
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not chat or not self.env.state_dir:
             return 0
         now = time.time()
@@ -2486,7 +2486,7 @@ class WebSync:
             self.center_stamps = None
             self.memory_stamps = None
         wanted = {str(p) for p in (pids or ()) if p}
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not wanted or not chat or not self.env.state_dir:
             return 0
         state = Path(self.env.state_dir)
@@ -2532,7 +2532,7 @@ class WebSync:
         now, goes up before the ack, so the page that sees done reads the question closed. The read takes its monotonic ``ver`` before
         reading disk, so any concurrent or older read cannot reopen it on the page. Never raises; rides on the ack when supported (K5)."""
         token = str((row.get("payload") or {}).get("token") or "")
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not TOKEN.fullmatch(token) or not chat or not self.env.state_dir or not self.sent_loaded:
             return
         state = Path(self.env.state_dir)
@@ -2568,7 +2568,7 @@ class WebSync:
         and ``home_files`` for a file of the home), the tidy list for a decision on it, the memory center's keys for a change of the
         memory (its 记忆 tab of v37 and anything a setting may move elsewhere: the pass, a second later). A launch pushes nothing: what
         the next one preselects is the pass's to push."""
-        chat = self.runtime.access.owner_chat()
+        chat = self.runtime.access.owner_space()
         if not chat:
             return
         if kind == "upgrade":

@@ -309,8 +309,11 @@ class ToolTest(unittest.TestCase):
         (self.state / "workspace-config.json").write_text(json.dumps({"workspaces": {"bridge": "/x", "kb": "/y"}}))
         write_job(self.state, "main-1", chat_id=self.CHAT, topic_id=butler.butler_topic_id(self.CHAT), job_id=12,
                   status="running")
-        runtime = type("R", (), {"log": staticmethod(lambda line: None),
-                                 "access": type("A", (), {"owner_chat": staticmethod(lambda: self.CHAT)})()})()
+        runtime = type("R", (), {
+            "log": staticmethod(lambda line: None),
+            "access": type("A", (), {"owner_chat": staticmethod(lambda: self.CHAT),
+                                     "owner_space": staticmethod(lambda: self.CHAT)})(),
+        })()
         self.env = ButlerEnv(runtime, None, None, None, state_dir=self.state, profile="unit")
 
     def call(self, name, **args):

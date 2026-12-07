@@ -257,7 +257,7 @@ def register(root, state, command, *, workdir, profile="", log=None, environment
         path.parent.mkdir(exist_ok=True, mode=0o700)
         for other_path in path.parent.glob("*.json"):
             other = read_json(other_path, None)
-            if other["id"] != key and other["profile"] == profile and other["desired_state"] == "running":
+            if profile and other and other["id"] != key and other["profile"] == profile and other["desired_state"] == "running":
                 raise ValueError("another managed bridge already owns this profile")
         old = read_json(path, {})
         manifest = {"schema_version": 1, "id": key, "state_dir": str(state),

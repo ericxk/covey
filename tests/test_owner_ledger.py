@@ -121,7 +121,11 @@ class ReconcileTest(Case):
         self.job(4, "waiting_user")
         self.question(4, "q4", self.now - 600, display_pending=True, question_message_id="")
         self.logs = []
-        self.access = SimpleNamespace(owner_chat=lambda: CHAT, notify_chat=lambda: CHAT, agent_groups=frozenset())
+        self.access = SimpleNamespace(
+            owner_chat=lambda: CHAT, owner_space=lambda: CHAT, feishu_owner_chat=lambda: CHAT,
+            feishu_deliverable=lambda c: True, owner_id=lambda: "ou_owner",
+            notify_chat=lambda: CHAT, agent_groups=frozenset(),
+        )
         self.runtime = SimpleNamespace(access=self.access, log=self.logs.append)
         self.env = SimpleNamespace(state_dir=self.state, runtime=self.runtime)
         self.reconcile = owner_ledger.Reconcile(self.runtime, self.env)

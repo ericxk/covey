@@ -52,8 +52,11 @@ ERROR_CHARS = 160
 def offline(health) -> bool:
     """Whether a Bridge's health snapshot (app/health.py) says Feishu's messages cannot reach it: the connection is lost,
     or the message consumer is not ready. A snapshot that did not come (``unavailable``) says nothing: a Bridge that does
-    not answer is replaced by the Manager's health timeout."""
+    not answer is replaced by the Manager's health timeout. Web-only services (``event_transport == 'none'``) have no
+    Feishu channel and are never offline for Feishu."""
     if not isinstance(health, dict) or health.get("status") not in ("ready", "degraded"):
+        return False
+    if health.get("event_transport") == "none":
         return False
     connection = health.get("remote_connection")
     consumers = health.get("consumers")
@@ -250,12 +253,39 @@ class DownNotice:
                                  running_tasks(manifest["state_dir"]) if kind != OFFLINE else 0), now)
 
     def owner(self, manifest) -> str:
-        """The owner's open_id from the Bridge's record of its bot (app/unified.py init_target); '' before there is one."""
-        found = read_json(Path(manifest["state_dir"]) / "bot-identity.json", {})
+        """The owner's Feishu open_id from bot-identity.json (or owner-identity.json's feishu actor); '' before there is one."""
+        state_dir = Path(manifest["state_dir"])
+        found = read_json(state_dir / "bot-identity.json", {})
         owner = found.get("owner") if isinstance(found, dict) else None
-        return owner if isinstance(owner, str) and OWNER.fullmatch(owner) else ""
+        if isinstance(owner, str) and OWNER.fullmatch(owner):
+            return owner
+        ident = read_json(state_dir / "owner-identity.json", {})
+        if isinstance(ident, dict):
+            ch_actors = ident.get("channel_actors")
+            if isinstance(ch_actors, dict) and isinstance(ch_actors.get("feishu"), list):
+                for actor in ch_actors["feishu"]:
+                    if isinstance(actor, str) and OWNER.fullmatch(actor):
+                        return actor
+            oid = ident.get("owner_id")
+            if isinstance(oid, str) and OWNER.fullmatch(oid):
+                return oid
+        return ""
 
     def begin(self, key, manifest, state, what, kind, since, text, now) -> None:
+        if not str(manifest.get("profile") or "").strip():
+            # Web-only service without Feishu: persist local notice banner instead of invoking lark-cli.
+            if what == "down":
+                state["told"] = {"kind": kind, "since": since, "at": now, "mode": "local"}
+                state["last_down"] = now
+                state["banner"] = {"kind": kind, "since": since, "at": now, "text": text}
+                self.save(key, state)
+                self.once(key, f"service is down ({kind}; web-only mode, recorded local notice)")
+            else:
+                state.pop("told", None)
+                state.pop("banner", None)
+                self.save(key, state)
+                self.once(key, f"service is back ({kind}; web-only mode, cleared local notice)")
+            return
         owner = self.owner(manifest)
         if not owner:
             self.once(key, f"the owner is not told it is {'back' if what == 'back' else 'down'}: "

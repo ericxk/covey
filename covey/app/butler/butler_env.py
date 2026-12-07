@@ -16,7 +16,7 @@ _serving = threading.local()  # The chat of the butler whose call this thread ru
 
 @dataclasses.dataclass
 class ButlerEnv:
-    runtime: Any  # app/runtime.py Runtime: log, access (owner_chat(), is_owner()).
+    runtime: Any  # app/runtime.py Runtime: log, access (owner_space(), owner_chat(), is_owner()).
     topics: Any  # app/topics.py Topics: apps by Harness name, default, target(), route().
     messenger: Any  # feishu/messenger.py Messenger.
     voice: Any  # The Bridge's own notices' voice (topics.voice).
@@ -34,7 +34,7 @@ class ButlerEnv:
     def chat(self) -> str:
         """The chat of the butler whose call this thread runs (``serving``: each chat with a butler has its
         own, Access.agent_chat); else the owner's private chat with the bot, '' before the owner has written there."""
-        return getattr(_serving, "chat", "") or self.runtime.access.owner_chat() or ""
+        return getattr(_serving, "chat", "") or self.runtime.access.owner_space() or ""
 
     @staticmethod
     @contextlib.contextmanager

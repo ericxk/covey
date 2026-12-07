@@ -228,8 +228,10 @@ def start_runner(runtime, name: str, job, ctx) -> Path:
         ensure_private_dir(directory / folder)
         for path in (directory / folder).glob("*.json"):
             path.unlink(missing_ok=True)
+    access = getattr(runtime, "access", None)
+    owner = access.owner_id() if access is not None and hasattr(access, "owner_id") else getattr(runtime, "owner_open_id", None)
     handoff = {"schema_version": 1, "harness": name, "argv": runner_argv(runtime.cli_argv, ctx),
-               "owner": runtime.owner_open_id or "", "script_path": str(Path(runtime.script_path).resolve()),
+               "owner": owner, "script_path": str(Path(runtime.script_path).resolve()),
                "job": dump_job(job), "created_at": time.time()}
     if early is not None:
         handoff["prestart"] = early.nonce  # Only that runner takes it; any other waiting here ignores it.
@@ -302,6 +304,6 @@ def compaction_launch(runtime, app, job, ctx) -> SimpleNamespace:
     start_runner writes one) and ``spawn(directory)``, a runner of this release with ``--compact-only``."""
     def handoff():
         return {"harness": app.spec.name, "argv": runner_argv(runtime.cli_argv, ctx),
-                "owner": runtime.owner_open_id or "", "script_path": str(Path(runtime.script_path).resolve()),
+                "owner": runtime.access.owner_id(), "script_path": str(Path(runtime.script_path).resolve()),
                 "job": dump_job(job)}
     return SimpleNamespace(handoff=handoff, spawn=lambda directory: _spawn(runtime, directory, idle_compaction.ARG)[0])

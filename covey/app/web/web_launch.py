@@ -301,7 +301,8 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     app = env.topics.apps[plan["harness"]]
     request = SimpleNamespace(id="web-" + str(op_id), job_key="")
     config = butler_topics.config_line(env, plan)
-    if not butler_topics.send_root(env, path, record, chat, record["title"], config, "web-" + str(op_id)):
+    if not butler_topics.open_topic_root(env, path, record, chat, record["title"], config, "web-" + str(op_id),
+                                         local_root="web-" + str(op_id)):
         raise ValueError("话题卡没有发出去，没有开话题；可以稍后再开")
     root = record["root_message_id"]
     event = {"chat_id": chat, "message_id": root, "root_id": root}
@@ -327,7 +328,7 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
     from covey.core.jobs import find_job_record
     if not find_job_record(state_dir, message) and not app.runtime.jobs.settling(message):
         target = app.submission.event_context(app.harness.context, event)
-        owner = env.runtime.owner_open_id or ""
+        owner = env.runtime.access.owner_id()
         if record.get("files"):  # The first turn lists them as a Feishu message's attachments (app/web/web_files.py with_files).
             from covey.app.web.web_files import with_files
             text = with_files(text, placed_files(record["files"], target.history_path.parent / "incoming_media"))
@@ -343,8 +344,12 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
         raw_name = str(record.get("project_name") or pid)
         short_name = raw_name if len(raw_name) <= 30 else raw_name[:29] + "…"
         in_proj = f"（归入专项「{short_name}」）"
-    answer = (f"已开 {named}{in_proj}：直接开工" if plan["start"]
-              else f"已开 {named}{in_proj}：独立 worktree 要由启动卡创建，启动卡已按你的选择填好，在飞书话题里点开始任务")
+    if plan["start"]:
+        answer = f"已开 {named}{in_proj}：直接开工"
+    elif env.runtime.access.feishu_deliverable(chat):
+        answer = f"已开 {named}{in_proj}：独立 worktree 要由启动卡创建，启动卡已按你的选择填好，在飞书话题里点开始任务"
+    else:
+        answer = f"已开 {named}{in_proj}：独立 worktree 需先确认启动配置（当前未启用飞书，建议改用主目录直接开工）"
     record["answer"] = answer
     write_json(path, record, ensure_ascii=False)
     if plan["start"] and not record.get("remembered"):

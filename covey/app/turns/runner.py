@@ -257,7 +257,8 @@ def _serve(setup, directory) -> _Inbox:
             else:
                 runner_ipc.await_wake(woken, 0.3)
     before = set(threading.enumerate())
-    sdk.warm_sdk(ctx.profile, gateway.runtime.log)  # After ``before``: the exit waits for it too.
+    if gateway.runtime.feishu_enabled:
+        sdk.warm_sdk(ctx.profile, gateway.runtime.log)  # After ``before``: the exit waits for it too.
     thread = threading.Thread(target=serve, daemon=True, name="runner-inbox")
     thread.start()
     threading.Thread(target=warm_parts, args=(gateway, stop), daemon=True, name="runner-parts").start()

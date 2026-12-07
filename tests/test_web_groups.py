@@ -39,7 +39,9 @@ class GroupCase(WebCase):
         self.groups = {GROUP: "team"}
         self.noted, self.looked = [], []
         self.runtime.access = SimpleNamespace(
-            owner_chat=lambda: CHAT, web_groups=lambda: dict(self.groups), is_owner=lambda user: user == OWNER,
+            owner_chat=lambda: CHAT, owner_space=lambda: CHAT, feishu_owner_chat=lambda: CHAT,
+            feishu_deliverable=lambda c: True, owner_id=lambda: OWNER,
+            web_groups=lambda: dict(self.groups), is_owner=lambda user: user == OWNER,
             note_group=lambda chat, **fields: self.noted.append((chat, fields)) or spaces.note_group(self.state, chat, **fields),
             lookup=lambda profile, chat: self.looked.append(("chat", chat)) or {"name": "评测对齐群（新名）"},
             members=lambda profile, chat: self.looked.append(("members", chat)) or [{"id": MEMBER, "name": "张三"}])

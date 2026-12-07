@@ -1191,7 +1191,7 @@ def _open(env, request, path, record, chat, prompt, args):
         return reply(False, f"本机器人没有启用 {plan['harness']}。")
     config = config_line(env, plan)
     _place(env, request, path, record, chat, token)
-    if not send_root(env, path, record, chat, title, config, token):
+    if not open_topic_root(env, path, record, chat, title, config, token, local_root=f"topic-{request.id}"):
         return reply(False, "话题卡没有发出去，没有开话题；可以稍后再开。")
     root = record["root_message_id"]
     event = {"chat_id": chat, "message_id": root, "root_id": root}
@@ -1234,6 +1234,20 @@ def _place(env, request, path, record, chat, token):
         claim_area_root(env.state_dir, chat, record["area_root"])
         record["root_message_id"] = record["area_root"]
         save(path, record)
+
+
+def open_topic_root(env, path, record, chat, title, config, token, *, local_root="") -> bool:
+    """Allocate a topic's root message ID: send a Feishu topic card when Feishu is enabled for ``chat``,
+    otherwise assign a deterministic local root ID without calling Feishu."""
+    if record.get("root_message_id"):
+        return True
+    access = getattr(getattr(env, "runtime", None), "access", None)
+    if access is not None and not access.feishu_deliverable(chat):
+        root = str(local_root or f"topic-{token}").strip()
+        record.update(card_id="", root_message_id=root)
+        save(path, record)
+        return True
+    return send_root(env, path, record, chat, title, config, token)
 
 
 def send_root(env, path, record, chat, title, config, token) -> bool:
@@ -1386,6 +1400,9 @@ def hand_line(env, ctx, chat, request, record, kind, owner, text, items, token):
     a card whose whole block opens the owner's message at its place in the chat (thread_card), as text when that place cannot be read. The card's message id is
     the request record's ``thread_message_id``: the hook under the owner's message opens the thread at it
     (app/butler/butler_reply.py hook_topics). Its key is the one the text always had, the card's that key's "-card"."""
+    access = getattr(getattr(env, "runtime", None), "access", None)
+    if access is not None and not access.feishu_deliverable(chat):
+        return
     from covey.app.turns.answer_cards import ask_url
 
     try:

@@ -177,6 +177,8 @@ def parser():
                    "auto 用本机出网网卡的公网地址")
     p.add_argument("--no-import", action="store_true", help="新装不做首次导入（默认：服务起来后在后台读这台机器最近 90 天的 "
                    "Claude Code、Codex 会话，建本机历史检索、记常用路径，docs/install.md 首次导入）")
+    p.add_argument("--no-feishu", action="store_true", help="跳过飞书应用和 lark-cli，只装纯网页模式（默认自动开启自托管网页工作台）")
+    p.add_argument("--instance-id", default="local", help="纯网页模式（--no-feishu）时的实例标识，用于状态目录 harness-<id>（默认 local）")
     return p
 
 
@@ -417,7 +419,20 @@ class Installer:
     def which(self, name):
         return shutil.which(name, path=self.env.get("PATH", ""))
 
+    def feishu_enabled(self):
+        return not bool(getattr(self.args, "no_feishu", False))
+
+    def instance_tag(self):
+        return self.app_id or str(getattr(self.args, "instance_id", "") or "local").strip() or "local"
+
     def ensure_lark_cli(self):
+        if not self.feishu_enabled():
+            self.step(2, "跳过 lark-cli（纯网页模式）")
+            self.note("已指定 --no-feishu，不安装也不检查 lark-cli")
+            if self.args.skills:
+                code, tail = self.run_logged("skills", [str(REPO_ROOT / "scripts" / "install_skills.sh")], timeout=600)
+                self.note("Skills 已同步" if code == 0 else f"Skills 同步失败（不影响安装）：{tail}")
+            return
         self.step(2, "准备 lark-cli")
         if self.which("lark-cli"):
             self.note("已有 lark-cli")
@@ -777,6 +792,12 @@ class Installer:
         self.say(f"    {after}")
 
     def feishu_app(self):
+        if not self.feishu_enabled():
+            self.step(4, "跳过飞书应用（纯网页模式）")
+            self.app_id = ""
+            self.settle_environment()
+            self.note(f"纯网页模式不建飞书应用，实例标识 {self.instance_tag()}（后续要接飞书再运行 ./install 即可）")
+            return
         self.step(4, "飞书应用（扫一次码）" if self.use_browser() else "飞书应用（手机扫码）")
         profile = self.args.profile
         python = None
@@ -946,7 +967,7 @@ class Installer:
     def web_registered(self):
         """Whether the service registered for this data root's app has the self-hosted page on (its manifest)."""
         app_id = self.app_id
-        if not app_id:
+        if not app_id and self.feishu_enabled():
             try:
                 app_id = self.app_id_of(self.args.profile)
             except (OSError, ValueError, subprocess.SubprocessError):
@@ -1006,12 +1027,14 @@ class Installer:
         if self.args.no_start:
             return
         explicit = bool(getattr(self.args, "web", False) or getattr(self.args, "web_public", None))
+        auto_web = not self.feishu_enabled() and not self.web_registered()
         folder = self.data / "web" / "app"
         wanted = getattr(self.args, "web_public", None) or ""
-        if explicit:
+        if explicit or auto_web:
             why = self.web_prerequisite()
             if why:
-                self.leftovers.append(f"网页工作台没装：{why}。装好 Node.js {WEB_NODE_MAJOR} 以上和 npm 后重新运行 ./install --web，"
+                hint = "./install --no-feishu --web" if not self.feishu_enabled() else "./install --web"
+                self.leftovers.append(f"网页工作台没装：{why}。装好 Node.js {WEB_NODE_MAJOR} 以上和 npm 后重新运行 {hint}，"
                                       f"或手动：{self.web_command(folder)}")
                 return
         else:
@@ -1021,7 +1044,7 @@ class Installer:
                               "要输入 y，默认不要：").strip().lower()
             if answer not in YES:
                 return
-        self.web_names = self.ask_web_address(wanted, question=not explicit)
+        self.web_names = self.ask_web_address(wanted, question=not (explicit or auto_web))
         self.start_web_build(folder)
 
     def spawn_web_build(self, argv, log):
@@ -1118,7 +1141,17 @@ class Installer:
         if not page:
             kept = read_json(self.data / "web" / "web.json", {})
             page = str(kept.get("page_url") or "") if isinstance(kept, dict) else ""
-        lines = [f"网页工作台：{page or f'http://127.0.0.1:{web_selfhost.port_of(environment)}/'}（用法见 docs/web.md；第一次打开在飞书私聊机器人收到确认卡，点「允许」）"]
+        url = page or f"http://127.0.0.1:{web_selfhost.port_of(environment)}/"
+        if self.feishu_enabled():
+            lines = [f"网页工作台：{url}（用法见 docs/web.md；第一次打开在飞书私聊机器人收到确认卡，点「允许」）"]
+        else:
+            lines = [f"网页工作台：{url}（纯网页模式，用法见 docs/web.md）"]
+            try:
+                pair = web_selfhost.issue_login_link(data_home=self.data, state_dir=self.service_state(), page_url=url)
+                lines.append(f"    首次免飞书登录链接（24 小时内有效、一次性）：{pair['url']}")
+            except (OSError, ValueError):
+                pass
+            lines.append("    或在浏览器打开网页后，在本机终端执行：covey web approve <8位对照码>")
         public = result.get("public")
         if public:
             ports = "、".join(str(port) for port in result.get("open_ports") or [])
@@ -1133,16 +1166,19 @@ class Installer:
     # 5, 6 --------------------------------------------------------------------------------------
 
     def service_state(self):
-        return self.data / f"harness-{self.app_id}"
+        return self.data / f"harness-{self.instance_tag()}"
 
     def fingerprint(self, config_path):
         proxy = {k: self.env[k] for k in sorted(PROXY_ENV_KEYS) if self.env.get(k)}
         # The code (REPO_ROOT) and the LARK_BRIDGE_* settings are part of it: an upgrade into another clone, or with
         # other switches, has to re-register instead of "nothing changed".
         settings = {k: v for k, v in sorted(self.env.items()) if k.startswith("LARK_BRIDGE_") and persistable(k)}
-        return {"profile": self.args.profile, "app_id": self.app_id, "workdir": str(self.workdir),
-                "harnesses": sorted(self.working + self.set_up + self.extra), "proxy": proxy, "config": str(config_path),
-                "repo": str(REPO_ROOT), "settings": settings}
+        base = {"profile": self.args.profile if self.feishu_enabled() else "", "app_id": self.app_id,
+                "workdir": str(self.workdir), "harnesses": sorted(self.working + self.set_up + self.extra),
+                "proxy": proxy, "config": str(config_path), "repo": str(REPO_ROOT), "settings": settings}
+        if not self.feishu_enabled():
+            base["instance_id"] = self.instance_tag()
+        return base
 
     def preset(self):
         """The Harness a new service's butler is preset to (``butler_preset`` of the Harnesses that worked), '' for none."""
@@ -1152,7 +1188,8 @@ class Installer:
         """A new service without a history command of its own gets the local index's (core/history_index.py, made by
         首次导入 once the service is up, start_import): its wrapper is written now and named by COVEY_HISTORY_CMD, so the
         butler's history_search answers from the first day ("not built yet" until the import is done). ``--no-import``: none."""
-        if not getattr(self, "app_id", "") or getattr(getattr(self, "args", None), "no_import", False) \
+        if (self.feishu_enabled() and not getattr(self, "app_id", "")) \
+                or getattr(getattr(self, "args", None), "no_import", False) \
                 or str(cenv.get("COVEY_HISTORY_CMD", "", self.env)).strip():
             return
         try:
@@ -1166,7 +1203,8 @@ class Installer:
         """首次导入 (core/first_import.py) in a process of its own once a new service is up: it reads this machine's own Claude
         Code and Codex sessions of the last 90 days (nothing leaves it), builds the history index and notes the 常用路径, its
         output in <state>/import/install-run.log. Only a new service, never with --no-import; a failure to start is only said."""
-        if not self.fresh or getattr(self.args, "no_import", False) or self.args.no_start or not self.app_id:
+        if not self.fresh or getattr(self.args, "no_import", False) or self.args.no_start \
+                or (self.feishu_enabled() and not self.app_id):
             return
         state = self.service_state()
         folder = first_import.folder(state)
@@ -1238,10 +1276,10 @@ class Installer:
     def registered_environment(self, app_id=""):
         """The environment the service registered for this app runs with (its manifest under <data>/bridge-services), None
         when there is none yet: a new service. ``app_id`` asks about another app than this run's (before the scan has one)."""
-        app_id = app_id or self.app_id
-        if not app_id:
+        tag = app_id or (self.app_id if self.feishu_enabled() else self.instance_tag())
+        if not tag:
             return None
-        record = read_json(manifest_path(self.data / "bridge-services", service_key(self.data / f"harness-{app_id}")), None)
+        record = read_json(manifest_path(self.data / "bridge-services", service_key(self.data / f"harness-{tag}")), None)
         environment = record.get("environment") if isinstance(record, dict) else None
         return dict(environment) if isinstance(environment, dict) else None
 
@@ -1264,7 +1302,8 @@ class Installer:
         registered = self.registered_environment()
         self.fresh = registered is None
         if registered is None:
-            self.feishu_sdk()
+            if self.feishu_enabled():
+                self.feishu_sdk()
             self.history_command()
             return
         self.keep_registered(registered)
@@ -1294,9 +1333,13 @@ class Installer:
             self.note(f"开机自启：{boot_words(self.log('service-install'))}")
         if self.fresh and self.preset():
             self.preset_butler(self.preset())
-        code, tail_boot = self.run_logged("bootstrap", [
-            str(REPO_ROOT / "scripts" / "bootstrap_harness_bridge.sh"), "--workdir", str(self.workdir),
-            "--profile", self.args.profile, "--app-id", self.app_id, "--harness-config", str(config_path)], timeout=300)
+        bootstrap_argv = [str(REPO_ROOT / "scripts" / "bootstrap_harness_bridge.sh"), "--workdir", str(self.workdir)]
+        if self.feishu_enabled():
+            bootstrap_argv += ["--profile", self.args.profile, "--app-id", self.app_id]
+        else:
+            bootstrap_argv += ["--instance-id", self.instance_tag()]
+        bootstrap_argv += ["--harness-config", str(config_path)]
+        code, tail_boot = self.run_logged("bootstrap", bootstrap_argv, timeout=300)
         if code != 0:
             raise Fail(f"服务没注册成功：{tail_boot}", next=f"看 {self.log('bootstrap')} 里的报错，改好后{AGAIN}")
         write_json(record, now)
@@ -1585,7 +1628,7 @@ class Installer:
             config_path = self.write_harness_config()
             home.ensure_shim(self.data, force=True)  # The ``covey`` command every Harness process finds first on PATH.
             if self.args.no_start:
-                self.say("已准备到飞书应用为止（--no-start）。")
+                self.say("已准备好，未启动服务（--no-start）。" if not self.feishu_enabled() else "已准备到飞书应用为止（--no-start）。")
             else:
                 self.start_service(config_path)
                 self.wait_ready()
@@ -1604,9 +1647,12 @@ class Installer:
             self.stop_web_build()
         for line in self.leftovers:
             self.say(f"还差：{line}")
-        if not self.args.no_start and self.app_id:
+        if not self.args.no_start and (self.app_id or not self.feishu_enabled()):
             for line in self.closing_lines():
                 self.say(line)
+        if not self.feishu_enabled():
+            self.say("\n已就绪（纯网页模式）。打开上面的网页链接开始使用；后续要接飞书渠道再运行 ./install。")
+            return 0
         name = self.app_name_of(self.args.profile) if self.app_id else ""
         bot = f"机器人「{name}」" if name else "刚建的机器人"
         if not self.waits_for_answer():

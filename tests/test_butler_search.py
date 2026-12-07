@@ -25,8 +25,12 @@ class Fixture:
     def setUp(self):
         self.state = state_dir(self)
         self.logs = []
-        self.runtime = SimpleNamespace(log=self.logs.append, shutdown=threading.Event(),
-                                       access=SimpleNamespace(owner_chat=lambda: CHAT))
+        self.runtime = SimpleNamespace(
+            log=self.logs.append, shutdown=threading.Event(),
+            access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT,
+                                   feishu_owner_chat=lambda: CHAT, feishu_deliverable=lambda c: True,
+                                   owner_id=lambda: "ou_owner"),
+        )
         self.env = ButlerEnv(self.runtime, SimpleNamespace(harnesses={}, default="claude", target=lambda *a: None),
                            None, None, state_dir=self.state, profile="unit")
         self.addCleanup(butler_search._checkpoints.clear)
@@ -134,6 +138,7 @@ class SearchTest(Fixture, unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "最多 5 条"):
             self.call("topics_search", clues=[f"词{i}" for i in range(6)])
         self.env.runtime.access.owner_chat = lambda: None
+        self.env.runtime.access.owner_space = lambda: None
         self.assertFalse(self.call("topics_search", clues=["清单"])["ok"])
 
     def test_clues(self):

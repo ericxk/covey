@@ -391,6 +391,9 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
     log = getattr(getattr(delivery, "runtime", None), "log", None)
     outcome = None
     try:
+        access = getattr(getattr(delivery, "runtime", None), "access", None)
+        if access is not None and not access.feishu_deliverable(job_field(job, "chat_id")):
+            return None
         if not turn_source.behavior(job).own_delivery:
             return None  # A 协作 ask's turn: its answer is its collaboration's, never the top level's.
         state_dir = delivery.ctx.state_dir

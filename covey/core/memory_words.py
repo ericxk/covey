@@ -26,10 +26,11 @@ import re
 from pathlib import Path
 from typing import NamedTuple
 
-from covey.core import look, memory, memstore, web_sync
+from covey.core import look, memory, memstore, owner_identity, web_sync
 from covey.core.state import read_object
 
 OWNER_CHAT = "owner-chat.json"  # app/access.py OWNER_CHAT: the owner's private chat with the bot.
+OWNER_IDENTITY = owner_identity.FILE_NAME
 SHOWN_CHARS = 32  # Characters of a title shown in place of its code.
 ANSWER_MIN = 4  # A decision's answer shorter than this ("是", "A") is shown after its question.
 TEXT_MAX = 200_000  # A longer text is left as it is.
@@ -144,23 +145,40 @@ def memory_url() -> str:
 
 
 def owner_chat(state_dir) -> str:
-    """The owner's private chat with the bot as owner-chat.json says ('' without it), read again only when its stat changed."""
-    path = Path(state_dir) / OWNER_CHAT
-    try:
-        stat = path.stat()
-        stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-    except (OSError, TypeError):
+    """The owner's primary space as owner-identity.json or owner-chat.json says ('' without either), stat-cached."""
+    base = Path(state_dir)
+    id_path = base / OWNER_IDENTITY
+    chat_path = base / OWNER_CHAT
+    stamps = []
+    for path in (id_path, chat_path):
+        try:
+            st = path.stat()
+            stamps.append((st.st_ino, st.st_mtime_ns, st.st_size))
+        except (OSError, TypeError):
+            stamps.append(None)
+    stamp = (stamps[0], stamps[1])
+    if stamp == (None, None):
         return ""
-    kept = _owner.get(str(path))
+    key = str(base)
+    kept = _owner.get(key)
     if kept is not None and kept[0] == stamp:
         return kept[1]
-    try:
-        chat = read_object(path).get("chat_id")
-    except Exception:  # noqa: BLE001 - not known: nothing is changed
-        return ""
-    chat = chat if isinstance(chat, str) else ""
-    _owner[str(path)] = (stamp, chat)
-    return chat
+    space = ""
+    if stamps[0] is not None:
+        try:
+            parsed = owner_identity.parse_identity(read_object(id_path))
+            if parsed is not None:
+                space = parsed.primary_space
+        except Exception:  # noqa: BLE001 - not known: fall back to legacy file
+            space = ""
+    if not space and stamps[1] is not None:
+        try:
+            raw = read_object(chat_path).get("chat_id")
+            space = raw if isinstance(raw, str) else ""
+        except Exception:  # noqa: BLE001 - not known: nothing is changed
+            space = ""
+    _owner[key] = (stamp, space)
+    return space
 
 
 def _cjk(char: str) -> bool:

@@ -566,7 +566,7 @@ class ButlerVisibilityAndTriageTest(Held):
     def setUp(self):
         super().setUp()
         self.env = ButlerEnv(SimpleNamespace(log=self.logs.append, shutdown=mock.Mock(),
-                                             access=SimpleNamespace(owner_chat=lambda: CHAT)),
+                                             access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT)),
                              SimpleNamespace(harnesses={}, default="claude", target=lambda *a: None),
                              None, None, state_dir=self.state, profile="unit")
         self.addCleanup(butler_search._checkpoints.clear)

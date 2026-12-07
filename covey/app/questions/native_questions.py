@@ -236,20 +236,25 @@ class NativeQuestions:
                     with rpc.control_lock:
                         self.live_control(ctx, job, record)
                 visible = question_dedup.drawn({**record, "display_pending": False})
-                # Feishu can clear unsent form values when any sibling
-                # task-card element refreshes. Keep live forms on their
-                # own stable card; activity and process pages stay live.
-                shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
+                feishu_ok = self.runtime.access.feishu_deliverable(job.chat_id)
+                if feishu_ok:
+                    # Feishu can clear unsent form values when any sibling
+                    # task-card element refreshes. Keep live forms on their
+                    # own stable card; activity and process pages stay live.
+                    shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))
+                else:
+                    shown = True
                 record = self.questions.display.commit_display(ctx, path, shown and not job.cancel_event.is_set())
                 upsert_job_record(ctx.state_dir, job.message_id, question_delivery_ok=not record["display_pending"])
             return
         if pause_question:
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
             return
-        self.cards.close_streaming_reply(ctx, job.progress) if job.progress else None
-        drawn = question_dedup.drawn(record)
-        if not self.cards.set_task_element(ctx, job, question_element(memory_words.question_view(drawn, ctx.state_dir))):
-            self.questions.publish_question_card(ctx, record, **({"visible": drawn} if drawn is not record else {}))
+        if self.runtime.access.feishu_deliverable(job.chat_id):
+            self.cards.close_streaming_reply(ctx, job.progress) if job.progress else None
+            drawn = question_dedup.drawn(record)
+            if not self.cards.set_task_element(ctx, job, question_element(memory_words.question_view(drawn, ctx.state_dir))):
+                self.questions.publish_question_card(ctx, record, **({"visible": drawn} if drawn is not record else {}))
         if record["blocking"] and rpc is not None and not getattr(rpc, "native_blocking_questions", False):
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
 

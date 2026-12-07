@@ -8,6 +8,7 @@ from covey.cards.relay_card import STOPPED
 from covey.core.loops import every
 from covey.core import recovery
 from covey.core.recovery import classify, needs_question
+from covey.core.store import directory_store, update_question
 from covey.core.topics import read_topic
 
 
@@ -50,12 +51,48 @@ def due(record, now):
                 or record.get('outbox_next_at', 0) > now)
 
 
+def settle_web_only(gateway, ctx, record, *, now=None) -> None:
+    """Complete a pure-web authorized reply or paused question without entering Feishu redelivery retries."""
+    state = ctx.state_dir
+    key = record["key"]
+    paused = bool(record.get("paused_question_delivery"))
+    want_question = paused or needs_question(record)
+    if want_question:
+        for path, saved in directory_store(state / "questions").query(job_id=record.get("job_id")):
+            if saved.get("topic_id") != record.get("topic_id") or saved.get("chat_id") != record.get("chat_id"):
+                continue
+            update_question(
+                path,
+                lambda current: {**current, "body_delivery_confirmed": True, "display_pending": False},
+                expected={"pending"},
+            )
+    final_status = "waiting_user" if want_question else (record.get("execution_status") or "done")
+    upsert_job_record(
+        state,
+        key,
+        delivery_ok=True,
+        status=final_status,
+        **({"question_delivery_ok": True} if want_question else {}),
+    )
+    record_attempt(state, key, None, delivered=True, now=now)
+    web_sync = getattr(gateway, "web_sync", None) if "web_sync" in getattr(gateway, "__dict__", {}) else None
+    if web_sync is not None and record.get("topic_id"):
+        try:
+            web_sync.task_ended(record["topic_id"])
+        except Exception as exc:  # noqa: BLE001 - best-effort sync wake
+            gateway.runtime.log(f"web sync wake after pure-web settle failed: {type(exc).__name__}")
+
+
 def tick(gateway, ctx, *, now=None):
     now = time.time() if now is None else now
     for record in select_job_records(ctx.state_dir, lambda record: due(record, now), log=gateway.runtime.log):
         paused = bool(record.get('paused_question_delivery'))
         if gateway.runtime.jobs.settling(record.get('message_id')):
             continue  # The first sender still owns this result.
+        access = getattr(gateway.runtime, 'access', None)
+        if access is not None and not access.feishu_deliverable(record.get('chat_id', '')):
+            settle_web_only(gateway, ctx, record, now=now)
+            continue
         backend = record.get('backend')
         owner = gateway.apps.get(backend)
         if owner is None:
@@ -89,6 +126,9 @@ def relay_stale(gateway, ctx):
     from covey.core import butler
 
     try:
+        access = getattr(gateway.runtime, "access", None)
+        if access is not None and not access.channel_enabled("feishu"):
+            return
         if not butler.available():
             return
         send = relay_send.messenger_send(gateway.messenger, ctx.profile, gateway.voice)

@@ -38,8 +38,13 @@ NOW = time.time()
 
 def runtime(chat=CHAT, logs=None):
     logs = [] if logs is None else logs
-    return SimpleNamespace(log=logs.append, access=SimpleNamespace(owner_chat=lambda: chat),
-                           shutdown=threading.Event())
+    return SimpleNamespace(
+        log=logs.append,
+        access=SimpleNamespace(owner_chat=lambda: chat, owner_space=lambda: chat,
+                               feishu_owner_chat=lambda: chat, feishu_deliverable=lambda c: True,
+                               owner_id=lambda: "ou_owner"),
+        shutdown=threading.Event(),
+    )
 
 
 def make_env(state, *, chat=CHAT, logs=None, topics=None):

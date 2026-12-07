@@ -1,4 +1,4 @@
-"""The Bridge: one Feishu ingress, immutable topic routes, one app per Harness.
+"""The Bridge: channel-agnostic core, optional Feishu ingress, immutable topic routes, one app per Harness.
 
 UnifiedBridgeApp is the composition root. It builds the process-wide Runtime and
 Messenger, one Harness and one BridgeApp for each roster entry, and the card
@@ -12,6 +12,7 @@ the Bridge uses (``PARTS``) are built, and their modules imported, on first use,
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import os
 from pathlib import Path
 import signal
@@ -21,9 +22,11 @@ import threading
 import time
 from typing import Any
 
-from covey.core import env as cenv
+from covey.core import env as cenv, owner_identity, paths, plugin_store
 from covey.app import old_paths
 from covey.app.app import BridgeApp
+from covey.app.channels.registry import ChannelRegistry
+from covey.core.plugin_inject import PluginStaticView
 from covey.app.panels import auto_upgrade, quota_return
 from covey.app.turns import auto_retry, limit_notice, live, policy_retry
 from covey.app.availability import watch as watch_availability
@@ -142,6 +145,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'batch_switch',
              'first_import')
 
+    # Feishu-only panels and consumers whose background threads stay off when Feishu is not configured.
+    FEISHU_ONLY_FEATURES = ('proxy', 'overview', 'topic_seen', 'digest', 'app_setup', 'welcome', 'first_import',
+                            'dispatch_cards', 'project_cards', 'project_slash', 'source_watch')
+
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
         self.runtime = Runtime(script_path=script_path)
         self.messenger = Messenger(self.runtime.log)
@@ -164,11 +171,15 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         # As the Harnesses were when the Bridge was built: build_context drops the ones a bot does not enable.
         self.titles = {name: h.spec.title for name, h in self.harnesses.items()}
         self.butler_paths = None  # (state directory, profile) for the butler's tools, set by build_context
+        self.task_runner = bool(task_runner)
+        self.channels = ChannelRegistry()
+        self.runtime.channels = self.channels
+        self.plugin_manager = None
+        self.feishu_channel = None
         self.parts_lock = threading.RLock()
         if task_runner:
-            # The enabled extensions' feature objects take what the Bridge hands them (runtime, messenger, voice),
-            # and a broken one fails here, as it did before.
-            self.extension_features = extensions.features(self)
+            # Task runners skip resident extension features and resident plugins; they use PluginStaticView only.
+            self.extension_features = ()
         else:
             self._build_parts()
 
@@ -478,22 +489,28 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             # Read meanwhile: the recovery below reads every job and question record.
             warm_records(ctx.state_dir, then=hub.follow if hub is not None else None)
             self.butler.settle(ctx, self.runtime.log)  # An idle compaction the last Bridge left (app/butler/butler.py).
-            self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/panels/welcome.py).
             if butler_settings.desk_topics_left(ctx.state_dir):  # Retired (docs/butler.md 会话).
                 self.runtime.log(butler_settings.DESK_TOPICS_RETIRED)
-            from covey.feishu.sdk import enabled, lark_cli_direct
-            lark_cli_direct(ctx.profile, self.runtime.log)  # Before any child starts: they inherit it (S48).
-            if enabled():
-                try:
-                    from covey.feishu.sdk import client
-                    # Import and credentials here, before card clicks are taken (a task runner builds it on a thread
-                    # instead: feishu/sdk.py warm_sdk); its connection and token beside (S48).
-                    threading.Thread(target=client(ctx.profile).warm, daemon=True, name=background.WARMUP).start()
-                except (OSError, ValueError, ImportError):
-                    self.runtime.log('CardKit SDK warmup unavailable; CLI remains available')
-            self.start_intake(ctx, connect=False)  # Its modules imported meanwhile, on its own thread.
-            self.init_target(ctx)
-            self.start_intake(ctx)  # Events come in from here; handled once the workers start (below).
+            self._start_plugins(ctx)
+            if self.runtime.feishu_enabled:
+                self.welcome.settle(ctx)  # Whether this deployment gets its welcome card, once (app/panels/welcome.py).
+                from covey.feishu.sdk import enabled, lark_cli_direct
+                lark_cli_direct(ctx.profile, self.runtime.log)  # Before any child starts: they inherit it (S48).
+                if enabled():
+                    try:
+                        from covey.feishu.sdk import client
+                        # Import and credentials here, before card clicks are taken (a task runner builds it on a thread
+                        # instead: feishu/sdk.py warm_sdk); its connection and token beside (S48).
+                        threading.Thread(target=client(ctx.profile).warm, daemon=True, name=background.WARMUP).start()
+                    except (OSError, ValueError, ImportError):
+                        self.runtime.log('CardKit SDK warmup unavailable; CLI remains available')
+                self.start_intake(ctx, connect=False)  # Its modules imported meanwhile, on its own thread.
+                self.init_target(ctx)
+                self.start_intake(ctx)  # Events come in from here; handled once the workers start (below).
+                self._register_feishu_channel(ctx)
+            else:
+                self.init_local_target(ctx)
+                self.runtime.connection_health = {'status': 'none'}
             self.harnesses[self.topics.default].ensure_started(ctx)  # The first job does not check again.
             self.log_startup(ctx)
             self.runtime.jobs.counter = max_job_id(ctx.state_dir)
@@ -534,6 +551,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.owner, self.expected_app_id = args.owner, args.app_id
         self.pairing_file = args.pairing_file
         self.runtime.state_dir = ctx.state_dir
+        self.runtime.feishu_enabled = bool((ctx.profile or '').strip() or self.expected_app_id or self.pairing_file)
+        data_root = paths.data_home() if cenv.get('COVEY_DATA_HOME', '').strip() else ctx.state_dir.parent
+        self.runtime.plugins = PluginStaticView(plugin_store.PluginPaths(data_root, ctx.state_dir))
+        if not self.runtime.feishu_enabled:
+            ctx = dataclasses.replace(ctx, channel='web')
+            self.argument_harness.context = ctx
         self.runtime.access.spaces, notes = spaces.parse(config)  # core/spaces.py: the ``spaces`` section.
         for note in notes:
             self.runtime.log(note)
@@ -560,6 +583,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             parsed = harness.build_parser().parse_args(options + ['--state-dir', str(ctx.state_dir),
                      '--workdir', str(ctx.default_workdir), '--profile', ctx.profile or ''])
             harness.context = harness.build_context(parsed)
+            if not self.runtime.feishu_enabled:
+                harness.context = dataclasses.replace(harness.context, channel='web')
         for name in names:
             first = models_first(config, name)
             if first:
@@ -600,6 +625,40 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         save = {'app_id': actual, 'owner': owner, 'profile': ctx.profile, 'schema_version': 1,
                 **({'bot_open_id': bot_open_id} if bot_open_id else {}), **({'owner_name': name} if name else {})}
         write_json(path, save)
+        if owner and (ctx.state_dir / owner_identity.FILE_NAME).exists():
+            owner_identity.bind_channel_actor(ctx.state_dir, 'feishu', owner)
+            self.runtime.access.files.pop(owner_identity.FILE_NAME, None)
+
+    def init_local_target(self, ctx):
+        """Initialize logical owner identity and primary space without Feishu or lark-cli."""
+        ident = owner_identity.ensure_local_identity(ctx.state_dir)
+        self.runtime.owner_open_id = ident.owner_id
+        self.runtime.access.files.pop(owner_identity.FILE_NAME, None)
+
+    def _start_plugins(self, ctx) -> None:
+        """Attach PluginManager and start enabled on_startup plugins asynchronously."""
+        if self.task_runner:
+            return
+        from covey.app.plugins.manager import PluginManager
+        data_root = paths.data_home() if cenv.get('COVEY_DATA_HOME', '').strip() else ctx.state_dir.parent
+        self.plugin_manager = PluginManager(plugin_store.PluginPaths(data_root, ctx.state_dir))
+        self.runtime.plugins = self.plugin_manager
+        try:
+            self.plugin_manager.start(background=True)
+        except Exception as exc:  # noqa: BLE001 - plugin failure must not block Bridge startup
+            self.runtime.log(f"plugin manager start failed: {type(exc).__name__}: {exc}")
+
+    def _register_feishu_channel(self, ctx) -> None:
+        """Register the built-in FeishuOfficialChannel on ChannelRegistry when Feishu is enabled."""
+        from covey.app.channels.feishu_official import FeishuOfficialChannel
+        self.feishu_channel = FeishuOfficialChannel(
+            self.messenger,
+            profile=ctx.profile,
+            voice=self.voice,
+            account_id=self.expected_app_id or ctx.profile or '',
+        )
+        self.channels.register(self.feishu_channel, priority=100)
+        self.feishu_channel.start(lambda _ev: None)
 
     def bot_open_id(self, ctx):
         """This bot's open_id from Feishu: group messages count only when they @ it. '' when unread
@@ -615,13 +674,28 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
 
     def worker_targets(self):
         """The Bridge's worker threads: (name, target), each target run as ``target(ctx)``."""
-        return [('scheduler', self.reply_worker_loop), ('cards', self.card_action_loop), ('menu', self.menu_loop),
-                ('maintenance', self.maintenance_target), ('connections', self.connections_target),
-                ('availability', lambda ctx: watch_availability(self, ctx)),
-                ('outbox', lambda ctx: run_outbox(self, ctx, *OUTBOX_STEPS)),
-                ('policy', lambda ctx: run_policy_guard(self, ctx)),
-                *(thread for feature in self.features for thread in getattr(feature, 'threads', tuple)()),
-                *self.group_menu.threads(), *self.group_boards.threads(), *auto_upgrade.targets(self)]
+        feishu = bool(self.runtime.feishu_enabled)
+        core_threads = [('scheduler', self.reply_worker_loop)]
+        if feishu:
+            core_threads += [('cards', self.card_action_loop), ('menu', self.menu_loop)]
+        core_threads.append(('maintenance', self.maintenance_target))
+        if feishu:
+            core_threads.append(('connections', self.connections_target))
+        core_threads += [
+            ('availability', lambda ctx: watch_availability(self, ctx)),
+            ('outbox', lambda ctx: run_outbox(self, ctx, *OUTBOX_STEPS)),
+            ('policy', lambda ctx: run_policy_guard(self, ctx)),
+        ]
+        feishu_only = ({getattr(self, name) for name in self.FEISHU_ONLY_FEATURES if name in self.__dict__}
+                       if not feishu else set())
+        feature_threads = [
+            thread
+            for feature in self.features
+            if feature not in feishu_only
+            for thread in getattr(feature, 'threads', tuple)()
+        ]
+        group_threads = [*self.group_menu.threads(), *self.group_boards.threads()] if feishu else []
+        return [*core_threads, *feature_threads, *group_threads, *auto_upgrade.targets(self)]
 
     def maintenance_target(self, ctx):
         """The maintenance thread. Its modules are imported when the thread starts, not when the targets are listed:
@@ -650,8 +724,11 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
 
     def log_startup(self, ctx):
         default = self.apps[self.topics.default]
-        self.runtime.log(f"profile={ctx.profile or 'default'} active_workspace={ctx.workspace_name} workdir={ctx.workdir}")
-        self.runtime.log("conversation_mode=topic (one Feishu topic per Harness session)")
+        self.runtime.log(f"profile={ctx.profile or 'none'} active_workspace={ctx.workspace_name} workdir={ctx.workdir}")
+        self.runtime.log("conversation_mode=topic (one Feishu topic per Harness session)"
+                         if self.runtime.feishu_enabled else "conversation_mode=topic (channel-agnostic local core)")
+        enabled_channels = ','.join(c.channel_id for c in self.channels.list_channels()) or 'web-only'
+        self.runtime.log(f"channels_enabled={enabled_channels}")
         from covey.core.ignored_env import ignored_env
         from covey.app.launch_models import start_catalog_refresh
         from covey.app.launch import model_usage
@@ -668,7 +745,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         for line in default.backend.startup_lines(ctx):
             self.runtime.log(line)
         self.runtime.log(f"sessions_dir={ctx.sessions_dir} (exists={ctx.sessions_dir.exists()})")
-        self.runtime.log(f"target open_id={self.runtime.owner_open_id or '(will learn from first message)'}")
+        self.runtime.log(f"target open_id={self.runtime.access.owner_id() or '(will learn from first message)'}")
+        self.runtime.log(f"primary_space={self.runtime.access.owner_space() or '(unbound)'}")
         self.runtime.log(f"history={ctx.history_path}")
         self.runtime.log(f"session_path={ctx.session_path}")
         self.runtime.log(f"state_dir={ctx.state_dir}")
@@ -706,7 +784,19 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             intake.wait_connected(INTAKE_WAIT_SECONDS)
 
     def consume_loop(self, ctx: BridgeContext) -> None:
-        self.consume_events(ctx, MESSAGE_EVENT_KEY, self.handle_event)
+        if not self.runtime.feishu_enabled:
+            self.runtime.shutdown.wait()
+            return
+        feishu_thread = supervised(
+            self.runtime,
+            'feishu-messages',
+            lambda c: self.consume_events(c, MESSAGE_EVENT_KEY, self.handle_event),
+            ctx,
+        )
+        try:
+            self.runtime.shutdown.wait()
+        finally:
+            feishu_thread.join(timeout=5)
 
     def card_action_loop(self, ctx: BridgeContext) -> None:
         if self.card_lanes is None:
@@ -726,6 +816,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         for name in ('revisits', 'schedules'):  # 条件回看's and 条件触发's checks still running (their close).
             if name in self.__dict__:
                 self.__dict__[name].close()
+        self.channels.stop_all()
+        if self.plugin_manager is not None:
+            try:
+                self.plugin_manager.close()
+            except Exception as exc:  # noqa: BLE001 - continue stopping remaining children
+                self.runtime.log(f"plugin manager close failed: {type(exc).__name__}")
         stop_processes([(sub.stop_label, self.event_procs.get(key)) for key, sub in SUBSCRIPTIONS.items()],
                        self.runtime.log)
         ws_intake.stop()  # The SDK connection of COVEY_EVENT_TRANSPORT=sdk; nothing when this process opened none.

@@ -136,8 +136,7 @@ def doc_buttons() -> set:
 # G3 -------------------------------------------------------------------------------------------------------------------
 REF = re.compile(r"(?:点击?|点开|点一下)\s*[“「]([^”」\n]{1,16})[”」]")
 BUTTON_EXEMPT = (  # (where: a path or a sample's prefix, the name, why)
-    ("covey/app/web/web_login.py", "用飞书登录", "a button of the web page's login screen, not of a card"),
-    ("covey/cards/web_login.py", "用飞书登录", "the same"),
+    ("covey/cards/web_login.py", "用飞书登录", "a button of the web page's login screen, not of a card"),
     ("covey/service/web_selfhost.py", "用飞书登录", "the same"),
     ("web_login.", "用飞书登录", "the same"),
     ("covey/app/butler/butler_knowledge.py", "改记进记忆", "a button of the web page's 待审核"),

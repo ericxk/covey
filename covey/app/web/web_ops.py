@@ -287,9 +287,11 @@ class Ops:
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
-            chat = self.runtime.access.owner_chat()
+            chat = self.runtime.access.owner_space()
             if not chat:
-                raise ValueError("Covey 还不知道你的私聊，先在飞书里和机器人说句话")
+                raise ValueError("Covey 还不知道你的私聊，先在飞书里和机器人说句话"
+                                 if self.runtime.access.channel_enabled("feishu")
+                                 else "Covey 还没初始化主空间，请先启动服务")
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             chat = self.chat_for(Path(self.env.state_dir), chat, kind, row)
             return DONE, handler(Path(self.env.state_dir), chat, row, payload) or "已执行"
@@ -388,7 +390,7 @@ class Ops:
             avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
         op_id = str(row.get("op_id") or "").strip()
         message = PREFIX + op_id
-        owner = self.runtime.owner_open_id or ""
+        owner = self.runtime.access.owner_id()
         remember_topic_message(state, topic, chat, message)
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if where.topic_id != topic:
@@ -397,7 +399,7 @@ class Ops:
 
         project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
-        prompt = text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + text
+        prompt = text if chat == self.runtime.access.owner_space() else "发送者：用户\n\n" + text
         steering = app.steering
         # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
         live = target_live if target_live is not None else supplement_target_of(
@@ -598,7 +600,7 @@ class Ops:
         topic = str(row.get("topic_key") or "")
         if is_butler_root(topic, chat):
             raise ValueError("管家的配置在设置的「模型」里改")
-        if not self.runtime.access.is_owner(self.runtime.owner_open_id or ""):
+        if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能换配置")
         return web_switch.switch(self.env, row.get("op_id"), chat, topic, payload)
 
@@ -617,7 +619,7 @@ class Ops:
     def tell_butler(self, chat, row, text) -> str:
         """``text`` as the owner's message at the top level of the private chat (``hear``); the butler's route is the one a Feishu
         message takes. ValueError (said to the page) when the butler is off or cannot take it."""
-        owner = self.runtime.owner_open_id or ""
+        owner = self.runtime.access.owner_id()
         if self.hear is None or not owner:
             raise ValueError("管家现在收不了网页上的话")
         message = PREFIX + str(row.get("op_id"))
@@ -632,7 +634,7 @@ class Ops:
     def web_by(self, row):
         """The AnswerBy (app/answers.py) of an answer given on the web page: the owner's (the page is his), through the web,
         its op id the message it came in by (WAVE12 C2)."""
-        return AnswerBy(party=turn_source.PARTY_OWNER, channel=WEB, open_id=self.runtime.owner_open_id or "",
+        return AnswerBy(party=turn_source.PARTY_OWNER, channel=WEB, open_id=self.runtime.access.owner_id(),
                         message_id=PREFIX + str(row.get("op_id")))
 
     def answer_with_words(self, state, chat, topic, row, text, attachments="") -> str:
@@ -696,7 +698,8 @@ class Ops:
             raise ValueError("这个问题还在专项负责人手上，到时间会转给你")
         topic = str(record.get("topic_id") or topic)
         if is_butler_root(topic, chat):
-            raise ValueError("管家的问题请在飞书里回答")
+            raise ValueError("管家的问题请在飞书里回答" if self.runtime.access.feishu_deliverable(chat)
+                             else "管家的问题请直接在大厅对话中回复")
         app, ctx = self.topic(state, chat, topic)
         note = payload.get("note")
         note = str(note).strip() if isinstance(note, str) else ""
@@ -733,7 +736,8 @@ class Ops:
         more and was not set aside is refused as an answer to it is (``settled``)."""
         token, topic = str(record.get("token") or ""), str(record.get("topic_id") or "")
         if is_butler_root(topic, chat):
-            raise ValueError("管家的问题请在飞书里处理")
+            raise ValueError("管家的问题请在飞书里处理" if self.runtime.access.feishu_deliverable(chat)
+                             else "管家的问题请直接在大厅对话中处理")
         status = record.get("status", "pending")
         if restore and status == "pending":
             return "这组题已经在等你了"
@@ -752,7 +756,7 @@ class Ops:
                     return self.settled(state, latest, {})
                 return "这组题已经在等你了"
             return "已撤销：这组题回到“等你”"
-        if not app.questions.set_aside(ctx, chat, token, event, by=self.runtime.owner_open_id or ""):
+        if not app.questions.set_aside(ctx, chat, token, event, by=self.runtime.access.owner_id()):
             return "这组题已经先不管了"
         return "先不管了：每题记为不回答，话题下一轮开始时告诉模型；在那之前可以撤销"
 
@@ -792,7 +796,7 @@ class Ops:
         """A new topic with the choices made on the page (app/web/web_launch.py launch), the owner's only (app/access.py
         ``is_owner``); ``done`` says 已开 T23「…」：直接开工."""
         from covey.app.web import web_launch
-        if not self.runtime.access.is_owner(self.runtime.owner_open_id or ""):
+        if not self.runtime.access.is_owner(self.runtime.access.owner_id()):
             raise ValueError("只有机器人的使用者能开话题")
         op_id = row.get("op_id")
         answer = web_launch.launch(self.env, op_id, chat, payload, fetch=self.fetch)
@@ -821,7 +825,7 @@ class Ops:
         data = read_object(topic_file(state, topic))
         if not data or data.get("chat_id") != chat:
             raise ValueError("这个话题不认识，或不在你的私聊里")
-        if chat != self.runtime.access.owner_chat():
+        if chat != self.runtime.access.owner_space():
             # A group's topic (data contract v61): a group keeps no board record of its own (app/panels/pins.py record_path would
             # be the private chat's), so it is kept in the group's record, which the page's reading of the group's board leaves out.
             before = spaces.read_space(state, chat).get("dismissed") or {}
@@ -849,7 +853,7 @@ class Ops:
         """置顶 on the page (v59, core/topic_pins.py): ``payload.pinned`` pins or unpins the owner's topic, ``payload.at`` (an unpin's
         撤销) puts it back where it was. Only the owner's own topics of his private chat: not the butler's, a project's lead, a 代答
         topic or a retired one. Failed when ``chat`` has LIMIT pinned already."""
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能置顶话题")
         topic = str(row.get("topic_key") or "")
         pinned = payload.get("pinned")
@@ -877,7 +881,7 @@ class Ops:
         """取回 on the page (v68): the owner's topic older than TOPIC_DAYS, which the page lists only in its 历史话题目录, is kept on the
         page FETCH_DAYS from now (core/web_sync.py fetch) and built at once (the op's touch, app/web/web_sync.py). Only a topic of
         ``chat`` (his private chat, or the group it is in) that is not a 代答 one."""
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能取回话题")
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):
@@ -893,7 +897,7 @@ class Ops:
 
     def steps_fetch(self, state, chat, row, payload) -> str:
         """Full steps and progress notes of one turn (data contract v70 ``steps_fetch``): read-only on-demand lookup."""
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能查看完整步骤")
         topic = str(row.get("topic_key") or "")
         job_id = str(payload.get("job_id") or "").strip()
@@ -943,8 +947,10 @@ class Ops:
 
     def share_doc(self, state, chat, row, payload) -> str:
         """Export selected conversation content to a Feishu cloud document (data contract v71 ``share_doc``)."""
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能导出飞书文档")
+        if not self.runtime.access.channel_enabled("feishu"):
+            raise ValueError("当前未启用飞书通道，无法导出飞书云文档")
         raw_title = " ".join(str(payload.get("title") or "").split())
         title = raw_title[:99] + "…" if len(raw_title) > 100 else raw_title
         markdown = str(payload.get("markdown") or "").strip()
@@ -954,7 +960,7 @@ class Ops:
             raise ValueError("导出内容太长（最多 200 KB），请减少勾选的轮次")
         exported = reply_docs.export_markdown_doc(
             state, getattr(self.env, "profile", ""), markdown, title=title or "Covey 对话分享", log=self.runtime.log,
-            owner=(self.runtime.owner_open_id or "", self.runtime.access.owner_chat() or ""),
+            owner=(self.runtime.access.owner_id(), self.runtime.access.feishu_owner_chat()),
         )
         self._set_op_data(str(row.get("op_id") or ""), exported)
         return f"已生成飞书文档：{exported['title']}"
@@ -965,7 +971,7 @@ class Ops:
         """改名 on the page (v60, core/topics.py set_topic_title): ``payload.title`` names the owner's topic, "" gives it back its
         own title. Only the owner's own topics of his private chat: not the butler's or a project's lead (a project is renamed
         on its card)."""
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能给话题改名")
         topic = str(row.get("topic_key") or "")
         title = payload.get("title")
@@ -991,14 +997,14 @@ class Ops:
 
     def topic_move(self, state, chat, row, payload) -> str:
         """Move an ordinary private-chat topic into/between projects or out to independent (v66, app/project/project_members.py move_topic)."""
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能调整话题归属")
         if not projects.enabled():
             raise ValueError("专项功能未开启，无法调整话题归属")
         topic = str(row.get("topic_key") or "")
         if not TOPIC_ID.fullmatch(topic):
             raise ValueError("没有话题编号")
-        owner_chat = self.runtime.access.owner_chat()
+        owner_chat = self.runtime.access.owner_space()
         if chat != owner_chat:
             raise ValueError("群里的话题不能归入专项")
         data = read_object(topic_file(state, topic))
@@ -1069,7 +1075,7 @@ class Ops:
         if not isinstance(avatar, str) or avatar not in avatars.POOL:
             raise ValueError("这个头像不在候选里")
         pid = str(record["id"])
-        owner_chat = str(record.get("chat_id") or self.runtime.access.owner_chat() or "")
+        owner_chat = str(record.get("chat_id") or self.runtime.access.owner_space() or "")
         changed, chosen = avatars.set_lead_name(state, owner_chat, pid, avatar)
         if changed:
             self._note_projects(str(row.get("op_id") or ""), pid)
@@ -1144,7 +1150,7 @@ class Ops:
             stop_ctx = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
             action = {"kind": JOB_STOP_ACTION_KIND, "job_id": str(job.job_id), "message_id": job.message_id, "by": "web"}
             click = {"chat_id": chat, "message_id": message, "event_id": f"web-stop-{row.get('op_id')}",
-                     "operator_id": self.runtime.owner_open_id or "", "action_value": action}
+                     "operator_id": self.runtime.access.owner_id(), "action_value": action}
             if runner_ipc.forward_card_action(self.runtime, stop_ctx, click, action):
                 said.append(f"已请 #{job.job_id} 停下")
             else:
@@ -1157,12 +1163,12 @@ class Ops:
                 said.append(f"后面还有 {later} 条排着的消息会接着做")
         if waiting:
             from covey.app import binding
-            private = chat == self.runtime.access.owner_chat()  # A group's cards say who stopped it (data contract v61).
+            private = chat == self.runtime.access.owner_space()  # A group's cards say who stopped it (data contract v61).
             binding.retire_open_questions(self.env.topics, app, ctx, chat, reason="web_stop" if private else "web_stop_group",
                                           job_status="cancelled", by="web", message=stop_note(state, chat, private))
             said.append("等你的题已收起")
         if starts and close_open_launches(ctx, chat, getattr(self.env, "messenger", None),
-                                          stop_note(state, chat, chat == self.runtime.access.owner_chat())):
+                                          stop_note(state, chat, chat == self.runtime.access.owner_space())):
             said.append("没开工的启动卡已收掉")
         # What would wake it later goes with the stop, as the butler's topic_stop and the lead's project_topic_stop take it
         # (app/project/project_tools.py put_off, T990): with it left, the owner's stop on the page was undone by a retry.
@@ -1247,7 +1253,7 @@ class Ops:
             full_text = "\n\n".join(part for part in (new_words, extra_block) if part)
             old_prompt = str(getattr(target, "prompt_text", "") or "")
             merged_suffix = marker + old_prompt.split(marker, 1)[1] if marker in old_prompt else ""
-            base_prompt = full_text if chat == self.runtime.access.owner_chat() else "发送者：用户\n\n" + full_text
+            base_prompt = full_text if chat == self.runtime.access.owner_space() else "发送者：用户\n\n" + full_text
             new_prompt = base_prompt + merged_suffix
             target.user_text = full_text
             target.prompt_text = new_prompt
@@ -1290,7 +1296,7 @@ class Ops:
     def login(self, state, chat, row, payload) -> str:
         if self.web_login is None:
             raise ValueError("这个 Covey 不能发网页登录确认卡")
-        return self.web_login.send(state, chat, self.env.profile, payload)
+        return self.web_login.send(state, self.runtime.access.feishu_owner_chat(), self.env.profile, payload)
 
     def recover(self, state, chat, row, payload) -> str:
         """检查并继续 (``action`` continue, and retry: 现在重试), 看原因 (diagnose), 拆小再试 (split) and 停止自动重试 (stop_auto_retry) of
@@ -1401,7 +1407,7 @@ class Ops:
 
     def settings(self, state, chat, row, payload) -> str:
         """One change on the page's 设置 (app/web/web_settings.py ``change``), as the owner app/access.py knows; the card's receipt."""
-        return self.web_settings.change(payload, self.runtime.access.is_owner(self.runtime.owner_open_id or ""),
+        return self.web_settings.change(payload, self.runtime.access.is_owner(self.runtime.access.owner_id()),
                                         op_id=str(row.get("op_id") or ""))
 
     # -- reopen ------------------------------------------------------------------------------------------------------------
@@ -1416,7 +1422,7 @@ class Ops:
         record = projects.read_record(state, pid)
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError(f"只有机器人的使用者能{what}专项")
         return record
 
@@ -1488,7 +1494,7 @@ class Ops:
             raise ValueError("没有话题编号")
         if not job_id.isdigit() or not entry_id:
             raise ValueError("没有任务编号或记忆编号")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能撤销记忆")
         app, ctx = self.topic(state, chat, topic)
         record = next((each for each in topic_job_records(state, topic, chat_id=chat) if str(each.get("job_id")) == job_id), None)
@@ -1537,7 +1543,7 @@ class Ops:
         owner; never with a topic or a project, and only with a source to read."""
         if row.get("topic_key") or row.get("project_key"):
             raise ValueError("quota_refresh 不带话题和专项")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能刷新额度")
         if not quota_watch.wanted():
             raise ValueError("未配置可用的额度来源")
@@ -1552,7 +1558,7 @@ class Ops:
         An older page's 记忆 tab (v37, no ``v``) is refused: it only read since T908 M3b."""
         if not web_memory.enabled():
             raise ValueError("记忆功能未开启")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能改记忆")
         if payload.get("v") != web_memory.V43:
             raise ValueError("这个页面版本太旧，刷新网页后到「记忆」里改")
@@ -1561,7 +1567,7 @@ class Ops:
             home = settings.home_of(settings.context()) if settings is not None else None
         except (ValueError, AttributeError, TypeError):
             home = None  # No home: an AGENTS.md 建议 is not written (core/memory_review.py says why).
-        proof = memory_proof.by_click(self.runtime.access, self.runtime.owner_open_id or "", "web")
+        proof = memory_proof.by_click(self.runtime.access, self.runtime.access.owner_id(), "web")
         try:
             done = web_memory.edit_v43(state, payload, token=web_memory.token_of(row.get("op_id")), op_id=str(row.get("op_id") or ""),
                                        home=home, proof=proof)
@@ -1587,7 +1593,7 @@ class Ops:
         set_at = payload.get("set_at")
         if isinstance(set_at, bool) or not isinstance(set_at, (int, float)) or set_at != set_at or set_at <= 0:
             raise ValueError("没有预约时刻 set_at")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能取消定时回看")
         self.topic(state, chat, topic)
         found = revisits.read(state, topic) if revisits.enabled() else {}
@@ -1615,9 +1621,9 @@ class Ops:
         bg_id = str(payload.get("bg_id") or "").strip()
         if not bg.valid_id(bg_id):
             raise ValueError("长命令编号不合法")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能停掉长命令")
-        owner = self.runtime.access.owner_chat()
+        owner = self.runtime.access.owner_space()
         if not owner or chat != owner:
             raise ValueError("只有用户私聊里的话题能停掉长命令")
         self.topic(state, chat, topic)
@@ -1639,7 +1645,7 @@ class Ops:
         extra = set(payload) - {"draft_id", "action", "text", "digest", "pick", "words"}
         if extra:
             raise ValueError(f"owner_send_act 不认识 {sorted(extra)[0]}")
-        is_owner = self.runtime.access.is_owner(self.runtime.owner_open_id or "") is True
+        is_owner = self.runtime.access.is_owner(self.runtime.access.owner_id()) is True
         if not is_owner:
             raise ValueError("只有机器人的使用者能操作代发草稿")
         _, ctx = self.topic(state, chat, topic)
@@ -1654,7 +1660,7 @@ class Ops:
             action,
             payload,
             owner=is_owner,
-            operator_id=str(self.runtime.owner_open_id or ""),
+            operator_id=self.runtime.access.owner_id(),
             op_id=str(row.get("op_id") or ""),
             chat_id=chat,
         )
@@ -1666,7 +1672,7 @@ class Ops:
     def schedule_owner(self, row, kind) -> None:
         if row.get("topic_key") or row.get("project_key"):
             raise ValueError(f"{kind} 不带话题和专项")
-        if self.runtime.access.is_owner(self.runtime.owner_open_id or "") is not True:
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能改周期任务")
 
     def schedule_save(self, state, chat, row, payload) -> str:
@@ -1701,6 +1707,8 @@ class Ops:
             avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
             return "已重新打开，负责人等你的新要求"
         if record.get("state_reason") not in projects.RESUMABLE:
-            raise ValueError("这个专项现在的停住原因不能由网页重开，请在飞书里处理")
+            raise ValueError("这个专项现在的停住原因不能由网页重开，请在飞书里处理"
+                             if self.runtime.access.feishu_deliverable(chat)
+                             else "这个专项现在的停住原因不能直接重开，请先查看停住说明")
         projects.update(state, pid, project_loop.reopen)
         return "已重新展开"

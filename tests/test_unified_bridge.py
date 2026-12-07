@@ -583,8 +583,8 @@ class TaskRunnerPartsTests(UnifiedCase):
                    'covey.app.panels.settings_hub', 'covey.app.panels.overview', 'covey.app.panels.group_menu',
                    'covey.app.panels.group_boards', 'covey.app.panels.weekly_usage', 'covey.app.launch.workspace_manager',
                    'covey.app.butler.butler_tools', 'covey.app.panels.app_setup', 'covey.app.panels.topic_seen', 'covey.app.health',
-                   'covey.app.stale', 'covey.core.maintenance', 'covey.core.migrate', 'covey.service.manager',
-                   'covey.service.boot', 'covey.feishu.connections', 'covey.core.serving', 'urllib.request')
+                   'covey.app.stale', 'covey.app.plugins.manager', 'covey.core.maintenance', 'covey.core.migrate',
+                   'covey.service.manager', 'covey.service.boot', 'covey.feishu.connections', 'covey.core.serving', 'urllib.request')
 
     def runner_bridge(self):
         from covey.app.unified import UnifiedBridgeApp
@@ -628,8 +628,11 @@ class TaskRunnerPartsTests(UnifiedCase):
         menu = runner.menu  # One use builds them all, in the Bridge's order.
         self.assertEqual(set(runner.__dict__) - before - {'extension_features'}, set(runner.PARTS) - {'extension_features'},
                          'PARTS names exactly what _build_parts sets')
-        self.assertEqual([type(f).__name__ for f in runner.features], [type(f).__name__ for f in self.app.features])
-        self.assertEqual(sorted(menu.actions), sorted(self.app.menu.actions))
+        self.assertEqual(runner.extension_features, ())
+        core_features = [f for f in self.app.features if f not in self.app.extension_features]
+        self.assertEqual([type(f).__name__ for f in runner.features], [type(f).__name__ for f in core_features])
+        ext_menu = {k for f in self.app.extension_features for k in getattr(f, 'menu_items', lambda: {})()}
+        self.assertEqual(sorted(runner.menu.actions), sorted(k for k in self.app.menu.actions if k not in ext_menu))
         self.assertEqual((runner.butler_env.state_dir, runner.butler_env.profile), (ctx.state_dir, ctx.profile or ''))
         self.assertIs(runner.menu, menu)  # Built once.
         # What build_context set before a part exists reaches it; after, it reaches the part itself.
@@ -657,6 +660,23 @@ class TaskRunnerPartsTests(UnifiedCase):
         warm_parts(runner, threading.Event(), delay=0)
         self.assertIn('features', runner.__dict__)
         warm_parts(object(), threading.Event(), delay=0)  # A failure is only a missed head start.
+
+    def test_task_runner_skips_extension_features_and_uses_static_plugin_view(self):
+        from covey.core.plugin_inject import PluginStaticView
+        from covey.app.unified import UnifiedBridgeApp
+        from support import REPO
+
+        with mock.patch('covey.core.extensions.features', side_effect=AssertionError('must not load extensions')) as ext:
+            runner, _ = self.runner_bridge()
+            self.assertEqual(runner.extension_features, ())
+            _ = runner.features
+        ext.assert_not_called()
+        self.assertIsNone(runner.plugin_manager)
+        self.assertIsInstance(runner.runtime.plugins, PluginStaticView)
+        with mock.patch('covey.core.extensions.features', return_value=()) as ext_main:
+            bridge = UnifiedBridgeApp(script_path=REPO / 'bin/covey_bridge.py', task_runner=False)
+            self.built.append(bridge)
+        ext_main.assert_called_once_with(bridge)
 
 
 if __name__ == '__main__':

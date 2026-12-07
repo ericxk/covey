@@ -86,7 +86,13 @@ class WebLogin:
         if (self.get(state_dir, request_id) or {}).get("state") not in (None, "failed"):
             return "确认卡已经发过了，没有重复发"
         if self.clock() - view["at"] > cards.VALID_SECONDS:
-            raise ValueError("这次登录请求已超过 5 分钟，没有发确认卡；请在网页上重新点“用飞书登录”")
+            raise ValueError("这次登录请求已超过 5 分钟，没有发确认卡；请在网页上重新发起登录")
+        access = getattr(self.runtime, "access", None)
+        feishu_ok = bool(chat) and (access is None or access.feishu_deliverable(chat))
+        if not feishu_ok:
+            self.put(state_dir, request_id, view=view, state="pending", message_id="")
+            self.runtime.log(f"web login pending cli approval request={request_id[:8]}")
+            return f"已登记网页登录请求（对照码 {view['code']}），请在终端运行 covey web approve {view['code']}"
         self.put(state_dir, request_id, view=view, state="sending", message_id="")  # Written before the card goes (rule 1, 6).
         sent = []
         key = self.voice.safe_key(f"web-login-{request_id}")
