@@ -392,3 +392,148 @@ test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去�
   assert.match(ov, /data-testid="topic-wait-strip"/u);
   assert.match(ov, /data-testid="topic-drawer-goal"/u);
 });
+
+test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）与侧栏方案 A 交互守卫', async () => {
+  const { TOPIC_COLORS } = await import('../client/src/cv/look.gen.ts');
+  const dcssRaw = read('cv/desktop-v3.css');
+  const dcss = dcssRaw.replace(/\/\*[\s\S]*?\*\//gu, '');
+  const dRoot = postcss.parse(dcssRaw);
+  const tokensRoot = postcss.parse(read('cv/tokens.css'));
+
+  const collectTokens = (selector) => {
+    const out = {};
+    tokensRoot.walkRules(selector, (rule) => {
+      rule.walkDecls((decl) => {
+        out[decl.prop] = decl.value.trim();
+      });
+    });
+    return out;
+  };
+  const darkTk = collectTokens('.cv');
+  const lightTk = collectTokens('.cv.light');
+
+  // 1. 禁止 desktop-v3.css 再把四处/窄轨的彩色 .a-tbadge 覆写为中性灰或透明底
+  const fourAreas = ['.hd .l1', '.nb-board', '.a-side .a-tlogo', '.br-del'];
+  const darkColorDecls = [];
+  const lightColorDecls = [];
+  const selectedDecls = [];
+  const dimDecls = [];
+
+  dRoot.walkRules((rule) => {
+    const sels = rule.selectors.map((s) => s.trim());
+    const decls = {};
+    rule.walkDecls((d) => {
+      decls[d.prop] = d.value.trim();
+    });
+
+    for (const s of sels) {
+      if (!/\.a-tbadge\b/u.test(s)) continue;
+      // 严禁窄轨或页头规则再写死中性灰盖住彩色徽章
+      if ((s.includes('.side.a-side.mini') || s.includes('.hd .l1')) && !s.includes(':not(.none)') && !s.includes('.none')) {
+        assert.notEqual(decls.color, 'var(--ink-2)', `${s} 不得写死中性灰覆盖彩色 T 号`);
+        assert.notEqual(decls.background, 'transparent', `${s} 不得洗成透明底覆盖彩色 T 号`);
+      }
+      if (s.includes('.a-tbadge:not(.none)')) {
+        assert.notEqual(decls.color, 'var(--ink-2)', `${s} 不得覆写为中性灰`);
+        assert.notEqual(decls.color, 'var(--ink-3)', `${s} 不得覆写为中性灰`);
+        assert.notEqual(decls.background, 'transparent', `${s} 不得覆写为透明底`);
+        if (s.includes('.a-tp.dim')) {
+          dimDecls.push({ s, decls });
+        } else if (s.includes('.on ')) {
+          selectedDecls.push({ s, decls });
+        } else if (s.includes('.light')) {
+          lightColorDecls.push({ s, decls });
+        } else {
+          darkColorDecls.push({ s, decls });
+        }
+      }
+    }
+  });
+
+  for (const area of fourAreas) {
+    assert.ok(darkColorDecls.some((r) => r.s.includes(area) && /var\(--tc\)/u.test(r.decls.background ?? '') && /var\(--tc\)/u.test(r.decls.color ?? '')), `深色风格 1 缺少 ${area} 的 var(--tc) 柔底彩字规则`);
+    assert.ok(lightColorDecls.some((r) => r.s.includes(area) && /var\(--tc\)/u.test(r.decls.background ?? '') && /var\(--tc\)/u.test(r.decls.color ?? '')), `浅色风格 1 缺少 ${area} 的 var(--tc) 柔底彩字规则`);
+  }
+  assert.ok(selectedDecls.some((r) => r.s.includes('.a-tp.on') && r.decls.background === 'var(--tc)' && r.decls.color === 'var(--btn-fg)'), '侧栏选中行 T 号须为实底白字');
+  assert.ok(selectedDecls.some((r) => r.s.includes('.side.a-side.mini .row.on') && r.decls.background === 'var(--tc)' && r.decls.color === 'var(--btn-fg)'), '窄轨选中行 T 号须为实底白字');
+  assert.ok(dimDecls.some((r) => r.decls.opacity === '1'), '静默/取消行 .a-tp.dim 不得压淡 T 号不透明度');
+
+  // 2. 按 desktop-v3.css 实际声明的 color-mix 百分比 + tokens.css 方案 B 底色核算全 12 色 WCAG AA (>= 4.5:1)
+  const pctOf = (val, label) => {
+    const m = /color-mix\(\s*in srgb,\s*var\(--tc\)\s+(\d+(?:\.\d+)?)%/u.exec(val ?? '');
+    assert.ok(m, `${label} 须使用纯令牌 color-mix(in srgb, var(--tc) N%, ...) 公式，实际为 ${val}`);
+    return Number(m[1]);
+  };
+  const darkBgPct = pctOf(darkColorDecls[0].decls.background, '深色柔底');
+  const darkFgPct = pctOf(darkColorDecls[0].decls.color, '深色彩字');
+  const lightBgPct = pctOf(lightColorDecls[0].decls.background, '浅色柔底');
+  const lightFgPct = pctOf(lightColorDecls[0].decls.color, '浅色彩字');
+
+  const hexRgb = (hex) => [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16));
+  const mixRgb = (c1, pct, c2) => c1.map((v, i) => v * (pct / 100) + c2[i] * (1 - pct / 100));
+  const lum = (rgb) => {
+    const ch = (v) => {
+      const n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+  };
+  const ratio = (a, b) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  const darkInk = hexRgb(darkTk['--ink']);
+  const lightInk = hexRgb(lightTk['--ink']);
+  const btnFg = hexRgb(lightTk['--btn-fg']);
+  const darkSurfaces = [
+    ['L0 侧栏', darkTk['--d-shell-bg']],
+    ['L0 悬停', darkTk['--bg-hover']],
+    ['L1 通纸', darkTk['--d-paper-bg']],
+    ['L1 悬停', darkTk['--bg-subtle']],
+  ];
+  const lightSurfaces = [
+    ['L0 侧栏', lightTk['--d-shell-bg']],
+    ['L0 悬停', lightTk['--bg-hover']],
+    ['L1 通纸', lightTk['--d-paper-bg']],
+    ['L1 悬停', lightTk['--bg-subtle']],
+  ];
+
+  for (const tcHex of TOPIC_COLORS) {
+    const tc = hexRgb(tcHex);
+    const dFg = mixRgb(tc, darkFgPct, darkInk);
+    for (const [name, baseHex] of darkSurfaces) {
+      const bg = mixRgb(tc, darkBgPct, hexRgb(baseHex));
+      const r = ratio(dFg, bg);
+      assert.ok(r >= 4.5, `深色 ${tcHex} 在 ${name}(${baseHex}) 对比度 ${r.toFixed(2)} < 4.5`);
+    }
+    const lFg = mixRgb(tc, lightFgPct, lightInk);
+    for (const [name, baseHex] of lightSurfaces) {
+      const bg = mixRgb(tc, lightBgPct, hexRgb(baseHex));
+      const r = ratio(lFg, bg);
+      assert.ok(r >= 4.5, `浅色 ${tcHex} 在 ${name}(${baseHex}) 对比度 ${r.toFixed(2)} < 4.5`);
+    }
+    const onR = ratio(btnFg, tc);
+    assert.ok(onR >= 4.5, `选中态实底白字 ${tcHex} 对比度 ${onR.toFixed(2)} < 4.5`);
+  }
+
+  // 3. 侧栏方案 A 交互与列对齐守卫
+  const side = read('cv/Sidebar.tsx');
+  assert.match(side, /className="a-st-rail"/u, 'TopicLogo 须渲染固定 12px 状态轨道 .a-st-rail');
+  assert.match(side, /data-testid="side-pin-mark"/u, '已置顶话题行须在时间左侧渲染柔和置顶微标');
+  assert.doesNotMatch(side, /side-rename-btn|side-project-rename-btn/u, '侧栏不得再渲染悬停铅笔按钮');
+  assert.doesNotMatch(side, /双击可改名|双击保留或改名/u, '侧栏提示文案不得再含双击改名字样');
+  assert.doesNotMatch(side, /startRename\(/u, '侧栏双击只转常驻签，不再走原地改名分支');
+  assert.match(side, /data-testid="side-topic-more-btn"/u);
+  assert.match(side, /data-testid="side-project-more-btn"/u);
+  assert.match(side, /data-testid="side-butler-more-btn"/u);
+  assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\(p\.key\)\}/u);
+  assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\('butler'\)\}/u);
+
+  assert.match(dcss, /\.a-side\s+\.a-tpw\.pinned\s+\.a-tp\s*\{[^}]*padding-right:\s*var\(--sp-2\)/u, '桌面侧栏须取消置顶行 28px 右偏');
+  assert.match(dcss, /\.a-side\s+\.a-st-rail\s*\{[^}]*width:\s*12px/u, '桌面侧栏状态轨道须固定 12px');
+  assert.match(dcss, /\.side\.a-side\.mini\s+\.a-tlogo\s+\.a-st-rail:empty\s*\{[^}]*display:\s*none/u, '窄轨空状态轨不得占宽占高');
+  assert.match(dcss, /\.a-side\s+\.a-chev\s*\{[^}]*width:\s*26px[^}]*height:\s*26px/u, '折叠箭头热区须扩至 26px');
+  assert.match(dcss, /\.a-side\s+\.a-tpw\s+\.a-pinb::after[\s\S]*?content:\s*none/u, '24px 实体按钮须关闭旧 a11y 伪元素，防止拦截相邻更多按钮点击');
+  assert.match(dcss, /@media\s*\(hover:\s*none\)\s*\{[\s\S]*?\.a-tpw\s+\.a-tacts[\s\S]*?\.a-grph\s+\.a-gacts/u, '触屏宽屏须保留常驻轻量更多入口');
+});

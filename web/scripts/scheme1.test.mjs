@@ -234,10 +234,15 @@ test('专项页对话优先（无冗余开关与对话态停 report）、侧栏�
   const st = readCv('Settings.tsx');
   assert.doesNotMatch(st, /settings-project-default-view/u);
   const side = readCv('Sidebar.tsx');
-  assert.match(side, /isWorkTabPreview\(tab\)/u);
-  assert.match(side, /startRename\(rid\);/u);
-  assert.match(side, /data-testid="side-rename-btn"/u);
-  assert.match(side, /data-testid="side-project-rename-btn"/u);
+  assert.doesNotMatch(side, /data-testid="side-rename-btn"|data-testid="side-project-rename-btn"/u);
+  assert.doesNotMatch(side, /startRename\(/u);
+  assert.match(side, /openWorkTabPermanent\(tab\)/u);
+  assert.match(side, /data-testid="side-topic-more-btn"/u);
+  assert.match(side, /data-testid="side-project-more-btn"/u);
+  assert.match(side, /data-testid="side-butler-more-btn"/u);
+  const sideMenu = readCv('SideMenu.tsx');
+  assert.match(sideMenu, /data-testid="side-menu-topic-rename"/u);
+  assert.match(sideMenu, /data-testid="side-menu-project-rename"/u);
   assert.match(side, /data-testid="side-loose-dropzone"/u);
   assert.match(side, /data-testid="side-drop-into-pill"/u);
   assert.match(side, /useTopicDragCls\(/u);
@@ -569,7 +574,8 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.match(readCv('Conversation.tsx'), /hl=\{isHlMatch\(hl, rt\)\}/u);
   assert.match(readCv('Waterfall.tsx'), /model\.steps\.filter\(\(s: ProcessStepItem\) => s\.slow \|\| s\.running\)/u);
   assert.match(readCv('mobile.css'), /\.mcomp-bar \.mcfg \.cfg-busy-note\{display:none\}/u);
-  assert.match(readCv('Sidebar.tsx'), /if \(canProjectRename\)/u);
+  assert.match(readCv('Sidebar.tsx'), /openWorkTabPermanent\(\{ type: 'project', key: p\.key \}\)/u);
+  assert.match(readCv('SideMenu.tsx'), /pFlags\.rename \?/u);
   const s1css = readCv('scheme1.css');
   assert.doesNotMatch(s1css, /\.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)[\s\S]{0,60}opacity:\s*0\.72/u);
   assert.doesNotMatch(s1css, /\.cv \.wt-x\s*\{[^}]*opacity:\s*0\.7/u);
@@ -1063,6 +1069,8 @@ test('管家与全部分组统一减法规则（活的全露、最近 3 条微�
   assert.match(side, /data-testid="side-collapse-all-btn"/u);
   assert.match(side, /data-testid="side-filter-active"/u);
   assert.match(side, /data-testid="side-group-more"/u);
+  assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\(p\.key\)\}/u);
+  assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\('butler'\)\}/u);
   assert.match(side, /data-testid="side-group-hide-calm"/u);
   assert.match(readCv('WorkTabBar.tsx'), /isQuickSwitchOpen\(\)/u);
   assert.doesNotMatch(readCv('ButlerPage.tsx'), /data-testid="butler-scope-toggle"/u);

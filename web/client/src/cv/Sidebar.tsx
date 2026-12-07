@@ -3,12 +3,12 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, EyeOff, Filter, Gauge, LayoutDashboard, PanelLeft, Pencil, Plus, RotateCcw, Search, Settings, X } from 'lucide-react';
+import { ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, EyeOff, Filter, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, Search, Settings, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
-import { cancelPendingGo, clearIntent, intentProps, useNavOn } from '@client/src/lib/navIntent';
-import { isMacPlatform, isWorkTabPreview, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
+import { intentProps, useNavOn } from '@client/src/lib/navIntent';
+import { isMacPlatform, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
 import { getSplitState, paneTargetId, parsePaneTarget, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, useSplitLayout, useSplitViewport } from './splitLayout';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
@@ -32,13 +32,12 @@ import { openQuestionKeys, selectProjectStatus, selectRoleActivity, selectRunnin
 import { getSearchIndex } from './searchIndex';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinTopic } from './PinBits';
-import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, startRename, stopRename, useRenaming, useSideMenuOn } from './SideMenu';
+import { SideMenu, onButlerMenu, onProjectMenu, onRowMenu, stopRename, useRenaming, useSideMenuOn, useSideMenuOpen } from './SideMenu';
 import { projectActionFlags, useActionCaps } from './actions';
 import {
   moveTopicToProject,
   ProjectRenameInput,
   RenameInput,
-  useCanRename,
   useCanTopicMove,
 } from './TitleEdit';
 import {
@@ -179,16 +178,23 @@ const isFinePointer = (): boolean =>
 /** 侧栏话题行右下角画状态点的状态：要你处理、告诉你一声和在做的（含排队）；做完、空闲、已停止不画（灰点不带信息） */
 const LOUD: ReadonlySet<ToneKey> = new Set<ToneKey>(['waiting', 'stopped', 'stuck', 'result', 'running', 'queued']);
 
-/** 话题的头像（T645，和飞书私聊区、大厅一样）：自己颜色上的 T 号；状态是右下角一个点，同专项头像上负责人的状态点 */
+/** 话题的头像：固定 12px 左侧状态轨道 + 自己颜色上的 T 号，静默行保留空轨使整栏 T 号左缘严格垂直对齐 */
 const TopicLogo: React.FC<{ n: number | null; tone: ToneKey }> = ({ n, tone }) => (
   <span className="a-tlogo">
+    <span className="a-st-rail" aria-hidden="true">
+      {LOUD.has(tone) ? <Dot tone={tone} /> : null}
+    </span>
     <TopicBadge number={n} />
-    {LOUD.has(tone) ? <Dot tone={tone} /> : null}
   </span>
 );
 
-/** 和话题头像一样宽的空位：「其余 N 个话题」「还有 N 个」的字和上面的标题对齐 */
-const LogoSpace: React.FC = () => <span className="a-tlogo a-tspace" aria-hidden="true"><span className="a-tbadge" /></span>;
+/** 和话题头像一样宽的空位：「还有 N 个」的字和上面的标题对齐 */
+const LogoSpace: React.FC = () => (
+  <span className="a-tlogo a-tspace" aria-hidden="true">
+    <span className="a-st-rail" />
+    <span className="a-tbadge" />
+  </span>
+);
 
 const onNew = (p: string): boolean => p === '/new';
 
@@ -305,13 +311,14 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
   const to: string = `/topics/${encodeURIComponent(t.key)}`;
   // 按下就亮（lib/navIntent.ts）：不等话题页画完
   const active: boolean = useNavOn((p: string) => p === to, here ? to : '');
-  // 右键菜单（SideMenu.tsx）：改名就在这一行改，置顶、新标签页、复制链接
+  // 右键与行尾更多菜单（SideMenu.tsx）：改名就在这一行改，置顶、归属调整、新标签页、复制链接
   const menuOn: boolean = useSideMenuOn() && !mini && t.kind === 'topic';
-  const canRename: boolean = useCanRename() && !mini && t.kind === 'topic';
+  const pinned: boolean = isPinned(t);
   const zoneInfo: TopicZoneInfo | null = useContext(TopicZoneCtx);
   const drag: SideDragActions | null = useContext(SideDragCtx);
   const rid: string = React.useId();
   const editing: boolean = useRenaming(rid);
+  const moreOpen: boolean = useSideMenuOpen(rid);
   const dragCls: string = useTopicDragCls(t.key, zoneInfo?.zone);
   if (editing && !mini) {
     return (
@@ -371,7 +378,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
     <Link
       to={to}
       className={`a-tp${active ? ' on' : ''}${unread ? ' unseen' : ''}${!bright && (v.cancelled || tn === 'idle') ? ' dim' : ''}${calm && !bright && !active ? ' is-calm' : ''}`}
-      title={canRename && active ? `${name}（双击保留或改名）` : name}
+      title={name}
       aria-label={unread ? `${name}（做完还没看）` : name}
       {...hoverPrefetch(qc, t.key)}
       {...ip}
@@ -380,34 +387,26 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
         ip.onClick(e);
       }}
       onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}
-      onDoubleClick={(e: React.MouseEvent) => {
-        if (!active || isWorkTabPreview(tab)) {
-          openWorkTabPermanent(tab);
-          return;
-        }
-        if (canRename) {
-          e.preventDefault();
-          e.stopPropagation();
-          cancelPendingGo();
-          clearIntent();
-          startRename(rid);
-        }
+      onDoubleClick={() => {
+        openWorkTabPermanent(tab);
       }}
     >
       <TopicLogo n={t.number} tone={tn} />
       <span className="a-tt">{t.title}</span>
-      {/* v61：群里同事开的话题，行尾写是谁（用户自己开的不写） */}
+      {pinned ? <Pin className="a-pin-mark" aria-label="已置顶" data-testid="side-pin-mark" /> : null}
+      {/* 群里同事开的话题，行尾写是谁（用户自己开的不写） */}
       {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : when ? <span className="a-tmeta">{when}</span> : null}
       {unread ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
   const hasPin: boolean = !!(pin && t.kind === 'topic');
-  const actions: boolean = hasPin || canRename;
+  const hasMore: boolean = t.kind === 'topic';
+  const actions: boolean = hasPin || hasMore;
   if (!actions && !canDrag) return row;
-  const actCls: string = hasPin && canRename ? ' has-two-acts' : actions ? ' has-one-act' : '';
+  const actCls: string = hasPin && hasMore ? ' has-two-acts' : actions ? ' has-one-act' : '';
   return (
     <div
-      className={`a-tpw${isPinned(t) ? ' pinned' : ''}${actCls}${dragCls}`}
+      className={`a-tpw${pinned ? ' pinned' : ''}${actCls}${moreOpen ? ' menu-open' : ''}${dragCls}`}
       data-topic-key={t.key}
       draggable={canDrag}
       onDragStart={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
@@ -437,23 +436,27 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, mini, 
       onDragEnd={canDrag && drag ? () => drag.end() : undefined}
     >
       {row}
-      {canRename ? (
-        <button
-          type="button"
-          className={`a-editb${hasPin ? '' : ' solo'}`}
-          aria-label="改名"
-          title="改名（或双击）"
-          data-testid="side-rename-btn"
-          onClick={(e: React.MouseEvent) => {
-            e.preventDefault();
-            e.stopPropagation();
-            startRename(rid);
-          }}
-        >
-          <Pencil aria-hidden="true" />
-        </button>
+      {actions ? (
+        <div className="a-tacts">
+          {hasPin ? <PinButton t={t} className="a-pinb" /> : null}
+          {hasMore ? (
+            <button
+              type="button"
+              className="a-moreb"
+              aria-label={`${name} 更多操作`}
+              title="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              data-testid="side-topic-more-btn"
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                onRowMenu(t, e, rid, { anchor: e.currentTarget, triggerId: rid });
+              }}
+            >
+              <MoreHorizontal aria-hidden="true" />
+            </button>
+          ) : null}
+        </div>
       ) : null}
-      {hasPin ? <PinButton t={t} className="a-pinb" /> : null}
     </div>
   );
 });
@@ -555,12 +558,13 @@ const GroupTopicList: React.FC<{
   ascending?: boolean;
   extraShown: number;
   onExpand: (next: number) => void;
+  onOpenHistory?: () => void;
   revealCalm: boolean;
   onRevealCalm: () => void;
   onHideCalm: () => void;
 }> = ({
   ordered, hotKeys, stoppedKeys, activeTopic, canPin, now, filtering, activeOnly, ascending = false,
-  extraShown, onExpand, revealCalm, onRevealCalm, onHideCalm,
+  extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
 }) => {
   if (filtering) {
     return (
@@ -617,12 +621,19 @@ const GroupTopicList: React.FC<{
         <div className="a-gfoot a-gfoot-more-row">
           <button
             type="button"
-            className="a-more a-gmore"
+            className={`a-more a-gmore${onOpenHistory ? ' is-scope-qs' : ''}`}
             data-testid="side-group-more"
-            onClick={() => onExpand(sel.nextExtra)}
+            title={onOpenHistory ? `打开范围快切，搜索本组全部 ${ordered.length} 个话题` : undefined}
+            onClick={() => (onOpenHistory ? onOpenHistory() : onExpand(sel.nextExtra))}
           >
-            <LogoSpace />
-            <span>{morePrefix} {sel.hiddenCount} 个</span>
+            <span className="a-st-rail" aria-hidden="true" />
+            <span className="a-gmore-label">{morePrefix} {sel.hiddenCount} 个</span>
+            {onOpenHistory ? (
+              <span className="a-gmore-hint" aria-hidden="true">
+                <span>范围快切</span>
+                <ChevronRight />
+              </span>
+            ) : null}
           </button>
           {activeOnly && revealCalm && hasCalmInGroup ? (
             <button
@@ -724,6 +735,7 @@ const ProjectGroup: React.FC<{
   const canProjectAvatar: boolean = pFlags.avatar;
   const rid: string = React.useId();
   const editingProj: boolean = useRenaming(rid);
+  const moreOpen: boolean = useSideMenuOpen(rid);
   const projDragCls: string = useProjectDragCls(p.key);
   const isDropInto: boolean = projDragCls.includes('drag-into');
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? x.topics;
@@ -804,12 +816,11 @@ const ProjectGroup: React.FC<{
   const canAcceptDrop: boolean = dragEnabled && !filtering && !!drag && !editingProj;
   const canNewHere: boolean = canNew && pFlags.newTopic;
   const projectMenuOn: boolean = canProjectRename || canProjectAvatar || canNewHere || Boolean(onToggleScope);
-  const projActCls: string = canProjectRename && canNewHere ? ' has-proj-two' : canProjectRename || canNewHere ? ' has-proj-edit' : '';
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   return (
     <div className={`a-grp${show ? ' open' : ''}${projDragCls}`} data-project-key={p.key}>
       <div
-        className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${projActCls}`}
+        className={`a-grph${onProject ? ' on' : ''}${editingProj ? ' a-proj-editing' : ''}${moreOpen ? ' menu-open' : ''}`}
         draggable={canDragProj}
         onDragStart={canDragProj && drag ? (e: React.DragEvent) => {
           e.dataTransfer.effectAllowed = 'move';
@@ -867,22 +878,13 @@ const ProjectGroup: React.FC<{
           <Link
             to={base}
             className={`a-gname${onProject ? ' on' : ''}`}
-            title={`${p.title}（点开直达负责人对话${canProjectRename && loc.pathname === base ? '，双击可改名' : ''}）${p.goal ? `\n${p.goal}` : ''}`}
+            title={`${p.title}（点开直达负责人对话）${p.goal ? `\n${p.goal}` : ''}`}
             {...hoverProject(qc, p.key)}
             onClick={() => {
               markPendingPreview({ type: 'project', key: p.key });
             }}
-            onDoubleClick={(e: React.MouseEvent) => {
-              const pt = { type: 'project' as const, key: p.key };
-              if (loc.pathname !== base || isWorkTabPreview(pt)) {
-                openWorkTabPermanent(pt);
-                return;
-              }
-              if (canProjectRename) {
-                e.preventDefault();
-                e.stopPropagation();
-                startRename(rid);
-              }
+            onDoubleClick={() => {
+              openWorkTabPermanent({ type: 'project', key: p.key });
             }}
           >
             <span className="a-project-avatar" title={leadBusy ? `负责人 · ${toneWord(leadTone)}` : '负责人'}>
@@ -894,33 +896,35 @@ const ProjectGroup: React.FC<{
         )}
         {!editingProj && isDropInto ? <span className="a-drop-pill" data-testid="side-drop-into-pill">归入</span> : null}
         {!editingProj && !isDropInto ? cnt : null}
-        {!editingProj && canProjectRename ? (
-          <button
-            type="button"
-            className={`a-editb${canNewHere ? '' : ' solo'}`}
-            aria-label={`给专项 ${p.title} 改名`}
-            title="给专项改名（或双击）"
-            data-testid="side-project-rename-btn"
-            onClick={(e: React.MouseEvent) => {
-              e.preventDefault();
-              e.stopPropagation();
-              startRename(rid);
-            }}
-          >
-            <Pencil aria-hidden="true" />
-          </button>
-        ) : null}
-        {!editingProj && canNewHere ? (
-          <Link
-            to={newTo}
-            className="a-addb"
-            aria-label={`在专项 ${p.title} 下开新话题`}
-            title={`在「${p.title}」下开新话题`}
-            data-testid="side-project-new-btn"
-            {...intentProps(newTo)}
-          >
-            <Plus aria-hidden="true" />
-          </Link>
+        {!editingProj && !isDropInto ? (
+          <span className="a-gacts">
+            {canNewHere ? (
+              <Link
+                to={newTo}
+                className="a-addb"
+                aria-label={`在专项 ${p.title} 下开新话题`}
+                title={`在「${p.title}」下开新话题`}
+                data-testid="side-project-new-btn"
+                {...intentProps(newTo)}
+              >
+                <Plus aria-hidden="true" />
+              </Link>
+            ) : null}
+            <button
+              type="button"
+              className="a-moreb"
+              aria-label={`专项 ${p.title} 更多操作`}
+              title="更多操作"
+              aria-haspopup="menu"
+              aria-expanded={moreOpen}
+              data-testid="side-project-more-btn"
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                onProjectMenu(p, e, rid, { scoped, onToggleScope, anchor: e.currentTarget, triggerId: rid });
+              }}
+            >
+              <MoreHorizontal aria-hidden="true" />
+            </button>
+          </span>
         ) : null}
       </div>
       {show ? (
@@ -938,6 +942,7 @@ const ProjectGroup: React.FC<{
               ascending={topicSort === 'number_asc'}
               extraShown={extraShown}
               onExpand={setExtraShown}
+              onOpenHistory={() => openQuickSwitch(p.key)}
               revealCalm={revealCalm}
               onRevealCalm={() => setRevealCalm(true)}
               onHideCalm={() => setRevealCalm(false)}
@@ -986,6 +991,8 @@ const ButlerGroup: React.FC<{
 }) => {
   const on: boolean = useHere(onHall);
   const loc = useLocation();
+  const rid: string = React.useId();
+  const moreOpen: boolean = useSideMenuOpen(rid);
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? numbered;
   const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const [open, setOpen] = useState<boolean>(() => {
@@ -1033,7 +1040,7 @@ const ButlerGroup: React.FC<{
       data-testid="side-butler-group"
     >
       <div
-        className={`a-grph a-butler-grph${on ? ' on' : ''}${showLooseDrop ? ' can-drop-loose' : ''}${looseDropOver ? ' drag-over' : ''}`}
+        className={`a-grph a-butler-grph${on ? ' on' : ''}${showLooseDrop ? ' can-drop-loose' : ''}${looseDropOver ? ' drag-over' : ''}${moreOpen ? ' menu-open' : ''}`}
         onDragOver={showLooseDrop ? (e: React.DragEvent) => {
           e.preventDefault();
           e.dataTransfer.dropEffect = 'move';
@@ -1074,18 +1081,34 @@ const ButlerGroup: React.FC<{
         ) : (
           <>
             {cnt}
-            {launchOn ? (
-              <Link
-                to="/new"
-                className="a-addb always"
-                aria-label="在管家下开新话题"
-                title="在管家下开新话题"
-                data-testid="side-butler-new-btn"
-                {...intentProps('/new')}
+            <span className="a-gacts">
+              {launchOn ? (
+                <Link
+                  to="/new"
+                  className="a-addb"
+                  aria-label="在管家下开新话题"
+                  title="在管家下开新话题"
+                  data-testid="side-butler-new-btn"
+                  {...intentProps('/new')}
+                >
+                  <Plus aria-hidden="true" />
+                </Link>
+              ) : null}
+              <button
+                type="button"
+                className="a-moreb"
+                aria-label="普通话题更多操作"
+                title="更多操作"
+                aria-haspopup="menu"
+                aria-expanded={moreOpen}
+                data-testid="side-butler-more-btn"
+                onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
+                  onButlerMenu(e, { scoped, onToggleScope, anchor: e.currentTarget, triggerId: rid });
+                }}
               >
-                <Plus aria-hidden="true" />
-              </Link>
-            ) : null}
+                <MoreHorizontal aria-hidden="true" />
+              </button>
+            </span>
           </>
         )}
       </div>
@@ -1104,6 +1127,7 @@ const ButlerGroup: React.FC<{
               ascending={topicSort === 'number_asc'}
               extraShown={extraShown}
               onExpand={onExpand}
+              onOpenHistory={() => openQuickSwitch('butler')}
               revealCalm={revealCalm}
               onRevealCalm={() => setRevealCalm(true)}
               onHideCalm={() => setRevealCalm(false)}

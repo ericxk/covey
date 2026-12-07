@@ -1,5 +1,5 @@
-/** 侧栏话题与专项行的右键菜单（T1173 / v66）：话题支持改名、置顶、跨专项归属调整（归入专项 / 移出专项）、新标签页打开与复制链接；
- *  专项行支持原地改名、新标签页打开与复制链接。菜单在侧栏这一层只画一个，行只声明开菜单与改名状态。 */
+/** 侧栏话题与专项行的右键与行尾更多菜单：话题支持改名、置顶、跨专项归属调整（归入专项 / 移出专项）、新标签页打开与复制链接；
+ *  专项行支持只看此组、新建话题、原地改名、更换头像、新标签页打开与复制链接。菜单在侧栏这一层只画一个，行只声明开菜单与改名状态。 */
 import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
@@ -24,8 +24,10 @@ type Menu =
       /** 行（a-tpw）和它的链接：置顶时留在鼠标底下、新标签页和复制链接用链接的地址 */
       row: Element | null;
       href: string;
-      /** 右键的是哪一行（TopicRow 的 useId）：同一话题在置顶区和最近话题里各一行，改名只改点的那一行 */
+      /** 触发菜单的是哪一行（TopicRow 的 useId）：同一话题在置顶区和最近话题里各一行，改名只改点的那一行 */
       rid: string;
+      trigger?: Element | null;
+      triggerId?: string;
     }
   | {
       kind: 'project';
@@ -36,6 +38,8 @@ type Menu =
       rid: string;
       scoped?: boolean;
       onToggleScope?: () => void;
+      trigger?: Element | null;
+      triggerId?: string;
     }
   | {
       kind: 'butler';
@@ -44,6 +48,8 @@ type Menu =
       href: string;
       scoped?: boolean;
       onToggleScope?: () => void;
+      trigger?: Element | null;
+      triggerId?: string;
     };
 
 const SETTLE_MS = 300;
@@ -77,58 +83,104 @@ export function stopRename(): void {
 /** 这一行（rid）是不是在改名 */
 export const useRenaming = (rid: string): boolean => useSyncExternalStore(subscribe, () => renaming === rid);
 
+/** 某个行尾更多按钮（triggerId）当前是否正展开菜单 */
+export const useSideMenuOpen = (triggerId: string): boolean => useSyncExternalStore(subscribe, () => menu?.triggerId === triggerId);
+
 /** 侧栏要不要接管话题右键：电脑上、能改名、置顶或调整归属 */
 export function useSideMenuOn(): boolean {
   const caps = useActionCaps();
   return caps.canRename || caps.canPin || caps.canMove;
 }
 
-/** 话题行上的右键：开菜单（mini 侧栏、不是普通话题的不接管，照浏览器原来的） */
-export function onRowMenu(t: SnapshotTopic, e: React.MouseEvent, rid: string): void {
+/** 话题行上的右键或行尾更多按钮：开菜单（mini 侧栏、不是普通话题的不接管） */
+export function onRowMenu(
+  t: SnapshotTopic,
+  e: React.MouseEvent,
+  rid: string,
+  opts?: { anchor?: HTMLElement | null; triggerId?: string },
+): void {
   if (t.kind !== 'topic') return;
   e.preventDefault();
+  if (opts?.anchor) {
+    e.stopPropagation();
+    if (menu?.trigger === opts.anchor) {
+      closeMenu();
+      return;
+    }
+  }
+  const rect: DOMRect | null = opts?.anchor ? opts.anchor.getBoundingClientRect() : null;
   const row: Element | null = (e.currentTarget as Element).closest('.a-tpw') ?? (e.currentTarget as Element);
   const a: HTMLAnchorElement | null = row?.querySelector('a.a-tp') ?? null;
-  openMenu({ kind: 'topic', t, x: e.clientX, y: e.clientY, row, href: a?.href ?? '', rid });
+  openMenu({
+    kind: 'topic',
+    t,
+    x: rect ? rect.left : e.clientX,
+    y: rect ? rect.bottom + 4 : e.clientY,
+    row,
+    href: a?.href ?? '',
+    rid,
+    trigger: opts?.anchor ?? null,
+    triggerId: opts?.triggerId,
+  });
 }
 
-/** 专项行上的右键：开专项菜单（只看此组、新建话题、原地改名、更换头像、新标签页打开、复制链接） */
+/** 专项行上的右键或行尾更多按钮：开专项菜单（只看此组、新建话题、原地改名、更换头像、新标签页打开、复制链接） */
 export function onProjectMenu(
   p: SnapshotProject,
   e: React.MouseEvent,
   rid: string,
-  opts?: { scoped?: boolean; onToggleScope?: () => void },
+  opts?: { scoped?: boolean; onToggleScope?: () => void; anchor?: HTMLElement | null; triggerId?: string },
 ): void {
   e.preventDefault();
+  if (opts?.anchor) {
+    e.stopPropagation();
+    if (menu?.trigger === opts.anchor) {
+      closeMenu();
+      return;
+    }
+  }
+  const rect: DOMRect | null = opts?.anchor ? opts.anchor.getBoundingClientRect() : null;
   const row: Element | null = (e.currentTarget as Element).closest('.a-grph') ?? (e.currentTarget as Element);
   const a: HTMLAnchorElement | null = row?.querySelector('a.a-gname') ?? null;
   openMenu({
     kind: 'project',
     p,
-    x: e.clientX,
-    y: e.clientY,
+    x: rect ? rect.left : e.clientX,
+    y: rect ? rect.bottom + 4 : e.clientY,
     href: a?.href ?? '',
     rid,
     scoped: opts?.scoped,
     onToggleScope: opts?.onToggleScope,
+    trigger: opts?.anchor ?? null,
+    triggerId: opts?.triggerId,
   });
 }
 
-/** 管家行上的右键：与专项对称，支持只看此组、新建话题、新标签页打开、复制链接 */
+/** 管家行上的右键或行尾更多按钮：与专项对称，支持只看此组、新建话题、新标签页打开、复制链接 */
 export function onButlerMenu(
   e: React.MouseEvent,
-  opts?: { scoped?: boolean; onToggleScope?: () => void },
+  opts?: { scoped?: boolean; onToggleScope?: () => void; anchor?: HTMLElement | null; triggerId?: string },
 ): void {
   e.preventDefault();
+  if (opts?.anchor) {
+    e.stopPropagation();
+    if (menu?.trigger === opts.anchor) {
+      closeMenu();
+      return;
+    }
+  }
+  const rect: DOMRect | null = opts?.anchor ? opts.anchor.getBoundingClientRect() : null;
   const row: Element | null = (e.currentTarget as Element).closest('.a-grph') ?? (e.currentTarget as Element);
   const a: HTMLAnchorElement | null = row?.querySelector('a.a-gname') ?? null;
   openMenu({
     kind: 'butler',
-    x: e.clientX,
-    y: e.clientY,
+    x: rect ? rect.left : e.clientX,
+    y: rect ? rect.bottom + 4 : e.clientY,
     href: a?.href ?? '',
     scoped: opts?.scoped,
     onToggleScope: opts?.onToggleScope,
+    trigger: opts?.anchor ?? null,
+    triggerId: opts?.triggerId,
   });
 }
 
@@ -162,6 +214,7 @@ export const SideMenu: React.FC = () => {
     if (!m) return undefined;
     const away = (e: Event): void => {
       if (box.current && e.target instanceof Node && box.current.contains(e.target)) return;
+      if (m.trigger && e.target instanceof Node && m.trigger.contains(e.target)) return;
       closeMenu();
     };
     const key = (e: KeyboardEvent): void => {
@@ -315,7 +368,7 @@ export const SideMenu: React.FC = () => {
   return createPortal(
     <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`T${m.t.number ?? ''} 的菜单`} data-testid="side-topic-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
       {tFlags.rename ? (
-        <button type="button" role="menuitem" className="pj-mi" onClick={act(() => { renaming = m.rid; emit(); })}>
+        <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-topic-rename" onClick={act(() => { renaming = m.rid; emit(); })}>
           <b><Pen aria-hidden="true" />改名</b>
         </button>
       ) : null}

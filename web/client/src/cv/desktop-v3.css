@@ -343,27 +343,70 @@
     box-shadow: var(--shadow-sm);
   }
 
-  /* 桌面单层页头中的去框纯等宽 T 号 */
+  /* 桌面四处（侧栏、窄轨、页头、看板与最近交付）确定性 12 色无框柔底彩字，全部使用语义令牌且双色过 WCAG AA */
   .cv:not(.m) .hd .l1 .a-tbadge,
   .cv:not(.m) .nb-board .a-tbadge,
   .cv:not(.m) .a-side .a-tlogo .a-tbadge,
   .cv:not(.m) .br-del .a-tbadge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
     border: 0;
-    background: transparent;
-    color: var(--ink-3);
     box-shadow: none;
-    padding: 0;
-    min-width: auto;
-    height: auto;
+    height: 18px;
+    min-width: calc(var(--tw, 4) * 1ch + 10px);
+    padding: 0 var(--sp-1);
+    border-radius: 5px;
+    background: var(--bg-subtle);
+    color: var(--ink-3);
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-semibold);
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+
+  .cv:not(.m) .hd .l1 .a-tbadge:not(.none),
+  .cv:not(.m) .nb-board .a-tbadge:not(.none),
+  .cv:not(.m) .a-side .a-tlogo .a-tbadge:not(.none),
+  .cv:not(.m) .br-del .a-tbadge:not(.none) {
+    background: color-mix(in srgb, var(--tc) 20%, transparent);
+    color: color-mix(in srgb, var(--tc) 42%, var(--ink));
+  }
+
+  .cv:not(.m).light .hd .l1 .a-tbadge:not(.none),
+  .cv:not(.m).light .nb-board .a-tbadge:not(.none),
+  .cv:not(.m).light .a-side .a-tlogo .a-tbadge:not(.none),
+  .cv:not(.m).light .br-del .a-tbadge:not(.none) {
+    background: color-mix(in srgb, var(--tc) 12%, transparent);
+    color: color-mix(in srgb, var(--tc) 76%, var(--ink));
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
   }
 
   .cv:not(.m) .hd .l1 .a-tbadge {
-    font-size: var(--fs-sm);
-    color: var(--ink-2);
+    height: 20px;
+    min-width: 0;
+    padding: 0 6px;
+    font-size: var(--fs-xs);
+  }
+
+  .cv:not(.m) .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none),
+  .cv:not(.m).light .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none) {
+    opacity: 1;
+  }
+
+  .cv:not(.m) .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
+  .cv:not(.m).light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
+  .cv:not(.m) .side.a-side.mini .row.on .a-tlogo .a-tbadge:not(.none),
+  .cv:not(.m).light .side.a-side.mini .row.on .a-tlogo .a-tbadge:not(.none) {
+    background: var(--tc);
+    color: var(--btn-fg);
+    opacity: 1;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
   }
 
   /* ---------------- 桌面侧栏与 800px 折叠轨（与顶栏共享 L0 极轻暖石底） ---------------- */
@@ -479,6 +522,192 @@
     box-shadow: none;
   }
 
+  .cv:not(.m) .a-side .a-tp {
+    padding: 4px var(--sp-2);
+  }
+
+  .cv:not(.m) .a-side .a-tpw.pinned .a-tp {
+    padding-right: var(--sp-2);
+  }
+
+  .cv:not(.m) .a-side .a-tp .a-tmeta {
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+  }
+
+  .cv:not(.m) .a-side .a-tp .a-pin-mark {
+    width: 11px;
+    height: 11px;
+    flex: none;
+    color: var(--ink-3);
+    opacity: 0.78;
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-tacts {
+    position: absolute;
+    right: var(--sp-1);
+    top: 50%;
+    transform: translateY(-50%);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    opacity: 0;
+    pointer-events: none;
+    z-index: 2;
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-pinb,
+  .cv:not(.m) .a-side .a-tpw.pinned .a-pinb,
+  .cv:not(.m) .a-side .a-tpw .a-moreb {
+    position: relative;
+    right: auto;
+    top: auto;
+    transform: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+    pointer-events: inherit;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-pinb::after,
+  .cv:not(.m) .a-side .a-chev::after {
+    content: none;
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-pinb svg,
+  .cv:not(.m) .a-side .a-tpw .a-moreb svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .cv:not(.m) .a-side .a-tpw.pinned .a-pinb {
+    color: var(--accent-t);
+  }
+
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tacts {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .cv:not(.m) .a-side .a-tpw:focus-within:not(:hover):not(:has(:focus-visible)):not(.menu-open) .a-tacts {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-pin-mark,
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tmeta,
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tby,
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-blue {
+    opacity: 0;
+    visibility: hidden;
+    width: 0;
+    overflow: hidden;
+    margin: 0;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .a-side .a-tpw.has-two-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
+    padding-right: 56px;
+  }
+
+  .cv:not(.m) .a-side .a-tpw.has-one-act:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
+    padding-right: 32px;
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-pinb:hover,
+  .cv:not(.m) .a-side .a-tpw .a-moreb:hover {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .a-side .a-tpw.pinned .a-pinb:hover {
+    color: var(--accent-t);
+  }
+
+  .cv:not(.m) .a-side .a-chev {
+    position: relative;
+    width: 26px;
+    height: 26px;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+  }
+
+  .cv:not(.m) .a-side .a-chev:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .a-side .a-grpb {
+    margin-left: var(--sp-3);
+    padding-left: 6px;
+  }
+
+  .cv:not(.m) .a-side .a-grph .a-cnt {
+    opacity: 1;
+    visibility: visible;
+    flex: none;
+  }
+
+  .cv:not(.m) .a-side .a-grph .a-gacts {
+    display: none;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+  }
+
+  .cv:not(.m) .a-side .a-grph:is(:hover, :has(:focus-visible), .menu-open) .a-gacts {
+    display: inline-flex;
+  }
+
+  .cv:not(.m) .a-side .a-grp.drag-into > .a-grph .a-gacts {
+    display: none;
+  }
+
+  .cv:not(.m) .a-side .a-grph .a-addb,
+  .cv:not(.m) .a-side .a-grph .a-moreb {
+    position: static;
+    right: auto;
+    top: auto;
+    transform: none;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    opacity: 1;
+    pointer-events: auto;
+    cursor: pointer;
+    text-decoration: none;
+    flex: none;
+  }
+
+  .cv:not(.m) .a-side .a-grph .a-addb svg,
+  .cv:not(.m) .a-side .a-grph .a-moreb svg {
+    width: 13px;
+    height: 13px;
+  }
+
+  .cv:not(.m) .a-side .a-grph .a-addb:hover,
+  .cv:not(.m) .a-side .a-grph .a-moreb:hover {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+    color: var(--ink);
+  }
+
   .cv:not(.m) .a-side .a-tlogo {
     position: relative;
     display: inline-flex;
@@ -490,18 +719,119 @@
     padding-right: 0;
   }
 
+  .cv:not(.m) .a-side .a-st-rail {
+    width: 12px;
+    height: 12px;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .cv:not(.m) .a-side .a-tlogo .dot {
     position: static;
+    right: auto;
+    bottom: auto;
     width: 7px;
     height: 7px;
-    order: -1;
+    margin: 0;
+    order: 0;
     box-shadow: none;
     flex-shrink: 0;
   }
 
+  .cv:not(.m) .a-side .a-tlogo .dot.tone-running {
+    width: 10px;
+    height: 10px;
+  }
+
   .cv:not(.m) .a-side .a-tlogo .a-tbadge {
-    min-width: calc(var(--tw, 4) * 1ch);
+    min-width: calc(var(--tw, 4) * 1ch + 10px);
+    text-align: center;
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-more-row {
+    padding: 0;
+  }
+
+  .cv:not(.m) .a-side .a-gmore {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    width: 100%;
+    min-height: 28px;
+    padding: 4px var(--sp-2);
+    border-radius: var(--r-md);
     text-align: left;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-normal);
+  }
+
+  .cv:not(.m) .a-side .a-gmore:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .a-side .a-gmore-label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv:not(.m) .a-side .a-gmore-hint {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    flex: none;
+    font-size: var(--fs-badge);
+    color: var(--ink-3);
+    opacity: 0.78;
+  }
+
+  .cv:not(.m) .a-side .a-gmore:hover .a-gmore-hint {
+    color: var(--ink-2);
+    opacity: 1;
+  }
+
+  .cv:not(.m) .a-side .a-gmore-hint svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
+  @media (hover: none) {
+    .cv:not(.m) .a-side .a-tpw .a-tacts {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .cv:not(.m) .a-side .a-tpw .a-tacts .a-pinb {
+      display: none;
+    }
+
+    .cv:not(.m) .a-side .a-tpw .a-tacts .a-moreb {
+      opacity: 0.78;
+    }
+
+    .cv:not(.m) .a-side .a-tpw.has-two-acts .a-tp,
+    .cv:not(.m) .a-side .a-tpw.has-one-act .a-tp {
+      padding-right: 32px;
+    }
+
+    .cv:not(.m) .a-side .a-grph .a-gacts {
+      display: inline-flex;
+    }
+
+    .cv:not(.m) .a-side .a-grph .a-gacts .a-addb {
+      display: none;
+    }
+
+    .cv:not(.m) .a-side .a-grph .a-gacts .a-moreb {
+      opacity: 0.78;
+    }
   }
 
   /* 800px 窄桌面折叠轨（.side.mini）：完整显示 4 位 T 号且状态点零裁切、零重叠 */
@@ -548,21 +878,41 @@
     overflow: visible;
   }
 
+  .cv:not(.m) .side.a-side.mini .a-tlogo .a-st-rail {
+    width: auto;
+    height: auto;
+    order: 1;
+  }
+
+  .cv:not(.m) .side.a-side.mini .a-tlogo .a-st-rail:empty {
+    display: none;
+  }
+
   .cv:not(.m) .side.a-side.mini .a-tlogo .dot {
     position: static;
+    right: auto;
+    bottom: auto;
     order: 0;
     width: 6px;
     height: 6px;
+    box-shadow: none;
+  }
+
+  .cv:not(.m) .side.a-side.mini .a-tlogo .dot.tone-running {
+    width: 8px;
+    height: 8px;
   }
 
   .cv:not(.m) .side.a-side.mini .a-tlogo .a-tbadge {
     min-width: 0;
-    width: 100%;
+    width: auto;
+    max-width: 100%;
+    height: 18px;
+    padding: 0 4px;
     text-align: center;
     font-size: var(--fs-badge);
-    line-height: 1.15;
-    letter-spacing: -0.02em;
-    color: var(--ink-2);
+    line-height: 1;
+    letter-spacing: -0.03em;
     overflow: visible;
     text-overflow: clip;
   }
