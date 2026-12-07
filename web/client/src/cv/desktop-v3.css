@@ -65,41 +65,54 @@
     color: var(--ink-2);
   }
 
-  /* ---------------- 工作标签栏：36px 暖石顶条 + 临时预览签底虚线 ---------------- */
+  /* ---------------- 工作标签栏：36px 暖石顶条 + 三档层次 + 临时预览签底虚线 ---------------- */
   .cv:not(.m) .wt-bar {
     height: 36px;
     min-height: 36px;
     padding: 0 var(--sp-2);
-    background: var(--side-bg);
-    border-bottom: 1px solid var(--hairline);
+    align-items: center;
+    background: var(--wt-bar-bg);
+    border-bottom: 1px solid var(--wt-bar-line);
     box-shadow: none;
     gap: var(--sp-1);
   }
 
+  .cv:not(.m) .wt-strip-wrap::before {
+    background: linear-gradient(to right, var(--wt-bar-bg) 15%, transparent);
+  }
+
+  .cv:not(.m) .wt-strip-wrap::after {
+    background: linear-gradient(to left, var(--wt-bar-bg) 15%, transparent);
+  }
+
   .cv:not(.m) .wt-home {
     height: 28px;
+    margin-bottom: 0;
     padding: 0 var(--sp-3);
-    border: 0;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--ink-2);
+    color: var(--wt-tab-idle-ink);
     font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    font-weight: var(--fw-normal);
     box-shadow: none;
   }
 
-  .cv:not(.m) .wt-home:hover {
-    background: var(--bg-hover);
+  .cv:not(.m) .wt-home:not(.on):hover {
+    background: var(--wt-tab-hover-bg);
     color: var(--ink);
   }
 
   .cv:not(.m) .wt-home.on {
-    background: var(--bg);
+    background: var(--wt-tab-on-bg);
+    border-color: var(--wt-tab-on-line);
     color: var(--ink);
     font-weight: var(--fw-semibold);
+    box-shadow: var(--wt-tab-on-shadow);
   }
 
   .cv:not(.m) .wt-strip {
+    align-items: center;
     gap: var(--sp-1);
   }
 
@@ -108,38 +121,73 @@
     height: 28px;
     max-width: 210px;
     min-width: 96px;
-    border: 0;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     background: transparent;
-    color: var(--ink-2);
+    color: var(--wt-tab-idle-ink);
     box-shadow: none;
     font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
+    font-weight: var(--fw-normal);
   }
 
   .cv:not(.m) .wt-tab::before {
     display: none;
   }
 
-  .cv:not(.m) .wt-tab:hover {
-    background: var(--bg-hover);
+  /* 相邻未激活后台标签之间补 1px × 14px 细短竖线分隔 */
+  .cv:not(.m) .wt-tab:not(.on):not(.in-pane):not(:hover) + .wt-tab:not(.on):not(.in-pane):not(:hover)::before {
+    content: "";
+    display: block;
+    position: absolute;
+    left: -3px;
+    top: 50%;
+    transform: translateY(-50%);
+    width: 1px;
+    height: 14px;
+    border-radius: 1px;
+    background: var(--wt-sep);
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .wt-bar.is-dragging .wt-tab::before {
+    display: none;
+  }
+
+  .cv:not(.m) .wt-tab:not(.on):hover {
+    background: var(--wt-tab-hover-bg);
     color: var(--ink);
   }
 
   .cv:not(.m) .wt-tab.on {
-    background: var(--bg);
+    top: 0;
+    height: 28px;
+    background: var(--wt-tab-on-bg);
+    border-color: var(--wt-tab-on-line);
     color: var(--ink);
     font-weight: var(--fw-semibold);
-    box-shadow: none;
+    box-shadow: var(--wt-tab-on-shadow);
   }
 
-  /* 临时预览签：次级字色 + 400 字重 + 底部 1px dashed 细线，无斜体，激活态高对比 */
+  .cv:not(.m) .wt-tab.dragging {
+    background: var(--wt-tab-on-bg);
+    border-color: var(--wt-tab-on-line);
+    color: var(--ink);
+    box-shadow: var(--elev-shadow);
+  }
+
+  /* 临时预览签：后台态跟后台同轻字色 + 底部 1px dashed 细线，无斜体，激活态高对比 */
   .cv:not(.m) .wt-tab.is-preview,
   .cv:not(.m) .wt-tab.is-preview .wt-link,
   .cv:not(.m) .wt-tab.is-preview .wt-lbl {
     font-style: normal;
     font-weight: var(--fw-normal);
-    color: var(--ink-3);
+    color: var(--wt-tab-idle-ink);
+  }
+
+  .cv:not(.m) .wt-tab.is-preview:not(.on):hover,
+  .cv:not(.m) .wt-tab.is-preview:not(.on):hover .wt-link,
+  .cv:not(.m) .wt-tab.is-preview:not(.on):hover .wt-lbl {
+    color: var(--ink);
   }
 
   .cv:not(.m) .wt-tab.is-preview.on,
@@ -161,16 +209,50 @@
     pointer-events: none;
   }
 
+  .cv:not(.m) .wt-tab.unseen .wt-lbl {
+    color: var(--ink);
+    font-weight: var(--fw-semibold);
+  }
+
   .cv:not(.m) .wt-code {
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
     font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    color: var(--ink-3);
+    font-weight: var(--fw-normal);
+    color: var(--wt-tab-idle-ink);
   }
 
   .cv:not(.m) .wt-tab.on .wt-code {
+    font-weight: var(--fw-medium);
     color: var(--ink-2);
+  }
+
+  .cv:not(.m) .wt-x {
+    color: var(--wt-tab-idle-ink);
+  }
+
+  .cv:not(.m) .wt-tab.on .wt-x {
+    color: var(--ink-3);
+  }
+
+  .cv:not(.m) .wt-x:hover {
+    background: var(--wt-tab-hover-bg);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .wt-more,
+  .cv:not(.m) .wt-sync {
+    margin-bottom: 0;
+  }
+
+  .cv:not(.m) .wt-more {
+    color: var(--wt-tab-idle-ink);
+  }
+
+  .cv:not(.m) .wt-more:hover,
+  .cv:not(.m) .wt-more.on {
+    background: var(--wt-tab-hover-bg);
+    color: var(--ink);
   }
 
   /* ---------------- 44px 单层页头与内联四分段页签 ---------------- */
@@ -212,20 +294,20 @@
     align-items: center;
     gap: 2px;
     padding: 2px;
-    border: 0;
+    border: 1px solid var(--hairline);
     border-radius: var(--r-md);
-    background: var(--bg-subtle);
+    background: var(--seg-track-bg);
     box-shadow: none;
   }
 
   .cv:not(.m) .hd .tabs a {
     min-height: 28px;
     padding: 0 var(--sp-3);
-    border: 0;
+    border: 1px solid transparent;
     border-radius: var(--r-sm);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
-    color: var(--ink-2);
+    color: var(--ink-3);
     background: transparent;
     display: inline-flex;
     align-items: center;
@@ -237,10 +319,11 @@
   }
 
   .cv:not(.m) .hd .tabs a.on {
-    background: var(--bg);
+    background: var(--surface);
+    border-color: var(--seg-on-line);
     color: var(--ink);
     font-weight: var(--fw-semibold);
-    box-shadow: none;
+    box-shadow: var(--shadow-sm);
   }
 
   /* 桌面单层页头中的去框纯等宽 T 号 */

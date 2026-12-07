@@ -220,3 +220,83 @@ test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零�
   assert.match(stripped, /border-bottom:\s*1px dashed var\(--accent\)/u);
   assert.match(stripped, /max-height:\s*min\(320px,\s*45dvh\)/u);
 });
+
+test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色令牌守卫', () => {
+  const tokensRoot = postcss.parse(read('cv/tokens.css'));
+  const collect = (selector) => {
+    const out = {};
+    tokensRoot.walkRules(selector, (rule) => {
+      rule.walkDecls((decl) => {
+        out[decl.prop] = decl.value.trim();
+      });
+    });
+    return out;
+  };
+  const dark = collect('.cv');
+  const light = collect('.cv.light');
+
+  const hexRgb = (hex) => {
+    const m = /^#([0-9a-fA-F]{6})$/u.exec(hex);
+    assert.ok(m, `期望 6 位十六进制颜色，实际为 ${hex}`);
+    return [0, 2, 4].map((i) => parseInt(m[1].slice(i, i + 2), 16));
+  };
+  const lum = (rgb) => {
+    const ch = (v) => {
+      const n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+  };
+  const ratio = (a, b) => {
+    const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
+    return (hi + 0.05) / (lo + 0.05);
+  };
+
+  for (const [label, tk] of [['深色', dark], ['浅色', light]]) {
+    for (const key of [
+      '--wt-bar-bg',
+      '--wt-bar-line',
+      '--wt-tab-on-bg',
+      '--wt-tab-on-line',
+      '--wt-tab-on-shadow',
+      '--wt-tab-pane-bg',
+      '--wt-tab-pane-line',
+      '--wt-tab-pane-ink',
+      '--wt-tab-idle-ink',
+      '--wt-tab-hover-bg',
+      '--wt-sep',
+      '--wt-sw-bg',
+      '--seg-track-bg',
+      '--seg-on-line',
+      '--pane-head-focus',
+      '--pane-head-idle',
+      '--pane-head-idle-ink',
+    ]) {
+      assert.ok(tk[key], `${label}主题缺少令牌 ${key}`);
+    }
+
+    const barRgb = hexRgb(tk['--wt-bar-bg']);
+    const paneTabRgb = hexRgb(tk['--wt-tab-pane-bg']);
+    const onTabRgb = hexRgb(tk['--wt-tab-on-bg']);
+    assert.ok(lum(onTabRgb) > lum(paneTabRgb) && lum(paneTabRgb) > lum(barRgb), `${label}顶栏三档表面应按 激活签 > 副窗格签 > 条底 逐级抬升`);
+    assert.ok(ratio(onTabRgb, barRgb) >= 1.25, `${label}激活签相对条底亮度比过低：${ratio(onTabRgb, barRgb).toFixed(2)}`);
+
+    assert.ok(ratio(hexRgb(tk['--ink']), onTabRgb) >= 7, `${label}激活签文字对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--wt-tab-pane-ink']), paneTabRgb) >= 7, `${label}在屏副窗格签文字对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--wt-tab-idle-ink']), barRgb) >= 4.5, `${label}后台签文字相对条底对比度不足 AA`);
+
+    const headFocusRgb = hexRgb(tk['--pane-head-focus']);
+    const headIdleRgb = hexRgb(tk['--pane-head-idle']);
+    assert.ok(lum(headFocusRgb) > lum(headIdleRgb), `${label}聚焦窗格头应亮于未聚焦窗格头`);
+    assert.ok(ratio(headFocusRgb, headIdleRgb) >= 1.14, `${label}聚焦/未聚焦窗格头明暗差过小`);
+    assert.ok(ratio(hexRgb(tk['--ink']), headFocusRgb) >= 7, `${label}聚焦窗格头文字对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--pane-head-idle-ink']), headIdleRgb) >= 4.5, `${label}未聚焦窗格头文字对比度不足 AA`);
+  }
+
+  const dcss = read('cv/desktop-v3.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(dcss, /\.wt-bar\s*\{[^}]*background:\s*var\(--wt-bar-bg\)/u);
+  assert.match(dcss, /\.wt-tab\.on\s*\{[^}]*background:\s*var\(--wt-tab-on-bg\)[^}]*border-color:\s*var\(--wt-tab-on-line\)[^}]*box-shadow:\s*var\(--wt-tab-on-shadow\)/u);
+  assert.match(dcss, /\.wt-home\.on\s*\{[^}]*background:\s*var\(--wt-tab-on-bg\)[^}]*border-color:\s*var\(--wt-tab-on-line\)[^}]*box-shadow:\s*var\(--wt-tab-on-shadow\)/u);
+  assert.match(dcss, /\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)\s*\+\s*\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)::before[\s\S]*?background:\s*var\(--wt-sep\)/u);
+  assert.match(dcss, /\.hd \.tabs a\.on\s*\{[^}]*background:\s*var\(--surface\)[^}]*box-shadow:\s*var\(--shadow-sm\)/u);
+});

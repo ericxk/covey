@@ -219,13 +219,31 @@
     --ia-canvas-bg: #1E1D1A;
     --ia-ink-on-accent: #FFFFFF;
 
+    /* 桌面顶栏三档标签与分段标签语义色（暖石深色） */
+    --wt-bar-bg: #100F0D;
+    --wt-bar-line: rgba(245, 240, 230, 0.14);
+    --wt-tab-on-bg: #2F2D27;
+    --wt-tab-on-line: rgba(245, 240, 230, 0.22);
+    --wt-tab-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+    --wt-tab-pane-bg: #201E1A;
+    --wt-tab-pane-line: rgba(245, 240, 230, 0.12);
+    --wt-tab-pane-ink: #C2BDB2;
+    --wt-tab-idle-ink: #8E887C;
+    --wt-tab-hover-bg: rgba(245, 240, 230, 0.08);
+    --wt-sep: rgba(245, 240, 230, 0.18);
+    --wt-sw-bg: #181714;
+    --seg-track-bg: #100F0D;
+    --seg-on-line: rgba(245, 240, 230, 0.20);
+
     /* 桌面多窗格分屏语义色（暖石深色） */
-    --pane-head-idle: #191815;
-    --pane-divider: rgba(245, 240, 230, 0.11);
-    --pane-grip: rgba(245, 240, 230, 0.24);
+    --pane-head-focus: #24221E;
+    --pane-head-idle: #161512;
+    --pane-head-idle-ink: #9E988C;
+    --pane-divider: rgba(245, 240, 230, 0.19);
+    --pane-grip: rgba(245, 240, 230, 0.34);
     --pane-focus-bar: #68A2FF;
-    --pane-idx-bg: rgba(245, 240, 230, 0.09);
-    --pane-idx-fg: #A6A094;
+    --pane-idx-bg: rgba(245, 240, 230, 0.17);
+    --pane-idx-fg: #DED9CF;
     --pane-idx-focus-bg: #68A2FF;
     --pane-idx-focus-fg: #111317;
     --drop-bg: rgba(104, 162, 255, 0.14);
@@ -379,13 +397,31 @@
     --ia-canvas-bg: #FFFFFF;
     --ia-ink-on-accent: #FFFFFF;
 
+    /* 桌面顶栏三档标签与分段标签语义色（暖石浅色） */
+    --wt-bar-bg: #E7E3D9;
+    --wt-bar-line: rgba(28, 27, 24, 0.16);
+    --wt-tab-on-bg: #FFFFFF;
+    --wt-tab-on-line: rgba(28, 27, 24, 0.18);
+    --wt-tab-on-shadow: 0 1px 2px rgba(28, 27, 24, 0.10), 0 0 0 0.5px rgba(28, 27, 24, 0.04);
+    --wt-tab-pane-bg: #F3F0E8;
+    --wt-tab-pane-line: rgba(28, 27, 24, 0.12);
+    --wt-tab-pane-ink: #434039;
+    --wt-tab-idle-ink: #645F56;
+    --wt-tab-hover-bg: rgba(28, 27, 24, 0.065);
+    --wt-sep: rgba(28, 27, 24, 0.20);
+    --wt-sw-bg: #DDD8CD;
+    --seg-track-bg: #EAE6DD;
+    --seg-on-line: rgba(28, 27, 24, 0.14);
+
     /* 桌面多窗格分屏语义色（暖石浅色） */
-    --pane-head-idle: #F4F2EC;
-    --pane-divider: rgba(28, 27, 24, 0.10);
-    --pane-grip: rgba(28, 27, 24, 0.22);
+    --pane-head-focus: #FFFFFF;
+    --pane-head-idle: #ECE8DF;
+    --pane-head-idle-ink: #57534A;
+    --pane-divider: rgba(28, 27, 24, 0.18);
+    --pane-grip: rgba(28, 27, 24, 0.34);
     --pane-focus-bar: #1F54C7;
-    --pane-idx-bg: rgba(28, 27, 24, 0.08);
-    --pane-idx-fg: #5B574E;
+    --pane-idx-bg: rgba(28, 27, 24, 0.15);
+    --pane-idx-fg: #2B2924;
     --pane-idx-focus-bg: #1F54C7;
     --pane-idx-focus-fg: #FFFFFF;
     --drop-bg: rgba(31, 84, 199, 0.10);

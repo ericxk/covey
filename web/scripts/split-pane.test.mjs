@@ -441,6 +441,10 @@ test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印�
   assert.match(css, /\[data-corner="bottom-right"\][\s\S]*padding-right:\s*var\(--wm-clear\)/u);
   assert.match(css, /\[data-corner="other"\][\s\S]*padding-right:\s*0/u);
   assert.match(css, /\.side\.a-side\.mini\.split-mini[\s\S]*width:\s*52px/u);
+  assert.match(css, /\.wt-tab\.in-pane:not\(\.on\)[\s\S]*background:\s*var\(--wt-tab-pane-bg\)[\s\S]*color:\s*var\(--wt-tab-pane-ink\)[\s\S]*font-weight:\s*var\(--fw-medium\)/u);
+  assert.doesNotMatch(css, /\.wt-tab\.in-pane:not\(\.on\)\s*\{\s*color:\s*var\(--t1\)/u, '在屏未聚焦副窗格签不应与激活签同为 --t1');
+  assert.match(css, /\.sp-hd\s*\{[^}]*background:\s*var\(--pane-head-idle\)[^}]*color:\s*var\(--pane-head-idle-ink\)/u);
+  assert.match(css, /\.sp-hd\.is-focused\s*\{[^}]*background:\s*var\(--pane-head-focus\)/u);
 });
 
 test('分屏窗格路由 1 帧过渡隔离：切焦或点顶栏标签时绝不把错配顶层 loc 传进另一页', async () => {
