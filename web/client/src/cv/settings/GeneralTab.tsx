@@ -7,13 +7,13 @@ import type { Ops } from '../settingsOps';
 import { Item, LineView, TimeRow, isModelRow } from './parts';
 
 const REMINDER_DESC: Record<string, string> = {
-  digest_times: '每天定时推送待处理与进展汇总',
-  quiet_hours: '该时段内暂缓非紧急推送',
-  auto_upgrade: '空闲时按点检查更新并自动重启',
+  digest_times: '每天按点发待办和进展汇总',
+  quiet_hours: '这段时间不发普通提醒',
+  auto_upgrade: '空闲时按点检查并更新 Covey',
 };
 
 const TOPIC_BEHAVIOR_DESC: Record<string, string> = {
-  reply_doc: '飞书里超长回复的展示方式',
+  reply_doc: '飞书里长回答怎么发',
 };
 
 /** 外观三选一（深色、浅色、跟随系统，store.ts）：通用页和手机设置首页顶上用的是这同一份 */
@@ -69,10 +69,10 @@ export const GeneralTab: React.FC<{
       <section className="st-sec">
         <h3 className="st-h">外观与浏览</h3>
         <div className="st-list st-card">
-          <Item label="外观" desc="立即切换当前浏览器主题">
+          <Item label="外观" desc="只影响当前浏览器">
             <ThemeSeg className="st-seg" />
           </Item>
-          <Item label="话题排序" desc={`侧栏与列表默认排序：${SIDE_TOPIC_SORT_OPTIONS.find((o) => o.key === topicSort)?.desc ?? '按状态优先'}`}>
+          <Item label="话题排序" desc={SIDE_TOPIC_SORT_OPTIONS.find((o) => o.key === topicSort)?.desc ?? '按状态优先'}>
             <div className="st-selc">
               <select
                 className="st-sel"

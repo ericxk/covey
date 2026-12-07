@@ -2,9 +2,14 @@
 // 跑：node --import ./scripts/alias.mjs --test scripts/settings-nav.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as N from '../client/src/cv/settingsNav.ts';
 import * as S from '../client/src/cv/settingsSearch.ts';
 const { validateTimeInput } = N;
+const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+const readCv = (rel) => readFileSync(join(CV, rel), 'utf8');
 
 test('composeSettingsTabs 与 groupSettingsTabs：3 大组顺序固定，“能做什么”在有更新页时并入更新页，无更新页时退回“关于”', () => {
   const base = [
@@ -142,4 +147,69 @@ test('静态能力位驱动左栏：冷启 loading 期与异步接口加载后�
   // 无升级与额度能力位时，直接落到“关于”而不先画后删
   const bareFlags = N.resolveStaticNavFlags({ ops: ['settings'], about: null }, 'loading');
   assert.deepEqual(bareFlags, { memory: false, quota: false, upgrade: false, schedules: false });
+});
+
+test('设置左栏顶部返回按钮避让宿主顶带与通纸样式守卫', () => {
+  const settings = readCv('Settings.tsx');
+  assert.match(settings, /import '\.\/settings-paper\.css';/u);
+  assert.ok(settings.indexOf("import './settings-paper.css'") > settings.indexOf("import './settings.css'"), 'settings-paper.css 须在 legacy settings.css 之后加载');
+  assert.match(settings, /className="st-back" title=\{backLabel\} data-testid="settings-back"/u, '返回按钮 tooltip 不泄露内部路由路径');
+
+  const css = readCv('settings-paper.css');
+  assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/iu, 'settings-paper.css 禁止裸 hex 色值');
+  const railTop = css.match(/\.cv:not\(\.m\) \.st-rail-top\s*\{([^}]*)\}/u)?.[1] ?? '';
+  assert.match(railTop, /padding:\s*calc\(var\(--sa-t\)\s*\+\s*36px\)/u, '左栏顶部须带 --sa-t 与至少 36px 避让，彻底躲开 0–28px 宿主/窗口拖拽区');
+  const backRule = css.match(/\.cv:not\(\.m\) \.st-back\s*\{([^}]*)\}/u)?.[1] ?? '';
+  assert.match(backRule, /position:\s*relative/u);
+  assert.match(backRule, /z-index:\s*1/u);
+  assert.match(backRule, /display:\s*flex/u);
+  assert.match(backRule, /height:\s*36px/u);
+  assert.match(css, /\.cv:not\(\.m\) \.st-back > svg\s*\{[^}]*pointer-events:\s*none/u, '返回按钮图标不拦截点击');
+  assert.match(css, /\.cv:not\(\.m\) \.st-back > span\s*\{[^}]*pointer-events:\s*none/u, '返回按钮文字不拦截点击');
+  assert.match(css, /\.cv\.m \.dm-tiles\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)/u, '手机端设备监控卡片须单列纵向排布');
+});
+
+test('工作空间布局降噪与去 AI 味文案回归守卫', () => {
+  const ws = readCv('Workspace.tsx');
+  assert.match(ws, /rangeSwitch:\s*range1/u, '1 小时 / 24 小时范围切换改由展开后的趋势图承载，不再在折叠态占块头');
+  const headSec = ws.slice(ws.indexOf('id="ws-devices"'), ws.indexOf('<Receipt s={rs}'));
+  assert.doesNotMatch(headSec, /\{range1\}/u, '本机与设备块头不再常驻渲染时间范围切换');
+
+  const mc = readCv('MachineCard.tsx');
+  assert.match(mc, /className="ws-mon-bar"\{?>\{c\.rangeSwitch\}/u);
+  assert.match(mc, /t !== '可写' && t !== '只读'/u, '右侧已有只读/可写开关时不再重复画状态胶囊');
+
+  const rr = readCv('RoleRules.tsx');
+  assert.match(rr, /l\.kind === 'home'[\s\S]*?>去上面改<\/button>/u, '指向 AGENTS.md 的跳转链接方向正确');
+
+  const copyFiles = [
+    'Settings.tsx',
+    'Workspace.tsx',
+    'HomeDoc.tsx',
+    'EnvCard.tsx',
+    'RoleRules.tsx',
+    'Upgrade.tsx',
+    'Quota.tsx',
+    'settings/GeneralTab.tsx',
+    'settings/ConfigTab.tsx',
+    'settings/ProxyTab.tsx',
+    'settings/AboutTab.tsx',
+    'settings/SearchResults.tsx',
+  ];
+  const banned = [
+    '高级配置与调试',
+    '判断为环境说明的原因',
+    '我的追加的历史',
+    '这一页的配置还没同步过来',
+    '暂不支持显示此页面',
+    '立即切换当前浏览器主题',
+    '该时段内暂缓非紧急推送',
+    '当前运行版本正常',
+    '当前未配置额度来源',
+    '自动回复发出前检查有无敏感或不妥内容',
+  ];
+  const joined = copyFiles.map(readCv).join('\n');
+  for (const phrase of banned) {
+    assert.ok(!joined.includes(phrase), `旧 AI 味/官腔文案不应回潮：${phrase}`);
+  }
 });

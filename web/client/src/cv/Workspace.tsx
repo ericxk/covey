@@ -38,6 +38,7 @@ import './workspace.css';
 import { scrollBehavior } from './scrollMotion';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import './m/board-settings.css';
+import './settings-paper.css';
 
 /* 设置左侧目录里的「工作空间」（/settings/workspace，B1 拆出来，B2 照定稿样张 s1、s2、s2b 建成整页，DESIGN 3.1–3.6）：
    页首一句说明 → 换主目录的状态横幅（v54 home.switch）→ 这一轮会带什么（v57，管家 / 负责人 / 话题各约多少字，展开分层，RoleRules.tsx）→
@@ -146,7 +147,7 @@ const HomeBlock: React.FC<{ home: SettingsHomePage; ops: Ops; running: number; o
         <div className="ws-cell" data-testid="home-runs">
           <span className="k">产物目录</span>
           <span className="v">{c.configured ? <Tpl t={c.runs_template} /> : <span className="ws-faint">未设置，话题的输出放在 Covey 的状态目录里</span>}</span>
-          {!edit ? <button type="button" className="st-link" onClick={open} data-testid="home-runs-edit">{c.configured ? '改' : '设置'}</button> : <span />}
+          {!edit ? <button type="button" className="st-link" onClick={open} data-testid="home-runs-edit">{c.configured ? '编辑' : '设置'}</button> : <span />}
           {c.configured && !edit ? <span className="s">{W.SCOPE_WORDS[c.run_scope]}。例：<span className="mono">{example}</span></span> : null}
           {edit ? (
             <div className="ws-tedit" data-testid="home-runs-form">
@@ -224,7 +225,7 @@ const SkillsIgnore: React.FC<{ home: SettingsHomePage; ops: Ops; files: HomeFile
             <h3 className="pd-t">搜索排除</h3>
             <span className="ws-code">.ignore</span>
             <button type="button" className="st-link ws-end" onClick={() => setHist(!hist)}><History aria-hidden="true" />历史</button>
-            {home.can.edit && !edit && !long ? <button type="button" className="st-link" onClick={() => { setText(ig?.text ?? ''); setEdit(true); }} data-testid="home-ignore-edit">{ig ? '改' : '新建'}</button> : null}
+            {home.can.edit && !edit && !long ? <button type="button" className="st-link" onClick={() => { setText(ig?.text ?? ''); setEdit(true); }} data-testid="home-ignore-edit">{ig ? '编辑' : '新建'}</button> : null}
           </div>
           {hist ? <HistoryPanel file=".ignore" files={files} now={ig?.text ?? ''} sha={ig?.sha ?? ''} blocked={edit ? '先保存或取消，再换回' : ''} onClose={() => setHist(false)} onRestored={() => setEdit(false)} /> : null}
           <div className="ws-card">
@@ -282,11 +283,11 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
       return next;
     });
   }, [ops.st]);
-  const c: MachineCtx = { ops, now, range, repos, canNode: !!nodes?.can_add, focusPath: link.path, focusDevice: link.device, peeks, peekSt, onPeek };
+  const range1: React.ReactNode = DM.anyMonitor(rows) ? <RangeSwitch range={range} onPick={setRange} /> : null;
+  const c: MachineCtx = { ops, now, range, rangeSwitch: range1, repos, canNode: !!nodes?.can_add, focusPath: link.path, focusDevice: link.device, peeks, peekSt, onPeek };
   const rs: Phase | undefined = ops.st['node:refresh'];
   const can: boolean = PD.canAddDevice(nodes);
   const desktop: boolean = useIsDesktop();
-  const range1: React.ReactNode = DM.anyMonitor(rows) ? <RangeSwitch range={range} onPick={setRange} /> : null;
   const refresh: React.ReactNode = nodes ? <button type="button" className="st-link" disabled={rs?.phase === 'saving'} onClick={() => void ops.run('node:refresh', { what: 'refresh' })}>刷新</button> : null;
   return (
     <section className="pd-sec ws-sec" id="ws-devices" aria-label="本机与设备" data-testid="machines">
@@ -295,21 +296,19 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
           <h3 className="pd-t">本机与设备</h3>
           <span className="pd-n" data-testid="machines-head">{W.machinesHead(ms)}</span>
           <span className="ws-end" />
-          {range1}
           {refresh}
         </div>
       ) : (
-        // 手机：标题和右边一组操作（时间范围、刷新）一行，台数另起一行小字；「刷新」不再单独掉到下一行
         <div className="pd-h ws-mh2">
           <h3 className="pd-t">本机与设备</h3>
-          <span className="ws-hact">{range1}{refresh}</span>
+          <span className="ws-hact">{refresh}</span>
           <span className="pd-n" data-testid="machines-head">{W.machinesHead(ms)}</span>
         </div>
       )}
       <Receipt s={rs} />
-      {nodesErr ? <p className="pd-err">设备信息读取失败：{nodesErr}</p> : null}
-      {nodes?.error ? <p className="pd-err">设备配置解析失败：{nodes.error}</p> : null}
-      {reposErr ? <p className="pd-err">常用路径读取失败：{reposErr}</p> : null}
+      {nodesErr ? <p className="pd-err">设备信息没读出来：{nodesErr}</p> : null}
+      {nodes?.error ? <p className="pd-err">设备配置读坏了：{nodes.error}</p> : null}
+      {reposErr ? <p className="pd-err">常用路径没读出来：{reposErr}</p> : null}
       {review.path.length && review.ctx ? (
         <div className="ws-sgs" id="ws-suggest-path" data-testid="workspace-review-path">
           <div className="mc-rv-strip" data-testid="workspace-review-path-strip">
@@ -324,7 +323,7 @@ const MachinesBlock: React.FC<{ nodes: SettingsNodesPage | null; nodesErr: strin
                 onClick={() => setPathOpen((v: boolean) => !v)}
                 data-testid="workspace-review-path-toggle"
               >
-                {pathOpen ? '收起建议' : '展开逐条处理'}
+                {pathOpen ? '收起' : '查看并处理'}
               </button>
             </div>
           </div>
@@ -436,12 +435,12 @@ export const WorkspacePane: React.FC = () => {
   if (!primed && loadingNow) {
     return <div className="ws-skel" aria-busy="true" aria-label="正在读取工作空间"><p className="mc-empty">读取中…</p></div>;
   }
-  if (!data || !(PD.hasPaths(data) || home)) return <p className="mc-empty">尚未同步工作空间数据，请确认服务已升级。</p>;
+  if (!data || !(PD.hasPaths(data) || home)) return <p className="mc-empty">工作空间数据还没同步过来，确认 Covey 在运行后再刷新。</p>;
   const oldHome: string = home ? '' : PD.homeLine(repos);
   return (
     <div className="mc mc-embed ws" data-testid="workspace">
       <p className="mc-intro" data-testid="workspace-intro">
-        管理主目录、设备与环境约定；个人偏好与授权在<Link to={PD.MEMORY_TO}>“记忆”</Link>里。
+        主目录、常用路径和设备都在这里管；个人偏好和授权在<Link to={PD.MEMORY_TO}>「记忆」</Link>里。
       </p>
       {review.notice}
       {home ? <SwitchBanner home={home} ops={ops} onRetry={(to: string) => setDrawer(to)} /> : null}
@@ -486,8 +485,8 @@ export const WorkspacePane: React.FC = () => {
             data-testid="workspace-advanced-toggle"
           >
             {advOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            <span>高级配置与调试</span>
-            <span className="ws-adv-sub">角色规则 · 提示词字数 · 技能与搜索排除</span>
+            <span>更多配置</span>
+            <span className="ws-adv-sub">角色规则 · 每轮字数 · 技能与搜索排除</span>
           </button>
           {advOpen ? (
             <div className="ws-adv-body">

@@ -63,6 +63,7 @@ export interface MachineCtx {
   ops: Ops;
   now: number;
   range: DM.Range;
+  rangeSwitch?: React.ReactNode;
   repos: SettingsReposPage | null;
   canNode: boolean;
   focusPath: string;
@@ -79,7 +80,7 @@ const SshSheet: React.FC<{ title: string; ssh: string; onClose: () => void }> = 
   return (
     <Sheet open onClose={onClose} title={`连接 ${title}`} foot={{ primary: { label: done ? '已复制' : '复制', onClick: () => void copyText(cmd, { readonly: true }).then((ok: boolean) => setDone(ok)) }, cancel: '关闭' }}>
       <pre className="ws-sshcmd" data-testid="machine-ssh-full">{cmd}</pre>
-      <p className="ws-hint">在 Covey 所在的机器上用这一串连过去；改地址点卡上的「改」</p>
+      <p className="ws-hint">在 Covey 所在的机器上用这一串连过去；改地址点右上角「编辑」</p>
     </Sheet>
   );
 };
@@ -117,7 +118,11 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
     setEdit(false);
     void ops.run(sid, payload);
   };
-  const tags: string[] = m.local ? ['运行 Covey', '可写'] : r ? DV.rowTags(r) : [];
+  // 远端设备右侧已有「只读/可写」开关时，不再在标题旁重复画「只读」「可写」标签
+  const rawTags: string[] = m.local ? ['运行 Covey'] : r ? DV.rowTags(r) : [];
+  const tags: string[] = !m.local && r?.listed && !edit && !ask
+    ? rawTags.filter((t: string) => t !== '可写' && t !== '只读')
+    : rawTags;
   return (
     <div className={`ws-mach${m.orphan ? ' orphan' : ''}${hit ? ' pd-hit' : ''}`} id={m.orphan ? 'ws-mach-orphan' : W.machineId(key)} data-testid={m.local ? 'machine-local' : m.orphan ? 'machine-orphan' : 'machine'}>
       <div className="ws-mh">
@@ -131,7 +136,7 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
           <div className="ws-macts">
             {r.listed ? <AccessSwitch r={r} ops={ops} /> : null}
             {r.listed && r.runs ? <button type="button" className="st-link" disabled={DV.busy(r) || ops.st[cid]?.phase === 'saving'} onClick={() => void ops.run(cid, { what: 'device_check', alias: r.alias })}>检查连接</button> : null}
-            {r.listed ? <button type="button" className="st-link" onClick={() => { setD(DV.editDraftOf(r)); setEdit(true); }}>改</button> : null}
+            {r.listed ? <button type="button" className="st-link" onClick={() => { setD(DV.editDraftOf(r)); setEdit(true); }}>编辑</button> : null}
             {removable ? <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button> : null}
           </div>
         ) : null}
@@ -147,7 +152,7 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
       {edit && r ? (
         <div className="rp-edit ws-medit">
           <div className="rp-f">
-            <input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} placeholder="名字" aria-label="名字" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} />
+            <input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} placeholder="显示名" aria-label="显示名" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} />
             <input className="st-in-t" value={d.note} maxLength={DV.NOTE_MAX} placeholder="用途（一行）" aria-label="用途" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, note: e.target.value })} />
           </div>
           {r.runs ? (
@@ -198,6 +203,7 @@ export const MachineCard: React.FC<{ m: W.Machine; c: MachineCtx }> = ({ m, c })
               {chartsOpen ? '收起趋势图' : '展开趋势图'}
             </button>
           </div>
+          {chartsOpen && c.rangeSwitch ? <div className="ws-mon-bar">{c.rangeSwitch}</div> : null}
           {chartsOpen ? <div className="ws-mon"><DeviceMonitor r={r} range={c.range} now={now} /></div> : null}
         </>
       ) : (
@@ -250,7 +256,7 @@ export const DeviceAdd: React.FC<{ p: SettingsNodesPage | null; ops: Ops; onClos
   };
   return (
     <div className="st-form pd-form" data-testid="device-add">
-      <label className="st-fl">名字<input className="st-in-t" value={d.name} maxLength={24} disabled={busy} autoFocus placeholder="小写字母开头，如 buildbox" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, name: e.target.value.trim() })} /></label>
+      <label className="st-fl">别名<input className="st-in-t" value={d.name} maxLength={24} disabled={busy} autoFocus placeholder="小写字母开头，如 buildbox" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, name: e.target.value.trim() })} /></label>
       <label className="st-fl">显示名<input className="st-in-t" value={d.title} maxLength={DV.TITLE_MAX} disabled={busy} placeholder="可不填" onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, title: e.target.value })} /></label>
       <label className="st-fl">ssh 地址<input className="st-in-t" value={d.ssh} maxLength={DV.SSH_MAX} disabled={busy} placeholder={v46 ? '~/.ssh/config 的别名或 user@host -p 22；可不填' : 'user@host -p 22'} onChange={(e: React.ChangeEvent<HTMLInputElement>) => setD({ ...d, ssh: e.target.value })} /></label>
       {v46 ? (
@@ -267,9 +273,9 @@ export const DeviceAdd: React.FC<{ p: SettingsNodesPage | null; ops: Ops; onClos
       ) : null}
       <div className="pd-form-ft">
         <span className={`pd-hint${bad ? ' bad' : ''}`}>
-          {bad ? '名称需以小写字母开头，仅含小写字母、数字和 -，最多 24 个字符'
+          {bad ? '别名需以小写字母开头，只能含小写字母、数字和 -，最多 24 字'
             : !v46 ? '经 SSH 安装监控节点'
-              : d.ssh.trim() ? '需支持 SSH 免密登录（不收集密码与私钥）；验证连接后添加（默认只读）' : '未填 SSH 时仅支持状态查看，不执行任务；仅装监控节点请在飞书设置卡获取命令'}
+              : d.ssh.trim() ? '需支持 SSH 免密登录，检测通过后添加（默认只读）' : '不填 SSH 时只能看状态，不能在上面跑任务'}
         </span>
         <button type="button" className="st-link" onClick={onClose}>收起</button>
         <button type="button" className="btn pri" disabled={!payload || busy} onClick={send}>{v46 ? DV.addLabel(d) : '添加'}</button>
@@ -286,14 +292,14 @@ export const Pending: React.FC<{ p: SettingsNodesPage }> = ({ p }) => (
       <div key={`add-${j.alias}`} className="ws-pend">
         <i className={`st-dot ${j.state === 'checking' ? 'busy' : 'down'}`} aria-hidden="true" />
         <b className="rp-name">{j.alias}</b>
-        <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'checking' ? '连接检测中…' : `添加失败：${j.message}`}</span>
+        <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'checking' ? '连接检测中…' : `没加上：${j.message}`}</span>
       </div>
     ))}
     {(p.joins ?? []).filter((j) => j.state !== 'done').map((j) => (
       <div key={`join-${j.alias}`} className="ws-pend">
         <i className={`st-dot ${j.state === 'joining' ? 'busy' : 'down'}`} aria-hidden="true" />
         <b className="rp-name">{j.alias}</b>
-        <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'joining' ? '监控节点安装中…' : `监控节点安装失败：${j.message}`}</span>
+        <span className={`rp-meta${j.state === 'failed' ? ' dv-bad' : ''}`}>{j.state === 'joining' ? '监控节点安装中…' : `监控节点没装上：${j.message}`}</span>
       </div>
     ))}
   </>

@@ -125,7 +125,7 @@ export const ExtensionCard: React.FC<{ s: SettingsExtensionSection; ops: Ops }> 
             : <ExtTextItem key={r.id} section={s.key} row={r} ops={ops} />
         ))}
         {hasModelPicker && s.model_rows ? (
-          <Item label="默认模型" desc="此入口新建话题使用的模型">
+          <Item label="默认模型" desc="从这个入口新建话题时用的模型">
             <ModelPicker
               title={`${s.title}的模型`}
               rows={s.model_rows}

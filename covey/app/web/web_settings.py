@@ -111,8 +111,8 @@ HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: th
 PEEKS_KEPT = 20  # The repositories' previews (repo_rules_peek) the ``home_files`` item carries, the latest asked.
 SHOTS_KEPT = 3  # The snapshots' texts (home_snapshot_peek, v55) the ``home_files`` item carries, the latest asked.
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
-OWNER_ONLY = "只有机器人的使用者能改设置"
-GONE = "这个选项已不可用，页面会按最新设置重画"
+OWNER_ONLY = "只有本人能改设置"
+GONE = "这个选项已经失效，页面会自动刷新"
 READ_ONLY = "这一项网页上只读，请到飞书设置卡上改"
 # 敏感词脱敏 is retired: what a page drawn before it was taken out asks for is refused with this (the rows' kinds as the cards had them).
 REDACTION_RETIRED = "敏感词脱敏已下线，这次没有改任何设置"
@@ -214,7 +214,7 @@ PART_SECONDS = 3.0
 # T1001: how long a build waits for a part built before that it is not for (``need``): one that reads in time is current, a slow one
 # (设备 read for minutes on the live page) no longer holds the push before a setting's ack, or the settings' lock, for PART_SECONDS.
 PART_GRACE = 0.3
-SLOW_PART = "数据加载较慢，请稍后再查看"
+SLOW_PART = "这一块读得有点慢，稍后再试"
 DIR_SECONDS = 5  # The check of a directory added as a repository.
 NOT_CHANGED = "没有改动"
 
@@ -248,10 +248,10 @@ def edit_repos(state_dir, home, change) -> str:
     try:
         repomap.update(state_dir, apply, start=lambda: derived_repos(state_dir, home))
     except repomap.Unreadable as exc:
-        raise ValueError(("常用路径配置格式异常，" if str(exc) == "format" else "常用路径配置读取失败，")
+        raise ValueError(("常用路径配置读坏了，" if str(exc) == "format" else "常用路径配置读不出来，")
                          + NOT_CHANGED) from None
     except OSError:
-        raise ValueError("常用路径配置写入失败，" + NOT_CHANGED) from None
+        raise ValueError("常用路径配置写不进去，" + NOT_CHANGED) from None
     repomap.render(state_dir, home)  # None when it cannot be written: the map is changed, the next turn's render tries again.
     return receipt[0]
 
@@ -277,7 +277,7 @@ def checked_directory(text, timeout=DIR_SECONDS):
     worker.start()
     worker.join(timeout)
     if "git" not in found:
-        raise ValueError(f"目录 {timeout:g} 秒内没有答复，请稍后重试")
+        raise ValueError(f"目录 {timeout:g} 秒内打不开，稍后再试")
     if found["path"] is None:
         raise ValueError(f"目录不存在：{path}")
     return found["path"], found["git"]
@@ -323,7 +323,7 @@ def add_repo(state_dir, home, text, name="", note="", device="") -> str:
     alias, where = device_target(text, device)
     if alias:
         if not devices.enabled():
-            raise ValueError("尚未开启多设备功能，无法添加远端路径")
+            raise ValueError("还没开设备功能，暂时加不了远端路径")
         state, kind, why = devices.inspect_dir(state_dir, alias, where, timeout=DIR_SECONDS)
         if state != "ok":
             raise ValueError(why or f"设备 {alias} 上查不了 {where}")
@@ -366,9 +366,9 @@ def add_repo(state_dir, home, text, name="", note="", device="") -> str:
 def set_repo(state_dir, home, name, *, note=None, status=None, write_mode=None) -> str:
     """repos_set: ``note``, ``status`` (repomap.STATUSES) and ``write_mode`` (repomap.WRITE_MODES) of the repository ``name``, those given. The receipt."""
     if status is not None and status not in repomap.STATUSES:
-        raise ValueError("状态要是 active、readonly 或 frozen")
+        raise ValueError("状态只能选可用（active）、只读（readonly）或已冻结（frozen）")
     if write_mode is not None and write_mode not in repomap.WRITE_MODES:
-        raise ValueError("写法要是 worktree 或 inplace")
+        raise ValueError("写入方式只能选独立 worktree（worktree）或原目录（inplace）")
     if note is None and status is None and write_mode is None:
         raise ValueError("没有要改的项")
 
@@ -1141,7 +1141,7 @@ class WebSettings:
         if not owner:
             raise ValueError(OWNER_ONLY)
         if self.hub is None:
-            raise ValueError("设置卡不可用")
+            raise ValueError("设置暂时改不了，请稍后再试")
         what = str(payload.get("what") or "")
         if what not in CHANGES:
             raise ValueError("不认识的设置改动")
@@ -1278,7 +1278,8 @@ class WebSettings:
         if value is None and not need:
             return None
         if not isinstance(value, str) or len(value) > limit or need and not value.strip():
-            raise ValueError(f"{key} 要是不超过 {limit} 个字的文字" if not need else f"要说明 {key}（最多 {limit} 字）")
+            label = {"name": "名称", "note": "用途", "path": "路径", "text": "内容", "device": "设备"}.get(key, key)
+            raise ValueError(f"{label}不能超过 {limit} 字" if not need else f"请填写{label}（最多 {limit} 字）")
         return value
 
     def change_repos_set(self, ctx, payload) -> str:
@@ -1306,7 +1307,7 @@ class WebSettings:
         each and its result; the ones not named are not touched."""
         paths = payload.get("paths")
         if not isinstance(paths, list) or not paths or not all(isinstance(p, str) and 0 < len(p) <= 500 for p in paths):
-            raise ValueError("要点名要删的 worktree（paths）")
+            raise ValueError("请先选好要清理的 worktree")
         if len(paths) > PRUNE_MAX:
             raise ValueError(f"一次最多删 {PRUNE_MAX} 个")
         with self.scan_lock:
@@ -1317,7 +1318,7 @@ class WebSettings:
     def nodes_panel(self):
         from covey.core import nodes
         if not nodes.enabled():
-            raise ValueError("这个部署没有开设备（COVEY_NODE_LISTEN）")
+            raise ValueError("当前没开设备功能")
         return self.hub.panel(NODES)
 
     def change_node_add(self, ctx, payload) -> str:
@@ -1364,9 +1365,9 @@ class WebSettings:
         try:
             homes.write(ctx.state_dir, config)
         except OSError:
-            raise ValueError("home.json 写不进去，" + NOT_CHANGED) from None
+            raise ValueError("主目录配置写不进去，" + NOT_CHANGED) from None
         self.home_moved()
-        return "已配好产物目录（home.json）" if made else "已保存产物目录设置"
+        return "已配好产物目录" if made else "已保存产物目录设置"
 
     def home_outcome(self, ctx, file, *, ok, sha, conflict=False, claude="", message="") -> None:
         """The ``home_files`` item's ``result``: what the page's save or restore ``ctx.op_id`` came to."""
@@ -1405,8 +1406,8 @@ class WebSettings:
         except ValueError as exc:
             self.home_refused(ctx, file, exc)
             raise
-        except OSError as exc:
-            refusal = ValueError(f"{file} 写不进去（{type(exc).__name__}），{NOT_CHANGED}")
+        except OSError:
+            refusal = ValueError(f"{file} 写不进去，{NOT_CHANGED}")
             self.home_refused(ctx, file, refusal)
             raise refusal from None
         return self.home_written(ctx, file, done, "已保存")
@@ -1420,8 +1421,8 @@ class WebSettings:
         except ValueError as exc:
             self.home_refused(ctx, file, exc)
             raise
-        except OSError as exc:
-            refusal = ValueError(f"{file} 写不进去（{type(exc).__name__}），{NOT_CHANGED}")
+        except OSError:
+            refusal = ValueError(f"{file} 写不进去，{NOT_CHANGED}")
             self.home_refused(ctx, file, refusal)
             raise refusal from None
         return self.home_written(ctx, file, done, "已换回")
@@ -1495,8 +1496,8 @@ class WebSettings:
         addition as the disk has it (a conflict's too) before the ack."""
         try:
             return change()
-        except OSError as exc:
-            raise ValueError(f"{rule_layers.WORDS[role]}的追加写不进去（{type(exc).__name__}），{NOT_CHANGED}") from None
+        except OSError:
+            raise ValueError(f"{rule_layers.WORDS[role]}的追加写不进去，{NOT_CHANGED}") from None
         finally:
             self.home_moved()
 
@@ -1504,7 +1505,7 @@ class WebSettings:
     def base_of(payload):
         base = payload.get("base_sha")
         if not isinstance(base, str) or not re.fullmatch(r"([0-9a-f]{64})?", base):
-            raise ValueError("要 base_sha（打开时追加的 sha256，没有追加是空串）")
+            raise ValueError("缺少文件版本校验信息，请刷新页面后再保存")
         return base
 
     def change_role_rule_save(self, ctx, payload) -> str:

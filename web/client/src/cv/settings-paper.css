@@ -1,0 +1,861 @@
+/* 设置页与工作空间 · 方案 B 极简通纸样式层（@layer ui / desktop / phone）：
+ * - 零裸 hex，全部色值走 tokens.css 语义令牌；不修改共享文件（tokens / desktop-v3 / scheme1 / m/board-settings）；
+ * - 修复设置左栏顶部返回按钮 .st-back 贴顶落入 0–28px 宿主/窗口拖拽区导致上半截点不到的问题，并对齐右侧通纸标题基线；
+ * - 拆除纯白/深墨通纸上的米灰补丁套框与重复边框，收敛分段开关、路径标签、无监控行与删除按钮的视觉噪音；
+ * - 扩宽桌面设置正文列宽以解除 quota.css 容器查询恒折叠，并修复手机端设备监控 3 列挤压与 44px 触控热区。 */
+
+@layer ui {
+  /* ---------- 通用通纸排版与分段骨架 ---------- */
+  .cv .st-ph {
+    margin: 0 0 var(--sp-5);
+    font-size: var(--fs-lg);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-title);
+    letter-spacing: -0.01em;
+    color: var(--ink);
+  }
+
+  .cv .st-h {
+    margin: var(--sp-6) 0 var(--sp-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    line-height: var(--lh-note);
+    color: var(--ink-3);
+    letter-spacing: 0.01em;
+  }
+
+  .cv .st-sec:first-child > .st-h {
+    margin-top: 0;
+  }
+
+  .cv .st-lead {
+    margin: -4px 0 var(--sp-2);
+    font-size: var(--fs-xs);
+    line-height: 1.55;
+    color: var(--ink-3);
+  }
+
+  .cv .st-note {
+    margin: var(--sp-3) 0 0;
+    font-size: var(--fs-xs);
+    line-height: 1.6;
+    color: var(--ink-3);
+  }
+
+  /* 拆除米灰套框：把设置分组收束为通纸上的细发丝线行列表 */
+  .cv .st-list,
+  .cv .st-list.st-card,
+  .cv .st-flat .st-list.st-card {
+    border: 0;
+    border-top: 1px solid var(--hairline);
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .cv .st-item {
+    padding: var(--sp-3) 0;
+    gap: var(--sp-5);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .st-card > .st-item:first-child,
+  .cv .st-card > :first-child .st-item:first-child {
+    border-top: 0;
+  }
+
+  .cv .st-item-l {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    color: var(--ink);
+  }
+
+  .cv .st-item-d {
+    margin-top: 2px;
+    font-size: var(--fs-xs);
+    line-height: 1.5;
+    color: var(--ink-3);
+  }
+
+  .cv .st-item-d.st-now {
+    color: var(--ink-2);
+  }
+
+  .cv .st-r {
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .st-ws {
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .st-addc {
+    padding: var(--sp-3) 0;
+  }
+
+  .cv .st-addr {
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .st-qr {
+    padding: 0 0 var(--sp-4);
+  }
+
+  .cv .st-confirm-row {
+    margin: var(--sp-2) 0;
+    padding: var(--sp-3) var(--sp-4);
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+  }
+
+  .cv .st-runs {
+    margin: 0 0 var(--sp-3);
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    gap: 6px var(--sp-4);
+  }
+
+  .cv .st-empty {
+    border: 0;
+    border-radius: var(--r-lg);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+  }
+
+  .cv .st-skel-card {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+  }
+
+  /* 控件统一为柔和暖石边框与紧凑分段胶囊 */
+  .cv .st-selc .st-sel,
+  .cv .st-pick,
+  .cv .st-in-t {
+    border-color: var(--hairline-strong);
+    border-radius: var(--r-md);
+    background-color: var(--surface);
+    color: var(--ink);
+  }
+
+  .cv .st-selc .st-sel:hover:not(:disabled),
+  .cv .st-pick:hover {
+    border-color: var(--accent);
+  }
+
+  .cv .st-switch > i {
+    background: var(--btn-fg);
+  }
+
+  .cv .st-seg {
+    height: 32px;
+    padding: 2px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--seg-track-bg);
+    gap: 2px;
+  }
+
+  .cv .st-seg button {
+    height: 26px;
+    padding: 0 var(--sp-3);
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+  }
+
+  .cv .st-seg button:hover {
+    color: var(--ink);
+  }
+
+  .cv .st-seg button.on {
+    background: var(--surface);
+    border-color: var(--seg-on-line);
+    color: var(--ink);
+    font-weight: var(--fw-semibold);
+    box-shadow: var(--shadow-sm);
+  }
+
+  /* 紧凑分段选项组（缓存策略、只读/可写、监控时间范围、角色切换）告别蓝框硬边 */
+  .cv .ws .st-opts,
+  .cv .ws-drawer .st-opts {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--seg-track-bg);
+  }
+
+  .cv .ws .st-opt,
+  .cv .ws .st-opt.sm,
+  .cv .ws-drawer .st-opt,
+  .cv .ws-drawer .st-opt.sm {
+    min-height: 26px;
+    padding: 2px 10px;
+    margin-left: 0;
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    line-height: 1.4;
+  }
+
+  .cv .ws .st-opt:hover:not(:disabled),
+  .cv .ws-drawer .st-opt:hover:not(:disabled) {
+    border-color: transparent;
+    color: var(--ink);
+  }
+
+  .cv .ws .st-opt.on,
+  .cv .ws-drawer .st-opt.on {
+    border-color: var(--seg-on-line);
+    background: var(--surface);
+    color: var(--ink);
+    font-weight: var(--fw-semibold);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .cv .st-popx {
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--elev-shadow);
+  }
+
+  .cv .st-popx .st-gr.cfg > .st-cell {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+  }
+
+  .cv .st-selc .st-pop,
+  .cv .st-pickw .st-pop,
+  .cv .st-cell .st-pop,
+  .cv .st-line .st-pop {
+    box-shadow: var(--shadow-sm);
+    background: var(--surface);
+  }
+
+  /* ---------- 工作空间：去米灰贴块、理顺主次层次 ---------- */
+  .cv .ws {
+    gap: var(--sp-6);
+    padding-bottom: 48px;
+  }
+
+  .cv .ws .mc-intro {
+    margin: -8px 0 0;
+    font-size: var(--fs-sm);
+    line-height: 1.6;
+    color: var(--ink-3);
+  }
+
+  .cv .ws .pd-sec {
+    border-top: 0;
+    padding-top: 0;
+  }
+
+  .cv .ws .pd-h {
+    min-height: 32px;
+    padding: 0 0 var(--sp-2);
+    margin-bottom: var(--sp-2);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv .ws .pd-t {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ink);
+  }
+
+  .cv .ws .pd-n {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-normal);
+    color: var(--ink-3);
+  }
+
+  /* 主目录与高级区卡面展平为通纸，仅靠发丝线分隔 */
+  .cv .ws .ws-card {
+    border: 0;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .cv .ws .ws-home {
+    padding: var(--sp-2) 0 var(--sp-3);
+    gap: 6px;
+  }
+
+  .cv .ws .ws-hp > svg {
+    width: 16px;
+    height: 16px;
+    stroke: var(--ink-3);
+  }
+
+  .cv .ws .ws-path {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ink);
+  }
+
+  .cv .ws .ws-hn {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  .cv .ws .ws-cell {
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--hairline);
+    gap: 4px var(--sp-4);
+  }
+
+  .cv .ws .ws-cell .k {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    color: var(--ink);
+  }
+
+  .cv .ws .ws-cell .v {
+    font-size: 13px;
+    color: var(--ink-2);
+  }
+
+  .cv .ws .ws-cell .s {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  /* 待确认建议条收束为柔琥珀胶囊，零沉重边框 */
+  .cv .ws .mc-rv-strip {
+    padding: 10px var(--sp-4);
+    border: 1px solid var(--d-ask-line);
+    border-radius: var(--r-lg);
+    background: var(--d-ask-bg);
+  }
+
+  /* 每台机器保留轻发丝线外框明确边界，内部零套框 */
+  .cv .ws .ws-mach {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+    box-shadow: none;
+    margin: 0 0 var(--sp-4);
+  }
+
+  .cv .ws .ws-mach.orphan {
+    border-color: var(--d-ask-line);
+  }
+
+  .cv .ws .ws-mach.orphan .ws-mh {
+    background: var(--d-ask-bg);
+  }
+
+  .cv .ws .ws-mh {
+    padding: var(--sp-3) var(--sp-4) 6px;
+    gap: var(--sp-2);
+  }
+
+  .cv .ws .ws-mh .rp-name {
+    font-size: 15px;
+    font-weight: var(--fw-semibold);
+    color: var(--ink);
+  }
+
+  .cv .ws .ws-mnote {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  .cv .ws .ws-mm {
+    padding: 0 var(--sp-4) 6px;
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  .cv .ws .ws-metrics-row {
+    padding: var(--sp-2) var(--sp-4);
+    margin: 0;
+    border-top: 1px solid var(--hairline);
+    gap: var(--sp-2);
+    background: transparent;
+  }
+
+  .cv .ws .ws-metric-chip {
+    padding: 2px var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: var(--bg-subtle);
+    font-size: var(--fs-xs);
+    font-variant-numeric: tabular-nums;
+    color: var(--ink-2);
+  }
+
+  .cv .ws .ws-metric-chip.tight {
+    background: var(--warn-soft);
+    color: var(--wait);
+  }
+
+  .cv .ws .ws-mon {
+    padding: var(--sp-2) var(--sp-4) var(--sp-3);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .ws .ws-mon-bar {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    padding: var(--sp-2) var(--sp-4) 0;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .ws .ws-mon-bar + .ws-mon {
+    border-top: 0;
+    padding-top: var(--sp-2);
+  }
+
+  .cv .ws .dm-tile {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+  }
+
+  /* 无监控节点行：拆掉厚灰嵌套框，改成安静的发丝线行 */
+  .cv .ws .ws-nomon {
+    margin: 0;
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    border-radius: 0;
+    background: transparent;
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  .cv .ws .ws-ph {
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    background: var(--bg-subtle);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-3);
+  }
+
+  .cv .ws .ws-mach .rp-row {
+    padding: 10px var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    transition: background-color 0.15s;
+  }
+
+  .cv .ws .ws-mach .rp-row:hover {
+    background: var(--bg-subtle);
+  }
+
+  .cv .ws .ws-mach .ws-ph + .rp-row {
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .ws .rp-hd {
+    gap: var(--sp-2);
+  }
+
+  .cv .ws .rp-name {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    color: var(--ink);
+  }
+
+  .cv .ws .rp-note {
+    margin-top: 2px;
+    font-size: var(--fs-xs);
+    color: var(--ink-2);
+  }
+
+  .cv .ws .rp-meta {
+    margin-top: 2px;
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  .cv .ws .ws-fold {
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    color: var(--ink-3);
+  }
+
+  /* worktree 清理区降噪为柔和尾带，不再大片暗黄抢眼 */
+  .cv .ws .ws-wt {
+    padding: 10px var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    background: var(--d-ask-bg);
+    gap: var(--sp-2);
+  }
+
+  .cv .ws .ws-wt-h b {
+    font-weight: var(--fw-medium);
+    color: var(--ink-2);
+  }
+
+  /* AGENTS.md 文档区与更多配置折叠条 */
+  .cv .ws .ws-doc {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+    box-shadow: none;
+    padding: 0;
+    overflow: hidden;
+  }
+
+  .cv .ws .ws-std-slim {
+    margin: 0;
+    padding: 10px var(--sp-4);
+    border: 0;
+    border-bottom: 1px solid var(--hairline);
+    border-radius: 0;
+    background: var(--bg-subtle);
+  }
+
+  .cv .ws .ws-ed {
+    padding: var(--sp-3) var(--sp-4) var(--sp-2) var(--sp-6);
+  }
+
+  .cv .ws .ws-docfoot {
+    margin-top: 0;
+    padding: var(--sp-2) var(--sp-4);
+    border-top: 1px solid var(--hairline);
+    background: transparent;
+  }
+
+  .cv .ws-adv-toggle {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+    padding: var(--sp-3) var(--sp-4);
+    box-shadow: none;
+    transition: background-color 0.15s, border-color 0.15s;
+  }
+
+  .cv .ws-adv-toggle:hover {
+    background: var(--bg-subtle);
+    border-color: var(--hairline-strong);
+  }
+
+  .cv .ws .ws-turns {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+  }
+
+  .cv .ws .ws-two .ws-card {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+  }
+
+  .cv .ws .ws-rr-card {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+    padding: 0 0 var(--sp-3);
+  }
+
+  .cv .ws .ws-scrim {
+    z-index: var(--z-mask);
+    background: var(--overlay-scrim);
+  }
+
+  .cv .ws .ws-drawer,
+  .cv .ws-drawer {
+    z-index: var(--z-sheet);
+    background: var(--surface);
+    border-left: 1px solid var(--hairline-strong);
+    box-shadow: var(--elev-shadow);
+  }
+
+  /* 更新页与账号额度页同步通纸化 */
+  .cv .up-comp,
+  .cv .up-rel,
+  .cv .up-blocker {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+    box-shadow: none;
+  }
+
+  .cv .up-rel-brk {
+    border-radius: var(--r-md);
+    background: var(--d-ask-bg);
+  }
+
+  .cv .mq {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: transparent;
+  }
+
+  .cv .mq-head,
+  .cv .mq-grp {
+    background: var(--bg-subtle);
+  }
+}
+
+@layer desktop {
+  /* ---------- 桌面设置左栏：彻底避让 0–28px 宿主/窗口顶带，同步方案 B 侧栏质感 ---------- */
+  .cv:not(.m) .st-rail-top {
+    padding: calc(var(--sa-t) + 36px) var(--sp-3) var(--sp-3);
+    gap: var(--sp-3);
+  }
+
+  .cv:not(.m) .st-back {
+    position: relative;
+    z-index: 1;
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    height: 36px;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    line-height: var(--lh-ui);
+    text-decoration: none;
+    cursor: pointer;
+    box-sizing: border-box;
+    box-shadow: none;
+    transition: background-color 0.15s, color 0.15s;
+  }
+
+  .cv:not(.m) .st-back:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .st-back:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .cv:not(.m) .st-back > svg {
+    width: 16px;
+    height: 16px;
+    flex: none;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .st-back > span {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .st-rail-search .st-search {
+    height: 34px;
+    border: 1px solid transparent;
+    border-radius: var(--r-md);
+    background: var(--bg-hover);
+    box-shadow: none;
+  }
+
+  .cv:not(.m) .st-rail-search .st-search:focus-within {
+    border-color: var(--hairline-strong);
+    background: var(--d-paper-bg);
+  }
+
+  .cv:not(.m) .st-gnav {
+    padding: var(--sp-1) var(--sp-3) var(--sp-6);
+    gap: var(--sp-4);
+  }
+
+  .cv:not(.m) .st-group + .st-group {
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv:not(.m) .st-ghead {
+    padding: 0 10px var(--sp-1);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-3);
+  }
+
+  .cv:not(.m) .st-gitem {
+    height: 34px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--r-md);
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-normal);
+    color: var(--ink-2);
+    box-shadow: none;
+    transition: background-color 0.15s, color 0.15s;
+  }
+
+  .cv:not(.m) .st-gitem:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .st-gitem.on {
+    border: 0;
+    background: var(--sel);
+    color: var(--ink);
+    font-weight: var(--fw-semibold);
+    box-shadow: none;
+  }
+
+  .cv:not(.m) .st-gitem.on > svg {
+    color: var(--ink);
+  }
+
+  /* 右侧通纸正文：8px st-main 外边距 + 28px 上内边距 = 36px，与左侧返回按钮齐平；860px 宽解除额度表恒折行 */
+  .cv:not(.m) .st-in,
+  .cv:not(.m) .st-in.st-flat {
+    max-width: 860px;
+    padding: calc(var(--sa-t) + 28px) var(--sp-8) 72px;
+  }
+
+  .cv:not(.m) .st-selc .st-sel,
+  .cv:not(.m) .st-pick,
+  .cv:not(.m) .st-in-t {
+    background-color: var(--d-paper-bg);
+  }
+
+  .cv:not(.m) .st-seg button.on,
+  .cv:not(.m) .ws .st-opt.on,
+  .cv:not(.m) .ws-drawer .st-opt.on {
+    background: var(--d-paper-bg);
+  }
+
+  /* 桌面行内删除按钮平时静默中性灰，悬停或聚焦时显红，消除满屏红字噪音 */
+  @media (hover: hover) {
+    .cv:not(.m) .ws .st-link.danger,
+    .cv:not(.m) .st-ws .st-link.danger {
+      color: var(--ink-3);
+      transition: color 0.15s;
+    }
+
+    .cv:not(.m) .ws .st-link.danger:hover:not(:disabled),
+    .cv:not(.m) .ws .st-link.danger:focus-visible,
+    .cv:not(.m) .st-ws .st-link.danger:hover:not(:disabled),
+    .cv:not(.m) .st-ws .st-link.danger:focus-visible {
+      color: var(--fail);
+    }
+  }
+
+  /* 窄桌面（768–1023px）：避免技能与搜索排除双栏过挤 */
+  @media (max-width: 1023px) {
+    .cv:not(.m) .st-rail {
+      width: 208px;
+    }
+
+    .cv:not(.m) .st-in,
+    .cv:not(.m) .st-in.st-flat {
+      padding: calc(var(--sa-t) + 24px) var(--sp-5) 56px;
+    }
+
+    .cv:not(.m) .ws-two {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+}
+
+@layer phone {
+  /* ---------- 手机端设置与工作空间：补齐 44px 热区、解开监控图 3 列挤压 ---------- */
+  .cv.m .st-in,
+  .cv.m .st-in.st-flat {
+    padding: var(--sp-3) var(--sp-4) 96px;
+  }
+
+  .cv.m .shome-list {
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+  }
+
+  .cv.m .ws .ws-mach,
+  .cv.m .ws .ws-doc,
+  .cv.m .ws-adv-toggle,
+  .cv.m .up-comp {
+    background: var(--surface);
+  }
+
+  .cv.m .ws .ws-cell {
+    padding: var(--sp-3) 0;
+  }
+
+  .cv.m .ws .st-opts,
+  .cv.m .ws-drawer .st-opts {
+    width: 100%;
+  }
+
+  .cv.m .ws .st-opt,
+  .cv.m .ws .st-opt.sm,
+  .cv.m .ws-drawer .st-opt,
+  .cv.m .ws-drawer .st-opt.sm {
+    flex: 1;
+    min-height: var(--hit);
+    font-size: var(--fs-sm);
+    text-align: center;
+  }
+
+  .cv.m .ws .btn,
+  .cv.m .ws-drawer .btn,
+  .cv.m .ws .st-link,
+  .cv.m .ws-drawer .st-link,
+  .cv.m .ws .pd-more,
+  .cv.m .ws-fold,
+  .cv.m .up-acts .btn,
+  .cv.m .up-tail .st-link,
+  .cv.m .rp-act .st-link,
+  .cv.m .rp-edit .btn,
+  .cv.m .rp-addrow .btn {
+    min-height: var(--hit);
+  }
+
+  .cv.m .ws .ws-inp,
+  .cv.m .st-in-t,
+  .cv.m .st-gr.cfg > .st-cell .st-sel,
+  .cv.m .st-gr.cfg > .st-cell .st-one {
+    min-height: var(--hit);
+    font-size: var(--fs-input);
+  }
+
+  .cv.m .st-gr.cfg > .st-cell .st-opts {
+    height: auto;
+    min-height: var(--hit);
+  }
+
+  .cv.m .st-gr.cfg > .st-cell .st-opt {
+    min-height: 40px;
+    font-size: var(--fs-sm);
+  }
+
+  /* 手机端设备监控卡片由 3 列改为单列纵向排列，彻底避免 90px 挤压截断 */
+  .cv.m .dm-tiles {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--sp-2);
+  }
+
+  .cv.m .ws-drawer {
+    box-shadow: var(--elev-shadow);
+  }
+}

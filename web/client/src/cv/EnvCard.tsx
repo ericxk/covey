@@ -28,7 +28,7 @@ export const EnvCard: React.FC<{ r: MemoryReviewItem; ctx: Ctx; home: SettingsHo
       </div>
       <div className="mc-meta wrap">{ENV_HERE_WORDS}</div>
       <p className="mc-text mono wrap">{line}</p>
-      {why ? <span className="mc-sub">判断为环境说明的原因：{why}</span> : null}
+      {why ? <span className="mc-sub">建议写入原因：{why}</span> : null}
       {r.quote ? <span className="mc-sub">你的原话：“{r.quote}”</span> : null}
       {from ? <span className="mc-sub">出处：{r.from?.topic_key ? <Link to={`/topics/${encodeURIComponent(r.from.topic_key)}`}>{from}</Link> : from}</span> : null}
       {open ? (

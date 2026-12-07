@@ -93,8 +93,8 @@ export const SCOPE_OPTIONS: { value: HomeConfig['run_scope']; text: string }[] =
   { value: 'turn', text: '每轮一个目录' },
 ];
 export const CACHE_WORDS: Record<'on' | 'off', string> = {
-  on: 'pip、npm、uv 的缓存和 TMPDIR 放在各话题的产物目录里，不占系统盘，话题结束后可以整个删掉',
-  off: 'pip、npm、uv 的缓存和 TMPDIR 用系统默认位置（~/.cache、/tmp）',
+  on: '缓存和临时文件放在各话题产物目录里，不占系统盘，话题结束后可一起删掉',
+  off: '使用系统默认目录（~/.cache、/tmp）',
 };
 /** 模板哪里不对（照 Covey core/home_files.py check_template）；没问题是空串 */
 export function templateError(value: string, runs: boolean): string {
@@ -309,9 +309,9 @@ export function pruneShown<T>(list: readonly T[], open: boolean): { shown: T[]; 
   const shown: T[] = open || list.length <= PRUNE_SHOWN ? [...list] : list.slice(0, PRUNE_SHOWN);
   return { shown, more: list.length - shown.length };
 }
-export const EMPTY_PATHS = '这台机器上还没有常用路径。话题用到这台机器上的目录时，会在这里提示你添加。';
-export const NO_MONITOR = '没有安装监控节点，看不到 CPU、内存和磁盘用量';
-export const NO_SECRETS = '网页不收集密码和私钥。设备要能 ssh 免密登录，密钥留在 ~/.ssh 里。';
+export const EMPTY_PATHS = '这台机器还没有常用路径；话题用到这里的目录时会提示添加。';
+export const NO_MONITOR = '还没装监控节点，暂时看不到资源用量';
+export const NO_SECRETS = '网页不存密码和私钥，远端设备需配好 SSH 免密登录。';
 
 /* ---------- 历史 ---------- */
 export interface HistoryRow { name: string; at: number; size: number; added: number; removed: number; op: string }

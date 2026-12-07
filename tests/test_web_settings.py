@@ -473,10 +473,10 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual((docs["status"], docs["write_mode"], docs["note"]), ("readonly", "worktree", "文档 手册"))
         self.assertEqual(self.op(what="repos_set", name="docs", status="frozen"), ("done", "已改 docs：状态"))
         for payload, why in (({"name": "nope", "note": "x"}, "没有叫 nope 的常用路径"), ({"name": "docs"}, "没有要改的项"),
-                             ({"name": "docs", "status": "gone"}, "状态要是 active、readonly 或 frozen"),
-                             ({"name": "docs", "write_mode": "x"}, "写法要是 worktree 或 inplace"),
-                             ({"name": "docs", "note": "x" * 201}, "note 要是不超过 200 个字的文字"),
-                             ({"name": ""}, "要说明 name（最多 64 字）"), ({}, "要说明 name（最多 64 字）")):
+                             ({"name": "docs", "status": "gone"}, "状态只能选可用（active）、只读（readonly）或已冻结（frozen）"),
+                             ({"name": "docs", "write_mode": "x"}, "写入方式只能选独立 worktree（worktree）或原目录（inplace）"),
+                             ({"name": "docs", "note": "x" * 201}, "用途不能超过 200 字"),
+                             ({"name": ""}, "请填写名称（最多 64 字）"), ({}, "请填写名称（最多 64 字）")):
             self.assertEqual(self.op(what="repos_set", **payload), ("failed", why), payload)
         self.assertEqual(self.op(operator="ou_other", what="repos_set", name="docs", note="x"), ("failed", web_settings.OWNER_ONLY))
         self.assertEqual(next(r for r in repomap.read(self.ctx.state_dir) if r.name == "docs").status, "frozen")
@@ -507,7 +507,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(self.op(what="repos_add", path="relative/dir")[0], "failed")
         self.assertEqual(self.op(what="repos_add", path=str(extra), name="a/b")[0], "failed")  # No path in a name.
         # A device's path with devices off is refused before anything is asked.
-        self.assertEqual(self.op(what="repos_add", path="gpu1:/srv/x"), ("failed", "尚未开启多设备功能，无法添加远端路径"))
+        self.assertEqual(self.op(what="repos_add", path="gpu1:/srv/x"), ("failed", "还没开设备功能，暂时加不了远端路径"))
         self.assertEqual(self.op(what="repos_add", path="/srv/x", device="gpu1")[0], "failed")
         self.assertEqual(self.op(what="repos_add", path="gpu1:~/x"), ("failed", "设备上的路径要写成 设备名:/绝对路径"))
         self.assertEqual(sorted(r.name for r in repomap.read(self.ctx.state_dir)), ["docs", "extra", "extra-2", "gone", "mine", "plain"])
@@ -535,10 +535,10 @@ class WebSettingsTest(SettingsCase):
     def test_a_map_that_cannot_be_read_is_never_written_over(self):
         self.worktrees_root()
         self.repos_file().write_text("{not json")
-        self.assertEqual(self.op(what="repos_set", name="docs", note="x"), ("failed", "常用路径配置读取失败，没有改动"))
+        self.assertEqual(self.op(what="repos_set", name="docs", note="x"), ("failed", "常用路径配置读不出来，没有改动"))
         self.assertEqual(self.repos_file().read_text(), "{not json")
         self.repos_file().write_text("[1, 2]")
-        self.assertEqual(self.op(what="repos_remove", name="docs"), ("failed", "常用路径配置格式异常，没有改动"))
+        self.assertEqual(self.op(what="repos_remove", name="docs"), ("failed", "常用路径配置读坏了，没有改动"))
         self.assertEqual(self.repos_file().read_text(), "[1, 2]")
         # A turn's settle leaves it too (core/repomap.py note_used), no error.
         repomap.note_used(self.ctx.state_dir, [SimpleNamespace(name="x", path="/w/x")])
@@ -1589,7 +1589,7 @@ class HomeSettingsTest(SettingsCase):
         from covey.core import home as homes
         state, done = self.ops.web_settings, self.op(what="home_config", runs_template="{home}/runs/{date}-T{no}/{run}",
                                                      cache_env=True)
-        self.assertEqual(done, ("done", "已配好产物目录（home.json）"))
+        self.assertEqual(done, ("done", "已配好产物目录"))
         config = homes.read(self.ctx.state_dir)
         self.assertEqual((config.runs_template, config.cache_env), ("{home}/runs/{date}-T{no}/{run}", True))
         self.assertTrue(self.snap()["home"]["config"]["configured"])

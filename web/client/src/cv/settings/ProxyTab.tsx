@@ -127,7 +127,7 @@ const ContactAdd: React.FC<{ ops: Ops }> = ({ ops }) => {
           disabled={busy}
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setGroupMembers(e.target.checked)}
         />
-        <span>若输入的是群名或群 ID，批量加入群内成员</span>
+        <span>填群名或群 ID 时，把群成员一起加进来</span>
       </label>
       {bad ? <p className="st-bad" role="alert">{bad}</p> : null}
       <Receipt s={s} />
@@ -212,12 +212,12 @@ export const ProxyTab: React.FC<{
         ) : null}
         {p.enabled && p.qr ? <LoginQr qr={p.qr} desktop={desktop} /> : null}
         {p.rows.length ? (
-          <Item label="默认模型" hint={proxyEff || undefined} desc="所有白名单联系人共用此模型">
+          <Item label="默认模型" hint={proxyEff || undefined} desc="白名单里的联系人共用这个模型">
             <ModelPicker title="代答话题的模型" rows={p.rows} layout={PROXY_LAYOUT} ops={ops} mk={proxyMk} eff={proxyEff} next={p.next} />
           </Item>
         ) : null}
         {p.reply_check ? (
-          <Item label={p.reply_check.label} hint={p.reply_check.when ? `生效：${p.reply_check.when}` : undefined} desc="自动回复发出前检查有无敏感或不妥内容">
+          <Item label={p.reply_check.label} hint={p.reply_check.when ? `生效：${p.reply_check.when}` : undefined} desc="代答发出去前先检查一遍内容">
             <SelectControl row={p.reply_check} ops={ops} mk={proxyMk} />
           </Item>
         ) : null}
@@ -231,7 +231,7 @@ export const ProxyTab: React.FC<{
         <div className="st-list st-card">
           <ContactAdd ops={ops} />
           {p.contacts.length ? p.contacts.map((c) => <ContactRow key={c.key} c={c} ops={ops} />) : (
-            <div className="st-r st-tr"><span className="st-faint">白名单还是空的：在上方输入姓名、邮箱、群名或 ID 添加</span></div>
+            <div className="st-r st-tr"><span className="st-faint">白名单还是空的，在上面搜人或群就能加</span></div>
           )}
         </div>
       </section>

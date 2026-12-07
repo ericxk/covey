@@ -42,6 +42,7 @@ import { ProxyTab } from './settings/ProxyTab';
 import { TopicTab, WorkspaceTab, GroupsTab } from './settings/LegacyTabs';
 import { ConfigTab, MainTab } from './settings/ConfigTab';
 import { SearchResults, SearchBox } from './settings/SearchResults';
+import './settings-paper.css';
 
 const TAB_ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   general: SlidersHorizontal,
@@ -102,7 +103,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: Rea
   const page = (data as unknown as Record<string, unknown>)[tab];
   const f: string = data.feishu;
   if (isErr(page)) return <ErrorPage error={page.error} />;
-  if (!page) return <ErrorPage error="这一页的配置还没同步过来，请稍后刷新重试" />;
+  if (!page) return <ErrorPage error="这一页还没同步过来，稍后刷新试试" />;
   switch (tab) {
     case 'config': return <ConfigTab p={page as SettingsConfigPage} hasProxy={isProxyPage(data.proxy)} ops={ops} />;
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
@@ -110,7 +111,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: Rea
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
     case 'groups': return <GroupsTab p={page as SettingsGroupsPage} ops={ops} />;
     case 'proxy': return <ProxyTab p={page as SettingsProxyPage} extensions={cfg?.extensions} ops={ops} feishu={f} />;
-    default: return <ErrorPage error="暂不支持显示此页面" />;
+    default: return <ErrorPage error="打不开这一页" />;
   }
 };
 
@@ -249,11 +250,11 @@ const SettingsPage: React.FC = () => {
               />
             ) : q.isError ? (
               <div className="st-in st-flat">
-                <ErrorPage error="读取设置失败，请检查网络后重试" onRetry={() => void q.refetch()} />
+                <ErrorPage error="设置没读出来，检查网络后再试试" onRetry={() => void q.refetch()} />
               </div>
             ) : (
               <div className="st-in st-flat">
-                <ErrorPage error="尚未同步设置数据，请确认服务正在运行" onRetry={() => void q.refetch()} />
+                <ErrorPage error="设置还没同步过来，确认 Covey 在运行后再刷新" onRetry={() => void q.refetch()} />
               </div>
             )}
         </div>
@@ -311,18 +312,18 @@ const SettingsPage: React.FC = () => {
         )}
       </div>
     ) : q.isError ? (
-      <ErrorPage error="读取设置失败，请检查网络后重试" onRetry={() => void q.refetch()} />
+      <ErrorPage error="设置没读出来，检查网络后再试试" onRetry={() => void q.refetch()} />
     ) : (
-      <ErrorPage error="尚未同步设置数据，请确认服务正在运行" onRetry={() => void q.refetch()} />
+      <ErrorPage error="设置还没同步过来，确认 Covey 在运行后再刷新" onRetry={() => void q.refetch()} />
     );
 
-  // 电脑端（方案 A）：单层分组左栏 + 右侧 760px 单列正文（已隐藏主侧栏，绝无双侧栏嵌套）
+  // 电脑端（方案 A）：单层分组左栏 + 右侧单列通纸正文（已隐藏主侧栏，绝无双侧栏嵌套）
   if (desktop) {
     return (
       <div className="st-shell" data-testid="settings-shell">
         <aside className="st-rail" aria-label="设置导航" data-testid="settings-rail">
           <div className="st-rail-top">
-            <Link to={lastWork} className="st-back" title={`回到 ${lastWork}`} data-testid="settings-back">
+            <Link to={lastWork} className="st-back" title={backLabel} data-testid="settings-back">
               <ArrowLeft aria-hidden="true" />
               <span>{backLabel}</span>
             </Link>

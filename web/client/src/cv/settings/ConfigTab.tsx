@@ -48,12 +48,12 @@ const RolesItems: React.FC<{ main?: SettingsConfigPage['main']; lead?: SettingsC
   return (
     <>
       {main && mainModel.length ? (
-        <Item label={main.title} hint={main.note} desc={main.title.includes('负责人') ? '大厅管家与各专项负责人共用' : '大厅管家默认使用的模型'}>
+        <Item label={main.title} hint={main.note} desc={main.title.includes('负责人') ? '大厅管家和各专项负责人共用' : '大厅管家默认模型'}>
           <ModelPicker title={`${main.title}的模型`} rows={mainModel} layout={MAIN_LAYOUT} ops={ops} eff={mainEff} next={next} />
         </Item>
       ) : null}
       {lead && lead.rows.length ? (
-        <Item label={lead.title} hint={lead.note} desc="专项负责人使用的模型">
+        <Item label={lead.title} hint={lead.note} desc="专项负责人用的模型">
           <ModelPicker title={`${lead.title}的模型`} rows={lead.rows} layout={LEAD_LAYOUT} ops={ops} eff={leadEff} next={next} />
         </Item>
       ) : null}
@@ -69,7 +69,7 @@ const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
   return named && words.startsWith('现在：') ? '' : words;
 };
 
-const ASSIST_FOR = '分流、整理专项与自动记记忆';
+const ASSIST_FOR = '后台分流、整理专项和记记忆';
 
 export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; ops: Ops }> = ({ p, hasProxy, ops }) => {
   const now: number = Math.floor(useTick(30000));
@@ -85,11 +85,11 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; op
   return (
     <>
       <div className="st-list st-card">
-        <Item label={p.topic.title} hint={p.topic.note} desc="手动或由管家新建的话题">
+        <Item label={p.topic.title} hint={p.topic.note} desc="自己开或管家开的话题都用这套">
           <ModelPicker title={`${p.topic.title}默认的模型`} rows={topicModel} layout={TOPIC_LAYOUT} ops={ops} eff={topicEff} next={modelRowsOf(p.next?.topic)} />
         </Item>
         {p.more.map((r: SettingsRow) => (
-          <LineView key={r.key} row={r} ops={ops} hint={p.more_note} desc="主模型派出的并行搜索与调研子任务" />
+          <LineView key={r.key} row={r} ops={ops} hint={p.more_note} desc="主模型派出去搜代码和查资料的子 Agent" />
         ))}
         <RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />
         {p.assist ? (
@@ -105,7 +105,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; op
       {configExts.map((s: SettingsExtensionSection) => <ExtensionCard key={s.key} s={s} ops={ops} />)}
       {hasProxy || hasProxyExts ? (
         <p className="st-note">
-          代答与任意会话快捷指令的模型已归入<Link className="st-inline-link" to="/settings/proxy">“代答”</Link>页统一调整。
+          代答和任意会话 /agent 的模型在<Link className="st-inline-link" to="/settings/proxy">「代答」</Link>里改。
         </p>
       ) : null}
       {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}

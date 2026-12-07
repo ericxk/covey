@@ -57,7 +57,9 @@ export const PathRow: React.FC<{ it: SettingsRepoItem; ops: Ops; now: number; hi
       <div className="rp-main">
         <div className="rp-hd">
           <b className="rp-name">{it.name}</b>
-          {W.pathTags(it).map((t) => <span key={t.text} className={`pill tone-${t.tone}`}>{t.text}</span>)}
+          {W.pathTags(it)
+            .filter((t) => t.text !== '可用' && !(t.text === '仓库' && it.status === 'active'))
+            .map((t) => <span key={t.text} className={`pill tone-${t.tone}`}>{t.text}</span>)}
           {it.branch ? <span className="ws-tw"><GitBranch aria-hidden="true" />{it.branch}</span> : null}
         </div>
         {it.note ? <div className="rp-note">{it.note}</div> : null}
@@ -67,7 +69,7 @@ export const PathRow: React.FC<{ it: SettingsRepoItem; ops: Ops; now: number; hi
       {!edit && !ask ? (
         <div className="rp-act">
           {git ? <button type="button" className="st-link" onClick={look} data-testid="path-peek-open">{open ? '收起' : '看 AGENTS.md'}</button> : null}
-          <button type="button" className="st-link" disabled={busy} onClick={() => { setD(RP.draftOf(it)); setEdit(true); }}>改</button>
+          <button type="button" className="st-link" disabled={busy} onClick={() => { setD(RP.draftOf(it)); setEdit(true); }}>编辑</button>
           <button type="button" className="st-link danger" disabled={ops.st[rid]?.phase === 'saving'} onClick={() => setAsk(true)}>移除</button>
         </div>
       ) : null}
@@ -83,7 +85,7 @@ export const PathRow: React.FC<{ it: SettingsRepoItem; ops: Ops; now: number; hi
             <select className="st-sel" aria-label="状态" value={d.status} onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setD({ ...d, status: e.target.value as RP.RepoStatus })}>
               {RP.STATUS_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
             </select>
-            <select className="st-sel" aria-label="写入方式" value={d.write_mode} disabled={RP.fixedInPlace(it)} title={RP.fixedInPlace(it) ? '普通目录和远端路径仅支持原地修改' : undefined}
+            <select className="st-sel" aria-label="写入方式" value={d.write_mode} disabled={RP.fixedInPlace(it)} title={RP.fixedInPlace(it) ? '普通目录和远端路径只能在原目录修改' : undefined}
               onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setD({ ...d, write_mode: e.target.value as RP.RepoWriteMode })}>
               {RP.MODE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.text}</option>)}
             </select>
@@ -95,7 +97,7 @@ export const PathRow: React.FC<{ it: SettingsRepoItem; ops: Ops; now: number; hi
         </div>
       ) : null}
       {ask ? (
-        <Confirm text="仅从列表移除，不会删除目录" ok="确认移除" busy={ops.st[rid]?.phase === 'saving'}
+        <Confirm text="只从列表移除，不会删磁盘目录" ok="确认移除" busy={ops.st[rid]?.phase === 'saving'}
           onOk={() => { setAsk(false); void ops.run(rid, RP.repoRemovePayload(it.name)); }} onNo={() => setAsk(false)} />
       ) : null}
       <Receipt s={ops.st[sid]} />
@@ -135,7 +137,7 @@ export const PathAdd: React.FC<{ ops: Ops; device: string; devices: SettingsRepo
           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setNote(e.target.value)} onKeyDown={onKey} />
       </div>
       <div className="pd-form-ft">
-        <span className="pd-hint">{device ? '远端路径由这台设备校验，只能原地修改。' : '含 .git 的识别为仓库，否则按目录处理（只能原地修改）。'}</span>
+        <span className="pd-hint">{device ? '远端路径会在那台设备上检查，只能在原目录修改。' : '带 .git 的按仓库处理，否则按普通目录处理。'}</span>
         <button type="button" className="st-link" onClick={onClose}>收起</button>
       </div>
       <Receipt s={s} />
@@ -172,7 +174,7 @@ export const Prunable: React.FC<{ p: SettingsReposPage; ops: Ops }> = ({ p, ops 
           <div key={k} className="ws-wt-r">
             <span className="st-path">{RP.pruneLine(w)}</span>
             {ask === k ? (
-              <Confirm text="删掉这个 worktree 目录和分支？" ok="确认清理" busy={ops.st[id]?.phase === 'saving'}
+              <Confirm text="清理这个 worktree 目录和分支？" ok="确认清理" busy={ops.st[id]?.phase === 'saving'}
                 onOk={() => { setAsk(''); void ops.run(id, RP.prunePayload([k])); }} onNo={() => setAsk('')} />
             ) : <button type="button" className="btn sm" disabled={ops.st[id]?.phase === 'saving'} onClick={() => setAsk(k)}>清理</button>}
             <Receipt s={ops.st[id]} />

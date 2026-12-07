@@ -33,7 +33,7 @@ const scrollTo = (id: string): void => document.getElementById(id)?.scrollIntoVi
 /* ---------- 页首：这一轮会带什么 ---------- */
 const LayerRow: React.FC<{ l: RuleLayer }> = ({ l }) => {
   const mark = R.LAYER_MARKS[l.kind];
-  const go: React.ReactNode = l.kind === 'home' ? <button type="button" className="st-link" onClick={() => scrollTo('ws-agents')}>在下面改</button>
+  const go: React.ReactNode = l.kind === 'home' ? <button type="button" className="st-link" onClick={() => scrollTo('ws-agents')}>去上面改</button>
     : l.kind === 'mine' ? <button type="button" className="st-link" onClick={() => scrollTo('ws-rules')}>在下面改</button>
       : l.kind === 'memory' ? <Link className="st-link" to={MEMORY_TO}>去「记忆」改</Link> : null;
   return (
@@ -176,7 +176,7 @@ const RoleEditor: React.FC<{ role: RuleRole; rules: RoleRules; hidden: boolean }
         {hist ? (
           <div className="ws-hist" data-testid={`role-history-${role}`}>
             <div className="ws-hist-h">
-              <b>我的追加的历史</b>
+              <b>追加历史</b>
               <span className="ws-hint">每次保存、恢复默认之前自动存一份，最多 20 份</span>
               <button type="button" className="st-link ws-end" onClick={() => setHist(false)}>收起</button>
             </div>
@@ -219,7 +219,7 @@ export const RoleRulesBlock: React.FC<{ rules: RoleRules | null; loading: boolea
           ))}
         </div>
       </div>
-      <p className="ws-sub">只对管家或只对负责人生效的规矩。默认规则随 Covey 版本更新，只能看；你要加的写进「我的追加」，保存后下一轮起照着做。对所有话题都生效的写在上面的 AGENTS.md。</p>
+      <p className="ws-sub">只对管家或负责人生效的规矩。默认规则只读；你要加的写在「我的追加」，下一轮生效。对所有话题生效的写在上面的 AGENTS.md。</p>
       {rules ? (
         <div className="ws-card ws-rr-card">
           {RULE_ROLES.map((r: RuleRole) => <RoleEditor key={r} role={r} rules={rules} hidden={r !== role} />)}

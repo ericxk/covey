@@ -413,7 +413,7 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
         {saved && phase !== 'conflict' ? <span className="ws-faint">对之后新开的话题生效</span> : null}
         <button type="button" className={`st-link ws-end${hist ? ' on' : ''}`} onClick={() => setHist(!hist)} data-testid="home-doc-history"><History aria-hidden="true" />历史</button>
       </div>
-      <p className="ws-sub">每个话题启动时先读这份文件，写这台机器的目录约定、搜索规则、工具路径和仓库入口。点文字直接修改，自动保存。</p>
+      <p className="ws-sub">每个话题开工前都会先读这份文件，用来记这台机器的目录、工具和仓库入口。点正文直接改，会自动保存。</p>
       {envRows.length && ctx ? (
         <div className="ws-envs" id="ws-suggest-env" data-testid="workspace-review">
           <div className="mc-rv-strip" data-testid="workspace-review-env-strip">
@@ -428,7 +428,7 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
                 onClick={() => setEnvOpen((v: boolean) => !v)}
                 data-testid="workspace-review-env-toggle"
               >
-                {envOpen ? '收起建议' : '展开逐条处理'}
+                {envOpen ? '收起' : '查看并处理'}
               </button>
             </div>
           </div>
@@ -483,14 +483,14 @@ export const HomeDocBlock: React.FC<{ home: SettingsHomePage; envRows: MemoryRev
         ) : null}
         {agents?.error ? <p className="ws-hint">AGENTS.md {agents.error}</p> : null}
         {!files && q.isLoading ? <p className="ws-hint">读取 AGENTS.md…</p> : null}
-        {!files && !q.isLoading ? <p className="ws-hint">这个版本的 Covey 没有同步主目录的文件，网页上看不到 AGENTS.md</p> : null}
+        {!files && !q.isLoading ? <p className="ws-hint">这个版本的 Covey 还没同步主目录文件，暂时看不了 AGENTS.md</p> : null}
         <DocEditor ref={ed} editable={editable && !conflict} placeholder={home.agents ? '' : '还没有 AGENTS.md。在这里写下这台机器的目录约定和工作规则，会自动保存'}
           onChange={onChange} onBlur={onBlur} onSave={() => void save(true)} />
         <div className="ws-docfoot">
           {editable ? <button type="button" className="st-link" onClick={() => ed.current?.addSection()}><Plus aria-hidden="true" />添加一节</button> : null}
           {phase === 'dirty' && !held ? <button type="button" className="st-link" onClick={() => void save(true)}>立即保存</button> : null}
           {phase === 'failed' ? <button type="button" className="st-link" onClick={() => void save(true)}>重试</button> : null}
-          <span className="mono ws-end">{[sizeKb, ownMode ? '标准段随升级维护' : home.kind === 'adopted' ? '整份由你维护' : ''].filter(Boolean).join(' · ')}</span>
+          <span className="mono ws-end">{[sizeKb, ownMode ? '' : home.kind === 'adopted' ? '整份由你维护' : ''].filter(Boolean).join(' · ')}</span>
         </div>
       </div>
     </section>

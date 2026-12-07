@@ -162,7 +162,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
       >
         {aboutOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
         <span>关于与能力</span>
-        <span className="ws-adv-sub">本机环境 · 已启用能力 · 扩展清单</span>
+        <span className="ws-adv-sub">这台机器 · 开了哪些功能 · 扩展</span>
       </button>
       {aboutOpen ? (
         <div className="up-about-body">
@@ -174,7 +174,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
   if (!d) {
     return (
       <>
-        <p className="st-faint">{q.isLoading ? '读取中…' : '尚未同步版本信息'}</p>
+        <p className="st-faint">{q.isLoading ? '读取中…' : '版本信息还没同步过来'}</p>
         {aboutSection}
       </>
     );
@@ -192,7 +192,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
   const said: string = receiptShown(run.phase) ? run.line : receiptShown(check.phase) ? check.line : '';
   const saidBad: boolean = run.phase === 'failed' || run.phase === 'unsent' || check.phase === 'failed' || check.phase === 'unsent';
   const webKindText: string = d.web ? (d.web.kind === 'miaoda' ? '托管网页' : d.web.kind === 'selfhost' ? '自托管网页' : '网页工作台') : '未启用网页同步';
-  const webStatusText: string = web || (d.web ? (d.web.current || !d.available ? '已是最新版本' : (d.web.manual ? '需手动更新' : '可同步更新')) : '当前仅更新机器人');
+  const webStatusText: string = web || (d.web ? (d.web.current || !d.available ? '已是最新' : (d.web.manual ? '需手动更新' : '可同步更新')) : '当前只更新机器人');
   return (
     <>
       <div className="st-list">
@@ -239,7 +239,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
           </div>
           <div className="up-comp-v">{versionLine(d).replace(/-/g, '\u2011')}</div>
           <div className="up-comp-s">
-            {d.available && d.bridge ? '升级时平滑重启，运行中的任务不会中断' : '当前运行版本正常'}
+            {d.available && d.bridge ? '升级时平滑重启，不会打断正在跑的话题' : '运行正常'}
             {hashLine ? ` · ${hashLine}` : ''}
           </div>
         </div>
@@ -282,7 +282,7 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
       ) : null}
 
       <p className="st-note">
-        定时自动升级可在<Link className="st-inline-link" to="/settings/general">“通用”</Link>中设置。
+        定时自动升级可在<Link className="st-inline-link" to="/settings/general">「通用」</Link>里改。
       </p>
 
       {aboutSection}

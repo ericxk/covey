@@ -27,7 +27,7 @@ const FeatureRow: React.FC<{ f: SettingsAboutFeature }> = ({ f }) => {
  */
 export const AboutTab: React.FC<{ about: SettingsAbout | null; embedded?: boolean }> = ({ about, embedded }) => {
   if (!about) {
-    return <p className="st-faint" data-testid="about-missing">这一页的内容还没同步过来：升级到支持“关于与能力”的版本后会推上来，飞书设置卡上照旧能看。</p>;
+    return <p className="st-faint" data-testid="about-missing">这一页还没同步过来，升级 Covey 后就能在这里看，飞书设置卡上照旧能看。</p>;
   }
   const groups: AboutGroup[] = aboutGroups(about);
   return (
@@ -68,7 +68,7 @@ export const AboutTab: React.FC<{ about: SettingsAbout | null; embedded?: boolea
         </div>
       </section>
       <section className="st-sec">
-        <p className="st-note">这一节只读。核心功能已全员默认开启；早晚汇总、夜间免打扰、定时自动升级可在“通用”中调整，代答相关可在“代答”中调整。</p>
+        <p className="st-note">这里只看当前机器开了哪些功能；提醒和自动更新在「通用」里改，代答在「代答」里改。</p>
       </section>
     </div>
   );

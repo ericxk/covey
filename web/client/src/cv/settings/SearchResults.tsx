@@ -153,14 +153,14 @@ export const SearchResults: React.FC<{
     return (
       <div className="st-empty">
         <p>没有找到“{q.trim()}”</p>
-        <p className="st-faint">可按名称、当前值、说明或生效时机搜索</p>
+        <p className="st-faint">试试搜设置名、模型名或关键词</p>
       </div>
     );
   }
   const hasEditable: boolean = found.some((g: SearchGroup) => g.look !== 'links');
   return (
     <>
-      <p className="st-found">{hasEditable ? `找到 ${n} 项，修改即自动保存` : `找到 ${n} 项，点击直达对应页面`}</p>
+      <p className="st-found">{hasEditable ? `找到 ${n} 项，改完自动保存` : `找到 ${n} 项，点一下直达`}</p>
       {found.map((g: SearchGroup) => <FoundGroup key={g.id} g={g} ops={ops} moreNote={moreNote} nextCtx={nextCtx} onNavigate={onNavigate} />)}
     </>
   );

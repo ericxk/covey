@@ -88,7 +88,7 @@ const AccountRow: React.FC<{ s: QuotaSource; a: QuotaAccount; cols: QuotaCol[]; 
         <i
           className={mark}
           aria-label={red ? '额度偏低或冷却' : active ? '当前在用' : undefined}
-          title={red ? '该账号存在低于 20%、冷却或需重新登录项' : active ? '当前正在使用此账号' : undefined}
+          title={red ? '这个号额度偏低、在冷却，或要重新登录' : active ? '当前在用这个号' : undefined}
         />
         {showAlias ? (
           <span className="mq-acct" title={`${a.name}（${a.login}）`}>
@@ -227,7 +227,7 @@ export const QuotaPanel: React.FC = () => {
   const now: number = useTick(30000);
   const refresh: OutboxOp = useOutboxOp('quota:refresh');
   const d: QuotaData | undefined = q.data?.data;
-  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : q.isError ? '加载额度失败，30 秒后自动重试' : '尚未同步额度数据'}</p>;
+  if (!d) return <p className="st-faint">{q.isLoading ? '读取中…' : q.isError ? '加载额度失败，30 秒后自动重试' : '额度数据还没同步过来'}</p>;
   const said: string = refresh.line;
   const bad: boolean = refresh.phase === 'failed' || refresh.phase === 'unsent';
   const busy: boolean = refresh.busy || d.refresh.busy;
@@ -236,7 +236,7 @@ export const QuotaPanel: React.FC = () => {
   return (
     <>
       <div className="mq-top mq-bar">
-        <span className="mq-desc">各账号当前窗口剩余额度；点击来源可展开明细</span>
+        <span className="mq-desc">各账号当前窗口剩余额度，点来源展开明细</span>
         <span className="mq-legend" aria-hidden="true">
           <span className="mq-leg"><i className="mq-dot-blue" />在用</span>
           <span className="mq-leg"><i className="mq-dot-red" />低于 20% 或冷却</span>
@@ -257,7 +257,7 @@ export const QuotaPanel: React.FC = () => {
       </div>
       {said ? <div className={`st-rc${bad ? ' bad' : ''}`} role={bad ? 'alert' : 'status'}>{said}</div> : null}
       {relogin ? <div className="mq-alert" role="alert"><i />{relogin}</div> : null}
-      {!d.sources.length ? <p className="st-faint">当前未配置额度来源，配置后将自动同步。</p> : null}
+      {!d.sources.length ? <p className="st-faint">还没配额度来源，配好后会自动同步。</p> : null}
       {desktop ? null : tablesOf(d.sources).flatMap((t: QuotaTable) => t.sources.map((s: QuotaSource) => <PhoneSource key={s.id} s={s} cols={t.cols} now={now} />))}
       {desktop ? <>{tablesOf(d.sources).map((t: QuotaTable) => (
         <div className={`mq mq-n${t.cols.length}`} key={t.cols.join()}>
