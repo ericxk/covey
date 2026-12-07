@@ -62,6 +62,7 @@ test('开头几行派活去向整块留着', () => {
 test('代码块里的空行不切段；开头就是代码块的不收', () => {
   assert.deepEqual(blocksOf('a\n\n```\nx\n\ny\n```\n\nb'), ['a', '```\nx\n\ny\n```', 'b']);
   assert.equal(answerBrief('```\n' + long(700) + '\n```\n\n结尾'), null);
+  assert.equal(answerBrief('```ts\nconst x = 1;\n```\n\n' + long(700)), null);
 });
 
 test('收了也省不了多少（开头占全文七成以上）就不收', () => {
@@ -104,4 +105,93 @@ test('紧排无空行列表与单块多行文本可按条目/换行边界折叠�
   assert.ok(sb, '单块多行长文应按行边界折叠');
   assert.ok(sb.head.startsWith('第 1 行进展：'));
   assert.ok(sb.rest > 0 && sb.head.length < singleBlock.length);
+});
+
+const fenceLines = (s) => s.split('\n').filter((l) => /^(?:`{3,}|~{3,})/u.test(l.trim())).length;
+
+test('代码围栏边界：紧排代码块含列表/diff 行、单块代码块、缩进代码块与波浪线围栏均不截在围栏中间', () => {
+  // 1. 紧排块里代码围栏内含“- ”行（自醒汇报）
+  const tightFenceList = [
+    '回归跑完了，结果贴在下面，失败的两条我已经开话题去修：',
+    '```text',
+    ...Array.from({ length: 12 }, (_, i) => `- test_case_${i} ............ ok ${long(3)}`),
+    '```',
+    '后续：等 T12 交回后再整体复跑一次。',
+  ].join('\n');
+  const b1 = answerBriefAuto(tightFenceList);
+  if (b1) assert.equal(fenceLines(b1.head) % 2, 0, `头部围栏不成对：${b1.head}`);
+
+  // 2. 单块无空行文本里含代码围栏且无列表行：露出结论行，不截进 yaml 围栏
+  const singleFence = [
+    '结论：配置已改好，下面是生效的片段，一起看看有没有问题吧。',
+    '```yaml',
+    ...Array.from({ length: 20 }, (_, i) => `key_${i}: value_${i}_${'x'.repeat(10)}`),
+    '```',
+    '以上。',
+  ].join('\n');
+  const b2 = answerBriefAuto(singleFence);
+  assert.ok(b2, '单块带代码围栏的汇报应能在围栏前收起');
+  assert.equal(fenceLines(b2.head) % 2, 0, `单块代码围栏不成对：${b2.head}`);
+  assert.equal(b2.head, '结论：配置已改好，下面是生效的片段，一起看看有没有问题吧。');
+
+  // 3. 长回答（>1200 字）紧排代码块含“- ”行
+  const longTight = [
+    '结论：回归里两条失败，原因都在缓存层，细节如下：',
+    '```text',
+    ...Array.from({ length: 60 }, (_, i) => `- case_${i} ${'.'.repeat(10)} ${i % 7 ? 'ok' : 'FAIL'} ${long(4)}`),
+    '```',
+    '下一步：先修缓存再复跑。',
+  ].join('\n');
+  const b3 = answerBrief(longTight);
+  if (b3) assert.equal(fenceLines(b3.head) % 2, 0, `长回答围栏不成对：${b3.head}`);
+
+  // 4. 列表项内缩进代码块含“- ”行
+  const indentedFence = [
+    '结论：两步就能复现，详见下面的步骤，一起确认。',
+    '',
+    '1. 先跑脚本',
+    '   ```bash',
+    '   - not a list, just output',
+    '   - another output line',
+    '   ```',
+    '2. 再看日志',
+    ...Array.from({ length: 10 }, (_, i) => `${i + 3}. 第 ${i + 3} 步 ${long(8)}`),
+  ].join('\n');
+  const b4 = answerBriefAuto(indentedFence);
+  if (b4) assert.equal(fenceLines(b4.head) % 2, 0, `缩进代码块围栏不成对：${b4.head}`);
+
+  // 5. 真实形态：>1200 字回答，第二段“改动如下：”紧跟 diff 围栏（无空行），diff 行以 -/+ 开头
+  const diff = Array.from({ length: 30 }, (_, i) => (i % 2 ? `+ const v${i} = next(${i}); // ${long(3)}` : `- const v${i} = prev(${i}); // ${long(3)}`));
+  const realDiff = [
+    '**结论：缓存层的两处竞态都修好了，已合入并上线。**',
+    '',
+    `改动如下：\n\`\`\`diff\n${diff.join('\n')}\n\`\`\``,
+    '',
+    long(400),
+  ].join('\n');
+  const b5 = answerBrief(realDiff);
+  assert.ok(b5, '超长回答带紧贴 diff 块应只露首段结论');
+  assert.equal(fenceLines(b5.head) % 2, 0, `diff 围栏不成对：${b5.head}`);
+  assert.equal(b5.head, '**结论：缓存层的两处竞态都修好了，已合入并上线。**');
+
+  // 6. 波浪线 ~~~ 代码围栏与畸形未闭合围栏兜底：绝不产出奇数个围栏
+  const tildeFence = [
+    '结论：波浪线围栏测试已完成，详细日志收起在下面。',
+    '~~~diff',
+    ...Array.from({ length: 20 }, (_, i) => `- old_line_${i} ${long(4)}`),
+    '~~~',
+    '完成。',
+  ].join('\n');
+  const b6 = answerBriefAuto(tildeFence);
+  assert.ok(b6);
+  assert.equal(fenceLines(b6.head) % 2, 0);
+
+  const unclosedFence = [
+    '结论：下方是流式中断未闭合的日志片段。',
+    '',
+    '```log',
+    ...Array.from({ length: 40 }, (_, i) => `line ${i} ${long(10)}`),
+  ].join('\n');
+  const b7 = answerBrief(unclosedFence);
+  if (b7) assert.equal(fenceLines(b7.head) % 2, 0);
 });

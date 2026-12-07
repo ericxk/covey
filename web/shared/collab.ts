@@ -43,7 +43,7 @@ export const COLLAB_TRANSITIONS: Record<string, readonly string[]> = { [OPEN]: [
 /** 协作本身在界面上的词（docs/glossary.md 状态词） */
 export const COLLAB_WORDS: Record<string, string> = { [OPEN]: '在做', [DONE]: '做完', [CANCELLED]: '已停止' };
 
-/** 一次咨询：待校验 → 排队 → 已接手 → 已答复 → 已被汇总方读取；或未接手、失败、到期、已取消 */
+/** 一次咨询：待校验 → 排队 → 已接手 → 已答复 → 已被汇总方读取；或未接手、停住了、到期、已取消 */
 export const CHECKING = 'checking';
 export const QUEUED = 'queued';
 export const TAKEN = 'taken';
@@ -65,7 +65,7 @@ export const ASK_TRANSITIONS: Record<string, readonly string[]> = {
 };
 export const ASK_WORDS: Record<string, string> = {
   [CHECKING]: '待校验', [QUEUED]: '排队', [TAKEN]: '已接手', [REPLIED]: '已答复', [READ]: '已被汇总方读取',
-  [NOT_TAKEN]: '未接手', [FAILED]: '失败', [EXPIRED]: '到期', [CANCELLED]: '已取消',
+  [NOT_TAKEN]: '未接手', [FAILED]: '停住了', [EXPIRED]: '到期', [CANCELLED]: '已取消',
 };
 /** 还能停的咨询（排着队或在跑）：停这件事停的就是它们 */
 export const ASK_LIVE: ReadonlySet<string> = new Set<string>([CHECKING, QUEUED, TAKEN]);

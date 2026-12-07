@@ -15,8 +15,8 @@
   /* HScroll：横滑框，两头还有内容时那一头渐隐（data-fade 由 HScroll.tsx 写） */
   .cv .m-hs{min-width:0;max-width:100%;overflow-x:auto;overflow-y:hidden;overscroll-behavior-x:contain;scrollbar-width:none;
     --fade-l:0px;--fade-r:0px;
-    -webkit-mask-image:linear-gradient(to right,transparent,#000 var(--fade-l),#000 calc(100% - var(--fade-r)),transparent);
-    mask-image:linear-gradient(to right,transparent,#000 var(--fade-l),#000 calc(100% - var(--fade-r)),transparent)}
+    -webkit-mask-image:linear-gradient(to right,transparent,black var(--fade-l),black calc(100% - var(--fade-r)),transparent);
+    mask-image:linear-gradient(to right,transparent,black var(--fade-l),black calc(100% - var(--fade-r)),transparent)}
   .cv .m-hs::-webkit-scrollbar{display:none}
   .cv .m-hs[data-fade~="start"]{--fade-l:var(--sp-6)}
   .cv .m-hs[data-fade~="end"]{--fade-r:var(--sp-6)}

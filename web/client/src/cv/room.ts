@@ -204,6 +204,8 @@ interface ButlerHandedSlot {
   used: boolean;
 }
 
+const sameHandoffText = (a: string, b: string): boolean => Boolean(a && b && (a === b || a.includes(b) || b.includes(a)));
+
 /** 仅当当前视图里确实存在指向该负责人的配对管家原话时，才隐藏负责人侧的转交副本 */
 function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, text: string): boolean {
   if (!slots?.length) return false;
@@ -215,7 +217,7 @@ function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, te
     if (slot.used) continue;
     if (at < slot.at - HANDOFF_CLOCK_SLACK_S) continue;
     if (at > Math.max(slot.at, slot.ansAt) + HANDOFF_MATCH_WINDOW_S) continue;
-    const textHit: boolean = Boolean(text && slot.text && (text === slot.text || text.includes(slot.text) || slot.text.includes(text)));
+    const textHit: boolean = sameHandoffText(text, slot.text);
     const delta: number = Math.abs(at - slot.at);
     if (bestIdx === -1 || (textHit && !bestTextHit) || (textHit === bestTextHit && delta < bestDelta)) {
       bestIdx = idx;
@@ -227,8 +229,11 @@ function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, te
     slots[bestIdx].used = true;
     return true;
   }
-  // 同一轮管家对同一负责人连续转发多条时，仍落在该轮执行区间内的副本由该管家原话覆盖
-  return slots.some((slot: ButlerHandedSlot) => slot.used && at >= slot.at - HANDOFF_CLOCK_SLACK_S && at <= slot.ansAt + HANDOFF_CLOCK_SLACK_S);
+  // 同一轮管家对同一负责人连续转发多条时，仅当原文相同或互相包含且仍落在该轮执行区间内，才由已用管家原话覆盖
+  return slots.some((slot: ButlerHandedSlot) => slot.used
+    && sameHandoffText(text, slot.text)
+    && at >= slot.at - HANDOFF_CLOCK_SLACK_S
+    && at <= slot.ansAt + HANDOFF_CLOCK_SLACK_S);
 }
 
 /**

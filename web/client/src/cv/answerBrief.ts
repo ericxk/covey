@@ -26,13 +26,32 @@ interface AnswerBrief {
   rest: number;
 }
 
+/** 更新代码围栏状态：空串表示在围栏外，非空为开启围栏标记（支持 ``` 与 ~~~，忽略含反引号的同行代码） */
+function nextFence(fence: string, line: string): string {
+  const trimmed: string = line.trim();
+  if (!fence) {
+    const backtick: RegExpExecArray | null = /^(`{3,})[^`]*$/u.exec(trimmed);
+    if (backtick) return backtick[1];
+    const tilde: RegExpExecArray | null = /^(~{3,}).*$/u.exec(trimmed);
+    return tilde ? tilde[1] : '';
+  }
+  const ch: string = fence[0];
+  return trimmed.length >= fence.length && trimmed.split('').every((c: string) => c === ch) ? '' : fence;
+}
+
+function hasBalancedFences(text: string): boolean {
+  let fence = '';
+  for (const line of text.split('\n')) fence = nextFence(fence, line);
+  return !fence;
+}
+
 /** 按空行切段，代码块里的空行不算 */
 export function blocksOf(text: string): string[] {
   const out: string[] = [];
   let cur: string[] = [];
-  let fence = false;
+  let fence = '';
   for (const line of text.split('\n')) {
-    if (line.trim().startsWith('```')) fence = !fence;
+    fence = nextFence(fence, line);
     if (!fence && !line.trim()) {
       if (cur.length) out.push(cur.join('\n'));
       cur = [];
@@ -56,20 +75,31 @@ interface BriefPart {
   tightList?: boolean;
 }
 
-/** 将无空行紧排的「开场 + 列表」或单块多行文本拆成可折叠子块，保留原换行连接符 */
+/** 将无空行紧排的「开场 + 列表」或单块多行文本拆成可折叠子块，保留原换行连接符；遇到代码围栏不拆开内部行 */
 function expandTightBlocks(blocks: string[]): BriefPart[] {
   const out: BriefPart[] = [];
   for (const block of blocks) {
-    const trimmed: string = block.trim();
-    if (trimmed.startsWith('```') || isRoute(block) || !block.includes('\n')) {
+    const firstLine: string = block.trim().split('\n', 1)[0] ?? '';
+    if (nextFence('', firstLine) || isRoute(block) || !block.includes('\n')) {
       out.push({ text: block, join: '\n\n' });
       continue;
     }
     const lines: string[] = block.split('\n');
-    if (lines.some((line: string) => isList(line))) {
+    let scanFence = '';
+    let hasOuterList = false;
+    for (const line of lines) {
+      const wasIn: boolean = Boolean(scanFence);
+      scanFence = nextFence(scanFence, line);
+      if (!wasIn && !scanFence && isList(line)) {
+        hasOuterList = true;
+        break;
+      }
+    }
+    if (hasOuterList) {
       const sub: BriefPart[] = [];
       let prose: string[] = [];
       let item: string[] = [];
+      let fence = '';
       const flushProse = (): void => {
         if (!prose.length) return;
         sub.push({ text: prose.join('\n'), join: sub.length ? '\n' : '\n\n' });
@@ -81,7 +111,10 @@ function expandTightBlocks(blocks: string[]): BriefPart[] {
         item = [];
       };
       for (const line of lines) {
-        if (isList(line)) {
+        const wasIn: boolean = Boolean(fence);
+        fence = nextFence(fence, line);
+        const insideFence: boolean = wasIn || Boolean(fence);
+        if (!insideFence && isList(line)) {
           flushProse();
           flushItem();
           item.push(line);
@@ -97,9 +130,32 @@ function expandTightBlocks(blocks: string[]): BriefPart[] {
       continue;
     }
     if (blocks.length === 1 && lines.length >= 2) {
-      lines.forEach((line: string, idx: number) => {
-        out.push({ text: line, join: idx === 0 ? '\n\n' : '\n' });
-      });
+      let fence = '';
+      let fenced: string[] = [];
+      let emitted = 0;
+      const pushUnit = (unit: string): void => {
+        out.push({ text: unit, join: emitted === 0 ? '\n\n' : '\n' });
+        emitted += 1;
+      };
+      for (const line of lines) {
+        if (!fence) {
+          const opened: string = nextFence('', line);
+          if (opened) {
+            fence = opened;
+            fenced = [line];
+          } else {
+            pushUnit(line);
+          }
+        } else {
+          fenced.push(line);
+          fence = nextFence(fence, line);
+          if (!fence) {
+            pushUnit(fenced.join('\n'));
+            fenced = [];
+          }
+        }
+      }
+      if (fenced.length) pushUnit(fenced.join('\n'));
       continue;
     }
     out.push({ text: block, join: '\n\n' });
@@ -120,7 +176,7 @@ function cutBrief(body: string | null | undefined, minChars: number, headAim: nu
   if (text.length <= minChars) return null;
   const blocks: string[] = blocksOf(text);
   const parts: BriefPart[] = expandTightBlocks(blocks);
-  if (parts.length < 2 || parts[0].text.trim().startsWith('```')) return null;
+  if (parts.length < 2 || Boolean(nextFence('', parts[0].text.trim().split('\n', 1)[0] ?? ''))) return null;
   const head: BriefPart[] = [parts[0]];
   let i = 0;
   if (!isRoute(parts[0].text)) {
@@ -154,10 +210,12 @@ function cutBrief(body: string | null | undefined, minChars: number, headAim: nu
       while (head.length > 1 && isList(head[head.length - 1].text)) head.pop();
     }
   }
-  // 不以光秃秃的小标题收尾
+  // 兜底检查：确保露出部分代码围栏成对且不以光秃秃的小标题收尾
+  while (head.length > 0 && !hasBalancedFences(joinParts(head))) head.pop();
   while (head.length > 1 && isHeading(head[head.length - 1].text)) head.pop();
+  if (!head.length) return null;
   const shown: string = joinParts(head);
-  if (shown.length > text.length * KEEP_MAX || head.length >= parts.length) return null;
+  if (!hasBalancedFences(shown) || shown.length > text.length * KEEP_MAX || head.length >= parts.length) return null;
   return { head: shown, total: text.length, rest: text.length - shown.length };
 }
 

@@ -62,6 +62,10 @@
     --shadow: 0 18px 44px -10px rgba(0, 0, 0, 0.55); --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
     /* 你说的话（气泡底和边） */
     --said-bg: color-mix(in srgb,var(--a1) 10%,var(--s1)); --said-line: color-mix(in srgb,var(--a1) 30%,transparent);
+    /* 对话场景（大厅卡片区与话题身份头带） */
+    --room-feed: #0d0f13; --room-um-bg: #1b2840; --room-um-line: #2a3d61;
+    --room-msg-bg: #161921; --room-msg-line: #262c38;
+    --topic-who-bg: #1a1e26; --topic-who-top: #272c37; --topic-who-bot: #242934;
     /* 字体和缓动（T741）：英文和数字先用系统界面字体（Mac、iOS 的 SF Pro，Windows 的 Segoe UI），别处用自带的 Inter；中文是苹方、
        微软雅黑或思源黑体；等宽先用 SF Mono，别处用自带的 JetBrains Mono，等宽里的中文也落到同一套中文字体；“”‘’用 Covey Quote 画成全角 */
     --font: "Covey Quote",-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",
@@ -104,6 +108,10 @@
     --hi: inset 0 1px 0 rgba(255,255,255,.9);
     /* 阴影 */
     --shadow: 0 16px 40px -12px rgba(17, 19, 24, 0.16); --shadow-sm: 0 1px 2px rgba(17, 19, 24, 0.05);
+    /* 对话场景（大厅卡片区与话题身份头带） */
+    --room-feed: #f2f4f7; --room-um-bg: #e8f0fe; --room-um-line: #d2e1fc;
+    --room-msg-bg: #ffffff; --room-msg-line: #e3e7ee;
+    --topic-who-bg: #f4f6f9; --topic-who-top: #dfe4ec; --topic-who-bot: #eaeef4;
   }
 
 }

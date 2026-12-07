@@ -333,13 +333,13 @@ export function classifyGroup(
     };
   }
 
-  // 管家页：管家本人的对话与回你的负责人回答是一级对话块；别的负责人自醒汇报与话题交回降为二级动作行
+  // 管家页：管家本人的对话、回你的负责人回答以及负责人自醒失败轮是一级对话块（保留 FailBox 就地恢复）；其余负责人自醒汇报与话题交回降为二级动作行
   if (ctx.butlerKey && rt.topic_key === ctx.butlerKey) {
     return { kind: 'dialog', key: rt.key, group: g, autoReport: auto, at };
   }
   if (leads.has(rt.topic_key)) {
-    if (!auto) {
-      return { kind: 'dialog', key: rt.key, group: g, autoReport: false, at };
+    if (!auto || isFailedTurn(rt.status)) {
+      return { kind: 'dialog', key: rt.key, group: g, autoReport: auto, at };
     }
     return {
       kind: 'act',

@@ -12,9 +12,12 @@ import * as T from '../client/src/cv/topicText.ts';
 
 const require = createRequire(import.meta.url);
 const ts = require('typescript');
-const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+const WEB = join(dirname(fileURLToPath(import.meta.url)), '..');
+const CV = join(WEB, 'client', 'src', 'cv');
+const SELFHOST = join(WEB, 'client', 'src', 'selfhost');
+const SHARED = join(WEB, 'shared');
 
-/** 递归收集 cv/ 下全部 .ts/.tsx 文件（返回相对 CV 的 POSIX 路径，防止 cv/m/ 等子目录漏扫） */
+/** 递归收集指定目录下全部 .ts/.tsx 文件（返回相对目录的 POSIX 路径，防止子目录漏扫） */
 function walkTs(dir = CV, prefix = '') {
   const out = [];
   for (const e of readdirSync(dir, { withFileTypes: true })) {
@@ -23,6 +26,15 @@ function walkTs(dir = CV, prefix = '') {
     else if (/\.(ts|tsx)$/u.test(e.name)) out.push(rel);
   }
   return out.sort();
+}
+
+/** 文案检查覆盖的全部前端/共享源码（cv/ + selfhost/ + shared/） */
+function walkCopySources() {
+  return [
+    ...walkTs(CV).filter((n) => n !== 'look.gen.ts').map((n) => ({ label: `cv/${n}`, abs: join(CV, n) })),
+    ...walkTs(SELFHOST).map((n) => ({ label: `selfhost/${n}`, abs: join(SELFHOST, n) })),
+    ...walkTs(SHARED).map((n) => ({ label: `shared/${n}`, abs: join(SHARED, n) })),
+  ];
 }
 
 /* ---------- P1-C1：Covey 停推 ---------- */
@@ -80,9 +92,9 @@ test('话题页的动作结果行：同一套说法；换配置、恢复办好�
 
 test('各处发件都走 opWords 或 sendOp，不再各写一套“没有回应”“没有成功”', () => {
   const offenders = [];
-  for (const f of walkTs()) {
-    const src = strings(f).join('\n');
-    if (/Covey 没有回应|没有成功|没开看板），先只记|已发出，等 Covey 执行|已提交，等 Covey 执行/u.test(src)) offenders.push(f);
+  for (const { label, abs } of walkCopySources()) {
+    const src = stringsAt(abs).join('\n');
+    if (/Covey 没有回应|没有成功|没开看板），先只记|已发出，等 Covey 执行|已提交，等 Covey 执行/u.test(src)) offenders.push(label);
   }
   assert.deepEqual(offenders, []);
 });
@@ -114,9 +126,9 @@ const WEB_RETIRED = ['这一轮失败了', '这一轮被停止了', '停了', '�
 const SHORT = new Set(['完成', '失败', '中断', '停了', '先放着']);
 
 /** 一个 .ts/.tsx 文件里给人看的字：字符串、模板串的字面部分、JSX 文本（注释不算） */
-function strings(file) {
-  const text = readFileSync(join(CV, file), 'utf8');
-  const sf = ts.createSourceFile(file, text, ts.ScriptTarget.Latest, true, file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
+function stringsAt(absPath) {
+  const text = readFileSync(absPath, 'utf8');
+  const sf = ts.createSourceFile(absPath, text, ts.ScriptTarget.Latest, true, absPath.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS);
   const out = [];
   const walk = (n) => {
     if (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) out.push(n.text);
@@ -132,14 +144,16 @@ function strings(file) {
   return out.map((s) => s.trim()).filter(Boolean);
 }
 
-test('页面代码里给人看的字没有退役的状态词（covey look.RETIRED + 网页旧说法）', () => {
+const strings = (file) => stringsAt(join(CV, file));
+
+test('页面与共享代码（cv / selfhost / shared）里给人看的字没有退役的状态词（covey look.RETIRED + 网页旧说法）', () => {
   const words = [...Object.values(RETIRED).flat(), ...WEB_RETIRED];
   const hits = [];
-  for (const f of walkTs().filter((n) => n !== 'look.gen.ts')) {
-    for (const s of strings(f)) {
+  for (const { label, abs } of walkCopySources()) {
+    for (const s of stringsAt(abs)) {
       for (const w of words) {
         const bad = SHORT.has(w) ? s === w || s.startsWith(`${w}：`) || s.startsWith(`${w}:`) : s.includes(w);
-        if (bad) hits.push(`${f}: “${s.slice(0, 40)}” 含 ${w}`);
+        if (bad) hits.push(`${label}: “${s.slice(0, 40)}” 含 ${w}`);
       }
     }
   }
@@ -238,13 +252,13 @@ function glossaryRetired() {
 // 网页里照旧说、名词表算旧词的几处：逐条写清为什么（文件 → 原句里的词）。现在一处也没有，加之前先想能不能换成名词表的词
 const GLOSSARY_OK = new Map([]);
 
-test('页面代码里给人看的字没有名词表的旧词（核心 glossary_words 的口径）', () => {
+test('页面与共享代码（cv / selfhost / shared）里给人看的字没有名词表的旧词（核心 glossary_words 的口径）', () => {
   const find = glossaryRetired();
   const hits = [];
-  for (const f of walkTs().filter((n) => n !== 'look.gen.ts')) {
-    for (const s of strings(f)) {
+  for (const { label, abs } of walkCopySources()) {
+    for (const s of stringsAt(abs)) {
       const m = find(s);
-      if (m && !(GLOSSARY_OK.get(f) ?? []).includes(m[0])) hits.push(`${f}: “${s.slice(0, 40)}” 含 ${m[0]}`);
+      if (m && !(GLOSSARY_OK.get(label) ?? []).includes(m[0])) hits.push(`${label}: “${s.slice(0, 40)}” 含 ${m[0]}`);
     }
   }
   assert.deepEqual(hits, []);
@@ -253,10 +267,10 @@ test('页面代码里给人看的字没有名词表的旧词（核心 glossary_w
 // “暂无”只留 docs/ui.md 定下的一处：看板结论带一件都没有时写“暂无待处理”（ui.md 第 4 节“最急的那件”、U11）
 const ZANWU_OK = new Set(['暂无待处理']);
 
-test('空状态不写“暂无”：说为什么空、下一步做什么（ui.md 第 7 节；“暂无待处理”是看板结论带定下的说法）', () => {
+test('空状态不写“暂无”（覆盖 cv / selfhost / shared）：说为什么空、下一步做什么（ui.md 第 7 节）', () => {
   const hits = [];
-  for (const f of walkTs().filter((n) => n !== 'look.gen.ts')) {
-    for (const s of strings(f)) if (s.includes('暂无') && !ZANWU_OK.has(s)) hits.push(`${f}: “${s.slice(0, 40)}”`);
+  for (const { label, abs } of walkCopySources()) {
+    for (const s of stringsAt(abs)) if (s.includes('暂无') && !ZANWU_OK.has(s)) hits.push(`${label}: “${s.slice(0, 40)}”`);
   }
   assert.deepEqual(hits, []);
 });

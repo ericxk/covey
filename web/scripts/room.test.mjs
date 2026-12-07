@@ -424,3 +424,31 @@ test('负责人侧 via=butler/source=relay 仅在同视图确有管家配对原�
   assert.equal(plainWarn.phase, 'failed');
   assert.equal(plainWarn.tone, 'fail');
 });
+
+test('并行两路转交同一负责人时已用槽兜底须核对原文，不误藏另一路原话；同轮同原文连续转发两次仍正常去重', () => {
+  const toL = [{ key: L, kind: 'lead', number: 0, title: '夜航改版', project_key: 'p1', how: 'send' }];
+  // 主轨 X：1000 说“查一下导出字段”，1001 转给 L，X 跑到 1600 才结束
+  // 1 号槽 Y：1300 说“顺便把排序也改了”，1306 也转给 L，但 Y 仍在跑、尚未写出管家回答行（专项页不含 Y 的管家行）
+  const butlerX = [
+    turn(B, 1, 'owner', 1000, { ended_at: 1000, body: '查一下导出字段' }),
+    turn(B, 2, 'agent', 1000.5, { ended_at: 1600, body: '已转给负责人', handed: toL }),
+  ];
+  const leadRows = [
+    turn(L, 1, 'owner', 1001, { ended_at: 1001, body: '查一下导出字段', by: 'owner', via: 'butler' }),
+    // 同轮 X 再次转发同原文副本（或包含原文）：仍由已用槽 X 覆盖去重
+    turn(L, 2, 'owner', 1005, { ended_at: 1005, body: '查一下导出字段（补充上下文）', by: 'owner', via: 'butler' }),
+    // 另一路 Y 转来的不同原话，时刻虽落在 X 的 [1000, 1600] 执行区间内，但原文不同且无未用槽，绝不能误藏
+    turn(L, 3, 'owner', 1306, { ended_at: 1306, body: '顺便把排序也改了', by: 'owner', via: 'butler' }),
+    turn(L, 4, 'agent', 1306.5, { ended_at: 1700, body: '两件都在做' }),
+  ];
+  const page = R.onlyLead(R.buildRoom({ turns: [...butlerX, ...leadRows], outbox: [], snap, butler: B, wakes: true }), L, 'p1', snap, B);
+  const owners = page.filter((r) => r.role === 'owner' && !r.synth).map((r) => [r.key, r.body]);
+  assert.deepEqual(
+    owners,
+    [
+      [`${B}:1`, '查一下导出字段'],
+      [`${L}:3`, '顺便把排序也改了'],
+    ],
+    '同轮同原文重复副本正常去重，并行另一路 Y 的不同原话必须在专项页保留',
+  );
+});

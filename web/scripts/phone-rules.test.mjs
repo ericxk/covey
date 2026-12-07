@@ -34,12 +34,14 @@ export const RULES = {
   'global-svg': '不对所有 svg 写死宽高和描边（.cv svg{width;stroke}）：会把显式给了尺寸的图标和图表里的 svg 一起改掉',
   nowrap: 'white-space:nowrap 要配省略号（text-overflow:ellipsis），或者是 tags.css 短标签表里的类、HScroll 横滑框里的东西',
   actions: 'cv/actions.ts 里每个动作写明手机上从哪进（phone），或者写明只在电脑上有和理由（desktopOnly）',
-  tokens: 'cv/tokens.css 里有的变量别处不在同一处（:root，或 .cv、.cv.light、.cv:not(.light) 这类）再定义一份：旧样式表的层在令牌上面，一定义就把令牌盖了',
+  tokens: 'cv/tokens.css 里有的变量别处不在同一处再定义一份（含在 .cv* 根上重定义 :root 令牌）：旧样式表的层或根上覆写会把令牌盖了',
+  'raw-hex': '新进层样式表（非 legacy、非 cv/tokens.css）不写裸十六进制色值（#xxx），颜色只在 cv/tokens.css 定义令牌并用 var(--…) 读',
   'column-align': '手机上竖过来的 flex 行要在竖过来的那条规则里自己定横向对齐：更早的 align-items:center、text-align:center（多半是它横排时的旧写法）会让整块内容居中、长行顶出屏幕；<button> 竖过来还要写 text-align，不然字跟着按钮默认居中',
 };
 
 const ALLOWED_WIDTHS = { max: new Set([767, 767.98, 1023, 1023.98]), min: new Set([768, 1024]) };
 const TOKENS = 'cv/tokens.css';
+const BARE_HEX = /(?<![\w-])#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/gu;
 /** 令牌挂在哪：:root（和主题无关的尺寸）或 .cv 元素自己身上（.cv、.cv.light、.cv:not(.m):not(.light)，不带后代）；别的是 null */
 const tokenHome = (sel) => (/^(:root|html)$/u.test(sel) ? 'root' : /^\.cv(?:\.[\w-]+|:not\([^()]*\)|\[[^\]]*\])*$/u.test(sel) ? 'cv' : null);
 const BARE_VH = /(?<![\w-])(\d+(?:\.\d+)?)vh\b/gu;
@@ -157,6 +159,10 @@ export function cssFindings(files) {
     root.walkDecls((decl) => {
       if (name !== TOKENS && /env\(\s*safe-area-inset-/u.test(decl.value)) out.push(finding('safe-area', name, decl, `${decl.prop}: ${decl.value}`));
       if (/--badge-(lift|safe)\b/u.test(decl.prop + decl.value)) out.push(finding('badge-lift', name, decl, `${decl.prop}: ${decl.value}`));
+      if (name !== TOKENS && !LEGACY_FILES.has(name)) {
+        const val = decl.value.replace(/url\([^)]*\)/gu, '');
+        for (const m of val.matchAll(BARE_HEX)) out.push(finding('raw-hex', name, decl, `${decl.prop}: ${decl.value}（${m[0]}）`));
+      }
     });
     root.walkRules((rule) => {
       if (inKeyframes(rule)) return;
@@ -168,7 +174,8 @@ export function cssFindings(files) {
       if (name !== TOKENS) {
         const homes = new Set(sels.map((s) => tokenHome(s.trim())).filter(Boolean));
         rule.each((n) => {
-          if (n.type === 'decl' && [...homes].some((h) => tokens.has(`${h}:${n.prop}`))) out.push(finding('tokens', name, n, `${sel} { ${n.prop}: ${n.value} }`));
+          const hit = n.type === 'decl' && [...homes].some((h) => tokens.has(`${h}:${n.prop}`) || (h === 'cv' && tokens.has(`root:${n.prop}`)));
+          if (hit) out.push(finding('tokens', name, n, `${sel} { ${n.prop}: ${n.value} }`));
         });
       }
       const phone = sels.some((s) => onPhone(rule, s));
@@ -378,14 +385,28 @@ test('旧样式表名单里的文件按构建的样子先包进 legacy：它们�
   assert.throws(() => cssFindings([['cv/mobile.css', '@layer phone{.cv .a{color:red}}']]), /不能自己写 @layer/u);
 });
 
-test('令牌只在 tokens.css 定义：别的样式表在 .cv 自己身上再定义就算，后代上局部改、tokens.css 里没有的变量不算', () => {
-  const tokens = '@layer theme{:root{--sp-2:8px}.cv{--s1:#14161a;--t1:#f3f4f6}.cv.light{--s1:#fff}}';
-  const css = ['.cv{--s1:#000}', '.cv.light{--t1:#111}', '.cv:not(.m):not(.light){--s1:#222}', '.cv .main{--s1:#333}',
-    '.cv{--sx-track:#262b36}', '.cv{& .x{color:red}; &.light{--s1:#eee}}', ':root{--sp-2:6px;--s1:#000}', '.cv{--sp-2:6px}'].join('\n');
+test('令牌只在 tokens.css 定义：别处同处重定义以及在 .cv* 根上重定义 :root 令牌都算，后代局部改与 :root 兜底色不算', () => {
+  const tokens = '@layer theme{:root{--sp-2:8px;--hit:44px}.cv{--s1:#14161a;--t1:#f3f4f6}.cv.light{--s1:#fff}}';
+  const css = ['.cv{--s1:#000}', '.cv.light{--t1:#111}', '.cv:not(.m):not(.light){--s1:#222}', '.cv .main{--s1:#333;--sp-2:4px}',
+    '.cv{--sx-track:#262b36}', '.cv{& .x{color:red}; &.light{--s1:#eee}}', ':root{--sp-2:6px;--s1:#000}', '.cv{--sp-2:6px}', '.cv.m{--hit:36px}'].join('\n');
   const found = cssFindings([['cv/tokens.css', tokens], ['cv/v3.css', css]]).filter((f) => f.rule === 'tokens');
-  assert.deepEqual(found.map((f) => [f.line, f.what.replace(/^.*\{ /u, '')]), [[1, '--s1: #000 }'], [2, '--t1: #111 }'], [3, '--s1: #222 }'], [6, '--s1: #eee }'], [7, '--sp-2: 6px }']],
-    ':root 上的 --s1（look.gen.css 那种 .cv 外面的默认）、.cv 上的 --sp-2（局部改尺寸）不算');
+  assert.deepEqual(
+    found.map((f) => [f.line, f.what.replace(/^.*\{ /u, '')]),
+    [[1, '--s1: #000 }'], [2, '--t1: #111 }'], [3, '--s1: #222 }'], [6, '--s1: #eee }'], [7, '--sp-2: 6px }'], [8, '--sp-2: 6px }'], [9, '--hit: 36px }']],
+    ':root 上的 --s1（look.gen.css 供 .cv 外弹层兜底）与后代上的局部覆写不算；.cv* 根上覆写 :root 令牌算违规',
+  );
   assert.equal(cssFindings([['cv/tokens.css', tokens]]).filter((f) => f.rule === 'tokens').length, 0);
+});
+
+test('新进层样式表禁写裸十六进制色值：tokens.css 与 legacy 名单放行，非 legacy 新样式表一律拦截', () => {
+  const tokens = '@layer theme{.cv{--s1:#14161a;--t1:#f3f4f6}}';
+  const layered = '@layer ui{.cv .a{background:#f2f4f7;border:1px solid #e3e7ee;color:var(--t1);background-image:url(#grad)}}';
+  const legacy = '.cv .old{background:#123456}';
+  const found = cssFindings([['cv/tokens.css', tokens], ['cv/m/demo.css', layered], ['cv/covey.css', legacy]]).filter((f) => f.rule === 'raw-hex');
+  assert.deepEqual(found.map((f) => [f.file, f.what]), [
+    ['cv/m/demo.css', 'background: #f2f4f7（#f2f4f7）'],
+    ['cv/m/demo.css', 'border: 1px solid #e3e7ee（#e3e7ee）'],
+  ]);
 });
 
 test('safe-area 只在 tokens.css 里读：别的样式表和行内样式里读都算', () => {

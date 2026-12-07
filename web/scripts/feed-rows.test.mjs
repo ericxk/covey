@@ -264,3 +264,30 @@ test('handover 全相位、stuck 轮次、失败 wake 与纯系统多 owner 组�
   assert.equal(sysRows[0].items.length, 3);
   assert.deepEqual(sysRows[0].items.map((x) => x.turn.seq), [10, 11, 12]);
 });
+
+test('管家大厅：负责人自醒失败轮归入对话块保留 FailBox 恢复入口，成功与在跑自醒轮仍为 lead_auto 动作行', () => {
+  const ctx = { mode: 'chat', room: {}, topicKey: B, butlerKey: B, snap };
+  const raw = [
+    // 负责人自醒失败（status=failed 带 failure）：归入一级 dialog，保留 autoReport 标记与 FailBox 入口
+    mk(L1, 1, 'agent', 10, {
+      source: 'wake',
+      auto: true,
+      status: 'failed',
+      body: 'API Error: 429 rate limited',
+      failure: { title: '额度用完了，到点会自动重试', actions: ['retry', 'continue'] },
+    }),
+    // 负责人自醒在跑：仍为 pinned 的 lead_auto 动作行
+    mk(L2, 2, 'agent', 20, { source: 'wake', auto: true, status: 'running', ended_at: null, body: '' }),
+    // 两次成功的负责人自醒汇报：仍为可并组的 lead_auto 动作行
+    mk(L1, 3, 'agent', 30, { source: 'wake', auto: true, status: 'done', body: '同步进展一' }),
+    mk(L2, 4, 'agent', 40, { source: 'wake', auto: true, status: 'done', body: '同步进展二' }),
+  ];
+  const rows = F.buildFeedRows(C.groupTurns(raw), ctx);
+  assert.deepEqual(
+    rows.map((r) => (r.kind === 'act' ? `act:${r.actKind}:pin=${r.pinned}` : r.kind)),
+    ['dialog', 'act:lead_auto:pin=true', 'cluster'],
+  );
+  assert.equal(rows[0].autoReport, true, '自醒失败轮保留自醒标记');
+  assert.equal(rows[0].group.agent.status, 'failed');
+  assert.deepEqual(rows[2].items.map((x) => x.actKind), ['lead_auto', 'lead_auto']);
+});

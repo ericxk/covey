@@ -57,21 +57,31 @@ const turnPos = (a: string): string =>
 /**
  * 管家交给这位负责人的那几轮，同页面 buildRoom 的配对：你说的那句跟它后面同一轨里第一条不是你说的（回答），回答的 handed 里有这位负责人。
  * 取回答本身和它前面（同一轨上一条回答之后）你说的那几句；并行槽位（track > 0）按 track_seq 比较，避免同 seq 或 0 号槽穿插导致漏配或错配。
- * 是 from 后面那段，轮次的别名是 u，ans.at 是配对的回答最后一次改动的时刻
+ * 先用 MATERIALIZED CTE 把每行的轨号、轨内序号与位置算一次（只解压一次 data），再用窗口函数按轨算上一条回答位置，避免相关子查询按对反复解压大 data。
  */
-function butlerToLead(butler: string, lead: string): Frag {
+function butlerToLeadCte(butler: string, lead: string): Frag {
   const handed: Frag = sql`jsonb_build_array(jsonb_build_object('key', ${lead}::text))`;
-  const aTrack: Frag = sql.raw(turnTrack('a'));
-  const aPos: Frag = sql.raw(turnPos('a'));
-  const pTrack: Frag = sql.raw(turnTrack('p'));
-  const pPos: Frag = sql.raw(turnPos('p'));
-  const uTrack: Frag = sql.raw(turnTrack('u'));
-  const uPos: Frag = sql.raw(turnPos('u'));
-  return sql`turns u join (select a.key, a.seq, ${aTrack} as track, ${aPos} as pos, a._updated_at as at,
-        (select max(${pPos}) from turns p where p.topic_key = ${butler} and p.role <> 'owner' and ${pTrack} = ${aTrack} and ${pPos} < ${aPos}) as prev
-      from turns a where a.topic_key = ${butler} and a.role <> 'owner' and a.data->'handed' @> ${handed}) ans
-    on u.topic_key = ${butler} and (u.key = ans.key or (u.role = 'owner' and ${uTrack} = ans.track and ${uPos} < ans.pos and ${uPos} > coalesce(ans.prev, -1)))`;
+  const bTrack: Frag = sql.raw(turnTrack('t'));
+  const bTrackSeq: Frag = sql.raw(turnTrackSeq('t'));
+  const bPos: Frag = sql.raw(turnPos('t'));
+  return sql`with b as materialized (
+      select t.key, t.role, t._updated_at, t.data->'handed' as handed,
+        ${bTrack} as track, ${bTrackSeq} as track_seq, ${bPos} as pos
+      from turns t where t.topic_key = ${butler}
+    ),
+    ans as materialized (
+      select a.key, a.track, a.pos, a._updated_at as at, a.prev
+      from (
+        select p.key, p.track, p.pos, p._updated_at, p.handed,
+          max(p.pos) over (partition by p.track order by p.pos::bigint range between unbounded preceding and 1 preceding) as prev
+        from b p where p.role <> 'owner'
+      ) a where a.handed @> ${handed}
+    )`;
 }
+/** 保留原有轮次别名 u 和回答更新时间 ans.at，先在轻量物化 CTE 上配对再按主键回表取大列 */
+const BUTLER_TO_LEAD_FROM: Frag = sql.raw(
+  `b ub join ans on (ub.key = ans.key or (ub.role = 'owner' and ub.track = ans.track and ub.pos < ans.pos and ub.pos > coalesce(ans.prev, -1))) join turns u on u.key = ub.key`,
+);
 /** 协作：汇总方或协助方是这几位之一 */
 function collabIn(keys: string[]): Frag {
   if (!keys.length) return sql`false`;
@@ -125,9 +135,10 @@ export class RoomReads {
         const seqOrder: Frag = sql.raw(`u.seq desc, ${turnTrack('u')} desc, ${turnTrackSeq('u')} desc, u.key desc`);
         // 专项：你说的那句没变、它的回答刚交给这位负责人时，你说的那句也要带上（页面靠回答认出它的去向）
         if (scope) {
-          return this.db.execute(sql`select ${cols} from ${butlerToLead(butler, scope.lead)}
+          return this.db.execute(sql`${butlerToLeadCte(butler, scope.lead)}
+            select ${cols} from ${BUTLER_TO_LEAD_FROM}
             ${since ? sql`where (u._updated_at > ${since}::timestamptz or ans.at > ${since}::timestamptz or u.status = 'running')` : sql``}
-            order by ${seqOrder} limit ${ROOM_BUTLER}`);
+            order by u.seq desc, ub.track desc, ub.track_seq desc, u.key desc limit ${ROOM_BUTLER}`);
         }
         return this.db.execute(sql`select * from (select ${cols} from turns u where u.topic_key = ${butler} ${fresh} order by ${seqOrder} limit ${ROOM_BUTLER}) x`);
       };
@@ -244,7 +255,8 @@ export class RoomReads {
       } else {
         // 管家交给这位负责人的那几轮：你说的那句和回答各按自己的时刻排（往前翻的起点是页面上最早那条的时刻，配对的那句不能比它早还不算进这一页）
         if (butler && scope.lead) {
-          parts.push(sql`(select u.key, ${ROOM_AT} as room_at from ${butlerToLead(butler, scope.lead)} where true${olderThan}${at}
+          parts.push(sql`(${butlerToLeadCte(butler, scope.lead)}
+            select u.key, ${ROOM_AT} as room_at from ${BUTLER_TO_LEAD_FROM} where true${olderThan}${at}
             order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
         }
         parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW}${olderThan}${at}

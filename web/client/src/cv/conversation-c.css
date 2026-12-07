@@ -146,37 +146,25 @@
   }
 
   /* 场景 1：管家大厅与专项负责人页（.conv-room）—— 轻卡片强分界 */
-  .cv.light .conv.conv-room .feed {
-    background: #f2f4f7;
+  .cv .conv.conv-room .feed {
+    background: var(--room-feed);
   }
-  .cv:not(.light) .conv.conv-room .feed {
-    background: #0d0f13;
+  .cv .conv.conv-room .feedwrap::before {
+    background: linear-gradient(180deg, var(--room-feed), transparent);
   }
-  .cv.light .conv.conv-room .feedwrap::before {
-    background: linear-gradient(180deg, #f2f4f7, transparent);
-  }
-  .cv:not(.light) .conv.conv-room .feedwrap::before {
-    background: linear-gradient(180deg, #0d0f13, transparent);
-  }
-  .cv.light .conv.conv-room .feed .um {
-    background: #e8f0fe;
-    border: 1px solid #d2e1fc;
-  }
-  .cv:not(.light) .conv.conv-room .feed .um {
-    background: #1b2840;
-    border: 1px solid #2a3d61;
+  .cv .conv.conv-room .feed .um {
+    background: var(--room-um-bg);
+    border: 1px solid var(--room-um-line);
   }
   .cv .conv.conv-room .feed .msg {
     margin: 12px 0 16px;
     padding: 12px 16px 10px;
     border-radius: 12px;
-    background: #161921;
-    border: 1px solid #262c38;
+    background: var(--room-msg-bg);
+    border: 1px solid var(--room-msg-line);
     box-shadow: none;
   }
   .cv.light .conv.conv-room .feed .msg {
-    background: #ffffff;
-    border: 1px solid #e3e7ee;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03);
   }
   .cv .conv.conv-room .msg > .who {
@@ -209,11 +197,8 @@
   }
 
   /* 场景 2：普通话题页（.conv-topic）—— 满宽淡底身份头带、零外框 */
-  .cv.light .conv.conv-topic .feed {
-    background: #ffffff;
-  }
-  .cv:not(.light) .conv.conv-topic .feed {
-    background: #14161a;
+  .cv .conv.conv-topic .feed {
+    background: var(--s1);
   }
   .cv .conv.conv-topic .feed .msg {
     margin: 16px 0 20px;
@@ -223,19 +208,12 @@
     background: transparent;
     box-shadow: none;
   }
-  .cv.light .conv.conv-topic .msg > .who {
+  .cv .conv.conv-topic .msg > .who {
     padding: 6px 12px;
     margin: 0 0 8px;
-    border-top: 1px solid #dfe4ec;
-    border-bottom: 1px solid #eaeef4;
-    background: #f4f6f9;
-  }
-  .cv:not(.light) .conv.conv-topic .msg > .who {
-    padding: 6px 12px;
-    margin: 0 0 8px;
-    border-top: 1px solid #272c37;
-    border-bottom: 1px solid #242934;
-    background: #1a1e26;
+    border-top: 1px solid var(--topic-who-top);
+    border-bottom: 1px solid var(--topic-who-bot);
+    background: var(--topic-who-bg);
   }
   .cv .conv.conv-topic .msg-ref {
     background: transparent;

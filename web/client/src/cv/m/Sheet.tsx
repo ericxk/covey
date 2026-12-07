@@ -35,7 +35,10 @@ export const Sheet: React.FC<{
   const titleId: string = useId();
   // 按下把手的位置和时刻：松手时按拖了多远、多快决定关不关
   const drag = useRef<{ y: number; at: number; id: number } | null>(null);
-  // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回
+  const closeRef = useRef<() => void>(onClose);
+  closeRef.current = onClose;
+  // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回；
+  // onClose 走 ref，外层重渲染不重跑聚焦，避免抢走弹层内输入框焦点
   useEffect(() => {
     if (!open) return undefined;
     const back: Element | null = document.activeElement;
@@ -44,7 +47,7 @@ export const Sheet: React.FC<{
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
         e.stopPropagation();
-        onClose();
+        closeRef.current();
       }
     };
     document.addEventListener('keydown', key);
@@ -54,7 +57,7 @@ export const Sheet: React.FC<{
       const shouldRestore: boolean = !active || active === document.body || Boolean(sheetEl && sheetEl.contains(active));
       if (shouldRestore && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
     };
-  }, [open, onClose]);
+  }, [open]);
   if (!open || typeof document === 'undefined') return null;
   const host: Element = document.querySelector('.cv') ?? document.body;
   const down = (e: React.PointerEvent<HTMLElement>): void => {

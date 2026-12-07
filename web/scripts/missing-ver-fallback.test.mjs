@@ -294,3 +294,122 @@ test('多路并行 1–4 号槽同 seq 与 0 号槽穿插时 butlerToLead 按同
     await pg.close();
   }
 });
+
+test('butlerToLead 在现网规模与可压缩大过程文本下走 MATERIALIZED CTE，无按对 SubPlan 平方退化且结果等价', async () => {
+  const { pg } = await makeLegacyDb();
+  const dialect = new PgDialect();
+  const captured = [];
+  const db = {
+    execute(query) {
+      const { sql: text, params } = dialect.sqlToQuery(query);
+      captured.push({ text, params });
+      return pg.query(text, params);
+    },
+  };
+  try {
+    await pg.exec('CREATE INDEX idx_turns_topic_key ON turns(topic_key, seq)');
+    const nowS = 1_700_000_000;
+    await pg.query(
+      "INSERT INTO projects(key, title, status, rev, data, updated_at) VALUES ('p1', '数据专项', '在做', 'pr1', $1::jsonb, $2)",
+      [JSON.stringify({ title: '数据专项', lead_topic_key: 'lead1', updated_at: nowS }), nowS],
+    );
+    await pg.query(
+      "INSERT INTO topics(key, project_key, number, title, state, unseen, rev, data, updated_at) VALUES ('butler1', NULL, NULL, '管家', '空闲', false, 'b1', $1::jsonb, $2)",
+      [JSON.stringify({ kind: 'butler', title: '管家', state: '空闲', updated_at: nowS }), nowS],
+    );
+    await pg.query(
+      "INSERT INTO topics(key, project_key, number, title, state, unseen, rev, data, updated_at) VALUES ('lead1', 'p1', NULL, '负责人', '空闲', false, 'l1', $1::jsonb, $2)",
+      [JSON.stringify({ kind: 'lead', project_key: 'p1', title: '负责人', state: '空闲', updated_at: nowS }), nowS],
+    );
+    // 贴近真实的大体积可压缩过程文本（触发 PostgreSQL TOAST 压缩存储）
+    const stepsText = (i) => JSON.stringify(Array.from({ length: 60 }, (_, k) => ({
+      id: `s${i}-${k}`,
+      title: `读取 covey/app/web/web_collect.py 第 ${k * 37 + i} 行附近`,
+      status: 'done',
+      detail: `grep -n "build_ask_receipts" 输出第 ${k} 处：在 web_collect.py 里找到调用点，参数 handed 由 receipt_handed 计算，缓存键包含 opened_rev 与专项名 ${i * 61 + k}`,
+    })));
+    const handedLead = [{ key: 'lead1', kind: 'lead', number: 0, title: '数据专项', project_key: 'p1', how: 'send' }];
+    // 226 行（主轨 50 轮 + 1–4 号槽 63 轮），15 轮交给 lead1，每路最新 10 轮带 20KB 可压缩过程文本
+    const rounds = [];
+    for (let r = 1; r <= 50; r += 1) rounds.push([0, r, 50]);
+    for (let track = 1; track <= 4; track += 1) {
+      const total = track <= 2 ? 16 : 15;
+      for (let r = 1; r <= total; r += 1) rounds.push([track, r, total]);
+    }
+    const HANDED = 15;
+    const step = Math.floor(rounds.length / HANDED);
+    const giveSet = new Set(rounds.map((_, i) => i).filter((i) => i % step === 0).slice(0, HANDED));
+    const expectedKeys = new Set();
+    for (const [i, [track, r, total]] of rounds.entries()) {
+      const seqOwner = track === 0 ? 2 * r - 1 : r * 3;
+      const seqAns = track === 0 ? 2 * r : r * 3;
+      const base = nowS + track * 7 + r * 60;
+      const extraO = track ? { track, track_seq: 2 * r - 1 } : {};
+      const extraA = track ? { track, track_seq: 2 * r } : {};
+      const keyO = track ? `butler1:t${track}-${2 * r - 1}` : `butler1:${seqOwner}`;
+      const keyA = track ? `butler1:t${track}-${2 * r}` : `butler1:${seqAns}`;
+      const give = giveSet.has(i);
+      if (give) {
+        expectedKeys.add(keyO);
+        expectedKeys.add(keyA);
+      }
+      await pg.query(
+        "INSERT INTO turns(key, topic_key, seq, role, status, body, rev, data) VALUES ($1, 'butler1', $2, 'owner', 'done', $3, $4, $5::jsonb)",
+        [keyO, seqOwner, `请帮我核对专项导出字段与排序规则（轮 ${i}）`, `rev-${keyO}`, JSON.stringify({
+          started_at: base, ended_at: base, display: '请帮我看一下这个专项的导出字段是不是漏了两列，顺便核对排序规则。'.repeat(3), ...extraO,
+        })],
+      );
+      const big = r > total - 10;
+      await pg.query(
+        "INSERT INTO turns(key, topic_key, seq, role, status, body, rev, data) VALUES ($1, 'butler1', $2, 'agent', 'done', $3, $4, $5::jsonb)",
+        [keyA, seqAns, give ? '已转给专项负责人处理' : '普通管家回复', `rev-${keyA}`, JSON.stringify({
+          started_at: base + 1, ended_at: base + 30, ran_with: { model: 'x', effort: 'high' },
+          figures: { tools: 12, thinks: 3, seconds: 340, note: '读了 6 个文件，跑了 2 组单测' },
+          ...(big ? { steps: stepsText(i) } : {}), ...extraA, ...(give ? { handed: handedLead } : {}),
+        })],
+      );
+    }
+    await pg.exec('ANALYZE');
+
+    const rooms = new RoomReads(db);
+    // 预热一次，让 noVerColumn 完成一次探测并检查首屏返回完整等价
+    const first = await rooms.room(null, { limit: 80 }, 'p1');
+    const actualKeys = new Set(first.turns.map((u) => u.key));
+    assert.deepEqual(actualKeys, expectedKeys, '专项页首屏返回的管家原话与转交回答集合必须与逐轮配对完全一致');
+
+    // 检查分页查询里的 butlerToLead 执行计划：必须走物化 CTE，不得出现按对反复解压 turns 的 SubPlan
+    const pageSql = [...captured].reverse().find((q) => q.text.includes("jsonb_build_object('key'"));
+    assert.ok(pageSql, '必须捕获到专项页 butlerToLead SQL');
+    const pagePlan = (await pg.query(`EXPLAIN (ANALYZE) ${pageSql.text}`, pageSql.params)).rows.map((r) => r['QUERY PLAN']).join('\n');
+    assert.match(pagePlan, /CTE Scan on (b|ans)/u, `分页查询必须物化 CTE 避免每对重算 data：\n${pagePlan}`);
+    assert.doesNotMatch(pagePlan, /SubPlan\s+\d+[\s\S]*?on turns p/u, `分页查询禁止在相关 SubPlan 内反复扫 turns 表：\n${pagePlan}`);
+
+    // 测量专项页首屏耗时
+    const tPage0 = performance.now();
+    for (let k = 0; k < 3; k += 1) await rooms.room(null, { limit: 40 }, 'p1');
+    const pageMs = (performance.now() - tPage0) / 3;
+    assert.ok(pageMs < 120, `226 行可压缩过程数据下专项页首屏耗时 ${pageMs.toFixed(1)}ms 过高（存在平方退化）`);
+
+    // 模拟轮询（带 after）：最新一轮已转交给 lead1 且正在跑
+    await pg.query("UPDATE turns SET _updated_at = now(), status = 'running' WHERE key = 'butler1:100'");
+    await pg.query("UPDATE turns SET data = data || '{\"handed\": [{\"key\": \"lead1\", \"kind\": \"lead\"}]}'::jsonb WHERE key = 'butler1:100'");
+    expectedKeys.add('butler1:99');
+    expectedKeys.add('butler1:100');
+    captured.length = 0;
+    const sinceRecent = new Date(Date.now() - 10_000).toISOString();
+    const delta = await rooms.room(sinceRecent, {}, 'p1');
+    assert.ok(delta.turns.some((u) => u.key === 'butler1:99') && delta.turns.some((u) => u.key === 'butler1:100'), '增量轮询必须带回刚更新的转交轮及配对原话');
+    const deltaSql = captured.find((q) => q.text.includes("jsonb_build_object('key'"));
+    assert.ok(deltaSql, '必须捕获到增量轮询 butlerToLead SQL');
+    const deltaPlan = (await pg.query(`EXPLAIN (ANALYZE) ${deltaSql.text}`, deltaSql.params)).rows.map((r) => r['QUERY PLAN']).join('\n');
+    assert.match(deltaPlan, /CTE Scan on (b|ans)/u, `增量查询必须物化 CTE：\n${deltaPlan}`);
+    assert.doesNotMatch(deltaPlan, /SubPlan\s+\d+[\s\S]*?on turns p/u, `增量查询禁止在相关 SubPlan 内反复扫 turns 表：\n${deltaPlan}`);
+
+    const tPoll0 = performance.now();
+    for (let k = 0; k < 3; k += 1) await rooms.room(sinceRecent, {}, 'p1');
+    const pollMs = (performance.now() - tPoll0) / 3;
+    assert.ok(pollMs < 120, `有在跑转交轮时专项页增量轮询耗时 ${pollMs.toFixed(1)}ms 过高`);
+  } finally {
+    await pg.close();
+  }
+});
