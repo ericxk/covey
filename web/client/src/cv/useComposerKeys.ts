@@ -22,7 +22,7 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = fa
   useEffect(() => {
     if (!big) return undefined;
     const esc = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !e.isComposing) setBig(false);
+      if (e.key === 'Escape' && !e.isComposing && e.keyCode !== 229) setBig(false);
     };
     document.addEventListener('keydown', esc);
     return () => document.removeEventListener('keydown', esc);
@@ -35,7 +35,7 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = fa
     return true;
   };
   const onKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
-    if (e.nativeEvent.isComposing) return;
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (route?.keys && route.keys(e)) return;
     const el: HTMLTextAreaElement = e.currentTarget;
     if (e.key === 'Tab' && !e.altKey && !e.metaKey && !e.ctrlKey) {

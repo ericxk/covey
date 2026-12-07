@@ -561,8 +561,36 @@
     width: var(--hit);
     height: var(--hit);
   }
+  .cv.m .mdock .rm-picks {
+    max-height: 220px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 4px;
+    gap: 4px;
+    border-radius: var(--r-md);
+    background: var(--s1);
+    border: 1px solid var(--line2);
+    box-shadow: var(--shadow-sm);
+    box-sizing: border-box;
+  }
   .cv.m .mdock .rm-pick {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
     min-height: var(--hit);
+    padding: 8px 12px;
+    gap: 8px;
+    border-radius: var(--r-sm);
+    font-size: var(--fs-ui);
+    box-sizing: border-box;
+    touch-action: manipulation;
+  }
+  .cv.m .mdock .rm-none {
+    padding: 8px 12px;
+    font-size: var(--fs-sub);
   }
 
   /* 换配置抽屉（.cfg-pop.sheet）：用 --app-h 和 --sa-b，主确认键靠左、取消紧跟，彻底避开右下角浮标区 */
@@ -1274,5 +1302,11 @@
   }
   .cv.m.kb-open .g-member-note {
     display: none;
+  }
+  .cv.m.kb-open .mdock .mcroute:not(:empty) {
+    display: block;
+  }
+  .cv.m.kb-open .mdock .rm-picks {
+    max-height: min(192px, calc(var(--app-h, 100dvh) - 160px));
   }
 }

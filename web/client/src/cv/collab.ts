@@ -11,7 +11,7 @@ import {
   ASK_LIVE, ASK_WORDS, BUTLER, COLLAB, COLLAB_WORDS, DESK, DIRECT, IN_TOPIC, LEAD, REFUSED, ROOM, ROUTER, TOPIC, route,
   type Participant, type QuoteOf, type Route,
 } from '@shared/collab';
-import { leadName, members, type Member, type RoomTurn } from './room';
+import { leadName, members, type Member, type MentionTrigger, type RoomTurn } from './room';
 import { mentionKeys } from './mention';
 import { asSystemEvent, isSystemOwner } from './systemTurn';
 
@@ -116,6 +116,14 @@ export function searchCandidates(list: Candidate[], query: string, max = 8): Can
   const hit: Candidate[] = list.filter((c: Candidate) => !exact.includes(c)
     && (c.name.toLowerCase().includes(q) || c.title.toLowerCase().includes(q) || (!!num && c.name.toLowerCase().startsWith(`t${num[1]}`))));
   return [...exact, ...hit].slice(0, max);
+}
+
+/** 按当前触发状态筛候选：组字态下若原始拼音尚未命中汉字，暂保默认候选避免闪出“未找到”；落字或非组字态按精确结果展示 */
+export function matchMentionCandidates(list: Candidate[], trigger: MentionTrigger | null, max = 8): Candidate[] | null {
+  if (!trigger) return null;
+  const hits: Candidate[] = searchCandidates(list, trigger.query, max);
+  if (hits.length > 0 || !trigger.composing) return hits;
+  return searchCandidates(list, '', max);
 }
 
 /** 结构化引用（payload.quote），另带输入框上显示的几个字 */

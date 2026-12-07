@@ -8,6 +8,7 @@ import { hasPicture, RoleAvatar as Picture, TopicBadge } from './RoleAvatar';
 import { askBand } from './topicText';
 import type { RoomTurn, RouteView } from './room';
 import { knownKey, mentionInfo, type Candidate, type MentionInfo, type Plan, type QuoteRef } from './collab';
+import { clearMentionListInteraction, markMentionListInteraction } from './mentionEnv';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './room.css';
 import './collab.css';
@@ -101,6 +102,9 @@ export const RouteChip: React.FC<{
   );
 };
 
+const PICK_TAP_SLOP_PX = 10;
+const PICK_TOUCH_DEDUP_MS = 400;
+
 /** 输入框上沿：打 @ 时的候选（每行头像、名字，话题再带标题和状态）、引用哪条；话题页没点人时一个“请人一起看”。 */
 export const RouteTop: React.FC<{
   plan: Plan;
@@ -116,12 +120,25 @@ export const RouteTop: React.FC<{
   hasPicks: boolean;
 }> = ({ plan, quote, found, active, info, onPick, onClearQuote, onInvite, hasPicks }) => {
   const desktop: boolean = useIsDesktop();
+  const touchStart = useRef<{ x: number; y: number; key: string; moved: boolean } | null>(null);
+  const lastTouchPickAt = useRef<number>(0);
   const showInvite: boolean = Boolean(desktop && onInvite && !hasPicks && !found && !quote);
   if (!found && !quote && !showInvite) return null;
+  const commitPick = (key: string): void => {
+    clearMentionListInteraction();
+    onPick(key);
+  };
   return (
   <div className="rm-top">
     {found ? (
-      <div className="rm-picks" role="listbox" aria-label="@ 谁" data-testid="mention-list">
+      <div
+        className="rm-picks"
+        role="listbox"
+        aria-label="@ 谁"
+        data-testid="mention-list"
+        onPointerDown={() => markMentionListInteraction()}
+        onTouchStart={() => markMentionListInteraction()}
+      >
         {found.length ? found.map((c: Candidate, i: number) => (
           <button
             type="button"
@@ -132,7 +149,37 @@ export const RouteTop: React.FC<{
             data-key={c.key}
             onMouseDown={(e: React.MouseEvent) => {
               e.preventDefault();
-              onPick(c.key);
+              markMentionListInteraction();
+            }}
+            onTouchStart={(e: React.TouchEvent) => {
+              markMentionListInteraction();
+              const t: React.Touch | undefined = e.touches[0];
+              touchStart.current = t ? { x: t.clientX, y: t.clientY, key: c.key, moved: false } : null;
+            }}
+            onTouchMove={(e: React.TouchEvent) => {
+              const s = touchStart.current;
+              const t: React.Touch | undefined = e.touches[0];
+              if (!s || !t) return;
+              if (Math.abs(t.clientX - s.x) > PICK_TAP_SLOP_PX || Math.abs(t.clientY - s.y) > PICK_TAP_SLOP_PX) s.moved = true;
+            }}
+            onTouchCancel={() => {
+              touchStart.current = null;
+            }}
+            onTouchEnd={(e: React.TouchEvent) => {
+              const s = touchStart.current;
+              touchStart.current = null;
+              if (!s || s.moved || s.key !== c.key) return;
+              e.preventDefault();
+              lastTouchPickAt.current = Date.now();
+              commitPick(c.key);
+            }}
+            onClick={(e: React.MouseEvent) => {
+              if (Date.now() - lastTouchPickAt.current < PICK_TOUCH_DEDUP_MS) {
+                e.preventDefault();
+                return;
+              }
+              e.preventDefault();
+              commitPick(c.key);
             }}
           >
             <Who info={info(c.key)} />

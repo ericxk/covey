@@ -5,6 +5,56 @@ import type { SnapshotTopic } from '@shared/api.interface';
 
 export const PIN_LIMIT = 10;
 export const PIN_SHOWN = 5;
+export const PIN_UNDO_MS = 5000;
+
+export interface PinToastPlan {
+  kind: 'success' | 'message';
+  title: string;
+  description?: string;
+  duration: number;
+  undo: { pinned: boolean; at?: number };
+}
+
+/** 置顶与取消置顶的提示及 5 秒即时撤销方案；点击「撤销」本身触发的反向操作不再弹第二次提示 */
+export function pinToastPlan({
+  name,
+  pinned,
+  at,
+  wasPinnedAt,
+  fromUndo = false,
+  desktop = true,
+  desktopDescription = '在侧栏最上面的「置顶」里',
+  mobileDescription = '在列表最上面的「置顶」里',
+}: {
+  name: string;
+  pinned: boolean;
+  at?: number;
+  wasPinnedAt?: number;
+  fromUndo?: boolean;
+  desktop?: boolean;
+  desktopDescription?: string;
+  mobileDescription?: string;
+}): PinToastPlan | null {
+  if (fromUndo) return null;
+  if (!pinned && typeof wasPinnedAt === 'number') {
+    return {
+      kind: 'message',
+      title: `已取消置顶：${name}`,
+      duration: PIN_UNDO_MS,
+      undo: { pinned: true, at: wasPinnedAt },
+    };
+  }
+  if (pinned && at === undefined) {
+    return {
+      kind: 'success',
+      title: `已置顶：${name}`,
+      description: desktop ? desktopDescription : mobileDescription,
+      duration: PIN_UNDO_MS,
+      undo: { pinned: false },
+    };
+  }
+  return null;
+}
 
 export const isPinned = (t: Pick<SnapshotTopic, 'kind' | 'pinned_at'>): boolean =>
   t.kind === 'topic' && typeof t.pinned_at === 'number' && t.pinned_at > 0;

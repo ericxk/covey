@@ -2,6 +2,10 @@
 // 首屏缓存留下置顶的（snapCache.pickTopics），手机「话题」页最上面一节置顶（topicsList.topicsView）。跑：npm run test:pins
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as TP from '../client/src/data/topicPins.ts';
 import { PIN_LIMIT, PIN_SHOWN, isPinned, pinnedTopics, pinsShown } from '../client/src/data/topicPins.ts';
 import { applyOptimistic, optimisticTopic, pullPlan, undoOptimistic } from '../client/src/cv/opTrack.ts';
 import { pickTopics } from '../client/src/data/snapCache.ts';
@@ -98,4 +102,45 @@ test('刚改的名字叠到侧栏冻住的快照上：有新名字就盖，恢�
   assert.deepEqual([got[0].title, got[0].title_custom, got[1]], ['新名字', true, ts[1]]);
   assert.equal(withRenameIntents(ts, new Map([['a', { title: '', t: now }]]), now), ts);
   assert.equal(withRenameIntents(ts, new Map([['a', { title: '新名字', t: now }]]), now + RENAME_MS), ts);
+});
+
+test('置顶与取消置顶均给 5 秒即时撤销，手机端副文与提示不写“侧栏”，撤销回写不二次弹窗', () => {
+  assert.equal(typeof TP.pinToastPlan, 'function', 'topicPins.ts 应导出 pinToastPlan');
+  assert.equal(TP.PIN_UNDO_MS, 5000);
+  // 1) 桌面端置顶：5 秒撤销 + 保留桌面侧栏指引
+  const deskPin = TP.pinToastPlan({ name: 'T12 密度', pinned: true, desktop: true });
+  assert.deepEqual(deskPin, {
+    kind: 'success',
+    title: '已置顶：T12 密度',
+    description: '在侧栏最上面的「置顶」里',
+    duration: 5000,
+    undo: { pinned: false },
+  });
+  // 2) 手机端置顶：5 秒撤销 + 不出现“侧栏”字样
+  const mobPin = TP.pinToastPlan({ name: 'T12 密度', pinned: true, desktop: false });
+  assert.equal(mobPin.kind, 'success');
+  assert.equal(mobPin.title, '已置顶：T12 密度');
+  assert.equal(mobPin.duration, 5000);
+  assert.deepEqual(mobPin.undo, { pinned: false });
+  assert.ok(mobPin.description && !mobPin.description.includes('侧栏'), `手机端副文不应提侧栏：${mobPin.description}`);
+  // 3) 取消置顶：保留 5 秒撤销并带回原置顶时间
+  const unpin = TP.pinToastPlan({ name: 'T12 密度', pinned: false, wasPinnedAt: 1700, desktop: false });
+  assert.deepEqual(unpin, {
+    kind: 'message',
+    title: '已取消置顶：T12 密度',
+    duration: 5000,
+    undo: { pinned: true, at: 1700 },
+  });
+  // 4) 点击「撤销」发起的反向操作不再二次弹提示
+  assert.equal(TP.pinToastPlan({ name: 'T12 密度', pinned: false, wasPinnedAt: 1700, fromUndo: true, desktop: false }), null);
+  assert.equal(TP.pinToastPlan({ name: 'T12 密度', pinned: true, at: 1700, fromUndo: true, desktop: true }), null);
+
+  // 5) 组件接线：PinBits 用 useIsDesktop() 区分双端文案并挂撤销动作，PhoneActionSheet 读 pinnedNow 即时叠加态
+  const cv = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
+  const bits = readFileSync(join(cv, 'PinBits.tsx'), 'utf8');
+  assert.match(bits, /useIsDesktop\(\)/u, 'PinBits 需按桌面/手机区分置顶副文');
+  assert.match(bits, /pinToastPlan\(/u, 'PinBits 需走 pinToastPlan 统一生成置顶与取消置顶撤销提示');
+  assert.match(bits, /在侧栏最上面的「置顶」里/u, '桌面端指引保留不变');
+  const sheet = readFileSync(join(cv, 'm', 'PhoneActionSheet.tsx'), 'utf8');
+  assert.match(sheet, /pinnedNow\(t\)/u, 'PhoneActionSheet 需读取 pendingOps 叠加后的即时置顶态');
 });

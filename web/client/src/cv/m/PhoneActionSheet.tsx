@@ -5,7 +5,6 @@ import { useQueryClient } from '@tanstack/react-query';
 import { FolderInput, FolderOutput, Link2, Pencil, Pin, Plus, Share2, Smile } from 'lucide-react';
 import type { SnapshotProject } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
-import { isPinned } from '@client/src/data/topicPins';
 import {
   butlerActionFlags,
   butlerHref,
@@ -18,7 +17,7 @@ import {
   useActionCaps,
   usePhoneActionTarget,
 } from '../actions';
-import { usePinTopic } from '../PinBits';
+import { pinnedNow, usePinTopic } from '../PinBits';
 import { openAvatarPicker } from '../ProjectAvatarPicker';
 import { moveTopicToProject, ProjectRenameInput, RenameInput } from '../TitleEdit';
 import { Sheet } from './Sheet';
@@ -157,7 +156,7 @@ export const PhoneActionSheet: React.FC = () => {
 
   const t = snap?.topics.find((x) => x.key === target.topic.key) ?? target.topic;
   const flags = topicActionFlags(t, caps, snap?.projects ?? []);
-  const pinned: boolean = isPinned(t);
+  const pinned: boolean = pinnedNow(t);
   const title: string = t.number ? `T${t.number} ${t.title || '未命名话题'}` : (t.title || '未命名话题');
 
   return (

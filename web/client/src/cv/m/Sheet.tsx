@@ -35,10 +35,11 @@ export const Sheet: React.FC<{
   const titleId: string = useId();
   // 按下把手的位置和时刻：松手时按拖了多远、多快决定关不关
   const drag = useRef<{ y: number; at: number; id: number } | null>(null);
-  // 关的时候还给打开前聚焦的那个（按钮、输入框）
+  // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回
   useEffect(() => {
     if (!open) return undefined;
     const back: Element | null = document.activeElement;
+    const sheetEl: HTMLDivElement | null = ref.current;
     ref.current?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') {
@@ -49,7 +50,9 @@ export const Sheet: React.FC<{
     document.addEventListener('keydown', key);
     return () => {
       document.removeEventListener('keydown', key);
-      if (back instanceof HTMLElement) back.focus({ preventScroll: true });
+      const active: Element | null = document.activeElement;
+      const shouldRestore: boolean = !active || active === document.body || Boolean(sheetEl && sheetEl.contains(active));
+      if (shouldRestore && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
     };
   }, [open, onClose]);
   if (!open || typeof document === 'undefined') return null;

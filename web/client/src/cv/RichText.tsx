@@ -6,9 +6,10 @@ import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import type { SayDelivery } from '@shared/api.interface';
 import { enterAction } from './composerText';
-import { mentionAt, OBJ } from './room';
+import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
+import { isMentionListInteracting } from './mentionEnv';
 import './editor-base.css';
 
 /** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉，同时清理编辑器给词中下划线多加的转义（发出去、存草稿都用这份） */
@@ -49,18 +50,14 @@ export interface EditHandle {
 /** 打字时最多多久把整篇转一次 Markdown（T1081：以前每个按键都 getMarkdown 整篇序列化）；空和非空切换时马上转（发送钮马上能点） */
 const SERIALIZE_MS = 150;
 
-/** 光标前正在打的 @：@ 后面的字，和“@查询词”在文档里的位置 */
-export interface Trigger {
-  query: string;
-  from: number;
-  to: number;
-}
+/** 光标前正在打的 @ / ＠：查询词、触发片段在文档里的位置，以及是否处于输入法组字态 */
+export type Trigger = MentionTrigger;
 
-/** 光标前这个段落里正在打的 @；胶囊不算字母数字，组字（IME）时不算 */
-function triggerOf(ed: Editor): Trigger | null {
+/** 光标前这个段落里正在打的 @ / ＠；胶囊不算字母数字，组字态下命中 @ / ＠ 仍透出并标 composing=true */
+function triggerOf(ed: Editor, ignoreComposing = false): Trigger | null {
   const { state, view } = ed;
   const sel = state.selection;
-  if (!sel.empty || view.composing) return null;
+  if (!sel.empty) return null;
   const $from = sel.$from;
   if (!$from.parent.isTextblock) return null;
   let before = '';
@@ -69,7 +66,10 @@ function triggerOf(ed: Editor): Trigger | null {
     before += child.isText ? (child.text ?? '').slice(0, $from.parentOffset - offset) : OBJ;
   });
   const m = mentionAt(before, before.length);
-  return m ? { query: m.query, from: $from.pos - (before.length - m.start), to: $from.pos } : null;
+  if (!m) return null;
+  const from: number = $from.pos - (before.length - m.start);
+  const composing: boolean = !ignoreComposing && view.composing;
+  return composing ? { query: m.query, from, to: $from.pos, composing: true } : { query: m.query, from, to: $from.pos };
 }
 
 /** 换行键（Shift / Ctrl / ⌘ / Alt + Enter）转成的普通 Enter：自己的 handleKeyDown 认出它就放过，交给编辑器的键位 */
@@ -116,8 +116,13 @@ export const RichText = forwardRef<
   const hint = useRef<string>(placeholder);
   hint.current = placeholder;
   const focused = useRef<boolean>(false);
-  const trig = (ed: Editor | null): void => {
-    if (ed) cb.current.onTrigger?.(triggerOf(ed));
+  const compTimers = useRef<number[]>([]);
+  const clearCompTimers = (): void => {
+    for (const id of compTimers.current) window.clearTimeout(id);
+    compTimers.current = [];
+  };
+  const trig = (ed: Editor | null, ignoreComposing = false): void => {
+    if (ed && !ed.isDestroyed) cb.current.onTrigger?.(triggerOf(ed, ignoreComposing));
   };
   // 转 Markdown 按节拍做（SERIALIZE_MS），空和非空切换时、失焦、发送前、卸下时马上做
   const timer = useRef<number>(0);
@@ -158,9 +163,14 @@ export const RichText = forwardRef<
     editorProps: {
       attributes: { class: 'cp-rich prose max-w-none', 'aria-label': placeholder, 'aria-multiline': 'true', role: 'textbox', spellcheck: 'false' },
       handleDOMEvents: {
-        // 组字结束（中文输入法）后再看一次要不要弹候选：组字中不弹、不碰输入
+        // 组字结束（中文输入法）后立即并延迟复查一次候选，避开 WebKit 下 ProseMirror 延迟清理 view.composing 的空窗
         compositionend: () => {
-          window.setTimeout(() => trig(edRef.current), 0);
+          clearCompTimers();
+          trig(edRef.current, true);
+          compTimers.current.push(
+            window.setTimeout(() => trig(edRef.current, true), 0),
+            window.setTimeout(() => trig(edRef.current, true), 60),
+          );
           return false;
         },
         focus: () => {
@@ -174,7 +184,7 @@ export const RichText = forwardRef<
       },
       handleKeyDown: (view, e: KeyboardEvent): boolean => {
         if (replayed.has(e)) return false;
-        if (!e.isComposing && cb.current.onKey?.(e)) return true;
+        if (!e.isComposing && e.keyCode !== 229 && cb.current.onKey?.(e)) return true;
         const act = enterAction(e, cb.current.sendOnEnter, cb.current.modQueue);
         if (act === 'send' || act === 'queue') {
           e.preventDefault();
@@ -221,7 +231,12 @@ export const RichText = forwardRef<
       if (!timer.current) timer.current = window.setTimeout(() => serialize(edRef.current), SERIALIZE_MS);
     },
     onSelectionUpdate: ({ editor: ed }: { editor: Editor }) => trig(ed),
-    onBlur: () => cb.current.onTrigger?.(null),
+    onBlur: ({ event }) => {
+      const next: EventTarget | null = event.relatedTarget;
+      if (next instanceof Element && next.closest('[data-testid="mention-list"]')) return;
+      if (isMentionListInteracting()) return;
+      cb.current.onTrigger?.(null);
+    },
   });
   edRef.current = editor;
   const live = (): Editor | null => (editor && !editor.isDestroyed ? editor : null);
@@ -231,6 +246,7 @@ export const RichText = forwardRef<
   }, [editor]);
   // 卸下（换话题、换成文本框）前把最后几个字交出去
   useEffect(() => () => {
+    clearCompTimers();
     if (timer.current) serialize(edRef.current);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -276,7 +292,15 @@ export const RichText = forwardRef<
     box: () => box.current,
     // 在末尾插几个字，和打字一样走 onUpdate（“请人一起看”打一个 @）
     insert: (s: string) => {
-      live()?.chain().focus('end').insertContent(s).run();
+      const ed: Editor | null = live();
+      if (!ed) return;
+      ed.chain().focus('end').insertContent(s).run();
+      window.requestAnimationFrame(() => {
+        const cur: Editor | null = live();
+        if (!cur) return;
+        cur.commands.focus('end');
+        trig(cur, true);
+      });
     },
     mention: (attrs: MentionAttrs, range?: Trigger) => {
       const ed: Editor | null = live();

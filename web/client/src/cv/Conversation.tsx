@@ -292,7 +292,7 @@ export const Conversation: React.FC<{
     ? liveJobId
     : '';
   const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue } = useConvRoute({
-    room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId,
+    room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive,
   });
   const onScroll = (): void => {
     if (!box.current) return;

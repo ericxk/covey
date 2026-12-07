@@ -12,17 +12,17 @@ import { localImage } from './attachments';
 import { quoteText, speaker, type RoomTurn } from './room';
 import { RouteChip, RouteTop } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
-import { clearMentionEnv, onMentionRequest, setMentionEnv } from './mentionEnv';
+import { clearMentionEnv, clearMentionListInteraction, onMentionRequest, setMentionEnv } from './mentionEnv';
 import type { Trigger } from './RichText';
 import {
   boxInput,
   candidates,
   fixedTo,
   knownKey,
+  matchMentionCandidates,
   mentionInfo,
   plan as planSay,
   sayPayload,
-  searchCandidates,
   strayed,
   syncPicks,
   type Candidate,
@@ -37,7 +37,7 @@ import {
  * 对话底部输入框的点名、汇总方和引用（从 Conversation.tsx 搬出来，T1171）：大厅和话题页能点名的那一套（包 E），
  * 交给谁照 route 算；选中回答里的一段浮出“引用这段”。
  */
-export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId }: {
+export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true }: {
   room: { lead?: { key: string; project: string } } | undefined;
   topicKey: string;
   mode: 'topic' | 'chat';
@@ -54,6 +54,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   roomTurns: RoomTurn[];
   /** 当前话题正在运行的任务号：发补充时带上，避免延迟送达并入下一轮 */
   targetJobId?: string;
+  /** 当前保活页是否处于前台展示 */
+  paneActive?: boolean;
 }) {
   const send = useSendOutbox();
   const say = useSay(topicKey);
@@ -76,7 +78,21 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   planRef.current = planInput;
   const sayPlan: Plan = planSay(planInput);
   const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
-  const found: Candidate[] | null = canPick && trigger ? searchCandidates(cands, trigger.query) : null;
+  const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger) : null;
+  useEffect(() => {
+    if (!canPick || !paneActive) setTrigger(null);
+  }, [canPick, paneActive, topicKey]);
+  useEffect(() => {
+    if (!trigger) return undefined;
+    const onOutside = (e: PointerEvent): void => {
+      const target: EventTarget | null = e.target;
+      if (target instanceof Element && target.closest('[data-testid="mention-list"], .cp-lite, .cp-rich, .cp-richbox')) return;
+      clearMentionListInteraction();
+      setTrigger(null);
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [trigger]);
   /** 胶囊和头像条上一位的样子（认不得的 key 不给，胶囊用自己存的名字） */
   const infoOf = (k: string): MentionInfo => mentionInfo(k, snap, butlerKey);
   // 正文变了：名单跟着胶囊走（后加人不偷偷改汇总方，删光就移出）
@@ -134,10 +150,10 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     input.current?.insert(text && !/\s$/u.test(text) ? ' @' : '@');
   };
   // 顶栏「成员」点了一位：胶囊插在输入框光标处
-  useEffect(() => (canPick ? onMentionRequest((a: MentionAttrs) => {
+  useEffect(() => (canPick && paneActive ? onMentionRequest((a: MentionAttrs) => {
     input.current?.mention(a);
     focusInput();
-  }) : undefined), [canPick]);
+  }) : undefined), [canPick, paneActive]);
   // 胶囊要的环境：每位的样子、汇总方（带“汇总”角标）、点胶囊的菜单
   const mentionKeys: string[] = picks;
   const infoMap = useMemo(

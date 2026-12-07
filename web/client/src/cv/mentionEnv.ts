@@ -38,3 +38,15 @@ export const onMentionRequest = (fn: Request): (() => void) => {
   return () => requests.delete(fn);
 };
 export const requestMention = (attrs: MentionAttrs): void => requests.forEach((f: Request) => f(attrs));
+
+/** 触控点击或滚动 @ 候选列表期间的失焦保护窗（毫秒），避免移动端 WebView 先触发输入框 blur 把候选弹层卸载 */
+const MENTION_LIST_GUARD_MS = 350;
+let mentionListGuardUntil = 0;
+
+export const markMentionListInteraction = (now: number = Date.now()): void => {
+  mentionListGuardUntil = now + MENTION_LIST_GUARD_MS;
+};
+export const clearMentionListInteraction = (): void => {
+  mentionListGuardUntil = 0;
+};
+export const isMentionListInteracting = (now: number = Date.now()): boolean => now < mentionListGuardUntil;

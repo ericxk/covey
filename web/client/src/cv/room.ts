@@ -451,14 +451,50 @@ export function speaker(t: RoomTurn, snap: SnapshotResponse | undefined, butler:
 export const OBJ = '\uFFFC';
 
 /**
- * 光标前正在打的 @：返回 @ 后面的字和 @ 的位置；不在打就是 null。
- * 中文后紧挨着也算（“请@T5”），字母数字、下划线后面的不算（邮箱 a@b）。
+ * 光标前正在打的 @（同时认半角 @ 与中文键盘全角 ＠）：返回触发词和触发符号位置；不在打就是 null。
+ * 中文后紧挨着也算（“请@T5”“请＠T5”），字母数字、下划线后面的不算（邮箱 a@b）。
  */
 export function mentionAt(text: string, caret: number): { query: string; start: number } | null {
-  const before: string = text.slice(0, caret);
-  const m: RegExpMatchArray | null = before.match(/(?:^|[^A-Za-z0-9_])@([^\s@\uFFFC]{0,20})$/u);
+  const pos: number = Math.max(0, Math.min(caret, text.length));
+  const before: string = text.slice(0, pos);
+  const m: RegExpMatchArray | null = before.match(/(?:^|[^A-Za-z0-9_])[@＠]([^\s@＠\uFFFC]{0,20})$/u);
   if (!m) return null;
-  return { query: m[1], start: caret - m[1].length - 1 };
+  return { query: m[1], start: pos - m[1].length - 1 };
+}
+
+/** 光标前正在打的 @ / ＠：查询词、触发片段在正文里的起止位置，以及是否仍在输入法组字中 */
+export interface MentionTrigger {
+  query: string;
+  from: number;
+  to: number;
+  composing?: boolean;
+}
+
+/**
+ * 计算输入框当前的 @ / ＠ 候选触发状态：
+ * - 非组字态按光标前 mentionAt 实时计算；退格删掉触发符或输入空格后立即返回 null 关闭候选。
+ * - 组字态（中文输入法或移动联想键盘）若已命中 @ / ＠ 则直接弹出并标 composing=true；
+ *   若候选已打开且输入法在未落字拼音中插入空格，只要原触发符仍在且同行未越界，保留查询词并延伸替换终点 to，避免吞掉候选。
+ */
+export function resolveMentionTrigger(
+  text: string,
+  caret: number,
+  composing: boolean,
+  prev: MentionTrigger | null,
+): MentionTrigger | null {
+  const pos: number = Math.max(0, Math.min(caret, text.length));
+  const direct = mentionAt(text, pos);
+  if (direct) {
+    return composing
+      ? { query: direct.query, from: direct.start, to: pos, composing: true }
+      : { query: direct.query, from: direct.start, to: pos };
+  }
+  if (!composing || !prev || pos <= prev.from) return null;
+  const ch: string = text.slice(prev.from, prev.from + 1);
+  if (ch !== '@' && ch !== '＠') return null;
+  const span: string = text.slice(prev.from + 1, pos);
+  if (/[\r\n\uFFFC]/u.test(span) || span.length > 32) return null;
+  return { query: prev.query, from: prev.from, to: pos, composing: true };
 }
 
 /** @ 候选：名字里有打的字（不分大小写）的成员 */

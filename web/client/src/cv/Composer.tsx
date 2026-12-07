@@ -20,9 +20,10 @@ import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
 import { resolveSayDelivery } from './queuedState';
 import type { EditHandle, Trigger } from './RichText';
-import { mentionAt } from './room';
+import { resolveMentionTrigger } from './room';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from './mention';
 import type { MentionAttrs } from './mention';
+import { isMentionListInteracting } from './mentionEnv';
 import './composer.css';
 import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
@@ -69,12 +70,6 @@ export function useSay(topicKey: string): (text: string, baseSeq: number, files?
     afterSend(() => addPending(topicKey, { id, text: value, at, baseSeq, phase: 'sending', ...(delivery === 'queue' ? { delivery: 'queue' } : {}), ...(shown.length ? { files: shown } : {}) }, topicKey, false, target || undefined));
   };
 }
-
-/** 源码模式：光标前正在打的 @ */
-const mentionTrigger = (text: string, caret: number): Trigger | null => {
-  const m = mentionAt(text, caret);
-  return m ? { query: m.query, from: m.start, to: caret } : null;
-};
 
 /** 一次按键里大厅要看的部分（React 的和编辑器的按键事件都有） */
 export interface KeyLike {
@@ -213,6 +208,35 @@ export const Composer: React.FC<{
   const [room, setRoom] = useState<number>(0);
   /** 改写后要放回的光标（列表续行、缩进） */
   const caret = useRef<{ start: number; end: number } | null>(null);
+  const composingRef = useRef<boolean>(false);
+  const lastTriggerRef = useRef<Trigger | null>(null);
+  const syncRafRef = useRef<number>(0);
+  const blurTimerRef = useRef<number>(0);
+  const cancelPendingSync = (): void => {
+    if (syncRafRef.current) {
+      window.cancelAnimationFrame(syncRafRef.current);
+      syncRafRef.current = 0;
+    }
+    if (blurTimerRef.current) {
+      window.clearTimeout(blurTimerRef.current);
+      blurTimerRef.current = 0;
+    }
+  };
+  useEffect(() => cancelPendingSync, []);
+  const emitTrigger = (next: Trigger | null): void => {
+    lastTriggerRef.current = next;
+    route?.onTrigger?.(next);
+  };
+  const syncAreaTrigger = (el: HTMLTextAreaElement | null, composing: boolean): void => {
+    if (!el || !route?.onTrigger) return;
+    if (el.selectionStart !== null && el.selectionEnd !== null && el.selectionStart !== el.selectionEnd) {
+      emitTrigger(null);
+      return;
+    }
+    const val: string = el.value;
+    const pos: number = el.selectionStart ?? val.length;
+    emitTrigger(resolveMentionTrigger(val, pos, composing, lastTriggerRef.current));
+  };
   // 电脑（T1081 二期）：编辑器不再空闲时自动挂上（冷启刚点进话题、只看不写也要建一个 ProseMirror）；
   // 首份线上快照落地 5 秒后空闲时只把代码取好，第一次点进、聚焦输入框时才换成编辑器，光标接到末尾
   useEffect(() => {
@@ -246,11 +270,24 @@ export const Composer: React.FC<{
       rich.current?.insert(s);
       return;
     }
-    const v: string = shownText + s;
+    const base: string = localRef.current ? localRef.current.value : shownText;
+    const v: string = base + s;
+    composingRef.current = false;
     change(fromShown(v));
-    route?.onTrigger?.(mentionTrigger(v, v.length));
+    emitTrigger(resolveMentionTrigger(v, v.length, false, null));
     caret.current = { start: v.length, end: v.length };
     localRef.current?.focus();
+    // 抽屉关闭后下一帧补验焦点与光标，防止移动端收起面板时把候选冲掉
+    if (syncRafRef.current) window.cancelAnimationFrame(syncRafRef.current);
+    syncRafRef.current = window.requestAnimationFrame(() => {
+      syncRafRef.current = 0;
+      const el: HTMLTextAreaElement | null = localRef.current;
+      if (!el) return;
+      if (document.activeElement !== el) el.focus();
+      const end: number = el.value.length;
+      el.setSelectionRange(end, end);
+      syncAreaTrigger(el, false);
+    });
   };
   // 文本框：把“@查询词”（或光标处）换成胶囊（源码模式写记号，轻量模式写“@名字”，草稿里存记号）
   const mention = (attrs: MentionAttrs, range?: Trigger): void => {
@@ -258,13 +295,16 @@ export const Composer: React.FC<{
       rich.current?.mention(attrs, range);
       return;
     }
-    const at: number = localRef.current?.selectionStart ?? shownText.length;
-    const from: number = range?.from ?? at;
-    const to: number = range?.to ?? at;
+    cancelPendingSync();
+    const base: string = localRef.current ? localRef.current.value : shownText;
+    const at: number = localRef.current?.selectionStart ?? base.length;
+    const from: number = Math.max(0, Math.min(range?.from ?? at, base.length));
+    const to: number = Math.max(from, Math.min(range?.to ?? at, base.length));
     const put: string = boxMode === 'lite' ? `@${attrs.label} ` : `${mentionToken(attrs.key, attrs.label)} `;
-    const v: string = shownText.slice(0, from) + put + shownText.slice(to);
+    const v: string = base.slice(0, from) + put + base.slice(to);
+    composingRef.current = false;
     change(fromShown(v, [{ key: attrs.key, label: attrs.label }]));
-    route?.onTrigger?.(null);
+    emitTrigger(null);
     caret.current = { start: from + put.length, end: from + put.length };
     localRef.current?.focus();
   };
@@ -274,12 +314,18 @@ export const Composer: React.FC<{
   };
   // 命令式清空与外部填入：直接通知编辑器（同步清空并取消节流定时器），不再靠 value 字符串 diff 回弹
   const clearInput = (): void => {
+    cancelPendingSync();
+    composingRef.current = false;
     rich.current?.clear();
     change('');
+    emitTrigger(null);
   };
   const setInputValue = (v: string): void => {
+    cancelPendingSync();
+    composingRef.current = false;
     rich.current?.setValue(v);
     change(v);
+    emitTrigger(null);
     if (!liveRich) {
       const nextShown: string = boxMode === 'lite' ? liteText(v) : v;
       caret.current = { start: nextShown.length, end: nextShown.length };
@@ -481,12 +527,46 @@ export const Composer: React.FC<{
       className={`${big ? 'big ' : ''}cp-lite`}
       data-mode={boxMode}
       onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
-        change(fromShown(e.target.value));
-        // 组字（中文输入法）时不弹候选
-        route?.onTrigger?.((e.nativeEvent as InputEvent).isComposing ? null : mentionTrigger(e.target.value, e.target.selectionStart ?? e.target.value.length));
+        const el: HTMLTextAreaElement = e.currentTarget;
+        change(fromShown(el.value));
+        const isComp: boolean = composingRef.current || Boolean((e.nativeEvent as InputEvent).isComposing);
+        syncAreaTrigger(el, isComp);
       }}
-      onSelect={route?.onTrigger ? (e: React.SyntheticEvent<HTMLTextAreaElement>) => route.onTrigger?.(mentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)) : undefined}
-      onCompositionEnd={route?.onTrigger ? (e: React.CompositionEvent<HTMLTextAreaElement>) => route.onTrigger?.(mentionTrigger(e.currentTarget.value, e.currentTarget.selectionStart ?? 0)) : undefined}
+      onCompositionStart={() => {
+        composingRef.current = true;
+      }}
+      onCompositionUpdate={(e: React.CompositionEvent<HTMLTextAreaElement>) => {
+        composingRef.current = true;
+        syncAreaTrigger(e.currentTarget, true);
+      }}
+      onCompositionEnd={(e: React.CompositionEvent<HTMLTextAreaElement>) => {
+        composingRef.current = false;
+        const el: HTMLTextAreaElement = e.currentTarget;
+        change(fromShown(el.value));
+        syncAreaTrigger(el, false);
+        if (syncRafRef.current) window.cancelAnimationFrame(syncRafRef.current);
+        syncRafRef.current = window.requestAnimationFrame(() => {
+          syncRafRef.current = 0;
+          const cur: HTMLTextAreaElement | null = localRef.current;
+          if (!cur || composingRef.current || document.activeElement !== cur) return;
+          syncAreaTrigger(cur, false);
+        });
+      }}
+      onSelect={route?.onTrigger ? (e: React.SyntheticEvent<HTMLTextAreaElement>) => {
+        if (document.activeElement !== e.currentTarget) return;
+        syncAreaTrigger(e.currentTarget, composingRef.current);
+      } : undefined}
+      onBlur={route?.onTrigger ? (e: React.FocusEvent<HTMLTextAreaElement>) => {
+        const next: EventTarget | null = e.relatedTarget;
+        if (next instanceof Element && next.closest('[data-testid="mention-list"]')) return;
+        if (isMentionListInteracting()) return;
+        if (blurTimerRef.current) window.clearTimeout(blurTimerRef.current);
+        blurTimerRef.current = window.setTimeout(() => {
+          blurTimerRef.current = 0;
+          if (document.activeElement === localRef.current || isMentionListInteracting()) return;
+          emitTrigger(null);
+        }, 120);
+      } : undefined}
       onKeyDown={onKeyDown}
       onPaste={onPaste}
       onFocus={boxMode === 'lite' && wantRich ? upgradeNow : undefined}
@@ -628,8 +708,9 @@ export const Composer: React.FC<{
                 type="button"
                 className="tm-item"
                 onClick={() => {
-                  setPlusOpen(false);
+                  // 先在用户点击手势内把焦点切到输入框并插入 @，再关抽屉，避免 Sheet 焦点还原抢回焦点
                   insert(shownText && !/\s$/u.test(shownText) ? ' @' : '@');
+                  setPlusOpen(false);
                 }}
               >
                 <UserPlus aria-hidden="true" />
