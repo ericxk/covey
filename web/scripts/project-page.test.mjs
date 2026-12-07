@@ -16,7 +16,7 @@ test('收尾、停止收进标题栏的 ⋯：专项页不再画单独一行的�
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /<ProjectOps [^>]*wrap \/>/u);
   // 电脑在页签旁、手机在标题行右边（Head 的 right），护栏停住时不画操作菜单（手机可改名时只留改名入口）
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} lead=\{Boolean\(lead\)\} topicCount=\{topics\.length\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>\}/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>\}/u);
   assert.match(page, /<ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>/u);
   assert.match(page, /<ProjectTitleEdit p=\{p\}/u);
   assert.match(page, /\{halted \? <HaltBar key=\{p\.key\} p=\{p\} \/> : null\}/u);
@@ -56,26 +56,23 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   assert.doesNotMatch(css, /#[0-9a-fA-F]{3,6}\b/u); // 颜色都走主题变量
 });
 
-test('复盘 · 时间轴直接在简报里（主人 11-29：时间轴和明细都不要再点一下才出来）：没有六块磁贴；标题行是复盘摘要；token 花在哪、预计 vs 实际用时直接展开；没有话题时收成一行', () => {
+test('进展报告与时间轴默认折成一行真实统计，点开原地展开时间轴与明细，带 /report 锚点自动展开', () => {
   const rep = src('ProjectReport.tsx');
   assert.doesNotMatch(rep, /<Tile\b|rtiles|DurValue|label=\{<>/u);
   assert.doesNotMatch(rep, /更多明细|setMore|BackToBrief|返回简报|export default/u);
+  assert.doesNotMatch(rep, /#6f7a99/u, '禁止裸十六进制色值');
   assert.match(rep, /export const ProjectTimeline: React\.FC/u);
-  // 时间用简报传进来的 now（30 秒一跳），不另起 5 秒的；metrics 包进 useMemo；两块明细上下叠放
-  assert.match(rep, /rep: ReportResponse \| undefined; now: number \}> = \(\{ p, topics, lead, rep, now \}\)/u);
+  assert.match(rep, /defaultOpen\?: boolean/u);
+  assert.match(rep, /const \[open, setOpen\] = useState<boolean>\(Boolean\(defaultOpen\)\);/u);
   assert.doesNotMatch(rep, /useTick\(5000\)/u);
   assert.match(rep, /const m: ProjectMetrics = useMemo\(\(\) => metrics\(rep, p, topics\), \[rep, p, topics\]\);/u);
-  assert.match(rep, /gridTemplateColumns: 'minmax\(0,1fr\)'/u);
-  assert.match(rep, /<section className="bo-tl" id=\{TIMELINE_ID\} aria-label="复盘 · 时间轴">/u);
+  assert.match(rep, /<section className="bo-tl" id=\{TIMELINE_ID\} aria-label="进展报告与时间轴">/u);
   const tl = rep.slice(rep.indexOf('export const ProjectTimeline'));
-  // 标题行：复盘 · 时间轴 + 已历时、找你几次（负责人代答几次）、返工、最长一次等你（哪个话题）+ 等你最久的几次
-  for (const w of ['复盘 · 时间轴', '已历时', '找你 <b>{retro.asked}</b> 次', '负责人代答', '返工 <b>{retro.rework}</b>', '最长一次等你', '等你最久的几次 ›']) assert.ok(tl.includes(w), w);
+  for (const w of ['进展报告与时间轴', '历时', '找你 <b>{retro.asked}</b> 次', '展开时间轴与明细', 'data-testid="brief-retro-toggle"', 'data-testid="brief-retro-body"']) assert.ok(tl.includes(w), w);
   assert.match(tl, /const retro: Retro \| null = rep \? retroOf\(model\) : null;/u);
-  // 摘要在时间轴卡片前面，两块明细在时间轴后面直接画（不包在开关里）
   assert.ok(tl.indexOf('rpt-sum') < tl.indexOf('<b>时间轴</b>'));
   assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
-  assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more"[^>]*>\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} desktop=\{desktop\} \/>\}/u);
-  // 没有话题：一行说明，不画空的时间轴卡片
+  assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more">\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} desktop=\{desktop\} \/>\}/u);
   assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
 });
 
@@ -87,11 +84,11 @@ test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按
   assert.equal(O.waited(28 * H), '1 天 4 小时');
 });
 
-test('专项页顶部内联四分段页签（对话/简报/话题与文件/记忆），取消电脑二级叠头；手机上没有那一排页签', () => {
+test('专项页顶部内联三分段页签（对话/简报/记忆），取消电脑二级叠头；手机上没有那一排页签', () => {
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /查看简报/u);
   assert.doesNotMatch(page, /className="rm-lead-head"/u);
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} lead=\{Boolean\(lead\)\} topicCount=\{topics\.length\} \/>/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>/u);
   assert.doesNotMatch(page, /mseg|<ProjectTabs [^>]*mobile/u);
 });
 
@@ -119,28 +116,29 @@ test('手机专项卡：动作按要紧排（等你、待核对、在做、将�
   assert.match(phone, /`其余 \$\{rest\} 条`/u);
 });
 
-test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶囊 · ⋯），没有三段页签和负责人那一条；⋯ 面板里四个去处、当前那处标出来', () => {
+test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶囊 · ⋯），没有三段页签和负责人那一条；⋯ 面板里三个去处、当前那处标出来', () => {
   const page = src('ProjectPage.tsx');
   assert.match(page, /head=\{desktop \? undefined : room\.data \? null : <div className="pj-skelbox"><ChatSkel \/><\/div>\}/u, '电脑取消二级叠头、手机保留悬浮骨架，拿掉时对话不跳');
   assert.match(page, /lead=\{desktop \? undefined : <BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>\}/u, '简报摘要条在对话滚动区最上面，跟着滚走');
   assert.match(page, /<SwitchCap to=\{view === 'brief' \? base : `\$\{base\}\/brief`\} brief=\{view === 'brief'\} \/>/u);
-  for (const v of ['chat', 'brief', 'memory', 'rail']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);
+  for (const v of ['chat', 'brief', 'memory']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);
   assert.match(page, /<Sheet open=\{open\} onClose=\{onClose\} title=\{p\.title\} className="pj-sheet">/u);
   assert.match(page, /<ProjectOps p=\{p\} className="pj-sh-ops" \/>/u, '收尾、停止也在面板里');
-  // /rail、/memory 在手机上有自己的标题（不再是三颗页签都不亮的一页），返回回到对话
-  assert.match(page, /const panelWord: string = view === 'rail' \? '子话题与文件' : view === 'memory' \? '记忆' : '';/u);
+  // /memory 在手机上有自己的标题，返回回到对话；旧 /rail 跳到简报话题文件区
+  assert.match(page, /const panelWord: string = view === 'memory' \? '记忆' : '';/u);
   const css = src('m/project-brief.css');
   assert.match(css, /\.cv\.m \.pj-strip-in\{[^}]*height:34px/u, '摘要条 34px');
   assert.match(css, /\.cv\.m \.pj-strip\{[^}]*min-height:var\(--hit\)/u, '整条能点、44px 高');
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//gu, ''), /(?<![\w-])\d+vh\b|env\(safe-area/u);
 });
 
-test('冷启动：专项页本身很轻（对话、简报、记忆、子话题按需载入），对话没到时画骨架（类名带 skel），不再空白干挂「载入对话…」', () => {
+test('冷启动：专项页本身很轻（对话、简报、记忆按需载入），对话没到时画骨架（类名带 skel），不再空白干挂「载入对话…」', () => {
   const page = src('ProjectPage.tsx');
-  for (const m of ['Conversation', 'ProjectBriefOne', 'ProjectRail', 'ProjectMemory', 'SessionChip']) {
+  for (const m of ['Conversation', 'ProjectBriefOne', 'ProjectMemory', 'SessionChip']) {
     assert.match(page, new RegExp(`const ${m} = React\\.lazy\\(`, 'u'), `${m} 按需载入`);
     assert.doesNotMatch(page, new RegExp(`^import [^;]*\\b${m}\\b[^;]*from '\\./${m}';`, 'mu'), `${m} 不静态引入`);
   }
+  assert.doesNotMatch(page, /ProjectRail/u, '不再引入已合并的 ProjectRail');
   assert.doesNotMatch(page, /from '\.\/ProjectReport'/u, '时间轴的锚点常量从 reportView.ts 拿，不为它载入整个时间轴');
   assert.match(page, /className="pj-skel"/u);
   assert.match(page, /<Suspense fallback=\{view === 'chat' \? <ChatSkel \/>/u);

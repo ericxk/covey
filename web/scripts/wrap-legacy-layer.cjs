@@ -19,7 +19,7 @@ const SRC = path.resolve(__dirname, '..', 'client', 'src');
 
 /** 包进 legacy 的旧样式表（相对 client/src） */
 const LEGACY = Object.freeze([
-  'cv/a11y.css', 'cv/badge.css', 'cv/boardrail.css', 'cv/brief.css', 'cv/briefone.css', 'cv/collab.css',
+  'cv/a11y.css', 'cv/badge.css', 'cv/boardrail.css', 'cv/brief.css', 'cv/collab.css',
   'cv/composer.css', 'cv/covey.css', 'cv/devicemonitor.css', 'cv/feel.css', 'cv/groups.css',
   'cv/images.css', 'cv/jumprail.css', 'cv/launch.css', 'cv/layout-a.css', 'cv/look.gen.css', 'cv/mainmemory.css',
   'cv/memory.css', 'cv/memorycanvas.css', 'cv/memorycenter.css', 'cv/mobile.css', 'cv/mproj.css', 'cv/night.css',

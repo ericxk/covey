@@ -83,57 +83,45 @@
   .cv.m .pj-fb .rps .row{min-height:48px}
 
   /* ---------- 简报 ---------- */
-  .cv.m .bo-page{padding:var(--sp-2) var(--sp-4) calc(var(--sp-8) + var(--sa-b));gap:0}
-  .cv.m .bo-main{gap:0}
-  /* 块不再是一张张带边框的卡：靠发丝线和留白分开 */
-  .cv.m .bo-blk{background:none;border:0;border-radius:0;padding:var(--sp-3) 0;border-top:1px solid var(--line)}
-  .cv.m .bo-blk.empty{padding:var(--sp-1) 0}
-  .cv.m .bo-blk.you:not(.empty){background:none;border-color:var(--line)}
+  .cv.m .bo-page{padding:0}
+  .cv.m .bo-grid{padding:var(--sp-3) var(--sp-4) calc(var(--sp-8) + var(--sa-b))}
+  .cv.m .bo-main{gap:var(--sp-4)}
 
-  /* 第一块：一句状态摘要和做完几个动作 */
-  .cv.m .bo-sum{display:flex;flex-direction:column;gap:var(--sp-1);padding:0 0 var(--sp-3)}
-  .cv.m .bo-sum1{display:flex;align-items:center;gap:var(--sp-2);min-height:var(--hit)}
-  .cv.m .bo-sumdot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--t3)}
-  .cv.m .bo-sum.h-you .bo-sumdot{background:var(--wait)}
-  .cv.m .bo-sum.h-lead .bo-sumdot{background:var(--accent-t)}
-  .cv.m .bo-sum.h-run .bo-sumdot{background:var(--run)}
-  .cv.m .bo-sum.h-done .bo-sumdot{background:var(--done)}
-  .cv.m .bo-sum1 b{flex:1;min-width:0;font-size:var(--fs-body);font-weight:var(--fw-semibold);color:var(--t1)}
-  .cv.m .bo-sum.h-you .bo-sum1 b{color:var(--wait)}
-  .cv.m .bo-sum2{display:flex;align-items:center;gap:var(--sp-3);font-size:var(--fs-sub);color:var(--t2)}
-  .cv.m .bo-sum2 .bo-bar{flex:1;width:auto;max-width:160px;margin:0}
-  .cv.m .bo-jump{flex:none;min-width:var(--hit);height:var(--hit);padding:0 var(--sp-2);margin-left:auto;border:0;background:none;color:var(--accent-t);font-size:var(--fs-sub);cursor:pointer}
+  .cv.m .bo-jump-res{min-height:var(--hit);padding:0 var(--sp-2);font-size:var(--fs-sub)}
+  .cv.m .bo-bg-btn{min-height:var(--hit);padding:0 var(--sp-1);font-size:var(--fs-sub)}
 
-  /* 要你处理的行动卡：一件一行，字在上、按钮在下（按钮 44px 高、靠左，不放右下角） */
-  .cv.m .bo-you{display:flex;flex-direction:column;gap:var(--sp-2);padding:0 0 var(--sp-3)}
-  .cv.m .bo-row{flex-wrap:wrap;gap:var(--sp-1) var(--sp-3);padding:var(--sp-3) 0}
-  .cv.m .bo-you .bo-row.you{padding:var(--sp-3);border:0;border-radius:var(--r-md);background:color-mix(in srgb,var(--wait) 8%,var(--s1))}
-  .cv.m .bo-txt b,.cv.m .bo-txt small{white-space:normal;overflow-wrap:anywhere}
+  /* 待看提醒与正在做：按钮 44px 高、左对齐 */
+  .cv.m .bo-row{gap:var(--sp-2);padding:var(--sp-3)}
   .cv.m .bo-row .bo-btns{width:100%;padding-left:0;gap:var(--hit-gap);margin-top:var(--sp-1)}
-  .cv.m .bo-row.run .bo-time{padding-left:0}
   .cv.m .bo-row .btn{height:var(--hit);min-width:88px;padding:0 var(--sp-4);font-size:var(--fs-ui)}
+  .cv.m .bo-run-row{padding:var(--sp-3) 0;margin:0}
 
-  /* 待核对、在做：收成一行，点开再看 */
-  .cv.m .bo-line{min-height:48px}
-  .cv.m .bo-line i{min-width:var(--hit);text-align:right}
-
-  /* 进展：标题行、列表 / 脉络切换、动作行 */
-  .cv.m .bo-blk.prog h3{flex-wrap:wrap;row-gap:var(--sp-1);margin:0 0 var(--sp-2)}
-  .cv.m .bo-view{margin-left:auto;display:inline-flex;gap:var(--sp-1);padding:0;border-radius:var(--r-sm);background:var(--s2)}
-  .cv.m .bo-view button{min-width:56px;height:var(--hit);padding:0 var(--sp-3);border:0;border-radius:var(--r-sm);background:none;color:var(--t2);font-size:var(--fs-sub)}
-  .cv.m .bo-view button.on{background:var(--s4,var(--s1));color:var(--t1);font-weight:var(--fw-semibold)}
-  .cv.m .bo-act{flex-wrap:wrap;gap:var(--sp-2);padding:var(--sp-3) 0}
-  .cv.m .bo-act .bo-txt b{white-space:normal}
+  /* 进展：列表 / 脉络切换、动作行 */
+  .cv.m .bo-view{margin-left:auto;display:inline-flex;gap:var(--sp-1);padding:2px;border-radius:var(--r-sm)}
+  .cv.m .bo-view button{min-width:56px;height:var(--hit);padding:0 var(--sp-3);font-size:var(--fs-sub)}
+  .cv.m .bo-act{padding:var(--sp-3) 0}
   .cv.m .bo-acts-t{display:flex;flex-wrap:wrap;gap:var(--hit-gap);margin-top:var(--sp-1)}
-  .cv.m .bo-fold{min-height:var(--hit);padding:0}
-  /* T 号小胶囊：看上去 24px 高，上下透明的边框把能点的地方撑到 44px（背景只画在内边距里） */
-  .cv.m :is(.bo-page,.bf-sheet) .bf-t{height:var(--hit);min-width:var(--hit);padding:0 var(--sp-2);border-style:solid;border-width:10px 0;
-    border-color:transparent;border-radius:8px / 16px;background-clip:padding-box;font-size:12px;line-height:24px}
+  .cv.m .bo-fold{min-height:var(--hit);padding:0;display:inline-flex;align-items:center}
+  /* 无框等宽 T 号在手机上撑足 44px 触控高度 */
+  .cv.m :is(.bo-page,.bf-sheet) .bf-t{min-height:var(--hit);min-width:var(--hit);padding:0 var(--sp-2);font-size:12px}
 
-  /* 和负责人说、子话题与文件的入口 */
-  .cv.m .bo-foot{display:flex;flex-direction:column;gap:var(--sp-1);padding:var(--sp-3) 0;border-top:1px solid var(--line)}
-  .cv.m .bo-say{display:flex;align-items:center;min-height:48px;padding:0 var(--sp-4);border-radius:var(--r-pill);font-size:var(--fs-ui);text-decoration:none}
-  .cv.m .bo-foot .bo-more{display:inline-flex;align-items:center;min-height:var(--hit);margin-left:0;font-size:var(--fs-ui)}
+  /* 资源轨（手机单栏收在下方）：大触控目标 + 16px 输入防缩放 */
+  .cv.m .bo-search{min-height:var(--hit);padding:0 var(--sp-3)}
+  .cv.m .bo-search input{font-size:var(--fs-input);min-height:var(--hit)}
+  .cv.m .bo-search-x{width:var(--hit);height:var(--hit)}
+  .cv.m .bo-chips{gap:var(--hit-gap)}
+  .cv.m .bo-chip{min-height:var(--hit);padding:0 var(--sp-3);font-size:var(--fs-sub)}
+  .cv.m .bo-tlist.is-expanded,
+  .cv.m .bo-flist.is-expanded{max-height:none;overflow:visible}
+  .cv.m .bo-trow{min-height:48px;padding:var(--sp-2) 0;margin:0;border-top:1px solid var(--hairline);border-radius:0}
+  .cv.m .bo-trow:first-child{border-top:0}
+  .cv.m .bo-tttl{font-size:var(--fs-ui)}
+  .cv.m .bo-frow{min-height:48px;padding:var(--sp-2) 0}
+  .cv.m .bo-file-name{font-size:var(--fs-ui)}
+  .cv.m .bo-fcopy{width:var(--hit);height:var(--hit)}
+  .cv.m .bo-rmore{min-height:var(--hit);padding:0 var(--sp-2);font-size:var(--fs-sub)}
+  .cv.m .bo-rlink{min-height:48px;padding:0;margin:0;font-size:var(--fs-ui)}
+  .cv.m .bo-tl-toggle{min-height:var(--hit);padding:0 var(--sp-2);font-size:var(--fs-sub)}
 
   /* ---------- 脉络：按状态分组的阶段列表 ---------- */
   .cv.m .pf{display:flex;flex-direction:column}
@@ -240,7 +228,7 @@
   .cv.m .rpt-pv2 .m{font-size:12px;color:var(--t3)}
 
   /* 这几页里的按钮、T 号、折叠行已经给了真实尺寸：a11y.css 撑的那圈看不见的框关掉，免得和隔壁叠在一起 */
-  .cv.m :is(.bo-page,.pj-sheet,.bf-sheet,.rtl-days,.a-prmob,.pm-scroll,.pl-page,.pj-fb) :is(.btn,.bf-t,.rtl-nm,.bo-jump,.bo-more,.bo-blk h3 a,.chip,.fold,.rn-name,.sx-btn,.pj-av-btn)::after{content:none}
+  .cv.m :is(.bo-page,.pj-sheet,.bf-sheet,.rtl-days,.a-prmob,.pm-scroll,.pl-page,.pj-fb) :is(.btn,.bf-t,.rtl-nm,.bo-jump-res,.bo-bg-btn,.bo-chip,.bo-fcopy,.bo-rmore,.bo-tl-toggle,.bo-fold,.bo-more,.chip,.fold,.rn-name,.sx-btn,.pj-av-btn)::after{content:none}
 
   /* ---------- 子话题与文件 ---------- */
   .cv.m .a-prmob{padding-bottom:calc(var(--sp-8) + var(--sa-b))}

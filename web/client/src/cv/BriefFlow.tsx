@@ -23,13 +23,14 @@ import { StateIcon } from './StateIcon';
 import { Sheet } from './m/Sheet';
 import { flowGroups, type FlowGroup } from './briefOne';
 
-/** 话题的 T 号，带状态色；给了 onPick 就是按钮（点了看它的上下游） */
+/** 话题的 T 号，无框等宽字体加 7px 状态点；给了 onPick 就是按钮（点了看它的上下游） */
 export const TChip: React.FC<{ t: SnapshotTopic; onPick?: (f: Focus) => void }> = ({ t, onPick }) => {
-  const cls = `bf-t pb-s-${TONE_CLS[listTone(t)]}`;
+  const cls = `bf-t short pb-s-${TONE_CLS[listTone(t)]}`;
   const title = `T${t.number} ${t.title} · ${toneWordOf(t)}`;
+  const inner = <><i className="bf-tdot" aria-hidden="true" />T{t.number}</>;
   return onPick ? (
-    <button type="button" className={cls} title={title} onClick={(e: React.MouseEvent) => { e.stopPropagation(); onPick({ topic: t.key }); }}>T{t.number}</button>
-  ) : <span className={cls} title={title}>T{t.number}</span>;
+    <button type="button" className={cls} title={title} onClick={(e: React.MouseEvent) => { e.stopPropagation(); onPick({ topic: t.key }); }}>{inner}</button>
+  ) : <span className={cls} title={title}>{inner}</span>;
 };
 
 /* ---- 脉络：D 前沿优先（默认）+ 全景 B ---- */

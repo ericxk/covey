@@ -434,7 +434,7 @@
     color: var(--t1);
   }
 
-  /* 宽窗格内联专项 4 分段页签：仅 >=610px 显示 */
+  /* 宽窗格内联专项 3 分段页签：>=500px 显示，更窄折叠为下拉菜单 */
   .cv:not(.m) .sp-ptabs {
     display: none;
     align-items: center;
@@ -472,9 +472,56 @@
     box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--seg-on-line);
   }
 
-  @container pane (min-width: 610px) {
+  .cv:not(.m) .sp-pdrop-wrap {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+  }
+
+  .cv:not(.m) .sp-pdrop-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--hairline);
+    border-radius: 6px;
+    background: var(--seg-track-bg);
+    color: var(--t1);
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cv:not(.m) .sp-pdrop-btn:hover,
+  .cv:not(.m) .sp-pdrop-btn.on {
+    background: var(--wt-tab-on-bg);
+    border-color: var(--seg-on-line);
+  }
+
+  .cv:not(.m) .sp-pdrop-ic {
+    width: 12px;
+    height: 12px;
+    color: var(--t3);
+    flex: none;
+  }
+
+  .cv:not(.m) .sp-pdrop-menu .wt-mi.on {
+    font-weight: 600;
+    color: var(--accent-t);
+  }
+
+  @container pane (min-width: 500px) {
     .cv:not(.m) .sp-ptabs {
       display: inline-flex;
+    }
+
+    .cv:not(.m) .sp-pdrop-wrap {
+      display: none;
     }
   }
 

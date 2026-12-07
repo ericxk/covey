@@ -193,8 +193,8 @@ test('保活冻结挡板（T1081 二期）：没放开时父组件重画一律�
 test('二期接线：专项详情补齐 compact=1；主题不经外壳重画；编辑器第一次点进才挂；去掉遮罩、毛玻璃和常驻动画', () => {
   const wb = read('hooks/use-project.ts');
   assert.match(wb, /const compact: boolean = useCompactSnap\(\);\n {2}const live: boolean = usePaneActive\(\);\n {2}return useQuery<ProjectDetailResponse>\(\{ queryKey: projectKey\(key\), queryFn: \(\) => fetchProject\(key\), enabled: enabled && live && !!key && compact,/u, '精简快照时进专项页取 /api/projects/:key；订阅精简标记且保活隐藏时暂停');
-  assert.match(read('cv/ProjectRail.tsx'), /const \{ p, loading \} = useProjectFull\(snapP\);/u);
-  assert.match(read('cv/ProjectRail.tsx'), /loading \? <RailWait title="文件" \/>/u, '加载中不误闪“暂无文件”');
+  assert.match(read('cv/ProjectBriefOne.tsx'), /const \{ p: full, loading: fullLoading \} = useProjectFull\(p\);/u);
+  assert.match(read('cv/ProjectBriefOne.tsx'), /文件载入中…/u, '加载中不误闪“还没有文件”');
   assert.match(read('cv/ProjectBriefOne.tsx'), /p\.library_count \?\? p\.library\?\.length \?\? 0/u);
   assert.match(read('cv/ProjectBriefOne.tsx'), /p\.memory_count \?\? p\.memory\?\.length \?\? 0/u);
   const store = read('cv/store.ts');

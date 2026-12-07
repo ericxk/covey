@@ -1,13 +1,13 @@
 /**
  * 桌面端多窗格分屏壳层组件：
- * - SplitPaneHeader：每个分屏格的单层 36px 极简头（:: 拖拽手柄、序号微标、标题与状态、宽格内联专项 4 签、⤢ 最大化、× 关格）
+ * - SplitPaneHeader：每个分屏格的单层 36px 极简头（:: 拖拽手柄、序号微标、标题与状态、宽格内联专项 3 签与窄格下拉、⤢ 最大化、× 关格）
  * - SplitDividers：1px 暖石发丝线 + 8px 透明拖拽热区（直接写 Grid CSS 变量零重绘）+ 双击复位均分
  * - SplitDropOverlay：28% 边缘停靠与 44% 中央替换/互换暖石蓝半透明预览层
  * - SplitSwitcher：嵌入 36px 顶签栏最右的 单/双/三/四 4 键切器与右键布局菜单
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, X } from 'lucide-react';
+import { ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { Dot } from './ui';
 import { RoleAvatar } from './RoleAvatar';
@@ -124,11 +124,10 @@ export function startSplitPointerDrag(opts: {
 
 /* ---------- 1. 单层 36px 窗格头 ---------- */
 
-const PROJ_SUB_TABS: readonly { id: string; sub: string; label: string }[] = [
+const PROJ_SUB_TABS: readonly { id: 'chat' | 'brief' | 'memory'; sub: string; label: string }[] = [
   { id: 'chat', sub: '', label: '对话' },
   { id: 'brief', sub: '/brief', label: '简报' },
   { id: 'memory', sub: '/memory', label: '记忆' },
-  { id: 'rail', sub: '/rail', label: '话题' },
 ];
 
 export const SplitPaneHeader: React.FC<{
@@ -159,13 +158,52 @@ export const SplitPaneHeader: React.FC<{
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const meta = useMemo(() => paneMetaOf(pane.target, snap, live), [pane.target, snap, live]);
   const projSub: string = pane.target.kind === 'project' ? (pane.target.sub ?? '') : '';
-  const activeProjTab: string = projSub.startsWith('/brief')
+  const activeProjTab: 'chat' | 'brief' | 'memory' = projSub.startsWith('/brief') || projSub.startsWith('/rail')
     ? 'brief'
     : projSub.startsWith('/memory')
       ? 'memory'
-      : projSub.startsWith('/rail')
-        ? 'rail'
-        : 'chat';
+      : 'chat';
+  const activeProjLabel: string = PROJ_SUB_TABS.find((tb) => tb.id === activeProjTab)?.label ?? '对话';
+  const [subMenuPos, setSubMenuPos] = useState<RectBox | null>(null);
+  const subMenuRef = useRef<HTMLDivElement>(null);
+  const subBtnRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (pane.target.kind !== 'project') setSubMenuPos(null);
+  }, [pane.target.kind]);
+
+  useEffect(() => {
+    if (!subMenuPos) return undefined;
+    const onDown = (e: PointerEvent): void => {
+      const node = e.target as Node | null;
+      if (subMenuRef.current?.contains(node) || subBtnRef.current?.contains(node)) return;
+      setSubMenuPos(null);
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setSubMenuPos(null);
+    };
+    const onResize = (): void => setSubMenuPos(null);
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [subMenuPos]);
+
+  const subMenuBox: AnchorPopBox | null = subMenuPos && typeof window !== 'undefined'
+    ? anchorPop({
+        trigger: subMenuPos,
+        width: 112,
+        height: 112,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        align: 'right',
+        prefer: 'below',
+        gap: 4,
+      })
+    : null;
 
   const onDragHandleDown = (e: React.PointerEvent<HTMLButtonElement>): void => {
     if (e.button !== 0 || maximized) return;
@@ -240,22 +278,84 @@ export const SplitPaneHeader: React.FC<{
       </div>
 
       {pane.target.kind === 'project' ? (
-        <nav className="sp-ptabs" aria-label="专项视图">
-          {PROJ_SUB_TABS.map((tb) => (
+        <>
+          <nav className="sp-ptabs" aria-label="专项视图">
+            {PROJ_SUB_TABS.map((tb) => (
+              <button
+                key={tb.id}
+                type="button"
+                className={`sp-ptab${activeProjTab === tb.id ? ' on' : ''}`}
+                aria-current={activeProjTab === tb.id ? 'page' : undefined}
+                onClick={(e: React.MouseEvent) => {
+                  e.stopPropagation();
+                  onSwitchProjectSub(tb.sub);
+                }}
+              >
+                {tb.label}
+              </button>
+            ))}
+          </nav>
+          <div className="sp-pdrop-wrap">
             <button
-              key={tb.id}
+              ref={subBtnRef}
               type="button"
-              className={`sp-ptab${activeProjTab === tb.id ? ' on' : ''}`}
-              aria-current={activeProjTab === tb.id ? 'page' : undefined}
-              onClick={(e: React.MouseEvent) => {
+              className={`sp-pdrop-btn${subMenuPos ? ' on' : ''}`}
+              aria-haspopup="menu"
+              aria-expanded={Boolean(subMenuPos)}
+              aria-label={`切换专项视图（当前：${activeProjLabel}）`}
+              data-testid={`split-pane-tab-drop-${pane.id}`}
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
                 e.stopPropagation();
-                onSwitchProjectSub(tb.sub);
+                if (subMenuPos) {
+                  setSubMenuPos(null);
+                  return;
+                }
+                const r: DOMRect = e.currentTarget.getBoundingClientRect();
+                setSubMenuPos({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
               }}
             >
-              {tb.label}
+              <span>{activeProjLabel}</span>
+              <ChevronDown className="sp-pdrop-ic" aria-hidden="true" />
             </button>
-          ))}
-        </nav>
+          </div>
+          {subMenuPos && subMenuBox
+            ? createPortal(
+                <div
+                  ref={subMenuRef}
+                  className="wt-menu sp-pdrop-menu"
+                  role="menu"
+                  aria-label="专项视图"
+                  data-testid={`split-pane-tab-menu-${pane.id}`}
+                  style={{
+                    position: 'fixed',
+                    left: subMenuBox.left,
+                    width: subMenuBox.width,
+                    ...(subMenuBox.top !== undefined ? { top: subMenuBox.top } : { bottom: subMenuBox.bottom }),
+                    zIndex: 82,
+                  }}
+                >
+                  {PROJ_SUB_TABS.map((tb) => (
+                    <button
+                      key={tb.id}
+                      type="button"
+                      role="menuitem"
+                      className={`wt-mi${activeProjTab === tb.id ? ' on' : ''}`}
+                      aria-current={activeProjTab === tb.id ? 'page' : undefined}
+                      data-testid={`split-pane-tab-opt-${tb.id}`}
+                      onClick={(e: React.MouseEvent) => {
+                        e.stopPropagation();
+                        setSubMenuPos(null);
+                        onSwitchProjectSub(tb.sub);
+                      }}
+                    >
+                      {tb.label}
+                    </button>
+                  ))}
+                </div>,
+                portalRoot(),
+              )
+            : null}
+        </>
       ) : null}
 
       <div className="sp-hd-r">

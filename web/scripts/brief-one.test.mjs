@@ -83,30 +83,89 @@ test('等了多久写到分钟，自动那行的条目编号换成条目名，�
   assert.equal(O.retroOf(null), null);
 });
 
-test('页面：电脑右栏的负责人小面板能直接发（useSay），手机把在负责人手上、在跑收成一行，页尾有和负责人说、规矩资料文件的入口', () => {
+test('页面：删掉负责人空闲大卡片与小输入框，合入话题与文件资源轨、目标展开背景及默认折叠的一行进展摘要', () => {
   const src = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
-  assert.match(src, /const say = useSay\(lead\.key\)/u);
-  assert.match(src, /say\(text, lastSeq\)/u);
-  assert.match(src, /最长等待/u);
-  assert.match(src, /个比平时慢/u);
-  // 手机上这个入口叫「子话题与文件」（和页头 ⋯ 面板里同一处），电脑窄屏照旧
-  assert.match(src, /to=\{`\$\{base\}\/rail`\}>\{desktop \? '规矩、资料和文件 ›' : '子话题与文件 ›'\}/u);
-  // 复盘 · 时间轴直接在简报主栏里、进展下面（电脑上右栏负责人面板一路跟着），只画一处，时间用简报的 30 秒一跳；
-  // 手机上和负责人说、规矩和文件的入口在进展和时间轴之间
-  assert.equal((src.match(/<ProjectTimeline /gu) || []).length, 1);
-  assert.match(src, /<ProjectTimeline p=\{p\} topics=\{topics\} lead=\{lead\} rep=\{rep\} now=\{now\} \/>/u);
-  assert.ok(src.indexOf('<section className="bo-blk prog">') < src.indexOf('className="bo-foot"'));
-  assert.ok(src.indexOf('className="bo-foot"') < src.indexOf('<ProjectTimeline '));
-  assert.ok(src.indexOf('<ProjectTimeline ') < src.indexOf('<LeadPanel '));
-  // 列表 / 脉络记住上次选的（默认列表）
+  assert.doesNotMatch(src, /LeadPanel|useSay|<textarea|负责人 · 空闲|bo-foot|bo-band/u);
+  assert.match(src, /data-testid="brief-resources-rail"/u);
+  assert.match(src, /data-testid="brief-bg-toggle"/u);
+  assert.match(src, /data-testid="brief-bg-box"/u);
+  assert.match(src, /data-testid="brief-jump-resources"/u);
+  assert.match(src, /data-testid="brief-chat-link"/u);
+  assert.match(src, /data-testid="brief-memory-link"/u);
+  assert.match(src, /data-testid="brief-file-copy"/u);
+  assert.equal((src.match(/<ProjectTimeline\b/gu) || []).length, 1);
+  assert.match(src, /defaultOpen=\{loc\.hash === `#\$\{TIMELINE_ID\}`\}/u);
   assert.match(src, /useState<'list' \| 'flow'>\(\(\) => \(pref\('bo\.view', 'list'\) === 'flow' \? 'flow' : 'list'\)\)/u);
   assert.match(src, /setPref\('bo\.view', v\)/u);
   assert.doesNotMatch(src, /RetroStrip|\/report`/u);
-  // 在你手上、在负责人手上、在跑：是 0 就不画卡片（顶上那行有数）；手机上要你处理的是摘要下面的行动卡，不再另起一块写一遍数
-  assert.match(src, /\{o\.you\.length \? \(desktop\s*\? <Block title="等你处理"[\s\S]*?: <section className="bo-you" aria-label="要你处理">/u);
-  assert.match(src, /\{o\.lead\.length \? <Block title="待负责人核对"/u);
-  assert.match(src, /\{o\.run\.length \? <Block title="在做"/u);
-  assert.doesNotMatch(src, /bo-band/u);
+  const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
+  assert.match(css, /@layer ui/u);
+  assert.match(css, /container-name:\s*brief/u);
+  assert.match(css, /@container brief \(min-width:\s*920px\)/u);
+  assert.doesNotMatch(css, /@media\s*\(max-width:\s*767px\)/u, '简报改用容器查询，不再按视口 767px 切双栏');
+  assert.doesNotMatch(css, /#[0-9a-fA-F]{3,8}\b/u, '简报样式禁止裸十六进制色值');
+  assert.doesNotMatch(css, /border-left:\s*3px/u, '去掉左侧 3px 彩条');
+});
+
+test('话题轨排序与大小专项口径：活跃与有结果置顶；小专项或待看少默认全露；大专项默认 6 条且支持搜索、筛选与文件分类', () => {
+  const smallTopics = [
+    topic('k1', 1, 'done', { updated_at: NOW - 100 }),
+    topic('k2', 2, 'result', { board: 'result', unseen: true, updated_at: NOW - 500 }),
+    topic('k3', 3, 'running', { updated_at: NOW - 300 }),
+    topic('k4', 4, 'done', { updated_at: NOW - 200 }),
+    topic('k5', 5, 'stopped', { board: 'stopped', updated_at: NOW - 400 }),
+    topic('k6', 6, 'waiting', { updated_at: NOW - 600 }),
+  ];
+  const small = O.selectBriefTopics(smallTopics, { now: NOW, live: true });
+  assert.equal(small.isSmall, true);
+  assert.equal(small.activeFilter, 'all');
+  assert.equal(small.shown.length, 6, '总话题 <= 15 默认展示全部');
+  assert.deepEqual(
+    small.shown.map((x) => x.topic.number),
+    [6, 5, 3, 2, 1, 4],
+    '顺序为 等你 > 停住 > 在做 > 有结果没看 > 已读按最近',
+  );
+
+  // 大专项（20 话题，8 个活跃）：默认筛 active，收起露出 6 条，展开露 8 条，搜 T 号跨全量命中
+  const bigTopics = [
+    ...Array.from({ length: 8 }, (_, i) => topic(`a${i}`, 200 + i, 'result', { board: 'result', unseen: true, updated_at: NOW - i * 60 })),
+    ...Array.from({ length: 12 }, (_, i) => topic(`d${i}`, 100 + i, 'done', { updated_at: NOW - 1000 - i * 60 })),
+  ];
+  const bigCollapsed = O.selectBriefTopics(bigTopics, { now: NOW, live: true });
+  assert.equal(bigCollapsed.isSmall, false);
+  assert.equal(bigCollapsed.activeFilter, 'active');
+  assert.equal(bigCollapsed.shown.length, O.BRIEF_TOPIC_PREVIEW);
+  assert.equal(bigCollapsed.restCount, 2);
+
+  const bigExpanded = O.selectBriefTopics(bigTopics, { now: NOW, live: true, expanded: true });
+  assert.equal(bigExpanded.shown.length, 8);
+
+  const bigSearch = O.selectBriefTopics(bigTopics, { now: NOW, live: true, query: 't105' });
+  assert.deepEqual(bigSearch.shown.map((x) => x.topic.number), [105]);
+
+  // 大专项但待看 <= 2：默认切回 all，避免首屏空旷
+  const calmBig = [
+    topic('r1', 301, 'running', { updated_at: NOW - 10 }),
+    ...Array.from({ length: 18 }, (_, i) => topic(`c${i}`, 10 + i, 'done', { updated_at: NOW - 100 - i * 60 })),
+  ];
+  const calmSel = O.selectBriefTopics(calmBig, { now: NOW, live: true });
+  assert.equal(calmSel.activeFilter, 'all');
+  assert.equal(calmSel.shown.length, O.BRIEF_TOPIC_PREVIEW);
+  assert.equal(calmSel.shown[0].topic.number, 301);
+
+  // 文件分类与倒序筛选
+  const files = [
+    { name: 'report.md', kind: 'doc', link: '/a/report.md', at: NOW - 300 },
+    { name: 'compare.png', kind: 'image', link: '/a/compare.png', at: NOW - 100 },
+    { name: 'metrics.json', kind: 'file', link: '/a/metrics.json', at: NOW - 200 },
+    { name: '交付', kind: 'file', link: 'commit abc', at: NOW - 50 },
+  ];
+  const allFiles = O.selectBriefFiles(files, 'all');
+  assert.deepEqual(allFiles.counts, { all: 4, doc: 2, img: 1, data: 1 });
+  assert.equal(allFiles.filtered[0].name, '交付');
+  assert.deepEqual(O.selectBriefFiles(files, 'img').filtered.map((f) => f.name), ['compare.png']);
+  assert.deepEqual(O.selectBriefFiles(files, 'data').filtered.map((f) => f.name), ['metrics.json']);
+  assert.equal(O.cleanGoalText('目标：把简报做清爽'), '把简报做清爽');
 });
 
 test('停住了跟看板走：开着看板时只认 board=stopped（几天前停过、看板已不挂的不算在你手上），没开看板时只取三天内的', () => {
@@ -218,15 +277,14 @@ test('负责人最近一句是干净的纯文本：去掉加粗星号、代码�
   assert.doesNotMatch(O.plainPreview('**a** *b* `c` ***d***'), /[*`]/u);
 });
 
-test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号和条目打开上下游抽屉（Esc、点外面关上，顶上「打开话题」）；右栏最近一句去 Markdown；脉络不再是横向拖动的大图', () => {
+test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号和条目打开上下游抽屉（Esc、点外面关上，顶上「打开话题」）；脉络不再是横向拖动的大图', () => {
   const page = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
   assert.match(page, /pref\('bo\.view', 'list'\) === 'flow' \? 'flow' : 'list'/u);  // 默认列表，记住上次选的
-  assert.match(page, />列表<\/button>[\s\S]*>脉络<\/button>/u);
+  assert.match(page, /data-testid="brief-view-list"[\s\S]*?列表[\s\S]*?data-testid="brief-view-flow"[\s\S]*?脉络/u);
   assert.match(page, /<FlowView b=\{b\} picked=/u);
   // 手机上抽屉是标准底部面板（sheet），脉络是按状态分组的列表（PhoneFlow）
-  assert.match(page, /<FlowDrawer b=\{b\} focus=\{focus\} onPick=\{setFocus\} onClose=\{close\} sheet=\{!desktop\} \/>/u);
-  assert.match(page, /: <PhoneFlow b=\{b\} onPick=\{setFocus\} \/>/u);
-  assert.match(page, /plainPreview\(reply\?\.body \? firstParagraph\(reply\.body\) : lead\.latest\)/u);
+  assert.match(page, /<FlowDrawer b=\{b\} focus=\{focus\} onPick=\{setFocus\} onClose=\{closeFocus\} sheet=\{!desktop\} \/>/u);
+  assert.match(page, /<PhoneFlow b=\{b\} onPick=\{setFocus\} \/>/u);
   assert.match(page, /className="bo-why"/u);
   const flow = readFileSync(join(CV, 'BriefFlow.tsx'), 'utf8');
   assert.match(flow, /e\.key === 'Escape'/u);
@@ -234,9 +292,9 @@ test('页面：进展有「列表 | 脉络」切换、默认列表；点 T 号�
   assert.match(flow, />打开话题<\/Link>/u);
   assert.match(flow, /<h4>前置依赖<\/h4>[\s\S]*<h4>当前目标<\/h4>[\s\S]*<h4>后续影响<\/h4>/u);
   assert.doesNotMatch(flow, /GBOX|graphOf/u);
-  // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框（用户看到压暗的条目透出后面的线）
+  // 压暗的条目底色不透明（盖住后面的连线），只淡化字和边框
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
-  assert.match(css, /\.cv \.fd-card\.dim>\*,\.cv \.fm-card\.dim>\*,\.cv \.fm-pill\.dim>\*,\.cv \.fd-chip\.dim>\*\{opacity:\.35\}/u);
+  assert.match(css, /\.cv \.fd-card\.dim > \*,\s*\.cv \.fm-card\.dim > \*,\s*\.cv \.fm-pill\.dim > \*,\s*\.cv \.fd-chip\.dim > \*\s*\{\s*opacity:\s*0\.35;\s*\}/u);
   assert.doesNotMatch(css, /\.(?:fd-card|fm-card|fm-pill|fd-chip)\.dim\{[^}]*opacity/u);
   // 抽屉、脉络、行内灰字里给人看的字不拼条目 id（只用 name、title、T 号）
   assert.doesNotMatch(flow, /\{(?:it|x|e)\.id\}<|>\{id\}</u);
@@ -325,7 +383,7 @@ test('页面：脉络默认前沿（做完小点轨 + 全景 › + 前沿卡片 
   assert.doesNotMatch(flow, /useNavigate|searchParams|location\.search/u);  // 全景不进地址
   assert.doesNotMatch(flow, /第 \$\{l\.depth \+ 1\} 步|flowMap\(/u);       // 不再有「第 N 步」独占行
   const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
-  for (const v of ['#', 'rgb(']) assert.ok(!css.slice(css.indexOf('/* 脉络：D 前沿优先'), css.indexOf('/* 上下游抽屉 */')).includes(v), `脉络样式只用主题变量：${v}`);
+  for (const v of ['#', 'rgb(']) assert.ok(!css.includes(v), `简报与脉络样式只用主题变量：${v}`);
 });
 
 test('脉络全部依赖连通子图与 ALAP 靠右阶段列（真实 17 条拓扑）：活跃子图前置、6 条已完成独立子图归入历史折叠、5 条直接前置贴紧终审不跨列', () => {
@@ -386,10 +444,10 @@ test('手机脉络按状态分组：等你、卡住、在做、待核对、可�
   assert.equal(g.reduce((n, x) => n + x.ids.length, 0), 7, '每个条目只在一组里');
 });
 
-test('手机简报页：摘要只数一次（不再三次“等你 1”），要你处理的是行动卡；脉络不画小圆点、不靠悬停，上下游是底部面板', () => {
+test('手机简报页：触控热区 44px、窄屏直达资源轨、脉络不画小圆点、不靠悬停，上下游是底部面板', () => {
   const page = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
-  assert.match(page, /const Summary: React\.FC/u);
-  assert.match(page, /line\('待负责人核对', <span/u, '收起的那一行不再写数（摘要里有）');
+  assert.match(page, /data-testid="brief-jump-resources"/u);
+  assert.match(page, /data-testid="brief-resources-rail"/u);
   const flow = readFileSync(join(CV, 'BriefFlow.tsx'), 'utf8');
   const phone = flow.slice(flow.indexOf('export const PhoneFlow'), flow.indexOf('/* ---- 上下游抽屉 ---- */'));
   assert.ok(phone.length > 200);
@@ -399,4 +457,6 @@ test('手机简报页：摘要只数一次（不再三次“等你 1”），要
   const css = readFileSync(join(CV, 'm', 'project-brief.css'), 'utf8');
   assert.match(css, /\.cv\.m \.pf-it\{[^}]*min-height:48px/u, '脉络每行至少 48px');
   assert.match(css, /\.cv\.m \.pf-gh\{[^}]*min-height:48px/u);
+  assert.match(css, /\.cv\.m \.bo-trow\{[^}]*min-height:48px/u, '手机话题轨每行至少 48px');
+  assert.match(css, /\.cv\.m \.bo-search input\{[^}]*font-size:var\(--fs-input\)/u, '手机搜索框 16px 防缩放');
 });

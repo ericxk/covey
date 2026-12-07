@@ -445,6 +445,12 @@ test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印�
   assert.doesNotMatch(css, /\.wt-tab\.in-pane:not\(\.on\)\s*\{\s*color:\s*var\(--t1\)/u, '在屏未聚焦副窗格签不应与激活签同为 --t1');
   assert.match(css, /\.sp-hd\s*\{[^}]*background:\s*var\(--pane-head-idle\)[^}]*color:\s*var\(--pane-head-idle-ink\)/u);
   assert.match(css, /\.sp-hd\.is-focused\s*\{[^}]*background:\s*var\(--pane-head-focus\)/u);
+  assert.match(css, /@container pane \(min-width:\s*500px\)/u, '分屏专项 3 签从 500px 起内联显示');
+  assert.match(css, /\.sp-pdrop-wrap/u, '分屏窄于 500px 折叠为下拉菜单');
+  const chrome = read('cv/SplitChrome.tsx');
+  assert.match(chrome, /id: 'chat', sub: '', label: '对话'[\s\S]*id: 'brief', sub: '\/brief', label: '简报'[\s\S]*id: 'memory', sub: '\/memory', label: '记忆'/u);
+  assert.doesNotMatch(chrome, /id: 'rail'/u, '分屏头统一为 3 页签，不再保留独立 rail 页签');
+  assert.match(chrome, /data-testid=\{`split-pane-tab-drop-\$\{pane\.id\}`\}/u);
 });
 
 test('分屏窗格路由 1 帧过渡隔离：切焦或点顶栏标签时绝不把错配顶层 loc 传进另一页', async () => {

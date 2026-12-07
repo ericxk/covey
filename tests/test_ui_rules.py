@@ -819,7 +819,7 @@ class SessionChipTest(unittest.TestCase):
         project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
         self.assertNotIn('className="rm-lead-head"', project)
         self.assertIn("<SessionChip topic={lead} />", project)
-        self.assertIn("['rail', '/rail'", project)
+        self.assertIn("rest.startsWith('/rail')", project)
         topic = (self.WEB_CV / "TopicPage.tsx").read_text(encoding="utf-8")
         self.assertGreaterEqual(topic.count("<SessionChip topic={t} />"), 2)
         snap_ts = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.snapshot.ts").read_text(encoding="utf-8")
@@ -1639,6 +1639,68 @@ class FeedTiersTest(unittest.TestCase):
         self.assertNotIn("onlyButler", self.read("room.ts"))
 
 
+class ProjectBriefSchemeATest(unittest.TestCase):
+    """U49: 专项页统一三页签（对话 | 简报 | 记忆），旧 /rail 平滑重定向到 /brief#resources；
+    简报页去掉负责人空闲大卡片与重复小输入框，通过容器查询在宽屏双栏（左决策进展、右 340px 粘性话题文件轨）
+    与窄屏单栏（顶配话题与文件锚点）间自适应切换，并默认折叠进展报告与时间轴为一行真实统计摘要。"""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, name: str) -> str:
+        return (self.WEB_CV / name).read_text(encoding="utf-8")
+
+    def test_unified_three_tabs_and_rail_redirect(self):
+        project = self.read("ProjectPage.tsx")
+        self.assertIn("type View = 'chat' | 'brief' | 'memory';", project)
+        self.assertIn("['chat', '', '对话']", project)
+        self.assertIn("['brief', '/brief', '简报']", project)
+        self.assertIn("['memory', '/memory', '记忆']", project)
+        self.assertIn("if (rest.startsWith('/rail')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;", project)
+        self.assertNotIn("ProjectRail", project)
+        self.assertFalse((self.WEB_CV / "ProjectRail.tsx").exists())
+
+        chrome = self.read("SplitChrome.tsx")
+        self.assertIn("id: 'chat', sub: '', label: '对话'", chrome)
+        self.assertIn("id: 'brief', sub: '/brief', label: '简报'", chrome)
+        self.assertIn("id: 'memory', sub: '/memory', label: '记忆'", chrome)
+        self.assertNotIn("id: 'rail'", chrome)
+        self.assertIn("split-pane-tab-drop-", chrome)
+
+        split_css = self.read("split-pane.css")
+        self.assertIn("@container pane (min-width: 500px)", split_css)
+        self.assertIn(".sp-pdrop-wrap", split_css)
+
+    def test_brief_scheme_a_layout_and_style_layers(self):
+        brief = self.read("ProjectBriefOne.tsx")
+        for gone in ("LeadPanel", "useSay", "<textarea", "负责人 · 空闲", "bo-foot"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, brief)
+        for token in (
+            'data-testid="brief-resources-rail"',
+            'data-testid="brief-bg-toggle"',
+            'data-testid="brief-bg-box"',
+            'data-testid="brief-jump-resources"',
+            'data-testid="brief-file-copy"',
+            'data-testid="brief-chat-link"',
+            'data-testid="brief-memory-link"',
+        ):
+            with self.subTest(token=token):
+                self.assertIn(token, brief)
+
+        report = self.read("ProjectReport.tsx")
+        self.assertNotIn("#6f7a99", report)
+        self.assertIn('data-testid="brief-retro-toggle"', report)
+        self.assertIn('data-testid="brief-retro-body"', report)
+
+        css = self.read("briefone.css")
+        self.assertIn("@layer ui", css)
+        self.assertIn("container-name: brief", css)
+        self.assertIn("@container brief (min-width: 920px)", css)
+        self.assertNotIn("@media (max-width: 767px)", css)
+        self.assertNotIn("border-left: 3px", css)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -1647,7 +1709,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U28": "AlongsideTest",
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
-         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest"}
+         "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
+         "U49": "ProjectBriefSchemeATest"}
 
 
 def decisions() -> list:

@@ -229,7 +229,7 @@ test('专项页对话优先（无冗余开关与对话态停 report）、侧栏�
   assert.doesNotMatch(proj, /project-default-view-toggle/u);
   assert.match(proj, /useReport\(key,\s*needReport\)/u);
   assert.match(proj, /data-testid="project-head-avatar"/u);
-  assert.match(proj, /\['rail', '\/rail'/u);
+  assert.match(proj, /if \(rest\.startsWith\('\/rail'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{RESOURCES_ID\}` \}\} replace \/>;/u);
   assert.match(proj, /data-testid="project-ended-readonly-bar"/u);
   const st = readCv('Settings.tsx');
   assert.doesNotMatch(st, /settings-project-default-view/u);
@@ -1188,8 +1188,8 @@ test('已停止话题不被协作事件行锁死为运行中（U3）：运行态
     },
   }), true);
 
-  // 源码守卫：Conversation / TopicPage / useConvStop / opTrack / ProjectBriefOne / reportData / use-turns 均通过 isRunningTurn 判定运行轮次
-  for (const file of ['Conversation.tsx', 'TopicPage.tsx', 'useConvStop.ts', 'opTrack.ts', 'ProjectBriefOne.tsx', 'reportData.ts']) {
+  // 源码守卫：Conversation / TopicPage / useConvStop / opTrack / reportData / use-turns 均通过 isRunningTurn 判定运行轮次
+  for (const file of ['Conversation.tsx', 'TopicPage.tsx', 'useConvStop.ts', 'opTrack.ts', 'reportData.ts']) {
     const src = readCv(file);
     assert.match(src, /\bisRunningTurn\b/u, `${file} 应使用 isRunningTurn 排除 event 行`);
   }

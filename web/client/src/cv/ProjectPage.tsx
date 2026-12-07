@@ -1,7 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
 import { usePaneLocation, usePaneNavigate } from './PaneContext';
-import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
+import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
@@ -17,7 +17,7 @@ import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from '
 import { ProjectTitleEdit } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
 import { briefOf, type Brief } from './briefData';
-import { oneBrief, stripWords, type OneBrief } from './briefOne';
+import { RESOURCES_ID, oneBrief, stripWords, type OneBrief } from './briefOne';
 import { withQuote } from './progressData';
 import { TIMELINE_ID } from './reportView';
 import { Sheet } from './m/Sheet';
@@ -34,35 +34,27 @@ import './briefone.css';
 import './m/project-brief.css';
 
 /** 专项页（对话优先）：打开 /projects/<key> 默认直接进入负责人「对话」，
- * 电脑顶栏可随时在「对话」「简报」「记忆」间切换，子话题清单、规矩与文件收进按需右滑抽屉；
- * 手机是一行 46px 的页头（← · 专项名 · 「简报 / 对话」胶囊 · ⋯），记忆、子话题与文件、上下文、前往管家、改名、换头像、收尾停止都收进 ⋯ 的底部面板，
- * 对话最上面一行简报摘要条跟着对话滚走（手机端重构第 3 批，docs/ui.md 手机布局原语）。
- * 旧地址 /progress、/graph 跳去 /brief，/report 跳去 /brief#bo-timeline，/chat 始终进入负责人对话。
+ * 电脑顶栏与分屏头统一提供「对话 | 简报 | 记忆」三个页签，话题与文件并入简报页资源轨；
+ * 手机是一行 46px 的页头（← · 专项名 · 「简报 / 对话」胶囊 · ⋯），记忆、上下文、前往管家、改名、换头像、收尾停止收进 ⋯ 底部面板，
+ * 对话最上面一行简报摘要条跟着对话滚走。
+ * 旧地址 /progress、/graph 跳去 /brief，/report 跳去 /brief#bo-timeline，/rail 跳去 /brief#resources，/chat 始终进入负责人对话。
  *
- * 对话、简报、记忆、子话题与文件各自按需载入（React.lazy）：专项页本身很轻，冷启动时页头和骨架先出来，
- * 不等对话、编辑器那几大块一起下载解析完（以前热启动 800ms 时整页还是分包占位）。 */
-type View = 'chat' | 'brief' | 'rail' | 'memory';
+ * 对话、简报、记忆各自按需载入（React.lazy）：专项页本身很轻，冷启动时页头和骨架先出来，
+ * 不等对话、编辑器那几大块一起下载解析完。 */
+type View = 'chat' | 'brief' | 'memory';
 
 const Conversation = React.lazy(() => import('./Conversation').then((m) => ({ default: m.Conversation })));
 const SessionChip = React.lazy(() => import('./SessionChip').then((m) => ({ default: m.SessionChip })));
 const ProjectBriefOne = React.lazy(() => import('./ProjectBriefOne'));
-const ProjectRail = React.lazy(() => import('./ProjectRail'));
 const ProjectMemory = React.lazy(() => import('./ProjectMemory'));
 
-/** 电脑单层 44px 页头内联四分段页签：对话 | 简报 | 话题与文件 | 记忆 */
-const ProjectTabs: React.FC<{ base: string; view: View; lead: boolean; topicCount: number }> = ({ base, view, lead, topicCount }) => {
-  const items: [View, string, string][] = lead
-    ? [
-        ['chat', '', '对话'],
-        ['brief', '/brief', '简报'],
-        ['rail', '/rail', topicCount ? `话题与文件 ${topicCount}` : '话题与文件'],
-        ['memory', '/memory', '记忆'],
-      ]
-    : [
-        ['chat', '', '对话'],
-        ['brief', '/brief', '简报'],
-        ['memory', '/memory', '记忆'],
-      ];
+/** 电脑单层 44px 页头内联三分段页签：对话 | 简报 | 记忆 */
+const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => {
+  const items: [View, string, string][] = [
+    ['chat', '', '对话'],
+    ['brief', '/brief', '简报'],
+    ['memory', '/memory', '记忆'],
+  ];
   const on = (v: View): string => (view === v ? 'on' : '');
   return (
     <div className="tabs" role="tablist" aria-label="专项视图">
@@ -223,7 +215,7 @@ const SheetRow: React.FC<{ icon: React.ReactNode; label: string; note?: React.Re
   );
 };
 
-/** 手机页头 ⋯ 打开的底部面板：目标、四个去处（对话、简报、记忆、子话题与文件，当前这一处标出来）、上下文、开新话题、改名、换头像、前往管家，
+/** 手机页头 ⋯ 打开的底部面板：目标、三个去处（对话、简报、记忆，当前这一处标出来）、上下文、开新话题、改名、换头像、前往管家，
  * 最下面是收尾、停止（同电脑标题栏 ⋯ 的那几颗，ProjectOps）。点了去别处的先收起面板 */
 const ProjectSheet: React.FC<{
   open: boolean;
@@ -232,14 +224,13 @@ const ProjectSheet: React.FC<{
   lead: SnapshotTopic | undefined;
   view: View;
   base: string;
-  topics: number;
   pill: React.ReactNode;
   started: string;
   newTo: string | null;
   onRename: (() => void) | undefined;
   onAvatar: (() => void) | undefined;
   halted: boolean;
-}> = ({ open, onClose, p, lead, view, base, topics, pill, started, newTo, onRename, onAvatar, halted }) => {
+}> = ({ open, onClose, p, lead, view, base, pill, started, newTo, onRename, onAvatar, halted }) => {
   const goal: string = projectNote(p);
   const later = (fn: () => void) => (): void => {
     onClose();
@@ -256,9 +247,6 @@ const ProjectSheet: React.FC<{
         <SheetRow icon={<MessageSquare />} label="和负责人对话" to={base} on={view === 'chat'} onClick={onClose} testid="project-sheet-chat" />
         <SheetRow icon={<NotebookText />} label="简报" to={`${base}/brief`} on={view === 'brief'} onClick={onClose} testid="project-sheet-brief" />
         <SheetRow icon={<Brain />} label="记忆" to={`${base}/memory`} on={view === 'memory'} onClick={onClose} testid="project-sheet-memory" />
-        {lead ? (
-          <SheetRow icon={<FolderOpen />} label="子话题与文件" note={topics ? `${topics} 个话题` : undefined} to={`${base}/rail`} on={view === 'rail'} onClick={onClose} testid="project-sheet-rail" />
-        ) : null}
       </nav>
       <div className="pj-sh-list">
         {lead ? (
@@ -320,24 +308,22 @@ const ProjectPage: React.FC = () => {
   if (!rawProj) return live ? <Navigate to="/" replace /> : <SyncingPage />;
   const p: SnapshotProject = rawProj;
   const base: string = `/projects/${encodeURIComponent(key)}`;
-  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报或对话；/chat 始终进对话，/brief 始终进简报
+  // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报对应锚点或对话；/chat 始终进对话，/brief 始终进简报
   if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
+  if (rest.startsWith('/rail')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
   const q = new URLSearchParams(loc.search);
   const forceChat: boolean = rest === '' && (q.has('turn') || q.has('switch'));
-  const asked: View = forceChat || rest.startsWith('/chat') || rest.startsWith('/t/')
+  const view: View = forceChat || rest.startsWith('/chat') || rest.startsWith('/t/')
     ? 'chat'
     : rest.startsWith('/brief')
       ? 'brief'
-      : rest.startsWith('/rail')
-        ? 'rail'
-        : rest.startsWith('/memory')
-          ? 'memory'
-          : 'chat';
+      : rest.startsWith('/memory')
+        ? 'memory'
+        : 'chat';
   const qKeys: Set<string> = openQuestionKeys(snap);
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadNow;
-  const view: View = asked === 'rail' && !lead ? 'chat' : asked;
   const projStatus = selectProjectStatus(p);
   const isEnded: boolean = projStatus.finished || projStatus.cancelled;
   const halted: boolean = isHalted(p);
@@ -377,7 +363,7 @@ const ProjectPage: React.FC = () => {
     if (snap.butler_key) setDraft(snap.butler_key, withQuote(`关于专项「${p.title}」`, getDraft(snap.butler_key)));
     void nav('/butler');
   };
-  const panelWord: string = view === 'rail' ? '子话题与文件' : view === 'memory' ? '记忆' : '';
+  const panelWord: string = view === 'memory' ? '记忆' : '';
   const phoneTitle: React.ReactNode = panelWord && !renaming
     ? <>{panelWord}<span className="pj-ttl-p"> · {p.title}</span></>
     : view === 'brief' && !renaming
@@ -389,7 +375,7 @@ const ProjectPage: React.FC = () => {
       <button
         type="button"
         className="ib pj-more"
-        aria-label="专项操作：记忆、子话题与文件、上下文、改名、收尾"
+        aria-label="专项操作：记忆、上下文、改名、收尾"
         aria-haspopup="dialog"
         aria-expanded={sheetOpen}
         data-testid="project-more"
@@ -427,7 +413,7 @@ const ProjectPage: React.FC = () => {
         right={
           desktop ? (
             <>
-              <ProjectTabs base={base} view={view} lead={Boolean(lead)} topicCount={topics.length} />
+              <ProjectTabs base={base} view={view} />
               {lead ? <Suspense fallback={null}><SessionChip topic={lead} /></Suspense> : null}
               {canNewHere ? (
                 <Link to={newTo} className="btn sm" title={`在「${p.title}」下直接开新话题`} data-testid="project-new-topic-btn">
@@ -449,7 +435,6 @@ const ProjectPage: React.FC = () => {
           lead={lead}
           view={view}
           base={base}
-          topics={topics.length}
           pill={pill}
           started={started}
           newTo={canNewHere ? newTo : null}
@@ -458,14 +443,10 @@ const ProjectPage: React.FC = () => {
           halted={halted}
         />
       )}
-      <div className={desktop ? undefined : `pj-body v-${view}`} style={{ display: 'flex', flex: 1, minHeight: 0, marginTop: view === 'brief' && desktop ? 8 : 0 }}>
+      <div className={desktop ? undefined : `pj-body v-${view}`} style={{ display: 'flex', flex: 1, minHeight: 0 }}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
           {view === 'brief' ? (
             <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
-          ) : view === 'rail' ? (
-            <div className={desktop ? 'pj-rail-page' : undefined} style={desktop ? { flex: 1, minHeight: 0, overflowY: 'auto' } : { display: 'flex', flex: 1, minHeight: 0 }}>
-              <ProjectRail p={p} topics={topics} mobile={!desktop} />
-            </div>
           ) : view === 'memory' ? (
             <ProjectMemory key={p.key} p={p} />
           ) : lead ? (

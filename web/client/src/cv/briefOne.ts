@@ -1,12 +1,54 @@
 /* 专项页的一页简报：按持球方分块——在你手上 / 在负责人手上 / 在跑 / 进展，块里卡得越久越靠前。
  * 只从简报的数据（briefData.ts briefOf）和快照现算，不碰页面；页面在 ProjectBriefOne.tsx，单测在 scripts/brief-one.test.mjs。 */
-import type { ChecklistItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { ChecklistItem, LibraryItem, QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { isDoing, itemName, type ActionView, type Brief, type OwnerRow } from './briefData';
 import { ownerSince, ownerTopic } from './progressData';
-import { openQuestionKeys, openQuestionMap, selectProjectStatus, selectTopicView } from './topicSelectors';
+import { openQuestionKeys, openQuestionMap, selectProjectStatus, selectTopicView, type SelectedTopicView } from './topicSelectors';
 import type { Lane, ReportModel } from './reportData';
 import { STATE_RANK, doneOrder, itemState, type ItemState } from './briefLinks';
 import { byId } from './progressData';
+import { byRecent } from './lib';
+import { toDate } from './format';
+
+/** 简报里话题与文件资源轨的锚点 ID（旧 /rail 链接和窄屏顶栏快捷入口都跳到这里） */
+export const RESOURCES_ID = 'resources';
+/** 话题总数不超过该阈值时默认展开全部话题，避免小专项首屏显得空荡 */
+export const BRIEF_TOPIC_SMALL_LIMIT = 15;
+/** 大专项话题轨默认收起时露出的条数 */
+export const BRIEF_TOPIC_PREVIEW = 6;
+/** 大专项话题轨展开后的单批上限 */
+export const BRIEF_TOPIC_PAGE = 50;
+/** 文件轨默认收起时露出的条数 */
+export const BRIEF_FILE_PREVIEW = 5;
+
+export type BriefTopicFilter = 'active' | 'all' | 'done';
+export type BriefFileKind = 'all' | 'doc' | 'img' | 'data';
+
+export interface BriefTopicItem {
+  topic: SnapshotTopic;
+  view: SelectedTopicView;
+  priority: boolean;
+  rank: number;
+}
+
+export interface BriefTopicSelection {
+  all: BriefTopicItem[];
+  filtered: BriefTopicItem[];
+  shown: BriefTopicItem[];
+  unread: BriefTopicItem[];
+  priorityCount: number;
+  doneCount: number;
+  isSmall: boolean;
+  activeFilter: BriefTopicFilter;
+  restCount: number;
+  hasMoreInPage: boolean;
+}
+
+export interface BriefFileSelection {
+  all: LibraryItem[];
+  filtered: LibraryItem[];
+  counts: Record<BriefFileKind, number>;
+}
 
 /** 在你手上的一件：要你做什么、从什么时候等起、按钮去哪 */
 export interface YouRow {
@@ -185,6 +227,139 @@ export function retroOf(model: ReportModel | null): Retro | null {
     .sort((x, y) => y.sec - x.sec)
     .slice(0, 3);
   return { asked: model.questions.length, byLead: model.leadAnswered, rework: model.reworks.length, longest: waits };
+}
+
+/** 去掉目标文案前自带的“目标：”前缀 */
+export const cleanGoalText = (goal: string | undefined): string =>
+  (goal || '').replace(/^\s*目标\s*[:：]\s*/u, '').trim();
+
+/** 话题轨排序权重：等你 > 停住 > 卡住 > 在做 > 排队 > 有结果没看 > 其余 */
+export function briefTopicRank(v: SelectedTopicView): number {
+  if (v.waiting) return 0;
+  if (v.stopped) return 1;
+  if (v.stuck) return 2;
+  if (v.doing && !v.queued) return 3;
+  if (v.queued) return 4;
+  if (v.unreadResult) return 5;
+  return 6;
+}
+
+/** 简报话题轨统一排序、大小专项默认口径、筛选与搜索 */
+export function selectBriefTopics(
+  topics: readonly SnapshotTopic[],
+  opts: {
+    qKeys?: ReadonlySet<string>;
+    now?: number;
+    live?: boolean;
+    filter?: BriefTopicFilter;
+    query?: string;
+    expanded?: boolean;
+    pageLimit?: number;
+  } = {},
+): BriefTopicSelection {
+  const all: BriefTopicItem[] = topics
+    .map((topic: SnapshotTopic): BriefTopicItem => {
+      const view: SelectedTopicView = selectTopicView(topic, {
+        qKeys: opts.qKeys,
+        now: opts.now,
+        live: opts.live,
+      });
+      const rank: number = briefTopicRank(view);
+      return { topic, view, priority: rank < 6, rank };
+    })
+    .sort(
+      (a: BriefTopicItem, b: BriefTopicItem) =>
+        a.rank - b.rank || byRecent(a.topic, b.topic) || (b.topic.number ?? 0) - (a.topic.number ?? 0),
+    );
+
+  const unread: BriefTopicItem[] = all.filter((x: BriefTopicItem) => x.view.unreadResult);
+  const priorityCount: number = all.filter((x: BriefTopicItem) => x.priority).length;
+  const doneCount: number = all.length - priorityCount;
+  const isSmall: boolean = all.length <= BRIEF_TOPIC_SMALL_LIMIT;
+  const query: string = (opts.query ?? '').trim().toLowerCase();
+
+  // 小专项（<= 15）或待看较少（<= 2）默认展示全部（活跃置顶），避免首屏为空
+  const defaultFilter: BriefTopicFilter = isSmall || priorityCount <= 2 ? 'all' : 'active';
+  const activeFilter: BriefTopicFilter = query ? 'all' : (opts.filter ?? defaultFilter);
+
+  const byFilter: BriefTopicItem[] =
+    activeFilter === 'active'
+      ? all.filter((x: BriefTopicItem) => x.priority)
+      : activeFilter === 'done'
+        ? all.filter((x: BriefTopicItem) => !x.priority)
+        : all;
+
+  const filtered: BriefTopicItem[] = query
+    ? byFilter.filter((x: BriefTopicItem) => {
+        const num = String(x.topic.number ?? '');
+        return (
+          `t${num}`.includes(query) ||
+          num.includes(query) ||
+          (x.topic.title || '').toLowerCase().includes(query)
+        );
+      })
+    : byFilter;
+
+  const pageLimit: number = opts.pageLimit ?? BRIEF_TOPIC_PAGE;
+  const cap: number = query
+    ? pageLimit
+    : isSmall
+      ? filtered.length
+      : opts.expanded
+        ? pageLimit
+        : BRIEF_TOPIC_PREVIEW;
+  const shown: BriefTopicItem[] = filtered.slice(0, cap);
+  const restCount: number = Math.max(0, filtered.length - shown.length);
+  const hasMoreInPage: boolean = Boolean((opts.expanded || query) && filtered.length > cap);
+
+  return {
+    all,
+    filtered,
+    shown,
+    unread,
+    priorityCount,
+    doneCount,
+    isSmall,
+    activeFilter,
+    restCount,
+    hasMoreInPage,
+  };
+}
+
+/** 产物文件归类：图表 / 数据 / 报告（默认） */
+export function classifyBriefFile(f: Pick<LibraryItem, 'name' | 'kind' | 'link'>): Exclude<BriefFileKind, 'all'> {
+  const name: string = f.name || '';
+  const link: string = f.link || '';
+  if (
+    f.kind === 'image' ||
+    /\.(png|jpe?g|gif|webp|svg|bmp|ico)$/iu.test(name) ||
+    /\.(png|jpe?g|gif|webp|svg)(\?|$)/iu.test(link)
+  ) {
+    return 'img';
+  }
+  if (
+    /\.(json|jsonl|csv|tsv|xlsx?|parquet|ya?ml|toml|sql|log|xml|zip|tar|gz)$/iu.test(name) ||
+    /\.(json|jsonl|csv|tsv|xlsx?)(\?|$)/iu.test(link)
+  ) {
+    return 'data';
+  }
+  return 'doc';
+}
+
+/** 产物文件按时间倒序排列并按类型筛选 */
+export function selectBriefFiles(
+  library: readonly LibraryItem[],
+  kind: BriefFileKind = 'all',
+): BriefFileSelection {
+  const secOf = (v: number | string | null | undefined): number => (toDate(v)?.getTime() ?? 0) / 1000;
+  const all: LibraryItem[] = library
+    .map((f: LibraryItem, i: number) => ({ f, i }))
+    .sort((a, b) => secOf(b.f.at) - secOf(a.f.at) || b.i - a.i)
+    .map((x) => x.f);
+  const counts: Record<BriefFileKind, number> = { all: all.length, doc: 0, img: 0, data: 0 };
+  for (const f of all) counts[classifyBriefFile(f)] += 1;
+  const filtered: LibraryItem[] = kind === 'all' ? all : all.filter((f: LibraryItem) => classifyBriefFile(f) === kind);
+  return { all, filtered, counts };
 }
 
 /** 负责人小面板“最近一句”的纯文本预览：去掉 Markdown 记号（**加粗**、`代码`、链接、标题、引用和列表开头），截断后落单的星号也去掉。

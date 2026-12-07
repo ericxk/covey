@@ -11,7 +11,7 @@ import { retroOf, waited, type Retro } from './briefOne';
 import { selectTopicView } from './topicSelectors';
 import { Sheet } from './m/Sheet';
 
-const GREY = '#6f7a99';
+const GREY = 'var(--bar-actual)';
 const mins = (sec: number): string => `${Math.max(0, Math.round(sec / 60))} 分`;
 /** 短时长：“47分”“4时06分”，放在时间轴右边一列 */
 const short = (sec: number): string => {
@@ -591,59 +591,102 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary; desktop: bo
   );
 };
 
-/** 简报里的「复盘 · 时间轴」（用户 11-29：时间轴、明细都不要再点一下才出来）：
- * - 标题行就是复盘摘要（口径同简报 briefOne.ts retroOf，前面多一个开张至今；点“等你最久的几次”看前三次）；
- * - 下面直接是时间轴，再下面「token 花在哪」「预计 vs 实际用时」两块直接展开（各自的长表照旧先露前几条，其余点开）；
- * - 在简报主栏里、进展下面（ProjectBriefOne.tsx）：电脑上右栏负责人面板一路跟着，两块明细上下叠放（token 表的话题名不挤扁）；
- * - 时间用简报的那个 30 秒一跳（now），不另起一个 5 秒的；
- * - 没有话题时收成一行说明，不画空的时间轴。原来的 /report 页跳回简报并滚到这里（ProjectPage.tsx）。 */
+/** 简报里的「进展报告与时间轴」：
+ * - 默认收成一行真实统计摘要（历时、话题数、token、找你次数、返工与最长等待），不把首屏拉长；
+ * - 点开原地展示平铺暖石风时间轴及「token 花在哪」「预计 vs 实际用时」两块明细；
+ * - 从旧 /report 链接（/brief#bo-timeline）进入时自动展开。 */
 export { TIMELINE_ID };
 
-export const ProjectTimeline: React.FC<{ p: SnapshotProject; topics: SnapshotTopic[]; lead: SnapshotTopic | undefined; rep: ReportResponse | undefined; now: number }> = ({ p, topics, lead, rep, now }) => {
+export const ProjectTimeline: React.FC<{
+  p: SnapshotProject;
+  topics: SnapshotTopic[];
+  lead: SnapshotTopic | undefined;
+  rep: ReportResponse | undefined;
+  now: number;
+  defaultOpen?: boolean;
+}> = ({ p, topics, lead, rep, now, defaultOpen }) => {
   const desktop: boolean = useIsDesktop();
   const model: ReportModel = useMemo(() => buildReport(rep, topics, lead, now, p.started_at), [rep, topics, lead, now, p.started_at]);
+  const [open, setOpen] = useState<boolean>(Boolean(defaultOpen));
   const [top, setTop] = useState<boolean>(false);
+  useEffect(() => {
+    if (defaultOpen) setOpen(true);
+  }, [defaultOpen]);
   const m: ProjectMetrics = useMemo(() => metrics(rep, p, topics), [rep, p, topics]);
   const start: number | null = m.startedAt ?? (model.rounds.length ? model.t0 : null);
   const retro: Retro | null = rep ? retroOf(model) : null;
+  const totalTok: number = useMemo(
+    () => model.rounds.reduce((s: number, r: Round) => s + (r.turn.usage?.total ?? 0), 0),
+    [model.rounds],
+  );
   const noTopics: boolean = !topics.length;
   const leadLane: Lane | undefined = model.lanes.find((l: Lane) => l.lead);
   const sum: PlanSummary = planSummary(model);
   const overs = new Set<string>(sum.over.map((r: Overrun) => r.lane.key));
   return (
-    <section className="bo-tl" id={TIMELINE_ID} aria-label="复盘 · 时间轴">
-      <div className="rpt-sum">
-        <span className="rpt-sum-t">复盘 · 时间轴</span>
-        {start ? <span>已历时 <b>{waited(Math.max(60, now - start))}</b></span> : null}
-        {retro ? (
-          <>
-            <span>找你 <b>{retro.asked}</b> 次{retro.byLead ? `（负责人代答 ${retro.byLead}）` : ''}</span>
-            <span>返工 <b>{retro.rework}</b></span>
-            {retro.longest[0] ? <span>最长一次等你 <b>{waited(retro.longest[0].sec)}</b>（{retro.longest[0].who}）</span> : null}
-          </>
-        ) : null}
-        {retro?.longest.length ? <button type="button" className="bo-more" onClick={() => setTop(!top)}>{top ? '收起' : '等你最久的几次 ›'}</button> : null}
-        {top && retro ? <div className="bo-top3">{retro.longest.map((x, i: number) => <span key={i}>第 {i + 1} 长：{x.who} 等你 {waited(x.sec)}</span>)}</div> : null}
+    <section className="bo-tl" id={TIMELINE_ID} aria-label="进展报告与时间轴">
+      <div className="rpt-sum bo-tl-head">
+        <span className="rpt-sum-t bo-tl-title short">进展报告与时间轴</span>
+        <span className="bo-tl-stats">
+          {start ? <span>历时 <b>{waited(Math.max(60, now - start))}</b></span> : null}
+          <span>{topics.length} 个话题</span>
+          {totalTok > 0 ? <span>共 <b>{fmtTok(totalTok)}</b> token</span> : null}
+          {retro ? (
+            <>
+              <span>找你 <b>{retro.asked}</b> 次{retro.byLead ? `（代答 ${retro.byLead}）` : ''}</span>
+              {retro.rework ? <span>返工 <b>{retro.rework}</b></span> : null}
+              {retro.longest[0] ? <span>最长等你 <b>{waited(retro.longest[0].sec)}</b>（{retro.longest[0].who}）</span> : null}
+            </>
+          ) : null}
+        </span>
+        <button
+          type="button"
+          className="bo-tl-toggle short"
+          aria-expanded={open}
+          data-testid="brief-retro-toggle"
+          onClick={() => setOpen((v: boolean) => !v)}
+        >
+          {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+          <span>{open ? '收起明细' : '展开时间轴与明细'}</span>
+        </button>
       </div>
-      {!rep ? (
-        <p className="bo-muted bo-tl-empty">加载中…</p>
-      ) : noTopics ? (
-        <p className="bo-muted bo-tl-empty">还没有话题。话题开始做以后，时间轴会画在这里。</p>
-      ) : (
-        <div className="card rt-card">
-          <div className="rpt-h">
-            <b>时间轴</b>
-          </div>
-          {model.lanes.length ? <Timeline model={model} lead={leadLane} now={now} desktop={desktop} /> : null}
-        </div>
-      )}
-      {rep && model.rounds.length ? (
-        <div className="rgrid bo-tl-more" style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr)', gap: 10, alignItems: 'start' }}>
-          <TokenTable model={model} desktop={desktop} overs={overs} />
-          {noTopics ? null : <PlanVsActual model={model} sum={sum} desktop={desktop} />}
+      {open ? (
+        <div className="bo-tl-body" data-testid="brief-retro-body">
+          {retro?.longest.length ? (
+            <div className="bo-tl-top">
+              <button type="button" className="bo-more" onClick={() => setTop(!top)}>
+                {top ? '收起最长等待' : '等你最久的几次 ›'}
+              </button>
+              {top ? (
+                <div className="bo-top3">
+                  {retro.longest.map((x, i: number) => (
+                    <span key={i}>第 {i + 1} 长：{x.who} 等你 {waited(x.sec)}</span>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+          {!rep ? (
+            <p className="bo-muted bo-tl-empty">加载中…</p>
+          ) : noTopics ? (
+            <p className="bo-muted bo-tl-empty">还没有话题。话题开始做以后，时间轴会画在这里。</p>
+          ) : (
+            <div className="bo-tl-pane rt-card">
+              <div className="rpt-h">
+                <b>时间轴</b>
+              </div>
+              {model.lanes.length ? <Timeline model={model} lead={leadLane} now={now} desktop={desktop} /> : null}
+            </div>
+          )}
+          {rep && model.rounds.length ? (
+            <div className="rgrid bo-tl-more">
+              <TokenTable model={model} desktop={desktop} overs={overs} />
+              {noTopics ? null : <PlanVsActual model={model} sum={sum} desktop={desktop} />}
+            </div>
+          ) : null}
+          {p.status_reason ? <p className="t3 bo-tl-reason">{p.status_reason}</p> : null}
         </div>
       ) : null}
-      {p.status_reason ? <p className="t3" style={{ fontSize: 12, margin: 0, overflowWrap: 'anywhere' }}>{p.status_reason}</p> : null}
     </section>
   );
 };
