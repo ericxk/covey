@@ -3,6 +3,7 @@ import { Body, Controller, Delete, ForbiddenException, Get, Param, Post, Req, Re
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import { escapeHtml, renderShareDocument, type CreateShareResponse, type ShareMeta } from '@shared/shareHtml';
+import { forgetBody } from './workbench.respond';
 import { WorkbenchSharesService } from './workbench.shares.service';
 
 function mustBeOwner(req: Request): void {
@@ -24,6 +25,8 @@ export class WorkbenchSharesApiController {
   @Post()
   create(@Req() req: Request, @Body() body: unknown): Promise<CreateShareResponse> {
     mustBeOwner(req);
+    // 分享请求体可能含最多 2 MB 内嵌 base64 图片，交给服务后立即从 req 释放，避免日志拦截器重复序列化
+    forgetBody(req);
     return this.shares.create(body);
   }
 

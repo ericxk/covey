@@ -80,6 +80,58 @@ export function progressNotesOf(v: unknown, limit = 40): TurnProgressNote[] | un
 const STEPS_FETCH_MAX = 3000;
 const STEPS_FETCH_NOTES_MAX = 400;
 
+export interface StepsFetchWindow {
+  start: number;
+  end: number;
+  kept: number;
+  omitted: number;
+  reason: 'max_steps' | 'max_bytes';
+}
+
+export type StepsFetchPayload = StepsFetchResult & {
+  window?: StepsFetchWindow;
+  notice?: string;
+};
+
+/** 步骤按步数或体积做尾窗口截断时的中文提示 */
+export function stepsWindowNotice(total: number, kept: number, reason: 'max_steps' | 'max_bytes'): string {
+  const omitted: number = Math.max(0, total - kept);
+  if (reason === 'max_bytes') {
+    if (kept <= 0) return `步骤数据超过单次传输上限，已省略全部 ${total} 步明细`;
+    if (omitted <= 0) return `步骤明细超过单次传输上限，已压缩保留最近 ${kept} 步（共 ${total} 步）`;
+    return `步骤数据超过单次传输上限，已截断至最近 ${kept} 步（共 ${total} 步，省略前面 ${omitted} 步）`;
+  }
+  return `步骤较多（共 ${total} 步），当前仅展示最近 ${kept} 步（省略前面 ${omitted} 步）`;
+}
+
+function stepsWindowOf(
+  v: unknown,
+  totalSteps: number,
+  keptSteps: number,
+  forceReason?: 'max_steps' | 'max_bytes',
+): StepsFetchWindow {
+  const omitted: number = Math.max(0, totalSteps - keptSteps);
+  const fallbackStart: number = keptSteps > 0 ? Math.max(1, totalSteps - keptSteps + 1) : 0;
+  const fallbackEnd: number = keptSteps > 0 ? totalSteps : 0;
+  const o: Record<string, unknown> = isObj(v) ? obj(v) : {};
+  const rawReason = o.reason === 'max_bytes' || o.reason === 'max_steps' ? o.reason : undefined;
+  const reason: 'max_steps' | 'max_bytes' = forceReason
+    ?? rawReason
+    ?? (totalSteps > STEPS_FETCH_MAX ? 'max_steps' : 'max_bytes');
+  const rawStart: number | undefined = finite(o.start);
+  const rawEnd: number | undefined = finite(o.end);
+  const rawKept: number | undefined = finite(o.kept);
+  const rawOmitted: number | undefined = finite(o.omitted);
+  const validUpstream: boolean = !forceReason
+    && rawStart !== undefined && rawEnd !== undefined && rawKept !== undefined && rawOmitted !== undefined
+    && Math.round(rawKept) === keptSteps
+    && Math.round(rawOmitted) === omitted
+    && Math.round(rawStart) >= 0 && Math.round(rawEnd) >= Math.round(rawStart);
+  return validUpstream
+    ? { start: Math.round(rawStart as number), end: Math.round(rawEnd as number), kept: keptSteps, omitted, reason }
+    : { start: fallbackStart, end: fallbackEnd, kept: keptSteps, omitted, reason };
+}
+
 /** v71：share_doc 回执里的飞书云文档链接 {url, title, token?} */
 export function shareDocResultOf(v: unknown): ShareDocResult | undefined {
   if (!isObj(v)) return undefined;
@@ -91,8 +143,8 @@ export function shareDocResultOf(v: unknown): ShareDocResult | undefined {
   return { url: url.slice(0, 1000), title, ...(token ? { token } : {}) };
 }
 
-/** v70：steps_fetch 回执里的完整执行过程 {steps, total_steps, progress_notes?, complete?}；形状不对返回 undefined */
-export function stepsFetchResultOf(v: unknown): StepsFetchResult | undefined {
+/** v70：steps_fetch 回执里的完整执行过程 {steps, total_steps, progress_notes?, complete?, window?, notice?}；形状不对返回 undefined */
+export function stepsFetchResultOf(v: unknown): StepsFetchPayload | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);
   const rawSteps: unknown[] = Array.isArray(o.steps) ? o.steps : [];
@@ -119,13 +171,95 @@ export function stepsFetchResultOf(v: unknown): StepsFetchResult | undefined {
   const notes: TurnProgressNote[] | undefined = progressNotesOf(o.progress_notes, STEPS_FETCH_NOTES_MAX);
   if (!steps.length && !notes?.length) return undefined;
   const rawTotal: number | undefined = finite(o.total_steps);
-  const totalSteps: number = rawTotal !== undefined && rawTotal >= steps.length ? Math.round(rawTotal) : steps.length;
+  const totalSteps: number = Math.max(
+    steps.length,
+    rawSteps.length,
+    rawTotal !== undefined && rawTotal >= 0 ? Math.round(rawTotal) : 0,
+  );
+  const rawExceeded: boolean = rawSteps.length > STEPS_FETCH_MAX;
+  const truncated: boolean = rawExceeded || totalSteps > steps.length || o.complete === false;
+  if (truncated) {
+    const win: StepsFetchWindow = stepsWindowOf(o.window, totalSteps, steps.length, rawExceeded ? 'max_steps' : undefined);
+    const upstreamNotice: string = !rawExceeded ? clip(o.notice, 240) : '';
+    const notice: string = upstreamNotice || stepsWindowNotice(totalSteps, steps.length, win.reason);
+    return {
+      steps,
+      total_steps: totalSteps,
+      ...(notes ? { progress_notes: notes } : {}),
+      complete: false,
+      window: win,
+      notice,
+    };
+  }
   return {
     steps,
     total_steps: totalSteps,
     ...(notes ? { progress_notes: notes } : {}),
     ...(typeof o.complete === 'boolean' ? { complete: o.complete } : {}),
   };
+}
+
+/** 回执里的步骤载荷超过单次体积上限时，做尾窗口裁剪并确保 JSON UTF-8 字节严格落在 maxBytes 内；非步骤对象返回 null */
+export function windowStepsPayload(raw: Record<string, unknown>, maxBytes: number): { data: StepsFetchPayload; message: string } | null {
+  if (!Array.isArray(raw.steps)) return null;
+  const base: StepsFetchPayload | undefined = stepsFetchResultOf(raw);
+  if (!base) return null;
+  const budget: number = Math.max(4096, Math.floor(maxBytes));
+  const totalSteps: number = base.total_steps;
+  let steps: StepView[] = [...base.steps];
+  let notes: TurnProgressNote[] = base.progress_notes ? [...base.progress_notes] : [];
+  const build = (curSteps: StepView[], curNotes: TurnProgressNote[]): StepsFetchPayload => {
+    const kept: number = curSteps.length;
+    const omitted: number = Math.max(0, totalSteps - kept);
+    const win: StepsFetchWindow = {
+      start: kept > 0 ? Math.max(1, totalSteps - kept + 1) : 0,
+      end: kept > 0 ? totalSteps : 0,
+      kept,
+      omitted,
+      reason: 'max_bytes',
+    };
+    const notice: string = stepsWindowNotice(totalSteps, kept, 'max_bytes');
+    return {
+      steps: curSteps,
+      total_steps: totalSteps,
+      ...(curNotes.length ? { progress_notes: curNotes } : {}),
+      complete: false,
+      window: win,
+      notice,
+    };
+  };
+  const byteLen = (p: StepsFetchPayload): number => Buffer.byteLength(JSON.stringify(p), 'utf8');
+  let payload: StepsFetchPayload = build(steps, notes);
+  if (byteLen(payload) > budget) {
+    // 进展说明最多占四分之一预算，优先把空间留给最近步骤
+    const notesCap: number = Math.floor(budget / 4);
+    while (notes.length > 0 && Buffer.byteLength(JSON.stringify(notes), 'utf8') > notesCap) {
+      notes.shift();
+    }
+    let lo = 0;
+    let hi = steps.length;
+    while (lo < hi) {
+      const mid: number = Math.ceil((lo + hi) / 2);
+      if (byteLen(build(steps.slice(steps.length - mid), notes)) <= budget) lo = mid;
+      else hi = mid - 1;
+    }
+    steps = lo > 0 ? steps.slice(steps.length - lo) : [];
+    if (!steps.length && base.steps.length > 0) {
+      const { detail: _drop, ...slimLast } = base.steps[base.steps.length - 1];
+      const oneStep: StepView[] = [slimLast];
+      while (notes.length > 0 && byteLen(build(oneStep, notes)) > budget) {
+        notes.shift();
+      }
+      if (byteLen(build(oneStep, notes)) <= budget) steps = oneStep;
+    }
+    payload = build(steps, notes);
+    while (notes.length > 0 && byteLen(payload) > budget) {
+      notes.shift();
+      payload = build(steps, notes);
+    }
+    if (byteLen(payload) > budget) return null;
+  }
+  return { data: payload, message: payload.notice || stepsWindowNotice(totalSteps, payload.steps.length, 'max_bytes') };
 }
 
 const QUEUED_JOBS_MAX = 20;

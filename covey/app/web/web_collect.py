@@ -1822,6 +1822,18 @@ class Collector:
             out.append(self.start_turn(state, topic, total + 1, latest, form))
         if tracks:
             out += self.track_turns(state, topic, tracks, sorted(at for at, _, _ in entries))
+        # Ensure at most one non-event running turn per track is ever emitted for a topic.
+        best_running: dict[int, int] = {}
+        for idx, turn in enumerate(out):
+            if turn.get("role") != "event" and turn.get("status") == "running":
+                track = int(turn.get("track") or 0)
+                prev = best_running.get(track)
+                if prev is None or (int(turn.get("seq") or 0), idx) >= (int(out[prev].get("seq") or 0), prev):
+                    best_running[track] = idx
+        if best_running:
+            keep = set(best_running.values())
+            out = [turn for idx, turn in enumerate(out)
+                   if turn.get("role") == "event" or turn.get("status") != "running" or idx in keep]
         return out, total
 
     def track_turns(self, state, topic, tracks, anchors) -> list:
@@ -2391,8 +2403,11 @@ class Collector:
                     notes.append(str(step["detail"]))
         except (OSError, ValueError, KeyError, TypeError):
             notes = []
+        job_id = (str(job.get("job_id") or "").strip()
+                  or str(job.get("key") or "").strip()
+                  or str(job.get("message_id") or "").strip())
         turn = {"topic_key": topic, "seq": seq, "role": "agent", "body": live_notes_body(notes),
-                "status": "waiting" if job.get("status") == "waiting_user" else "running", "job_id": str(job.get("job_id") or ""),
+                "status": "waiting" if job.get("status") == "waiting_user" else "running", "job_id": job_id,
                 "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
         if job.get("status") == "cancel_requested":
             turn["stopping"] = True  # T1130: as the topic's progress ``stopping``.

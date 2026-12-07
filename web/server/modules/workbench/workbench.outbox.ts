@@ -68,15 +68,20 @@ export class OutboxStore {
     if (topicKey && Buffer.byteLength(topicKey, 'utf8') > 128) throw new BadRequestException('topic_key 太长');
     if (projectKey && Buffer.byteLength(projectKey, 'utf8') > 128) throw new BadRequestException('project_key 太长');
     checkOutbox(req.kind, payload, req);
-    // v70：同 (topic_key, job_id) 在途去重与短时缓存复用（15 秒内已拿到的完整步骤直接复用，不重复打 Bridge）
+    // v70：同 (topic_key, job_id) 在途去重与短时缓存复用；已结束轮复用 15 秒，在跑轮缩到 2 秒以尽快拿到最新步骤
     if (req.kind === 'steps_fetch') {
       const jobId: string = str(payload.job_id);
+      const runningRow = asRows<{ n: number }>(await this.db.execute(sql`select 1 as n from turns
+        where topic_key = ${topicKey} and status = 'running' and role <> 'event'
+          and coalesce(data->>'job_id', '') = ${jobId}
+        limit 1`))[0];
+      const doneCache = runningRow ? sql`interval '2 seconds'` : sql`interval '15 seconds'`;
       const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
         from outbox
         where kind = 'steps_fetch' and topic_key = ${topicKey} and payload->>'job_id' = ${jobId}
           and (
             (state = 'new' and _created_at > now() - interval '20 seconds')
-            or (state = 'done' and payload->'_data' is not null and acked_at > now() - interval '15 seconds')
+            or (state = 'done' and payload->'_data' is not null and acked_at > now() - ${doneCache})
           )
         order by seq desc limit 1`))[0];
       if (reuse) return reuse;

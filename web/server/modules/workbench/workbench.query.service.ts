@@ -1,54 +1,46 @@
 /**
  * 页面侧全部读写的门面：控制器只认它（workbench.controller.ts）。各块在自己的文件里，这里转过去：
  * 快照和话题轮次 workbench.snapshot.ts，大厅 workbench.room.ts，统计和报告 workbench.stats.ts，发件箱 workbench.outbox.ts
- * （形状校验 workbench.outbox-check.ts），设置类条目 workbench.settings-read.ts，搜索 workbench.search.ts。这里自己只留旧的大厅、专项、话题接口和定位原文。
+ * （形状校验 workbench.outbox-check.ts），设置类条目 workbench.settings-read.ts，搜索 workbench.search.ts。这里自己只留专项详情和定位原文。
  */
 import { Injectable, Inject, NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
-import {
-  artifactsOf,
-  type HomeFilesResponse,
-  type HomeResponse,
-  type LibraryItem,
-  type LocateResponse,
-  type MainMemoryResponse,
-  type MemoryItem,
-  type MemoryKeyResponse,
-  type OutboxRequest,
-  type OutboxResponse,
-  type OutboxStatus,
-  type ProjectBrief,
-  type ProjectDetailResponse,
-  type QuotaResponse,
-  type ReportResponse,
-  type RoomResponse,
-  type SchedulesResponse,
-  type SearchHit,
-  type SearchResult,
-  type SettingsResponse,
-  type SnapshotReply,
-  type StatsResponse,
-  type TidyResponse,
-  type TopicBrief,
-  type TopicDetailResponse,
-  type TopicKind,
-  type TurnsResponse,
-  type TurnView,
-  type UpgradeResponse,
-  type UsageDetailResponse,
-  type UsageResponse,
-  type WaitingItem,
+import type {
+  HomeFilesResponse,
+  LibraryItem,
+  LocateResponse,
+  MainMemoryResponse,
+  MemoryItem,
+  MemoryKeyResponse,
+  OutboxRequest,
+  OutboxResponse,
+  OutboxStatus,
+  ProjectDetailResponse,
+  QuotaResponse,
+  ReportResponse,
+  SchedulesResponse,
+  SearchHit,
+  SearchResult,
+  SettingsResponse,
+  SnapshotReply,
+  StatsResponse,
+  TidyResponse,
+  TopicBrief,
+  TopicKind,
+  TurnsResponse,
+  UpgradeResponse,
+  UsageDetailResponse,
+  UsageResponse,
 } from '@shared/api.interface';
-import { countProjectTopics, resolveTopicView } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { OutboxStore, outboxOf } from './workbench.outbox';
-import { RoomReads } from './workbench.room';
+import { RoomReads, type ServerRoomResponse } from './workbench.room';
 import { SearchReads } from './workbench.search';
 import { SettingsReads } from './workbench.settings-read';
 import {
-  LATEST_OWN, questionView, SnapshotReads, type PageOptions, type ProjectRow, type QuestionRow, type SnapshotOptions, type TurnRow,
+  LATEST_OWN, SnapshotReads, type PageOptions, type ProjectRow, type SnapshotOptions,
 } from './workbench.snapshot';
-import { reposOf, topicViewOf } from './workbench.shapes';
+import { reposOf } from './workbench.shapes';
 import { StatsReads } from './workbench.stats';
 import { WB_DB } from './workbench.tokens';
 import { arr, asRows, num, obj, oneLine, str } from './workbench.util';
@@ -119,73 +111,7 @@ export class WorkbenchQueryService {
     return row ? str(row.value?.at) || null : null;
   }
 
-  async home(): Promise<HomeResponse> {
-    const topicRows = asRows<TopicRow>(
-      await this.db.execute(sql`${TOPIC_SELECT} order by t.updated_at desc`),
-    );
-    const questionRows = asRows<QuestionRow>(
-      await this.db.execute(sql`select key, topic_key, turn_key, state, data from questions where state = 'open'`),
-    );
-    const projectRows = asRows<ProjectRow>(
-      await this.db.execute(sql`select key, title, status, updated_at, data from projects order by updated_at desc`),
-    );
-    const briefs: TopicBrief[] = topicRows.map((r: TopicRow) => this.brief(r));
-    const byKey = new Map<string, TopicBrief>(briefs.map((b: TopicBrief) => [b.key, b]));
-    const openKeys = new Set<string>(questionRows.map((q: QuestionRow) => q.topic_key));
-    const viewInputOf = (r: TopicRow) => ({
-      key: r.key,
-      project_key: r.project_key,
-      kind: str(r.data?.kind) || 'topic',
-      state: r.state,
-      unseen: r.unseen,
-      tone: str(r.data?.tone) || null,
-      board: typeof r.data?.board === 'string' ? r.data.board : null,
-      view: topicViewOf(r.data?.view),
-      latest_status: r.latest_status,
-      updated_at: num(r.updated_at),
-    });
-    const viewInputs = topicRows.map(viewInputOf);
-    const viewByKey = new Map(viewInputs.map((x) => [x.key, resolveTopicView(x, { hasOpenQuestion: openKeys.has(x.key) })]));
-    const waiting: WaitingItem[] = [];
-    const seen = new Set<string>();
-    for (const q of questionRows) {
-      const topic: TopicBrief | undefined = byKey.get(q.topic_key);
-      if (!topic) continue;
-      seen.add(topic.key);
-      waiting.push({ topic, question: questionView(q) });
-    }
-    for (const b of briefs) {
-      if (viewByKey.get(b.key)?.tone === 'waiting' && !seen.has(b.key)) waiting.push({ topic: b, question: null });
-    }
-    const projects: ProjectBrief[] = projectRows.map((p: ProjectRow): ProjectBrief => {
-      const c = countProjectTopics(viewInputs, p.key, openKeys);
-      return {
-        key: p.key,
-        title: p.title,
-        status: p.status,
-        status_reason: str(p.data?.status_reason),
-        goal: str(p.data?.goal),
-        topic_count: c.topics,
-        waiting_count: c.waiting,
-        running_count: c.running,
-        updated_at: num(p.updated_at),
-      };
-    });
-    const running: TopicBrief[] = briefs.filter((b: TopicBrief) => viewByKey.get(b.key)?.group === 'running');
-    const unseen: TopicBrief[] = briefs.filter((b: TopicBrief) => viewByKey.get(b.key)?.unread_result === true);
-    const shown = new Set<string>([...waiting.map((w: WaitingItem) => w.topic.key), ...running.map((b: TopicBrief) => b.key), ...unseen.map((b: TopicBrief) => b.key)]);
-    const loose: TopicBrief[] = briefs.filter((b: TopicBrief) => !b.project_key && !shown.has(b.key));
-    return {
-      waiting,
-      running,
-      unseen,
-      projects,
-      loose,
-      synced_at: await this.syncedAt(),
-    };
-  }
-
-  /** 专项页（compact=1 的快照不带记忆和文件时由它补）。T1082 二期：四条查询并行发，不再一条等一条 */
+  /** 专项页（compact=1 的快照不带记忆和文件时由它补）：四条查询并行发 */
   async project(key: string): Promise<ProjectDetailResponse> {
     const [res, topicRes, outbox, syncedAt] = await Promise.all([
       this.db.execute(sql`select key, title, status, updated_at, data from projects where key = ${key}`),
@@ -210,57 +136,6 @@ export class WorkbenchQueryService {
       topics: topicRows.map((r: TopicRow) => this.brief(r)),
       outbox,
       synced_at: syncedAt,
-    };
-  }
-
-  async topic(key: string): Promise<TopicDetailResponse> {
-    const res = await this.db.execute(sql`${TOPIC_SELECT} where t.key = ${key}`);
-    const t: TopicRow | undefined = asRows<TopicRow>(res)[0];
-    if (!t) throw new NotFoundException('没有这个话题');
-    const turnRows = asRows<TurnRow>(
-      await this.db.execute(
-        sql`select key, seq, role, status, body, data from turns where topic_key = ${key} order by seq asc`,
-      ),
-    );
-    const qRow: QuestionRow | undefined = asRows<QuestionRow>(
-      await this.db.execute(
-        sql`select key, topic_key, turn_key, state, data from questions
-          where topic_key = ${key} and (state = 'open' or data->>'restorable' = 'true') order by _created_at desc limit 1`,
-      ),
-    )[0];
-    let projectTitle: string | null = null;
-    if (t.project_key) {
-      const pr = asRows<{ title: string }>(
-        await this.db.execute(sql`select title from projects where key = ${t.project_key}`),
-      )[0];
-      projectTitle = pr?.title ?? null;
-    }
-    const turns: TurnView[] = turnRows.map((r: TurnRow): TurnView => {
-      const d: Record<string, unknown> = obj(r.data);
-      const messageId: string = typeof d.message_id === 'string' && d.message_id && d.message_id.length <= 160 ? d.message_id : '';
-      const sourceOp: string = typeof d.source_op === 'string' && d.source_op && d.source_op.length <= 128 ? d.source_op : '';
-      return {
-        key: r.key,
-        seq: r.seq,
-        role: r.role,
-        status: r.status,
-        body: r.body,
-        job_id: str(d.job_id) || null,
-        started_at: typeof d.started_at === 'number' ? d.started_at : null,
-        ended_at: typeof d.ended_at === 'number' ? d.ended_at : null,
-        artifacts: artifactsOf(d.artifacts),
-        ...(messageId ? { message_id: messageId } : {}),
-        ...(sourceOp ? { source_op: sourceOp } : {}),
-      };
-    });
-    return {
-      topic: this.brief(t),
-      workspace: str(t.data?.workspace),
-      project_title: projectTitle,
-      turns,
-      question: qRow ? questionView(qRow) : null,
-      outbox: await outboxOf(this.db, 'topic_key', key, 20),
-      synced_at: await this.syncedAt(),
     };
   }
 
@@ -313,7 +188,7 @@ export class WorkbenchQueryService {
     return this.snaps.turns(key, after, sinceRaw, page);
   }
 
-  room(after: string | null, page: PageOptions = {}, project: string | null = null): Promise<RoomResponse> {
+  room(after: string | null, page: PageOptions = {}, project: string | null = null): Promise<ServerRoomResponse> {
     return this.rooms.room(after, page, project);
   }
 

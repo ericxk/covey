@@ -261,8 +261,9 @@ test('登录后：读看板、话题、发一句', async () => {
   const turns = await api('/api/topics/t1/turns', { cookie });
   assert.equal(turns.status, 200);
   assert.equal((await turns.json()).turns.length, 1);
-  assert.equal((await api('/api/topics/t1', { cookie })).status, 200);
-  assert.equal((await api('/api/home', { cookie })).status, 200);
+  // 遗留无分页旧接口已下线，避免大库全表拉取，/api/topics/:key/turns 与登出接口照常保留
+  assert.equal((await api('/api/topics/t1', { cookie })).status, 404);
+  assert.equal((await api('/api/home', { cookie })).status, 404);
   const say = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'say-1', kind: 'say', topic_key: 't1', payload: { text: '继续' } } });
   assert.equal(say.status < 300, true, await say.clone().text());
   const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
@@ -272,7 +273,7 @@ test('登录后：读看板、话题、发一句', async () => {
   assert.equal(forged.status, 400);
 });
 
-test('话题 repos 透传：snapshot、turns 与 brief（topic、home、project）一致返回合法仓库且过滤负责人', async () => {
+test('话题 repos 透传：snapshot、turns 与 project brief 一致返回合法仓库且过滤负责人', async () => {
   const cookie = approved.session;
   const now = Date.now() / 1000;
   const rawRepos = [
@@ -301,10 +302,6 @@ test('话题 repos 透传：snapshot、turns 与 brief（topic、home、project�
   assert.equal(snap.topics.find((t) => t.key === 't-lead-repos')?.repos, undefined);
   const turns = await (await api('/api/topics/t-repos/turns', { cookie })).json();
   assert.deepEqual(turns.topic.repos, wantRepos);
-  const detail = await (await api('/api/topics/t-repos', { cookie })).json();
-  assert.deepEqual(detail.topic.repos, wantRepos);
-  const home = await (await api('/api/home', { cookie })).json();
-  assert.deepEqual(home.running.find((t) => t.key === 't-repos')?.repos, wantRepos);
   const proj = await (await api('/api/projects/p1', { cookie })).json();
   assert.deepEqual(proj.topics.find((t) => t.key === 't-repos')?.repos, wantRepos);
   assert.equal(proj.topics.find((t) => t.key === 't-lead-repos')?.repos, undefined);
@@ -770,7 +767,7 @@ test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返
     assert.equal(r.status, 400, JSON.stringify(longBad));
   }
 
-  // ack 超过 2 MiB（ACK_DATA_MAX_BYTES）或非对象 data 时服务端必须置为 failed，不写空 done
+  // 大体积步骤回执超过 2 MiB 时服务端自动做尾窗口截断并附清晰提示（不整包拒收丢步），而非步骤超大对象和非对象仍置为 failed
   const hugeRow = inboxDedup.items.find((x) => x.op_id === 'sf-dedup-1');
   const bigPad = 'z'.repeat(2200);
   const hugeSteps = Array.from({ length: 1050 }, (_, i) => ({
@@ -791,9 +788,98 @@ test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返
   });
   assert.equal(hugeAck.status, 201);
   const hugeSt = await (await api('/api/outbox/sf-dedup-1', { cookie })).json();
-  assert.equal(hugeSt.state, 'failed');
-  assert.match(hugeSt.message, /上限/u);
-  assert.equal(hugeSt.data, undefined);
+  assert.equal(hugeSt.state, 'done');
+  assert.ok(hugeSt.data, '大体积步骤回执应保留最近窗口而非丢弃');
+  assert.equal(hugeSt.data.complete, false);
+  assert.equal(hugeSt.data.total_steps, 1050);
+  assert.ok(hugeSt.data.steps.length > 0 && hugeSt.data.steps.length <= 1050);
+  assert.equal(hugeSt.data.steps[hugeSt.data.steps.length - 1].id, 'b1049');
+  assert.equal(hugeSt.data.window?.reason, 'max_bytes');
+  assert.equal(hugeSt.data.window?.end, 1050);
+  assert.equal(hugeSt.data.window?.kept, hugeSt.data.steps.length);
+  assert.match(hugeSt.data.notice || hugeSt.message || '', /上限|最近|省略/u);
+  assert.ok(Buffer.byteLength(JSON.stringify(hugeSt.data), 'utf8') <= 2 * 1024 * 1024);
+
+  // 单步 detail 合法（<= 600 字）但总计 2800 步中文明细仍超 2 MiB 时，必须按尾窗口裁剪旧步数且严格 <= 2 MiB
+  const fatStepsPost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-huge-tail', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1330' } } });
+  assert.equal(fatStepsPost.status, 201);
+  const fatStepsInbox = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  const fatStepsRow = fatStepsInbox.items.find((x) => x.op_id === 'sf-huge-tail');
+  const zhPad = '步'.repeat(500);
+  const fatSteps = Array.from({ length: 2800 }, (_, i) => ({
+    id: `f${i + 1}`, kind: 'command', label: `长步骤 ${i + 1}`, detail: zhPad, started_at: t0 + i, ended_at: t0 + i + 1, status: 'done',
+  }));
+  const fatAck = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{
+        seq: fatStepsRow.seq,
+        op_id: 'sf-huge-tail',
+        state: 'done',
+        message: '已加载',
+        data: { steps: fatSteps, total_steps: 2800, complete: true },
+      }],
+    },
+  });
+  assert.equal(fatAck.status, 201);
+  const fatSt = await (await api('/api/outbox/sf-huge-tail', { cookie })).json();
+  assert.equal(fatSt.state, 'done');
+  assert.equal(fatSt.data.complete, false);
+  assert.equal(fatSt.data.total_steps, 2800);
+  assert.ok(fatSt.data.steps.length > 0 && fatSt.data.steps.length < 2800, '应裁剪掉头部旧步骤');
+  assert.equal(fatSt.data.steps[fatSt.data.steps.length - 1].id, 'f2800');
+  assert.equal(fatSt.data.window?.reason, 'max_bytes');
+  assert.equal(fatSt.data.window?.omitted, 2800 - fatSt.data.steps.length);
+  assert.ok(Buffer.byteLength(JSON.stringify(fatSt.data), 'utf8') <= 2 * 1024 * 1024);
+
+  // 非步骤的超大未知对象（> 2 MiB）仍拒收为 failed
+  const hugeUnknownPost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-huge-raw', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1328' } } });
+  assert.equal(hugeUnknownPost.status, 201);
+  const hugeUnknownInbox = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  const hugeUnknownRow = hugeUnknownInbox.items.find((x) => x.op_id === 'sf-huge-raw');
+  const hugeUnknownAck = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { results: [{ seq: hugeUnknownRow.seq, op_id: 'sf-huge-raw', state: 'done', message: 'ok', data: { blob: 'x'.repeat(2_200_000) } }] },
+  });
+  assert.equal(hugeUnknownAck.status, 201);
+  const hugeUnknownSt = await (await api('/api/outbox/sf-huge-raw', { cookie })).json();
+  assert.equal(hugeUnknownSt.state, 'failed');
+  assert.match(hugeUnknownSt.message, /上限/u);
+  assert.equal(hugeUnknownSt.data, undefined);
+
+  // 超过 3000 步的步骤回执（即使上游误标 complete: true）应自动窗口截断到最近 3000 步并附窗口与提示
+  const over3kPost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-over-3000', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1329' } } });
+  assert.equal(over3kPost.status, 201);
+  const over3kInbox = await (await open('inbox?after=0&limit=50', { key: SECOND_KEY })).json();
+  const over3kRow = over3kInbox.items.find((x) => x.op_id === 'sf-over-3000');
+  const steps3200 = Array.from({ length: 3200 }, (_, i) => ({
+    id: `m${i + 1}`, kind: 'read', label: `读文件 ${i + 1}`, started_at: t0 + i, ended_at: t0 + i + 1, status: 'done',
+  }));
+  const over3kAck = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{
+        seq: over3kRow.seq,
+        op_id: 'sf-over-3000',
+        state: 'done',
+        message: '已加载',
+        data: { steps: steps3200, total_steps: 3200, complete: true },
+      }],
+    },
+  });
+  assert.equal(over3kAck.status, 201);
+  const over3kSt = await (await api('/api/outbox/sf-over-3000', { cookie })).json();
+  assert.equal(over3kSt.state, 'done');
+  assert.equal(over3kSt.data.steps.length, 3000);
+  assert.equal(over3kSt.data.total_steps, 3200);
+  assert.equal(over3kSt.data.complete, false);
+  assert.equal(over3kSt.data.steps[0].id, 'm201');
+  assert.equal(over3kSt.data.steps[2999].id, 'm3200');
+  assert.deepEqual(over3kSt.data.window, { start: 201, end: 3200, kept: 3000, omitted: 200, reason: 'max_steps' });
+  assert.match(over3kSt.data.notice || '', /3000|3,000|201|3200/u);
 
   // 非对象 data（如数组）也必须置为 failed
   const nonObjPost = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'sf-nonobj-1', kind: 'steps_fetch', topic_key: 't9', payload: { job_id: '1327' } } });
@@ -1421,6 +1507,188 @@ test('快照最新一轮与在跑那一轮（T1082 三期改 SQL 后照旧）：
   assert.equal(head.topic.latest, '干活中');
 });
 
+test('负责人运行态协议：/api/room（含 ?project=）返回未过滤 last_seq、过滤事件推进水位并清旧在跑、单活去重且管家首屏保底实时步骤', async () => {
+  const cookie = approved.session;
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const t0 = 1765000000;
+  const V = Date.now() * 1000 + 50_000_000;
+  // 1. 建一个活跃专项与在跑负责人（数字 job_id 也要规整成字符串，不能丢成 null）
+  const liveStep1 = [{ id: 'st1', kind: 'command', label: '核对服务端日志', started_at: t0 + 2, ended_at: null, status: 'running' }];
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: 'pLive', rev: 'pr1', ver: V + 1, data: { title: '实时专项', status: '在做', lead_topic_key: 'leadLive', updated_at: t0 + 10 } },
+        { type: 'topic', key: 'leadLive', rev: 'tr1', ver: V + 1, data: { title: '实时专项 负责人', kind: 'lead', project_key: 'pLive', state: '在做', last_seq: 3, updated_at: t0 + 10 } },
+        { type: 'turn', key: 'leadLive:1', rev: 'u1', ver: V + 1, data: { topic_key: 'leadLive', seq: 1, role: 'owner', status: 'done', body: '启动排查', started_at: t0, ended_at: t0 } },
+        { type: 'turn', key: 'leadLive:2', rev: 'u2', ver: V + 1, data: { topic_key: 'leadLive', seq: 2, role: 'event', event: 'member_end', status: 'done', body: 'T1 做完了', started_at: t0 + 1, ended_at: t0 + 1 } },
+        {
+          type: 'turn', key: 'leadLive:3', rev: 'u3', ver: V + 1,
+          data: {
+            topic_key: 'leadLive', seq: 3, role: 'agent', status: 'running', job_id: 7701,
+            body: '正在检查中', started_at: t0 + 2, ended_at: 0, steps: liveStep1, total_steps: 1,
+          },
+        },
+      ],
+    },
+  });
+
+  // 首屏分页返回未过滤 last_seq=3（包含被过滤的 member_end），且在跑轮稳定带字符串 job_id='7701' 与 steps
+  const projHead = await (await api('/api/room?project=pLive&limit=20', { cookie })).json();
+  assert.equal(projHead.last_seq, 3);
+  assert.equal(projHead.last_seqs?.leadLive, 3);
+  const run1 = projHead.turns.find((t) => t.key === 'leadLive:3');
+  assert.equal(run1?.job_id, '7701');
+  assert.equal(run1?.steps?.[0]?.label, '核对服务端日志');
+
+  // 2. 模拟子话题交回 member_end 覆写 leadLive:3 并把在跑轮挤到 leadLive:4（同 job_id）
+  await sleep(40);
+  const liveStep2 = [
+    { id: 'st1', kind: 'command', label: '核对服务端日志', started_at: t0 + 2, ended_at: t0 + 6, status: 'done' },
+    { id: 'st2', kind: 'edit', label: '修复水位推进', started_at: t0 + 7, ended_at: null, status: 'running' },
+  ];
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: 'leadLive', rev: 'tr2', ver: V + 2, data: { title: '实时专项 负责人', kind: 'lead', project_key: 'pLive', state: '在做', last_seq: 4, updated_at: t0 + 15 } },
+        { type: 'turn', key: 'leadLive:3', rev: 'u3-ev', ver: V + 2, data: { topic_key: 'leadLive', seq: 3, role: 'event', event: 'member_end', status: 'done', body: 'T2 做完了', started_at: t0 + 5, ended_at: t0 + 5 } },
+        {
+          type: 'turn', key: 'leadLive:4', rev: 'u4', ver: V + 2,
+          data: {
+            topic_key: 'leadLive', seq: 4, role: 'agent', status: 'running', job_id: '7701',
+            body: '正在检查中\n\n已定位根因', started_at: t0 + 2, ended_at: 0, steps: liveStep2, total_steps: 2,
+          },
+        },
+      ],
+    },
+  });
+
+  // 增量拉取：last_seq 推进至 4，只剩 1 条在跑（leadLive:4），且 deleted 下发被过滤覆写的 leadLive:3 供前端立刻清除冻住副本
+  const projInc = await (await api(`/api/room?project=pLive&after=${encodeURIComponent(projHead.cursor)}`, { cookie })).json();
+  assert.equal(projInc.last_seq, 4);
+  assert.equal(projInc.last_seqs?.leadLive, 4);
+  assert.deepEqual(projInc.turns.filter((t) => t.status === 'running').map((t) => t.key), ['leadLive:4']);
+  assert.ok(projInc.deleted?.some((d) => d.type === 'turn' && d.key === 'leadLive:3' && d.ver >= V + 2), `增量应下发被过滤覆写键的清退信号：${JSON.stringify(projInc.deleted)}`);
+
+  // 3. 仅有被过滤的 member_end 写入时，last_seq 与 cursor 依然推进（不原地踏步）
+  await sleep(40);
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: 'leadLive', rev: 'tr3', ver: V + 3, data: { title: '实时专项 负责人', kind: 'lead', project_key: 'pLive', state: '在做', last_seq: 5, updated_at: t0 + 20 } },
+        { type: 'turn', key: 'leadLive:5', rev: 'u5-ev', ver: V + 3, data: { topic_key: 'leadLive', seq: 5, role: 'event', event: 'member_end', status: 'done', body: 'T3 做完了', started_at: t0 + 20, ended_at: t0 + 20 } },
+      ],
+    },
+  });
+  const evOnlyInc = await (await api(`/api/room?project=pLive&after=${encodeURIComponent(projInc.cursor)}`, { cookie })).json();
+  assert.equal(evOnlyInc.last_seq, 5);
+  assert.ok(evOnlyInc.cursor && evOnlyInc.cursor > projInc.cursor, '仅写入过滤事件时 cursor 也应推进');
+
+  // 4. 分批/并发推入第二条同话题在跑轮（旧在跑未被覆写），服务端写入与读取单活去重只保留最新 1 条在跑
+  await sleep(40);
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        {
+          type: 'turn', key: 'leadLive:6', rev: 'u6', ver: V + 4,
+          data: {
+            topic_key: 'leadLive', seq: 6, role: 'agent', status: 'running', job_id: '7701',
+            body: '最新在跑轮', started_at: t0 + 2, ended_at: 0, steps: liveStep2, total_steps: 2,
+          },
+        },
+      ],
+    },
+  });
+  const dedupTurns = await (await api('/api/topics/leadLive/turns', { cookie })).json();
+  assert.deepEqual(dedupTurns.turns.filter((t) => t.status === 'running').map((t) => t.key), ['leadLive:6']);
+
+  // 5. 大厅新刷入 15 条晚于 leadLive 启动时刻的消息后，管家页首屏 limit=5 依然保底带上在跑负责人及其最新步骤与 last_seqs
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: Array.from({ length: 15 }, (_, i) => ({
+        type: 'turn',
+        key: `bk:${900 + i}`,
+        rev: `bkr-${i}`,
+        ver: V + 5,
+        data: { topic_key: 'bk', seq: 900 + i, role: 'agent', status: 'done', body: `大厅消息 ${i}`, started_at: t0 + 500 + i, ended_at: t0 + 500 + i },
+      })),
+    },
+  });
+  const hallPage = await (await api('/api/room?limit=5', { cookie })).json();
+  assert.equal(typeof hallPage.last_seq, 'number');
+  assert.ok(hallPage.last_seq >= 914);
+  assert.equal(hallPage.last_seqs?.leadLive, 6);
+  const hallLeadRun = hallPage.turns.filter((t) => t.topic_key === 'leadLive' && t.status === 'running');
+  assert.equal(hallLeadRun.length, 1);
+  assert.equal(hallLeadRun[0].key, 'leadLive:6');
+  assert.equal(hallLeadRun[0].job_id, '7701');
+  assert.equal(hallLeadRun[0].steps?.[1]?.label, '修复水位推进');
+
+  // 6. 同一 job_id 在另一 seq 结束时，旧在跑残余被清理，不再留在 running
+  await sleep(40);
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: 'leadLive', rev: 'tr4', ver: V + 6, data: { title: '实时专项 负责人', kind: 'lead', project_key: 'pLive', state: '做完', last_seq: 6, updated_at: t0 + 600 } },
+        { type: 'turn', key: 'leadLive:5', rev: 'u5-done', ver: V + 6, data: { topic_key: 'leadLive', seq: 5, role: 'agent', status: 'done', job_id: '7701', body: '已收尾', started_at: t0 + 2, ended_at: t0 + 600 } },
+      ],
+    },
+  });
+  const afterDone = await (await api('/api/room?project=pLive&limit=20', { cookie })).json();
+  assert.deepEqual(afterDone.turns.filter((t) => t.status === 'running'), []);
+});
+
+test('超 64 KiB 正文截断：按 UTF-8 字符边界切分零 U+FFFD 乱码，并温和补闭未闭合代码围栏', async () => {
+  const cookie = approved.session;
+  const nowS = Math.floor(Date.now() / 1000);
+  // 1. 纯中文（3 字节/字）+ 4 字节表情 + 未闭合反引号代码块 + 未闭合波浪线代码块
+  const zhBody = 'a' + '汉'.repeat(23000); // 1 + 69000 字节，在 65536 字节边界必切在中文中间
+  const emojiBody = 'x' + '🚀'.repeat(17000); // 1 + 68000 字节，在边界必切在 4 字节字符中间
+  const fenceBacktickBody = '说明段落\n\n```python\n' + 'print("中文日志行")\n'.repeat(3000) + '```\n';
+  const fenceTildeBody = '说明段落\n\n~~~~ts\n' + 'const msg = "测试行";\n'.repeat(3500) + '~~~~\n';
+
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'topic', key: 't-clip', rev: 'r1', data: { title: '长正文截断测试', state: '做完', number: 888, updated_at: nowS } },
+        { type: 'turn', key: 't-clip:1', rev: 'c1', data: { topic_key: 't-clip', seq: 1, role: 'agent', status: 'done', body: zhBody } },
+        { type: 'turn', key: 't-clip:2', rev: 'c2', data: { topic_key: 't-clip', seq: 2, role: 'agent', status: 'done', body: emojiBody } },
+        { type: 'turn', key: 't-clip:3', rev: 'c3', data: { topic_key: 't-clip', seq: 3, role: 'agent', status: 'done', body: fenceBacktickBody } },
+        { type: 'turn', key: 't-clip:4', rev: 'c4', data: { topic_key: 't-clip', seq: 4, role: 'agent', status: 'done', body: fenceTildeBody } },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+  const res = await (await api('/api/topics/t-clip/turns', { cookie })).json();
+  const bySeq = new Map(res.turns.map((t) => [t.seq, t.body]));
+
+  for (const seq of [1, 2, 3, 4]) {
+    const body = bySeq.get(seq);
+    assert.ok(body, `seq=${seq} 应存在`);
+    assert.equal(body.includes('\uFFFD'), false, `seq=${seq} 不得包含 U+FFFD 乱码`);
+    assert.ok(Buffer.byteLength(body, 'utf8') <= 64 * 1024, `seq=${seq} 截断后总字节应 <= 64 KiB`);
+    assert.match(body, /已截断/u);
+  }
+  // 反引号围栏与波浪线围栏均应温和闭合，且截断提示落在围栏之外
+  const b3 = bySeq.get(3);
+  assert.match(b3, /\n```\n\n…（正文超过 64 KB，已截断）$/u);
+  const b4 = bySeq.get(4);
+  assert.match(b4, /\n~~~~\n\n…（正文超过 64 KB，已截断）$/u);
+});
+
 test('登录后：已登录的浏览器列表标出当前这个', async () => {
   const res = await api('/api/auth/sessions', { cookie: approved.session });
   const { sessions } = await res.json();
@@ -1876,6 +2144,89 @@ test('老库缺 ver 列与 sync_tombstones 表时：WorkbenchSyncService 写入�
     assert.equal(del.deleted, 3);
     assert.equal((await pg.query("SELECT count(*)::int AS n FROM turns WHERE topic_key = 't-leg'")).rows[0].n, 0);
     assert.equal((await pg.query("SELECT count(*)::int AS n FROM questions WHERE topic_key = 't-leg'")).rows[0].n, 0);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('分享列表轻量化与清理：GET /api/shares 只查摘要列、清理过期占额、POST /api/shares 释放大请求体', async () => {
+  const req = createRequire(import.meta.url);
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSharesService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.shares.service.js'));
+  const { WorkbenchSharesApiController } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.shares.controller.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const sqlLog = [];
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        sqlLog.push(sql);
+        return pg.query(sql, params);
+      },
+    };
+    const svc = new WorkbenchSharesService(db);
+    const nowSec = Math.floor(Date.now() / 1000);
+    // 先插入 1 条有效分享（含大正文）与 55 条更新更晚的已过期僵尸分享
+    const valid = await svc.create({
+      title: '有效分享',
+      subtitle: 'T42',
+      expires_days: 7,
+      turns: [{ role: 'agent', who: 'Covey', body: '长'.repeat(20000) }],
+    });
+    for (let i = 0; i < 55; i += 1) {
+      const tok = i.toString(16).padStart(32, '0');
+      const expired = {
+        token: tok,
+        title: `过期分享 ${i}`,
+        turns: [{ role: 'agent', who: 'Covey', body: '旧'.repeat(2000) }],
+        theme: 'light',
+        createdAt: nowSec - 7200,
+        expiresAt: nowSec - 60,
+      };
+      await pg.query(
+        'INSERT INTO sync_state(name, value, _updated_at) VALUES ($1, $2::jsonb, now() + interval \'1 second\')',
+        [`share:${tok}`, JSON.stringify(expired)],
+      );
+    }
+
+    sqlLog.length = 0;
+    const list = await svc.list();
+    // 1. 有效分享不被 55 条过期僵尸挤出 50 条上限
+    assert.deepEqual(list.map((x) => x.token), [valid.token]);
+    assert.equal(list[0].title, '有效分享');
+    assert.equal(list[0].subtitle, 'T42');
+    assert.equal(list[0].turns_count, 1);
+
+    // 2. 列表 SELECT 只投影摘要列，不拉整列 value JSONB 进内存
+    const selectSql = sqlLog.find((s) => /^\s*select\b/iu.test(s)) || '';
+    assert.ok(selectSql, '应执行列表查询 SQL');
+    assert.doesNotMatch(selectSql, /\bselect\s+name\s*,\s*value(?!\s*->>?)/iu, `列表查询不得拉取完整 value 列：${selectSql}`);
+    assert.match(selectSql, /value->>'title'/iu, `列表查询应只投影标题等摘要列：${selectSql}`);
+
+    // 3. 过期僵尸分享已被实际清理释放存储占额
+    const leftCount = (await pg.query("SELECT count(*)::int AS n FROM sync_state WHERE name LIKE 'share:%'")).rows[0].n;
+    assert.equal(leftCount, 1);
+
+    // 4. POST /api/shares 控制器在拿到 body 后立即调用 forgetBody(req) 清空大请求体
+    const prevOwner = process.env.COVEY_OWNER_USER_ID;
+    process.env.COVEY_OWNER_USER_ID = 'owner-test-id';
+    try {
+      const ctrl = new WorkbenchSharesApiController(svc);
+      const bigBody = { title: '控制器测试', expires_days: 7, turns: [{ role: 'owner', who: '我', body: '内容' }] };
+      const fakeReq = { userContext: { userId: 'owner-test-id' }, body: bigBody };
+      const created = await ctrl.create(fakeReq, bigBody);
+      assert.match(created.token, /^[0-9a-f]{32}$/u);
+      assert.equal(fakeReq.body, undefined, 'POST /api/shares 必须释放 req.body');
+    } finally {
+      if (prevOwner === undefined) delete process.env.COVEY_OWNER_USER_ID;
+      else process.env.COVEY_OWNER_USER_ID = prevOwner;
+    }
   } finally {
     await pg.close();
   }

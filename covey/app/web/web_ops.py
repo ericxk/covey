@@ -902,14 +902,14 @@ class Ops:
         if not (job_id.isascii() and job_id.isdigit()):
             raise ValueError("缺少有效的任务编号")
         if not is_butler_root(topic, chat):
-            data = read_object(topic_file(state, topic))
-            if data:
-                if data.get("chat_id") != chat:
+            is_lead = (bool(projects.lead_record(state, topic, chat))
+                       or any(str(rec.get("lead_topic_id") or "") == topic for rec in projects.records(state, chat)))
+            if not is_lead:
+                data = read_object(topic_file(state, topic))
+                if not data or data.get("chat_id") != chat:
                     raise ValueError("这个话题不认识，或不在你的私聊里")
                 if data.get("proxy"):
                     raise ValueError("代答的话题不在网页上")
-            elif not projects.lead_record(state, topic, chat):
-                raise ValueError("这个话题不认识，或不在你的私聊里")
         record = next((each for each in topic_job_records(state, topic, chat_id=chat)
                        if str(each.get("job_id") or "") == job_id), None)
         if record is None:
@@ -927,7 +927,7 @@ class Ops:
                     snapshot = book.trace(trace_path(state, key).stem)
                 except (OSError, ValueError):
                     snapshot = None
-        if snapshot is None:
+        if not snapshot:
             snapshot = load_trace(state, record)
         if not isinstance(snapshot, dict) or not snapshot:
             raise ValueError("这一轮的完整轨迹文件已清理，暂时只能查看已同步步骤")
@@ -937,7 +937,7 @@ class Ops:
         self._set_op_data(str(row.get("op_id") or ""), result)
         if result["complete"]:
             return f"已加载全部 {result['total_steps']} 步"
-        return f"已加载最近 {len(result['steps'])} 步（共 {result['total_steps']} 步）"
+        return str(result.get("notice") or f"已加载最近 {len(result['steps'])} 步（共 {result['total_steps']} 步）")
 
     # -- share_doc ---------------------------------------------------------------------------------------------------------
 

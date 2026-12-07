@@ -108,6 +108,8 @@ INBOX_BACKOFF, INBOX_BACKOFF_MOST = 0.2, 1.0
 # asked again (a copy rides on an ack, the items go by /sync/upsert as before) this long after.
 ACK_PROBE_SECONDS = 600.0
 ACK_RETRY_WAIT = 0.25  # Short backoff before one immediate retry of a transient POST /sync/ack failure.
+STEPS_ACK_413_FIRST_BYTES = 400_000  # First shrunk payload budget on HTTP 413 for steps_fetch ack.
+STEPS_ACK_413_FLOOR_BYTES = 24_576  # Tight 24 KiB floor before falling back to a clean failed ack on HTTP 413.
 PACE_SECONDS = 60.0  # A quick look's, a touch's and a reread's step times are logged once this often (Pace).
 # 换线程重读 (web-reread, ``reread_once``): a topic a look left out because its read hangs on the network disk is read again in a thread
 # of its own, so a running topic does not stand still on the page for the minutes such a read can last (2026-11-26 T837: T732 from 18:17:05
@@ -2288,9 +2290,12 @@ class WebSync:
                 try:
                     answer = self.client.request("POST", "/sync/ack", body)
                 except WebError as exc:
-                    if exc.status not in (0, 502, 503, 504) or self.runtime.shutdown.wait(ACK_RETRY_WAIT):
+                    if exc.status == 413 and kind == "steps_fetch" and isinstance(data, dict):
+                        answer = self._retry_steps_ack_413(op_id, state, ledger, entry, body)
+                    elif exc.status in (0, 502, 503, 504) and not self.runtime.shutdown.wait(ACK_RETRY_WAIT):
+                        answer = self.client.request("POST", "/sync/ack", body)
+                    else:
                         raise
-                    answer = self.client.request("POST", "/sync/ack", body)
         except WebError as exc:  # The page hands the row out again: the next step acknowledges it from the ledger.
             self.runtime.log(f"web op {kind} seq={seq} ack failed: {self.why(exc) or type(exc).__name__}")
             if items and alone:
@@ -2299,6 +2304,40 @@ class WebSync:
         if items:
             self.ack_learned(answer, items if alone else [])
         ledger.acked([op_id])
+
+    def _retry_steps_ack_413(self, op_id, state, ledger, entry, body):
+        """Shrink a ``steps_fetch`` ack payload after HTTP 413 so the browser gets a bounded window or clean failure instead of timing out."""
+        raw_data = entry.get("data")
+        cur_bytes = len(json.dumps(raw_data, ensure_ascii=False).encode("utf-8"))
+        targets = []
+        half = min(STEPS_ACK_413_FIRST_BYTES, max(STEPS_ACK_413_FLOOR_BYTES, cur_bytes // 2))
+        for cap in (half, STEPS_ACK_413_FLOOR_BYTES):
+            if cap < cur_bytes and cap not in targets:
+                targets.append(cap)
+        if not targets:
+            targets.append(STEPS_ACK_413_FLOOR_BYTES)
+        for cap in targets:
+            shrunk = web_turns.shrink_full_process(raw_data, cap)
+            if shrunk is None:
+                continue
+            entry["data"] = shrunk
+            entry["message"] = str(shrunk.get("notice") or entry["message"])
+            try:
+                answer = self.client.request("POST", "/sync/ack", body)
+            except WebError as exc:
+                if exc.status == 413:
+                    raw_data = shrunk
+                    continue
+                raise
+            ledger.finish(op_id, state, entry["message"])
+            return answer
+        fail_msg = "这一轮的步骤数据超过单次传输上限，暂时只能查看已同步步骤"
+        entry.pop("data", None)
+        entry["state"] = "failed"
+        entry["message"] = fail_msg
+        answer = self.client.request("POST", "/sync/ack", body)
+        ledger.finish(op_id, "failed", fail_msg)
+        return answer
 
     def ack_learned(self, answer, alone) -> None:
         """What an ack's answer says of the items it carried (K5, core/web_sync.py ack_took, ack_knows): whether the page knows

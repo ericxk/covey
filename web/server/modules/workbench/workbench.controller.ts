@@ -2,7 +2,6 @@ import { BadRequestException, Body, ConflictException, Controller, ForbiddenExce
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
-  HomeResponse,
   LocateResponse,
   OutboxRequest,
   OutboxResponse,
@@ -17,7 +16,6 @@ import type {
   UsageDetailResponse,
   HomeFilesResponse,
   UsageResponse,
-  TopicDetailResponse,
   UploadDoneResponse,
   UploadPartRequest,
   UploadStartRequest,
@@ -242,23 +240,11 @@ export class WorkbenchController {
     return this.svc.locate(mid, q);
   }
 
-  @Get('home')
-  home(@Req() req: Request): Promise<HomeResponse> {
-    mustBeOwner(req);
-    return this.svc.home();
-  }
-
-  /** 专项页（记忆、文件全量）：自己写出，平台日志拦截器不再整个序列化（T1082 二期） */
+  /** 专项页（记忆、文件全量）：自己写出，平台日志拦截器不再整个序列化 */
   @Get('projects/:key')
   project(@Req() req: Request, @Res() res: Response, @Param('key') key: string): Promise<void> {
     mustBeOwner(req);
     return respond<ProjectDetailResponse>(req, res, () => this.svc.project(key));
-  }
-
-  @Get('topics/:key')
-  topic(@Req() req: Request, @Param('key') key: string): Promise<TopicDetailResponse> {
-    mustBeOwner(req);
-    return this.svc.topic(key);
   }
 
   /** v19：一轮的图片。只有用户；浏览器只在本机缓存（private），id 是内容哈希所以不变（immutable）。

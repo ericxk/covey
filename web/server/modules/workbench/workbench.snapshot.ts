@@ -491,6 +491,36 @@ export function questionView(q: QuestionRow): QuestionView {
   };
 }
 
+function jobIdOf(v: unknown): string | null {
+  if (typeof v === 'number' && Number.isInteger(v) && v > 0) return String(v);
+  const s: string = str(v).trim();
+  return s || null;
+}
+
+/** 同一话题（按并行轨分组）只保留最新一条非事件在跑轮次，避免乱序写入或残留造成双在跑卡 */
+export function dedupeRunningTurns<T extends TurnView & { topic_key?: string }>(turns: T[]): T[] {
+  const winners = new Map<string, T>();
+  const newer = (cand: T, prev: T): boolean => {
+    if (cand.seq !== prev.seq) return cand.seq > prev.seq;
+    const cv: number = cand.ver ?? 0;
+    const pv: number = prev.ver ?? 0;
+    if (cv !== pv) return cv > pv;
+    const cs: number = cand.started_at ?? 0;
+    const ps: number = prev.started_at ?? 0;
+    if (cs !== ps) return cs > ps;
+    return cand.key > prev.key;
+  };
+  for (const t of turns) {
+    if (t.role === 'event' || t.status !== 'running') continue;
+    const gk = `${typeof t.topic_key === 'string' && t.topic_key ? t.topic_key : '__single__'}::${t.track ?? 0}`;
+    const prev: T | undefined = winners.get(gk);
+    if (!prev || newer(t, prev)) winners.set(gk, t);
+  }
+  if (!winners.size) return turns;
+  const keep = new Set<string>(Array.from(winners.values()).map((t: T) => t.key));
+  return turns.filter((t: T) => t.role === 'event' || t.status !== 'running' || keep.has(t.key));
+}
+
 export function turnView(r: TurnRow): TurnView {
   const d: Record<string, unknown> = obj(r.data);
   const ver: number = verOf(r.ver);
@@ -500,7 +530,7 @@ export function turnView(r: TurnRow): TurnView {
     role: r.role,
     status: r.status,
     body: r.body,
-    job_id: str(d.job_id) || null,
+    job_id: jobIdOf(d.job_id),
     started_at: typeof d.started_at === 'number' ? d.started_at : null,
     ended_at: typeof d.ended_at === 'number' ? d.ended_at : null,
     artifacts: artifactsOf(d.artifacts),
@@ -857,7 +887,7 @@ export class SnapshotReads {
     if (hasMore) rows = rows.filter((r: TurnRow) => r.seq !== seqs[0]);
     return {
       topic: { ...snapTopic(head), workspace: extra?.workspace ?? '', project_title: extra?.project_title ?? null },
-      turns: rows.map((r: TurnRow) => turnView(r)),
+      turns: dedupeRunningTurns(rows.map((r: TurnRow) => turnView(r))),
       ...(before === null ? { cursor: new Date(asRows<{ c: string | Date }>(cursorRes)[0]?.c ?? Date.now()).toISOString() } : {}),
       question: q ? questionView(q) : null,
       outbox,

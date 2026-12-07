@@ -60,6 +60,7 @@ PROGRESS_NOTE_TITLE = "进展说明"
 # On-demand full step fetch (data contract v70 ``steps_fetch``): bounded for ack transport safety while fitting multi-hour turns.
 FULL_STEPS_MAX = 3000
 FULL_STEPS_BYTES = 1_500_000
+ACK_DATA_SAFE_BYTES = 1_900_000
 FULL_NOTES_MAX = 400
 FULL_NOTES_BYTES = 250_000
 RUNNING_STEP = 10  # Seconds: the 用时 of a running turn moves by this much.
@@ -96,34 +97,116 @@ def step_kind(title) -> str:
     return STEP_KINDS.get(title) or ("think" if "思考" in title else "other")
 
 
-def _all_steps(snapshot) -> list:
-    """All steps of the snapshot's main task, oldest first (notes omitted, subtasks folded into one row each)."""
+def _step_entries(snapshot) -> tuple[list, float | None]:
+    """Filtered (key, step, agent_or_none) entries of the snapshot's main task, oldest first."""
     snapshot = snapshot if isinstance(snapshot, dict) else {}
     steps = snapshot.get("steps")
     if not isinstance(steps, dict):
-        return []
+        return [], None
     agents = snapshot.get("agents") if isinstance(snapshot.get("agents"), dict) else {}
     ended = snapshot.get("ended_at") if isinstance(snapshot.get("ended_at"), (int, float)) else None
     order = [key for key in (snapshot.get("step_order") or list(steps)) if key in steps]
-    out = []
+    picked = []
     for key in order:
         step = steps[key]
         if not isinstance(step, dict) or ("agent-" + str(key)) in steps:
             continue
         agent = agents.get(str(key)[len("agent-"):]) if str(key).startswith("agent-") else None
         if isinstance(agent, dict):
-            out.append(agent_step(key, step, agent, ended))
+            picked.append((key, step, agent))
             continue
         if step.get("status") == "note":
             continue
-        out.append(step_row(key, step))
-    return out
+        picked.append((key, step, None))
+    return picked, ended
+
+
+def _all_steps(snapshot) -> list:
+    """All steps of the snapshot's main task, oldest first (notes omitted, subtasks folded into one row each)."""
+    picked, ended = _step_entries(snapshot)
+    return [agent_step(key, step, agent, ended) if agent is not None else step_row(key, step)
+            for key, step, agent in picked]
+
+
+def _tail_steps(snapshot, max_steps: int) -> tuple[list, int]:
+    """(newest max_steps shaped rows, true total step count) without shaping dropped head steps."""
+    picked, ended = _step_entries(snapshot)
+    total = len(picked)
+    tail = picked[-max(1, int(max_steps)):] if total else []
+    rows = [agent_step(key, step, agent, ended) if agent is not None else step_row(key, step)
+            for key, step, agent in tail]
+    return rows, total
+
+
+def _window_meta(total: int, kept: int, reason: str) -> tuple[dict, str]:
+    """Window bounds and plain-Chinese truncation notice for steps_fetch."""
+    omitted = max(0, total - kept)
+    start = max(1, total - kept + 1) if kept > 0 else 0
+    end = total if kept > 0 else 0
+    window = {"start": start, "end": end, "kept": kept, "omitted": omitted, "reason": reason}
+    if reason == "max_bytes":
+        if kept <= 0:
+            notice = f"步骤数据超过体积上限，已省略全部 {total:,} 步明细"
+        elif omitted <= 0:
+            notice = f"步骤明细超过体积上限，已压缩保留最近 {kept:,} 步（共 {total:,} 步）"
+        else:
+            notice = f"步骤数据超过体积上限，已截断至最近 {kept:,} 步（共 {total:,} 步，省略前面 {omitted:,} 步）"
+    else:
+        notice = f"步骤较多（共 {total:,} 步），当前仅展示最近 {kept:,} 步（省略前面 {omitted:,} 步）"
+    return window, notice
+
+
+def _json_bytes(obj) -> int:
+    return len(json.dumps(obj, ensure_ascii=False).encode("utf-8"))
+
+
+def _pack_process(rows: list, total: int, notes: list, budget: int, clipped_by_count: bool, forced_bytes: bool = False) -> dict:
+    """Pack newest steps and progress notes strictly within ``budget`` UTF-8 bytes with window metadata when clipped."""
+    cur_notes = list(notes)
+    notes_cap = max(512, budget // 4)
+    while cur_notes and _json_bytes(cur_notes) > notes_cap:
+        cur_notes.pop(0)
+
+    def build(cur_steps: list, note_list: list, reason: str) -> dict:
+        complete = (len(cur_steps) == total) and not clipped_by_count and not forced_bytes
+        out = {"steps": cur_steps, "total_steps": total, "complete": complete}
+        if note_list:
+            out["progress_notes"] = note_list
+        if not complete:
+            window, notice = _window_meta(total, len(cur_steps), reason)
+            out["window"] = window
+            out["notice"] = notice
+        return out
+
+    init_reason = "max_bytes" if forced_bytes else ("max_steps" if clipped_by_count else "max_bytes")
+    candidate = build(rows, cur_notes, init_reason)
+    if _json_bytes(candidate) <= budget:
+        return candidate
+
+    lo, hi = 0, len(rows)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if _json_bytes(build(rows[-mid:], cur_notes, "max_bytes")) <= budget:
+            lo = mid
+        else:
+            hi = mid - 1
+    kept_steps = rows[-lo:] if lo > 0 else []
+    if not kept_steps and rows:
+        slim = {k: v for k, v in rows[-1].items() if k != "detail"}
+        while cur_notes and _json_bytes(build([slim], cur_notes, "max_bytes")) > budget:
+            cur_notes.pop(0)
+        if _json_bytes(build([slim], cur_notes, "max_bytes")) <= budget:
+            kept_steps = [slim]
+    result = build(kept_steps, cur_notes, "max_bytes")
+    while cur_notes and _json_bytes(result) > budget:
+        cur_notes.pop(0)
+        result = build(kept_steps, cur_notes, "max_bytes")
+    return result
 
 
 def steps_with_total(snapshot) -> tuple[list, int]:
     """(newest STEPS_KEPT steps, true total step count before truncation)."""
-    rows = _all_steps(snapshot)
-    return rows[-STEPS_KEPT:], len(rows)
+    return _tail_steps(snapshot, STEPS_KEPT)
 
 
 def steps_of(snapshot) -> list:
@@ -133,7 +216,7 @@ def steps_of(snapshot) -> list:
     subtask's own words (``agent_words``) and its end from the agent's state; the ``分配子任务`` call that started it is left
     out, as it is the same subtask (one started in the background ends that call in a tenth of a second), not
     子任务：子任务 at 0 and 分配子任务：Agent at 0.1 s."""
-    return _all_steps(snapshot)[-STEPS_KEPT:]
+    return _tail_steps(snapshot, STEPS_KEPT)[0]
 
 
 def progress_notes_of(snapshot, max_items=PROGRESS_NOTES_KEPT, max_bytes=PROGRESS_NOTES_BYTES) -> list:
@@ -178,25 +261,24 @@ def progress_notes_of(snapshot, max_items=PROGRESS_NOTES_KEPT, max_bytes=PROGRES
 
 def full_process(snapshot, max_steps=FULL_STEPS_MAX, max_bytes=FULL_STEPS_BYTES) -> dict:
     """Full steps and progress notes for on-demand ``steps_fetch`` (data contract v70), bounded to fit one ack."""
-    rows = _all_steps(snapshot)
-    total = len(rows)
-    budget = max(64_000, int(max_bytes))
+    limit_steps = max(1, int(max_steps))
+    budget = max(4_096, min(int(max_bytes), ACK_DATA_SAFE_BYTES))
+    rows, total = _tail_steps(snapshot, limit_steps)
     notes = progress_notes_of(snapshot, max_items=FULL_NOTES_MAX, max_bytes=min(FULL_NOTES_BYTES, budget // 4))
-    notes_bytes = len(json.dumps(notes, ensure_ascii=False).encode("utf-8")) if notes else 0
-    step_budget = max(32_000, budget - notes_bytes - 4096)
-    kept = []
-    used = 0
-    for row in reversed(rows[-max(1, int(max_steps)):]):
-        size = len(json.dumps(row, ensure_ascii=False).encode("utf-8")) + 2
-        if kept and used + size > step_budget:
-            break
-        kept.append(row)
-        used += size
-    kept.reverse()
-    out = {"steps": kept, "total_steps": total, "complete": len(kept) == total}
-    if notes:
-        out["progress_notes"] = notes
-    return out
+    return _pack_process(rows, total, notes, budget, clipped_by_count=(total > len(rows)))
+
+
+def shrink_full_process(data, max_bytes: int) -> dict | None:
+    """Tighten an already-built ``full_process`` payload after a 413 response; None when it cannot fit."""
+    if not isinstance(data, dict) or not isinstance(data.get("steps"), list):
+        return None
+    budget = max(4_096, min(int(max_bytes), ACK_DATA_SAFE_BYTES))
+    rows = list(data["steps"])
+    raw_total = data.get("total_steps")
+    total = max(len(rows), int(raw_total) if isinstance(raw_total, int) and not isinstance(raw_total, bool) else len(rows))
+    notes = list(data["progress_notes"]) if isinstance(data.get("progress_notes"), list) else []
+    packed = _pack_process(rows, total, notes, budget, clipped_by_count=(total > len(rows)), forced_bytes=True)
+    return packed if _json_bytes(packed) <= budget else None
 
 
 def plain_words(text) -> str:

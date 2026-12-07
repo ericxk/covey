@@ -7,8 +7,19 @@ import { ROOM_LIMIT_MAX, type CollabView, type OutboxView, type RoomResponse, ty
 import { collabOf } from '@shared/collab';
 import type { Executes } from './workbench.guard';
 import { OUT_PAYLOAD } from './workbench.outbox';
-import { tombstonesOf, turnView, type PageOptions, type TurnRow } from './workbench.snapshot';
+import { dedupeRunningTurns, tombstonesOf, turnView, type PageOptions, type TurnRow } from './workbench.snapshot';
 import { asRows, jsonRows, missingColumn, missingTable, str } from './workbench.util';
+
+/** 大厅与专项负责人响应扩展：补充未过滤真实最大序号 last_seq（及大厅各关键话题 last_seqs） */
+export interface ServerRoomResponse extends RoomResponse {
+  last_seq?: number;
+  last_seqs?: Record<string, number>;
+}
+
+/** 负责人话题集合：兼容 topics.kind = 'lead' 与 projects.lead_topic_key 任一先同步落库 */
+const LEAD_TOPIC_KEYS: Frag = sql.raw(
+  `(select key from topics where data->>'kind' = 'lead' union select data->>'lead_topic_key' as key from projects where coalesce(data->>'lead_topic_key', '') <> '')`,
+);
 
 /** K3：大厅只带 before 不带 limit 时一页多少条 */
 const ROOM_PAGE = 40;
@@ -92,7 +103,7 @@ function collabIn(keys: string[]): Frag {
 /** 专项页的负责人对话取哪些行：保留普通对话、负责人调度行（wake）和转交管家回执行（handover，兼容旧库未带 handover 字段的已落盘回执）；
  * 仍过滤掉“派出了”“做完了”等内部事件行 */
 const LEAD_ROW: Frag = sql.raw(
-  `(u.role <> 'event' or jsonb_typeof(u.data->'wake') = 'object' or jsonb_typeof(u.data->'handover') = 'object' or u.body like '↩ %' or u.body like '⏳ %' or u.body like '↪ %' or u.body like '⚠️ %' or u.body like '⚠ %')`,
+  `(u.role <> 'event' or coalesce(jsonb_typeof(u.data->'wake'), '') = 'object' or coalesce(jsonb_typeof(u.data->'handover'), '') = 'object' or u.body like '↩ %' or u.body like '⏳ %' or u.body like '↪ %' or u.body like '⚠️ %' or u.body like '⚠ %')`,
 );
 
 /** 大厅的读：门面类（workbench.query.service.ts）转过来 */
@@ -112,7 +123,7 @@ export class RoomReads {
    * 发到私聊的话题结论只看 relayed_at 是数的行（部分索引 idx_turns_relayed 只收这些，增量取时不再整表扫）。
    * project（T1144）：专项页的负责人对话，只取这个专项的那部分（RoomScope）：管家只取交给这位负责人的那几轮，负责人只取它自己
    * （不带事件行，页面也不画；v68 的负责人调度那一行除外，LEAD_ROW），话题结论只取专项里的话题，发件、协作也只留这几位的；分页和增量都只在这部分里算，没带 limit、before 也按分页取 */
-  async room(after: string | null, page: PageOptions = {}, project: string | null = null): Promise<RoomResponse> {
+  async room(after: string | null, page: PageOptions = {}, project: string | null = null): Promise<ServerRoomResponse> {
     const since = after && !Number.isNaN(Date.parse(after)) ? new Date(after).toISOString() : null;
     const [butlerRes, scope] = await Promise.all([
       this.db.execute(sql`select key from topics where data->>'kind' = 'butler' order by updated_at desc limit 1`),
@@ -126,7 +137,7 @@ export class RoomReads {
     const collabWhere: Frag[] = [...(since ? [sql`_updated_at > ${since}::timestamptz`] : []), ...(scope ? [collabIn(keys)] : [])];
     const delKeys: string[] = scope ? [...(butler ? [butler] : []), ...keys] : [];
     const delWhere: Frag = scope ? sql` and ${inKeys(sql`topic_key`, delKeys)}` : sql``;
-    const runQueries = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, unknown, unknown]> => {
+    const runQueries = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, unknown, unknown, unknown]> => {
       const cols = withVer
         ? sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u.ver, u._updated_at as at`
         : sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at`;
@@ -142,13 +153,16 @@ export class RoomReads {
         }
         return this.db.execute(sql`select * from (select ${cols} from turns u where u.topic_key = ${butler} ${fresh} order by ${seqOrder} limit ${ROOM_BUTLER}) x`);
       };
+      const filteredEvSql = this.filteredEventsSql(scope, withVer, since);
       return Promise.all([
         butlerTurns(),
         scope
-          ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
-              order by u.seq desc, u.key desc limit ${ROOM_LEAD}`)
+          ? (scope.lead
+              ? this.db.execute(sql`select ${cols} from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW} ${fresh}
+                  order by u.seq desc, u.key desc limit ${ROOM_LEAD}`)
+              : Promise.resolve([]))
           : this.db.execute(sql`select * from (select ${cols}, row_number() over (partition by u.topic_key order by u.seq desc, u.key desc) as rn
-              from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') and u.role <> 'event' ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
+              from turns u where u.topic_key in ${LEAD_TOPIC_KEYS} and u.role <> 'event' ${fresh}) x where x.rn <= ${ROOM_LEAD}`),
         this.db.execute(sql`select ${cols} from turns u
             where ${RELAYED}${scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``} ${fresh} order by ${RELAYED_AT} desc, u.key desc limit ${ROOM_RELAYED}`),
         this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
@@ -174,6 +188,7 @@ export class RoomReads {
                 throw e;
               })
           : Promise.resolve([]),
+        filteredEvSql ? this.db.execute(filteredEvSql) : Promise.resolve([]),
       ]);
     };
     let mine: unknown;
@@ -182,16 +197,19 @@ export class RoomReads {
     let outRes: unknown;
     let collabRes: unknown;
     let delRes: unknown;
+    let filteredRes: unknown;
+    const seqPromise = this.readLastSeqs(butler, scope);
     try {
-      [mine, leads, relayed, outRes, collabRes, delRes] = await runQueries(!this.noVerColumn);
+      [mine, leads, relayed, outRes, collabRes, delRes, filteredRes] = await runQueries(!this.noVerColumn);
     } catch (e: unknown) {
       if (!this.noVerColumn && missingColumn(e)) {
         this.noVerColumn = true;
-        [mine, leads, relayed, outRes, collabRes, delRes] = await runQueries(false);
+        [mine, leads, relayed, outRes, collabRes, delRes, filteredRes] = await runQueries(false);
       } else {
         throw e;
       }
     }
+    const { lastSeq, lastSeqs } = await seqPromise;
     const rows: RoomRow[] = [...asRows<RoomRow>(mine), ...asRows<RoomRow>(leads), ...asRows<RoomRow>(relayed)];
     const { turns, cursor: turnCursor } = this.roomTurns(rows, since);
     let cursor: string | null = turnCursor;
@@ -207,7 +225,13 @@ export class RoomReads {
       const at: string = new Date(r.at).toISOString();
       if (!cursor || at > cursor) cursor = at;
     }
-    const deleted: SyncTombstone[] = tombstonesOf(delRows);
+    const filteredRows = asRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(filteredRes);
+    for (const r of filteredRows) {
+      const at: string = new Date(r.at).toISOString();
+      if (!cursor || at > cursor) cursor = at;
+    }
+    const visibleKeys = new Set<string>(turns.map((t: TurnView) => t.key));
+    const deleted: SyncTombstone[] = this.mergeDeleted(tombstonesOf(delRows), tombstonesOf(filteredRows), visibleKeys);
     return {
       butler_key: butler,
       turns,
@@ -215,14 +239,82 @@ export class RoomReads {
       cursor,
       ...(collabs.length ? { collabs } : {}),
       ...(deleted.length ? { deleted } : {}),
+      ...(lastSeq !== undefined ? { last_seq: lastSeq } : {}),
+      ...(Object.keys(lastSeqs).length ? { last_seqs: lastSeqs } : {}),
     };
   }
 
-  /** 大厅的行 → TurnView（带 topic_key），按 key 去重；cursor 是这些行里最晚的 _updated_at（没有行就是 start） */
+  /** 查询当前范围内未过滤的真实最大序号，保证遇 member_end 等过滤事件时前端水位依然连续推进 */
+  private async readLastSeqs(
+    butler: string | null,
+    scope: RoomScope | null,
+  ): Promise<{ lastSeq?: number; lastSeqs: Record<string, number> }> {
+    const turnFilter: Frag = scope
+      ? (scope.lead ? sql`topic_key = ${scope.lead}` : sql`false`)
+      : sql`(topic_key = ${butler ?? ''} or topic_key in ${LEAD_TOPIC_KEYS})`;
+    const topicFilter: Frag = scope
+      ? (scope.lead ? sql`key = ${scope.lead}` : sql`false`)
+      : sql`(key = ${butler ?? ''} or key in ${LEAD_TOPIC_KEYS})`;
+    const [turnRes, topicRes] = await Promise.all([
+      this.db.execute(sql`select topic_key, max(seq)::int as max_seq from turns where ${turnFilter} group by topic_key`),
+      this.db.execute(sql`select key as topic_key,
+          case when jsonb_typeof(data->'last_seq') = 'number' then (data->>'last_seq')::int end as last_seq
+        from topics where ${topicFilter}`),
+    ]);
+    const map: Record<string, number> = {};
+    const bump = (tk: string, val: unknown): void => {
+      if (!tk) return;
+      const n: number = typeof val === 'number' ? val : Number(val);
+      if (!Number.isInteger(n) || n < 0) return;
+      if (map[tk] === undefined || n > map[tk]) map[tk] = n;
+    };
+    for (const r of asRows<{ topic_key: string; max_seq: number | string | null }>(turnRes)) bump(str(r.topic_key), r.max_seq);
+    for (const r of asRows<{ topic_key: string; last_seq: number | string | null }>(topicRes)) bump(str(r.topic_key), r.last_seq);
+    let lastSeq: number | undefined;
+    if (scope) {
+      if (scope.lead && map[scope.lead] !== undefined) lastSeq = map[scope.lead];
+    } else if (butler && map[butler] !== undefined) {
+      lastSeq = map[butler];
+    } else {
+      const vals: number[] = Object.values(map);
+      if (vals.length) lastSeq = Math.max(...vals);
+    }
+    return { ...(lastSeq !== undefined ? { lastSeq } : {}), lastSeqs: map };
+  }
+
+  /** 被时间线过滤掉的事件行（如子话题完成回执覆写了旧在跑序号）：用于推进游标并经 deleted 下发清退信号 */
+  private filteredEventsSql(scope: RoomScope | null, withVer: boolean, since: string | null): Frag | null {
+    const verExpr: Frag = withVer ? sql`u.ver` : sql`0::bigint as ver`;
+    const timeWhere: Frag = since
+      ? sql` and u._updated_at > ${since}::timestamptz`
+      : sql` and u._updated_at > now() - interval '24 hours'`;
+    if (scope) {
+      if (!scope.lead) return null;
+      return sql`select 'turn'::text as type, u.key, u.topic_key, ${verExpr}, u._updated_at as at from turns u
+        where u.topic_key = ${scope.lead} and not coalesce(${LEAD_ROW}, false)${timeWhere}
+        order by u._updated_at desc, u.key asc limit 200`;
+    }
+    return sql`select 'turn'::text as type, u.key, u.topic_key, ${verExpr}, u._updated_at as at from turns u
+      where u.topic_key in ${LEAD_TOPIC_KEYS} and u.role = 'event'${timeWhere}
+      order by u._updated_at desc, u.key asc limit 200`;
+  }
+
+  /** 合并显式删除墓碑与过滤事件清退信号，跳过本次可见返回键并按 key 保留较大 ver */
+  private mergeDeleted(existing: SyncTombstone[], extra: SyncTombstone[], visibleKeys: ReadonlySet<string>): SyncTombstone[] {
+    const byKey = new Map<string, SyncTombstone>();
+    for (const d of [...existing, ...extra]) {
+      if (visibleKeys.has(d.key)) continue;
+      const prev: SyncTombstone | undefined = byKey.get(d.key);
+      if (!prev || d.ver >= prev.ver) byKey.set(d.key, d);
+    }
+    return [...byKey.values()];
+  }
+
+  /** 大厅的行 → TurnView（带 topic_key），按 key 去重并做单活去重；cursor 是这些行里最晚的 _updated_at（没有行就是 start） */
   private roomTurns(rows: RoomRow[], start: string | null): { turns: TurnView[]; cursor: string | null } {
     let cursor: string | null = start;
     const seen = new Set<string>();
-    const turns: TurnView[] = [];
+    const turns: (TurnView & { topic_key: string })[] = [];
     for (const r of rows) {
       const at: string = new Date(r.at).toISOString();
       if (!cursor || at > cursor) cursor = at;
@@ -230,16 +322,16 @@ export class RoomReads {
       seen.add(r.key);
       turns.push({ ...turnView(r), topic_key: r.topic_key });
     }
-    return { turns, cursor };
+    return { turns: dedupeRunningTurns(turns), cursor };
   }
 
   /**
    * K3：大厅按一条时间线分页。先只取 key 和时刻（三类各取 limit+1 条候选，合起来按时刻倒序取 limit+1），再按 key 取这几行的全部列：
-   * 不把几百行的正文和执行轨迹读出来再扔掉。第一页（不带 before）照旧带最近 40 条发件、40 条协作和 cursor（这一页行里最晚的
-   * _updated_at，之后照旧带 after 增量取）；往前翻的页（带 before）只带比 before 早的发件，cursor 是 null（不推进游标）。
+   * 不把几百行的正文和执行轨迹读出来再扔掉。第一页（不带 before）保底并入当前在跑的管家/负责人轮次，同时带最近 40 条发件、40 条协作、
+   * 未过滤最大序号 last_seq / last_seqs 与 cursor（这一页与过滤事件里最晚的 _updated_at）；往前翻的页（带 before）只带比 before 早的发件，cursor 是 null。
    * scope（T1144）：专项页的负责人对话，三类都只取这个专项的那部分（见 room），一页 n 条全是它的。
    */
-  private async roomPage(butler: string | null, page: PageOptions, scope: RoomScope | null = null): Promise<RoomResponse> {
+  private async roomPage(butler: string | null, page: PageOptions, scope: RoomScope | null = null): Promise<ServerRoomResponse> {
     const n: number = Math.min(Math.max(Math.floor(page.limit ?? ROOM_PAGE), 1), ROOM_LIMIT_MAX);
     const before: number | null = typeof page.before === 'number' && Number.isFinite(page.before) && page.before >= 0 && page.before < 1e11 ? page.before : null;
     const older = before === null ? sql`` : sql` and ${ROOM_AT} < ${before}`;
@@ -251,7 +343,7 @@ export class RoomReads {
         parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${butler ?? ''}${olderThan}${at} order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
         parts.push(sql`(select x.key, x.room_at from (select u.key, ${ROOM_AT} as room_at,
             row_number() over (partition by u.topic_key order by ${ROOM_AT} desc, u.key desc) as rn
-          from turns u where u.topic_key in (select key from topics where data->>'kind' = 'lead') and u.role <> 'event'${olderThan}${at}) x where x.rn <= ${cap})`);
+          from turns u where u.topic_key in ${LEAD_TOPIC_KEYS} and u.role <> 'event'${olderThan}${at}) x where x.rn <= ${cap})`);
       } else {
         // 管家交给这位负责人的那几轮：你说的那句和回答各按自己的时刻排（往前翻的起点是页面上最早那条的时刻，配对的那句不能比它早还不算进这一页）
         if (butler && scope.lead) {
@@ -259,8 +351,10 @@ export class RoomReads {
             select u.key, ${ROOM_AT} as room_at from ${BUTLER_TO_LEAD_FROM} where true${olderThan}${at}
             order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
         }
-        parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW}${olderThan}${at}
-          order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
+        if (scope.lead) {
+          parts.push(sql`(select u.key, ${ROOM_AT} as room_at from turns u where u.topic_key = ${scope.lead} and ${LEAD_ROW}${olderThan}${at}
+            order by ${ROOM_AT} desc, u.key desc limit ${cap})`);
+        }
       }
       const mine: Frag = scope ? sql` and ${inKeys(sql`u.topic_key`, scope.topics)}` : sql``;
       parts.push(sql`(select u.key, ${RELAYED_AT} as room_at from turns u where ${RELAYED}${mine}${olderRelayed}${at} order by ${RELAYED_AT} desc, u.key desc limit ${cap})`);
@@ -291,31 +385,81 @@ export class RoomReads {
         }
       }
     }
+    // 首屏（不带 before）保底并入当前仍在跑的管家/负责人轮次，避免较早开工的负责人被大厅新消息挤出首屏
+    if (before === null) {
+      const liveRes = scope
+        ? (scope.lead
+            ? await this.db.execute(sql`select u.key from turns u
+                where u.topic_key = ${scope.lead} and u.role <> 'event' and u.status = 'running'
+                order by u.seq desc, u.key desc limit 20`)
+            : [])
+        : await this.db.execute(sql`select u.key from turns u
+            where (u.topic_key = ${butler ?? ''} or u.topic_key in ${LEAD_TOPIC_KEYS})
+              and u.role <> 'event' and u.status = 'running'
+            order by u.seq desc, u.key desc limit 40`);
+      const takeSet = new Set<string>(take);
+      for (const r of asRows<{ key: string }>(liveRes)) {
+        const k: string = str(r.key);
+        if (k && !takeSet.has(k)) {
+          takeSet.add(k);
+          take.push(k);
+        }
+      }
+    }
     const outOlder = before === null ? sql`` : sql` and _created_at < to_timestamp(${before})`;
     const keys: string[] = scope ? scopeKeys(scope) : [];
-    const fetchRows = async (withVer: boolean): Promise<unknown> => {
-      if (!take.length) return [];
+    const delKeys: string[] = scope ? [...(butler ? [butler] : []), ...keys] : [];
+    const delWhere: Frag = scope ? sql` and ${inKeys(sql`topic_key`, delKeys)}` : sql``;
+    const fetchPage = (withVer: boolean): Promise<[unknown, unknown, unknown, unknown, unknown]> => {
       const cols = withVer
         ? sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u.ver, u._updated_at as at`
         : sql`u.topic_key, u.key, u.seq, u.role, u.status, u.body, u.data, u._updated_at as at`;
-      return this.db.execute(sql`select ${cols} from turns u where u.key in (${keyList(take)})`);
+      const filteredEvSql = before === null ? this.filteredEventsSql(scope, withVer, null) : null;
+      return Promise.all([
+        take.length ? this.db.execute(sql`select ${cols} from turns u where u.key in (${keyList(take)})`) : Promise.resolve([]),
+        this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
+            from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${scope ? sql` and ${inKeys(sql`topic_key`, keys)}` : sql``}${outOlder}
+            order by seq desc limit ${before === null ? 40 : n}`),
+        before === null
+          ? this.db.execute(sql`select key, data, _updated_at as at from collabs${scope ? sql` where ${collabIn(keys)}` : sql``} order by updated_at desc limit 40`)
+              .catch((e: unknown) => { if (missingTable(e)) return []; throw e; })
+          : Promise.resolve([]),
+        before === null && !this.noTombstoneTable && withVer
+          ? this.db.execute(sql`select entity_type as type, entity_key as key, topic_key, ver, deleted_at as at from sync_tombstones
+              where entity_type = 'turn' and deleted_at > now() - interval '24 hours'${delWhere}
+              order by ver desc, entity_key asc limit 200`)
+              .catch((e: unknown) => {
+                if (missingTable(e)) {
+                  this.noTombstoneTable = true;
+                  return [];
+                }
+                if (missingColumn(e)) {
+                  this.noVerColumn = true;
+                  return [];
+                }
+                throw e;
+              })
+          : Promise.resolve([]),
+        filteredEvSql ? this.db.execute(filteredEvSql) : Promise.resolve([]),
+      ]);
     };
-    const [rowRes, outRes, collabRes] = await Promise.all([
-      fetchRows(!this.noVerColumn).catch((e: unknown) => {
-        if (!this.noVerColumn && missingColumn(e)) {
-          this.noVerColumn = true;
-          return fetchRows(false);
-        }
+    const seqPromise = before === null ? this.readLastSeqs(butler, scope) : Promise.resolve({ lastSeq: undefined, lastSeqs: {} as Record<string, number> });
+    let rowRes: unknown;
+    let outRes: unknown;
+    let collabRes: unknown;
+    let delRes: unknown;
+    let filteredRes: unknown;
+    try {
+      [rowRes, outRes, collabRes, delRes, filteredRes] = await fetchPage(!this.noVerColumn);
+    } catch (e: unknown) {
+      if (!this.noVerColumn && missingColumn(e)) {
+        this.noVerColumn = true;
+        [rowRes, outRes, collabRes, delRes, filteredRes] = await fetchPage(false);
+      } else {
         throw e;
-      }),
-      this.db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message, _created_at as created_at
-          from outbox where kind = 'say' and (payload->>'room' = 'true' or topic_key = ${butler ?? ''})${scope ? sql` and ${inKeys(sql`topic_key`, keys)}` : sql``}${outOlder}
-          order by seq desc limit ${before === null ? 40 : n}`),
-      before === null
-        ? this.db.execute(sql`select key, data, _updated_at as at from collabs${scope ? sql` where ${collabIn(keys)}` : sql``} order by updated_at desc limit 40`)
-            .catch((e: unknown) => { if (missingTable(e)) return []; throw e; })
-        : Promise.resolve([]),
-    ]);
+      }
+    }
+    const { lastSeq, lastSeqs } = await seqPromise;
     const order = new Map<string, number>(take.map((k: string, i: number) => [k, i]));
     const rows: RoomRow[] = asRows<RoomRow>(rowRes).sort((a: RoomRow, b: RoomRow) => (order.get(a.key) ?? 0) - (order.get(b.key) ?? 0));
     const { turns, cursor: turnCursor } = this.roomTurns(rows, null);
@@ -327,7 +471,28 @@ export class RoomReads {
       const c: CollabView | null = collabOf(r.key, r.data);
       if (c) collabs.push(c);
     }
-    return { butler_key: butler, turns, outbox: asRows<OutboxView>(outRes), cursor, ...(collabs.length ? { collabs } : {}), has_more: hasMore };
+    let deleted: SyncTombstone[] = [];
+    if (before === null) {
+      const delRows = asRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(delRes);
+      const filteredRows = asRows<{ type: string; key: string; topic_key: string | null; ver: number | string; at: string | Date }>(filteredRes);
+      for (const r of [...delRows, ...filteredRows]) {
+        const at: string = new Date(r.at).toISOString();
+        if (!cursor || at > cursor) cursor = at;
+      }
+      const visibleKeys = new Set<string>(turns.map((t: TurnView) => t.key));
+      deleted = this.mergeDeleted(tombstonesOf(delRows), tombstonesOf(filteredRows), visibleKeys);
+    }
+    return {
+      butler_key: butler,
+      turns,
+      outbox: asRows<OutboxView>(outRes),
+      cursor,
+      ...(collabs.length ? { collabs } : {}),
+      ...(deleted.length ? { deleted } : {}),
+      ...(before === null && lastSeq !== undefined ? { last_seq: lastSeq } : {}),
+      ...(before === null && Object.keys(lastSeqs).length ? { last_seqs: lastSeqs } : {}),
+      has_more: hasMore,
+    };
   }
 
   /** T1144：专项页负责人对话的范围：负责人（专项条目的 lead_topic_key）和专项里的普通话题。没有这个专项时两样都空，页面只画快照合成的那几行 */

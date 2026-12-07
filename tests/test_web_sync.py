@@ -2206,6 +2206,140 @@ class ExtrasTest(WebCase):
         self.assertLess(len(capped["steps"]), 120)
         self.assertEqual(capped["steps"][-1]["id"], "h119")
 
+    def test_steps_fetch_over_3000_steps_large_payload_lead_fallback_and_413_guard(self):
+        from covey.core import projects
+        from covey.core.trace_store import save_trace, trace_path
+
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        # 1. Over 3000 steps: returns newest 3000 steps with explicit window metadata and readable notice.
+        many_steps = {
+            f"s{i}": {"title": "读取文件", "detail": f"src/mod_{i}.py", "status": "done", "started": T0 + i, "ended": T0 + i + 0.2}
+            for i in range(3450)
+        }
+        many_snap = {"steps": many_steps, "step_order": [f"s{i}" for i in range(3450)], "started_at": T0}
+        res_3k = web_turns.full_process(many_snap)
+        self.assertFalse(res_3k["complete"])
+        self.assertEqual((len(res_3k["steps"]), res_3k["total_steps"]), (web_turns.FULL_STEPS_MAX, 3450))
+        self.assertEqual((res_3k["steps"][0]["id"], res_3k["steps"][-1]["id"]), ("s450", "s3449"))
+        self.assertEqual(
+            res_3k.get("window"),
+            {"start": 451, "end": 3450, "kept": 3000, "omitted": 450, "reason": "max_steps"},
+        )
+        self.assertIn("3,000", res_3k.get("notice", ""))
+        self.assertLessEqual(len(json.dumps(res_3k, ensure_ascii=False).encode("utf-8")), web_turns.FULL_STEPS_BYTES)
+
+        # 2. Byte budget truncation strictly bounds total serialized UTF-8 bytes and reports max_bytes window.
+        fat_steps = {
+            f"f{i}": {"title": "执行命令", "detail": "核" * 800, "status": "done", "started": T0 + i, "ended": T0 + i + 0.5}
+            for i in range(220)
+        }
+        fat_notes = {
+            f"n{i}": {"title": "进展说明", "detail": "长进展" * 300, "status": "note", "started": T0 + i * 5}
+            for i in range(30)
+        }
+        fat_snap = {"steps": {**fat_notes, **fat_steps}, "step_order": [*fat_notes.keys(), *(f"f{i}" for i in range(220))], "started_at": T0}
+        res_bytes = web_turns.full_process(fat_snap, max_bytes=40_000)
+        self.assertFalse(res_bytes["complete"])
+        self.assertEqual(res_bytes["total_steps"], 220)
+        self.assertLessEqual(len(json.dumps(res_bytes, ensure_ascii=False).encode("utf-8")), 40_000)
+        self.assertEqual(res_bytes.get("window", {}).get("reason"), "max_bytes")
+        self.assertEqual(res_bytes["window"]["end"], 220)
+        self.assertEqual(res_bytes["window"]["kept"], len(res_bytes["steps"]))
+        self.assertIn("体积上限", res_bytes.get("notice", ""))
+
+        # 3. Project lead steps_fetch succeeds even when lead topic.json lacks chat_id and live.book() returns {}.
+        pid_steps = "aa11bb22cc33"
+        lead_topic = projects.lead_topic_id(CHAT, pid_steps)
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="后端加固专项", goal="完成加固", project_id=pid_steps, now=T0))
+        lead_topic_dir = self.state / "topics" / lead_topic
+        lead_topic_dir.mkdir(parents=True, exist_ok=True)
+        (lead_topic_dir / "topic.json").write_text(json.dumps({"topic_id": lead_topic}), encoding="utf-8")
+        lead_job_key = "k-lead-live"
+        write_job(self.state, lead_job_key, job_id=2601, chat_id=CHAT, topic_id=lead_topic, status="running", timings={"backend_started": T0})
+        save_trace(self.state, lead_job_key, {
+            "steps": {"ls1": {"title": "执行命令", "detail": "pytest tests/test_web_sync.py", "status": "running", "started": T0 + 1}},
+            "step_order": ["ls1"],
+            "started_at": T0,
+        })
+        stem = trace_path(self.state, lead_job_key).stem
+        empty_book = SimpleNamespace(trace=lambda name: {} if name == stem else None)
+        with mock.patch.object(web_ops.live, "book", return_value=empty_book):
+            self.web.op("steps_fetch", 10, "op-sf-lead", lead_topic, job_id="2601")
+            self.sync.inbox_once()
+        lead_ack = self.web.acks[-1]
+        self.assertEqual((lead_ack["op_id"], lead_ack["state"]), ("op-sf-lead", "done"))
+        self.assertEqual(len(lead_ack["data"]["steps"]), 1)
+        self.assertEqual(lead_ack["data"]["steps"][0]["id"], "ls1")
+
+        # 4. HTTP 413 on steps_fetch ack shrinks payload window and retries instead of leaving op stuck in new.
+        save_trace(self.state, lead_job_key, fat_snap)
+        self.web.op("steps_fetch", 11, "op-sf-413", lead_topic, job_id="2601")
+        real_request = self.sync.client.request
+        seen_ack_sizes = []
+
+        def reject_big_ack(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                raw_len = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+                seen_ack_sizes.append(raw_len)
+                if raw_len > 30_000 and any(r.get("data") for r in (body or {}).get("results", ())):
+                    raise WebError("http 413", status=413)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=reject_big_ack):
+            self.sync.inbox_once()
+        self.assertGreaterEqual(len(seen_ack_sizes), 2)
+        self.assertIn("op-sf-413", self.sync.ledger.ops)
+        self.assertTrue(self.sync.ledger.ops["op-sf-413"].get("acked"), "遇 413 后应尽快收敛并完成 ack，不让前端静默等超时")
+        final_413 = self.web.acks[-1]
+        self.assertEqual(final_413["op_id"], "op-sf-413")
+        self.assertIn(final_413["state"], ("done", "failed"))
+        if final_413["state"] == "done":
+            self.assertFalse(final_413["data"]["complete"])
+            self.assertLessEqual(len(json.dumps(final_413["data"], ensure_ascii=False).encode("utf-8")), 30_000)
+        else:
+            self.assertIn("上限", final_413["message"])
+
+    def test_live_turn_carries_stable_job_id_and_single_running_per_topic(self):
+        from covey.core import projects
+        from covey.app.project import project_lead
+
+        pid = "dd44ee55ff66"
+        lead_topic = projects.lead_topic_id(CHAT, pid)
+        projects.create(self.state, projects.new_record(chat_id=CHAT, name="单活专项", goal="验证单活去重", project_id=pid, now=T0))
+        # Running job missing numeric job_id still gets a stable non-empty fallback job_id from key/message_id.
+        write_topic(self.state, topic_id=lead_topic, chat_id=CHAT, project=projects.project_field(pid, projects.LEAD))
+        hist = self.state / "topics" / lead_topic / "history.jsonl"
+        hist.parent.mkdir(parents=True, exist_ok=True)
+        hist.write_text(json.dumps({"role": "user", "content": "继续推进", "time": T0 + 1, "message_id": "m-lead-live"}) + "\n", encoding="utf-8")
+        job_file = self.state / "jobs" / "job-no-num.json"
+        job_file.parent.mkdir(parents=True, exist_ok=True)
+        job_file.write_text(json.dumps({
+            "key": "lead-live-fallback-key",
+            "job_id": "",
+            "chat_id": CHAT,
+            "topic_id": lead_topic,
+            "message_id": "m-lead-live",
+            "status": "running",
+            "updated_at": T0 + 10,
+            "timings": {"backend_started": T0 + 5},
+        }), encoding="utf-8")
+        # Write a member_end receipt into the project inbox so lead_entries produces an event row alongside live_turn.
+        inbox = project_lead.inbox_dir(self.state, pid)
+        inbox.mkdir(parents=True, exist_ok=True)
+        (inbox / "001.json").write_text(json.dumps({
+            "kind": "thread_end",
+            "at": T0 + 6,
+            "text": "T99 的任务 #1 完成：已跑通",
+        }), encoding="utf-8")
+
+        self.sync.push_once(T0 + 20)
+        lead_turns = [item["data"] for item in self.web.items("turn") if item["data"].get("topic_key") == lead_topic]
+        running = [t for t in lead_turns if t.get("status") == "running" and t.get("role") != "event"]
+        self.assertEqual(len(running), 1)
+        self.assertTrue(running[0].get("job_id"), "在跑轮必须稳定携带非空 job_id")
+        topic_item = next(item["data"] for item in self.web.items("topic") if item["key"] == lead_topic)
+        self.assertEqual(topic_item["last_seq"], max(t["seq"] for t in lead_turns))
+
     def test_live_turn_unescapes_committed_notes_and_keeps_newest_within_budget(self):
         from covey.app.web.web_collect import live_notes_body
         from covey.core.text import safe_text

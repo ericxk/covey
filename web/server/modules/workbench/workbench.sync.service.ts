@@ -20,6 +20,7 @@ import {
   type SyncUpsertResponse,
 } from '@shared/api.interface';
 import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
+import { stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
 import { readRev } from './workbench.rev';
 import { wake, waitFor } from './workbench.wake';
 
@@ -47,6 +48,46 @@ interface TombstoneRow {
   entity_key: string;
   topic_key: string | null;
   ver: number;
+}
+
+const STEPS_FETCH_MAX_ACK = 3000;
+
+function turnJobId(d: Record<string, unknown>): string {
+  if (typeof d.job_id === 'number' && Number.isInteger(d.job_id) && d.job_id > 0) return String(d.job_id);
+  return str(d.job_id).trim();
+}
+
+function turnTrackNum(d: Record<string, unknown>): number {
+  return typeof d.track === 'number' && Number.isInteger(d.track) && d.track > 0 ? d.track : 0;
+}
+
+/** 同一批次里同一话题（同轨）若出现多条非事件在跑轮，仅保留最新一条落库 */
+function dedupeRunningBatch(list: SyncItem[]): SyncItem[] {
+  const winners = new Map<string, SyncItem>();
+  const newer = (cand: SyncItem, prev: SyncItem): boolean => {
+    const cv: number = verOf(cand.ver);
+    const pv: number = verOf(prev.ver);
+    if (cv > 0 && pv > 0 && cv !== pv) return cv > pv;
+    const cs: number = num(obj(cand.data).seq);
+    const ps: number = num(obj(prev.data).seq);
+    if (cs !== ps) return cs > ps;
+    return cand.key > prev.key;
+  };
+  for (const it of list) {
+    const d: Record<string, unknown> = obj(it.data);
+    const topicKey: string = str(d.topic_key);
+    if (!topicKey || str(d.role, 'agent') === 'event' || str(d.status, 'done') !== 'running') continue;
+    const gk = `${topicKey}::${turnTrackNum(d)}`;
+    const prev: SyncItem | undefined = winners.get(gk);
+    if (!prev || newer(it, prev)) winners.set(gk, it);
+  }
+  if (!winners.size) return list;
+  const keep = new Set<string>(Array.from(winners.values()).map((it: SyncItem) => it.key));
+  return list.filter((it: SyncItem) => {
+    const d: Record<string, unknown> = obj(it.data);
+    if (!str(d.topic_key) || str(d.role, 'agent') === 'event' || str(d.status, 'done') !== 'running') return true;
+    return keep.has(it.key);
+  });
 }
 
 /** 按字符串绑定并显式转成 PostgreSQL bigint，避免超过 32 位 int4 的真实毫秒级 ver 触发参数溢出 */
@@ -180,10 +221,11 @@ export class WorkbenchSyncService {
 
   /** 一类条目整批写；不行退回逐条（4 条一组并行，同以前） */
   private async writeGroup(type: SyncType, list: SyncItem[]): Promise<number> {
+    const items: SyncItem[] = type === 'turn' ? dedupeRunningBatch(list) : list;
     if (!this.noBatch) {
       for (let attempt = 0; attempt < 3; attempt += 1) {
         try {
-          return await this.batchWrite(type, list);
+          return await this.batchWrite(type, items);
         } catch (e) {
           if (type === 'collab' && missingTable(e)) {
             if (!this.noCollabTable) this.logger.warn('collabs 表还没建：协作条目先跳过（见 collabs.sql）');
@@ -202,14 +244,14 @@ export class WorkbenchSyncService {
           if (e instanceof HttpException) throw e;
           const code: string = String((e as { code?: unknown; cause?: { code?: unknown } })?.code ?? (e as { cause?: { code?: unknown } })?.cause?.code ?? '');
           if (code === '42883' || code === '42601' || code === '0A000') this.noBatch = true;
-          this.logger.warn(`整批写 ${type} ${list.length} 条出错（${code || (e as Error)?.message || e}），这一类改逐条写`);
+          this.logger.warn(`整批写 ${type} ${items.length} 条出错（${code || (e as Error)?.message || e}），这一类改逐条写`);
           break;
         }
       }
     }
     let n = 0;
-    for (let i = 0; i < list.length; i += CHUNK) {
-      const results: number[] = await Promise.all(list.slice(i, i + CHUNK).map((it: SyncItem) => this.upsertOne(it)));
+    for (let i = 0; i < items.length; i += CHUNK) {
+      const results: number[] = await Promise.all(items.slice(i, i + CHUNK).map((it: SyncItem) => this.upsertOne(it)));
       n += results.reduce((a: number, b: number) => a + b, 0);
     }
     return n;
@@ -301,6 +343,9 @@ export class WorkbenchSyncService {
           break;
         default:
           throw new Error(`不整批写 ${type}`);
+      }
+      if (type === 'turn' && written.length) {
+        await this.reconcileRunningTurns(list, new Set<string>(written.map((r: WrittenRow) => r.key)));
       }
       return written.length;
     }
@@ -434,7 +479,135 @@ export class WorkbenchSyncService {
         throw new Error(`不整批写 ${type}`);
     }
     if (written.length) await this.clearTombstones(type, written);
+    if (type === 'turn' && written.length) {
+      await this.reconcileRunningTurns(list, new Set<string>(written.map((r: WrittenRow) => r.key)));
+    }
     return written.length;
+  }
+
+  /**
+   * 写入新轮次后清掉同一话题残余的旧在跑行：
+   * 1）新写入非事件在跑轮时，同一话题同轨只保留最新这一条在跑；
+   * 2）新写入带 job_id 的已结束轮时，清掉同一话题同 job_id 落在旧 seq 上的在跑残余。
+   * 写墓碑时记录被删旧行自己的 ver（不抬高到新轮 ver），既让前端清掉旧缓存，又不拦住同一 key 后续写入的新事件行。
+   */
+  private async reconcileRunningTurns(list: SyncItem[], writtenKeys: ReadonlySet<string>): Promise<void> {
+    if (!writtenKeys.size) return;
+    interface ActiveSpec { topic_key: string; track: number; key: string; ver: number }
+    interface EndedSpec { topic_key: string; job_id: string; key: string; ver: number }
+    const activeByGroup = new Map<string, ActiveSpec>();
+    const activeJobs = new Set<string>();
+    const endedByJob = new Map<string, EndedSpec>();
+    for (const it of list) {
+      if (!writtenKeys.has(it.key)) continue;
+      const d: Record<string, unknown> = obj(it.data);
+      const topicKey: string = str(d.topic_key);
+      if (!topicKey || str(d.role, 'agent') === 'event') continue;
+      const status: string = str(d.status, 'done');
+      const ver: number = verOf(it.ver);
+      const jobId: string = turnJobId(d);
+      if (status === 'running') {
+        const track: number = turnTrackNum(d);
+        activeByGroup.set(`${topicKey}::${track}`, { topic_key: topicKey, track, key: it.key, ver });
+        if (jobId) activeJobs.add(`${topicKey}::${jobId}`);
+      } else if (jobId) {
+        const jk = `${topicKey}::${jobId}`;
+        const prev = endedByJob.get(jk);
+        if (!prev || ver >= prev.ver) endedByJob.set(jk, { topic_key: topicKey, job_id: jobId, key: it.key, ver });
+      }
+    }
+    const actives: ActiveSpec[] = [...activeByGroup.values()];
+    const endeds: EndedSpec[] = [...endedByJob.entries()]
+      .filter(([jk]) => !activeJobs.has(jk))
+      .map(([, spec]) => spec);
+    if (!actives.length && !endeds.length) return;
+    const pruned: TombstoneRow[] = [];
+    const runPrune = async (): Promise<void> => {
+      if (actives.length) {
+        if (!this.noBatch) {
+          const res = await this.db.execute(
+            this.noVerColumn
+              ? sql`delete from turns u
+                  using jsonb_to_recordset(${JSON.stringify(actives)}::jsonb) as x(topic_key text, track integer, key text, ver bigint)
+                  where u.topic_key = x.topic_key and u.key <> x.key and u.role <> 'event' and u.status = 'running'
+                    and coalesce(case when jsonb_typeof(u.data->'track') = 'number' then (u.data->>'track')::int end, 0) = x.track
+                  returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, 0::bigint as ver`
+              : sql`delete from turns u
+                  using jsonb_to_recordset(${JSON.stringify(actives)}::jsonb) as x(topic_key text, track integer, key text, ver bigint)
+                  where u.topic_key = x.topic_key and u.key <> x.key and u.role <> 'event' and u.status = 'running'
+                    and coalesce(case when jsonb_typeof(u.data->'track') = 'number' then (u.data->>'track')::int end, 0) = x.track
+                    and (x.ver = 0 or u.ver <= x.ver)
+                  returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, u.ver as ver`,
+          );
+          pruned.push(...asRows<TombstoneRow>(res));
+        } else {
+          for (const a of actives) {
+            const v = sqlBigInt(a.ver);
+            const res = await this.db.execute(
+              this.noVerColumn
+                ? sql`delete from turns u
+                    where u.topic_key = ${a.topic_key} and u.key <> ${a.key} and u.role <> 'event' and u.status = 'running'
+                      and coalesce(case when jsonb_typeof(u.data->'track') = 'number' then (u.data->>'track')::int end, 0) = ${a.track}
+                    returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, 0::bigint as ver`
+                : sql`delete from turns u
+                    where u.topic_key = ${a.topic_key} and u.key <> ${a.key} and u.role <> 'event' and u.status = 'running'
+                      and coalesce(case when jsonb_typeof(u.data->'track') = 'number' then (u.data->>'track')::int end, 0) = ${a.track}
+                      and (${v} = 0 or u.ver <= ${v})
+                    returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, u.ver as ver`,
+            );
+            pruned.push(...asRows<TombstoneRow>(res));
+          }
+        }
+      }
+      if (endeds.length) {
+        if (!this.noBatch) {
+          const res = await this.db.execute(
+            this.noVerColumn
+              ? sql`delete from turns u
+                  using jsonb_to_recordset(${JSON.stringify(endeds)}::jsonb) as x(topic_key text, job_id text, key text, ver bigint)
+                  where u.topic_key = x.topic_key and u.key <> x.key and u.role <> 'event' and u.status = 'running'
+                    and coalesce(u.data->>'job_id', '') = x.job_id
+                  returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, 0::bigint as ver`
+              : sql`delete from turns u
+                  using jsonb_to_recordset(${JSON.stringify(endeds)}::jsonb) as x(topic_key text, job_id text, key text, ver bigint)
+                  where u.topic_key = x.topic_key and u.key <> x.key and u.role <> 'event' and u.status = 'running'
+                    and coalesce(u.data->>'job_id', '') = x.job_id
+                    and (x.ver = 0 or u.ver <= x.ver)
+                  returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, u.ver as ver`,
+          );
+          pruned.push(...asRows<TombstoneRow>(res));
+        } else {
+          for (const e of endeds) {
+            const v = sqlBigInt(e.ver);
+            const res = await this.db.execute(
+              this.noVerColumn
+                ? sql`delete from turns u
+                    where u.topic_key = ${e.topic_key} and u.key <> ${e.key} and u.role <> 'event' and u.status = 'running'
+                      and coalesce(u.data->>'job_id', '') = ${e.job_id}
+                    returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, 0::bigint as ver`
+                : sql`delete from turns u
+                    where u.topic_key = ${e.topic_key} and u.key <> ${e.key} and u.role <> 'event' and u.status = 'running'
+                      and coalesce(u.data->>'job_id', '') = ${e.job_id}
+                      and (${v} = 0 or u.ver <= ${v})
+                    returning 'turn'::text as entity_type, u.key as entity_key, u.topic_key, u.ver as ver`,
+            );
+            pruned.push(...asRows<TombstoneRow>(res));
+          }
+        }
+      }
+    };
+    try {
+      await runPrune();
+    } catch (e) {
+      if (!this.noVerColumn && missingColumn(e)) {
+        this.markNoVerColumn();
+        pruned.length = 0;
+        await runPrune();
+      } else {
+        throw e;
+      }
+    }
+    if (pruned.length) await this.recordTombstones(pruned);
   }
 
   /**
@@ -583,6 +756,9 @@ export class WorkbenchSyncService {
           default:
             return 0;
         }
+        if (it.type === 'turn' && written.length) {
+          await this.reconcileRunningTurns([it], new Set<string>([it.key]));
+        }
         return written.length;
       }
       const aliveOne = (entity: SyncType): ReturnType<typeof sql> => (
@@ -685,6 +861,9 @@ export class WorkbenchSyncService {
           return 0;
       }
       if (written.length) await this.clearTombstones(it.type, written);
+      if (it.type === 'turn' && written.length) {
+        await this.reconcileRunningTurns([it], new Set<string>([it.key]));
+      }
       return written.length;
     };
     for (let attempt = 0; attempt < 3; attempt += 1) {
@@ -1065,13 +1244,29 @@ export class WorkbenchSyncService {
         let message: string = str(r.message);
         if (r.data !== undefined && r.data !== null) {
           if (typeof r.data === 'object' && !Array.isArray(r.data)) {
-            const bytes: number = Buffer.byteLength(JSON.stringify(r.data), 'utf8');
+            const rawObj = r.data as Record<string, unknown>;
+            const bytes: number = Buffer.byteLength(JSON.stringify(rawObj), 'utf8');
             if (bytes <= ACK_DATA_MAX_BYTES) {
-              data = r.data as Record<string, unknown>;
+              if (Array.isArray(rawObj.steps) && rawObj.steps.length > STEPS_FETCH_MAX_ACK) {
+                const clipped = stepsFetchResultOf(rawObj);
+                data = (clipped ?? rawObj) as unknown as Record<string, unknown>;
+                if (clipped?.notice) message = clipped.notice;
+              } else {
+                data = rawObj;
+              }
             } else {
-              this.logger.warn(`回执 ${str(r.op_id)} 的 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），置为 failed`);
-              state = 'failed';
-              message = '这一轮的步骤数据超过单次传输上限，暂时只能查看已同步步骤';
+              const windowed = windowStepsPayload(rawObj, ACK_DATA_MAX_BYTES);
+              if (windowed) {
+                this.logger.warn(
+                  `回执 ${str(r.op_id)} 的步骤 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），已截断保留最近 ${windowed.data.steps.length}/${windowed.data.total_steps} 步`,
+                );
+                data = windowed.data as unknown as Record<string, unknown>;
+                message = windowed.message;
+              } else {
+                this.logger.warn(`回执 ${str(r.op_id)} 的 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），置为 failed`);
+                state = 'failed';
+                message = '这一轮的步骤数据超过单次传输上限，暂时只能查看已同步步骤';
+              }
             }
           } else {
             this.logger.warn(`回执 ${str(r.op_id)} 的 data 不是对象，置为 failed`);

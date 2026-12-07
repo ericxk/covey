@@ -22,10 +22,20 @@ export interface StoredShare extends ShareDocumentInput {
   expiresAt: number | null;
 }
 
-/** 网页只读分享快照服务：存在现有 sync_state 表（name='share:<32hex>'），妙搭与自托管零迁移共用 */
+/** 网页只读分享快照服务：存在现有 sync_state 表（name='share:<32hex>'），托管与自托管零迁移共用 */
 @Injectable()
 export class WorkbenchSharesService {
   constructor(@Inject(WB_DB) private readonly db: Executes) {}
+
+  /** 清理已过期分享记录，避免僵尸条目长期占库或挤占列表额度 */
+  private async purgeExpired(nowSec: number): Promise<void> {
+    await this.db.execute(
+      sql`delete from sync_state
+          where name like 'share:%'
+            and jsonb_typeof(value->'expiresAt') = 'number'
+            and (value->>'expiresAt')::double precision <= ${nowSec}`,
+    );
+  }
 
   async create(raw: unknown): Promise<CreateShareResponse> {
     const nowSec = Math.floor(Date.now() / 1000);
@@ -43,6 +53,7 @@ export class WorkbenchSharesService {
       expiresAt: clean.expiresAt,
     };
     const key = SHARE_PREFIX + token;
+    await this.purgeExpired(nowSec);
     await this.db.execute(
       sql`insert into sync_state(name, value) values (${key}, ${JSON.stringify(stored)}::jsonb)
           on conflict (name) do update set value = excluded.value, _updated_at = now()`,
@@ -58,25 +69,46 @@ export class WorkbenchSharesService {
 
   async list(): Promise<ShareMeta[]> {
     const nowSec = Math.floor(Date.now() / 1000);
+    await this.purgeExpired(nowSec);
+    // 只在 SQL 侧投影轻量元数据列，不把最多 50×2 MB 的完整 turns/base64 JSONB 拉进服务端内存
     const res = await this.db.execute(
-      sql`select name, value from sync_state where name like 'share:%' order by _updated_at desc limit ${MAX_SHARES_KEPT}`,
+      sql`select name,
+            value->>'title' as title,
+            value->>'subtitle' as subtitle,
+            case when jsonb_typeof(value->'turns') = 'array' then jsonb_array_length(value->'turns') else 0 end as turns_count,
+            case when jsonb_typeof(value->'createdAt') = 'number' then (value->>'createdAt')::double precision else 0 end as created_at,
+            case when jsonb_typeof(value->'expiresAt') = 'number' then (value->>'expiresAt')::double precision else null end as expires_at
+          from sync_state
+          where name like 'share:%'
+            and (jsonb_typeof(value->'expiresAt') <> 'number' or (value->>'expiresAt')::double precision > ${nowSec})
+          order by _updated_at desc
+          limit ${MAX_SHARES_KEPT}`,
     );
-    const rows = asRows<{ name: string; value: unknown }>(res);
+    const rows = asRows<{
+      name: string;
+      title: unknown;
+      subtitle: unknown;
+      turns_count: unknown;
+      created_at: unknown;
+      expires_at: unknown;
+    }>(res);
     const out: ShareMeta[] = [];
     for (const row of rows) {
       const token = row.name.slice(SHARE_PREFIX.length);
       if (!TOKEN_RE.test(token)) continue;
-      const val = obj(typeof row.value === 'string' ? safeJson(row.value) : row.value);
-      const expiresAt = typeof val.expiresAt === 'number' ? val.expiresAt : null;
+      const expNum = row.expires_at === null || row.expires_at === undefined ? null : Number(row.expires_at);
+      const expiresAt = expNum !== null && Number.isFinite(expNum) ? expNum : null;
       if (expiresAt !== null && expiresAt <= nowSec) continue;
-      const turns = Array.isArray(val.turns) ? val.turns : [];
+      const createdNum = Number(row.created_at);
+      const turnsNum = Number(row.turns_count);
+      const subtitle = str(row.subtitle);
       out.push({
         token,
         url: `/share/${token}`,
-        title: str(val.title) || 'Covey 对话分享',
-        ...(str(val.subtitle) ? { subtitle: str(val.subtitle) } : {}),
-        turns_count: turns.length,
-        created_at: typeof val.createdAt === 'number' ? val.createdAt : 0,
+        title: str(row.title) || 'Covey 对话分享',
+        ...(subtitle ? { subtitle } : {}),
+        turns_count: Number.isFinite(turnsNum) && turnsNum >= 0 ? Math.floor(turnsNum) : 0,
+        created_at: Number.isFinite(createdNum) ? createdNum : 0,
         expires_at: expiresAt,
       });
     }

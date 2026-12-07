@@ -80,13 +80,65 @@ export function numParam(raw: unknown): number | null {
 }
 
 export const MAX_BODY_BYTES = 64 * 1024;
+const CLIP_BODY_NOTE = '\n\n…（正文超过 64 KB，已截断）';
 
-/** 正文单条 ≤64 KB，超了截断并写明 */
-export function clipBody(body: string): string {
+/** 按 UTF-8 字符边界切取不超过 maxBytes 字节的前缀，避免将多字节字符切出 U+FFFD 乱码 */
+function sliceUtf8Boundary(buf: Buffer, maxBytes: number): string {
+  if (maxBytes <= 0) return '';
+  if (maxBytes >= buf.length) return buf.toString('utf8');
+  let end: number = maxBytes;
+  if ((buf[end] & 0xc0) === 0x80) {
+    while (end > 0 && (buf[end] & 0xc0) === 0x80) end -= 1;
+  }
+  return buf.subarray(0, end).toString('utf8');
+}
+
+/** 扫描文本中的 Markdown 代码围栏，若有未闭合围栏则返回对应的闭合标记（如 ``` 或 ~~~~） */
+function unclosedCodeFence(text: string): string {
+  let openChar = '';
+  let openLen = 0;
+  for (const rawLine of text.split(/\r?\n/u)) {
+    if (!openChar) {
+      const m = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(rawLine);
+      if (m) {
+        const marker: string = m[1];
+        const info: string = m[2];
+        if (marker[0] === '`' && info.includes('`')) continue;
+        openChar = marker[0];
+        openLen = marker.length;
+      }
+      continue;
+    }
+    const closeRe = openChar === '`' ? /^ {0,3}(`{3,})[ \t]*$/u : /^ {0,3}(~{3,})[ \t]*$/u;
+    const cm = closeRe.exec(rawLine);
+    if (cm && cm[1].length >= openLen) {
+      openChar = '';
+      openLen = 0;
+    }
+  }
+  return openChar ? openChar.repeat(openLen) : '';
+}
+
+/** 正文单条 ≤64 KB，超了按 UTF-8 字符边界截断、温和补闭未闭合代码围栏并写明 */
+export function clipBody(body: string, maxBytes: number = MAX_BODY_BYTES): string {
   const buf: Buffer = Buffer.from(body, 'utf8');
-  if (buf.length <= MAX_BODY_BYTES) return body;
-  const head: string = buf.subarray(0, MAX_BODY_BYTES).toString('utf8');
-  return `${head}\n\n…（正文超过 64 KB，已截断）`;
+  if (buf.length <= maxBytes) return body;
+  const noteBytes: number = Buffer.byteLength(CLIP_BODY_NOTE, 'utf8');
+  if (maxBytes <= noteBytes) return sliceUtf8Boundary(buf, maxBytes);
+  let limit: number = maxBytes - noteBytes;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const head: string = sliceUtf8Boundary(buf, limit);
+    const fence: string = unclosedCodeFence(head);
+    const close: string = fence ? `${head.endsWith('\n') ? '' : '\n'}${fence}` : '';
+    const out = `${head}${close}${CLIP_BODY_NOTE}`;
+    const overflow: number = Buffer.byteLength(out, 'utf8') - maxBytes;
+    if (overflow <= 0) return out;
+    limit = Math.max(0, limit - overflow);
+  }
+  const head: string = sliceUtf8Boundary(buf, limit);
+  const fence: string = unclosedCodeFence(head);
+  const close: string = fence ? `${head.endsWith('\n') ? '' : '\n'}${fence}` : '';
+  return `${head}${close}${CLIP_BODY_NOTE}`;
 }
 
 export function oneLine(text: string, max = 120): string {
