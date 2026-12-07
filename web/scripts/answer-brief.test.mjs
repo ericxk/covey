@@ -1,7 +1,12 @@
 // 大厅里管家、负责人的长回答先收起一部分（docs/ui.md U30：1200 字以内整段给，更长的留结论和第一节要点）的纯函数。跑：npm run test:brief-answer
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { AUTO_BRIEF_MIN, BRIEF_MIN, aboutChars, answerBrief, answerBriefAuto, blocksOf, routeBreaks } from '../client/src/cv/answerBrief.ts';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { BRIEF_MIN, aboutChars, answerBrief, blocksOf, routeBreaks } from '../client/src/cv/answerBrief.ts';
+
+const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 
 const long = (n) => '依据'.repeat(n);
 
@@ -75,33 +80,41 @@ test('连着的几行去向各占一行（补硬换行），别的单个换行�
   assert.equal(routeBreaks('结论\n\n→ T7 开工：甲'), '结论\n\n→ T7 开工：甲');
 });
 
-test('自醒汇报折叠：280~1200 字与超过 1200 字均走紧凑折叠，不再出现长文反而不收的倒挂', () => {
-  assert.equal(AUTO_BRIEF_MIN, 280);
+test('自醒汇报与正常回答统一放宽到 1200 字：三四百字汇报全量展示，超过 1200 字走底部渐隐与无框文字展开', () => {
   const medium = `**第一段自醒汇报结论，本轮巡检与状态同步已经完成。**\n\n${long(100)}\n\n${long(100)}`;
-  assert.ok(medium.length >= AUTO_BRIEF_MIN && medium.length < BRIEF_MIN);
-  const mb = answerBriefAuto(medium);
-  assert.ok(mb, '400+ 字自醒汇报应能收起');
-  assert.ok(mb.head.startsWith('**第一段自醒汇报结论，本轮巡检与状态同步已经完成。**') && mb.rest > 0);
+  assert.ok(medium.length > 350 && medium.length < BRIEF_MIN);
+  assert.equal(answerBrief(medium), null, '三四百字自醒汇报不再折叠');
 
   const huge = `**超长自醒汇报结论，各子话题已完成全部回归与产物核验。**\n\n${long(350)}\n\n${long(350)}`;
   assert.ok(huge.length > BRIEF_MIN);
-  const hb = answerBriefAuto(huge);
-  assert.ok(hb, '1400+ 字自醒汇报也应按紧凑阈值收起');
+  const hb = answerBrief(huge);
+  assert.ok(hb, '超过 1200 字长汇报才折叠');
   assert.equal(hb.head, '**超长自醒汇报结论，各子话题已完成全部回归与产物核验。**');
+
+  const turnSrc = readFileSync(join(CV, 'chatTurn.tsx'), 'utf8');
+  assert.doesNotMatch(turnSrc, /answerBriefAuto/u, '不再按 280 字单独折叠自醒汇报');
+  assert.match(turnSrc, /className="brief-clip"/u);
+  assert.match(turnSrc, /className="brief-fade"/u);
+
+  const css = readFileSync(join(CV, 'conversation-c.css'), 'utf8');
+  assert.match(css, /\.cv \.conv \.brief-fade\s*\{[^}]*linear-gradient/u);
+  assert.match(css, /\.cv \.conv \.brief-more\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;/u);
 });
 
-test('紧排无空行列表与单块多行文本可按条目/换行边界折叠，不再整块折不动', () => {
+test('超过 1200 字的紧排无空行列表与单块多行文本可按条目/换行边界折叠，不再整块折不动', () => {
   const tightList = [
     '调度记录：',
-    ...Array.from({ length: 12 }, (_, i) => `- 第 ${i + 1} 项：${long(18)}`),
+    ...Array.from({ length: 24 }, (_, i) => `- 第 ${i + 1} 项：${long(30)}`),
   ].join('\n');
-  const b = answerBriefAuto(tightList);
+  assert.ok(tightList.length > BRIEF_MIN);
+  const b = answerBrief(tightList);
   assert.ok(b, '紧排无空行长列表应能折叠');
   assert.ok(b.head.startsWith('调度记录：\n- 第 1 项：'));
   assert.ok(b.rest > 0 && b.head.length < tightList.length);
 
-  const singleBlock = Array.from({ length: 10 }, (_, i) => `第 ${i + 1} 行进展：${long(20)}。`).join('\n');
-  const sb = answerBriefAuto(singleBlock);
+  const singleBlock = Array.from({ length: 20 }, (_, i) => `第 ${i + 1} 行进展：${long(32)}。`).join('\n');
+  assert.ok(singleBlock.length > BRIEF_MIN);
+  const sb = answerBrief(singleBlock);
   assert.ok(sb, '单块多行长文应按行边界折叠');
   assert.ok(sb.head.startsWith('第 1 行进展：'));
   assert.ok(sb.rest > 0 && sb.head.length < singleBlock.length);
@@ -110,27 +123,29 @@ test('紧排无空行列表与单块多行文本可按条目/换行边界折叠�
 const fenceLines = (s) => s.split('\n').filter((l) => /^(?:`{3,}|~{3,})/u.test(l.trim())).length;
 
 test('代码围栏边界：紧排代码块含列表/diff 行、单块代码块、缩进代码块与波浪线围栏均不截在围栏中间', () => {
-  // 1. 紧排块里代码围栏内含“- ”行（自醒汇报）
+  // 1. 紧排块里代码围栏内含“- ”行
   const tightFenceList = [
     '回归跑完了，结果贴在下面，失败的两条我已经开话题去修：',
     '```text',
-    ...Array.from({ length: 12 }, (_, i) => `- test_case_${i} ............ ok ${long(3)}`),
+    ...Array.from({ length: 45 }, (_, i) => `- test_case_${i} ............ ok ${long(6)}`),
     '```',
     '后续：等 T12 交回后再整体复跑一次。',
   ].join('\n');
-  const b1 = answerBriefAuto(tightFenceList);
+  assert.ok(tightFenceList.length > BRIEF_MIN);
+  const b1 = answerBrief(tightFenceList);
   if (b1) assert.equal(fenceLines(b1.head) % 2, 0, `头部围栏不成对：${b1.head}`);
 
   // 2. 单块无空行文本里含代码围栏且无列表行：露出结论行，不截进 yaml 围栏
   const singleFence = [
     '结论：配置已改好，下面是生效的片段，一起看看有没有问题吧。',
     '```yaml',
-    ...Array.from({ length: 20 }, (_, i) => `key_${i}: value_${i}_${'x'.repeat(10)}`),
+    ...Array.from({ length: 50 }, (_, i) => `key_${i}: value_${i}_${'x'.repeat(20)}`),
     '```',
     '以上。',
   ].join('\n');
-  const b2 = answerBriefAuto(singleFence);
-  assert.ok(b2, '单块带代码围栏的汇报应能在围栏前收起');
+  assert.ok(singleFence.length > BRIEF_MIN);
+  const b2 = answerBrief(singleFence);
+  assert.ok(b2, '单块带代码围栏的长汇报应能在围栏前收起');
   assert.equal(fenceLines(b2.head) % 2, 0, `单块代码围栏不成对：${b2.head}`);
   assert.equal(b2.head, '结论：配置已改好，下面是生效的片段，一起看看有没有问题吧。');
 
@@ -155,9 +170,10 @@ test('代码围栏边界：紧排代码块含列表/diff 行、单块代码块�
     '   - another output line',
     '   ```',
     '2. 再看日志',
-    ...Array.from({ length: 10 }, (_, i) => `${i + 3}. 第 ${i + 3} 步 ${long(8)}`),
+    ...Array.from({ length: 30 }, (_, i) => `${i + 3}. 第 ${i + 3} 步 ${long(18)}`),
   ].join('\n');
-  const b4 = answerBriefAuto(indentedFence);
+  assert.ok(indentedFence.length > BRIEF_MIN);
+  const b4 = answerBrief(indentedFence);
   if (b4) assert.equal(fenceLines(b4.head) % 2, 0, `缩进代码块围栏不成对：${b4.head}`);
 
   // 5. 真实形态：>1200 字回答，第二段“改动如下：”紧跟 diff 围栏（无空行），diff 行以 -/+ 开头
@@ -178,11 +194,12 @@ test('代码围栏边界：紧排代码块含列表/diff 行、单块代码块�
   const tildeFence = [
     '结论：波浪线围栏测试已完成，详细日志收起在下面。',
     '~~~diff',
-    ...Array.from({ length: 20 }, (_, i) => `- old_line_${i} ${long(4)}`),
+    ...Array.from({ length: 50 }, (_, i) => `- old_line_${i} ${long(10)}`),
     '~~~',
     '完成。',
   ].join('\n');
-  const b6 = answerBriefAuto(tildeFence);
+  assert.ok(tildeFence.length > BRIEF_MIN);
+  const b6 = answerBrief(tildeFence);
   assert.ok(b6);
   assert.equal(fenceLines(b6.head) % 2, 0);
 

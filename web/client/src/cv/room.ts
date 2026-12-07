@@ -101,6 +101,8 @@ interface Build {
   butler: string | null;
   /** 专项页的负责人对话（v68）：负责人没对外汇报的唤醒轮（role=event 带 wake）画成折叠的一行；大厅里不画，免得各专项的调度刷屏 */
   wakes?: boolean;
+  /** 服务端还有更早历史（has_more 为真）时不提前插入「专项建好了」及早于已加载最早轮次的离开事件，避免时间倒挂 */
+  hasOlder?: boolean;
 }
 
 const LEGACY_HANDOVER_PREFIX = /^(?:↩ |⏳ |↪ |⚠️? )/u;
@@ -249,7 +251,7 @@ function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, te
  * - 补上：专项建好（负责人加入）、专项做完或降级（负责人离开）、等你回答的问题、引用转给话题的那句话（发件箱里的）。
  * 时刻相同按话题内的 seq；最后从 1 重新编号（刻度、跳转、刚发出的气泡都按它）。
  */
-export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build): RoomTurn[] {
+export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder = false }: Build): RoomTurn[] {
   const leads = new Map<string, SnapshotProject>();
   for (const p of snap?.projects ?? []) if (p.lead_topic_key) leads.set(p.lead_topic_key, p);
   const topics = new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t]));
@@ -312,11 +314,19 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
       }
     });
   }
+  let earliestAt: number | null = null;
+  if (hasOlder) {
+    for (const row of out) {
+      if (row.room_at > 0 && (earliestAt === null || row.room_at < earliestAt)) earliestAt = row.room_at;
+    }
+  }
   for (const p of snap?.projects ?? []) {
     if (!p.lead_topic_key || !p.started_at) continue;
-    out.push(synth(`pj-in-${p.key}`, p.lead_topic_key, p.started_at, 'project', `专项「${p.title}」建好了，${leadName(p.title)}加入`));
+    if (!hasOlder) {
+      out.push(synth(`pj-in-${p.key}`, p.lead_topic_key, p.started_at, 'project', `专项「${p.title}」建好了，${leadName(p.title)}加入`));
+    }
     const gone: string | undefined = GONE_PROJECT[p.status];
-    if (gone && p.updated_at > p.started_at) {
+    if (gone && p.updated_at > p.started_at && (!hasOlder || (earliestAt !== null && p.updated_at >= earliestAt))) {
       out.push(synth(`pj-out-${p.key}`, p.lead_topic_key, p.updated_at, 'project', `专项「${p.title}」${gone}，${leadName(p.title)}离开`));
     }
   }

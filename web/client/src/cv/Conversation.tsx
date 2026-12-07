@@ -145,7 +145,14 @@ export const Conversation: React.FC<{
     if (!room || !rq.data) return [];
     const butlerId: string | null = rq.data.butler_key ?? snap?.butler_key ?? null;
     const all: RoomTurn[] = roomCollabs(
-      buildRoom({ turns: rq.data.turns, outbox: rq.data.outbox, snap, butler: butlerId, wakes: !!room.lead }),
+      buildRoom({
+        turns: rq.data.turns,
+        outbox: rq.data.outbox,
+        snap,
+        butler: butlerId,
+        wakes: !!room.lead,
+        hasOlder: hasOlder(rq.data),
+      }),
       rq.data.collabs ?? NO_COLLABS,
       snap,
       butlerId,
@@ -252,7 +259,7 @@ export const Conversation: React.FC<{
     : topic?.queued_total;
   const showQueuedBubbles: boolean = !butler && (!room || !!room.lead);
 
-  const { box, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
+  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
   });
   const pageVisible: boolean = usePageVisible();
@@ -279,8 +286,8 @@ export const Conversation: React.FC<{
     [groups, room, topicKey],
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
-  const { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab, pendingTarget } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, userAt, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+  const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget } = useFeedWindow({
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   const feedRows: FeedRow[] = useMemo(
@@ -752,11 +759,22 @@ export const Conversation: React.FC<{
           {!hold && (loaded || (mode === 'topic' && !desktop)) ? lead : null}
           {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
           {loaded && canEarlier && !hold ? (
-            <div ref={olderRef} className="feed-older">
-              <button type="button" className="daysep feed-older-btn" onClick={earlier} disabled={fetchingOlder}>
-                {fetchingOlder ? '载入更早的对话…' : start > 0 ? `更早的 ${start} 段对话` : '载入更早的对话'}
-              </button>
-            </div>
+            fetchingOlder ? (
+              <div className="feed-older feed-older-loading" role="status" data-testid="feed-older-loading">
+                <span>正在载入更早的对话…</span>
+              </div>
+            ) : olderError ? (
+              <div className="feed-older feed-older-err" role="alert" data-testid="feed-older-error">
+                <span>更早的对话没载入</span>
+                <button type="button" className="feed-older-retry" onClick={retryOlder}>重试</button>
+              </div>
+            ) : autoCapped ? (
+              <div className="feed-older">
+                <button type="button" className="daysep feed-older-btn" onClick={retryOlder}>
+                  继续载入更早的对话
+                </button>
+              </div>
+            ) : null
           ) : null}
           {(hold ? NO_ROWS : feedRows).map((row: FeedRow, ri: number, list: FeedRow[]) => {
             const ts: number | null = row.at;

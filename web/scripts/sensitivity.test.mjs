@@ -133,8 +133,9 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /return withCursor\(merged, res\.cursor \?\? after\);/u, '大厅游标不进缓存的数据');
   assert.equal((wb.match(/structuralSharing: keepCursor/gu) ?? []).length, 3, '话题、大厅、预取都让游标跟着进缓存的对象走');
   assert.doesNotMatch(wb, /turnsCursor|roomCursor/u);
-  // 专项页的负责人对话（T1144）同一处带上 project，取的是这个专项最近的一段
-  assert.match(wb, /\{ limit: ROOM_FIRST, intent: 'user', project \}/u, '大厅首屏只取最近一段（K3）');
+  // 专项页的负责人对话同一处带上 project，桌面用 ROOM_FIRST、手机保持 ROOM_FIRST_PHONE 轻量
+  assert.match(wb, /const roomLimit: number = phone \? ROOM_FIRST_PHONE : ROOM_FIRST;/u);
+  assert.match(wb, /\{ limit: roomLimit, intent: 'user', project \}/u, '大厅首屏按端取最近一段（K3）');
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
   const shell = shellSrc();
@@ -373,14 +374,16 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
   assert.match(live, /html\.cv-on\{touch-action:pan-x pan-y\}/u, '照旧不能捏合缩放');
 });
 
-test('对话首屏 8 组（T1081 三期）；“去回答”第 0 帧先画问题卡；话题页不进保活池（试过最近一个话题槽，实测更慢）', () => {
+test('对话首帧轻绘下一帧桌面扩到 24 组（手机保持 8 组）、滚近顶部 280px 自动续载；“去回答”第 0 帧先画问题卡', () => {
   const conv = convAll();
-  assert.match(conv, /const FEED_WINDOW = 8;/u);
-  assert.match(conv, /const FEED_WINDOW_PHONE = 8;/u);
+  assert.match(conv, /export const FEED_WINDOW = 24;/u);
+  assert.match(conv, /export const FEED_WINDOW_PHONE = 8;/u);
+  assert.match(conv, /const FEED_WINDOW_FIRST = 8;/u);
+  assert.match(read('cv/topicSlot.ts'), /export const AUTO_LOAD_TOP_PX = 280;/u);
+  assert.match(conv, /shouldAutoLoadOlder\(/u, '滚近顶部 280px 自动续载走纯函数判定，不再受 1.5 秒 userAt 硬门控卡死');
+  assert.doesNotMatch(conv, /Date\.now\(\) - userAt\.current < 1500/u);
   assert.match(conv, /\{\(hold \? NO_ROWS : feedRows\)\.map\(/u, 'hold 时不画对话');
-  assert.match(conv, /chatMarks\(groups\)/u, '刻度栏按取到的全部组算（首屏只画 8 组，刻度栏不缩）');
-  assert.match(conv, /if \(el && el\.clientHeight > 0 && !el\.closest\('\.kp-off'\) && el\.scrollHeight <= el\.clientHeight \+ 4\) setWin\(\(w: number\) => Math\.max\(w, groups\.length - start\) \+ FEED_WINDOW_FIRST\);/u, '8 组撑不满一屏时下一帧再挂一段；藏着的页不量（量出来是 0）');
-  assert.match(conv, /if \(hold \|\| !loaded \|\| start <= 0 \|\| !paneActive\) return undefined;/u);
+  assert.match(conv, /chatMarks\(groups\)/u, '刻度栏按取到的全部组算');
   assert.match(conv, /if \(!el \|\| !loaded \|\| !dataReady \|\| restored\.current \|\| hold \|\| !paneActive \|\| !isLayoutReady\(el\)\) return;/u, '打开时的定位等数据与放开后再做');
   assert.match(conv, /const question: QuestionView \| null = pickQuestion\(\{ hold, turnsReady: !!data && !isPlaceholderData, fromTurns: data\?\.question, fromSnap: snapAsk \}\);/u, '轮次没到先用快照里的题（hold 帧也先用快照里的，T1120 F4）');
   const page = read('cv/TopicPage.tsx');
@@ -599,7 +602,9 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   assert.match(read('cv/desktop-v3.css'), /@container main \(min-width: 940px\)/u, '940px 以上双栏、以下单栏');
   assert.match(read('cv/Board.tsx'), /<div className="nb-mrail">\{rail\}<\/div>/u, '手机右栏留在主栏下面');
   assert.match(read('cv/night.css'), /\.nb-actgrid\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/u, '卡片不留空列');
-  assert.match(read('cv/TopicOverview.tsx'), /topicAllows\(t, 'answer'\) && !headGo/u, '电脑页头有去回答，总览卡不再放');
+  assert.doesNotMatch(read('cv/TopicOverview.tsx'), /ov2-band/u, '话题页顶部不再渲染重复截断的大框总览卡');
+  assert.match(read('cv/TopicOverview.tsx'), /data-testid="topic-wait-strip"/u, '有活跃长命令/回看/代发草稿时露轻巧无框提示带');
+  assert.match(read('cv/TopicOverview.tsx'), /data-testid="topic-drawer-goal"/u, '目标收进右侧进度与产物抽屉顶部');
   assert.match(read('cv/chatTurn.tsx'), /\{live && \(roomKey \|\| brief\) \? <Pill tone="running" \/> : null\}/u, '话题页的轮次不再标在做');
   assert.match(read('cv/Shell.tsx'), /import '\.\/a11y\.css';\nimport '\.\/plain\.css';/u);
   const plain = read('cv/plain.css');

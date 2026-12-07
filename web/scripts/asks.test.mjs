@@ -138,8 +138,8 @@ test('先放着并成不管了：计数只看 Covey 推的看板分组，isStopp
     if (/\b(useLater|putLater)\b|['"]先放着['"]|>先放着</u.test(src)) hits.push(f);
   }
   assert.deepEqual(hits, []);
-  // 话题页的失败框和总览给的是「不管了」（DismissButton 发 dismiss）
-  for (const f of ['Timeline.tsx', 'TopicOverview.tsx', 'Board.tsx']) assert.match(readFileSync(join(CV, f), 'utf8'), /DismissButton/u, `${f} 没用 DismissButton`);
+  // 话题页的失败框与看板给的是「不管了」（DismissButton 发 dismiss）
+  for (const f of ['Timeline.tsx', 'Board.tsx']) assert.match(readFileSync(join(CV, f), 'utf8'), /DismissButton/u, `${f} 没用 DismissButton`);
 });
 
 test('旧的本机“先放着”缓存打开页面时删掉；没有就不动，隐私模式不抛', () => {

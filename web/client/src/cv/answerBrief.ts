@@ -1,19 +1,14 @@
 /* 大厅和专项页的负责人对话里，管家、负责人的长回答先收起一部分（docs/ui.md 13 节 U30）：
- * 1200 字以内整段给（专项里 500–1200 字的回答以前被收成一段，要多点一下才看得到依据）；更长的留“结论 + 第一节的要点”，
+ * 1200 字以内（含自醒主动汇报）全量直接展示；超过 1200 字留“结论 + 第一节的要点”，
  * 大约 320–400 字，按整段留：不在列表、小标题中间断开，最后一块不是光秃秃的小标题。开头连着几行“→ T12 开工：…”是派活去向，整块留着。
  * 纯函数，不碰页面；单测 scripts/answer-brief.test.mjs（npm run test:brief-answer）。 */
 
-/** 全文超过这么多字才收（中文按字数，和飞书私聊里看到的一样长） */
+/** 全文超过这么多字才收（中文按字数，普通回答与自醒汇报统一 1200 字） */
 export const BRIEF_MIN = 1200;
-/** 主角自醒主动汇报超过这么多字即先收成开头摘要 */
-export const AUTO_BRIEF_MIN = 280;
 /** 收起时大约留这么多字：够了就停在段落边界上 */
 const HEAD_AIM = 320;
 /** 为了把一个列表、一节留完整，最多放宽到这么多字；再长就停在它前面 */
 const HEAD_CAP = 480;
-/** 自醒汇报收起时保留的目标字数与上限 */
-const AUTO_HEAD_AIM = 180;
-const AUTO_HEAD_CAP = 260;
 /** 第一段短于这么多字时再带下一段（“结论：”“先说结论”这类只起个头的） */
 const HEAD_SHORT = 16;
 /** 收起后留下的超过全文这个比例就不收：收了也省不了多少 */
@@ -171,9 +166,10 @@ function joinParts(parts: readonly BriefPart[]): string {
   return out;
 }
 
-function cutBrief(body: string | null | undefined, minChars: number, headAim: number, headCap: number): AnswerBrief | null {
+/** 回答 ``body`` 收起时给的开头；不用收（不超过 1200 字、只有一段、开头是代码、收了省不了多少）时为 null */
+export function answerBrief(body: string | null | undefined): AnswerBrief | null {
   const text: string = (body ?? '').trim();
-  if (text.length <= minChars) return null;
+  if (text.length <= BRIEF_MIN) return null;
   const blocks: string[] = blocksOf(text);
   const parts: BriefPart[] = expandTightBlocks(blocks);
   if (parts.length < 2 || Boolean(nextFence('', parts[0].text.trim().split('\n', 1)[0] ?? ''))) return null;
@@ -187,11 +183,11 @@ function cutBrief(body: string | null | undefined, minChars: number, headAim: nu
     }
   }
   const size = (): number => joinParts(head).length;
-  // 结论之后接着带第一节的要点，到大约 headAim 字停在段落或完整列表项边界；下一节的小标题来了就停
-  while (i + 1 < parts.length && size() < headAim) {
+  // 结论之后接着带第一节的要点，到大约 HEAD_AIM 字停在段落或完整列表项边界；下一节的小标题来了就停
+  while (i + 1 < parts.length && size() < HEAD_AIM) {
     const next: BriefPart = parts[i + 1];
     if (isHeading(next.text) && head.some((b: BriefPart) => !isHeading(b.text) && !isRoute(b.text)) && head.length > 1) break;
-    if (size() + next.text.length + next.join.length > headCap) break;
+    if (size() + next.text.length + next.join.length > HEAD_CAP) break;
     i += 1;
     head.push(next);
   }
@@ -204,7 +200,7 @@ function cutBrief(body: string | null | undefined, minChars: number, headAim: nu
       j += 1;
     }
     const hasLeadProse: boolean = head.some((b: BriefPart) => !isList(b.text) && !isHeading(b.text) && !isOpener(b.text) && !isRoute(b.text));
-    if (size() + extra <= headCap) {
+    if (size() + extra <= HEAD_CAP) {
       head.push(...parts.slice(i + 1, j + 1));
     } else if (hasLeadProse) {
       while (head.length > 1 && isList(head[head.length - 1].text)) head.pop();
@@ -217,16 +213,6 @@ function cutBrief(body: string | null | undefined, minChars: number, headAim: nu
   const shown: string = joinParts(head);
   if (!hasBalancedFences(shown) || shown.length > text.length * KEEP_MAX || head.length >= parts.length) return null;
   return { head: shown, total: text.length, rest: text.length - shown.length };
-}
-
-/** 回答 ``body`` 收起时给的开头；不用收（不长、只有一段、开头是代码、收了省不了多少）时为 null */
-export function answerBrief(body: string | null | undefined): AnswerBrief | null {
-  return cutBrief(body, BRIEF_MIN, HEAD_AIM, HEAD_CAP);
-}
-
-/** 主角自醒主动汇报的收起开头：超过 280 字即先留首结论 */
-export function answerBriefAuto(body: string | null | undefined): AnswerBrief | null {
-  return cutBrief(body, AUTO_BRIEF_MIN, AUTO_HEAD_AIM, AUTO_HEAD_CAP);
 }
 
 /** 按钮上的“约 N 字”：百字以内照写，千字以内取整十，再长取整百 */

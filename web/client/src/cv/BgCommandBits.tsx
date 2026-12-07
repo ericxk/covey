@@ -35,6 +35,12 @@ type BgTopic = Pick<SnapshotTopic, 'key' | 'bg_commands'>;
 const visibleBg = (t: BgTopic, gone: ReadonlySet<string>): TopicBgCommand[] =>
   (t.bg_commands ?? []).filter((c: TopicBgCommand) => !gone.has(bgMark(t.key, c.id)));
 
+/** 话题是否仍有活跃且未停掉的本机长命令（与 BgCommandList 保持同一状态源） */
+export function useHasBgCommands(t: BgTopic | undefined): boolean {
+  const gone: ReadonlySet<string> = useStoppedBg();
+  return Boolean(t && visibleBg(t, gone).length > 0);
+}
+
 const BgCommandRow: React.FC<{ topicKey: string; cmd: TopicBgCommand; now: number; compact?: boolean }> = ({ topicKey, cmd, now, compact }) => {
   const ops = useWebOps();
   const op = useOutboxOp();

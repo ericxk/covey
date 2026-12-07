@@ -374,5 +374,5 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
   };
-  return { box, fs, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest };
+  return { box, fs, restored, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest };
 }

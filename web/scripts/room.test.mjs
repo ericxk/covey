@@ -452,3 +452,29 @@ test('并行两路转交同一负责人时已用槽兜底须核对原文，不�
     '同轮同原文重复副本正常去重，并行另一路 Y 的不同原话必须在专项页保留',
   );
 });
+
+test('仍有更早历史（hasOlder=true）时不提前插入 pj-in-* 及早于已加载最早轮次的 pj-out-*，加载到最早一页后自然展示', () => {
+  const turns = [
+    turn(L, 10, 'owner', 350, { by: 'owner' }),
+    turn(L, 11, 'agent', 420),
+  ];
+  const withOlder = R.buildRoom({ turns, outbox: [], snap, butler: B, wakes: true, hasOlder: true });
+  assert.equal(withOlder.some((r) => r.key.startsWith('pj-in-')), false, '还有更早页时不得提前插入专项建好了');
+  // p2.updated_at=400 >= earliestAt(350) 保留，若再把轮次整体推晚到 450 则 pj-out-p2 也隐藏
+  assert.equal(withOlder.some((r) => r.key === 'pj-out-p2'), true);
+
+  const laterTurns = [
+    turn(L, 20, 'owner', 450, { by: 'owner' }),
+    turn(L, 21, 'agent', 480),
+  ];
+  const withOlderLater = R.buildRoom({ turns: laterTurns, outbox: [], snap, butler: B, wakes: true, hasOlder: true });
+  assert.equal(withOlderLater.some((r) => r.key.startsWith('pj-in-')), false);
+  assert.equal(withOlderLater.some((r) => r.key === 'pj-out-p2'), false, '早于已加载最早轮次的离开事件不得提前插入');
+
+  const emptyWithOlder = R.buildRoom({ turns: [], outbox: [], snap, butler: B, wakes: true, hasOlder: true });
+  assert.equal(emptyWithOlder.some((r) => r.synth === 'project'), false);
+
+  const reachedStart = R.buildRoom({ turns: laterTurns, outbox: [], snap, butler: B, wakes: true, hasOlder: false });
+  assert.equal(reachedStart.some((r) => r.key === 'pj-in-p1'), true, '加载到最早一页后自然展示专项建好了');
+  assert.equal(reachedStart.some((r) => r.key === 'pj-out-p2'), true);
+});

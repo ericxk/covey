@@ -2,26 +2,27 @@ import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 're
 import type { TurnView } from '@shared/api.interface';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Location } from 'react-router-dom';
-import { loadOlderRoom, loadOlderTurns } from '@client/src/hooks/use-workbench';
+import { ROOM_PAGE, ROOM_PAGE_PHONE, TURNS_PAGE, TURNS_PAGE_PHONE } from '@client/src/api/workbench';
+import { loadOlderRoom, loadOlderTurns, type OlderLoadStatus } from '@client/src/hooks/use-workbench';
 import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
 import * as F from './scrollFollow';
 import * as U from './unread';
 import { resolveRoomSeqTarget, type RoomTurn } from './room';
-import { locateAction, type LocateAction } from './topicSlot';
+import { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, locateAction, shouldAutoLoadOlder, type LocateAction } from './topicSlot';
 import type { Group } from './collab';
 
 
-/** 先画最后这么多组（一组是你说的几句加一条回答），往上翻到顶再一段段挂上更早的（T1081 末屏窗口化：长对话、大厅不再一次全画）；
- *  加载过的都在内存里，挂上不用再取。服务端认 K2/K3 分页时首屏本来就只有 30 轮、40 条，更早的往上翻再取。
- *  T1081 三期：电脑、手机都先画 8 组（以前电脑 40、手机 16；实测手机进大厅、再次去回答就绪各快约 300 毫秒，电脑冷启进大厅快约 400 毫秒）。
+/** 末屏窗口化：首帧轻绘少量组，下一帧桌面扩到 24 组（手机保持 8 组轻量），往上滚近顶部自动续载并锚定阅读位置。
  *  ?seq=、协作定位、刻度栏、未读分界线要的那一组不在窗口里时照旧展开到它 */
-const FEED_WINDOW = 8;
-const FEED_WINDOW_PHONE = 8;
-/** 手机打开时第一帧只画最后这么多组（加问题面板、输入框），下一帧再扩到 FEED_WINDOW_PHONE（T1081 二期：看板“去回答”点下去那一帧少画几组 Markdown） */
+export const FEED_WINDOW = 24;
+export const FEED_WINDOW_PHONE = 8;
+/** 手机打开时第一帧只画最后这么多组（加问题面板、输入框），下一帧再扩到 FEED_WINDOW_PHONE */
 const FEED_WINDOW_PHONE_FIRST = 4;
 /** 电脑第一帧画最后这么多组，下一帧扩到 FEED_WINDOW */
 const FEED_WINDOW_FIRST = 8;
-const FEED_STEP = 30;
+const FEED_STEP = 100;
+const FEED_STEP_PHONE = 40;
+export { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, shouldAutoLoadOlder };
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组） */
 export const groupKey = (g: Group): string => (g.agent ? g.agent.key : `o:${g.owner[0]?.key ?? ''}`);
 
@@ -46,10 +47,10 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
 }
 
 /**
- * 对话的末屏窗口（从 Conversation.tsx 搬出来，T1171）：只画最后几组、往上翻再挂上更早的一段（更早的没取过就按 K2/K3 分段取），
+ * 对话的末屏窗口：首帧轻绘下一帧扩窗、滚近顶部约 280px 自动续载更早对话并稳稳锚定阅读位置，
  * 以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮（不在窗口里就先把窗口放到它）。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, userAt, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -63,7 +64,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   qc: QueryClient;
   box: React.RefObject<HTMLDivElement>;
   fs: React.MutableRefObject<F.Follow>;
-  userAt: React.MutableRefObject<number>;
+  restored: React.MutableRefObject<boolean>;
   hold: boolean;
   loaded: boolean;
   paneActive: boolean;
@@ -72,16 +73,9 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   syncLatest: () => void;
   setHl: (target: HlTarget | null) => void;
 }) {
-  // -- 末屏窗口化（T1081）：只画最后 win 组，往上翻到顶再挂上更早的一段（更早的没取过就按 K2/K3 分段取）----------------------
+  // -- 末屏窗口化：首帧轻绘，下一帧扩窗到电脑 24 组 / 手机 8 组，往上滚近顶部自动续载并锚定阅读位置 ----------------------
   const saved: number | undefined = getFeedWin(topicKey);
   const [win, setWinState] = useState<number>(() => saved ?? (desktop ? FEED_WINDOW_FIRST : FEED_WINDOW_PHONE_FIRST));
-  // 第一帧画得少，画完下一帧扩到电脑 40 组、手机 16 组（记过窗口的话题照记下的画）
-  useEffect(() => {
-    if (saved !== undefined) return undefined;
-    const id: number = window.requestAnimationFrame(() => setWinState((w: number) => Math.max(w, desktop ? FEED_WINDOW : FEED_WINDOW_PHONE)));
-    return () => window.cancelAnimationFrame(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
   const setWin = (f: number | ((w: number) => number)): void => setWinState((w: number) => {
     const n: number = typeof f === 'function' ? f(w) : f;
     setFeedWin(topicKey, n);
@@ -94,32 +88,90 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const canEarlier: boolean = start > 0 || older;
   /** 往上挂一段时记下离底部多远，挂上以后放回去（内容只在上面长，眼前的不动） */
   const grow = useRef<number | null>(null);
+  const startRef = useRef<number>(start);
+  startRef.current = start;
+  const groupsLenRef = useRef<number>(groups.length);
+  groupsLenRef.current = groups.length;
+  const canEarlierRef = useRef<boolean>(canEarlier);
+  canEarlierRef.current = canEarlier;
   const [fetchingOlder, setFetchingOlder] = useState<boolean>(false);
-  const earlier = (): void => {
+  const [olderError, setOlderError] = useState<boolean>(false);
+  const [autoCapped, setAutoCapped] = useState<boolean>(false);
+  const fetchingOlderRef = useRef<boolean>(false);
+  const olderErrorRef = useRef<boolean>(false);
+  const autoChainRef = useRef<number>(0);
+
+  useEffect(() => {
+    setOlderError(false);
+    olderErrorRef.current = false;
+    setAutoCapped(false);
+    autoChainRef.current = 0;
+  }, [topicKey]);
+
+  // 第一帧轻绘，画完下一帧桌面扩到 24 组、手机扩到 8 组（记过窗口的话题照记下的画）；已有内容在屏时先记离底距离防跳滚
+  useEffect(() => {
+    if (saved !== undefined) return undefined;
+    const id: number = window.requestAnimationFrame(() => {
+      const el: HTMLDivElement | null = box.current;
+      const target: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
+      if (el && startRef.current > 0 && el.scrollHeight > 0 && !el.closest('.kp-off')) {
+        grow.current = el.scrollHeight - el.scrollTop;
+      }
+      setWinState((w: number) => Math.max(w, target));
+    });
+    return () => window.cancelAnimationFrame(id);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const earlier = (manual = false): void => {
     const el: HTMLDivElement | null = box.current;
+    const step: number = desktop ? FEED_STEP : FEED_STEP_PHONE;
+    if (manual) {
+      olderErrorRef.current = false;
+      setOlderError(false);
+      autoChainRef.current = 0;
+      setAutoCapped(false);
+    }
     if (start > 0) {
       // 内容马上在上面长出来：记下离底多远，画完放回去；窗口至少要越过现在的起点（未读分界线钉住的起点也算）
       if (el) grow.current = el.scrollHeight - el.scrollTop;
-      setWin((w: number) => Math.max(w, groups.length - start) + FEED_STEP);
+      if (!manual) autoChainRef.current += 1;
+      setWin((w: number) => Math.max(w, groupsLenRef.current - start) + step);
       return;
     }
-    if (!older || fetchingOlder) return;
+    if (!older || fetchingOlderRef.current) return;
+    fetchingOlderRef.current = true;
     setFetchingOlder(true);
-    void (room ? loadOlderRoom(qc, roomProject) : loadOlderTurns(qc, topicKey)).then((got: boolean) => {
-      // 取到了才记离底多远（数据进缓存后下一次画才长出来），再放大窗口把它们画上
-      const e: HTMLDivElement | null = box.current;
-      if (got && e) {
-        grow.current = e.scrollHeight - e.scrollTop;
-        setWin((w: number) => Math.max(w, groups.length) + FEED_STEP);
+    olderErrorRef.current = false;
+    setOlderError(false);
+    if (!manual) autoChainRef.current += 1;
+    // 在异步请求发出去之前先记离底距离，用户等待期间若继续滚由 scroll 监听实时刷新，确保回填当帧即稳稳锚定
+    if (el) grow.current = el.scrollHeight - el.scrollTop;
+    const req: Promise<OlderLoadStatus> = room
+      ? loadOlderRoom(qc, roomProject, undefined, { limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE })
+      : loadOlderTurns(qc, topicKey, undefined, { limit: desktop ? TURNS_PAGE : TURNS_PAGE_PHONE });
+    void req.then((status: OlderLoadStatus) => {
+      if (status === 'error') {
+        olderErrorRef.current = true;
+        setOlderError(true);
+        grow.current = null;
+        return;
+      }
+      if (status === 'loaded') {
+        const e: HTMLDivElement | null = box.current;
+        if (e) grow.current = e.scrollHeight - e.scrollTop;
+        setWin((w: number) => Math.max(w, groupsLenRef.current - startRef.current) + step);
       }
     }).finally(() => {
+      fetchingOlderRef.current = false;
       setFetchingOlder(false);
       // 没长出来（取空了、失败了）就别留着，免得以后哪次重排时拽一下
       window.setTimeout(() => {
-        grow.current = null;
-      }, 1500);
+        if (!fetchingOlderRef.current) grow.current = null;
+      }, 600);
     });
   };
+  const retryOlder = (): void => earlier(true);
   // 你翻在上面看历史时新来了几组：窗口跟着变大，起点不动（不然最上面那组被卸掉，眼前的内容往上跳；首屏异步数据到达 prev===0 不算新消息）
   const lenWas = useRef<number>(groups.length);
   useLayoutEffect(() => {
@@ -133,39 +185,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = box.current;
     if (!el || grow.current === null) return;
-    el.scrollTop = el.scrollHeight - grow.current;
+    el.scrollTop = Math.max(0, el.scrollHeight - grow.current);
     fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
     grow.current = null;
   }, [firstShown]);
-  // 往上翻到顶附近自动挂上更早的（你自己在滚才算：手机话题页打开时本来就停在顶上看总览，不自动展开）
-  const olderRef = useRef<HTMLDivElement>(null);
-  // 首屏 8 组撑不满一屏（回答都短、大厅长回答收短以后）：下一帧再多挂一段，直到撑满或没有更早的，上面不留空（T1081 三期）。
-  // 只在露着时量：藏在保活池里（content-visibility:hidden）量出来是 0，会一段段把整个对话都挂上
-  useEffect(() => {
-    if (hold || !loaded || start <= 0 || !paneActive) return undefined;
-    const id: number = window.requestAnimationFrame(() => {
-      const el: HTMLDivElement | null = box.current;
-      if (el && el.clientHeight > 0 && !el.closest('.kp-off') && el.scrollHeight <= el.clientHeight + 4) setWin((w: number) => Math.max(w, groups.length - start) + FEED_WINDOW_FIRST);
-    });
-    return () => window.cancelAnimationFrame(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hold, loaded, start, groups.length, paneActive]);
-  const earlierRef = useRef<() => void>(earlier);
-  earlierRef.current = earlier;
-  const paneActiveRef = useRef<boolean>(paneActive);
-  paneActiveRef.current = paneActive;
-  useEffect(() => {
-    if (!paneActive) return undefined;
-    const el: HTMLDivElement | null = olderRef.current;
-    const root: HTMLDivElement | null = box.current;
-    if (!el || !root || typeof IntersectionObserver === 'undefined') return undefined;
-    const io = new IntersectionObserver((es: IntersectionObserverEntry[]) => {
-      if (!paneActiveRef.current || root.closest('.kp-off')) return;
-      if (es.some((e: IntersectionObserverEntry) => e.isIntersecting) && Date.now() - userAt.current < 1500) earlierRef.current();
-    }, { root, rootMargin: '200px 0px 0px 0px' });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [canEarlier, firstShown, paneActive]);
 
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; topicKey?: string; id: number; at: string } | null>(null);
@@ -198,6 +221,72 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
   const hlTimer = useRef<number | null>(null);
+  const hasPendingJumpRef = useRef<boolean>(false);
+  hasPendingJumpRef.current = wantSeq !== null && doneFor.current !== seqId;
+
+  const earlierRef = useRef<(manual?: boolean) => void>(earlier);
+  earlierRef.current = earlier;
+  const paneActiveRef = useRef<boolean>(paneActive);
+  paneActiveRef.current = paneActive;
+  const checkAutoLoadRef = useRef<() => void>(() => undefined);
+  checkAutoLoadRef.current = (): void => {
+    const el: HTMLDivElement | null = box.current;
+    if (!el || !paneActiveRef.current || el.closest('.kp-off')) return;
+    if (grow.current !== null) return;
+    const canRun: boolean = shouldAutoLoadOlder({
+      paneActive: paneActiveRef.current,
+      hold,
+      loaded,
+      restored: restored.current,
+      canEarlier: canEarlierRef.current,
+      fetchingOlder: fetchingOlderRef.current,
+      olderError: olderErrorRef.current,
+      scrollTop: el.scrollTop,
+      clientHeight: el.clientHeight,
+      autoChain: autoChainRef.current,
+      hasPendingJump: hasPendingJumpRef.current,
+    });
+    if (canRun) {
+      earlierRef.current(false);
+    } else if (
+      paneActiveRef.current && !hold && loaded && restored.current && canEarlierRef.current
+      && !fetchingOlderRef.current && !olderErrorRef.current && !hasPendingJumpRef.current
+      && el.clientHeight > 0 && el.scrollTop <= AUTO_LOAD_TOP_PX && autoChainRef.current >= AUTO_CHAIN_MAX
+    ) {
+      setAutoCapped(true);
+    }
+  };
+
+  // 监听滚动距离顶部约 280px 内自动续载，去掉容易卡死的 1.5 秒 userAt 硬门控；异步加载期间实时刷新离底距离防跳滚
+  useEffect(() => {
+    if (!paneActive) return undefined;
+    const root: HTMLDivElement | null = box.current;
+    if (!root) return undefined;
+    const onScroll = (): void => {
+      if (!paneActiveRef.current || root.closest('.kp-off')) return;
+      if (fetchingOlderRef.current) {
+        grow.current = root.scrollHeight - root.scrollTop;
+        return;
+      }
+      if (root.scrollTop > AUTO_LOAD_TOP_PX) {
+        if (autoChainRef.current > 0) {
+          autoChainRef.current = 0;
+          setAutoCapped(false);
+        }
+        return;
+      }
+      checkAutoLoadRef.current();
+    };
+    root.addEventListener('scroll', onScroll, { passive: true });
+    return () => root.removeEventListener('scroll', onScroll);
+  }, [box, paneActive, topicKey]);
+
+  // 内容撑不满一屏或一页回填后仍处于顶部触发区时，下一帧自动补续（受 AUTO_CHAIN_MAX 护栏保护）
+  useEffect(() => {
+    if (hold || !loaded || !canEarlier || fetchingOlder || olderError || !paneActive) return undefined;
+    const id: number = window.requestAnimationFrame(() => checkAutoLoadRef.current());
+    return () => window.cancelAnimationFrame(id);
+  }, [hold, loaded, canEarlier, fetchingOlder, olderError, firstShown, groups.length, paneActive]);
   useEffect(() => () => {
     if (hlTimer.current !== null) window.clearTimeout(hlTimer.current);
   }, []);
@@ -261,5 +350,5 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     syncLatest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusCollab, loaded, groups, location.key, start, hold]);
-  return { start, shown, canEarlier, earlier, fetchingOlder, olderRef, setJump, focusCollab, pendingTarget };
+  return { start, shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget };
 }

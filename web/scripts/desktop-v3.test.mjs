@@ -300,3 +300,56 @@ test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色�
   assert.match(dcss, /\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)\s*\+\s*\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)::before[\s\S]*?background:\s*var\(--wt-sep\)/u);
   assert.match(dcss, /\.hd \.tabs a\.on\s*\{[^}]*background:\s*var\(--surface\)[^}]*box-shadow:\s*var\(--shadow-sm\)/u);
 });
+
+test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去大卡轻提示带守卫', async () => {
+  const TS = await import('../client/src/cv/topicSlot.ts');
+  const wbSrc = read('api/workbench.ts');
+  const fwSrc = read('cv/useFeedWindow.ts');
+
+  assert.match(wbSrc, /export const ROOM_FIRST = 100;/u);
+  assert.match(wbSrc, /export const ROOM_FIRST_PHONE = 40;/u);
+  assert.match(wbSrc, /export const ROOM_PAGE = 100;/u);
+  assert.match(wbSrc, /export const ROOM_PAGE_PHONE = 40;/u);
+  assert.match(wbSrc, /export const TURNS_FIRST = 60;/u);
+  assert.match(wbSrc, /export const TURNS_FIRST_PHONE = 30;/u);
+  assert.match(wbSrc, /export const TURNS_PAGE = 80;/u);
+  assert.match(wbSrc, /export const TURNS_PAGE_PHONE = 40;/u);
+  assert.match(fwSrc, /export const FEED_WINDOW = 24;/u);
+  assert.match(fwSrc, /export const FEED_WINDOW_PHONE = 8;/u);
+  assert.equal(TS.AUTO_LOAD_TOP_PX, 280);
+
+  const base = {
+    paneActive: true,
+    hold: false,
+    loaded: true,
+    restored: true,
+    canEarlier: true,
+    fetchingOlder: false,
+    olderError: false,
+    scrollTop: 200,
+    clientHeight: 720,
+    autoChain: 0,
+    hasPendingJump: false,
+  };
+  assert.equal(TS.shouldAutoLoadOlder(base), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, scrollTop: 280 }), true);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, scrollTop: 281 }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, restored: false }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, fetchingOlder: true }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, olderError: true }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, hasPendingJump: true }), false);
+  assert.equal(TS.shouldAutoLoadOlder({ ...base, autoChain: TS.AUTO_CHAIN_MAX }), false);
+
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /hasOlder:\s*hasOlder\(rq\.data\)/u);
+  assert.match(conv, /data-testid="feed-older-loading"/u);
+  assert.match(conv, /data-testid="feed-older-error"/u);
+
+  const topicPage = read('cv/TopicPage.tsx');
+  assert.doesNotMatch(topicPage, /className="a-ovlead"/u, '话题页不再用带内边距的 .a-ovlead 包装导致空态占位');
+  const ov = read('cv/TopicOverview.tsx');
+  assert.doesNotMatch(ov, /ov2-band|ov2-goal/u);
+  assert.match(ov, /if \(!t \|\| \(!hasBg && !hasRevisit && !hasDrafts\)\) return null;/u);
+  assert.match(ov, /data-testid="topic-wait-strip"/u);
+  assert.match(ov, /data-testid="topic-drawer-goal"/u);
+});

@@ -1393,6 +1393,28 @@
   padding: 16px;
 }
 
+.cv .a-rgoal {
+  margin: 0 0 12px;
+  padding: 0 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.cv .a-rgoal-l {
+  display: block;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--t3);
+  margin-bottom: 4px;
+}
+
+.cv .a-rgoal-t {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--t2);
+  overflow-wrap: anywhere;
+}
+
 /* ---------- 6. 设置页返回按钮与单层扁平卡片（主布局由 settings.css .st-shell 承接） ---------- */
 .cv .st-back {
   display: inline-flex;

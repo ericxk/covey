@@ -1010,9 +1010,14 @@ class AppFeelTest(unittest.TestCase):
         page = (self.WEB_CV / "TopicPage.tsx").read_text(encoding="utf-8")
         self.assertNotIn("setCompact", page)
         self.assertNotIn("onUserScroll", page)
-        # 宽屏是右栏旁的总览卡，768–1023 和手机是手机版总览加进度；两种都是对话最上面的一块，随对话滚走
-        self.assertRegex(page, r'lead=\{\s*desktop && wide \? \(\s*<div className="a-ovlead">\s*<TopicOverview topicKey=\{key\} />')
+        self.assertNotIn('className="a-ovlead"', page)
+        # 顶部去掉“目标 + 最新结论 + 现在”大框卡，仅保留活跃长命令/回看/代发草稿无框轻提示带，无则零占位
+        self.assertRegex(page, r'lead=\{\s*desktop && wide \? \(\s*<TopicOverview topicKey=\{key\} />')
         self.assertRegex(page, r'<TopicOverview topicKey=\{key\} mobile />\s*<MobileProgress topicKey=\{key\} />')
+        ov = (self.WEB_CV / "TopicOverview.tsx").read_text(encoding="utf-8")
+        self.assertNotIn("ov2-band", ov)
+        self.assertIn('data-testid="topic-wait-strip"', ov)
+        self.assertIn('data-testid="topic-drawer-goal"', ov)
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
@@ -1258,9 +1263,14 @@ class HallBriefTest(unittest.TestCase):
         self.assertIn("const isRoute = (block: string): boolean => block.split('\\n').every((line: string) => /^\\s*(→|->)\\s*\\S/.test(line));", brief)
         turn = (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8")
         self.assertIn("if (!brief) return null;", turn)
-        self.assertIn("autoReport ? (answerBriefAuto(turn.body) ?? answerBrief(turn.body)) : answerBrief(turn.body)", turn)
+        self.assertNotIn("answerBriefAuto", turn)
+        self.assertIn("return answerBrief(turn.body);", turn)
         self.assertIn("展开剩余全文 · 约 {aboutChars(activeFold.rest)} 字", turn)
         self.assertIn('data-testid="reply-ref"', turn)
+        self.assertIn('className="brief-fade"', turn)
+        conv_c = (self.WEB_CV / "conversation-c.css").read_text(encoding="utf-8")
+        self.assertIn(".cv .conv .brief-fade", conv_c)
+        self.assertRegex(conv_c, r"\.cv \.conv \.brief-more\s*\{[^}]*border:\s*0;[^}]*background:\s*transparent;")
 
     def test_only_the_room_folds(self):
         room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")

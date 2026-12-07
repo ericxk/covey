@@ -34,6 +34,12 @@ type LaterTopic = Pick<SnapshotTopic, 'key' | 'revisit'>;
 
 const stillLater = (t: LaterTopic, gone: ReadonlySet<string>): boolean => !!t.revisit && !gone.has(revisitMark(t.key, t.revisit.set_at));
 
+/** 话题是否仍有未取消的定时回看（与 LaterLine 保持同一状态源） */
+export function useHasRevisit(t: LaterTopic | undefined): boolean {
+  const gone: ReadonlySet<string> = useCancelled();
+  return Boolean(t && stillLater(t, gone));
+}
+
 /** Covey 定时回看（话题总览、看板的一行）：“Covey 将于 21:40 自动回看：CI 跑完没有”，后面有「取消」（Covey 认 revisit_cancel、还没开始回看时）。
  * 取消的是这一条（带 set_at）：已经回看过、取消过或换了新的，Covey 回明确的话，页面照回执写；办好后这一行消失 */
 export const LaterLine: React.FC<{ t: LaterTopic }> = ({ t }) => {

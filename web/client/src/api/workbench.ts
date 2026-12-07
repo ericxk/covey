@@ -69,10 +69,12 @@ export async function fetchSnapshot(since: string | null = null, o: ReqOpts & Sn
   return res.data as SnapshotReply;
 }
 
-/** 首屏和预取只取最近这么多轮（K2）；往上翻再按 before 分段取 */
-export const TURNS_FIRST = 30;
+/** 首屏和预取只取最近这么多轮（K2）；往上翻再按 before 分段取，手机端保持轻量 */
+export const TURNS_FIRST = 60;
+export const TURNS_FIRST_PHONE = 30;
 export const TURNS_PREFETCH = 25;
-export const TURNS_PAGE = 40;
+export const TURNS_PAGE = 80;
+export const TURNS_PAGE_PHONE = 40;
 
 /** after：增量的起点（seq）；since：上一份响应的 cursor，这之后改过的轮次也一起回来（旧服务端不认，照旧只按 after）。
  * 没有 after 时（第一次取、往上翻）可带 limit 和 before（K2）：新服务端只回 seq < before 的最近 limit 轮和 has_more；旧服务端不认，回最近 200 轮 */
@@ -91,8 +93,11 @@ export async function fetchTurns(
   return res.data as TurnsWire;
 }
 
-/** 大厅首屏取最近这么多条（K3）；往上翻按 before（秒）分段取 */
-export const ROOM_FIRST = 40;
+/** 大厅与专项对话首屏和翻页批量（K3）；桌面加大批量避免折叠动态吃掉首屏，手机端保持轻量 */
+export const ROOM_FIRST = 100;
+export const ROOM_FIRST_PHONE = 40;
+export const ROOM_PAGE = 100;
+export const ROOM_PAGE_PHONE = 40;
 
 /** 大厅：after 是上次的 cursor，只取这之后改过的。没有 after 时可带 limit、before（K3，秒）；旧服务端不认，照旧回最近的一大段。
  * project（T1144）：专项页的负责人对话，服务端只回这个专项的那部分（增量、分页都是）；旧服务端不认，回的是整个大厅，页面照旧筛 */

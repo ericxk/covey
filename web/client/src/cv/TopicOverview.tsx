@@ -1,17 +1,13 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, Check, ChevronDown, Clock, Loader2 } from 'lucide-react';
-import type { PlanItem, SnapshotProject, SnapshotTopic, StepView, TopicProgress, TurnFailure, TurnView } from '@shared/api.interface';
+import { AlertTriangle, Check, Loader2 } from 'lucide-react';
+import type { PlanItem, SnapshotProject, SnapshotTopic, TopicProgress, TurnView } from '@shared/api.interface';
 import { useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
-import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
-import { DraftLines, LaterLine } from './LaterBits';
-import { BgCommandList } from './BgCommandBits';
-import { Dot, useTick } from './ui';
-import { STOPPING_WORD } from './opWords';
-import { toneWord, type ToneKey } from './lib';
+import { DraftLines, LaterLine, useHasRevisit } from './LaterBits';
+import { BgCommandList, useHasBgCommands } from './BgCommandBits';
+import { useTick } from './ui';
 import {
   isFailedTurn,
-  isOpenQuestion,
   isRunningTurn,
   isWaitingTurn,
   openQuestionKeys,
@@ -23,13 +19,7 @@ import { TopicMemory } from './MemoryPanel';
 import { RAIL_TABS, RAIL_TAB_KEY, changes, deliverables, readTab, tabCount, type ChangeRow, type Deliverable, type FileVersion, type RailTab } from './railTabs';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { briefOf } from './memoryCenter';
-import {
-  FALLBACK_FAILURE, ago, askBand, etaText, firstParagraph, firstSentence, groupRounds, isHelperTurn, lastAgent, lastDoneAgent, liveProgressNote, splitTitle, topicGoal, type Round,
-} from './topicText';
-import { topicAllows } from './groups';
-import { scrollPaneToQuestion, usePaneRootRef } from './PaneContext';
-import { scrollBehavior } from './scrollMotion';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { etaText, isHelperTurn, lastAgent, liveProgressNote, topicGoal } from './topicText';
 
 /** 一个话题此刻的进度：v4 的 progress 优先，没有就从 v3 的 plan / steps 和轮次里凑 */
 interface ProgressView {
@@ -45,7 +35,6 @@ interface ProgressView {
   waiting: boolean;
   /** 停住的还在看板上（要你处理）；看板不列了就是“已停止”，灰着 */
   pressing: boolean;
-  rounds: Round[];
   turns: TurnView[];
 }
 
@@ -68,7 +57,7 @@ function useProgressView(topicKey: string): ProgressView {
   const failed: boolean = !live && isFailedTurn(last?.status);
   const waiting: boolean = !live && (isWaitingTurn(last?.status) || Boolean(topicView?.waiting));
   const pressing: boolean = !topic || selectStopPressing(topic);
-  return { topic, progress, plan, done, total, live, last, failed, waiting, pressing, rounds: groupRounds(turns, topic?.round ?? 0), turns };
+  return { topic, progress, plan, done, total, live, last, failed, waiting, pressing, turns };
 }
 
 /** 进度条的样子：在跑的画当前一段，停住的画红，结束了的没做的一律灰 */
@@ -99,203 +88,26 @@ export const SegBar: React.FC<{ done: number; total: number; state: SegState; cl
   );
 };
 
-/** 话题页顶上的总览：目标、现在到哪、最新结论、等你的事（拿不到的那行不画）。
- * compact：用户往下滚时收成一行（状态 + 现在到哪），点开再展开 */
-export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean; compact?: boolean; onExpand?: () => void }> = ({ topicKey, mobile, compact, onExpand }) => {
-  const v: ProgressView = useProgressView(topicKey);
-  const { data: snap } = useSnapshot();
+/** 话题页顶部轻提示带：不再常驻重复截断的「目标 + 最新结论 + 现在」大框卡；
+ *  仅当话题有活跃本机长命令、到点回来看或待确认代发草稿时露一条轻巧无框提示带，无则零占位。 */
+export const TopicOverview: React.FC<{ topicKey: string; mobile?: boolean }> = ({ topicKey, mobile }) => {
   const { data } = useTurns(topicKey);
-  const snapLive: boolean = useSnapshotLive();
-  const now: number = useTick(30000);
-  const board: boolean = useBoardOn();
-  // 电脑外壳的页头右上角已经有“去回答”（U33）：总览卡不再放第二个（T1253，一屏一个重点）；手机页头没有，照旧放
-  const headGo: boolean = useIsDesktop();
-  const paneRoot = usePaneRootRef();
-  const t: SnapshotTopic | undefined = v.topic;
-  if (!t) return null;
-  const qKeys: Set<string> = openQuestionKeys(snap);
-  const tView = selectTopicView(t, { qKeys, live: snapLive });
-  const p: TopicProgress | undefined = v.progress;
-  // 目标用“本质”（对象 + 要达成的事，做完也不变）；要点与标题均为空时回退到首条用户提问，仍为空则不画目标行
-  const goal: string = topicGoal(t, v.turns);
-  const doneT: TurnView | undefined = lastDoneAgent(v.turns);
-  const doneRound: Round | undefined = doneT ? v.rounds.find((r: Round) => r.agent === doneT) : undefined;
-  const concl: string = doneT ? firstParagraph(doneT.body, 220) : '';
-  // 轮次尚未返回前先回退快照里的待答问题，首帧即锁定结论带与按钮高度，避免轮次到达时顶动下方对话
-  const snapAsk = snap?.questions.find((q) => q.topic_key === topicKey && isOpenQuestion(q)) ?? null;
-  const question = data ? (data.question ?? null) : snapAsk;
-  const lastRound: Round | undefined = v.rounds.filter((r: Round) => !r.event).slice(-1)[0];
-  // 停住的还在看板上（要你处理）才是“等你的事”；看板不列了，就只说原因和能做什么（T550 P1-4）
-  const pressing: boolean = v.pressing;
-
-  const isNowHead: boolean = !question && !(v.failed && v.last) && !(concl && doneT);
-  // 现在到哪
-  let where: React.ReactNode = null;
-  const stepPill: React.ReactNode = v.total > 0 ? <span className="a-step">步骤 {v.done}/{v.total}</span> : null;
-  const eta: string = etaText(p?.eta_seconds);
-  // 在等命令、这步比平均慢、可能卡住（仅 live 快照态计算时间类告警，boot 缓存态不亮假警报）
-  const note = v.live ? liveProgressNote(p, now, snapLive) : { text: '', stuck: false };
-  if (p?.phase || p?.last_activity || note.text) {
-    const showPhase: boolean = !!p?.phase && !isNowHead;
-    const hasSub: boolean = !!(stepPill || eta || p?.last_activity || note.text);
-    if (showPhase || hasSub) {
-      where = (
-        <>
-          {showPhase ? <b>{p?.phase}</b> : null}
-          {hasSub ? (
-            <span className="a-sub">
-              {stepPill}
-              {eta ? <span>预计{v.failed ? '继续后' : ''}{eta}</span> : null}
-              {p?.last_activity ? (
-                <span><Clock />{p.last_activity_at ? `${ago(p.last_activity_at, now)}：` : ''}{p.last_activity}</span>
-              ) : null}
-              {note.text ? <span className={note.stuck ? 'a-stuck' : 'a-slow'}>{note.text}</span> : null}
-            </span>
-          ) : null}
-        </>
-      );
-    }
-  } else if (v.live) {
-    const doing: string = v.plan.find((x: PlanItem) => x.state === 'doing')?.title ?? '';
-    const showDoing: boolean = !isNowHead || !!doing;
-    if (showDoing || stepPill || v.live.started_at) {
-      where = (
-        <>
-          {showDoing ? <b>{isNowHead ? doing : `在做第 ${lastRound?.n ?? t.round} 轮${doing ? `：${doing}` : ''}`}</b> : null}
-          <span className="a-sub">
-            {stepPill}
-            {v.live.started_at ? <span><Clock />本轮 {fmtDur(now - v.live.started_at, false)}</span> : null}
-          </span>
-        </>
-      );
-    }
-  } else if (v.failed) {
-    const at: number | null = v.last?.ended_at ?? v.last?.started_at ?? null;
-    where = (
-      <>
-        <b>第 {lastRound?.n ?? t.round} 轮{pressing ? '停住了' : '已停止'}</b>
-        <span className="a-sub">
-          {stepPill}
-          {at ? <span><Clock />{shortWhen(at, now)}</span> : null}
-        </span>
-      </>
-    );
-  } else if (question || tView.waiting) {
-    where = <b>等你</b>;
-  } else if (v.last) {
-    where = (
-      <b className="a-plain">
-        {tView.finished ? `第 ${lastRound?.n ?? t.round} 轮做完了` : `${tView.word} · 第 ${lastRound?.n ?? t.round} 轮`}
-        <span className="a-mute"> · {shortWhen(v.last.ended_at ?? v.last.started_at, now)}</span>
-      </b>
-    );
-  }
-
-  if (compact) {
-    const tn: ToneKey = v.failed && !tView.doing && !tView.stuck && !question ? (pressing ? 'stopped' : 'cancelled') : question ? 'waiting' : tView.tone;
-    const line: string = (p?.stopping ? STOPPING_WORD : p?.phase)
-      || (v.live ? `在做第 ${lastRound?.n ?? t.round} 轮` : v.failed ? `第 ${lastRound?.n ?? t.round} 轮${pressing ? '停住了' : '已停止'}：${splitTitle((v.last?.failure ?? FALLBACK_FAILURE).title)[0]}` : question || tView.waiting ? '等你' : concl ? `最新结论：${concl}` : '');
-    return (
-      <section className="a-ov a-ovc" aria-label="话题总览（已收起）">
-        <button type="button" className="a-ovmini" onClick={onExpand} aria-expanded="false" title="展开总览">
-          <Dot tone={tn} />
-          <span className="a-ol">{toneWord(tn)}</span>
-          <span className="a-om">{line}</span>
-          {stepPill}
-          <ChevronDown />
-        </button>
-      </section>
-    );
-  }
-
-  // 等你的事
-  let wait: React.ReactNode = null;
-  if (question) {
-    const first: string = question.questions[0]?.question ?? '';
-    wait = (
-      <>
-        <span>{question.questions.length} 件：{first}{question.questions.length > 1 ? ` 等 ${question.questions.length} 题` : ''}</span>
-        {topicAllows(t, 'answer') && !headGo ? (
-          <button type="button" className="btn pri sm" onClick={() => scrollPaneToQuestion(paneRoot.current)}>
-            去回答
-          </button>
-        ) : null}
-      </>
-    );
-  } else if (v.failed && v.last) {
-    // 遵循 T1274 权限：不允许恢复（如已退群）时不渲染恢复按钮，只留「不管了」
-    const f: TurnFailure = v.last.failure ?? FALLBACK_FAILURE;
-    const dismissEl = pressing && board && t.kind === 'topic' && topicAllows(t, 'dismiss')
-      ? <DismissButton topicKey={topicKey} className="btn sm a-ghost" />
-      : null;
-    wait = topicAllows(t, 'recover') ? (
-      <RecoverActions
-        className="a-wb"
-        failure={f}
-        topicKey={topicKey}
-        jobId={v.last.job_id}
-        canSwitch={t.kind === 'topic' && topicAllows(t, 'switch')}
-        extra={dismissEl}
-      />
-    ) : dismissEl;
-  }
-
-  // 夜航 v2：顶部不再是三行表，而是一条结论带——一句大字（要你定的题、停住的原因或最新结论的第一句），
-  // 两行补充，要你做的事带主按钮；“现在”收成带子底下一行；目标降成带子上方一行灰字。结论只在这里说一遍
-  const nowTone: ToneKey = question ? 'waiting' : v.failed ? (pressing ? 'stopped' : 'cancelled') : tView.tone;
-  let label: React.ReactNode;
-  let head: string;
-  let rest: string = '';
-  if (question) {
-    const band = askBand(question);
-    label = <>{band.label}</>;
-    head = band.head;
-  } else if (v.failed && v.last) {
-    const [h, r] = splitTitle((v.last.failure ?? FALLBACK_FAILURE).title);
-    label = <>{pressing ? '停住了' : '已停止'} · 第 {lastRound?.n ?? t.round} 轮</>;
-    head = h;
-    rest = r;
-  } else if (concl && doneT) {
-    label = (
-      <>最新结论{doneRound ? <> · <Link className="a-lnk" to={`?seq=${doneT.seq}`} replace>第 {doneRound.n} 轮 ›</Link></> : null}</>
-    );
-    head = firstSentence(concl, 80);
-    rest = head.endsWith('…') ? '' : concl.slice(head.length).trim();
-  } else {
-    label = <>现在</>;
-    head = p?.phase || (v.live ? `在做第 ${lastRound?.n ?? t.round} 轮` : goal || toneWord(nowTone));
-  }
+  const { data: snap } = useSnapshot();
+  const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === topicKey) ?? (data?.topic as SnapshotTopic | undefined);
+  const hasBg: boolean = useHasBgCommands(t);
+  const hasRevisit: boolean = useHasRevisit(t);
+  const hasDrafts: boolean = Boolean(t?.owner_send?.length);
+  if (!t || (!hasBg && !hasRevisit && !hasDrafts)) return null;
   return (
-    <section className={`a-ov ov2${mobile ? ' m' : ''}`} aria-label="话题总览">
-      {!mobile && goal ? <p className="ov2-goal" title={goal}><span>目标</span>{goal}</p> : null}
-      <div className="ov2-band">
-        <div className="ov2-l1">{label}</div>
-        <h2 className="ov2-head">{head}</h2>
-        {rest ? <p className="ov2-rest">{rest}</p> : null}
-        {/* v61：网页上不能答的话题（群里的话题，ops 里没有 answer）不画「去回答」 */}
-        {question ? (
-          topicAllows(t, 'answer') && !headGo ? (
-            <div className="ov2-act">
-              <button type="button" className="btn pri sm" onClick={() => scrollPaneToQuestion(paneRoot.current)}>去回答</button>
-            </div>
-          ) : null
-        ) : wait && v.failed ? <div className="ov2-act">{wait}</div> : null}
-        {t.revisit || t.owner_send?.length || t.bg_commands?.length ? (
-          <div className="ov2-later">
-            {t.revisit || t.bg_commands?.length ? <div className="ov2-later-head">在等什么</div> : null}
-            <BgCommandList t={t} />
-            <LaterLine t={t} />
-            <DraftLines drafts={t.owner_send} />
-          </div>
-        ) : null}
-        {where && !(question && !v.live) ? (
-          <div className="ov2-now">
-            <Dot tone={nowTone} />
-            {isNowHead ? null : <span className="ov2-nowl">现在</span>}
-            <span className="ov2-nowt">{where}</span>
-          </div>
-        ) : null}
-      </div>
+    <section
+      className={`topic-wait-strip${mobile ? ' m' : ''}`}
+      aria-label="在等什么"
+      data-testid="topic-wait-strip"
+    >
+      {hasBg || hasRevisit ? <div className="ov2-later-head">在等什么</div> : null}
+      <BgCommandList t={t} />
+      <LaterLine t={t} />
+      <DraftLines drafts={t.owner_send} />
     </section>
   );
 };
@@ -370,6 +182,7 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   const now: number = useTick(v.live ? 1000 : 30000);
   const t: SnapshotTopic | undefined = v.topic;
   const p: TopicProgress | undefined = v.progress;
+  const goal: string = t ? topicGoal(t, v.turns) : '';
   const project: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === t?.project_key);
   const eta: string = etaText(p?.eta_seconds);
   // 进度说明：可能卡住、在等命令、这步比平均慢只在 live 态计算，boot 缓存态不亮假警报
@@ -394,6 +207,12 @@ export const ProgressRail: React.FC<{ topicKey: string }> = ({ topicKey }) => {
   };
   return (
     <aside className="a-rail" aria-label="进度">
+      {goal ? (
+        <div className="a-rgoal" data-testid="topic-drawer-goal">
+          <span className="a-rgoal-l">目标</span>
+          <p className="a-rgoal-t">{goal}</p>
+        </div>
+      ) : null}
       <div className="a-rtabs" role="tablist" aria-label="右栏">
         {RAIL_TABS.map((x) => {
           const n: string = tabCount(x.key, files.length, changed.length);

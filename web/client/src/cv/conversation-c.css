@@ -118,31 +118,50 @@
     padding: 0 2px;
   }
 
-  /* U30 放宽首段折叠后的展开按钮：淡描边清晰可点，展开后消失不留冗余收起 */
+  /* U30 超过 1200 字折叠态：无框轻柔底部渐隐 + 克制纯文字展开行，展开后干净消失 */
+  .cv .conv .brief-clip {
+    position: relative;
+  }
+  .cv .conv .brief-fade {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 28px;
+    pointer-events: none;
+    background: linear-gradient(180deg, transparent, var(--room-msg-bg, var(--s1)));
+  }
   .cv .conv .brief-more {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    margin: 8px 0 2px;
-    padding: 4px 12px;
-    min-height: 30px;
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    background: var(--s2);
-    color: var(--accent-t);
+    gap: 4px;
+    margin: 4px 0 2px;
+    padding: 2px 0;
+    min-height: 24px;
+    border: 0;
+    border-radius: 4px;
+    background: transparent;
+    color: var(--t2);
     font-size: 12px;
     font-weight: 500;
     line-height: 1.4;
     cursor: pointer;
   }
-  .cv .conv .brief-more:hover {
-    border-color: color-mix(in srgb, var(--a1) 45%, var(--line));
-    background: var(--hover);
+  .cv .conv .brief-more:hover,
+  .cv .conv .brief-more:focus-visible {
+    color: var(--accent-t);
+    background: transparent;
+  }
+  .cv .conv .brief-more:hover span,
+  .cv .conv .brief-more:focus-visible span {
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
   .cv .conv .brief-more svg {
     width: 13px;
     height: 13px;
     flex: none;
+    opacity: 0.8;
   }
 
   /* 场景 1：管家大厅与专项负责人页（.conv-room）—— 轻卡片强分界 */

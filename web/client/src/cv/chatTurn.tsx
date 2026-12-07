@@ -3,7 +3,7 @@ import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
-import { aboutChars, answerBrief, answerBriefAuto, routeBreaks } from './answerBrief';
+import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
 import { Md } from './Md';
 import { ProcessStream } from './Waterfall';
@@ -177,7 +177,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   topicKey?: string;
   /** 大厅和专项页的负责人对话（U30）：长回答先给首结论与首节要点，「展开剩余全文 · 约 N 字」看全文 */
   brief?: boolean;
-  /** 主角自己醒来主动汇报（无紧邻用户原话）：超过 280 字即收起，并在承接行标明“自己醒来” */
+  /** 主角自己醒来主动汇报（无紧邻用户原话）：在承接行标明“自己醒来”，与正常回答统一 1200 字以内全量直接展示 */
   autoReport?: boolean;
   /** 运行中所属话题快照：把底部等待提示收进同一张轻量过程卡里 */
   liveTopic?: SnapshotTopic;
@@ -203,8 +203,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   }, []);
   const activeFold = useMemo(() => {
     if (!brief) return null;
-    return autoReport ? (answerBriefAuto(turn.body) ?? answerBrief(turn.body)) : answerBrief(turn.body);
-  }, [brief, autoReport, turn.body]);
+    return answerBrief(turn.body);
+  }, [brief, turn.body]);
   const st = turnStats(turn);
   const elapsed: number | null = live && turn.started_at ? now - turn.started_at : (st?.seconds ?? turn.seconds ?? null);
   const chipElapsed: number | null = elapsed ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
@@ -242,7 +242,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 
   const showNormalFoot: boolean = !live && ((Boolean(turn.body) && !hideBody) || Boolean(processEntry));
   const showFailedFoot: boolean = !live && Boolean(hideBody) && isFailedTurn(turn.status);
-  const bodySource: string = activeFold && !whole ? activeFold.head : turn.body;
+  const isFolded: boolean = Boolean(activeFold && !whole && !live && !hideBody);
+  const bodySource: string = isFolded && activeFold ? activeFold.head : turn.body;
   const headTime: string = shortWhen(turn.ended_at || turn.started_at);
   const syncRefTime: string = replyRef?.kind === 'sync' && replyRef.at ? shortWhen(replyRef.at) : '';
   const slimStopped: boolean = !live && isStoppedTemplateTurn(turn);
@@ -354,11 +355,20 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           collapsible={true}
         />
       ) : null}
-      {turn.body && !live && !hideBody ? <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} /> : null}
-      {activeFold && !whole && !live && !hideBody ? (
+      {turn.body && !live && !hideBody ? (
+        isFolded ? (
+          <div className="brief-clip" data-testid="brief-clip">
+            <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} />
+            <div className="brief-fade" aria-hidden="true" />
+          </div>
+        ) : (
+          <Md body={brief ? routeBreaks(bodySource) : bodySource} dim={false} />
+        )
+      ) : null}
+      {isFolded && activeFold ? (
         <button type="button" className="brief-more" onClick={() => setWhole(true)} aria-expanded={false} data-testid="brief-more">
+          <span>展开剩余全文 · 约 {aboutChars(activeFold.rest)} 字</span>
           <ChevronDown aria-hidden="true" />
-          展开剩余全文 · 约 {aboutChars(activeFold.rest)} 字
         </button>
       ) : null}
       {turn.images?.length ? <ShownImages images={turn.images} /> : null}

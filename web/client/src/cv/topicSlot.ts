@@ -66,3 +66,27 @@ export function pickQuestion<Q>(o: { hold: boolean; turnsReady: boolean; fromTur
   if (o.turnsReady) return o.fromTurns ?? null;
   return o.fromSnap;
 }
+
+/** 滚距顶部不超过该像素时自动续载更早对话 */
+export const AUTO_LOAD_TOP_PX = 280;
+/** 单次停在顶部区内最多连续自动续载次数，防止连续多页被折成极短内容时无限连拉 */
+export const AUTO_CHAIN_MAX = 3;
+
+export function shouldAutoLoadOlder(p: {
+  paneActive: boolean;
+  hold: boolean;
+  loaded: boolean;
+  restored: boolean;
+  canEarlier: boolean;
+  fetchingOlder: boolean;
+  olderError: boolean;
+  scrollTop: number;
+  clientHeight: number;
+  autoChain: number;
+  hasPendingJump: boolean;
+}): boolean {
+  if (!p.paneActive || p.hold || !p.loaded || !p.restored) return false;
+  if (!p.canEarlier || p.fetchingOlder || p.olderError || p.hasPendingJump) return false;
+  if (p.clientHeight <= 0 || p.autoChain >= AUTO_CHAIN_MAX) return false;
+  return p.scrollTop <= AUTO_LOAD_TOP_PX;
+}

@@ -40,10 +40,14 @@
 .cv .pg-wait-b{height:88px}
 .cv .pg-wait-b.s{height:56px;width:70%}
 
-/* 6. 对话往上翻到顶：更早的一段（末屏窗口化，Conversation.tsx） */
-.cv .feed-older{display:flex;justify-content:center;margin:4px 0 8px}
-.cv .feed-older-btn{background:none;border:0;cursor:pointer}
+/* 6. 对话往上翻近顶部自动续载：仅加载中轻提示、失败才露重试按钮（Conversation.tsx） */
+.cv .feed-older{display:flex;justify-content:center;align-items:center;gap:8px;margin:4px 0 8px;min-height:24px;font-size:12px;color:var(--t3)}
+.cv .feed-older-btn{background:none;border:0;cursor:pointer;color:var(--t3);font-size:12px}
+.cv .feed-older-btn:hover{color:var(--t1)}
 .cv .feed-older-btn:disabled{cursor:default;opacity:.7}
+.cv .feed-older-err{color:var(--t2)}
+.cv .feed-older-retry{background:none;border:0;padding:0 4px;min-height:24px;color:var(--accent-t);font-size:12px;font-weight:500;cursor:pointer}
+.cv .feed-older-retry:hover{text-decoration:underline}
 
 /* 7. 轻量输入框（原生文本框，Composer.tsx）：随内容长高交给浏览器（field-sizing），不用每个按键量一遍；富文本切换钮 */
 .cv textarea.cp-lite{field-sizing:content;resize:none}

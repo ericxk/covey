@@ -513,12 +513,10 @@ const TopicPage: React.FC = () => {
           hold={hold}
           inviteSignal={inviteSignal}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
-          // 总览卡是对话最上面的一块，随对话滚走
+          // 顶部仅在有活跃长命令、到点回来看或代发草稿时露轻巧无框提示带，无则零占位直进对话流
           lead={
             desktop && wide ? (
-              <div className="a-ovlead">
-                <TopicOverview topicKey={key} />
-              </div>
+              <TopicOverview topicKey={key} />
             ) : (
               <>
                 <TopicOverview topicKey={key} mobile />
