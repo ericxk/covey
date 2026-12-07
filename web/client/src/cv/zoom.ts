@@ -39,18 +39,30 @@ const clamp = (v: number, lo: number, hi: number): number => Math.min(hi, Math.m
 /** 放大了没有（留一点浮点误差） */
 export const zoomed = (v: View): boolean => v.s > 1.01;
 
-/** 收进能去的范围：倍数在 1 到 max；图比舞台大的那一边，边不离开舞台的边（不露出空白），比舞台小的那一边居中 */
+/** 收进能去的范围：倍数在 1 到 max；图比舞台大的那一边，边不离开舞台的边（不露出空白），比舞台小的那一边居中；未加载完零尺寸或非法坐标安全回退 FIT */
 export function clampView(v: View, stage: Box, img: Box, max: number = MAX_SCALE): View {
+  if (
+    !Number.isFinite(stage.w) || !Number.isFinite(stage.h)
+    || !Number.isFinite(img.w) || !Number.isFinite(img.h)
+    || stage.w <= 0 || stage.h <= 0 || img.w <= 0 || img.h <= 0
+  ) {
+    return FIT;
+  }
   const s: number = clamp(Number.isFinite(v.s) ? v.s : 1, 1, max);
+  const vx: number = Number.isFinite(v.x) ? v.x : 0;
+  const vy: number = Number.isFinite(v.y) ? v.y : 0;
   const mx: number = Math.max(0, (img.w * s - stage.w) / 2);
   const my: number = Math.max(0, (img.h * s - stage.h) / 2);
-  return { s, x: clamp(v.x, -mx, mx), y: clamp(v.y, -my, my) };
+  const x: number = clamp(vx, -mx, mx);
+  const y: number = clamp(vy, -my, my);
+  return { s, x: x || 0, y: y || 0 };
 }
 
-/** 放到 s 倍，点 p 下面的那一处图不动（手指、鼠标在哪就放大哪） */
-export function zoomAt(v: View, s: number, p: Pt): View {
-  const k: number = v.s > 0 ? s / v.s : 1;
-  return { s, x: p.x - (p.x - v.x) * k, y: p.y - (p.y - v.y) * k };
+/** 放到 s 倍（先钳位到 1..max，防到顶后再放大把画面推离焦点），点 p 下面的那一处图不动（手指、鼠标在哪就放大哪） */
+export function zoomAt(v: View, s: number, p: Pt, max: number = MAX_SCALE): View {
+  const ns: number = clamp(Number.isFinite(s) ? s : 1, 1, max);
+  const k: number = v.s > 0 ? ns / v.s : 1;
+  return { s: ns, x: p.x - (p.x - v.x) * k, y: p.y - (p.y - v.y) * k };
 }
 
 const dist = (a: Pt, b: Pt): number => Math.hypot(a.x - b.x, a.y - b.y);

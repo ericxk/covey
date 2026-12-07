@@ -8,6 +8,7 @@ import { useBackgroundInert } from './bgInert';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 import { singleSentImageSpec, stripSentImageLine, ULTRA_WIDE_IMAGE_RATIO } from './recallState';
+import './lightbox.css';
 
 /** 一轮带的图片（Covey 数据约定 v19）：用户发的图（sent）、任务用 show_images 推给用户的图（shown）。
  *  图片只走本应用的 /api/images/:id（要登录、只有用户），页面拿不到本机路径，也没有公开直链。
@@ -292,9 +293,14 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
   const got: Got | null = img.src ? { url: img.src } : fetched;
   const gone: boolean = got === 'gone';
   const zoom = useRef<ZoomHandle>(null);
+  const stripRef = useRef<HTMLDivElement>(null);
   const [big, setBig] = useState<boolean>(false);
   const go = useCallback((d: number) => onAt((at + d + n) % n), [at, n, onAt]);
   useEffect(() => setBig(false), [at]);
+  useEffect(() => {
+    if (n <= 1) return;
+    stripRef.current?.querySelector<HTMLElement>('button.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [at, n]);
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') onClose();
@@ -313,7 +319,7 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
     };
   }, [go, n, onClose]);
   return createPortal(
-    <div className="lbx" role="dialog" aria-modal="true" aria-label="看大图" onClick={onClose}>
+    <div className={n > 1 ? 'lbx has-strip' : 'lbx'} role="dialog" aria-modal="true" aria-label="看大图" onClick={() => { if (!big) onClose(); }}>
       <div className="lbx-top" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
         <span className="lbx-n">{n > 1 ? `${at + 1} / ${n}` : ''}</span>
         <span className="lbx-note">{img.note || (img.w && img.h ? `${img.w} × ${img.h}` : '')}</span>
@@ -322,7 +328,7 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
             <button type="button" className="lbx-btn" onClick={() => zoom.current?.toggle()} title={big ? '回原样（双击图片也行）' : '放大（双指捏合、双击图片也行）'} aria-label={big ? '回原样' : '放大'}>
               {big ? <ZoomOut /> : <ZoomIn />}
             </button>
-            <a className="lbx-btn" href={got.url} target="_blank" rel="noreferrer" title="新标签页打开">
+            <a className="lbx-btn" href={got.url} target="_blank" rel="noreferrer" title="新标签页打开" aria-label="新标签页打开">
               <ExternalLink />
             </a>
           </>
@@ -351,7 +357,7 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
         <>
           <button type="button" className="lbx-nav l" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(-1); }} aria-label="上一张"><ChevronLeft /></button>
           <button type="button" className="lbx-nav r" onClick={(e: React.MouseEvent) => { e.stopPropagation(); go(1); }} aria-label="下一张"><ChevronRight /></button>
-          <div className="lbx-strip" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
+          <div ref={stripRef} className="lbx-strip" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
             {images.map((x: DrawnImage, i: number) => (
               <button type="button" key={`${x.id}-${i}`} className={i === at ? 'on' : ''} onClick={() => onAt(i)} aria-label={`第 ${i + 1} 张`}>
                 <StripThumb img={x} active={Math.abs(i - at) <= 6} />

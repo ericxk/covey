@@ -1,8 +1,14 @@
 // 看大图的缩放和取图结果（cv/zoom.ts、cv/TurnImages.tsx 的 gotOf）：用户反馈手机上图放不大、刚发的图显示“已过期，网页上只留 90 天”。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import { RETRY_MS, createImagePool, gotOf, keep, notLoaded, retryAfterMs } from '../client/src/cv/imageGot.ts';
 import { FIT, MAX_SCALE, SWIPE_PX, TAP_SCALE, clampView, isDoubleTap, pinch, swipeOf, toggleAt, transformOf, wheelScale, zoomAt, zoomed } from '../client/src/cv/zoom.ts';
+
+const CV_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 
 const stage = { w: 390, h: 700 };
 const img = { w: 320, h: 690 }; // 手机竖截图放进舞台
@@ -195,4 +201,159 @@ test('图片缓存池多持有者破图恢复：失效只脱离旧条目，绝�
   assert.deepEqual((await leaseC.promise).got, { url: 'blob:x:2' }, '过期的 badUrl 不会清掉当前有效条目');
   leaseC.release();
   leaseB2.release();
+});
+
+test('clampView 兜底未加载零尺寸与非法坐标，并保证宽图/超宽图/超长图放大拖动可触达左右与上下边缘', () => {
+  // 图片未解码完成（offsetWidth/offsetHeight 为 0）或传入 NaN 坐标时必须安全回退 FIT，不能产生 NaN 变换
+  assert.deepEqual(clampView({ s: TAP_SCALE, x: 120, y: -40 }, { w: 390, h: 680 }, { w: 0, h: 0 }), FIT);
+  assert.deepEqual(clampView({ s: TAP_SCALE, x: 120, y: -40 }, { w: 0, h: 680 }, { w: 374, h: 226 }), FIT);
+  const cleanNan = clampView({ s: 2, x: Number.NaN, y: Number.POSITIVE_INFINITY }, { w: 390, h: 680 }, { w: 374, h: 226 });
+  assert.equal(Number.isFinite(cleanNan.x) && Number.isFinite(cleanNan.y), true);
+  assert.deepEqual(cleanNan, { s: 2, x: 0, y: 0 });
+
+  // 390px 手机舞台上的宽图（1520x920 按宽适配为 374x226）：放大后往左/右拖到头，左右边缘均精确贴合视口 0..390
+  const phoneStage = { w: 390, h: 680 };
+  const wideFit = { w: 374, h: 226 };
+  const rightEdge = clampView({ s: TAP_SCALE, x: -9999, y: 0 }, phoneStage, wideFit);
+  const leftEdge = clampView({ s: TAP_SCALE, x: 9999, y: 0 }, phoneStage, wideFit);
+  const scaledW = wideFit.w * rightEdge.s;
+  assert.ok(near(phoneStage.w / 2 + rightEdge.x + scaledW / 2, phoneStage.w), '拖到最右边缘时图右缘必须完整落进视口右侧');
+  assert.ok(near(phoneStage.w / 2 + leftEdge.x - scaledW / 2, 0), '拖到最左边缘时图左缘必须完整落进视口左侧');
+  assert.equal(rightEdge.y, 0, '放大后高度未超舞台时保持垂直居中');
+
+  // 超宽横图（2400x320 -> 374x50）放到最大倍数同样精确触达左右边缘、垂直居中
+  const ultraWide = { w: 374, h: 50 };
+  const uwRight = clampView({ s: MAX_SCALE, x: -9999, y: 999 }, phoneStage, ultraWide);
+  assert.ok(near(phoneStage.w / 2 + uwRight.x + (ultraWide.w * MAX_SCALE) / 2, phoneStage.w));
+  assert.equal(uwRight.y, 0);
+
+  // 超长竖图（600x2400 -> 170x680）放大后可完整触达上下左右边缘
+  const tallFit = { w: 170, h: 680 };
+  const tallBottom = clampView({ s: TAP_SCALE, x: -9999, y: -9999 }, phoneStage, tallFit);
+  assert.ok(near(phoneStage.w / 2 + tallBottom.x + (tallFit.w * TAP_SCALE) / 2, phoneStage.w));
+  assert.ok(near(phoneStage.h / 2 + tallBottom.y + (tallFit.h * TAP_SCALE) / 2, phoneStage.h));
+
+  // 达到最大倍数 MAX_SCALE 后继续放大（键盘 + / 滚轮 / 双指外扩）画面不得沿焦点反方向漂移
+  const atMax = { s: MAX_SCALE, x: 100, y: -40 };
+  const pushed = clampView(zoomAt(atMax, MAX_SCALE * 1.5, { x: 0, y: 0 }), phoneStage, wideFit);
+  assert.deepEqual(pushed, atMax, '已达最大倍数后继续放大必须保持原位不漂移');
+  const pinchedAtMax = clampView(
+    pinch(atMax, { x: -50, y: 0 }, { x: 50, y: 0 }, { x: -120, y: 0 }, { x: 120, y: 0 }),
+    phoneStage,
+    wideFit,
+  );
+  assert.deepEqual(pinchedAtMax, atMax, '已达最大倍数后继续双指外扩保持原位不漂移');
+});
+
+test('灯箱专属样式表 lightbox.css 全量进 @layer、零裸色值，锁死单列宽度防超长标题与宽图撑出手机视口', () => {
+  const cssPath = path.join(CV_DIR, 'lightbox.css');
+  assert.ok(fs.existsSync(cssPath), '必须存在独立分层样式表 cv/lightbox.css');
+  const css = fs.readFileSync(cssPath, 'utf8');
+  assert.doesNotMatch(css, /(?<![\w-])#(?:[0-9a-fA-F]{3,4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})\b/u, 'lightbox.css 不得写裸十六进制色值');
+
+  const root = postcss.parse(css);
+  const rulesByLayer = { ui: new Map(), phone: new Map() };
+  const unlayered = [];
+  root.walkRules((rule) => {
+    let inKeyframes = false;
+    let inReducedMotion = false;
+    let layer = null;
+    for (let p = rule.parent; p && p.type !== 'root'; p = p.parent) {
+      if (p.type === 'atrule' && /keyframes$/u.test(p.name)) inKeyframes = true;
+      if (p.type === 'atrule' && p.name === 'media' && /prefers-reduced-motion/u.test(p.params)) inReducedMotion = true;
+      if (p.type === 'atrule' && p.name === 'layer') layer = p.params.trim();
+    }
+    if (inKeyframes) return;
+    if (!layer) {
+      unlayered.push(rule.selector);
+      return;
+    }
+    if (inReducedMotion) return;
+    const bucket = rulesByLayer[layer];
+    if (!bucket) return;
+    for (const sel of rule.selectors) {
+      const key = sel.trim();
+      const map = bucket.get(key) || {};
+      rule.each((d) => {
+        if (d.type === 'decl') map[d.prop.toLowerCase()] = d.value.trim();
+      });
+      bucket.set(key, map);
+    }
+  });
+  assert.deepEqual(unlayered, [], 'lightbox.css 所有样式规则必须写在 @layer 内');
+
+  const lbx = rulesByLayer.ui.get('.lbx') || {};
+  assert.equal(lbx['grid-template-columns'], 'minmax(0, 1fr)', '.lbx 必须显式限定单列轨道 minmax(0, 1fr)，禁止隐式 auto 列被子项撑出视口');
+  assert.equal(lbx['grid-template-rows'], 'auto minmax(0, 1fr) auto');
+  assert.equal(lbx.width, '100%');
+  assert.equal(lbx['max-width'], '100%');
+  assert.equal(lbx.overflow, 'hidden');
+
+  const top = rulesByLayer.ui.get('.lbx-top') || {};
+  assert.equal(top.width, '100%');
+  assert.equal(top['max-width'], '100%');
+  assert.equal(top['min-width'], '0');
+  assert.equal(top.overflow, 'hidden');
+
+  const note = rulesByLayer.ui.get('.lbx-note') || {};
+  assert.equal(note['min-width'], '0');
+  assert.equal(note.overflow, 'hidden');
+  assert.equal(note['text-overflow'], 'ellipsis');
+  assert.equal(note['white-space'], 'nowrap');
+
+  const btn = rulesByLayer.ui.get('.lbx-btn') || {};
+  assert.equal(btn.flex, 'none', '顶栏按钮必须 flex: none 防止被长说明压窄');
+  const phoneBtn = rulesByLayer.phone.get('.lbx-btn') || {};
+  assert.equal(phoneBtn.width, 'var(--hit)', '手机端灯箱顶栏按钮需达到 44px 触控热区');
+  assert.equal(phoneBtn.height, 'var(--hit)');
+
+  const stage = rulesByLayer.ui.get('.lbx-stage') || {};
+  assert.equal(stage['grid-template-columns'], 'minmax(0, 1fr)');
+  assert.equal(stage['grid-template-rows'], 'minmax(0, 1fr)');
+  assert.equal(stage['min-width'], '0');
+  assert.equal(stage['min-height'], '0');
+  assert.equal(stage.width, '100%');
+  assert.equal(stage['max-width'], '100%');
+  assert.equal(stage.overflow, 'hidden');
+
+  const stageImg = rulesByLayer.ui.get('.lbx-stage img') || {};
+  assert.equal(stageImg['max-width'], '100%');
+  assert.equal(stageImg['max-height'], '100%', '主图按舞台真实净高自适应，不再用写死 150px 偏移导致带安全区 iPhone 上下裁切');
+  assert.equal(stageImg.width, 'auto');
+  assert.equal(stageImg.height, 'auto');
+  assert.equal(stageImg['object-fit'], 'contain');
+
+  const strip = rulesByLayer.ui.get('.lbx-strip') || {};
+  assert.equal(strip.width, '100%');
+  assert.equal(strip['max-width'], '100%');
+  assert.equal(strip['min-width'], '0');
+  assert.equal(strip['overflow-x'], 'auto');
+  assert.notEqual(strip['justify-content'], 'center', '多图缩略条禁止用不安全 justify-content: center 导致左端缩略图滑不到');
+  assert.equal((rulesByLayer.ui.get('.lbx-strip > button:first-child') || {})['margin-left'], 'auto');
+  assert.equal((rulesByLayer.ui.get('.lbx-strip > button:last-child') || {})['margin-right'], 'auto');
+});
+
+test('ZoomStage、TurnImages 与 DraftLightbox 统一接入 lightbox.css、加载后重算边界与缩放控制', () => {
+  const zoomStage = fs.readFileSync(path.join(CV_DIR, 'ZoomStage.tsx'), 'utf8');
+  const turnImages = fs.readFileSync(path.join(CV_DIR, 'TurnImages.tsx'), 'utf8');
+  const draftLightbox = fs.readFileSync(path.join(CV_DIR, 'DraftLightbox.tsx'), 'utf8');
+
+  for (const [name, src] of [
+    ['ZoomStage.tsx', zoomStage],
+    ['TurnImages.tsx', turnImages],
+    ['DraftLightbox.tsx', draftLightbox],
+  ]) {
+    assert.match(src, /import\s+['"]\.\/lightbox\.css['"];/u, `${name} 必须引入 lightbox.css`);
+  }
+
+  assert.match(zoomStage, /iw\s*<=\s*0\s*\|\|\s*ih\s*<=\s*0/u, 'ZoomStage.boxes 须跳过未加载完的零尺寸图片');
+  assert.match(zoomStage, /onLoad=\{/u, 'ZoomStage 的 <img> 须在 onLoad 时重算缩放边界');
+  assert.match(zoomStage, /ResizeObserver/u, 'ZoomStage 须监听舞台尺寸变化并重钳位缩放视图');
+  assert.match(zoomStage, /stageRef\.current\?\.classList\.remove\('dragging'\)/u, '切图重置时须清理 dragging 光标态');
+
+  assert.match(turnImages, /className=\{n > 1 \? 'lbx has-strip' : 'lbx'\}/u, '多图灯箱须挂 has-strip 以区分单图与多图安全区留白');
+  assert.match(turnImages, /onClick=\{\(\) => \{ if \(!big\) onClose\(\); \}\}/u, '放大态点击安全区留白不得绕过 ZoomStage 误关灯箱');
+  assert.match(draftLightbox, /ZoomHandle/u, 'DraftLightbox 须与 TurnImages 一致支持放大/复位控制');
+  assert.match(draftLightbox, /onClick=\{\(\) => \{ if \(!big\) onClose\(\); \}\}/u, 'DraftLightbox 放大态点击安全区留白同样不得误关灯箱');
+  assert.match(draftLightbox, /document\.body\.style\.overflow/u, 'DraftLightbox 打开时须锁定背景滚动');
 });

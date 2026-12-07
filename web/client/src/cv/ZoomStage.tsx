@@ -2,12 +2,13 @@ import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef 
 import { FIT, MOVE_PX, clampView, isDoubleTap, pinch, swipeOf, toggleAt, transformOf, wheelScale, zoomAt, zoomed } from './zoom';
 import type { Box, Pt, Tap, View } from './zoom';
 import './images.css';
+import './lightbox.css';
 
 /** 看大图的舞台（TurnImages.tsx 的 Lightbox、输入框附件的 DraftLightbox 共用）：手势自己接，整页仍不缩放（pageMotion.ts 的 useNoZoom）。
  *  - 手机：双指捏合放大缩小，双击放大到点的位置、再双击回原样，放大后一指拖着看；没放大时左右滑换一张（有几张时）。
  *  - 电脑：双击放大或回原样，滚轮、触控板捏合以鼠标处为准缩放，放大后按住拖。
  *  - 点图外的空白处关（onBackdrop），拖过、捏过的那一下不算点。换一张（resetKey 变了）回原样。
- *  舞台和图都是 touch-action: none：浏览器不再自己滚、缩放，指针事件全交给这里（images.css）。算法在 zoom.ts。 */
+ *  舞台和图都是 touch-action: none：浏览器不再自己滚、缩放，指针事件全交给这里（lightbox.css）。算法在 zoom.ts。 */
 export interface ZoomHandle {
   /** 放大了就回原样，没放大就以舞台中心放到 zoom.ts 的 TAP_SCALE 倍（放大钮） */
   toggle: () => void;
@@ -47,7 +48,12 @@ export const ZoomStage = forwardRef<ZoomHandle, {
     const st: HTMLDivElement | null = stageRef.current;
     const im: HTMLImageElement | null = imgRef.current;
     if (!st || !im) return null;
-    return [{ w: st.clientWidth, h: st.clientHeight }, { w: im.offsetWidth, h: im.offsetHeight }];
+    const sw: number = st.clientWidth;
+    const sh: number = st.clientHeight;
+    const iw: number = im.offsetWidth;
+    const ih: number = im.offsetHeight;
+    if (sw <= 0 || sh <= 0 || iw <= 0 || ih <= 0) return null;
+    return [{ w: sw, h: sh }, { w: iw, h: ih }];
   }, []);
 
   /** 画出这一刻：anim 为 true 时带过渡（双击、松手回弹），手指跟着动时不带 */
@@ -81,11 +87,12 @@ export const ZoomStage = forwardRef<ZoomHandle, {
     reset: () => paint(FIT, true),
   }), [boxes, fit, paint]);
 
-  // 换一张、窗口大小变了：回原样
+  // 换一张、窗口大小变了：回原样并清掉可能残留的拖拽光标态
   useEffect(() => {
     pts.current.clear();
     g.current = { kind: 'none' };
     lastTap.current = null;
+    stageRef.current?.classList.remove('dragging');
     paint(FIT, false);
   }, [resetKey, paint]);
   useEffect(() => {
@@ -93,6 +100,20 @@ export const ZoomStage = forwardRef<ZoomHandle, {
     window.addEventListener('resize', again);
     return () => window.removeEventListener('resize', again);
   }, [paint]);
+  useEffect(() => {
+    const st: HTMLDivElement | null = stageRef.current;
+    if (!st || typeof ResizeObserver === 'undefined') return undefined;
+    const ro = new ResizeObserver(() => {
+      if (zoomed(view.current)) fit(view.current, false);
+    });
+    ro.observe(st);
+    return () => ro.disconnect();
+  }, [fit]);
+
+  const onImgLoad = useCallback((): void => {
+    if (zoomed(view.current)) fit(view.current, false);
+    else paint(FIT, false);
+  }, [fit, paint]);
 
   const rel = (e: { clientX: number; clientY: number }): Pt => {
     const r: DOMRect | undefined = stageRef.current?.getBoundingClientRect();
@@ -131,7 +152,8 @@ export const ZoomStage = forwardRef<ZoomHandle, {
     pts.current.set(e.pointerId, p);
     if (pts.current.size >= 2) {
       const [[ia, a0], [ib, b0]] = [...pts.current.entries()];
-      g.current = { kind: 'pinch', start: view.current, a0, b0, ids: [ia, ib] };
+      const start: View = zoomed(view.current) ? view.current : FIT;
+      g.current = { kind: 'pinch', start, a0, b0, ids: [ia, ib] };
       lastTap.current = null;
       swallow();
     } else {
@@ -190,6 +212,8 @@ export const ZoomStage = forwardRef<ZoomHandle, {
         const d: -1 | 0 | 1 = e.type === 'pointerup' && cur.touch ? swipeOf(p.x - cur.p0.x, p.y - cur.p0.y) : 0;
         paint(FIT, true);
         if (d && onSwipe) onSwipe(d);
+      } else if (cur.kind === 'pan') {
+        fit(view.current, true);
       }
       return;
     }
@@ -217,7 +241,7 @@ export const ZoomStage = forwardRef<ZoomHandle, {
 
   return (
     <div ref={stageRef} className="lbx-stage zoomable" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={up} onClick={click}>
-      <img ref={imgRef} src={src} alt={alt} draggable={false} onDragStart={(e: React.DragEvent) => e.preventDefault()} />
+      <img ref={imgRef} src={src} alt={alt} draggable={false} onLoad={onImgLoad} onDragStart={(e: React.DragEvent) => e.preventDefault()} />
     </div>
   );
 });
