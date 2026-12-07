@@ -4,7 +4,7 @@
    兜底：输入框是一列，最高到对话区的高，编辑区先缩、按钮栏和附件卡不缩，所以按钮栏总在看得见的地方（T616 17:30） */
 .cv div.composer{display:flex;flex-direction:column;flex:0 1 auto;min-height:0;max-height:calc(100% - 44px)}
 .cv div.composer>textarea,.cv div.composer>.cp-richbox{flex:1 1 auto;min-height:24px}
-.cv div.composer>.bar,.cv div.composer>.cp-atts,.cv div.composer>.lx-line,.cv div.composer>.lx-hint{flex:none}
+.cv div.composer>.bar,.cv div.composer>.cp-atts,.cv div.composer>.lx-line,.cv div.composer>.lx-hint,.cv div.composer>.rm-top,.cv div.composer>.rm-ref{flex:none}
 .cv div.composer textarea{max-height:none;min-height:24px;color:var(--t1)}
 .cv div.composer textarea.big{resize:none}
 .cv div.mcomp textarea{max-height:none}

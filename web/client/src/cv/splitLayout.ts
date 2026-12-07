@@ -1318,6 +1318,30 @@ export const targetWorkTabPath = (target: PaneTarget): string => {
 
 export const isSplittableRoute = (pathname: string): boolean => parsePaneTarget(pathname) !== null;
 
+/** 解析快捷键（特别是 Option/Alt+W）当前命中的工作标签 ID：
+ *  分屏态优先取事件/焦点所在的可见窗格，其次取 focusedPaneId 对应窗格（看板窗格返回空串不关闭）；
+ *  单屏态或非分屏页（/new、/search、/settings）回退到当前路由对应的工作标签。 */
+export function resolveShortcutActiveTabId(opts: {
+  pathname: string;
+  inSplitView: boolean;
+  visiblePanes: readonly PaneSlot[];
+  focusedPaneId: string;
+  targetPaneId?: string | null;
+}): string {
+  if (opts.inSplitView && isSplittableRoute(opts.pathname) && opts.visiblePanes.length > 0) {
+    const byTarget: PaneSlot | undefined = opts.targetPaneId
+      ? opts.visiblePanes.find((p: PaneSlot) => p.id === opts.targetPaneId)
+      : undefined;
+    const pane: PaneSlot = byTarget
+      ?? opts.visiblePanes.find((p: PaneSlot) => p.id === opts.focusedPaneId)
+      ?? opts.visiblePanes[0];
+    if (pane.target.kind === 'board') return '';
+    return paneTargetId(pane.target);
+  }
+  const routeTab: WorkTab | null = parseWorkRoute(opts.pathname);
+  return routeTab ? tabId(routeTab) : '';
+}
+
 /* ---------- 视口/舞台尺寸共享态（不改 WorkTabBar / SideArea 组件签名） ---------- */
 
 interface SplitViewportMetrics {

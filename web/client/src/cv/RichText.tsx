@@ -1,28 +1,103 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import { Extension, InputRule, Node, markInputRule, type JSONContent } from '@tiptap/core';
+import type { DOMOutputSpec, Node as PmNode } from '@tiptap/pm/model';
+import { TextSelection } from '@tiptap/pm/state';
 import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
 import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import type { SayDelivery } from '@shared/api.interface';
 import { enterAction } from './composerText';
+import { looksLikeMarkdown, parseMarkdownTablePreview, prepareCjkMarkdown, stripSentinelFromTiptapDoc } from './markdownCjk';
 import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
 import { isMentionListInteracting } from './mentionEnv';
 import './editor-base.css';
 
-/** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉，同时清理编辑器给词中下划线多加的转义（发出去、存草稿都用这份） */
+/** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉；同时清理词中下划线多余转义与非代码区被实体化的 > < &（发出去、存草稿都用这份） */
 export function tidyMarkdown(md: string): string {
+  const cleanPlainChunk = (chunk: string, lineStart: boolean): string => {
+    let s: string = chunk.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_');
+    // 保留行首字面 &gt;（避免非引用行的 > 在往返时误变引用块），其余 > < & 还原为原文（&amp; 最后还原以保字面 &gt; 无损）
+    if (lineStart && /^\s*&gt;(?=\s|$)/u.test(s)) {
+      s = s.replace(/^(\s*&gt;)([\s\S]*)$/u, (_m: string, head: string, tail: string) => head + tail.replace(/&gt;/gu, '>'));
+    } else {
+      s = s.replace(/&gt;/gu, '>');
+    }
+    return s.replace(/&lt;/gu, '<').replace(/&amp;/gu, '&');
+  };
+  const cleanLine = (raw: string): string => {
+    let out = '';
+    let i = 0;
+    let atLineStart = true;
+    const n: number = raw.length;
+    while (i < n) {
+      const tick: number = raw.indexOf('`', i);
+      if (tick < 0) {
+        out += cleanPlainChunk(raw.slice(i), atLineStart);
+        break;
+      }
+      if (tick > i) {
+        out += cleanPlainChunk(raw.slice(i, tick), atLineStart);
+        atLineStart = false;
+      }
+      let j: number = tick;
+      while (j < n && raw[j] === '`') j += 1;
+      const len: number = j - tick;
+      let k: number = j;
+      let closed = -1;
+      while (k < n) {
+        if (raw[k] === '`') {
+          let m: number = k;
+          while (m < n && raw[m] === '`') m += 1;
+          if (m - k === len) {
+            closed = m;
+            break;
+          }
+          k = m;
+        } else {
+          k += 1;
+        }
+      }
+      if (closed >= 0) {
+        out += raw.slice(tick, closed);
+        i = closed;
+      } else {
+        out += cleanPlainChunk(raw.slice(tick, j), atLineStart);
+        i = j;
+      }
+      atLineStart = false;
+    }
+    return out;
+  };
   const out: string[] = [];
-  let fence = false;
+  let fenceChar = '';
+  let fenceLen = 0;
   let blank = 0;
   for (const raw of md.split('\n')) {
-    if (/^\s*(```|~~~)/u.test(raw)) fence = !fence;
-    const line: string = fence
-      ? raw
-      : raw.split(/(`[^`]*`)/u).map((part: string) => (part.startsWith('`') ? part : part.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_'))).join('');
-    if (!fence && !line.trim()) {
+    if (!fenceChar) {
+      const openM: RegExpExecArray | null = /^ {0,3}(`{3,}|~{3,})/u.exec(raw);
+      if (openM) {
+        fenceChar = openM[1][0];
+        fenceLen = openM[1].length;
+        blank = 0;
+        out.push(raw);
+        continue;
+      }
+    } else {
+      out.push(raw);
+      const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`, 'u');
+      if (closeRe.test(raw)) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      blank = 0;
+      continue;
+    }
+    const line: string = cleanLine(raw);
+    if (!line.trim()) {
       blank += 1;
       if (blank > 1) continue;
     } else blank = 0;
@@ -74,6 +149,159 @@ function triggerOf(ed: Editor, ignoreComposing = false): Trigger | null {
 
 /** 换行键（Shift / Ctrl / ⌘ / Alt + Enter）转成的普通 Enter：自己的 handleKeyDown 认出它就放过，交给编辑器的键位 */
 const replayed = new WeakSet<KeyboardEvent>();
+
+/** 包装 Markdown 扩展：所有入口（初始化、外部受控同步、setValue、粘贴解析）统一先补齐中文标点紧邻强调边界，再清零哨兵 */
+const CjkMarkdown = Markdown.extend({
+  onBeforeCreate(props) {
+    const raw: string | null = typeof this.editor.options.content === 'string' && this.editor.options.contentType === 'markdown'
+      ? this.editor.options.content
+      : null;
+    const prep = raw ? prepareCjkMarkdown(raw) : null;
+    if (prep?.sentinel) this.editor.options.content = prep.text;
+    this.parent?.(props);
+    if (prep?.sentinel && this.editor.options.content && typeof this.editor.options.content === 'object') {
+      this.editor.options.content = stripSentinelFromTiptapDoc(this.editor.options.content, prep.sentinel);
+    }
+    const mgr = this.editor.markdown;
+    if (mgr) {
+      const origParse = mgr.parse.bind(mgr);
+      mgr.parse = (md: string) => {
+        const p = prepareCjkMarkdown(md);
+        const doc = origParse(p.text);
+        return p.sentinel ? stripSentinelFromTiptapDoc(doc, p.sentinel) : doc;
+      };
+    }
+  },
+});
+
+/** 补齐中文直接紧邻的实时 Markdown 输入规则（无需前置空格），以及无序列表内输入 `[ ] ` / `[x] ` 自动转为勾选清单 */
+const CjkMarkdownInput = Extension.create({
+  name: 'cjkMarkdownInput',
+  priority: 120,
+  addInputRules() {
+    const rules: InputRule[] = [];
+    const { bold, italic, strike } = this.editor.schema.marks;
+    if (bold) {
+      rules.push(
+        markInputRule({ find: /(?<=^|[^*])(\*\*(?!\s)([^*]+?(?<!\s))\*\*)$/u, type: bold }),
+        markInputRule({ find: /(?<=^|[^A-Za-z0-9_])(__(?!\s)([^_]+?(?<!\s))__)$/u, type: bold }),
+      );
+    }
+    if (italic) {
+      rules.push(
+        markInputRule({ find: /(?<=^|[^*])(\*(?!\s)([^*]+?(?<!\s))\*)$/u, type: italic }),
+        markInputRule({ find: /(?<=^|[^A-Za-z0-9_])(_(?!\s)([^_]+?(?<!\s))_)$/u, type: italic }),
+      );
+    }
+    if (strike) {
+      rules.push(
+        markInputRule({ find: /(?<=^|[^~])(~~(?!\s)([^~]+?(?<!\s))~~)$/u, type: strike }),
+      );
+    }
+    rules.push(
+      new InputRule({
+        find: /^\[([ xX])\]\s$/u,
+        handler: ({ state, range, match }) => {
+          const { tr } = state;
+          const { taskList: taskListType, taskItem: taskItemType } = state.schema.nodes;
+          if (!taskListType || !taskItemType) return null;
+          // 在 tr.doc（已包含刚键入空格）上解析当前位置，避免碰旧 view.state 触发选区越界
+          const $pos = tr.doc.resolve(range.from);
+          let itemDepth = -1;
+          for (let d = $pos.depth; d > 0; d -= 1) {
+            const name: string = $pos.node(d).type.name;
+            if (name === 'taskItem' || name === 'taskList') return null;
+            if (name === 'listItem') {
+              if (d > 1 && $pos.node(d - 1).type.name === 'bulletList') itemDepth = d;
+              break;
+            }
+          }
+          if (itemDepth < 0) return null;
+          const bulletDepth: number = itemDepth - 1;
+          const bulletPos: number = $pos.before(bulletDepth);
+          const itemIdx: number = $pos.index(bulletDepth);
+          const checked: boolean = match[1].toLowerCase() === 'x';
+          tr.delete(range.from, range.to);
+          const bulletNode: PmNode | null = tr.doc.nodeAt(bulletPos);
+          if (!bulletNode || bulletNode.type.name !== 'bulletList') return null;
+          const beforeItems: PmNode[] = [];
+          const afterItems: PmNode[] = [];
+          let targetItem: PmNode | null = null;
+          bulletNode.forEach((child: PmNode, _offset: number, idx: number) => {
+            if (idx < itemIdx) beforeItems.push(child);
+            else if (idx === itemIdx) targetItem = child;
+            else afterItems.push(child);
+          });
+          if (!targetItem) return null;
+          const replacement: PmNode[] = [];
+          let beforeSize = 0;
+          if (beforeItems.length) {
+            const prevList: PmNode = bulletNode.type.create(bulletNode.attrs, beforeItems);
+            beforeSize = prevList.nodeSize;
+            replacement.push(prevList);
+          }
+          const taskItem: PmNode = taskItemType.create({ checked }, (targetItem as PmNode).content);
+          replacement.push(taskListType.create(null, taskItem));
+          if (afterItems.length) {
+            replacement.push(bulletNode.type.create(bulletNode.attrs, afterItems));
+          }
+          tr.replaceWith(bulletPos, bulletPos + bulletNode.nodeSize, replacement);
+          // 光标落在新 taskItem 的首段开头：bulletPos + beforeSize + taskList(1) + taskItem(1) + paragraph(1)
+          const cursorPos: number = Math.min(bulletPos + beforeSize + 3, tr.doc.content.size);
+          tr.setSelection(TextSelection.near(tr.doc.resolve(cursorPos)));
+        },
+      }),
+    );
+    return rules;
+  },
+});
+
+/** 保留 GFM 表格块：富文本编辑区展示清爽表格预览，切回源码或发送时原样输出原始 Markdown 表格，避免被清空 */
+const MarkdownTable = Node.create({
+  name: 'markdownTable',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return { raw: { default: '' } };
+  },
+  parseHTML() {
+    return [{
+      tag: 'div[data-md-table]',
+      getAttrs: (el: HTMLElement | string) => (typeof el === 'string' ? false : { raw: el.getAttribute('data-md-table') ?? '' }),
+    }];
+  },
+  renderHTML({ node }): DOMOutputSpec {
+    const raw: string = String(node.attrs.raw ?? '');
+    const parsed = parseMarkdownTablePreview(raw);
+    if (!parsed) {
+      return ['div', { class: 'cp-mdtbl', 'data-md-table': raw }, ['pre', ['code', raw]]];
+    }
+    const headCells: DOMOutputSpec[] = parsed.headers.map((h: string): DOMOutputSpec => ['th', {}, h]);
+    const bodyRows: DOMOutputSpec[] = parsed.rows.map((row: string[]): DOMOutputSpec => [
+      'tr',
+      {},
+      ...parsed.headers.map((_: string, idx: number): DOMOutputSpec => ['td', {}, row[idx] ?? '']),
+    ]);
+    return [
+      'div',
+      { class: 'cp-mdtbl', 'data-md-table': raw },
+      [
+        'table',
+        {},
+        ['thead', {}, ['tr', {}, ...headCells]],
+        ...(bodyRows.length ? [['tbody', {}, ...bodyRows] as DOMOutputSpec] : []),
+      ],
+    ];
+  },
+  renderText({ node }) {
+    return String(node.attrs.raw ?? '');
+  },
+  markdownTokenName: 'table',
+  parseMarkdown: (token) => ({ type: 'markdownTable', attrs: { raw: String(token.raw ?? '').trim() } }),
+  renderMarkdown: (node) => String(node.attrs?.raw ?? ''),
+});
 
 /**
  * 边写边渲染的输入框（T616，所见即所得）：写 Markdown 就直接变样子——行首“- ”“1. ”“[ ] ”成列表、“# ”成标题、“> ”成引用、
@@ -146,10 +374,12 @@ export const RichText = forwardRef<
   };
   const editor: Editor | null = useEditor({
     extensions: [
-      StarterKit.configure({ link: false, underline: false }),
+      StarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false }, underline: false }),
       TaskList,
       TaskItem.configure({ nested: true }),
-      Markdown.configure({ indentation: { style: 'space', size: 2 } }),
+      CjkMarkdownInput,
+      MarkdownTable,
+      CjkMarkdown.configure({ indentation: { style: 'space', size: 2 } }),
       Placeholder.configure({ placeholder: () => hint.current }),
       Mention,
     ],
@@ -195,7 +425,7 @@ export const RichText = forwardRef<
           // 带修饰键的换行当成普通的 Enter 交给编辑器的键位（换段、续列表、结束空项、代码块里换行、``` 回车成代码块），
           // 不走 HardBreak 的 Shift/Mod+Enter 软换行。标题里也一样：末尾换行是另起一段正文（T616 21:26）
           e.preventDefault();
-          const plain = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true, cancelable: true });
+          const plain = new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true, cancelable: true });
           replayed.add(plain);
           if (!view.someProp('handleKeyDown', (f) => f(view, plain))) edRef.current?.commands.splitBlock();
           return true;
@@ -204,9 +434,29 @@ export const RichText = forwardRef<
       },
       handlePaste: (_view, e: ClipboardEvent): boolean => {
         const files: File[] = Array.from(e.clipboardData?.files ?? []);
-        if (!files.length) return false;
+        if (files.length) {
+          e.preventDefault();
+          cb.current.onFiles(files);
+          return true;
+        }
+        const html: string = e.clipboardData?.getData('text/html') ?? '';
+        const plain: string = e.clipboardData?.getData('text/plain') ?? '';
+        const ed: Editor | null = edRef.current;
+        if (html || !plain || !ed || ed.isDestroyed || !ed.markdown || ed.isActive('codeBlock') || !looksLikeMarkdown(plain)) {
+          return false;
+        }
+        const parsed: JSONContent = ed.markdown.parse(plain);
+        const blocks: JSONContent[] = Array.isArray(parsed.content) ? parsed.content : [];
+        if (!blocks.length) return false;
         e.preventDefault();
-        cb.current.onFiles(files);
+        if (ed.isEmpty) {
+          ed.commands.setContent(parsed);
+          ed.commands.focus('end');
+        } else if (blocks.length === 1 && blocks[0]?.type === 'paragraph' && Array.isArray(blocks[0].content)) {
+          ed.commands.insertContent(blocks[0].content);
+        } else {
+          ed.commands.insertContent(blocks);
+        }
         return true;
       },
       handleDrop: (_view, e: DragEvent): boolean => {

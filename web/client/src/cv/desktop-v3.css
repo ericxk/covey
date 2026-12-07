@@ -846,15 +846,25 @@
   .cv:not(.m) .d-comp-dock {
     width: 100%;
     flex-shrink: 0;
+    display: flex;
+    flex-direction: column;
     border-top: 1px solid var(--hairline);
     background: var(--bg);
     padding: var(--sp-2) var(--sp-6) var(--sp-3);
     position: relative;
   }
 
+  /* 对话区内的桌面输入底座上限按对话区可用高度算，避免 composer.css 里的 calc(100% - 44px) 落到 auto 高父盒后永久扣减 44px */
+  .cv:not(.m) .conv > .d-comp-dock {
+    max-height: calc(100% - 44px);
+  }
+
   .cv:not(.m) .d-comp-dock .composer {
     width: 100%;
     max-width: 780px;
+    max-height: none;
+    flex: 0 1 auto;
+    min-height: 0;
     margin: 0 auto;
     padding: 0;
     border: 0;
@@ -864,14 +874,21 @@
     position: relative;
   }
 
+  .cv:not(.m) .d-comp-dock .composer > .rm-top,
+  .cv:not(.m) .d-comp-dock .composer > .rm-ref,
+  .cv:not(.m) .d-comp-dock .hint {
+    flex: none;
+  }
+
   .cv:not(.m) .d-comp-dock .composer:focus-within {
     border: 0;
     box-shadow: none;
   }
 
   .cv:not(.m) .d-comp-dock .composer textarea {
+    flex: 0 1 auto;
     font-size: var(--fs-sm);
-    line-height: 1.55;
+    line-height: 22px;
     color: var(--ink);
     background: transparent;
     padding: var(--sp-2) 0 var(--sp-1);
@@ -880,8 +897,9 @@
   }
 
   .cv:not(.m) .d-comp-dock .composer .cp-richbox {
+    flex: 0 1 auto;
     font-size: var(--fs-sm);
-    line-height: 1.55;
+    line-height: 22px;
     color: var(--ink);
     background: transparent;
     padding: var(--sp-2) 0 var(--sp-1);
@@ -891,7 +909,7 @@
 
   .cv:not(.m) .d-comp-dock .composer .cp-rich {
     font-size: var(--fs-sm);
-    line-height: 1.55;
+    line-height: 22px;
     color: var(--ink);
     padding: 0;
     min-height: 22px;
@@ -914,10 +932,6 @@
   }
 
   /* 首次按 Esc 预备态：浮出在输入区上沿，零高度抖动，二次确认或超时自动收起 */
-  .cv:not(.m) .d-comp-dock {
-    position: relative;
-  }
-
   .cv:not(.m) .d-comp-dock .hint.is-armed {
     display: inline-flex;
     align-items: center;

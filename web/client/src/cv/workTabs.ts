@@ -559,7 +559,15 @@ export function matchTabShortcut(
     }
   }
 
-  // 3. Option/Alt 组合（输入框聚焦时一律豁免，避免抢占 macOS 输入符号和跳词）
+  // 3. Option/Alt+W：非组字态下无论焦点是否在输入框都直接关闭当前工作标签，避免在输入框里敲出 ∑
+  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+    const isCloseKey: boolean = code === 'KeyW' || (!code && (e.key === 'w' || e.key === 'W' || e.key === '∑'));
+    if (isCloseKey) {
+      return activeIdx >= 0 ? { type: 'close', tab: tabs[activeIdx] } : null;
+    }
+  }
+
+  // 4. 其余 Option/Alt 组合（输入框聚焦时一律豁免，避免抢占 macOS 输入符号和跳词）
   if (!editing && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
     const n: number | null = digitFromEvent(e);
     if (n !== null) {
@@ -573,9 +581,6 @@ export function matchTabShortcut(
         ? (step > 0 ? 0 : tabs.length - 1)
         : (activeIdx + step + tabs.length) % tabs.length;
       return { type: 'switch', tab: tabs[nextIdx] };
-    }
-    if (code === 'KeyW' && activeIdx >= 0) {
-      return { type: 'close', tab: tabs[activeIdx] };
     }
   }
 

@@ -7,6 +7,7 @@ import { useTopicIndexStore, type TopicIndex } from '@client/src/lib/topicIndex'
 import { MdTable } from './MdTable';
 import { CodeBlock, RichBody } from './RichBody';
 import { hasRich, richBlocks, type RichBlock } from './richBlocks';
+import { prepareCjkMarkdown, stripSentinelFromMdast } from './markdownCjk';
 
 interface MdNode {
   type: string;
@@ -106,13 +107,15 @@ function renderText(text: string, said: boolean, idx: TopicIndex | null): React.
   const hit: Cached | undefined = cache.get(k);
   if (hit && hit.sig === sig) return hit.node;
   const byNumber: ReadonlyMap<number, string> = idx ? idx.byNumber : new Map<number, string>();
+  const prepared = prepareCjkMarkdown(text);
   const plugin = () => (tree: MdNode) => {
+    if (prepared.sentinel) stripSentinelFromMdast(tree, prepared.sentinel);
     if (byNumber.size) linkify(tree, byNumber);
     if (said) softBreaks(tree);
   };
   const node: React.ReactNode = (
     <div className="prose max-w-none dark:prose-invert break-words">
-      {renderMarkdown({ children: text, remarkPlugins: [remarkGfm, plugin], urlTransform, components: COMPONENTS })}
+      {renderMarkdown({ children: prepared.text, remarkPlugins: [remarkGfm, plugin], urlTransform, components: COMPONENTS })}
     </div>
   );
   cache.set(k, { sig, node });

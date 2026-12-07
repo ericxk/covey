@@ -417,7 +417,10 @@ export const Composer: React.FC<{
     const ta: HTMLTextAreaElement | null = localRef.current;
     if (!ta || fieldSizing || ta.classList.contains('big')) return;
     ta.style.height = 'auto';
-    ta.style.height = `${ta.scrollHeight + 2}px`;
+    const nextH: number = ta.scrollHeight;
+    ta.style.height = `${nextH}px`;
+    const maxH: number = Number.parseFloat(ta.style.maxHeight);
+    if (!Number.isFinite(maxH) || nextH <= maxH) ta.scrollTop = 0;
   }), []);
   useEffect(() => () => fitArea.cancel(), [fitArea]);
   useEffect(() => {
@@ -663,7 +666,7 @@ export const Composer: React.FC<{
   );
   const tools = (
     <>
-      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { setSource(!source); if (source) { setUpgraded(true); focusRich.current = true; } window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
+      <button type="button" className={`cp-ic${source ? ' on' : ''}`} onClick={() => { if (!source && liveRich) rich.current?.flush?.(); setSource(!source); if (source) { setUpgraded(true); focusRich.current = true; } window.requestAnimationFrame(() => (source ? rich.current?.focus() : localRef.current?.focus())); }} aria-pressed={source} aria-label="Markdown 源码" title={source ? '切换到富文本预览' : '查看 Markdown 源码'}>
         <Code2 />
       </button>
       <button type="button" className={`cp-ic${big ? ' on' : ''}`} onClick={toggleBig} aria-pressed={big} aria-label={big ? '收回' : '放大'} title={big ? '收回（Esc）' : '放大编辑'}>

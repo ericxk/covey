@@ -45,6 +45,7 @@ import {
   moveFocusByDirection,
   paneTargetId,
   paneTargetPath,
+  resolveShortcutActiveTabId,
   setSplitMode,
   syncCloseTabToSplit,
   toggleMaximizeSplitPane,
@@ -210,7 +211,7 @@ export const WorkTabBar: React.FC = () => {
     setAltHeld(false);
   }, [loc.pathname]);
 
-  // 类浏览器快捷键与分屏快捷键（全部基于物理键码，输入框与组字态严格豁免）
+  // 类浏览器快捷键与分屏快捷键（全部基于物理键码；Option+W 在输入框聚焦时也关闭当前工作签，其余组合保持输入框与组字态豁免）
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
@@ -237,9 +238,21 @@ export const WorkTabBar: React.FC = () => {
         }
         return;
       }
-      const act = matchTabShortcut(e, tabs, activeId, mac, editing);
+      const targetPaneId: string | null =
+        (e.target instanceof Element ? e.target.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId : null)
+        ?? (document.activeElement instanceof Element ? document.activeElement.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId : null)
+        ?? null;
+      const shortcutActiveId: string = resolveShortcutActiveTabId({
+        pathname: loc.pathname,
+        inSplitView,
+        visiblePanes,
+        focusedPaneId: split.focusedPaneId,
+        targetPaneId,
+      });
+      const act = matchTabShortcut(e, tabs, shortcutActiveId, mac, editing);
       if (!act) return;
       e.preventDefault();
+      if (act.type === 'close' && editing) e.stopPropagation();
       if (act.type === 'switch') {
         const inPane = paneBadgeMap.get(tabId(act.tab));
         if (inPane) {
@@ -251,9 +264,9 @@ export const WorkTabBar: React.FC = () => {
         closeTabSynced(act.tab);
       }
     };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [tabs, activeId, loc.pathname, nav, mac, snap, live, split.mode, split.focusedPaneId, closeTabSynced, paneBadgeMap, focusInScreenPane]);
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [tabs, loc.pathname, nav, mac, snap, live, split.mode, split.focusedPaneId, inSplitView, visiblePanes, closeTabSynced, paneBadgeMap, focusInScreenPane]);
 
   // 左右溢出微渐隐状态同步
   const syncFade = useCallback((): void => {

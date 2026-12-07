@@ -32,6 +32,7 @@ import {
   pruneSplitPanesPure,
   resetRatiosPure,
   resolveDropZone,
+  resolveShortcutActiveTabId,
   setSplitModePure,
   shouldAutoMiniSideForSplit,
   smartFillTargets,
@@ -241,7 +242,7 @@ test('去重切焦轻闪、Option+点击新开分屏与 28% 边缘拖拽停靠',
   assert.equal(paneTargetId(swapped.panes[1].target), 'topic:t2');
 });
 
-test('Option+W 顺补未上屏标签、无候补收缩 4→3→2→1、固定看板不关与输入框豁免', () => {
+test('Option+W 顺补未上屏标签、无候补收缩 4→3→2→1、固定看板不关、输入框聚焦关闭与分屏聚焦解析', () => {
   const tabs = [
     { type: 'topic', key: 't1' },
     { type: 'topic', key: 't2' },
@@ -281,12 +282,30 @@ test('Option+W 顺补未上屏标签、无候补收缩 4→3→2→1、固定看
   assert.equal(step.state.mode, 'single');
   assert.equal(paneTargetId(step.state.panes[0].target), 'board');
 
-  // 固定看板（activeId=''）按 Option+W 不触发关闭；输入框编辑态按 Option+W 严格豁免
+  // 固定看板（activeId=''）按 Option+W 不触发关闭；输入框编辑态按 Option+W 直接关闭当前签，Option+方向键仍严格豁免
   const wEvt = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
   assert.equal(matchTabShortcut(wEvt, tabs, '', true, false), null, '看板不被 Option+W 关闭');
-  assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true), null, '输入框内 Option+W 严格豁免');
-  assert.equal(matchTabShortcut({ ...wEvt, isComposing: true }, tabs, 'topic:t1', true, false), null, '输入法组字期豁免');
+  assert.deepEqual(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true), { type: 'close', tab: { type: 'topic', key: 't1' } }, '输入框聚焦时 Option+W 关闭当前签');
+  assert.equal(matchTabShortcut({ ...wEvt, isComposing: true }, tabs, 'topic:t1', true, true), null, '输入法组字期豁免');
   assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, false)?.type, 'close');
+  assert.equal(matchSplitShortcut({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, true), null, '输入框内 Option+方向键跳词保持豁免');
+
+  // 单屏 / 分屏（含副窗格焦点、看板窗格）与专项子页的激活工作签解析
+  const twoPanes = [
+    { id: 'p1', target: { kind: 'topic', key: 't1' } },
+    { id: 'p2', target: { kind: 'project', key: 'proj1', sub: '/brief' } },
+  ];
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), 'topic:t1');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/projects/proj1/brief', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), 'project:proj1');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), '');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/settings/general', inSplitView: false, visiblePanes: [], focusedPaneId: 'p1' }), '');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: twoPanes, focusedPaneId: 'p2' }), 'project:proj1');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: twoPanes, focusedPaneId: 'p1', targetPaneId: 'p2' }), 'project:proj1', '焦点落在副窗格输入框时按副窗格关闭');
+  assert.equal(resolveShortcutActiveTabId({ pathname: '/topics/t1', inSplitView: true, visiblePanes: [{ id: 'p1', target: { kind: 'board' } }, { id: 'p2', target: { kind: 'topic', key: 't1' } }], focusedPaneId: 'p1' }), '', '分屏聚焦看板窗格时不误关其他工作签');
+
+  const barSrc = read('cv/WorkTabBar.tsx');
+  assert.match(barSrc, /window\.addEventListener\('keydown',\s*onKey,\s*true\)/u, 'WorkTabBar 必须在捕获阶段拦截 Option+W，防止输入框敲出 ∑');
+  assert.match(barSrc, /if\s*\(act\.type === 'close' && editing\)\s*e\.stopPropagation\(\)/u, '输入框聚焦触发关闭时应阻止事件继续落进编辑区');
 });
 
 test('分屏快捷键全集、几何切焦、最大化、复位与持久化容错', () => {

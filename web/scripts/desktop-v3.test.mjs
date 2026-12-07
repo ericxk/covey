@@ -174,10 +174,13 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   const closedPermanent = WT.removeTab(promoted, t1, '/topics/t1');
   assert.deepEqual(closedPermanent, { tabs: [{ type: 'topic', key: 't3' }], nextPath: '/topics/t3' });
 
-  // Option/Alt + W：非输入框关闭当前签；输入框聚焦或输入法组字态严格返回 null
+  // Option/Alt + W：非组字态无论焦点是否在输入框都关闭当前工作签；其余 Option 组合与组字态/看板页保持豁免
   const optW = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
   assert.deepEqual(WT.matchTabShortcut(optW, promoted, 'topic:t3', true, false), { type: 'close', tab: { type: 'topic', key: 't3' } });
-  assert.equal(WT.matchTabShortcut(optW, promoted, 'topic:t3', true, true), null, '输入框聚焦时 Option+W 必须豁免');
+  assert.deepEqual(WT.matchTabShortcut(optW, promoted, 'topic:t3', true, true), { type: 'close', tab: { type: 'topic', key: 't3' } }, '输入框聚焦时 Option+W 同样直接关闭当前工作签');
+  assert.deepEqual(WT.matchTabShortcut({ key: 'w', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, promoted, 'topic:t3', false, true), { type: 'close', tab: { type: 'topic', key: 't3' } }, 'Win/Linux Alt+W 在输入框聚焦时同样关闭');
+  assert.equal(WT.matchTabShortcut({ key: '¡', code: 'Digit1', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, promoted, 'topic:t3', true, true), null, '输入框聚焦时 Option+数字 仍保持豁免');
+  assert.equal(WT.matchTabShortcut({ key: '“', code: 'BracketLeft', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, promoted, 'topic:t3', true, true), null, '输入框聚焦时 Option+[ 仍保持豁免');
   assert.equal(WT.matchTabShortcut({ ...optW, isComposing: true }, promoted, 'topic:t3', true, false), null, '组字态必须豁免');
   assert.equal(WT.matchTabShortcut({ ...optW, keyCode: 229 }, promoted, 'topic:t3', true, false), null, 'keyCode 229 必须豁免');
   assert.equal(WT.matchTabShortcut(optW, promoted, '', true, false), null, '停在看板页时 Option+W 不关闭任何工作签');
@@ -219,6 +222,9 @@ test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零�
   assert.match(stripped, /@container main \(max-width: 960px\)/u);
   assert.match(stripped, /border-bottom:\s*1px dashed var\(--accent\)/u);
   assert.match(stripped, /max-height:\s*min\(320px,\s*45dvh\)/u);
+  // 编辑框高度上限落在 .conv > .d-comp-dock 上，.d-comp-dock .composer 显式放开 max-height: none，避免 auto 高父盒永久扣减 44px
+  assert.match(stripped, /\.cv:not\(\.m\)\s+\.conv\s*>\s*\.d-comp-dock\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*44px\)/u);
+  assert.match(stripped, /\.cv:not\(\.m\)\s+\.d-comp-dock\s+\.composer\s*\{[^}]*max-height:\s*none/u);
 });
 
 test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色令牌守卫', () => {

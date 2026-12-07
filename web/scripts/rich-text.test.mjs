@@ -25,6 +25,85 @@ test('词中下划线转义会被清理，代码块、行内代码与有意斜�
   assert.equal(tidyMarkdown('保留 \\_斜体\\_ 不动'), '保留 \\_斜体\\_ 不动');
 });
 
+test('tidyMarkdown 还原非代码区被实体化的 > < &，保留代码块、行内代码与字面实体原样', () => {
+  assert.equal(tidyMarkdown('单独的 &gt; 符号、x &lt; 10 &amp;&amp; y &gt;= 0、a -&gt; b'), '单独的 > 符号、x < 10 && y >= 0、a -> b');
+  assert.equal(tidyMarkdown('字面 &amp;gt; 保持原样，而真实 &gt; 还原'), '字面 &gt; 保持原样，而真实 > 还原');
+  assert.equal(tidyMarkdown('行内 `a &gt; b &amp; c` 与正文 a &gt; b'), '行内 `a &gt; b &amp; c` 与正文 a > b');
+  assert.equal(tidyMarkdown('```html\n<span>&gt;&lt;&amp;</span>\n```\n\n外面 x &gt; 1'), '```html\n<span>&gt;&lt;&amp;</span>\n```\n\n外面 x > 1');
+  assert.equal(tidyMarkdown('&gt; 非引用行首保持转义，行内 &gt; 还原'), '&gt; 非引用行首保持转义，行内 > 还原');
+});
+
+test('中文标点与行内代码紧邻强调在 remark-gfm 与 @tiptap/markdown 双引擎下解析准确且零哨兵残留', async () => {
+  const { prepareCjkMarkdown, stripSentinelFromMdast, stripSentinelFromTiptapDoc, looksLikeMarkdown, parseMarkdownTablePreview } = await import('../client/src/cv/markdownCjk.ts');
+  const { unified } = await import('unified');
+  const { default: remarkParse } = await import('remark-parse');
+  const { default: remarkGfm } = await import('remark-gfm');
+  const { default: StarterKit } = await import('@tiptap/starter-kit');
+  const { MarkdownManager } = await import('@tiptap/markdown');
+  const { Node } = await import('@tiptap/core');
+
+  const proc = unified().use(remarkParse).use(remarkGfm);
+  const TableNode = Node.create({
+    name: 'markdownTable',
+    group: 'block',
+    atom: true,
+    addAttributes: () => ({ raw: { default: '' } }),
+    markdownTokenName: 'table',
+    parseMarkdown: (t) => ({ type: 'markdownTable', attrs: { raw: String(t.raw || '').trim() } }),
+    renderMarkdown: (n) => String(n.attrs?.raw || ''),
+  });
+  const mgr = new MarkdownManager({
+    extensions: [StarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false }, underline: false }), TableNode],
+    indentation: { style: 'space', size: 2 },
+  });
+
+  const textOf = (n) => n.value ?? (n.children || []).map(textOf).join('');
+  const collectType = (n, type, out = []) => {
+    if (n.type === type) out.push(textOf(n));
+    for (const c of n.children || []) collectType(c, type, out);
+    return out;
+  };
+
+  const md = '第一处是**“输入区限高”**导致换行不长高，第二处是**（中文标点）**紧邻，第三处是**`Option+W`**被豁免，还有*“斜体”*与~~（删除）~~。';
+  const prep = prepareCjkMarkdown(md);
+  assert.ok(prep.sentinel, '中文紧邻标点强调应触发哨兵修复');
+  const ast = proc.parse(prep.text);
+  stripSentinelFromMdast(ast, prep.sentinel);
+  assert.ok(!textOf(ast).includes(prep.sentinel), 'remark 解析清理后不得残留哨兵');
+  assert.deepEqual(collectType(ast, 'strong'), ['“输入区限高”', '（中文标点）', 'Option+W']);
+  assert.deepEqual(collectType(ast, 'emphasis'), ['“斜体”']);
+  assert.deepEqual(collectType(ast, 'delete'), ['（删除）']);
+
+  const doc = stripSentinelFromTiptapDoc(mgr.parse(prep.text), prep.sentinel);
+  const docJson = JSON.stringify(doc);
+  assert.ok(!docJson.includes(prep.sentinel), 'TipTap 解析清理后不得残留哨兵');
+  assert.ok(!docJson.includes('"text":""'), 'TipTap JSON 不得留空文本节点');
+  const roundtrip = tidyMarkdown(mgr.serialize(doc));
+  assert.equal(roundtrip, md, '富文本往返应完整保留原文');
+
+  // 链接与 GFM 表格往返不丢数据
+  const linkAndTable = '查看 [参考文档](https://example.com/a?x=1&y=2)\n\n| 列1 | 列2 |\n| --- | --- |\n| a | b |';
+  const doc2 = mgr.parse(linkAndTable);
+  assert.equal(tidyMarkdown(mgr.serialize(doc2)), linkAndTable);
+
+  // 代码块、行内代码、URL 与未闭合星号不被误伤
+  const safeMd = '行内 `是**“字面”**啊` 与 [链接](https://example.com/a**“b”**c) 和 2 * 3 * 4\n\n```ts\nconst s = "是**“代码”**啊";\n```';
+  assert.equal(prepareCjkMarkdown(safeMd).sentinel, '', '代码块、行内代码与 URL 内星号不得误加哨兵');
+
+  // 粘贴识别与表格预览解析
+  assert.equal(looksLikeMarkdown('## 标题\n\n- 项一\n- 项二'), true);
+  assert.equal(looksLikeMarkdown('这是**“加粗”**和 `code`'), true);
+  assert.equal(looksLikeMarkdown('普通一句自然语言，没有格式'), false);
+  assert.deepEqual(parseMarkdownTablePreview('| 列1 | 列2 |\n| --- | --- |\n| a | b |'), { headers: ['列1', '列2'], rows: [['a', 'b']] });
+
+  // RichText 接线守卫：保留链接、表格、中文输入规则、智能粘贴与 Shift+Enter 键码
+  assert.match(src, /link:\s*\{\s*openOnClick:\s*false/u, 'RichText 须启用只读链接避免切源码丢 URL');
+  assert.match(src, /const MarkdownTable = Node\.create/u, 'RichText 须注册 MarkdownTable 防止表格清空');
+  assert.match(src, /const CjkMarkdownInput = Extension\.create/u, 'RichText 须注册中文实时 Markdown 输入规则');
+  assert.match(src, /looksLikeMarkdown\(plain\)/u, 'RichText 粘贴纯文本须支持 Markdown 解析');
+  assert.match(src, /keyCode:\s*13,\s*which:\s*13/u, 'Shift+Enter 合成 Enter 事件须携带 keyCode/which 13');
+});
+
 // T789（用户截图 T774）：发完一段多行长消息，输入框清空了却还卡在近半屏高。Composer 在 useLayoutEffect 里按编辑区的 scrollHeight 定高；
 // RichText 把外面换的字（发出后清空、换话题的草稿）写进编辑器要早于它，才量得到新字的高。React 先跑子组件的 layout effect、再跑父组件的，
 // 所有 layout effect 跑完才跑 useEffect：所以这一步必须是 RichText 里的 useLayoutEffect，RichText 必须是 Composer 画出来的子组件

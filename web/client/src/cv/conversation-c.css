@@ -34,6 +34,158 @@
   }
 
   /* 正文与文内标题：正文 14px，h1/h2 15px/600，h3 14px/600，h4..h6 13px/600 */
+  /* 统一把 @tailwindcss/typography 的 prose 变量绑定到 Covey 暖石语义令牌，亮暗双色与托管/自托管一致，并压平过亮蓝色项目符号 */
+  .cv .mdans .prose,
+  .cv .cp-rich.prose {
+    --tw-prose-body: var(--t1);
+    --tw-prose-headings: var(--t1);
+    --tw-prose-lead: var(--t2);
+    --tw-prose-links: var(--accent-t);
+    --tw-prose-bold: var(--t1);
+    --tw-prose-counters: var(--t3);
+    --tw-prose-bullets: var(--t3);
+    --tw-prose-hr: var(--line);
+    --tw-prose-quotes: var(--t2);
+    --tw-prose-quote-borders: var(--line2);
+    --tw-prose-captions: var(--t3);
+    --tw-prose-kbd: var(--t1);
+    --tw-prose-code: var(--accent-t);
+    --tw-prose-pre-code: var(--t1);
+    --tw-prose-pre-bg: var(--s3);
+    --tw-prose-th-borders: var(--line2);
+    --tw-prose-td-borders: var(--line);
+    --tw-prose-invert-body: var(--t1);
+    --tw-prose-invert-headings: var(--t1);
+    --tw-prose-invert-lead: var(--t2);
+    --tw-prose-invert-links: var(--accent-t);
+    --tw-prose-invert-bold: var(--t1);
+    --tw-prose-invert-counters: var(--t3);
+    --tw-prose-invert-bullets: var(--t3);
+    --tw-prose-invert-hr: var(--line);
+    --tw-prose-invert-quotes: var(--t2);
+    --tw-prose-invert-quote-borders: var(--line2);
+    --tw-prose-invert-captions: var(--t3);
+    --tw-prose-invert-kbd: var(--t1);
+    --tw-prose-invert-code: var(--accent-t);
+    --tw-prose-invert-pre-code: var(--t1);
+    --tw-prose-invert-pre-bg: var(--s3);
+    --tw-prose-invert-th-borders: var(--line2);
+    --tw-prose-invert-td-borders: var(--line);
+  }
+  .cv .mdans code::before,
+  .cv .mdans code::after,
+  .cv .cp-rich code::before,
+  .cv .cp-rich code::after,
+  .cv .mdans blockquote p::before,
+  .cv .mdans blockquote p::after,
+  .cv .cp-rich blockquote p::before,
+  .cv .cp-rich blockquote p::after {
+    content: none;
+  }
+  .cv .mdans :not(pre) > code,
+  .cv .cp-rich :not(pre) > code {
+    font-family: var(--mono);
+    font-weight: 400;
+    font-size: 0.9em;
+    padding: 1px 4px;
+    border-radius: 4px;
+    background: var(--s3);
+    color: var(--accent-t);
+  }
+  .cv .cp-rich pre code {
+    font-weight: 400;
+    padding: 0;
+    background: transparent;
+    color: var(--t1);
+  }
+  .cv .mdans blockquote,
+  .cv .cp-rich blockquote {
+    font-style: normal;
+    color: var(--t2);
+    border-left: 2px solid var(--line2);
+    padding-left: 10px;
+  }
+  .cv .mdans blockquote p,
+  .cv .cp-rich blockquote p {
+    color: inherit;
+  }
+  .cv .mdans strong,
+  .cv .cp-rich strong {
+    font-weight: 600;
+    color: var(--t1);
+  }
+  .cv .mdans del,
+  .cv .cp-rich del {
+    color: var(--t3);
+    text-decoration: line-through;
+  }
+  .cv .cp-rich a {
+    color: var(--accent-t);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+  .cv .mdans ul.contains-task-list {
+    list-style: none;
+    padding-left: 4px;
+  }
+  .cv .mdans li.task-list-item {
+    list-style: none;
+  }
+  .cv .mdans li.task-list-item input[type="checkbox"] {
+    margin: 0 6px 0 0;
+    vertical-align: -2px;
+    accent-color: var(--a1);
+  }
+  .cv .cp-rich ul[data-type="taskList"] {
+    list-style: none;
+    padding-left: 2px;
+  }
+  .cv .cp-rich ul[data-type="taskList"] li {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 2px 0;
+  }
+  .cv .cp-rich ul[data-type="taskList"] li > label {
+    flex: none;
+    margin-top: 4px;
+  }
+  .cv .cp-rich ul[data-type="taskList"] li > label input[type="checkbox"] {
+    accent-color: var(--a1);
+  }
+  .cv .cp-rich ul[data-type="taskList"] li > div {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+  .cv .cp-rich .cp-mdtbl {
+    margin: 6px 0;
+    overflow-x: auto;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+  }
+  .cv .cp-rich .cp-mdtbl table {
+    width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+    font-size: 13px;
+    line-height: 1.5;
+  }
+  .cv .cp-rich .cp-mdtbl th,
+  .cv .cp-rich .cp-mdtbl td {
+    padding: 4px 8px;
+    border-bottom: 1px solid var(--line);
+    text-align: left;
+    color: var(--t1);
+  }
+  .cv .cp-rich .cp-mdtbl th {
+    background: var(--s2);
+    font-weight: 600;
+    color: var(--t2);
+  }
+  .cv .cp-rich .cp-mdtbl tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
   .cv .conv .mdans .prose {
     font-size: 14px;
     line-height: 1.62;
@@ -74,6 +226,41 @@
   .cv .conv .mdans li {
     margin: 4px 0;
     line-height: 1.62;
+  }
+  /* 用户气泡（.mdsaid）在 ui 层显式收紧间距与标题字阶，避免被上方 .mdans 规则覆盖 */
+  .cv .conv .mdans.mdsaid .prose {
+    font-size: inherit;
+    line-height: 1.6;
+  }
+  .cv .conv .mdans.mdsaid p {
+    margin: 0 0 6px;
+    line-height: 1.6;
+  }
+  .cv .conv .mdans.mdsaid .prose > :last-child {
+    margin-bottom: 0;
+  }
+  .cv .conv .mdans.mdsaid h1,
+  .cv .conv .mdans.mdsaid h2,
+  .cv .conv .mdans.mdsaid h3,
+  .cv .conv .mdans.mdsaid h4 {
+    font-size: inherit;
+    font-weight: 600;
+    margin: 4px 0;
+  }
+  .cv .conv .mdans.mdsaid ul,
+  .cv .conv .mdans.mdsaid ol {
+    margin: 2px 0 6px;
+    padding-left: 20px;
+  }
+  .cv .conv .mdans.mdsaid ul.contains-task-list {
+    padding-left: 4px;
+  }
+  .cv .conv .mdans.mdsaid li {
+    margin: 2px 0;
+    line-height: 1.6;
+  }
+  .cv .conv .mdans.mdsaid pre {
+    margin: 4px 0 6px;
   }
   /* 过程流里的进展说明保持 13px 次级层次，不被正文 14px 抬大 */
   .cv .conv .ps-ch-md .mdans,
