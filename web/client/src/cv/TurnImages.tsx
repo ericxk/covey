@@ -3,7 +3,9 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { TurnImage } from '@shared/api.interface';
-import { RETRY_MS, gotOf, keep, notLoaded, type Got } from './imageGot';
+import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, type ImageFetchResult } from './imageGot';
+import { useBackgroundInert } from './bgInert';
+import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
 
 /** 一轮带的图片（Covey 数据约定 v19）：用户发的图（sent）、任务用 show_images 推给用户的图（shown）。
@@ -14,54 +16,74 @@ type Size = 'thumb' | 'full';
 /** 一张要画的图：Covey 推来的按 id 取；刚发出、Covey 的图还没到的带本页的地址 src（T933），直接画 */
 export type DrawnImage = TurnImage & { src?: string };
 const KEPT = 300;
-const loaded = new Map<string, Promise<Got>>();
+const MAX_CONCURRENT = 4;
 
-function load(id: string, v: Size): Promise<Got> {
-  const key = `${id}:${v}`;
-  let got: Promise<Got> | undefined = loaded.get(key);
-  if (got) return got;
-  got = axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, method: 'GET', params: { v }, responseType: 'blob' })
-    .then((res: { data: unknown }): Got => ({ url: URL.createObjectURL(res.data as Blob) }))
-    .catch((err: { response?: { status?: number } }): Got => {
-      const g: Got = gotOf(err?.response?.status);
-      if (!keep(g)) loaded.delete(key); // 没有、取不到：不记住，下次再取
-      return g;
-    });
-  loaded.set(key, got);
-  if (loaded.size > KEPT) {
-    const first = loaded.entries().next().value as [string, Promise<Got>];
-    loaded.delete(first[0]);
-    void first[1].then((g: Got) => (typeof g === 'object' ? URL.revokeObjectURL(g.url) : undefined));
-  }
-  return got;
-}
+const pool = createImagePool<[string, Size]>({
+  limit: KEPT,
+  maxConcurrent: MAX_CONCURRENT,
+  fetchImage: (id: string, v: Size): Promise<ImageFetchResult> =>
+    axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, method: 'GET', params: { v }, responseType: 'blob' })
+      .then((res: { data: unknown }): ImageFetchResult => ({ got: { url: URL.createObjectURL(res.data as Blob) } }))
+      .catch((err: { response?: { status?: number; headers?: Record<string, unknown> } }): ImageFetchResult => {
+        const status = err?.response?.status;
+        const got = gotOf(status);
+        const wait = status === 429 || status === 503 ? retryAfterMs(err?.response?.headers, 0) : 0;
+        return wait > 0 ? { got, retryAfterMs: wait } : { got };
+      }),
+  revoke: (url: string): void => URL.revokeObjectURL(url),
+});
 
-/** 一张图的 blob: 地址和“再试一次”；``on`` 为 false 时先不取（还没滚到眼前）。没取到时按 RETRY_MS 自己再取几次，
- *  其间照旧显示“没加载出来”，不闪回加载中 */
-function useImage(id: string | undefined, v: Size, on = true): [Got | null, () => void] {
+/** 一张图的 blob: 地址、“再试一次”和解码出错时清缓存重拉；`on` 为 false 时先不取（还没滚到眼前）。
+ *  挂载期间持有缓存引用，绝不被容量上限吊销；卸载后归还引用并由缓存池按 LRU 回收。 */
+function useImage(id: string | undefined, v: Size, on = true): [Got | null, () => void, () => void] {
   const [got, setGot] = useState<Got | null>(null);
   const [round, setRound] = useState<number>(0);
   useEffect(() => {
     if (!id || !on) return undefined;
+    const key = `${id}:${v}`;
     let live = true;
+    let held = false;
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const drop = (): void => {
+      if (!held) return;
+      held = false;
+      pool.release(key);
+    };
     setGot(null);
     const go = (): void => {
-      void load(id, v).then((g: Got) => {
-        if (!live) return;
-        setGot(g);
-        if (notLoaded(g) && tries < RETRY_MS.length) timer = setTimeout(go, RETRY_MS[tries++]);
+      drop();
+      held = true;
+      void pool.acquire(key, id, v).then((res: ImageFetchResult) => {
+        if (!live) {
+          drop();
+          return;
+        }
+        setGot(res.got);
+        if (notLoaded(res.got)) {
+          drop();
+          if (tries < RETRY_MS.length) {
+            const wait = res.retryAfterMs ?? RETRY_MS[tries];
+            tries += 1;
+            timer = setTimeout(go, wait);
+          }
+        }
       });
     };
     go();
     return () => {
       live = false;
       if (timer) clearTimeout(timer);
+      drop();
     };
   }, [id, v, on, round]);
   const again = useCallback((): void => setRound((r: number) => r + 1), []);
-  return [id ? got : 'gone', again];
+  const onBroken = useCallback((): void => {
+    if (!id) return;
+    pool.invalidate(`${id}:${v}`);
+    setRound((r: number) => r + 1);
+  }, [id, v]);
+  return [id ? got : 'gone', again, onBroken];
 }
 
 
@@ -99,7 +121,7 @@ const Gone: React.FC = () => (
 
 const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties; onOpen: () => void; more?: number }> = ({ img, cls, style, onOpen, more }) => {
   const [ref, near] = useNear<HTMLButtonElement>();
-  const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', near && !img.src);
+  const [fetched, again, onBroken] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', near && !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
   const gone: boolean = got === 'gone';
   const open = (): void => {
@@ -112,7 +134,7 @@ const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties
       {gone ? <Gone /> : notLoaded(got) ? (
         <span className="ti-gone"><ImageOff />没加载出来</span>
       ) : got && typeof got === 'object' ? (
-        <img src={got.url} alt={img.note || ''} decoding="async" draggable={false} />
+        <img src={got.url} alt={img.note || ''} decoding="async" draggable={false} onError={img.src ? undefined : onBroken} />
       ) : null}
       {more ? <span className="ti-more">+{more}</span> : null}
     </button>
@@ -189,7 +211,7 @@ export const FigureImages: React.FC<{ caption: string; states: [string, string][
   const [ref, near] = useNear<HTMLButtonElement>();
   const at: number = Math.min(chosen, Math.max(0, shown.length - 1)); // 快照里少了几档时不越界
   const img: DrawnImage | undefined = shown[at];
-  const [got, again] = useImage(img?.id, 'full', near && !!img);
+  const [got, again, onBroken] = useImage(img?.id, 'full', near && !!img);
   if (!img) return <p className="mdf-cap">{caption}</p>;
   return (
     <figure className="mdf">
@@ -207,7 +229,7 @@ export const FigureImages: React.FC<{ caption: string; states: [string, string][
         {got === 'gone' ? <Gone /> : notLoaded(got) ? (
           <span className="ti-gone"><ImageOff />没加载出来</span>
         ) : got && typeof got === 'object' ? (
-          <img src={got.url} alt={caption} decoding="async" draggable={false} />
+          <img src={got.url} alt={caption} decoding="async" draggable={false} onError={onBroken} />
         ) : <span className="mdf-wait" />}
       </button>
       <figcaption className="mdf-cap">{caption}</figcaption>
@@ -223,6 +245,7 @@ export const FigureImages: React.FC<{ caption: string; states: [string, string][
 const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) => void; onClose: () => void }> = ({ images, at, onAt, onClose }) => {
   const img: DrawnImage = images[at];
   const n: number = images.length;
+  useBackgroundInert(true);
   const [fetched, again] = useImage(img.gone || img.src ? undefined : img.id, 'full', !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
   const gone: boolean = got === 'gone';
@@ -289,19 +312,19 @@ const Lightbox: React.FC<{ images: DrawnImage[]; at: number; onAt: (i: number) =
           <div className="lbx-strip" onClick={(e: React.MouseEvent) => e.stopPropagation()}>
             {images.map((x: DrawnImage, i: number) => (
               <button type="button" key={`${x.id}-${i}`} className={i === at ? 'on' : ''} onClick={() => onAt(i)} aria-label={`第 ${i + 1} 张`}>
-                <StripThumb img={x} />
+                <StripThumb img={x} active={Math.abs(i - at) <= 6} />
               </button>
             ))}
           </div>
         </>
       ) : null}
     </div>,
-    document.body,
+    portalRoot(),
   );
 };
 
-const StripThumb: React.FC<{ img: DrawnImage }> = ({ img }) => {
-  const [fetched] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', !img.src);
+const StripThumb: React.FC<{ img: DrawnImage; active: boolean }> = ({ img, active }) => {
+  const [fetched, , onBroken] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', active && !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
-  return got && typeof got === 'object' ? <img src={got.url} alt="" draggable={false} /> : <ImageOff />;
+  return got && typeof got === 'object' ? <img src={got.url} alt="" draggable={false} onError={img.src ? undefined : onBroken} /> : <ImageOff />;
 };

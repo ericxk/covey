@@ -131,6 +131,6 @@ export function useFloatingPop(opts: FloatingPopOptions): CSSProperties | undefi
     width: box.width,
     ...(box.top !== undefined ? { top: box.top, bottom: 'auto' } : { top: 'auto', bottom: box.bottom }),
     maxHeight: box.maxHeight,
-    zIndex: 70,
+    zIndex: 'var(--z-modal)' as unknown as number,
   };
 }

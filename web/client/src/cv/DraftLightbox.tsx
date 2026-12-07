@@ -3,6 +3,8 @@ import React, { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ExternalLink, X } from 'lucide-react';
 import { blobOf, type Attachment } from './attachments';
+import { useBackgroundInert } from './bgInert';
+import { portalRoot } from './useFloatingPop';
 import { ZoomStage } from './ZoomStage';
 
 /** 草稿附件里的图点开看大图：有原文件就看原图，刷新过页面只剩小图；Esc、点空白处关，左右键（手机左右滑）换一张；能捏合、双击放大（ZoomStage） */
@@ -10,6 +12,7 @@ export const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i
   const a: Attachment = items[at];
   const n: number = items.length;
   const [url, setUrl] = useState<string>('');
+  useBackgroundInert(true);
   useEffect(() => {
     const f: File | undefined = blobOf(a.key);
     if (!f) {
@@ -47,6 +50,6 @@ export const DraftLightbox: React.FC<{ items: Attachment[]; at: number; onAt: (i
         <div className="lbx-stage"><span className="lbx-gone">没有预览</span></div>
       )}
     </div>,
-    document.body,
+    portalRoot(),
   );
 };

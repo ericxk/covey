@@ -121,7 +121,7 @@
 .cv .mc-save .mc-link:not(:hover){color:var(--a1)}
 .cv .mc-save-t{min-width:0;overflow-wrap:anywhere}
 
-@media (max-width:640px){
+@media (max-width:767px){
   .cv .mcv-item{padding:6px 6px 6px 12px}
   .cv .mcv-item+.mcv-item::before{left:14px;right:6px}
   .cv .mcv-grip,.cv .mcv-hov{display:none}

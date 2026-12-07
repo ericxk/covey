@@ -1153,7 +1153,7 @@
   }
   .cv.m .mdt td {
     max-width: min(13em, 48vw);
-    overflow-wrap: break-word;
+    overflow-wrap: anywhere;
   }
   .cv.m .mdt-modal {
     z-index: var(--z-viewer);
@@ -1189,8 +1189,8 @@
   }
   .cv.m .mdt-body td,
   .cv.m .mdt-body th {
-    max-width: min(13em, 48vw);
-    overflow-wrap: break-word;
+    max-width: min(24em, 78vw);
+    overflow-wrap: anywhere;
     white-space: normal;
   }
   .cv.m .mdk-h {

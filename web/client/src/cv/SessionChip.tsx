@@ -6,6 +6,7 @@ import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { healthView, type BreakdownRow, type HealthRow, type HealthView, type MetricCell, type RingTone } from './sessionHealth';
 import { engineText } from './lib';
 import { useTick } from './ui';
+import { useBackgroundInert } from './bgInert';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './session.css';
 
@@ -123,6 +124,7 @@ const PanelBody: React.FC<{ v: HealthView; eng: string; mobile: boolean; onClose
 export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ topic }) => {
   const desktop: boolean = useIsDesktop();
   const [open, setOpen] = useState<boolean>(false);
+  useBackgroundInert(open && !desktop);
   const box = useRef<HTMLDivElement>(null);
   const pop = useRef<HTMLDivElement>(null);
   // “今天 11:22”“昨天 22:14”跟着钟走：一分钟重算一次就够
@@ -181,7 +183,7 @@ export const SessionChip: React.FC<{ topic: SnapshotTopic | undefined }> = ({ to
                 role="dialog"
                 aria-label={v.head}
                 data-testid="session-pop"
-                style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 376, zIndex: 70, visibility: 'hidden' }}
+                style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 376, zIndex: 'var(--z-modal)' as unknown as number, visibility: 'hidden' }}
               >
                 <PanelBody v={v} eng={eng} mobile={false} onClose={close} />
               </div>

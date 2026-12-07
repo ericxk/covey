@@ -32,7 +32,7 @@
 .cv .dv-fl .dv-access{justify-self:start}
 /* 可清理的 worktree */
 
-@media (max-width:640px){
+@media (max-width:767px){
   /* 卡片：名字+标签一行、用途一行、灰字折行、操作一行（点按区 ≥40px 高） */
   .cv .rp-row{grid-template-columns:minmax(0,1fr);padding:12px}
   .cv .rp-act{gap:8px;padding-top:4px}

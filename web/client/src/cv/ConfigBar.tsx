@@ -17,6 +17,7 @@ import { popPlace, POP_GAP, type PopPlace } from './popPlace';
 import { changedFields, fromConfig, leadData, switchBlock, type SwitchSel } from './switchConfig';
 import { topicAllows } from './groups';
 import { portalRoot } from './useFloatingPop';
+import { useBackgroundInert } from './bgInert';
 import './launch.css';
 import './composer.css';
 
@@ -98,6 +99,7 @@ export const ConfigBar: React.FC<{
   // 两列的格子里 Harness、供应商、思考预算被截成“A…”“Antigr…”“x…”
   const [place, setPlace] = useState<PopPlace | null>(null);
   const [sheet, setSheet] = useState<boolean>(false);
+  useBackgroundInert(open && sheet);
   useLayoutEffect(() => {
     if (!open) {
       setPlace(null);
@@ -253,6 +255,7 @@ export const ConfigBar: React.FC<{
         ref={popRef}
         className={`cfg-pop${sheet ? ' sheet' : place ? ' fixed' : ''}`}
         role="dialog"
+        aria-modal={sheet ? 'true' : undefined}
         aria-label={forModel ? '换个模型' : lead ? '换负责人的配置' : '换配置'}
         style={!sheet && place ? ({ left: place.left, width: place.width, bottom: place.bottom, '--room': `${place.room}px` } as React.CSSProperties) : undefined}
       >

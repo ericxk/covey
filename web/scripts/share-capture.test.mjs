@@ -28,12 +28,23 @@ import {
   safeLinkHref,
 } from '../shared/shareHtml.ts';
 import {
+  MAX_CANVAS_DIM,
+  MAX_CANVAS_PIXELS,
+  longImageCanvasBudget,
+} from '../client/src/cv/longImage.ts';
+import {
+  MAX_FEISHU_DOC_BYTES,
+  MAX_SHARE_PAYLOAD_BYTES,
+  MAX_SHARE_TURNS,
   buildForwardToLeadPayload,
   collectRoundImageIds,
   defaultShareTitle,
+  roundSelectionSignature,
   roundsToMarkdown,
   roundsToShareTurns,
   selectableLeadProjects,
+  validateFeishuDoc,
+  validateWebShare,
 } from '../client/src/cv/shareFormat.ts';
 
 const readCv = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
@@ -303,4 +314,58 @@ test('服务端分享入参校验：过滤不安全图片、支持长期有效�
   const timed = normalizeShareInput({ title: '7天', expires_days: 7, turns: [{ role: 'owner', who: '我', body: 'hi' }] }, 1_700_000_000);
   assert.equal(timed.ok, true);
   assert.equal(timed.value.expiresAt, 1_700_000_000 + 7 * 86400);
+});
+
+test('长图 2x 画布像素上限与分享发前校验：守住 iOS 16M 像素红线、200 KB 飞书文档与 50 条/2 MB 网页分享上限', () => {
+  for (const w of [420, 740, 960]) {
+    const b = longImageCanvasBudget(w, 2);
+    assert.ok(b.maxPhysicalWidth * b.maxPhysicalHeight <= MAX_CANVAS_PIXELS, `${w}px 2x 物理面积超 16M`);
+    assert.ok(b.maxPhysicalHeight <= MAX_CANVAS_DIM, `${w}px 2x 物理高度超 16000`);
+  }
+  assert.equal(validateFeishuDoc('短正文').ok, true);
+  const bigDoc = validateFeishuDoc('中'.repeat(Math.ceil(MAX_FEISHU_DOC_BYTES / 3) + 10));
+  assert.equal(bigDoc.ok, false);
+  assert.match(bigDoc.error, /200 KB/u);
+
+  const manyTurns = Array.from({ length: MAX_SHARE_TURNS + 1 }, (_, i) => ({ role: 'agent', who: 'Covey', body: `第 ${i} 条` }));
+  const tooMany = validateWebShare({ title: '多轮', turns: manyTurns, theme: 'light' });
+  assert.equal(tooMany.ok, false);
+  assert.match(tooMany.error, /50 条/u);
+
+  const hugeTurn = validateWebShare({
+    title: '超大',
+    turns: [{ role: 'agent', who: 'Covey', body: 'a'.repeat(MAX_SHARE_PAYLOAD_BYTES + 100) }],
+    theme: 'light',
+  });
+  assert.equal(hugeTurn.ok, false);
+  assert.match(hugeTurn.error, /2 MB/u);
+
+  const r1 = [{ key: 'k1', seq: 1, who: 'Covey', owner: [{ key: 'o1', seq: 1, role: 'owner', status: 'done', body: '你好' }], agent: null }];
+  const r1Clone = structuredClone(r1);
+  assert.equal(roundSelectionSignature(r1), roundSelectionSignature(r1Clone), '克隆新数组引用不改变内容指纹');
+  r1Clone[0].owner[0].body = '改了正文';
+  assert.notEqual(roundSelectionSignature(r1), roundSelectionSignature(r1Clone));
+});
+
+test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与 inert，防抖/竞态保护与统一 HScroll', () => {
+  const share = readCv('ShareModal.tsx');
+  assert.match(share, /TITLE_DEBOUNCE_MS/u);
+  assert.match(share, /onCompositionStart/u);
+  assert.match(share, /renderSeqRef/u);
+  assert.match(share, /useBackgroundInert\(desktop\)/u);
+  assert.match(share, /portalRoot\(\)/u);
+
+  const ia = readCv('ImageAnnotator.tsx');
+  assert.match(ia, /useBackgroundInert\(true\)/u);
+  assert.match(ia, /portalRoot\(\)/u);
+  assert.doesNotMatch(ia, /document\.body/u, '标注弹层不再挂在 document.body');
+
+  const sx = readCv('SessionChip.tsx');
+  assert.match(sx, /useBackgroundInert\(open && !desktop\)/u);
+  assert.doesNotMatch(sx, /zIndex:\s*70\b/u);
+
+  const mdt = readCv('MdTable.tsx');
+  assert.match(mdt, /useBackgroundInert\(true\)/u);
+  assert.match(mdt, /<HScroll className="mdt-scroll"/u);
+  assert.doesNotMatch(mdt, /useIsDesktop/u, '桌面与手机统一走 HScroll 透明渐隐与顶部轻工具条');
 });

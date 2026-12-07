@@ -762,7 +762,7 @@ class WorkspacePageTest(unittest.TestCase):
         self.assertIn("if (o.check && !o.check.ok) return '路径不对，先改路径';", self.read("workspace.ts"))
         css = self.read("workspace.css")
         self.assertRegex(css, r"\.cv \.ws-drawer\{[^}]*width:520px")
-        self.assertRegex(css.split("@media (max-width:640px)")[1], r"\.cv \.ws-drawer\{[^}]*height:92vh")
+        self.assertRegex(css.split("@media (max-width:767px)")[1], r"\.cv \.ws-drawer\{[^}]*height:92dvh")
 
     def test_settings_search_finds_its_parts(self):
         logic = self.read("settingsSearch.ts")
@@ -777,7 +777,7 @@ class WorkspacePageTest(unittest.TestCase):
         self.assertNotRegex(css.split(".cv .ws-preview")[1].split("/* 待审核块里")[0], r"#[0-9a-fA-F]{3,8}\b")
         ws = self.read("workspace.css")
         self.assertNotRegex(ws, r"#[0-9a-fA-F]{3,8}\b")
-        phone = ws.split("@media (max-width:640px)")[1]
+        phone = ws.split("@media (max-width:767px)")[1]
         self.assertIn(".cv .ws .btn,.cv .ws-drawer .btn{min-height:40px}", phone)
         self.assertIn(".cv .ws-macts{margin-left:0;flex-basis:100%;gap:8px}", phone)
 
@@ -943,7 +943,7 @@ class MemoryCanvasTest(unittest.TestCase):
         self.assertRegex(css, r"\.cv \.mcv-text\{[^}]*white-space:pre-wrap")
         self.assertNotIn("text-overflow:ellipsis", css)
         self.assertRegex(css, r"\.cv \.mcv-tag\{flex-shrink:0;white-space:nowrap")
-        self.assertRegex(css, r"@media \(max-width:640px\)\{[^@]*\.cv \.mcv-mini\{height:40px")
+        self.assertRegex(css, r"@media \(max-width:767px\)\{[^@]*\.cv \.mcv-mini\{height:40px")
 
     def test_edited_where_it_stands(self):
         # The editor's parts, split out of canvasNodes.ts by node type (T1171), read as one.
@@ -1310,7 +1310,7 @@ class RoleRulesPageTest(unittest.TestCase):
         self.assertIn("保存后${ROLE_REACH[role]}，${change}，这一轮约 ${num(after)} 字", self.read("roleRules.ts"))
         css = self.read("workspace.css")
         self.assertNotRegex(css, r"#[0-9a-fA-F]{3,8}\b")
-        self.assertIn(".cv .ws-turns-grid{grid-template-columns:minmax(0,1fr)}", css.split("@media (max-width:1100px)")[1])
+        self.assertIn(".cv .ws-turns-grid{grid-template-columns:minmax(0,1fr)}", css.split("@media (max-width:1023px)")[1])
 
 class QuietLookTest(unittest.TestCase):
     """U32: the web workbench in the owner's chosen samples A and B (2026-12-02): 石墨 dark by default, 纸面 light, one set of
@@ -1323,12 +1323,12 @@ class QuietLookTest(unittest.TestCase):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
     def test_the_graphite_and_the_cold_white(self):
-        # The colour tokens are all in tokens.css (the web's phone rebuild, batch 1); the dark panels keep the graphite,
-        # the light one has been 方案 1's cold white (U42) since 12-04.
+        # 暖石纸感底座色板统一定义在 tokens.css：深炭主底 + 抬升面、暖象牙浅底 + 暖石侧栏。
         tokens = self.read("tokens.css")
-        self.assertIn("--s1: #14161a; --s2: #1F1F23; --s3: #27272C; --s4: #303036;", tokens)
-        self.assertIn("--lk-surface: #111113; --lk-panel: #18181B; --lk-raised: #202024;", tokens)
-        self.assertIn("--s1: #ffffff; --s2: #f7f8fa; --s3: #eceef2; --s4: #e5e8ee;", tokens)
+        self.assertIn("--bg: #141311;", tokens)
+        self.assertIn("--surface: #1E1D1A;", tokens)
+        self.assertIn("--bg: #FAF9F6;", tokens)
+        self.assertIn("--side: #F3F1EB;", tokens)
 
     def test_topics_keep_their_colours(self):
         self.assertIn("background:var(--tc);color:#fff", self.read("badge.css"))
@@ -1480,7 +1480,6 @@ class GroupTopicsTest(unittest.TestCase):
         board = self.read("Board.tsx")
         self.assertIn('件事要你处理<span className="nb-wg">（群里 {share}）</span>', board)
         self.assertIn('<span className="g-tag">', board)
-        self.assertIn("含群里 {share}", self.read("StatusGroups.tsx"))
         page = self.read("TopicPage.tsx")
         self.assertIn("[groupLine(t), engineText(t)", page)
         self.assertIn(">在飞书打开</a>", page)

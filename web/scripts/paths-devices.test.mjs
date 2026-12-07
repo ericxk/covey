@@ -226,5 +226,5 @@ test('样式：工作空间不写死颜色，不横向滚动；记忆页没有�
   assert.match(css, /prefers-reduced-motion/u);
   const mc = src('memorycenter.css');
   assert.ok(!mc.includes('.mc-seg'));
-  assert.match(mc.slice(mc.indexOf('@media (max-width:640px)')), /\.cv \.mc-pidx-name\{flex:1 1 0\}/u);
+  assert.match(mc.slice(mc.indexOf('@media (max-width:767px)')), /\.cv \.mc-pidx-name\{flex:1 1 0\}/u);
 });

@@ -1,47 +1,18 @@
 {
  "why": "手机端静态规则的棘轮基线：每条规则在每个文件里现有几处，只减不增。改好了跑 node web/scripts/phone-rules.test.mjs --write 收紧（docs/testing.md 手机端静态规则）",
  "rules": {
-  "breakpoint": {
-   "cv/briefone.css": 5,
-   "cv/composer.css": 1,
-   "cv/devicemonitor.css": 1,
-   "cv/layout-a.css": 1,
-   "cv/memorycanvas.css": 1,
-   "cv/memorycenter.css": 1,
-   "cv/night.css": 1,
-   "cv/repos.css": 1,
-   "cv/rich.css": 1,
-   "cv/scheme1.css": 2,
-   "cv/share.css": 1,
-   "cv/upgrade.css": 1,
-   "cv/workspace.css": 2
-  },
+  "breakpoint": {},
   "layer": {},
-  "safe-area": {
-   "cv/briefone.css": 1,
-   "cv/composer.css": 1,
-   "cv/imageAnnotator.css": 1,
-   "cv/queuedBubbles.css": 1,
-   "cv/session.css": 1,
-   "cv/usage.css": 1,
-   "cv/workspace.css": 1
-  },
+  "safe-area": {},
   "vh": {
-   "cv/briefone.css": 1,
    "cv/collab.css": 2,
    "cv/composer.css": 8,
-   "cv/imageAnnotator.css": 1,
    "cv/launch.css": 1,
    "cv/memorycanvas.css": 1,
    "cv/queuedBubbles.css": 1,
-   "cv/quickswitch.css": 1,
-   "cv/session.css": 1,
-   "cv/settings.css": 1,
-   "cv/share.css": 3,
-   "cv/workspace.css": 1
+   "cv/settings.css": 1
   },
   "fixed-width": {
-   "cv/session.css": 1,
    "cv/SessionChip.tsx": 2,
    "cv/settings/ModelPicker.tsx": 2
   },
@@ -69,7 +40,6 @@
    "cv/search.css": 2,
    "cv/session.css": 9,
    "cv/settings.css": 2,
-   "cv/sidebar.css": 1,
    "cv/unread.css": 2,
    "cv/usage.css": 3,
    "cv/v2.css": 1,

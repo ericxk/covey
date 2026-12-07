@@ -38,6 +38,8 @@
 .mdk-h{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:4px 4px 0 10px;font:11px/22px var(--mono);color:var(--t3)}
 .mdk-h .mdk-l{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;text-transform:lowercase}
 .mdans .mdk .mdk-pre{margin:0;padding:2px 10px 8px;border-radius:0;background:transparent}
+/* 代码块在 HScroll 内只由外层承担横滑，避免双层 overflow-x:auto 吃掉左右边缘渐隐 */
+.mdans .mdk .mdk-hs>.mdk-pre{overflow-x:visible;width:max-content;min-width:100%}
 .mdk-copy,.mdt-copy{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 6px;border:0;border-radius:5px;background:transparent;
   color:var(--t3);font:11px/1 var(--font);cursor:pointer;white-space:nowrap;flex-shrink:0}
 .mdk-copy:hover,.mdt-copy:hover{color:var(--t1);background:var(--hover)}
@@ -72,10 +74,6 @@
 &.light .mdk .hljs-addition{color:#18794e}
 &.light .mdk .hljs-deletion{color:#b42318}
 
-/* 表格的复制：在放大按钮左边，悬停时出来（触屏一直在） */
-.mdt-copy{position:absolute;top:5px;right:38px;z-index:2;height:28px;border:1px solid var(--line2);background:var(--s3);opacity:0;transition:opacity .15s}
-.mdt:hover .mdt-copy,.mdt-copy:focus-visible{opacity:1}
-
 /* 任务清单：不要圆点，方框代替复选框，做完的打勾 */
 .mdans .contains-task-list{list-style:none;padding-left:2px}
 .mdans .contains-task-list .contains-task-list{padding-left:20px}
@@ -90,10 +88,7 @@
 @media (max-width:767px){
   .cv .mdm{--n:2}
   .cv .mdm-v{font-size:20px}
-  /* 手机上放大按钮一直在（table.css），再加一个复制会盖住表头：窄屏不放复制 */
-  .cv .mdt-copy{display:none}
 }
-@media (hover:none) and (min-width:768px){.cv .mdt-copy{opacity:1}}
 
 /* 图解（figure）：Covey 出好的图，宽到 360 按原比例；多档时上面一排分段按钮，选中的那档描边加深、字加粗（不用橙、红），说明小灰字在下面 */
 .mdf{margin:0;max-width:360px;display:flex;flex-direction:column;gap:8px}
@@ -106,12 +101,12 @@
 .mdf-cap{margin:0;font-size:12px;line-height:1.5;color:var(--t2)}
 
 /* 智能 UI 的 ui 块：贴着正文不套外框，输入一排、指标两列（窄屏一列），颜色只用令牌（docs/ui.md 2.2：不用橙红说状态以外的事） */
-.uib{display:flex;flex-direction:column;gap:10px;max-width:560px}
+.uib{display:flex;flex-direction:column;gap:10px;max-width:560px;container-type:inline-size}
 .uib-title{font-weight:600}
 .uib-sum{font-size:12px;color:var(--t3)}
 .uib-stack{display:flex;flex-direction:column;gap:10px}
 .uib-grid{display:grid;grid-template-columns:repeat(var(--n),minmax(0,1fr));gap:8px}
-@media (max-width:520px){.uib-grid{grid-template-columns:repeat(min(var(--n),2),minmax(0,1fr))}}
+@container (max-width:520px){.uib-grid{grid-template-columns:repeat(min(var(--n),2),minmax(0,1fr))}}
 .uib-card{display:flex;flex-direction:column;gap:8px;padding:10px 12px;border:1px solid var(--line);border-radius:10px}
 .uib-h{font-weight:600}
 .uib-text{margin:0}

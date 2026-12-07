@@ -11,6 +11,7 @@
 import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { sheetDragClose } from './gesture';
+import { useBackgroundInert } from '../bgInert';
 
 interface Act {
   label?: string;
@@ -37,6 +38,7 @@ export const Sheet: React.FC<{
   const drag = useRef<{ y: number; at: number; id: number } | null>(null);
   const closeRef = useRef<() => void>(onClose);
   closeRef.current = onClose;
+  useBackgroundInert(open);
   // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回；
   // onClose 走 ref，外层重渲染不重跑聚焦，避免抢走弹层内输入框焦点
   useEffect(() => {

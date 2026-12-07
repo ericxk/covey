@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { clearStored } from '@client/src/data/snapCache';
+import { clearStored, dropBoot } from '@client/src/data/snapCache';
 import { Confirm } from '@client/src/cv/settingsOps';
 import { axiosForBackend } from './getAxiosForBackend';
 
@@ -13,13 +13,15 @@ interface Row {
   current: boolean;
 }
 
+type ConfirmKind = 'current' | 'all' | null;
+
 const when = (iso: string): string => new Date(iso).toLocaleString('zh-CN', { hour12: false });
 
 /** 设置页「通用」里的“账号安全”（仅自托管构建 __SELFHOST__） */
 const SessionsPanel: React.FC = () => {
   const [rows, setRows] = useState<Row[] | null>(null);
   const [busy, setBusy] = useState<boolean>(false);
-  const [asking, setAsking] = useState<boolean>(false);
+  const [asking, setAsking] = useState<ConfirmKind>(null);
   const [err, setErr] = useState<string>('');
 
   const load = useCallback(async (): Promise<void> => {
@@ -35,11 +37,26 @@ const SessionsPanel: React.FC = () => {
     void load();
   }, [load]);
 
+  const logoutCurrent = async (): Promise<void> => {
+    setBusy(true);
+    setErr('');
+    try {
+      await axiosForBackend.post('/api/auth/logout');
+      dropBoot();
+      clearStored();
+      window.location.assign('/');
+    } catch {
+      setErr('退出当前设备失败，请稍后重试');
+      setBusy(false);
+    }
+  };
+
   const logoutAll = async (): Promise<void> => {
     setBusy(true);
     setErr('');
     try {
       await axiosForBackend.post('/api/auth/logout-all');
+      dropBoot();
       clearStored();
       window.location.assign('/');
     } catch {
@@ -51,7 +68,7 @@ const SessionsPanel: React.FC = () => {
   return (
     <>
       <h3 className="st-h">账号安全</h3>
-      <p className="st-lead">登录 30 天有效；怀疑设备异常可全部登出。</p>
+      <p className="st-lead">登录 30 天有效；可只退出当前设备，怀疑设备异常时可全部登出。</p>
       <div className="st-list st-card">
         {rows === null ? (
           <div className="st-item">
@@ -74,23 +91,45 @@ const SessionsPanel: React.FC = () => {
         ))}
         <div className="st-item">
           <div className="st-item-t">
-            <div className="st-item-l">全部登出</div>
-            <div className="st-item-d">清除所有浏览器登录态，需重新用飞书登录</div>
+            <div className="st-item-l">退出当前设备</div>
+            <div className="st-item-d">只退出这台浏览器，其他已登录设备不受影响</div>
           </div>
-          {!asking ? (
+          {asking !== 'current' ? (
             <div className="st-item-c">
-              <button type="button" className="btn sm danger" disabled={busy} onClick={() => setAsking(true)}>全部登出</button>
+              <button type="button" className="btn sm" disabled={busy} onClick={() => setAsking('current')} data-testid="logout-current-btn">退出当前设备</button>
             </div>
           ) : null}
         </div>
-        {asking ? (
+        {asking === 'current' ? (
+          <div className="st-confirm-row">
+            <Confirm
+              text="退出当前设备的登录态（需重新用飞书登录）？"
+              ok="确认退出当前设备"
+              busy={busy}
+              onOk={() => void logoutCurrent()}
+              onNo={() => setAsking(null)}
+            />
+          </div>
+        ) : null}
+        <div className="st-item">
+          <div className="st-item-t">
+            <div className="st-item-l">全部登出</div>
+            <div className="st-item-d">清除所有浏览器登录态，需重新用飞书登录</div>
+          </div>
+          {asking !== 'all' ? (
+            <div className="st-item-c">
+              <button type="button" className="btn sm danger" disabled={busy} onClick={() => setAsking('all')}>全部登出</button>
+            </div>
+          ) : null}
+        </div>
+        {asking === 'all' ? (
           <div className="st-confirm-row">
             <Confirm
               text="登出所有已登录浏览器（包括当前设备）？"
               ok="确认全部登出"
               busy={busy}
               onOk={() => void logoutAll()}
-              onNo={() => setAsking(false)}
+              onNo={() => setAsking(null)}
             />
           </div>
         ) : null}

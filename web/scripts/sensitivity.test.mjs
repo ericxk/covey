@@ -162,7 +162,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(conv, /<QuestionSlot /u);
   assert.match(read('cv/Composer.tsx'), /afterSend\(\(\) => addPending\(/u, '发话先发请求，下一个任务再画气泡');
   assert.match(read('cv/Question.tsx'), /afterSend\(/u, '答题先发请求');
-  for (const f of [...SHELL, 'cv/Board.tsx', 'cv/StatusGroups.tsx', 'cv/TopicsPage.tsx', 'cv/Search.tsx']) {
+  for (const f of [...SHELL, 'cv/Board.tsx', 'cv/TopicsPage.tsx', 'cv/Search.tsx']) {
     assert.doesNotMatch(read(f), /onTouchStart=\{[^}]*prefetchTurns/u, `${f}：手机滑过列表不预取`);
   }
   assert.match(read('cv/pages.tsx'), /export const ButlerPage = page\(\(\) => import\('\.\/ButlerPage'\)\);/u, '各页按需加载');
@@ -415,7 +415,7 @@ test('切深浅色不起过渡风暴（T1081 三期）：按钮、标签的颜�
   const css = read('cv/snappy.css');
   assert.match(css, /\.cv \.btn,\.cv \.chip,\.cv \.tabs a,\.cv \.theme-tg\{transition-property:none\}/u);
   assert.match(css, /\.cv :is\(\.btn,\.chip,\.tabs a,\.theme-tg\):is\(:hover,:focus-visible\)\{transition-property:color,background-color,border-color,opacity;transition-duration:\.15s\}/u);
-  assert.match(css, /\.cv\.cv :is\(\.row,\.a-tp,\.ss-row,\.nb-row,\.nb-trow,\.mi,\.mcv-item\)\{transition:none\}/u);
+  assert.match(css, /\.cv\.cv :is\(\.row,\.a-tp,\.nb-row,\.nb-trow,\.mi,\.mcv-item\)\{transition:none\}/u);
   assert.match(css, /:active\{transition-duration:0s\}/u, '按下那一刻照旧当场变');
   const hover = css.indexOf(':is(:hover,:focus-visible)');
   const active = css.indexOf(':active{transition-duration:0s}');

@@ -16,6 +16,7 @@ import { Md } from './Md';
 import { SentImages } from './TurnImages';
 import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
 import { pref } from './lib';
+import { useBackgroundInert } from './bgInert';
 import {
   buildQueuedEntries,
   buildQueuedRenderRows,
@@ -61,6 +62,7 @@ const QueuedEditor: React.FC<{
   const desktop: boolean = useIsDesktop();
   // 手机端直接弹出全屏编辑层，彻底避开底部浮动胶囊、滚动裁切和软键盘夹击
   const [expanded, setExpanded] = useState<boolean>(() => !desktop);
+  useBackgroundInert(expanded);
   const [source, setSource] = useState<boolean>(() => pref('composer_source', '0') === '1');
   const [richOnPhone, setRichOnPhone] = useState<boolean>(false);
   const [richBroken, setRichBroken] = useState<boolean>(false);

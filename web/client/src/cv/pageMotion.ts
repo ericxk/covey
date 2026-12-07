@@ -160,13 +160,43 @@ export function keyboardFitState(
   return { open: true, height: `${Math.round(vv.height)}px`, top: `${Math.round(Math.max(0, vv.offsetTop))}px` };
 }
 
+/** 当前是否处于手机软键盘打开态（含预收窗），供主壳渲染时同步保留 .kb-open 避免重渲染洗掉类 */
+let kbOpenState = false;
+export const isKeyboardOpen = (): boolean => kbOpenState;
+
+/** 原子同步工作台与 html 根上的键盘状态与视口变量：退出时无条件清空 --app-h 与 --app-top */
+export function syncKeyboardHost(
+  host: HTMLElement | null,
+  root: HTMLElement | null,
+  open: boolean,
+  height = '',
+  top = '',
+): void {
+  kbOpenState = open;
+  if (root) {
+    if (open) root.dataset.kb = '1';
+    else delete root.dataset.kb;
+  }
+  if (!host) return;
+  if (open) {
+    host.classList.add('kb-open');
+    if (height) host.style.setProperty('--app-h', height);
+    if (top) host.style.setProperty('--app-top', top);
+  } else {
+    host.classList.remove('kb-open');
+    host.style.removeProperty('--app-h');
+    host.style.removeProperty('--app-top');
+  }
+}
+
 /** 键盘开着时工作台对齐可视区（只在手机布局）：兼容 iOS 与 Android adjustResize，同步挂 kb-open 收起底栏与次级导航 */
 export function useKeyboardFit(phone: boolean): void {
   useEffect(() => {
     if (!phone) return undefined;
     const vv: VisualViewport | null | undefined = window.visualViewport;
-    // 写在工作台（.cv）上，不写 html 根（T1081：根上的变量一变，整棵树都要重算样式）；一帧最多写一次，值没变不写
+    // 写在工作台（.cv）上，同步 html[data-kb="1"] 供安全区归零；一帧最多写一次，退出时原子清空内联高度
     const host = (): HTMLElement | null => document.querySelector<HTMLElement>('.cv');
+    const root = (): HTMLElement | null => document.documentElement;
     const readView = (): KeyboardFitView => (
       vv ? { height: vv.height, offsetTop: vv.offsetTop, scale: vv.scale } : { height: window.innerHeight, offsetTop: 0, scale: 1 }
     );
@@ -176,6 +206,8 @@ export function useKeyboardFit(phone: boolean): void {
     let raf = 0;
     let settleTimer = 0;
     let preTimer = 0;
+    let blurTimerA = 0;
+    let blurTimerB = 0;
     // 最近一次聚焦输入框的时刻（kbPreOpen）：-1 是还没聚焦过
     let focusAt = -1;
     const notifyKb = (nextOpen: boolean): void => {
@@ -184,13 +216,14 @@ export function useKeyboardFit(phone: boolean): void {
       window.dispatchEvent(new Event('cv-kb'));
     };
     const clear = (): void => {
-      const el: HTMLElement | null = host();
-      el?.classList.remove('kb-open');
-      notifyKb(false);
-      if (!last) return;
+      const hadInline: boolean = last !== '' || kbWas;
       last = '';
-      el?.style.removeProperty('--app-h');
-      el?.style.removeProperty('--app-top');
+      syncKeyboardHost(host(), root(), false);
+      notifyKb(false);
+      // iOS 收起键盘后可能遗留视口顶起偏移，退出键盘态时立即归零
+      if (hadInline && (window.scrollY !== 0 || window.scrollX !== 0)) {
+        window.scrollTo(0, 0);
+      }
     };
     const apply = (): void => {
       raf = 0;
@@ -214,8 +247,17 @@ export function useKeyboardFit(phone: boolean): void {
       if (!st.open) {
         const since: number = focusAt < 0 ? -1 : performance.now() - focusAt;
         if (kbPreOpen(typing, since)) {
-          // 键盘还在往上弹：底栏先收着（focusIn 挂的 kb-open），到点再看一次
-          if (!preTimer) preTimer = window.setTimeout(() => { preTimer = 0; fit(); }, KB_PRE_MS - since + 16);
+          // 键盘还在往上弹：保持 kb-open 但不残留旧的内联高度，到点复检
+          const el: HTMLElement | null = host();
+          if (last) {
+            last = '';
+            el?.style.removeProperty('--app-h');
+            el?.style.removeProperty('--app-top');
+          }
+          syncKeyboardHost(el, root(), true);
+          notifyKb(true);
+          if (preTimer) window.clearTimeout(preTimer);
+          preTimer = window.setTimeout(() => { preTimer = 0; fit(); }, KB_PRE_MS - since + 16);
           return;
         }
         clear();
@@ -224,12 +266,13 @@ export function useKeyboardFit(phone: boolean): void {
       const next = `${st.height}|${st.top}`;
       const el: HTMLElement | null = host();
       if (!el) return;
-      el.classList.add('kb-open');
+      if (next !== last) {
+        last = next;
+        syncKeyboardHost(el, root(), true, st.height, st.top);
+      } else {
+        syncKeyboardHost(el, root(), true);
+      }
       notifyKb(true);
-      if (next === last) return;
-      last = next;
-      el.style.setProperty('--app-h', st.height);
-      el.style.setProperty('--app-top', st.top);
     };
     const fit = (): void => {
       if (!raf) raf = window.requestAnimationFrame(apply);
@@ -239,25 +282,50 @@ export function useKeyboardFit(phone: boolean): void {
       const t: EventTarget | null = e.target;
       if (t instanceof Element && t.matches(EDITABLE)) {
         focusAt = performance.now();
-        host()?.classList.add('kb-open');
+        if (preTimer) {
+          window.clearTimeout(preTimer);
+          preTimer = 0;
+        }
+        syncKeyboardHost(host(), root(), true);
+        notifyKb(true);
       }
+      fit();
+    };
+    // 失焦后补两次延时复检，兜住 iOS 键盘动画末帧延迟回落
+    const focusOut = (): void => {
+      fit();
+      if (blurTimerA) window.clearTimeout(blurTimerA);
+      if (blurTimerB) window.clearTimeout(blurTimerB);
+      blurTimerA = window.setTimeout(() => { blurTimerA = 0; fit(); }, 180);
+      blurTimerB = window.setTimeout(() => { blurTimerB = 0; fit(); }, 360);
+    };
+    const onRecover = (): void => {
+      if (document.visibilityState === 'hidden') return;
       fit();
     };
     vv?.addEventListener('resize', fit);
     vv?.addEventListener('scroll', fit);
     window.addEventListener('resize', fit);
+    window.addEventListener('pageshow', onRecover);
+    window.addEventListener('orientationchange', onRecover);
+    document.addEventListener('visibilitychange', onRecover);
     document.addEventListener('focusin', focusIn);
-    document.addEventListener('focusout', fit);
+    document.addEventListener('focusout', focusOut);
     fit();
     return () => {
       vv?.removeEventListener('resize', fit);
       vv?.removeEventListener('scroll', fit);
       window.removeEventListener('resize', fit);
+      window.removeEventListener('pageshow', onRecover);
+      window.removeEventListener('orientationchange', onRecover);
+      document.removeEventListener('visibilitychange', onRecover);
       document.removeEventListener('focusin', focusIn);
-      document.removeEventListener('focusout', fit);
+      document.removeEventListener('focusout', focusOut);
       if (raf) window.cancelAnimationFrame(raf);
       if (settleTimer) window.clearTimeout(settleTimer);
       if (preTimer) window.clearTimeout(preTimer);
+      if (blurTimerA) window.clearTimeout(blurTimerA);
+      if (blurTimerB) window.clearTimeout(blurTimerB);
       clear();
     };
   }, [phone]);

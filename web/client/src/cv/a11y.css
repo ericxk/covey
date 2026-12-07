@@ -1,11 +1,9 @@
 /* 对比度和可达性的补齐（T1253，product-polish chinese-and-web 第 5、6 条）：Shell.tsx 最后导入，盖住前面各层。
    正文和小字 ≥4.5:1，图标、控件边 ≥3:1，深浅两种都过；只把字色、底色调深一档，不换色系、不改排版。 */
 
-/* 等你的计数角标（话题筛选、手机标签栏）：浅色里深橙底配黑字只有 2.78:1，换白字（6.8:1） */
-.cv.light .tl-filters em.wait,.cv.light.m .nb-tabs em{color:#fff}
-
-/* 侧栏分组的计数（品牌色底白字）：底色压深一档（3.21:1 → 约 4.9:1） */
-.cv.cv .a-side .ss-h.act > b{background:color-mix(in srgb,var(--a1) 78%,#000)}
+/* 等你的计数角标（话题筛选、手机标签栏）：浅色里深橙底配白字，深色琥珀底配深墨字（>= 8:1） */
+.cv.light .tl-filters em.wait,.cv.light.m .nb-tabs em{color:var(--badge-wait-fg)}
+.cv:not(.light) .tl-filters em.wait,.cv:not(.light).m .nb-tabs em{background:var(--badge-wait-bg);color:var(--badge-wait-fg)}
 
 /* 浅色代码高亮里字符串和正则的绿字压深一档（3.9–4.5:1 → 5.5:1 以上） */
 .cv.cv.light .mdk :is(.hljs-string,.hljs-regexp){color:#146c43}
@@ -16,7 +14,7 @@
 /* 侧栏 T 号的浅底彩字（sidebar.css 的半透明底）：浅色里彩字掺白太淡（最低 2.37:1），浅色改掺黑；选中那行是实心底白字，照旧。
    别处的 T 号是实心深底白字（v3.css），不在这条里 */
 .cv.cv.light .a-side .a-tlogo .a-tbadge:not(.none){color:color-mix(in srgb,var(--tc) 72%,#000)}
-.cv.cv.light .a-side :is(.a-tp,.ss-row).on .a-tlogo .a-tbadge:not(.none){color:#fff}
+.cv.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none){color:#fff}
 /* 侧栏里变淡的行（.dim）：T 号保留话题身份色（--tc），只取消旧规则的半透明压暗，避免对比度跌破 4.5:1 */
 .cv.cv .a-side .a-tp.dim .a-tlogo .a-tbadge:not(.none){opacity:1}
 

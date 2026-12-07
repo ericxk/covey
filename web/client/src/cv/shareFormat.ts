@@ -169,3 +169,73 @@ export function defaultShareTitle(topicTitle: string | undefined, rounds: ShareR
   }
   return 'Covey 对话分享';
 }
+
+/** 服务端与飞书导入接口的硬上限：提交前先在前端校验，避免超限白发请求 */
+export const MAX_SHARE_TURNS = 50;
+export const MAX_SHARE_PAYLOAD_BYTES = 2_000_000;
+export const MAX_FEISHU_DOC_BYTES = 200_000;
+
+const UTF8_ENCODER = new TextEncoder();
+
+export function utf8ByteLength(text: string): number {
+  return UTF8_ENCODER.encode(text).byteLength;
+}
+
+/** 导出飞书云文档前的体积校验（与服务端 200 KB UTF-8 上限对齐） */
+export function validateFeishuDoc(markdown: string): { ok: true; bytes: number; error: '' } | { ok: false; bytes: number; error: string } {
+  const bytes = utf8ByteLength(markdown);
+  if (bytes > MAX_FEISHU_DOC_BYTES) {
+    return {
+      ok: false,
+      bytes,
+      error: `选中内容约 ${Math.ceil(bytes / 1024)} KB，超过飞书文档单次 200 KB 上限，请减少勾选轮次或先复制 Markdown`,
+    };
+  }
+  return { ok: true, bytes, error: '' };
+}
+
+/** 生成在线网页分享前的条数与体积校验（与服务端 50 条记录、2 MB JSON 上限对齐） */
+export function validateWebShare(input: {
+  title: string;
+  subtitle?: string;
+  turns: ShareTurn[];
+  theme: 'light' | 'dark';
+  expiresAt?: number | null;
+}): { ok: true; turnsCount: number; bytes: number; error: '' } | { ok: false; turnsCount: number; bytes: number; error: string } {
+  const turnsCount = input.turns.length;
+  if (!turnsCount) {
+    return { ok: false, turnsCount: 0, bytes: 0, error: '勾选的对话没有可分享的正文或图片' };
+  }
+  if (turnsCount > MAX_SHARE_TURNS) {
+    return {
+      ok: false,
+      turnsCount,
+      bytes: 0,
+      error: `已选 ${turnsCount} 条记录，超过在线分享最多 ${MAX_SHARE_TURNS} 条的上限，请减少勾选轮次或改用下载离线网页`,
+    };
+  }
+  const bytes = utf8ByteLength(JSON.stringify(input));
+  if (bytes > MAX_SHARE_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      turnsCount,
+      bytes,
+      error: `分享内容（含内嵌图片）约 ${(bytes / 1024 / 1024).toFixed(2)} MB，超过在线分享 2 MB 上限，请减少勾选轮次或改用下载离线网页`,
+    };
+  }
+  return { ok: true, turnsCount, bytes, error: '' };
+}
+
+/** 已选轮次的稳定内容指纹：快照轮询重建数组引用但所选内容未变时，不触发长图重绘 */
+export function roundSelectionSignature(rounds: ShareRound[]): string {
+  return rounds
+    .map((r) => {
+      const oSig = r.owner
+        .map((o) => `${o.key}:${o.body.length}:${o.body.slice(0, 24)}:${o.body.slice(-24)}:${(o.images ?? []).map((im) => im.id).join(',')}`)
+        .join(';');
+      const a = r.agent;
+      const aSig = a ? `${a.key}:${a.body.length}:${a.body.slice(0, 24)}:${a.body.slice(-24)}:${(a.images ?? []).map((im) => im.id).join(',')}` : '';
+      return `${r.key}|${r.who}|${oSig}|${aSig}`;
+    })
+    .join('\n');
+}

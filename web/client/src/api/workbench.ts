@@ -230,16 +230,16 @@ export async function fetchTidy(): Promise<TidyResponse> {
   return d && typeof d === 'object' && Array.isArray(d.proposals) ? d : null;
 }
 
-/* v20：输入框附件，分段传 */
-export async function uploadStart(body: UploadStartRequest): Promise<UploadStartResponse> {
-  const res = await axiosForBackend({ url: '/api/uploads', method: 'POST', data: body });
+/* v20：输入框附件，分段传（支持取消信号，删卡时立即中断在途上传） */
+export async function uploadStart(body: UploadStartRequest, signal?: AbortSignal): Promise<UploadStartResponse> {
+  const res = await axiosForBackend({ url: '/api/uploads', method: 'POST', data: body, ...(signal ? { signal } : {}) });
   return res.data as UploadStartResponse;
 }
-export async function uploadPart(id: string, body: UploadPartRequest): Promise<void> {
-  await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/parts`, method: 'POST', data: body });
+export async function uploadPart(id: string, body: UploadPartRequest, signal?: AbortSignal): Promise<void> {
+  await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/parts`, method: 'POST', data: body, ...(signal ? { signal } : {}) });
 }
-export async function uploadDone(id: string): Promise<UploadDoneResponse> {
-  const res = await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/done`, method: 'POST' });
+export async function uploadDone(id: string, signal?: AbortSignal): Promise<UploadDoneResponse> {
+  const res = await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/done`, method: 'POST', ...(signal ? { signal } : {}) });
   return res.data as UploadDoneResponse;
 }
 

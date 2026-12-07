@@ -31,7 +31,7 @@
 .cv .dm-hit{fill:transparent;cursor:crosshair}
 .cv .dm-none{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--t3);pointer-events:none}
 
-@media (max-width:640px){
+@media (max-width:767px){
   .cv .dm{gap:6px}
   .cv .dm-tile{padding:6px 8px 4px}
   .cv .dm-v{font-size:18px;line-height:22px}

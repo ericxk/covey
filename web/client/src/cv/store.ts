@@ -27,14 +27,21 @@ export const getUi = (): UiState => state;
 /** 只订阅侧栏收起（外壳顶层不订阅它，只有侧栏那一块重画） */
 export const useCollapsed = (): boolean => useSyncExternalStore(subscribe, () => state.collapsed);
 
-/** 浏览器顶栏、状态栏和页面外沿跟着主题（T1002）：theme-color、color-scheme、html 底色 */
-const CHROME_BG: Record<'light' | 'dark', string> = { light: '#ffffff', dark: '#0e1013' };
+/** 浏览器顶栏、状态栏和页面外沿跟着主题：同步 html/body 底色、color-scheme、data-theme 与 theme-color，避免软键盘弹起露出黑底 */
+export const CHROME_BG: Record<'light' | 'dark', string> = { light: '#FAF9F6', dark: '#141311' };
 export function applyChrome(light: boolean): void {
   if (typeof document === 'undefined') return;
-  const bg: string = light ? CHROME_BG.light : CHROME_BG.dark;
+  const scheme: 'light' | 'dark' = light ? 'light' : 'dark';
+  const bg: string = CHROME_BG[scheme];
   const root: HTMLElement = document.documentElement;
-  root.style.colorScheme = light ? 'light' : 'dark';
+  root.dataset.theme = scheme;
+  root.classList.toggle('light', light);
+  root.style.colorScheme = scheme;
   root.style.backgroundColor = bg;
+  if (document.body) {
+    document.body.style.colorScheme = scheme;
+    document.body.style.backgroundColor = bg;
+  }
   let meta: HTMLMetaElement | null = document.querySelector('meta[name="theme-color"]');
   if (!meta) {
     meta = document.createElement('meta');
@@ -42,7 +49,10 @@ export function applyChrome(light: boolean): void {
     document.head.appendChild(meta);
   }
   meta.content = bg;
+  const statusBar: HTMLMetaElement | null = document.querySelector('meta[name="apple-mobile-web-app-status-bar-style"]');
+  if (statusBar) statusBar.content = light ? 'default' : 'black';
 }
+applyChrome(state.light);
 
 /**
  * 换深浅色（T1081 二期）：当场只给工作台（.cv）换一个 class，不经 React 重画外壳（以前整个 Shell 重画，加 .no-tr 的通配符又让全树样式重算两遍，

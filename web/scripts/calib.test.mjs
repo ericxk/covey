@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import * as S from '../client/src/data/snapshotMerge.ts';
 import * as K from '../client/src/cv/opTrack.ts';
 import * as U from '../client/src/cv/uploadParts.ts';
+import { errorText } from '../client/src/cv/format.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -262,6 +263,65 @@ test('附件分段：新服务端给 part_bytes 且段数对得上就照它切�
   const att = read('cv/attachments.ts');
   assert.match(att, /const each: number = partBytesOf\(started, f\.size\);/u);
   assert.doesNotMatch(att, /n \* UPLOAD_PART_BYTES/u);
+});
+
+test('附件上传调度、取消、Retry-After、错误文案与去缩略图落盘', async () => {
+  // 并发上限 2 + 取消排队任务
+  const q = U.createUploadQueue(2);
+  let active = 0;
+  let peak = 0;
+  const done = [];
+  const gates = [];
+  const runTask = (id) =>
+    q.enqueue(id, async () => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((r) => gates.push(r));
+      done.push(id);
+      active -= 1;
+    });
+  const p1 = runTask('k1');
+  const p2 = runTask('k2');
+  const p3 = runTask('k3');
+  const p4 = runTask('k4');
+  assert.deepEqual(q.stats(), { active: 2, queued: 2 });
+  q.cancel('k3');
+  assert.deepEqual(q.stats(), { active: 2, queued: 1 });
+  while (gates.length || q.stats().active > 0) {
+    const fn = gates.shift();
+    if (fn) fn();
+    await new Promise((r) => setTimeout(r, 0));
+  }
+  await Promise.all([p1, p2, p3, p4]);
+  assert.equal(peak, 2);
+  assert.deepEqual(done, ['k1', 'k2', 'k4'], '取消的排队任务不会执行');
+
+  // 非重试 4xx、取消错误与 Retry-After 退避
+  const abortErr = Object.assign(new Error('canceled'), { name: 'AbortError' });
+  assert.equal(U.isRetryableUploadError(abortErr), false);
+  assert.equal(U.isRetryableUploadError({ response: { status: 413 } }), false);
+  assert.equal(U.isRetryableUploadError({ response: { status: 400 } }), false);
+  assert.equal(U.isRetryableUploadError({ response: { status: 503 } }), true);
+  assert.equal(U.isRetryableUploadError({ response: { status: 429 } }), true);
+  assert.equal(U.uploadRetryDelayMs({ response: { status: 503, headers: { 'retry-after': '5' } } }, 0), 5000);
+  assert.equal(U.uploadRetryDelayMs({ response: { status: 500 } }, 1), 1200);
+
+  // sleepWithSignal 取消即刻中断
+  const ac = new AbortController();
+  const sleeping = U.sleepWithSignal(30_000, ac.signal);
+  ac.abort();
+  await assert.rejects(sleeping, (e) => U.isAbortError(e));
+
+  // localStorage 剥离 thumb dataURL
+  const saved = U.stripThumbsForStorage([
+    { key: 'a', phase: 'done', file: { id: 'f1' }, thumb: 'data:image/jpeg;base64,AAA' },
+    { key: 'b', phase: 'uploading', thumb: 'data:image/jpeg;base64,BBB' },
+  ]);
+  assert.equal(saved.length, 1);
+  assert.equal('thumb' in saved[0], false, '落盘前必须剥掉图片缩略图 dataURL');
+
+  // errorText 识别 Nest 顶层 message（如 503 内存护栏）
+  assert.equal(errorText({ response: { status: 503, data: { statusCode: 503, message: '服务端内存紧张，稍后再试' } } }), '服务端内存紧张，稍后再试');
 });
 
 // T876：首屏预取按集合、只补缺的和过期的（data/warmup.ts）

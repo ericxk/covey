@@ -2,11 +2,11 @@
 .cv .qs-scrim {
   position: fixed;
   inset: 0;
-  z-index: 1200;
+  z-index: var(--z-command);
   display: flex;
   justify-content: center;
   align-items: flex-start;
-  padding: 12vh 16px 16px;
+  padding: min(12dvh, 96px) 16px 16px;
   background: rgba(4, 5, 8, 0.55);
 }
 
@@ -372,7 +372,7 @@
   }
 
   .cv .qs {
-    max-height: calc(100dvh - 16px);
+    max-height: calc(var(--app-h, 100dvh) - 16px);
   }
 
   .cv .qs-row {

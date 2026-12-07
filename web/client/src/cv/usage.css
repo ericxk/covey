@@ -114,7 +114,7 @@
   .cv .us-ranges{gap:8px}
   .cv .us-seg button{padding:4px 8px}
   .cv .us-ico{width:44px;height:44px}
-  .cv .us-cal{position:fixed;left:0;right:0;top:auto;bottom:0;z-index:61;width:auto;border-width:1px 0 0;border-radius:12px 12px 0 0;padding:16px 16px calc(16px + env(safe-area-inset-bottom))}
+  .cv .us-cal{position:fixed;left:0;right:0;top:auto;bottom:0;z-index:61;width:auto;border-width:1px 0 0;border-radius:12px 12px 0 0;padding:16px 16px calc(16px + var(--sa-b))}
   .cv .us-cal .us-cal-g button{height:44px;font-size:14px}
   .cv .us-cal .us-cal-f .btn{height:44px;min-height:44px}
   .cv .us-row{grid-template-columns:minmax(0,1fr) auto;row-gap:4px}

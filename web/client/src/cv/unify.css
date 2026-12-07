@@ -46,9 +46,8 @@
 .cv .dot.tone-running,.cv .a-project-avatar i.tone-running{background:transparent;border:2px solid color-mix(in srgb,var(--c) 30%,transparent);
   border-top-color:var(--c);border-right-color:var(--c);animation:spin-l 120s linear infinite;display:inline-block;contain:strict;will-change:transform}
 .cv .a-tlogo .dot.tone-running{width:9px;height:9px;right:-4px;bottom:-4px;background:var(--side)}
-.cv .ss-pic .dot.tone-running{width:9px;height:9px;right:-3px;bottom:-3px;background:var(--side)}
 .cv .a-project-avatar i.tone-running{width:8px;height:8px;right:-2px;bottom:-2px;background:var(--side)}
 @media (prefers-reduced-motion:reduce){
-  .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-tlogo .dot.tone-running,.cv .ss-pic .dot.tone-running{animation:none;border:0;background:var(--c)}
+  .cv .dot.tone-running,.cv .a-project-avatar i.tone-running,.cv .a-tlogo .dot.tone-running{animation:none;border:0;background:var(--c)}
   .cv :is(.livefold,.livepill,.ov2-now) .dot.tone-running{width:7px;height:7px}
 }

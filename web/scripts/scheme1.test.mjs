@@ -1111,7 +1111,7 @@ test('侧栏静默/已取消子话题（.dim）初次加载即保留话题身份
   assert.match(s1, /\.cv\.cv\.light \.a-side \.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)/u);
   assert.match(s1, /\.cv\.cv :is\([\s\S]*?\.a-side \.a-tlogo[\s\S]*?\) \.a-tbadge:not\(\.none\) \{\s*background: color-mix\(in srgb, var\(--tc, var\(--a1\)\) 26%, transparent\);/u);
   assert.match(s1, /\.cv\.cv\.light :is\([\s\S]*?\.a-side \.a-tlogo[\s\S]*?\) \.a-tbadge:not\(\.none\) \{\s*background: color-mix\(in srgb, var\(--tc, var\(--a1\)\) 14%, transparent\);/u);
-  assert.match(s1, /\.cv\.cv \.a-side :is\(\.a-tp\.on, \.ss-row\.on\) \.a-tlogo \.a-tbadge:not\(\.none\)/u);
+  assert.match(s1, /\.cv\.cv \.a-side \.a-tp\.on \.a-tlogo \.a-tbadge:not\(\.none\)/u);
 
   // 校验 12 种身份色在深色/浅色侧栏底色与悬停底色下均满足 WCAG AA（≥ 4.5:1）
   const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
@@ -1210,7 +1210,7 @@ test('窄桌面看板结论带防竖排塌陷（U4）与右栏多池额度样式
   assert.match(v2, /\.nb-w\{[^}]*white-space:nowrap/u);
   assert.match(v2, /@container \(max-width:600px\)\{[\s\S]*\.cv \.nb-main\{flex-direction:column/u);
   const night = readCv('night.css');
-  assert.match(night, /@media \(max-width:1199px\)\{[\s\S]*\.cv \.nb-scroll\{/u);
+  assert.match(night, /@media \(max-width:1023px\)\{[\s\S]*\.cv \.nb-scroll\{/u);
   const railCss = readCv('boardrail.css');
   assert.doesNotMatch(railCss, /minmax\(0,76px\)/u);
   assert.match(railCss, /\.cv \.br-qah\{/u);

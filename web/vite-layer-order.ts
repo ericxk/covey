@@ -1,14 +1,14 @@
 /**
- * 构建完照浏览器的规矩核一遍样式层的先后（docs/ui.md 样式分层与设计令牌）。托管和自托管两份构建配置都用它。
+ * 构建期与运行时样式分层守卫（docs/ui.md 样式分层与设计令牌），托管和自托管两份构建配置共用：
  *
- * 浏览器按“第一次出现”排 @layer 的先后，要看页面上第一张写到层的样式表是怎么写的。托管那份构建把旧样式表拆进了好几个分块，
- * index.html 里 memoryCenter 那块排在主样式表前面、一开头就是 @layer legacy{…}，legacy 成了最底下的一层，被 Tailwind base 层的
- * reset 压住，整站内外边距都没了；自托管只有一张样式表，只在自托管上比改前改后看不出来。现在每张样式表开头都写着 layers.css
- * 那句声明（scripts/layer-order.cjs；压缩时会去掉这张样式表最后用到的层后面那几个名字，留下的总是声明的开头一段），这里在构建末尾核：
- * - 每张样式表里的层按出现先后是不是 layers.css 声明的开头一段（哪张先挂上来层的先后都对）；
- * - index.html 里的样式（内联 <style> 和 <link rel=stylesheet>，按出现先后）走下来层的先后和 layers.css 一样；
- * - 有没有 layers.css 没写的层（会排到 state 后面、压过所有层）、没进层的全局 reset（通配符、标签上改内外边距，压过所有层）。
- * 有一条不对，构建直接失败。
+ * 1. 运行时拦截（transform）：sonner 等库会在模块加载时用 __insertCSS 动态往 <head> 插入未进层 <style>，
+ *    这里将其包裹进完整的 @layer 声明与 @layer components{}，避免运行时未进层规则压过 @layer ui/phone/state。
+ * 2. 构建末校验（writeBundle）：按浏览器规则核查最终产物：
+ *    - 每张样式表里的顶层 @layer 出现顺序必须是 layers.css 声明的前缀；
+ *    - index.html 按出现先后读完内联 <style> 与 <link rel="stylesheet"> 后层序与 layers.css 一致；
+ *    - 不允许存在 layers.css 未声明的额外顶层 @layer；
+ *    - 不允许存在任何未进 @layer 的顶层样式规则（含全局 reset、第三方组件覆写、裸 :root/.cv.light 变量块等），
+ *      确保托管与自托管最终 CSS 资产均做到 0 顶层未进层规则。
  */
 import path from 'node:path';
 import postcss, { type AtRule, type ChildNode, type Container, type Rule } from 'postcss';
@@ -53,7 +53,7 @@ export function layersIn(css: string): string[] {
   return out;
 }
 
-/** 没进层的全局 reset：选择器里没有类、id、属性（只有通配符、标签、:root、伪类伪元素），又改了外边距或内边距。没进层的样式压过所有层 */
+/** 没进层的全局 reset：选择器里没有类、id、属性（只有通配符、标签、:root、伪类伪元素），又改了外边距或内边距 */
 export function unlayeredResets(css: string): string[] {
   const out: string[] = [];
   postcss.parse(css).walkRules((r: Rule) => {
@@ -64,9 +64,32 @@ export function unlayeredResets(css: string): string[] {
   return out;
 }
 
+/** 所有未进 @layer 的顶层样式规则（排除 @keyframes 内关键帧）：层外规则在级联中压过全部 @layer */
+export function unlayeredRules(css: string): string[] {
+  const out: string[] = [];
+  postcss.parse(css).walkRules((r: Rule) => {
+    if (insideLayer(r)) return;
+    if (!r.nodes || r.nodes.length === 0) return;
+    out.push(r.selector.replace(/\s+/gu, ' ').trim());
+  });
+  return out;
+}
+
+/** 将 sonner 等第三方库运行期 __insertCSS 动态注入的样式收进 @layer components{}，避免层外样式压过工作台分层 */
+export function wrapSonnerRuntimeCss(code: string, id: string): string | null {
+  if (!/(?:^|[\\/])node_modules[\\/]sonner[\\/]/u.test(id.split('?')[0])) return null;
+  const target = 'function __insertCSS(code) {';
+  const idx: number = code.indexOf(target);
+  if (idx < 0) return null;
+  const prelude = `@layer ${DECLARED.join(',')};`;
+  const patch = `${target}if(code&&!/^\\s*@layer\\b/.test(code)){code=${JSON.stringify(prelude)}+"@layer components{"+code+"}";}`;
+  return code.slice(0, idx) + patch + code.slice(idx + target.length);
+}
+
 /**
- * 构建出来的页面层序对不对：declared 是 layers.css 声明的层，html 是 index.html，css 是全部样式表（文件名 → 内容）。
- * 返回问题清单，空的就是对的。
+ * 构建出来的页面层序与入层完整性核查：
+ * declared 是 layers.css 声明的层，html 是 index.html，css 是全部构建产出的样式表（文件名 → 内容）。
+ * 返回问题清单，空数组即通过。
  */
 export function layerProblems(declared: readonly string[], html: string, css: ReadonlyMap<string, string>): string[] {
   const byName = new Map<string, string>([...css].map(([file, text]) => [path.basename(file), text]));
@@ -89,6 +112,10 @@ export function layerProblems(declared: readonly string[], html: string, css: Re
     if (extra.length) problems.push(`${file} 用了 layers.css 没写的层 ${extra.join('、')}：它们会排到 state 后面、压过所有层`);
     const resets: string[] = unlayeredResets(text);
     if (resets.length) problems.push(`${file} 有没进层的全局 reset（${resets.slice(0, 3).join('；')}${resets.length > 3 ? ` 等 ${resets.length} 条` : ''}）：会压过所有层`);
+    const unlayered: string[] = unlayeredRules(text);
+    if (unlayered.length) {
+      problems.push(`${file} 有 ${unlayered.length} 条没进 @layer 的顶层规则（${unlayered.slice(0, 3).join('；')}${unlayered.length > 3 ? ` 等 ${unlayered.length} 条` : ''}）：会压过所有受控层`);
+    }
   }
   return problems;
 }
@@ -96,6 +123,10 @@ export function layerProblems(declared: readonly string[], html: string, css: Re
 export function layerOrder(): Plugin {
   return {
     name: 'covey-layer-order',
+    transform(code: string, id: string) {
+      const next: string | null = wrapSonnerRuntimeCss(code, id);
+      return next ? { code: next, map: null } : null;
+    },
     writeBundle(_options, bundle) {
       // 托管构建的 index.html 在构建结果里叫 client/index.html（它的预设最后才挪到外层并压缩，压缩不改样式表的先后）
       const page = Object.values(bundle).find((out) => out.type === 'asset' && path.basename(out.fileName) === 'index.html');

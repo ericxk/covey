@@ -148,7 +148,7 @@ test('对话区消息头头像不被协作小头像误伤，且运行转圈清�
   assert.equal(find(parse('composer.css'), '.cv .livepill .dot.tone-running').width, '11px');
 });
 
-test('侧栏与手机话题列表头像居中、状态点锚定在头像右下角且浅色选中行无灰边（T1063）', async () => {
+test('手机话题列表头像居中、状态点锚定在头像右下角', async () => {
   const { default: postcss } = await import('postcss');
   const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
   const parse = (name) => postcss.parse(readFileSync(join(dir, name), 'utf8'));
@@ -161,15 +161,6 @@ test('侧栏与手机话题列表头像居中、状态点锚定在头像右下�
     });
     return out;
   };
-  const side = parse('sidebar.css');
-  const ssAv = findIn(side, '.ss-av');
-  assert.equal(ssAv['justify-content'], 'center');
-  assert.equal(ssAv['align-items'], 'center');
-  const ssSpan = findIn(side, '.ss-row > .ss-av');
-  assert.equal(ssSpan['grid-row'], '1 / 3');
-  const ssDot = findIn(side, '.ss-pic .dot');
-  assert.equal(ssDot.right, '-2px');
-  assert.equal(ssDot.left, undefined, '状态点跟头像右下角走，不写死 left');
   const mob = parse('mobile.css');
   assert.equal(findIn(mob, '.cv .tl-av')['justify-content'], 'center');
   assert.equal(findIn(mob, '.cv .tl-in .dot').right, '-3px');

@@ -19,7 +19,7 @@
 .cv .up-meta{font-size:12px;color:var(--t3)}
 .cv .up-about{margin-top:20px}
 .cv .up-about-body{padding-top:8px}
-@media (max-width:640px){
+@media (max-width:767px){
   .cv .up-ch{flex-wrap:wrap;gap:4px 8px}
   .cv .up-subj{flex-basis:100%;order:3}
 }

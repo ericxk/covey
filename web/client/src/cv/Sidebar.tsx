@@ -1777,7 +1777,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; onToggle: () => v
     () => overlaySnapshot(hold.view, snapOps),
     [hold.view, snapOps],
   );
-  const flip = useFlip<HTMLDivElement>('.ss-row, .ss-h, .ss-more, .a-tp, .sec');
+  const flip = useFlip<HTMLDivElement>('.ss-h, .ss-more, .a-tp, .sec');
   const loc = useLocation();
   const now: number = useTick(60000);
   const [shown, setShown] = useState<number>(LOOSE_PAGE);

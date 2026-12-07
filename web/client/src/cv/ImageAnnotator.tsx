@@ -27,6 +27,8 @@ import {
   type Rect,
   type ResizeHandle,
 } from './imageAnnotator';
+import { useBackgroundInert } from './bgInert';
+import { portalRoot } from './useFloatingPop';
 import './imageAnnotator.css';
 
 export interface ImageAnnotatorProps {
@@ -71,6 +73,7 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
   onConfirm,
   onCancel,
 }) => {
+  useBackgroundInert(true);
   const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const textInputRef = useRef<HTMLInputElement | null>(null);
@@ -659,6 +662,6 @@ export const ImageAnnotator: React.FC<ImageAnnotatorProps> = ({
         </div>
       </div>
     </div>,
-    document.body,
+    portalRoot(),
   );
 };

@@ -1,7 +1,8 @@
 // 切页的方向（T1002 第二期，cv/pageMotion.ts 的 motionOf）：手机进出二级页左右推、一级页之间瞬切（T1081），电脑只淡入，同一页换页签不动。
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { backStep, FADE_MS, FRAMES, hidePhoneTabs, kbPreOpen, KB_PRE_MS, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { backStep, FADE_MS, FRAMES, hidePhoneTabs, isKeyboardOpen, kbPreOpen, KB_PRE_MS, keyboardFitState, motionOf, nextKeyboardBaseline, PUSH_MS } from '../client/src/cv/pageMotion.ts';
+import { createBackgroundInertLock } from '../client/src/cv/bgInert.ts';
 import { composerMaxHeight } from '../client/src/cv/composerText.ts';
 
 const T = '/topics/abc';
@@ -133,4 +134,52 @@ test('键盘：点进输入框后一小会儿，可视区还没变矮也先按�
   assert.equal(kbPreOpen(true, KB_PRE_MS), false);
   assert.equal(kbPreOpen(false, 10), false, '没在打字');
   assert.equal(kbPreOpen(true, -1), false, '还没聚焦过');
+});
+
+test('弹层背景 inert 引用计数锁：多层弹层叠加时逐层释放才解冻主容器，重复释放幂等', () => {
+  const attrs = new Map();
+  const el = {
+    inert: false,
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  const lock = createBackgroundInertLock(() => el);
+  assert.equal(lock.depth(), 0);
+  const r1 = lock.acquire();
+  assert.equal(el.inert, true);
+  assert.equal(attrs.get('aria-hidden'), 'true');
+  assert.equal(lock.depth(), 1);
+  const r2 = lock.acquire();
+  assert.equal(el.inert, true);
+  assert.equal(lock.depth(), 2);
+  r1();
+  r1(); // 重复释放不把计数减穿
+  assert.equal(el.inert, true, '还有第 2 层弹层开着，主容器保持 inert');
+  assert.equal(lock.depth(), 1);
+  r2();
+  assert.equal(el.inert, false, '全部弹层关闭后恢复可交互');
+  assert.equal(attrs.has('aria-hidden'), false);
+  assert.equal(lock.depth(), 0);
+});
+
+test('键盘收起原子清理与主题同步：退出 kb-open 清 --app-h/--app-top，store 同步 html/body/theme-color，Toaster 在 .cv 内显式传主题', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (p) => readFileSync(new URL(`../client/src/${p}`, import.meta.url), 'utf8');
+  assert.equal(isKeyboardOpen(), false);
+  const pm = read('cv/pageMotion.ts');
+  assert.match(pm, /removeProperty\('--app-h'\)/u);
+  assert.match(pm, /removeProperty\('--app-top'\)/u);
+  assert.match(pm, /data-kb/u);
+  const store = read('cv/store.ts');
+  assert.match(store, /#FAF9F6/u);
+  assert.match(store, /#141311/u);
+  assert.match(store, /document\.body\.style\.backgroundColor/u);
+  assert.match(store, /theme-color/u);
+  const sonner = read('components/ui/sonner.tsx');
+  assert.doesNotMatch(sonner, /from\s+['"]next-themes['"]/u, '不再依赖无 Provider 的 next-themes');
+  assert.match(sonner, /ui\.light \? 'light' : 'dark'/u);
+  const shell = read('cv/Shell.tsx');
+  assert.match(shell, /<Toaster \/>/u);
+  const mount = read('mountApp.tsx');
+  assert.doesNotMatch(mount, /<Toaster/u, 'Toaster 已从 body 根移入 .cv 子树');
 });

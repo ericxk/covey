@@ -248,8 +248,8 @@
   line-height: 1;
 }
 
-.cv.cv .a-side :is(.a-tp.on, .ss-row.on) .a-tlogo .a-tbadge:not(.none),
-.cv.cv.light .a-side :is(.a-tp.on, .ss-row.on) .a-tlogo .a-tbadge:not(.none),
+.cv.cv .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
+.cv.cv.light .a-side .a-tp.on .a-tlogo .a-tbadge:not(.none),
 .cv.cv .qs-row.on .qs-ic .a-tbadge:not(.none),
 .cv.cv.light .qs-row.on .qs-ic .a-tbadge:not(.none) {
   background: var(--tc, var(--a1));
@@ -270,7 +270,7 @@
 }
 
 .cv.cv .a-side .a-tlogo .dot,
-.cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot {
+.cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on) .a-tlogo .dot {
   position: static;
   right: auto;
   bottom: auto;
@@ -283,7 +283,7 @@
 }
 
 .cv.cv .a-side .a-tlogo .dot.tone-running,
-.cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot.tone-running {
+.cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on) .a-tlogo .dot.tone-running {
   width: 10px;
   height: 10px;
   background: transparent;
@@ -356,7 +356,7 @@
 
 @media (prefers-reduced-motion: reduce) {
   .cv.cv .a-side .a-tlogo .dot.tone-running,
-  .cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on, .ss-row.on) .a-tlogo .dot.tone-running,
+  .cv.cv.light:not(.m) .a-side :is(.a-tp.on, .a-grph.on) .a-tlogo .dot.tone-running,
   .cv.cv .a-side .a-project-avatar i.tone-running,
   .cv.cv.light:not(.m) .a-side .a-project-avatar i.tone-running,
   .cv.cv .tl-logo .tl-in .dot.tone-running,
@@ -715,7 +715,7 @@
   color: var(--a1);
 }
 
-@media (max-width: 960px) {
+@media (max-width: 1023px) {
   .cv .wt-kbd-hint {
     display: none;
   }
@@ -3184,7 +3184,7 @@
   margin-top: 0;
 }
 
-@media (max-width: 520px) {
+@media (max-width: 767px) {
   .cv .ps-body {
     padding: 10px 10px 10px 8px;
   }

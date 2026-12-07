@@ -72,7 +72,7 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   return <>{children}</>;
 };
 
-export const AppContainer: React.FC<{ children?: React.ReactNode; defaultTheme?: string }> = ({ children }) => (
+export const AppContainer: React.FC<{ children?: React.ReactNode; defaultTheme?: string; disableToaster?: boolean }> = ({ children }) => (
   <QueryClientProvider client={queryClient}>
     <Gated>{children}</Gated>
   </QueryClientProvider>

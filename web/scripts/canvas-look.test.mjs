@@ -53,8 +53,23 @@ test('浅色不用 antialiased：Mac 上它削细浅底深字的常规体；深�
   assert.equal(white.decls['-webkit-font-smoothing'], 'antialiased');
 });
 
-test('浅色界面正文灰（--t2）是方案 1 的 #3f4552：颜色令牌只在 tokens.css 定义', () => {
-  assert.equal(at(rules('tokens.css'), '.cv.light')['--t2'], '#3f4552');
+test('浅色暖石正文灰（--t2）为 #4A4740，深色琥珀角标配深墨字对比度 >= 8:1：颜色令牌只在 tokens.css 定义', () => {
+  const tokens = rules('tokens.css');
+  assert.equal(at(tokens, '.cv.light')['--t2'], '#4A4740');
+  const dark = at(tokens, '.cv');
+  assert.equal(dark['--badge-wait-bg'], '#F5A524');
+  assert.equal(dark['--badge-wait-fg'], '#111317');
+  const hex2rgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+  const lum = (rgb) => {
+    const ch = (v) => {
+      const n = v / 255;
+      return n <= 0.03928 ? n / 12.92 : ((n + 0.055) / 1.055) ** 2.4;
+    };
+    return 0.2126 * ch(rgb[0]) + 0.7152 * ch(rgb[1]) + 0.0722 * ch(rgb[2]);
+  };
+  const [l1, l2] = [lum(hex2rgb(dark['--badge-wait-bg'])), lum(hex2rgb(dark['--badge-wait-fg']))];
+  const ratio = (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+  assert.ok(ratio >= 8, `深色琥珀角标对比度 ${ratio.toFixed(2)} 不足 8:1`);
 });
 
 test('句子和标题里的数字用比例数字，表格和代码里的仍等宽；根上默认还是等宽', () => {
@@ -75,8 +90,9 @@ test('电脑上主区是一块圆角画布：四周留 8px、圆角 12px、--bg 
   assert.equal(main.background, 'var(--bg)');
   assert.equal(main['--bg'], 'var(--s1)', '画布是面板色，画布里拿 --bg 当遮罩的跟着换');
   const tokens = rules('tokens.css');
-  assert.equal(at(tokens, '.cv.light')['--s1'], '#ffffff', '浅色是白画布');
-  assert.deepEqual([at(tokens, '.cv')['--side'], at(tokens, '.cv')['--s1']], ['#0e1013', '#14161a'], '深色的外槽（侧栏色）比画布暗一截');
+  assert.equal(at(tokens, '.cv.light')['--s1'], '#FAF9F6', '浅色是暖象牙纸感画布');
+  assert.equal(at(tokens, '.cv.light')['--side'], '#F3F1EB', '浅色侧栏为暖石底');
+  assert.deepEqual([at(tokens, '.cv')['--side'], at(tokens, '.cv')['--s1'], at(tokens, '.cv')['--surface']], ['#181714', '#141311', '#1E1D1A'], '深色暖炭主底、侧栏与抬升面板');
   assert.equal(at(css, '.cv:not(.m) .app').background, 'var(--side)', '外槽就是侧栏的底色，侧栏状态点的遮罩（--side）对得上');
   const side = at(css, '.cv:not(.m) .side');
   assert.equal(side.background, 'transparent');

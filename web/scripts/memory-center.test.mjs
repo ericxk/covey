@@ -9,7 +9,6 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as C from '../client/src/cv/memoryCenter.ts';
 import * as V from '../client/src/cv/memoryCanvas.ts';
-import * as P from '../client/src/cv/progressData.ts';
 import { checkMemoryEdit } from '../server/modules/workbench/workbench.memory-edit.ts';
 import { MEMORY_EDIT_ACTIONS_V43, MEMORY_KEY_RE } from '../shared/api.interface.ts';
 
@@ -49,25 +48,6 @@ test('编辑框：标题、正文必填，按 index.limits 数字（决定 600�
   assert.equal(C.draftProblem({ title: 'x', text: 'y', why: '字'.repeat(201) }, l), '原因最多 200 字');
   assert.equal(C.draftProblem({ title: 'x', text: 'y' }, l), '');
   assert.equal(C.charCount('😀测试'), 3);
-});
-
-test('消费方：有 v43 专项条目就读决定记录（kind=decision），没有就照旧读 v37 的主人答', () => {
-  const entries = K['memory:p:demo01'].entries;
-  const topics = [{ key: 't001', number: 12 }];
-  const d = P.projectDecisions([], entries, topics, 10);
-  assert.equal(d.length, 1);
-  assert.equal(d[0].question, '记忆中心先上线只读页');
-  assert.match(d[0].answer, /^记忆中心第一版先只做查看和审核/u);
-  assert.equal(d[0].number, 12);
-  assert.equal(d[0].id, 'decision:demo01:d7f8a9');
-  const old = [{ id: 'p1', kind: 'decision', source: 'owner_answer', text: '主人答：先做哪个→先做网页', at: 5, origin: { topic: 't001' } }];
-  assert.deepEqual(P.projectDecisions(old, null, topics, 10).map((x) => [x.question, x.answer]), [['先做哪个', '先做网页']], 'v43 没有时走 v37');
-  assert.deepEqual(P.projectDecisions(old, undefined, topics, 10).length, 1, '还没取到也先画 v37');
-  assert.deepEqual(P.projectDecisions(old, [], topics, 10), [], '拿到了 v43 但是空的：不再读 v37');
-  const arrow = [{ ...entries[0], key: 'decision:demo01:x', text: '主人答：用哪版→B 版（推荐）', status: 'done' }];
-  assert.deepEqual(P.entryDecisions(arrow, topics).map((x) => [x.question, x.answer]), [['用哪版', 'B 版']]);
-  assert.deepEqual(P.entryDecisions([{ ...entries[0], status: 'void' }], topics), [], '作废的不算');
-  assert.deepEqual(P.entryDecisions([{ ...entries[0], kind: 'rule' }], topics), [], '只读决定');
 });
 
 test('一轮下“带了 N 条记忆”：用到的和带入的两份清单不按下标配对，标题查 memory:index.titles，查不到只留短码', () => {
@@ -442,9 +422,9 @@ test('一页式：页面没有页签、范围下拉、体检、配额条、预�
   assert.match(turn, /n\.kind === 'remembered' \|\| n\.kind === 'superseded' \|\| n\.kind === 'pending'/u);
 });
 
-test('手机（≤640px）：按钮和点按区不小于 40px，不写死颜色，不放横向滚动', () => {
+test('手机（≤767px）：按钮和点按区不小于 40px，不写死颜色，不放横向滚动', () => {
   const css = readFileSync(join(SRC, 'cv', 'memorycenter.css'), 'utf8');
-  const phone = css.slice(css.indexOf('@media (max-width:640px)'));
+  const phone = css.slice(css.indexOf('@media (max-width:767px)'));
   for (const sel of ['.cv .mc-btn{height:40px', '.cv .mc-act,.cv .mc-ic{min-height:40px;min-width:40px}', '.cv .mc-link{min-height:40px;min-width:40px']) assert.ok(phone.includes(sel), sel);
   assert.doesNotMatch(css, /overflow-x:\s*(auto|scroll)/u);
   assert.match(css, /\.cv \.mc-gh\{[^}]*min-height:40px/u);

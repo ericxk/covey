@@ -1,7 +1,5 @@
-'use client';
-
-import * as React from 'react';
-import { cn } from '@/lib/utils';
+import type React from 'react';
+import { cn } from '@client/src/lib/utils';
 import {
   CircleAlertIcon,
   CircleCheckIcon,
@@ -10,53 +8,46 @@ import {
   Loader2Icon,
   XIcon,
 } from 'lucide-react';
-import { useTheme } from 'next-themes';
 import { Toaster as Sonner, type ToasterProps } from 'sonner';
+import { useUi } from '@client/src/cv/store';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import './toast.css';
 
-function Toaster({ className, style, icons, ...props }: ToasterProps) {
-  const { theme = 'system' } = useTheme();
+/**
+ * 工作台统一通知条（挂在 .cv 主题子树内）：
+ * - 显式订阅 store.ts 的浅/深色并传给 Sonner，避免缺少 Provider 时退回默认深色；
+ * - 桌面端悬于输入框上方居中（留出底距不压输入框顶边），手机端靠顶安全区下方且撤销按钮 >= 44px。
+ */
+function Toaster({ className, style, icons, theme, position, offset, mobileOffset, ...props }: ToasterProps) {
+  const ui = useUi();
+  const desktop: boolean = useIsDesktop();
+  const resolvedTheme: ToasterProps['theme'] = theme ?? (ui.light ? 'light' : 'dark');
+  const resolvedPosition: ToasterProps['position'] = position ?? (desktop ? 'bottom-center' : 'top-center');
+  const resolvedOffset: ToasterProps['offset'] = offset ?? (desktop ? { bottom: 136 } : { top: 'calc(var(--sa-t) + 12px)' });
+  const resolvedMobileOffset: ToasterProps['mobileOffset'] = mobileOffset ?? { top: 'calc(var(--sa-t) + 12px)', left: 12, right: 12 };
 
   return (
     <Sonner
-      theme={theme as ToasterProps['theme']}
-      className={cn('toaster group', className)}
-      position="top-center"
-      offset={{ top: 52 }}
+      theme={resolvedTheme}
+      className={cn('toaster cv-toaster group', className)}
+      position={resolvedPosition}
+      offset={resolvedOffset}
+      mobileOffset={resolvedMobileOffset}
       icons={{
-        success: (
-          <CircleCheckIcon
-            fill="currentColor"
-            className="size-4 text-success [&>:not(circle)]:stroke-(--normal-bg)"
-          />
-        ),
-        info: (
-          <InfoIcon
-            fill="currentColor"
-            className="size-4 text-info [&>:not(circle)]:stroke-(--normal-bg)"
-          />
-        ),
-        warning: (
-          <CircleAlertIcon
-            fill="currentColor"
-            className="size-4 text-warning [&>:not(circle)]:stroke-(--normal-bg)"
-          />
-        ),
-        error: (
-          <CircleXIcon
-            fill="currentColor"
-            className="size-4 text-destructive [&>:not(circle)]:stroke-(--normal-bg)"
-          />
-        ),
-        close: <XIcon className="size-4 text-accent-foreground" />,
-        loading: <Loader2Icon className="size-4 animate-spin text-primary" />,
+        success: <CircleCheckIcon className="size-4" style={{ color: 'var(--done)' }} />,
+        info: <InfoIcon className="size-4" style={{ color: 'var(--a1)' }} />,
+        warning: <CircleAlertIcon className="size-4" style={{ color: 'var(--wait)' }} />,
+        error: <CircleXIcon className="size-4" style={{ color: 'var(--fail)' }} />,
+        close: <XIcon className="size-4" style={{ color: 'var(--t3)' }} />,
+        loading: <Loader2Icon className="size-4 animate-spin" style={{ color: 'var(--a1)' }} />,
         ...icons,
       }}
       style={
         {
-          '--normal-bg': 'var(--popover)',
-          '--normal-text': 'var(--popover-foreground)',
-          '--normal-border': 'var(--border)',
-          '--border-radius': 'var(--radius)',
+          '--normal-bg': 'var(--surface)',
+          '--normal-text': 'var(--ink)',
+          '--normal-border': 'var(--hairline-strong)',
+          '--border-radius': 'var(--r-lg)',
           ...style,
         } as React.CSSProperties
       }

@@ -1,7 +1,7 @@
 // 自托管的纯逻辑：对照码、UA 解析、频控、cookie、令牌哈希、密钥比较（server/selfhost/auth.logic.ts、config.ts）
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, writeFileSync, utimesSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -153,4 +153,12 @@ test('外部库：DATABASE_URL 优先，没设时读连接串文件（文件没�
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('自托管设备列表支持退出当前设备：调用 POST /api/auth/logout 并清空本地引导与缓存', () => {
+  const panel = readFileSync(new URL('../client/src/selfhost/SessionsPanel.tsx', import.meta.url), 'utf8');
+  assert.match(panel, /退出当前设备/u);
+  assert.match(panel, /\/api\/auth\/logout/u);
+  assert.match(panel, /dropBoot\(\)/u);
+  assert.match(panel, /clearStored\(\)/u);
 });

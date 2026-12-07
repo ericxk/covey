@@ -10,6 +10,7 @@ import React, { Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState 
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
+import { Toaster } from '@/components/ui/sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
 import { abortPrefetch, setPollPath, topicOfPath, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
@@ -22,7 +23,7 @@ import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 
-import { useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
+import { isKeyboardOpen, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { showSavedPanes } from './panes';
 import { useStaleReload } from './staleReload';
 import './covey.css';
@@ -286,7 +287,7 @@ const Shell: React.FC = () => {
   }, []);
   // 平台浮标在页面右下角时挂 has-plat-badge（platformBadge.ts）：贴在右下角的按钮在自己那一行里往左让，不为它抬高任何东西
   const badgeOn: boolean = useBadgeOn();
-  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}`;
+  const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}${isKeyboardOpen() ? ' kb-open' : ''}`;
   const workTabs: readonly WorkTab[] = useWorkTabs();
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
@@ -326,6 +327,7 @@ const Shell: React.FC = () => {
             </div>
           </main>
         </div>
+        <Toaster />
       </div>
     );
   }
@@ -340,6 +342,7 @@ const Shell: React.FC = () => {
             重试
           </Button>
         </div>
+        <Toaster />
       </div>
     );
   }
@@ -359,6 +362,7 @@ const Shell: React.FC = () => {
       <QuickSwitch />
       {desktop ? null : <SwitcherSheet />}
       {desktop ? null : <PhoneActionSheet />}
+      <Toaster />
     </div>
   );
 };

@@ -123,15 +123,19 @@ export function shortTime(v: number | string | null | undefined): string {
 }
 
 export function errorText(e: unknown): string {
-  const err = e as { response?: { data?: { error?: { message?: string } } }; message?: string };
-  return err?.response?.data?.error?.message ?? err?.message ?? '出错了';
+  const err = e as { response?: { data?: { error?: { message?: string }; message?: string | string[] } }; message?: string };
+  const topMsg = err?.response?.data?.message;
+  const flatMsg = Array.isArray(topMsg) ? topMsg[0] : topMsg;
+  return err?.response?.data?.error?.message ?? flatMsg ?? err?.message ?? '出错了';
 }
 
-/** 读数据没读到时给人看的一句（T1253）：哪种情况、原文放在括号里，不把英文的请求报错直接摆给人看 */
+/** 读数据没读到时给人看的一句：哪种情况、原文放在括号里，不把英文的请求报错直接摆给人看 */
 export function loadErrorText(e: unknown): string {
-  const err = e as { response?: { status?: number; data?: { error?: { message?: string } } }; message?: string };
+  const err = e as { response?: { status?: number; data?: { error?: { message?: string }; message?: string | string[] } }; message?: string };
   const status: number | undefined = err?.response?.status;
-  const said: string | undefined = err?.response?.data?.error?.message;
+  const topMsg = err?.response?.data?.message;
+  const flatMsg = Array.isArray(topMsg) ? topMsg[0] : topMsg;
+  const said: string | undefined = err?.response?.data?.error?.message ?? flatMsg;
   if (!err?.response) return '连不上网页服务（网络断了，或网页服务正在重启）';
   if (status && status >= 500) return `网页服务出错了（${status}${said ? `：${said}` : ''}）`;
   return `网页服务没给数据（${status ?? '?'}${said ? `：${said}` : ''}）`;

@@ -1,10 +1,11 @@
 /**
  * 网页工作台三合一对话分享弹层：
  * - 长图分享：纯前端 2x 高清 Canvas 渲染，支持深浅色、版宽、一键复制 PNG 与下载
- * - 飞书文档分享：通过 share_doc（v71）直接生成飞书云文档并回传可分享链接，支持复制 Markdown 兜底
+ * - 飞书文档分享：通过 share_doc 直接生成飞书云文档并回传可分享链接，支持复制 Markdown 兜底
  * - 网页分享：一键生成只读在线链接（/share/:token，可设有效期与随时撤销），同时提供零依赖离线网页（.html）下载与预览
  */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Check, Copy, Download, ExternalLink, FileText, Globe, Image as ImageIcon, Trash2, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -18,10 +19,15 @@ import { renderLongImage } from './longImage';
 import {
   collectRoundImageIds,
   defaultShareTitle,
+  roundSelectionSignature,
   roundsToMarkdown,
   roundsToShareTurns,
+  validateFeishuDoc,
+  validateWebShare,
   type ShareRound,
 } from './shareFormat';
+import { useBackgroundInert } from './bgInert';
+import { portalRoot } from './useFloatingPop';
 import './share.css';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Sheet } from './m/Sheet';
@@ -33,6 +39,9 @@ const resolveShareUrl = (path: string): string => {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   return new URL(`${CLIENT_BASE}${cleanPath}`, window.location.origin).toString();
 };
+
+const TITLE_DEBOUNCE_MS = 280;
+const FETCH_IMAGE_CONCURRENCY = 4;
 
 export interface ShareModalProps {
   topicKey?: string;
@@ -54,20 +63,36 @@ function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-async function fetchEmbeddedImages(rounds: ShareRound[]): Promise<Map<string, string>> {
+async function fetchEmbeddedImages(rounds: ShareRound[], cache: Map<string, string>): Promise<Map<string, string>> {
   const ids = collectRoundImageIds(rounds, 9);
-  const map = new Map<string, string>();
-  await Promise.all(
-    ids.map(async (id) => {
+  const missing = ids.filter((id) => !cache.has(id));
+  let cursor = 0;
+  const worker = async (): Promise<void> => {
+    while (cursor < missing.length) {
+      const id = missing[cursor];
+      cursor += 1;
       try {
-        const res = await axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, params: { v: 'full' }, method: 'GET', responseType: 'blob' });
+        const res = await axiosForBackend({
+          url: `/api/images/${encodeURIComponent(id)}`,
+          params: { v: 'full' },
+          method: 'GET',
+          responseType: 'blob',
+        });
         const dataUrl = await blobToDataUrl(res.data as Blob);
-        if (dataUrl.startsWith('data:image/')) map.set(id, dataUrl);
+        if (dataUrl.startsWith('data:image/')) cache.set(id, dataUrl);
       } catch {
         // 单张图拉取失败时不阻断整份分享
       }
-    }),
-  );
+    }
+  };
+  if (missing.length) {
+    await Promise.all(Array.from({ length: Math.min(FETCH_IMAGE_CONCURRENCY, missing.length) }, () => worker()));
+  }
+  const map = new Map<string, string>();
+  for (const id of ids) {
+    const hit = cache.get(id);
+    if (hit) map.set(id, hit);
+  }
   return map;
 }
 
@@ -82,6 +107,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const qc = useQueryClient();
   // 手机上是统一的底部弹层（m/Sheet.tsx）：不再整屏 100vh 盖住，键盘开着也不落到键盘后面
   const desktop: boolean = useIsDesktop();
+  useBackgroundInert(desktop);
+
   const [tab, setTab] = useState<ShareTab>('image');
   const [selectedKeys, setSelectedKeys] = useState<string[]>(() => [initialRoundKey]);
   const [pickingRounds, setPickingRounds] = useState<boolean>(false);
@@ -92,7 +119,27 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     return list.length ? list : allRounds.filter((r) => r.key === initialRoundKey);
   }, [allRounds, selectedKeys, initialRoundKey]);
 
+  const selectedSig = useMemo(() => roundSelectionSignature(selectedRounds), [selectedRounds]);
+  const selectedRoundsRef = useRef<ShareRound[]>(selectedRounds);
+  selectedRoundsRef.current = selectedRounds;
+
   const [title, setTitle] = useState<string>(() => defaultShareTitle(topicTitle, selectedRounds));
+  const [debouncedTitle, setDebouncedTitle] = useState<string>(title);
+  const composingRef = useRef<boolean>(false);
+  const debounceTimerRef = useRef<number | undefined>(undefined);
+
+  const scheduleTitleSync = useCallback((next: string): void => {
+    if (debounceTimerRef.current !== undefined) window.clearTimeout(debounceTimerRef.current);
+    debounceTimerRef.current = window.setTimeout(() => {
+      debounceTimerRef.current = undefined;
+      if (!composingRef.current) setDebouncedTitle(next);
+    }, TITLE_DEBOUNCE_MS);
+  }, []);
+
+  useEffect(() => () => {
+    if (debounceTimerRef.current !== undefined) window.clearTimeout(debounceTimerRef.current);
+  }, []);
+
   const [theme, setTheme] = useState<'light' | 'dark'>(() =>
     typeof document !== 'undefined' && document.querySelector('.cv')?.classList.contains('light') ? 'light' : 'dark',
   );
@@ -101,14 +148,32 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [imgPreviewUrl, setImgPreviewUrl] = useState<string>('');
   const [imgBusy, setImgBusy] = useState<boolean>(false);
 
+  const imageCacheRef = useRef<Map<string, string>>(new Map());
+  const renderSeqRef = useRef<number>(0);
+  const mountedRef = useRef<boolean>(true);
+  const previewUrlRef = useRef<string>('');
+
   const [docBusy, setDocBusy] = useState<boolean>(false);
   const [docResult, setDocResult] = useState<{ url: string; title: string } | null>(null);
 
   const [expiresDays, setExpiresDays] = useState<number>(7);
   const [webBusy, setWebBusy] = useState<boolean>(false);
   const [webResult, setWebResult] = useState<{ url: string; token: string } | null>(null);
+  const [webPayloadError, setWebPayloadError] = useState<string>('');
   const [historyOpen, setHistoryOpen] = useState<boolean>(false);
   const [history, setHistory] = useState<ShareMeta[]>([]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      renderSeqRef.current += 1;
+      if (previewUrlRef.current) {
+        URL.revokeObjectURL(previewUrlRef.current);
+        previewUrlRef.current = '';
+      }
+    };
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -120,41 +185,58 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const markdown = useMemo(() => roundsToMarkdown(title, subtitle, selectedRounds), [title, subtitle, selectedRounds]);
   const imageCount = useMemo(() => collectRoundImageIds(selectedRounds, 9).length, [selectedRounds]);
+  const docCheck = useMemo(() => validateFeishuDoc(markdown), [markdown]);
+  const webPreCheck = useMemo(() => {
+    const turns = roundsToShareTurns(selectedRounds);
+    return validateWebShare({
+      title,
+      subtitle,
+      turns,
+      theme,
+      expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
+    });
+  }, [title, subtitle, selectedRounds, theme, expiresDays]);
 
-  // 自动渲染长图预览
+  useEffect(() => {
+    setWebPayloadError('');
+  }, [selectedSig, title, theme, expiresDays]);
+
+  // 自动渲染长图预览：按防抖后标题、稳定轮次指纹与递增序号防竞态，复用已拉取的内嵌图片
   const rebuildImage = useCallback(async (): Promise<void> => {
+    const seq = ++renderSeqRef.current;
     setImgBusy(true);
     try {
-      const dataUrls = await fetchEmbeddedImages(selectedRounds);
-      const turns = roundsToShareTurns(selectedRounds, dataUrls);
-      const blob = await renderLongImage({ title, subtitle, turns, theme }, { width: imgWidth, theme });
+      const rounds = selectedRoundsRef.current;
+      const dataUrls = await fetchEmbeddedImages(rounds, imageCacheRef.current);
+      if (seq !== renderSeqRef.current || !mountedRef.current) return;
+      const turns = roundsToShareTurns(rounds, dataUrls);
+      const blob = await renderLongImage({ title: debouncedTitle, subtitle, turns, theme }, { width: imgWidth, theme });
+      if (seq !== renderSeqRef.current || !mountedRef.current) return;
+      const nextUrl = URL.createObjectURL(blob);
+      const prevUrl = previewUrlRef.current;
+      previewUrlRef.current = nextUrl;
+      if (prevUrl) URL.revokeObjectURL(prevUrl);
       setImgBlob(blob);
-      setImgPreviewUrl((prev) => {
-        if (prev) URL.revokeObjectURL(prev);
-        return URL.createObjectURL(blob);
-      });
+      setImgPreviewUrl(nextUrl);
     } catch (e: unknown) {
-      toast.error(e instanceof Error ? e.message : '长图生成失败');
+      if (seq === renderSeqRef.current && mountedRef.current) {
+        toast.error(e instanceof Error ? e.message : '长图生成失败');
+      }
     } finally {
-      setImgBusy(false);
+      if (seq === renderSeqRef.current && mountedRef.current) {
+        setImgBusy(false);
+      }
     }
-  }, [selectedRounds, title, subtitle, theme, imgWidth]);
+  }, [selectedSig, debouncedTitle, subtitle, theme, imgWidth]);
 
   useEffect(() => {
     if (tab === 'image') void rebuildImage();
   }, [tab, rebuildImage]);
 
-  useEffect(() => () => {
-    setImgPreviewUrl((prev) => {
-      if (prev) URL.revokeObjectURL(prev);
-      return '';
-    });
-  }, []);
-
   const loadShareHistory = useCallback(async (): Promise<void> => {
     try {
       const rows = await fetchShares();
-      setHistory(rows);
+      if (mountedRef.current) setHistory(rows);
     } catch {
       // 忽略拉取失败
     }
@@ -193,6 +275,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const exportFeishuDoc = async (): Promise<void> => {
     if (docBusy) return;
+    if (!docCheck.ok) {
+      toast.error(docCheck.error);
+      return;
+    }
     setDocBusy(true);
     try {
       const res = await sendOp(
@@ -209,30 +295,47 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         toast.error(res.message || '导出飞书文档失败，可先复制 Markdown');
       }
     } finally {
-      setDocBusy(false);
+      if (mountedRef.current) setDocBusy(false);
     }
   };
 
   const buildOnlineWebShare = async (): Promise<void> => {
     if (webBusy) return;
+    if (!webPreCheck.ok) {
+      toast.error(webPreCheck.error);
+      return;
+    }
     setWebBusy(true);
+    setWebPayloadError('');
     try {
-      const dataUrls = await fetchEmbeddedImages(selectedRounds);
+      const dataUrls = await fetchEmbeddedImages(selectedRounds, imageCacheRef.current);
       const turns = roundsToShareTurns(selectedRounds, dataUrls);
+      const fullCheck = validateWebShare({
+        title,
+        subtitle,
+        turns,
+        theme,
+        expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
+      });
+      if (!fullCheck.ok) {
+        setWebPayloadError(fullCheck.error);
+        toast.error(fullCheck.error);
+        return;
+      }
       const created = await createShare({ title, subtitle, turns, expires_days: expiresDays, theme });
       const fullUrl = resolveShareUrl(created.url);
-      setWebResult({ url: fullUrl, token: created.token });
+      if (mountedRef.current) setWebResult({ url: fullUrl, token: created.token });
       toast.success('网页分享链接已生成');
       if (historyOpen) void loadShareHistory();
     } catch (e: unknown) {
       toast.error(e instanceof Error ? e.message : '生成网页分享链接失败');
     } finally {
-      setWebBusy(false);
+      if (mountedRef.current) setWebBusy(false);
     }
   };
 
   const downloadOfflineHtml = async (previewOnly = false): Promise<void> => {
-    const dataUrls = await fetchEmbeddedImages(selectedRounds);
+    const dataUrls = await fetchEmbeddedImages(selectedRounds, imageCacheRef.current);
     const turns = roundsToShareTurns(selectedRounds, dataUrls);
     const html = renderShareDocument({ title, subtitle, turns, createdAt: Math.floor(Date.now() / 1000), theme });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
@@ -268,6 +371,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     }
   };
 
+  const webError = !webPreCheck.ok ? webPreCheck.error : webPayloadError;
+
   const tabs = (
     <div className="shm-tabs" role="tablist">
       <button type="button" role="tab" aria-selected={tab === 'image'} className={`shm-tab${tab === 'image' ? ' on' : ''}`} onClick={() => setTab('image')}>
@@ -282,136 +387,155 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     </div>
   );
   const body = (
-        <div className="shm-body">
-          <div className="shm-field">
-            <label className="shm-label" htmlFor="shm-title">分享标题</label>
-            <input id="shm-title" className="shm-in" value={title} maxLength={100} onChange={(e) => setTitle(e.target.value)} />
-          </div>
+    <div className="shm-body">
+      <div className="shm-field">
+        <label className="shm-label" htmlFor="shm-title">分享标题</label>
+        <input
+          id="shm-title"
+          className="shm-in"
+          value={title}
+          maxLength={100}
+          onCompositionStart={() => {
+            composingRef.current = true;
+          }}
+          onCompositionEnd={(e) => {
+            composingRef.current = false;
+            scheduleTitleSync(e.currentTarget.value);
+          }}
+          onChange={(e) => {
+            const v = e.target.value;
+            setTitle(v);
+            if (!composingRef.current) scheduleTitleSync(v);
+          }}
+        />
+      </div>
 
-          <div className="shm-scope">
-            <div className="shm-scope-top">
-              <span>已选 {selectedRounds.length} 轮 · 约 {markdown.length} 字{imageCount ? ` · ${imageCount} 张图` : ''}</span>
+      <div className="shm-scope">
+        <div className="shm-scope-top">
+          <span>已选 {selectedRounds.length} 轮 · 约 {markdown.length} 字{imageCount ? ` · ${imageCount} 张图` : ''}</span>
+          <div className="shm-opts">
+            {allRounds.length > 1 ? (
+              <>
+                <button type="button" className="shm-link-btn" onClick={() => setSelectedKeys([initialRoundKey])}>仅当前轮</button>
+                <button type="button" className="shm-link-btn" onClick={() => setSelectedKeys(allRounds.map((r) => r.key))}>全选（{allRounds.length}）</button>
+                <button type="button" className="shm-link-btn" onClick={() => setPickingRounds((v) => !v)}>
+                  {pickingRounds ? '收起勾选' : '自选轮次'}
+                </button>
+              </>
+            ) : null}
+          </div>
+        </div>
+        {pickingRounds ? (
+          <div className="shm-picks">
+            {allRounds.map((r, idx) => {
+              const preview = (r.owner[0]?.body || r.agent?.body || '（无正文）').replace(/\s+/gu, ' ').slice(0, 64);
+              return (
+                <label key={r.key} className="shm-pick">
+                  <input type="checkbox" checked={selectedKeys.includes(r.key)} onChange={() => toggleRound(r.key)} />
+                  <span>第 {idx + 1} 轮：{preview}</span>
+                </label>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+
+      {tab === 'image' ? (
+        <>
+          <div className="shm-opts">
+            <button type="button" className={`shm-opt${theme === 'light' ? ' on' : ''}`} onClick={() => setTheme('light')}>浅色版</button>
+            <button type="button" className={`shm-opt${theme === 'dark' ? ' on' : ''}`} onClick={() => setTheme('dark')}>深色版</button>
+            <button type="button" className={`shm-opt${imgWidth === 740 ? ' on' : ''}`} onClick={() => setImgWidth(740)}>电脑宽图</button>
+            <button type="button" className={`shm-opt${imgWidth === 420 ? ' on' : ''}`} onClick={() => setImgWidth(420)}>手机竖图</button>
+          </div>
+          <div className="shm-preview">
+            {imgBusy ? <p className="shm-note">正在渲染高清长图…</p> : imgPreviewUrl ? <img src={imgPreviewUrl} alt="对话长图预览" /> : null}
+          </div>
+        </>
+      ) : null}
+
+      {tab === 'doc' ? (
+        <>
+          <p className="shm-note">将选中轮次的完整 Markdown 导入你飞书云空间的「Covey 分享文档」目录，生成后可直接打开或复制链接转发给同事。</p>
+          {!docCheck.ok ? <div className="shm-warn" role="alert">{docCheck.error}</div> : null}
+          {docResult ? (
+            <div className="shm-res">
+              <div className="shm-row-title">{docResult.title}</div>
+              <div className="shm-url">{docResult.url}</div>
               <div className="shm-opts">
-                {allRounds.length > 1 ? (
-                  <>
-                    <button type="button" className="shm-link-btn" onClick={() => setSelectedKeys([initialRoundKey])}>仅当前轮</button>
-                    <button type="button" className="shm-link-btn" onClick={() => setSelectedKeys(allRounds.map((r) => r.key))}>全选（{allRounds.length}）</button>
-                    <button type="button" className="shm-link-btn" onClick={() => setPickingRounds((v) => !v)}>
-                      {pickingRounds ? '收起勾选' : '自选轮次'}
-                    </button>
-                  </>
-                ) : null}
+                <a className="shm-btn pri" href={docResult.url} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink /> 打开飞书文档
+                </a>
+                <button type="button" className="shm-btn" onClick={() => void copyText(docResult.url, { readonly: true }).then((ok) => ok && toast.success('链接已复制'))}>
+                  <Copy /> 复制链接
+                </button>
               </div>
             </div>
-            {pickingRounds ? (
-              <div className="shm-picks">
-                {allRounds.map((r, idx) => {
-                  const preview = (r.owner[0]?.body || r.agent?.body || '（无正文）').replace(/\s+/gu, ' ').slice(0, 64);
+          ) : null}
+        </>
+      ) : null}
+
+      {tab === 'web' ? (
+        <>
+          <div className="shm-opts">
+            <span className="shm-note">在线链接有效期：</span>
+            {[7, 30, 0].map((d) => (
+              <button key={d} type="button" className={`shm-opt${expiresDays === d ? ' on' : ''}`} onClick={() => setExpiresDays(d)}>
+                {d === 0 ? '长期有效' : `${d} 天`}
+              </button>
+            ))}
+            <button type="button" className={`shm-opt${theme === 'light' ? ' on' : ''}`} onClick={() => setTheme('light')}>默认浅色</button>
+            <button type="button" className={`shm-opt${theme === 'dark' ? ' on' : ''}`} onClick={() => setTheme('dark')}>默认深色</button>
+          </div>
+          <p className="shm-note">
+            在线链接为只读静态快照，不暴露工作台其它话题。若当前妙搭应用可见范围设为仅自己可见，发给外部同事建议使用下方「下载离线网页（.html）」，双击即可完整浏览。
+          </p>
+          {webError ? <div className="shm-warn" role="alert">{webError}</div> : null}
+          {webResult ? (
+            <div className="shm-res">
+              <div className="shm-url">{webResult.url}</div>
+              <div className="shm-opts">
+                <button type="button" className="shm-btn pri" onClick={() => void copyText(webResult.url, { readonly: true }).then((ok) => ok && toast.success('网页分享链接已复制'))}>
+                  <Copy /> 复制链接
+                </button>
+                <a className="shm-btn" href={webResult.url} target="_blank" rel="noopener noreferrer">
+                  <ExternalLink /> 打开预览
+                </a>
+                <button type="button" className="shm-btn" onClick={() => void removeShare(webResult.token)}>
+                  <Trash2 /> 撤销链接
+                </button>
+              </div>
+            </div>
+          ) : null}
+          <div>
+            <button type="button" className="shm-link-btn" onClick={() => setHistoryOpen((v) => !v)}>
+              {historyOpen ? '收起已生成的在线分享' : '查看或撤销已生成的在线分享'}
+            </button>
+            {historyOpen ? (
+              <div className="shm-list" style={{ marginTop: 8 }}>
+                {history.length ? history.map((item) => {
+                  const full = resolveShareUrl(item.url);
                   return (
-                    <label key={r.key} className="shm-pick">
-                      <input type="checkbox" checked={selectedKeys.includes(r.key)} onChange={() => toggleRound(r.key)} />
-                      <span>第 {idx + 1} 轮：{preview}</span>
-                    </label>
+                    <div key={item.token} className="shm-row" style={{ cursor: 'default' }}>
+                      <div className="shm-row-main">
+                        <div className="shm-row-title">{item.title}</div>
+                        <div className="shm-row-sub">{item.turns_count} 条记录 · {item.expires_at ? '定时过期' : '长期有效'}</div>
+                      </div>
+                      <button type="button" className="shm-btn" onClick={() => void copyText(full, { readonly: true }).then((ok) => ok && toast.success('链接已复制'))}>
+                        <Copy />
+                      </button>
+                      <button type="button" className="shm-btn" onClick={() => void removeShare(item.token)} aria-label="撤销">
+                        <Trash2 />
+                      </button>
+                    </div>
                   );
-                })}
+                }) : <p className="shm-note">还没有在用的在线分享链接，点上方按钮就能生成。</p>}
               </div>
             ) : null}
           </div>
-
-          {tab === 'image' ? (
-            <>
-              <div className="shm-opts">
-                <button type="button" className={`shm-opt${theme === 'light' ? ' on' : ''}`} onClick={() => setTheme('light')}>浅色版</button>
-                <button type="button" className={`shm-opt${theme === 'dark' ? ' on' : ''}`} onClick={() => setTheme('dark')}>深色版</button>
-                <button type="button" className={`shm-opt${imgWidth === 740 ? ' on' : ''}`} onClick={() => setImgWidth(740)}>电脑宽图</button>
-                <button type="button" className={`shm-opt${imgWidth === 420 ? ' on' : ''}`} onClick={() => setImgWidth(420)}>手机竖图</button>
-              </div>
-              <div className="shm-preview">
-                {imgBusy ? <p className="shm-note">正在渲染高清长图…</p> : imgPreviewUrl ? <img src={imgPreviewUrl} alt="对话长图预览" /> : null}
-              </div>
-            </>
-          ) : null}
-
-          {tab === 'doc' ? (
-            <>
-              <p className="shm-note">将选中轮次的完整 Markdown 导入你飞书云空间的「Covey 分享文档」目录，生成后可直接打开或复制链接转发给同事。</p>
-              {docResult ? (
-                <div className="shm-res">
-                  <div className="shm-row-title">{docResult.title}</div>
-                  <div className="shm-url">{docResult.url}</div>
-                  <div className="shm-opts">
-                    <a className="shm-btn pri" href={docResult.url} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink /> 打开飞书文档
-                    </a>
-                    <button type="button" className="shm-btn" onClick={() => void copyText(docResult.url, { readonly: true }).then((ok) => ok && toast.success('链接已复制'))}>
-                      <Copy /> 复制链接
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-            </>
-          ) : null}
-
-          {tab === 'web' ? (
-            <>
-              <div className="shm-opts">
-                <span className="shm-note">在线链接有效期：</span>
-                {[7, 30, 0].map((d) => (
-                  <button key={d} type="button" className={`shm-opt${expiresDays === d ? ' on' : ''}`} onClick={() => setExpiresDays(d)}>
-                    {d === 0 ? '长期有效' : `${d} 天`}
-                  </button>
-                ))}
-                <button type="button" className={`shm-opt${theme === 'light' ? ' on' : ''}`} onClick={() => setTheme('light')}>默认浅色</button>
-                <button type="button" className={`shm-opt${theme === 'dark' ? ' on' : ''}`} onClick={() => setTheme('dark')}>默认深色</button>
-              </div>
-              <p className="shm-note">
-                在线链接为只读静态快照，不暴露工作台其它话题。若当前妙搭应用可见范围设为仅自己可见，发给外部同事建议使用下方「下载离线网页（.html）」，双击即可完整浏览。
-              </p>
-              {webResult ? (
-                <div className="shm-res">
-                  <div className="shm-url">{webResult.url}</div>
-                  <div className="shm-opts">
-                    <button type="button" className="shm-btn pri" onClick={() => void copyText(webResult.url, { readonly: true }).then((ok) => ok && toast.success('网页分享链接已复制'))}>
-                      <Copy /> 复制链接
-                    </button>
-                    <a className="shm-btn" href={webResult.url} target="_blank" rel="noopener noreferrer">
-                      <ExternalLink /> 打开预览
-                    </a>
-                    <button type="button" className="shm-btn" onClick={() => void removeShare(webResult.token)}>
-                      <Trash2 /> 撤销链接
-                    </button>
-                  </div>
-                </div>
-              ) : null}
-              <div>
-                <button type="button" className="shm-link-btn" onClick={() => setHistoryOpen((v) => !v)}>
-                  {historyOpen ? '收起已生成的在线分享' : '查看或撤销已生成的在线分享'}
-                </button>
-                {historyOpen ? (
-                  <div className="shm-list" style={{ marginTop: 8 }}>
-                    {history.length ? history.map((item) => {
-                      const full = resolveShareUrl(item.url);
-                      return (
-                        <div key={item.token} className="shm-row" style={{ cursor: 'default' }}>
-                          <div className="shm-row-main">
-                            <div className="shm-row-title">{item.title}</div>
-                            <div className="shm-row-sub">{item.turns_count} 条记录 · {item.expires_at ? '定时过期' : '长期有效'}</div>
-                          </div>
-                          <button type="button" className="shm-btn" onClick={() => void copyText(full, { readonly: true }).then((ok) => ok && toast.success('链接已复制'))}>
-                            <Copy />
-                          </button>
-                          <button type="button" className="shm-btn" onClick={() => void removeShare(item.token)} aria-label="撤销">
-                            <Trash2 />
-                          </button>
-                        </div>
-                      );
-                    }) : <p className="shm-note">还没有在用的在线分享链接，点上方按钮就能生成。</p>}
-                  </div>
-                ) : null}
-              </div>
-            </>
-          ) : null}
-        </div>
+        </>
+      ) : null}
+    </div>
   );
   /** 这一页签的几个按钮：最后一个是主按钮。电脑上照原样主按钮在右；手机上倒过来，主按钮在最左（右下角可能有平台浮标） */
   const acts: { key: string; node: React.ReactNode }[] = tab === 'image' ? [
@@ -419,11 +543,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     { key: 'copy', node: <button type="button" className="shm-btn pri" disabled={!imgBlob || imgBusy} onClick={() => void copyLongImage()}><Check /> 复制长图</button> },
   ] : tab === 'doc' ? [
     { key: 'md', node: <button type="button" className="shm-btn" onClick={() => void copyText(markdown, { readonly: true }).then((ok) => ok && toast.success('Markdown 已复制'))}><Copy /> 复制 Markdown</button> },
-    { key: 'doc', node: <button type="button" className="shm-btn pri" disabled={docBusy} onClick={() => void exportFeishuDoc()}><FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}</button> },
+    { key: 'doc', node: <button type="button" className="shm-btn pri" disabled={docBusy || !docCheck.ok} onClick={() => void exportFeishuDoc()}><FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}</button> },
   ] : [
     { key: 'see', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(true)}><ExternalLink /> 预览网页</button> },
     { key: 'html', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(false)}><Download /> 下载离线网页 (.html)</button> },
-    { key: 'web', node: <button type="button" className="shm-btn pri" disabled={webBusy} onClick={() => void buildOnlineWebShare()}><Globe /> {webBusy ? '生成中…' : '生成在线分享链接'}</button> },
+    { key: 'web', node: <button type="button" className="shm-btn pri" disabled={webBusy || !webPreCheck.ok} onClick={() => void buildOnlineWebShare()}><Globe /> {webBusy ? '生成中…' : '生成在线分享链接'}</button> },
   ];
   if (!desktop) {
     return (
@@ -434,7 +558,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       </Sheet>
     );
   }
-  return (
+  return createPortal(
     <div className="shm-mask" role="dialog" aria-modal="true" aria-label="分享对话" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="shm-card">
         <div className="shm-head">
@@ -449,6 +573,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
         <div className="shm-foot">{acts.map((a) => <React.Fragment key={a.key}>{a.node}</React.Fragment>)}</div>
       </div>
-    </div>
+    </div>,
+    portalRoot(),
   );
 };

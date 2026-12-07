@@ -250,8 +250,8 @@ test('页面源码：拆成 Workspace、HomeDrawer、HomeDoc、MachineCard、Pat
   assert.ok(pr.includes('W.peekLines(peek, 12)') && pr.includes('网页不读取远端文件'));
   const css = src('workspace.css');
   assert.match(css, /\.cv \.ws-drawer\{[^}]*width:520px/u);
-  assert.match(css.slice(css.indexOf('@media (max-width:640px)')), /\.cv \.ws-drawer\{[^}]*height:92vh/u);
-  assert.match(css.slice(css.indexOf('@media (max-width:640px)')), /\.cv \.ws \.btn,\.cv \.ws-drawer \.btn\{min-height:40px\}/u);
+  assert.match(css.slice(css.indexOf('@media (max-width:767px)')), /\.cv \.ws-drawer\{[^}]*height:92dvh/u);
+  assert.match(css.slice(css.indexOf('@media (max-width:767px)')), /\.cv \.ws \.btn,\.cv \.ws-drawer \.btn\{min-height:40px\}/u);
   assert.doesNotMatch(css, /#[0-9a-f]{3,8}\b/iu);
 });
 
@@ -321,7 +321,7 @@ test('页面源码：主目录、本机与设备、AGENTS.md 在首屏，提示�
   for (const have of ["what: 'role_rule_save'", "what: 'role_rule_reset'", "what: 'role_rule_restore'", 'base_sha: base', 'base_sha: b.added.sha',
     '只读 · 随 Covey 版本更新', '我的追加', '恢复默认', '换成现在的', '用我的覆盖', 'R.impact(rules, role, text)', 'HOME_FILES_KEY']) assert.ok(rr.includes(have), have);
   const css = src('workspace.css');
-  assert.match(css.slice(css.indexOf('@media (max-width:1100px)')), /\.cv \.ws-turns-grid\{grid-template-columns:minmax\(0,1fr\)\}/u, '窄屏三栏叠成一栏');
+  assert.match(css.slice(css.indexOf('@media (max-width:1023px)')), /\.cv \.ws-turns-grid\{grid-template-columns:minmax\(0,1fr\)\}/u, '窄屏三栏叠成一栏');
 });
 
 test('工作空间待确认路径与环境建议默认收起为单行折叠条，首帧仅在 v43 下等 review 并设 1.5 秒兜底上限', () => {

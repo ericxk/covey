@@ -10,6 +10,7 @@ import { useTick } from './ui';
 import * as W from './workspace';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Sheet } from './m/Sheet';
+import { useBackgroundInert } from './bgInert';
 import './m/board-settings.css';
 
 /* 「更改主目录」抽屉（B2，DESIGN 3.2，样张 s2、s2b）：电脑上右侧 520px；手机上是统一的底部弹层（m/Sheet.tsx），
@@ -33,6 +34,8 @@ const CheckIcon: React.FC<{ tone: W.CheckRow['tone'] }> = ({ tone }) =>
 export const HomeDrawer: React.FC<{ home: SettingsHomePage; running: number; start: string; onClose: () => void }> = ({ home, running, start, onClose }) => {
   const qc = useQueryClient();
   const now: number = useTick(1000);
+  const desktopInert: boolean = useIsDesktop();
+  useBackgroundInert(desktopInert);
   const [input, setInput] = useState<string>(start);
   const [checking, setChecking] = useState<boolean>(false);
   const [res, setRes] = useState<Result | null>(null);

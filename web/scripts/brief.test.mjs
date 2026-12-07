@@ -62,9 +62,6 @@ test('等你的几个来源：话题有题没答、检查点写了在等主人�
   assert.equal(of(item('c1', { gap: '只差主人操作', waiting_on: 'owner', state: 'done' })), 'done'); // 满足了的不算
   assert.equal(G.ownerWaits({ gap: '要主人点头' }), true);
   assert.equal(G.ownerWaits({ gap: '要主人点头', waiting_on: '' }), false);
-  // 第一期的三栏（负责人还没写简报时退回）同一个规则
-  assert.equal(G.board([item('c1', { gap: '只差主人', waiting_on: '' })], new Map()).placed[0].col, 'next');
-  assert.equal(G.board([item('c1', { gap: '没有那几个字', waiting_on: 'owner' })], new Map()).placed[0].col, 'owner');
 });
 
 test('动作没有条目：话题都结束了是待核对，还没有话题是将要做，都不算做完', () => {

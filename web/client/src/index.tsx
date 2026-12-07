@@ -13,7 +13,7 @@ mountApp(
   // 导航不放进 startTransition（T1081）：react-router 默认把切页包成过渡，点了以后旧页面一直留着、高亮也不变，直到新页面整页渲染完。
   // 关掉以后切页马上提交新壳（新页面由分段取数、虚拟列表、保活池保证首帧快），点了就有反馈
   <BrowserRouter basename={CLIENT_BASE_PATH} useTransitions={false}>
-    <AppContainer defaultTheme="light">
+    <AppContainer defaultTheme="light" disableToaster>
       <AppBody ErrorRender={ErrorRender} />
     </AppContainer>
   </BrowserRouter>,

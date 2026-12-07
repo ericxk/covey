@@ -17,6 +17,7 @@ import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { Dot, useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
+import { useBackgroundInert } from './bgInert';
 import { isMacPlatform } from './workTabs';
 import './quickswitch.css';
 
@@ -443,6 +444,7 @@ export const QuickSwitch: React.FC = () => {
     restore.current = true;
     return undefined;
   }, [open]);
+  useBackgroundInert(open);
   if (!open) return null;
   const close = (again: boolean = true): void => {
     restore.current = again;

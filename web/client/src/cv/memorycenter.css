@@ -177,7 +177,7 @@
 .cv .pm-dsub{margin:0;padding:0 0 8px;font-size:12px;line-height:18px;color:var(--t2);overflow-wrap:anywhere}
 .cv .pm-dsub a{color:var(--t1);text-decoration:underline;text-underline-offset:2px}
 
-@media (max-width:640px){
+@media (max-width:767px){
   .cv .mc.pm{padding:8px 12px 48px}
   .cv .mc-pidx-row{flex-wrap:wrap;gap:4px 10px;min-height:48px}
   .cv .mc-pidx-n{order:3;flex-basis:100%;padding-left:28px}

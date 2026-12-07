@@ -20,12 +20,12 @@ const SRC = path.resolve(__dirname, '..', 'client', 'src');
 /** 包进 legacy 的旧样式表（相对 client/src） */
 const LEGACY = Object.freeze([
   'cv/a11y.css', 'cv/badge.css', 'cv/boardrail.css', 'cv/brief.css', 'cv/briefone.css', 'cv/collab.css',
-  'cv/composer.css', 'cv/covey.css', 'cv/devicemonitor.css', 'cv/feel.css', 'cv/groups.css', 'cv/imageAnnotator.css',
+  'cv/composer.css', 'cv/covey.css', 'cv/devicemonitor.css', 'cv/feel.css', 'cv/groups.css',
   'cv/images.css', 'cv/jumprail.css', 'cv/launch.css', 'cv/layout-a.css', 'cv/look.gen.css', 'cv/mainmemory.css',
   'cv/memory.css', 'cv/memorycanvas.css', 'cv/memorycenter.css', 'cv/mobile.css', 'cv/mproj.css', 'cv/night.css',
   'cv/panes.css', 'cv/plain.css', 'cv/projectmenu.css', 'cv/projects.css', 'cv/queuedBubbles.css', 'cv/quickswitch.css',
   'cv/quota.css', 'cv/rail.css', 'cv/reading.css', 'cv/recover.css', 'cv/repos.css', 'cv/rich.css',
-  'cv/room.css', 'cv/schedules.css', 'cv/scheme1.css', 'cv/search.css', 'cv/session.css', 'cv/settings.css',
+  'cv/room.css', 'cv/schedules.css', 'cv/scheme1.css', 'cv/search.css', 'cv/settings.css',
   'cv/share.css', 'cv/sidebar.css', 'cv/snappy.css', 'cv/table.css', 'cv/tags.css', 'cv/tidy.css',
   'cv/unify.css', 'cv/unread.css', 'cv/upgrade.css', 'cv/usage.css', 'cv/v2.css', 'cv/v3.css',
   'cv/webops.css', 'cv/workspace.css',

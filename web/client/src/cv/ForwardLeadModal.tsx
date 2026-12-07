@@ -3,6 +3,7 @@
  * 选择任意可用专项的负责人，带上可选附言和该轮已同步的历史图片（经 reuse_images 免重传），直接发到负责人对话。
  */
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { Send, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -11,6 +12,8 @@ import type { SnapshotProject } from '@shared/api.interface';
 import { newOpId, useSnapshot } from '@client/src/hooks/use-workbench';
 import { sendOp } from './sendOp';
 import { buildForwardToLeadPayload, selectableLeadProjects, type ShareRound } from './shareFormat';
+import { useBackgroundInert } from './bgInert';
+import { portalRoot } from './useFloatingPop';
 import './share.css';
 
 export interface ForwardLeadModalProps {
@@ -43,6 +46,8 @@ export const ForwardLeadModal: React.FC<ForwardLeadModalProps> = ({ sourceTitle,
     () => buildForwardToLeadPayload([round], note, sourceTitle, includeOwner),
     [round, note, sourceTitle, includeOwner],
   );
+
+  useBackgroundInert(true);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
@@ -82,7 +87,7 @@ export const ForwardLeadModal: React.FC<ForwardLeadModalProps> = ({ sourceTitle,
     }
   };
 
-  return (
+  return createPortal(
     <div className="shm-mask" role="dialog" aria-modal="true" aria-label="转发给专项负责人" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="shm-card">
         <div className="shm-head">
@@ -151,6 +156,7 @@ export const ForwardLeadModal: React.FC<ForwardLeadModalProps> = ({ sourceTitle,
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    portalRoot(),
   );
 };

@@ -1,117 +1,374 @@
-/* 设计令牌（手机端重构第 1 批，docs/ui.md 样式分层与设计令牌）：颜色、间距、圆角、层级、触控尺寸、字阶、安全区都在这一个文件里定，
-   别的样式表只用 var(--…) 读，不再自己定义一份。写在 @layer theme：在旧样式表（legacy）和新写的各层下面，它们都能在局部改。
-
-   - :root 是和主题无关的尺寸，挂在 body 上的弹层、通知也读得到。
-   - .cv 是工作台的颜色，深色写在 .cv，浅色只写和深色不一样的。以前它们分散在 covey.css、night.css、v2.css、v3.css、
-     a11y.css、plain.css、reading.css、scheme1.css 里一层盖一层，这里按改之前页面上实际生效的值原样收过来，那几处已删掉。
-     深色的 --s2～--s4、--t3、--t4 和 --lk-surface 等几档沿用原来 v3.css 的石墨灰（它的 .cv:not(.light) 一直压着方案 1 的值），
-     要换成方案 1 的色值会改样子，另做。
-   - .cv 外面（挂在 body 上的弹层）用 look.gen.css 的 :root（由 look.json 生成）；shadcn 组件的 --background 等在 tailwind-theme.css。 */
+/* 全站设计令牌唯一真源：暖石纸感浅/深色板、共用状态色、5 档字号、4px 栅格间距、4 档圆角、层级与安全区。
+ * 写在 @layer theme，处于旧样式表（legacy）和新写各层之下，便于各层局部读取与覆写。
+ * 键盘打开态（html[data-kb="1"] / .cv.kb-open）在 @layer state 中将 --sa-b 归零，避免键盘上方留出 Home 条空带。 */
 @layer theme {
   :root {
-    /* 间距：4px 一格 */
-    --sp-1: 4px; --sp-2: 8px; --sp-3: 12px; --sp-4: 16px; --sp-5: 20px; --sp-6: 24px; --sp-8: 32px;
-    /* 圆角 */
-    --r-xs: 6px; --r-sm: 8px; --r-md: 12px; --r-lg: 16px; --r-pill: 999px;
-    /* 层级：内容、吸顶、浮动的切换钮和胶囊、遮罩、底部弹层、提示、全屏看图和表格 */
-    --z-content: 0; --z-sticky: 10; --z-float: 25; --z-mask: 49; --z-sheet: 50; --z-toast: 60; --z-viewer: 70;
-    /* 触控：能点的东西至少 44px 见方，相邻两个之间至少空 8px（靠真实尺寸和间距，不靠看不见的扩大热区） */
-    --hit: 44px; --hit-gap: 8px;
-    /* 手机底部标签栏的高（不含 Home 条）：有它的页，内容底部要让出这么多 */
+    /* 4px 栅格间距刻度 */
+    --sp-1: 4px;
+    --sp-2: 8px;
+    --sp-3: 12px;
+    --sp-4: 16px;
+    --sp-5: 20px;
+    --sp-6: 24px;
+    --sp-8: 32px;
+
+    /* 4 档圆角刻度（--r-xs 保留为 --r-sm 别名兼容旧引用） */
+    --r-xs: 6px;
+    --r-sm: 6px;
+    --r-md: 8px;
+    --r-lg: 12px;
+    --r-pill: 999px;
+
+    /* 全站统一层级刻度：内容 < 吸顶 < 浮钮 < 遮罩 < 底部抽屉 < 模态弹层 < 看图/大表 < 命令面板 < 图片标注 < 通知条 */
+    --z-content: 0;
+    --z-sticky: 10;
+    --z-float: 25;
+    --z-mask: 49;
+    --z-sheet: 50;
+    --z-modal: 60;
+    --z-viewer: 70;
+    --z-command: 75;
+    --z-annotator: 80;
+    --z-toast: 90;
+
+    /* 触控热区下限：手机可点击目标至少 44px，相邻热区间距至少 8px */
+    --hit: 44px;
+    --hit-gap: 8px;
     --tabbar-h: 58px;
-    /* 手机字阶（字号/行高，整数刻度 12、13、14、15、17、20）：编号和注释、次要摘要、按钮和列表行、正文和回复、页标题、大数字。
-       层次靠字重和底色分，不靠放大字号；输入框恒 16px（iOS 上小于 16px 一聚焦整页就放大）；字重只用 400、500、600 */
-    --fs-note: 12px; --lh-note: 18px; --fs-sub: 13px; --lh-sub: 20px; --fs-ui: 14px; --lh-ui: 20px;
-    --fs-body: 15px; --lh-body: 24px; --fs-title: 17px; --lh-title: 24px; --fs-num: 20px; --lh-num: 28px;
-    --fs-input: 16px;
-    --fw-normal: 400; --fw-medium: 500; --fw-semibold: 600;
-    /* 安全区：刘海、灵动岛、Home 条让出来的宽度（页面写了 viewport-fit=cover 才不是 0）。整个网页只在这里读 env(safe-area-inset-*) */
-    --sa-t: env(safe-area-inset-top, 0px); --sa-b: env(safe-area-inset-bottom, 0px);
-    --sa-l: env(safe-area-inset-left, 0px); --sa-r: env(safe-area-inset-right, 0px);
-  }
-  .cv {
-    /* 表面：页面底、侧栏、面板四档、悬停和选中 */
-    --bg: #14161a; --bg-canvas: #14161a; --bg-rail: #0e1013; --bg-subtle: #1a1d23; --bg-tabbar: #0c0e11; --side: #0e1013;
-    --s1: #14161a; --s2: #1F1F23; --s3: #27272C; --s4: #303036; --hover: #22262e; --sel: #272c36;
-    /* 线：发丝线、稍重的线 */
-    --line: #232730; --line2: #62697b;
-    /* 字：主字、次字、说明、最淡，回答正文 */
-    --t1: #f3f4f6; --t2: #c7cbd4; --t3: #9A9AA3; --t4: #8A8A93; --read: var(--lk-read);
-    /* 品牌和主按钮 */
-    --a1: #60a5fa; --a2: #60a5fa; --accent-t: #60a5fa; --accent-bg: rgba(96, 165, 250, 0.14); --btn-pri: #f3f4f6;
-    --btn-pri-hover: #ffffff; --btn-pri-ink: #0e1013;
-    /* 状态：等你、在做、有结果、停住、闲置，和各自的淡底 */
-    --wait: #fbbf24; --wait-bg: rgba(251, 191, 36, 0.14); --wait-tint: rgba(251, 191, 36, 0.08); --run: #60a5fa; --run-bg: rgba(96, 165, 250, 0.15); --done: #34d399;
-    --ok-bg: rgba(52, 211, 153, 0.14); --fail: #f87171; --fail-t: #f6656a; --stop-bg: rgba(248, 113, 113, 0.15); --stop: #94a3b8;
-    --mute-bg: rgba(148, 163, 184, 0.14); --step-done: #8A8F9C;
-    /* 提醒角标与报告实际条 */
-    --badge-bg: #ea580c; --badge-ink: #ffffff; --bar-actual: #6f7a99;
-    /* 状态词表（和飞书卡片同一张表，look.json 的状态名） */
-    --st-waiting: #fbbf24; --st-stuck: #fbbf24; --st-running: #60a5fa; --st-result: #34d399; --st-stopped: #f87171;
-    --st-queued: #94a3b8; --st-done: #94a3b8; --st-cancelled: #94a3b8; --st-idle: #94a3b8; --st-project: var(--t3);
-    /* 夜航 --lk-*（look.json 的名字，旧组件还在读） */
-    --lk-brand: #60a5fa; --lk-surface: #111113; --lk-panel: #18181B; --lk-raised: #202024; --lk-line: #26262A;
-    --lk-line2: #323238; --lk-text: #f3f4f6; --lk-sub: #c7cbd4; --lk-muted: #7B7B84; --lk-faint: #8a909e;
-    /* 结论带、大数字、网格和光晕 */
-    --band-top: #1a1d23; --band-bottom: #1a1d23; --band-line: #232730;
-    --band-bg: linear-gradient(180deg,rgba(124,131,255,.16),rgba(124,131,255,.045) 70%),var(--lk-panel);
-    --band-edge: inset 0 0 0 1px rgba(124,131,255,.22),inset 0 1px 0 rgba(190,194,255,.28); --band-grid: rgba(124,131,255,.10);
-    --num-grad: linear-gradient(180deg,#fff 20%,#A9AEFF 95%); --grid: rgba(255,255,255,.022); --glow: 0;
-    --hi: inset 0 1px 0 rgba(255,255,255,.045);
-    /* 阴影 */
-    --shadow: 0 18px 44px -10px rgba(0, 0, 0, 0.55); --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
-    /* 你说的话（气泡底和边） */
-    --said-bg: color-mix(in srgb,var(--a1) 10%,var(--s1)); --said-line: color-mix(in srgb,var(--a1) 30%,transparent);
-    /* 对话场景（大厅卡片区与话题身份头带） */
-    --room-feed: #0d0f13; --room-um-bg: #1b2840; --room-um-line: #2a3d61;
-    --room-msg-bg: #161921; --room-msg-line: #262c38;
-    --topic-who-bg: #1a1e26; --topic-who-top: #272c37; --topic-who-bot: #242934;
-    /* 字体和缓动（T741）：英文和数字先用系统界面字体（Mac、iOS 的 SF Pro，Windows 的 Segoe UI），别处用自带的 Inter；中文是苹方、
-       微软雅黑或思源黑体；等宽先用 SF Mono，别处用自带的 JetBrains Mono，等宽里的中文也落到同一套中文字体；“”‘’用 Covey Quote 画成全角 */
-    --font: "Covey Quote",-apple-system,BlinkMacSystemFont,"Segoe UI Variable Text","Segoe UI","Inter","PingFang SC","Hiragino Sans GB","Microsoft YaHei UI",
-    "Microsoft YaHei","Noto Sans SC","Noto Sans CJK SC","Source Han Sans SC",sans-serif,"Apple Color Emoji","Segoe UI Emoji";
-    --mono: ui-monospace,"SF Mono",SFMono-Regular,"JetBrains Mono","Cascadia Mono",Menlo,Consolas,"PingFang SC","Microsoft YaHei UI","Noto Sans SC",
-    "Noto Sans CJK SC","DejaVu Sans Mono",monospace;
-    --ease: cubic-bezier(.22,1,.36,1);
-  }
-  /* 这三个浅色里不定义，跟 :root（look.gen.css）走 */
-  .cv:not(.light) {
-    --lk-ink: #EDEDF0; --lk-read: #D6D6DB; --lk-body: #ABABB3;
-  }
-  .cv.light {
-    /* 表面：页面底、侧栏、面板四档、悬停和选中 */
-    --bg: #ffffff; --bg-canvas: #ffffff; --bg-rail: #f5f6f8; --bg-subtle: #f7f8fa; --bg-tabbar: #f1f2f5; --side: #f5f6f8;
-    --s1: #ffffff; --s2: #f7f8fa; --s3: #eceef2; --s4: #e5e8ee; --hover: #eceef2; --sel: #e5e8ee;
-    /* 线：发丝线、稍重的线 */
-    --line: #e4e6ec; --line2: #858d9e;
-    /* 字：主字、次字、说明、最淡，回答正文 */
-    --t1: #111318; --t2: #3f4552; --t3: #5a6270; --t4: #5a6270; --read: #21201D;
-    /* 品牌和主按钮 */
-    --a1: #2563eb; --a2: #2563eb; --accent-t: #1d4ed8; --accent-bg: #eff6ff; --btn-pri: #111318; --btn-pri-hover: #272b36;
-    --btn-pri-ink: #ffffff;
-    /* 状态：等你、在做、有结果、停住、闲置，和各自的淡底 */
-    --wait: #b45309; --wait-bg: #fef3c7; --wait-tint: #fffbeb; --run: #1d4ed8; --run-bg: #dbeafe; --done: #15803d; --ok-bg: #dcfce7; --fail: #c81e1e;
-    --fail-t: #c81e1e; --stop-bg: #fee2e2; --stop: #526071; --mute-bg: #f1f5f9; --step-done: #9AA0AD;
-    /* 提醒角标 */
-    --badge-bg: #d95f02; --badge-ink: #ffffff;
-    /* 状态词表（和飞书卡片同一张表，look.json 的状态名） */
-    --st-waiting: #b45309; --st-stuck: #b45309; --st-running: #1d4ed8; --st-result: #15803d; --st-stopped: #c81e1e;
-    --st-queued: #526071; --st-done: #526071; --st-cancelled: #526071; --st-idle: #526071;
-    /* 夜航 --lk-*（look.json 的名字，旧组件还在读） */
-    --lk-brand: #2563eb; --lk-surface: #ffffff; --lk-panel: #f7f8fa; --lk-raised: #eceef2; --lk-line: #e4e6ec;
-    --lk-line2: #858d9e; --lk-text: #111318; --lk-sub: #3f4552; --lk-muted: #5a6270; --lk-faint: #5a6270;
-    /* 结论带、大数字、网格和光晕 */
-    --band-top: #f7f8fa; --band-bottom: #f7f8fa; --band-line: #e4e6ec;
-    --band-bg: linear-gradient(180deg,var(--band-top),var(--band-bottom));
-    --band-edge: inset 0 0 0 1px var(--band-line),inset 0 1px 0 rgba(255,255,255,.8); --band-grid: rgba(75,82,224,.07);
-    --num-grad: linear-gradient(180deg,#2A2F8F 20%,#4B52E0 95%); --grid: rgba(20,25,45,.035);
-    --hi: inset 0 1px 0 rgba(255,255,255,.9);
-    /* 阴影 */
-    --shadow: 0 16px 40px -12px rgba(17, 19, 24, 0.16); --shadow-sm: 0 1px 2px rgba(17, 19, 24, 0.05);
-    /* 对话场景（大厅卡片区与话题身份头带） */
-    --room-feed: #f2f4f7; --room-um-bg: #e8f0fe; --room-um-line: #d2e1fc;
-    --room-msg-bg: #ffffff; --room-msg-line: #e3e7ee;
-    --topic-who-bg: #f4f6f9; --topic-who-top: #dfe4ec; --topic-who-bot: #eaeef4;
+
+    /* 5 档字号刻度（12 / 14 / 16 / 20 / 28，另 11px 仅用于极小数字角标）；手机输入框恒 16px 防 iOS 自动缩放 */
+    --fs-badge: 11px;
+    --fs-xs: 12px;
+    --fs-sm: 14px;
+    --fs-md: 16px;
+    --fs-lg: 20px;
+    --fs-xl: 28px;
+
+    /* 语义字阶（全部收束到上述 5 档刻度） */
+    --fs-note: var(--fs-xs);
+    --lh-note: 18px;
+    --fs-sub: var(--fs-xs);
+    --lh-sub: 18px;
+    --fs-ui: var(--fs-sm);
+    --lh-ui: 20px;
+    --fs-body: var(--fs-md);
+    --lh-body: 24px;
+    --fs-title: var(--fs-lg);
+    --lh-title: 28px;
+    --fs-num: var(--fs-lg);
+    --lh-num: 28px;
+    --fs-input: var(--fs-md);
+
+    /* 中文字重只用 400 / 500 / 600 */
+    --fw-normal: 400;
+    --fw-medium: 500;
+    --fw-semibold: 600;
+
+    /* 安全区：全站仅在此读取 env(safe-area-inset-*)，其余样式统一引用变量 */
+    --sa-t: env(safe-area-inset-top, 0px);
+    --sa-b: env(safe-area-inset-bottom, 0px);
+    --sa-l: env(safe-area-inset-left, 0px);
+    --sa-r: env(safe-area-inset-right, 0px);
+
+    /* 公共遮罩色与字体族 */
+    --overlay-scrim: rgba(15, 18, 24, 0.48);
+    --font: "Covey Quote", -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "Inter", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "Source Han Sans SC", sans-serif, "Apple Color Emoji", "Segoe UI Emoji";
+    --mono: ui-monospace, "SF Mono", SFMono-Regular, "JetBrains Mono", "Cascadia Mono", Menlo, Consolas, "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", "Noto Sans CJK SC", "DejaVu Sans Mono", monospace;
+    --ease: cubic-bezier(0.22, 1, 0.36, 1);
   }
 
+  /* 暖石纸感 · 深色（默认） */
+  .cv {
+    /* 表面：暖黑曜石主底、侧栏、抬升浮层与层级面板 */
+    --bg: #141311;
+    --bg-canvas: #141311;
+    --surface: #1E1D1A;
+    --side: #181714;
+    --side-bg: #181714;
+    --bg-rail: #181714;
+    --bg-subtle: #201F1B;
+    --bg-hover: #2A2823;
+    --bg-tabbar: #181714;
+    --code-bg: #1B1A17;
+    --s1: #141311;
+    --s2: #1E1D1A;
+    --s3: #262420;
+    --s4: #2E2C27;
+    --hover: #2A2823;
+    --sel: #302D27;
+
+    /* 线：柔和暖石发丝线与加强线 */
+    --hairline: rgba(245, 240, 230, 0.09);
+    --hairline-strong: rgba(245, 240, 230, 0.16);
+    --line: rgba(245, 240, 230, 0.10);
+    --line2: rgba(245, 240, 230, 0.22);
+
+    /* 字：主字、次字、说明、最淡与正文阅读色 */
+    --ink: #EFECE6;
+    --ink-2: #B8B3A8;
+    --ink-3: #A6A094;
+    --t1: #EFECE6;
+    --t2: #B8B3A8;
+    --t3: #A6A094;
+    --t4: #969084;
+    --read: var(--lk-read);
+
+    /* 品牌与主按钮 */
+    --accent: #68A2FF;
+    --accent-soft: rgba(104, 162, 255, 0.16);
+    --a1: #68A2FF;
+    --a2: #68A2FF;
+    --accent-t: #68A2FF;
+    --accent-bg: rgba(104, 162, 255, 0.16);
+    --btn-bg: #2D5EC9;
+    --btn-fg: #FFFFFF;
+    --btn-pri: #EFECE6;
+    --btn-pri-hover: #FFFFFF;
+    --btn-pri-ink: #141311;
+
+    /* 共用 look.py 四分状态色（深色，正文与角标均过对比度门槛） */
+    --wait: #F5A524;
+    --wait-bg: #261D12;
+    --wait-tint: rgba(245, 165, 36, 0.10);
+    --warn-soft: #261D12;
+    --run: #68A2FF;
+    --run-bg: #162238;
+    --run-soft: #162238;
+    --done: #3DD68C;
+    --ok-bg: #13261D;
+    --res-soft: #13261D;
+    --fail: #F47276;
+    --fail-t: #F47276;
+    --stop-bg: #2B1718;
+    --stop-soft: #2B1718;
+    --stop: #A6A094;
+    --mute-bg: rgba(245, 240, 230, 0.08);
+    --step-done: #A6A094;
+
+    /* 深色琥珀角标配深墨字（实测对比度 9.11:1 >= 8:1） */
+    --badge-bg: #F5A524;
+    --badge-ink: #111317;
+    --badge-wait-bg: #F5A524;
+    --badge-wait-fg: #111317;
+    --bar-actual: #7B859E;
+
+    /* 9 态状态词表（与 look.py 同源四分色相） */
+    --st-waiting: #F5A524;
+    --st-stuck: #F5A524;
+    --st-running: #68A2FF;
+    --st-result: #3DD68C;
+    --st-stopped: #F47276;
+    --st-queued: #A6A094;
+    --st-done: #A6A094;
+    --st-cancelled: #A6A094;
+    --st-idle: #A6A094;
+    --st-project: var(--t3);
+
+    /* 兼容旧组件的 --lk-* 语义映射 */
+    --lk-brand: #68A2FF;
+    --lk-surface: #141311;
+    --lk-panel: #1E1D1A;
+    --lk-raised: #262420;
+    --lk-line: rgba(245, 240, 230, 0.10);
+    --lk-line2: rgba(245, 240, 230, 0.18);
+    --lk-text: #EFECE6;
+    --lk-sub: #B8B3A8;
+    --lk-muted: #A6A094;
+    --lk-faint: #969084;
+
+    /* 结论带与克制表面（无紫蓝渐变光晕） */
+    --band-top: #1E1D1A;
+    --band-bottom: #1E1D1A;
+    --band-line: rgba(245, 240, 230, 0.10);
+    --band-bg: #1E1D1A;
+    --band-edge: inset 0 0 0 1px rgba(245, 240, 230, 0.09);
+    --band-grid: rgba(245, 240, 230, 0.04);
+    --num-grad: none;
+    --grid: rgba(245, 240, 230, 0.025);
+    --glow: 0;
+    --hi: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+
+    /* 阴影 */
+    --shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
+    --elev-shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
+
+    /* 用户气泡与对话场景 */
+    --owner-bubble: #262420;
+    --said-bg: #262420;
+    --said-line: rgba(245, 240, 230, 0.14);
+    --room-feed: #141311;
+    --room-um-bg: #262420;
+    --room-um-line: rgba(245, 240, 230, 0.14);
+    --room-msg-bg: #1E1D1A;
+    --room-msg-line: rgba(245, 240, 230, 0.10);
+    --topic-who-bg: #1B1A17;
+    --topic-who-top: rgba(245, 240, 230, 0.10);
+    --topic-who-bot: rgba(245, 240, 230, 0.09);
+
+    /* 会话体检构成条冷色刻度与图片标注暗画布衬底 */
+    --sx-tools: #68A2FF;
+    --sx-chat: #2DD4BF;
+    --sx-sys: #94A3B8;
+    --sx-rules: #818CF8;
+    --sx-think: #64748B;
+    --sx-track: #262420;
+    --ia-scrim: rgba(12, 11, 10, 0.88);
+    --ia-stage-bg: #141311;
+    --ia-canvas-bg: #1E1D1A;
+    --ia-ink-on-accent: #FFFFFF;
+  }
+
+  .cv:not(.light) {
+    --lk-ink: #EFECE6;
+    --lk-read: #DED9CF;
+    --lk-body: #B8B3A8;
+  }
+
+  /* 暖石纸感 · 浅色 */
+  .cv.light {
+    /* 表面：暖象牙主底、暖石侧栏、纯白浮层 */
+    --bg: #FAF9F6;
+    --bg-canvas: #FAF9F6;
+    --surface: #FFFFFF;
+    --side: #F3F1EB;
+    --side-bg: #F3F1EB;
+    --bg-rail: #F3F1EB;
+    --bg-subtle: #F0EDE6;
+    --bg-hover: #E6E2D9;
+    --bg-tabbar: #F3F1EB;
+    --code-bg: #F2EFE8;
+    --s1: #FAF9F6;
+    --s2: #F3F1EB;
+    --s3: #ECE8DF;
+    --s4: #E6E2D9;
+    --hover: #ECE8DF;
+    --sel: #E6E2D9;
+
+    /* 线 */
+    --hairline: rgba(28, 27, 24, 0.09);
+    --hairline-strong: rgba(28, 27, 24, 0.16);
+    --line: rgba(28, 27, 24, 0.10);
+    --line2: rgba(28, 27, 24, 0.22);
+
+    /* 字 */
+    --ink: #1C1B18;
+    --ink-2: #4A4740;
+    --ink-3: #5B574E;
+    --t1: #1C1B18;
+    --t2: #4A4740;
+    --t3: #5B574E;
+    --t4: #666158;
+    --read: #22201C;
+
+    /* 品牌与主按钮 */
+    --accent: #1F54C7;
+    --accent-soft: #EBF1FC;
+    --a1: #1F54C7;
+    --a2: #1F54C7;
+    --accent-t: #1F54C7;
+    --accent-bg: #EBF1FC;
+    --btn-bg: #1F54C7;
+    --btn-fg: #FFFFFF;
+    --btn-pri: #1C1B18;
+    --btn-pri-hover: #302E29;
+    --btn-pri-ink: #FFFFFF;
+
+    /* 共用 look.py 四分状态色（浅色，均过 WCAG AA >= 4.5:1） */
+    --wait: #9A4600;
+    --wait-bg: #FFF4E5;
+    --wait-tint: #FFF8EE;
+    --warn-soft: #FFF4E5;
+    --run: #1E54CC;
+    --run-bg: #EDF3FF;
+    --run-soft: #EDF3FF;
+    --done: #147548;
+    --ok-bg: #EBF7F1;
+    --res-soft: #EBF7F1;
+    --fail: #B82626;
+    --fail-t: #B82626;
+    --stop-bg: #FDEEEE;
+    --stop-soft: #FDEEEE;
+    --stop: #5B574E;
+    --mute-bg: #F0EDE6;
+    --step-done: #6E6A60;
+
+    /* 浅色提醒角标 */
+    --badge-bg: #A64B00;
+    --badge-ink: #FFFFFF;
+    --badge-wait-bg: #A64B00;
+    --badge-wait-fg: #FFFFFF;
+
+    /* 9 态状态词表 */
+    --st-waiting: #9A4600;
+    --st-stuck: #9A4600;
+    --st-running: #1E54CC;
+    --st-result: #147548;
+    --st-stopped: #B82626;
+    --st-queued: #5B574E;
+    --st-done: #5B574E;
+    --st-cancelled: #5B574E;
+    --st-idle: #5B574E;
+
+    /* 兼容旧组件的 --lk-* 语义映射 */
+    --lk-brand: #1F54C7;
+    --lk-surface: #FAF9F6;
+    --lk-panel: #FFFFFF;
+    --lk-raised: #F3F1EB;
+    --lk-line: rgba(28, 27, 24, 0.10);
+    --lk-line2: rgba(28, 27, 24, 0.18);
+    --lk-text: #1C1B18;
+    --lk-sub: #4A4740;
+    --lk-muted: #5B574E;
+    --lk-faint: #6E6A60;
+
+    /* 结论带与表面 */
+    --band-top: #F3F1EB;
+    --band-bottom: #F3F1EB;
+    --band-line: rgba(28, 27, 24, 0.09);
+    --band-bg: #F3F1EB;
+    --band-edge: inset 0 0 0 1px rgba(28, 27, 24, 0.09);
+    --band-grid: rgba(28, 27, 24, 0.03);
+    --num-grad: none;
+    --grid: rgba(28, 27, 24, 0.03);
+    --hi: inset 0 1px 0 rgba(255, 255, 255, 0.85);
+
+    /* 阴影 */
+    --shadow: 0 8px 28px rgba(28, 27, 24, 0.14);
+    --shadow-sm: 0 1px 2px rgba(28, 27, 24, 0.06);
+    --elev-shadow: 0 8px 28px rgba(28, 27, 24, 0.14);
+
+    /* 用户气泡与对话场景 */
+    --owner-bubble: #ECE8DF;
+    --said-bg: #ECE8DF;
+    --said-line: rgba(28, 27, 24, 0.12);
+    --room-feed: #FAF9F6;
+    --room-um-bg: #ECE8DF;
+    --room-um-line: rgba(28, 27, 24, 0.12);
+    --room-msg-bg: #FFFFFF;
+    --room-msg-line: rgba(28, 27, 24, 0.09);
+    --topic-who-bg: #F3F1EB;
+    --topic-who-top: rgba(28, 27, 24, 0.09);
+    --topic-who-bot: rgba(28, 27, 24, 0.09);
+
+    /* 会话体检与图片标注 */
+    --sx-tools: #1F54C7;
+    --sx-chat: #0D9488;
+    --sx-sys: #64748B;
+    --sx-rules: #6366F1;
+    --sx-think: #94A3B8;
+    --sx-track: #E6E2D9;
+    --ia-scrim: rgba(28, 27, 24, 0.62);
+    --ia-stage-bg: #F3F1EB;
+    --ia-canvas-bg: #FFFFFF;
+    --ia-ink-on-accent: #FFFFFF;
+  }
+}
+
+@layer state {
+  /* 软键盘弹起时归零底部安全区：系统键盘已盖住 Home 条，避免输入栏上方多出空带 */
+  html[data-kb="1"],
+  .cv.kb-open {
+    --sa-b: 0px;
+  }
 }
