@@ -133,6 +133,29 @@ export function groupLanes(lanes: Lane[], w: Window): TimelineGroups {
   return out;
 }
 
+/** 时间轴底部三组折叠行文案：自然日常中文且遵循名词表（状态词用“做完”“已停止”）。
+ *  - done：当前时段内默认露出之后剩余的做完话题，展开态切为“收起其余 N 个”指向其上方展开的行；
+ *  - older：当前时段之外做完的话题，延伸至今的窗口称“更早做完的话题”，单日窗口称“其他时段做完的话题”；
+ *  - idle：已停止、停住没跑成或尚未跑过的话题。 */
+export type TimelineFoldKind = 'done' | 'older' | 'idle';
+
+export interface TimelineFoldLabel {
+  title: string;
+  countText: string;
+}
+
+export function timelineFoldLabel(kind: TimelineFoldKind, count: number, windowKey: string, open = false): TimelineFoldLabel {
+  if (kind === 'done') {
+    return open
+      ? { title: `收起其余 ${count} 个`, countText: '' }
+      : { title: '其余做完的话题', countText: `${count} 个` };
+  }
+  if (kind === 'older') {
+    return { title: windowKey.startsWith('d') ? '其他时段做完的话题' : '更早做完的话题', countText: `${count} 个` };
+  }
+  return { title: '已停止或未运行', countText: `${count} 个` };
+}
+
 export interface Overrun {
   plan: Plan;
   lane: Lane;

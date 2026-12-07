@@ -1,11 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Check, ChevronDown, ChevronRight } from 'lucide-react';
+import { Check, ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import type { ReportResponse, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { metrics, type ProjectMetrics } from './projectData';
 import { buildReport, ticks, type Lane, type Plan, type ReportModel, type Round } from './reportData';
-import { DONE_SHOWN, TIMELINE_ID, WAIT_LABEL, defaultWindow, doneMarks, groupLanes, lastAt, laneTip, phoneDefault, phoneWindows, planSummary, segments, tickLabels, windows, type DoneMark, type Overrun, type PhoneWindows, type PlanSummary, type Seg, type Window } from './reportView';
+import { DONE_SHOWN, TIMELINE_ID, WAIT_LABEL, defaultWindow, doneMarks, groupLanes, lastAt, laneTip, phoneDefault, phoneWindows, planSummary, segments, tickLabels, timelineFoldLabel, windows, type DoneMark, type Overrun, type PhoneWindows, type PlanSummary, type Seg, type Window } from './reportView';
 import { dayKey, fmtDur, fmtTok, hhmm, shortWhen } from './format';
 import { retroOf, waited, type Retro } from './briefOne';
 import { selectTopicView } from './topicSelectors';
@@ -183,13 +183,29 @@ const PhoneRange: React.FC<{ o: PhoneWindows; cur: string; lanes: Lane[]; onPick
   );
 };
 
-const Fold: React.FC<{ open: boolean; label: string; names: string; desktop: boolean; onToggle: () => void }> = ({ open, label, names, desktop, onToggle }) => (
-  <a className="rtl-fold" role="button" onClick={onToggle}>
-    {open ? <ChevronDown /> : <ChevronRight />}
-    <span className="lbl">{label}</span>
-    {desktop && !open ? <span className="t3 names">{names}</span> : null}
-    <span className="more">{open ? '收起' : '展开'}</span>
-  </a>
+const Fold: React.FC<{
+  open: boolean;
+  title: string;
+  countText?: string;
+  up?: boolean;
+  testId?: string;
+  onToggle: () => void;
+}> = ({ open, title, countText, up, testId, onToggle }) => (
+  <button
+    type="button"
+    className={`rtl-fold${open ? ' is-open' : ''}`}
+    aria-expanded={open}
+    data-testid={testId}
+    onClick={onToggle}
+  >
+    {up && open ? (
+      <ChevronUp className="rtl-fold-ic" aria-hidden="true" />
+    ) : (
+      <ChevronRight className={`rtl-fold-ic${open ? ' is-rot' : ''}`} aria-hidden="true" />
+    )}
+    <span className="lbl">{title}</span>
+    {countText ? <span className="rtl-fold-n short">{countText}</span> : null}
+  </button>
 );
 
 /** 时间轴（方案 A，精简泳道）：默认最近 24 小时；在做的排最上，做完的显示最近 DONE_SHOWN 个，其余、更早做完的、停掉的各折一行；
@@ -235,7 +251,11 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
   const axis: number[] = ticks(w.w0, w.w1, desktop ? 6 : 4);
   const axisText: string[] = tickLabels(axis, now);
   const row = (l: Lane) => <LaneRow key={l.key} l={l} w={w} now={now} desktop={desktop} onOpen={onOpen} onTip={onTip} />;
-  const tn = (ls: Lane[]): string => ls.map((l: Lane) => l.label).join('、');
+  const hasMainTracks: boolean = Boolean(lead || g.live.length || g.done.length);
+  const hasFolds: boolean = Boolean(moreDone.length || g.older.length || g.idle.length);
+  const doneFold = timelineFoldLabel('done', moreDone.length, w.key, !!open.done);
+  const olderFold = timelineFoldLabel('older', g.older.length, w.key, !!open.older);
+  const idleFold = timelineFoldLabel('idle', g.idle.length, w.key, !!open.idle);
   return (
     <div className="rtl">
       <div className="rtl-head">
@@ -261,29 +281,49 @@ const Timeline: React.FC<{ model: ReportModel; lead: Lane | undefined; now: numb
           ))}
           {nowIn ? <span className="nowt" style={{ left: `${pct(now)}%`, transform: pct(now) > 85 ? 'translateX(-100%)' : undefined }}>现在 {hhmm(now)}</span> : null}
         </div>
-        {lead ? (
-          <div className="rtl-row lead">
-            <span className="rtl-nm" style={{ color: 'var(--accent-t)' }}><span>负责人</span></span>
-            <div className="rtl-tr" {...trackProps(lead, w, now, desktop ? undefined : onTip, `负责人：${leadRounds.length} 轮，点一下看这一处的时间`)}>
-              {leadRounds.map((r: Round) => (
-                <i key={r.turn.seq} className={`rtl-tick${r.live ? ' live' : ''}`} style={{ left: `${pct(r.e)}%` }} title={desktop ? `负责人第 ${r.n} 轮 · ${when(r.e, now)}` : undefined} />
-              ))}
-            </div>
-            {desktop ? <div className="rtl-sm">运行 {leadRounds.length} 轮</div> : null}
+        {hasMainTracks ? (
+          <div className="rtl-tracks" data-testid="timeline-tracks">
+            {lead ? (
+              <div className="rtl-row lead">
+                <span className="rtl-nm" style={{ color: 'var(--accent-t)' }}><span>负责人</span></span>
+                <div className="rtl-tr" {...trackProps(lead, w, now, desktop ? undefined : onTip, `负责人：${leadRounds.length} 轮，点一下看这一处的时间`)}>
+                  {leadRounds.map((r: Round) => (
+                    <i key={r.turn.seq} className={`rtl-tick${r.live ? ' live' : ''}`} style={{ left: `${pct(r.e)}%` }} title={desktop ? `负责人第 ${r.n} 轮 · ${when(r.e, now)}` : undefined} />
+                  ))}
+                </div>
+                {desktop ? <div className="rtl-sm">运行 {leadRounds.length} 轮</div> : null}
+              </div>
+            ) : null}
+            {g.live.length ? <div className="rtl-grp">在做 {g.live.length}</div> : null}
+            {g.live.map(row)}
+            {g.done.length ? (desktop
+              ? <div className="rtl-grp">做完 {g.done.length}{moreDone.length && !open.done ? `（显示最近 ${DONE_SHOWN} 个）` : ''}</div>
+              : <DoneRow lanes={g.done} label={`做完 ${g.done.length}`} w={w} now={now} onTip={onTip} />) : null}
+            {shownDone.map(row)}
+            {nowIn ? <div className="rtl-nowbox" data-testid="timeline-nowline"><i style={{ left: `min(${pct(now)}%, calc(100% - 1px))` }} /></div> : null}
           </div>
         ) : null}
-        {g.live.length ? <div className="rtl-grp">在做 {g.live.length}</div> : null}
-        {g.live.map(row)}
-        {g.done.length ? (desktop
-          ? <div className="rtl-grp">做完 {g.done.length}{moreDone.length && !open.done ? `（显示最近 ${DONE_SHOWN} 个）` : ''}</div>
-          : <DoneRow lanes={g.done} label={`做完 ${g.done.length}`} w={w} now={now} onTip={onTip} />) : null}
-        {shownDone.map(row)}
-        {moreDone.length ? <Fold open={!!open.done} label={`这段时间还做完 ${moreDone.length} 个`} names={tn(moreDone)} desktop={desktop} onToggle={() => toggle('done')} /> : null}
-        {g.older.length ? <Fold open={!!open.older} label={`更早做完 ${g.older.length} 个`} names={tn(g.older)} desktop={desktop} onToggle={() => toggle('older')} /> : null}
-        {open.older ? g.older.map(row) : null}
-        {g.idle.length ? <Fold open={!!open.idle} label={`停掉或专项里没跑过 ${g.idle.length} 个`} names={g.idle.map((l: Lane) => `${l.label} ${l.title}`).join('、')} desktop={desktop} onToggle={() => toggle('idle')} /> : null}
-        {open.idle ? g.idle.map(row) : null}
-        {nowIn ? <div className="rtl-nowbox"><i style={{ left: `${pct(now)}%` }} /></div> : null}
+        {hasFolds ? (
+          <div className="rtl-folds" data-testid="timeline-folds">
+            {moreDone.length ? (
+              <div className="rtl-fold-grp">
+                <Fold open={!!open.done} title={doneFold.title} countText={doneFold.countText} up testId="timeline-fold-done" onToggle={() => toggle('done')} />
+              </div>
+            ) : null}
+            {g.older.length ? (
+              <div className="rtl-fold-grp">
+                <Fold open={!!open.older} title={olderFold.title} countText={olderFold.countText} testId="timeline-fold-older" onToggle={() => toggle('older')} />
+                {open.older ? <div className="rtl-fold-rows" data-testid="timeline-rows-older">{g.older.map(row)}</div> : null}
+              </div>
+            ) : null}
+            {g.idle.length ? (
+              <div className="rtl-fold-grp">
+                <Fold open={!!open.idle} title={idleFold.title} countText={idleFold.countText} testId="timeline-fold-idle" onToggle={() => toggle('idle')} />
+                {open.idle ? <div className="rtl-fold-rows" data-testid="timeline-rows-idle">{g.idle.map(row)}</div> : null}
+              </div>
+            ) : null}
+          </div>
+        ) : null}
         {tip ? <div className="rtl-tip" role="status" style={{ top: tip.top }}>{tip.text}</div> : null}
       </div>
     </div>
@@ -579,11 +619,10 @@ const PlanVsActual: React.FC<{ model: ReportModel; sum: PlanSummary; desktop: bo
             </div>
           )) : null}
           {by === 'dev' && sum.within.length ? (
-            <a className="rtl-fold" role="button" onClick={() => setShowAll(!showAll)}>
-              {showAll ? <ChevronDown /> : <ChevronRight />}
-              <span>{showAll ? '只看明显超出和提前的' : `其余 ${sum.within.length} 个在预计内（差 10 分钟或 20% 以内）`}</span>
-              <span className="more">{showAll ? '收起' : '展开'}</span>
-            </a>
+            <button type="button" className={`rtl-fold${showAll ? ' is-open' : ''}`} aria-expanded={showAll} onClick={() => setShowAll(!showAll)}>
+              <ChevronRight className={`rtl-fold-ic${showAll ? ' is-rot' : ''}`} aria-hidden="true" />
+              <span className="lbl">{showAll ? '只看明显超出和提前的' : `其余 ${sum.within.length} 个在预计内（差 10 分钟或 20% 以内）`}</span>
+            </button>
           ) : null}
         </>
       ) : null}

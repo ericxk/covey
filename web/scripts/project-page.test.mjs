@@ -74,6 +74,17 @@ test('进展报告与时间轴默认折成一行真实统计，点开原地展�
   assert.ok(tl.indexOf('<b>时间轴</b>') < tl.indexOf('<TokenTable model='));
   assert.match(tl, /\{rep && model\.rounds\.length \? \(\s*<div className="rgrid bo-tl-more">\s*<TokenTable model=\{model\} desktop=\{desktop\} overs=\{overs\} \/>\s*\{noTopics \? null : <PlanVsActual model=\{model\} sum=\{sum\} desktop=\{desktop\} \/>\}/u);
   assert.match(tl, /noTopics \? \(\s*<p className="bo-muted bo-tl-empty">还没有话题/u);
+  // 蓝色当前时刻竖线严格收束在主轨道容器（rtl-tracks）内，底部折叠汇总区（rtl-folds）独立在下方，去掉截断 T 号长串与重复展开提示
+  const tracksIdx = rep.indexOf('className="rtl-tracks"');
+  const nowIdx = rep.indexOf('className="rtl-nowbox"');
+  const foldsIdx = rep.indexOf('className="rtl-folds"');
+  assert.ok(tracksIdx > 0 && nowIdx > tracksIdx && foldsIdx > nowIdx, 'rtl-nowbox 必须位于 rtl-tracks 内部且在 rtl-folds 之前');
+  assert.doesNotMatch(rep, /这段时间还做完|停掉或专项里没跑过|className="t3 names"|className="more"/u);
+  assert.match(rep, /timelineFoldLabel\(/u);
+  assert.match(rep, /<button[\s\S]*?className=\{`rtl-fold\$\{open \? ' is-open' : ''\}`\}[\s\S]*?aria-expanded=\{open\}/u);
+  const briefCss = src('briefone.css');
+  assert.match(briefCss, /\.cv \.bo-tl \.rtl-tracks > \.rtl-nowbox\s*\{[^}]*top:\s*0;[^}]*bottom:\s*0;[^}]*left:\s*var\(--nmw\);[^}]*right:\s*var\(--smw\);/u);
+  assert.match(briefCss, /\.cv \.bo-tl \.rtl-folds\s*\{/u);
 });
 
 test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按 waited 写到分钟', () => {

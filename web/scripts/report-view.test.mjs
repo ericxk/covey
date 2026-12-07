@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildReport, ticks } from '../client/src/cv/reportData.ts';
-import { defaultWindow, doneMarks, firstSentence, groupLanes, laneTip, phoneDefault, phoneWindows, planSummary, segments, windows } from '../client/src/cv/reportView.ts';
+import { defaultWindow, doneMarks, firstSentence, groupLanes, laneTip, phoneDefault, phoneWindows, planSummary, segments, timelineFoldLabel, windows } from '../client/src/cv/reportView.ts';
 
 const NOW = 1_800_000_000;
 const H = 3600;
@@ -193,4 +193,21 @@ test('点时间轴一行的小卡：写离点的位置最近的那一处（一�
   assert.match(laneTip(lane, w, 100, NOW), /做完$/u);
   const empty = { ...lane, rounds: [], waits: [], due: null };
   assert.match(laneTip(empty, w, 50, NOW), /这段时间没有动静/u);
+});
+
+test('时间轴底部折叠行文案：自然简短日常中文且按时间窗口区分，零退役状态词', () => {
+  assert.deepEqual(timelineFoldLabel('done', 34, '24h', false), { title: '其余做完的话题', countText: '34 个' });
+  assert.deepEqual(timelineFoldLabel('done', 34, '24h', true), { title: '收起其余 34 个', countText: '' });
+  assert.deepEqual(timelineFoldLabel('older', 66, '24h', false), { title: '更早做完的话题', countText: '66 个' });
+  assert.deepEqual(timelineFoldLabel('older', 66, 'today', false), { title: '更早做完的话题', countText: '66 个' });
+  assert.deepEqual(timelineFoldLabel('older', 66, 'd1796572800', false), { title: '其他时段做完的话题', countText: '66 个' });
+  assert.deepEqual(timelineFoldLabel('idle', 11, '24h', false), { title: '已停止或未运行', countText: '11 个' });
+  const joined = [
+    timelineFoldLabel('done', 34, '24h', false),
+    timelineFoldLabel('done', 34, '24h', true),
+    timelineFoldLabel('older', 66, '24h', false),
+    timelineFoldLabel('older', 66, 'd1796572800', false),
+    timelineFoldLabel('idle', 11, '24h', false),
+  ].map((x) => `${x.title}${x.countText}`).join(' ');
+  assert.doesNotMatch(joined, /这段时间还做完|停掉或专项里没跑过|已完成/u);
 });

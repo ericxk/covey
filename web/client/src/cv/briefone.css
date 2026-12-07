@@ -1580,6 +1580,124 @@
     box-shadow: none;
   }
 
+  /* 桌面端时间轴列宽统一走容器查询，压过 legacy 层 1023px 媒体查询避免 768–1023px 窄窗标题被压成单字 */
+  .cv:not(.m) .bo-tl .rtl-body {
+    --nmw: 210px;
+    --smw: 170px;
+  }
+
+  /* 当前时刻竖线严格收束在主轨道容器内，绝不向下穿出底部折叠汇总区 */
+  .cv .bo-tl .rtl-tracks {
+    position: relative;
+  }
+
+  .cv .bo-tl .rtl-tracks > .rtl-nowbox {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: var(--nmw);
+    right: var(--smw);
+    pointer-events: none;
+  }
+
+  .cv .bo-tl .rtl-tracks > .rtl-nowbox i {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 1px;
+    background: var(--run);
+    opacity: 0.85;
+  }
+
+  /* 底部轻量折叠汇总区（与暖石简报风格一致，零截断长串、零重复展开提示） */
+  .cv .bo-tl .rtl-folds {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .bo-tl .rtl-fold-grp {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+
+  .cv .bo-tl .rtl-fold {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    width: 100%;
+    height: auto;
+    min-height: 32px;
+    padding: 6px 8px 6px 4px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--t2);
+    font: inherit;
+    font-size: 12px;
+    font-weight: 500;
+    line-height: 1.4;
+    text-align: left;
+    cursor: pointer;
+    min-width: 0;
+    transition: background-color 120ms ease, color 120ms ease;
+  }
+
+  .cv .bo-tl .rtl-fold:hover,
+  .cv .bo-tl .rtl-fold:focus-visible {
+    background: var(--bg-hover);
+    color: var(--t1);
+    outline: none;
+  }
+
+  .cv .bo-tl .rtl-fold:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--accent);
+  }
+
+  .cv .bo-tl .rtl-fold-ic {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--t3);
+    transition: transform 150ms var(--ease), color 120ms ease;
+  }
+
+  .cv .bo-tl .rtl-fold:hover .rtl-fold-ic,
+  .cv .bo-tl .rtl-fold.is-open .rtl-fold-ic {
+    color: var(--t2);
+  }
+
+  .cv .bo-tl .rtl-fold-ic.is-rot {
+    transform: rotate(90deg);
+  }
+
+  .cv .bo-tl .rtl-fold .lbl {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .bo-tl .rtl-fold-n {
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--t3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .bo-tl .rtl-fold-rows {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    padding-bottom: 4px;
+    animation: rtl-fold-in 140ms var(--ease);
+  }
+
   .cv .bo-tl-empty {
     margin: 0;
     padding: 0;
@@ -2002,6 +2120,13 @@
     color: var(--t4);
   }
 
+  @container brief (max-width: 860px) {
+    .cv:not(.m) .bo-tl .rtl-body {
+      --nmw: 168px;
+      --smw: 120px;
+    }
+  }
+
   /* 中等及窄容器下进展报告头行：标题与展开按钮同行，统计摘要整行居下不挤按钮 */
   @container brief (max-width: 760px) {
     .cv .bo-tl-title {
@@ -2059,6 +2184,38 @@
 
     .cv .fd-chip .lbl {
       max-width: 180px;
+    }
+
+    .cv:not(.m) .bo-tl .rtl-body {
+      --nmw: 132px;
+      --smw: 0px;
+    }
+
+    .cv:not(.m) .bo-tl .rtl-sm {
+      display: none;
+    }
+  }
+}
+
+@keyframes rtl-fold-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  @layer ui {
+    .cv .bo-tl .rtl-fold,
+    .cv .bo-tl .rtl-fold-ic,
+    .cv .bo-tl .rtl-fold-rows {
+      transition: none;
+      animation: none;
     }
   }
 }
