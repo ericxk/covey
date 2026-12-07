@@ -18,12 +18,17 @@ import { sendOp } from './sendOp';
 import { renderLongImage } from './longImage';
 import {
   collectRoundImageIds,
+  composeShareMarkdown,
   defaultShareTitle,
   roundSelectionSignature,
-  roundsToMarkdown,
+  roundsToBodyMarkdown,
   roundsToShareTurns,
+  shareMarkdownHeader,
+  utf8ByteLength,
   validateFeishuDoc,
+  validateFeishuDocPrepared,
   validateWebShare,
+  validateWebSharePrepared,
   type ShareRound,
 } from './shareFormat';
 import { useBackgroundInert } from './bgInert';
@@ -183,23 +188,35 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const markdown = useMemo(() => roundsToMarkdown(title, subtitle, selectedRounds), [title, subtitle, selectedRounds]);
+  // 按选中轮次预计算正文与 turns 体积，打字改标题仅按防抖标题做 O(1) 增量校验，绝不每敲一字整份重算
+  const roundsBody = useMemo(() => roundsToBodyMarkdown(selectedRounds), [selectedRounds]);
+  const roundsBodyBytes = useMemo(() => utf8ByteLength(roundsBody), [roundsBody]);
+  const shareTurns = useMemo(() => roundsToShareTurns(selectedRounds), [selectedRounds]);
+  const shareTurnsJsonBytes = useMemo(() => utf8ByteLength(JSON.stringify(shareTurns)), [shareTurns]);
   const imageCount = useMemo(() => collectRoundImageIds(selectedRounds, 9).length, [selectedRounds]);
-  const docCheck = useMemo(() => validateFeishuDoc(markdown), [markdown]);
-  const webPreCheck = useMemo(() => {
-    const turns = roundsToShareTurns(selectedRounds);
-    return validateWebShare({
-      title,
+  const approxMarkdownChars = useMemo(
+    () => shareMarkdownHeader(debouncedTitle, subtitle).length + (roundsBody ? 2 + roundsBody.length + 1 : 1),
+    [debouncedTitle, subtitle, roundsBody],
+  );
+  const docCheck = useMemo(
+    () => validateFeishuDocPrepared(debouncedTitle, subtitle, roundsBodyBytes, roundsBody.length > 0),
+    [debouncedTitle, subtitle, roundsBodyBytes, roundsBody.length],
+  );
+  const webPreCheck = useMemo(
+    () => validateWebSharePrepared({
+      title: debouncedTitle,
       subtitle,
-      turns,
+      turnsCount: shareTurns.length,
+      turnsJsonBytes: shareTurnsJsonBytes,
       theme,
       expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
-    });
-  }, [title, subtitle, selectedRounds, theme, expiresDays]);
+    }),
+    [debouncedTitle, subtitle, shareTurns.length, shareTurnsJsonBytes, theme, expiresDays],
+  );
 
   useEffect(() => {
     setWebPayloadError('');
-  }, [selectedSig, title, theme, expiresDays]);
+  }, [selectedSig, debouncedTitle, theme, expiresDays]);
 
   // 自动渲染长图预览：按防抖后标题、稳定轮次指纹与递增序号防竞态，复用已拉取的内嵌图片
   const rebuildImage = useCallback(async (): Promise<void> => {
@@ -275,14 +292,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const exportFeishuDoc = async (): Promise<void> => {
     if (docBusy) return;
-    if (!docCheck.ok) {
-      toast.error(docCheck.error);
+    const fullMarkdown: string = composeShareMarkdown(title, subtitle, roundsBody);
+    const liveDocCheck = validateFeishuDoc(fullMarkdown);
+    if (!liveDocCheck.ok) {
+      toast.error(liveDocCheck.error);
       return;
     }
     setDocBusy(true);
     try {
       const res = await sendOp(
-        { op_id: newOpId(), kind: 'share_doc', ...(topicKey ? { topic_key: topicKey } : {}), payload: { title, markdown } },
+        { op_id: newOpId(), kind: 'share_doc', ...(topicKey ? { topic_key: topicKey } : {}), payload: { title, markdown: fullMarkdown } },
         qc,
         undefined,
         undefined,
@@ -301,8 +320,16 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const buildOnlineWebShare = async (): Promise<void> => {
     if (webBusy) return;
-    if (!webPreCheck.ok) {
-      toast.error(webPreCheck.error);
+    const livePreCheck = validateWebSharePrepared({
+      title,
+      subtitle,
+      turnsCount: shareTurns.length,
+      turnsJsonBytes: shareTurnsJsonBytes,
+      theme,
+      expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
+    });
+    if (!livePreCheck.ok) {
+      toast.error(livePreCheck.error);
       return;
     }
     setWebBusy(true);
@@ -412,7 +439,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
       <div className="shm-scope">
         <div className="shm-scope-top">
-          <span>已选 {selectedRounds.length} 轮 · 约 {markdown.length} 字{imageCount ? ` · ${imageCount} 张图` : ''}</span>
+          <span>已选 {selectedRounds.length} 轮 · 约 {approxMarkdownChars} 字{imageCount ? ` · ${imageCount} 张图` : ''}</span>
           <div className="shm-opts">
             {allRounds.length > 1 ? (
               <>
@@ -542,7 +569,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     { key: 'png', node: <button type="button" className="shm-btn" disabled={!imgBlob || imgBusy} onClick={downloadLongImage}><Download /> 下载 PNG</button> },
     { key: 'copy', node: <button type="button" className="shm-btn pri" disabled={!imgBlob || imgBusy} onClick={() => void copyLongImage()}><Check /> 复制长图</button> },
   ] : tab === 'doc' ? [
-    { key: 'md', node: <button type="button" className="shm-btn" onClick={() => void copyText(markdown, { readonly: true }).then((ok) => ok && toast.success('Markdown 已复制'))}><Copy /> 复制 Markdown</button> },
+    { key: 'md', node: <button type="button" className="shm-btn" onClick={() => void copyText(composeShareMarkdown(title, subtitle, roundsBody), { readonly: true }).then((ok) => ok && toast.success('Markdown 已复制'))}><Copy /> 复制 Markdown</button> },
     { key: 'doc', node: <button type="button" className="shm-btn pri" disabled={docBusy || !docCheck.ok} onClick={() => void exportFeishuDoc()}><FileText /> {docBusy ? '生成中…' : docResult ? '重新生成飞书文档' : '生成飞书文档'}</button> },
   ] : [
     { key: 'see', node: <button type="button" className="shm-btn" onClick={() => void downloadOfflineHtml(true)}><ExternalLink /> 预览网页</button> },

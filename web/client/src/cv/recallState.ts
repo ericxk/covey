@@ -3,7 +3,7 @@
  * 零 DOM / React 依赖，供 Composer / Conversation / chatTurn / TurnImages 与单测共用。
  */
 import type { OutboxView, QueuedJobView, SayDelivery, SayFile, SayPayload, SayQuote, TurnImage, TurnView } from '@shared/api.interface';
-import type { Pending, PendingFile } from '@client/src/data/pendingOps';
+import type { Pending, PendingFile, PendingOp, PendingOpsStore } from '@client/src/data/pendingOps';
 import { cleanQueuedEscapes } from './queuedState';
 
 /** 单张超宽横图阈值：宽高比超过 2.4 时切换为完整 contain 展示，避免 cover 居中裁切露出大片空白 */
@@ -129,12 +129,19 @@ export function advanceDoubleEsc(
   return { action: 'arm', nextLastAt: nowMs };
 }
 
+export interface OwnerTurnImageMap {
+  turnKey: string;
+  sentImages: { id: string; gone?: boolean }[];
+}
+
 export interface RecallDraft {
   source: 'running' | 'stopped' | 'failed' | 'queued';
   text: string;
   files?: PendingFile[];
   reuseImages?: string[];
   ownerTurnKeys?: string[];
+  /** 每个原用户输入轮次中全部 sent 图片的原始顺序（含 gone 项占位），用于按 id 精确对齐本地缩略图 */
+  ownerImageMaps?: OwnerTurnImageMap[];
   pendingId?: string;
   jobId?: string;
   hasAttachments?: boolean;
@@ -206,6 +213,14 @@ function buildRecallDraftFromOwners(
   const cleaned = owners.map(cleanOwnerTurn);
   const text: string = cleaned.map((c) => c.text).filter(Boolean).join('\n\n');
   const reuseImages: string[] = sentReuseIdsOf(owners);
+  const ownerImageMaps: OwnerTurnImageMap[] = owners
+    .map((o: RecallTurnLike): OwnerTurnImageMap => ({
+      turnKey: o.key,
+      sentImages: (o.images ?? [])
+        .filter((img: TurnImage) => (img.kind ?? 'sent') === 'sent')
+        .map((img: TurnImage) => ({ id: String(img.id || '').trim().toLowerCase(), ...(img.gone ? { gone: true } : {}) })),
+    }))
+    .filter((entry: OwnerTurnImageMap) => entry.sentImages.length > 0);
   const hadFiles: boolean = cleaned.some((c) => c.hasFiles);
   const fileSummary: string | undefined = cleaned.find((c) => c.hasFiles && c.summary)?.summary;
   if (!text && !reuseImages.length && !hadFiles) return null;
@@ -214,6 +229,7 @@ function buildRecallDraftFromOwners(
     text,
     ...(reuseImages.length ? { reuseImages } : {}),
     ownerTurnKeys: owners.map((o) => o.key),
+    ...(ownerImageMaps.length ? { ownerImageMaps } : {}),
     ...(jobId ? { jobId } : {}),
     ...(hadFiles ? { hadFiles: true } : {}),
     ...(fileSummary ? { fileSummary } : {}),
@@ -510,4 +526,98 @@ export function mergeRecallIntoDraft(currentDraft: string, recalledText: string)
   if (!next) return currentDraft;
   if (!cur || cur === next) return next;
   return `${next}\n\n${currentDraft}`;
+}
+
+/** 按原话题将撤回正文合入草稿存储并立即落盘（防离页、切话题、刷新或超时后丢原文） */
+export function persistRecalledDraftToTopic(
+  originTopic: string,
+  text: string,
+  store: { getDraft: (k: string) => string; setDraft: (k: string, v: string) => void; flushDrafts?: () => void },
+): { merged: string; changed: boolean } {
+  const cleanTopic: string = originTopic.trim();
+  if (!cleanTopic || !text.trim()) return { merged: '', changed: false };
+  const cur: string = store.getDraft(cleanTopic);
+  const merged: string = mergeRecallIntoDraft(cur, text);
+  const changed: boolean = merged !== cur;
+  if (changed) {
+    store.setDraft(cleanTopic, merged);
+    store.flushDrafts?.();
+  }
+  return { merged, changed };
+}
+
+/** 扫描 pendingOps 中已确认 done 且带 recallText 的 queue_drop 操作，幂等回填至原话题草稿 */
+export function flushDoneQueueDropRecalls(
+  opsStore: Pick<PendingOpsStore, 'all' | 'patch'>,
+  draftStore: { getDraft: (k: string) => string; setDraft: (k: string, v: string) => void; flushDrafts?: () => void },
+): { opId: string; topicKey: string; merged: string }[] {
+  const applied: { opId: string; topicKey: string; merged: string }[] = [];
+  for (const op of opsStore.all()) {
+    if (op.phase !== 'done' || op.recallApplied || !op.topicKey) continue;
+    if (op.intent.type !== 'queue_drop' || !op.intent.recallText) continue;
+    const text: string = op.intent.recallText;
+    const topicKey: string = op.topicKey;
+    opsStore.patch(op.opId, { recallApplied: true });
+    const res = persistRecalledDraftToTopic(topicKey, text, draftStore);
+    applied.push({ opId: op.opId, topicKey, merged: res.merged });
+  }
+  return applied;
+}
+
+/**
+ * 为多图撤回构建图片 id -> 本地预览图地址映射表：
+ * - 优先按 LocalImage.id 精确匹配；
+ * - 若本地图保存的是上传阶段临时 id，仅当单条 owner 轮次的本地图数量与该轮原 sent 图片总数严格相等时按原位对齐（保留 gone 占位不串位）；
+ * - 无法确认对应关系时不盲填，交由附件小卡的 ReuseThumbImg 按图片 id 精确加载。
+ */
+export function buildLocalImageSrcById(
+  ownerImageMaps: readonly OwnerTurnImageMap[] | undefined,
+  getLocal: (turnKey: string) => readonly { id: string; src: string }[],
+): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const entry of ownerImageMaps ?? []) {
+    const locals = getLocal(entry.turnKey);
+    if (!locals.length) continue;
+    const validIds = new Set<string>();
+    for (const im of entry.sentImages) {
+      if (im.gone) continue;
+      const id: string = im.id.trim().toLowerCase();
+      if (id) validIds.add(id);
+    }
+    for (const loc of locals) {
+      const id: string = loc.id.trim().toLowerCase();
+      if (id && loc.src && validIds.has(id)) {
+        map[id] = loc.src;
+      }
+    }
+    if (locals.length === entry.sentImages.length) {
+      for (let i = 0; i < entry.sentImages.length; i += 1) {
+        const im = entry.sentImages[i];
+        if (im.gone) continue;
+        const id: string = im.id.trim().toLowerCase();
+        const src: string = locals[i]?.src ?? '';
+        if (id && src && !map[id]) map[id] = src;
+      }
+    }
+  }
+  return map;
+}
+
+export interface RestoreAttachmentsFeedback {
+  keepFailedBubble: boolean;
+  limitNotice?: string;
+}
+
+/** 根据附件放回结果决定是否保留失败气泡并生成超限提示，防止超上限时悄悄截断丢附件 */
+export function planRestoreAttachmentsFeedback(
+  res: { added: number; skippedLimit: number },
+  opts: { maxFiles: number; source: RecallDraft['source'] },
+): RestoreAttachmentsFeedback {
+  if (res.skippedLimit <= 0) return { keepFailedBubble: false };
+  const isFailed: boolean = opts.source === 'failed';
+  const tail: string = isFailed ? '，原失败消息已保留' : '';
+  const limitNotice: string = res.added > 0
+    ? `输入框最多 ${opts.maxFiles} 个附件，已放回 ${res.added} 个，另有 ${res.skippedLimit} 个未放入${tail}`
+    : `输入框附件已满（最多 ${opts.maxFiles} 个），${res.skippedLimit} 个附件未能放回${tail}`;
+  return { keepFailedBubble: isFailed, limitNotice };
 }

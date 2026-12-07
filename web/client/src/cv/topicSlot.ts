@@ -41,6 +41,53 @@ export function hasDeepLink(search: string): boolean {
   return p.has('seq') || p.has('turn') || p.has('collab');
 }
 
+/** 移除 URL 中已消费的一次性深链参数（如 seq、turn、collab、switch），保留其余查询参数与锚点；无需改动时返回 null */
+export function stripOneShotSearchParams(
+  loc: { pathname: string; search: string; hash: string },
+  keys: readonly string[],
+): string | null {
+  if (!loc.search) return null;
+  const params = new URLSearchParams(loc.search);
+  let changed = false;
+  for (const k of keys) {
+    if (params.has(k)) {
+      params.delete(k);
+      changed = true;
+    }
+  }
+  if (!changed) return null;
+  const nextSearch: string = params.toString();
+  return `${loc.pathname}${nextSearch ? `?${nextSearch}` : ''}${loc.hash}`;
+}
+
+/** 话题 ?seq= 定位补拉是否允许发起：只有当前未在请求、未因失败/空结果/无推进停拉且存在更早轮次时才补拉 */
+export function canFetchTopicForLocate(p: {
+  room: boolean;
+  older: boolean;
+  earliestSeq: number | null;
+  wantSeq: number;
+  fetchingFor: string;
+  stoppedFor: string;
+  seqId: string;
+}): boolean {
+  if (p.room || !p.older || p.earliestSeq === null) return false;
+  if (p.wantSeq >= p.earliestSeq) return false;
+  return p.fetchingFor !== p.seqId && p.stoppedFor !== p.seqId;
+}
+
+/** 话题 ?seq= 补拉一次结束后判断是否应停止该次定位的继续重拉：失败、空结果或最早轮序号未往前推进即立即停止 */
+export function shouldStopTopicLocateFetch(
+  status: 'loaded' | 'empty' | 'error',
+  earliestSeqBefore: number | null,
+  earliestSeqAfter: number | null,
+): boolean {
+  if (status !== 'loaded') return true;
+  if (earliestSeqBefore !== null && earliestSeqAfter !== null && earliestSeqAfter >= earliestSeqBefore) {
+    return true;
+  }
+  return false;
+}
+
 /** 进一个话题时第 0 帧要不要先只画问题卡：有开着的题、而且地址里没带要定位的那一轮 */
 export const enterHold = (asking: boolean, search: string): boolean => asking && !hasDeepLink(search);
 

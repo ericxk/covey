@@ -75,6 +75,7 @@ import {
   paneGridPlacement,
   paneSlotKey,
   paneTargetHash,
+  paneTargetId,
   paneTargetPath,
   paneTargetPathname,
   parsePaneTarget,
@@ -550,7 +551,8 @@ const Shell: React.FC = () => {
         return;
       }
       const wt: WorkTab | null = targetToWorkTab(target);
-      if (wt) openWorkTabPermanent(wt);
+      const samePaneTarget: boolean = paneTargetId(target) === paneTargetId(pane.target);
+      if (wt && !(samePaneTarget && options?.replace)) openWorkTabPermanent(wt);
       const silentUnfocused: boolean = pane.id !== splitState.focusedPaneId && Boolean(options?.replace);
       const res = openTargetInPane(target, {
         paneId: pane.id,

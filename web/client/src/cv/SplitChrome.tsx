@@ -333,6 +333,8 @@ export const SplitPaneHeader: React.FC<{
                     ...(subMenuBox.top !== undefined ? { top: subMenuBox.top } : { bottom: subMenuBox.bottom }),
                     zIndex: 82,
                   }}
+                  onClick={(e: React.MouseEvent) => e.stopPropagation()}
+                  onDoubleClick={(e: React.MouseEvent) => e.stopPropagation()}
                 >
                   {PROJ_SUB_TABS.map((tb) => (
                     <button

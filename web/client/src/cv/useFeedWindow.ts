@@ -1,20 +1,25 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { TurnView } from '@shared/api.interface';
+import type { TurnView, TurnsResponse } from '@shared/api.interface';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Location } from 'react-router-dom';
+import { toast } from 'sonner';
 import { ROOM_PAGE, ROOM_PAGE_PHONE, TURNS_PAGE, TURNS_PAGE_PHONE } from '@client/src/api/workbench';
-import { loadOlderRoom, loadOlderTurns, type OlderLoadStatus } from '@client/src/hooks/use-workbench';
+import { loadOlderRoom, loadOlderTurns, turnsKey, type OlderLoadStatus } from '@client/src/hooks/use-workbench';
 import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
+import { usePaneNavigate } from './PaneContext';
 import * as F from './scrollFollow';
 import * as U from './unread';
 import { resolveRoomSeqTarget, type RoomTurn } from './room';
 import {
   AUTO_CHAIN_MAX,
   AUTO_LOAD_TOP_PX,
+  canFetchTopicForLocate,
   computeFeedStart,
   isLocateTerminal,
   locateAction,
   shouldAutoLoadOlder,
+  shouldStopTopicLocateFetch,
+  stripOneShotSearchParams,
   willWindowExpandStart,
   type LocateAction,
 } from './topicSlot';
@@ -265,9 +270,13 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     : null;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
+  const topicLocateStoppedFor = useRef<string>('');
   const locateFetchingFor = useRef<string>('');
   const [locateFetchTick, setLocateFetchTick] = useState<number>(0);
   const hlTimer = useRef<number | null>(null);
+  const paneNav = usePaneNavigate();
+  const paneNavRef = useRef(paneNav);
+  paneNavRef.current = paneNav;
   const hasPendingJumpRef = useRef<boolean>(false);
   hasPendingJumpRef.current = wantSeq !== null && doneFor.current !== seqId;
 
@@ -342,7 +351,15 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     const gi: number = el || targetSeq === null ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
     const canFetchRoom: boolean = !!room && wantRawRoomSeq && older && !!roomTurns.length && roomFetchedFor.current !== id
       && !resolved?.loaded;
-    const canFetchTopic: boolean = !room && older && !!turns.length && wantSeq < turns[0].seq && locateFetchingFor.current !== id;
+    const canFetchTopic: boolean = canFetchTopicForLocate({
+      room: !!room,
+      older,
+      earliestSeq: turns.length ? turns[0].seq : null,
+      wantSeq,
+      fetchingFor: locateFetchingFor.current,
+      stoppedFor: topicLocateStoppedFor.current,
+      seqId: id,
+    });
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: canFetchTopic || canFetchRoom });
     if (act === 'expand') {
       setWin(groups.length - gi + 2);
@@ -352,24 +369,37 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     if (act === 'fetch') {
       if (locateFetchingFor.current === id) return;
       locateFetchingFor.current = id;
+      const earliestBefore: number | null = turns.length ? turns[0].seq : null;
       const req: Promise<OlderLoadStatus> = room
         ? (() => {
             roomFetchedFor.current = id;
             return loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: resolved?.fetchSeq ?? wantSeq });
           })()
         : loadOlderTurns(qc, topicKey, wantSeq);
-      void req.finally(() => {
-        if (locateFetchingFor.current === id) locateFetchingFor.current = '';
-        setLocateFetchTick((n: number) => n + 1);
-      });
+      void req
+        .then((status: OlderLoadStatus) => {
+          if (room) return;
+          const curTurns: TurnView[] | undefined = qc.getQueryData<TurnsResponse>(turnsKey(topicKey))?.turns;
+          const earliestAfter: number | null = curTurns?.length ? curTurns[0].seq : earliestBefore;
+          if (shouldStopTopicLocateFetch(status, earliestBefore, earliestAfter)) {
+            topicLocateStoppedFor.current = id;
+            if (status === 'error') toast.message('那一轮历史记录暂未取到，可稍后再试');
+          }
+        })
+        .finally(() => {
+          if (locateFetchingFor.current === id) locateFetchingFor.current = '';
+          setLocateFetchTick((n: number) => n + 1);
+        });
       return;
     }
     if (act === 'none') {
-      // 补拉还在路上时先等请求落定；确认找不到目标后立即记完成并放行顶部自动续载
+      // 补拉还在路上时先等请求落定；确认找不到目标后立即记完成、放行顶部自动续载并清掉一次性深链参数
       if (locateFetchingFor.current === id) return;
       doneFor.current = id;
       hasPendingJumpRef.current = false;
       setDoneSeqId(id);
+      const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn']);
+      if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
       return;
     }
     if (!isLocateTerminal(act) || !el || targetSeq === null) return;
@@ -388,19 +418,26 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       hlTimer.current = null;
       setHl(null);
     }, 3000);
+    const cleanUrl: string | null = stripOneShotSearchParams(location, ['seq', 'turn']);
+    if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [wantSeq, targetSeq, loaded, turns, roomTurns, location.key, jump, start, hold, seqId, locateFetchTick]);
 
-  // 链接里的 ?collab=：滚到那次协作的往返（或回执），先展开所在动态组与协作块，再在同一提交后滚过去
-  const focusCollab: string | null = new URLSearchParams(location.search).get('collab');
+  // 链接里的 ?collab=：滚到那次协作的往返（或回执），先展开所在动态组与协作块，消费后静默清掉参数并保留本地高亮态
+  const urlCollab: string | null = new URLSearchParams(location.search).get('collab');
+  const [consumedCollab, setConsumedCollab] = useState<string | null>(null);
+  useEffect(() => {
+    setConsumedCollab(null);
+  }, [topicKey]);
+  const focusCollab: string | null = urlCollab ?? consumedCollab;
   const collabFor = useRef<string>('');
   useLayoutEffect(() => {
     // 同 ?seq=：hold 那一帧不定位、不记成定位过，hold 在依赖里
-    if (!focusCollab || hold || !loaded) return;
-    const id = `${location.key}:${focusCollab}`;
+    if (!urlCollab || hold || !loaded) return;
+    const id = `${location.key}:${urlCollab}`;
     if (collabFor.current === id) return;
-    const el: Element | null | undefined = box.current?.querySelector(`[data-collab="${CSS.escape(focusCollab)}"]`);
-    const gi: number = el ? -1 : groups.findIndex((g: Group) => (g.agent as RoomTurn | null)?.ref === focusCollab);
+    const el: Element | null | undefined = box.current?.querySelector(`[data-collab="${CSS.escape(urlCollab)}"]`);
+    const gi: number = el ? -1 : groups.findIndex((g: Group) => (g.agent as RoomTurn | null)?.ref === urlCollab);
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: false });
     if (act === 'expand') {
       setWin(groups.length - gi + 2);
@@ -408,14 +445,19 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
     if (act === 'none') {
       collabFor.current = id;
+      const cleanUrl: string | null = stripOneShotSearchParams(location, ['collab']);
+      if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
       return;
     }
     if (act !== 'scroll' || !el) return;
     collabFor.current = id;
+    setConsumedCollab(urlCollab);
     el.scrollIntoView({ block: 'center' });
     fs.current = F.unfollow(fs.current);
     syncLatest();
+    const cleanUrl: string | null = stripOneShotSearchParams(location, ['collab']);
+    if (cleanUrl) paneNavRef.current(cleanUrl, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusCollab, loaded, groups, location.key, start, hold]);
+  }, [urlCollab, loaded, groups, location.key, start, hold]);
   return { start, shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll };
 }

@@ -50,7 +50,7 @@ import { StopConfirm, useProjectOps, type ProjectKind, type ProjectOpsState } fr
 import { useTopicOverlayOps } from './sendOp';
 import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
-import { paneMoreCapabilities, type PaneSlot } from './splitLayout';
+import { nextMenuFocusIndex, paneMoreCapabilities, type PaneSlot } from './splitLayout';
 import { ProjectRenameInput, RenameInput } from './TitleEdit';
 import { useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
@@ -126,6 +126,7 @@ export const SplitPaneMoreMenu: React.FC<{
   const btnRef = useRef<HTMLButtonElement>(null);
   const popRef = useRef<HTMLDivElement>(null);
   const openRef = useRef<boolean>(false);
+  const initialFocusRef = useRef<'first' | 'last'>('first');
   openRef.current = Boolean(triggerRect);
 
   const targetKey: string = pane.target.kind === 'topic' || pane.target.kind === 'project' ? pane.target.key : '';
@@ -160,15 +161,36 @@ export const SplitPaneMoreMenu: React.FC<{
 
   const activeTopicActions = topicActions && topic && topicActions.topicKey === topic.key ? topicActions : null;
 
-  const close = useCallback((): void => {
+  const close = useCallback((opts?: { restoreFocus?: boolean }): void => {
+    if (!openRef.current) return;
+    openRef.current = false;
     setTriggerRect(null);
     setView('menu');
+    if (opts?.restoreFocus) {
+      window.requestAnimationFrame(() => btnRef.current?.focus());
+    }
   }, []);
 
   const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' ? pane.target.key : ''}`;
   useEffect(() => {
     close();
   }, [targetSig, close]);
+
+  useEffect(() => {
+    if (!triggerRect || view !== 'menu') return undefined;
+    const raf: number = window.requestAnimationFrame(() => {
+      const root: HTMLDivElement | null = popRef.current;
+      if (!root) return;
+      const items: HTMLElement[] = Array.from(
+        root.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])'),
+      );
+      if (!items.length) return;
+      const target: HTMLElement = initialFocusRef.current === 'last' ? items[items.length - 1] : items[0];
+      initialFocusRef.current = 'first';
+      target.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [triggerRect, view]);
 
   useEffect(() => {
     if (!triggerRect) return undefined;
@@ -178,9 +200,11 @@ export const SplitPaneMoreMenu: React.FC<{
       close();
     };
     const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        close();
+        close({ restoreFocus: true });
       }
     };
     const onResize = (): void => close();
@@ -231,15 +255,60 @@ export const SplitPaneMoreMenu: React.FC<{
       })
     : null;
 
+  const openMenuAt = (el: HTMLButtonElement, focusAt: 'first' | 'last' = 'first'): void => {
+    const r: DOMRect = el.getBoundingClientRect();
+    initialFocusRef.current = focusAt;
+    openRef.current = true;
+    setView('menu');
+    setTriggerRect({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+  };
+
   const toggleMenu = (e: React.MouseEvent<HTMLButtonElement>): void => {
     e.stopPropagation();
     if (triggerRect) {
-      close();
+      close({ restoreFocus: true });
       return;
     }
-    const r: DOMRect = e.currentTarget.getBoundingClientRect();
-    setView('menu');
-    setTriggerRect({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+    openMenuAt(e.currentTarget, 'first');
+  };
+
+  const onButtonKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>): void => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (!triggerRect && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      e.stopPropagation();
+      openMenuAt(e.currentTarget, e.key === 'ArrowUp' ? 'last' : 'first');
+    }
+  };
+
+  const onPopKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+      return;
+    }
+    if (view !== 'menu') return;
+    if (e.key === 'Tab') {
+      e.preventDefault();
+      e.stopPropagation();
+      close({ restoreFocus: true });
+      return;
+    }
+    const root: HTMLDivElement | null = popRef.current;
+    if (!root) return;
+    const items: HTMLElement[] = Array.from(
+      root.querySelectorAll<HTMLElement>('[role="menuitem"]:not([disabled]):not([aria-disabled="true"])'),
+    );
+    if (!items.length) return;
+    const curIdx: number = items.indexOf(document.activeElement as HTMLElement);
+    const nextIdx: number | null = nextMenuFocusIndex(curIdx, items.length, e.key);
+    if (nextIdx !== null) {
+      e.preventDefault();
+      e.stopPropagation();
+      items[nextIdx]?.focus();
+    }
   };
 
   const renderBackHead = (title: string): React.ReactNode => (
@@ -263,6 +332,8 @@ export const SplitPaneMoreMenu: React.FC<{
         aria-expanded={Boolean(triggerRect)}
         title="更多操作"
         onClick={toggleMenu}
+        onDoubleClick={(e: React.MouseEvent) => e.stopPropagation()}
+        onKeyDown={onButtonKeyDown}
       >
         <MoreHorizontal className="sp-ic" aria-hidden="true" />
       </button>
@@ -282,16 +353,18 @@ export const SplitPaneMoreMenu: React.FC<{
                 zIndex: 82,
               }}
               onClick={(e: React.MouseEvent) => e.stopPropagation()}
+              onDoubleClick={(e: React.MouseEvent) => e.stopPropagation()}
+              onKeyDown={onPopKeyDown}
             >
               {view === 'rename' && topic ? (
                 <div className="sp-more-rename" data-testid="split-more-rename-box">
                   {renderBackHead('修改话题名称')}
-                  <RenameInput t={topic} onDone={close} hint />
+                  <RenameInput t={topic} onDone={() => close({ restoreFocus: true })} hint />
                 </div>
               ) : view === 'rename' && project ? (
                 <div className="sp-more-rename" data-testid="split-more-rename-box">
                   {renderBackHead('修改专项名称')}
-                  <ProjectRenameInput p={project} onDone={close} hint />
+                  <ProjectRenameInput p={project} onDone={() => close({ restoreFocus: true })} hint />
                 </div>
               ) : view === 'members' ? (
                 <div className="sp-more-members" data-testid="split-more-members-box">
@@ -301,7 +374,7 @@ export const SplitPaneMoreMenu: React.FC<{
               ) : view === 'session' && sessionTopic ? (
                 <div className="sp-more-session" data-testid="split-more-session-box">
                   {renderBackHead('会话上下文')}
-                  <SessionPanelBody topic={sessionTopic} onClose={close} />
+                  <SessionPanelBody topic={sessionTopic} onClose={() => close({ restoreFocus: true })} />
                 </div>
               ) : pane.target.kind === 'topic' && topic && tFlags ? (
                 <>
@@ -346,7 +419,7 @@ export const SplitPaneMoreMenu: React.FC<{
                       className="wt-mi sp-more-item"
                       data-testid="split-more-pin"
                       onClick={() => {
-                        close();
+                        close({ restoreFocus: true });
                         pinTopic(topic, !isPinnedNow);
                       }}
                     >
@@ -435,7 +508,7 @@ export const SplitPaneMoreMenu: React.FC<{
                     data-testid="split-more-copy"
                     onClick={() => {
                       copyActionLink(topicHref(topic.key));
-                      close();
+                      close({ restoreFocus: true });
                     }}
                   >
                     <Link2 className="sp-more-ic" aria-hidden="true" />
@@ -510,7 +583,7 @@ export const SplitPaneMoreMenu: React.FC<{
                     data-testid="split-more-copy"
                     onClick={() => {
                       copyActionLink(projectHref(project.key));
-                      close();
+                      close({ restoreFocus: true });
                     }}
                   >
                     <Link2 className="sp-more-ic" aria-hidden="true" />
@@ -570,7 +643,7 @@ export const SplitPaneMoreMenu: React.FC<{
                     data-testid="split-more-copy"
                     onClick={() => {
                       copyActionLink(butlerHref());
-                      close();
+                      close({ restoreFocus: true });
                     }}
                   >
                     <Link2 className="sp-more-ic" aria-hidden="true" />

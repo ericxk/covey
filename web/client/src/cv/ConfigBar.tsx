@@ -1,7 +1,7 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router-dom';
-import { usePaneFocused } from './PaneContext';
+import { usePaneFocused, usePaneNavigate } from './PaneContext';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -19,6 +19,7 @@ import { onOpenSwitch, type OpenWhy } from './switchOpen';
 import { popPlace, POP_GAP, type PopPlace } from './popPlace';
 import { changedFields, fromConfig, leadData, switchBlock, type SwitchSel } from './switchConfig';
 import { topicAllows } from './groups';
+import { stripOneShotSearchParams } from './topicSlot';
 import { portalRoot } from './useFloatingPop';
 import { useBackgroundInert } from './bgInert';
 import './launch.css';
@@ -76,6 +77,7 @@ export const ConfigBar: React.FC<{
   // 从看板点过来的带 ?switch=1，面板能用了就展开一次
   const live: boolean = !!base && !!topic;
   const loc = useLocation();
+  const paneNav = usePaneNavigate();
   const asked: boolean = new URLSearchParams(loc.search).get('switch') === '1';
   const [opened, setOpened] = useState<string>('');
   const show = (reason?: OpenWhy): void => {
@@ -95,6 +97,8 @@ export const ConfigBar: React.FC<{
     if (live && asked && topic && opened !== `${loc.key}:${topic.key}`) {
       setOpened(`${loc.key}:${topic.key}`);
       show('model');
+      const cleanUrl: string | null = stripOneShotSearchParams(loc, ['switch']);
+      if (cleanUrl) paneNav(cleanUrl, { replace: true });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [live, asked, topic?.key, loc.key]);

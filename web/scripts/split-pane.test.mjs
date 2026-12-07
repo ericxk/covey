@@ -21,6 +21,7 @@ import {
   effectiveModeForViewport,
   matchSplitShortcut,
   moveFocusByDirectionPure,
+  nextMenuFocusIndex,
   openInNewSplitPure,
   openInPanePure,
   paneCornerOf,
@@ -46,7 +47,8 @@ import {
   smartRefillOtherPanesPure,
   toggleMaximizePanePure,
 } from '../client/src/cv/splitLayout.ts';
-import { createPreviewScrollTracker, matchTabShortcut, pruneTabs } from '../client/src/cv/workTabs.ts';
+import { createPreviewScrollTracker, isInModalOverlay, matchTabShortcut, pruneTabs } from '../client/src/cv/workTabs.ts';
+import { stripOneShotSearchParams } from '../client/src/cv/topicSlot.ts';
 import { shouldAdvanceReadCursor, shouldAutoFollowPull } from '../client/src/cv/scrollFollow.ts';
 import {
   clearMentionEnv,
@@ -821,4 +823,138 @@ test('分屏 36px 窗格头「⋯」更多菜单能力判定（1B）', () => {
   for (const need of ['members', 'newTopic', 'session', 'copyLink']) {
     assert.ok(butlerCaps.items.includes(need), `管家更多菜单应包含 ${need}`);
   }
+});
+
+test('一次性深链参数（?seq/?turn/?switch/?collab）消费后静默清理：分屏切焦不再重复跳楼或重弹换模型面板', () => {
+  // 精准剥离一次性参数，保留非一次性参数（rail/f）与 hash
+  assert.equal(
+    stripOneShotSearchParams({ pathname: '/topics/t1', search: '?seq=12&rail=files', hash: '#m-12' }, ['seq', 'turn']),
+    '/topics/t1?rail=files#m-12',
+  );
+  assert.equal(
+    stripOneShotSearchParams({ pathname: '/topics/t1', search: '?turn=t1:3&seq=3', hash: '' }, ['seq', 'turn']),
+    '/topics/t1',
+  );
+  assert.equal(
+    stripOneShotSearchParams({ pathname: '/projects/p1/chat', search: '?switch=1&f=open', hash: '' }, ['switch']),
+    '/projects/p1/chat?f=open',
+  );
+  assert.equal(
+    stripOneShotSearchParams({ pathname: '/butler', search: '?collab=c9', hash: '' }, ['collab']),
+    '/butler',
+  );
+  // 不含目标参数时返回 null，避免无意义 replace 循环
+  assert.equal(stripOneShotSearchParams({ pathname: '/topics/t1', search: '?rail=files', hash: '' }, ['seq', 'turn']), null);
+  assert.equal(stripOneShotSearchParams({ pathname: '/topics/t1', search: '', hash: '' }, ['switch']), null);
+
+  // 分屏双开演练：p1 带 ?seq=12&switch=1 打开，消费并静默 replace 清理后，切焦 p2 再切回 p1 时 location.search 为空
+  const s0 = {
+    ...createInitialSplitState({ kind: 'topic', key: 't1', search: '?seq=12&switch=1' }),
+    mode: 'split-2',
+    panes: [
+      { id: 'p1', target: { kind: 'topic', key: 't1', search: '?seq=12&switch=1' } },
+      { id: 'p2', target: { kind: 'topic', key: 't2' } },
+    ],
+    focusedPaneId: 'p1',
+  };
+  const cache = new Map();
+  const topLoc1 = { pathname: '/topics/t1', search: '?seq=12&switch=1', hash: '', state: null, key: 'k-1' };
+  const p1InitialLoc = resolvePaneLocation(s0.panes[0], 'p1', topLoc1, cache);
+  const afterSeq = stripOneShotSearchParams(p1InitialLoc, ['seq', 'turn']);
+  assert.equal(afterSeq, '/topics/t1?switch=1');
+  const tAfterSeq = parsePaneTarget('/topics/t1', '?switch=1');
+  assert.ok(tAfterSeq);
+  const s1 = openInPanePure(s0, tAfterSeq, { paneId: 'p1', preserveFocus: true, flashIfAlreadyOpen: false }).state;
+  const afterSwitch = stripOneShotSearchParams({ pathname: '/topics/t1', search: paneTargetSearch(s1.panes[0].target), hash: '' }, ['switch']);
+  assert.equal(afterSwitch, '/topics/t1');
+  const tClean = parsePaneTarget('/topics/t1');
+  assert.ok(tClean);
+  const s2 = openInPanePure(s1, tClean, { paneId: 'p1', preserveFocus: true, flashIfAlreadyOpen: false }).state;
+
+  // 切焦到 p2 再切回 p1，p1 不再携带 ?seq 或 ?switch
+  const focusedP2 = openInPanePure(s2, { kind: 'topic', key: 't2' }).state;
+  assert.equal(focusedP2.focusedPaneId, 'p2');
+  const backP1 = openInPanePure(focusedP2, { kind: 'topic', key: 't1' }).state;
+  assert.equal(backP1.focusedPaneId, 'p1');
+  assert.equal(paneTargetSearch(backP1.panes[0].target), '');
+  const backLoc = resolvePaneLocation(backP1.panes[0], 'p1', { pathname: '/topics/t1', search: '', hash: '', state: null, key: 'k-back' }, cache);
+  assert.equal(backLoc.search, '');
+
+  // 接线与预览签不误转正守卫
+  const fw = read('cv/useFeedWindow.ts');
+  assert.match(fw, /stripOneShotSearchParams\(location,\s*\['seq',\s*'turn'\]\)/u);
+  assert.match(fw, /stripOneShotSearchParams\(location,\s*\['collab'\]\)/u);
+  assert.match(fw, /paneNavRef\.current\(cleanUrl,\s*\{\s*replace:\s*true\s*\}\)/u);
+  const cfg = read('cv/ConfigBar.tsx');
+  assert.match(cfg, /stripOneShotSearchParams\(loc,\s*\['switch'\]\)/u);
+  assert.match(cfg, /paneNav\(cleanUrl,\s*\{\s*replace:\s*true\s*\}\)/u);
+  const shell = read('cv/Shell.tsx');
+  assert.match(shell, /const samePaneTarget:\s*boolean\s*=\s*paneTargetId\(target\)\s*===\s*paneTargetId\(pane\.target\);/u);
+  assert.match(shell, /if\s*\(wt && !\(samePaneTarget && options\?\.replace\)\)\s*openWorkTabPermanent\(wt\);/u, '同目标静默 replace 清理 query 不得把预览签误转正');
+});
+
+test('SplitPaneMoreMenu 键盘漫游、焦点回落与菜单区防穿透双击最大化', () => {
+  // 键盘漫游纯函数：上下回绕、Home/End、首入聚焦与空列表安全
+  assert.equal(nextMenuFocusIndex(-1, 4, 'ArrowDown'), 0);
+  assert.equal(nextMenuFocusIndex(-1, 4, 'ArrowUp'), 3);
+  assert.equal(nextMenuFocusIndex(0, 4, 'ArrowDown'), 1);
+  assert.equal(nextMenuFocusIndex(3, 4, 'ArrowDown'), 0);
+  assert.equal(nextMenuFocusIndex(0, 4, 'ArrowUp'), 3);
+  assert.equal(nextMenuFocusIndex(2, 4, 'Home'), 0);
+  assert.equal(nextMenuFocusIndex(1, 4, 'End'), 3);
+  assert.equal(nextMenuFocusIndex(1, 4, 'Enter'), null);
+  assert.equal(nextMenuFocusIndex(0, 0, 'ArrowDown'), null);
+
+  // SplitPaneMoreMenu 与 SplitChrome 下拉 Portal 接线守卫
+  const menu = read('cv/SplitPaneMoreMenu.tsx');
+  assert.match(menu, /nextMenuFocusIndex\(/u, '菜单必须用 nextMenuFocusIndex 驱动上下键与 Home/End 漫游');
+  assert.match(menu, /onKeyDown=\{onPopKeyDown\}/u, '菜单容器绑定键盘漫游监听');
+  assert.match(menu, /if \(e\.key === 'Escape'\)[\s\S]{0,120}close\(\{\s*restoreFocus:\s*true\s*\}\)/u, 'Esc 关闭菜单并将焦点交回触发按钮');
+  assert.match(menu, /if \(e\.key === 'Tab'\)[\s\S]{0,120}close\(\{\s*restoreFocus:\s*true\s*\}\)/u, 'Tab 关闭菜单并将焦点交回触发按钮');
+  assert.match(menu, /openRef\.current = false;/u, '外部点击同步置位避免 blur 抢焦');
+  assert.match(menu, /onDoubleClick=\{\(e: React\.MouseEvent\) => e\.stopPropagation\(\)\}/u, '触发钮与菜单根容器均阻断双击冒泡防窗格最大化');
+
+  const chrome = read('cv/SplitChrome.tsx');
+  const pdropStart = chrome.indexOf('className="wt-menu sp-pdrop-menu"');
+  const pdropEnd = chrome.indexOf('{PROJ_SUB_TABS.map', pdropStart);
+  assert.ok(pdropStart > 0 && pdropEnd > pdropStart);
+  assert.match(chrome.slice(pdropStart, pdropEnd), /onDoubleClick=\{\(e: React\.MouseEvent\) => e\.stopPropagation\(\)\}/u, '窄窗格专项下拉菜单阻断双击冒泡');
+});
+
+test('弹层与模态框内聚焦输入框按 Option+W 不误关底层工作签，正文输入框仍正常响应', () => {
+  const tabs = [
+    { type: 'topic', key: 't1' },
+    { type: 'topic', key: 't2' },
+  ];
+  const wEvt = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+  const tab1Evt = { key: '¡', code: 'Digit1', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+
+  // 模拟弹层内与普通页面内元素
+  const makeTarget = (matchedSelector) => ({
+    closest: (sel) => (matchedSelector && sel.includes(matchedSelector) ? {} : null),
+  });
+  assert.equal(isInModalOverlay(makeTarget('[role="dialog"]')), true);
+  assert.equal(isInModalOverlay(makeTarget('[aria-modal="true"]')), true);
+  assert.equal(isInModalOverlay(makeTarget('[role="alertdialog"]')), true);
+  assert.equal(isInModalOverlay(makeTarget('[role="menu"]')), true);
+  assert.equal(isInModalOverlay(makeTarget('.sp-more-pop')), true);
+  assert.equal(isInModalOverlay(makeTarget('[data-radix-popper-content-wrapper]')), true);
+  assert.equal(isInModalOverlay(makeTarget('.lb')), true);
+  assert.equal(isInModalOverlay(makeTarget(null)), false);
+  assert.equal(isInModalOverlay(null), false);
+
+  // 弹层内输入框按 Option+W / Option+1 一律拦截放行，不误关底层工作签
+  assert.equal(matchTabShortcut(wEvt, tabs, 'topic:t1', true, true, true), null, '弹层输入框内 Option+W 不关闭底层标签');
+  assert.equal(matchTabShortcut(tab1Evt, tabs, 'topic:t1', true, false, true), null, '弹层打开时 Option+数字不切底层标签');
+  // 正常话题正文输入框（非弹层）仍照常关闭当前工作签
+  assert.deepEqual(
+    matchTabShortcut(wEvt, tabs, 'topic:t1', true, true, false),
+    { type: 'close', tab: { type: 'topic', key: 't1' } },
+  );
+
+  // WorkTabBar 接线守卫
+  const bar = read('cv/WorkTabBar.tsx');
+  assert.match(bar, /const inOverlay:\s*boolean\s*=\s*isInModalOverlay\(e\.target,\s*document\)\s*\|\|\s*isInModalOverlay\(document\.activeElement\);/u);
+  assert.match(bar, /if \(inOverlay\) return;/u, '弹层打开或聚焦其中时提前拦截分屏与标签快捷键');
+  assert.match(bar, /matchTabShortcut\(e,\s*tabs,\s*shortcutActiveId,\s*mac,\s*editing,\s*inOverlay\)/u);
 });

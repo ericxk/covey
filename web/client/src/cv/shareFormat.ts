@@ -87,13 +87,9 @@ export function roundsToShareTurns(rounds: ShareRound[], dataUrls?: ReadonlyMap<
   return turns;
 }
 
-/** 把勾选轮次转成排版清晰的 Markdown（供导出飞书云文档或剪贴板复制） */
-export function roundsToMarkdown(title: string, subtitle: string, rounds: ShareRound[]): string {
-  const headTitle = (title || 'Covey 对话分享').trim();
-  const lines: string[] = [`# ${headTitle}`];
-  if (subtitle.trim()) lines.push('', `> ${subtitle.trim()}`);
-  lines.push('');
-
+/** 只格式化轮次正文 Markdown（不依赖标题/副标题，供分享弹窗缓存，打字改标题时不整份重算） */
+export function roundsToBodyMarkdown(rounds: ShareRound[]): string {
+  const lines: string[] = [];
   for (const r of rounds) {
     for (const o of r.owner) {
       const body = String(o.body || '').trim();
@@ -107,7 +103,26 @@ export function roundsToMarkdown(title: string, subtitle: string, rounds: ShareR
       lines.push(`### ${who}${when ? ` · ${when}` : ''}`, '', String(r.agent.body).trim(), '');
     }
   }
-  return lines.join('\n').trim() + '\n';
+  return lines.join('\n').trim();
+}
+
+/** 构造分享 Markdown 头部（标题与可选副标题） */
+export function shareMarkdownHeader(title: string, subtitle: string): string {
+  const headTitle = (title || 'Covey 对话分享').trim();
+  const lines: string[] = [`# ${headTitle}`];
+  if (subtitle.trim()) lines.push('', `> ${subtitle.trim()}`);
+  return lines.join('\n');
+}
+
+/** 将标题头与已缓存的轮次正文拼成最终 Markdown（与 roundsToMarkdown 逐字节一致） */
+export function composeShareMarkdown(title: string, subtitle: string, roundsBody: string): string {
+  const head: string = shareMarkdownHeader(title, subtitle);
+  return roundsBody ? `${head}\n\n${roundsBody}\n` : `${head}\n`;
+}
+
+/** 把勾选轮次转成排版清晰的 Markdown（供导出飞书云文档或剪贴板复制） */
+export function roundsToMarkdown(title: string, subtitle: string, rounds: ShareRound[]): string {
+  return composeShareMarkdown(title, subtitle, roundsToBodyMarkdown(rounds));
 }
 
 /** 构造发往特定专项负责人的转发正文与复用图片列表 */
@@ -181,6 +196,25 @@ export function utf8ByteLength(text: string): number {
   return UTF8_ENCODER.encode(text).byteLength;
 }
 
+/** 基于已缓存的正文字节数 O(1) 校验飞书云文档体积（逐字节等价于 validateFeishuDoc，打字不重编整篇正文） */
+export function validateFeishuDocPrepared(
+  title: string,
+  subtitle: string,
+  roundsBodyBytes: number,
+  hasBody: boolean,
+): { ok: true; bytes: number; error: '' } | { ok: false; bytes: number; error: string } {
+  const headBytes: number = utf8ByteLength(shareMarkdownHeader(title, subtitle));
+  const bytes: number = hasBody ? headBytes + 2 + roundsBodyBytes + 1 : headBytes + 1;
+  if (bytes > MAX_FEISHU_DOC_BYTES) {
+    return {
+      ok: false,
+      bytes,
+      error: `选中内容约 ${Math.ceil(bytes / 1024)} KB，超过飞书文档单次 200 KB 上限，请减少勾选轮次或先复制 Markdown`,
+    };
+  }
+  return { ok: true, bytes, error: '' };
+}
+
 /** 导出飞书云文档前的体积校验（与服务端 200 KB UTF-8 上限对齐） */
 export function validateFeishuDoc(markdown: string): { ok: true; bytes: number; error: '' } | { ok: false; bytes: number; error: string } {
   const bytes = utf8ByteLength(markdown);
@@ -192,6 +226,48 @@ export function validateFeishuDoc(markdown: string): { ok: true; bytes: number; 
     };
   }
   return { ok: true, bytes, error: '' };
+}
+
+/** 基于已缓存的 turns 条数与 JSON 字节数 O(1) 校验网页分享体积（逐字节等价于 validateWebShare，打字不重序列化 turns） */
+export function validateWebSharePrepared(input: {
+  title: string;
+  subtitle?: string;
+  turnsCount: number;
+  turnsJsonBytes: number;
+  theme: 'light' | 'dark';
+  expiresAt?: number | null;
+}): { ok: true; turnsCount: number; bytes: number; error: '' } | { ok: false; turnsCount: number; bytes: number; error: string } {
+  const { turnsCount } = input;
+  if (!turnsCount) {
+    return { ok: false, turnsCount: 0, bytes: 0, error: '勾选的对话没有可分享的正文或图片' };
+  }
+  if (turnsCount > MAX_SHARE_TURNS) {
+    return {
+      ok: false,
+      turnsCount,
+      bytes: 0,
+      error: `已选 ${turnsCount} 条记录，超过在线分享最多 ${MAX_SHARE_TURNS} 条的上限，请减少勾选轮次或改用下载离线网页`,
+    };
+  }
+  const shellBytes: number = utf8ByteLength(
+    JSON.stringify({
+      title: input.title,
+      ...(input.subtitle !== undefined ? { subtitle: input.subtitle } : {}),
+      turns: [],
+      theme: input.theme,
+      ...(input.expiresAt !== undefined ? { expiresAt: input.expiresAt } : {}),
+    }),
+  );
+  const bytes: number = shellBytes - 2 + input.turnsJsonBytes;
+  if (bytes > MAX_SHARE_PAYLOAD_BYTES) {
+    return {
+      ok: false,
+      turnsCount,
+      bytes,
+      error: `分享内容（含内嵌图片）约 ${(bytes / 1024 / 1024).toFixed(2)} MB，超过在线分享 2 MB 上限，请减少勾选轮次或改用下载离线网页`,
+    };
+  }
+  return { ok: true, turnsCount, bytes, error: '' };
 }
 
 /** 生成在线网页分享前的条数与体积校验（与服务端 50 条记录、2 MB JSON 上限对齐） */

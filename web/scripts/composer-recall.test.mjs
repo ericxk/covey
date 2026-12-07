@@ -11,6 +11,8 @@ import * as Q from '../client/src/cv/queuedState.ts';
 import * as Co from '../client/src/cv/collab.ts';
 import * as PO from '../client/src/data/pendingOps.ts';
 import * as R from '../client/src/cv/recallState.ts';
+import * as CS from '../client/src/lib/conv-store.ts';
+import * as U from '../client/src/cv/uploadParts.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -524,4 +526,234 @@ test('终审回归 #1–#5：防重发、撤回保附件、重发留路由与草
   assert.equal(persisted[1].reuseId, '0123456789abcdef0123456789abcdef');
   assert.equal('thumb' in persisted[0], false);
   assert.equal('thumb' in persisted[1], false);
+});
+
+test('二轮补修 #5：空框按 ↑ 撤回排队消息，离开/切话题/刷新/超时后回执 done 仍按原话题写草稿并落盘且不重复追加', async () => {
+  const kv = new Map();
+  const storage = {
+    get: async (k) => kv.get(k),
+    set: async (k, v) => { kv.set(k, structuredClone(v)); },
+    del: async (k) => { kv.delete(k); },
+  };
+  const drafts = new Map();
+  let flushCount = 0;
+  const draftStore = {
+    getDraft: (k) => drafts.get(k) ?? '',
+    setDraft: (k, v) => { drafts.set(k, v); },
+    flushDrafts: () => { flushCount += 1; },
+  };
+
+  let now = 1_700_000_000_000;
+  const store1 = PO.createPendingOpsStore({ storage: () => storage, now: () => now });
+  await store1.prime('site-a', 'u1', 0);
+  store1.subscribeAll(() => {
+    R.flushDoneQueueDropRecalls(store1, draftStore);
+  });
+
+  // 场景 A：等待回执期间切去别的话题或卸载页面，随后收到 done -> 原话题草稿立刻写入并落盘
+  store1.upsert({
+    opId: 'op-drop-1',
+    kind: 'queue_drop',
+    outboxKind: 'stop',
+    topicKey: 'topic-A',
+    phase: 'waiting',
+    message: '',
+    createdAt: now,
+    updatedAt: now,
+    settled: false,
+    intent: { type: 'queue_drop', jobId: '9001', recallText: '把回归测试也顺手跑完' },
+  });
+  // failed / awaiting_confirm 时绝不误写草稿
+  store1.patch('op-drop-1', { phase: 'awaiting_confirm' });
+  assert.equal(draftStore.getDraft('topic-A'), '');
+  // 模拟用户离开前已在原话题写了别的内容，done 到达时前置合并不覆盖
+  draftStore.setDraft('topic-A', '顺便看下日志');
+  store1.patch('op-drop-1', { phase: 'done', doneAt: now + 500 });
+  assert.equal(draftStore.getDraft('topic-A'), '把回归测试也顺手跑完\n\n顺便看下日志');
+  assert.equal(flushCount, 1);
+  assert.equal(store1.get('op-drop-1')?.recallApplied, true);
+
+  // 再次触发扫描绝不重复追加
+  R.flushDoneQueueDropRecalls(store1, draftStore);
+  assert.equal(draftStore.getDraft('topic-A'), '把回归测试也顺手跑完\n\n顺便看下日志');
+  assert.equal(flushCount, 1);
+
+  // 场景 B：刷新页面恢复 — 未确认的 queue_drop 带 recallText 持久化到 storage；
+  // 重启后先来一份已不含该 job 的快照（不能提前删 op），随后 turns.outbox 报 done 仍恢复原话题草稿
+  store1.upsert({
+    opId: 'op-drop-reload',
+    kind: 'queue_drop',
+    outboxKind: 'stop',
+    topicKey: 'topic-B',
+    phase: 'waiting',
+    message: '',
+    createdAt: now,
+    updatedAt: now,
+    settled: false,
+    intent: { type: 'queue_drop', jobId: '9002', recallText: '刷新前刚撤回的那句重要说明' },
+  });
+  await store1.flush();
+
+  const store2 = PO.createPendingOpsStore({ storage: () => storage, now: () => now + 3000 });
+  const restored = await store2.prime('site-a', 'u1', 0);
+  assert.ok(restored >= 1);
+  assert.equal(store2.get('op-drop-reload')?.intent.type, 'queue_drop');
+  store2.subscribeAll(() => {
+    R.flushDoneQueueDropRecalls(store2, draftStore);
+  });
+
+  // 快照里 queued_jobs 已经空了，但回执还没确认 done、草稿还没写回 -> 不可提前收敛删除
+  store2.reconcileSnapshot({
+    butler_key: 'butler',
+    topics: [{ key: 'topic-B', kind: 'topic', title: 'B', state: '在做', tone: 'running', round: 1, updated_at: 1, queued_jobs: [] }],
+    projects: [],
+    questions: [],
+    asks: [],
+    synced_at: null,
+  }, now + 3100);
+  assert.ok(store2.get('op-drop-reload'), '未写回撤回草稿前快照对账不得提前丢弃 queue_drop');
+  assert.equal(draftStore.getDraft('topic-B'), '');
+
+  // turns 带回 outbox done -> 立刻将撤回原文写入 topic-B 草稿、落盘并顺势回收 op
+  store2.reconcileTurns('topic-B', {
+    topic: { key: 'topic-B', kind: 'topic', title: 'B', state: '在做', tone: 'running', round: 1, updated_at: 1, queued_jobs: [] },
+    turns: [],
+    outbox: [{ op_id: 'op-drop-reload', kind: 'stop', state: 'done', message: '', created_at: now / 1000 }],
+  }, now + 3200);
+  assert.equal(draftStore.getDraft('topic-B'), '刷新前刚撤回的那句重要说明');
+  assert.equal(flushCount, 2);
+  assert.equal(store2.get('op-drop-reload'), undefined, '草稿落盘后已收敛的 queue_drop 正常回收');
+
+  // 接线守卫
+  const sendOpSrc = read('cv/sendOp.ts');
+  assert.match(sendOpSrc, /flushDoneQueueDropRecalls\(pendingOps,\s*\{\s*getDraft,\s*setDraft,\s*flushDrafts\s*\}\)/u);
+  assert.match(sendOpSrc, /export function attachQueueDropRecall/u);
+  const convSrc = read('cv/Conversation.tsx');
+  assert.match(convSrc, /attachQueueDropRecall\(opId,\s*hit\.text\)/u);
+  assert.match(convSrc, /if \(paneFocusedRef\.current && paneActiveRef\.current\)/u, '非焦点分屏收到撤回回执不抢焦点');
+});
+
+test('二轮补修 #6：附件放回超 9 个上限时返回超限数量、保留失败气泡并明确提示用户', () => {
+  const hex = (n) => n.toString(16).padStart(32, 'a');
+  const first7 = Array.from({ length: 7 }, (_, i) => hex(i + 1));
+  const initMerged = U.applyRestoreDraftAttachments([], { reuseImages: first7 }, { maxFiles: 9, now: 1000 });
+  assert.deepEqual(initMerged.result, { added: 7, skippedLimit: 0, skippedDuplicate: 0, skippedInvalid: 0 });
+  assert.equal(initMerged.items.length, 7);
+
+  // 再放回 4 个新有效项 + 1 个重复项 + 1 个非法 id：最多还能放 2 个，其余 2 个计入 skippedLimit
+  const nextMerged = U.applyRestoreDraftAttachments(
+    initMerged.items,
+    { reuseImages: [hex(1), 'not-a-hex-id', hex(8), hex(9), hex(10), hex(11)] },
+    { maxFiles: 9, now: 2000 },
+  );
+  assert.deepEqual(nextMerged.result, { added: 2, skippedLimit: 2, skippedDuplicate: 1, skippedInvalid: 1 });
+  assert.equal(nextMerged.items.length, 9);
+
+  // 失败气泡放回超限 -> 保留原失败气泡并生成显式提醒
+  const fbFailed = R.planRestoreAttachmentsFeedback(nextMerged.result, { maxFiles: 9, source: 'failed' });
+  assert.equal(fbFailed.keepFailedBubble, true);
+  assert.match(fbFailed.limitNotice ?? '', /最多 9 个附件.*已放回 2 个.*2 个未放入.*原失败消息已保留/u);
+
+  // 已满（added=0, skippedLimit=3）同样明确提示
+  const fbFull = R.planRestoreAttachmentsFeedback({ added: 0, skippedLimit: 3 }, { maxFiles: 9, source: 'stopped' });
+  assert.equal(fbFull.keepFailedBubble, false);
+  assert.match(fbFull.limitNotice ?? '', /已满（最多 9 个）.*3 个附件未能放回/u);
+
+  // 全部放回或仅去重不弹超限提醒、正常清掉失败气泡
+  assert.deepEqual(R.planRestoreAttachmentsFeedback({ added: 2, skippedLimit: 0 }, { maxFiles: 9, source: 'failed' }), {
+    keepFailedBubble: false,
+  });
+
+  const attSrc = read('cv/attachments.ts');
+  assert.match(attSrc, /applyRestoreDraftAttachments\(/u);
+  const convSrc = read('cv/Conversation.tsx');
+  assert.match(convSrc, /planRestoreAttachmentsFeedback\(restoreRes,/u);
+  assert.match(convSrc, /toast\.warning\(feedback\.limitNotice\)/u);
+  assert.match(convSrc, /draft\.source === 'failed' && draft\.pendingId && !keepFailedBubble/u);
+});
+
+test('二轮补修 #7：多图撤回缩略图按图片 id 精确映射（含 gone 过期图、多 owner 轮次与缺失本地图不串位）', () => {
+  // 1. localImagesOf 保留上传 id，不再硬编码空串
+  const locs = CS.localImagesOf([
+    { id: 'up-1', name: '1.png', mime: 'image/png', size: 10, src: 'blob:1', w: 100, h: 100 },
+    { id: 'up-2', name: '2.png', mime: 'image/png', size: 20, src: 'blob:2', w: 200, h: 200 },
+    { id: 'up-3', name: '3.png', mime: 'image/png', size: 30, src: 'blob:3', w: 300, h: 300 },
+  ]);
+  assert.deepEqual(locs.map((x) => x.id), ['up-1', 'up-2', 'up-3']);
+
+  // 2. bindLocalImagesToTurn 在回显时把本地临时图绑定到服务端内容哈希 id
+  const h1 = '11111111111111111111111111111111';
+  const h2 = '22222222222222222222222222222222';
+  const h3 = '33333333333333333333333333333333';
+  const h4 = '44444444444444444444444444444444';
+  const bound = CS.bindLocalImagesToTurn(locs, [
+    { id: h1, kind: 'sent' },
+    { id: h2, kind: 'sent' },
+    { id: h3, kind: 'sent' },
+    { id: '99999999999999999999999999999999', kind: 'shown' },
+  ]);
+  assert.deepEqual(bound.map((x) => [x.id, x.src]), [[h1, 'blob:1'], [h2, 'blob:2'], [h3, 'blob:3']]);
+
+  // 3. 首图 h1 已 gone，第二 owner 轮次带图 h4；撤回后 h2/h3/h4 缩略图一一对应，绝不前移错配到 blob:1
+  const turns = [
+    {
+      key: 't-img:1',
+      seq: 1,
+      role: 'owner',
+      status: 'done',
+      topic_key: 't-img',
+      body: '第一批图',
+      images: [
+        { id: h1, kind: 'sent', gone: true },
+        { id: h2, kind: 'sent' },
+        { id: h3, kind: 'sent' },
+      ],
+    },
+    {
+      key: 't-img:2',
+      seq: 2,
+      role: 'owner',
+      status: 'done',
+      topic_key: 't-img',
+      body: '第二批补图',
+      images: [{ id: h4, kind: 'sent' }],
+    },
+    { key: 't-img:3', seq: 3, role: 'agent', status: 'running', job_id: '880', topic_key: 't-img', body: '处理中' },
+  ];
+  const recalled = R.extractRecallFromRound(turns, 't-img', '880');
+  assert.ok(recalled);
+  assert.deepEqual(recalled.reuseImages, [h2, h3, h4]);
+
+  // 即使本地图保留的是旧临时 id，单轮内全长对齐也按含 gone 占位对齐不串位
+  const localByTurn = new Map([
+    ['t-img:1', locs],
+    ['t-img:2', [{ id: h4, src: 'blob:4' }]],
+  ]);
+  const srcMap = R.buildLocalImageSrcById(recalled.ownerImageMaps, (k) => localByTurn.get(k) ?? []);
+  assert.equal(srcMap[h1], undefined, '已过期 gone 图不进映射表');
+  assert.equal(srcMap[h2], 'blob:2');
+  assert.equal(srcMap[h3], 'blob:3');
+  assert.equal(srcMap[h4], 'blob:4');
+
+  const restored1 = U.applyRestoreDraftAttachments([], { reuseImages: recalled.reuseImages, localSrcById: srcMap }, { now: 1000 });
+  assert.deepEqual(
+    restored1.items.map((a) => [a.reuseId, a.thumb]),
+    [[h2, 'blob:2'], [h3, 'blob:3'], [h4, 'blob:4']],
+  );
+
+  // 4. 若 h2 缺本地缓存且仅 h3 有本地缓存，h2 的 thumb 保持 undefined（交给 ReuseThumbImg 按 id 拉），绝不盗用 h3 的图
+  const partialMap = R.buildLocalImageSrcById(recalled.ownerImageMaps, (k) => (
+    k === 't-img:1' ? [{ id: h3, src: 'blob:3' }] : []
+  ));
+  assert.equal(partialMap[h2], undefined);
+  assert.equal(partialMap[h3], 'blob:3');
+  const restored2 = U.applyRestoreDraftAttachments([], { reuseImages: [h2, h3], localSrcById: partialMap }, { now: 2000 });
+  assert.deepEqual(
+    restored2.items.map((a) => [a.reuseId, a.thumb]),
+    [[h2, undefined], [h3, 'blob:3']],
+  );
+
+  // ConvBits 与 attachments 接线守卫：不再存在按 idx 盲取 localSrcs[idx]
+  assert.match(read('cv/ConvBits.tsx'), /bindLocalImagesToTurn\(localImagesOf\(p\.files\), back\.images\)/u);
+  assert.doesNotMatch(read('cv/attachments.ts'), /localSrcs\[idx\]/u);
 });

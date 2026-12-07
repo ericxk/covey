@@ -39,13 +39,18 @@ import {
   MAX_SHARE_TURNS,
   buildForwardToLeadPayload,
   collectRoundImageIds,
+  composeShareMarkdown,
   defaultShareTitle,
   roundSelectionSignature,
+  roundsToBodyMarkdown,
   roundsToMarkdown,
   roundsToShareTurns,
   selectableLeadProjects,
+  shareMarkdownHeader,
   validateFeishuDoc,
+  validateFeishuDocPrepared,
   validateWebShare,
+  validateWebSharePrepared,
 } from '../client/src/cv/shareFormat.ts';
 
 const readCv = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
@@ -473,4 +478,77 @@ test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与
   assert.match(mdt, /useBackgroundInert\(true\)/u);
   assert.match(mdt, /<HScroll className="mdt-scroll"/u);
   assert.doesNotMatch(mdt, /useIsDesktop/u, '桌面与手机统一走 HScroll 透明渐隐与顶部轻工具条');
+});
+
+test('二轮补修 #8：分享弹窗标题打字不整份重算 Markdown/turns，增量字节校验与全量结果逐字节一致', () => {
+  const utf8Len = (s) => new TextEncoder().encode(s).length;
+  const bigRounds = Array.from({ length: 40 }, (_, i) => ({
+    key: `t:${i + 1}`,
+    seq: i + 1,
+    who: 'Claude Code',
+    owner: [{ key: `o:${i + 1}`, seq: i + 1, role: 'owner', status: 'done', body: `第 ${i + 1} 轮提问：${'排查细节'.repeat(80)}` }],
+    agent: { key: `a:${i + 1}`, seq: i + 1, role: 'agent', status: 'done', body: `第 ${i + 1} 轮回复：\n${'方案说明与日志输出。'.repeat(120)}` },
+  }));
+
+  const bodyMd = roundsToBodyMarkdown(bigRounds);
+  const bodyBytes = utf8Len(bodyMd);
+  const turns = roundsToShareTurns(bigRounds);
+  const turnsJsonBytes = utf8Len(JSON.stringify(turns));
+
+  // 1. 组合 Markdown 与全量 roundsToMarkdown 逐字一致，含空标题、中文标题、有无副标题、空轮次
+  for (const [title, subtitle, rounds] of [
+    ['排查结论与方案', 'T99', bigRounds.slice(0, 3)],
+    ['', '', bigRounds.slice(0, 2)],
+    ['只有标题没有副标题', '', bigRounds.slice(0, 1)],
+    ['空轮次测试', '子标题', []],
+  ]) {
+    const b = roundsToBodyMarkdown(rounds);
+    assert.equal(composeShareMarkdown(title, subtitle, b), roundsToMarkdown(title, subtitle, rounds));
+    assert.equal(
+      shareMarkdownHeader(title, subtitle).length + (b ? b.length + 3 : 1),
+      composeShareMarkdown(title, subtitle, b).length,
+    );
+    const fullDoc = validateFeishuDoc(roundsToMarkdown(title, subtitle, rounds));
+    const prepDoc = validateFeishuDocPrepared(title, subtitle, utf8Len(b), Boolean(b));
+    assert.deepEqual(prepDoc, fullDoc, `飞书文档预计算校验必须与全量逐字节一致（title=${title}）`);
+  }
+
+  // 2. 网页分享增量字节校验与全量 validateWebShare 逐字节一致（含不同 expiresAt、theme 与超限）
+  for (const cfg of [
+    { title: '正常中文标题', subtitle: '副标题', theme: 'light', expiresAt: 1_765_000_000 },
+    { title: '长期分享 "引号" \\转义', subtitle: '', theme: 'dark', expiresAt: null },
+    { title: '无过期参数', subtitle: undefined, theme: 'light', expiresAt: undefined },
+  ]) {
+    const fullWeb = validateWebShare({ ...cfg, turns });
+    const prepWeb = validateWebSharePrepared({ ...cfg, turnsCount: turns.length, turnsJsonBytes });
+    assert.deepEqual(prepWeb, fullWeb, `网页分享预计算校验必须与全量逐字节一致（title=${cfg.title}）`);
+  }
+
+  // 边界超限校验：飞书文档 > 200 KB、网页分享 > 50 条或 > 2 MB
+  const overDoc = validateFeishuDocPrepared('超限', '副标题', MAX_FEISHU_DOC_BYTES, true);
+  assert.equal(overDoc.ok, false);
+  assert.match(overDoc.error ?? '', /200 KB/u);
+  const overTurns = validateWebSharePrepared({ title: '多轮', turnsCount: MAX_SHARE_TURNS + 1, turnsJsonBytes: 100, theme: 'light' });
+  assert.equal(overTurns.ok, false);
+  assert.match(overTurns.error ?? '', /50 条/u);
+  const overBytes = validateWebSharePrepared({ title: '超大', turnsCount: 2, turnsJsonBytes: MAX_SHARE_PAYLOAD_BYTES, theme: 'light' });
+  assert.equal(overBytes.ok, false);
+  assert.match(overBytes.error ?? '', /2 MB/u);
+
+  // 3. 性能回归：在 40 轮大对话下连续修改 200 次标题仅做 O(1) 标题开销（< 50ms）
+  const t0 = performance.now();
+  for (let i = 0; i < 200; i += 1) {
+    const t = `修改标题第 ${i} 次`;
+    validateFeishuDocPrepared(t, '副标题', bodyBytes, Boolean(bodyMd));
+    validateWebSharePrepared({ title: t, subtitle: '副标题', turnsCount: turns.length, turnsJsonBytes, theme: 'light', expiresAt: 1_765_000_000 });
+  }
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 50, `200 次标题增量校验耗时 ${elapsed.toFixed(1)}ms，应远低于 50ms`);
+
+  // 4. ShareModal 接线守卫：正文与 turns 按 selectedRounds 缓存，预览字节校验吃 debouncedTitle 而非逐字重算整份 markdown
+  const share = readCv('ShareModal.tsx');
+  assert.match(share, /roundsToBodyMarkdown\(selectedRounds\)/u);
+  assert.match(share, /validateFeishuDocPrepared\(debouncedTitle,/u);
+  assert.match(share, /validateWebSharePrepared\(\{\s*title:\s*debouncedTitle,/u);
+  assert.doesNotMatch(share, /useMemo\(\(\) => roundsToMarkdown\(/u, '禁止把全量 roundsToMarkdown 绑在随 title 抖动的 useMemo 上');
 });

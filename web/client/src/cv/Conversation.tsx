@@ -4,6 +4,7 @@ import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef }
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, OutboxView, QueuedJobView, QuestionView, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
+import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
@@ -11,7 +12,7 @@ import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, type PendingOp } from '../data/pendingOps';
 import { seenToken } from '../data/topicSeen';
-import { sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
+import { attachQueueDropRecall, sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
 import { addPending, getDraft, getLocalImages, getPending, markSeenSent, patchPending, removePending, setDraft, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { afterSend } from '@client/src/lib/idle';
 import { ageMs, dateDividerLabel, dayKey, errorText, loadErrorText } from './format';
@@ -42,6 +43,7 @@ import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
 import { localImage, restoreDraftAttachments } from './attachments';
 import {
   advanceDoubleEsc,
+  buildLocalImageSrcById,
   buildResendPlan,
   decideQueuedRecallOutcome,
   decideStopAndRecallOutcome,
@@ -50,6 +52,7 @@ import {
   extractRecallFromRound,
   mergeRecallIntoDraft,
   pickUpArrowRecall,
+  planRestoreAttachmentsFeedback,
   restorePendingDraftText,
   type RecallDraft,
 } from './recallState';
@@ -281,6 +284,10 @@ export const Conversation: React.FC<{
   });
   const pageVisible: boolean = usePageVisible();
   const paneFocused: boolean = usePaneFocused();
+  const paneFocusedRef = useRef<boolean>(paneFocused);
+  paneFocusedRef.current = paneFocused;
+  const paneActiveRef = useRef<boolean>(paneActive);
+  paneActiveRef.current = paneActive;
   const paneRoot = usePaneRootRef();
   const seenSig: string = topic ? seenToken(topic) : '';
   const topicUnread: boolean = Boolean(topicView?.unreadResult);
@@ -403,22 +410,24 @@ export const Conversation: React.FC<{
       else setDraft(topicKey, merged);
       onText(merged);
     }
-    const localImgs = (draft.ownerTurnKeys ?? []).flatMap((k: string) => getLocalImages(k));
-    const localSrcs: string[] = localImgs.map((img) => img.src).filter(Boolean);
-    const localSrcById: Record<string, string> = {};
-    for (const img of localImgs) {
-      const id: string = img.id.trim().toLowerCase();
-      if (id && img.src) localSrcById[id] = img.src;
-    }
+    const localSrcById: Record<string, string> = buildLocalImageSrcById(draft.ownerImageMaps, getLocalImages);
+    let keepFailedBubble = false;
     if (draft.files?.length || draft.reuseImages?.length) {
-      restoreDraftAttachments(topicKey, {
+      const restoreRes = restoreDraftAttachments(topicKey, {
         files: draft.files,
         reuseImages: draft.reuseImages,
-        localSrcs,
         localSrcById,
       });
+      const feedback = planRestoreAttachmentsFeedback(restoreRes, {
+        maxFiles: UPLOAD_MAX_FILES,
+        source: draft.source,
+      });
+      keepFailedBubble = feedback.keepFailedBubble;
+      if (feedback.limitNotice) {
+        toast.warning(feedback.limitNotice);
+      }
     }
-    if (draft.source === 'failed' && draft.pendingId) {
+    if (draft.source === 'failed' && draft.pendingId && !keepFailedBubble) {
       removePending(topicKey, [draft.pendingId]);
     }
     if (opts.warnFiles && draft.hadFiles) {
@@ -494,9 +503,7 @@ export const Conversation: React.FC<{
       recallRef.current.stopAndRecall();
     };
     window.addEventListener('keydown', onWinKeyDown);
-    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return () => {
+    return () => {
       window.removeEventListener('keydown', onWinKeyDown);
     };
   }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
@@ -514,9 +521,7 @@ export const Conversation: React.FC<{
     const t: SnapshotTopic | undefined = turnTopic(key);
     if (room?.lead || !isLeadTopic(t) || !t?.project_key) return undefined;
     const to: string = `/projects/${encodeURIComponent(t.project_key)}/chat?switch=1`;
-    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return () => { void nav(to); };
+    return () => { void nav(to); };
   };
 
   const shareData = useMemo(() => {
@@ -581,9 +586,7 @@ export const Conversation: React.FC<{
       { root, threshold: 0 },
     );
     io.observe(target);
-    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return () => io.disconnect();
+    return () => io.disconnect();
   }, [room?.lead, askMounted, hold, paneActive, leadAskKey]);
 
   const prevInviteRef = useRef<number>(inviteSignal);
@@ -599,9 +602,7 @@ export const Conversation: React.FC<{
   const stableReplyCollab = useCallback((t: RoomTurn, c: CollabView | undefined): void => actRef.current.replyCollab(t, c), []);
 
   if (isError && !data) {
-    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return (
+    return (
       <div className="conv" style={{ placeItems: 'center', display: 'grid', textAlign: 'center' }}>
         <div>
           <p style={{ color: 'var(--t2)', margin: '0 0 4px' }}>这个话题的对话没读到：{loadErrorText(error)}。</p>
@@ -722,23 +723,34 @@ export const Conversation: React.FC<{
       if (!canWithdrawQueued || recallingQueueJobsRef.current.has(hit.jobId)) return false;
       const originTopic: string = topicKey;
       const jobId: string = hit.jobId;
+      const opId: string = newOpId();
       recallingQueueJobsRef.current.add(jobId);
-      void sendOp(
+      const req = sendOp(
         {
-          op_id: newOpId(),
+          op_id: opId,
           kind: 'stop',
-          topic_key: topicKey,
+          topic_key: originTopic,
           payload: { job_id: jobId, ...(room?.lead ? { room: true } : {}) } satisfies StopPayload,
         },
         qc,
-      ).then((r: OpResult) => {
+      );
+      attachQueueDropRecall(opId, hit.text);
+      void req.then((r: OpResult) => {
         recallingQueueJobsRef.current.delete(jobId);
-        if (!mountedRef.current || topicKeyRef.current !== originTopic) return;
         const decision = decideQueuedRecallOutcome(r.phase, r.message);
         if (decision.shouldFill) {
-          fillRecallToComposer(hit);
+          // 无论当前是否仍在原话题，done 时已由 sendOp 订阅统一将原文幂等写入原话题草稿并落盘
+          if (mountedRef.current && topicKeyRef.current === originTopic) {
+            const latestDraft: string = getDraft(originTopic);
+            if (input.current) input.current.setValue(latestDraft);
+            onText(latestDraft);
+            if (paneFocusedRef.current && paneActiveRef.current) {
+              window.requestAnimationFrame(() => input.current?.focus());
+            }
+          }
           return;
         }
+        if (!mountedRef.current || topicKeyRef.current !== originTopic) return;
         if (decision.toastKind === 'error' && decision.notice) {
           toast.error(opWords('unsent', decision.notice));
         } else if (decision.toastKind === 'message' && decision.notice) {
@@ -859,9 +871,7 @@ export const Conversation: React.FC<{
 
             // 分支 1：单条动作行
             if (row.kind === 'act') {
-              const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return (
+              return (
                 <React.Fragment key={row.key}>
                   {daySep}
                   {line}
@@ -887,9 +897,7 @@ export const Conversation: React.FC<{
 
             // 分支 2：动态组（相邻 >=2 条非对话动态自动并组，点开原地展开）
             if (row.kind === 'cluster') {
-              const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return (
+              return (
                 <React.Fragment key={row.key}>
                   {daySep}
                   {line}
@@ -923,9 +931,7 @@ export const Conversation: React.FC<{
             const plainStoppedRecall: RecallDraft | null = !readonly && !room && mode !== 'topic' && isManualStoppedTurn(g.agent?.status)
               ? extractRecallFromOwners(g.owner)
               : null;
-            const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return (
+            return (
               <React.Fragment key={row.key}>
                 {daySep}
                 {mode === 'topic' ? (
@@ -976,9 +982,7 @@ export const Conversation: React.FC<{
                       const roomStoppedRecall: RecallDraft | null = !readonly && sameRoomTopic && isManualStoppedTurn(ag.status)
                         ? extractRecallFromOwners(g.owner)
                         : null;
-                      const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
-
-  return (
+                      return (
                         <AgentTurn
                           turn={ag}
                           hl={isHlMatch(hl, rt)}

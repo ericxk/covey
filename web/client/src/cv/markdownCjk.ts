@@ -116,15 +116,16 @@ export function scanInlineCodeSpan(str: string, start: number): { end: number; c
 
 const BLOCK_PREFIX_RE = /^(?:[ \t]*(?:>(?:[ \t]+|$)|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))*/u;
 const HTML_ENTITY_AFTER_AMP_RE = /^(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#x[0-9a-fA-F]{1,6});/u;
+const HTML_OPEN_AFTER_LT_RE = /^[A-Za-z/!?]/u;
 const HTML_TAG_OR_AUTOLINK_RE =
-  /^&lt;(?:\/?[A-Za-z][A-Za-z0-9-]*(?:(?:\s[^&\n<>]*)?\/?(?:&gt;|>))|!--[\s\S]*?--(?:&gt;|>)|![A-Z][^\n<>]*(?:&gt;|>)|\?[\s\S]*?\?(?:&gt;|>)|[A-Za-z][A-Za-z0-9+.-]*:[^\s<>]*?(?:&gt;|>)|[^\s<>@]+@[^\s<>@]+(?:&gt;|>))/u;
+  /^&lt;(?:\/?[A-Za-z][A-Za-z0-9-]*(?:(?:\s(?:[^&\n<>]|&(?!gt;|lt;))*)?\/?(?:&gt;|>))|![A-Z][^\n<>]*(?:&gt;|>)|[A-Za-z][A-Za-z0-9+.-]*:[^\s<>]*?(?:&gt;|>)|[^\s<>@]+@[^\s<>@]+(?:&gt;|>))/u;
 
 /**
  * 清理编辑器序列化出的 Markdown（发出去、存草稿都用这份）：
  * - 围栏代码块（含嵌套列表与引用内缩进围栏）与行内代码原样保留；
  * - 合并多余空行、去尾部空行、清理词中多余下划线转义；
  * - 单遍反解非代码区的 HTML 实体：保护块首/列表项首 &gt;（防误变引用块）、保护后接实体名的 &amp;（防改写字面 &lt;/&copy;/&#60;）、
- *   保护形如 HTML 标签/自动链接的 &lt;...&gt;（防往返被当标签吞掉）。
+ *   保护形如 HTML 标签/自动链接的 &lt;...&gt;（允许属性含 &amp;），并对紧跟字母或 /!? 的 &lt; 保留转义（防段首不完整 HTML 吞后续段落）。
  */
 export function tidyMarkdown(md: string): string {
   const cleanPlainChunk = (chunk: string, lineStart: boolean): string => {
@@ -140,19 +141,54 @@ export function tidyMarkdown(md: string): string {
     const protectedGtOffsets = new Set<number>();
     if (protectedBlockGtOffset >= 0) protectedGtOffsets.add(protectedBlockGtOffset);
 
-    let searchAt = 0;
-    while (searchAt < s.length) {
-      const ltIdx: number = s.indexOf('&lt;', searchAt);
-      if (ltIdx < 0) break;
-      const m: RegExpExecArray | null = HTML_TAG_OR_AUTOLINK_RE.exec(s.slice(ltIdx));
-      if (m) {
-        protectedLtOffsets.add(ltIdx);
-        if (m[0].endsWith('&gt;')) {
-          protectedGtOffsets.add(ltIdx + m[0].length - 4);
+    const hasGt: boolean = s.includes('&gt;') || s.includes('>');
+    if (hasGt) {
+      let searchAt = 0;
+      const lastCommentClose: number = Math.max(s.lastIndexOf('--&gt;'), s.lastIndexOf('-->'));
+      const lastPiClose: number = Math.max(s.lastIndexOf('?&gt;'), s.lastIndexOf('?>'));
+      while (searchAt < s.length) {
+        const ltIdx: number = s.indexOf('&lt;', searchAt);
+        if (ltIdx < 0) break;
+        if (s.startsWith('&lt;!--', ltIdx) && ltIdx < lastCommentClose) {
+          const endEnt: number = s.indexOf('--&gt;', ltIdx + 7);
+          const endRaw: number = s.indexOf('-->', ltIdx + 7);
+          const endAt: number = endEnt >= 0 && (endRaw < 0 || endEnt < endRaw) ? endEnt : endRaw;
+          if (endAt >= 0) {
+            protectedLtOffsets.add(ltIdx);
+            if (endAt === endEnt) {
+              protectedGtOffsets.add(endAt + 2);
+              searchAt = endAt + 6;
+            } else {
+              searchAt = endAt + 3;
+            }
+            continue;
+          }
         }
-        searchAt = ltIdx + m[0].length;
-      } else {
-        searchAt = ltIdx + 4;
+        if (s.startsWith('&lt;?', ltIdx) && ltIdx < lastPiClose) {
+          const endEnt: number = s.indexOf('?&gt;', ltIdx + 5);
+          const endRaw: number = s.indexOf('?>', ltIdx + 5);
+          const endAt: number = endEnt >= 0 && (endRaw < 0 || endEnt < endRaw) ? endEnt : endRaw;
+          if (endAt >= 0) {
+            protectedLtOffsets.add(ltIdx);
+            if (endAt === endEnt) {
+              protectedGtOffsets.add(endAt + 1);
+              searchAt = endAt + 5;
+            } else {
+              searchAt = endAt + 2;
+            }
+            continue;
+          }
+        }
+        const m: RegExpExecArray | null = HTML_TAG_OR_AUTOLINK_RE.exec(s.slice(ltIdx));
+        if (m) {
+          protectedLtOffsets.add(ltIdx);
+          if (m[0].endsWith('&gt;')) {
+            protectedGtOffsets.add(ltIdx + m[0].length - 4);
+          }
+          searchAt = ltIdx + m[0].length;
+        } else {
+          searchAt = ltIdx + 4;
+        }
       }
     }
 
@@ -161,7 +197,8 @@ export function tidyMarkdown(md: string): string {
         return protectedGtOffsets.has(offset) ? match : '>';
       }
       if (name === 'lt') {
-        return protectedLtOffsets.has(offset) ? match : '<';
+        const after: string = full.slice(offset + match.length);
+        return protectedLtOffsets.has(offset) || HTML_OPEN_AFTER_LT_RE.test(after) ? match : '<';
       }
       const after: string = full.slice(offset + match.length);
       return HTML_ENTITY_AFTER_AMP_RE.test(after) ? match : '&';
@@ -633,9 +670,15 @@ export function stripSentinelFromTiptapDoc<T>(doc: T, sentinel: string): T {
 }
 
 const TABLE_SEP_LINE_RE = /^ {0,3}\|?\s*:?-{3,}:?\s*(?:\|\s*:?-{3,}:?\s*)+\|?\s*$/u;
-const SHELL_CMD_LINE_RE = /^(?:export|set|unset|alias|source|cd|ls|cp|mv|rm|mkdir|chmod|chown|cat|echo|printf|grep|rg|sed|awk|find|curl|wget|git|npm|npx|pnpm|yarn|node|python3?|pip3?|uv|pytest|make|cmake|cargo|go|docker|kubectl|helm|ssh|scp|rsync|sudo|env|bash|sh|zsh|systemctl|launchctl|brew|apt|yum)\b/u;
+const SHELL_STRONG_CMD_RE = /^(?:export|unset|alias|source|cd|ls|cp|mv|rm|mkdir|chmod|chown|echo|printf|grep|rg|sed|awk|curl|wget|git|npm|npx|pnpm|yarn|node|python3?|pip3?|uv|pytest|cmake|cargo|docker|kubectl|helm|ssh|scp|rsync|sudo|bash|sh|zsh|systemctl|launchctl|brew|apt|yum)\b/u;
+const SHELL_GO_CMD_RE = /^go\s+(?:build|test|run|mod|get|fmt|vet|install|env|version|work|doc|clean|generate|list)\b/u;
+const SHELL_MAKE_CMD_RE = /^make(?:\s+(?:-[A-Za-z]|[A-Za-z_][A-Za-z0-9_]*=|(?:all|build|test|clean|install|check|dist|release|lint|fmt)(?:\s|$)))/u;
+const SHELL_AMBIGUOUS_CMD_RE = /^(?:set|find|cat|env)\s+(?:-[A-Za-z]|\/|\.\.?\/|\$)/u;
 const SHELL_CLI_ARG_RE = /^[a-z][\w./-]*(?:\s+(?:--?[A-Za-z0-9][\w=-]*|[A-Za-z0-9_./:@=-]+))+/u;
-const LOG_PREFIX_RE = /^(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}|\[(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\]|(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL)\b)/iu;
+const LOG_PREFIX_RE = /^(?:\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\s+(?:\[?(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\]?\b|[\w./-]+:)|\[(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)\]|(?:DEBUG|INFO|WARN|WARNING|ERROR|FATAL|TRACE)(?:\s|:))/u;
+const TOP_LIST_LINE_RE = /^ {0,3}(?:[-*+]|\d{1,3}[.)]) {1,3}\S/u;
+const NESTED_LIST_LINE_RE = /^ {2,8}(?:[-*+]|\d{1,3}[.)]) {1,3}\S/u;
+const STRONG_INLINE_MD_RE = /\*\*(?!\s)[^*\n]+(?<!\s)\*\*|\[[^\]\n]+\]\((?:https?:\/\/|\/|covey-mention:)[^)\s]+\)/u;
 
 function hasGfmTable(lines: readonly string[]): boolean {
   for (let i = 1; i < lines.length; i += 1) {
@@ -653,14 +696,18 @@ function hasGfmTable(lines: readonly string[]): boolean {
 function looksLikeShellLine(line: string): boolean {
   const t: string = line.trim();
   if (!t || t.startsWith('#')) return false;
-  if (SHELL_CMD_LINE_RE.test(t)) return true;
+  if (SHELL_STRONG_CMD_RE.test(t) || SHELL_GO_CMD_RE.test(t) || SHELL_MAKE_CMD_RE.test(t) || SHELL_AMBIGUOUS_CMD_RE.test(t)) {
+    return true;
+  }
   if (/^[A-Z_][A-Z0-9_]*=\S/u.test(t)) return true;
   if (/^\$ /u.test(t)) return true;
-  if (SHELL_CLI_ARG_RE.test(t) && (t.includes(' --') || t.includes(' -') || t.includes('/') || t.includes(' | '))) return true;
+  if (SHELL_CLI_ARG_RE.test(t) && (t.includes(' --') || / -[A-Za-z]/u.test(t) || t.includes(' | ') || t.includes(' && '))) {
+    return true;
+  }
   return false;
 }
 
-function looksLikeNonMarkdownCodeOrTerminal(sample: string, lines: readonly string[]): boolean {
+function looksLikeHardCodeShell(sample: string, lines: readonly string[]): boolean {
   // 1. Git diff / patch
   if (/^(?:diff --git |@@ -\d|--- [a-z]\/|\+\+\+ [a-z]\/|index [0-9a-f]{7,}\.\.[0-9a-f]{7,})/mu.test(sample)) {
     return true;
@@ -673,15 +720,29 @@ function looksLikeNonMarkdownCodeOrTerminal(sample: string, lines: readonly stri
   if (/^#!/u.test(sample)) return true;
   if (/^\/\*\*?/u.test(sample)) return true;
   if (sample.includes('/*') && sample.includes('*/') && /^\s*\*\s+@\w+/mu.test(sample)) return true;
+  return false;
+}
 
-  // 3. YAML / 缩进配置（顶层 key: 搭配缩进 - key: 或深层嵌套 key: val）
+function looksLikeSoftNonMarkdown(sample: string, lines: readonly string[]): boolean {
+  // 3. YAML / 缩进配置（需顶层 key: 且有至少 2 行缩进 YAML 项或两层嵌套 key:，且不含成对粗体/Markdown 链接）
   const hasTopYamlKey: boolean = lines.some((l: string) => /^[A-Za-z_][\w.-]*:\s*$/u.test(l));
-  if (hasTopYamlKey) {
-    const hasNestedYaml: boolean = lines.some((l: string) => /^(?: {2,}|\t)(?:-\s+[A-Za-z_][\w.-]*:| {2,}[A-Za-z_][\w.-]*:\s*\S)/u.test(l));
-    if (hasNestedYaml) return true;
+  if (hasTopYamlKey && !STRONG_INLINE_MD_RE.test(sample)) {
+    let nestedYamlLines = 0;
+    let hasDeepYamlKey = false;
+    for (const l of lines) {
+      if (/^(?: {2,}|\t)(?:-\s+(?:[A-Za-z_][\w.-]*:|["'\w])|[A-Za-z_][\w.-]*:\s*(?:\S|$))/u.test(l)) {
+        nestedYamlLines += 1;
+      }
+      if (/^(?: {4,}|\t{2,})[A-Za-z_][\w.-]*:\s*\S/u.test(l)) {
+        hasDeepYamlKey = true;
+      }
+    }
+    if (nestedYamlLines >= 2 && (hasDeepYamlKey || lines.some((l: string) => /^(?: {2,}|\t)-\s+[A-Za-z_][\w.-]*:/u.test(l)))) {
+      return true;
+    }
   }
 
-  // 4. 多行日志流（时间戳或 [INFO]/[WARN]/[ERROR] 前缀）
+  // 4. 多行日志流（严格大写级别或带秒级时间戳+日志级别，不误伤普通首字母大写说明或更新记录）
   if (lines.length >= 2) {
     let logHits = 0;
     for (const l of lines) {
@@ -692,12 +753,24 @@ function looksLikeNonMarkdownCodeOrTerminal(sample: string, lines: readonly stri
     }
   }
 
-  // 5. 多行 4 空格/Tab 缩进代码或堆栈（不含表格/多级标题/任务清单）
+  // 5. 多行 4 空格/Tab 缩进代码或堆栈（跳过紧跟列表项的 4 空格嵌套列表与列表续段）
   let deepIndented = 0;
+  let inListContext = false;
   for (const l of lines) {
-    if (/^(?: {4,}|\t)\S/u.test(l)) deepIndented += 1;
+    if (!l.trim()) continue;
+    if (TOP_LIST_LINE_RE.test(l) && !/^\s*\*\s+@\w+/u.test(l)) {
+      inListContext = true;
+      continue;
+    }
+    if (/^(?: {4,}|\t)\S/u.test(l)) {
+      if (!inListContext) deepIndented += 1;
+      continue;
+    }
+    if (!/^ {1,3}\S/u.test(l)) {
+      inListContext = false;
+    }
   }
-  if (deepIndented >= 2 && !hasGfmTable(lines) && !/^ {0,3}#{2,6} {1,3}\S/mu.test(sample) && !/^ {0,3}[-*+] {1,3}\[[ xX]\] \S/mu.test(sample)) {
+  if (deepIndented >= 2) {
     return true;
   }
 
@@ -706,29 +779,36 @@ function looksLikeNonMarkdownCodeOrTerminal(sample: string, lines: readonly stri
 
 /**
  * 判断纯文本粘贴内容是否明显包含 Markdown 结构或行内语法，决定富文本输入框是否按 Markdown 解析粘贴：
- * - 先线性排除 git diff、YAML、Javadoc、shell 注释脚本、多行日志与深缩进代码，避免误把终端内容转坏；
- * - 线性扫描表格分隔行与有限行窗口，避免超长文本卡顿。
+ * - 先线性排除 git diff、Javadoc、shebang，再优先识别强 Markdown 结构（围栏、表格、2–6 级标题、任务清单）；
+ * - 列表上下文内的 4 空格嵌套列表与续段不被当成缩进代码误排除；
+ * - 线性扫描首尾空行、表格分隔行与有限行窗口，避免超长文本卡顿。
  */
 export function looksLikeMarkdown(raw: string): boolean {
   if (!raw || raw.length > MAX_PASTE_MD_CHARS) return false;
-  const text: string = raw.replace(/\r\n?/gu, '\n').replace(/^(?:[ \t]*\n)+|(?:\n[ \t]*)+$/gu, '');
-  if (!text.trim()) return false;
-  const allLines: string[] = text.split('\n');
+  const rawLines: string[] = raw.replace(/\r\n?/gu, '\n').split('\n');
+  let startLine = 0;
+  while (startLine < rawLines.length && !rawLines[startLine].trim()) startLine += 1;
+  let endLine: number = rawLines.length - 1;
+  while (endLine >= startLine && !rawLines[endLine].trim()) endLine -= 1;
+  if (startLine > endLine) return false;
+  const allLines: string[] = rawLines.slice(startLine, endLine + 1);
   const lines: string[] = allLines.length > MAX_PASTE_SCAN_LINES ? allLines.slice(0, MAX_PASTE_SCAN_LINES) : allLines;
-  const sample: string = lines.length === allLines.length ? text : lines.join('\n');
+  const sample: string = lines.join('\n');
 
   // 明确围栏代码块直接按 Markdown 解析
   if (/^ {0,3}(?:```|~~~)/mu.test(sample)) return true;
 
-  // 非围栏代码块时，先排除终端/代码/diff/YAML/日志
-  if (looksLikeNonMarkdownCodeOrTerminal(sample, lines)) return false;
+  // 硬排除：git diff / patch、shebang、Javadoc 块注释
+  if (looksLikeHardCodeShell(sample, lines)) return false;
 
-  // GFM 表格（线性扫描，杜绝回溯）
+  // 强 Markdown 结构特征优先于 YAML / 日志 / 缩进代码启发式
   if (hasGfmTable(lines)) return true;
-  // 勾选清单
   if (/^ {0,3}[-*+] {1,3}\[[ xX]\] \S/mu.test(sample)) return true;
-  // 2–6 级标题
   if (/^ {0,3}#{2,6} {1,3}\S/mu.test(sample)) return true;
+
+  // 软排除：YAML 配置、多行日志流与非列表上下文的深缩进代码
+  if (looksLikeSoftNonMarkdown(sample, lines)) return false;
+
   // 1 级标题：排除 `# 注释\n命令行` 形态的 shell 脚本
   for (let i = 0; i < lines.length; i += 1) {
     if (/^ {0,3}# {1,3}\S/u.test(lines[i])) {
@@ -744,11 +824,22 @@ export function looksLikeMarkdown(raw: string): boolean {
   }
   // 引用块
   if (/^ {0,3}> {1,3}\S/mu.test(sample)) return true;
-  // 多行列表（要求标记后 1–3 个空格，排除 diff/代码缩进）
+  // 多行列表（支持顶层列表与其后 2–8 空格缩进嵌套子列表）
   if (lines.length >= 2) {
-    const isListLine = (l: string): boolean => /^ {0,3}(?:[-*+]|\d{1,3}\.) {1,3}\S/u.test(l) && !/^\s*\*\s+@\w+/u.test(l);
-    const listLines: number = lines.filter(isListLine).length;
-    if (listLines >= 2 || (listLines >= 1 && isListLine(lines[0]))) return true;
+    const isTopList = (l: string): boolean => TOP_LIST_LINE_RE.test(l) && !/^\s*\*\s+@\w+/u.test(l);
+    let listLines = 0;
+    let inList = false;
+    for (const l of lines) {
+      if (isTopList(l)) {
+        listLines += 1;
+        inList = true;
+      } else if (inList && NESTED_LIST_LINE_RE.test(l) && !/^\s*\*\s+@\w+/u.test(l)) {
+        listLines += 1;
+      } else if (l.trim() && !/^(?: {2,}|\t)\S/u.test(l)) {
+        inList = false;
+      }
+    }
+    if (listLines >= 2 || (listLines >= 1 && isTopList(lines[0]))) return true;
     if (lines.some((l: string) => /^ {0,3}(?:---+|\*\*\*+|___+)\s*$/u.test(l))) return true;
   }
   // 常见行内语法（跳过超长单行防止正则回溯）

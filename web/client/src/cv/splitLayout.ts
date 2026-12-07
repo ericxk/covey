@@ -1608,4 +1608,14 @@ export function paneMoreCapabilities(input: PaneMoreCapsInput): PaneMoreCaps {
   return { showButton: items.length > 0, items };
 }
 
+/** 计算角色为 menu 的浮层菜单键盘漫游目标索引（支持 ArrowDown / ArrowUp / Home / End 循环切换） */
+export function nextMenuFocusIndex(current: number, count: number, key: string): number | null {
+  if (count <= 0) return null;
+  if (key === 'ArrowDown') return current < 0 ? 0 : (current + 1) % count;
+  if (key === 'ArrowUp') return current <= 0 ? count - 1 : current - 1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return count - 1;
+  return null;
+}
+
 export { parseWorkRoute };

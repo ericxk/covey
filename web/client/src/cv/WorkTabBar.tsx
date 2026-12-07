@@ -21,6 +21,7 @@ import {
   closeRightWorkTabs,
   closeWorkTab,
   isEditableElement,
+  isInModalOverlay,
   isMacPlatform,
   isSettingsPath,
   isTabHintTrigger,
@@ -208,7 +209,8 @@ export const WorkTabBar: React.FC = () => {
         return;
       }
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
-      if (editing) {
+      const inOverlay: boolean = isInModalOverlay(e.target, document) || isInModalOverlay(document.activeElement);
+      if (editing || inOverlay) {
         setAltHeld(false);
         return;
       }
@@ -240,10 +242,12 @@ export const WorkTabBar: React.FC = () => {
     setAltHeld(false);
   }, [loc.pathname]);
 
-  // 类浏览器快捷键与分屏快捷键（全部基于物理键码；Option+W 在输入框聚焦时也关闭当前工作签，其余组合保持输入框与组字态豁免）
+  // 类浏览器快捷键与分屏快捷键（全部基于物理键码；Option+W 在普通输入框聚焦时关闭当前工作签，但弹层/模态框内一律豁免防误关底层签）
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
+      const inOverlay: boolean = isInModalOverlay(e.target, document) || isInModalOverlay(document.activeElement);
+      if (inOverlay) return;
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
       const splitAct = matchSplitShortcut(e, editing, mac);
       const canSplitHere: boolean = isSplittableRoute(loc.pathname) && (viewportWidth <= 0 || viewportWidth >= MIN_SPLIT_VIEWPORT_W);
@@ -297,7 +301,7 @@ export const WorkTabBar: React.FC = () => {
         focusedPaneId: split.focusedPaneId,
         targetPaneId,
       });
-      const act = matchTabShortcut(e, tabs, shortcutActiveId, mac, editing);
+      const act = matchTabShortcut(e, tabs, shortcutActiveId, mac, editing, inOverlay);
       if (!act) return;
       e.preventDefault();
       if (act.type === 'close' && editing) e.stopPropagation();

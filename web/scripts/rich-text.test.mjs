@@ -12,6 +12,7 @@ import {
   stripSentinelFromTiptapDoc,
   tidyMarkdown,
 } from '../client/src/cv/markdownCjk.ts';
+import { applyMarkdownPaste, revertMarkdownPasteToPlain } from '../client/src/cv/richPaste.ts';
 
 const src = readFileSync(new URL('../client/src/cv/RichText.tsx', import.meta.url), 'utf8');
 
@@ -327,4 +328,192 @@ test('连续快速发送走命令式 clear/setValue：同步清空并取消 150m
   assert.match(conv, /input\.current\.setValue\(text\)/u, '排队草稿填入输入框走命令通道');
   const route = readFileSync(new URL('../client/src/cv/useConvRoute.tsx', import.meta.url), 'utf8');
   assert.match(route, /input\.current\.setValue\(v\)/u, '移出点名胶囊改写输入框走命令通道');
+});
+
+test('二轮补修 #9：tidyMarkdown 保护段首不完整 HTML 开头与含 & 的标签属性，后续段落不被吞为原样 HTML 块', async () => {
+  const { unified } = await import('unified');
+  const { default: remarkParse } = await import('remark-parse');
+  const { default: remarkGfm } = await import('remark-gfm');
+  const proc = unified().use(remarkParse).use(remarkGfm);
+
+  const textOf = (n) => n.value ?? (n.children || []).map(textOf).join('');
+  const collectType = (n, type, out = []) => {
+    if (n.type === type) out.push(textOf(n));
+    for (const c of n.children || []) collectType(c, type, out);
+    return out;
+  };
+
+  const openers = [
+    '&lt;script type="text/javascript"\n\n后续**粗**',
+    '&lt;!-- 未闭合注释\n\n后续**粗**',
+    '&lt;?php echo 1\n\n后续**粗**',
+    '&lt;!DOCTYPE html\n\n后续**粗**',
+    '&lt;div class="card"\n\n后续**粗**',
+    '&lt;p 没闭合的段落标签\n\n后续**粗**',
+    '- &lt;script src="a.js"\n\n后续**粗**',
+  ];
+  for (const raw of openers) {
+    const out = tidyMarkdown(raw);
+    assert.ok(out.includes('&lt;'), `不完整 HTML 开头必须保留 &lt; 转义：${out}`);
+    const ast = proc.parse(out);
+    assert.deepEqual(collectType(ast, 'html'), [], `不得在 remark AST 中生成 raw html 块：${out}`);
+    assert.deepEqual(collectType(ast, 'strong'), ['粗'], `后续段落 **粗** 必须正常解析为加粗：${out}`);
+  }
+
+  // 含 & 的链接标签属性同样保护 &lt; 不变成 raw html
+  const hrefTag = tidyMarkdown('&lt;a href="/x?a=1&amp;b=2"&gt;点我&lt;/a&gt;\n\n后一句**重点**');
+  assert.ok(hrefTag.startsWith('&lt;a '), `含 & 的标签开头须保留 &lt; 转义：${hrefTag}`);
+  const hrefAst = proc.parse(hrefTag);
+  assert.deepEqual(collectType(hrefAst, 'html'), []);
+  assert.deepEqual(collectType(hrefAst, 'strong'), ['重点']);
+
+  // 合法比较符与算式不受影响
+  assert.equal(tidyMarkdown('x &lt; 10 &amp;&amp; y &gt;= 0 且延迟 &lt; 5ms'), 'x < 10 && y >= 0 且延迟 < 5ms');
+
+  // 对抗输入：一万个未闭合 <!-- 保持线性耗时
+  const t0 = performance.now();
+  const stress = tidyMarkdown('&lt;!-- '.repeat(10_000));
+  const elapsed = performance.now() - t0;
+  assert.ok(stress.startsWith('&lt;!-- '));
+  assert.ok(elapsed < 100, `10000 个未闭合注释耗时 ${elapsed.toFixed(1)}ms，超过 100ms 预算`);
+});
+
+test('二轮补修 #10A：RichText 粘贴 Markdown 前切断历史分组，「改为纯文本」只还原本次粘贴绝不吞掉 500ms 内刚打的字', async () => {
+  const { Schema } = await import('@tiptap/pm/model');
+  const { EditorState, TextSelection } = await import('@tiptap/pm/state');
+  const { history, undo } = await import('@tiptap/pm/history');
+
+  const schema = new Schema({
+    nodes: {
+      doc: { content: 'block+' },
+      paragraph: { group: 'block', content: 'inline*', toDOM: () => ['p', 0] },
+      heading: { group: 'block', content: 'inline*', attrs: { level: { default: 2 } }, toDOM: () => ['h2', 0] },
+      text: { group: 'inline' },
+    },
+    marks: {
+      bold: { toDOM: () => ['strong', 0] },
+    },
+  });
+
+  const jsonToNodes = (input) => {
+    const list = Array.isArray(input) ? input : [input];
+    return list.map((item) => schema.nodeFromJSON(item));
+  };
+
+  let state = EditorState.create({
+    schema,
+    doc: schema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph' }] }),
+    plugins: [history({ newGroupDelay: 500 })],
+  });
+
+  const ed = {
+    get isEmpty() {
+      return state.doc.textContent.length === 0;
+    },
+    get state() {
+      return state;
+    },
+    view: {
+      dispatch(tr) {
+        state = state.apply(tr);
+      },
+    },
+    commands: {
+      setContent(docJson) {
+        const nextDoc = schema.nodeFromJSON(docJson);
+        const tr = state.tr.replaceWith(0, state.doc.content.size, nextDoc.content);
+        state = state.apply(tr);
+        return true;
+      },
+      insertContent(content) {
+        const nodes = jsonToNodes(content);
+        let tr = state.tr;
+        if (nodes.every((n) => n.isInline)) {
+          tr = tr.replaceSelectionWith(nodes[0], false);
+          for (let i = 1; i < nodes.length; i += 1) {
+            tr = tr.insert(tr.selection.from, nodes[i]);
+          }
+        } else {
+          const pos = tr.selection.from;
+          const insertAt = tr.doc.resolve(pos).after(1);
+          tr = tr.insert(insertAt, nodes);
+          tr = tr.setSelection(TextSelection.near(tr.doc.resolve(Math.min(insertAt + 1, tr.doc.content.size))));
+        }
+        state = state.apply(tr);
+        return true;
+      },
+      focus() {
+        return true;
+      },
+      undo() {
+        return undo(state, (tr) => {
+          state = state.apply(tr);
+        });
+      },
+    },
+  };
+
+  // 1. 用户在编辑器内先打入“日志：”，紧接着（< 500ms 同一撤销窗口内）粘贴 Markdown
+  ed.view.dispatch(ed.state.tr.insertText('日志：'));
+  assert.equal(ed.state.doc.textContent, '日志：');
+
+  const parsed = {
+    type: 'doc',
+    content: [
+      { type: 'heading', attrs: { level: 2 }, content: [{ type: 'text', text: '小结' }] },
+      { type: 'paragraph', content: [{ type: 'text', text: '重点', marks: [{ type: 'bold' }] }] },
+    ],
+  };
+  const plain = '## 小结\n**重点**';
+  const snap = applyMarkdownPaste(ed, parsed, plain);
+  assert.ok(snap);
+  assert.equal(snap.wasEmptyBefore, false);
+  assert.equal(ed.state.doc.childCount, 3);
+  assert.equal(ed.state.doc.child(0).textContent, '日志：');
+
+  // 2. 立即点「改为纯文本」：必须保留粘贴前刚打的“日志：”，只把粘贴段还原成纯文本
+  const res = revertMarkdownPasteToPlain(ed, snap);
+  assert.equal(res, 'reverted');
+  assert.equal(ed.state.doc.child(0).textContent, '日志：', '改为纯文本绝不能连带删掉粘贴前 500ms 内刚打的字');
+  assert.equal(ed.state.doc.child(1).textContent, '## 小结');
+  assert.equal(ed.state.doc.child(2).textContent, '**重点**');
+
+  // 3. 之后再按一次 Ctrl+Z：只撤回刚才回填的纯文本，依然保留“日志：”
+  ed.commands.undo();
+  assert.equal(ed.state.doc.textContent, '日志：', '纯文本回填后单独撤销依然保留粘贴前原文');
+
+  // 4. 用户若已继续编辑，点旧 toast「改为纯文本」应安全返回 edited 不破坏新内容
+  const snap2 = applyMarkdownPaste(ed, { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '重点', marks: [{ type: 'bold' }] }] }] }, '**重点**');
+  assert.ok(snap2);
+  ed.view.dispatch(ed.state.tr.insertText('，补充'));
+  assert.equal(revertMarkdownPasteToPlain(ed, snap2), 'edited');
+  assert.ok(ed.state.doc.textContent.includes('，补充'));
+
+  // RichText 接线守卫
+  assert.match(src, /applyMarkdownPaste\(/u);
+  assert.match(src, /revertMarkdownPasteToPlain\(/u);
+});
+
+test('二轮补修 #10B：looksLikeMarkdown 不再误排除 4 空格嵌套列表、常规说明正文、日期变更日志与大段空行', () => {
+  const shouldRecognize = [
+    '- 父项\n    - 子项一\n    - 子项二',
+    '1. 第一步\n    - 子步骤 A\n    - 子步骤 B',
+    '- 要点一\n\n    这是 4 空格缩进的列表续段',
+    '# Plan\ngo to next step',
+    '# Checklist\nmake sure all checks pass',
+    '# Files\nsee src/a/b and docs/c',
+    '## 注意\nWarning: 仅限内网访问\nInfo: 默认关闭',
+    '## 更新记录\n2026-12-07 10:00 修复分屏焦点\n2026-12-07 11:00 补充单测',
+    '## 用法\nExample:\n  - name: demo',
+  ];
+  for (const sample of shouldRecognize) {
+    assert.equal(looksLikeMarkdown(sample), true, `正常 Markdown 不应被误排除：\n${sample}`);
+  }
+
+  // 48KB 连续尾部空行线性耗时（无 O(n^2) 尾部回溯正则）
+  const hugeTrailingBlanks = `## 标题\n\n- 项一${'\n   '.repeat(12_000)}`;
+  const t0 = performance.now();
+  assert.equal(looksLikeMarkdown(hugeTrailingBlanks), true);
+  const elapsed = performance.now() - t0;
+  assert.ok(elapsed < 100, `48KB 连续尾部空行耗时 ${elapsed.toFixed(1)}ms，超过 100ms 预算`);
 });

@@ -99,7 +99,7 @@ export type PendingIntent =
   | { type: 'answer'; token: string; act: 'answer' | 'aside' | 'restore'; room?: boolean }
   | { type: 'dismiss' }
   | { type: 'queue_edit'; jobId: string; text: string; room?: boolean }
-  | { type: 'queue_drop'; jobId: string; room?: boolean }
+  | { type: 'queue_drop'; jobId: string; room?: boolean; recallText?: string }
   | { type: 'seen'; round: number; updatedAt: number; latestId: string; token: string; wasTone?: string }
   | { type: 'topic_pin'; pinned: boolean; at: number }
   | { type: 'topic_rename'; title: string }
@@ -141,6 +141,8 @@ export interface PendingOp {
   superseded?: boolean;
   /** 仅标记是否为刷新后从 IndexedDB 恢复的条目 */
   restored?: boolean;
+  /** 携带 recallText 的 queue_drop 确认 done 后已幂等回填到原话题草稿 */
+  recallApplied?: boolean;
 }
 
 const SNAPSHOT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
@@ -710,6 +712,8 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       return intent.text ? hit.text.trim() === intent.text : hit.body_empty === true;
     }
     case 'queue_drop':
+      // 携带撤回原文的 queue_drop 须等回执确认 done 并把原文写进草稿后再回收，避免刷新或离页期间提前清掉丢字
+      if (intent.recallText && !op.recallApplied) return false;
       return !(t?.queued_jobs ?? []).some((q: QueuedJobView) => q.job_id === intent.jobId);
     case 'say': {
       const mid: string = pendingMessageId(op.opId);
@@ -752,6 +756,7 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       return intent.text ? hit.text.trim() === intent.text : hit.body_empty === true;
     }
     case 'queue_drop':
+      if (intent.recallText && !op.recallApplied) return false;
       return !(data.topic.queued_jobs ?? []).some((q: QueuedJobView) => q.job_id === intent.jobId);
     case 'seen':
       return (!data.topic.unseen && data.topic.tone !== 'result') || !seenCovers(data.topic, { ...intent, t: op.createdAt });
@@ -901,6 +906,7 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
       settled: Boolean(op.settled),
       intent: op.intent as PendingIntent,
       restored: true,
+      ...(op.recallApplied ? { recallApplied: true } : {}),
     });
   }
   return out.slice(-MAX_PERSISTED_OPS);

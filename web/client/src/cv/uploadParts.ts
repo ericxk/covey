@@ -1,7 +1,7 @@
 /* 附件分段与上传调度策略（单测在 scripts/calib.test.mjs 与 scripts/big-data.test.mjs）。
  * - 开上传时新服务端回 part_bytes（每段原始字节，按请求体上限放大），按它切；旧服务端不带，照 UPLOAD_PART_BYTES（512 KiB）切。
  * - 同时上传文件数受并发上限约束；删卡/清空立即取消排队和在途请求；429/503 遵守 Retry-After；草稿落盘不塞图片 base64 缩略图。 */
-import { UPLOAD_PART_BYTES } from '@shared/api.interface';
+import { UPLOAD_MAX_FILES, UPLOAD_PART_BYTES, type SayFile } from '@shared/api.interface';
 import { retryAfterMs } from './imageGot';
 
 /** 同页同时上传的附件数上限，避免一次拖入 9 个大文件打爆服务端内存护栏 */
@@ -122,5 +122,141 @@ export function createUploadQueue(maxConcurrent: number = MAX_UPLOAD_CONCURRENCY
     enqueue,
     cancel,
     stats: () => ({ active, queued: waiting.length }),
+  };
+}
+
+const REUSE_IMAGE_ID_RE = /^[0-9a-f]{16,64}$/iu;
+
+export interface RestorableDraftAttachment {
+  key: string;
+  name: string;
+  mime: string;
+  size: number;
+  image: boolean;
+  thumb?: string;
+  at?: number;
+  phase: 'uploading' | 'done' | 'failed';
+  progress: number;
+  error?: string;
+  file?: SayFile;
+  reuseId?: string;
+}
+
+export interface RestoreAttachmentsResult {
+  added: number;
+  skippedLimit: number;
+  skippedDuplicate: number;
+  skippedInvalid: number;
+}
+
+export interface RestoreAttachmentsInput {
+  files?: readonly { id?: string; name: string; mime: string; size?: number; src?: string }[];
+  reuseImages?: readonly string[];
+  localSrcById?: Readonly<Record<string, string>>;
+}
+
+/**
+ * 纯函数：把撤回或失败消息中的已上传文件与历史复用图片合并进草稿附件列表。
+ * - 严格按精确图片 id 匹配本地预览缩略图（绝不按下标错配）；
+ * - 超过 maxFiles 上限的合法条目全部记入 skippedLimit，便于界面明确提醒用户而非悄悄截断。
+ */
+export function applyRestoreDraftAttachments(
+  current: readonly RestorableDraftAttachment[],
+  input: RestoreAttachmentsInput,
+  opts: {
+    maxFiles?: number;
+    now?: number;
+    lookupLocalSrc?: (id: string) => string | undefined;
+    onFileRestored?: (fileId: string, key: string) => void;
+  } = {},
+): { items: RestorableDraftAttachment[]; result: RestoreAttachmentsResult } {
+  const incomingFiles = input.files ?? [];
+  const incomingReuse = input.reuseImages ?? [];
+  if (!incomingFiles.length && !incomingReuse.length) {
+    return {
+      items: current as RestorableDraftAttachment[],
+      result: { added: 0, skippedLimit: 0, skippedDuplicate: 0, skippedInvalid: 0 },
+    };
+  }
+  const maxFiles: number = opts.maxFiles ?? UPLOAD_MAX_FILES;
+  const now: number = opts.now ?? Date.now();
+  const existingFileIds = new Set<string>(current.map((a) => a.file?.id).filter((x): x is string => Boolean(x)));
+  const existingReuseIds = new Set<string>(current.map((a) => a.reuseId).filter((x): x is string => Boolean(x)));
+  const next: RestorableDraftAttachment[] = [...current];
+  let added = 0;
+  let skippedLimit = 0;
+  let skippedDuplicate = 0;
+  let skippedInvalid = 0;
+
+  for (const f of incomingFiles) {
+    const fid: string = (f.id ?? '').trim();
+    if (!fid || !f.size || f.size <= 0) {
+      skippedInvalid += 1;
+      continue;
+    }
+    if (existingFileIds.has(fid)) {
+      skippedDuplicate += 1;
+      continue;
+    }
+    if (next.length >= maxFiles) {
+      skippedLimit += 1;
+      continue;
+    }
+    existingFileIds.add(fid);
+    const image: boolean = f.mime.startsWith('image/');
+    const key: string = `restored-f-${fid.slice(0, 12)}-${now.toString(36)}`;
+    opts.onFileRestored?.(fid, key);
+    const preview: string | undefined = image ? (f.src || opts.lookupLocalSrc?.(fid)) : undefined;
+    next.push({
+      key,
+      name: f.name,
+      mime: f.mime,
+      size: f.size,
+      image,
+      ...(preview ? { thumb: preview } : {}),
+      at: now,
+      phase: 'done',
+      progress: 1,
+      file: { id: fid, name: f.name, mime: f.mime, size: f.size },
+    });
+    added += 1;
+  }
+
+  const localSrcById = input.localSrcById ?? {};
+  incomingReuse.forEach((rawId: string, idx: number) => {
+    const id: string = rawId.trim().toLowerCase();
+    if (!REUSE_IMAGE_ID_RE.test(id)) {
+      skippedInvalid += 1;
+      return;
+    }
+    if (existingReuseIds.has(id)) {
+      skippedDuplicate += 1;
+      return;
+    }
+    if (next.length >= maxFiles) {
+      skippedLimit += 1;
+      return;
+    }
+    existingReuseIds.add(id);
+    const key: string = `restored-r-${id.slice(0, 12)}-${now.toString(36)}`;
+    const preview: string | undefined = localSrcById[id] || opts.lookupLocalSrc?.(id);
+    next.push({
+      key,
+      name: incomingReuse.length > 1 ? `原图 ${idx + 1}` : '原图',
+      mime: 'image/png',
+      size: 0,
+      image: true,
+      ...(preview ? { thumb: preview } : {}),
+      at: now,
+      phase: 'done',
+      progress: 1,
+      reuseId: id,
+    });
+    added += 1;
+  });
+
+  return {
+    items: added > 0 ? next : (current as RestorableDraftAttachment[]),
+    result: { added, skippedLimit, skippedDuplicate, skippedInvalid },
   };
 }

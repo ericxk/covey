@@ -480,8 +480,8 @@ test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hol
   const conv = convAll();
   assert.match(conv, /if \(wantSeq === null \|\| hold \|\| !loaded\) return;/u);
   assert.match(conv, /\}, \[wantSeq, targetSeq, loaded, turns, roomTurns, location\.key, jump, start, hold, seqId, locateFetchTick\]\);/u);
-  assert.match(conv, /if \(!focusCollab \|\| hold \|\| !loaded\) return;/u);
-  assert.match(conv, /\}, \[focusCollab, loaded, groups, location\.key, start, hold\]\);/u);
+  assert.match(conv, /if \(!urlCollab \|\| hold \|\| !loaded\) return;/u);
+  assert.match(conv, /\}, \[urlCollab, loaded, groups, location\.key, start, hold\]\);/u);
   assert.match(read('cv/TopicPage.tsx'), /const holdNow: boolean = enterHold\(asking, loc\.search\);/u);
 });
 
@@ -713,4 +713,80 @@ test('看板首屏不再被字体和额度胶囊挤动（T1253）', () => {
   const side = read('cv/Sidebar.tsx');
   assert.match(side, /const QCAP_KEY = 'side\.qcap';/u);
   assert.match(side, /\{!capsule && held && !mini \? \(/u, '上次见过胶囊就先按上次那句占着位置');
+});
+
+test('?seq= 定位补拉失败、空结果或未推进最早序号时只拉一次即收敛，清理 Conversation 重复 olderBanner', async () => {
+  const { canFetchTopicForLocate, shouldStopTopicLocateFetch } = await import('../client/src/cv/topicSlot.ts');
+
+  const simulateLocate = (results) => {
+    const seqId = 'k1::5:';
+    let earliestSeq = 20;
+    let stoppedFor = '';
+    let fetches = 0;
+    let finalAction = 'wait';
+    for (let round = 0; round < 6; round += 1) {
+      const canFetch = canFetchTopicForLocate({
+        room: false,
+        older: true,
+        earliestSeq,
+        wantSeq: 5,
+        fetchingFor: '',
+        stoppedFor,
+        seqId,
+      });
+      const found = earliestSeq <= 5;
+      const act = locateAction({ hold: false, loaded: true, found, groupIndex: -1, start: 0, canFetchOlder: canFetch });
+      finalAction = act;
+      if (act !== 'fetch') break;
+      const step = results[fetches] ?? { status: 'error', nextEarliest: earliestSeq };
+      fetches += 1;
+      const before = earliestSeq;
+      earliestSeq = step.nextEarliest;
+      if (shouldStopTopicLocateFetch(step.status, before, earliestSeq)) {
+        stoppedFor = seqId;
+      }
+    }
+    return { fetches, finalAction };
+  };
+
+  // 失败与空结果都只拉一次就进入 none 终态，绝不无限重拉
+  assert.deepEqual(simulateLocate([{ status: 'error', nextEarliest: 20 }]), { fetches: 1, finalAction: 'none' });
+  assert.deepEqual(simulateLocate([{ status: 'empty', nextEarliest: 20 }]), { fetches: 1, finalAction: 'none' });
+  // loaded 但最早序号未向前推进同样停止
+  assert.deepEqual(simulateLocate([{ status: 'loaded', nextEarliest: 20 }]), { fetches: 1, finalAction: 'none' });
+  // loaded 且最早序号持续前移时正常连续拉到目标轮次
+  assert.deepEqual(
+    simulateLocate([
+      { status: 'loaded', nextEarliest: 12 },
+      { status: 'loaded', nextEarliest: 4 },
+    ]),
+    { fetches: 2, finalAction: 'scroll' },
+  );
+
+  // 进入 none 终态后顶部自动续载立即放行
+  assert.equal(isLocateTerminal('none'), true);
+  assert.equal(
+    shouldAutoLoadOlder({
+      paneActive: true,
+      hold: false,
+      loaded: true,
+      restored: true,
+      canEarlier: true,
+      fetchingOlder: false,
+      olderError: false,
+      scrollTop: 40,
+      clientHeight: 720,
+      autoChain: 0,
+      hasPendingJump: !isLocateTerminal('none'),
+    }),
+    true,
+  );
+
+  // 接线与死代码清理守卫
+  const fw = read('cv/useFeedWindow.ts');
+  assert.match(fw, /canFetchTopicForLocate\(/u);
+  assert.match(fw, /shouldStopTopicLocateFetch\(/u);
+  const conv = read('cv/Conversation.tsx');
+  const olderCalls = conv.match(/\bolderBannerState\(/gu) ?? [];
+  assert.equal(olderCalls.length, 1, 'Conversation.tsx 只保留一处有效的 olderBannerState 调用');
 });

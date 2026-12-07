@@ -3,6 +3,7 @@ import { UPLOAD_MAX_BYTES, UPLOAD_MAX_FILES, type SayFile } from '@shared/api.in
 import { uploadDone, uploadPart, uploadStart } from '@client/src/api/workbench';
 import {
   MAX_UPLOAD_CONCURRENCY,
+  applyRestoreDraftAttachments,
   createUploadQueue,
   isAbortError,
   isRetryableUploadError,
@@ -11,8 +12,12 @@ import {
   sleepWithSignal,
   stripThumbsForStorage,
   uploadRetryDelayMs,
+  type RestoreAttachmentsInput,
+  type RestoreAttachmentsResult,
 } from './uploadParts';
 import { errorText } from './format';
+
+export type { RestoreAttachmentsResult };
 
 /** 输入框的一个附件：选好就开始传，传完才有 file（发送时带的编号） */
 export interface Attachment {
@@ -145,7 +150,7 @@ function saveList(conv: string, items: Attachment[]): void {
     /* 存储受限时只在内存里保留 */
   }
 }
-function getAttachments(conv: string): Attachment[] {
+export function getAttachments(conv: string): Attachment[] {
   if (!lists.has(conv)) lists.set(conv, loadList(conv));
   return lists.get(conv) ?? EMPTY;
 }
@@ -271,83 +276,30 @@ async function upload(conv: string, key: string, f: File, name: string): Promise
 /** 附件的原文件（这次打开页面以来加的才有） */
 export const blobOf = (key: string): File | undefined => blobs.get(key);
 
-const REUSE_ID_RE = /^[0-9a-f]{16,64}$/iu;
-
 /**
  * 将撤回或失败气泡中的已上传文件与历史复用图片无损放回输入框草稿附件区：
  * - 已上传文件（带 id 与 size）直接恢复为已完成态，不重复上传；
- * - 历史轮次图片（reuseImages）挂为 reuseId 复用项，发送时经 SayPayload.reuse_images 透传。
+ * - 历史轮次图片（reuseImages）挂为 reuseId 复用项，发送时经 SayPayload.reuse_images 透传；
+ * - 仅按精确图片 id 映射本地缩略图（绝不按下标错配），超出附件上限的合法条目返回 skippedLimit 供界面显式提示。
  */
 export function restoreDraftAttachments(
   conv: string,
-  opts: {
-    files?: readonly { id?: string; name: string; mime: string; size?: number; src?: string }[];
-    reuseImages?: readonly string[];
-    localSrcs?: readonly string[];
-    localSrcById?: Readonly<Record<string, string>>;
-  },
-): number {
-  const incomingFiles = opts.files ?? [];
-  const incomingReuse = opts.reuseImages ?? [];
-  if (!incomingFiles.length && !incomingReuse.length) return 0;
-  let addedCount = 0;
+  opts: RestoreAttachmentsInput,
+): RestoreAttachmentsResult {
+  let result: RestoreAttachmentsResult = { added: 0, skippedLimit: 0, skippedDuplicate: 0, skippedInvalid: 0 };
   setList(conv, (cur: Attachment[]) => {
-    const existingFileIds = new Set<string>(cur.map((a) => a.file?.id).filter((x): x is string => Boolean(x)));
-    const existingReuseIds = new Set<string>(cur.map((a) => a.reuseId).filter((x): x is string => Boolean(x)));
-    const next: Attachment[] = [...cur];
-    const now: number = Date.now();
-
-    for (const f of incomingFiles) {
-      if (next.length >= UPLOAD_MAX_FILES) break;
-      const fid: string = (f.id ?? '').trim();
-      if (!fid || !f.size || f.size <= 0 || existingFileIds.has(fid)) continue;
-      existingFileIds.add(fid);
-      const image: boolean = f.mime.startsWith('image/');
-      const key: string = `restored-f-${fid.slice(0, 12)}-${now.toString(36)}`;
-      const cached: File | undefined = sentById.get(fid);
-      if (cached) blobs.set(key, cached);
-      const preview: string | undefined = image ? (f.src || localImage(fid)?.src) : undefined;
-      next.push({
-        key,
-        name: f.name,
-        mime: f.mime,
-        size: f.size,
-        image,
-        ...(preview ? { thumb: preview } : {}),
-        at: now,
-        phase: 'done',
-        progress: 1,
-        file: { id: fid, name: f.name, mime: f.mime, size: f.size },
-      });
-      addedCount += 1;
-    }
-
-    const localSrcs = opts.localSrcs ?? [];
-    const localSrcById = opts.localSrcById ?? {};
-    incomingReuse.forEach((rawId: string, idx: number) => {
-      if (next.length >= UPLOAD_MAX_FILES) return;
-      const id: string = rawId.trim().toLowerCase();
-      if (!REUSE_ID_RE.test(id) || existingReuseIds.has(id)) return;
-      existingReuseIds.add(id);
-      const key: string = `restored-r-${id.slice(0, 12)}-${now.toString(36)}`;
-      const preview: string | undefined = localSrcById[id] || localImage(id)?.src || localSrcs[idx];
-      next.push({
-        key,
-        name: incomingReuse.length > 1 ? `原图 ${idx + 1}` : '原图',
-        mime: 'image/png',
-        size: 0,
-        image: true,
-        ...(preview ? { thumb: preview } : {}),
-        at: now,
-        phase: 'done',
-        progress: 1,
-        reuseId: id,
-      });
-      addedCount += 1;
+    const merged = applyRestoreDraftAttachments(cur, opts, {
+      maxFiles: UPLOAD_MAX_FILES,
+      lookupLocalSrc: (id: string) => localImage(id)?.src,
+      onFileRestored: (fid: string, key: string) => {
+        const cached: File | undefined = sentById.get(fid);
+        if (cached) blobs.set(key, cached);
+      },
     });
-    return addedCount > 0 ? next : cur;
+    result = merged.result;
+    return merged.items;
   });
-  return addedCount;
+  return result;
 }
 
 /** 一个对话（conv：话题、管家、负责人的 key）的草稿附件：add 选进来就开始传，remove 删掉并中断上传，retry 重传失败的，clear 发出后清空 */

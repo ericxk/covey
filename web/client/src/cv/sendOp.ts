@@ -10,9 +10,10 @@ import {
   toOutboxRequest,
   type PendingOp,
 } from '@client/src/data/pendingOps';
-import { clearSeenSent, markSeenSent } from '@client/src/lib/conv-store';
+import { clearSeenSent, flushDrafts, getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, opWords, type OpPhase } from './opWords';
+import { flushDoneQueueDropRecalls } from './recallState';
 import {
   ANY_PROJECT,
   expectation,
@@ -35,6 +36,20 @@ import {
 
 /* 发件箱的操作统一从这里发、在这里等回执和拉数据：说法在 opWords.ts，等法和拉数据的节奏在 opTrack.ts，
  * 所有未决意图和待确认发件统一收拢在 data/pendingOps.ts（按 op_id 索引并持久化到 IndexedDB）。 */
+
+// 任意路径（当前等待、切走话题、超时重查或刷新恢复）确认带撤回原文的 queue_drop 变为 done 时，幂等写入原话题草稿
+pendingOps.subscribeAll(() => {
+  flushDoneQueueDropRecalls(pendingOps, { getDraft, setDraft, flushDrafts });
+});
+
+/** 为刚登记的 queue_drop 操作绑定待回填草稿原文，随 pendingOps 持久到 IndexedDB，避免等待期间离开或刷新丢失 */
+export function attachQueueDropRecall(opId: string, recallText: string): void {
+  const clean: string = recallText.trim();
+  if (!opId || !clean) return;
+  const cur: PendingOp | undefined = pendingOps.get(opId);
+  if (!cur || cur.intent.type !== 'queue_drop') return;
+  pendingOps.patch(opId, { intent: { ...cur.intent, recallText: clean } });
+}
 
 /** 发一条操作的结果：done、failed 带 Covey 的回执；unsent 是请求没发出去；timeout 是等满了还没回音（操作留在发件箱里等待确认）。
  * settled：回执后拉数据（话题的轮次、快照、预期的新状态）走完了没有；只有 done、failed 有，值是有没有看到预期的新状态 */

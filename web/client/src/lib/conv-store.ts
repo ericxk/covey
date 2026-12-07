@@ -138,7 +138,29 @@ const NO_LOCAL: LocalImage[] = [];
 const locals = new Map<string, LocalImage[]>();
 const localListeners = createSubscribers();
 export const localImagesOf = (files: PendingFile[] | undefined): LocalImage[] =>
-  (files ?? []).filter((f: PendingFile) => !!f.src).map((f: PendingFile) => ({ id: '', kind: 'sent' as const, src: f.src as string, w: f.w, h: f.h }));
+  (files ?? [])
+    .filter((f: PendingFile) => !!f.src)
+    .map((f: PendingFile) => ({
+      id: (f.id ?? '').trim(),
+      kind: 'sent' as const,
+      src: f.src as string,
+      w: f.w,
+      h: f.h,
+    }));
+
+/** 当服务端已回显该轮的 sent 图片列表且数量一致时，将本地临时图绑定到服务端内容哈希 id，确保多图撤回时按 id 精确对应缩略图 */
+export function bindLocalImagesToTurn(
+  localImgs: readonly LocalImage[],
+  turnImages?: readonly { id: string; kind?: string }[],
+): LocalImage[] {
+  if (!localImgs.length || !turnImages?.length) return [...localImgs];
+  const sentTurnImgs = turnImages.filter((im) => (im.kind ?? 'sent') === 'sent');
+  if (sentTurnImgs.length !== localImgs.length) return [...localImgs];
+  return localImgs.map((img: LocalImage, i: number): LocalImage => {
+    const serverId: string = (sentTurnImgs[i]?.id ?? '').trim().toLowerCase();
+    return serverId ? { ...img, id: serverId } : img;
+  });
+}
 export function keepLocalImages(turnKey: string, imgs: LocalImage[]): void {
   if (!imgs.length || locals.get(turnKey) === imgs) return;
   locals.set(turnKey, imgs);

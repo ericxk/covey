@@ -18,6 +18,7 @@ import {
   stripSentinelFromTiptapDoc,
   tidyMarkdown,
 } from './markdownCjk';
+import { applyMarkdownPaste, revertMarkdownPasteToPlain } from './richPaste';
 import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
@@ -370,16 +371,8 @@ export const RichText = forwardRef<
         const blocks: JSONContent[] = Array.isArray(parsed.content) ? parsed.content : [];
         if (!blocks.length) return false;
         e.preventDefault();
-        const wasEmptyBefore: boolean = ed.isEmpty;
-        if (wasEmptyBefore) {
-          ed.commands.setContent(parsed);
-          ed.commands.focus('end');
-        } else if (blocks.length === 1 && blocks[0]?.type === 'paragraph' && Array.isArray(blocks[0].content)) {
-          ed.commands.insertContent(blocks[0].content);
-        } else {
-          ed.commands.insertContent(blocks);
-        }
-        const pastedDoc: PmNode = ed.state.doc;
+        const pasteSnap = applyMarkdownPaste(ed, parsed, plain);
+        if (!pasteSnap) return false;
         toast.message('已按 Markdown 格式粘贴', {
           duration: 4500,
           action: {
@@ -387,24 +380,8 @@ export const RichText = forwardRef<
             onClick: () => {
               const curEd: Editor | null = edRef.current;
               if (!curEd || curEd.isDestroyed) return;
-              if (curEd.state.doc !== pastedDoc) {
+              if (revertMarkdownPasteToPlain(curEd, pasteSnap) === 'edited') {
                 toast.message('内容已继续编辑，可用撤销键退回或按 ⌘⇧V 纯文本粘贴');
-                return;
-              }
-              const plainParas: JSONContent[] = plain.replace(/\r\n?/gu, '\n').split('\n').map((line: string) => ({
-                type: 'paragraph',
-                ...(line ? { content: [{ type: 'text', text: line }] } : {}),
-              }));
-              if (wasEmptyBefore) {
-                curEd.commands.setContent({ type: 'doc', content: plainParas });
-                curEd.commands.focus('end');
-              } else {
-                curEd.commands.undo();
-                if (plainParas.length === 1 && plainParas[0].content) {
-                  curEd.commands.insertContent(plainParas[0].content);
-                } else {
-                  curEd.commands.insertContent(plainParas);
-                }
               }
             },
           },

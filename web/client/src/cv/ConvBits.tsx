@@ -3,7 +3,7 @@ import { CornerDownLeft, Paperclip, RotateCw } from 'lucide-react';
 import type { OutboxView, QueuedJobView, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
-import { keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
+import { bindLocalImagesToTurn, keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { ageMs, fmtWindow, shortWhen } from './format';
 import { Md } from './Md';
 import { QuestionPanel, type QuestionForm } from './Question';
@@ -147,7 +147,7 @@ export const PendingList: React.FC<{
       const back: TurnView | undefined = findEchoedTurn(p, turns, room);
       const echoed: boolean = !!back;
       // 你那一行回来了：接着画这里的本地图。Covey 的图没到时不退回“附件：图片 N 张”，到了也不用再取一遍、不闪
-      if (back) keepLocalImages(back.key, localImagesOf(p.files));
+      if (back) keepLocalImages(back.key, bindLocalImagesToTurn(localImagesOf(p.files), back.images));
       const inQueue: boolean = !!queuedJobs?.some((j: QueuedJobView) => j.message_id === pendingMessageId(p.id));
       const row: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
       if (echoed || inQueue || (row?.state === 'done' && (ageMs(p.at) ?? 0) > 20000)) gone.push(p.id);

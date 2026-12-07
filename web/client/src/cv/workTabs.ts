@@ -513,6 +513,24 @@ export function isEditableElement(target: EventTarget | null): boolean {
   return !!el.closest?.('[contenteditable="true"], [contenteditable=""], [role="textbox"]');
 }
 
+const MODAL_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [data-radix-popper-content-wrapper], .sp-more-pop, .lb';
+const ACTIVE_MODAL_SELECTOR = '[aria-modal="true"], [role="alertdialog"]';
+
+/** 判断事件目标或焦点是否位于弹层/模态框内，或页面正打开模态对话框（阻止 Option+W 等全局快捷键穿透误关底层工作标签） */
+export function isInModalOverlay(
+  target: EventTarget | null,
+  doc?: Pick<Document, 'querySelector'> | null,
+): boolean {
+  if (target && typeof target === 'object') {
+    const el = target as { closest?: (sel: string) => Element | null };
+    if (el.closest?.(MODAL_OVERLAY_SELECTOR)) return true;
+  }
+  if (doc && typeof doc.querySelector === 'function' && doc.querySelector(ACTIVE_MODAL_SELECTOR)) {
+    return true;
+  }
+  return false;
+}
+
 /** 仅按住 Option（macOS）/ Alt（Win/Linux）且未在编辑输入、未在中文输入法组字、未叠加 Cmd/Ctrl/Shift 时显示标签编号角标 */
 export function isTabHintTrigger(e: TabShortcutKeyEvent, editing = false): boolean {
   if (editing || e.isComposing) return false;
@@ -535,8 +553,9 @@ export function matchTabShortcut(
   activeId: string,
   mac: boolean,
   editing = false,
+  inOverlay = false,
 ): TabShortcutAction | null {
-  if (e.isComposing || e.keyCode === 229 || !tabs.length) return null;
+  if (inOverlay || e.isComposing || e.keyCode === 229 || !tabs.length) return null;
   const code: string = e.code ?? '';
   const activeIdx: number = activeId ? tabs.findIndex((t: WorkTab) => tabId(t) === activeId) : -1;
 
