@@ -51,7 +51,7 @@ from pathlib import Path
 
 from covey.app import card_lanes, topic_links
 from covey.app.panels import schedules, self_upgrade
-from covey.app.web import web_files, web_images, web_memory, web_pairing, web_quota, web_turns
+from covey.app.web import web_files, web_images, web_memory, web_pairing, web_plugins, web_quota, web_turns
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
@@ -97,6 +97,7 @@ CENTER_LOCK_WAIT = 5.0  # A push before the page's ack waits this long for a bui
 # The settings pushed before a 设置 op's ack wait this long for the other thread's push, then go without (T970: a page that saw done
 # before the new settings drew the old value again until the next push).
 SETTINGS_LOCK_WAIT = 3.0
+PLUGINS_LOCK_WAIT = 3.0
 INBOX_WAIT = 8  # Seconds a page that knows ``wait`` holds an empty /sync/inbox (it answers ``waited``); within the client's TIMEOUT.
 # Seconds an inbox step waits for the operations it handed to their lanes before it asks again: none (2026-12-01 T1083, K6: it named
 # them in ``skip`` and asks again at once; up to 5 s here held every next click behind a slow one). A test sets it to read an outcome.
@@ -286,6 +287,7 @@ class WebSync:
         # A check the page asked for ended: what it found goes up now.
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
+        self.ops.plugins_changed = lambda: self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)  # Async plugin op update.
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
         self.ops.steps_max_bytes = lambda: min(web_turns.FULL_STEPS_BYTES, max(400_000, self.client.batch_bytes() - 100_000))
@@ -322,6 +324,7 @@ class WebSync:
         self.quota_stamps, self.quota_lock, self.quota_failed = None, threading.Lock(), 0  # The 账号与额度 item (push_quota).
         self.detail_at, self.detail_lock, self.detail_failed = 0.0, threading.Lock(), 0  # The 用量明细 item (push_usage_detail).
         self.schedules_stamps, self.schedules_lock, self.schedules_failed = None, threading.Lock(), 0  # The 周期任务 item (push_schedules).
+        self.plugins_stamps, self.plugins_lock, self.plugins_failed, self.plugins_wait = None, threading.Lock(), 0, 0.0
         # The 历史话题目录 item (push_archive): what it was built from, failures in a row, each old topic's row by its last job's time.
         self.archive_stamp, self.archive_failed, self.archive_rows = None, 0, {}
         # The 主目录的文件 item (push_home_files, v52): what it was built from, its lock, failures in a row, a thread of the pass's under way.
@@ -727,6 +730,8 @@ class WebSync:
             self.page_contract = contract
         # What the next look draws for it: no wait for the next pass's scope (figures and ui blocks, look_rev with them).
         self.shared.page_figures, self.shared.page_ui = self.page_says(web_sync.FIGURES_FROM), self.page_says(web_sync.UI_FROM)
+        if self.page_says(web_sync.PLUGINS_FROM):
+            self.plugins_stamps = None
         health_lock = getattr(self, "health_lock", None)
         if health_lock is not None:
             with health_lock:
@@ -1365,6 +1370,8 @@ class WebSync:
         self.push_schedules(chat, full=full)
         passer.mark("archive")
         self.push_archive(chat, passer.archived)
+        passer.mark("plugins")
+        self.push_plugins(full=full)
         passer.mark("home_files")
         self.home_files_due(full=full)
         passer.mark("images")
@@ -2051,6 +2058,86 @@ class WebSync:
             self.mark_sent([each])
         return 1
 
+    def push_plugins(self, full=False, force=False, wait=0.0) -> int:
+        """Plugin Center ``settings`` items (``plugin:index`` and ``plugin:item:<id>``, data contract v80): strictly gated
+        by ``self.page_says(web_sync.PLUGINS_FROM)``, built incrementally from file stamps and live runtime snapshots,
+        bundled on K5 ``AckBundle`` when possible, and emitting ``SyncDeleted`` for uninstalled ``plugin:item:<id>`` keys."""
+        if not self.env.state_dir or not self.page_says(web_sync.PLUGINS_FROM):
+            return 0
+        lock_wait = wait if wait > 0 else (PLUGINS_LOCK_WAIT if force else 0.0)
+        if not (self.plugins_lock.acquire(timeout=lock_wait) if lock_wait > 0 else self.plugins_lock.acquire(blocking=False)):
+            return self.lock_held("plugins")
+        try:
+            caught = self.catch_up("plugins", full)
+            clock = time.monotonic()
+            if not force and clock < self.plugins_wait:
+                return 0
+            builder = self.ops.web_plugins
+            stamps = builder.stamps()
+            if not (force or caught or full or self.plugins_stamps is None or stamps != self.plugins_stamps):
+                return 0
+            read_ver = self.ver_clock.next()
+            built = builder.build_all()
+            with self.backlog_lock:
+                had = [key for kind, key in list(self.sent) if kind == "settings" and web_sync.PLUGIN_KEY_RE.match(key)]
+                items = [web_sync.item("settings", key, data, ver=read_ver) for key, data in built.items()]
+                detail_items = [
+                    each for each in items
+                    if each["key"] != web_plugins.INDEX_KEY and self.sent.get(("settings", each["key"])) != each["rev"]
+                ]
+                index_items = [
+                    each for each in items
+                    if each["key"] == web_plugins.INDEX_KEY and self.sent.get(("settings", each["key"])) != each["rev"]
+                ]
+            gone = [{"type": "settings", "key": key, "ver": read_ver} for key in had if key not in built]
+            if not detail_items and not index_items and not gone:
+                self.plugins_stamps = stamps
+                return 0
+            try:
+                bundle = getattr(self.bundle_local, "bundle", None)
+                if not gone and bundle is not None and bundle.mode == "ack" and self.carry(detail_items + index_items)[1]:
+                    with self.backlog_lock:
+                        self.mark_sent(detail_items + index_items)
+                    self.sent_changed = True
+                else:
+                    for batch in web_sync.batches(detail_items, self.client.batch_bytes()):
+                        self.upsert({"items": batch, "deleted": []}, carry=False)
+                        with self.backlog_lock:
+                            self.mark_sent(batch)
+                        self.sent_changed = True
+                    if index_items or gone:
+                        self.upsert({"items": index_items, "deleted": gone}, carry=False)
+                    if not gone and bundle is not None and bundle.mode == "probe":
+                        self.carry(detail_items + index_items)
+                    with self.backlog_lock:
+                        self.mark_sent(index_items)
+                        now_mono = time.monotonic()
+                        for each in gone:
+                            name = ("settings", each["key"])
+                            self.sent.pop(name, None)
+                            if read_ver > self.sent_ver.get(name, 0):
+                                self.sent_ver[name] = read_ver
+                                self.sent_ver_at[name] = now_mono
+                                self.ver_clock.raise_floor(read_ver)
+                    self.sent_changed = True
+            except Exception as exc:  # noqa: BLE001 - logged; retried with backoff
+                self.plugins_failed += 1
+                self.plugins_stamps = None
+                self.plugins_wait = clock + min(CENTER_WAIT * 2 ** (self.plugins_failed - 1), CENTER_WAIT_MAX)
+                if self.plugins_failed == 1 or self.plugins_failed % 10 == 0:
+                    self.runtime.log(f"web plugins not pushed ({self.plugins_failed}): {type(exc).__name__}: {self.why(exc)}")
+                return 0
+            self.plugins_failed, self.plugins_wait, self.plugins_stamps = 0, 0.0, stamps
+            return len(detail_items) + len(index_items) + len(gone)
+        except Exception as exc:  # noqa: BLE001 - a plugin snapshot error must not halt other sync loops
+            self.plugins_failed += 1
+            self.plugins_wait = time.monotonic() + min(CENTER_WAIT * 2 ** (self.plugins_failed - 1), CENTER_WAIT_MAX)
+            if self.plugins_failed == 1 or self.plugins_failed % 10 == 0:
+                self.runtime.log(f"web plugins not built ({self.plugins_failed}): {type(exc).__name__}")
+            return 0
+        finally:
+            self.plugins_lock.release()
+
     def push_schedules(self, chat, full=False) -> int:
         """The ``settings`` item ``schedules`` (周期任务, app/panels/schedules.py view, data contract v48), posted on its own as ``push_quota`` is:
         when a schedule's record changed (a stat each), once a minute (the state of a run's turn, the next time's words), on a full pass
@@ -2231,6 +2318,10 @@ class WebSync:
             return "upgrade"
         if row.get("kind") == "share_doc":
             return "share_doc"
+        if row.get("kind") == "plugin_op":
+            payload = row.get("payload")
+            action = str(payload.get("action") or "").strip() if isinstance(payload, dict) else ""
+            return "plugin-read" if action in web_plugins.READ_ACTIONS else "plugins"
         if row.get("kind") == "steps_fetch":
             return "read:" + str(row.get("topic_key") or "")
         if row.get("topic_key"):
@@ -2254,7 +2345,17 @@ class WebSync:
             op_data = self.ops.pop_op_data(op_id)
             ledger.finish(op_id, state, message)
             ran = time.monotonic()
-            if kind not in ("steps_fetch", "share_doc"):
+            if kind == "plugin_op":
+                if self.ops.pop_plugin_push(op_id):
+                    mode = self.ack_mode()
+                    bundle = AckBundle(mode) if mode else None
+                    self.bundle_local.bundle = bundle
+                    try:
+                        with self.client.urgent():
+                            self.before_ack(kind, row)
+                    finally:
+                        self.bundle_local.bundle = None
+            elif kind not in ("steps_fetch", "share_doc"):
                 touched = [str(row["topic_key"])] if row.get("topic_key") else []
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.
@@ -2301,6 +2402,7 @@ class WebSync:
                              f"push={(pushed - ran) * 1000:.0f}ms ack={(acked - pushed) * 1000:.0f}ms{rode}")
         finally:
             self.ops.pop_op_data(op_id)
+            self.ops.pop_plugin_push(op_id)
             with self.inflight_lock:
                 self.inflight.pop(op_id, None)
                 self.inflight_seq.pop(op_id, None)
@@ -2437,7 +2539,7 @@ class WebSync:
                 elif each["type"] in ("question", "turn"):
                     topics.add(str((each.get("data") or {}).get("topic_key") or ""))
         self.settings_due, self.tidy_stamps, self.memory_stamps, self.center_stamps = True, None, None, None
-        self.upgrade_stamps = self.quota_stamps = self.schedules_stamps = self.home_files_stamps = None
+        self.upgrade_stamps = self.quota_stamps = self.schedules_stamps = self.home_files_stamps = self.plugins_stamps = None
         self.sent_changed = True
         self.touch_soon(topics)
 
@@ -2570,6 +2672,9 @@ class WebSync:
         the next one preselects is the pass's to push."""
         chat = self.runtime.access.owner_space()
         if not chat:
+            return
+        if kind == "plugin_op":
+            self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)
             return
         if kind == "upgrade":
             self.push_upgrade(full=True)  # The page reads that the check is under way, or that the upgrade is, when it sees done.

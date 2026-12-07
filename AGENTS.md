@@ -399,6 +399,7 @@
 | `app/web/web_ops.py` | 网页上发来的操作怎么执行: `Ops.run` does one operation of the page's outbox as the owner's own and says (state, message) … |
 | `app/web/web_pairing.py` | 网页工作台同步里不碰 Collector 缓存的那部分 |
 | `app/web/web_panels.py` | 网页设置页的设备和代答两页 (docs/web.md |
+| `app/web/web_plugins.py` | Web workbench Plugin Center controller |
 | `app/web/web_push_client.py` | 网页工作台同步的客户端: the page's /openapi over HTTP (`Client`, `WebError`) |
 | `app/web/web_quota.py` | 账号与额度 on the web page |
 | `app/web/web_room.py` | What the web page's room needs beside the butler's and the leads' turns |

@@ -1,0 +1,901 @@
+"""End-to-end tests for Bridge Plugin Center sync (``plugin:index`` / ``plugin:item:<id>``), dual-lane ``plugin_op``
+dispatch, all 22 plugin actions, write-only secrets, redacted logs, read-only inbox hooks and < v80 compatibility."""
+from __future__ import annotations
+
+import hashlib
+import io
+import json
+import os
+import sys
+import tarfile
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from covey.app.plugins.manager import PluginManager
+from covey.app.web import web_plugins, web_sync as app_web
+from covey.core import plugin_market, plugin_store
+from covey.core.state import read_object
+from test_web_sync import WebCase
+
+
+FAKE_WEB_PLUGIN_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import sys
+
+    polls = 0
+    pin_submitted = []
+    logged_out = []
+    config_updates = []
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") or {}
+
+        if method == "shutdown":
+            break
+        if method == "config.update":
+            config_updates.append(params)
+            sys.stderr.write(f"config updated secret={(params.get('secrets') or {}).get('api_key', '')}\\n")
+            sys.stderr.flush()
+            continue
+        if method == "connection.resumed":
+            continue
+
+        if method == "initialize":
+            sec = (params.get("secrets") or {}).get("api_key", "")
+            sys.stderr.write(f"boot ok secret={sec}\\n")
+            sys.stderr.flush()
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "ok": True,
+                    "version": params.get("version", "1.0.0"),
+                    "capabilities": ["status", "auth", "inbox"],
+                    "auth_state": "signed_out",
+                },
+            })
+            continue
+
+        if method == "ping":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"pong": True}})
+            continue
+
+        if method == "settings.check":
+            cfg = params.get("config") or {}
+            if cfg.get("endpoint") == "https://bad.example.com":
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": False, "message": "无法连通该接口地址"}})
+            else:
+                send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True, "message": "连通正常"}})
+            continue
+
+        if method == "auth.start":
+            polls = 0
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "step": "qr",
+                    "step_id": "step-qr-1",
+                    "title": "扫码登录",
+                    "qr_url": "https://login.example.com/qr/demo-session",
+                    "poll_interval_ms": 1500,
+                    "expires_in_seconds": 180,
+                },
+            })
+            continue
+
+        if method == "auth.poll":
+            polls += 1
+            if polls == 1:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {"step": "scanned", "step_id": "step-scan", "prompt": "已在手机扫码，请确认"},
+                })
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "pin",
+                        "step_id": "step-pin",
+                        "prompt": "请输入 6 位数字验证码",
+                        "min_length": 6,
+                        "max_length": 6,
+                        "attempts_left": 3,
+                    },
+                })
+            continue
+
+        if method == "auth.submit":
+            vals = params.get("values") or {}
+            pin = str(vals.get("pin") or "")
+            pin_submitted.append(pin)
+            if pin == "123456":
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "succeeded",
+                        "account_id": "acct-demo-1",
+                        "display_name": "测试账号",
+                        "credentials": {"access_token": "tok-super-secret-value-9999"},
+                    },
+                })
+            else:
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "result": {
+                        "step": "pin",
+                        "step_id": "step-pin",
+                        "prompt": "验证码错误，请重试",
+                        "min_length": 6,
+                        "max_length": 6,
+                        "attempts_left": 2,
+                        "error": "验证码错误",
+                    },
+                })
+            continue
+
+        if method == "auth.logout":
+            logged_out.append(params.get("connection_id"))
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+            continue
+
+        if method == "connector.inbox":
+            limit = int(params.get("limit") or 20)
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "items": [
+                        {
+                            "id": "m-1",
+                            "chat_name": "产品讨论群",
+                            "sender": "王明",
+                            "snippet": "请查看接口文档 token=demo-secret-token-1234567890",
+                            "at": 1700000001,
+                            "open_url": "https://chat.example.com/thread/1",
+                            "unread_hint": "3 条未读",
+                        },
+                        {
+                            "id": "m-2",
+                            "chat_name": "安全测试",
+                            "sender": "外部",
+                            "snippet": "危险链接应被过滤",
+                            "at": "2026-12-08T01:00:00Z",
+                            "open_url": "javascript:alert(1)",
+                        },
+                    ][:limit]
+                },
+            })
+            continue
+
+        send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+    """
+)
+
+
+def _make_manifest(
+    plugin_id: str,
+    version: str,
+    *,
+    name: str = "演示连接器",
+    description: str = "支持扫码、配置与只读收件箱的测试插件",
+    official_protocol: bool = True,
+    risk_notice: str = "",
+    requires_login: bool = False,
+    extra_hosts: tuple[str, ...] = (),
+) -> dict:
+    return {
+        "manifest_version": 1,
+        "id": plugin_id,
+        "name": name,
+        "version": version,
+        "description": description,
+        "publisher": "Example Team",
+        "homepage": "https://plugins.example.com/" + plugin_id,
+        "license": "MIT",
+        "official_protocol": official_protocol,
+        **({"risk_notice": risk_notice} if risk_notice else {}),
+        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "runtime": {
+            "kind": "binary",
+            "entry": ["run.sh"],
+            "activation": "on_startup",
+            "ready_timeout_seconds": 15,
+            "rpc_timeout_seconds": 15,
+        },
+        "contributes": {
+            "connector": {
+                "id": plugin_id,
+                "capabilities": ["inbox"],
+                "connection_provider": plugin_id,
+            }
+        },
+        "auth": {
+            "connection_provider": plugin_id,
+            "mode": "multi_step",
+            "supported_steps": ["qr", "scanned", "pin"],
+            "requires_login_after_install": requires_login,
+        },
+        "configuration": {
+            "type": "object",
+            "required": ["endpoint"],
+            "properties": {
+                "endpoint": {
+                    "type": "string",
+                    "title": "服务地址",
+                    "format": "uri",
+                    "default": "https://api.example.com",
+                    "clears_secrets": ["api_key"],
+                },
+                "mode": {
+                    "type": "string",
+                    "title": "同步模式",
+                    "oneOf": [
+                        {"const": "fast", "title": "极速"},
+                        {"const": "safe", "title": "稳妥"},
+                    ],
+                    "default": "safe",
+                },
+                "notes": {
+                    "type": "string",
+                    "title": "备注",
+                    "format": "textarea",
+                    "minLength": 0,
+                    "maxLength": 200,
+                },
+                "model": {
+                    "type": "string",
+                    "title": "辅助模型",
+                    "format": "model_picker",
+                },
+            },
+        },
+        "secrets": [
+            {
+                "key": "api_key",
+                "title": "接口密钥",
+                "description": "仅写不回显的接口凭证",
+                "managed_by": "user",
+                "required": False,
+            }
+        ],
+        "settings_check": {"enabled": True, "timeout_seconds": 10},
+        "permissions": {
+            "network_hosts": ["api.example.com", "login.example.com", *extra_hosts],
+            "local_data": True,
+            "connections": [plugin_id],
+            "write_confirmation": "confirm_external",
+            "risk_level": "low" if official_protocol else "high",
+            "summary": ["访问测试接口并拉取只读消息摘要"],
+        },
+    }
+
+
+def _build_tarball(dest: Path, manifest: dict, script_body: str = FAKE_WEB_PLUGIN_SCRIPT) -> tuple[str, int]:
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+        mf_bytes = (json.dumps(manifest, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+        info = tarfile.TarInfo("covey-plugin.json")
+        info.size = len(mf_bytes)
+        info.mode = 0o600
+        tf.addfile(info, io.BytesIO(mf_bytes))
+
+        py_bytes = script_body.encode("utf-8")
+        py_info = tarfile.TarInfo("plugin_main.py")
+        py_info.size = len(py_bytes)
+        py_info.mode = 0o600
+        tf.addfile(py_info, io.BytesIO(py_bytes))
+
+        sh_bytes = f"#!/bin/sh\nexec {sys.executable} -u \"$(dirname \"$0\")/plugin_main.py\"\n".encode("utf-8")
+        sh_info = tarfile.TarInfo("run.sh")
+        sh_info.size = len(sh_bytes)
+        sh_info.mode = 0o700
+        tf.addfile(sh_info, io.BytesIO(sh_bytes))
+    raw = buf.getvalue()
+    dest.write_bytes(raw)
+    return hashlib.sha256(raw).hexdigest(), len(raw)
+
+
+def _write_market_index(dest: Path, market_id: str, name: str, trust_tier: str, entries: list[dict]) -> None:
+    payload = {
+        "index_version": 1,
+        "market_id": market_id,
+        "name": name,
+        "trust_tier": trust_tier,
+        "updated_at": "2026-12-08T00:00:00Z",
+        "plugins": entries,
+    }
+    dest.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+class WebPluginsEndToEndTest(WebCase):
+    def setUp(self):
+        super().setUp()
+        exec_base = os.environ.get("BRIDGE_TEST_EXEC_TMPDIR") or None
+        self.tmp_plugins = tempfile.TemporaryDirectory(dir=exec_base)
+        self.addCleanup(self.tmp_plugins.cleanup)
+        self.data_root = Path(self.tmp_plugins.name) / "data"
+        self.market_dir = Path(self.tmp_plugins.name) / "markets"
+        self.market_dir.mkdir(parents=True, exist_ok=True)
+        self.paths = plugin_store.PluginPaths(self.data_root, self.state)
+        self.pm = PluginManager(self.paths)
+        self.addCleanup(self.pm.close)
+        self.addCleanup(self.sync.ops.web_plugins.wait_workers, 5.0)
+        self.runtime.plugins = self.pm
+        self.runtime.access.is_owner = lambda uid: True
+        self.env.features = ()
+        self.seq = 0
+
+        # Configure local file:// official + private static markets (zero external network).
+        mf_v1 = _make_manifest("demo-conn", "1.0.0", requires_login=True)
+        sha_v1, size_v1 = _build_tarball(self.market_dir / "demo-conn-1.0.0.tar.gz", mf_v1)
+        self.official_index = self.market_dir / "official.json"
+        _write_market_index(
+            self.official_index,
+            plugin_market.OFFICIAL_MARKET_ID,
+            "官方测试源",
+            "official",
+            [{
+                "id": "demo-conn",
+                "category": "connector",
+                "tags": ["inbox", "demo"],
+                "manifest": mf_v1,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": (self.market_dir / "demo-conn-1.0.0.tar.gz").as_uri(),
+                    "sha256": sha_v1,
+                    "size_bytes": size_v1,
+                }],
+            }],
+        )
+
+        mf_priv = _make_manifest(
+            "priv-chat",
+            "0.5.0",
+            name="私源渠道",
+            official_protocol=False,
+            risk_notice="使用非官方协议接入，存在账号风控风险",
+        )
+        sha_priv, size_priv = _build_tarball(self.market_dir / "priv-chat-0.5.0.tar.gz", mf_priv)
+        self.private_index = self.market_dir / "private.json"
+        _write_market_index(
+            self.private_index,
+            "team-private",
+            "团队私有源",
+            "private",
+            [{
+                "id": "priv-chat",
+                "category": "channel",
+                "tags": ["wechat"],
+                "manifest": mf_priv,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": (self.market_dir / "priv-chat-0.5.0.tar.gz").as_uri(),
+                    "sha256": sha_priv,
+                    "size_bytes": size_priv,
+                }],
+            }],
+        )
+        plugin_market.add_market_source(self.paths, plugin_market.OFFICIAL_MARKET_ID, self.official_index.as_uri(),
+                                        name="官方测试源", trust_tier="official")
+        plugin_market.add_market_source(self.paths, "team-private", self.private_index.as_uri(),
+                                        name="团队私有源", trust_tier="private")
+
+        self.sync.ops.web_plugins.upgrade_observe_seconds = 0.05
+        self.web.contract = 80
+        self.web.writes_acks = True
+        self.web.skips = True
+
+    def _run_plugin_op(self, *, topic="", project="", **payload) -> dict:
+        self.seq += 1
+        op_id = f"op-plug-{self.seq}"
+        self.web.op("plugin_op", self.seq, op_id, topic=topic, project=project, **payload)
+        with mock.patch.object(app_web, "OP_WAIT", 5.0):
+            self.sync.inbox_once()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            found = next((a for a in self.web.acks if a.get("op_id") == op_id), None)
+            if found is not None:
+                return found
+            time.sleep(0.02)
+        self.fail(f"timed out waiting for ack of {op_id}")
+
+    def _wait_op_settled(self, op_run_id: str, timeout: float = 8.0) -> dict:
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            rec = read_object(self.paths.ops_file)
+            for op in rec.get("ops") or ():
+                if op.get("op_run_id") == op_run_id and op.get("state") in ("succeeded", "failed", "canceled"):
+                    return op
+            time.sleep(0.03)
+        self.fail(f"async plugin op {op_run_id} did not settle in {timeout}s")
+
+    def _latest_setting(self, key: str) -> dict | None:
+        items = [it for it in self.web.items("settings") if it.get("key") == key]
+        return items[-1]["data"] if items else None
+
+    def test_old_page_under_v80_gets_no_plugin_keys_and_v80_handshake_pushes_incrementally(self):
+        self.web.contract = 79
+        self.sync.page_contract = None
+        self.sync.pass_once()
+        self.assertEqual([it for it in self.web.items("settings") if str(it["key"]).startswith("plugin:")], [])
+        self.assertEqual(self.sync.push_plugins(force=True), 0)
+
+        self.web.contract = 80
+        self.sync.inbox_once()  # Handshake updates page_contract -> 80 and resets plugins_stamps.
+        self.assertEqual(self.sync.page_contract, 80)
+        pushed = self.sync.push_plugins()
+        self.assertGreaterEqual(pushed, 1)
+        idx = self._latest_setting("plugin:index")
+        self.assertIsNotNone(idx)
+        self.assertEqual(idx["v"], 80)
+        self.assertEqual(len(idx["markets"]), 2)
+        self.assertEqual(self.sync.push_plugins(), 0)  # Unchanged stamps skip redundant push.
+
+    def test_dual_lane_read_does_not_block_behind_slow_write_lane(self):
+        self.sync.inbox_once()  # Learn contract=80.
+        entered = threading.Event()
+        release = threading.Event()
+        orig_refresh = plugin_market.refresh_all_markets
+
+        def slow_refresh(paths, market_id="", include_official=True):
+            entered.set()
+            release.wait(5.0)
+            return orig_refresh(paths, market_id=market_id, include_official=include_official)
+
+        with mock.patch.object(plugin_market, "refresh_all_markets", side_effect=slow_refresh), \
+                mock.patch.object(app_web, "OP_WAIT", 0.0):
+            self.seq += 1
+            write_id = f"op-write-{self.seq}"
+            self.web.op("plugin_op", self.seq, write_id, action="market_sync")
+            self.seq += 1
+            read_id = f"op-read-{self.seq}"
+            self.web.op("plugin_op", self.seq, read_id, action="catalog_fetch")
+            self.sync.inbox_once()
+
+            self.assertTrue(entered.wait(3.0), "write op did not start")
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if any(a.get("op_id") == read_id for a in self.web.acks):
+                    break
+                time.sleep(0.02)
+            read_ack = next((a for a in self.web.acks if a.get("op_id") == read_id), None)
+            self.assertIsNotNone(read_ack, "plugin-read lane was blocked by plugins write lane")
+            self.assertEqual(read_ack["state"], "done")
+            self.assertFalse(any(a.get("op_id") == write_id for a in self.web.acks))
+            release.set()
+            deadline = time.monotonic() + 3.0
+            while time.monotonic() < deadline:
+                if any(a.get("op_id") == write_id for a in self.web.acks):
+                    break
+                time.sleep(0.02)
+            self.assertTrue(any(a.get("op_id") == write_id and a.get("state") == "done" for a in self.web.acks))
+
+    def test_full_22_action_lifecycle_secrets_auth_logs_inbox_and_uninstall_deletion(self):
+        self.sync.inbox_once()  # Handshake v80.
+
+        # 1. market_sync + 2. catalog_fetch
+        ack_sync = self._run_plugin_op(action="market_sync")
+        self.assertEqual(ack_sync["state"], "done")
+        self.assertTrue(ack_sync["data"]["ok"])
+
+        ack_cat = self._run_plugin_op(action="catalog_fetch", source="official", q="demo")
+        self.assertEqual(ack_cat["state"], "done")
+        self.assertEqual([it["id"] for it in ack_cat["data"]["items"]], ["demo-conn"])
+        self.assertEqual(len(ack_cat["data"]["markets"]), 2)
+
+        # 3. preview + 4. preview_status + 5. preview_cancel
+        ack_prev_cancel = self._run_plugin_op(action="preview", plugin_id="priv-chat", market_id="team-private")
+        self.assertEqual(ack_prev_cancel["state"], "done")
+        self.assertIn("unofficial_risk", ack_prev_cancel["data"])
+        prev_cancel_id = ack_prev_cancel["data"]["preview_id"]
+        ack_status = self._run_plugin_op(action="preview_status", preview_id=prev_cancel_id)
+        self.assertEqual(ack_status["data"]["status"], "ready")
+        ack_cancel = self._run_plugin_op(action="preview_cancel", preview_id=prev_cancel_id)
+        self.assertTrue(ack_cancel["data"]["ok"])
+        ack_status_after = self._run_plugin_op(action="preview_status", preview_id=prev_cancel_id)
+        self.assertEqual(ack_status_after["data"]["status"], "missing")
+
+        # 6. preview + 7. async install (returns op_run_id immediately, active_ops settles with next='auth')
+        ack_prev = self._run_plugin_op(action="preview", plugin_id="demo-conn", market_id=plugin_market.OFFICIAL_MARKET_ID)
+        self.assertEqual(ack_prev["state"], "done")
+        preview = ack_prev["data"]
+        self.assertIsInstance(preview["expires_at"], int)
+        self.assertEqual(preview["publisher"], "Example Team")
+
+        ack_inst = self._run_plugin_op(
+            action="install",
+            plugin_id="demo-conn",
+            preview_id=preview["preview_id"],
+            permissions_digest=preview["permissions_digest"],
+        )
+        self.assertEqual(ack_inst["state"], "done")
+        op_run_id = ack_inst["data"]["op_run_id"]
+        self.assertTrue(op_run_id.startswith("op-"))
+        settled = self._wait_op_settled(op_run_id)
+        self.assertEqual(settled["state"], "succeeded")
+        self.assertEqual(settled["next"], "auth")
+        self.sync.push_plugins(force=True)
+        idx = self._latest_setting("plugin:index")
+        detail = self._latest_setting("plugin:item:demo-conn")
+        self.assertIsNotNone(detail)
+        self.assertEqual(detail["v"], 80)
+        self.assertTrue(any(op["op_run_id"] == op_run_id and op["state"] == "succeeded" and op.get("next") == "auth"
+                            for op in idx["active_ops"]))
+        # Verify schema normalization: multiline, model format, oneOf, bound_url_field.
+        props = detail["config_schema"]["properties"]
+        self.assertEqual(set(props), {"endpoint", "mode", "notes", "model"})
+        self.assertTrue(props["notes"]["multiline"])
+        self.assertEqual(props["model"]["format"], "model")
+        self.assertEqual(props["mode"]["oneOf"], [{"const": "fast", "title": "极速"}, {"const": "safe", "title": "稳妥"}])
+        self.assertEqual(detail["secrets"][0]["bound_url_field"], "endpoint")
+        # Also verify order & x-enum-labels normalization helper directly.
+        norm_schema, _ = web_plugins._normalize_config_schema({
+            "type": "object",
+            "order": ["z_field", "a_field"],
+            "properties": {
+                "a_field": {"type": "string", "enum": ["x", "y"], "x-enum-labels": {"x": "甲", "y": "乙"}},
+                "z_field": {"type": "string"},
+            },
+        })
+        self.assertEqual(list(norm_schema["properties"]), ["z_field", "a_field"])
+        self.assertEqual(norm_schema["properties"]["a_field"]["oneOf"], [{"const": "x", "title": "甲"}, {"const": "y", "title": "乙"}])
+
+        # 8. secret_set (write-only, never echoed, <12 no hint, >=12 masked 4-char hint) + 9. secret_clear
+        short_secret = "short999"
+        ack_short = self._run_plugin_op(action="secret_set", plugin_id="demo-conn", name="api_key", value=short_secret)
+        self.assertEqual(ack_short["state"], "done")
+        self.assertNotIn("hint", ack_short["data"])
+        self.assertNotIn(short_secret, json.dumps(self.web.acks))
+        self.assertNotIn(short_secret, json.dumps(self.web.upserts))
+
+        long_secret = "demo-secret-token-1234567890"
+        ack_sec = self._run_plugin_op(action="secret_set", plugin_id="demo-conn", name="api_key", value=long_secret)
+        self.assertEqual(ack_sec["state"], "done")
+        self.assertEqual(ack_sec["data"]["hint"], "7890")
+        self.assertNotIn(long_secret, json.dumps(self.web.acks))
+        self.assertNotIn(long_secret, json.dumps(self.web.upserts))
+        detail = self._latest_setting("plugin:item:demo-conn")
+        self.assertTrue(detail["secrets"][0]["set"])
+        self.assertEqual(detail["secrets"][0]["hint"], "7890")
+
+        # 10. auth_start -> 11. auth_poll (scanned -> pin) -> 12. auth_submit (PIN -> confirmed) -> 13. auth_logout
+        ack_as = self._run_plugin_op(action="auth_start", plugin_id="demo-conn")
+        self.assertEqual(ack_as["state"], "done")
+        challenge = ack_as["data"]
+        self.assertEqual(challenge["kind"], "qr")
+        self.assertEqual(challenge["status"], "pending")
+        self.assertTrue(challenge["qr"]["rows"])
+        self.assertTrue(set("".join(challenge["qr"]["rows"])).issubset({"0", "1"}))
+        sid = challenge["session_id"]
+
+        ack_p1 = self._run_plugin_op(action="auth_poll", plugin_id="demo-conn", session_id=sid)
+        self.assertEqual(ack_p1["data"]["status"], "scanned")
+        ack_p2 = self._run_plugin_op(action="auth_poll", plugin_id="demo-conn", session_id=sid)
+        self.assertEqual(ack_p2["data"]["kind"], "fields")
+        self.assertEqual(ack_p2["data"]["mode"], "pin")
+        self.assertEqual(ack_p2["data"]["status"], "need_verifycode")
+        self.assertEqual(ack_p2["data"]["remaining_attempts"], 3)
+
+        ack_sub_ok = self._run_plugin_op(action="auth_submit", plugin_id="demo-conn", session_id=sid, pin="123456")
+        self.assertEqual(ack_sub_ok["state"], "done")
+        self.assertTrue(ack_sub_ok["data"]["done"])
+        self.assertEqual(ack_sub_ok["data"]["status"], "confirmed")
+        self.assertEqual(ack_sub_ok["data"]["account"], "测试账号")
+        self.assertNotIn("tok-super-secret-value-9999", json.dumps(self.web.acks))
+        self.assertNotIn("tok-super-secret-value-9999", json.dumps(self.web.upserts))
+        self.assertEqual(self._latest_setting("plugin:item:demo-conn")["auth_tracks"][0]["state"], "signed_in")
+
+        # 14. config_save: schema field_errors, settings.check failure, then valid save with SetConfigClearing
+        ack_bad_schema = self._run_plugin_op(
+            action="config_save", plugin_id="demo-conn", config={"endpoint": "not-a-uri"}, check=True
+        )
+        self.assertEqual(ack_bad_schema["state"], "done")
+        self.assertFalse(ack_bad_schema["data"]["ok"])
+        self.assertIn("endpoint", ack_bad_schema["data"]["field_errors"])
+
+        # Start plugin so settings.check executes against live subprocess.
+        self.pm.supervisor.start_plugin("demo-conn")
+        ack_bad_probe = self._run_plugin_op(
+            action="config_save", plugin_id="demo-conn", config={"endpoint": "https://bad.example.com"}, check=True
+        )
+        self.assertEqual(ack_bad_probe["state"], "done")
+        self.assertFalse(ack_bad_probe["data"]["ok"])
+        self.assertIn("无法连通", ack_bad_probe["data"]["check_error"])
+
+        ack_cfg_ok = self._run_plugin_op(
+            action="config_save", plugin_id="demo-conn", config={"endpoint": "https://api2.example.com"}, check=True
+        )
+        self.assertEqual(ack_cfg_ok["state"], "done")
+        self.assertTrue(ack_cfg_ok["data"]["ok"])
+        self.assertEqual(ack_cfg_ok["data"]["cleared_secrets"], ["api_key"])
+        self.assertFalse(self._latest_setting("plugin:item:demo-conn")["secrets"][0]["set"])
+
+        # Re-set secret then clear explicitly via secret_clear.
+        self._run_plugin_op(action="secret_set", plugin_id="demo-conn", name="api_key", value=long_secret)
+        ack_clear = self._run_plugin_op(action="secret_clear", plugin_id="demo-conn", name="api_key")
+        self.assertEqual(ack_clear["state"], "done")
+        self.assertFalse(ack_clear["data"]["set"])
+
+        # 15. logs_fetch (since_seq pagination, src filter, secret redaction -> '***')
+        self.pm.supervisor.log_ring("demo-conn").set_secrets([long_secret])
+        self.pm.supervisor.log_ring("demo-conn").append(f"leaked={long_secret}", source="plugin")
+        self.pm.supervisor.log_ring("demo-conn").append("hub watchdog ok", source="host")
+        ack_logs_1 = self._run_plugin_op(action="logs_fetch", plugin_id="demo-conn", since_seq=0, limit=50, src="all")
+        self.assertEqual(ack_logs_1["state"], "done")
+        all_text = "\n".join(line["text"] for line in ack_logs_1["data"]["lines"])
+        self.assertNotIn(long_secret, all_text)
+        self.assertIn("***", all_text)
+        next_seq = ack_logs_1["data"]["next_seq"]
+        self.pm.supervisor.log_ring("demo-conn").append("after-cursor-line", source="host")
+        ack_logs_2 = self._run_plugin_op(action="logs_fetch", plugin_id="demo-conn", since_seq=next_seq, src="hub", q="cursor")
+        self.assertEqual(len(ack_logs_2["data"]["lines"]), 1)
+        self.assertEqual(ack_logs_2["data"]["lines"][0]["src"], "hub")
+
+        # 16. inbox_fetch (read-only via subprocess RPC, https URL filtering, redacted snippet, zero sync_state write)
+        upserts_before = len(self.web.upserts)
+        ack_inbox = self._run_plugin_op(action="inbox_fetch", plugin_id="demo-conn", limit=20)
+        self.assertEqual(ack_inbox["state"], "done")
+        self.assertTrue(ack_inbox["data"]["readonly"])
+        self.assertEqual(len(self.web.upserts), upserts_before)  # Never written to sync_state!
+        inbox_items = ack_inbox["data"]["items"]
+        self.assertEqual(len(inbox_items), 2)
+        self.assertEqual(inbox_items[0]["open_url"], "https://chat.example.com/thread/1")
+        self.assertNotIn(long_secret, inbox_items[0]["snippet"])
+        self.assertIn("***", inbox_items[0]["snippet"])
+        self.assertNotIn("open_url", inbox_items[1])  # javascript: URL stripped.
+
+        # auth_logout
+        ack_logout = self._run_plugin_op(action="auth_logout", plugin_id="demo-conn")
+        self.assertEqual(ack_logout["state"], "done")
+        self.assertEqual(self._latest_setting("plugin:item:demo-conn")["auth_tracks"][0]["state"], "signed_out")
+
+        # 17. toggle (v1 hot off/on) + 18. restart
+        ack_off = self._run_plugin_op(action="toggle", plugin_id="demo-conn", enabled=False)
+        self.assertEqual(ack_off["state"], "done")
+        self.assertFalse(self._latest_setting("plugin:item:demo-conn")["enabled"])
+        ack_on = self._run_plugin_op(action="toggle", plugin_id="demo-conn", enabled=True)
+        self.assertEqual(ack_on["state"], "done")
+        self.assertTrue(self._latest_setting("plugin:item:demo-conn")["enabled"])
+        ack_restart = self._run_plugin_op(action="restart", plugin_id="demo-conn")
+        self.assertEqual(ack_restart["state"], "done")
+        self.assertEqual(ack_restart["data"]["status"], "running")
+
+        # 19. auto_upgrade_set + 20. check_updates + 21. async upgrade + 22. async rollback + uninstall SyncDeleted
+        ack_auto = self._run_plugin_op(action="auto_upgrade_set", plugin_id="demo-conn", auto_upgrade=True)
+        self.assertEqual(ack_auto["state"], "done")
+        self.assertTrue(self._latest_setting("plugin:item:demo-conn")["updates"]["auto_upgrade"])
+
+        # Publish v1.1.0 with an extra host (triggers needs_permission).
+        mf_v2 = _make_manifest("demo-conn", "1.1.0", extra_hosts=("cdn.example.com",))
+        sha_v2, size_v2 = _build_tarball(self.market_dir / "demo-conn-1.1.0.tar.gz", mf_v2)
+        _write_market_index(
+            self.official_index,
+            plugin_market.OFFICIAL_MARKET_ID,
+            "官方测试源",
+            "official",
+            [{
+                "id": "demo-conn",
+                "category": "connector",
+                "manifest": mf_v2,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": (self.market_dir / "demo-conn-1.1.0.tar.gz").as_uri(),
+                    "sha256": sha_v2,
+                    "size_bytes": size_v2,
+                }],
+            }],
+        )
+        ack_chk = self._run_plugin_op(action="check_updates", plugin_id="demo-conn")
+        self.assertEqual(ack_chk["state"], "done")
+        self.assertEqual(ack_chk["data"]["upgradable_count"], 1)
+
+        ack_prev_up = self._run_plugin_op(action="preview", plugin_id="demo-conn")
+        self.assertEqual(ack_prev_up["data"]["from_version"], "1.0.0")
+        self.assertTrue(ack_prev_up["data"].get("added_permissions"))
+        ack_up = self._run_plugin_op(
+            action="upgrade",
+            plugin_id="demo-conn",
+            preview_id=ack_prev_up["data"]["preview_id"],
+            permissions_digest=ack_prev_up["data"]["permissions_digest"],
+            accept_unofficial_risk=True,
+        )
+        self.assertEqual(ack_up["state"], "done")
+        self.assertEqual(self._wait_op_settled(ack_up["data"]["op_run_id"])["state"], "succeeded")
+        self.assertEqual(plugin_store.get_installed(self.paths, "demo-conn")["current_version"], "1.1.0")
+
+        ack_rb = self._run_plugin_op(action="rollback", plugin_id="demo-conn", version="1.0.0")
+        self.assertEqual(ack_rb["state"], "done")
+        self.assertEqual(self._wait_op_settled(ack_rb["data"]["op_run_id"])["state"], "succeeded")
+        rec_after_rb = plugin_store.get_installed(self.paths, "demo-conn")
+        self.assertEqual(rec_after_rb["current_version"], "1.0.0")
+        self.assertIn("1.1.0", rec_after_rb["skipped_versions"])
+
+        ack_uninst = self._run_plugin_op(action="uninstall", plugin_id="demo-conn", keep_data=False)
+        self.assertEqual(ack_uninst["state"], "done")
+        self.assertEqual(self._wait_op_settled(ack_uninst["data"]["op_run_id"])["state"], "succeeded")
+        self.sync.push_plugins(force=True)
+        deleted_keys = [d["key"] for batch in self.web.upserts for d in (batch.get("deleted") or ())]
+        self.assertIn("plugin:item:demo-conn", deleted_keys)
+
+    def test_extension_sync_state_and_inbox_hooks_and_core_hook_after_ack_restart(self):
+        class DemoFeature:
+            plugin_id = "demo-ext"
+
+            def plugin_sync_state(self, pid: str):
+                if pid == "demo_hook":
+                    return {
+                        "has_inbox": True,
+                        "channel_notice": "双轨连接正常",
+                        "auth_tracks": [{
+                            "track_id": "official_ro",
+                            "label": "官方只读",
+                            "state": "signed_in",
+                            "account": "测试用户",
+                            "can_login": True,
+                            "can_logout": True,
+                        }],
+                    }
+                return None
+
+            def plugin_inbox_fetch(self, pid: str, limit: int):
+                return [{
+                    "id": "ext-1",
+                    "chat_name": "扩展收件箱",
+                    "sender": "系统",
+                    "snippet": "来自扩展钩子的只读消息",
+                    "at": 1700000100,
+                    "open_url": "https://docs.example.com/1",
+                }][:limit]
+
+        self.env.features = (DemoFeature(),)
+        fake_hook_entry = {
+            "id": "demo_hook",
+            "name": "demo_hook",
+            "summary": "内置扩展",
+            "version": "bundled",
+            "previous_version": "",
+            "source": "builtin",
+            "origin": "release_bundled",
+            "market_id": "",
+            "runtime_kind": "core_hook",
+            "activation": "on_startup",
+            "capabilities": ["core_hook"],
+            "core_hook_details": {"hooks": ["turn"], "path": "/secret/local/abs/path/demo_hook"},
+            "enabled": True,
+            "requires_restart": True,
+            "status": "running",
+            "status_note": "随系统版本加载",
+            "auth_state": "none",
+            "auth_account": "",
+            "official_protocol": True,
+            "unofficial": False,
+            "risk_notice": "",
+            "upgradable_to": "",
+            "upgrade_state": "",
+            "attention": False,
+            "has_inbox": False,
+            "capabilities_ui": {"can_toggle": True, "can_upgrade": False, "can_rollback": False, "can_uninstall": False, "disabled_reasons": {}},
+        }
+
+        self.sync.inbox_once()
+        with mock.patch("covey.core.plugin_catalog.project_core_hooks", return_value=[fake_hook_entry]):
+            self.sync.push_plugins(force=True)
+            detail = self._latest_setting("plugin:item:demo_hook")
+            self.assertIsNotNone(detail)
+            self.assertNotIn("/secret/local/abs/path", json.dumps(detail))
+            self.assertEqual(detail["channel_notice"], "双轨连接正常")
+            self.assertEqual(detail["auth_tracks"][0]["track_id"], "official_ro")
+            self.assertTrue(detail["has_inbox"])
+
+            ack_inbox = self._run_plugin_op(action="inbox_fetch", plugin_id="demo_hook", limit=10)
+            self.assertEqual(ack_inbox["state"], "done")
+            self.assertEqual(ack_inbox["data"]["items"][0]["id"], "ext-1")
+
+            # core_hook toggle schedules delayed graceful restart ONLY AFTER /sync/ack completes.
+            events: list[str] = []
+            orig_ack = self.sync.ack
+
+            def tracked_ack(*args, **kwargs):
+                res = orig_ack(*args, **kwargs)
+                events.append("acked")
+                return res
+
+            def fake_restart(state_dir, log):
+                events.append("restarted")
+
+            with mock.patch("covey.app.launch.home_switch.manifest_of", return_value={"desired_state": "running"}), \
+                    mock.patch("covey.service.plugins.turn", return_value={"ok": True, "message": "ok"}), \
+                    mock.patch.object(self.sync, "ack", side_effect=tracked_ack), \
+                    mock.patch.object(web_plugins, "_schedule_core_hook_restart", side_effect=fake_restart):
+                ack_tog = self._run_plugin_op(action="toggle", plugin_id="demo_hook", enabled=False)
+                self.assertEqual(ack_tog["state"], "done")
+                deadline = time.monotonic() + 2.0
+                while len(events) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertEqual(events, ["acked", "restarted"])
+
+    def test_snapshot_size_budgets_and_guardrail_rejections(self):
+        # Oversized plugin:index trims cleanly <= 32 KiB.
+        huge_index = {
+            "v": 80,
+            "attention_count": 0,
+            "global_auto_upgrade": True,
+            "items": [
+                {
+                    "id": f"p-{i}",
+                    "name": f"Plugin {i}",
+                    "summary": "说明" * 40,
+                    "version": "1.0.0",
+                    "source": "official",
+                    "capabilities": ["connector"],
+                    "enabled": True,
+                    "status": "running",
+                    "status_note": "长状态" * 40,
+                    "auth_state": "none",
+                    "attention": False,
+                    "updated_at": 1700000000,
+                }
+                for i in range(180)
+            ],
+            "markets": [],
+            "active_ops": [],
+            "rev": "0" * 16,
+        }
+        trimmed_index = web_plugins._enforce_index_budget(huge_index)
+        self.assertLessEqual(web_plugins._json_bytes(trimmed_index), web_plugins.INDEX_MAX_BYTES)
+
+        # Oversized plugin:item:<id> trims cleanly <= 64 KiB.
+        huge_detail = {
+            "v": 80,
+            "id": "big-plug",
+            "enabled": True,
+            "can_toggle": True,
+            "status": "error",
+            "error": "E" * 5000,
+            "config_values": {f"k{i}": "V" * 1500 for i in range(60)},
+            "secrets": [],
+            "meta": {"version": "1.0.0", "publisher": "X", "source": "official", "runtime_kind": "process",
+                     "capabilities": ["connector"], "permissions": []},
+            "updates": {"can_update": False, "auto_upgrade": False, "can_rollback": False},
+            "danger": {"can_uninstall": True, "has_data_dir": False},
+            "rev": "1" * 16,
+        }
+        trimmed_detail = web_plugins._enforce_detail_budget(huge_detail)
+        self.assertLessEqual(web_plugins._json_bytes(trimmed_detail), web_plugins.ITEM_MAX_BYTES)
+
+        # Guardrails: forbid topic_key/project_key, non-owner, path traversal preview_id.
+        self.sync.inbox_once()
+        ack_topic = self._run_plugin_op(topic="a" * 32, action="catalog_fetch")
+        self.assertEqual(ack_topic["state"], "failed")
+        ack_trav = self._run_plugin_op(
+            action="install", plugin_id="demo-conn", preview_id="../escape", permissions_digest="12345678"
+        )
+        self.assertEqual(ack_trav["state"], "failed")
+        with mock.patch.object(self.runtime.access, "is_owner", return_value=False):
+            ack_non_owner = self._run_plugin_op(action="catalog_fetch")
+            self.assertEqual(ack_non_owner["state"], "failed")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -23,14 +23,14 @@ from support.fake_backends import FakeBackend
 from support.world import harness_app
 from covey.app.proxy import owner_send as owner_send_app
 from covey.app.turns import home_turn, repos_turn
-from covey.app.web import web_collect, web_files, web_memory, web_ops, web_settings
+from covey.app.web import web_collect, web_files, web_memory, web_ops, web_plugins, web_settings
 from covey.cards import owner_send as owner_send_cards
 from covey.app.memory import memory_turn
 from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, owner_send as owner_send_core, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
+from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, owner_send as owner_send_core, plugin_manifest, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
                         topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
@@ -38,6 +38,7 @@ REPO = Path(__file__).resolve().parents[1]
 API = REPO / "web" / "shared" / "api.interface.ts"
 SCHEDULES_TS = REPO / "web" / "shared" / "schedules.ts"
 MEMORY_EDIT_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.memory-edit.ts"
+PLUGINS_TS = REPO / "web" / "server" / "modules" / "workbench" / "workbench.plugins.ts"
 SELFHOST_SCHEMA = REPO / "web" / "server" / "selfhost" / "schema.ts"
 # The one-command deploy's tables (docs/web.md 一键部署): the one schema.sql under web/deploy/.
 HOSTED_SCHEMA = next((REPO / "web" / "deploy").glob("*/schema.sql"))
@@ -117,9 +118,7 @@ class WebContractTest(unittest.TestCase):
 
 # Names on one side only, each with the reason; a name here that is on both sides, or on neither, fails the test.
 COVEY_ONLY_KINDS = {"login": "自托管网页的登录确认：服务端自己写进发件箱（server/selfhost/auth.service.ts），页面不发"}
-PAGE_ONLY_KINDS: dict[str, str] = {
-    "plugin_op": "v80 插件中心操作：网页契约与服务端先就绪，Bridge 侧执行路由待插件运行时底座合入后接入",
-}
+PAGE_ONLY_KINDS: dict[str, str] = {}
 PAGE_ONLY_TYPES = {"login": "自托管网页收 Covey 推来的登录结果（login_requests 表）；Covey 一侧是 app/web/web_login.py 推的，不进 TYPES"}
 COVEY_ONLY_WHATS = {"redaction": "已下线功能的拒收存根（web_settings.change_redaction），网页早已不发（docs/legacy.md）",
                     "terms": "已下线功能的拒收存根（web_settings.change_terms），网页早已不发（docs/legacy.md）"}
@@ -189,6 +188,12 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(list(owner_send_app.WEB_ACTIONS), ts_array("OWNER_SEND_ACTIONS"))
         self.assertEqual(owner_send_core.TEXT_LIMIT, ts_number("OWNER_SEND_TEXT_MAX"))
         self.assertEqual(owner_send_cards.PICKS, ts_number("OWNER_SEND_PICKS_MAX"))
+        self.assertEqual(list(web_plugins.READ_ACTIONS), ts_array("PLUGIN_READ_ACTIONS"))
+        self.assertEqual(list(web_plugins.WRITE_ACTIONS), ts_array("PLUGIN_WRITE_ACTIONS"))
+        self.assertEqual(list(plugin_manifest.RUN_STATUSES), ts_array("PLUGIN_RUN_STATUSES"))
+        self.assertEqual(list(plugin_manifest.AUTH_STATES), ts_array("PLUGIN_AUTH_STATES"))
+        self.assertEqual(web_plugins.SECRET_MAX_BYTES, ts_number("PLUGIN_SECRET_MAX_BYTES", PLUGINS_TS))
+        self.assertEqual(web_plugins.CONFIG_MAX_BYTES, ts_number("PLUGIN_CONFIG_MAX_BYTES", PLUGINS_TS))
         # A role's addition: Covey cuts at role_rules.LIMIT after trimming; the page's server only checks the shape with room
         # to spare (blank lines around the text) and says Covey's number when it refuses.
         self.assertGreaterEqual(ts_number("ROLE_RULE_TEXT_MAX", MEMORY_EDIT_TS), role_rules.LIMIT)

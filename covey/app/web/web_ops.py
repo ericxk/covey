@@ -106,7 +106,7 @@ from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
-from covey.app.web import web_files, web_memory, web_quota, web_turns
+from covey.app.web import web_files, web_memory, web_plugins, web_quota, web_turns
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -207,18 +207,21 @@ class Ops:
         self.hear = hear
         self.fetch = fetch  # request(method, path) of the page's /openapi (app/web/web_push_client.py Client.request): a say's files; None: none taken.
         self.web_settings = WebSettings(env)  # The 设置 page's snapshot (app/web/web_sync.py) and its changes (``settings``).
+        self._web_plugins = None  # app/web/web_plugins.py WebPlugins controller, lazily created on first use.
         self._refresher = None  # web_quota.Refresher of ``quota_refresh``, made on the first one (it needs the state directory).
         self._upgrader = None  # self_upgrade, made once the state directory is known (build_context fills it in before any thread).
         # Called once a check the page asked for (``upgrade`` check) ended in its thread: app/web/web_sync.py pushes what it found.
         self.checked = None
         self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web/web_sync.py sets it).
+        self.plugins_changed = None  # Async plugin op finished: app/web/web_sync.py pushes updated plugin:* snapshots.
         # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
         # and an operation reads nothing more than it did before.
         self.shown = lambda: {}
         self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
         self._touched_lock = threading.Lock()
         self._touched_projects = {}  # op_id -> list of project ids modified by topic_move / project_rename (for K5 ack push).
-        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, v70).
+        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op).
+        self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
         self.steps_max_bytes = lambda: web_turns.FULL_STEPS_BYTES
 
     def _note_projects(self, op_id: str, *pids) -> None:
@@ -243,6 +246,29 @@ class Ops:
     def pop_op_data(self, op_id: str):
         with self._touched_lock:
             return self._op_data.pop(op_id, None)
+
+    def _note_plugin_push(self, op_id: str) -> None:
+        if not op_id:
+            return
+        with self._touched_lock:
+            self._plugin_push.add(op_id)
+
+    def pop_plugin_push(self, op_id: str) -> bool:
+        with self._touched_lock:
+            if op_id in self._plugin_push:
+                self._plugin_push.remove(op_id)
+                return True
+            return False
+
+    @property
+    def web_plugins(self) -> web_plugins.WebPlugins:
+        """Lazy Plugin Center controller (``app/web/web_plugins.py``) bound to this Bridge."""
+        if self._web_plugins is None:
+            self._web_plugins = web_plugins.WebPlugins(
+                self.env,
+                on_changed=lambda: (self.plugins_changed or (lambda: 0))(),
+            )
+        return self._web_plugins
 
     @property
     def runtime(self):
@@ -284,7 +310,8 @@ class Ops:
                        "topic_move": self.topic_move, "project_rename": self.project_rename,
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
-                       "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act}.get(kind)
+                       "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
+                       "plugin_op": self.plugin_op}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1409,6 +1436,22 @@ class Ops:
         """One change on the page's 设置 (app/web/web_settings.py ``change``), as the owner app/access.py knows; the card's receipt."""
         return self.web_settings.change(payload, self.runtime.access.is_owner(self.runtime.access.owner_id()),
                                         op_id=str(row.get("op_id") or ""))
+
+    def plugin_op(self, state, chat, row, payload) -> str:
+        """Plugin Center operation (v80, app/web/web_plugins.py): owner-only, never bound to a topic or project."""
+        if row.get("topic_key"):
+            raise ValueError("plugin_op 不带 topic_key 和 project_key")
+        if row.get("project_key"):
+            raise ValueError("plugin_op 不带 topic_key 和 project_key")
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能管理插件")
+        message, op_data, should_push = self.web_plugins.execute(payload)
+        op_id = str(row.get("op_id") or "")
+        if isinstance(op_data, dict):
+            self._set_op_data(op_id, op_data)
+        if should_push:
+            self._note_plugin_push(op_id)
+        return message
 
     # -- reopen ------------------------------------------------------------------------------------------------------------
 

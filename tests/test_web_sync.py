@@ -273,8 +273,17 @@ class ContractTest(WebCase):
         return [line for line in self.logs if line.startswith("web contract:")]
 
     def test_the_contract_this_covey_speaks_and_how_an_answer_says_one(self):
+        from covey.app.web import web_plugins
+        from covey.app.web.web_settings import page_ops
+
         self.assertEqual(web_sync.CONTRACT_VERSION, 80)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
+        self.assertIn("plugin_op", web_sync.KINDS)
+        self.assertIn("plugin_op", page_ops(self.state))
+        for action in web_plugins.READ_ACTIONS:
+            self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), "plugin-read")
+        for action in web_plugins.WRITE_ACTIONS:
+            self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), "plugins")
         self.assertEqual([web_sync.contract_of(answer) for answer in (
             {"contract": 58}, {"contract": 61}, {}, {"contract": "58"}, {"contract": 0}, {"contract": True}, None, [])],
             [58, 61, None, None, None, None, None, None])
