@@ -11,9 +11,11 @@ quota-sources.json that may not be used (another user's, or others may write it)
 """
 from __future__ import annotations
 
+import hashlib
 import time
 
 from covey.app import account_pools
+from covey.app.channels.plain_presenter import deliver_system_notice
 from covey.app.panels import pins, quota_notice
 from covey.core import quota, quota_sources
 
@@ -89,11 +91,19 @@ class QuotaWatch:
             return ""
 
     def send(self, ctx, text):
-        """``text`` to the notify chat at its top level (a reply to it is the butler's): True when it went, False when it failed,
-        None with no chat."""
+        """``text`` to the notify channel (Feishu or external plain-text, with 3-min cross-channel dedup):
+        True when sent or deduplicated, False when failed, None with no reachable channel."""
+        digest = hashlib.sha256(str(text or "").encode("utf-8")).hexdigest()[:12]
+        key = self.voice.safe_key(f"quota-notice-{int(time.time())}")
+        channel_used, plain_ok = deliver_system_notice(self.runtime, f"quota-notice:{digest}", text, key)
+        if channel_used == "deduped":
+            return True
+        if channel_used == "none":
+            return None
+        if channel_used != "feishu":
+            return plain_ok
         chat = self.runtime.access.notify_chat()
         if not chat:
             return None
-        key = self.voice.safe_key(f"quota-notice-{int(time.time())}")
         return self.messenger.send_message(ctx.profile, chat, text, key, voice=self.voice,
                                            on_sent=lambda message: pins.remember_notice(ctx.state_dir, chat, message))

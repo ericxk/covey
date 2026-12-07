@@ -4,10 +4,11 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import logging
+import threading
 import time
 from typing import Any, Literal
 
-from covey.core import ask_kinds
+from covey.core import ask_kinds, channel_ids
 from covey.core.channels import (
     ChannelAdapter,
     ChannelCapabilities,
@@ -20,6 +21,7 @@ from covey.core.channels import (
     clean_markdown_for_plain,
     split_text_safe,
 )
+from covey.core.text import cut
 
 DEFAULT_MAX_SEGMENTS = 5
 RETRY_BACKOFF_SECONDS = (1.0, 2.0, 4.0)
@@ -154,6 +156,29 @@ def render_relay_text(
     if job_id:
         cmds.append(f"“停重试 #{str(job_id).lstrip('#')}”")
     lines.append("回复 " + " / ".join(cmds))
+    return "\n".join(lines)
+
+
+def render_merged_relay_text(items: Sequence[Mapping[str, Any]]) -> str:
+    """Render multiple merged DONE topic relays as one compact plain-text summary."""
+    rows = [item for item in items if isinstance(item, Mapping)]
+    if not rows:
+        return ""
+    if len(rows) == 1:
+        only = rows[0]
+        summary = str(only["lead"]) if only.get("lead") else str(only.get("title") or "")
+        return render_relay_text(
+            str(only.get("label") or "话题"),
+            state="DONE",
+            summary=summary,
+        )
+    lines = [f"【{len(rows)} 个话题做完了】"]
+    for item in rows:
+        label = str(item.get("label") or "话题").strip()
+        title = str(item.get("title") or "").strip()
+        lead = clean_markdown_for_plain(str(item.get("lead") or "")).replace("\n", " ").strip()
+        head = f"{label} {title}" if title and title != label else label
+        lines.append(f"- {head}：{cut(lead, 120)}" if lead else f"- {head}")
     return "\n".join(lines)
 
 
@@ -298,3 +323,163 @@ class PlainPresenter:
             kind=kind,
             reply_to=reply_to,
         )
+
+
+TYPING_PULSE_SECONDS = 5.0
+
+
+class TypingPulse:
+    """Context manager emitting periodic ``channel.typing`` pulses while a turn runs on a plain-text channel."""
+
+    def __init__(self, adapter: Any, target: ChannelTarget | None, interval: float = TYPING_PULSE_SECONDS) -> None:
+        self._adapter = adapter
+        self._target = target
+        self._interval = max(0.5, float(interval))
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+        self._active = False
+
+    def __enter__(self) -> TypingPulse:
+        if (
+            self._adapter is None
+            or self._target is None
+            or getattr(getattr(self._adapter, "capabilities", None), "typing", False) is not True
+            or not callable(getattr(self._adapter, "send_typing", None))
+        ):
+            return self
+        self._active = True
+        self._emit(True)
+        self._thread = threading.Thread(
+            target=self._loop,
+            name=f"typing-{getattr(self._adapter, 'channel_id', 'ch')}",
+            daemon=True,
+        )
+        self._thread.start()
+        return self
+
+    def _emit(self, on: bool) -> None:
+        try:
+            self._adapter.send_typing(self._target, on)
+        except Exception as exc:  # noqa: BLE001 - typing indicator is strictly best-effort
+            _LOG.debug("typing pulse failed (%s)", type(exc).__name__)
+
+    def _loop(self) -> None:
+        while not self._stop.wait(self._interval):
+            self._emit(True)
+
+    def __exit__(self, _exc_type: Any, _exc: Any, _tb: Any) -> None:
+        if not self._active:
+            return
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=0.5)
+        self._emit(False)
+
+
+def _read_attr(obj: Any, name: str) -> str:
+    if obj is None:
+        return ""
+    if isinstance(obj, Mapping):
+        return str(obj.get(name, "") or "").strip()
+    return str(getattr(obj, name, "") or "").strip()
+
+
+def is_external_channel(target_obj: Any, ctx: Any = None) -> str:
+    """Return the external plain-text channel slug for ``target_obj``/``ctx``, or '' for Feishu/web."""
+    explicit = _read_attr(target_obj, "reply_channel")
+    if not explicit and ctx is not None:
+        ctx_ch = _read_attr(ctx, "channel")
+        if ctx_ch and ctx_ch not in (channel_ids.FEISHU, channel_ids.WEB):
+            explicit = ctx_ch
+    if explicit:
+        return "" if explicit in (channel_ids.FEISHU, channel_ids.WEB) else explicit
+    chat_id = _read_attr(target_obj, "reply_chat_id") or _read_attr(target_obj, "chat_id")
+    inferred = channel_ids.parse_channel(chat_id)
+    if inferred and inferred not in (channel_ids.FEISHU, channel_ids.WEB):
+        return inferred
+    return ""
+
+
+def resolve_plain_channel(
+    runtime: Any,
+    target_obj: Any,
+    ctx: Any = None,
+) -> tuple[ChannelAdapter, ChannelTarget] | None:
+    """Resolve ``(adapter, target)`` when ``target_obj``/``ctx`` targets a registered plain-text channel."""
+    channel_id = is_external_channel(target_obj, ctx)
+    if not channel_id:
+        return None
+    channels = getattr(runtime, "channels", None) if runtime is not None else None
+    if channels is None:
+        return None
+    adapter = channels.get(channel_id)
+    if adapter is None or getattr(adapter.capabilities, "rich_cards", False) is True:
+        return None
+    chat_id = _read_attr(target_obj, "reply_chat_id") or _read_attr(target_obj, "chat_id")
+    if not chat_id:
+        access = getattr(runtime, "access", None)
+        if access is not None and hasattr(access, "channel_owner_chat"):
+            chat_id = str(access.channel_owner_chat(channel_id) or "").strip()
+    raw_peer = _read_attr(target_obj, "reply_peer_id") or _read_attr(target_obj, "raw_peer_id")
+    account = _read_attr(target_obj, "reply_account") or _read_attr(ctx, "account_id")
+    peer_lookup = getattr(adapter, "peer_for", None)
+    if callable(peer_lookup) and chat_id and (not raw_peer or not account):
+        cached_peer, cached_acct = peer_lookup(chat_id)
+        if not raw_peer:
+            raw_peer = cached_peer
+        if not account:
+            account = cached_acct
+    reply_to = _read_attr(target_obj, "reply_to_message_id") or _read_attr(ctx, "reply_to_message_id")
+    target = ChannelTarget(
+        channel=channel_id,
+        account_id=account,
+        chat_id=chat_id,
+        raw_peer_id=raw_peer,
+        reply_to_message_id=reply_to,
+    )
+    return adapter, target
+
+
+def deliver_system_notice(
+    runtime: Any,
+    notice_key: str,
+    text: str,
+    delivery_key: str,
+    preferred: Sequence[str] = (),
+) -> tuple[str, bool]:
+    """Route a system notice with 3-minute cross-channel dedup.
+
+    Returns ``("deduped", True)`` if another channel already pushed ``notice_key`` within 3 minutes,
+    ``("feishu", False)`` when Feishu should execute its native rich send, ``("none", False)`` when no
+    ready channel is available, or ``(channel_id, delivered_ok)`` after plain-text delivery.
+    """
+    channels = getattr(runtime, "channels", None) if runtime is not None else None
+    if channels is None:
+        return "feishu", False
+    adapter = channels.preferred_notify_channel(preferred)
+    if adapter is None:
+        access = getattr(runtime, "access", None)
+        if access is None or access.channel_enabled(channel_ids.FEISHU):
+            if not channels.claim_push(notice_key, channel_ids.FEISHU):
+                return "deduped", True
+            return "feishu", False
+        return "none", False
+    if not channels.claim_push(notice_key, adapter.channel_id):
+        return "deduped", True
+    if getattr(adapter.capabilities, "rich_cards", False) is True:
+        return adapter.channel_id, False
+    access = getattr(runtime, "access", None)
+    chat_id = access.channel_owner_chat(adapter.channel_id) if access is not None and hasattr(access, "channel_owner_chat") else ""
+    peer_lookup = getattr(adapter, "peer_for", None)
+    raw_peer, account = peer_lookup(chat_id) if callable(peer_lookup) and chat_id else ("", "")
+    if not chat_id and not raw_peer:
+        return adapter.channel_id, False
+    presenter = getattr(runtime, "plain_presenter", None) or PlainPresenter()
+    report = presenter.deliver_text(
+        adapter,
+        ChannelTarget(channel=adapter.channel_id, account_id=account, chat_id=chat_id, raw_peer_id=raw_peer),
+        delivery_key=delivery_key,
+        text=text,
+        kind="push",
+    )
+    return adapter.channel_id, report.ok

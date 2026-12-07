@@ -1070,11 +1070,26 @@ class Digest:
         self.send(ctx, slot, pending, now)
 
     def send(self, ctx, slot, pending, now):
+        from covey.app.channels.plain_presenter import deliver_system_notice
+
         pending = {**pending, "tries": int(pending.get("tries") or 0) + 1, "tried_at": now}
         self.save(ctx, pending=pending)  # The try counts even if the process ends during it.
         cards = []
-        if self.messenger.send_message(ctx.profile, pending["chat_id"], pending["text"], pending["key"],
-                                       voice=self.voice, card=pending["card"], on_card=cards.append):
+        channel_used, plain_ok = deliver_system_notice(
+            self.runtime, f"digest:{pending['key']}", pending["text"], pending["key"], preferred=("feishu",),
+        )
+        if channel_used == "deduped":
+            sent_ok = True
+        elif channel_used == "feishu":
+            sent_ok = bool(self.messenger.send_message(
+                ctx.profile, pending["chat_id"], pending["text"], pending["key"],
+                voice=self.voice, card=pending["card"], on_card=cards.append,
+            ))
+        elif channel_used == "none":
+            sent_ok = False
+        else:
+            sent_ok = plain_ok
+        if sent_ok:
             message = cards[0] if cards else ""
             self.save(ctx, last_slot=slot, sent_at=time.time(), message_id=message, pending=None,
                       sent=self.kept(ctx, message, slot, pending.get("view")))

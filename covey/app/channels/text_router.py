@@ -1,7 +1,7 @@
 """Plain-text inbound router: numbered answers, 10-minute late-answer guard, oa_ approval tokens, and short commands."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import hmac
 import re
@@ -21,7 +21,7 @@ LATE_ANSWER_WINDOW_SECONDS = 600.0
 LATE_ANSWER_MAX_CHARS = 16
 NON_OWNER_NOTICE_COOLDOWN_SECONDS = 600.0
 
-_STOP_RE = re.compile(r"^(?:/stop|/停|停止)(?:\s+(T\d+))?$", re.IGNORECASE)
+_STOP_RE = re.compile(r"^(?:/stop|/停止|/停|停止)(?:\s+(T\d+))?$", re.IGNORECASE)
 _RETRY_RE = re.compile(r"^重试\s+(T\d+)$", re.IGNORECASE)
 _REASON_RE = re.compile(r"^看原因\s+(T\d+)$", re.IGNORECASE)
 _STOP_RETRY_RE = re.compile(r"^停重试\s+#?([A-Za-z0-9_-]+)$")
@@ -29,7 +29,7 @@ _OWNER_SEND_CONFIRM_RE = re.compile(r"^发送\s+#?([A-Za-z0-9_-]+)$")
 _OWNER_SEND_CANCEL_RE = re.compile(r"^取消\s+#?([A-Za-z0-9_-]+)$")
 _TOPIC_SLASH_RE = re.compile(r"^/t\s+(T\d+)\s+(.+)$", re.IGNORECASE | re.DOTALL)
 _TOPIC_COLON_RE = re.compile(r"^(T\d+)\s*[:：]\s*(.+)$", re.IGNORECASE | re.DOTALL)
-_QUOTED_TOPIC_RE = re.compile(r"\[(T\d+)\]", re.IGNORECASE)
+_QUOTED_TOPIC_RE = re.compile(r"(?:\[(T\d+)\]|【(T\d+)(?:\s|】))", re.IGNORECASE)
 _AGENT_CMD_RE = re.compile(r"^/agent(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _HIGH_RISK_APPROVE_WITH_CODE_RE = re.compile(r"^(?:同意|批准|确认|approve|confirm)\s+([A-Za-z0-9_-]+)$", re.IGNORECASE)
 _HIGH_RISK_APPROVE_NUM_RE = re.compile(r"^(?:1|①)\s*(?:同意|批准|确认|approve|confirm)$", re.IGNORECASE)
@@ -56,6 +56,11 @@ class PendingPrompt:
     topic_label: str = ""
     approval_code: str = ""
     created_at: float = 0.0
+    question_index: int = 0
+    total_questions: int = 1
+    all_questions: tuple[Mapping[str, Any], ...] = ()
+    collected_fields: tuple[tuple[str, Any], ...] = ()
+    chat_scope_id: str = ""
 
     @property
     def is_high_risk(self) -> bool:
@@ -121,6 +126,7 @@ class TextInteractionRouter:
         self._tokens: dict[str, OwnerApprovalToken] = {}
         self._pending: dict[tuple[str, str], PendingPrompt] = {}
         self._closed: dict[tuple[str, str], _ClosedPrompt] = {}
+        self._non_owner_noticed: dict[tuple[str, str], float] = {}
 
     def _prune_expired(self, now: float) -> None:
         expired_tokens = [tok for tok, item in self._tokens.items() if now > item.expires_at]
@@ -195,18 +201,111 @@ class TextInteractionRouter:
         topic_id: str = "",
         topic_label: str = "",
         approval_code: str = "",
+        questions: Sequence[Mapping[str, Any]] = (),
+        question_index: int = 0,
+        chat_scope_id: str = "",
     ) -> None:
         """Track the active question awaiting a plain-text reply in ``(channel, chat_id)``."""
         key = (str(channel or ""), str(chat_id or ""))
+        all_qs = tuple(dict(q) for q in questions if isinstance(q, Mapping)) if questions else (dict(question),)
+        idx = max(0, min(int(question_index), len(all_qs) - 1))
         with self._lock:
             self._pending[key] = PendingPrompt(
                 question_token=str(question_token or ""),
-                question=dict(question),
+                question=dict(all_qs[idx]),
                 topic_id=str(topic_id or ""),
                 topic_label=str(topic_label or ""),
                 approval_code=str(approval_code or ""),
                 created_at=time.monotonic(),
+                question_index=idx,
+                total_questions=len(all_qs),
+                all_questions=all_qs,
+                collected_fields=(),
+                chat_scope_id=str(chat_scope_id or ""),
             )
+
+    def advance_pending_question(
+        self,
+        channel: str,
+        chat_id: str,
+        question_token: str,
+        step_fields: Sequence[tuple[str, Any]],
+    ) -> tuple[PendingPrompt | None, dict[str, Any]]:
+        """Record one answered question in a sequential prompt, advancing to the next or returning final fields."""
+        key = (str(channel or ""), str(chat_id or ""))
+        with self._lock:
+            current = self._pending.get(key)
+            if current is None or (question_token and current.question_token != question_token):
+                return None, dict(step_fields)
+            merged = (*current.collected_fields, *step_fields)
+            next_idx = current.question_index + 1
+            if next_idx < current.total_questions and next_idx < len(current.all_questions):
+                nxt = PendingPrompt(
+                    question_token=current.question_token,
+                    question=dict(current.all_questions[next_idx]),
+                    topic_id=current.topic_id,
+                    topic_label=current.topic_label,
+                    approval_code=current.approval_code,
+                    created_at=time.monotonic(),
+                    question_index=next_idx,
+                    total_questions=current.total_questions,
+                    all_questions=current.all_questions,
+                    collected_fields=merged,
+                    chat_scope_id=current.chat_scope_id,
+                )
+                self._pending[key] = nxt
+                return nxt, {}
+            self._pending.pop(key, None)
+            self._closed[key] = _ClosedPrompt(
+                question_token=current.question_token,
+                closed_at=time.monotonic(),
+                option_count=len(current.question.get("options") or ()),
+            )
+            return None, dict(merged)
+
+    def mark_question_closed_everywhere(self, question_token: str) -> None:
+        """Close any pending prompt matching ``question_token`` across all plain-text channels."""
+        tok = str(question_token or "").strip()
+        if not tok:
+            return
+        now = time.monotonic()
+        with self._lock:
+            self._prune_expired(now)
+            matched = [(key, item) for key, item in self._pending.items() if item.question_token == tok]
+            for key, item in matched:
+                self._pending.pop(key, None)
+                self._closed[key] = _ClosedPrompt(
+                    question_token=tok,
+                    closed_at=now,
+                    option_count=len(item.question.get("options") or ()),
+                )
+
+    def clear_channel(self, channel: str) -> int:
+        """Invalidate all pending prompts and ``oa_`` tokens belonging to ``channel`` (e.g. on auth expiry)."""
+        cid = str(channel or "").strip()
+        if not cid:
+            return 0
+        with self._lock:
+            pending_keys = [key for key in self._pending if key[0] == cid]
+            for key in pending_keys:
+                self._pending.pop(key, None)
+            tok_keys = [tok for tok, rec in self._tokens.items() if rec.channel == cid]
+            for tok in tok_keys:
+                self._tokens.pop(tok, None)
+            return len(pending_keys)
+
+    def allow_non_owner_notice(self, channel: str, actor_id: str) -> bool:
+        """Rate-limit polite stranger refusal replies to once every 10 minutes per ``(channel, actor_id)``."""
+        key = (str(channel or "").strip(), str(actor_id or "").strip())
+        if not key[0] or not key[1]:
+            return False
+        now = time.monotonic()
+        with self._lock:
+            last = self._non_owner_noticed.get(key)
+            if last is not None and now - last < NON_OWNER_NOTICE_COOLDOWN_SECONDS:
+                return False
+            self._non_owner_noticed[key] = now
+            return True
 
     def mark_question_closed(
         self,
@@ -281,7 +380,8 @@ class TextInteractionRouter:
 
         if approved:
             oa_token = self.issue_owner_token(event)
-            fields: tuple[tuple[str, Any], ...] = (("option_0", "0"),) if options else (("answer_0", text),)
+            idx = prompt.question_index
+            fields: tuple[tuple[str, Any], ...] = ((f"option_{idx}", "0"),) if options else ((f"answer_{idx}", text),)
             return RouteDecision(
                 action="approve_high_risk",
                 text=text,
@@ -320,10 +420,11 @@ class TextInteractionRouter:
         match = match_option_answer(text, options, multiple=multiple)
         if match.kind == "option":
             oa_token = self.issue_owner_token(event)
+            idx = prompt.question_index
             if multiple:
-                fields: tuple[tuple[str, Any], ...] = (("option_0", [str(i) for i in match.indices]),)
+                fields: tuple[tuple[str, Any], ...] = ((f"option_{idx}", [str(i) for i in match.indices]),)
             else:
-                fields = (("option_0", str(match.indices[0])),)
+                fields = ((f"option_{idx}", str(match.indices[0])),)
             return RouteDecision(
                 action="answer_question",
                 text=text,
@@ -345,6 +446,7 @@ class TextInteractionRouter:
                 option_match=match,
                 reply_text="没能唯一对应到选项，请直接回复具体序号（如 1），或完整写出你的决定。",
             )
+        idx = prompt.question_index
         return RouteDecision(
             action="answer_free_text",
             text=text,
@@ -352,7 +454,7 @@ class TextInteractionRouter:
             topic_label=prompt.topic_label,
             question_token=prompt.question_token,
             answer_by=answer_by,
-            answer_fields=(("answer_0", text),),
+            answer_fields=((f"answer_{idx}", text),),
             option_match=match,
         )
 
@@ -439,9 +541,10 @@ class TextInteractionRouter:
 
         quoted_topic = _QUOTED_TOPIC_RE.search(str(event.quoted_text or ""))
         if quoted_topic:
+            label = (quoted_topic.group(1) or quoted_topic.group(2) or "").upper()
             return RouteDecision(
                 action="topic_message",
-                topic_label=quoted_topic.group(1).upper(),
+                topic_label=label,
                 text=text,
             )
 

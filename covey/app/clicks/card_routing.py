@@ -7,26 +7,32 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 import hmac
+import json
 from operator import attrgetter
 import time
 from typing import Any
 
 from covey.app import runner_ipc
+from covey.app.channels.plain_presenter import PlainPresenter, render_question_prompt
+from covey.app.clicks.agent_command import USAGE as AGENT_USAGE
 from covey.app.panels import strangers
 from covey.app.butler import butler_tracks, relay_stops
 from covey.app.project import dispatch_cards
+from covey.app.questions.question_dedup import polarity
+from covey.app.turns.recovery_cards import render_recovery_text
 from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, WITHDRAW_KIND
-from covey.core import inbound_ledger, job_archive, timing
+from covey.core import failure, inbound_ledger, job_archive, timing
+from covey.core.channels import CanonicalInboundEvent
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
 from covey.core.locks import LOCK
 from covey.core.roster import RETIRED
-from covey.core.state import read_json, write_durable_json
+from covey.core.state import read_json, read_object, write_durable_json
 from covey.core.store import directory_store, one_scan
-from covey.core.topics import has_topic_message, message_topic, read_topic
+from covey.core.topics import find_topic_by_number, has_topic_message, message_topic, read_topic
 from covey.feishu.events import with_parent
 from covey.feishu.message_parts import collect_message_parts
 
@@ -146,6 +152,9 @@ class CardRouting:
                for feature in self.extension_features if hasattr(feature, 'takes_agent_command')):
             inbound_ledger.note(ctx.state_dir, message_id, 'extension')
             return
+        if self._feishu_yields(event, admitted.owner, bot_mentioned=bot_mentioned):
+            inbound_ledger.note(ctx.state_dir, message_id, 'yielded')
+            return
         agent = getattr(self, 'agent_command', None)
         if agent is not None:
             # 直答话题 (app/clicks/agent_command.py): /agent opens one past the butler; its thread's stop and /agent.
@@ -163,6 +172,358 @@ class CardRouting:
             return
         app, target = routed
         return app.handle_event(event, target)
+
+    def _feishu_yields(self, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
+        """Check whether the built-in Feishu channel should yield this message to a connected plugin channel."""
+        channels = getattr(self, 'channels', None)
+        if channels is None:
+            return ''
+        mid = str(event['message_id']) if event.get('message_id') else str(event.get('id') or '')
+        ev_id = str(event.get('event_id') or mid)
+        raw_chat_type = str(event.get('chat_type') or 'p2p')
+        chat_type = 'group' if raw_chat_type == 'group' else 'p2p'
+        canonical = CanonicalInboundEvent(
+            channel='feishu',
+            account_id='',
+            event_id=ev_id,
+            message_id=mid,
+            chat_id=str(event.get('chat_id') or ''),
+            actor_id=str(event.get('sender_id') or ''),
+            text=str(event.get('content') or ''),
+            chat_type=chat_type,  # type: ignore[arg-type]
+            is_owner=is_owner,
+            bot_mentioned=bot_mentioned,
+        )
+        winner = channels.yields('feishu', canonical)
+        if winner:
+            self.runtime.log(f'feishu yielded message id={mid[-10:]} to channel={winner}')
+        return winner
+
+    def _send_plain_reply(self, event: CanonicalInboundEvent, text: str, tag: str) -> None:
+        channels = getattr(self, 'channels', None)
+        if channels is None or not text:
+            return
+        adapter = channels.get(event.channel)
+        if adapter is None:
+            return
+        presenter = getattr(self, 'plain_presenter', None) or PlainPresenter()
+        ref_id = event.event_id or event.message_id or str(int(time.time() * 1000))
+        try:
+            presenter.deliver_text(adapter, event.reply_target, delivery_key=f'{tag}:{ref_id}', text=text, kind='note')
+        except Exception as exc:  # noqa: BLE001 - best-effort plain text feedback
+            self.runtime.log(f'plain reply failed channel={event.channel} tag={tag}: {type(exc).__name__}')
+
+    def _channel_ctx(self, base_ctx: BridgeContext, event: CanonicalInboundEvent) -> BridgeContext:
+        return dataclasses.replace(
+            base_ctx,
+            channel=event.channel,
+            account_id=event.account_id,
+            options={**base_ctx.options, 'reply_chat_id': event.chat_id, 'reply_peer_id': event.raw_peer_id},
+        )
+
+    def _resolve_topic_target(self, ctx: BridgeContext, topic_label_str: str):
+        meta = find_topic_by_number(ctx.state_dir, topic_label_str)
+        if not meta:
+            return None
+        found = self.topics.target(ctx.state_dir, str(meta['topic_id']), str(meta.get('chat_id') or ''))
+        if found is None:
+            return None
+        app, target_ctx, _ = found
+        return app, target_ctx, meta
+
+    def handle_channel_event(self, event: CanonicalInboundEvent, ctx: BridgeContext):
+        """Canonical inbound entry point for external plain-text channels bridged via ``SubprocessChannelAdapter``."""
+        channels = getattr(self, 'channels', None)
+        if channels is None or not channels.claim_inbound(event):
+            return None
+        router = getattr(self, 'text_router', None)
+        if router is None:
+            return None
+        if not event.is_owner:
+            if router.allow_non_owner_notice(event.channel, event.actor_id):
+                self._send_plain_reply(event, '这个机器人只为绑定它的人服务。', 'non-owner')
+            return router.route(event)
+
+        missed = channels.drain_offline_summaries(event.channel, event.chat_id)
+        if missed:
+            self._send_plain_reply(
+                event,
+                '之前超出回复窗口未送达的摘要：\n' + '\n'.join(f'- {item}' for item in missed),
+                'offline-catchup',
+            )
+
+        decision = router.route(event)
+        action = decision.action
+        if action == 'ignored':
+            return decision
+        if action in ('late_answer', 'answer_clarify'):
+            self._send_plain_reply(event, decision.reply_text, action)
+            return decision
+        if action == 'stop':
+            self._handle_plain_stop(ctx, event, decision)
+            return decision
+        if action in ('approve_high_risk', 'answer_question', 'answer_free_text'):
+            self._handle_plain_answer(ctx, event, decision)
+            return decision
+        if action == 'reject_high_risk':
+            self._handle_plain_reject(ctx, event, decision)
+            return decision
+        if action == 'retry':
+            self._handle_plain_retry(ctx, event, decision)
+            return decision
+        if action == 'show_reason':
+            self._handle_plain_show_reason(ctx, event, decision)
+            return decision
+        if action == 'stop_retry':
+            self._handle_plain_stop_retry(ctx, event, decision)
+            return decision
+        if action in ('owner_send_confirm', 'owner_send_cancel'):
+            self._handle_plain_owner_send(ctx, event, decision)
+            return decision
+        if action == 'topic_message':
+            self._handle_plain_topic_message(ctx, event, decision)
+            return decision
+        if action == 'agent_command':
+            if not decision.text:
+                self._send_plain_reply(event, AGENT_USAGE, 'agent-usage')
+            elif getattr(self, 'agent_command', None) is not None:
+                self.agent_command.open_channel(ctx, event, decision.text)
+            return decision
+        self._handle_plain_butler(ctx, event, decision)
+        return decision
+
+    def _handle_plain_stop(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        from covey.app.project.project_clicks import stop_tasks
+
+        stopped = 0
+        if decision.topic_label:
+            resolved = self._resolve_topic_target(ctx, decision.topic_label)
+            if resolved is None:
+                self._send_plain_reply(event, f'找不到话题 {decision.topic_label}。', 'stop-missing')
+                return
+            app, target_ctx, meta = resolved
+            stopped = stop_tasks(
+                app.controls, target_ctx, [str(meta['topic_id'])], str(meta.get('chat_id') or ''),
+                f'plain-stop-{event.message_id}', by='word',
+            )
+        else:
+            targets: dict[tuple[str, str], str] = {}
+            with self.runtime.jobs.lock:
+                for job in self.runtime.jobs.by_id.values():
+                    if job.chat_id == event.chat_id or getattr(job, 'reply_chat_id', '') == event.chat_id:
+                        targets[(job.topic_id, job.chat_id)] = harness_of(job)
+            for (topic_id, chat_id), _backend in targets.items():
+                found = self.topics.target(ctx.state_dir, topic_id, chat_id)
+                if found is not None:
+                    app, target_ctx, _ = found
+                    stopped += stop_tasks(
+                        app.controls, target_ctx, [topic_id], chat_id,
+                        f'plain-stop-{event.message_id}', by='word',
+                    )
+        reply_text = f'已停下 {stopped} 个任务。' if stopped else '当前没有在做的事。'
+        self._send_plain_reply(event, reply_text, 'plain-stop')
+
+    def _resolve_question_target(self, ctx: BridgeContext, topic_id: str, chat_scope: str):
+        found = self.topics.target(ctx.state_dir, topic_id, chat_scope)
+        if found is not None:
+            return found[0], found[1]
+        from covey.core import butler as butler_core
+
+        if butler_core.is_butler_topic(topic_id, chat_scope):
+            app = self.apps.get(self.topics.default)
+            if app is not None:
+                return app, dataclasses.replace(app.harness.context, topic_id=topic_id)
+        return None
+
+    def _handle_plain_answer(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        router = self.text_router
+        prompt = router.pending_for(event.channel, event.chat_id)
+        topic_id = decision.topic_id or (prompt.topic_id if prompt else '')
+        chat_scope = (prompt.chat_scope_id if prompt and prompt.chat_scope_id else event.chat_id)
+        next_prompt, final_fields = router.advance_pending_question(
+            event.channel, event.chat_id, decision.question_token, decision.answer_fields,
+        )
+        if next_prompt is not None:
+            next_text = render_question_prompt(
+                next_prompt.question,
+                index=next_prompt.question_index + 1,
+                total=next_prompt.total_questions,
+                topic_label=next_prompt.topic_label,
+                approval_code=next_prompt.approval_code,
+            )
+            self._send_plain_reply(event, next_text, f'ask-{next_prompt.question_token}-q{next_prompt.question_index}')
+            return
+        found = self._resolve_question_target(ctx, topic_id, chat_scope)
+        if found is None:
+            self._send_plain_reply(event, '这道题所属的话题找不到了，未能提交回答。', 'answer-missing')
+            return
+        app, target_ctx = found
+        target_ctx = self._channel_ctx(target_ctx, event)
+        try:
+            app.questions.submit_answer(
+                target_ctx,
+                chat_scope,
+                decision.question_token,
+                final_fields,
+                event.message_id,
+                by=decision.answer_by,
+                owner_action_token=decision.owner_action_token,
+            )
+        except Exception as exc:  # noqa: BLE001 - report validation/state failure directly to owner
+            self._send_plain_reply(event, f'回答未提交：{exc}', 'answer-error')
+            return
+        self._send_plain_reply(event, '已收到你的回答，继续处理。', 'answer-ok')
+
+    def _handle_plain_reject(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        router = self.text_router
+        prompt = router.pending_for(event.channel, event.chat_id)
+        topic_id = decision.topic_id or (prompt.topic_id if prompt else '')
+        chat_scope = (prompt.chat_scope_id if prompt and prompt.chat_scope_id else event.chat_id)
+        q_idx = prompt.question_index if prompt else 0
+        router.mark_question_closed(event.channel, event.chat_id, decision.question_token)
+        found = self._resolve_question_target(ctx, topic_id, chat_scope)
+        if found is None:
+            self._send_plain_reply(event, '已拒绝该高危操作。', 'reject-ok')
+            return
+        app, target_ctx = found
+        target_ctx = self._channel_ctx(target_ctx, event)
+        q_record = read_object(ctx.state_dir / 'questions' / f'{decision.question_token}.json')
+        questions = q_record.get('questions') if isinstance(q_record, dict) else None
+        no_idx = None
+        if isinstance(questions, list) and 0 <= q_idx < len(questions):
+            options = questions[q_idx].get('options') or ()
+            for opt_i, opt in enumerate(options):
+                if isinstance(opt, dict) and (opt.get('grants_approval') is False or polarity(str(opt.get('label') or '')) == 'no'):
+                    no_idx = opt_i
+                    break
+        try:
+            if no_idx is not None:
+                fields = {f'option_{q_idx}': str(no_idx)}
+                if isinstance(questions, list):
+                    for other_i in range(len(questions)):
+                        if other_i != q_idx:
+                            fields[f'skip_{other_i}'] = True
+                app.questions.submit_answer(
+                    target_ctx,
+                    chat_scope,
+                    decision.question_token,
+                    fields,
+                    event.message_id,
+                    by=decision.answer_by,
+                )
+            else:
+                app.questions.submit_question_feedback(
+                    target_ctx,
+                    chat_scope,
+                    decision.question_token,
+                    f'用户拒绝了高危操作：{decision.text}',
+                    event.message_id,
+                    by=decision.answer_by,
+                )
+        except Exception as exc:  # noqa: BLE001 - report refusal failure cleanly
+            self._send_plain_reply(event, f'拒绝操作记录失败：{exc}', 'reject-error')
+            return
+        self._send_plain_reply(event, '已拒绝该高危操作，未批准。', 'reject-ok')
+
+    def _handle_plain_retry(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        resolved = self._resolve_topic_target(ctx, decision.topic_label)
+        if resolved is None:
+            self._send_plain_reply(event, f'找不到话题 {decision.topic_label}。', 'retry-missing')
+            return
+        app, target_ctx, meta = resolved
+        target_ctx = self._channel_ctx(target_ctx, event)
+        msg = app.controls.retry_topic(target_ctx, str(meta.get('chat_id') or ''), event.message_id, operator_id=event.actor_id)
+        self._send_plain_reply(event, msg, 'retry-result')
+
+    def _handle_plain_show_reason(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        resolved = self._resolve_topic_target(ctx, decision.topic_label)
+        if resolved is None:
+            self._send_plain_reply(event, f'找不到话题 {decision.topic_label}。', 'reason-missing')
+            return
+        app, target_ctx, meta = resolved
+        topic_chat = str(meta.get('chat_id') or '')
+        records = app.harness.topic_records(target_ctx, topic_chat)
+        failed = next((r for r in records if r.get('status') in {'failed', 'interrupted', 'cancelled'}), None)
+        if failed is None:
+            self._send_plain_reply(event, f'{decision.topic_label} 当前没有失败或中断的任务。', 'reason-none')
+            return
+        target_ctx = self._channel_ctx(target_ctx, event)
+        msg, started = app.submission.follow_up_job(
+            target_ctx, topic_chat, event.message_id, int(failed['job_id']), failure.DIAGNOSE,
+        )
+        if started is not None:
+            self._send_plain_reply(event, f'已开始分析 {decision.topic_label} 失败原因（任务 #{started}）。', 'reason-started')
+        else:
+            summary = render_recovery_text(failed, state_dir=ctx.state_dir)
+            self._send_plain_reply(event, msg or summary, 'reason-summary')
+
+    def _handle_plain_stop_retry(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        raw_id = str(decision.job_id or '').strip().lstrip('#')
+        if not raw_id.isdigit():
+            self._send_plain_reply(event, f'任务编号“{raw_id}”不是有效数字。', 'stop-retry-invalid')
+            return
+        job_id = int(raw_id)
+        record = next((r for _, r in directory_store(ctx.state_dir / 'jobs').lookup(job_id=job_id)), None)
+        if not record:
+            self._send_plain_reply(event, f'找不到任务 #{job_id}。', 'stop-retry-missing')
+            return
+        found = self.topics.target(ctx.state_dir, str(record.get('topic_id') or ''), str(record.get('chat_id') or ''))
+        if found is None:
+            self._send_plain_reply(event, f'任务 #{job_id} 所属话题不可用。', 'stop-retry-unavailable')
+            return
+        app, target_ctx, _ = found
+        msg = app.controls.stop_auto_retry(target_ctx, str(record.get('chat_id') or ''), job_id, operator_id=event.actor_id)
+        self._send_plain_reply(event, msg, 'stop-retry-result')
+
+    def _handle_plain_owner_send(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        action = 'send' if decision.action == 'owner_send_confirm' else 'drop'
+        _ok, msg = self.proxy.owner_send.channel_act(
+            ctx,
+            decision.draft_id,
+            action,
+            event,
+            owner_action_token=decision.owner_action_token,
+            text_router=self.text_router,
+        )
+        self._send_plain_reply(event, msg, decision.action)
+
+    def _handle_plain_topic_message(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        resolved = self._resolve_topic_target(ctx, decision.topic_label)
+        if resolved is None:
+            self._send_plain_reply(event, f'找不到话题 {decision.topic_label}。', 'topic-missing')
+            return
+        app, target_ctx, meta = resolved
+        topic_chat = str(meta.get('chat_id') or event.chat_id)
+        target_ctx = self._channel_ctx(target_ctx, event)
+        synthetic = {
+            'chat_id': topic_chat,
+            'sender_id': event.actor_id,
+            'message_id': event.message_id,
+            'event_id': event.event_id,
+            'chat_type': event.chat_type,
+            'message_type': 'text',
+            'content': json.dumps({'text': decision.text}, ensure_ascii=False),
+        }
+        app.handle_event(synthetic, target_ctx, fetch_message_details=False, routed=True)
+
+    def _handle_plain_butler(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
+        ch_ctx = self._channel_ctx(ctx, event)
+        synthetic = {
+            'chat_id': event.chat_id,
+            'sender_id': event.actor_id,
+            'message_id': event.message_id,
+            'event_id': event.event_id,
+            'chat_type': event.chat_type,
+            'message_type': 'text',
+            'content': json.dumps({'text': decision.text}, ensure_ascii=False),
+        }
+        if self.butler.handle_event(ch_ctx, synthetic, True):
+            return
+        routed = self.topics.route_or_refuse(ch_ctx, synthetic)
+        if routed is None:
+            return
+        app, target = routed
+        app.handle_event(synthetic, self._channel_ctx(target, event), fetch_message_details=False, routed=True)
 
     def tell_lost(self, ctx, event, message_id):
         """The owner's message was taken in once and never handled (the Bridge stopped between: its duplicate now comes

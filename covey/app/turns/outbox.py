@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import time
 
+from covey.app.channels.plain_presenter import is_external_channel
 from covey.core.jobs import context_for_record, find_job_record, select_job_records, upsert_job_record
 from covey.cards.relay_card import STOPPED
 from covey.core.loops import every
@@ -90,7 +91,8 @@ def tick(gateway, ctx, *, now=None):
         if gateway.runtime.jobs.settling(record.get('message_id')):
             continue  # The first sender still owns this result.
         access = getattr(gateway.runtime, 'access', None)
-        if access is not None and not access.feishu_deliverable(record.get('chat_id', '')):
+        ext_channel = is_external_channel(record)
+        if access is not None and not access.feishu_deliverable(record.get('chat_id', '')) and not ext_channel:
             settle_web_only(gateway, ctx, record, now=now)
             continue
         backend = record.get('backend')
@@ -123,16 +125,34 @@ def relay_stale(gateway, ctx):
     flush_stale: its task runner and window are gone). One step of the loop: nothing to read when none waits. Never
     raises: the next round tries again."""
     from covey.app.butler import relay_send
+    from covey.app.channels.plain_presenter import resolve_plain_channel
     from covey.core import butler
 
     try:
-        access = getattr(gateway.runtime, "access", None)
-        if access is not None and not access.channel_enabled("feishu"):
-            return
         if not butler.available():
             return
-        send = relay_send.messenger_send(gateway.messenger, ctx.profile, gateway.voice)
-        relay_send.flush_stale(ctx.state_dir, send, profile=ctx.profile, log=gateway.runtime.log)
+        access = getattr(gateway.runtime, "access", None)
+        feishu_on = access is None or access.channel_enabled("feishu")
+        channels = getattr(gateway.runtime, "channels", None)
+        has_plain = bool(channels and any(not c.capabilities.rich_cards for c in channels.list_channels()))
+        if not feishu_on and not has_plain:
+            return
+        feishu_sender = relay_send.messenger_send(gateway.messenger, ctx.profile, gateway.voice) if feishu_on else None
+
+        def choose(saved):
+            route = resolve_plain_channel(gateway.runtime, saved, ctx)
+            if route is not None:
+                return relay_send.channel_send(gateway.runtime, route[0], route[1])
+            return feishu_sender
+
+        send = feishu_sender if feishu_sender is not None else (lambda *_a, **_k: False)
+        relay_send.flush_stale(
+            ctx.state_dir,
+            send,
+            profile=ctx.profile,
+            log=gateway.runtime.log,
+            resolve_send=choose,
+        )
     except Exception as exc:  # noqa: BLE001 - the pending relays are kept; the next round tries again
         gateway.runtime.log(f"main relay stale not sent: {type(exc).__name__}")
 

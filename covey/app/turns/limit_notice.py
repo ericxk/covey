@@ -27,6 +27,7 @@ import hashlib
 import time
 from pathlib import Path
 
+from covey.app.channels.plain_presenter import deliver_system_notice
 from covey.app.turns import auto_retry
 from covey.core.board_read import ended_at
 from covey.core.jobs import select_job_records
@@ -126,7 +127,7 @@ def tick(gateway, ctx, *, now=None):
         return
     _last[str(ctx.state_dir)] = now
     try:
-        chat = gateway.runtime.access.owner_chat()
+        chat = gateway.runtime.access.owner_space() if hasattr(gateway.runtime.access, "owner_space") else gateway.runtime.access.owner_chat()
         if chat:
             send_due(gateway, ctx, chat, now)
     except Exception as exc:  # noqa: BLE001 - a notice never holds back what the Bridge does next
@@ -158,10 +159,19 @@ def send_due(gateway, ctx, chat, now):
             # but by ``again``.
             write_json(path(state, group), record)
         key = gateway.voice.safe_key(f"limit-notice-{group}-{int(record['anchor'])}")
+        notice_key = f"limit-notice:{group}:{int(record['anchor'])}"
         how = UNCERTAIN  # One that raised may have gone.
         try:
-            ok = bool(gateway.messenger.send_message(ctx.profile, chat, record["text"], key, voice=gateway.voice))
-            how = SENT if ok else unsent_outcome(gateway.messenger)
+            channel_used, plain_ok = deliver_system_notice(gateway.runtime, notice_key, record["text"], key)
+            if channel_used == "deduped":
+                how = SENT
+            elif channel_used == "feishu":
+                ok = bool(gateway.messenger.send_message(ctx.profile, chat, record["text"], key, voice=gateway.voice))
+                how = SENT if ok else unsent_outcome(gateway.messenger)
+            elif channel_used == "none":
+                how = NOT_SENT
+            else:
+                how = SENT if plain_ok else NOT_SENT
         finally:
             with resource_lock("record", state / FOLDER):
                 saved = read_object(path(state, group))

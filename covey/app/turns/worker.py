@@ -6,6 +6,7 @@ from __future__ import annotations
 from covey.core.trace import task_trace
 from covey.core.turn_words import SEED_NEXT, device_restarted, retry_hint, stop_line
 
+import contextlib
 import dataclasses
 import datetime as _dt
 import functools
@@ -34,6 +35,7 @@ from covey.core.state import write_json
 from covey.core.logs import append_private_text
 from covey.core.butler import worded
 from covey.app import butler_reactions
+from covey.app.channels.plain_presenter import TypingPulse, is_external_channel, resolve_plain_channel
 from covey.app.panels import bg_commands, quota_return, revisits
 from covey.app.turns import auto_retry, context_summary, live, policy_retry, repos_turn
 from covey.app.butler import butler_relay, butler_reply, butler_tracks, track_digest, unstick
@@ -225,15 +227,20 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
             return
         job.execution_started = True
     access = getattr(runtime, 'access', None)
-    feishu_ok = True if access is None or not hasattr(access, 'feishu_deliverable') else access.feishu_deliverable(job.chat_id)
+    external = bool(is_external_channel(job, ctx))
+    plain_route = resolve_plain_channel(runtime, job, ctx)
+    feishu_ok = (not external) and (True if access is None or not hasattr(access, 'feishu_deliverable')
+                                    else access.feishu_deliverable(job.chat_id))
     if feishu_ok:
         butler_reactions.begin(messenger, ctx.state_dir, ctx.profile, job, runtime.log)  # 排队中 off, OnIt on (多路并行).
     capabilities = backend_capabilities(getattr(harness, "backend", None), ctx)
     revision, session_id = _start_turn(ctx, job, sessions=sessions, runtime=runtime, record_job_state=record_job_state)
     timing.mark("turn")
-    turn, snapshot = _run_turn(job, ctx, harness=harness, runtime=runtime, cards=cards, sessions=sessions, runs=runs,
-                               record_job_state=record_job_state, send_text=send_text, capabilities=capabilities,
-                               revision=revision, session_id=session_id)
+    typing_ctx = TypingPulse(plain_route[0], plain_route[1]) if plain_route is not None else contextlib.nullcontext()
+    with typing_ctx:
+        turn, snapshot = _run_turn(job, ctx, harness=harness, runtime=runtime, cards=cards, sessions=sessions, runs=runs,
+                                   record_job_state=record_job_state, send_text=send_text, capabilities=capabilities,
+                                   revision=revision, session_id=session_id)
     # What the turn's session now has of the rules and of a lead's pack: only after a turn that ended well (app/memory/rules_sent.py).
     rules_sent.settle(ctx, job, turn.status, runtime.log)
     if turn.status in ("done", "waiting_user"):
@@ -447,7 +454,9 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
     # answer card's and the relay's (core/metrics.py run_seconds; TurnDelivery.deliver's mark keeps this one).
     mark(job, 'execution_finished')
     access = getattr(runtime, 'access', None)
-    feishu_ok = True if access is None or not hasattr(access, 'feishu_deliverable') else access.feishu_deliverable(job.chat_id)
+    external = bool(is_external_channel(job, ctx))
+    feishu_ok = (not external) and (True if access is None or not hasattr(access, 'feishu_deliverable')
+                                    else access.feishu_deliverable(job.chat_id))
     if feishu_ok and quick_held(job) and not quick_answer(turn):
         # A topic's follow-up whose card is still held back (app/clicks/cards.py Cards.reveal) that did not just answer: its
         # card goes out now, and its failure, stop or question is said there as on any task card.

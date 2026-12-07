@@ -230,6 +230,8 @@ class Runtime:
         self.owner_open_id: str | None = None
         self.feishu_enabled: bool = True
         self.channels = None
+        self.plain_presenter = None
+        self.text_router = None
         self.plugins = None
         self.access = Access(self)
         self.adopted_keys: frozenset | set = frozenset()

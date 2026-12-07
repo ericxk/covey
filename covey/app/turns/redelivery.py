@@ -9,6 +9,7 @@ import hashlib
 from pathlib import Path
 
 from covey.app.artifact_policy import drive_paths
+from covey.app.channels.plain_presenter import is_external_channel
 from covey.app.turns import answer_cards, saved_send
 from covey.app.turns.outbox import PAUSED_REASON, needs_question, record_attempt
 from covey.cards.relay_card import STOPPED
@@ -136,6 +137,11 @@ class Redelivery:
                 answer_message = ""
                 if record.get('delivery_ok') is True:
                     sent = True
+                elif is_external_channel(record, delivery_ctx):
+                    plain_key = saved_delivery_key(self.harness.spec.idempotency_prefix, record["key"], reply)
+                    sent, answer_message = saved_send.send_plain_saved(
+                        self.runtime, delivery_ctx, saved_job, text, plain_key, kind="answer",
+                    )
                 else:
                     # The card its first send sent, under the same key (app/turns/saved_send.py).
                     outgoing = self.saved_outgoing(ctx, record, saved_job, reply, outcome, text)
@@ -187,16 +193,22 @@ class Redelivery:
                 delivery_ctx = delivery_context(ctx, record, saved_job)
                 text = current["final_text"]
                 if current.get("delivery_ok") is not True:
-                    # Where its first send puts it (app/turns/turn_delivery.py TurnDelivery._question_apart): at the top level
-                    # only for a quiet butler turn that sent no card (core/placement.py ``aside``), a long one as a file where
-                    # it replies.
-                    replying = dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id)
-                    bare = not current.get("card_message_id") and placement.aside(ctx.state_dir, current)
-                    sent = saved_send.send_paused(
-                        replying, dataclasses.replace(ctx, reply_to_message_id="") if bare else replying, saved_job,
-                        text, paused_question_delivery_key(self.harness.spec.idempotency_prefix, current["key"],
-                                                           current["paused_question_delivery"]),
-                        send=self.send_message, artifacts=self.artifacts)
+                    paused_key = paused_question_delivery_key(
+                        self.harness.spec.idempotency_prefix, current["key"], current["paused_question_delivery"]
+                    )
+                    if is_external_channel(current, delivery_ctx):
+                        sent, _ = saved_send.send_plain_saved(
+                            self.runtime, delivery_ctx, saved_job, text, paused_key, kind="answer",
+                        )
+                    else:
+                        # Where its first send puts it (app/turns/turn_delivery.py TurnDelivery._question_apart): at the top level
+                        # only for a quiet butler turn that sent no card (core/placement.py ``aside``), a long one as a file where
+                        # it replies.
+                        replying = dataclasses.replace(ctx, reply_to_message_id=saved_job.reply_to_message_id)
+                        bare = not current.get("card_message_id") and placement.aside(ctx.state_dir, current)
+                        sent = saved_send.send_paused(
+                            replying, dataclasses.replace(ctx, reply_to_message_id="") if bare else replying, saved_job,
+                            text, paused_key, send=self.send_message, artifacts=self.artifacts)
                     if not sent:
                         self.attempted(ctx, current['key'], last_failure())
                         return "问题正文仍未送达，请稍后重试；不会执行任务。"
@@ -264,13 +276,19 @@ class Redelivery:
         key = functools.partial(redelivery_key, self.voice, record["key"])
         set_failure(None)
         if not sent:
-            if self.cards.exceeds_stream_card_limit(visible):
-                sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
-            if not sent:
-                sent = self.messenger.reply(delivery_ctx, chat_id, visible, key("redeliver", visible), voice=self.voice)
+            if is_external_channel(record, delivery_ctx):
+                sent, _ = saved_send.send_plain_saved(
+                    self.runtime, delivery_ctx, saved_job, visible, key("redeliver", visible), kind="answer",
+                )
                 display_only_sent = bool(sent and visible != text)
-            if not sent and not unconfirmed_send():  # One that may have landed is not sent again as a file.
-                sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
+            else:
+                if self.cards.exceeds_stream_card_limit(visible):
+                    sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
+                if not sent:
+                    sent = self.messenger.reply(delivery_ctx, chat_id, visible, key("redeliver", visible), voice=self.voice)
+                    display_only_sent = bool(sent and visible != text)
+                if not sent and not unconfirmed_send():  # One that may have landed is not sent again as a file.
+                    sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)
 
         def restore_original_if_needed():
             # A failed form must not leave the sole question removed from

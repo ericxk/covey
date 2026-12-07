@@ -8,6 +8,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 
+from covey.app.channels.plain_presenter import render_relay_text
 from covey.app.turns import auto_retry
 from covey.app.butler.butler_reply import dropped_lines
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE
@@ -193,3 +194,44 @@ def recovery_text(record, state, label, cp, *, continued, state_dir):
             dropped = ""
         text += "\n\n" + dropped if dropped else ""
     return text
+
+
+def render_recovery_text(record, state_dir=None) -> str:
+    """Render a failed or interrupted task record as compact plain text with checkpoint progress and short commands."""
+    decided = recovery.classify(record)
+    cp = read_checkpoint(Path(record["checkpoint_path"])) if record.get("checkpoint_path") else {}
+    view = failure.failure_view(record)
+    headline = view["title"] if view else RECOVERY_WORDS.get(decided.card, ("stopped", "这一轮停住了"))[1]
+    parts = [worded(headline, record)]
+    if auto_retry.pending(record):
+        kind = auto_retry.kind_of(record)
+        parts.append(
+            auto_retry.status_line(
+                record["auto_retry_at"],
+                record["auto_retry_attempt"],
+                kind,
+                record.get("auto_retry_reset_at") or 0,
+                total=int(record.get("auto_retry_total") or 0),
+            )
+        )
+    label = topic_label(Path(state_dir), record.get("topic_id", "")) if state_dir and record.get("topic_id") else ""
+    label = label or f"#{record.get('job_id', '')}"
+    clean_cp = {}
+    if isinstance(cp, dict):
+        phase = str(cp.get("phase") or "").strip()
+        step = str(cp.get("next_step") or "").strip()
+        done = [str(item) for item in (cp.get("completed") or ()) if str(item).strip()]
+        if phase and phase not in turn_words.BLANK_PHASES:
+            clean_cp["phase"] = phase
+        if done:
+            clean_cp["completed"] = done
+        if step and step != turn_words.SEED_NEXT:
+            clean_cp["next_step"] = step
+    show_job_id = str(record.get("job_id") or "") if (auto_retry.pending(record) or record.get("policy_retry_state") == "pending") else ""
+    return render_relay_text(
+        label,
+        state="STOPPED",
+        summary="\n".join(p for p in parts if p),
+        checkpoint=clean_cp or None,
+        job_id=show_job_id,
+    )

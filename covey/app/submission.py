@@ -409,8 +409,16 @@ class Submission:
             return False
 
     def publish_submission(self, ctx, job, plan):
+        from covey.app.channels.plain_presenter import (
+            PlainPresenter,
+            is_external_channel,
+            render_queue_notice,
+            resolve_plain_channel,
+        )
+
         access = getattr(self.runtime, "access", None)
-        web_only = access is not None and not access.feishu_deliverable(job.chat_id)
+        external_channel = is_external_channel(job, ctx)
+        web_only = bool(external_channel) or (access is not None and not access.feishu_deliverable(job.chat_id))
         if plan.get("wait") == "launching":
             timing.outcome("launch_waiting")
             if not web_only:
@@ -495,6 +503,23 @@ class Submission:
                 self.controls.not_queued(ctx, job, exc)  # Nor may its record stay queued with nothing to run it.
             raise
         if web_only:
+            if external_channel and ahead:
+                route = resolve_plain_channel(self.runtime, job, ctx)
+                if route is not None:
+                    ahead_jobs = plan.get("jobs_ahead") or ()
+                    ahead_id = str(ahead_jobs[-1].job_id) if ahead_jobs else ""
+                    label = topic_label(ctx.state_dir, job.topic_id) if job.topic_id else ""
+                    presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+                    try:
+                        presenter.deliver_text(
+                            route[0],
+                            route[1],
+                            delivery_key=f"queue:{job.message_id}",
+                            text=render_queue_notice(ahead_job_id=ahead_id, topic_label=label),
+                            kind="note",
+                        )
+                    except Exception as exc:  # noqa: BLE001 - queue notice is best-effort
+                        self.runtime.log(f"plain queue notice failed job=#{job.job_id}: {type(exc).__name__}")
             return
         if answered is not None:
             # The answered task's card, once the continuation is queued, beside what its caller does next: the
@@ -578,6 +603,9 @@ class Submission:
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
+        for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+            if r.get(ch_field):
+                setattr(job, ch_field, str(r[ch_field]))
         return job
 
     def start_workspace(self, ctx, chat_id, name, directory=None, *, on_bound=None):
@@ -665,6 +693,16 @@ class Submission:
             history_snapshot=history_snapshot, recovery_context=recovery_context, title=title, sender_id=sender_id,
         )
         carry_device(job, ctx)
+        ctx_ch = str(getattr(ctx, "channel", "") or "").strip()
+        if ctx_ch and ctx_ch not in ("feishu", "web"):
+            job.reply_channel = ctx_ch
+            if getattr(ctx, "account_id", ""):
+                job.reply_account = str(ctx.account_id)
+            opts = getattr(ctx, "options", None) or {}
+            if opts.get("reply_chat_id"):
+                job.reply_chat_id = str(opts["reply_chat_id"])
+            if opts.get("reply_peer_id"):
+                job.reply_peer_id = str(opts["reply_peer_id"])
         mark(job, 'received', received_at)
         if policy_retry:
             job.policy_retry = dict(policy_retry)

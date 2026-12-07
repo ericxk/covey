@@ -183,11 +183,22 @@ class PluginSupervisor:
         self._stop_event = threading.Event()
         self._monitor_thread: threading.Thread | None = None
         self._notification_handler: Callable[[str, str, dict[str, Any]], None] | None = None
+        self._notification_listeners: list[Callable[[str, str, dict[str, Any]], None]] = []
         self._request_handler: Callable[[str, str, dict[str, Any]], Any] | None = None
         self._alert_handler: Callable[[str, str, str], None] | None = None
 
     def set_notification_handler(self, handler: Callable[[str, str, dict[str, Any]], None]) -> None:
         self._notification_handler = handler
+
+    def add_notification_listener(self, handler: Callable[[str, str, dict[str, Any]], None]) -> None:
+        with self._lock:
+            if handler not in self._notification_listeners:
+                self._notification_listeners.append(handler)
+
+    def remove_notification_listener(self, handler: Callable[[str, str, dict[str, Any]], None]) -> None:
+        with self._lock:
+            if handler in self._notification_listeners:
+                self._notification_listeners.remove(handler)
 
     def set_request_handler(self, handler: Callable[[str, str, dict[str, Any]], Any]) -> None:
         self._request_handler = handler
@@ -631,6 +642,13 @@ class PluginSupervisor:
         handler = self._notification_handler
         if handler is not None:
             handler(plugin_id, method, params)
+        with self._lock:
+            listeners = list(self._notification_listeners)
+        for listener in listeners:
+            try:
+                listener(plugin_id, method, params)
+            except Exception as exc:  # noqa: BLE001 - isolate plugin notification listener failures
+                LOG.warning("plugin %s notification listener failed (%s): %s", plugin_id, method, exc)
 
     def _on_request(self, plugin_id: str, method: str, params: dict[str, Any]) -> Any:
         managed = self.get_managed(plugin_id)

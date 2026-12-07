@@ -1,0 +1,1312 @@
+"""End-to-end tests for SubprocessChannelAdapter and the 5 dual-track convergence points."""
+from __future__ import annotations
+
+import json
+import tempfile
+import textwrap
+import threading
+import time
+import unittest
+import uuid
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+from support import REPO, make_context, make_job
+from support.records import write_job, write_topic
+from support.world import UnifiedCase
+
+from covey.app.access import Access
+from covey.app.answers import MESSAGE, AnswerBy
+from covey.app.butler import relay_send
+from covey.app.channels.plain_presenter import (
+    PlainPresenter,
+    TypingPulse,
+    deliver_system_notice,
+    render_owner_send_draft,
+)
+from covey.app.channels.subprocess_adapter import (
+    SENT_REF_LRU_LIMIT,
+    SubprocessChannelAdapter,
+    parse_inbound_event,
+)
+from covey.app.plugins import manager as plugin_manager_mod
+from covey.app.project import project_approvals
+from covey.app.turns import outbox, recovery_cards, saved_send
+from covey.app.turns.turn_delivery import TurnDelivery
+from covey.app.unified import UnifiedBridgeApp
+from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_store, projects
+from covey.core import owner_send as owner_send_core
+from covey.core.topics import topic_label
+from covey.core.channels import (
+    CanonicalInboundEvent,
+    ChannelCapabilities,
+    ChannelStatus,
+    ChannelTarget,
+    OutboundMessage,
+    SEND_NOT_SENT,
+    SEND_SENT,
+    SEND_UNCERTAIN,
+    SendResult,
+)
+from covey.core.jobs import BridgeReplyJob, find_job_record, job_key
+from covey.core.result import ExecutionOutcome, VerifiedRootReply
+from covey.core.saved_results import authorize_verified_reply, observe_verified_reply
+from covey.core.state import read_json, write_json
+from covey.core.turn_source import PARTY_OWNER
+
+
+FAKE_CHANNEL_PLUGIN_SCRIPT = textwrap.dedent(
+    """\
+    import json
+    import os
+    import sys
+    import time
+
+    behavior = json.loads(os.environ.get("FAKE_BEHAVIOR_JSON", "{}") or "{}")
+    log_path = behavior.get("log_path", "")
+    send_count = 0
+
+    def record(entry):
+        if not log_path:
+            return
+        with open(log_path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps(entry, ensure_ascii=False) + "\\n")
+
+    def send(obj):
+        sys.stdout.write(json.dumps(obj, ensure_ascii=False) + "\\n")
+        sys.stdout.flush()
+
+    for raw in sys.stdin:
+        line = raw.strip()
+        if not line:
+            continue
+        msg = json.loads(line)
+        method = msg.get("method")
+        rid = msg.get("id")
+        params = msg.get("params") or {}
+
+        if method == "shutdown":
+            break
+
+        if method == "initialize":
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "ok": True,
+                    "version": params.get("version", "1.0.0"),
+                    "capabilities": ["channel"],
+                    "auth_state": "ready",
+                },
+            })
+            continue
+
+        if method == "ping":
+            send({"jsonrpc": "2.0", "id": rid, "result": {"pong": True}})
+            continue
+
+        if method == "channel.typing":
+            record({"method": "channel.typing", "params": params})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+            continue
+
+        if method == "channel.edit":
+            record({"method": "channel.edit", "params": params})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "SENT", "message_id": params.get("message_id", "m-edit")}})
+            continue
+
+        if method == "channel.send":
+            send_count += 1
+            ref = str(params.get("ref", ""))
+            record({"method": "channel.send", "seq": send_count, "ref": ref, "text": params.get("text", ""), "target": params.get("target", {})})
+            if ref.startswith("slow-"):
+                time.sleep(0.18)
+                send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "SENT", "message_id": f"m-slow-{send_count}"}})
+                continue
+            if ref.startswith("hang-"):
+                time.sleep(5.0)
+                send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "SENT", "message_id": "m-late"}})
+                continue
+            if ref.startswith("crash-"):
+                os._exit(2)
+            if ref.startswith("rate-"):
+                send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32005, "message": "rate limited", "data": {"kind": "rate_limited"}}})
+                continue
+            if ref.startswith("expired-"):
+                send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "NOT_SENT", "retryable": False, "error_code": "reply_window_expired", "error_text": "24h window expired"}})
+                continue
+            if ref.startswith("uncertain-"):
+                send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "UNCERTAIN", "error_code": "upstream_reset", "error_text": "connection reset"}})
+                continue
+            send({"jsonrpc": "2.0", "id": rid, "result": {"outcome": "SENT", "message_id": f"m-ok-{send_count}"}})
+            continue
+
+        if method == "test.emit_inbound":
+            send({"jsonrpc": "2.0", "method": "channel.receive", "params": params})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+            continue
+
+        if method == "test.emit_status":
+            send({"jsonrpc": "2.0", "method": "channel.status", "params": params})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"ok": True}})
+            continue
+
+        send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"unknown method {method}"}})
+    """
+)
+
+
+def _install_channel_plugin(
+    paths: plugin_store.PluginPaths,
+    plugin_id: str = "demo-channel",
+    channel_id: str = "demo",
+    version: str = "1.0.0",
+    *,
+    enabled: bool = True,
+    yields: list[str] | None = None,
+    edit_message: bool = False,
+    log_path: str = "",
+) -> Path:
+    vdir = paths.plugin_version_dir(plugin_id, version)
+    vdir.mkdir(parents=True, exist_ok=True)
+    behavior = {"log_path": log_path}
+    header = f"import os; os.environ['FAKE_BEHAVIOR_JSON'] = {json.dumps(json.dumps(behavior))}\n"
+    (vdir / "plugin_main.py").write_text(header + FAKE_CHANNEL_PLUGIN_SCRIPT, encoding="utf-8")
+    manifest_data = {
+        "manifest_version": 1,
+        "id": plugin_id,
+        "name": f"测试渠道 {channel_id}",
+        "version": version,
+        "description": "模拟外置纯文本渠道插件",
+        "publisher": "covey-test",
+        "homepage": "https://example.com/plugins/" + plugin_id,
+        "license": "MIT",
+        "official_protocol": True,
+        "risk_notice": "",
+        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "runtime": {
+            "kind": "python_venv",
+            "entry": ["python", "-I", "plugin_main.py"],
+            "activation": "on_startup",
+            "idle_timeout_seconds": 600,
+            "ready_timeout_seconds": 10,
+            "rpc_timeout_seconds": 10,
+        },
+        "contributes": {
+            "channel": {
+                "id": channel_id,
+                "display_name": "测试渠道",
+                "connection_provider": "demo_proto",
+                "capabilities": {
+                    "format": "plain",
+                    "max_text": 1800,
+                    "asks": "text",
+                    "rich_cards": False,
+                    "typing": True,
+                    "edit_message": edit_message,
+                    "reply_window_hours": 24,
+                },
+                "yields": list(yields or []),
+            },
+            "connector": {"id": f"{channel_id}-conn", "capabilities": ["status"], "connection_provider": "demo_proto"},
+            "declarative": {"skills": [], "prompts": []},
+            "mcp_servers": [],
+        },
+        "auth": {
+            "connection_provider": "demo_proto",
+            "mode": "none",
+            "supported_steps": [],
+            "requires_login_after_install": False,
+        },
+        "configuration": {"type": "object", "properties": {}},
+        "secrets": [],
+        "settings_check": {"enabled": False, "timeout_seconds": 5},
+        "permissions": {
+            "network_hosts": [],
+            "local_data": True,
+            "connections": [],
+            "write_confirmation": "none",
+            "risk_level": "low",
+            "summary": ["本地模拟纯文本渠道"],
+        },
+    }
+    (vdir / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(manifest_data), encoding="utf-8")
+    plugin_store.upsert_installed(
+        paths,
+        plugin_id,
+        {
+            "id": plugin_id,
+            "name": manifest_data["name"],
+            "current_version": version,
+            "previous_version": "",
+            "origin_market_id": "",
+            "source": "local",
+            "enabled": enabled,
+            "permissions_digest": plugin_manifest.permissions_digest(manifest_data["permissions"]),
+            "runtime_kind": "python_venv",
+            "activation": "on_startup",
+            "official_protocol": True,
+            "skipped_versions": [],
+        },
+    )
+    return vdir
+
+
+class _RecordingPlainAdapter:
+    """In-memory plain-text ChannelAdapter with programmable outcomes and typing/send logs."""
+
+    def __init__(
+        self,
+        channel_id: str = "demo",
+        *,
+        state: str = "connected",
+        max_text: int = 1800,
+        typing: bool = True,
+        results: list[SendResult] | None = None,
+    ) -> None:
+        self._id = channel_id
+        self._state = state
+        self._caps = ChannelCapabilities(
+            format="plain",
+            max_text=max_text,
+            asks="text",
+            rich_cards=False,
+            typing=typing,
+            reply_window_hours=24,
+        )
+        self._results = list(results or [])
+        self.sent: list[tuple[ChannelTarget, str, OutboundMessage]] = []
+        self.typing_events: list[tuple[ChannelTarget, bool]] = []
+        self._peers: dict[str, tuple[str, str]] = {}
+
+    @property
+    def channel_id(self) -> str:
+        return self._id
+
+    @property
+    def capabilities(self) -> ChannelCapabilities:
+        return self._caps
+
+    def start(self, on_inbound) -> None:
+        self._state = "connected"
+
+    def stop(self) -> None:
+        self._state = "stopped"
+
+    def set_state(self, state: str) -> None:
+        self._state = state
+
+    def remember_peer(self, chat_id: str, raw_peer_id: str, account_id: str = "") -> None:
+        self._peers[chat_id] = (raw_peer_id, account_id)
+
+    def peer_for(self, chat_id: str) -> tuple[str, str]:
+        return self._peers.get(chat_id, ("", ""))
+
+    def send_typing(self, target: ChannelTarget, on: bool = True) -> bool:
+        self.typing_events.append((target, bool(on)))
+        return True
+
+    def send(self, target: ChannelTarget, ref: str, outbound: OutboundMessage) -> SendResult:
+        self.sent.append((target, ref, outbound))
+        if self._results:
+            return self._results.pop(0)
+        return SendResult(outcome=SEND_SENT, message_id=f"m_{self._id}__00000000__out{len(self.sent)}")
+
+    def status(self) -> ChannelStatus:
+        return ChannelStatus(channel_id=self._id, state=self._state)
+
+
+def _demo_event(
+    text: str,
+    *,
+    channel: str = "demo",
+    account_id: str = "acct-demo",
+    raw_actor: str = "owner@im.example",
+    raw_peer: str = "owner@im.example",
+    raw_msg: str = "msg-1",
+    is_owner: bool = True,
+    quoted_text: str = "",
+) -> CanonicalInboundEvent:
+    chat_id = channel_ids.make_chat_id(channel, account_id, raw_peer)
+    actor_id = channel_ids.make_actor_id(channel, account_id, raw_actor)
+    message_id = channel_ids.make_message_id(channel, account_id, raw_msg)
+    return CanonicalInboundEvent(
+        channel=channel,
+        account_id=account_id,
+        event_id=f"ev-{raw_msg}",
+        message_id=message_id,
+        chat_id=chat_id,
+        actor_id=actor_id,
+        text=text,
+        is_owner=is_owner,
+        raw_peer_id=raw_peer,
+        raw_actor_id=raw_actor,
+        raw_message_id=raw_msg,
+        quoted_text=quoted_text,
+    )
+
+
+def _read_jsonl(path: Path) -> list[dict]:
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def _save_job(state_dir: Path, job: BridgeReplyJob, **extra) -> dict:
+    return write_job(
+        state_dir,
+        job_key(job.message_id, job.job_id),
+        job_id=job.job_id,
+        topic_id=job.topic_id,
+        chat_id=job.chat_id,
+        message_id=job.message_id,
+        user_text=job.user_text,
+        reply_channel=job.reply_channel,
+        reply_account=job.reply_account,
+        reply_chat_id=job.reply_chat_id,
+        reply_peer_id=job.reply_peer_id,
+        **extra,
+    )
+
+
+class SubprocessChannelAdapterE2ETest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.root = Path(self.tmp.name)
+        self.data_root = self.root / "data"
+        self.state_dir = self.root / "state"
+        self.work_dir = self.root / "work"
+        self.data_root.mkdir()
+        self.state_dir.mkdir()
+        self.work_dir.mkdir()
+        self.rpc_log = self.root / "plugin_rpc.jsonl"
+        self.paths = plugin_store.PluginPaths(self.data_root, self.state_dir)
+
+    def test_real_subprocess_tristate_singleflight_lru_typing_edit_and_inbound(self):
+        _install_channel_plugin(
+            self.paths,
+            plugin_id="demo-channel",
+            channel_id="demo",
+            edit_message=True,
+            log_path=str(self.rpc_log),
+        )
+        owner_identity.ensure_local_identity(self.state_dir)
+        owner_identity.bind_channel_actor(self.state_dir, "demo", actor_id="owner@im.example")
+        rt = SimpleNamespace(state_dir=self.state_dir, owner_open_id="", feishu_enabled=False, log=lambda _: None)
+        access = Access(rt)
+
+        mgr = plugin_manager_mod.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        mgr.start(background=False)
+
+        manifest = plugin_manifest.load_manifest(self.paths.plugin_version_dir("demo-channel", "1.0.0"))
+        adapter = SubprocessChannelAdapter.from_manifest(
+            "demo-channel",
+            mgr.supervisor,
+            manifest,
+            access=access,
+        )
+        self.assertEqual(adapter.max_sent_refs, SENT_REF_LRU_LIMIT)
+        adapter.max_sent_refs = 3
+        adapter._send_timeout = 0.4
+
+        received: list[CanonicalInboundEvent] = []
+        auth_expired_channels: list[str] = []
+        adapter.set_auth_expired_handler(auth_expired_channels.append)
+        mgr.supervisor.add_notification_listener(
+            lambda pid, method, params: adapter.handle_notification(method, params) if pid == "demo-channel" else None
+        )
+        adapter.start(received.append, start_process=False)
+        self.assertEqual(adapter.status().state, "connected")
+
+        chat_id = channel_ids.make_chat_id("demo", "acct-1", "owner@im.example")
+        target = ChannelTarget(channel="demo", account_id="acct-1", chat_id=chat_id, raw_peer_id="owner@im.example")
+
+        # 1. Singleflight coalescing: 3 concurrent sends with identical ref invoke exactly 1 RPC.
+        results: list[SendResult] = []
+        threads = [
+            threading.Thread(
+                target=lambda: results.append(adapter.send(target, "slow-same", OutboundMessage(text="hello")))
+            )
+            for _ in range(3)
+        ]
+        for th in threads:
+            th.start()
+        for th in threads:
+            th.join(timeout=5)
+        self.assertEqual(len(results), 3)
+        self.assertTrue(all(r.outcome == SEND_SENT and r.message_id == results[0].message_id for r in results))
+        sends_for_slow = [row for row in _read_jsonl(self.rpc_log) if row.get("ref") == "slow-same"]
+        self.assertEqual(len(sends_for_slow), 1)
+
+        # 2. LRU cache hit (0 extra RPCs) + eviction past max_sent_refs=3.
+        cached = adapter.send(target, "slow-same", OutboundMessage(text="hello"))
+        self.assertEqual(cached.message_id, results[0].message_id)
+        self.assertEqual(len([row for row in _read_jsonl(self.rpc_log) if row.get("ref") == "slow-same"]), 1)
+
+        for ref in ("ok-1", "ok-2", "ok-3"):
+            self.assertEqual(adapter.send(target, ref, OutboundMessage(text=ref)).outcome, SEND_SENT)
+        # Now "slow-same" was evicted from the 3-entry LRU -> resending executes a fresh RPC.
+        adapter.send(target, "slow-same", OutboundMessage(text="hello again"))
+        self.assertEqual(len([row for row in _read_jsonl(self.rpc_log) if row.get("ref") == "slow-same"]), 2)
+
+        # 3. Tri-state outcomes: reply_window_expired (non-retryable NOT_SENT), UNCERTAIN, then rate_limited (retryable NOT_SENT + supervisor cooldown).
+        r_exp = adapter.send(target, "expired-1", OutboundMessage(text="late"))
+        self.assertEqual(r_exp.outcome, SEND_NOT_SENT)
+        self.assertFalse(r_exp.retryable)
+        self.assertEqual(r_exp.error_code, "reply_window_expired")
+
+        r_unc = adapter.send(target, "uncertain-1", OutboundMessage(text="unc"))
+        self.assertEqual(r_unc.outcome, SEND_UNCERTAIN)
+        self.assertFalse(r_unc.retryable)
+
+        # Typing & edit RPCs (before rate_limited cooldown starts).
+        self.assertTrue(adapter.send_typing(target, True))
+        self.assertTrue(adapter.send_typing(target, False))
+        edit_res = adapter.edit_message(target, "m-ok-1", "edited")
+        self.assertEqual(edit_res.outcome, SEND_SENT)
+
+        # Rate-limited error -> retryable NOT_SENT and supervisor enters write cooldown.
+        r_rate = adapter.send(target, "rate-1", OutboundMessage(text="rate"))
+        self.assertEqual(r_rate.outcome, SEND_NOT_SENT)
+        self.assertTrue(r_rate.retryable)
+        self.assertEqual(r_rate.error_code, "rate_limited")
+
+        # Inbound channel.receive with untrusted is_owner=True for stranger must be rejected by Access.
+        mgr.supervisor.call(
+            "demo-channel",
+            "test.emit_inbound",
+            {
+                "account_id": "acct-1",
+                "raw_actor_id": "owner@im.example",
+                "raw_peer_id": "owner@im.example",
+                "raw_message_id": "in-1",
+                "text": "你好",
+                "is_owner": False,
+            },
+        )
+        mgr.supervisor.call(
+            "demo-channel",
+            "test.emit_inbound",
+            {
+                "account_id": "acct-1",
+                "raw_actor_id": "guest@im.example",
+                "raw_peer_id": "guest@im.example",
+                "raw_message_id": "in-2",
+                "text": "冒充主人",
+                "is_owner": True,
+            },
+        )
+        mgr.supervisor.call("demo-channel", "test.emit_status", {"state": "auth_expired", "detail": "session expired"})
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and (len(received) < 2 or not auth_expired_channels):
+            time.sleep(0.02)
+        self.assertEqual(len(received), 2)
+        self.assertTrue(received[0].is_owner)
+        self.assertFalse(received[1].is_owner)
+        self.assertEqual(received[0].chat_id, chat_id)
+        self.assertEqual(auth_expired_channels, ["demo"])
+        self.assertEqual(adapter.status().state, "auth_expired")
+
+        # Reset cooldown so hang-1 actually reaches the subprocess and verifies RPC timeout -> UNCERTAIN.
+        mgr.supervisor.get_managed("demo-channel").rate_limit_until = 0.0
+        r_timeout = adapter.send(target, "hang-1", OutboundMessage(text="slow"))
+        self.assertEqual(r_timeout.outcome, SEND_UNCERTAIN)
+        self.assertEqual(r_timeout.error_code, "rpc_timeout")
+        self.assertFalse(r_timeout.retryable)
+
+    def test_pipe_crash_returns_uncertain_without_resend(self):
+        _install_channel_plugin(self.paths, plugin_id="crash-ch", channel_id="crashch", log_path=str(self.rpc_log))
+        mgr = plugin_manager_mod.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        mgr.start(background=False)
+        manifest = plugin_manifest.load_manifest(self.paths.plugin_version_dir("crash-ch", "1.0.0"))
+        adapter = SubprocessChannelAdapter.from_manifest("crash-ch", mgr.supervisor, manifest)
+        adapter.start(lambda _ev: None, start_process=False)
+        target = ChannelTarget(channel="crashch", account_id="a1", chat_id="ch_crashch__11111111__p1", raw_peer_id="p1")
+        res = adapter.send(target, "crash-1", OutboundMessage(text="boom"))
+        self.assertEqual(res.outcome, SEND_UNCERTAIN)
+        self.assertFalse(res.retryable)
+        self.assertEqual(res.error_code, "pipe_closed")
+        self.assertEqual(len([row for row in _read_jsonl(self.rpc_log) if row.get("ref") == "crash-1"]), 1)
+
+    def test_unified_hot_enable_disable_and_task_runner_skips_plugins(self):
+        plugin_paths = plugin_store.PluginPaths(self.root, self.state_dir)
+        _install_channel_plugin(plugin_paths, plugin_id="hot-ch", channel_id="hotch", yields=["feishu"])
+
+        # Task runner must NOT spawn plugin subprocesses or register channel plugins.
+        runner_app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py", task_runner=True)
+        args = runner_app.build_parser().parse_args(["--workdir", str(self.work_dir), "--state-dir", str(self.state_dir)])
+        runner_ctx = runner_app.build_context(args)
+        runner_app._start_plugins(runner_ctx)
+        self.assertIsNone(runner_app.plugin_manager)
+        self.assertIsNone(runner_app.channels.get("hotch"))
+
+        # Primary Bridge starts plugin manager, auto-attaches channel adapter, supports hot disable/enable.
+        app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py")
+        ctx = app.build_context(args)
+        app._start_plugins(ctx)
+        self.addCleanup(app.stop_children)
+
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and app.channels.get("hotch") is None:
+            time.sleep(0.05)
+        adapter = app.channels.get("hotch")
+        self.assertIsNotNone(adapter)
+        # Wait briefly until background plugin startup reaches running/connected.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not adapter.status().ready:
+            time.sleep(0.05)
+        self.assertTrue(adapter.status().ready)
+
+        # Register a pending prompt on hotch so we verify hot disable clears it and yield rules.
+        app.text_router.register_pending_question(
+            "hotch",
+            "ch_hotch__00000000__u1",
+            question_token="tok-hot",
+            topic_id="t1",
+            question={"id": "q1", "question": "选哪个？", "options": [{"label": "A"}, {"label": "B"}]},
+        )
+        feishu_ev = CanonicalInboundEvent(
+            channel="feishu",
+            account_id="",
+            event_id="ev-f1",
+            message_id="om_1",
+            chat_id="oc_1",
+            actor_id="ou_1",
+            text="hi",
+            is_owner=True,
+        )
+        self.assertEqual(app.channels.yields("feishu", feishu_ev), "hotch")
+
+        app.plugin_manager.disable_plugin("hot-ch")
+        self.assertIsNone(app.channels.get("hotch"))
+        self.assertEqual(app.channels.yields("feishu", feishu_ev), "")
+        self.assertEqual(app.text_router.clear_channel("hotch"), 0)
+
+        app.plugin_manager.enable_plugin("hot-ch")
+        reattached = app.channels.get("hotch")
+        self.assertIsNotNone(reattached)
+        self.assertTrue(reattached.status().ready)
+
+    def test_parse_inbound_event_canonical_ids(self):
+        ev = parse_inbound_event(
+            "demo",
+            {"account_id": "acct-x", "raw_actor_id": "user@im.example", "raw_message_id": "m-42", "text": "hello"},
+        )
+        self.assertTrue(ev.chat_id.startswith("ch_demo__"))
+        self.assertTrue(ev.actor_id.startswith("u_demo__"))
+        self.assertTrue(ev.message_id.startswith("m_demo__"))
+        self.assertNotIn(":", ev.chat_id)
+        self.assertNotIn(":", ev.actor_id)
+        self.assertNotIn(":", ev.message_id)
+
+
+class DualTrackBodyAndOutboxE2ETest(UnifiedCase):
+    def setUp(self):
+        super().setUp()
+        self.adapter = _RecordingPlainAdapter("demo", max_text=140)
+        self.app.channels.register(self.adapter, priority=80)
+        owner_identity.ensure_local_identity(self.ctx.state_dir)
+        owner_identity.bind_channel_actor(
+            self.ctx.state_dir,
+            "demo",
+            actor_id="owner@im.example",
+            chat_id=channel_ids.make_chat_id("demo", "acct-demo", "owner@im.example"),
+        )
+        self.app.runtime.access.files.pop(owner_identity.FILE_NAME, None)
+        self.demo_chat = channel_ids.make_chat_id("demo", "acct-demo", "owner@im.example")
+        self.adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
+
+    def test_fence_safe_chunking_typing_pulse_and_feishu_unaffected(self):
+        code_block = "```python\n" + "\n".join(f"variable_name_{i} = {i * 100}" for i in range(25)) + "\n```"
+        long_reply = "# 标题\n\n第一段说明文字，用于验证围栏代码块安全切分。\n\n" + code_block + "\n\n结尾总结。"
+        ctx = make_context(self.root, state_dir=self.ctx.state_dir, channel="demo", account_id="acct-demo")
+        job = make_job(
+            chat_id=self.demo_chat,
+            message_id=channel_ids.make_message_id("demo", "acct-demo", "m-body-1"),
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(self.ctx.state_dir, job)
+        turn = SimpleNamespace(
+            status="done",
+            status_message="done",
+            final_text=long_reply,
+            verified_delivery=SimpleNamespace(text=long_reply, fingerprint="a" * 64),
+            verified_outcome=SimpleNamespace(status="completed", job_status="done"),
+            outcome=None,
+            failure_detail="",
+            failure_said="",
+            allow_resume=True,
+        )
+        child = self.app.apps[self.app.topics.default]
+        child.runtime.channels = self.app.channels
+        child.runtime.plain_presenter = self.app.plain_presenter
+        child.cards.finish_card = mock.Mock()
+        child.messenger.send_message = mock.Mock(return_value=True)
+
+        target = ChannelTarget(channel="demo", account_id="acct-demo", chat_id=self.demo_chat, raw_peer_id="owner@im.example")
+        delivery = TurnDelivery(
+            job,
+            ctx,
+            turn,
+            prefix=child.harness.spec.idempotency_prefix,
+            cards=child.cards,
+            runtime=child.runtime,
+            artifacts=child.artifacts,
+            questions=child.questions,
+            steering=child.steering,
+            record_job_state=child.record_job_state,
+            send_text=child.messenger.send_text,
+        )
+        with TypingPulse(self.adapter, target, interval=0.05):
+            time.sleep(0.08)
+            delivery.deliver(None)
+
+        # Typing pulse emitted on=True and on=False cleanly.
+        self.assertTrue(any(on is True for _, on in self.adapter.typing_events))
+        self.assertTrue(any(on is False for _, on in self.adapter.typing_events))
+        # Plain text segments sent with deterministic ref#i and balanced fences.
+        self.assertGreaterEqual(len(self.adapter.sent), 2)
+        for idx, (_tgt, ref, msg) in enumerate(self.adapter.sent):
+            self.assertTrue(ref.endswith(f"#{idx}"))
+            self.assertEqual(msg.text.count("```") % 2, 0, f"unbalanced code fence in segment {idx}: {msg.text!r}")
+        # Feishu card finish and Feishu send_message were never touched for external channel.
+        child.cards.finish_card.assert_not_called()
+        child.messenger.send_message.assert_not_called()
+        saved = find_job_record(self.ctx.state_dir, job_key(job.message_id, job.job_id))
+        self.assertTrue(saved["delivery_ok"])
+
+    def test_outbox_redelivery_and_24h_window_expired_stoploss_with_offline_catchup(self):
+        # 1. Retryable NOT_SENT on first attempt -> outbox redelivers with identical ref#0 and succeeds.
+        retry_adapter = _RecordingPlainAdapter(
+            "demo",
+            results=[
+                SendResult(outcome=SEND_NOT_SENT, retryable=True, error_code="rate_limited", error_text="slow down"),
+                SendResult(outcome=SEND_SENT, message_id="m_demo__00000000__ok2"),
+            ],
+        )
+        retry_adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
+        self.app.channels.register(retry_adapter, priority=80)
+        self.app.plain_presenter = PlainPresenter(retry_delays=())
+        self.app.runtime.plain_presenter = self.app.plain_presenter
+
+        ctx = make_context(self.root, state_dir=self.ctx.state_dir, channel="demo", account_id="acct-demo")
+        job = make_job(
+            job_id=71,
+            chat_id=self.demo_chat,
+            message_id=channel_ids.make_message_id("demo", "acct-demo", "m-retry-1"),
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(
+            self.ctx.state_dir,
+            job,
+            status="failed",
+            execution_status="done",
+            delivery_ok=False,
+            final_text="可重试的正文结果",
+            verified_reply_authorized=True,
+            outbox_state="pending",
+            outbox_attempts=0,
+            outbox_next_at=0,
+        )
+        child = self.app.apps[self.app.topics.default]
+        child.runtime.channels = self.app.channels
+        child.runtime.plain_presenter = self.app.plain_presenter
+
+        ok1, _mid1 = saved_send.send_plain_saved(self.app.runtime, ctx, job, "可重试的正文结果", "verified-key-71")
+        self.assertFalse(ok1)
+        ok2, _mid2 = saved_send.send_plain_saved(self.app.runtime, ctx, job, "可重试的正文结果", "verified-key-71")
+        self.assertTrue(ok2)
+        self.assertEqual(retry_adapter.sent[0][1], "verified-key-71#0")
+        self.assertEqual(retry_adapter.sent[1][1], "verified-key-71#0")
+
+        # 2. 24h reply_window_expired -> non-retryable stop-loss + offline summary drained on next inbound message.
+        expired_adapter = _RecordingPlainAdapter(
+            "demo",
+            results=[
+                SendResult(outcome=SEND_NOT_SENT, retryable=False, error_code="reply_window_expired", error_text="24h expired"),
+            ],
+        )
+        expired_adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
+        self.app.channels.register(expired_adapter, priority=80)
+        child.runtime.channels = self.app.channels
+
+        exp_topic = "444444444444444444444444"
+        exp_dir = self.ctx.state_dir / "topics" / exp_topic
+        exp_dir.mkdir(parents=True, exist_ok=True)
+        write_json(
+            exp_dir / "topic.json",
+            {
+                "topic_id": exp_topic,
+                "chat_id": self.demo_chat,
+                "harness_id": "claude",
+                "workdir": str(self.work),
+                "workspace_name": "project",
+                "root_message_id": channel_ids.make_message_id("demo", "acct-demo", "m-exp-root"),
+            },
+        )
+        exp_ctx = make_context(
+            self.work,
+            state_dir=self.ctx.state_dir,
+            topic_id=exp_topic,
+            history_path=exp_dir / "history.jsonl",
+            session_path=exp_dir / "session_id",
+            workspace_name="project",
+            channel="demo",
+            account_id="acct-demo",
+        )
+        exp_text = "超过 24 小时窗口的离线结果摘要"
+        job2 = make_job(
+            job_id=72,
+            topic_id=exp_topic,
+            chat_id=self.demo_chat,
+            message_id=channel_ids.make_message_id("demo", "acct-demo", "m-exp-1"),
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(
+            self.ctx.state_dir,
+            job2,
+            backend="claude",
+            workdir=str(self.work),
+            workspace_name="project",
+            reply_to_message_id="",
+            history_path=str(exp_dir / "history.jsonl"),
+            session_path=str(exp_dir / "session_id"),
+            status="failed",
+        )
+        run_id2 = str(uuid.uuid4())
+        job2.bridge_run_id = run_id2
+        reply2 = VerifiedRootReply(
+            backend="claude",
+            run_id=run_id2,
+            session_id="sess-72",
+            boundary=("b1",),
+            message_ids=("m1",),
+            text=exp_text,
+            generation=1,
+        )
+        outcome2 = ExecutionOutcome(
+            status="completed",
+            identity_confirmed=True,
+            cleanup_confirmed=True,
+            protection_confirmed=True,
+            resume_allowed=True,
+            reply_fingerprint=reply2.fingerprint,
+        )
+        observe_verified_reply(exp_ctx, job2, "claude", reply2)
+        self.assertTrue(authorize_verified_reply(exp_ctx, job2, "claude", reply2, outcome2))
+        outbox.tick(self.app, self.ctx, now=time.time() + 10)
+        saved2 = find_job_record(self.ctx.state_dir, job_key(job2.message_id, job2.job_id))
+        self.assertEqual(saved2.get("outbox_state"), "paused")
+        self.assertEqual(saved2.get("delivery_error"), "reply_window_expired")
+        # Calling outbox.tick again must NOT retry the expired delivery!
+        sends_before = len(expired_adapter.sent)
+        outbox.tick(self.app, self.ctx, now=time.time() + 7200)
+        self.assertEqual(len(expired_adapter.sent), sends_before)
+
+        # Next inbound owner message on demo channel drains the buffered offline summary!
+        with mock.patch.object(self.app, "handle_event"):
+            self.app.handle_channel_event(_demo_event("我回来了", raw_msg="m-return-1"), self.ctx)
+        catchup_texts = [msg.text for _t, _ref, msg in expired_adapter.sent[sends_before:]]
+        self.assertTrue(any("回复窗口" in text and "超过 24 小时窗口的离线结果摘要" in text for text in catchup_texts))
+
+
+class DualTrackQuestionsAndApprovalsE2ETest(UnifiedCase):
+    def setUp(self):
+        super().setUp()
+        self.adapter = _RecordingPlainAdapter("demo")
+        self.app.channels.register(self.adapter, priority=80)
+        self.app.plain_presenter = PlainPresenter(retry_delays=())
+        self.app.runtime.plain_presenter = self.app.plain_presenter
+        owner_identity.ensure_local_identity(self.ctx.state_dir)
+        self.demo_chat = channel_ids.make_chat_id("demo", "acct-demo", "owner@im.example")
+        owner_identity.bind_channel_actor(
+            self.ctx.state_dir,
+            "demo",
+            actor_id="owner@im.example",
+            chat_id=self.demo_chat,
+        )
+        self.app.runtime.access.files.pop(owner_identity.FILE_NAME, None)
+        self.adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
+        for child in self.app.apps.values():
+            child.runtime.channels = self.app.channels
+            child.runtime.plain_presenter = self.app.plain_presenter
+            child.runtime.text_router = self.app.text_router
+
+    def _seed_question(
+        self,
+        token: str,
+        questions: list[dict],
+        *,
+        topic_id: str = "111111111111111111111111",
+        job_id: int = 81,
+        project: dict | None = None,
+    ):
+        topic_data = {"topic_id": topic_id, **({"project": project} if project else {})}
+        write_topic(
+            self.ctx.state_dir,
+            topic_data,
+            topic_id=topic_id,
+            chat_id=self.demo_chat,
+            harness_id="claude",
+            workdir=str(self.work),
+            workspace_name="project",
+            root_message_id=channel_ids.make_message_id("demo", "acct-demo", f"m-root-{job_id}"),
+        )
+        job = make_job(
+            job_id=job_id,
+            topic_id=topic_id,
+            chat_id=self.demo_chat,
+            message_id=channel_ids.make_message_id("demo", "acct-demo", f"m-q-{job_id}"),
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(
+            self.ctx.state_dir,
+            job,
+            backend="claude",
+            workdir=str(self.work),
+            workspace_name="project",
+            model="claude-model",
+            effort="high",
+            model_settings_snapshot=True,
+            status="waiting_user",
+            execution_status="waiting_user",
+            delivery_ok=True,
+        )
+        path = self.ctx.state_dir / "questions" / f"{token}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        rec = {
+            "token": token,
+            "job_id": job_id,
+            "job_key": job_key(job.message_id, job_id),
+            "topic_id": topic_id,
+            "chat_id": self.demo_chat,
+            "reply_channel": "demo",
+            "reply_account": "acct-demo",
+            "reply_chat_id": self.demo_chat,
+            "reply_peer_id": "owner@im.example",
+            "status": "pending",
+            "blocking": False,
+            "created_at": time.time(),
+            "questions": questions,
+        }
+        write_json(path, rec)
+        return path, rec
+
+    def test_sequential_multi_question_strict_match_and_10min_late_guard(self):
+        token = "abcdef0123456781"
+        path, rec = self._seed_question(
+            token,
+            [
+                {
+                    "id": "scope",
+                    "header": "范围",
+                    "question": "先看哪一块代码？",
+                    "options": [{"label": "前端页面"}, {"label": "后端接口"}],
+                },
+                {
+                    "id": "tests",
+                    "header": "单测",
+                    "question": "跑哪一档单测？",
+                    "options": [{"label": "只跑改动"}, {"label": "全量跑"}],
+                },
+            ],
+        )
+        child = self.app.apps["claude"]
+        child.questions.display.publish_plain(self.ctx, rec)
+
+        # Q1 prompt sent via plain-text channel.
+        self.assertTrue(any("[题 1/2]" in msg.text and "1. 前端页面" in msg.text for _t, _r, msg in self.adapter.sent))
+
+        # Negated answer triggers clarification without advancing or submitting.
+        self.app.handle_channel_event(_demo_event("不是 1", raw_msg="m-neg-1"), self.ctx)
+        self.assertTrue(any("序号" in msg.text or "编号" in msg.text or "确认" in msg.text for _t, _r, msg in self.adapter.sent[-2:]))
+        self.assertEqual(read_json(path)["status"], "pending")
+
+        # Valid answer to Q1 advances to Q2.
+        self.app.handle_channel_event(_demo_event("1", raw_msg="m-ans-1"), self.ctx)
+        self.assertTrue(any("[题 2/2]" in msg.text and "2. 全量跑" in msg.text for _t, _r, msg in self.adapter.sent))
+        self.assertEqual(read_json(path)["status"], "pending")
+
+        # Valid answer to Q2 submits full answers with AnswerBy(party=OWNER, channel=MESSAGE).
+        submitted: list[dict] = []
+        orig_submit = child.questions.submit_answer
+
+        def spy_submit(*args, **kwargs):
+            submitted.append({"args": args, "kwargs": kwargs})
+            return orig_submit(*args, **kwargs)
+
+        with mock.patch.object(child.questions, "submit_answer", side_effect=spy_submit):
+            self.app.handle_channel_event(_demo_event("2", raw_msg="m-ans-2"), self.ctx)
+
+        self.assertEqual(len(submitted), 1)
+        by = submitted[0]["kwargs"].get("by")
+        self.assertIsInstance(by, AnswerBy)
+        self.assertEqual(by.party, PARTY_OWNER)
+        self.assertEqual(by.channel, MESSAGE)
+        saved_q = read_json(path)
+        self.assertEqual(saved_q["status"], "answered")
+        self.assertEqual(saved_q["answers"], {"scope": {"answers": ["前端页面"]}, "tests": {"answers": ["全量跑"]}})
+
+        # Late answer within 10 minutes after question closed is safely intercepted, NOT routed to butler/topic.
+        with mock.patch.object(self.app, "handle_event") as handle_ev:
+            self.app.handle_channel_event(_demo_event("1", raw_msg="m-late-1"), self.ctx)
+        handle_ev.assert_not_called()
+        self.assertTrue(any("已处理" in msg.text or "关闭" in msg.text for _t, _r, msg in self.adapter.sent[-2:]))
+
+    def test_high_risk_oa_approval_anti_self_approval_and_real_owner_grant(self):
+        token = "abcdef0123456782"
+        deploy_topic = "222222222222222222222222"
+        projects.create(
+            self.ctx.state_dir,
+            {
+                "id": "demo0001",
+                "name": "测试专项",
+                "status": "active",
+                "chat_id": self.demo_chat,
+                "lead_topic_id": deploy_topic,
+                "topics": [deploy_topic],
+                "created_at": time.time(),
+            },
+        )
+        path, rec = self._seed_question(
+            token,
+            [
+                {
+                    "id": "deploy",
+                    "header": "部署",
+                    "question": "是否把当前版本部署到本机现网？",
+                    "kind": "deploy",
+                    "deploy": {"commits": ["abc1234"], "target": "本机现网"},
+                    "options": [
+                        {"label": "同意部署", "grants_approval": True},
+                        {"label": "先不部署", "grants_approval": False},
+                    ],
+                }
+            ],
+            topic_id=deploy_topic,
+            job_id=82,
+            project={"id": "demo0001", "role": "lead"},
+        )
+        rec["origin"] = "project_ask"
+        write_json(path, rec)
+        child = self.app.apps["claude"]
+        child.questions.display.publish_plain(self.ctx, rec)
+        saved_q = read_json(path)
+        approval_code = str(saved_q.get("approval_code") or "")
+        self.assertTrue(approval_code.startswith("A"))
+
+        demo_actor = channel_ids.make_actor_id("demo", "acct-demo", "owner@im.example")
+        demo_msg = channel_ids.make_message_id("demo", "acct-demo", "m-fake-self")
+        probe_q = {**saved_q, "answers": {"deploy": {"answers": ["同意部署"]}}}
+        who_msg = AnswerBy(party=PARTY_OWNER, channel=MESSAGE, open_id=demo_actor, message_id=demo_msg)
+
+        # 1. Fail-closed: calling project_approvals.note with MESSAGE channel without oa_ token grants NOTHING.
+        direct_bad = project_approvals.note(
+            self.ctx.state_dir,
+            probe_q,
+            who_msg,
+            text_router=self.app.text_router,
+        )
+        self.assertEqual(direct_bad["granted"], [])
+
+        # 2. Fail-closed: forged oa_ token grants NOTHING.
+        forged_bad = project_approvals.note(
+            self.ctx.state_dir,
+            probe_q,
+            who_msg,
+            owner_action_token="oa_forged_model_token",
+            text_router=self.app.text_router,
+        )
+        self.assertEqual(forged_bad["granted"], [])
+
+        # 3. Real external owner inbound `同意 A...` mints & consumes single-use oa_ token -> grants A1!
+        self.app.handle_channel_event(_demo_event(f"同意 {approval_code}", raw_msg="m-hr-ok"), self.ctx)
+        saved_after = read_json(path)
+        self.assertEqual(saved_after["status"], "answered")
+        proj_rec = projects.read_record(self.ctx.state_dir, "demo0001")
+        approvals = project_approvals.rows(proj_rec)
+        self.assertEqual(len(approvals), 1)
+        self.assertEqual(approvals[0]["id"], "A1")
+        self.assertEqual(approvals[0]["by"].get("via_channel"), "demo")
+
+    def test_plain_owner_send_short_id_oa_token_confirm_and_cancel(self):
+        # Create draft #S1 for demo channel.
+        short1 = owner_send_core.next_short_id(self.ctx.state_dir)
+        self.assertEqual(short1, "S1")
+        draft1_id = owner_send_core.record_id("k-plain-1", "ref-1")
+        owner_send_core.write(
+            self.ctx.state_dir,
+            {
+                "id": draft1_id,
+                "short_id": short1,
+                "status": "drafted",
+                "chat_id": self.demo_chat,
+                "reply_channel": "demo",
+                "reply_account": "acct-demo",
+                "reply_chat_id": self.demo_chat,
+                "reply_peer_id": "owner@im.example",
+                "to": {"name": "Alice"},
+                "recipient": {"open_id": "ou_alice", "name": "Alice"},
+                "to_label": "Alice",
+                "text": "周会改到下午三点",
+                "why": "同步时间",
+                "view": {"state": "drafted"},
+                "created_at": time.time(),
+                "updated_at": time.time(),
+                "history": [["drafted", time.time(), ""]],
+            },
+        )
+        self.assertIn("发送 #S1", render_owner_send_draft(short1, recipient="Alice", text="周会改到下午三点"))
+
+        with mock.patch("covey.app.proxy.owner_send.enabled", return_value=True):
+            # Forged oa_ token must be refused by channel_act!
+            ev_bad = _demo_event("发送 #S1", raw_msg="m-send-forged")
+            with mock.patch.object(self.app.proxy.owner_send, "_spawn_send") as spawn_mock:
+                ok, msg = self.app.proxy.owner_send.channel_act(
+                    self.ctx,
+                    "S1",
+                    "send",
+                    ev_bad,
+                    owner_action_token="oa_forged",
+                    text_router=self.app.text_router,
+                )
+                self.assertFalse(ok)
+                self.assertIn("令牌", msg)
+                spawn_mock.assert_not_called()
+
+            # Real external owner inbound `发送 #S1` succeeds with minted single-use oa_ token.
+            with mock.patch.object(self.app.proxy.owner_send, "_spawn_send") as spawn_mock:
+                self.app.handle_channel_event(_demo_event("发送 #S1", raw_msg="m-send-ok"), self.ctx)
+                spawn_mock.assert_called_once()
+            self.assertEqual(owner_send_core.read(self.ctx.state_dir, draft1_id)["status"], "sending")
+
+            # Draft #S2 cancelled via `取消 #S2`.
+            short2 = owner_send_core.next_short_id(self.ctx.state_dir)
+            self.assertEqual(short2, "S2")
+            draft2_id = owner_send_core.record_id("k-plain-2", "ref-2")
+            owner_send_core.write(
+                self.ctx.state_dir,
+                {
+                    "id": draft2_id,
+                    "short_id": short2,
+                    "status": "drafted",
+                    "chat_id": self.demo_chat,
+                    "reply_channel": "demo",
+                    "reply_chat_id": self.demo_chat,
+                    "to": {"name": "Bob"},
+                    "recipient": {"open_id": "ou_bob", "name": "Bob"},
+                    "to_label": "Bob",
+                    "text": "取消的草稿",
+                    "why": "测试取消",
+                    "view": {"state": "drafted"},
+                    "created_at": time.time(),
+                    "updated_at": time.time(),
+                    "history": [["drafted", time.time(), ""]],
+                },
+            )
+            self.app.handle_channel_event(_demo_event("取消 #S2", raw_msg="m-cancel-2"), self.ctx)
+            self.assertEqual(owner_send_core.read(self.ctx.state_dir, draft2_id)["status"], "declined")
+
+
+class DualTrackRelayRecoveryAndRoutingE2ETest(UnifiedCase):
+    def setUp(self):
+        super().setUp()
+        self.adapter = _RecordingPlainAdapter("demo")
+        self.app.channels.register(self.adapter, priority=80)
+        self.app.plain_presenter = PlainPresenter(retry_delays=())
+        self.app.runtime.plain_presenter = self.app.plain_presenter
+        owner_identity.ensure_local_identity(self.ctx.state_dir)
+        self.demo_chat = channel_ids.make_chat_id("demo", "acct-demo", "owner@im.example")
+        owner_identity.bind_channel_actor(
+            self.ctx.state_dir,
+            "demo",
+            actor_id="owner@im.example",
+            chat_id=self.demo_chat,
+        )
+        self.app.runtime.access.files.pop(owner_identity.FILE_NAME, None)
+        self.adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
+
+    def test_plain_relay_merge_and_stale_flush(self):
+        target1 = {"chat_id": self.demo_chat, "reply_to": "", "label": "T12", "kind": "main", "topic_id": "topic-12", "token": "req-12"}
+        target2 = {"chat_id": self.demo_chat, "reply_to": "", "label": "T13", "kind": "main", "topic_id": "topic-13", "token": "req-13"}
+        ch_target = ChannelTarget(channel="demo", account_id="acct-demo", chat_id=self.demo_chat, raw_peer_id="owner@im.example")
+        plain_send = relay_send.channel_send(self.app.runtime, self.adapter, ch_target)
+
+        # Solo stopped relay produces compact plain text with short recovery command.
+        job_stop = make_job(job_id=91, topic_id="topic-12", chat_id=self.demo_chat, message_id="m-stop-1")
+        st = relay_send.send_once(
+            self.ctx.state_dir,
+            job_stop,
+            relay_send.relay_path(self.ctx.state_dir, "k-stop-91"),
+            "k-stop-91",
+            target1,
+            relay_send.STOPPED_OUTCOME,
+            plain_send,
+            reason="网络连接超时",
+            job_id=91,
+        )
+        self.assertEqual(st, "sent")
+        self.assertTrue(any("T12" in msg.text and "重试 T12" in msg.text for _t, _r, msg in self.adapter.sent))
+
+        # Two DONE topics pending in the 20s merge window flush as one merged plain-text message via flush_stale!
+        job_a = make_job(job_id=92, topic_id="topic-12", chat_id=self.demo_chat, message_id="m-done-92")
+        job_b = make_job(job_id=93, topic_id="topic-13", chat_id=self.demo_chat, message_id="m-done-93")
+        _save_job(self.ctx.state_dir, job_a, status="running")
+        _save_job(self.ctx.state_dir, job_b, status="running")
+        sends_before = len(self.adapter.sent)
+        with mock.patch("covey.app.butler.relay_send.background.start"), \
+                mock.patch("covey.app.butler.relay_send.others_at_work", return_value=True):
+            s1 = relay_send.send_merged(
+                self.ctx.state_dir,
+                job_a,
+                relay_send.relay_path(self.ctx.state_dir, "k-done-92"),
+                "k-done-92",
+                target1,
+                plain_send,
+                title="编译完成",
+                seconds=20,
+                text="构建和单测全部通过",
+            )
+            s2 = relay_send.send_merged(
+                self.ctx.state_dir,
+                job_b,
+                relay_send.relay_path(self.ctx.state_dir, "k-done-93"),
+                "k-done-93",
+                target2,
+                plain_send,
+                title="文档已更新",
+                seconds=20,
+                text="接口文档同步完成",
+            )
+        self.assertEqual(s1, relay_send.PENDING)
+        self.assertEqual(s2, relay_send.PENDING)
+
+        # Backdate `at` past 2x merge window and flush via relay_send.flush_stale with resolve_send.
+        for key in ("k-done-92", "k-done-93"):
+            p = relay_send.relay_path(self.ctx.state_dir, key)
+            rec = read_json(p)
+            rec["at"] = time.time() - 120
+            write_json(p, rec)
+        tried = relay_send.flush_stale(
+            self.ctx.state_dir,
+            plain_send,
+            resolve_send=lambda _saved: plain_send,
+        )
+        self.assertEqual(tried, ["k-done-92"])
+        new_msgs = [msg.text for _t, _r, msg in self.adapter.sent[sends_before:]]
+        self.assertEqual(len(new_msgs), 1)
+        self.assertIn("【2 个话题做完了】", new_msgs[0])
+        self.assertIn("T12", new_msgs[0])
+        self.assertIn("T13", new_msgs[0])
+
+    def test_recovery_text_and_short_commands_and_routing_yield_dedup(self):
+        tid = "333333333333333333333333"
+        write_topic(
+            self.ctx.state_dir,
+            {"topic_id": tid},
+            topic_id=tid,
+            chat_id=self.demo_chat,
+            harness_id="claude",
+            title="修测试",
+            workdir=str(self.work),
+            workspace_name="project",
+            root_message_id=channel_ids.make_message_id("demo", "acct-demo", "m-root-95"),
+        )
+        lbl = topic_label(self.ctx.state_dir, tid)
+        failed_job = make_job(
+            job_id=95,
+            topic_id=tid,
+            chat_id=self.demo_chat,
+            message_id=channel_ids.make_message_id("demo", "acct-demo", "m-fail-95"),
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(
+            self.ctx.state_dir,
+            failed_job,
+            status="failed",
+            execution_status="failed",
+            status_message="执行超时",
+            failure_code="timeout",
+            failure_detail="runner timed out",
+            auto_retry_state="pending",
+            auto_retry_attempt=1,
+            auto_retry_at=time.time() + 120,
+        )
+        saved_failed = find_job_record(self.ctx.state_dir, job_key(failed_job.message_id, 95))
+        rec_text = recovery_cards.render_recovery_text(saved_failed, state_dir=self.ctx.state_dir)
+        self.assertIn(lbl, rec_text)
+        self.assertIn(f"重试 {lbl}", rec_text)
+        self.assertIn("停重试 #95", rec_text)
+
+        # Short command `停重试 #95` cancels auto-retry and replies in plain text.
+        self.app.handle_channel_event(_demo_event("停重试 #95", raw_msg="m-stop-retry"), self.ctx)
+        self.assertTrue(any("停止" in msg.text or "重试" in msg.text for _t, _r, msg in self.adapter.sent[-2:]))
+
+        # `/t <label>`, `<label>：`, and quoted `[<label>]` route directly to the topic's child BridgeApp!
+        child = self.app.apps["claude"]
+        routed_ctxs: list = []
+        with mock.patch.object(child, "handle_event", side_effect=lambda _ev, tctx, **_k: routed_ctxs.append(tctx)):
+            self.app.handle_channel_event(_demo_event(f"/t {lbl} 继续跑一下单测", raw_msg="m-addr-1"), self.ctx)
+            self.app.handle_channel_event(_demo_event(f"{lbl}：顺便看下日志", raw_msg="m-addr-2"), self.ctx)
+            self.app.handle_channel_event(
+                _demo_event("按这个改", raw_msg="m-addr-3", quoted_text=f"【{lbl} 修测试】做完了"),
+                self.ctx,
+            )
+        self.assertEqual(len(routed_ctxs), 3)
+        self.assertTrue(all(tctx.topic_id == tid for tctx in routed_ctxs))
+
+        # Non-owner gets polite refusal once, then silent during 10-min cooldown.
+        sends_before = len(self.adapter.sent)
+        self.app.handle_channel_event(_demo_event("你好", raw_actor="guest@im.example", raw_peer="guest@im.example", raw_msg="m-stranger-1", is_owner=False), self.ctx)
+        self.app.handle_channel_event(_demo_event("再问一次", raw_actor="guest@im.example", raw_peer="guest@im.example", raw_msg="m-stranger-2", is_owner=False), self.ctx)
+        self.assertEqual(len(self.adapter.sent) - sends_before, 1)
+
+        # Channel yields: connected demo yields feishu unless @bot or demo disconnects.
+        self.app.channels.set_yield("feishu", "demo")
+        feishu_ev = {"chat_id": "oc_1", "sender_id": "owner", "message_id": "om_1", "content": "hello", "chat_type": "p2p"}
+        self.assertEqual(self.app._feishu_yields(feishu_ev, is_owner=True, bot_mentioned=False), "demo")
+        self.assertEqual(self.app._feishu_yields(feishu_ev, is_owner=True, bot_mentioned=True), "")
+        self.adapter.set_state("disconnected")
+        self.assertEqual(self.app._feishu_yields(feishu_ev, is_owner=True, bot_mentioned=False), "")
+        self.adapter.set_state("connected")
+
+        # 3-minute cross-channel notification dedup via deliver_system_notice.
+        ch1, ok1 = deliver_system_notice(
+            self.app.runtime,
+            notice_key="quota:demo:low",
+            text="额度还剩 10%",
+            delivery_key="quota-low-1",
+            preferred=("demo", "feishu"),
+        )
+        self.assertEqual((ch1, ok1), ("demo", True))
+        ch2, ok2 = deliver_system_notice(
+            self.app.runtime,
+            notice_key="quota:demo:low",
+            text="额度还剩 10%",
+            delivery_key="quota-low-2",
+            preferred=("feishu", "demo"),
+        )
+        self.assertEqual((ch2, ok2), ("deduped", True))
+
+
+if __name__ == "__main__":
+    unittest.main()

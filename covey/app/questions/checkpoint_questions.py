@@ -13,6 +13,7 @@ from covey.core.jobs import transition_job_record, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.cards.elements import md
 from covey.cards.question_cards import question_element
+from covey.app.channels.plain_presenter import is_external_channel
 from covey.app.questions import question_dedup
 from covey.app.questions.question_display import question_card_lock
 from covey.app.project.triage import LEAD
@@ -205,6 +206,13 @@ class CheckpointQuestions:
                     self.questions.triage.note(ctx, job, record)
                     continue
                 visible = question_dedup.drawn({**record, "display_pending": False})  # Its grey lines and extra question.
+                if is_external_channel(job, ctx) or is_external_channel(record, ctx):
+                    shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
+                    if shown:
+                        self.questions.display.commit_display(ctx, path, True)
+                    else:
+                        ok = False
+                    continue
                 if not self.runtime.access.feishu_deliverable(job.chat_id):
                     self.questions.display.commit_display(ctx, path, True)
                     continue

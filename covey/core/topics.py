@@ -408,6 +408,33 @@ def topic_label(state_dir: Path, topic_id: str) -> str:
     return f"T{number}" if number else ""
 
 
+def find_topic_by_number(state_dir: Path, label_or_num: str | int) -> dict | None:
+    """Locate a topic's metadata dict by short label (``T12``) or positive integer number."""
+    raw = str(label_or_num or "").strip().upper()
+    if raw.startswith("T"):
+        raw = raw[1:]
+    if not raw.isdigit():
+        return None
+    wanted = int(raw)
+    if wanted <= 0:
+        return None
+    root = Path(state_dir) / "topics"
+    if not root.is_dir():
+        return None
+    try:
+        entries = list(root.iterdir())
+    except OSError:
+        return None
+    for folder in entries:
+        meta_path = folder / "topic.json"
+        if not meta_path.is_file():
+            continue
+        data = read_object(meta_path)
+        if data.get("topic_number") == wanted:
+            return {"topic_id": folder.name, **data}
+    return None
+
+
 _titles: dict[tuple[str, str], tuple[tuple[int, int], str]] = {}  # (state dir, topic id) -> (topic.json's mtime and size, its title).
 # A half-width colon or comma next to a Chinese character (验收:睡 70 秒) reads as the full-width one.
 _HALF_WIDTH = re.compile(r"(?<=[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef])\s*([:,])\s*"

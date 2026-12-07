@@ -185,6 +185,9 @@ class Questions:
             if record is None:
                 return False
             self.paint_question_state(ctx, record)  # Nothing for one never shown (display_pending).
+        router = getattr(self.runtime, "text_router", None)
+        if router is not None:
+            router.mark_question_closed_everywhere(record["token"])
         self.runtime.log(f"question folded token={record['token']} job=#{record['job_id']} by=#{newer['job_id']}")
         said = f"这组问题已收起：后面 #{newer['job_id']} 又提了问题"
         if (job and transition_job_record(ctx.state_dir, job["key"], {"waiting_user"}, status="continued",
@@ -200,7 +203,7 @@ class Questions:
                     self.runtime.log(f"Folded question task display failed: {type(exc).__name__}")
         return True
 
-    def submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None):
+    def submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         """``fields`` as the answer to question ``token``: into the task that asks it when it still runs, else as its
         continuation, queued after the click is acknowledged. ``top``: the message the answer was typed in, quoted from
         outside the topic's thread (app/butler_reactions.py top_message): DONE on it once the running task took the
@@ -213,7 +216,8 @@ class Questions:
         if forward_answer(self.runtime, ctx, chat, token, fields, event_id, by=open_id_of(by), answer_by=by_fields(by)):
             self._took(ctx, top)  # The task runner that asked the question took the answer.
             return None
-        return self._submit_answer(ctx, chat, token, fields, event_id, **({"top": top} if top else {}), by=by)
+        return self._submit_answer(ctx, chat, token, fields, event_id, **({"top": top} if top else {}),
+                                   by=by, owner_action_token=owner_action_token)
 
     def _took(self, ctx, top):
         """DONE on ``top`` (none: nothing) for an answer or note the running task took. Never raises."""
@@ -317,7 +321,7 @@ class Questions:
         by = answer_by(by)
         return by is not None and (by.party == "" or by.party == PARTY_OWNER and by.channel in (CARD, WEB))
 
-    def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None):
+    def _submit_answer(self, ctx, chat, token, fields, event_id, *, top="", by=None, owner_action_token=""):
         path = question_path(ctx, token)
         member = self.member_id(by)  # A group member's answer: his open_id (``answer_by`` keeps none of him).
         # The card lock first: an answer clicked while its form is still being recorded waits for it.
@@ -361,7 +365,9 @@ class Questions:
         owners = self.owner_submitted(by)
         settles = owners and self.owner_clicked(by)
         # A lead's deploy question the owner himself said yes (or no) to: the project's approvals (WAVE12 C4). Never raises.
-        project_approvals.note(ctx.state_dir, record, answer_by(by), log=self.runtime.log)
+        project_approvals.note(ctx.state_dir, record, answer_by(by), log=self.runtime.log,
+                               owner_action_token=owner_action_token,
+                               text_router=getattr(self.runtime, "text_router", None))
         project_context.remember_answer(ctx.state_dir, ctx.topic_id, record, self.runtime.log,  # A project's topic: a decision noted.
                                         owners=owners, settles=settles,
                                         proof=memory_proof.by_click(getattr(self.runtime, "access", None),
@@ -534,6 +540,9 @@ class Questions:
             if committed and paint:
                 self.paint_question_state(ctx, committed)
         if committed:
+            router = getattr(self.runtime, "text_router", None)
+            if router is not None:
+                router.mark_question_closed_everywhere(token)
             self.reconcile_checkpoint_questions(ctx, chat)
         if record.get("answer_notice_message_id"):
             # The earlier "not submitted yet" card now says the answer went through.
@@ -609,6 +618,9 @@ class Questions:
                 raise ValueError(SET_ASIDE_SETTLED)
         with question_card_lock(path):
             self.paint_question_state(ctx, scoped_question(ctx, chat, token))
+        router = getattr(self.runtime, "text_router", None)
+        if router is not None:
+            router.mark_question_closed_everywhere(token)
         self.runtime.log(f"question set aside token={token[:10]} job=#{record.get('job_id')}")
         return True
 

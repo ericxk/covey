@@ -25,7 +25,9 @@ from typing import Any
 from covey.core import env as cenv, owner_identity, paths, plugin_store
 from covey.app import old_paths
 from covey.app.app import BridgeApp
+from covey.app.channels.plain_presenter import PlainPresenter
 from covey.app.channels.registry import ChannelRegistry
+from covey.app.channels.text_router import TextInteractionRouter
 from covey.core.plugin_inject import PluginStaticView
 from covey.app.panels import auto_upgrade, quota_return
 from covey.app.turns import auto_retry, limit_notice, live, policy_retry
@@ -173,9 +175,16 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.butler_paths = None  # (state directory, profile) for the butler's tools, set by build_context
         self.task_runner = bool(task_runner)
         self.channels = ChannelRegistry()
+        self.plain_presenter = PlainPresenter()
+        self.text_router = TextInteractionRouter()
         self.runtime.channels = self.channels
+        self.runtime.plain_presenter = self.plain_presenter
+        self.runtime.text_router = self.text_router
         self.plugin_manager = None
         self.feishu_channel = None
+        self._plugin_ctx = None
+        self._channel_plugins: dict[str, Any] = {}
+        self._channel_plugins_lock = threading.RLock()
         self.parts_lock = threading.RLock()
         if task_runner:
             # Task runners skip resident extension features and resident plugins; they use PluginStaticView only.
@@ -636,17 +645,106 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.access.files.pop(owner_identity.FILE_NAME, None)
 
     def _start_plugins(self, ctx) -> None:
-        """Attach PluginManager and start enabled on_startup plugins asynchronously."""
+        """Attach PluginManager, bind channel plugin lifecycle hooks, and start enabled plugins."""
         if self.task_runner:
             return
         from covey.app.plugins.manager import PluginManager
         data_root = paths.data_home() if cenv.get('COVEY_DATA_HOME', '').strip() else ctx.state_dir.parent
+        self._plugin_ctx = ctx
         self.plugin_manager = PluginManager(plugin_store.PluginPaths(data_root, ctx.state_dir))
         self.runtime.plugins = self.plugin_manager
+        self.plugin_manager.supervisor.add_notification_listener(self._on_plugin_notification)
+        self.plugin_manager.add_lifecycle_listener(self._on_plugin_lifecycle)
         try:
             self.plugin_manager.start(background=True)
+            self._sync_channel_plugins(ctx)
         except Exception as exc:  # noqa: BLE001 - plugin failure must not block Bridge startup
             self.runtime.log(f"plugin manager start failed: {type(exc).__name__}: {exc}")
+
+    def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
+        """Forward plugin NDJSON notifications to the matching ``SubprocessChannelAdapter``."""
+        with self._channel_plugins_lock:
+            adapter = self._channel_plugins.get(plugin_id)
+        if adapter is not None:
+            adapter.handle_notification(method, params)
+
+    def _on_plugin_lifecycle(self, event: str, plugin_id: str) -> None:
+        """Hot-register or hot-unload channel adapters when plugins are enabled, disabled, or uninstalled."""
+        ctx = self._plugin_ctx
+        if ctx is None:
+            return
+        if event in ('disabled', 'uninstalled'):
+            self._detach_channel_plugin(plugin_id)
+        elif event in ('enabled', 'rolled_back'):
+            self._detach_channel_plugin(plugin_id)
+            self._attach_channel_plugin(plugin_id, ctx)
+
+    def _on_channel_auth_expired(self, channel_id: str) -> None:
+        """Invalidate pending plain-text prompts and approval tokens when a channel loses authentication."""
+        cleared = self.text_router.clear_channel(channel_id)
+        self.runtime.log(f"channel auth expired channel={channel_id} cleared_prompts={cleared}")
+
+    def _sync_channel_plugins(self, ctx) -> list[str]:
+        """Attach ``SubprocessChannelAdapter`` instances for all installed enabled channel plugins."""
+        if self.plugin_manager is None:
+            return []
+        attached: list[str] = []
+        for plugin_id, record in sorted(plugin_store.read_registry(self.plugin_manager.paths).items()):
+            if not record.get('enabled'):
+                continue
+            if self._attach_channel_plugin(plugin_id, ctx):
+                attached.append(plugin_id)
+        return attached
+
+    def _attach_channel_plugin(self, plugin_id: str, ctx) -> bool:
+        """Register one enabled ``contributes.channel`` plugin on ``ChannelRegistry`` and wire its yield rules."""
+        if self.plugin_manager is None:
+            return False
+        from covey.app.channels.subprocess_adapter import SubprocessChannelAdapter
+        from covey.core import plugin_manifest
+        record = plugin_store.get_installed(self.plugin_manager.paths, plugin_id)
+        if not record or not record.get('enabled'):
+            return False
+        version = str(record.get('current_version', '')).strip()
+        if not version:
+            return False
+        try:
+            manifest = plugin_manifest.load_manifest(self.plugin_manager.paths.plugin_version_dir(plugin_id, version))
+        except Exception as exc:  # noqa: BLE001 - isolate broken plugin manifest
+            self.runtime.log(f"channel plugin manifest unreadable plugin={plugin_id}: {type(exc).__name__}")
+            return False
+        if 'channel' not in manifest.contributes():
+            return False
+        adapter = SubprocessChannelAdapter.from_manifest(
+            plugin_id,
+            self.plugin_manager.supervisor,
+            manifest,
+            access=self.runtime.access,
+        )
+        adapter.set_auth_expired_handler(self._on_channel_auth_expired)
+        with self._channel_plugins_lock:
+            self._channel_plugins[plugin_id] = adapter
+        self.channels.register(adapter, priority=80)
+        for loser in adapter.yields_channels:
+            if loser != adapter.channel_id:
+                self.channels.set_yield(loser, adapter.channel_id)
+        adapter.start(lambda ev: self.handle_channel_event(ev, ctx), start_process=False)
+        self.runtime.log(f"channel plugin attached plugin={plugin_id} channel={adapter.channel_id}")
+        return True
+
+    def _detach_channel_plugin(self, plugin_id: str) -> None:
+        """Stop and unregister one channel plugin adapter on hot disable or uninstall."""
+        with self._channel_plugins_lock:
+            adapter = self._channel_plugins.pop(plugin_id, None)
+        if adapter is None:
+            return
+        try:
+            adapter.stop()
+        except Exception as exc:  # noqa: BLE001 - continue detaching channel state
+            self.runtime.log(f"channel plugin stop failed plugin={plugin_id}: {type(exc).__name__}")
+        self.channels.unregister(adapter.channel_id)
+        self.text_router.clear_channel(adapter.channel_id)
+        self.runtime.log(f"channel plugin detached plugin={plugin_id} channel={adapter.channel_id}")
 
     def _register_feishu_channel(self, ctx) -> None:
         """Register the built-in FeishuOfficialChannel on ChannelRegistry when Feishu is enabled."""

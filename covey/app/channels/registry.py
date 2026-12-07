@@ -44,6 +44,7 @@ class ChannelRegistry:
         self._yields: dict[str, list[_YieldRule]] = {}
         self._seen_inbound: OrderedDict[tuple[str, str], float] = OrderedDict()
         self._pushed: OrderedDict[str, tuple[float, str]] = OrderedDict()
+        self._offline_summaries: dict[tuple[str, str], list[str]] = {}
 
     def register(self, adapter: ChannelAdapter, priority: int = 100) -> None:
         """Register or replace a channel adapter by its ``channel_id``."""
@@ -54,10 +55,16 @@ class ChannelRegistry:
             self._channels[cid] = _RegisteredChannel(adapter=adapter, priority=int(priority))
 
     def unregister(self, channel_id: str) -> ChannelAdapter | None:
-        """Remove ``channel_id`` from the registry and clear its yield rules."""
+        """Remove ``channel_id`` from the registry and clear all yield rules referencing it."""
         with self._lock:
             entry = self._channels.pop(channel_id, None)
             self._yields.pop(channel_id, None)
+            for loser in list(self._yields):
+                kept = [r for r in self._yields[loser] if r.winner_channel != channel_id]
+                if kept:
+                    self._yields[loser] = kept
+                else:
+                    self._yields.pop(loser, None)
             return entry.adapter if entry is not None else None
 
     def get(self, channel_id: str) -> ChannelAdapter | None:
@@ -255,3 +262,21 @@ class ChannelRegistry:
             except Exception as exc:  # noqa: BLE001 - skip unhealthy adapter
                 _LOG.warning("fallback notify probe failed channel=%s (%s)", adapter.channel_id, type(exc).__name__)
         return None
+
+    def note_offline_summary(self, channel_id: str, chat_id: str, summary: str) -> None:
+        """Buffer an undelivered summary after a 24h reply-window expiry for the next user turn."""
+        key = (str(channel_id or "").strip(), str(chat_id or "").strip())
+        line = cut(str(summary or "").strip(), 160)
+        if not key[0] or not key[1] or not line:
+            return
+        with self._lock:
+            bucket = self._offline_summaries.setdefault(key, [])
+            if line not in bucket:
+                bucket.append(line)
+                del bucket[:-8]
+
+    def drain_offline_summaries(self, channel_id: str, chat_id: str) -> list[str]:
+        """Return and clear buffered reply-window-expired summaries for ``(channel_id, chat_id)``."""
+        key = (str(channel_id or "").strip(), str(chat_id or "").strip())
+        with self._lock:
+            return list(self._offline_summaries.pop(key, ()))

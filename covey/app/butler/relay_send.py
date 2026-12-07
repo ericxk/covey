@@ -18,6 +18,7 @@ from pathlib import Path
 from covey.feishu.outgoing_images import figure_images
 from covey.app import kept_cards
 from covey.app.artifacts import FULL_IN_FILE, over_page_fallback
+from covey.app.channels.plain_presenter import PlainPresenter, render_merged_relay_text, render_relay_text
 from covey.app.turns import answer_cards
 from covey.app.butler.relay_targets import ask_for, turn_card
 from covey.cards.answer_card import ARTIFACTS_ID, tail as answer_tail, tail_card
@@ -27,6 +28,7 @@ from covey.cards.relay_card import (DONE as DONE_OUTCOME, HINT_ID, STOPPED as ST
                                     merged_card, relay_card, relay_pages, reply_hint, summary)
 from covey.cards.review import FOLD_ID, answer_lead
 from covey.core import background, butler
+from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.failure import HEADLINE_CHARS
 from covey.core.jobs import job_field
 from covey.core.locks import resource_lock
@@ -59,6 +61,40 @@ def messenger_send(messenger, profile, voice):
         return messenger.send_message(profile, chat, text, voice.key("main-relay", key), reply_to_message_id=reply_to,
                                       voice=voice, card=built, on_sent=on_sent)
     send.outcome = getattr(messenger, "last_outcome", None)  # A stand-in without it: UNCERTAIN (``send_outcome``).
+    return send
+
+
+def channel_send(runtime, adapter, target):
+    """Relay sender for an external plain-text ``ChannelAdapter`` backed by ``PlainPresenter``."""
+    last = [UNCERTAIN]
+
+    def send(_chat, text, key, _reply_to, _built, on_sent):
+        presenter = getattr(runtime, "plain_presenter", None) or PlainPresenter()
+        report = presenter.deliver_text(
+            adapter,
+            target,
+            delivery_key=f"main-relay:{key}",
+            text=text,
+            kind="note",
+        )
+        if report.outcome == SEND_SENT:
+            last[0] = SENT
+            if callable(on_sent) and report.message_ids:
+                on_sent(report.message_ids[0])
+            return True
+        if report.outcome == SEND_NOT_SENT:
+            last[0] = NOT_SENT
+            res = report.last_result
+            if res is not None and res.error_code == "reply_window_expired":
+                channels = getattr(runtime, "channels", None)
+                if channels is not None:
+                    channels.note_offline_summary(adapter.channel_id, target.chat_id, text.splitlines()[0])
+            return False
+        last[0] = UNCERTAIN
+        return False
+
+    send.outcome = lambda: last[0]
+    send.plain = True
     return send
 
 
@@ -202,7 +238,7 @@ def send_once(state_dir, job, path, key, target, outcome, send, profile=None, lo
     (``again``); any other is not. A card that cannot be made leaves the record ``unsent`` (``record_unsent``):
     ``submitting`` only ever says it is about to go or went."""
     try:
-        made = _made(state_dir, job, target, outcome, profile, log, facts)
+        made = _made(state_dir, job, target, outcome, profile, log, facts, plain=(getattr(send, "plain", False) is True))
     except Exception as exc:  # noqa: BLE001 - nothing went out: the record says so, the turn's delivery stands
         return record_unsent(state_dir, path, key, job, outcome, type(exc).__name__, log, target)
     with lock(state_dir):
@@ -214,10 +250,27 @@ def send_once(state_dir, job, path, key, target, outcome, send, profile=None, lo
     return _send(state_dir, [(path, record)], key, target, outcome, send, made, profile, log)
 
 
-def _made(state_dir, job, target, outcome, profile, log, facts):
+def _made(state_dir, job, target, outcome, profile, log, facts, plain=False):
     """(card, text, links, facts) of ``job``'s relay: its card with its T numbers as links (``links``: {topic: the card
     each opens}), or, a 做完了 reply too large for one card once linked, its cards (cards/pages.py Paged,
-    cards/relay_card.py relay_pages; ``send_pages``), and ``facts`` with the "你问" block."""
+    cards/relay_card.py relay_pages; ``send_pages``), and ``facts`` with the "你问" block. For plain-text channels
+    (``plain=True``), skips Feishu card building and renders compact plain text via ``render_relay_text``."""
+    if plain:
+        summary_text = ""
+        for field in ("text", "reason", "question"):
+            if facts.get(field):
+                summary_text = str(facts[field])
+                break
+        checkpoint = facts.get("checkpoint") if isinstance(facts.get("checkpoint"), dict) else None
+        jid = str(facts.get("job_id") or job_field(job, "job_id") or "") if outcome == STOPPED_OUTCOME else ""
+        plain_text = render_relay_text(
+            target["label"],
+            state=outcome,
+            summary=summary_text,
+            checkpoint=checkpoint,
+            job_id=jid,
+        )
+        return None, plain_text, {}, facts
     card = turn_card(state_dir, job, outcome)
     facts = owner_facts(state_dir, target["chat_id"], facts)
     # What the topic did with the owner's words, in the speaker's sentence (cards/answer_card.py says).
@@ -443,6 +496,8 @@ def _pack_solo(made) -> dict:
                 "pages": [{"card": page.card, "text": page.text} for page in built.pages],
                 "alone": bool(built.alone), "after": list(built.after),
                 "text": text, "links": links, "facts": packed_facts}
+    if built is None:
+        return {"paged": False, "plain": True, "card": None, "text": text, "links": links, "facts": packed_facts}
     return {"paged": False, "card": built, "text": text, "links": links, "facts": packed_facts}
 
 
@@ -462,6 +517,8 @@ def _unpack_solo(data):
         if not pages:
             return None
         return Paged(pages, bool(data.get("alone")), tuple(data.get("after") or ())), text, links, facts
+    if data.get("plain"):
+        return None, text, links, facts
     card = data.get("card")
     return (card, text, links, facts) if isinstance(card, dict) else None
 
@@ -478,8 +535,9 @@ def send_merged(state_dir, job, path, key, target, send, profile=None, log=None,
     it to bring up to date (T1046): its window draws them again as they are then (``with_files``, ``files_now``) before it
     sends, and calls ``refresh`` (None: none) once it sent. The state."""
     outcome = DONE_OUTCOME
+    plain = getattr(send, "plain", False) is True
     try:
-        made = _made(state_dir, job, target, outcome, profile, log, facts)
+        made = _made(state_dir, job, target, outcome, profile, log, facts, plain=plain)
     except Exception as exc:  # noqa: BLE001 - nothing went out: the record says so, the turn's delivery stands
         return record_unsent(state_dir, path, key, job, outcome, type(exc).__name__, log, target)
     chat = target["chat_id"]
@@ -582,14 +640,17 @@ def take(state_dir, chat, path, key, target, send, made, profile=None, log=None)
         write_json(Path(state_dir) / WAITING, waiting, ensure_ascii=False, indent=1)
     if len(taken) > 1:
         items = [record.get("item") or {"label": record.get("job_key", "")} for _, record in taken]
-        links = {item["topic_id"]: item.get("card") or "" for item in items if item.get("topic_id")}
-        from covey.app.topic_links import links_for
+        if getattr(send, "plain", False) is True:
+            made = (None, render_merged_relay_text(items), {}, {})
+        else:
+            links = {item["topic_id"]: item.get("card") or "" for item in items if item.get("topic_id")}
+            from covey.app.topic_links import links_for
 
-        urls = links_for(state_dir, links, cards=links, profile=profile)  # Each row opens its topic.
-        # No picture: each row has its topic's T number as its badge (cards/ui.py topic_badge).
-        rows = [{**item, "url": urls.get(item.get("topic_id") or "", "")} for item in items]
-        built, text = merged_fit(state_dir, chat, rows, links, profile)
-        made = (built, text, links, {})
+            urls = links_for(state_dir, links, cards=links, profile=profile)  # Each row opens its topic.
+            # No picture: each row has its topic's T number as its badge (cards/ui.py topic_badge).
+            rows = [{**item, "url": urls.get(item.get("topic_id") or "", "")} for item in items]
+            built, text = merged_fit(state_dir, chat, rows, links, profile)
+            made = (built, text, links, {})
         key = key + "-merged"
     return _send(state_dir, taken, key, target, DONE_OUTCOME, send, made, profile, log)
 
@@ -612,6 +673,9 @@ def take_left(state_dir, key, send, profile=None, log=None):
     solo = _unpack_solo(own.get("solo"))
     if solo is not None:
         made = solo
+    elif getattr(send, "plain", False) is True:
+        item = own.get("item") if isinstance(own.get("item"), dict) else {"label": target.get("label") or ""}
+        made = (None, render_merged_relay_text([item]), {}, {})
     else:
         item = own.get("item") if isinstance(own.get("item"), dict) else {"label": target.get("label") or ""}
         links = {item["topic_id"]: item.get("card") or ""} if item.get("topic_id") else {}
@@ -625,7 +689,7 @@ def take_left(state_dir, key, send, profile=None, log=None):
     return take(state_dir, chat, path, key, target, send, made, profile, log)
 
 
-def flush_stale(state_dir, send, profile=None, log=None, *, now=None):
+def flush_stale(state_dir, send, profile=None, log=None, *, now=None, resolve_send=None):
     """The 做完了 relays left PENDING for more than two merge windows (``send_merged``): a window's thread that never took
     them (its task runner killed, the Bridge restarted, ``take_left`` not reached) leaves them for good, and the owner
     never hears of a finished topic. Each goes now as ``take_left`` sends it (with the chat's others still pending);
@@ -642,7 +706,10 @@ def flush_stale(state_dir, send, profile=None, log=None, *, now=None):
                  and read_object(relay_path(state_dir, key)).get("state") == PENDING]
     tried = []
     for key in stale:
-        if read_object(relay_path(state_dir, key)).get("state") == PENDING:  # Not taken with an earlier one's.
+        saved = read_object(relay_path(state_dir, key))
+        if saved.get("state") == PENDING:  # Not taken with an earlier one's.
             tried.append(key)
-            take_left(state_dir, key, send, profile=profile, log=log)
+            chosen = resolve_send(saved) if callable(resolve_send) else send
+            if chosen is not None:
+                take_left(state_dir, key, chosen, profile=profile, log=log)
     return tried

@@ -208,6 +208,39 @@ def topic_records(state_dir, topic_id: str) -> list[dict]:
     return sorted(found, key=lambda r: r.get("created_at") or 0, reverse=True)
 
 
+def next_short_id(state_dir) -> str:
+    """Allocate the next monotonic plain-text short ID (``S1``, ``S2``, ...) across saved drafts."""
+    highest = 0
+    for file in file_cache.paths(folder(state_dir)):
+        record = read_object(file)
+        tag = str(record.get("short_id") or "").strip().upper()
+        if tag.startswith("S") and tag[1:].isdigit():
+            highest = max(highest, int(tag[1:]))
+    return f"S{highest + 1}"
+
+
+def find_by_short_id(state_dir, tag: str) -> dict | None:
+    """Find an owner-send draft matching ``tag`` (e.g. ``S3``, ``#S3``, or a unique id/ref prefix)."""
+    wanted = str(tag or "").strip().lstrip("#").upper()
+    if not wanted:
+        return None
+    matches: list[dict] = []
+    for file in file_cache.paths(folder(state_dir)):
+        record = read_object(file)
+        if not record:
+            continue
+        short = str(record.get("short_id") or "").strip().upper()
+        rec_id = str(record.get("id") or "").strip().upper()
+        ref = str(record.get("ref") or "").strip().upper()
+        if short == wanted or rec_id == wanted or ref == wanted:
+            matches.append(record)
+    if not matches:
+        return None
+    open_matches = [rec for rec in matches if rec.get("status") in OPEN]
+    pool = open_matches or matches
+    return max(pool, key=lambda r: float(r.get("created_at") or 0.0))
+
+
 def recipient_keys(record) -> set[str]:
     """Who ``record`` (or a draft) goes to, as keys two drafts to the same person or chat share: the e-mail, open_id
     and chat id it was given and the recipient they were resolved to; a name only when it has nothing else."""

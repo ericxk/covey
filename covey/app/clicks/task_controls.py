@@ -39,7 +39,8 @@ from covey.app import butler_reactions
 from covey.app.panels import bg_commands
 from covey.app.turns import auto_retry, policy_retry, subagent_recovery
 from covey.app.butler import relay_stops
-from covey.app.turns.recovery_cards import paint_answered, recovery_card
+from covey.app.turns.recovery_cards import paint_answered, recovery_card, render_recovery_text
+from covey.app.channels.plain_presenter import PlainPresenter, is_external_channel, resolve_plain_channel
 from covey.app.clicks.task_card import card_failure_notice
 from covey.app.turns.redelivery import Redelivery
 
@@ -222,6 +223,20 @@ class TaskControls(Redelivery):
         if not turn_source.behavior(record).own_delivery:
             self.runtime.log(f"no recovery card for the 协作 ask job=#{record.get('job_id')}")
             return True
+        plain_route = resolve_plain_channel(self.runtime, record, ctx)
+        if plain_route is not None:
+            presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+            report = presenter.deliver_text(
+                plain_route[0],
+                plain_route[1],
+                delivery_key=f"recover-card:{record['key']}",
+                text=render_recovery_text(record, state_dir=ctx.state_dir),
+                kind="note",
+            )
+            return report.ok
+        access = getattr(self.runtime, "access", None)
+        if access is not None and not access.feishu_deliverable(str(record.get("chat_id") or "")):
+            return True
         self.top_stopped(ctx, record)  # A message quoted from outside the topic's thread: its OnIt never stays.
         cardless = placement.cardless(ctx.state_dir, record)
         aside = placement.aside(ctx.state_dir, record)
@@ -309,9 +324,11 @@ class TaskControls(Redelivery):
         reached (app/butler/butler_relay.py settle_missing: sent once, never raises); the relay's state, None for none."""
         from covey.app.butler import butler_relay
 
+        plain_route = resolve_plain_channel(self.runtime, record, ctx)
+        send = (butler_relay.channel_send(self.runtime, plain_route[0], plain_route[1])
+                if plain_route is not None else butler_relay.messenger_send(self.messenger, ctx.profile, self.voice))
         return butler_relay.settle_missing(ctx.state_dir, record, outcome,
-                                           send=butler_relay.messenger_send(self.messenger, ctx.profile, self.voice),
-                                           profile=ctx.profile, log=self.runtime.log, text=text)
+                                           send=send, profile=ctx.profile, log=self.runtime.log, text=text)
 
     def delivered_relay(self, ctx, key, text=""):
         """A redelivery (app/turns/redelivery.py) just got job ``key``'s result to its topic: its 做完了 (``text``, the reply
@@ -332,8 +349,10 @@ class TaskControls(Redelivery):
         (app/butler/butler_relay.py take_left). Never raises."""
         from covey.app.butler import butler_relay
 
-        return butler_relay.take_left(ctx.state_dir, job, send=butler_relay.messenger_send(self.messenger, ctx.profile, self.voice),
-                                      profile=ctx.profile, log=self.runtime.log)
+        plain_route = resolve_plain_channel(self.runtime, job, ctx)
+        send = (butler_relay.channel_send(self.runtime, plain_route[0], plain_route[1])
+                if plain_route is not None else butler_relay.messenger_send(self.messenger, ctx.profile, self.voice))
+        return butler_relay.take_left(ctx.state_dir, job, send=send, profile=ctx.profile, log=self.runtime.log)
 
     def task_action(self, ctx, event):
         """检查并继续 and 停止自动重试 on a task's card; 检查并继续 on a stopped relay at the top level (app/butler/relay_stops.py RELAY) is
@@ -762,6 +781,9 @@ class TaskControls(Redelivery):
         for name in set(counts) - set(auto_retry.INIT_COUNTS):
             setattr(job, name, counts[name])
         carry_device(job, ctx)
+        for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+            if record.get(ch_field):
+                setattr(job, ch_field, str(record[ch_field]))
         if record.get(turn_source.FIELD):
             # The same turn again keeps where it came from (a 协作 continuation stays one: its words are not the owner's).
             job.turn_source = dict(record[turn_source.FIELD])
@@ -789,12 +811,16 @@ class TaskControls(Redelivery):
         job.binding_revision = int(ctx.options.get("binding_revision") or 0)
         with LOCK:
             self.runtime.jobs.register(job)  # Idle maintenance sees it before its card is sent.
+        access = getattr(self.runtime, "access", None)
+        no_feishu_card = bool(is_external_channel(job, ctx)) or (
+            access is not None and not access.feishu_deliverable(chat_id)
+        )
         recorded = False
         try:
-            job.progress = None if quiet else self.cards.create_streaming_reply(
+            job.progress = None if (quiet or no_feishu_card) else self.cards.create_streaming_reply(
                 ctx, job, self.cards.render_stream_status(job, queued))
             # Read now: later calls on this thread replace the failure (app/submission.py says it the same way).
-            card_notice = card_failure_notice(job) if not quiet and not job.progress and self.cards.streaming else ""
+            card_notice = card_failure_notice(job) if not (quiet or no_feishu_card) and not job.progress and self.cards.streaming else ""
             self.record_job_state(ctx, job, "queued", queued, retry_of=record["key"],
                                   **({"reaction_message": job.reaction_message} if quiet else {}),
                                   **{name: count for name, count in counts.items() if count})
@@ -809,12 +835,13 @@ class TaskControls(Redelivery):
         by = "" if (automatic or fallback) else by_line.line(ctx.state_dir, chat_id, operator_id, retried_at)
         upsert_job_record(ctx.state_dir, record["key"], retried_by=job.message_id,
                           **({} if (automatic or fallback) else {"retried_by_id": operator_id, "retried_at": retried_at}))
-        if quiet:
-            butler_reactions.start(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log, again=True)
-        elif job.top_message:
-            butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log, again=True)
-        self.cards.replace_record_card(ctx, record, self.asked_card(ctx, record, recovery_card(
-            record, state_dir=ctx.state_dir, moved_to=job.job_id, automatic=kind, moved=moved, by=by)))
+        if not no_feishu_card:
+            if quiet:
+                butler_reactions.start(self.messenger, ctx.state_dir, ctx.profile, job, self.runtime.log, again=True)
+            elif job.top_message:
+                butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log, again=True)
+            self.cards.replace_record_card(ctx, record, self.asked_card(ctx, record, recovery_card(
+                record, state_dir=ctx.state_dir, moved_to=job.job_id, automatic=kind, moved=moved, by=by)))
         queued_line = f"本话题任务已重新入队，任务 #{job.job_id}。"
         if by:
             queued_line = f"{queued_line}\n{by}"

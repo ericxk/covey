@@ -14,9 +14,11 @@ from covey.core.turn_words import retry_hint
 from covey.core.recovery import REDELIVER_LABEL
 from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.diff import append_diff_summary_note, finalize_job_diff
-from covey.core.saved_results import FILE_BYTES, display_saved_reply, saved_delivery_kind, paused_question_delivery_key
+from covey.core.saved_results import (FILE_BYTES, display_saved_reply, paused_question_delivery_key,
+                                      saved_delivery_key, saved_delivery_kind)
 from covey.core.jobs import job_key, owner_stopped, quick_held, upsert_job_record
-from covey.core import background, failure, memory_words, placement, repo_check, topic_repos, turn_source, turn_words
+from covey.core import (background, failure, memory_words, placement, repo_check, topic_repos,
+                        turn_source, turn_words, web_sync)
 from covey.core.metrics import mark
 from covey.feishu.outgoing_images import prepare_outgoing_markdown_images
 from covey.core.topics import proxy_topic
@@ -29,6 +31,7 @@ from covey.core.paths import tool_root
 from covey.feishu.transport import last_failure, set_failure
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, record_attempt
 from covey.app import topic_links
+from covey.app.channels.plain_presenter import is_external_channel
 from covey.app.panels import bg_commands, revisits
 from covey.app.turns import auto_retry, reply_polish, saved_send
 from covey.app.butler import butler_reply
@@ -119,8 +122,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.answer_message = ""
         self.audit_file = False  # Feishu's audit refused the saved reply: it went as a file (AnswerParts.refused_as_file).
         access = getattr(runtime, "access", None)
-        self.web_only = bool(access is not None and hasattr(access, "feishu_deliverable")
-                             and not access.feishu_deliverable(getattr(job, "chat_id", "")))
+        self.external_channel = is_external_channel(job, ctx)
+        feishu_ok = True if access is None or not hasattr(access, "feishu_deliverable") else access.feishu_deliverable(getattr(job, "chat_id", ""))
+        self.web_only = (not self.external_channel) and (not feishu_ok)
 
     def deliver(self, snapshot):
         """Record the finished turn, then show and send its result."""
@@ -259,7 +263,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             if polished.raw_artifact_path:
                 job.raw_reply_artifact_path = polished.raw_artifact_path
         display_text = self.owner_words(display_text)  # Display only: delivery_text, the saved reply, stays as it was.
-        if not self.web_only:
+        if not self.web_only and not self.external_channel:
             display_text = outgoing_markdown(display_text, ctx)
             if traits_of(job).linkify_body:
                 # The owner taps a T number on the butler's card to open that topic (display only:
@@ -348,6 +352,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             return True, False  # Saved and counted as delivered: nothing redelivers it (app/project/project_loop.py silent).
         if self.web_only:
             return True, False  # Pure-web delivery: saved reply + history are authoritative; no Feishu send.
+        if self.external_channel:
+            return self._send_plain(sent, display_text, delivery_text, standalone_verified, standalone_question)
         try:
             sent.updated = not (standalone_verified or standalone_question) and bool(job.progress) and self._paint(final_card, "final")
             if sent.updated:
@@ -361,6 +367,32 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         except Exception as exc:  # noqa: BLE001 - isolate backend and delivery failures per job.
             self.runtime.log(f"final delivery failed: {exc}")
         return sent.delivered, sent.updated
+
+    def _send_plain(self, sent, display_text, delivery_text, standalone_verified, standalone_question):
+        """Deliver this turn's result to an external plain-text channel via ``PlainPresenter``."""
+        job, ctx, turn = self.job, self.ctx, self.turn
+        key = job_key(job.message_id, job.job_id)
+        if standalone_verified and turn.verified_delivery is not None:
+            delivery_key = saved_delivery_key(self.prefix, key, turn.verified_delivery)
+            text = delivery_text
+        elif standalone_question and job.paused_question_delivery is not None:
+            delivery_key = paused_question_delivery_key(self.prefix, key, job.paused_question_delivery)
+            text = turn.final_text
+        else:
+            delivery_key = f"{self.prefix}-plain-{key}"
+            text = display_text
+        url = web_sync.page_url()
+        web_hint = f"完整内容请到网页查看：{url}" if url else ""
+        try:
+            ok, message_id = saved_send.send_plain_saved(
+                self.runtime, ctx, job, text, delivery_key, kind="answer", web_hint=web_hint,
+            )
+            sent.delivered = ok
+            if message_id:
+                self.answer_message = message_id
+        except Exception as exc:  # noqa: BLE001 - isolate channel delivery failure per job
+            self.runtime.log(f"plain channel delivery failed job=#{job.job_id}: {type(exc).__name__}")
+        return sent.delivered, False
 
     def _on_card(self, sent, final_card, display_text, delivery_text):
         """The card took the result: delivered unless it was cut short, then the whole text as a file or a message."""
@@ -427,9 +459,15 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                         ctx, job, turn.final_text, delivery_text, key=f"{prefix}-original-result-{job.message_id}",
                         send=send_text, artifacts=artifacts, log=runtime.log, paint=paint)
                 try:
-                    send_text(self.top_ctx() if self.bare() else ctx, job.chat_id,
-                              worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。", job),
-                              f"{prefix}-question-delivery-failed-{job.message_id}")
+                    failed_line = worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。", job)
+                    if self.external_channel:
+                        saved_send.send_plain_saved(
+                            self.runtime, ctx, job, failed_line,
+                            f"{prefix}-question-delivery-failed-{job.message_id}", kind="note",
+                        )
+                    else:
+                        send_text(self.top_ctx() if self.bare() else ctx, job.chat_id, failed_line,
+                                  f"{prefix}-question-delivery-failed-{job.message_id}")
                 except Exception as exc:
                     runtime.log(f"question delivery notice failed: {exc}")
             record_job_state(ctx, job, turn.status, turn.status_message, delivery_ok=bool(delivered),
@@ -485,7 +523,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
     def finish_card(self, delivered, execution_status, final_card, standalone_verified, standalone_question):
         """The task card's last words: delivery receipt, failure notice and result controls, then
         it stops streaming."""
-        if self.web_only:
+        if self.web_only or self.external_channel:
             return
         job, ctx, turn, prefix = self.job, self.ctx, self.turn, self.prefix
         cards, runtime, record_job_state, send_text = self.cards, self.runtime, self.record_job_state, self.send_text

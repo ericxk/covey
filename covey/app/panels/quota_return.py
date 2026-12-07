@@ -162,8 +162,10 @@ def step(gateway, ctx, now) -> str:
                    if entry.get("state") == "waiting" or now - float(entry.get("at") or now) < KEEP}
         due = [(key, entry) for key, entry in entries.items() if entry.get("state") == "waiting" and entry["reset_at"] <= now]
         chat = gateway.runtime.access.notify_chat()
+        channels = getattr(gateway.runtime, "channels", None)
+        has_channel = bool(chat) or bool(channels is not None and channels.preferred_notify_channel() is not None)
         held = bool(due) and quiet_hours.quiet(now, state)
-        if not due or not chat or held:
+        if not due or not has_channel or held:
             write(state, entries)
             if held:
                 gateway.runtime.log(f"quota return notice held {quiet_hours.words(now, state)} {len(due)}")
@@ -174,9 +176,19 @@ def step(gateway, ctx, now) -> str:
         write(state, entries)  # Before it is sent: not sent again after a send that may have gone out.
     text = words(state, [entry for _key, entry in due], ctx.profile)
     digest = hashlib.sha256("|".join(key for key, _entry in due).encode()).hexdigest()[:12]
+    delivery_key = gateway.voice.safe_key(f"quota-return-{digest}")
     try:
-        sent = gateway.messenger.send_message(ctx.profile, chat, text, gateway.voice.safe_key(f"quota-return-{digest}"),
-                                              voice=gateway.voice)
+        from covey.app.channels.plain_presenter import deliver_system_notice
+
+        channel_used, plain_ok = deliver_system_notice(gateway.runtime, f"quota-return:{digest}", text, delivery_key)
+        if channel_used == "deduped":
+            sent = True
+        elif channel_used == "feishu":
+            sent = bool(chat) and gateway.messenger.send_message(ctx.profile, chat, text, delivery_key, voice=gateway.voice)
+        elif channel_used == "none":
+            sent = False
+        else:
+            sent = plain_ok
     except Exception as exc:  # noqa: BLE001 - it may have gone out: not repeated (rule 1 of AGENTS.md)
         gateway.runtime.log(f"quota return notice failed: {type(exc).__name__}")
         return ""

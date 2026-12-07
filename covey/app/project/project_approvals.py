@@ -22,7 +22,7 @@ import re
 import time
 from pathlib import Path
 
-from covey.core import ask_kinds, projects, turn_source
+from covey.core import ask_kinds, channel_ids, projects, turn_source
 from covey.core.state import read_object
 from covey.core.text import cut, stamp
 from covey.core.topics import topic_file
@@ -144,13 +144,17 @@ def project_of(state_dir, topic_id):
     return found.id, record
 
 
-def note(state_dir, question, by, *, now=None, log=None) -> dict:
+def note(state_dir, question, by, *, now=None, log=None, owner_action_token="", text_router=None) -> dict:
     """What the owner's answer of the question record ``question`` (status submitting, its ``answers`` saved) does to the
     project's approvals, written under the record's lock: ``{"granted": [ids], "revoked": [ids]}`` (both empty for anything but
-    the owner's own answer of a lead's deploy question). ``by``: who answered (app/answers.py AnswerBy). Never raises."""
+    the owner's own answer of a lead's deploy question). ``by``: who answered (app/answers.py AnswerBy).
+
+    For external plain-text channels (``channel="message"``), granting a high-risk approval additionally requires a valid
+    single-use in-memory ``oa_`` token minted from a real owner inbound message and consumed via ``text_router`` so
+    model prose or replayed text can never self-approve. Never raises."""
     done = {"granted": [], "revoked": []}
     try:
-        from covey.app.answers import answer_by
+        from covey.app.answers import MESSAGE, answer_by
 
         who = answer_by(by)
         asked = [q for q in question.get("questions") or () if approval_question(q)]
@@ -164,6 +168,27 @@ def note(state_dir, question, by, *, now=None, log=None) -> dict:
         now = time.time() if now is None else now
         answers = question.get("answers") if isinstance(question.get("answers"), dict) else {}
         decided = [(q, granted(q, answers.get(q.get("id")))) for q in asked]
+
+        msg_ch = channel_ids.parse_channel(who.message_id)
+        actor_ch = channel_ids.parse_channel(who.open_id)
+        ext_ch = msg_ch if msg_ch not in ("", channel_ids.FEISHU, channel_ids.WEB) else (
+            actor_ch if actor_ch not in ("", channel_ids.FEISHU, channel_ids.WEB) else ""
+        )
+        grant_allowed = True
+        if who.channel == MESSAGE and any(yes is True for _, yes in decided) and (ext_ch or owner_action_token):
+            token_channel = ext_ch or channel_ids.FEISHU
+            grant_allowed = bool(
+                text_router is not None
+                and owner_action_token
+                and text_router.consume_owner_token(
+                    owner_action_token,
+                    channel=token_channel,
+                    actor_id=who.open_id,
+                    message_id=who.message_id,
+                )
+            )
+            if not grant_allowed and log is not None:
+                log(f"high-risk plain-text approval denied without valid oa_ token channel={token_channel}")
 
         def change(record):
             kept = record[FIELD] = rows(record)
@@ -188,18 +213,21 @@ def note(state_dir, question, by, *, now=None, log=None) -> dict:
                             row.update(revoked_at=now, state=REVOKED)
                             done["revoked"].append(row["id"])
                     continue
-                if yes is not True:
+                if yes is not True or not grant_allowed:
                     continue
                 seq = int(record.get(SEQ) or 0) + 1
                 record[SEQ] = seq
                 pick = (answers.get(q.get("id")) or {}).get("answers") or []
                 ttl = TTL if kind == DEPLOY else ACTION_TTL
+                by_meta = {"party": who.party, "channel": who.channel, "message_id": who.message_id}
+                if ext_ch:
+                    by_meta["via_channel"] = ext_ch
                 row = {"id": f"A{seq}", "kind": kind, "token": str(question.get("token") or ""), "item": str(q.get("id") or ""),
                        "answer": _clean_text("、".join(str(item) for item in pick if isinstance(item, str))),
                        "commits": commits, "topics": _strings(plan.get("topics")),
                        "target": target,
                        "asked_at": float(question.get("created_at") or 0), "approved_at": now,
-                       "by": {"party": who.party, "channel": who.channel, "message_id": who.message_id},
+                       "by": by_meta,
                        "expires_at": now + ttl, "revoked_at": 0, "state": ACTIVE, "used_by": []}
                 kept.append(row)
                 done["granted"].append(row["id"])

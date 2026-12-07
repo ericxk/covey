@@ -118,6 +118,11 @@ class BridgeReplyJob:
     # Bound when the queued card is created; never retarget an old card to an older task.
     # None is a legacy/unbound job; 0 means there was no preceding task.
     steer_target_job_id: int | None = None
+    # Cross-channel reply routing metadata for external plain-text channels; saved only when non-empty.
+    reply_channel: str = _state("")
+    reply_account: str = _state("")
+    reply_chat_id: str = _state("")
+    reply_peer_id: str = _state("")
     # The device the job runs on and the directory on it (core/devices.py; BridgeContext has the same two): '' on this
     # machine. Saved, and in a record, only when set, so a record without them reads as before and an old release
     # reading one that has them fails on the stand-in ``workdir`` (which never exists) rather than running here.
@@ -309,6 +314,9 @@ def saved_job(record, chat_id, topic_id, reply_to_message_id, **fields):
     """The finished job of `record`, rebuilt only to redeliver what it saved; it never runs."""
     job = BridgeReplyJob(job_id=record["job_id"], user_text="", chat_id=chat_id, message_id=record["key"], timeout=0,
                          topic_id=topic_id, reply_to_message_id=reply_to_message_id)
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+        if record.get(ch_field):
+            setattr(job, ch_field, str(record[ch_field]))
     for name, value in fields.items():
         setattr(job, name, value)
     return job
@@ -617,6 +625,10 @@ def record_bridge_job_state(
         payload["raw_reply_artifact_path"] = str(job.raw_reply_artifact_path)
     if getattr(job, "polished_reply", False):
         payload["polished_reply"] = True
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+        val = str(getattr(job, ch_field, "") or "").strip()
+        if val:
+            payload[ch_field] = val
     resolved_sessions_dir = getattr(job, "sessions_dir", None) or sessions_dir
     if resolved_sessions_dir:
         payload["sessions_dir"] = str(resolved_sessions_dir)

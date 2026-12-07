@@ -161,6 +161,7 @@
 | `app/channels/feishu_official.py` | First-class Feishu official bot channel adapter wrapping `feishu/messenger.py` with explicit SendResult |
 | `app/channels/plain_presenter.py` | Plain-text degradation presenter: fence-safe chunking, ref#i idempotent sends, and structured text blocks |
 | `app/channels/registry.py` | Channel registry: adapter lifecycle, capability lookup, yield rules, inbound dedup, and 3-minute push dedup |
+| `app/channels/subprocess_adapter.py` | Subprocess plugin channel adapter bridging PluginSupervisor NDJSON RPC into ChannelAdapter |
 | `app/channels/text_router.py` | Plain-text inbound router |
 
 ### app/clicks

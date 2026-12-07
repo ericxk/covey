@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
+import threading
 from typing import Any
 
 from covey.app.plugins.auth_flow import AuthFlowManager
@@ -50,6 +51,28 @@ class PluginManager:
         self.repo_root = repo_root
         self.supervisor = supervisor or PluginSupervisor(paths, covey_version=covey_version)
         self.auth = AuthFlowManager(paths, self.supervisor)
+        self._lifecycle_lock = threading.RLock()
+        self._lifecycle_listeners: list[Callable[[str, str], None]] = []
+
+    def add_lifecycle_listener(self, listener: Callable[[str, str], None]) -> None:
+        """Register a ``(event, plugin_id)`` listener for enable/disable/uninstall/install/rollback transitions."""
+        with self._lifecycle_lock:
+            if listener not in self._lifecycle_listeners:
+                self._lifecycle_listeners.append(listener)
+
+    def remove_lifecycle_listener(self, listener: Callable[[str, str], None]) -> None:
+        with self._lifecycle_lock:
+            if listener in self._lifecycle_listeners:
+                self._lifecycle_listeners.remove(listener)
+
+    def _emit_lifecycle(self, event: str, plugin_id: str) -> None:
+        with self._lifecycle_lock:
+            listeners = list(self._lifecycle_listeners)
+        for listener in listeners:
+            try:
+                listener(event, plugin_id)
+            except Exception as exc:  # noqa: BLE001 - isolate lifecycle listeners from plugin operations
+                LOG.warning("plugin %s lifecycle listener failed (%s): %s", plugin_id, event, exc)
 
     def reconcile_on_startup(self) -> dict[str, Any]:
         """Reconcile interrupted uninstalls, orphaned ops, expired previews, auth state and runtime records."""
@@ -141,6 +164,8 @@ class PluginManager:
         if not should_start:
             plugin_ops.update_step(self.paths, op_id, "start", "skipped")
             plugin_ops.finish_op(self.paths, op_id, "succeeded", next_action=result.get("next_action", ""))
+            if record.get("enabled"):
+                self._emit_lifecycle("enabled", plugin_id)
             return {**result, "op_run_id": op_id, "rolled_back": False}
 
         plugin_ops.update_step(self.paths, op_id, "start", "running")
@@ -176,6 +201,8 @@ class PluginManager:
 
         plugin_ops.update_step(self.paths, op_id, "start", "done")
         plugin_ops.finish_op(self.paths, op_id, "succeeded", next_action=result.get("next_action", ""))
+        if record.get("enabled"):
+            self._emit_lifecycle("enabled", plugin_id)
         return {**result, "op_run_id": op_id, "rolled_back": False}
 
     def _verify_upgraded_plugin(self, plugin_id: str, activation: str, observe_seconds: float) -> None:
@@ -235,6 +262,7 @@ class PluginManager:
         else:
             plugin_ops.update_step(self.paths, op_id, "start", "skipped")
         plugin_ops.finish_op(self.paths, op_id, "succeeded")
+        self._emit_lifecycle("rolled_back", plugin_id)
         return {**rb, "op_run_id": op_id}
 
     def uninstall_plugin(self, plugin_id: str, keep_data: bool = True) -> dict[str, Any]:
@@ -253,6 +281,7 @@ class PluginManager:
             raise
         plugin_ops.update_step(self.paths, op_id, "remove", "done")
         plugin_ops.finish_op(self.paths, op_id, "succeeded")
+        self._emit_lifecycle("uninstalled", plugin_id)
         return {**result, "op_run_id": op_id}
 
     def enable_plugin(self, plugin_id: str) -> dict[str, Any]:
@@ -267,6 +296,7 @@ class PluginManager:
             with managed.lock:
                 managed.status = "running" if record.get("runtime_kind") == "declarative" else "stopped"
             snap = managed.snapshot()
+        self._emit_lifecycle("enabled", plugin_id)
         return {"ok": True, "plugin_id": plugin_id, "enabled": True, "runtime": snap}
 
     def disable_plugin(self, plugin_id: str) -> dict[str, Any]:
@@ -274,6 +304,7 @@ class PluginManager:
         plugin_store.set_enabled(self.paths, plugin_id, False)
         snap = self.supervisor.stop_plugin(plugin_id, mark_disabled=True)
         plugin_store.rebuild_active_skills(self.paths)
+        self._emit_lifecycle("disabled", plugin_id)
         return {"ok": True, "plugin_id": plugin_id, "enabled": False, "runtime": snap}
 
     def save_config(

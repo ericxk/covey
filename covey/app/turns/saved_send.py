@@ -29,6 +29,7 @@ from pathlib import Path
 
 from covey.core.rich_md import card_markdown, rich
 from covey.app import kept_cards
+from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
 from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
 from covey.app.artifacts import TOPIC_FILE_LEAD, answer_files, over_page_fallback
@@ -39,6 +40,7 @@ from covey.cards.pages import fits
 from covey.cards.rich_body import has_inputs
 from covey.cards.ui import banded
 from covey.core import memory_words, placement
+from covey.core.channels import SEND_NOT_SENT, SEND_SENT
 from covey.core.jobs import job_key
 from covey.core.locks import resource_lock
 from covey.core.saved_results import FILE_BYTES
@@ -46,6 +48,7 @@ from covey.core.state import read_object, write_json
 from covey.core.topics import topic_label, topic_title
 from covey.core.trace_store import load_trace
 from covey.feishu.outgoing_images import figure_images
+from covey.feishu.transport import Failure, set_failure
 
 OUTGOING = "outgoing"  # The answer-cards record's field ``keep`` writes.
 TAIL_LEAD = "上面是这一轮的回答，产物和详情在这里"
@@ -388,3 +391,49 @@ def restore_original(ctx, job, text, file_text, *, key, send, artifacts, log, pa
     except Exception as exc:  # noqa: BLE001 - the caller records it as not restored
         log(f"original result fallback failed: {type(exc).__name__}: {exc}")
         return False
+
+
+def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", web_hint="", artifacts=()):
+    """Deliver ``text`` to an external plain-text channel via ``PlainPresenter`` with explicit tri-state handling.
+
+    Records structured ``Failure`` on ``feishu.transport`` thread-local state so ``TurnDelivery``, ``Redelivery``,
+    and ``outbox.record_attempt`` share one stop-loss path: retryable ``NOT_SENT`` stays ``pending`` in the outbox,
+    while non-retryable ``reply_window_expired`` and ``UNCERTAIN`` pause immediately without infinite retries.
+    """
+    route = resolve_plain_channel(runtime, job, ctx)
+    if route is None:
+        set_failure(Failure("channel_unavailable", retryable=True, ambiguous=False))
+        return False, ""
+    adapter, target = route
+    presenter = getattr(runtime, "plain_presenter", None) or PlainPresenter()
+    report = presenter.deliver_text(
+        adapter,
+        target,
+        delivery_key=delivery_key,
+        text=text,
+        kind=kind,
+        web_hint=web_hint,
+        artifacts=artifacts,
+    )
+    if report.outcome == SEND_SENT:
+        set_failure(None)
+        return True, (report.message_ids[0] if report.message_ids else "")
+    last = report.last_result
+    code = str(getattr(last, "error_code", "") or "").strip()
+    if report.outcome == SEND_NOT_SENT:
+        retryable = getattr(last, "retryable", False) is True
+        if code == "reply_window_expired":
+            retryable = False
+            channels = getattr(runtime, "channels", None)
+            if channels is not None:
+                from covey.core.channels import clean_markdown_for_plain
+                from covey.core.text import cut
+
+                label = label_of(ctx, getattr(job, "job_id", ""))
+                excerpt = cut(clean_markdown_for_plain(text).replace("\n", " ").strip(), 120)
+                summary = f"[{label}] {excerpt}" if excerpt else f"[{label}] 有一条回复因超出回复窗口未送达"
+                channels.note_offline_summary(adapter.channel_id, target.chat_id, summary)
+        set_failure(Failure(code or "send_not_sent", retryable=retryable, ambiguous=False))
+        return False, ""
+    set_failure(Failure(code or "delivery_uncertain", retryable=False, ambiguous=True))
+    return False, ""

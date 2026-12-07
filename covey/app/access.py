@@ -50,7 +50,15 @@ import time
 from pathlib import Path
 
 from covey.core import devices, inbound_ledger, owner_identity
-from covey.core.channel_ids import FEISHU, LOCAL_OWNER_ACTOR, WEB, WEB_OWNER_SPACE, parse_channel
+from covey.core.channel_ids import (
+    EXTERNAL_ACTOR_ID,
+    FEISHU,
+    LOCAL_OWNER_ACTOR,
+    WEB,
+    WEB_OWNER_SPACE,
+    normalize_key,
+    parse_channel,
+)
 from covey.core.locks import resource_lock  # owner-chats.json
 from covey.core.groups import activated, list_groups, read_group, save_group
 from covey.core.proxy import read_contacts, read_settings
@@ -226,6 +234,17 @@ class Access:
         if ident is not None:
             if actor in ident.all_actors() or actor in self.spaces.owner_accounts:
                 return True
+            ext = EXTERNAL_ACTOR_ID.fullmatch(actor)
+            if ext:
+                ch, _, key = ext.groups()
+                for bound in ident.actors_for(ch):
+                    if bound == actor or bound == key:
+                        return True
+                    try:
+                        if normalize_key(bound) == key:
+                            return True
+                    except ValueError:
+                        continue
             if ':' in actor:
                 ch, _, raw = actor.partition(':')
                 if ch == WEB and raw == ident.owner_id:

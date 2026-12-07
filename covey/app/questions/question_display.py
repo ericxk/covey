@@ -24,7 +24,13 @@ from types import SimpleNamespace
 
 from covey.app.artifacts import over_page_fallback
 from covey.app.card_lanes import clicked_message
-from covey.core import card_limits
+from covey.app.channels.plain_presenter import (
+    PlainPresenter,
+    is_external_channel,
+    render_question_prompt,
+    resolve_plain_channel,
+)
+from covey.core import ask_kinds, card_limits
 from covey.core.card_sequence import file_card, reserve
 from covey.core.locks import resource_lock
 from covey.cards.pages import fits
@@ -194,6 +200,13 @@ class QuestionDisplay:
         return {**record, OTHERS: {"n": waiting, "board": True}} if waiting else record
 
     def paint(self, ctx, record):
+        if record.get("status") != "pending":
+            router = getattr(self.runtime, "text_router", None)
+            tok = str(record.get("token") or "")
+            if router is not None and tok:
+                router.mark_question_closed_everywhere(tok)
+        if is_external_channel(record, ctx):
+            return
         record = self.with_others(ctx, record)
         if record.get("display_pending") or (record.get("body_delivery_required")
                 and not self.questions.checkpoints.result_delivered(ctx, record)):
@@ -327,6 +340,8 @@ class QuestionDisplay:
         ``output_apart``."""
         from covey.app.butler.relay_targets import area_target, ask_for
 
+        if is_external_channel(record, ctx):
+            return ""
         chat, token = record.get("chat_id") or "", record.get("token") or ""
         place = placement.plan(ctx.state_dir, {"topic_id": record.get("topic_id"), "chat_id": chat})
         if (not place.row.question_copy or record.get("status") != "pending" or record.get("display_pending")):
@@ -593,6 +608,64 @@ class QuestionDisplay:
         return self.messenger.publish_card(ctx, record['chat_id'], 'question-' + record['token'],
                                            standalone_card(ctx, visible or record), on_sent=remember, voice=self.voice,
                                            about=CardAbout(QUESTION_CARD, where=answer_where(ctx, record)))
+
+    def publish_plain(self, ctx, record, visible=None) -> bool:
+        """Deliver question 1 of N as numbered plain text and register it with ``TextInteractionRouter``."""
+        source = record
+        route = resolve_plain_channel(self.runtime, source, ctx)
+        if route is None and record.get("job_key"):
+            job_rec = find_job_record(ctx.state_dir, str(record["job_key"]))
+            if job_rec:
+                route = resolve_plain_channel(self.runtime, job_rec, ctx)
+        if route is None:
+            return False
+        adapter, target = route
+        drawn = visible or record
+        questions = [q for q in (drawn.get("questions") or ()) if isinstance(q, Mapping)]
+        if not questions:
+            return True
+        token = str(record.get("token") or "")
+        approval_code = str(record.get("approval_code") or "").strip()
+        has_high_risk = any(ask_kinds.question_kind(q) in ask_kinds.HIGH_RISK for q in questions)
+        if has_high_risk and not approval_code:
+            approval_code = f"A{token[:4].upper()}"
+            path = ctx.state_dir / "questions" / (token + ".json")
+            with resource_lock("question", path):
+                if path.exists():
+                    update_question(path, lambda current: {**current, "approval_code": approval_code})
+        label = topic_label(ctx.state_dir, record.get("topic_id") or "")
+        prompt_text = render_question_prompt(
+            questions[0],
+            index=1,
+            total=len(questions),
+            topic_label=label,
+            approval_code=approval_code,
+        )
+        presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+        report = presenter.deliver_text(
+            adapter,
+            target,
+            delivery_key=f"ask:{token}:q0",
+            text=prompt_text,
+            kind="ask",
+        )
+        if not report.ok:
+            return False
+        router = getattr(self.runtime, "text_router", None)
+        if router is not None:
+            router.register_pending_question(
+                adapter.channel_id,
+                target.chat_id,
+                question_token=token,
+                question=questions[0],
+                topic_id=str(record.get("topic_id") or ""),
+                topic_label=label,
+                approval_code=approval_code,
+                questions=questions,
+                question_index=0,
+                chat_scope_id=str(record.get("chat_id") or ""),
+            )
+        return True
 
     def paint_standalone(self, ctx, record):
         mid = record['question_message_id']

@@ -16,7 +16,9 @@ Who is served was decided before (app/access.py admit): a group's member may ope
 from __future__ import annotations
 
 import dataclasses
+import json
 
+from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
 from covey.core import agent_command, inbound_ledger, timing
 from covey.core.topics import message_topic, read_topic, set_answer_only
 from covey.core.track_route import STOP_MAX, STOP_WORDS, squash
@@ -100,6 +102,43 @@ class AgentCommand:
         self.runtime.log(f"agent topic={target.topic_id[-8:]} message={message[-10:]} marked={fresh}")
         app.handle_event(event, target, routed=True)
 
+    def open_channel(self, ctx, event, request_text: str) -> None:
+        """Open a direct-answer topic for ``/agent <request>`` arriving from an external plain-text channel."""
+        synthetic = {
+            "chat_id": event.chat_id,
+            "sender_id": event.actor_id,
+            "message_id": event.message_id,
+            "event_id": event.event_id,
+            "chat_type": event.chat_type,
+            "message_type": "text",
+            "content": json.dumps({"text": request_text}, ensure_ascii=False),
+        }
+        ch_ctx = dataclasses.replace(
+            ctx,
+            channel=event.channel,
+            account_id=event.account_id,
+            options={**ctx.options, "reply_chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id},
+        )
+        routed = self.topics.route_or_refuse(ch_ctx, synthetic)
+        if routed is None:
+            return
+        app, target = routed
+        target = dataclasses.replace(
+            target,
+            channel=event.channel,
+            account_id=event.account_id,
+            options={**target.options, "reply_chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id},
+        )
+        try:
+            fresh = str(read_topic(target).get("root_id") or "") == event.message_id
+        except (OSError, ValueError):
+            fresh = False
+        if fresh:
+            set_answer_only(target.state_dir, target.topic_id)
+        timing.outcome("agent")
+        self.runtime.log(f"agent channel={event.channel} topic={target.topic_id[-8:]} message={event.message_id[-10:]} marked={fresh}")
+        app.handle_event(synthetic, target, fetch_message_details=False, routed=True)
+
     def in_thread(self, ctx, event, chat):
         """A message in a thread: in a 直答话题's, a stop stops its tasks (None), and a leading ``/agent`` is taken off; any
         other thread's message as it came."""
@@ -129,7 +168,15 @@ class AgentCommand:
         inbound_ledger.note(ctx.state_dir, message, "stop_word", topic_id=topic)
         timing.outcome("agent:stop")
         self.runtime.log(f"agent topic={topic[-8:]} stop message={message[-10:]} stopped={stopped}")
+        reply_text = STOPPED.format(n=stopped) if stopped else NOTHING
+        plain_route = resolve_plain_channel(self.runtime, {"chat_id": chat}, where)
+        if plain_route is not None:
+            presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+            presenter.deliver_text(
+                plain_route[0], plain_route[1],
+                delivery_key=f"agent-stop:{message}", text=reply_text, kind="note",
+            )
+            return None
         self.messenger.reply(dataclasses.replace(where, reply_to_message_id=message), chat,
-                             STOPPED.format(n=stopped) if stopped else NOTHING,
-                             self.voice.key("agent-stop", message), voice=self.voice)
+                             reply_text, self.voice.key("agent-stop", message), voice=self.voice)
         return None

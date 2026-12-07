@@ -56,8 +56,10 @@ from pathlib import Path
 from covey.app.turns import answer_cards
 from covey.app.butler import relay_stops
 from covey.app.artifacts import answer_files
-from covey.app.butler.relay_send import (QUESTION_RELAYS, SKIPPED, merge_seconds, messenger_send, record_only, record_unsent,
-                                           relay_path, send_merged, send_once as _send_once, take_left as take_left_pending)
+from covey.app.butler.relay_send import (QUESTION_RELAYS, SKIPPED, channel_send, merge_seconds, messenger_send, record_only,
+                                           record_unsent, relay_path, send_merged, send_once as _send_once,
+                                           take_left as take_left_pending)
+from covey.app.channels.plain_presenter import resolve_plain_channel
 from covey.app.butler.relay_targets import areas_of, awaited_target, relay_target
 from covey.cards.answer_card import alerts
 from covey.cards.relay_card import DONE, STOPPED, WAITING
@@ -391,8 +393,10 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
     log = getattr(getattr(delivery, "runtime", None), "log", None)
     outcome = None
     try:
-        access = getattr(getattr(delivery, "runtime", None), "access", None)
-        if access is not None and not access.feishu_deliverable(job_field(job, "chat_id")):
+        runtime = getattr(delivery, "runtime", None)
+        access = getattr(runtime, "access", None)
+        plain_route = resolve_plain_channel(runtime, job, delivery.ctx)
+        if plain_route is None and access is not None and not access.feishu_deliverable(job_field(job, "chat_id")):
             return None
         if not turn_source.behavior(job).own_delivery:
             return None  # A 协作 ask's turn: its answer is its collaboration's, never the top level's.
@@ -403,6 +407,17 @@ def after_turn(delivery, delivered, execution_status, *, messenger, profile, voi
         outcome = outcome_of(turn, delivered, execution_status, delivery.retry)
         if outcome is None:
             return None
+        if plain_route is not None:
+            if outcome == WAITING:
+                return "plain_asked"
+            send = channel_send(runtime, plain_route[0], plain_route[1])
+            facts = _facts(state_dir, job, turn, outcome, text=getattr(delivery, "polished_text", None))
+            if outcome == STOPPED:
+                cp_path = job_field(job, "checkpoint_path")
+                if cp_path:
+                    facts["checkpoint"] = read_checkpoint(Path(cp_path))
+                facts["job_id"] = job_field(job, "job_id")
+            return relay(state_dir, job, outcome, send=send, profile=profile, log=log, **facts)
         # A copy that could not be shown is followed by this layout's 等你 relay, which says where to answer: then the
         # copy's own line would say it twice (T889).
         if outcome == WAITING and row.question_copy and mirror_questions(delivery, quiet=bool(row.conclusion or row.stop)):
