@@ -17,7 +17,7 @@ import shlex
 import tempfile
 import time
 
-from covey.core import env as cenv, home
+from covey.core import env as cenv, home, plugin_inject
 from covey.backends.gateway import connection
 from covey.core import gates, gateways
 from covey.core import turn_outcome
@@ -85,16 +85,20 @@ def lead_turn(ctx):
     return tool_limit(ctx) == LEAD
 
 
-def mcp_rows(mcp_config):
-    """One ``@deepseek-ai/dsh-mcp-client`` row (for a patch ``insert``) per server of ``options["mcp_config"]`` (the butler's and the lead's
-    Bridge tools); tools are named ``mcp__<server>__<tool>`` as on Claude Code."""
+def mcp_rows(mcp_config, plugin_meta=None):
+    """One ``@deepseek-ai/dsh-mcp-client`` row (for a patch ``insert``) per server of ``options["mcp_config"]`` (core
+    Bridge tools first, then allowed plugin stdio MCPs); tools are named ``mcp__<server>__<tool>`` as on Claude Code."""
     rows = []
     servers = (mcp_config or {}).get("mcpServers") if isinstance(mcp_config, dict) else None
-    for name, server in (servers or {}).items():
+    meta = plugin_meta if isinstance(plugin_meta, dict) else {}
+    ordered = plugin_inject.ordered_mcp_servers(servers, meta) if isinstance(servers, dict) else {}
+    for name, server in ordered.items():
         if not isinstance(server, dict) or not server.get("command"):
             continue
+        info = meta.get(name) if isinstance(meta.get(name), dict) else None
+        timeout_ms = int(info.get("timeout_seconds") or 0) * 1000 if info else 0
         config = {"serverName": name, "transport": "stdio", "command": server["command"],
-                  "args": list(server.get("args") or []), "toolCallTimeoutMs": MCP_CALL_TIMEOUT_MS}
+                  "args": list(server.get("args") or []), "toolCallTimeoutMs": timeout_ms or MCP_CALL_TIMEOUT_MS}
         if server.get("env"):
             config["env"] = dict(server["env"])
         rows.append({"id": "mcp-" + name, "name": MCP_PLUGIN, "config": config})
@@ -112,7 +116,7 @@ def persona_suffix(text) -> str:
     return str(text or "").replace("{{", "{ {").replace("}}", "} }")
 
 
-def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions=""):
+def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions="", plugin_meta=None):
     """The patch overlay: the gateway's route with every dsh model, the task's model as the default, the Bridge's
     tools when the turn has them, and the bridge rules (``instructions``) at the end of the system prompt, put in again
     at every turn (app/memory/rules_sent.py)."""
@@ -133,7 +137,7 @@ def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions="
         {"id": "agent-default-model", "config": {"provider": gateway.name, "model": model,
                                                  **({"reasoningEffort": effort} if effort else {})}},
         {"id": "session-title-llm", "disabled": True},  # No extra model request for a title nobody shows.
-        *([{"insert": rows}] if (rows := mcp_rows(mcp_config)) else []),  # A new row is an insert; a bare id is "not found".
+        *([{"insert": rows}] if (rows := mcp_rows(mcp_config, plugin_meta=plugin_meta)) else []),  # A new row is an insert; a bare id is "not found".
         *([{"id": "system-prompt", "config": {"personaPrefix": PERSONA_PREFIX,
                                                "personaSuffix": persona_suffix(instructions)}}] if instructions else []),
     ]
@@ -254,8 +258,15 @@ class DshBackend(BackendRuntime):
         fd, patch = tempfile.mkstemp(prefix="dsh-patch-", suffix=".yml", dir=str(tmp))
         try:
             with os.fdopen(fd, "w") as handle:  # JSON is YAML; mkstemp already made it owner-only.
-                json.dump(route_patch(found, catalog, ctx.model, ctx.effort, ctx.options.get("mcp_config"),
-                                      request.instructions), handle)
+                json.dump(
+                    route_patch(
+                        found, catalog, ctx.model, ctx.effort,
+                        plugin_inject.effective_mcp_config(ctx),
+                        request.instructions,
+                        plugin_meta=ctx.options.get(plugin_inject.MCP_META_OPTION),
+                    ),
+                    handle,
+                )
             argv = [*ctx.backend_cmd, "--profile", "headless", "--patch", patch, "--json",
                     *(LEAD_ARGS if lead_turn(ctx) else ()),
                     *(["--session-id", session_id] if session_id else []), "-"]

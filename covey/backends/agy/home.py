@@ -81,7 +81,7 @@ import sys
 
 from covey.backends.agy import budget_hook, consult_hook  # Standard library only, run as scripts: only their names here.
 from covey.backends.agy.trajectory import left_out
-from covey.core import device_tools
+from covey.core import device_tools, plugin_inject
 from covey.core import home as covey_home
 from covey.core.agy_home import ScratchHome
 from covey.core.butler_tool_specs import HANDING, SECONDARY
@@ -115,6 +115,9 @@ PROTOCOL = "2025-06-18"
 # What a server's eager tools may take (``tool_size``). The butler's that work with topics take 14.7 KB with the
 # projects on; on 1.5.16 that and the others by name fit beside 62 skills (40 KB of them), all 21 eager did not.
 EAGER_BYTES = 15000
+PLUGIN_EAGER_BYTES = plugin_inject.PLUGIN_EAGER_BYTES
+AGENTS_DIR = ".agents"
+SKILLS_SUBDIR = "skills"
 
 
 def listed_tools(server, env, timeout=LIST_SECONDS) -> list:
@@ -168,20 +171,44 @@ def eager_room(env) -> int:
     return EAGER_BYTES
 
 
-def agy_servers(config, env) -> tuple[dict, dict]:
+def agy_servers(config, env, plugin_meta=None, role_scope="") -> tuple[dict, dict]:
     """``config`` (an --mcp-config: {"mcpServers": {name: {command, args, env}}}) as agy's mcp_config.json entries, and
-    the names of the tools each server listed ({name: [tool]}). The servers share the one room (agy's budget is the
-    turn's): each in ``config``'s order takes what the ones before it left, so the Bridge's server, first, keeps all of
-    it and the workspace server after it (a lead's device tools, core/device_tools.py) takes only the rest."""
-    servers, listed, room = {}, {}, eager_room(env)
-    for name, server in ((config or {}).get("mcpServers") or {}).items():
+    the names of the tools each server listed ({name: [tool]}). Core servers (``bridge``, ``bridge_workspace``) always
+    come first and share ``EAGER_BYTES``. Plugin MCP servers (those named in ``plugin_meta``) come strictly after core:
+    on butler/lead turns they are forced lazy-only (0 bytes of ``EAGER_BYTES``); on ordinary topic turns only servers
+    with ``eager_hint == "eager"`` share a separate ``PLUGIN_EAGER_BYTES`` (8000 B) budget."""
+    raw_servers = (config or {}).get("mcpServers") or {}
+    meta = plugin_meta if isinstance(plugin_meta, dict) else {}
+    ordered = plugin_inject.ordered_mcp_servers(raw_servers, meta)
+    core_role = role_scope in (plugin_inject.SCOPE_BUTLER, plugin_inject.SCOPE_LEAD) or "bridge" in ordered
+    servers, listed = {}, {}
+    core_room = eager_room(env)
+    plugin_room = min(PLUGIN_EAGER_BYTES, core_room)
+    for name, server in ordered.items():
         tools = listed_tools(server, env)
         listed[name] = [tool["name"] for tool in tools]
-        names = eager_names(tools, room)
-        room -= sum(tool_size(tool) for tool in tools if tool["name"] in names)
+        is_plugin = name in meta
+        if is_plugin:
+            total_size = sum(tool_size(tool) for tool in tools)
+            if total_size > plugin_inject.PLUGIN_TOOLS_WARN_BYTES:
+                logging.getLogger(__name__).warning(
+                    "plugin MCP server %s tools/list description size is %d B (> %d B)",
+                    name, total_size, plugin_inject.PLUGIN_TOOLS_WARN_BYTES,
+                )
+            info = meta[name] if isinstance(meta[name], dict) else {}
+            if core_role or info.get("eager_hint") != "eager":
+                names = []
+            else:
+                names = eager_names(tools, plugin_room)
+                plugin_room -= sum(tool_size(tool) for tool in tools if tool["name"] in names)
+            timeout = int(info.get("timeout_seconds") or TOOL_SECONDS)
+        else:
+            names = eager_names(tools, core_room)
+            core_room -= sum(tool_size(tool) for tool in tools if tool["name"] in names)
+            timeout = TOOL_SECONDS
         eager = {tool: {"eager": True} for tool in names}
         servers[name] = {"command": server["command"], "args": list(server.get("args") or ()),
-                         "env": dict(server.get("env") or {}), "timeoutSeconds": TOOL_SECONDS,
+                         "env": dict(server.get("env") or {}), "timeoutSeconds": timeout,
                          **({"tools": eager} if eager else {})}
     return servers, listed
 
@@ -272,7 +299,8 @@ class PrivateHome(TempHome):
 
     PREFIX = "agy-home-"
 
-    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation=""):
+    def __init__(self, state_dir, home, config, env, key="", rules="", budget=None, *, name_home=None, conversation="",
+                 plugin_meta=None, role_scope="", plugin_skills=()):
         super().__init__(Path(state_dir) / "tmp")
         self.state_dir, self.home, self.config, self.env = Path(state_dir), Path(home), config, env
         self.name_home = Path(name_home) if name_home else self.home
@@ -281,6 +309,9 @@ class PrivateHome(TempHome):
         # The butler's tool budget ({"calls", "text"}, app/prompts.py tool_budget); None: no hook of its own.
         self.budget = budget if isinstance(budget, dict) and type(budget.get("calls")) is int and budget["calls"] > 0 else None
         self.conversation = str(conversation or "")
+        self.plugin_meta = dict(plugin_meta) if isinstance(plugin_meta, dict) else {}
+        self.role_scope = str(role_scope or "")
+        self.plugin_skills = tuple(plugin_skills or ())
         self.lock = None  # The descriptor that holds the topic's name while the turn runs.
         self.stored = None
         self.note = ""
@@ -315,7 +346,10 @@ class PrivateHome(TempHome):
             pass  # A home that cannot take it: agy makes it where it can, as before.
         first, rest = rules_parts(self.rules)
         hooks = self.owner_hooks(real / CONFIG / HOOKS_FILE) if self.budget else None
-        link_entries(self.home, path, GEMINI)
+        skip_top = (GEMINI, AGENTS_DIR) if self.plugin_skills else GEMINI
+        link_entries(self.home, path, skip_top)
+        if self.plugin_skills:
+            self._fill_plugin_skills(path)
         (path / GEMINI / CONFIG).mkdir(parents=True, mode=0o700)
         self.stored = self.topic_store()
         link_entries(real, path / GEMINI, (CONFIG, *((RULES_FILE,) if first else ()),
@@ -332,7 +366,8 @@ class PrivateHome(TempHome):
             self.write_budget(hooks)
         if self.config:
             own = self.owner_servers(real / CONFIG / MCP_FILE)
-            servers, self.listed = agy_servers(self.config, self.env)
+            servers, self.listed = agy_servers(self.config, self.env, plugin_meta=self.plugin_meta,
+                                               role_scope=self.role_scope)
             data = {"mcpServers": {**own, **servers}}
             write_private(path / GEMINI / CONFIG / MCP_FILE, json.dumps(data, ensure_ascii=False, indent=2))
         if first:
@@ -342,6 +377,19 @@ class PrivateHome(TempHome):
             write_private(path / GEMINI / CONFIG / RULES_FILE,
                           "\n\n".join(part for part in (owners_rules(real / CONFIG / RULES_FILE), rest) if part))
         return path
+
+    def _fill_plugin_skills(self, path: Path) -> None:
+        """Merge active plugin skill symlinks into ``<private_home>/.agents/skills/`` without touching real home."""
+        real_agents = self.home / AGENTS_DIR
+        priv_agents = path / AGENTS_DIR
+        priv_skills = priv_agents / SKILLS_SUBDIR
+        priv_skills.mkdir(parents=True, mode=0o700)
+        link_entries(real_agents, priv_agents, SKILLS_SUBDIR)
+        link_entries(real_agents / SKILLS_SUBDIR, priv_skills)
+        for link_name, target in self.plugin_skills:
+            dest = priv_skills / link_name
+            if not os.path.lexists(dest):
+                os.symlink(target, dest)
 
     def topic_store(self):
         """The topic's store (``store``, ``OWN_DIRS`` made in it, the turn's ``conversation`` moved in when it was still
@@ -498,14 +546,17 @@ def device_server(ctx) -> dict:
 
 
 def home_config(ctx) -> dict | None:
-    """The --mcp-config of a turn's private home (``Homes``): the butler's or a lead's Bridge tools (``mcp_config``), then
-    a lead's or read turn's device tools (``device_server``, as ``bridge_workspace``); None when there are none (no
-    private home)."""
-    servers = dict(((ctx.options.get("mcp_config") or {}).get("mcpServers") or {}))
+    """The --mcp-config of a turn's private home (``Homes``): core ``bridge`` and ``bridge_workspace`` first, then
+    any allowed plugin MCP servers; None when there are none (and never plugin MCPs on restricted turns)."""
+    effective = plugin_inject.effective_mcp_config(ctx)
+    servers = dict((effective or {}).get("mcpServers") or {})
     devices = device_server(ctx)
     if devices:
         servers["bridge_workspace"] = devices
-    return {"mcpServers": servers} if servers else None
+    if not servers:
+        return None
+    meta = ctx.options.get(plugin_inject.MCP_META_OPTION)
+    return {"mcpServers": plugin_inject.ordered_mcp_servers(servers, meta if isinstance(meta, dict) else {})}
 
 
 class Homes:
@@ -528,12 +579,18 @@ class Homes:
         config = home_config(self.ctx)
         key = "" if device_of(self.ctx) else str(getattr(self.ctx, "topic_id", "") or "")
         gateway_env = not device_of(self.ctx) and bool(str((env or {}).get("AGY_LLM_GATEWAY_URL") or "").strip())
-        if not config and not self.rules and not key and not gateway_env:
+        plugin_skills = plugin_inject.agy_skill_links(self.ctx)
+        if not config and not self.rules and not key and not gateway_env and not plugin_skills:
             return env
         # The same name at each turn of the topic (even across AccountHome switches), so agy's prompt prefix stays cached.
-        home = PrivateHome(self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=key,
-                           rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"),
-                           name_home=Path.home(), conversation=self.conversation)
+        home = PrivateHome(
+            self.ctx.state_dir, env.get("HOME") or Path.home(), config, env, key=key,
+            rules=self.rules, budget=None if device_of(self.ctx) else self.ctx.options.get("tool_budget"),
+            name_home=Path.home(), conversation=self.conversation,
+            plugin_meta=self.ctx.options.get(plugin_inject.MCP_META_OPTION),
+            role_scope=str(self.ctx.options.get(plugin_inject.TURN_SCOPE_OPTION) or ""),
+            plugin_skills=plugin_skills,
+        )
         path = home.__enter__()
         self.home = home
         if home.note:

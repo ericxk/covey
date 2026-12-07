@@ -17,6 +17,7 @@ from covey.app.plugins.supervisor import PluginSupervisor
 from covey.core import (
     extensions,
     plugin_catalog,
+    plugin_inject,
     plugin_manifest,
     plugin_market,
     plugin_ops,
@@ -30,32 +31,7 @@ LOG = logging.getLogger(__name__)
 UPGRADE_OBSERVE_SECONDS = 35.0
 ON_CALL_PROBE_TIMEOUT = 10.0
 
-
-class PluginStaticView:
-    """Zero-process read-only view of installed plugins and ``active-skills/`` for ``task_runner=True``."""
-
-    def __init__(self, paths: plugin_store.PluginPaths):
-        self.paths = paths
-
-    def enabled_manifests(self) -> list[plugin_manifest.Manifest]:
-        """Load static ``covey-plugin.json`` manifests for all enabled plugins without spawning any process."""
-        out: list[plugin_manifest.Manifest] = []
-        for plugin_id, record in sorted(plugin_store.read_registry(self.paths).items()):
-            if not record.get("enabled"):
-                continue
-            version = str(record.get("current_version", "")).strip()
-            if not version:
-                continue
-            version_dir = self.paths.plugin_version_dir(plugin_id, version)
-            if (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
-                try:
-                    out.append(plugin_manifest.load_manifest(version_dir))
-                except plugin_manifest.ManifestError as exc:
-                    LOG.warning("skipping unreadable manifest for %s: %s", plugin_id, exc)
-        return out
-
-    def active_skills_dir(self) -> Path:
-        return self.paths.active_skills_dir
+PluginStaticView = plugin_inject.PluginStaticView
 
 
 class PluginManager:

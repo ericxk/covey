@@ -598,6 +598,7 @@
 | `core/paths.py` | Resolve service storage independently of the execution workspace |
 | `core/placement.py` | Where a turn's words go in the private chat: one table, the layout by the role |
 | `core/plugin_catalog.py` | Unified read-only plugin catalog projecting new plugins and legacy `core_hook` extensions |
+| `core/plugin_inject.py` | Pure-stdlib per-turn static plugin skill and stdio MCP injector with multi-Harness budget guards |
 | `core/plugin_logs.py` | Per-plugin 2000-line memory ring logs with dual-layer redaction and rotating `0o600` disk storage |
 | `core/plugin_manifest.py` | Parse and validate `covey-plugin.json` v1 manifests, capability slots, SemVer ranges and permissions digests |
 | `core/plugin_market.py` | Dual static plugin markets (`covey-plugins.json`), SHA-256 verification, two-step install, rollback and … |

@@ -21,7 +21,7 @@ from covey.backends.codex.rpc import AppServer, RpcError, failed
 from covey.backends.codex.turn import close_turn, logged_words, paused_question_end, read_turn, said_words
 from covey.backends.codex.usage import CodexTurnUsage
 from covey.backends.codex import consult
-from covey.core import device_tools, home, repomap, topic_repos, turn_outcome
+from covey.core import device_tools, home, plugin_inject, repomap, topic_repos, turn_outcome
 from covey.core.attachments import referenced_files
 from covey.core.butler_tool_specs import LEAD_ASK_TOOL
 from covey.core import env as cenv
@@ -104,20 +104,25 @@ PROXY_FLAGS = (QUESTION_FLAG, "features.memories=false", "memories.generate_memo
 
 
 def bridge_servers(ctx):
-    """The thread config entries of ``options["mcp_config"]`` (the butler's Bridge tools, core/butler.py mcp_config):
-    each server of it as a stdio MCP server of this thread, beside the workspace reader. Empty for every other turn, and
-    for a CONSULT one whatever its options say (a 协作 ask never gets the Bridge's tools). In the read-only sandbox (a
-    project lead's turn, LEAD) their tools are approved: there Codex asks before an MCP tool runs, and with the approval
-    policy ``never`` it refuses every one ("MCP tool call requires approval", codex-cli 0.171.0); its commands stay held."""
+    """The thread config entries of ``options["mcp_config"]`` (core Bridge tools plus allowed plugin stdio MCPs):
+    each server as a stdio MCP server of this thread, beside the workspace reader. Empty for every other turn, and
+    for a CONSULT one whatever its options say; plugin MCPs are stripped on CONSULT/PROXY/READ and ordered after core."""
     if not bridge_tools(ctx):
         return {}
+    effective = plugin_inject.effective_mcp_config(ctx)
+    if not effective:
+        return {}
+    meta = ctx.options.get(plugin_inject.MCP_META_OPTION)
+    plugin_meta = meta if isinstance(meta, dict) else {}
     approve = reading(ctx)
     config = {}
-    for name, server in ((ctx.options.get("mcp_config") or {}).get("mcpServers") or {}).items():
+    for name, server in (effective.get("mcpServers") or {}).items():
         prefix = f"mcp_servers.{name}."
+        info = plugin_meta.get(name) if isinstance(plugin_meta.get(name), dict) else None
+        timeout = float(info.get("timeout_seconds") or BRIDGE_TOOL_SECONDS) if info else BRIDGE_TOOL_SECONDS
         config.update({prefix + "command": server["command"], prefix + "args": list(server.get("args") or ()),
                        prefix + "env": dict(server.get("env") or {}), prefix + "enabled": True,
-                       prefix + "tool_timeout_sec": BRIDGE_TOOL_SECONDS,
+                       prefix + "tool_timeout_sec": timeout,
                        **({prefix + "default_tools_approval_mode": "approve"} if approve else {})})
     return config
 

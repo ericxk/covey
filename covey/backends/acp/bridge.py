@@ -27,7 +27,7 @@ from pathlib import Path
 from covey.backends.acp import client, errors, offer as offers
 from covey.backends.acp.control import AcpControl, form_questions, permission_question
 from covey.backends.acp.events import AcpEventAdapter
-from covey.core import acp_agents, env as cenv, home, roster, tool_limits_map
+from covey.core import acp_agents, env as cenv, home, plugin_inject, roster, tool_limits_map
 from covey.core.attachments import MAX_IMAGE_BYTES, read_images
 from covey.core.failure import said_of
 from covey.core import turn_outcome
@@ -343,8 +343,9 @@ class Session:
 def mcp_servers(ctx, offer):
     """The session's MCP servers: the turn's (``options["mcp_config"]``, {"mcpServers": {name: {command, args, env} or
     {type, url, headers}}}) as ACP writes them, for an agent that offered ``mcpCapabilities`` (an http or sse one only
-    where it said that transport), never on a 协作 ask (core/tool_limits_map.py bridge_tools); [] otherwise."""
-    config = ctx.options.get("mcp_config")
+    where it said that transport), never on a 协作 ask (core/tool_limits_map.py bridge_tools) and never plugin MCPs on
+    PROXY/READ; [] otherwise."""
+    config = plugin_inject.effective_mcp_config(ctx)
     if not offer.mcp or not tool_limits_map.bridge_tools(ctx) or not isinstance(config, dict):
         return []
     servers = []

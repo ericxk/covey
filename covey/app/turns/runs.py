@@ -35,12 +35,12 @@ from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import capped, relay_handoff
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.attachments import encoded_size, fit_images, native_image_attachments
-from covey.core import context_breakdown, criteria, devices, gateways, quota_hold, topic_first, turn_source, turn_words
+from covey.core import context_breakdown, criteria, devices, gateways, plugin_inject, quota_hold, topic_first, turn_source, turn_words
 from covey.core.checkpoint import (BUTLER_CHECKPOINT_RULE, LEAD_RULE, TOPIC_GIST_RULE, ask_from_reply, audit_recovery,
                                             checkpoint_note, checkpoint_rules, gist_note, images_note, needs_owner,
                                             normalize_questions, question_summary, read_checkpoint, release_user_wait)
 from covey.core import gates
-from covey.core.harness import (CONSULT, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
+from covey.core.harness import (CONSULT, EXTERNAL, LEAD, TOOL_LIMIT, BridgeContext, JobCancelled, RunCallbacks, RunInputs, RunRequest, RunResult,
                                          backend_capabilities, normalize_run_result)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 from covey.core.jobs import upsert_job_record
@@ -438,6 +438,9 @@ class Runs:
         # The butler's turn (app/butler/butler.py): its rules and snapshot open the message, its Bridge tools
         # join the run; the whole snapshot on a new session and on one compacted before this turn.
         live.ctx, prompt = butler_turn(live.ctx, job, prompt, session_id, self.compaction, self.runtime.log, self.harness)
+        # Per-turn static plugin skills & stdio MCP injection (core/plugin_inject.py): gated by tool_limits_map.limit,
+        # filtered by role scope, ordered strictly after core bridge servers.
+        live.ctx, plugin_note = self._inject_plugins(live.ctx, job)
         ctx = live.ctx
         fresh = fresh and not ctx.options.get("track_fork")  # A track's fork has its source's conversation and rules.
         if not system:
@@ -465,6 +468,7 @@ class Runs:
             prompt += (self._checkpoint_note(ctx, job, resumed=not fresh and not live.rules_session) + self._turn_tail(ctx, job)
                        + self._context_note(ctx, job, session_id)
                        + self._repo_note(ctx, job) + owner_send.turn_note(ctx, job, getattr(self.runtime, "access", None))
+                       + (("\n\n" + plugin_note) if plugin_note else "")
                        + tool_limits.note(ctx))
         # Extract native image attachments only from this turn's own message so earlier_history, state_pack, rules,
         # memory, and checkpoint notes never re-send historical images on fresh sessions or later turns.
@@ -473,6 +477,34 @@ class Runs:
             prompt, attachments, live.ctx = self._stage_attachments(ctx, job, prompt, attachments)
         prompt, attachments = self._fit_images(live.ctx, job, caps, prompt, attachments)
         return prompt, rules, system, attachments
+
+    def _inject_plugins(self, ctx: BridgeContext, job: ReplyJob | None) -> tuple[BridgeContext, str]:
+        """Inject static enabled plugin skills and stdio MCP servers for this turn, strictly gated by tool limit."""
+        is_lead = self.lead_turn(ctx, job)
+        is_butler = self.slim(ctx, job) and not is_lead
+        try:
+            bundle = plugin_inject.prepare_turn(ctx, is_butler=is_butler, is_lead=is_lead)
+        except Exception as exc:  # noqa: BLE001 - plugin metadata errors never stop a turn
+            self.runtime.log(f"plugin inject unavailable: {type(exc).__name__}")
+            return ctx, ""
+        for warn in bundle.warnings:
+            self.runtime.log(f"plugin inject: {warn}")
+        ctx = plugin_inject.apply_to_context(ctx, bundle)
+        if bundle.skills_blocked or not bundle.skills or getattr(ctx, "device", ""):
+            return ctx, ""
+        projected, unprojected = plugin_inject.sync_workspace_plugin_skills(
+            Path(ctx.workdir),
+            bundle,
+            external=bool(ctx.options.get(EXTERNAL)),
+        )
+        harness_name = self.harness.spec.name
+        if harness_name == "agy" or getattr(self.harness.backend, "mounts_plugin_skills", False):
+            return ctx, ""
+        if harness_name == "dsh":
+            return ctx, plugin_inject.skills_prompt_note(bundle.skills)
+        if not projected:
+            return ctx, plugin_inject.skills_prompt_note(bundle.skills)
+        return ctx, plugin_inject.skills_prompt_note(unprojected)
 
     def _stage_attachments(self, ctx: BridgeContext, job: ReplyJob, prompt: str, attachments):
         """(prompt, attachments, context) of a device turn with the files this turn's own message names put on the device
