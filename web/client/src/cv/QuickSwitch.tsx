@@ -20,7 +20,7 @@ import { Dot, useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
 import { useBackgroundInert } from './bgInert';
 import { isMacPlatform, openWorkTabPermanent } from './workTabs';
-import { focusedPaneOf, openTargetInNewSplit, openTargetInPane, paneTargetPath, parsePaneTarget, targetToWorkTab } from './splitLayout';
+import { focusedPaneOf, MIN_SPLIT_VIEWPORT_W, openTargetInNewSplit, openTargetInPane, paneTargetPath, parsePaneTarget, targetToWorkTab, useSplitViewport } from './splitLayout';
 import './quickswitch.css';
 
 /* 开关放在模块里：⌘K、侧栏的按钮、手机话题页的搜索都能叫它；支持可选初始作用域 */
@@ -216,6 +216,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const nav = useNavigate();
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
+  const { viewportWidth } = useSplitViewport();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const qs = useQuickSwitchSearch(startScope, true);
   const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, items, terms, waiting, server, hasButler, projects } = qs;
@@ -256,6 +257,10 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
 
   const goSplit = (it: QuickItem | undefined): void => {
     if (!it || !desktop) return;
+    if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
+      go(it);
+      return;
+    }
     const target = parsePaneTarget(it.to);
     if (!target) {
       go(it);

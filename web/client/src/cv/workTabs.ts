@@ -594,3 +594,46 @@ export function tabShortcutHint(idx: number, total: number, mac: boolean): strin
   if (idx === total - 1) return `（${mod}9）`;
   return '';
 }
+
+export interface PreviewScrollTracker {
+  /** 记录用户主动滚动输入（滚轮、触摸、翻页/方向键）及其当前基准位置 */
+  markUserInput: (now: number, host?: object | null, scrollTop?: number) => void;
+  /** 收到 scroll 事件时判定是否应把当前预览签转为常驻签；程序自动贴底/恢复滚动仅刷新基准，不误转正 */
+  onScroll: (target: object, scrollTop: number, now: number) => boolean;
+  /** 切路由后清空基准与输入窗口 */
+  reset: () => void;
+}
+
+/**
+ * 临时预览签滚动转正判定器：
+ * 只有近期存在用户主动输入（userWindowMs 内）且滚动位移超过 thresholdPx 时才返回 true；
+ * 晚于 250ms 发生的自动贴底、续载撑高或滚动位置恢复（无用户输入）只更新该滚动容器基准，绝不误把预览签转正。
+ */
+export function createPreviewScrollTracker(thresholdPx = 40, userWindowMs = 800): PreviewScrollTracker {
+  let lastUserInputAt = -Infinity;
+  let origins = new WeakMap<object, number>();
+  return {
+    markUserInput(now: number, host?: object | null, scrollTop?: number): void {
+      lastUserInputAt = now;
+      if (host && scrollTop !== undefined && !origins.has(host)) {
+        origins.set(host, scrollTop);
+      }
+    },
+    onScroll(target: object, scrollTop: number, now: number): boolean {
+      if (now - lastUserInputAt > userWindowMs) {
+        origins.set(target, scrollTop);
+        return false;
+      }
+      const base: number | undefined = origins.get(target);
+      if (base === undefined) {
+        origins.set(target, scrollTop);
+        return false;
+      }
+      return Math.abs(scrollTop - base) > thresholdPx;
+    },
+    reset(): void {
+      lastUserInputAt = -Infinity;
+      origins = new WeakMap<object, number>();
+    },
+  };
+}

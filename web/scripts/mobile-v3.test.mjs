@@ -6,8 +6,11 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildMobileLobby, computeMobileBoardCounts, shortModelLabel } from '../client/src/cv/mobileLobby.ts';
+import { asks } from '../client/src/cv/projectData.ts';
 import { hidePhoneTabs, motionOf } from '../client/src/cv/pageMotion.ts';
+import { buildStaleToastOptions, MOBILE_TOAST_TOP_OFFSET, resolveToasterOffsets } from '../client/src/cv/toastConfig.ts';
 import { resolvePhoneBootRoute } from '../client/src/cv/workTabs.ts';
+import postcss from 'postcss';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const readCv = (rel) => readFileSync(join(CV, rel), 'utf8');
@@ -111,7 +114,7 @@ test('手机输入栏与二级页关键边界：负责人零 @、16px 两行无�
   const convCss = readCv('m/conversation.css');
   assert.match(convCss, /\.cv\.m\.has-plat-badge \.mcomp \.mcomp-row2\s*\{[^}]*padding-right:\s*108px/u, '托管水印仅在次行右端避让');
   assert.match(convCss, /\.cv\.m \.stopped-slim-toggle,\s*\.cv\.m \.stopped-resend,\s*\.cv\.m \.um-fail-btn\s*\{[^}]*min-height:\s*var\(--hit\)/u, '已停止瘦身行与失败恢复按钮在手机端保 44px 热区');
-  assert.match(convCss, /\.cv\.m \.qb-bubble\s*\{[^}]*border-left:\s*2px dashed var\(--accent\)/u, '排队气泡改左虚线无四边套框');
+  assert.match(convCss, /\.cv\.m \.qb-bubble\s*\{[^}]*border-left:\s*2px dashed var\(--accent-t\)/u, '排队气泡改左虚线无四边套框');
 
   const v3Css = readCv('m/mobile-v3.css');
   assert.match(v3Css, /\.cv\.m \.app\s*\{[^}]*flex-direction:\s*column/u, '手机 .app 须为纵排，防止底栏挤占主区右侧');
@@ -122,4 +125,81 @@ test('手机输入栏与二级页关键边界：负责人零 @、16px 两行无�
   assert.match(v3Css, /\.cv\.m\.kb-open \.mtop\.m-hdr-conv\s*\{[^}]*height:\s*var\(--hit\)/u, '键盘态二级页头收矮至 44px');
   const shellTsx = readCv('Shell.tsx');
   assert.match(shellTsx, /useEffect\(\(\) => \{\s*if \(desktop \|\| initDesktop\.current \|\| phoneBootDone\) return;[\s\S]*resolvePhoneBootRoute\(/u, '手机冷启重定向必须在 useEffect 执行，避免早于 BrowserRouter 注册 history.listen');
+});
+
+test('整理建议回流待处理（1A）与「有结果」精准筛选（#25）：全端口径一致且角标严格对齐列表条数', () => {
+  const snap = sampleSnap();
+  // 给等待、停住、卡住话题都标 unseen: true，核验「有结果」绝不把它们混进来
+  for (const t of snap.topics) {
+    if (t.key === 't-pin-wait' || t.key === 't-stop' || t.key === 't-stuck') t.unseen = true;
+  }
+  const tidy = {
+    proposals: [
+      { id: 'tp-1', state: 'open', headline: '归并 3 个同类话题进产品打磨', detail: '建议归并', action: 'merge' },
+      { id: 'tp-2', state: 'open', headline: '把历史杂项收进归档', detail: '建议归档', action: 'archive' },
+      { id: 'tp-3', state: 'applied', headline: '已处理的旧建议', detail: '不计入待处理', action: 'archive' },
+    ],
+  };
+
+  const counts = computeMobileBoardCounts(snap, NOW, true, tidy);
+  assert.equal(counts.proposals.length, 2);
+  assert.equal(counts.waitingCount, 3, '等你回复(1) + 整理建议(2) = 3');
+  assert.equal(counts.actTotal, 5, '待处理总数应包含整理建议');
+  assert.equal(counts.lobbyUnread, 5, '看板角标应与待处理总数对齐');
+
+  const askRes = asks(snap, NOW, tidy);
+  assert.equal(askRes.proposals.length, 2, '侧栏/看板共用 asks() 必须同步计入整理建议');
+
+  // 核验「有结果」只留已完成结果项，不混入等待/停住/卡住项，且三档角标与实际列表长度严格一致
+  const resView = buildMobileLobby(snap, NOW, true, 'result', undefined, tidy);
+  assert.deepEqual(resView.feed.map((x) => x.key), ['topic:t-res'], '有结果筛选绝不混入 waiting/stopped/stuck');
+  assert.equal(resView.filterCounts.result, resView.feed.length);
+
+  const waitView = buildMobileLobby(snap, NOW, true, 'waiting', undefined, tidy);
+  assert.equal(waitView.filterCounts.waiting, waitView.feed.length);
+
+  const runView = buildMobileLobby(snap, NOW, true, 'running', undefined, tidy);
+  assert.equal(runView.filterCounts.running, runView.feed.length);
+});
+
+test('手机通知条避让顶栏与新版提示可关闭配置', () => {
+  const phoneOffsets = resolveToasterOffsets(false);
+  assert.equal(phoneOffsets.position, 'top-center');
+  assert.equal(phoneOffsets.offset.top, MOBILE_TOAST_TOP_OFFSET);
+  assert.equal(phoneOffsets.mobileOffset.top, 'calc(var(--sa-t) + 56px)', '手机通知条必须让出 52px 顶栏');
+
+  const desktopOffsets = resolveToasterOffsets(true);
+  assert.equal(desktopOffsets.position, 'bottom-center');
+  assert.equal(desktopOffsets.offset.bottom, 136);
+
+  let reloaded = 0;
+  let dismissed = 0;
+  const staleOpts = buildStaleToastOptions(() => { reloaded += 1; }, () => { dismissed += 1; });
+  assert.equal(staleOpts.closeButton, true, '旧版提示条必须提供关闭按钮');
+  assert.equal(staleOpts.action.label, '现在刷新');
+  assert.equal(staleOpts.cancel.label, '稍后');
+  staleOpts.action.onClick();
+  staleOpts.cancel.onClick();
+  assert.equal(reloaded, 1);
+  assert.equal(dismissed, 1);
+});
+
+test('tokens.css 与 shadcn 中性 --accent 零冲突（#21）：骨架屏保持暖石中性灰不发蓝', () => {
+  const tokensRoot = postcss.parse(readCv('tokens.css'));
+  const hasAccent = [];
+  tokensRoot.walkDecls('--accent', (d) => hasAccent.push(`${d.parent?.selector}: ${d.value}`));
+  assert.deepEqual(hasAccent, [], 'tokens.css 不得覆写 shadcn 中性 --accent，防止 Skeleton 与排版代码块变蓝');
+
+  const themeRoot = postcss.parse(readFileSync(join(CV, '..', 'tailwind-theme.css'), 'utf8'));
+  const shadcnAccent = {};
+  themeRoot.walkDecls('--accent', (d) => {
+    shadcnAccent[d.parent?.selector ?? ''] = d.value.trim();
+  });
+  assert.equal(shadcnAccent[':root'], '#2A2823', '深色 shadcn --accent 保持暖石中性灰');
+  assert.equal(shadcnAccent['html[data-theme="light"],\n  .cv.light'] ?? Object.values(shadcnAccent).find((v) => v === '#E6E2D9'), '#E6E2D9', '浅色 shadcn --accent 保持暖石中性灰');
+
+  for (const rel of ['desktop-v3.css', 'm/mobile-v3.css', 'm/conversation.css']) {
+    const css = readCv(rel);
+    assert.doesNotMatch(css, /var\(--accent\)/u, `${rel} 应使用 var(--accent-t) 而非 var(--accent)`);
+  }
 });

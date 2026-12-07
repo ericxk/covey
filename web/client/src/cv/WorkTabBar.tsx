@@ -6,7 +6,7 @@ import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
-import { fetchWanted } from './ArchiveFetch';
+import { getFetchingTopicKeys } from './ArchiveFetch';
 import { Dot } from './ui';
 import { RoleAvatar } from './RoleAvatar';
 import { isQuickSwitchOpen } from './QuickSwitch';
@@ -39,14 +39,20 @@ import {
 } from './workTabs';
 import {
   closeSplitPane,
+  collectFetchingTopicKeys,
   focusSplitPane,
   focusedPaneOf,
+  isSplittableRoute,
   matchSplitShortcut,
+  MIN_SPLIT_VIEWPORT_W,
   moveFocusByDirection,
+  moveFocusByDirectionPure,
+  paneTargetHash,
   paneTargetId,
   paneTargetPath,
   resolveShortcutActiveTabId,
   setSplitMode,
+  syncCloseBatchTabsToSplit,
   syncCloseTabToSplit,
   toggleMaximizeSplitPane,
   useSplitLayout,
@@ -122,7 +128,6 @@ export const WorkTabBar: React.FC = () => {
 
   const active: WorkTab | null = parseWorkRoute(loc.pathname);
   const activeId: string = active ? tabId(active) : '';
-  const fetchingTopicKey: string = active?.type === 'topic' && fetchWanted(loc.search) ? active.key : '';
 
   const visiblePanes: PaneSlot[] = useMemo(() => visiblePanesOf(split, viewportWidth), [split, viewportWidth]);
   const inSplitView: boolean = visiblePanes.length > 1;
@@ -135,34 +140,58 @@ export const WorkTabBar: React.FC = () => {
     return m;
   }, [inSplitView, visiblePanes, split.focusedPaneId]);
 
+  const syncSplitUrl = useCallback((next: SplitLayoutState, replace = false): void => {
+    if (!isSplittableRoute(loc.pathname)) return;
+    const focusedTarget = focusedPaneOf(next).target;
+    const nextUrl: string = paneTargetPath(focusedTarget);
+    const curUrl: string = paneTargetHash(focusedTarget)
+      ? `${loc.pathname}${loc.search}${loc.hash}`
+      : `${loc.pathname}${loc.search}`;
+    if (nextUrl !== curUrl) {
+      void nav(nextUrl, replace ? { replace: true } : undefined);
+    }
+  }, [loc.pathname, loc.search, loc.hash, nav]);
+
   const focusInScreenPane = useCallback((paneId: string): void => {
     cancelPendingGo();
     clearIntent();
     const next: SplitLayoutState = focusSplitPane(paneId, { flash: paneId !== split.focusedPaneId });
-    const nextUrl: string = paneTargetPath(focusedPaneOf(next).target);
-    if (nextUrl !== `${loc.pathname}${loc.search}`) {
-      void nav(nextUrl, { replace: true });
-    }
-  }, [split.focusedPaneId, loc.pathname, loc.search, nav]);
+    syncSplitUrl(next, true);
+  }, [split.focusedPaneId, syncSplitUrl]);
 
   const closeTabSynced = useCallback((tb: WorkTab): void => {
     if (split.mode !== 'single' || split.panes.length > 1) {
       const res = syncCloseTabToSplit(tabs, tb);
       replaceWorkTabs(res.nextTabs);
-      const nextUrl: string = paneTargetPath(focusedPaneOf(res.state).target);
-      if (nextUrl !== `${loc.pathname}${loc.search}`) void nav(nextUrl);
+      syncSplitUrl(res.state, true);
       return;
     }
     const next: string | null = closeWorkTab(tb, loc.pathname);
     if (next) void nav(next);
-  }, [split.mode, split.panes.length, tabs, loc.pathname, loc.search, nav]);
+  }, [split.mode, split.panes.length, tabs, loc.pathname, nav, syncSplitUrl]);
 
-  // 只在收到线上快照后再清理失效标签：冷启动本地缓存只保留部分话题，拿缓存裁剪会误删仍在的工作标签
+  const closeBatchTabsSynced = useCallback((closingIds: ReadonlySet<string>, fallbackSingle: () => string | null): void => {
+    if (split.mode !== 'single' || split.panes.length > 1) {
+      const res = syncCloseBatchTabsToSplit(tabs, closingIds);
+      replaceWorkTabs(res.nextTabs);
+      syncSplitUrl(res.state, true);
+      return;
+    }
+    const next: string | null = fallbackSingle();
+    if (next) void nav(next);
+  }, [split.mode, split.panes.length, tabs, nav, syncSplitUrl]);
+
+  // 只在收到线上快照后再清理失效标签：冷启动本地缓存只保留部分话题，拿缓存裁剪会误删仍在的工作标签；豁免顶层与全部非聚焦分屏格中 ?fetch=1 取回中的归档话题
   useEffect(() => {
     if (!live || !snap || (!snap.topics.length && !snap.projects.length)) return;
-    const keep: ReadonlySet<string> | undefined = fetchingTopicKey ? new Set([fetchingTopicKey]) : undefined;
+    const keep: ReadonlySet<string> | undefined = collectFetchingTopicKeys(
+      loc.pathname,
+      loc.search,
+      split.panes,
+      getFetchingTopicKeys(),
+    );
     pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep, Boolean(snap.butler_key));
-  }, [live, snap, topicMap, projectMap, fetchingTopicKey]);
+  }, [live, snap, topicMap, projectMap, loc.pathname, loc.search, split.panes]);
 
   const mac: boolean = useMemo(() => isMacPlatform(), []);
 
@@ -216,27 +245,46 @@ export const WorkTabBar: React.FC = () => {
     const onKey = (e: KeyboardEvent): void => {
       if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
-      const splitAct = matchSplitShortcut(e, editing);
-      if (splitAct) {
-        e.preventDefault();
+      const splitAct = matchSplitShortcut(e, editing, mac);
+      const canSplitHere: boolean = isSplittableRoute(loc.pathname) && (viewportWidth <= 0 || viewportWidth >= MIN_SPLIT_VIEWPORT_W);
+      if (splitAct && canSplitHere) {
         if (splitAct.type === 'mode') {
+          e.preventDefault();
           const next = setSplitMode(splitAct.mode, tabs, snap, { live });
-          void nav(paneTargetPath(focusedPaneOf(next).target));
-        } else if (splitAct.type === 'toggle-split-2') {
+          syncSplitUrl(next, true);
+          return;
+        }
+        if (splitAct.type === 'toggle-split-2') {
+          e.preventDefault();
           const nextMode = split.mode === 'single' ? 'split-2' : 'single';
           const next = setSplitMode(nextMode, tabs, snap, { live });
-          void nav(paneTargetPath(focusedPaneOf(next).target));
-        } else if (splitAct.type === 'focus-dir') {
-          const next = moveFocusByDirection(splitAct.dir);
-          void nav(paneTargetPath(focusedPaneOf(next).target));
-        } else if (splitAct.type === 'toggle-maximize') {
-          const next = toggleMaximizeSplitPane();
-          void nav(paneTargetPath(focusedPaneOf(next).target));
-        } else if (splitAct.type === 'close-pane') {
-          const next = closeSplitPane(split.focusedPaneId);
-          void nav(paneTargetPath(focusedPaneOf(next).target));
+          syncSplitUrl(next, true);
+          return;
         }
-        return;
+        if (splitAct.type === 'focus-dir') {
+          if (inSplitView && moveFocusByDirectionPure(split, splitAct.dir) !== split) {
+            e.preventDefault();
+            const next = moveFocusByDirection(splitAct.dir);
+            syncSplitUrl(next, true);
+          }
+          return;
+        }
+        if (splitAct.type === 'toggle-maximize') {
+          if (split.mode !== 'single' && split.panes.length > 1) {
+            e.preventDefault();
+            const next = toggleMaximizeSplitPane();
+            syncSplitUrl(next, true);
+          }
+          return;
+        }
+        if (splitAct.type === 'close-pane') {
+          if (split.mode !== 'single' && split.panes.length > 1) {
+            e.preventDefault();
+            const next = closeSplitPane(split.focusedPaneId);
+            syncSplitUrl(next, true);
+          }
+          return;
+        }
       }
       const targetPaneId: string | null =
         (e.target instanceof Element ? e.target.closest<HTMLElement>('[data-pane-id]')?.dataset.paneId : null)
@@ -266,7 +314,7 @@ export const WorkTabBar: React.FC = () => {
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
-  }, [tabs, loc.pathname, nav, mac, snap, live, split.mode, split.focusedPaneId, inSplitView, visiblePanes, closeTabSynced, paneBadgeMap, focusInScreenPane]);
+  }, [tabs, loc.pathname, nav, mac, snap, live, split, viewportWidth, inSplitView, visiblePanes, closeTabSynced, paneBadgeMap, focusInScreenPane, syncSplitUrl]);
 
   // 左右溢出微渐隐状态同步
   const syncFade = useCallback((): void => {
@@ -798,7 +846,9 @@ export const WorkTabBar: React.FC = () => {
         tabs={tabs}
         snap={snap}
         live={live}
-        onSyncUrl={(url: string) => { void nav(url); }}
+        onSyncUrl={(url: string) => {
+          if (url !== `${loc.pathname}${loc.search}`) void nav(url, { replace: true });
+        }}
       />
       {menu && menuBox
         ? createPortal(
@@ -837,9 +887,12 @@ export const WorkTabBar: React.FC = () => {
                 data-testid="wt-mi-other"
                 disabled={!canCloseOther}
                 onClick={() => {
-                  const next: string | null = closeOtherWorkTabs(loc.pathname, menuTarget);
+                  const keepId: string | null = menuTarget ? tabId(menuTarget) : null;
+                  const closingIds = new Set<string>(
+                    tabs.filter((t: WorkTab) => tabId(t) !== keepId).map((t: WorkTab) => tabId(t)),
+                  );
                   setMenu(null);
-                  if (next) void nav(next);
+                  closeBatchTabsSynced(closingIds, () => closeOtherWorkTabs(loc.pathname, menuTarget));
                 }}
               >
                 关闭其他标签
@@ -852,9 +905,12 @@ export const WorkTabBar: React.FC = () => {
                 disabled={!canCloseRight}
                 onClick={() => {
                   if (!menuTarget) return;
-                  const next: string | null = closeRightWorkTabs(menuTarget, loc.pathname);
+                  const idx: number = tabs.findIndex((t: WorkTab) => tabId(t) === tabId(menuTarget));
+                  const closingIds = new Set<string>(
+                    idx >= 0 ? tabs.slice(idx + 1).map((t: WorkTab) => tabId(t)) : [],
+                  );
                   setMenu(null);
-                  if (next) void nav(next);
+                  closeBatchTabsSynced(closingIds, () => closeRightWorkTabs(menuTarget, loc.pathname));
                 }}
               >
                 关闭右侧标签
@@ -867,9 +923,9 @@ export const WorkTabBar: React.FC = () => {
                 data-testid="wt-mi-all"
                 disabled={!canCloseAll}
                 onClick={() => {
-                  const next: string | null = closeAllWorkTabs(loc.pathname);
+                  const closingIds = new Set<string>(tabs.map((t: WorkTab) => tabId(t)));
                   setMenu(null);
-                  if (next) void nav(next);
+                  closeBatchTabsSynced(closingIds, () => closeAllWorkTabs(loc.pathname));
                 }}
               >
                 关闭全部标签

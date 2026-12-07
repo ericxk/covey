@@ -15,7 +15,7 @@ const SIZE_MOBILE = 14;
 const STROKE = 2.2;
 
 /** 上下文圆环：满一圈是压缩线、新开线或模型窗口；颜色按 sessionHealth.ts 的 tone（灰、品牌色、品牌色加点、在做的蓝；刚压过或未知上限画虚线底环） */
-const SessionRing: React.FC<{ pct: number; tone: RingTone; size?: number }> = ({ pct, tone, size = SIZE }) => {
+export const SessionRing: React.FC<{ pct: number; tone: RingTone; size?: number }> = ({ pct, tone, size = SIZE }) => {
   const r: number = (size - STROKE) / 2;
   const c: number = 2 * Math.PI * r;
   const mid: number = size / 2;
@@ -115,6 +115,14 @@ const PanelBody: React.FC<{ v: HealthView; eng: string; mobile: boolean; onClose
     </div>
   </>
 );
+
+/** 内联会话体检详情正文（供分屏窗格头「⋯」菜单原地展开，避免双层 Portal 遮挡） */
+export const SessionPanelBody: React.FC<{ topic: SnapshotTopic; onClose: () => void }> = ({ topic, onClose }) => {
+  const now: number = useTick(60_000);
+  const v: HealthView | null = healthView(topic, now);
+  if (!v) return null;
+  return <PanelBody v={v} eng={engineText(topic)} mobile={false} onClose={onClose} />;
+};
 
 /**
  * 会话状态（数据约定 v47 / v74，方案 A）：管家、负责人与普通话题页头一颗胶囊（圆环 + 用了多少）；

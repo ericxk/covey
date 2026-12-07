@@ -200,7 +200,7 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.match(bar, /预览签 · 双击关闭/u);
   assert.doesNotMatch(bar, /data-testid="wt-shortcut-hint"/u);
   const sh = read('cv/Shell.tsx');
-  assert.match(sh, /Math\.abs\(t\.scrollTop - base\) > 40/u);
+  assert.match(sh, /createPreviewScrollTracker\(40, 800\)/u);
   assert.match(sh, /const onPointerDown = \(e: Event\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
   assert.match(sh, /const onInput = \(e: Event\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
   assert.match(sh, /const onKeyDown = \(e: KeyboardEvent\): void => \{[\s\S]*?promoteActivePreview\(loc\.pathname\)/u);
@@ -220,7 +220,7 @@ test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零�
   assert.doesNotMatch(stripped, /--badge-lift|--badge-safe/u, '不得使用已废弃的 badge-lift 变量');
   assert.match(stripped, /@container main \(min-width: 940px\)/u);
   assert.match(stripped, /@container main \(max-width: 960px\)/u);
-  assert.match(stripped, /border-bottom:\s*1px dashed var\(--accent\)/u);
+  assert.match(stripped, /border-bottom:\s*1px dashed var\(--accent-t\)/u);
   assert.match(stripped, /max-height:\s*min\(320px,\s*45dvh\)/u);
   // 编辑框高度上限落在 .conv > .d-comp-dock 上，.d-comp-dock .composer 显式放开 max-height: none，避免 auto 高父盒永久扣减 44px
   assert.match(stripped, /\.cv:not\(\.m\)\s+\.conv\s*>\s*\.d-comp-dock\s*\{[^}]*max-height:\s*calc\(100%\s*-\s*44px\)/u);

@@ -1,6 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
-import { usePaneLocation, usePaneNavigate } from './PaneContext';
+import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneNavigate } from './PaneContext';
 import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
@@ -270,6 +270,8 @@ const ProjectSheet: React.FC<{
 const ProjectPage: React.FC = () => {
   const loc = usePaneLocation();
   const nav = usePaneNavigate();
+  const inSplit: boolean = usePaneInSplit();
+  const paneFocused: boolean = usePaneFocused();
   const key: string = projectKeyOfPath(loc.pathname);
   const desktop: boolean = useIsDesktop();
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
@@ -304,10 +306,15 @@ const ProjectPage: React.FC = () => {
   );
   // 非 /projects/<key> 路径（如分屏切焦或保活冻结过渡帧）绝不触发回看板跳转
   if (!key) return null;
-  // 本地缓存是裁剪过的子集，找不到专项不代表它不存在；等线上快照到达后再决定是否回看板
-  if (!rawProj) return live ? <Navigate to="/" replace /> : <SyncingPage />;
+  // 本地缓存是裁剪过的子集，找不到专项不代表它不存在；等线上快照到达后再决定是否回看板（分屏态仅重定向本窗格，不劫持聚焦格）
+  if (!rawProj) return live ? (inSplit ? <PaneRedirect to="/" replace /> : <Navigate to="/" replace />) : <SyncingPage />;
   const p: SnapshotProject = rawProj;
   const base: string = `/projects/${encodeURIComponent(key)}`;
+  if (inSplit && !paneFocused) {
+    if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <PaneRedirect to={`${base}/brief`} replace />;
+    if (rest.startsWith('/report')) return <PaneRedirect to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
+    if (rest.startsWith('/rail')) return <PaneRedirect to={{ pathname: `${base}/brief`, hash: `#${RESOURCES_ID}` }} replace />;
+  }
   // compat(旧地址跳转，L8)：旧书签和已发出的飞书卡片、文档里的旧链接跳到简报对应锚点或对话；/chat 始终进对话，/brief 始终进简报
   if (rest.startsWith('/progress') || rest.startsWith('/graph')) return <Navigate to={`${base}/brief`} replace />;
   if (rest.startsWith('/report')) return <Navigate to={{ pathname: `${base}/brief`, hash: `#${TIMELINE_ID}` }} replace />;
@@ -393,9 +400,9 @@ const ProjectPage: React.FC = () => {
       ? <span>{projStatus.finished ? '已结束' : '已取消'} · {topics.length} 个话题</span>
       : (
         <>
-          <span>负责人</span>
+          <span className="short">负责人</span>
           <span className="m-conv-sub-sep">·</span>
-          <span className={`m-st-word short tone-${pillTone}`}>
+          <span className={`m-conv-sub-txt tone-${pillTone}`}>
             {pillText || (pillTone === 'running' && leadTotal > 0 ? `在做 · 第 ${leadDone}/${leadTotal} 步` : pillTone === 'running' ? '在做' : pillTone === 'waiting' ? '等你' : pillTone === 'stopped' ? '停住了' : '空闲')}
           </span>
         </>

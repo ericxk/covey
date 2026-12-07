@@ -2,7 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
 import { ChevronDown, ChevronRight, Pin, Plus, Search, Settings } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useSettings, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { openPhoneAction, useActionCaps } from './actions';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
@@ -127,6 +127,7 @@ const MobileLobbyPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const live: boolean = useSnapshotLive();
+  const { data: tidy } = useTidy();
   const { data: settings } = useSettings();
   const caps = useActionCaps();
   const pend = usePending();
@@ -146,15 +147,15 @@ const MobileLobbyPage: React.FC = () => {
   };
 
   const view = useMemo(
-    () => (snap ? buildMobileLobby(snap, now, live, filter) : null),
-    [snap, now, live, filter],
+    () => (snap ? buildMobileLobby(snap, now, live, filter, undefined, tidy) : null),
+    [snap, now, live, filter, tidy],
   );
 
   // 桌面访问 /lobby 直接回到主工作台看板
   if (desktop) return <Navigate to="/" replace />;
   if (!view) return null;
 
-  const { counts, pinned, feed, earlierProjects, groups } = view;
+  const { counts, filterCounts, pinned, feed, earlierProjects, groups } = view;
   const showNew: boolean = settings?.data ? caps.canLaunch : true;
   const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
   const settingsAria: string = hasSettingsDot
@@ -172,9 +173,9 @@ const MobileLobbyPage: React.FC = () => {
   if (counts.stoppedAndStuckCount > 0) noticeParts.push(`${counts.stoppedAndStuckCount} 件停住或可能卡住`);
 
   const filterCount = (k: LobbyFilter): number => {
-    if (k === 'waiting') return counts.actTotal;
-    if (k === 'running') return counts.runningCount;
-    if (k === 'result') return counts.unreadResults;
+    if (k === 'waiting') return filterCounts.waiting;
+    if (k === 'running') return filterCounts.running;
+    if (k === 'result') return filterCounts.result;
     return 0;
   };
 

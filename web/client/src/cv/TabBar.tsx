@@ -5,7 +5,7 @@
 import React, { useMemo } from 'react';
 import { Link, useLocation } from 'react-router-dom';
 import { LayoutGrid, MessageSquare } from 'lucide-react';
-import { useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
+import { useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { useNavOn } from '@client/src/lib/navIntent';
 import { computeMobileBoardCounts } from './mobileLobby';
 import { useTick } from './ui';
@@ -65,13 +65,14 @@ const isBoardPath = (p: string): boolean => p === '/';
 export const TabBar: React.FC = () => {
   const { data: snap } = useSnapshot();
   const live: boolean = useSnapshotLive();
+  const { data: tidy } = useTidy();
   const now: number = useTick(30000);
 
   const badges: MobileTabBadges = useMemo(() => {
     if (!snap) return computeTabBadges(0, 0);
-    const c = computeMobileBoardCounts(snap, now, live);
+    const c = computeMobileBoardCounts(snap, now, live, tidy);
     return computeTabBadges(c.lobbyUnread, c.actTotal);
-  }, [snap, now, live]);
+  }, [snap, now, live, tidy]);
 
   return (
     <nav className="m-tabbar" aria-label="主导航" data-testid="mobile-tabbar">

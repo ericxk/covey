@@ -4,7 +4,7 @@
  * - 分屏态由 KeepAlivePool 为每个窗格注入独立 paneId、聚焦状态、位置与窗格内导航，
  *   并在当前窗格根节点作用域内执行滚动定位与元素查询，彻底消除全局 DOM 单例冲突。
  */
-import React, { createContext, useCallback, useContext } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useSyncExternalStore } from 'react';
 import { useLocation, useNavigate, type Location, type NavigateOptions, type To } from 'react-router-dom';
 import type { PaneCorner, PaneTarget } from './splitLayout';
 import { scrollBehavior } from './scrollMotion';
@@ -96,4 +96,73 @@ export function scrollPaneToRecover(root?: ParentNode | null): boolean {
   if (!last) return false;
   last.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
   return true;
+}
+
+/**
+ * 窗格隔离的声明式重定向（替代分屏态里的 <Navigate>）：
+ * 仅通过 usePaneNavigate 更新本窗格自身路由，避免非聚焦窗格改写顶层 URL 劫持聚焦格。
+ */
+export const PaneRedirect: React.FC<{ to: To; replace?: boolean }> = ({ to, replace = true }) => {
+  const nav = usePaneNavigate();
+  const key: string = typeof to === 'string'
+    ? to
+    : `${to.pathname ?? ''}${to.search ?? ''}${to.hash ?? ''}`;
+  useEffect(() => {
+    nav(to, { replace });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, replace, nav]);
+  return null;
+};
+
+/** 话题页向所在分屏窗格头暴露的轻量命令桥（仅在分屏激活时登记，卸载即清理） */
+export interface TopicPaneActions {
+  topicKey: string;
+  drawerCount: string;
+  headActionLabel: string | null;
+  openDrawer: () => void;
+  onInvite: () => void;
+  runHeadAction: (() => void) | null;
+}
+
+const topicPaneBridge = new Map<string, TopicPaneActions>();
+const topicPaneListeners = new Set<() => void>();
+
+function notifyTopicPaneBridge(): void {
+  topicPaneListeners.forEach((fn: () => void) => fn());
+}
+
+export function setTopicPaneActions(paneId: string, actions: TopicPaneActions | null): void {
+  const prev: TopicPaneActions | undefined = topicPaneBridge.get(paneId);
+  if (!actions) {
+    if (!prev) return;
+    topicPaneBridge.delete(paneId);
+    notifyTopicPaneBridge();
+    return;
+  }
+  if (
+    prev
+    && prev.topicKey === actions.topicKey
+    && prev.drawerCount === actions.drawerCount
+    && prev.headActionLabel === actions.headActionLabel
+    && prev.openDrawer === actions.openDrawer
+    && prev.onInvite === actions.onInvite
+    && prev.runHeadAction === actions.runHeadAction
+  ) {
+    return;
+  }
+  topicPaneBridge.set(paneId, actions);
+  notifyTopicPaneBridge();
+}
+
+export function useTopicPaneActions(paneId: string): TopicPaneActions | null {
+  return useSyncExternalStore(
+    (cb: () => void) => {
+      topicPaneListeners.add(cb);
+      return () => {
+        topicPaneListeners.delete(cb);
+      };
+    },
+    () => topicPaneBridge.get(paneId) ?? null,
+    () => null,
+  );
 }

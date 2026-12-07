@@ -101,6 +101,8 @@ export function useTrackedOp(opId: string | undefined): Tracked | undefined {
 }
 
 /** 订阅某话题下非 say 类的乐观控制意图（stop / answer / dismiss / queue_edit / queue_drop 等） */
+const EMPTY_OVERLAY_OPS: readonly PendingOp[] = [];
+
 export function useTopicOverlayOps(topicKey: string): readonly PendingOp[] {
   const subscribe = useCallback(
     (cb: () => void) => (topicKey ? pendingOps.subscribeTopicOverlay(topicKey, cb) : NOOP_UNSUB),
@@ -108,8 +110,8 @@ export function useTopicOverlayOps(topicKey: string): readonly PendingOp[] {
   );
   return useSyncExternalStore(
     subscribe,
-    () => (topicKey ? pendingOps.topicOverlayOps(topicKey) : []),
-    () => (topicKey ? pendingOps.topicOverlayOps(topicKey) : []),
+    () => (topicKey ? pendingOps.topicOverlayOps(topicKey) : EMPTY_OVERLAY_OPS),
+    () => (topicKey ? pendingOps.topicOverlayOps(topicKey) : EMPTY_OVERLAY_OPS),
   );
 }
 

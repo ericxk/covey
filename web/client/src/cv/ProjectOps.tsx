@@ -13,7 +13,7 @@ import { canDo } from './webOps';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import './webops.css';
 
-type ProjectKind = 'finish' | 'stop' | 'again';
+export type ProjectKind = 'finish' | 'stop' | 'again';
 
 /* 专项上点过的那一颗的回执，记在这一页里（内存，不存本机，10 分钟）：护栏停住的那条收尾后专项接着做，停住条换成普通的按钮行，
  * 回执跟着留在新的那一行（同 RecoverBits 的 useRecentSaid） */
@@ -51,7 +51,7 @@ const KIND_OP: Record<ProjectKind, OutboxRequest['kind']> = { finish: 'project_f
 
 /** 专项的「收尾」「停止」「继续」能不能点、点了怎么办、回执写什么：一行按钮（ProjectOps）和标题栏的 ⋯ 菜单（ProjectMenu）共用这一份，
  * 条件、停止前的确认、回执都只有一处 */
-interface ProjectOpsState {
+export interface ProjectOpsState {
   mayFinish: boolean;
   mayStop: boolean;
   mayAgain: boolean;
@@ -66,7 +66,7 @@ interface ProjectOpsState {
   act: (k: ProjectKind) => Promise<OpResult>;
 }
 
-function useProjectOps(p: SnapshotProject, finishOnly: boolean | undefined, toastDone: boolean | undefined): ProjectOpsState {
+export function useProjectOps(p: SnapshotProject, finishOnly: boolean | undefined, toastDone: boolean | undefined): ProjectOpsState {
   const ops = useWebOps();
   const recent: ProjectSaid | null = useProjectSaid(p.key);
   const each: Record<ProjectKind, OutboxOp> = { finish: useOutboxOp(), stop: useOutboxOp(), again: useOutboxOp() };
@@ -104,7 +104,7 @@ function useProjectOps(p: SnapshotProject, finishOnly: boolean | undefined, toas
 }
 
 /** 停止前问的那一句和两颗按钮 */
-const StopConfirm: React.FC<{ p: SnapshotProject; o: ProjectOpsState }> = ({ p, o }) => (
+export const StopConfirm: React.FC<{ p: SnapshotProject; o: ProjectOpsState }> = ({ p, o }) => (
   <span className="pj-confirm" role="group" aria-label="确认停止专项">
     <span className="pj-cq">停止专项「{p.title}」？运行中的任务将一并停止。</span>
     <button type="button" className="btn sm" disabled={o.busy} onClick={() => void o.act('stop')}>确认停止</button>

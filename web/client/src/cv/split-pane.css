@@ -436,9 +436,131 @@
     transition: background-color 120ms ease, color 120ms ease;
   }
 
-  .cv:not(.m) .sp-btn:hover {
+  .cv:not(.m) .sp-btn:hover,
+  .cv:not(.m) .sp-btn.on {
     background: var(--bg-hover);
     color: var(--t1);
+  }
+
+  /* 窗格头「⋯」更多菜单浮层（Portal 到 .cv，单行清爽不撑高 36px 顶栏） */
+  .cv:not(.m) .sp-more-pop {
+    padding: 4px;
+    max-height: min(460px, 78dvh);
+    overflow-y: auto;
+  }
+
+  .cv:not(.m) .sp-more-pop.is-members,
+  .cv:not(.m) .sp-more-pop.is-session {
+    padding: 8px;
+  }
+
+  .cv:not(.m) .sp-more-pop.is-rename {
+    padding: 8px;
+  }
+
+  .cv:not(.m) .sp-more-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    text-decoration: none;
+  }
+
+  .cv:not(.m) .sp-more-item.is-pri {
+    color: var(--accent-t);
+    font-weight: 600;
+  }
+
+  .cv:not(.m) .sp-more-ic {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    color: var(--t3);
+  }
+
+  .cv:not(.m) .sp-more-item:hover .sp-more-ic,
+  .cv:not(.m) .sp-more-item.is-pri .sp-more-ic {
+    color: inherit;
+  }
+
+  .cv:not(.m) .sp-more-tx {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+
+  .cv:not(.m) .sp-more-cnt {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    color: var(--t3);
+    flex: none;
+  }
+
+  .cv:not(.m) .sp-more-chev {
+    width: 14px;
+    height: 14px;
+    color: var(--t3);
+    flex: none;
+  }
+
+  .cv:not(.m) .sp-more-subhead {
+    display: flex;
+    align-items: center;
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv:not(.m) .sp-more-back {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    border: 0;
+    background: transparent;
+    color: var(--t1);
+    font-size: 13px;
+    font-weight: 600;
+    padding: 2px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+  }
+
+  .cv:not(.m) .sp-more-back:hover {
+    background: var(--bg-hover);
+  }
+
+  .cv:not(.m) .sp-more-rename .rn-edit {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    width: 100%;
+  }
+
+  .cv:not(.m) .sp-more-rename .rn-input {
+    width: 100%;
+    box-sizing: border-box;
+  }
+
+  .cv:not(.m) .sp-more-confirm {
+    padding: 6px 8px;
+  }
+
+  .cv:not(.m) .sp-more-said {
+    padding: 6px 8px;
+    font-size: 12px;
+    color: var(--t3);
+    line-height: 1.4;
+  }
+
+  .cv:not(.m) .sp-more-said.bad {
+    color: var(--fail-t);
+  }
+
+  .cv:not(.m) .sp-more-members .mm-list {
+    max-height: 300px;
+    overflow-y: auto;
   }
 
   /* 宽窗格内联专项 3 分段页签：>=500px 显示，更窄折叠为下拉菜单 */

@@ -516,7 +516,7 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.match(bar, /\{\.\.\.ip\}\s*onClick=\{\(e: React\.MouseEvent\) => \{\s*onTabLinkClick\(e\);\s*ip\.onClick\(e\);/u);
   assert.match(bar, /onDoubleClickTab[\s\S]*?cancelPendingGo\(\);[\s\S]*?clearIntent\(\);[\s\S]*?closeTabSynced\(tb\);/u);
   assert.equal((bar.match(/onDoubleClick=\{\(e: React\.MouseEvent\) => onDoubleClickTab\(tb, e\)\}/gu) ?? []).length, 3, '管家、专项与话题三类工作标签均应绑定双击关闭');
-  assert.match(bar, /fetchWanted\(loc\.search\)/u);
+  assert.match(bar, /collectFetchingTopicKeys\(/u);
   assert.match(bar, /window\.addEventListener\('blur', clear\)/u);
   assert.match(bar, /document\.addEventListener\('visibilitychange', onVis\)/u);
   assert.match(bar, /data-testid="wt-shortcut-badge"/u);

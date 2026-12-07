@@ -1602,12 +1602,12 @@ function useQuotaCapsule(): { capsule: string; held: string } {
 const QCAP_KEY = 'side.qcap';
 
 /** 侧栏要画的全部分组和计数（纯计算，Sidebar 里按快照 useMemo）：话题、要你处理、专项分组（在做的、更早的）、不属于专项的话题 */
-function sideView(data: SnapshotResponse, now: number, snapLive = true) {
+function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2], snapLive = true) {
   const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
   const qKeys: Set<string> = openQuestionKeys(data);
-  const found: Asks = asks(data, now);
+  const found: Asks = asks(data, now, tidy);
   const a: Asks = snapLive ? found : { ...found, stuck: [] };
   const act: number = askSum(askCounts(a));
   const stoppedKeys: Set<string> = stoppedSet(a);
@@ -1886,7 +1886,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const [groupsOpen, setGroupsOpen] = useState<boolean>(() => pref('grp.chats', '0') === '1');
   const [groupsWas, setGroupsWas] = useState<string>('');
   const settingsHref: string = settingsTo(pend.memory, pend.workspace, mini ? upMark : '');
-  const view = useMemo(() => (data ? sideView(data, now, snapLive) : null), [data, now, snapLive]);
+  const view = useMemo(() => (data ? sideView(data, now, tidy, snapLive) : null), [data, now, tidy, snapLive]);
   const live = useMemo(
     () => (view ? applySavedOrder(view.live, (x: SideProject) => x.p.key, sideOrder.projects, { newFirst: true }) : []),
     [view, sideOrder.projects],

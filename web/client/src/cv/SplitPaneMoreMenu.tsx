@@ -1,0 +1,587 @@
+/**
+ * 分屏 36px 单行窗格头右侧「⋯」更多菜单：
+ * - 话题格：页头主操作（去回答/去处理）、进度与产物抽屉、置顶/取消置顶、就地改名、在专项里看、在飞书打开、请人一起看、会话上下文详情、复制链接；
+ * - 专项格：新话题、就地改名、更换负责人头像、负责人上下文详情、继续/收尾/停止（带二次确认与回执）、复制链接；
+ * - 管家格：成员 @ 提及（按本窗格 paneId 隔离插入）、新建话题、会话上下文详情、复制链接；
+ * - 看板格不显示「⋯」按钮，保持顶栏克制单行。
+ */
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import {
+  ArrowLeft,
+  ChevronRight,
+  ExternalLink,
+  ImageIcon,
+  Link2,
+  MoreHorizontal,
+  PanelRight,
+  Pencil,
+  Pin,
+  Play,
+  Plus,
+  Share2,
+  UserPlus,
+  Users,
+} from 'lucide-react';
+import { toast } from 'sonner';
+import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { useNavigate } from 'react-router-dom';
+import {
+  butlerActionFlags,
+  butlerHref,
+  copyActionLink,
+  projectActionFlags,
+  projectHref,
+  topicActionFlags,
+  topicHref,
+  useActionCaps,
+  type ActionCaps,
+} from './actions';
+import { candidates } from './collab';
+import { TOPIC } from '@shared/collab';
+import { MemberPickerBody } from './MemberMenu';
+import { opWords } from './opWords';
+import { usePaneId, usePaneNavigate, useTopicPaneActions } from './PaneContext';
+import { pinnedNow, usePinTopic } from './PinBits';
+import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
+import { openAvatarPicker } from './ProjectAvatarPicker';
+import { isHalted, leadOf } from './projectData';
+import { StopConfirm, useProjectOps, type ProjectKind, type ProjectOpsState } from './ProjectOps';
+import { useTopicOverlayOps } from './sendOp';
+import { SessionPanelBody, SessionRing } from './SessionChip';
+import { healthView, type HealthView } from './sessionHealth';
+import { paneMoreCapabilities, type PaneSlot } from './splitLayout';
+import { ProjectRenameInput, RenameInput } from './TitleEdit';
+import { useTick } from './ui';
+import { portalRoot } from './useFloatingPop';
+
+type PopView = 'menu' | 'rename' | 'members' | 'session';
+
+const ProjectOpsSection: React.FC<{
+  project: SnapshotProject;
+  openRef: React.RefObject<boolean>;
+}> = ({ project, openRef }) => {
+  const o: ProjectOpsState = useProjectOps(project, false, false);
+  if (isHalted(project)) return null;
+  const hasAny: boolean = o.asking || (o.mayAgain && o.shown('again')) || (o.mayFinish && o.shown('finish')) || (o.mayStop && o.shown('stop')) || Boolean(o.said);
+  if (!hasAny) return null;
+  const run = async (k: ProjectKind): Promise<void> => {
+    const r = await o.act(k);
+    if (openRef.current) return;
+    const line: string = opWords(r.phase, r.message);
+    if (r.phase === 'done') toast.success(line);
+    else if (r.phase === 'timeout') toast(line);
+    else toast.error(line);
+  };
+  return (
+    <>
+      <div className="wt-msep" role="separator" />
+      {o.asking ? (
+        <div className="sp-more-confirm">
+          <StopConfirm p={project} o={o} />
+        </div>
+      ) : (
+        <>
+          {o.mayAgain && o.shown('again') ? (
+            <button type="button" role="menuitem" className="wt-mi sp-more-item" disabled={o.busy} onClick={() => void run('again')}>
+              <Play className="sp-more-ic" aria-hidden="true" />
+              <span className="sp-more-tx">继续专项</span>
+            </button>
+          ) : null}
+          {o.mayFinish && o.shown('finish') ? (
+            <button type="button" role="menuitem" className="wt-mi sp-more-item" disabled={o.busy} onClick={() => void run('finish')}>
+              <span className="sp-more-tx">收尾专项</span>
+            </button>
+          ) : null}
+          {o.mayStop && o.shown('stop') ? (
+            <button type="button" role="menuitem" className="wt-mi sp-more-item danger" disabled={o.busy} onClick={() => o.setAsking(true)}>
+              <span className="sp-more-tx">停止专项</span>
+            </button>
+          ) : null}
+        </>
+      )}
+      {o.said ? (
+        <div className={`sp-more-said${o.said.bad ? ' bad' : ''}`} role={o.said.bad ? 'alert' : 'status'}>
+          {o.said.line}
+        </div>
+      ) : null}
+    </>
+  );
+};
+
+export const SplitPaneMoreMenu: React.FC<{
+  pane: PaneSlot;
+  snap: SnapshotResponse | undefined;
+}> = ({ pane, snap }) => {
+  const paneId: string = usePaneId();
+  const paneNav = usePaneNavigate();
+  const topNav = useNavigate();
+  const caps: ActionCaps = useActionCaps();
+  const pinTopic = usePinTopic();
+  const topicActions = useTopicPaneActions(paneId);
+  const now: number = useTick(60_000);
+
+  const [triggerRect, setTriggerRect] = useState<RectBox | null>(null);
+  const [view, setView] = useState<PopView>('menu');
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const popRef = useRef<HTMLDivElement>(null);
+  const openRef = useRef<boolean>(false);
+  openRef.current = Boolean(triggerRect);
+
+  const targetKey: string = pane.target.kind === 'topic' || pane.target.kind === 'project' ? pane.target.key : '';
+  const topic: SnapshotTopic | undefined = pane.target.kind === 'topic'
+    ? snap?.topics.find((t: SnapshotTopic) => t.key === targetKey)
+    : undefined;
+  const project: SnapshotProject | undefined = pane.target.kind === 'project'
+    ? snap?.projects.find((p: SnapshotProject) => p.key === targetKey)
+    : undefined;
+  const lead: SnapshotTopic | undefined = project && snap ? leadOf(snap, project) : undefined;
+  const butlerTopic: SnapshotTopic | undefined = pane.target.kind === 'butler' && snap?.butler_key
+    ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key)
+    : undefined;
+
+  const overlayOps = useTopicOverlayOps(topic?.key ?? '');
+  const isPinnedNow: boolean = topic ? pinnedNow(topic, overlayOps) : false;
+
+  const sessionTopic: SnapshotTopic | undefined = pane.target.kind === 'topic'
+    ? topic
+    : pane.target.kind === 'project'
+      ? lead
+      : butlerTopic;
+  const sessionView: HealthView | null = useMemo(
+    () => (sessionTopic ? healthView(sessionTopic, now) : null),
+    [sessionTopic, now],
+  );
+
+  const memberCount: number = useMemo(() => {
+    if (pane.target.kind !== 'butler' || !snap) return 0;
+    return candidates(snap).filter((c) => c.role !== TOPIC).length;
+  }, [pane.target.kind, snap]);
+
+  const activeTopicActions = topicActions && topic && topicActions.topicKey === topic.key ? topicActions : null;
+
+  const close = useCallback((): void => {
+    setTriggerRect(null);
+    setView('menu');
+  }, []);
+
+  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' ? pane.target.key : ''}`;
+  useEffect(() => {
+    close();
+  }, [targetSig, close]);
+
+  useEffect(() => {
+    if (!triggerRect) return undefined;
+    const onDown = (e: PointerEvent): void => {
+      const node = e.target as Node | null;
+      if (popRef.current?.contains(node) || btnRef.current?.contains(node)) return;
+      close();
+    };
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        close();
+      }
+    };
+    const onResize = (): void => close();
+    window.addEventListener('pointerdown', onDown, true);
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('resize', onResize);
+    return () => {
+      window.removeEventListener('pointerdown', onDown, true);
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', onResize);
+    };
+  }, [triggerRect, close]);
+
+  const tFlags = topic ? topicActionFlags(topic, caps, snap?.projects ?? []) : null;
+  const pFlags = project ? projectActionFlags(project, caps) : null;
+  const bFlags = butlerActionFlags(caps);
+
+  const menuCaps = paneMoreCapabilities({
+    kind: pane.target.kind,
+    hasTarget: pane.target.kind === 'topic' ? Boolean(topic) : pane.target.kind === 'project' ? Boolean(project) : true,
+    hasDrawer: Boolean(activeTopicActions),
+    hasHeadAction: Boolean(activeTopicActions?.headActionLabel && activeTopicActions.runHeadAction),
+    canPin: Boolean(tFlags?.pin),
+    canRename: Boolean(pane.target.kind === 'topic' ? tFlags?.rename : pFlags?.rename),
+    canOpenProject: Boolean(tFlags?.openProject),
+    hasFeishuUrl: Boolean(topic?.chat?.open_url),
+    canNewTopic: Boolean(pane.target.kind === 'project' ? pFlags?.newTopic : bFlags.newTopic),
+    canAvatar: Boolean(pFlags?.avatar),
+    hasSession: Boolean(sessionView),
+    hasMembers: pane.target.kind === 'butler' && Boolean(snap),
+    hasProjectOps: Boolean(project && !isHalted(project)),
+    canCopyLink: Boolean(pane.target.kind === 'topic' ? tFlags?.copyLink : pane.target.kind === 'project' ? pFlags?.copyLink : bFlags.copyLink),
+  });
+
+  if (!menuCaps.showButton) return null;
+
+  const popWidth: number = view === 'session' ? 360 : view === 'members' ? 320 : view === 'rename' ? 280 : 232;
+  const popEstHeight: number = view === 'session' ? 380 : view === 'members' ? 380 : view === 'rename' ? 96 : 290;
+  const popBox: AnchorPopBox | null = triggerRect && typeof window !== 'undefined'
+    ? anchorPop({
+        trigger: triggerRect,
+        width: popWidth,
+        height: popEstHeight,
+        viewport: { width: window.innerWidth, height: window.innerHeight },
+        align: 'right',
+        prefer: 'below',
+        gap: 4,
+      })
+    : null;
+
+  const toggleMenu = (e: React.MouseEvent<HTMLButtonElement>): void => {
+    e.stopPropagation();
+    if (triggerRect) {
+      close();
+      return;
+    }
+    const r: DOMRect = e.currentTarget.getBoundingClientRect();
+    setView('menu');
+    setTriggerRect({ left: r.left, right: r.right, top: r.top, bottom: r.bottom });
+  };
+
+  const renderBackHead = (title: string): React.ReactNode => (
+    <div className="sp-more-subhead">
+      <button type="button" className="sp-more-back" onClick={() => setView('menu')} aria-label="返回更多菜单">
+        <ArrowLeft className="sp-more-ic" aria-hidden="true" />
+        <span>{title}</span>
+      </button>
+    </div>
+  );
+
+  return (
+    <>
+      <button
+        ref={btnRef}
+        type="button"
+        className={`sp-btn${triggerRect ? ' on' : ''}`}
+        data-testid={`split-pane-more-${pane.id}`}
+        aria-label="更多操作"
+        aria-haspopup="menu"
+        aria-expanded={Boolean(triggerRect)}
+        title="更多操作"
+        onClick={toggleMenu}
+      >
+        <MoreHorizontal className="sp-ic" aria-hidden="true" />
+      </button>
+      {triggerRect && popBox
+        ? createPortal(
+            <div
+              ref={popRef}
+              className={`wt-menu sp-more-pop${view !== 'menu' ? ` is-${view}` : ''}`}
+              role={view === 'menu' ? 'menu' : 'dialog'}
+              aria-label="窗格更多操作"
+              data-testid={`split-pane-more-pop-${pane.id}`}
+              style={{
+                position: 'fixed',
+                left: popBox.left,
+                width: popBox.width,
+                ...(popBox.top !== undefined ? { top: popBox.top } : { bottom: popBox.bottom }),
+                zIndex: 82,
+              }}
+              onClick={(e: React.MouseEvent) => e.stopPropagation()}
+            >
+              {view === 'rename' && topic ? (
+                <div className="sp-more-rename" data-testid="split-more-rename-box">
+                  {renderBackHead('修改话题名称')}
+                  <RenameInput t={topic} onDone={close} hint />
+                </div>
+              ) : view === 'rename' && project ? (
+                <div className="sp-more-rename" data-testid="split-more-rename-box">
+                  {renderBackHead('修改专项名称')}
+                  <ProjectRenameInput p={project} onDone={close} hint />
+                </div>
+              ) : view === 'members' ? (
+                <div className="sp-more-members" data-testid="split-more-members-box">
+                  {renderBackHead(`成员（${memberCount}）`)}
+                  <MemberPickerBody onPicked={close} autoFocus />
+                </div>
+              ) : view === 'session' && sessionTopic ? (
+                <div className="sp-more-session" data-testid="split-more-session-box">
+                  {renderBackHead('会话上下文')}
+                  <SessionPanelBody topic={sessionTopic} onClose={close} />
+                </div>
+              ) : pane.target.kind === 'topic' && topic && tFlags ? (
+                <>
+                  {activeTopicActions?.headActionLabel && activeTopicActions.runHeadAction ? (
+                    <>
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="wt-mi sp-more-item is-pri"
+                        data-testid="split-more-head-action"
+                        onClick={() => {
+                          const fn = activeTopicActions.runHeadAction;
+                          close();
+                          fn?.();
+                        }}
+                      >
+                        <span className="sp-more-tx">{activeTopicActions.headActionLabel}</span>
+                      </button>
+                      <div className="wt-msep" role="separator" />
+                    </>
+                  ) : null}
+                  {activeTopicActions ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-drawer"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.openDrawer();
+                      }}
+                    >
+                      <PanelRight className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">进度与产物</span>
+                      {activeTopicActions.drawerCount ? <span className="sp-more-cnt short">{activeTopicActions.drawerCount}</span> : null}
+                    </button>
+                  ) : null}
+                  {tFlags.pin ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-pin"
+                      onClick={() => {
+                        close();
+                        pinTopic(topic, !isPinnedNow);
+                      }}
+                    >
+                      <Pin className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">{isPinnedNow ? '取消置顶' : '置顶'}</span>
+                    </button>
+                  ) : null}
+                  {tFlags.rename ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-rename"
+                      onClick={() => setView('rename')}
+                    >
+                      <Pencil className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">改名</span>
+                    </button>
+                  ) : null}
+                  {tFlags.openProject && topic.project_key ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-to-project"
+                      onClick={() => {
+                        close();
+                        paneNav(`/projects/${encodeURIComponent(topic.project_key!)}`);
+                      }}
+                    >
+                      <Share2 className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">在专项里看</span>
+                    </button>
+                  ) : null}
+                  {topic.chat?.open_url ? (
+                    <a
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      href={topic.chat.open_url}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid="split-more-feishu"
+                      onClick={() => close()}
+                    >
+                      <ExternalLink className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">在飞书打开</span>
+                    </a>
+                  ) : null}
+                  {activeTopicActions ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-invite"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.onInvite();
+                      }}
+                    >
+                      <UserPlus className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">请人一起看</span>
+                    </button>
+                  ) : null}
+                  {sessionView ? (
+                    <>
+                      <div className="wt-msep" role="separator" />
+                      <button
+                        type="button"
+                        role="menuitem"
+                        className="wt-mi sp-more-item"
+                        data-testid="split-more-session"
+                        onClick={() => setView('session')}
+                      >
+                        <SessionRing pct={sessionView.pct} tone={sessionView.tone} size={14} />
+                        <span className="sp-more-tx">会话上下文</span>
+                        <span className="sp-more-cnt short">{sessionView.short}</span>
+                        <ChevronRight className="sp-more-chev" aria-hidden="true" />
+                      </button>
+                    </>
+                  ) : null}
+                  <div className="wt-msep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-copy"
+                    onClick={() => {
+                      copyActionLink(topicHref(topic.key));
+                      close();
+                    }}
+                  >
+                    <Link2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">复制链接</span>
+                  </button>
+                </>
+              ) : pane.target.kind === 'project' && project && pFlags ? (
+                <>
+                  {pFlags.newTopic ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-new-topic"
+                      onClick={() => {
+                        close();
+                        void topNav(`/new?project=${encodeURIComponent(project.key)}`);
+                      }}
+                    >
+                      <Plus className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">新话题</span>
+                    </button>
+                  ) : null}
+                  {pFlags.rename ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-rename"
+                      onClick={() => setView('rename')}
+                    >
+                      <Pencil className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">改名</span>
+                    </button>
+                  ) : null}
+                  {pFlags.avatar ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-avatar"
+                      onClick={() => {
+                        const rect = triggerRect;
+                        close();
+                        openAvatarPicker(project.key, rect, true);
+                      }}
+                    >
+                      <ImageIcon className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">更换负责人头像</span>
+                    </button>
+                  ) : null}
+                  {sessionView ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-session"
+                      onClick={() => setView('session')}
+                    >
+                      <SessionRing pct={sessionView.pct} tone={sessionView.tone} size={14} />
+                      <span className="sp-more-tx">负责人上下文</span>
+                      <span className="sp-more-cnt short">{sessionView.short}</span>
+                      <ChevronRight className="sp-more-chev" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  <ProjectOpsSection project={project} openRef={openRef} />
+                  <div className="wt-msep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-copy"
+                    onClick={() => {
+                      copyActionLink(projectHref(project.key));
+                      close();
+                    }}
+                  >
+                    <Link2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">复制链接</span>
+                  </button>
+                </>
+              ) : pane.target.kind === 'butler' ? (
+                <>
+                  {snap ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-members"
+                      onClick={() => setView('members')}
+                    >
+                      <Users className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">成员</span>
+                      <span className="sp-more-cnt short">{memberCount}</span>
+                      <ChevronRight className="sp-more-chev" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  {bFlags.newTopic ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-new-topic"
+                      onClick={() => {
+                        close();
+                        void topNav('/new');
+                      }}
+                    >
+                      <Plus className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">新建话题</span>
+                    </button>
+                  ) : null}
+                  {sessionView ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-session"
+                      onClick={() => setView('session')}
+                    >
+                      <SessionRing pct={sessionView.pct} tone={sessionView.tone} size={14} />
+                      <span className="sp-more-tx">会话上下文</span>
+                      <span className="sp-more-cnt short">{sessionView.short}</span>
+                      <ChevronRight className="sp-more-chev" aria-hidden="true" />
+                    </button>
+                  ) : null}
+                  <div className="wt-msep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-copy"
+                    onClick={() => {
+                      copyActionLink(butlerHref());
+                      close();
+                    }}
+                  >
+                    <Link2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">复制链接</span>
+                  </button>
+                </>
+              ) : null}
+            </div>,
+            portalRoot(),
+          )
+        : null}
+    </>
+  );
+};

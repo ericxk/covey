@@ -67,10 +67,14 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   readRef.current = read;
   // 保活池里藏起来或分屏非聚焦态都不推进读游标，切回聚焦后按“离开一阵再回来”画分界线
   const paneActive: boolean = usePaneActive();
+  const paneActiveRef = useRef<boolean>(paneActive);
+  paneActiveRef.current = paneActive;
   const paneFocused: boolean = usePaneFocused();
-  const paneFocusedRef = useRef<boolean>(paneFocused);
-  paneFocusedRef.current = paneFocused;
-  const visible: boolean = usePageVisible() && paneActive && paneFocused;
+  const visible: boolean = F.shouldAdvanceReadCursor({
+    pageVisible: usePageVisible(),
+    paneActive,
+    paneFocused,
+  });
   const isLayoutReady = (el: HTMLElement): boolean => el.clientHeight > 0 && !el.closest('.kp-off');
   const setOwnTop = (el: HTMLElement, target: number, follow: boolean): void => {
     el.scrollTop = target;
@@ -153,10 +157,18 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   // 刚发出的气泡在 PendingList 里，它一长高 ResizeObserver 就会贴底，这里不用再看它
   const lastTurn = turns[turns.length - 1];
   const signal = `${turns.length}:${lastTurn?.body.length ?? 0}:${lastTurn?.total_steps ?? lastTurn?.steps?.length ?? 0}:${question?.token ?? ''}:${question?.state ?? ''}:${running}:${queuedCount}`;
-  // 跟随时贴底：程序自己的滚动记进 ownTop，不当成你往下滚；分屏非聚焦格收到新消息不强抢滚动条
+  // 跟随时贴底：程序自己的滚动记进 ownTop，不当成你往下滚；分屏非聚焦格停在底部时也继续跟随新输出（读游标和已读仍仅归聚焦格）
   const pull = (): void => {
     const el: HTMLDivElement | null = box.current;
-    if (!el || !restored.current || !fs.current.follow || !paneFocusedRef.current) return;
+    if (
+      !el
+      || !F.shouldAutoFollowPull({
+        restored: restored.current,
+        follow: fs.current.follow,
+        paneActive: paneActiveRef.current,
+      })
+      || !isLayoutReady(el)
+    ) return;
     const before: number = el.scrollTop;
     el.scrollTop = el.scrollHeight;
     fs.current = F.pulled(fs.current, before, el.scrollTop);

@@ -369,11 +369,11 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
   const shell = shellSrc();
   const side = shell.slice(shell.indexOf('const Sidebar: React.FC'), shell.indexOf('/** 妙搭平台在右下角悬浮'));
   assert.doesNotMatch(side, /useNavIntentStore/u, '侧栏整块不订阅去向');
-  assert.match(side, /const view = useMemo\(\(\) => \(data \? sideView\(data, now, snapLive\) : null\), \[data, now, snapLive\]\);/u);
+  assert.match(side, /const view = useMemo\(\(\) => \(data \? sideView\(data, now, tidy, snapLive\) : null\), \[data, now, tidy, snapLive\]\);/u);
   const tab = read('cv/TabBar.tsx');
   const tabMain = tab.slice(tab.indexOf('export const TabBar: React.FC'));
   assert.doesNotMatch(tabMain, /useNavIntentStore|useNavOn/u, '底栏外层整块不订阅去向（各标签项独立订阅）');
-  assert.match(tabMain, /useMemo\(\(\) => \{[\s\S]*computeMobileBoardCounts\(snap, now, live\)[\s\S]*\}, \[snap, now, live\]\)/u);
+  assert.match(tabMain, /useMemo\(\(\) => \{[\s\S]*computeMobileBoardCounts\(snap, now, live, tidy\)[\s\S]*\}, \[snap, now, live, tidy\]\)/u);
   assert.match(shell, /function useHere\(match: \(p: string\) => boolean\): boolean \{\n {2}const loc = useLocation\(\);\n {2}return useNavOn\(match, loc\.pathname\);/u, '各项自己订阅');
   for (const c of ['SideNew', 'SideHall', 'SideBoard', 'SideSettings']) {
     assert.match(shell, new RegExp(`const ${c}: React\\.FC[^=]*= \\([^)]*\\) => \\{\\n {2}const on: boolean = useHere\\(`, 'u'), c);

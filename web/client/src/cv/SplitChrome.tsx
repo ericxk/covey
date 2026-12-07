@@ -42,7 +42,7 @@ import {
   type SplitMode,
 } from './splitLayout';
 
-/* ---------- 公共辅助：把 PaneTarget 翻译成标题与状态 ---------- */
+import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
 
 function paneMetaOf(
   target: PaneTarget,
@@ -242,7 +242,7 @@ export const SplitPaneHeader: React.FC<{
       className={`sp-hd${focused ? ' is-focused' : ''}`}
       data-testid={`split-pane-head-${pane.id}`}
       onDoubleClick={(e: React.MouseEvent) => {
-        if ((e.target as Element)?.closest('button, a')) return;
+        if ((e.target as Element)?.closest('button, a, input')) return;
         onToggleMaximize();
       }}
     >
@@ -359,6 +359,7 @@ export const SplitPaneHeader: React.FC<{
       ) : null}
 
       <div className="sp-hd-r">
+        <SplitPaneMoreMenu pane={pane} snap={snap} />
         <button
           type="button"
           className="sp-btn"

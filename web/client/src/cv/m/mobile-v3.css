@@ -72,7 +72,7 @@
     background: var(--bg-hover);
   }
   .cv.m .m-tab.is-on {
-    color: var(--accent);
+    color: var(--accent-t);
     font-weight: var(--fw-semibold);
     background: var(--accent-soft);
   }
@@ -227,6 +227,7 @@
   .cv.m .m-conv-hd-mid {
     flex: 1 1 0%;
     min-width: 0;
+    overflow: hidden;
     padding: 0 var(--sp-1);
     display: flex;
     flex-direction: column;
@@ -260,6 +261,7 @@
     align-items: center;
     gap: var(--sp-1);
     min-width: 0;
+    overflow: hidden;
     font-size: var(--fs-xs);
     line-height: 1.25;
     color: var(--ink-3);
@@ -282,17 +284,35 @@
     text-overflow: ellipsis;
   }
   .cv.m .m-conv-proj-btn:active {
-    color: var(--accent);
+    color: var(--accent-t);
   }
   .cv.m .m-conv-sub-sep {
     flex: none;
     color: var(--ink-3);
   }
   .cv.m .m-conv-sub-txt {
+    flex: 1 1 auto;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     min-width: 0;
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    line-height: 1.3;
+    color: var(--ink-3);
+  }
+  .cv.m .m-conv-sub-txt.tone-waiting,
+  .cv.m .m-conv-sub-txt.tone-stuck {
+    color: var(--st-waiting);
+  }
+  .cv.m .m-conv-sub-txt.tone-stopped {
+    color: var(--st-stopped);
+  }
+  .cv.m .m-conv-sub-txt.tone-result {
+    color: var(--st-result);
+  }
+  .cv.m .m-conv-sub-txt.tone-running {
+    color: var(--st-running);
   }
   .cv.m .m-hdr-art-btn {
     min-height: var(--hit);
@@ -377,7 +397,7 @@
     bottom: 0;
     height: 2px;
     border-radius: var(--r-pill);
-    background: var(--accent);
+    background: var(--accent-t);
   }
   .cv.m .m-flt-n {
     font-family: var(--mono);
@@ -386,7 +406,7 @@
     color: var(--ink-3);
   }
   .cv.m .m-flt.is-on .m-flt-n {
-    color: var(--accent);
+    color: var(--accent-t);
   }
   .cv.m .m-scroll {
     flex: 1 1 auto;
@@ -824,7 +844,7 @@
     min-height: var(--hit);
     padding: 0 var(--sp-3);
     border-radius: var(--r-md);
-    color: var(--accent);
+    color: var(--accent-t);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     text-decoration: none;
@@ -839,7 +859,7 @@
   }
   .cv.m .nb-mact .nb-mopt.on {
     background: var(--accent-soft);
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-t);
   }
 
   /* 看板「有结果没看」手机无框行 + 44px 记为看过按钮 */

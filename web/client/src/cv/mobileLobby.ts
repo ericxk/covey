@@ -1,6 +1,6 @@
 /** 手机一级两标签主界面（消息大厅 + 看板）共用的数据选择、计数口径与短模型名纯函数。
  *  大厅、看板与两标签底栏一律从此模块取计数，确保要处理 / 等你 / 停住与卡住 / 有结果 / 在做 / 置顶去重 100% 自洽。 */
-import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { SnapshotProject, SnapshotResponse, SnapshotTopic, TidyData, TidyProposal } from '@shared/api.interface';
 import { pinnedTopics } from '@client/src/data/topicPins';
 import { plainPreview } from './briefOne';
 import { byMember, groupTag, sideGroups, starterWords, type SideGroup } from './groups';
@@ -24,6 +24,7 @@ export interface MobileBoardCounts {
   stopped: SnapshotTopic[];
   halted: SnapshotProject[];
   stuck: SnapshotTopic[];
+  proposals: TidyProposal[];
   unread: SnapshotTopic[];
   running: SnapshotTopic[];
   waitingCount: number;
@@ -41,9 +42,10 @@ export function computeMobileBoardCounts(
   snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'questions'>,
   now: number,
   live: boolean,
+  tidy?: Pick<TidyData, 'proposals'> | null,
 ): MobileBoardCounts {
   const qKeys: Set<string> = openQuestionKeys(snap);
-  const found: Asks = asks(snap, now);
+  const found: Asks = asks(snap, now, tidy);
   const seenKeys = new Set<string>();
   const takeUnique = (list: readonly SnapshotTopic[]): SnapshotTopic[] =>
     list.filter((t: SnapshotTopic) => {
@@ -55,10 +57,11 @@ export function computeMobileBoardCounts(
   const stopped: SnapshotTopic[] = takeUnique(found.stopped);
   const stuck: SnapshotTopic[] = live ? takeUnique(found.stuck) : [];
   const halted: SnapshotProject[] = found.projects;
-  const dedupedAsks: Asks = { ...found, waiting, stopped, stuck };
+  const proposals: TidyProposal[] = found.proposals;
+  const dedupedAsks: Asks = { ...found, waiting, stopped, stuck, proposals };
   const unread: SnapshotTopic[] = takeUnique(selectUnreadResults(snap, { qKeys, now, live }));
   const running: SnapshotTopic[] = takeUnique(selectRunningTopics(snap, { qKeys, now, live }));
-  const waitingCount: number = waiting.length;
+  const waitingCount: number = waiting.length + proposals.length;
   const stoppedCount: number = stopped.length + halted.length;
   const stuckCount: number = stuck.length;
   const stoppedAndStuckCount: number = stoppedCount + stuckCount;
@@ -72,6 +75,7 @@ export function computeMobileBoardCounts(
     stopped,
     halted,
     stuck,
+    proposals,
     unread,
     running,
     waitingCount,
@@ -111,19 +115,30 @@ export interface LobbyFeedItem {
   project?: SnapshotProject;
 }
 
+export interface LobbyFilterCounts {
+  waiting: number;
+  running: number;
+  result: number;
+}
+
 export interface MobileLobbyView {
   counts: MobileBoardCounts;
+  filterCounts: LobbyFilterCounts;
   pinned: LobbyPinnedItem[];
   feed: LobbyFeedItem[];
   earlierProjects: LobbyFeedItem[];
   groups: SideGroup[];
 }
 
-function matchesLobbyFilter(tone: ToneKey, unread: number, filter: LobbyFilter): boolean {
+function matchesLobbyFilter(
+  item: Pick<LobbyFeedItem, 'kind' | 'tone'>,
+  filter: LobbyFilter,
+  opts: { isUnreadResult?: boolean; leadRunning?: boolean } = {},
+): boolean {
   if (filter === 'all') return true;
-  if (filter === 'waiting') return tone === 'waiting' || tone === 'stopped' || tone === 'stuck';
-  if (filter === 'running') return tone === 'running' || tone === 'queued';
-  return tone === 'result' || unread > 0;
+  if (filter === 'waiting') return item.tone === 'waiting' || item.tone === 'stopped' || item.tone === 'stuck';
+  if (filter === 'running') return item.tone === 'running' || item.tone === 'queued' || Boolean(opts.leadRunning);
+  return item.kind === 'topic' && (Boolean(opts.isUnreadResult) || item.tone === 'result');
 }
 
 function urgencyRank(tone: ToneKey): number {
@@ -155,9 +170,11 @@ export function buildMobileLobby(
   live: boolean,
   filter: LobbyFilter = 'all',
   pinnedKeysOverride?: ReadonlySet<string>,
+  tidy?: Pick<TidyData, 'proposals'> | null,
 ): MobileLobbyView {
-  const counts: MobileBoardCounts = computeMobileBoardCounts(snap, now, live);
+  const counts: MobileBoardCounts = computeMobileBoardCounts(snap, now, live, tidy);
   const qKeys: Set<string> = openQuestionKeys(snap);
+  const unreadKeySet = new Set<string>(counts.unread.map((t: SnapshotTopic) => t.key));
   const projectMap = new Map<string, SnapshotProject>(snap.projects.map((p: SnapshotProject) => [p.key, p]));
   const plainTopics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
 
@@ -183,6 +200,12 @@ export function buildMobileLobby(
   const dedupKeys = new Set<string>(filter === 'all' ? pinned.map((p: LobbyPinnedItem) => p.key) : []);
   const feed: LobbyFeedItem[] = [];
   const earlierProjects: LobbyFeedItem[] = [];
+  const filterCounts: LobbyFilterCounts = { waiting: 0, running: 0, result: 0 };
+  const tally = (item: Pick<LobbyFeedItem, 'kind' | 'tone'>, opts: { isUnreadResult?: boolean; leadRunning?: boolean } = {}): void => {
+    if (matchesLobbyFilter(item, 'waiting', opts)) filterCounts.waiting += 1;
+    if (matchesLobbyFilter(item, 'running', opts)) filterCounts.running += 1;
+    if (matchesLobbyFilter(item, 'result', opts)) filterCounts.result += 1;
+  };
 
   // 1. 管家（真实头像）
   if (snap.butler_key) {
@@ -193,21 +216,21 @@ export function buildMobileLobby(
       const preview: string = plainPreview(bt.latest || '')
         || (activeLeads > 0 ? `${activeLeads} 位负责人在做` : '发消息交代任务，或输入 @ 提及成员');
       const unread: number = bv.waiting ? 1 : 0;
-      if (matchesLobbyFilter(bv.tone, unread, filter)) {
-        feed.push({
-          key: `butler:${bt.key}`,
-          kind: 'butler',
-          to: '/butler',
-          name: '管家',
-          preview,
-          tone: bv.tone,
-          word: bv.word,
-          at: bt.updated_at,
-          unread,
-          avatar: 'butler',
-          topic: bt,
-        });
-      }
+      const item: LobbyFeedItem = {
+        key: `butler:${bt.key}`,
+        kind: 'butler',
+        to: '/butler',
+        name: '管家',
+        preview,
+        tone: bv.tone,
+        word: bv.word,
+        at: bt.updated_at,
+        unread,
+        avatar: 'butler',
+        topic: bt,
+      };
+      tally(item);
+      if (matchesLobbyFilter(item, filter)) feed.push(item);
     }
   }
 
@@ -217,6 +240,8 @@ export function buildMobileLobby(
     const st = selectProjectStatus(p);
     const topics: SnapshotTopic[] = ownTopics(snap, p);
     const lead: SnapshotTopic | undefined = leadOf(snap, p);
+    const leadView = lead ? selectTopicView(lead, { qKeys, now, live }) : null;
+    const leadRunning: boolean = Boolean(leadView && !leadView.stopped && (leadView.doing || leadView.waiting));
     const pill = projectPill(
       p,
       topics.map((x: SnapshotTopic) => selectTopicView(x, { qKeys, now, live }).tone),
@@ -225,7 +250,7 @@ export function buildMobileLobby(
     );
     const unreadTopics: number = topics.filter((x: SnapshotTopic) => selectTopicView(x, { qKeys, now, live }).unreadResult).length;
     const waitingTopics: number = topics.filter((x: SnapshotTopic) => selectTopicView(x, { qKeys, now, live }).waiting).length
-      + (lead && selectTopicView(lead, { qKeys, now, live }).waiting ? 1 : 0);
+      + (leadView && leadView.waiting ? 1 : 0);
     const unread: number = waitingTopics + unreadTopics + (isHalted(p) ? 1 : 0);
     const latestAt: number = Math.max(
       p.updated_at,
@@ -251,22 +276,24 @@ export function buildMobileLobby(
     const isEarlier: boolean = st.finished || st.cancelled || st.folded || st.ownerStopped;
     if (isEarlier && !isHalted(p)) {
       earlierProjects.push(item);
-    } else if (matchesLobbyFilter(item.tone, item.unread, filter)) {
-      activeProjItems.push(item);
+    } else {
+      tally(item, { leadRunning });
+      if (matchesLobbyFilter(item, filter, { leadRunning })) {
+        activeProjItems.push(item);
+      }
     }
   }
   activeProjItems.sort((a: LobbyFeedItem, b: LobbyFeedItem) => urgencyRank(a.tone) - urgencyRank(b.tone) || b.at - a.at);
   earlierProjects.sort((a: LobbyFeedItem, b: LobbyFeedItem) => b.at - a.at);
   feed.push(...activeProjItems);
 
-  // 3. 普通话题（在「全部」视图下严格排除置顶项，零重复）
+  // 3. 普通话题（在「全部」视图下严格排除置顶项，零重复；筛选角标按全部普通话题统一口径计数）
   const topicItems: LobbyFeedItem[] = [];
   for (const t of plainTopics) {
-    if (dedupKeys.has(t.key)) continue;
     const tv = selectTopicView(t, { qKeys, now, live });
-    const unread: number = tv.unreadResult || tv.waiting || tv.stopped ? 1 : 0;
-    if (!matchesLobbyFilter(tv.tone, unread, filter)) continue;
-    topicItems.push({
+    const isUnreadResult: boolean = unreadKeySet.has(t.key);
+    const unread: number = isUnreadResult || tv.waiting || tv.stopped ? 1 : 0;
+    const item: LobbyFeedItem = {
       key: `topic:${t.key}`,
       kind: 'topic',
       to: `/topics/${encodeURIComponent(t.key)}`,
@@ -278,7 +305,11 @@ export function buildMobileLobby(
       unread,
       number: t.number,
       topic: t,
-    });
+    };
+    tally(item, { isUnreadResult });
+    if (dedupKeys.has(t.key)) continue;
+    if (!matchesLobbyFilter(item, filter, { isUnreadResult })) continue;
+    topicItems.push(item);
   }
   topicItems.sort((a: LobbyFeedItem, b: LobbyFeedItem) => urgencyRank(a.tone) - urgencyRank(b.tone) || b.at - a.at);
   feed.push(...topicItems);
@@ -295,7 +326,7 @@ export function buildMobileLobby(
     steadyAt,
   );
 
-  return { counts, pinned, feed, earlierProjects, groups };
+  return { counts, filterCounts, pinned, feed, earlierProjects, groups };
 }
 
 /** 手机次行模型短签（375px SE3 与 402px 双钮态不截断）：如 "Opus 5.5" / "Neon" / "GPT-5.2" */

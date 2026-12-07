@@ -5,7 +5,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import { ChevronDown, ChevronRight, Play, Settings } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTurns } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
 import { oneLineText, shortWhen, staleWords, waitText } from './format';
@@ -22,6 +22,7 @@ import { DismissButton, RecoverActions, useBoardOn } from './RecoverBits';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { sendQuiet, useOutboxOp } from './sendOp';
 import { DraftPanel } from './LaterBits';
+import { TidyPanel } from './Tidy';
 import { ProjectOps } from './ProjectOps';
 import { BoardRail } from './BoardRail';
 import { ProcessStream } from './Waterfall';
@@ -543,6 +544,7 @@ function firstAsk(a: Asks, qBy: Map<string, QuestionView>, snap: SnapshotRespons
   const proj = (t: SnapshotTopic): SnapshotProject | undefined => snap.projects.find((x: SnapshotProject) => x.key === t.project_key);
   const name = (t: SnapshotTopic): string => (t.kind === 'topic' ? tno(t) || t.title : whoName(t, proj(t)));
   if (a.waiting[0]) return `${name(a.waiting[0])}：${qBy.get(a.waiting[0].key)?.questions[0]?.question ?? a.waiting[0].title}`;
+  if (a.proposals[0]) return `整理专项：${a.proposals[0].headline}`;
   if (a.stopped[0]) return `${name(a.stopped[0])}：${a.stopped[0].latest_failure ? splitTitle(a.stopped[0].latest_failure.title)[0] : '上一轮没做完'}`;
   if (a.projects[0]) return `${a.projects[0].title}：${haltWords(a.projects[0])}`;
   if (a.stuck[0]) return `${name(a.stuck[0])}：可能卡住了`;
@@ -557,6 +559,7 @@ const Board: React.FC = () => {
   // 同步时刻单独订阅（lib/syncMeta.ts）：Covey 每推一批它就变，不再带着整份快照换新
   const syncedAtIso: string | null = useSyncedAt();
   const { data: st } = useStats();
+  const { data: tidy } = useTidy();
   const pend = usePending();
   const upMark: string = useUpgradeMark();
   const now: number = useTick(30000);
@@ -570,8 +573,8 @@ const Board: React.FC = () => {
     const qKeys: Set<string> = openQuestionKeys(snap);
     const qBy: Map<string, QuestionView> = openQuestionMap(snap);
     const projectMap = new Map<string, SnapshotProject>(snap.projects.map((p: SnapshotProject) => [p.key, p]));
-    // 与消息大厅和底部两标签共用同一套去重与计数口径（mobileLobby.ts）
-    const mc = computeMobileBoardCounts(snap, now, live);
+    // 与消息大厅和底部两标签共用同一套去重与计数口径（mobileLobby.ts），整理专项待定提议计入等你
+    const mc = computeMobileBoardCounts(snap, now, live, tidy);
     const a: Asks = mc.asks;
     const unread: SnapshotTopic[] = mc.unread;
     const running: SnapshotTopic[] = mc.running;
@@ -600,7 +603,7 @@ const Board: React.FC = () => {
       idleCount,
       sig: boardLayoutSignature(a, unread, running),
     };
-  }, [snap, now, live]);
+  }, [snap, now, live, tidy]);
   const gated = useBoardSwitchGate(computed, computed?.sig ?? '');
   if (!gated) return null;
   const { snap: viewSnap, topics, qKeys, qBy, projectMap, a, running, unread, queuedCount, doneCount, cancelledCount, idleCount } = gated;
@@ -715,6 +718,7 @@ const Board: React.FC = () => {
           </div>
         </section>
       ) : null}
+      <TidyPanel />
       <DraftPanel topics={topics} />
       {unread.length > 0 ? (
         <section className="m-bsec" aria-label="有结果没看" data-testid="board-result-section">
@@ -750,6 +754,7 @@ const Board: React.FC = () => {
           {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={viewSnap} />)}
         </div>
       ) : null}
+      <TidyPanel />
       <DraftPanel topics={topics} />
       {unread.length ? (
         <>

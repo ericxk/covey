@@ -222,7 +222,7 @@
     right: var(--sp-2);
     bottom: 0;
     height: 0;
-    border-bottom: 1px dashed var(--accent);
+    border-bottom: 1px dashed var(--accent-t);
     pointer-events: none;
   }
 
@@ -713,7 +713,7 @@
     margin-left: auto;
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
-    color: var(--accent);
+    color: var(--accent-t);
     text-decoration: none;
     flex-shrink: 0;
   }
@@ -789,7 +789,7 @@
     border: 0;
     border-radius: var(--r-sm);
     background: var(--bg-subtle);
-    color: var(--accent);
+    color: var(--accent-t);
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
     cursor: pointer;
@@ -1140,7 +1140,7 @@
   /* ---------------- 排队虚线气泡（全引擎支持编辑与撤回） ---------------- */
   .cv:not(.m) .qb-bubble {
     border: 0;
-    border-left: 2px dashed var(--accent);
+    border-left: 2px dashed var(--accent-t);
     border-radius: 0 var(--r-lg) var(--r-lg) 0;
     background: var(--bg-subtle);
     box-shadow: none;

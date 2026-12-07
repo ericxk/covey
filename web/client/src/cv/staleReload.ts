@@ -6,8 +6,7 @@ import { useEffect } from 'react';
 import { toast } from 'sonner';
 import { flushDrafts } from '@client/src/lib/conv-store';
 import { useStale } from '../data/webBuild';
-
-const TOAST_ID = 'covey-web-stale';
+import { buildStaleToastOptions, STALE_TOAST_ID } from './toastConfig';
 
 function reload(): void {
   flushDrafts();
@@ -22,12 +21,9 @@ export function useStaleReload(): void {
       reload();
       return undefined;
     }
-    toast('网页有新版本', {
-      id: TOAST_ID,
-      description: '这一页还是旧的：切到别处再回来会自动换成新版，草稿不丢',
-      duration: Infinity,
-      action: { label: '现在刷新', onClick: reload },
-    });
+    toast('网页有新版本', buildStaleToastOptions(reload, () => {
+      toast.dismiss(STALE_TOAST_ID);
+    }));
     const onHide = (): void => {
       if (document.visibilityState === 'hidden') reload();
     };

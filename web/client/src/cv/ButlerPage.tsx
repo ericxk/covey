@@ -35,22 +35,22 @@ const ButlerPage: React.FC = () => {
       const tn = toneOf(t);
       return (
         <>
-          <span>大厅管家</span>
+          <span className="short">大厅管家</span>
           <span className="m-conv-sub-sep">·</span>
-          <span className={`m-st-word short tone-${tn}`}>{toneWord(tn)}</span>
+          <span className={`m-conv-sub-txt tone-${tn}`}>{toneWord(tn)}</span>
         </>
       );
     }
     if (activeLeads > 0) {
       return (
         <>
-          <span>大厅管家</span>
+          <span className="short">大厅管家</span>
           <span className="m-conv-sub-sep">·</span>
-          <span className="m-st-word short tone-running">{activeLeads} 位负责人在做</span>
+          <span className="m-conv-sub-txt tone-running">{activeLeads} 位负责人在做</span>
         </>
       );
     }
-    return <span>大厅管家</span>;
+    return <span className="short">大厅管家</span>;
   }, [desktop, t, busy, activeLeads]);
   const butlerShortModel: string = t ? shortModelLabel(t.model_name || engineText(t)) : '';
   const hasMoreMenu: boolean = Boolean(t?.session || flags.newTopic || flags.copyLink);

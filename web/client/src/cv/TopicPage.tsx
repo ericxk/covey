@@ -1,4 +1,5 @@
-import React, { startTransition, useEffect, useMemo, useState } from 'react';
+import React, { startTransition, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
@@ -33,7 +34,20 @@ import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './ac
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
 import { moveTopicToProject, RenameInput, TitleEdit } from './TitleEdit';
 import { byMember, groupLine, isLeftGroup, readonlyWords, starterWords, topicAllows } from './groups';
-import { scrollPaneToQuestion, scrollPaneToRecover, usePaneFocused, usePaneLocation, usePaneNavigate, usePaneRootRef } from './PaneContext';
+import { usePaneActive } from '@client/src/lib/keepAlive';
+import {
+  PaneRedirect,
+  scrollPaneToQuestion,
+  scrollPaneToRecover,
+  setTopicPaneActions,
+  usePaneFocused,
+  usePaneId,
+  usePaneInSplit,
+  usePaneLocation,
+  usePaneNavigate,
+  usePaneRootRef,
+} from './PaneContext';
+import { portalRoot } from './useFloatingPop';
 import { scrollBehavior } from './scrollMotion';
 import { ArchiveFetch, fetchWanted } from './ArchiveFetch';
 import { MemoryList, useV43TopicEntries } from './MemoryList';
@@ -153,7 +167,7 @@ const TopicHead: React.FC<{
           <span className="m-conv-sub-sep">·</span>
         </>
       ) : null}
-      <span className={`m-st-word short tone-${tn}`} data-testid="mobile-topic-status">{mobileStepLabel}</span>
+      <span className={`m-conv-sub-txt tone-${tn}`} data-testid="mobile-topic-status">{mobileStepLabel}</span>
     </>
   );
   const closeMore = (): void => {
@@ -411,7 +425,11 @@ const TopicHead: React.FC<{
 
 const TopicPage: React.FC = () => {
   const loc = usePaneLocation();
+  const paneId: string = usePaneId();
+  const inSplit: boolean = usePaneInSplit();
+  const paneActive: boolean = usePaneActive();
   const paneFocused: boolean = usePaneFocused();
+  const paneRoot = usePaneRootRef();
   const key: string = topicKeyOf(loc.pathname);
   // 768–1023 的电脑外壳没有右栏：进度和总览照手机放在对话最上面（T1253）
   const wide: boolean = useIsWide();
@@ -451,7 +469,7 @@ const TopicPage: React.FC = () => {
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   }, [drawerOpen, paneFocused]);
-  const qKeys: Set<string> = openQuestionKeys(snap);
+  const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
   const missingTopic: boolean = shouldTreatTopicMissing({
@@ -483,6 +501,45 @@ const TopicPage: React.FC = () => {
   const drawerCount: string = t?.progress?.plan_total
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
     : '';
+  const openDrawer = useCallback((): void => setDrawerOpen(true), []);
+  const triggerInvite = useCallback((): void => setInviteSignal((n: number) => n + 1), []);
+  const splitHeadAction: HeadAction | null = useMemo(() => {
+    if (!t) return null;
+    const tn: ToneKey = resolveTopicHeadTone({
+      topic: t,
+      baseTone: selectTopicView(t, { qKeys, live: snapLive }).tone,
+      turnsReady,
+      running,
+      failed,
+      pressing: selectStopPressing(t),
+      lastStatus: last?.status,
+      snapLive,
+      qKeys,
+    });
+    const act: HeadAction | null = headAction(tn);
+    return act && topicAllows(t, act.target === 'question' ? 'answer' : 'recover') ? act : null;
+  }, [t, qKeys, snapLive, turnsReady, running, failed, last?.status]);
+  const splitHeadTargetRef = useRef<HeadAction['target'] | null>(null);
+  splitHeadTargetRef.current = splitHeadAction?.target ?? null;
+  const runSplitHeadAction = useCallback((): void => {
+    if (splitHeadTargetRef.current === 'question') scrollPaneToQuestion(paneRoot.current);
+    else if (splitHeadTargetRef.current) scrollPaneToRecover(paneRoot.current);
+  }, [paneRoot]);
+  useEffect(() => {
+    if (!inSplit || !paneActive || !key || !t) {
+      setTopicPaneActions(paneId, null);
+      return undefined;
+    }
+    setTopicPaneActions(paneId, {
+      topicKey: key,
+      drawerCount,
+      headActionLabel: splitHeadAction?.label ?? null,
+      openDrawer,
+      onInvite: triggerInvite,
+      runHeadAction: splitHeadAction ? runSplitHeadAction : null,
+    });
+    return () => setTopicPaneActions(paneId, null);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
@@ -496,15 +553,15 @@ const TopicPage: React.FC = () => {
       </div>
     );
   }
-  // 线上快照与轮次接口均确认话题已不存在：清理失效记录并回到看板，避免手机冷启恢复时陷入错误死循环
+  // 线上快照与轮次接口均确认话题已不存在：清理失效记录并回到看板；分屏态隔离在当前窗格内重定向，不劫持聚焦格
   if (missingTopic) {
-    return <Navigate to="/" replace />;
+    return inSplit ? <PaneRedirect to="/" replace /> : <Navigate to="/" replace />;
   }
   return (
     <div className="a-topic">
       <div className="a-center">
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
-        <TopicHead t={t} qKeys={qKeys} workspace={workspace} turns={turns} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={() => setDrawerOpen(true)} onInvite={() => setInviteSignal((n: number) => n + 1)} />
+        <TopicHead t={t} qKeys={qKeys} workspace={workspace} turns={turns} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={openDrawer} onInvite={triggerInvite} />
         <Conversation
           key={key}
           topicKey={key}
@@ -527,19 +584,22 @@ const TopicPage: React.FC = () => {
           tail={desktop && !wide ? <MobileTopicMemory topicKey={key} /> : undefined}
         />
       </div>
-      {desktop && drawerOpen ? (
-        <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
-          <div className="tdr-drawer" role="dialog" aria-label="进度与产物" data-testid="topic-drawer">
-            <div className="tdr-head">
-              <b>进度与产物</b>
-              <button type="button" className="tdr-close" aria-label="关闭抽屉" onClick={() => setDrawerOpen(false)}>
-                <X aria-hidden="true" />
-              </button>
-            </div>
-            <ProgressRail topicKey={key} />
-          </div>
-        </div>
-      ) : null}
+      {desktop && drawerOpen
+        ? createPortal(
+            <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
+              <div className="tdr-drawer" role="dialog" aria-label="进度与产物" data-testid="topic-drawer">
+                <div className="tdr-head">
+                  <b>进度与产物</b>
+                  <button type="button" className="tdr-close" aria-label="关闭抽屉" onClick={() => setDrawerOpen(false)}>
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+                <ProgressRail topicKey={key} />
+              </div>
+            </div>,
+            portalRoot(),
+          )
+        : null}
       {!desktop ? (
         <Sheet open={drawerOpen} onClose={() => setDrawerOpen(false)} title="进度与产物">
           <ProgressRail topicKey={key} />

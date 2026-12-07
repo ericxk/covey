@@ -116,8 +116,7 @@
     --input-placeholder: #787368;
     --read: var(--lk-read);
 
-    /* 品牌与主按钮 */
-    --accent: #68A2FF;
+    /* 品牌与主按钮（不覆写 shadcn 中性 --accent，避免骨架屏与排版代码块变蓝） */
     --accent-soft: rgba(104, 162, 255, 0.16);
     --a1: #68A2FF;
     --a2: #68A2FF;
@@ -312,8 +311,7 @@
     --input-placeholder: #8A8478;
     --read: #22201C;
 
-    /* 品牌与主按钮 */
-    --accent: #1F54C7;
+    /* 品牌与主按钮（不覆写 shadcn 中性 --accent，避免骨架屏与排版代码块变蓝） */
     --accent-soft: #EBF1FC;
     --a1: #1F54C7;
     --a2: #1F54C7;

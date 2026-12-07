@@ -15,38 +15,17 @@ import './collab.css';
 /** 没搜的时候“最近话题”列几个 */
 const RECENT = 12;
 
-/**
- * 大厅页头右侧的「成员 N」：点开有搜索框，分组列管家、各专项负责人、最近话题（头像、状态）；
- * 点一位就在输入框光标处插入一枚 @ 胶囊（交给 Conversation 的输入框）。N 是管家加没结束的专项的负责人。
- */
-export const MemberMenu: React.FC = () => {
+/** 成员搜索与分组列表正文（复用在页头 MemberMenu 与分屏窗格头「⋯」菜单内，按所在窗格 paneId 隔离插入 @） */
+export const MemberPickerBody: React.FC<{ onPicked?: () => void; autoFocus?: boolean }> = ({ onPicked, autoFocus = false }) => {
   const paneId: string = usePaneId();
-  const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
-  const [open, setOpen] = useState<boolean>(false);
   const [q, setQ] = useState<string>('');
-  const box = useRef<HTMLDivElement>(null);
-  const pop = useRef<HTMLDivElement>(null);
   const field = useRef<HTMLInputElement>(null);
   const list: Candidate[] = useMemo(() => candidates(snap), [snap]);
   const butler: string | null = snap?.butler_key ?? null;
-  const close = useCallback(() => {
-    setOpen(false);
-    setQ('');
-  }, []);
-  const popStyle = useFloatingPop({
-    open: open && desktop,
-    triggerRef: box,
-    popRef: pop,
-    width: 340,
-    estHeight: 420,
-    align: 'right',
-    enabled: desktop,
-    onClose: close,
-  });
   useEffect(() => {
-    if (open && desktop) field.current?.focus();
-  }, [open, desktop]);
+    if (autoFocus) field.current?.focus();
+  }, [autoFocus]);
   const people: Candidate[] = list.filter((c: Candidate) => c.role !== TOPIC);
   const shown: Candidate[] = q.trim() ? searchCandidates(list, q, 40) : [...people, ...list.filter((c: Candidate) => c.role === TOPIC).slice(0, RECENT)];
   const groups: { name: string; rows: Candidate[] }[] = [
@@ -57,10 +36,11 @@ export const MemberMenu: React.FC = () => {
   const pick = (c: Candidate): void => {
     const i = mentionInfo(c.key, snap, butler);
     requestMention({ key: c.key, kind: i.kind, label: i.label, ...(i.avatar ? { avatar: i.avatar } : {}), number: i.number ?? null }, paneId);
-    close();
+    setQ('');
+    onPicked?.();
   };
   if (!snap) return null;
-  const menuContent: React.ReactNode = (
+  return (
     <>
       <label className="mm-search">
         <Search />
@@ -82,6 +62,34 @@ export const MemberMenu: React.FC = () => {
       </div>
     </>
   );
+};
+
+/**
+ * 大厅页头右侧的「成员 N」：点开有搜索框，分组列管家、各专项负责人、最近话题（头像、状态）；
+ * 点一位就在输入框光标处插入一枚 @ 胶囊（交给 Conversation 的输入框）。N 是管家加没结束的专项的负责人。
+ */
+export const MemberMenu: React.FC = () => {
+  const desktop: boolean = useIsDesktop();
+  const { data: snap } = useSnapshot();
+  const [open, setOpen] = useState<boolean>(false);
+  const box = useRef<HTMLDivElement>(null);
+  const pop = useRef<HTMLDivElement>(null);
+  const list: Candidate[] = useMemo(() => candidates(snap), [snap]);
+  const close = useCallback(() => {
+    setOpen(false);
+  }, []);
+  const popStyle = useFloatingPop({
+    open: open && desktop,
+    triggerRef: box,
+    popRef: pop,
+    width: 340,
+    estHeight: 420,
+    align: 'right',
+    enabled: desktop,
+    onClose: close,
+  });
+  const people: Candidate[] = list.filter((c: Candidate) => c.role !== TOPIC);
+  if (!snap) return null;
   return (
     <div className="mm" ref={box}>
       <button
@@ -105,14 +113,14 @@ export const MemberMenu: React.FC = () => {
               data-testid="member-pop"
               style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 340, zIndex: 70, visibility: 'hidden' }}
             >
-              {menuContent}
+              <MemberPickerBody onPicked={close} autoFocus />
             </div>,
             portalRoot(),
           )
         : null}
       {!desktop ? (
         <Sheet open={open} onClose={close} title={`成员（${people.length}）`} className="mm-sheet">
-          {menuContent}
+          <MemberPickerBody onPicked={close} />
         </Sheet>
       ) : null}
     </div>

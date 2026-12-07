@@ -153,3 +153,24 @@ export const keyDir = (key: string, shift: boolean = false): 'up' | 'down' | nul
   if (key === 'ArrowDown' || key === 'PageDown' || key === 'End' || key === ' ') return 'down';
   return null;
 };
+
+/**
+ * 新消息到达或内容撑高时是否自动贴底跟随：
+ * 只要窗格已就位、当前处于在屏可见态（含分屏里的非聚焦可见窗格）且用户仍停在底部（follow），就继续贴底；
+ * 一旦用户往上翻阅历史（follow = false）或窗格被保活隐藏（paneActive = false），绝不强拉。
+ */
+export const shouldAutoFollowPull = (p: {
+  restored: boolean;
+  follow: boolean;
+  paneActive: boolean;
+}): boolean => p.restored && p.follow && p.paneActive;
+
+/**
+ * 是否推进未读游标与自动标记已读：
+ * 仅当页面前台可见、窗格在屏可见且为当前聚焦窗格时才推进，非聚焦分屏跟随新输出也不偷标已读。
+ */
+export const shouldAdvanceReadCursor = (p: {
+  pageVisible: boolean;
+  paneActive: boolean;
+  paneFocused: boolean;
+}): boolean => p.pageVisible && p.paneActive && p.paneFocused;

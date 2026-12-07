@@ -1,10 +1,11 @@
 /* 超过 30 天的话题（数据约定 v68）：网页上不常驻，搜索里点了带 ?fetch=1 进话题页，这里发一次 topic_fetch 请 Covey 取回，
  * 取回后留 7 天；等快照里有了它，话题页照常画、地址去掉 fetch。 */
 import React, { useEffect, useState } from 'react';
-import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { History } from 'lucide-react';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
+import { usePaneLocation, usePaneNavigate } from './PaneContext';
 import { sendOp, type OpResult } from './sendOp';
 import { canDo } from './webOps';
 import './search.css';
@@ -12,12 +13,15 @@ import './search.css';
 /** 这一页开着时已经发过的（StrictMode 下 effect 跑两遍也只发一次） */
 const asked = new Set<string>();
 
+/** 当前会话中正在向后端取回的归档话题 key（供分屏与顶签保活裁剪豁免） */
+export const getFetchingTopicKeys = (): ReadonlySet<string> => asked;
+
 export const fetchWanted = (search: string): boolean => new URLSearchParams(search).get('fetch') === '1';
 
 export const ArchiveFetch: React.FC<{ topicKey: string; here: boolean }> = ({ topicKey, here }) => {
   const qc = useQueryClient();
-  const nav = useNavigate();
-  const loc = useLocation();
+  const nav = usePaneNavigate();
+  const loc = usePaneLocation();
   const ops = useWebOps();
   const able: boolean = canDo(ops, 'topic_fetch');
   const [result, setResult] = useState<OpResult | null>(null);
