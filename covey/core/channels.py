@@ -138,6 +138,7 @@ class CanonicalInboundEvent:
     attachments: tuple[AttachmentRef, ...] = ()
     unsupported_media: tuple[str, ...] = ()
     timestamp: float = 0.0
+    space_mode: Literal["shared", "isolated"] = "shared"
 
     @property
     def reply_target(self) -> ChannelTarget:

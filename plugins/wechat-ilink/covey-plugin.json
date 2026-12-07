@@ -1,0 +1,125 @@
+{
+  "manifest_version": 1,
+  "id": "wechat-ilink",
+  "name": "微信官方 1v1 机器人",
+  "version": "1.0.0",
+  "description": "通过腾讯官方 iLink 3.0 协议在个人微信中与 Covey 1v1 对话，支持扫码与 6 位 PIN 绑定、图文文件加密收发与 24 小时回复窗保护。",
+  "publisher": "Covey",
+  "homepage": "https://github.com/ericxk/covey",
+  "license": "MIT",
+  "official_protocol": true,
+  "risk_notice": "",
+  "engines": {
+    "covey": ">=1.0.0",
+    "plugin_protocol": 1
+  },
+  "runtime": {
+    "kind": "python_venv",
+    "entry": ["python", "-I", "plugin_main.py"],
+    "python_requires": ">=3.10",
+    "requirements": "requirements.txt",
+    "activation": "on_startup",
+    "idle_timeout_seconds": 600,
+    "ready_timeout_seconds": 30,
+    "rpc_timeout_seconds": 60
+  },
+  "contributes": {
+    "connector": {
+      "id": "wechat-ilink",
+      "capabilities": ["status", "auth"],
+      "connection_provider": "wechat_ilink",
+      "read_tools": [],
+      "write_actions": []
+    },
+    "channel": {
+      "id": "wechat",
+      "display_name": "微信 1v1",
+      "connection_provider": "wechat_ilink",
+      "capabilities": {
+        "direct_chat": true,
+        "format": "plain",
+        "max_text": 3500,
+        "max_text_chars": 3500,
+        "asks": "text",
+        "rich_cards": false,
+        "cardkit_stream": false,
+        "threads": false,
+        "reactions": false,
+        "pins": false,
+        "menus": false,
+        "typing": true,
+        "edit_message": false,
+        "recall": false,
+        "images_in": true,
+        "files_in": true,
+        "voice_in": true,
+        "images_out": true,
+        "files_out": true,
+        "supports_group": false,
+        "reply_window_hours": 24,
+        "24h_window": true
+      },
+      "yields": []
+    }
+  },
+  "auth": {
+    "connection_provider": "wechat_ilink",
+    "mode": "multi_step",
+    "supported_steps": ["qr", "scanned", "pin", "external_verify"],
+    "requires_login_after_install": true
+  },
+  "configuration": {
+    "type": "object",
+    "title": "微信 1v1 机器人配置",
+    "additionalProperties": false,
+    "properties": {
+      "space_mode": {
+        "type": "string",
+        "title": "对话空间归属",
+        "description": "默认与网页/飞书共享同一个主逻辑空间（共用管家、话题与记忆）；切换为独立空间则单独隔离会话。",
+        "default": "shared",
+        "oneOf": [
+          {"const": "shared", "title": "共享主逻辑空间（推荐）"},
+          {"const": "isolated", "title": "独立对话空间"}
+        ]
+      },
+      "send_typing": {
+        "type": "boolean",
+        "title": "发送“对方正在输入…”状态",
+        "description": "任务处理期间每 5 秒发送输入态脉冲，回复结束后自动取消。",
+        "default": true
+      },
+      "max_text_chars": {
+        "type": "integer",
+        "title": "单条消息分片字数上限",
+        "description": "长回复按此上限做代码块安全分段后依次发送（建议保持 3500）。",
+        "default": 3500,
+        "minimum": 1000,
+        "maximum": 4000
+      },
+      "receive_voice_transcript": {
+        "type": "boolean",
+        "title": "自动接收微信语音转写",
+        "description": "收到微信语音消息时，直接使用微信服务端返回的文字转写作为输入内容。",
+        "default": true
+      }
+    }
+  },
+  "secrets": [],
+  "settings_check": {
+    "enabled": true,
+    "timeout_seconds": 10
+  },
+  "permissions": {
+    "network_hosts": ["*.weixin.qq.com", "weixin110.qq.com"],
+    "local_data": true,
+    "connections": ["wechat_ilink"],
+    "write_confirmation": "confirm_external",
+    "risk_level": "low",
+    "summary": [
+      "仅向腾讯官方 *.weixin.qq.com 与 weixin110.qq.com 发起 HTTPS 请求（禁用自动重定向）",
+      "在本机密封凭据仓保存微信机器人登录令牌，不写入明文配置",
+      "作为 1v1 私聊消息渠道收发消息与加密图文文件，并在本地缓存近期 1000 条消息摘要用于还原引用"
+    ]
+  }
+}

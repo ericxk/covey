@@ -209,6 +209,8 @@ def parse_inbound_event(
 
     ts_raw = params.get("timestamp", 0.0)
     timestamp = float(ts_raw) if isinstance(ts_raw, (int, float)) and not isinstance(ts_raw, bool) else 0.0
+    raw_space_mode = str(params.get("space_mode", "shared") or "shared").strip().lower()
+    space_mode = "isolated" if raw_space_mode == "isolated" else "shared"
 
     return CanonicalInboundEvent(
         channel=slug,
@@ -230,6 +232,7 @@ def parse_inbound_event(
         attachments=_parse_attachments(params.get("attachments")),
         unsupported_media=unsupported,
         timestamp=timestamp,
+        space_mode=space_mode,  # type: ignore[arg-type]
     )
 
 

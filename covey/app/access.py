@@ -350,7 +350,7 @@ class Access:
         chat = str(chat_id or '')
         if not chat:
             return False
-        return chat in {c for c in (self.owner_space(), self.feishu_owner_chat()) if c}
+        return chat in self._owner_private_chats(include_accounts=False)
 
     def saved(self, name) -> dict:
         """The state directory's small file ``name`` (owner-chat.json, owner-chats.json) as read last, read again only when its
@@ -446,11 +446,23 @@ class Access:
             return ''
         return self.spaces.notify_space or self.feishu_owner_chat()
 
+    def _owner_private_chats(self, include_accounts: bool = True) -> set[str]:
+        candidates = [self.owner_space(), self.feishu_owner_chat()]
+        if include_accounts:
+            candidates.extend(self.account_chats().values())
+        chats = {c for c in candidates if c}
+        explicit = owner_identity.parse_identity(self.saved(OWNER_IDENTITY))
+        if explicit is not None:
+            for ch, chat_id in explicit.channel_chats:
+                if ch not in (FEISHU, WEB) and chat_id and self.channel_enabled(ch):
+                    chats.add(chat_id)
+        return chats
+
     def space_of(self, chat_id) -> str:
         """The space ``chat_id`` is (core/spaces.py KINDS; '' unbound): the settings' personal groups, the proxy's
         groups, the owner's primary space or private chat, an active group."""
         chat_id = str(chat_id or '')
-        private_chats = {c for c in (self.owner_space(), self.feishu_owner_chat(), *self.account_chats().values()) if c}
+        private_chats = self._owner_private_chats()
         return spaces.space_of(self.spaces, chat_id,
                                private=bool(chat_id) and chat_id in private_chats,
                                proxy=self.proxy_chat(chat_id), active=self.active(chat_id))
@@ -529,7 +541,7 @@ class Access:
             return False
         if chat_id in self.spaces.personal_groups:
             return group is not False
-        private_chats = {c for c in (self.owner_space(), self.feishu_owner_chat(), *self.account_chats().values()) if c}
+        private_chats = self._owner_private_chats()
         return group is not True and chat_id in private_chats
 
     def remember_owner_chat(self, chat_id) -> None:

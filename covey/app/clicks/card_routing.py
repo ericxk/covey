@@ -487,6 +487,50 @@ class CardRouting:
         )
         self._send_plain_reply(event, msg, decision.action)
 
+    def _enrich_plain_text(self, state_dir, event: CanonicalInboundEvent, base_text: str, include_quote: bool) -> str:
+        """Merge non-topic quoted text, staged attachments, and unsupported-media notes into inbound text."""
+        parts: list[str] = []
+        if include_quote and event.quoted_text.strip():
+            parts.append(f"[引用消息]\n{event.quoted_text.strip()}")
+        if base_text.strip():
+            parts.append(base_text.strip())
+        if event.unsupported_media:
+            parts.append("未完整支持的媒体：" + "、".join(event.unsupported_media))
+        body = "\n\n".join(parts)
+        if not event.attachments or state_dir is None:
+            return body
+        from pathlib import Path
+        import shutil
+        from covey.core import attachments as core_attachments
+        from covey.core.state import ensure_private_dir
+
+        media_dir = Path(state_dir) / "incoming_media"
+        ensure_private_dir(media_dir)
+        staged: list[Any] = []
+        for idx, item in enumerate(event.attachments, 1):
+            src = Path(item.path) if item.path else None
+            if src is None or src.is_symlink() or not src.is_file():
+                continue
+            safe_name = Path(item.name or src.name).name.replace("/", "_")
+            dst = media_dir / f"{event.channel}_{event.message_id}_{idx}_{safe_name}"
+            try:
+                shutil.copy2(src, dst)
+                dst.chmod(0o600)
+            except OSError as exc:
+                self.runtime.log(f"plain attachment stage failed channel={event.channel}: {type(exc).__name__}")
+                continue
+            staged.append(
+                core_attachments.ListedAttachment(
+                    "image" if item.kind == "image" else "file",
+                    safe_name,
+                    str(dst.resolve()),
+                )
+            )
+        if not staged:
+            return body
+        block = "\n".join(core_attachments.attachment_block(staged))
+        return f"{body}\n\n{block}" if body else block
+
     def _handle_plain_topic_message(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
         resolved = self._resolve_topic_target(ctx, decision.topic_label)
         if resolved is None:
@@ -495,6 +539,7 @@ class CardRouting:
         app, target_ctx, meta = resolved
         topic_chat = str(meta.get('chat_id') or event.chat_id)
         target_ctx = self._channel_ctx(target_ctx, event)
+        enriched = self._enrich_plain_text(ctx.state_dir, event, decision.text, include_quote=False)
         synthetic = {
             'chat_id': topic_chat,
             'sender_id': event.actor_id,
@@ -502,20 +547,26 @@ class CardRouting:
             'event_id': event.event_id,
             'chat_type': event.chat_type,
             'message_type': 'text',
-            'content': json.dumps({'text': decision.text}, ensure_ascii=False),
+            'content': json.dumps({'text': enriched}, ensure_ascii=False),
         }
         app.handle_event(synthetic, target_ctx, fetch_message_details=False, routed=True)
 
     def _handle_plain_butler(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
         ch_ctx = self._channel_ctx(ctx, event)
+        logical_chat = event.chat_id
+        if event.space_mode == 'shared':
+            shared_space = self.runtime.access.owner_space()
+            if shared_space:
+                logical_chat = shared_space
+        enriched = self._enrich_plain_text(ctx.state_dir, event, decision.text, include_quote=True)
         synthetic = {
-            'chat_id': event.chat_id,
+            'chat_id': logical_chat,
             'sender_id': event.actor_id,
             'message_id': event.message_id,
             'event_id': event.event_id,
             'chat_type': event.chat_type,
             'message_type': 'text',
-            'content': json.dumps({'text': decision.text}, ensure_ascii=False),
+            'content': json.dumps({'text': enriched}, ensure_ascii=False),
         }
         if self.butler.handle_event(ch_ctx, synthetic, True):
             return

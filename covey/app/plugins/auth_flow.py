@@ -18,7 +18,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from covey.app.plugins.supervisor import PluginSupervisor
-from covey.core import plugin_manifest, plugin_secrets, plugin_store, qr
+from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_secrets, plugin_store, qr
 from covey.core.state import utc_now_iso
 
 LOG = logging.getLogger(__name__)
@@ -460,6 +460,23 @@ class AuthFlowManager:
                 account_id=account_id,
                 display_name=display_name,
             )
+            channel_meta = manifest.contributes().get("channel")
+            if self.paths.state_dir is not None and self.paths.state_dir.is_dir() and isinstance(channel_meta, dict) and account_id:
+                ch_slug = str(channel_meta.get("id") or session.plugin_id).strip()
+                if ch_slug:
+                    try:
+                        existing_id = owner_identity.read_identity(self.paths.state_dir)
+                        bound_chat = channel_ids.make_chat_id(ch_slug, account_id, account_id)
+                        owner_identity.bind_channel_actor(
+                            self.paths.state_dir,
+                            ch_slug,
+                            actor_id=account_id,
+                            chat_id=bound_chat,
+                            default_owner_id=existing_id.owner_id if existing_id is not None else channel_ids.LOCAL_OWNER_ACTOR,
+                            default_space=(existing_id.primary_space if existing_id is not None and existing_id.primary_space else channel_ids.WEB_OWNER_SPACE),
+                        )
+                    except (OSError, ValueError) as exc:
+                        LOG.warning("failed binding channel actor %s/%s: %s", ch_slug, account_id, exc)
             with self._lock:
                 session.state = "succeeded"
                 session.qr_matrix = None

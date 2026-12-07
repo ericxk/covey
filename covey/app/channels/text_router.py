@@ -465,7 +465,17 @@ class TextInteractionRouter:
 
         text = str(event.text or "").strip()
         if not text:
-            return RouteDecision(action="ignored")
+            if not (event.attachments or event.quoted_text or event.unsupported_media):
+                return RouteDecision(action="ignored")
+            quoted_topic = _QUOTED_TOPIC_RE.search(str(event.quoted_text or ""))
+            if quoted_topic:
+                label = (quoted_topic.group(1) or quoted_topic.group(2) or "").upper()
+                return RouteDecision(
+                    action="topic_message",
+                    topic_label=label,
+                    text="",
+                )
+            return RouteDecision(action="butler", text="")
 
         # Explicit stop always preempts pending prompts so the owner can halt a running task immediately.
         stop_match = _STOP_RE.fullmatch(text)
