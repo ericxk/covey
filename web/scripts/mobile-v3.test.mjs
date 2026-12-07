@@ -2,8 +2,8 @@
 // 跑：npm run test:mobile-v3
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { readdirSync, readFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { buildMobileLobby, computeMobileBoardCounts, shortModelLabel } from '../client/src/cv/mobileLobby.ts';
 import { asks } from '../client/src/cv/projectData.ts';
@@ -14,6 +14,16 @@ import postcss from 'postcss';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const readCv = (rel) => readFileSync(join(CV, rel), 'utf8');
+
+function listCvCss(dir) {
+  const out = [];
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listCvCss(full));
+    else if (entry.name.endsWith('.css')) out.push(relative(CV, full));
+  }
+  return out.sort();
+}
 
 const NOW = 1_760_000_000;
 
@@ -198,8 +208,10 @@ test('tokens.css 与 shadcn 中性 --accent 零冲突（#21）：骨架屏保持
   assert.equal(shadcnAccent[':root'], '#2A2823', '深色 shadcn --accent 保持暖石中性灰');
   assert.equal(shadcnAccent['html[data-theme="light"],\n  .cv.light'] ?? Object.values(shadcnAccent).find((v) => v === '#E6E2D9'), '#E6E2D9', '浅色 shadcn --accent 保持暖石中性灰');
 
-  for (const rel of ['desktop-v3.css', 'm/mobile-v3.css', 'm/conversation.css']) {
+  const cssFiles = listCvCss(CV);
+  assert.ok(cssFiles.length > 0, '应扫描到 cv 目录下的样式表');
+  for (const rel of cssFiles) {
     const css = readCv(rel);
-    assert.doesNotMatch(css, /var\(--accent\)/u, `${rel} 应使用 var(--accent-t) 而非 var(--accent)`);
+    assert.doesNotMatch(css, /var\(\s*--accent\s*(?:,|\))/u, `${rel} 应使用 var(--accent-t) 而非中性灰 var(--accent)`);
   }
 });

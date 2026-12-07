@@ -146,7 +146,7 @@
 
   .cv .st-selc .st-sel:hover:not(:disabled),
   .cv .st-pick:hover {
-    border-color: var(--accent);
+    border-color: var(--accent-t);
   }
 
   .cv .st-switch > i {
@@ -647,7 +647,7 @@
   }
 
   .cv:not(.m) .st-back:focus-visible {
-    outline: 2px solid var(--accent);
+    outline: 2px solid var(--accent-t);
     outline-offset: 1px;
   }
 

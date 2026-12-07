@@ -1432,8 +1432,9 @@ class PinnedSidebarTest(unittest.TestCase):
 
 class RenameTest(unittest.TestCase):
     """U35: renaming a topic or project in place: the title on the topic page turns into an input in place (Enter saves, Esc cancels,
-    blur saves, empty gives back its own title); sidebar rows support double-click, inline rename button, and right-click menu
-    (改名 on that row only, 置顶／取消置顶, 在新标签页打开 and 复制链接), and project rows support inline rename."""
+    blur saves, empty gives back its own title); desktop sidebar topic and project rows keep rename inside the right-click menu and the
+    row's more menu (no hover pencil button and no double-click rename; double-click promotes to a permanent work tab), alongside
+    置顶／取消置顶, 在新标签页打开 and 复制链接."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1448,16 +1449,28 @@ class RenameTest(unittest.TestCase):
                 self.assertIn(words, edit)
         self.assertIn("<TitleEdit t={t} />", self.read("TopicPage.tsx"))
         menu = self.read("SideMenu.tsx")
-        for words in (">改名</b>", "{pinned ? '取消置顶' : '置顶'}", "在新标签页打开", "复制链接", "renaming = m.rid"):
+        for words in (">改名</b>", 'data-testid="side-menu-topic-rename"', 'data-testid="side-menu-project-rename"',
+                      "{pinned ? '取消置顶' : '置顶'}", "在新标签页打开", "复制链接", "renaming = m.rid"):
             with self.subTest(words=words):
                 self.assertIn(words, menu)
         side = self.read("Sidebar.tsx")
-        self.assertIn("onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}", side)
-        self.assertIn("const editing: boolean = useRenaming(rid);", side)
-        for quick in ("isWorkTabPreview(tab)", "startRename(rid);", 'data-testid="side-rename-btn"',
-                      'data-testid="side-project-rename-btn"', "<ProjectRenameInput "):
-            with self.subTest(quick=quick):
-                self.assertIn(quick, side)
+        for present in (
+            "onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}",
+            'data-testid="side-topic-more-btn"',
+            "onRowMenu(t, e, rid, { anchor: e.currentTarget, triggerId: rid })",
+            "const editing: boolean = useRenaming(rid);",
+            "<RenameInput t={t} onDone={stopRename} />",
+            "onContextMenu={projectMenuOn && !editingProj ? (e: React.MouseEvent) => onProjectMenu(p, e, rid, { scoped, onToggleScope }) : undefined}",
+            'data-testid="side-project-more-btn"',
+            "onProjectMenu(p, e, rid, { scoped, onToggleScope, anchor: e.currentTarget, triggerId: rid })",
+            "<ProjectRenameInput p={p} onDone={stopRename} />",
+            "openWorkTabPermanent(tab);",
+        ):
+            with self.subTest(present=present):
+                self.assertIn(present, side)
+        for gone in ('data-testid="side-rename-btn"', 'data-testid="side-project-rename-btn"', "startRename("):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, side)
 
 
 class GroupTopicsTest(unittest.TestCase):
@@ -1481,7 +1494,7 @@ class GroupTopicsTest(unittest.TestCase):
         self.assertLess(projects, recent, "普通话题（最近）在活跃专项下面")
         self.assertLess(recent, groups, "折叠群聊在普通话题下面")
         self.assertIn('<span className="a-gav" aria-hidden="true">#</span>', side)
-        self.assertIn("&& !t.chat).sort(byRecent);", side, "群话题不进最近话题")
+        self.assertIn("(!t.project_key || !ids.has(t.project_key)) && !t.chat)", side, "群话题不进最近话题")
         self.assertIn("{byMember(t) ? <span className=\"a-tby\">", side)
         listing = self.read("topicsList.ts")
         self.assertIn("{ key: 'groups', label: '群聊' }", listing)

@@ -1665,7 +1665,7 @@
   }
 
   .cv .bo-tl .rtl-fold:focus-visible {
-    box-shadow: inset 0 0 0 1px var(--accent);
+    box-shadow: inset 0 0 0 1px var(--accent-t);
   }
 
   .cv .bo-tl .rtl-fold-ic {
@@ -1775,7 +1775,7 @@
   }
 
   .cv .bo-search:focus-within {
-    border-color: var(--accent);
+    border-color: var(--accent-t);
   }
 
   .cv .bo-search-ic {
