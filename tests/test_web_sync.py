@@ -2299,6 +2299,105 @@ class ExtrasTest(WebCase):
         else:
             self.assertIn("上限", final_413["message"])
 
+    def test_late_replay_steps_fetch_413_shrinks_and_recovers(self):
+        from covey.core.trace_store import save_trace
+
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        self.topic(status="running", lines=(("user", "跑大步骤轨迹"),))
+        job_key = f"k-{TOPIC[:4]}"
+        write_job(self.state, job_key, job_id=1413, status="done", timings={"backend_started": T0, "execution_finished": T0 + 20})
+        fat = {
+            f"f{i}": {"title": "执行命令", "detail": "核" * 500, "status": "done", "started": T0 + i, "ended": T0 + i + 0.5}
+            for i in range(400)
+        }
+        save_trace(self.state, job_key, {"steps": fat, "step_order": list(fat), "started_at": T0})
+        real_request = self.sync.client.request
+
+        def fail_ack_502(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                raise WebError("HTTP 502", status=502)
+            return real_request(method, path, body, **kw)
+
+        # 1. 首次 steps_fetch 回执遇 502 未送达，留在台账 done/未 acked；同批另有一条普通迟到回执也未 acked
+        self.web.op("steps_fetch", 1, "op-late-413", TOPIC, job_id="1413")
+        self.web.op("seen", 2, "op-late-seen", TOPIC)
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), mock.patch.object(self.sync.client, "request", side_effect=fail_ack_502):
+            self.sync.inbox_once()
+        self.assertEqual(self.sync.ledger.ops["op-late-413"]["state"], "done")
+        self.assertFalse(self.sync.ledger.ops["op-late-413"].get("acked"))
+        self.assertEqual(self.sync.ledger.ops["op-late-seen"]["state"], "done")
+        self.assertFalse(self.sync.ledger.ops["op-late-seen"].get("acked"))
+
+        # 2. 下一轮网关按 100 KB 上限拒收大包（HTTP 413）：迟到重放必须自动缩包并完成回执，不抛错也不拖累同批普通回执
+        ack_sizes = []
+
+        def limit_100k(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                size = len(json.dumps(body, ensure_ascii=False).encode("utf-8"))
+                ack_sizes.append(size)
+                if size > 100_000:
+                    raise WebError("HTTP 413", status=413)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=limit_100k):
+            self.sync.inbox_once()
+        self.assertTrue(self.sync.ledger.ops["op-late-seen"].get("acked"), "同批普通迟到操作应立即完成回执")
+        self.assertTrue(self.sync.ledger.ops["op-late-413"].get("acked"), "迟到重放 steps_fetch 遇 413 应缩包并完成回执")
+        self.assertGreaterEqual(len(ack_sizes), 3, "应先发普通回执，再对大步骤回执逐档缩包重传")
+        by_op = {a["op_id"]: a for a in self.web.acks}
+        self.assertEqual(by_op["op-late-seen"]["state"], "done")
+        shrunk_ack = by_op["op-late-413"]
+        self.assertEqual(shrunk_ack["state"], "done")
+        self.assertFalse(shrunk_ack["data"]["complete"])
+        self.assertLessEqual(len(json.dumps(shrunk_ack["data"], ensure_ascii=False).encode("utf-8")), 100_000)
+
+        # 3. 再次轮询不再重复重放已 acked 的大步骤回执
+        before_count = len(self.web.acks)
+        with mock.patch.object(self.sync.client, "request", side_effect=limit_100k):
+            self.sync.inbox_once()
+        self.assertEqual(len(self.web.acks), before_count)
+
+        # 4. 极端低上限（连 24 KiB 兜底包也 413）时，迟到重放应优雅降级为不带 data 的 failed 回执并标记 acked
+        self.web.op("steps_fetch", 3, "op-late-413-fail", TOPIC, job_id="1413")
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), mock.patch.object(self.sync.client, "request", side_effect=fail_ack_502):
+            self.sync.inbox_once()
+        self.assertFalse(self.sync.ledger.ops["op-late-413-fail"].get("acked"))
+
+        def reject_any_data_413(method, path, body=None, **kw):
+            if path == "/sync/ack" and any(r.get("data") for r in (body or {}).get("results", ())):
+                raise WebError("HTTP 413", status=413)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=reject_any_data_413):
+            self.sync.inbox_once()
+        self.assertTrue(self.sync.ledger.ops["op-late-413-fail"].get("acked"))
+        self.assertEqual(self.sync.ledger.ops["op-late-413-fail"]["state"], "failed")
+        failed_ack = self.web.acks[-1]
+        self.assertEqual((failed_ack["op_id"], failed_ack["state"]), ("op-late-413-fail", "failed"))
+        self.assertNotIn("data", failed_ack)
+        self.assertIn("上限", failed_ack["message"])
+
+        # 5. 新操作路径先 502、立即重试时遇 413，同样自动缩包收敛而非留到下一轮
+        self.web.op("steps_fetch", 4, "op-fresh-502-then-413", TOPIC, job_id="1413")
+        calls = {"n": 0}
+
+        def first_502_then_100k_413(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise WebError("HTTP 502", status=502)
+                if len(json.dumps(body, ensure_ascii=False).encode("utf-8")) > 100_000:
+                    raise WebError("HTTP 413", status=413)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), mock.patch.object(self.sync.client, "request", side_effect=first_502_then_100k_413):
+            self.sync.inbox_once()
+        self.assertTrue(self.sync.ledger.ops["op-fresh-502-then-413"].get("acked"))
+        fresh_ack = self.web.acks[-1]
+        self.assertEqual((fresh_ack["op_id"], fresh_ack["state"]), ("op-fresh-502-then-413", "done"))
+        self.assertFalse(fresh_ack["data"]["complete"])
+        self.assertLessEqual(len(json.dumps(fresh_ack["data"], ensure_ascii=False).encode("utf-8")), 100_000)
+
     def test_live_turn_carries_stable_job_id_and_single_running_per_topic(self):
         from covey.core import projects
         from covey.app.project import project_lead

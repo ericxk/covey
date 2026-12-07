@@ -1745,6 +1745,96 @@ test('负责人运行态协议：/api/room（含 ?project=）返回未过滤 las
   assert.deepEqual(afterDone.turns.filter((t) => t.status === 'running'), []);
 });
 
+test('大厅与专项首屏保底并入早开工在跑轮时，响应返回常规分页下界 floor 且按 before=floor 往回翻一轮不漏', async () => {
+  const cookie = approved.session;
+  const tBase = 1850000000;
+  const V = 1796510000000000;
+  const doneTurn = (key, topic, seq, at, extra = {}) => ({
+    type: 'turn',
+    key,
+    rev: `r-${key}`,
+    ver: V,
+    data: { topic_key: topic, seq, role: 'agent', status: 'done', body: key, started_at: at - 1, ended_at: at, ...extra },
+  });
+  // 1. 构造：专项负责人 3 小时前开工仍在跑，之后大厅和专项各写入多条新消息（中间段应完整落在第 2 页）
+  const liveStarted = tBase - 10800;
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: 'pFloor', rev: 'pr1', ver: V, data: { title: '分页专项', status: '在做', lead_topic_key: 'leadFloor', updated_at: tBase + 100 } },
+        { type: 'topic', key: 'leadFloor', rev: 'tr1', ver: V, data: { title: '分页专项 负责人', kind: 'lead', project_key: 'pFloor', state: '在做', last_seq: 10, updated_at: tBase + 100 } },
+        { type: 'topic', key: 'tFloor', rev: 'tr2', ver: V, data: { title: '分页子话题', kind: 'topic', project_key: 'pFloor', number: 88, state: '空闲', updated_at: tBase + 100 } },
+        {
+          type: 'turn',
+          key: 'leadFloor:1',
+          rev: 'lr1',
+          ver: V,
+          data: { topic_key: 'leadFloor', seq: 1, role: 'agent', status: 'running', job_id: '8801', body: '仍在运行', started_at: liveStarted },
+        },
+        // 专项历史第 2 页应取到的中间轮次（晚于 liveStarted、早于首屏）
+        doneTurn('leadFloor:2', 'leadFloor', 2, tBase + 10),
+        doneTurn('tFloor:1', 'tFloor', 1, tBase + 20, { relayed_at: tBase + 20 }),
+        // 专项首屏（limit=2）应取到的最新 2 条
+        doneTurn('leadFloor:3', 'leadFloor', 3, tBase + 30),
+        doneTurn('tFloor:2', 'tFloor', 2, tBase + 40, { relayed_at: tBase + 40 }),
+        // 大厅额外最新 4 条（limit=3 时，bk:9803..9801 进首屏，bk:9800 与 tFloor:2/leadFloor:3 进第 2 页）
+        doneTurn('bk:9800', 'bk', 9800, tBase + 50),
+        doneTurn('bk:9801', 'bk', 9801, tBase + 60),
+        doneTurn('bk:9802', 'bk', 9802, tBase + 70),
+        doneTurn('bk:9803', 'bk', 9803, tBase + 80),
+      ],
+    },
+  });
+
+  try {
+    // 2. 大厅首屏 limit=3：保底并入 leadFloor:1，但 floor 必须等于常规窗口最早一条 bk:9801 的时刻（tBase + 60）
+    const hall1 = await (await api('/api/room?limit=3', { cookie })).json();
+    assert.equal(hall1.has_more, true);
+    assert.ok(hall1.turns.some((t) => t.key === 'leadFloor:1' && t.status === 'running'), '首屏应保底并入早开工在跑负责人');
+    assert.deepEqual(hall1.turns.filter((t) => t.status !== 'running').map((t) => t.key), ['bk:9803', 'bk:9802', 'bk:9801']);
+    assert.equal(hall1.floor, tBase + 60, '大厅首屏 floor 不能被早开工的在跑负责人拉偏到 liveStarted');
+
+    // 按 floor 往回翻第 2 页：中间历史 bk:9800、tFloor:2、leadFloor:3 必须一轮不漏
+    const hall2 = await (await api(`/api/room?limit=3&before=${hall1.floor}`, { cookie })).json();
+    assert.deepEqual(hall2.turns.map((t) => t.key), ['bk:9800', 'tFloor:2', 'leadFloor:3']);
+    assert.equal(hall2.floor, tBase + 30);
+    assert.equal(hall2.has_more, true);
+
+    // 3. 专项页首屏 limit=2：保底并入 leadFloor:1，floor 等于常规窗口下界 tBase + 30
+    const proj1 = await (await api('/api/room?project=pFloor&limit=2', { cookie })).json();
+    assert.equal(proj1.has_more, true);
+    assert.ok(proj1.turns.some((t) => t.key === 'leadFloor:1' && t.status === 'running'), '专项首屏应保底并入早开工在跑负责人');
+    assert.deepEqual(proj1.turns.filter((t) => t.status !== 'running').map((t) => t.key), ['tFloor:2', 'leadFloor:3']);
+    assert.equal(proj1.floor, tBase + 30, '专项首屏 floor 不能被早开工的在跑负责人拉偏');
+
+    // 按 floor 往回翻第 2 页：中间历史 tFloor:1、leadFloor:2 一轮不漏
+    const proj2 = await (await api(`/api/room?project=pFloor&limit=2&before=${proj1.floor}`, { cookie })).json();
+    assert.deepEqual(proj2.turns.map((t) => t.key), ['tFloor:1', 'leadFloor:2']);
+    assert.equal(proj2.floor, tBase + 10);
+    assert.equal(proj2.has_more, true);
+
+    // 再翻第 3 页：衔接回 leadFloor:1 并到头
+    const proj3 = await (await api(`/api/room?project=pFloor&limit=2&before=${proj2.floor}`, { cookie })).json();
+    assert.deepEqual(proj3.turns.map((t) => t.key), ['leadFloor:1']);
+    assert.equal(proj3.floor, liveStarted);
+    assert.equal(proj3.has_more, false);
+  } finally {
+    // 收尾：清除在跑状态，避免影响后续测试
+    await open('upsert', {
+      method: 'POST',
+      key: SECOND_KEY,
+      body: {
+        items: [
+          { type: 'topic', key: 'leadFloor', rev: 'tr1-end', ver: V + 1, data: { title: '分页专项 负责人', kind: 'lead', project_key: 'pFloor', state: '做完', last_seq: 10, updated_at: tBase + 120 } },
+          { ...doneTurn('leadFloor:1', 'leadFloor', 1, liveStarted + 5, { job_id: '8801' }), ver: V + 1, rev: 'lr1-end' },
+        ],
+      },
+    });
+  }
+});
+
 test('超 64 KiB 正文截断：按 UTF-8 字符边界切分零 U+FFFD 乱码，并温和补闭未闭合代码围栏', async () => {
   const cookie = approved.session;
   const nowS = Math.floor(Date.now() / 1000);

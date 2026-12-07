@@ -260,3 +260,55 @@ test('v76 轮次与大厅单调 ver 防旧覆新、墓碑删除与首屏轻快�
   assert.deepEqual(hydrated.gist, full.gist);
   assert.equal(P.withTurnsConfig(hydrated, full), hydrated, '已完整时保持原对象引用不变');
 });
+
+test('首屏保底并入更早开工的在跑轮时，往上翻起点不被拉偏：服务端带 floor 优先采用，旧服务端无 floor 跳过在跑代理轮兜底', () => {
+  const room = (ts, extra = {}) => ({ butler_key: 'b', turns: ts, outbox: [], cursor: null, ...extra });
+  const now = 1765000000;
+  const page1 = Array.from({ length: 10 }, (_, i) => turn(100 + i, {
+    topic_key: 'b',
+    started_at: now - 400 + i * 40,
+    ended_at: now - 400 + i * 40 + 5,
+  }));
+  const pageMin = Math.min(...page1.map((t) => P.turnAt(t)));
+  const earlyLive = {
+    key: 'lead:7',
+    topic_key: 'lead',
+    seq: 7,
+    role: 'agent',
+    status: 'running',
+    body: '还在跑',
+    started_at: now - 3 * 3600,
+    ended_at: 0,
+    artifacts: [],
+    job_id: '77',
+  };
+
+  // 1. 新服务端首屏带常规窗口下界 floor：首屏与增量合并后均锁定在 pageMin，翻历史一轮不漏
+  const withFloor = P.mergeRoomInc(undefined, room([...page1, earlyLive], { has_more: true, floor: pageMin }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(withFloor), pageMin, '首屏有服务端 floor 时应直接锁定在常规分页下界');
+  const afterInc = P.mergeRoomInc(withFloor, room([turn(110, { topic_key: 'b', started_at: now + 10, ended_at: now + 15 })], { cursor: 'c1' }), { scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(afterInc), pageMin, '增量合并后 floor 不应被早开工的在跑轮拉偏');
+  const olderPage = [
+    turn(98, { topic_key: 'b', started_at: pageMin - 80, ended_at: pageMin - 75 }),
+    turn(99, { topic_key: 'b', started_at: pageMin - 40, ended_at: pageMin - 35 }),
+  ];
+  const mergedOlder = P.mergeRoomOlder(afterInc, room(olderPage, { has_more: true, floor: pageMin - 75 }));
+  assert.equal(P.olderRoomBefore(mergedOlder), pageMin - 75, '往上翻后 floor 应精确推进到上一页下界');
+
+  // 2. 常规窗口底部本身就是一条在跑轮时，服务端给出的 floor 仍应精确生效
+  const edgeLive = { ...earlyLive, key: 'b:99', topic_key: 'b', seq: 99, started_at: pageMin - 20 };
+  const withEdgeLive = P.mergeRoomInc(undefined, room([...page1, edgeLive], { has_more: true, floor: pageMin - 20 }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(withEdgeLive), pageMin - 20, '服务端 floor 应高于本地跳过 running 的兜底');
+
+  // 3. 旧服务端未返回 floor：首屏与增量合并都跳过额外并入的在跑代理轮，避免拉偏到 3 小时前
+  const legacyFirst = P.mergeRoomInc(undefined, room([...page1, earlyLive], { has_more: true }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(legacyFirst), pageMin, '无 floor 的首屏也不应被在跑轮拉早翻页起点');
+  const legacyInc = P.mergeRoomInc(legacyFirst, room([], { cursor: 'c2', last_seq: 109, last_seqs: { b: 109, lead: 7 } }), { scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(legacyInc), pageMin, '零变更或增量合并后仍保持在常规窗口下界');
+  const legacyRaw = room([...page1, earlyLive], { has_more: true });
+  assert.equal(P.olderRoomBefore(legacyRaw), pageMin, '直接传入未带 floor 的对象也不应被在跑轮拉偏');
+
+  // 4. 整页只有在跑轮且无 floor 时仍可回退到在跑轮开始时刻，不误判成 null
+  const onlyLive = P.mergeRoomInc(undefined, room([earlyLive], { has_more: true }), { full: true, scopeKey: 'b' });
+  assert.equal(P.olderRoomBefore(onlyLive), earlyLive.started_at);
+});

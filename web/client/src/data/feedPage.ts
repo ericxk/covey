@@ -160,6 +160,25 @@ export function roomNeedsFullRefetch(prev: Pick<RoomWire, 'butler_key'> | undefi
 const isLiveAgentTurn = (t: TurnView): boolean =>
   t.role !== 'owner' && t.role !== 'event' && t.status === 'running';
 
+function roomFloorOf(r: object | undefined): number | undefined {
+  const f: number | undefined = floorOf(r);
+  return f !== undefined && f > 0 ? f : undefined;
+}
+
+/**
+ * 房间未带服务端 floor 时的翻页下界兜底：跳过可能由首屏保底并入的早开工在跑代理轮，
+ * 仅当整页全是在跑代理轮时回退到全表最早时刻，避免误判为没有起点。
+ */
+function roomMinAt(ts: readonly TurnView[]): number | undefined {
+  let min = Infinity;
+  for (const t of ts) {
+    if (isLiveAgentTurn(t)) continue;
+    const at: number = turnAt(t);
+    if (at > 0 && at < min) min = at;
+  }
+  return Number.isFinite(min) ? min : minAt(ts);
+}
+
 const runningRankBetter = (a: TurnView, b: TurnView): boolean => {
   if (a.seq !== b.seq) return a.seq > b.seq;
   const av: number = verOf(a);
@@ -254,11 +273,14 @@ export interface MergeRoomOptions {
  *  轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
  *  两端都有具体 butler_key 且不相等（真换了管家）时整份换掉；某次响应 butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史 */
 export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: MergeRoomOptions = {}): RoomWire {
-  const cleanRes = withoutCursor(res);
+  const { floor: _resFloor, ...cleanRes } = withoutCursor(res) as Omit<RoomWire, 'cursor' | 'deleted'> & Floor;
   const incomingBase: TurnView[] = dedupeRoomRunning(applyTurnTombstones(res.turns, res.deleted));
-  if (!prev) return { ...cleanRes, turns: incomingBase, cursor: null };
+  const initialFloor: number | undefined = roomFloorOf(res) ?? roomMinAt(incomingBase);
+  if (!prev) {
+    return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
+  }
   if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) {
-    return { ...cleanRes, turns: incomingBase, cursor: null };
+    return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
   }
   const butlerKey: string | null = res.butler_key ?? prev.butler_key;
   const scopeKey: string | null = opts.scopeKey ?? butlerKey;
@@ -282,8 +304,8 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
   const merged: TurnView[] = dedupeRoomRunning(union(dedupedPrev, incomingBase));
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
-  // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）
-  const floor: number | undefined = floorOf(prev) ?? minAt(prev.turns);
+  // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）；若上一份无常规下界且本次是完整首屏，则采用本次首屏下界
+  const floor: number | undefined = roomFloorOf(prev) ?? roomMinAt(prev.turns) ?? (opts.full ? initialFloor : undefined);
   const { has_more: _hm, ...rest } = { ...cleanRes, butler_key: butlerKey, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
   const hasMore: boolean | undefined = prev.has_more === true || res.has_more === true ? true : prev.has_more;
   return (hasMore === undefined ? rest : { ...rest, has_more: hasMore }) as RoomWire;
@@ -291,15 +313,15 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
 
 /** 大厅往上翻取到的更早一段：轮次合并，发件、协作照上一份；has_more 照这一段的；往上翻的下界到这一段的最早处 */
 export function mergeRoomOlder(prev: RoomWire, res: RoomWire): RoomWire {
-  const floor: number | undefined = lower(floorOf(prev) ?? minAt(prev.turns), minAt(res.turns));
+  const floor: number | undefined = lower(roomFloorOf(prev) ?? roomMinAt(prev.turns), roomFloorOf(res) ?? minAt(res.turns));
   return { ...prev, turns: union(res.turns, prev.turns), has_more: res.has_more === true && res.turns.length > 0,
     ...(floor === undefined ? {} : { floor }) } as RoomWire;
 }
 
-/** 大厅（和专项对话）往上翻的起点（秒）：往上翻的下界（floor），没有就是已有轮次里最早的时刻（同 turnAt）；没有轮次是 null */
+/** 大厅（和专项对话）往上翻的起点（秒）：往上翻的下界（floor），没有就是已有常规轮次里最早的时刻（同 turnAt）；没有轮次是 null */
 export function olderRoomBefore(prev: RoomWire | undefined): number | null {
   if (!prev || !prev.turns.length) return null;
-  return floorOf(prev) ?? minAt(prev.turns) ?? null;
+  return roomFloorOf(prev) ?? roomMinAt(prev.turns) ?? null;
 }
 
 /**

@@ -10,10 +10,12 @@ import { OUT_PAYLOAD } from './workbench.outbox';
 import { dedupeRunningTurns, tombstonesOf, turnView, type PageOptions, type TurnRow } from './workbench.snapshot';
 import { asRows, jsonRows, missingColumn, missingTable, str } from './workbench.util';
 
-/** 大厅与专项负责人响应扩展：补充未过滤真实最大序号 last_seq（及大厅各关键话题 last_seqs） */
+/** 大厅与专项负责人响应扩展：补充未过滤真实最大序号 last_seq（及大厅各关键话题 last_seqs）与常规分页下界 floor */
 export interface ServerRoomResponse extends RoomResponse {
   last_seq?: number;
   last_seqs?: Record<string, number>;
+  /** 常规分页窗口内最早一条轮次的时刻（秒），不受首屏保底并入的在跑轮次影响 */
+  floor?: number;
 }
 
 /** 负责人话题集合：兼容 topics.kind = 'lead' 与 projects.lead_topic_key 任一先同步落库 */
@@ -372,18 +374,23 @@ export class RoomReads {
     };
     const cands = ranked(asRows<{ key: string; room_at: number }>(await this.db.execute(pick(sql``, older, n + 1))));
     const hasMore: boolean = cands.length > n;
-    let take: string[] = cands.slice(0, n).map((c) => c.key);
+    let pageCands: { key: string; at: number }[] = cands.slice(0, n);
     if (hasMore) {
       // 页边上同一时刻的几条（时刻按秒，并列常见）要么都在这一页、要么都不在：下一页带 before=<这一页最早的时刻>（严格小于）才不会漏。
       // 整页都是同一时刻时，把这一时刻的全部取齐（最多 ROOM_LIMIT_MAX × 2 条）
       const edge: number = cands[n].at;
       if (cands[n - 1].at === edge) {
-        take = cands.slice(0, n).filter((c) => c.at !== edge).map((c) => c.key);
-        if (!take.length) {
+        pageCands = cands.slice(0, n).filter((c) => c.at !== edge);
+        if (!pageCands.length) {
           const same = sql` and ${ROOM_AT} = ${edge}`;
-          take = ranked(asRows<{ key: string; room_at: number }>(await this.db.execute(pick(same, older, ROOM_LIMIT_MAX * 2)))).map((c) => c.key);
+          pageCands = ranked(asRows<{ key: string; room_at: number }>(await this.db.execute(pick(same, older, ROOM_LIMIT_MAX * 2))));
         }
       }
+    }
+    const take: string[] = pageCands.map((c) => c.key);
+    let pageFloor: number | undefined;
+    for (const c of pageCands) {
+      if (c.at > 0 && (pageFloor === undefined || c.at < pageFloor)) pageFloor = c.at;
     }
     // 首屏（不带 before）保底并入当前仍在跑的管家/负责人轮次，避免较早开工的负责人被大厅新消息挤出首屏
     if (before === null) {
@@ -491,6 +498,7 @@ export class RoomReads {
       ...(deleted.length ? { deleted } : {}),
       ...(before === null && lastSeq !== undefined ? { last_seq: lastSeq } : {}),
       ...(before === null && Object.keys(lastSeqs).length ? { last_seqs: lastSeqs } : {}),
+      ...(pageFloor !== undefined ? { floor: pageFloor } : {}),
       has_more: hasMore,
     };
   }

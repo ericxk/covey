@@ -2130,7 +2130,7 @@ class WebSync:
             forgot = ledger.restart()
             self.runtime.log(f"web sync inbox: the page's newest operation is #{top}, below #{after} taken before (its database was "
                              f"rebuilt or restored); {forgot} seqs forgotten, asking from the start")
-        late, handed, fresh, busy = [], [], 0, False
+        late, late_steps, handed, fresh, busy = [], [], [], 0, False
         for row in data.get("items") or ():
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")
             if not op_id or not isinstance(seq, int) or isinstance(seq, bool):
@@ -2155,13 +2155,14 @@ class WebSync:
             if row.get("kind") == "steps_fetch" and saved["state"] == "done":
                 re_state, re_msg = self.ops.run(row)
                 re_data = self.ops.pop_op_data(op_id)
-                if re_state == "done" and re_data is not None:
-                    entry["data"] = re_data
-                    entry["message"] = re_msg
-                else:
-                    entry["state"] = "failed"
-                    entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
-                    ledger.finish(op_id, entry["state"], entry["message"])
+                if re_state == "done" and isinstance(re_data, dict):
+                    if re_msg != saved["message"]:
+                        ledger.finish(op_id, "done", re_msg)
+                    late_steps.append((seq, op_id, re_data))
+                    continue
+                entry["state"] = "failed"
+                entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
+                ledger.finish(op_id, entry["state"], entry["message"])
             late.append(entry)
         # Held by the page until an operation came: ask again at once. Not when it answered because of one still being done here (it is
         # new on the page until its ack): that would ask without a pause until it ends.
@@ -2174,6 +2175,9 @@ class WebSync:
             with self.client.urgent():
                 self.client.request("POST", "/sync/ack", {"results": late})
             ledger.acked([each["op_id"] for each in late])
+        for step_seq, step_op_id, step_data in late_steps:
+            # Reuse the regular ack path so replayed steps_fetch payloads also get HTTP 413 shrinking and isolated error handling.
+            self.ack("steps_fetch", step_seq, step_op_id, "done", ledger, None, data=step_data)
         if OP_WAIT > 0:
             deadline = time.monotonic() + OP_WAIT
             for done in handed:
@@ -2302,7 +2306,13 @@ class WebSync:
                     if exc.status == 413 and kind == "steps_fetch" and isinstance(data, dict):
                         answer = self._retry_steps_ack_413(op_id, state, ledger, entry, body)
                     elif exc.status in (0, 502, 503, 504) and not self.runtime.shutdown.wait(ACK_RETRY_WAIT):
-                        answer = self.client.request("POST", "/sync/ack", body)
+                        try:
+                            answer = self.client.request("POST", "/sync/ack", body)
+                        except WebError as retry_exc:
+                            if retry_exc.status == 413 and kind == "steps_fetch" and isinstance(data, dict):
+                                answer = self._retry_steps_ack_413(op_id, state, ledger, entry, body)
+                            else:
+                                raise
                     else:
                         raise
         except WebError as exc:  # The page hands the row out again: the next step acknowledges it from the ledger.
