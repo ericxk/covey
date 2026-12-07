@@ -1,6 +1,8 @@
 import React from 'react';
+import { Link } from 'react-router-dom';
 import type { SettingsAbout, SettingsAboutFeature } from '@shared/api.interface';
 import { aboutGroups, codeParts, type AboutGroup } from '../about';
+import { PLUGINS_TO } from '../plugins';
 
 /** 一行说明，里面的环境变量/参数名放等宽字（不混进标题） */
 const Line: React.FC<{ text: string }> = ({ text }) => (
@@ -64,6 +66,7 @@ export const AboutTab: React.FC<{ about: SettingsAbout | null; embedded?: boolea
             <div className="st-item-t">
               <div className="st-item-d st-now">{about.extensions.length ? about.extensions.join('、') : '没有启用扩展'}</div>
             </div>
+            <Link className="st-link" to={PLUGINS_TO}>管理插件</Link>
           </div>
         </div>
       </section>

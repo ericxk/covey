@@ -72,7 +72,9 @@ BAND_EXEMPT = {"digest.asked_folded": "再点一次菜单的看板，原来那�
 
 SETTINGS_PARTS = ("Settings.tsx", "settingsNav.ts", "settings/parts.tsx", "settings/ModelPicker.tsx",
                   "settings/GeneralTab.tsx", "settings/ConfigTab.tsx", "settings/ExtensionCard.tsx",
-                  "settings/LegacyTabs.tsx", "settings/ProxyTab.tsx", "settings/SearchResults.tsx")
+                  "settings/LegacyTabs.tsx", "settings/ProxyTab.tsx", "settings/SearchResults.tsx",
+                  "settings/PluginsTab.tsx", "settings/PluginDetail.tsx", "settings/PluginModals.tsx",
+                  "settings/PluginLogsDrawer.tsx")
 
 
 def settings_tsx() -> str:
@@ -486,7 +488,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn('<div className="st-in st-flat">', self.tsx)
         for group_label in ("'常规与偏好'", "'环境与记忆'", "'运行与系统'"):
             self.assertIn(group_label, self.tsx)
-        for heading in ("{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{USAGE_TAB.label}", "{QUOTA_TAB.label}", "更新与关于", "{pageTitle}"):
+        for heading in ("{WORKSPACE_TAB.label}", "{MEMORY_TAB.label}", "{PLUGINS_TAB.label}", "{USAGE_TAB.label}", "{QUOTA_TAB.label}", "更新与关于", "{pageTitle}"):
             with self.subTest(heading=heading):
                 self.assertIn(f'<h2 className="st-ph">{heading}</h2>', self.tsx)
         self.assertNotIn("' wide'", self.tsx)
@@ -655,7 +657,8 @@ class MemoryPathsTest(unittest.TestCase):
         # 侧栏左下角的「设置」固定进 /settings，待审核数通过角标提示（U18 方案 A）
         self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
         self.assertIn('to="/settings"', shell)
-        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}", settings_tsx())
+        self.assertIn("marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, plugins: pluginsPending, upgrade: mark, quota: qMark }}", settings_tsx())
+        self.assertIn('data-testid="settings-plugins-pending"', settings_tsx())
         logic = self.read("pathsDevices.ts")
         self.assertIn("export const settingsTo = (_memory: number, _workspace: number, _upMark: string): string => '/settings';", logic)
         self.assertIn("Math.max(0, num(c?.pending) - num(c?.migrate) - workspacePending(c))", logic)
@@ -1165,10 +1168,12 @@ class PhoneNavTest(unittest.TestCase):
         tsx = settings_tsx()
         self.assertIn("if (!desktop && !tab) {", tsx)
         self.assertIn("<SettingsHome", tsx)
-        self.assertIn('<Head title={pageTitle} back="/settings" />', tsx)
+        self.assertIn("<Head title={pageTitle} back={mobileBack} />", tsx)
+        self.assertIn("const mobileBack: string = tab === PLUGINS_TAB.key && sub ? PLUGINS_TO : '/settings';", tsx)
         home = self.read("SettingsHome.tsx")
         self.assertIn('data-testid={`settings-home-group-${grp.key}`}', home)
         self.assertIn('data-testid="settings-home-schedules"', home)
+        self.assertIn('data-testid="settings-plugins-pending"', home)
         self.assertIn('<div className="st-scrim" aria-hidden="true" onClick={() => setOpen(false)} />', tsx)
         self.assertIn(".cv.m .st-popx{left:0;right:0;bottom:0;", self.read("mobile.css"))
 
@@ -1714,6 +1719,75 @@ class ProjectBriefSchemeATest(unittest.TestCase):
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
 
 
+class PluginsPageTest(unittest.TestCase):
+    """U52: web settings 插件中心 uses Sample A single-column drill-down (max 760px, zero .st-in.wide), placed as 3rd item
+    under 环境与记忆 with badge & cross-settings search; dual-source market with 2-step preview->commit and quarantine lock;
+    5-section host-managed detail page; write-only secret modal; unified QR+PNG+6-digit PIN login dialog; redacted logs
+    drawer; Feishu read-only inbox lightweight drawer (never marks read, zero reply box); v80 contract & old Bridge compat."""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, rel: str) -> str:
+        return (self.WEB_CV / rel).read_text(encoding="utf-8")
+
+    def test_sample_a_single_column_rail_and_layered_css(self):
+        nav = self.read("settingsNav.ts")
+        self.assertIn("keys: ['workspace', 'memory', 'plugins']", nav)
+        tsx = settings_tsx()
+        self.assertIn('data-testid="settings-plugins-pending"', tsx)
+        self.assertIn('data-testid="plugins-view-switch"', tsx)
+        self.assertIn('data-testid="plugins-legacy-compat"', tsx)
+        self.assertNotIn("' wide'", tsx)
+        css = self.read("plugins.css")
+        self.assertIn("@layer ui", css)
+        self.assertIn("@layer phone", css)
+        self.assertIn("max-width: 760px", css)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
+
+    def test_five_sections_modals_logs_and_readonly_inbox(self):
+        detail = self.read("settings/PluginDetail.tsx")
+        for sec in ("enabled", "config", "info", "updates", "danger"):
+            with self.subTest(section=sec):
+                self.assertIn(f'data-plugin-section="{sec}"', detail)
+        modals = self.read("settings/PluginModals.tsx")
+        for marker in (
+            'data-testid="plugin-preview-modal"',
+            'data-testid="plugin-install-progress"',
+            'data-testid="plugin-auth-dialog"',
+            'data-testid="auth-save-png"',
+            'data-testid={`auth-pin-cell-${idx}`}',
+            'data-testid="plugin-secret-modal"',
+            'data-testid="plugin-rollback-modal"',
+            'data-testid="plugin-uninstall-modal"',
+            '已保存的密钥与登录凭证将被彻底删除，无法保留。',
+        ):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, modals)
+        logs = self.read("settings/PluginLogsDrawer.tsx")
+        self.assertIn('data-testid="plugin-logs-drawer"', logs)
+        self.assertIn("敏感凭据入环前已脱敏为 ***", logs)
+        inbox = self.read("PluginInboxDrawer.tsx")
+        self.assertIn('data-testid="plugin-inbox-drawer"', inbox)
+        self.assertIn("不会标记飞书已读", inbox)
+        self.assertIn('data-testid="inbox-to-butler"', inbox)
+        self.assertIn('data-testid="inbox-to-new"', inbox)
+        self.assertNotIn("<textarea", inbox)
+        self.assertNotIn("<input", inbox)
+
+    def test_contract_v80_and_server_scrubbing_wires(self):
+        from covey.core import web_sync
+        self.assertEqual(web_sync.CONTRACT_VERSION, 80)
+        self.assertEqual(web_sync.PLUGINS_FROM, 80)
+        ctrl = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.controller.ts").read_text(encoding="utf-8")
+        self.assertIn("@Get('plugins/index')", ctrl)
+        self.assertIn("@Get('plugins/:id')", ctrl)
+        self.assertIn("forgetBody(req)", ctrl)
+        sync_svc = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.sync.service.ts").read_text(encoding="utf-8")
+        self.assertIn("maybeCleanPluginSensitiveData", sync_svc)
+        self.assertIn("interval '60 seconds'", sync_svc)
+        self.assertIn("'plugin_op'", sync_svc)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -1723,7 +1797,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
-         "U49": "ProjectBriefSchemeATest"}
+         "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest"}
 
 
 def decisions() -> list:

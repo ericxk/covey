@@ -6,6 +6,10 @@ import type {
   MainMemoryData,
   MainMemoryResponse,
   MemoryKeyResponse,
+  PluginDetailData,
+  PluginDetailResponse,
+  PluginIndexData,
+  PluginIndexResponse,
   QuotaData,
   QuotaResponse,
   SchedulesData,
@@ -106,6 +110,24 @@ export class SettingsReads {
     const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
     const data: SchedulesData | undefined = schedulesOf(o.data);
     return data ? { rev: str(o.rev), data, at: str(o.at) } : null;
+  }
+
+  /** v80：插件中心全局紧凑索引（sync_state name='plugin:index'）；未推过或形状不对返回 null */
+  async pluginsIndex(): Promise<PluginIndexResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${'plugin:index'}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    if (!o.data || typeof o.data !== 'object' || Array.isArray(o.data)) return null;
+    return { rev: str(o.rev), data: o.data as PluginIndexData, at: str(o.at) };
+  }
+
+  /** v80：单插件 5 段式详情（sync_state name='plugin:item:<id>'，id 已由调用方经 PLUGIN_ID_RE 校验） */
+  async pluginDetail(id: string): Promise<PluginDetailResponse | null> {
+    const res = await this.db.execute(sql`select value from sync_state where name = ${`plugin:item:${id}`}`);
+    const v = asRows<{ value: unknown }>(res)[0]?.value;
+    const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
+    if (!o.data || typeof o.data !== 'object' || Array.isArray(o.data)) return null;
+    return { rev: str(o.rev), data: o.data as PluginDetailData, at: str(o.at) };
   }
 
   /** v16：整理专项的建议；没收到过是 null */

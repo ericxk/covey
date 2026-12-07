@@ -2515,3 +2515,186 @@ test('分享列表轻量化与清理：GET /api/shares 只查摘要列、清理�
     await pg.close();
   }
 });
+
+
+test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；plugin_op 校验、回执 data 与敏感载荷消费即擦/60 秒强擦', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+  assert.equal(await (await api('/api/plugins/index', { cookie })).text(), '');
+  assert.equal((await api('/api/plugins/BAD_ID', { cookie })).status, 400);
+
+  const pushed = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        {
+          type: 'settings',
+          key: 'plugin:index',
+          rev: 'plg-idx-1',
+          data: {
+            v: 80,
+            attention_count: 1,
+            global_auto_upgrade: true,
+            items: [
+              {
+                id: 'wechat-ilink',
+                name: '微信官方 1v1 机器人',
+                summary: '微信 1v1 私聊渠道',
+                version: '1.2.0',
+                source: 'official',
+                capabilities: ['channel'],
+                enabled: true,
+                status: 'needs_setup',
+                auth_state: 'signed_out',
+                attention: true,
+                updated_at: 1796000000,
+              },
+            ],
+            markets: [
+              {
+                id: 'official',
+                name: '官方开源',
+                kind: 'official',
+                signature: 'verified',
+                quarantined: false,
+                count: 2,
+                synced_at: 1796000000,
+              },
+            ],
+            active_ops: [],
+            rev: 'plg-idx-1',
+          },
+        },
+        {
+          type: 'settings',
+          key: 'plugin:item:wechat-ilink',
+          rev: 'plg-item-1',
+          data: {
+            v: 80,
+            id: 'wechat-ilink',
+            enabled: true,
+            can_toggle: true,
+            status: 'needs_setup',
+            config_values: { chunk_limit: 3500 },
+            secrets: [{ name: 'bot_token', title: 'Bot Token', set: false, required: true }],
+            meta: {
+              version: '1.2.0',
+              publisher: 'Covey',
+              source: 'official',
+              runtime_kind: 'process',
+              capabilities: ['channel'],
+              permissions: [{ key: 'net', title: '联网', detail: '访问官方接口' }],
+            },
+            updates: { can_update: true, auto_upgrade: true, can_rollback: false },
+            danger: { can_uninstall: true, has_data_dir: true },
+            rev: 'plg-item-1',
+          },
+        },
+      ],
+    },
+  });
+  assert.equal(pushed.status < 300, true, await pushed.clone().text());
+
+  const idxRes = await api('/api/plugins/index', { cookie });
+  assert.equal(idxRes.status, 200);
+  const idxEtag = idxRes.headers.get('etag');
+  assert.ok(idxEtag && idxEtag.startsWith('W/'), `应返回弱 ETag：${idxEtag}`);
+  const idxJson = await idxRes.json();
+  assert.equal(idxJson.rev, 'plg-idx-1');
+  assert.equal(idxJson.data.items[0].id, 'wechat-ilink');
+  assert.equal((await api('/api/plugins/index', { cookie, headers: { 'if-none-match': idxEtag } })).status, 304);
+
+  const detRes = await api('/api/plugins/wechat-ilink', { cookie });
+  assert.equal(detRes.status, 200);
+  const detEtag = detRes.headers.get('etag');
+  assert.ok(detEtag && detEtag.startsWith('W/'));
+  const detJson = await detRes.json();
+  assert.equal(detJson.data.id, 'wechat-ilink');
+  assert.equal((await api('/api/plugins/wechat-ilink', { cookie, headers: { 'if-none-match': detEtag } })).status, 304);
+
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'plg-bad-1', kind: 'plugin_op', topic_key: 't1', payload: { action: 'catalog_fetch' } } })).status, 400);
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'plg-bad-2', kind: 'plugin_op', payload: { action: 'unknown' } } })).status, 400);
+  assert.equal((await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'plg-bad-3', kind: 'plugin_op', payload: { action: 'secret_set', plugin_id: 'wechat-ilink', name: 'bot_token', value: '' } } })).status, 400);
+
+  const secOpId = 'plg-sec-1';
+  const secPost = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: secOpId, kind: 'plugin_op', payload: { action: 'secret_set', plugin_id: 'wechat-ilink', name: 'bot_token', value: 'super-secret-token-9f3a' } },
+  });
+  assert.equal(secPost.status < 300, true, await secPost.clone().text());
+  const inbox = await (await open('inbox', { key: SECOND_KEY })).json();
+  const secRow = inbox.items.find((x) => x.op_id === secOpId);
+  assert.ok(secRow && secRow.kind === 'plugin_op');
+  assert.equal(secRow.payload.value, 'super-secret-token-9f3a');
+
+  const secAck = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { results: [{ seq: secRow.seq, op_id: secOpId, state: 'done', message: '已保存', data: { set: true, hint: '9f3a' } }] },
+  });
+  assert.equal(secAck.status < 300, true, await secAck.clone().text());
+  const secStatus = await (await api(`/api/outbox/${secOpId}`, { cookie })).json();
+  assert.equal(secStatus.state, 'done');
+  assert.deepEqual(secStatus.data, { set: true, hint: '9f3a' });
+
+  const req = createRequire(import.meta.url);
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const { OutboxStore } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.outbox.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128) NOT NULL DEFAULT '', project_key varchar(128) NOT NULL DEFAULT '', payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const syncSvc = new WorkbenchSyncService(db);
+    const outboxSvc = new OutboxStore(db);
+
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, payload) VALUES ($1, 'plugin_op', $2::jsonb), ($3, 'plugin_op', $4::jsonb), ($5, 'plugin_op', $6::jsonb)",
+      [
+        'op-sec', JSON.stringify({ action: 'secret_set', plugin_id: 'wechat-ilink', name: 'bot_token', value: 'plain-secret-xyz' }),
+        'op-pin', JSON.stringify({ action: 'auth_submit', plugin_id: 'wechat-ilink', session_id: 's1', track_id: 'default', pin: '654321' }),
+        'op-qr', JSON.stringify({ action: 'auth_poll', plugin_id: 'wechat-ilink', session_id: 's1' }),
+      ],
+    );
+    await syncSvc.ack({
+      results: [
+        { op_id: 'op-sec', state: 'done', message: 'ok', data: { set: true, hint: 'xyz0' } },
+        { op_id: 'op-pin', state: 'done', message: 'ok', data: { status: 'confirmed' } },
+        { op_id: 'op-qr', state: 'done', message: 'ok', data: { session_id: 's1', kind: 'qr', status: 'pending', qr: { size: 3, rows: ['101', '010', '101'] } } },
+      ],
+    });
+    const rows = (await pg.query('SELECT op_id, payload FROM outbox ORDER BY seq')).rows;
+    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
+    assert.equal(byId['op-sec'].value, undefined, 'secret_set 消费后必须立即擦除明文 value');
+    assert.equal(byId['op-sec'].scrubbed, true);
+    assert.equal(byId['op-pin'].pin, undefined, 'auth_submit 消费后必须立即擦除明文 pin');
+    assert.equal(byId['op-pin'].scrubbed, true);
+
+    const freshQr = await outboxSvc.outboxStatus('op-qr');
+    assert.equal(freshQr?.data?.kind, 'qr');
+    await pg.query("UPDATE outbox SET acked_at = now() - interval '65 seconds' WHERE op_id = 'op-qr'");
+    const expiredQr = await outboxSvc.outboxStatus('op-qr');
+    assert.equal(expiredQr?.data, undefined, '超过 60 秒的 auth_poll _data 必须不再回传');
+  } finally {
+    await pg.close();
+  }
+});

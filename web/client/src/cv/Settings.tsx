@@ -2,7 +2,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Download, FolderTree, Gauge, Info, MessageSquareReply, Settings2, SlidersHorizontal,
+  ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Download, FolderTree, Gauge, Info, MessageSquareReply, Plug, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type {
   SettingsConfigPage,
@@ -15,6 +15,7 @@ import type {
   SettingsWorkspacePage,
 } from '@shared/api.interface';
 import { useMemoryMode, useQuota, useSchedules, useSettings, useSnapshot, useUpgrade } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { SettingsHome } from './SettingsHome';
 import { parseWorkRoute, useLastWorkPath } from './workTabs';
@@ -41,7 +42,9 @@ import { GeneralTab } from './settings/GeneralTab';
 import { ProxyTab } from './settings/ProxyTab';
 import { TopicTab, WorkspaceTab, GroupsTab } from './settings/LegacyTabs';
 import { ConfigTab, MainTab } from './settings/ConfigTab';
+import { PluginsTab } from './settings/PluginsTab';
 import { SearchResults, SearchBox } from './settings/SearchResults';
+import { PLUGINS_TAB, PLUGINS_TO, pluginsAttentionCount, pluginsHomeSummary, pluginsSupported } from './plugins';
 import './settings-paper.css';
 
 const TAB_ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
@@ -50,6 +53,7 @@ const TAB_ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   proxy: MessageSquareReply,
   workspace: FolderTree,
   memory: BookMarked,
+  plugins: Plug,
   usage: BarChart3,
   quota: Gauge,
   upgrade: Download,
@@ -161,11 +165,15 @@ const SettingsPage: React.FC = () => {
   const quotable: boolean = canDo(snap?.data.ops, 'quota_refresh');
   const qt = useQuota(quotable);
   const quotaShown: boolean = staticNav.quota;
+  const pluginsOn: boolean = pluginsSupported(snap?.data.ops);
+  const pluginsQ = usePluginsIndex(pluginsOn, tab === PLUGINS_TAB.key);
+  const pluginsPending: number = pluginsOn ? pluginsAttentionCount(pluginsQ.data?.data) : 0;
   const about = aboutOf(snap?.data);
 
   const tabs: { key: string; label: string }[] = useMemo(() => (
     snap ? composeSettingsTabs({
       baseTabs: base,
+      pluginsTab: PLUGINS_TAB,
       quotaTab: quotaShown ? QUOTA_TAB : null,
       upgradeTab: upgradeShown ? UPGRADE_TAB : null,
       aboutTab: about ? { key: ABOUT_TAB.key, label: '关于' } : null,
@@ -194,7 +202,10 @@ const SettingsPage: React.FC = () => {
 
   const schedQ = useSchedules(staticNav.schedules);
   const schedOn: boolean = staticNav.schedules && schedulesOn(snap?.data.ops, schedQ.data);
-  const searchable: SearchGroup[] = useMemo(() => (snap ? searchGroups(snap.data, tabs) : []), [snap, tabs]);
+  const searchable: SearchGroup[] = useMemo(
+    () => (snap ? searchGroups(snap.data, tabs, pluginsOn ? pluginsQ.data?.data : null) : []),
+    [snap, tabs, pluginsOn, pluginsQ.data?.data],
+  );
   const searching: boolean = query.trim().length > 0 && (desktop || !tab);
   const found: SearchGroup[] = useMemo(() => filterGroups(searchable, query), [searchable, query]);
   const counts: Record<string, number> = countByTab(found);
@@ -209,7 +220,7 @@ const SettingsPage: React.FC = () => {
   // 旧地址一步跳转
   const moved: string | null = movedTo(tab, sub);
   if (moved) return <Navigate to={withSearch(moved, loc.search)} replace />;
-  if (sub && tab !== MEMORY_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
+  if (sub && tab !== MEMORY_TAB.key && tab !== PLUGINS_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
 
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading')
     || (tab === UPGRADE_TAB.key && upgradable && up.isLoading)
@@ -238,9 +249,10 @@ const SettingsPage: React.FC = () => {
             : snap ? (
               <SettingsHome
                 groups={groups}
-                marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, upgrade: mark, quota: qMark }}
+                marks={{ pending, workspace: oldWorkspace ? 0 : wsPending, plugins: pluginsPending, upgrade: mark, quota: qMark }}
                 schedules={schedOn}
                 quota={quotaShown && quotable ? quotaSummary(qt.data?.data) : ''}
+                pluginsSummary={pluginsOn ? pluginsHomeSummary(pluginsQ.data?.data) : ''}
                 search={<SearchBox q={query} onChange={setQuery} showShortcut={false} />}
                 results={searching ? (
                   <div className="st-body">
@@ -262,11 +274,15 @@ const SettingsPage: React.FC = () => {
     );
   }
 
+  const pluginSubName: string = tab === PLUGINS_TAB.key && sub
+    ? pluginsQ.data?.data?.items.find((x) => x.id === sub)?.name ?? sub
+    : '';
   const pageTitle: string = tab === UPGRADE_TAB.key
     ? '更新与关于'
     : tab === ABOUT_TAB.key
       ? '关于本机'
-      : tabs.find((t) => t.key === tab)?.label ?? '设置';
+      : pluginSubName || tabs.find((t) => t.key === tab)?.label || '设置';
+  const mobileBack: string = tab === PLUGINS_TAB.key && sub ? PLUGINS_TO : '/settings';
   const sessionsNode: React.ReactNode = SessionsPanel ? <Suspense fallback={null}><SessionsPanel /></Suspense> : undefined;
 
   const contentNode = q.isLoading ? (showSkel ? <SettingsSkeleton /> : null)
@@ -284,6 +300,16 @@ const SettingsPage: React.FC = () => {
             <h2 className="st-ph">{MEMORY_TAB.label}</h2>
             {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
           </>
+        ) : tab === PLUGINS_TAB.key ? (
+          <PluginsTab
+            supported={pluginsOn}
+            sub={sub}
+            index={pluginsQ.data?.data ?? null}
+            indexLoading={pluginsQ.isLoading}
+            indexError={pluginsQ.isError}
+            about={about}
+            onRetryIndex={() => void pluginsQ.refetch()}
+          />
         ) : tab === USAGE_TAB.key ? (
           <>
             <h2 className="st-ph">{USAGE_TAB.label}</h2>
@@ -354,6 +380,9 @@ const SettingsPage: React.FC = () => {
                       {t.key === MEMORY_TAB.key && pending && !searching ? (
                         <em className="a-badge wait" title={`有 ${pending} 条记忆待审核`} data-testid="settings-memory-pending">{pending}</em>
                       ) : null}
+                      {t.key === PLUGINS_TAB.key && pluginsPending && !searching ? (
+                        <em className="a-badge wait" title={`有 ${pluginsPending} 个插件待处理`} data-testid="settings-plugins-pending">{pluginsPending}</em>
+                      ) : null}
                       {t.key === UPGRADE_TAB.key && mark ? <i className="up-tabdot" aria-label="有新版本" /> : null}
                       {t.key === QUOTA_TAB.key && qMark ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
                     </NavLink>
@@ -386,7 +415,7 @@ const SettingsPage: React.FC = () => {
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title={pageTitle} back="/settings" />
+      <Head title={pageTitle} back={mobileBack} />
       <div className="st-wrap">
         <div className="st-in st-flat">{contentNode}</div>
       </div>

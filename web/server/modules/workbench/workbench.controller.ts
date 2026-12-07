@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Query, Req, Res } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
@@ -6,6 +6,8 @@ import type {
   OutboxRequest,
   OutboxResponse,
   OutboxStatus,
+  PluginDetailResponse,
+  PluginIndexResponse,
   ProjectDetailResponse,
   ReportResponse,
   SearchHit,
@@ -26,15 +28,17 @@ import type {
   SchedulesResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
-import { MEMORY_KEY_RE, ROOM_LIMIT_MAX, TURNS_LIMIT_MAX } from '@shared/api.interface';
+import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, TURNS_LIMIT_MAX } from '@shared/api.interface';
+import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
+import { isPluginHeavyReadAction } from './workbench.plugins';
 import { WorkbenchQueryService } from './workbench.query.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { waitSeconds } from './workbench.wake';
 import { forgetBody, respond, timed } from './workbench.respond';
 import { servedBuild, stampBuild } from './workbench.webbuild';
 import { WEB_BUILD_HEADER, staleRefusal } from '@shared/webBuild';
-import { intParam, numParam } from './workbench.util';
+import { intParam, numParam, str } from './workbench.util';
 
 /** 页面问回执最多挂多久（秒） */
 const OUTBOX_WAIT_MAX = 8;
@@ -119,6 +123,21 @@ export class WorkbenchController {
   schedules(@Req() req: Request): Promise<SchedulesResponse | null> {
     mustBeOwner(req);
     return this.svc.schedules();
+  }
+
+  /** v80：插件中心全局紧凑索引（sync_state plugin:index），带弱 ETag/304 并经 respond 绕过日志拦截器 */
+  @Get('plugins/index')
+  pluginsIndex(@Req() req: Request, @Res() res: Response): Promise<void> {
+    mustBeOwner(req);
+    return respond<PluginIndexResponse | null>(req, res, () => this.svc.pluginsIndex(), { etag: true });
+  }
+
+  /** v80：单插件 5 段式详情（sync_state plugin:item:<id>），经 PLUGIN_ID_RE 校验并带弱 ETag/304 */
+  @Get('plugins/:id')
+  pluginDetail(@Req() req: Request, @Res() res: Response, @Param('id') id: string): Promise<void> {
+    mustBeOwner(req);
+    if (!PLUGIN_ID_RE.test(id)) throw new BadRequestException('插件 id 不合法');
+    return respond<PluginDetailResponse | null>(req, res, () => this.svc.pluginDetail(id), { etag: true });
   }
 
   /** v16：整理专项的建议；Covey 还没推过就是 null */
@@ -300,9 +319,18 @@ export class WorkbenchController {
 
   @Post('outbox')
   outbox(@Req() req: Request, @Res({ passthrough: true }) res: Response, @Body() body: OutboxRequest): Promise<OutboxResponse> {
+    // plugin_op 可能携带明文密钥或 PIN 码，先剥离 req.body 防止平台日志拦截器落盘
+    if (body?.kind === 'plugin_op') forgetBody(req);
     mustBeOwner(req);
     stampBuild(res);
-    // 没刷新的旧页面发来的话不收：它按旧的规则算交给谁，修过的串台会再出现（12-01 飞书工作台标签开了一整天，对负责人说的话又交给了管家）
+    if (body?.kind === 'plugin_op' && memory.pressure() === 'critical') {
+      const action: string = str((body.payload as Record<string, unknown> | undefined)?.action).trim();
+      if (isPluginHeavyReadAction(action)) {
+        res.setHeader('Retry-After', '5');
+        throw new ServiceUnavailableException('服务端内存紧张，稍后再试');
+      }
+    }
+    // 没刷新的旧页面发来的话不收：它按旧的规则算交给谁，修过的串台会再出现
     const stale: string = body?.kind === 'say' ? staleRefusal(req.headers[WEB_BUILD_HEADER.toLowerCase()], servedBuild()) : '';
     if (stale) throw new ConflictException(stale);
     return timed(res, () => this.svc.addOutbox(body));

@@ -42,7 +42,7 @@ const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000 };
 /** 这种操作回执后最多跟多久 */
 export const settleMs = (kind: string): number => SETTLE_LONG[kind] ?? SETTLE_MS;
 
-/** 要取的数据：一个话题的轮次、大厅、快照、设置、整理建议、主记忆、版本与更新、账号与额度、周期任务 */
+/** 要取的数据：一个话题的轮次、大厅、快照、设置、整理建议、主记忆、版本与更新、账号与额度、周期任务、插件索引与详情 */
 export type Pull =
   | { t: 'turns'; key: string }
   | { t: 'room' }
@@ -52,7 +52,9 @@ export type Pull =
   | { t: 'memory' }
   | { t: 'upgrade' }
   | { t: 'quota' }
-  | { t: 'schedules' };
+  | { t: 'schedules' }
+  | { t: 'plugins' }
+  | { t: 'plugin_detail'; id: string };
 
 /**
  * 记忆回执后只重取两个查询：旧的 ['memory']（v37 设置页）和 ['memory','memory:index']（v43 的小键）。
@@ -63,7 +65,21 @@ export type Pull =
 export const isMemoryPullKey = (key: readonly unknown[]): boolean =>
   key[0] === 'memory' && (key.length === 1 || (key.length === 2 && key[1] === 'memory:index'));
 
-export const pullId = (p: Pull): string => (p.t === 'turns' ? `turns:${p.key}` : p.t);
+export const pullId = (p: Pull): string => (
+  p.t === 'turns' ? `turns:${p.key}`
+  : p.t === 'plugin_detail' ? `plugin_detail:${p.id}`
+  : p.t
+);
+
+const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
+  'catalog_fetch',
+  'logs_fetch',
+  'inbox_fetch',
+  'auth_poll',
+  'preview',
+  'preview_status',
+  'preview_cancel',
+]);
 
 /**
  * 这条操作回执以后要取的：先一次取齐 all，之后每 500 毫秒只取 follow（话题轮次、大厅，或者设置、整理建议、主记忆）。seen 的操作不用取。
@@ -84,6 +100,14 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'quota_refresh') return { all: [{ t: 'quota' }], follow: [{ t: 'quota' }] };
   // v48：Covey 回执之前推了改过的周期任务；下一次、最近几次随后可能再推一次，再补取一会儿
   if (kind === 'schedule_save' || kind === 'schedule_remove') return { all: [{ t: 'schedules' }], follow: [{ t: 'schedules' }] };
+  // v80：插件只读/预检操作结果直接随回执返回，不拉列表；写操作重拉插件索引与目标插件详情
+  if (kind === 'plugin_op') {
+    const action: string = typeof body.payload?.action === 'string' ? body.payload.action : '';
+    if (PLUGIN_NO_PULL_ACTIONS.has(action)) return { all: [], follow: [] };
+    const pluginId: string = typeof body.payload?.plugin_id === 'string' ? body.payload.plugin_id : '';
+    const all: Pull[] = pluginId ? [{ t: 'plugins' }, { t: 'plugin_detail', id: pluginId }] : [{ t: 'plugins' }];
+    return { all, follow: [{ t: 'plugins' }] };
+  }
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
@@ -475,8 +499,14 @@ export function patchedPulls(items: ReadonlyArray<{ type: string; key: string }>
   for (const it of items) {
     if (it.type === 'settings') {
       const k: string = it.key;
-      add(k === 'tidy' ? { t: 'tidy' } : k === 'upgrade' ? { t: 'upgrade' } : k === 'quota' ? { t: 'quota' } : k === 'schedules' ? { t: 'schedules' }
-        : k === 'memory' || k.startsWith('memory:') ? { t: 'memory' } : { t: 'settings' });
+      if (k === 'plugin:index') {
+        add({ t: 'plugins' });
+      } else if (k.startsWith('plugin:item:')) {
+        add({ t: 'plugin_detail', id: k.slice('plugin:item:'.length) });
+      } else {
+        add(k === 'tidy' ? { t: 'tidy' } : k === 'upgrade' ? { t: 'upgrade' } : k === 'quota' ? { t: 'quota' } : k === 'schedules' ? { t: 'schedules' }
+          : k === 'memory' || k.startsWith('memory:') ? { t: 'memory' } : { t: 'settings' });
+      }
     } else if (it.type !== 'login') {
       add({ t: 'snapshot' });
       if ((it.type === 'topic' && it.key) || (it.type === 'turn' && topicKey)) add({ t: 'turns', key: it.type === 'topic' ? it.key : topicKey ?? '' });

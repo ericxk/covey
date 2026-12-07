@@ -96,6 +96,7 @@ const OP_NAME: Record<string, string> = {
   share_doc: '导出飞书文档',
   queue_edit: '修改排队消息',
   owner_send_act: '代发草稿',
+  plugin_op: '插件操作',
 };
 
 /** 话题页里一条动作（回答、补充说明、停止、换配置、恢复…）的结果行。换配置、恢复办好时直接写 Covey 的回执（从什么换成什么、任务几号） */

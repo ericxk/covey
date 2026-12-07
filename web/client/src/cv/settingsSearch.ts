@@ -1,10 +1,12 @@
 /* 设置页的搜索（方案 A）：按设置名字、说明、当前值和生效时机过滤，覆盖通用、模型、代答、扩展、工作空间、记忆、用量、账号额度与更新关于。纯函数，单测 npm run test:settings-search。 */
 import type {
+  PluginIndexData,
   SettingsConfigPage, SettingsData, SettingsError, SettingsExtensionSection, SettingsGroupItem, SettingsGroupsPage,
   SettingsHomePage, SettingsNodesPage, SettingsProxyContact, SettingsProxyPage, SettingsReposPage, SettingsRow,
 } from '@shared/api.interface';
 import { ABOUT_TAB, aboutOf } from './about';
 import { formatModelName, formatModelSentence } from './modelName';
+import { PLUGIN_AUTH_META, PLUGIN_CAP_LABEL, PLUGIN_SOURCE_LABEL, PLUGIN_STATUS_META, PLUGINS_TAB, PLUGINS_TO } from './plugins';
 import { GENERAL_TAB, aboutTargetPath } from './settingsNav';
 
 /** 一段怎么画：模型分组、单行下拉、时间行、扩展卡、群、白名单、代答开关、快捷跳转链接 */
@@ -47,7 +49,11 @@ const rows = (list: SettingsRow[] | undefined): SearchItem[] =>
   (list ?? []).map((r: SettingsRow) => ({ kind: 'row' as const, key: r.key, row: r, hay: rowHay(r) }));
 
 /** 设置条目里能搜的各段，按页签和页面上的顺序；只看 tabs 里有的页签 */
-export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: string; label: string }>): SearchGroup[] {
+export function searchGroups(
+  data: SettingsData,
+  tabs: ReadonlyArray<{ key: string; label: string }>,
+  pluginsIndex?: PluginIndexData | null,
+): SearchGroup[] {
   const label = (key: string): string | null => tabs.find((t) => t.key === key)?.label ?? null;
   const out: SearchGroup[] = [];
   const cfg = isPage<SettingsConfigPage>(data.config) ? data.config : null;
@@ -207,6 +213,47 @@ export function searchGroups(data: SettingsData, tabs: ReadonlyArray<{ key: stri
         { kind: 'link', key: 'memory:canvas', label: '长期规矩与工作资料', value: '查看和编辑跨任务个人偏好与授权', to: '/settings/memory', hay: norm('记忆 长期规矩 工作资料 偏好 授权 画布') },
         { kind: 'link', key: 'memory:review', label: '待审核记忆', value: '确认或忽略系统学到的偏好', to: '/settings/memory/review', hay: norm('待审核 记忆 审批 采纳') },
       ],
+    });
+  }
+
+  const plgLabel: string | null = label(PLUGINS_TAB.key);
+  if (plgLabel) {
+    const items: SearchItem[] = [];
+    for (const p of pluginsIndex?.items ?? []) {
+      const stLabel: string = PLUGIN_STATUS_META[p.status]?.label ?? p.status;
+      const authLabel: string = PLUGIN_AUTH_META[p.auth_state]?.label ?? '';
+      const srcLabel: string = PLUGIN_SOURCE_LABEL[p.source] ?? p.source;
+      const capLabels: string[] = p.capabilities.map((c) => PLUGIN_CAP_LABEL[c] ?? c);
+      const upgradeWord: string = p.upgradable_to ? `可升级 ${p.upgradable_to}` : '';
+      const value: string = [stLabel, p.auth_account ? `已登录 ${p.auth_account}` : authLabel, p.status_note || p.summary]
+        .filter(Boolean)
+        .join(' · ');
+      items.push({
+        kind: 'link',
+        key: `plugin:${p.id}`,
+        label: p.name,
+        value,
+        to: `${PLUGINS_TO}/${encodeURIComponent(p.id)}`,
+        hay: norm([p.id, p.name, p.summary, p.status_note ?? '', stLabel, authLabel, srcLabel, ...capLabels, upgradeWord].join(' ')),
+      });
+    }
+    items.push({
+      kind: 'link',
+      key: 'plugins:market',
+      label: '插件市场',
+      value: '浏览官方开源与公司私有源，一键预览安装插件',
+      to: `${PLUGINS_TO}?view=market`,
+      hay: norm('插件 市场 安装 渠道 飞书 微信 扩展 官方开源 公司私有'),
+    });
+    out.push({
+      id: 'plugins:all',
+      tab: PLUGINS_TAB.key,
+      tabLabel: plgLabel,
+      title: '插件与市场',
+      look: 'links',
+      go: '去插件',
+      note: '插件 市场 消息渠道 收件箱 扫码 未登录 出错 待配置 可升级 卸载 回滚 脱敏日志',
+      items,
     });
   }
 

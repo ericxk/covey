@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
+import { isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
 import { shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
@@ -29,9 +30,9 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
   const res =
     column === 'topic_key'
       ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc') order by seq desc limit ${n}`)
+          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op') order by seq desc limit ${n}`)
       : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where project_key = ${key} order by seq desc limit ${n}`);
+          _created_at as created_at from outbox where project_key = ${key} and kind <> 'plugin_op' order by seq desc limit ${n}`);
   return asRows<OutboxView>(res);
 }
 
@@ -44,15 +45,22 @@ export class OutboxStore {
   constructor(db: Executes) {
     this.db = db;
     this.acks = new Batcher<string, OutboxStatus>(async (ids: string[]): Promise<Map<string, OutboxStatus>> => {
-      const rows = asRows<OutboxStatus & { patched?: unknown; data?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
-          _created_at as created_at, payload->'_patched' as patched, payload->'_data' as data
+      const rows = asRows<OutboxStatus & { patched?: unknown; data?: unknown; action?: string | null; acked_at?: unknown }>(await this.db.execute(sql`select op_id, kind, state, coalesce(message, '') as message,
+          _created_at as created_at, acked_at, payload->>'action' as action, payload->'_patched' as patched, payload->'_data' as data
         from outbox where op_id in (${sql.join(ids.map((x: string) => sql`${x}`), sql`, `)})`));
-      return new Map(rows.map(({ patched, data, ...r }): [string, OutboxStatus] => {
+      const nowMs: number = Date.now();
+      return new Map(rows.map(({ patched, data, action, acked_at, ...r }): [string, OutboxStatus] => {
         const p: OutboxStatus['patched'] | undefined = patchedOf(patched);
         const parsedData = data !== undefined && data !== null ? (typeof data === 'string' ? safeJson(data) : data) : null;
-        const d: OutboxStatus['data'] | undefined = parsedData !== null
-          ? (r.kind === 'share_doc' ? shareDocResultOf(parsedData) : stepsFetchResultOf(parsedData))
-          : undefined;
+        let d: OutboxStatus['data'] | undefined;
+        if (parsedData !== null) {
+          if (r.kind === 'share_doc') d = shareDocResultOf(parsedData);
+          else if (r.kind === 'plugin_op') {
+            d = isSensitivePluginDataExpired(action, acked_at, nowMs) ? undefined : pluginOpResultOf(parsedData);
+          } else {
+            d = stepsFetchResultOf(parsedData);
+          }
+        }
         return [r.op_id, { ...r, ...(p ? { patched: p } : {}), ...(d ? { data: d } : {}) }];
       }));
     });

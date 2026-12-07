@@ -7,6 +7,8 @@ import type {
   OutboxRequest,
   OutboxResponse,
   OutboxStatus,
+  PluginDetailResponse,
+  PluginIndexResponse,
   ProjectDetailResponse,
   ReportResponse,
   RoomResponse,
@@ -33,6 +35,17 @@ import type {
 /** 请求意图（K4，请求头 X-Covey-Intent）：user 点了以后要的，poll 轮询，prefetch 预取（忙时让路）。旧服务端不认，按默认处理 */
 export type Intent = 'user' | 'poll' | 'prefetch';
 const INTENT_HEADER = 'X-Covey-Intent';
+
+/** 最近一次接口响应带回的容器水位降级信号（X-Covey-Degraded: high | critical） */
+export type ServerDegraded = 'ok' | 'high' | 'critical';
+let serverDegraded: ServerDegraded = 'ok';
+export const getServerDegraded = (): ServerDegraded => serverDegraded;
+function noteDegraded(headers: unknown): void {
+  const h = headers as Record<string, unknown> | null | undefined;
+  const raw: unknown = h?.['x-covey-degraded'] ?? h?.['X-Covey-Degraded'];
+  const v: string = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
+  serverDegraded = v === 'critical' ? 'critical' : v === 'high' ? 'high' : 'ok';
+}
 
 /** 取数的附加项：意图头、取消（预取在用户点别处时取消） */
 interface ReqOpts {
@@ -143,6 +156,7 @@ export async function postOutbox(body: OutboxRequest): Promise<OutboxResponse> {
   // 带上这一页的构建时刻：没刷新的旧页面发的话服务端拦下（data/webBuild.ts）
   const res = await axiosForBackend({ url: '/api/outbox', method: 'POST', data: body, headers: { [INTENT_HEADER]: 'user', ...buildHeader() } });
   noteServed(res.headers);
+  noteDegraded(res.headers);
   return res.data as OutboxResponse;
 }
 
@@ -175,6 +189,7 @@ export async function fetchLocate(q: { message_id?: string; question?: string })
 /** wait（秒，v38）：新服务端还没回执就挂着等，旧服务端不认、马上回 */
 export async function fetchOutboxStatus(opId: string, wait = 0): Promise<OutboxStatusWire> {
   const res = await axiosForBackend({ url: `/api/outbox/${encodeURIComponent(opId)}`, method: 'GET', params: wait > 0 ? { wait } : undefined, headers: { [INTENT_HEADER]: 'user' } });
+  noteDegraded(res.headers);
   return res.data as OutboxStatusWire;
 }
 
@@ -225,6 +240,22 @@ export async function fetchSchedules(): Promise<SchedulesResponse | null> {
 export async function fetchHomeFiles(): Promise<HomeFilesResponse | null> {
   const res = await axiosForBackend({ url: '/api/home-files', method: 'GET' });
   const d = res.data as HomeFilesResponse | '';
+  return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v80：插件中心索引（plugin:index）；旧 Bridge 未推过时返回 null */
+export async function fetchPluginsIndex(): Promise<PluginIndexResponse | null> {
+  const res = await axiosForBackend({ url: '/api/plugins/index', method: 'GET' });
+  noteDegraded(res.headers);
+  const d = res.data as PluginIndexResponse | '' | null;
+  return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** v80：单个插件 5 段式详情（plugin:item:<id>）；未推过或已卸载返回 null */
+export async function fetchPluginDetail(id: string): Promise<PluginDetailResponse | null> {
+  const res = await axiosForBackend({ url: `/api/plugins/${encodeURIComponent(id)}`, method: 'GET' });
+  noteDegraded(res.headers);
+  const d = res.data as PluginDetailResponse | '' | null;
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
 }
 

@@ -15,7 +15,7 @@ export const USAGE_TAB: SettingsTab = { key: 'usage', label: '用量' };
 
 const GROUP_META: readonly { key: SettingsGroupKey; label: string; keys: readonly string[] }[] = [
   { key: 'prefs', label: '常规与偏好', keys: ['general', 'config', 'proxy', 'topic', 'main', 'groups'] },
-  { key: 'work', label: '环境与记忆', keys: ['workspace', 'memory'] },
+  { key: 'work', label: '环境与记忆', keys: ['workspace', 'memory', 'plugins'] },
   { key: 'system', label: '运行与系统', keys: ['usage', 'quota', 'upgrade', 'about'] },
 ];
 
@@ -54,9 +54,10 @@ export function tabGroupOf(tabKey: string): SettingsGroupKey {
   return 'prefs';
 }
 
-/** 构造设置页最终页签序列：通用 → 模型 → 代答 → 工作空间 → 记忆 → 用量 → 账号额度 → 更新（无更新页时退回“关于”）。 */
+/** 构造设置页最终页签序列：通用 → 模型 → 代答 → 工作空间 → 记忆 → 插件 → 用量 → 账号额度 → 更新（无更新页时退回“关于”）。 */
 export function composeSettingsTabs(opts: {
   baseTabs: readonly SettingsTab[];
+  pluginsTab?: SettingsTab | null;
   quotaTab?: SettingsTab | null;
   upgradeTab?: SettingsTab | null;
   aboutTab?: SettingsTab | null;
@@ -70,6 +71,7 @@ export function composeSettingsTabs(opts: {
   };
   push(GENERAL_TAB);
   for (const t of opts.baseTabs) push(t);
+  push(opts.pluginsTab);
   push(USAGE_TAB);
   push(opts.quotaTab);
   if (opts.upgradeTab) {

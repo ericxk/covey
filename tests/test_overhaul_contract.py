@@ -69,6 +69,18 @@ class WebContractTest(unittest.TestCase):
             self.assertIsNone(web_sync.MEMORY_KEY_RE.match(bad), bad)
         for name in ("memory:p:" + "z" * 32, "memory:import:999"):
             self.assertLessEqual(len(name), 64)  # sync_state.name is varchar(64).
+        # v80: plugin center keys match on both sides and fit inside sync_state.name varchar(64).
+        api_text = API.read_text(encoding="utf-8")
+        plugin_id_lit = re.search(r"export const PLUGIN_ID_RE = /(.*)/;", api_text).group(1)
+        plugin_key_lit = re.search(r"export const PLUGIN_KEY_RE = /(.*)/;", api_text).group(1)
+        self.assertEqual(plugin_id_lit, web_sync.PLUGIN_ID_RE.pattern)
+        self.assertEqual(plugin_key_lit, web_sync.PLUGIN_KEY_RE.pattern)
+        self.assertEqual(web_sync.PLUGINS_FROM, 80)
+        for ok in ("plugin:index", "plugin:item:feishu-personal", "plugin:item:" + "a" * 32):
+            self.assertIsNotNone(web_sync.PLUGIN_KEY_RE.match(ok), ok)
+            self.assertLessEqual(len(ok), 64)
+        for bad in ("plugin:", "plugin:item:", "plugin:item:BadUpper", "plugin:item:-bad", "plugin:item:" + "a" * 33):
+            self.assertIsNone(web_sync.PLUGIN_KEY_RE.match(bad), bad)
 
     def test_the_golden_samples_have_every_key_and_entries_of_the_frozen_shape(self):
         golden = json.loads(GOLDEN.read_text(encoding="utf-8"))
@@ -105,7 +117,9 @@ class WebContractTest(unittest.TestCase):
 
 # Names on one side only, each with the reason; a name here that is on both sides, or on neither, fails the test.
 COVEY_ONLY_KINDS = {"login": "自托管网页的登录确认：服务端自己写进发件箱（server/selfhost/auth.service.ts），页面不发"}
-PAGE_ONLY_KINDS: dict[str, str] = {}
+PAGE_ONLY_KINDS: dict[str, str] = {
+    "plugin_op": "v80 插件中心操作：网页契约与服务端先就绪，Bridge 侧执行路由待插件运行时底座合入后接入",
+}
 PAGE_ONLY_TYPES = {"login": "自托管网页收 Covey 推来的登录结果（login_requests 表）；Covey 一侧是 app/web/web_login.py 推的，不进 TYPES"}
 COVEY_ONLY_WHATS = {"redaction": "已下线功能的拒收存根（web_settings.change_redaction），网页早已不发（docs/legacy.md）",
                     "terms": "已下线功能的拒收存根（web_settings.change_terms），网页早已不发（docs/legacy.md）"}

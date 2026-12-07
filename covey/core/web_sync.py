@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v79: ``owner_send`` drafts carry full web-confirmation fields
+# The data contract this Covey speaks (docs/web.md 数据约定 v80: 插件中心同步键 ``plugin:index`` 与 ``plugin:item:<id>``
+# 按 ``PLUGINS_FROM`` 门控，发件箱统一新增 ``plugin_op`` 动作承载市场浏览、两段式安装、热启停、受限表单配置、只写密钥、
+# 扫码与数字 PIN 码登录、脱敏日志与飞书只读收件箱按需拉取；v79: ``owner_send`` drafts carry full web-confirmation fields
 # ``state`` (``drafted``/``choose``/``unsent``/``sending``/``uncertain``), ``to_kind``, ``recipient``, ``why``, ``text``,
 # ``digest``, ``reason``, ``candidates``, ``placeholders`` and ``updated_at`` while keeping ``preview``/``link``, and outbox
 # adds ``owner_send_act`` for web send/drop/pick/ask with bidirectional Feishu card & WebSync updates; v78: an owner line and an answer carry optional ``source`` (what
@@ -59,7 +61,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 79
+CONTRACT_VERSION = 80
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -75,6 +77,9 @@ UI_FROM = 67
 # 历史话题目录 (docs/web.md 数据约定 v68): the ``topic_archive`` settings item goes to a page that says this contract or a newer one
 # (``contract_of``), never to an older page (it refuses a settings key it does not know, and the whole batch with it).
 ARCHIVE_FROM = 68
+# 插件中心 (docs/web.md 数据约定 v80): ``plugin:index`` and ``plugin:item:<id>`` settings items only go to a page that says
+# this contract or newer (``contract_of``), never to an older page (its ``isSettingsKey`` would reject the whole upsert batch).
+PLUGINS_FROM = 80
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
 LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
@@ -117,6 +122,10 @@ SETTINGS_KEYS = (SETTINGS_KEY, USAGE_KEY, TIDY_KEY, ASKS_KEY, MEMORY_KEY, UPGRAD
 # Data contract v43: the memory center's keys (web/shared/api.interface.ts MEMORY_KEY_RE, tests/golden/web_memory_v43.json), pushed by
 # app/web/web_sync.py push_memory_center (app/web/web_memory.py Center).
 MEMORY_KEY_RE = re.compile(r"^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$")
+# Data contract v80: plugin center keys (web/shared/api.interface.ts PLUGIN_ID_RE & PLUGIN_KEY_RE).
+# Max key length is len("plugin:item:") + 32 = 44 <= 64 (sync_state.name varchar(64)).
+PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+PLUGIN_KEY_RE = re.compile(r"^plugin:(index|item:[a-z0-9][a-z0-9_-]{0,31})$")
 PREFIX = "web-"  # The message id of the owner's words from the page: ``web-<op_id>``. Feishu has no such message.
 FETCHED = "fetched.json"  # <state>/web/fetched.json: {topic_id: at}, the old topics the page fetched back (``topic_fetch``, v68).
 FETCH_DAYS = 7  # A topic fetched back stays on the page this long after its last fetch, however long it has been quiet.

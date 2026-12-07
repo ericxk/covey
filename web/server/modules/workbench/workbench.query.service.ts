@@ -15,6 +15,8 @@ import type {
   OutboxRequest,
   OutboxResponse,
   OutboxStatus,
+  PluginDetailResponse,
+  PluginIndexResponse,
   ProjectDetailResponse,
   QuotaResponse,
   ReportResponse,
@@ -242,6 +244,14 @@ export class WorkbenchQueryService {
 
   schedules(): Promise<SchedulesResponse | null> {
     return this.entries.schedules();
+  }
+
+  pluginsIndex(): Promise<PluginIndexResponse | null> {
+    return this.entries.pluginsIndex();
+  }
+
+  pluginDetail(id: string): Promise<PluginDetailResponse | null> {
+    return this.entries.pluginDetail(id);
   }
 
   tidy(): Promise<TidyResponse> {

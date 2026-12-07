@@ -132,7 +132,8 @@
     "test:split-pane": "node --import ./scripts/alias.mjs --test scripts/split-pane.test.mjs",
     "test:composer-recall": "node --import ./scripts/alias.mjs --test scripts/composer-recall.test.mjs",
     "test:mobile-v3": "node --import ./scripts/alias.mjs --test scripts/mobile-v3.test.mjs",
-    "test:stable-sort": "node --import ./scripts/alias.mjs --test scripts/stable-sort.test.mjs"
+    "test:stable-sort": "node --import ./scripts/alias.mjs --test scripts/stable-sort.test.mjs",
+    "test:plugins": "node --import ./scripts/alias.mjs --test scripts/plugins.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

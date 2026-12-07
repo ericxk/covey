@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 79;
+export const CONTRACT_VERSION = 80;
 
-/** memory_fix（v31）已下线：Covey 早就不认（T908），网页也不再发（T1161），服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80）：插件中心全部只读与管理动作（市场目录、安装预览与提交、热启停、受限配置保存、只写密钥、扫码与数字 PIN 码登录、脱敏日志、只读收件箱），见 PluginOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -582,8 +582,8 @@ export interface OutboxStatus {
   /** K5（T1082）：Covey 回执时随带写进库的条目（POST /openapi/sync/ack 的 items）。有它就说明这条操作改到的数据回执前已经在库里：
    *  页面按 items 取一次增量（快照 ?since=、那个话题的轮次），不用再等 Covey 下一次推送；旧服务端、回执没带条目时没有这个键 */
   patched?: OutboxPatched;
-  /** v70/v71：按需拉取或导出操作（steps_fetch、share_doc）随回执一次性返回的结果数据，常规列表接口不带此字段 */
-  data?: StepsFetchResult | ShareDocResult;
+  /** v70/v71/v80：按需拉取或导出操作（steps_fetch、share_doc、plugin_op）随回执一次性返回的结果数据，常规列表接口不带此字段 */
+  data?: StepsFetchResult | ShareDocResult | PluginOpResultData;
 }
 /** K5：回执随带的条目只给 type 和 key（正文已经落库，页面按它取增量）；data_rev 是写完这些条目之后的快照版本（见 SnapshotResponse.data_rev） */
 export interface OutboxPatched {
@@ -591,9 +591,11 @@ export interface OutboxPatched {
   data_rev?: string;
 }
 
-/** K4（T1082）：请求头 X-Covey-Intent，告诉服务端这次取数为什么发：user 是点了按钮、进了页面（先排），poll 是定时轮询（默认），
+/** K4：请求头 X-Covey-Intent，告诉服务端这次取数为什么发：user 是点了按钮、进了页面（先排），poll 是定时轮询（默认），
  *  prefetch 是预取（库忙时让路）。不带等于 poll；POST /api/outbox、GET /api/outbox/:opId 不看它，总是先排 */
 export const INTENT_HEADER = 'X-Covey-Intent';
+/** v80：服务端内存水位高时的降级响应头（high / critical），页面据此把轮询退避并暂停日志自动刷新 */
+export const DEGRADED_HEADER = 'X-Covey-Degraded';
 
 /* ---- v1：快照、增量 turns、搜索 ---- */
 export type TopicKind = 'topic' | 'butler' | 'lead';
@@ -1915,8 +1917,11 @@ export const SETTINGS_KEYS = ['settings', 'usage', 'tidy', 'asks', 'memory', 'up
  *  memory:import:<页>、memory:previews  v45 起不再推（Bridge 会对旧的发 SyncDeleted）；正则仍认，否则删不掉库里的旧行
  *  旧键 memory（v37 形状）继续推给旧网页。每键的值 ≤256 KB，带 rev。 */
 export const MEMORY_KEY_RE = /^memory:(index|global|previews|topics|p:[0-9a-z]{6,32}|import:\d{1,3})$/;
+/** v80 插件中心键（最长 "plugin:item:" + 32 = 44 字符，严守 sync_state.name varchar(64)） */
+export const PLUGIN_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+export const PLUGIN_KEY_RE = /^plugin:(index|item:[a-z0-9][a-z0-9_-]{0,31})$/;
 export const isSettingsKey = (v: string): boolean =>
-  (SETTINGS_KEYS as readonly string[]).includes(v) || MEMORY_KEY_RE.test(v);
+  (SETTINGS_KEYS as readonly string[]).includes(v) || MEMORY_KEY_RE.test(v) || PLUGIN_KEY_RE.test(v);
 
 /** v16：整理专项的建议。kind 对应的标签词、按钮字由 Covey 给（tag、verb），headline、from 也是 Covey 拼好的 */
 export const TIDY_KINDS = ['split', 'create', 'leave', 'join', 'merge', 'rename', 'fold'] as const;
@@ -2808,3 +2813,383 @@ export interface MemoryKeyResponse<T = unknown> {
   data: T;
   at: string;
 }
+
+/* ---- v80：网页设置「插件中心」紧凑状态快照与按需回执协议 ---- */
+export const PLUGIN_RUN_STATUSES = [
+  'running', 'stopped', 'starting', 'needs_setup', 'disabled', 'error', 'error_paused', 'incompatible',
+] as const;
+export type PluginRunStatus = (typeof PLUGIN_RUN_STATUSES)[number];
+
+export const PLUGIN_AUTH_STATES = [
+  'none', 'signed_in', 'signed_out', 'pending', 'expired', 'error', 'unknown',
+] as const;
+export type PluginAuthState = (typeof PLUGIN_AUTH_STATES)[number];
+
+export type PluginSource = 'builtin' | 'official' | 'private' | 'local';
+export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook';
+export type PluginUpgradeState = 'available' | 'needs_permission' | 'waiting_idle' | 'skipped' | 'failed';
+
+export interface PluginIndexItem {
+  id: string;
+  name: string;
+  summary: string;
+  version: string;
+  previous_version?: string;
+  source: PluginSource;
+  market_id?: string;
+  capabilities: PluginCapability[];
+  enabled: boolean;
+  status: PluginRunStatus;
+  status_note?: string;
+  auth_state: PluginAuthState;
+  auth_account?: string;
+  upgradable_to?: string;
+  upgrade_state?: PluginUpgradeState;
+  attention: boolean;
+  unofficial?: boolean;
+  has_inbox?: boolean;
+  updated_at: number;
+}
+
+export interface PluginMarketSourceMeta {
+  id: string;
+  name: string;
+  kind: 'official' | 'private';
+  signature: 'verified' | 'unsigned' | 'invalid' | 'missing' | 'key_changed';
+  quarantined: boolean;
+  count: number;
+  synced_at: number;
+  error?: string;
+}
+
+export interface PluginActiveOpStep {
+  key: 'download' | 'verify' | 'unpack' | 'check' | 'install' | 'start' | 'stop' | 'remove';
+  state: 'pending' | 'running' | 'done' | 'failed' | 'skipped';
+  done_bytes?: number;
+  total_bytes?: number;
+  cached?: boolean;
+  error?: string;
+}
+
+export interface PluginActiveOp {
+  op_run_id: string;
+  plugin_id: string;
+  kind: 'install' | 'upgrade' | 'rollback' | 'uninstall';
+  state: 'running' | 'needs_consent' | 'succeeded' | 'failed' | 'canceled';
+  steps: PluginActiveOpStep[];
+  next?: 'auth';
+  retryable?: boolean;
+  updated_at: number;
+}
+
+export interface PluginIndexData {
+  v: 80;
+  attention_count: number;
+  global_auto_upgrade: boolean;
+  items: PluginIndexItem[];
+  markets: PluginMarketSourceMeta[];
+  active_ops: PluginActiveOp[];
+  rev: string;
+}
+
+export interface PluginIndexResponse {
+  rev: string;
+  data: PluginIndexData;
+  at: string;
+}
+
+export interface PluginAuthTrack {
+  track_id: string;
+  label: string;
+  optional?: boolean;
+  unofficial?: boolean;
+  state: PluginAuthState;
+  account?: string;
+  hint?: string;
+  can_login: boolean;
+  can_logout: boolean;
+}
+
+export interface PluginConfigFieldSchema {
+  type: 'string' | 'number' | 'integer' | 'boolean' | 'array' | 'object';
+  title?: string;
+  description?: string;
+  default?: unknown;
+  format?: 'email' | 'uri' | 'model' | string;
+  multiline?: boolean;
+  min_length?: number;
+  max_length?: number;
+  pattern?: string;
+  enum?: string[];
+  enum_labels?: Record<string, string>;
+  oneOf?: Array<{ const: string; title: string }>;
+  minimum?: number;
+  maximum?: number;
+  items?: { type?: 'string'; enum?: string[]; enum_labels?: Record<string, string> };
+  properties?: Record<string, PluginConfigFieldSchema>;
+  required?: string[];
+  clears_secrets?: string[];
+  readonly?: boolean;
+  placeholder?: string;
+}
+
+export interface PluginConfigSchema {
+  type?: 'object';
+  properties: Record<string, PluginConfigFieldSchema>;
+  required?: string[];
+  order?: string[];
+}
+
+export interface PluginSecretMeta {
+  name: string;
+  title: string;
+  description?: string;
+  required?: boolean;
+  set: boolean;
+  hint?: string;
+  bound_url_field?: string;
+}
+
+export interface PluginPermissionItem {
+  key: string;
+  title: string;
+  detail: string;
+}
+
+export interface PluginDetailData {
+  v: 80;
+  id: string;
+  name?: string;
+  summary?: string;
+  enabled: boolean;
+  can_toggle: boolean;
+  toggle_disabled_reason?: string;
+  status: PluginRunStatus;
+  status_note?: string;
+  error?: string;
+  crash_count_10m?: number;
+  pid_alive?: boolean;
+  uptime_sec?: number;
+  has_inbox?: boolean;
+  auth_tracks?: PluginAuthTrack[];
+  channel_notice?: string;
+  config_schema?: PluginConfigSchema;
+  config_values: Record<string, unknown>;
+  secrets: PluginSecretMeta[];
+  meta: {
+    version: string;
+    publisher: string;
+    source: PluginSource;
+    market_name?: string;
+    runtime_kind: 'process' | 'declarative' | 'builtin';
+    capabilities: PluginCapability[];
+    homepage?: string;
+    unofficial_protocol?: boolean;
+    risk_summary?: string;
+    permissions: PluginPermissionItem[];
+  };
+  updates: {
+    can_update: boolean;
+    update_disabled_reason?: string;
+    auto_upgrade: boolean;
+    auto_upgrade_paused?: 'disabled' | 'market_removed' | 'global_off';
+    available_version?: string;
+    upgrade_state?: PluginUpgradeState;
+    previous_version?: string;
+    can_rollback: boolean;
+    rollback_disabled_reason?: string;
+    last_note?: { kind: 'upgraded' | 'rolled_back' | 'needs_permission' | 'failed'; text: string; at: number };
+  };
+  danger: {
+    can_uninstall: boolean;
+    uninstall_disabled_reason?: string;
+    has_data_dir: boolean;
+    data_size_hint?: string;
+  };
+  rev: string;
+}
+
+export interface PluginDetailResponse {
+  rev: string;
+  data: PluginDetailData;
+  at: string;
+}
+
+export const PLUGIN_READ_ACTIONS = [
+  'catalog_fetch', 'logs_fetch', 'inbox_fetch', 'auth_poll', 'preview_status',
+] as const;
+export const PLUGIN_WRITE_ACTIONS = [
+  'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
+  'toggle', 'restart', 'config_save', 'secret_set', 'secret_clear',
+  'auth_start', 'auth_submit', 'auth_logout', 'check_updates', 'market_sync', 'auto_upgrade_set',
+] as const;
+export const PLUGIN_OP_ACTIONS = [...PLUGIN_READ_ACTIONS, ...PLUGIN_WRITE_ACTIONS] as const;
+export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
+
+/** 内存进入 CRITICAL 时需返回 503 让路的只读重拉取动作 */
+export const PLUGIN_HEAVY_READ_ACTIONS = ['catalog_fetch', 'logs_fetch', 'inbox_fetch'] as const;
+/** 敏感回执（_data 60 秒强擦）动作 */
+export const PLUGIN_SENSITIVE_DATA_ACTIONS = ['auth_start', 'auth_poll', 'auth_submit', 'secret_set'] as const;
+
+export interface PluginOpPayload {
+  action: PluginOpAction;
+  plugin_id?: string;
+  market_id?: string;
+  source?: string;
+  cat?: string;
+  q?: string;
+  src?: 'all' | 'program' | 'hub';
+  since_seq?: number;
+  limit?: number;
+  preview_id?: string;
+  permissions_digest?: string;
+  accept_unofficial_risk?: boolean;
+  keep_data?: boolean;
+  enabled?: boolean;
+  auto_upgrade?: boolean;
+  config?: Record<string, unknown>;
+  check?: boolean;
+  name?: string;
+  value?: string;
+  track_id?: string;
+  session_id?: string;
+  pin?: string;
+  fields?: Record<string, string>;
+  version?: string;
+  scrubbed?: boolean;
+}
+
+export interface PluginCatalogItem {
+  id: string;
+  name: string;
+  summary: string;
+  version: string;
+  source: 'official' | 'private';
+  market_id: string;
+  market_name: string;
+  publisher: string;
+  category: 'channel' | 'connector';
+  capabilities: PluginCapability[];
+  runtime_kind?: string;
+  sha256?: string;
+  verified?: boolean;
+  unofficial?: boolean;
+  risk_summary?: string;
+  tags?: string[];
+  homepage?: string;
+  incompatible_reason?: string;
+  managed_elsewhere?: boolean;
+  permissions?: PluginPermissionItem[];
+}
+
+export interface PluginCatalogResult {
+  markets: PluginMarketSourceMeta[];
+  items: PluginCatalogItem[];
+  etag?: string;
+  fetched_at?: number;
+}
+
+export interface PluginPreviewResult {
+  preview_id: string;
+  plugin_id: string;
+  name: string;
+  version: string;
+  from_version?: string;
+  source_name?: string;
+  publisher?: string;
+  expires_at: number;
+  permissions_digest: string;
+  sha256: string;
+  manifest_summary?: string;
+  permissions: PluginPermissionItem[];
+  added_permissions?: PluginPermissionItem[];
+  rename_from?: string;
+  unofficial_risk?: string;
+  warnings?: string[];
+}
+
+export interface PluginLogLine {
+  seq: number;
+  at: string | number;
+  src: 'program' | 'hub';
+  text: string;
+}
+
+export interface PluginLogsResult {
+  lines: PluginLogLine[];
+  next_seq: number;
+  kept: number;
+  truncated?: boolean;
+}
+
+export interface PluginInboxItem {
+  id: string;
+  chat_name: string;
+  sender: string;
+  snippet: string;
+  at: string | number;
+  open_url?: string;
+  unread_hint?: string;
+}
+
+export interface PluginInboxResult {
+  items: PluginInboxItem[];
+  fetched_at: number;
+  readonly: true;
+}
+
+export interface PluginAuthField {
+  name: string;
+  label: string;
+  kind: 'text' | 'password' | 'pin';
+  placeholder?: string;
+  required?: boolean;
+}
+
+export interface PluginAuthChallenge {
+  session_id: string;
+  kind: 'qr' | 'device_code' | 'fields' | 'external_verify';
+  status: 'preparing' | 'pending' | 'scanned' | 'need_verifycode' | 'confirmed' | 'expired' | 'blocked' | 'failed';
+  done?: boolean;
+  title?: string;
+  interval_ms?: number;
+  expires_at?: number;
+  renew_count?: number;
+  max_renews?: number;
+  qr?: { size: number; rows: string[]; url?: string };
+  device_code?: { user_code: string; verify_url: string };
+  fields?: PluginAuthField[];
+  mode?: 'pin' | 'form';
+  message?: string;
+  error?: string;
+  error_code?: string;
+  remaining_attempts?: number;
+  cooldown_sec?: number;
+  account?: string;
+  external_hint?: string;
+  verify_url?: string;
+}
+
+export interface PluginOpAckResult {
+  ok?: boolean;
+  op_run_id?: string;
+  next?: 'auth';
+  status?: PluginRunStatus;
+  status_note?: string;
+  field_errors?: Record<string, string>;
+  check_error?: string;
+  cleared_secrets?: string[];
+  set?: boolean;
+  hint?: string;
+  checked_at?: number;
+  upgradable_count?: number;
+  warnings?: string[];
+}
+
+export type PluginOpResultData =
+  | PluginCatalogResult
+  | PluginPreviewResult
+  | PluginLogsResult
+  | PluginInboxResult
+  | PluginAuthChallenge
+  | PluginOpAckResult;

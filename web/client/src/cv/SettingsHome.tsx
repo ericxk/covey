@@ -1,7 +1,7 @@
 import React from 'react';
 import { Link } from 'react-router-dom';
 import {
-  BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, Info, MessageSquareReply, Palette, Settings2, SlidersHorizontal,
+  BarChart3, Bot, BookMarked, CalendarClock, ChevronRight, Download, FolderTree, Gauge, Info, MessageSquareReply, Palette, Plug, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type { SettingsNavGroup } from './settingsNav';
 import { ThemeSeg } from './settings/GeneralTab';
@@ -15,6 +15,7 @@ const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   proxy: MessageSquareReply,
   workspace: FolderTree,
   memory: BookMarked,
+  plugins: Plug,
   usage: BarChart3,
   quota: Gauge,
   upgrade: Download,
@@ -24,6 +25,7 @@ const ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
 interface HomeMarks {
   pending: number;
   workspace: number;
+  plugins: number;
   upgrade: boolean;
   quota: boolean;
 }
@@ -43,9 +45,11 @@ export const SettingsHome: React.FC<{
   schedules: boolean;
   /** 额度概览一行（quota.ts quotaSummary）；没有额度来源是空串，不画那一行 */
   quota: string;
+  /** 插件副文案（如“已装 3 个 · 1 个待处理”） */
+  pluginsSummary?: string;
   search: React.ReactNode;
   results: React.ReactNode | null;
-}> = ({ groups, marks, schedules, quota, search, results }) => (
+}> = ({ groups, marks, schedules, quota, pluginsSummary, search, results }) => (
   <div className="shome">
     {search}
     {results ?? (
@@ -76,6 +80,8 @@ export const SettingsHome: React.FC<{
                     <span className="shome-t">{t.label}</span>
                     {t.key === 'workspace' && marks.workspace ? <em className="a-badge wait" title={`有 ${marks.workspace} 条建议待处理`}>{marks.workspace}</em> : null}
                     {t.key === 'memory' && marks.pending ? <em className="a-badge wait" title={`有 ${marks.pending} 条记忆待审核`}>{marks.pending}</em> : null}
+                    {t.key === 'plugins' && pluginsSummary ? <span className="shome-qs">{pluginsSummary}</span> : null}
+                    {t.key === 'plugins' && marks.plugins ? <em className="a-badge wait" title={`有 ${marks.plugins} 个插件待处理`} data-testid="settings-plugins-pending">{marks.plugins}</em> : null}
                     {t.key === 'upgrade' && marks.upgrade ? <i className="up-tabdot" aria-label="有新版本" /> : null}
                     {t.key === 'quota' && marks.quota ? <i className="q-tabdot" aria-label="有账号待处理" /> : null}
                     <ChevronRight className="shome-go" aria-hidden />

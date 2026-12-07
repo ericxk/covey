@@ -12,7 +12,7 @@ import { WorkbenchSyncService } from './workbench.sync.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { BlobPlace, PlatformBlobs, type FileServiceLike } from './workbench.blobs';
 import { gated, GateBusy, inRequest, laneOfPath, memory, newCost, requestPrio, type Executes } from './workbench.guard';
-import { INTENT_HEADER } from '@shared/api.interface';
+import { DEGRADED_HEADER, INTENT_HEADER } from '@shared/api.interface';
 import { BLOB_PATH_COLUMNS, IMAGE_BLOBS, UPLOAD_BLOBS, WB_DB } from './workbench.tokens';
 
 const log = new Logger('Workbench');
@@ -27,7 +27,11 @@ const HEAVY = /\/api\/(snapshot$|stats$|images\/|uploads|projects\/[^/]+\/report
 function laneMiddleware(req: Request, res: Response, next: NextFunction): void {
   const path: string = (req.originalUrl || req.url || '').split('?')[0];
   const lane = laneOfPath(path);
-  if (lane === 'page' && memory.pressure() === 'critical' && (HEAVY.test(path) && !(path.endsWith('/snapshot') && 'since' in (req.query ?? {})))) {
+  const pressure = memory.pressure();
+  if (lane === 'page' && pressure !== 'ok') {
+    res.setHeader(DEGRADED_HEADER, pressure);
+  }
+  if (lane === 'page' && pressure === 'critical' && (HEAVY.test(path) && !(path.endsWith('/snapshot') && 'since' in (req.query ?? {})))) {
     res.status(503).setHeader('Retry-After', '5');
     res.json({ statusCode: 503, message: '服务端内存紧张，稍后再试' });
     return;

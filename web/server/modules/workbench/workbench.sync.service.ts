@@ -31,8 +31,10 @@ const CHUNK = 4;
 const INBOX_STEP_MS = 200;
 /** K1（T1082）：推来的一批什么都没写进库（rev 都没变）时，last_sync（页面上的 synced_at）最多多久刷新一次。页面 3 分钟没同步才提示 */
 export const SYNCED_EMPTY_MS = 30_000;
-/** v70：过期 steps_fetch 缓存（payload._data）的异步清理节流间隔（毫秒） */
+/** v70/v80：过期按需回包缓存（payload._data）的异步清理节流间隔（毫秒） */
 const STEPS_DATA_CLEAN_MS = 5 * 60_000;
+/** v80：敏感插件回包（auth_* / secret_set 的 payload._data）60 秒强擦节流间隔（毫秒） */
+const PLUGIN_SENSITIVE_CLEAN_MS = 15_000;
 /** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
 const TOMBSTONE_CLEAN_MS = 10 * 60_000;
 export const TOMBSTONE_KEEP_DAYS = 7;
@@ -99,7 +101,7 @@ function checkItems(items: SyncItem[]): void {
     if (!isSyncType(str(it?.type)) || !str(it?.key)) {
       throw new BadRequestException('每条要有合法的 type 和 key');
     }
-    if (it.type === 'settings' && !isSettingsKey(it.key)) throw new BadRequestException('settings 的 key 不合法（7 个设置键或 memory:* 记忆键）');
+    if (it.type === 'settings' && !isSettingsKey(it.key)) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 或 plugin:* 键）');
   }
 }
 
@@ -135,9 +137,12 @@ export class WorkbenchSyncService {
   private noBatch = false;
   /** 这个进程上次写 last_sync 的时刻（毫秒）：空批 SYNCED_EMPTY_MS 内不再写 */
   private lastSyncWrite = 0;
-  /** v70：上次异步清理过期 steps_fetch._data 的时刻（毫秒）与并发锁 */
+  /** v70/v80：上次异步清理过期 _data 的时刻（毫秒）与并发锁 */
   private lastStepsClean = 0;
   private cleaningStepsData = false;
+  /** v80：上次异步强擦敏感插件 _data（60 秒 TTL）的时刻（毫秒）与并发锁 */
+  private lastPluginSensitiveClean = 0;
+  private cleaningPluginSensitive = false;
   /** v76：上次异步清理过期删除墓碑的时刻（毫秒）与并发锁 */
   private lastTombstoneClean = 0;
   private cleaningTombstones = false;
@@ -155,7 +160,7 @@ export class WorkbenchSyncService {
     }
     checkItems(items);
     for (const d of deleted) {
-      if (d?.type === 'settings' && !isSettingsKey(str(d.key))) throw new BadRequestException('settings 的 key 不合法（7 个设置键或 memory:* 记忆键）');
+      if (d?.type === 'settings' && !isSettingsKey(str(d.key))) throw new BadRequestException('settings 的 key 不合法（设置键、memory:* 或 plugin:* 键）');
     }
     let wrote: Wrote;
     let removed = 0;
@@ -176,6 +181,7 @@ export class WorkbenchSyncService {
     }
     await this.touchSynced(wrote.n + removed > 0, snap);
     void this.maybeCleanStepsData();
+    void this.maybeCleanPluginSensitiveData();
     if (removed > 0 || wrote.snap) void this.maybeCleanTombstones();
     return { ok: true, upserted: wrote.n, skipped: items.length - wrote.n, deleted: removed };
   }
@@ -1265,7 +1271,7 @@ export class WorkbenchSyncService {
               } else {
                 this.logger.warn(`回执 ${str(r.op_id)} 的 data 超过 ${ACK_DATA_MAX_BYTES} 字节（${bytes}），置为 failed`);
                 state = 'failed';
-                message = '这一轮的步骤数据超过单次传输上限，暂时只能查看已同步步骤';
+                message = '回执数据超过单次传输上限，请缩小查询范围后重试';
               }
             }
           } else {
@@ -1280,14 +1286,29 @@ export class WorkbenchSyncService {
       const rows: string = JSON.stringify(prepared);
       const patchedExpr = patched ? sql` || jsonb_build_object('_patched', ${JSON.stringify(patched)}::jsonb)` : sql``;
       const dataExpr = hasData ? sql` || case when x.data is not null then jsonb_build_object('_data', x.data) else '{}'::jsonb end` : sql``;
-      const extra = patched || hasData ? sql`, payload = outbox.payload${patchedExpr}${dataExpr}` : sql``;
-      updated = await this.write(sql`update outbox set state = x.state, message = x.message, acked_at = now(), _updated_at = now()${extra}
+      // v80：secret_set 与 auth_submit 在 Bridge 消费回执的同一条 SQL 事务内立即擦除明文凭据与验证码
+      const basePayload = sql`case
+        when outbox.kind = 'plugin_op' and outbox.payload->>'action' = 'secret_set'
+          then jsonb_build_object('action', 'secret_set', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'name', coalesce(outbox.payload->>'name', ''), 'scrubbed', true)
+        when outbox.kind = 'plugin_op' and outbox.payload->>'action' = 'auth_submit'
+          then case
+            when coalesce(outbox.payload->>'track_id', '') <> ''
+              then jsonb_build_object('action', 'auth_submit', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'track_id', outbox.payload->>'track_id', 'scrubbed', true)
+            else jsonb_build_object('action', 'auth_submit', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'scrubbed', true)
+          end
+        else outbox.payload
+      end`;
+      updated = await this.write(sql`update outbox set state = x.state, message = x.message, acked_at = now(), _updated_at = now(),
+          payload = (${basePayload})${patchedExpr}${dataExpr}
         from jsonb_to_recordset(${rows}::jsonb) as x(op_id text, state text, message text, data jsonb)
         where outbox.op_id = x.op_id and outbox.state = 'new' returning 1 as n`);
     }
     // 叫醒挂着等这条回执的浏览器请求（GET /api/outbox/:opId?wait=）
     if (updated > 0) wake('ack');
-    if (hasData && updated > 0) void this.maybeCleanStepsData();
+    if (hasData && updated > 0) {
+      void this.maybeCleanStepsData();
+      void this.maybeCleanPluginSensitiveData();
+    }
     return {
       ok: true,
       updated,
@@ -1296,7 +1317,7 @@ export class WorkbenchSyncService {
     };
   }
 
-  /** v70：异步节流清理 10 分钟前已消费的 steps_fetch._data，避免最后一批大回包长期滞留库中 */
+  /** v70/v80：异步节流清理 10 分钟前已消费的按需回包（steps_fetch、share_doc、plugin_op）._data，避免大回包长期滞留库中 */
   private async maybeCleanStepsData(): Promise<void> {
     const now: number = Date.now();
     if (this.cleaningStepsData || now - this.lastStepsClean < STEPS_DATA_CLEAN_MS) return;
@@ -1304,11 +1325,30 @@ export class WorkbenchSyncService {
     this.lastStepsClean = now;
     try {
       await this.db.execute(sql`update outbox set payload = payload - '_data'
-        where kind in ('steps_fetch', 'share_doc') and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
+        where kind in ('steps_fetch', 'share_doc', 'plugin_op') and payload->'_data' is not null and acked_at < now() - interval '10 minutes'`);
     } catch (e: unknown) {
-      this.logger.warn(`清理过期 steps_fetch 缓存失败：${(e as Error)?.message || String(e)}`);
+      this.logger.warn(`清理过期按需回包缓存失败：${(e as Error)?.message || String(e)}`);
     } finally {
       this.cleaningStepsData = false;
+    }
+  }
+
+  /** v80：异步节流强擦 60 秒前的敏感插件回包（auth_* 与 secret_set 的 _data），确保库中不留登录票据与二维码点阵 */
+  private async maybeCleanPluginSensitiveData(): Promise<void> {
+    const now: number = Date.now();
+    if (this.cleaningPluginSensitive || now - this.lastPluginSensitiveClean < PLUGIN_SENSITIVE_CLEAN_MS) return;
+    this.cleaningPluginSensitive = true;
+    this.lastPluginSensitiveClean = now;
+    try {
+      await this.db.execute(sql`update outbox set payload = payload - '_data'
+        where kind = 'plugin_op'
+          and payload->>'action' in ('auth_start', 'auth_poll', 'auth_submit', 'secret_set')
+          and payload->'_data' is not null
+          and acked_at < now() - interval '60 seconds'`);
+    } catch (e: unknown) {
+      this.logger.warn(`清理过期敏感插件回包失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.cleaningPluginSensitive = false;
     }
   }
 
