@@ -210,7 +210,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   ) l on true
   left join lateral (
     select ${RUNNING_DATA} as data from turns w where (t.data->'view'->>'group' = 'running' or t.state = '在做' or t.data->>'tone' in ('running', 'stuck', 'queued'))
-      and w.topic_key = t.key and w.status = 'running' and w.role <> 'owner'
+      and w.topic_key = t.key and w.status = 'running' and w.role <> 'owner' and w.role <> 'event'
       order by w.seq desc, ${sql.raw(turnTrackOrder('w', 'desc'))}, w.key desc limit 1
   ) r on true`;
 }

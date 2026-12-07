@@ -871,14 +871,22 @@ test('侧栏四档话题排序（状态优先 / 最近活动 / 编号倒序 / �
   assert.equal(P.sideTopicTone({ key: 'k_old_stop', state: '失败', unseen: false, tone: 'stopped', board: '' }, { qKeys, stoppedKeys }), 'cancelled');
   assert.equal(P.sideTopicTone({ key: 'k_legacy_stop', state: '失败', unseen: false, tone: 'stopped' }, { qKeys, stoppedKeys }), 'stopped');
 
-  // 3. topicActivityAt：在跑话题取本轮 started_at 防 2 秒同步抖动，缺 started_at 回退 updated_at
+  // 3. topicActivityAt：在跑/排队/卡住话题取本轮 started_at 防心跳抖动，缺 running.started_at 时退回首次 started_at 或 0，绝不回落到 updated_at
   assert.equal(
     P.topicActivityAt({ state: '在做', unseen: false, tone: 'running', updated_at: 9000, running: { started_at: 5000, step_label: '', step_kind: 'read', plan_done: 0, plan_total: 0 } }),
     5000,
   );
   assert.equal(
+    P.topicActivityAt({ state: '在做', unseen: false, tone: 'running', updated_at: 9000, started_at: 4200, running: null }),
+    4200,
+  );
+  assert.equal(
     P.topicActivityAt({ state: '在做', unseen: false, tone: 'running', updated_at: 9000, running: null }),
-    9000,
+    0,
+  );
+  assert.equal(
+    P.topicActivityAt({ state: '在做', unseen: false, tone: 'queued', updated_at: 9100, running: null }),
+    0,
   );
 
   // 4. 四档排序完整核对

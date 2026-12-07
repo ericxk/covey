@@ -173,6 +173,36 @@ export function selectRoleActivity(
   };
 }
 
+/** 运行中话题的本轮稳定开始时刻（正有限秒数）：优先取 running.started_at，其次排队首条任务入队时刻，绝不回落到心跳 updated_at */
+export function runningStartedAt(
+  t: Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs'>>,
+): number | null {
+  const started: number | null | undefined = t.running?.started_at;
+  if (typeof started === 'number' && Number.isFinite(started) && started > 0) return started;
+  const queuedAt: number | null | undefined = t.queued_jobs?.[0]?.created_at;
+  if (typeof queuedAt === 'number' && Number.isFinite(queuedAt) && queuedAt > 0) return queuedAt;
+  return null;
+}
+
+/** 判定话题是否处于运行中（在做 / 排队 / 可能卡住）：这类话题的 updated_at 会随工具步骤与心跳持续刷新，排序不得读取它 */
+export function isTopicInFlight(t: TopicViewInput, opts: TopicSelectOptions = {}): boolean {
+  const v: SelectedTopicView = selectTopicView(t, opts);
+  return v.doing || v.stuck;
+}
+
+/** 同为运行中（在做 / 排队 / 可能卡住）话题的稳定比较器（满足严格弱序传递性）：
+ *  缺失本轮开始时刻的新起任务排前（避免同步到 started_at 后向后跳位），均具备时按本轮开始时刻倒序，同刻或均缺失时按 T 号倒序 + key */
+export function compareRunningTopics(
+  a: Pick<SnapshotTopic, 'key' | 'number'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs'>>,
+  b: Pick<SnapshotTopic, 'key' | 'number'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs'>>,
+): number {
+  const sa: number | null = runningStartedAt(a);
+  const sb: number | null = runningStartedAt(b);
+  if ((sa !== null) !== (sb !== null)) return sa !== null ? 1 : -1;
+  if (sa !== null && sb !== null && sb !== sa) return sb - sa;
+  return byNumberDesc(a, b);
+}
+
 /** 全站「在做」列表：含普通话题（running / queued / 缓存态 stuck）以及在跑、排队或等你的专项负责人；排除管家、停住和等你的普通话题 */
 export function selectRunningTopics(
   snap: Pick<SnapshotResponse, 'topics' | 'questions'>,
@@ -191,7 +221,7 @@ export function selectRunningTopics(
     const ka: number = a.kind === 'lead' ? 1 : 0;
     const kb: number = b.kind === 'lead' ? 1 : 0;
     if (ka !== kb) return ka - kb;
-    return byNumberDesc(a, b);
+    return compareRunningTopics(a, b);
   });
 }
 
@@ -212,14 +242,72 @@ export function selectIsLiveTopic(t: SnapshotTopic, opts: TopicSelectOptions = {
   return selectTopicView(t, opts).live;
 }
 
-/** 稳定的活跃时间：在做（含排队与卡住）优先取本轮开始时间，避免同步期间反复跳位 */
-export function selectTopicActivityAt(t: SnapshotTopic, opts: TopicSelectOptions = {}): number {
+/** 稳定的活跃时间（供「最近活动」等时间混排复用，绝不将运行中话题回落到心跳 updated_at）：
+ *  - 在做 / 排队 / 可能卡住：优先本轮稳定开始时刻，其次话题首次开工时刻 started_at，仍缺失返回 0；
+ *  - 非运行态（等你 / 停住 / 有结果 / 做完 / 已停止 / 空闲）：返回真实 updated_at，跑完或等你时自然上浮。 */
+export function selectTopicActivityAt(
+  t: TopicViewInput & Pick<SnapshotTopic, 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+  opts: TopicSelectOptions = {},
+): number {
   const v: SelectedTopicView = selectTopicView(t, opts);
   if (v.doing || v.stuck) {
-    const started: number | null | undefined = t.running?.started_at;
-    if (typeof started === 'number' && Number.isFinite(started) && started > 0) return started;
+    const started: number | null = runningStartedAt(t);
+    if (started !== null) return started;
+    const first: number | null | undefined = t.started_at;
+    if (typeof first === 'number' && Number.isFinite(first) && first > 0) return first;
+    return 0;
   }
   return t.updated_at;
+}
+
+/** 按稳定活跃时间倒序比较两条话题（纯时间排位，运行中话题不随心跳抖动，跑完或等你自然上浮） */
+export function compareTopicsByRecent(
+  a: TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+  b: TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+  opts: TopicSelectOptions = {},
+): number {
+  return selectTopicActivityAt(b, opts) - selectTopicActivityAt(a, opts) || byNumberDesc(a, b);
+}
+
+/** 按统一视图 sortKey 分档并稳定定序（供专项一览页与搜索索引复用：运行态同档走 compareRunningTopics，非运行态按 updated_at 倒序） */
+export function compareTopicsByViewStatus(
+  a: TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+  b: TopicViewInput & Pick<SnapshotTopic, 'key' | 'number' | 'updated_at'> & Partial<Pick<SnapshotTopic, 'running' | 'queued_jobs' | 'started_at'>>,
+  opts: TopicSelectOptions = {},
+): number {
+  const va: SelectedTopicView = selectTopicView(a, opts);
+  const vb: SelectedTopicView = selectTopicView(b, opts);
+  if (va.sortKey !== vb.sortKey) return va.sortKey - vb.sortKey;
+  if ((va.doing || va.stuck) && (vb.doing || vb.stuck)) return compareRunningTopics(a, b);
+  return b.updated_at - a.updated_at || byNumberDesc(a, b);
+}
+
+/** 供专项与群聊汇总排序用的单条话题稳定时刻：运行中（在做 / 排队 / 可能卡住）返回 0，其余返回真实 updated_at */
+export function selectTopicSteadyAt(
+  t: TopicViewInput & Pick<SnapshotTopic, 'updated_at'>,
+  opts: TopicSelectOptions = {},
+): number {
+  return isTopicInFlight(t, opts) ? 0 : t.updated_at;
+}
+
+/** 活跃专项稳定排序时刻：屏蔽运行中（在做 / 排队 / 可能卡住）的负责人与子话题心跳 updated_at；
+ *  专项仍有运行中成员且未护栏停住时，也不使用会随负责人工具调用或后台唤醒刷新的 p.updated_at，
+ *  仅在子话题或负责人真正结束、等你、停住、护栏暂停或新开专项时自然变序。 */
+export function selectProjectSteadyAt(
+  p: Pick<SnapshotProject, 'updated_at' | 'status' | 'status_reason'> & { started_at?: number | null },
+  lead: SnapshotTopic | undefined,
+  own: readonly SnapshotTopic[],
+  opts: TopicSelectOptions = {},
+): number {
+  const hasRunningMember: boolean = (lead ? isTopicInFlight(lead, opts) : false)
+    || own.some((t: SnapshotTopic) => isTopicInFlight(t, opts));
+  const st: ResolvedProjectStatus = selectProjectStatus(p);
+  const started: number = typeof p.started_at === 'number' && Number.isFinite(p.started_at) && p.started_at > 0 ? p.started_at : 0;
+  const projAt: number = typeof p.updated_at === 'number' && Number.isFinite(p.updated_at) && p.updated_at > 0 ? p.updated_at : 0;
+  let best: number = st.halted || !hasRunningMember ? Math.max(started, projAt) : started;
+  if (lead) best = Math.max(best, selectTopicSteadyAt(lead, opts));
+  for (const t of own) best = Math.max(best, selectTopicSteadyAt(t, opts));
+  return best;
 }
 
 /** 判断某条最新轮是否处于运行中或手动停止，用于避免把半截话或手动停止话当成最终结论 */

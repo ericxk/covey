@@ -3,12 +3,11 @@
  *  要你处理和看板、侧栏角标同一口径（projectData.ts asks）：等你 → 停住了（含护栏停住的专项）→ 可能卡住。纯函数，单测在 scripts/status-groups.test.mjs。 */
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, TidyProposal } from '@shared/api.interface';
 import type { Asks } from './projectData';
-import { byNumberDesc } from './lib';
 import { STATES } from './look.gen';
 import { splitTitle } from './topicText';
 import { STOPPING_WORD } from './opWords';
 import { withGroup } from './groups';
-import { isButlerTopic, isLeadTopic, openQuestionKeys, openQuestionMap, selectTopicView } from './topicSelectors';
+import { compareRunningTopics, isButlerTopic, isLeadTopic, openQuestionKeys, openQuestionMap, selectTopicView } from './topicSelectors';
 
 type GroupTone = 'waiting' | 'stopped' | 'stuck' | 'running';
 
@@ -97,7 +96,7 @@ export function statusGroups(a: Asks, snap: Snap, running: SnapshotTopic[]): Sta
     ],
     running: running
       .filter((t: SnapshotTopic) => isLeadTopic(t) || !qKeys.has(t.key))
-      .sort(byNumberDesc)
+      .sort(compareRunningTopics)
       .map((t: SnapshotTopic) => row(t, 'running', snap, qBy, qKeys)),
   };
 }

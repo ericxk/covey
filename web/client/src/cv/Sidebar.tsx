@@ -12,7 +12,7 @@ import { isMacPlatform, markPendingPreview, openWorkTabPermanent, promoteOtherVi
 import { getSplitState, paneTargetId, parsePaneTarget, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, useSplitLayout, useSplitViewport } from './splitLayout';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
-import { byNumberDesc, byRecent, pref, setPref, steadyAt, toneWord, topicNumberOf, type ToneKey } from './lib';
+import { byNumberDesc, pref, setPref, toneWord, topicNumberOf, type ToneKey } from './lib';
 import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
@@ -28,7 +28,16 @@ import { holdStill, useFlip } from './flip';
 import { portalRoot, useFloatingPop } from './useFloatingPop';
 import { SIDE_PANE } from './panes';
 import { selectQuotaCapsule } from './quotaSelectors';
-import { openQuestionKeys, selectProjectStatus, selectRoleActivity, selectRunningTopics, selectTopicView } from './topicSelectors';
+import {
+  compareTopicsByRecent,
+  openQuestionKeys,
+  selectProjectStatus,
+  selectProjectSteadyAt,
+  selectRoleActivity,
+  selectRunningTopics,
+  selectTopicSteadyAt,
+  selectTopicView,
+} from './topicSelectors';
 import { getSearchIndex } from './searchIndex';
 import { canDo } from './webOps';
 import { PinButton, useCanPin, usePinTopic } from './PinBits';
@@ -1637,8 +1646,11 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
   const stoppedKeys: Set<string> = stoppedSet(a);
   const running: number = selectRunningTopics(data, { qKeys, now, live: snapLive }).length;
   const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
+  const viewOpts = { qKeys, stoppedKeys, now, live: snapLive };
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
-    const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
+    const own: SnapshotTopic[] = topics
+      .filter((t: SnapshotTopic) => t.project_key === p.key)
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
     const lead: SnapshotTopic | undefined = leadOf(data, p);
     const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
     return {
@@ -1647,23 +1659,25 @@ function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof a
       lead,
       ...counts,
       last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
-      steady: Math.max(p.started_at ?? 0, lead ? steadyAt(lead) : 0, ...own.map(steadyAt)),
+      steady: selectProjectSteadyAt(p, lead, own, viewOpts),
     };
   });
   const quiet = (x: SideProject): boolean =>
     !x.waiting && !x.stopped && !x.stuck && !x.running && !isHalted(x.p) && p2done(x.p, now - x.last > QUIET_DAYS * 86400);
   const rank = (x: SideProject): number => (x.waiting || x.stopped || x.stuck || isHalted(x.p) ? 0 : x.running ? 1 : 2);
   const live: SideProject[] = groups.filter((x: SideProject) => !quiet(x)).sort((a: SideProject, b: SideProject) => rank(a) - rank(b) || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
-  const old: SideProject[] = groups.filter(quiet).sort((a: SideProject, b: SideProject) => b.last - a.last);
+  const old: SideProject[] = groups.filter(quiet).sort((a: SideProject, b: SideProject) => b.last - a.last || a.p.key.localeCompare(b.p.key));
   const hot = (t: SnapshotTopic): boolean => isLiveTopic(t, stoppedKeys, qKeys, snapLive);
   const chats: SideGroup[] = sideGroups(
     topics,
     (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting,
     (t: SnapshotTopic) => stoppedKeys.has(t.key),
     (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).doing,
-    steadyAt,
+    (t: SnapshotTopic) => selectTopicSteadyAt(t, viewOpts),
   );
-  const loose: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat).sort(byRecent);
+  const loose: SnapshotTopic[] = topics
+    .filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat)
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
   const looseWaitingKeys = new Set<string>(
     loose.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting).map((t: SnapshotTopic) => t.key),
   );
@@ -1920,12 +1934,12 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     [view, sideOrder.pins],
   );
   const numbered = useMemo(
-    () => (view ? sortSideTopics(view.looseMain, topicSort, { stoppedKeys: view.stoppedKeys, qKeys: view.qKeys }) : []),
-    [view, topicSort],
+    () => (view ? sortSideTopics(view.looseMain, topicSort, { stoppedKeys: view.stoppedKeys, qKeys: view.qKeys, now, live: snapLive }) : []),
+    [view, topicSort, now, snapLive],
   );
   const unnumbered = useMemo(
-    () => (view ? sortSideTopics(view.looseUnnumbered, topicSort, { stoppedKeys: view.stoppedKeys, qKeys: view.qKeys }) : []),
-    [view, topicSort],
+    () => (view ? sortSideTopics(view.looseUnnumbered, topicSort, { stoppedKeys: view.stoppedKeys, qKeys: view.qKeys, now, live: snapLive }) : []),
+    [view, topicSort, now, snapLive],
   );
   const pickSort = (next: SideTopicSort): void => {
     if (next === topicSort) return;

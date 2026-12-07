@@ -151,14 +151,19 @@ export function splitLiveProgress(body: string, keep = 3): { blocks: string[]; e
 }
 
 /** 在做 / 等你 在前，其余按最近 */
-type Ord = { updated_at: number; number: number | null; key: string };
-const tie = (a: Ord, b: Ord): number => (b.number ?? 0) - (a.number ?? 0) || a.key.localeCompare(b.key);
+type NumberOrd = { number: number | null; key: string };
+type Ord = NumberOrd & { updated_at: number };
+const tie = (a: NumberOrd, b: NumberOrd): number => (b.number ?? 0) - (a.number ?? 0) || a.key.localeCompare(b.key);
 /** 侧栏稳定排序。等你：问得最早的在前（不会随同步抖）；在做：编号大的在前（在做的话题每次同步 updated_at 都变，不能拿它排）；其余：最近活动在前，同秒按编号、再按 key */
 export const byAsked = (a: Ord, b: Ord): number => a.updated_at - b.updated_at || tie(a, b);
-export const byNumberDesc = (a: Ord, b: Ord): number => tie(a, b);
+export const byNumberDesc = (a: NumberOrd, b: NumberOrd): number => tie(a, b);
 export const byRecent = (a: Ord, b: Ord): number => b.updated_at - a.updated_at || tie(a, b);
-/** 侧栏排专项先后用的“最近活动”（T779）：在跑的（含可能卡住）不算，它的 updated_at 每次同步都变，拿它排，几个都有话题在跑的专项会整块来回换位 */
-export const steadyAt = (t: SnapshotTopic): number => (isRunning(t) ? 0 : t.updated_at);
+/** 排专项与群聊先后用的“稳定最近活动”：在跑、排队与可能卡住的话题不算，避免每次工具步骤心跳刷新 updated_at 带动整块来回换位 */
+export const steadyAt = (t: SnapshotTopic): number => {
+  if (t.view && (t.view.group === 'running' || t.view.tone === 'stuck')) return 0;
+  const k: ToneKey = toneOf(t);
+  return k === 'running' || k === 'stuck' || k === 'queued' ? 0 : t.updated_at;
+};
 
 /** 上下文窗口：limit 为 0 或缺失时没有窗口，不能算百分比 */
 export const ctxLimitOk = (c: { limit: number } | null | undefined): boolean => !!c && Number.isFinite(c.limit) && c.limit > 0;

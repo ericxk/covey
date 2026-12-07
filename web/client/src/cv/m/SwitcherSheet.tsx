@@ -31,7 +31,7 @@ import {
   type PhoneActionTarget,
 } from '../actions';
 import { sideGroups, type SideGroup } from '../groups';
-import { byNumberDesc, byRecent, setPref, steadyAt, toneWord, type ToneKey } from '../lib';
+import { byNumberDesc, byRecent, setPref, toneWord, type ToneKey } from '../lib';
 import { Marked } from '../Marked';
 import { asks, isHalted, leadOf, stoppedSet } from '../projectData';
 import type { QuickItem } from '../quickSwitch';
@@ -47,7 +47,7 @@ import {
   sortHotTopics,
 } from '../sideGroupTopics';
 import { applySavedOrder, sortSideTopics, useSideOrder, useSideTopicSort } from '../sidePrefs';
-import { openQuestionKeys, selectTopicView } from '../topicSelectors';
+import { openQuestionKeys, selectProjectSteadyAt, selectTopicSteadyAt, selectTopicView } from '../topicSelectors';
 import { useTick } from '../ui';
 import { parseWorkRoute, tabId, tabPath, useWorkTabs, type WorkTab } from '../workTabs';
 import { HScroll } from './HScroll';
@@ -488,12 +488,13 @@ const SwitcherBody: React.FC = () => {
     }
     const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
     const projIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
+    const viewOpts = { qKeys, stoppedKeys, now, live: snapLive };
     const projGroups: SwitcherProjectGroup[] = snap.projects.map((p: SnapshotProject) => {
       const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key);
       const lead: SnapshotTopic | undefined = leadOf(snap, p);
       const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
       const last: number = Math.max(p.updated_at || 0, lead?.updated_at || 0, ...own.map((t: SnapshotTopic) => t.updated_at || 0));
-      const steady: number = Math.max(p.started_at ?? 0, lead ? steadyAt(lead) : 0, ...own.map((t: SnapshotTopic) => steadyAt(t)));
+      const steady: number = selectProjectSteadyAt(p, lead, own, viewOpts);
       const closed: boolean = p.status === '做完' || p.status === '已取消';
       const quiet: boolean = !counts.waiting && !counts.stopped && !counts.stuck && !counts.running && !isHalted(p)
         && (closed || now - last > 3 * 86400);
@@ -516,14 +517,14 @@ const SwitcherBody: React.FC = () => {
     );
     const oldProjects: SwitcherProjectGroup[] = projGroups
       .filter((g: SwitcherProjectGroup) => g.quiet)
-      .sort((a: SwitcherProjectGroup, b: SwitcherProjectGroup) => b.last - a.last);
+      .sort((a: SwitcherProjectGroup, b: SwitcherProjectGroup) => b.last - a.last || a.p.key.localeCompare(b.p.key));
 
     const chats: SideGroup[] = sideGroups(
       topics,
       (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting,
       (t: SnapshotTopic) => stoppedKeys.has(t.key),
       (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).doing,
-      steadyAt,
+      (t: SnapshotTopic) => selectTopicSteadyAt(t, viewOpts),
     );
     const loose: SnapshotTopic[] = topics.filter(
       (t: SnapshotTopic) => (!t.project_key || !projIds.has(t.project_key)) && !t.chat,

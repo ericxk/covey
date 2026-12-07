@@ -23,8 +23,7 @@ import { TIMELINE_ID } from './reportView';
 import { Sheet } from './m/Sheet';
 import './recover.css';
 import './mproj.css';
-import { byUpdated } from './lib';
-import { openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
+import { compareTopicsByRecent, openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
 import './projects.css';
 import './projectmenu.css';
 // 简报的两张样式表跟着专项页一起挂（简报本身按需载入）：它们一直随专项页这一块载入，里面几条通用类名（.st-run 这类）
@@ -133,7 +132,7 @@ const ChatSkel: React.FC = () => (
 /** 还没有负责人那一路时，退回 v1：话题列表 + 选中话题的对话。手机上列表上面补一个说话的入口（开新话题、带着专项名去找管家），
  * 不会只剩一串话题、不知道该和谁说 */
 const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; sel: string | undefined; desktop: boolean; live: boolean; entry?: React.ReactNode }> = ({ topics, qKeys, sel, desktop, live, entry }) => {
-  const list: SnapshotTopic[] = [...topics].sort(byUpdated);
+  const list: SnapshotTopic[] = [...topics].sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, { qKeys, live }));
   const cur: SnapshotTopic | undefined = list.find((t: SnapshotTopic) => t.key === sel)
     ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).waiting)
     ?? list.find((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).doing)

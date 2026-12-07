@@ -2,7 +2,7 @@
 import { useSyncExternalStore } from 'react';
 import type { SnapshotTopic } from '@shared/api.interface';
 import { byNumberDesc, TONE_RANK, type ToneKey } from './lib';
-import { selectTopicView } from './topicSelectors';
+import { compareRunningTopics, compareTopicsByRecent, selectTopicActivityAt, selectTopicView } from './topicSelectors';
 
 export const SIDE_PROJECT_ORDER_KEY = 'covey.sideProjectOrder.v1';
 export const SIDE_PIN_ORDER_KEY = 'covey.sidePinOrder.v1';
@@ -30,11 +30,13 @@ export const SIDE_TOPIC_SORT_OPTIONS: readonly SideTopicSortOption[] = [
 export type SortableSideTopic = Pick<
   SnapshotTopic,
   'key' | 'number' | 'state' | 'unseen' | 'updated_at' | 'tone' | 'board' | 'running'
->;
+> & Partial<Pick<SnapshotTopic, 'started_at' | 'queued_jobs' | 'view'>>;
 
 export interface SideSortContext {
   readonly stoppedKeys?: ReadonlySet<string>;
   readonly qKeys?: ReadonlySet<string>;
+  readonly now?: number;
+  readonly live?: boolean;
 }
 
 /** 侧栏拖拽载体（预留跨专项移入/移出与专项改名的扩展字段） */
@@ -200,20 +202,19 @@ export function sideTopicTone(
   t: Pick<SortableSideTopic, 'key' | 'state' | 'unseen' | 'tone' | 'board'> & { view?: SnapshotTopic['view'] },
   ctx?: SideSortContext,
 ): ToneKey {
-  return selectTopicView(t, { qKeys: ctx?.qKeys, stoppedKeys: ctx?.stoppedKeys }).tone;
+  return selectTopicView(t, { qKeys: ctx?.qKeys, stoppedKeys: ctx?.stoppedKeys, now: ctx?.now, live: ctx?.live }).tone;
 }
 
-/** 稳定的活跃时间戳：在做（含排队与卡住）优先取本轮开始时刻，避免每两秒快照同步互相换位 */
+/** 稳定的活跃时间戳：在做（含排队与可能卡住）取本轮稳定开始时刻或首次开工时刻，绝不回落到心跳 updated_at */
 export function topicActivityAt(
-  t: Pick<SortableSideTopic, 'state' | 'unseen' | 'tone' | 'updated_at' | 'running'> & { view?: SnapshotTopic['view'] },
+  t: Pick<SortableSideTopic, 'state' | 'unseen' | 'tone' | 'updated_at' | 'running'>
+    & Partial<Pick<SnapshotTopic, 'key' | 'board' | 'started_at' | 'queued_jobs' | 'view'>>,
+  ctx?: SideSortContext,
 ): number {
-  const v = selectTopicView(t);
-  if (v.doing || v.stuck) {
-    const started: number | null | undefined = t.running?.started_at;
-    if (typeof started === 'number' && Number.isFinite(started) && started > 0) return started;
-  }
-  return t.updated_at;
+  return selectTopicActivityAt(t, { qKeys: ctx?.qKeys, stoppedKeys: ctx?.stoppedKeys, now: ctx?.now, live: ctx?.live });
 }
+
+const isInFlightTone = (tone: ToneKey): boolean => tone === 'running' || tone === 'queued' || tone === 'stuck';
 
 /** 侧栏四档排序比较器：状态优先 / 最近活动 / 编号倒序 / 编号正序 */
 export function compareSideTopics(
@@ -222,8 +223,9 @@ export function compareSideTopics(
   sort: SideTopicSort,
   ctx?: SideSortContext,
 ): number {
+  const selectOpts = { qKeys: ctx?.qKeys, stoppedKeys: ctx?.stoppedKeys, now: ctx?.now, live: ctx?.live };
   if (sort === 'recent') {
-    return topicActivityAt(b) - topicActivityAt(a) || byNumberDesc(a, b);
+    return compareTopicsByRecent(a, b, selectOpts);
   }
   if (sort === 'number_desc' || sort === 'number_asc') {
     const na: number | null = typeof a.number === 'number' && Number.isFinite(a.number) && a.number > 0 ? a.number : null;
@@ -233,22 +235,18 @@ export function compareSideTopics(
     }
     if (na !== null) return -1;
     if (nb !== null) return 1;
-    return topicActivityAt(b) - topicActivityAt(a) || a.key.localeCompare(b.key);
+    return selectTopicActivityAt(b, selectOpts) - selectTopicActivityAt(a, selectOpts) || a.key.localeCompare(b.key);
   }
   const ta: ToneKey = sideTopicTone(a, ctx);
   const tb: ToneKey = sideTopicTone(b, ctx);
   const rankDiff: number = TONE_RANK[ta] - TONE_RANK[tb];
   if (rankDiff !== 0) return rankDiff;
-  if (ta === 'running' && tb === 'running') {
-    const sa: number | null | undefined = a.running?.started_at;
-    const sb: number | null | undefined = b.running?.started_at;
-    const hasA: boolean = typeof sa === 'number' && Number.isFinite(sa) && sa > 0;
-    const hasB: boolean = typeof sb === 'number' && Number.isFinite(sb) && sb > 0;
-    if (hasA !== hasB) return hasA ? 1 : -1;
-    if (hasA && hasB && sb !== sa) return (sb as number) - (sa as number);
-    return byNumberDesc(a, b);
+  // stopped 与 stuck 同在要处理档时先排停住再排可能卡住，确保严格弱序不跨态混比
+  if (ta !== tb) return ta === 'stopped' ? -1 : 1;
+  if (isInFlightTone(ta)) {
+    return compareRunningTopics(a, b);
   }
-  return topicActivityAt(b) - topicActivityAt(a) || byNumberDesc(a, b);
+  return selectTopicActivityAt(b, selectOpts) - selectTopicActivityAt(a, selectOpts) || byNumberDesc(a, b);
 }
 
 /** 按选定模式排列话题列表（纯函数，不修改原数组） */

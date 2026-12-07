@@ -13,8 +13,16 @@ import type {
   SnapshotTopic,
 } from '@shared/api.interface';
 import { searchTerms, type SearchTerm } from '@shared/search';
+import { byNumberDesc } from './lib';
 import { titleScope, type TitleHit } from './memoryCenter';
-import { selectProjectStatus, selectTopicView, type SelectedTopicView } from './topicSelectors';
+import {
+  compareRunningTopics,
+  selectProjectStatus,
+  selectProjectSteadyAt,
+  selectTopicActivityAt,
+  selectTopicView,
+  type SelectedTopicView,
+} from './topicSelectors';
 import type { ToneKey } from './look.gen';
 
 export interface IndexedTopic {
@@ -31,10 +39,13 @@ export interface IndexedTopic {
   /** ownLower + ' ' + projectLower */
   fullLower: string;
   updatedAt: number;
+  /** 稳定活跃时刻（运行中话题脱离随心跳刷新的 updated_at） */
+  activityAt: number;
   pinnedAt: number;
   tone: ToneKey;
   word: string;
   live: boolean;
+  inFlight: boolean;
   sortKey: number;
 }
 
@@ -46,6 +57,7 @@ export interface IndexedProject {
   hayLower: string;
   closed: boolean;
   updatedAt: number;
+  steadyAt: number;
 }
 
 export interface SnapshotSearchIndex {
@@ -109,7 +121,7 @@ function getProjectText(p: SnapshotProject): CachedProjectText {
   return cached;
 }
 
-/** 线性 Top-K 选择：从数组中取 updatedAt 最大的前 k 项，O(N * k)，k ≤ 16 时远快于全量 O(N log N) 排序 */
+/** 线性 Top-K 选择：从数组中取稳定活跃时刻 activityAt 最大的前 k 项，O(N * k)，k ≤ 16 时远快于全量 O(N log N) 排序 */
 export function pickTopRecent(
   items: readonly IndexedTopic[],
   k: number,
@@ -117,6 +129,9 @@ export function pickTopRecent(
   predicate?: (entry: IndexedTopic) => boolean,
 ): IndexedTopic[] {
   if (k <= 0) return [];
+  const before = (a: IndexedTopic, b: IndexedTopic): boolean => (
+    a.activityAt !== b.activityAt ? a.activityAt > b.activityAt : byNumberDesc(a.topic, b.topic) < 0
+  );
   const top: IndexedTopic[] = [];
   for (let i = 0; i < items.length; i += 1) {
     const it: IndexedTopic = items[i];
@@ -124,11 +139,11 @@ export function pickTopRecent(
     if (predicate && !predicate(it)) continue;
     if (top.length < k) {
       let pos: number = top.length;
-      while (pos > 0 && top[pos - 1].updatedAt < it.updatedAt) pos -= 1;
+      while (pos > 0 && before(it, top[pos - 1])) pos -= 1;
       top.splice(pos, 0, it);
-    } else if (it.updatedAt > top[k - 1].updatedAt) {
+    } else if (before(it, top[k - 1])) {
       let pos: number = k - 1;
-      while (pos > 0 && top[pos - 1].updatedAt < it.updatedAt) pos -= 1;
+      while (pos > 0 && before(it, top[pos - 1])) pos -= 1;
       top.splice(pos, 0, it);
       top.length = k;
     }
@@ -147,6 +162,9 @@ export function buildSearchIndex(
   const projectIds = new Set<string>();
   const indexedProjects: IndexedProject[] = [];
   const projectLowerMap = new Map<string, { title: string; lower: string }>();
+  const ownByProject = new Map<string, SnapshotTopic[]>();
+  const leadByProject = new Map<string, SnapshotTopic>();
+  const leadByKey = new Map<string, SnapshotTopic>();
 
   for (let i = 0; i < projects.length; i += 1) {
     const p: SnapshotProject = projects[i];
@@ -154,17 +172,7 @@ export function buildSearchIndex(
     projectIds.add(p.key);
     const pt: CachedProjectText = getProjectText(p);
     projectLowerMap.set(p.key, { title: p.title, lower: pt.titleLower });
-    indexedProjects.push({
-      project: p,
-      key: p.key,
-      keyLower: pt.keyLower,
-      titleLower: pt.titleLower,
-      hayLower: pt.hayLower,
-      closed: pt.closed,
-      updatedAt: p.updated_at,
-    });
   }
-  indexedProjects.sort((a: IndexedProject, b: IndexedProject) => Number(a.closed) - Number(b.closed) || b.updatedAt - a.updatedAt);
 
   const indexedTopics: IndexedTopic[] = [];
   const byKey = new Map<string, IndexedTopic>();
@@ -173,19 +181,33 @@ export function buildSearchIndex(
   const allTopicsByKey = new Map<string, SnapshotTopic>();
   const pinned: IndexedTopic[] = [];
   const liveRaw: IndexedTopic[] = [];
+  const viewOpts = { qKeys, now };
 
   for (let i = 0; i < topics.length; i += 1) {
     const t: SnapshotTopic = topics[i];
     allTopicsByKey.set(t.key, t);
     if (t.chat) chatKeys.add(t.key);
+    if (t.kind === 'lead') {
+      leadByKey.set(t.key, t);
+      if (t.project_key && !leadByProject.has(t.project_key)) leadByProject.set(t.project_key, t);
+      continue;
+    }
     if (t.kind !== 'topic') continue;
+    if (t.project_key) {
+      let bucket: SnapshotTopic[] | undefined = ownByProject.get(t.project_key);
+      if (!bucket) {
+        bucket = [];
+        ownByProject.set(t.project_key, bucket);
+      }
+      bucket.push(t);
+    }
 
     const own: OwnTextCache = getOwnText(t);
     const pMeta = t.project_key ? projectLowerMap.get(t.project_key) : undefined;
     const projectTitle: string = pMeta ? pMeta.title : '';
     const projectLower: string = pMeta ? pMeta.lower : '';
     const fullLower: string = projectLower ? `${own.ownLower} ${projectLower}` : own.ownLower;
-    const v: SelectedTopicView = selectTopicView(t, { qKeys, now });
+    const v: SelectedTopicView = selectTopicView(t, viewOpts);
     const entry: IndexedTopic = {
       topic: t,
       key: t.key,
@@ -198,10 +220,12 @@ export function buildSearchIndex(
       projectLower,
       fullLower,
       updatedAt: t.updated_at,
+      activityAt: selectTopicActivityAt(t, viewOpts),
       pinnedAt: t.pinned_at ?? 0,
       tone: v.tone,
       word: v.word,
       live: v.live,
+      inFlight: v.doing || v.stuck,
       sortKey: v.sortKey,
     };
     indexedTopics.push(entry);
@@ -211,8 +235,33 @@ export function buildSearchIndex(
     else if (entry.live) liveRaw.push(entry);
   }
 
-  pinned.sort((a: IndexedTopic, b: IndexedTopic) => a.pinnedAt - b.pinnedAt);
-  liveRaw.sort((a: IndexedTopic, b: IndexedTopic) => a.sortKey - b.sortKey || b.updatedAt - a.updatedAt);
+  for (let i = 0; i < projects.length; i += 1) {
+    const p: SnapshotProject = projects[i];
+    const pt: CachedProjectText = getProjectText(p);
+    const lead: SnapshotTopic | undefined = (p.lead_topic_key ? leadByKey.get(p.lead_topic_key) : undefined)
+      ?? leadByProject.get(p.key);
+    const own: SnapshotTopic[] = ownByProject.get(p.key) ?? [];
+    indexedProjects.push({
+      project: p,
+      key: p.key,
+      keyLower: pt.keyLower,
+      titleLower: pt.titleLower,
+      hayLower: pt.hayLower,
+      closed: pt.closed,
+      updatedAt: p.updated_at,
+      steadyAt: selectProjectSteadyAt(p, lead, own, viewOpts),
+    });
+  }
+  indexedProjects.sort((a: IndexedProject, b: IndexedProject) =>
+    Number(a.closed) - Number(b.closed) || b.steadyAt - a.steadyAt || a.key.localeCompare(b.key),
+  );
+
+  pinned.sort((a: IndexedTopic, b: IndexedTopic) => a.pinnedAt - b.pinnedAt || a.key.localeCompare(b.key));
+  liveRaw.sort((a: IndexedTopic, b: IndexedTopic) => {
+    if (a.sortKey !== b.sortKey) return a.sortKey - b.sortKey;
+    if (a.inFlight && b.inFlight) return compareRunningTopics(a.topic, b.topic);
+    return b.activityAt - a.activityAt || byNumberDesc(a.topic, b.topic);
+  });
 
   const taken = new Set<string>();
   for (let i = 0; i < pinned.length && i < 6; i += 1) taken.add(pinned[i].key);
@@ -328,12 +377,14 @@ export function searchTopicsIndexed(
     if (!indexedTopicHits(entry, terms)) continue;
     scored.push({ entry, tier: indexedTopicTier(entry, terms) });
   }
-  scored.sort(
-    (a, b) => a.tier - b.tier
-      || a.entry.sortKey - b.entry.sortKey
-      || Number(b.entry.pinnedAt > 0) - Number(a.entry.pinnedAt > 0)
-      || b.entry.updatedAt - a.entry.updatedAt,
-  );
+  scored.sort((a, b) => {
+    if (a.tier !== b.tier) return a.tier - b.tier;
+    if (a.entry.sortKey !== b.entry.sortKey) return a.entry.sortKey - b.entry.sortKey;
+    const pinDiff: number = Number(b.entry.pinnedAt > 0) - Number(a.entry.pinnedAt > 0);
+    if (pinDiff !== 0) return pinDiff;
+    if (a.entry.inFlight && b.entry.inFlight) return compareRunningTopics(a.entry.topic, b.entry.topic);
+    return b.entry.activityAt - a.entry.activityAt || byNumberDesc(a.entry.topic, b.entry.topic);
+  });
   return scored.slice(0, limit).map((x) => x.entry);
 }
 
@@ -359,7 +410,9 @@ export function searchProjectsIndexed(
   const first: string = terms[0].text;
   matched.sort(
     (a: IndexedProject, b: IndexedProject) =>
-      Number(b.titleLower.includes(first)) - Number(a.titleLower.includes(first)) || b.updatedAt - a.updatedAt,
+      Number(b.titleLower.includes(first)) - Number(a.titleLower.includes(first))
+      || b.steadyAt - a.steadyAt
+      || a.key.localeCompare(b.key),
   );
   return matched.slice(0, limit).map((x: IndexedProject) => x.project);
 }

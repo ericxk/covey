@@ -11,10 +11,9 @@ import type { Asks } from './projectData';
 import { statusGroups, type StatusRow } from './statusGroups';
 import { plainPreview } from './briefOne';
 import { pinnedTopics } from '@client/src/data/topicPins';
-import { steadyAt } from './lib';
 import { applySavedOrder, sortSideTopics, type SideTopicSort } from './sidePrefs';
 import { byMember, groupSub, groupTag, groupTo, sideGroups, starterWords, type SideGroup } from './groups';
-import { isLeadTopic, openQuestionKeys, selectTopicView } from './topicSelectors';
+import { compareTopicsByRecent, isLeadTopic, openQuestionKeys, selectTopicSteadyAt, selectTopicView } from './topicSelectors';
 
 /** 点一个话题去哪：管家去大厅，专项负责人去专项的对话，别的去话题页。看板的卡和行、右栏最近交付都用这一个，三种话题的去处不各写一份 */
 export const topicPath = (t: Pick<SnapshotTopic, 'key' | 'kind' | 'project_key'>): string => (
@@ -138,7 +137,7 @@ export function topicsView(
   });
   // 专项那一节里的行：第二行不再写专项名（节标题就是）
   const projectRow = (t: SnapshotTopic): ListRow => ({ ...recentRow(t), sub: recentSub(t, [], wordOf(t)) });
-  const byRecent = (x: SnapshotTopic, y: SnapshotTopic): number => y.updated_at - x.updated_at || (y.number ?? 0) - (x.number ?? 0);
+  const byRecent = (x: SnapshotTopic, y: SnapshotTopic): number => compareTopicsByRecent(x, y, { qKeys });
   // v61：群里的话题按群分（groups.ts sideGroups，要紧的群在前），不进其余话题
   const actKeys = new Set<string>(a.waiting.map((t: SnapshotTopic) => t.key));
   const stopKeys = new Set<string>([...a.stopped, ...a.stuck].map((t: SnapshotTopic) => t.key));
@@ -148,7 +147,7 @@ export function topicsView(
     (t: SnapshotTopic) => actKeys.has(t.key),
     (t: SnapshotTopic) => stopKeys.has(t.key),
     (t: SnapshotTopic) => runKeys.has(t.key),
-    steadyAt,
+    (t: SnapshotTopic) => selectTopicSteadyAt(t, { qKeys }),
   );
   const hotOf = (t: SnapshotTopic): boolean => actKeys.has(t.key) || stopKeys.has(t.key) || runKeys.has(t.key);
   const groupRow = (g: SideGroup): ListRow => ({
@@ -194,8 +193,13 @@ export function topicsView(
     else if (t.project_key && snap.projects.some((p: SnapshotProject) => p.key === t.project_key)) byProject.set(t.project_key, [t]);
     else alone.push(t);
   }
-  const lastOf = (key: string): number => Math.max(...(byProject.get(key) ?? []).map(steadyAt));
-  const keys: string[] = applySavedOrder([...byProject.keys()].sort((x: string, y: string) => lastOf(y) - lastOf(x)), (k: string) => k, shape.projectOrder, { newFirst: true });
+  const lastOf = (key: string): number => Math.max(...(byProject.get(key) ?? []).map((t: SnapshotTopic) => selectTopicSteadyAt(t, { qKeys })));
+  const keys: string[] = applySavedOrder(
+    [...byProject.keys()].sort((x: string, y: string) => lastOf(y) - lastOf(x) || x.localeCompare(y)),
+    (k: string) => k,
+    shape.projectOrder,
+    { newFirst: true },
+  );
   for (const k of keys) {
     const p: SnapshotProject | undefined = snap.projects.find((x: SnapshotProject) => x.key === k);
     sections.push({ key: 'project', group: k, label: p?.title ?? '专项', rows: (byProject.get(k) ?? []).map(projectRow) });

@@ -2,6 +2,7 @@
  *  ops（网页能做的操作）。侧栏、手机「话题」页单独一节「群聊」，一个群一行；要你处理、在做里照样有它们，第二行写“# 群名”；
  *  同事开的不算进要你处理（同事的题同事答）。纯函数，单测在 scripts/groups.test.mjs。 */
 import type { SnapshotTopic, TopicChat } from '@shared/api.interface';
+import { compareTopicsByRecent } from './topicSelectors';
 
 /** 群名，不知道时写“群聊” */
 export const groupName = (c: Pick<TopicChat, 'name'> | undefined | null): string => (c?.name || '').trim() || '群聊';
@@ -80,7 +81,7 @@ export function sideGroups(
   }
   const rank = (g: SideGroup): number => (g.waiting || g.stopped ? 0 : g.running ? 1 : 2);
   const out: SideGroup[] = [...by.values()];
-  for (const g of out) g.topics.sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at || (b.number ?? 0) - (a.number ?? 0));
+  for (const g of out) g.topics.sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b));
   return out.sort((a: SideGroup, b: SideGroup) => rank(a) - rank(b) || b.steady - a.steady || a.key.localeCompare(b.key));
 }
 

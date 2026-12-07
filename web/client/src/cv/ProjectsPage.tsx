@@ -8,7 +8,7 @@ import { Head } from './Shell';
 import { TidyButton } from './Tidy';
 import { Dot, Pill, useTick } from './ui';
 import { STATES, TONE_KEYS } from './look.gen';
-import { byRecent, pref, setPref, TONE_RANK, type ToneKey } from './lib';
+import { pref, setPref, TONE_RANK, type ToneKey } from './lib';
 import { fmtDur, shortWhen } from './format';
 import { asks, isHalted, leadOf, projectNote, projectPill, stoppedSet, toneCounts } from './projectData';
 import { ACT_CLS, ACT_WORD, briefOf, type ActionView, type ActState, type Brief } from './briefData';
@@ -17,8 +17,11 @@ import { phoneActs } from './briefOne';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { countScopeLive, GROUP_EXPAND_STEP, selectGroupTopics } from './sideGroupTopics';
 import {
+  compareTopicsByRecent,
+  compareTopicsByViewStatus,
   openQuestionKeys,
   selectProjectStatus,
+  selectProjectSteadyAt,
   selectRoleActivity,
   selectTopicView,
   type SelectedTopicView,
@@ -64,6 +67,7 @@ interface View {
   leadWait: boolean;
   leadLive: boolean;
   last: number;
+  steady: number;
   rank: number;
 }
 
@@ -359,24 +363,29 @@ const ProjectsPage: React.FC = () => {
   const foundAsks = asks(snap, now, tidyData);
   const stoppedKeys: Set<string> = stoppedSet(foundAsks);
   const projectIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
-  const viewFor = (t: SnapshotTopic): SelectedTopicView => selectTopicView(t, { qKeys, stoppedKeys, now, live: liveOnline });
+  const viewOpts = { qKeys, stoppedKeys, now, live: liveOnline };
+  const viewFor = (t: SnapshotTopic): SelectedTopicView => selectTopicView(t, viewOpts);
   const butlerTopic: SnapshotTopic | undefined = snap.butler_key ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key) : undefined;
   const butlerRole = selectRoleActivity(butlerTopic, { qKeys, live: liveOnline });
-  const looseTopics: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat).sort(byRecent);
+  const looseTopics: SnapshotTopic[] = topics
+    .filter((t: SnapshotTopic) => (!t.project_key || !projectIds.has(t.project_key)) && !t.chat)
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
   const looseViews = new Map<string, SelectedTopicView>(looseTopics.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
   const looseHot: SnapshotTopic[] = looseTopics
     .filter((t: SnapshotTopic) => looseViews.get(t.key)?.live)
-    .sort((a: SnapshotTopic, b: SnapshotTopic) => (looseViews.get(a.key)?.sortKey ?? 8) - (looseViews.get(b.key)?.sortKey ?? 8) || byRecent(a, b));
+    .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByViewStatus(a, b, viewOpts));
   const looseHotKeys = new Set<string>(looseHot.map((t: SnapshotTopic) => t.key));
   const looseOrdered: SnapshotTopic[] = [...looseHot, ...looseTopics.filter((t: SnapshotTopic) => !looseHotKeys.has(t.key))];
 
   const views: View[] = snap.projects.map((p: SnapshotProject): View => {
-    const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key).sort(byRecent);
+    const own: SnapshotTopic[] = topics
+      .filter((t: SnapshotTopic) => t.project_key === p.key)
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
     const ownViews = new Map<string, SelectedTopicView>(own.map((t: SnapshotTopic) => [t.key, viewFor(t)]));
     const vOf = (t: SnapshotTopic): SelectedTopicView => ownViews.get(t.key) as SelectedTopicView;
     const hot: SnapshotTopic[] = own
       .filter((t: SnapshotTopic) => vOf(t).live)
-      .sort((a: SnapshotTopic, b: SnapshotTopic) => vOf(a).sortKey - vOf(b).sortKey || byRecent(a, b));
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByViewStatus(a, b, viewOpts));
     const hotKeys = new Set<string>(hot.map((t: SnapshotTopic) => t.key));
     const ordered: SnapshotTopic[] = [...hot, ...own.filter((t: SnapshotTopic) => !hotKeys.has(t.key))];
     const lead: SnapshotTopic | undefined = leadOf(snap, p);
@@ -393,13 +402,14 @@ const ProjectsPage: React.FC = () => {
       leadWait: leadRole.waiting,
       leadLive: leadRole.live,
       last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
+      steady: selectProjectSteadyAt(p, lead, own, viewOpts),
       // 护栏停住的专项自己就是一件停住了（要你处理），排最前
       rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
     };
   });
   const quiet = (x: View): boolean => x.rank === 2 && (selectProjectStatus(x.p).closed || now - x.last > QUIET_DAYS * 86400);
-  const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.last - a.last || a.p.key.localeCompare(b.p.key));
-  const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last);
+  const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
+  const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last || a.p.key.localeCompare(b.p.key));
   const act: number = live.filter((x: View) => x.rank === 0).length;
   // 与侧栏「只看活跃」同一套计数（含所有活跃普通话题 + 在跑/排队/等你的专项负责人）
   const totalLiveTopics: number = countScopeLive({

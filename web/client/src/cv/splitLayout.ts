@@ -6,7 +6,7 @@
  */
 import { useSyncExternalStore } from 'react';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { selectTopicView, openQuestionKeys } from './topicSelectors';
+import { compareTopicsByRecent, openQuestionKeys, selectTopicView } from './topicSelectors';
 import { isSettingsPath, parseWorkRoute, tabId, tabPath, type WorkTab } from './workTabs';
 
 export type SplitMode = 'single' | 'split-2' | 'split-3' | 'split-3-cols' | 'split-4';
@@ -446,7 +446,7 @@ export function smartFillTargets(
       if (v.cancelled) score -= 500;
       ranked.push({ topic: t, score });
     }
-    ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.topic.updated_at - a.topic.updated_at));
+    ranked.sort((a, b) => (b.score !== a.score ? b.score - a.score : compareTopicsByRecent(a.topic, b.topic, { qKeys, live })));
     for (const r of ranked) {
       if (pushIfNew({ kind: 'topic', key: r.topic.key })) return out;
     }
