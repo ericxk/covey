@@ -40,6 +40,7 @@ import {
 } from './workTabs';
 import {
   closeSplitPane,
+  focusSplitPane,
   focusedPaneOf,
   matchSplitShortcut,
   moveFocusByDirection,
@@ -126,13 +127,23 @@ export const WorkTabBar: React.FC = () => {
   const visiblePanes: PaneSlot[] = useMemo(() => visiblePanesOf(split, viewportWidth), [split, viewportWidth]);
   const inSplitView: boolean = visiblePanes.length > 1;
   const paneBadgeMap = useMemo(() => {
-    const m = new Map<string, { index: number; focused: boolean }>();
+    const m = new Map<string, { paneId: string; index: number; focused: boolean }>();
     if (!inSplitView) return m;
     visiblePanes.forEach((p: PaneSlot, idx: number) => {
-      m.set(paneTargetId(p.target), { index: idx + 1, focused: p.id === split.focusedPaneId });
+      m.set(paneTargetId(p.target), { paneId: p.id, index: idx + 1, focused: p.id === split.focusedPaneId });
     });
     return m;
   }, [inSplitView, visiblePanes, split.focusedPaneId]);
+
+  const focusInScreenPane = useCallback((paneId: string): void => {
+    cancelPendingGo();
+    clearIntent();
+    const next: SplitLayoutState = focusSplitPane(paneId, { flash: paneId !== split.focusedPaneId });
+    const nextUrl: string = paneTargetPath(focusedPaneOf(next).target);
+    if (nextUrl !== `${loc.pathname}${loc.search}`) {
+      void nav(nextUrl, { replace: true });
+    }
+  }, [split.focusedPaneId, loc.pathname, loc.search, nav]);
 
   const closeTabSynced = useCallback((tb: WorkTab): void => {
     if (split.mode !== 'single' || split.panes.length > 1) {
@@ -231,14 +242,19 @@ export const WorkTabBar: React.FC = () => {
       if (!act) return;
       e.preventDefault();
       if (act.type === 'switch') {
-        void nav(tabPath(act.tab));
+        const inPane = paneBadgeMap.get(tabId(act.tab));
+        if (inPane) {
+          focusInScreenPane(inPane.paneId);
+        } else {
+          void nav(tabPath(act.tab));
+        }
       } else {
         closeTabSynced(act.tab);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [tabs, activeId, loc.pathname, nav, mac, snap, live, split.mode, split.focusedPaneId, closeTabSynced]);
+  }, [tabs, activeId, loc.pathname, nav, mac, snap, live, split.mode, split.focusedPaneId, closeTabSynced, paneBadgeMap, focusInScreenPane]);
 
   // 左右溢出微渐隐状态同步
   const syncFade = useCallback((): void => {
@@ -477,6 +493,13 @@ export const WorkTabBar: React.FC = () => {
     if (suppressClickRef.current) {
       e.preventDefault();
       e.stopPropagation();
+      return;
+    }
+    const paneId: string | null = e.currentTarget.getAttribute('data-target-pane');
+    if (paneId && !e.defaultPrevented && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      e.stopPropagation();
+      focusInScreenPane(paneId);
     }
   };
 
@@ -502,6 +525,7 @@ export const WorkTabBar: React.FC = () => {
   };
 
   const boardPaneBadge = paneBadgeMap.get('board');
+  const boardIp = intentProps('/');
   const onBoard: boolean = loc.pathname === '/';
   const keepClick = (e: React.MouseEvent): void => {
     if (e.button === 0) e.preventDefault();
@@ -537,11 +561,16 @@ export const WorkTabBar: React.FC = () => {
       <Link
         to="/"
         className={`wt-home${onBoard ? ' on' : ''}${boardPaneBadge ? ' in-pane' : ''}${boardPaneBadge?.focused ? ' in-pane-focus' : ''}`}
+        data-target-pane={boardPaneBadge?.paneId}
         title="返回看板"
         draggable={false}
         onMouseDown={keepClick}
         onContextMenu={(e: React.MouseEvent) => e.preventDefault()}
-        {...intentProps('/')}
+        {...boardIp}
+        onClick={(e: React.MouseEvent<HTMLAnchorElement>) => {
+          onTabLinkClick(e);
+          boardIp.onClick(e);
+        }}
       >
         <LayoutDashboard aria-hidden="true" />
         <span>看板</span>
@@ -585,6 +614,7 @@ export const WorkTabBar: React.FC = () => {
                   <Link
                     to={to}
                     className="wt-link"
+                    data-target-pane={paneBadge?.paneId}
                     title={`管家对话${shortcut}${previewNote}`}
                     draggable={false}
                     onMouseDown={keepClick}
@@ -641,6 +671,7 @@ export const WorkTabBar: React.FC = () => {
                   <Link
                     to={to}
                     className="wt-link"
+                    data-target-pane={paneBadge?.paneId}
                     title={`与「${title}」负责人对话${shortcut}${previewNote}`}
                     draggable={false}
                     onMouseDown={keepClick}
@@ -695,6 +726,7 @@ export const WorkTabBar: React.FC = () => {
                 <Link
                   to={to}
                   className="wt-link"
+                  data-target-pane={paneBadge?.paneId}
                   title={`${code ? `${code} ` : ''}${label}${shortcut}${previewNote}`}
                   draggable={false}
                   onMouseDown={keepClick}

@@ -1,5 +1,5 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
-import { Link, Navigate, useParams } from 'react-router-dom';
+import { Link, Navigate } from 'react-router-dom';
 import { usePaneLocation, usePaneNavigate } from './PaneContext';
 import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -9,7 +9,7 @@ import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
 import { Pill, useTick } from './ui';
-import { haltWords, isHalted, leadOf, metrics, ownTopics, projectNote, projectPill, type ProjectMetrics } from './projectData';
+import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, type ProjectMetrics } from './projectData';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
@@ -170,16 +170,6 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; 
   );
 };
 
-function projectKeyOfPath(pathname: string): string {
-  const m: RegExpMatchArray | null = /^\/projects\/([^/]+)(?:\/|$)/u.exec(pathname);
-  if (!m) return '';
-  try {
-    return decodeURIComponent(m[1]);
-  } catch {
-    return m[1];
-  }
-}
-
 /** 冷启动时本地缓存里还没有这个专项：保留路由并提示正在同步，等待线上快照 */
 const SyncingPage: React.FC = () => (
   <>
@@ -288,10 +278,9 @@ const ProjectSheet: React.FC<{
 };
 
 const ProjectPage: React.FC = () => {
-  const params = useParams();
   const loc = usePaneLocation();
   const nav = usePaneNavigate();
-  const key: string = projectKeyOfPath(loc.pathname) || params.key || '';
+  const key: string = projectKeyOfPath(loc.pathname);
   const desktop: boolean = useIsDesktop();
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
   const [renaming, setRenaming] = useState<boolean>(false);
@@ -299,8 +288,8 @@ const ProjectPage: React.FC = () => {
   const tier: SnapshotTier = useSnapshotTier();
   const live: boolean = tier === 'live';
   const caps = useActionCaps();
-  const rest: string = loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length);
-  const needReport: boolean = rest.startsWith('/brief');
+  const rest: string = key ? loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length) : '';
+  const needReport: boolean = Boolean(key) && rest.startsWith('/brief');
   const { data: rep } = useReport(key, needReport);
   const rawProj: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
   const leadNow: SnapshotTopic | undefined = snap && rawProj ? leadOf(snap, rawProj) : undefined;
@@ -323,6 +312,8 @@ const ProjectPage: React.FC = () => {
       <ChatSkel />
     </>
   );
+  // 非 /projects/<key> 路径（如分屏切焦或保活冻结过渡帧）绝不触发回看板跳转
+  if (!key) return null;
   // 本地缓存是裁剪过的子集，找不到专项不代表它不存在；等线上快照到达后再决定是否回看板
   if (!rawProj) return live ? <Navigate to="/" replace /> : <SyncingPage />;
   const p: SnapshotProject = rawProj;

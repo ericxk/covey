@@ -28,7 +28,7 @@ import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
 import { firstParagraph, groupRounds, lastAgent, topicDisplayTitle, type Round } from './topicText';
-import { enterHold, hasOpenAsk, topicKeyOf } from './topicSlot';
+import { enterHold, hasOpenAsk, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
 import { PinButton, pinnedNow, usePinTopic } from './PinBits';
@@ -415,7 +415,16 @@ const TopicPage: React.FC = () => {
   const qKeys: Set<string> = openQuestionKeys(snap);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
-  const missingTopic: boolean = Boolean(snap && snapLive && !t && !fetchWanted(loc.search) && !turnsLoading && (turnsError || !data?.topic));
+  const missingTopic: boolean = shouldTreatTopicMissing({
+    pathname: loc.pathname,
+    hasTopic: Boolean(t),
+    snapReady: Boolean(snap),
+    snapLive,
+    fetchWanted: fetchWanted(loc.search),
+    turnsLoading,
+    turnsError,
+    hasTurnsTopic: Boolean(data?.topic),
+  });
   useEffect(() => {
     if (missingTopic) clearInvalidLastWorkPath(loc.pathname);
   }, [missingTopic, loc.pathname]);
@@ -435,6 +444,8 @@ const TopicPage: React.FC = () => {
   const drawerCount: string = t?.progress?.plan_total
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
     : '';
+  // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
+  if (!key) return null;
   // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
   if (!t && fetchWanted(loc.search)) {
     return (

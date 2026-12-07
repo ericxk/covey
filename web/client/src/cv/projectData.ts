@@ -188,4 +188,14 @@ export function boardLayoutSignature(a: Asks, unseen: readonly SnapshotTopic[], 
   ].join('|');
 }
 
+export function projectKeyOfPath(pathname: string): string {
+  const m: RegExpMatchArray | null = /^\/projects\/([^/]+)(?:\/|$)/u.exec(pathname);
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
 export type { ReportTurn };

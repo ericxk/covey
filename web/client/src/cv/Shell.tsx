@@ -72,9 +72,9 @@ import {
   paneSlotKey,
   paneTargetPath,
   paneTargetPathname,
-  paneTargetSearch,
   parsePaneTarget,
   pruneSplitPanes,
+  resolvePaneLocation,
   setPendingHtmlDrag,
   setSplitDrag,
   setSplitViewport,
@@ -520,19 +520,6 @@ const Shell: React.FC = () => {
     const inSplitVisual: boolean = useSplitStage && (effectiveMode !== 'single' || isMaximizedView);
     const visPanes: PaneSlot[] = useSplitStage ? visiblePanesOf(splitState, viewportWidth) : [];
 
-    const getPaneLocation = (pane: PaneSlot): Location => {
-      if (pane.id === splitState.focusedPaneId) return loc;
-      const pathname: string = paneTargetPathname(pane.target);
-      const search: string = paneTargetSearch(pane.target);
-      const cacheKey: string = `${pane.id}|${pathname}${search}`;
-      const cached: Location | undefined = paneLocCache.current.get(cacheKey);
-      if (cached) return cached;
-      const created: Location = { pathname, search, hash: '', state: null, key: `sp-${pane.id}-${pathname}` };
-      if (paneLocCache.current.size > 64) paneLocCache.current.clear();
-      paneLocCache.current.set(cacheKey, created);
-      return created;
-    };
-
     const makePaneNav = (pane: PaneSlot) => (to: To | number, options?: NavigateOptions): void => {
       if (typeof to === 'number') {
         void navigate(to);
@@ -575,7 +562,7 @@ const Shell: React.FC = () => {
             focused: isFocused,
             corner,
             flashSeq: splitState.flashPaneId === pane.id ? splitState.flashSeq : undefined,
-            location: getPaneLocation(pane),
+            location: resolvePaneLocation(pane, splitState.focusedPaneId, loc, paneLocCache.current),
             how,
             style: placement,
             onFocus: onFocusPane,

@@ -442,3 +442,98 @@ test('7 类单例清理源码守卫与 split-pane.css 层序/零裸 hex/水印�
   assert.match(css, /\[data-corner="other"\][\s\S]*padding-right:\s*0/u);
   assert.match(css, /\.side\.a-side\.mini\.split-mini[\s\S]*width:\s*52px/u);
 });
+
+test('分屏窗格路由 1 帧过渡隔离：切焦或点顶栏标签时绝不把错配顶层 loc 传进另一页', async () => {
+  const splitMod = await import('../client/src/cv/splitLayout.ts');
+  assert.equal(typeof splitMod.resolvePaneLocation, 'function', 'splitLayout 必须导出 resolvePaneLocation');
+
+  const p1 = { id: 'p1', target: { kind: 'topic', key: 't-demo' } };
+  const p2 = { id: 'p2', target: { kind: 'project', key: 'p-alpha' } };
+  const p2Brief = { id: 'p2', target: { kind: 'project', key: 'p-alpha', sub: '/brief' } };
+  const p1Query = { id: 'p1', target: { kind: 'topic', key: 't-demo', search: '?seq=3' } };
+  const cache = new Map();
+
+  // 场景 A：点右格窗格 2，focusedPaneId 已切 p2，但顶层 loc 仍停留在 /topics/t-demo
+  const staleTopicLoc = { pathname: '/topics/t-demo', search: '', hash: '', state: null, key: 'k-topic' };
+  const locForP2 = splitMod.resolvePaneLocation(p2, 'p2', staleTopicLoc, cache);
+  assert.equal(locForP2.pathname, '/projects/p-alpha', '点右格 1 帧过渡期内 p2 必须保持自己的专项路径');
+  assert.notEqual(locForP2, staleTopicLoc);
+  assert.equal(splitMod.resolvePaneLocation(p2, 'p2', staleTopicLoc, cache), locForP2, '同一目标必须复用缓存对象保持引用稳定');
+
+  // 场景 B：点顶栏标签 2，顶层 loc 已切 /projects/p-alpha，但 focusedPaneId 仍在 p1
+  const newProjLoc = { pathname: '/projects/p-alpha', search: '', hash: '', state: null, key: 'k-proj' };
+  const locForP1 = splitMod.resolvePaneLocation(p1, 'p1', newProjLoc, cache);
+  assert.equal(locForP1.pathname, '/topics/t-demo', '点顶栏标签 1 帧过渡期内 p1 必须保持自己的话题路径');
+  assert.notEqual(locForP1, newProjLoc);
+
+  // 场景 C：pathname 一致但 search 不一致时也不透传顶层 loc
+  const otherSearchLoc = { pathname: '/topics/t-demo', search: '?seq=9', hash: '', state: null, key: 'k-q9' };
+  const locForP1Q = splitMod.resolvePaneLocation(p1Query, 'p1', otherSearchLoc, cache);
+  assert.equal(locForP1Q.pathname, '/topics/t-demo');
+  assert.equal(locForP1Q.search, '?seq=3');
+  assert.notEqual(locForP1Q, otherSearchLoc);
+
+  // 场景 D：聚焦且 pathname/search 均一致时直接复用顶层 loc（保留 hash/key）
+  const matchedBriefLoc = { pathname: '/projects/p-alpha/brief', search: '', hash: '#bo-timeline', state: null, key: 'k-brief' };
+  assert.equal(splitMod.resolvePaneLocation(p2Brief, 'p2', matchedBriefLoc, cache), matchedBriefLoc);
+
+  // 场景 E：非聚焦格不透传顶层 loc
+  const nonFocusedLoc = splitMod.resolvePaneLocation(p2Brief, 'p1', matchedBriefLoc, cache);
+  assert.notEqual(nonFocusedLoc, matchedBriefLoc);
+  assert.equal(nonFocusedLoc.pathname, '/projects/p-alpha/brief');
+
+  // Shell.tsx 必须接入 resolvePaneLocation，不能仅凭 pane.id === splitState.focusedPaneId 透传 loc
+  const shell = read('cv/Shell.tsx');
+  assert.doesNotMatch(shell, /if\s*\(\s*pane\.id\s*===\s*splitState\.focusedPaneId\s*\)\s*return\s+loc\s*;/u);
+  assert.match(shell, /resolvePaneLocation\s*\(\s*pane,\s*splitState\.focusedPaneId,\s*loc,\s*paneLocCache\.current\s*\)/u);
+});
+
+test('ProjectPage 与 TopicPage 跨路由防御：非本页路径绝不误触发跳回看板 /', async () => {
+  const projMod = await import('../client/src/cv/projectData.ts');
+  const topicMod = await import('../client/src/cv/topicSlot.ts');
+  assert.equal(typeof projMod.projectKeyOfPath, 'function', 'projectData 必须导出 projectKeyOfPath');
+  assert.equal(typeof topicMod.shouldTreatTopicMissing, 'function', 'topicSlot 必须导出 shouldTreatTopicMissing');
+
+  // 专项路径解析：仅 /projects/<非空key> 才解出 key，绝不把话题或根路径当作专项 key
+  assert.equal(projMod.projectKeyOfPath('/projects/p-alpha'), 'p-alpha');
+  assert.equal(projMod.projectKeyOfPath('/projects/p-alpha/brief'), 'p-alpha');
+  assert.equal(projMod.projectKeyOfPath('/topics/t-demo'), '');
+  assert.equal(projMod.projectKeyOfPath('/projects/'), '');
+  assert.equal(projMod.projectKeyOfPath('/'), '');
+
+  // 话题路径缺失判定
+  const baseTopicCheck = {
+    hasTopic: false,
+    snapReady: true,
+    snapLive: true,
+    fetchWanted: false,
+    turnsLoading: false,
+    turnsError: false,
+    hasTurnsTopic: false,
+  };
+  assert.equal(topicMod.shouldTreatTopicMissing({ ...baseTopicCheck, pathname: '/projects/p-alpha' }), false, '专项路径传进话题页绝不判缺失');
+  assert.equal(topicMod.shouldTreatTopicMissing({ ...baseTopicCheck, pathname: '/' }), false, '看板路径传进话题页绝不判缺失');
+  assert.equal(topicMod.shouldTreatTopicMissing({ ...baseTopicCheck, pathname: '/topics/' }), false, '空 key 话题路径绝不判缺失');
+  assert.equal(topicMod.shouldTreatTopicMissing({ ...baseTopicCheck, pathname: '/topics/t-gone', fetchWanted: true }), false, '?fetch=1 取回归档话题时不判缺失');
+  assert.equal(topicMod.shouldTreatTopicMissing({ ...baseTopicCheck, pathname: '/topics/t-gone' }), true, '线上确认话题不存在时才判缺失');
+
+  // 源码守卫：ProjectPage 不再混入顶层 useParams().key，且在 !rawProj 跳转前以 !key 早返回拦截非专项路径
+  const projSrc = read('cv/ProjectPage.tsx');
+  assert.doesNotMatch(projSrc, /useParams\s*\(/u, 'ProjectPage 禁止读顶层 useParams 混入话题 key');
+  assert.match(projSrc, /const key:\s*string\s*=\s*projectKeyOfPath\(loc\.pathname\);/u);
+  const guardPos = projSrc.indexOf('if (!key) return null;');
+  const navPos = projSrc.indexOf('if (!rawProj)');
+  assert.ok(guardPos > 0 && navPos > guardPos, 'ProjectPage 必须在 !rawProj 跳转之前拦截空 key');
+
+  const topicSrc = read('cv/TopicPage.tsx');
+  assert.match(topicSrc, /shouldTreatTopicMissing\s*\(/u);
+  assert.match(topicSrc, /if\s*\(\s*!key\s*\)\s*return\s+null\s*;/u);
+});
+
+test('WorkTabBar 分屏态点已在屏标签（含看板）直接切焦并同步地址栏，不绕路延迟导航', () => {
+  const barSrc = read('cv/WorkTabBar.tsx');
+  assert.match(barSrc, /focusSplitPane\s*\(/u, 'WorkTabBar 必须直接调用 focusSplitPane 切焦已在屏窗格');
+  assert.match(barSrc, /paneId:\s*p\.id/u, 'paneBadgeMap 必须记录对应窗格 paneId');
+  assert.match(barSrc, /data-target-pane=\{boardPaneBadge\?\.paneId\}/u, '顶栏看板按钮在分屏态也必须直切对应窗格焦点');
+  assert.match(barSrc, /e\.currentTarget\.getAttribute\('data-target-pane'\)/u, '点击已在屏标签通过 data-target-pane 直接切焦');
+});

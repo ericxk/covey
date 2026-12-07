@@ -154,6 +154,28 @@ export function paneTargetSearch(target: PaneTarget): string {
   return target.kind === 'topic' ? (target.search ?? '') : '';
 }
 
+/** 计算单个窗格的隔离路由位置：仅当该窗格正聚焦且顶层路由 pathname 与 search 都与其目标一致时才复用顶层 Location，
+ *  避免切焦或点击顶栏标签时的 1 帧过渡期把另一页路由错传进当前窗格组件。 */
+export function resolvePaneLocation<L extends { pathname: string; search: string; hash: string; state: unknown; key: string }>(
+  pane: PaneSlot,
+  focusedPaneId: string,
+  topLocation: L,
+  cache: Map<string, L>,
+): L {
+  const pathname: string = paneTargetPathname(pane.target);
+  const search: string = paneTargetSearch(pane.target);
+  if (pane.id === focusedPaneId && topLocation.pathname === pathname && topLocation.search === search) {
+    return topLocation;
+  }
+  const cacheKey: string = `${pane.id}|${pathname}${search}`;
+  const cached: L | undefined = cache.get(cacheKey);
+  if (cached) return cached;
+  const created = { pathname, search, hash: '', state: null, key: `sp-${pane.id}-${pathname}` } as L;
+  if (cache.size > 64) cache.clear();
+  cache.set(cacheKey, created);
+  return created;
+}
+
 /** 目标的规范身份标识（与 WorkTab 的 tabId 对齐，看板为 'board'） */
 export function paneTargetId(target: PaneTarget): string {
   switch (target.kind) {

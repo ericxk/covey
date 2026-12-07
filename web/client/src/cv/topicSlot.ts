@@ -16,6 +16,21 @@ export function topicKeyOf(pathname: string): string {
   }
 }
 
+/** 仅当路径确实属于 /topics/<非空key> 且线上快照与轮次接口均确认不存在时，才判为缺失话题并允许回看板或清冷启路径。 */
+export function shouldTreatTopicMissing(o: {
+  pathname: string;
+  hasTopic: boolean;
+  snapReady: boolean;
+  snapLive: boolean;
+  fetchWanted: boolean;
+  turnsLoading: boolean;
+  turnsError: boolean;
+  hasTurnsTopic: boolean;
+}): boolean {
+  const key: string = topicKeyOf(o.pathname);
+  return Boolean(key && o.snapReady && o.snapLive && !o.hasTopic && !o.fetchWanted && !o.turnsLoading && (o.turnsError || !o.hasTurnsTopic));
+}
+
 /** 这个话题有没有开着的题（快照里的，不等轮次接口）：有就第 0 帧先画问题卡 */
 export const hasOpenAsk = (questions: readonly Pick<QuestionView, 'topic_key' | 'state'>[] | undefined, key: string): boolean =>
   !!key && !!questions?.some((q) => q.topic_key === key && q.state === 'open');
