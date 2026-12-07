@@ -34,6 +34,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 import urllib.parse
 import urllib.request
 
@@ -441,17 +442,18 @@ class ManifestAndPackagingTests(unittest.TestCase):
             paths = plugin_store.PluginPaths(data_home=data_home, state_dir=state_dir)
             manager = PluginManager(paths)
             try:
-                index_url = (dist_dir / "covey-plugins.json").resolve().as_uri()
-                market_src = plugin_market.add_market_source(
-                    paths, "local-test", index_url, name="Local Test Market", trust_tier="local",
-                )
-                refreshed = plugin_market.refresh_market(paths, market_src)
-                self.assertTrue(refreshed["ok"], refreshed)
-                self.assertEqual(len(refreshed["index"]["plugins"]), 1)
+                with mock.patch.object(plugin_market, "_extension_declared_markets", return_value=[]):
+                    index_url = (dist_dir / "covey-plugins.json").resolve().as_uri()
+                    market_src = plugin_market.add_market_source(
+                        paths, "local-test", index_url, name="Local Test Market", trust_tier="local",
+                    )
+                    refreshed = plugin_market.refresh_market(paths, market_src)
+                    self.assertTrue(refreshed["ok"], refreshed)
+                    self.assertEqual(len(refreshed["index"]["plugins"]), 1)
 
-                preview = manager.preview_install("wechat-ilink", market_id="local-test", include_official=False)
-                self.assertEqual(preview["plugin_id"], "wechat-ilink")
-                self.assertTrue(preview["plan_id"])
+                    preview = manager.preview_install("wechat-ilink", market_id="local-test", include_official=False)
+                    self.assertEqual(preview["plugin_id"], "wechat-ilink")
+                    self.assertTrue(preview["plan_id"])
 
                 installed = manager.commit_install(
                     preview["plan_id"],

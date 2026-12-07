@@ -338,6 +338,10 @@ class WebPluginsEndToEndTest(WebCase):
         self.market_dir = Path(self.tmp_plugins.name) / "markets"
         self.market_dir.mkdir(parents=True, exist_ok=True)
         self.paths = plugin_store.PluginPaths(self.data_root, self.state)
+        self._real_extension_declared_markets = plugin_market._extension_declared_markets
+        ext_markets = mock.patch.object(plugin_market, "_extension_declared_markets", return_value=[])
+        ext_markets.start()
+        self.addCleanup(ext_markets.stop)
         self.pm = PluginManager(self.paths)
         self.addCleanup(self.pm.close)
         self.addCleanup(self.sync.ops.web_plugins.wait_workers, 5.0)
@@ -451,6 +455,64 @@ class WebPluginsEndToEndTest(WebCase):
         self.assertEqual(idx["v"], 80)
         self.assertEqual(len(idx["markets"]), 2)
         self.assertEqual(self.sync.push_plugins(), 0)  # Unchanged stamps skip redundant push.
+
+    def test_extension_declared_plugin_markets_included_in_configured_and_index(self):
+        ext_mf = _make_manifest("ext-demo", "1.0.0", name="扩展私有插件")
+        ext_sha, ext_size = _build_tarball(self.market_dir / "ext-demo-1.0.0.tar.gz", ext_mf)
+        ext_index = self.market_dir / "ext-private.json"
+        _write_market_index(
+            ext_index,
+            "ext-company",
+            "扩展私有源",
+            "private",
+            [{
+                "id": "ext-demo",
+                "category": "connector",
+                "tags": ["internal"],
+                "manifest": ext_mf,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": (self.market_dir / "ext-demo-1.0.0.tar.gz").as_uri(),
+                    "sha256": ext_sha,
+                    "size_bytes": ext_size,
+                }],
+            }],
+        )
+        declared_json = json.dumps([{
+            "id": "ext-company",
+            "name": "扩展私有源",
+            "url": ext_index.as_uri(),
+            "trust_tier": "private",
+            "enabled": True,
+        }], ensure_ascii=False)
+
+        with mock.patch.object(plugin_market, "_extension_declared_markets", self._real_extension_declared_markets), \
+                mock.patch.object(
+                    plugin_market.extensions,
+                    "setting",
+                    side_effect=lambda name, default="": declared_json if name == "plugin_markets" else default,
+                ):
+            configured = plugin_market.configured_markets(self.paths)
+            by_id = {m["id"]: m for m in configured}
+            self.assertEqual(set(by_id), {plugin_market.OFFICIAL_MARKET_ID, "team-private", "ext-company"})
+            self.assertEqual(by_id["ext-company"]["name"], "扩展私有源")
+            self.assertEqual(by_id["ext-company"]["url"], ext_index.as_uri())
+            self.assertEqual(by_id["ext-company"]["trust_tier"], "private")
+            self.assertFalse(by_id["ext-company"]["builtin"])
+
+            self.sync.inbox_once()
+            ack_sync = self._run_plugin_op(action="market_sync", market_id="ext-company")
+            self.assertEqual(ack_sync["state"], "done")
+            self.assertTrue(ack_sync["data"]["ok"])
+
+            self.sync.push_plugins(force=True)
+            idx = self._latest_setting("plugin:index")
+            self.assertIsNotNone(idx)
+            markets_by_id = {m["id"]: m for m in idx["markets"]}
+            self.assertEqual(set(markets_by_id), {plugin_market.OFFICIAL_MARKET_ID, "team-private", "ext-company"})
+            self.assertEqual(markets_by_id["ext-company"]["name"], "扩展私有源")
+            self.assertEqual(markets_by_id["ext-company"]["kind"], "private")
+            self.assertEqual(markets_by_id["ext-company"]["count"], 1)
 
     def test_dual_lane_read_does_not_block_behind_slow_write_lane(self):
         self.sync.inbox_once()  # Learn contract=80.

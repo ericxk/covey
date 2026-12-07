@@ -92,6 +92,9 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
         plugin_store.ensure_layout(self.paths)
+        ext_markets = mock.patch.object(plugin_market, "_extension_declared_markets", return_value=[])
+        ext_markets.start()
+        self.addCleanup(ext_markets.stop)
         self.site = self.root / "site"
         self.site.mkdir()
 
