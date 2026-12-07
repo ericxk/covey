@@ -20,6 +20,7 @@ import math
 import re
 
 from covey.core import look
+from covey.core.channel_ids import is_owner_actor_id
 from covey.core.model_policy import FALLBACK_MODELS, category_words, policy_where
 from covey.core.recovery import RETRY_LABEL, authorized, classify, saved_delivery
 from covey.core.result import INCOMPLETE_STATUS, STATUS_MESSAGES
@@ -133,7 +134,7 @@ def is_owner_cancel(record) -> bool:
     if record.get("cancel_reason") == "butler_stop" or look.owner_stopped(record) is True:
         return True
     by = str(record.get("cancel_requested_by") or "")
-    return by == "owner" or by.startswith("ou_")
+    return by == "owner" or is_owner_actor_id(by)
 
 
 def failure_code(record):

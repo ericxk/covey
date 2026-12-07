@@ -10,6 +10,7 @@ from typing import Any
 
 from covey.core import gates
 from covey.core import agent_command, background, devices, failure, home, placement, timing, turn_source, web_sync
+from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
@@ -85,7 +86,7 @@ def quick_hold(ctx, job) -> int:
     seconds = quick_seconds()
     # The owner's words: a Feishu message (om_), or the web page's (web-<op_id>, core/web_sync.py PREFIX): its card from the task
     # runner too, so the page's say is acknowledged without waiting for the card's create and send (2026-11-25 T765, about 1 s).
-    if (not seconds or not str(job.message_id or "").startswith(("om_", "web-")) or not follow_up(job)
+    if (not seconds or not is_owner_direct_message_id(job.message_id) or not follow_up(job)
             or proxy_topic(ctx)):
         return 0
     try:

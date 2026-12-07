@@ -53,6 +53,9 @@ class BridgeContext:
     # for a device ``workdir`` is the stand-in, a hub path that never exists.
     device: str = ""
     remote_workdir: str = ""
+    # Source/target channel identity for cross-channel runs; optional with Feishu defaults for cross-release safety.
+    channel: str = "feishu"
+    account_id: str = ""
 
 
 @dataclasses.dataclass(frozen=True)

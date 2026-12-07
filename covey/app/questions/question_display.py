@@ -35,7 +35,7 @@ from covey.core.turn_source import PARTY_OWNER
 from covey.core.jobs import find_job_record, job_field, job_key
 from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
-from covey.core.message_ref import is_feishu_message_id
+from covey.core.message_ref import is_feishu_message_id, is_owner_direct_message_id
 from covey.core.topics import route_message, topic_label, topic_title
 from covey.feishu.messenger import CardAbout, CardWriteOp, deliver_card
 
@@ -136,7 +136,7 @@ def owner_started(state_dir, job) -> bool:
         message = origin_message(state_dir, job)
     except Exception:  # noqa: BLE001 - as the lead's: nothing of the owner's is quoted
         return False
-    if message.startswith("om_"):
+    if is_owner_direct_message_id(message):
         return True
     token = message.removeprefix("answer-") if message.startswith("answer-") else ""
     if not token or "/" in token or token.startswith("."):

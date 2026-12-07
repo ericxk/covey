@@ -74,6 +74,7 @@ from covey.app.butler.butler_env import reply
 from covey.core import ask_kinds, butler, memory, memory_gate, memstore, project_actions, project_memory, projects, quota_hold, reply_check, triage
 from covey.core import topic_first
 from covey.core import turn_source
+from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import project_checklist as checklist
 from covey.core import project_proposals as proposals
 from covey.core.checkpoint import read_checkpoint
@@ -1537,4 +1538,4 @@ def owner_there(state_dir, job_key) -> bool:
         return False
     if not projects.wake_turn(record):
         return True
-    return bool(record.get("owner_present")) or str(turn_source.origin(record).get("message_id") or "").startswith(("om_", "web-"))
+    return bool(record.get("owner_present")) or is_owner_direct_message_id(turn_source.origin(record).get("message_id"))

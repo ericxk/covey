@@ -47,6 +47,7 @@ from covey.app import answers
 from covey.app.questions import provenance
 from covey.app.butler.butler_handoff import asked, build_handoff, carry, model_words, summary
 from covey.core import butler, butler_opened, projects, schedules, triage, turn_source
+from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, listed_attachments, message_words
 from covey.core.checkpoint import read_checkpoint
 from covey.core.history_storage import append_history, history_lines
@@ -491,7 +492,7 @@ BACKGROUND_HEAD = "{label} 补充的背景（只给你看；建周期任务时�
 
 def _owner_direct_message(record) -> bool:
     mid = str((record or {}).get("message_id") or "")
-    return mid.startswith(turn_source.DIRECT) or mid.startswith("talk-") or turn_source.kind(record) == turn_source.OWNER
+    return is_owner_direct_message_id(mid) or mid.startswith("talk-") or turn_source.kind(record) == turn_source.OWNER
 
 
 def whole_words(record, words, state_dir=None, *, shown="") -> str:

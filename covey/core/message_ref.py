@@ -9,6 +9,12 @@ from __future__ import annotations
 
 import re
 
+from covey.core.channel_ids import (
+    is_external_message_id,
+    is_owner_direct_message_id,
+    parse_channel,
+)
+
 FEISHU_MESSAGE_ID_RE = re.compile(r"om_[A-Za-z0-9_-]+")
 # Task card replacements append ``-replacement-<ms>`` to the original job message ID; that suffix
 # must never pass the Feishu ``om_...`` allowlist.
@@ -108,3 +114,20 @@ def feishu_reply_id(value) -> str:
     """Resolve ``value`` to a real Feishu message ID (``om_...``) suitable for Feishu's reply API, or '' to send at
     top level. Unwraps ``edit-om_...-<stamp>`` first and rejects every non-``om_`` or replacement ID."""
     return feishu_message_id(value, unwrap_edit=True)
+
+
+__all__ = [
+    "BRIDGE_SYNTHETIC_PREFIXES",
+    "FEISHU_MESSAGE_ID_RE",
+    "OWNER_SYNTHETIC_PREFIXES",
+    "SYNTHETIC_MESSAGE_PREFIXES",
+    "feishu_message_id",
+    "feishu_reply_id",
+    "is_external_message_id",
+    "is_feishu_message_id",
+    "is_owner_direct_message_id",
+    "is_synthetic_message_id",
+    "normalize_reply_target",
+    "parse_channel",
+    "unwrap_edit_id",
+]

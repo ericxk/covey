@@ -56,7 +56,7 @@ from covey.core.statuses import ENDED, RUNNING, retry_pending
 from covey.core.text import cut, kept_lines, last_line, stamp
 from covey.core.topics import topic_file, topic_label, topic_title
 from covey.core.turn_words import RESULTS, UNSET_PHASES
-from covey.core.web_sync import PREFIX as WEB_PREFIX
+from covey.core.channel_ids import DIRECT_MESSAGE_PREFIXES, is_owner_direct_message_id
 
 RESET_IDLE = 24 * 3600  # Idle this long: the cached prompt is long gone, a new session costs no more.
 DECISIONS = limits.PROJECT_DECISIONS_IN_PACK  # Entries of the decision log in the pack.
@@ -962,7 +962,7 @@ def store_memory(state_dir, record, *, since=None, words="") -> tuple[list, list
 CHECKLIST_EMPTY = "目标检查表：还没有。用 project_checklist 把完成标准拆成几条（每条：交付的话题、依赖、证据、缺口）。"
 GAPS_HEAD = "没处理的协作缺口（处理完用 project_checklist 的 close_gaps 写怎么处理的；有它们时 project_finish 会拒绝）："
 OWNER_WORDS_HEAD = "用户在专项里说过的话（最近几条，替用户答题时可以写 msg:消息 id 作依据）："
-OWNER_PREFIXES = ("om_", WEB_PREFIX)  # The message ids of the owner's own words the Bridge took in: Feishu's, the web page's.
+OWNER_PREFIXES = DIRECT_MESSAGE_PREFIXES  # The message ids of the owner's own words: Feishu's, web's, external channels'.
 OWNER_WORDS_SHOWN = 5
 OWNER_WORDS_TEXT = 240
 FIRST_KINDS = (collab.RECEIPT_GAP, "question", "owner_choice", "start", "member_ask", "owner_said")  # The receipts the lead looks at first.
@@ -1000,8 +1000,8 @@ def memory_codes(state_dir, project_id) -> dict:
 
 def owner_message(record) -> bool:
     """Whether the job ``record`` began with the owner's own words as the Bridge took them in (his Feishu message, his words on
-    the web page) and of a source whose words are his (core/turn_source.py owner_words: no 协作 turn, no hand-on)."""
-    return str(record.get("message_id") or "").startswith(OWNER_PREFIXES) and turn_source.behavior(record).owner_words
+    the web page, or an external channel message) and of a source whose words are his (core/turn_source.py owner_words)."""
+    return is_owner_direct_message_id(record.get("message_id")) and turn_source.behavior(record).owner_words
 
 
 def owner_word_lines(state_dir, record) -> list:
@@ -1014,7 +1014,7 @@ def owner_word_lines(state_dir, record) -> list:
     seen = {row[1] for row in rows}
     rows += [(float(item.get("at") or 0), str(item["message_id"]), item.get("text"), "（管家转来）")
              for item in record.get("relayed") or () if isinstance(item, dict) and item.get("message_id")
-             and str(item["message_id"]).startswith(OWNER_PREFIXES) and item["message_id"] not in seen]
+             and is_owner_direct_message_id(item["message_id"]) and item["message_id"] not in seen]
     rows.sort(key=lambda row: row[0], reverse=True)
     return [f"- msg:{message} · {stamp(at)} · {via}{cut(text, OWNER_WORDS_TEXT)}"
             for at, message, text, via in rows[:OWNER_WORDS_SHOWN]]

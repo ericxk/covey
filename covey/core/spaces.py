@@ -21,14 +21,13 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
-import re
 
+from covey.core.channel_ids import ACTOR_ID, CHAT_ID, FEISHU_OPEN_ID
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
 
 PERSONAL, TEAM, PROXY = 'personal', 'team', 'proxy'
-CHAT_ID = re.compile(r'[A-Za-z0-9_-]{1,128}')
-OPEN_ID = re.compile(r'ou_[A-Za-z0-9_-]{1,120}')
+OPEN_ID = FEISHU_OPEN_ID
 # old key -> the ``spaces`` field it stands for.
 ALIASES = {'owner_only': 'allow_team_spaces', 'owner_aliases': 'owner_accounts', 'home_chat': 'notify_space',
            'agent_groups': 'personal_groups'}
@@ -50,7 +49,8 @@ DEFAULT = Settings()
 
 def _list(value, pattern, what):
     if not isinstance(value, list) or not all(isinstance(v, str) and pattern.fullmatch(v) for v in value):
-        raise ValueError(f'{what} must be a list of {"open_ids" if pattern is OPEN_ID else "chat_ids"}')
+        kind = 'actor_ids' if pattern is ACTOR_ID else 'open_ids' if pattern is FEISHU_OPEN_ID else 'chat_ids'
+        raise ValueError(f'{what} must be a list of {kind}')
     return frozenset(value)
 
 
@@ -83,7 +83,7 @@ def parse(config) -> tuple[Settings, list[str]]:
     notify = found.get('notify_space', '')
     if not isinstance(notify, str) or notify and not CHAT_ID.fullmatch(notify):
         raise ValueError('notify_space must be a chat_id')
-    return Settings(owner_accounts=_list(found.get('owner_accounts', []), OPEN_ID, 'owner_accounts'),
+    return Settings(owner_accounts=_list(found.get('owner_accounts', []), ACTOR_ID, 'owner_accounts'),
                     notify_space=notify, allow_team_spaces=allow,
                     personal_groups=_list(found.get('personal_groups', []), CHAT_ID, 'personal_groups')), notes
 
@@ -154,7 +154,7 @@ def note_group(state_dir, chat_id, *, kind='', title=None, names=None, left=None
         if names:
             kept = dict(record.get('names')) if isinstance(record.get('names'), dict) else {}
             for who, name in names.items():
-                if OPEN_ID.fullmatch(str(who or '')) and str(name or '').strip():
+                if ACTOR_ID.fullmatch(str(who or '')) and str(name or '').strip():
                     kept.pop(who, None)
                     kept[who] = str(name).strip()[:40]
             new['names'] = dict(list(kept.items())[-NAMES_KEPT:])

@@ -213,8 +213,9 @@ class NewKindsTest(unittest.TestCase):
     def test_the_level_of_a_legacy_job_is_read_of_its_message_id(self):
         from covey.core import web_sync
 
-        self.assertEqual(turn_source.DIRECT, ("om_", web_sync.PREFIX))
-        for message_id, level in (("om_1", "owner"), ("web-1-ab", "owner"), ("answer-0123", "agent"), ("main-3", "agent"),
+        self.assertEqual(turn_source.DIRECT, ("om_", web_sync.PREFIX, "m_"))
+        for message_id, level in (("om_1", "owner"), ("web-1-ab", "owner"), ("m_wechat__12345678__msg1", "owner"),
+                                  ("answer-0123", "agent"), ("main-3", "agent"),
                                   ("lead-4", "agent"), ("collab-c1-1", "agent"), ("", "agent")):
             with self.subTest(message_id=message_id):
                 self.assertEqual(turn_source.level({"message_id": message_id}), level)

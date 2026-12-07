@@ -34,6 +34,7 @@ import dataclasses
 from collections.abc import Mapping
 
 from covey.core import gates
+from covey.core.channel_ids import DIRECT_MESSAGE_PREFIXES, is_owner_direct_message_id
 from covey.core.process_env import env_flag
 
 SWITCH = "COVEY_COLLAB"  # Default on; 0/off/false/no kept for legacy tests only.
@@ -78,8 +79,8 @@ ORIGIN_KEYS = ("message_id", "question")  # What an origin may point at; ``topic
 VIA = "via"  # The field's optional top-level key: what the words came in through (one of VIAS).
 VIAS = frozenset({"butler", "lead", "web", "card", "message"})
 # The message ids of the owner's own words the Bridge took in, read of a LEGACY job (``level``): Feishu's, the web page's
-# (core/web_sync.py PREFIX; app/butler/butler_asks.py DIRECT says the same).
-DIRECT = ("om_", "web-")
+# (core/web_sync.py PREFIX; app/butler/butler_asks.py DIRECT says the same), and external channels' (m_...).
+DIRECT = DIRECT_MESSAGE_PREFIXES
 
 NOT_RUN = "这一轮的来源（{kind}）这个版本不执行，没有按你的消息跑"
 SWITCH_OFF = "协作没有打开（COVEY_COLLAB），这一轮没有跑"
@@ -282,7 +283,7 @@ def level(*items) -> str:
     app/questions/provenance.py owner_said adds it."""
     value = of(*items)
     if value is None:
-        return LEVEL_OWNER if _message_id(*items).startswith(DIRECT) else LEVEL_AGENT
+        return LEVEL_OWNER if is_owner_direct_message_id(_message_id(*items)) else LEVEL_AGENT
     value = _known(*items)
     if value is None:
         return LEVEL_AGENT

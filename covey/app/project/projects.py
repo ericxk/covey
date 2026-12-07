@@ -38,6 +38,7 @@ from covey.app.project.project_clicks import topic_ctx
 from covey.app.project.project_members import GATHERED_NOTE, topic_line, wanted_topics
 from covey.app.butler.butler_env import arg_text, reply
 from covey.cards.project_card import merged_card
+from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core import dispatch_records as drecords
 from covey.core import env as cenv
 from covey.core import butler, butler_opened, butler_settings, devices, projects
@@ -95,7 +96,8 @@ def rounds_for_topic(state_dir, topic_id) -> int:
     origin = read_object(topic_file(Path(state_dir), topic_id)).get("origin")
     opened = (isinstance(origin, dict) and origin.get("kind") == "main"
               and not any(saved.get("kind") in OPENINGS for saved in named))
-    asked = sum(1 for job in topic_job_records(Path(state_dir), topic_id) if str(job.get("message_id") or "").startswith("om_"))
+    asked = sum(1 for job in topic_job_records(Path(state_dir), topic_id)
+                if is_owner_direct_message_id(job.get("message_id")))
     return max(len(named) + opened, asked)
 
 

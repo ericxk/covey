@@ -56,6 +56,7 @@ from covey.cards.topic_card import topic_card
 from covey.app.butler.relay_targets import said_message as said_message_of
 from covey.core import criteria, devices, butler, butler_settings, dispatch_records, projects, reply_check, triage, turn_source
 from covey.core import placement, topic_first
+from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.store import directory_store
 from covey.core.attachments import attachment_block
 from covey.core.card_sequence import file_card, reserve
@@ -883,7 +884,7 @@ def start_words(state_dir, job) -> butler_handoff.Asked:
     """话题优先: the owner's words that opened or upgraded the project whose lead's first turn ``job`` is (a wake-up
     that carries his message in its source, app/project/project_loop.py started_by); Asked() for any other wake-up."""
     origin = turn_source.origin(job) if isinstance(job, dict) else {}
-    if not str(origin.get("message_id") or "").startswith(("om_", "web-")):
+    if not is_owner_direct_message_id(origin.get("message_id")):
         return butler_handoff.Asked()
     try:
         found = projects.topic_project(state_dir, str(job.get("topic_id") or ""))

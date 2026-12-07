@@ -154,6 +154,15 @@
 | `app/butler/track_judge.py` | The small model that decides a new butler message the rules could not |
 | `app/butler/unstick.py` | A butler's or a lead's turn whose model request hangs no longer holds up what the owner said after it (T784) |
 
+### app/channels
+
+| 文件 | 管什么 |
+| --- | --- |
+| `app/channels/feishu_official.py` | First-class Feishu official bot channel adapter wrapping `feishu/messenger.py` with explicit SendResult |
+| `app/channels/plain_presenter.py` | Plain-text degradation presenter: fence-safe chunking, ref#i idempotent sends, and structured text blocks |
+| `app/channels/registry.py` | Channel registry: adapter lifecycle, capability lookup, yield rules, inbound dedup, and 3-minute push dedup |
+| `app/channels/text_router.py` | Plain-text inbound router |
+
 ### app/clicks
 
 | 文件 | 管什么 |
@@ -493,6 +502,8 @@
 | `core/by_line.py` | Who did it and when, the grey line a group's card writes under its result |
 | `core/card_limits.py` | What one Feishu card may hold, measured the same way wherever it is drawn or sent |
 | `core/card_sequence.py` | One rule for the sequence of every CardKit write to an existing card |
+| `core/channel_ids.py` | Cross-channel entity IDs: legacy prefix-free Feishu IDs and colon-free external namespaces |
+| `core/channels.py` | Channel-agnostic contracts, optional traits, fence-safe text splitting, Markdown cleaning, and option matching |
 | `core/checkpoint.py` | Durable task checkpoints written by the agent and read by the bridge, and the artifacts a task lists in one |
 | `core/claude_retention.py` | How long Claude Code keeps its session transcripts, read from its settings (never changed here) |
 | `core/collab.py` | 多参与者协作的契约: who owns the delivery of what the owner said (`route`), the states of a collaboration and of each … |

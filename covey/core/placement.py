@@ -20,6 +20,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 from covey.core import agent_command, butler, projects, turn_source, web_sync
+from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import job_field
 from covey.core.butler import Traits
 from covey.core.message_ref import is_feishu_message_id
@@ -177,8 +178,12 @@ def quiet(state_dir, job) -> bool:
     it cannot be told."""
     try:
         row = plan(state_dir, job).row
-        return row.quiet and (row.task_card == NONE or owner_message(job).startswith(
-            ("om_", "edit-om_", CONTINUATION, projects.WAKE_PREFIX, web_sync.PREFIX)))
+        msg = owner_message(job)
+        return row.quiet and (
+            row.task_card == NONE
+            or is_owner_direct_message_id(msg)
+            or msg.startswith((CONTINUATION, projects.WAKE_PREFIX, web_sync.PREFIX))
+        )
     except Exception:  # noqa: BLE001 - as before: the card at once
         return False
 
