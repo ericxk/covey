@@ -126,7 +126,8 @@
     "test:consistency": "node --import ./scripts/alias.mjs --test scripts/cross-view-consistency.test.mjs",
     "test:view-guard": "node --import ./scripts/alias.mjs --test scripts/view-raw-state-guard.test.mjs",
     "test:search-perf": "node --import ./scripts/alias.mjs --test scripts/search-index-perf.test.mjs",
-    "test:missing-ver": "node --import ./scripts/alias.mjs --test scripts/missing-ver-fallback.test.mjs"
+    "test:missing-ver": "node --import ./scripts/alias.mjs --test scripts/missing-ver-fallback.test.mjs",
+    "test:desktop-v3": "node --import ./scripts/alias.mjs --test scripts/desktop-v3.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

@@ -48,12 +48,13 @@ import './snappy.css';
 import './a11y.css';
 import './plain.css';
 import './scheme1.css';
+import './desktop-v3.css';
 import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
 import { WorkTabBar } from './WorkTabBar';
 import { fetchWanted } from './ArchiveFetch';
-import { isSettingsPath, parseWorkRoute, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import { isEditableElement, isSettingsPath, parseWorkRoute, promoteActivePreview, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
@@ -271,6 +272,73 @@ const Shell: React.FC = () => {
   }, [desktop, fetched, data, loc.pathname, loc.search]);
   // 切页按方向动一下（手机进出二级页左右推、一级页之间淡入；电脑轻轻淡入），手机键盘开着时工作台对齐可视区（pageMotion.ts）
   const pageRef = usePageMotion<HTMLElement>(!desktop);
+  // 电脑临时预览标签自动转正：右侧主区滚过 40px、点击或打字即原地转为常驻签（排除顶部标签栏本身及刚挂载时的自动滚底）
+  useEffect(() => {
+    if (!desktop) return undefined;
+    const mainEl: HTMLElement | null = pageRef.current;
+    if (!mainEl) return undefined;
+    const enteredAt: number = Date.now();
+    const origins = new WeakMap<HTMLElement, number>();
+    let userScrolled = false;
+    const inTabBar = (target: EventTarget | null): boolean =>
+      target instanceof Element && Boolean(target.closest('.wt-bar'));
+    const findScrollHost = (target: EventTarget | null): HTMLElement | null => {
+      let cur: HTMLElement | null = target instanceof HTMLElement ? target : null;
+      while (cur && cur !== mainEl) {
+        if (cur.scrollHeight > cur.clientHeight + 4) return cur;
+        cur = cur.parentElement;
+      }
+      return null;
+    };
+    const onWheel = (e: Event): void => {
+      if (inTabBar(e.target)) return;
+      userScrolled = true;
+      const host: HTMLElement | null = findScrollHost(e.target);
+      if (host && !origins.has(host)) origins.set(host, host.scrollTop);
+    };
+    const onScroll = (e: Event): void => {
+      const t: EventTarget | null = e.target;
+      if (!(t instanceof HTMLElement) || inTabBar(t)) return;
+      if (!userScrolled && Date.now() - enteredAt < 250) {
+        origins.set(t, t.scrollTop);
+        return;
+      }
+      if (!origins.has(t)) {
+        origins.set(t, t.scrollTop);
+        return;
+      }
+      const base: number = origins.get(t) ?? 0;
+      if (Math.abs(t.scrollTop - base) > 40) {
+        promoteActivePreview(loc.pathname);
+      }
+    };
+    const onPointerDown = (e: Event): void => {
+      if (inTabBar(e.target)) return;
+      promoteActivePreview(loc.pathname);
+    };
+    const onInput = (e: Event): void => {
+      if (inTabBar(e.target)) return;
+      promoteActivePreview(loc.pathname);
+    };
+    const onKeyDown = (e: KeyboardEvent): void => {
+      if (inTabBar(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isEditableElement(e.target) && e.key.length === 1) {
+        promoteActivePreview(loc.pathname);
+      }
+    };
+    mainEl.addEventListener('wheel', onWheel, { capture: true, passive: true });
+    mainEl.addEventListener('scroll', onScroll, { capture: true, passive: true });
+    mainEl.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true });
+    mainEl.addEventListener('input', onInput, true);
+    mainEl.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      mainEl.removeEventListener('wheel', onWheel, true);
+      mainEl.removeEventListener('scroll', onScroll, true);
+      mainEl.removeEventListener('pointerdown', onPointerDown, true);
+      mainEl.removeEventListener('input', onInput, true);
+      mainEl.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [desktop, pageRef, loc.pathname]);
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();

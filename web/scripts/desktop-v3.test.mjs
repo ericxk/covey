@@ -1,0 +1,204 @@
+// 桌面暖石 v3 与房间合并、输入对称、预览标签单测。跑：node --import ./scripts/alias.mjs --test scripts/desktop-v3.test.mjs
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
+import * as FP from '../client/src/data/feedPage.ts';
+import * as R from '../client/src/cv/room.ts';
+import * as WT from '../client/src/cv/workTabs.ts';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
+const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
+
+const mkTurn = (topic_key, seq, role, status = 'done', extra = {}) => ({
+  key: `${topic_key}:${seq}`,
+  seq,
+  role,
+  status,
+  body: `${topic_key}-${seq}`,
+  job_id: null,
+  started_at: seq * 10,
+  ended_at: status === 'running' ? null : seq * 10 + 5,
+  artifacts: [],
+  topic_key,
+  ...extra,
+});
+
+test('房间增量合并：消费 last_seq / last_seqs / deleted 与 job_id，全量首刷清退旧 running 与 IDB 残留', () => {
+  const prev = {
+    butler_key: 'b',
+    outbox: [],
+    turns: [
+      mkTurn('b', 1, 'owner'),
+      mkTurn('b', 2, 'agent', 'running', { job_id: 'job-1' }),
+      mkTurn('lead1', 3, 'agent', 'running', { job_id: 'job-old' }),
+      mkTurn('lead1', 4, 'agent', 'done'),
+      mkTurn('t9', 5, 'agent', 'done'),
+    ],
+  };
+
+  // 1. 增量响应带 deleted + last_seqs + 已完结 job-1：删除条目、按轨剪除超界、清退已完结同 job_id 的旧 running
+  const inc = FP.mergeRoomInc(prev, {
+    butler_key: 'b',
+    outbox: [],
+    turns: [
+      mkTurn('b', 2, 'agent', 'done', { job_id: 'job-1' }),
+    ],
+    deleted: [{ type: 'turn', key: 't9:5', ver: 2 }],
+    last_seqs: { lead1: 3 },
+  });
+  assert.deepEqual(inc.turns.map((t) => `${t.key}:${t.status}`), ['b:1:done', 'b:2:done', 'lead1:3:running']);
+
+  // 2. 同 topic_key 出现两条 running（不同 seq）：只保留最新那条，杜绝双在跑卡
+  const deduped = FP.dedupeRoomRunning([
+    mkTurn('lead1', 10, 'agent', 'running', { job_id: 'j1' }),
+    mkTurn('lead1', 11, 'agent', 'running', { job_id: 'j2' }),
+  ]);
+  assert.deepEqual(deduped.map((t) => t.key), ['lead1:11']);
+
+  // 3. 全量首刷（opts.full=true）清退不在最新响应中的旧 running 残留
+  const fullRefreshed = FP.mergeRoomInc(
+    {
+      butler_key: 'b',
+      outbox: [],
+      turns: [
+        mkTurn('b', 1, 'owner'),
+        mkTurn('lead1', 3, 'agent', 'running', { job_id: 'stale-idb-job' }),
+      ],
+    },
+    {
+      butler_key: 'b',
+      outbox: [],
+      turns: [mkTurn('b', 1, 'owner'), mkTurn('lead1', 4, 'agent', 'done')],
+      last_seq: 4,
+    },
+    { full: true },
+  );
+  assert.deepEqual(fullRefreshed.turns.map((t) => `${t.key}:${t.status}`), ['b:1:done', 'lead1:4:done']);
+
+  // 4. useRoomTurns 首次线上取数以 full 替换冷启 IDB 缓存
+  const hooks = read('hooks/use-turns.ts');
+  assert.match(hooks, /fetchedRooms/u);
+  assert.match(hooks, /mergeRoomInc\(/u);
+});
+
+test('专项负责人页在跑卡锚定在子话题交回和用户最新插话下方，且清空陈旧 answer_key', () => {
+  const snap = {
+    butler_key: 'b',
+    synced_at: null,
+    projects: [
+      { key: 'p1', title: '产品打磨', goal: '', status: '在做', status_reason: '', lead_topic_key: 'lead1', started_at: 10, topic_keys: ['t1'], memory: [], library: [], updated_at: 500, counts: { topics: 1, waiting: 0, running: 1 } },
+    ],
+    topics: [
+      { key: 't1', number: 101, title: '子话题', kind: 'topic', project_key: 'p1', state: '做完', unseen: false, updated_at: 400 },
+    ],
+    questions: [],
+  };
+  const turns = [
+    mkTurn('lead1', 1, 'owner', 'done', { started_at: 100, ended_at: 101, answer_key: 'lead1:2' }),
+    mkTurn('lead1', 2, 'agent', 'running', { started_at: 102, ended_at: null }),
+    mkTurn('t1', 3, 'agent', 'done', { started_at: 200, ended_at: 210, relayed_at: 220 }),
+    mkTurn('lead1', 4, 'owner', 'done', { started_at: 250, ended_at: 251 }),
+  ];
+  const all = R.buildRoom({ turns, outbox: [], snap, butler: 'b' });
+  const mine = R.onlyLead(all, 'lead1', 'p1', snap, 'b');
+  assert.equal(mine.at(-1)?.key, 'lead1:2', '在跑负责人卡应锚定在子话题交回和最新插话之后');
+  const earlierOwner = mine.find((r) => r.key === 'lead1:1');
+  assert.equal(earlierOwner?.answer_key, '', '旧主人发言指向被后置的在跑卡时须清掉 answer_key');
+});
+
+test('管家页与看板原地展开负责人实时过程卡（不重建 DOM），长步骤展开平滑露出', () => {
+  const act = read('cv/ActRow.tsx');
+  assert.match(act, /const \[everOpen, setEverOpen\]/u);
+  assert.match(act, /hidden=\{!open\}/u);
+  assert.match(act, /data-testid=\{running && !isRelay \? 'act-lead-live-panel' : undefined\}/u);
+
+  const board = read('cv/Board.tsx');
+  assert.match(board, /const BoardLeadLivePanel/u);
+  assert.match(board, /hidden=\{!open\}/u);
+  assert.match(board, /data-testid="board-lead-live-panel"/u);
+  assert.match(board, /data-testid="board-lead-process-toggle"/u);
+
+  const wf = read('cv/Waterfall.tsx');
+  assert.match(wf, /const revealExpandedSmooth = useCallback/u);
+});
+
+test('运行态输入对称、仅排队引擎排队语义、负责人零 @、活跃优先 @ 弹窗与已结专项只读重开', () => {
+  const comp = read('cv/Composer.tsx');
+  assert.match(comp, /data-testid="desktop-composer-dock"/u);
+  assert.match(comp, /is-subtle/u);
+  assert.match(comp, /is-solid/u);
+  assert.doesNotMatch(comp, /className="stopb[^"]*"[\s\S]{0,160}<span>停掉<\/span>/u);
+
+  const conv = read('cv/Conversation.tsx');
+  assert.match(conv, /const canQueueAction: boolean = false;/u);
+  assert.match(conv, /const canQueueDelivery: boolean = canQueueSend && \(autoQueue \|\| queuedNow \|\| queuedJobs\.length > 0\);/u);
+
+  const route = read('cv/useConvRoute.tsx');
+  assert.match(route, /onTrigger: canPick\s*\?/u);
+  assert.match(route, /keys: canPick \? pickerKeys : undefined/u);
+
+  const proj = read('cv/ProjectPage.tsx');
+  assert.match(proj, /data-testid="project-ended-readonly-bar"/u);
+  assert.match(proj, /data-testid="project-reopen-btn"/u);
+  assert.match(proj, /重新打开专项/u);
+});
+
+test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态严格豁免', () => {
+  const t1 = { type: 'topic', key: 't1' };
+  const t2 = { type: 'topic', key: 't2' };
+  const t3 = { type: 'topic', key: 't3' };
+
+  // 单击侧栏替换唯一预览签，不扰动已有常驻签
+  let tabs = WT.openPermanentTab([], t1);
+  tabs = WT.openPreviewTab(tabs, t2);
+  assert.deepEqual(tabs, [{ type: 'topic', key: 't1' }, { type: 'topic', key: 't2', preview: true }]);
+
+  tabs = WT.openPreviewTab(tabs, t3);
+  assert.deepEqual(tabs, [{ type: 'topic', key: 't1' }, { type: 'topic', key: 't3', preview: true }]);
+
+  // 再次单击已常驻的 t1 不会把它降级为预览签
+  const kept = WT.openPreviewTab(tabs, t1);
+  assert.deepEqual(kept, tabs);
+
+  // 滚动 / 点击 / 双击转正：原地去掉 preview 标记
+  const promoted = WT.promotePreviewTab(tabs, t3);
+  assert.deepEqual(promoted, [{ type: 'topic', key: 't1' }, { type: 'topic', key: 't3' }]);
+  assert.equal(WT.promotePreviewTab(promoted, t3), promoted, '已常驻签返回原引用');
+
+  // Option/Alt + W：非输入框关闭当前签；输入框聚焦或输入法组字态严格返回 null
+  const optW = { key: '∑', code: 'KeyW', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false };
+  assert.deepEqual(WT.matchTabShortcut(optW, promoted, 'topic:t3', true, false), { type: 'close', tab: { type: 'topic', key: 't3' } });
+  assert.equal(WT.matchTabShortcut(optW, promoted, 'topic:t3', true, true), null, '输入框聚焦时 Option+W 必须豁免');
+  assert.equal(WT.matchTabShortcut({ ...optW, isComposing: true }, promoted, 'topic:t3', true, false), null, '组字态必须豁免');
+  assert.equal(WT.matchTabShortcut({ ...optW, keyCode: 229 }, promoted, 'topic:t3', true, false), null, 'keyCode 229 必须豁免');
+  assert.equal(WT.matchTabShortcut(optW, promoted, '', true, false), null, '停在看板页时 Option+W 不关闭任何工作签');
+
+  // 双击预览签转正、双击常驻签不关闭；删除常驻提示字；Shell 监听滚动 >40px / 点击 / 打字转正
+  const bar = read('cv/WorkTabBar.tsx');
+  assert.match(bar, /if \(tb\.preview\)\s*\{\s*promoteWorkTab\(tb\);\s*\}/u);
+  assert.doesNotMatch(bar, /data-testid="wt-shortcut-hint"/u);
+  const sh = read('cv/Shell.tsx');
+  assert.match(sh, /Math\.abs\(t\.scrollTop - base\) > 40/u);
+  assert.match(sh, /promoteActivePreview\(loc\.pathname\)/u);
+});
+
+test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零禁用变量、含容器双栏与 960px 水印局部避让', () => {
+  const css = read('cv/desktop-v3.css');
+  const root = postcss.parse(css);
+  const topNodes = root.nodes.filter((n) => n.type !== 'comment');
+  assert.equal(topNodes.length, 1);
+  assert.equal(topNodes[0].type, 'atrule');
+  assert.equal(topNodes[0].name, 'layer');
+  assert.equal(topNodes[0].params, 'desktop');
+
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.doesNotMatch(stripped, /#[0-9a-fA-F]{3,8}\b/u, 'desktop-v3.css 不得含裸 hex 色值');
+  assert.doesNotMatch(stripped, /--badge-lift|--badge-safe/u, '不得使用已废弃的 badge-lift 变量');
+  assert.match(stripped, /@container main \(min-width: 940px\)/u);
+  assert.match(stripped, /@container main \(max-width: 960px\)/u);
+  assert.match(stripped, /border-bottom:\s*1px dashed var\(--accent\)/u);
+  assert.match(stripped, /max-height:\s*min\(320px,\s*45dvh\)/u);
+});

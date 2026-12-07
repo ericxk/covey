@@ -1,8 +1,8 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
-import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, Link2, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus, X } from 'lucide-react';
+import { Brain, ChevronRight, FileText, FolderOpen, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { dayKey, shortWhen } from './format';
@@ -23,7 +23,7 @@ import { Sheet } from './m/Sheet';
 import './recover.css';
 import './mproj.css';
 import { byUpdated } from './lib';
-import { openQuestionKeys, selectTopicView } from './topicSelectors';
+import { openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
 import './projects.css';
 import './projectmenu.css';
 // 简报的两张样式表跟着专项页一起挂（简报本身按需载入）：它们一直随专项页这一块载入，里面几条通用类名（.st-run 这类）
@@ -48,19 +48,58 @@ const ProjectBriefOne = React.lazy(() => import('./ProjectBriefOne'));
 const ProjectRail = React.lazy(() => import('./ProjectRail'));
 const ProjectMemory = React.lazy(() => import('./ProjectMemory'));
 
-/** 电脑顶栏的「对话 | 简报 | 记忆」（手机上没有这一排：页头右边一个「简报 / 对话」胶囊，其余在 ⋯ 面板里） */
-const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => {
-  const items: [View, string, string][] = [
-    ['chat', '', '对话'],
-    ['brief', '/brief', '简报'],
-    ['memory', '/memory', '记忆'],
-  ];
+/** 电脑单层 44px 页头内联四分段页签：对话 | 简报 | 话题与文件 | 记忆 */
+const ProjectTabs: React.FC<{ base: string; view: View; lead: boolean; topicCount: number }> = ({ base, view, lead, topicCount }) => {
+  const items: [View, string, string][] = lead
+    ? [
+        ['chat', '', '对话'],
+        ['brief', '/brief', '简报'],
+        ['rail', '/rail', topicCount ? `话题与文件 ${topicCount}` : '话题与文件'],
+        ['memory', '/memory', '记忆'],
+      ]
+    : [
+        ['chat', '', '对话'],
+        ['brief', '/brief', '简报'],
+        ['memory', '/memory', '记忆'],
+      ];
   const on = (v: View): string => (view === v ? 'on' : '');
   return (
-    <div className="tabs">
+    <div className="tabs" role="tablist" aria-label="专项视图">
       {items.map(([v, path, label]) => (
-        <Link key={v} to={`${base}${path}`} className={on(v)} data-testid={`project-tab-${v}`}>{label}</Link>
+        <Link key={v} to={`${base}${path}`} className={on(v)} role="tab" aria-selected={view === v} data-testid={`project-tab-${v}`}>{label}</Link>
       ))}
+    </div>
+  );
+};
+
+/** 已结束专项只读底条：替换输入框，已做完的专项提供主按钮「重新打开专项」 */
+const EndedReadOnlyBar: React.FC<{ p: SnapshotProject; finished: boolean }> = ({ p, finished }) => {
+  const op = useOutboxOp();
+  return (
+    <div className="pj-ended-bar" role="note" data-testid="project-ended-readonly-bar">
+      <div className="pj-ended-inner">
+        <div className="pj-ended-info">
+          <Lock aria-hidden="true" />
+          <div className="pj-ended-tx">
+            <div className="pj-ended-title">{finished ? '这个专项已结束' : '这个专项已取消'}</div>
+            <div className="pj-ended-sub">
+              {op.line || (finished ? '当前为只读状态，可随时查阅记录；需要继续推进时点击右侧重新打开。' : '当前为只读状态，历史对话与产物仍可随时查阅。')}
+            </div>
+          </div>
+        </div>
+        {finished && op.phase !== 'done' ? (
+          <button
+            type="button"
+            className="btn pri pj-reopen-btn"
+            disabled={op.busy}
+            data-testid="project-reopen-btn"
+            onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}
+          >
+            <Play aria-hidden="true" />
+            <span>重新打开专项</span>
+          </button>
+        ) : null}
+      </div>
     </div>
   );
 };
@@ -253,8 +292,6 @@ const ProjectPage: React.FC = () => {
   const nav = useNavigate();
   const key: string = projectKeyOfPath(loc.pathname) || params.key || '';
   const desktop: boolean = useIsDesktop();
-  const wide: boolean = useIsWide();
-  const [drawerOpen, setDrawerOpen] = useState<boolean>(false);
   const [sheetOpen, setSheetOpen] = useState<boolean>(false);
   const [renaming, setRenaming] = useState<boolean>(false);
   const { data: snap } = useSnapshot();
@@ -272,22 +309,12 @@ const ProjectPage: React.FC = () => {
   const closeSheet = useCallback((): void => setSheetOpen(false), []);
 
   useEffect(() => {
-    setDrawerOpen(false);
     setSheetOpen(false);
     setRenaming(false);
   }, [key]);
   useEffect(() => {
     setSheetOpen(false);
   }, [loc.pathname]);
-
-  useEffect(() => {
-    if (!drawerOpen) return undefined;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') setDrawerOpen(false);
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen]);
 
   if (!snap) return desktop ? null : (
     <>
@@ -316,7 +343,9 @@ const ProjectPage: React.FC = () => {
   const qKeys: Set<string> = openQuestionKeys(snap);
   const topics: SnapshotTopic[] = ownTopics(snap, p);
   const lead: SnapshotTopic | undefined = leadNow;
-  const view: View = asked === 'rail' && ((desktop && wide) || !lead) ? 'chat' : asked;
+  const view: View = asked === 'rail' && !lead ? 'chat' : asked;
+  const projStatus = selectProjectStatus(p);
+  const isEnded: boolean = projStatus.finished || projStatus.cancelled;
   const halted: boolean = isHalted(p);
   const pFlags = projectActionFlags(p, caps);
   const m: ProjectMetrics = metrics(rep, p, topics);
@@ -354,16 +383,6 @@ const ProjectPage: React.FC = () => {
     if (snap.butler_key) setDraft(snap.butler_key, withQuote(`关于专项「${p.title}」`, getDraft(snap.butler_key)));
     void nav('/butler');
   };
-  const sessionHead: React.ReactNode = lead ? (
-    <Suspense fallback={null}>
-      <div className="rm-lead-head">
-        <span className="rm-lead-links">
-          <Link className="t3 rm-lead-note" to="/butler">前往管家 ›</Link>
-        </span>
-        <SessionChip topic={lead} />
-      </div>
-    </Suspense>
-  ) : null;
   const panelWord: string = view === 'rail' ? '子话题与文件' : view === 'memory' ? '记忆' : '';
   const phoneTitle: React.ReactNode = panelWord && !renaming
     ? <>{panelWord}<span className="pj-ttl-p"> · {p.title}</span></>
@@ -390,7 +409,6 @@ const ProjectPage: React.FC = () => {
     <>
       <Head
         title={desktop ? <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} /> : phoneTitle}
-        sub={desktop ? <>{!live ? '正在同步 · ' : ''}{p.goal ? `目标：${projectNote(p)}` : projectNote(p)}</> : undefined}
         badge={desktop ? pill : undefined}
         tags={desktop ? avatarTag : undefined}
         back={desktop ? undefined : panelWord ? base : '/projects'}
@@ -399,23 +417,8 @@ const ProjectPage: React.FC = () => {
         right={
           desktop ? (
             <>
-              {p.counts.running ? <span className="t2 short pj-hd-run" style={{ fontSize: 12 }}>{p.counts.running} 在做</span> : null}
-              {started ? <span className="tag t pj-hd-when">{started}</span> : null}
-              <span className="pj-hd-gap" style={{ width: 8 }} />
-              <ProjectTabs base={base} view={view} />
-              {view === 'chat' && lead ? (
-                <button
-                  type="button"
-                  className="btn sm tdr-btn"
-                  onClick={() => setDrawerOpen(true)}
-                  title="查看本专项的子话题、规矩与文件"
-                  data-testid="project-drawer-open"
-                >
-                  <FolderOpen aria-hidden="true" />
-                  <span>话题与文件</span>
-                  {topics.length ? <span className="tdr-n">{topics.length}</span> : null}
-                </button>
-              ) : null}
+              <ProjectTabs base={base} view={view} lead={Boolean(lead)} topicCount={topics.length} />
+              {lead ? <Suspense fallback={null}><SessionChip topic={lead} /></Suspense> : null}
               {canNewHere ? (
                 <Link to={newTo} className="btn sm" title={`在「${p.title}」下直接开新话题`} data-testid="project-new-topic-btn">
                   <Plus aria-hidden="true" />
@@ -450,35 +453,23 @@ const ProjectPage: React.FC = () => {
           {view === 'brief' ? (
             <ProjectBriefOne key={p.key} p={p} snap={snap} lead={lead} base={base} rep={rep} topics={topics} />
           ) : view === 'rail' ? (
-            <ProjectRail p={p} topics={topics} mobile />
+            <div className={desktop ? 'pj-rail-page' : undefined} style={desktop ? { flex: 1, minHeight: 0, overflowY: 'auto' } : { display: 'flex', flex: 1, minHeight: 0 }}>
+              <ProjectRail p={p} topics={topics} mobile={!desktop} />
+            </div>
           ) : view === 'memory' ? (
             <ProjectMemory key={p.key} p={p} />
           ) : lead ? (
-            <>
-              <Conversation
-                key={lead.key}
-                topicKey={lead.key}
-                mode="chat"
-                who="负责人"
-                room={{ lead: { key: lead.key, project: p.key } }}
-                head={desktop ? sessionHead : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
-                lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
-                placeholder="对负责人说…"
-              />
-              {desktop && drawerOpen ? (
-                <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>
-                  <div className="tdr-drawer" role="dialog" aria-label="话题与文件" data-testid="project-drawer">
-                    <div className="tdr-head">
-                      <b>话题与文件</b>
-                      <button type="button" className="tdr-close" aria-label="关闭抽屉" onClick={() => setDrawerOpen(false)}>
-                        <X aria-hidden="true" />
-                      </button>
-                    </div>
-                    <ProjectRail p={p} topics={topics} />
-                  </div>
-                </div>
-              ) : null}
-            </>
+            <Conversation
+              key={lead.key}
+              topicKey={lead.key}
+              mode="chat"
+              who="负责人"
+              room={{ lead: { key: lead.key, project: p.key } }}
+              head={desktop ? undefined : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
+              lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
+              readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}
+              placeholder="对负责人说…"
+            />
           ) : (
             <Fallback
               topics={topics}

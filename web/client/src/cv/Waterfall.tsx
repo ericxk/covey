@@ -8,6 +8,7 @@ import { STEP_CLS } from './lib';
 import { fmtDur, shortWhen } from './format';
 import { Md } from './Md';
 import { plainReceipt } from './opWords';
+import { scrollBehavior } from './scrollMotion';
 import { sendOp, type OpResult } from './sendOp';
 import { Dot, useTick } from './ui';
 import { canDo } from './webOps';
@@ -235,6 +236,24 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   const notifyExpandUnfollow = useCallback((): void => {
     cardRef.current?.dispatchEvent(new CustomEvent('covey:feed-unfollow', { bubbles: true }));
+  }, []);
+
+  /** 向下展开长步骤/工具框/过程卡后平滑露出刚展开的区域，不把顶部标题顶出可视区 */
+  const revealExpandedSmooth = useCallback((selector?: string): void => {
+    window.requestAnimationFrame(() => {
+      const card: HTMLDivElement | null = cardRef.current;
+      const feed: HTMLElement | null = card?.closest<HTMLElement>('.feed') ?? null;
+      if (!card || !feed || !card.isConnected) return;
+      const target: HTMLElement = (selector ? card.querySelector<HTMLElement>(selector) : null) ?? card;
+      const feedRect: DOMRect = feed.getBoundingClientRect();
+      const targetRect: DOMRect = target.getBoundingClientRect();
+      const overflow: number = targetRect.bottom - (feedRect.bottom - 16);
+      if (overflow <= 4) return;
+      const maxAdvance: number = Math.max(0, targetRect.top - feedRect.top - 16);
+      const step: number = Math.min(overflow, Math.max(maxAdvance, Math.min(overflow, Math.round(feedRect.height * 0.45))));
+      if (step <= 4) return;
+      feed.scrollTo({ top: feed.scrollTop + Math.round(step), behavior: scrollBehavior() });
+    });
   }, []);
 
   const captureViewportAnchor = useCallback((): void => {
@@ -472,15 +491,25 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     : '';
   const toggleCard = (): void => {
     if (!collapsible) return;
+    const next: boolean = !cardOpen;
+    notifyExpandUnfollow();
     setUserToggledCard(true);
-    setCardOpen((v: boolean) => !v);
+    setCardOpen(next);
+    if (next) revealExpandedSmooth();
   };
   const toggleChapterTools = (id: string, currentlyOpen: boolean): void => {
+    notifyExpandUnfollow();
     setChOpenMap((prev: Record<string, boolean>) => ({ ...prev, [id]: !currentlyOpen }));
+    if (!currentlyOpen) revealExpandedSmooth('.ps-tbox');
   };
   const toggleStep = useCallback((key: string): void => {
-    setOpenStepKey((cur: string) => (cur === key ? '' : key));
-  }, []);
+    notifyExpandUnfollow();
+    setOpenStepKey((cur: string) => {
+      const next: string = cur === key ? '' : key;
+      if (next) revealExpandedSmooth('.ps-sdet');
+      return next;
+    });
+  }, [notifyExpandUnfollow, revealExpandedSmooth]);
 
   const handleAllToolsClick = (): void => {
     if (fetchState.status === 'loading') return;
@@ -488,9 +517,8 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
     setAllToolsOpen(next);
     setChOpenMap({});
     if (next) {
-      notifyExpandUnfollow();
+      captureViewportAnchor();
       if (model.mode === 'steps-only') {
-        captureViewportAnchor();
         setEarlierOpen(true);
         setPlainLimit((n: number) => Math.max(n, STEPS_PAGE_SIZE));
       }
@@ -503,7 +531,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
           void triggerFetchFull();
         }
       }
+      revealExpandedSmooth();
     } else if (model.mode === 'steps-only') {
+      notifyExpandUnfollow();
       setEarlierOpen(false);
     }
   };

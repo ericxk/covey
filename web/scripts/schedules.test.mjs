@@ -242,18 +242,17 @@ test('发件 schedule_remove：只有 id', () => {
   assert.match(S.scheduleRemoveShape({ id: 'ab12cd34', all: true }, '', '').error, /只有 id/u);
 });
 
-test('页面：表单提示写背景、有实时预览；侧栏在看板后面（记忆 T985 起收进设置，不在侧栏）；路由在', () => {
+test('页面：表单提示写背景、有实时预览；侧栏已移除周期任务入口并保留电脑/手机设置内入口；路由在', () => {
   const page = read('SchedulesPage.tsx');
   assert.equal(P.PROMPT_HINT, '执行时不包含当前对话上下文，请写清背景、检查位置和交付方式。');
   assert.match(page, /\{PROMPT_HINT\}/u);
   assert.match(page, /data-testid="schedule-preview"/u);
   assert.match(page, /removeAsk\(item\)/u); // 删除先问一句
   const shell = shellSrc();
-  const board = shell.indexOf('<span className="t">看板</span>');
-  const sched = shell.indexOf('<span className="t">周期任务</span>');
-  assert.ok(board > 0 && sched > board, '侧栏：看板 → 周期任务');
+  assert.equal(shell.indexOf('<span className="t">周期任务</span>'), -1, '侧栏去掉周期任务入口');
   assert.equal(shell.indexOf('<span className="t">记忆</span>'), -1, '记忆收进了设置，侧栏没有它');
-  assert.match(shell, /<CalendarClock className="ic" \/>/u); // 线条图标，同看板
+  assert.match(read('Settings.tsx'), /data-testid="settings-nav-schedules"/u, '电脑设置左栏保留周期任务入口');
+  assert.match(read('SettingsHome.tsx'), /data-testid="settings-home-schedules"/u, '手机设置首页保留周期任务入口');
   const app = readFileSync(join(CV, '..', 'app.tsx'), 'utf8');
   assert.match(app, /<Route path="schedules" element=\{<SchedulesPage \/>\} \/>/u);
 });

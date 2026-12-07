@@ -6,6 +6,7 @@ export type WorkTabKind = 'topic' | 'project' | 'butler';
 export interface WorkTab {
   type: WorkTabKind;
   key: string;
+  preview?: boolean;
 }
 
 export const WORK_TABS_KEY = 'covey.workTabs.v1';
@@ -83,8 +84,52 @@ export function readSavedWorkPath(): string | null {
 export function addTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
   const id: string = tabId(item);
   if (tabs.some((x: WorkTab) => tabId(x) === id)) return [...tabs];
-  const next: WorkTab[] = [...tabs, item];
+  const next: WorkTab[] = [...tabs, { type: item.type, key: item.key }];
   while (next.length > max) next.shift();
+  return next;
+}
+
+/** 单击侧栏以临时预览签打开：已在栏中则保持原位和原状态；否则原地替换唯一的预览签，无预览签则追加到末尾 */
+export function openPreviewTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
+  const id: string = tabId(item);
+  if (tabs.some((x: WorkTab) => tabId(x) === id)) return [...tabs];
+  const next: WorkTab[] = [...tabs];
+  const prevIdx: number = next.findIndex((x: WorkTab) => Boolean(x.preview));
+  const entry: WorkTab = { type: item.type, key: item.key, preview: true };
+  if (prevIdx >= 0) {
+    next[prevIdx] = entry;
+    return next;
+  }
+  next.push(entry);
+  while (next.length > max) {
+    const dropIdx: number = next.findIndex((x: WorkTab) => !x.preview);
+    next.splice(dropIdx >= 0 ? dropIdx : 0, 1);
+  }
+  return next;
+}
+
+/** 以常驻签打开：若已在栏中且是预览签则原地转正，否则追加为常驻签 */
+export function openPermanentTab(tabs: readonly WorkTab[], item: WorkTab, max: number = MAX_WORK_TABS): WorkTab[] {
+  const id: string = tabId(item);
+  const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id);
+  if (idx >= 0) {
+    if (!tabs[idx].preview) return [...tabs];
+    const next: WorkTab[] = [...tabs];
+    next[idx] = { type: item.type, key: item.key };
+    return next;
+  }
+  const next: WorkTab[] = [...tabs, { type: item.type, key: item.key }];
+  while (next.length > max) next.shift();
+  return next;
+}
+
+/** 把指定预览签原地转为常驻签（未命中或原本已常驻时返回原数组引用） */
+export function promotePreviewTab(tabs: readonly WorkTab[], target: WorkTab | string): WorkTab[] {
+  const id: string = typeof target === 'string' ? target : tabId(target);
+  const idx: number = tabs.findIndex((x: WorkTab) => tabId(x) === id && Boolean(x.preview));
+  if (idx < 0) return tabs as WorkTab[];
+  const next: WorkTab[] = [...tabs];
+  next[idx] = { type: next[idx].type, key: next[idx].key };
   return next;
 }
 
@@ -202,12 +247,16 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
     if (!Array.isArray(arr)) return [];
     const seen = new Set<string>();
     const out: WorkTab[] = [];
+    let hasPreview = false;
     for (const item of arr) {
       if (!item || typeof item !== 'object') continue;
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
+      const rawPreview = (item as { preview?: unknown }).preview;
       if ((type !== 'topic' && type !== 'project' && type !== 'butler') || typeof key !== 'string' || !key) continue;
-      const t: WorkTab = { type, key };
+      const preview: boolean = Boolean(rawPreview) && !hasPreview;
+      if (preview) hasPreview = true;
+      const t: WorkTab = preview ? { type, key, preview: true } : { type, key };
       const id: string = tabId(t);
       if (seen.has(id)) continue;
       seen.add(id);
@@ -249,9 +298,13 @@ let lastWorkPersisted: boolean = (() => {
 
 const tabListeners = new Set<() => void>();
 const workPathListeners = new Set<() => void>();
+let pendingPreview: { id: string; at: number } | null = null;
 
 function saveTabs(next: WorkTab[]): void {
-  if (next.length === tabsState.length && next.every((t: WorkTab, i: number) => tabId(t) === tabId(tabsState[i]))) return;
+  if (
+    next.length === tabsState.length
+    && next.every((t: WorkTab, i: number) => tabId(t) === tabId(tabsState[i]) && Boolean(t.preview) === Boolean(tabsState[i].preview))
+  ) return;
   tabsState = next;
   try {
     window.localStorage.setItem(WORK_TABS_KEY, JSON.stringify(tabsState));
@@ -274,14 +327,51 @@ function saveLastWorkPath(path: string): void {
   workPathListeners.forEach((fn: () => void) => fn());
 }
 
+/** 标记即将通过单击侧栏进入的目标页应以临时预览签打开 */
+export function markPendingPreview(item: WorkTab): void {
+  pendingPreview = { id: tabId(item), at: Date.now() };
+}
+
+/** 立即将目标页以常驻签打开或原地转正（侧栏双击等） */
+export function openWorkTabPermanent(item: WorkTab): void {
+  const id: string = tabId(item);
+  if (pendingPreview?.id === id) pendingPreview = null;
+  saveTabs(openPermanentTab(tabsState, item));
+}
+
+/** 将指定预览签原地转为常驻签 */
+export function promoteWorkTab(target: WorkTab | string): void {
+  const next: WorkTab[] = promotePreviewTab(tabsState, target);
+  if (next !== tabsState) saveTabs(next);
+}
+
+/** 若当前路由对应一个临时预览签，则原地转为常驻签 */
+export function promoteActivePreview(pathname: string): void {
+  const parsed: WorkTab | null = parseWorkRoute(pathname);
+  if (!parsed) return;
+  promoteWorkTab(parsed);
+}
+
+/** 判断指定项当前在标签栏中是否处于预览态 */
+export function isWorkTabPreview(target: WorkTab | string): boolean {
+  const id: string = typeof target === 'string' ? target : tabId(target);
+  return tabsState.some((t: WorkTab) => tabId(t) === id && Boolean(t.preview));
+}
+
 export function syncRouteToWorkTabs(pathname: string, search = ''): void {
   if (!isSettingsPath(pathname)) {
     saveLastWorkPath(`${pathname}${search}`);
   }
   const parsed: WorkTab | null = parseWorkRoute(pathname);
-  if (parsed) {
-    saveTabs(addTab(tabsState, parsed));
+  if (!parsed) return;
+  const id: string = tabId(parsed);
+  if (pendingPreview && pendingPreview.id === id && Date.now() - pendingPreview.at < 2000) {
+    pendingPreview = null;
+    saveTabs(openPreviewTab(tabsState, parsed));
+    return;
   }
+  pendingPreview = null;
+  saveTabs(addTab(tabsState, parsed));
 }
 
 export function closeWorkTab(target: WorkTab, currentPath: string): string | null {
@@ -362,6 +452,7 @@ export function useLastWorkPath(): string {
 export interface TabShortcutKeyEvent {
   key: string;
   code?: string;
+  keyCode?: number;
   ctrlKey: boolean;
   metaKey: boolean;
   altKey: boolean;
@@ -425,8 +516,9 @@ export function matchTabShortcut(
   tabs: readonly WorkTab[],
   activeId: string,
   mac: boolean,
+  editing = false,
 ): TabShortcutAction | null {
-  if (e.isComposing || !tabs.length) return null;
+  if (e.isComposing || e.keyCode === 229 || !tabs.length) return null;
   const code: string = e.code ?? '';
   const activeIdx: number = activeId ? tabs.findIndex((t: WorkTab) => tabId(t) === activeId) : -1;
 
@@ -449,8 +541,8 @@ export function matchTabShortcut(
     }
   }
 
-  // 3. Option/Alt 组合（普通浏览器不抢占，统一按物理键 e.code 匹配）
-  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
+  // 3. Option/Alt 组合（输入框聚焦时一律豁免，避免抢占 macOS 输入符号和跳词）
+  if (!editing && e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
     const n: number | null = digitFromEvent(e);
     if (n !== null) {
       const target: WorkTab | undefined = n === 9 ? tabs[tabs.length - 1] : tabs[n - 1];

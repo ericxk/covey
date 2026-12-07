@@ -276,7 +276,8 @@ test('各处自己的等法都换成了跟踪器：opDelay、设置页的密问�
 test('点了就锁、锁到有结果：看板快速答题走跟踪器；问题卡等 POST 回来才写“已发出”；停止写“正在停…”', () => {
   const board = read('cv/Board.tsx');
   assert.doesNotMatch(board, /ans\.send\(/u);
-  assert.match(board, /disabled=\{quickOp\.busy \|\| quickOp\.phase === 'done' \|\| quickOp\.phase === 'timeout'\}/u);
+  assert.match(board, /const quickLocked: boolean = quickOp\.busy \|\| quickOp\.phase === 'done' \|\| quickOp\.phase === 'timeout';/u);
+  assert.match(board, /disabled=\{quickLocked\}/u);
   const q = read('cv/Question.tsx');
   assert.match(q, /ans\.posted \? 'sent' : 'sending'/u);
   assert.match(q, /form\.phase === 'sending'/u);

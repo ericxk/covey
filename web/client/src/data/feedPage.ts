@@ -157,18 +157,129 @@ export function roomNeedsFullRefetch(prev: Pick<RoomWire, 'butler_key'> | undefi
   return !prev.butler_key && Boolean(res.butler_key);
 }
 
-/** 大厅的增量（after）并进上一份：轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
+const isLiveAgentTurn = (t: TurnView): boolean =>
+  t.role !== 'owner' && t.role !== 'event' && t.status === 'running';
+
+const runningRankBetter = (a: TurnView, b: TurnView): boolean => {
+  if (a.seq !== b.seq) return a.seq > b.seq;
+  const av: number = verOf(a);
+  const bv: number = verOf(b);
+  if (av !== bv) return av > bv;
+  const at: number = a.started_at ?? a.ended_at ?? 0;
+  const bt: number = b.started_at ?? b.ended_at ?? 0;
+  if (at !== bt) return at > bt;
+  return a.key > b.key;
+};
+
+/**
+ * 房间轮次按未过滤水位（last_seqs / last_seq）裁剪超出水位的旧行（如被过滤事件覆写的陈旧 running seq），
+ * 响应本身带回的可见行照收；没有要裁剪时原样返回以保持引用稳定。
+ */
+export function cutRoomTurns(
+  turns: TurnView[],
+  lastSeq: number | undefined,
+  lastSeqs: Record<string, number> | undefined,
+  scopeKey?: string | null,
+): TurnView[] {
+  const hasMap: boolean = !!lastSeqs && Object.keys(lastSeqs).length > 0;
+  if (!turns.length || (!hasMap && typeof lastSeq !== 'number')) return turns;
+  let changed = false;
+  const out: TurnView[] = [];
+  for (const t of turns) {
+    const tk: string = t.topic_key ?? '';
+    const cap: number | undefined = hasMap && tk && typeof lastSeqs?.[tk] === 'number'
+      ? lastSeqs[tk]
+      : typeof lastSeq === 'number' && scopeKey && tk === scopeKey
+        ? lastSeq
+        : undefined;
+    if (typeof cap === 'number' && t.seq > cap) {
+      changed = true;
+      continue;
+    }
+    out.push(t);
+  }
+  return changed ? out : turns;
+}
+
+/**
+ * 房间轮次运行态去重：
+ * 1) 同一话题下同一 job_id 已有非 running 终态轮次时，清退同 job_id 的残留 running 轮次；
+ * 2) 同一 topic_key + track 最多保留最新一条 running 非事件轮，避免双在跑卡并存。
+ */
+export function dedupeRoomRunning(turns: TurnView[]): TurnView[] {
+  if (!turns.length) return turns;
+  const finishedJobs = new Set<string>();
+  const bestByTrack = new Map<string, TurnView>();
+  for (const t of turns) {
+    const tk: string = t.topic_key ?? '';
+    if (!isLiveAgentTurn(t)) {
+      if (t.job_id) finishedJobs.add(`${tk}::${t.job_id}`);
+      continue;
+    }
+    const groupKey = `${tk}::${t.track ?? 0}`;
+    const prev: TurnView | undefined = bestByTrack.get(groupKey);
+    if (!prev || runningRankBetter(t, prev)) bestByTrack.set(groupKey, t);
+  }
+  if (!bestByTrack.size) return turns;
+  let changed = false;
+  const out: TurnView[] = [];
+  for (const t of turns) {
+    if (!isLiveAgentTurn(t)) {
+      out.push(t);
+      continue;
+    }
+    const tk: string = t.topic_key ?? '';
+    if (t.job_id && finishedJobs.has(`${tk}::${t.job_id}`)) {
+      changed = true;
+      continue;
+    }
+    const groupKey = `${tk}::${t.track ?? 0}`;
+    if (bestByTrack.get(groupKey) !== t) {
+      changed = true;
+      continue;
+    }
+    out.push(t);
+  }
+  return changed ? out : turns;
+}
+
+export interface MergeRoomOptions {
+  /** 首屏整页拉取（after 为空）：服务端保底带回全部在跑轮次，不在响应里的旧 running 行一律清退 */
+  full?: boolean;
+  /** 仅带单值 last_seq 时的兜底归属话题键（如专项负责人键或管家键） */
+  scopeKey?: string | null;
+}
+
+/** 大厅的增量（after）并进上一份：消费 last_seq / last_seqs / deleted 与 job_id 清退陈旧在跑行，
+ *  轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
  *  两端都有具体 butler_key 且不相等（真换了管家）时整份换掉；某次响应 butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史 */
-export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire): RoomWire {
+export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: MergeRoomOptions = {}): RoomWire {
   const cleanRes = withoutCursor(res);
-  if (!prev) return { ...cleanRes, cursor: null };
-  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) return { ...cleanRes, cursor: null };
+  const incomingBase: TurnView[] = dedupeRoomRunning(applyTurnTombstones(res.turns, res.deleted));
+  if (!prev) return { ...cleanRes, turns: incomingBase, cursor: null };
+  if (prev.butler_key && res.butler_key && prev.butler_key !== res.butler_key) {
+    return { ...cleanRes, turns: incomingBase, cursor: null };
+  }
   const butlerKey: string | null = res.butler_key ?? prev.butler_key;
-  const kept: TurnView[] = applyTurnTombstones(prev.turns, res.deleted);
-  const incomingTurns: TurnView[] = applyTurnTombstones(res.turns, res.deleted);
-  // 零变更短路：没有新轮次、没有墓碑删除、没有新协作，发件与管家键也一样：还上一份
-  if (butlerKey === prev.butler_key && !incomingTurns.length && kept === prev.turns && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
-  const merged: TurnView[] = union(kept, incomingTurns);
+  const scopeKey: string | null = opts.scopeKey ?? butlerKey;
+  let kept: TurnView[] = cutRoomTurns(prev.turns, res.last_seq, res.last_seqs, scopeKey);
+  kept = applyTurnTombstones(kept, res.deleted);
+  if (opts.full) {
+    const liveKeys = new Set<string>();
+    const liveJobs = new Set<string>();
+    for (const t of incomingBase) {
+      if (!isLiveAgentTurn(t)) continue;
+      liveKeys.add(t.key);
+      if (t.job_id) liveJobs.add(`${t.topic_key ?? ''}::${t.job_id}`);
+    }
+    if (kept.some((t: TurnView) => isLiveAgentTurn(t) && !liveKeys.has(t.key) && (!t.job_id || !liveJobs.has(`${t.topic_key ?? ''}::${t.job_id}`)))) {
+      kept = kept.filter((t: TurnView) => !isLiveAgentTurn(t) || liveKeys.has(t.key) || (!!t.job_id && liveJobs.has(`${t.topic_key ?? ''}::${t.job_id}`)));
+    }
+  }
+  const dedupedPrev: TurnView[] = dedupeRoomRunning(kept);
+  // 零变更短路：没有新轮次、没有水位裁剪/墓碑/在跑清退、没有新协作，发件与管家键也一样：还上一份
+  if (butlerKey === prev.butler_key && !incomingBase.length && dedupedPrev === prev.turns && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
+  const merged: TurnView[] = dedupeRoomRunning(union(dedupedPrev, incomingBase));
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
   // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）

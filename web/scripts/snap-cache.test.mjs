@@ -259,7 +259,7 @@ test('冷启缓存保护接线：useSnapshotLive 门控标签清理、专项自�
   const proj = readFileSync(join(CV, 'cv', 'ProjectPage.tsx'), 'utf8');
   assert.match(proj, /if \(!rawProj\) return live \? <Navigate to="\/" replace \/> : <SyncingPage \/>;/u);
   const board = readFileSync(join(CV, 'cv', 'Board.tsx'), 'utf8');
-  assert.match(board, /const a: Asks = live \? found : \{ \.\.\.found, stuck: \[\] \};/u);
+  assert.match(board, /const stuck: SnapshotTopic\[\] = live \? takeUnique\(found\.stuck\) : \[\];/u);
   assert.match(board, /const stale: string = live \? staleWords\(syncedAtIso, now \* 1000\) : '';/u);
   assert.match(board, /const note: string = live \|\| !pn\.stuck \? pn\.text : '';/u);
   const side = readFileSync(join(CV, 'cv', 'Sidebar.tsx'), 'utf8');

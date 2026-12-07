@@ -572,9 +572,8 @@ class IconsTest(unittest.TestCase):
         self.assertIn("import brandMark from './brand/covey.svg';", shell)
         self.assertRegex(shell, r'<img className="logo" src=\{brandMark\}')
         self.assertIn("const HallIcon = MessagesSquare;", shell)
-        hall = re.findall(r'<Link to="/butler"[^>]*>\s*<(\w+)', shell)
-        self.assertEqual(hall.count("HallIcon"), 1, "收起态侧栏的管家导航用 HallIcon")
-        self.assertGreaterEqual(len(re.findall(r'<RoleAvatar name="butler"(?:\s|/>)', shell)), 2, "展开态侧栏与手机切换面板的置顶管家节点都使用管家固定头像")
+        self.assertIn('data-testid="nav-butler"', shell)
+        self.assertGreaterEqual(len(re.findall(r'<RoleAvatar name="butler"(?:\s|/>)', shell)), 2, "侧栏与手机切换面板的管家入口统一使用真实管家头像")
         butler = REPO / "covey" / "assets" / "avatars" / "butler.svg"
         brand = self.WEB_CV / "brand" / "covey.svg"
         self.assertNotEqual(butler.read_text(encoding="utf-8"), brand.read_text(encoding="utf-8"))
@@ -818,7 +817,9 @@ class SessionChipTest(unittest.TestCase):
         butler = (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8")
         self.assertRegex(butler, r"<SessionChip topic=\{t\} />\s*<MemberMenu />")
         project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
-        self.assertRegex(project, r'<div className="rm-lead-head">[\s\S]*?<SessionChip topic=\{lead\} />\s*</div>')
+        self.assertNotIn('className="rm-lead-head"', project)
+        self.assertIn("<SessionChip topic={lead} />", project)
+        self.assertIn("['rail', '/rail'", project)
         topic = (self.WEB_CV / "TopicPage.tsx").read_text(encoding="utf-8")
         self.assertGreaterEqual(topic.count("<SessionChip topic={t} />"), 2)
         snap_ts = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.snapshot.ts").read_text(encoding="utf-8")
@@ -1443,7 +1444,7 @@ class RenameTest(unittest.TestCase):
         side = self.read("Sidebar.tsx")
         self.assertIn("onContextMenu={menuOn ? (e: React.MouseEvent) => onRowMenu(t, e, rid) : undefined}", side)
         self.assertIn("const editing: boolean = useRenaming(rid);", side)
-        for quick in ("onDoubleClick={canRename ?", 'data-testid="side-rename-btn"',
+        for quick in ("isWorkTabPreview(tab)", "startRename(rid);", 'data-testid="side-rename-btn"',
                       'data-testid="side-project-rename-btn"', "<ProjectRenameInput "):
             with self.subTest(quick=quick):
                 self.assertIn(quick, side)
@@ -1463,10 +1464,12 @@ class GroupTopicsTest(unittest.TestCase):
 
     def test_the_sidebar_the_topics_page_the_board_and_the_topic_page(self):
         side = self.read("Sidebar.tsx")
-        projects, groups, recent = (side.index('<div className="sec" id="side-projects">'), side.index('<div className="sec" id="side-groups"'),
-                                    side.index('id="side-topics"'))
-        self.assertLess(projects, groups, "群聊在专项下面")
-        self.assertLess(groups, recent, "群聊在最近话题上面")
+        tree = side[side.index("<SideDragCtx.Provider"):]
+        projects, recent, groups = (tree.index('<div className="sec" id="side-projects">'),
+                                    tree.index('id="side-topics"'),
+                                    tree.index('id="side-groups"'))
+        self.assertLess(projects, recent, "普通话题（最近）在活跃专项下面")
+        self.assertLess(recent, groups, "折叠群聊在普通话题下面")
         self.assertIn('<span className="a-gav" aria-hidden="true">#</span>', side)
         self.assertIn("&& !t.chat).sort(byRecent);", side, "群话题不进最近话题")
         self.assertIn("{byMember(t) ? <span className=\"a-tby\">", side)
@@ -1554,7 +1557,7 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         self.assertNotIn('side-butler-all-link', side)
         self.assertNotIn('/topics?scope=butler', side)
         tree = side[side.index("<SideDragCtx.Provider"):]
-        self.assertLess(tree.index("<ButlerGroup"), tree.index("{live.map("))
+        self.assertLess(tree.index("{live.map("), tree.index("<ButlerGroup"))
         butler = self.read("ButlerPage.tsx")
         self.assertIn('title="管家"', butler)
         self.assertNotIn('data-testid="butler-scope-toggle"', butler)

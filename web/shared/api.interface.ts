@@ -1026,6 +1026,10 @@ export interface RoomResponse {
   has_more?: boolean;
   /** v76：大厅增量携带的轮次删除墓碑，供前端清理已删除的轮次 */
   deleted?: SyncTombstone[];
+  /** 未过滤真实最大序号（专项模式为负责人最大 seq，大厅模式为管家最大 seq），供前端按水位裁剪陈旧轮次 */
+  last_seq?: number;
+  /** 大厅各关键话题未过滤最大序号表（topic_key -> max_seq），用于过滤事件推进后清退陈旧运行行 */
+  last_seqs?: Record<string, number>;
 }
 
 export interface SearchHit {

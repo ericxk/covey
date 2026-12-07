@@ -77,10 +77,13 @@ export function members(snap: SnapshotResponse | undefined): Member[] {
   if (!snap) return [];
   const out: Member[] = [];
   if (snap.butler_key) out.push({ key: snap.butler_key, kind: 'butler', name: '管家', project: '', dim: false });
-  const projects: SnapshotProject[] = [...snap.projects].sort((a: SnapshotProject, b: SnapshotProject) => (a.started_at ?? 0) - (b.started_at ?? 0));
+  const isDim = (p: SnapshotProject): boolean => p.status === '收起' || p.status === '停住';
+  const projects: SnapshotProject[] = [...snap.projects].sort(
+    (a: SnapshotProject, b: SnapshotProject) => Number(isDim(a)) - Number(isDim(b)) || (a.started_at ?? 0) - (b.started_at ?? 0),
+  );
   for (const p of projects) {
     if (!p.lead_topic_key || !LIVE_PROJECT.has(p.status)) continue;
-    out.push({ key: p.lead_topic_key, kind: 'lead', name: leadName(p.title), project: p.key, dim: p.status === '收起' || p.status === '停住' });
+    out.push({ key: p.lead_topic_key, kind: 'lead', name: leadName(p.title), project: p.key, dim: isDim(p) });
   }
   return out;
 }
@@ -363,16 +366,44 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false }: Build)
   return out.map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
-/** 专项页（T624）：大厅里和这位负责人有关的那部分——它说的、你对它说的（直接说或经管家转来）、专项里话题发到私聊的结论和问题、专项的进出 */
+/** 专项页（T624）：大厅里和这位负责人有关的那部分——它说的、你对它说的（直接说或经管家转来）、专项里话题发到私聊的结论和问题、专项的进出；
+ *  负责人在跑轮次锚定在子话题交回与用户最新插话下方，避免 started_at 较早导致在跑过程卡悬在旧位置 */
 export function onlyLead(rows: RoomTurn[], lead: string, project: string, snap: SnapshotResponse | undefined, butler: string | null): RoomTurn[] {
   const mine = new Set<string>((snap?.topics ?? []).filter((t: SnapshotTopic) => t.project_key === project && t.kind === 'topic').map((t: SnapshotTopic) => t.key));
-  return rows.filter((t: RoomTurn) => {
+  const filtered: RoomTurn[] = rows.filter((t: RoomTurn) => {
     if (t.synth === 'collab') return !!t.targets?.includes(lead) || mine.has(t.topic_key);
     if (t.topic_key === lead) return true;
     if (t.topic_key === butler) return t.role === 'owner' && !!t.targets?.includes(lead);
     if (t.synth === 'sent') return mine.has(t.ref ?? '');
     return mine.has(t.topic_key);
-  }).map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
+  });
+  const isLeadLive = (t: RoomTurn): boolean =>
+    !t.synth && t.topic_key === lead && t.role !== 'owner' && t.role !== 'event' && t.status === 'running';
+  const movedKeys = new Set<string>();
+  const rest: RoomTurn[] = [];
+  const liveTail: RoomTurn[] = [];
+  let lastNonLiveIdx = -1;
+  for (let i = filtered.length - 1; i >= 0; i -= 1) {
+    if (!isLeadLive(filtered[i])) {
+      lastNonLiveIdx = i;
+      break;
+    }
+  }
+  filtered.forEach((t: RoomTurn, idx: number) => {
+    if (isLeadLive(t) && idx < lastNonLiveIdx) {
+      movedKeys.add(t.key);
+      liveTail.push(t);
+    } else {
+      rest.push(t);
+    }
+  });
+  const ordered: RoomTurn[] = movedKeys.size
+    ? [
+        ...rest.map((t: RoomTurn) => (t.role === 'owner' && t.answer_key && movedKeys.has(t.answer_key) ? { ...t, answer_key: '' } : t)),
+        ...liveTail,
+      ]
+    : filtered;
+  return ordered.map((t: RoomTurn, i: number) => ({ ...t, seq: i + 1 }));
 }
 
 export interface RoomSeqResolution {

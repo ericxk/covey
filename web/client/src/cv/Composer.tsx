@@ -14,7 +14,7 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
 import { localImage, useAttachments, type Attachment } from './attachments';
-import { BIG_HINT, composerMaxHeight, ENTER_HINT, QUEUE_KEY, SEND_KEY } from './composerText';
+import { BIG_HINT, composerMaxHeight, ENTER_HINT, SEND_KEY } from './composerText';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
@@ -507,14 +507,14 @@ export const Composer: React.FC<{
     say(text, maxSeq, att.files, delivery, targetJobId);
     done();
   };
-  const modQueue: boolean = queueSend && !fresh && !onSubmit;
-  const showQueueBtn: boolean = queueAction && !fresh && !onSubmit;
-  const queueShortKey: string = QUEUE_KEY.startsWith('⌘') ? '⌘↵' : 'Ctrl↵';
+  const modQueue: boolean = queueSend && autoQueue && !fresh && !onSubmit;
+  const showQueueBtn: boolean = !desktop && queueAction && !fresh && !onSubmit;
+  const hasDraft: boolean = !!text.trim() || att.items.length > 0;
   const sendable: boolean = onSubmit
     ? !!canSubmit
     : fresh
       ? !!text.trim() && box?.phase !== 'sending' && att.ready
-      : (!!text.trim() || att.items.length > 0) && att.ready && !route?.blocked;
+      : hasDraft && att.ready && !route?.blocked;
   const onKeyDown = useComposerKeys({ big, setBig, route, sendOnEnter, modQueue, submit, caret, change, fromShown });
   // 原生文本框（轻量、源码，也是编辑器还没加载到时先顶上的那个）
   const textArea = (
@@ -765,10 +765,13 @@ export const Composer: React.FC<{
       </div>
     );
   }
+  const showDesktopSend: boolean = !onStop || hasDraft || Boolean(onSubmit && canSubmit);
+  const stopAria: string = stopping ? (stopLabel || '正在停') : '停止';
+  const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : '停止当前任务';
   return (
-    <>
+    <div className="d-comp-dock" data-testid="desktop-composer-dock">
       {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
-      <div className={`composer${big ? ' big' : ''}${drag ? ' drag' : ''}`} {...dropProps}>
+      <div className={`composer${big ? ' big' : ''}${drag ? ' drag' : ''}${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}`} {...dropProps}>
         {fileInput}
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
@@ -785,25 +788,38 @@ export const Composer: React.FC<{
           <div className="cp-right">
             {tools}
             {onStop ? (
-              <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : undefined} title={stopping && stopTitle ? stopTitle : undefined}>
-                <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
+              <button
+                type="button"
+                className={`stopb${showDesktopSend ? ' is-subtle' : ' is-solid'}${stopping ? ' is-busy' : ''}`}
+                onClick={onStop}
+                disabled={stopping}
+                aria-busy={stopping || undefined}
+                aria-label={stopAria}
+                title={stopHover}
+                data-testid="composer-stop-btn"
+              >
+                <Square aria-hidden="true" />
               </button>
             ) : null}
-            {showQueueBtn ? (
-              <button type="button" className="cp-qbtn" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || `排到下一轮执行（${QUEUE_KEY}）`} data-testid="composer-queue-send">
-                <ListEnd aria-hidden="true" />
-                <span>排队</span>
-                {sendOnEnter ? <kbd className="cp-qkbd">{queueShortKey}</kbd> : null}
+            {showDesktopSend ? (
+              <button
+                type="button"
+                className={`send${autoQueue ? ' is-queue' : ''}`}
+                onClick={() => submit(autoQueue ? 'queue' : 'steer')}
+                disabled={!sendable}
+                aria-label={autoQueue ? '加入排队' : sendLabel}
+                title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${autoQueue ? '排到下一轮执行' : onStop ? '补充到当前轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`}
+                data-testid={autoQueue ? 'composer-queue-send' : 'composer-send-btn'}
+                style={{ border: 0 }}
+              >
+                {autoQueue ? <ListEnd aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
               </button>
             ) : null}
-            <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${showQueueBtn ? '补充到当前轮' : autoQueue ? '排到下一轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`} style={{ border: 0 }}>
-              <ArrowUp />
-            </button>
           </div>
         </div>
         {drag ? <div className="cp-drop">松开就加进附件</div> : null}
       </div>
       <div className="hint">{big ? BIG_HINT : (hint ?? ENTER_HINT)}</div>
-    </>
+    </div>
   );
 };

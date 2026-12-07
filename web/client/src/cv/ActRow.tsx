@@ -89,11 +89,13 @@ export const ActRow = React.memo(function ActRow({
   const ops = useWebOps();
   const t: RoomTurn = item.turn;
   const [open, setOpen] = useState<boolean>(hl);
+  const [everOpen, setEverOpen] = useState<boolean>(hl);
   const [autoOpen, setAutoOpen] = useState<boolean>(hl);
   const [procOpen, setProcOpen] = useState<boolean>(false);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
   if (hl && !autoOpen) {
     setAutoOpen(true);
+    if (!everOpen) setEverOpen(true);
     if (!open) setOpen(true);
   } else if (!hl && autoOpen) {
     setAutoOpen(false);
@@ -238,10 +240,11 @@ export const ActRow = React.memo(function ActRow({
     );
   }
 
-  // 话题交回结论 & 管家页中其他负责人的自醒汇报：一行展开全文
+  // 话题交回结论 & 管家页中其他负责人的自醒汇报：一行原地展开正文与实时/历史过程卡（展开收起不重建 DOM）
   if (item.actKind === 'relay' || item.actKind === 'lead_auto') {
     const isRelay: boolean = item.actKind === 'relay';
     const topic: SnapshotTopic | undefined = isRelay ? topicMap.get(t.topic_key) : undefined;
+    const liveTopic: SnapshotTopic | undefined = topicMap.get(t.topic_key);
     const sp: Speaker = speaker(t, snap, butlerKey);
     const proj: SnapshotProject | undefined = !isRelay
       ? snap?.projects.find((p: SnapshotProject) => p.lead_topic_key === t.topic_key)
@@ -273,9 +276,13 @@ export const ActRow = React.memo(function ActRow({
     const processEntry = hasProcess
       ? { label: processLabel, open: procOpen, onToggle: () => setProcOpen((v: boolean) => !v) }
       : undefined;
+    const livePreview: string = liveTopic?.running?.step_label
+      || liveTopic?.progress?.phase
+      || firstParagraph(t.body, 120)
+      || '正在推进中，点开查看实时过程';
     return (
       <div
-        className={`act act-turn${open ? ' open' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
+        className={`act act-turn${open ? ' open' : ''}${running ? ' is-running' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
         data-seq={t.seq}
         data-topic-key={t.topic_key || undefined}
         data-room-key={t.key}
@@ -287,7 +294,11 @@ export const ActRow = React.memo(function ActRow({
             className="act-head"
             aria-expanded={open}
             aria-label={isRelay && topic?.number ? `T${topic.number} ${title}` : title}
-            onClick={() => setOpen((v: boolean) => !v)}
+            data-testid={running && !isRelay ? 'act-lead-live-toggle' : undefined}
+            onClick={() => {
+              setEverOpen(true);
+              setOpen((v: boolean) => !v);
+            }}
           >
             {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
             <span className="act-av">
@@ -295,7 +306,7 @@ export const ActRow = React.memo(function ActRow({
             </span>
             <b className="act-who">{title}</b>
             <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
-            <span className="act-first">{open ? '' : firstParagraph(t.body, 120)}</span>
+            <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(t.body, 120)}</span>
             <span className="act-at short">{atText}</span>
           </button>
           {desktop ? (
@@ -309,9 +320,26 @@ export const ActRow = React.memo(function ActRow({
             </span>
           ) : null}
         </div>
-        {open ? (
-          <div className="act-body">
-            <Md body={t.body} dim={false} />
+        {open || everOpen ? (
+          <div className="act-body" hidden={!open} data-testid={running && !isRelay ? 'act-lead-live-panel' : undefined}>
+            {running ? (
+              <ProcessStream
+                topicKey={effectiveTopicKey}
+                jobId={t.job_id}
+                steps={t.steps}
+                totalSteps={t.total_steps}
+                progressNotes={t.progress_notes}
+                liveBody={t.body}
+                live
+                brief
+                startedAt={t.started_at}
+                elapsed={elapsed}
+                collapsible={false}
+                onStepsLoaded={onStepsLoaded}
+              />
+            ) : (
+              <Md body={t.body} dim={false} />
+            )}
             <TurnAttachments turn={t} />
             {!desktop && (quoteTurn || goHref) ? (
               <div className="act-body-acts">
@@ -323,7 +351,7 @@ export const ActRow = React.memo(function ActRow({
                 {goHref ? <Link className="act-btn short" to={goHref}>{goLabel}</Link> : null}
               </div>
             ) : null}
-            <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} />
+            {!running ? <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} /> : null}
             {!running && procOpen && hasProcess ? (
               <ProcessStream
                 topicKey={effectiveTopicKey}

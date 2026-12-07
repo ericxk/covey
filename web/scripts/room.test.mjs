@@ -28,9 +28,9 @@ const turn = (topic_key, seq, role, at, extra = {}) => ({
   key: `${topic_key}:${seq}`, seq, role, status: 'done', body: `${topic_key}-${seq}`, job_id: null, started_at: at, ended_at: at + 5, artifacts: [], topic_key, ...extra,
 });
 
-test('成员：管家在前，没结束的专项各一位负责人，收起的灰着，做完的不在', () => {
+test('成员：管家在前，活跃专项排在已收起前，做完的不在', () => {
   const m = R.members(snap);
-  assert.deepEqual(m.map((x) => [x.name, x.dim]), [['管家', false], ['节点 负责人', true], ['夜航改版 负责人', false]]);
+  assert.deepEqual(m.map((x) => [x.name, x.dim]), [['管家', false], ['夜航改版 负责人', false], ['节点 负责人', true]]);
 });
 
 test('一条线：按时刻排，管家那句写交给了谁；经管家转给负责人的那句不重画；话题只留发到私聊的结论', () => {
@@ -86,7 +86,7 @@ test('@ 候选：光标前打的 @ 和后面的字；名字里有就列', () => 
 });
 
 test('交给谁：@ 优先，其次引用的那条，都没有是管家；引用拼成 Markdown 引用块', () => {
-  const lead = R.members(snap)[2];
+  const lead = R.members(snap)[1];
   const quote = { key: 'k', topic: T, who: 'T12 密度', text: '第一行\n\n\n\n第二行' };
   assert.equal(R.targetOf(null, null, B, snap).label, '管家');
   assert.equal(R.targetOf(null, quote, B, snap).label, 'T12');

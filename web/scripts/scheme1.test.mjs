@@ -229,12 +229,13 @@ test('专项页对话优先（无冗余开关与对话态停 report）、侧栏�
   assert.doesNotMatch(proj, /project-default-view-toggle/u);
   assert.match(proj, /useReport\(key,\s*needReport\)/u);
   assert.match(proj, /data-testid="project-head-avatar"/u);
-  assert.match(proj, /data-testid="project-drawer-open"/u);
-  assert.match(proj, /data-testid="project-drawer"/u);
+  assert.match(proj, /\['rail', '\/rail'/u);
+  assert.match(proj, /data-testid="project-ended-readonly-bar"/u);
   const st = readCv('Settings.tsx');
   assert.doesNotMatch(st, /settings-project-default-view/u);
   const side = readCv('Sidebar.tsx');
-  assert.match(side, /onDoubleClick=\{canRename/u);
+  assert.match(side, /isWorkTabPreview\(tab\)/u);
+  assert.match(side, /startRename\(rid\);/u);
   assert.match(side, /data-testid="side-rename-btn"/u);
   assert.match(side, /data-testid="side-project-rename-btn"/u);
   assert.match(side, /data-testid="side-loose-dropzone"/u);
@@ -518,7 +519,7 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.match(bar, /window\.addEventListener\('blur', clear\)/u);
   assert.match(bar, /document\.addEventListener\('visibilitychange', onVis\)/u);
   assert.match(bar, /data-testid="wt-shortcut-badge"/u);
-  assert.match(bar, /data-testid="wt-shortcut-hint"/u);
+  assert.doesNotMatch(bar, /data-testid="wt-shortcut-hint"/u);
   assert.doesNotMatch(bar, /if \(isSettingsPath\(loc\.pathname\) \|\| !tabs\.length\) return null;/u);
 
   // 4. 已置顶项跨区拖拽语义：拖到专项子话题行/独立话题行按真实归属 reparent，不再画排序线后静默取消置顶
@@ -567,7 +568,7 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   assert.match(readCv('Conversation.tsx'), /hl=\{isHlMatch\(hl, rt\)\}/u);
   assert.match(readCv('Waterfall.tsx'), /model\.steps\.filter\(\(s: ProcessStepItem\) => s\.slow \|\| s\.running\)/u);
   assert.match(readCv('mobile.css'), /\.mcomp-bar \.mcfg \.cfg-busy-note\{display:none\}/u);
-  assert.match(readCv('Sidebar.tsx'), /onDoubleClick=\{canProjectRename && loc\.pathname === base \?/u);
+  assert.match(readCv('Sidebar.tsx'), /if \(canProjectRename\)/u);
   const s1css = readCv('scheme1.css');
   assert.doesNotMatch(s1css, /\.a-tp\.dim \.a-tlogo \.a-tbadge:not\(\.none\)[\s\S]{0,60}opacity:\s*0\.72/u);
   assert.doesNotMatch(s1css, /\.cv \.wt-x\s*\{[^}]*opacity:\s*0\.7/u);

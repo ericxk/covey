@@ -16,7 +16,7 @@ test('收尾、停止收进标题栏的 ⋯：专项页不再画单独一行的�
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /<ProjectOps [^>]*wrap \/>/u);
   // 电脑在页签旁、手机在标题行右边（Head 的 right），护栏停住时不画操作菜单（手机可改名时只留改名入口）
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>\}/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} lead=\{Boolean\(lead\)\} topicCount=\{topics\.length\} \/>[\s\S]*?\{halted \? null : <ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>\}/u);
   assert.match(page, /<ProjectMenu key=\{p\.key\} p=\{p\} onRename=\{startRename\} \/>/u);
   assert.match(page, /<ProjectTitleEdit p=\{p\}/u);
   assert.match(page, /\{halted \? <HaltBar key=\{p\.key\} p=\{p\} \/> : null\}/u);
@@ -87,11 +87,11 @@ test('复盘摘要的数：和简报复盘条同一个 retroOf；开张至今按
   assert.equal(O.waited(28 * H), '1 天 4 小时');
 });
 
-test('专项页顶部已有对话/简报/记忆页签栏时，二级栏不再重复渲染“查看简报 ›”；手机上没有那一排三段页签', () => {
+test('专项页顶部内联四分段页签（对话/简报/话题与文件/记忆），取消电脑二级叠头；手机上没有那一排页签', () => {
   const page = src('ProjectPage.tsx');
   assert.doesNotMatch(page, /查看简报/u);
-  assert.match(page, /前往管家 ›/u);
-  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} \/>/u);
+  assert.doesNotMatch(page, /className="rm-lead-head"/u);
+  assert.match(page, /<ProjectTabs base=\{base\} view=\{view\} lead=\{Boolean\(lead\)\} topicCount=\{topics\.length\} \/>/u);
   assert.doesNotMatch(page, /mseg|<ProjectTabs [^>]*mobile/u);
 });
 
@@ -121,7 +121,7 @@ test('手机专项卡：动作按要紧排（等你、待核对、在做、将�
 
 test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶囊 · ⋯），没有三段页签和负责人那一条；⋯ 面板里四个去处、当前那处标出来', () => {
   const page = src('ProjectPage.tsx');
-  assert.match(page, /head=\{desktop \? sessionHead : room\.data \? null : <div className="pj-skelbox"><ChatSkel \/><\/div>\}/u, '手机上对话上面没有负责人那一条（前往管家、上下文进 ⋯）；骨架浮着，拿掉时对话不跳');
+  assert.match(page, /head=\{desktop \? undefined : room\.data \? null : <div className="pj-skelbox"><ChatSkel \/><\/div>\}/u, '电脑取消二级叠头、手机保留悬浮骨架，拿掉时对话不跳');
   assert.match(page, /lead=\{desktop \? undefined : <BriefStrip p=\{p\} snap=\{snap\} base=\{base\} \/>\}/u, '简报摘要条在对话滚动区最上面，跟着滚走');
   assert.match(page, /<SwitchCap to=\{view === 'brief' \? base : `\$\{base\}\/brief`\} brief=\{view === 'brief'\} \/>/u);
   for (const v of ['chat', 'brief', 'memory', 'rail']) assert.match(page, new RegExp(`on=\\{view === '${v}'\\}`, 'u'), `面板里 ${v} 那一处会标成当前`);

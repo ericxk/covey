@@ -2,7 +2,7 @@
 import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, NavLink, useLocation, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, BarChart3, BookMarked, Bot, Download, FolderTree, Gauge, Info, MessageSquareReply, Settings2, SlidersHorizontal,
+  ArrowLeft, BarChart3, BookMarked, Bot, CalendarClock, Download, FolderTree, Gauge, Info, MessageSquareReply, Settings2, SlidersHorizontal,
 } from 'lucide-react';
 import type {
   SettingsConfigPage,
@@ -360,6 +360,20 @@ const SettingsPage: React.FC = () => {
                 })}
               </div>
             ))}
+            {schedOn ? (
+              <div className="st-group" data-testid="settings-group-automation">
+                <div className="st-ghead">自动化</div>
+                <Link
+                  to="/schedules"
+                  onClick={clearSearch}
+                  data-testid="settings-nav-schedules"
+                  className="st-gitem"
+                >
+                  <CalendarClock aria-hidden />
+                  <span className="st-gitem-t">周期任务</span>
+                </Link>
+              </div>
+            ) : null}
           </nav>
         </aside>
         <main className="st-main">

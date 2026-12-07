@@ -78,12 +78,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   planRef.current = planInput;
   const sayPlan: Plan = planSay(planInput);
   const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
-  const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger) : null;
+  const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger, 24) : null;
   useEffect(() => {
     if (!canPick || !paneActive) setTrigger(null);
   }, [canPick, paneActive, topicKey]);
   useEffect(() => {
-    if (!trigger) return undefined;
+    if (!canPick || !trigger) return undefined;
     const onOutside = (e: PointerEvent): void => {
       const target: EventTarget | null = e.target;
       if (target instanceof Element && target.closest('[data-testid="mention-list"], .cp-lite, .cp-rich, .cp-richbox')) return;
@@ -259,12 +259,14 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     ),
     chip: fixedLead ? null : <RouteChip plan={sayPlan} info={infoOf} here={here} chosen={!!chosen} onIntegrator={(k: string | null) => setChosen(k)} />,
     title: sayPlan.title,
-    keys: pickerKeys,
+    keys: canPick ? pickerKeys : undefined,
     send: routeSend,
-    onTrigger: (t: Trigger | null) => {
-      setTrigger(t);
-      if (t) setActive(0);
-    },
+    onTrigger: canPick
+      ? (t: Trigger | null) => {
+          setTrigger(t);
+          if (t) setActive(0);
+        }
+      : undefined,
     ...(sayPlan.blocked ? { blocked: sayPlan.blocked } : {}),
   } : null;
   // 回执上的“回复这次协作”：引用带上协作，由它的汇总方接

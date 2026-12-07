@@ -154,6 +154,9 @@ export function roomViewKeys(
   return [...keys];
 }
 
+/** 页面打开后从服务端拉取过房间首屏的标识，首次线上到达时整份替换冷启动 IDB 缓存，避免残留陈旧在跑行 */
+const fetchedRooms = new Set<string>();
+
 /** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取。
  * project：专项页的负责人对话只取这个专项的（T1144；以前取大厅最近 40 条再在页面上筛，专项安静一阵就只剩一行） */
 export function useRoomTurns(enabled = true, project: string | null = null, viewKey: string | null = null) {
@@ -161,8 +164,9 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
   const live: boolean = usePaneActive();
   const phone: boolean = !useIsDesktop();
   const key: readonly unknown[] = roomKey(project);
+  const roomId: string = project ? `p:${project}` : 'hall';
   // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。专项的负责人对话另存了最近几个专项的尾巴
-  // （snapCache.ts bootRoom）：冷启动、关了再开时先画上次的那一屏，同一刻照常取线上的一整段并进去
+  // （snapCache.ts bootRoom）：冷启动、关了再开时先画上次的那一屏，同一刻照常取线上的一整段整份替换
   const boot = project ? {
     initialData: (): RoomWire | undefined => bootRoom(project)?.data,
     initialDataUpdatedAt: (): number | undefined => bootRoom(project)?.at,
@@ -174,19 +178,24 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
     queryKey: key,
     queryFn: async (): Promise<RoomWire> => {
       const prev: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
-      const after: string | null = cursorOf(prev);
+      const seeded: boolean = !!prev && !fetchedRooms.has(roomId);
+      const after: string | null = seeded ? null : cursorOf(prev);
       const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', project } : { limit: ROOM_FIRST, intent: 'user', project });
+      fetchedRooms.add(roomId);
       const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? prev;
+      const scopeKey: string | null = project ? viewKey : (res.butler_key ?? cur?.butler_key ?? null);
       // 增量轮询发现管家刚恢复或换了新管家时，不能拿空增量替换已有历史并沿用旧游标，补拉一页完整首屏再合并
       if (after && cur && roomNeedsFullRefetch(cur, res)) {
         const full: RoomWire = await fetchRoom(null, { limit: ROOM_FIRST, intent: 'poll', project });
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
-        const mergedFull: RoomWire = mergeRoomInc(latest, full);
+        const mergedFull: RoomWire = mergeRoomInc(latest, full, { full: true, scopeKey: project ? viewKey : full.butler_key });
         pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
         if (project) rememberRoom(project, mergedFull);
         return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
-      const merged: RoomWire = mergeRoomInc(cur, res);
+      const merged: RoomWire = seeded
+        ? mergeRoomInc(undefined, res, { full: true, scopeKey })
+        : mergeRoomInc(cur, res, { full: !after, scopeKey });
       pendingOps.reconcileRoom(merged, roomViewKeys(merged, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
       if (project) rememberRoom(project, merged);
       return withCursor(merged, res.cursor ?? after);

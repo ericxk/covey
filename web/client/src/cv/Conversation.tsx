@@ -429,11 +429,11 @@ export const Conversation: React.FC<{
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
-  const canQueueDelivery: boolean = canQueueSend && (running || queuedNow || queuedJobs.length > 0);
   const autoQueue: boolean = !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue && steerQueues(topic, running);
-  const canQueueAction: boolean = canQueueSend && running && !waiting && !steerQueues(topic, running);
-  const queueBubbleOn: boolean = showQueuedBubbles && (running || queuedNow || queuedJobs.length > 0);
+  const canQueueDelivery: boolean = canQueueSend && (autoQueue || queuedNow || queuedJobs.length > 0);
+  const canQueueAction: boolean = false;
+  const queueBubbleOn: boolean = showQueuedBubbles && (autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
   const copyQueuedToComposer = (text: string): void => {
     if (input.current) input.current.setValue(text);
