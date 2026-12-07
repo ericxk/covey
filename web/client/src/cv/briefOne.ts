@@ -39,9 +39,24 @@ export interface BriefTopicSelection {
   priorityCount: number;
   doneCount: number;
   isSmall: boolean;
+  defaultFilter: BriefTopicFilter;
   activeFilter: BriefTopicFilter;
   restCount: number;
   hasMoreInPage: boolean;
+}
+
+export interface BriefTopicRailState {
+  filterOverridden: boolean;
+  showSearch: boolean;
+  showFilters: boolean;
+  listExpanded: boolean;
+  searchTruncatedNote: string;
+  canShowAllMatches: boolean;
+  canExpandRest: boolean;
+  canShowAllTopics: boolean;
+  canLoadMore: boolean;
+  canCollapse: boolean;
+  showFooter: boolean;
 }
 
 export interface BriefFileSelection {
@@ -320,10 +335,70 @@ export function selectBriefTopics(
     priorityCount,
     doneCount,
     isSmall,
+    defaultFilter,
     activeFilter,
     restCount,
     hasMoreInPage,
   };
+}
+
+/** 话题轨控件与底部提示的统一派生：搜索超上限时显式标出剩余匹配并允许展开全部，小专项处于非默认筛选态时露出可清除的筛选条与重置入口 */
+export function briefTopicRailState(
+  sel: Pick<
+    BriefTopicSelection,
+    'all' | 'filtered' | 'shown' | 'isSmall' | 'defaultFilter' | 'activeFilter' | 'restCount' | 'hasMoreInPage'
+  >,
+  opts: { query: string; expanded: boolean },
+): BriefTopicRailState {
+  const hasQuery: boolean = Boolean(opts.query.trim());
+  const filterOverridden: boolean = !hasQuery && sel.activeFilter !== sel.defaultFilter;
+  const showSearch: boolean = !sel.isSmall || hasQuery;
+  const showFilters: boolean = !sel.isSmall || filterOverridden;
+  const listExpanded: boolean = !sel.isSmall && (opts.expanded || hasQuery);
+
+  const searchTruncatedNote: string = hasQuery && sel.hasMoreInPage ? `还有 ${sel.restCount} 条匹配未展示` : '';
+  const canShowAllMatches: boolean = hasQuery && sel.hasMoreInPage;
+  const canExpandRest: boolean =
+    !sel.isSmall && !hasQuery && !opts.expanded && sel.filtered.length > BRIEF_TOPIC_PREVIEW;
+  const canShowAllTopics: boolean =
+    (!sel.isSmall && !hasQuery && !opts.expanded && !canExpandRest && sel.all.length > sel.shown.length) ||
+    (sel.isSmall && filterOverridden && sel.shown.length < sel.all.length);
+  const canLoadMore: boolean =
+    (hasQuery && sel.hasMoreInPage && sel.restCount > BRIEF_TOPIC_PAGE) ||
+    (!sel.isSmall && !hasQuery && opts.expanded && sel.hasMoreInPage);
+  const canCollapse: boolean = !sel.isSmall && !hasQuery && opts.expanded && sel.filtered.length > BRIEF_TOPIC_PREVIEW;
+  const showFooter: boolean = Boolean(
+    searchTruncatedNote || canShowAllMatches || canExpandRest || canShowAllTopics || canLoadMore || canCollapse,
+  );
+
+  return {
+    filterOverridden,
+    showSearch,
+    showFilters,
+    listExpanded,
+    searchTruncatedNote,
+    canShowAllMatches,
+    canExpandRest,
+    canShowAllTopics,
+    canLoadMore,
+    canCollapse,
+    showFooter,
+  };
+}
+
+/** 简报目标两行截断的展开按钮状态：有背景始终提供背景切换；无背景时按实测溢出（或已展开态）提供全文切换 */
+export function briefGoalToggle(opts: {
+  hasBg: boolean;
+  goalOverflow: boolean;
+  open: boolean;
+}): { show: boolean; label: string } {
+  if (opts.hasBg) {
+    return { show: true, label: opts.open ? '收起背景' : '展开背景' };
+  }
+  if (opts.goalOverflow || opts.open) {
+    return { show: true, label: opts.open ? '收起全文' : '展开全文' };
+  }
+  return { show: false, label: '' };
 }
 
 /** 产物文件归类：图表 / 数据 / 报告（默认） */

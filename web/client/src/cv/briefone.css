@@ -8,7 +8,7 @@
     min-height: 0;
     overflow-y: auto;
     overflow-x: hidden;
-    container-type: inline-size;
+    container-type: size;
     container-name: brief;
     background: var(--bg);
     color: var(--t1);
@@ -75,8 +75,8 @@
   @container brief (min-width: 920px) {
     .cv .bo-grid {
       grid-template-columns: minmax(0, 1.55fr) minmax(300px, 340px);
-      align-items: start;
-      padding: 20px 28px 48px;
+      align-items: stretch;
+      padding: var(--sp-5) 28px 48px;
     }
 
     .cv .bo-main {
@@ -86,14 +86,24 @@
     .cv .bo-rail {
       margin-top: 0;
       padding-top: 0;
-      padding-left: 24px;
+      padding-left: var(--sp-4);
       border-top: 0;
       border-left: 1px solid var(--hairline);
     }
 
     .cv .bo-rail-in {
       position: sticky;
-      top: 0;
+      top: var(--sp-5);
+      max-height: calc(100cqh - var(--sp-5) - var(--sp-5));
+      overflow-y: auto;
+      overflow-x: hidden;
+      overscroll-behavior: contain;
+      padding: 0 var(--sp-2) var(--sp-1);
+      margin-right: calc(-1 * var(--sp-2));
+    }
+
+    .cv.has-plat-badge .bo-rail-in {
+      padding-bottom: 56px;
     }
 
     .cv .bo-wide-only {
@@ -1862,7 +1872,10 @@
   .cv .bo-tlist.is-expanded {
     max-height: 420px;
     overflow-y: auto;
+    overflow-x: hidden;
     overscroll-behavior: contain;
+    padding: 0 var(--sp-2);
+    margin: 0 calc(-1 * var(--sp-2));
   }
 
   .cv .bo-trow {
@@ -1938,8 +1951,17 @@
   .cv .bo-rfoot {
     display: flex;
     align-items: center;
-    gap: 12px;
-    margin-top: 6px;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    margin-top: var(--sp-2);
+  }
+
+  .cv .bo-rtrunc {
+    flex-basis: 100%;
+    font-size: var(--fs-xs);
+    line-height: var(--lh-note);
+    color: var(--t3);
+    font-variant-numeric: tabular-nums;
   }
 
   .cv .bo-rmore {

@@ -2,7 +2,7 @@
  * 宽容器（>= 920px）为左栏（目标背景、待决提醒、在做话题、动作进展、进展报告与时间轴）+ 右栏粘性资源轨（话题列表、文件交付、对话与记忆入口）；
  * 窄容器（< 920px，含桌面分屏窄栏与手机）自动切为单栏，顶部给出「话题 N · 文件 M 份 ↓」锚点直达资源区。
  * 旧 /rail 链接跳至 /brief#resources，旧 /report 链接跳至 /brief#bo-timeline 并自动展开时间轴。 */
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
   Brain,
@@ -41,8 +41,9 @@ import { ACT_CLS, ACT_WORD, briefOf, isDoing, phaseOf, type ActionView, type Bri
 import {
   BRIEF_FILE_PREVIEW,
   BRIEF_TOPIC_PAGE,
-  BRIEF_TOPIC_PREVIEW,
   RESOURCES_ID,
+  briefGoalToggle,
+  briefTopicRailState,
   classifyBriefFile,
   cleanGoalText,
   named,
@@ -54,6 +55,7 @@ import {
   type BriefFileSelection,
   type BriefTopicFilter,
   type BriefTopicItem,
+  type BriefTopicRailState,
   type BriefTopicSelection,
   type LeadRow,
   type OneBrief,
@@ -259,10 +261,18 @@ const ActRow: React.FC<{ v: ActionView; now: number; b: Brief; onPick: (f: Focus
 /** 文件行：标题、T 号 / 大小 / 时间，及一键复制路径按钮 */
 const BriefFileRow: React.FC<{ f: LibraryItem; now: number }> = ({ f, now }) => {
   const [copied, setCopied] = useState<boolean>(false);
+  const copyTimer = useRef<number | null>(null);
   const name: string = fileDisplayName(f);
   const size: string = fileSizeText(f.size);
   const atText: string = fileTimeText(f.at, now);
   const copyValue: string = f.link || f.name;
+
+  useEffect(
+    () => () => {
+      if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+    },
+    [],
+  );
 
   const onCopy = (e: React.MouseEvent<HTMLButtonElement>): void => {
     e.stopPropagation();
@@ -274,7 +284,11 @@ const BriefFileRow: React.FC<{ f: LibraryItem; now: number }> = ({ f, now }) => 
     void writer.call(navigator.clipboard, copyValue).then(
       () => {
         setCopied(true);
-        window.setTimeout(() => setCopied(false), 1500);
+        if (copyTimer.current !== null) window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => {
+          copyTimer.current = null;
+          setCopied(false);
+        }, 1500);
       },
       () => toast.error('复制失败，请手动选中复制'),
     );
@@ -305,7 +319,7 @@ const BriefFileRow: React.FC<{ f: LibraryItem; now: number }> = ({ f, now }) => 
         type="button"
         className={`bo-fcopy short${copied ? ' is-done' : ''}`}
         title={copied ? '已复制' : `复制：${copyValue}`}
-        aria-label={copied ? '已复制路径' : `复制 ${name} 的路径`}
+        aria-label={copied ? '已复制' : f.link ? `复制 ${name} 的路径` : `复制 ${name}`}
         data-testid="brief-file-copy"
         onClick={onCopy}
       >
@@ -335,6 +349,8 @@ export const ProjectBriefOne: React.FC<{
   const mem: MemoryIndex | null | undefined = useMemoryIndex().data?.data;
 
   const [bgOpen, setBgOpen] = useState<boolean>(false);
+  const [goalOverflow, setGoalOverflow] = useState<boolean>(false);
+  const goalRef = useRef<HTMLParagraphElement | null>(null);
   const [doneOpen, setDoneOpen] = useState<boolean>(false);
   const [view, setViewRaw] = useState<'list' | 'flow'>(() => (pref('bo.view', 'list') === 'flow' ? 'flow' : 'list'));
   const setView = (v: 'list' | 'flow'): void => {
@@ -416,7 +432,31 @@ export const ProjectBriefOne: React.FC<{
 
   const goalText: string = cleanGoalText(full.goal || p.goal);
   const bgText: string = (full.background || p.background || '').trim();
-  const canToggleBg: boolean = Boolean(bgText || goalText.length > 72);
+
+  // 按实际容器宽度实测目标正文是否超出两行，不依赖固定字数阈值；展开后保留收起入口
+  useLayoutEffect(() => {
+    const el: HTMLParagraphElement | null = goalRef.current;
+    if (!el || !goalText) {
+      setGoalOverflow(false);
+      return undefined;
+    }
+    let cancelled = false;
+    const measure = (): void => {
+      if (cancelled || bgOpen) return;
+      setGoalOverflow(el.scrollHeight > el.clientHeight + 1);
+    };
+    measure();
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(measure);
+    ro?.observe(el);
+    void document.fonts?.ready.then(measure);
+    return () => {
+      cancelled = true;
+      ro?.disconnect();
+    };
+  }, [goalText, bgOpen]);
+
+  const goalToggle = briefGoalToggle({ hasBg: Boolean(bgText), goalOverflow, open: bgOpen });
+  const topicRail: BriefTopicRailState = briefTopicRailState(topicSel, { query: topicQuery, expanded: topicsOpen });
   const doneItems: number = useMemo(
     () => [...b.ctx.items.values()].filter((it) => it.state === 'done').length,
     [b.ctx.items],
@@ -480,8 +520,10 @@ export const ProjectBriefOne: React.FC<{
 
             {goalText ? (
               <div className="bo-goal-wrap">
-                <p className={`bo-goal-text${bgOpen ? '' : ' is-clamped'}`}>{goalText}</p>
-                {canToggleBg ? (
+                <p ref={goalRef} className={`bo-goal-text${bgOpen ? '' : ' is-clamped'}`}>
+                  {goalText}
+                </p>
+                {goalToggle.show ? (
                   <div className="bo-goal-acts">
                     <button
                       type="button"
@@ -490,7 +532,7 @@ export const ProjectBriefOne: React.FC<{
                       data-testid="brief-bg-toggle"
                       onClick={() => setBgOpen((v: boolean) => !v)}
                     >
-                      <span>{bgOpen ? '收起背景' : '展开背景'}</span>
+                      <span>{goalToggle.label}</span>
                       {bgOpen ? <ChevronUp aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}
                     </button>
                   </div>
@@ -665,62 +707,69 @@ export const ProjectBriefOne: React.FC<{
                 ) : null}
               </div>
 
-              {!topicSel.isSmall ? (
+              {topicRail.showSearch || topicRail.showFilters ? (
                 <div className="bo-rctrl">
-                  <div className="bo-search">
-                    <Search className="bo-search-ic" aria-hidden="true" />
-                    <input
-                      type="search"
-                      value={topicQuery}
-                      placeholder="筛 T 号或标题…"
-                      aria-label="搜索话题"
-                      data-testid="brief-topic-search"
-                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
-                        setTopicQuery(e.target.value);
-                        setTopicPageLimit(BRIEF_TOPIC_PAGE);
-                      }}
-                    />
-                    {topicQuery ? (
-                      <button
-                        type="button"
-                        className="bo-search-x"
-                        aria-label="清空搜索"
-                        onClick={() => setTopicQuery('')}
-                      >
-                        <X aria-hidden="true" />
-                      </button>
-                    ) : null}
-                  </div>
-                  <div className="bo-chips" role="group" aria-label="筛选话题状态">
-                    {(
-                      [
-                        ['active', `待看与在做 ${topicSel.priorityCount}`],
-                        ['all', `全部 ${topics.length}`],
-                        ['done', `已读做完 ${topicSel.doneCount}`],
-                      ] as const
-                    ).map(([k, label]) => (
-                      <button
-                        key={k}
-                        type="button"
-                        className={`bo-chip short${topicSel.activeFilter === k ? ' on' : ''}`}
-                        aria-pressed={topicSel.activeFilter === k}
-                        data-testid={`brief-topic-filter-${k}`}
-                        onClick={() => {
-                          setTopicQuery('');
-                          setTopicFilter(k);
+                  {topicRail.showSearch ? (
+                    <div className="bo-search">
+                      <Search className="bo-search-ic" aria-hidden="true" />
+                      <input
+                        type="search"
+                        value={topicQuery}
+                        placeholder="筛 T 号或标题…"
+                        aria-label="搜索话题"
+                        data-testid="brief-topic-search"
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                          setTopicQuery(e.target.value);
                           setTopicPageLimit(BRIEF_TOPIC_PAGE);
-                          if (k !== 'active') setTopicsOpen(true);
                         }}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
+                      />
+                      {topicQuery ? (
+                        <button
+                          type="button"
+                          className="bo-search-x"
+                          aria-label="清空搜索"
+                          onClick={() => {
+                            setTopicQuery('');
+                            setTopicPageLimit(BRIEF_TOPIC_PAGE);
+                          }}
+                        >
+                          <X aria-hidden="true" />
+                        </button>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  {topicRail.showFilters ? (
+                    <div className="bo-chips" role="group" aria-label="筛选话题状态">
+                      {(
+                        [
+                          ['active', `待看与在做 ${topicSel.priorityCount}`],
+                          ['all', `全部 ${topics.length}`],
+                          ['done', `已读做完 ${topicSel.doneCount}`],
+                        ] as const
+                      ).map(([k, label]) => (
+                        <button
+                          key={k}
+                          type="button"
+                          className={`bo-chip short${topicSel.activeFilter === k ? ' on' : ''}`}
+                          aria-pressed={topicSel.activeFilter === k}
+                          data-testid={`brief-topic-filter-${k}`}
+                          onClick={() => {
+                            setTopicQuery('');
+                            setTopicFilter(k === topicSel.defaultFilter ? undefined : k);
+                            setTopicPageLimit(BRIEF_TOPIC_PAGE);
+                            if (k !== 'active') setTopicsOpen(true);
+                          }}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
                 </div>
               ) : null}
 
               {topicSel.shown.length > 0 ? (
-                <div className={`bo-tlist${topicsOpen && !topicSel.isSmall ? ' is-expanded' : ''}`}>
+                <div className={`bo-tlist${topicRail.listExpanded ? ' is-expanded' : ''}`}>
                   {topicSel.shown.map(({ topic: t, view: tv, priority }: BriefTopicItem) => (
                     <Link
                       key={t.key}
@@ -749,9 +798,14 @@ export const ProjectBriefOne: React.FC<{
                 </p>
               )}
 
-              {!topicSel.isSmall && !topicQuery.trim() ? (
+              {topicRail.showFooter ? (
                 <div className="bo-rfoot">
-                  {!topicsOpen && topicSel.filtered.length > BRIEF_TOPIC_PREVIEW ? (
+                  {topicRail.searchTruncatedNote ? (
+                    <span className="bo-rtrunc short" role="status" data-testid="brief-topics-trunc-note">
+                      {topicRail.searchTruncatedNote}
+                    </span>
+                  ) : null}
+                  {topicRail.canExpandRest ? (
                     <button
                       type="button"
                       className="bo-rmore"
@@ -760,30 +814,44 @@ export const ProjectBriefOne: React.FC<{
                     >
                       展开其余 {topicSel.restCount} 条
                     </button>
-                  ) : !topicsOpen && topics.length > topicSel.shown.length ? (
+                  ) : null}
+                  {topicRail.canShowAllTopics ? (
                     <button
                       type="button"
                       className="bo-rmore"
-                      data-testid="brief-topics-toggle"
+                      data-testid={topicSel.isSmall ? 'brief-topics-reset' : 'brief-topics-toggle'}
                       onClick={() => {
-                        setTopicFilter('all');
-                        setTopicsOpen(true);
+                        setTopicFilter(topicSel.isSmall ? undefined : 'all');
+                        setTopicsOpen(!topicSel.isSmall);
+                        setTopicPageLimit(BRIEF_TOPIC_PAGE);
                       }}
                     >
                       查看全部 {topics.length} 个话题
                     </button>
                   ) : null}
-                  {topicsOpen && topicSel.hasMoreInPage ? (
+                  {topicRail.canLoadMore ? (
                     <button
                       type="button"
                       className="bo-rmore"
                       data-testid="brief-topics-more"
                       onClick={() => setTopicPageLimit((n: number) => n + BRIEF_TOPIC_PAGE)}
                     >
-                      再显示 {Math.min(BRIEF_TOPIC_PAGE, topicSel.restCount)} 条（余 {topicSel.restCount}）
+                      {topicRail.searchTruncatedNote
+                        ? `再显示 ${Math.min(BRIEF_TOPIC_PAGE, topicSel.restCount)} 条`
+                        : `再显示 ${Math.min(BRIEF_TOPIC_PAGE, topicSel.restCount)} 条（余 ${topicSel.restCount}）`}
                     </button>
                   ) : null}
-                  {topicsOpen && topicSel.filtered.length > BRIEF_TOPIC_PREVIEW ? (
+                  {topicRail.canShowAllMatches ? (
+                    <button
+                      type="button"
+                      className="bo-rmore"
+                      data-testid="brief-topics-show-all"
+                      onClick={() => setTopicPageLimit(Number.POSITIVE_INFINITY)}
+                    >
+                      展开全部（共 {topicSel.filtered.length} 条）
+                    </button>
+                  ) : null}
+                  {topicRail.canCollapse ? (
                     <button
                       type="button"
                       className="bo-rmore"

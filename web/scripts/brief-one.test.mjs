@@ -5,9 +5,11 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import * as B from '../client/src/cv/briefData.ts';
 import * as O from '../client/src/cv/briefOne.ts';
 import * as K from '../client/src/cv/briefLinks.ts';
+import { unlayeredRules } from '../vite-layer-order.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
 const NOW = 1_800_000_000;
@@ -459,4 +461,173 @@ test('手机简报页：触控热区 44px、窄屏直达资源轨、脉络不画
   assert.match(css, /\.cv\.m \.pf-gh\{[^}]*min-height:48px/u);
   assert.match(css, /\.cv\.m \.bo-trow\{[^}]*min-height:48px/u, '手机话题轨每行至少 48px');
   assert.match(css, /\.cv\.m \.bo-search input\{[^}]*font-size:var\(--fs-input\)/u, '手机搜索框 16px 防缩放');
+});
+
+test('大专项搜索超过 50 条不静默截断：显式标出剩余匹配数，支持分批再显示与一键展开全部', () => {
+  const big140 = [
+    ...Array.from({ length: 130 }, (_, i) =>
+      topic(`m${i}`, 1000 + i, i < 8 ? 'result' : 'done', {
+        title: `压测任务 #${i + 1}`,
+        board: i < 8 ? 'result' : '',
+        unseen: i < 8,
+        updated_at: NOW - i * 60,
+      }),
+    ),
+    ...Array.from({ length: 10 }, (_, i) =>
+      topic(`o${i}`, 2000 + i, 'done', {
+        title: `归档项 #${i + 1}`,
+        updated_at: NOW - 10000 - i * 60,
+      }),
+    ),
+  ];
+
+  const page1 = O.selectBriefTopics(big140, { now: NOW, live: true, query: '压测' });
+  assert.equal(page1.filtered.length, 130);
+  assert.equal(page1.shown.length, O.BRIEF_TOPIC_PAGE);
+  assert.equal(page1.restCount, 80);
+  assert.equal(page1.hasMoreInPage, true);
+
+  const rail1 = O.briefTopicRailState(page1, { query: '压测', expanded: false });
+  assert.equal(rail1.listExpanded, true, '搜索大结果列表进入限高滚动展开态');
+  assert.equal(rail1.searchTruncatedNote, '还有 80 条匹配未展示');
+  assert.equal(rail1.canLoadMore, true, '余量超过一页时提供再显示一批');
+  assert.equal(rail1.canShowAllMatches, true, '提供一键展开全部匹配');
+  assert.equal(rail1.showFooter, true);
+
+  // 分批加载第二页后余 30 条（<= 50），只保留展开全部，不重复画两个同效果按钮
+  const page2 = O.selectBriefTopics(big140, { now: NOW, live: true, query: '压测', pageLimit: 100 });
+  assert.equal(page2.shown.length, 100);
+  assert.equal(page2.restCount, 30);
+  const rail2 = O.briefTopicRailState(page2, { query: '压测', expanded: false });
+  assert.equal(rail2.searchTruncatedNote, '还有 30 条匹配未展示');
+  assert.equal(rail2.canLoadMore, false);
+  assert.equal(rail2.canShowAllMatches, true);
+  assert.equal(rail2.showFooter, true);
+
+  // 一键展开全部（pageLimit = Infinity）后全部 130 条展示，截断提示消失
+  const full = O.selectBriefTopics(big140, { now: NOW, live: true, query: '压测', pageLimit: Number.POSITIVE_INFINITY });
+  assert.equal(full.shown.length, 130);
+  assert.equal(full.restCount, 0);
+  assert.equal(full.hasMoreInPage, false);
+  const railFull = O.briefTopicRailState(full, { query: '压测', expanded: false });
+  assert.equal(railFull.searchTruncatedNote, '');
+  assert.equal(railFull.canShowAllMatches, false);
+  assert.equal(railFull.showFooter, false);
+
+  // 精确命中 <= 50 条时不画多余截断提示
+  const exact = O.selectBriefTopics(big140, { now: NOW, live: true, query: 't1005' });
+  assert.equal(exact.shown.length, 1);
+  const railExact = O.briefTopicRailState(exact, { query: 't1005', expanded: false });
+  assert.equal(railExact.searchTruncatedNote, '');
+  assert.equal(railExact.showFooter, false);
+});
+
+test('小专项点「去话题轨看」进入筛选态不再锁死：露出筛选条与重置入口，切回全部后恢复清爽默认态', () => {
+  const small10 = [
+    topic('u1', 1, 'result', { board: 'result', unseen: true, updated_at: NOW - 60 }),
+    topic('u2', 2, 'result', { board: 'result', unseen: true, updated_at: NOW - 120 }),
+    ...Array.from({ length: 8 }, (_, i) => topic(`d${i}`, 10 + i, 'done', { updated_at: NOW - 300 - i * 60 })),
+  ];
+
+  // 默认态：小专项全露 10 条，不堆砌搜索框与筛选胶囊
+  const initSel = O.selectBriefTopics(small10, { now: NOW, live: true });
+  assert.equal(initSel.isSmall, true);
+  assert.equal(initSel.defaultFilter, 'all');
+  assert.equal(initSel.activeFilter, 'all');
+  assert.equal(initSel.shown.length, 10);
+  const initRail = O.briefTopicRailState(initSel, { query: '', expanded: false });
+  assert.equal(initRail.filterOverridden, false);
+  assert.equal(initRail.showFilters, false);
+  assert.equal(initRail.showSearch, false);
+  assert.equal(initRail.showFooter, false);
+
+  // 点「去话题轨看」设为 active 筛选：处于非默认筛选态，必须露出筛选条与重置全部出口
+  const inspectedSel = O.selectBriefTopics(small10, { now: NOW, live: true, filter: 'active', expanded: true });
+  assert.equal(inspectedSel.shown.length, 2);
+  assert.equal(inspectedSel.activeFilter, 'active');
+  const inspectedRail = O.briefTopicRailState(inspectedSel, { query: '', expanded: true });
+  assert.equal(inspectedRail.filterOverridden, true);
+  assert.equal(inspectedRail.showFilters, true, '小专项处于非默认筛选态时必须露出可清除的筛选条');
+  assert.equal(inspectedRail.canShowAllTopics, true, '小专项筛选收窄后底部提供查看全部出口');
+  assert.equal(inspectedRail.showFooter, true);
+
+  // 即使未读全被标已读、过滤结果为 0 条，依然保留筛选条与重置入口
+  const allRead = small10.map((t) => ({ ...t, tone: 'done', board: '', unseen: false }));
+  const emptyFiltered = O.selectBriefTopics(allRead, { now: NOW, live: true, filter: 'active', expanded: true });
+  assert.equal(emptyFiltered.shown.length, 0);
+  const emptyRail = O.briefTopicRailState(emptyFiltered, { query: '', expanded: true });
+  assert.equal(emptyRail.filterOverridden, true);
+  assert.equal(emptyRail.showFilters, true);
+  assert.equal(emptyRail.canShowAllTopics, true);
+
+  // 切回全部后恢复默认态
+  const resetSel = O.selectBriefTopics(small10, { now: NOW, live: true, filter: undefined });
+  const resetRail = O.briefTopicRailState(resetSel, { query: '', expanded: false });
+  assert.equal(resetSel.shown.length, 10);
+  assert.equal(resetRail.filterOverridden, false);
+  assert.equal(resetRail.showFilters, false);
+  assert.equal(resetRail.showFooter, false);
+
+  // 小专项若残留搜索词，仍保留搜索框以便清空
+  const residualSearch = O.selectBriefTopics(small10, { now: NOW, live: true, query: '话题' });
+  assert.equal(O.briefTopicRailState(residualSearch, { query: '话题', expanded: false }).showSearch, true);
+});
+
+test('简报目标两行展开按钮按实测溢出决定：不靠 72 字硬阈值，无背景用「展开全文 / 收起全文」且展开后不丢收起按钮', () => {
+  // 窄栏 52 字溢出两行、无背景 -> 露出「展开全文」
+  assert.deepEqual(O.briefGoalToggle({ hasBg: false, goalOverflow: true, open: false }), { show: true, label: '展开全文' });
+  // 展开后去掉 clamp，实测不再溢出但仍保持「收起全文」，不把用户锁死在展开态
+  assert.deepEqual(O.briefGoalToggle({ hasBg: false, goalOverflow: false, open: true }), { show: true, label: '收起全文' });
+  // 宽屏 80 字放得下、无背景 -> 不画无用按钮
+  assert.deepEqual(O.briefGoalToggle({ hasBg: false, goalOverflow: false, open: false }), { show: false, label: '' });
+  // 有背景说明时始终画「展开背景 / 收起背景」
+  assert.deepEqual(O.briefGoalToggle({ hasBg: true, goalOverflow: false, open: false }), { show: true, label: '展开背景' });
+  assert.deepEqual(O.briefGoalToggle({ hasBg: true, goalOverflow: true, open: true }), { show: true, label: '收起背景' });
+
+  const page = readFileSync(join(CV, 'ProjectBriefOne.tsx'), 'utf8');
+  assert.doesNotMatch(page, /goalText\.length\s*>\s*72/u, '不得再依赖 72 字硬阈值判断目标截断');
+  assert.match(page, /ResizeObserver/u, '目标截断须用 ResizeObserver 实测溢出');
+  assert.match(page, /briefGoalToggle\(/u);
+  assert.match(page, /briefTopicRailState\(/u);
+});
+
+test('简报右栏粘性定位样式 AST 校验：全量进 @layer、.bo-grid 拉伸铺满、.bo-rail-in 容器限高内滚且零祖先裁切', () => {
+  const css = readFileSync(join(CV, 'briefone.css'), 'utf8');
+  assert.deepEqual(unlayeredRules(css), [], 'briefone.css 所有规则必须位于 @layer 内');
+  const root = postcss.parse(css);
+  const declsOf = (containerNode, selector) => {
+    const out = new Map();
+    containerNode.walkRules((rule) => {
+      if (rule.selector.split(',').map((s) => s.trim()).includes(selector)) {
+        rule.walkDecls((d) => out.set(d.prop, d.value.trim()));
+      }
+    });
+    return out;
+  };
+
+  // .bo-page 使用 container-type: size，保证 100cqh 取到的是滚动容器本身高度而非外层视口
+  const pageDecls = declsOf(root, '.cv .bo-page');
+  assert.equal(pageDecls.get('container-name'), 'brief');
+  assert.equal(pageDecls.get('container-type'), 'size');
+
+  // 宽屏 @container brief (min-width: 920px) 内部校验
+  let wideAt = null;
+  root.walkAtRules('container', (at) => {
+    if (/brief\s*\(min-width:\s*920px\)/u.test(at.params)) wideAt = at;
+  });
+  assert.ok(wideAt, '缺少 @container brief (min-width: 920px)');
+
+  const wideGrid = declsOf(wideAt, '.cv .bo-grid');
+  assert.notEqual(wideGrid.get('align-items'), 'start', 'align-items:start 会把 .bo-rail 压成内容高度导致 .bo-rail-in 粘性失效');
+  assert.equal(wideGrid.get('align-items'), 'stretch');
+
+  const wideRail = declsOf(wideAt, '.cv .bo-rail');
+  assert.notEqual(wideRail.get('overflow'), 'hidden');
+  assert.notEqual(wideRail.get('overflow-y'), 'hidden');
+
+  const wideRailIn = declsOf(wideAt, '.cv .bo-rail-in');
+  assert.equal(wideRailIn.get('position'), 'sticky');
+  assert.ok(wideRailIn.get('top'), '.bo-rail-in 需声明 sticky top');
+  assert.match(wideRailIn.get('max-height') || '', /cqh/u, '.bo-rail-in 需按容器高度 cqh 限高，适配分屏矮窗');
+  assert.equal(wideRailIn.get('overflow-y'), 'auto');
 });
