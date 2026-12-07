@@ -2398,6 +2398,150 @@ class ExtrasTest(WebCase):
         self.assertFalse(fresh_ack["data"]["complete"])
         self.assertLessEqual(len(json.dumps(fresh_ack["data"], ensure_ascii=False).encode("utf-8")), 100_000)
 
+    def test_late_replay_steps_fetch_persistent_failure_backs_off_limits_logs_and_settles(self):
+        from covey.core.trace_store import save_trace
+
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        self.topic(status="running", lines=(("user", "跑长轨迹步骤"),))
+        job_key = f"k-{TOPIC[:4]}"
+        write_job(self.state, job_key, job_id=1414, status="done", timings={"backend_started": T0, "execution_finished": T0 + 20})
+        fat = {
+            f"f{i}": {"title": "执行命令", "detail": "核" * 500, "status": "done", "started": T0 + i, "ended": T0 + i + 0.5}
+            for i in range(400)
+        }
+        save_trace(self.state, job_key, {"steps": fat, "step_order": list(fat), "started_at": T0})
+        self.web.waited = True
+        real_request = self.sync.client.request
+
+        # 1. ack() 明确返回布尔值：失败返回 False，成功返回 True
+        self.sync.ledger = web_sync.Ledger(self.state, self.web.server.base_url)
+        self.sync.ledger.take("op-ack-ret", 1)
+        self.sync.ledger.finish("op-ack-ret", "done", "ok")
+        self.web.op("seen", 1, "op-ack-ret", TOPIC)
+
+        def fail_once_500(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                raise WebError("HTTP 500", status=500)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(self.sync.client, "request", side_effect=fail_once_500):
+            self.assertIs(self.sync.ack("seen", 1, "op-ack-ret", "done", self.sync.ledger, None), False)
+        self.assertFalse(self.sync.ledger.ops["op-ack-ret"].get("acked"))
+        self.assertIs(self.sync.ack("seen", 1, "op-ack-ret", "done", self.sync.ledger, None), True)
+        self.assertTrue(self.sync.ledger.ops["op-ack-ret"].get("acked"))
+
+        # 2. 带 data 的 steps_fetch 回执持续 500（无 data 回执可通）：主循环指数退避、限频记日志、超限后不重读轨迹并降级收尾
+        self.web.op("steps_fetch", 2, "op-spin-500", TOPIC, job_id="1414")
+        runs_500 = {"n": 0}
+        orig_run = self.sync.ops.run
+
+        def count_run_500(row):
+            if row.get("kind") == "steps_fetch" and row.get("op_id") == "op-spin-500":
+                runs_500["n"] += 1
+            return orig_run(row)
+
+        def fail_data_500(method, path, body=None, **kw):
+            if path == "/sync/ack" and any(r.get("data") for r in (body or {}).get("results", ())):
+                raise WebError("HTTP 500", status=500)
+            return real_request(method, path, body, **kw)
+
+        waits_500 = []
+        orig_wait = self.runtime.shutdown.wait
+
+        def fake_wait(seconds=None):
+            waits_500.append(seconds)
+            if len(waits_500) >= 5:
+                self.runtime.shutdown.set()
+            return self.runtime.shutdown.is_set()
+
+        logs_before = len(self.logs)
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), \
+                mock.patch.object(self.sync.client, "request", side_effect=fail_data_500), \
+                mock.patch.object(self.sync.ops, "run", side_effect=count_run_500), \
+                mock.patch.object(self.runtime.shutdown, "wait", side_effect=fake_wait):
+            self.sync.loop("inbox", self.sync.inbox_once, self.sync.inbox_pause, again=True)
+        self.runtime.shutdown.clear()
+        self.runtime.shutdown.wait = orig_wait
+
+        self.assertEqual(waits_500, [0, 2, 4, 8, 0], "迟到重放 steps_fetch 持续失败时必须走指数退避并在超限收尾后恢复")
+        self.assertEqual(runs_500["n"], 1 + app_web.LATE_STEPS_MAX_RETRIES, "超限后应直接降级发无 data 回执，不再重读轨迹")
+        reloaded = web_sync.Ledger(self.state, self.web.server.base_url)
+        self.assertEqual(reloaded.replay_failures("op-spin-500"), app_web.LATE_STEPS_MAX_RETRIES)
+        self.assertTrue(self.sync.ledger.ops["op-spin-500"].get("acked"))
+        self.assertEqual(self.sync.ledger.ops["op-spin-500"]["state"], "failed")
+        settled = next(a for a in self.web.acks if a["op_id"] == "op-spin-500")
+        self.assertEqual(settled["state"], "failed")
+        self.assertNotIn("data", settled)
+        self.assertIn("失败", settled["message"])
+        new_logs = self.logs[logs_before:]
+        ack_fail_logs = [m for m in new_logs if "op steps_fetch seq=2 ack failed" in m]
+        self.assertEqual(len(ack_fail_logs), 2, f"日志应限频（首次执行 1 条 + 迟到重放第 1 次 1 条），实际: {ack_fail_logs}")
+        self.assertTrue(any("late ack recovered" in m for m in new_logs))
+        self.assertEqual(self.sync.inbox_ack_failed, 0)
+
+        # 3. 全部 /sync/ack 持续 502（连无 data 的 failed 回执也发不出）：超限后不再重读轨迹，持续指数退避至上限 30s 且日志不刷屏
+        self.web.op("steps_fetch", 3, "op-spin-502", TOPIC, job_id="1414")
+        runs_502 = {"n": 0}
+
+        def count_run_502(row):
+            if row.get("kind") == "steps_fetch" and row.get("op_id") == "op-spin-502":
+                runs_502["n"] += 1
+            return orig_run(row)
+
+        def fail_all_502(method, path, body=None, **kw):
+            if path == "/sync/ack":
+                raise WebError("HTTP 502", status=502)
+            return real_request(method, path, body, **kw)
+
+        logs_before_502 = len(self.logs)
+        pauses_502, raised_502 = [], 0
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), \
+                mock.patch.object(self.sync.client, "request", side_effect=fail_all_502), \
+                mock.patch.object(self.sync.ops, "run", side_effect=count_run_502):
+            for _ in range(7):
+                try:
+                    self.sync.inbox_once()
+                except WebError:
+                    raised_502 += 1
+                pauses_502.append(self.sync.inbox_pause())
+        self.assertEqual(pauses_502, [0, 2, 4, 8, 16, 30, 30], "502 持续失败时必须指数退避并封顶在 MAX_BACKOFF")
+        self.assertEqual(raised_502, 3, "超限降级进 late 后，502 才抛给主循环统一退避")
+        self.assertEqual(runs_502["n"], 1 + app_web.LATE_STEPS_MAX_RETRIES, "超限转 failed 后后续轮次不得再重读轨迹")
+        self.assertEqual(self.sync.ledger.ops["op-spin-502"]["state"], "failed")
+        self.assertFalse(self.sync.ledger.ops["op-spin-502"].get("acked"))
+        ack_fail_502_logs = [m for m in self.logs[logs_before_502:] if "op steps_fetch seq=3 ack failed" in m]
+        self.assertEqual(len(ack_fail_502_logs), 2, f"502 下日志也必须限频，实际: {ack_fail_502_logs}")
+
+        # 故障恢复后，刚才转入 failed 的回执自动补发完成并清零退避计数
+        self.sync.inbox_once()
+        self.assertTrue(self.sync.ledger.ops["op-spin-502"].get("acked"))
+        self.assertEqual(self.sync.inbox_ack_failed, 0)
+        self.assertEqual(self.sync.inbox_pause(), 0)
+
+        # 4. 短暂抖动（首次 + 第 1 次迟到重放失败，第 2 次重放恢复）：保留完整 data 回执并清零退避
+        self.web.op("steps_fetch", 4, "op-transient-ok", TOPIC, job_id="1414")
+        fail_left = {"n": 2}
+
+        def fail_twice_500(method, path, body=None, **kw):
+            if path == "/sync/ack" and fail_left["n"] > 0:
+                fail_left["n"] -= 1
+                raise WebError("HTTP 500", status=500)
+            return real_request(method, path, body, **kw)
+
+        with mock.patch.object(app_web, "ACK_RETRY_WAIT", 0), mock.patch.object(self.sync.client, "request", side_effect=fail_twice_500):
+            self.sync.inbox_once()  # fresh 失败
+            self.sync.inbox_once()  # 迟到重放第 1 次失败
+            self.assertEqual(self.sync.inbox_pause(), 2)
+            self.assertEqual(self.sync.ledger.replay_failures("op-transient-ok"), 1)
+            self.sync.inbox_once()  # 迟到重放第 2 次恢复成功
+        self.assertTrue(self.sync.ledger.ops["op-transient-ok"].get("acked"))
+        self.assertEqual(self.sync.ledger.ops["op-transient-ok"]["state"], "done")
+        self.assertEqual(self.sync.inbox_ack_failed, 0)
+        self.assertEqual(self.sync.inbox_pause(), 0)
+        ok_ack = next(a for a in self.web.acks if a["op_id"] == "op-transient-ok")
+        self.assertEqual(ok_ack["state"], "done")
+        self.assertIsInstance(ok_ack.get("data"), dict)
+
     def test_live_turn_carries_stable_job_id_and_single_running_per_topic(self):
         from covey.core import projects
         from covey.app.project import project_lead

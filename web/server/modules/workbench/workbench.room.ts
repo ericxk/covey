@@ -14,7 +14,7 @@ import { asRows, jsonRows, missingColumn, missingTable, str } from './workbench.
 export interface ServerRoomResponse extends RoomResponse {
   last_seq?: number;
   last_seqs?: Record<string, number>;
-  /** 常规分页窗口内最早一条轮次的时刻（秒），不受首屏保底并入的在跑轮次影响 */
+  /** 常规分页窗口内最早一条轮次的时刻（秒），不受首屏保底并入的在跑或等用户轮次影响 */
   floor?: number;
 }
 
@@ -329,7 +329,7 @@ export class RoomReads {
 
   /**
    * K3：大厅按一条时间线分页。先只取 key 和时刻（三类各取 limit+1 条候选，合起来按时刻倒序取 limit+1），再按 key 取这几行的全部列：
-   * 不把几百行的正文和执行轨迹读出来再扔掉。第一页（不带 before）保底并入当前在跑的管家/负责人轮次，同时带最近 40 条发件、40 条协作、
+   * 不把几百行的正文和执行轨迹读出来再扔掉。第一页（不带 before）保底并入当前在跑或等用户的管家/负责人轮次，同时带最近 40 条发件、40 条协作、
    * 未过滤最大序号 last_seq / last_seqs 与 cursor（这一页与过滤事件里最晚的 _updated_at）；往前翻的页（带 before）只带比 before 早的发件，cursor 是 null。
    * scope（T1144）：专项页的负责人对话，三类都只取这个专项的那部分（见 room），一页 n 条全是它的。
    */
@@ -392,17 +392,17 @@ export class RoomReads {
     for (const c of pageCands) {
       if (c.at > 0 && (pageFloor === undefined || c.at < pageFloor)) pageFloor = c.at;
     }
-    // 首屏（不带 before）保底并入当前仍在跑的管家/负责人轮次，避免较早开工的负责人被大厅新消息挤出首屏
+    // 首屏（不带 before）保底并入当前仍在跑或等用户的管家/负责人轮次，避免较早开工的负责人被大厅新消息挤出首屏
     if (before === null) {
       const liveRes = scope
         ? (scope.lead
             ? await this.db.execute(sql`select u.key from turns u
-                where u.topic_key = ${scope.lead} and u.role <> 'event' and u.status = 'running'
+                where u.topic_key = ${scope.lead} and u.role <> 'event' and u.status in ('running', 'waiting')
                 order by u.seq desc, u.key desc limit 20`)
             : [])
         : await this.db.execute(sql`select u.key from turns u
             where (u.topic_key = ${butler ?? ''} or u.topic_key in ${LEAD_TOPIC_KEYS})
-              and u.role <> 'event' and u.status = 'running'
+              and u.role <> 'event' and u.status in ('running', 'waiting')
             order by u.seq desc, u.key desc limit 40`);
       const takeSet = new Set<string>(take);
       for (const r of asRows<{ key: string }>(liveRes)) {

@@ -1835,6 +1835,104 @@ test('大厅与专项首屏保底并入早开工在跑轮时，响应返回常�
   }
 });
 
+test('大厅与专项首屏保底并入早开工 waiting 轮次，且常规分页下界 floor 不被拉偏、往回翻一轮不漏', async () => {
+  const cookie = approved.session;
+  const tBase = 1850010000;
+  const V = 1796520000000000;
+  const doneTurn = (key, topic, seq, at, extra = {}) => ({
+    type: 'turn',
+    key,
+    rev: `rw-${key}`,
+    ver: V,
+    data: { topic_key: topic, seq, role: 'agent', status: 'done', body: key, started_at: at - 1, ended_at: at, ...extra },
+  });
+  const waitStarted = tBase - 14400;
+  await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: 'pWait', rev: 'pw1', ver: V, data: { title: '等用户专项', status: '在做', lead_topic_key: 'leadWait', updated_at: tBase + 100 } },
+        { type: 'topic', key: 'leadWait', rev: 'tw1', ver: V, data: { title: '等用户专项 负责人', kind: 'lead', project_key: 'pWait', state: '等你', last_seq: 10, updated_at: tBase + 100 } },
+        { type: 'topic', key: 'tWait', rev: 'tw2', ver: V, data: { title: '等用户子话题', kind: 'topic', project_key: 'pWait', number: 89, state: '空闲', updated_at: tBase + 100 } },
+        // 4 小时前进入 waiting 的负责人轮次与管家轮次，会被后续新消息挤出常规首屏窗口
+        {
+          type: 'turn',
+          key: 'leadWait:1',
+          rev: 'lw1',
+          ver: V,
+          data: { topic_key: 'leadWait', seq: 1, role: 'agent', status: 'waiting', job_id: '8901', body: '等你确认方案', started_at: waitStarted, ended_at: 0 },
+        },
+        {
+          type: 'turn',
+          key: 'bk:9850',
+          rev: 'bw1',
+          ver: V,
+          data: { topic_key: 'bk', seq: 9850, role: 'agent', status: 'waiting', job_id: '8902', body: '管家等你选择', started_at: waitStarted + 60, ended_at: 0 },
+        },
+        // 专项历史第 2 页应取到的中间轮次
+        doneTurn('leadWait:2', 'leadWait', 2, tBase + 10),
+        doneTurn('tWait:1', 'tWait', 1, tBase + 20, { relayed_at: tBase + 20 }),
+        // 专项首屏（limit=2）应取到的最新 2 条
+        doneTurn('leadWait:3', 'leadWait', 3, tBase + 30),
+        doneTurn('tWait:2', 'tWait', 2, tBase + 40, { relayed_at: tBase + 40 }),
+        // 大厅额外最新 4 条（limit=3 时，bk:9854..9852 进首屏，bk:9851 与 tWait:2/leadWait:3 进第 2 页）
+        doneTurn('bk:9851', 'bk', 9851, tBase + 50),
+        doneTurn('bk:9852', 'bk', 9852, tBase + 60),
+        doneTurn('bk:9853', 'bk', 9853, tBase + 70),
+        doneTurn('bk:9854', 'bk', 9854, tBase + 80),
+      ],
+    },
+  });
+
+  try {
+    // 1. 大厅首屏 limit=3：保底并入 leadWait:1 和 bk:9850 两条 waiting 轮次，但 floor 必须等于常规窗口下界 bk:9852（tBase + 60）
+    const hall1 = await (await api('/api/room?limit=3', { cookie })).json();
+    assert.equal(hall1.has_more, true);
+    assert.ok(hall1.turns.some((t) => t.key === 'leadWait:1' && t.status === 'waiting'), '大厅首屏应保底并入早开工的 waiting 负责人轮次');
+    assert.ok(hall1.turns.some((t) => t.key === 'bk:9850' && t.status === 'waiting'), '大厅首屏应保底并入早开工的 waiting 管家轮次');
+    assert.deepEqual(hall1.turns.filter((t) => t.status !== 'waiting').map((t) => t.key), ['bk:9854', 'bk:9853', 'bk:9852']);
+    assert.equal(hall1.floor, tBase + 60, '大厅首屏 floor 不能被保底并入的 waiting 轮次拉偏到 waitStarted');
+
+    // 按 floor 往回翻第 2 页：中间历史 bk:9851、tWait:2、leadWait:3 必须一轮不漏
+    const hall2 = await (await api(`/api/room?limit=3&before=${hall1.floor}`, { cookie })).json();
+    assert.deepEqual(hall2.turns.map((t) => t.key), ['bk:9851', 'tWait:2', 'leadWait:3']);
+    assert.equal(hall2.floor, tBase + 30);
+    assert.equal(hall2.has_more, true);
+
+    // 2. 专项页首屏 limit=2：保底并入 leadWait:1（不串入管家 bk:9850），floor 等于常规窗口下界 tBase + 30
+    const proj1 = await (await api('/api/room?project=pWait&limit=2', { cookie })).json();
+    assert.equal(proj1.has_more, true);
+    assert.ok(proj1.turns.some((t) => t.key === 'leadWait:1' && t.status === 'waiting'), '专项首屏应保底并入早开工的 waiting 负责人轮次');
+    assert.equal(proj1.turns.some((t) => t.key === 'bk:9850'), false, '专项首屏不应串入非本专项的管家 waiting 轮次');
+    assert.deepEqual(proj1.turns.filter((t) => t.status !== 'waiting').map((t) => t.key), ['tWait:2', 'leadWait:3']);
+    assert.equal(proj1.floor, tBase + 30, '专项首屏 floor 不能被保底并入的 waiting 轮次拉偏');
+
+    // 按 floor 往回翻第 2、3 页：中间历史与最老 waiting 轮次完整衔接
+    const proj2 = await (await api(`/api/room?project=pWait&limit=2&before=${proj1.floor}`, { cookie })).json();
+    assert.deepEqual(proj2.turns.map((t) => t.key), ['tWait:1', 'leadWait:2']);
+    assert.equal(proj2.floor, tBase + 10);
+    assert.equal(proj2.has_more, true);
+
+    const proj3 = await (await api(`/api/room?project=pWait&limit=2&before=${proj2.floor}`, { cookie })).json();
+    assert.deepEqual(proj3.turns.map((t) => t.key), ['leadWait:1']);
+    assert.equal(proj3.floor, waitStarted);
+    assert.equal(proj3.has_more, false);
+  } finally {
+    await open('upsert', {
+      method: 'POST',
+      key: SECOND_KEY,
+      body: {
+        items: [
+          { type: 'topic', key: 'leadWait', rev: 'tw1-end', ver: V + 1, data: { title: '等用户专项 负责人', kind: 'lead', project_key: 'pWait', state: '做完', last_seq: 10, updated_at: tBase + 120 } },
+          { ...doneTurn('leadWait:1', 'leadWait', 1, waitStarted + 5, { job_id: '8901' }), ver: V + 1, rev: 'lw1-end' },
+          { ...doneTurn('bk:9850', 'bk', 9850, waitStarted + 65, { job_id: '8902' }), ver: V + 1, rev: 'bw1-end' },
+        ],
+      },
+    });
+  }
+});
+
 test('超 64 KiB 正文截断：按 UTF-8 字符边界切分零 U+FFFD 乱码，并温和补闭未闭合代码围栏', async () => {
   const cookie = approved.session;
   const nowS = Math.floor(Date.now() / 1000);

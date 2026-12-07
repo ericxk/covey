@@ -110,6 +110,8 @@ ACK_PROBE_SECONDS = 600.0
 ACK_RETRY_WAIT = 0.25  # Short backoff before one immediate retry of a transient POST /sync/ack failure.
 STEPS_ACK_413_FIRST_BYTES = 400_000  # First shrunk payload budget on HTTP 413 for steps_fetch ack.
 STEPS_ACK_413_FLOOR_BYTES = 24_576  # Tight 24 KiB floor before falling back to a clean failed ack on HTTP 413.
+# Consecutive late-replay ack failures allowed for one steps_fetch before settling it with a data-less failed ack.
+LATE_STEPS_MAX_RETRIES = 3
 PACE_SECONDS = 60.0  # A quick look's, a touch's and a reread's step times are logged once this often (Pace).
 # 换线程重读 (web-reread, ``reread_once``): a topic a look left out because its read hangs on the network disk is read again in a thread
 # of its own, so a running topic does not stand still on the page for the minutes such a read can last (2026-11-26 T837: T732 from 18:17:05
@@ -332,6 +334,7 @@ class WebSync:
         self.inflight_seq = {}  # op_id -> its seq while it is in ``inflight``: named in the next /sync/inbox's ``skip`` (K6).
         self.inbox_waited = False  # The page held the last /sync/inbox (it knows ``wait``): the next one goes at once.
         self.inbox_busy = 0  # Asks in a row the page answered with an operation still being done here (``inbox_pause``).
+        self.inbox_ack_failed = 0  # Rounds in a row where late or late_steps acks could not be delivered (``inbox_pause``).
         self.inbox_skips = None  # Whether the page said it takes ``skip`` (``skipping``, K6) the last time one was named; None: not asked yet.
         # K5: whether the page writes the items an ack carries (None: not known yet; core/web_sync.py ack_took), and when one that did
         # not is asked again (monotonic); the bundle of the operation this thread is doing (``bundling``).
@@ -416,9 +419,12 @@ class WebSync:
         threading.Thread(target=self.ops.web_settings.warm, name="web-home-warm", daemon=True).start()
 
     def inbox_pause(self) -> float:
-        """Seconds between two asks of the inbox: none after one the page held (it waits for the next operation itself); a short backoff
-        (INBOX_BACKOFF, doubled up to INBOX_BACKOFF_MOST) while a page that does not know ``skip`` hands out again an operation still
-        being done here; else poll_seconds (a page that does not hold the request)."""
+        """Seconds between two asks of the inbox: exponential backoff (2, 4 ... MAX_BACKOFF) after a round whose late
+        acks could not be delivered; none after one the page held (it waits for the next operation itself); a short
+        backoff (INBOX_BACKOFF, doubled up to INBOX_BACKOFF_MOST) while a page that does not know ``skip`` hands out
+        again an operation still being done here; else poll_seconds (a page that does not hold the request)."""
+        if self.inbox_ack_failed:
+            return min(MAX_BACKOFF, 2 ** min(self.inbox_ack_failed, 5))
         if self.inbox_waited:
             return 0
         if self.inbox_busy:
@@ -2153,31 +2159,63 @@ class WebSync:
             saved = ledger.get(op_id)
             entry = {"seq": seq, "op_id": op_id, "state": saved["state"], "message": saved["message"]}
             if row.get("kind") == "steps_fetch" and saved["state"] == "done":
-                re_state, re_msg = self.ops.run(row)
-                re_data = self.ops.pop_op_data(op_id)
-                if re_state == "done" and isinstance(re_data, dict):
-                    if re_msg != saved["message"]:
-                        ledger.finish(op_id, "done", re_msg)
-                    late_steps.append((seq, op_id, re_data))
-                    continue
-                entry["state"] = "failed"
-                entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
-                ledger.finish(op_id, entry["state"], entry["message"])
+                if ledger.replay_failures(op_id) >= LATE_STEPS_MAX_RETRIES:
+                    entry["state"] = "failed"
+                    entry["message"] = "刚才发送完整步骤多次失败，暂时只能查看已同步步骤，请重试"
+                    ledger.finish(op_id, entry["state"], entry["message"])
+                else:
+                    re_state, re_msg = self.ops.run(row)
+                    re_data = self.ops.pop_op_data(op_id)
+                    if re_state == "done" and isinstance(re_data, dict):
+                        if re_msg != saved["message"]:
+                            ledger.finish(op_id, "done", re_msg)
+                        late_steps.append((seq, op_id, re_data))
+                        continue
+                    entry["state"] = "failed"
+                    entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
+                    ledger.finish(op_id, entry["state"], entry["message"])
             late.append(entry)
-        # Held by the page until an operation came: ask again at once. Not when it answered because of one still being done here (it is
-        # new on the page until its ack): that would ask without a pause until it ends.
-        self.inbox_waited = data.get("waited") is True and not busy
         self.inbox_busy = self.inbox_busy + 1 if busy else 0
         if doing and (data.get("skipping") is True) != self.inbox_skips:
             self.inbox_skips = data.get("skipping") is True
             self.runtime.log(f"web sync inbox: the page {'skips' if self.inbox_skips else 'does not skip'} what is still being done")
         if late:  # Done before and not acknowledged (the page did not take the ack), or failed as uncertain just now.
-            with self.client.urgent():
-                self.client.request("POST", "/sync/ack", {"results": late})
+            try:
+                with self.client.urgent():
+                    self.client.request("POST", "/sync/ack", {"results": late})
+            except WebError:
+                self.inbox_ack_failed += 1
+                self.inbox_waited = False
+                raise
             ledger.acked([each["op_id"] for each in late])
+        late_ack_failed = False
+        next_fail = self.inbox_ack_failed + 1
+        should_log = next_fail == 1 or next_fail % 10 == 0
+        logged_step_fail = False
         for step_seq, step_op_id, step_data in late_steps:
             # Reuse the regular ack path so replayed steps_fetch payloads also get HTTP 413 shrinking and isolated error handling.
-            self.ack("steps_fetch", step_seq, step_op_id, "done", ledger, None, data=step_data)
+            ok = self.ack(
+                "steps_fetch",
+                step_seq,
+                step_op_id,
+                "done",
+                ledger,
+                None,
+                data=step_data,
+                log_fail=should_log and not logged_step_fail,
+            )
+            if not ok:
+                late_ack_failed = True
+                logged_step_fail = True
+                ledger.note_replay_failure(step_op_id)
+        if late_ack_failed:
+            self.inbox_ack_failed = next_fail
+        elif self.inbox_ack_failed:
+            self.runtime.log("web sync inbox late ack recovered")
+            self.inbox_ack_failed = 0
+        # Held by the page until an operation came: ask again at once. Not when it answered because of one still being done here
+        # or when a late ack could not be delivered (the row stays unacked on the page and would immediately return waited:true).
+        self.inbox_waited = data.get("waited") is True and not busy and not late_ack_failed
         if OP_WAIT > 0:
             deadline = time.monotonic() + OP_WAIT
             for done in handed:
@@ -2282,11 +2320,11 @@ class WebSync:
             return "probe"
         return None
 
-    def ack(self, kind, seq, op_id, state, ledger, bundle, data=None) -> None:
+    def ack(self, kind, seq, op_id, state, ledger, bundle, data=None, *, log_fail=True) -> bool:
         """POST /sync/ack of one operation, with the items its pushes left for it (``bundle``, K5). Whether the page wrote them is
         learned from its answer (core/web_sync.py ack_took); items that rode on the ack alone and were not written go by /sync/upsert
-        right after, or are taken back (``unbundle``) when that fails too. A failed ack: the page hands the row out again and the next
-        step acknowledges it from the ledger."""
+        right after, or are taken back (``unbundle``) when that fails too. Returns True once acknowledged in the ledger, or False on
+        WebError so callers can back off or bound retries."""
         items = []
         if bundle is not None:
             with self.backlog_lock:  # Skip any bundled item already superseded by a newer ver.
@@ -2316,13 +2354,15 @@ class WebSync:
                     else:
                         raise
         except WebError as exc:  # The page hands the row out again: the next step acknowledges it from the ledger.
-            self.runtime.log(f"web op {kind} seq={seq} ack failed: {self.why(exc) or type(exc).__name__}")
+            if log_fail:
+                self.runtime.log(f"web op {kind} seq={seq} ack failed: {self.why(exc) or type(exc).__name__}")
             if items and alone:
                 self.post_after_ack(items)
-            return
+            return False
         if items:
             self.ack_learned(answer, items if alone else [])
         ledger.acked([op_id])
+        return True
 
     def _retry_steps_ack_413(self, op_id, state, ledger, entry, body):
         """Shrink a ``steps_fetch`` ack payload after HTTP 413 so the browser gets a bounded window or clean failure instead of timing out."""

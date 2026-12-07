@@ -399,6 +399,23 @@ class Ledger:
                     self.ops[op_id] = {**self.ops[op_id], "acked": True}
             self._save()
 
+    def replay_failures(self, op_id) -> int:
+        """Consecutive failed late-replay ack attempts recorded for ``op_id``."""
+        with self.lock:
+            row = self.ops.get(op_id)
+            raw = row.get("replay_failures") if isinstance(row, dict) else 0
+            return raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0
+
+    def note_replay_failure(self, op_id) -> int:
+        """Increment and persist the consecutive late-replay ack failure count of ``op_id``."""
+        with self.lock:
+            row = dict(self.ops.get(op_id) or {})
+            raw = row.get("replay_failures")
+            count = (raw if isinstance(raw, int) and not isinstance(raw, bool) and raw > 0 else 0) + 1
+            self.ops[op_id] = {**row, "replay_failures": count}
+            self._save()
+            return count
+
     def after(self) -> int:
         """The seq to ask after: below the lowest one not acknowledged, else the highest seen."""
         with self.lock:
