@@ -1,13 +1,19 @@
-// T616：边写边渲染的输入框发出去的 Markdown（tidyMarkdown）：空段落并成一个空行、结尾不留空行，代码块里原样
+// 边写边渲染输入框的 Markdown 清理、中文强调边界、哨兵防泄露、粘贴识别、大文本性能与样式层叠行为单测
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import ts from 'typescript';
+import postcss from 'postcss';
+import {
+  CJK_INPUT_PATTERNS,
+  looksLikeMarkdown,
+  parseMarkdownTablePreview,
+  prepareCjkMarkdown,
+  stripSentinelFromMdast,
+  stripSentinelFromTiptapDoc,
+  tidyMarkdown,
+} from '../client/src/cv/markdownCjk.ts';
 
 const src = readFileSync(new URL('../client/src/cv/RichText.tsx', import.meta.url), 'utf8');
-const body = src.slice(src.indexOf('export function tidyMarkdown'), src.indexOf('/** 输入框的编辑区要给外面的'));
-const js = ts.transpileModule(body, { compilerOptions: { module: ts.ModuleKind.ES2022, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { tidyMarkdown } = await import(`data:text/javascript,${encodeURIComponent(js)}`);
 
 test('空段落并成一个空行，结尾空行去掉', () => {
   assert.equal(tidyMarkdown('要改：\n\n- 一\n- 二\n\n\n\n**粗**\n\n'), '要改：\n\n- 一\n- 二\n\n**粗**');
@@ -25,16 +31,51 @@ test('词中下划线转义会被清理，代码块、行内代码与有意斜�
   assert.equal(tidyMarkdown('保留 \\_斜体\\_ 不动'), '保留 \\_斜体\\_ 不动');
 });
 
-test('tidyMarkdown 还原非代码区被实体化的 > < &，保留代码块、行内代码与字面实体原样', () => {
+test('tidyMarkdown 单遍还原非代码区实体，保护字面实体、HTML 标签与列表/引用块首 >', () => {
   assert.equal(tidyMarkdown('单独的 &gt; 符号、x &lt; 10 &amp;&amp; y &gt;= 0、a -&gt; b'), '单独的 > 符号、x < 10 && y >= 0、a -> b');
-  assert.equal(tidyMarkdown('字面 &amp;gt; 保持原样，而真实 &gt; 还原'), '字面 &gt; 保持原样，而真实 > 还原');
+  assert.equal(tidyMarkdown('字面 &amp;gt; 保持原样，而真实 &gt; 还原'), '字面 &amp;gt; 保持原样，而真实 > 还原');
+  assert.equal(tidyMarkdown('字面 &amp;lt;、&amp;amp;、&amp;copy;、&amp;#60;、&amp;#x3c; 均不被解掉'), '字面 &amp;lt;、&amp;amp;、&amp;copy;、&amp;#60;、&amp;#x3c; 均不被解掉');
+  assert.equal(tidyMarkdown('标签 &lt;b&gt;粗&lt;/b&gt; 与 &lt;div class="x"&gt; 和 &lt;https://a.test&gt; 保持转义'), '标签 &lt;b&gt;粗&lt;/b&gt; 与 &lt;div class="x"&gt; 和 &lt;https://a.test&gt; 保持转义');
   assert.equal(tidyMarkdown('行内 `a &gt; b &amp; c` 与正文 a &gt; b'), '行内 `a &gt; b &amp; c` 与正文 a > b');
   assert.equal(tidyMarkdown('```html\n<span>&gt;&lt;&amp;</span>\n```\n\n外面 x &gt; 1'), '```html\n<span>&gt;&lt;&amp;</span>\n```\n\n外面 x > 1');
   assert.equal(tidyMarkdown('&gt; 非引用行首保持转义，行内 &gt; 还原'), '&gt; 非引用行首保持转义，行内 > 还原');
+  assert.equal(tidyMarkdown('- &gt; 10ms\n1. &gt; 20ms\n- [ ] &gt; 30ms\n> &gt; 嵌套引用内字面大于号'), '- &gt; 10ms\n1. &gt; 20ms\n- [ ] &gt; 30ms\n> &gt; 嵌套引用内字面大于号');
 });
 
-test('中文标点与行内代码紧邻强调在 remark-gfm 与 @tiptap/markdown 双引擎下解析准确且零哨兵残留', async () => {
-  const { prepareCjkMarkdown, stripSentinelFromMdast, stripSentinelFromTiptapDoc, looksLikeMarkdown, parseMarkdownTablePreview } = await import('../client/src/cv/markdownCjk.ts');
+test('嵌套列表与引用块内 4+ 空格缩进围栏代码块不被 tidyMarkdown 和 prepareCjkMarkdown 破坏', () => {
+  const nested = [
+    '- 外层条目',
+    '  - 内层条目',
+    '',
+    '    ```ts',
+    '    const s = "&lt;div&gt;";',
+    '    const k = "a\\_b";',
+    '    const c = "这是**“中文”**不要加哨兵";',
+    '    ```',
+    '',
+    '  外面的 foo\\_bar 和 a &gt; b',
+  ].join('\n');
+  const cleaned = tidyMarkdown(nested);
+  assert.ok(cleaned.includes('const s = "&lt;div&gt;";'), '缩进围栏内 &lt; 原样保留');
+  assert.ok(cleaned.includes('const k = "a\\_b";'), '缩进围栏内下划线转义原样保留');
+  assert.ok(cleaned.includes('外面的 foo_bar 和 a > b'), '围栏外正常清理');
+
+  const prep = prepareCjkMarkdown(nested);
+  assert.equal(prep.sentinel, '', '缩进围栏代码块里的中文加粗不触发哨兵插入');
+
+  const quotedFence = [
+    '> 引用里的代码：',
+    '> ```py',
+    '> x = "a\\_b &gt; c **“不改”**"',
+    '> ```',
+    '> 外面 a &gt; b',
+  ].join('\n');
+  assert.ok(tidyMarkdown(quotedFence).includes('> x = "a\\_b &gt; c **“不改”**"'));
+  assert.ok(tidyMarkdown(quotedFence).includes('> 外面 a > b'));
+  assert.equal(prepareCjkMarkdown(quotedFence).sentinel, '');
+});
+
+test('中文标点与行内代码紧邻强调在 remark-gfm 与 @tiptap/markdown 双引擎下解析准确、不误伤算式且零哨兵残留', async () => {
   const { unified } = await import('unified');
   const { default: remarkParse } = await import('remark-parse');
   const { default: remarkGfm } = await import('remark-gfm');
@@ -63,23 +104,69 @@ test('中文标点与行内代码紧邻强调在 remark-gfm 与 @tiptap/markdown
     for (const c of n.children || []) collectType(c, type, out);
     return out;
   };
+  const hasPua = (s) => /[\uE000-\uE0FF]/u.test(s);
 
   const md = '第一处是**“输入区限高”**导致换行不长高，第二处是**（中文标点）**紧邻，第三处是**`Option+W`**被豁免，还有*“斜体”*与~~（删除）~~。';
   const prep = prepareCjkMarkdown(md);
   assert.ok(prep.sentinel, '中文紧邻标点强调应触发哨兵修复');
   const ast = proc.parse(prep.text);
   stripSentinelFromMdast(ast, prep.sentinel);
-  assert.ok(!textOf(ast).includes(prep.sentinel), 'remark 解析清理后不得残留哨兵');
+  assert.ok(!hasPua(JSON.stringify(ast)), 'remark 解析清理后不得残留哨兵');
   assert.deepEqual(collectType(ast, 'strong'), ['“输入区限高”', '（中文标点）', 'Option+W']);
   assert.deepEqual(collectType(ast, 'emphasis'), ['“斜体”']);
   assert.deepEqual(collectType(ast, 'delete'), ['（删除）']);
 
   const doc = stripSentinelFromTiptapDoc(mgr.parse(prep.text), prep.sentinel);
   const docJson = JSON.stringify(doc);
-  assert.ok(!docJson.includes(prep.sentinel), 'TipTap 解析清理后不得残留哨兵');
+  assert.ok(!hasPua(docJson), 'TipTap 解析清理后不得残留哨兵');
   assert.ok(!docJson.includes('"text":""'), 'TipTap JSON 不得留空文本节点');
   const roundtrip = tidyMarkdown(mgr.serialize(doc));
   assert.equal(roundtrip, md, '富文本往返应完整保留原文');
+
+  // 实体往返真实语义：列表项首 > 与字面 &lt; / <b> 不被破坏
+  const entityMd = '- &gt; 10ms\n\n字面 &amp;lt; 和 &lt;b&gt;标签&lt;/b&gt;';
+  const entityDoc = mgr.parse(entityMd);
+  const entityOut = tidyMarkdown(mgr.serialize(entityDoc));
+  const entityAst = proc.parse(entityOut);
+  assert.deepEqual(collectType(entityAst, 'blockquote'), [], '列表项里的字面 > 不得变成引用块');
+  assert.ok(textOf(entityAst).includes('> 10ms'));
+  assert.ok(textOf(entityAst).includes('&lt;'), '字面 &lt; 往返后仍显示 &lt;');
+  assert.ok(textOf(entityAst).includes('<b>标签</b>'), '字面 HTML 标签往返后不被吃掉');
+
+  // 算式与英文表达式不得被中文边界修补误伤为斜体或加粗
+  for (const mathSample of [
+    'x*(y+z)*2',
+    'y = 2**(n-1) + (m)**2',
+    '总价 = 单价*(1+税率)*数量',
+    '总价=单价*（1+税率）*数量',
+  ]) {
+    const mp = prepareCjkMarkdown(mathSample);
+    assert.equal(mp.sentinel, '', `${mathSample} 不应触发中文哨兵修补`);
+    const mast = proc.parse(mp.text);
+    stripSentinelFromMdast(mast, mp.sentinel);
+    assert.deepEqual(collectType(mast, 'emphasis'), [], `${mathSample} 不应误变斜体`);
+    assert.deepEqual(collectType(mast, 'strong'), [], `${mathSample} 不应误变加粗`);
+  }
+  assert.equal(prepareCjkMarkdown('a*(b+c)*d + e*(f)*g').sentinel, '', '纯英文算式不触发中文哨兵');
+
+  // 含中文加粗的 GFM 表格、4 空格缩进代码、图片 alt、链接 title 与 HTML 块绝不泄露私用区哨兵
+  const leakCases = [
+    '| 项 | 说明 |\n| --- | --- |\n| 1 | 这是**“重点”**内容 |',
+    '正文前一句\n\n    const x = "这是**“缩进代码”**啊";\n\n后一句',
+    '![这是**“图片说明”**啊](https://example.com/a.png "这是**“标题”**啊")',
+    '<div>\n这是**“HTML块”**内容\n</div>',
+    '看 [链接](https://example.com "这是**“提示”**啊") 和按**<kbd>Ctrl</kbd>**退出',
+  ];
+  for (const sample of leakCases) {
+    const p = prepareCjkMarkdown(sample);
+    const mast = proc.parse(p.text);
+    stripSentinelFromMdast(mast, p.sentinel);
+    assert.equal(hasPua(JSON.stringify(mast)), false, `remark AST 不得泄露哨兵：${sample}`);
+
+    const tdoc = stripSentinelFromTiptapDoc(mgr.parse(p.text), p.sentinel);
+    assert.equal(hasPua(JSON.stringify(tdoc)), false, `TipTap JSON 不得泄露哨兵：${sample}`);
+    assert.equal(hasPua(tidyMarkdown(mgr.serialize(tdoc))), false, `TipTap 序列化正文不得泄露哨兵：${sample}`);
+  }
 
   // 链接与 GFM 表格往返不丢数据
   const linkAndTable = '查看 [参考文档](https://example.com/a?x=1&y=2)\n\n| 列1 | 列2 |\n| --- | --- |\n| a | b |';
@@ -90,18 +177,106 @@ test('中文标点与行内代码紧邻强调在 remark-gfm 与 @tiptap/markdown
   const safeMd = '行内 `是**“字面”**啊` 与 [链接](https://example.com/a**“b”**c) 和 2 * 3 * 4\n\n```ts\nconst s = "是**“代码”**啊";\n```';
   assert.equal(prepareCjkMarkdown(safeMd).sentinel, '', '代码块、行内代码与 URL 内星号不得误加哨兵');
 
-  // 粘贴识别与表格预览解析
-  assert.equal(looksLikeMarkdown('## 标题\n\n- 项一\n- 项二'), true);
-  assert.equal(looksLikeMarkdown('这是**“加粗”**和 `code`'), true);
-  assert.equal(looksLikeMarkdown('普通一句自然语言，没有格式'), false);
+  // 实时输入规则：紧贴中文生效，不误伤下划线标识符和中文算式
+  assert.ok(CJK_INPUT_PATTERNS.bold.test('这是**重点**'));
+  assert.ok(CJK_INPUT_PATTERNS.strike.test('这是~~旧方案~~'));
+  assert.ok(CJK_INPUT_PATTERNS.italic.test('还有*“斜体”*'));
+  assert.equal(CJK_INPUT_PATTERNS.italic.test('面积=长*宽*'), false, '中文乘法公式不误触斜体');
+  assert.equal(CJK_INPUT_PATTERNS.italic.test('总价=单价*（1+税率）*'), false, '中文括号乘法公式不误触斜体');
+  assert.equal(CJK_INPUT_PATTERNS.italic.test('x*(y+z)*'), false, '英文算式不误触斜体');
+  assert.equal(CJK_INPUT_PATTERNS.bold.test('x**(y+z)**'), false, '英文幂运算不误触加粗');
+  assert.doesNotMatch(src, /\\b__|match:\\s*\/[^/]*_[^/]*\//u, 'CjkMarkdownInput 不再放宽下划线避免误伤 在__init__ 和 删掉_tmp_');
+
+  // 表格预览解析
   assert.deepEqual(parseMarkdownTablePreview('| 列1 | 列2 |\n| --- | --- |\n| a | b |'), { headers: ['列1', '列2'], rows: [['a', 'b']] });
 
-  // RichText 接线守卫：保留链接、表格、中文输入规则、智能粘贴与 Shift+Enter 键码
+  // RichText 接线守卫：保留链接、表格、中文输入规则、纯文本回退与 Shift+Enter 键码
   assert.match(src, /link:\s*\{\s*openOnClick:\s*false/u, 'RichText 须启用只读链接避免切源码丢 URL');
-  assert.match(src, /const MarkdownTable = Node\.create/u, 'RichText 须注册 MarkdownTable 防止表格清空');
-  assert.match(src, /const CjkMarkdownInput = Extension\.create/u, 'RichText 须注册中文实时 Markdown 输入规则');
+  assert.match(src, /export const MarkdownTable = Node\.create/u, 'RichText 须注册 MarkdownTable 防止表格清空');
+  assert.match(src, /export const CjkMarkdownInput = Extension\.create/u, 'RichText 须注册中文实时 Markdown 输入规则');
   assert.match(src, /looksLikeMarkdown\(plain\)/u, 'RichText 粘贴纯文本须支持 Markdown 解析');
+  assert.match(src, /改为纯文本/u, 'Markdown 粘贴后提供一键改为纯文本回退');
   assert.match(src, /keyCode:\s*13,\s*which:\s*13/u, 'Shift+Enter 合成 Enter 事件须携带 keyCode/which 13');
+});
+
+test('looksLikeMarkdown 拒绝 git diff、shell 注释脚本、YAML、Javadoc、日志与缩进代码，保留真 Markdown', () => {
+  const nonMarkdown = [
+    '普通一句自然语言，没有格式',
+    'diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1,3 +1,3 @@\n-old line\n+new line',
+    '# 部署脚本\ncd /app && npm run build\n# 重启服务\nsystemctl restart app',
+    'services:\n  web:\n    image: nginx:1.25\n    ports:\n      - "8080:80"\n    environment:\n      - NODE_ENV=production',
+    '/**\n * 处理用户请求\n * @param id 用户标识\n */',
+    '2026-12-07 10:00:01 INFO worker started\n2026-12-07 10:00:02 ERROR failed on `token` check\n2026-12-07 10:00:03 WARN retry 1',
+    'def __init__(self, x):\n    self._val = x\n    # setup\n    return None',
+    '    - indented four spaces not a top list\n    - another line',
+    '-     five spaces after dash',
+  ];
+  for (const sample of nonMarkdown) {
+    assert.equal(looksLikeMarkdown(sample), false, `不应把代码/日志误判为 Markdown：\n${sample}`);
+  }
+
+  const realMarkdown = [
+    '## 标题\n\n- 项一\n- 项二',
+    '这是**“加粗”**和 `code`',
+    '- [x] 已完成\n- [ ] 待处理',
+    '| 列1 | 列2 |\n| --- | --- |\n| a | b |',
+    '```ts\nconst x = 1;\n```',
+    '参考 [文档](https://example.com)',
+  ];
+  for (const sample of realMarkdown) {
+    assert.equal(looksLikeMarkdown(sample), true, `真 Markdown 应识别：\n${sample}`);
+  }
+});
+
+test('长文本与对抗输入在毫秒级完成，不发生 O(n^2) 主线程卡顿', () => {
+  const cases = [
+    ['45KB glob 列表', Array.from({ length: 1200 }, (_, i) => `file_${i}_*.log *glob*`).join('\n')],
+    ['对抗未闭合星号', `${'a*'.repeat(3000)} ${'b**'.repeat(3000)}`],
+    ['2000 行无空行代码', Array.from({ length: 2000 }, (_, i) => `int *p${i} = a * (b + ${i}); // **note**`).join('\n')],
+    ['100KB 竖线长行', `|${'a|'.repeat(25_000)}`],
+    ['20000 行日志', Array.from({ length: 20_000 }, (_, i) => `line ${i}: ok`).join('\n')],
+  ];
+  for (const [label, input] of cases) {
+    const t0 = performance.now();
+    prepareCjkMarkdown(input);
+    looksLikeMarkdown(input);
+    const elapsed = performance.now() - t0;
+    assert.ok(elapsed < 300, `${label} 耗时 ${elapsed.toFixed(1)}ms，超过 300ms 预算`);
+  }
+});
+
+test('conversation-c.css @layer ui 保留旧过程说明行内代码/加粗字重、正文整像素行内代码与嵌套任务列表缩进', () => {
+  const css = readFileSync(new URL('../client/src/cv/conversation-c.css', import.meta.url), 'utf8');
+  const root = postcss.parse(css);
+  const declsOf = (selectorExact) => {
+    const out = new Map();
+    root.walkRules((rule) => {
+      if (rule.selectors.some((s) => s.trim() === selectorExact)) {
+        rule.walkDecls((d) => out.set(d.prop, d.value));
+      }
+    });
+    return out;
+  };
+
+  const mdCode = declsOf('.cv .mdans :not(pre) > code');
+  assert.equal(mdCode.get('font-size'), '12px', '正文行内代码应使用整像素 12px 而非 0.9em');
+
+  const psStrong = declsOf('.cv .conv .ps-ch-md .mdans strong');
+  assert.equal(psStrong.get('font-weight'), '500', '旧过程说明小字加粗应降回 500');
+
+  const psCode = declsOf('.cv .conv .ps-ch-md .mdans :not(pre) > code');
+  assert.equal(psCode.get('font-size'), '12px', '旧过程说明行内代码恢复 12px');
+  assert.equal(psCode.get('color'), 'var(--t2)', '旧过程说明行内代码恢复 --t2');
+  assert.ok(psCode.get('border')?.includes('var(--line)'), '旧过程说明行内代码恢复浅描边');
+
+  const topTaskInConv = declsOf('.cv .conv .mdans ul.contains-task-list');
+  assert.equal(topTaskInConv.get('padding-left'), '4px', '对话区顶层任务列表应覆盖通用 ul 的 20px，保持 4px 左内边距');
+
+  const nestedTask = declsOf('.cv .conv .mdans ul.contains-task-list ul.contains-task-list');
+  assert.equal(nestedTask.get('padding-left'), '20px', '嵌套任务列表应保留 20px 左缩进');
+
+  const tiptapNestedTask = declsOf('.cv .cp-rich ul[data-type="taskList"] ul[data-type="taskList"]');
+  assert.equal(tiptapNestedTask.get('padding-left'), '20px', '富文本嵌套任务列表应保留 20px 左缩进');
 });
 
 // T789（用户截图 T774）：发完一段多行长消息，输入框清空了却还卡在近半屏高。Composer 在 useLayoutEffect 里按编辑区的 scrollHeight 定高；

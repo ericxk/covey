@@ -67,14 +67,19 @@ interface PoolEntry {
   cancelQueued?: () => void;
 }
 
+export interface ImageLease {
+  promise: Promise<ImageFetchResult>;
+  /** 幂等归还本次 acquire 绑定的具体缓存条目引用，绝不误扣重拉后的新条目 */
+  release: () => void;
+}
+
 export interface ImagePool<Args extends unknown[]> {
-  acquire: (key: string, ...args: Args) => Promise<ImageFetchResult>;
-  release: (key: string) => void;
+  acquire: (key: string, ...args: Args) => ImageLease;
   invalidate: (key: string, badUrl?: string) => void;
   stats: () => { size: number; active: number; queued: number; inFlight: number };
 }
 
-/** 带引用计数、LRU 淘汰与并发上限的图片缓存池：绝不吊销仍挂载显示的 blob 地址 */
+/** 带条目绑定引用计数、LRU 淘汰与并发上限的图片缓存池：绝不吊销仍挂载显示的 blob 地址 */
 export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<Args>): ImagePool<Args> {
   const limit = Math.max(1, opts.limit ?? 300);
   const maxConcurrent = Math.max(1, opts.maxConcurrent ?? 4);
@@ -107,14 +112,38 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
     }
   };
 
-  const acquire = (key: string, ...args: Args): Promise<ImageFetchResult> => {
+  const makeLease = (entry: PoolEntry): ImageLease => {
+    let released = false;
+    return {
+      promise: entry.promise,
+      release: (): void => {
+        if (released) return;
+        released = true;
+        entry.refs = Math.max(0, entry.refs - 1);
+        if (entry.refs === 0) {
+          if (entry.queued) {
+            entry.cancelQueued?.();
+            return;
+          }
+          // 已被 invalidate 摘除的旧条目等到最后一个持有者释放时才吊销，绝不伤及仍在显示的同 key 图片
+          if (entry.evicted) {
+            revokeEntry(entry);
+            return;
+          }
+          prune();
+        }
+      },
+    };
+  };
+
+  const acquire = (key: string, ...args: Args): ImageLease => {
     const existing = entries.get(key);
     if (existing) {
       existing.refs += 1;
       // 命中缓存挪到 LRU 尾部，避免早先打开但还在看的大图被优先清理
       entries.delete(key);
       entries.set(key, existing);
-      return existing.promise;
+      return makeLease(existing);
     }
 
     let resolveEntry!: (res: ImageFetchResult) => void;
@@ -137,7 +166,8 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
         .then((res: ImageFetchResult) => {
           const isCurrent = entries.get(key) === entry && !entry.evicted;
           if (typeof res.got === 'object') {
-            if (isCurrent) {
+            if (isCurrent || entry.refs > 0) {
+              // 仍在表内或已被摘除但仍有旧持有者等待渲染：挂在条目上，等引用归零后再吊销
               entry.url = res.got.url;
             } else {
               opts.revoke(res.got.url);
@@ -172,18 +202,7 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
     prune();
     queue.push(run);
     pump();
-    return promise;
-  };
-
-  const release = (key: string): void => {
-    const entry = entries.get(key);
-    if (!entry) return;
-    entry.refs = Math.max(0, entry.refs - 1);
-    if (entry.refs === 0 && entry.queued) {
-      entry.cancelQueued?.();
-      return;
-    }
-    prune();
+    return makeLease(entry);
   };
 
   const invalidate = (key: string, badUrl?: string): void => {
@@ -196,7 +215,10 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
     }
     entries.delete(key);
     entry.evicted = true;
-    revokeEntry(entry);
+    // 还有其他组件持有时只摘除不吊销，等它们释放时由 release 句柄安全吊销
+    if (entry.refs <= 0) {
+      revokeEntry(entry);
+    }
   };
 
   const stats = (): { size: number; active: number; queued: number; inFlight: number } => {
@@ -207,5 +229,5 @@ export function createImagePool<Args extends unknown[]>(opts: ImagePoolOptions<A
     return { size: entries.size, active, queued: queue.length, inFlight };
   };
 
-  return { acquire, release, invalidate, stats };
+  return { acquire, invalidate, stats };
 }

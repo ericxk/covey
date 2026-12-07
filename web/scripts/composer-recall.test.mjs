@@ -286,3 +286,242 @@ test('必做 3D：已停止空轮次瘦身单行精准识别三类模板句，�
   assert.match(ct, /编辑重发/u);
   assert.match(ct, /stopped-slim-turn/u);
 });
+
+test('终审回归 #1–#5：防重发、撤回保附件、重发留路由与草稿复用图落盘', async () => {
+  const U = await import('../client/src/cv/uploadParts.ts');
+
+  // #1 停并重改：只有停止回执 done 才回填输入框与记下 lastStoppedJobId；failed / unsent / timeout 一律不回填防双发
+  const sampleDraft = { source: 'running', text: '把接口改完', ownerTurnKeys: ['t1:1'] };
+  assert.equal(R.decideStopAndRecallOutcome('done', sampleDraft).shouldRestore, true);
+  assert.equal(R.decideStopAndRecallOutcome('done', sampleDraft).shouldRecordStoppedJob, true);
+  for (const phase of ['failed', 'unsent', 'timeout']) {
+    const d = R.decideStopAndRecallOutcome(phase, sampleDraft);
+    assert.equal(d.shouldRestore, false, `${phase} 时绝不能回填输入框`);
+    assert.equal(d.shouldRecordStoppedJob, false, `${phase} 时绝不能记为已停轮次`);
+  }
+
+  // #1 pending 兜底：auto 运行轮与 delivery='queue' / phase='failed' 消息均不得被误抓回输入框
+  const autoRunningTurns = [
+    { key: 't1:1', seq: 1, role: 'owner', status: 'done', topic_key: 't1', body: '旧的一轮' },
+    { key: 't1:2', seq: 2, role: 'agent', status: 'done', job_id: '100', topic_key: 't1', body: '旧回答' },
+    { key: 't1:3', seq: 3, role: 'owner', status: 'done', topic_key: 't1', body: '到点回看', auto: true },
+    { key: 't1:4', seq: 4, role: 'agent', status: 'running', job_id: '101', topic_key: 't1', body: '自动巡检中', auto: true },
+  ];
+  const queuedPending = [
+    { id: 'op-q', text: '刚排进下一轮的话', at: 500, baseSeq: 4, phase: 'sent', delivery: 'queue', targetTopicKey: 't1' },
+  ];
+  assert.equal(
+    R.extractRecallFromRound(autoRunningTurns, 't1', '101', queuedPending),
+    null,
+    'auto 轮次绝不能从 pending 兜底误选刚排队的消息',
+  );
+  // 即便轮次尚未回显进 turns，pending 兜底也必须跳过 delivery=queue 和 phase=failed
+  assert.equal(
+    R.extractRecallFromRound([], 't1', undefined, [
+      { id: 'op-fail', text: '发失败的话', at: 100, baseSeq: 1, phase: 'failed', targetTopicKey: 't1' },
+      { id: 'op-q2', text: '排队的话', at: 200, baseSeq: 1, phase: 'sent', delivery: 'queue', targetTopicKey: 't1' },
+    ]),
+    null,
+    'pending 兜底必须跳过 queue 与 failed 项',
+  );
+
+  // #2 空框按 ↑ 撤回排队：带附件、无 stop 权限、正在撤回中的排队项不进候选；回执仅 done 才填字
+  const attJob = { job_id: '201', message_id: 'web-a1', text: '带文件的排队消息', attachments: ['report.pdf'], created_at: 300 };
+  const plainJob = { job_id: '202', message_id: 'web-a2', text: '纯文字排队消息', created_at: 310 };
+  assert.equal(
+    R.pickUpArrowRecall({
+      draft: '', paneFocused: true, blocked: false, pending: [], outbox: [], queuedJobs: [attJob], turns: [], topicKey: 't1', canWithdrawQueued: true,
+    }),
+    null,
+    '带附件的排队项不得进入 ↑ 候选，保留在排队气泡原地修改防丢附件',
+  );
+  assert.equal(
+    R.pickUpArrowRecall({
+      draft: '', paneFocused: true, blocked: false, pending: [], outbox: [], queuedJobs: [plainJob], turns: [], topicKey: 't1', canWithdrawQueued: false,
+    }),
+    null,
+    '无 stop 权限时不得进入 ↑ 排队撤回候选',
+  );
+  assert.equal(
+    R.pickUpArrowRecall({
+      draft: '', paneFocused: true, blocked: false, pending: [], outbox: [], queuedJobs: [plainJob], turns: [], topicKey: 't1', canWithdrawQueued: true,
+      droppingJobIds: new Set(['202']),
+    }),
+    null,
+    '正在撤回中（queue_drop 乐观态）的排队项不得被重复拉回',
+  );
+  assert.equal(R.decideQueuedRecallOutcome('done').shouldFill, true);
+  assert.equal(R.decideQueuedRecallOutcome('failed', '已开始执行').shouldFill, false);
+  assert.equal(R.decideQueuedRecallOutcome('unsent', '网络断开').shouldFill, false);
+  assert.equal(R.decideQueuedRecallOutcome('timeout').shouldFill, false);
+
+  // 过期 lastStoppedJobId：后续已跑完新一轮 done 后，不再拉回旧 stopped 轮
+  const turnsAfterNewDone = [
+    { key: 't1:1', seq: 1, role: 'owner', status: 'done', topic_key: 't1', body: '旧停掉的话' },
+    { key: 't1:2', seq: 2, role: 'agent', status: 'stopped', job_id: '50', topic_key: 't1', body: '任务 #50 已停止。' },
+    { key: 't1:3', seq: 3, role: 'owner', status: 'done', topic_key: 't1', body: '新一轮' },
+    { key: 't1:4', seq: 4, role: 'agent', status: 'done', job_id: '51', topic_key: 't1', body: '已完成' },
+  ];
+  assert.equal(
+    R.pickUpArrowRecall({
+      draft: '', paneFocused: true, blocked: false, pending: [], outbox: [], queuedJobs: [], turns: turnsAfterNewDone, topicKey: 't1', lastStoppedJobId: '50',
+    }),
+    null,
+    '最新轮次已完成后不得再拿陈旧 lastStoppedJobId 拉回旧话',
+  );
+
+  // #3 失败气泡「按新一轮发送」：完整保留原目标、room、to、integrator、quote 与附件，并在不可排队运行态诚实标示为补充
+  const routedOutbox = {
+    op_id: 'op-route-1',
+    kind: 'say',
+    topic_key: 't586',
+    payload: {
+      text: '> 引用 T586：\n> 报错\n\n@T586 @T505 一起查一下',
+      room: true,
+      to: ['t586', 't505'],
+      integrator: 't586',
+      quote: { topic_key: 't586', seq: 12, collab: 'c9' },
+      reuse_images: ['0123456789abcdef0123456789abcdef'],
+    },
+  };
+  const routedIntent = PO.buildIntentFromOutbox(routedOutbox, {
+    files: [{ id: 'f'.repeat(32), name: 'trace.log', mime: 'text/plain', size: 512 }],
+  });
+  const rebuiltReq = PO.toOutboxRequest({
+    opId: 'op-route-1',
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't586',
+    viewKey: 'butler',
+    phase: 'unsent',
+    message: '',
+    error: '网络超时',
+    createdAt: 1000,
+    updatedAt: 1000,
+    settled: true,
+    intent: routedIntent,
+  });
+  assert.equal(rebuiltReq.topic_key, 't586');
+  assert.deepEqual(rebuiltReq.payload.to, ['t586', 't505']);
+  assert.equal(rebuiltReq.payload.integrator, 't586');
+  assert.deepEqual(rebuiltReq.payload.quote, { topic_key: 't586', seq: 12, collab: 'c9' });
+
+  const failedRoutedPending = {
+    ...PO.opToPending({
+      opId: 'op-route-1',
+      kind: 'say',
+      outboxKind: 'say',
+      topicKey: 't586',
+      viewKey: 'butler',
+      phase: 'unsent',
+      message: '',
+      error: '网络超时',
+      createdAt: 1000,
+      updatedAt: 1000,
+      settled: true,
+      intent: { ...routedIntent, rawText: '[@T586](covey-mention:t586) [@T505](covey-mention:t505) 一起查一下' },
+    }),
+  };
+  const resendPlan = R.buildResendPlan(failedRoutedPending, {
+    viewTopicKey: 'butler',
+    inRoom: true,
+    roomLead: false,
+    running: true,
+    stopping: false,
+    queuedNow: false,
+    queuedJobsCount: 0,
+    canQueueSend: false,
+  });
+  assert.ok(resendPlan);
+  assert.equal(resendPlan.targetTopicKey, 't586', '重发必须发往原目标话题，不改发给管家');
+  assert.equal(resendPlan.room, true, '大厅失败重发必须保留 room: true');
+  assert.deepEqual(resendPlan.payload.to, ['t586', 't505']);
+  assert.equal(resendPlan.payload.integrator, 't586');
+  assert.deepEqual(resendPlan.payload.quote, { topic_key: 't586', seq: 12, collab: 'c9' });
+  assert.equal(resendPlan.payload.files?.length, 1);
+  assert.deepEqual(resendPlan.payload.reuse_images, ['0123456789abcdef0123456789abcdef']);
+  // 放回输入框时保留引用头部与 @ 胶囊记号
+  assert.equal(
+    R.restorePendingDraftText(failedRoutedPending),
+    '> 引用 T586：\n> 报错\n\n[@T586](covey-mention:t586) [@T505](covey-mention:t505) 一起查一下',
+  );
+
+  // 当前话题在跑且不支持排队时，重发计划标示为 steer，避免误导称“按新一轮发送”
+  const steerPlan = R.buildResendPlan(
+    { id: 'op-s', text: '继续查', at: 100, baseSeq: 1, phase: 'failed', targetTopicKey: 't1', room: false },
+    { viewTopicKey: 't1', inRoom: false, roomLead: false, running: true, stopping: false, queuedNow: false, queuedJobsCount: 0, canQueueSend: false },
+  );
+  assert.equal(steerPlan?.mode, 'steer');
+  const queuePlan = R.buildResendPlan(
+    { id: 'op-s2', text: '继续查', at: 100, baseSeq: 1, phase: 'failed', targetTopicKey: 't1', room: false },
+    { viewTopicKey: 't1', inRoom: false, roomLead: false, running: true, stopping: false, queuedNow: false, queuedJobsCount: 0, canQueueSend: true },
+  );
+  assert.equal(queuePlan?.mode, 'queue');
+  assert.equal(queuePlan?.payload.delivery, 'queue');
+
+  // #4 撤回正文：剥离服务端全部格式附件摘要行（图+文件、纯文件、带文件名、下载失败），不污染正文并提示文件需重加
+  assert.deepEqual(R.stripAttachmentSummaryLine('看看这个报错\n附件：图片 1 张、文件 1 个'), {
+    text: '看看这个报错',
+    hasFiles: true,
+    summary: '图片 1 张、文件 1 个',
+  });
+  assert.deepEqual(R.stripAttachmentSummaryLine('看看\n附件：图片 1 张、文件 2 个（a.pdf、b.csv）'), {
+    text: '看看',
+    hasFiles: true,
+    summary: '图片 1 张、文件 2 个（a.pdf、b.csv）',
+  });
+  assert.deepEqual(R.stripAttachmentSummaryLine('附件：文件 1 个'), {
+    text: '',
+    hasFiles: true,
+    summary: '文件 1 个',
+  });
+  assert.deepEqual(R.stripAttachmentSummaryLine('帮我查\n附件：1 个下载失败'), {
+    text: '帮我查',
+    hasFiles: true,
+    summary: '1 个下载失败',
+  });
+  assert.deepEqual(R.stripAttachmentSummaryLine('正文里提到附件：图片 1 张，请别删'), {
+    text: '正文里提到附件：图片 1 张，请别删',
+    hasFiles: false,
+  });
+
+  const mixedTurns = [
+    {
+      key: 't1:10',
+      seq: 10,
+      role: 'owner',
+      status: 'done',
+      topic_key: 't1',
+      body: '看看这个报错\n附件：图片 1 张、文件 1 个（log.txt）',
+      images: [{ id: '0123456789abcdef0123456789abcdef', kind: 'sent' }],
+    },
+    { key: 't1:11', seq: 11, role: 'agent', status: 'running', job_id: '777', topic_key: 't1', body: '处理中' },
+  ];
+  const mixedRecall = R.extractRecallFromRound(mixedTurns, 't1', '777');
+  assert.ok(mixedRecall);
+  assert.equal(mixedRecall.text, '看看这个报错', '不得把“附件：图片 1 张、文件 1 个”拼回正文');
+  assert.deepEqual(mixedRecall.reuseImages, ['0123456789abcdef0123456789abcdef']);
+  assert.equal(mixedRecall.hadFiles, true);
+  assert.match(R.decideStopAndRecallOutcome('done', mixedRecall).notice ?? '', /文件附件需重新添加/u);
+
+  const fileOnlyTurns = [
+    { key: 't1:12', seq: 12, role: 'owner', status: 'done', topic_key: 't1', body: '附件：文件 1 个（data.csv）' },
+    { key: 't1:13', seq: 13, role: 'agent', status: 'stopped', job_id: '778', topic_key: 't1', body: '任务 #778 已停止。' },
+  ];
+  const fileOnlyRecall = R.extractRecallFromOwners([fileOnlyTurns[0]]);
+  assert.ok(fileOnlyRecall);
+  assert.equal(fileOnlyRecall.text, '');
+  assert.equal(fileOnlyRecall.hadFiles, true);
+
+  // #5 草稿缓存落盘：stripThumbsForStorage 保留复用原图（reuseId），刷新后不悄悄消失
+  const persisted = U.stripThumbsForStorage([
+    { key: 'f1', phase: 'done', file: { id: 'f'.repeat(32), name: 'a.png', mime: 'image/png', size: 100 }, thumb: 'data:image/jpeg;base64,AAA' },
+    { key: 'r1', phase: 'done', reuseId: '0123456789abcdef0123456789abcdef', thumb: 'data:image/jpeg;base64,BBB' },
+    { key: 'up', phase: 'uploading', reuseId: 'fedcba9876543210fedcba9876543210' },
+    { key: 'empty', phase: 'done' },
+  ]);
+  assert.deepEqual(persisted.map((x) => x.key), ['f1', 'r1'], '复用原图项必须随草稿落盘保留');
+  assert.equal(persisted[1].reuseId, '0123456789abcdef0123456789abcdef');
+  assert.equal('thumb' in persisted[0], false);
+  assert.equal('thumb' in persisted[1], false);
+});

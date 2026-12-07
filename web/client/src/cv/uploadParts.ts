@@ -64,11 +64,11 @@ export function sleepWithSignal(ms: number, signal?: AbortSignal): Promise<void>
   });
 }
 
-/** 落盘 localStorage 前剥掉图片 dataURL 缩略图，避免草稿挤爆配额；仅保留已完成且带文件句柄的元数据 */
-export function stripThumbsForStorage<T extends { phase: string; file?: unknown; thumb?: string }>(items: T[]): Omit<T, 'thumb'>[] {
+/** 落盘 localStorage 前剥掉图片 dataURL 缩略图，避免草稿挤爆配额；仅保留已完成且带文件句柄或复用原图标识的元数据 */
+export function stripThumbsForStorage<T extends { phase: string; file?: unknown; reuseId?: string; thumb?: string }>(items: T[]): Omit<T, 'thumb'>[] {
   const kept: Omit<T, 'thumb'>[] = [];
   for (const item of items) {
-    if (item.phase !== 'done' || !item.file) continue;
+    if (item.phase !== 'done' || !(item.file || item.reuseId)) continue;
     const { thumb: _drop, ...rest } = item;
     kept.push(rest);
   }

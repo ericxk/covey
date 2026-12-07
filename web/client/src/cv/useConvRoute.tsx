@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, SayDelivery, SayFile, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { CollabView, SayDelivery, SayFile, SayQuote, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { afterSend } from '@client/src/lib/idle';
 import { useSendOutbox } from './sendOp';
@@ -209,6 +209,9 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       { op_id: id, kind: 'say', topic_key: target, payload },
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
+    const quotePayload: SayQuote | undefined = payload.quote && typeof payload.quote === 'object'
+      ? (payload.quote as SayQuote)
+      : undefined;
     afterSend(() => {
       addPending(
         topicKey,
@@ -218,6 +221,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
           at,
           baseSeq: base,
           phase: 'sending',
+          targetTopicKey: target,
+          room: !!room,
+          ...(cur.picks.length ? { to: [...cur.picks] } : {}),
+          ...(curPlan.integrator ? { integrator: curPlan.integrator } : {}),
+          ...(quotePayload ? { quote: quotePayload } : {}),
+          ...(raw !== body ? { rawText: raw } : {}),
           ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}),
           ...(files0.length ? { files: files0 } : {}),
           ...(reuseImages.length ? { reuseImages } : {}),

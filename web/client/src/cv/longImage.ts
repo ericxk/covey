@@ -222,6 +222,11 @@ function drawRoundedRect(ctx: CanvasRenderingContext2D, x: number, y: number, w:
   ctx.closePath();
 }
 
+function releaseCanvas(canvas: HTMLCanvasElement): void {
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
 function canvasToPng(canvas: HTMLCanvasElement): Promise<Blob | null> {
   return new Promise<Blob | null>((resolve) => {
     try {
@@ -251,9 +256,14 @@ export async function renderLongImage(doc: ShareDocumentInput, opts: LongImageOp
   measureCanvas.width = 16;
   measureCanvas.height = 16;
   const mctx = measureCanvas.getContext('2d');
-  if (!mctx) throw new Error('画布初始化失败');
+  if (!mctx) {
+    releaseCanvas(measureCanvas);
+    imgMap.clear();
+    throw new Error('画布初始化失败');
+  }
 
-  const paintAtDpr = async (dpr: number): Promise<Blob | null> => {
+  try {
+    const paintAtDpr = async (dpr: number): Promise<Blob | null> => {
     const budget = longImageCanvasBudget(reqWidth, dpr);
     const width = budget.width;
     const padX = width <= 480 ? 20 : 32;
@@ -608,21 +618,29 @@ export async function renderLongImage(doc: ShareDocumentInput, opts: LongImageOp
       return Math.min(budget.maxLogicalHeight, Math.max(200, Math.ceil(y)));
     };
 
-    const totalH = drawPass(mctx, true, 0);
-    const canvas = document.createElement('canvas');
-    canvas.width = width * dpr;
-    canvas.height = totalH * dpr;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.scale(dpr, dpr);
-    drawPass(ctx, false, totalH);
-    return canvasToPng(canvas);
-  };
+      const totalH = drawPass(mctx, true, 0);
+      const canvas = document.createElement('canvas');
+      try {
+        canvas.width = width * dpr;
+        canvas.height = totalH * dpr;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) return null;
+        ctx.scale(dpr, dpr);
+        drawPass(ctx, false, totalH);
+        return await canvasToPng(canvas);
+      } finally {
+        releaseCanvas(canvas);
+      }
+    };
 
-  // 先按 2x 高清渲染；移动端内存紧张导致导出失败时自动降级 1x 兜底
-  const hi = await paintAtDpr(2);
-  if (hi) return hi;
-  const lo = await paintAtDpr(1);
-  if (lo) return lo;
-  throw new Error('长图生成失败，请减少勾选轮次或改用飞书文档/网页分享');
+    // 先按 2x 高清渲染；移动端内存紧张导致导出失败时自动降级 1x 兜底
+    const hi = await paintAtDpr(2);
+    if (hi) return hi;
+    const lo = await paintAtDpr(1);
+    if (lo) return lo;
+    throw new Error('长图生成失败，请减少勾选轮次或改用飞书文档/网页分享');
+  } finally {
+    releaseCanvas(measureCanvas);
+    imgMap.clear();
+  }
 }

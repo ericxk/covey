@@ -453,28 +453,41 @@ test('并行两路转交同一负责人时已用槽兜底须核对原文，不�
   );
 });
 
-test('仍有更早历史（hasOlder=true）时不提前插入 pj-in-* 及早于已加载最早轮次的 pj-out-*，加载到最早一页后自然展示', () => {
+test('仍有更早历史（hasOlder=true）时不提前插入早于已加载最早轮次的 pj-in-*/pj-out-*，但已加载区间内新建的专项照常显示', () => {
   const turns = [
     turn(L, 10, 'owner', 350, { by: 'owner' }),
     turn(L, 11, 'agent', 420),
   ];
   const withOlder = R.buildRoom({ turns, outbox: [], snap, butler: B, wakes: true, hasOlder: true });
-  assert.equal(withOlder.some((r) => r.key.startsWith('pj-in-')), false, '还有更早页时不得提前插入专项建好了');
+  assert.equal(withOlder.some((r) => r.key.startsWith('pj-in-')), false, '早于已加载最早轮次（350）的旧专项建好了不提前插入');
   // p2.updated_at=400 >= earliestAt(350) 保留，若再把轮次整体推晚到 450 则 pj-out-p2 也隐藏
   assert.equal(withOlder.some((r) => r.key === 'pj-out-p2'), true);
+
+  // 已加载区间为 350–420，新建专项 p4 开始于 400（>= earliestAt）：即使 hasOlder=true 也必须正常显示“专项建好了”
+  const snapWithNew = {
+    ...snap,
+    projects: [
+      ...snap.projects,
+      { key: 'p4', title: '今日新建专项', goal: '', status: '在做', status_reason: '', lead_topic_key: 'lead4', started_at: 400, topic_keys: [], memory: [], library: [], updated_at: 410, counts: { topics: 0, waiting: 0, running: 0 } },
+    ],
+  };
+  const withNewAndOlder = R.buildRoom({ turns, outbox: [], snap: snapWithNew, butler: B, wakes: true, hasOlder: true });
+  assert.equal(withNewAndOlder.some((r) => r.key === 'pj-in-p4'), true, '开始时间不早于最早一条的专项必须正常显示建好了');
+  assert.equal(withNewAndOlder.some((r) => r.key === 'pj-in-p1'), false, '开始时间早于最早一条的旧专项仍隐藏');
 
   const laterTurns = [
     turn(L, 20, 'owner', 450, { by: 'owner' }),
     turn(L, 21, 'agent', 480),
   ];
-  const withOlderLater = R.buildRoom({ turns: laterTurns, outbox: [], snap, butler: B, wakes: true, hasOlder: true });
+  const withOlderLater = R.buildRoom({ turns: laterTurns, outbox: [], snap: snapWithNew, butler: B, wakes: true, hasOlder: true });
   assert.equal(withOlderLater.some((r) => r.key.startsWith('pj-in-')), false);
   assert.equal(withOlderLater.some((r) => r.key === 'pj-out-p2'), false, '早于已加载最早轮次的离开事件不得提前插入');
 
-  const emptyWithOlder = R.buildRoom({ turns: [], outbox: [], snap, butler: B, wakes: true, hasOlder: true });
+  const emptyWithOlder = R.buildRoom({ turns: [], outbox: [], snap: snapWithNew, butler: B, wakes: true, hasOlder: true });
   assert.equal(emptyWithOlder.some((r) => r.synth === 'project'), false);
 
-  const reachedStart = R.buildRoom({ turns: laterTurns, outbox: [], snap, butler: B, wakes: true, hasOlder: false });
+  const reachedStart = R.buildRoom({ turns: laterTurns, outbox: [], snap: snapWithNew, butler: B, wakes: true, hasOlder: false });
   assert.equal(reachedStart.some((r) => r.key === 'pj-in-p1'), true, '加载到最早一页后自然展示专项建好了');
+  assert.equal(reachedStart.some((r) => r.key === 'pj-in-p4'), true);
   assert.equal(reachedStart.some((r) => r.key === 'pj-out-p2'), true);
 });

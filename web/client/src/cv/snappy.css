@@ -40,7 +40,7 @@
 .cv .pg-wait-b{height:88px}
 .cv .pg-wait-b.s{height:56px;width:70%}
 
-/* 6. 对话往上翻近顶部自动续载：仅加载中轻提示、失败才露重试按钮（Conversation.tsx） */
+/* 6. 对话往上翻近顶部自动续载：加载中轻提示、失败露重试、空闲常驻轻量「载入更早的对话」文字按钮（Conversation.tsx） */
 .cv .feed-older{display:flex;justify-content:center;align-items:center;gap:8px;margin:4px 0 8px;min-height:24px;font-size:12px;color:var(--t3)}
 .cv .feed-older-btn{background:none;border:0;cursor:pointer;color:var(--t3);font-size:12px}
 .cv .feed-older-btn:hover{color:var(--t1)}

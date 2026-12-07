@@ -2,7 +2,7 @@
  * 快停、撤回、空框上键回拉、已停止空轮次瘦身与超宽单图展示的纯状态机工具。
  * 零 DOM / React 依赖，供 Composer / Conversation / chatTurn / TurnImages 与单测共用。
  */
-import type { OutboxView, QueuedJobView, TurnImage, TurnView } from '@shared/api.interface';
+import type { OutboxView, QueuedJobView, SayDelivery, SayFile, SayPayload, SayQuote, TurnImage, TurnView } from '@shared/api.interface';
 import type { Pending, PendingFile } from '@client/src/data/pendingOps';
 import { cleanQueuedEscapes } from './queuedState';
 
@@ -46,7 +46,7 @@ export function singleSentImageSpec(
   };
 }
 
-/** 去掉服务端为已同步图片自动拼接的尾部“附件：图片 N 张”行，还原用户原话 */
+/** 去掉服务端为已同步图片自动拼接的尾部“附件：图片 N 张”行（展示用户气泡时使用：有文件或下载失败的行照留） */
 export function stripSentImageLine(text: string, images?: readonly TurnImage[]): string {
   const sentImgs: readonly TurnImage[] = (images ?? []).filter((i: TurnImage) => (i.kind ?? 'sent') === 'sent');
   const sent: number = sentImgs.length;
@@ -58,6 +58,34 @@ export function stripSentImageLine(text: string, images?: readonly TurnImage[]):
       return count === sent || (activeSent > 0 && count === activeSent) ? '' : line;
     })
     .trimEnd();
+}
+
+const TRAILING_ATTACHMENT_SUMMARY_RE =
+  /(?:^|\n)附件：((?:(?:图片 \d+ 张(?:、文件 (\d+) 个)?|文件 (\d+) 个)(?:（[^）\n]+）)?(?:，(\d+) 个下载失败)?|(\d+) 个下载失败))\s*$/u;
+
+export interface StrippedAttachmentSummary {
+  text: string;
+  hasFiles: boolean;
+  summary?: string;
+}
+
+/** 剥离撤回/编辑重发正文尾部的服务端附件摘要行（含图片、文件、文件名括号与下载失败等全部格式） */
+export function stripAttachmentSummaryLine(text: string): StrippedAttachmentSummary {
+  let cur: string = text.trimEnd();
+  let hasFiles = false;
+  let summary: string | undefined;
+  while (cur) {
+    const m: RegExpExecArray | null = TRAILING_ATTACHMENT_SUMMARY_RE.exec(cur);
+    if (!m) break;
+    const filesA: number = m[2] ? Number(m[2]) : 0;
+    const filesB: number = m[3] ? Number(m[3]) : 0;
+    const failedA: number = m[4] ? Number(m[4]) : 0;
+    const failedB: number = m[5] ? Number(m[5]) : 0;
+    if (filesA > 0 || filesB > 0 || failedA > 0 || failedB > 0) hasFiles = true;
+    summary = summary ?? m[1];
+    cur = cur.slice(0, m.index).trimEnd();
+  }
+  return { text: cur, hasFiles, ...(summary ? { summary } : {}) };
 }
 
 /** 判断一条已停止的助手轮次是否仅为无实质回答内容的系统模板句（可收拢为克制单行） */
@@ -110,6 +138,9 @@ export interface RecallDraft {
   pendingId?: string;
   jobId?: string;
   hasAttachments?: boolean;
+  /** 原轮次包含非图片文件或下载失败的附件，历史轮次无法自动还原文件句柄，需提示用户重新添加 */
+  hadFiles?: boolean;
+  fileSummary?: string;
 }
 
 type RecallTurnLike = Pick<
@@ -117,9 +148,11 @@ type RecallTurnLike = Pick<
   'key' | 'seq' | 'role' | 'status' | 'body' | 'display' | 'job_id' | 'topic_key' | 'images' | 'auto' | 'answers' | 'merged'
 >;
 
-function ownerCleanText(t: RecallTurnLike): string {
+function cleanOwnerTurn(t: RecallTurnLike): StrippedAttachmentSummary {
   const base: string = (t.display ?? t.body ?? '').trim();
-  return cleanQueuedEscapes(stripSentImageLine(base, t.images)).trim();
+  const stripped = stripAttachmentSummaryLine(base);
+  const cleaned: string = cleanQueuedEscapes(stripSentImageLine(stripped.text, t.images)).trim();
+  return { ...stripped, text: cleaned };
 }
 
 function sentReuseIdsOf(turns: readonly RecallTurnLike[]): string[] {
@@ -142,19 +175,49 @@ function sameTopic(t: RecallTurnLike, topicKey: string): boolean {
   return !t.topic_key || !topicKey || t.topic_key === topicKey;
 }
 
-function collectPrecedingOwners(turns: readonly RecallTurnLike[], beforeIdx: number, topicKey: string): RecallTurnLike[] {
+function collectPrecedingOwners(
+  turns: readonly RecallTurnLike[],
+  beforeIdx: number,
+  topicKey: string,
+): { owners: RecallTurnLike[]; sawNonRecallable: boolean } {
   const owners: RecallTurnLike[] = [];
+  let sawNonRecallable = false;
   for (let i = beforeIdx - 1; i >= 0; i -= 1) {
     const t: RecallTurnLike = turns[i];
     if (!sameTopic(t, topicKey)) continue;
     if (t.role === 'owner') {
-      if (t.merged || t.auto || t.answers?.length) continue;
+      if (t.merged || t.auto || t.answers?.length) {
+        if (t.auto || t.answers?.length) sawNonRecallable = true;
+        continue;
+      }
       owners.unshift(t);
       continue;
     }
-    if (owners.length > 0 || t.role === 'agent') break;
+    if (owners.length > 0 || sawNonRecallable || t.role === 'agent') break;
   }
-  return owners;
+  return { owners, sawNonRecallable };
+}
+
+function buildRecallDraftFromOwners(
+  owners: readonly RecallTurnLike[],
+  source: 'running' | 'stopped',
+  jobId?: string,
+): RecallDraft | null {
+  const cleaned = owners.map(cleanOwnerTurn);
+  const text: string = cleaned.map((c) => c.text).filter(Boolean).join('\n\n');
+  const reuseImages: string[] = sentReuseIdsOf(owners);
+  const hadFiles: boolean = cleaned.some((c) => c.hasFiles);
+  const fileSummary: string | undefined = cleaned.find((c) => c.hasFiles && c.summary)?.summary;
+  if (!text && !reuseImages.length && !hadFiles) return null;
+  return {
+    source,
+    text,
+    ...(reuseImages.length ? { reuseImages } : {}),
+    ownerTurnKeys: owners.map((o) => o.key),
+    ...(jobId ? { jobId } : {}),
+    ...(hadFiles ? { hadFiles: true } : {}),
+    ...(fileSummary ? { fileSummary } : {}),
+  };
 }
 
 /** 提取指定运行中或刚停止轮次对应的用户输入（文字与未过期图片 id），供「停并重改 / 编辑重发」无损回填 */
@@ -184,36 +247,35 @@ export function extractRecallFromRound(
       }
     }
   }
-  const source: 'running' | 'stopped' = agentIdx >= 0 && turns[agentIdx].status === 'stopped' ? 'stopped' : 'running';
-  const owners: RecallTurnLike[] = agentIdx >= 0
+  const matchedAgent: RecallTurnLike | undefined = agentIdx >= 0 ? turns[agentIdx] : undefined;
+  const source: 'running' | 'stopped' = matchedAgent?.status === 'stopped' ? 'stopped' : 'running';
+  const resolvedJobId: string = (matchedAgent?.job_id ?? wanted).trim();
+  const { owners, sawNonRecallable } = agentIdx >= 0
     ? collectPrecedingOwners(turns, agentIdx, topicKey)
     : collectPrecedingOwners(turns, turns.length, topicKey);
 
   if (owners.length > 0) {
-    const text: string = owners.map(ownerCleanText).filter(Boolean).join('\n\n');
-    const reuseImages: string[] = sentReuseIdsOf(owners);
-    const ownerTurnKeys: string[] = owners.map((o) => o.key);
-    if (text || reuseImages.length) {
-      return {
-        source,
-        text,
-        ...(reuseImages.length ? { reuseImages } : {}),
-        ownerTurnKeys,
-      };
-    }
+    const draft = buildRecallDraftFromOwners(owners, source, resolvedJobId);
+    if (draft) return draft;
   }
 
-  // 刚发出不到一帧、尚未回显进 turns 时，从 pending 兜底取最新一条
+  // 自动唤醒轮或问题卡回答轮没有用户新发文本，绝不能从 pending 兜底误抓刚排队的下一轮消息
+  if (matchedAgent?.auto || sawNonRecallable) return null;
+
+  // 刚发出不到一帧、尚未回显进 turns 时，从 pending 兜底取最新一条非排队、非失败的当前话题发件
   if (pending?.length) {
     for (let i = pending.length - 1; i >= 0; i -= 1) {
       const p: Pending = pending[i];
+      if (p.delivery === 'queue' || p.phase === 'failed') continue;
+      if (p.targetTopicKey && topicKey && p.targetTopicKey !== topicKey) continue;
       if (p.text.trim() || p.files?.length || p.reuseImages?.length) {
         return {
           source,
-          text: p.text,
+          text: restorePendingDraftText(p),
           ...(p.files?.length ? { files: p.files } : {}),
           ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
           pendingId: p.id,
+          ...(resolvedJobId ? { jobId: resolvedJobId } : {}),
         };
       }
     }
@@ -225,20 +287,24 @@ export function extractRecallFromRound(
 export function extractRecallFromOwners(owners: readonly RecallTurnLike[]): RecallDraft | null {
   const valid: RecallTurnLike[] = owners.filter((o) => o.role === 'owner' && !o.merged && !o.auto && !o.answers?.length);
   if (!valid.length) return null;
-  const text: string = valid.map(ownerCleanText).filter(Boolean).join('\n\n');
-  const reuseImages: string[] = sentReuseIdsOf(valid);
-  if (!text && !reuseImages.length) return null;
-  return {
-    source: 'stopped',
-    text,
-    ...(reuseImages.length ? { reuseImages } : {}),
-    ownerTurnKeys: valid.map((o) => o.key),
-  };
+  return buildRecallDraftFromOwners(valid, 'stopped');
+}
+
+/** 失败气泡放回输入框时还原原文：保留 @ 胶囊记号（rawText），有引用块时一并保留引用头部 */
+export function restorePendingDraftText(p: Pick<Pending, 'text' | 'rawText' | 'quote'>): string {
+  const raw: string = (p.rawText ?? '').trim();
+  if (!raw) return p.text;
+  if (!p.quote) return raw;
+  const splitAt: number = p.text.indexOf('\n\n');
+  if (p.text.startsWith('> ') && splitAt > 0) {
+    return `${p.text.slice(0, splitAt)}\n\n${raw}`;
+  }
+  return raw;
 }
 
 /**
  * 空输入框按 ↑ 回拉候选解析（严格单窗格聚焦、空草稿、无候选/浮层门控）：
- * 优先级：发送失败气泡 > 最新排队消息 > 刚手动停掉轮次。
+ * 优先级：发送失败气泡 > 可撤回的无附件最新排队消息 > 刚手动停掉轮次。
  */
 export function pickUpArrowRecall(opts: {
   draft: string;
@@ -250,6 +316,10 @@ export function pickUpArrowRecall(opts: {
   turns: readonly RecallTurnLike[];
   topicKey: string;
   lastStoppedJobId?: string;
+  /** 是否有权撤回排队消息（对应 topicAllows(topic, 'stop')）；无权限时不拉回排队项防双发 */
+  canWithdrawQueued?: boolean;
+  /** 正在撤回中的排队任务号（含 pendingOps queue_drop 乐观态与 ↑ 撤回在途项），禁止重复拉回 */
+  droppingJobIds?: ReadonlySet<string>;
 }): RecallDraft | null {
   if (!opts.paneFocused || opts.blocked || opts.draft.trim().length > 0) return null;
 
@@ -261,29 +331,31 @@ export function pickUpArrowRecall(opts: {
     if (!p.text.trim() && !p.files?.length && !p.reuseImages?.length) continue;
     return {
       source: 'failed',
-      text: p.text,
+      text: restorePendingDraftText(p),
       ...(p.files?.length ? { files: p.files } : {}),
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
       pendingId: p.id,
     };
   }
 
-  // 2. 最新排队中消息（服务端已确认优先，其次尚未确认的乐观排队项）
-  for (let i = opts.queuedJobs.length - 1; i >= 0; i -= 1) {
-    const job: QueuedJobView = opts.queuedJobs[i];
-    if (job.truncated) continue;
-    const text: string = job.body_empty ? '' : cleanQueuedEscapes(job.text);
-    const hasAttachments: boolean = Boolean(job.attachments?.length);
-    if (!text.trim() && !hasAttachments) continue;
-    return {
-      source: 'queued',
-      text,
-      jobId: job.job_id,
-      ...(hasAttachments ? { hasAttachments: true } : {}),
-    };
+  // 2. 最新可撤回且不含附件的排队消息（带附件项需在排队气泡原地修改以保留附件；无 stop 权限与撤回中项跳过防双发）
+  if (opts.canWithdrawQueued !== false) {
+    for (let i = opts.queuedJobs.length - 1; i >= 0; i -= 1) {
+      const job: QueuedJobView = opts.queuedJobs[i];
+      if (job.truncated) continue;
+      if (opts.droppingJobIds?.has(job.job_id)) continue;
+      if (job.attachments?.length) continue;
+      const text: string = job.body_empty ? '' : cleanQueuedEscapes(job.text);
+      if (!text.trim()) continue;
+      return {
+        source: 'queued',
+        text,
+        jobId: job.job_id,
+      };
+    }
   }
 
-  // 3. 刚手动停掉的一轮（最新非事件轮次为 stopped，或显式记录了刚手动停止的 jobId）
+  // 3. 刚手动停掉的一轮（仅当最新非事件轮次确为 stopped 时生效，避免已结束多轮后的陈旧 lastStoppedJobId 误拉旧话）
   let latestNonEvent: RecallTurnLike | undefined;
   for (let i = opts.turns.length - 1; i >= 0; i -= 1) {
     const t = opts.turns[i];
@@ -291,15 +363,144 @@ export function pickUpArrowRecall(opts: {
     latestNonEvent = t;
     break;
   }
-  const stoppedJobId: string = latestNonEvent?.role === 'agent' && latestNonEvent.status === 'stopped'
-    ? (latestNonEvent.job_id ?? '').trim()
-    : (opts.lastStoppedJobId ?? '').trim();
-  if (stoppedJobId || (latestNonEvent?.role === 'agent' && latestNonEvent.status === 'stopped')) {
+  const latestStopped: boolean = latestNonEvent?.role === 'agent' && latestNonEvent.status === 'stopped';
+  if (latestStopped) {
+    const stoppedJobId: string = (latestNonEvent?.job_id ?? opts.lastStoppedJobId ?? '').trim();
     const recalled = extractRecallFromRound(opts.turns, opts.topicKey, stoppedJobId || undefined);
     if (recalled) return { ...recalled, source: 'stopped' };
   }
 
   return null;
+}
+
+export type StopOutcomePhase = 'done' | 'failed' | 'unsent' | 'timeout';
+
+export interface StopRecallDecision {
+  shouldRestore: boolean;
+  shouldRecordStoppedJob: boolean;
+  notice?: string;
+}
+
+/** 「停并重改」拿到停止回执后的决策：仅确认停止成功（done）才回填输入框，避免停止失败或超期时双发 */
+export function decideStopAndRecallOutcome(phase: StopOutcomePhase, draft: RecallDraft | null): StopRecallDecision {
+  if (phase === 'done') {
+    if (!draft) {
+      return { shouldRestore: false, shouldRecordStoppedJob: true, notice: '已停止当前任务' };
+    }
+    const notice: string = draft.hadFiles
+      ? (draft.text || draft.reuseImages?.length
+        ? '已停止并将原消息放回输入框；原文件附件需重新添加'
+        : '已停止当前任务；原消息仅含文件附件，需重新添加')
+      : '已停止并将原消息放回输入框';
+    return { shouldRestore: true, shouldRecordStoppedJob: true, notice };
+  }
+  if (phase === 'timeout') {
+    return {
+      shouldRestore: false,
+      shouldRecordStoppedJob: false,
+      notice: '正在等 Covey 确认停止，暂未放回输入框；确认停下后可点「编辑重发」或按 ↑ 取回',
+    };
+  }
+  return { shouldRestore: false, shouldRecordStoppedJob: false };
+}
+
+export interface QueuedRecallDecision {
+  shouldFill: boolean;
+  toastKind?: 'error' | 'message';
+  notice?: string;
+}
+
+/** 空框按 ↑ 撤回排队消息的回执决策：仅撤回确认成功（done）才填回输入框；failed 已由 trackOp 提示 */
+export function decideQueuedRecallOutcome(phase: StopOutcomePhase, detail = ''): QueuedRecallDecision {
+  if (phase === 'done') return { shouldFill: true };
+  if (phase === 'unsent') {
+    return { shouldFill: false, toastKind: 'error', notice: detail || '撤回请求没发出去' };
+  }
+  if (phase === 'timeout') {
+    return {
+      shouldFill: false,
+      toastKind: 'message',
+      notice: '等 Covey 确认：撤回排队请求留在发件箱里，确认后再编辑',
+    };
+  }
+  return { shouldFill: false };
+}
+
+export interface ResendPlan {
+  targetTopicKey: string;
+  room: boolean;
+  delivery?: SayDelivery;
+  mode: 'new' | 'queue' | 'steer';
+  payload: SayPayload;
+  files: SayFile[];
+  reuseImages: string[];
+  to?: string[];
+  integrator?: string;
+  quote?: SayQuote;
+  rawText?: string;
+}
+
+/** 构造失败气泡的重发计划：完整保留原房间、原目标话题、点名、汇总方与引用，并据实判断本次重发是新一轮、排队还是补充 */
+export function buildResendPlan(
+  p: Pending,
+  ctx: {
+    viewTopicKey: string;
+    inRoom: boolean;
+    roomLead: boolean;
+    running: boolean;
+    stopping: boolean;
+    queuedNow: boolean;
+    queuedJobsCount: number;
+    canQueueSend: boolean;
+  },
+): ResendPlan | null {
+  const files: SayFile[] = (p.files ?? [])
+    .filter((f: PendingFile): f is PendingFile & { id: string; size: number } => Boolean(f.id && f.size && f.size > 0))
+    .map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size }));
+  const reuseImages: string[] = p.reuseImages ? [...p.reuseImages] : [];
+  const text: string = p.text.trim();
+  if (!text && !files.length && !reuseImages.length) return null;
+
+  const targetTopicKey: string = (p.targetTopicKey || ctx.viewTopicKey).trim();
+  const room: boolean = p.room !== undefined ? p.room : ctx.inRoom;
+  const to: string[] | undefined = p.to?.length ? [...p.to] : undefined;
+  const integrator: string | undefined = p.integrator?.trim() || undefined;
+  const quote: SayQuote | undefined = p.quote ? { ...p.quote } : undefined;
+  const isDirectHere: boolean = targetTopicKey === ctx.viewTopicKey
+    && (!to?.length || (ctx.roomLead && to.length === 1 && to[0] === ctx.viewTopicKey))
+    && !integrator
+    && !quote?.collab;
+  const busyHere: boolean = ctx.running || ctx.stopping || ctx.queuedNow || ctx.queuedJobsCount > 0;
+  const canQueueThis: boolean = ctx.canQueueSend && isDirectHere;
+  const delivery: SayDelivery | undefined = canQueueThis && busyHere ? 'queue' : undefined;
+  const mode: 'new' | 'queue' | 'steer' = delivery === 'queue'
+    ? 'queue'
+    : (busyHere && isDirectHere && !canQueueThis ? 'steer' : 'new');
+
+  const payload: SayPayload = {
+    text,
+    ...(room ? { room: true } : {}),
+    ...(files.length ? { files } : {}),
+    ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+    ...(to?.length ? { to } : {}),
+    ...(integrator ? { integrator } : {}),
+    ...(quote ? { quote } : {}),
+    ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+  };
+
+  return {
+    targetTopicKey,
+    room,
+    ...(delivery ? { delivery } : {}),
+    mode,
+    payload,
+    files,
+    reuseImages,
+    ...(to?.length ? { to } : {}),
+    ...(integrator ? { integrator } : {}),
+    ...(quote ? { quote } : {}),
+    ...(p.rawText ? { rawText: p.rawText } : {}),
+  };
 }
 
 /** 将回填文字合入现有草稿：空草稿直接填入，已有其他草稿时前置拼接绝不静默丢字 */

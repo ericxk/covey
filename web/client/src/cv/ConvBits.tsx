@@ -71,8 +71,9 @@ const PendingBubble: React.FC<{
   row: OutboxView | undefined;
   onClose: () => void;
   onResend?: () => void;
+  resendLabel?: string;
   onRestore?: () => void;
-}> = ({ p, row, onClose, onResend, onRestore }) => {
+}> = ({ p, row, onClose, onResend, resendLabel = '按新一轮发送', onRestore }) => {
   const tr = useTrackedOp(p.id);
   const w = bubbleWords(p, row, tr);
   const failed: boolean = w.tone === 'bad';
@@ -102,7 +103,7 @@ const PendingBubble: React.FC<{
             {onResend ? (
               <button type="button" className="um-fail-btn pri" onClick={onResend} data-testid="pending-resend-new">
                 <RotateCw aria-hidden="true" />
-                <span>按新一轮发送</span>
+                <span>{resendLabel}</span>
               </button>
             ) : null}
             {onRestore ? (
@@ -133,8 +134,9 @@ export const PendingList: React.FC<{
   queueBubbleOn?: boolean;
   queuedJobs?: readonly QueuedJobView[];
   onResend?: (p: Pending) => void;
+  resendLabelFor?: (p: Pending) => string;
   onRestore?: (p: Pending) => void;
-}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs, onResend, onRestore }) {
+}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs, onResend, resendLabelFor, onRestore }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
@@ -163,6 +165,7 @@ export const PendingList: React.FC<{
           row={outbox.find((o: OutboxView) => o.op_id === p.id)}
           onClose={() => removePending(topicKey, [p.id])}
           onResend={onResend ? () => onResend(p) : undefined}
+          resendLabel={resendLabelFor ? resendLabelFor(p) : undefined}
           onRestore={onRestore ? () => onRestore(p) : undefined}
         />
       ))}

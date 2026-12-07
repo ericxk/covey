@@ -3,14 +3,15 @@ import { useLocation } from 'react-router-dom';
 import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, QueuedJobView, QuestionView, SayDelivery, SayFile, SayPayload, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QueuedJobView, QuestionView, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
+import { isOverlayPhase, type PendingOp } from '../data/pendingOps';
 import { seenToken } from '../data/topicSeen';
-import { sendOp, sendQuiet, useSendOutbox, type OpResult } from './sendOp';
+import { sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
 import { addPending, getDraft, getLocalImages, getPending, markSeenSent, patchPending, removePending, setDraft, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { afterSend } from '@client/src/lib/idle';
 import { ageMs, dateDividerLabel, dayKey, errorText, loadErrorText } from './format';
@@ -36,16 +37,20 @@ import {
   selectTopicView,
 } from './topicSelectors';
 import { FailBox, stopWords } from './Timeline';
-import { AWAITING_CONFIRM_WORD, opLine, opWords } from './opWords';
+import { opLine, opWords } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
 import { localImage, restoreDraftAttachments } from './attachments';
 import {
   advanceDoubleEsc,
+  buildResendPlan,
+  decideQueuedRecallOutcome,
+  decideStopAndRecallOutcome,
   ESC_DOUBLE_WINDOW_MS,
   extractRecallFromOwners,
   extractRecallFromRound,
   mergeRecallIntoDraft,
   pickUpArrowRecall,
+  restorePendingDraftText,
   type RecallDraft,
 } from './recallState';
 import { askBand } from './topicText';
@@ -59,7 +64,7 @@ import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
 import { buildRoom, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
 import { RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
-import { pickQuestion } from './topicSlot';
+import { olderBannerState, pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, type MentionInfo, type QuoteRef } from './collab';
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
 import { QueuedBubbles } from './QueuedBubbles';
@@ -182,11 +187,23 @@ export const Conversation: React.FC<{
   const escLastRef = useRef<number>(0);
   const escTimerRef = useRef<number>(0);
   const lastStoppedJobIdRef = useRef<string>('');
+  const mountedRef = useRef<boolean>(true);
+  const topicKeyRef = useRef<string>(topicKey);
+  topicKeyRef.current = topicKey;
+  const recallingQueueJobsRef = useRef<Set<string>>(new Set());
+  const topicOverlayOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     setQueueEditing(false);
     setEscArmed(false);
     escLastRef.current = 0;
     lastStoppedJobIdRef.current = '';
+    recallingQueueJobsRef.current.clear();
     if (escTimerRef.current) {
       window.clearTimeout(escTimerRef.current);
       escTimerRef.current = 0;
@@ -286,7 +303,7 @@ export const Conversation: React.FC<{
     [groups, room, topicKey],
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
-  const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget } = useFeedWindow({
+  const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
     topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
@@ -338,6 +355,7 @@ export const Conversation: React.FC<{
     if (!box.current) return;
     if (sel) setSel(null);
     scrolled();
+    onFeedScroll();
   };
   const turnTopic = (key: string): SnapshotTopic | undefined => snap?.topics.find((x: SnapshotTopic) => x.key === key);
   const roomLast: Map<string, string> = useMemo(() => {
@@ -353,9 +371,14 @@ export const Conversation: React.FC<{
   };
 
   const now: number = useTick(60000);
-  const stop = (): void => {
-    if (liveJobId) lastStoppedJobIdRef.current = liveJobId;
-    rawStop();
+  const stop = async (): Promise<OpResult | null> => {
+    const targetJob: string = liveJobId;
+    const originTopic: string = topicKey;
+    const res: OpResult | null = await rawStop();
+    if (res?.phase === 'done' && targetJob && mountedRef.current && topicKeyRef.current === originTopic) {
+      lastStoppedJobIdRef.current = targetJob;
+    }
+    return res;
   };
   const isRecallBlocked = (eventTarget?: EventTarget | null): boolean => {
     if (hasMentionTrigger || queueEditing || Boolean(shareKey) || Boolean(forwardKey) || Boolean(sel)) return true;
@@ -371,7 +394,7 @@ export const Conversation: React.FC<{
     }
     return false;
   };
-  const restoreRecallToComposer = (draft: RecallDraft): void => {
+  const fillRecallToComposer = (draft: RecallDraft, opts: { warnFiles?: boolean } = {}): void => {
     if (readonly) return;
     const cur: string = getDraft(topicKey);
     const merged: string = mergeRecallIntoDraft(cur, draft.text);
@@ -380,49 +403,47 @@ export const Conversation: React.FC<{
       else setDraft(topicKey, merged);
       onText(merged);
     }
-    const localSrcs: string[] = (draft.ownerTurnKeys ?? [])
-      .flatMap((k: string) => getLocalImages(k).map((img) => img.src))
-      .filter(Boolean);
+    const localImgs = (draft.ownerTurnKeys ?? []).flatMap((k: string) => getLocalImages(k));
+    const localSrcs: string[] = localImgs.map((img) => img.src).filter(Boolean);
+    const localSrcById: Record<string, string> = {};
+    for (const img of localImgs) {
+      const id: string = img.id.trim().toLowerCase();
+      if (id && img.src) localSrcById[id] = img.src;
+    }
     if (draft.files?.length || draft.reuseImages?.length) {
       restoreDraftAttachments(topicKey, {
         files: draft.files,
         reuseImages: draft.reuseImages,
         localSrcs,
+        localSrcById,
       });
     }
     if (draft.source === 'failed' && draft.pendingId) {
       removePending(topicKey, [draft.pendingId]);
-    } else if (draft.source === 'queued' && draft.jobId) {
-      if (draft.hasAttachments) {
-        toast.message('已填入文字；原排队消息含附件，请直接在排队气泡点「修改」以保留附件');
-      } else if (topicAllows(topic, 'stop')) {
-        void sendOp(
-          {
-            op_id: newOpId(),
-            kind: 'stop',
-            topic_key: topicKey,
-            payload: { job_id: draft.jobId, ...(room?.lead ? { room: true } : {}) } satisfies StopPayload,
-          },
-          qc,
-        ).then((r: OpResult) => {
-          if (r.phase === 'unsent') toast.error(opWords('unsent', r.message));
-          else if (r.phase === 'failed') toast.error(opWords('failed', r.message));
-          else if (r.phase === 'timeout') toast.message(`${AWAITING_CONFIRM_WORD}：撤回排队请求留在发件箱里，Covey 收到后会处理`);
-        });
-      }
+    }
+    if (opts.warnFiles && draft.hadFiles) {
+      toast.message(
+        draft.text || draft.reuseImages?.length
+          ? '已放回原消息；原文件附件需重新添加'
+          : '原消息含文件附件，需重新添加',
+      );
     }
     window.requestAnimationFrame(() => input.current?.focus());
   };
   const stopAndRecall = (): void => {
     if (readonly || butler || answering || !running || stopping) return;
+    const originTopic: string = topicKey;
     const recalled: RecallDraft | null = extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey));
-    stop();
-    if (recalled) {
-      restoreRecallToComposer(recalled);
-      toast.message('已停止并将原消息放回输入框');
-    } else {
-      toast.message('已发送停止请求');
-    }
+    void stop().then((res: OpResult | null) => {
+      if (!res || !mountedRef.current || topicKeyRef.current !== originTopic) return;
+      const decision = decideStopAndRecallOutcome(res.phase, recalled);
+      if (decision.shouldRestore && recalled) {
+        fillRecallToComposer(recalled);
+      }
+      if (decision.notice) {
+        toast.message(decision.notice);
+      }
+    });
   };
   const recallRef = useRef<{ isBlocked: (t?: EventTarget | null) => boolean; stopAndRecall: () => void }>({
     isBlocked: isRecallBlocked,
@@ -473,7 +494,9 @@ export const Conversation: React.FC<{
       recallRef.current.stopAndRecall();
     };
     window.addEventListener('keydown', onWinKeyDown);
-    return () => {
+    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return () => {
       window.removeEventListener('keydown', onWinKeyDown);
     };
   }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
@@ -491,7 +514,9 @@ export const Conversation: React.FC<{
     const t: SnapshotTopic | undefined = turnTopic(key);
     if (room?.lead || !isLeadTopic(t) || !t?.project_key) return undefined;
     const to: string = `/projects/${encodeURIComponent(t.project_key)}/chat?switch=1`;
-    return () => { void nav(to); };
+    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return () => { void nav(to); };
   };
 
   const shareData = useMemo(() => {
@@ -556,7 +581,9 @@ export const Conversation: React.FC<{
       { root, threshold: 0 },
     );
     io.observe(target);
-    return () => io.disconnect();
+    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return () => io.disconnect();
   }, [room?.lead, askMounted, hold, paneActive, leadAskKey]);
 
   const prevInviteRef = useRef<number>(inviteSignal);
@@ -572,7 +599,9 @@ export const Conversation: React.FC<{
   const stableReplyCollab = useCallback((t: RoomTurn, c: CollabView | undefined): void => actRef.current.replyCollab(t, c), []);
 
   if (isError && !data) {
-    return (
+    const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return (
       <div className="conv" style={{ placeItems: 'center', display: 'grid', textAlign: 'center' }}>
         <div>
           <p style={{ color: 'var(--t2)', margin: '0 0 4px' }}>这个话题的对话没读到：{loadErrorText(error)}。</p>
@@ -603,68 +632,78 @@ export const Conversation: React.FC<{
     window.requestAnimationFrame(() => input.current?.focus());
   };
   const restorePendingToComposer = (p: Pending): void => {
-    restoreRecallToComposer({
+    fillRecallToComposer({
       source: 'failed',
-      text: p.text,
+      text: restorePendingDraftText(p),
       ...(p.files?.length ? { files: p.files } : {}),
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
       pendingId: p.id,
     });
   };
+  const resendPlanOf = (p: Pending) => buildResendPlan(p, {
+    viewTopicKey: topicKey,
+    inRoom: !!room,
+    roomLead: !!room?.lead,
+    running,
+    stopping,
+    queuedNow,
+    queuedJobsCount: queuedJobs.length,
+    canQueueSend,
+  });
+  const resendLabelFor = (p: Pending): string => (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
   const resendPendingAsNew = (p: Pending): void => {
     if (readonly) return;
-    const files: SayFile[] = (p.files ?? [])
-      .filter((f: PendingFile): f is PendingFile & { id: string; size: number } => Boolean(f.id && f.size && f.size > 0))
-      .map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size }));
-    const reuseImages: string[] = p.reuseImages ? [...p.reuseImages] : [];
-    const text: string = p.text.trim();
-    if (!text && !files.length && !reuseImages.length) {
+    const plan = resendPlanOf(p);
+    if (!plan) {
       removePending(topicKey, [p.id]);
       return;
     }
-    const delivery: SayDelivery | undefined = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0)
-      ? 'queue'
-      : undefined;
     const id: string = newOpId();
     const at: number = Date.now();
     const base: number = maxSeq;
-    const shown: PendingFile[] = files.map((f: SayFile) => {
+    const shown: PendingFile[] = plan.files.map((f: SayFile) => {
       const prev = p.files?.find((pf: PendingFile) => pf.id === f.id);
       const img = f.mime.startsWith('image/')
         ? (prev?.src ? { src: prev.src, w: prev.w, h: prev.h } : localImage(f.id) ?? {})
         : {};
       return { id: f.id, name: f.name, mime: f.mime, size: f.size, ...img };
     });
-    const payload: SayPayload = {
-      text,
-      ...(room?.lead ? { room: true } : {}),
-      ...(files.length ? { files } : {}),
-      ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
-      ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
-    };
     removePending(topicKey, [p.id]);
     sendOutbox.mutate(
-      { op_id: id, kind: 'say', topic_key: topicKey, payload: { ...payload } },
+      { op_id: id, kind: 'say', topic_key: plan.targetTopicKey, payload: { ...plan.payload } },
       { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
     );
     afterSend(() => addPending(
       topicKey,
       {
         id,
-        text,
+        text: plan.payload.text,
         at,
         baseSeq: base,
         phase: 'sending',
-        ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+        targetTopicKey: plan.targetTopicKey,
+        room: plan.room,
+        ...(plan.to?.length ? { to: plan.to } : {}),
+        ...(plan.integrator ? { integrator: plan.integrator } : {}),
+        ...(plan.quote ? { quote: plan.quote } : {}),
+        ...(plan.rawText ? { rawText: plan.rawText } : {}),
+        ...(plan.delivery === 'queue' ? { delivery: 'queue' } : {}),
         ...(shown.length ? { files: shown } : {}),
-        ...(reuseImages.length ? { reuseImages } : {}),
+        ...(plan.reuseImages.length ? { reuseImages: plan.reuseImages } : {}),
       },
-      topicKey,
-      !!room?.lead,
+      plan.targetTopicKey,
+      plan.room,
     ));
   };
   const handleUpArrowRecall = (): boolean => {
     if (readonly || butler || answering || isRecallBlocked()) return false;
+    const canWithdrawQueued: boolean = topicAllows(topic, 'stop');
+    const droppingJobIds = new Set<string>(recallingQueueJobsRef.current);
+    for (const op of topicOverlayOps) {
+      if (op.intent.type === 'queue_drop' && isOverlayPhase(op.phase)) {
+        droppingJobIds.add(op.intent.jobId);
+      }
+    }
     const hit: RecallDraft | null = pickUpArrowRecall({
       draft: getDraft(topicKey),
       paneFocused,
@@ -675,9 +714,40 @@ export const Conversation: React.FC<{
       turns: ownTurns,
       topicKey,
       lastStoppedJobId: lastStoppedJobIdRef.current,
+      canWithdrawQueued,
+      droppingJobIds,
     });
     if (!hit) return false;
-    restoreRecallToComposer(hit);
+    if (hit.source === 'queued' && hit.jobId) {
+      if (!canWithdrawQueued || recallingQueueJobsRef.current.has(hit.jobId)) return false;
+      const originTopic: string = topicKey;
+      const jobId: string = hit.jobId;
+      recallingQueueJobsRef.current.add(jobId);
+      void sendOp(
+        {
+          op_id: newOpId(),
+          kind: 'stop',
+          topic_key: topicKey,
+          payload: { job_id: jobId, ...(room?.lead ? { room: true } : {}) } satisfies StopPayload,
+        },
+        qc,
+      ).then((r: OpResult) => {
+        recallingQueueJobsRef.current.delete(jobId);
+        if (!mountedRef.current || topicKeyRef.current !== originTopic) return;
+        const decision = decideQueuedRecallOutcome(r.phase, r.message);
+        if (decision.shouldFill) {
+          fillRecallToComposer(hit);
+          return;
+        }
+        if (decision.toastKind === 'error' && decision.notice) {
+          toast.error(opWords('unsent', decision.notice));
+        } else if (decision.toastKind === 'message' && decision.notice) {
+          toast.message(decision.notice);
+        }
+      });
+      return true;
+    }
+    fillRecallToComposer(hit, { warnFiles: hit.source === 'stopped' });
     return true;
   };
   const answerFromComposer = (value: string): boolean => {
@@ -738,6 +808,8 @@ export const Conversation: React.FC<{
   const sceneCls: string = room ? ' conv-room' : mode === 'topic' ? ' conv-topic' : '';
   const askingLeadKey: string | null = asking && room?.lead ? room.lead.key : null;
 
+  const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
   return (
     <TurnActionsCtx.Provider value={turnActions}>
     <div className={`conv${sceneCls}`}>
@@ -758,23 +830,21 @@ export const Conversation: React.FC<{
         <div className="col">
           {!hold && (loaded || (mode === 'topic' && !desktop)) ? lead : null}
           {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
-          {loaded && canEarlier && !hold ? (
-            fetchingOlder ? (
-              <div className="feed-older feed-older-loading" role="status" data-testid="feed-older-loading">
-                <span>正在载入更早的对话…</span>
-              </div>
-            ) : olderError ? (
-              <div className="feed-older feed-older-err" role="alert" data-testid="feed-older-error">
-                <span>更早的对话没载入</span>
-                <button type="button" className="feed-older-retry" onClick={retryOlder}>重试</button>
-              </div>
-            ) : autoCapped ? (
-              <div className="feed-older">
-                <button type="button" className="daysep feed-older-btn" onClick={retryOlder}>
-                  继续载入更早的对话
-                </button>
-              </div>
-            ) : null
+          {olderBanner === 'loading' ? (
+            <div className="feed-older feed-older-loading" role="status" data-testid="feed-older-loading">
+              <span>正在载入更早的对话…</span>
+            </div>
+          ) : olderBanner === 'error' ? (
+            <div className="feed-older feed-older-err" role="alert" data-testid="feed-older-error">
+              <span>更早的对话没载入</span>
+              <button type="button" className="feed-older-retry" onClick={retryOlder}>重试</button>
+            </div>
+          ) : olderBanner !== 'hidden' ? (
+            <div className="feed-older">
+              <button type="button" className="daysep feed-older-btn" onClick={retryOlder} data-testid="feed-older-btn">
+                {olderBanner === 'more-capped' ? '继续载入更早的对话' : '载入更早的对话'}
+              </button>
+            </div>
           ) : null}
           {(hold ? NO_ROWS : feedRows).map((row: FeedRow, ri: number, list: FeedRow[]) => {
             const ts: number | null = row.at;
@@ -789,7 +859,9 @@ export const Conversation: React.FC<{
 
             // 分支 1：单条动作行
             if (row.kind === 'act') {
-              return (
+              const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return (
                 <React.Fragment key={row.key}>
                   {daySep}
                   {line}
@@ -815,7 +887,9 @@ export const Conversation: React.FC<{
 
             // 分支 2：动态组（相邻 >=2 条非对话动态自动并组，点开原地展开）
             if (row.kind === 'cluster') {
-              return (
+              const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return (
                 <React.Fragment key={row.key}>
                   {daySep}
                   {line}
@@ -849,7 +923,9 @@ export const Conversation: React.FC<{
             const plainStoppedRecall: RecallDraft | null = !readonly && !room && mode !== 'topic' && isManualStoppedTurn(g.agent?.status)
               ? extractRecallFromOwners(g.owner)
               : null;
-            return (
+            const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return (
               <React.Fragment key={row.key}>
                 {daySep}
                 {mode === 'topic' ? (
@@ -869,7 +945,7 @@ export const Conversation: React.FC<{
                       ));
                     })() : undefined}
                     hideBody={!!g.agent && stopWords(g.agent)}
-                    onEditResend={topicStoppedRecall ? () => restoreRecallToComposer(topicStoppedRecall) : undefined}
+                    onEditResend={topicStoppedRecall ? () => fillRecallToComposer(topicStoppedRecall, { warnFiles: true }) : undefined}
                     topicKey={topicKey}
                     liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
                     replyRef={g.agent ? replyMap.get(g.agent.key) : undefined}
@@ -900,14 +976,16 @@ export const Conversation: React.FC<{
                       const roomStoppedRecall: RecallDraft | null = !readonly && sameRoomTopic && isManualStoppedTurn(ag.status)
                         ? extractRecallFromOwners(g.owner)
                         : null;
-                      return (
+                      const olderBanner = olderBannerState({ loaded, canEarlier, hold, fetchingOlder, olderError, autoCapped });
+
+  return (
                         <AgentTurn
                           turn={ag}
                           hl={isHlMatch(hl, rt)}
                           who={sp.name}
                           avatar={faceEl(sp)}
                           onQuote={quoteFn(rt)}
-                          onEditResend={roomStoppedRecall ? () => restoreRecallToComposer(roomStoppedRecall) : undefined}
+                          onEditResend={roomStoppedRecall ? () => fillRecallToComposer(roomStoppedRecall, { warnFiles: true }) : undefined}
                           roomKey={rt.key}
                           brief
                           replyRef={replyMap.get(ag.key)}
@@ -935,7 +1013,7 @@ export const Conversation: React.FC<{
                     agent={g.agent}
                     hl={hl?.seq ?? null}
                     who={who}
-                    onEditResend={plainStoppedRecall ? () => restoreRecallToComposer(plainStoppedRecall) : undefined}
+                    onEditResend={plainStoppedRecall ? () => fillRecallToComposer(plainStoppedRecall, { warnFiles: true }) : undefined}
                     autoReport={row.autoReport}
                     opNotes={recentOps.length ? recentOps : undefined}
                     lastOwnerKey={lastOwnerKey}
@@ -944,7 +1022,7 @@ export const Conversation: React.FC<{
               </React.Fragment>
             );
           })}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} onRestore={readonly ? undefined : restorePendingToComposer} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}

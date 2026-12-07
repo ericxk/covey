@@ -109,40 +109,90 @@ test('图片缓存池：引用计数保护仍在显示的图不被容量淘汰�
   });
 
   // 同时请求 3 张：并发上限 2，第 3 张排队不立刻发请求
-  const p1 = pool.acquire('a:thumb', 'a');
-  const p2 = pool.acquire('b:thumb', 'b');
-  const p3 = pool.acquire('c:thumb', 'c');
+  const l1 = pool.acquire('a:thumb', 'a');
+  const l2 = pool.acquire('b:thumb', 'b');
+  const l3 = pool.acquire('c:thumb', 'c');
   assert.deepEqual(started, ['a', 'b'], '并发上限为 2，第 3 张先排队');
   assert.equal(pool.stats().queued, 1);
 
   // c 还在排队时组件卸载：直接取消排队，不发多余请求
-  pool.release('c:thumb');
-  const r3 = await p3;
+  l3.release();
+  const r3 = await l3.promise;
   assert.equal(r3.got, 'failed');
   assert.equal(pool.stats().queued, 0);
 
   // a、b 加载成功并仍挂载在 DOM（refs === 1）
   gates.get('a')({ got: { url: 'blob:a' } });
   gates.get('b')({ got: { url: 'blob:b' } });
-  assert.deepEqual((await p1).got, { url: 'blob:a' });
-  assert.deepEqual((await p2).got, { url: 'blob:b' });
+  assert.deepEqual((await l1.promise).got, { url: 'blob:a' });
+  assert.deepEqual((await l2.promise).got, { url: 'blob:b' });
   await new Promise((r) => setTimeout(r, 0));
 
   // 再加载第 3 张 d，超过 limit=2，但 a 和 b 都在显示中（refs=1），绝不能吊销它们
-  const p4 = pool.acquire('d:thumb', 'd');
+  const l4 = pool.acquire('d:thumb', 'd');
   gates.get('d')({ got: { url: 'blob:d' } });
-  assert.deepEqual((await p4).got, { url: 'blob:d' });
+  assert.deepEqual((await l4.promise).got, { url: 'blob:d' });
   assert.deepEqual(revoked, [], '所有在显图片都受引用计数保护，不吊销');
 
-  // 重新命中 a（LRU 移到尾部）后释放 a 与 b：a 还在最后，先释放 a（refs=0）时池里只有 a 闲置会清掉 a；
-  // 先释放 a 和 b：先把 b 放成闲置并命中 a，应该淘汰更旧的 b 而保住刚命中的 a
-  await pool.acquire('a:thumb', 'a');
-  pool.release('a:thumb'); // refs: 2 -> 1（a 已移到 LRU 尾部）
-  pool.release('b:thumb'); // refs: 1 -> 0（b 在队头且闲置，超限时先淘汰 b）
+  // 重新命中 a（LRU 移到尾部）后释放多余租约与 b：淘汰队头且闲置的 b，保住刚命中的 a
+  const l1b = pool.acquire('a:thumb', 'a');
+  await l1b.promise;
+  l1b.release(); // refs: 2 -> 1（a 已移到 LRU 尾部）
+  l2.release(); // refs: 1 -> 0（b 在队头且闲置，超限时先淘汰 b）
   assert.deepEqual(revoked, ['blob:b'], '卸载到 refs=0 且超限时淘汰最久未用的 b，保留刚命中的 a');
   assert.equal(pool.stats().size, 2);
 
-  // 破图失效：立即清理并吊销损坏的 blob 地址
+  // 单持有者卸载后失效或直接失效：旧租约释放后才吊销损坏的 blob 地址
   pool.invalidate('a:thumb', 'blob:a');
-  assert.ok(revoked.includes('blob:a'));
+  assert.equal(revoked.includes('blob:a'), false, '仍有持有者未释放时不提前吊销旧地址');
+  l1.release();
+  assert.ok(revoked.includes('blob:a'), '最后一个旧持有者释放后才真正吊销旧地址');
+});
+
+test('图片缓存池多持有者破图恢复：失效只脱离旧条目，绝不扣错新条目引用计数或误吊销新图', async () => {
+  const revoked = [];
+  let seq = 0;
+  const pool = createImagePool({
+    limit: 2,
+    maxConcurrent: 2,
+    fetchImage: async (id) => {
+      seq += 1;
+      return { got: { url: `blob:${id}:${seq}` } };
+    },
+    revoke: (u) => revoked.push(u),
+  });
+
+  // A 和 B 共同持有同一张图的第 1 份链接
+  const leaseA = pool.acquire('x:thumb', 'x');
+  const leaseB = pool.acquire('x:thumb', 'x');
+  assert.deepEqual((await leaseA.promise).got, { url: 'blob:x:1' });
+  assert.deepEqual((await leaseB.promise).got, { url: 'blob:x:1' });
+
+  // B 报告 blob:x:1 破图并重拉拿到 blob:x:2，同时释放旧租约 B
+  pool.invalidate('x:thumb', 'blob:x:1');
+  leaseB.release();
+  assert.deepEqual(revoked, [], 'A 仍在使用旧条目，此时不吊销 blob:x:1');
+
+  const leaseB2 = pool.acquire('x:thumb', 'x');
+  assert.deepEqual((await leaseB2.promise).got, { url: 'blob:x:2' });
+
+  // A 后来卸载，只应释放自己持有的旧条目并吊销 blob:x:1，不能影响 B2 正在展示的 blob:x:2
+  leaseA.release();
+  assert.deepEqual(revoked, ['blob:x:1'], '旧条目归零后仅吊销 blob:x:1');
+
+  // 即使后续新图超容量触发淘汰，blob:x:2 的引用计数仍为 1，绝不会被淘汰吊销
+  const other1 = pool.acquire('y:thumb', 'y');
+  const other2 = pool.acquire('z:thumb', 'z');
+  await other1.promise;
+  await other2.promise;
+  other1.release();
+  other2.release();
+  assert.equal(revoked.includes('blob:x:2'), false, 'B2 仍在显示中的 blob:x:2 不得被误吊销');
+
+  // 对已经切换为 blob:x:2 的 key 误传过期 badUrl（blob:x:1）时，直接忽略不破坏新条目
+  pool.invalidate('x:thumb', 'blob:x:1');
+  const leaseC = pool.acquire('x:thumb', 'x');
+  assert.deepEqual((await leaseC.promise).got, { url: 'blob:x:2' }, '过期的 badUrl 不会清掉当前有效条目');
+  leaseC.release();
+  leaseB2.release();
 });

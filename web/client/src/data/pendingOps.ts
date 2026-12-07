@@ -16,6 +16,7 @@ import {
   type QuestionView,
   type QueuedJobView,
   type RoomResponse,
+  type SayQuote,
   type SnapshotProject,
   type SnapshotResponse,
   type SnapshotTopic,
@@ -67,6 +68,12 @@ export interface Pending {
   phase: 'sending' | 'sent' | 'failed';
   error?: string;
   delivery?: 'steer' | 'queue';
+  targetTopicKey?: string;
+  room?: boolean;
+  to?: string[];
+  integrator?: string;
+  quote?: SayQuote;
+  rawText?: string;
   files?: PendingFile[];
   reuseImages?: string[];
   awaitingConfirm?: boolean;
@@ -81,6 +88,10 @@ export type PendingIntent =
       targetJobId?: string;
       room?: boolean;
       targetTopicKey?: string;
+      to?: string[];
+      integrator?: string;
+      quote?: SayQuote;
+      rawText?: string;
       files?: PendingFile[];
       reuseImages?: string[];
     }
@@ -245,6 +256,19 @@ export function buildIntentFromOutbox(
       const reuseImages: string[] = Array.isArray(p.reuse_images)
         ? p.reuse_images.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().toLowerCase())
         : [];
+      const to: string[] = Array.isArray(p.to)
+        ? p.to.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim())
+        : [];
+      const integrator: string | undefined = typeof p.integrator === 'string' && p.integrator.trim() ? p.integrator.trim() : undefined;
+      const rawQuote = p.quote && typeof p.quote === 'object' ? (p.quote as Record<string, unknown>) : null;
+      const quoteTopic: string = rawQuote && typeof rawQuote.topic_key === 'string' ? rawQuote.topic_key.trim() : '';
+      const quote: SayQuote | undefined = quoteTopic
+        ? {
+            topic_key: quoteTopic,
+            ...(typeof rawQuote?.seq === 'number' && Number.isFinite(rawQuote.seq) && rawQuote.seq > 0 ? { seq: rawQuote.seq } : {}),
+            ...(typeof rawQuote?.collab === 'string' && rawQuote.collab.trim() ? { collab: rawQuote.collab.trim() } : {}),
+          }
+        : undefined;
       return {
         type: 'say',
         text,
@@ -253,6 +277,9 @@ export function buildIntentFromOutbox(
         ...(targetJobId ? { targetJobId } : {}),
         ...(p.room === true ? { room: true } : {}),
         ...(body.topic_key ? { targetTopicKey: body.topic_key } : {}),
+        ...(to.length ? { to } : {}),
+        ...(integrator ? { integrator } : {}),
+        ...(quote ? { quote } : {}),
         ...(ctx?.files?.length ? { files: ctx.files } : {}),
         ...(reuseImages.length ? { reuseImages } : {}),
       };
@@ -332,6 +359,9 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
         ...(it.delivery ? { delivery: it.delivery } : {}),
         ...(it.targetJobId ? { target_job_id: it.targetJobId } : {}),
         ...(it.room ? { room: true } : {}),
+        ...(it.to?.length ? { to: [...it.to] } : {}),
+        ...(it.integrator ? { integrator: it.integrator } : {}),
+        ...(it.quote ? { quote: { ...it.quote } } : {}),
         ...(it.reuseImages?.length ? { reuse_images: it.reuseImages } : {}),
       };
       break;
@@ -748,6 +778,12 @@ export function opToPending(op: PendingOp): Pending {
     phase,
     ...(op.error ? { error: op.error } : op.phase === 'failed' && op.message ? { error: op.message } : {}),
     ...(intent?.delivery ? { delivery: intent.delivery } : {}),
+    ...(intent?.targetTopicKey || op.topicKey ? { targetTopicKey: intent?.targetTopicKey || op.topicKey } : {}),
+    ...(intent?.room !== undefined ? { room: intent.room } : {}),
+    ...(intent?.to?.length ? { to: intent.to } : {}),
+    ...(intent?.integrator ? { integrator: intent.integrator } : {}),
+    ...(intent?.quote ? { quote: intent.quote } : {}),
+    ...(intent?.rawText ? { rawText: intent.rawText } : {}),
     ...(intent?.files?.length ? { files: intent.files } : {}),
     ...(intent?.reuseImages?.length ? { reuseImages: intent.reuseImages } : {}),
     ...(op.phase === 'awaiting_confirm' ? { awaitingConfirm: true } : {}),

@@ -226,7 +226,7 @@ export function validateWebShare(input: {
   return { ok: true, turnsCount, bytes, error: '' };
 }
 
-/** 已选轮次的稳定内容指纹：快照轮询重建数组引用但所选内容未变时，不触发长图重绘 */
+/** 已选轮次的稳定内容指纹：快照轮询重建数组引用或选中运行中轮次流式变化时，不反复触发长图重绘 */
 export function roundSelectionSignature(rounds: ShareRound[]): string {
   return rounds
     .map((r) => {
@@ -234,7 +234,11 @@ export function roundSelectionSignature(rounds: ShareRound[]): string {
         .map((o) => `${o.key}:${o.body.length}:${o.body.slice(0, 24)}:${o.body.slice(-24)}:${(o.images ?? []).map((im) => im.id).join(',')}`)
         .join(';');
       const a = r.agent;
-      const aSig = a ? `${a.key}:${a.body.length}:${a.body.slice(0, 24)}:${a.body.slice(-24)}:${(a.images ?? []).map((im) => im.id).join(',')}` : '';
+      const aSig = !a
+        ? ''
+        : a.status === 'running'
+          ? `${a.key}:running`
+          : `${a.key}:${a.status}:${a.body.length}:${a.body.slice(0, 24)}:${a.body.slice(-24)}:${(a.images ?? []).map((im) => im.id).join(',')}`;
       return `${r.key}|${r.who}|${oSig}|${aSig}`;
     })
     .join('\n');

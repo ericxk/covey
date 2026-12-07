@@ -284,6 +284,7 @@ export function restoreDraftAttachments(
     files?: readonly { id?: string; name: string; mime: string; size?: number; src?: string }[];
     reuseImages?: readonly string[];
     localSrcs?: readonly string[];
+    localSrcById?: Readonly<Record<string, string>>;
   },
 ): number {
   const incomingFiles = opts.files ?? [];
@@ -322,13 +323,14 @@ export function restoreDraftAttachments(
     }
 
     const localSrcs = opts.localSrcs ?? [];
+    const localSrcById = opts.localSrcById ?? {};
     incomingReuse.forEach((rawId: string, idx: number) => {
       if (next.length >= UPLOAD_MAX_FILES) return;
       const id: string = rawId.trim().toLowerCase();
       if (!REUSE_ID_RE.test(id) || existingReuseIds.has(id)) return;
       existingReuseIds.add(id);
       const key: string = `restored-r-${id.slice(0, 12)}-${now.toString(36)}`;
-      const preview: string | undefined = localSrcs[idx] || localImage(id)?.src;
+      const preview: string | undefined = localSrcById[id] || localImage(id)?.src || localSrcs[idx];
       next.push({
         key,
         name: incomingReuse.length > 1 ? `原图 ${idx + 1}` : '原图',

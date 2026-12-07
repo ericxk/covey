@@ -168,11 +168,13 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
       ? early.phase
       : basePhase;
   const error: string | undefined = existing?.error ?? early?.error ?? p.error;
+  const resolvedTarget: string = p.targetTopicKey || targetTopicKey || existing?.topicKey || key;
+  const resolvedRoom: boolean = p.room !== undefined ? p.room : Boolean(room);
   pendingOps.upsert({
     opId: p.id,
     kind: 'say',
     outboxKind: 'say',
-    topicKey: targetTopicKey || existing?.topicKey || key,
+    topicKey: resolvedTarget,
     viewKey: key,
     phase,
     message: existing?.message ?? '',
@@ -187,8 +189,12 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
       baseSeq: p.baseSeq,
       ...(p.delivery ? { delivery: p.delivery } : {}),
       ...(targetJobId ? { targetJobId } : existing?.intent.type === 'say' && existing.intent.targetJobId ? { targetJobId: existing.intent.targetJobId } : {}),
-      ...(room ? { room: true } : {}),
-      targetTopicKey: targetTopicKey || key,
+      ...(resolvedRoom ? { room: true } : {}),
+      targetTopicKey: resolvedTarget,
+      ...(p.to?.length ? { to: [...p.to] } : {}),
+      ...(p.integrator ? { integrator: p.integrator } : {}),
+      ...(p.quote ? { quote: { ...p.quote } } : {}),
+      ...(p.rawText ? { rawText: p.rawText } : {}),
       ...(p.files?.length ? { files: p.files } : {}),
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
     },

@@ -322,7 +322,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
   }
   for (const p of snap?.projects ?? []) {
     if (!p.lead_topic_key || !p.started_at) continue;
-    if (!hasOlder) {
+    if (!hasOlder || (earliestAt !== null && p.started_at >= earliestAt)) {
       out.push(synth(`pj-in-${p.key}`, p.lead_topic_key, p.started_at, 'project', `专项「${p.title}」建好了，${leadName(p.title)}加入`));
     }
     const gone: string | undefined = GONE_PROJECT[p.status];

@@ -297,7 +297,7 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
   // 停止：统一收拢到 pendingOps（同一帧防连点、只对点的时候在跑的任务锁着、15 秒到点放开、超时显示等 Covey 确认）
   const conv = read('cv/useConvStop.ts');
   assert.match(conv, /useTopicOverlayOps\(topicKey\)/u);
-  assert.match(conv, /if \(stopClicked\.current\) return;/u);
+  assert.match(conv, /if \(stopClicked\.current\) return null;/u);
   assert.match(conv, /\(!stopJob \|\| stopJob === liveJob\)/u);
   assert.match(conv, /STOP_DONE_HOLD_MS - \(Date\.now\(\) - at\)/u);
   assert.match(conv, /awaitingConfirm \? AWAITING_CONFIRM_WORD : STOPPING_WORD/u);

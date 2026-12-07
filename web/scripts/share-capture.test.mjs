@@ -31,6 +31,7 @@ import {
   MAX_CANVAS_DIM,
   MAX_CANVAS_PIXELS,
   longImageCanvasBudget,
+  renderLongImage,
 } from '../client/src/cv/longImage.ts';
 import {
   MAX_FEISHU_DOC_BYTES,
@@ -345,6 +346,110 @@ test('长图 2x 画布像素上限与分享发前校验：守住 iOS 16M 像素�
   assert.equal(roundSelectionSignature(r1), roundSelectionSignature(r1Clone), '克隆新数组引用不改变内容指纹');
   r1Clone[0].owner[0].body = '改了正文';
   assert.notEqual(roundSelectionSignature(r1), roundSelectionSignature(r1Clone));
+
+  // 运行中的回复正在流式输出时不频繁触发签名抖动，等回复结束后再更新指纹
+  const running1 = [{ key: 'k2', seq: 2, who: 'Covey', owner: [], agent: { key: 'a1', seq: 2, role: 'agent', status: 'running', body: '第一句' } }];
+  const running2 = [{ key: 'k2', seq: 2, who: 'Covey', owner: [], agent: { key: 'a1', seq: 2, role: 'agent', status: 'running', body: '第一句加上很多流式输出内容' } }];
+  const finished = [{ key: 'k2', seq: 2, who: 'Covey', owner: [], agent: { key: 'a1', seq: 2, role: 'agent', status: 'done', body: '最终定稿' } }];
+  assert.equal(roundSelectionSignature(running1), roundSelectionSignature(running2), '运行中回复流式变化不反复触发长图重绘');
+  assert.notEqual(roundSelectionSignature(running2), roundSelectionSignature(finished), '回复结束后立即刷新长图指纹');
+});
+
+test('长图导出后清空所有画布释放内存：2x 成功、2x 失败降级 1x 与彻底失败都归零画布尺寸', async () => {
+  const prevDoc = globalThis.document;
+  const makeMockCtx = () => ({
+    fillStyle: '',
+    strokeStyle: '',
+    lineWidth: 0,
+    font: '',
+    textBaseline: '',
+    scale: () => {},
+    save: () => {},
+    restore: () => {},
+    clip: () => {},
+    beginPath: () => {},
+    moveTo: () => {},
+    lineTo: () => {},
+    arcTo: () => {},
+    arc: () => {},
+    quadraticCurveTo: () => {},
+    closePath: () => {},
+    fill: () => {},
+    stroke: () => {},
+    fillRect: () => {},
+    fillText: () => {},
+    drawImage: () => {},
+    measureText: (s) => ({ width: String(s).length * 8 }),
+  });
+
+  const runWithPolicy = async (toBlobPolicy) => {
+    const created = [];
+    const seenAtToBlob = [];
+    globalThis.document = {
+      createElement: (tag) => {
+        if (tag !== 'canvas') throw new Error(`unexpected tag ${tag}`);
+        const c = {
+          width: 0,
+          height: 0,
+          getContext: () => makeMockCtx(),
+          toBlob: (cb) => {
+            seenAtToBlob.push({ w: c.width, h: c.height });
+            const idx = seenAtToBlob.length - 1;
+            const blob = toBlobPolicy(idx);
+            setTimeout(() => cb(blob), 0);
+          },
+        };
+        created.push(c);
+        return c;
+      },
+    };
+    const input = {
+      title: '测试长图',
+      subtitle: '对话记录',
+      theme: 'light',
+      turns: [{ role: 'agent', who: 'Covey', body: '一行测试正文' }],
+    };
+    try {
+      const out = await renderLongImage(input, { width: 420 });
+      return { ok: true, out, created, seenAtToBlob };
+    } catch (err) {
+      return { ok: false, err, created, seenAtToBlob };
+    }
+  };
+
+  try {
+    // 1. 2x 直接成功：toBlob 期间画布尺寸有效，完成后测量画布与绘制画布均归零
+    const r2x = await runWithPolicy(() => new Blob(['png'], { type: 'image/png' }));
+    assert.equal(r2x.ok, true, String(r2x.err ?? ''));
+    assert.equal(r2x.seenAtToBlob.length, 1);
+    assert.ok(r2x.seenAtToBlob[0].w > 0 && r2x.seenAtToBlob[0].h > 0, 'toBlob 执行时尚未清空画布');
+    assert.ok(r2x.created.length >= 2);
+    for (const c of r2x.created) {
+      assert.equal(c.width, 0, '导出后画布 width 必须归零');
+      assert.equal(c.height, 0, '导出后画布 height 必须归零');
+    }
+
+    // 2. 2x 导出返回 null 自动降级 1x 成功：2x 画布、1x 画布与测量画布全部归零
+    const rFallback = await runWithPolicy((idx) => (idx === 0 ? null : new Blob(['png1x'], { type: 'image/png' })));
+    assert.equal(rFallback.ok, true);
+    assert.equal(rFallback.seenAtToBlob.length, 2);
+    assert.equal(rFallback.seenAtToBlob[0].w, 840);
+    assert.equal(rFallback.seenAtToBlob[1].w, 420);
+    for (const c of rFallback.created) {
+      assert.equal(c.width, 0);
+      assert.equal(c.height, 0);
+    }
+
+    // 3. 2x 和 1x 都失败抛错：所有画布依然在 finally 里归零释放
+    const rFail = await runWithPolicy(() => null);
+    assert.equal(rFail.ok, false);
+    for (const c of rFail.created) {
+      assert.equal(c.width, 0);
+      assert.equal(c.height, 0);
+    }
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });
 
 test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与 inert，防抖/竞态保护与统一 HScroll', () => {

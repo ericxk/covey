@@ -12,7 +12,20 @@ import * as N from '../client/src/lib/navIntent.ts';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from '../client/src/cv/mention.ts';
 import { Lru } from '../client/src/lib/lru.ts';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '../client/src/lib/compactSnap.ts';
-import { enterHold, hasDeepLink, hasOpenAsk, isTopicPath, locateAction, pickQuestion, topicKeyOf } from '../client/src/cv/topicSlot.ts';
+import {
+  computeFeedStart,
+  enterHold,
+  hasDeepLink,
+  hasOpenAsk,
+  isLocateTerminal,
+  isTopicPath,
+  locateAction,
+  olderBannerState,
+  pickQuestion,
+  shouldAutoLoadOlder,
+  topicKeyOf,
+  willWindowExpandStart,
+} from '../client/src/cv/topicSlot.ts';
 
 const SRC = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(SRC, rel), 'utf8');
@@ -466,10 +479,59 @@ test('T1120 F1：有开着的题、地址带 ?seq=/?turn=/?collab= 时不进 hol
   // 两个定位 effect 都在 hold 时返回、依赖里有 hold（改用 useLayoutEffect 配合折叠动态组同帧展开后直接滚动）
   const conv = convAll();
   assert.match(conv, /if \(wantSeq === null \|\| hold \|\| !loaded\) return;/u);
-  assert.match(conv, /\}, \[wantSeq, targetSeq, loaded, turns, roomTurns, location\.key, jump, start, hold, seqId\]\);/u);
+  assert.match(conv, /\}, \[wantSeq, targetSeq, loaded, turns, roomTurns, location\.key, jump, start, hold, seqId, locateFetchTick\]\);/u);
   assert.match(conv, /if \(!focusCollab \|\| hold \|\| !loaded\) return;/u);
   assert.match(conv, /\}, \[focusCollab, loaded, groups, location\.key, start, hold\]\);/u);
   assert.match(read('cv/TopicPage.tsx'), /const holdNow: boolean = enterHold\(asking, loc\.search\);/u);
+});
+
+test('翻历史防卡死（#7–#9）：未读线钉住起点不记无用 grow、?seq= 找不到不阻塞续载、JSX onScroll 不丢监听且常驻轻量手动按钮', () => {
+  // #7：手机大厅 20 组、未读线在第 5 组，首帧 win=4 -> 扩到 8，start 前后都是 3，绝不能记 grow 卡死自动续载
+  assert.equal(computeFeedStart(20, 4, 5), 3);
+  assert.equal(computeFeedStart(20, 8, 5), 3);
+  assert.equal(willWindowExpandStart(20, 4, 8, 5), false, '未读线钉住 start 不变时不得记录 grow');
+  assert.equal(willWindowExpandStart(60, 8, 24, 20), false, '电脑大厅未读较多时同样不得记录 grow');
+  assert.equal(willWindowExpandStart(20, 4, 8, -1), true, '无未读线且 start 从 16 扩到 12 时需记录 grow 防跳滚');
+  assert.equal(willWindowExpandStart(6, 4, 8, 1), false, 'start 已经为 0 时无需记录 grow');
+
+  // #8：?seq= 定位不到（locateAction 返回 none）为终态，不再阻塞顶部自动续载
+  const missingAct = locateAction({ hold: false, loaded: true, found: false, groupIndex: -1, start: 0, canFetchOlder: false });
+  assert.equal(missingAct, 'none');
+  assert.equal(isLocateTerminal(missingAct), true);
+  assert.equal(isLocateTerminal('scroll'), true);
+  for (const pendingAct of ['wait', 'expand', 'reveal', 'fetch']) {
+    assert.equal(isLocateTerminal(pendingAct), false, `${pendingAct} 仍在定位中`);
+  }
+  assert.equal(
+    shouldAutoLoadOlder({
+      paneActive: true,
+      hold: false,
+      loaded: true,
+      restored: true,
+      canEarlier: true,
+      fetchingOlder: false,
+      olderError: false,
+      scrollTop: 80,
+      clientHeight: 720,
+      autoChain: 0,
+      hasPendingJump: !isLocateTerminal(missingAct),
+    }),
+    true,
+    '定位不到标记终态后自动续载必须恢复放行',
+  );
+
+  // 顶部兜底按钮：有更早对话且未加载中时，始终提供轻量「载入更早的对话」手动入口
+  assert.equal(olderBannerState({ loaded: true, canEarlier: true, hold: false, fetchingOlder: false, olderError: false, autoCapped: false }), 'more');
+  assert.equal(olderBannerState({ loaded: true, canEarlier: true, hold: false, fetchingOlder: false, olderError: false, autoCapped: true }), 'more-capped');
+  assert.equal(olderBannerState({ loaded: true, canEarlier: true, hold: false, fetchingOlder: true, olderError: false, autoCapped: false }), 'loading');
+  assert.equal(olderBannerState({ loaded: true, canEarlier: true, hold: false, fetchingOlder: false, olderError: true, autoCapped: false }), 'error');
+  assert.equal(olderBannerState({ loaded: true, canEarlier: false, hold: false, fetchingOlder: false, olderError: false, autoCapped: false }), 'hidden');
+
+  // #9：滚动监听走 React JSX onScroll 回调，首屏失败点重试重挂 .feed 不丢监听
+  const fw = read('cv/useFeedWindow.ts');
+  assert.doesNotMatch(fw, /addEventListener\('scroll'/u, '不再手绑易因 .feed 重挂失效的原生 scroll 监听');
+  assert.match(read('cv/Conversation.tsx'), /onFeedScroll\(\);/u);
+  assert.match(read('cv/Conversation.tsx'), /data-testid="feed-older-btn"/u);
 });
 
 test('T1120 F4：hold 帧问题卡先用快照里开着的题；平时轮次到了用轮次里的；没到用快照里的', () => {

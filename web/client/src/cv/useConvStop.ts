@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { OutboxView, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
-import { useSendOutbox, useTopicOverlayOps } from './sendOp';
-import { errorText } from './format';
+import { sendOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { isRunningTurn } from './lib';
 import { AWAITING_CONFIRM_WORD, opWords, STOPPING_WORD } from './opWords';
 import { buildStopPayload, computeStoppingState, runningTargetJobId } from './queuedState';
@@ -27,8 +27,8 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
   topic: SnapshotTopic | undefined;
   /** 可选覆盖：专项负责人对话优先从自身轮次算出正在运行的任务号 */
   targetJobId?: string;
-}): { stop: () => void; stopping: boolean; stopLabel: string; stopTitle: string } {
-  const stopSend = useSendOutbox();
+}): { stop: () => Promise<OpResult | null>; stopping: boolean; stopLabel: string; stopTitle: string } {
+  const qc = useQueryClient();
   const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   // 同一帧连点防重
   const stopClicked = useRef<string>('');
@@ -69,24 +69,24 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
     return () => window.clearTimeout(timer);
   }, [activeStop]);
 
-  const stop = (): void => {
-    if (stopClicked.current) return;
+  const stop = async (): Promise<OpResult | null> => {
+    if (stopClicked.current) return null;
     const id: string = newOpId();
     const job: string = liveJob;
     stopClicked.current = id;
     const release = (): void => {
       if (stopClicked.current === id) stopClicked.current = '';
     };
-    stopSend.mutate(
+    const res: OpResult = await sendOp(
       { op_id: id, kind: 'stop', topic_key: topicKey, payload: { ...buildStopPayload(!!room?.lead, job) } },
-      {
-        onSuccess: () => release(),
-        onError: (e: Error) => {
-          release();
-          toast.error(opWords('unsent', errorText(e)));
-        },
-      },
+      qc,
+      release,
     );
+    release();
+    if (res.phase === 'unsent') {
+      toast.error(opWords('unsent', res.message));
+    }
+    return res;
   };
 
   const turnStopping: boolean = turns.some((t: TurnView) => isRunningTurn(t) && !!t.stopping);

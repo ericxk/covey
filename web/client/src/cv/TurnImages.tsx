@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { ChevronLeft, ChevronRight, ExternalLink, ImageOff, RotateCw, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
 import type { TurnImage } from '@shared/api.interface';
-import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, type ImageFetchResult } from './imageGot';
+import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, type ImageFetchResult, type ImageLease } from './imageGot';
 import { useBackgroundInert } from './bgInert';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
@@ -35,31 +35,39 @@ const pool = createImagePool<[string, Size]>({
 });
 
 /** 一张图的 blob: 地址、“再试一次”和解码出错时清缓存重拉；`on` 为 false 时先不取（还没滚到眼前）。
- *  挂载期间持有缓存引用，绝不被容量上限吊销；卸载后归还引用并由缓存池按 LRU 回收。 */
+ *  挂载期间持有绑定具体缓存条目的租约句柄，绝不被容量上限或同 key 破图失效误伤；卸载后归还对应条目引用。 */
 function useImage(id: string | undefined, v: Size, on = true): [Got | null, () => void, () => void] {
   const [got, setGot] = useState<Got | null>(null);
   const [round, setRound] = useState<number>(0);
+  const curUrlRef = useRef<string | undefined>(undefined);
   useEffect(() => {
-    if (!id || !on) return undefined;
+    if (!id || !on) {
+      curUrlRef.current = undefined;
+      return undefined;
+    }
     const key = `${id}:${v}`;
     let live = true;
-    let held = false;
+    let lease: ImageLease | null = null;
     let tries = 0;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const drop = (): void => {
-      if (!held) return;
-      held = false;
-      pool.release(key);
+      if (!lease) return;
+      const cur: ImageLease = lease;
+      lease = null;
+      cur.release();
     };
+    curUrlRef.current = undefined;
     setGot(null);
     const go = (): void => {
       drop();
-      held = true;
-      void pool.acquire(key, id, v).then((res: ImageFetchResult) => {
-        if (!live) {
-          drop();
+      const nextLease: ImageLease = pool.acquire(key, id, v);
+      lease = nextLease;
+      void nextLease.promise.then((res: ImageFetchResult) => {
+        if (!live || lease !== nextLease) {
+          nextLease.release();
           return;
         }
+        curUrlRef.current = typeof res.got === 'object' ? res.got.url : undefined;
         setGot(res.got);
         if (notLoaded(res.got)) {
           drop();
@@ -81,7 +89,7 @@ function useImage(id: string | undefined, v: Size, on = true): [Got | null, () =
   const again = useCallback((): void => setRound((r: number) => r + 1), []);
   const onBroken = useCallback((): void => {
     if (!id) return;
-    pool.invalidate(`${id}:${v}`);
+    pool.invalidate(`${id}:${v}`, curUrlRef.current);
     setRound((r: number) => r + 1);
   }, [id, v]);
   return [id ? got : 'gone', again, onBroken];

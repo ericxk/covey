@@ -72,6 +72,41 @@ export const AUTO_LOAD_TOP_PX = 280;
 /** 单次停在顶部区内最多连续自动续载次数，防止连续多页被折成极短内容时无限连拉 */
 export const AUTO_CHAIN_MAX = 3;
 
+/** 计算对话末屏窗口的起始下标：未读分界线存在时至少保留其上方 2 组 */
+export function computeFeedStart(groupsLen: number, win: number, lineIdx: number): number {
+  return Math.max(0, Math.min(groupsLen - win, lineIdx >= 0 ? lineIdx - 2 : Infinity));
+}
+
+/** 判断首帧把窗口扩到 targetWin 时，起始下标是否真会往前推；不变时不得记录 grow 锚点，避免永久锁死自动续载 */
+export function willWindowExpandStart(groupsLen: number, currentWin: number, targetWin: number, lineIdx: number): boolean {
+  const curStart: number = computeFeedStart(groupsLen, currentWin, lineIdx);
+  if (curStart <= 0) return false;
+  const nextStart: number = computeFeedStart(groupsLen, Math.max(currentWin, targetWin), lineIdx);
+  return nextStart < curStart;
+}
+
+/** 深链定位动作是否为终态（已滚到目标或确认找不到目标）：终态不再阻塞顶部自动续载 */
+export function isLocateTerminal(act: LocateAction): boolean {
+  return act === 'scroll' || act === 'none';
+}
+
+export type OlderBannerKind = 'hidden' | 'loading' | 'error' | 'more-capped' | 'more';
+
+/** 对话顶部「载入更早的对话」提示区状态：只要还有更早历史且未加载中，始终提供轻量手动文字按钮作兜底入口 */
+export function olderBannerState(p: {
+  loaded: boolean;
+  canEarlier: boolean;
+  hold: boolean;
+  fetchingOlder: boolean;
+  olderError: boolean;
+  autoCapped: boolean;
+}): OlderBannerKind {
+  if (!p.loaded || !p.canEarlier || p.hold) return 'hidden';
+  if (p.fetchingOlder) return 'loading';
+  if (p.olderError) return 'error';
+  return p.autoCapped ? 'more-capped' : 'more';
+}
+
 export function shouldAutoLoadOlder(p: {
   paneActive: boolean;
   hold: boolean;

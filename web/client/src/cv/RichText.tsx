@@ -7,104 +7,24 @@ import StarterKit from '@tiptap/starter-kit';
 import { Markdown } from '@tiptap/markdown';
 import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
+import { toast } from 'sonner';
 import type { SayDelivery } from '@shared/api.interface';
 import { enterAction } from './composerText';
-import { looksLikeMarkdown, parseMarkdownTablePreview, prepareCjkMarkdown, stripSentinelFromTiptapDoc } from './markdownCjk';
+import {
+  CJK_INPUT_PATTERNS,
+  looksLikeMarkdown,
+  parseMarkdownTablePreview,
+  prepareCjkMarkdown,
+  stripSentinelFromTiptapDoc,
+  tidyMarkdown,
+} from './markdownCjk';
 import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
 import { isMentionListInteracting } from './mentionEnv';
 import './editor-base.css';
 
-/** 空段落在 Markdown 里是一串空行：代码块外连着的空行并成一个，结尾的空行去掉；同时清理词中下划线多余转义与非代码区被实体化的 > < &（发出去、存草稿都用这份） */
-export function tidyMarkdown(md: string): string {
-  const cleanPlainChunk = (chunk: string, lineStart: boolean): string => {
-    let s: string = chunk.replace(/(?<=[\p{L}\p{N}])\\_(?=[\p{L}\p{N}])/gu, '_');
-    // 保留行首字面 &gt;（避免非引用行的 > 在往返时误变引用块），其余 > < & 还原为原文（&amp; 最后还原以保字面 &gt; 无损）
-    if (lineStart && /^\s*&gt;(?=\s|$)/u.test(s)) {
-      s = s.replace(/^(\s*&gt;)([\s\S]*)$/u, (_m: string, head: string, tail: string) => head + tail.replace(/&gt;/gu, '>'));
-    } else {
-      s = s.replace(/&gt;/gu, '>');
-    }
-    return s.replace(/&lt;/gu, '<').replace(/&amp;/gu, '&');
-  };
-  const cleanLine = (raw: string): string => {
-    let out = '';
-    let i = 0;
-    let atLineStart = true;
-    const n: number = raw.length;
-    while (i < n) {
-      const tick: number = raw.indexOf('`', i);
-      if (tick < 0) {
-        out += cleanPlainChunk(raw.slice(i), atLineStart);
-        break;
-      }
-      if (tick > i) {
-        out += cleanPlainChunk(raw.slice(i, tick), atLineStart);
-        atLineStart = false;
-      }
-      let j: number = tick;
-      while (j < n && raw[j] === '`') j += 1;
-      const len: number = j - tick;
-      let k: number = j;
-      let closed = -1;
-      while (k < n) {
-        if (raw[k] === '`') {
-          let m: number = k;
-          while (m < n && raw[m] === '`') m += 1;
-          if (m - k === len) {
-            closed = m;
-            break;
-          }
-          k = m;
-        } else {
-          k += 1;
-        }
-      }
-      if (closed >= 0) {
-        out += raw.slice(tick, closed);
-        i = closed;
-      } else {
-        out += cleanPlainChunk(raw.slice(tick, j), atLineStart);
-        i = j;
-      }
-      atLineStart = false;
-    }
-    return out;
-  };
-  const out: string[] = [];
-  let fenceChar = '';
-  let fenceLen = 0;
-  let blank = 0;
-  for (const raw of md.split('\n')) {
-    if (!fenceChar) {
-      const openM: RegExpExecArray | null = /^ {0,3}(`{3,}|~{3,})/u.exec(raw);
-      if (openM) {
-        fenceChar = openM[1][0];
-        fenceLen = openM[1].length;
-        blank = 0;
-        out.push(raw);
-        continue;
-      }
-    } else {
-      out.push(raw);
-      const closeRe = new RegExp(`^ {0,3}${fenceChar}{${fenceLen},}\\s*$`, 'u');
-      if (closeRe.test(raw)) {
-        fenceChar = '';
-        fenceLen = 0;
-      }
-      blank = 0;
-      continue;
-    }
-    const line: string = cleanLine(raw);
-    if (!line.trim()) {
-      blank += 1;
-      if (blank > 1) continue;
-    } else blank = 0;
-    out.push(line);
-  }
-  return out.join('\n').replace(/\s+$/u, '');
-}
+export { tidyMarkdown };
 
 /** 输入框的编辑区要给外面的：聚焦、拿到会滚动的那层（量高度用） */
 export interface EditHandle {
@@ -174,29 +94,21 @@ const CjkMarkdown = Markdown.extend({
   },
 });
 
-/** 补齐中文直接紧邻的实时 Markdown 输入规则（无需前置空格），以及无序列表内输入 `[ ] ` / `[x] ` 自动转为勾选清单 */
-const CjkMarkdownInput = Extension.create({
+/** 补齐紧贴中文或中文标点时的实时 Markdown 输入规则，以及无序列表内输入 `[ ] ` / `[x] ` 自动转为勾选清单 */
+export const CjkMarkdownInput = Extension.create({
   name: 'cjkMarkdownInput',
   priority: 120,
   addInputRules() {
     const rules: InputRule[] = [];
     const { bold, italic, strike } = this.editor.schema.marks;
     if (bold) {
-      rules.push(
-        markInputRule({ find: /(?<=^|[^*])(\*\*(?!\s)([^*]+?(?<!\s))\*\*)$/u, type: bold }),
-        markInputRule({ find: /(?<=^|[^A-Za-z0-9_])(__(?!\s)([^_]+?(?<!\s))__)$/u, type: bold }),
-      );
+      rules.push(markInputRule({ find: CJK_INPUT_PATTERNS.bold, type: bold }));
     }
     if (italic) {
-      rules.push(
-        markInputRule({ find: /(?<=^|[^*])(\*(?!\s)([^*]+?(?<!\s))\*)$/u, type: italic }),
-        markInputRule({ find: /(?<=^|[^A-Za-z0-9_])(_(?!\s)([^_]+?(?<!\s))_)$/u, type: italic }),
-      );
+      rules.push(markInputRule({ find: CJK_INPUT_PATTERNS.italic, type: italic }));
     }
     if (strike) {
-      rules.push(
-        markInputRule({ find: /(?<=^|[^~])(~~(?!\s)([^~]+?(?<!\s))~~)$/u, type: strike }),
-      );
+      rules.push(markInputRule({ find: CJK_INPUT_PATTERNS.strike, type: strike }));
     }
     rules.push(
       new InputRule({
@@ -257,7 +169,7 @@ const CjkMarkdownInput = Extension.create({
 });
 
 /** 保留 GFM 表格块：富文本编辑区展示清爽表格预览，切回源码或发送时原样输出原始 Markdown 表格，避免被清空 */
-const MarkdownTable = Node.create({
+export const MarkdownTable = Node.create({
   name: 'markdownTable',
   group: 'block',
   atom: true,
@@ -344,6 +256,8 @@ export const RichText = forwardRef<
   const hint = useRef<string>(placeholder);
   hint.current = placeholder;
   const focused = useRef<boolean>(false);
+  /** 最近一次按 Cmd/Ctrl+Shift+V 的截止时间戳：命中时跳过 Markdown 解析，按纯文本粘贴 */
+  const plainPasteUntil = useRef<number>(0);
   const compTimers = useRef<number[]>([]);
   const clearCompTimers = (): void => {
     for (const id of compTimers.current) window.clearTimeout(id);
@@ -414,6 +328,9 @@ export const RichText = forwardRef<
       },
       handleKeyDown: (view, e: KeyboardEvent): boolean => {
         if (replayed.has(e)) return false;
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+          plainPasteUntil.current = Date.now() + 500;
+        }
         if (!e.isComposing && e.keyCode !== 229 && cb.current.onKey?.(e)) return true;
         const act = enterAction(e, cb.current.sendOnEnter, cb.current.modQueue);
         if (act === 'send' || act === 'queue') {
@@ -432,13 +349,17 @@ export const RichText = forwardRef<
         }
         return false;
       },
-      handlePaste: (_view, e: ClipboardEvent): boolean => {
+      handlePaste: (view, e: ClipboardEvent): boolean => {
         const files: File[] = Array.from(e.clipboardData?.files ?? []);
         if (files.length) {
           e.preventDefault();
           cb.current.onFiles(files);
           return true;
         }
+        const shiftPaste: boolean = Boolean((view as unknown as { input?: { shiftKey?: boolean } }).input?.shiftKey)
+          || Date.now() <= plainPasteUntil.current;
+        plainPasteUntil.current = 0;
+        if (shiftPaste) return false;
         const html: string = e.clipboardData?.getData('text/html') ?? '';
         const plain: string = e.clipboardData?.getData('text/plain') ?? '';
         const ed: Editor | null = edRef.current;
@@ -449,7 +370,8 @@ export const RichText = forwardRef<
         const blocks: JSONContent[] = Array.isArray(parsed.content) ? parsed.content : [];
         if (!blocks.length) return false;
         e.preventDefault();
-        if (ed.isEmpty) {
+        const wasEmptyBefore: boolean = ed.isEmpty;
+        if (wasEmptyBefore) {
           ed.commands.setContent(parsed);
           ed.commands.focus('end');
         } else if (blocks.length === 1 && blocks[0]?.type === 'paragraph' && Array.isArray(blocks[0].content)) {
@@ -457,6 +379,36 @@ export const RichText = forwardRef<
         } else {
           ed.commands.insertContent(blocks);
         }
+        const pastedDoc: PmNode = ed.state.doc;
+        toast.message('已按 Markdown 格式粘贴', {
+          duration: 4500,
+          action: {
+            label: '改为纯文本',
+            onClick: () => {
+              const curEd: Editor | null = edRef.current;
+              if (!curEd || curEd.isDestroyed) return;
+              if (curEd.state.doc !== pastedDoc) {
+                toast.message('内容已继续编辑，可用撤销键退回或按 ⌘⇧V 纯文本粘贴');
+                return;
+              }
+              const plainParas: JSONContent[] = plain.replace(/\r\n?/gu, '\n').split('\n').map((line: string) => ({
+                type: 'paragraph',
+                ...(line ? { content: [{ type: 'text', text: line }] } : {}),
+              }));
+              if (wasEmptyBefore) {
+                curEd.commands.setContent({ type: 'doc', content: plainParas });
+                curEd.commands.focus('end');
+              } else {
+                curEd.commands.undo();
+                if (plainParas.length === 1 && plainParas[0].content) {
+                  curEd.commands.insertContent(plainParas[0].content);
+                } else {
+                  curEd.commands.insertContent(plainParas);
+                }
+              }
+            },
+          },
+        });
         return true;
       },
       handleDrop: (_view, e: DragEvent): boolean => {

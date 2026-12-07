@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TurnView } from '@shared/api.interface';
 import type { QueryClient } from '@tanstack/react-query';
 import type { Location } from 'react-router-dom';
@@ -8,7 +8,16 @@ import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
 import * as F from './scrollFollow';
 import * as U from './unread';
 import { resolveRoomSeqTarget, type RoomTurn } from './room';
-import { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, locateAction, shouldAutoLoadOlder, type LocateAction } from './topicSlot';
+import {
+  AUTO_CHAIN_MAX,
+  AUTO_LOAD_TOP_PX,
+  computeFeedStart,
+  isLocateTerminal,
+  locateAction,
+  shouldAutoLoadOlder,
+  willWindowExpandStart,
+  type LocateAction,
+} from './topicSlot';
 import type { Group } from './collab';
 
 
@@ -83,11 +92,16 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   });
   // 大厅第一次进来停在未读分界线上：分界线所在的那组要在窗口里
   const lineIdx: number = hall && anchor ? groups.findIndex((g: Group) => g.agent?.key === (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? '')) : -1;
-  const start: number = Math.max(0, Math.min(groups.length - win, lineIdx >= 0 ? lineIdx - 2 : Infinity));
+  const start: number = computeFeedStart(groups.length, win, lineIdx);
   const shown: Group[] = useMemo(() => (start ? groups.slice(start) : groups), [groups, start]);
   const canEarlier: boolean = start > 0 || older;
   /** 往上挂一段时记下离底部多远，挂上以后放回去（内容只在上面长，眼前的不动） */
   const grow = useRef<number | null>(null);
+  const growTimer = useRef<number>(0);
+  const winRef = useRef<number>(win);
+  winRef.current = win;
+  const lineIdxRef = useRef<number>(lineIdx);
+  lineIdxRef.current = lineIdx;
   const startRef = useRef<number>(start);
   startRef.current = start;
   const groupsLenRef = useRef<number>(groups.length);
@@ -101,21 +115,52 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const olderErrorRef = useRef<boolean>(false);
   const autoChainRef = useRef<number>(0);
 
+  const clearGrow = useCallback((): void => {
+    grow.current = null;
+    if (growTimer.current) {
+      window.clearTimeout(growTimer.current);
+      growTimer.current = 0;
+    }
+  }, []);
+
+  const armGrow = useCallback((dist: number, withSafetyTimeout = true): void => {
+    grow.current = dist;
+    if (growTimer.current) {
+      window.clearTimeout(growTimer.current);
+      growTimer.current = 0;
+    }
+    if (withSafetyTimeout) {
+      growTimer.current = window.setTimeout(() => {
+        growTimer.current = 0;
+        if (!fetchingOlderRef.current) grow.current = null;
+      }, 600);
+    }
+  }, []);
+
+  useEffect(() => clearGrow, [clearGrow]);
+
   useEffect(() => {
     setOlderError(false);
     olderErrorRef.current = false;
     setAutoCapped(false);
     autoChainRef.current = 0;
-  }, [topicKey]);
+    clearGrow();
+  }, [topicKey, clearGrow]);
 
-  // 第一帧轻绘，画完下一帧桌面扩到 24 组、手机扩到 8 组（记过窗口的话题照记下的画）；已有内容在屏时先记离底距离防跳滚
+  // 第一帧轻绘，画完下一帧桌面扩到 24 组、手机扩到 8 组（记过窗口的话题照记下的画）；
+  // 只有扩窗后起始下标真会往前推才记录离底距离，避免未读分界线钉住 start 时残留用不掉的 grow 锁死自动续载
   useEffect(() => {
     if (saved !== undefined) return undefined;
     const id: number = window.requestAnimationFrame(() => {
       const el: HTMLDivElement | null = box.current;
       const target: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
-      if (el && startRef.current > 0 && el.scrollHeight > 0 && !el.closest('.kp-off')) {
-        grow.current = el.scrollHeight - el.scrollTop;
+      if (
+        el
+        && el.scrollHeight > 0
+        && !el.closest('.kp-off')
+        && willWindowExpandStart(groupsLenRef.current, winRef.current, target, lineIdxRef.current)
+      ) {
+        armGrow(el.scrollHeight - el.scrollTop);
       }
       setWinState((w: number) => Math.max(w, target));
     });
@@ -134,7 +179,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
     if (start > 0) {
       // 内容马上在上面长出来：记下离底多远，画完放回去；窗口至少要越过现在的起点（未读分界线钉住的起点也算）
-      if (el) grow.current = el.scrollHeight - el.scrollTop;
+      if (el) armGrow(el.scrollHeight - el.scrollTop);
       if (!manual) autoChainRef.current += 1;
       setWin((w: number) => Math.max(w, groupsLenRef.current - start) + step);
       return;
@@ -145,8 +190,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     olderErrorRef.current = false;
     setOlderError(false);
     if (!manual) autoChainRef.current += 1;
-    // 在异步请求发出去之前先记离底距离，用户等待期间若继续滚由 scroll 监听实时刷新，确保回填当帧即稳稳锚定
-    if (el) grow.current = el.scrollHeight - el.scrollTop;
+    // 在异步请求发出去之前先记离底距离，用户等待期间若继续滚由 onFeedScroll 实时刷新，确保回填当帧即稳稳锚定
+    if (el) armGrow(el.scrollHeight - el.scrollTop, false);
     const req: Promise<OlderLoadStatus> = room
       ? loadOlderRoom(qc, roomProject, undefined, { limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE })
       : loadOlderTurns(qc, topicKey, undefined, { limit: desktop ? TURNS_PAGE : TURNS_PAGE_PHONE });
@@ -154,21 +199,21 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       if (status === 'error') {
         olderErrorRef.current = true;
         setOlderError(true);
-        grow.current = null;
+        clearGrow();
         return;
       }
       if (status === 'loaded') {
         const e: HTMLDivElement | null = box.current;
-        if (e) grow.current = e.scrollHeight - e.scrollTop;
+        if (e) armGrow(e.scrollHeight - e.scrollTop);
         setWin((w: number) => Math.max(w, groupsLenRef.current - startRef.current) + step);
       }
     }).finally(() => {
       fetchingOlderRef.current = false;
       setFetchingOlder(false);
       // 没长出来（取空了、失败了）就别留着，免得以后哪次重排时拽一下
-      window.setTimeout(() => {
-        if (!fetchingOlderRef.current) grow.current = null;
-      }, 600);
+      if (grow.current !== null) {
+        armGrow(grow.current, true);
+      }
     });
   };
   const retryOlder = (): void => earlier(true);
@@ -187,8 +232,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     if (!el || grow.current === null) return;
     el.scrollTop = Math.max(0, el.scrollHeight - grow.current);
     fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
-    grow.current = null;
-  }, [firstShown]);
+    clearGrow();
+  }, [firstShown, clearGrow]);
 
   // 刻度导航（JumpRail）点的跳转：和链接里的 ?seq= 走同一条路（展开那一轮、滚过去、闪一下），不改地址；换了地址就以地址为准
   const [jump, setJump] = useState<{ seq: number; topicKey?: string; id: number; at: string } | null>(null);
@@ -220,6 +265,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     : null;
   const doneFor = useRef<string>('');
   const roomFetchedFor = useRef<string>('');
+  const locateFetchingFor = useRef<string>('');
+  const [locateFetchTick, setLocateFetchTick] = useState<number>(0);
   const hlTimer = useRef<number | null>(null);
   const hasPendingJumpRef = useRef<boolean>(false);
   hasPendingJumpRef.current = wantSeq !== null && doneFor.current !== seqId;
@@ -257,36 +304,30 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
   };
 
-  // 监听滚动距离顶部约 280px 内自动续载，去掉容易卡死的 1.5 秒 userAt 硬门控；异步加载期间实时刷新离底距离防跳滚
-  useEffect(() => {
-    if (!paneActive) return undefined;
+  // 由 .feed 的 JSX onScroll 直接触发：首次取数失败点重试重挂 .feed 时自动跟随新节点，绝不丢滚动监听
+  const onFeedScroll = useCallback((): void => {
     const root: HTMLDivElement | null = box.current;
-    if (!root) return undefined;
-    const onScroll = (): void => {
-      if (!paneActiveRef.current || root.closest('.kp-off')) return;
-      if (fetchingOlderRef.current) {
-        grow.current = root.scrollHeight - root.scrollTop;
-        return;
+    if (!root || !paneActiveRef.current || root.closest('.kp-off')) return;
+    if (fetchingOlderRef.current) {
+      grow.current = root.scrollHeight - root.scrollTop;
+      return;
+    }
+    if (root.scrollTop > AUTO_LOAD_TOP_PX) {
+      if (autoChainRef.current > 0) {
+        autoChainRef.current = 0;
+        setAutoCapped(false);
       }
-      if (root.scrollTop > AUTO_LOAD_TOP_PX) {
-        if (autoChainRef.current > 0) {
-          autoChainRef.current = 0;
-          setAutoCapped(false);
-        }
-        return;
-      }
-      checkAutoLoadRef.current();
-    };
-    root.addEventListener('scroll', onScroll, { passive: true });
-    return () => root.removeEventListener('scroll', onScroll);
-  }, [box, paneActive, topicKey]);
+      return;
+    }
+    checkAutoLoadRef.current();
+  }, [box]);
 
   // 内容撑不满一屏或一页回填后仍处于顶部触发区时，下一帧自动补续（受 AUTO_CHAIN_MAX 护栏保护）
   useEffect(() => {
     if (hold || !loaded || !canEarlier || fetchingOlder || olderError || !paneActive) return undefined;
     const id: number = window.requestAnimationFrame(() => checkAutoLoadRef.current());
     return () => window.cancelAnimationFrame(id);
-  }, [hold, loaded, canEarlier, fetchingOlder, olderError, firstShown, groups.length, paneActive]);
+  }, [hold, loaded, canEarlier, fetchingOlder, olderError, firstShown, groups.length, paneActive, doneSeqId]);
   useEffect(() => () => {
     if (hlTimer.current !== null) window.clearTimeout(hlTimer.current);
   }, []);
@@ -301,20 +342,39 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     const gi: number = el || targetSeq === null ? -1 : groups.findIndex((g: Group) => g.owner.some(matchTurn) || (!!g.agent && matchTurn(g.agent)));
     const canFetchRoom: boolean = !!room && wantRawRoomSeq && older && !!roomTurns.length && roomFetchedFor.current !== id
       && !resolved?.loaded;
-    const canFetchTopic: boolean = !room && older && !!turns.length && wantSeq < turns[0].seq;
+    const canFetchTopic: boolean = !room && older && !!turns.length && wantSeq < turns[0].seq && locateFetchingFor.current !== id;
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: canFetchTopic || canFetchRoom });
-    if (act === 'expand') setWin(groups.length - gi + 2);
-    // 取到以后 turns/roomTurns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
-    else if (act === 'fetch') {
-      if (room) {
-        roomFetchedFor.current = id;
-        void loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: resolved?.fetchSeq ?? wantSeq });
-      } else {
-        void loadOlderTurns(qc, topicKey, wantSeq);
-      }
+    if (act === 'expand') {
+      setWin(groups.length - gi + 2);
+      return;
     }
-    if (act !== 'scroll' || !el || targetSeq === null) return;
+    // 取到以后 turns/roomTurns 变了，这个 effect 再跑一次：那时它在更早的组里，按上一行把窗口放到它
+    if (act === 'fetch') {
+      if (locateFetchingFor.current === id) return;
+      locateFetchingFor.current = id;
+      const req: Promise<OlderLoadStatus> = room
+        ? (() => {
+            roomFetchedFor.current = id;
+            return loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: resolved?.fetchSeq ?? wantSeq });
+          })()
+        : loadOlderTurns(qc, topicKey, wantSeq);
+      void req.finally(() => {
+        if (locateFetchingFor.current === id) locateFetchingFor.current = '';
+        setLocateFetchTick((n: number) => n + 1);
+      });
+      return;
+    }
+    if (act === 'none') {
+      // 补拉还在路上时先等请求落定；确认找不到目标后立即记完成并放行顶部自动续载
+      if (locateFetchingFor.current === id) return;
+      doneFor.current = id;
+      hasPendingJumpRef.current = false;
+      setDoneSeqId(id);
+      return;
+    }
+    if (!isLocateTerminal(act) || !el || targetSeq === null) return;
     doneFor.current = id;
+    hasPendingJumpRef.current = false;
     setDoneSeqId(id);
     // 长的一轮居中会把开头滚出去（看着像被上面的概览卡盖住）：比半屏高就从开头露出来
     const feed: Element | null | undefined = box.current;
@@ -329,7 +389,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       setHl(null);
     }, 3000);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [wantSeq, targetSeq, loaded, turns, roomTurns, location.key, jump, start, hold, seqId]);
+  }, [wantSeq, targetSeq, loaded, turns, roomTurns, location.key, jump, start, hold, seqId, locateFetchTick]);
 
   // 链接里的 ?collab=：滚到那次协作的往返（或回执），先展开所在动态组与协作块，再在同一提交后滚过去
   const focusCollab: string | null = new URLSearchParams(location.search).get('collab');
@@ -342,7 +402,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     const el: Element | null | undefined = box.current?.querySelector(`[data-collab="${CSS.escape(focusCollab)}"]`);
     const gi: number = el ? -1 : groups.findIndex((g: Group) => (g.agent as RoomTurn | null)?.ref === focusCollab);
     const act: LocateAction = locateAction({ hold, loaded, found: !!el, groupIndex: gi, start, canFetchOlder: false });
-    if (act === 'expand') setWin(groups.length - gi + 2);
+    if (act === 'expand') {
+      setWin(groups.length - gi + 2);
+      return;
+    }
+    if (act === 'none') {
+      collabFor.current = id;
+      return;
+    }
     if (act !== 'scroll' || !el) return;
     collabFor.current = id;
     el.scrollIntoView({ block: 'center' });
@@ -350,5 +417,5 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     syncLatest();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusCollab, loaded, groups, location.key, start, hold]);
-  return { start, shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget };
+  return { start, shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll };
 }
