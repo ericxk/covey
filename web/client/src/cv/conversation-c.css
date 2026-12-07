@@ -309,6 +309,165 @@
     font-size: 12px;
     margin-left: 4px;
   }
+
+  /* 失败气泡一键恢复操作区（按新一轮发送 / 放回输入框 / 关闭） */
+  .cv .feed .um.is-failed {
+    border-color: color-mix(in srgb, var(--fail) 36%, var(--line));
+  }
+  .cv .feed .um.is-failed > .tm {
+    flex: 1 0 100%;
+    margin-left: 0;
+    margin-top: 6px;
+    padding-top: 6px;
+    border-top: 1px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px 8px;
+    text-align: left;
+  }
+  .cv .um-fail-acts {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-left: auto;
+  }
+  .cv .um-fail-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--line2);
+    border-radius: 6px;
+    background: var(--s1);
+    color: var(--t1);
+    font: 12px/1 var(--font);
+    cursor: pointer;
+    flex: none;
+  }
+  .cv .um-fail-btn:hover {
+    background: var(--hover);
+    border-color: var(--a1);
+  }
+  .cv .um-fail-btn.pri {
+    border-color: color-mix(in srgb, var(--a1) 45%, var(--line2));
+    color: var(--accent-t);
+    background: var(--accent-bg);
+  }
+  .cv .um-fail-btn.pri:hover {
+    border-color: var(--a1);
+  }
+  .cv .um-fail-btn svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+  .cv .um-fail-x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--t3);
+    font: 15px/1 var(--font);
+    cursor: pointer;
+    flex: none;
+  }
+  .cv .um-fail-x:hover {
+    color: var(--t1);
+    background: var(--hover);
+  }
+
+  /* 已停止空轮次瘦身单行：收拢模板正文，克制灰字展示 + 右侧编辑重发 */
+  .cv .conv .feed .msg.msg-stopped-slim,
+  .cv .conv.conv-room .feed .msg.msg-stopped-slim,
+  .cv.light .conv.conv-room .feed .msg.msg-stopped-slim {
+    margin: 4px 0 12px;
+    padding: 2px 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .cv .stopped-slim-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px 8px;
+    min-height: 26px;
+    font-size: 12px;
+    color: var(--t3);
+  }
+  .cv .stopped-slim-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 2px 6px 2px 2px;
+    border: 0;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--t3);
+    font: 12px/1.4 var(--font);
+    cursor: pointer;
+  }
+  .cv .stopped-slim-toggle:hover {
+    color: var(--t1);
+    background: var(--hover);
+  }
+  .cv .stopped-slim-toggle svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+  .cv .stopped-slim-text {
+    color: var(--t3);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .cv .stopped-slim-time {
+    color: var(--t3);
+    font-size: 11px;
+    opacity: 0.85;
+  }
+  .cv .stopped-resend {
+    margin-left: auto;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: transparent;
+    color: var(--t2);
+    font: 12px/1 var(--font);
+    cursor: pointer;
+    flex: none;
+  }
+  .cv .stopped-resend:hover {
+    color: var(--t1);
+    border-color: var(--line2);
+    background: var(--hover);
+  }
+  .cv .stopped-resend svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+  .cv .stopped-foot {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 6px;
+    font-size: 12px;
+  }
 }
 
 @layer desktop {

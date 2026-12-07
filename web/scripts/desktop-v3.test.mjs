@@ -125,7 +125,7 @@ test('管家页与看板原地展开负责人实时过程卡（不重建 DOM）�
   assert.match(wf, /const revealExpandedSmooth = useCallback/u);
 });
 
-test('运行态输入对称、仅排队引擎排队语义、负责人零 @、活跃优先 @ 弹窗与已结专项只读重开', () => {
+test('运行态输入对称、插话引擎排队入口恢复、负责人零 @、活跃优先 @ 弹窗与已结专项只读重开', () => {
   const comp = read('cv/Composer.tsx');
   assert.match(comp, /data-testid="desktop-composer-dock"/u);
   assert.match(comp, /is-subtle/u);
@@ -133,8 +133,8 @@ test('运行态输入对称、仅排队引擎排队语义、负责人零 @、活
   assert.doesNotMatch(comp, /className="stopb[^"]*"[\s\S]{0,160}<span>停掉<\/span>/u);
 
   const conv = read('cv/Conversation.tsx');
-  assert.match(conv, /const canQueueAction: boolean = false;/u);
-  assert.match(conv, /const canQueueDelivery: boolean = canQueueSend && \(autoQueue \|\| queuedNow \|\| queuedJobs\.length > 0\);/u);
+  assert.match(conv, /const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;/u);
+  assert.match(conv, /const canQueueDelivery: boolean = canQueueSend && \(running \|\| stopping \|\| queuedNow \|\| queuedJobs\.length > 0\);/u);
 
   const route = read('cv/useConvRoute.tsx');
   assert.match(route, /onTrigger: canPick\s*\?/u);

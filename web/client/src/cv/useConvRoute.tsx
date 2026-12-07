@@ -173,7 +173,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   });
   useEffect(() => () => clearMentionEnv(paneId), [paneId]);
   const isDirectHere = (p: Plan): boolean => p.chip === '' && (!p.topicKey || p.topicKey === topicKey);
-  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery): boolean => {
+  const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery, reuseImages: string[] = []): boolean => {
     // 正文里的胶囊记号发出去是纯文字 @T586、@管家：模型读得到谁做什么
     const value: string = plainMentions(raw);
     // 名单读最新的（planRef）：输入框发之前刚把编辑器里的字交出来（RichText flush → onText），这一帧的 picks 可能还是旧的
@@ -193,15 +193,15 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     const directTargetJob: string | undefined = effectiveDelivery !== 'queue' && !butler && isDirectHere(curPlan) ? targetJobId : undefined;
     // 话题页没点人也没引用：和原来一样，就是对这个话题说
     if (!room && !cur.picks.length && !cur.quote) {
-      say(value, maxSeq, files, effectiveDelivery, directTargetJob);
+      say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages);
       return true;
     }
-    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery, directTargetJob);
+    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery, directTargetJob, reuseImages);
     const body: string = typeof payload.text === 'string' ? payload.text : '';
     const target: string | null = curPlan.topicKey;
-    if (!target || (!body && !files.length)) return false;
+    if (!target || (!body && !files.length && !reuseImages.length)) return false;
     const id: string = newOpId();
-    const files0: PendingFile[] = files.map((f: SayFile) => ({ name: f.name, mime: f.mime, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
+    const files0: PendingFile[] = files.map((f: SayFile) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
     const at: number = Date.now();
     const base: number = maxSeq;
     // 先发请求、下一个任务再画气泡和清掉点名（T1081，同停止按钮）：点击里直接改状态，大厅整段重画排在请求前面
@@ -212,7 +212,16 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     afterSend(() => {
       addPending(
         topicKey,
-        { id, text: body, at, baseSeq: base, phase: 'sending', ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}), ...(files0.length ? { files: files0 } : {}) },
+        {
+          id,
+          text: body,
+          at,
+          baseSeq: base,
+          phase: 'sending',
+          ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}),
+          ...(files0.length ? { files: files0 } : {}),
+          ...(reuseImages.length ? { reuseImages } : {}),
+        },
         target,
         !!room,
         directTargetJob || undefined,
@@ -300,5 +309,5 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       setSel({ x, y: Math.max(r.top - 6, 40), turn: t, text: words });
     }, 0);
   };
-  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: isDirectHere(sayPlan) };
+  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: isDirectHere(sayPlan), hasMentionTrigger: Boolean(trigger) };
 }

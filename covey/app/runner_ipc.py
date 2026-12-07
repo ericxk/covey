@@ -429,7 +429,10 @@ def take_inbox(gateway, app, job, ctx, directory: Path) -> None:
                 if app.runtime.jobs.find(job.job_id) is not job:
                     raise SteerRefused("当前任务已结束，补充没有发出")
                 control = job.backend_control
-                if app.steering.steer_stage(job) == "paused":
+                stage = app.steering.steer_stage(job)
+                if stage == "ended":
+                    raise SteerRefused("当前任务正在停止或已结束，补充没有发出")
+                if stage == "paused":
                     raise SteerRefused("当前任务正在等待回答问题，请先回答")
                 try:
                     if control is None:

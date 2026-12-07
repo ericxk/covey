@@ -1266,7 +1266,7 @@ class HallBriefTest(unittest.TestCase):
         room = (self.WEB_CV / "Conversation.tsx").read_text(encoding="utf-8")
         self.assertEqual(room.count("                          brief\n"), 1)  # The room's AgentTurn alone.
         self.assertIn("replyRefs(", room)
-        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} />",
+        self.assertIn("<AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} />",
                       (self.WEB_CV / "chatTurn.tsx").read_text(encoding="utf-8"))  # A topic's page (ChatRound) never passes brief.
 
 class RoleRulesPageTest(unittest.TestCase):

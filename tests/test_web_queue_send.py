@@ -349,6 +349,70 @@ class WebQueueSendOpsTest(WebCase):
         self.assertIn("已经结束", self.web.acks[-1]["message"])
         self.assertEqual(self.app.queued, [])
 
+    def test_say_delivery_queue_while_stopping_enqueues_with_reuse_images_without_error(self):
+        self.topic(status="running", lines=(("user", "原问题"),))
+        stopping_job = make_live_job(4, "om_stop", started=True)
+        stopping_job.cancel_event.set()
+        self.jobs[TOPIC] = [stopping_job]
+
+        img_id = "0123456789abcdef0123456789abcdef"
+        src = self.state / "topics" / TOPIC / "incoming_media" / "shot.png"
+        src.parent.mkdir(parents=True, exist_ok=True)
+        src.write_bytes(b"\x89PNG\r\n\x1a\nfake-png")
+        write_json(self.state / "web" / "images.json", {
+            "files": {str(src): [src.stat().st_size, int(src.stat().st_mtime), img_id]},
+        })
+
+        # Stopping job has cancel_event set; delivery="queue" skips steer & target_job_id guard and enqueues next turn cleanly.
+        self.web.op("say", 1, "op-stop-q1", TOPIC, text="停完马上按新要求重跑", delivery="queue",
+                    target_job_id="4", reuse_images=[img_id])
+        self.assertEqual(self.sync.inbox_once(), 1)
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.app.steered, [])
+        self.assertEqual(len(self.app.queued), 1)
+        self.assertIn("停完马上按新要求重跑", self.app.queued[0][2])
+        self.assertIn("web-reuse-", self.app.queued[0][2])
+
+    def test_runner_ipc_steer_refuses_when_job_cancel_event_is_set(self):
+        from covey.app import runner_ipc
+
+        with tempfile.TemporaryDirectory() as tmp:
+            run_dir = Path(tmp)
+            ctx = dataclasses.replace(codex_context(Path(tmp), "app-server"), topic_id=TOPIC)
+            job = BridgeReplyJob(
+                job_id=9, user_text="原任务", chat_id=CHAT, message_id="om_run9",
+                timeout=60, topic_id=TOPIC,
+            )
+            job.execution_started = True
+            job.cancel_event.set()
+            steered = []
+            held = []
+            job.backend_control = SimpleNamespace(steer=lambda text, eid: steered.append((text, eid)))
+            app = SimpleNamespace(
+                harness=SimpleNamespace(context=ctx),
+                runtime=SimpleNamespace(jobs=SimpleNamespace(find=lambda jid: job if jid == 9 else None)),
+                steering=SimpleNamespace(
+                    steer_stage=job_stage,
+                    hold_steer=lambda *a, **k: held.append(a),
+                    note_latest_request=lambda *a, **k: None,
+                ),
+            )
+            gateway = SimpleNamespace(runtime=SimpleNamespace(log=lambda _m: None))
+            inbox = run_dir / runner_ipc.INBOX
+            inbox.mkdir(parents=True, exist_ok=True)
+            write_json(inbox / "001-req.json", {
+                "id": "req-stop-race",
+                "kind": "steer",
+                "text": "迟到的补充",
+                "event_id": "evt-1",
+            })
+            runner_ipc.take_inbox(gateway, app, job, ctx, run_dir)
+            ack_data = read_json(run_dir / runner_ipc.ACKS / "req-stop-race.json")
+            self.assertEqual(ack_data.get("ok"), False)
+            self.assertEqual(ack_data.get("refused"), True)
+            self.assertEqual(steered, [])
+            self.assertEqual(held, [])
+
 
 class TaskControlsQueuedOnlyTest(unittest.TestCase):
     def _controls(self, job):

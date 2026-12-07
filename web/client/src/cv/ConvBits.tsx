@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Paperclip } from 'lucide-react';
+import { CornerDownLeft, Paperclip, RotateCw } from 'lucide-react';
 import type { OutboxView, QueuedJobView, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
@@ -11,7 +11,7 @@ import { bubbleWords } from './opWords';
 import { progressNote, saidLabel, shownText } from './topicText';
 import { Dot, useTick } from './ui';
 import { oneLine, type Mark } from './jumpMarks';
-import { SentImages, withoutImageLine } from './TurnImages';
+import { SentImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { findEchoedTurn, pendingMessageId, visiblePendingItems } from './queuedState';
 import type { Group } from './collab';
 
@@ -65,16 +65,24 @@ export const ContextMeter: React.FC<{ used: number; limit: number }> = ({ used, 
   );
 };
 
-/** 刚发出的一句话（T765 F3）：发送中时半透明；写进网页库（POST 成功）就画成正式的样子，旁边写“✓ 已发出”；
- * Covey 回执后写它的回执原话（“已开下一轮”“已作为补充交给在做的任务 #…”），没办成写原因，没办成的可以关掉（opWords.ts bubbleWords） */
-const PendingBubble: React.FC<{ p: Pending; row: OutboxView | undefined; onClose: () => void }> = ({ p, row, onClose }) => {
+/** 刚发出的一句话：发送中时半透明；写进网页库就画成正式样子；失败时提供「按新一轮发送」「放回输入框」与关闭 */
+const PendingBubble: React.FC<{
+  p: Pending;
+  row: OutboxView | undefined;
+  onClose: () => void;
+  onResend?: () => void;
+  onRestore?: () => void;
+}> = ({ p, row, onClose, onResend, onRestore }) => {
   const tr = useTrackedOp(p.id);
   const w = bubbleWords(p, row, tr);
   const failed: boolean = w.tone === 'bad';
   const text: string = w.text;
-  const imgs: LocalImage[] = localImagesOf(p.files);
+  const localImgs: LocalImage[] = localImagesOf(p.files);
+  const imgs: DrawnImage[] = localImgs.length
+    ? localImgs
+    : (p.reuseImages ?? []).map((id: string): DrawnImage => ({ id, kind: 'sent' }));
   return (
-    <div className={`um${imgs.length ? ' has-img' : ''}`} style={{ opacity: w.faded ? 0.8 : 1 }}>
+    <div className={`um${imgs.length ? ' has-img' : ''}${failed ? ' is-failed' : ''}`} data-testid={failed ? 'pending-failed-bubble' : undefined} style={{ opacity: w.faded ? 0.8 : 1 }}>
       <div className="um-tx">
         {p.text ? <Md body={p.text} said /> : null}
         {p.files?.some((f: PendingFile) => !f.src) ? (
@@ -88,9 +96,23 @@ const PendingBubble: React.FC<{ p: Pending; row: OutboxView | undefined; onClose
         ) : null}
       </div>
       <span className="tm" role={failed ? 'alert' : undefined} title={w.title || undefined} style={failed ? { color: 'var(--fail)' } : undefined}>
-        {text}
+        <span>{text}</span>
         {failed ? (
-          <button type="button" aria-label="关闭" onClick={onClose} style={{ marginLeft: 6, background: 'none', border: 0, cursor: 'pointer', color: 'inherit' }}>×</button>
+          <span className="um-fail-acts">
+            {onResend ? (
+              <button type="button" className="um-fail-btn pri" onClick={onResend} data-testid="pending-resend-new">
+                <RotateCw aria-hidden="true" />
+                <span>按新一轮发送</span>
+              </button>
+            ) : null}
+            {onRestore ? (
+              <button type="button" className="um-fail-btn" onClick={onRestore} data-testid="pending-restore-draft">
+                <CornerDownLeft aria-hidden="true" />
+                <span>放回输入框</span>
+              </button>
+            ) : null}
+            <button type="button" className="um-fail-x" aria-label="关闭" onClick={onClose}>×</button>
+          </span>
         ) : null}
       </span>
       {imgs.length ? <SentImages images={imgs} /> : null}
@@ -99,10 +121,20 @@ const PendingBubble: React.FC<{ p: Pending; row: OutboxView | undefined; onClose
 };
 
 /**
- * 刚发出的那几句（T1081：单独订阅 pending，不带着整段对话重画）：发话时只有这一块跟着变。认回显（你那一行回来了、大厅里落成 ob-<op_id>、
+ * 刚发出的那几句（单独订阅 pending，不带着整段对话重画）：发话时只有这一块跟着变。认回显（你那一行回来了、大厅里落成 ob-<op_id>、
  * 排进 topic.queued_jobs、回执办好过了 20 秒）就收掉。对话还空着、也没有刚发的，写“还没有对话。”
  */
-export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox: OutboxView[]; loaded: boolean; room: boolean; queueBubbleOn?: boolean; queuedJobs?: readonly QueuedJobView[] }> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs }) {
+export const PendingList: React.FC<{
+  topicKey: string;
+  turns: TurnView[];
+  outbox: OutboxView[];
+  loaded: boolean;
+  room: boolean;
+  queueBubbleOn?: boolean;
+  queuedJobs?: readonly QueuedJobView[];
+  onResend?: (p: Pending) => void;
+  onRestore?: (p: Pending) => void;
+}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs, onResend, onRestore }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
@@ -112,7 +144,7 @@ export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox
       // 补充进在跑的任务时，你那一行排在在跑那一轮前面、占了它原来的 seq（它挪到下一个）：同 seq 的，写下的时刻在发出之后（容两分钟钟差）也算回来了
       const back: TurnView | undefined = findEchoedTurn(p, turns, room);
       const echoed: boolean = !!back;
-      // 你那一行回来了：接着画这里的本地图（T933）。Covey 的图没到时不退回“附件：图片 N 张”，到了也不用再取一遍、不闪
+      // 你那一行回来了：接着画这里的本地图。Covey 的图没到时不退回“附件：图片 N 张”，到了也不用再取一遍、不闪
       if (back) keepLocalImages(back.key, localImagesOf(p.files));
       const inQueue: boolean = !!queuedJobs?.some((j: QueuedJobView) => j.message_id === pendingMessageId(p.id));
       const row: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
@@ -125,7 +157,14 @@ export const PendingList: React.FC<{ topicKey: string; turns: TurnView[]; outbox
     <>
       {loaded && !turns.length && !visiblePending.length && !(queuedJobs?.length) ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}
       {visiblePending.map((p: Pending) => (
-        <PendingBubble key={p.id} p={p} row={outbox.find((o: OutboxView) => o.op_id === p.id)} onClose={() => removePending(topicKey, [p.id])} />
+        <PendingBubble
+          key={p.id}
+          p={p}
+          row={outbox.find((o: OutboxView) => o.op_id === p.id)}
+          onClose={() => removePending(topicKey, [p.id])}
+          onResend={onResend ? () => onResend(p) : undefined}
+          onRestore={onRestore ? () => onRestore(p) : undefined}
+        />
       ))}
     </>
   );

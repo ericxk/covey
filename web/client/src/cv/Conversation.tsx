@@ -3,16 +3,17 @@ import { useLocation } from 'react-router-dom';
 import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, QueuedJobView, QuestionView, SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QueuedJobView, QuestionView, SayDelivery, SayFile, SayPayload, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
 import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, withTurnsConfig } from '../data/feedPage';
 import { seenToken } from '../data/topicSeen';
-import { sendQuiet } from './sendOp';
-import { markSeenSent, getDraft, setDraft } from '@client/src/lib/conv-store';
-import { ageMs, dateDividerLabel, dayKey, loadErrorText } from './format';
+import { sendOp, sendQuiet, useSendOutbox, type OpResult } from './sendOp';
+import { addPending, getDraft, getLocalImages, getPending, markSeenSent, patchPending, removePending, setDraft, type Pending, type PendingFile } from '@client/src/lib/conv-store';
+import { afterSend } from '@client/src/lib/idle';
+import { ageMs, dateDividerLabel, dayKey, errorText, loadErrorText } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
 import { Dot, useTick } from './ui';
 import type { LaunchBox } from './launch';
@@ -24,6 +25,7 @@ import { ctxLimitOk, harnessTitle, queuedWords, steerQueues } from './lib';
 import {
   isFailedTurn,
   isLeadTopic,
+  isManualStoppedTurn,
   isOpenQuestion,
   isOutboxDone,
   isOutboxFailed,
@@ -34,8 +36,18 @@ import {
   selectTopicView,
 } from './topicSelectors';
 import { FailBox, stopWords } from './Timeline';
-import { opLine } from './opWords';
+import { AWAITING_CONFIRM_WORD, opLine, opWords } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
+import { localImage, restoreDraftAttachments } from './attachments';
+import {
+  advanceDoubleEsc,
+  ESC_DOUBLE_WINDOW_MS,
+  extractRecallFromOwners,
+  extractRecallFromRound,
+  mergeRecallIntoDraft,
+  pickUpArrowRecall,
+  type RecallDraft,
+} from './recallState';
 import { askBand } from './topicText';
 import { JumpRail } from './JumpRail';
 import { type Mark } from './jumpMarks';
@@ -157,14 +169,26 @@ export const Conversation: React.FC<{
   const [shareKey, setShareKey] = useState<string | null>(null);
   const [forwardKey, setForwardKey] = useState<string | null>(null);
   const [queueEditing, setQueueEditing] = useState<boolean>(false);
+  const [escArmed, setEscArmed] = useState<boolean>(false);
+  const escLastRef = useRef<number>(0);
+  const escTimerRef = useRef<number>(0);
+  const lastStoppedJobIdRef = useRef<string>('');
   useEffect(() => {
     setQueueEditing(false);
+    setEscArmed(false);
+    escLastRef.current = 0;
+    lastStoppedJobIdRef.current = '';
+    if (escTimerRef.current) {
+      window.clearTimeout(escTimerRef.current);
+      escTimerRef.current = 0;
+    }
   }, [topicKey]);
   const turnActions = useMemo(() => ({
     onShare: (k: string) => setShareKey(k),
     onForward: (k: string) => setForwardKey(k),
   }), []);
   const qc = useQueryClient();
+  const sendOutbox = useSendOutbox();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
   const quoteFns = useRef<WeakMap<RoomTurn, () => void>>(new WeakMap());
   const actRef = useRef<{
@@ -291,10 +315,14 @@ export const Conversation: React.FC<{
     }
     return runningTargetJobId(turns, topicKey);
   }, [room?.lead, tq.data, tq.isPlaceholderData, turns, topicKey]);
-  const steerTargetJobId: string = !butler && !answering && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
+  const queuedNow: boolean = Boolean(topicView?.queued);
+  const stoppable: boolean = running || queuedNow;
+  const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
+  // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字
+  const steerTargetJobId: string = !butler && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
     : '';
-  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue } = useConvRoute({
+  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue, hasMentionTrigger } = useConvRoute({
     room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive,
   });
   const onScroll = (): void => {
@@ -315,10 +343,131 @@ export const Conversation: React.FC<{
     return tv.doing || tv.stuck || tv.waiting;
   };
 
-  const queuedNow: boolean = Boolean(topicView?.queued);
-  const stoppable: boolean = running || queuedNow;
   const now: number = useTick(60000);
-  const { stop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
+  const stop = (): void => {
+    if (liveJobId) lastStoppedJobIdRef.current = liveJobId;
+    rawStop();
+  };
+  const isRecallBlocked = (eventTarget?: EventTarget | null): boolean => {
+    if (hasMentionTrigger || queueEditing || Boolean(shareKey) || Boolean(forwardKey) || Boolean(sel)) return true;
+    if (typeof document === 'undefined') return false;
+    if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper], [data-testid="mention-list"], .lb, .composer.big')) {
+      return true;
+    }
+    const rootEl: HTMLElement | null = paneRoot.current;
+    if (rootEl?.querySelector('[aria-expanded="true"][aria-haspopup="menu"]')) return true;
+    if (eventTarget instanceof Element) {
+      const editable = eventTarget.closest('input, textarea, [contenteditable="true"]');
+      if (editable && (!rootEl || !rootEl.contains(editable))) return true;
+    }
+    return false;
+  };
+  const restoreRecallToComposer = (draft: RecallDraft): void => {
+    if (readonly) return;
+    const cur: string = getDraft(topicKey);
+    const merged: string = mergeRecallIntoDraft(cur, draft.text);
+    if (merged !== cur) {
+      if (input.current) input.current.setValue(merged);
+      else setDraft(topicKey, merged);
+      onText(merged);
+    }
+    const localSrcs: string[] = (draft.ownerTurnKeys ?? [])
+      .flatMap((k: string) => getLocalImages(k).map((img) => img.src))
+      .filter(Boolean);
+    if (draft.files?.length || draft.reuseImages?.length) {
+      restoreDraftAttachments(topicKey, {
+        files: draft.files,
+        reuseImages: draft.reuseImages,
+        localSrcs,
+      });
+    }
+    if (draft.source === 'failed' && draft.pendingId) {
+      removePending(topicKey, [draft.pendingId]);
+    } else if (draft.source === 'queued' && draft.jobId) {
+      if (draft.hasAttachments) {
+        toast.message('已填入文字；原排队消息含附件，请直接在排队气泡点「修改」以保留附件');
+      } else if (topicAllows(topic, 'stop')) {
+        void sendOp(
+          {
+            op_id: newOpId(),
+            kind: 'stop',
+            topic_key: topicKey,
+            payload: { job_id: draft.jobId, ...(room?.lead ? { room: true } : {}) } satisfies StopPayload,
+          },
+          qc,
+        ).then((r: OpResult) => {
+          if (r.phase === 'unsent') toast.error(opWords('unsent', r.message));
+          else if (r.phase === 'failed') toast.error(opWords('failed', r.message));
+          else if (r.phase === 'timeout') toast.message(`${AWAITING_CONFIRM_WORD}：撤回排队请求留在发件箱里，Covey 收到后会处理`);
+        });
+      }
+    }
+    window.requestAnimationFrame(() => input.current?.focus());
+  };
+  const stopAndRecall = (): void => {
+    if (readonly || butler || answering || !running || stopping) return;
+    const recalled: RecallDraft | null = extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey));
+    stop();
+    if (recalled) {
+      restoreRecallToComposer(recalled);
+      toast.message('已停止并将原消息放回输入框');
+    } else {
+      toast.message('已发送停止请求');
+    }
+  };
+  const recallRef = useRef<{ isBlocked: (t?: EventTarget | null) => boolean; stopAndRecall: () => void }>({
+    isBlocked: isRecallBlocked,
+    stopAndRecall,
+  });
+  recallRef.current = { isBlocked: isRecallBlocked, stopAndRecall };
+  useEffect(() => {
+    if (desktop && paneFocused && paneActive && running && !stopping && !readonly && !butler && !answering) return undefined;
+    escLastRef.current = 0;
+    setEscArmed(false);
+    if (escTimerRef.current) {
+      window.clearTimeout(escTimerRef.current);
+      escTimerRef.current = 0;
+    }
+    return undefined;
+  }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
+  useEffect(() => {
+    const canDoubleEsc: boolean = desktop && paneFocused && paneActive && running && !stopping && !readonly && !butler && !answering;
+    if (!canDoubleEsc) return undefined;
+    const onWinKeyDown = (e: KeyboardEvent): void => {
+      if (e.key !== 'Escape' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
+      if (e.isComposing || e.keyCode === 229) return;
+      const blocked: boolean = recallRef.current.isBlocked(e.target);
+      const res = advanceDoubleEsc(escLastRef.current, Date.now(), { paneFocused, active: true, blocked });
+      escLastRef.current = res.nextLastAt;
+      if (res.action === 'ignore') {
+        setEscArmed(false);
+        return;
+      }
+      if (res.action === 'arm') {
+        setEscArmed(true);
+        if (escTimerRef.current) window.clearTimeout(escTimerRef.current);
+        escTimerRef.current = window.setTimeout(() => {
+          escTimerRef.current = 0;
+          if (Date.now() - escLastRef.current >= ESC_DOUBLE_WINDOW_MS) {
+            escLastRef.current = 0;
+            setEscArmed(false);
+          }
+        }, ESC_DOUBLE_WINDOW_MS + 40);
+        return;
+      }
+      e.preventDefault();
+      if (escTimerRef.current) {
+        window.clearTimeout(escTimerRef.current);
+        escTimerRef.current = 0;
+      }
+      setEscArmed(false);
+      recallRef.current.stopAndRecall();
+    };
+    window.addEventListener('keydown', onWinKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onWinKeyDown);
+    };
+  }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
   const leadBusy: boolean = room?.lead
     ? (running || queuedNow)
     : (Boolean(topicView && (topicView.doing || topicView.stuck))
@@ -434,14 +583,94 @@ export const Conversation: React.FC<{
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
   const autoQueue: boolean = !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue && steerQueues(topic, running);
-  const canQueueDelivery: boolean = canQueueSend && (autoQueue || queuedNow || queuedJobs.length > 0);
-  const canQueueAction: boolean = false;
-  const queueBubbleOn: boolean = showQueuedBubbles && (autoQueue || queuedNow || queuedJobs.length > 0);
+  const canQueueDelivery: boolean = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0);
+  const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
+  const queueBubbleOn: boolean = showQueuedBubbles && (canQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
+  const canStopAndRecall: boolean = running && !stopping && !readonly && !butler && !answering
+    && Boolean(extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey)));
   const copyQueuedToComposer = (text: string): void => {
     if (input.current) input.current.setValue(text);
     else setDraft(topicKey, text);
     window.requestAnimationFrame(() => input.current?.focus());
+  };
+  const restorePendingToComposer = (p: Pending): void => {
+    restoreRecallToComposer({
+      source: 'failed',
+      text: p.text,
+      ...(p.files?.length ? { files: p.files } : {}),
+      ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
+      pendingId: p.id,
+    });
+  };
+  const resendPendingAsNew = (p: Pending): void => {
+    if (readonly) return;
+    const files: SayFile[] = (p.files ?? [])
+      .filter((f: PendingFile): f is PendingFile & { id: string; size: number } => Boolean(f.id && f.size && f.size > 0))
+      .map((f) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size }));
+    const reuseImages: string[] = p.reuseImages ? [...p.reuseImages] : [];
+    const text: string = p.text.trim();
+    if (!text && !files.length && !reuseImages.length) {
+      removePending(topicKey, [p.id]);
+      return;
+    }
+    const delivery: SayDelivery | undefined = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0)
+      ? 'queue'
+      : undefined;
+    const id: string = newOpId();
+    const at: number = Date.now();
+    const base: number = maxSeq;
+    const shown: PendingFile[] = files.map((f: SayFile) => {
+      const prev = p.files?.find((pf: PendingFile) => pf.id === f.id);
+      const img = f.mime.startsWith('image/')
+        ? (prev?.src ? { src: prev.src, w: prev.w, h: prev.h } : localImage(f.id) ?? {})
+        : {};
+      return { id: f.id, name: f.name, mime: f.mime, size: f.size, ...img };
+    });
+    const payload: SayPayload = {
+      text,
+      ...(room?.lead ? { room: true } : {}),
+      ...(files.length ? { files } : {}),
+      ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
+      ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+    };
+    removePending(topicKey, [p.id]);
+    sendOutbox.mutate(
+      { op_id: id, kind: 'say', topic_key: topicKey, payload: { ...payload } },
+      { onSuccess: () => patchPending(topicKey, id, { phase: 'sent' }), onError: (e: Error) => patchPending(topicKey, id, { phase: 'failed', error: errorText(e) }) },
+    );
+    afterSend(() => addPending(
+      topicKey,
+      {
+        id,
+        text,
+        at,
+        baseSeq: base,
+        phase: 'sending',
+        ...(delivery === 'queue' ? { delivery: 'queue' } : {}),
+        ...(shown.length ? { files: shown } : {}),
+        ...(reuseImages.length ? { reuseImages } : {}),
+      },
+      topicKey,
+      !!room?.lead,
+    ));
+  };
+  const handleUpArrowRecall = (): boolean => {
+    if (readonly || butler || answering || isRecallBlocked()) return false;
+    const hit: RecallDraft | null = pickUpArrowRecall({
+      draft: getDraft(topicKey),
+      paneFocused,
+      blocked: false,
+      pending: getPending(topicKey),
+      outbox,
+      queuedJobs,
+      turns: ownTurns,
+      topicKey,
+      lastStoppedJobId: lastStoppedJobIdRef.current,
+    });
+    if (!hit) return false;
+    restoreRecallToComposer(hit);
+    return true;
   };
   const answerFromComposer = (value: string): boolean => {
     if (form.complete(value)) {
@@ -595,6 +824,12 @@ export const Conversation: React.FC<{
             // 分支 3：一级对话块（用户原话、回你的回答、本房间主角自醒汇报）
             const g: Group = row.group;
             const rt = g.agent as RoomTurn | null;
+            const topicStoppedRecall: RecallDraft | null = !readonly && mode === 'topic' && isManualStoppedTurn(g.agent?.status)
+              ? extractRecallFromOwners(g.owner)
+              : null;
+            const plainStoppedRecall: RecallDraft | null = !readonly && !room && mode !== 'topic' && isManualStoppedTurn(g.agent?.status)
+              ? extractRecallFromOwners(g.owner)
+              : null;
             return (
               <React.Fragment key={row.key}>
                 {daySep}
@@ -615,6 +850,7 @@ export const Conversation: React.FC<{
                       ));
                     })() : undefined}
                     hideBody={!!g.agent && stopWords(g.agent)}
+                    onEditResend={topicStoppedRecall ? () => restoreRecallToComposer(topicStoppedRecall) : undefined}
                     topicKey={topicKey}
                     liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
                     replyRef={g.agent ? replyMap.get(g.agent.key) : undefined}
@@ -641,6 +877,10 @@ export const Conversation: React.FC<{
                       const failed: boolean = isFailedTurn(ag.status);
                       const actionable: boolean = failed && roomLast.get(rt.topic_key) === rt.key && !busyTopic(rt.topic_key);
                       const sw: string = failed && !room?.lead && isLeadTopic(turnTopic(rt.topic_key)) ? (turnTopic(rt.topic_key)?.project_key ?? '') : '';
+                      const sameRoomTopic: boolean = !rt.topic_key || rt.topic_key === topicKey || (!room.lead && rt.topic_key === butlerKey);
+                      const roomStoppedRecall: RecallDraft | null = !readonly && sameRoomTopic && isManualStoppedTurn(ag.status)
+                        ? extractRecallFromOwners(g.owner)
+                        : null;
                       return (
                         <AgentTurn
                           turn={ag}
@@ -648,6 +888,7 @@ export const Conversation: React.FC<{
                           who={sp.name}
                           avatar={faceEl(sp)}
                           onQuote={quoteFn(rt)}
+                          onEditResend={roomStoppedRecall ? () => restoreRecallToComposer(roomStoppedRecall) : undefined}
                           roomKey={rt.key}
                           brief
                           replyRef={replyMap.get(ag.key)}
@@ -670,12 +911,21 @@ export const Conversation: React.FC<{
                     })() : null}
                   </>
                 ) : (
-                  <ChatRound owner={g.owner} agent={g.agent} hl={hl?.seq ?? null} who={who} autoReport={row.autoReport} opNotes={recentOps.length ? recentOps : undefined} lastOwnerKey={lastOwnerKey} />
+                  <ChatRound
+                    owner={g.owner}
+                    agent={g.agent}
+                    hl={hl?.seq ?? null}
+                    who={who}
+                    onEditResend={plainStoppedRecall ? () => restoreRecallToComposer(plainStoppedRecall) : undefined}
+                    autoReport={row.autoReport}
+                    opNotes={recentOps.length ? recentOps : undefined}
+                    lastOwnerKey={lastOwnerKey}
+                  />
                 )}
               </React.Fragment>
             );
           })}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} onRestore={readonly ? undefined : restorePendingToComposer} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}
@@ -689,6 +939,8 @@ export const Conversation: React.FC<{
               canEdit={canEditQueue}
               onCopyToComposer={readonly ? undefined : copyQueuedToComposer}
               onEditingChange={setQueueEditing}
+              onResendPending={readonly ? undefined : resendPendingAsNew}
+              onRestorePending={readonly ? undefined : restorePendingToComposer}
             />
           ) : null}
           {recentOps.length > 0 && !lastOwnerKey ? (
@@ -757,6 +1009,10 @@ export const Conversation: React.FC<{
         stopping={stopping}
         stopLabel={stopLabel}
         stopTitle={stopTitle}
+        onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
+        canStopAndRecall={canStopAndRecall}
+        onUpArrowRecall={readonly ? undefined : handleUpArrowRecall}
+        escArmed={escArmed}
         queueSend={canQueueSend}
         queueDelivery={canQueueDelivery}
         queueAction={canQueueAction}

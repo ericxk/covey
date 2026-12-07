@@ -151,6 +151,7 @@ export function useLocalImages(turnKey: string): LocalImage[] {
     () => locals.get(turnKey) ?? NO_LOCAL,
   );
 }
+export const getLocalImages = (turnKey: string): LocalImage[] => locals.get(turnKey) ?? NO_LOCAL;
 
 /** 提前到达的发送态补丁（当 POST 响应早于 afterSend 时暂存，避免 addPending 把 sent/failed 覆盖回 sending） */
 const earlySayPhase = new Map<string, { phase: PendingOpPhase; error?: string }>();
@@ -189,6 +190,7 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
       ...(room ? { room: true } : {}),
       targetTopicKey: targetTopicKey || key,
       ...(p.files?.length ? { files: p.files } : {}),
+      ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
     },
   });
 }
@@ -220,6 +222,8 @@ export function removePending(_key: string, ids: string[]): void {
   for (const id of ids) earlySayPhase.delete(id);
   pendingOps.removeMany(ids);
 }
+
+export const getPending = (key: string): Pending[] => pendingOps.pendingSayOf(key) as Pending[];
 
 export function usePending(key: string): Pending[] {
   return useSyncExternalStore(

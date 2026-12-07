@@ -49,8 +49,10 @@ const CLOSED_PROJECT_STATUSES: ReadonlySet<string> = new Set(['做完', '收起'
 const TARGET_JOB_RE = /^[1-9]\d{0,11}$/u;
 
 export interface PendingFile {
+  id?: string;
   name: string;
   mime: string;
+  size?: number;
   src?: string;
   w?: number;
   h?: number;
@@ -66,6 +68,7 @@ export interface Pending {
   error?: string;
   delivery?: 'steer' | 'queue';
   files?: PendingFile[];
+  reuseImages?: string[];
   awaitingConfirm?: boolean;
 }
 
@@ -79,6 +82,7 @@ export type PendingIntent =
       room?: boolean;
       targetTopicKey?: string;
       files?: PendingFile[];
+      reuseImages?: string[];
     }
   | { type: 'stop'; targetJobId?: string; room?: boolean }
   | { type: 'answer'; token: string; act: 'answer' | 'aside' | 'restore'; room?: boolean }
@@ -185,7 +189,7 @@ export function turnSourceOp(t: Pick<TurnView, 'key' | 'source_op' | 'message_id
 export function findEchoedTurn<
   T extends Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id'>,
 >(
-  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files'>,
+  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files' | 'reuseImages'>,
   turns: readonly T[],
   room = false,
 ): T | undefined {
@@ -196,12 +200,13 @@ export function findEchoedTurn<
     if (byRoomKey) return byRoomKey;
   }
   const trimmed: string = p.text.trim();
+  const hasMedia: boolean = Boolean(p.files?.length || p.reuseImages?.length);
   return turns.find(
     (t: T) =>
       t.role === 'owner'
       && !turnSourceOp(t)
       && (t.seq > p.baseSeq || (t.seq === p.baseSeq && (t.started_at ?? 0) * 1000 >= p.at - ECHO_SKEW_MS))
-      && (p.files?.length ? t.body.trim().startsWith(trimmed) : t.body.trim() === trimmed),
+      && (hasMedia ? t.body.trim().startsWith(trimmed) : t.body.trim() === trimmed),
   );
 }
 
@@ -237,6 +242,9 @@ export function buildIntentFromOutbox(
       const text: string = typeof p.text === 'string' ? p.text.trim() : '';
       const delivery: 'steer' | 'queue' | undefined = p.delivery === 'queue' ? 'queue' : p.delivery === 'steer' ? 'steer' : undefined;
       const targetJobId: string | undefined = typeof p.target_job_id === 'string' && p.target_job_id.trim() ? p.target_job_id.trim() : undefined;
+      const reuseImages: string[] = Array.isArray(p.reuse_images)
+        ? p.reuse_images.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((x: string) => x.trim().toLowerCase())
+        : [];
       return {
         type: 'say',
         text,
@@ -246,6 +254,7 @@ export function buildIntentFromOutbox(
         ...(p.room === true ? { room: true } : {}),
         ...(body.topic_key ? { targetTopicKey: body.topic_key } : {}),
         ...(ctx?.files?.length ? { files: ctx.files } : {}),
+        ...(reuseImages.length ? { reuseImages } : {}),
       };
     }
     case 'stop': {
@@ -323,6 +332,7 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
         ...(it.delivery ? { delivery: it.delivery } : {}),
         ...(it.targetJobId ? { target_job_id: it.targetJobId } : {}),
         ...(it.room ? { room: true } : {}),
+        ...(it.reuseImages?.length ? { reuse_images: it.reuseImages } : {}),
       };
       break;
     case 'stop':
@@ -739,6 +749,7 @@ export function opToPending(op: PendingOp): Pending {
     ...(op.error ? { error: op.error } : op.phase === 'failed' && op.message ? { error: op.message } : {}),
     ...(intent?.delivery ? { delivery: intent.delivery } : {}),
     ...(intent?.files?.length ? { files: intent.files } : {}),
+    ...(intent?.reuseImages?.length ? { reuseImages: intent.reuseImages } : {}),
     ...(op.phase === 'awaiting_confirm' ? { awaitingConfirm: true } : {}),
   };
 }
@@ -806,8 +817,10 @@ function getDefaultStorage(): PendingOpsStorage | null {
 function serializeForIdb(op: PendingOp): PendingOp {
   if (op.intent.type === 'say' && op.intent.files?.length) {
     const cleanFiles: PendingFile[] = op.intent.files.map((f: PendingFile) => ({
+      ...(f.id ? { id: f.id } : {}),
       name: f.name,
       mime: f.mime,
+      ...(typeof f.size === 'number' ? { size: f.size } : {}),
       ...(typeof f.w === 'number' ? { w: f.w } : {}),
       ...(typeof f.h === 'number' ? { h: f.h } : {}),
     }));

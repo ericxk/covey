@@ -1,7 +1,7 @@
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient, type QueryClient } from '@tanstack/react-query';
-import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, Maximize2, Minimize2, Paperclip, Pencil, Type, X } from 'lucide-react';
+import { AlertCircle, Check, ChevronDown, ChevronUp, Code2, Copy, CornerDownLeft, Maximize2, Minimize2, Paperclip, Pencil, RotateCw, Type, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { OutboxRequest, OutboxView, QueueEditPayload, QueuedJobView, StopPayload, TurnView } from '@shared/api.interface';
@@ -13,7 +13,7 @@ import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
 import { sendOp, useTopicOverlayOps, useTrackedOp, type OpResult } from './sendOp';
 import { AWAITING_CONFIRM_WORD, bubbleWords, opWords } from './opWords';
 import { Md } from './Md';
-import { SentImages } from './TurnImages';
+import { SentImages, type DrawnImage } from './TurnImages';
 import { BREAK_KEY, QUEUE_KEY, SEND_KEY, enterAction, lineBreak, listEnter, listIndent } from './composerText';
 import { pref } from './lib';
 import { useBackgroundInert } from './bgInert';
@@ -453,7 +453,9 @@ const QueuedBubbleCard: React.FC<{
   onStartEdit: () => void;
   onWithdraw: () => void;
   onClosePending: () => void;
-}> = ({ entry, totalShown, outboxRow, canEdit, canWithdraw, withdrawing, awaitingEdit, editing, onStartEdit, onWithdraw, onClosePending }) => {
+  onResendPending?: () => void;
+  onRestorePending?: () => void;
+}> = ({ entry, totalShown, outboxRow, canEdit, canWithdraw, withdrawing, awaitingEdit, editing, onStartEdit, onWithdraw, onClosePending, onResendPending, onRestorePending }) => {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const [overflow, setOverflow] = useState<boolean>(false);
   const [opened, setOpened] = useState<boolean>(false);
@@ -463,7 +465,10 @@ const QueuedBubbleCard: React.FC<{
   const tr = useTrackedOp(pendingItem?.id);
   const pendingWords = pendingItem ? bubbleWords(pendingItem, outboxRow, tr) : null;
   const failed: boolean = pendingWords?.tone === 'bad';
-  const imgs: LocalImage[] = pendingItem ? localImagesOf(pendingItem.files) : [];
+  const localImgs: LocalImage[] = pendingItem ? localImagesOf(pendingItem.files) : [];
+  const imgs: DrawnImage[] = localImgs.length
+    ? localImgs
+    : (pendingItem?.reuseImages ?? []).map((id: string): DrawnImage => ({ id, kind: 'sent' }));
 
   const bodySigText: string = job ? job.text : (pendingItem?.text ?? '');
   const bodySigAtt: number = job ? (job.attachments?.length ?? 0) : (pendingItem?.files?.length ?? 0);
@@ -595,6 +600,18 @@ const QueuedBubbleCard: React.FC<{
             <span>{withdrawing ? '撤回中…' : '撤回'}</span>
           </button>
         ) : null}
+        {failed && onResendPending ? (
+          <button type="button" className="qb-act" onClick={onResendPending} data-testid="pending-resend-new">
+            <RotateCw aria-hidden="true" />
+            <span>按新一轮发送</span>
+          </button>
+        ) : null}
+        {failed && onRestorePending ? (
+          <button type="button" className="qb-act" onClick={onRestorePending} data-testid="pending-restore-draft">
+            <CornerDownLeft aria-hidden="true" />
+            <span>放回输入框</span>
+          </button>
+        ) : null}
         {failed ? (
           <button type="button" className="qb-act del" aria-label="关闭" onClick={onClosePending}>
             <X aria-hidden="true" />
@@ -618,6 +635,8 @@ export const QueuedBubbles: React.FC<{
   canEdit: boolean;
   onCopyToComposer?: (text: string) => void;
   onEditingChange?: (editing: boolean) => void;
+  onResendPending?: (p: Pending) => void;
+  onRestorePending?: (p: Pending) => void;
 }> = React.memo(function QueuedBubbles({
   topicKey,
   jobs,
@@ -630,6 +649,8 @@ export const QueuedBubbles: React.FC<{
   canEdit,
   onCopyToComposer,
   onEditingChange,
+  onResendPending,
+  onRestorePending,
 }) {
   const qc: QueryClient = useQueryClient();
   const pending: Pending[] = usePending(topicKey);
@@ -797,6 +818,8 @@ export const QueuedBubbles: React.FC<{
             onStartEdit={() => { if (entry.kind === 'job') startEdit(entry.job, entry.key, entry.index, shownCount); }}
             onWithdraw={() => { if (entry.kind === 'job') withdraw(entry.job); }}
             onClosePending={() => { if (entry.kind === 'pending') removePending(topicKey, [entry.pending.id]); }}
+            onResendPending={entry.kind === 'pending' && onResendPending ? () => onResendPending(entry.pending) : undefined}
+            onRestorePending={entry.kind === 'pending' && onRestorePending ? () => onRestorePending(entry.pending) : undefined}
           />
         );
       })}

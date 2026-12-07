@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
+import { ChevronDown, ChevronRight, CornerUpLeft, RotateCcw } from 'lucide-react';
 import type { OutboxView, SnapshotTopic, StepView, TurnAnswer, TurnImage, TurnView } from '@shared/api.interface';
 import { useSnapshotLive, useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
@@ -16,6 +16,7 @@ import { Notes } from './turnBits';
 import { opLine, STOPPING_WORD } from './opWords';
 import { isFailedTurn, isOutboxFailed } from './topicSelectors';
 import { SentImages, ShownImages, withoutImageLine, type DrawnImage } from './TurnImages';
+import { isStoppedTemplateTurn } from './recallState';
 import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
 
 /* 回答四块在话题页、管家页、专项负责人页完全一致：
@@ -157,7 +158,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, roomKey, topicKey, brief, autoReport, liveTopic, replyRef }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -169,6 +170,8 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   hideBody?: boolean;
   /** 移入尾行的「引用」回调 */
   onQuote?: () => void;
+  /** 已停止轮次的「编辑重发」回调：将本轮用户输入放回输入框 */
+  onEditResend?: () => void;
   roomKey?: string;
   /** 这一轮所在的话题（记忆的「不对」发给它）；大厅里的轮次自己带 topic_key */
   topicKey?: string;
@@ -242,6 +245,71 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const bodySource: string = activeFold && !whole ? activeFold.head : turn.body;
   const headTime: string = shortWhen(turn.ended_at || turn.started_at);
   const syncRefTime: string = replyRef?.kind === 'sync' && replyRef.at ? shortWhen(replyRef.at) : '';
+  const slimStopped: boolean = !live && isStoppedTemplateTurn(turn);
+
+  if (slimStopped) {
+    const toolCount: number = st?.tools ?? loadedMeta?.totalSteps ?? 0;
+    const slimParts: string[] = ['已停止'];
+    if (toolCount > 0) slimParts.push(`工具 ${toolCount}`);
+    else if (hasProgressNotes) slimParts.push(`进展 ${turn.progress_notes!.length}`);
+    if (chipElapsed) slimParts.push(fmtDur(chipElapsed));
+    const slimSummary: string = slimParts.join(' · ');
+    return (
+      <div
+        className="msg msg-stopped-slim"
+        data-seq={turn.seq}
+        data-topic-key={turn.topic_key || topicKey || undefined}
+        data-room-key={roomKey}
+        data-testid="stopped-slim-turn"
+        style={ring}
+      >
+        <div className="stopped-slim-row">
+          {chip ? (
+            <button
+              type="button"
+              className="stopped-slim-toggle"
+              onClick={() => setOpen((v: boolean) => !v)}
+              aria-expanded={open}
+              data-testid="stopped-slim-toggle"
+            >
+              {open ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+              <span>{slimSummary}</span>
+            </button>
+          ) : (
+            <span className="stopped-slim-text">{slimSummary}</span>
+          )}
+          {headTime ? <span className="stopped-slim-time">{headTime}</span> : null}
+          {onEditResend ? (
+            <button
+              type="button"
+              className="stopped-resend"
+              onClick={onEditResend}
+              data-testid="stopped-edit-resend"
+            >
+              <RotateCcw aria-hidden="true" />
+              <span>编辑重发</span>
+            </button>
+          ) : null}
+        </div>
+        {showProcess ? (
+          <ProcessStream
+            topicKey={effectiveTopicKey}
+            jobId={turn.job_id}
+            steps={turn.steps}
+            totalSteps={turn.total_steps}
+            progressNotes={turn.progress_notes}
+            live={false}
+            brief={brief}
+            startedAt={turn.started_at}
+            elapsed={elapsed}
+            collapsible={false}
+            onStepsLoaded={onStepsLoaded}
+            footer={<Figures turn={turn} />}
+          />
+        ) : null}
+      </div>
+    );
+  }
 
   return (
     <div className="msg" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} style={ring}>
@@ -333,13 +401,23 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         />
       ) : null}
       {isFailedTurn(turn.status) ? fail ?? <p style={{ color: 'var(--fail)', fontSize: 12 }}>这一轮停住了</p> : null}
-      {turn.status === 'stopped' ? <p className="t3" style={{ fontSize: 12 }}>这一轮已停止</p> : null}
+      {turn.status === 'stopped' ? (
+        <div className="stopped-foot">
+          <span className="t3">这一轮已停止</span>
+          {onEditResend ? (
+            <button type="button" className="stopped-resend" onClick={onEditResend} data-testid="stopped-edit-resend">
+              <RotateCcw aria-hidden="true" />
+              <span>编辑重发</span>
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   );
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -347,6 +425,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   avatar?: React.ReactNode;
   fail?: React.ReactNode;
   hideBody?: boolean;
+  onEditResend?: () => void;
   topicKey?: string;
   liveTopic?: SnapshotTopic;
   replyRef?: ReplyRef;
@@ -365,7 +444,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           opNotes={opNotes?.length && o.key === lastOwnerKey ? opNotes : undefined}
         />
       ))}
-      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} /> : null}
+      {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} /> : null}
     </>
   );
 });

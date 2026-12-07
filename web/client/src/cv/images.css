@@ -18,6 +18,9 @@
 .tis-a.grid.two{grid-template-columns:repeat(2,140px)}
 .tis-a .sq{aspect-ratio:1}
 .tis-a .one{max-height:260px}
+/* 超宽横图完整展示：按宽自适应完整呈现主体内容，不再被 2.4 比例 + cover 居中裁成白块 */
+.ti.one.wide{display:flex;align-items:center;justify-content:center;min-height:56px;max-width:100%;background:var(--s2)}
+.ti.one.wide img{width:100%;height:auto;max-height:260px;object-fit:contain;object-position:center}
 /* 任务推来的图：高 200、宽按比例，带一句说明；手机上占满宽 */
 .tis-shown{display:flex;flex-wrap:wrap;gap:12px;margin:10px 0 4px}
 .tis-fig{margin:0;max-width:100%}

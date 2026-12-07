@@ -469,7 +469,7 @@ const ProjectPage: React.FC = () => {
               head={desktop ? undefined : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
               lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
               readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}
-              placeholder="对负责人说…"
+              placeholder="发消息给负责人"
             />
           ) : (
             <Fallback

@@ -792,14 +792,103 @@
     color: var(--ink);
     background: transparent;
     padding: var(--sp-2) 0 var(--sp-1);
+    min-height: 34px;
+    box-sizing: border-box;
+  }
+
+  .cv:not(.m) .d-comp-dock .composer .cp-richbox {
+    font-size: var(--fs-sm);
+    line-height: 1.55;
+    color: var(--ink);
+    background: transparent;
+    padding: var(--sp-2) 0 var(--sp-1);
+    min-height: 34px;
+    box-sizing: border-box;
+  }
+
+  .cv:not(.m) .d-comp-dock .composer .cp-rich {
+    font-size: var(--fs-sm);
+    line-height: 1.55;
+    color: var(--ink);
+    padding: 0;
+    min-height: 22px;
+  }
+
+  .cv:not(.m) .d-comp-dock .composer textarea::placeholder,
+  .cv:not(.m) .d-comp-dock .composer .cp-rich p.is-editor-empty:first-child::before {
+    color: var(--input-placeholder);
+    opacity: 1;
   }
 
   .cv:not(.m) .d-comp-dock .composer .bar {
+    margin: 0;
+    border-radius: 0;
     padding: var(--sp-1) 0 0;
     border-top: 0;
     background: transparent;
     gap: var(--sp-2);
     align-items: center;
+  }
+
+  /* 首次按 Esc 预备态：浮出在输入区上沿，零高度抖动，二次确认或超时自动收起 */
+  .cv:not(.m) .d-comp-dock {
+    position: relative;
+  }
+
+  .cv:not(.m) .d-comp-dock .hint.is-armed {
+    display: inline-flex;
+    align-items: center;
+    position: absolute;
+    left: 20px;
+    bottom: calc(100% + 6px);
+    z-index: 6;
+    margin: 0;
+    padding: 4px 10px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-pill);
+    background: var(--bg);
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    line-height: 1.3;
+    pointer-events: none;
+  }
+
+  /* 桌面运行态纯图形排队钮与停并重改钮：与停止/发送圆钮同 32px 刻度，无文字胶囊 */
+  .cv:not(.m) .d-comp-dock .cp-qicon,
+  .cv:not(.m) .d-comp-dock .cp-recall-btn {
+    width: 32px;
+    height: 32px;
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: none;
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .cv:not(.m) .d-comp-dock .cp-qicon:hover:not(:disabled),
+  .cv:not(.m) .d-comp-dock .cp-recall-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .d-comp-dock .cp-qicon:disabled,
+  .cv:not(.m) .d-comp-dock .cp-recall-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+  }
+
+  .cv:not(.m) .d-comp-dock .cp-qicon svg,
+  .cv:not(.m) .d-comp-dock .cp-recall-btn svg {
+    width: 15px;
+    height: 15px;
   }
 
   /* 运行态对称纯图标操作区：空输入单实心停止 ■，打字时轻停止 ■ + 发送/排队钮并排 */
@@ -915,7 +1004,7 @@
     background: var(--accent-soft);
   }
 
-  /* ---------------- 排队虚线气泡（仅排队引擎出现，支持编辑与撤回） ---------------- */
+  /* ---------------- 排队虚线气泡（全引擎支持编辑与撤回） ---------------- */
   .cv:not(.m) .qb-bubble {
     border: 0;
     border-left: 2px dashed var(--accent);

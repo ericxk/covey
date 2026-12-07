@@ -30,6 +30,8 @@ export interface Attachment {
   progress: number;
   error?: string;
   file?: SayFile;
+  /** 复用历史轮次已同步图片的 id（发送时写入 SayPayload.reuse_images，免重传） */
+  reuseId?: string;
 }
 
 const RETRIES = 2;
@@ -107,7 +109,7 @@ function sweepExpiredDrafts(): void {
           toRemove.push(k);
           continue;
         }
-        const alive = (parsed as Attachment[]).filter((a) => a.phase === 'done' && a.file && now - (a.at ?? 0) < KEEP_MS);
+        const alive = (parsed as Attachment[]).filter((a) => a.phase === 'done' && (a.file || a.reuseId) && now - (a.at ?? 0) < KEEP_MS);
         if (!alive.length) {
           toRemove.push(k);
         } else if (alive.some((a) => Boolean(a.thumb)) || alive.length !== parsed.length) {
@@ -129,7 +131,7 @@ function loadList(conv: string): Attachment[] {
   try {
     const raw: string | null = window.localStorage.getItem(STORE_PREFIX + conv);
     const v: unknown = raw ? JSON.parse(raw) : [];
-    return (Array.isArray(v) ? (v as Attachment[]) : []).filter((a: Attachment) => a.phase === 'done' && a.file && Date.now() - (a.at ?? 0) < KEEP_MS);
+    return (Array.isArray(v) ? (v as Attachment[]) : []).filter((a: Attachment) => a.phase === 'done' && (a.file || a.reuseId) && Date.now() - (a.at ?? 0) < KEEP_MS);
   } catch {
     return [];
   }
@@ -269,6 +271,83 @@ async function upload(conv: string, key: string, f: File, name: string): Promise
 /** 附件的原文件（这次打开页面以来加的才有） */
 export const blobOf = (key: string): File | undefined => blobs.get(key);
 
+const REUSE_ID_RE = /^[0-9a-f]{16,64}$/iu;
+
+/**
+ * 将撤回或失败气泡中的已上传文件与历史复用图片无损放回输入框草稿附件区：
+ * - 已上传文件（带 id 与 size）直接恢复为已完成态，不重复上传；
+ * - 历史轮次图片（reuseImages）挂为 reuseId 复用项，发送时经 SayPayload.reuse_images 透传。
+ */
+export function restoreDraftAttachments(
+  conv: string,
+  opts: {
+    files?: readonly { id?: string; name: string; mime: string; size?: number; src?: string }[];
+    reuseImages?: readonly string[];
+    localSrcs?: readonly string[];
+  },
+): number {
+  const incomingFiles = opts.files ?? [];
+  const incomingReuse = opts.reuseImages ?? [];
+  if (!incomingFiles.length && !incomingReuse.length) return 0;
+  let addedCount = 0;
+  setList(conv, (cur: Attachment[]) => {
+    const existingFileIds = new Set<string>(cur.map((a) => a.file?.id).filter((x): x is string => Boolean(x)));
+    const existingReuseIds = new Set<string>(cur.map((a) => a.reuseId).filter((x): x is string => Boolean(x)));
+    const next: Attachment[] = [...cur];
+    const now: number = Date.now();
+
+    for (const f of incomingFiles) {
+      if (next.length >= UPLOAD_MAX_FILES) break;
+      const fid: string = (f.id ?? '').trim();
+      if (!fid || !f.size || f.size <= 0 || existingFileIds.has(fid)) continue;
+      existingFileIds.add(fid);
+      const image: boolean = f.mime.startsWith('image/');
+      const key: string = `restored-f-${fid.slice(0, 12)}-${now.toString(36)}`;
+      const cached: File | undefined = sentById.get(fid);
+      if (cached) blobs.set(key, cached);
+      const preview: string | undefined = image ? (f.src || localImage(fid)?.src) : undefined;
+      next.push({
+        key,
+        name: f.name,
+        mime: f.mime,
+        size: f.size,
+        image,
+        ...(preview ? { thumb: preview } : {}),
+        at: now,
+        phase: 'done',
+        progress: 1,
+        file: { id: fid, name: f.name, mime: f.mime, size: f.size },
+      });
+      addedCount += 1;
+    }
+
+    const localSrcs = opts.localSrcs ?? [];
+    incomingReuse.forEach((rawId: string, idx: number) => {
+      if (next.length >= UPLOAD_MAX_FILES) return;
+      const id: string = rawId.trim().toLowerCase();
+      if (!REUSE_ID_RE.test(id) || existingReuseIds.has(id)) return;
+      existingReuseIds.add(id);
+      const key: string = `restored-r-${id.slice(0, 12)}-${now.toString(36)}`;
+      const preview: string | undefined = localSrcs[idx] || localImage(id)?.src;
+      next.push({
+        key,
+        name: incomingReuse.length > 1 ? `原图 ${idx + 1}` : '原图',
+        mime: 'image/png',
+        size: 0,
+        image: true,
+        ...(preview ? { thumb: preview } : {}),
+        at: now,
+        phase: 'done',
+        progress: 1,
+        reuseId: id,
+      });
+      addedCount += 1;
+    });
+    return addedCount > 0 ? next : cur;
+  });
+  return addedCount;
+}
+
 /** 一个对话（conv：话题、管家、负责人的 key）的草稿附件：add 选进来就开始传，remove 删掉并中断上传，retry 重传失败的，clear 发出后清空 */
 export function useAttachments(conv: string): {
   items: Attachment[];
@@ -278,6 +357,7 @@ export function useAttachments(conv: string): {
   clear: () => void;
   ready: boolean;
   files: SayFile[];
+  reuseImages: string[];
 } {
   const items: Attachment[] = useSyncExternalStore(
     (cb: () => void) => {
@@ -331,5 +411,6 @@ export function useAttachments(conv: string): {
   };
   const ready: boolean = items.every((a: Attachment) => a.phase === 'done');
   const files: SayFile[] = items.filter((a: Attachment) => a.file).map((a: Attachment) => a.file as SayFile);
-  return { items, add, remove, retry, clear, ready, files };
+  const reuseImages: string[] = items.filter((a: Attachment) => a.reuseId).map((a: Attachment) => a.reuseId as string);
+  return { items, add, remove, retry, clear, ready, files, reuseImages };
 }

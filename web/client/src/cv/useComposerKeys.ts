@@ -8,7 +8,7 @@ import { usePaneFocused } from './PaneContext';
  * 输入框的按键：Enter 发送、⌘/Ctrl+Enter 按需排到下一轮、Shift+Enter 换行，列表里续下一项、Tab 缩进；
  * 放大时 Esc 收回。
  */
-export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = false, submit, caret, change, fromShown }: {
+export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = false, submit, caret, change, fromShown, onUpArrowRecall }: {
   big: boolean;
   setBig: (v: boolean) => void;
   route?: ComposerRoute | null;
@@ -18,6 +18,8 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = fa
   caret: React.MutableRefObject<{ start: number; end: number } | null>;
   change: (v: string) => void;
   fromShown: (v: string) => string;
+  /** 空输入框且无浮层时按 ↑ 拉回最新失败/排队/刚停的用户消息 */
+  onUpArrowRecall?: () => boolean;
 }): (e: React.KeyboardEvent<HTMLTextAreaElement>) => void {
   const paneFocused: boolean = usePaneFocused();
   // 放大时 Esc 收回：仅当前聚焦窗格生效，避免影响其他分屏窗格
@@ -40,6 +42,20 @@ export function useComposerKeys({ big, setBig, route, sendOnEnter, modQueue = fa
     if (e.nativeEvent.isComposing || e.keyCode === 229) return;
     if (route?.keys && route.keys(e)) return;
     const el: HTMLTextAreaElement = e.currentTarget;
+    if (
+      e.key === 'ArrowUp'
+      && paneFocused
+      && !big
+      && !e.shiftKey
+      && !e.ctrlKey
+      && !e.metaKey
+      && !e.altKey
+      && !el.value.trim()
+      && onUpArrowRecall?.()
+    ) {
+      e.preventDefault();
+      return;
+    }
     if (e.key === 'Tab' && !e.altKey && !e.metaKey && !e.ctrlKey) {
       apply(listIndent(el.value, el.selectionStart, el.selectionEnd, e.shiftKey), e);
       return;

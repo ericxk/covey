@@ -7,6 +7,7 @@ import { RETRY_MS, createImagePool, gotOf, notLoaded, retryAfterMs, type Got, ty
 import { useBackgroundInert } from './bgInert';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
+import { singleSentImageSpec, stripSentImageLine, ULTRA_WIDE_IMAGE_RATIO } from './recallState';
 
 /** 一轮带的图片（Covey 数据约定 v19）：用户发的图（sent）、任务用 show_images 推给用户的图（shown）。
  *  图片只走本应用的 /api/images/:id（要登录、只有用户），页面拿不到本机路径，也没有公开直链。
@@ -109,9 +110,7 @@ function useNear<T extends Element>(): [React.RefObject<T>, boolean] {
 
 /** “附件：图片 N 张”那一行：N 张图都画在下面时就不再写；有文件、下载失败或图没传上来的照留 */
 export function withoutImageLine(text: string, images?: TurnImage[]): string {
-  const sent: number = (images ?? []).filter((i: TurnImage) => (i.kind ?? 'sent') === 'sent').length;
-  if (!sent) return text;
-  return text.replace(/\n?附件：图片 (\d+) 张(?=$|\n)/u, (line: string, n: string) => (Number(n) === sent ? '' : line)).trimEnd();
+  return stripSentImageLine(text, images);
 }
 
 /** 真过期了（Covey 说 gone，或网页回 410）才画“已过期” */
@@ -119,7 +118,7 @@ const Gone: React.FC = () => (
   <span className="ti-gone"><ImageOff />已过期</span>
 );
 
-const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties; onOpen: () => void; more?: number }> = ({ img, cls, style, onOpen, more }) => {
+const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties; onOpen: () => void; more?: number; onMeasure?: (w: number, h: number) => void }> = ({ img, cls, style, onOpen, more, onMeasure }) => {
   const [ref, near] = useNear<HTMLButtonElement>();
   const [fetched, again, onBroken] = useImage(img.gone || img.src ? undefined : img.id, 'thumb', near && !img.src);
   const got: Got | null = img.src ? { url: img.src } : fetched;
@@ -134,24 +133,59 @@ const Tile: React.FC<{ img: DrawnImage; cls: string; style?: React.CSSProperties
       {gone ? <Gone /> : notLoaded(got) ? (
         <span className="ti-gone"><ImageOff />没加载出来</span>
       ) : got && typeof got === 'object' ? (
-        <img src={got.url} alt={img.note || ''} decoding="async" draggable={false} onError={img.src ? undefined : onBroken} />
+        <img
+          src={got.url}
+          alt={img.note || ''}
+          decoding="async"
+          draggable={false}
+          onLoad={onMeasure ? (e: React.SyntheticEvent<HTMLImageElement>) => {
+            const el = e.currentTarget;
+            if (el.naturalWidth && el.naturalHeight) onMeasure(el.naturalWidth, el.naturalHeight);
+          } : undefined}
+          onError={img.src ? undefined : onBroken}
+        />
       ) : null}
       {more ? <span className="ti-more">+{more}</span> : null}
     </button>
   );
 };
 
-/** 用户消息里的图（sent），用户 11-20 选的方案 A：一张按原比例（宽图最宽 360、竖图最宽 200）；2、4 张两列方块；
+/** 复用历史图片的附件缩略图：走同一套受鉴权的 /api/images/:id 缓存池 */
+export const ReuseThumbImg: React.FC<{ id: string; className?: string }> = ({ id, className = 'cp-thumb' }) => {
+  const [got, , onBroken] = useImage(id, 'thumb', Boolean(id));
+  if (got && typeof got === 'object') {
+    return <img src={got.url} alt="" className={className} decoding="async" draggable={false} onError={onBroken} />;
+  }
+  return <span className="cp-ficon" aria-hidden="true"><ImageOff /></span>;
+};
+
+/** 用户消息里的图（sent），用户 11-20 选的方案 A：一张按原比例（常规横图最宽 360、竖图最宽 200；超宽横图最宽 420 且完整 contain 展示防裁白）；2、4 张两列方块；
  *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到 */
 export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {
   const [at, setAt] = useState<number | null>(null);
+  const [naturalWide, setNaturalWide] = useState<boolean>(false);
+  const firstKey: string = images.length === 1 ? `${images[0].id}:${images[0].src ?? ''}` : '';
+  useEffect(() => {
+    setNaturalWide(false);
+  }, [firstKey]);
   let body: React.ReactNode;
   if (images.length === 1) {
     const one: DrawnImage = images[0];
-    const r: number = one.w && one.h ? one.w / one.h : 4 / 3;
+    const spec = singleSentImageSpec(one, naturalWide);
     body = (
       <div className="tis tis-a">
-        <Tile img={one} cls="one" style={{ aspectRatio: String(Math.min(Math.max(r, 0.75), 2.4)), width: one.gone || (!one.id && !one.src) ? 'min(100%, 160px)' : r >= 1 ? 'min(100%, 360px)' : 'min(100%, 200px)' }} onOpen={() => setAt(0)} />
+        <Tile
+          img={one}
+          cls={spec.wide ? 'one wide' : 'one'}
+          style={{
+            ...(spec.aspectRatio ? { aspectRatio: spec.aspectRatio } : {}),
+            width: spec.width,
+          }}
+          onMeasure={(w: number, h: number) => {
+            if (w / h > ULTRA_WIDE_IMAGE_RATIO) setNaturalWide(true);
+          }}
+          onOpen={() => setAt(0)}
+        />
       </div>
     );
   } else {

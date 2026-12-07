@@ -7,6 +7,7 @@ import { UPLOAD_MAX_BYTES } from '@shared/api.interface';
 import { blobOf, useAttachments, type Attachment } from './attachments';
 import { fmtSize } from './composerText';
 import { DraftLightbox } from './DraftLightbox';
+import { ReuseThumbImg } from './TurnImages';
 
 const ImageAnnotatorLazy = React.lazy(() => import('./ImageAnnotator').then((m) => ({ default: m.ImageAnnotator })));
 
@@ -14,12 +15,18 @@ const ImageAnnotatorLazy = React.lazy(() => import('./ImageAnnotator').then((m) 
 const Chip: React.FC<{ a: Attachment; onRemove: () => void; onRetry: () => void; onOpen: () => void; onEdit?: () => void }> = ({ a, onRemove, onRetry, onOpen, onEdit }) => (
   <div className={`cp-att${a.phase === 'failed' ? ' bad' : ''}`} title={a.error ? `${a.name}：${a.error}` : a.name} data-testid="attachment">
     <button type="button" className="cp-open" onClick={onOpen} aria-label={`看 ${a.name}`} title={a.image ? '点开看大图' : blobOf(a.key) ? '在新标签页打开' : a.name}>
-      {a.image && a.thumb ? <img src={a.thumb} alt="" className="cp-thumb" /> : <span className="cp-ficon"><FileText /></span>}
+      {a.image && a.thumb ? (
+        <img src={a.thumb} alt="" className="cp-thumb" />
+      ) : a.image && a.reuseId ? (
+        <ReuseThumbImg id={a.reuseId} className="cp-thumb" />
+      ) : (
+        <span className="cp-ficon"><FileText /></span>
+      )}
     </button>
     <span className="cp-meta" onClick={onOpen} role="presentation">
       <span className="cp-name">{a.name}</span>
       <span className="cp-size">
-        {a.phase === 'uploading' ? `传 ${Math.round(a.progress * 100)}%` : a.phase === 'failed' ? '没传上' : fmtSize(a.size)}
+        {a.phase === 'uploading' ? `传 ${Math.round(a.progress * 100)}%` : a.phase === 'failed' ? '没传上' : a.reuseId && !a.size ? '已保留原图' : fmtSize(a.size)}
       </span>
     </span>
     {onEdit ? (
@@ -124,6 +131,8 @@ export function useComposerFiles({ att, noFiles }: { att: ReturnType<typeof useA
       const u: string = URL.createObjectURL(f);
       window.open(u, '_blank', 'noopener');
       window.setTimeout(() => URL.revokeObjectURL(u), 60000);
+    } else if (a.reuseId) {
+      toast.message('已保留原图，发送后将随本条消息一起附带');
     } else toast.message('页面已刷新，本地预览不可用，发送后仍会附带此文件');
   };
   const chips = (att.items.length || editing) ? (

@@ -330,14 +330,23 @@ export function quoted(text: string, quote: QuoteRef | null): string {
   return `> 引用 ${quote.who}：\n${clipped.split('\n').map((l: string) => `> ${l}`).join('\n')}\n\n${body}`;
 }
 
-/** say 的 payload：话（带引用块）、附件；点了人才带 to（按点的顺序），选了不同的汇总方才带 integrator，引用了才带 quote，排队发带 delivery，发补充带 target_job_id */
-export function sayPayload(text: string, files: SayFile[], input: PlanInput, p: Plan, delivery?: SayDelivery, targetJobId?: string): Record<string, unknown> {
+/** say 的 payload：话（带引用块）、附件与复用历史图；点了人才带 to（按点的顺序），选了不同的汇总方才带 integrator，引用了才带 quote，排队发带 delivery，发补充带 target_job_id */
+export function sayPayload(
+  text: string,
+  files: SayFile[],
+  input: PlanInput,
+  p: Plan,
+  delivery?: SayDelivery,
+  targetJobId?: string,
+  reuseImages: readonly string[] = [],
+): Record<string, unknown> {
   const q: QuoteRef | null = input.quote;
   const target: string = delivery === 'queue' ? '' : (targetJobId ?? '').trim();
   return {
     text: quoted(text, q),
     ...(input.where === 'room' ? { room: true } : {}),
     ...(files.length ? { files } : {}),
+    ...(reuseImages.length ? { reuse_images: [...reuseImages] } : {}),
     ...(input.picks.length ? { to: [...input.picks] } : {}),
     ...(p.integrator ? { integrator: p.integrator } : {}),
     ...(q ? { quote: { topic_key: q.topic_key, ...(q.seq ? { seq: q.seq } : {}), ...(q.collab && p.collab ? { collab: q.collab } : {}) } } : {}),

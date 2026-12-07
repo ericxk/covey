@@ -94,6 +94,7 @@ export function computeStoppingState(opts: {
 /**
  * 判断一次发送的投递模式（`delivery`）：
  * - 新开话题或回答问题卡（有自定义 onSubmit）一律不走排队投递；
+ * - 当前处于正在停止（`stopping`）时，新发消息直接走 `delivery: 'queue'` 并由上层剥离旧 `target_job_id`，避免命中刚结束轮次报红字；
  * - 显式点击「排队」/ 按 ⌘+Enter，或当前话题运行中不支持插话（如 Antigravity，`autoQueue` 为真）时，
  *   只要后端支持排队投递（`queueSend && queueDelivery`）就直接带 `delivery: 'queue'`，
  *   让乐观消息直接落到对话区底部排队队列末尾，不会先画进上方 PendingList 抢跑到第 1 条前面。
@@ -101,12 +102,14 @@ export function computeStoppingState(opts: {
 export function resolveSayDelivery(opts: {
   requested?: SayDelivery;
   autoQueue: boolean;
+  stopping?: boolean;
   queueSend: boolean;
   queueDelivery: boolean;
   fresh: boolean;
   hasCustomSubmit: boolean;
 }): SayDelivery | undefined {
   if (opts.fresh || opts.hasCustomSubmit) return undefined;
+  if (opts.stopping && opts.queueSend) return 'queue';
   if (!opts.queueSend || !opts.queueDelivery) return undefined;
   if (opts.requested === 'queue' || opts.autoQueue) return 'queue';
   return undefined;
