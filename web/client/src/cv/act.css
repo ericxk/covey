@@ -735,4 +735,17 @@
   .cv:not(.m) .att-chip-in {
     display: contents;
   }
+
+  /* 桌面方案 B · 极简通纸：待办条改为淡暖琥珀微底轻胶囊，悬停渐隐对齐纯白/暖炭大通纸 */
+  .cv:not(.m) .act-ask {
+    padding: var(--sp-2) var(--sp-3);
+    background: var(--d-ask-bg);
+    border: 1px solid var(--d-ask-line);
+    border-radius: 10px;
+  }
+
+  .cv:not(.m) .act-acts,
+  .cv:not(.m) .conv.conv-room .act-acts {
+    background: linear-gradient(90deg, transparent, var(--d-paper-bg) 20px);
+  }
 }

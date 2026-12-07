@@ -110,7 +110,7 @@
     margin-left: 6px;
     border-radius: 8px;
     background: var(--wt-sw-bg);
-    border: 1px solid var(--wt-bar-line);
+    border: 1px solid var(--d-paper-line);
     flex: none;
   }
 
@@ -205,14 +205,20 @@
     height: 14px;
   }
 
-  /* 2. 平铺 CSS Grid 分屏舞台（所有保活槽位为直接子节点，切分屏/最大化零卸载） */
+  /* 2. 极简通纸 12px 圆角主舞台（单屏/分屏共享同一张纯白/暖炭大通纸，嵌在 L0 暖石外槽内） */
   .cv:not(.m) .sp-stage {
+    --bg: var(--d-paper-bg);
     position: relative;
     flex: 1;
     min-height: 0;
     min-width: 0;
     display: flex;
     flex-direction: column;
+    margin: 0 var(--sp-2) var(--sp-2) 0;
+    border-radius: var(--r-sheet);
+    border: 1px solid var(--d-paper-line);
+    background: var(--d-paper-bg);
+    box-shadow: var(--d-paper-shadow);
     overflow: hidden;
   }
 
@@ -252,11 +258,11 @@
     pointer-events: none;
   }
 
-  /* 3. 分屏窗格：零四边套框，仅聚焦顶沿 2px 强调发丝条 + 独立容器查询 */
+  /* 3. 分屏窗格：全域极简通纸，取消生硬常驻顶蓝直线，仅保留去重切焦轻闪与独立容器查询 */
   .cv:not(.m) .sp-stage > .kp[data-sp="1"] {
     position: relative;
     overflow: hidden;
-    background: var(--bg);
+    background: var(--d-paper-bg);
     container-type: inline-size;
     container-name: pane;
   }
@@ -275,10 +281,11 @@
   }
 
   .cv:not(.m) .sp-stage > .kp[data-sp="1"][data-pane-focused="1"]::before {
-    background: var(--pane-focus-bar);
+    background: transparent;
   }
 
   .cv:not(.m) .sp-stage > .kp[data-sp="1"][data-pane-flash]::before {
+    background: var(--pane-focus-bar);
     animation: sp-focus-flash 380ms ease-out;
   }
 
@@ -287,17 +294,17 @@
     display: none;
   }
 
-  /* 4. 单层 36px 窗格头 */
+  /* 4. 单层 38px 极简通纸窗格头（聚焦与副窗格同底零补丁，右侧 .sp-hd-r 保持弹性扩展空间） */
   .cv:not(.m) .sp-hd {
     display: flex;
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    height: 36px;
-    min-height: 36px;
-    padding: 0 8px;
+    height: 38px;
+    min-height: 38px;
+    padding: 0 12px;
     background: var(--pane-head-idle);
-    border-bottom: 1px solid var(--pane-divider);
+    border-bottom: 1px solid var(--d-paper-line);
     color: var(--pane-head-idle-ink);
     flex: none;
     user-select: none;
@@ -306,7 +313,7 @@
 
   .cv:not(.m) .sp-hd.is-focused {
     background: var(--pane-head-focus);
-    border-bottom-color: var(--hairline-strong);
+    border-bottom-color: var(--d-paper-line);
     color: var(--t1);
   }
 
@@ -535,6 +542,17 @@
   @container pane (max-width: 779px) {
     .cv:not(.m) .sp-stage > .kp[data-sp="1"] .jr {
       display: none;
+    }
+  }
+
+  /* 窄分屏窗格下收紧悬浮输入卡外边距，保证正文与输入宽度都不被挤压 */
+  @container pane (max-width: 560px) {
+    .cv:not(.m) .sp-stage > .kp[data-sp="1"] .d-comp-dock {
+      padding: 6px var(--sp-3) var(--sp-3);
+    }
+
+    .cv:not(.m) .sp-stage > .kp[data-sp="1"] .d-comp-dock .composer {
+      padding: 10px var(--sp-3) var(--sp-2);
     }
   }
 

@@ -12,11 +12,13 @@
     --sp-6: 24px;
     --sp-8: 32px;
 
-    /* 4 档圆角刻度（--r-xs 保留为 --r-sm 别名兼容旧引用） */
+    /* 圆角刻度（--r-xs 保留为 --r-sm 别名兼容旧引用；--r-sheet 为桌面大通纸，--r-composer 为桌面悬浮输入卡） */
     --r-xs: 6px;
     --r-sm: 6px;
     --r-md: 8px;
     --r-lg: 12px;
+    --r-sheet: 12px;
+    --r-composer: 20px;
     --r-pill: 999px;
 
     /* 全站统一层级刻度：内容 < 吸顶 < 浮钮 < 遮罩 < 底部抽屉 < 模态弹层 < 看图/大表 < 命令面板 < 图片标注 < 通知条 */
@@ -219,30 +221,30 @@
     --ia-canvas-bg: #1E1D1A;
     --ia-ink-on-accent: #FFFFFF;
 
-    /* 桌面顶栏三档标签与分段标签语义色（暖石深色） */
-    --wt-bar-bg: #100F0D;
-    --wt-bar-line: rgba(245, 240, 230, 0.14);
-    --wt-tab-on-bg: #2F2D27;
-    --wt-tab-on-line: rgba(245, 240, 230, 0.22);
-    --wt-tab-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.08);
-    --wt-tab-pane-bg: #201E1A;
-    --wt-tab-pane-line: rgba(245, 240, 230, 0.12);
+    /* 桌面顶栏三档标签与分段标签语义色（方案 B · 极简通纸 · 深色） */
+    --wt-bar-bg: #131210;
+    --wt-bar-line: transparent;
+    --wt-tab-on-bg: #24221F;
+    --wt-tab-on-line: rgba(245, 240, 230, 0.14);
+    --wt-tab-on-shadow: 0 1px 2px rgba(0, 0, 0, 0.36);
+    --wt-tab-pane-bg: #1B1A17;
+    --wt-tab-pane-line: rgba(245, 240, 230, 0.08);
     --wt-tab-pane-ink: #C2BDB2;
-    --wt-tab-idle-ink: #8E887C;
-    --wt-tab-hover-bg: rgba(245, 240, 230, 0.08);
-    --wt-sep: rgba(245, 240, 230, 0.18);
-    --wt-sw-bg: #181714;
-    --seg-track-bg: #100F0D;
-    --seg-on-line: rgba(245, 240, 230, 0.20);
+    --wt-tab-idle-ink: #969085;
+    --wt-tab-hover-bg: rgba(245, 240, 230, 0.06);
+    --wt-sep: rgba(245, 240, 230, 0.14);
+    --wt-sw-bg: #1B1A17;
+    --seg-track-bg: #131210;
+    --seg-on-line: rgba(245, 240, 230, 0.14);
 
-    /* 桌面多窗格分屏语义色（暖石深色） */
-    --pane-head-focus: #24221E;
-    --pane-head-idle: #161512;
-    --pane-head-idle-ink: #9E988C;
-    --pane-divider: rgba(245, 240, 230, 0.19);
+    /* 桌面多窗格分屏语义色（方案 B · 极简通纸 · 深色：窗格头与大通纸同底，靠序号/字色辨焦） */
+    --pane-head-focus: #1A1917;
+    --pane-head-idle: #1A1917;
+    --pane-head-idle-ink: #969085;
+    --pane-divider: rgba(245, 240, 230, 0.10);
     --pane-grip: rgba(245, 240, 230, 0.34);
     --pane-focus-bar: #68A2FF;
-    --pane-idx-bg: rgba(245, 240, 230, 0.17);
+    --pane-idx-bg: rgba(245, 240, 230, 0.14);
     --pane-idx-fg: #DED9CF;
     --pane-idx-focus-bg: #68A2FF;
     --pane-idx-focus-fg: #111317;
@@ -250,6 +252,21 @@
     --drop-line: rgba(104, 162, 255, 0.62);
     --drop-pill-bg: #1C2B42;
     --drop-pill-fg: #D6E6FF;
+
+    /* 桌面极简通纸两档表面与 20px 悬浮输入卡语义色（深色） */
+    --d-shell-bg: #131210;
+    --d-paper-bg: #1A1917;
+    --d-paper-line: rgba(245, 240, 230, 0.09);
+    --d-paper-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
+    --d-comp-bg: #24221F;
+    --d-comp-line: rgba(245, 240, 230, 0.16);
+    --d-comp-focus-line: rgba(245, 240, 230, 0.28);
+    --d-comp-shadow: 0 10px 28px -4px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.07);
+    --d-comp-focus-shadow: 0 14px 34px -4px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 0 0 3px rgba(104, 162, 255, 0.14);
+    --d-ask-bg: #241F17;
+    --d-ask-line: rgba(245, 165, 36, 0.24);
+    --d-chip-bg: #24221E;
+    --d-um-bg: #262420;
   }
 
   .cv:not(.light) {
@@ -397,37 +414,52 @@
     --ia-canvas-bg: #FFFFFF;
     --ia-ink-on-accent: #FFFFFF;
 
-    /* 桌面顶栏三档标签与分段标签语义色（暖石浅色） */
-    --wt-bar-bg: #E7E3D9;
-    --wt-bar-line: rgba(28, 27, 24, 0.16);
+    /* 桌面顶栏三档标签与分段标签语义色（方案 B · 极简通纸 · 浅色） */
+    --wt-bar-bg: #F4F2ED;
+    --wt-bar-line: transparent;
     --wt-tab-on-bg: #FFFFFF;
-    --wt-tab-on-line: rgba(28, 27, 24, 0.18);
-    --wt-tab-on-shadow: 0 1px 2px rgba(28, 27, 24, 0.10), 0 0 0 0.5px rgba(28, 27, 24, 0.04);
-    --wt-tab-pane-bg: #F3F0E8;
-    --wt-tab-pane-line: rgba(28, 27, 24, 0.12);
-    --wt-tab-pane-ink: #434039;
+    --wt-tab-on-line: rgba(28, 27, 24, 0.10);
+    --wt-tab-on-shadow: 0 1px 2px rgba(28, 27, 24, 0.06);
+    --wt-tab-pane-bg: #FAF9F6;
+    --wt-tab-pane-line: rgba(28, 27, 24, 0.08);
+    --wt-tab-pane-ink: #4A4740;
     --wt-tab-idle-ink: #645F56;
-    --wt-tab-hover-bg: rgba(28, 27, 24, 0.065);
-    --wt-sep: rgba(28, 27, 24, 0.20);
-    --wt-sw-bg: #DDD8CD;
-    --seg-track-bg: #EAE6DD;
-    --seg-on-line: rgba(28, 27, 24, 0.14);
+    --wt-tab-hover-bg: rgba(28, 27, 24, 0.055);
+    --wt-sep: rgba(28, 27, 24, 0.14);
+    --wt-sw-bg: #EAE7DF;
+    --seg-track-bg: #F4F2ED;
+    --seg-on-line: rgba(28, 27, 24, 0.10);
 
-    /* 桌面多窗格分屏语义色（暖石浅色） */
+    /* 桌面多窗格分屏语义色（方案 B · 极简通纸 · 浅色：窗格头与大通纸同底，零灰白补丁） */
     --pane-head-focus: #FFFFFF;
-    --pane-head-idle: #ECE8DF;
-    --pane-head-idle-ink: #57534A;
-    --pane-divider: rgba(28, 27, 24, 0.18);
+    --pane-head-idle: #FFFFFF;
+    --pane-head-idle-ink: #645F56;
+    --pane-divider: rgba(28, 27, 24, 0.09);
     --pane-grip: rgba(28, 27, 24, 0.34);
     --pane-focus-bar: #1F54C7;
-    --pane-idx-bg: rgba(28, 27, 24, 0.15);
-    --pane-idx-fg: #2B2924;
+    --pane-idx-bg: rgba(28, 27, 24, 0.10);
+    --pane-idx-fg: #4A4740;
     --pane-idx-focus-bg: #1F54C7;
     --pane-idx-focus-fg: #FFFFFF;
     --drop-bg: rgba(31, 84, 199, 0.10);
     --drop-line: rgba(31, 84, 199, 0.54);
     --drop-pill-bg: #1F54C7;
     --drop-pill-fg: #FFFFFF;
+
+    /* 桌面极简通纸两档表面与 20px 悬浮输入卡语义色（浅色） */
+    --d-shell-bg: #F4F2ED;
+    --d-paper-bg: #FFFFFF;
+    --d-paper-line: rgba(28, 27, 24, 0.08);
+    --d-paper-shadow: 0 2px 10px -2px rgba(28, 27, 24, 0.05);
+    --d-comp-bg: #FFFFFF;
+    --d-comp-line: rgba(28, 27, 24, 0.16);
+    --d-comp-focus-line: rgba(28, 27, 24, 0.28);
+    --d-comp-shadow: 0 8px 26px -6px rgba(28, 27, 24, 0.10), 0 2px 6px rgba(28, 27, 24, 0.05);
+    --d-comp-focus-shadow: 0 12px 32px -6px rgba(28, 27, 24, 0.13), 0 2px 8px rgba(28, 27, 24, 0.06), 0 0 0 3px rgba(31, 84, 199, 0.08);
+    --d-ask-bg: #FCF8F1;
+    --d-ask-line: rgba(154, 70, 0, 0.18);
+    --d-chip-bg: #F6F4EF;
+    --d-um-bg: #F4F2ED;
   }
 }
 

@@ -227,7 +227,7 @@ test('desktop-v3.css 合规守卫：100% 进 @layer desktop、零裸 hex、零�
   assert.match(stripped, /\.cv:not\(\.m\)\s+\.d-comp-dock\s+\.composer\s*\{[^}]*max-height:\s*none/u);
 });
 
-test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色令牌守卫', () => {
+test('桌面方案 B 极简通纸双色两档表面、通底窗格头、20px 悬浮输入卡与全量对比度守卫', () => {
   const tokensRoot = postcss.parse(read('cv/tokens.css'));
   const collect = (selector) => {
     const out = {};
@@ -238,6 +238,10 @@ test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色�
     });
     return out;
   };
+  const rootTk = collect(':root');
+  assert.equal(rootTk['--r-sheet'], '12px', '桌面主舞台通纸圆角应为 12px');
+  assert.equal(rootTk['--r-composer'], '20px', '桌面悬浮输入卡圆角应为 20px');
+
   const dark = collect('.cv');
   const light = collect('.cv.light');
 
@@ -260,6 +264,17 @@ test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色�
 
   for (const [label, tk] of [['深色', dark], ['浅色', light]]) {
     for (const key of [
+      '--d-shell-bg',
+      '--d-paper-bg',
+      '--d-paper-line',
+      '--d-paper-shadow',
+      '--d-comp-bg',
+      '--d-comp-line',
+      '--d-comp-focus-line',
+      '--d-comp-shadow',
+      '--d-comp-focus-shadow',
+      '--d-ask-bg',
+      '--d-ask-line',
       '--wt-bar-bg',
       '--wt-bar-line',
       '--wt-tab-on-bg',
@@ -281,20 +296,26 @@ test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色�
       assert.ok(tk[key], `${label}主题缺少令牌 ${key}`);
     }
 
+    const shellRgb = hexRgb(tk['--d-shell-bg']);
+    const paperRgb = hexRgb(tk['--d-paper-bg']);
+    const compRgb = hexRgb(tk['--d-comp-bg']);
     const barRgb = hexRgb(tk['--wt-bar-bg']);
     const paneTabRgb = hexRgb(tk['--wt-tab-pane-bg']);
     const onTabRgb = hexRgb(tk['--wt-tab-on-bg']);
-    assert.ok(lum(onTabRgb) > lum(paneTabRgb) && lum(paneTabRgb) > lum(barRgb), `${label}顶栏三档表面应按 激活签 > 副窗格签 > 条底 逐级抬升`);
-    assert.ok(ratio(onTabRgb, barRgb) >= 1.25, `${label}激活签相对条底亮度比过低：${ratio(onTabRgb, barRgb).toFixed(2)}`);
-
-    assert.ok(ratio(hexRgb(tk['--ink']), onTabRgb) >= 7, `${label}激活签文字对比度不足`);
-    assert.ok(ratio(hexRgb(tk['--wt-tab-pane-ink']), paneTabRgb) >= 7, `${label}在屏副窗格签文字对比度不足`);
-    assert.ok(ratio(hexRgb(tk['--wt-tab-idle-ink']), barRgb) >= 4.5, `${label}后台签文字相对条底对比度不足 AA`);
-
     const headFocusRgb = hexRgb(tk['--pane-head-focus']);
     const headIdleRgb = hexRgb(tk['--pane-head-idle']);
-    assert.ok(lum(headFocusRgb) > lum(headIdleRgb), `${label}聚焦窗格头应亮于未聚焦窗格头`);
-    assert.ok(ratio(headFocusRgb, headIdleRgb) >= 1.14, `${label}聚焦/未聚焦窗格头明暗差过小`);
+
+    assert.equal(tk['--wt-bar-bg'], tk['--d-shell-bg'], `${label}顶栏与外托盘应同底消补丁`);
+    assert.equal(tk['--pane-head-focus'], tk['--d-paper-bg'], `${label}聚焦窗格头应与大通纸同底`);
+    assert.equal(tk['--pane-head-idle'], tk['--d-paper-bg'], `${label}副窗格头应与大通纸同底，不再涂灰打补丁`);
+    assert.ok(lum(paperRgb) > lum(shellRgb) && lum(compRgb) >= lum(paperRgb), `${label}桌面表面应按 L0 托盘 < L1 通纸 <= L2 输入浮卡单调递进`);
+    assert.ok(lum(onTabRgb) >= lum(paneTabRgb) && lum(paneTabRgb) > lum(barRgb), `${label}顶栏标签应按 激活签 >= 副窗格签 > 托盘底 逐级抬升`);
+
+    assert.ok(ratio(hexRgb(tk['--ink']), paperRgb) >= 12, `${label}大通纸正文对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--ink']), compRgb) >= 12, `${label}悬浮输入卡正文对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--ink']), onTabRgb) >= 7, `${label}激活签文字对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--wt-tab-pane-ink']), paneTabRgb) >= 7, `${label}在屏副窗格签文字对比度不足`);
+    assert.ok(ratio(hexRgb(tk['--wt-tab-idle-ink']), barRgb) >= 4.5, `${label}后台签文字相对托盘底对比度不足 AA`);
     assert.ok(ratio(hexRgb(tk['--ink']), headFocusRgb) >= 7, `${label}聚焦窗格头文字对比度不足`);
     assert.ok(ratio(hexRgb(tk['--pane-head-idle-ink']), headIdleRgb) >= 4.5, `${label}未聚焦窗格头文字对比度不足 AA`);
   }
@@ -305,6 +326,18 @@ test('桌面顶栏三档对比度、分屏窗格头与页头分段标签双色�
   assert.match(dcss, /\.wt-home\.on\s*\{[^}]*background:\s*var\(--wt-tab-on-bg\)[^}]*border-color:\s*var\(--wt-tab-on-line\)[^}]*box-shadow:\s*var\(--wt-tab-on-shadow\)/u);
   assert.match(dcss, /\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)\s*\+\s*\.wt-tab:not\(\.on\):not\(\.in-pane\):not\(:hover\)::before[\s\S]*?background:\s*var\(--wt-sep\)/u);
   assert.match(dcss, /\.hd \.tabs a\.on\s*\{[^}]*background:\s*var\(--surface\)[^}]*box-shadow:\s*var\(--shadow-sm\)/u);
+  assert.match(dcss, /\.d-comp-dock::before\s*\{[^}]*linear-gradient\(180deg,\s*transparent,\s*var\(--d-paper-bg\)\)/u, '悬浮输入卡上沿须保留自然渐隐带');
+  assert.match(dcss, /\.d-comp-dock \.composer\s*\{[^}]*border-radius:\s*var\(--r-composer\)[^}]*background:\s*var\(--d-comp-bg\)[^}]*box-shadow:\s*var\(--d-comp-shadow\)/u, '桌面输入卡须为 20px 圆角柔影浮卡');
+  assert.match(dcss, /\.d-comp-dock \.composer:focus-within\s*\{[^}]*border-color:\s*var\(--d-comp-focus-line\)[^}]*box-shadow:\s*var\(--d-comp-focus-shadow\)/u, '聚焦输入卡须带清晰焦点轮廓与柔环');
+
+  const spcss = read('cv/split-pane.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(spcss, /\.sp-stage\s*\{[^}]*border-radius:\s*var\(--r-sheet\)[^}]*background:\s*var\(--d-paper-bg\)/u, '主舞台须收拢为 12px 圆角大通纸');
+
+  const convcss = read('cv/conversation-c.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(convcss, /\.cv:not\(\.m\)\s+\.conv\.conv-room\s+\.feed\s+\.msg\s*\{[^}]*background:\s*transparent/u, '桌面房间消息流须采用去外框极简通纸排版');
+
+  const actcss = read('cv/act.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(actcss, /\.cv:not\(\.m\)\s+\.act-ask\s*\{[^}]*background:\s*var\(--d-ask-bg\)/u, '桌面待办条须使用淡暖琥珀轻胶囊底色');
 });
 
 test('对话顶部自动续载阈值、桌面/手机分层批量与话题页去大卡轻提示带守卫', async () => {
