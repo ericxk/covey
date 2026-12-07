@@ -142,20 +142,24 @@ const Usage: React.FC = () => {
   );
 };
 
-/** 右栏几块的数据（统计、设置、用量）各取各的：先到的先画，后到的块插在上面会把下面的整块往下推。
- * 等这三份都取回来（成功或出错都算）再一起画；额度跟着设置里的开关取，不等它，所以放在最下面：它晚到也只往下长，不推上面的块 */
+/** 右栏几块的数据（统计、设置、用量）各取各的：活跃长命令与定时回看只依赖快照里的 topics，立即展示不被慢接口挡住；
+ *  最近交付、机器与用量等三份次级接口返回后一起展示，额度放最下面往下长不推上面的块 */
 export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => {
   const settings = useSettings();
   const usage = useUsage();
-  if (!st || settings.isLoading || usage.isLoading) return <div className="nb-rail-hold" aria-hidden="true" />;
+  const extraReady: boolean = Boolean(st) && !settings.isLoading && !usage.isLoading;
   return (
     <>
-      <Deliveries st={st} />
+      {extraReady ? <Deliveries st={st} /> : null}
       <BgCommandPanel topics={topics} />
       <RevisitPanel topics={topics} />
-      <Machines />
-      <Usage />
-      <Quota />
+      {extraReady ? (
+        <>
+          <Machines />
+          <Usage />
+          <Quota />
+        </>
+      ) : null}
     </>
   );
 };

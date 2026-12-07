@@ -1,10 +1,9 @@
-/** 页面头（电脑一行标题；手机是 46px 单层三槽顶栏：左返回键 / 中通栏弹性标题按钮点唤 SwitcherSheet / 右操作槽）。 */
+/** 页面头：电脑保持 44px 单层页头；手机二级纯净全屏页头采用 52px（键盘态收矮至 44px），左上一步返回消息大厅，中槽支持标题与副文，右槽放操作钮。 */
 import React from 'react';
 import { useNavigate } from 'react-router-dom';
-import { ArrowLeft, ChevronDown } from 'lucide-react';
+import { ChevronLeft } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { backStep } from './pageMotion';
-import { openSwitcher, useSwitcherOpen } from './m/switcherStore';
 
 /** 返回键：站内有上一页就后退（回到你来的那一页、那个滚动位置）；从链接直接打开的没有上一页，换成页面给的上一级 */
 function goBack(nav: ReturnType<typeof useNavigate>, fallback: string): void {
@@ -16,19 +15,18 @@ function goBack(nav: ReturnType<typeof useNavigate>, fallback: string): void {
 export const Head: React.FC<{
   title: React.ReactNode;
   sub?: React.ReactNode;
+  /** 手机二级页头第二行副文（如可点专项名、状态步数、角色状态） */
+  mSub?: React.ReactNode;
   badge?: React.ReactNode;
   right?: React.ReactNode;
   back?: string;
   tags?: React.ReactNode;
   expand?: boolean;
-  /** 手机端处于就地改名输入框态时为 true：暂不包成切换面板按钮，避免点输入框误唤面板 */
   editing?: boolean;
-  /** 手机端中槽是否可点标题唤起 SwitcherSheet（默认 true） */
   switcher?: boolean;
-}> = ({ title, sub, badge, right, back, tags, editing = false, switcher = true }) => {
+}> = ({ title, sub, mSub, badge, right, back, tags }) => {
   const desktop: boolean = useIsDesktop();
   const nav = useNavigate();
-  const switcherOpen: boolean = useSwitcherOpen();
   if (desktop) {
     return (
       <div className="hd">
@@ -45,33 +43,29 @@ export const Head: React.FC<{
       </div>
     );
   }
-  const interactive: boolean = switcher && !editing;
+  const hasConvSub: boolean = Boolean(mSub);
   return (
-    <div className={`mtop${back ? '' : ' top1'}`}>
+    <div className={`mtop${back ? ' m-hdr-conv' : ' top1'}${hasConvSub ? ' has-sub' : ''}`}>
       {back ? (
-        <button type="button" className="ib" aria-label="返回" onClick={() => goBack(nav, back)}>
-          <ArrowLeft />
-        </button>
-      ) : null}
-      {interactive ? (
         <button
           type="button"
-          className="mtop-pick"
-          aria-haspopup="dialog"
-          aria-expanded={switcherOpen}
-          data-testid="mtop-switcher-btn"
-          onClick={() => openSwitcher()}
+          className="ib m-back-btn"
+          aria-label="返回"
+          data-testid="back-to-lobby"
+          onClick={() => goBack(nav, back)}
         >
-          <h1 className="mtop-h1">{title}</h1>
-          <ChevronDown className="mtop-chev" aria-hidden="true" />
+          <ChevronLeft strokeWidth={1.6} aria-hidden="true" />
         </button>
-      ) : (
-        <div className="tt">
-          <h1 className="mtop-h1">{title}</h1>
+      ) : null}
+      <div className="m-conv-hd-mid">
+        <div className="m-conv-title-line">
+          {tags}
+          <h1 className="mtop-h1 m-conv-title">{title}</h1>
         </div>
-      )}
+        {mSub ? <div className="m-conv-sub">{mSub}</div> : null}
+      </div>
       {badge || right ? (
-        <div className="mtop-act">
+        <div className="mtop-act m-hdr-right">
           {badge}
           {right}
         </div>

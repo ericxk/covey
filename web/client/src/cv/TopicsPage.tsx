@@ -283,11 +283,11 @@ const TopicsPage: React.FC = () => {
         <Head
           title={`# ${groupName(chat)}`}
           sub={`${view.sections[0]?.rows.length ?? 0} 个话题${chat?.space === 'external' ? ' · 外部群' : chat?.space === 'personal' ? ' · 个人群' : ''}`}
-          back={desktop ? undefined : '/topics'}
+          back={desktop ? undefined : '/lobby'}
           right={chat?.open_url ? <a className="btn sm" href={chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : undefined}
         />
       ) : (
-        <Head title="话题" sub={`${view.counts.all} 个`} right={laySwitch} />
+        <Head title="话题" sub={`${view.counts.all} 个`} back={desktop ? undefined : '/lobby'} right={laySwitch} />
       )}
       <div className="tl-page" ref={scroller}>
         <div className="tl-top">

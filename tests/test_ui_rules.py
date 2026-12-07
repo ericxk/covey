@@ -81,7 +81,7 @@ def settings_tsx() -> str:
     return "\n".join((cv / name).read_text(encoding="utf-8") for name in SETTINGS_PARTS)
 
 
-SHELL_PARTS = ("Shell.tsx", "Sidebar.tsx", "TabBar.tsx", "m/SwitcherSheet.tsx", "Head.tsx", "shellNav.tsx")
+SHELL_PARTS = ("Shell.tsx", "Sidebar.tsx", "TabBar.tsx", "MobileLobbyPage.tsx", "Head.tsx", "shellNav.tsx")
 
 
 def shell_tsx() -> str:
@@ -650,7 +650,7 @@ class MemoryPathsTest(unittest.TestCase):
         self.assertNotIn("nav-memory", shell)
         self.assertNotIn("Brain", shell)
         self.assertIn('data-testid="settings-pending"', shell)
-        self.assertIn('data-testid="switcher-settings-dot"', shell)
+        self.assertIn('data-testid="mobile-settings-dot"', shell)
         self.assertIn("return { memory, workspace, total: memory + workspace };", shell)
         # 侧栏左下角的「设置」固定进 /settings，待审核数通过角标提示（U18 方案 A）
         self.assertEqual(shell.count("settingsTo(pend.memory, pend.workspace, "), 1)
@@ -1016,23 +1016,24 @@ class AppFeelTest(unittest.TestCase):
 
     def test_a_topic_page_on_a_phone_has_no_tab_bar(self):
         shell = shell_tsx()
-        # 方向 B（U47）：手机端彻底取消常驻 5-Tab 底栏，所有手机页均无 .nb-tabs 占位
+        # 手机端仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，二级会话页纯净全屏无底栏
         self.assertNotIn("nb-tabs", shell)
-        self.assertIn("const hideTabs: boolean = !desktop;", shell)
-        self.assertIn("{desktop ? null : <TabBar />}", shell)
+        self.assertIn("const hideTabs: boolean = desktop || hidePhoneTabs(loc.pathname);", shell)
+        self.assertIn("{!desktop && !hideTabs ? <TabBar /> : null}", shell)
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
-        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|schedules|search|new)(?=\\/|$)/u;", motion)
+        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|topics|projects|schedules|search|new)(?=\\/|$)/u;", motion)
         feel = (self.WEB_CV / "feel.css").read_text(encoding="utf-8")
         self.assertIn(".cv.m.notabs .main{padding-bottom:var(--sa-b)}", feel)
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:8px}", feel)
-        # 右下角的平台浮标不再抬高输入框、不再挤底栏：浮标在时只在输入框底栏那一行里往左让
-        for name in ("Shell.tsx", "TabBar.tsx", "feel.css"):
+        # 右下角的平台浮标不再抬高输入框、不再挤底栏：浮标在时只在底栏和输入次行右端局部避让
+        for name in ("Shell.tsx", "TabBar.tsx", "feel.css", "m/mobile-v3.css"):
             text = (self.WEB_CV / name).read_text(encoding="utf-8")
             for gone in ("--badge-lift", "usePlatformBadge", "paddingRight"):
                 with self.subTest(name=name, gone=gone):
                     self.assertNotIn(gone, text)
-        self.assertIn(".cv.m.notabs.has-plat-badge .mcomp .mcomp-bar{padding-right:", feel)
+        conv_css = (self.WEB_CV / "m" / "conversation.css").read_text(encoding="utf-8")
+        self.assertIn(".cv.m.has-plat-badge .mcomp .mcomp-row2", conv_css)
 
     def test_the_page_does_not_zoom(self):
         for html in (REPO / "web" / "client" / "index.html", REPO / "web" / "client" / "selfhost" / "index.html"):
@@ -1105,40 +1106,35 @@ class PhoneNavTest(unittest.TestCase):
     def read(self, name):
         return (self.WEB_CV / name).read_text(encoding="utf-8")
 
-    def test_direction_b_shell_without_tab_bar(self):
+    def test_mobile_two_tab_lobby_and_level2_fullscreen(self):
         shell = shell_tsx()
-        for gone in ("setMenu", "drawer-side", 'aria-label="菜单"', "useDrawerPhase", "nb-tabs"):
+        for gone in ("setMenu", "drawer-side", 'aria-label="菜单"', "useDrawerPhase", "nb-tabs", "<SwitcherSheet"):
             with self.subTest(gone=gone):
                 self.assertNotIn(gone, shell)
-        self.assertIn("<SwitcherSheet />", shell)
         self.assertIn("<PhoneActionSheet />", shell)
         self.assertIn("resolvePhoneBootRoute", shell)
         head = self.read("Head.tsx")
         mobile = head[head.index("<div className={`mtop"):]
         self.assertNotIn("ThemeToggle", mobile)
-        self.assertIn('data-testid="mtop-switcher-btn"', mobile)
-        self.assertIn("openSwitcher()", mobile)
+        self.assertIn('data-testid="back-to-lobby"', mobile)
         self.assertNotIn("drawer-side", self.read("covey.css"))
         self.assertNotIn(".nb-tabs", self.read("night.css"))
         tab_bar = self.read("TabBar.tsx")
-        self.assertIn("isPhoneChatRoute", tab_bar)
-        self.assertIn('phone-switch-inline', tab_bar)
-        self.assertIn('phone-switch-float', tab_bar)
-        self.assertIn("toggleSwitcher()", tab_bar)
-        comp = self.read("Composer.tsx")
-        self.assertIn('<SwitchButton variant="inline" />', comp)
-        sw = (self.WEB_CV / "m" / "SwitcherSheet.tsx").read_text(encoding="utf-8")
-        for marker in ('data-testid="switcher-recent"', 'data-testid="switcher-asks"', 'data-testid="switcher-butler-row"',
-                       'data-testid="switcher-projects"', 'data-testid="switcher-search-input"',
-                       'data-testid="switcher-nav-board"', 'data-testid="switcher-nav-settings"'):
+        self.assertIn('data-testid="mobile-tabbar"', tab_bar)
+        self.assertIn('testId="tab-lobby"', tab_bar)
+        self.assertIn('testId="tab-board"', tab_bar)
+        self.assertIn("computeMobileBoardCounts", tab_bar)
+        lobby = self.read("MobileLobbyPage.tsx")
+        for marker in ('data-testid="mobile-lobby"', 'data-testid="mobile-new-topic"', 'data-testid="mobile-settings-btn"',
+                       'data-testid="lobby-go-board"', 'data-testid="lobby-pinned"', 'data-testid="lobby-feed"'):
             with self.subTest(marker=marker):
-                self.assertIn(marker, sw)
-        self.assertNotIn("<kbd>Esc</kbd>", sw)
+                self.assertIn(marker, lobby)
+        self.assertNotIn("<kbd>Esc</kbd>", lobby)
 
     def test_shared_actions_parity(self):
         actions = self.read("actions.ts")
         self.assertIn("export const ACTIONS", actions)
-        for consumer in ("SideMenu.tsx", "Sidebar.tsx", "TopicsPage.tsx", "TopicPage.tsx", "ProjectPage.tsx", "m/SwitcherSheet.tsx", "m/PhoneActionSheet.tsx"):
+        for consumer in ("SideMenu.tsx", "Sidebar.tsx", "TopicsPage.tsx", "TopicPage.tsx", "ProjectPage.tsx", "MobileLobbyPage.tsx", "m/PhoneActionSheet.tsx"):
             with self.subTest(consumer=consumer):
                 self.assertIn("actions", (self.WEB_CV / consumer).read_text(encoding="utf-8"))
 
@@ -1179,9 +1175,13 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn("@container (max-width:519px){\n  .cv .st-gr.cfg{grid-template-columns:minmax(0,1fr)}", self.read("settings.css"))
 
     def test_the_composer_is_one_dock(self):
-        self.assertIn("className={`mdock${splitRunBar ? ' has-runbar' : ''}`}", self.read("Composer.tsx"))
-        self.assertIn(".cv.m .mdock {", (self.WEB_CV / "m" / "conversation.css").read_text(encoding="utf-8"))
-        self.assertIn(".cv.m .sw-btn.inline {", (self.WEB_CV / "m" / "shell.css").read_text(encoding="utf-8"))
+        comp = self.read("Composer.tsx")
+        self.assertIn('className="mcomp-row1"', comp)
+        self.assertIn('className="mcomp-row2"', comp)
+        self.assertIn('data-testid="mobile-composer"', comp)
+        conv_css = (self.WEB_CV / "m" / "conversation.css").read_text(encoding="utf-8")
+        self.assertIn(".cv.m .mdock {", conv_css)
+        self.assertIn(".cv.m .mcomp .comp-action {", conv_css)
 
 
 class AlongsideTest(unittest.TestCase):

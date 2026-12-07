@@ -303,23 +303,23 @@
     padding: 8px 10px;
   }
 
-  /* 4. 手机单行 60px 紧凑输入底座（预留左端 44×44 切换圆钮挂载槽，无 --badge-lift 底部抬高） */
+  /* 4. 手机 16px 两行满宽无字纯图标输入栏（首行 100% 满宽，次行左放 + / @ / 短模型签，右放 44×44 纯图标停止/撤回/排队/发送钮；
+        托管态仅在次行右端局部避让水印，不设底部托槽，无 --badge-lift） */
   .cv.m .mdock {
-    padding: 8px;
-    border-top: 1px solid var(--line);
+    position: relative;
+    flex: none;
+    padding: var(--sp-2) var(--sp-3) calc(var(--sp-2) + var(--sa-b));
+    border-top: 1px solid var(--hairline);
     background: var(--bg);
-    gap: 6px;
-  }
-  .cv.m:not(.notabs) .mdock {
-    padding-bottom: calc(8px + var(--tabbar-h) + var(--sa-b));
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
   }
   .cv.m .mdock .mcroute:empty,
   .cv.m .mdock .mcchip:empty,
   .cv.m .mdock .mcatts:empty {
     display: none;
-  }
-  .cv.m.notabs .mcomp {
-    margin-bottom: 0;
   }
   .cv.m .mcomp {
     margin: 0;
@@ -328,224 +328,258 @@
     border-radius: 0;
     background: transparent;
     display: flex;
-    flex-direction: row;
-    align-items: flex-end;
-    gap: 6px;
+    flex-direction: column;
+    align-items: stretch;
+    gap: var(--sp-1);
   }
-  .cv.m .mcomp-slot:empty {
-    display: none;
-  }
-  .cv.m .mcomp-slot:not(:empty) {
-    flex: none;
-    width: var(--hit);
-    height: var(--hit);
+  .cv.m .mcomp .mcomp-row1 {
+    width: 100%;
     display: flex;
-    align-items: center;
-    justify-content: center;
+    align-items: stretch;
   }
-  .cv.m .mcomp .mcomp-bar {
+  .cv.m .mcomp .mcomp-row1 .in {
     flex: 1 1 auto;
     min-width: 0;
-    display: flex;
-    align-items: flex-end;
-    gap: 2px;
-    min-height: var(--hit);
-    padding: 0 2px 0 10px;
-    border-radius: 22px;
-    border: 1px solid color-mix(in srgb, var(--line2) 45%, transparent);
-    background: var(--s2);
-  }
-  .cv.m .mcomp:focus-within .mcomp-bar {
-    border-color: color-mix(in srgb, var(--a1) 55%, var(--line2));
-  }
-  /* 平台浮标未关且 Home 条不够高时，空闲态在单行内右侧横向让位；带 Home 条（--sa-b >= 32px）时补 6px 底部间距避免发送钮底沿轻压浮标 */
-  .cv.m.has-plat-badge .mdock {
-    padding-bottom: calc(8px + clamp(0px, calc((var(--sa-b) - 28px) * 100), 6px));
-  }
-  .cv.m.has-plat-badge .mcomp .mcomp-bar {
-    margin-right: clamp(0px, calc((32px - var(--sa-b)) * 100), 104px);
-    padding-right: 4px;
-  }
-  /* 托管运行态：停止/排队沉入紧贴底部的紧凑动作行左侧，与右下角浮标错位同行；上方输入胶囊恢复满宽（375/402px 均稳超 200px） */
-  .cv.m.has-plat-badge .mdock.has-runbar {
-    gap: 4px;
-    padding-bottom: calc(4px + clamp(0px, calc((var(--sa-b) - 28px) * 100), 10px));
-  }
-  .cv.m.has-plat-badge .mdock.has-runbar .mcomp .mcomp-bar {
-    margin-right: 0;
-  }
-  .cv.m .mcomp-runbar {
-    display: flex;
-    align-items: center;
-    justify-content: flex-start;
-    gap: var(--hit-gap);
-    padding-right: clamp(0px, calc((32px - var(--sa-b)) * 100), 108px);
-    min-height: var(--hit);
-    box-sizing: border-box;
-  }
-  .cv.m .mcomp .mcomp-bar .cp-left {
-    position: absolute;
-    width: 0;
-    height: 0;
-    overflow: hidden;
-    opacity: 0;
-    pointer-events: none;
-  }
-  .cv.m .mcomp .mcomp-bar .in {
-    flex: 1 1 auto;
-    min-width: 0;
-    min-height: var(--hit);
+    min-height: 36px;
     padding: 0;
-    display: flex;
-    align-items: center;
     border: 0;
     border-radius: 0;
     background: transparent;
     box-shadow: none;
+    display: flex;
+    align-items: center;
   }
-  .cv.m .mcomp .mcomp-bar .in textarea,
-  .cv.m .mcomp .mcomp-bar .in .cp-richbox {
+  .cv.m .mcomp .mcomp-row1 .in textarea,
+  .cv.m .mcomp .mcomp-row1 .in .cp-richbox {
     width: 100%;
-    min-height: var(--hit);
+    min-height: 36px;
     max-height: 112px;
     font-size: var(--fs-input);
     line-height: 24px;
-    padding: 10px 0;
+    padding: var(--sp-1);
     margin: 0;
-    color: var(--t1);
+    color: var(--ink);
     box-sizing: border-box;
+    background: transparent;
   }
-  .cv.m .mcomp .mcomp-bar .in textarea::placeholder {
-    font-size: 14px;
+  .cv.m .mcomp .mcomp-row1 .in textarea::placeholder {
+    font-size: var(--fs-input);
     line-height: 24px;
+    color: var(--ink-3);
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
   }
-  .cv.m .mcomp .mcomp-bar .cp-right {
+  .cv.m .mcomp .mcomp-row2 {
     display: flex;
     align-items: center;
-    gap: 2px;
-    flex: none;
-    padding: 0;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: var(--hit);
+    box-sizing: border-box;
   }
-  .cv.m .mcomp .mcomp-bar .pl {
-    width: var(--hit);
-    height: var(--hit);
-    padding: 0;
-    border-radius: var(--r-pill);
-    background: transparent;
-    color: var(--t2);
-    display: inline-flex;
+  /* 托管态仅次行右端局部避让妙搭水印，首行输入永远保持 100% 满宽 */
+  .cv.m.has-plat-badge .mcomp .mcomp-row2 {
+    padding-right: 108px;
+  }
+  .cv.m.has-plat-badge .mdock.has-3acts .mcomp .mcomp-row2 .mcfg,
+  .cv.m.has-plat-badge .mdock.has-3acts .mcomp .mcomp-row2 .m-model-btn {
+    display: none;
+  }
+  .cv.m .mcomp .mcomp-tools {
+    display: flex;
     align-items: center;
-    justify-content: center;
-    flex: none;
+    gap: 0;
+    min-width: 0;
+    flex: 1 1 auto;
   }
-  .cv.m .mcomp .mcomp-bar .pl svg {
-    width: 18px;
-    height: 18px;
-  }
-  /* 运行态停止与排队按钮：保持 44px 真实触控高与 ≥44px 宽，内缩为 28px 高轻量胶囊，为左侧输入框留出充裕打字宽 */
-  .cv.m .mcomp .mcomp-bar .stopb,
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m,
-  .cv.m .mcomp-runbar .stopb,
-  .cv.m .mcomp-runbar .cp-qbtn.m {
-    position: relative;
-    isolation: isolate;
+  .cv.m .mcomp .mcomp-tool-btn {
+    width: var(--hit);
     height: var(--hit);
     min-width: var(--hit);
-    padding: 0 8px;
-    gap: 4px;
+    min-height: var(--hit);
+    padding: 0;
     border: 0;
-    border-radius: 0;
+    border-radius: var(--r-lg);
     background: transparent;
-    box-shadow: none;
-    font-size: 12px;
-    font-weight: 500;
-    line-height: 1;
-    flex: none;
+    color: var(--ink-2);
     display: inline-flex;
     align-items: center;
     justify-content: center;
-  }
-  .cv.m .mcomp .mcomp-bar .stopb,
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m {
-    padding: 0 4px;
-  }
-  .cv.m .mcomp .mcomp-bar .stopb::before,
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before,
-  .cv.m .mcomp-runbar .stopb::before,
-  .cv.m .mcomp-runbar .cp-qbtn.m::before {
-    content: "";
-    position: absolute;
-    left: 1px;
-    right: 1px;
-    top: 50%;
-    height: 28px;
-    transform: translateY(-50%);
-    border-radius: var(--r-pill);
-    pointer-events: none;
-    z-index: -1;
-  }
-  .cv.m .mcomp .mcomp-bar .stopb::before,
-  .cv.m .mcomp-runbar .stopb::before {
-    background: color-mix(in srgb, var(--fail) 10%, transparent);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--fail) 38%, transparent);
-  }
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m::before,
-  .cv.m .mcomp-runbar .cp-qbtn.m::before {
-    background: var(--s3);
-    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--line2) 50%, transparent);
-  }
-  .cv.m .mcomp .mcomp-bar .stopb svg,
-  .cv.m .mcomp-runbar .stopb svg {
-    width: 10px;
-    height: 10px;
-  }
-  .cv.m .mcomp .mcomp-bar .cp-qbtn.m svg,
-  .cv.m .mcomp-runbar .cp-qbtn.m svg {
-    width: 12px;
-    height: 12px;
-  }
-  /* 只读话题底栏：手机端左端挂载 44px 切换圆钮，保证只读页同样一键切走 */
-  .cv.m .g-ro {
-    margin: 8px;
-    padding: 8px 12px;
-    gap: 8px;
-  }
-  .cv.m .g-ro-sw {
     flex: none;
+    cursor: pointer;
+  }
+  .cv.m .mcomp .mcomp-tool-btn:active {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+  .cv.m .mcomp .mcomp-tool-btn svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+  .cv.m .mcomp .mcfg {
+    margin: 0;
+    flex: 0 1 auto;
+    min-width: 0;
+    max-width: 148px;
+  }
+  .cv.m .mcomp .mcfg > .cfg {
+    display: flex;
+    min-width: 0;
+    max-width: 100%;
+  }
+  .cv.m .mcomp .mcfg .cfg-btn,
+  .cv.m .mcomp .m-model-btn {
+    min-height: var(--hit);
+    height: var(--hit);
+    max-width: 148px;
+    padding: 0 var(--sp-1);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
     display: inline-flex;
     align-items: center;
+    gap: 2px;
+    text-decoration: none;
+    cursor: pointer;
+    box-sizing: border-box;
   }
-  /* 发送钮真实热区 44×44px，内嵌 34×34px 实心视觉圆钮，防热区不足且紧致贴合 44px 胶囊 */
-  .cv.m .mcomp .mcomp-bar .send {
+  .cv.m .mcomp .mcfg .cfg-btn:active,
+  .cv.m .mcomp .m-model-btn:active {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+  .cv.m .mcomp .mcfg .cfg-short,
+  .cv.m .mcomp .m-model-txt {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+    min-width: 0;
+  }
+  .cv.m .mcomp .mcfg .cfg-btn svg,
+  .cv.m .mcomp .m-model-btn svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+  .cv.m .mcomp .mcfg .cfg-ro {
+    display: inline-flex;
+    align-items: center;
+    min-height: var(--hit);
+    padding: 0 var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .cv.m .mcomp .mcomp-right {
+    display: flex;
+    align-items: center;
+    gap: var(--hit-gap);
+    flex: none;
+  }
+  .cv.m .mdock.has-3acts .mcomp .mcomp-right {
+    gap: var(--sp-1);
+  }
+  /* 纯图标停止 / 停并重改 / 排队 / 发送按钮：统一 44×44 真实热区 + 36×36 内圆，无文字、无红底红字 */
+  .cv.m .mcomp .comp-action {
+    position: relative;
+    isolation: isolate;
     width: var(--hit);
     height: var(--hit);
+    min-width: var(--hit);
+    min-height: var(--hit);
     padding: 0;
+    margin: 0;
+    border: 0;
     border-radius: var(--r-pill);
     background: transparent;
+    box-shadow: none;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     flex: none;
+    cursor: pointer;
   }
-  .cv.m .mcomp .mcomp-bar .send .send-ic {
-    width: 34px;
-    height: 34px;
+  .cv.m .mcomp .comp-action::before {
+    content: "";
+    position: absolute;
+    inset: var(--sp-1);
     border-radius: var(--r-pill);
-    background: var(--btn-pri);
-    color: var(--btn-pri-ink);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
+    z-index: -1;
+    pointer-events: none;
   }
-  .cv.m .mcomp .mcomp-bar .send:disabled .send-ic {
-    opacity: 0.35;
+  .cv.m .mcomp .comp-action::after {
+    content: none;
   }
-  .cv.m .mcomp .mcomp-bar .send svg {
-    width: 17px;
-    height: 17px;
+  .cv.m .mcomp .comp-action svg {
+    width: 18px;
+    height: 18px;
+    flex: none;
+  }
+  .cv.m .mcomp .comp-action.stopb.is-solid {
+    color: var(--bg);
+  }
+  .cv.m .mcomp .comp-action.stopb.is-solid::before {
+    background: var(--ink);
+  }
+  .cv.m .mcomp .comp-action.stopb.is-subtle {
+    color: var(--ink);
+  }
+  .cv.m .mcomp .comp-action.stopb.is-subtle::before {
+    background: var(--bg-subtle);
+  }
+  .cv.m .mcomp .comp-action.stopb.is-busy {
+    color: var(--bg);
+    opacity: 0.72;
+    cursor: default;
+  }
+  .cv.m .mcomp .comp-action.stopb.is-busy::before {
+    background: var(--ink-3);
+  }
+  .cv.m .mcomp .comp-action.stopb svg {
+    width: 14px;
+    height: 14px;
+    fill: currentColor;
+  }
+  .cv.m .mcomp .comp-action.cp-recall-btn,
+  .cv.m .mcomp .comp-action.cp-qicon {
+    color: var(--ink);
+  }
+  .cv.m .mcomp .comp-action.cp-recall-btn::before,
+  .cv.m .mcomp .comp-action.cp-qicon::before {
+    background: var(--bg-subtle);
+  }
+  .cv.m .mcomp .comp-action.cp-qicon:disabled {
+    color: var(--ink-3);
+    opacity: 0.5;
+    cursor: default;
+  }
+  .cv.m .mcomp .comp-action.send {
+    color: var(--ink-3);
+  }
+  .cv.m .mcomp .comp-action.send::before {
+    background: var(--bg-subtle);
+  }
+  .cv.m .mcomp .comp-action.send.is-active {
+    color: var(--btn-fg);
+  }
+  .cv.m .mcomp .comp-action.send.is-active::before {
+    background: var(--btn-bg);
+  }
+  .cv.m .mcomp .comp-action.send:disabled {
+    cursor: default;
+  }
+  /* 只读群话题底栏 */
+  .cv.m .g-ro {
+    margin: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    gap: var(--sp-2);
   }
   .cv.m .mdock .mcroute {
     margin: 0;
@@ -562,17 +596,28 @@
     height: var(--hit);
   }
   .cv.m .mdock .rm-picks {
-    max-height: 220px;
+    max-height: min(320px, 45dvh);
     overflow-x: hidden;
     overflow-y: auto;
     overscroll-behavior: contain;
-    padding: 4px;
-    gap: 4px;
-    border-radius: var(--r-md);
-    background: var(--s1);
-    border: 1px solid var(--line2);
-    box-shadow: var(--shadow-sm);
+    padding: 0;
+    gap: 0;
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    border: 0;
+    box-shadow: var(--elev-shadow);
     box-sizing: border-box;
+  }
+  .cv.m .mdock .rm-picks-hd {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding: var(--sp-3) var(--sp-4) var(--sp-2);
+    background: var(--surface);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-3);
+    border-bottom: 1px solid var(--hairline);
   }
   .cv.m .mdock .rm-pick {
     flex: none;
@@ -581,16 +626,24 @@
     max-width: 100%;
     height: auto;
     min-height: var(--hit);
-    padding: 8px 12px;
-    gap: 8px;
-    border-radius: var(--r-sm);
-    font-size: var(--fs-ui);
+    padding: var(--sp-2) var(--sp-4);
+    gap: var(--sp-3);
+    border-radius: 0;
+    border-top: 1px solid var(--hairline);
+    font-size: var(--fs-sm);
     box-sizing: border-box;
     touch-action: manipulation;
   }
+  .cv.m .mdock .rm-pick:first-of-type {
+    border-top: 0;
+  }
+  .cv.m .mdock .rm-pick.on {
+    background: var(--accent-soft);
+  }
   .cv.m .mdock .rm-none {
-    padding: 8px 12px;
-    font-size: var(--fs-sub);
+    padding: var(--sp-3) var(--sp-4);
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
   }
 
   /* 换配置抽屉（.cfg-pop.sheet）：用 --app-h 和 --sa-b，主确认键靠左、取消紧跟，彻底避开右下角浮标区 */
@@ -1277,28 +1330,62 @@
     min-height: var(--hit);
     min-width: var(--hit);
   }
+  /* 13. 已停止空轮次、发送失败气泡与排队虚线气泡在手机端补齐 44px 热区并去除四边套框 */
+  .cv.m .stopped-slim-toggle,
+  .cv.m .stopped-resend,
+  .cv.m .um-fail-btn {
+    min-height: var(--hit);
+    height: var(--hit);
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-md);
+  }
+  .cv.m .um-fail-x {
+    min-width: var(--hit);
+    width: var(--hit);
+    min-height: var(--hit);
+    height: var(--hit);
+  }
+  .cv.m .um-fail-acts {
+    gap: var(--hit-gap);
+  }
+  .cv.m .qb-bubble {
+    border: 0;
+    border-left: 2px dashed var(--accent);
+    border-radius: 0 var(--r-lg) var(--r-lg) 0;
+    background: var(--bg-subtle);
+  }
+  .cv.m .qb-act,
+  .cv.m .qb-more {
+    min-height: var(--hit);
+    padding: 0 var(--sp-2);
+  }
+  .cv.m .qb-meta {
+    gap: var(--hit-gap);
+  }
 }
 
 @layer state {
-  /* 飞书键盘态（402×432）：压紧输入底座上下距并去掉底栏避让，净阅读高稳超 260px */
+  /* 键盘态（SE3 375×287 与 Pro 402×383）：顶栏 44px、底安全区归零、输入底座紧贴键盘上沿零黑带，正文可读高 >= 49% */
   .cv.m.kb-open .mdock,
   .cv.m.kb-open:not(.notabs) .mdock {
-    padding: 4px 8px;
-    gap: 4px;
+    padding: var(--sp-1) var(--sp-3) var(--sp-1);
+    gap: 2px;
   }
   .cv.m.kb-open .mcomp {
     margin-bottom: 0;
+    gap: 2px;
   }
-  .cv.m.kb-open .mcomp .mcomp-bar .in {
-    padding: 0;
+  .cv.m.kb-open .mcomp .mcomp-row1 .in {
+    min-height: 32px;
   }
-  .cv.m.kb-open .mcomp .mcomp-bar .in textarea,
-  .cv.m.kb-open .mcomp .mcomp-bar .in .cp-richbox {
-    padding: 10px 0;
-    max-height: 92px;
+  .cv.m.kb-open .mcomp .mcomp-row1 .in textarea,
+  .cv.m.kb-open .mcomp .mcomp-row1 .in .cp-richbox {
+    min-height: 32px;
+    padding: var(--sp-1);
+    max-height: 84px;
   }
   .cv.m.kb-open .conv .feed {
-    padding-bottom: 12px;
+    padding-bottom: var(--sp-3);
   }
   .cv.m.kb-open .g-member-note {
     display: none;
@@ -1307,6 +1394,6 @@
     display: block;
   }
   .cv.m.kb-open .mdock .rm-picks {
-    max-height: min(192px, calc(var(--app-h, 100dvh) - 160px));
+    max-height: min(192px, calc(var(--app-h, 100dvh) - 148px));
   }
 }

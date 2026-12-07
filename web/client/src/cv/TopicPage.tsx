@@ -1,14 +1,13 @@
 import React, { startTransition, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ExternalLink, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
+import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
-import { SwitchButton } from './TabBar';
 import { clearInvalidLastWorkPath } from './workTabs';
 import { Pill } from './ui';
 import { Sheet } from './m/Sheet';
@@ -41,21 +40,17 @@ import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 
-/** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过；手机端左端保留 44px 切换圆钮 */
-const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
-  const desktop: boolean = useIsDesktop();
-  return (
-    <div className="g-ro" role="note" data-testid="topic-readonly-bar">
-      {desktop ? null : <span className="g-ro-sw"><SwitchButton variant="inline" /></span>}
-      <span>{readonlyWords(t)}</span>
-      {t.chat?.open_url ? (
-        <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
-          {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
-        </a>
-      ) : null}
-    </div>
-  );
-};
+/** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
+const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
+  <div className="g-ro" role="note" data-testid="topic-readonly-bar">
+    <span>{readonlyWords(t)}</span>
+    {t.chat?.open_url ? (
+      <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">
+        {isLeftGroup(t) ? '打开原群查看' : '在飞书打开'}
+      </a>
+    ) : null}
+  </div>
+);
 
 /** 页头：桌面保留元信息、专项入口、抽屉钮与主按钮；手机瘦身为 3 槽（← ｜ T 号 + 单行标题 ｜ ⋯ 面板） */
 const TopicHead: React.FC<{
@@ -94,7 +89,7 @@ const TopicHead: React.FC<{
     setRenaming(false);
     setRoundsOpen(false);
   }, [topicKey]);
-  if (!t) return <Head title="话题" back="/" />;
+  if (!t) return <Head title="话题" back="/lobby" />;
   // 共用操作判定（cv/actions.ts）：桌面与手机页头 ⋯ 保持同一套可见性与动作集合
   const tFlags = topicActionFlags(t, caps, snap?.projects ?? []);
   const pin = tFlags.pin ? <PinButton t={t} className="btn sm a-hpin" label={desktop} /> : null;
@@ -130,6 +125,37 @@ const TopicHead: React.FC<{
     </>
   );
   const mobileTitle: string = topicDisplayTitle(t, turns) || '未命名话题';
+  const proj: SnapshotProject | undefined = t.project_key ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key) : undefined;
+  const artifactNames = new Set<string>();
+  for (const turn of turns) {
+    for (const a of turn.artifacts ?? []) {
+      if (a?.name) artifactNames.add(a.name);
+    }
+  }
+  const artifactCount: number = artifactNames.size;
+  const prog = t.progress;
+  const planTotal: number = prog?.plan_total ?? t.running?.plan_total ?? 0;
+  const planDone: number = prog?.plan_total ? (prog.plan_done ?? 0) : (t.running?.plan_done ?? 0);
+  const mobileStepLabel: string = tn === 'running' && planTotal > 0
+    ? `${word} · 第 ${planDone}/${planTotal} 步`
+    : tn === 'running' && t.running?.step_label
+      ? `${word} · ${t.running.step_label}`
+      : t.round
+        ? `${word} · 第 ${t.round} 轮`
+        : word;
+  const mobileSub: React.ReactNode = desktop ? undefined : (
+    <>
+      {proj ? (
+        <>
+          <Link to={`/projects/${encodeURIComponent(proj.key)}`} className="m-conv-proj-btn" data-testid="mobile-proj-jump">
+            {proj.title}
+          </Link>
+          <span className="m-conv-sub-sep">·</span>
+        </>
+      ) : null}
+      <span className={`m-st-word short tone-${tn}`} data-testid="mobile-topic-status">{mobileStepLabel}</span>
+    </>
+  );
   const closeMore = (): void => {
     setMoreOpen(false);
     setRenaming(false);
@@ -138,9 +164,10 @@ const TopicHead: React.FC<{
   return (
     <>
       <Head
-        title={desktop ? <TitleEdit t={t} /> : <>{t.number ? <TopicBadge number={t.number} /> : null}{mobileTitle}</>}
-        back={desktop ? undefined : t.project_key ? `/projects/${encodeURIComponent(t.project_key)}` : '/'}
-        tags={t.number && desktop ? <TopicBadge number={t.number} /> : undefined}
+        title={desktop ? <TitleEdit t={t} /> : mobileTitle}
+        mSub={mobileSub}
+        back={desktop ? undefined : '/lobby'}
+        tags={t.number ? (desktop ? <TopicBadge number={t.number} /> : <span className="m-tcode short">T{t.number}</span>) : undefined}
         badge={desktop ? badgeEl : undefined}
         right={
           desktop ? (
@@ -162,17 +189,29 @@ const TopicHead: React.FC<{
               {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
             </span>
           ) : (
-            <button
-              type="button"
-              className="mtop-more"
-              aria-label="话题更多操作"
-              aria-expanded={moreOpen}
-              onClick={() => setMoreOpen(true)}
-              data-testid="topic-more-btn"
-            >
-              <MoreHorizontal aria-hidden="true" />
-              {ruleCount > 0 ? <span className="mtop-more-dot" aria-label={`${ruleCount} 条规矩`}>{ruleCount}</span> : null}
-            </button>
+            <>
+              <button
+                type="button"
+                className="m-hdr-art-btn"
+                data-testid="mobile-artifacts-btn"
+                aria-label={artifactCount ? `产物 ${artifactCount} 个` : '进度与产物'}
+                onClick={onOpenDrawer}
+              >
+                <FileText strokeWidth={1.6} aria-hidden="true" />
+                <span>{artifactCount ? `产物 ${artifactCount}` : '进度'}</span>
+              </button>
+              <button
+                type="button"
+                className="mtop-more"
+                aria-label="话题更多操作"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen(true)}
+                data-testid="topic-more-btn"
+              >
+                <MoreHorizontal aria-hidden="true" />
+                {ruleCount > 0 ? <span className="mtop-more-dot" aria-label={`${ruleCount} 条规矩`}>{ruleCount}</span> : null}
+              </button>
+            </>
           )
         }
       />

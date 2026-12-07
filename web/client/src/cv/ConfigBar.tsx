@@ -6,7 +6,9 @@ import { ChevronDown, ChevronUp } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import type { LaunchData, LaunchModel, SnapshotTopic, SwitchPayload } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
+import { shortModelLabel } from './mobileLobby';
 import { configWhere, isRepoMode, switchPayload } from './launchRepos';
 import { LaunchPanel, type PanelBox } from './LaunchPanel';
 import { engineText } from './lib';
@@ -45,6 +47,7 @@ export const ConfigBar: React.FC<{
   stopping?: boolean;
   stopLabel?: string;
 }> = ({ topic, workspace, busy, onStop, stopping = false, stopLabel }) => {
+  const desktop: boolean = useIsDesktop();
   const { data: settings } = useSettings();
   const all: LaunchData | undefined = settings?.data?.launch;
   const lead: boolean = topic?.kind === 'lead';
@@ -163,6 +166,7 @@ export const ConfigBar: React.FC<{
   const rawModel: string = topic?.model_name || model?.label || '';
   const shownModel: string = formatModelName(rawModel) || rawModel;
   const engine: string = model ? [model.harness_title, shownModel].filter(Boolean).join(' · ') : engineText(topic);
+  const shortLabel: string = shortModelLabel(shownModel || engine);
   const label: string = [where, engine].filter(Boolean).join(' · ');
   if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) {
     const roWhy: string = topic && !topicAllows(topic, 'switch')
@@ -172,8 +176,14 @@ export const ConfigBar: React.FC<{
         : '当前配置暂不可换';
     return (
       <span className="t3 cfg-ro" style={{ fontSize: 12 }} title={label ? `${label}（${roWhy}）` : roWhy} aria-label={roWhy} data-ro-why={roWhy}>
-        {where && engine ? <span className="cfg-where">{where} · </span> : null}
-        <span className="cfg-eng">{engine || where}</span>
+        {desktop ? (
+          <>
+            {where && engine ? <span className="cfg-where">{where} · </span> : null}
+            <span className="cfg-eng">{engine || where}</span>
+          </>
+        ) : (
+          <span className="cfg-short" data-testid="mobile-model-btn">{shortLabel}</span>
+        )}
       </span>
     );
   }
@@ -289,13 +299,21 @@ export const ConfigBar: React.FC<{
         title={busy ? (lead ? '负责人运行中，请等待本轮结束' : '运行中暂不可换配置，请先停止当前任务') : lead ? '更换负责人配置' : '更换话题配置'}
         data-testid="config-bar"
       >
-        {/* 两段：放不下时先截“仓库 a、b / 工作区 x”，Harness 和模型名留全 */}
-        <span className="cfg-tx" title={label}>
-          {where && engine ? <span className="cfg-where">{where} · </span> : null}
-          <span className="cfg-eng">{engine || where}</span>
-        </span>
-        {busy ? <span className="cfg-busy-note" data-testid="config-busy-note">运行中暂不可换</span> : null}
-        {open ? <ChevronUp /> : <ChevronDown />}
+        {desktop ? (
+          <>
+            {/* 两段：放不下时先截“仓库 a、b / 工作区 x”，Harness 和模型名留全 */}
+            <span className="cfg-tx" title={label}>
+              {where && engine ? <span className="cfg-where">{where} · </span> : null}
+              <span className="cfg-eng">{engine || where}</span>
+            </span>
+            {busy ? <span className="cfg-busy-note" data-testid="config-busy-note">运行中暂不可换</span> : null}
+          </>
+        ) : (
+          <span className="cfg-short" data-testid="mobile-model-btn" title={label}>
+            {shortLabel}
+          </span>
+        )}
+        {open ? <ChevronUp strokeWidth={1.6} /> : <ChevronDown strokeWidth={1.6} />}
       </button>
       {sheet && popNode ? createPortal(popNode, portalRoot()) : popNode}
     </span>

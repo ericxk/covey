@@ -1,5 +1,6 @@
 import React, { Suspense, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { ArrowUp, Code2, ListEnd, Maximize2, Minimize2, Paperclip, Plus, SlidersHorizontal, Square, Type, Undo2, UserPlus } from 'lucide-react';
+import { ArrowUp, AtSign, ChevronDown, Code2, ListEnd, Maximize2, Minimize2, Paperclip, Plus, SlidersHorizontal, Square, Type, Undo2, UserPlus } from 'lucide-react';
+import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ErrorBoundary } from 'react-error-boundary';
 import type { SayDelivery, SayFile, SayPayload } from '@shared/api.interface';
@@ -28,8 +29,6 @@ import './composer.css';
 import { useComposerFiles } from './ComposerFiles';
 import { useComposerKeys } from './useComposerKeys';
 import { Sheet } from './m/Sheet';
-import { SwitchButton } from './TabBar';
-import { useBadgeOn } from './platformBadge';
 import { usePaneFocused } from './PaneContext';
 
 /* 富文本编辑器（TipTap 3）按需加载（T1081 LiteComposer）：手机默认用原生文本框（挂上不到 1 毫秒，@、附件、贴图都在），
@@ -181,8 +180,9 @@ export const Composer: React.FC<{
   autoQueue?: boolean;
   /** 当前话题正在运行的任务号：发送补充时带上，任务已结束则由后端拦截不误并入下一轮 */
   targetJobId?: string;
-  /** 手机底座左端预留 44px 切换圆钮槽位（供方向 B 外壳直接挂载） */
-  leading?: React.ReactNode;
+  /** 手机底座次行短模型签兜底（如管家页无单聊换配置时直达设置模型页） */
+  mobileModelLabel?: string;
+  mobileModelTo?: string;
   /** 停并重改：停掉当前运行轮次并将刚发的文字与图片无损回填至输入框 */
   onStopAndRecall?: () => void;
   /** 当前运行轮是否有可回填的用户输入 */
@@ -191,7 +191,7 @@ export const Composer: React.FC<{
   onUpArrowRecall?: () => boolean;
   /** 刚按下一次 Esc 等待第二次确认停并重改 */
   escArmed?: boolean;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId, leading, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false }) => {
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -202,7 +202,6 @@ export const Composer: React.FC<{
   const canSubmit: boolean | undefined = canSubmitFor ? canSubmitFor(text) : givenCan;
   const desktop: boolean = useIsDesktop();
   const paneFocused: boolean = usePaneFocused();
-  const badgeOn: boolean = useBadgeOn();
   const say = useSay(topicKey);
   const att = useAttachments(topicKey);
   const [big, setBig] = useState<boolean>(false);
@@ -541,7 +540,6 @@ export const Composer: React.FC<{
     done();
   };
   const modQueue: boolean = queueSend && queueDelivery && !fresh && !onSubmit;
-  const showQueueBtn: boolean = !desktop && queueAction && !fresh && !onSubmit;
   const hasDraft: boolean = !!text.trim() || att.items.length > 0;
   const sendable: boolean = onSubmit
     ? !!canSubmit
@@ -676,67 +674,127 @@ export const Composer: React.FC<{
   if (!desktop) {
     const cfgBtn = cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]') ?? null;
     const cfgRo = cfgHostRef.current?.querySelector<HTMLElement>('.cfg-ro') ?? null;
-    const cfgLabel: string = (cfgBtn?.querySelector('.cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
-    const cfgBusy: boolean = !!cfgBtn?.querySelector('[data-testid="config-busy-note"]');
-    const slotNode: React.ReactNode = leading !== undefined ? leading : <SwitchButton variant="inline" />;
-    const stopBtn: React.ReactNode = onStop ? (
-      <button type="button" className="stopb" onClick={onStop} disabled={stopping} aria-label={stopping ? (stopLabel || '正在停') : '停止'} title={stopping && stopTitle ? stopTitle : undefined}>
-        <Square /> {stopping ? (stopLabel || STOPPING_WORD) : '停止'}
-      </button>
-    ) : null;
-    const queueBtn: React.ReactNode = showQueueBtn ? (
-      <button type="button" className="cp-qbtn m" onClick={() => submit('queue')} disabled={!sendable} aria-label="排到下一轮" title={route?.blocked || '排到下一轮执行'} data-testid="composer-queue-send">
-        <ListEnd aria-hidden="true" /> 排队
-      </button>
-    ) : null;
-    // 托管态带右下浮标时，运行按钮沉入底行左侧与浮标同行错位，上方输入胶囊保持满宽（375/402px 均稳超 200px）
-    const splitRunBar: boolean = badgeOn && Boolean(stopBtn || queueBtn);
-    // 手机单行 60px 紧凑输入底座：左端挂载 44×44 切换圆钮槽位，右侧一体化圆角输入胶囊（输入 +「+」工具抽屉 + 发送）
+    const cfgLabel: string = (cfgBtn?.querySelector('.cfg-short, .cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
+    const cfgBusy: boolean = !!cfgBtn?.classList.contains('is-busy');
+    const allowMention: boolean = Boolean(route?.onTrigger);
+    const showMobileSend: boolean = !onStop || hasDraft || Boolean(onSubmit && canSubmit);
+    const showMobileQueueBtn: boolean = queueAction && !fresh && !onSubmit && hasDraft;
+    const showMobileStopRecall: boolean = Boolean(onStop && !stopping && !hasDraft && canStopAndRecall && onStopAndRecall && !fresh && !onSubmit);
+    const has3RightActs: boolean = Boolean(onStop && showMobileSend && showMobileQueueBtn);
+    const stopAria: string = stopping ? (stopLabel || '正在停') : '停止';
+    const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : '停止当前任务';
+    // 手机 16px 两行满宽无字纯图标输入栏：首行 100% 满宽，次行左放 + / @（负责人零 @）/ 可点短模型签，右放纯图标停止/排队/发送钮；
+    // 托管态仅次行右端局部避让水印，不设底部托槽。
     return (
-      <div className={`mdock${splitRunBar ? ' has-runbar' : ''}`}>
+      <div className={`mdock${onStop ? ' is-running' : ''}${hasDraft ? ' has-draft' : ''}${has3RightActs ? ' has-3acts' : ''}`}>
         {box && !launchOnly ? <LaunchLine box={box} /> : null}
         {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
         {box && fresh && !launchOnly ? <LaunchNote box={box} /> : null}
         {route?.top ? <div className="mcroute">{route.top}</div> : null}
         {route?.chip && !fresh ? <div className="mcchip">{route.chip}</div> : null}
         {chips ? <div className="mcatts">{chips}</div> : null}
-        <div className={`mcomp${drag ? ' drag' : ''}`} data-testid="mobile-composer" {...dropProps}>
+        <div
+          className={`mcomp${drag ? ' drag' : ''}`}
+          data-testid="mobile-composer"
+          data-running={onStop ? '1' : '0'}
+          data-steer={autoQueue ? '0' : '1'}
+          {...dropProps}
+        >
           {fileInput}
-          <div className="mcomp-slot" data-switcher-slot="" aria-hidden={slotNode ? undefined : true}>{slotNode}</div>
-          <div className="mcomp-bar" data-testid="mobile-composer-bar">
-            <div className="cp-left" ref={cfgHostRef}>
-              {config ? <div className="mcfg">{config}</div> : null}
-            </div>
-            <div className="in">
-              {area}
-            </div>
-            <div className="cp-right">
+          <div className="mcomp-row1" data-testid="mobile-composer-row1">
+            <div className="in">{area}</div>
+          </div>
+          <div className="mcomp-row2" data-testid="mobile-composer-bar">
+            <div className="mcomp-tools" ref={cfgHostRef}>
               <button
                 type="button"
-                className="pl"
+                className="mcomp-tool-btn pl"
                 onClick={() => setPlusOpen(true)}
                 aria-label="更多输入工具"
                 aria-expanded={plusOpen}
-                title="附件、请人一起看与换配置"
+                title="附件、图片与更多工具"
                 data-testid="mobile-composer-plus"
-                style={{ border: 0 }}
               >
-                <Plus />
+                <Plus strokeWidth={1.6} aria-hidden="true" />
               </button>
-              {!splitRunBar ? stopBtn : null}
-              {!splitRunBar ? queueBtn : null}
-              <button type="button" className="send" onClick={() => submit('steer')} disabled={!sendable} aria-label={sendLabel} title={route?.blocked || route?.title || (showQueueBtn ? '补充到当前轮' : autoQueue ? '排到下一轮' : sendLabel)} style={{ border: 0 }}>
-                <span className="send-ic" aria-hidden="true"><ArrowUp /></span>
-              </button>
+              {allowMention ? (
+                <button
+                  type="button"
+                  className="mcomp-tool-btn"
+                  data-testid="btn-mention"
+                  aria-label="提及成员或话题"
+                  title="提及成员或话题"
+                  onClick={() => insert(shownText && !/\s$/u.test(shownText) ? ' @' : '@')}
+                >
+                  <AtSign strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              ) : null}
+              {config ? (
+                <div className="mcfg">{config}</div>
+              ) : mobileModelLabel && mobileModelTo ? (
+                <Link to={mobileModelTo} className="m-model-btn" data-testid="mobile-model-btn" aria-label={`当前模型 ${mobileModelLabel}，点此修改`}>
+                  <span className="m-model-txt">{mobileModelLabel}</span>
+                  <ChevronDown strokeWidth={1.6} aria-hidden="true" />
+                </Link>
+              ) : null}
+            </div>
+            <div className="mcomp-right" data-testid="composer-actions">
+              {showMobileStopRecall ? (
+                <button
+                  type="button"
+                  className="comp-action cp-recall-btn"
+                  onClick={onStopAndRecall}
+                  aria-label="停并重改"
+                  title="停并重改：停掉当前轮并把刚发的内容放回输入框"
+                  data-testid="composer-stop-recall-btn"
+                >
+                  <Undo2 strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              ) : null}
+              {onStop ? (
+                <button
+                  type="button"
+                  className={`comp-action stopb${showMobileSend ? ' is-subtle' : ' is-solid'}${stopping ? ' is-busy' : ''}`}
+                  onClick={onStop}
+                  disabled={stopping}
+                  aria-busy={stopping || undefined}
+                  aria-label={stopAria}
+                  title={stopHover}
+                  data-testid="composer-stop-btn"
+                >
+                  <Square aria-hidden="true" />
+                </button>
+              ) : null}
+              {showMobileQueueBtn ? (
+                <button
+                  type="button"
+                  className="comp-action cp-qicon"
+                  onClick={() => submit('queue')}
+                  disabled={!sendable}
+                  aria-label="排到下一轮"
+                  title={route?.blocked || '排到下一轮执行'}
+                  data-testid="composer-queue-btn"
+                >
+                  <ListEnd strokeWidth={1.6} aria-hidden="true" />
+                </button>
+              ) : null}
+              {showMobileSend ? (
+                <button
+                  type="button"
+                  className={`comp-action send${sendable ? ' is-active' : ''}${autoQueue || stopping ? ' is-queue' : ''}`}
+                  onClick={() => submit(autoQueue || stopping ? 'queue' : 'steer')}
+                  disabled={!sendable}
+                  aria-label={autoQueue || stopping ? '排到下一轮' : sendLabel}
+                  title={route?.blocked || route?.title || (autoQueue || stopping ? '排到下一轮执行' : onStop ? '补充到当前轮' : sendLabel)}
+                  data-testid={autoQueue || stopping ? 'composer-queue-send' : 'composer-send-btn'}
+                  style={{ border: 0 }}
+                >
+                  {autoQueue || stopping ? <ListEnd strokeWidth={1.6} aria-hidden="true" /> : <ArrowUp strokeWidth={1.6} aria-hidden="true" />}
+                </button>
+              ) : null}
             </div>
           </div>
         </div>
-        {splitRunBar ? (
-          <div className="mcomp-runbar" data-testid="mobile-composer-runbar">
-            {stopBtn}
-            {queueBtn}
-          </div>
-        ) : null}
         <Sheet open={plusOpen} onClose={() => setPlusOpen(false)} title="输入工具">
           <div className="tm-list">
             <button
@@ -754,7 +812,7 @@ export const Composer: React.FC<{
                 <span className="tm-item-sub">{noFiles || '拍照、相册或本地文件'}</span>
               </span>
             </button>
-            {route?.onTrigger ? (
+            {allowMention ? (
               <button
                 type="button"
                 className="tm-item"

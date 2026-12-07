@@ -11,7 +11,8 @@ import { RoleAvatar } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { Sheet } from './m/Sheet';
 import { Pill } from './ui';
-import { engineText, isRunning, isWaiting, toneOf } from './lib';
+import { engineText, isRunning, isWaiting, toneOf, toneWord } from './lib';
+import { shortModelLabel } from './mobileLobby';
 
 const ButlerPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
@@ -24,14 +25,44 @@ const ButlerPage: React.FC = () => {
   const key: string | null = data?.butler_key ?? null;
   const t = data?.topics.find((x) => x.key === key);
   const busy: boolean = !!t && (isRunning(t) || isWaiting(t));
+  const activeLeads: number = useMemo(
+    () => (data?.topics ?? []).filter((x) => x.kind === 'lead' && isRunning(x)).length,
+    [data?.topics],
+  );
+  const mobileSub: React.ReactNode = useMemo(() => {
+    if (desktop) return undefined;
+    if (t && busy) {
+      const tn = toneOf(t);
+      return (
+        <>
+          <span>大厅管家</span>
+          <span className="m-conv-sub-sep">·</span>
+          <span className={`m-st-word short tone-${tn}`}>{toneWord(tn)}</span>
+        </>
+      );
+    }
+    if (activeLeads > 0) {
+      return (
+        <>
+          <span>大厅管家</span>
+          <span className="m-conv-sub-sep">·</span>
+          <span className="m-st-word short tone-running">{activeLeads} 位负责人在做</span>
+        </>
+      );
+    }
+    return <span>大厅管家</span>;
+  }, [desktop, t, busy, activeLeads]);
+  const butlerShortModel: string = t ? shortModelLabel(t.model_name || engineText(t)) : '';
   const hasMoreMenu: boolean = Boolean(t?.session || flags.newTopic || flags.copyLink);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
       <Head
         title="管家"
-        tags={<span className="pj-av-static"><RoleAvatar name="butler" size={24} /></span>}
+        back={desktop ? undefined : '/lobby'}
+        tags={<span className="pj-av-static"><RoleAvatar name="butler" size={desktop ? 24 : 20} /></span>}
         sub={desktop && t && engineText(t) ? engineText(t) : undefined}
+        mSub={mobileSub}
         badge={desktop && t && busy ? <Pill tone={toneOf(t)} big /> : undefined}
         right={key ? (
           desktop ? (
@@ -105,7 +136,9 @@ const ButlerPage: React.FC = () => {
           who="管家"
           butler
           room={room}
-          placeholder={desktop ? '发消息给管家，或输入 @ 提及成员、话题' : '给管家发消息，或 @ 成员'}
+          mobileModelLabel={butlerShortModel}
+          mobileModelTo="/settings/config"
+          placeholder={desktop ? '发消息给管家，或输入 @ 提及成员、话题' : '发消息，输入 @ 可提及管家或专项…'}
         />
       ) : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么

@@ -41,7 +41,7 @@ const NewTopicPage: React.FC = () => {
   if (!box) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-        <Head title="新话题" back={desktop ? undefined : '/butler'} />
+        <Head title="新话题" back={desktop ? undefined : '/lobby'} />
         <p className="t3" style={{ padding: 24 }}>尚未收到新话题配置，更新 Covey 后即可使用。</p>
       </div>
     );
@@ -65,7 +65,7 @@ const NewTopicPage: React.FC = () => {
     ? undefined
     : selectedProject
       ? `/projects/${encodeURIComponent(selectedProject.key)}`
-      : '/butler';
+      : '/lobby';
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>

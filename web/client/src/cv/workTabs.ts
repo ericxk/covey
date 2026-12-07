@@ -58,14 +58,13 @@ export function isRestorableWorkPath(path: string): boolean {
 }
 
 /** 手机冷启动进入根路径 `/` 时的落页决策（纯函数，供单测）：
- *  - 新设备首次打开（localStorage 无记录）：默认进入管家对话 `/butler`；
- *  - 同设备再次打开：自动恢复上次停留的工作路由（若上次明确停在看板 `/` 则留在看板）；
- *  - 带参数或深链直接进入其他路由：保持原路由不跳转。 */
+ *  - 新设备首次打开或上次停在非看板路由：默认进入手机一级「消息」大厅 `/lobby`；
+ *  - 上次明确停在看板 `/` 并刷新：留在看板 `/`；
+ *  - 带参数、锚点或深链直接进入具体会话/页面：保持原路由不跳转。 */
 export function resolvePhoneBootRoute(pathname: string, search: string, hash: string, savedPath: string | null): string | null {
   if (pathname !== '/' || search || hash) return null;
-  if (savedPath === null) return '/butler';
-  if (!isRestorableWorkPath(savedPath) || savedPath === '/') return null;
-  return savedPath;
+  if (savedPath === '/') return null;
+  return '/lobby';
 }
 
 /** 读取本设备持久化保存的上次停留工作路径；首次打开返回 null */

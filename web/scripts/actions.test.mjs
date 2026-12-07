@@ -49,22 +49,18 @@ const actionsMod = loadTsModule(path.join(CV, 'actions.ts'), {
 });
 
 const tabBarMod = loadTsModule(path.join(CV, 'TabBar.tsx'), {
-  react: { default: {}, useEffect: () => {}, useMemo: (f) => f(), useRef: () => ({ current: null }), useState: (v) => [v, () => {}] },
-  'react-router-dom': { useLocation: () => ({ pathname: '/', search: '' }) },
-  'lucide-react': { PanelLeft: () => null },
+  react: { default: {}, useMemo: (f) => f() },
+  'react-router-dom': { Link: () => null, useLocation: () => ({ pathname: '/lobby', search: '' }) },
+  'lucide-react': { LayoutGrid: () => null, MessageSquare: () => null },
   '@client/src/hooks/use-workbench': {
-    useSettings: () => ({ data: undefined }),
     useSnapshot: () => ({ data: undefined }),
     useSnapshotLive: () => true,
-    useTidy: () => ({ data: undefined }),
   },
-  './projectData': {
-    askCounts: (a) => ({ waiting: a.waiting.length, stopped: a.stopped.length, stuck: a.stuck.length }),
-    asks: () => ({ waiting: [], stopped: [], stuck: [], projects: [], proposals: [] }),
-    leadOf: () => undefined,
+  '@client/src/lib/navIntent': { useNavOn: () => false },
+  './mobileLobby': {
+    computeMobileBoardCounts: () => ({ lobbyUnread: 0, actTotal: 0 }),
   },
   './ui': { useTick: () => 0 },
-  './m/switcherStore': { toggleSwitcher: () => {}, useSwitcherOpen: () => false },
 });
 
 test('actions.ts：话题动作权限矩阵覆盖普通话题、归属专项、群聊与退群话题', () => {
@@ -129,41 +125,24 @@ test('actions.ts：专项与管家动作遵循状态与权限限制', () => {
   assert.deepEqual(actionsMod.butlerActionFlags({ ...caps, canLaunch: false }), { newTopic: false, copyLink: true });
 });
 
-test('workTabs.ts：手机首开默认落管家 /butler，再次打开恢复上次停留路由，明确停在看板保留 /', () => {
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', null), '/butler');
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/topics/abc'), '/topics/abc');
-  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/projects/p1/brief'), '/projects/p1/brief');
+test('workTabs.ts：手机首开默认落消息大厅 /lobby，停在看板保留 /，带参或深链不劫持', () => {
+  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', null), '/lobby');
+  assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/topics/abc'), '/lobby');
   assert.equal(workTabs.resolvePhoneBootRoute('/', '', '', '/'), null);
   assert.equal(workTabs.resolvePhoneBootRoute('/', '?board=1', '', null), null);
   assert.equal(workTabs.resolvePhoneBootRoute('/topics/abc', '', '', null), null);
   assert.equal(workTabs.isRestorableWorkPath('/settings/general'), false);
   assert.equal(workTabs.isRestorableWorkPath('/new'), false);
+  assert.equal(workTabs.isRestorableWorkPath('/lobby'), true);
   assert.equal(workTabs.isRestorableWorkPath('/butler'), true);
   assert.equal(workTabs.isRestorableWorkPath('/'), true);
 });
 
-test('TabBar.tsx：准确区分对话页与非对话浏览页，角标按 waiting+stopped / stuck 降级', () => {
-  assert.equal(tabBarMod.isPhoneChatRoute('/butler'), true);
-  assert.equal(tabBarMod.isPhoneChatRoute('/butler', { hasButler: false }), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/topics/abc'), true);
-  assert.equal(tabBarMod.isPhoneChatRoute('/topics/abc', { search: '?fetch=1', hasTopic: () => false }), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/topics/abc', { search: '?fetch=1', hasTopic: () => true }), true);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1'), true);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1/chat'), true);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1', { hasProjectLead: () => false }), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1/brief'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1/memory'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects/p1/rail'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/topics'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/projects'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/settings'), false);
-  assert.equal(tabBarMod.isPhoneChatRoute('/settings/quota'), false);
-
-  assert.deepEqual(tabBarMod.computeSwitchBadge(2, 1, 3), { count: 3, dotOnly: false, text: '3' });
-  assert.deepEqual(tabBarMod.computeSwitchBadge(105, 0, 0), { count: 105, dotOnly: false, text: '99+' });
-  assert.deepEqual(tabBarMod.computeSwitchBadge(0, 0, 2), { count: 0, dotOnly: true, text: '' });
-  assert.deepEqual(tabBarMod.computeSwitchBadge(0, 0, 0), { count: 0, dotOnly: false, text: '' });
+test('TabBar.tsx：两标签底栏角标格式化（0 隐藏、1–99 原样、超 99 写 99+）', () => {
+  assert.deepEqual(tabBarMod.computeTabBadges(3, 2), { lobbyUnread: 3, boardAct: 2, lobbyText: '3', boardText: '2' });
+  assert.deepEqual(tabBarMod.computeTabBadges(105, 0), { lobbyUnread: 105, boardAct: 0, lobbyText: '99+', boardText: '' });
+  assert.deepEqual(tabBarMod.computeTabBadges(0, 100), { lobbyUnread: 0, boardAct: 100, lobbyText: '', boardText: '99+' });
+  assert.deepEqual(tabBarMod.computeTabBadges(-2, 0), { lobbyUnread: 0, boardAct: 0, lobbyText: '', boardText: '' });
 });
 
 test('actions.ts：buildActionHref 始终基于当前页面 origin 与 CLIENT_BASE_PATH，不被 CDN 绝对 BASE_URL 污染', () => {

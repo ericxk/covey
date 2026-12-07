@@ -2,10 +2,9 @@
 // 样式的层序和设计令牌最先引入（手机端重构第 1 批，docs/ui.md 样式分层与设计令牌）：先定死各层先后，后面的样式表再往层里放
 import './layers.css';
 import './tokens.css';
-// 手机布局原语与方向 B 外壳、切换面板样式：均带 @layer 声明，引入先后不影响层序
+// 手机布局原语与暖石两标签外壳样式：均带 @layer 声明，引入先后不影响层序
 import './m/primitives.css';
 import './m/shell.css';
-import './m/switcher.css';
 import React, { Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Outlet, useLocation, useNavigate, useNavigationType, useMatch, type Location, type NavigateOptions, type To } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
@@ -17,13 +16,13 @@ import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSnapshot, use
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ButlerPage, preloadPages, ProjectPage, TopicPage, TopicsPage } from './pages';
+import { ButlerPage, MobileLobbyPage, preloadPages, ProjectPage, TopicPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
 
-import { isKeyboardOpen, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
+import { hidePhoneTabs, isKeyboardOpen, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { showSavedPanes } from './panes';
 import { useStaleReload } from './staleReload';
 import './covey.css';
@@ -50,6 +49,7 @@ import './plain.css';
 import './scheme1.css';
 import './desktop-v3.css';
 import './split-pane.css';
+import './m/mobile-v3.css';
 import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
@@ -93,27 +93,10 @@ import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
-import { useSwitcherOpen } from './m/switcherStore';
 import { whenIdle } from '@client/src/lib/idle';
 
-const loadSwitcher = () => import('./m/SwitcherSheet').then((m) => ({ default: m.SwitcherSheet }));
 const loadPhoneAction = () => import('./m/PhoneActionSheet').then((m) => ({ default: m.PhoneActionSheet }));
-const LazySwitcherSheet = React.lazy(loadSwitcher);
 const LazyPhoneActionSheet = React.lazy(loadPhoneAction);
-
-const SwitcherSheet: React.FC = () => {
-  const open: boolean = useSwitcherOpen();
-  const [mounted, setMounted] = useState<boolean>(false);
-  useEffect(() => {
-    if (open && !mounted) setMounted(true);
-  }, [open, mounted]);
-  if (!mounted && !open) return null;
-  return (
-    <Suspense fallback={null}>
-      <LazySwitcherSheet />
-    </Suspense>
-  );
-};
 
 const PhoneActionSheet: React.FC = () => {
   const target = usePhoneActionTarget();
@@ -223,7 +206,10 @@ const KEEP_DESKTOP: readonly KeepSpec[] = [
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
   { path: '/butler', match: (p: string) => p === '/butler', render: () => <ButlerPage /> },
 ];
-const KEEP_PHONE: readonly KeepSpec[] = [...KEEP_DESKTOP, { path: '/topics', match: (p: string) => p === '/topics', render: () => <TopicsPage /> }];
+const KEEP_PHONE: readonly KeepSpec[] = [
+  { path: '/lobby', match: (p: string) => p === '/lobby', render: () => <MobileLobbyPage /> },
+  { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
+];
 
 const Shell: React.FC = () => {
   const desktop: boolean = useIsDesktop();
@@ -275,14 +261,13 @@ const Shell: React.FC = () => {
     if (!desktop || !visibleSplitPanes.length) return;
     setPollPages(visibleSplitPanes.map((p: PaneSlot) => paneTargetPathname(p.target)));
   }, [desktop, visibleSplitPanes]);
-  // 首屏画出来以后，空闲时先取常去的几页与手机切换面板代码，不和首屏数据抢
+  // 首屏画出来以后，空闲时先取常去的几页与手机操作面板代码，不和首屏数据抢
   const ready: boolean = !!data;
   useEffect(() => {
     if (!ready) return;
     preloadPages();
     if (!desktop) {
       whenIdle(() => {
-        void loadSwitcher().catch(() => undefined);
         void loadPhoneAction().catch(() => undefined);
       }, 2000);
     }
@@ -309,11 +294,11 @@ const Shell: React.FC = () => {
     return () => window.clearTimeout(t);
   }, [booting, fetched]);
   useScrollMemory(splitState.focusedPaneId);
-  // 手机冷启动：新设备首次打开根路径 `/` 默认进入管家 `/butler`，同设备再开恢复上次停留路由（存 localStorage）；
-  // 仅在首挂载即为手机壳时生效，桌面拖窄窗口中途不误触发跳转
+  // 手机冷启动：新设备首次打开根路径 `/` 默认进入消息大厅 `/lobby`（上次明确停在看板 `/` 则留在 `/`）；
+  // 须用 useEffect（晚于父级 BrowserRouter 的 useLayoutEffect 注册 history.listen），避免地址变 `/lobby` 而路由状态滞留 `/`
   const initDesktop = useRef<boolean>(desktop);
   const bootRedirecting = useRef<boolean>(false);
-  useLayoutEffect(() => {
+  useEffect(() => {
     if (desktop || initDesktop.current || phoneBootDone) return;
     phoneBootDone = true;
     const target: string | null = resolvePhoneBootRoute(loc.pathname, loc.search, loc.hash, readSavedWorkPath());
@@ -438,8 +423,8 @@ const Shell: React.FC = () => {
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
-  // 手机端方向 B 彻底取消常驻 5-Tab 底栏，全站页面主区一律不预留底栏占位
-  const hideTabs: boolean = !desktop;
+  // 手机端仅一级主屏（消息大厅 /lobby 与看板 /）显示底栏两标签；进入二级纯净全屏会话与设置等页后隐藏底栏
+  const hideTabs: boolean = desktop || hidePhoneTabs(loc.pathname);
   const inSettings: boolean = isSettingsPath(loc.pathname);
   const showSide: boolean = desktop && !inSettings;
   // 页面在后台时常驻动画停下（.bg）。深浅色不在这里订阅（换主题由 store.ts 直接切 .cv 的 class，外壳不重画），画 className 时现读一次
@@ -737,12 +722,11 @@ const Shell: React.FC = () => {
             stage={splitStageBundle.stage}
           />
         </main>
-        {desktop ? null : <TabBar />}
+        {!desktop && !hideTabs ? <TabBar /> : null}
       </div>
       <ProjectAvatarPicker />
       <QuickSwitch />
       {desktop ? <SplitDragGhost /> : null}
-      {desktop ? null : <SwitcherSheet />}
       {desktop ? null : <PhoneActionSheet />}
       <Toaster />
     </div>

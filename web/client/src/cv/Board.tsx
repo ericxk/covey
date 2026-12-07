@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePaneNavigate } from './PaneContext';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronRight, Play } from 'lucide-react';
+import { ChevronDown, ChevronRight, Play, Settings } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTurns } from '@client/src/hooks/use-workbench';
@@ -26,6 +26,8 @@ import { ProjectOps } from './ProjectOps';
 import { BoardRail } from './BoardRail';
 import { ProcessStream } from './Waterfall';
 import { useFlip } from './flip';
+import { computeMobileBoardCounts } from './mobileLobby';
+import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { topicPath } from './topicsList';
 import './m/board-settings.css';
 
@@ -124,17 +126,24 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   };
   const said: React.ReactNode = quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null;
   if (!desktop) {
-    // 手机：一张卡一个主动作。打开话题退到右上角一行轻字；停住了只露「检查并继续」，别的收进「更多」；可能卡住的主按钮就是打开看看
-    const openWord: string = butler ? '打开大厅' : '打开话题';
+    // 手机暖石无框扁平条目：清晰展示专项与等宽 T 号、推荐项/操作与「看上下文 ›」直达
     const pickedOpt = item?.options.find((o) => o.label === picked);
+    const recOpt = quick && q && item ? item.options.find(isRec) : undefined;
+    const headMeta: string = [
+      p && t.kind === 'topic' ? p.title : t.kind === 'butler' ? '管家' : '',
+      t.kind === 'topic' && t.number ? tno(t) : '',
+    ].filter(Boolean).join(' · ');
     return (
-      <article className={`nb-act nb-mact tone-${tone}`}>
+      <article className={`nb-act nb-mact tone-${tone}`} data-testid={`board-mobile-act-${tone}`}>
         <div className="nb-acth">
-          <Pill tone={tone} />
-          <span className="nb-meta">{p && t.kind === 'topic' ? `${meta} · ${p.title}` : meta}</span>
-          {tone === 'stuck' ? null : <Link to={where} className="nb-mopen">{openWord} ›</Link>}
+          <span className={`m-st-word short tone-${tone}`}>{STATES[tone].word}</span>
+          {headMeta ? <span className="nb-mproj">{headMeta}</span> : null}
+          <span className="nb-meta short">{meta}</span>
         </div>
-        <div className="nb-actt"><Who t={t} p={p} /></div>
+        <div className="nb-actt">
+          <span className="nb-mtitle">{whoName(t, p)}</span>
+          <GroupTag t={t} />
+        </div>
         <p className="nb-clamp2">{line}</p>
         {quick && q && item ? (
           <>
@@ -142,15 +151,30 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
               {item.options.map((o) => (
                 <button type="button" key={o.label} role="radio" aria-checked={picked === o.label} className={`nb-mopt${picked === o.label ? ' on' : ''}`} disabled={quickLocked} onClick={() => setPicked(o.label)}>
                   <span className="nb-mol">{cleanLabel(o)}</span>
-                  {isRec(o) ? <em className="nb-rec">推荐</em> : null}
+                  {isRec(o) ? <em className="nb-rec short">推荐</em> : null}
                 </button>
               ))}
             </div>
-            {pickedOpt ? (
-              <button type="button" className="btn pri nb-msub" disabled={quickLocked} onClick={() => answer(pickedOpt.label)}>
-                提交所选：{cleanLabel(pickedOpt)}
-              </button>
-            ) : null}
+            <div className="nb-btns nb-macts">
+              {pickedOpt ? (
+                <button type="button" className="btn pri nb-msub" disabled={quickLocked} onClick={() => answer(pickedOpt.label)}>
+                  提交所选：{cleanLabel(pickedOpt)}
+                </button>
+              ) : recOpt ? (
+                <button
+                  type="button"
+                  className="btn pri nb-mmain"
+                  data-testid="board-rec-confirm"
+                  disabled={quickLocked}
+                  onClick={() => answer(recOpt.label)}
+                >
+                  按推荐确认
+                </button>
+              ) : null}
+              <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+                看上下文 ›
+              </Link>
+            </div>
             {said}
           </>
         ) : tone === 'stopped' && canRecover ? (
@@ -163,18 +187,31 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
             canSwitch={canSwitch}
             noJob={open}
             onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
-            extra={dismissBtn}
+            extra={<>{dismissBtn}<Link to={where} className="nb-ctx-link" data-testid="board-ask-context">看上下文 ›</Link></>}
           />
         ) : tone === 'stopped' ? (
-          dismissBtn ? <div className="nb-btns">{dismissBtn}</div> : null
+          <div className="nb-btns">
+            {dismissBtn}
+            <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">看上下文 ›</Link>
+          </div>
         ) : tone === 'waiting' ? (
-          butler ? (
-            feishu ? <div className="nb-btns"><a className="btn pri nb-mmain" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a></div> : null
-          ) : canAnswer ? (
-            <div className="nb-btns"><button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>去回答</button></div>
-          ) : null
+          <div className="nb-btns nb-macts">
+            {butler ? (
+              feishu ? <a className="btn pri nb-mmain" href={feishu} target="_blank" rel="noopener noreferrer">去飞书回答</a> : null
+            ) : canAnswer ? (
+              <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>去回答</button>
+            ) : null}
+            <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+              看上下文 ›
+            </Link>
+          </div>
         ) : (
-          <div className="nb-btns"><button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>打开话题</button></div>
+          <div className="nb-btns nb-macts">
+            <button type="button" className="btn pri nb-mmain" {...intentButton(where, open)}>打开查看</button>
+            <Link to={where} className="nb-ctx-link" data-testid="board-ask-context">
+              看上下文 ›
+            </Link>
+          </div>
         )}
       </article>
     );
@@ -366,7 +403,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
       >
         <span className="nb-mr1">
           <Dot tone={v.queued ? 'queued' : 'running'} />
-          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : <TopicBadge number={t.number} />}
+          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : t.number ? <span className="m-tcode short">T{t.number}</span> : null}
           <b className="nb-mrt">{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
         </span>
         <span className="nb-mr2">
@@ -432,8 +469,35 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
 const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
   const nav = usePaneNavigate();
   const qc = useQueryClient();
+  const desktop: boolean = useIsDesktop();
   const [seen, setSeen] = useState<boolean>(false);
   const line: string = t.latest_role !== 'owner' ? oneLineText(t.latest, 90) : '';
+  if (!desktop) {
+    return (
+      <div className="nb-row nb-res nb-mres" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
+        <div className="nb-mres-head">
+          <div className="nb-mres-top">
+            {t.number ? <span className="m-tcode short">T{t.number}</span> : null}
+            <b className="nb-rowt">{t.title}</b>
+            <GroupTag t={t} />
+          </div>
+          {seen ? (
+            <span className="nb-meta nb-right short">已看过</span>
+          ) : (
+            <button
+              type="button"
+              className="btn sm nb-right nb-mseen-btn"
+              data-testid="board-mark-seen"
+              onClick={(e: React.MouseEvent) => { e.stopPropagation(); setSeen(true); sendQuiet(qc, { op_id: newOpId(), kind: 'seen', topic_key: t.key, payload: {} }); }}
+            >
+              记为看过
+            </button>
+          )}
+        </div>
+        {line ? <div className="nb-mres-sub">{line}</div> : null}
+      </div>
+    );
+  }
   return (
     <div className="nb-row nb-res" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
       <div className="nb-rowh">
@@ -493,6 +557,8 @@ const Board: React.FC = () => {
   // 同步时刻单独订阅（lib/syncMeta.ts）：Covey 每推一批它就变，不再带着整份快照换新
   const syncedAtIso: string | null = useSyncedAt();
   const { data: st } = useStats();
+  const pend = usePending();
+  const upMark: string = useUpgradeMark();
   const now: number = useTick(30000);
   // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
   // 手机不做 FLIP（点去回答时不等动画，且手机看板一屏装不下几张卡）
@@ -504,21 +570,11 @@ const Board: React.FC = () => {
     const qKeys: Set<string> = openQuestionKeys(snap);
     const qBy: Map<string, QuestionView> = openQuestionMap(snap);
     const projectMap = new Map<string, SnapshotProject>(snap.projects.map((p: SnapshotProject) => [p.key, p]));
-    // 要你处理：看板不再夹带 TidyPanel，各分区按优先级严格去重，避免同一话题同时出现在两处
-    const found: Asks = asks(snap, now);
-    const seenKeys = new Set<string>();
-    const takeUnique = (list: readonly SnapshotTopic[]): SnapshotTopic[] =>
-      list.filter((t: SnapshotTopic) => {
-        if (seenKeys.has(t.key)) return false;
-        seenKeys.add(t.key);
-        return true;
-      });
-    const waiting: SnapshotTopic[] = takeUnique(found.waiting);
-    const stopped: SnapshotTopic[] = takeUnique(found.stopped);
-    const stuck: SnapshotTopic[] = live ? takeUnique(found.stuck) : [];
-    const a: Asks = { ...found, waiting, stopped, stuck };
-    const unread: SnapshotTopic[] = takeUnique(selectUnreadResults(snap, { qKeys, now, live }));
-    const running: SnapshotTopic[] = takeUnique(selectRunningTopics(snap, { qKeys, now, live }));
+    // 与消息大厅和底部两标签共用同一套去重与计数口径（mobileLobby.ts）
+    const mc = computeMobileBoardCounts(snap, now, live);
+    const a: Asks = mc.asks;
+    const unread: SnapshotTopic[] = mc.unread;
+    const running: SnapshotTopic[] = mc.running;
     const queuedCount: number = running.filter((t: SnapshotTopic) => selectTopicView(t, { qKeys, live }).queued).length;
     const doneCount: number = topics.filter((t: SnapshotTopic) => {
       const sv = selectTopicView(t, { qKeys, live });
@@ -613,6 +669,76 @@ const Board: React.FC = () => {
   const rail = <BoardRail st={st} topics={topics} />;
   // 卡和行里的 T 号头像一样宽（按最长的号码，至少 T 加三位），标题对成一条线（同侧栏 --tw）
   const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
+  const stoppedAndStuckCount: number = c.stopped + c.stuck;
+  const hasSettingsDot: boolean = pend.total > 0 || Boolean(upMark);
+  const settingsAria: string = hasSettingsDot
+    ? `设置（${[pendingWords(pend), upMark].filter(Boolean).join('，')}）`
+    : '设置';
+  const mobileSyncText: string = live
+    ? stale || (syncedAt ? `已同步 ${shortWhen(syncedAt, now)}` : '已同步')
+    : SYNCING;
+  const mobileBody = (
+    <div className="m-board-body" data-testid="mobile-board-body">
+      <div className="m-kpi-strip" aria-label="状态总览" data-testid="mobile-board-kpi">
+        <div className="m-kpi">
+          <span className="m-kpi-num tone-waiting" data-testid="kpi-wait">{c.waiting}</span>
+          <span className="m-kpi-lbl">等你</span>
+        </div>
+        <div className="m-kpi">
+          <span className="m-kpi-num tone-stopped" data-testid="kpi-stop">{stoppedAndStuckCount}</span>
+          <span className="m-kpi-lbl">停住/卡住</span>
+        </div>
+        <div className="m-kpi">
+          <span className="m-kpi-num tone-result" data-testid="kpi-res">{unread.length}</span>
+          <span className="m-kpi-lbl">有结果</span>
+        </div>
+        <div className="m-kpi">
+          <span className="m-kpi-num tone-running" data-testid="kpi-run">{running.length}</span>
+          <span className="m-kpi-lbl">在做</span>
+        </div>
+      </div>
+      {waiting.length > 0 ? (
+        <section className="m-bsec" aria-label="等你">
+          <h2 className="nb-sh">等你<em>{waiting.length}</em></h2>
+          <div className="nb-actgrid">
+            {waiting.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="waiting" q={qBy.get(t.key)} snap={viewSnap} />)}
+          </div>
+        </section>
+      ) : null}
+      {stoppedAndStuckCount > 0 ? (
+        <section className="m-bsec" aria-label="停住了与可能卡住" data-testid="board-stopped-section">
+          <h2 className="nb-sh">停住了与可能卡住<em>{stoppedAndStuckCount}</em></h2>
+          <div className="nb-actgrid">
+            {stopped.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stopped" snap={viewSnap} />)}
+            {halted.map((p: SnapshotProject) => <HaltCard key={p.key} p={p} />)}
+            {stuck.map((t: SnapshotTopic) => <ActCard key={t.key} t={t} tone="stuck" snap={viewSnap} />)}
+          </div>
+        </section>
+      ) : null}
+      <DraftPanel topics={topics} />
+      {unread.length > 0 ? (
+        <section className="m-bsec" aria-label="有结果没看" data-testid="board-result-section">
+          <h2 className="nb-sh">{STATES.result.heading}<em data-testid="board-res-cnt">{unread.length}</em></h2>
+          <div className="nb-rows">{unread.slice(0, UNREAD_SHOWN).map((t: SnapshotTopic) => <ResultRow key={t.key} t={t} />)}</div>
+          {unread.length > UNREAD_SHOWN ? <Link className="nb-more" to="/topics?f=result">还有 {unread.length - UNREAD_SHOWN} 条，去话题页看全部 ›</Link> : null}
+        </section>
+      ) : null}
+      {running.length > 0 ? (
+        <section className="m-bsec" aria-label="在做" data-testid="board-running-section">
+          <h2 className="nb-sh">{STATES.running.heading}<em><RollNum value={running.length} /></em></h2>
+          <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} qKeys={qKeys} />)}</div>
+        </section>
+      ) : null}
+      <div className="nb-mrail">{rail}</div>
+      {!topics.length ? (
+        <div className="nb-empty">
+          <b>还没有话题</b>
+          <span>在飞书发一条任务，或点消息大厅右上角「+」新建话题。</span>
+        </div>
+      ) : null}
+      <Updated at={syncedAtIso} live={live} quiet />
+    </div>
+  );
   const mainBody = (
     <>
       {band}
@@ -638,32 +764,50 @@ const Board: React.FC = () => {
           <div className="nb-rows">{running.map((t: SnapshotTopic) => <RunRow key={t.key} t={t} p={t.project_key ? projectMap.get(t.project_key) : undefined} qKeys={qKeys} />)}</div>
         </>
       ) : null}
-      {!desktop ? <div className="nb-mrail">{rail}</div> : null}
       {!topics.length ? (
         <div className="nb-empty">
           <b>还没有话题</b>
-          <span>{desktop ? '在飞书发一条任务，或点左侧新建话题。' : '在飞书发一条任务，或在大厅跟管家说一句。'}</span>
+          <span>在飞书发一条任务，或点左侧新建话题。</span>
         </div>
       ) : null}
-      <Updated at={syncedAtIso} live={live} quiet={!desktop} />
+      <Updated at={syncedAtIso} live={live} quiet={false} />
     </>
   );
   return (
     <div className="a-board nb-board" style={{ '--tw': logoChars } as React.CSSProperties}>
       <div className="a-center">
-        <Head
-          title="看板"
-          right={live
-            ? <span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>
-            : desktop ? <span className="nb-synced" role="status">{SYNCING}</span> : undefined}
-        />
-        <div className="a-scroll nb-scroll" ref={flipMain}>
+        {desktop ? (
+          <Head
+            title="看板"
+            right={live
+              ? <span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>
+              : <span className="nb-synced" role="status">{SYNCING}</span>}
+          />
+        ) : (
+          <header className="m-hdr" data-testid="mobile-board-header">
+            <div className="m-hdr-left">
+              <h1 className="m-hdr-title">看板</h1>
+              <span className={`m-hdr-sub${stale ? ' is-stale' : ''}`}>{mobileSyncText}</span>
+            </div>
+            <div className="m-hdr-right">
+              <Link to="/settings" className="m-ico-btn m-settings-btn" aria-label={settingsAria} data-testid="mobile-settings-btn">
+                <Settings aria-hidden="true" />
+                {hasSettingsDot ? (
+                  <span className="m-settings-dot" data-testid="mobile-settings-dot" aria-hidden="true">
+                    {pend.total > 0 ? (pend.total > 99 ? '99+' : pend.total) : ''}
+                  </span>
+                ) : null}
+              </Link>
+            </div>
+          </header>
+        )}
+        <div className={`a-scroll nb-scroll${desktop ? '' : ' m-scroll-with-tabs'}`} ref={flipMain}>
           {desktop ? (
             <div className="nb-grid" data-testid="board-grid">
               <div className="nb-col-main">{mainBody}</div>
               <aside className="nb-col-side" ref={flipRail}>{rail}</aside>
             </div>
-          ) : mainBody}
+          ) : mobileBody}
         </div>
       </div>
     </div>

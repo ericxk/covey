@@ -70,12 +70,13 @@ test('整理专项要你定的建议算进等你，定过的不算；答完的�
   assert.ok(!P.asks(answered, NOW).waiting.some((t) => t.key === 'T5'));
 });
 
-test('看板、侧栏、手机标签栏都用这一个函数，不再各数各的', () => {
+test('看板、侧栏、消息大厅与手机底栏都同源经 projectData.ts 的 asks 计数，不再各数各的', () => {
   const src = (f) => readFileSync(join(CV, f), 'utf8');
-  // 外壳拆成 Shell + Sidebar + TabBar + Head + shellNav（T1171），侧栏、标签栏在后两个里：接起来读
   const shell = ['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map(src).join('\n');
-  assert.match(src('Board.tsx'), /\basks\(/u, 'Board.tsx 没用 projectData.ts 的 asks');
-  assert.match(shell, /\basks\(/u, 'Shell.tsx 没用 projectData.ts 的 asks');
+  assert.match(src('mobileLobby.ts'), /\basks\(/u, 'mobileLobby.ts 没用 projectData.ts 的 asks');
+  assert.match(src('Board.tsx'), /\bcomputeMobileBoardCounts\(/u, 'Board.tsx 应复用同源计数 computeMobileBoardCounts');
+  assert.match(src('TabBar.tsx'), /\bcomputeMobileBoardCounts\(/u, 'TabBar.tsx 应复用同源计数 computeMobileBoardCounts');
+  assert.match(shell, /\basks\(/u, 'Sidebar 没用 projectData.ts 的 asks');
   // 旧的三套：看板滤掉管家负责人（kind === 'topic' 后再数等你）、侧栏 waitingN + stoppedKeys.size、标签栏自己 filter
   assert.doesNotMatch(shell, /waitingN|stoppedKeys\.size\b/u);
   assert.doesNotMatch(src('Board.tsx'), /waiting\.length \+ stopped\.length \+ stuck\.length/u);

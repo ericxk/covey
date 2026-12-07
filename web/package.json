@@ -129,7 +129,8 @@
     "test:missing-ver": "node --import ./scripts/alias.mjs --test scripts/missing-ver-fallback.test.mjs",
     "test:desktop-v3": "node --import ./scripts/alias.mjs --test scripts/desktop-v3.test.mjs",
     "test:split-pane": "node --import ./scripts/alias.mjs --test scripts/split-pane.test.mjs",
-    "test:composer-recall": "node --import ./scripts/alias.mjs --test scripts/composer-recall.test.mjs"
+    "test:composer-recall": "node --import ./scripts/alias.mjs --test scripts/composer-recall.test.mjs",
+    "test:mobile-v3": "node --import ./scripts/alias.mjs --test scripts/mobile-v3.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

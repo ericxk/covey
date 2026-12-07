@@ -443,7 +443,7 @@ const ProjectsPage: React.FC = () => {
   );
   return (
     <>
-      <Head title="专项" sub={sub || undefined} right={headRight} />
+      <Head title="专项" sub={sub || undefined} back={desktop ? undefined : '/lobby'} right={headRight} />
       <div className="scroll pl-page" style={{ '--tw': topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4) } as React.CSSProperties}>
         <div className="pl-col">
           {showButlerCard ? (

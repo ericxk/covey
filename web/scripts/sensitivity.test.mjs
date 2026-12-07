@@ -356,9 +356,10 @@ test('侧栏、底栏（T1081 三期）：整块不订阅去向（各项自己�
   const side = shell.slice(shell.indexOf('const Sidebar: React.FC'), shell.indexOf('/** 妙搭平台在右下角悬浮'));
   assert.doesNotMatch(side, /useNavIntentStore/u, '侧栏整块不订阅去向');
   assert.match(side, /const view = useMemo\(\(\) => \(data \? sideView\(data, now, snapLive\) : null\), \[data, now, snapLive\]\);/u);
-  const tab = shell.slice(shell.indexOf('export function useSwitchBadge'), shell.indexOf('/** 返回键'));
-  assert.doesNotMatch(tab, /useNavIntentStore/u, '切换圆钮整块不订阅去向');
-  assert.match(tab, /useMemo\(\(\) => \{[\s\S]*asks\(data, now, tidy\)[\s\S]*\}, \[data, now, tidy, snapLive\]\)/u);
+  const tab = read('cv/TabBar.tsx');
+  const tabMain = tab.slice(tab.indexOf('export const TabBar: React.FC'));
+  assert.doesNotMatch(tabMain, /useNavIntentStore|useNavOn/u, '底栏外层整块不订阅去向（各标签项独立订阅）');
+  assert.match(tabMain, /useMemo\(\(\) => \{[\s\S]*computeMobileBoardCounts\(snap, now, live\)[\s\S]*\}, \[snap, now, live\]\)/u);
   assert.match(shell, /function useHere\(match: \(p: string\) => boolean\): boolean \{\n {2}const loc = useLocation\(\);\n {2}return useNavOn\(match, loc\.pathname\);/u, '各项自己订阅');
   for (const c of ['SideNew', 'SideHall', 'SideBoard', 'SideSettings']) {
     assert.match(shell, new RegExp(`const ${c}: React\\.FC[^=]*= \\([^)]*\\) => \\{\\n {2}const on: boolean = useHere\\(`, 'u'), c);
@@ -596,7 +597,7 @@ test('网页工作台 B1–B3（T1253，用户 12-04 定）：窄电脑外壳、
   assert.match(read('cv/Sidebar.tsx'), /const collapsed: boolean = userCollapsed \|\| !wide;/u, '768–1023 侧栏只有图标');
   assert.match(read('cv/Board.tsx'), /data-testid="board-grid"/u, '桌面看板走容器查询双栏/单栏网格');
   assert.match(read('cv/desktop-v3.css'), /@container main \(min-width: 940px\)/u, '940px 以上双栏、以下单栏');
-  assert.match(read('cv/Board.tsx'), /\{!desktop \? <div className="nb-mrail">\{rail\}<\/div> : null\}/u, '手机右栏留在主栏下面');
+  assert.match(read('cv/Board.tsx'), /<div className="nb-mrail">\{rail\}<\/div>/u, '手机右栏留在主栏下面');
   assert.match(read('cv/night.css'), /\.nb-actgrid\{display:grid;grid-template-columns:repeat\(auto-fit,minmax\(300px,1fr\)\)/u, '卡片不留空列');
   assert.match(read('cv/TopicOverview.tsx'), /topicAllows\(t, 'answer'\) && !headGo/u, '电脑页头有去回答，总览卡不再放');
   assert.match(read('cv/chatTurn.tsx'), /\{live && \(roomKey \|\| brief\) \? <Pill tone="running" \/> : null\}/u, '话题页的轮次不再标在做');

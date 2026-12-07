@@ -140,6 +140,7 @@ export const RouteTop: React.FC<{
         onPointerDown={() => markMentionListInteraction()}
         onTouchStart={() => markMentionListInteraction()}
       >
+        {found.length ? <div className="rm-picks-hd">提及成员或专项（共 {found.length} 项）</div> : null}
         {found.length ? found.map((c: Candidate, i: number) => (
           <button
             type="button"

@@ -18,9 +18,9 @@ type Motion = 'push' | 'back' | 'fade' | 'none';
 /** 二级页：有返回键的话题页和专项详情（`/projects/<key>` 和它下面的页签） */
 const SECOND = /^\/(topics|projects)\/[^/]+/u;
 
-/** 手机上另有几种二级页（T1022：手机的设置首页是一张列表，点一类进去是带返回键的一页；周期任务从设置列表进；搜索从话题页进；
- *  新话题从管家和专项进）。电脑上设置是左边一列分类、右边内容，换分类是同一页换页签，不算 */
-const PHONE_SECOND = /^\/(settings\/[^/]+|schedules|search|new)(?=\/|$)/u;
+/** 手机二级全屏页：仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，其余对话（管家、负责人、话题）、
+ *  设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
+const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|topics|projects|schedules|search|new)(?=\/|$)/u;
 
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
 function pageOf(path: string, phone: boolean): string {
@@ -30,17 +30,25 @@ function pageOf(path: string, phone: boolean): string {
 
 const isSecond = (path: string, phone: boolean): boolean => SECOND.test(path) || (phone && PHONE_SECOND.test(path));
 
+/** 手机页面层级深度：0 = 一级两标签主屏（`/`、`/lobby`），1 = 二级纯净页（对话、设置首页、搜索、列表），2 = 三级子页（设置分类页） */
+function phoneDepth(path: string): number {
+  if (path === '/' || path === '/lobby') return 0;
+  if (/^\/settings\/[^/]+/u.test(path)) return 2;
+  return isSecond(path, true) ? 1 : 0;
+}
+
 /** 从 from 切到 to 怎么动（纯函数，单测见 web/scripts/page-motion.test.mjs）。backward：在历史记录里往回走（后退） */
 export function motionOf(from: string, to: string, backward: boolean, phone: boolean): Motion {
   if (pageOf(from, phone) === pageOf(to, phone)) return 'none';
   if (!phone) return 'fade';
-  const fromSecond: boolean = isSecond(from, phone);
-  const toSecond: boolean = isSecond(to, phone);
-  if (backward) return fromSecond || toSecond ? 'back' : 'none';
-  if (toSecond) return 'push';
-  // 从二级页往上走（返回键在没有上一页时跳到固定的上一级）也是“回去”
-  if (fromSecond) return 'back';
-  // 底栏一级页之间瞬切（T1081，配合保活池：切回去就是原来那一页）
+  const fromDepth: number = phoneDepth(from);
+  const toDepth: number = phoneDepth(to);
+  if (backward) return fromDepth > 0 || toDepth > 0 ? 'back' : 'none';
+  if (toDepth > fromDepth) return 'push';
+  // 从深一层往上走（返回键在没有上一页时跳到固定的上一级）也是“回去”
+  if (toDepth < fromDepth) return 'back';
+  if (toDepth > 0) return 'push';
+  // 底栏一级页之间瞬切（配合保活池：切回去就是原来那一页）
   return 'none';
 }
 
@@ -90,8 +98,8 @@ export function usePageMotion<T extends HTMLElement>(phone: boolean): RefObject<
 
 const EDITABLE = 'input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=button]):not([type=submit]), textarea, select, [contenteditable=true], [contenteditable=""]';
 
-/** 手机上有返回键的二级页（话题、专项详情，设置的各页、周期任务、搜索、新话题）不画底部标签栏：返回键回上一级，
- *  底部全留给内容和输入框。一级页（看板、管家、专项一览、话题列表、设置首页）照旧有 */
+/** 手机二级页（管家、话题、专项详情、设置、周期任务、搜索、新话题等）不画底部两标签栏，进入纯净全屏会话；
+ *  仅一级主屏「消息」(`/lobby`) 与「看板」(`/`) 显示底栏两标签 */
 export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);
 
 /** 聚焦输入框后多久之内，可视区还没变矮也先当键盘开着（iOS 键盘往上弹的那几帧可视区还是原来的高）：

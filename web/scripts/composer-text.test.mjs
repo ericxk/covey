@@ -186,8 +186,10 @@ test('运行中输入框底栏：停止/排队/发送按钮永不收缩换行，
   assert.equal(declsOf('mobile.css', '.cv.cv .mcomp .mcomp-bar .send').flex, 'none');
   assert.match(mobCss, /@container mcomp-bar \(max-width:340px\)\{[\s\S]*?:has\(\.stopb\):has\(\.cp-qbtn\) \.cp-mode\{display:none\}/u);
 
-  // 组件结构：桌面与手机底栏均按 cp-left / cp-right 分组
+  // 组件结构：桌面按 cp-left / cp-right 分组，手机两行输入按 mcomp-tools / mcomp-right 分组
   const compTsx = read('Composer.tsx');
-  assert.equal((compTsx.match(/className="cp-left"/gu) || []).length, 2);
-  assert.equal((compTsx.match(/className="cp-right"/gu) || []).length, 2);
+  assert.equal((compTsx.match(/className="cp-left"/gu) || []).length, 1);
+  assert.equal((compTsx.match(/className="cp-right"/gu) || []).length, 1);
+  assert.equal((compTsx.match(/className="mcomp-tools"/gu) || []).length, 1);
+  assert.equal((compTsx.match(/className="mcomp-right"/gu) || []).length, 1);
 });

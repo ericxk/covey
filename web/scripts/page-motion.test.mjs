@@ -25,11 +25,13 @@ test('手机：话题之间往前是推入，往回是推回', () => {
   assert.equal(motionOf('/topics/xyz', T, true, true), 'back');
 });
 
-test('手机：底部标签之间淡入（往回也是）', () => {
-  // T1081：底栏一级页之间瞬切（以前淡入 0.18 秒、从全透明开始；配合保活池，切回去就是原来那一页）
-  assert.equal(motionOf('/', '/butler', false, true), 'none');
-  assert.equal(motionOf('/butler', '/settings', false, true), 'none');
-  assert.equal(motionOf('/settings', '/butler', true, true), 'none');
+test('手机：底部两标签（消息 / 看板）之间瞬切，进入二级全屏会话为推入', () => {
+  assert.equal(motionOf('/', '/lobby', false, true), 'none');
+  assert.equal(motionOf('/lobby', '/', false, true), 'none');
+  assert.equal(motionOf('/lobby', '/butler', false, true), 'push');
+  assert.equal(motionOf('/butler', '/lobby', false, true), 'back');
+  assert.equal(motionOf('/lobby', '/settings', false, true), 'push');
+  assert.equal(motionOf('/settings', '/lobby', true, true), 'back');
 });
 
 test('同一页里换页签不动：电脑上设置的各页、专项的简报和对话、记忆的两段', () => {
@@ -39,13 +41,13 @@ test('同一页里换页签不动：电脑上设置的各页、专项的简报�
   assert.equal(motionOf('/settings/memory', '/settings/memory/paths', false, true), 'none');
 });
 
-test('手机（T1022）：设置首页是列表，点进一类、周期任务是推入，返回是推回；话题页点搜索也是推入', () => {
+test('手机：设置首页是二级列表，点进一类是推入、返回是推回；两标签之间瞬切', () => {
   assert.equal(motionOf('/settings', '/settings/config', false, true), 'push');
   assert.equal(motionOf('/settings/config', '/settings', true, true), 'back');
   assert.equal(motionOf('/settings/config', '/settings', false, true), 'back', '返回键没有上一页时跳到设置首页');
   assert.equal(motionOf('/settings', '/schedules', false, true), 'push');
-  assert.equal(motionOf('/topics', '/search', false, true), 'push');
-  assert.equal(motionOf('/', '/topics', false, true), 'none', '话题页是底部标签，不是二级页');
+  assert.equal(motionOf('/lobby', '/search', false, true), 'push');
+  assert.equal(motionOf('/', '/lobby', false, true), 'none', '消息大厅与看板为底部两标签，瞬切');
 });
 
 test('电脑：换页算作淡入，但不真动（T1081 二期：以前每次切页给整块主栏跑 90 毫秒淡入，把主栏提成全屏合成层）', async () => {
@@ -65,17 +67,18 @@ test('动效收短（T1081，二期再收）：二级页推入推回不超过 10
   assert.ok(FADE_MS <= 100);
 });
 
-test('手机二级聊天页隐藏底栏（话题页与专项详情页，不含 /projects 列表页），软键盘弹起挂 kb-open 并收紧输入限高', () => {
+test('手机二级纯净全屏页隐藏底栏（仅 / 与 /lobby 展示底部两标签），软键盘弹起挂 kb-open 并收紧输入限高', () => {
+  assert.equal(hidePhoneTabs('/'), false);
+  assert.equal(hidePhoneTabs('/lobby'), false);
+  assert.equal(hidePhoneTabs('/butler'), true);
   assert.equal(hidePhoneTabs('/topics/abc'), true);
   assert.equal(hidePhoneTabs('/projects/p1'), true);
   assert.equal(hidePhoneTabs('/projects/p1/chat'), true);
-  assert.equal(hidePhoneTabs('/projects'), false);
-  assert.equal(hidePhoneTabs('/butler'), false);
-  assert.equal(hidePhoneTabs('/'), false);
-  // 有返回键的二级页都不画底栏：设置的各页、周期任务、搜索、新话题（以前带着返回键还挂着 5 项底栏）
-  for (const p of ['/settings/general', '/settings/memory/paths', '/schedules', '/search', '/new']) assert.equal(hidePhoneTabs(p), true, p);
-  // 一级页照旧有：设置首页、话题列表、专项一览
-  for (const p of ['/settings', '/topics', '/projects', '/newer', '/searching']) assert.equal(hidePhoneTabs(p), false, p);
+  // 所有二级页均不画底部两标签：管家、话题、专项、设置首页与子页、周期任务、搜索、新话题
+  for (const p of ['/settings', '/settings/general', '/settings/memory/paths', '/schedules', '/search', '/new', '/topics', '/projects']) {
+    assert.equal(hidePhoneTabs(p), true, p);
+  }
+  for (const p of ['/newer', '/searching']) assert.equal(hidePhoneTabs(p), false, p);
 
   // 软键盘弹起、收起、捏合缩放（iOS visualViewport 缩小）
   assert.deepEqual(keyboardFitState(true, 844, { height: 420, offsetTop: 18, scale: 1 }), { open: true, height: '420px', top: '18px' });

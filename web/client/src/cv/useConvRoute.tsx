@@ -80,7 +80,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   planRef.current = planInput;
   const sayPlan: Plan = planSay(planInput);
   const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
-  const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger, 24) : null;
+  const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger, 40) : null;
   useEffect(() => {
     if (!canPick || !paneActive) setTrigger(null);
   }, [canPick, paneActive, topicKey]);

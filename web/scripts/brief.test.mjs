@@ -395,8 +395,8 @@ test('/report 跳回简报的复盘 · 时间轴（时间轴直接在简报里�
   assert.match(page, /if \(rest\.startsWith\('\/report'\)\) return <Navigate to=\{\{ pathname: `\$\{base\}\/brief`, hash: `#\$\{TIMELINE_ID\}` \}\} replace \/>;/u);
   assert.match(page, /type View = 'chat' \| 'brief' \| 'rail' \| 'memory';/u);
   assert.match(page, /const on = \(v: View\): string => \(view === v \? 'on' : ''\);/u);
-  // 手机返回：对话、简报回专项列表；子话题与文件、记忆这两处面板回这个专项的对话
-  assert.match(page, /back=\{desktop \? undefined : panelWord \? base : '\/projects'\}/u);
+  // 手机返回：对话、简报一步回消息大厅；子话题与文件、记忆这两处面板回这个专项的对话
+  assert.match(page, /back=\{desktop \? undefined : panelWord \? base : '\/lobby'\}/u);
   assert.doesNotMatch(page, /<ProjectReport\b|view === 'report'/u);
   const brief = src('ProjectBriefOne.tsx');
   // 带着 #bo-timeline 来的滚到那块；顶上「时间轴 ↓」一下滚过去

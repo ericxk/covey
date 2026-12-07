@@ -136,7 +136,7 @@ const SearchPage: React.FC = () => {
     : undefined;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-      <Head title="搜索" sub={sub} back="/topics" />
+      <Head title="搜索" sub={sub} back="/lobby" />
       <div className="scroll">
         <div className="col sr" style={{ paddingTop: 12 }}>
           <label className="sr-in">

@@ -74,7 +74,6 @@ import { useConvRoute } from './useConvRoute';
 import { runningTargetJobId, useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { TurnActionsCtx } from './AnswerFoot';
-import { SwitchButton } from './TabBar';
 import type { ShareRound } from './shareFormat';
 
 const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
@@ -128,7 +127,10 @@ export const Conversation: React.FC<{
   readonly?: React.ReactNode;
   /** 手机页头 ⋯ 菜单触发「请人一起看」：每次递增在输入框末尾补 @ 拉起成员候选 */
   inviteSignal?: number;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0 }) => {
+  /** 手机端无换配置栏（管家页等）时的可点短模型标签与跳转目标 */
+  mobileModelLabel?: string;
+  mobileModelTo?: string;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const webContract: number | undefined = useWebContract();
@@ -570,7 +572,6 @@ export const Conversation: React.FC<{
           <p style={{ color: 'var(--t3)', margin: '0 0 10px' }}>话题本身照常在 Covey 里，点“重试”再读一次。</p>
           <button type="button" className="btn" onClick={() => refetch()}>重试</button>
         </div>
-        {desktop ? null : <SwitchButton variant="float" />}
       </div>
     );
   }
@@ -1004,6 +1005,8 @@ export const Conversation: React.FC<{
         launch={launch}
         route={route}
         config={hold ? null : (config ?? ownConfig)}
+        mobileModelLabel={mobileModelLabel}
+        mobileModelTo={mobileModelTo}
         sendLabel={answering ? '提交回答' : '发送'}
         onStop={stoppable ? stop : undefined}
         stopping={stopping}

@@ -352,30 +352,34 @@
 }
 
 @layer state {
-  /* 键盘态（.kb-open）：单层页头微收至 40px，内部按钮保留 44px 真实热区（顶对齐），同步隐藏左下悬浮切换圆钮与输入副条 */
+  /* 键盘态（.kb-open）：单层页头收矮至 44px，内部 44px 按钮居中完整贴合不捅底线，同步归零主区底留白 */
   .cv.m.kb-open .sw-btn.float {
     display: none;
   }
   .cv.m.kb-open .mtop {
-    height: 40px;
-    min-height: 40px;
-    align-items: flex-start;
-    overflow: visible;
+    height: var(--hit);
+    min-height: var(--hit);
+    align-items: center;
+    overflow: hidden;
   }
   .cv.m.kb-open .mtop .ib,
   .cv.m.kb-open .mtop .mtop-pick,
   .cv.m.kb-open .mtop .mtop-more,
-  .cv.m.kb-open .mtop .pj-cap {
+  .cv.m.kb-open .mtop .pj-cap,
+  .cv.m.kb-open .mtop .m-hdr-art-btn {
     height: var(--hit);
     min-height: var(--hit);
-    padding-bottom: 4px;
+    padding-bottom: 0;
     box-sizing: border-box;
+  }
+  .cv.m.kb-open .mtop .m-conv-sub {
+    display: none;
   }
   .cv.m.kb-open .main {
     padding-bottom: 0;
   }
   .cv.m.kb-open .mdock {
-    padding-bottom: 8px;
+    padding-bottom: var(--sp-1);
   }
   .cv.m.kb-open .mcomp {
     margin-bottom: 0;

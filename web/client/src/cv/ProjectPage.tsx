@@ -82,23 +82,25 @@ const EndedReadOnlyBar: React.FC<{ p: SnapshotProject; finished: boolean }> = ({
         <div className="pj-ended-info">
           <Lock aria-hidden="true" />
           <div className="pj-ended-tx">
-            <div className="pj-ended-title">{finished ? '这个专项已结束' : '这个专项已取消'}</div>
+            <div className="pj-ended-title">{finished ? '本专项已结束，当前为只读状态' : '本专项已取消，当前为只读状态'}</div>
             <div className="pj-ended-sub">
-              {op.line || (finished ? '当前为只读状态，可随时查阅记录；需要继续推进时点击右侧重新打开。' : '当前为只读状态，历史对话与产物仍可随时查阅。')}
+              {op.line || (finished ? '历史对话和产物均可回看，如需继续推进请先重新打开。' : '历史对话和产物均可随时查阅。')}
             </div>
           </div>
         </div>
         {finished && op.phase !== 'done' ? (
-          <button
-            type="button"
-            className="btn pri pj-reopen-btn"
-            disabled={op.busy}
-            data-testid="project-reopen-btn"
-            onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}
-          >
-            <Play aria-hidden="true" />
-            <span>重新打开专项</span>
-          </button>
+          <div className="pj-ended-acts">
+            <button
+              type="button"
+              className="btn pri pj-reopen-btn"
+              disabled={op.busy}
+              data-testid="project-reopen-btn"
+              onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}
+            >
+              <Play aria-hidden="true" />
+              <span>重新打开专项</span>
+            </button>
+          </div>
         ) : null}
       </div>
     </div>
@@ -173,7 +175,7 @@ const Fallback: React.FC<{ topics: SnapshotTopic[]; qKeys: ReadonlySet<string>; 
 /** 冷启动时本地缓存里还没有这个专项：保留路由并提示正在同步，等待线上快照 */
 const SyncingPage: React.FC = () => (
   <>
-    <Head title="专项" back="/projects" />
+    <Head title="专项" back="/lobby" />
     <p className="sync-wait" role="status">正在同步最新状态…</p>
   </>
 );
@@ -308,7 +310,7 @@ const ProjectPage: React.FC = () => {
 
   if (!snap) return desktop ? null : (
     <>
-      <Head title="专项" back="/projects" />
+      <Head title="专项" back="/lobby" />
       <ChatSkel />
     </>
   );
@@ -397,13 +399,29 @@ const ProjectPage: React.FC = () => {
       </button>
     </>
   );
+  const leadDone: number = lead?.progress?.plan_done ?? lead?.running?.plan_done ?? 0;
+  const leadTotal: number = lead?.progress?.plan_total ?? lead?.running?.plan_total ?? 0;
+  const mobileSub: React.ReactNode = desktop
+    ? undefined
+    : isEnded
+      ? <span>{projStatus.finished ? '已结束' : '已取消'} · {topics.length} 个话题</span>
+      : (
+        <>
+          <span>负责人</span>
+          <span className="m-conv-sub-sep">·</span>
+          <span className={`m-st-word short tone-${pillTone}`}>
+            {pillText || (pillTone === 'running' && leadTotal > 0 ? `在做 · 第 ${leadDone}/${leadTotal} 步` : pillTone === 'running' ? '在做' : pillTone === 'waiting' ? '等你' : pillTone === 'stopped' ? '停住了' : '空闲')}
+          </span>
+        </>
+      );
   return (
     <>
       <Head
         title={desktop ? <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} /> : phoneTitle}
+        mSub={mobileSub}
         badge={desktop ? pill : undefined}
-        tags={desktop ? avatarTag : undefined}
-        back={desktop ? undefined : panelWord ? base : '/projects'}
+        tags={desktop ? avatarTag : <span className="pj-av-static"><RoleAvatar name={p.avatar} size={20} /></span>}
+        back={desktop ? undefined : panelWord ? base : '/lobby'}
         expand={desktop}
         editing={!desktop && renaming}
         right={

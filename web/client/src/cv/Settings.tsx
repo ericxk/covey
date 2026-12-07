@@ -231,7 +231,7 @@ const SettingsPage: React.FC = () => {
   if (!desktop && !tab) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-        <Head title="设置" />
+        <Head title="设置" back="/lobby" />
         <div className="st-wrap">
           {q.isLoading ? (showSkel ? <div className="st-in st-flat"><SettingsSkeleton /></div> : null)
             : snap ? (
