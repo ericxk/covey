@@ -2475,9 +2475,32 @@
   font-family: var(--mono);
 }
 
+.cv .pj-av-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cv .pj-av-sec-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  padding: 0 2px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--t3);
+}
+
+.cv .pj-av-sec-hd i {
+  font-style: normal;
+  font-family: var(--mono);
+  font-weight: 500;
+}
+
 .cv .pj-av-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
   gap: 6px;
 }
 

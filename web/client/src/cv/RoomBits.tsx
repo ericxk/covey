@@ -17,11 +17,11 @@ import { scrollBehavior } from './scrollMotion';
 
 /** 一位的头像（管家、负责人的固定头像，话题是它的 T 号）；不是 bare 时管家、负责人后面带名字（话题的 T 号头像自己就写着号码）。
  *  刷新后从草稿读回的胶囊没有号码，从名字“T586”里认 */
-export const Who: React.FC<{ info: MentionInfo; bare?: boolean }> = ({ info, bare = false }) => {
+export const Who: React.FC<{ info: MentionInfo; bare?: boolean; zoom?: boolean }> = ({ info, bare = false, zoom = true }) => {
   const num: number | null = info.number ?? (/^T(\d+)$/u.exec(info.label)?.[1] ? Number(/^T(\d+)$/u.exec(info.label)?.[1]) : null);
   return (
     <span className={`who ${info.kind}`} data-who={info.key}>
-      <RoleAvatar who={{ kind: info.kind, avatar: info.avatar, number: num }} />
+      <RoleAvatar who={{ kind: info.kind, avatar: info.avatar, number: num }} zoom={zoom} />
       {!bare && info.kind !== 'topic' ? <span className="who-n">{info.label}</span> : null}
     </span>
   );
@@ -72,7 +72,7 @@ export const RouteChip: React.FC<{
           <>由管家分派</>
         ) : (
           <>
-            <Handshake />由 {owner ? <Who info={owner} /> : null}{here && plan.owner === here ? '（这个话题）' : ''} 汇总
+            <Handshake />由 {owner ? <Who info={owner} zoom={false} /> : null}{here && plan.owner === here ? '（这个话题）' : ''} 汇总
           </>
         )}
         <ChevronDown className="rc-d" />
@@ -88,10 +88,10 @@ export const RouteChip: React.FC<{
               style={popStyle ?? { position: 'fixed', left: 8, top: 8, width: 240, zIndex: 70, visibility: 'hidden' }}
             >
               {router ? <span className="rc-h t3">由管家分派负责人，也可直接指定</span> : null}
-              {!router && owner ? <span className="rc-cur" role="menuitem" aria-disabled="true"><Check /><Who info={owner} /><span className="t3">{here && plan.owner === here ? '这个话题' : '汇总方'}</span></span> : null}
+              {!router && owner ? <span className="rc-cur" role="menuitem" aria-disabled="true"><Check /><Who info={owner} zoom={false} /><span className="t3">{here && plan.owner === here ? '这个话题' : '汇总方'}</span></span> : null}
               {plan.choices.map((k: string) => (
                 <button type="button" role="menuitem" key={k} onClick={() => { onIntegrator(k); close(); }} data-testid="change-integrator-pick">
-                  <span className="rc-gap" />由 <Who info={info(k)} /> 汇总
+                  <span className="rc-gap" />由 <Who info={info(k)} zoom={false} /> 汇总
                 </button>
               ))}
               {chosen ? <button type="button" role="menuitem" onClick={() => { onIntegrator(null); close(); }}><span className="t3">恢复默认</span></button> : null}
@@ -263,9 +263,9 @@ export const SelectionQuote: React.FC<{ at: { x: number; y: number }; onClick: (
 );
 
 /** 说话人的头像：管家是管家那张图，负责人是它专项的固定头像（旧数据没分到时一个“负”字），话题是它的 T 号 */
-export const RoleAvatar: React.FC<{ who: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null } }> = ({ who }) => {
+export const RoleAvatar: React.FC<{ who: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null }; zoom?: boolean }> = ({ who, zoom = true }) => {
   if (who.kind === 'topic') return <TopicBadge number={who.number} />;
   const name: string | undefined = who.kind === 'butler' ? 'butler' : who.avatar;
-  if (hasPicture(name)) return <span className="rm-pic"><Picture name={name} size={28} /></span>;
+  if (hasPicture(name)) return <span className="rm-pic"><Picture name={name} size={28} zoom={zoom} /></span>;
   return <span className={`avc rm-av ${who.kind}`}>{who.kind === 'lead' ? '负' : '管'}</span>;
 };

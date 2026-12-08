@@ -341,15 +341,15 @@ class PushTest(WebCase):
     def test_the_project_avatar_reuses_the_feishu_assignment_after_a_rename(self):
         from covey.core import avatars
 
-        write_json(self.state / avatars.FILE, {"leads": {CHAT: {PID: "sea-whale"}}})
+        write_json(self.state / avatars.FILE, {"leads": {CHAT: {PID: "sea-octopus"}}})
         self.sync.push_once(T0)
-        self.assertEqual(self.web.items("project")[-1]["data"]["avatar"], "sea-whale")
+        self.assertEqual(self.web.items("project")[-1]["data"]["avatar"], "sea-octopus")
         projects.update(self.state, PID, lambda record: record.update(name="换个专项名字"))
         self.sync.push_once(T0 + 1)
         item = self.web.items("project")[-1]
-        self.assertEqual((item["data"]["title"], item["data"]["avatar"]), ("换个专项名字", "sea-whale"))
+        self.assertEqual((item["data"]["title"], item["data"]["avatar"]), ("换个专项名字", "sea-octopus"))
         self.assertEqual(item["rev"], web_sync.rev(item["data"]))
-        self.assertEqual(avatars.lead_name(self.state, CHAT, PID), "sea-whale")
+        self.assertEqual(avatars.lead_name(self.state, CHAT, PID), "sea-octopus")
 
     def test_an_avatar_first_seen_on_the_web_is_kept_for_feishu(self):
         from covey.core import avatars

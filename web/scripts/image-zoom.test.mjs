@@ -357,3 +357,42 @@ test('ZoomStage、TurnImages 与 DraftLightbox 统一接入 lightbox.css、加�
   assert.match(draftLightbox, /onClick=\{\(\) => \{ if \(!big\) onClose\(\); \}\}/u, 'DraftLightbox 放大态点击安全区留白同样不得误关灯箱');
   assert.match(draftLightbox, /document\.body\.style\.overflow/u, 'DraftLightbox 打开时须锁定背景滚动');
 });
+
+test('AvatarLightbox 与 47 头像池契约：分组覆盖全部候选、零裸色图层样式、点击拦截防外层行跳转且专项页可顺手换头像', async () => {
+  const { PROJECT_AVATARS } = await import('../shared/api.interface.ts');
+  assert.equal(PROJECT_AVATARS.length, 47, '候选池应为 8 个几何同事 + 7 个高饱和旧头 + 32 个热梗共 47 个');
+  assert.equal(new Set(PROJECT_AVATARS).size, 47, '候选池头像名不得重复');
+  assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('bot-')).length, 8);
+  assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('G-') || n.startsWith('sea-')).length, 7);
+  assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('meme-')).length, 32);
+
+  const avatarsDir = path.resolve(CV_DIR, '..', '..', '..', '..', 'covey', 'assets', 'avatars');
+  for (const name of ['butler', ...PROJECT_AVATARS]) {
+    assert.ok(fs.existsSync(path.join(avatarsDir, `${name}.png`)), `缺少头像资源 ${name}.png`);
+  }
+
+  const avLightbox = fs.readFileSync(path.join(CV_DIR, 'AvatarLightbox.tsx'), 'utf8');
+  assert.match(avLightbox, /import\s+['"]\.\/lightbox\.css['"];/u, 'AvatarLightbox 必须引入 lightbox.css');
+  assert.match(avLightbox, /useBackgroundInert\(!!cur\)/u, 'AvatarLightbox 仅在打开时锁定背景交互');
+  assert.match(avLightbox, /data-testid="avatar-lightbox"/u);
+  assert.match(avLightbox, /data-testid="avatar-lightbox-change"/u);
+  assert.match(avLightbox, /<ZoomStage\b/u);
+  for (const name of ['butler', ...PROJECT_AVATARS]) {
+    assert.ok(avLightbox.includes(`'${name}':`) || avLightbox.includes(`${name}:`), `AVATAR_LABELS 缺少中文名：${name}`);
+  }
+
+  const roleAvatar = fs.readFileSync(path.join(CV_DIR, 'RoleAvatar.tsx'), 'utf8');
+  assert.match(roleAvatar, /e\.preventDefault\(\);\s*e\.stopPropagation\(\);/u, '点击头像放大须阻止默认行为与冒泡，避免触发外层行或链接跳转');
+  assert.match(roleAvatar, /openAvatarZoom\(/u);
+
+  const picker = fs.readFileSync(path.join(CV_DIR, 'ProjectAvatarPicker.tsx'), 'utf8');
+  assert.match(picker, /AVATAR_GROUPS/u, '选择器须按组呈现 47 个候选头像');
+  assert.match(picker, /<RoleAvatar name=\{name\} size=\{32\} zoom=\{false\}/u, '选择器内部项须关闭放大以便点击即选中');
+
+  const proj = fs.readFileSync(path.join(CV_DIR, 'ProjectPage.tsx'), 'utf8');
+  assert.match(proj, /openAvatarZoom\(/u, '专项页头点击头像须打开放大浮层');
+  assert.match(proj, /onChangeAvatar:/u, '专项页头放大浮层须保留更换头像入口');
+
+  const shell = fs.readFileSync(path.join(CV_DIR, 'Shell.tsx'), 'utf8');
+  assert.match(shell, /<AvatarLightbox \/>/u, 'Shell 必须挂载 AvatarLightbox');
+});

@@ -620,7 +620,7 @@ test('收拢 6 类元数据意图（seen / pin / rename / move / project_rename 
     { op_id: 'op-ren', kind: 'topic_rename', topic_key: 't1', payload: { title: '新话题名' } },
     { op_id: 'op-mov', kind: 'topic_move', topic_key: 't1', payload: { project_key: 'p1' } },
     { op_id: 'op-pren', kind: 'project_rename', project_key: 'p1', payload: { title: '新专项名' } },
-    { op_id: 'op-pav', kind: 'project_avatar', project_key: 'p1', payload: { avatar: 'sea-whale' } },
+    { op_id: 'op-pav', kind: 'project_avatar', project_key: 'p1', payload: { avatar: 'meme-chill-guy' } },
   ];
   for (const req of ops) {
     clock += 10;
@@ -646,7 +646,7 @@ test('收拢 6 类元数据意图（seen / pin / rename / move / project_rename 
   assert.equal(out.topics[0].title, '新话题名');
   assert.equal(out.topics[0].project_key, 'p1');
   assert.equal(out.projects[0].title, '新专项名');
-  assert.equal(out.projects[0].avatar, 'sea-whale');
+  assert.equal(out.projects[0].avatar, 'meme-chill-guy');
 
   // 连续反悔取消置顶：后发 unpin 覆盖先发 pin，旧快照（未置顶）到达也不提前清除 waiting 中的 unpin，避免 op-pin1 复活
   clock += 10;

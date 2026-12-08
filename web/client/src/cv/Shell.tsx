@@ -97,6 +97,7 @@ import {
   type SplitMode,
 } from './splitLayout';
 import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
+import { AvatarLightbox } from './AvatarLightbox';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 import { PluginInboxDrawer } from './PluginInboxDrawer';
 import { QuickSwitch } from './QuickSwitch';
@@ -763,6 +764,7 @@ const Shell: React.FC = () => {
         {!desktop && !hideTabs ? <TabBar /> : null}
       </div>
       <ProjectAvatarPicker />
+      <AvatarLightbox />
       <PluginInboxDrawer />
       <QuickSwitch />
       {desktop ? <SplitDragGhost /> : null}

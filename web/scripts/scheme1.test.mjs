@@ -154,8 +154,8 @@ test('v66 契约形状校验与乐观更新回滚（topic_move / project_rename 
   assert.equal(optRename?.snap.projects[0].title, '新专项');
   assert.equal(K.undoOptimistic(optRename?.snap, optRename.mark)?.projects[0], proj);
 
-  const optAv = K.applyOptimistic(snap, { kind: 'project_avatar', project_key: 'p01ui001', payload: { avatar: 'sea-whale' } });
-  assert.equal(optAv?.snap.projects[0].avatar, 'sea-whale');
+  const optAv = K.applyOptimistic(snap, { kind: 'project_avatar', project_key: 'p01ui001', payload: { avatar: 'meme-chill-guy' } });
+  assert.equal(optAv?.snap.projects[0].avatar, 'meme-chill-guy');
   assert.equal(K.undoOptimistic(optAv?.snap, optAv.mark)?.projects[0], proj);
 });
 

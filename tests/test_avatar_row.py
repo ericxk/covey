@@ -449,18 +449,22 @@ class AvatarsTest(unittest.TestCase):
         self.state = Path(self.tmp.name)
 
     def test_the_pool_is_twenty_files_that_are_there_and_the_butler_has_its_own(self):
-        self.assertEqual(20, len(set(avatars.POOL)))
+        self.assertEqual(47, len(set(avatars.POOL)))
         for name in (*avatars.POOL, avatars.BUTLER):
             self.assertTrue(avatars.asset(name).is_file(), name)
         self.assertIsNone(avatars.asset("../x"))
         self.assertIsNone(avatars.asset("nobody"))
         self.assertIsNone(avatars.asset("topic"))  # A topic's T number is its badge (T638): no picture to upload.
-        self.assertEqual({"G": 6, "M": 6, "s": 8}, {k: sum(n[0] == k for n in avatars.POOL) for k in "GMs"})
+        self.assertEqual(
+            {"bot": 8, "G": 4, "sea": 3, "meme": 32},
+            {k: sum(n.startswith(f"{k}-") for n in avatars.POOL) for k in ("bot", "G", "sea", "meme")},
+        )
 
     def test_a_lead_keeps_its_picture_and_the_leads_of_one_chat_do_not_share_one(self):
         with mock.patch("covey.core.avatars.projects.read_record", return_value={"id": "x"}):
-            first_run = {pid: avatars.lead_name(self.state, "oc_1", pid) for pid in (f"p{n:02d}" for n in range(20))}
-            self.assertEqual(20, len(set(first_run.values())))  # Twenty projects, twenty pictures: pushed on past a taken one.
+            pool_n = len(avatars.POOL)
+            first_run = {pid: avatars.lead_name(self.state, "oc_1", pid) for pid in (f"p{n:02d}" for n in range(pool_n))}
+            self.assertEqual(pool_n, len(set(first_run.values())))  # Every project gets a distinct picture until POOL fills.
             again = {pid: avatars.lead_name(self.state, "oc_1", pid) for pid in first_run}
             self.assertEqual(first_run, again)  # Kept in <state>/avatars.json: the same next time.
             self.assertEqual(first_run, {pid: avatars.lead_name(self.state, "oc_1", pid) for pid in first_run})
@@ -468,6 +472,18 @@ class AvatarsTest(unittest.TestCase):
             self.assertEqual(avatars.pick("p00"), other)  # Another chat: the id's own place again.
             self.assertEqual(avatars.pick("p00"), avatars.pick("p00"))  # A stable hash, not Python's per-process one.
         self.assertTrue((self.state / "avatars.json").is_file())
+
+    def test_retired_avatar_in_ledger_migrates_cleanly_to_active_pool(self):
+        from covey.core import projects
+
+        self._seed_project("plegacy1", state=projects.ACTIVE, created_at=1000.0)
+        (self.state / avatars.FILE).write_text(
+            json.dumps({"leads": {"oc_1": {"plegacy1": "M-2"}}}, ensure_ascii=False)
+        )
+        migrated = avatars.lead_name(self.state, "oc_1", "plegacy1")
+        self.assertIn(migrated, avatars.POOL)
+        saved = json.loads((self.state / avatars.FILE).read_text())
+        self.assertEqual(migrated, saved["leads"]["oc_1"]["plegacy1"])
 
     def test_a_project_that_is_gone_lets_go_of_its_picture(self):
         with mock.patch("covey.core.avatars.projects.read_record", return_value={"id": "x"}):
@@ -512,7 +528,7 @@ class AvatarsTest(unittest.TestCase):
         self._seed_project("pother03", state=projects.PAUSED, created_at=1500.0)
         leads["polder01"] = "G-9"
         leads["pnewer02"] = "G-9"
-        leads["pother03"] = "M-2"
+        leads["pother03"] = "bot-cobalt"
         # Legacy avatars.json without the optional ``manual`` field.
         (self.state / avatars.FILE).write_text(json.dumps({"leads": {"oc_1": leads}}, ensure_ascii=False))
 
@@ -520,7 +536,7 @@ class AvatarsTest(unittest.TestCase):
         self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "polder01"))
         healed = avatars.lead_name(self.state, "oc_1", "pnewer02")
         self.assertIn(healed, avatars.POOL)
-        self.assertNotIn(healed, {"G-9", "M-2"})
+        self.assertNotIn(healed, {"G-9", "bot-cobalt"})
         self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "polder01"))
         self.assertEqual(healed, avatars.lead_name(self.state, "oc_1", "pnewer02"))
         saved = json.loads((self.state / avatars.FILE).read_text())
@@ -535,7 +551,7 @@ class AvatarsTest(unittest.TestCase):
         (self.state / avatars.FILE).write_text(json.dumps(saved, ensure_ascii=False))
         self.assertEqual("G-3", avatars.lead_name(self.state, "oc_1", "ptie000a"))
         tie_healed = avatars.lead_name(self.state, "oc_1", "ptie000b")
-        self.assertNotIn(tie_healed, {"G-9", "M-2", healed, "G-3"})
+        self.assertNotIn(tie_healed, {"G-9", "bot-cobalt", healed, "G-3"})
 
         # Pool saturated (>20 active projects): stays stable on a least-used avatar without churning.
         full_leads = {}
@@ -559,37 +575,37 @@ class AvatarsTest(unittest.TestCase):
         self._seed_project("preop002", state=projects.DONE, created_at=2000.0)
         leads["pkeep001"] = "G-1"
         leads["preop002"] = "G-1"
-        # Case 2: older archived project collides with an active project created later on M-5.
+        # Case 2: older archived project collides with an active project created later on bot-coral.
         self._seed_project("poldd003", state=projects.DONE, created_at=500.0)
         self._seed_project("pcurr004", state=projects.ACTIVE, created_at=1500.0)
-        leads["poldd003"] = "M-5"
-        leads["pcurr004"] = "M-5"
-        # Case 3: cancelled (downgraded) project revived to paused collides with active holder on sea-crab.
+        leads["poldd003"] = "bot-coral"
+        leads["pcurr004"] = "bot-coral"
+        # Case 3: cancelled (downgraded) project revived to paused collides with active holder on sea-octopus.
         self._seed_project("pstay005", state=projects.ACTIVE, created_at=1200.0)
         self._seed_project("pcanc006", state=projects.CANCELLED, created_at=800.0, state_reason=projects.DOWNGRADED)
-        leads["pstay005"] = "sea-crab"
-        leads["pcanc006"] = "sea-crab"
+        leads["pstay005"] = "sea-octopus"
+        leads["pcanc006"] = "sea-octopus"
         (self.state / avatars.FILE).write_text(json.dumps({"leads": {"oc_1": leads}}, ensure_ascii=False))
 
         # While still archived, active holders keep their avatars unchanged.
         self.assertEqual("G-1", avatars.lead_name(self.state, "oc_1", "pkeep001"))
-        self.assertEqual("M-5", avatars.lead_name(self.state, "oc_1", "pcurr004"))
-        self.assertEqual("sea-crab", avatars.lead_name(self.state, "oc_1", "pstay005"))
+        self.assertEqual("bot-coral", avatars.lead_name(self.state, "oc_1", "pcurr004"))
+        self.assertEqual("sea-octopus", avatars.lead_name(self.state, "oc_1", "pstay005"))
 
         projects.update(self.state, "preop002", project_loop.owner_spoke)
         reop_pic = avatars.lead_name(self.state, "oc_1", "preop002")
-        self.assertNotIn(reop_pic, {"G-1", "M-5", "sea-crab"})
+        self.assertNotIn(reop_pic, {"G-1", "bot-coral", "sea-octopus"})
         self.assertEqual("G-1", avatars.lead_name(self.state, "oc_1", "pkeep001"))
 
         projects.update(self.state, "poldd003", project_loop.owner_spoke)
         old_reop_pic = avatars.lead_name(self.state, "oc_1", "poldd003")
-        self.assertNotIn(old_reop_pic, {"G-1", "M-5", "sea-crab", reop_pic})
-        self.assertEqual("M-5", avatars.lead_name(self.state, "oc_1", "pcurr004"))
+        self.assertNotIn(old_reop_pic, {"G-1", "bot-coral", "sea-octopus", reop_pic})
+        self.assertEqual("bot-coral", avatars.lead_name(self.state, "oc_1", "pcurr004"))
 
         projects.revive(self.state, "pcanc006", lambda data: None)
         revived_pic = avatars.reopen_lead(self.state, "oc_1", "pcanc006")
-        self.assertNotIn(revived_pic, {"G-1", "M-5", "sea-crab", reop_pic, old_reop_pic})
-        self.assertEqual("sea-crab", avatars.lead_name(self.state, "oc_1", "pstay005"))
+        self.assertNotIn(revived_pic, {"G-1", "bot-coral", "sea-octopus", reop_pic, old_reop_pic})
+        self.assertEqual("sea-octopus", avatars.lead_name(self.state, "oc_1", "pstay005"))
         saved = json.loads((self.state / avatars.FILE).read_text())
         self.assertEqual(revived_pic, saved["leads"]["oc_1"]["pcanc006"])
 
@@ -601,7 +617,7 @@ class AvatarsTest(unittest.TestCase):
         self._seed_project("psecnd02", state=projects.ACTIVE, created_at=2000.0)
         self._seed_project("pthird03", state=projects.ACTIVE, created_at=3000.0)
         (self.state / avatars.FILE).write_text(json.dumps({
-            "leads": {"oc_1": {"pfirst01": "G-9", "psecnd02": "M-2", "pthird03": "G-9"}},
+            "leads": {"oc_1": {"pfirst01": "G-9", "psecnd02": "bot-cobalt", "pthird03": "G-9"}},
         }, ensure_ascii=False))
 
         # Explicit change via set_lead_name records manual protection even when colliding with an earlier project.

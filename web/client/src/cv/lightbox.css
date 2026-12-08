@@ -285,6 +285,62 @@
     object-fit: cover;
   }
 
+  /* 头像放大预览：正圆 480px 高清原图以清晰大尺寸居中展示，底部提供名称与更换入口 */
+  .lbx.lbx-av .lbx-stage img {
+    width: min(320px, 72vmin);
+    height: min(320px, 72vmin);
+    border-radius: 50%;
+    box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  }
+
+  .lbx-av-bar {
+    box-sizing: border-box;
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    padding: var(--sp-3) var(--sp-4) calc(var(--sp-5) + var(--sa-b));
+  }
+
+  .lbx-av-sub {
+    color: rgba(255, 255, 255, 0.72);
+    font-size: var(--fs-ui);
+    line-height: 1.4;
+  }
+
+  .lbx-av-act {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 var(--sp-4);
+    border: 0;
+    border-radius: var(--r-pill);
+    background: var(--a1);
+    color: var(--btn-fg, rgba(255, 255, 255, 1));
+    font-size: var(--fs-ui);
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .lbx-av-act:hover {
+    filter: brightness(1.08);
+  }
+
+  .lbx-av-act:focus-visible {
+    outline: 2px solid var(--btn-fg, rgba(255, 255, 255, 1));
+    outline-offset: 2px;
+  }
+
+  .lbx-av-act svg {
+    width: 15px;
+    height: 15px;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .lbx {
       animation: none;
@@ -318,6 +374,10 @@
 
     .lbx-strip {
       padding: var(--sp-2) var(--sp-3) calc(var(--sp-3) + var(--sa-b));
+    }
+
+    .lbx-av-bar {
+      padding: var(--sp-2) var(--sp-3) calc(var(--sp-4) + var(--sa-b));
     }
   }
 }

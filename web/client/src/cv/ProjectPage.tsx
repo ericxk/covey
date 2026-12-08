@@ -10,7 +10,8 @@ import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
 import { Pill, useTick } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, type ProjectMetrics } from './projectData';
-import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
+import { openAvatarZoom } from './AvatarLightbox';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
@@ -350,19 +351,33 @@ const ProjectPage: React.FC = () => {
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   const startRename: (() => void) | undefined = canRenameProj ? () => setRenaming(true) : undefined;
   const pickAvatar = (r: DOMRect, inMain: boolean): void => openAvatarPicker(p.key, { left: r.left, right: r.right, top: r.top, bottom: r.bottom }, inMain);
+  const avSize: number = desktop ? 24 : 20;
+  const openHeadAvatar = (r: DOMRect): void => {
+    const src: string | undefined = pictureUrl(p.avatar);
+    if (!src) {
+      if (canEditAvatar) pickAvatar(r, true);
+      return;
+    }
+    openAvatarZoom({
+      name: p.avatar ?? '',
+      src,
+      label: `${p.title} · 负责人`,
+      onChangeAvatar: canEditAvatar ? () => pickAvatar(r, true) : undefined,
+    });
+  };
   const avatarTag: React.ReactNode = canEditAvatar ? (
     <button
       type="button"
       className="pj-av-btn"
-      title="点击更换负责人头像"
-      aria-label={`更换「${p.title}」的负责人头像`}
+      title="点击放大查看负责人头像（可更换）"
+      aria-label={`查看或更换「${p.title}」的负责人头像`}
       data-testid="project-head-avatar"
-      onClick={(e: React.MouseEvent<HTMLButtonElement>) => pickAvatar(e.currentTarget.getBoundingClientRect(), true)}
+      onClick={(e: React.MouseEvent<HTMLButtonElement>) => openHeadAvatar(e.currentTarget.getBoundingClientRect())}
     >
-      <RoleAvatar name={p.avatar} size={24} />
+      <RoleAvatar name={p.avatar} size={avSize} zoom={false} />
     </button>
   ) : (
-    <span className="pj-av-static"><RoleAvatar name={p.avatar} size={24} /></span>
+    <span className="pj-av-static"><RoleAvatar name={p.avatar} size={avSize} zoomLabel={`${p.title} · 负责人`} /></span>
   );
   const pill: React.ReactNode = <Pill tone={pillTone} text={pillText} big />;
   // 带着专项名去找管家说（没有负责人的专项，手机上话题列表上面那个入口）
@@ -413,7 +428,7 @@ const ProjectPage: React.FC = () => {
         title={desktop ? <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={desktop} /> : phoneTitle}
         mSub={mobileSub}
         badge={desktop ? pill : undefined}
-        tags={desktop ? avatarTag : <span className="pj-av-static"><RoleAvatar name={p.avatar} size={20} /></span>}
+        tags={avatarTag}
         back={desktop ? undefined : panelWord ? base : '/lobby'}
         expand={desktop}
         editing={!desktop && renaming}

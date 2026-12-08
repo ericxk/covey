@@ -2,7 +2,7 @@
 
 The pictures are in covey/assets/avatars/: ``butler.png`` for the butler (replace the file to change it) and ``POOL``
 for the project leads; a topic has no picture, its T number is its badge (cards/ui.py topic_badge). A lead's picture is picked once from its project id and kept in
-``<state>/avatars.json`` (``leads``: {chat: {project id: name}}, optional ``manual``: {chat: [project id, ...]}): the id's stable hash picks one of the 20, a name another
+``<state>/avatars.json`` (``leads``: {chat: {project id: name}}, optional ``manual``: {chat: [project id, ...]}): the id's stable hash picks one from ``POOL``, a name another
 project of the same chat has is passed over for the next free one, a project that no longer exists frees its name. When two live (active/paused) projects share a picture and
 the later or reopened one was not manually assigned via ``set_lead_name``, it automatically re-picks an active-unused (or strictly less-used) picture and refreshes the file.
 The same file holds the image keys (``keys``: {profile: {sha256 of the file: image_key}}), so a picture uploaded once is
@@ -17,10 +17,22 @@ from covey.core.locks import shared_file_lock
 from covey.core.state import read_for_write, read_object, write_json
 
 BUTLER = "butler"
-# DiceBear Moods (G), DiceBear Clay (M), the sea set: the names of the files without ".png".
-POOL = ("G-1", "G-2", "G-3", "G-6", "G-7", "G-9",
-        "M-2", "M-3", "M-5", "M-9", "M-11", "M-12",
-        "sea-crab", "sea-jellyfish", "sea-octopus", "sea-puffer", "sea-sponge", "sea-starfish", "sea-turtle", "sea-whale")
+# Modern geometric bots (8), retained high-saturation DiceBear Moods (4) & sea set (3), and redrawn memes (32):
+# filenames without ".png".
+POOL = (
+    "bot-cobalt", "bot-coral", "bot-emerald", "bot-amber",
+    "bot-violet", "bot-saturn", "bot-teal", "bot-berry",
+    "G-1", "G-3", "G-7", "G-9",
+    "sea-octopus", "sea-puffer", "sea-sponge",
+    "meme-chill-guy", "meme-this-is-fine", "meme-stonks", "meme-red-pepe",
+    "meme-malou", "meme-suanniao", "meme-cheems", "meme-cry-thumb",
+    "meme-huh-cat", "meme-panda-sweat", "meme-subway-phone", "meme-polite-cat",
+    "meme-doge", "meme-capybara", "meme-sweat-bean", "meme-huaji",
+    "meme-nick-q", "meme-harold", "meme-smudge-cat", "meme-bongo-cat",
+    "meme-khaby", "meme-marmot", "meme-shushu", "meme-wooden-fish",
+    "meme-eat-melon", "meme-salted-fish", "meme-table-flip", "meme-deal-with-it",
+    "meme-loading-cat", "meme-zundu-cat", "meme-touch-fish", "meme-zhenxiang",
+)
 LIVE_STATES = (projects.ACTIVE, projects.PAUSED)
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "avatars"
 FILE = "avatars.json"

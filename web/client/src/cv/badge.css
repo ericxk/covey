@@ -5,4 +5,7 @@
 .cv .a-tbadge.none{background:var(--s3);color:var(--t2)}
 /* 管家、负责人头像（RoleAvatar.tsx）：全站统一正圆、不压缩、无基线留白，具体尺寸由各处决定 */
 .cv .a-avatar{flex:none;display:block;object-fit:cover;border-radius:50%}
+.cv .a-avatar-zoom{position:relative;z-index:1;cursor:zoom-in;transition:transform 0.14s var(--ease,ease)}
+.cv .a-avatar-zoom:hover{transform:scale(1.06)}
+.cv .a-avatar-zoom:focus-visible{outline:2px solid var(--a1);outline-offset:2px}
 .cv .a-avatar-empty{color:var(--t3);padding:4px}

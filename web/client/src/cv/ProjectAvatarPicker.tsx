@@ -1,10 +1,11 @@
-/** 专项负责人头像选择浮层（v66）：完整展示 20 个候选头像，标注当前选中与其他进行中专项已使用的头像，
- *  通过 Portal + 安全边界定位挂在 .cv 顶层，既可从侧栏右键菜单触发，也可在专项页头点击头像直接打开。 */
+/** 专项负责人头像选择浮层（v66）：按几何同事、经典高饱和与流行热梗分组展示全部候选头像，标注当前选中与其他进行中专项已使用的头像，
+ *  通过 Portal + 安全边界定位挂在 .cv 顶层，既可从侧栏右键菜单触发，也可在专项页头放大浮层中一键切换。 */
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { PROJECT_AVATARS, type ProjectAvatarName, type SnapshotProject } from '@shared/api.interface';
 import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { AVATAR_GROUPS, avatarLabel, type AvatarGroup } from './AvatarLightbox';
 import { RoleAvatar } from './RoleAvatar';
 import { anchorPop, type AnchorPopBox, type RectBox } from './popPlace';
 import { mainBoundsOf, portalRoot } from './useFloatingPop';
@@ -66,13 +67,13 @@ export const ProjectAvatarPicker: React.FC = () => {
     const fit = (): void => {
       const vw: number = window.innerWidth;
       const vh: number = window.innerHeight;
-      const measuredH: number = popRef.current?.offsetHeight || 296;
+      const measuredH: number = Math.min(popRef.current?.offsetHeight || 400, 440);
       const bounds = cur.inMain
         ? mainBoundsOf(document.querySelector<HTMLElement>('.main'), vw, 8)
         : { left: 8, right: vw - 8 };
       const next: AnchorPopBox = anchorPop({
         trigger: cur.anchor,
-        width: 284,
+        width: 336,
         height: measuredH,
         viewport: { width: vw, height: vh },
         bounds,
@@ -120,10 +121,10 @@ export const ProjectAvatarPicker: React.FC = () => {
         right: 'auto',
         width: box.width,
         ...(box.top !== undefined ? { top: box.top, bottom: 'auto' } : { top: 'auto', bottom: box.bottom }),
-        maxHeight: box.maxHeight,
+        maxHeight: Math.min(box.maxHeight, 440),
         zIndex: 75,
       }
-    : { position: 'fixed', left: 8, top: 8, width: 284, zIndex: 75, visibility: 'hidden' };
+    : { position: 'fixed', left: 8, top: 8, width: 336, zIndex: 75, visibility: 'hidden' };
 
   return createPortal(
     <div
@@ -138,34 +139,45 @@ export const ProjectAvatarPicker: React.FC = () => {
         <b>选择负责人头像</b>
         <span>{PROJECT_AVATARS.length} 个候选</span>
       </div>
-      <div className="pj-av-grid" role="listbox" aria-label="负责人候选头像">
-        {PROJECT_AVATARS.map((name: ProjectAvatarName) => {
-          const active: boolean = target.avatar === name;
-          const others: string[] | undefined = usedByOthers.get(name);
-          const hint: string = active
-            ? `${name}（当前使用）`
-            : others?.length
-              ? `${name}（在做的专项「${others.join('、')}」正在用）`
-              : `${name}（空闲）`;
-          return (
-            <button
-              key={name}
-              type="button"
-              role="option"
-              aria-selected={active}
-              className={`pj-av-opt${active ? ' on' : ''}${others?.length ? ' used' : ''}`}
-              title={hint}
-              data-avatar={name}
-              onClick={() => {
-                changeProjectAvatar(qc, target, name);
-                closeAvatarPicker();
-              }}
-            >
-              <RoleAvatar name={name} size={32} />
-              {others?.length ? <i className="pj-av-used" aria-hidden="true">在用</i> : null}
-            </button>
-          );
-        })}
+      <div className="pj-av-groups" role="listbox" aria-label="负责人候选头像">
+        {AVATAR_GROUPS.map((group: AvatarGroup) => (
+          <div key={group.key} className="pj-av-sec">
+            <div className="pj-av-sec-hd">
+              <span>{group.title}</span>
+              <i>{group.items.length}</i>
+            </div>
+            <div className="pj-av-grid">
+              {group.items.map((name: ProjectAvatarName) => {
+                const active: boolean = target.avatar === name;
+                const others: string[] | undefined = usedByOthers.get(name);
+                const label: string = avatarLabel(name);
+                const hint: string = active
+                  ? `${label}（当前使用）`
+                  : others?.length
+                    ? `${label}（在做的专项「${others.join('、')}」正在用）`
+                    : `${label}（空闲）`;
+                return (
+                  <button
+                    key={name}
+                    type="button"
+                    role="option"
+                    aria-selected={active}
+                    className={`pj-av-opt${active ? ' on' : ''}${others?.length ? ' used' : ''}`}
+                    title={hint}
+                    data-avatar={name}
+                    onClick={() => {
+                      changeProjectAvatar(qc, target, name);
+                      closeAvatarPicker();
+                    }}
+                  >
+                    <RoleAvatar name={name} size={32} zoom={false} />
+                    {others?.length ? <i className="pj-av-used" aria-hidden="true">在用</i> : null}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        ))}
       </div>
     </div>,
     portalRoot(),

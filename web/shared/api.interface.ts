@@ -844,9 +844,18 @@ export interface ProjectRenamePayload {
 
 /** v66：专项负责人候选头像池（与 Covey core/avatars.py POOL 一致，由 test_overhaul_contract.py 对照） */
 export const PROJECT_AVATARS = [
-  'G-1', 'G-2', 'G-3', 'G-6', 'G-7', 'G-9',
-  'M-2', 'M-3', 'M-5', 'M-9', 'M-11', 'M-12',
-  'sea-crab', 'sea-jellyfish', 'sea-octopus', 'sea-puffer', 'sea-sponge', 'sea-starfish', 'sea-turtle', 'sea-whale',
+  'bot-cobalt', 'bot-coral', 'bot-emerald', 'bot-amber',
+  'bot-violet', 'bot-saturn', 'bot-teal', 'bot-berry',
+  'G-1', 'G-3', 'G-7', 'G-9',
+  'sea-octopus', 'sea-puffer', 'sea-sponge',
+  'meme-chill-guy', 'meme-this-is-fine', 'meme-stonks', 'meme-red-pepe',
+  'meme-malou', 'meme-suanniao', 'meme-cheems', 'meme-cry-thumb',
+  'meme-huh-cat', 'meme-panda-sweat', 'meme-subway-phone', 'meme-polite-cat',
+  'meme-doge', 'meme-capybara', 'meme-sweat-bean', 'meme-huaji',
+  'meme-nick-q', 'meme-harold', 'meme-smudge-cat', 'meme-bongo-cat',
+  'meme-khaby', 'meme-marmot', 'meme-shushu', 'meme-wooden-fish',
+  'meme-eat-melon', 'meme-salted-fish', 'meme-table-flip', 'meme-deal-with-it',
+  'meme-loading-cat', 'meme-zundu-cat', 'meme-touch-fish', 'meme-zhenxiang',
 ] as const;
 export type ProjectAvatarName = (typeof PROJECT_AVATARS)[number];
 
