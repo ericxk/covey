@@ -1227,6 +1227,17 @@ class WebLaunchTests(LaunchCase):
         plain_ms = ModelSettings(SimpleNamespace(spec=SimpleNamespace(name='codex'), backend=SimpleNamespace(),
                                                  refuse_while_unavailable=lambda: None))
         self.assertEqual(plain_ms.prepare_submission_context(locked).effort, '')
+        # A saved level the model's cached catalog no longer lists runs at the one below it (core/budgets.py), said in the
+        # log, instead of the backend refusing the old topic; none saved runs the model's default, quietly.
+        write_private_text(self.ctx.state_dir / 'launch-models' / 'fake.json', json.dumps(
+            {'updated_at': time.time(), 'models': {'m1': {'levels': ['high', 'low', 'medium']}}}))
+        seen.clear()
+        with self.assertLogs('covey.core.model_settings', level='WARNING') as said:
+            out = ms.prepare_submission_context(dataclasses.replace(locked, effort='xhigh'))
+        self.assertEqual((out.effort, seen), ('high', [('m1', 'high')]))
+        self.assertIn("saved 'xhigh' runs as 'high'", said.output[0])
+        with self.assertNoLogs('covey.core.model_settings', level='WARNING'):
+            self.assertEqual(ms.prepare_submission_context(dataclasses.replace(locked, effort='')).effort, 'high')
 
         # 4. Codex appserver omits "model" when ctx.model is empty.
         from covey.backends.codex import appserver
