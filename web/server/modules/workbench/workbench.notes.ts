@@ -26,7 +26,14 @@ const TOPIC_ID_RE = /^[0-9a-f]{16,128}$/u;
 const PROJECT_ID_RE = /^[0-9a-z]{6,32}$/u;
 const REV_RE = /^[0-9a-f]{1,64}$/u;
 const PARENT_TOKEN_RE = /^[A-Za-z0-9_-]{4,128}$/u;
-const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#].*)?$/u;
+const CONFIRM_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/u;
+// eslint-disable-next-line no-control-regex
+const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s\x00-\x1f\x7f\u0085\u2028\u2029]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#][^\x00-\x1f\x7f\u0085\u2028\u2029]*)?$/u;
+
+const clipText = (text: string, max: number): string => {
+  const chars: string[] = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('')}…` : text;
+};
 
 export const isNoteOpAction = (v: unknown): v is NoteOpAction =>
   typeof v === 'string' && (NOTE_OP_ACTIONS as readonly string[]).includes(v);
@@ -145,7 +152,7 @@ export function noteOpShape(
     }
 
     case 'doc_sync': {
-      const bad = checkAllowedKeys(payload, ['action', 'scope', 'sync_mode', 'append_markdown'], action);
+      const bad = checkAllowedKeys(payload, ['action', 'scope', 'sync_mode', 'append_markdown', 'confirm_token'], action);
       if (bad) return { error: bad };
       const out: NoteOpPayload = { action, scope };
       if (payload.sync_mode !== undefined) {
@@ -161,6 +168,12 @@ export function noteOpShape(
           return { error: `追加内容太长（最多 ${NOTE_MAX_BYTES} 字节）` };
         }
         out.append_markdown = payload.append_markdown;
+      }
+      if (payload.confirm_token !== undefined && payload.confirm_token !== '') {
+        if (typeof payload.confirm_token !== 'string' || !CONFIRM_TOKEN_RE.test(payload.confirm_token.trim())) {
+          return { error: 'confirm_token 格式不合法' };
+        }
+        out.confirm_token = payload.confirm_token.trim();
       }
       return out;
     }
@@ -180,13 +193,14 @@ function noteFeishuMetaOf(v: unknown): NoteFeishuMeta | undefined {
     doc_type: docType,
   };
   const title: string = str(o.doc_title).trim();
-  if (title) out.doc_title = Array.from(title).slice(0, 120).join('');
+  if (title) out.doc_title = clipText(title, 120);
   const revId: number | undefined = finite(o.last_revision_id);
   if (revId !== undefined && revId >= 0) out.last_revision_id = Math.round(revId);
   const syncedAt: number | undefined = finite(o.synced_at);
   if (syncedAt !== undefined && syncedAt >= 0) out.synced_at = Math.round(syncedAt);
+  if (o.diverged === true) out.diverged = true;
   const pending: number | undefined = finite(o.pending_append);
-  if (pending !== undefined && pending > 0) out.pending_append = Math.round(pending);
+  if (!out.diverged && pending !== undefined && pending > 0) out.pending_append = Math.round(pending);
   return out;
 }
 
@@ -208,6 +222,7 @@ export function noteMetaOf(v: unknown): NoteMeta | undefined {
     item_count: Math.round(itemCount),
     unsent_count: Math.round(unsentCount),
   };
+  if (o.encoding_error === true) out.encoding_error = true;
   const feishu: NoteFeishuMeta | undefined = noteFeishuMetaOf(o.feishu);
   if (feishu) out.feishu = feishu;
   return out;
@@ -221,7 +236,7 @@ function noteConflictOf(v: unknown): NoteOpConflict | undefined {
   if (!message) return undefined;
   const out: NoteOpConflict = {
     kind: o.kind,
-    message: Array.from(message).slice(0, 300).join(''),
+    message: clipText(message, 300),
   };
   if (typeof o.remote_rev === 'string' && o.remote_rev.trim()) {
     out.remote_rev = o.remote_rev.trim().slice(0, 64);
@@ -236,6 +251,8 @@ function noteConflictOf(v: unknown): NoteOpConflict | undefined {
     .map((item: string) => item.trim().slice(0, 40))
     .slice(0, 24);
   if (blocks.length) out.rich_blocks = blocks;
+  const token: string = str(o.confirm_token).trim();
+  if (token && CONFIRM_TOKEN_RE.test(token)) out.confirm_token = token;
   return out;
 }
 
@@ -245,7 +262,7 @@ function noteDocOf(v: unknown): NoteOpDoc | undefined {
   const url: string = str(o.url).trim();
   const token: string = str(o.token).trim();
   if (!/^https?:\/\//iu.test(url) || !token) return undefined;
-  const title: string = Array.from(str(o.title).trim()).slice(0, 120).join('') || '飞书云文档';
+  const title: string = clipText(str(o.title).trim(), 120) || '飞书云文档';
   const out: NoteOpDoc = {
     url: url.slice(0, 1000),
     token: token.slice(0, 128),
@@ -271,7 +288,7 @@ export function noteOpResultOf(v: unknown): NoteOpResult | undefined {
   if (meta) out.meta = meta;
   if (typeof o.feishu_ready === 'boolean') out.feishu_ready = o.feishu_ready;
   const hint: string = str(o.feishu_hint).trim();
-  if (hint) out.feishu_hint = Array.from(hint).slice(0, 240).join('');
+  if (hint) out.feishu_hint = clipText(hint, 240);
   const conflict: NoteOpConflict | undefined = noteConflictOf(o.conflict);
   if (conflict) out.conflict = conflict;
   const doc: NoteOpDoc | undefined = noteDocOf(o.doc);

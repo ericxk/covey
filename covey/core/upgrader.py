@@ -188,10 +188,12 @@ def _has_ssh_override(src, repo=None) -> bool:
     return res.returncode == 0 and bool(res.stdout.strip())
 
 
-def non_interactive_git_env(base=None, repo=None) -> dict[str, str]:
+def non_interactive_git_env(base=None, repo=None, inject_ssh: bool = True) -> dict[str, str]:
     """Environment for background git commands: fails fast instead of waiting on terminal prompts or pagers.
 
     Respects existing ``GIT_SSH_COMMAND``, ``GIT_SSH``, or repo/global ``core.sshCommand`` without overriding them.
+    Pass ``inject_ssh=False`` when the target git repository is unknown so a parent process does not shadow a
+    child repository's own ``core.sshCommand``.
     """
     src = os.environ if base is None else base
     env = {
@@ -200,7 +202,7 @@ def non_interactive_git_env(base=None, repo=None) -> dict[str, str]:
         "GCM_INTERACTIVE": "never",
         "GIT_PAGER": "cat",
     }
-    if not _has_ssh_override(src, repo=repo):
+    if inject_ssh and not _has_ssh_override(src, repo=repo):
         env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
     return env
 

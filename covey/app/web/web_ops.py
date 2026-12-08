@@ -94,6 +94,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import re
+import secrets
 import threading
 import time
 from pathlib import Path
@@ -117,8 +118,9 @@ from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
+from covey.core.locks import resource_lock
 from covey.core.scheduler import is_answer_continuation
-from covey.core.state import read_object
+from covey.core.state import read_for_write, read_object, write_json
 from covey.core.statuses import NOT_ENDED
 from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
@@ -1526,9 +1528,88 @@ class Ops:
 
     # -- note_op (data contract v82) ---------------------------------------------------------------------------------------
 
+    _OVERWRITE_TOKEN_TTL = 600
+    _OVERWRITE_TOKEN_MAX = 64
+
+    def _overwrite_token_path(self, state) -> Path:
+        return Path(state) / web_sync.FOLDER / "note-overwrite-tokens.json"
+
+    def _issue_overwrite_token(
+        self,
+        state,
+        *,
+        scope: str,
+        target_key: str,
+        doc_token: str,
+        safety: feishu_docs.OverwriteSafety,
+        now_ts: int,
+    ) -> str:
+        token = secrets.token_urlsafe(18)
+        path = self._overwrite_token_path(state)
+        with resource_lock("web-note-tokens", str(path)):
+            store = read_for_write(path)
+            alive = {
+                k: v
+                for k, v in store.items()
+                if isinstance(v, dict) and float(v.get("expires_at") or 0) > now_ts
+            }
+            alive[token] = {
+                "scope": scope,
+                "target_key": target_key,
+                "doc_token": doc_token,
+                "remote_revision_id": safety.revision_id,
+                "remote_content": safety.remote_content,
+                "comment_count": safety.comment_count,
+                "rich_blocks": list(safety.rich_blocks),
+                "issued_at": now_ts,
+                "expires_at": now_ts + self._OVERWRITE_TOKEN_TTL,
+            }
+            if len(alive) > self._OVERWRITE_TOKEN_MAX:
+                oldest = sorted(alive, key=lambda k: float(alive[k].get("issued_at") or 0))
+                for stale in oldest[: len(alive) - self._OVERWRITE_TOKEN_MAX]:
+                    alive.pop(stale, None)
+            write_json(path, alive, ensure_ascii=False)
+        return token
+
+    def _consume_overwrite_token(
+        self,
+        state,
+        *,
+        scope: str,
+        target_key: str,
+        doc_token: str,
+        confirm_token: str,
+        now_ts: int,
+    ) -> dict:
+        clean = str(confirm_token or "").strip()
+        if not clean:
+            raise ValueError("强制覆盖前必须先完成覆盖安全校验并带上确认令牌，请重新发起覆盖校验")
+        path = self._overwrite_token_path(state)
+        with resource_lock("web-note-tokens", str(path)):
+            store = read_for_write(path)
+            alive = {
+                k: v
+                for k, v in store.items()
+                if isinstance(v, dict) and float(v.get("expires_at") or 0) > now_ts
+            }
+            ticket = alive.get(clean)
+            if not isinstance(ticket, dict):
+                if len(alive) != len(store):
+                    write_json(path, alive, ensure_ascii=False)
+                raise ValueError("覆盖确认令牌无效、已使用或已过期，请重新发起覆盖安全校验")
+            if (
+                ticket.get("scope") != scope
+                or ticket.get("target_key") != target_key
+                or ticket.get("doc_token") != doc_token
+            ):
+                raise ValueError("覆盖确认令牌与当前笔记或绑定文档不匹配，请重新执行覆盖安全校验")
+            alive.pop(clean, None)
+            write_json(path, alive, ensure_ascii=False)
+            return ticket
+
     def _probe_feishu_docs(self) -> feishu_docs.UserDocsProfile:
         bridge_profile = str(getattr(self.env, "profile", "") or "")
-        bot_app_id = str(getattr(self.runtime, "app_id", "") or "")
+        bot_app_id = str(getattr(self.runtime.access, "app_id", "") or "")
         owner_open_id = str(self.runtime.access.owner_id() or "")
         return feishu_docs.probe_user_docs_profile(
             bridge_profile=bridge_profile,
@@ -1593,7 +1674,7 @@ class Ops:
             "save": {"action", "scope", "markdown", "base_rev", "force", "unsent_count", "last_sent_at"},
             "doc_create": {"action", "scope", "title", "parent_token", "fallback_bot"},
             "doc_bind": {"action", "scope", "doc_url"},
-            "doc_sync": {"action", "scope", "sync_mode", "append_markdown"},
+            "doc_sync": {"action", "scope", "sync_mode", "append_markdown", "confirm_token"},
         }
         extra = set(payload) - allowed_by_action[action]
         if extra:
@@ -1708,7 +1789,30 @@ class Ops:
 
         doc = notes.read_note(state, scope, target_key)
         probe = self._probe_feishu_docs()
+        if doc.feishu is not None and not fallback_bot:
+            existing = doc.feishu
+            doc_out = {
+                "url": existing.doc_url,
+                "token": existing.doc_token,
+                "title": existing.doc_title or title,
+                "mode": "user",
+            }
+            if existing.last_revision_id is not None:
+                doc_out["revision_id"] = existing.last_revision_id
+            self._set_op_data(
+                op_id,
+                {
+                    "action": "doc_create",
+                    "scope": scope,
+                    "meta": doc.to_meta(),
+                    "feishu_ready": probe.ready,
+                    "doc": doc_out,
+                },
+            )
+            return f"已关联现有飞书文档，未重复创建：{doc_out['title']}"
+
         if probe.ready:
+            snap_items, snap_prefix, snap_lines = notes.feishu_sync_snapshot(doc.markdown)
             created = feishu_docs.create_doc(
                 probe.profile,
                 title,
@@ -1726,10 +1830,25 @@ class Ops:
                 doc_title=created["title"],
                 last_revision_id=created.get("revision_id"),
                 synced_at=now_ts,
-                synced_cursor_line=len(doc.markdown.splitlines()),
-                last_local_sha256=notes.content_rev(doc.markdown),
+                synced_cursor_line=snap_lines,
+                last_local_sha256=doc.rev,
+                synced_items=snap_items,
+                synced_prefix_sha256=snap_prefix,
+                append_uncertain=False,
             )
-            updated = notes.update_feishu_meta(state, scope, target_key, feishu_meta, now=now_ts)
+            notes.update_feishu_meta(state, scope, target_key, feishu_meta, now=now_ts)
+            updated = notes.commit_feishu_sync(
+                state,
+                scope,
+                target_key,
+                expected_doc_token=created["token"],
+                last_revision_id=created.get("revision_id"),
+                synced_at=now_ts,
+                synced_items=snap_items,
+                synced_prefix_sha256=snap_prefix,
+                synced_local_rev=doc.rev,
+                synced_cursor_line=snap_lines,
+            )
             self._note_patch_target(op_id, scope, target_key)
             doc_out = {
                 "url": created["url"],
@@ -1851,16 +1970,29 @@ class Ops:
 
         feishu = doc.feishu
         if sync_mode == "append":
+            if feishu.append_uncertain:
+                raise ValueError(
+                    "上一次追加飞书文档超时、结果不确定；为避免重复写入，请先在飞书文档确认内容，再改用全量覆盖同步校验对齐"
+                )
             raw_append = payload.get("append_markdown")
             if raw_append is not None and not isinstance(raw_append, str):
                 raise ValueError("append_markdown 必须是文本")
-            if isinstance(raw_append, str) and raw_append.strip():
+            explicit_chunk = isinstance(raw_append, str) and bool(raw_append.strip())
+            if explicit_chunk:
                 if len(raw_append.encode("utf-8")) > notes.MAX_BYTES:
                     raise ValueError("追加内容太长（最多 200 KB）")
                 chunk = raw_append.strip()
-                next_cursor = len(doc.markdown.splitlines())
+                snap_items, snap_prefix, next_cursor = notes.feishu_sync_snapshot(doc.markdown)
             else:
-                chunk, next_cursor = notes.extract_unsent_delta(doc.markdown, feishu.synced_cursor_line)
+                delta_info = notes.compute_feishu_delta(doc.markdown, feishu)
+                if delta_info.diverged:
+                    raise ValueError(
+                        "本地笔记已同步部分有改动，与飞书文档已分叉，不能安全追加；请改用全量覆盖同步先做安全校验"
+                    )
+                chunk = delta_info.delta
+                snap_items = delta_info.synced_items
+                snap_prefix = delta_info.synced_prefix_sha256
+                next_cursor = delta_info.next_cursor_line
             if not chunk:
                 self._set_op_data(
                     op_id,
@@ -1878,23 +2010,37 @@ class Ops:
                     },
                 )
                 return "没有需要追加的新笔记内容"
-            res = feishu_docs.append_doc(
-                probe.profile,
-                feishu.doc_token,
-                chunk,
-                revision_id=feishu.last_revision_id,
-                log=self.runtime.log,
-            )
+            try:
+                res = feishu_docs.append_doc(
+                    probe.profile,
+                    feishu.doc_token,
+                    chunk,
+                    revision_id=feishu.last_revision_id,
+                    log=self.runtime.log,
+                )
+            except feishu_docs.DocsError as exc:
+                if exc.uncertain:
+                    notes.update_feishu_meta(
+                        state,
+                        scope,
+                        target_key,
+                        dataclasses.replace(feishu, append_uncertain=True),
+                    )
+                raise
             now_ts = int(time.time())
             next_rev = res["revision_id"] if res.get("revision_id") is not None else feishu.last_revision_id
-            next_feishu = dataclasses.replace(
-                feishu,
+            updated = notes.commit_feishu_sync(
+                state,
+                scope,
+                target_key,
+                expected_doc_token=feishu.doc_token,
                 last_revision_id=next_rev,
                 synced_at=now_ts,
+                synced_items=snap_items,
+                synced_prefix_sha256=snap_prefix,
+                synced_local_rev=doc.rev,
                 synced_cursor_line=next_cursor,
-                last_local_sha256=doc.rev,
             )
-            updated = notes.update_feishu_meta(state, scope, target_key, next_feishu, now=now_ts)
             self._note_patch_target(op_id, scope, target_key)
             doc_out = {"url": feishu.doc_url, "token": feishu.doc_token, "title": feishu.doc_title, "mode": "user"}
             if next_rev is not None:
@@ -1902,6 +2048,10 @@ class Ops:
             self._set_op_data(op_id, {"action": "doc_sync", "scope": scope, "meta": updated.to_meta(), "doc": doc_out})
             return "已安全追加新笔记到飞书文档"
 
+        now_ts = int(time.time())
+        remote_content = ""
+        remote_comments = 0
+        remote_rich: tuple[str, ...] = ()
         if sync_mode == "overwrite_check":
             safety = feishu_docs.check_overwrite_safety(
                 probe.profile,
@@ -1910,7 +2060,19 @@ class Ops:
                 log=self.runtime.log,
             )
             if not safety.safe:
-                conflict = {"kind": safety.conflict_kind, "message": safety.message}
+                confirm_token = self._issue_overwrite_token(
+                    state,
+                    scope=scope,
+                    target_key=target_key,
+                    doc_token=feishu.doc_token,
+                    safety=safety,
+                    now_ts=now_ts,
+                )
+                conflict = {
+                    "kind": safety.conflict_kind,
+                    "message": safety.message,
+                    "confirm_token": confirm_token,
+                }
                 if safety.revision_id is not None:
                     conflict["remote_rev"] = safety.revision_id
                 if safety.comment_count > 0:
@@ -1929,10 +2091,40 @@ class Ops:
                 )
                 return safety.message
             target_rev = safety.revision_id
+            remote_content = safety.remote_content
         else:
-            target_rev = None
+            raw_token = payload.get("confirm_token")
+            if raw_token is not None and not isinstance(raw_token, str):
+                raise ValueError("confirm_token 必须是字符串")
+            ticket = self._consume_overwrite_token(
+                state,
+                scope=scope,
+                target_key=target_key,
+                doc_token=feishu.doc_token,
+                confirm_token=str(raw_token or ""),
+                now_ts=now_ts,
+            )
+            raw_rev = ticket.get("remote_revision_id")
+            target_rev = raw_rev if isinstance(raw_rev, int) and not isinstance(raw_rev, bool) else None
+            remote_content = str(ticket.get("remote_content") or "")
+            raw_cc = ticket.get("comment_count")
+            remote_comments = raw_cc if isinstance(raw_cc, int) and not isinstance(raw_cc, bool) else 0
+            raw_rb = ticket.get("rich_blocks")
+            remote_rich = tuple(str(x) for x in raw_rb if str(x)) if isinstance(raw_rb, list) else ()
 
-        notes.backup_note(state, scope, target_key)
+        notes.backup_note(state, scope, target_key, now=now_ts)
+        notes.backup_remote_doc(
+            state,
+            scope,
+            target_key,
+            doc_token=feishu.doc_token,
+            revision_id=target_rev,
+            content=remote_content,
+            comment_count=remote_comments,
+            rich_blocks=remote_rich,
+            now=now_ts,
+        )
+        snap_items, snap_prefix, snap_lines = notes.feishu_sync_snapshot(doc.markdown)
         res = feishu_docs.overwrite_doc(
             probe.profile,
             feishu.doc_token,
@@ -1940,24 +2132,28 @@ class Ops:
             revision_id=target_rev,
             log=self.runtime.log,
         )
-        now_ts = int(time.time())
+        done_ts = int(time.time())
         next_rev = res["revision_id"] if res.get("revision_id") is not None else target_rev
-        next_feishu = dataclasses.replace(
-            feishu,
+        updated = notes.commit_feishu_sync(
+            state,
+            scope,
+            target_key,
+            expected_doc_token=feishu.doc_token,
             last_revision_id=next_rev,
-            synced_at=now_ts,
-            synced_cursor_line=len(doc.markdown.splitlines()),
-            last_local_sha256=doc.rev,
+            synced_at=done_ts,
+            synced_items=snap_items,
+            synced_prefix_sha256=snap_prefix,
+            synced_local_rev=doc.rev,
+            synced_cursor_line=snap_lines,
         )
-        updated = notes.update_feishu_meta(state, scope, target_key, next_feishu, now=now_ts)
         self._note_patch_target(op_id, scope, target_key)
         doc_out = {"url": feishu.doc_url, "token": feishu.doc_token, "title": feishu.doc_title, "mode": "user"}
         if next_rev is not None:
             doc_out["revision_id"] = next_rev
         self._set_op_data(op_id, {"action": "doc_sync", "scope": scope, "meta": updated.to_meta(), "doc": doc_out})
         if sync_mode == "overwrite_force":
-            return "已强制覆盖同步到飞书文档（已保留本地备份）"
-        return "校验通过，已将笔记覆盖同步到飞书文档（已保留本地备份）"
+            return "已强制覆盖同步到飞书文档（已备份远端快照与本地笔记）"
+        return "校验通过，已将笔记覆盖同步到飞书文档（已备份远端快照与本地笔记）"
 
     # -- reopen ------------------------------------------------------------------------------------------------------------
 

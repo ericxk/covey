@@ -408,16 +408,25 @@ class Ledger:
         """Write the op down as received, before anything is done for it."""
         self._set(op_id, {"seq": seq, "state": "received", "message": "", "acked": False})
 
-    def finish(self, op_id, state, message) -> None:
+    def finish(self, op_id, state, message, data=None) -> None:
         with self.lock:
             row = dict(self.ops.get(op_id) or {})
-        self._set(op_id, {**row, "state": state, "message": str(message)[:500]})
+        raw_msg = str(message)
+        clipped = raw_msg[:499] + "…" if len(raw_msg) > 500 else raw_msg
+        updated = {**row, "state": state, "message": clipped}
+        if isinstance(data, dict):
+            updated["data"] = data
+        else:
+            updated.pop("data", None)
+        self._set(op_id, updated)
 
     def acked(self, op_ids) -> None:
         with self.lock:
             for op_id in op_ids:
                 if op_id in self.ops:
-                    self.ops[op_id] = {**self.ops[op_id], "acked": True}
+                    row = {**self.ops[op_id], "acked": True}
+                    row.pop("data", None)
+                    self.ops[op_id] = row
             self._save()
 
     def replay_failures(self, op_id) -> int:

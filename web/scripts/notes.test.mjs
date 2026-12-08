@@ -88,8 +88,9 @@ test('服务端 noteOpShape：作用域绑定、五动作白名单、200 KB 上�
   );
   assert.ok('error' in SN.noteOpShape({ action: 'doc_bind', scope: 'topic', doc_url: 'http://example.feishu.cn/docx/doxcn12345678' }, TOPIC, ''));
   assert.ok('error' in SN.noteOpShape({ action: 'doc_bind', scope: 'topic', doc_url: 'https://example.feishu.cn/sheets/shtcn12345678' }, TOPIC, ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'doc_bind', scope: 'topic', doc_url: 'https://example.feishu.cn/docx/doxcn12345678#x\u0085y' }, TOPIC, ''));
 
-  // doc_sync：默认 append、校验 sync_mode 与 append_markdown 上限
+  // doc_sync：默认 append、校验 sync_mode、append_markdown 上限与 confirm_token
   assert.deepEqual(SN.noteOpShape({ action: 'doc_sync', scope: 'topic' }, TOPIC, ''), {
     action: 'doc_sync',
     scope: 'topic',
@@ -99,6 +100,11 @@ test('服务端 noteOpShape：作用域绑定、五动作白名单、200 KB 上�
     SN.noteOpShape({ action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_check' }, TOPIC, ''),
     { action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_check' },
   );
+  assert.deepEqual(
+    SN.noteOpShape({ action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_force', confirm_token: 'tok_AbcDef123456' }, TOPIC, ''),
+    { action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_force', confirm_token: 'tok_AbcDef123456' },
+  );
+  assert.ok('error' in SN.noteOpShape({ action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_force', confirm_token: 'bad!' }, TOPIC, ''));
   assert.ok('error' in SN.noteOpShape({ action: 'doc_sync', scope: 'topic', sync_mode: 'bad' }, TOPIC, ''));
   assert.ok(
     'error' in SN.noteOpShape({ action: 'doc_sync', scope: 'topic', append_markdown: 'a'.repeat(200_001) }, TOPIC, ''),
@@ -150,6 +156,7 @@ test('服务端 noteMetaOf 与 noteOpResultOf：合法透传、异常结构安�
       comment_count: 2,
       rich_blocks: ['whiteboard', 'callout'],
       message: '飞书文档存在未解决评论',
+      confirm_token: 'tok_OneTimeConfirm01',
     },
     doc: {
       url: 'https://example.feishu.cn/docx/doxcn12345678',
@@ -161,7 +168,26 @@ test('服务端 noteMetaOf 与 noteOpResultOf：合法透传、异常结构安�
   });
   assert.equal(res?.action, 'doc_sync');
   assert.equal(res?.conflict?.kind, 'feishu_has_comments_or_rich');
+  assert.equal(res?.conflict?.confirm_token, 'tok_OneTimeConfirm01');
   assert.deepEqual(res?.conflict?.rich_blocks, ['whiteboard', 'callout']);
   assert.equal(res?.doc?.mode, 'user');
   assert.equal(SN.noteOpResultOf({ action: 'bad', scope: 'topic' }), undefined);
+
+  const divMeta = SN.noteMetaOf({
+    rev: 'abcdef0123456789',
+    updated_at: 1700000100,
+    item_count: 1,
+    unsent_count: 1,
+    encoding_error: true,
+    feishu: {
+      doc_token: 'doxcn12345678',
+      doc_url: 'https://example.feishu.cn/docx/doxcn12345678',
+      doc_type: 'docx',
+      diverged: true,
+      pending_append: 3,
+    },
+  });
+  assert.equal(divMeta?.encoding_error, true);
+  assert.equal(divMeta?.feishu?.diverged, true);
+  assert.equal(divMeta?.feishu?.pending_append, undefined);
 });

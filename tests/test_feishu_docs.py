@@ -269,6 +269,46 @@ class FeishuDocsOperationsTest(unittest.TestCase):
 
         self.assertTrue(safety3.safe)
         self.assertEqual(safety3.conflict_kind, "")
+        self.assertIn("<paragraph>ok</paragraph>", safety3.remote_content)
+
+        # Case 4: reference_map nested under data.document is detected even when list-comments returns empty.
+        def nested_ref_comments(argv, **kwargs):
+            if "+fetch" in argv:
+                return _proc({
+                    "data": {
+                        "document": {
+                            "revision_id": 25,
+                            "content": "<document><paragraph>正文</paragraph></document>",
+                            "reference_map": {"comments": {"c1": {"data": "评论内容"}}},
+                        }
+                    }
+                })
+            if "+list-comments" in argv:
+                return _proc({"data": {"items": []}})
+            raise AssertionError(argv)
+
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=nested_ref_comments):
+            safety4 = docs.check_overwrite_safety("", "doxcnSafe01", expected_revision_id=25)
+        self.assertFalse(safety4.safe)
+        self.assertEqual(safety4.comment_count, 1)
+        self.assertEqual(safety4.conflict_kind, "feishu_has_comments_or_rich")
+        self.assertIn("正文", safety4.remote_content)
+
+    def test_mutating_timeout_marks_uncertain_and_parse_doc_url_rejects_line_separators(self) -> None:
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=subprocess.TimeoutExpired(["lark-cli"], 90)):
+            with self.assertRaises(docs.DocsError) as ctx:
+                docs.append_doc("", "doxcnTok01", "- 新内容")
+        self.assertTrue(ctx.exception.uncertain)
+        self.assertIn("不确定", str(ctx.exception))
+        self.assertNotIn("稍后重试", str(ctx.exception))
+
+        for bad_url in (
+            "https://example.feishu.cn/docx/doxcn12345678#x\u0085y",
+            "https://example.feishu.cn/docx/doxcn12345678?a=\u2028b",
+        ):
+            with self.subTest(bad_url=bad_url):
+                with self.assertRaises(ValueError):
+                    docs.parse_doc_url(bad_url)
 
 
 if __name__ == "__main__":

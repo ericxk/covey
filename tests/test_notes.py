@@ -215,6 +215,137 @@ class NotesStorageTest(unittest.TestCase):
         self.assertIn("<section>tilde fence</section>", escaped)
         self.assertIn("\\<after_fence>", escaped)
 
+    def test_plain_horizontal_rules_are_not_archive_dividers(self) -> None:
+        md = "- 第一条\n\n---\n\n- 第二条\n\n***\n\n- 第三条\n"
+        self.assertEqual(notes.count_items(md), 5)  # 3 list items + 2 horizontal rules (not archive dividers)
+        self.assertEqual(notes.count_unsent(md), 5)
+
+        archived = "- 旧条目\n\n<!-- archive: sent_at=1700000000 -->\n\n- 新条目\n"
+        self.assertEqual(notes.count_items(archived), 2)
+        self.assertEqual(notes.count_unsent(archived), 1)
+
+    def test_feishu_delta_tracks_item_fingerprints_and_detects_prefix_divergence(self) -> None:
+        base = "\n".join(f"- 旧条目{i}" for i in range(5))
+        doc, _ = notes.write_note(self.state, "topic", TOPIC_A, base, base_rev="", now=1700000001)
+        items_snap, prefix_snap, line_snap = notes.feishu_sync_snapshot(base)
+        notes.update_feishu_meta(
+            self.state,
+            "topic",
+            TOPIC_A,
+            notes.NoteFeishuMeta(
+                doc_token="doxcnTrack001",
+                doc_url="https://example.feishu.cn/docx/doxcnTrack001",
+                last_revision_id=1,
+                synced_at=1700000002,
+                synced_cursor_line=line_snap,
+                last_local_sha256=doc.rev,
+                synced_items=items_snap,
+                synced_prefix_sha256=prefix_snap,
+            ),
+            now=1700000002,
+        )
+
+        # Normal append at tail produces exact delta and is not diverged.
+        cur = notes.read_note(self.state, "topic", TOPIC_A)
+        notes.write_note(self.state, "topic", TOPIC_A, base + "\n- 新增条目A\n- 新增条目B", base_rev=cur.rev)
+        appended = notes.read_note(self.state, "topic", TOPIC_A)
+        delta_ok = notes.compute_feishu_delta(appended.markdown, appended.feishu)
+        self.assertFalse(delta_ok.diverged)
+        self.assertEqual(delta_ok.pending_count, 2)
+        self.assertEqual(delta_ok.delta, "- 新增条目A\n- 新增条目B")
+        self.assertEqual(appended.to_meta()["feishu"]["pending_append"], 2)
+        self.assertNotIn("diverged", appended.to_meta()["feishu"])
+
+        # Rewriting/deleting synced lines marks diverged instead of silently dropping new entries.
+        notes.write_note(self.state, "topic", TOPIC_A, "- 全新重写A\n- 全新重写B", base_rev=appended.rev)
+        rewritten = notes.read_note(self.state, "topic", TOPIC_A)
+        delta_rw = notes.compute_feishu_delta(rewritten.markdown, rewritten.feishu)
+        self.assertTrue(delta_rw.diverged)
+        self.assertEqual(delta_rw.delta, "")
+        self.assertTrue(rewritten.to_meta()["feishu"].get("diverged"))
+
+        # Inserting above the synced prefix marks diverged instead of re-sending the last synced line.
+        notes.write_note(self.state, "topic", TOPIC_A, "- 插在最前面\n" + base, base_rev=rewritten.rev)
+        inserted = notes.read_note(self.state, "topic", TOPIC_A)
+        delta_ins = notes.compute_feishu_delta(inserted.markdown, inserted.feishu)
+        self.assertTrue(delta_ins.diverged)
+        self.assertEqual(delta_ins.delta, "")
+        self.assertTrue(inserted.to_meta()["feishu"].get("diverged"))
+
+    def test_idempotent_save_non_utf8_recovery_backup_pruning_and_frontmatter_hardening(self) -> None:
+        # 1. Saving identical markdown with a stale base_rev succeeds idempotently (no false conflict).
+        v1, _ = notes.write_note(self.state, "topic", TOPIC_A, "- 内容一", base_rev="", now=1700000001)
+        v2, _ = notes.write_note(self.state, "topic", TOPIC_A, "- 内容二", base_rev=v1.rev, now=1700000002)
+        same, backup = notes.write_note(self.state, "topic", TOPIC_A, "- 内容二", base_rev=v1.rev, now=1700000003)
+        self.assertEqual(same.rev, v2.rev)
+        self.assertIsNone(backup)
+
+        # 2. Frontmatter survives U+2028 in doc_title and hand-edited YAML list fields.
+        notes.update_feishu_meta(
+            self.state,
+            "topic",
+            TOPIC_A,
+            notes.NoteFeishuMeta(
+                doc_token="doxcnHard001",
+                doc_url="https://example.feishu.cn/docx/doxcnHard001",
+                doc_title="标题\u2028第二行",
+            ),
+            now=1700000004,
+        )
+        reloaded = notes.read_note(self.state, "topic", TOPIC_A)
+        self.assertIsNotNone(reloaded.feishu)
+        assert reloaded.feishu is not None
+        self.assertEqual(reloaded.feishu.doc_title, "标题\u2028第二行")
+
+        path = notes.note_path(self.state, "topic", TOPIC_A)
+        raw = path.read_text(encoding="utf-8")
+        path.write_text(raw.replace("unsent_count:", "tags:\n  - 精读\nunsent_count:", 1), encoding="utf-8")
+        with_list = notes.read_note(self.state, "topic", TOPIC_A)
+        self.assertIsNotNone(with_list.feishu)
+        self.assertEqual(with_list.markdown, "- 内容二")
+
+        # 3. Same-second backup pruning drops oldest and retains newest BACKUP_KEEP files.
+        for _ in range(notes.BACKUP_KEEP + 3):
+            notes._write_backup_unlocked(path, now=1_700_000_000)
+        names = [p.name for p in sorted(path.parent.glob("note.bak.*.md"), key=notes._backup_sort_key)]
+        self.assertEqual(len(names), notes.BACKUP_KEEP)
+        self.assertNotIn("note.bak.1700000000.md", names)
+        self.assertIn(f"note.bak.1700000000-{notes.BACKUP_KEEP + 2}.md", names)
+
+        # 4. backup_remote_doc persists remote Feishu snapshot locally.
+        remote_bak = notes.backup_remote_doc(
+            self.state,
+            "topic",
+            TOPIC_A,
+            doc_token="doxcnHard001",
+            revision_id=8,
+            content="<document><paragraph>远端原文</paragraph></document>",
+            comment_count=2,
+            rich_blocks=("callout",),
+            now=1_700_000_500,
+        )
+        self.assertTrue(remote_bak.exists())
+        text = remote_bak.read_text(encoding="utf-8")
+        self.assertIn("远端原文", text)
+        self.assertIn("revision_id: 8", text)
+
+        # 5. Non-UTF-8 file does not crash read_note / note_meta and can be repaired via force=True with raw backup.
+        raw_gbk = b"---\nscope: topic\n---\n- \xc4\xe3\xba\xc3 GBK\n"
+        path.write_bytes(raw_gbk)
+        notes.clear_meta_cache()
+        meta = notes.note_meta(self.state, "topic", TOPIC_A)
+        self.assertIsNotNone(meta)
+        assert meta is not None
+        self.assertTrue(meta.get("encoding_error"))
+        corrupt = notes.read_note(self.state, "topic", TOPIC_A)
+        self.assertTrue(corrupt.decode_error)
+        repaired, raw_backup = notes.write_note(self.state, "topic", TOPIC_A, "- 修复后的 UTF-8 笔记", force=True, now=1_700_000_600)
+        self.assertFalse(repaired.decode_error)
+        self.assertEqual(repaired.markdown, "- 修复后的 UTF-8 笔记")
+        self.assertIsNotNone(raw_backup)
+        assert raw_backup is not None
+        self.assertEqual(raw_backup.read_bytes(), raw_gbk)
+
 
 if __name__ == "__main__":
     unittest.main()

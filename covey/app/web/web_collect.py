@@ -1653,7 +1653,11 @@ class Collector:
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
-        note_summary = notes.note_meta(state, "topic", topic)
+        try:
+            note_summary = notes.note_meta(state, "topic", topic)
+        except Exception as exc:  # noqa: BLE001 - a broken note file must never block topic sync
+            self.log(f"web collect topic note_meta failed topic={topic[:12]}: {type(exc).__name__}")
+            note_summary = None
         if note_summary is not None:
             body["note_meta"] = note_summary  # v82: compact note summary (rev, counts, Feishu link).
         group_meta = self.group_fields(state, chat, topic) if (chat in self.scope and not (butler or project)) else {}
@@ -2727,7 +2731,11 @@ class Collector:
                 record, self.inbox_of(state, str(pid)) if turn_source.enabled() else ())})
             goal = progress.pop("goal")
             line = self.progress_of(state, record) if first else {}
-            note_summary = notes.note_meta(state, "project", str(pid))
+            try:
+                note_summary = notes.note_meta(state, "project", str(pid))
+            except Exception as exc:  # noqa: BLE001 - a broken note file must never block project sync
+                self.log(f"web collect project note_meta failed project={str(pid)[:12]}: {type(exc).__name__}")
+                note_summary = None
             item = web_sync.item("project", pid, {
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,

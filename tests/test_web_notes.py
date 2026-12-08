@@ -211,7 +211,7 @@ class WebNotesTest(WebCase):
             self.assertEqual(mk_append.call_args.args[2], "- 新增第三条")
             self.assertEqual(notes.read_note(self.state, "project", pid).feishu.last_revision_id, 4)
 
-            # overwrite_check blocked by comments/rich blocks returns structured conflict (no overwrite call).
+            # overwrite_check blocked by comments/rich blocks returns structured conflict + one-time confirm_token.
             blocked = feishu_docs.OverwriteSafety(
                 safe=False,
                 revision_id=5,
@@ -219,6 +219,7 @@ class WebNotesTest(WebCase):
                 rich_blocks=("callout", "whiteboard"),
                 conflict_kind="feishu_has_comments_or_rich",
                 message="飞书文档里包含1 条未解决评论和富文本块（callout, whiteboard）",
+                remote_content="<document><paragraph>飞书远端旧正文</paragraph></document>",
             )
             with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
                     mock.patch.object(feishu_docs, "check_overwrite_safety", return_value=blocked), \
@@ -232,16 +233,57 @@ class WebNotesTest(WebCase):
             self.assertEqual(ack_owc["data"]["conflict"]["kind"], "feishu_has_comments_or_rich")
             self.assertEqual(ack_owc["data"]["conflict"]["comment_count"], 1)
             self.assertEqual(ack_owc["data"]["conflict"]["rich_blocks"], ["callout", "whiteboard"])
+            confirm_token = ack_owc["data"]["conflict"].get("confirm_token")
+            self.assertTrue(isinstance(confirm_token, str) and len(confirm_token) >= 16)
 
-            # overwrite_force creates local backup and calls overwrite_doc.
+            # overwrite_force without confirm_token is refused.
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "overwrite_doc") as mk_over_blocked:
+                self.web.op("note_op", 14, "op-pn-owf-notok", project=pid, action="doc_sync", scope="project", sync_mode="overwrite_force")
+                self.sync.inbox_once()
+            mk_over_blocked.assert_not_called()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
+
+            # overwrite_force with valid confirm_token passes revision_id=5, backs up local & remote content, and consumes token.
             with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
                     mock.patch.object(feishu_docs, "overwrite_doc", return_value={"token": "doxcnProj001", "revision_id": 6}) as mk_over2:
-                self.web.op("note_op", 14, "op-pn-owf", project=pid, action="doc_sync", scope="project", sync_mode="overwrite_force")
+                self.web.op(
+                    "note_op",
+                    15,
+                    "op-pn-owf",
+                    project=pid,
+                    action="doc_sync",
+                    scope="project",
+                    sync_mode="overwrite_force",
+                    confirm_token=confirm_token,
+                )
                 self.sync.inbox_once()
 
             mk_over2.assert_called_once()
+            self.assertEqual(mk_over2.call_args.kwargs["revision_id"], 5)
             self.assertEqual(self.web.acks[-1]["state"], "done")
-            self.assertTrue(list(notes.note_path(self.state, "project", pid).parent.glob("note.bak.*.md")))
+            note_dir = notes.note_path(self.state, "project", pid).parent
+            self.assertTrue(list(note_dir.glob("note.bak.*.md")))
+            remote_baks = list(note_dir.glob("feishu-remote.bak.*.md"))
+            self.assertEqual(len(remote_baks), 1)
+            self.assertIn("飞书远端旧正文", remote_baks[0].read_text(encoding="utf-8"))
+
+            # Replaying the same confirm_token is refused.
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "overwrite_doc") as mk_over_replay:
+                self.web.op(
+                    "note_op",
+                    16,
+                    "op-pn-owf-replay",
+                    project=pid,
+                    action="doc_sync",
+                    scope="project",
+                    sync_mode="overwrite_force",
+                    confirm_token=confirm_token,
+                )
+                self.sync.inbox_once()
+            mk_over_replay.assert_not_called()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
 
             # doc_bind unwraps /wiki/ URL cleanly.
             fake_wiki = {
@@ -256,7 +298,7 @@ class WebNotesTest(WebCase):
                     mock.patch.object(feishu_docs, "inspect_doc", return_value=fake_wiki):
                 self.web.op(
                     "note_op",
-                    15,
+                    17,
                     "op-pn-bind",
                     project=pid,
                     action="doc_bind",
@@ -274,7 +316,7 @@ class WebNotesTest(WebCase):
                     mock.patch.object(reply_docs, "export_markdown_doc", return_value=fake_bot_copy):
                 self.web.op(
                     "note_op",
-                    16,
+                    18,
                     "op-pn-botcopy",
                     project=pid,
                     action="doc_create",
@@ -293,7 +335,7 @@ class WebNotesTest(WebCase):
                     ):
                 self.web.op(
                     "note_op",
-                    17,
+                    19,
                     "op-pn-botscope",
                     project=pid,
                     action="doc_create",
@@ -307,7 +349,7 @@ class WebNotesTest(WebCase):
 
         # Butler topic also supports notes.
         butler_id = butler_topic_id(CHAT)
-        self.web.op("note_op", 18, "op-butler-save", butler_id, action="save", scope="topic", markdown="管家笔记", base_rev="")
+        self.web.op("note_op", 20, "op-butler-save", butler_id, action="save", scope="topic", markdown="管家笔记", base_rev="")
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[-1]["state"], "done")
         self.assertEqual(notes.read_note(self.state, "topic", butler_id).markdown, "管家笔记")
@@ -341,6 +383,154 @@ class WebNotesTest(WebCase):
         self.sync.inbox_once()
         self.assertEqual(self.web.acks[-1]["state"], "failed")
         self.assertIn("使用者", self.web.acks[-1]["message"])
+
+    def test_doc_create_idempotent_append_divergence_race_timeout_late_ack_probe_and_utf8(self) -> None:
+        import subprocess
+        from covey.app.web.web_push_client import WebError
+
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        notes.write_note(self.state, "topic", TOPIC, "- 条目一\n- 条目二", base_rev="")
+
+        # 1. doc_create twice does not create a second doc or rebind.
+        created = {
+            "url": "https://example.feishu.cn/docx/doxcnOnce0001",
+            "token": "doxcnOnce0001",
+            "doc_type": "docx",
+            "title": "精读笔记",
+            "revision_id": 1,
+            "mode": "user",
+        }
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "create_doc", return_value=created) as mk_create:
+            self.web.op("note_op", 30, "op-c1", TOPIC, action="doc_create", scope="topic")
+            self.sync.inbox_once()
+            self.web.op("note_op", 31, "op-c2", TOPIC, action="doc_create", scope="topic")
+            self.sync.inbox_once()
+        self.assertEqual(mk_create.call_count, 1)
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.web.acks[-1]["data"]["doc"]["token"], "doxcnOnce0001")
+
+        # 2. Editing above synced prefix marks diverged and refuses append (guides to overwrite_check).
+        cur = notes.read_note(self.state, "topic", TOPIC)
+        notes.write_note(self.state, "topic", TOPIC, "- 顶部插入\n- 条目一\n- 条目二", base_rev=cur.rev)
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "append_doc") as mk_append:
+            self.web.op("note_op", 32, "op-div", TOPIC, action="doc_sync", scope="topic", sync_mode="append")
+            self.sync.inbox_once()
+        mk_append.assert_not_called()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("已分叉", self.web.acks[-1]["message"])
+
+        # 3. Concurrent save shrinking note during append does not leave cursor past EOF.
+        cur = notes.read_note(self.state, "topic", TOPIC)
+        notes.write_note(self.state, "topic", TOPIC, "- 条目一\n- 条目二\n- 条目三", base_rev=cur.rev)
+
+        def racing_append(*args, **kwargs):
+            now_doc = notes.read_note(self.state, "topic", TOPIC)
+            notes.write_note(self.state, "topic", TOPIC, "- 只剩一条", base_rev=now_doc.rev)
+            return {"token": "doxcnOnce0001", "revision_id": 2}
+
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "append_doc", side_effect=racing_append):
+            self.web.op("note_op", 33, "op-race", TOPIC, action="doc_sync", scope="topic", sync_mode="append")
+            self.sync.inbox_once()
+        raced = notes.read_note(self.state, "topic", TOPIC)
+        self.assertLessEqual(raced.feishu.synced_cursor_line, len(raced.markdown.splitlines()))
+        self.assertTrue(raced.to_meta()["feishu"].get("diverged"))
+
+        # 4. Append timeout marks append_uncertain and blocks blind duplicate append retry.
+        cur = notes.read_note(self.state, "topic", TOPIC)
+        items_s, pref_s, lines_s = notes.feishu_sync_snapshot("- 只剩一条")
+        notes.update_feishu_meta(
+            self.state,
+            "topic",
+            TOPIC,
+            notes.NoteFeishuMeta(
+                doc_token="doxcnOnce0001",
+                doc_url="https://example.feishu.cn/docx/doxcnOnce0001",
+                last_revision_id=2,
+                synced_at=100,
+                synced_cursor_line=lines_s,
+                last_local_sha256=cur.rev,
+                synced_items=items_s,
+                synced_prefix_sha256=pref_s,
+            ),
+        )
+        cur = notes.read_note(self.state, "topic", TOPIC)
+        notes.write_note(self.state, "topic", TOPIC, "- 只剩一条\n- 待追加条", base_rev=cur.rev)
+        cli_calls = 0
+
+        def timeout_once(argv, **kwargs):
+            nonlocal cli_calls
+            cli_calls += 1
+            raise subprocess.TimeoutExpired(argv, 90)
+
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "_lark_env", return_value={}), \
+                mock.patch.object(feishu_docs, "cli_result", side_effect=timeout_once):
+            self.web.op("note_op", 34, "op-to1", TOPIC, action="doc_sync", scope="topic", sync_mode="append")
+            self.sync.inbox_once()
+            first_ack = self.web.acks[-1]
+            self.web.op("note_op", 35, "op-to2", TOPIC, action="doc_sync", scope="topic", sync_mode="append")
+            self.sync.inbox_once()
+            second_ack = self.web.acks[-1]
+        self.assertEqual(first_ack["state"], "failed")
+        self.assertIn("不确定", first_ack["message"])
+        self.assertEqual(second_ack["state"], "failed")
+        self.assertEqual(cli_calls, 1)
+
+        # 5. Late ack replay preserves note_op data and clears stored data from ledger after ack.
+        real_req = self.sync.client.request
+        failed_once = []
+
+        def fail_first_ack(method, path, *args, **kwargs):
+            if method == "POST" and path.startswith("/sync/ack") and not failed_once:
+                failed_once.append(path)
+                raise WebError("ack failed once", 400)
+            return real_req(method, path, *args, **kwargs)
+
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(self.sync.client, "request", side_effect=fail_first_ack):
+            self.web.op("note_op", 36, "op-late-note", TOPIC, action="fetch", scope="topic")
+            self.sync.inbox_once()
+            self.assertFalse([a for a in self.web.acks if a["op_id"] == "op-late-note"])
+            self.sync.inbox_once()
+        replayed = [a for a in self.web.acks if a["op_id"] == "op-late-note"]
+        self.assertEqual(len(replayed), 1)
+        self.assertEqual(replayed[0]["state"], "done")
+        self.assertIn("markdown", replayed[0].get("data") or {})
+        self.assertNotIn("data", self.sync.ledger.get("op-late-note") or {})
+
+        # 6. End-to-end probe (without stubbing probe_user_docs_profile) reads runtime.access.app_id and blocks other open_id.
+        self.runtime.access.app_id = "cli_bot_real"
+        all_scopes = " ".join(feishu_docs.REQUIRED_USER_SCOPES)
+        other_user_status = {
+            "appId": "cli_bot_real",
+            "identities": {"user": {"status": "ready", "openId": "ou_someone_else", "scope": all_scopes}},
+        }
+        feishu_docs.clear_probe_cache()
+        with mock.patch.object(feishu_docs, "_lark_env", return_value={"HOME": "/nonexistent"}), \
+                mock.patch.object(feishu_docs, "cli_result", return_value=(other_user_status, None)):
+            self.web.op("note_op", 37, "op-probe-e2e", TOPIC, action="fetch", scope="topic")
+            self.sync.inbox_once()
+        probe_ack = self.web.acks[-1]
+        self.assertEqual(probe_ack["state"], "done")
+        self.assertFalse(probe_ack["data"]["feishu_ready"])
+
+        # 7. Non-UTF-8 project note does not abort push_once real-time sync.
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            rec = projects.new_record(chat_id=CHAT, name="乱码笔记专项", goal="g")
+            projects.create(self.state, rec)
+            self.sync.push_once(T0 + 20)
+            path = notes.note_path(self.state, "project", rec["id"])
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"- \xc4\xe3\xba\xc3\n")
+            before_upserts = len(self.web.upserts)
+            self.sync.push_once(T0 + 400)
+            self.assertGreater(len(self.web.upserts), before_upserts)
+            proj_item = self._latest_item("project", rec["id"])
+            self.assertTrue(proj_item["data"]["note_meta"].get("encoding_error"))
 
 
 if __name__ == "__main__":

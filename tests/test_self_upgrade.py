@@ -689,6 +689,26 @@ class CheckHardeningTest(Case):
             )
             self.assertEqual(done.stdout.strip(), "")
 
+            # Extension installer argv (dev/install.py) resolves to repo root so core.sshCommand is respected.
+            installer = repo / "dev" / "install.py"
+            installer.parent.mkdir(parents=True, exist_ok=True)
+            installer.write_text("import os; print(os.environ.get('GIT_SSH_COMMAND', ''))\n", encoding="utf-8")
+            data_home = Path(tmp) / "data-home"
+            data_home.mkdir()
+            ext_argv = [sys.executable, "-B", "-I", str(installer), "status", "--json", "--data-home", str(data_home)]
+            self.assertEqual(self_upgrade._repo_for_command(ext_argv, str(data_home)), repo.resolve())
+            done_ext = self_upgrade.run_status_command(ext_argv, timeout=10, cwd=str(data_home), env={})
+            self.assertEqual(done_ext.stdout.strip(), "")
+
+            # Unknown repo (script & cwd outside any git repo) must not inject GIT_SSH_COMMAND into child env.
+            opaque = data_home / "check.py"
+            opaque.write_text("import os; print(os.environ.get('GIT_SSH_COMMAND', ''))\n", encoding="utf-8")
+            self.assertIsNone(self_upgrade._repo_for_command([sys.executable, str(opaque)], str(data_home)))
+            done_unknown = self_upgrade.run_status_command(
+                [sys.executable, str(opaque)], timeout=10, cwd=str(data_home), env={},
+            )
+            self.assertEqual(done_unknown.stdout.strip(), "")
+
     def test_check_classifies_fetch_auth_and_network_errors_clearly(self):
         from covey.core import upgrader as upgrader_core
 

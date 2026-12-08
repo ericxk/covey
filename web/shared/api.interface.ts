@@ -3449,6 +3449,7 @@ export interface NoteFeishuMeta {
   last_revision_id?: number;
   synced_at?: number;
   pending_append?: number;
+  diverged?: boolean;
 }
 
 export interface NoteMeta {
@@ -3457,6 +3458,7 @@ export interface NoteMeta {
   item_count: number;
   unsent_count: number;
   feishu?: NoteFeishuMeta;
+  encoding_error?: boolean;
 }
 
 export interface NoteOpPayload {
@@ -3473,6 +3475,7 @@ export interface NoteOpPayload {
   doc_url?: string;
   sync_mode?: NoteSyncMode;
   append_markdown?: string;
+  confirm_token?: string;
 }
 
 export interface NoteOpConflict {
@@ -3481,6 +3484,7 @@ export interface NoteOpConflict {
   comment_count?: number;
   rich_blocks?: string[];
   message: string;
+  confirm_token?: string;
 }
 
 export interface NoteOpDoc {

@@ -2937,6 +2937,72 @@ test('旁栏笔记（v82）：note_meta 快照透传、note_op 发件校验与�
     false,
     'note_op 不得污染常规话题 outbox 列表',
   );
+
+  // 4. 直接验证 WorkbenchSyncService.ack 将 note_op:save 与 doc_sync(append_markdown) 压成摘要，不滞留完整 Markdown 正文，并按 TTL 清理旧保存行
+  const req = createRequire(import.meta.url);
+  const { PGlite } = await import('@electric-sql/pglite');
+  const { PgDialect } = await import('drizzle-orm/pg-core');
+  const { WorkbenchSyncService } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.sync.service.js'));
+  const { OutboxStore } = req(join(WEB, 'dist-selfhost/server/modules/workbench/workbench.outbox.js'));
+  const pg = new PGlite();
+  await pg.waitReady;
+  try {
+    await pg.exec(
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
+    );
+    const dialect = new PgDialect();
+    const db = {
+      execute(query) {
+        const { sql, params } = dialect.sqlToQuery(query);
+        return pg.query(sql, params);
+      },
+    };
+    const syncSvc = new WorkbenchSyncService(db);
+    const outboxSvc = new OutboxStore(db);
+    const bodyText = '敏感或很长的笔记正文内容\n'.repeat(200);
+    const appendText = '追加片段内容\n'.repeat(50);
+    // 先插一条 48 小时前已回执且无 _data 的旧 note_op:save 行，用于验证节流清理不会删掉最大 seq
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, topic_key, payload, state, message, acked_at) VALUES ($1, 'note_op', $2, $3::jsonb, 'done', 'ok', now() - interval '48 hours')",
+      ['note-save-stale', topicKey, JSON.stringify({ action: 'save', scope: 'topic', bytes: 12, compacted: true })],
+    );
+    await pg.query(
+      "INSERT INTO outbox(op_id, kind, topic_key, payload) VALUES ($1, 'note_op', $2, $3::jsonb), ($4, 'note_op', $2, $5::jsonb)",
+      [
+        'note-save-compact',
+        topicKey,
+        JSON.stringify({ action: 'save', scope: 'topic', markdown: bodyText, base_rev: 'abcdef0123456789', force: false }),
+        'note-sync-compact',
+        JSON.stringify({ action: 'doc_sync', scope: 'topic', sync_mode: 'append', append_markdown: appendText }),
+      ],
+    );
+    await syncSvc.ack({
+      results: [
+        { op_id: 'note-save-compact', state: 'done', message: '已保存笔记', data: { action: 'save', scope: 'topic', meta: noteMeta } },
+        { op_id: 'note-sync-compact', state: 'done', message: '已追加', data: { action: 'doc_sync', scope: 'topic', meta: noteMeta } },
+      ],
+    });
+    // 等待异步清理微任务完成
+    await new Promise((resolve) => setTimeout(resolve, 60));
+    const rows = (await pg.query("SELECT op_id, payload FROM outbox ORDER BY seq ASC")).rows;
+    const byId = Object.fromEntries(rows.map((r) => [r.op_id, r.payload]));
+    assert.equal(byId['note-save-stale'], undefined, '超过 24 小时且无 _data 的旧保存行应被清理');
+    assert.equal(byId['note-save-compact'].markdown, undefined, '回执后 outbox 不得保留 note_op:save 原文');
+    assert.equal(byId['note-save-compact'].compacted, true);
+    assert.equal(byId['note-save-compact'].bytes, Buffer.byteLength(bodyText, 'utf8'));
+    assert.equal(byId['note-save-compact'].base_rev, 'abcdef0123456789');
+    assert.equal(byId['note-sync-compact'].append_markdown, undefined, '回执后 outbox 不得保留 append_markdown 原文');
+    assert.equal(byId['note-sync-compact'].compacted, true);
+    assert.equal(byId['note-sync-compact'].append_bytes, Buffer.byteLength(appendText, 'utf8'));
+
+    // GET /api/outbox/:opId 仍完整拿到 _data
+    const stSave = await outboxSvc.outboxStatus('note-save-compact', 0);
+    assert.equal(stSave.state, 'done');
+    assert.equal(stSave.data?.meta?.rev, noteMeta.rev);
+  } finally {
+    await pg.close();
+  }
 });
 
 test('分房接口与跨端已读水位（v83）：GET /api/room?scope= 三路隔离、PUT /api/room/read 防回退与 /api/snapshot 未读联动', async () => {

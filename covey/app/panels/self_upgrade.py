@@ -395,20 +395,63 @@ def outcome(run) -> tuple:
     return FAILED, cleaned_why or f"退出码 {code}，请查看日志"
 
 
+def _find_git_root(path: Path) -> Path | None:
+    """Return the nearest ancestor containing ``.git`` (dir or worktree file), or None."""
+    try:
+        cur = path if path.is_dir() else path.parent
+    except OSError:
+        return None
+    for candidate in (cur, *cur.parents):
+        try:
+            if (candidate / ".git").exists():
+                return candidate
+        except OSError:
+            return None
+    return None
+
+
 def _repo_for_command(argv, cwd):
-    """Best-effort repository path for ``argv`` so ``core.sshCommand`` is inspected before injecting GIT_SSH_COMMAND."""
+    """Best-effort repository path for ``argv`` so ``core.sshCommand`` is inspected before injecting GIT_SSH_COMMAND.
+
+    Returns None when neither ``argv`` nor ``cwd`` identifies a git repository, preventing the parent process from
+    injecting ``GIT_SSH_COMMAND`` and shadowing a child repository's own ``core.sshCommand``.
+    """
+    value_flags = ("--data-home", "--state-dir", "-c", "-m")
     if isinstance(argv, (list, tuple)):
+        skip_next = False
         for idx, item in enumerate(argv):
             text = str(item)
+            if skip_next:
+                skip_next = False
+                continue
             if text == "--repo" and idx + 1 < len(argv):
                 return argv[idx + 1]
             if text.startswith("--repo="):
                 return text.split("=", 1)[1]
-        for item in argv:
+            if text in value_flags:
+                skip_next = True
+        skip_next = False
+        for idx, item in enumerate(argv):
             text = str(item)
-            if text.endswith("/scripts/upgrade.sh") or text == "scripts/upgrade.sh":
+            if skip_next:
+                skip_next = False
+                continue
+            if text in value_flags:
+                skip_next = True
+                continue
+            if text.endswith(("/scripts/upgrade.sh", "/dev/install.py")) or text in ("scripts/upgrade.sh", "dev/install.py"):
                 return Path(text).resolve().parent.parent
-    return cwd
+            if text and not text.startswith("-") and (text.endswith((".py", ".sh")) or idx == 0):
+                cand = Path(text)
+                if not cand.is_absolute() and cwd:
+                    cand = Path(cwd) / cand
+                if cand.exists():
+                    root = _find_git_root(cand.resolve())
+                    if root is not None:
+                        return root
+    if cwd:
+        return _find_git_root(Path(cwd).resolve())
+    return _find_git_root(Path.cwd())
 
 
 def run_status_command(argv, *, capture_output=True, text=True, timeout=STATUS_SECONDS,
@@ -417,7 +460,8 @@ def run_status_command(argv, *, capture_output=True, text=True, timeout=STATUS_S
     or pagers never hang and timeouts terminate child processes too."""
     stdout = subprocess.PIPE if capture_output else None
     stderr = subprocess.PIPE if capture_output else None
-    proc_env = upgrader.non_interactive_git_env(env, repo=_repo_for_command(argv, cwd))
+    repo = _repo_for_command(argv, cwd)
+    proc_env = upgrader.non_interactive_git_env(env, repo=repo, inject_ssh=repo is not None)
     proc = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, text=text,
                             cwd=cwd, env=proc_env, start_new_session=True)
     try:

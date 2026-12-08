@@ -38,6 +38,8 @@ const PLUGIN_SENSITIVE_CLEAN_MS = 15_000;
 /** v76：删除墓碑表过期清理节流间隔（毫秒）与保留天数 */
 const TOMBSTONE_CLEAN_MS = 10 * 60_000;
 export const TOMBSTONE_KEEP_DAYS = 7;
+/** v82：过期已回执 note_op:save 发件行清理节流间隔（毫秒） */
+const NOTE_SAVE_OUTBOX_CLEAN_MS = 10 * 60_000;
 /** 整批写的类型和先后：话题先于轮次（话题的 last_seq 先删掉推丢了的旧轮次，再写新的轮次） */
 const BATCH_ORDER: SyncType[] = ['project', 'topic', 'turn', 'question', 'collab'];
 
@@ -146,6 +148,9 @@ export class WorkbenchSyncService {
   /** v76：上次异步清理过期删除墓碑的时刻（毫秒）与并发锁 */
   private lastTombstoneClean = 0;
   private cleaningTombstones = false;
+  /** v82：上次异步清理旧已回执 note_op:save 行的时刻（毫秒）与并发锁 */
+  private lastNoteSaveOutboxClean = 0;
+  private cleaningNoteSaveOutbox = false;
   /** data_rev 欠着一次加一：写库中途出错（可能已经写进去一部分）、加一那条语句没成功时记下，下一次推送不管写没写都补加。
    *  进程刚起来也算欠着（上一个进程可能死在写完数据、加一之前） */
   private pendingBump = true;
@@ -1286,7 +1291,7 @@ export class WorkbenchSyncService {
       const rows: string = JSON.stringify(prepared);
       const patchedExpr = patched ? sql` || jsonb_build_object('_patched', ${JSON.stringify(patched)}::jsonb)` : sql``;
       const dataExpr = hasData ? sql` || case when x.data is not null then jsonb_build_object('_data', x.data) else '{}'::jsonb end` : sql``;
-      // v80：secret_set 与 auth_submit 在 Bridge 消费回执的同一条 SQL 事务内立即擦除明文凭据与验证码
+      // v80/v82：敏感插件载荷在回执事务内即时擦除；note_op:save 与带 append_markdown 的 doc_sync 压成摘要，避免正文长期滞留发件表
       const basePayload = sql`case
         when outbox.kind = 'plugin_op' and outbox.payload->>'action' = 'secret_set'
           then jsonb_build_object('action', 'secret_set', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'name', coalesce(outbox.payload->>'name', ''), 'scrubbed', true)
@@ -1296,6 +1301,23 @@ export class WorkbenchSyncService {
               then jsonb_build_object('action', 'auth_submit', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'track_id', outbox.payload->>'track_id', 'scrubbed', true)
             else jsonb_build_object('action', 'auth_submit', 'plugin_id', coalesce(outbox.payload->>'plugin_id', ''), 'scrubbed', true)
           end
+        when outbox.kind = 'note_op' and outbox.payload->>'action' = 'save'
+          then jsonb_build_object(
+            'action', 'save',
+            'scope', coalesce(outbox.payload->>'scope', ''),
+            'bytes', octet_length(coalesce(outbox.payload->>'markdown', '')),
+            'base_rev', coalesce(outbox.payload->>'base_rev', ''),
+            'force', (coalesce(outbox.payload->>'force', 'false') = 'true'),
+            'compacted', true
+          )
+        when outbox.kind = 'note_op' and outbox.payload->>'action' = 'doc_sync' and outbox.payload ? 'append_markdown'
+          then jsonb_build_object(
+            'action', 'doc_sync',
+            'scope', coalesce(outbox.payload->>'scope', ''),
+            'sync_mode', coalesce(outbox.payload->>'sync_mode', 'append'),
+            'append_bytes', octet_length(coalesce(outbox.payload->>'append_markdown', '')),
+            'compacted', true
+          )
         else outbox.payload
       end`;
       updated = await this.write(sql`update outbox set state = x.state, message = x.message, acked_at = now(), _updated_at = now(),
@@ -1304,7 +1326,10 @@ export class WorkbenchSyncService {
         where outbox.op_id = x.op_id and outbox.state = 'new' returning 1 as n`);
     }
     // 叫醒挂着等这条回执的浏览器请求（GET /api/outbox/:opId?wait=）
-    if (updated > 0) wake('ack');
+    if (updated > 0) {
+      wake('ack');
+      void this.maybeCleanNoteSaveOutbox();
+    }
     if (hasData && updated > 0) {
       void this.maybeCleanStepsData();
       void this.maybeCleanPluginSensitiveData();
@@ -1369,6 +1394,27 @@ export class WorkbenchSyncService {
       this.logger.warn(`清理过期删除墓碑失败：${(e as Error)?.message || String(e)}`);
     } finally {
       this.cleaningTombstones = false;
+    }
+  }
+
+  /** v82：异步节流清理超过 24 小时且已回执无 _data 的 note_op:save 旧行（保留最大 seq 防 max_seq 回退） */
+  private async maybeCleanNoteSaveOutbox(): Promise<void> {
+    const now: number = Date.now();
+    if (this.cleaningNoteSaveOutbox || now - this.lastNoteSaveOutboxClean < NOTE_SAVE_OUTBOX_CLEAN_MS) return;
+    this.cleaningNoteSaveOutbox = true;
+    this.lastNoteSaveOutboxClean = now;
+    try {
+      await this.db.execute(sql`delete from outbox
+        where kind = 'note_op'
+          and state in ('done', 'failed')
+          and payload->>'action' = 'save'
+          and payload->'_data' is null
+          and acked_at < now() - interval '24 hours'
+          and seq < (select coalesce(max(seq), 0) from outbox)`);
+    } catch (e: unknown) {
+      this.logger.warn(`清理过期笔记保存发件行失败：${(e as Error)?.message || String(e)}`);
+    } finally {
+      this.cleaningNoteSaveOutbox = false;
     }
   }
 

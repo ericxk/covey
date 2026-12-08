@@ -35,7 +35,7 @@ REQUIRED_USER_SCOPES = (
     "docx:document:write_only",
 )
 PROBE_TTL_SECONDS = 60.0
-DOC_URL_RE = re.compile(r"^https://[^/\s]+/(docx|wiki)/([A-Za-z0-9_-]{8,128})(?:[/?#].*)?$")
+DOC_URL_RE = re.compile(r"^https://[^/\s\x00-\x1f\x7f\u0085\u2028\u2029]+/(docx|wiki)/([A-Za-z0-9_-]{8,128})(?:[/?#][^\x00-\x1f\x7f\u0085\u2028\u2029]*)?$")
 
 _CODE_XML_RE = re.compile(r"<(?:codeblock|code|pre)\b[^>]*>.*?</(?:codeblock|code|pre)>", re.IGNORECASE | re.DOTALL)
 _COMMENT_XML_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -76,12 +76,14 @@ class DocsError(ValueError):
         detail: str = "",
         log_id: str = "",
         missing_scopes: tuple[str, ...] = (),
+        uncertain: bool = False,
     ) -> None:
         super().__init__(text)
         self.code = code
         self.detail = detail
         self.log_id = log_id
         self.missing_scopes = missing_scopes
+        self.uncertain = uncertain
 
 
 @dataclasses.dataclass(frozen=True)
@@ -105,6 +107,7 @@ class OverwriteSafety:
     rich_blocks: tuple[str, ...] = ()
     conflict_kind: str = ""
     message: str = ""
+    remote_content: str = ""
 
 
 def clear_probe_cache() -> None:
@@ -192,6 +195,7 @@ def _run_user_cli(
     stdin_text: str | None = None,
     log: Any = None,
     env: dict[str, str] | None = None,
+    mutating: bool = False,
 ) -> dict[str, Any]:
     argv = lark_argv(profile or None, *args)
     try:
@@ -204,7 +208,12 @@ def _run_user_cli(
         )
     except subprocess.TimeoutExpired as exc:
         if log is not None:
-            log(f"feishu docs call timed out op={' '.join(args[:2])} timeout={timeout}s")
+            log(f"feishu docs call timed out op={' '.join(args[:2])} timeout={timeout}s mutating={mutating}")
+        if mutating:
+            raise DocsError(
+                "飞书文档写入超时，远端可能已生效（结果不确定）；请先打开飞书文档确认，避免重复操作",
+                uncertain=True,
+            ) from exc
         raise DocsError("飞书文档请求超时，请稍后重试") from exc
     except OSError as exc:
         if log is not None:
@@ -353,7 +362,7 @@ def create_doc(
         args.extend(["--parent-position", "my_library"])
     args.extend(["--content", "-"])
 
-    data = _run_user_cli(profile, tuple(args), timeout=timeout, stdin_text=body, log=log, env=env)
+    data = _run_user_cli(profile, tuple(args), timeout=timeout, stdin_text=body, log=log, env=env, mutating=True)
     top, doc_obj = _doc_envelope(data)
     token = _pick_str(top, ("document_id", "doc_id", "token")) or _pick_str(doc_obj, ("document_id", "doc_id", "token"))
     url = _pick_str(top, ("url", "doc_url")) or _pick_str(doc_obj, ("url", "doc_url"))
@@ -475,7 +484,7 @@ def append_doc(
     args.extend(["--content", "-"])
 
     escaped = notes.escape_feishu_markdown(body)
-    data = _run_user_cli(profile, tuple(args), timeout=timeout, stdin_text=escaped, log=log, env=env)
+    data = _run_user_cli(profile, tuple(args), timeout=timeout, stdin_text=escaped, log=log, env=env, mutating=True)
     top, doc_obj = _doc_envelope(data)
     next_rev = _pick_int(top, ("revision_id",))
     if next_rev is None:
@@ -499,13 +508,16 @@ def _detect_rich_blocks(xml_content: str) -> tuple[str, ...]:
 
 
 def _count_reference_comments(fetched: dict[str, Any]) -> int:
-    ref_map = fetched.get("reference_map")
-    if not isinstance(ref_map, dict):
-        return 0
-    comments = ref_map.get("comments")
-    if isinstance(comments, (dict, list)):
-        return len(comments)
-    return 0
+    top, doc_obj = _doc_envelope(fetched)
+    count = 0
+    for container in (top, doc_obj):
+        ref_map = container.get("reference_map")
+        if not isinstance(ref_map, dict):
+            continue
+        comments = ref_map.get("comments")
+        if isinstance(comments, (dict, list)):
+            count = max(count, len(comments))
+    return count
 
 
 def check_overwrite_safety(
@@ -574,6 +586,7 @@ def check_overwrite_safety(
             rich_blocks=rich_blocks,
             conflict_kind="feishu_has_comments_or_rich",
             message=f"飞书文档里包含{'和'.join(parts)}，全量覆盖会清空它们；建议改用安全追加，或确认后再强制覆盖",
+            remote_content=xml_content,
         )
 
     if expected_revision_id is not None and current_rev is not None and current_rev != expected_revision_id:
@@ -584,9 +597,10 @@ def check_overwrite_safety(
             rich_blocks=(),
             conflict_kind="feishu_rev_changed",
             message=f"飞书文档已在别处修改（版本由 {expected_revision_id} 变为 {current_rev}），为防覆盖他人改动已暂停同步",
+            remote_content=xml_content,
         )
 
-    return OverwriteSafety(safe=True, revision_id=current_rev)
+    return OverwriteSafety(safe=True, revision_id=current_rev, remote_content=xml_content)
 
 
 def overwrite_doc(
@@ -622,7 +636,7 @@ def overwrite_doc(
         args.extend(["--revision-id", str(revision_id)])
     args.extend(["--content", "-"])
 
-    data = _run_user_cli(profile, tuple(args), timeout=timeout, stdin_text=escaped, log=log, env=env)
+    data = _run_user_cli(profile, tuple(args), timeout=timeout, stdin_text=escaped, log=log, env=env, mutating=True)
     top, doc_obj = _doc_envelope(data)
     next_rev = _pick_int(top, ("revision_id",))
     if next_rev is None:

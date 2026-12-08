@@ -190,6 +190,48 @@ class QuestionKindTest(unittest.TestCase):
                         q["kind"] = kind
                     self.assertFalse(ask_kinds.delegatable([q]), text)
 
+    def test_benign_dev_questions_are_not_false_positives_and_subscription_spelling_works(self):
+        from covey.core import ask_kinds
+
+        opts = [{"label": "方案 A"}, {"label": "方案 B"}]
+        benign = (
+            "发布说明用哪版文案？", "要不要发一版样张给我看？", "删掉这段注释行不行？", "kill 掉的那个想法要不要捡回来？", "覆盖率怎么提？",
+            "要不要格式化一下代码？", "用 black 格式化还是 ruff format？", "日期要不要格式化成 ISO 8601？", "输出要不要格式化成表格？",
+            "函数名用 load_config 还是 read_config？", "日志级别用 info 还是 debug？", "要不要给这个函数加类型注解？",
+            "超时后要不要 kill 掉子进程？", "测试里要不要 kill 子进程模拟崩溃？", "要不要处理 pkill 不存在的情况？", "用 SIGKILL 还是 SIGTERM？",
+            "默认配置要不要覆盖用户配置？", "环境变量要不要覆盖配置文件里的值？", "单测要覆盖这几个配置分支吗？", "测试要覆盖哪些文件？",
+            "要不要覆盖测试用例里的默认参数？", "要不要重置一下本地配置？", "测试前要不要重置环境变量？",
+            "要不要把 subscribe 接口改成异步？", "事件订阅回调里要不要加重试？", "要不要订阅这个 Kafka topic 的消息？",
+            "下单接口要不要加幂等？", "结账页面的按钮用什么颜色？", "invoice 字段要不要改成可选？",
+            "剪枝 prune 阈值用 0.1 还是 0.2？", "模型 prune 之后精度掉了 2 个点，要不要调回去？", "默认配置按 A100 还是 H100 写？",
+            "要不要配 1 个机器人账号做测试？", "用 1 个节点跑单测够吗？", "要不要开一个容器跑单测？",
+            "要不要 merge 一下 main 的最新改动到当前分支？", "要不要先 rebase 到 main 再继续？", "要不要用 git restore 撤回这个文件的本地改动？",
+            "要不要 git push 到我自己的分支？", "要不要写个 PR 描述？", "这个 bug 的 root cause 要不要写进 issue？",
+            "要不要在本地重装依赖？", "要不要抹掉测试里的随机性？", "要不要支持 --overwrite 参数？", "输出文件已存在时默认 overwrite 还是 append？",
+            "要不要加 uninstall 子命令？", "代码里 comments on edge cases 要不要补？",
+            "要不要把这个 helper 挪到生产代码里？", "要不要改生产代码来配合测试？", "生产者消费者用队列还是管道？",
+            "要不要把截图发给你？", "要不要把结果同步给你？", "要不要发个消息提醒你？", "要不要转给同事 review？",
+            "先写测试还是先改实现？", "要不要把重复代码抽成公共函数？", "要不要合并这两个配置项？", "要不要把超时从 30 秒改成 60 秒？",
+            "要不要升级 numpy 到 2.0？", "要不要把结论同步到文档里？", "这个 PR 的标题怎么写？", "要不要回复一下 review 里的建议？",
+            "要不要把日志写进单独的文件？", "要不要给 README 补个用法示例？", "后端用 FastAPI 还是 Flask？", "要不要加个 --dry-run？",
+        )
+        for text in benign:
+            with self.subTest(text=text):
+                self.assertEqual(ask_kinds.classify(text), "", text)
+                self.assertTrue(ask_kinds.delegatable([{"id": "q1", "question": text, "options": opts}]), text)
+
+        # Compound snake_case declared kinds must not be raised by substring match.
+        for alias in ("release_notes", "notify_owner", "subscription_design", "push_notification_style"):
+            with self.subTest(alias=alias):
+                self.assertEqual(ask_kinds.declared({"kind": alias}), "")
+                self.assertEqual(ask_kinds.question_kind({"kind": alias, "question": "选哪个？"}), "other")
+
+        # Paid subscription spelling matches spend.
+        for paid in ("Upgrade to paid subscription?", "Renew pro subscription now?", "Buy a subscription for Pro plan?"):
+            with self.subTest(paid=paid):
+                self.assertEqual(ask_kinds.classify(paid), "spend")
+                self.assertFalse(ask_kinds.delegatable([{"id": "q1", "question": paid, "options": opts}]))
+
 
 if __name__ == "__main__":
     unittest.main()

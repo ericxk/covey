@@ -2232,7 +2232,7 @@ class WebSync:
             forgot = ledger.restart()
             self.runtime.log(f"web sync inbox: the page's newest operation is #{top}, below #{after} taken before (its database was "
                              f"rebuilt or restored); {forgot} seqs forgotten, asking from the start")
-        late, late_steps, handed, fresh, busy = [], [], [], 0, False
+        late, late_data_ops, handed, fresh, busy = [], [], [], 0, False
         for row in data.get("items") or ():
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")
             if not op_id or not isinstance(seq, int) or isinstance(seq, bool):
@@ -2265,11 +2265,29 @@ class WebSync:
                     if re_state == "done" and isinstance(re_data, dict):
                         if re_msg != saved["message"]:
                             ledger.finish(op_id, "done", re_msg)
-                        late_steps.append((seq, op_id, re_data))
+                        late_data_ops.append(("steps_fetch", seq, op_id, "done", re_data))
                         continue
                     entry["state"] = "failed"
                     entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
                     ledger.finish(op_id, entry["state"], entry["message"])
+            elif row.get("kind") == "note_op" and saved["state"] == "done":
+                saved_data = saved.get("data") if isinstance(saved.get("data"), dict) else None
+                if saved_data is None:
+                    payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+                    if str(payload.get("action") or "").strip() == "fetch":
+                        re_state, re_msg = self.ops.run(row)
+                        re_data = self.ops.pop_op_data(op_id)
+                        if re_state == "done" and isinstance(re_data, dict):
+                            saved_data = re_data
+                            ledger.finish(op_id, "done", re_msg, data=re_data)
+                if isinstance(saved_data, dict):
+                    if ledger.replay_failures(op_id) >= LATE_STEPS_MAX_RETRIES:
+                        entry["state"] = "failed"
+                        entry["message"] = "刚才补发笔记回执多次失败，请刷新笔记后重试"
+                        ledger.finish(op_id, entry["state"], entry["message"])
+                    else:
+                        late_data_ops.append(("note_op", seq, op_id, "done", saved_data))
+                        continue
             late.append(entry)
         self.inbox_busy = self.inbox_busy + 1 if busy else 0
         if doing and (data.get("skipping") is True) != self.inbox_skips:
@@ -2288,22 +2306,22 @@ class WebSync:
         next_fail = self.inbox_ack_failed + 1
         should_log = next_fail == 1 or next_fail % 10 == 0
         logged_step_fail = False
-        for step_seq, step_op_id, step_data in late_steps:
-            # Reuse the regular ack path so replayed steps_fetch payloads also get HTTP 413 shrinking and isolated error handling.
+        for op_kind, op_seq, op_key, op_state, op_payload in late_data_ops:
+            # Reuse the regular ack path so replayed steps_fetch/note_op payloads keep full data and isolated error handling.
             ok = self.ack(
-                "steps_fetch",
-                step_seq,
-                step_op_id,
-                "done",
+                op_kind,
+                op_seq,
+                op_key,
+                op_state,
                 ledger,
                 None,
-                data=step_data,
+                data=op_payload,
                 log_fail=should_log and not logged_step_fail,
             )
             if not ok:
                 late_ack_failed = True
                 logged_step_fail = True
-                ledger.note_replay_failure(step_op_id)
+                ledger.note_replay_failure(op_key)
         if late_ack_failed:
             self.inbox_ack_failed = next_fail
         elif self.inbox_ack_failed:
@@ -2360,7 +2378,7 @@ class WebSync:
             with card_lanes.collecting() as later:
                 state, message = self.ops.run(row)
             op_data = self.ops.pop_op_data(op_id)
-            ledger.finish(op_id, state, message)
+            ledger.finish(op_id, state, message, data=op_data if kind == "note_op" and isinstance(op_data, dict) else None)
             ran = time.monotonic()
             if kind == "plugin_op":
                 if self.ops.pop_plugin_push(op_id):

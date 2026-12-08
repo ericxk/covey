@@ -16,6 +16,7 @@ import collections
 import dataclasses
 import hashlib
 import json
+import logging
 import re
 import threading
 import time
@@ -25,6 +26,8 @@ from typing import Any
 from covey.core import file_cache, projects
 from covey.core.locks import resource_lock
 from covey.core.state import atomic_write_bytes, ensure_private_dir
+
+logger = logging.getLogger(__name__)
 
 MAX_BYTES = 200_000
 TITLE_MAX_CHARS = 100
@@ -42,15 +45,42 @@ TOPIC_KEY_RE = re.compile(r"^[0-9a-f]{16,128}$")
 _FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _ANCHOR_RE = re.compile(r"<!--\s*anchor\b(.*?)-->", re.DOTALL)
 _ARCHIVE_COMMENT_RE = re.compile(r"^\s*<!--\s*(?:archive|sent)\b.*?-->\s*$")
-_ARCHIVE_RULE_RE = re.compile(r"^\s*(?:[-*_]{3,}|---\s*上次汇总已发给.*)\s*$")
+_ARCHIVE_RULE_RE = re.compile(r"^\s*---\s*上次汇总已发给.*$")
 _ARCHIVE_LINE_RE = re.compile(r"上次汇总已发给")
 _LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+\S")
 _YAML_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
 _TAG_RE = re.compile(r"(?<!\\)<(/?[A-Za-z][A-Za-z0-9_.:-]*(?:\s+[^<>\n]*)?/?)>")
 _AUTOLINK_RE = re.compile(r"^(?:https?://|mailto:)", re.IGNORECASE)
+_BACKUP_NAME_RE = re.compile(r"\.bak\.(\d+)(?:-(\d+))?\.")
+_PHYS_LINE_RE = re.compile(r"[^\r\n]*(?:\r\n|\n|\r)?")
 
 _META_LOCK = threading.Lock()
 _META_CACHE: collections.OrderedDict[str, tuple[Any, dict[str, Any] | None]] = collections.OrderedDict()
+
+
+@dataclasses.dataclass(frozen=True)
+class NoteItem:
+    """One logical note entry (anchor block, list item, fenced block, or paragraph) with stable fingerprint."""
+
+    text: str
+    anchor: str
+    digest: str
+    key: str
+    end_line: int
+    sent_override: bool | None = None
+
+
+@dataclasses.dataclass(frozen=True)
+class FeishuDelta:
+    """Result of comparing current local note entries against the last synced Feishu prefix."""
+
+    delta: str
+    pending_count: int
+    diverged: bool
+    synced_items: tuple[str, ...]
+    synced_prefix_sha256: str
+    next_cursor_line: int
+    reason: str = ""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -66,8 +96,12 @@ class NoteFeishuMeta:
     synced_cursor_line: int = 0
     last_local_sha256: str = ""
     pending_append: int | None = None
+    synced_items: tuple[str, ...] = ()
+    synced_prefix_sha256: str = ""
+    append_uncertain: bool = False
+    diverged: bool | None = None
 
-    def to_wire(self, pending_append: int | None = None) -> dict[str, Any]:
+    def to_wire(self, pending_append: int | None = None, diverged: bool | None = None) -> dict[str, Any]:
         """Wire-format NoteFeishuMeta carried inside topic/project ``note_meta``."""
         out: dict[str, Any] = {
             "doc_token": self.doc_token,
@@ -80,8 +114,11 @@ class NoteFeishuMeta:
             out["last_revision_id"] = self.last_revision_id
         if self.synced_at is not None:
             out["synced_at"] = self.synced_at
+        is_diverged = self.diverged if diverged is None else diverged
+        if is_diverged:
+            out["diverged"] = True
         pending = self.pending_append if pending_append is None else pending_append
-        if pending is not None and pending > 0:
+        if not is_diverged and pending is not None and pending > 0:
             out["pending_append"] = pending
         return out
 
@@ -101,9 +138,10 @@ class NoteDocument:
     unsent_count: int = 0
     feishu: NoteFeishuMeta | None = None
     extra_frontmatter: tuple[tuple[str, str], ...] = ()
+    decode_error: bool = False
 
     def has_content(self) -> bool:
-        return bool(self.markdown.strip()) or self.feishu is not None
+        return bool(self.markdown.strip()) or self.feishu is not None or self.decode_error
 
     def to_meta(self) -> dict[str, Any] | None:
         """Compact NoteMeta for snapshot payloads; None when body is empty and no Feishu doc is linked."""
@@ -115,10 +153,15 @@ class NoteDocument:
             "item_count": self.item_count,
             "unsent_count": self.unsent_count,
         }
+        if self.decode_error:
+            out["encoding_error"] = True
+            return out
         if self.feishu is not None:
-            delta, _ = extract_unsent_delta(self.markdown, self.feishu.synced_cursor_line)
-            pending = count_items(delta) if delta else 0
-            out["feishu"] = self.feishu.to_wire(pending_append=pending)
+            delta_info = compute_feishu_delta(self.markdown, self.feishu)
+            out["feishu"] = self.feishu.to_wire(
+                pending_append=delta_info.pending_count,
+                diverged=delta_info.diverged,
+            )
         return out
 
 
@@ -182,7 +225,9 @@ def _format_yaml_value(value: Any) -> str:
         return "true" if value else "false"
     if isinstance(value, int):
         return str(value)
-    return json.dumps(str(value), ensure_ascii=False)
+    dumped = json.dumps(str(value), ensure_ascii=False)
+    # Escape Unicode line separators so split_frontmatter and external YAML readers never split a scalar mid-line.
+    return dumped.replace("\u2028", "\\u2028").replace("\u2029", "\\u2029").replace("\u0085", "\\u0085")
 
 
 def _as_nonneg_int(value: Any, default: int = 0) -> int:
@@ -213,10 +258,10 @@ def split_frontmatter(raw: str) -> tuple[dict[str, Any], tuple[tuple[str, str], 
     """
     if not raw.startswith("---\n") and not raw.startswith("---\r\n"):
         return {}, (), raw
-    lines = raw.splitlines(keepends=True)
+    lines = [m.group(0) for m in _PHYS_LINE_RE.finditer(raw) if m.group(0)]
     end_idx = -1
     for idx in range(1, len(lines)):
-        if lines[idx].strip() == "---":
+        if lines[idx].rstrip("\r\n").strip() == "---":
             end_idx = idx
             break
     if end_idx < 0:
@@ -228,6 +273,7 @@ def split_frontmatter(raw: str) -> tuple[dict[str, Any], tuple[tuple[str, str], 
     feishu_map: dict[str, Any] = {}
     extra: list[tuple[str, str]] = []
     in_feishu = False
+    in_extra_block = False
 
     for line in header_lines:
         if not line.strip() or line.lstrip().startswith("#"):
@@ -238,7 +284,11 @@ def split_frontmatter(raw: str) -> tuple[dict[str, Any], tuple[tuple[str, str], 
                 return {}, (), raw
             feishu_map[matched.group(1)] = _parse_yaml_scalar(matched.group(2))
             continue
+        if in_extra_block and (line.startswith("  ") or line.startswith("\t")):
+            extra.append(("", line))
+            continue
         in_feishu = False
+        in_extra_block = False
         matched = _YAML_KEY_RE.match(line)
         if not matched:
             return {}, (), raw
@@ -250,11 +300,21 @@ def split_frontmatter(raw: str) -> tuple[dict[str, Any], tuple[tuple[str, str], 
             fields[key_name] = _parse_yaml_scalar(raw_val)
         else:
             extra.append((key_name, raw_val.strip()))
+            if not raw_val.strip():
+                in_extra_block = True
 
     if feishu_map:
         fields["feishu"] = feishu_map
     body = "".join(lines[end_idx + 1:])
     return fields, tuple(extra), body
+
+
+def _parse_synced_items(raw: Any) -> tuple[str, ...]:
+    if isinstance(raw, (list, tuple)):
+        return tuple(str(item).strip() for item in raw if str(item).strip())
+    if isinstance(raw, str) and raw.strip():
+        return tuple(part.strip() for part in raw.split(",") if part.strip())
+    return ()
 
 
 def _feishu_from_dict(raw: Any) -> NoteFeishuMeta | None:
@@ -276,11 +336,130 @@ def _feishu_from_dict(raw: Any) -> NoteFeishuMeta | None:
         synced_cursor_line=_as_nonneg_int(raw.get("synced_cursor_line"), 0),
         last_local_sha256=str(raw.get("last_local_sha256") or "").strip(),
         pending_append=_as_opt_int(raw.get("pending_append")),
+        synced_items=_parse_synced_items(raw.get("synced_items")),
+        synced_prefix_sha256=str(raw.get("synced_prefix_sha256") or "").strip(),
+        append_uncertain=raw.get("append_uncertain") is True,
     )
 
 
+def _make_note_item(lines: list[str], anchor: str, end_line: int, sent_override: bool | None) -> NoteItem:
+    text = "\n".join(lines).strip()
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
+    if anchor:
+        norm_anchor = " ".join(anchor.split())
+        anchor_hash = hashlib.sha256(norm_anchor.encode("utf-8")).hexdigest()[:8]
+        key = f"a:{anchor_hash}:{digest}"
+    else:
+        key = f"h:{digest}"
+    return NoteItem(
+        text=text,
+        anchor=anchor,
+        digest=digest,
+        key=key,
+        end_line=end_line,
+        sent_override=sent_override,
+    )
+
+
+def split_note_items(markdown: str) -> list[NoteItem]:
+    """Split ``markdown`` into logical note items with stable content/anchor fingerprints."""
+    if not markdown or not markdown.strip():
+        return []
+
+    fence_char = ""
+    fence_len = 0
+    items: list[NoteItem] = []
+    cur_lines: list[str] = []
+    cur_anchor = ""
+    cur_sent: bool | None = None
+    cur_end_line = 0
+
+    def finish_block() -> None:
+        nonlocal cur_lines, cur_anchor, cur_sent, cur_end_line
+        if not cur_lines:
+            return
+        items.append(_make_note_item(cur_lines, cur_anchor, cur_end_line, cur_sent))
+        cur_lines = []
+        cur_anchor = ""
+        cur_sent = None
+        cur_end_line = 0
+
+    for line_no, line in enumerate(markdown.splitlines(), start=1):
+        stripped = line.strip()
+        if fence_char:
+            cur_lines.append(line)
+            cur_end_line = line_no
+            if stripped.startswith(fence_char * fence_len) and stripped.strip(fence_char) == "":
+                fence_char = ""
+                fence_len = 0
+            continue
+
+        fence_match = _FENCE_RE.match(line)
+        if fence_match:
+            token = fence_match.group(1)
+            fence_char, fence_len = token[0], len(token)
+            cur_lines.append(line)
+            cur_end_line = line_no
+            continue
+
+        if _ARCHIVE_COMMENT_RE.match(line) or _ARCHIVE_RULE_RE.match(line) or _ARCHIVE_LINE_RE.search(line):
+            finish_block()
+            continue
+
+        anchor_match = _ANCHOR_RE.search(line)
+        if anchor_match and stripped.startswith("<!--") and stripped.endswith("-->"):
+            finish_block()
+            attrs = anchor_match.group(1)
+            cur_anchor = attrs.strip()
+            if "sent=true" in attrs:
+                cur_sent = True
+            elif "sent=false" in attrs:
+                cur_sent = False
+            else:
+                cur_sent = None
+            cur_lines = [line]
+            cur_end_line = line_no
+            continue
+
+        if not stripped:
+            finish_block()
+            continue
+
+        if stripped.startswith("<!--") and stripped.endswith("-->"):
+            continue
+
+        if _LIST_ITEM_RE.match(line):
+            if cur_lines and cur_sent is None and not cur_anchor:
+                finish_block()
+            elif cur_lines and (cur_anchor or cur_sent is not None) and len(cur_lines) > 1:
+                finish_block()
+            cur_lines.append(line)
+            cur_end_line = line_no
+            continue
+
+        cur_lines.append(line)
+        cur_end_line = line_no
+
+    finish_block()
+    return items
+
+
+def prefix_sha256(item_keys: tuple[str, ...] | list[str]) -> str:
+    """Short SHA-256 hex digest (16 chars) of an ordered synced item fingerprint prefix."""
+    if not item_keys:
+        return ""
+    return hashlib.sha256("\n".join(item_keys).encode("utf-8")).hexdigest()[:16]
+
+
+def feishu_sync_snapshot(markdown: str) -> tuple[tuple[str, ...], str, int]:
+    """Return ``(synced_items, synced_prefix_sha256, line_count)`` representing the full ``markdown``."""
+    items = split_note_items(markdown)
+    keys = tuple(it.key for it in items)
+    return keys, prefix_sha256(keys), len(markdown.splitlines())
+
+
 def _scan_note_blocks(markdown: str) -> tuple[int, int]:
-    """Count total note items and unsent items after the last archive divider."""
+    """Count total note items and unsent items after the last explicit archive divider."""
     if not markdown or not markdown.strip():
         return 0, 0
 
@@ -361,12 +540,125 @@ def count_items(markdown: str) -> int:
 
 
 def count_unsent(markdown: str) -> int:
-    """Count unsent note entries after the last archive divider in ``markdown``."""
+    """Count unsent note entries after the last explicit archive divider in ``markdown``."""
     return _scan_note_blocks(markdown)[1]
 
 
-def extract_unsent_delta(markdown: str, synced_cursor: int = 0) -> tuple[str, int]:
-    """Return ``(delta_markdown, next_cursor_line)`` appended after ``synced_cursor``."""
+def compute_feishu_delta(markdown: str, feishu: NoteFeishuMeta | None) -> FeishuDelta:
+    """Compute unsent Feishu append delta by verifying the synced entry fingerprint prefix.
+
+    Detects edits, deletions, or insertions above the already-synced prefix and reports ``diverged=True``
+    so callers guide the user through overwrite safety checks instead of silently dropping or duplicating lines.
+    """
+    items = split_note_items(markdown)
+    all_keys = tuple(it.key for it in items)
+    all_prefix_sha = prefix_sha256(all_keys)
+    lines = markdown.splitlines()
+    total_lines = len(lines)
+
+    if feishu is None or (not feishu.synced_items and not feishu.synced_prefix_sha256 and feishu.synced_cursor_line == 0):
+        return FeishuDelta(
+            delta=markdown.strip(),
+            pending_count=len(items),
+            diverged=False,
+            synced_items=all_keys,
+            synced_prefix_sha256=all_prefix_sha,
+            next_cursor_line=total_lines,
+        )
+
+    if feishu.synced_items:
+        synced_n = len(feishu.synced_items)
+        if len(items) < synced_n or all_keys[:synced_n] != feishu.synced_items:
+            return FeishuDelta(
+                delta="",
+                pending_count=0,
+                diverged=True,
+                synced_items=feishu.synced_items,
+                synced_prefix_sha256=feishu.synced_prefix_sha256,
+                next_cursor_line=min(feishu.synced_cursor_line, total_lines),
+                reason="已同步条目存在修改、删除或上方插入，与飞书文档已分叉",
+            )
+        cur_prefix_sha = prefix_sha256(all_keys[:synced_n])
+        if feishu.synced_prefix_sha256 and cur_prefix_sha != feishu.synced_prefix_sha256:
+            return FeishuDelta(
+                delta="",
+                pending_count=0,
+                diverged=True,
+                synced_items=feishu.synced_items,
+                synced_prefix_sha256=feishu.synced_prefix_sha256,
+                next_cursor_line=min(feishu.synced_cursor_line, total_lines),
+                reason="已同步前缀校验不一致，与飞书文档已分叉",
+            )
+        tail = items[synced_n:]
+        if not tail:
+            return FeishuDelta(
+                delta="",
+                pending_count=0,
+                diverged=False,
+                synced_items=all_keys,
+                synced_prefix_sha256=all_prefix_sha,
+                next_cursor_line=total_lines,
+            )
+        delta_text = "\n".join(it.text for it in tail).strip()
+        return FeishuDelta(
+            delta=delta_text,
+            pending_count=len(tail),
+            diverged=False,
+            synced_items=all_keys,
+            synced_prefix_sha256=all_prefix_sha,
+            next_cursor_line=total_lines,
+        )
+
+    # Legacy frontmatter fallback (only synced_cursor_line / last_local_sha256 recorded before entry fingerprints).
+    cursor = max(0, int(feishu.synced_cursor_line))
+    if feishu.last_local_sha256 and feishu.last_local_sha256 == content_rev(markdown):
+        return FeishuDelta(
+            delta="",
+            pending_count=0,
+            diverged=False,
+            synced_items=all_keys,
+            synced_prefix_sha256=all_prefix_sha,
+            next_cursor_line=total_lines,
+        )
+    if cursor > total_lines:
+        return FeishuDelta(
+            delta="",
+            pending_count=0,
+            diverged=True,
+            synced_items=(),
+            synced_prefix_sha256=feishu.synced_prefix_sha256,
+            next_cursor_line=total_lines,
+            reason="本地笔记长度小于历史游标，与飞书文档已分叉",
+        )
+    if feishu.last_local_sha256:
+        prefix_text = "\n".join(lines[:cursor])
+        if content_rev(prefix_text) != feishu.last_local_sha256 and content_rev(prefix_text + "\n") != feishu.last_local_sha256:
+            return FeishuDelta(
+                delta="",
+                pending_count=0,
+                diverged=True,
+                synced_items=(),
+                synced_prefix_sha256=feishu.synced_prefix_sha256,
+                next_cursor_line=cursor,
+                reason="历史游标上方内容已有改动，与飞书文档已分叉",
+            )
+    tail_items = [it for it in items if it.end_line > cursor]
+    tail_text = "\n".join(lines[cursor:]).strip()
+    return FeishuDelta(
+        delta=tail_text,
+        pending_count=len(tail_items) if tail_text else 0,
+        diverged=False,
+        synced_items=all_keys,
+        synced_prefix_sha256=all_prefix_sha,
+        next_cursor_line=total_lines,
+    )
+
+
+def extract_unsent_delta(markdown: str, synced_cursor: int | NoteFeishuMeta = 0) -> tuple[str, int]:
+    """Return ``(delta_markdown, next_cursor_line)`` using entry fingerprints when given ``NoteFeishuMeta``."""
+    if isinstance(synced_cursor, NoteFeishuMeta):
+        info = compute_feishu_delta(markdown, synced_cursor)
+        return info.delta, info.next_cursor_line
     lines = markdown.splitlines()
     total = len(lines)
     cursor = max(0, int(synced_cursor))
@@ -401,8 +693,17 @@ def render_note(doc: NoteDocument) -> str:
             lines.append(f"  synced_cursor_line: {int(doc.feishu.synced_cursor_line)}")
         if doc.feishu.last_local_sha256:
             lines.append(f"  last_local_sha256: {_format_yaml_value(doc.feishu.last_local_sha256)}")
+        if doc.feishu.synced_items:
+            lines.append(f"  synced_items: {_format_yaml_value(','.join(doc.feishu.synced_items))}")
+        if doc.feishu.synced_prefix_sha256:
+            lines.append(f"  synced_prefix_sha256: {_format_yaml_value(doc.feishu.synced_prefix_sha256)}")
+        if doc.feishu.append_uncertain:
+            lines.append("  append_uncertain: true")
     for extra_key, extra_raw in doc.extra_frontmatter:
-        lines.append(f"{extra_key}: {extra_raw}" if extra_raw else f"{extra_key}:")
+        if not extra_key:
+            lines.append(extra_raw)
+        else:
+            lines.append(f"{extra_key}: {extra_raw}" if extra_raw else f"{extra_key}:")
     lines.append("---")
     return "\n".join(lines) + "\n" + doc.markdown
 
@@ -435,12 +736,16 @@ def _doc_from_text(scope: str, key: str, raw: str, fallback_mtime: int) -> NoteD
     )
 
 
+def _corrupt_rev(raw_bytes: bytes) -> str:
+    return hashlib.sha256(b"non-utf8:" + raw_bytes).hexdigest()[:16]
+
+
 def read_note(state_dir: Path | str, scope: str, key: str) -> NoteDocument:
-    """Read a topic or project note from disk; returns an empty ``NoteDocument(exists=False)`` if absent."""
+    """Read a topic or project note from disk; tolerates non-UTF-8 files by marking ``decode_error=True``."""
     clean_scope, clean_key = validate_scope_key(scope, key)
     path = note_path(state_dir, clean_scope, clean_key)
     try:
-        raw = path.read_text(encoding="utf-8")
+        raw_bytes = path.read_bytes()
         mtime = int(path.stat().st_mtime)
     except FileNotFoundError:
         return NoteDocument(
@@ -451,26 +756,63 @@ def read_note(state_dir: Path | str, scope: str, key: str) -> NoteDocument:
             updated_at=0,
             exists=False,
         )
+    try:
+        raw = raw_bytes.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        logger.warning("note.md UTF-8 decode failed scope=%s key=%s err=%s", clean_scope, clean_key[:12], exc.reason)
+        return NoteDocument(
+            scope=clean_scope,
+            key=clean_key,
+            markdown="",
+            rev=_corrupt_rev(raw_bytes),
+            updated_at=mtime,
+            exists=True,
+            decode_error=True,
+        )
     return _doc_from_text(clean_scope, clean_key, raw, mtime)
 
 
+def _backup_sort_key(path: Path) -> tuple[int, int, str]:
+    matched = _BACKUP_NAME_RE.search(path.name)
+    if not matched:
+        return (0, 0, path.name)
+    return (int(matched.group(1)), int(matched.group(2) or 0), path.name)
+
+
+def _prune_backups(parent: Path, pattern: str) -> None:
+    backups = sorted(parent.glob(pattern), key=_backup_sort_key)
+    if len(backups) > BACKUP_KEEP:
+        for stale in backups[:-BACKUP_KEEP]:
+            stale.unlink(missing_ok=True)
+
+
+def _next_backup_path(parent: Path, stem: str, ts: int) -> Path:
+    """Pick a strictly increasing backup filename for ``ts`` so pruning seq 0 never causes reuse."""
+    base = parent / f"{stem}.{ts}.md"
+    existing = list(parent.glob(f"{stem}.{ts}*.md"))
+    if not existing:
+        return base
+    max_seq = -1
+    for path in existing:
+        if path.name == f"{stem}.{ts}.md":
+            max_seq = max(max_seq, 0)
+            continue
+        matched = _BACKUP_NAME_RE.search(path.name)
+        if matched and int(matched.group(1)) == ts:
+            max_seq = max(max_seq, int(matched.group(2) or 0))
+    return base if max_seq < 0 else (parent / f"{stem}.{ts}-{max_seq + 1}.md")
+
+
 def _write_backup_unlocked(path: Path, now: int | None = None) -> Path | None:
-    """Copy existing ``note.md`` to ``note.bak.<ts>.md`` and prune older snapshots beyond ``BACKUP_KEEP``."""
+    """Copy existing ``note.md`` raw bytes to ``note.bak.<ts>.md`` and prune oldest snapshots beyond ``BACKUP_KEEP``."""
     try:
         raw = path.read_bytes()
     except FileNotFoundError:
         return None
     ts = int(time.time() if now is None else now)
-    target = path.parent / f"note.bak.{ts}.md"
-    suffix = 1
-    while target.exists():
-        target = path.parent / f"note.bak.{ts}-{suffix}.md"
-        suffix += 1
+    target = _next_backup_path(path.parent, "note.bak", ts)
     atomic_write_bytes(target, raw, notify=False, remake=lambda: ensure_private_dir(path.parent))
-    backups = sorted(path.parent.glob("note.bak.*.md"), key=lambda p: p.name)
-    if len(backups) > BACKUP_KEEP:
-        for stale in backups[:-BACKUP_KEEP]:
-            stale.unlink(missing_ok=True)
+    _prune_backups(path.parent, "note.bak.*.md")
     return target
 
 
@@ -480,6 +822,44 @@ def backup_note(state_dir: Path | str, scope: str, key: str, now: int | None = N
     path = note_path(state_dir, clean_scope, clean_key)
     with resource_lock("note", str(path)):
         return _write_backup_unlocked(path, now=now)
+
+
+def backup_remote_doc(
+    state_dir: Path | str,
+    scope: str,
+    key: str,
+    *,
+    doc_token: str,
+    revision_id: int | None = None,
+    content: str = "",
+    comment_count: int = 0,
+    rich_blocks: tuple[str, ...] = (),
+    now: int | None = None,
+) -> Path:
+    """Save the remote Feishu doc content locally before overwriting so remote edits/comments are recoverable."""
+    clean_scope, clean_key = validate_scope_key(scope, key)
+    path = note_path(state_dir, clean_scope, clean_key)
+    ts = int(time.time() if now is None else now)
+    header = [
+        "---",
+        "kind: feishu_remote_backup",
+        f"scope: {clean_scope}",
+        f"doc_token: {_format_yaml_value(doc_token)}",
+        f"backed_up_at: {ts}",
+    ]
+    if revision_id is not None:
+        header.append(f"revision_id: {int(revision_id)}")
+    if comment_count > 0:
+        header.append(f"comment_count: {int(comment_count)}")
+    if rich_blocks:
+        header.append(f"rich_blocks: {_format_yaml_value(','.join(rich_blocks))}")
+    header.append("---")
+    payload = ("\n".join(header) + "\n" + str(content or "")).encode("utf-8")
+    with resource_lock("note", str(path)):
+        target = _next_backup_path(path.parent, "feishu-remote.bak", ts)
+        atomic_write_bytes(target, payload, notify=False, remake=lambda: ensure_private_dir(path.parent))
+        _prune_backups(path.parent, "feishu-remote.bak.*.md")
+        return target
 
 
 def _evict_meta_cache(path: Path) -> None:
@@ -507,8 +887,9 @@ def write_note(
 ) -> tuple[NoteDocument, Path | None]:
     """Persist ``markdown`` to ``note.md`` with optimistic locking and atomic NFS-safe write.
 
-    Returns ``(updated_document, backup_path_or_none)``. Raises ``NoteConflict`` when ``base_rev``
-    is provided, differs from the current file revision, and ``force`` is False.
+    Returns ``(updated_document, backup_path_or_none)``. Treats identical content with a stale ``base_rev``
+    as an idempotent success rather than a false conflict; allows ``force=True`` to back up raw bytes and
+    recover non-UTF-8 files.
     """
     clean_scope, clean_key = validate_scope_key(scope, key)
     if not isinstance(markdown, str):
@@ -522,12 +903,23 @@ def write_note(
     with resource_lock("note", str(path)):
         current = read_note(state_dir, clean_scope, clean_key)
         expected_rev = current.rev if current.exists else ""
+        incoming_rev = content_rev(markdown)
+        same_content = current.exists and not current.decode_error and current.rev == incoming_rev and current.markdown == markdown
         mismatch = base_rev is not None and base_rev != expected_rev
+
         if mismatch and not force:
-            raise NoteConflict("这份笔记在别处已更新，请先确认保留哪一版或合并后再保存", current)
+            if same_content:
+                no_meta_change = (
+                    (unsent_count is None or unsent_count == current.unsent_count)
+                    and (last_sent_at is None or last_sent_at == current.last_sent_at)
+                )
+                if no_meta_change:
+                    return current, None
+            else:
+                raise NoteConflict("这份笔记在别处已更新，请先确认保留哪一版或合并后再保存", current)
 
         backup_path: Path | None = None
-        if force and current.exists and mismatch:
+        if force and current.exists and (mismatch or current.decode_error):
             backup_path = _write_backup_unlocked(path, now=ts)
 
         items, computed_unsent = _scan_note_blocks(markdown)
@@ -543,7 +935,7 @@ def write_note(
             scope=clean_scope,
             key=clean_key,
             markdown=markdown,
-            rev=content_rev(markdown),
+            rev=incoming_rev,
             updated_at=ts,
             exists=True,
             last_sent_at=next_last_sent,
@@ -556,6 +948,25 @@ def write_note(
         atomic_write_bytes(path, rendered.encode("utf-8"), remake=lambda: ensure_private_dir(path.parent))
         _evict_meta_cache(path)
         return updated, backup_path
+
+
+def _populate_missing_fingerprints(feishu: NoteFeishuMeta, markdown: str) -> NoteFeishuMeta:
+    """Derive entry fingerprints for callers that only set ``synced_cursor_line``."""
+    if feishu.synced_items or feishu.synced_cursor_line <= 0:
+        return feishu
+    total_lines = len(markdown.splitlines())
+    if feishu.synced_cursor_line > total_lines:
+        return feishu
+    items = split_note_items(markdown)
+    covered = tuple(it.key for it in items if it.end_line <= feishu.synced_cursor_line)
+    if not covered:
+        return feishu
+    return dataclasses.replace(
+        feishu,
+        synced_items=covered,
+        synced_prefix_sha256=prefix_sha256(covered),
+        last_local_sha256=feishu.last_local_sha256 or content_rev(markdown),
+    )
 
 
 def update_feishu_meta(
@@ -571,6 +982,7 @@ def update_feishu_meta(
     ts = int(time.time() if now is None else now)
     with resource_lock("note", str(path)):
         current = read_note(state_dir, clean_scope, clean_key)
+        next_feishu = _populate_missing_fingerprints(feishu, current.markdown)
         updated = NoteDocument(
             scope=clean_scope,
             key=clean_key,
@@ -581,7 +993,73 @@ def update_feishu_meta(
             last_sent_at=current.last_sent_at,
             item_count=current.item_count,
             unsent_count=current.unsent_count,
-            feishu=feishu,
+            feishu=next_feishu,
+            extra_frontmatter=current.extra_frontmatter,
+        )
+        rendered = render_note(updated)
+        atomic_write_bytes(path, rendered.encode("utf-8"), remake=lambda: ensure_private_dir(path.parent))
+        _evict_meta_cache(path)
+        return updated
+
+
+def commit_feishu_sync(
+    state_dir: Path | str,
+    scope: str,
+    key: str,
+    *,
+    expected_doc_token: str,
+    last_revision_id: int | None,
+    synced_at: int,
+    synced_items: tuple[str, ...],
+    synced_prefix_sha256: str,
+    synced_local_rev: str,
+    synced_cursor_line: int,
+) -> NoteDocument:
+    """Atomically commit Feishu sync progress under the note lock after re-reading the latest body.
+
+    Prevents concurrent local saves from advancing ``synced_cursor_line`` past the file end or hiding
+    edits made while the Feishu network request was in flight.
+    """
+    clean_scope, clean_key = validate_scope_key(scope, key)
+    path = note_path(state_dir, clean_scope, clean_key)
+    with resource_lock("note", str(path)):
+        current = read_note(state_dir, clean_scope, clean_key)
+        if current.feishu is None or current.feishu.doc_token != expected_doc_token:
+            return current
+        cur_lines = len(current.markdown.splitlines())
+        if current.rev == synced_local_rev:
+            safe_cursor = min(max(0, int(synced_cursor_line)), cur_lines)
+        else:
+            cur_items = split_note_items(current.markdown)
+            cur_keys = tuple(it.key for it in cur_items)
+            synced_n = len(synced_items)
+            if synced_n > 0 and len(cur_items) >= synced_n and cur_keys[:synced_n] == synced_items:
+                # Concurrent save only appended after the synced prefix; align cursor to the synced prefix end.
+                safe_cursor = cur_items[synced_n - 1].end_line
+            else:
+                # Concurrent save modified or shortened the synced prefix; never push cursor past EOF.
+                safe_cursor = min(current.feishu.synced_cursor_line, cur_lines)
+        next_feishu = dataclasses.replace(
+            current.feishu,
+            last_revision_id=last_revision_id if last_revision_id is not None else current.feishu.last_revision_id,
+            synced_at=synced_at,
+            synced_cursor_line=safe_cursor,
+            last_local_sha256=synced_local_rev,
+            synced_items=synced_items,
+            synced_prefix_sha256=synced_prefix_sha256,
+            append_uncertain=False,
+        )
+        updated = NoteDocument(
+            scope=clean_scope,
+            key=clean_key,
+            markdown=current.markdown,
+            rev=content_rev(current.markdown),
+            updated_at=synced_at,
+            exists=True,
+            last_sent_at=current.last_sent_at,
+            item_count=current.item_count,
+            unsent_count=current.unsent_count,
+            feishu=next_feishu,
             extra_frontmatter=current.extra_frontmatter,
         )
         rendered = render_note(updated)
@@ -608,12 +1086,27 @@ def note_meta(state_dir: Path | str, scope: str, key: str) -> dict[str, Any] | N
         if cached is not None and cached[0] == stamp:
             _META_CACHE.move_to_end(cache_key)
             return _copy_meta(cached[1])
+    fallback_mtime = int(stamp[1] // 1_000_000_000) if isinstance(stamp, tuple) and len(stamp) >= 2 else 0
     try:
         raw = file_cache.read_text(path)
+        doc = _doc_from_text(clean_scope, clean_key, raw, fallback_mtime)
+    except UnicodeDecodeError as exc:
+        logger.warning("note_meta UTF-8 decode failed scope=%s key=%s err=%s", clean_scope, clean_key[:12], exc.reason)
+        try:
+            raw_bytes = path.read_bytes()
+        except OSError:
+            return None
+        doc = NoteDocument(
+            scope=clean_scope,
+            key=clean_key,
+            markdown="",
+            rev=_corrupt_rev(raw_bytes),
+            updated_at=fallback_mtime,
+            exists=True,
+            decode_error=True,
+        )
     except OSError:
         return None
-    fallback_mtime = int(stamp[1] // 1_000_000_000) if isinstance(stamp, tuple) and len(stamp) >= 2 else 0
-    doc = _doc_from_text(clean_scope, clean_key, raw, fallback_mtime)
     meta = doc.to_meta()
     with _META_LOCK:
         _META_CACHE[cache_key] = (stamp, meta)
