@@ -167,7 +167,7 @@ test('分享的记录：回答头写短名，话题带 T 号和它的颜色；�
 });
 
 test('提问气泡的字：不露 Markdown，引用缩成一行“负责人：前 40 字…”，脱敏记号不从中间截断', () => {
-  const said = ownerShareText('> 引用 Covey插件体系与多端渠道接入 负责人：\n> 刚第一批为了不再误伤同事的官方 Claude，把它改名为“Hexwire 专属 Claude Code 网关”\n\n那现在跑的 **claude** 请求会受影响吗？\n- 看 [提交](https://example.com/x)\n- `land.py` 呢');
+  const said = ownerShareText('> 引用 Covey插件体系与多端渠道接入 负责人：\n> 刚第一批为了不再误伤同事的官方 Claude，把它改名为“个人专属 Claude Code 网关”\n\n那现在跑的 **claude** 请求会受影响吗？\n- 看 [提交](https://example.com/x)\n- `land.py` 呢');
   assert.ok(said.quote.startsWith('负责人：刚第一批为了不再误伤同事的官方 Claude'), said.quote);
   assert.ok(said.quote.endsWith('…') && said.quote.length <= 40, '引用最多 40 个字，截了补省略号');
   assert.equal(said.text, '那现在跑的 claude 请求会受影响吗？\n• 看 提交\n• land.py 呢');
