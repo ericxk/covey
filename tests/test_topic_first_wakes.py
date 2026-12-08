@@ -414,16 +414,137 @@ class AskedReceiptTest(Case):
         self.assertIn("在等用户回答：扩几台", pending[0]["text"])
         self.assertEqual(project_loop.rousing(self.state, self.reload(), pending), [])
 
-    def test_with_the_triage_on_nothing_more(self):
+    def test_with_the_triage_on_a_question_held_for_the_lead_adds_nothing(self):
         first_on(self)
+        write_json(self.state / "questions" / "h1.json",
+                   {"token": "h1", "topic_id": THREAD, "chat_id": CHAT, "job_id": 43, "status": "pending",
+                    "triage": {"state": "held", "at": NOW, "deadline": NOW + 60, "project": PID}})
         with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1"}):
             self.ask(questions=[{"id": "q1", "header": "扩几台"}])
-        self.assertEqual(project_loop.unread(self.state, PID), [])
+        self.assertEqual(project_loop.unread(self.state, PID), [])  # Its ``question`` receipt tells the lead.
+
+    def test_with_the_triage_on_a_question_sent_to_the_owner_straight_is_told(self):
+        first_on(self)
+        write_json(self.state / "questions" / "o1.json",
+                   {"token": "o1", "topic_id": THREAD, "chat_id": CHAT, "job_id": 43, "status": "pending"})
+        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1"}):
+            self.ask(questions=[{"id": "q1", "header": "扩几台", "kind": "owner_asked"}])
+        pending = project_loop.unread(self.state, PID)
+        self.assertEqual([item["kind"] for item in pending], ["asked"])
+        self.assertIn("在等用户回答：扩几台", pending[0]["text"])
 
     def test_off_nothing_as_before(self):
         with mock.patch.dict(os.environ, {topic_first.SWITCH: "0"}):
             self.ask(questions=[{"id": "q1", "header": "扩几台"}])
         self.assertEqual(project_loop.unread(self.state, PID), [])
+
+
+class StaleAskTest(Loop):
+    """话题优先 with a card of the lead's own project_ask still waiting: the owner went on in a member topic instead (his word
+    there, or that topic's question put to him straight), so the card may be settled or stale. The lead is woken once a card
+    to look at it again (close it with project_ask_close or keep it); with no such card the old quiet rules hold, and the
+    same card never wakes it twice."""
+
+    CARD = "a" * 16
+
+    def setUp(self):
+        super().setUp()
+        self.autowake()
+        first_on(self)
+        self.thread(THREAD, "迁移", 41)
+
+    def lead_asks(self, token=CARD, job_id=1, status="pending", origin=project_loop.ASK_ORIGIN):
+        """The lead's turn ``job_id`` asked the owner a card ``token`` and waits for it."""
+        key = f"lead-ask-{job_id}"
+        write_job(self.state, key, topic_id=LEAD, chat_id=CHAT, job_id=job_id, message_id=key, status="waiting_user")
+        write_json(self.state / "questions" / f"{token}.json",
+                   {"token": token, "topic_id": LEAD, "chat_id": CHAT, "job_id": job_id, "job_key": key, "status": status,
+                    "origin": origin, "created_at": NOW - 600, "questions": [{"id": "scope", "header": "剩下的题按哪个范围扫"}]})
+
+    def member_runs(self):
+        write_job(self.state, "k-t41", topic_id=THREAD, chat_id=CHAT, job_id=41, message_id="om_t41", status="running")
+
+    def member_asks_owner(self, job_id=43):
+        """The member's turn ends waiting for the owner on a question of the kinds that are his (owner_asked): with the triage
+        on it goes to him straight, never held for the lead."""
+        path = self.state / f"checkpoint-{job_id}.json"
+        write_json(path, {"questions": [{"id": "q1", "header": "分析脚本改哪几处", "kind": "owner_asked"}]})
+        write_json(self.state / "questions" / f"m{job_id}.json",
+                   {"token": f"m{job_id}", "topic_id": THREAD, "chat_id": CHAT, "job_id": job_id, "status": "pending"})
+        write_job(self.state, job_key(f"om_{job_id}", job_id), topic_id=THREAD, chat_id=CHAT, job_id=job_id,
+                  message_id=f"om_{job_id}", status="waiting_user", checkpoint_path=str(path), final_text="要你定。")
+        with mock.patch.dict(os.environ, {"COVEY_PROJECT_TRIAGE": "1"}):
+            project_loop.after_runner(self.logs.append, self.state,
+                                      make_job(job_id=job_id, chat_id=CHAT, message_id=f"om_{job_id}", topic_id=THREAD))
+
+    def lead_reads(self, n):
+        """The lead's ``n``-th wake-up ran and read its receipts."""
+        message = projects.wake_id(PID, n)
+        write_job(self.state, message, topic_id=LEAD, chat_id=CHAT, job_id=100 + n, message_id=message, status="done")
+        project_lead.take_receipts(self.state, PID, message)
+
+    def test_the_owners_word_in_a_member_wakes_the_lead_once_for_its_card(self):
+        self.lead_asks()
+        self.member_runs()
+        project_loop.heard(self.state, THREAD, "假阴先统计，关键看出包比例和假阳比例")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)  # His topic is the only one at work, yet the card may be stale now.
+        self.assertEqual(self.reload()[project_loop.RECHECKED], [self.CARD])
+        self.lead_reads(1)
+        project_loop.heard(self.state, THREAD, "再补一句：全 0 题也看看")
+        self.loop.tick(NOW + 10)
+        self.member_asks_owner()
+        self.loop.tick(NOW + 15)
+        self.assertEqual(len(self.queued), 1)  # The same card: no second wake for it.
+        self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["owner_said", "asked"])
+
+    def test_a_members_question_sent_to_the_owner_straight_wakes_it_too(self):
+        self.lead_asks()
+        self.member_asks_owner()
+        self.assertEqual([item["kind"] for item in project_loop.unread(self.state, PID)], ["asked"])
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+
+    def test_a_new_card_is_looked_at_again(self):
+        self.lead_asks()
+        project_loop.heard(self.state, THREAD, "先这样")
+        self.loop.tick(NOW + 5)
+        self.lead_reads(1)
+        write_json(self.state / "questions" / f"{self.CARD}.json",
+                   {"token": self.CARD, "topic_id": LEAD, "chat_id": CHAT, "job_id": 1, "status": "cancelled",
+                    "origin": project_loop.ASK_ORIGIN})  # Closed with project_ask_close: its turn goes on.
+        write_job(self.state, "lead-ask-1", topic_id=LEAD, chat_id=CHAT, job_id=1, message_id="lead-ask-1", status="continued")
+        self.lead_asks("b" * 16, job_id=2)
+        project_loop.heard(self.state, THREAD, "这张也定了")
+        self.loop.tick(NOW + 10)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_without_a_card_waiting_the_old_quiet_holds(self):
+        for name, card in (("no card", None), ("answered", {"status": "answered"}),
+                           ("not the lead's project_ask", {"origin": ""})):
+            with self.subTest(name):
+                self.queued.clear()
+                for path in (self.state / "questions").glob("*.json"):
+                    path.unlink()
+                for item in project_loop.unread(self.state, PID):
+                    project_lead.settle_receipt(self.state, PID, item["id"], "test reset")
+                if card is not None:
+                    self.lead_asks(**card)
+                self.member_runs()
+                project_loop.heard(self.state, THREAD, "先别动 orders 表")
+                self.member_asks_owner()
+                self.loop.tick(NOW + 5)
+                self.assertEqual(self.queued, [])
+                self.assertNotIn(project_loop.RECHECKED, self.reload())
+
+    def test_the_wake_up_says_to_check_the_card_against_what_he_said(self):
+        self.lead_asks()
+        said = project_lead.add_receipt(self.state, PID, "owner_said", "用户在 T41 里说：假阴先统计", thread=THREAD)
+        pack = project_lead.state_pack(self.state, self.reload(), "lead-wake", full=False, receipts=[said])
+        self.assertIn(f"token={self.CARD}", pack)
+        self.assertIn(project_lead.RECHECK_ASKS.format(where="T41"), pack)
+        quiet = project_lead.state_pack(self.state, self.reload(), "lead-wake", full=False, receipts=[])
+        self.assertNotIn("project_ask_close 收掉（reason 写他在哪说的）", quiet)
 
 
 class RestingTest(Loop):

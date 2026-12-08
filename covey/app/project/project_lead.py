@@ -1304,12 +1304,18 @@ def digest(text) -> str:
 
 
 ASKS_SHOWN = 4  # Cards of the lead's own still waiting for the owner the state pack lists, the newest.
+# The turn's receipts say the owner went on in a member topic (his word there, its question put to him straight): what the
+# lead does with the cards above (app/project/project_loop.py rechecks wakes it for them).
+WENT_ON = ("owner_said", "asked")
+RECHECK_ASKS = ("用户没点这些卡，而是直接在 {where} 里接着说了话或回答了那边的提问（见收件箱）：逐张对照，"
+                "他在那边已经定了、或卡已经过时的，用 project_ask_close 收掉（reason 写他在哪说的）；和那边无关的留着，不要重发。")
 
 
-def asks_block(state_dir, record) -> str:
+def asks_block(state_dir, record, receipts=()) -> str:
     """The cards the lead asked with project_ask that still wait for the owner (app/project/project_end.py lead_asks: in his 等你),
     one line each with its token, when it was asked and its questions' headers: every turn, full or not, so a card he
-    settled elsewhere is closed (project_ask_close, ``CLOSE_ASK``); '' when there is none."""
+    settled elsewhere is closed (project_ask_close, ``CLOSE_ASK``); '' when there is none. When the turn's ``receipts`` say he
+    went on in a member topic instead (WENT_ON), a last line says to check each card against it (RECHECK_ASKS)."""
     from covey.app.project.project_end import lead_asks
 
     rows = lead_asks(state_dir, record)[-ASKS_SHOWN:]
@@ -1320,6 +1326,10 @@ def asks_block(state_dir, record) -> str:
         questions = [q for q in row.get("questions") or () if isinstance(q, dict)]
         heads = "；".join(cut(str(q.get("header") or q.get("question") or ""), 24) for q in questions[:4])
         lines.append(f"- token={row.get('token')} · {stamp(row.get('created_at'))} 问的 {len(questions)} 题：{heads}")
+    went = list(dict.fromkeys(item.get("label") or topic_label(state_dir, item["thread"]) or "成员话题" for item in receipts
+                              if item.get("kind") in WENT_ON and item.get("thread")))
+    if went:
+        lines.append(RECHECK_ASKS.format(where="、".join(went)))
     return "\n".join(lines)
 
 
@@ -1451,7 +1461,7 @@ def state_pack(state_dir, record, key, *, full, receipts=None, since=None, sent=
     held = pack_block(state_dir, record)  # COVEY_PROJECT_TRIAGE=1: the questions held for the lead, else nothing.
     if held:
         out.append(held)
-    asked = asks_block(state_dir, record)
+    asked = asks_block(state_dir, record, receipts)
     if asked:
         out.append(asked)
     handovers = handovers_block(state_dir, record)

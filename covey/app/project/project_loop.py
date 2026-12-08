@@ -68,11 +68,14 @@ when something happened since it last looked, and the mechanical checks that sto
 
 - With 话题优先 on (core/topic_first.py, docs/projects.md 回看和叫醒) the lead is woken less: a topic taken in or let go
   (``joined``, ``left``) wakes nobody; the owner's word in a member topic (``owner_said``) wakes it only while another line
-  has a turn queued or running (``rousing``); a member's turn that ended done waits up to GATHER_SECONDS for the other lines
-  still at work (``gathering``, 协作 or not); a failure, a stop, a stall, a question, a start or his choice wakes at once. A
-  member's turn whose automatic retry is to come (app/turns/auto_retry.py) writes no ``thread_end``: the retry's end does, and one
-  whose retry will not come gets it then (``RETRY_HELD``, ``held_ends``); a revisit look that found nothing new
-  (app/panels/revisits.py quiet_turn) writes none.
+  has a turn queued or running (``rousing``); a member's turn that ended waiting for the owner on questions none of which was
+  held for the lead (``held_for_lead``) leaves a quiet ``asked``. While a card of the lead's own project_ask still waits, his
+  word in a member topic and such an ``asked`` wake it all the same, once a card (``rechecks``, RECHECKED): he may have
+  settled the card where he went on talking, and the lead closes it (project_ask_close) or keeps it. A member's turn that
+  ended done waits up to GATHER_SECONDS for the other lines still at work (``gathering``, 协作 or not); a failure, a stop, a
+  stall, a question, a start or his choice wakes at once. A member's turn whose automatic retry is to come
+  (app/turns/auto_retry.py) writes no ``thread_end``: the retry's end does, and one whose retry will not come gets it then
+  (``RETRY_HELD``, ``held_ends``); a revisit look that found nothing new (app/panels/revisits.py quiet_turn) writes none.
 
 Rules 1 and 5 (AGENTS.md): records are written under their own lock, nothing is sent to Feishu from under it, and the only
 reply that goes out is the saved, authorized one."""
@@ -89,7 +92,7 @@ from pathlib import Path
 from covey.app import butler_harness
 from covey.app.panels import revisits
 from covey.app.turns import auto_retry
-from covey.app.project import lead_harness, project_context, project_lead, triage as triage_flow
+from covey.app.project import lead_harness, project_context, project_end, project_lead, triage as triage_flow
 from covey.app.artifacts import write_result_file
 from covey.core import (avatars, board_read, collab, collab_records, failure, project_checklist, projects, quota_hold, topic_first, triage,
                         turn_source, waiting)
@@ -157,7 +160,12 @@ OWN_WAKES = ("start", "owner_choice", "member_ask")  # The owner's own doing: wa
 RETRY_COMING = ("pending", "submitting")  # app/turns/auto_retry.py AUTO_RETRY_TRANSITIONS: the retry has not been queued yet.
 # 话题优先 (core/topic_first.py): how the lead is woken less.
 QUIET_KINDS = ("joined", "left", "asked")  # Receipts that wake nobody: the lead's next wake-up reads them.
-ASKED_TITLES = 4  # Questions an ``asked`` receipt names (话题优先 with 专项的问题分流 off: ``asked_receipt``).
+ASKED_TITLES = 4  # Questions an ``asked`` receipt names (话题优先, a question that went to the owner straight: ``asked_receipt``).
+# The owner went on in a member topic (his word there, its question put to him straight) while a card of the lead's own
+# project_ask still waits: these wake the lead once a card to look at it again (``rechecks``).
+RECHECK_KINDS = ("owner_said", "asked")
+RECHECKED = "asks_rechecked"  # The record's [token]: the cards a wake-up was already queued to look at again, newest last.
+RECHECKED_KEPT = 20
 GATHER_SECONDS = 120  # A member's turn that ended done waits this long at most for the other lines at work (``gathering``).
 RETRY_AHEAD = (*RETRY_COMING, "queued")  # A member's failed turn whose retry is to come or is out: its thread_end waits.
 RETRY_HELD = "retry_held"  # The record's [{key, topic, at}]: the member turns whose thread_end waits for their retry.
@@ -1163,8 +1171,9 @@ def after_runner(log, state_dir, job) -> None:
             first = count_tokens(state_dir, found.id, key, record_tokens(record), also=guard)
             if first and ended and (held or quiet):
                 log(f"project receipt held job=#{record.get('job_id')}: " + ("its retry is to come" if held else "a quiet look"))
-            elif first and is_member and status == "waiting_user" and topic_first.enabled() and not triage.enabled():
-                asked_receipt(state_dir, found.id, topic, record)  # 话题优先: the lead knows what the owner was asked; wakes no one.
+            elif (first and is_member and status == "waiting_user" and topic_first.enabled()
+                  and not held_for_lead(state_dir, topic, record.get("job_id"))):
+                asked_receipt(state_dir, found.id, topic, record)  # 话题优先: the lead knows what the owner was asked.
             if first and is_member:
                 project_context.turn_to_library(state_dir, found.id, topic, record, log)  # COVEY_PROJECT_MEMORY=1: its artifacts and delivery.
         if not is_lead and status in RECEIPT_ENDS and not held and not quiet:
@@ -1258,10 +1267,21 @@ def end_receipt(state_dir, project_id, topic, key, record, whole) -> dict:
                                     receipt_id=end_receipt_id(key), job=key)
 
 
+def held_for_lead(state_dir, topic, job_id) -> bool:
+    """With 专项的问题分流 on, whether a question of ``topic``'s turn ``job_id`` was held for the lead (core/triage.py ``of``:
+    held, then answered by it or handed on): its ``question`` receipt told the lead already. One the owner's by its kind, or
+    asked while the lead was busy, went to him straight and was not; with the triage off none is."""
+    if not triage.enabled():
+        return False
+    return any(True for _ in directory_store(Path(state_dir) / "questions").query(
+        topic_id=topic, where=lambda row: str(row.get("job_id")) == str(job_id) and bool(triage.of(row))))
+
+
 def asked_receipt(state_dir, project_id, topic, record) -> dict:
-    """话题优先 with 专项的问题分流 off (core/triage.py enabled): the member turn ``record`` ended waiting for the owner's answer,
-    its question cards went to the owner straight; an ``asked`` receipt (QUIET_KINDS: it wakes no one) tells the lead what was
-    asked, "T12 的任务 #41 在等用户回答：<the questions' titles>", for its next wake-up to weigh against the other lines."""
+    """话题优先: the member turn ``record`` ended waiting for the owner's answer, its question cards went to the owner
+    straight (none held for the lead, ``held_for_lead``); an ``asked`` receipt tells the lead what was asked, "T12 的任务 #41
+    在等用户回答：<the questions' titles>", for its next wake-up to weigh against the other lines. It wakes no one
+    (QUIET_KINDS) unless a card of the lead's own project_ask still waits (``rechecks``)."""
     checkpoint = str(record.get("checkpoint_path") or "")
     found = read_checkpoint(Path(checkpoint)) if checkpoint else {}
     asked = found.get("questions") if isinstance(found, dict) else None
@@ -1581,7 +1601,8 @@ class ProjectLoop:
         pending = unread(state, pid)
         if pending:
             fewer = topic_first.enabled()
-            waking = rousing(state, record, pending) if fewer else pending
+            asks = rechecks(state, record, pending) if fewer else []
+            waking = rousing(state, record, pending, asks) if fewer else pending
             due = bool(waking) and autowake_due(waking)
             if due and (settling(waking, now) or fewer and gathering(state, record, waking, now)):
                 return  # More may come in a moment (members ending together, questions held together): one turn reads them all.
@@ -1594,7 +1615,7 @@ class ProjectLoop:
                         for item in pending):
                     return
                 reason = hold(record, now)
-                return self.pause(record, reason, now) if reason else self.wake(record, now, pending)
+                return self.pause(record, reason, now) if reason else self.wake(record, now, pending, asks)
             if not due:
                 # Without COVEY_PROJECT_AUTOWAKE=1 these wake no one: the lead reads them in its next turn, which the owner
                 # starts. Nothing else moving, the project rests and folds away after the idle days as one with nothing to
@@ -1738,9 +1759,10 @@ class ProjectLoop:
             self.runtime.log(f"project wake held project={pid[:8]} why={why} until={time.strftime('%H:%M:%S', time.localtime(until))}")
         return True
 
-    def wake(self, record, now, pending=()) -> None:
+    def wake(self, record, now, pending=(), asks=()) -> None:
         """One wake-up turn queued (its number counted first: a lost one is looked for again, never doubled); ``pending``,
-        the receipts it is for, may carry the owner's message (``started_by``)."""
+        the receipts it is for, may carry the owner's message (``started_by``). ``asks``: the lead's cards it is to look at
+        again (``rechecks``), noted in RECHECKED once it is queued so that they wake it no more."""
         pid, mine, prev_last = record["id"], [], []
         if self.behind():
             return
@@ -1763,7 +1785,12 @@ class ProjectLoop:
             error = f" error={type(exc).__name__}"
         if queued:
             self.enqueue_waits.pop(pid, None)
-            self.runtime.log(f"project woken project={pid[:8]} message={message}")
+            if asks:
+                def checked(data):
+                    seen = [token for token in data.get(RECHECKED) or () if token not in asks]
+                    data[RECHECKED] = (seen + list(asks))[-RECHECKED_KEPT:]
+                projects.update(self.env.state_dir, pid, checked, stamp=False)
+            self.runtime.log(f"project woken project={pid[:8]} message={message}" + (f" asks={len(asks)}" if asks else ""))
         else:
             last_before = prev_last[0] if prev_last else 0.0
 
@@ -1895,13 +1922,31 @@ def others_running(state_dir, record, besides) -> bool:
                if isinstance(topic, str) and topic not in besides for job in jobs_of(state_dir, topic))
 
 
-def rousing(state_dir, record, pending) -> list:
+def rousing(state_dir, record, pending, asks=()) -> list:
     """话题优先: the receipts of ``pending`` that may wake the lead. A topic taken in or let go (QUIET_KINDS) wakes nobody: the
     lead's next wake-up reads it. The owner's word in a member topic (``owner_said``) wakes it only while another line of
     the project has a turn queued or running (``others_running``: his word may change what that line does); with his topic
-    the only one at work, that topic's end wakes the lead, which reads his word with it."""
-    return [item for item in pending if item.get("kind") not in QUIET_KINDS and not (
-        item.get("kind") == "owner_said" and not others_running(state_dir, record, {str(item.get("thread") or "")}))]
+    the only one at work, that topic's end wakes the lead, which reads his word with it. ``asks``: the lead's cards to look
+    at again (``rechecks``); while there is one, his word and a member's question put to him (RECHECK_KINDS) wake it."""
+    def wakes(item):
+        kind = item.get("kind")
+        if asks and kind in RECHECK_KINDS:
+            return True
+        return kind not in QUIET_KINDS and not (
+            kind == "owner_said" and not others_running(state_dir, record, {str(item.get("thread") or "")}))
+    return [item for item in pending if wakes(item)]
+
+
+def rechecks(state_dir, record, pending) -> list:
+    """话题优先: the tokens of the lead's own project_ask cards still waiting for the owner (app/project/project_end.py
+    lead_asks) that no wake-up was queued to look at again (RECHECKED), when ``pending`` has the owner's word in a member topic
+    or a member's question put to him (RECHECK_KINDS); else []. He may have settled such a card where he went on talking, and
+    it would wait in his 等你 until some member's end woke the lead: it is woken once a card to close it (project_ask_close) or
+    keep it, never twice for the same card."""
+    if not any(item.get("kind") in RECHECK_KINDS for item in pending):
+        return []
+    seen = set(record.get(RECHECKED) or ())
+    return [str(row["token"]) for row in project_end.lead_asks(state_dir, record) if row.get("token") and row["token"] not in seen]
 
 
 def receipt_status(state_dir, item) -> str:
