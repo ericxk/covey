@@ -8,6 +8,7 @@ import postcss from 'postcss';
 import * as FP from '../client/src/data/feedPage.ts';
 import * as R from '../client/src/cv/room.ts';
 import * as WT from '../client/src/cv/workTabs.ts';
+import * as HF from '../client/src/cv/headFold.ts';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src');
 const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
@@ -579,3 +580,58 @@ test('桌面侧栏与专项一览结构守卫（方案 B）：管家置顶于对
   assert.match(projPage, /pref\('projects\.old', '1'\)/u, '/projects 全部视图默认展开历史专项区');
   assert.match(projPage, /st\.closed \|\| st\.ownerStopped \|\| now - x\.last > QUIET_DAYS \* 86400/u, '/projects 历史专项分类须覆盖已停止状态');
 });
+
+test('话题页头按话题主区实际宽度收拢：主区自带容器与横向裁切，次要操作按序分档收进「⋯」，T 号、标题、状态、笔记钮与主按钮一直在', () => {
+  const root = postcss.parse(read('cv/desktop-v3.css'));
+  const top = new Map();
+  root.walkRules((r) => {
+    if (r.parent?.type === 'atrule' && r.parent.name === 'layer') top.set(r.selector, Object.fromEntries(r.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value])));
+  });
+  // 1. 开笔记栏拉宽时 .main 不变、话题主区变窄：容器挂在话题主区上，横向裁切兜底，页头盖不到右边的笔记栏
+  const center = top.get('.cv:not(.m) .a-topic > .a-center');
+  assert.equal(center?.container, 'topic-main / inline-size');
+  assert.equal(center?.['overflow-x'], 'clip');
+  assert.equal(center?.['min-width'], '0');
+  const hd = top.get('.cv:not(.m) .hd');
+  assert.equal(hd?.['overflow-x'], 'clip', '所有电脑页头都只在自己的框里截掉，不横着画到旁边的栏');
+  assert.equal(hd?.['min-width'], '0');
+  assert.equal(top.get('.cv:not(.m) .a-topic .a-hmeta')?.flex, 'none', '右侧操作整组不被压缩，挤压只落在标题上');
+
+  // 2. 次要操作的分档：只按话题主区（topic-main）量，先收的阈值更大，和 headFold.ts 的顺序一致
+  const at = new Map();
+  const hidden = [];
+  root.walkAtRules('container', (a) => {
+    a.walkRules((r) => {
+      if (!/\.a-topic/u.test(r.selector)) return;
+      assert.match(a.params, /^topic-main /u, `话题页头的容器查询必须点名 topic-main：${a.params}`);
+      if (!r.nodes.some((d) => d.prop === 'display' && d.value === 'none')) return;
+      hidden.push(r.selector);
+      const fold = /\[data-fold="(\w+)"\]/u.exec(r.selector)?.[1];
+      const px = /max-width: (\d+)px/u.exec(a.params)?.[1];
+      if (fold) at.set(fold, Number(px));
+    });
+  });
+  assert.deepEqual([...at.keys()].sort(), [...HF.HEAD_FOLDS].sort());
+  const widths = HF.HEAD_FOLDS.map((k) => at.get(k));
+  for (let i = 1; i < widths.length; i += 1) assert.ok(widths[i] < widths[i - 1], `${HF.HEAD_FOLDS[i]} 应比 ${HF.HEAD_FOLDS[i - 1]} 更晚收起`);
+  assert.ok(hidden.some((s) => s.endsWith('.a-hround')), '窄时状态省掉“第 N 轮”');
+  assert.ok(hidden.some((s) => s.endsWith('.nr-open-tx')), '更窄时笔记钮只留图标和角标');
+  for (const keep of ['.a-hact', '.nr-open-btn', '.a-hmore', '.a-tbadge', 'h1', '.pill', '.a-hmeta']) {
+    assert.ok(!hidden.some((s) => s.endsWith(keep)), `${keep} 任何宽度都不能藏`);
+  }
+
+  // 3. 接线：每个次要操作带 data-fold，「⋯」接在页头里，笔记钮只剩图标时仍有可读的名字
+  const page = read('cv/TopicPage.tsx');
+  for (const k of HF.HEAD_FOLDS) assert.match(page, new RegExp(`data-fold="${k}"`, 'u'));
+  assert.match(page, /<TopicHeadMore\b/u);
+  assert.match(page, /className="a-hround"/u);
+  assert.match(page, /className="nr-open-tx"/u);
+  assert.match(page, /aria-label=\{noteUnsentCount > 0 \? `精读笔记（\$\{noteUnsentCount\} 条待发）` : '精读笔记'\}/u);
+
+  // 4. 「⋯」只列此刻没画出来的那几颗：读 data-fold 元素有没有盒子，不认识的键不收
+  const el = (fold, shown) => ({ dataset: { fold }, getClientRects: () => (shown ? [{}] : []) });
+  const box = { querySelectorAll: () => [el('chat', false), el('proj', false), el('pin', true), el('sess', true), el('drawer', false), el('other', false)] };
+  assert.deepEqual([...HF.foldedIn(box)].sort(), ['chat', 'drawer', 'proj']);
+  assert.equal(HF.foldedIn(null).size, 0);
+});
+

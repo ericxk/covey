@@ -298,6 +298,9 @@
     box-shadow: none;
     gap: var(--sp-3);
     align-items: center;
+    /* 所有电脑页头的兜底：内容再挤也只在页头自己的框里截掉，不横着画到旁边的栏或分屏窗格上 */
+    min-width: 0;
+    overflow-x: clip;
   }
 
   .cv:not(.m) .hd .ttl {
@@ -311,13 +314,29 @@
     align-items: center;
   }
 
+  /* ---------------- 话题页头：按话题主区的实际宽度分档收拢 ----------------
+   * 打开笔记栏并拉宽时外层 .main 宽度不变、话题主区 .a-center 变窄，所以容器挂在 .a-center 上（不用外层的 main），
+   * 横向 clip 兜底：页头的 z-index 再高也画不出主区，盖不到右边的笔记栏。
+   * 次要操作按宽度一颗颗藏起来（先在飞书打开，再在专项里看、置顶、上下文用量、进度与产物），藏起来的由页头「⋯」（TopicHeadMore.tsx）列出；
+   * 再窄时状态只留状态词、笔记钮只留图标和角标；T 号、标题、状态、笔记钮、「⋯」和主按钮（去回答、检查并继续）一直在。
+   * 分档按 4 位 T 号、“等你 · 第 20 轮”、两位数笔记角标、进度 3/7 全都有的最宽情形量的，保证标题至少还有约 120px（最窄档约 5 个字）。 */
+  .cv:not(.m) .a-topic > .a-center {
+    min-width: 0;
+    overflow-x: clip;
+    container: topic-main / inline-size;
+  }
+
   .cv:not(.m) .a-topic .hd .ttl {
     flex: 1 1 auto;
-    min-width: 140px;
+    min-width: 0;
+  }
+
+  .cv:not(.m) .a-topic .hd .l1 {
+    min-width: 0;
   }
 
   .cv:not(.m) .a-topic .hd .sp {
-    flex: 0 0 0;
+    display: none;
   }
 
   .cv:not(.m) .a-topic .hd .l1 .a-heta {
@@ -327,9 +346,145 @@
     font-variant-numeric: tabular-nums;
   }
 
-  @container (max-width: 820px) {
+  /* 右侧操作整组不被压缩：放不下的由下面的分档收走，挤压只落在标题上 */
+  .cv:not(.m) .a-topic .a-hmeta {
+    flex: none;
+    gap: var(--sp-2);
+  }
+
+  .cv:not(.m) .a-topic .a-hmeta > * {
+    flex: none;
+  }
+
+  .cv:not(.m) .a-topic .a-hmeta > .a-hmeta-tx {
+    display: none;
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .cv:not(.m) .a-topic .a-hfold {
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .cv:not(.m) .a-topic .a-hmeta .a-hact {
+    margin-left: var(--sp-1);
+  }
+
+  .cv:not(.m) .a-topic .a-hmore {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+    color: var(--ink-3);
+  }
+
+  .cv:not(.m) .a-topic .a-hmore svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .cv:not(.m) .a-topic .a-hmore:hover,
+  .cv:not(.m) .a-topic .a-hmore.on {
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .a-hmore-head {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 6px 10px 4px;
+    min-width: 0;
+  }
+
+  .cv:not(.m) .a-hmore-head b {
+    font-size: 13px;
+    font-weight: var(--fw-semibold);
+    color: var(--ink);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .cv:not(.m) .a-hmore-head span {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  @container topic-main (min-width: 1440px) {
+    .cv:not(.m) .a-topic .a-hmeta > .a-hmeta-tx {
+      display: block;
+    }
+  }
+
+  @container topic-main (max-width: 1139px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="chat"] {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 1049px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="proj"] {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 939px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="pin"] {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 859px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="sess"] {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 819px) {
     .cv:not(.m) .a-topic .hd .l1 .a-heta {
       display: none;
+    }
+  }
+
+  @container topic-main (max-width: 759px) {
+    .cv:not(.m) .a-topic .a-hmeta > [data-fold="drawer"] {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 599px) {
+    .cv:not(.m) .a-topic .hd .l1 .a-hround {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 519px) {
+    .cv:not(.m) .a-topic .a-hmeta .nr-open-tx {
+      display: none;
+    }
+  }
+
+  @container topic-main (max-width: 439px) {
+    .cv:not(.m) .a-topic .hd {
+      padding: 0 var(--sp-3);
+      gap: var(--sp-2);
+    }
+
+    .cv:not(.m) .a-topic .hd .l1,
+    .cv:not(.m) .a-topic .a-hmeta {
+      gap: 6px;
+    }
+
+    .cv:not(.m) .a-topic .hd .l1 .pill svg,
+    .cv:not(.m) .a-topic .a-hmeta .nr-open-dot {
+      display: none;
+    }
+
+    .cv:not(.m) .a-topic .a-hmeta .nr-open-btn,
+    .cv:not(.m) .a-topic .a-hmeta .a-hact {
+      padding: 0 var(--sp-2);
     }
   }
 

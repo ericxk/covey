@@ -26,7 +26,7 @@ const PILL_ICON: Partial<Record<ToneKey, React.FC<{ className?: string }>>> = {
   waiting: Clock, stopped: AlertTriangle, stuck: AlertTriangle, result: CheckCircle2, running: Loader2, done: Check,
 };
 /** 状态胶囊 state_pill：图标加状态词，状态色 12% 底 */
-export const Pill: React.FC<{ tone: ToneKey; text?: string; big?: boolean }> = ({ tone, text, big }) => {
+export const Pill: React.FC<{ tone: ToneKey; text?: React.ReactNode; big?: boolean }> = ({ tone, text, big }) => {
   const Icon = PILL_ICON[tone];
   return (
     <span className={`pill tone-${tone}${big ? ' big' : ''}`}>

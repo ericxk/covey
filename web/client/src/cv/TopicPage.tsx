@@ -57,6 +57,7 @@ import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
 import { NoteRail } from './NoteRail';
+import { TopicHeadMore } from './TopicHeadMore';
 import { NoteSheet } from './NoteSheet';
 import { jumpToNoteAnchor } from './noteAnchorJump';
 import type { NoteExcerptRequest } from './noteExcerptCtx';
@@ -145,7 +146,8 @@ const TopicHead: React.FC<{
     qKeys,
   });
   const word: string = toneWord(tn);
-  const stateText: string = t.round ? `${word} · 第 ${t.round} 轮` : word;
+  // 电脑上“第 N 轮”单独包一层：话题主区窄的时候样式表把它藏掉，只留状态词
+  const stateText: React.ReactNode = t.round ? <>{word}<span className="a-hround"> · 第 {t.round} 轮</span></> : word;
   const headEta = liveEtaDisplay(t.progress, { live: snapLive, running: tn === 'running' });
   const started: string = t.started_at ? `${shortTime(t.started_at).split(' ')[0]} 起` : '';
   const place: string = repoLabel(t.repos) || (launch && !isRepoMode(launch) ? workspace : '');
@@ -223,32 +225,48 @@ const TopicHead: React.FC<{
         badge={desktop ? badgeEl : undefined}
         right={
           desktop ? (
-            <span className="a-hmeta" title={meta || undefined}>
-              <span>{meta}</span>
+            // 次要操作带 data-fold：话题主区变窄时 desktop-v3.css 按宽度把它们一颗颗藏起来，收进「⋯」（TopicHeadMore）
+            <span className="a-hmeta">
+              <span className="a-hmeta-tx" title={meta || undefined}>{meta}</span>
               {t.project_key ? (
-                <Link className="btn sm" to={`/projects/${encodeURIComponent(t.project_key)}`}>
+                <Link className="btn sm" data-fold="proj" to={`/projects/${encodeURIComponent(t.project_key)}`}>
                   <Share2 /> 在专项里看
                 </Link>
               ) : null}
-              {t.chat?.open_url ? <a className="btn sm" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
-              {pin}
-              <SessionChip topic={t} />
-              <button type="button" className="btn sm tdr-btn" onClick={onOpenDrawer} data-testid="topic-drawer-open">
+              {t.chat?.open_url ? <a className="btn sm" data-fold="chat" href={t.chat.open_url} target="_blank" rel="noreferrer">在飞书打开</a> : null}
+              {pin ? <span className="a-hfold" data-fold="pin">{pin}</span> : null}
+              {t.session ? (
+                <span className="a-hfold" data-fold="sess">
+                  <SessionChip topic={t} />
+                </span>
+              ) : null}
+              <button type="button" className="btn sm tdr-btn" data-fold="drawer" onClick={onOpenDrawer} data-testid="topic-drawer-open">
                 <PanelRight aria-hidden="true" />
                 <span>进度与产物</span>
                 {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
               </button>
+              <TopicHeadMore
+                t={t}
+                title={mobileTitle}
+                meta={meta}
+                drawerCount={drawerCount}
+                canPin={tFlags.pin}
+                canCopyLink={tFlags.copyLink}
+                onOpenDrawer={onOpenDrawer}
+                onInvite={t.kind === 'topic' && topicAllows(t, 'say') ? onInvite : undefined}
+              />
               {noteSupported ? (
                 <button
                   type="button"
                   className={`btn sm nr-open-btn${noteOpen ? ' is-on' : ''}`}
                   onClick={onToggleNote}
                   aria-pressed={noteOpen}
+                  aria-label={noteUnsentCount > 0 ? `精读笔记（${noteUnsentCount} 条待发）` : '精读笔记'}
                   data-testid="topic-note-open"
                   title={noteFeishuLinked ? '旁栏精读笔记（已关联飞书文档）' : '打开旁栏精读笔记'}
                 >
                   <NotebookPen strokeWidth={1.6} aria-hidden="true" />
-                  <span>笔记</span>
+                  <span className="nr-open-tx">笔记</span>
                   {noteUnsentCount > 0 ? <span className="nr-open-n short">{noteUnsentCount}</span> : null}
                   {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
                 </button>
