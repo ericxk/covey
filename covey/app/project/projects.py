@@ -370,9 +370,9 @@ class Projects:
         if (chosen["harness_id"], chosen["model"]) != (root.get("harness_id"), root.get("model")):
             data.pop("work_mode", None)  # The butler's model's own mode, if any: not the lead's model's.
         data.update(harness_id=chosen["harness_id"], model=chosen["model"], effort=chosen["effort"])
-        butler_now = butler_harness.current(state, self.env.topics.apps) if chosen["source"] == "call" else {}
+        butler_now = butler_harness.configured(state, self.env.topics.apps) if chosen["source"] == "call" else {}
         if butler_now:
-            data[projects.LEAD_OWN] = butler_now  # Its own until the butler's setting changes (app/project/lead_harness.py follow).
+            data[projects.LEAD_OWN] = butler_now  # Its own until the butler's configured primary changes.
         name = source.get("workspace_name") or origin.get("workspace") or root.get("workspace_name") or ""
         workdir = source.get("workdir") or origin.get("workdir") or root.get("workdir") or ""
         if devices.is_device_value(workdir):

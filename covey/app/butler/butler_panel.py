@@ -431,9 +431,12 @@ class ButlerPanel:
             if changes:
                 try:
                     butler_settings.update(ctx.state_dir, **changes)
-                    if value['kind'] in (HARNESS, PROVIDER, MODEL, EFFORT):
+                    if value['kind'] in (HARNESS, PROVIDER, MODEL, EFFORT,
+                                         BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
                         scheduler_failover.clear_if_primary_changed(
-                            ctx.state_dir, butler_harness.configured(ctx.state_dir, self.topics.apps),
+                            ctx.state_dir,
+                            butler_harness.configured(ctx.state_dir, self.topics.apps),
+                            backup=butler_harness.backup_configured(ctx.state_dir, self.topics.apps),
                         )
                     notice = saved_notice(value['kind'])
                 except Unreadable as exc:  # Nothing written: the settings as they were, not reset (W1-F).

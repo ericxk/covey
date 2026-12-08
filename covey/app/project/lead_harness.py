@@ -121,7 +121,7 @@ def rewrite(path, change) -> bool:
     return True
 
 
-def same_harness(data, butler) -> bool:
+def same_harness(data, butler, failover: bool = False) -> bool:
     """``data`` (a lead's topic.json) given the butler's model and budget while it is on the butler's Harness still; the old
     model's own work mode, if any, goes with it, as does a choice of its own (``OWN``). Whether it applies."""
     if data.get("harness_id") != butler["harness"]:
@@ -130,6 +130,8 @@ def same_harness(data, butler) -> bool:
         data.pop("work_mode", None)
     data.update(model=butler["model"], effort=butler["effort"])
     data.pop(OWN, None)
+    if not failover:
+        data.pop("failover_active", None)
     return True
 
 
@@ -150,15 +152,19 @@ def follow(topics, state_dir, record) -> str:
     if not data.get("harness_id") or not isinstance(data.get("project"), dict):
         return ""  # Not bound yet (app/project/projects.py step_lead writes it).
     primary = butler_harness.configured(state, topics.apps)
-    butler = butler_harness.current(state, topics.apps)
-    if not butler or not runs_lead(topics.apps.get(butler["harness"])) or keeps_own(data, primary or butler):
+    eff = butler_harness.effective(state, topics.apps)
+    butler = {"harness": eff["harness"], "model": eff["model"], "effort": eff["effort"]} if eff else {}
+    in_failover = bool(eff.get("backup"))
+    if (not butler or not runs_lead(topics.apps.get(butler["harness"]))
+            or keeps_own(data, primary or butler)
+            or (in_failover and isinstance(data.get(OWN), dict))):
         return ""
     if triple(data) == triple(butler):
         if OWN in data:  # Given its own once, and the butler's caught up with it since: it follows from now on.
             rewrite(path, lambda fresh: fresh.pop(OWN, None) or True)
         return ""
     if data["harness_id"] == butler["harness"]:
-        if not rewrite(path, lambda fresh: same_harness(fresh, butler)):
+        if not rewrite(path, lambda fresh: same_harness(fresh, butler, failover=in_failover)):
             return ""
         topics.runtime.log(f"project lead follows butler project={str(record.get('id'))[:8]} model={butler['model'] or '-'}")
         return "model"

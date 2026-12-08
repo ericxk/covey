@@ -434,6 +434,36 @@ class ByteFuseTransientRetryTest(unittest.TestCase):
             self.assertEqual(file_cache.read_object_cached(target)["v"], 1)
         self.assertEqual(slept.call_count, 1)
 
+    def test_read_object_cached_pairs_bytes_and_stamp_atomically_under_concurrent_refresh(self):
+        target = self.root / "race.json"
+        cstate.write_json(target, {"v": 1})
+        cache = file_cache.enable("test-atomic-json-cache")
+        orig_read = file_cache._read_with_stamp
+        fired = []
+
+        def read_then_concurrent_update(p, retry_enoent=False):
+            data, stamp = orig_read(p, retry_enoent=retry_enoent)
+            if str(p) == str(target) and not fired:
+                fired.append(1)
+                tmp = self.root / ".race.tmp"
+                tmp.write_text(json.dumps({"v": 2}), encoding="utf-8")
+                os.replace(tmp, target)
+            return data, stamp
+
+        try:
+            with mock.patch.object(file_cache, "_read_with_stamp", side_effect=read_then_concurrent_update):
+                with file_cache.reading():
+                    first = file_cache.read_object_cached(target)
+            self.assertEqual(first, {"v": 1})
+            # Refresh cache entry to v2; subsequent cached read MUST return v2, never poisoned v1.
+            with cache.lock:
+                entry = cache.entries.get(str(target))
+            cache._look(str(target), entry)
+            with file_cache.reading():
+                self.assertEqual(file_cache.read_object_cached(target), {"v": 2})
+        finally:
+            file_cache.disable()
+
 
 class CheckpointSkipCacheTest(unittest.TestCase):
     def setUp(self):
@@ -616,6 +646,44 @@ class WebSyncSettingsLogNoiseTest(unittest.TestCase):
                 sync.settings_items("oc_dm", 300.0 + i, full=True)
         build_err_logs = [line for line in logs if "web settings not built" in line]
         self.assertEqual(len(build_err_logs), 2, f"expected rate-limited build logs, got {len(build_err_logs)}")
+
+
+class CheckpointTornReadSkipTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(cp_mod.reset_skip_cache)
+        self.root = Path(self.tmp.name)
+
+    def test_torn_inplace_checkpoint_read_never_poisons_skip_cache_for_completed_file(self):
+        target = self.root / "checkpoint.json"
+        valid = json.dumps({"phase": "ask", "requires_user": True, "question": "选 A 还是 B？"}, ensure_ascii=False)
+        torn = valid[:17]
+        target.write_text(torn, encoding="utf-8")
+
+        real_fdopen = os.fdopen
+        fired = []
+
+        def raced_fdopen(fd, *args, **kwargs):
+            handle = real_fdopen(fd, *args, **kwargs)
+            real_read = handle.read
+
+            def read_then_writer_finishes(*rargs, **rkwargs):
+                data = real_read(*rargs, **rkwargs)
+                if not fired:
+                    fired.append(1)
+                    with open(target, "w", encoding="utf-8") as writer:
+                        writer.write(valid)
+                return data
+
+            handle.read = read_then_writer_finishes
+            return handle
+
+        with mock.patch.object(os, "fdopen", side_effect=raced_fdopen):
+            self.assertEqual(cp_mod.read_checkpoint(target), {})
+        loaded = cp_mod.read_checkpoint(target)
+        self.assertEqual(loaded.get("requires_user"), True)
+        self.assertEqual(loaded.get("question"), "选 A 还是 B？")
 
 
 if __name__ == "__main__":

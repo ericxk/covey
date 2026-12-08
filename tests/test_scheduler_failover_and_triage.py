@@ -112,6 +112,11 @@ class LimitResetAndCooldownTests(unittest.TestCase):
         self.assertTrue(limit_reset.is_session_unresumable("No conversation found with session ID: 1234"))
         self.assertTrue(limit_reset.is_session_unresumable("Error: Session not found for resume"))
         self.assertFalse(limit_reset.is_session_unresumable("HTTP 500 internal server error"))
+        # Auth/login session errors and AGY transient model-map misses must never seal native sessions.
+        self.assertFalse(limit_reset.is_session_unresumable("Error: Your session has expired, please sign in again"))
+        self.assertFalse(limit_reset.is_session_unresumable("Invalid session token"))
+        self.assertFalse(limit_reset.is_session_unresumable("HTTP 401: invalid session"))
+        self.assertFalse(limit_reset.is_session_unresumable("unknown model key MODEL_PLACEHOLDER_M535: model not found"))
 
 
 class MultiSubpoolAndFailoverDecisionTests(unittest.TestCase):
@@ -220,6 +225,62 @@ class MultiSubpoolAndFailoverDecisionTests(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(why, "same_pool_backup")
 
+        # Claude own-login Opus -> Opus is refused as same pool, whereas Opus -> Sonnet is allowed.
+        opus_rec = {"backend": "claude", "model": "claude-opus-4-6", "failure_code": "quota_exhausted"}
+        ok_same, why_same = core_failover.should_failover(
+            self.state, "claude", "claude-opus-4-6", opus_rec,
+            {"harness": "claude", "model": "claude-opus-4-6", "effort": "medium"},
+        )
+        self.assertEqual((ok_same, why_same), (False, "same_pool_backup"))
+        ok_sonnet, why_sonnet = core_failover.should_failover(
+            self.state, "claude", "claude-opus-4-6", opus_rec,
+            {"harness": "claude", "model": "claude-sonnet-4-6", "effort": "high"},
+        )
+        self.assertEqual((ok_sonnet, why_sonnet), (True, "quota_exhausted"))
+
+    def test_plugin_pools_sibling_models_and_pooled_healthy_accounts(self):
+        now = 1_795_600_000.0
+        # Real parse_plugin_payload multi-pool snapshot stores subpools on top-level `pools`.
+        plugin_snap = quota.parse_plugin_payload({"pools": [
+            {"id": "opus", "label": "opus", "windows": [{"used": 1.0, "resets_at": now + 3600}]},
+            {"id": "sonnet", "label": "sonnet", "windows": [{"used": 0.1}]},
+        ]}, now=now)
+        sub_opus = core_failover.subpool_health(plugin_snap, "claude-opus-4-6", now)
+        self.assertIsNotNone(sub_opus)
+        self.assertEqual((sub_opus["matched"], sub_opus["usable"], sub_opus["total"]), (True, 0, 1))
+        sub_sonnet = core_failover.subpool_health(plugin_snap, "claude-sonnet-4-6", now)
+        self.assertEqual((sub_sonnet["matched"], sub_sonnet["usable"], sub_sonnet["other_spent"]), (True, 1, True))
+
+        # Sibling versioned models must not false-match via substring (claude-opus-4 vs claude-opus-4-6).
+        sibling_snap = {"pooled": False, "accounts": [
+            {"alias": "claude-opus-4", "state": quota.SPENT, "available_at": now + 3600},
+            {"alias": "claude-opus-4-6", "state": quota.OK},
+        ]}
+        sub_v4 = core_failover.subpool_health(sibling_snap, "claude-opus-4", now)
+        self.assertEqual((sub_v4["matched"], sub_v4["usable"], sub_v4["total"]), (True, 0, 1))
+        ok_v4, why_v4 = core_failover.should_failover(
+            self.state, "claude", "claude-opus-4",
+            {"backend": "claude", "model": "claude-opus-4", "failure_code": "quota_exhausted"},
+            {"harness": "codex", "model": "gpt-5.4", "effort": "high"},
+            claude_snapshot=sibling_snap, now=now,
+        )
+        self.assertEqual((ok_v4, why_v4), (True, "quota_exhausted"))
+
+        # Multi-account pooled Claude gateway with healthy accounts vetoes a single long 429 failover.
+        pooled_snap = {"accounts": [
+            {"alias": "acct-a", "state": quota.OK},
+            {"alias": "acct-b", "state": quota.OK},
+            {"alias": "acct-c", "state": quota.COOLING, "available_at": now + 300},
+        ]}
+        rec_429 = {"key": "j1", "backend": "claude", "model": "claude-opus-4-6", "failure_code": "rate_limited",
+                   "limit": {"reset_at": now + 300}}
+        ok_pool, why_pool = core_failover.should_failover(
+            self.state, "claude", "claude-opus-4-6", rec_429,
+            {"harness": "codex", "model": "gpt-5.4", "effort": "high"},
+            claude_snapshot=pooled_snap, now=now,
+        )
+        self.assertEqual((ok_pool, why_pool), (False, "active_subpool_healthy"))
+
     def test_sustained_rate_limit_threshold_and_clear_streak(self):
         now = 1_795_600_000.0
         backup = {"harness": "codex", "model": "gpt-5.4", "effort": "high"}
@@ -270,6 +331,22 @@ class MultiSubpoolAndFailoverDecisionTests(unittest.TestCase):
             r_spent = quota_failure.refine("claude", ctx_spent, rate_res, now=now)
             self.assertEqual(r_spent.outcome.error_code, "quota_exhausted")
             self.assertIn("还剩约 30 分钟", r_spent.failure_detail)
+
+        # Unmatched model on a pooled:False snapshot whose accounts are all spent still falls back to whole-pool exhaustion.
+        all_spent = {
+            "pooled": False,
+            "accounts": [
+                {"alias": "claude-opus-4-6", "state": quota.SPENT, "available_at": now + 1800},
+                {"alias": "claude-sonnet-4-6", "state": quota.SPENT, "available_at": now + 1800},
+            ],
+        }
+        ctx_empty = SimpleNamespace(state_dir=self.state, model="", options={})
+        with mock.patch.object(quota_failure, "own_login", return_value=True), \
+                mock.patch.object(quota_failure, "snapshot", return_value=all_spent), \
+                mock.patch.object(quota_failure.quota_sources, "enabled", return_value=True):
+            r_all = quota_failure.refine("claude", ctx_empty, rate_res, now=now)
+            self.assertEqual(r_all.outcome.error_code, "quota_exhausted")
+            self.assertIn("还剩约 30 分钟", r_all.failure_detail)
 
 
 class SchedulerFailoverOrchestrationTests(UnifiedCase):
@@ -439,6 +516,151 @@ class SchedulerFailoverOrchestrationTests(UnifiedCase):
             ("", 0.0),
         )
 
+    def test_pinned_lead_never_fails_over_and_pin_during_failover_survives_follow_and_restore(self):
+        primary = butler_harness.configured(self.ctx.state_dir, self.apps)
+        # Path 1: lead pinned with same harness+model as primary but different effort.
+        lead_eff = projects.lead_topic_id("oc_dm", "proj_pin_eff")
+        self._seed_topic(lead_eff, "oc_dm", {
+            "effort": "low",
+            "project": {"key": "proj_pin_eff", "role": "lead"},
+            projects.LEAD_OWN: dict(primary),
+        })
+        job_eff, _ = self._seed_failed_job(lead_eff, "oc_dm", "om_pin_eff", reset_at=time.time() + 1800)
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}), \
+                mock.patch.object(self.codex_app.controls, "requeue") as req, \
+                mock.patch.object(quota_failure, "own_login", return_value=False), \
+                mock.patch.object(projects, "is_lead_topic", return_value=True):
+            self.assertFalse(turn_failover.after_turn(self.gateway, self.claude_app, job_eff, self.ctx))
+            req.assert_not_called()
+        self.assertEqual(load_topic(self.ctx.state_dir, lead_eff)["harness_id"], "claude")
+
+        # Path 2: primary with empty default model (codex '') + lead pinned to specific model.
+        butler_settings.update(
+            self.ctx.state_dir, harness="codex", model="", effort="",
+            fallback=butler_settings.FallbackChoice(harness="claude", model="claude-opus-4-6", effort="high"),
+        )
+        codex_primary = butler_harness.configured(self.ctx.state_dir, self.apps)
+        lead_def = projects.lead_topic_id("oc_dm", "proj_pin_def")
+        self._seed_topic(lead_def, "oc_dm", {
+            "harness_id": "codex", "model": "gpt-5.4-mini", "effort": "high",
+            "project": {"key": "proj_pin_def", "role": "lead"},
+            projects.LEAD_OWN: dict(codex_primary),
+        })
+        upsert_job_record(
+            self.ctx.state_dir, "om_pin_def", job_id=21, message_id="om_pin_def", reply_to_message_id="om_pin_def",
+            chat_id="oc_dm", topic_id=lead_def, sender_id=self.app.runtime.owner_open_id,
+            backend="codex", model="gpt-5.4-mini", effort="high", workspace_name="main", workdir=str(self.work),
+            prompt="x", status="failed", failure_code="quota_exhausted", failure_detail="额度用完了",
+            limit={"reset_at": time.time() + 1800}, created_at=time.time(), updated_at=time.time(),
+        )
+        job_def = SimpleNamespace(job_id=21, message_id="om_pin_def", chat_id="oc_dm", topic_id=lead_def)
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}), \
+                mock.patch.object(self.claude_app.controls, "requeue") as req, \
+                mock.patch.object(projects, "is_lead_topic", return_value=True):
+            self.assertFalse(turn_failover.after_turn(self.gateway, self.codex_app, job_def, self.ctx))
+            req.assert_not_called()
+
+        # Path 3: pinning a lead during active failover via switch_topic stores configured primary in lead_own
+        # and stays intact across follow() and restore_primary().
+        butler_settings.update(
+            self.ctx.state_dir, harness="claude", model="claude-opus-4-6", effort="high",
+            fallback=butler_settings.FallbackChoice(harness="codex", model="gpt-5.4", effort="high"),
+        )
+        primary = butler_harness.configured(self.ctx.state_dir, self.apps)
+        backup = butler_harness.backup_configured(self.ctx.state_dir, self.apps)
+        core_failover.activate(self.ctx.state_dir, primary=primary, backup=backup, reason_code="quota_exhausted")
+        lead_sw = projects.lead_topic_id("oc_dm", "proj_pin_sw")
+        tpath = self._seed_topic(lead_sw, "oc_dm", {
+            "harness_id": "codex", "model": "gpt-5.4", "effort": "high",
+            "project": {"key": "proj_pin_sw", "role": "lead"},
+        })
+        from covey.app.binding import switch_topic
+        sw_ctx = dataclasses.replace(
+            self.ctx, topic_id=lead_sw, history_path=tpath.parent / "history.jsonl",
+            session_path=tpath.parent / self.codex_app.spec.session_filename, sessions_dir=tpath.parent,
+        )
+        topics_ns = SimpleNamespace(apps=self.apps, runtime=self.app.runtime)
+        with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}), \
+                mock.patch.object(self.app.runtime.jobs, "in_topic", return_value=False):
+            switch_topic(
+                topics_ns, sw_ctx, "oc_dm",
+                {"harness_id": "codex", "binding_revision": 1, "job_id": None},
+                "codex", "gpt-5.4-mini", "high",
+            )
+            saved = load_topic(self.ctx.state_dir, lead_sw)
+            self.assertEqual(saved[projects.LEAD_OWN], primary)
+            self.assertEqual(
+                lead_harness.follow(topics_ns, self.ctx.state_dir, {"id": "proj_pin_sw", "chat_id": "oc_dm", "lead_topic_id": lead_sw}),
+                "",
+            )
+            self.assertEqual(load_topic(self.ctx.state_dir, lead_sw)["model"], "gpt-5.4-mini")
+            turn_failover.restore_primary(self.ctx.state_dir, self.apps, runtime=self.app.runtime)
+            self.assertEqual(
+                lead_harness.follow(topics_ns, self.ctx.state_dir, {"id": "proj_pin_sw", "chat_id": "oc_dm", "lead_topic_id": lead_sw}),
+                "",
+            )
+            self.assertEqual(load_topic(self.ctx.state_dir, lead_sw)["model"], "gpt-5.4-mini")
+
+    def test_disabling_or_changing_backup_immediately_clears_active_failover_and_cancel_and_wake_work(self):
+        primary = butler_harness.configured(self.ctx.state_dir, self.apps)
+        backup = butler_harness.backup_configured(self.ctx.state_dir, self.apps)
+        core_failover.activate(self.ctx.state_dir, primary=primary, backup=backup, reason_code="quota_exhausted")
+        self.assertTrue(butler_harness.effective(self.ctx.state_dir, self.apps)["backup"])
+
+        # Disabling backup in main-thread.json immediately ends failover.
+        butler_settings.update(self.ctx.state_dir, fallback=butler_settings.FallbackChoice())
+        eff = butler_harness.effective(self.ctx.state_dir, self.apps)
+        self.assertEqual((eff["harness"], eff["backup"]), ("claude", False))
+        self.assertIsNone(core_failover.active(self.ctx.state_dir, primary))
+
+        # Cancelling pending auto-retry with reason="failover" succeeds without KeyError.
+        lead = projects.lead_topic_id("oc_dm", "proj_ar")
+        self._seed_topic(lead, "oc_dm", {"project": {"key": "proj_ar", "role": "lead"}})
+        upsert_job_record(
+            self.ctx.state_dir, "om_ar_fo", job_id=31, message_id="om_ar_fo", reply_to_message_id="om_ar_fo",
+            chat_id="oc_dm", topic_id=lead, sender_id=self.app.runtime.owner_open_id,
+            backend="claude", model="claude-opus-4-6", effort="high", workspace_name="main", workdir=str(self.work),
+            prompt="x", status="failed", failure_code="quota_exhausted", auto_retry_state="pending",
+            auto_retry_at=time.time() + 600, created_at=time.time(), updated_at=time.time(),
+        )
+        from covey.core.jobs import find_job_record
+        rec = find_job_record(self.ctx.state_dir, "om_ar_fo")
+        self.assertTrue(auto_retry.cancel(self.claude_app.controls, self.ctx, rec, "failover"))
+        self.assertEqual(find_job_record(self.ctx.state_dir, "om_ar_fo")["auto_retry_state"], "cancelled")
+
+        # _wake_web passes (chat, now, need=("config",)) matching WebSync.push_settings signature.
+        import inspect
+        from covey.app.web.web_sync import WebSync
+        captured = []
+        sync = SimpleNamespace(
+            settings_due=False,
+            task_ended=lambda tid: captured.append(("ended", tid)),
+            push_settings=lambda *a, **kw: (
+                inspect.signature(WebSync.push_settings).bind(object(), *a, **kw),
+                captured.append(("push", a, kw)),
+            ),
+        )
+        gw = SimpleNamespace(runtime=self.app.runtime, apps=self.apps, web_sync=sync)
+        turn_failover._wake_web(gw, topic_id="t1", chat_id="oc_dm")
+        self.assertTrue(sync.settings_due)
+        self.assertEqual(captured[0], ("ended", "t1"))
+        self.assertEqual(captured[1][1][0], "oc_dm")
+        self.assertEqual(captured[1][2], {"need": ("config",)})
+
+        # backup_usable logs instead of silently swallowing start_refusal exceptions.
+        logs = []
+        broken_app = SimpleNamespace(
+            backend=SimpleNamespace(
+                capabilities=lambda ctx: HarnessCapabilities(bridge_tools=True),
+                start_refusal=mock.MagicMock(side_effect=RuntimeError("probe boom")),
+            ),
+            harness=SimpleNamespace(context=self.ctx),
+        )
+        with mock.patch.object(butler_harness, "takes_tools", return_value=True):
+            usable, _ = turn_failover.backup_usable(self.ctx.state_dir, broken_app, backup, log=logs.append)
+        self.assertTrue(usable)
+        self.assertTrue(any("RuntimeError" in line for line in logs), logs)
+
 
 class ClaudeBoundedTailSafetyTests(unittest.TestCase):
     def setUp(self):
@@ -489,6 +711,21 @@ class ClaudeBoundedTailSafetyTests(unittest.TestCase):
         sig3, tok3 = claude_policy.tail_safety_signal(p3, min_offset=0, turn_inputs={"u3"})
         self.assertIsNotNone(sig3)
         self.assertEqual(tok3, "SAFETY")
+
+        # Line-aligned min_offset (start of current turn right after previous turn's newline) keeps the first row.
+        p4 = self._write_lines("t4.jsonl", [
+            {"type": "user", "uuid": "u0", "message": {"role": "user", "content": "old"}},
+            {"type": "assistant", "message": {"content": [{"type": "text", "text": "ok"}]}},
+        ])
+        offset = p4.stat().st_size
+        with p4.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps({
+                "type": "assistant", "isApiErrorMessage": True, "error": "unknown",
+                "message": {"content": [{"type": "text", "text": "API Error: 400 PROHIBITED_CONTENT"}]},
+            }) + "\n")
+        sig4, tok4 = claude_policy.tail_safety_signal(p4, min_offset=offset)
+        self.assertIsNotNone(sig4)
+        self.assertEqual(tok4, "PROHIBITED_CONTENT")
 
     def test_bounded_tail_respects_64_lines_and_128kb_cap(self):
         # Put an error line 80 lines back (outside the 64-line tail cap): must not trigger.

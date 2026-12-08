@@ -79,10 +79,7 @@ def refine(harness, ctx, result, now=None):
     pool_info = None
     if found is not None:
         sub = scheduler_failover.subpool_health(found, getattr(ctx, "model", ""), now)
-        if sub is not None and sub["matched"]:
-            pool_info = sub
-        elif sub is None:
-            pool_info = quota.pool(found)
+        pool_info = sub if sub is not None and sub["matched"] else quota.pool(found)
     if found is not None and pool_info is not None and not pool_info.get("usable"):
         if quota.none_signed_in(found):
             changed = dataclasses.replace(outcome, error_code="authentication_error")

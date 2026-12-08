@@ -1069,8 +1069,11 @@ class WebSettings:
         if core_failover.path(ctx.state_dir).exists():
             apps = self.apps()
             primary = butler_harness.configured(ctx.state_dir, apps)
+            backup = butler_harness.backup_configured(ctx.state_dir, apps)
             titles = {name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()}
-            status = core_failover.status_view(ctx.state_dir, primary, titles=titles, restore_kind=cards.BACKUP_RESTORE)
+            status = core_failover.status_view(
+                ctx.state_dir, primary, backup=backup, titles=titles, restore_kind=cards.BACKUP_RESTORE,
+            )
         own = cards.backup_setting_list(settings, choices, LIMIT)
         return {
             "title": "备用调度模型",
@@ -1215,9 +1218,17 @@ class WebSettings:
             raise ValueError("时段格式不对，请填起止时间（如 23:00-08:30）、留空跟随早晚汇总，或填 off")
         if kind == cards.AUTO_UPGRADE and butler_settings.parse_auto_upgrade(option) is None:
             raise ValueError("时间格式不对，请填 24 小时制时间（如 05:00）或留空关闭")
+        scheduler_kinds = (cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT,
+                           cards.BACKUP_HARNESS, cards.BACKUP_PROVIDER, cards.BACKUP_MODEL, cards.BACKUP_EFFORT)
+        was_failover = kind in scheduler_kinds and core_failover.read(ctx.state_dir).get("active") is True
         receipt = self.apply(ctx, kind, {"option": option})
-        if kind in (cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT):
-            core_failover.clear_if_primary_changed(ctx.state_dir, butler_harness.configured(ctx.state_dir, self.apps()))
+        if kind in scheduler_kinds:
+            apps = self.apps()
+            primary = butler_harness.configured(ctx.state_dir, apps)
+            backup = butler_harness.backup_configured(ctx.state_dir, apps)
+            cleared = core_failover.clear_if_primary_changed(ctx.state_dir, primary, backup=backup)
+            if cleared or (was_failover and core_failover.active(ctx.state_dir, primary, backup=backup) is None):
+                turn_failover.rebind_failover_topics(ctx.state_dir, apps, primary, runtime=self.env.runtime)
         return receipt
 
     def change_untrust(self, ctx, payload) -> str:

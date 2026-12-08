@@ -54,14 +54,21 @@ REGION_400_WORDS = re.compile(
     re.I,
 )
 # High-confidence errors saying a native session cannot be resumed and must reopen fresh with a summary.
+# Strictly excludes auth/login session-expiry/token errors and transient AGY model-map misses.
 SESSION_UNRESUMABLE_RE = re.compile(
     r"no conversation found(?: with session id)?|"
-    r"(?:session|conversation|thread)\s+(?:id\s+)?[\w.:-]{0,80}\s*(?:not found|does not exist|missing|expired|invalid|corrupt(?:ed)?)|"
-    r"(?:unknown|invalid|corrupt(?:ed)?)\s+(?:session|conversation|thread)\b|"
+    r"(?:session|conversation|thread)\s+(?:id\s+)?(?:[\w.:-]{1,80}\s+)?(?:not found|does not exist|missing|corrupt(?:ed)?)|"
+    r"(?:unknown|invalid|corrupt(?:ed)?)\s+(?:session|conversation|thread)(?!\s*(?:token|cookie|key|credential|secret|auth|header))\b|"
     r"no such (?:session|conversation|thread)|"
     r"failed to (?:load|open|resume)\s+(?:session|conversation|thread)|"
-    r"cannot resume\s+(?:session|conversation|thread)|"
-    r"unknown model key\s+MODEL_PLACEHOLDER_\w+",
+    r"cannot resume\s+(?:session|conversation|thread)",
+    re.I,
+)
+SESSION_AUTH_EXCLUSION_RE = re.compile(
+    r"\b(?:session|auth(?:entication)?|access|refresh|id|bearer)\s+(?:token|cookie|key|credential|secret)s?\b|"
+    r"\b(?:sign|log)\s*in\s+again\b|"
+    r"\b(?:re-?authenticat\w*|authentication_error|unauthori[sz]ed|invalid[ _-]?credentials?)\b|"
+    r"\b(?:http\s*|status[=:\s]+|code\s*)?(?:401|403)\b",
     re.I,
 )
 # The account's words in a server fault (``account_fault``): a sign-in the upstream no longer takes, then a spent quota.
@@ -270,4 +277,6 @@ def is_region_400(text, status=None) -> bool:
 def is_session_unresumable(text) -> bool:
     """Whether ``text`` carries a high-confidence error that a resumed native session cannot be loaded."""
     raw = str(text or "")
-    return bool(raw and SESSION_UNRESUMABLE_RE.search(raw))
+    if not raw or SESSION_AUTH_EXCLUSION_RE.search(raw) or SIGN_IN_WORDS.search(raw):
+        return False
+    return bool(SESSION_UNRESUMABLE_RE.search(raw))

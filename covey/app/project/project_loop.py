@@ -865,11 +865,18 @@ def unfinish(record) -> None:
 
 def reopen(record) -> None:
     """Edit ``record`` in place (``projects.update``'s ``change``): the counts of wake-ups start again, the stall reminder is
-    forgotten, and a project a guard (or the owner's stop) paused is active again; a ``tokens`` pause gets a new budget from
-    the tokens used so far."""
+    forgotten, any unanswered pause ask is retired so a future stall issues a fresh card, and a project a guard (or the
+    owner's stop) paused is active again; a ``tokens`` pause gets a new budget from the tokens used so far."""
     record["wakes"] = stepped_in(record)
     record.pop("stall", None)
     record.pop("stall_paused", None)
+    ask = record.get("pause_ask")
+    if isinstance(ask, dict) and not ask.get("choice"):
+        card = ask.get("card") if isinstance(ask.get("card"), dict) else {}
+        if card.get("message_id") and not card.get("closed"):
+            ask["reopened"] = True  # Keeps card info so ProjectCards.ask still closes the old Feishu card.
+        else:
+            record.pop("pause_ask", None)
     if record.get("state") == projects.PAUSED and record.get("state_reason") in projects.RESUMABLE:
         if record.get("state_reason") == "tokens":
             record["token_floor"] = int(record.get("tokens_used") or 0)
@@ -1472,11 +1479,17 @@ class ProjectLoop:
         def change(data):
             fresh = data.get("state") == projects.ACTIVE
             existing_ask = data.get("pause_ask") if isinstance(data.get("pause_ask"), dict) else {}
+            existing_card = existing_ask.get("card") if isinstance(existing_ask.get("card"), dict) else {}
             same_stall = (
                 reason == "stalled"
                 and (
                     isinstance(data.get("stall_paused"), dict)
-                    or (existing_ask.get("reason") == "stalled" and not existing_ask.get("choice"))
+                    or (
+                        existing_ask.get("reason") == "stalled"
+                        and not existing_ask.get("choice")
+                        and not existing_ask.get("reopened")
+                        and not existing_card.get("closed")
+                    )
                 )
             )
             data["state"], data["state_reason"] = projects.PAUSED, str(reason)[:200]

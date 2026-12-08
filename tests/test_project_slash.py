@@ -1186,6 +1186,79 @@ class ProjectSlashEndToEndTests(UnifiedCase):
             self.assertTrue(r2["ok"])
             self.assertIn("pea55", r2["synced"])
 
+    def test_global_batch_failure_does_not_circuit_break_and_blocked_entries_expire(self):
+        from covey.app.project import project_slash as ps_mod
+
+        online, broken = {}, [True]
+        clock = [100]
+
+        def fake_runner(argv, **kw):
+            if "+slash-command-list" in argv:
+                ordered = sorted(online.values(), key=lambda x: -int(x["create_time"]))
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": ordered}}), "")
+            if "+slash-command-create" in argv:
+                if broken[0]:
+                    return subprocess.CompletedProcess(
+                        argv, 1,
+                        json.dumps({"ok": False, "error": {"type": "validation", "message": "bad flag"}}), "",
+                    )
+                cmd = argv[argv.index("--command") + 1]
+                clock[0] += 1
+                online[cmd] = {
+                    "command_id": f"cid_{cmd}_{clock[0]}", "command": cmd, "create_time": str(clock[0]),
+                    "description": {"default_value": "", "i18n": {}}, "icon": {"icon_key": core.ICON_KEY},
+                }
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": f"cid_{cmd}_{clock[0]}"}}), "")
+            if "+slash-command-delete" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        ps = self.app.project_slash
+        ps._sync_fn = lambda profile, specs, managed, *, fixed_names=(), bottom_anchor="": (
+            slash_commands.sync_dynamic(profile, specs, managed, fixed_names=fixed_names,
+                                        bottom_anchor=bottom_anchor, runner=fake_runner)
+        )
+        with mock.patch.object(slash_commands.time, "sleep"):
+            wanted = [s.command for s in ps.desired_specs(self.ctx.state_dir)[0]]
+            r1 = ps.sync_dynamic(self.ctx, now=1000.0)
+            self.assertFalse(r1["ok"])
+            saved = read_object(ps.managed_path(self.ctx.state_dir))
+            self.assertEqual(saved.get("blocked") or {}, {})
+
+            broken[0] = False
+            r2 = ps.sync_dynamic(self.ctx, now=1060.0, force=True)
+            self.assertTrue(r2["ok"])
+            self.assertEqual(sorted(online.keys()), sorted(wanted))
+
+            # Single-item block expires automatically after BLOCKED_TTL_SECONDS without rename.
+            bad = self._make_project("exp400301111", "临时被拒标题", state=projects.ACTIVE, updated=time.time() - 500)
+            bad_cmd = core.command_name(bad)
+            reject_bad = [True]
+
+            def runner_single(argv, **kw):
+                if "+slash-command-create" in argv and argv[argv.index("--command") + 1] == bad_cmd and reject_bad[0]:
+                    return subprocess.CompletedProcess(
+                        argv, 1,
+                        json.dumps({"ok": False, "error": {"type": "api", "code": 40000030, "message": "sensitive"}}), "",
+                    )
+                return fake_runner(argv, **kw)
+
+            ps._sync_fn = lambda profile, specs, managed, *, fixed_names=(), bottom_anchor="": (
+                slash_commands.sync_dynamic(profile, specs, managed, fixed_names=fixed_names,
+                                            bottom_anchor=bottom_anchor, runner=runner_single)
+            )
+            r3 = ps.sync_dynamic(self.ctx, now=2000.0, force=True)
+            self.assertTrue(r3["ok"])
+            saved_blk = read_object(ps.managed_path(self.ctx.state_dir))
+            self.assertIn(bad["id"], saved_blk.get("blocked") or {})
+            self.assertGreater(saved_blk["blocked"][bad["id"]]["expires_at"], 2000.0)
+
+            reject_bad[0] = False
+            r4 = ps.sync_dynamic(self.ctx, now=2000.0 + ps_mod.BLOCKED_TTL_SECONDS + 10.0, force=True)
+            self.assertTrue(r4["ok"])
+            self.assertIn(bad_cmd, online)
+            self.assertNotIn(bad["id"], read_object(ps.managed_path(self.ctx.state_dir)).get("blocked") or {})
+
 
 if __name__ == "__main__":
     unittest.main()

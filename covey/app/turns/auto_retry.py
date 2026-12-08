@@ -104,6 +104,7 @@ CANCELLED = {
     "stopped": "自动重试已停止。需要时点“检查并继续”。",
     "new_message": "本话题有了新任务，自动重试已取消。",
     "model_switch": "本话题已换配置，自动重试已取消。",
+    "failover": "主模型受限，已自动切到备用调度模型继续处理，原自动重试已取消。",
     "unavailable": "自动重试没有执行：本话题或它的 Harness 已不可用。",
     "refused": "自动重试没有执行。需要时点“检查并继续”。",
     "uncertain": "自动重试没有确认是否已提交，不会再自动重试；请先查看本话题，需要时再点“检查并继续”。",
@@ -471,7 +472,7 @@ def cancel(app, ctx, record, reason):
         return current is not None
     app.runtime.log(f"auto retry of job #{record.get('job_id')} cancelled: {reason}")
     if reason != "manual":
-        show(app, ctx, current, CANCELLED[reason])
+        show(app, ctx, current, CANCELLED.get(reason, CANCELLED["stopped"]))
     return True
 
 

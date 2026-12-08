@@ -243,3 +243,72 @@ test('WorkbenchModule 统一为 hosted 与 selfhost 的 /api/* 挂载自动 gzip
   assert.match(mod, /apiGzipMiddleware/u);
   assert.match(mod, /forRoutes\(['"]\/api['"],\s*['"]\/api\/\*['"]\)/u);
 });
+
+test('/api/__platform__/ 跳过 gzip、流式 pipe 正确透传背压 drain 且支持数组 Set-Cookie', async () => {
+  const { Readable } = await import('node:stream');
+  const G = await import(resolve(serverDir, 'workbench.gzip.ts'));
+  const mw = G.createApiGzipMiddleware();
+  assert.equal(G.isPlatformBypassPath('/api/__platform__/http-forward'), true);
+  assert.equal(G.isPlatformBypassPath('/api/__platform__'), true);
+  assert.equal(G.isPlatformBypassPath('/api/snapshot'), false);
+
+  const chunk = 'x'.repeat(64 * 1024);
+  const count = 20;
+  let drainFired = 0;
+
+  await withServer(
+    mw,
+    (req, res) => {
+      if (req.url === '/api/__platform__/http-forward') {
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.end(JSON.stringify({ forwarded: 'a'.repeat(1024) }));
+        return;
+      }
+      if (req.url === '/api/pipe-big') {
+        res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+        res.on('drain', () => {
+          drainFired += 1;
+        });
+        const src = Readable.from(
+          (function* () {
+            for (let i = 0; i < count; i += 1) yield Buffer.from(chunk);
+          })(),
+        );
+        src.pipe(res);
+        return;
+      }
+      if (req.url === '/api/set-cookie-array') {
+        res.writeHead(200, ['Set-Cookie', 'a=1', 'Set-Cookie', 'b=2', 'Content-Type', 'application/json']);
+        res.end(JSON.stringify({ body: 'z'.repeat(1024) }));
+        return;
+      }
+      res.statusCode = 404;
+      res.end();
+    },
+    async (port) => {
+      // 1. /api/__platform__/* 原样透传，不加 gzip 也不加 Vary
+      const rPlat = await requestRaw(port, '/api/__platform__/http-forward', {
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      assert.equal(rPlat.status, 200);
+      assert.equal(rPlat.headers['content-encoding'], undefined);
+      assert.equal(JSON.parse(rPlat.body.toString('utf8')).forwarded.length, 1024);
+
+      // 2. 1.3 MB 流式 pipe 触发 gzip 背压并正常透传 drain 收尾
+      const rPipe = await requestRaw(port, '/api/pipe-big', {
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      assert.equal(rPipe.status, 200);
+      assert.equal(rPipe.headers['content-encoding'], 'gzip');
+      assert.equal(gunzipSync(rPipe.body).length, chunk.length * count);
+      assert.ok(drainFired > 0, 'expected res drain event to fire during streaming backpressure');
+
+      // 3. writeHead 原始数组形式多个 Set-Cookie 全部保留
+      const rCookie = await requestRaw(port, '/api/set-cookie-array', {
+        headers: { 'Accept-Encoding': 'gzip' },
+      });
+      assert.equal(rCookie.headers['content-encoding'], 'gzip');
+      assert.deepEqual(rCookie.headers['set-cookie'], ['a=1', 'b=2']);
+    },
+  );
+});

@@ -668,6 +668,27 @@ class CheckHardeningTest(Case):
         self.assertEqual(got["GIT_PAGER"], "cat")
         self.assertIn("BatchMode=yes", got["GIT_SSH_COMMAND"])
 
+    def test_non_interactive_git_env_preserves_repo_core_ssh_command_and_git_ssh(self):
+        from covey.core import upgrader as upgrader_core
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            subprocess.run(["git", "-C", str(repo), "config", "core.sshCommand", "ssh -i /fake/deploy_key"], check=True)
+            env_with_cfg = upgrader_core.non_interactive_git_env({}, repo=repo)
+            self.assertNotIn("GIT_SSH_COMMAND", env_with_cfg)
+            self.assertEqual(env_with_cfg["GIT_TERMINAL_PROMPT"], "0")
+            self.assertEqual(env_with_cfg["GIT_PAGER"], "cat")
+
+            env_with_git_ssh = upgrader_core.non_interactive_git_env({"GIT_SSH": "/usr/local/bin/custom-ssh"})
+            self.assertNotIn("GIT_SSH_COMMAND", env_with_git_ssh)
+
+            script = "import os; print(os.environ.get('GIT_SSH_COMMAND', ''))"
+            done = self_upgrade.run_status_command(
+                [sys.executable, "-c", script, "--repo", str(repo)], timeout=10, env={},
+            )
+            self.assertEqual(done.stdout.strip(), "")
+
     def test_check_classifies_fetch_auth_and_network_errors_clearly(self):
         from covey.core import upgrader as upgrader_core
 

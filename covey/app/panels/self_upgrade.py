@@ -395,13 +395,29 @@ def outcome(run) -> tuple:
     return FAILED, cleaned_why or f"退出码 {code}，请查看日志"
 
 
+def _repo_for_command(argv, cwd):
+    """Best-effort repository path for ``argv`` so ``core.sshCommand`` is inspected before injecting GIT_SSH_COMMAND."""
+    if isinstance(argv, (list, tuple)):
+        for idx, item in enumerate(argv):
+            text = str(item)
+            if text == "--repo" and idx + 1 < len(argv):
+                return argv[idx + 1]
+            if text.startswith("--repo="):
+                return text.split("=", 1)[1]
+        for item in argv:
+            text = str(item)
+            if text.endswith("/scripts/upgrade.sh") or text == "scripts/upgrade.sh":
+                return Path(text).resolve().parent.parent
+    return cwd
+
+
 def run_status_command(argv, *, capture_output=True, text=True, timeout=STATUS_SECONDS,
                        stdin=subprocess.DEVNULL, cwd=None, env=None) -> subprocess.CompletedProcess:
     """Run the upgrader's status command in its own process group with non-interactive git defaults so auth prompts
     or pagers never hang and timeouts terminate child processes too."""
     stdout = subprocess.PIPE if capture_output else None
     stderr = subprocess.PIPE if capture_output else None
-    proc_env = upgrader.non_interactive_git_env(env)
+    proc_env = upgrader.non_interactive_git_env(env, repo=_repo_for_command(argv, cwd))
     proc = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, text=text,
                             cwd=cwd, env=proc_env, start_new_session=True)
     try:

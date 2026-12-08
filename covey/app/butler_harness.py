@@ -127,7 +127,8 @@ def effective(state_dir, apps) -> dict:
     primary = configured(state_dir, apps)
     if not primary:
         return {}
-    failover = scheduler_failover.active(state_dir, primary)
+    backup = backup_configured(state_dir, apps)
+    failover = scheduler_failover.active(state_dir, primary, backup=backup)
     if failover is not None:
         fb = failover.get("backup") if isinstance(failover.get("backup"), dict) else {}
         fb_harness = str(fb.get("harness") or "").strip()

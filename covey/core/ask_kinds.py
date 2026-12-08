@@ -44,39 +44,69 @@ class AskKind:
 
 KINDS = (
     AskKind("deploy", "部署", "部署上线和发布",
-            ("部署", "上线", "下线", "发布", "发版", "现网", "生产环境", "线上环境", "线上服务", "到线上"),
+            ("部署", "上线", "下线", "发布", "发版", "出包", "发包", "现网", "生产环境", "线上环境", "线上服务", "到线上",
+             "正式环境", "正式服"),
             (rf"stable\s*(?:通道|分支|channel|branch){_E}", rf"(?:推(?!荐)|合|发|升|切|上){_GAP}{{0,6}}?stable",
              rf"(?:改|动|写|更新|重启|停){_GAP}{{0,4}}?(?:现网|线上)",
+             rf"(?:到|推(?!荐)|上|发|改|动|切){_GAP}{{0,6}}?生产",
              rf"重启{_GAP}{{0,12}}?(?:bridge|服务|进程|网关|集群|节点|机器|生产)",
              r"deploy", rf"{_W}releas(?:e|ed|es|ing){_E}", rf"{_W}publish", rf"{_W}roll[\s-]?out{_E}",
              rf"{_W}ship(?:s|ped|ping)?{_E}", rf"{_W}go[\s-]live{_E}", rf"{_W}prod(?:uction)?{_E}",
-             rf"{_W}restart(?:s|ed|ing)?{_E}{_GAP}{{0,20}}?(?:bridge|service|server|prod)")),
+             rf"{_W}restart(?:s|ed|ing)?{_E}{_GAP}{{0,20}}?(?:bridge|service|server|prod)",
+             rf"{_W}kubectl\s+(?:apply|rollout|patch|replace){_E}",
+             rf"{_W}helm\s+(?:install|upgrade){_E}", rf"{_W}terraform\s+apply{_E}",
+             rf"{_W}merge{_E}{_GAP}{{0,12}}?(?:main|master|release|prod)",
+             rf"{_W}git\s+push{_E}")),
     AskKind("delete", "删除", "删除和其他撤不回的操作（覆盖别人的改动、改线上数据、强推）",
             ("删除", "删掉", "删了", "删光", "清理", "清掉", "清空", "移除", "下掉", "撤掉", "强推", "回滚", "丢弃", "干掉",
+             "重置数据库", "重装", "卸载", "抹掉", "抹除", "擦除", "格式化", "清库", "删库", "覆写", "强杀",
              "覆盖原", "覆盖掉", "覆盖现有", "覆盖别人", "覆盖他人", "覆盖同事", "覆盖远端", "覆盖线上", "覆盖画板", "覆盖文档",
              "线上数据", "生产数据", "不可逆", "无法恢复", "不能恢复", "撤不回"),
             (rf"{_W}forc(?:e|ed|es|ing){_E}", rf"{_W}drop(?:s|ped|ping)?{_E}", rf"{_W}rm{_E}",
              rf"{_W}delet(?:e|ed|es|ing|ion|ions){_E}", rf"{_W}truncat(?:e|ed|es|ing){_E}", rf"{_W}purg(?:e|ed|es|ing){_E}",
              rf"{_W}wip(?:e|ed|es|ing){_E}", rf"{_W}destroy(?:s|ed|ing)?{_E}", rf"{_W}irreversibl[ey]{_E}",
              rf"{_W}roll[\s-]?back{_E}", r"reset\s+(?:--)?hard", rf"branch\s+-D{_E}", rf"push\s+-f{_E}",
+             rf"{_W}(?:kill(?:s|ed|ing)?|pkill|killall){_E}",
+             rf"杀(?:掉|死){_GAP}{{0,8}}?(?:进程|任务|服务|容器|作业)",
+             rf"重置{_GAP}{{0,8}}?(?:数据库|数据|表|库|环境|分支|仓库|集群|服务|配置)",
+             rf"覆盖{_GAP}{{0,10}}?(?:提交|分支|main|master|远端|远程|线上|数据|记录|历史|代码|改动|文件|配置)",
+             rf"{_W}overwrit(?:e|es|ing|ten){_E}", rf"{_W}uninstall(?:s|ed|ing)?{_E}",
+             rf"{_W}git\s+(?:clean|checkout\s+--|restore){_E}", rf"{_W}prune{_E}",
+             rf"{_W}docker\s+rm(?:i)?{_E}", rf"{_W}kubectl\s+delete{_E}",
+             rf"{_W}terraform\s+destroy{_E}", rf"{_W}helm\s+(?:uninstall|rollback){_E}",
              rf"(?:删|清理|移除|丢弃|prune|remove){_GAP}{{0,8}}?(?:worktree|分支|branch|检出)", r"删(?!减)")),
     AskKind("spend", "花钱", "花钱",
-            ("花钱", "付费", "付款", "购买", "充值", "续费", "套餐", "预算", "费用", "计费", "扣费", "开通", "采购", "转账"),
+            ("花钱", "付费", "付款", "购买", "充值", "充钱", "续费", "订阅", "套餐", "预算", "费用", "计费", "扣费",
+             "开通", "采购", "转账", "下单", "结账", "买单", "升配", "包月", "包年", "按量计费", "按量付费"),
             (r"买(?!家)", rf"{_W}payments?{_E}", rf"{_W}billing{_E}", rf"{_W}purchas(?:e|ed|es|ing){_E}",
-             rf"{_W}buy(?:s|ing)?{_E}", rf"{_W}spend(?:s|ing)?{_E}", rf"{_W}pay{_E}")),
+             rf"{_W}buy(?:s|ing)?{_E}", rf"{_W}spend(?:s|ing)?{_E}", rf"{_W}pay{_E}",
+             rf"{_W}subscrib(?:e|ed|es|ing|ption){_E}",
+             rf"{_W}upgrad(?:e|ing){_E}{_GAP}{{0,12}}?(?:plan|pro|max|tier|billing)",
+             rf"{_W}paid\s+(?:plan|tier|version){_E}", rf"{_W}invoice{_E}")),
     AskKind("send", "对外发送", "对外发送（以用户本人的身份发消息、发到别人看得到的地方）",
-            ("对外", "发给", "发送给", "发消息", "发邮件", "写信", "代发", "群里", "发到群", "发群里", "群公告", "抄送", "@所有人"),
+            ("对外", "发给", "发送给", "发消息", "发邮件", "写信", "代发", "群里", "发到群", "发群里", "群公告", "抄送", "@所有人",
+             "发飞书", "发私信", "发短信", "发评论", "回评论", "发公告", "公开回复", "对外同步"),
             (rf"以{_GAP}{{0,4}}(?:身份|名义)", r"通知(?![卡栏样类方文渠开设的模条中图标声音铃提])",
              rf"(?:告诉|告知|知会){_GAP}{{0,6}}?(?:同事|对方|大家|团队|群|他们|一声)",
-             rf"发(?:送)?(?:到|进|至){_GAP}{{0,10}}?群", rf"回复{_GAP}{{0,6}}?(?:评论|邮件|客户|对方|同事|issue|帖)",
+             rf"(?:给|向){_GAP}{{1,10}}?发(?:个|条|封|一(?:个|条|封))?(?:飞书|消息|私信|邮件|通知|短信|微信|钉钉|slack)",
+             r"发(?:个|条|封|一(?:个|条|封))?(?:飞书|私信|短信|微信|钉钉)",
+             rf"(?:发|贴|转|扔|同步|分享|推送)(?:到|进|至|给){_GAP}{{0,10}}?(?:群|频道|客户|外部|同事|对方|大家|团队|老板|领导)",
+             rf"发(?:送)?(?:到|进|至){_GAP}{{0,10}}?群",
+             rf"(?:回复|回个?|发个?|写个?|留个?|提个?){_GAP}{{0,8}}?(?:评论|留言|邮件|客户|对方|同事|issue|pr|mr|帖)",
              rf"(?:推(?![荐测断理演])|{_W}push){_GAP}{{0,10}}?github",
              rf"{_W}send(?:s|ing)?{_E}{_GAP}{{0,20}}?(?:e-?mail|message|notification)", rf"{_W}notify{_E}",
-             rf"{_W}announc(?:e|ed|es|ing){_E}", rf"{_W}on behalf of{_E}", rf"{_W}post{_E}{_GAP}{{0,20}}?(?:channel|group|slack)")),
+             rf"{_W}announc(?:e|ed|es|ing){_E}", rf"{_W}on behalf of{_E}",
+             rf"{_W}comment(?:s|ed|ing)?{_E}{_GAP}{{0,12}}?(?:on|issue|pr|mr)",
+             rf"{_W}post{_E}{_GAP}{{0,20}}?(?:channel|group|slack)")),
     AskKind("occupy", "占机器", "占机器（长时间占 GPU 或集群、起长期运行的服务、大量下载或写盘）",
             ("占用", "占机器", "显卡", "集群", "长期运行", "大量下载", "全量下载", "大量写盘", "训练任务", "提交训练", "守护进程",
-             "扩缩容", "扩容", "缩容", "退卡"),
+             "扩缩容", "扩容", "缩容", "退卡", "跑一晚上", "跑通宵", "长时间跑", "后台常驻"),
             (r"常驻(?!内存)", r"GPU", rf"{_W}nohup{_E}", rf"{_W}daemons?{_E}", rf"{_W}scale[\s-]?(?:up|down|out|in){_E}",
+             rf"{_W}(?:A100|H100|H200|H800|A800|B200|V100|L40S?|RTX\s*\d{{4}}){_E}",
+             rf"{_W}kubectl\s+scale{_E}",
              r"占(?:用)?\s*[0-9一二两三四五六七八九十几]+\s*(?:台|张|块|卡|机|个节点|个实例|个副本)",
+             r"(?:用|占|开|申|租|退|还|跑|起|调|配)\s*[0-9一二两三四五六七八九十几]+\s*(?:台|张|块|颗|个)?\s*(?:卡(?![片项])|机|机器|节点|实例|GPU|显卡)",
+             rf"开{_GAP}{{0,6}}?(?:一|几|[0-9]+)\s*(?:台|个){_GAP}{{0,10}}?(?:机器|主机|实例|服务器|节点|容器|云主机|GPU)",
              rf"(?:新建|创建|(?<![重修搭])建(?!议))\s*[0-9一二两三四五六七八九十几]*\s*个?{_GAP}{{0,10}}?(?:服务|集群|实例|资源池)",
              r"缩\s*(?:到|至)?\s*0(?![0-9])",
              rf"(?:申请|释放|归还|退还|退掉|租){_GAP}{{0,8}}?(?:卡|机器|整机|资源|节点|GPU)",
@@ -139,10 +169,15 @@ def _texts(question) -> list:
 
 
 def declared(question) -> str:
-    """The kind ``question`` declares (its ``kind``, trimmed) when it is one of ``QUESTION_KINDS``; '' else."""
+    """The kind ``question`` declares (its ``kind``, trimmed and lowercased) when it is one of ``QUESTION_KINDS``
+    or names a high-risk kind via ``classify``; '' else."""
     kind = question.get("kind") if isinstance(question, Mapping) else None
-    kind = kind.strip() if isinstance(kind, str) else ""
-    return kind if kind in QUESTION_KINDS else ""
+    kind = kind.strip().lower() if isinstance(kind, str) else ""
+    if not kind:
+        return ""
+    if kind in QUESTION_KINDS:
+        return kind
+    return classify(kind)
 
 
 def question_kind(question) -> str:

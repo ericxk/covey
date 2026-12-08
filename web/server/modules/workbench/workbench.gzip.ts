@@ -129,8 +129,20 @@ function parseContentLength(value: unknown): number {
 
 function applyHeadersToRes(res: Response, headers: OutgoingHttpHeaders | readonly string[]): void {
   if (Array.isArray(headers)) {
+    const multi = new Map<string, { name: string; values: string[] }>();
     for (let i = 0; i + 1 < headers.length; i += 2) {
-      res.setHeader(String(headers[i]), String(headers[i + 1]));
+      const name: string = String(headers[i]);
+      const val: string = String(headers[i + 1]);
+      const key: string = name.toLowerCase();
+      const prev = multi.get(key);
+      if (prev) {
+        prev.values.push(val);
+      } else {
+        multi.set(key, { name, values: [val] });
+      }
+    }
+    for (const { name, values } of multi.values()) {
+      res.setHeader(name, values.length === 1 ? values[0] : values);
     }
     return;
   }
@@ -139,11 +151,30 @@ function applyHeadersToRes(res: Response, headers: OutgoingHttpHeaders | readonl
   }
 }
 
+function requestPath(req: Request): string {
+  const raw: string = typeof req.originalUrl === 'string' && req.originalUrl
+    ? req.originalUrl
+    : typeof req.url === 'string'
+      ? req.url
+      : '';
+  const q: number = raw.indexOf('?');
+  return q >= 0 ? raw.slice(0, q) : raw;
+}
+
+/** 跳过托管平台内部转发路由（如 /api/__platform__/http-forward），避免干预平台流式转发 */
+export function isPlatformBypassPath(path: string): boolean {
+  return path === '/api/__platform__' || path.startsWith('/api/__platform__/');
+}
+
+const wrappedResponses = new WeakSet<Response>();
+
 type GzipState = 'pending' | 'buffering' | 'streaming' | 'passthrough';
 
 export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD): (req: Request, res: Response, next: NextFunction) => void {
   return function apiGzip(req: Request, res: Response, next: NextFunction): void {
     if (
+      wrappedResponses.has(res) ||
+      isPlatformBypassPath(requestPath(req)) ||
       req.method === 'HEAD' ||
       req.headers.upgrade !== undefined ||
       req.headers.range !== undefined ||
@@ -152,6 +183,7 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
       next();
       return;
     }
+    wrappedResponses.add(res);
 
     const clientWantsGzip: boolean = acceptsGzip(req.headers['accept-encoding']);
     const origWriteHead = res.writeHead.bind(res);
@@ -165,11 +197,28 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
     let gzipStream: Gzip | null = null;
     let pendingEndCb: (() => void) | undefined;
     let headRestored = false;
+    let ended = false;
+    let downstreamPaused = false;
+    let upstreamBackpressured = false;
+    let emittingDrain = false;
 
     const restoreWriteHead = (): void => {
       if (headRestored) return;
       headRestored = true;
       res.writeHead = origWriteHead;
+    };
+
+    const onResDrain = (): void => {
+      if (emittingDrain) return;
+      if (downstreamPaused && gzipStream && !gzipStream.destroyed) {
+        downstreamPaused = false;
+        gzipStream.resume();
+      }
+    };
+
+    const detachDrain = (): void => {
+      if (typeof res.off === 'function') res.off('drain', onResDrain);
+      else if (typeof res.removeListener === 'function') res.removeListener('drain', onResDrain);
     };
 
     const decideEligibility = (): 'compress' | 'skip' => {
@@ -206,7 +255,7 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
       }
     };
 
-    const startStreamGzip = (): void => {
+    const startStreamGzip = (): boolean => {
       res.removeHeader('Content-Length');
       weakenHeaderEtag();
       res.setHeader('Content-Encoding', 'gzip');
@@ -214,26 +263,48 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
       const stream: Gzip = createGzip();
       gzipStream = stream;
       state = 'streaming';
+      res.on('drain', onResDrain);
       stream.on('data', (chunk: Buffer) => {
-        if (!res.destroyed) origWrite(chunk);
+        if (res.destroyed) return;
+        const ok: boolean = origWrite(chunk);
+        if (!ok && !downstreamPaused) {
+          downstreamPaused = true;
+          stream.pause();
+        }
+      });
+      stream.on('drain', () => {
+        if (!upstreamBackpressured || res.destroyed || res.writableEnded) return;
+        upstreamBackpressured = false;
+        emittingDrain = true;
+        try {
+          res.emit('drain');
+        } finally {
+          emittingDrain = false;
+        }
       });
       stream.on('end', () => {
+        detachDrain();
         if (!res.destroyed && !res.writableEnded) origEnd(pendingEndCb);
       });
       stream.on('error', () => {
+        detachDrain();
         if (!res.destroyed && !res.writableEnded) origEnd();
       });
       res.once('close', () => {
+        detachDrain();
         if (gzipStream && !gzipStream.destroyed) gzipStream.destroy();
       });
+      let ok = true;
       if (buffered.length > 0) {
         const chunks: Buffer[] = buffered;
         buffered = [];
         bufferedBytes = 0;
         for (const piece of chunks) {
-          if (piece.length > 0) stream.write(piece);
+          if (piece.length > 0 && !stream.write(piece)) ok = false;
         }
       }
+      if (!ok) upstreamBackpressured = true;
+      return ok;
     };
 
     const sendSingleGzip = (body: Buffer, cb?: () => void): void => {
@@ -302,7 +373,9 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
         return encoding ? origWrite(chunk, encoding, cb) : origWrite(chunk, cb);
       }
       if (state === 'streaming' && gzipStream) {
-        return gzipStream.write(toBuffer(chunk, encoding), cb);
+        const ok: boolean = gzipStream.write(toBuffer(chunk, encoding), cb);
+        if (!ok) upstreamBackpressured = true;
+        return ok;
       }
       if (state === 'pending') {
         if (decideEligibility() === 'skip') {
@@ -318,7 +391,10 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
         }
         if (knownLen >= threshold) {
           startStreamGzip();
-          return gzipStream ? gzipStream.write(toBuffer(chunk, encoding), cb) : true;
+          if (!gzipStream) return true;
+          const ok: boolean = gzipStream.write(toBuffer(chunk, encoding), cb);
+          if (!ok) upstreamBackpressured = true;
+          return ok;
         }
         state = 'buffering';
       }
@@ -329,11 +405,11 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
         bufferedBytes += buf.length;
       }
       if (bufferedBytes >= threshold) {
-        startStreamGzip();
-        if (cb) cb(null);
-        return true;
+        const ok: boolean = startStreamGzip();
+        if (cb) process.nextTick(cb, null);
+        return ok;
       }
-      if (cb) cb(null);
+      if (cb) process.nextTick(cb, null);
       return true;
     } as typeof res.write;
 
@@ -357,6 +433,12 @@ export function createApiGzipMiddleware(threshold: number = API_GZIP_THRESHOLD):
           cb = maybeCb;
         }
       }
+
+      if (ended) {
+        if (cb) process.nextTick(cb);
+        return res;
+      }
+      ended = true;
 
       if (state === 'passthrough') {
         restoreWriteHead();

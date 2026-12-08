@@ -107,46 +107,44 @@ def current(record) -> dict:
     return read_checkpoint(Path(path))
 
 
-def read_checkpoint_bytes(path: Path) -> bytes | None:
-    """Safely read raw UTF-8 JSON bytes from a checkpoint file without following symlinks or blocking on FIFOs.
+def _read_checkpoint_bytes_with_stat(path: Path) -> tuple[bytes | None, os.stat_result | None]:
+    """Safely read raw UTF-8 JSON bytes together with the opened descriptor's ``fstat`` metadata.
 
-    Opens with ``O_NOFOLLOW | O_NONBLOCK``, verifies ``S_ISREG`` on the opened descriptor, and enforces
-    ``MAX_CHECKPOINT_BYTES`` (including decompressed ``.gz`` archives). Returns ``None`` silently when absent;
-    logs a warning once and records a skip entry by file metadata on symlink, special file, oversized file, or
-    corrupt archive so unchanged historical files are not re-read on every poll.
+    Returns ``(raw, info)`` where ``info`` is ``None`` when the file changed during the read (e.g. an in-place
+    overwrite in flight), ensuring torn reads are never cached into the bad-checkpoint skip table.
     """
     target = Path(path)
     if _skip_hit(target, ("bytes",)):
-        return None
+        return None, None
     with storage_watch.watched("读文件 " + storage_watch.named(target)):
         try:
             fd = file_cache.retry_transient(lambda: os.open(target, _OPEN_FLAGS))
         except FileNotFoundError:
-            return None
+            return None, None
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 LOG.warning("checkpoint refused (symlink): %s", target.name)
                 _remember_bad(target, None, "bytes")
             else:
                 LOG.warning("checkpoint open failed (%s): %s", type(exc).__name__, target.name)
-            return None
+            return None, None
         try:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 LOG.warning("checkpoint refused (not regular file): %s", target.name)
                 _remember_bad(target, info, "bytes")
                 os.close(fd)
-                return None
+                return None, None
             if info.st_size > MAX_CHECKPOINT_BYTES:
                 LOG.warning("checkpoint refused (too large: %d > %d bytes): %s",
                             info.st_size, MAX_CHECKPOINT_BYTES, target.name)
                 _remember_bad(target, info, "bytes")
                 os.close(fd)
-                return None
+                return None, None
         except OSError as exc:
             os.close(fd)
             LOG.warning("checkpoint stat failed (%s): %s", type(exc).__name__, target.name)
-            return None
+            return None, None
         except BaseException:
             os.close(fd)
             raise
@@ -157,18 +155,38 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
                         raw = stream.read(MAX_CHECKPOINT_BYTES + 1)
                 else:
                     raw = handle.read(MAX_CHECKPOINT_BYTES + 1)
+                try:
+                    info_after = os.fstat(handle.fileno())
+                except OSError:
+                    info_after = None
         except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
             LOG.warning("checkpoint read failed (%s): %s", type(exc).__name__, target.name)
             _remember_bad(target, info, "bytes")
-            return None
+            return None, None
         except OSError as exc:
             LOG.warning("checkpoint read failed (%s): %s", type(exc).__name__, target.name)
-            return None
+            return None, None
     if len(raw) > MAX_CHECKPOINT_BYTES:
         LOG.warning("checkpoint refused (too large > %d bytes): %s", MAX_CHECKPOINT_BYTES, target.name)
         _remember_bad(target, info, "bytes")
-        return None
-    return raw
+        return None, None
+    stable = (
+        info_after is not None
+        and (info.st_ino, info.st_mtime_ns, info.st_size) == (info_after.st_ino, info_after.st_mtime_ns, info_after.st_size)
+        and (target.suffix == ".gz" or len(raw) == info.st_size)
+    )
+    return raw, (info if stable else None)
+
+
+def read_checkpoint_bytes(path: Path) -> bytes | None:
+    """Safely read raw UTF-8 JSON bytes from a checkpoint file without following symlinks or blocking on FIFOs.
+
+    Opens with ``O_NOFOLLOW | O_NONBLOCK``, verifies ``S_ISREG`` on the opened descriptor, and enforces
+    ``MAX_CHECKPOINT_BYTES`` (including decompressed ``.gz`` archives). Returns ``None`` silently when absent;
+    logs a warning once and records a skip entry by file metadata on symlink, special file, oversized file, or
+    corrupt archive so unchanged historical files are not re-read on every poll.
+    """
+    return _read_checkpoint_bytes_with_stat(Path(path))[0]
 
 
 def read_checkpoint(path: Path) -> dict:
@@ -176,18 +194,20 @@ def read_checkpoint(path: Path) -> dict:
     target = Path(path)
     if _skip_hit(target, ("bytes", "json")):
         return {}
-    raw = read_checkpoint_bytes(target)
+    raw, info = _read_checkpoint_bytes_with_stat(target)
     if raw is None:
         return {}
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         LOG.warning("checkpoint parse failed (%s): %s", type(exc).__name__, target.name)
-        _remember_bad(target, None, "json")
+        if info is not None:
+            _remember_bad(target, info, "json")
         return {}
     if not isinstance(data, dict):
         LOG.warning("checkpoint refused (not json object): %s", target.name)
-        _remember_bad(target, None, "json")
+        if info is not None:
+            _remember_bad(target, info, "json")
         return {}
     return data
 

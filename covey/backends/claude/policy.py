@@ -271,13 +271,19 @@ def tail_safety_signal(
         return None, ""
     try:
         with target.open("rb") as handle:
-            handle.seek(start)
-            chunk = handle.read(size - start)
+            if start > 0:
+                handle.seek(start - 1)
+                buf = handle.read(size - start + 1)
+                at_line_start = buf[:1] == b"\n"
+                chunk = buf[1:]
+            else:
+                at_line_start = True
+                chunk = handle.read(size)
     except OSError:
         return None, ""
     raw_lines = chunk.splitlines()
-    if start > 0 and raw_lines:
-        raw_lines = raw_lines[1:]  # Drop possibly split leading line when seeking mid-file.
+    if not at_line_start and raw_lines:
+        raw_lines = raw_lines[1:]  # Drop possibly split leading line when seeking mid-line.
     raw_lines = [line for line in raw_lines if line.strip()][-max(1, int(max_lines)):]
     rows = [parsed for line in raw_lines if (parsed := json_row(line)) is not None]
     if not rows:

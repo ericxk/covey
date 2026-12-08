@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -166,16 +167,42 @@ def write(home, state_dir, record, *, alone, keep=lambda found: False) -> list:
     return written
 
 
-def non_interactive_git_env(base=None) -> dict[str, str]:
-    """Environment for background git commands: fails fast instead of waiting on terminal prompts or pagers."""
+def _has_ssh_override(src, repo=None) -> bool:
+    """Whether the environment or git ``core.sshCommand`` already configures a custom SSH command."""
+    if str(src.get("GIT_SSH_COMMAND") or "").strip() or str(src.get("GIT_SSH") or "").strip():
+        return True
+    cmd = ["git", *(["-C", str(repo)] if repo else []), "config", "--get", "core.sshCommand"]
+    probe_env = {**src, "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat"}
+    try:
+        res = subprocess.run(
+            cmd,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            text=True,
+            timeout=5,
+            env=probe_env,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return res.returncode == 0 and bool(res.stdout.strip())
+
+
+def non_interactive_git_env(base=None, repo=None) -> dict[str, str]:
+    """Environment for background git commands: fails fast instead of waiting on terminal prompts or pagers.
+
+    Respects existing ``GIT_SSH_COMMAND``, ``GIT_SSH``, or repo/global ``core.sshCommand`` without overriding them.
+    """
     src = os.environ if base is None else base
-    return {
-        "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15",
+    env = {
         **src,
         "GIT_TERMINAL_PROMPT": "0",
         "GCM_INTERACTIVE": "never",
         "GIT_PAGER": "cat",
     }
+    if not _has_ssh_override(src, repo=repo):
+        env["GIT_SSH_COMMAND"] = "ssh -o BatchMode=yes -o ConnectTimeout=15"
+    return env
 
 
 def sanitize_git_text(text: str, limit: int = 240) -> str:

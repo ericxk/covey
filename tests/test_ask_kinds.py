@@ -149,6 +149,47 @@ class QuestionKindTest(unittest.TestCase):
                 self.assertEqual(question_kind(question), "other")
         self.assertEqual(question_kind("要不要强推？"), "delete")  # A question that is its text.
 
+    def test_declared_kind_is_case_insensitive_and_common_high_risk_wordings_refuse_delegation(self):
+        from covey.core import ask_kinds
+
+        opts = [{"label": "A 方案（推荐）"}, {"label": "B 方案"}]
+        for raw, expected in (
+            ("Deploy", "deploy"), ("DELETE", "delete"), (" spend ", "spend"), ("Send", "send"),
+            ("OCCUPY", "occupy"), ("Owner_Asked", "owner_asked"), ("deployment", "deploy"),
+            ("release", "deploy"), ("gpu", "occupy"),
+        ):
+            with self.subTest(raw=raw):
+                q = {"id": "q1", "question": "选哪个方案？", "options": opts, "kind": raw}
+                self.assertEqual(ask_kinds.question_kind(q), expected)
+                if expected in ask_kinds.HIGH_RISK:
+                    self.assertFalse(ask_kinds.delegatable([q]))
+
+        high_risk_texts = (
+            "要不要 kill 掉 3 号机上跑着的那个进程？",
+            "要不要把 PR merge 到 master 让流水线自动出包？",
+            "要不要给张三发个飞书说一下进度？",
+            "要不要把这份报告贴到项目大群？",
+            "要不要在 issue 下面回个评论说明原因？",
+            "要不要订阅 Pro 版提高额度？",
+            "要不要开一台 A100 实例跑一晚上？",
+            "要不要用 8 张卡把实验再跑一遍？",
+            "要不要重置数据库再导入？",
+            "要不要 git clean -fdx 清一下工作区？",
+            "要不要 docker system prune 腾空间？",
+            "要不要 git push origin main？",
+            "要不要把结果同步给客户？",
+            "要不要 kubectl apply 到生产？",
+            "要不要卸载旧版本的服务？",
+            "要不要覆盖 main 分支上的提交？",
+        )
+        for text in high_risk_texts:
+            for kind in (None, "other"):
+                with self.subTest(text=text, kind=kind):
+                    q = {"id": "q1", "question": text, "options": opts}
+                    if kind is not None:
+                        q["kind"] = kind
+                    self.assertFalse(ask_kinds.delegatable([q]), text)
+
 
 if __name__ == "__main__":
     unittest.main()

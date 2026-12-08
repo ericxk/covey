@@ -28,7 +28,7 @@ from covey.cards import project_slash as cards
 from covey.cards.steer_form import project_talk_sent
 from covey.core import app_manifest, file_cache, inbound_ledger, project_slash as core, projects, timing
 from covey.core.locks import resource_lock
-from covey.core.state import read_for_write, read_object, utc_now_iso, write_json
+from covey.core.state import epoch_seconds, read_for_write, read_object, utc_now_iso, write_json
 from covey.core.text import cut
 from covey.core.topics import remember_topic_message
 from covey.feishu import slash_commands
@@ -42,7 +42,21 @@ TOP_ZERO_MAX_FAILURES = 6  # Stop background cleanup after consecutive failures 
 TOP_ZERO_MAX_WAIT = 300  # Max backoff seconds between failed TOP=0 cleanup retries.
 SYNC_MIN_SECONDS = 30  # Coalesce bursts of creates/renames/state changes.
 REORDER_MIN_SECONDS = 180  # Debounce pure activity-rank swaps so Feishu's ~5-min client cache is not hammered.
+BLOCKED_TTL_SECONDS = 6 * 3600  # Auto-expire per-project circuit-breaker entries so transient 4xx never sticks forever.
 QUOTE_FALLBACK = "请看引用的消息"
+
+
+def _blocked_active(entry, fingerprint: str, now: float) -> bool:
+    """Whether a circuit-breaker entry still blocks ``fingerprint`` at ``now``."""
+    if not isinstance(entry, dict) or not fingerprint or entry.get("fingerprint") != fingerprint:
+        return False
+    expires = entry.get("expires_at")
+    if isinstance(expires, (int, float)) and not isinstance(expires, bool):
+        return now < float(expires)
+    blocked_ts = epoch_seconds(entry.get("blocked_at"))
+    if blocked_ts is None:
+        return False
+    return now < blocked_ts + BLOCKED_TTL_SECONDS
 
 
 def _first_text(event: dict) -> str:
@@ -618,7 +632,7 @@ class ProjectSlash:
         return managed if isinstance(managed, dict) else {}
 
     def desired_specs(self, state_dir, limit: int | None = None,
-                      blocked: dict[str, dict] | None = None) -> tuple[list, dict[str, dict]]:
+                      blocked: dict[str, dict] | None = None, now: float | None = None) -> tuple[list, dict[str, dict]]:
         """``(specs, by_command_record)`` for the owner's private chat Top-N projects (active ahead of
         recently finished, descending by real activity, with collision-aware ``p<id4>`` short names), omitting
         paused/folded projects and any project currently circuit-broken with an unchanged spec fingerprint."""
@@ -633,11 +647,12 @@ class ProjectSlash:
         all_specs = core.command_specs(pool)
         by_id = {str(rec.get("id") or ""): rec for rec in pool if rec.get("id")}
         active_blocked = blocked if isinstance(blocked, dict) else {}
+        ref = time.time() if now is None else float(now)
         specs = []
         for spec in all_specs:
             pid = spec.key.removeprefix("project:")
             entry = active_blocked.get(pid)
-            if isinstance(entry, dict) and entry.get("fingerprint") == core.spec_fingerprint(spec):
+            if _blocked_active(entry, core.spec_fingerprint(spec), ref):
                 continue
             specs.append(spec)
             if len(specs) >= cap:
@@ -657,10 +672,10 @@ class ProjectSlash:
         saved = read_for_write(path)
         prev_managed = saved.get("managed") if isinstance(saved.get("managed"), dict) else {}
         prev_blocked = saved.get("blocked") if isinstance(saved.get("blocked"), dict) else {}
-        specs, by_cmd = self.desired_specs(state, limit=cap, blocked=prev_blocked) if cap > 0 else ([], {})
+        stamp = time.time() if now is None else float(now)
+        specs, by_cmd = self.desired_specs(state, limit=cap, blocked=prev_blocked, now=stamp) if cap > 0 else ([], {})
         digest = core.specs_digest(specs)
         content_digest = core.specs_content_digest(specs)
-        stamp = time.time() if now is None else float(now)
         content_changed = saved.get("last_content_digest") != content_digest
 
         if not force:
@@ -708,18 +723,31 @@ class ProjectSlash:
             perm_failed = result.get("permanent_failed") if isinstance(result.get("permanent_failed"), dict) else {}
             failed_rows = list(result.get("failed") or ())
             spec_by_cmd = {spec.command: spec for spec in specs}
-            ok_cmds = set(result.get("synced") or ()) | set(result.get("unchanged") or ())
+            synced_cmds = set(result.get("synced") or ())
+            unchanged_cmds = set(result.get("unchanged") or ())
+            ok_cmds = synced_cmds | unchanged_cmds
+            # If nothing in the batch succeeded (or every attempted write failed permanently across >=2 specs),
+            # treat it as a global lark-cli / Feishu API issue instead of circuit-breaking individual projects.
+            batch_all_failed = bool(perm_failed) and (
+                not ok_cmds or (not synced_cmds and len(perm_failed) >= 2)
+            )
+            effective_perm = {} if batch_all_failed else perm_failed
+            if batch_all_failed:
+                self.runtime.log(
+                    f"project slash batch failed globally ({len(perm_failed)} rejections, 0 synced); "
+                    f"skipping per-project circuit-breaker"
+                )
 
             next_blocked = {
                 pid: dict(entry) for pid, entry in prev_blocked.items()
-                if pid in live_pids and isinstance(entry, dict)
+                if pid in live_pids and _blocked_active(entry, str((entry or {}).get("fingerprint") or ""), stamp)
             }
             for cmd in ok_cmds:
                 rec = by_cmd.get(cmd)
                 if rec is not None:
                     next_blocked.pop(str(rec["id"]), None)
             newly_blocked = []
-            for cmd, info in perm_failed.items():
+            for cmd, info in effective_perm.items():
                 rec = by_cmd.get(cmd)
                 spec = spec_by_cmd.get(cmd)
                 if rec is None or spec is None:
@@ -736,19 +764,20 @@ class ProjectSlash:
                     "code": code,
                     "reason": reason,
                     "blocked_at": utc_now_iso(),
+                    "expires_at": stamp + BLOCKED_TTL_SECONDS,
                 }
                 if prev_entry.get("fingerprint") != fp:
                     newly_blocked.append((pid, cmd, code, reason))
                     self.runtime.log(
                         f"project slash blocked project={pid[:8]} cmd=/{cmd} code={code} "
-                        f"reason={cut(reason, 120)}; skipped until renamed"
+                        f"reason={cut(reason, 120)}; skipped for {BLOCKED_TTL_SECONDS // 3600}h or until renamed"
                     )
 
-            transient_failed = [item for item in failed_rows if item[0] not in perm_failed]
+            transient_failed = [item for item in failed_rows if item[0] not in effective_perm]
             top_error = str(result.get("error") or "")
             hard_error = top_error in ("no_scope", "unsupported") or (bool(top_error) and not failed_rows)
             converged = not hard_error and not transient_failed
-            synced_specs = [spec for spec in specs if spec.command not in perm_failed]
+            synced_specs = [spec for spec in specs if spec.command not in effective_perm]
             saved_digest = core.specs_digest(synced_specs)
             saved_content_digest = core.specs_content_digest(synced_specs)
 
@@ -799,7 +828,7 @@ class ProjectSlash:
                     f"reordered={len(reordered)} unchanged={unchanged_n} deleted={len(deleted)} "
                     f"blocked={len(newly_blocked)} error={'' if converged else (top_error or '-')}"
                 )
-            if converged and perm_failed:
+            if converged and effective_perm:
                 return {**result, "ok": True, "error": "", "blocked": [cmd for _, cmd, _, _ in newly_blocked]}
             return result
         finally:

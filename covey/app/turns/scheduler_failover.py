@@ -10,6 +10,7 @@ Runs only inside the Bridge process (never inside a detached task runner, keepin
 from __future__ import annotations
 
 import dataclasses
+import logging
 import time
 from pathlib import Path
 
@@ -22,6 +23,8 @@ from covey.core.locks import LOCK
 from covey.core.session_state import capture_session_state, compare_and_set_session
 from covey.core.state import Unreadable, read_for_write, read_object, write_json
 from covey.core.topics import load_topic, topic_file
+
+LOG = logging.getLogger(__name__)
 
 
 def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, str]:
@@ -41,7 +44,7 @@ def is_scheduler_topic(state_dir, topic_id: str, chat_id: str) -> tuple[bool, st
     return False, ""
 
 
-def backup_usable(state_dir, target_app, backup: dict) -> tuple[bool, str]:
+def backup_usable(state_dir, target_app, backup: dict, *, log=None) -> tuple[bool, str]:
     """Preflight check that ``backup`` is enabled, supports Bridge tools, and is not currently quota-blocked."""
     if not butler_harness.takes_tools(target_app):
         return False, "backup_no_bridge_tools"
@@ -59,7 +62,12 @@ def backup_usable(state_dir, target_app, backup: dict) -> tuple[bool, str]:
             )
             try:
                 refused = check(probe_ctx)
-            except Exception:  # noqa: BLE001 - best-effort preflight; run path enforces real refusal
+            except Exception as exc:  # noqa: BLE001 - best-effort preflight; run path enforces real refusal
+                msg = f"scheduler failover backup preflight failed ({backup['harness']}): {type(exc).__name__}"
+                if callable(log):
+                    log(msg)
+                else:
+                    LOG.warning("%s", msg)
                 refused = None
             if isinstance(refused, tuple) and len(refused) >= 2 and refused[0]:
                 return False, f"backup_refused:{refused[0]}"
@@ -140,19 +148,35 @@ def _label_of(choice: dict, apps) -> str:
     return " · ".join(part for part in (h, choice.get("model", ""), choice.get("effort", "")) if part)
 
 
-def _wake_web(gateway, topic_id: str = "") -> None:
-    sync = getattr(gateway, "web_sync", None)
+def _push_web_settings(sync, runtime, *, topic_id: str = "", chat_id: str = "") -> None:
     if sync is None:
         return
+    chat = str(chat_id or "")
+    if not chat and runtime is not None:
+        access = getattr(runtime, "access", None)
+        owner_chat = getattr(access, "owner_chat", None)
+        if callable(owner_chat):
+            chat = str(owner_chat() or "")
     try:
         if topic_id and callable(getattr(sync, "task_ended", None)):
             sync.task_ended(topic_id)
+        if hasattr(sync, "settings_due"):
+            sync.settings_due = True
         if callable(getattr(sync, "push_settings", None)):
-            sync.push_settings()
+            sync.push_settings(chat, time.time(), need=("config",))
     except Exception as exc:  # noqa: BLE001 - best-effort UI refresh
-        log = getattr(getattr(gateway, "runtime", None), "log", None)
+        log = getattr(runtime, "log", None)
         if callable(log):
             log(f"scheduler failover web sync wake failed: {type(exc).__name__}")
+
+
+def _wake_web(gateway, topic_id: str = "", chat_id: str = "") -> None:
+    _push_web_settings(
+        getattr(gateway, "web_sync", None),
+        getattr(gateway, "runtime", None),
+        topic_id=topic_id,
+        chat_id=chat_id,
+    )
 
 
 def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
@@ -169,6 +193,9 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
     is_sched, role = is_scheduler_topic(state_dir, topic_id, chat_id)
     if not is_sched:
         return False
+    topic_data = load_topic(state_dir, topic_id)
+    if role == "lead" and isinstance(topic_data.get(projects.LEAD_OWN), dict):
+        return False  # Explicitly pinned lead never triggers global failover or gets auto-switched.
     record = find_job_record(state_dir, job.message_id)
     if not isinstance(record, dict):
         return False
@@ -185,13 +212,22 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
     backup = butler_harness.backup_configured(state_dir, apps)
     if not primary or not backup:
         return False
-    if core_failover.active(state_dir, primary) is not None:
+    if core_failover.active(state_dir, primary, backup=backup) is not None:
         return False  # Already running on backup; never ping-pong.
-    # A lead explicitly pinned to a different Harness/model does not trigger global primary failover.
+    # A lead configured differently from the primary setting never triggers global primary failover.
     if rec_harness and rec_harness != primary["harness"]:
         return False
     if rec_model and primary["model"] and rec_model != primary["model"]:
         return False
+    if role == "lead":
+        topic_model = str(topic_data.get("model") or "").strip()
+        topic_effort = str(topic_data.get("effort") or "").strip()
+        if primary["model"] and topic_model and topic_model != primary["model"]:
+            return False
+        if not primary["model"] and topic_model:
+            return False
+        if primary["effort"] and topic_effort and topic_effort != primary["effort"]:
+            return False
     now_ts = time.time() if now is None else now
     claude_snap = None
     if primary["harness"] == "claude" and quota_failure.own_login(ctx, "claude"):
@@ -213,7 +249,7 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
             runtime.log(f"scheduler failover skipped role={role} job=#{job.job_id}: {why}")
         return False
     target_app = apps.get(backup["harness"])
-    usable, unusable_why = backup_usable(state_dir, target_app, backup)
+    usable, unusable_why = backup_usable(state_dir, target_app, backup, log=runtime.log)
     if not usable or target_app is None:
         runtime.log(f"scheduler failover backup unusable role={role} job=#{job.job_id}: {unusable_why}")
         return False
@@ -262,14 +298,42 @@ def after_turn(gateway, app, job, ctx, *, now: float | None = None) -> bool:
         )
     except Exception as exc:  # noqa: BLE001 - failover stays active for next turns even if immediate requeue fails
         runtime.log(f"scheduler failover requeue failed role={role} job=#{job.job_id}: {type(exc).__name__}")
-        _wake_web(gateway, topic_id)
+        _wake_web(gateway, topic_id, chat_id)
         return False
     runtime.log(
         f"scheduler failover activated role={role} job=#{job.job_id} "
         f"{primary['harness']}:{primary['model']} -> {backup['harness']}:{backup['model']} ({why})"
     )
-    _wake_web(gateway, topic_id)
+    _wake_web(gateway, topic_id, chat_id)
     return True
+
+
+def rebind_failover_topics(state_dir, apps, primary: dict, *, runtime=None) -> int:
+    """Rebind idle scheduler topics marked ``failover_active`` back to ``primary`` (skipping pinned leads)."""
+    if not primary or primary["harness"] not in apps:
+        return 0
+    state = Path(state_dir)
+    primary_app = apps[primary["harness"]]
+    jobs = getattr(runtime, "jobs", None)
+    topics_dir = state / "topics"
+    if not topics_dir.is_dir():
+        return 0
+    count = 0
+    for tpath in sorted(topics_dir.glob("*/topic.json")):
+        data = read_object(tpath)
+        if not data or data.get("failover_active") is not True:
+            continue
+        tid = str(data.get("topic_id") or tpath.parent.name)
+        is_sched, role = is_scheduler_topic(state, tid, str(data.get("chat_id") or ""))
+        if not is_sched:
+            continue
+        if role == "lead" and isinstance(data.get(projects.LEAD_OWN), dict):
+            continue
+        if jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid):
+            continue
+        if _rebind_topic(state, tid, primary_app, primary, runtime, failover_flag=False) is not None:
+            count += 1
+    return count
 
 
 def restore_primary(state_dir, apps, *, runtime=None, web_sync=None, now: float | None = None) -> str:
@@ -279,30 +343,7 @@ def restore_primary(state_dir, apps, *, runtime=None, web_sync=None, now: float 
     previous = core_failover.restore(state, reason="manual", now=now)
     if previous is None:
         return "当前已在使用原主模型，无需切回"
-    if primary and primary["harness"] in apps:
-        primary_app = apps[primary["harness"]]
-        jobs = getattr(runtime, "jobs", None)
-        # Rebind idle butler root/tracks and following leads immediately; busy ones switch on their next turn.
-        topics_dir = state / "topics"
-        if topics_dir.is_dir():
-            for tpath in sorted(topics_dir.glob("*/topic.json")):
-                data = read_object(tpath)
-                if not data or data.get("failover_active") is not True:
-                    continue
-                tid = str(data.get("topic_id") or tpath.parent.name)
-                is_sched, role = is_scheduler_topic(state, tid, str(data.get("chat_id") or ""))
-                if not is_sched:
-                    continue
-                if role == "lead" and isinstance(data.get(projects.LEAD_OWN), dict):
-                    continue
-                if jobs is not None and callable(getattr(jobs, "in_topic", None)) and jobs.in_topic(tid):
-                    continue
-                _rebind_topic(state, tid, primary_app, primary, runtime, failover_flag=False)
-    if web_sync is not None and callable(getattr(web_sync, "push_settings", None)):
-        try:
-            web_sync.push_settings()
-        except Exception as exc:  # noqa: BLE001 - best-effort UI push
-            if runtime is not None and callable(getattr(runtime, "log", None)):
-                runtime.log(f"scheduler failover restore push failed: {type(exc).__name__}")
+    rebind_failover_topics(state, apps, primary, runtime=runtime)
+    _push_web_settings(web_sync, runtime)
     label = _label_of(primary, apps) if primary else "原主模型"
     return f"已切回原主模型（{label}），下一轮起生效"

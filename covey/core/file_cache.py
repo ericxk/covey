@@ -254,6 +254,10 @@ class Cache:
 
     def read_bytes(self, path, keep=True, pin=False):
         """The file's bytes; FileNotFoundError when it is not there (as an open says)."""
+        return self.read_bytes_and_stamp(path, keep=keep, pin=pin)[0]
+
+    def read_bytes_and_stamp(self, path, keep=True, pin=False):
+        """Return ``(bytes, stamp)`` captured atomically from the same lock acquisition or opened file descriptor."""
         key = str(path)
         with self.lock:
             folder, row = self._listed(key)
@@ -263,14 +267,14 @@ class Cache:
                 entry.pinned = entry.pinned or pin
                 if entry.data is None:
                     raise FileNotFoundError(2, "No such file or directory", key)
-                return entry.data
+                return entry.data, entry.stamp
             listed = folder is not None
             if listed and row is None:  # Its folder's listing says it is not there: nothing kept, nothing read.
                 raise FileNotFoundError(2, "No such file or directory", key)
             stamp = row[0] if listed else None
         if not listed:
             if not keep:
-                return _read(key)
+                return _read_with_stamp(key)
             stamp = _stamp_of(key)
         if stamp is None:
             data = None
@@ -286,23 +290,7 @@ class Cache:
                 self._evict()
         if data is None:
             raise FileNotFoundError(2, "No such file or directory", key)
-        return data
-
-    def read_bytes_and_stamp(self, path, keep=True):
-        """Return ``(bytes, stamp)`` from the cache (reading from disk on miss)."""
-        key = str(path)
-        with self.lock:
-            folder, row = self._listed(key)
-            entry = self.entries.get(key)
-            if entry is not None and entry.has_data and (folder is None or (row is not None and _same_file(row[0], entry.stamp))):
-                self._use(key, entry, keep)
-                if entry.data is None:
-                    raise FileNotFoundError(2, "No such file or directory", key)
-                return entry.data, entry.stamp
-        data = self.read_bytes(path, keep=keep)
-        with self.lock:
-            entry = self.entries.get(key)
-            return data, (entry.stamp if entry is not None else None)
+        return data, stamp
 
     def listing(self, folder, keep=True):
         """{name: (stamp, is_symlink, is_dir)} of the folder's entries ({} without it)."""

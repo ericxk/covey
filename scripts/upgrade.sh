@@ -141,10 +141,13 @@ if home != repo and (home / "scripts" / "upgrade.sh").is_file() and args.repo ==
     os.execv("/bin/bash", ["bash", str(home / "scripts" / "upgrade.sh"), *sys.argv[2:]])
 
 
+GIT_ENV = upgrader.non_interactive_git_env(repo=repo)
+
+
 def git(*argv, timeout=120):
     proc = subprocess.Popen(
         ["git", *argv], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, env=upgrader.non_interactive_git_env(), start_new_session=True,
+        text=True, env=GIT_ENV, start_new_session=True,
     )
     try:
         out, err = proc.communicate(timeout=timeout)
