@@ -5474,3 +5474,104 @@ class PaceTest(unittest.TestCase):
         now[0] = 61
         pace.note("push", 0.5)
         self.assertEqual(lines, ["web sync push steps=4 p50=1000ms p90=3000ms max=3000ms"])
+
+
+class WebAnswerEchoAndBesideTest(WebCase):
+    def test_owner_and_lead_entries_emit_source_op_for_new_and_legacy_web_answers(self):
+        from covey.core import turn_source
+
+        topic = "topic-ans-echo"
+        write_topic(self.state, topic_id=topic, chat_id=CHAT, harness_id="claude", topic_number=11, origin={"title": "答题回显"})
+        q_new = {
+            "token": "1111111111111111",
+            "chat_id": CHAT,
+            "topic_id": topic,
+            "status": "answered",
+            "created_at": T0 - 30,
+            "answered_at": T0 - 25,
+            "answer_event": "web-op-new-1",
+            "answers": {"q1": "先跑单测"},
+            "questions": [{"id": "q1", "question": "下一步怎么做？"}],
+        }
+        q_legacy = {
+            "token": "2222222222222222",
+            "chat_id": CHAT,
+            "topic_id": topic,
+            "status": "answered",
+            "created_at": T0 - 15,
+            "answered_at": T0 - 10,
+            "answer_event": "web-op-legacy-2",
+            "answers": {"q2": "直接合入"},
+            "questions": [{"id": "q2", "question": "要现在合入吗？"}],
+        }
+        hist = self.state / "topics" / topic / "history.jsonl"
+        append_history(hist, "user", "用户补充回答：\n下一步怎么做？\n先跑单测", {"source_op": "op-new-1"})
+        append_history(hist, "assistant", "好的，已跑完单测")
+        append_history(hist, "user", "用户补充回答：\n要现在合入吗？\n直接合入")
+        rows = [json.loads(line) for line in hist.read_text().splitlines() if line.strip()]
+        records = [
+            {"job_id": 1, "message_id": "answer-" + q_new["token"], "status": "done", "created_at": T0 - 25, "updated_at": T0 - 20},
+            {
+                "job_id": 2,
+                "message_id": "answer-" + q_legacy["token"],
+                "status": "running",
+                "created_at": T0 - 10,
+                "updated_at": T0 - 5,
+                "turn_source": turn_source.stamp(turn_source.ANSWER, origin={"message_id": "web-op-legacy-2"}),
+            },
+        ]
+        entries = self.sync.collector.entries(rows, records, questions=[q_new, q_legacy], topic=topic, state=self.state, receipts=False)
+        owner_turns = [data for _, data, _ in entries if data.get("role") == "owner"]
+        self.assertEqual(len(owner_turns), 2)
+        self.assertEqual(owner_turns[0].get("source_op"), "op-new-1")
+        self.assertEqual(owner_turns[0].get("message_id"), web_sync.PREFIX + "op-new-1")
+        self.assertEqual(owner_turns[0].get("answers"), [{"question": "下一步怎么做？", "choice": "先跑单测"}])
+        self.assertEqual(owner_turns[1].get("source_op"), "op-legacy-2")
+        self.assertEqual(owner_turns[1].get("message_id"), web_sync.PREFIX + "op-legacy-2")
+        self.assertEqual(owner_turns[1].get("answers"), [{"question": "要现在合入吗？", "choice": "直接合入"}])
+
+        lead_entries = self.sync.collector.lead_entries(self.state, topic, {"id": "proj-1"}, rows, records, wakes={}, questions=[q_new, q_legacy])
+        lead_owners = [data for _, data, _ in lead_entries if data.get("role") == "owner"]
+        self.assertEqual([d.get("source_op") for d in lead_owners], ["op-new-1", "op-legacy-2"])
+
+    def test_beside_card_repaint_does_not_block_touch_soon_or_next_topic_op(self):
+        self.topic()
+        self.question()
+        beside_started = threading.Event()
+        release_beside = threading.Event()
+        beside_done = threading.Event()
+        self.addCleanup(release_beside.set)
+
+        events = []
+        orig_touch = self.sync.touch_soon
+
+        def tracked_touch(topics):
+            events.append(("touch", beside_done.is_set()))
+            return orig_touch(topics)
+
+        self.sync.touch_soon = tracked_touch
+
+        def submit(ctx, chat, token, fields, event, by=None):
+            def slow_paint():
+                beside_started.set()
+                release_beside.wait(5)
+                beside_done.set()
+
+            card_lanes.after_ack(slow_paint, beside=True)
+            card_lanes.after_ack(lambda: events.append(("primary", beside_done.is_set())))
+
+        self.app.questions.submit_answer = submit
+        self.web.op("answer", 1, "op-ans-nb", TOPIC, token=TOKEN, answers={"q1": "A"})
+        self.web.op("say", 2, "op-say-next", TOPIC, text="紧接着补一句")
+
+        self.sync.inbox_once()
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and len(self.web.acks) < 2:
+            time.sleep(0.02)
+
+        self.assertEqual(len(self.web.acks), 2)
+        self.assertTrue(beside_started.wait(2.0))
+        self.assertIn(("primary", False), events)
+        self.assertGreaterEqual(events.count(("touch", False)), 2)
+        release_beside.set()
+        self.assertTrue(beside_done.wait(2.0))

@@ -343,7 +343,7 @@ const Lesser: React.FC<{ on: boolean; label: string; disabled: boolean; onClick:
 );
 
 /** 话题页里的问题面板：编号选项、推荐标、背景，每题可以自己写或不回答；底下是提交回答、跳过只发补充说明、不处理和停止这个话题。 */
-export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; readonly?: boolean }> = ({ form, text, onWrite, readonly = false }) => {
+export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ form, text, onWrite, onSubmitted, readonly = false }) => {
   const desktop: boolean = useIsDesktop();
   const [folded, setFolded] = useState<boolean>(false);
   const [confirmStop, setConfirmStop] = useState<boolean>(false);
@@ -460,7 +460,15 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
         <div className="t3" style={{ fontSize: 12, margin: '2px 0 0' }}>还有 {form.missing} 题未处理，可直接填写补充说明跳过。</div>
       ) : null}
       <div className="qf" style={{ flexWrap: 'wrap' }}>
-        <button type="button" className="btn pri" disabled={!can} onClick={() => form.submit(text)}>
+        <button
+          type="button"
+          className="btn pri"
+          disabled={!can}
+          onClick={() => {
+            form.submit(text);
+            onSubmitted?.();
+          }}
+        >
           提交回答
         </button>
         {canDelegateQuestion(question) && !readonly ? (
@@ -470,7 +478,10 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
             disabled={locked}
             data-testid="question-delegate"
             title="交由模型按推荐或稳妥做法自行决定并继续推进"
-            onClick={() => form.delegate(text)}
+            onClick={() => {
+              form.delegate(text);
+              onSubmitted?.();
+            }}
           >
             交给你定
           </button>
@@ -484,6 +495,7 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
             onClick={() => {
               if (text.trim()) {
                 form.submitSkipAll(text);
+                onSubmitted?.();
               } else {
                 onWrite();
                 toast.message('请在下方输入框写补充说明后按回车提交，上方题目将记为跳过');

@@ -2242,3 +2242,78 @@ class SettledStampTest(unittest.TestCase):
     def test_a_write_that_does_not_move_the_status_stamps_nothing(self):
         record = update_question(self.path, lambda row: {**row, "mirror_state": "sent"})
         self.assertEqual(set(record) - {"mirror_state"}, {"token", "status", "created_at"})
+
+
+class CardLanesFollowUpOrderTest(unittest.TestCase):
+    def test_primary_follow_ups_run_before_beside_items(self):
+        from covey.app import card_lanes
+
+        order = []
+        with card_lanes.collecting() as later:
+            card_lanes.after_ack(lambda: order.append("beside-1"), beside=True)
+            card_lanes.after_ack(lambda: order.append("primary-1"))
+            card_lanes.after_ack(lambda: order.append("beside-2"), beside=True)
+            card_lanes.after_ack(lambda: order.append("primary-2"))
+        card_lanes.run_follow_ups(later, lambda _: None)
+        self.assertEqual(order, ["primary-1", "primary-2", "beside-1", "beside-2"])
+
+
+class WebAnswerSourceOpAndPaintTest(QuestionFixture, unittest.TestCase):
+    def test_live_web_answer_stamps_source_op_without_message_id(self):
+        from covey.app import card_lanes
+
+        painted = []
+        self.app.questions.paint_question_state = lambda ctx, record: painted.append(record["status"])
+        with card_lanes.collecting() as later:
+            self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "全部"}, "web-op-live-1")
+        rows = [json.loads(line) for line in self.ctx_topic.history_path.read_text().splitlines() if line.strip()]
+        self.assertEqual(rows[-1].get("source_op"), "op-live-1")
+        self.assertNotIn("message_id", rows[-1])
+        card_lanes.run_follow_ups(later, lambda _: None)
+        self.assertEqual(painted, ["answered"])
+
+    def test_offline_web_answer_queues_continuation_before_single_answered_paint(self):
+        from support.records import write_job
+        from covey.app import card_lanes
+        from covey.app.web import web_pairing
+        from covey.core.state import write_json
+
+        self.app.runtime.jobs.live_job = lambda topic_id, chat_id, job_id=None: None
+        cp_path = self.ctx_topic.state_dir / "cp.json"
+        write_job(
+            self.ctx_topic.state_dir,
+            "orig-k1",
+            topic_id=self.ctx_topic.topic_id,
+            chat_id="oc_chat",
+            job_id=self.record["job_id"],
+            status="waiting_user",
+            model="opus",
+            effort="high",
+            checkpoint_path=str(cp_path),
+        )
+        write_json(cp_path, {"requires_user": True})
+        order = []
+        self.app.questions.paint_question_state = lambda ctx, record: order.append(("paint", record["status"]))
+
+        def fake_enqueue(ctx, text, chat, msg_id, prior, **kwargs):
+            order.append(("enqueue", msg_id))
+            return SimpleNamespace(job_id=88)
+
+        self.app.questions.enqueue_continuation = fake_enqueue
+        with card_lanes.collecting() as later:
+            self.app.questions.submit_answer(self.ctx_topic, "oc_chat", self.token, {"answer_0": "全部"}, "web-op-cont-1")
+        self.assertEqual(order, [])
+        card_lanes.run_follow_ups(later, lambda _: None)
+        self.assertEqual(order, [("enqueue", "answer-" + self.token), ("paint", "answered")])
+
+        rows = [json.loads(line) for line in self.ctx_topic.history_path.read_text().splitlines() if line.strip()]
+        self.assertEqual(rows[-1].get("source_op"), "op-cont-1")
+        self.assertNotIn("message_id", rows[-1])
+
+        saved_q = json.loads(self.path.read_text())
+        self.assertEqual(saved_q["status"], "answered")
+        self.assertEqual(saved_q["continuation_job_id"], 88)
+
+        paired = list(web_pairing.pair([rows[-1]], [{"job_id": 88, "message_id": "answer-" + self.token, "status": "running"}], [saved_q]))
+        self.assertEqual(len(paired), 1)
+        self.assertIsNotNone(paired[0][2])

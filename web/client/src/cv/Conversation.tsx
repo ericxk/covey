@@ -656,6 +656,7 @@ export const Conversation: React.FC<{
   }
   const recentOps: OutboxView[] = ownOutbox
     .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op')
+    .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true))
     .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
@@ -684,19 +685,33 @@ export const Conversation: React.FC<{
       pendingId: p.id,
     });
   };
-  const resendPlanOf = (p: Pending) => buildResendPlan(p, {
-    viewTopicKey: topicKey,
-    inRoom: !!room,
-    roomLead: !!room?.lead,
-    running,
-    stopping,
-    queuedNow,
-    queuedJobsCount: queuedJobs.length,
-    canQueueSend,
-  });
-  const resendLabelFor = (p: Pending): string => (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
+  const canRetryAnswer = (p: Pending): boolean =>
+    p.kind === 'answer' && !!p.answerPayload && !!question && question.token === p.answerToken && isOpenQuestion(question);
+  const resendPlanOf = (p: Pending) => buildResendPlan(
+    p.kind === 'answer' ? { ...p, text: restorePendingDraftText(p) } : p,
+    {
+      viewTopicKey: topicKey,
+      inRoom: !!room,
+      roomLead: !!room?.lead,
+      running,
+      stopping,
+      queuedNow,
+      queuedJobsCount: queuedJobs.length,
+      canQueueSend,
+    },
+  );
+  const canResendPending = (p: Pending): boolean => canRetryAnswer(p) || Boolean(resendPlanOf(p));
+  const canRestorePending = (p: Pending): boolean => p.kind !== 'answer' || restorePendingDraftText(p).length > 0;
+  const resendLabelFor = (p: Pending): string =>
+    canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
   const resendPendingAsNew = (p: Pending): void => {
     if (readonly) return;
+    if (canRetryAnswer(p) && p.answerPayload) {
+      const target: string = (p.targetTopicKey || topicKey).trim();
+      removePending(topicKey, [p.id]);
+      sendOutbox.mutate({ op_id: newOpId(), kind: 'answer', topic_key: target, payload: { ...p.answerPayload } });
+      return;
+    }
     const plan = resendPlanOf(p);
     if (!plan) {
       removePending(topicKey, [p.id]);
@@ -1078,7 +1093,12 @@ export const Conversation: React.FC<{
               </React.Fragment>
             );
           })}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} />
+          {question && (hold || (!!data && !isPlaceholderData)) ? (
+            <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
+              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={() => input.current?.clear()} readonly={!!readonly} />
+            </div>
+          ) : null}
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}
@@ -1103,11 +1123,6 @@ export const Conversation: React.FC<{
                   {opLine(o)}
                 </span>
               ))}
-            </div>
-          ) : null}
-          {question && (hold || (!!data && !isPlaceholderData)) ? (
-            <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} readonly={!!readonly} />
             </div>
           ) : null}
           {!hold && dataReady ? tail : null}

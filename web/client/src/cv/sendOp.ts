@@ -7,6 +7,7 @@ import { MEMORY_KEY, QUOTA_KEY, ROOM_KEY, SCHEDULES_KEY, SETTINGS_KEY, SNAPSHOT_
 import { PLUGINS_INDEX_KEY, pluginDetailKey } from '@client/src/hooks/use-plugins';
 import {
   buildIntentFromOutbox,
+  isAnswerBubbleOp,
   pendingOps,
   toOutboxRequest,
   type PendingOp,
@@ -206,7 +207,19 @@ export function registerPendingOp(
   const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
   const turns: TurnsResponse | undefined = body.topic_key ? qc.getQueryData<TurnsResponse>(turnsKey(body.topic_key)) : undefined;
   const topic = body.topic_key ? (snap?.topics.find((x) => x.key === body.topic_key) ?? turns?.topic) : undefined;
-  const intent = buildIntentFromOutbox(body, { topic, nowMs });
+  const answerToken: string = body.kind === 'answer' && typeof body.payload?.token === 'string' ? body.payload.token.trim() : '';
+  const question = answerToken
+    ? (turns?.question?.token === answerToken ? turns.question : snap?.questions.find((q) => q.token === answerToken))
+    : undefined;
+  const baseSeq: number = turns?.turns?.length
+    ? turns.turns.reduce((m: number, t) => (t.seq > m ? t.seq : m), 0)
+    : 0;
+  const intent = buildIntentFromOutbox(body, {
+    topic,
+    ...(question ? { question } : {}),
+    ...(body.kind === 'answer' ? { includeAnswerBubble: true, baseSeq } : {}),
+    nowMs,
+  });
   if (intent.type === 'seen' && body.topic_key) {
     markSeenSent(body.topic_key, intent.token);
   }
@@ -216,6 +229,7 @@ export function registerPendingOp(
     outboxKind: body.kind,
     ...(body.topic_key ? { topicKey: body.topic_key } : {}),
     ...(body.project_key ? { projectKey: body.project_key } : {}),
+    ...(body.topic_key && isAnswerBubbleOp({ intent }) ? { viewKey: body.topic_key } : {}),
     phase,
     message: '',
     createdAt: nowMs,
@@ -279,7 +293,7 @@ export function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => 
     if (r.phase === 'done') {
       for (const k of projectsTouched(body, r.patchedItems)) void qc.invalidateQueries({ queryKey: k === ANY_PROJECT ? ['project'] : projectKey(k), refetchType: 'active' }, no);
     }
-    const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind)).catch(() => false);
+    const settled: Promise<boolean> = settle(deps, plan, r, expectation(body, before, r.message), settleMs(body.kind, body.payload)).catch(() => false);
     void settled.then(() => {
       pendingOps.patch(body.op_id, { settled: true });
     });

@@ -36,11 +36,11 @@ export const queuedJobKey = (job: Pick<QueuedJobView, 'job_id' | 'message_id'>):
 export const isPendingInQueueBubbles = (p: Pick<Pending, 'delivery'>, queueBubbleOn: boolean): boolean =>
   queueBubbleOn && p.delivery === 'queue';
 
-type EchoTurnLike = Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id'>;
+type EchoTurnLike = Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id' | 'answers' | 'note'>;
 
 /** 当前渲染帧下这条待确认消息是否已被服务端承接（已进入 turns 或 queued_jobs）。 */
 export function isPendingHandedOff(
-  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files'>,
+  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files' | 'reuseImages' | 'kind' | 'answers' | 'note'>,
   turns: readonly EchoTurnLike[],
   queuedJobs?: readonly Pick<QueuedJobView, 'message_id'>[],
   room = false,

@@ -587,4 +587,9 @@ def board_results(state, chat, now, read=None):
 
 def taken_off(state, chat, now, read=None):
     """The topics of ``chat`` the owner took off the board, now, {topic: {group, at}} (``board_results``)."""
+    if read is None:
+        record = read_object(record_path(state, chat))
+        dismissed = record.get("dismissed") if record.get("chat_id") == chat else None
+        if not isinstance(dismissed, dict) or not dismissed:
+            return {}
     return board_results(state, chat, now, read)[1]

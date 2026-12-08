@@ -2177,8 +2177,9 @@ class Collector:
                 "job_id": str(job.get("job_id") or ""), "started_at": board_read.started_at(job), "ended_at": 0, "artifacts": []}
 
     @staticmethod
-    def _attach_owner_source_op(data, row, job, *, own: bool) -> None:
-        """Expose structured ``source_op`` (and ``web-<op_id>`` ``message_id``) on web-originated owner turns."""
+    def _attach_owner_source_op(data, row, job, *, own: bool, asked=None) -> None:
+        """Expose structured ``source_op`` (and ``web-<op_id>`` ``message_id``) on web-originated owner turns,
+        including web answers paired via question records or continuation jobs."""
         raw = str(row.get("source_op") or "").strip()
         if not raw and own and job is not None:
             raw = str(job.get("source_op") or "").strip()
@@ -2186,6 +2187,14 @@ class Collector:
             mid = str(row.get("message_id") or "").strip()
             if mid.startswith(web_sync.PREFIX):
                 raw = mid[len(web_sync.PREFIX):].strip()
+        if not raw and isinstance(asked, dict):
+            answer_event = str(asked.get("answer_event") or "").strip()
+            if answer_event.startswith(web_sync.PREFIX):
+                raw = answer_event[len(web_sync.PREFIX):].strip()
+        if not raw and job is not None and turn_source.kind(job) == turn_source.ANSWER:
+            origin_mid = str(turn_source.origin(job).get("message_id") or "").strip()
+            if origin_mid.startswith(web_sync.PREFIX):
+                raw = origin_mid[len(web_sync.PREFIX):].strip()
         if not raw:
             return
         data["source_op"] = raw
@@ -2199,7 +2208,7 @@ class Collector:
                 "started_at": at, "ended_at": at, "artifacts": []}
         mid = str(row.get("message_id") or "")
         own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
-        self._attach_owner_source_op(data, row, job, own=own)
+        self._attach_owner_source_op(data, row, job, own=own, asked=asked)
         owner_ref = extract_handoff_ref(job if own else None, row)
         if owner_ref:
             data["handoff_ref"] = owner_ref
@@ -2413,7 +2422,7 @@ class Collector:
                             "job_id": "", "started_at": at, "ended_at": at, "artifacts": []}
                     mid = str(row.get("message_id") or "")
                     own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
-                    self._attach_owner_source_op(data, row, job, own=own)
+                    self._attach_owner_source_op(data, row, job, own=own, asked=asked)
                     owner_ref = extract_handoff_ref(job if own else None, row)
                     if owner_ref:
                         data["handoff_ref"] = owner_ref

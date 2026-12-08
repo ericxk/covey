@@ -38,9 +38,12 @@ export const SETTLE_BLIND = 2;
  * 任务进程停下、记录写成已停止、Covey 推来，实测要回执后 1.5–10 秒；3 秒的窗口常常错过，之后只剩每 1–2 秒的常规取数，
  * 点了停止要再多等一两秒才看到停下。看到预期的新状态就停，不会多取。
  */
-const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000 };
-/** 这种操作回执后最多跟多久 */
-export const settleMs = (kind: string): number => SETTLE_LONG[kind] ?? SETTLE_MS;
+const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000, answer: 15000 };
+/** 这种操作回执后最多跟多久（不处理和撤销不产生新轮次，仍走常规 3 秒窗口） */
+export const settleMs = (kind: string, payload?: Record<string, unknown>): number => {
+  if (kind === 'answer' && (payload?.aside === true || payload?.restore === true)) return SETTLE_MS;
+  return SETTLE_LONG[kind] ?? SETTLE_MS;
+};
 
 /** 要取的数据：一个话题的轮次、大厅、快照、设置、整理建议、主记忆、版本与更新、账号与额度、周期任务、插件索引与详情 */
 export type Pull =
@@ -130,9 +133,14 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
-  // stop：轮次里看到停下以后再取一次快照（T1130）。页头、停止钮、侧栏读快照，话题页的快照 2.5–4 秒才取一次，不补这一下，
-  // 轮次已经停了，停止钮还要“正在停…”好几秒
-  if (kind === 'stop' && turnsActive && own.length) return { all: [...own, { t: 'snapshot' }], follow: own, done: [{ t: 'snapshot' }] };
+  // stop、提交回答：轮次里看到新状态后再补取一次快照，及时更新页头和侧栏状态
+  if (
+    turnsActive
+    && own.length
+    && (kind === 'stop' || (kind === 'answer' && body.payload?.aside !== true && body.payload?.restore !== true))
+  ) {
+    return { all: [...own, { t: 'snapshot' }], follow: own, done: [{ t: 'snapshot' }] };
+  }
   if (kind === 'owner_send_act') return { all: [...own, { t: 'snapshot' }], follow: [...own, { t: 'snapshot' }] };
   return { all: [...own, { t: 'snapshot' }], follow: turnsActive ? own : [...own, { t: 'snapshot' }] };
 }
@@ -180,7 +188,19 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
         v.turns ? !!v.turns.question && v.turns.question.token === token && v.turns.question.state === 'open'
           : v.snap ? v.snap.questions.some((q) => q.token === token) : null;
       if (p?.restore === true) return (v: View): boolean => open(v) === true;
-      return (v: View): boolean => open(v) === false;
+      if (p?.aside === true) return (v: View): boolean => open(v) === false;
+      const echoed = (turns: ReadonlyArray<{ key: string; role: string; source_op?: string; message_id?: string }> | undefined): boolean =>
+        !!turns?.some((t) => {
+          const srcOp: string = turnSourceOp(t);
+          if (srcOp) return srcOp === body.op_id;
+          return !before.has(t.key) && t.role === 'owner';
+        });
+      return (v: View): boolean => {
+        if (open(v) !== false) return false;
+        // 话题页开着时，必须等问题收起且新的用户回答轮次真正推回后再停止刷新；看板上答只看快照里问题收起
+        if (v.turns) return echoed(v.turns.turns) || echoed(v.room?.turns);
+        return true;
+      };
     }
     case 'stop': {
       if (p?.collab) return null;

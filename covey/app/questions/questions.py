@@ -44,7 +44,7 @@ from covey.app.questions.native_questions import NativeQuestions, turn_output
 from covey.app.questions.question_display import QuestionDisplay, question_card_lock
 from covey.app.project.triage import Triage
 from covey.core.state import read_object, write_private_text
-from covey.core.web_sync import is_web_message
+from covey.core.web_sync import PREFIX as WEB_OP_PREFIX, is_web_message
 from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
@@ -459,7 +459,9 @@ class Questions:
                 record["delivery_state"] = "delivered"
             if record["blocking"]:
                 release_user_wait(Path(job.checkpoint_path))
-            append_history(ctx.history_path, "user", text)
+            source_op = str(event_id)[len(WEB_OP_PREFIX):].strip() if is_web_message(event_id) else ""
+            # Keep message_id absent on answer lines so web_pairing.pair still matches via answer_record; only stamp source_op.
+            append_history(ctx.history_path, "user", text, {"source_op": source_op} if source_op else None)
         else:
             from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 
@@ -476,9 +478,11 @@ class Questions:
             sender = str(original.get("sender_id") or "")
             # The answer is saved and its card says so: the click is acknowledged. The new task's card
             # and the notices take seconds; they follow, in this topic's order.
+            # When deferred is True (web answer under card_lanes.collecting), _paint_now is queued beside=True and
+            # runs after primary follow-ups, so _queue_continuation skips its duplicate synchronous card paint.
             self.answering.add(token)
             after_ack(functools.partial(self._queue_continuation, ctx, chat, token, record, path, answers, feedback,
-                                        prior, title, retried, sender, **({"top": top} if top else {})))
+                                        prior, title, retried, sender, **({"top": top} if top else {}), paint=not deferred))
             return
         self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=not deferred)  # Deferred: painted after the ack.
         self.answering.discard(token)  # Delivered (a continuation's is let go once it is queued, _queue_continuation).
@@ -503,14 +507,17 @@ class Questions:
         return device_files.stage_message(ctx, job, text, log=self.runtime.log, say=say), delivered
 
     def _queue_continuation(self, ctx, chat, token, record, path, answers, feedback, prior, title, policy_retry=None,
-                            sender_id="", *, top=""):
+                            sender_id="", *, top="", paint=True):
         try:
             # The held notes as they are now: one withdrawn or kept for the next round since the click stays out.
             notes = self.notes.claim_held(ctx, chat, token, "feedback" if feedback else "answer",
                                           again=bool(record.get('reconcile_saved')))
             shown, text, _ = answer_message(record, answers, feedback, notes)
             text = with_approvals(ctx.state_dir, record, text)
-            append_history(ctx.history_path, "user", text)
+            answer_event = record.get("answer_event")
+            source_op = str(answer_event)[len(WEB_OP_PREFIX):].strip() if is_web_message(answer_event) else ""
+            # Keep message_id absent on answer lines so web_pairing.pair still matches via answer_record; only stamp source_op.
+            append_history(ctx.history_path, "user", text, {"source_op": source_op} if source_op else None)
             if record.get('reconcile_saved'):
                 text = '上次回答送达状态未确认。先核查后端会话、已有产物和外部操作是否已完成，避免重复执行。\n' + text
             # Whose answer it carries on (WAVE12 C1): ``answer`` for the owner's (or the butler's on his message), ``answer_for``
@@ -523,7 +530,7 @@ class Questions:
                 raise ValueError("回答已保存，但后续任务未能入队；请检查模型配置后再核查提交状态")
             record["continuation_job_id"] = continuation.job_id
             record["delivery_state"] = "queued"
-            self._commit_answer(ctx, chat, token, record, path, notes, feedback)
+            self._commit_answer(ctx, chat, token, record, path, notes, feedback, paint=paint)
         except Exception:
             self._answer_unconfirmed(ctx, path)  # It may have been queued: never sent again by itself.
             raise

@@ -352,5 +352,56 @@ class AsksTest(unittest.TestCase):
             self.assertEqual(self.counted(self.overview()[1])[0], 5)
 
 
+class WaitingCountFastPathTest(unittest.TestCase):
+    def test_waiting_count_skips_full_board_read_when_no_dismissed_overlap(self):
+        from covey.core import board_read
+
+        state = state_dir(self)
+        now = 1_765_200_000.0
+        write_topic(state, topic_id="topic-w1", chat_id=CHAT, harness_id="claude", topic_number=1)
+        write_json(
+            state / "questions" / "aaaaaaaaaaaaaaaa.json",
+            {
+                "token": "aaaaaaaaaaaaaaaa",
+                "chat_id": CHAT,
+                "topic_id": "topic-w1",
+                "status": "pending",
+                "created_at": now - 10,
+                "question_message_id": "om_q1",
+                "questions": [{"id": "q1", "question": "继续吗？"}],
+            },
+        )
+        write_json(
+            pins.record_path(state, CHAT),
+            {"schema_version": 1, "chat_id": CHAT, "dismissed": {"topic-other": {"group": "result", "at": now - 100}}},
+        )
+        with mock.patch.object(board_read, "read", side_effect=AssertionError("should not full-scan board_read.read")):
+            self.assertEqual(overview.waiting_count(state, CHAT, now), 1)
+            write_json(pins.record_path(state, CHAT), {"schema_version": 1, "chat_id": CHAT, "dismissed": {}})
+            self.assertEqual(pins.taken_off(state, CHAT, now), {})
+
+    def test_waiting_count_excludes_actively_dismissed_waiting_topic(self):
+        state = state_dir(self)
+        now = 1_765_200_000.0
+        write_topic(state, topic_id="topic-w2", chat_id=CHAT, harness_id="claude", topic_number=2)
+        write_json(
+            state / "questions" / "bbbbbbbbbbbbbbbb.json",
+            {
+                "token": "bbbbbbbbbbbbbbbb",
+                "chat_id": CHAT,
+                "topic_id": "topic-w2",
+                "status": "pending",
+                "created_at": now - 60,
+                "question_message_id": "om_q2",
+                "questions": [{"id": "q1", "question": "继续吗？"}],
+            },
+        )
+        write_json(
+            pins.record_path(state, CHAT),
+            {"schema_version": 1, "chat_id": CHAT, "dismissed": {"topic-w2": {"group": "waiting", "at": now - 10}}},
+        )
+        self.assertEqual(overview.waiting_count(state, CHAT, now), 0)
+
+
 if __name__ == "__main__":
     unittest.main()

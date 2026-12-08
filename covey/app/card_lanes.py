@@ -77,8 +77,11 @@ def collecting():
 
 
 def run_follow_ups(pending, log):
-    """Run the work ``collecting`` kept, in order; one that raises is logged and reported as a lane's follow-up is (``reporting``)."""
-    for work, report, _ in pending:
+    """Run the work ``collecting`` kept, non-``beside`` items before ``beside`` items so state-producing
+    follow-ups (e.g. creating a continuation turn) are not delayed by independent card repaints; one that
+    raises is logged and reported as a lane's follow-up is (``reporting``)."""
+    ordered = [item for item in pending if not item[2]] + [item for item in pending if item[2]]
+    for work, report, _ in ordered:
         try:
             work()
         except Exception as exc:  # noqa: BLE001 - acknowledged already: its follow-up reports instead

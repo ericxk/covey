@@ -55,7 +55,7 @@ from covey.app.web import web_files, web_images, web_memory, web_pairing, web_pl
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
-from covey.core import avatars, board_read, file_cache, notes, projects, spaces, store, topic_gist, web_sync
+from covey.core import avatars, background, board_read, file_cache, notes, projects, spaces, store, topic_gist, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.topics import topic_file
 from covey.core.loops import Stuck, Worker
@@ -2469,9 +2469,17 @@ class WebSync:
         if touched:
             self.touch_soon(touched)  # What the page acts on is on it now, before the follow-ups' cards (an answer: its question closes).
         if later:
-            card_lanes.run_follow_ups(later, self.runtime.log)
-            if touched:
-                self.touch_soon(touched)  # And what they made (the answer's new turn).
+            primary = [item for item in later if not item[2]]
+            beside = [item for item in later if item[2]]
+            if primary:
+                card_lanes.run_follow_ups(primary, self.runtime.log)
+                if touched:
+                    self.touch_soon(touched)  # And what they made (the answer's new turn), without waiting for independent card repaints.
+            if beside:
+                try:
+                    background.start(background.CARD_UPDATES, card_lanes.run_follow_ups, beside, self.runtime.log)
+                except RuntimeError:
+                    card_lanes.run_follow_ups(beside, self.runtime.log)
 
     def ack_mode(self):
         """How an operation's pushes before its ack go (AckBundle): "ack" when the page writes what an ack carries, "probe" while that

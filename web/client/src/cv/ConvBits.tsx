@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
 import { CornerDownLeft, Paperclip, RotateCw } from 'lucide-react';
-import type { OutboxView, QueuedJobView, SnapshotTopic, TurnView } from '@shared/api.interface';
+import type { OutboxView, QueuedJobView, SnapshotTopic, TurnAnswer, TurnView } from '@shared/api.interface';
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
 import { bindLocalImagesToTurn, keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
 import { ageMs, fmtWindow, shortWhen } from './format';
 import { Md } from './Md';
+import { AnswerTable } from './chatTurn';
 import { QuestionPanel, type QuestionForm } from './Question';
 import { bubbleWords } from './opWords';
 import { liveEtaDisplay, progressNote, saidLabel, shownText } from './topicText';
@@ -71,7 +72,7 @@ export const ContextMeter: React.FC<{ used: number; limit: number }> = ({ used, 
   );
 };
 
-/** 刚发出的一句话：发送中时半透明；写进网页库就画成正式样子；失败时提供「按新一轮发送」「放回输入框」与关闭 */
+/** 刚发出的一句话或提交的回答：发送中时半透明；写进网页库就画成正式样子；失败时提供重发、放回输入框与关闭 */
 const PendingBubble: React.FC<{
   p: Pending;
   row: OutboxView | undefined;
@@ -84,14 +85,27 @@ const PendingBubble: React.FC<{
   const w = bubbleWords(p, row, tr);
   const failed: boolean = w.tone === 'bad';
   const text: string = w.text;
+  const qa: TurnAnswer[] | null = p.answers?.length ? p.answers : null;
   const localImgs: LocalImage[] = localImagesOf(p.files);
   const imgs: DrawnImage[] = localImgs.length
     ? localImgs
     : (p.reuseImages ?? []).map((id: string): DrawnImage => ({ id, kind: 'sent' }));
   return (
-    <div className={`um${imgs.length ? ' has-img' : ''}${failed ? ' is-failed' : ''}`} data-testid={failed ? 'pending-failed-bubble' : undefined} style={{ opacity: w.faded ? 0.8 : 1 }}>
+    <div
+      className={`um${imgs.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${failed ? ' is-failed' : ''}`}
+      data-testid={failed ? 'pending-failed-bubble' : qa ? 'pending-answer-bubble' : undefined}
+      style={{ opacity: w.faded ? 0.8 : 1 }}
+    >
       <div className="um-tx">
-        {p.text ? <Md body={p.text} said /> : null}
+        {qa ? (
+          <>
+            <span className="a-who">你的回答</span>
+            <AnswerTable answers={qa} label="你的回答" bare />
+            {p.note ? <Md body={p.note} said /> : null}
+          </>
+        ) : p.text ? (
+          <Md body={p.text} said />
+        ) : null}
         {p.files?.some((f: PendingFile) => !f.src) ? (
           <div className="um-files">
             {p.files.filter((f: PendingFile) => !f.src).map((f: PendingFile, i: number) => (
@@ -140,9 +154,11 @@ export const PendingList: React.FC<{
   queueBubbleOn?: boolean;
   queuedJobs?: readonly QueuedJobView[];
   onResend?: (p: Pending) => void;
+  canResendFor?: (p: Pending) => boolean;
   resendLabelFor?: (p: Pending) => string;
   onRestore?: (p: Pending) => void;
-}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs, onResend, resendLabelFor, onRestore }) {
+  canRestoreFor?: (p: Pending) => boolean;
+}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
@@ -170,9 +186,9 @@ export const PendingList: React.FC<{
           p={p}
           row={outbox.find((o: OutboxView) => o.op_id === p.id)}
           onClose={() => removePending(topicKey, [p.id])}
-          onResend={onResend ? () => onResend(p) : undefined}
+          onResend={onResend && (!canResendFor || canResendFor(p)) ? () => onResend(p) : undefined}
           resendLabel={resendLabelFor ? resendLabelFor(p) : undefined}
-          onRestore={onRestore ? () => onRestore(p) : undefined}
+          onRestore={onRestore && (!canRestoreFor || canRestoreFor(p)) ? () => onRestore(p) : undefined}
         />
       ))}
     </>
@@ -180,9 +196,9 @@ export const PendingList: React.FC<{
 });
 
 /** 问题面板：读底部输入框的字（有题在等时它就是回答），单独订阅草稿，打字时只有它和输入框跟着变 */
-export const QuestionSlot: React.FC<{ topicKey: string; form: QuestionForm; onWrite: () => void; readonly?: boolean }> = ({ topicKey, form, onWrite, readonly = false }) => {
+export const QuestionSlot: React.FC<{ topicKey: string; form: QuestionForm; onWrite: () => void; onSubmitted?: () => void; readonly?: boolean }> = ({ topicKey, form, onWrite, onSubmitted, readonly = false }) => {
   const text: string = useDraft(topicKey);
-  return <QuestionPanel key={form.question?.token ?? ''} form={form} text={text} onWrite={onWrite} readonly={readonly} />;
+  return <QuestionPanel key={form.question?.token ?? ''} form={form} text={text} onWrite={onWrite} onSubmitted={onSubmitted} readonly={readonly} />;
 };
 
 /** 聊天样式（管家、负责人）的刻度：你说的每一句；卡片正文是紧跟着的那条回答 */

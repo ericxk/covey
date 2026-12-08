@@ -27,7 +27,7 @@ import { useLocalImages, type LocalImage } from '@client/src/lib/conv-store';
    4. 尾行（左：执行过程入口或用时；右：紧凑操作）+ 展开态过程流 + 停住/停止说明。 */
 
 /** 回答问题卡的那一句：问题 → 选择。bare 时不画自己的标题（在气泡里，标题是气泡那一行） */
-const AnswerTable: React.FC<{ answers: TurnAnswer[]; label?: string; bare?: boolean }> = ({ answers, label = '你的回答', bare }) => (
+export const AnswerTable: React.FC<{ answers: TurnAnswer[]; label?: string; bare?: boolean }> = ({ answers, label = '你的回答', bare }) => (
   <div className="a-blk">
     {bare ? null : <div className="a-bl">{label}（问题 → {label === '你的回答' ? '你的选择' : '选择'}）</div>}
     <table className="a-qa">

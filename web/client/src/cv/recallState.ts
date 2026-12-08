@@ -278,11 +278,11 @@ export function extractRecallFromRound(
   // 自动唤醒轮或问题卡回答轮没有用户新发文本，绝不能从 pending 兜底误抓刚排队的下一轮消息
   if (matchedAgent?.auto || sawNonRecallable) return null;
 
-  // 刚发出不到一帧、尚未回显进 turns 时，从 pending 兜底取最新一条非排队、非失败的当前话题发件
+  // 刚发出不到一帧、尚未回显进 turns 时，从 pending 兜底取最新一条非排队、非失败、非答题的当前话题发件
   if (pending?.length) {
     for (let i = pending.length - 1; i >= 0; i -= 1) {
       const p: Pending = pending[i];
-      if (p.delivery === 'queue' || p.phase === 'failed') continue;
+      if (p.delivery === 'queue' || p.phase === 'failed' || p.kind === 'answer') continue;
       if (p.targetTopicKey && topicKey && p.targetTopicKey !== topicKey) continue;
       if (p.text.trim() || p.files?.length || p.reuseImages?.length) {
         return {
@@ -306,8 +306,11 @@ export function extractRecallFromOwners(owners: readonly RecallTurnLike[]): Reca
   return buildRecallDraftFromOwners(valid, 'stopped');
 }
 
-/** 失败气泡放回输入框时还原原文：保留 @ 胶囊记号（rawText），有引用块时一并保留引用头部 */
-export function restorePendingDraftText(p: Pick<Pending, 'text' | 'rawText' | 'quote'>): string {
+/** 失败气泡放回输入框时还原原文：答题气泡只还原底部补充或手写回答，普通消息保留 @ 胶囊记号（rawText）与引用头部 */
+export function restorePendingDraftText(p: Pick<Pending, 'kind' | 'text' | 'rawText' | 'quote' | 'restoreDraft' | 'note'>): string {
+  if (p.kind === 'answer') {
+    return (p.restoreDraft ?? p.note ?? '').trim();
+  }
   const raw: string = (p.rawText ?? '').trim();
   if (!raw) return p.text;
   if (!p.quote) return raw;
@@ -344,7 +347,7 @@ export function pickUpArrowRecall(opts: {
   for (let i = opts.pending.length - 1; i >= 0; i -= 1) {
     const p: Pending = opts.pending[i];
     if (p.phase !== 'failed' && !failedOps.has(p.id)) continue;
-    if (!p.text.trim() && !p.files?.length && !p.reuseImages?.length) continue;
+    if (!restorePendingDraftText(p).trim() && !p.files?.length && !p.reuseImages?.length) continue;
     return {
       source: 'failed',
       text: restorePendingDraftText(p),

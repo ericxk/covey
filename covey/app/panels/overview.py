@@ -97,8 +97,16 @@ def waiting_count(state, chat, now, *, proposals=False) -> int:
     """How many things wait for the owner in ``chat``, counted as the 看板 and 手上的事 count them: core/board_read.py
     waits with the topics taken off the board left out (app/panels/digest.py collect), its ``count``, and
     with ``proposals`` (the owner's private chat) 整理专项's proposals waiting for his 好 (core/board_read.py Asks.proposals)."""
-    found = board_read.waits(state, chat, now, off=taken_off(state, chat, now)).count()
-    return found + (len(board_read.waiting_proposals(state)) if proposals else 0)
+    with file_cache.reading():
+        all_waits = board_read.waits(state, chat, now)
+        record = read_object(record_path(state, chat))
+        dismissed = record.get("dismissed") if record.get("chat_id") == chat and isinstance(record.get("dismissed"), dict) else {}
+        if dismissed and any(wait.topic in dismissed for wait in all_waits.all):
+            off = taken_off(state, chat, now)
+            found = sum(1 for wait in all_waits.all if wait.topic not in off)
+        else:
+            found = all_waits.count()
+        return found + (len(board_read.waiting_proposals(state)) if proposals else 0)
 
 
 class Overview:

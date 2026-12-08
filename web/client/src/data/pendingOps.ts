@@ -20,6 +20,7 @@ import {
   type SnapshotProject,
   type SnapshotResponse,
   type SnapshotTopic,
+  type TurnAnswer,
   type TurnView,
   type TurnsResponse,
 } from '@shared/api.interface';
@@ -77,6 +78,13 @@ export interface Pending {
   files?: PendingFile[];
   reuseImages?: string[];
   awaitingConfirm?: boolean;
+  /** 答题/补充回答的即时气泡字段（仅提交回答/补充说明/交给你定携带） */
+  kind?: 'say' | 'answer';
+  answerToken?: string;
+  answers?: TurnAnswer[];
+  note?: string;
+  answerPayload?: Record<string, unknown>;
+  restoreDraft?: string;
 }
 
 export type PendingIntent =
@@ -96,7 +104,18 @@ export type PendingIntent =
       reuseImages?: string[];
     }
   | { type: 'stop'; targetJobId?: string; room?: boolean }
-  | { type: 'answer'; token: string; act: 'answer' | 'aside' | 'restore'; room?: boolean }
+  | {
+      type: 'answer';
+      token: string;
+      act: 'answer' | 'aside' | 'restore';
+      room?: boolean;
+      text?: string;
+      baseSeq?: number;
+      answers?: TurnAnswer[];
+      note?: string;
+      answerPayload?: Record<string, unknown>;
+      restoreDraft?: string;
+    }
   | { type: 'dismiss' }
   | { type: 'queue_edit'; jobId: string; text: string; room?: boolean }
   | { type: 'queue_drop'; jobId: string; room?: boolean; recallText?: string }
@@ -180,9 +199,16 @@ export const isOverlayPhase = (phase: PendingOpPhase): boolean =>
 export const isUnconfirmedPhase = (phase: PendingOpPhase): boolean =>
   phase === 'sending' || phase === 'waiting' || phase === 'awaiting_confirm';
 
-/** 是否需要随 IndexedDB 跨刷新持久化：叠加态全部持久化，发送失败（unsent）的 say 气泡也保留到刷新后重发或删掉 */
-export const isDurableOp = (op: Pick<PendingOp, 'kind' | 'phase'>): boolean =>
-  DURABLE_KINDS.has(op.kind) && (isOverlayPhase(op.phase) || (op.kind === 'say' && op.phase === 'unsent'));
+/** 该条 PendingOp 是否需要在对话区渲染即时待发答题气泡（仅提交回答/补充说明/交给你定；不处理和撤销不画气泡） */
+export const isAnswerBubbleOp = (op: Pick<PendingOp, 'intent'>): boolean =>
+  op.intent.type === 'answer'
+  && op.intent.act === 'answer'
+  && Boolean((op.intent.answers && op.intent.answers.length > 0) || op.intent.note || op.intent.text);
+
+/** 是否需要随 IndexedDB 跨刷新持久化：叠加态全部持久化，发送失败（unsent）的发言与答题气泡也保留到刷新后重发或删掉 */
+export const isDurableOp = (op: Pick<PendingOp, 'kind' | 'phase' | 'intent'>): boolean =>
+  DURABLE_KINDS.has(op.kind)
+  && (isOverlayPhase(op.phase) || ((op.kind === 'say' || isAnswerBubbleOp(op)) && op.phase === 'unsent'));
 
 /** 网页发出的排队/补充消息对应的 message_id（与后端 PREFIX = "web-" 一致） */
 export const pendingMessageId = (opId: string): string => `web-${opId}`;
@@ -198,11 +224,13 @@ export function turnSourceOp(t: Pick<TurnView, 'key' | 'source_op' | 'message_id
   return '';
 }
 
-/** 找到一条乐观发送消息在 turns 里对应的回显轮次：优先按 op_id 精确对账，旧后端/历史轮次退回既有正文 + seq + 钟差匹配 */
+const ANSWER_BODY_RE = /^\s*(?:用户补充回答：|用户对当前提问的反馈)/u;
+
+/** 找到一条乐观发送消息（普通发言或答题提交）在 turns 里对应的回显轮次：优先按 op_id 精确对账，旧后端/历史轮次退回正文/答案 + seq + 钟差匹配 */
 export function findEchoedTurn<
-  T extends Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id'>,
+  T extends Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id' | 'answers' | 'note'>,
 >(
-  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files' | 'reuseImages'>,
+  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files' | 'reuseImages' | 'kind' | 'answers' | 'note'>,
   turns: readonly T[],
   room = false,
 ): T | undefined {
@@ -211,6 +239,25 @@ export function findEchoedTurn<
   if (room) {
     const byRoomKey: T | undefined = turns.find((t: T) => t.key === `ob-${p.id}`);
     if (byRoomKey) return byRoomKey;
+  }
+  if (p.kind === 'answer') {
+    const pNote: string = (p.note ?? '').trim();
+    const pAnswers: readonly TurnAnswer[] = p.answers ?? [];
+    return turns.find((t: T) => {
+      if (t.role !== 'owner' || turnSourceOp(t)) return false;
+      const newer: boolean = t.seq > p.baseSeq || (t.seq === p.baseSeq && (t.started_at ?? 0) * 1000 >= p.at - ECHO_SKEW_MS);
+      if (!newer) return false;
+      const isAnsTurn: boolean = Boolean(t.answers?.length) || ANSWER_BODY_RE.test(t.body || '');
+      if (!isAnsTurn) return false;
+      if (pNote) {
+        const tNote: string = (t.note ?? '').trim();
+        return tNote ? tNote === pNote : (t.body || '').includes(pNote);
+      }
+      if (pAnswers.length && t.answers?.length) {
+        return t.answers.length === pAnswers.length && t.answers[0]?.choice === pAnswers[0]?.choice;
+      }
+      return true;
+    });
   }
   const trimmed: string = p.text.trim();
   const hasMedia: boolean = Boolean(p.files?.length || p.reuseImages?.length);
@@ -238,11 +285,100 @@ function liveJobIdOf(turns: readonly Pick<TurnView, 'role' | 'status' | 'job_id'
 const cleanTitle = (v: unknown): string =>
   typeof v === 'string' ? v.split(/\s+/u).filter(Boolean).join(' ') : '';
 
+/** 根据提交载荷与题面构造即时待发回答气泡的预览数据（与后端 web_pairing.answer_rows 口径对齐） */
+function buildAnswerBubbleFields(
+  p: Record<string, unknown>,
+  question: QuestionView | undefined,
+  baseSeq: number,
+): {
+  text: string;
+  baseSeq: number;
+  answers?: TurnAnswer[];
+  note?: string;
+  answerPayload: Record<string, unknown>;
+  restoreDraft?: string;
+} {
+  const note: string = typeof p.note === 'string' ? p.note.trim() : '';
+  const delegated: boolean = p.delegate === true;
+  const skipAll: boolean = p.skip === true;
+  const rawAnswers: Record<string, unknown> =
+    p.answers && typeof p.answers === 'object' && !Array.isArray(p.answers) ? (p.answers as Record<string, unknown>) : {};
+  const answers: TurnAnswer[] = [];
+  let restoreDraft: string = note;
+
+  if (question?.questions?.length) {
+    for (const q of question.questions) {
+      const prompt: string = (q.question || q.header || '').trim();
+      let choice = '没答';
+      if (delegated) {
+        choice = '交给你定';
+      } else if (!skipAll) {
+        const val: unknown = rawAnswers[q.id];
+        if (val && typeof val === 'object' && !Array.isArray(val) && (val as { skip?: unknown }).skip === true) {
+          choice = '没答';
+        } else if (Array.isArray(val)) {
+          const parts: string[] = val.map((x: unknown) => String(x ?? '').trim()).filter(Boolean);
+          choice = parts.length ? parts.join('、') : '没答';
+        } else if (typeof val === 'string' && val.trim()) {
+          choice = val.trim();
+        }
+      }
+      answers.push({ question: prompt, choice });
+    }
+    if (!restoreDraft && question.questions.length === 1 && !delegated && !skipAll) {
+      const only = question.questions[0];
+      const val: unknown = rawAnswers[only.id];
+      if (typeof val === 'string' && val.trim()) {
+        const typed: string = val.trim();
+        const pickedOpt: boolean = only.options.some((o) => o.label === typed);
+        if (!pickedOpt || only.options.length === 0) restoreDraft = typed;
+      }
+    }
+  } else if (delegated) {
+    answers.push({ question: '当前问题', choice: '交给你定' });
+  } else {
+    for (const [qid, val] of Object.entries(rawAnswers)) {
+      let choice = '没答';
+      if (!skipAll) {
+        if (val && typeof val === 'object' && !Array.isArray(val) && (val as { skip?: unknown }).skip === true) {
+          choice = '没答';
+        } else if (Array.isArray(val)) {
+          const parts: string[] = val.map((x: unknown) => String(x ?? '').trim()).filter(Boolean);
+          choice = parts.length ? parts.join('、') : '没答';
+        } else if (typeof val === 'string' && val.trim()) {
+          choice = val.trim();
+        }
+      }
+      answers.push({ question: qid, choice });
+    }
+    if (!restoreDraft && answers.length === 1 && answers[0].choice !== '没答') {
+      restoreDraft = answers[0].choice;
+    }
+  }
+
+  const text: string =
+    note
+    || restoreDraft
+    || answers.map((a: TurnAnswer) => a.choice).filter((c: string) => c && c !== '没答').join('；')
+    || (delegated ? '交给你定' : '没答');
+
+  return {
+    text,
+    baseSeq,
+    ...(answers.length ? { answers } : {}),
+    ...(note ? { note } : {}),
+    answerPayload: { ...p },
+    ...(restoreDraft ? { restoreDraft } : {}),
+  };
+}
+
 /** 从一次发件请求推导对应的结构化意图载荷 */
 export function buildIntentFromOutbox(
   body: OutboxRequest,
   ctx?: {
     topic?: SeenTopicLike;
+    question?: QuestionView;
+    includeAnswerBubble?: boolean;
     baseSeq?: number;
     files?: PendingFile[];
     nowMs?: number;
@@ -303,7 +439,16 @@ export function buildIntentFromOutbox(
       const token: string = typeof p.token === 'string' ? p.token.trim() : '';
       if (!token) return { type: 'other', kind: 'answer' };
       const act: 'answer' | 'aside' | 'restore' = p.restore === true ? 'restore' : p.aside === true ? 'aside' : 'answer';
-      return { type: 'answer', token, act, ...(p.room === true ? { room: true } : {}) };
+      const bubble = act === 'answer' && (ctx?.question || ctx?.includeAnswerBubble)
+        ? buildAnswerBubbleFields(p, ctx?.question, ctx?.baseSeq ?? 0)
+        : null;
+      return {
+        type: 'answer',
+        token,
+        act,
+        ...(p.room === true ? { room: true } : {}),
+        ...(bubble ?? {}),
+      };
     }
     case 'dismiss':
       return { type: 'dismiss' };
@@ -375,6 +520,7 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
       break;
     case 'answer':
       payload = {
+        ...(it.answerPayload ?? {}),
         token: it.token,
         ...(it.act === 'aside' ? { aside: true } : it.act === 'restore' ? { restore: true } : {}),
         ...(it.room ? { room: true } : {}),
@@ -704,6 +850,10 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       const open: boolean = snap.questions.some((q: QuestionView) => q.token === intent.token && q.state === 'open');
       if (intent.act === 'restore') return open;
       const stillWaiting: boolean = !!t && ((t.view?.tone ?? t.tone) === 'waiting' || t.state === '等你');
+      if (isAnswerBubbleOp(op)) {
+        if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > 20_000) return true;
+        return !open && !stillWaiting && nowMs - op.createdAt > 60_000;
+      }
       return !open && !stillWaiting;
     }
     case 'queue_edit': {
@@ -748,7 +898,14 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
     }
     case 'answer': {
       const open: boolean = !!data.question && data.question.token === intent.token && data.question.state === 'open';
-      return intent.act === 'restore' ? open : !open;
+      if (intent.act === 'restore') return open;
+      if (!isAnswerBubbleOp(op)) return !open;
+      if (open) return false;
+      const p: Pending = opToPending(op);
+      if (findEchoedTurn(p, data.turns, !!intent.room)) return true;
+      const row: OutboxView | undefined = data.outbox.find((o: OutboxView) => o.op_id === op.opId);
+      if ((row?.state === 'done' || op.phase === 'done') && nowMs - (op.doneAt ?? op.createdAt) > 20_000) return true;
+      return false;
     }
     case 'queue_edit': {
       const hit = (data.topic.queued_jobs ?? []).find((q: QueuedJobView) => q.job_id === intent.jobId);
@@ -767,21 +924,43 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   }
 }
 
-/** 将一条 say 类型的 PendingOp 投影为既有 Pending 气泡结构 */
+/** 将一条 say 或带即时气泡的 answer PendingOp 投影为既有 Pending 气泡结构 */
 export function opToPending(op: PendingOp): Pending {
-  const intent = op.intent.type === 'say' ? op.intent : null;
   const phase: Pending['phase'] = op.phase === 'unsent' || op.phase === 'failed'
     ? 'failed'
     : op.phase === 'sending'
       ? 'sending'
       : 'sent';
+  const errorPart = op.error ? { error: op.error } : op.phase === 'failed' && op.message ? { error: op.message } : {};
+  if (op.intent.type === 'answer') {
+    const it = op.intent;
+    return {
+      id: op.opId,
+      kind: 'answer',
+      text: it.text ?? it.note ?? '',
+      at: op.createdAt,
+      baseSeq: it.baseSeq ?? 0,
+      phase,
+      ...errorPart,
+      ...(op.topicKey ? { targetTopicKey: op.topicKey } : {}),
+      ...(it.room !== undefined ? { room: it.room } : {}),
+      answerToken: it.token,
+      ...(it.answers?.length ? { answers: it.answers } : {}),
+      ...(it.note ? { note: it.note } : {}),
+      ...(it.answerPayload ? { answerPayload: it.answerPayload } : {}),
+      ...(it.restoreDraft ? { restoreDraft: it.restoreDraft } : {}),
+      ...(op.phase === 'awaiting_confirm' ? { awaitingConfirm: true } : {}),
+    };
+  }
+  const intent = op.intent.type === 'say' ? op.intent : null;
   return {
     id: op.opId,
+    kind: 'say',
     text: intent?.text ?? '',
     at: op.createdAt,
     baseSeq: intent?.baseSeq ?? 0,
     phase,
-    ...(op.error ? { error: op.error } : op.phase === 'failed' && op.message ? { error: op.message } : {}),
+    ...errorPart,
     ...(intent?.delivery ? { delivery: intent.delivery } : {}),
     ...(intent?.targetTopicKey || op.topicKey ? { targetTopicKey: intent?.targetTopicKey || op.topicKey } : {}),
     ...(intent?.room !== undefined ? { room: intent.room } : {}),
@@ -885,8 +1064,9 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
     if (typeof op.outboxKind !== 'string' || !op.intent || typeof op.intent !== 'object') continue;
     if (typeof op.createdAt !== 'number' || !Number.isFinite(op.createdAt)) continue;
     if (op.createdAt > nowMs + 60_000 || nowMs - op.createdAt >= PENDING_OP_TTL_MS) continue;
+    const isBubble: boolean = op.kind === 'say' || isAnswerBubbleOp({ intent: op.intent as PendingIntent });
     const phase: PendingOpPhase = op.phase === 'sending' || op.phase === 'waiting' || op.phase === 'awaiting_confirm' || op.phase === 'done'
-      || (op.kind === 'say' && op.phase === 'unsent')
+      || (isBubble && op.phase === 'unsent')
       ? op.phase
       : 'waiting';
     if (phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) >= DONE_HOLD_MS) continue;
@@ -992,6 +1172,8 @@ export function createPendingOpsStore(opts: {
     }
     snapCache = list.length ? list : EMPTY_OPS;
   };
+  const isBubbleOp = (op: PendingOp | undefined): boolean => Boolean(op && (op.kind === 'say' || isAnswerBubbleOp(op)));
+
   const rebuildTopic = (key: string): void => {
     const opsFor: PendingOp[] = [];
     const overlayFor: PendingOp[] = [];
@@ -999,7 +1181,7 @@ export function createPendingOpsStore(opts: {
     for (const op of map.values()) {
       if (op.topicKey === key || op.viewKey === key) opsFor.push(op);
       if (op.topicKey === key && SNAPSHOT_KINDS.has(op.kind)) overlayFor.push(op);
-      if (op.kind === 'say' && (op.viewKey === key || (!op.viewKey && op.topicKey === key))) {
+      if (isBubbleOp(op) && (op.viewKey === key || (!op.viewKey && op.topicKey === key))) {
         sayFor.push(opToPending(op));
       }
     }
@@ -1141,7 +1323,7 @@ export function createPendingOpsStore(opts: {
     const touchSnap: boolean = Boolean(
       (prev && SNAPSHOT_KINDS.has(prev.kind)) || (next && SNAPSHOT_KINDS.has(next.kind)),
     );
-    const touchSay: boolean = prev?.kind === 'say' || next?.kind === 'say';
+    const touchSay: boolean = isBubbleOp(prev) || isBubbleOp(next);
     if (touchSnap) rebuildSnap();
     const keys: string[] = affectedTopics(prev, next);
     for (const k of keys) emitTopic(k, { overlay: touchSnap, say: touchSay });
@@ -1168,6 +1350,23 @@ export function createPendingOpsStore(opts: {
         }
       }
       if (replaced && !op.superseded) nextOp = { ...op, superseded: true };
+    }
+    // 同一道题重新提交时，自动清理此前失败/未送达的旧待发答题气泡，避免失败气泡堆积
+    if (op.intent.type === 'answer' && isOverlayPhase(op.phase)) {
+      const tok: string = op.intent.token;
+      for (const [id, existing] of map.entries()) {
+        if (
+          id !== op.opId
+          && existing.intent.type === 'answer'
+          && existing.intent.token === tok
+          && existing.topicKey === op.topicKey
+          && (existing.phase === 'failed' || existing.phase === 'unsent')
+        ) {
+          map.delete(id);
+          markLocalRemoved(id);
+          emitOp(id);
+        }
+      }
     }
     if (isDurableOp(nextOp)) localRemoved.delete(nextOp.opId);
     else if (prev && isDurableOp(prev)) markLocalRemoved(nextOp.opId);
@@ -1230,7 +1429,7 @@ export function createPendingOpsStore(opts: {
     const keys = new Set<string>();
     for (const op of removed) {
       if (SNAPSHOT_KINDS.has(op.kind)) touchSnap = true;
-      if (op.kind === 'say') touchSay = true;
+      if (isBubbleOp(op)) touchSay = true;
       if (DURABLE_KINDS.has(op.kind)) touchDurable = true;
       if (op.topicKey) keys.add(op.topicKey);
       if (op.viewKey) keys.add(op.viewKey);
@@ -1300,7 +1499,7 @@ export function createPendingOpsStore(opts: {
     const keySet: ReadonlySet<string> | null = viewKeys !== undefined ? new Set(viewKeys) : null;
     const gone: string[] = [];
     for (const op of map.values()) {
-      if (op.kind !== 'say') continue;
+      if (!isBubbleOp(op)) continue;
       if (op.phase === 'failed' || op.phase === 'unsent') continue;
       if (keySet && !keySet.has(op.viewKey ?? op.topicKey ?? '')) continue;
       if (nowMs - op.createdAt >= PENDING_OP_TTL_MS) {
@@ -1329,7 +1528,7 @@ export function createPendingOpsStore(opts: {
       map.set(op.opId, op);
       added += 1;
       if (SNAPSHOT_KINDS.has(op.kind)) touchSnap = true;
-      if (op.kind === 'say') touchSay = true;
+      if (isBubbleOp(op)) touchSay = true;
       if (op.topicKey) keys.add(op.topicKey);
       if (op.viewKey) keys.add(op.viewKey);
     }
