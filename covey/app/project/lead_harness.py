@@ -149,8 +149,9 @@ def follow(topics, state_dir, record) -> str:
         return ""
     if not data.get("harness_id") or not isinstance(data.get("project"), dict):
         return ""  # Not bound yet (app/project/projects.py step_lead writes it).
+    primary = butler_harness.configured(state, topics.apps)
     butler = butler_harness.current(state, topics.apps)
-    if not butler or not runs_lead(topics.apps.get(butler["harness"])) or keeps_own(data, butler):
+    if not butler or not runs_lead(topics.apps.get(butler["harness"])) or keeps_own(data, primary or butler):
         return ""
     if triple(data) == triple(butler):
         if OWN in data:  # Given its own once, and the butler's caught up with it since: it follows from now on.

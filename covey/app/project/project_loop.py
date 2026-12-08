@@ -1889,26 +1889,38 @@ def limit_wait(state_dir, record, pending, now) -> tuple:
     once, as the turn it wakes is then the latest. A retry cancelled (the owner's 停止自动重试, a model switch) holds
     nothing."""
     lead = str(record.get("lead_topic_id") or "")
+    data = load_topic(Path(state_dir), lead)
     turns = sorted(jobs_of(state_dir, lead), key=lambda job: int(job.get("job_id") or 0), reverse=True)
     latest = turns[0] if turns else {}
     ended = board_read.ended_at(latest) if latest else 0.0
     if any(item.get("kind") in OWN_WAKES and float(item.get("at") or 0) > ended for item in pending):
         return "", 0.0
-    if latest and latest.get("policy_retry_state") in RETRY_COMING and now - ended < LIMIT_REST:
-        return "retry", max(now + TICK, ended + 60)
-    if latest and stuck(latest):
-        row = next((n for n, job in enumerate(turns) if not stuck(job)), len(turns))
-        until = ended + DOWN_LADDER[min(row, len(DOWN_LADDER)) - 1]
-        if now < until:
-            return "down", until
-    if latest and failure.failure_code(latest) in auto_retry.OTHER_CODES:
-        state = latest.get("auto_retry_state")
-        due = float(latest.get("auto_retry_at") or 0) or ended
-        if state in RETRY_COMING and now - due < LIMIT_REST:
-            return "retry", due
-        if not state and now - ended < LIMIT_REST:
-            return "rest", ended + LIMIT_REST
-    data = load_topic(Path(state_dir), lead)
+    # If failover or a manual switch moved this lead to a different Harness/model since ``latest``, do not hold it
+    # back under the old model's failure or rate-limit cooldown.
+    raw_latest_harness = latest["backend"] if "backend" in latest else latest.get("harness_id", "") if latest else ""
+    latest_harness = str(raw_latest_harness or "")
+    latest_model = str(latest.get("model") or "") if latest else ""
+    active_harness = str(data.get("harness_id") or "")
+    active_model = str(data.get("model") or "")
+    moved_off_latest = bool(latest and active_harness and (
+        (latest_harness and latest_harness != active_harness)
+        or (latest_model and active_model and latest_model != active_model)
+    ))
+    if not moved_off_latest:
+        if latest and latest.get("policy_retry_state") in RETRY_COMING and now - ended < LIMIT_REST:
+            return "retry", max(now + TICK, ended + 60)
+        if latest and stuck(latest):
+            row = next((n for n, job in enumerate(turns) if not stuck(job)), len(turns))
+            until = ended + DOWN_LADDER[min(row, len(DOWN_LADDER)) - 1]
+            if now < until:
+                return "down", until
+        if latest and failure.failure_code(latest) in auto_retry.OTHER_CODES:
+            state = latest.get("auto_retry_state")
+            due = float(latest.get("auto_retry_at") or 0) or ended
+            if state in RETRY_COMING and now - due < LIMIT_REST:
+                return "retry", due
+            if not state and now - ended < LIMIT_REST:
+                return "rest", ended + LIMIT_REST
     found = quota_hold.blocks(state_dir, data.get("harness_id"), data.get("model"), now)
     return ("quota", float(found[1]["reset_at"])) if found is not None else ("", 0.0)
 

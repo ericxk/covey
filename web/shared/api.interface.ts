@@ -1444,10 +1444,32 @@ export interface SettingsConfigTopic extends SettingsConfigSection {
 export interface SettingsConfigMain extends SettingsConfigSection {
   on: boolean;
 }
+/** 调度备用模型当前切备状态（仅管家与专项负责人）；active=false 时表示未切备 */
+export interface SettingsBackupStatus {
+  active: boolean;
+  at: number;
+  reason_code: string;
+  reason_detail: string;
+  primary: { harness: string; model: string; effort: string };
+  backup: { harness: string; model: string; effort: string };
+  primary_label: string;
+  backup_label: string;
+  reset_at: number;
+  remaining: string;
+  reset_clock: string;
+  cooldown: string;
+  triggered_role: string;
+  restore_kind: string;
+}
+export interface SettingsBackupSection extends SettingsConfigSection {
+  status?: SettingsBackupStatus;
+}
 export interface SettingsConfigPage {
   summary: string;
   topic: SettingsConfigTopic;
   main?: SettingsConfigMain;
+  /** 调度备用模型（仅管家与专项负责人）：默认不设；主模型撞额度见底或持续限流时自动切备用并支持一键切回 */
+  backup?: SettingsBackupSection;
   /** 独立复核：T937 下线，新版 Covey 不再推；旧版推来的页面也不画，改它的行新版回“独立复核已下线” */
   review?: SettingsConfigSection;
   /** v36：专项负责人自己的一段。T982 起新版 Covey 不再推：负责人和管家用同一套配置，main 一段的标题是“管家和负责人”（开了 COVEY_PROJECTS 时），

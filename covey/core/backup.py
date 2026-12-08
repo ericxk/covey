@@ -141,6 +141,7 @@ NOT_BACKED_UP = {
     "dashboard-links": "the state of cards already sent",
     "topic-links.json": "a cache of what Feishu said of messages (app/topic_links.py)",
     "main-thread": "the butler's tool requests and send-once ledgers, kept 7 days",
+    "scheduler-failover.json": "runtime failover state for butler and project leads (core/scheduler_failover.py): static backup choice lives in main-thread.json, and a restore should not carry stale failover state",
     "app-setup": "自动补齐飞书应用's runs",
     "owner-send": "代发's drafts and sends, tied to cards already sent",
     "butler-asks": "话题转交管家's send-once records of messages already sent: a restore hands nothing on again",

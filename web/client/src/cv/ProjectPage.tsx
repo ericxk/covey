@@ -11,6 +11,7 @@ import { Head } from './Shell';
 import { Pill, useTick } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, type ProjectMetrics } from './projectData';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
+import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { ProjectMenu, ProjectOps } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
 import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
@@ -433,6 +434,7 @@ const ProjectPage: React.FC = () => {
         }
       />
       {halted ? <HaltBar key={p.key} p={p} /> : null}
+      {lead && !isEnded ? <SchedulerBackupBar role="lead" /> : null}
       {desktop ? null : (
         <ProjectSheet
           open={sheetOpen}

@@ -13,6 +13,7 @@ import {
   role,
   TOPIC_LAYOUT,
   MAIN_LAYOUT,
+  BACKUP_LAYOUT,
   LEAD_LAYOUT,
   ASSIST_LAYOUT,
   Item,
@@ -23,6 +24,7 @@ import {
 } from './parts';
 import { ModelPicker } from './ModelPicker';
 import { ExtensionCard } from './ExtensionCard';
+import { BackupActiveBanner } from '../SchedulerBackupBar';
 
 /** 辅助模型最近一次：分流、整理专项、自动记记忆各一行，结果、耗时、时间；用了谁放在提示里 */
 const RecentRuns: React.FC<{ lines: RecentLine[] }> = ({ lines }) =>
@@ -75,6 +77,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; op
   const now: number = Math.floor(useTick(30000));
   const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
   const topicEff: string = whenLine(topicModel);
+  const backupEff: string = whenLine(p.backup?.rows ?? []);
   const assistEff: string = whenLine(p.assist?.rows ?? []);
   const assistWords: string = p.assist ? formatModelSentence(assistNow(p.assist)) : '';
   const isProxyExt = (s: SettingsExtensionSection): boolean =>
@@ -92,6 +95,27 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; op
           <LineView key={r.key} row={r} ops={ops} hint={p.more_note} desc="主模型派出去搜代码和查资料的子 Agent" />
         ))}
         <RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />
+        {p.backup && p.backup.rows.length ? (
+          <>
+            <Item
+              label={p.backup.title}
+              hint={p.backup.note}
+              desc="仅管家与专项负责人撞限流或额度见底时自动切用，普通话题不变"
+            >
+              <ModelPicker
+                title="备用调度模型"
+                rows={p.backup.rows}
+                layout={BACKUP_LAYOUT}
+                ops={ops}
+                eff={backupEff}
+                next={p.next?.backup}
+              />
+            </Item>
+            {p.backup.status?.active ? (
+              <BackupActiveBanner status={p.backup.status} ops={ops} now={now} />
+            ) : null}
+          </>
+        ) : null}
         {p.assist ? (
           <>
             <Item label={p.assist.title} hint={p.assist.note} desc={ASSIST_FOR}

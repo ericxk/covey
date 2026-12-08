@@ -50,8 +50,9 @@ from covey.core.butler import is_butler_topic, is_lead, traits
 from covey.core.metrics import mark
 from covey.core.proxy import brief_history, owner_turn_note
 from covey.core.result import ERROR_CODES, ExecutionOutcome
+from covey.core.limit_reset import REGION_400_DELAY, is_region_400
 from covey.core.saved_results import consume_paused_question_answer, observe_verified_reply
-from covey.core.session_guard import claim_native_session
+from covey.core.session_guard import claim_native_session, finish_native_session
 from covey.core.history_storage import recent_history
 from covey.core.topics import proxy_topic, read_topic
 
@@ -568,8 +569,10 @@ class Runs:
         if found:
             # A gateway's quota spent until its reset: the turn would only fail the same way, minutes later.
             refused = quota_hold.failure_words(*found)
+            reset_at = float(found[1].get("reset_at") or 0)
             outcome = ExecutionOutcome("failed", "quota_exhausted", cleanup_confirmed=True, protection_confirmed=True)
-            return RunResult(refused, session_id, True, None, outcome, failure_detail=refused)
+            return RunResult(refused, session_id, True, None, outcome, failure_detail=refused,
+                             limit={"reset_at": reset_at} if reset_at > 0 else None)
         found = self._backend_refusal(ctx)
         if found:
             # The Harness knows the turn would only fail (its model gone from the account, its quota held, T872).
@@ -599,14 +602,47 @@ class Runs:
 
     def _run(self, ctx: BridgeContext, job: ReplyJob, session_id: str | None, progress_callback, callbacks, prompt: str,
              system_rules: str, attachments) -> RunResult:
-        """The turn on the backend, then what its commands left running stopped and its checkpoint question left."""
-        try:
-            result = normalize_run_result(self.harness.backend.run(RunRequest(ctx, prompt, session_id, progress_callback,
-                callbacks, RunInputs(job.cancel_event, job.checkpoint_path, tuple(attachments), job.bridge_run_id),
-                system_rules)))
-        finally:
-            # The backend has closed its Harness: what the turn's commands left running (app/turns/leftovers.py).
-            stop_task_leftovers(self.runtime, self.interaction, ctx, job)
+        """The turn on the backend, then what its commands left running stopped and its checkpoint question left.
+
+        On a zero-side-effect proxy-drift regional HTTP 400 (``is_region_400``), performs one silent fast retry after
+        ``REGION_400_DELAY`` seconds before surfacing the failure.
+        """
+        region_retried = False
+        while True:
+            claims_before = set(job.native_session_claims)
+            try:
+                result = normalize_run_result(self.harness.backend.run(RunRequest(ctx, prompt, session_id, progress_callback,
+                    callbacks, RunInputs(job.cancel_event, job.checkpoint_path, tuple(attachments), job.bridge_run_id),
+                    system_rules)))
+            finally:
+                # The backend has closed its Harness: what the turn's commands left running (app/turns/leftovers.py).
+                stop_task_leftovers(self.runtime, self.interaction, ctx, job)
+            if (not region_retried and result.is_error and result.public_reply is None
+                    and not job.cancel_event.is_set() and not job.interrupted
+                    and getattr(job.tool_trace, "total", 0) == 0
+                    and result.outcome is not None and result.outcome.status == "failed"
+                    and result.outcome.error_code not in ("policy_refusal", "policy_fallback", "cancelled")
+                    and is_region_400(" ".join(filter(None, (result.backend_said, result.failure_detail, result.text))))):
+                # Release any freshly claimed empty session from attempt 1 so attempt 2 does not trip session_guard.
+                stale_claims = set(job.native_session_claims) - claims_before
+                if result.session_id and result.session_id != session_id:
+                    stale_claims.add(result.session_id)
+                for sid in sorted(stale_claims):
+                    try:
+                        finish_native_session(ctx, self.harness.spec.name, sid, job.bridge_run_id, False)
+                    except Exception as exc:  # noqa: BLE001 - best-effort cleanup before silent fast retry
+                        self.runtime.log(f"region-400 stale session release failed: {type(exc).__name__}")
+                    job.native_session_claims.discard(sid)
+                region_retried = True
+                self.runtime.log(f"region-400 silent fast retry job=#{job.job_id} delay={REGION_400_DELAY}s")
+                if not job.cancel_event.wait(REGION_400_DELAY):
+                    continue
+            break
+        if region_retried and result.is_error and not result.failure_detail:
+            result = dataclasses.replace(
+                result,
+                failure_detail="上游返回区域受限（HTTP 400），已静默快重试 1 次仍失败；请检查代理出口节点后重试",
+            )
         self._leave_checkpoint_question(ctx, job, result)
         return quota_failure.refine(self.harness.spec.name, ctx, self._quota_words(ctx, result))
 
@@ -647,10 +683,27 @@ class Runs:
             show=lambda element: self._handoff_block(ctx, job, element))
         relay = getattr(job, "session_relay", None)
         if relay and not handoff:
-            # The topic's conversation is on an account that is out (app/turns/sessions.py relay): a new one, handed on.
-            handoff = relay_handoff(ctx, self.harness.backend, relay)
-            if handoff:
-                self._bridge_note(ctx, job, "bridge-relay", f"{relay['why']}；会话不带到别的账号上续，这一轮开新会话接着做（已交接）")
+            # The topic's conversation is on an account that is out (app/turns/sessions.py relay) or unresumable: a new one, handed on.
+            if relay.get("mode") == "unresumable":
+                brief = earlier_history(history_snapshot, job.message_id, said)
+                lines = []
+                for row in brief[-4:]:
+                    who = "用户" if row.get("role") == "user" else "助手"
+                    body = " ".join(str(row.get("content") or "").split())
+                    if body:
+                        body = body[:240] + ("…" if len(body) > 240 else "")
+                        lines.append(f"- {who}：{body}")
+                summary_body = "\n".join(lines) if lines else "暂无可读取的旧会话转写，请结合下方最近对话记录直接接着处理。"
+                handoff = (
+                    "\n\n[会话续接摘要]\n"
+                    "原原生会话已不可续接，已自动为你新开一轮并附上简明前情摘要（工作区不变）：\n"
+                    f"{summary_body}"
+                )
+                self._bridge_note(ctx, job, "bridge-relay", "原原生会话已不可续接，已携带简明上下文摘要新开会话继续处理")
+            else:
+                handoff = relay_handoff(ctx, self.harness.backend, relay)
+                if handoff:
+                    self._bridge_note(ctx, job, "bridge-relay", f"{relay['why']}；会话不带到别的账号上续，这一轮开新会话接着做（已交接）")
         earlier = earlier_history(history_snapshot, job.message_id, said)
         if proxy_topic(ctx):
             earlier = brief_history(earlier)  # Each earlier batch by its messages; its rules are this batch's.

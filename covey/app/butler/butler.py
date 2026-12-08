@@ -428,18 +428,31 @@ class Butler:
             name, workdir = str(saved.get("workspace_name") or ""), str(saved["workdir"])
         else:
             name, workdir = butler_harness.workspace_of(ctx.state_dir, ctx.default_workdir, settings)
-        model, effort = butler_harness.model_of(settings, app.spec.name, app=app, state_dir=ctx.state_dir)
+        eff = butler_harness.effective(ctx.state_dir, self.topics.apps)
+        if eff and eff.get("harness") == app.spec.name:
+            model, effort = eff["model"], eff["effort"]
+        else:
+            model, effort = butler_harness.model_of(settings, app.spec.name, app=app, state_dir=ctx.state_dir)
+        reset_session = bool(eff.get("backup")) or (
+            saved.get("failover_active") is True and not eff.get("backup")
+        )
 
         def build(saved):
             if saved and str(saved.get("workdir") or ""):
-                return {**saved, "model": model, "effort": effort}
-            return {
-                "topic_id": topic_id, "chat_id": chat, "root_id": "", "thread_id": "", "main_thread": True,
-                "harness_id": app.spec.name, "binding_revision": 1, "workspace_locked": True, "harness_locked": True,
-                "model_settings_snapshot": True, "workspace_name": name, "workdir": workdir,
-                "model": model, "effort": effort,
-            }
-        return self.write_topic(ctx, app, topic_id, name, workdir, build)
+                data = {**saved, "model": model, "effort": effort}
+            else:
+                data = {
+                    "topic_id": topic_id, "chat_id": chat, "root_id": "", "thread_id": "", "main_thread": True,
+                    "harness_id": app.spec.name, "binding_revision": 1, "workspace_locked": True, "harness_locked": True,
+                    "model_settings_snapshot": True, "workspace_name": name, "workdir": workdir,
+                    "model": model, "effort": effort,
+                }
+            if eff.get("backup"):
+                data["failover_active"] = True
+            else:
+                data.pop("failover_active", None)
+            return data
+        return self.write_topic(ctx, app, topic_id, name, workdir, build, clear_on_model_change=reset_session)
 
     def keep_track_topic(self, ctx, app, chat, slot) -> str:
         """The topic.json of track ``slot`` (1..SLOTS, core/butler_tracks.py), created or brought up to date: slot 0's
@@ -466,26 +479,29 @@ class Butler:
         self.write_topic(ctx, app, topic_id, root.get("workspace_name", ""), root.get("workdir", ""), build)
         return topic_id
 
-    def write_topic(self, ctx, app, topic_id, name, workdir, build) -> str:
+    def write_topic(self, ctx, app, topic_id, name, workdir, build, *, clear_on_model_change: bool = False) -> str:
         """Write the butler's family topic ``topic_id``'s topic.json as ``build(saved)`` says (``saved``: what is
         there, None when nothing is), under LOCK. A workspace or a Harness that changed with nothing running in the
         topic takes its next turn on a new session: ``name``, ``workdir`` and ``app`` are the new ones, and the new
         Harness's session pointer is cleared (a session it had before is behind the conversation since). The
         topic's Harness, as written. Looked at without LOCK first (topic.json is replaced whole): a message that finds it
-        as it would be written takes no lock, so a read hung on the network disk holds up its own thread alone (T680)."""
+        as it would be written takes no lock, so a read hung on the network disk holds up its own thread alone."""
         path = topic_file(ctx.state_dir, topic_id)
         saved = read_object(path)
         data = build(saved or None)
         moved = data.get("workdir") != workdir or data.get("harness_id") != app.spec.name
+        model_switched = clear_on_model_change and bool(saved) and data.get("model") != saved.get("model")
         if data == saved and not (moved and not self.runtime.jobs.in_topic(topic_id)):
             return str(data.get("harness_id") or app.spec.name)
         with shared_file_lock(path), LOCK:
             saved = read_object(path)
             data = build(saved or None)
             moved = data.get("workdir") != workdir or data.get("harness_id") != app.spec.name
-            if saved and moved and not self.runtime.jobs.in_topic(topic_id):
-                data.update(workspace_name=name, workdir=workdir, harness_id=app.spec.name,
-                            binding_revision=int(data.get("binding_revision", 1)) + 1)
+            model_switched = clear_on_model_change and bool(saved) and data.get("model") != saved.get("model")
+            if saved and (moved or model_switched) and not self.runtime.jobs.in_topic(topic_id):
+                if moved:
+                    data.update(workspace_name=name, workdir=workdir, harness_id=app.spec.name,
+                                binding_revision=int(data.get("binding_revision", 1)) + 1)
                 pointer = path.parent / app.spec.session_filename
                 with self.runtime.session_lock:
                     revision, session = capture_session_state(pointer, app.spec.session_pattern)

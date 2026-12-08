@@ -36,11 +36,29 @@ export function agoWords(sec: number, now: number): string {
   return `${Math.round(s / 86400)} 天前`;
 }
 
+/** 距离未来重置或恢复时刻还剩多久（如“剩约 18 分钟”“剩约 2 小时 15 分”）；已过期或未知返回空串 */
+export function leftWords(resetAt: number, now: number): string {
+  if (!(resetAt > 0) || resetAt <= now) return '';
+  const diff: number = Math.round(resetAt - now);
+  if (diff < 60) return '剩不到 1 分钟';
+  if (diff < 3600) return `剩约 ${Math.max(1, Math.round(diff / 60))} 分钟`;
+  if (diff < 86400) {
+    const h: number = Math.floor(diff / 3600);
+    const m: number = Math.round((diff % 3600) / 60);
+    return m > 0 ? `剩约 ${h} 小时 ${m} 分` : `剩约 ${h} 小时`;
+  }
+  const d: number = Math.floor(diff / 86400);
+  const h: number = Math.round((diff % 86400) / 3600);
+  return h > 0 ? `剩约 ${d} 天 ${h} 小时` : `剩约 ${d} 天`;
+}
+
 /** 一格：none 读不到（写“—”、不画条）；out 用完；bar 画条；pct 是剩余百分比（0~100）；at 是时刻或“N 个号平均” */
 export interface Cell {
   kind: 'none' | 'out' | 'bar';
   pct: number | null;
   at: string;
+  /** 用完或冷却中且恢复时刻在未来时，补充距离恢复的剩余时长（如“剩约 18 分钟”） */
+  left?: string;
   stale: boolean;
   tight: boolean;
   /** 号现在用不了（另一个窗口用完、冷却中）：这一格只是窗口本身的读数，灰色，平均里按 0 算（用户 11-29：用完的号别当 100% 算） */
@@ -175,7 +193,19 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
   if (isOld(source, now)) return OLD(source, now);
   const back: number = pool.available_at ?? w?.resets_at ?? 0;
   if (!w || w.left === null) {
-    if (out) return { kind: 'out', pct: 0, at: back ? `${whenWords(back)} 恢复` : '', stale: false, tight: false, off: false, title: '' };
+    if (out) {
+      const left: string = back ? leftWords(back, now) : '';
+      return {
+        kind: 'out',
+        pct: 0,
+        at: back ? `${whenWords(back)} 恢复` : '',
+        ...(left ? { left } : {}),
+        stale: false,
+        tight: false,
+        off: false,
+        title: back && left ? `${whenWords(back)} 恢复（${left}）` : '',
+      };
+    }
     return NONE(w ? '读不到' : `没有${KIND_WORDS[kind]}窗口的读数`);
   }
   const checked: number = w.checked_at ?? source.collected_at;
@@ -187,7 +217,9 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
   if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${source.failing ? '，上次读取失败' : ''}` : '上次读取失败');
   if (out || w.left <= SPENT) {
     const at: number = pool.available_at ?? w.resets_at ?? 0;
-    return { kind: 'out', pct: 0, at: at ? `${whenWords(at)} 恢复` : '', stale, tight: false, off: false, title: lines.join('\n') };
+    const left: string = at ? leftWords(at, now) : '';
+    if (left) lines.push(`冷却预计 ${whenWords(at)} 恢复（${left}）`);
+    return { kind: 'out', pct: 0, at: at ? `${whenWords(at)} 恢复` : '', ...(left ? { left } : {}), stale, tight: false, off: false, title: lines.join('\n') };
   }
   const accountOffWhy: string = account && usableOf(account, pool) === 'no' ? offWords(account, pool) : '';
   const siblingSpentWhy: string = !accountOffWhy && account ? poolOtherSpentWords(pool, kind, now, source.collected_at) : '';
@@ -289,11 +321,26 @@ export function sourceAlert(source: QuotaSource, now: number): string {
   return source.collected_at > 0 ? `上次读取失败${why}，数据停留在 ${whenWords(source.collected_at)}` : `读取失败${why}`;
 }
 
+/** 账号当前不可用的子池列表（单池沿用原语义，多池逐池核对，避免只看 pools[0] 漏掉 3p 等子池） */
+function offEntriesOf(a: QuotaAccount): { label: string; why: string }[] {
+  if (a.pools.length <= 1) {
+    return usableOf(a, a.pools[0]) === 'no' ? [{ label: '', why: offWords(a, a.pools[0]) || '用不了' }] : [];
+  }
+  const hits: { label: string; why: string }[] = [];
+  for (const p of a.pools) {
+    if (usableOf(a, p) === 'no') hits.push({ label: p.label || p.key, why: offWords(a, p) || '用不了' });
+  }
+  return hits;
+}
+
 /** 组名旁“k/n 个能用”的悬停：哪几个号现在用不了、为什么 */
 export function usableTitle(source: QuotaSource): string {
-  const off: string[] = source.accounts
-    .filter((a: QuotaAccount) => usableOf(a, a.pools[0]) === 'no')
-    .map((a: QuotaAccount) => `${nameOf(a)}：${offWords(a, a.pools[0]) || '用不了'}`);
+  const off: string[] = [];
+  for (const a of source.accounts) {
+    for (const item of offEntriesOf(a)) {
+      off.push(item.label ? `${nameOf(a)} · ${item.label}：${item.why}` : `${nameOf(a)}：${item.why}`);
+    }
+  }
   return off.length ? `现在用不了的号\n${off.join('\n')}` : '';
 }
 
@@ -311,9 +358,11 @@ export function sourceInlineHints(
   const unavailable: string[] = [];
   const tight: string[] = [];
   for (const a of source.accounts) {
-    const p: QuotaPool | undefined = a.pools[0];
-    if (usableOf(a, p) === 'no') {
-      unavailable.push(`${nameOf(a)}（${offWords(a, p) || '不可用'}）`);
+    const offItems = offEntriesOf(a);
+    if (offItems.length) {
+      for (const item of offItems) {
+        unavailable.push(item.label ? `${nameOf(a)} · ${item.label}（${item.why}）` : `${nameOf(a)}（${item.why}）`);
+      }
     } else if (accountWarn(source, a, now)) {
       tight.push(nameOf(a));
     }

@@ -45,6 +45,16 @@ REPLY_DOC = 'bridge_main_reply_doc'  # 长回答 (core/butler_settings.py REPLY_
 DIGEST_TIMES = 'bridge_main_digest_times'
 QUIET_HOURS = 'bridge_main_quiet_hours'
 AUTO_UPGRADE = 'bridge_main_auto_upgrade'
+# Optional backup scheduler model for butler and project leads (web-only settings rows; default off).
+BACKUP_HARNESS = 'bridge_main_backup_harness'
+BACKUP_PROVIDER = 'bridge_main_backup_provider'
+BACKUP_MODEL = 'bridge_main_backup_model'
+BACKUP_EFFORT = 'bridge_main_backup_effort'
+BACKUP_RESTORE = 'bridge_main_backup_restore'
+BACKUP_OFF = 'off'
+BACKUP_OFF_LABEL = '不设（关闭）'
+BACKUP_NOTE = ('仅对管家和专项负责人生效：主力模型撞额度耗尽或持续限流且确认命中当前活跃子池时，自动切到这里继续处理；'
+               '普通干活话题不会擅自换模型。默认不设，与原体验一致。')
 # Retired (docs/legacy.md 直接开工): a click on an older card's button says so (RETIRED_NOTICE) and changes nothing.
 START = 'bridge_main_start'
 START_ROW = 'bridge_main_start_row'
@@ -261,6 +271,23 @@ def assist_setting_list(settings, choices, limit, assist):
     return rows
 
 
+def backup_setting_list(settings, choices, limit):
+    """Backup scheduler model rows for butler and project leads (default off; shows tier rows once a Harness is picked)."""
+    choice = settings.fallback
+    offered = butler_harnesses(choices)
+    current = choice.harness if choice.harness else BACKUP_OFF
+    options = [(BACKUP_OFF, BACKUP_OFF_LABEL), *offered.items()]
+    fallback_label = tiers(choices, choice.harness)[0].get(choice.harness) or choice.harness if choice.harness else BACKUP_OFF_LABEL
+    rows = [Setting('b_harness', 'Harness', BACKUP_HARNESS, current, known(options, current, fallback_label))]
+    if choice.harness:
+        entry = entry_of(choices, choice.harness, choice.model) if choice.model else default_entry(choices, choice.harness)
+        rows += tier_rows(choices, choice.harness, choice.model, choice.effort, entry,
+                          keys=('b_provider', 'b_model', 'b_effort'),
+                          kinds=(BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT),
+                          limit=limit, empty=False)
+    return rows
+
+
 def assist_note(assist):
     """The line under 辅助模型's row: ASSIST_NOTE, then what it runs on now."""
     words = str(assist.get('words') or '')
@@ -271,6 +298,7 @@ def assist_note(assist):
 # the rest (管家: 压缩阈值). A choice whose words are long
 # (``wide``) takes a line of its own, as wide as the card.
 MODEL_KEYS = frozenset({'harness', 'provider', 'model', 'effort', 't_harness', 't_provider', 't_model', 't_effort',
+                        'b_harness', 'b_provider', 'b_model', 'b_effort',
                         'assist', 'a_provider', 'a_model', 'a_effort'})
 WIDE = 16  # Display width (a CJK character is two) of a choice past which its tile is a line of its own.
 

@@ -92,7 +92,12 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
   if (body.payload?.room === true) own.push({ t: 'room' });
-  if (kind === 'settings') return { all: [{ t: 'settings' }], follow: [] };
+  if (kind === 'settings') {
+    if (body.payload?.kind === 'bridge_main_backup_restore') {
+      return { all: [{ t: 'settings' }, { t: 'snapshot' }], follow: [] };
+    }
+    return { all: [{ t: 'settings' }], follow: [] };
+  }
   if (kind === 'memory_edit') return { all: [{ t: 'memory' }], follow: [] };
   // v39：Covey 回执之前推好了检查的结果；开始升级后 running 随后推来，再补取一会儿
   if (kind === 'upgrade') return { all: [{ t: 'upgrade' }], follow: [{ t: 'upgrade' }] };

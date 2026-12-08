@@ -26,6 +26,7 @@ from covey.core.jobs import (DEVICE_LOST_STATUS, checkpoint_file, RECALLED, SIGT
                              owner_stopped, quick_held, topic_job_records)
 from covey.core.progress import turn_seconds
 from covey.core import loop_guard, timing, topic_repos, turn_source
+from covey.core.limit_reset import is_session_unresumable
 from covey.core.result import ExecutionOutcome
 from covey.core.metrics import mark, mark_first_output
 from covey.core.longtask import SEED_PHASE, TaskMonitor
@@ -152,6 +153,29 @@ def _earlier_turns(ctx, job, log):
     except (OSError, ValueError) as exc:
         log(f"earlier turns of job #{job.job_id} not read: {type(exc).__name__}")
         return []
+
+
+NON_UNRESUMABLE_CODES = frozenset({
+    "cancelled", "rate_limited", "quota_exhausted", "authentication_error", "policy_refusal",
+    "policy_fallback", "server_fault", "timeout", "background_timeout", "workdir_missing", "read_only_refused",
+})
+
+
+def _should_reopen_unresumable(job, session_id, result) -> bool:
+    """Whether a failed resumed turn hit a high-confidence unresumable native session with zero side effects."""
+    if not session_id or getattr(job, "session_relay", None) or not result.is_error or result.public_reply is not None:
+        return False
+    if job.cancel_event.is_set() or job.interrupted or getattr(job.tool_trace, "total", 0) > 0:
+        return False
+    outcome = result.outcome
+    if outcome is not None and outcome.error_code in NON_UNRESUMABLE_CODES:
+        return False
+    words = " ".join(filter(None, (
+        getattr(result, "backend_said", ""),
+        getattr(result, "failure_detail", ""),
+        getattr(result, "text", ""),
+    )))
+    return is_session_unresumable(words)
 
 
 def _generate_reply(ctx, job, session_id, progress, *, runs, record_job_state):
@@ -400,6 +424,19 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
         snapshot = None if getattr(ctx, "device", "") else capture_job_diff_snapshot(ctx.workdir, repos=_write_repos(ctx, job))
         timing.mark("snapshot")
         result = _generate_reply(ctx, job, session_id, progress, runs=runs, record_job_state=record_job_state)
+        if _should_reopen_unresumable(job, session_id, result):
+            old_sid = session_id
+            runtime.log(f"native session unresumable job=#{job.job_id} sid={old_sid}: reopening fresh with summary")
+            sessions.finalize_session_from_worker(ctx, job, old_sid, result.session_id, revision,
+                                                  allow_resume=False, clear_pointer=True)
+            revision, session_id = sessions.capture_session(ctx)
+            job.native_session_claims = set()
+            job.session_id = session_id
+            job.verified_reply = None
+            job.verified_result_key = ""
+            job.session_relay = {"from": old_sid, "why": "原原生会话已不可续接", "mode": "unresumable"}
+            progress("原会话已不可续接，正在携带简明摘要新开一轮继续处理", True)
+            result = _generate_reply(ctx, job, None, progress, runs=runs, record_job_state=record_job_state)
         if job.interrupted and not finished_before(result):
             raise JobCancelled("任务进程收到 SIGTERM")
         device_turns.verdict(job)  # A device that stayed away or lost the task: interrupted, or failed (DeviceLost, DeviceGone).

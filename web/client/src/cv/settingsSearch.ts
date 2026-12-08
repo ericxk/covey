@@ -10,7 +10,7 @@ import { PLUGIN_AUTH_META, PLUGIN_CAP_LABEL, PLUGIN_SOURCE_LABEL, PLUGIN_STATUS_
 import { GENERAL_TAB, aboutTargetPath } from './settingsNav';
 
 /** 一段怎么画：模型分组、单行下拉、时间行、扩展卡、群、白名单、代答开关、快捷跳转链接 */
-type GroupLook = 'topic' | 'main' | 'lead' | 'assist' | 'proxy' | 'line' | 'time' | 'ext' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
+type GroupLook = 'topic' | 'main' | 'backup' | 'lead' | 'assist' | 'proxy' | 'line' | 'time' | 'ext' | 'groups' | 'contacts' | 'proxy-switch' | 'links';
 
 export type SearchItem =
   | { kind: 'row'; key: string; row: SettingsRow; hay: string }
@@ -36,8 +36,8 @@ const termsOf = (q: string): string[] => norm(q).split(' ').filter((t: string) =
 const has = (hay: string, terms: string[]): boolean => terms.every((t: string) => hay.includes(t));
 
 const isPage = <T>(p: T | SettingsError | undefined): p is T => !!p && typeof p === 'object' && typeof (p as SettingsError).error !== 'string';
-const isModelRowKey = (k: string): boolean => /^(?:t_|r_|l_|a_|p_|e_)?(harness|provider|model|effort)$/u.test(k) || k === 'assist';
-const isModelValueKey = (k: string): boolean => /^(?:t_|r_|l_|a_|p_|e_)?model$/u.test(k);
+const isModelRowKey = (k: string): boolean => /^(?:t_|r_|l_|a_|b_|p_|e_)?(harness|provider|model|effort)$/u.test(k) || k === 'assist';
+const isModelValueKey = (k: string): boolean => /^(?:t_|r_|l_|a_|b_|p_|e_)?model$/u.test(k);
 
 const rowHay = (r: SettingsRow): string => norm([
   r.label,
@@ -114,6 +114,15 @@ export function searchGroups(
     const topicRows = genLabel ? cfg.topic.rows.filter((r: SettingsRow) => isModelRowKey(r.key)) : cfg.topic.rows;
     add('topic', cfg.topic.title, 'topic', cfg.topic.note ?? '', rows(topicRows));
     if (cfg.main) add('main', cfg.main.title, 'main', cfg.main.note ?? '', rows(cfg.main.rows));
+    if (cfg.backup) {
+      add(
+        'backup',
+        cfg.backup.title,
+        'backup',
+        [cfg.backup.note ?? '', '备用 调度 限流 额度 自动切换 切回原主模型', cfg.backup.status?.active ? `${cfg.backup.status.backup_label} ${cfg.backup.status.primary_label}` : ''].join(' '),
+        rows(cfg.backup.rows),
+      );
+    }
     if (cfg.lead) add('lead', cfg.lead.title, 'lead', cfg.lead.note ?? '', rows(cfg.lead.rows));
     if (cfg.assist) add('assist', cfg.assist.title, 'assist', [cfg.assist.note ?? '', cfg.assist.words, formatModelSentence(cfg.assist.words)].join(' '), rows(cfg.assist.rows));
     add('more', '子 Agent', 'line', cfg.more_note ?? '', rows(cfg.more));

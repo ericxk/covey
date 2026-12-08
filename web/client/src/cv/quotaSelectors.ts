@@ -5,7 +5,7 @@
  * - 偏紧/用完统一复用 quota.ts 常量（TIGHT / SPENT / usableOf / offWords / capsuleOf）。
  */
 import type { QuotaAccount, QuotaPool, QuotaResponse, QuotaSource, QuotaWindow } from '@shared/api.interface';
-import { capsuleOf, offWords, SPENT, TIGHT, usableOf, type QuotaCol } from './quota';
+import { capsuleOf, leftWords, offWords, SPENT, TIGHT, usableOf, type QuotaCol } from './quota';
 import { canDo } from './webOps';
 
 export interface SelectedQuotaRow {
@@ -17,6 +17,7 @@ export interface SelectedQuotaRow {
   h5: number | null;
   tone: 'ok' | 'tight' | 'off';
   note: string;
+  left?: string;
 }
 
 export interface SelectedQuotaGroup {
@@ -73,6 +74,8 @@ export function selectBoardQuotaRows(source: QuotaSource, now: number): Selected
       const pool: string = p?.label ?? '';
       const usable = usableOf(a, p);
       if (usable === 'no') {
+        const back: number = p?.available_at ?? a.available_at ?? 0;
+        const left: string = back > now ? leftWords(back, now) : '';
         out.push({
           key: `${a.name}|${p?.key ?? ''}`,
           name,
@@ -82,6 +85,7 @@ export function selectBoardQuotaRows(source: QuotaSource, now: number): Selected
           h5: null,
           tone: 'off',
           note: offWords(a, p) || '用不了',
+          ...(left ? { left } : {}),
         });
         continue;
       }
@@ -143,10 +147,11 @@ export function selectBoardQuotaGroups(source: QuotaSource, now: number): Select
 /** 单行额度展示文本与条宽 */
 export function selectQuotaRowDisplay(r: SelectedQuotaRow): QuotaRowDisplay {
   const fullName: string = r.account && r.pool ? `${r.account} · ${r.pool}` : r.name;
-  const tip: string = r.note ? `${fullName} · ${r.note}` : fullName;
+  const noteText: string = r.note && r.left && r.note.includes('恢复') ? `${r.note}（${r.left}）` : r.note;
+  const tip: string = noteText ? `${fullName} · ${noteText}` : fullName;
   const barWidth: string = `${r.tone === 'off' ? 0 : r.pct ?? 0}%`;
   const rightText: string = r.tone === 'off'
-    ? r.note
+    ? noteText
     : r.pct === null
       ? r.note || '—'
       : `${r.pct}%${r.h5 !== null ? ` · 5h ${r.h5}%` : ''}`;

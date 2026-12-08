@@ -80,6 +80,8 @@ from covey.app import worktrees
 from covey.app.launch import home_switch
 from covey.app.memory import rule_layers
 from covey.app.worktrees import PRUNE_MAX, remove_worktree, worktree_target, worktrees_page
+from covey.app.turns import scheduler_failover as turn_failover
+from covey.core import scheduler_failover as core_failover
 from covey.core.jobs import running_job_records
 from covey.core.state import Unreadable
 from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces
@@ -92,9 +94,13 @@ EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MOD
                       cards.SUBAGENTS, cards.REPLY_DOC,
                       cards.DIGEST_TIMES, cards.QUIET_HOURS, cards.AUTO_UPGRADE,
                       cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
+                      cards.BACKUP_HARNESS, cards.BACKUP_PROVIDER, cards.BACKUP_MODEL, cards.BACKUP_EFFORT,
+                      cards.BACKUP_RESTORE,
                       cards.ASSIST,
                       cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
-BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT})
+BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
+                          cards.BACKUP_HARNESS, cards.BACKUP_PROVIDER, cards.BACKUP_MODEL, cards.BACKUP_EFFORT,
+                          cards.BACKUP_RESTORE})
 CHANGES = ("row", "extension", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
@@ -503,7 +509,7 @@ class WebSettings:
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
-            CONFIG: [butler_settings.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
+            CONFIG: [butler_settings.path(state), core_failover.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
                      state / self_upgrade.CONFIG, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
@@ -963,6 +969,7 @@ class WebSettings:
         if on or leads:
             found["main"] = {"title": cards.section_title(cards.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
                              **({"note": cards.ROLES_NOTE} if leads else {})}
+            found["backup"] = self.backup(ctx, settings, choices)
         try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
             found["assist"] = self.assist(ctx, settings, choices)
         except Exception as exc:  # noqa: BLE001 - the rest of 配置 goes on
@@ -994,6 +1001,8 @@ class WebSettings:
         sections = {"topic": cards.TOPIC_HARNESS, "assist": cards.ASSIST}
         if "main" in found:
             sections["main"] = cards.HARNESS
+        if "backup" in found:
+            sections["backup"] = cards.BACKUP_HARNESS
         offered = None
         ahead = {}
         for section, kind in sections.items():
@@ -1013,6 +1022,8 @@ class WebSettings:
                     picks[option] = self.topic(ctx, moved, choices, chat)["rows"]
                 elif section == "main":
                     picks[option] = self.butler(ctx, moved, choices)["rows"]
+                elif section == "backup":
+                    picks[option] = rows_of(cards.backup_setting_list(moved, choices, LIMIT))
                 else:
                     if offered is None:
                         from covey.app import assist
@@ -1051,6 +1062,22 @@ class WebSettings:
         them all. ``on`` is always true (an older page drew the retired 私聊顶层的消息's 每条直接开一个话题 by it)."""
         own = cards.butler_setting_list(settings, choices, LIMIT, panel_rules.workspace_names(ctx.state_dir))
         return {"on": True, "rows": rows_of(own)}
+
+    def backup(self, ctx, settings, choices) -> dict:
+        """配置's 备用调度模型 (optional failover model for butler and project leads) plus active failover status."""
+        status = None
+        if core_failover.path(ctx.state_dir).exists():
+            apps = self.apps()
+            primary = butler_harness.configured(ctx.state_dir, apps)
+            titles = {name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()}
+            status = core_failover.status_view(ctx.state_dir, primary, titles=titles, restore_kind=cards.BACKUP_RESTORE)
+        own = cards.backup_setting_list(settings, choices, LIMIT)
+        return {
+            "title": "备用调度模型",
+            "note": cards.BACKUP_NOTE,
+            "rows": rows_of(own),
+            **({"status": status} if status is not None else {}),
+        }
 
     def nodes(self, ctx) -> dict:
         """设备: app/web/web_panels.py ``nodes_tab`` (the card's panel only with COVEY_NODE_LISTEN: adding a node needs its gateway)."""
@@ -1180,13 +1207,18 @@ class WebSettings:
             raise ValueError(GONE)
         if kind in BUTLER_KINDS and not butler.enabled() and not projects.enabled():
             raise ValueError("管家没开，这一项现在不起作用")
+        if kind == cards.BACKUP_RESTORE:
+            return turn_failover.restore_primary(ctx.state_dir, self.apps(), runtime=self.env.runtime)
         if kind == cards.DIGEST_TIMES and butler_settings.parse_digest_times(option) is None:
             raise ValueError("时间格式不对，请填逗号分隔的 24 小时制时间（如 09:30,21:30）或 off")
         if kind == cards.QUIET_HOURS and butler_settings.parse_quiet_hours(option) is None:
             raise ValueError("时段格式不对，请填起止时间（如 23:00-08:30）、留空跟随早晚汇总，或填 off")
         if kind == cards.AUTO_UPGRADE and butler_settings.parse_auto_upgrade(option) is None:
             raise ValueError("时间格式不对，请填 24 小时制时间（如 05:00）或留空关闭")
-        return self.apply(ctx, kind, {"option": option})
+        receipt = self.apply(ctx, kind, {"option": option})
+        if kind in (cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT):
+            core_failover.clear_if_primary_changed(ctx.state_dir, butler_harness.configured(ctx.state_dir, self.apps()))
+        return receipt
 
     def change_untrust(self, ctx, payload) -> str:
         raise ValueError("记住的工作区已下线：管家开的话题一律直接开工")

@@ -23,7 +23,8 @@ import datetime as _dt
 import time
 
 from covey.app.harnesses import declared
-from covey.core import gates, providers, quota, quota_sources
+from covey.core import gates, providers, quota, quota_sources, scheduler_failover
+from covey.core.limit_reset import remaining_words
 
 CODES = ("rate_limited", "server_fault", "quota_exhausted")
 FALLBACK = "claude"  # The Harness ``own_login`` asks of when a caller names none (an older caller's: Claude Code's).
@@ -75,12 +76,19 @@ def refine(harness, ctx, result, now=None):
         except Exception:  # Only words on a card: the turn's result stands.
             found = None
     limit = dict(result.limit or {})
-    if found is not None and not quota.pool(found).get("usable"):
+    pool_info = None
+    if found is not None:
+        sub = scheduler_failover.subpool_health(found, getattr(ctx, "model", ""), now)
+        if sub is not None and sub["matched"]:
+            pool_info = sub
+        elif sub is None:
+            pool_info = quota.pool(found)
+    if found is not None and pool_info is not None and not pool_info.get("usable"):
         if quota.none_signed_in(found):
             changed = dataclasses.replace(outcome, error_code="authentication_error")
             return dataclasses.replace(result, text=changed.summary(NO_ACCOUNT), outcome=changed,
                                        failure_detail=NO_ACCOUNT, limit=None)
-        back = float(quota.pool(found).get("next_available_at") or 0)
+        back = float(pool_info.get("next_available_at") or 0)
         if back > now:
             limit["reset_at"] = back  # The source's: it knows its reserves and exclusions.
         head = "网关里的号额度都用完了"
@@ -89,7 +97,9 @@ def refine(harness, ctx, result, now=None):
     else:
         return result
     reset = float(limit.get("reset_at") or 0)
-    detail = head + (f"，最早 {clock(reset, now)} 恢复" if reset > now else "")
+    left = remaining_words(reset, now) if reset > now else ""
+    when_tail = f"，最早 {clock(reset, now)} 恢复" + (f"（还剩{left}）" if left else "") if reset > now else ""
+    detail = head + when_tail
     changed = dataclasses.replace(outcome, error_code="quota_exhausted")
     return dataclasses.replace(result, text=changed.summary(detail), outcome=changed, failure_detail=detail,
                                limit=limit or None)

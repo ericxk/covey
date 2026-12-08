@@ -30,9 +30,10 @@ from covey.core.menu_choice import (budget_effort, butler_harnesses, default_ent
 from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_model_choice import resolve
 from covey.app.menu_panel import MenuPanel, hub_top
-from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE, COMPACT,
-                                      DIGEST_TIMES, EFFORT, HARNESS, KINDS, MODE_KINDS, MODE_RETIRED, MODEL, MODEL_FOLLOW,
-                                      NOTE_LENGTH, PAGE_OF, PROVIDER, QUIET_HOURS,
+from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE,
+                                      BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_OFF, BACKUP_PROVIDER,
+                                      COMPACT, DIGEST_TIMES, EFFORT, HARNESS, KINDS, MODE_KINDS, MODE_RETIRED, MODEL,
+                                      MODEL_FOLLOW, NOTE_LENGTH, PAGE_OF, PROVIDER, QUIET_HOURS,
                                       REPLY_DOC, RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
                                       TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
                                       CLAUDE, follow_text,
@@ -41,10 +42,10 @@ from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIS
                                       butler_panel_card)
 from covey.cards.launch_config import effort_choices
 from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE, web_url
-from covey.core import butler, butler_settings, projects
+from covey.core import butler, butler_settings, projects, scheduler_failover
 from covey.core.providers import provider_of
 from covey.core.jobs import job_file, read_job_record
-from covey.core.butler_settings import REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
+from covey.core.butler_settings import FallbackChoice, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
 from covey.core.state import Unreadable, read_object
 from covey.core.workspaces import config_path
 
@@ -55,6 +56,7 @@ OWNER_ONLY = '⚠️ 只有机器人的使用者能改管家的设置。'
 GONE = '⚠️ 这个选项已不可用，卡片已按最新设置重画。'
 UNREADABLE_NOTICE = '⚠️ ' + butler_settings.UNREADABLE + '。'
 ASSIST_SCOPE = 'assist'  # The scope of 辅助模型's 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
+BACKUP_SCOPE = 'backup'  # The scope of 备用调度模型's Harness, 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
 # Said on the card once another setting was saved (docs/ui.md 5.2: 保存后用一句灰字回执), by the scope of the row
 # (ROW_CHANGES), else its page.
 SAVED = {BUTLER: '已保存：管家下一轮起照这个来。', TOPIC: '已保存：之后新开的话题照这个来。', WORKSPACE: '已保存。'}
@@ -71,6 +73,8 @@ WHEN_TOPIC = '之后新开的话题生效，已有的话题不变'
 WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和负责人下一轮起生效'
 WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和负责人手上这一轮做完后换，各开新会话'
 WHEN_ASSIST = '辅助模型下一次调用起生效'
+WHEN_BACKUP = '立即生效，仅管家和负责人主力模型撞额度或持续限流时启用'
+SAVED_BACKUP = '已保存：备用调度模型已更新，仅在管家和负责人主力模型受限时启用。'
 # 子 Agent is bot-wide: every Claude Code turn's claude reads it when it starts (backends/claude/subagents.py), a lead's too
 # with COVEY_PROJECTS=1; a turn on another Harness has none.
 WHEN_SUBAGENTS = '用 Claude Code 的话题和管家下一轮起生效'
@@ -200,6 +204,8 @@ def takes_effect(kind):
         return WHEN_AUTO_UPGRADE
     if kind in (ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT):
         return WHEN_ASSIST
+    if kind in (BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
+        return WHEN_BACKUP
     scope = ROW_CHANGES.get(kind, (None,))[0]
     if scope == BUTLER:
         roles = projects.enabled()
@@ -222,6 +228,8 @@ def saved_notice(kind):
         return SAVED_QUIET_HOURS
     if kind == AUTO_UPGRADE:
         return SAVED_AUTO_UPGRADE
+    if kind in (BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
+        return SAVED_BACKUP
     scope = ROW_CHANGES.get(kind, (None,))[0]
     if scope == BUTLER and projects.enabled():
         return SAVED_ROLES_SESSION if kind == HARNESS else SAVED_ROLES
@@ -250,6 +258,8 @@ ROW_CHANGES = {
         {'auto_upgrade': val} if (val := butler_settings.parse_auto_upgrade(option)) is not None else None)),
     ASSIST_PROVIDER: (ASSIST_SCOPE, pick_provider), ASSIST_MODEL: (ASSIST_SCOPE, pick_model),
     ASSIST_EFFORT: (ASSIST_SCOPE, pick_effort),
+    BACKUP_PROVIDER: (BACKUP_SCOPE, pick_provider), BACKUP_MODEL: (BACKUP_SCOPE, pick_model),
+    BACKUP_EFFORT: (BACKUP_SCOPE, pick_effort),
 }
 
 
@@ -421,6 +431,10 @@ class ButlerPanel:
             if changes:
                 try:
                     butler_settings.update(ctx.state_dir, **changes)
+                    if value['kind'] in (HARNESS, PROVIDER, MODEL, EFFORT):
+                        scheduler_failover.clear_if_primary_changed(
+                            ctx.state_dir, butler_harness.configured(ctx.state_dir, self.topics.apps),
+                        )
                     notice = saved_notice(value['kind'])
                 except Unreadable as exc:  # Nothing written: the settings as they were, not reset (W1-F).
                     self.topics.runtime.log(f'main thread settings not saved: {exc}'[:300])
@@ -476,10 +490,35 @@ class ButlerPanel:
             picked = assist_pick(saved.assist, picked, menu() if picked.harness else {})
             return {} if picked == saved.assist else {'assist': picked}
         choices = menu()
+        if kind == BACKUP_HARNESS:
+            if option in ('', BACKUP_OFF):
+                picked = FallbackChoice()
+                return {} if picked == saved.fallback else {'fallback': picked}
+            if option not in butler_harnesses(choices):
+                return None
+            if option == saved.fallback.harness:
+                return {}
+            first = next(iter(models_of(explicit(choices), option)), '')
+            entry = entry_of(choices, option, first)
+            picked = FallbackChoice(
+                harness=option,
+                model=first,
+                effort=budget_effort(entry, plain_budget(entry, saved.fallback.effort)) if entry else '',
+            )
+            return {'fallback': picked}
         page, change = ROW_CHANGES.get(kind, (None, None))
         if change is None:
             return None
-        if page == ASSIST_SCOPE:
+        if page == BACKUP_SCOPE:
+            chosen = saved.fallback
+            if not chosen.harness:
+                return None
+            rows = Rows(chosen.harness, chosen.model, chosen.effort, False,
+                        lambda: (entry_of(choices, chosen.harness, chosen.model) if chosen.model
+                                 else default_entry(choices, chosen.harness)),
+                        lambda entry, option: budget_effort(entry, option) if option else '',
+                        lambda **fields: {'fallback': dataclasses.replace(chosen, **fields)})
+        elif page == ASSIST_SCOPE:
             # 辅助模型's: as the butler's, a model named once a Harness is chosen; none under 自动 or 不用模型.
             chosen = saved.assist
             if not chosen.harness or chosen.off:

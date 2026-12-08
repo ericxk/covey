@@ -18,6 +18,7 @@ from pathlib import Path
 
 from covey.app.web import web_quota
 from covey.core import quiet_hours, quota, web_sync
+from covey.core.limit_reset import remaining_words
 from covey.core.state import ensure_private_dir, read_json, write_json
 
 FILE = "notices.json"
@@ -27,12 +28,15 @@ PAGE_PATH = "/settings/quota"
 def facts(view) -> dict:
     """{"dry": {source id: words}, "login": {"source id|name": words}} that are so in ``view`` (app/web/web_quota.py view)."""
     found = {"dry": {}, "login": {}}
+    now_ts = view.get("at")
     for source in view.get("sources") or ():
         if source.get("dry"):
             back = source.get("next_available_at")
             # Each its own quota (pooled false: a model's, a gateway's day): it is used up, not out of accounts.
             gone = "用完了" if source.get("pooled") is False else "现在没有能用的号"
-            found["dry"][source["id"]] = f"{source['title']} {gone}" + (f"，最早 {web_quota.clock(back)} 恢复" if back else "")
+            left = remaining_words(back, now_ts) if back and now_ts else ""
+            tail = f"，最早 {web_quota.clock(back)} 恢复" + (f"（还剩{left}）" if left else "") if back else ""
+            found["dry"][source["id"]] = f"{source['title']} {gone}{tail}"
         for name in source.get("relogin") or ():
             found["login"][f"{source['id']}|{name}"] = f"{source['title']} 的 {name} 要重新登录"
     return found

@@ -133,15 +133,17 @@ def agy_source(entries) -> dict | None:
         accounts.append(shown)
     low = dry = False
     back = []
+    group_counts = []
     for g in order:  # Every account takes its turn in a group, drawn for it or not: the group is at its bottom as a whole.
         if not any(p["key"] == g for a in accounts for p in a["pools"]):
             continue
+        group_counts.append(quota.pool(groups[g]["snapshot"]))
         was_low, was_dry, at = bottom([(r["state"], [1 - w["used"] for w in r.get("windows") or () if w.get("used") is not None],
                                         r.get("available_at")) for r in groups[g]["snapshot"]["accounts"]])
         low, dry = low or was_low, dry or was_dry
         if at:
             back.append(at)
-    counted = quota.pool(first)
+    counted = min(group_counts, key=lambda c: c["usable"]) if group_counts else quota.pool(first)
     ents = [groups[g] for g in order]
     return {"id": "agy", "kind": "agy", "title": account_pools.title(harness), "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,

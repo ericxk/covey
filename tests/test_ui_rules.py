@@ -531,7 +531,7 @@ class WebSettingsLayoutTest(unittest.TestCase):
         self.assertIn('<h3 className="st-h">提醒与定时</h3>', self.tsx)
         self.assertNotIn("后台和子任务", self.tsx)
         self.assertIn("<RolesItems main={p.main} lead={p.lead} ops={ops} next={inPickerOf(p.next?.main)} />", self.tsx)
-        self.assertEqual(self.tsx.count("<ModelPicker"), 7)  # 新话题, 管家和负责人, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
+        self.assertEqual(self.tsx.count("<ModelPicker"), 8)  # 新话题, 管家和负责人, 备用调度模型, 负责人 (compat), 辅助模型, 扩展模型, 代答, 搜索命中
         self.assertIn("border-radius:8px;background:var(--bg-canvas)", self.css)
         self.assertRegex(self.css, r"\.cv \.st-item\{display:flex")
         self.assertNotIn("去飞书改", self.tsx.replace("「去飞书改」已下线", ""))

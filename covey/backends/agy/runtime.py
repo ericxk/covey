@@ -8,7 +8,8 @@ import time
 
 from covey.backends.agy import compaction as agy_compaction
 from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
-from covey.backends.agy.errors import LONG_RESET, error_words, failed_turn, outcome, said_words, stderr_lines
+from covey.backends.agy.errors import (LONG_RESET, error_words, failed_turn, is_transient_model_map, outcome,
+                                       said_words, stderr_lines)
 from covey.core.limit_reset import reset_after
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows
 from covey.backends.agy.transcript import NoteWatch
@@ -22,6 +23,8 @@ from covey.core.reply_state import ReplyState
 SWITCHED = ("quota_exhausted", "rate_limited", "authentication_error")
 MAX_SWITCHES = 3  # How many times one turn goes on in another environment.
 MAX_STALLS = 2  # Hung requests of one turn that go on in the same conversation; the next one fails it as server_fault.
+MAX_MAP_RETRIES = 1  # Automatic short retry for transient AGY model-mapping lookup misses.
+MAP_RETRY_DELAY = 1.5
 
 
 def run_stream(request, argv, stdin, env, switch=None):
@@ -39,6 +42,7 @@ def run_stream(request, argv, stdin, env, switch=None):
     rc, stderr = None, ""
     status, code, text = "failed", "root_incomplete", ""
     switches = 0
+    map_retries = 0
     # A process on a device is not this machine's to stop (AgyControl): no StallWatch there.
     stall, stalls, hung = (0.0 if device_of(ctx) else stall_seconds()), 0, False
     start = covey_home.external_cwd(ctx)  # Its workdir, or a topic's outputs directory (``external_cwd``).
@@ -100,6 +104,19 @@ def run_stream(request, argv, stdin, env, switch=None):
                     control.emit("steer_read", {"event_id": event_id})
                 continue
             status, code = outcome(rows, rc, stderr, cancel_event)
+            map_words = error_words(rows, stderr) or "\n".join(stderr_lines(stderr))
+            if (status == "failed" and code in ("model_unavailable", "process_exit", "root_failed", "root_incomplete")
+                    and map_retries < MAX_MAP_RETRIES and not cancel_event.is_set() and not control.closing
+                    and is_transient_model_map(map_words)):
+                map_retries += 1
+                if cancel_event.wait(MAP_RETRY_DELAY):
+                    break
+                rows = StreamRows(request, adapter, expected_session, control)
+                now = time.time()
+                adapter.stopped(now)
+                adapter.emit("progress_note", {"id": f"agy-model-map-{map_retries}", "received_at": now,
+                                               "text": "Antigravity 偶发丢模型映射，正在自动重试一次"})
+                continue
             if switch is None or switches >= MAX_SWITCHES or status != "failed" or code not in SWITCHED:
                 break
             try:

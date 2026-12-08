@@ -123,6 +123,15 @@ class AssistChoice:
 
 
 @dataclasses.dataclass(frozen=True)
+class FallbackChoice:
+    """Optional backup scheduler model for the butler and project leads when the primary pool hits quota/rate limit.
+    Empty ``harness`` disables automatic failover (default, matching existing behavior)."""
+    harness: str = ""
+    model: str = ""
+    effort: str = ""
+
+
+@dataclasses.dataclass(frozen=True)
 class Settings:
     # The butler's own Harness (core/roster.py NAMES; "" follows what is enabled: Claude Code while it can run the butler,
     # else the first enabled Harness that can, app/butler_harness.py), model and budget; "" the Harness's default model. A
@@ -141,6 +150,7 @@ class Settings:
     subagents: str = SUBAGENTS[0]  # SUBAGENTS.
     reply_doc: str = REPLY_DOCS[0]  # REPLY_DOCS.
     assist: AssistChoice = AssistChoice()  # 辅助模型 (AssistChoice); saved as ``assist``, an older release ignores it.
+    fallback: FallbackChoice = FallbackChoice()  # 备用调度模型 (FallbackChoice); empty harness disables failover.
     digest_times: str = DIGEST_DEFAULT  # 早晚汇总时间（HH:MM 逗号分隔，或 "off"）
     quiet_hours: str = ""  # 夜间免打扰时段（"" 跟随早晚汇总、"off" 关闭、或 "HH:MM-HH:MM"）
     auto_upgrade: str = ""  # 定时自动升级时间（"" 关闭，或 "HH:MM"）
@@ -179,6 +189,8 @@ def from_json(data) -> Settings:
     compact = data.get("compact_tokens")
     notes = data.get("workspace_notes")
     assist = data.get("assist") if isinstance(data.get("assist"), dict) else {}
+    fallback = data.get("fallback") if isinstance(data.get("fallback"), dict) else {}
+    fb_harness, fb_model, fb_effort = _choice(fallback)
     harness, model, effort = _choice(data)
     digest = parse_digest_times(data.get("digest_times"))
     quiet = parse_quiet_hours(data.get("quiet_hours"))
@@ -199,6 +211,8 @@ def from_json(data) -> Settings:
         assist=AssistChoice(harness=_text(assist.get("harness")), off=assist.get("off") is True,
                             **({"model": _text(assist.get("model")), "effort": _text(assist.get("effort"))}
                                if _text(assist.get("harness")) else {})),
+        fallback=FallbackChoice(harness=fb_harness, model=fb_model if fb_harness else "",
+                                effort=fb_effort if fb_harness else ""),
         digest_times=digest if digest is not None else base.digest_times,
         quiet_hours=quiet if quiet is not None else base.quiet_hours,
         auto_upgrade=auto if auto is not None else base.auto_upgrade)
@@ -209,6 +223,8 @@ def to_json(settings: Settings) -> dict:
     data.update(schema_version=SCHEMA, workspace_notes=dict(settings.workspace_notes))
     if not data.get("model_harness"):
         data.pop("model_harness", None)  # Written only when it says something: a file stays as an older release wrote it.
+    if not settings.fallback.harness:
+        data.pop("fallback", None)  # Omitted when disabled so existing configs stay unchanged.
     return data
 
 

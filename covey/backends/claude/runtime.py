@@ -21,13 +21,16 @@ from covey.backends.claude.completion import ClaudeReplyState, result_failure
 from covey.backends.claude.control import ClaudeControl
 from covey.backends.claude.events import ClaudeEventAdapter
 from covey.backends.claude.hooks import TurnHooks
+from covey.backends.claude.policy import tail_safety_signal
 from covey.backends.claude.process import (ClaudeProcess, IMAGE_FRAME, QueueNotes, failure_event, said_words,
                                            save_transport_details, transport_error, transport_failure_details)
+from covey.backends.claude.sessions import ClaudeSessionStore, claude_projects_root
 from covey.core.attachments import MAX_IMAGE_BYTES, read_images
 from covey.core.failure import said_of
 from covey.core.completion import CompletionBudget
 from covey.core.harness import JobCancelled
 from covey.core.model_policy import policy_where, stop_detail, tolerated_line
+from covey.core.process import device_of
 
 # Seconds the CLI has to exit once its output ends; still running then, the run failed (process_exit).
 EXIT_AFTER_EOF = 3
@@ -251,12 +254,21 @@ def run_stream(backend, request, env):
     # An ended subagent's transcript is read while the turn runs (repo review S1), from the session's store.
     adapter.subtasks.locate = lambda: (subagents_dir(ctx, state.session_id, env), adapter.usage.start)
     child_env = turn_env(ctx, env)
+    pre_turn_offset = 0
+    turn_started_at = time.time()
 
     def spawn():
         return ClaudeProcess(stream_argv(backend, ctx, session_id, instructions=request.instructions), ctx, child_env,
                              cancel=request.inputs.cancel_event, observe=request.observers.process)
     try:
         compact_before_turn(request, env, spawn, emit, flush_events, adapter.usage)
+        if session_id and not device_of(ctx):
+            existing = ClaudeSessionStore(claude_projects_root(child_env)).locate(ctx.workdir, session_id)
+            if existing is not None:
+                try:
+                    pre_turn_offset = existing.stat().st_size
+                except OSError:
+                    pre_turn_offset = 0
         process = spawn()
         stage = "initialize"
         hooks = TurnHooks(ctx)  # The subagents' rules, the Bridge's tools refused to them, the butler's one reminder.
@@ -270,7 +282,8 @@ def run_stream(backend, request, env):
         request.observers.control(control)
         stage = "build_input"
         content = image_content(request.inputs.attachments, prompt)
-        adapter.usage.arm(time.time())
+        turn_started_at = time.time()
+        adapter.usage.arm(turn_started_at)
         stage = "send_input"
         control.prompt_id = str(uuid.uuid4())
         control.send_user(content, control.prompt_id)
@@ -292,6 +305,23 @@ def run_stream(backend, request, env):
         transport_details = transport_failure_details(exc, stage, process)
     finally:
         failure, cleanup, rc = close_stream(request, process, control, emit, flush_events, failure, rc)
+    # On mid-stream drop or failed run without a verified reply, inspect the bounded tail of the current turn's JSONL
+    # (<=128 KB / <=64 lines, never crossing into earlier turns) to short-circuit implicit safety-filter drops.
+    if (not device_of(ctx) and state.session_id and state.policy_event is None and state.candidate is None
+            and not request.inputs.cancel_event.is_set()
+            and (failure is not None or state.result is None or result_failure(state.result)[0] != "completed")):
+        transcript = ClaudeSessionStore(claude_projects_root(child_env)).locate(ctx.workdir, state.session_id)
+        if transcript is not None:
+            signal, token = tail_safety_signal(
+                transcript,
+                min_offset=pre_turn_offset,
+                turn_inputs=state.inputs,
+                started_at=turn_started_at,
+            )
+            if signal is not None:
+                state.policy_event = signal
+                state.policy_detail = f"回答中途被上游内容安全审查拦下（{token}），已立即停止重试"
+                failure = ("cancelled", "policy_" + signal["kind"])
     result = state.finish(rc, cleanup=cleanup, failure=failure, stopped=stopped)
     if result.is_error and not result.backend_said and result.outcome is not None and result.outcome.status == "failed":
         # No result row said why (a transport failure, an exit): the CLI's stderr or the transport's reason does (T872).

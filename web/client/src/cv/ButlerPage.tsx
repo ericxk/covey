@@ -8,6 +8,7 @@ import { Conversation } from './Conversation';
 import { Head } from './Shell';
 import { MemberMenu } from './MemberMenu';
 import { RoleAvatar } from './RoleAvatar';
+import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { SessionChip } from './SessionChip';
 import { Sheet } from './m/Sheet';
 import { Pill } from './ui';
@@ -89,6 +90,7 @@ const ButlerPage: React.FC = () => {
           )
         ) : undefined}
       />
+      <SchedulerBackupBar role="butler" />
       {!desktop && key && hasMoreMenu ? (
         <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="管家大厅">
           {t?.session ? (

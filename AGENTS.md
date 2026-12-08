@@ -378,6 +378,7 @@
 | `app/turns/runner_spawn.py` | Starting a job's task runner, the Bridge side of app/turns/detached.py |
 | `app/turns/runs.py` | Runs: one job's turn on its Harness's backend |
 | `app/turns/saved_send.py` | A turn's saved reply, paused question or canonical text sent the same way on its first send and on each … |
+| `app/turns/scheduler_failover.py` | Bridge-side scheduler failover orchestration for butler and project-lead roles |
 | `app/turns/sessions.py` | Sessions: one Harness's native-session pointer of a topic |
 | `app/turns/stuck_check.py` | 看看: a read-only look at a turn that may be stuck, from the button under its task card's status line, answered … |
 | `app/turns/subagent_recovery.py` | What a failed or interrupted Claude turn's subagents delivered, for the next turn |
@@ -653,6 +654,7 @@
 | `core/same_account.py` | Which providers of a Harness are one account (T786 |
 | `core/saved_results.py` | Private saved replies |
 | `core/scheduler.py` | Bounded concurrency across topics |
+| `core/scheduler_failover.py` | Runtime failover state and multi-subpool matching for scheduler roles (butler and project leads) |
 | `core/schedules.py` | 周期任务 (COVEY_SCHEDULES, on unless 0 |
 | `core/serving.py` | The thread a local HTTP server serves on |
 | `core/session_guard.py` | Block only the affected native identity |

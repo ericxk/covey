@@ -240,9 +240,9 @@ class WebSettingsTest(SettingsCase):
         original = path.read_bytes()
         data = self.snap()["config"]
         ahead = data["next"]
-        self.assertEqual(sorted(ahead), ["assist", "main", "topic"])
+        self.assertEqual(sorted(ahead), ["assist", "backup", "main", "topic"])
         self.assertEqual(path.read_bytes(), original)  # Nothing written to work them out.
-        kinds = {"topic": cards.TOPIC_HARNESS, "main": cards.HARNESS, "assist": cards.ASSIST}
+        kinds = {"topic": cards.TOPIC_HARNESS, "main": cards.HARNESS, "backup": cards.BACKUP_HARNESS, "assist": cards.ASSIST}
         checked = 0
         for section, picks in ahead.items():
             current = next(r for r in data[section]["rows"] if r["kind"] == kinds[section])["current"]

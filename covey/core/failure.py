@@ -21,6 +21,7 @@ import re
 
 from covey.core import look
 from covey.core.channel_ids import is_owner_actor_id
+from covey.core.limit_reset import remaining_words, reset_clock
 from covey.core.model_policy import FALLBACK_MODELS, category_words, policy_where
 from covey.core.recovery import RETRY_LABEL, authorized, classify, saved_delivery
 from covey.core.result import INCOMPLETE_STATUS, STATUS_MESSAGES
@@ -121,7 +122,9 @@ SAID_TOO = frozenset({"failed", "incomplete", "policy_refusal", "model_unavailab
                       "workdir_missing"})  # Which directory is gone, and whether it was the home the topic started in.
 
 
-def clock(at):
+def clock(at, now=None):
+    if now is not None:
+        return reset_clock(at, now)
     try:
         return _dt.datetime.fromtimestamp(float(at)).astimezone().strftime("%H:%M")
     except (TypeError, ValueError, OverflowError, OSError):
@@ -213,8 +216,11 @@ def _later(record, now, doing, total, cause="限流", chain=False):
     chained = record.get("auto_retry_total")
     count = (chain_words(chained) if chain and chained else
              f"（第 {attempt}/{total} 次）" if isinstance(attempt, int) and total else "")
-    reset = clock(record.get("auto_retry_reset_at")) if record.get("auto_retry_reset_at") else ""
-    return f"{cause + '预计 ' + reset + ' 恢复，' if reset else ''}{when}会{doing}{count}"
+    reset_at = record.get("auto_retry_reset_at")
+    reset = clock(reset_at, now) if reset_at else ""
+    left = remaining_words(reset_at, now) if reset_at and now is not None else ""
+    reset_note = f"{cause}预计 {reset} 恢复" + (f"（还剩{left}）" if left else "") + "，" if reset else ""
+    return f"{reset_note}{when}会{doing}{count}"
 
 
 def _policy_title(record):
@@ -273,13 +279,37 @@ def failure_view(record, now=None):
             title = said.rstrip("。")
         if code == "quota_exhausted":
             later = _later(record, now, "自动接着做", 0, "额度")
-            title += f"；{later}" if later else "" if "换" in title else "；可以换个模型接着做"
+            reset_at = record.get("auto_retry_reset_at")
+            if reset_at is None and isinstance(record.get("limit"), dict):
+                reset_at = record["limit"].get("reset_at")
+            if later:
+                title += f"；{later}"
+            else:
+                if reset_at and now is not None and "预计 " not in title and "最早 " not in title and "北京时间 " not in title:
+                    when = clock(reset_at, now)
+                    left = remaining_words(reset_at, now)
+                    if when:
+                        insert = f"预计 {when} 恢复" + (f"（还剩{left}）" if left else "")
+                        if "；可以换个模型接着做" in title:
+                            title = title.replace("；可以换个模型接着做", f"，{insert}；可以换个模型接着做", 1)
+                        else:
+                            title += f"，{insert}"
+                title += "" if "换" in title else "；可以换个模型接着做"
         if code in ("rate_limited", "server_fault"):
             later = _later(record, now, "自动重试", total, chain=True)
             capped = record.get("auto_retry_capped")
-            title += (f"；{later}" if later else f"；{capped_words(capped)}；可以稍后重试，或换个模型"
+            reset_at = record.get("auto_retry_reset_at") if code == "rate_limited" else None
+            if reset_at is None and code == "rate_limited" and isinstance(record.get("limit"), dict):
+                reset_at = record["limit"].get("reset_at")
+            cool = ""
+            if not later and reset_at and now is not None:
+                when = clock(reset_at, now)
+                left = remaining_words(reset_at, now)
+                if when and left:
+                    cool = f"（冷却中，还剩{left}，预计 {when} 恢复）"
+            title += (f"；{later}" if later else f"{cool}；{capped_words(capped)}；可以稍后重试，或换个模型"
                       if isinstance(capped, int) and not isinstance(capped, bool) and capped > 0
-                      else "；可以稍后重试，着急可以换个模型")
+                      else f"{cool}；可以稍后重试，着急可以换个模型")
     elif code in LIMITS:
         title, actions = LIMITS[code] + "，这一轮停在这里；可以接着做，或拆小再试", (CONTINUE, SPLIT)
     elif code in BROKE:

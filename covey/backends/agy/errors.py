@@ -11,6 +11,7 @@ import re
 from covey.backends.agy import accounts
 from covey.core.failure import said_of
 from covey.core.failure_rules import Rules, rule
+from covey.core.limit_reset import remaining_words
 from covey.core.process import device_of
 from covey.core.providers import provider_of
 from covey.core.quota_hold import clock
@@ -43,6 +44,9 @@ POLICY_RE = re.compile(r"\bsafety\b|prohibited.?content|blocklist|recitation|\bs
 # (--model "gemini-4-neon" --effort "xhigh"): --effort is not supported for model …' once its list lost the model;
 # 'unknown model key MODEL_PLACEHOLDER_M535: model not found' resuming a conversation of a model gone). T872.
 MODEL_RE = re.compile(r"invalid model selection|unknown model key|model not found", re.I)
+# Transient AGY model-mapping glitches (cold-start or remote catalog race), excluding deterministic effort mismatches.
+TRANSIENT_MODEL_MAP_RE = re.compile(r"unknown model key|MODEL_PLACEHOLDER_\w+|model mapping|failed to resolve model", re.I)
+EFFORT_MISMATCH_RE = re.compile(r"--effort\s+is\s+not\s+supported", re.I)
 # What agy's error names, the first row that matches (``error_code``): a login (never retried), a safety block, a model
 # the account cannot use, a spent quota (never retried), a limit or a quota that resets by itself, a passing server fault.
 CODES = Rules((
@@ -64,6 +68,14 @@ def error_code(error):
     or a quota that resets by itself (``rate_limited``), a passing server fault (``server_fault``); the last two are
     what app/turns/auto_retry.py retries (``CODES``)."""
     return CODES.first(error)
+
+
+def is_transient_model_map(words) -> bool:
+    """Whether ``words`` indicates a transient AGY model-mapping lookup miss eligible for automatic short retry."""
+    text = str(words or "")
+    if not text or EFFORT_MISMATCH_RE.search(text):
+        return False
+    return bool(TRANSIENT_MODEL_MAP_RE.search(text))
 
 
 def stream_outcome(rows, rc, cancel_event):
@@ -131,7 +143,9 @@ def failure_words(ctx, code, words, reset, now) -> str:
     if code == "model_unavailable":
         return f"Antigravity 不认 {model}（账号没有它的权限、它已下线，或不支持所选档位）"
     if code == "quota_exhausted" and reset:
-        return f"Antigravity 的 {model} 额度用完了，{clock(reset, now)} 恢复；恢复前重试也没用，可以换个模型接着做"
+        left = remaining_words(reset, now)
+        when = f"{clock(reset, now)} 恢复" + (f"（还剩{left}）" if left else "")
+        return f"Antigravity 的 {model} 额度用完了，{when}；恢复前重试也没用，可以换个模型接着做"
     return ""
 
 

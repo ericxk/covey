@@ -82,6 +82,21 @@
     color: var(--ink-2);
   }
 
+  /* 账号额度表：冷却/耗尽窗口的剩余恢复时长（桌面折行紧跟恢复时刻下方，手机内联） */
+  .cv .mq-c .mq-left {
+    display: block;
+    margin-top: 2px;
+    font-size: var(--fs-badge);
+    line-height: 1.35;
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .cv .mq-m .mq-left {
+    color: var(--ink-3);
+    font-variant-numeric: tabular-nums;
+  }
+
   .cv .st-r {
     padding: var(--sp-3) 0;
     border-top: 1px solid var(--hairline);

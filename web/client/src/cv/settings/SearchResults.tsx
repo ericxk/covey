@@ -6,7 +6,7 @@ import type { SettingsConfigPage, SettingsProxyPage, SettingsRow } from '@shared
 import { Confirm, Receipt, type Ops } from '../settingsOps';
 import { sameWhen, whenLine, type SearchGroup, type SearchItem } from '../settingsSearch';
 import {
-  TOPIC_LAYOUT, MAIN_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT,
+  TOPIC_LAYOUT, MAIN_LAYOUT, BACKUP_LAYOUT, LEAD_LAYOUT, PROXY_LAYOUT, ASSIST_LAYOUT,
   Eff, Item, LineView, TimeRow, isModelRow, modelRowsOf, inPickerOf,
 } from './parts';
 import { ModelPicker } from './ModelPicker';
@@ -15,7 +15,7 @@ import { ExtensionCard } from './ExtensionCard';
 import { GroupRow } from './LegacyTabs';
 
 const LOOK_LAYOUT: Partial<Record<SearchGroup['look'], string[][]>> = {
-  topic: TOPIC_LAYOUT, main: MAIN_LAYOUT, lead: LEAD_LAYOUT, assist: ASSIST_LAYOUT, proxy: PROXY_LAYOUT,
+  topic: TOPIC_LAYOUT, main: MAIN_LAYOUT, backup: BACKUP_LAYOUT, lead: LEAD_LAYOUT, assist: ASSIST_LAYOUT, proxy: PROXY_LAYOUT,
 };
 
 const rowsOf = (items: SearchItem[]): SettingsRow[] => items.flatMap((it: SearchItem) => (it.kind === 'row' ? [it.row] : []));
@@ -29,6 +29,7 @@ const nextForLook = (look: SearchGroup['look'], ctx?: SearchNextContext): Record
   if (!ctx) return undefined;
   if (look === 'topic') return modelRowsOf(ctx.configNext?.topic);
   if (look === 'main') return inPickerOf(ctx.configNext?.main);
+  if (look === 'backup') return ctx.configNext?.backup;
   if (look === 'assist') return ctx.configNext?.assist;
   if (look === 'proxy') return ctx.proxyNext;
   return undefined;

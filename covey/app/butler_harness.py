@@ -18,7 +18,7 @@ import dataclasses
 from pathlib import Path
 
 from covey.core import butler as contract
-from covey.core import butler_settings, devices, gates
+from covey.core import butler_settings, devices, gates, scheduler_failover
 from covey.core.harness import backend_capabilities
 from covey.core.roster import BUTLER_ORDER
 from covey.core.workspaces import load_config
@@ -52,8 +52,11 @@ def name_of(settings, apps) -> str:
 
 
 def chosen(state_dir, apps) -> tuple:
-    """(name, app) of the Harness the butler runs on now: the app None when that Harness is not enabled here or cannot
-    take the Bridge's tools."""
+    """(name, app) of the Harness the butler runs on now (including active scheduler failover): the app None when that
+    Harness is not enabled here or cannot take the Bridge's tools."""
+    eff = effective(state_dir, apps)
+    if eff:
+        return eff["harness"], apps.get(eff["harness"])
     name = name_of(butler_settings.load(state_dir), apps)
     app = apps.get(name)
     return name, (app if takes_tools(app) else None)
@@ -91,15 +94,57 @@ def model_of(settings, name, app=None, state_dir=None) -> tuple:
     return resolve_model(app, model, effort, state_dir=state_dir)
 
 
-def current(state_dir, apps) -> dict:
-    """{harness, model, effort} the butler runs on now by its settings (``chosen``, ``model_of``: what its next message
-    writes into its topic.json), the one setting a project's lead runs on too (app/project/lead_harness.py follow, T982). {} when
-    no enabled Harness can run it."""
-    name, app = chosen(state_dir, apps)
-    if app is None:
+def configured(state_dir, apps) -> dict:
+    """Primary {harness, model, effort} configured in main-thread.json (ignoring any active failover)."""
+    settings = butler_settings.load(state_dir)
+    name = name_of(settings, apps)
+    app = apps.get(name)
+    if not takes_tools(app):
         return {}
-    model, effort = model_of(butler_settings.load(state_dir), name, app=app, state_dir=state_dir)
+    model, effort = model_of(settings, name, app=app, state_dir=state_dir)
     return {"harness": name, "model": model, "effort": effort}
+
+
+def backup_configured(state_dir, apps) -> dict:
+    """Optional backup {harness, model, effort} configured in main-thread.json ({} when disabled or unusable)."""
+    settings = butler_settings.load(state_dir)
+    fb = settings.fallback
+    if not fb.harness:
+        return {}
+    app = apps.get(fb.harness)
+    if not takes_tools(app):
+        return {}
+    model, effort = resolve_model(app, fb.model, fb.effort, state_dir=state_dir)
+    return {"harness": fb.harness, "model": model, "effort": effort}
+
+
+def effective(state_dir, apps) -> dict:
+    """Effective scheduler {harness, model, effort, backup} for the butler and following leads.
+
+    Returns the active backup choice when scheduler failover is active and its Harness takes Bridge tools; otherwise
+    returns the configured primary choice.
+    """
+    primary = configured(state_dir, apps)
+    if not primary:
+        return {}
+    failover = scheduler_failover.active(state_dir, primary)
+    if failover is not None:
+        fb = failover.get("backup") if isinstance(failover.get("backup"), dict) else {}
+        fb_harness = str(fb.get("harness") or "").strip()
+        fb_app = apps.get(fb_harness)
+        if takes_tools(fb_app):
+            model, effort = resolve_model(fb_app, fb.get("model") or "", fb.get("effort") or "", state_dir=state_dir)
+            return {"harness": fb_harness, "model": model, "effort": effort, "backup": True}
+    return {**primary, "backup": False}
+
+
+def current(state_dir, apps) -> dict:
+    """{harness, model, effort} the butler runs on now (respecting active scheduler failover), the one setting a
+    project's lead runs on too (app/project/lead_harness.py follow). {} when no enabled Harness can run it."""
+    eff = effective(state_dir, apps)
+    if not eff:
+        return {}
+    return {"harness": eff["harness"], "model": eff["model"], "effort": eff["effort"]}
 
 
 def drawn(settings, apps):
@@ -131,11 +176,12 @@ def unwritten_topic(state_dir, apps) -> dict:
     """What the butler's topic.json says before its first message writes it (app/butler/butler.py keep_topic): the Harness it runs
     on (``chosen``), the settings' model and budget, and their workspace. What a project's lead starts from where the
     butler has not run yet (app/project/projects.py step_lead). {} when no enabled Harness can run it."""
-    name, app = chosen(state_dir, apps)
+    eff = effective(state_dir, apps)
+    if not eff:
+        return {}
+    name, app = eff["harness"], apps.get(eff["harness"])
     if app is None:
         return {}
     settings = butler_settings.load(state_dir)
     space, workdir = workspace_of(state_dir, app.harness.context.default_workdir, settings)
-    model, effort = model_of(settings, name, app=app, state_dir=state_dir)
-    data = {"harness_id": name, "model": model, "effort": effort, "workspace_name": space, "workdir": workdir}
-    return data
+    return {"harness_id": name, "model": eff["model"], "effort": eff["effort"], "workspace_name": space, "workdir": workdir}

@@ -57,7 +57,11 @@ const CellView: React.FC<{ c: Cell; lab: string; pool?: string; dot?: boolean }>
     <span className="lab">{lab}</span>
     <span className="n">{c.kind === 'none' ? '—' : c.kind === 'out' ? '用完' : `${c.pct}%`}</span>
     <span className="b"><Bar c={c} /></span>
-    <span className="t">{c.off ? <em className="mq-off short">受限</em> : null}{c.at}</span>
+    <span className="t">
+      {c.off ? <em className="mq-off short">受限</em> : null}
+      {c.at}
+      {c.kind === 'out' && c.left ? <small className="mq-left">{c.left}</small> : null}
+    </span>
   </div>
 );
 
@@ -116,7 +120,11 @@ const Meter: React.FC<{ c: Cell; kind: QuotaCol }> = ({ c, kind }) => (
     <span className="lab">{MLAB[kind]}</span>
     <span className="b">{c.kind === 'none' ? <span className="qb" /> : <Bar c={c} />}</span>
     <span className="n">{c.kind === 'none' ? '—' : c.kind === 'out' ? '用完' : `${c.pct}%`}</span>
-    <span className="t">{c.off ? '受限 · ' : ''}{c.at}</span>
+    <span className="t">
+      {c.off ? '受限 · ' : ''}
+      {c.at}
+      {c.kind === 'out' && c.left ? <span className="mq-left"> · {c.left}</span> : null}
+    </span>
   </div>
 );
 

@@ -25,6 +25,7 @@ import time
 from pathlib import Path
 
 from covey.core import gateways
+from covey.core.limit_reset import remaining_words
 from covey.core.protocol import RESETS_AT
 from covey.core.state import read_json, write_json
 
@@ -243,12 +244,19 @@ def failure_words(gateway, record, now=None, catalog=None):
     """A turn's failure on ``gateway``'s spent quota (core/failure.py shows it as the card's line): when it is back
     (``record``, the hold; None when no reset is known), that every model on it shares it, and where to go instead."""
     name = gateway.display
-    when = f"{clock(record['reset_at'], now)} 恢复" if record else "恢复时间不知道"
+    now_ts = time.time() if now is None else now
+    if record:
+        left = remaining_words(record["reset_at"], now_ts)
+        when = f"{clock(record['reset_at'], now_ts)} 恢复"
+    else:
+        left = ""
+        when = "恢复时间不知道"
     lines = "、".join(routes(gateway))
     useless = f"换 {lines} 下的别的模型也没用" if lines else "换它的别的模型也没用"
+    left_clause = f"，距离恢复还剩{left}" if left else ""
     instead = instead_words(gateway, _catalog(catalog))
     go = ASCII_EDGE.sub(" ", f"可以换到{instead}") if instead else f"可以换到不走 {name} 的模型或 Harness"
-    return f"{name} 的每日额度用完了，{when}；{name} 的所有模型共用这一份额度，{useless}，{go}"
+    return f"{name} 的每日额度用完了，{when}；{name} 的所有模型共用这一份额度，{useless}{left_clause}，{go}"
 
 
 def send_words(gateway, record, label, model, now=None, catalog=None):

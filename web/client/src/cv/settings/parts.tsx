@@ -49,7 +49,7 @@ const Choice: React.FC<{ row: SettingsRow; busy: boolean; onPick: (v: string) =>
 };
 
 /** 字长的项：手机上占整行 */
-const WIDE: Set<string> = new Set(['t_model', 'model', 'r_model', 'l_model', 'a_model', 'p_model', 'e_model', 't_space', 'space', 'subagent', 'assist']);
+const WIDE: Set<string> = new Set(['t_model', 'model', 'r_model', 'l_model', 'a_model', 'b_model', 'p_model', 'e_model', 't_space', 'space', 'subagent', 'assist']);
 
 const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; cell?: boolean; stale?: boolean; onPicked?: (row: SettingsRow, option: string) => void }> = ({ row, ops, mk, cell, stale, onPicked }) => {
   const s: Phase | undefined = ops.st[row.key];
@@ -99,7 +99,7 @@ export const Rows: React.FC<{ rows: SettingsRow[]; ops: Ops; head?: React.ReactN
 );
 
 /** 联动：Harness → 供应商 → 模型 → 思考预算。同一组里前面的项正在保存，后面的项在新快照到来前显示“更新中…”；辅助模型的 Harness 行 key 是 assist */
-const LINK = /^(?:t_|r_|l_|a_|p_|e_)?(harness|provider|model|effort)$/;
+const LINK = /^(?:t_|r_|l_|a_|b_|p_|e_)?(harness|provider|model|effort)$/;
 
 const LINK_ORDER: string[] = ['harness', 'provider', 'model', 'effort'];
 
@@ -135,6 +135,9 @@ export const TOPIC_LAYOUT: string[][] = [['t_harness', 't_provider', 't_model', 
 
 /** 管家和负责人（T982 起同一套配置）：一组格子，压缩阈值接在思考预算后面（4 列放不下就换到下一行，不另起一组） */
 export const MAIN_LAYOUT: string[][] = [['harness', 'provider', 'model', 'effort', 'compact', 'space'], ['mode']];
+
+/** 管家和负责人的可选备用调度模型：默认关闭，撞限流或额度耗尽时自动切到这里 */
+export const BACKUP_LAYOUT: string[][] = [['b_harness', 'b_provider', 'b_model', 'b_effort']];
 
 // compat(v36 负责人自己的配置段，L5)：T982 之前的 Covey 推 lead 时照旧画；retire when 在用的 Covey 都是 T982 之后的版本（版本握手），再预告一个版本后删
 /** v36 专项负责人自己的一段：T982 起新版不推，只给旧版 Covey 推来的用 */

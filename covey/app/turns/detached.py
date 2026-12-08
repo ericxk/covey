@@ -36,7 +36,7 @@ from pathlib import Path
 from covey.core import file_cache, timing
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store, invalidate_directory
-from covey.app.turns import live
+from covey.app.turns import live, scheduler_failover
 from covey.app.butler import butler_asks, idle_compaction, butler_relay
 from covey.app.launch import path_notes
 from covey.app.memory import knowledge_collect, memory_collect, memory_learn
@@ -476,6 +476,7 @@ def after_job(gateway, app, job, ctx) -> None:
     member_asks.answered(gateway, job, ctx)  # Project lead response lifecycle receipts -> asking member topic.
     collab_after(gateway, job, ctx)  # 协作: an ask settled, a continuation's end, a turn's collab_ask (COVEY_COLLAB=1).
     promote_after(gateway, job, ctx)  # 转成专项提醒: an ordinary topic grown big offered a card, once (COVEY_PROJECT_NUDGE).
+    scheduler_failover.after_turn(gateway, app, job, ctx)  # Optional backup failover for butler/lead scheduler roles only.
     butler_relay.after_runner(gateway, job, ctx)  # A butler card's quote, a project's receipt, 到点回来看.
 
 
