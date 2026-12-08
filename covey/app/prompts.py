@@ -35,19 +35,22 @@ LANGUAGE_RULE = ("写给人看的话都用用户提问的语言，用户用中�
                  "（命令和子任务的 description、待办条目，它们会显示在飞书任务卡的“执行过程”里；工具调用的 toolSummary 也一样；"
                  "命令没有这类说明字段时，命令第一行写一行注释 `# 这一步做什么`）。")
 
-# Scoped searches and stopping commands (5.9 row 12): the core's one sentence. The lines about walking a shared NAS
-# and its runaway searches are a deployment's (an extension's SETTINGS ``search_rules``, core/extensions.py), as is
-# their sentence in the resumed turns' reminder (``search_reminder``).
-SEARCH_RULE = "搜索限定目录并设超时。"
+# Scoped searches and stopping commands: universal defaults for shared hosts and containers. An enabled extension may
+# still override them via SETTINGS ``search_rules`` and ``search_reminder`` (core/extensions.py).
+DEFAULT_SEARCH_RULES = (
+    "- 搜索只限具体仓库或子目录，限制深度并设超时（如 `timeout --kill-after=2s 30s`），不整树扫工作区根、家目录或数据目录。",
+    "- 停命令按进程组停（`kill -TERM -- -<PGID>`）并确认无残留；搜索报 134/137 时缩小范围，不原样重跑也不调大内存上限。",
+)
+SEARCH_RULE = "搜索限定在具体目录并设真正的超时；停命令要停整个进程组，不留下还在跑的进程。"
 SEARCH_RULES_SETTING, SEARCH_REMINDER_SETTING = "search_rules", "search_reminder"
 
 
 def search_rules() -> tuple[str, ...]:
     """The constraints' lines about searches and stopping commands, each a "- " bullet: an enabled extension's
-    ``search_rules`` (its lines as written), else SEARCH_RULE."""
+    ``search_rules`` (its lines as written), else DEFAULT_SEARCH_RULES."""
     text = extensions.setting(SEARCH_RULES_SETTING, "").strip()
     if not text:
-        return ("- " + SEARCH_RULE,)
+        return DEFAULT_SEARCH_RULES
     return tuple(line if line.startswith(("- ", "  ")) else "- " + line for line in text.splitlines() if line.strip())
 
 

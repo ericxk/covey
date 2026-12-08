@@ -86,13 +86,23 @@ def boot_report(root):
     except OSError:
         by_login = False
     hosted = active or (fresh and by_login and health.get('mode') == 'standalone')
-    return {'status': 'ready' if hosted else 'degraded',
-            'registered': config.get('enabled') is True and Path(receipt.get('hook', '')).is_file(),
-            'active_pid1_hook': active, 'login_hook': login if by_login else None, 'watchdog': health,
-            'new_init_since_install': bool(config.get('installed_init_identity')
-                                          and config['installed_init_identity'] != init_identity()),
-            'reboot_verified': receipt.get('reboot_verified', False),
-            'reason': None if hosted else 'PID-1 hook takes effect at the next platform restart; standalone watchdog is temporary'}
+    is_login_mode = receipt.get('mode') == 'login-watchdog'
+    registered = config.get('enabled') is True and Path(receipt.get('hook', '')).is_file() and (by_login if is_login_mode else True)
+    degraded_reason = (
+        'login-watchdog is not running or login hook is missing; open a new shell or run install --mode login-watchdog --activate'
+        if is_login_mode
+        else 'PID-1 hook takes effect at the next platform restart; standalone watchdog is temporary'
+    )
+    report = {'status': 'ready' if hosted else 'degraded',
+              'registered': registered,
+              'active_pid1_hook': active, 'login_hook': login if by_login else None, 'watchdog': health,
+              'new_init_since_install': bool(config.get('installed_init_identity')
+                                            and config['installed_init_identity'] != init_identity()),
+              'reboot_verified': receipt.get('reboot_verified', False),
+              'reason': None if hosted else degraded_reason}
+    if is_login_mode:
+        report['mode'] = 'login-watchdog'
+    return report
 
 
 def event_report(profile):

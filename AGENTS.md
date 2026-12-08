@@ -608,6 +608,7 @@
 | `core/plugin_manifest.py` | Parse and validate `covey-plugin.json` v1 manifests, capability slots, SemVer ranges and permissions digests |
 | `core/plugin_market.py` | Dual static plugin markets (`covey-plugins.json`), SHA-256 verification, two-step install, rollback and … |
 | `core/plugin_ops.py` | Persisted async operation ledger with startup reconciliation |
+| `core/plugin_presets.py` | Static one-click plugin preset manifests (`covey-preset.json` v1), validation and idempotent planning |
 | `core/plugin_rpc.py` | Bidirectional NDJSON JSON-RPC 2.0 transport for isolated plugin subprocesses |
 | `core/plugin_schema.py` | Restricted JSON Schema subset for plugin configuration forms, value validation and upgrade checks |
 | `core/plugin_secrets.py` | Sealed credential storage for plugins and shared account connections |

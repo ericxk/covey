@@ -567,6 +567,42 @@ def _write_market_cache(paths: plugin_store.PluginPaths, market_id: str, cache_f
         )
 
 
+def fetch_static_bytes(url: str, *, max_bytes: int, timeout: int, auth_token: str = "") -> bytes:
+    """Fetch bounded static bytes from ``https://``, ``bundled://`` or ``file://`` via the market's transport rules."""
+    return _stream_fetch_bytes(url, max_bytes=max_bytes, timeout=timeout, auth_token=auth_token)
+
+
+def fetch_market_index_readonly(market: dict[str, Any]) -> dict[str, Any]:
+    """Fetch and validate one market index in memory without touching ``markets.json`` or on-disk cache."""
+    market_id = str(market["id"])
+    primary_url = str(market["url"])
+    fallback_url = str(market.get("fallback_url", "")).strip()
+    token = ""
+    if market.get("token_file"):
+        token = plugin_secrets.read_external_token_file(Path(str(market["token_file"])))
+    try:
+        parsed = _fetch_and_parse_index(primary_url, market_id, token)
+    except MarketError as exc:
+        if not fallback_url:
+            raise
+        p_parts = urlsplit(primary_url)
+        fb_parts = urlsplit(fallback_url)
+        fb_token = (
+            token
+            if p_parts.scheme == "https"
+            and fb_parts.scheme == "https"
+            and p_parts.netloc.lower() == fb_parts.netloc.lower()
+            else ""
+        )
+        try:
+            parsed = _fetch_and_parse_index(fallback_url, market_id, fb_token)
+            parsed["fallback_used"] = True
+        except MarketError as fb_exc:
+            raise MarketError(f"主地址出错（{exc}）；备选地址出错（{fb_exc}）") from fb_exc
+    parsed["trust_tier"] = str(market.get("trust_tier", parsed.get("trust_tier", "custom")))
+    return parsed
+
+
 def refresh_market(paths: plugin_store.PluginPaths, market: dict[str, Any]) -> dict[str, Any]:
     """Fetch and cache one static market index, falling back to offline cache or optional ``fallback_url``."""
     market_id = str(market["id"])
@@ -1093,9 +1129,24 @@ def _select_package(packages: list[dict[str, Any]], host_platform: str) -> dict[
     raise MarketError(f"该插件没有适配当前平台 {host_platform} 的安装包")
 
 
-def _find_market_entry(paths: plugin_store.PluginPaths, plugin_id: str, market_id: str,
-                       include_official: bool) -> tuple[dict[str, Any], dict[str, Any]]:
+def _find_market_entry(
+    paths: plugin_store.PluginPaths,
+    plugin_id: str,
+    market_id: str,
+    include_official: bool,
+    extra_indexes: list[dict[str, Any]] | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
     indexes = load_cached_indexes(paths, include_official=include_official)
+    if extra_indexes:
+        by_mid = {str(idx.get("market_id", "")): idx for idx in indexes if idx.get("market_id")}
+        for extra in extra_indexes:
+            mid = str(extra.get("market_id", "")).strip()
+            if mid:
+                by_mid[mid] = extra
+        indexes = sorted(
+            by_mid.values(),
+            key=lambda idx: (TRUST_PRIORITY.get(str(idx.get("trust_tier", "custom")), 9), str(idx.get("market_id", ""))),
+        )
     if market_id:
         indexes = [idx for idx in indexes if idx.get("market_id") == market_id]
     matches: list[tuple[dict[str, Any], dict[str, Any]]] = []
@@ -1118,6 +1169,7 @@ def preview_install(
     market_id: str = "",
     covey_version: str = DEFAULT_COVEY_VERSION,
     include_official: bool = True,
+    extra_indexes: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Step 1 (side-effect free): download/verify SHA-256, unpack to staging, verify manifest and compute diff."""
     plugin_store.ensure_layout(paths)
@@ -1159,7 +1211,7 @@ def preview_install(
                     )
                 effective_market = locked_market
 
-            idx, entry = _find_market_entry(paths, target, effective_market, include_official)
+            idx, entry = _find_market_entry(paths, target, effective_market, include_official, extra_indexes=extra_indexes)
             origin_market_id = str(idx["market_id"])
             trust_tier = str(idx.get("trust_tier", "custom"))
             index_manifest = plugin_manifest.parse_manifest_dict(entry["manifest"], allow_core_hook=False)

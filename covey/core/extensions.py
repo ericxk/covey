@@ -46,7 +46,7 @@ PACKAGE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 # question_mode replaced live_questions and paused_questions (core/roster.py RosterEntry), both still taken for one release.
 HARNESS_FIELDS = {"module", "store", "store_module", "question_mode", "live_questions", "paused_questions", "after", "devices",
                   "butler_rank", "title", "own_access"}
-VISIBILITY_VALUES = ("user", "internal")
+VISIBILITY_VALUES = ("user", "environment", "internal")
 # The hooks the core calls: what a module must have is in the file that calls it.
 HOOK_NAMES = {
     "proxy_sender": "app/proxy.py: the 代答 sender (ProxySend, ProxyLogin and the helpers app/proxy_send.py names)",
@@ -73,11 +73,11 @@ SETTING_NAMES = {
     "contact_notes_hint": "core/proxy.py: what the 代答 prompt says about creating a missing notes directory",
     "contact_notes_dir": "app/proxy_commands.py: the notes directory under a workdir, with {task} for the task id",
     "invite_url": "app/strangers.py: where a person who writes to someone else's bot gets one of their own",
-    "search_rules": "app/prompts.py: the bridge constraints' lines on scoped searches and stopping commands, one per line, "
-                    "in place of the core's one sentence (SEARCH_RULE)",
-    "search_reminder": "app/prompts.py: that sentence of the reminder each resumed turn gets (resume_reminders)",
-    "deploy_notes": "app/butler_handoff.py: what a project's topic is told about deploying beyond the core's rule "
-                    "(MEMBER_DEPLOY_RULE), such as what goes out with a deploy; not for a read-only turn (WAVE12 C4)",
+    "search_rules": "app/prompts.py: optional override lines for scoped searches and stopping commands, one per line, "
+                    "replacing DEFAULT_SEARCH_RULES",
+    "search_reminder": "app/prompts.py: optional override sentence for resumed-turn search reminder (resume_reminders)",
+    "deploy_notes": "app/butler_handoff.py: optional extra deployment notes appended after MEMBER_DEPLOY_RULE and "
+                    "DEFAULT_DEPLOY_NOTES; not for a read-only turn",
     "plugin_markets": "core/plugin_market.py: JSON array string of additional static plugin market definitions",
 }
 # compat: variables of features that were taken out -> the feature; still set, they are ignored and the Bridge logs one
@@ -111,7 +111,7 @@ class Extension:
     card_kinds: dict = field(default_factory=dict)  # card button kind -> label
     title: str = ""  # Optional human-readable display name shown in Plugin Center.
     summary: str = ""  # Optional short description shown in Plugin Center and CLI.
-    visibility: str = "user"  # "user" (shown in Plugin Center / About) or "internal" (deployment base, CLI only).
+    visibility: str = "user"  # "user" (Plugin Center / About), "environment" (visible env adapter, no web toggle), or "internal" (CLI only).
 
 
 def enabled(environ=None, root: Path = ROOT) -> list[str]:

@@ -143,19 +143,28 @@ def project_core_hooks(
         if not include_internal and visibility == "internal":
             continue
 
+        is_env_adapter = visibility == "environment"
         run_status = "error" if load_error else (_STATUS_RUNNING if is_enabled else _STATUS_DISABLED)
         disabled_reasons: dict[str, str] = {
             "upgrade": "随系统版本一起更新，无法单独升级",
             "rollback": "随系统版本一起回退，无法单独回滚",
             "uninstall": "随系统版本提供，无法单独卸载",
         }
-        if overridden:
+        if is_env_adapter:
+            disabled_reasons["toggle"] = "随当前运行环境托管，不可在网页在线停用"
+        elif overridden:
             disabled_reasons["toggle"] = f"当前受 {extensions.ENABLED_ENV} 覆盖，无法直接切换"
 
         summary_text = (
             (ext_summary[:77] + "…" if len(ext_summary) > 80 else ext_summary)
             if ext_summary
             else (_readme_summary(pkg_dir) if pkg_dir is not None else "内置兼容扩展")
+        )
+        capabilities = ["core_hook", "environment_adapter"] if is_env_adapter else ["core_hook"]
+        default_note = (
+            ("运行环境适配（随当前运行环境托管）" if is_enabled else "已停用（运行环境适配）")
+            if is_env_adapter
+            else ("随系统版本加载" if is_enabled else "已停用（切换后需平滑重启生效）")
         )
         descriptors.append({
             "id": package,
@@ -169,12 +178,12 @@ def project_core_hooks(
             "market_id": "",
             "runtime_kind": "core_hook",
             "activation": "on_startup",
-            "capabilities": ["core_hook"],
+            "capabilities": capabilities,
             "core_hook_details": details,
             "enabled": is_enabled,
             "requires_restart": True,
             "status": run_status,
-            "status_note": load_error or ("随系统版本加载" if is_enabled else "已停用（切换后需平滑重启生效）"),
+            "status_note": load_error or default_note,
             "auth_state": "none",
             "auth_account": "",
             "official_protocol": True,
@@ -185,7 +194,7 @@ def project_core_hooks(
             "attention": bool(load_error),
             "has_inbox": False,
             "capabilities_ui": {
-                "can_toggle": not overridden,
+                "can_toggle": (not overridden) and (not is_env_adapter),
                 "can_upgrade": False,
                 "can_rollback": False,
                 "can_uninstall": False,

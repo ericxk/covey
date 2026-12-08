@@ -469,4 +469,5 @@ test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分
   assert.ok(q1.startsWith('【团队 · 研发讨论】林屿：'));
   const q2 = P.formatInboxQuote({ chat_name: '研发讨论', sender: '林屿', snippet: '请确认发布时间' });
   assert.ok(q2.startsWith('【消息线索 · 研发讨论】林屿：'));
+  assert.equal(P.PLUGIN_CAP_LABEL.environment_adapter, '运行环境适配');
 });

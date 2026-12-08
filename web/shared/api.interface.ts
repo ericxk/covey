@@ -2863,7 +2863,7 @@ export const PLUGIN_AUTH_STATES = [
 export type PluginAuthState = (typeof PLUGIN_AUTH_STATES)[number];
 
 export type PluginSource = 'builtin' | 'official' | 'private' | 'local';
-export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'acp_agent' | 'quota_source' | 'workbench';
+export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'environment_adapter' | 'acp_agent' | 'quota_source' | 'workbench';
 export type PluginCategory = 'channel' | 'connector' | 'tool' | 'agent';
 export type PluginUpgradeState = 'available' | 'needs_permission' | 'waiting_idle' | 'skipped' | 'failed';
 

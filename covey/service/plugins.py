@@ -5,6 +5,8 @@
     python3 -B bin/covey_plugins.py doctor [--json]
     python3 -B bin/covey_plugins.py deploy-check [--harness-config FILE]
     python3 -B bin/covey_plugins.py market list|add|remove|refresh ...
+    python3 -B bin/covey_plugins.py preset show <source> [--json]
+    python3 -B bin/covey_plugins.py preset apply <source> [--dry-run] [--yes] [--json]
     python3 -B bin/covey_plugins.py install <id|path> [--market ID] [--dry-run] [--yes] [--json]
     python3 -B bin/covey_plugins.py upgrade <id> [--dry-run] [--yes] [--json]
     python3 -B bin/covey_plugins.py rollback <id> [--json]
@@ -36,6 +38,7 @@ from covey.core import (
     plugin_logs,
     plugin_manifest,
     plugin_market,
+    plugin_presets,
     plugin_rpc,
     plugin_secrets,
     plugin_store,
@@ -484,6 +487,239 @@ def _confirm_or_refuse(prompt: str, yes: bool) -> bool:
     return answer in ("y", "yes")
 
 
+def _visibility_tag(visibility: str) -> str:
+    if visibility == "internal":
+        return " [底座]"
+    if visibility == "environment":
+        return " [运行环境适配]"
+    return ""
+
+
+def _format_preset_show(preset_dict: dict[str, Any], source: str, status: dict[str, Any]) -> str:
+    lines = [
+        f"预设包：{preset_dict['name']} ({preset_dict['id']}) v{preset_dict['version']}",
+        f"来源：{source}",
+    ]
+    if preset_dict.get("description"):
+        lines.append(f"说明：{preset_dict['description']}")
+    if status["markets"]:
+        lines.append("市场源：")
+        for m in status["markets"]:
+            tag = {"unchanged": "已登记", "add": "待添加", "update": "待更新"}.get(m["action"], m["action"])
+            lines.append(f"  - {m['id']} [{m['trust_tier']}] ({tag})  {m['url']}")
+    if status["extensions"]:
+        lines.append("随版扩展：")
+        for e in status["extensions"]:
+            tag = {"enabled": "已启用", "available": "待启用", "missing": "未找到"}.get(e["state"], e["state"])
+            opt = "（可选）" if e.get("optional") else ""
+            note = f" — {e['note']}" if e.get("note") else ""
+            lines.append(f"  - {e['package']}{opt} ({tag}){note}")
+    if status["plugins"]:
+        lines.append("推荐插件：")
+        for p in status["plugins"]:
+            opt = "（可选）" if p.get("optional") else ""
+            mkt = f" @{p['market_id']}" if p.get("market_id") else ""
+            if p.get("installed"):
+                st = f"已装 v{p['installed_version']}" + ("" if p.get("enabled") else "，当前停用")
+            else:
+                st = "未安装"
+            note = f" — {p['note']}" if p.get("note") else ""
+            lines.append(f"  - {p['id']}{mkt}{opt} ({st}){note}")
+    if preset_dict.get("notes"):
+        lines.append("使用提示：")
+        for line in preset_dict["notes"]:
+            lines.append(f"  - {line}")
+    if preset_dict.get("links"):
+        lines.append("相关文档：")
+        for link in preset_dict["links"]:
+            lines.append(f"  - {link['label']}：{link['url']}")
+    return "\n".join(lines)
+
+
+def _format_preset_plan(preset_plan: dict[str, Any]) -> str:
+    preset_dict = preset_plan["preset"]
+    lines = [
+        f"预览应用预设：{preset_dict['name']} ({preset_dict['id']}) v{preset_dict['version']}",
+        f"来源：{preset_plan.get('source', '')}",
+    ]
+    if preset_plan["markets"]:
+        lines.append("1. 市场源：")
+        for m in preset_plan["markets"]:
+            tag = {"unchanged": "保持不变", "add": "新增", "update": "更新"}.get(m["action"], m["action"])
+            lines.append(f"  - [{tag}] {m['id']} ({m['trust_tier']}) -> {m['url']}")
+    if preset_plan["extensions"]:
+        lines.append("2. 随版扩展：")
+        for e in preset_plan["extensions"]:
+            tag = {"unchanged": "已启用", "enable": "将启用", "skipped_optional": "跳过（可选）"}.get(e["action"], e["action"])
+            extra = f"（{e['reason']}）" if e.get("reason") else ""
+            lines.append(f"  - [{tag}] {e['package']}{extra}")
+    if preset_plan["plugins"]:
+        lines.append("3. 插件安装：")
+        for p in preset_plan["plugins"]:
+            if p["action"] == "unchanged":
+                lines.append(f"  - [保留] {p['id']} v{p.get('installed_version', '')}（已安装，保留现有配置）")
+            elif p["action"] == "skipped_optional":
+                lines.append(f"  - [跳过] {p['id']}（可选：{p.get('reason', '')}）")
+            elif p["action"] == "install":
+                plan = p["plan"]
+                lines.append(f"  - [安装] {plan['name']} ({plan['plugin_id']}) v{plan['version']} [{plan['trust_tier']}]")
+                lines.append(f"    SHA-256：{plan['sha256'][:16]}…  计划哈希：{plan['plan_hash'][:16]}…")
+                perms = plan.get("permissions") or {}
+                for item in perms.get("summary") or ():
+                    lines.append(f"    权限：{item}")
+                if perms.get("network_hosts"):
+                    lines.append(f"    外联域名：{', '.join(perms['network_hosts'])}")
+                if not plan.get("official_protocol"):
+                    lines.append(f"    警告（非官方协议）：{plan.get('risk_notice', '')}")
+    if not preset_plan.get("has_changes"):
+        lines.append("当前部署已与预设一致，无需改动。")
+    return "\n".join(lines)
+
+
+def _format_preset_applied(result: dict[str, Any]) -> str:
+    preset_dict = result["preset"]
+    lines = [f"已应用预设：{preset_dict['name']} ({preset_dict['id']}) v{preset_dict['version']}"]
+    added_mkts = [m["id"] for m in result.get("markets") or () if m["action"] in ("add", "update")]
+    if added_mkts:
+        lines.append(f"市场源已登记/更新：{', '.join(added_mkts)}")
+    enabled_exts = [e["package"] for e in result.get("extensions") or () if e["action"] == "enabled"]
+    if enabled_exts:
+        lines.append(f"随版扩展已启用：{', '.join(enabled_exts)}（重启 Bridge 后生效：{RESTART}）")
+    installed_plugins = [p for p in result.get("plugins") or () if p["action"] == "installed"]
+    if installed_plugins:
+        lines.append("已安装插件：" + "、".join(f"{p['id']} v{p['version']}" for p in installed_plugins))
+    need_auth = [p["id"] for p in installed_plugins if p.get("next_action") == "auth"]
+    if need_auth:
+        lines.append(f"待完成账号登录：{', '.join(need_auth)}（运行 covey plugins login <id> 或在网页设置完成登录）")
+    skipped = [p for p in result.get("plugins") or () if p["action"] == "skipped_optional"]
+    if skipped:
+        lines.append("已跳过可选插件：" + "、".join(f"{p['id']}（{p.get('reason', '')}）" for p in skipped))
+    if not added_mkts and not enabled_exts and not installed_plugins:
+        lines.append("当前部署已与预设一致，未做任何修改。")
+    return "\n".join(lines)
+
+
+def show_preset(source: str, environ=None, root: Path = extensions.ROOT) -> dict[str, Any]:
+    """Load a static preset and inspect its status against the current environment."""
+    effective = os.environ if environ is None else environ
+    paths = _plugin_paths(effective, root)
+    preset, resolved_source = plugin_presets.load_preset(source)
+    status = plugin_presets.inspect_preset(paths, preset, environ=dict(effective), root=root)
+    return {
+        "ok": True,
+        "source": resolved_source,
+        "preset": preset.to_dict(),
+        "status": status,
+    }
+
+
+def apply_preset(
+    source: str,
+    *,
+    dry_run: bool = False,
+    yes: bool = False,
+    environ=None,
+    root: Path = extensions.ROOT,
+    as_json: bool = False,
+) -> tuple[dict[str, Any], int]:
+    """Validate, preview and idempotently apply a static ``covey-preset.json`` manifest."""
+    effective = os.environ if environ is None else environ
+    paths = _plugin_paths(effective, root)
+    preset, resolved_source = plugin_presets.load_preset(source)
+    preset_plan = plugin_presets.prepare_preset_plan(
+        paths, preset, source=resolved_source, environ=dict(effective), root=root,
+    )
+
+    to_enable = [e["package"] for e in preset_plan["extensions"] if e["action"] == "enable"]
+    if to_enable:
+        current_exts = extensions.enabled(effective, root)
+        wanted = current_exts + [pkg for pkg in to_enable if pkg not in current_exts]
+        conflict = check(wanted, effective, root)
+        if conflict:
+            plugin_presets.cleanup_preset_plan(paths, preset_plan)
+            raise plugin_presets.PresetError(f"启用预设扩展存在冲突：{conflict}")
+
+    if dry_run:
+        plugin_presets.cleanup_preset_plan(paths, preset_plan)
+        return {"ok": True, "dry_run": True, "plan": preset_plan, "message": _format_preset_plan(preset_plan)}, 0
+
+    if not preset_plan["has_changes"]:
+        plugin_presets.cleanup_preset_plan(paths, preset_plan)
+        out = {
+            "ok": True,
+            "changed": False,
+            "source": resolved_source,
+            "preset": preset_plan["preset"],
+            "markets": [{"id": m["id"], "action": m["action"], "url": m["url"]} for m in preset_plan["markets"]],
+            "extensions": [{"package": e["package"], "action": e["action"]} for e in preset_plan["extensions"]],
+            "plugins": [
+                {
+                    "id": p["id"],
+                    "action": p["action"],
+                    **({"installed_version": p["installed_version"]} if p.get("installed_version") else {}),
+                    **({"reason": p["reason"]} if p.get("reason") else {}),
+                }
+                for p in preset_plan["plugins"]
+            ],
+        }
+        out["message"] = _format_preset_applied(out)
+        return out, 0
+
+    if not as_json:
+        print(_format_preset_plan(preset_plan))
+    if not _confirm_or_refuse("确认应用以上预设（登记市场源、启用扩展并安装插件，接受以上权限与风险提示）？", yes):
+        plugin_presets.cleanup_preset_plan(paths, preset_plan)
+        return {"ok": False, "message": "未确认（非交互模式请加 --yes），已取消且未改动现网", "plan": preset_plan}, 1
+
+    try:
+        applied_markets = plugin_presets.apply_market_actions(paths, preset_plan["markets"])
+        applied_exts: list[dict[str, Any]] = []
+        for ext_row in preset_plan["extensions"]:
+            if ext_row["action"] == "enable":
+                res = turn(ext_row["package"], True, effective, root)
+                if not res.get("ok"):
+                    raise plugin_presets.PresetError(str(res.get("message") or f"启用扩展 {ext_row['package']} 出错"))
+                applied_exts.append({"package": ext_row["package"], "action": "enabled"})
+            else:
+                applied_exts.append({
+                    "package": ext_row["package"],
+                    "action": ext_row["action"],
+                    **({"reason": ext_row["reason"]} if ext_row.get("reason") else {}),
+                })
+        refreshed = plugin_presets.refresh_preset_markets(paths, preset_plan["markets"])
+        applied_plugins = plugin_presets.commit_preset_plugins(paths, preset_plan, risk_acknowledged=True)
+    except BaseException:
+        plugin_presets.cleanup_preset_plan(paths, preset_plan)
+        raise
+
+    out = {
+        "ok": True,
+        "changed": True,
+        "source": resolved_source,
+        "preset": preset_plan["preset"],
+        "markets": applied_markets,
+        "market_refresh": refreshed,
+        "extensions": applied_exts,
+        "plugins": applied_plugins,
+    }
+    out["message"] = _format_preset_applied(out)
+    return out, 0
+
+
+def _handle_preset_cmd(args: argparse.Namespace, as_json: bool) -> tuple[dict[str, Any], int]:
+    if args.preset_command == "show":
+        result = show_preset(args.source)
+        result["message"] = _format_preset_show(result["preset"], result["source"], result["status"])
+        return result, 0
+    if args.preset_command == "apply":
+        if not args.dry_run:
+            lock_err = _adopt_locks()
+            if lock_err:
+                return {"ok": False, "message": lock_err}, 1
+        return apply_preset(args.source, dry_run=bool(args.dry_run), yes=bool(args.yes), as_json=as_json)
+    return {"ok": False, "message": "未知 preset 子命令"}, 2
+
+
 def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="covey_plugins.py", description="查看、装卸与管理扩展和插件")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -516,6 +752,17 @@ def _build_parser() -> argparse.ArgumentParser:
     mref = mkt_sub.add_parser("refresh", help="刷新市场静态索引缓存")
     mref.add_argument("market_id", nargs="?", default="", help="可选：只刷新指定市场源")
     mref.add_argument("--json", action="store_true")
+
+    pst = commands.add_parser("preset", help="查看或一键应用静态插件预设包（covey-preset.json）")
+    pst_sub = pst.add_subparsers(dest="preset_command", required=True)
+    pshow = pst_sub.add_parser("show", help="查看预设包清单与当前环境就绪状态")
+    pshow.add_argument("source", help="预设清单地址（本地路径、bundled:// 或 https://）")
+    pshow.add_argument("--json", action="store_true")
+    papply = pst_sub.add_parser("apply", help="幂等应用预设包（市场源、随版扩展与推荐插件）")
+    papply.add_argument("source", help="预设清单地址（本地路径、bundled:// 或 https://）")
+    papply.add_argument("--dry-run", action="store_true", help="仅校验并预览将执行的变更与插件权限，不落盘")
+    papply.add_argument("--yes", action="store_true", help="跳过交互确认并确认风险提示")
+    papply.add_argument("--json", action="store_true")
 
     inst = commands.add_parser("install", help="两步预览并安装插件（支持市场 ID 或本地路径）")
     inst.add_argument("target", help="市场插件 ID 或本地目录/压缩包路径")
@@ -581,8 +828,8 @@ def main(argv=None) -> int:
                 for row in result["packages"]:
                     mark = "●" if row["enabled"] else "○"
                     where = row["found"] or "找不到"
-                    base_tag = " [底座]" if row.get("visibility") == "internal" else ""
-                    print(f"{mark} {row['package']:<20} {row['source'] or '未启用':<12} {row['summary']}  [{where}]{base_tag}")
+                    vis_tag = _visibility_tag(str(row.get("visibility") or "user"))
+                    print(f"{mark} {row['package']:<20} {row['source'] or '未启用':<12} {row['summary']}  [{where}]{vis_tag}")
                 v1_items = [item for item in result["items"] if item["runtime_kind"] != "core_hook"]
                 if v1_items:
                     print("已安装插件：")
@@ -608,6 +855,11 @@ def main(argv=None) -> int:
 
         if args.command == "market":
             result, code = _handle_market_cmd(args, paths)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return code
+
+        if args.command == "preset":
+            result, code = _handle_preset_cmd(args, as_json)
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return code
 
@@ -675,8 +927,8 @@ def main(argv=None) -> int:
                 print(json.dumps({"ok": True, "plugin": match}, ensure_ascii=False, indent=1))
             else:
                 ver_label = _format_version(match["version"])
-                base_tag = " [底座]" if match.get("visibility") == "internal" else ""
-                print(f"{match['name']} ({match['id']}) {ver_label} [{match['runtime_kind']}]{base_tag}")
+                vis_tag = _visibility_tag(str(match.get("visibility") or "user"))
+                print(f"{match['name']} ({match['id']}) {ver_label} [{match['runtime_kind']}]{vis_tag}")
                 print(f"状态：{match['status']}  登录态：{match['auth_state']}  启用：{'是' if match['enabled'] else '否'}")
                 if match.get("status_note"):
                     print(f"说明：{match['status_note']}")
@@ -699,8 +951,9 @@ def main(argv=None) -> int:
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 
-    except (extensions.ExtensionError, plugin_market.MarketError, plugin_manifest.ManifestError,
-            plugin_secrets.CredentialError, plugin_rpc.PluginRpcError, ValueError, KeyError) as error:
+    except (extensions.ExtensionError, plugin_market.MarketError, plugin_presets.PresetError,
+            plugin_manifest.ManifestError, plugin_secrets.CredentialError, plugin_rpc.PluginRpcError,
+            ValueError, KeyError) as error:
         result = {"ok": False, "message": str(error)}
         print(json.dumps(result, ensure_ascii=False) if as_json else result["message"])
         return 1

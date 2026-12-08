@@ -428,11 +428,19 @@ def _spaced(name):
     return (" " if name[:1].isascii() else "") + name + (" " if name[-1:].isascii() else "")
 
 
+DEFAULT_DEPLOY_NOTES = (
+    "网页有改的，服务和网页一起发布；同一个服务别的部署在跑时等它结束再部署；"
+    "别人的机器、stable 通道、回滚照常问用户。"
+)
+
+
 def deploy_words() -> str:
-    """What a project's topic does about deploying (MEMBER_DEPLOY_RULE) and the extension's ``deploy_notes`` (core/extensions.py:
-    a deployment's own words, such as what else goes out with it)."""
+    """What a project's topic does about deploying: MEMBER_DEPLOY_RULE, the core default deployment coordination
+    rules (DEFAULT_DEPLOY_NOTES), plus any additional extension ``deploy_notes`` (core/extensions.py)."""
     extra = " ".join(str(extensions.setting("deploy_notes") or "").split())
-    return MEMBER_DEPLOY_RULE + (extra if extra else "")
+    if extra and extra not in DEFAULT_DEPLOY_NOTES:
+        return MEMBER_DEPLOY_RULE + DEFAULT_DEPLOY_NOTES + extra
+    return MEMBER_DEPLOY_RULE + DEFAULT_DEPLOY_NOTES
 
 
 def lead_note(kind, name, project, noun, *, grant="") -> str:

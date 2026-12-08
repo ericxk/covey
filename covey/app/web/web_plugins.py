@@ -144,7 +144,9 @@ _ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
 _ENTRY_ID_RE = plugin_manifest.WORKBENCH_ENTRY_ID_RE
 
 _VALID_SOURCES = frozenset({"builtin", "official", "private", "local"})
-_VALID_CAPABILITIES = frozenset({"channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source", "workbench"})
+_VALID_CAPABILITIES = frozenset({
+    "channel", "connector", "declarative", "core_hook", "environment_adapter", "acp_agent", "quota_source", "workbench",
+})
 _VALID_CATEGORIES = frozenset({"channel", "connector", "tool", "agent"})
 _VALID_UPGRADE_STATES = frozenset({"available", "needs_permission", "waiting_idle", "skipped", "failed"})
 _VALID_OP_STEP_KEYS = frozenset({"download", "verify", "unpack", "check", "install", "start", "stop", "remove"})
@@ -2789,6 +2791,8 @@ class WebPlugins:
             raise ValueError(f"找不到插件：{pid}")
         if hook.get("visibility") == "internal":
             raise ValueError("系统部署底座不可在网页停用")
+        if hook.get("visibility") == "environment":
+            raise ValueError("运行环境适配插件随当前运行环境托管，不可在网页在线停用")
         res = service_plugins.turn(pid, enabled, root=mgr.repo_root)
         if not res.get("ok"):
             raise ValueError(str(res.get("message") or f"无法切换内置扩展 {pid}"))

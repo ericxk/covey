@@ -83,7 +83,7 @@ class RulesTest(unittest.TestCase):
         self.assertIn("部署先看记忆：用户亲口说过改完就部署的", rules)
         self.assertIn("你不合并问也不另派", rules)
         self.assertIn("用户亲口说过改完就部署的", note)
-        self.assertNotIn("stable", note)  # A deployment's own ways are the extension's deploy_notes (core/extensions.py).
+        self.assertIn(butler_handoff.DEFAULT_DEPLOY_NOTES, note)
 
 
 if __name__ == "__main__":

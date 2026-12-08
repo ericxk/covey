@@ -63,27 +63,28 @@ class HookTests(unittest.TestCase):
 
 
 class SearchRulesTests(unittest.TestCase):
-    """5.9 rows 12 and 13: the rules are in Chinese and the core says one sentence about searches; a deployment on a
-    shared disk gives its full lines through an extension's SETTINGS ``search_rules`` and ``search_reminder``."""
+    """The rules are in Chinese and include universal scoped-search and process-group stop defaults; an extension
+    may still override them via SETTINGS ``search_rules`` and ``search_reminder``."""
 
-    def test_the_core_says_one_sentence_and_an_extension_its_lines(self):
+    def test_the_core_defaults_and_extension_overrides(self):
         from covey.app import prompts
         with mock.patch.object(extensions, "manifests", return_value=()):
             rules = prompts.constraints("unit")
-            self.assertIn("\n- 搜索限定目录并设超时。\n", rules)
-            for word in ("NAS", "PGID", "PID 1", "rg --files"):
+            for default_line in prompts.DEFAULT_SEARCH_RULES:
+                self.assertIn(f"\n{default_line}\n", rules)
+                self.assertIn(f"\n{default_line}\n", prompts.proxy_constraints("unit"))
+            for word in ("NAS", "PID 1", "rg --files"):
                 self.assertNotIn(word, rules)
-            self.assertIn("\n- 搜索限定目录并设超时。\n", prompts.proxy_constraints("unit"))
             self.assertEqual(prompts.resume_reminders(), prompts.RESUME_REMINDERS)
-            self.assertIn("\n搜索限定目录并设超时。\n", prompts.RESUME_REMINDERS)
-        lines = "- 别把整个 NAS 扫一遍\n按进程组停命令（`kill -TERM -- -<PGID>`）\n  接上一条的第二行"
-        ext = manifest_of(settings={"search_rules": lines, "search_reminder": "限定目录、设超时；按进程组停。"})
+            self.assertIn(f"\n{prompts.SEARCH_RULE}\n", prompts.RESUME_REMINDERS)
+        lines = "- 别把整个共享盘扫一遍\n按自定义规则停命令\n  接上一条的第二行"
+        ext = manifest_of(settings={"search_rules": lines, "search_reminder": "自定义搜索和停进程提醒。"})
         with mock.patch.object(extensions, "manifests", return_value=(ext,)):
             rules = prompts.constraints("unit")
-            self.assertIn("\n- 别把整个 NAS 扫一遍\n- 按进程组停命令（`kill -TERM -- -<PGID>`）\n  接上一条的第二行\n", rules)
-            self.assertNotIn(prompts.SEARCH_RULE, rules)
-            self.assertIn("\n- 别把整个 NAS 扫一遍\n", prompts.proxy_constraints("unit"))
-            self.assertIn("\n限定目录、设超时；按进程组停。\n", prompts.resume_reminders())
+            self.assertIn("\n- 别把整个共享盘扫一遍\n- 按自定义规则停命令\n  接上一条的第二行\n", rules)
+            self.assertNotIn(prompts.DEFAULT_SEARCH_RULES[0], rules)
+            self.assertIn("\n- 别把整个共享盘扫一遍\n", prompts.proxy_constraints("unit"))
+            self.assertIn("\n自定义搜索和停进程提醒。\n", prompts.resume_reminders())
             self.assertNotIn(prompts.SEARCH_RULE, prompts.resume_reminders())
 
     def test_a_manifest_may_set_them(self):
@@ -138,7 +139,7 @@ class WithoutHooksTests(unittest.TestCase):
         with mock.patch.object(extensions, "hook", return_value=None), \
                 mock.patch.object(argparse.ArgumentParser, "parse_args", parse), self.assertRaises(SystemExit):
             install.main()
-        self.assertEqual(seen["modes"], ["systemd", "launchd", "cron", "manager", "auto"])
+        self.assertEqual(seen["modes"], ["systemd", "launchd", "cron", "login-watchdog", "manager", "auto"])
 
     def test_the_web_host_defaults_to_the_open_platform(self):
         import importlib

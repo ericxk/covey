@@ -21,7 +21,8 @@ OK, FAULT, NOTE, INFO = "✓", "✗", "!", "·"
 ENTRY = "python3 -B bin/covey_doctor.py"
 SERVICE = "python3 -B bin/covey_service.py"
 HARNESS_NAMES = {"claude": "Claude Code", "codex": "Codex", "agy": "Antigravity"}
-BOOT_MODES = {"systemd-user": "systemd 用户服务", "launchd": "launchd 用户代理", "cron": "crontab 的 @reboot 一行"}
+BOOT_MODES = {"systemd-user": "systemd 用户服务", "launchd": "launchd 用户代理", "cron": "crontab 的 @reboot 一行",
+              "login-watchdog": "登录脚本看门狗"}
 LOST = {"stalled": "卡住了", "disconnected": "断开了", "unresponsive": "没有回应"}
 REQUIRED = ("im.message.receive_v1", "card.action.trigger")
 # What to do about a Harness probe that did not get through, by core/harness_probe.py's reason.

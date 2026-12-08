@@ -412,14 +412,23 @@ class HandoffTest(ToolsCase):
 
 
 class MemberDeployNoteTest(unittest.TestCase):
-    """The note a project's topic gets: the core's deploy rule and the extension's deploy_notes; none of either read-only."""
+    """The note a project's topic gets: the core's deploy rule, default coordination notes, and any extra extension deploy_notes."""
 
     def test_the_rule_and_the_extensions_notes(self):
-        with mock.patch("covey.core.extensions.setting", return_value="网页有改一起发布。"):
+        with mock.patch("covey.core.extensions.setting", return_value=""):
+            core_note = butler_handoff.lead_note(butler_handoff.START, "T5", "迁移账单", "话题")
+        self.assertIn(checkpoint.MEMBER_DEPLOY_RULE, core_note)
+        self.assertIn(butler_handoff.DEFAULT_DEPLOY_NOTES, core_note)
+
+        with mock.patch("covey.core.extensions.setting", return_value="部署前顺便通知值班群。"):
             note = butler_handoff.lead_note(butler_handoff.START, "T5", "迁移账单", "话题")
         self.assertIn(checkpoint.MEMBER_DEPLOY_RULE, note)
-        self.assertIn("网页有改一起发布。", note)
-        self.assertNotIn("stable", note.replace("网页有改一起发布。", ""))  # The company's words are the extension's.
+        self.assertIn(butler_handoff.DEFAULT_DEPLOY_NOTES, note)
+        self.assertIn("部署前顺便通知值班群。", note)
+
+        with mock.patch("covey.core.extensions.setting", return_value=butler_handoff.DEFAULT_DEPLOY_NOTES):
+            deduped = butler_handoff.lead_note(butler_handoff.START, "T5", "迁移账单", "话题")
+        self.assertEqual(deduped.count(butler_handoff.DEFAULT_DEPLOY_NOTES), 1)
 
     def test_the_grant_line_closes_the_note(self):
         line = "用户 11-28 09:00 在问题卡上同意部署这一批：提交 abc1234；目标 用户本机（凭证 A1）。"

@@ -85,6 +85,20 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
         self.assertEqual(loaded[0].summary, "托管与共享环境基础配置")
         self.assertEqual(loaded[0].visibility, "internal")
 
+        self._register_pkg(
+            "demo_env_adapter",
+            """
+            TITLE = "示例容器托管适配"
+            SUMMARY = "绑定特定容器平台的保活检测"
+            VISIBILITY = "environment"
+            HOOKS = {"service_hosting": "demo_env_adapter.hosting"}
+            """,
+        )
+        env_adapter = {**env_ok, "COVEY_EXTENSIONS": "demo_env_adapter"}
+        loaded_env = extensions.load(env_adapter, self.root)
+        self.assertEqual(len(loaded_env), 1)
+        self.assertEqual(loaded_env[0].visibility, "environment")
+
         env_bad = {**env_ok, "COVEY_EXTENSIONS": "demo_bad_vis"}
         with self.assertRaises(extensions.ExtensionError):
             extensions.load(env_bad, self.root)
@@ -231,6 +245,57 @@ class ExtensionMetadataAndProviderSynthesisTest(unittest.TestCase):
             self.assertNotIn("vbundled", status_out)
             self.assertIn("[底座]", status_out)
 
+    def test_environment_adapter_visible_readonly_in_catalog_about_and_cli(self):
+        self._register_pkg(
+            "demo_env_host",
+            """
+            TITLE = "容器运行环境适配"
+            SUMMARY = "检测当前容器平台并托管看门狗"
+            VISIBILITY = "environment"
+            HOOKS = {"service_hosting": "demo_env_host.hosting"}
+            """,
+        )
+        env_map = {
+            "COVEY_EXTENSION_PATH": str(self.ext_root),
+            "COVEY_EXTENSIONS": "demo_env_host",
+            "COVEY_DATA_HOME": str(self.root / "data"),
+        }
+        visible = plugin_catalog.project_core_hooks(env_map=env_map, root=self.root)
+        self.assertEqual([item["id"] for item in visible], ["demo_env_host"])
+        item = visible[0]
+        self.assertEqual(item["visibility"], "environment")
+        self.assertIn("environment_adapter", item["capabilities"])
+        self.assertFalse(item["capabilities_ui"]["can_toggle"])
+        self.assertIn("运行环境托管", item["capabilities_ui"]["disabled_reasons"]["toggle"])
+
+        # Even without COVEY_EXTENSIONS override, environment adapter stays non-toggleable on web.
+        plain_env = {"COVEY_EXTENSION_PATH": str(self.ext_root), "COVEY_DATA_HOME": str(self.root / "data")}
+        (self.root / "extensions").mkdir(exist_ok=True)
+        (self.root / "extensions" / "enabled").write_text("demo_env_host\n", encoding="utf-8")
+        plain_visible = plugin_catalog.project_core_hooks(env_map=plain_env, root=self.root)
+        self.assertFalse(plain_visible[0]["capabilities_ui"]["can_toggle"])
+        self.assertIn("不在网页在线停用" if "不在网页在线停用" in plain_visible[0]["capabilities_ui"]["disabled_reasons"]["toggle"] else "不可在网页在线停用",
+                      plain_visible[0]["capabilities_ui"]["disabled_reasons"]["toggle"])
+
+        with mock.patch.dict("os.environ", env_map, clear=False):
+            extensions.manifests.cache_clear()
+            with mock.patch.object(about_panel.welcome, "harnesses", return_value=(["Codex"], [])), \
+                    mock.patch.object(about_panel, "features", return_value=[]):
+                view = about_panel.facts(self.root / "state", {}, None)
+            self.assertEqual(view["extensions"], ["demo_env_host"])
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = service_plugins.main(["list"])
+            self.assertEqual(rc, 0)
+            self.assertIn("[运行环境适配]", buf.getvalue())
+
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf):
+                rc = service_plugins.main(["status", "demo_env_host"])
+            self.assertEqual(rc, 0)
+            self.assertIn("[运行环境适配]", buf.getvalue())
+
 
 class WebPluginsDisplayContractTest(WebCase):
     def setUp(self):
@@ -333,6 +398,61 @@ class WebPluginsDisplayContractTest(WebCase):
                 self.sync.ops.web_plugins.execute({"action": "toggle", "plugin_id": "demo_base", "enabled": False})
             with self.assertRaisesRegex(ValueError, "系统部署底座不可在网页重启"):
                 self.sync.ops.web_plugins.execute({"action": "restart", "plugin_id": "demo_base"})
+
+    def test_environment_adapter_projected_on_web_and_blocks_web_toggle(self):
+        env_entry = {
+            "id": "demo_env_host",
+            "name": "容器运行环境适配",
+            "summary": "检测容器运行环境并负责保活",
+            "visibility": "environment",
+            "version": "bundled",
+            "previous_version": "",
+            "source": "builtin",
+            "origin": "release_bundled",
+            "market_id": "",
+            "runtime_kind": "core_hook",
+            "activation": "on_startup",
+            "capabilities": ["core_hook", "environment_adapter"],
+            "core_hook_details": {"hooks": ["service_hosting"]},
+            "enabled": True,
+            "requires_restart": True,
+            "status": "running",
+            "status_note": "运行环境适配（随当前运行环境托管）",
+            "auth_state": "none",
+            "auth_account": "",
+            "official_protocol": True,
+            "unofficial": False,
+            "risk_notice": "",
+            "upgradable_to": "",
+            "upgrade_state": "",
+            "attention": False,
+            "has_inbox": False,
+            "capabilities_ui": {
+                "can_toggle": False,
+                "can_upgrade": False,
+                "can_rollback": False,
+                "can_uninstall": False,
+                "disabled_reasons": {
+                    "toggle": "随当前运行环境托管，不可在网页在线停用",
+                    "upgrade": "随系统版本一起更新，无法单独升级",
+                    "rollback": "随系统版本一起回退，无法单独回滚",
+                    "uninstall": "随系统版本提供，无法单独卸载",
+                },
+            },
+        }
+        with mock.patch("covey.core.plugin_catalog.project_core_hooks", return_value=[env_entry]):
+            snaps = self.sync.ops.web_plugins.build_all()
+            index_items = snaps[web_plugins.INDEX_KEY]["items"]
+            self.assertEqual([it["id"] for it in index_items], ["demo_env_host"])
+            self.assertIn("environment_adapter", index_items[0]["capabilities"])
+
+            detail = snaps[web_plugins.ITEM_PREFIX + "demo_env_host"]
+            self.assertFalse(detail["can_toggle"])
+            self.assertIn("不可在网页在线停用", detail["toggle_disabled_reason"])
+            self.assertIn("environment_adapter", detail["meta"]["capabilities"])
+
+            with self.assertRaisesRegex(ValueError, "运行环境适配插件随当前运行环境托管，不可在网页在线停用"):
+                self.sync.ops.web_plugins.execute({"action": "toggle", "plugin_id": "demo_env_host", "enabled": False})
 
     def test_catalog_fetch_reserves_acp_agent_quota_source_and_tool_agent_categories(self):
         fake_indexes = [{

@@ -67,6 +67,7 @@ export const PLUGIN_CAP_LABEL: Readonly<Record<string, string>> = {
   connector: '收件箱与工具',
   declarative: '声明式能力',
   core_hook: '核心钩子',
+  environment_adapter: '运行环境适配',
   acp_agent: 'Agent 后端',
   quota_source: '额度数据源',
   workbench: '工作台应用',
