@@ -92,6 +92,7 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.root = Path(tmp.name).resolve()
         self.paths = plugin_store.resolve_paths(data_home=self.root / "data", state_dir=self.root / "state")
         plugin_store.ensure_layout(self.paths)
+        self._real_ext_markets = plugin_market._extension_declared_markets
         ext_markets = mock.patch.object(plugin_market, "_extension_declared_markets", return_value=[])
         ext_markets.start()
         self.addCleanup(ext_markets.stop)
@@ -347,6 +348,359 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
                 self.assertEqual(plugins_cli.main(["logs", "cli-demo", "--limit", "20", "--json"]), 0)
                 self.assertEqual(plugins_cli.main(["uninstall", "cli-demo", "--purge", "--yes", "--json"]), 0)
             self.assertIsNone(plugin_store.get_installed(self.paths, "cli-demo"))
+
+    def test_relative_package_url_resolution_traversal_and_downgrade_guards(self):
+        https_idx = "https://raw.githubusercontent.com/ericxk/covey/main/plugins/market/covey-plugins.json"
+        self.assertEqual(
+            plugin_market.resolve_package_url("packages/demo-1.0.0.tar.gz", https_idx),
+            "https://raw.githubusercontent.com/ericxk/covey/main/plugins/market/packages/demo-1.0.0.tar.gz",
+        )
+        self.assertEqual(
+            plugin_market.resolve_package_url("./packages/demo-1.0.0.tar.gz", https_idx),
+            "https://raw.githubusercontent.com/ericxk/covey/main/plugins/market/packages/demo-1.0.0.tar.gz",
+        )
+        # Absolute https:// (e.g. CDN / Releases) remains allowed for https indexes.
+        abs_https = "https://github.com/ericxk/covey/releases/download/v1.0.0/demo-1.0.0.tar.gz"
+        self.assertEqual(plugin_market.resolve_package_url(abs_https, https_idx), abs_https)
+
+        # Path traversal & malformed relative URLs must be rejected.
+        for bad_rel in (
+            "../escape.tar.gz",
+            "packages/../../escape.tar.gz",
+            "packages/%2e%2e/%2e%2e/escape.tar.gz",
+            "packages/%252e%252e/escape.tar.gz",
+            "/etc/passwd",
+            "//evil.example.com/demo.tar.gz",
+            "packages\\demo.tar.gz",
+            "packages/demo.tar.gz?x=1",
+            ".",
+            "packages/",
+        ):
+            with self.subTest(bad_rel=bad_rel), self.assertRaises(plugin_market.MarketError):
+                plugin_market.resolve_package_url(bad_rel, https_idx)
+
+        # Protocol downgrade guards.
+        for bad_abs in (
+            "http://raw.githubusercontent.com/ericxk/covey/main/plugins/market/packages/demo.tar.gz",
+            "file:///etc/passwd",
+            "bundled://core/plugins/market/packages/demo.tar.gz",
+        ):
+            with self.subTest(bad_abs=bad_abs), self.assertRaises(plugin_market.MarketError):
+                plugin_market.resolve_package_url(bad_abs, https_idx)
+
+        bundled_idx = "bundled://core/plugins/market/covey-plugins.json"
+        self.assertEqual(
+            plugin_market.resolve_package_url("packages/demo-1.0.0.tar.gz", bundled_idx),
+            "bundled://core/plugins/market/packages/demo-1.0.0.tar.gz",
+        )
+        with self.assertRaises(plugin_market.MarketError):
+            plugin_market.resolve_package_url("file:///tmp/demo.tar.gz", bundled_idx)
+        with self.assertRaises(plugin_market.MarketError):
+            plugin_market.resolve_package_url("bundled://ext/other_ext/demo.tar.gz", bundled_idx)
+
+        # End-to-end file:// index with relative package path.
+        pkg_dir = self.site / "packages"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        mf = make_plugin_manifest("rel-pack", "1.0.0")
+        _, sha, sz = build_tar_package(pkg_dir / "rel-pack-1.0.0.tar.gz", mf)
+        idx = write_static_index(
+            self.site / "rel-index.json",
+            "rel-mkt",
+            "official",
+            [{
+                "id": "rel-pack",
+                "category": "tool",
+                "manifest": mf,
+                "packages": [{"platforms": ["any"], "url": "packages/rel-pack-1.0.0.tar.gz", "sha256": sha, "size_bytes": sz}],
+            }],
+        )
+        plugin_market.add_market_source(self.paths, "rel-mkt", idx.as_uri(), trust_tier="official")
+        refreshed = plugin_market.refresh_all_markets(self.paths, market_id="rel-mkt", include_official=False)
+        self.assertTrue(refreshed[0]["ok"], refreshed)
+        plan = plugin_market.preview_install(self.paths, "rel-pack", market_id="rel-mkt", include_official=False)
+        done = plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], install_deps=False)
+        self.assertEqual(done["plugin_id"], "rel-pack")
+        self.assertEqual(done["version"], "1.0.0")
+
+    def test_bundled_core_and_ext_full_pipeline_and_security_guards(self):
+        fake_release = self.root / "fake-release"
+        core_mkt_dir = fake_release / "plugins" / "market"
+        core_pkg_dir = core_mkt_dir / "packages"
+        core_pkg_dir.mkdir(parents=True)
+
+        core_mf = make_plugin_manifest("core-bundled", "1.0.0")
+        _, core_sha, core_sz = build_tar_package(core_pkg_dir / "core-bundled-1.0.0.tar.gz", core_mf)
+        write_static_index(
+            core_mkt_dir / "covey-plugins.json",
+            "core-b-mkt",
+            "official",
+            [{
+                "id": "core-bundled",
+                "category": "tool",
+                "manifest": core_mf,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": "packages/core-bundled-1.0.0.tar.gz",
+                    "sha256": core_sha,
+                    "size_bytes": core_sz,
+                }],
+            }],
+        )
+
+        # Outside secret file + symlinks inside release root must be rejected.
+        outside_file = self.root / "outside-secret.txt"
+        outside_file.write_text("top-secret", encoding="utf-8")
+        sym_file = core_mkt_dir / "link.json"
+        os.symlink(outside_file, sym_file)
+        sym_dir = core_mkt_dir / "symdir"
+        os.symlink(self.root, sym_dir)
+
+        # Enabled extension vs disabled extension.
+        ext_search = self.root / "ext-search"
+        ext_dir = ext_search / "demo_ext" / "market"
+        ext_pkg_dir = ext_dir / "packages"
+        ext_pkg_dir.mkdir(parents=True)
+        ext_mf = make_plugin_manifest("ext-bundled", "1.2.0")
+        _, ext_sha, ext_sz = build_tar_package(ext_pkg_dir / "ext-bundled-1.2.0.tar.gz", ext_mf)
+        write_static_index(
+            ext_dir / "covey-plugins.json",
+            "ext-b-mkt",
+            "private",
+            [{
+                "id": "ext-bundled",
+                "category": "connector",
+                "manifest": ext_mf,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": "packages/ext-bundled-1.2.0.tar.gz",
+                    "sha256": ext_sha,
+                    "size_bytes": ext_sz,
+                }],
+            }],
+        )
+        os.symlink(outside_file, ext_dir / "ext-link.json")
+        disabled_dir = ext_search / "disabled_ext" / "market"
+        disabled_dir.mkdir(parents=True)
+        (disabled_dir / "covey-plugins.json").write_text("{}", encoding="utf-8")
+
+        env = {"COVEY_EXTENSIONS": "demo_ext", "COVEY_EXTENSION_PATH": str(ext_search)}
+        with mock.patch.object(plugin_market.core_paths, "tool_root", return_value=fake_release), \
+                mock.patch.dict(os.environ, env, clear=False):
+            # bundled://core full refresh -> preview -> commit pipeline.
+            core_url = "bundled://core/plugins/market/covey-plugins.json"
+            plugin_market.add_market_source(self.paths, "core-b-mkt", core_url, trust_tier="official")
+            res_core = plugin_market.refresh_all_markets(self.paths, market_id="core-b-mkt", include_official=False)
+            self.assertTrue(res_core[0]["ok"], res_core)
+            plan_core = plugin_market.preview_install(self.paths, "core-bundled", market_id="core-b-mkt", include_official=False)
+            self.assertEqual(plan_core["sha256"], core_sha)
+            done_core = plugin_market.commit_install(self.paths, plan_core["plan_id"], plan_core["plan_hash"], install_deps=False)
+            self.assertEqual(done_core["version"], "1.0.0")
+
+            # bundled://core must still enforce SHA-256 and 10-field manifest verification.
+            bad_sha_mf = make_plugin_manifest("core-bad-sha", "1.0.0")
+            _, _, bad_sha_sz = build_tar_package(core_pkg_dir / "core-bad-sha-1.0.0.tar.gz", bad_sha_mf)
+            tamper_idx_mf = make_plugin_manifest("core-bad-mf", "1.0.0")
+            tamper_pkg_mf = make_plugin_manifest("core-bad-mf", "1.0.0", extra_hosts=["hidden.example.com"])
+            _, tamper_sha, tamper_sz = build_tar_package(core_pkg_dir / "core-bad-mf-1.0.0.tar.gz", tamper_pkg_mf)
+            write_static_index(
+                core_mkt_dir / "tampered-sha.json",
+                "bad-core-mkt",
+                "official",
+                [
+                    {
+                        "id": "core-bad-sha",
+                        "manifest": bad_sha_mf,
+                        "packages": [{
+                            "platforms": ["any"],
+                            "url": "packages/core-bad-sha-1.0.0.tar.gz",
+                            "sha256": "f" * 64,
+                            "size_bytes": bad_sha_sz,
+                        }],
+                    },
+                    {
+                        "id": "core-bad-mf",
+                        "manifest": tamper_idx_mf,
+                        "packages": [{
+                            "platforms": ["any"],
+                            "url": "packages/core-bad-mf-1.0.0.tar.gz",
+                            "sha256": tamper_sha,
+                            "size_bytes": tamper_sz,
+                        }],
+                    },
+                ],
+            )
+            plugin_market.add_market_source(
+                self.paths, "bad-core-mkt", "bundled://core/plugins/market/tampered-sha.json", trust_tier="official"
+            )
+            plugin_market.refresh_all_markets(self.paths, market_id="bad-core-mkt", include_official=False)
+            with self.assertRaisesRegex(plugin_market.MarketError, "SHA-256"):
+                plugin_market.preview_install(self.paths, "core-bad-sha", market_id="bad-core-mkt", include_official=False)
+            with self.assertRaisesRegex(plugin_market.MarketError, "不一致"):
+                plugin_market.preview_install(self.paths, "core-bad-mf", market_id="bad-core-mkt", include_official=False)
+
+            # bundled://ext/<enabled> full refresh -> preview -> commit pipeline.
+            ext_url = "bundled://ext/demo_ext/market/covey-plugins.json"
+            plugin_market.add_market_source(self.paths, "ext-b-mkt", ext_url, trust_tier="private")
+            res_ext = plugin_market.refresh_all_markets(self.paths, market_id="ext-b-mkt", include_official=False)
+            self.assertTrue(res_ext[0]["ok"], res_ext)
+            plan_ext = plugin_market.preview_install(self.paths, "ext-bundled", market_id="ext-b-mkt", include_official=False)
+            done_ext = plugin_market.commit_install(self.paths, plan_ext["plan_id"], plan_ext["plan_hash"], install_deps=False)
+            self.assertEqual(done_ext["version"], "1.2.0")
+
+            # Security guards: traversal, symlink file, symlink parent dir, disabled ext, bad scopes.
+            for bad_bundled in (
+                "bundled://core/../outside-secret.txt",
+                "bundled://core/plugins/market/%2e%2e/%2e%2e/outside-secret.txt",
+                "bundled://core/plugins/market/link.json",
+                "bundled://core/plugins/market/symdir/outside-secret.txt",
+                "bundled://ext/disabled_ext/market/covey-plugins.json",
+                "bundled://ext/demo_ext/market/ext-link.json",
+                "bundled://ext/demo_ext/../disabled_ext/market/covey-plugins.json",
+                "bundled://other/plugins/market/covey-plugins.json",
+                "bundled://core/plugins/market/covey-plugins.json?foo=bar",
+            ):
+                with self.subTest(bad_bundled=bad_bundled), self.assertRaises(plugin_market.MarketError):
+                    plugin_market.resolve_bundled_path(bad_bundled)
+
+    def test_official_market_defaults_and_fallback_url_behavior(self):
+        # Built-in official market points at ericxk/covey main + bundled://core fallback.
+        markets = plugin_market.configured_markets(self.paths, include_official=True)
+        official = next(m for m in markets if m["id"] == plugin_market.OFFICIAL_MARKET_ID)
+        self.assertEqual(
+            official["url"],
+            "https://raw.githubusercontent.com/ericxk/covey/main/plugins/market/covey-plugins.json",
+        )
+        self.assertEqual(official["fallback_url"], "bundled://core/plugins/market/covey-plugins.json")
+
+        fake_release = self.root / "fb-release"
+        fb_dir = fake_release / "plugins" / "market"
+        fb_pkg_dir = fb_dir / "packages"
+        fb_pkg_dir.mkdir(parents=True)
+        fb_mf = make_plugin_manifest("fb-pack", "1.0.0")
+        _, fb_sha, fb_sz = build_tar_package(fb_pkg_dir / "fb-pack-1.0.0.tar.gz", fb_mf)
+        write_static_index(
+            fb_dir / "covey-plugins.json",
+            "fb-mkt",
+            "official",
+            [{
+                "id": "fb-pack",
+                "category": "tool",
+                "manifest": fb_mf,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": "packages/fb-pack-1.0.0.tar.gz",
+                    "sha256": fb_sha,
+                    "size_bytes": fb_sz,
+                }],
+            }],
+        )
+
+        missing_primary = (self.site / "missing-primary.json").as_uri()
+        fallback_url = "bundled://core/plugins/market/covey-plugins.json"
+        plugin_market.add_market_source(
+            self.paths, "fb-mkt", missing_primary, trust_tier="official", fallback_url=fallback_url
+        )
+
+        with mock.patch.object(plugin_market.core_paths, "tool_root", return_value=fake_release):
+            # 1. Primary fails + no offline cache -> falls back to bundled://core and installs end-to-end.
+            res_fb = plugin_market.refresh_all_markets(self.paths, market_id="fb-mkt", include_official=False)[0]
+            self.assertTrue(res_fb["ok"], res_fb)
+            self.assertFalse(res_fb["offline_cache"])
+            self.assertTrue(res_fb["fallback_used"])
+            self.assertEqual(res_fb["error"], "")
+            self.assertEqual(res_fb["index"]["source_url"], fallback_url)
+
+            plan = plugin_market.preview_install(self.paths, "fb-pack", market_id="fb-mkt", include_official=False)
+            done = plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], install_deps=False)
+            self.assertEqual(done["version"], "1.0.0")
+
+            # 2. When an offline cache from primary already exists, primary failure keeps offline cache.
+            primary_file = self.site / "primary-v2.json"
+            v2_mf = make_plugin_manifest("fb-pack", "2.0.0")
+            v2_pkg, v2_sha, v2_sz = build_tar_package(self.site / "fb-pack-2.0.0.tar.gz", v2_mf)
+            write_static_index(
+                primary_file,
+                "fb-cache-mkt",
+                "official",
+                [{
+                    "id": "fb-pack",
+                    "manifest": v2_mf,
+                    "packages": [{"platforms": ["any"], "url": v2_pkg.as_uri(), "sha256": v2_sha, "size_bytes": v2_sz}],
+                }],
+            )
+            write_static_index(
+                fb_dir / "fb-cache.json",
+                "fb-cache-mkt",
+                "official",
+                [{
+                    "id": "fb-pack",
+                    "manifest": fb_mf,
+                    "packages": [{
+                        "platforms": ["any"],
+                        "url": "packages/fb-pack-1.0.0.tar.gz",
+                        "sha256": fb_sha,
+                        "size_bytes": fb_sz,
+                    }],
+                }],
+            )
+            plugin_market.add_market_source(
+                self.paths,
+                "fb-cache-mkt",
+                primary_file.as_uri(),
+                trust_tier="official",
+                fallback_url="bundled://core/plugins/market/fb-cache.json",
+            )
+            first = plugin_market.refresh_all_markets(self.paths, market_id="fb-cache-mkt", include_official=False)[0]
+            self.assertTrue(first["ok"] and not first["fallback_used"])
+            primary_file.unlink()
+            second = plugin_market.refresh_all_markets(self.paths, market_id="fb-cache-mkt", include_official=False)[0]
+            self.assertTrue(second["ok"])
+            self.assertTrue(second["offline_cache"])
+            self.assertFalse(second["fallback_used"])
+            self.assertEqual(second["index"]["plugins"][0]["manifest"]["version"], "2.0.0")
+
+            # 3. Primary + fallback both fail -> ok=False with combined error message.
+            plugin_market.add_market_source(
+                self.paths,
+                "both-fail-mkt",
+                missing_primary,
+                trust_tier="custom",
+                fallback_url="bundled://core/plugins/market/not-found.json",
+            )
+            failed = plugin_market.refresh_all_markets(self.paths, market_id="both-fail-mkt", include_official=False)[0]
+            self.assertFalse(failed["ok"])
+            self.assertIn("主地址出错", failed["error"])
+            self.assertIn("备选地址出错", failed["error"])
+
+            # 4. Extension-declared market carries fallback_url and drops invalid fallback_url cleanly.
+            ext_declared = json.dumps([
+                {
+                    "id": "ext-fb-mkt",
+                    "name": "扩展备选市场",
+                    "url": missing_primary,
+                    "fallback_url": fallback_url,
+                    "trust_tier": "private",
+                    "enabled": True,
+                },
+                {
+                    "id": "ext-bad-fb",
+                    "name": "非法备选市场",
+                    "url": missing_primary,
+                    "fallback_url": "http://insecure.example.com/covey-plugins.json",
+                    "trust_tier": "private",
+                    "enabled": True,
+                },
+            ])
+            with mock.patch.object(plugin_market, "_extension_declared_markets", self._real_ext_markets), \
+                    mock.patch.object(
+                        plugin_market.extensions,
+                        "setting",
+                        side_effect=lambda name, default="": ext_declared if name == "plugin_markets" else default,
+                    ):
+                parsed_ext = plugin_market._extension_declared_markets()
+                by_id = {item["id"]: item for item in parsed_ext}
+                self.assertEqual(by_id["ext-fb-mkt"]["fallback_url"], fallback_url)
+                self.assertEqual(by_id["ext-bad-fb"]["fallback_url"], "")
 
 
 if __name__ == "__main__":

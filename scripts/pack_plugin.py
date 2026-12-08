@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
@@ -173,11 +174,13 @@ def build_market_index(
     clean_base = str(base_url or "").strip().rstrip("/")
     for item in packed:
         manifest_dict = item.manifest_dict()
-        if clean_base:
+        if clean_base == ".":
+            pkg_url = item.archive_path.name
+        elif clean_base:
             pkg_url = f"{clean_base}/{item.archive_path.name}"
         else:
             pkg_url = item.archive_path.resolve().as_uri()
-        plugin_market.validate_market_url(pkg_url, allow_file=True)
+        plugin_market.validate_package_url(pkg_url, allow_file=True, allow_bundled=True)
         cat = (category_overrides or {}).get(item.plugin_id) or _infer_category(manifest_dict)
         tag_list = list((tags_map or {}).get(item.plugin_id) or ())
         by_id[item.plugin_id] = {
@@ -211,22 +214,31 @@ def build_market_index(
 
 def verify_index_against_packages(index_path: Path, package_dir: Path | None = None) -> list[str]:
     """Verify a ``covey-plugins.json`` file's schema, SHA-256 digests, and 10-field manifest match."""
-    raw = Path(index_path).read_bytes()
+    idx_resolved = Path(index_path).resolve()
+    raw = idx_resolved.read_bytes()
     parsed = plugin_market.parse_market_index(raw)
+    idx_uri = idx_resolved.as_uri()
     verified: list[str] = []
     for entry in parsed["plugins"]:
         pid = entry["id"]
         idx_manifest = plugin_manifest.parse_manifest_dict(entry["manifest"], allow_core_hook=False)
         for pkg in entry["packages"]:
             url = str(pkg["url"])
+            parts = urlsplit(url)
             archive_file: Path | None = None
-            if package_dir is not None:
+            if not parts.scheme:
+                resolved_uri = plugin_market.resolve_package_url(url, idx_uri)
+                rel_candidate = Path(unquote(urlsplit(resolved_uri).path))
+                if rel_candidate.is_file():
+                    archive_file = rel_candidate
+            if archive_file is None and package_dir is not None:
                 candidate = Path(package_dir) / Path(url.split("?", 1)[0]).name
                 if candidate.is_file():
                     archive_file = candidate
-            if archive_file is None and url.startswith("file://"):
-                from urllib.parse import unquote, urlsplit
-                archive_file = Path(unquote(urlsplit(url).path))
+            if archive_file is None and parts.scheme == "file":
+                archive_file = Path(unquote(parts.path))
+            if archive_file is None and parts.scheme == "bundled":
+                archive_file = plugin_market.resolve_bundled_path(url)
             if archive_file is None or not archive_file.is_file():
                 raise ValueError(f"找不到插件 {pid} 的安装包文件用于校验: {url}")
             blob = archive_file.read_bytes()
@@ -251,7 +263,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--out-dir", default="dist/plugins", help="Output directory for .tar.gz archives and index")
     parser.add_argument("--index-out", default="", help="Explicit path for covey-plugins.json (default: <out-dir>/covey-plugins.json)")
     parser.add_argument("--merge-index", default="", help="Existing covey-plugins.json to merge updated plugins into")
-    parser.add_argument("--base-url", default="", help="Base https:// or file:// URL prefix for package archives")
+    parser.add_argument(
+        "--base-url",
+        default="",
+        help="Base https://, file://, bundled:// or relative path prefix (e.g. packages) for package archives",
+    )
     parser.add_argument("--market-id", default=plugin_market.OFFICIAL_MARKET_ID, help="Static index market_id")
     parser.add_argument("--market-name", default=plugin_market.OFFICIAL_MARKET_NAME, help="Display name of the market")
     parser.add_argument("--trust-tier", default="official", choices=plugin_market.TRUST_TIERS, help="Market trust tier")

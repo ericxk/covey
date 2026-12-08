@@ -509,6 +509,62 @@ class ManifestAndPackagingTests(unittest.TestCase):
             finally:
                 manager.close()
 
+    def test_committed_official_market_index_matches_source_and_bundled_fallback_installs(self):
+        index_path = REPO_ROOT / "plugins" / "market" / "covey-plugins.json"
+        archive_path = REPO_ROOT / "plugins" / "market" / "packages" / "wechat-ilink-1.0.0.tar.gz"
+        self.assertTrue(index_path.is_file(), "plugins/market/covey-plugins.json must be committed")
+        self.assertTrue(archive_path.is_file(), "plugins/market/packages/wechat-ilink-1.0.0.tar.gz must be committed")
+
+        # 1. Committed index passes pack_plugin --verify-index with relative package URLs.
+        verified = PACK_PLUGIN.verify_index_against_packages(index_path)
+        self.assertTrue(any(line.startswith("wechat-ilink@1.0.0") for line in verified), verified)
+
+        # 2. Repacking current plugins/wechat-ilink/ source must match the committed archive bit-for-bit.
+        index_doc = json.loads(index_path.read_text(encoding="utf-8"))
+        self.assertEqual(index_doc["market_id"], plugin_market.OFFICIAL_MARKET_ID)
+        self.assertEqual(index_doc["trust_tier"], "official")
+        entry = next((p for p in index_doc["plugins"] if p["id"] == "wechat-ilink"), None)
+        self.assertIsNotNone(entry, "wechat-ilink entry missing from plugins/market/covey-plugins.json")
+        pkg = entry["packages"][0]
+        self.assertEqual(pkg["url"], "packages/wechat-ilink-1.0.0.tar.gz")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repacked = PACK_PLUGIN.pack_plugin_dir(PLUGIN_SRC, Path(tmp) / "repack")
+            self.assertEqual(
+                pkg["sha256"],
+                repacked.sha256,
+                "plugins/wechat-ilink 源码与已提交官方市场包不一致，请重跑 scripts/pack_plugin.py 更新 plugins/market/",
+            )
+            self.assertEqual(pkg["size_bytes"], repacked.size_bytes)
+            self.assertEqual(archive_path.read_bytes(), repacked.archive_path.read_bytes())
+            self.assertEqual(entry["manifest"], repacked.manifest_dict())
+
+            # 3. Simulate offline/failed primary URL -> default covey-official falls back to bundled://core and installs.
+            root = Path(tmp)
+            paths = plugin_store.PluginPaths(data_home=root / "data", state_dir=root / "state")
+            plugin_store.ensure_layout(paths)
+            real_fetch = plugin_market._stream_fetch_bytes
+
+            def fail_https_only(url: str, *, max_bytes: int, timeout: int, auth_token: str = "") -> bytes:
+                if str(url).startswith("https://"):
+                    raise plugin_market.MarketError("simulated offline primary")
+                return real_fetch(url, max_bytes=max_bytes, timeout=timeout, auth_token=auth_token)
+
+            with mock.patch.object(plugin_market, "_extension_declared_markets", return_value=[]), \
+                    mock.patch.object(plugin_market, "_stream_fetch_bytes", side_effect=fail_https_only):
+                refreshed = plugin_market.refresh_all_markets(paths, market_id=plugin_market.OFFICIAL_MARKET_ID)[0]
+                self.assertTrue(refreshed["ok"], refreshed)
+                self.assertTrue(refreshed["fallback_used"])
+                self.assertEqual(refreshed["index"]["source_url"], plugin_market.OFFICIAL_MARKET_FALLBACK_URL)
+
+                plan = plugin_market.preview_install(paths, "wechat-ilink", market_id=plugin_market.OFFICIAL_MARKET_ID)
+                self.assertEqual(plan["plugin_id"], "wechat-ilink")
+                self.assertEqual(plan["sha256"], repacked.sha256)
+                self.assertFalse(plan["requires_risk_ack"])
+                done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], install_deps=False)
+                self.assertEqual(done["version"], "1.0.0")
+                self.assertEqual(done["record"]["origin_market_id"], plugin_market.OFFICIAL_MARKET_ID)
+
 
 class CryptoTextRefCacheTests(unittest.TestCase):
     """Verify AES-128-ECB + PKCS#7, Markdown filtering, chunking, and ``ref_cache.sqlite``."""

@@ -13,6 +13,7 @@ import json
 import logging
 import os
 import platform
+import posixpath
 import secrets
 import shutil
 import stat
@@ -25,9 +26,9 @@ import urllib.request
 import zipfile
 from pathlib import Path
 from typing import Any
-from urllib.parse import unquote, urlsplit
+from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
-from covey.core import extensions, plugin_manifest, plugin_schema, plugin_secrets, plugin_store
+from covey.core import extensions, paths as core_paths, plugin_manifest, plugin_schema, plugin_secrets, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.state import atomic_write_bytes, ensure_private_dir, read_for_write, read_object, utc_now_iso, write_json
 
@@ -37,7 +38,8 @@ INDEX_VERSION = 1
 INDEX_FILENAME = "covey-plugins.json"
 OFFICIAL_MARKET_ID = "covey-official"
 OFFICIAL_MARKET_NAME = "Covey 官方插件目录"
-OFFICIAL_MARKET_URL = "https://raw.githubusercontent.com/ericxk/covey-plugins/main/covey-plugins.json"
+OFFICIAL_MARKET_URL = "https://raw.githubusercontent.com/ericxk/covey/main/plugins/market/covey-plugins.json"
+OFFICIAL_MARKET_FALLBACK_URL = "bundled://core/plugins/market/covey-plugins.json"
 
 MAX_INDEX_BYTES = 2 * 1024 * 1024
 INDEX_TIMEOUT_SECONDS = 15
@@ -87,20 +89,225 @@ def current_platform() -> str:
     return f"{system}-{arch_map.get(machine, machine)}"
 
 
-def validate_market_url(url: str, allow_file: bool = True) -> str:
-    """Validate that a static market or package URL uses ``https://`` (or local ``file://`` when allowed)."""
+def _unquote_stable(text: str) -> str:
+    cur = text
+    for _ in range(3):
+        nxt = unquote(cur)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+
+
+def _parse_bundled_url(url: str) -> tuple[str, str, tuple[str, ...]]:
+    """Validate and split a read-only ``bundled://core/...`` or ``bundled://ext/<pkg>/...`` address."""
+    cleaned = str(url or "").strip()
+    parts = urlsplit(cleaned)
+    if parts.scheme != "bundled":
+        raise MarketError(f"不是合法的 bundled:// 地址: {cleaned!r}")
+    if parts.query or parts.fragment or parts.username is not None or parts.password is not None or parts.port is not None:
+        raise MarketError(f"bundled:// 地址不允许携带查询串、锚点或认证信息: {cleaned!r}")
+    scope = parts.netloc
+    if scope not in ("core", "ext"):
+        raise MarketError(f"bundled:// 仅支持 core 或 ext 作用域，拒绝: {cleaned!r}")
+    raw_path = parts.path
+    if not raw_path.startswith("/") or "\\" in raw_path or "\x00" in raw_path:
+        raise MarketError(f"bundled:// 路径格式非法: {cleaned!r}")
+    decoded_full = _unquote_stable(raw_path)
+    if "\\" in decoded_full or "\x00" in decoded_full:
+        raise MarketError(f"bundled:// 路径包含非法字符: {cleaned!r}")
+    raw_segments = raw_path[1:].split("/")
+    segments: list[str] = []
+    for raw_seg in raw_segments:
+        seg = _unquote_stable(raw_seg)
+        if not seg or seg in (".", "..") or "/" in seg or "\\" in seg or "\x00" in seg:
+            raise MarketError(f"bundled:// 路径包含非法段或路径穿越: {cleaned!r}")
+        segments.append(seg)
+    if scope == "core":
+        if not segments:
+            raise MarketError(f"bundled://core/ 缺少相对路径: {cleaned!r}")
+        return ("core", "", tuple(segments))
+    if len(segments) < 2:
+        raise MarketError(f"bundled://ext/ 必须包含扩展包名与相对路径: {cleaned!r}")
+    pkg_name = segments[0]
+    if not extensions.PACKAGE_NAME.fullmatch(pkg_name):
+        raise MarketError(f"bundled://ext/ 扩展包名非法: {pkg_name!r}")
+    return ("ext", pkg_name, tuple(segments[1:]))
+
+
+def resolve_bundled_path(url: str) -> Path:
+    """Resolve a read-only ``bundled://`` URL to an in-bounds, symlink-free file under the active release or extension."""
+    scope, pkg_name, rel_parts = _parse_bundled_url(url)
+    core_root = core_paths.tool_root().resolve()
+    if scope == "core":
+        base_dir = core_root
+    else:
+        enabled_pkgs = extensions.enabled(root=core_root)
+        if pkg_name not in enabled_pkgs:
+            raise MarketError(f"扩展包未启用，拒绝读取随发版资源: {pkg_name}")
+        ext_dir: Path | None = None
+        for directory in extensions.search_path(root=core_root):
+            candidate = Path(directory).joinpath(*pkg_name.split("."))
+            if candidate.is_dir():
+                ext_dir = candidate
+                break
+        if ext_dir is None:
+            raise MarketError(f"找不到已启用扩展包目录: {pkg_name}")
+        base_dir = ext_dir.resolve()
+
+    cur = base_dir
+    for part in rel_parts:
+        cur = cur / part
+        if cur.is_symlink():
+            raise MarketError(f"bundled:// 路径禁止符号链接: {url!r}")
+    resolved = cur.resolve()
+    if not resolved.is_relative_to(base_dir):
+        raise MarketError(f"bundled:// 路径越界: {url!r}")
+    if not resolved.is_file():
+        raise MarketError(f"bundled:// 目标文件不存在: {url!r}")
+    return resolved
+
+
+def validate_market_url(url: str, allow_file: bool = True, allow_bundled: bool = True) -> str:
+    """Validate that a static market or package URL uses ``https://``, ``bundled://`` or (when allowed) ``file://``."""
     cleaned = str(url or "").strip()
     parts = urlsplit(cleaned)
     if parts.scheme == "https" and parts.netloc:
         return cleaned
     if allow_file and parts.scheme == "file" and parts.path:
         return cleaned
-    raise MarketError(f"市场或包地址仅允许 https://（本地调试允许 file://），拒绝: {cleaned!r}")
+    if allow_bundled and parts.scheme == "bundled":
+        _parse_bundled_url(cleaned)
+        return cleaned
+    raise MarketError(f"市场或包地址仅允许 https://、bundled://（本地调试允许 file://），拒绝: {cleaned!r}")
+
+
+def validate_package_url(url: str, allow_file: bool = True, allow_bundled: bool = True) -> str:
+    """Validate an absolute package URL or a safe relative path (e.g. ``packages/foo-1.0.0.tar.gz``)."""
+    cleaned = str(url or "").strip()
+    if not cleaned or "\x00" in cleaned or "\\" in cleaned:
+        raise MarketError(f"安装包地址非法: {cleaned!r}")
+    parts = urlsplit(cleaned)
+    if parts.scheme:
+        return validate_market_url(cleaned, allow_file=allow_file, allow_bundled=allow_bundled)
+    if parts.netloc:
+        raise MarketError(f"安装包相对路径禁止携带协议相对主机: {cleaned!r}")
+    if parts.query or parts.fragment:
+        raise MarketError(f"安装包相对路径不允许查询串或锚点: {cleaned!r}")
+    raw_path = parts.path
+    decoded_full = _unquote_stable(raw_path)
+    if (
+        not raw_path
+        or raw_path.startswith("/")
+        or raw_path.endswith("/")
+        or decoded_full.startswith("/")
+        or decoded_full.endswith("/")
+        or "\\" in decoded_full
+        or "\x00" in decoded_full
+    ):
+        raise MarketError(f"安装包相对路径格式非法: {cleaned!r}")
+    raw_segments = raw_path.split("/")
+    meaningful: list[str] = []
+    for raw_seg in raw_segments:
+        seg = _unquote_stable(raw_seg)
+        if not seg or seg == ".." or "/" in seg or "\\" in seg or "\x00" in seg:
+            raise MarketError(f"安装包相对路径包含非法段或路径穿越: {cleaned!r}")
+        if seg != ".":
+            meaningful.append(seg)
+    if not meaningful or _unquote_stable(raw_segments[-1]) == ".":
+        raise MarketError(f"安装包相对路径必须指向具体文件: {cleaned!r}")
+    return cleaned
+
+
+def resolve_package_url(pkg_url: str, index_url: str = "") -> str:
+    """Resolve ``pkg_url`` against ``index_url`` via ``urljoin``, guarding against traversal and protocol downgrade."""
+    cleaned_pkg = validate_package_url(pkg_url, allow_file=True, allow_bundled=True)
+    pkg_parts = urlsplit(cleaned_pkg)
+    cleaned_idx = ""
+    idx_parts = None
+    idx_scheme = ""
+    if index_url:
+        cleaned_idx = validate_market_url(index_url, allow_file=True, allow_bundled=True)
+        idx_parts = urlsplit(cleaned_idx)
+        idx_scheme = idx_parts.scheme
+
+    if not pkg_parts.scheme:
+        if not cleaned_idx or idx_parts is None:
+            raise MarketError("安装包使用相对路径，但市场缓存缺少索引来源地址，请重新刷新市场")
+        if idx_scheme == "bundled":
+            pseudo_idx = urlunsplit(("https", idx_parts.netloc, idx_parts.path, "", ""))
+            joined = urljoin(pseudo_idx, cleaned_pkg)
+            j_parts = urlsplit(joined)
+            resolved_url = urlunsplit(("bundled", j_parts.netloc, j_parts.path, "", ""))
+        else:
+            resolved_url = urljoin(cleaned_idx, cleaned_pkg)
+        validate_market_url(resolved_url, allow_file=True, allow_bundled=True)
+        res_parts = urlsplit(resolved_url)
+        if res_parts.scheme != idx_scheme:
+            raise MarketError(f"相对包地址解析后协议变更（{idx_scheme} -> {res_parts.scheme}），已拒绝")
+        if res_parts.netloc.lower() != idx_parts.netloc.lower():
+            raise MarketError(f"相对包地址解析后越出索引主机（{idx_parts.netloc} -> {res_parts.netloc}），已拒绝")
+        idx_dir = posixpath.dirname(_unquote_stable(idx_parts.path))
+        base_prefix = idx_dir.rstrip("/") + "/"
+        res_norm = posixpath.normpath(_unquote_stable(res_parts.path))
+        if not res_norm.startswith(base_prefix) or res_norm == idx_dir.rstrip("/"):
+            raise MarketError(f"相对包地址发生路径穿越（越出索引目录 {idx_dir}）: {cleaned_pkg!r}")
+        if idx_scheme == "bundled":
+            if _parse_bundled_url(resolved_url)[:2] != _parse_bundled_url(cleaned_idx)[:2]:
+                raise MarketError(f"相对包地址越出随发版作用域: {cleaned_pkg!r}")
+        elif idx_scheme == "file":
+            idx_local_dir = Path(unquote(idx_parts.path)).resolve().parent
+            res_local_path = Path(unquote(res_parts.path)).resolve()
+            if not res_local_path.is_relative_to(idx_local_dir):
+                raise MarketError(f"相对包地址解析后越出本地索引目录: {cleaned_pkg!r}")
+        return resolved_url
+
+    pkg_scheme = pkg_parts.scheme
+    if idx_scheme == "https" and pkg_scheme != "https":
+        raise MarketError(f"HTTPS 市场索引禁止指向非 HTTPS 安装包（{pkg_scheme}://），已拒绝")
+    if idx_scheme == "bundled":
+        if pkg_scheme not in ("bundled", "https"):
+            raise MarketError(f"随发版市场索引禁止降级到 {pkg_scheme}:// 安装包，已拒绝")
+        if pkg_scheme == "bundled" and _parse_bundled_url(cleaned_pkg)[:2] != _parse_bundled_url(cleaned_idx)[:2]:
+            raise MarketError(f"随发版市场索引禁止跨作用域引用包地址: {cleaned_pkg!r}")
+    elif idx_scheme == "file" and pkg_scheme not in ("file", "https"):
+        raise MarketError(f"本地市场索引仅允许 file:// 或 https:// 安装包，拒绝 {pkg_scheme}://")
+    return cleaned_pkg
+
+
+def _read_regular_file_nofollow(path: Path, max_bytes: int, label: str) -> bytes:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(str(path), flags)
+    except OSError as exc:
+        raise MarketError(f"读取{label}出错（{path.name}）: {exc}") from exc
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise MarketError(f"{label}不是普通文件（{path.name}）")
+        if st.st_size > max_bytes:
+            raise MarketError(f"{label}超过体积上限 {max_bytes} 字节")
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(max_bytes + 1)
+    except MarketError:
+        raise
+    except OSError as exc:
+        raise MarketError(f"读取{label}出错（{path.name}）: {exc}") from exc
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(data) > max_bytes:
+        raise MarketError(f"{label}超过体积上限 {max_bytes} 字节")
+    return data
 
 
 def _stream_fetch_bytes(url: str, *, max_bytes: int, timeout: int, auth_token: str = "") -> bytes:
-    cleaned = validate_market_url(url, allow_file=True)
+    cleaned = validate_market_url(url, allow_file=True, allow_bundled=True)
     parts = urlsplit(cleaned)
+    if parts.scheme == "bundled":
+        bundled_path = resolve_bundled_path(cleaned)
+        return _read_regular_file_nofollow(bundled_path, max_bytes, "随发版文件")
     if parts.scheme == "file":
         local_path = Path(unquote(parts.path))
         try:
@@ -154,11 +361,19 @@ def _extension_declared_markets() -> list[dict[str, Any]]:
         url = str(item.get("url", "")).strip()
         if not plugin_manifest.validate_plugin_id(mid) or not url:
             continue
+        fallback_url = str(item.get("fallback_url", "")).strip()
+        if fallback_url:
+            try:
+                fallback_url = validate_market_url(fallback_url, allow_file=True, allow_bundled=True)
+            except MarketError as exc:
+                LOG.warning("extension market %s has invalid fallback_url: %s", mid, exc)
+                fallback_url = ""
         tier = str(item.get("trust_tier", "private"))
         out.append({
             "id": mid,
             "name": str(item.get("name", mid)),
             "url": url,
+            "fallback_url": fallback_url,
             "trust_tier": tier if tier in TRUST_TIERS else "private",
             "token_file": str(item.get("token_file", "")),
             "enabled": bool(item.get("enabled", True)),
@@ -175,6 +390,7 @@ def configured_markets(paths: plugin_store.PluginPaths, include_official: bool =
             "id": OFFICIAL_MARKET_ID,
             "name": OFFICIAL_MARKET_NAME,
             "url": OFFICIAL_MARKET_URL,
+            "fallback_url": OFFICIAL_MARKET_FALLBACK_URL,
             "trust_tier": "official",
             "token_file": "",
             "enabled": True,
@@ -186,6 +402,7 @@ def configured_markets(paths: plugin_store.PluginPaths, include_official: bool =
         mid = str(entry.get("id", "")).strip()
         if mid:
             merged = dict(entry)
+            merged.setdefault("fallback_url", "")
             merged["builtin"] = mid == OFFICIAL_MARKET_ID
             by_id[mid] = merged
     markets = list(by_id.values())
@@ -201,19 +418,24 @@ def add_market_source(
     name: str = "",
     trust_tier: str = "custom",
     token_file: str = "",
+    fallback_url: str = "",
 ) -> dict[str, Any]:
     """Validate and add a static market source to ``markets.json``."""
     if not plugin_manifest.validate_plugin_id(market_id):
         raise MarketError(f"市场源 ID 不合法: {market_id!r}")
     if trust_tier not in TRUST_TIERS:
         raise MarketError(f"不支持的信任等级: {trust_tier!r}")
-    cleaned_url = validate_market_url(url, allow_file=True)
+    cleaned_url = validate_market_url(url, allow_file=True, allow_bundled=True)
+    cleaned_fallback = ""
+    if str(fallback_url or "").strip():
+        cleaned_fallback = validate_market_url(fallback_url, allow_file=True, allow_bundled=True)
     if token_file:
         plugin_secrets.read_external_token_file(Path(token_file))
     entry = {
         "id": market_id,
         "name": name.strip() or market_id,
         "url": cleaned_url,
+        "fallback_url": cleaned_fallback,
         "trust_tier": trust_tier,
         "token_file": str(Path(token_file).expanduser().resolve()) if token_file else "",
         "enabled": True,
@@ -234,7 +456,7 @@ def remove_market_source(paths: plugin_store.PluginPaths, market_id: str) -> boo
     return removed
 
 
-def parse_market_index(raw: bytes, expected_market_id: str = "") -> dict[str, Any]:
+def parse_market_index(raw: bytes, expected_market_id: str = "", source_url: str = "") -> dict[str, Any]:
     """Validate a static ``covey-plugins.json`` v1 index payload."""
     if len(raw) > MAX_INDEX_BYTES:
         raise MarketError(f"市场索引体积超过上限 {MAX_INDEX_BYTES} 字节")
@@ -288,7 +510,9 @@ def parse_market_index(raw: bytes, expected_market_id: str = "") -> dict[str, An
             plats = pkg.get("platforms")
             if not isinstance(plats, list) or not plats or not all(isinstance(p, str) and p.strip() for p in plats):
                 raise MarketError(f"索引插件 {pid} packages[{p_idx}].platforms 必须是非空字符串列表")
-            pkg_url = validate_market_url(str(pkg.get("url", "")), allow_file=True)
+            pkg_url = validate_package_url(str(pkg.get("url", "")), allow_file=True, allow_bundled=True)
+            if source_url:
+                resolve_package_url(pkg_url, source_url)
             sha = str(pkg.get("sha256", "")).strip().lower()
             if len(sha) != _SHA256_RE_LEN or any(ch not in "0123456789abcdef" for ch in sha):
                 raise MarketError(f"索引插件 {pid} packages[{p_idx}].sha256 必须是 64 位十六进制")
@@ -320,39 +544,113 @@ def parse_market_index(raw: bytes, expected_market_id: str = "") -> dict[str, An
     }
 
 
+def _fetch_and_parse_index(source_url: str, market_id: str, auth_token: str) -> dict[str, Any]:
+    raw = _stream_fetch_bytes(
+        source_url,
+        max_bytes=MAX_INDEX_BYTES,
+        timeout=INDEX_TIMEOUT_SECONDS,
+        auth_token=auth_token,
+    )
+    parsed = parse_market_index(raw, expected_market_id=market_id, source_url=source_url)
+    parsed["synced_at"] = utc_now_iso()
+    parsed["source_url"] = source_url
+    return parsed
+
+
+def _write_market_cache(paths: plugin_store.PluginPaths, market_id: str, cache_file: Path, parsed: dict[str, Any]) -> None:
+    lock_path = paths.market_cache_dir / f"{market_id}.lock"
+    with file_lock(lock_path):
+        atomic_write_bytes(
+            cache_file,
+            (json.dumps(parsed, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
+            notify=False,
+        )
+
+
 def refresh_market(paths: plugin_store.PluginPaths, market: dict[str, Any]) -> dict[str, Any]:
-    """Fetch and cache one static market index, falling back to offline cache on network failure."""
+    """Fetch and cache one static market index, falling back to offline cache or optional ``fallback_url``."""
     market_id = str(market["id"])
+    primary_url = str(market["url"])
+    fallback_url = str(market.get("fallback_url", "")).strip()
     cache_file = paths.market_cache_dir / f"{market_id}.json"
     ensure_private_dir(paths.market_cache_dir)
     token = ""
     if market.get("token_file"):
         token = plugin_secrets.read_external_token_file(Path(str(market["token_file"])))
     try:
-        raw = _stream_fetch_bytes(str(market["url"]), max_bytes=MAX_INDEX_BYTES,
-                                  timeout=INDEX_TIMEOUT_SECONDS, auth_token=token)
-        parsed = parse_market_index(raw, expected_market_id=market_id)
-        parsed["synced_at"] = utc_now_iso()
-        parsed["source_url"] = str(market["url"])
-        lock_path = paths.market_cache_dir / f"{market_id}.lock"
-        with file_lock(lock_path):
-            atomic_write_bytes(
-                cache_file,
-                (json.dumps(parsed, ensure_ascii=False, indent=2) + "\n").encode("utf-8"),
-                notify=False,
-            )
-        return {"ok": True, "market_id": market_id, "offline_cache": False, "index": parsed, "error": ""}
+        parsed = _fetch_and_parse_index(primary_url, market_id, token)
+        _write_market_cache(paths, market_id, cache_file, parsed)
+        return {
+            "ok": True,
+            "market_id": market_id,
+            "offline_cache": False,
+            "fallback_used": False,
+            "index": parsed,
+            "error": "",
+        }
     except MarketError as exc:
-        cached = read_object(cache_file)
+        try:
+            cached = read_for_write(cache_file, expect=dict)
+        except OSError as cache_exc:
+            LOG.warning("market %s cache unreadable during fallback check: %s", market_id, cache_exc)
+            return {
+                "ok": False,
+                "market_id": market_id,
+                "offline_cache": False,
+                "fallback_used": False,
+                "index": None,
+                "error": f"主地址出错（{exc}）；本地缓存不可读（{cache_exc}）",
+            }
         if cached and isinstance(cached.get("plugins"), list):
             return {
                 "ok": True,
                 "market_id": market_id,
                 "offline_cache": True,
+                "fallback_used": False,
                 "index": cached,
                 "error": str(exc),
             }
-        return {"ok": False, "market_id": market_id, "offline_cache": False, "index": None, "error": str(exc)}
+        if fallback_url:
+            p_parts = urlsplit(primary_url)
+            fb_parts = urlsplit(fallback_url)
+            fb_token = (
+                token
+                if p_parts.scheme == "https"
+                and fb_parts.scheme == "https"
+                and p_parts.netloc.lower() == fb_parts.netloc.lower()
+                else ""
+            )
+            try:
+                parsed = _fetch_and_parse_index(fallback_url, market_id, fb_token)
+                parsed["fallback_used"] = True
+                _write_market_cache(paths, market_id, cache_file, parsed)
+                LOG.info("market %s primary fetch failed (%s); fell back to %s", market_id, exc, fallback_url)
+                return {
+                    "ok": True,
+                    "market_id": market_id,
+                    "offline_cache": False,
+                    "fallback_used": True,
+                    "index": parsed,
+                    "error": "",
+                    "primary_error": str(exc),
+                }
+            except MarketError as fb_exc:
+                return {
+                    "ok": False,
+                    "market_id": market_id,
+                    "offline_cache": False,
+                    "fallback_used": False,
+                    "index": None,
+                    "error": f"主地址出错（{exc}）；备选地址出错（{fb_exc}）",
+                }
+        return {
+            "ok": False,
+            "market_id": market_id,
+            "offline_cache": False,
+            "fallback_used": False,
+            "index": None,
+            "error": str(exc),
+        }
 
 
 def refresh_all_markets(paths: plugin_store.PluginPaths, market_id: str = "",
@@ -719,9 +1017,10 @@ def preview_install(
             trust_tier = str(idx.get("trust_tier", "custom"))
             index_manifest = plugin_manifest.parse_manifest_dict(entry["manifest"], allow_core_hook=False)
             pkg = _select_package(entry["packages"], current_platform())
+            resolved_pkg_url = resolve_package_url(str(pkg["url"]), str(idx.get("source_url", "")))
             # Never forward private market auth token to package download URLs.
             archive_bytes = _stream_fetch_bytes(
-                pkg["url"],
+                resolved_pkg_url,
                 max_bytes=min(MAX_PACKAGE_BYTES, int(pkg["size_bytes"]) + 1024),
                 timeout=60,
                 auth_token="",
@@ -732,7 +1031,7 @@ def preview_install(
                     f"安装包 SHA-256 校验失败：期望 {pkg['sha256'][:12]}…，实际 {actual_sha[:12]}…"
                 )
             pkg_sha256 = actual_sha
-            suffix = ".zip" if str(pkg["url"]).lower().endswith(".zip") else ".tar.gz"
+            suffix = ".zip" if urlsplit(resolved_pkg_url).path.lower().endswith(".zip") else ".tar.gz"
             archive_file = stage_root / f"download{suffix}"
             archive_file.write_bytes(archive_bytes)
             try:

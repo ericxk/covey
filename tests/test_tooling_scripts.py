@@ -505,6 +505,37 @@ class AssembleReleaseTests(unittest.TestCase):
         self.assertEqual(tree(self.root / "r0"), CORE_FILES)
         self.assertEqual(json.loads(out)["extensions"], [])
 
+    def test_release_preserves_plugins_market_for_bundled_core_index(self):
+        from unittest import mock
+        from covey.core import plugin_market
+
+        market_files = {
+            **CORE_FILES,
+            "plugins/market/covey-plugins.json": '{"index_version": 1, "market_id": "covey-official", "plugins": []}\n',
+            "plugins/market/packages/demo-1.0.0.tar.gz": "fake-tar-payload\n",
+        }
+        core_with_mkt = self.root / "core_mkt"
+        make_repo(core_with_mkt, market_files)
+        out_dir = self.root / "r_mkt"
+        child = subprocess.run(
+            [sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core_with_mkt), "--ext", str(self.ext), "--out", str(out_dir)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(child.returncode, 0, child.stderr)
+        self.assertEqual(
+            (out_dir / "plugins" / "market" / "covey-plugins.json").read_text(encoding="utf-8"),
+            market_files["plugins/market/covey-plugins.json"],
+        )
+        self.assertEqual(
+            (out_dir / "plugins" / "market" / "packages" / "demo-1.0.0.tar.gz").read_text(encoding="utf-8"),
+            market_files["plugins/market/packages/demo-1.0.0.tar.gz"],
+        )
+        with mock.patch.object(plugin_market.core_paths, "tool_root", return_value=out_dir):
+            resolved = plugin_market.resolve_bundled_path("bundled://core/plugins/market/covey-plugins.json")
+            self.assertEqual(resolved, (out_dir / "plugins" / "market" / "covey-plugins.json").resolve())
+
     def test_one_extension_gives_the_single_repository_shape(self):
         if not (REPO / "extensions" / "enabled").exists():
             self.skipTest("the single-repository shape needs extensions/enabled; the public core has none")
