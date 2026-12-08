@@ -493,15 +493,16 @@ class WebSyncSettingsLogNoiseTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
 
-    def _make_sync(self, logs):
+    def _make_sync(self, logs, panels=None):
         runtime = SimpleNamespace(
             log=logs.append,
             access=SimpleNamespace(owner_space=lambda: "oc_dm"),
         )
+        panel_map = dict(panels or {})
         env = SimpleNamespace(
             state_dir=self.state,
             runtime=runtime,
-            settings=SimpleNamespace(),
+            settings=SimpleNamespace(panels=panel_map, panel=panel_map.__getitem__),
             topics=SimpleNamespace(apps={}, default=""),
             profile=None,
         )
@@ -537,6 +538,7 @@ class WebSyncSettingsLogNoiseTest(unittest.TestCase):
         builder.built[web_settings.CONFIG] = (("old",), {"rows": []})
         with mock.patch.object(builder, "config", side_effect=slow_config), \
                 mock.patch.object(builder, "repos", return_value={"rows": []}), \
+                mock.patch.object(builder, "nodes", return_value={}), \
                 mock.patch.object(builder, "workspaces", return_value={"rows": []}), \
                 mock.patch.object(builder, "home", return_value={}), \
                 mock.patch.object(builder, "about", return_value={}), \
@@ -547,8 +549,38 @@ class WebSyncSettingsLogNoiseTest(unittest.TestCase):
             self.assertEqual(builder.late_gen, 0, "background push_settings must not self-trigger late_gen")
             came_back = [line for line in logs if "came back" in line]
             self.assertEqual(came_back, [], f"unexpected came back spam logs: {came_back}")
+            build_errors = [line for line in logs if "not built" in line or "unreadable" in line]
+            self.assertEqual(build_errors, [], f"unexpected settings build errors: {build_errors}")
 
             # Second non-full tick should do nothing (no late_gen ping-pong).
+            self.assertEqual(sync.push_settings("oc_dm", time.time(), full=False), 0)
+
+    def test_background_push_settings_handles_extension_proxy_tab_without_late_gen(self):
+        logs = []
+        sync, builder = self._make_sync(logs, panels={web_settings.PROXY: SimpleNamespace()})
+
+        def slow_proxy(_ctx, _panel, _row, _limit):
+            time.sleep(0.35)  # Exceeds PART_GRACE (0.3s) but well under PART_SECONDS (3.0s).
+            return {"rows": []}
+
+        builder.built[web_settings.PROXY_TAB] = (("old",), {"rows": []})
+        with mock.patch("covey.app.proxy.proxy_send.available", return_value=True), \
+                mock.patch.object(web_settings.web_panels, "proxy_tab", side_effect=slow_proxy), \
+                mock.patch.object(builder, "config", return_value={"rows": []}), \
+                mock.patch.object(builder, "repos", return_value={"rows": []}), \
+                mock.patch.object(builder, "nodes", return_value={}), \
+                mock.patch.object(builder, "workspaces", return_value={"rows": []}), \
+                mock.patch.object(builder, "home", return_value={}), \
+                mock.patch.object(builder, "about", return_value={}), \
+                mock.patch.object(web_settings.web_launch, "catalog", return_value={}):
+            sent = sync.push_settings("oc_dm", time.time(), full=True)
+            time.sleep(0.45)
+            self.assertEqual(sent, 2)
+            self.assertEqual(builder.late_gen, 0, "proxy tab in background push_settings must not trigger late_gen")
+            came_back = [line for line in logs if "came back" in line]
+            self.assertEqual(came_back, [], f"unexpected came back spam logs: {came_back}")
+            build_errors = [line for line in logs if "not built" in line or "unreadable" in line]
+            self.assertEqual(build_errors, [], f"unexpected settings build errors: {build_errors}")
             self.assertEqual(sync.push_settings("oc_dm", time.time(), full=False), 0)
 
     def test_push_settings_failure_logs_are_rate_limited_and_reset_on_recovery(self):

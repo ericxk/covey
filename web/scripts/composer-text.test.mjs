@@ -198,7 +198,7 @@ test('纯文本与手机模式粘贴富链接转 Markdown：有效 http/https/ma
   // 1. 飞书文档与网页典型富链接片段（含 StartFragment、嵌套 span、实体与多链接）
   const feishuHtml = [
     '<html><body><!--StartFragment-->',
-    '<p>请看 <a href="https://bytedance.feishu.cn/docx/abc123?from=chat&amp;tab=1"><span>架构设计 &amp; 评审</span></a> 和 ',
+    '<p>请看 <a href="https://example.feishu.cn/docx/abc123?from=chat&amp;tab=1"><span>架构设计 &amp; 评审</span></a> 和 ',
     '<a href="https://example.com/path_(v2)">参考 [草案]</a></p>',
     '<p>联系 <a href="mailto:dev@example.com">开发组</a></p>',
     '<!--EndFragment--></body></html>',
@@ -206,7 +206,7 @@ test('纯文本与手机模式粘贴富链接转 Markdown：有效 http/https/ma
   const md = C.htmlLinksToMarkdown(feishuHtml, '请看 架构设计 & 评审 和 参考 [草案]\n联系 开发组');
   assert.equal(
     md,
-    '请看 [架构设计 & 评审](https://bytedance.feishu.cn/docx/abc123?from=chat&tab=1) 和 [参考 \\[草案\\]](https://example.com/path_%28v2%29)\n联系 [开发组](mailto:dev@example.com)',
+    '请看 [架构设计 & 评审](https://example.feishu.cn/docx/abc123?from=chat&tab=1) 和 [参考 \\[草案\\]](https://example.com/path_%28v2%29)\n联系 [开发组](mailto:dev@example.com)',
   );
 
   // 2. 拦截脚本与危险协议（javascript / vbscript / data / 控制字符混淆）
