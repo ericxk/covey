@@ -7,6 +7,7 @@ import { aboutChars, answerBrief, routeBreaks } from './answerBrief';
 import type { ReplyRef } from './replyRef';
 import { Md } from './Md';
 import { ProcessStream } from './Waterfall';
+import { liveStepHeadline } from './processStream';
 import { Pill, useTick } from './ui';
 import { canDo } from './webOps';
 import { ctxLimitOk, turnStats } from './lib';
@@ -222,9 +223,9 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const liveHeadline: string = turn.stopping
     ? STOPPING_WORD
     : cur
-      ? cur.label
+      ? liveStepHeadline(cur)
       : liveNote?.text || liveTopic?.progress?.phase || '正在做';
-  const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== cur.label ? liveNote.text : '';
+  const liveWaitSub: string = !turn.stopping && cur && liveNote?.text && liveNote.text !== liveHeadline ? liveNote.text : '';
   const hasLiveCard: boolean = live && (!!cur || hasLiveNotes || !!liveWaitSub || !!liveNote?.text || !!liveEta?.label || hasFigs);
   const ring: React.CSSProperties = hl ? { boxShadow: JUMP_RING, borderRadius: 10 } : {};
 

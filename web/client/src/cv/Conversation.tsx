@@ -7,7 +7,7 @@ import type { CollabView, OutboxView, QueuedJobView, QuestionView, SayFile, Snap
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { newOpId, useRoomTurns, useSnapshot, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { isRoomFetched, newOpId, useRoomTurns, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, type PendingOp } from '../data/pendingOps';
@@ -33,10 +33,16 @@ import {
   isOutboxFailed,
   isRunningTurn,
   openQuestionKeys,
-  resolveTopicRunning,
   selectStopPressing,
   selectTopicView,
 } from './topicSelectors';
+import {
+  filterOwnOutbox,
+  filterOwnTurns,
+  mergeRoomOutbox,
+  resolveRoomRuntimeState,
+  type ConversationRoomKind,
+} from './convState';
 import { FailBox, stopWords } from './Timeline';
 import { opLine, opWords } from './opWords';
 import { AgentTurn, ChatRound, OwnerBubble } from './chatTurn';
@@ -79,7 +85,7 @@ import { useFeedScroll } from './useFeedScroll';
 import { shouldShowAskJump, shouldShowLivePill } from './scrollFollow';
 import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWindow';
 import { useConvRoute } from './useConvRoute';
-import { runningTargetJobId, useConvStop } from './useConvStop';
+import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { TurnActionsCtx } from './AnswerFoot';
 import type { ShareRound } from './shareFormat';
@@ -141,6 +147,7 @@ export const Conversation: React.FC<{
 }> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
+  const snapLive: boolean = useSnapshotLive();
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
   // 大厅不读管家自己的轮次（走 /api/room）
@@ -177,7 +184,11 @@ export const Conversation: React.FC<{
   const collabMap = useMemo(() => new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c])), [collabs]);
   const butlerKey: string | null = rq.data?.butler_key ?? snap?.butler_key ?? null;
   const roomAsk = room ? roomQuestion(!!room.lead, tq.data, rq.data?.outbox ?? []) : null;
-  const data = room ? (rq.data ? { ...(tq.data ?? {}), turns: roomTurns as TurnView[], question: roomAsk?.question ?? null, outbox: rq.data.outbox } : undefined) : tq.data;
+  const mergedOutbox: OutboxView[] = useMemo(
+    () => (room ? (room.lead ? mergeRoomOutbox(tq.data?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (tq.data?.outbox ?? [])),
+    [room, tq.data?.outbox, rq.data?.outbox],
+  );
+  const data = room ? (rq.data ? { ...(tq.data ?? {}), turns: roomTurns as TurnView[], question: roomAsk?.question ?? null, outbox: mergedOutbox } : undefined) : tq.data;
   const isPlaceholderData: boolean = room ? !rq.data : tq.isPlaceholderData;
   const isError: boolean = room ? rq.isError : tq.isError;
   const error: Error | null = room ? rq.error : tq.error;
@@ -241,24 +252,38 @@ export const Conversation: React.FC<{
   const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
   const outbox: OutboxView[] = data?.outbox ?? [];
+  const ownOutbox: OutboxView[] = useMemo(() => filterOwnOutbox(outbox, topicKey), [outbox, topicKey]);
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
-  const hasRunningTurn: boolean = turns.some(isRunningTurn);
-  // 话题页与专项负责人对话在轮次数据就绪后，running 一律以 turns 单源为准，避免滞后快照把刚结束的话题闪回“在做”
-  const ownTurnsReady: boolean = !room
+  const roomKind: ConversationRoomKind = !room ? 'topic' : room.lead ? 'lead' : 'butler';
+  // 三类房间统一只认本会话主角自己的真实轮次：普通话题与负责人看 tq.data，管家大厅看已拉回的 rq.data 中 topic_key === topicKey 的轮次
+  const ownTurnsReady: boolean = !room || room.lead
     ? (!!tq.data && !tq.isPlaceholderData)
-    : room.lead
-      ? (!!tq.data && !tq.isPlaceholderData)
-      : false;
-  const ownTurns: TurnView[] = !room
-    ? turns
-    : room.lead && ownTurnsReady
-      ? (tq.data?.turns ?? [])
-      : turns;
+    : (!!rq.data && (rq.isFetchedAfterMount || isRoomFetched(null)));
+  const ownTurns: TurnView[] = useMemo(() => {
+    if (!room) return turns;
+    if (room.lead) {
+      return ownTurnsReady ? (tq.data?.turns ?? []) : filterOwnTurns(roomTurns, topicKey, true);
+    }
+    return filterOwnTurns(roomTurns, topicKey, true);
+  }, [room, turns, ownTurnsReady, tq.data?.turns, roomTurns, topicKey]);
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
-  const topicView = topic ? selectTopicView(topic, { qKeys }) : null;
-  const running: boolean = !room || room.lead
-    ? resolveTopicRunning({ turnsReady: ownTurnsReady, turns: ownTurns, topicKey: room?.lead ? topicKey : undefined, snapTopic: topic, qKeys })
-    : (hasRunningTurn || Boolean(topicView && (topicView.doing || topicView.stuck)));
+  const topicView = topic ? selectTopicView(topic, { qKeys, live: snapLive }) : null;
+  const { running, ownHasRunningTurn, queuedNow, stoppable, liveJobId, stopIdleTitle } = useMemo(
+    () =>
+      resolveRoomRuntimeState({
+        kind: roomKind,
+        topicKey,
+        ownTurnsReady,
+        ownTurns,
+        roomTurns: room ? roomTurns : undefined,
+        topic,
+        qKeys,
+        snapLive,
+        readonly: Boolean(readonly),
+        canStop: topicAllows(topic, 'stop'),
+      }),
+    [roomKind, topicKey, ownTurnsReady, ownTurns, room, roomTurns, topic, qKeys, snapLive, readonly],
+  );
   const snapAsk: QuestionView | null = useMemo(
     () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && isOpenQuestion(q)) ?? null) : null),
     [mode, butler, snap?.questions, topicKey],
@@ -342,16 +367,7 @@ export const Conversation: React.FC<{
   const asking = question && isOpenQuestion(question) ? question : null;
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
-  const liveJobId: string = useMemo(() => {
-    if (room?.lead && tq.data && !tq.isPlaceholderData) {
-      const own: string = runningTargetJobId(tq.data.turns, topicKey);
-      if (own) return own;
-    }
-    return runningTargetJobId(turns, topicKey);
-  }, [room?.lead, tq.data, tq.isPlaceholderData, turns, topicKey]);
-  const queuedNow: boolean = Boolean(topicView?.queued);
-  const stoppable: boolean = running || queuedNow;
-  const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns, running: stoppable, outbox, topic, targetJobId: liveJobId });
+  const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
   // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字
   const steerTargetJobId: string = !butler && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
@@ -508,10 +524,7 @@ export const Conversation: React.FC<{
       window.removeEventListener('keydown', onWinKeyDown);
     };
   }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
-  const leadBusy: boolean = room?.lead
-    ? (running || queuedNow)
-    : (Boolean(topicView && (topicView.doing || topicView.stuck))
-      || roomTurns.some((t: RoomTurn) => t.topic_key === topicKey && isRunningTurn(t)));
+  const leadBusy: boolean = running || queuedNow;
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
     : room?.lead && !butler && isLeadTopic(topic)
@@ -613,7 +626,7 @@ export const Conversation: React.FC<{
       </div>
     );
   }
-  const recentOps: OutboxView[] = outbox
+  const recentOps: OutboxView[] = ownOutbox
     .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit')
     .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
@@ -624,6 +637,7 @@ export const Conversation: React.FC<{
     && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue && steerQueues(topic, running);
   const canQueueDelivery: boolean = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0);
   const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
+  const steerOnSend: boolean = !readonly && !butler && running && !stopping && !autoQueue && !answering && !(waiting && !isLeadTopic(topic)) && routeCanQueue;
   const queueBubbleOn: boolean = showQueuedBubbles && (canQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
   const canStopAndRecall: boolean = running && !stopping && !readonly && !butler && !answering
@@ -1086,7 +1100,7 @@ export const Conversation: React.FC<{
         </button>
       ) : null}
       </div>
-      {!queueEditing && running && topic && !butler && shouldShowLivePill({ hasRunningTurn, stage, liveCardVisible: liveCardSeen }) ? <LivePill topic={topic} /> : null}
+      {!queueEditing && running && topic && !butler && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }) ? <LivePill topic={topic} /> : null}
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
@@ -1113,14 +1127,16 @@ export const Conversation: React.FC<{
         stopping={stopping}
         stopLabel={stopLabel}
         stopTitle={stopTitle}
+        stopIdleTitle={stopIdleTitle}
         onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
         canStopAndRecall={canStopAndRecall}
-        onUpArrowRecall={readonly ? undefined : handleUpArrowRecall}
+        onUpArrowRecall={readonly || butler ? undefined : handleUpArrowRecall}
         escArmed={escArmed}
         queueSend={canQueueSend}
         queueDelivery={canQueueDelivery}
         queueAction={canQueueAction}
         autoQueue={autoQueue}
+        steerOnSend={steerOnSend}
         targetJobId={steerTargetJobId}
         extra={extra !== undefined ? extra : topic?.context && !topic.session ? <ContextMeter used={topic.context.used} limit={ctxLimitOk(topic.context) ? topic.context.limit : 0} /> : undefined}
       />}

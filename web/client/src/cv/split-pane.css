@@ -661,8 +661,9 @@
     }
   }
 
-  @container pane (max-width: 779px) {
-    .cv:not(.m) .sp-stage > .kp[data-sp="1"] .jr {
+  @container pane (max-width: 859px) {
+    .cv:not(.m) .sp-stage > .kp[data-sp="1"] .jr,
+    .cv:not(.m) .sp-stage > .kp[data-sp="1"] .jr-card {
       display: none;
     }
   }

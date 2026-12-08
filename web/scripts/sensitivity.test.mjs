@@ -649,9 +649,11 @@ test('网页工作台体检 A 类（T1253）：链接里的状态、字重、动
   assert.match(read('cv/Shell.tsx'), /loadErrorText\(error\)/u);
   assert.doesNotMatch(read('cv/Shell.tsx'), /\{errorText\(error\)\}/u);
   for (const f of ['index.html', 'selfhost/index.html']) assert.match(readFileSync(join(SRC, '..', f), 'utf8'), /class="boot-ph"/u, f);
-  // 大厅里管家在跑、排队中的话题都能停（同一把锁）
+  // 大厅里管家在跑、排队中的话题都能停（同一把锁，统一收进 convState.resolveRoomRuntimeState）
   const conv = read('cv/Conversation.tsx');
-  assert.match(conv, /const stoppable: boolean = running \|\| queuedNow;/u);
+  const convState = read('cv/convState.ts');
+  assert.match(conv, /resolveRoomRuntimeState\(/u);
+  assert.match(convState, /const stoppable: boolean = \(running \|\| queuedNow\) && !readonly && canStop;/u);
   assert.match(conv, /onStop=\{stoppable \? stop : undefined\}/u);
 });
 

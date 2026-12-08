@@ -28,6 +28,7 @@ import { TopicBadge } from './RoleAvatar';
 import { SessionChip } from './SessionChip';
 import { withTurnsConfig } from '../data/feedPage';
 import { firstParagraph, groupRounds, lastAgent, liveEtaDisplay, topicDisplayTitle, type Round } from './topicText';
+import { plainStepText, shortenAbsPaths } from './processStream';
 import { enterHold, hasOpenAsk, shouldTreatTopicMissing, topicKeyOf } from './topicSlot';
 import { headAction, type HeadAction } from './railTabs';
 import { copyActionLink, topicActionFlags, topicHref, useActionCaps } from './actions';
@@ -160,7 +161,7 @@ const TopicHead: React.FC<{
   const mobileStepLabel: string = tn === 'running' && planTotal > 0
     ? headEta.label ? `${word} ${planDone}/${planTotal}` : `${word} · 第 ${planDone}/${planTotal} 步`
     : tn === 'running' && t.running?.step_label
-      ? headEta.label ? word : `${word} · ${t.running.step_label}`
+      ? headEta.label ? word : `${word} · ${shortenAbsPaths(plainStepText(t.running.step_label))}`
       : t.round
         ? `${word} · 第 ${t.round} 轮`
         : word;

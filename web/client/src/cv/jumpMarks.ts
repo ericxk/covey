@@ -110,9 +110,12 @@ export function oneLine(s: string, max: number): string {
   return t.length > max ? `${t.slice(0, max)}…` : t;
 }
 
-/** 仅在对话滚动区真实纵向溢出且具备左右留白空间时展示左侧刻度条，避免短对话或窄分屏左侧悬空短横线 */
+/** 仅在对话滚动区真实纵向溢出且具备左右留白空间时展示左侧刻度条，避免短对话或窄分屏左侧紧贴正文 */
 export const JUMP_RAIL_MIN_OVERFLOW = 64;
-export const JUMP_RAIL_MIN_WIDTH = 780;
+export const JUMP_RAIL_MIN_WIDTH = 860;
+/** 首次划入刻度条的悬停意图延迟（ms）：横穿分屏窗格边界路过刻度区时不误弹挡字；已展开态切换刻度仍零延迟 */
+export const JUMP_RAIL_HOVER_DELAY_MS = 140;
+
 export function shouldShowJumpRail(
   marksCount: number,
   box: { scrollHeight: number; clientHeight: number; clientWidth: number },
@@ -120,4 +123,14 @@ export function shouldShowJumpRail(
   if (marksCount < 2) return false;
   if (box.clientHeight <= 0 || box.clientWidth < JUMP_RAIL_MIN_WIDTH) return false;
   return box.scrollHeight > box.clientHeight + JUMP_RAIL_MIN_OVERFLOW;
+}
+
+/** 判定指针坐标是否仍在刻度区矩形范围内（含微小容差），用于浏览器漏发 pointerleave 时的兜底收起 */
+export function isPointInsideRect(
+  x: number,
+  y: number,
+  rect: { left: number; right: number; top: number; bottom: number },
+  pad = 2,
+): boolean {
+  return x >= rect.left - pad && x <= rect.right + pad && y >= rect.top - pad && y <= rect.bottom + pad;
 }

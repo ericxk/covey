@@ -32,10 +32,13 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
   const topicOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   // 同一帧连点防重
   const stopClicked = useRef<string>('');
-  const liveJob: string = useMemo(
-    () => (targetJobId && TARGET_JOB_RE.test(targetJobId.trim()) ? targetJobId.trim() : runningTargetJobId(turns, topicKey)),
-    [targetJobId, turns, topicKey],
-  );
+  const liveJob: string = useMemo(() => {
+    if (targetJobId !== undefined) {
+      const trimmed: string = targetJobId.trim();
+      return TARGET_JOB_RE.test(trimmed) ? trimmed : '';
+    }
+    return runningTargetJobId(turns, topicKey);
+  }, [targetJobId, turns, topicKey]);
 
   // 取本话题最新生效的停止操作，并按目标任务号过滤，避免旧任务的停止记录误锁新一轮
   const latestStop: PendingOp | undefined = useMemo(() => {
@@ -78,7 +81,7 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
       if (stopClicked.current === id) stopClicked.current = '';
     };
     const res: OpResult = await sendOp(
-      { op_id: id, kind: 'stop', topic_key: topicKey, payload: { ...buildStopPayload(!!room?.lead, job) } },
+      { op_id: id, kind: 'stop', topic_key: topicKey, payload: { ...buildStopPayload(!!room, job) } },
       qc,
       release,
     );
@@ -89,10 +92,13 @@ export function useConvStop({ topicKey, room, turns, running, outbox, topic, tar
     return res;
   };
 
-  const turnStopping: boolean = turns.some((t: TurnView) => isRunningTurn(t) && !!t.stopping);
+  const turnStopping: boolean = turns.some(
+    (t: TurnView) => isRunningTurn(t) && (!t.topic_key || t.topic_key === topicKey) && !!t.stopping,
+  );
   const stopOpView = activeStop ? { id: activeStop.opId, posted: activeStop.phase !== 'sending', job: stopJob } : null;
   const stopping: boolean = computeStoppingState({
     running,
+    topicKey,
     liveJob,
     outbox,
     turnStopping,

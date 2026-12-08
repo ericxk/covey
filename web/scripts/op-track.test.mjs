@@ -301,9 +301,10 @@ test('同一件事在页面上有几处按钮（停住的一轮、右栏总览�
   assert.match(conv, /\(!stopJob \|\| stopJob === liveJob\)/u);
   assert.match(conv, /STOP_DONE_HOLD_MS - \(Date\.now\(\) - at\)/u);
   assert.match(conv, /awaitingConfirm \? AWAITING_CONFIRM_WORD : STOPPING_WORD/u);
-  // 专项页负责人的对话：停止带 room，并附带当前运行任务号，回执后连大厅一起取
-  assert.match(conv, /payload: \{ \.\.\.buildStopPayload\(!!room\?\.lead, job\) \}/u);
+  // 大厅与专项页负责人对话：停止均带 room，并附带当前运行任务号，回执后连大厅一起取
+  assert.match(conv, /payload: \{ \.\.\.buildStopPayload\(!!room, job\) \}/u);
   assert.deepEqual(K.pullPlan({ kind: 'stop', topic_key: 'lead', payload: { room: true } }).follow.map(K.pullId), ['turns:lead', 'room']);
+  assert.deepEqual(K.pullPlan({ kind: 'stop', topic_key: 'butler', payload: { room: true } }).follow.map(K.pullId), ['turns:butler', 'room']);
 });
 
 test('交过的题等新状态时，题面照话题的发件行与 pendingOps 锁住：刷新、换页面回来、另一个窗口都不让再点一次（T837）', () => {

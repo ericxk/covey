@@ -66,11 +66,12 @@ export function visiblePendingItems(
   ));
 }
 
-/** 停止按钮是否显示“正在停…”/“等 Covey 确认”并锁定：仅绑定发起停止时的目标任务号，轮次一停立刻解锁，换到新任务也不误锁。 */
+/** 停止按钮是否显示“正在停…”/“等 Covey 确认”并锁定：仅绑定发起停止时的目标任务号与当前会话 topicKey，轮次一停立刻解锁，换到新任务或其他会话停止均不误锁。 */
 export function computeStoppingState(opts: {
   running: boolean;
+  topicKey?: string;
   liveJob: string;
-  outbox: readonly Pick<OutboxView, 'kind' | 'state' | 'payload'>[];
+  outbox: readonly Pick<OutboxView, 'kind' | 'state' | 'payload' | 'topic_key'>[];
   turnStopping: boolean;
   topicStopping?: boolean;
   stopOp: { id: string; posted: boolean; job: string } | null;
@@ -78,7 +79,14 @@ export function computeStoppingState(opts: {
   stopAt?: number;
   nowMs: number;
 }): boolean {
-  const stopPending: boolean = opts.outbox.some((o) => o.kind === 'stop' && o.state === 'new' && !o.payload?.job_id && !o.payload?.collab);
+  const stopPending: boolean = opts.outbox.some(
+    (o) =>
+      o.kind === 'stop'
+      && o.state === 'new'
+      && (!opts.topicKey || !o.topic_key || o.topic_key === opts.topicKey)
+      && !o.payload?.job_id
+      && !o.payload?.collab,
+  );
   const askedStop: boolean = opts.running && (!!opts.topicStopping || opts.turnStopping);
   const opHeld: boolean = !!opts.stopOp
     && (!opts.stopOp.job || opts.stopOp.job === opts.liveJob)

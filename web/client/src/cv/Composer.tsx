@@ -20,6 +20,7 @@ import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
 import { resolveSayDelivery } from './queuedState';
+import { resolveComposerSendMode } from './convState';
 import type { EditHandle, Trigger } from './RichText';
 import { resolveMentionTrigger } from './room';
 import { fromLite, liteText, mentionsIn, mentionToken, plainMentions } from './mention';
@@ -152,6 +153,8 @@ export const Composer: React.FC<{
   stopping?: boolean;
   stopLabel?: string;
   stopTitle?: string;
+  /** 未处于停止中时的停止钮悬停说明（区分管家、负责人与普通话题） */
+  stopIdleTitle?: string;
   extra?: React.ReactNode;
   config?: React.ReactNode;
   value?: string;
@@ -178,6 +181,8 @@ export const Composer: React.FC<{
   queueAction?: boolean;
   /** 运行中不支持插话的 Harness（如 Antigravity）：普通回车/发送也会由 Covey 排到下一轮 */
   autoQueue?: boolean;
+  /** 本次直接发送是否作为补充送往当前运行轮（管家大厅与协作路由为 false） */
+  steerOnSend?: boolean;
   /** 当前话题正在运行的任务号：发送补充时带上，任务已结束则由后端拦截不误并入下一轮 */
   targetJobId?: string;
   /** 手机底座次行短模型签兜底（如管家页无单聊换配置时直达设置模型页） */
@@ -191,7 +196,7 @@ export const Composer: React.FC<{
   onUpArrowRecall?: () => boolean;
   /** 刚按下一次 Esc 等待第二次确认停并重改 */
   escArmed?: boolean;
-}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false }) => {
+}> = ({ topicKey, maxSeq, placeholder: givenPlaceholder, hint: givenHint, onStop, stopping = false, stopLabel, stopTitle, stopIdleTitle, extra, config, value, onValue, onSubmit, canSubmit: givenCan, canSubmitFor, wordsFor, sendLabel: baseLabel = '发送', inputRef, launch, route, launchOnly = false, queueSend = false, queueDelivery = false, queueAction = false, autoQueue = false, steerOnSend = false, targetJobId, mobileModelLabel, mobileModelTo, onStopAndRecall, canStopAndRecall = false, onUpArrowRecall, escArmed = false }) => {
   // 草稿在 lib/composerStore.ts，按话题订阅：打字只有输入框自己（和读它的问题面板）重画
   const draft: string = useDraft(topicKey);
   const text: string = value ?? draft;
@@ -693,18 +698,39 @@ export const Composer: React.FC<{
       </button>
     </>
   );
+  const sendMode = resolveComposerSendMode({
+    hasStop: Boolean(onStop),
+    stopping,
+    hasDraft,
+    hasCustomSubmit: Boolean(onSubmit),
+    canSubmit: Boolean(canSubmit),
+    fresh,
+    queueSend,
+    queueAction,
+    autoQueue,
+    steerOnSend,
+    canStopAndRecall,
+    hasStopAndRecall: Boolean(onStopAndRecall),
+  });
+  const stopAria: string = stopping ? (stopLabel || '正在停') : '停止';
+  const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : (stopIdleTitle || '停止当前任务');
+  const queueReason: string = stopping && queueSend ? '排到下一轮执行（当前轮正在停止）' : '排到下一轮执行';
   if (!desktop) {
     const cfgBtn = cfgHostRef.current?.querySelector<HTMLButtonElement>('[data-testid="config-bar"]') ?? null;
     const cfgRo = cfgHostRef.current?.querySelector<HTMLElement>('.cfg-ro') ?? null;
     const cfgLabel: string = (cfgBtn?.querySelector('.cfg-short, .cfg-tx')?.textContent || cfgRo?.textContent || '').trim();
     const cfgBusy: boolean = !!cfgBtn?.classList.contains('is-busy');
     const allowMention: boolean = Boolean(route?.onTrigger);
-    const showMobileSend: boolean = !onStop || hasDraft || Boolean(onSubmit && canSubmit);
-    const showMobileQueueBtn: boolean = queueAction && !fresh && !onSubmit && hasDraft;
-    const showMobileStopRecall: boolean = Boolean(onStop && !stopping && !hasDraft && canStopAndRecall && onStopAndRecall && !fresh && !onSubmit);
+    const showMobileSend: boolean = sendMode.showSend;
+    const showMobileQueueBtn: boolean = sendMode.showQueueBtn;
+    const showMobileStopRecall: boolean = sendMode.showStopRecall;
     const has3RightActs: boolean = Boolean(onStop && showMobileSend && showMobileQueueBtn);
-    const stopAria: string = stopping ? (stopLabel || '正在停') : '停止';
-    const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : '停止当前任务';
+    const mobileSendTitle: string = route?.blocked
+      || (sendMode.sendActionKind === 'queue'
+        ? `${route?.title ? `${route.title}：` : ''}${queueReason}`
+        : sendMode.sendActionKind === 'steer'
+          ? '补充到当前轮'
+          : (route?.title || sendLabel));
     // 手机 16px 两行满宽无字纯图标输入栏：首行 100% 满宽，次行左放 + / @（负责人零 @）/ 可点短模型签，右放纯图标停止/排队/发送钮；
     // 托管态仅次行右端局部避让水印，不设底部托槽。
     return (
@@ -803,15 +829,15 @@ export const Composer: React.FC<{
               {showMobileSend ? (
                 <button
                   type="button"
-                  className={`comp-action send${sendable ? ' is-active' : ''}${autoQueue || stopping ? ' is-queue' : ''}`}
-                  onClick={() => submit(autoQueue || stopping ? 'queue' : 'steer')}
+                  className={`comp-action send${sendable ? ' is-active' : ''}${sendMode.sendAsQueue ? ' is-queue' : ''}`}
+                  onClick={() => submit(sendMode.sendAsQueue ? 'queue' : 'steer')}
                   disabled={!sendable}
-                  aria-label={autoQueue || stopping ? '排到下一轮' : sendLabel}
-                  title={route?.blocked || route?.title || (autoQueue || stopping ? '排到下一轮执行' : onStop ? '补充到当前轮' : sendLabel)}
-                  data-testid={autoQueue || stopping ? 'composer-queue-send' : 'composer-send-btn'}
+                  aria-label={sendMode.sendAsQueue ? '排到下一轮' : sendLabel}
+                  title={mobileSendTitle}
+                  data-testid={sendMode.sendAsQueue ? 'composer-queue-send' : 'composer-send-btn'}
                   style={{ border: 0 }}
                 >
-                  {autoQueue || stopping ? <ListEnd strokeWidth={1.6} aria-hidden="true" /> : <ArrowUp strokeWidth={1.6} aria-hidden="true" />}
+                  {sendMode.sendAsQueue ? <ListEnd strokeWidth={1.6} aria-hidden="true" /> : <ArrowUp strokeWidth={1.6} aria-hidden="true" />}
                 </button>
               ) : null}
             </div>
@@ -896,11 +922,16 @@ export const Composer: React.FC<{
       </div>
     );
   }
-  const showDesktopSend: boolean = !onStop || hasDraft || Boolean(onSubmit && canSubmit);
-  const showDesktopQueueBtn: boolean = desktop && queueAction && !fresh && !onSubmit && hasDraft;
-  const showDesktopStopRecall: boolean = Boolean(onStop && !stopping && !hasDraft && canStopAndRecall && onStopAndRecall && !fresh && !onSubmit);
-  const stopAria: string = stopping ? (stopLabel || '正在停') : '停止';
-  const stopHover: string = stopping ? (stopTitle || stopLabel || STOPPING_WORD) : '停止当前任务';
+  const showDesktopSend: boolean = sendMode.showSend;
+  const showDesktopQueueBtn: boolean = desktop && sendMode.showQueueBtn;
+  const showDesktopStopRecall: boolean = sendMode.showStopRecall;
+  const desktopSendActionTitle: string = sendMode.sendActionKind === 'queue'
+    ? queueReason
+    : sendMode.sendActionKind === 'steer'
+      ? '补充到当前轮'
+      : sendLabel;
+  const desktopSendTitle: string = route?.blocked
+    || `${route?.title ? `${route.title}${sendMode.sendActionKind === 'normal' ? '' : '：'}` : ''}${route?.title && sendMode.sendActionKind === 'normal' ? '' : desktopSendActionTitle}${sendOnEnter ? `（${SEND_KEY}）` : ''}`;
   return (
     <div className="d-comp-dock" data-testid="desktop-composer-dock">
       {box && fresh && !launchOnly && box.open ? <LaunchPanel box={box} /> : null}
@@ -962,15 +993,15 @@ export const Composer: React.FC<{
             {showDesktopSend ? (
               <button
                 type="button"
-                className={`send${autoQueue ? ' is-queue' : ''}`}
-                onClick={() => submit(autoQueue ? 'queue' : 'steer')}
+                className={`send${sendMode.sendAsQueue ? ' is-queue' : ''}`}
+                onClick={() => submit(sendMode.sendAsQueue ? 'queue' : 'steer')}
                 disabled={!sendable}
-                aria-label={autoQueue ? '加入排队' : sendLabel}
-                title={route?.blocked || `${route?.title ? `${route.title}：` : ''}${stopping ? '排到下一轮执行（当前轮正在停止）' : autoQueue ? '排到下一轮执行' : onStop ? '补充到当前轮' : sendLabel}${sendOnEnter ? `（${SEND_KEY}）` : ''}`}
-                data-testid={autoQueue ? 'composer-queue-send' : 'composer-send-btn'}
+                aria-label={sendMode.sendAsQueue ? '加入排队' : sendLabel}
+                title={desktopSendTitle}
+                data-testid={sendMode.sendAsQueue ? 'composer-queue-send' : 'composer-send-btn'}
                 style={{ border: 0 }}
               >
-                {autoQueue ? <ListEnd aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
+                {sendMode.sendAsQueue ? <ListEnd aria-hidden="true" /> : <ArrowUp aria-hidden="true" />}
               </button>
             ) : null}
           </div>

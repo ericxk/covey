@@ -2,7 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Link2, MoreHorizontal, Plus } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { isRoomFetched, useRoomTurns, useSnapshot, useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { butlerActionFlags, butlerHref, copyActionLink, useActionCaps } from './actions';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
@@ -12,33 +12,84 @@ import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { SessionChip } from './SessionChip';
 import { Sheet } from './m/Sheet';
 import { Pill } from './ui';
-import { engineText, isRunning, isWaiting, toneOf, toneWord } from './lib';
+import { engineText, toneWord, type ToneKey } from './lib';
+import {
+  isFailedTurn,
+  isLeadTopic,
+  openQuestionKeys,
+  resolveTopicHeadTone,
+  selectStopPressing,
+  selectTopicView,
+} from './topicSelectors';
+import { filterOwnTurns, resolveRoomRuntimeState } from './convState';
+import { lastAgent } from './topicText';
 import { shortModelLabel } from './mobileLobby';
 
 const ButlerPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data } = useSnapshot();
+  const snapLive: boolean = useSnapshotLive();
   const caps = useActionCaps();
   const flags = butlerActionFlags(caps);
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
 
   const room = useMemo(() => ({}), []);
   const key: string | null = data?.butler_key ?? null;
+  const rq = useRoomTurns(Boolean(key), null, key);
   const t = data?.topics.find((x) => x.key === key);
-  const busy: boolean = !!t && (isRunning(t) || isWaiting(t));
+  const qKeys: Set<string> = useMemo(() => openQuestionKeys(data), [data]);
+  const ownTurnsReady: boolean = Boolean(key && rq.data && (rq.isFetchedAfterMount || isRoomFetched(null)));
+  const ownTurns = useMemo(
+    () => (key && rq.data ? filterOwnTurns(rq.data.turns, key, true) : []),
+    [key, rq.data],
+  );
+  const runtime = useMemo(
+    () => (key
+      ? resolveRoomRuntimeState({
+          kind: 'butler',
+          topicKey: key,
+          ownTurnsReady,
+          ownTurns,
+          topic: t,
+          qKeys,
+          snapLive,
+        })
+      : null),
+    [key, ownTurnsReady, ownTurns, t, qKeys, snapLive],
+  );
+  const lastButler = useMemo(() => lastAgent(ownTurns), [ownTurns]);
+  const butlerTone: ToneKey | null = useMemo(() => {
+    if (!t || !runtime) return null;
+    const baseView = selectTopicView(t, { qKeys, live: snapLive });
+    return resolveTopicHeadTone({
+      topic: t,
+      baseTone: baseView.tone,
+      turnsReady: ownTurnsReady,
+      running: runtime.running,
+      failed: !runtime.running && isFailedTurn(lastButler?.status),
+      pressing: selectStopPressing(t),
+      lastStatus: lastButler?.status,
+      snapLive,
+      qKeys,
+    });
+  }, [t, runtime, qKeys, snapLive, ownTurnsReady, lastButler?.status]);
+  const showHeadBadge: boolean = butlerTone === 'waiting'
+    || butlerTone === 'stopped'
+    || butlerTone === 'stuck'
+    || butlerTone === 'running'
+    || butlerTone === 'queued';
   const activeLeads: number = useMemo(
-    () => (data?.topics ?? []).filter((x) => x.kind === 'lead' && isRunning(x)).length,
-    [data?.topics],
+    () => (data?.topics ?? []).filter((x) => isLeadTopic(x) && selectTopicView(x, { qKeys, live: snapLive }).doing).length,
+    [data?.topics, qKeys, snapLive],
   );
   const mobileSub: React.ReactNode = useMemo(() => {
     if (desktop) return undefined;
-    if (t && busy) {
-      const tn = toneOf(t);
+    if (t && showHeadBadge && butlerTone) {
       return (
         <>
           <span className="short">大厅管家</span>
           <span className="m-conv-sub-sep">·</span>
-          <span className={`m-conv-sub-txt tone-${tn}`}>{toneWord(tn)}</span>
+          <span className={`m-conv-sub-txt tone-${butlerTone}`}>{toneWord(butlerTone)}</span>
         </>
       );
     }
@@ -52,7 +103,7 @@ const ButlerPage: React.FC = () => {
       );
     }
     return <span className="short">大厅管家</span>;
-  }, [desktop, t, busy, activeLeads]);
+  }, [desktop, t, showHeadBadge, butlerTone, activeLeads]);
   const butlerShortModel: string = t ? shortModelLabel(t.model_name || engineText(t)) : '';
   const hasMoreMenu: boolean = Boolean(t?.session || flags.newTopic || flags.copyLink);
 
@@ -64,7 +115,7 @@ const ButlerPage: React.FC = () => {
         tags={<span className="pj-av-static"><RoleAvatar name="butler" size={desktop ? 24 : 20} /></span>}
         sub={desktop && t && engineText(t) ? engineText(t) : undefined}
         mSub={mobileSub}
-        badge={desktop && t && busy ? <Pill tone={toneOf(t)} big /> : undefined}
+        badge={desktop && t && showHeadBadge && butlerTone ? <Pill tone={butlerTone} big /> : undefined}
         right={key ? (
           desktop ? (
             <>

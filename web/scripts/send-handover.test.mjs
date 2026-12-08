@@ -335,7 +335,8 @@ test('过程区折叠栏归一与源码接线：远程截断和本地折叠同�
   assert.match(wf, /plainSlice\.earlierCount > 0 && !foldPlan\.mergedIntoTrunc/u);
   assert.match(readCv('ConvBits.tsx'), /visiblePendingItems\(pending/u);
   assert.match(readCv('QueuedBubbles.tsx'), /buildQueuedEntries\(jobs, pending, queueBubbleOn, turns \?\? \[\], roomLead\)/u);
-  assert.match(readCv('Conversation.tsx'), /resolveTopicRunning\(/u);
+  assert.match(readCv('Conversation.tsx'), /resolveRoomRuntimeState\(/u);
+  assert.match(readCv('convState.ts'), /resolveTopicRunning\(/u);
   assert.match(readCv('TopicPage.tsx'), /resolveTopicHeadTone\(/u);
 });
 

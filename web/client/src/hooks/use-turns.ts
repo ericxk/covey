@@ -185,6 +185,9 @@ export function roomViewKeys(
 /** 页面打开后从服务端拉取过房间首屏的标识，首次线上到达时整份替换冷启动 IDB 缓存，避免残留陈旧在跑行 */
 const fetchedRooms = new Set<string>();
 
+/** 该房间（大厅或某专项负责人对话）在本会话中是否已从服务端拉回过真实轮次（区分冷启 IDB 缓存） */
+export const isRoomFetched = (project: string | null = null): boolean => fetchedRooms.has(project ? `p:${project}` : 'hall');
+
 /** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取。
  * project：专项页的负责人对话只取这个专项的（T1144；以前取大厅最近 40 条再在页面上筛，专项安静一阵就只剩一行） */
 export function useRoomTurns(enabled = true, project: string | null = null, viewKey: string | null = null) {

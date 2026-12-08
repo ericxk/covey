@@ -49,6 +49,19 @@ export interface StepParts {
   more: string;
 }
 
+const DEEP_ABS_PATH_RE = /(?<![A-Za-z0-9_.:/-])(\/(?:[^\s/：:，,。；;（）()[\]{}「」"'`]+\/){2,}[^\s/：:，,。；;（）()[\]{}「」"'`]+\/?)/gu;
+
+/** 把单行文本中 3 级及以上的 Unix 本机绝对路径收短为 `…/<上级>/<文件名>`，保留 URL 与 2 级短路径 */
+export function shortenAbsPaths(text: string): string {
+  if (!text || !text.includes('/')) return text;
+  return text.replace(DEEP_ABS_PATH_RE, (full: string): string => {
+    const trailingSlash: boolean = full.endsWith('/');
+    const parts: string[] = full.split('/').filter(Boolean);
+    if (parts.length <= 2) return full;
+    return `…/${parts.slice(-2).join('/')}${trailingSlash ? '/' : ''}`;
+  });
+}
+
 /** 一行写什么：标题变成图标或小标签，名字只写目的，命令和完整路径放到点开以后 */
 export function stepParts(s: StepView): StepParts {
   const label: string = plainStepText(s.label);
@@ -70,8 +83,25 @@ export function stepParts(s: StepView): StepParts {
       more = more || name;
       name = `…/${parts.slice(-2).join('/')}`;
     }
+  } else {
+    const shortened: string = shortenAbsPaths(name);
+    if (shortened !== name) {
+      more = more || name;
+      name = shortened;
+    }
   }
   return { name: name || label, tag, verb, more };
+}
+
+/** 运行中折叠步骤卡的单行摘要：保留动作动词并压短深层本机绝对路径，还原转义字符 */
+export function liveStepHeadline(s: StepView): string {
+  const parts: StepParts = stepParts(s);
+  const name: string = shortenAbsPaths(parts.name).trim();
+  if (!name) return shortenAbsPaths(plainStepText(s.label)).trim();
+  if (parts.verb && !name.startsWith(`${parts.verb}：`)) {
+    return `${parts.verb}：${name}`;
+  }
+  return name;
 }
 
 /** 一步的时长（秒）；运行中按当前时刻实时计算 */

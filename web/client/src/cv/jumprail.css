@@ -10,7 +10,7 @@
 .cv .jr-t:focus-visible i{outline:2px solid var(--a1);outline-offset:2px}
 @media (prefers-reduced-motion:reduce){.cv .jr-t i,.cv .jr-card{transition:none}}
 
-.cv .jr-card{position:absolute;left:46px;z-index:4;width:340px;max-width:calc(100% - 60px);pointer-events:none;
+.cv .jr-card{position:absolute;left:46px;z-index:4;width:min(296px,calc(100% - 64px));pointer-events:none;
   padding:10px 12px 12px;border-radius:12px;background:var(--s1);border:1px solid var(--line2);
   box-shadow:0 10px 30px -8px rgba(0,0,0,.35),0 2px 6px rgba(0,0,0,.08)}
 .cv.light .jr-card{box-shadow:0 10px 30px -10px rgba(20,25,45,.22),0 2px 6px rgba(20,25,45,.06)}
