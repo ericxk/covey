@@ -145,11 +145,16 @@
     height: 18px;
   }
 
-  .cv .plg-ico.done { background: var(--ok-bg); color: var(--done); }
-  .cv .plg-ico.run { background: var(--run-bg); color: var(--run); }
-  .cv .plg-ico.wait { background: var(--wait-bg); color: var(--wait); }
-  .cv .plg-ico.fail { background: var(--stop-bg); color: var(--fail); }
-  .cv .plg-ico.stop { background: var(--mute-bg); color: var(--stop); }
+  /* 类别图标：柔底彩色图形，配比同话题 T 号的柔底彩字（深浅色都过 WCAG AA）；--pc 由 PluginKindIcon 按类别给，系统扩展不给保持灰底 */
+  .cv .plg-ico[data-kind]:not([data-kind="extension"]) {
+    background: color-mix(in srgb, var(--pc) 20%, transparent);
+    color: color-mix(in srgb, var(--pc) 42%, var(--ink));
+  }
+
+  .cv.light .plg-ico[data-kind]:not([data-kind="extension"]) {
+    background: color-mix(in srgb, var(--pc) 12%, transparent);
+    color: color-mix(in srgb, var(--pc) 76%, var(--ink));
+  }
 
   /* 状态胶囊（white-space / flex-shrink 由 tags.css 统一提供） */
   .cv .plg-pill {

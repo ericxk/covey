@@ -778,3 +778,30 @@ test('插件设置子页路由校验、顶层代答渐进切换查找与 4 级�
   assert.ok(P.validateConfigSchema(schema, { default_model: {} }).default_model);
   assert.deepEqual(P.validateConfigSchema(schema, { default_model: { harness: 'claude', model: 'opus' } }), {});
 });
+
+test('类别图标：市场按 category、已装按能力推，运行环境适配与内置扩展优先，配色不撞状态色', () => {
+  const inst = (capabilities, extra = {}) => ({ source: 'private', version: '1.0.0', capabilities, ...extra });
+  // 已装列表和详情页没有 category：按能力推，顺序同市场构建的缺省推断（渠道 > 模型 > 连接器 > 工具）
+  assert.equal(P.pluginKindOf(inst(['connector', 'channel', 'workbench', 'declarative'])), 'channel');
+  assert.equal(P.pluginKindOf(inst(['acp_agent', 'quota_source'])), 'agent');
+  assert.equal(P.pluginKindOf(inst(['connector'])), 'connector');
+  assert.equal(P.pluginKindOf(inst(['declarative'])), 'tool');
+  assert.equal(P.pluginKindOf(inst(['quota_source'])), 'tool');
+  // 市场卡片用索引里写的 category，哪怕能力推出来不一样
+  assert.equal(P.pluginKindOf(inst(['declarative'], { category: 'connector' })), 'connector');
+  assert.equal(P.pluginKindOf(inst(['channel'], { category: 'tool' })), 'tool');
+  // 运行环境适配、系统内置扩展先于 category
+  assert.equal(P.pluginKindOf({ source: 'builtin', version: 'bundled', capabilities: ['core_hook', 'environment_adapter'] }), 'environment');
+  assert.equal(P.pluginKindOf({ source: 'builtin', version: 'bundled', capabilities: ['core_hook'] }), 'extension');
+  assert.equal(P.pluginKindOf(inst(['channel'], { version: 'bundled' })), 'extension');
+  assert.equal(P.pluginKindOf(inst(['core_hook'], { category: 'tool' })), 'extension');
+
+  // 六类各有名字；五类有底色且互不相同，系统扩展不上色；底色不用状态的橙、绿
+  const kinds = ['channel', 'connector', 'tool', 'agent', 'environment', 'extension'];
+  assert.deepEqual(Object.keys(P.PLUGIN_KIND_LABEL).sort(), [...kinds].sort());
+  assert.equal(P.PLUGIN_KIND_HUE.extension, null);
+  const hues = kinds.filter((k) => k !== 'extension').map((k) => P.PLUGIN_KIND_HUE[k]);
+  assert.equal(new Set(hues).size, 5);
+  for (const h of hues) assert.match(h, /^#[0-9A-F]{6}$/);
+  for (const bad of ['#C2410C', '#4D7C0F', '#15803D']) assert.ok(!hues.includes(bad), `${bad} 容易和状态色混`);
+});

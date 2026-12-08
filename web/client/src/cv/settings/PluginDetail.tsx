@@ -20,7 +20,6 @@ import {
   KeyRound,
   LogIn,
   LogOut,
-  MessageSquare,
   Plug,
   RefreshCw,
   RotateCcw,
@@ -57,13 +56,16 @@ import {
   formatPluginPublisher,
   formatPluginVersion,
   isConfigDirty,
+  pluginKindOf,
   readConfigPath,
   safeHttpsUrl,
   validateConfigSchema,
   writeConfigPath,
+  type PluginKind,
 } from '../plugins';
 import { sendOp } from '../sendOp';
 import { WorkbenchIcon } from '../WorkbenchIcon';
+import { PluginKindIcon } from './PluginKindIcon';
 import { PluginLogsDrawer } from './PluginLogsDrawer';
 import { ConfirmOffSwitch, PluginModelBindingPicker } from './PluginSettingsControls';
 import { PluginSettingsPage } from './PluginSettingsPage';
@@ -711,6 +713,7 @@ export const PluginDetail: React.FC<{
   const homepageHref: string | null = safeHttpsUrl(detail.meta.homepage);
   const isBuiltin: boolean = detail.meta.runtime_kind === 'builtin';
   const isEnvAdapter: boolean = (detail.meta.capabilities ?? []).includes('environment_adapter');
+  const pluginKind: PluginKind = pluginKindOf(detail.meta);
   const runtimeWord: string = detail.meta.runtime_kind === 'process'
     ? '独立进程'
     : detail.meta.runtime_kind === 'declarative'
@@ -830,9 +833,7 @@ export const PluginDetail: React.FC<{
 
       <header className="plg-det-top">
         <div className="plg-det-top-l">
-          <span className={`plg-ico ${statusMeta.tone}`} aria-hidden="true">
-            {isChannel ? <MessageSquare /> : <Plug />}
-          </span>
+          <PluginKindIcon kind={pluginKind} />
           <div className="plg-det-hdt">
             <div className="plg-det-title-row">
               <h3 className="plg-det-title">{pluginName}</h3>

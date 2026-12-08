@@ -14,7 +14,6 @@ import {
   ChevronRight,
   Download,
   Lock,
-  MessageSquare,
   Plug,
   RefreshCw,
   Search,
@@ -54,6 +53,7 @@ import {
   marketSourceTrustInfo,
   parsePluginsQuery,
   pickPluginCardCaps,
+  pluginKindOf,
   pluginNeedsAttention,
   pluginRowStateHint,
   pluginRowSummary,
@@ -64,6 +64,7 @@ import {
 } from '../plugins';
 import { sendOp } from '../sendOp';
 import { PluginDetail } from './PluginDetail';
+import { PluginKindIcon } from './PluginKindIcon';
 import { PluginPreviewModal } from './PluginModals';
 
 /** 一次性内存集合：安装回执携带 op.next === 'auth' 时自动拉起一次登录弹窗，刷新不重复 */
@@ -358,7 +359,6 @@ export const PluginsTab: React.FC<{
 
   const renderPluginRow = (item: PluginIndexItem, isBuiltin: boolean): React.ReactNode => {
     const st = PLUGIN_STATUS_META[item.status] ?? PLUGIN_STATUS_META.stopped;
-    const isChannel: boolean = item.capabilities.includes('channel');
     const summaryText: string = pluginRowSummary(item);
     const stateHint = pluginRowStateHint(item);
     const specialBadge = isBuiltin ? builtinRowBadge(item) : null;
@@ -372,9 +372,7 @@ export const PluginsTab: React.FC<{
         data-testid={`plugin-row-${item.id}`}
         onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`)}
       >
-        <span className={`plg-ico ${st.tone}`} aria-hidden="true">
-          {isChannel ? <MessageSquare /> : <Plug />}
-        </span>
+        <PluginKindIcon kind={pluginKindOf(item)} />
         <span className="plg-row-body">
           <span className="plg-row-top">
             <span className="plg-row-name">{item.name}</span>
@@ -764,14 +762,11 @@ export const PluginsTab: React.FC<{
                 const inst = installedById.get(item.id);
                 const cardSt = marketCardState(item, inst);
                 const locked: boolean = quarantinedMarketIds.has(item.market_id);
-                const isChannel: boolean = item.capabilities.includes('channel');
                 const cardCaps: string[] = pickPluginCardCaps(item, 2);
                 const publisherLabel: string = formatPluginPublisher(item.publisher, item.source);
                 return (
                   <div key={`${item.market_id}:${item.id}`} className="plg-mkt-row" data-testid={`market-item-${item.id}`}>
-                    <span className="plg-ico" aria-hidden="true">
-                      {isChannel ? <MessageSquare /> : <Plug />}
-                    </span>
+                    <PluginKindIcon kind={pluginKindOf(item)} />
                     <div className="plg-mkt-body">
                       <div className="plg-row-top">
                         <span className="plg-row-name">{item.name}</span>

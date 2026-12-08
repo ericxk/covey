@@ -1861,6 +1861,54 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("'plugin_op'", sync_svc)
 
 
+class PluginKindIconsTest(unittest.TestCase):
+    """U54: 插件中心的市场卡片、已安装列表和详情页头按类别画图标（样张 B 类别浅色底）：消息渠道、连接器、工具与技能、
+    模型与 Agent 四类加环境守护和系统扩展共六类，各一个 lucide 线条图形；底色借话题身份色、避开状态的绿橙红，
+    配比同 T 号柔底彩字，系统扩展保持灰底；图标不再跟着运行状态变色，状态只看状态胶囊。"""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, rel: str) -> str:
+        return (self.WEB_CV / rel).read_text(encoding="utf-8")
+
+    def test_three_places_draw_the_kind_icon(self):
+        tab = self.read("settings/PluginsTab.tsx")
+        detail = self.read("settings/PluginDetail.tsx")
+        self.assertEqual(tab.count("<PluginKindIcon kind={pluginKindOf(item)} />"), 2)  # 已安装行、市场卡片
+        self.assertIn("<PluginKindIcon kind={pluginKind} />", detail)
+        self.assertIn("pluginKindOf(detail.meta)", detail)
+        for src in (tab, detail):
+            self.assertNotIn("plg-ico ${", src)  # 图标块不再拼状态色
+            self.assertNotIn("<MessageSquare />", src)
+
+    def test_six_kinds_glyphs_and_hues(self):
+        icon = self.read("settings/PluginKindIcon.tsx")
+        for kind, glyph in (("channel", "MessagesSquare"), ("connector", "Cable"), ("tool", "Wrench"),
+                            ("agent", "Bot"), ("environment", "Server"), ("extension", "Puzzle")):
+            with self.subTest(kind=kind):
+                self.assertIn(f"  {kind}: {glyph},", icon)
+        logic = self.read("plugins.ts")
+        hues = logic.split("export const PLUGIN_KIND_HUE", 1)[1].split("};", 1)[0]
+        self.assertIn("extension: null", hues)
+        picked = [int(n) for n in re.findall(r"TOPIC_COLORS\[(\d+)\]", hues)]
+        self.assertEqual(len(picked), 5)
+        self.assertEqual(len(set(picked)), 5)
+        self.assertFalse({1, 3, 4} & set(picked), "类别色不能用和状态混淆的橙、黄绿、绿")
+        self.assertIn("environment: '环境守护'", logic)
+        self.assertIn("extension: '系统扩展'", logic)
+
+    def test_soft_tint_css_without_status_tones(self):
+        css = self.read("plugins.css")
+        self.assertIn('.cv .plg-ico[data-kind]:not([data-kind="extension"])', css)
+        self.assertIn("color-mix(in srgb, var(--pc) 20%, transparent)", css)
+        self.assertIn("color-mix(in srgb, var(--pc) 42%, var(--ink))", css)
+        self.assertIn("color-mix(in srgb, var(--pc) 12%, transparent)", css)
+        self.assertIn("color-mix(in srgb, var(--pc) 76%, var(--ink))", css)
+        for tone in ("done", "run", "wait", "fail", "stop"):
+            with self.subTest(tone=tone):
+                self.assertNotIn(f".cv .plg-ico.{tone}", css)
+
+
 class WorkbenchAppsChatTest(unittest.TestCase):
     """U53: 样张 A 工作台多 App 壳层与通用 im_chat 客户端规范与红线。"""
 
@@ -1982,7 +2030,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
-         "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest"}
+         "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
+         "U54": "PluginKindIconsTest"}
 
 
 def decisions() -> list:

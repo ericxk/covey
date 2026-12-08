@@ -7,6 +7,7 @@ import type {
   ModelCatalogHarness,
   PluginAuthState,
   PluginCatalogItem,
+  PluginCategory,
   PluginConfigFieldSchema,
   PluginConfigSchema,
   PluginIndexData,
@@ -21,6 +22,7 @@ import type {
   SettingsTab,
 } from '@shared/api.interface';
 import { PLUGIN_ID_RE } from '@shared/api.interface';
+import { TOPIC_COLORS } from './look.gen';
 import { canDo } from './webOps';
 
 export const PLUGINS_TAB: SettingsTab = { key: 'plugins', label: '插件' };
@@ -83,6 +85,45 @@ export const PLUGIN_CATEGORY_LABEL: Readonly<Record<string, string>> = {
   tool: '工具与技能',
   agent: '模型与 Agent',
 };
+
+/** 插件中心的图标类别：市场索引的四类，加上不走 category 的环境守护（运行环境适配）和系统内置扩展 */
+export type PluginKind = PluginCategory | 'environment' | 'extension';
+
+export const PLUGIN_KIND_LABEL: Readonly<Record<PluginKind, string>> = {
+  channel: '消息渠道',
+  connector: '连接器',
+  tool: '工具与技能',
+  agent: '模型与 Agent',
+  environment: '环境守护',
+  extension: '系统扩展',
+};
+
+/** 类别图标的底色，借话题身份色（只分清是哪类，不说状态），避开状态用的绿、橙、红；系统扩展不上色 */
+export const PLUGIN_KIND_HUE: Readonly<Record<PluginKind, string | null>> = {
+  channel: TOPIC_COLORS[6],
+  connector: TOPIC_COLORS[5],
+  tool: TOPIC_COLORS[10],
+  agent: TOPIC_COLORS[9],
+  environment: TOPIC_COLORS[11],
+  extension: null,
+};
+
+/**
+ * 插件属于哪一类（决定图标）。市场卡片用索引里的 category；已装列表和详情页没有这个字段，按能力推，
+ * 顺序同市场构建时的缺省推断：渠道 > 模型 > 连接器 > 工具。运行环境适配和系统内置扩展先于 category 判断。
+ */
+export function pluginKindOf(
+  item: Pick<PluginIndexItem, 'source' | 'version' | 'capabilities'> & { category?: PluginCategory },
+): PluginKind {
+  const caps: readonly string[] = item.capabilities ?? [];
+  if (caps.includes('environment_adapter')) return 'environment';
+  if (isBuiltinExtension(item)) return 'extension';
+  if (item.category && item.category in PLUGIN_CATEGORY_LABEL) return item.category;
+  if (caps.includes('channel')) return 'channel';
+  if (caps.includes('acp_agent')) return 'agent';
+  if (caps.includes('connector')) return 'connector';
+  return 'tool';
+}
 
 /** 市场卡片底栏能力标签优先级（排除 core_hook 系统扩展，只挑用户最关心的核心能力） */
 const CARD_CAP_PRIORITY: readonly string[] = [
