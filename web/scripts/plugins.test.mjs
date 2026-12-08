@@ -227,21 +227,24 @@ test('版本格式化、预留能力/分类与市场筛选契约', () => {
   assert.equal(P.formatPluginVersion('dev'), 'dev');
   assert.equal(P.formatPluginVersion(''), '');
 
-  assert.equal(P.PLUGIN_CAP_LABEL.acp_agent, 'Agent 后端');
-  assert.equal(P.PLUGIN_CAP_LABEL.quota_source, '额度数据源');
+  assert.equal(P.PLUGIN_CAP_LABEL.declarative, '对话工具');
+  assert.equal(P.PLUGIN_CAP_LABEL.core_hook, '系统扩展');
+  assert.equal(P.PLUGIN_CAP_LABEL.environment_adapter, '环境守护');
+  assert.equal(P.PLUGIN_CAP_LABEL.acp_agent, '模型后端');
+  assert.equal(P.PLUGIN_CAP_LABEL.quota_source, '额度查看');
   assert.equal(P.PLUGIN_CATEGORY_LABEL.tool, '工具与技能');
-  assert.equal(P.PLUGIN_CATEGORY_LABEL.agent, 'Agent 后端');
+  assert.equal(P.PLUGIN_CATEGORY_LABEL.agent, '模型与 Agent');
 
   const catalogItems = [
     {
       id: 'demo-tool',
-      name: '声明式技能包',
+      name: '外呼小助手',
       summary: '本地工具',
       version: '1.0.0',
       source: 'private',
       market_id: 'team',
       market_name: '私有源',
-      publisher: 'Demo',
+      publisher: 'Covey Internal',
       category: 'tool',
       capabilities: ['declarative'],
     },
@@ -272,8 +275,10 @@ test('版本格式化、预留能力/分类与市场筛选契约', () => {
   ];
   assert.deepEqual(P.filterMarketItems(catalogItems, { cat: 'tool' }).map((x) => x.id), ['demo-tool']);
   assert.deepEqual(P.filterMarketItems(catalogItems, { cat: 'agent' }).map((x) => x.id), ['demo-agent']);
-  assert.deepEqual(P.filterMarketItems(catalogItems, { q: '额度数据源' }).map((x) => x.id), ['demo-agent']);
+  assert.deepEqual(P.filterMarketItems(catalogItems, { q: '额度查看' }).map((x) => x.id), ['demo-agent']);
   assert.deepEqual(P.filterMarketItems(catalogItems, { q: '工具与技能' }).map((x) => x.id), ['demo-tool']);
+  assert.deepEqual(P.filterMarketItems(catalogItems, { q: '公司内部' }).map((x) => x.id), ['demo-tool']);
+  assert.deepEqual(P.filterMarketItems(catalogItems, { q: 'Covey 官方' }).map((x) => x.id), ['demo-chat']);
 });
 
 test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分类、opTrack 免回推与多源 inbox_source 泛化', () => {
@@ -469,5 +474,212 @@ test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分
   assert.ok(q1.startsWith('【团队 · 研发讨论】林屿：'));
   const q2 = P.formatInboxQuote({ chat_name: '研发讨论', sender: '林屿', snippet: '请确认发布时间' });
   assert.ok(q2.startsWith('【消息线索 · 研发讨论】林屿：'));
-  assert.equal(P.PLUGIN_CAP_LABEL.environment_adapter, '运行环境适配');
+  assert.equal(P.PLUGIN_CAP_LABEL.environment_adapter, '环境守护');
+});
+
+test('插件中心筛选栏区分、双段已安装、副标题优先展示简介与商店去黑话逻辑', () => {
+  // 1) 筛选栏来源选项与分段/紧凑下拉切换（桌面 <=3 来源用分段，>3 来源切紧凑下拉，手机始终紧凑下拉）
+  const oneMkt = [{ id: 'official', name: 'Covey 官方目录', kind: 'official', signature: 'verified', quarantined: false, count: 1, synced_at: 100 }];
+  assert.deepEqual(P.buildMarketSourceOptions(oneMkt), []);
+
+  const twoMkts = [
+    ...oneMkt,
+    { id: 'company', name: '公司私有目录', kind: 'private', signature: 'unsigned', quarantined: false, count: 5, synced_at: 100 },
+  ];
+  assert.deepEqual(P.buildMarketSourceOptions(twoMkts).map((o) => [o.value, o.label]), [
+    ['all', '全部'],
+    ['official', '官方开源'],
+    ['private', '公司私有'],
+  ]);
+  assert.equal(P.shouldUseSourceSelect(twoMkts, true), false);
+  assert.equal(P.shouldUseSourceSelect(twoMkts, false), true);
+  assert.equal(P.resolveMarketSourceValue('company', twoMkts, P.buildMarketSourceOptions(twoMkts)), 'private');
+
+  const threeMkts = [
+    ...twoMkts,
+    { id: 'team-a', name: '团队目录', kind: 'private', signature: 'unsigned', quarantined: false, count: 2, synced_at: 100 },
+  ];
+  assert.equal(P.shouldUseSourceSelect(threeMkts, true), false);
+  assert.equal(P.resolveMarketSourceValue('official', threeMkts, P.buildMarketSourceOptions(threeMkts)), 'official');
+
+  const fourMkts = [
+    ...threeMkts,
+    { id: 'team-b', name: '实验目录', kind: 'private', signature: 'unsigned', quarantined: false, count: 1, synced_at: 100 },
+  ];
+  assert.equal(P.shouldUseSourceSelect(fourMkts, true), true);
+  assert.equal(P.shouldUseSourceSelect(fourMkts, false), true);
+
+  // 2) 「已安装」拆成「已安装插件」与「系统内置扩展」，副标题永不被 status_note 吞掉，内置扩展去三连标最多 1 个有效标
+  const mixedItems = [
+    {
+      id: 'ext_env',
+      name: '开发机开机自启与保活',
+      summary: '容器重启后自动拉起 Covey 并后台保活。',
+      version: 'bundled',
+      source: 'builtin',
+      capabilities: ['core_hook', 'environment_adapter'],
+      enabled: true,
+      status: 'running',
+      status_note: '运行环境适配（随当前运行环境托管）',
+      auth_state: 'none',
+      attention: false,
+      updated_at: 1,
+    },
+    {
+      id: 'ext_legacy',
+      name: '旧版过渡模块',
+      summary: '旧版兼容扩展，迁完新版后可停用。',
+      version: 'bundled',
+      source: 'builtin',
+      capabilities: ['core_hook'],
+      enabled: true,
+      status: 'running',
+      status_note: '随系统版本加载',
+      auth_state: 'none',
+      attention: false,
+      updated_at: 2,
+    },
+    {
+      id: 'ext_plain',
+      name: '外部服务监控',
+      summary: '按配置定时检查外部服务是否在线。',
+      version: 'bundled',
+      source: 'builtin',
+      capabilities: ['core_hook'],
+      enabled: false,
+      status: 'disabled',
+      status_note: '已停用（切换后需平滑重启生效）',
+      auth_state: 'none',
+      attention: false,
+      updated_at: 3,
+    },
+    {
+      id: 'ext_personal',
+      name: '个人专属中继网关',
+      summary: '仅按需开启的个人专属网关适配。',
+      version: 'bundled',
+      source: 'builtin',
+      capabilities: ['core_hook'],
+      enabled: true,
+      status: 'running',
+      status_note: '随系统版本加载',
+      auth_state: 'none',
+      attention: false,
+      updated_at: 4,
+    },
+    {
+      id: 'demo-chat',
+      name: '微信 1v1 机器人',
+      summary: '在个人微信里直接和 Covey 聊天。',
+      version: '1.1.0',
+      source: 'official',
+      capabilities: ['channel', 'connector'],
+      enabled: true,
+      status: 'running',
+      status_note: '在线',
+      auth_state: 'signed_in',
+      auth_account: '演示账号',
+      attention: false,
+      updated_at: 5,
+    },
+  ];
+  const split = P.splitInstalledPlugins(mixedItems);
+  assert.deepEqual(split.installed.map((x) => x.id), ['demo-chat']);
+  assert.equal(split.builtin.length, 4);
+  assert.equal(P.pluginRowSummary(mixedItems[1]), '旧版兼容扩展，迁完新版后可停用。');
+  assert.equal(P.pluginRowStateHint(mixedItems[1]), null, '样板句「随系统版本加载」不重复显示');
+  assert.equal(P.pluginRowStateHint(mixedItems[2]), null, '默认停用样板句不制造假重启提示');
+  assert.equal(
+    P.pluginRowStateHint({
+      status: 'running',
+      status_note: '纯声明式技能包（零常驻进程）',
+      auth_account: '',
+      summary: '在对话里调用外呼工具。',
+    }),
+    null,
+    '声明式技能包后端样板黑话不展示在行底',
+  );
+  assert.equal(
+    P.pluginRowStateHint({
+      status: 'stopped',
+      status_note: '要用时自动启动',
+      auth_account: '',
+      summary: '按需启动的工具。',
+    }),
+    null,
+    '按需就绪默认副文案不重复在行底露出',
+  );
+  assert.deepEqual(P.pluginRowStateHint(mixedItems[4]), { text: '已登录：演示账号', tone: 'stop' });
+
+  assert.deepEqual(P.builtinRowBadge(mixedItems[0]), { label: '不可停用', tone: 'neutral' });
+  assert.deepEqual(P.builtinRowBadge(mixedItems[1]), { label: '过渡旧版', tone: 'wait' });
+  assert.equal(P.builtinRowBadge(mixedItems[2]), null, '普通内置扩展零冗余标签');
+  assert.deepEqual(P.builtinRowBadge(mixedItems[3]), { label: '个人专属', tone: 'neutral' });
+  assert.equal(P.pluginsHomeSummary({ v: 81, attention_count: 0, global_auto_upgrade: true, items: mixedItems.slice(0, 4), markets: [], active_ops: [], rev: 'r1' }), '内置 4 个扩展');
+  assert.equal(P.pluginsHomeSummary({ v: 81, attention_count: 0, global_auto_upgrade: true, items: mixedItems, markets: [], active_ops: [], rev: 'r2' }), '已装 1 个');
+
+  // 3) 商店卡片能力标签最多 2 个、connector 无 inbox 不乱贴收件箱、发布方中文映射、顶栏无虚假已验签
+  assert.deepEqual(P.pickPluginCardCaps({ capabilities: ['channel', 'connector'] }, 2), ['消息渠道']);
+  assert.deepEqual(P.pickPluginCardCaps({ capabilities: ['channel', 'connector', 'workbench', 'declarative'], has_inbox: true }, 2), ['消息渠道', '工作台应用']);
+  assert.deepEqual(P.pickPluginCardCaps({ capabilities: ['connector'], has_inbox: true }, 2), ['收件箱']);
+  assert.deepEqual(P.pickPluginCardCaps({ capabilities: ['connector'] }, 2), ['连接器']);
+  assert.deepEqual(P.pickPluginCardCaps({ capabilities: ['core_hook', 'acp_agent', 'quota_source'] }, 2), ['模型后端', '额度查看']);
+
+  assert.equal(P.formatPluginPublisher('Covey Internal', 'private'), '公司内部');
+  assert.equal(P.formatPluginPublisher('Covey', 'official'), 'Covey 官方');
+  assert.equal(P.formatPluginPublisher('', 'private'), '公司内部');
+  assert.equal(P.formatPluginPublisher('第三方团队', 'private'), '第三方团队');
+
+  assert.deepEqual(P.marketSourceTrustInfo(twoMkts[0]), { label: '哈希校验', icon: 'shield' });
+  assert.deepEqual(P.marketSourceTrustInfo(twoMkts[1]), { label: '随版内置', icon: 'store' });
+  assert.deepEqual(
+    P.marketSourceTrustInfo({ ...twoMkts[0], signature: 'invalid', quarantined: true }),
+    { label: '校验未通过', icon: 'lock' },
+  );
+
+  // 4) 空缓存自动同步与准确空态提示
+  assert.equal(
+    P.shouldAutoSyncEmptyMarket({
+      supported: true,
+      offline: false,
+      view: 'market',
+      catalogLoaded: true,
+      catalogItemCount: 0,
+      hasFilter: false,
+      alreadyAttempted: false,
+      busy: false,
+    }),
+    true,
+  );
+  assert.equal(
+    P.shouldAutoSyncEmptyMarket({
+      supported: true,
+      offline: false,
+      view: 'market',
+      catalogLoaded: true,
+      catalogItemCount: 0,
+      hasFilter: true,
+      alreadyAttempted: false,
+      busy: false,
+    }),
+    false,
+    '带筛选条件查无结果时不误触发 market_sync',
+  );
+  assert.equal(
+    P.shouldAutoSyncEmptyMarket({
+      supported: true,
+      offline: false,
+      view: 'market',
+      catalogLoaded: true,
+      catalogItemCount: 0,
+      hasFilter: false,
+      alreadyAttempted: true,
+      busy: false,
+    }),
+    false,
+    '同一会话只自动同步一次防止死循环',
+  );
+  assert.equal(P.marketEmptyState({ totalCount: 0, hasFilter: false, syncing: true, offline: false }).kind, 'syncing');
+  assert.equal(P.marketEmptyState({ totalCount: 0, hasFilter: false, syncing: false, offline: false }).kind, 'unsynced');
+  assert.equal(P.marketEmptyState({ totalCount: 4, hasFilter: true, syncing: false, offline: false }).kind, 'no_match');
 });

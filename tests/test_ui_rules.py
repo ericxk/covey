@@ -1762,6 +1762,52 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("max-width: 760px", css)
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
 
+    def test_filters_dual_sections_plain_words_and_auto_sync(self):
+        tab = self.read("settings/PluginsTab.tsx")
+        logic = self.read("plugins.ts")
+        css = self.read("plugins.css")
+        tags = self.read("tags.css")
+
+        # 单行筛选栏：来源分段/紧凑下拉 + 1px×16px 竖分隔线 + HScroll 单行分类胶囊（唯一蓝色焦点）
+        for marker in (
+            'data-testid="plugins-market-filters"',
+            'data-testid="market-source-seg"',
+            'data-testid="market-source-select"',
+            'className="plg-filter-sep"',
+            '<HScroll className="plg-cat-scroll"',
+        ):
+            self.assertIn(marker, tab)
+        self.assertIn("height: 16px", css)
+        self.assertIn(".plg-seg-btn", tags)
+        self.assertIn(".plg-filter-btn", tags)
+        self.assertIn("MARKET_SOURCE_SEG_MAX_MARKETS = 3", logic)
+        self.assertIn("agent: '模型与 Agent'", logic)
+        self.assertNotIn("Agent 后端", logic)
+
+        # 「已安装」拆两段、副标题优先展示 summary、删掉重复三连标
+        for marker in (
+            'data-testid="plugins-installed-section"',
+            'data-testid="plugins-builtin-section"',
+            "已安装插件",
+            "系统内置扩展",
+            "pluginRowSummary(",
+            "builtinRowBadge(",
+        ):
+            self.assertIn(marker, tab)
+        self.assertNotIn("item.status_note\n                    ||", tab)
+
+        # 商店卡片去黑话、单卡最多 2 个核心标签、发布方中文映射、不写死虚假已验签、空缓存自动同步
+        cap_block = logic.split("export const PLUGIN_CAP_LABEL", 1)[1].split("};", 1)[0]
+        for word in ("对话工具", "系统扩展", "环境守护", "额度查看", "模型后端"):
+            self.assertIn(word, cap_block)
+        for jargon in ("声明式能力", "核心钩子", "运行环境适配", "额度数据源"):
+            self.assertNotIn(jargon, cap_block)
+        self.assertIn("pickPluginCardCaps(item, 2)", tab)
+        self.assertIn("formatPluginPublisher(", tab)
+        self.assertNotIn("· 已验签", tab)
+        self.assertIn("shouldAutoSyncEmptyMarket(", tab)
+        self.assertIn("marketEmptyState(", tab)
+
     def test_five_sections_modals_logs_and_readonly_inbox(self):
         detail = self.read("settings/PluginDetail.tsx")
         for sec in ("enabled", "config", "info", "updates", "danger"):

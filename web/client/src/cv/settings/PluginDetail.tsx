@@ -51,6 +51,7 @@ import {
   clearedSecretsForChanges,
   cloneConfigValues,
   compactPluginSourceNote,
+  formatPluginPublisher,
   formatPluginVersion,
   isConfigDirty,
   readConfigPath,
@@ -675,10 +676,10 @@ export const PluginDetail: React.FC<{
   const runtimeWord: string = detail.meta.runtime_kind === 'process'
     ? '独立进程'
     : detail.meta.runtime_kind === 'declarative'
-      ? '声明式能力'
+      ? '对话工具'
       : isEnvAdapter
-        ? '运行环境适配'
-        : '内置模块';
+        ? '环境守护'
+        : '系统内置扩展';
   const versionText: string = formatPluginVersion(detail.meta.version);
   const hasSchemaFields: boolean = schemaSections.flat.length > 0 || schemaSections.groups.length > 0;
   const hasInboxCard: boolean = Boolean(
@@ -716,11 +717,11 @@ export const PluginDetail: React.FC<{
         ? '已停用；开启后需平滑重启生效。'
         : '已停用，配置与密钥保留在本地；需要时再打开即可。';
   const boundaryNote: string = isEnvAdapter
-    ? '运行边界：运行环境适配模块随当前运行环境托管与加载，提供宿主环境检测与服务保活能力；为避免误关导致服务断连，不支持在网页在线停用。'
+    ? '运行边界：该环境守护模块随当前运行环境托管与加载，负责服务自启与保活；为避免误关导致服务断连，不支持在网页在线停用。'
     : detail.meta.runtime_kind === 'builtin'
-      ? '运行边界：该模块随 Covey 主服务同进程加载（非独立子进程隔离），配置与凭据沿用本机部署环境或数据目录，升级与回滚跟随系统版本。'
+      ? '运行边界：该扩展随 Covey 主服务一起加载，配置与凭据沿用本机部署环境或数据目录，升级与回滚跟随系统版本。'
       : detail.meta.runtime_kind === 'declarative'
-        ? '运行边界：纯声明式技能/配置包，不常驻后台进程；仅按需向对话注入技能说明或受限本地工具。'
+        ? '运行边界：按需生效的轻量对话工具，不常驻后台进程；仅在对话需要时提供工具说明或受限本地能力。'
         : `安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。${
           detail.meta.unofficial_protocol && detail.meta.risk_summary ? ` ${detail.meta.risk_summary}` : ''
         }`;
@@ -1083,7 +1084,7 @@ export const PluginDetail: React.FC<{
             <div className="plg-info-row">
               <span className="plg-info-k">来源与发布者</span>
               <span className="plg-info-v">
-                {compactPluginSourceNote(detail.meta.source, detail.meta.market_name)} · {detail.meta.publisher}
+                {compactPluginSourceNote(detail.meta.source, detail.meta.market_name)} · {formatPluginPublisher(detail.meta.publisher, detail.meta.source)}
               </span>
             </div>
             <div className="plg-info-row">

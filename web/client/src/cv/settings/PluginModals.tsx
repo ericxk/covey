@@ -42,6 +42,7 @@ import { toast } from 'sonner';
 import {
   PLUGIN_STEP_LABEL,
   exportQrPngDataUrl,
+  formatPluginPublisher,
   formatPluginVersion,
   qrPathFromRows,
   safeHttpsUrl,
@@ -270,7 +271,7 @@ export const PluginPreviewModal: React.FC<{
           <div>
             <h3>{mode === 'upgrade' ? `确认升级 · ${pluginName}` : `确认安装 · ${pluginName}`}</h3>
             <p>
-              {[versionLine, preview?.source_name, preview?.publisher].filter(Boolean).join(' · ') || '安装前先核对哈希与权限'}
+              {[versionLine, preview?.source_name, preview?.publisher ? formatPluginPublisher(preview.publisher) : ''].filter(Boolean).join(' · ') || '安装前先核对哈希与权限'}
             </p>
           </div>
           <button type="button" className="plg-ico-close" aria-label="关闭弹窗" onClick={cancelAndClose}>
@@ -364,7 +365,7 @@ export const PluginPreviewModal: React.FC<{
                   {preview.runtime_kind === 'declarative' ? <Info aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
                   <span>
                     {preview.runtime_kind === 'declarative'
-                      ? '运行边界：纯声明式技能/配置包，不常驻后台进程；仅按需向对话注入技能说明或受限本地工具。'
+                      ? '运行边界：按需生效的轻量对话工具，不常驻后台进程；仅在对话需要时提供工具说明或受限本地能力。'
                       : '安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。'}
                   </span>
                 </div>

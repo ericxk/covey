@@ -10,6 +10,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  ChevronDown,
   ChevronRight,
   Download,
   Lock,
@@ -30,23 +31,36 @@ import type {
   PluginMarketSourceMeta,
   SettingsAbout,
 } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { toast } from 'sonner';
 import { shortWhen } from '../format';
+import { HScroll } from '../m/HScroll';
 import {
-  PLUGIN_CAP_LABEL,
+  PLUGIN_CATEGORY_LABEL,
   PLUGIN_SOURCE_LABEL,
   PLUGIN_STATUS_META,
   PLUGINS_TAB,
   PLUGINS_TO,
+  buildMarketSourceOptions,
+  builtinRowBadge,
   filterMarketItems,
+  formatPluginPublisher,
   formatPluginVersion,
   isValidPluginId,
   marketCardState,
+  marketEmptyState,
   marketSourceBanner,
+  marketSourceTrustInfo,
   parsePluginsQuery,
-  pluginsAttentionCount,
-  sortInstalledPlugins,
+  pickPluginCardCaps,
+  pluginNeedsAttention,
+  pluginRowStateHint,
+  pluginRowSummary,
+  resolveMarketSourceValue,
+  shouldAutoSyncEmptyMarket,
+  shouldUseSourceSelect,
+  splitInstalledPlugins,
 } from '../plugins';
 import { sendOp } from '../sendOp';
 import { PluginDetail } from './PluginDetail';
@@ -70,6 +84,7 @@ export const PluginsTab: React.FC<{
 }> = ({ supported, sub, index, indexLoading, indexError, about, onRetryIndex }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
+  const isDesktop: boolean = useIsDesktop();
   const [sp, setSp] = useSearchParams();
   const qState = useMemo(() => parsePluginsQuery(sp), [sp]);
 
@@ -93,6 +108,7 @@ export const PluginsTab: React.FC<{
   } | null>(null);
 
   const searchTimerRef = useRef<number>(0);
+  const autoSyncAttemptedRef = useRef<boolean>(false);
 
   // 搜索词 250ms 防抖同步到 URL
   useEffect(() => {
@@ -155,13 +171,17 @@ export const PluginsTab: React.FC<{
     void fetchCatalog(false);
   }, [supported, sub, qState.view, fetchCatalog]);
 
-  const installedItems: PluginIndexItem[] = useMemo(
-    () => sortInstalledPlugins(index?.items ?? []),
+  const { installed: installedPlugins, builtin: builtinExtensions } = useMemo(
+    () => splitInstalledPlugins(index?.items ?? []),
     [index?.items],
   );
+  const allInstalledItems: PluginIndexItem[] = useMemo(
+    () => [...installedPlugins, ...builtinExtensions],
+    [installedPlugins, builtinExtensions],
+  );
   const installedById = useMemo(
-    () => new Map<string, PluginIndexItem>(installedItems.map((it: PluginIndexItem) => [it.id, it])),
-    [installedItems],
+    () => new Map<string, PluginIndexItem>(allInstalledItems.map((it: PluginIndexItem) => [it.id, it])),
+    [allInstalledItems],
   );
   const activeOpByPlugin = useMemo(() => {
     const m = new Map<string, PluginActiveOp>();
@@ -173,6 +193,15 @@ export const PluginsTab: React.FC<{
     () => (catalog?.markets?.length ? catalog.markets : index?.markets ?? []),
     [catalog?.markets, index?.markets],
   );
+  const sourceOptions = useMemo(() => buildMarketSourceOptions(markets), [markets]);
+  const useSourceSelect: boolean = shouldUseSourceSelect(markets, isDesktop);
+  const activeSource: string = useMemo(
+    () => resolveMarketSourceValue(qState.source, markets, sourceOptions),
+    [qState.source, markets, sourceOptions],
+  );
+  const effectiveSource: string = sourceOptions.length > 0 ? activeSource : 'all';
+  const hasMarketFilter: boolean = effectiveSource !== 'all' || qState.cat !== 'all' || Boolean(debouncedQ.trim());
+
   const quarantinedMarketIds = useMemo(
     () => new Set<string>(
       markets
@@ -182,9 +211,54 @@ export const PluginsTab: React.FC<{
     [markets],
   );
   const filteredMarket: PluginCatalogItem[] = useMemo(
-    () => filterMarketItems(catalog?.items ?? [], { source: qState.source, cat: qState.cat, q: debouncedQ }),
-    [catalog?.items, qState.source, qState.cat, debouncedQ],
+    () => filterMarketItems(catalog?.items ?? [], { source: effectiveSource, cat: qState.cat, q: debouncedQ }),
+    [catalog?.items, effectiveSource, qState.cat, debouncedQ],
   );
+
+  const offline: boolean = indexError && Boolean(index);
+
+  const onSyncMarket = useCallback(async (marketId?: string, opts?: { silent?: boolean }): Promise<void> => {
+    if (syncMarketBusy || offline) return;
+    setSyncMarketBusy(true);
+    try {
+      const res = await sendOp(
+        { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'market_sync', ...(marketId ? { market_id: marketId } : {}) } },
+        qc,
+        undefined,
+        undefined,
+        25_000,
+      );
+      if (res.phase !== 'done') {
+        if (!opts?.silent) toast.error(res.message || '刷新市场源没成功');
+        return;
+      }
+      catalogCache = null;
+      await fetchCatalog(true);
+      if (!opts?.silent) toast.success('已刷新市场索引');
+    } finally {
+      setSyncMarketBusy(false);
+    }
+  }, [syncMarketBusy, offline, qc, fetchCatalog]);
+
+  // 空缓存且无筛选进入商店时自动同步一次市场目录，避免首屏误报“没有找到匹配的插件”
+  useEffect(() => {
+    if (
+      !shouldAutoSyncEmptyMarket({
+        supported: supported && !sub,
+        offline,
+        view: qState.view,
+        catalogLoaded: catalog !== null && !catalogLoading && !catalogErr,
+        catalogItemCount: catalog?.items?.length ?? 0,
+        hasFilter: hasMarketFilter,
+        alreadyAttempted: autoSyncAttemptedRef.current,
+        busy: syncMarketBusy,
+      })
+    ) {
+      return;
+    }
+    autoSyncAttemptedRef.current = true;
+    void onSyncMarket(undefined, { silent: true });
+  }, [supported, sub, offline, qState.view, catalog, catalogLoading, catalogErr, hasMarketFilter, syncMarketBusy, onSyncMarket]);
 
   // 旧 Bridge 兼容态：不发任何 plugin_op / /api/plugins/* 请求，零红字报错
   if (!supported) {
@@ -255,9 +329,11 @@ export const PluginsTab: React.FC<{
     );
   }
 
-  const offline: boolean = indexError && Boolean(index);
-  const runningCount: number = installedItems.filter((it: PluginIndexItem) => it.status === 'running' || it.status === 'stopped').length;
-  const attnCount: number = pluginsAttentionCount(index);
+  const runningInstalledCount: number = installedPlugins.filter(
+    (it: PluginIndexItem) => it.status === 'running' || it.status === 'stopped',
+  ).length;
+  const installedAttnCount: number = installedPlugins.filter(pluginNeedsAttention).length;
+  const builtinAttnCount: number = builtinExtensions.filter(pluginNeedsAttention).length;
 
   const onCheckAllUpdates = async (): Promise<void> => {
     if (checkUpBusy || offline) return;
@@ -271,32 +347,88 @@ export const PluginsTab: React.FC<{
     toast.success(res.message || '已检查全部插件更新');
   };
 
-  const onSyncMarket = async (marketId?: string): Promise<void> => {
-    if (syncMarketBusy || offline) return;
-    setSyncMarketBusy(true);
-    const res = await sendOp(
-      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'market_sync', ...(marketId ? { market_id: marketId } : {}) } },
-      qc,
-      undefined,
-      undefined,
-      25_000,
-    );
-    setSyncMarketBusy(false);
-    if (res.phase !== 'done') {
-      toast.error(res.message || '刷新市场源没成功');
-      return;
-    }
-    catalogCache = null;
-    await fetchCatalog(true);
-    toast.success('已刷新市场索引');
-  };
-
   const onInstallCommittedDone = ({ pluginId, openAuth }: { pluginId: string; openAuth: boolean }): void => {
     setPreviewReq(null);
     catalogCache = null;
     if (openAuth) pendingAuthIds.add(pluginId);
     void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`);
   };
+
+  const renderPluginRow = (item: PluginIndexItem, isBuiltin: boolean): React.ReactNode => {
+    const st = PLUGIN_STATUS_META[item.status] ?? PLUGIN_STATUS_META.stopped;
+    const isChannel: boolean = item.capabilities.includes('channel');
+    const summaryText: string = pluginRowSummary(item);
+    const stateHint = pluginRowStateHint(item);
+    const specialBadge = isBuiltin ? builtinRowBadge(item) : null;
+    const cardCaps: string[] = isBuiltin ? [] : pickPluginCardCaps(item, 2);
+
+    return (
+      <button
+        key={item.id}
+        type="button"
+        className="plg-row"
+        data-testid={`plugin-row-${item.id}`}
+        onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`)}
+      >
+        <span className={`plg-ico ${st.tone}`} aria-hidden="true">
+          {isChannel ? <MessageSquare /> : <Plug />}
+        </span>
+        <span className="plg-row-body">
+          <span className="plg-row-top">
+            <span className="plg-row-name">{item.name}</span>
+            {!isBuiltin ? (
+              <>
+                <span className="plg-row-ver mono">{formatPluginVersion(item.version)}</span>
+                <span className="plg-chip short">{PLUGIN_SOURCE_LABEL[item.source] ?? item.source}</span>
+                {cardCaps.map((capLabel: string) => (
+                  <span key={capLabel} className="plg-chip short">{capLabel}</span>
+                ))}
+                {item.unofficial ? <span className="plg-chip short risk">非官方协议</span> : null}
+              </>
+            ) : specialBadge ? (
+              <span className={`plg-chip short${specialBadge.tone === 'wait' ? ' risk' : ''}`}>
+                {specialBadge.label}
+              </span>
+            ) : null}
+          </span>
+          {summaryText ? <span className="plg-row-desc">{summaryText}</span> : null}
+          {stateHint ? (
+            <span className={`plg-row-hint ${stateHint.tone}`} data-testid={`plugin-row-hint-${item.id}`}>
+              {stateHint.text}
+            </span>
+          ) : null}
+        </span>
+        <span className="plg-row-right">
+          {item.upgradable_to ? (
+            <span className="plg-chip short accent">有新版 {formatPluginVersion(item.upgradable_to)}</span>
+          ) : null}
+          <span className={`plg-pill short ${st.tone}`}>
+            <i className="plg-pill-dot" aria-hidden="true" />
+            <span>{st.label}</span>
+          </span>
+          <ChevronRight className="plg-row-go" aria-hidden="true" />
+        </span>
+      </button>
+    );
+  };
+
+  const pendingAutoSync: boolean = shouldAutoSyncEmptyMarket({
+    supported: supported && !sub,
+    offline,
+    view: qState.view,
+    catalogLoaded: catalog !== null && !catalogLoading && !catalogErr,
+    catalogItemCount: catalog?.items?.length ?? 0,
+    hasFilter: hasMarketFilter,
+    alreadyAttempted: autoSyncAttemptedRef.current,
+    busy: syncMarketBusy,
+  });
+
+  const emptyInfo = marketEmptyState({
+    totalCount: catalog?.items?.length ?? 0,
+    hasFilter: hasMarketFilter,
+    syncing: syncMarketBusy || pendingAutoSync || catalogLoading,
+    offline,
+  });
 
   return (
     <div className="plg-root" data-testid="plugins-page">
@@ -311,7 +443,7 @@ export const PluginsTab: React.FC<{
             data-testid="plugins-tab-installed"
             onClick={() => updateQuery({ view: null, source: null, cat: null, q: null })}
           >
-            已安装{installedItems.length ? ` (${installedItems.length})` : ''}
+            已安装{installedPlugins.length ? ` (${installedPlugins.length})` : ''}
           </button>
           <button
             type="button"
@@ -344,7 +476,7 @@ export const PluginsTab: React.FC<{
                 <div className="st-skel-row" />
               </div>
             </div>
-          ) : !installedItems.length ? (
+          ) : !installedPlugins.length && !builtinExtensions.length ? (
             <div className="plg-empty-card" data-testid="plugins-empty-state">
               <span className="plg-ico" aria-hidden="true"><Store /></span>
               <h3>还没有安装插件</h3>
@@ -354,72 +486,80 @@ export const PluginsTab: React.FC<{
                 className="btn pri"
                 onClick={() => updateQuery({ view: 'market' })}
               >
-                逛逛插件市场
+                去插件市场逛逛
               </button>
             </div>
           ) : (
             <>
-              <div className="plg-summary-bar">
-                <span className="plg-summary-txt">
-                  已装 {installedItems.length} 个 · {runningCount} 个可用
-                  {attnCount > 0 ? ` · ${attnCount} 个待处理` : ''}
-                </span>
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={checkUpBusy || offline}
-                  onClick={() => void onCheckAllUpdates()}
-                >
-                  <RefreshCw className={checkUpBusy ? 'plg-spin' : undefined} aria-hidden="true" />
-                  <span>{checkUpBusy ? '检查中…' : '检查更新'}</span>
-                </button>
-              </div>
-
-              <div className="st-list st-card" data-testid="plugins-installed-list">
-                {installedItems.map((item: PluginIndexItem) => {
-                  const st = PLUGIN_STATUS_META[item.status] ?? PLUGIN_STATUS_META.stopped;
-                  const isChannel: boolean = item.capabilities.includes('channel');
-                  const subLine: string = item.status_note
-                    || (item.auth_account ? `已登录：${item.auth_account}` : '')
-                    || st.sub
-                    || item.summary;
-                  return (
+              <section className="plg-sec" data-testid="plugins-installed-section">
+                <div className="plg-sec-head">
+                  <div className="plg-sec-title-wrap">
+                    <h3 className="plg-sec-title">
+                      已安装插件{installedPlugins.length ? ` (${installedPlugins.length})` : ''}
+                    </h3>
+                    {installedPlugins.length ? (
+                      <span className="plg-summary-txt">
+                        {runningInstalledCount} 个可用
+                        {installedAttnCount > 0 ? ` · ${installedAttnCount} 个待处理` : ''}
+                      </span>
+                    ) : null}
+                  </div>
+                  {installedPlugins.length ? (
                     <button
-                      key={item.id}
                       type="button"
-                      className="plg-row"
-                      data-testid={`plugin-row-${item.id}`}
-                      onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`)}
+                      className="btn sm"
+                      disabled={checkUpBusy || offline}
+                      onClick={() => void onCheckAllUpdates()}
                     >
-                      <span className={`plg-ico ${st.tone}`} aria-hidden="true">
-                        {isChannel ? <MessageSquare /> : <Plug />}
-                      </span>
-                      <span className="plg-row-body">
-                        <span className="plg-row-top">
-                          <span className="plg-row-name">{item.name}</span>
-                          <span className="plg-row-ver mono">{formatPluginVersion(item.version)}</span>
-                          <span className="plg-chip short">{PLUGIN_SOURCE_LABEL[item.source] ?? item.source}</span>
-                          {item.capabilities.slice(0, 2).map((c) => (
-                            <span key={c} className="plg-chip short">{PLUGIN_CAP_LABEL[c] ?? c}</span>
-                          ))}
-                          {item.unofficial ? <span className="plg-chip short risk">非官方协议</span> : null}
-                        </span>
-                        <span className="plg-row-desc">{subLine}</span>
-                      </span>
-                      <span className="plg-row-right">
-                        {item.upgradable_to ? (
-                          <span className="plg-chip short accent">有新版 {formatPluginVersion(item.upgradable_to)}</span>
-                        ) : null}
-                        <span className={`plg-pill short ${st.tone}`}>
-                          <i className="plg-pill-dot" aria-hidden="true" />
-                          <span>{st.label}</span>
-                        </span>
-                        <ChevronRight className="plg-row-go" aria-hidden="true" />
-                      </span>
+                      <RefreshCw className={checkUpBusy ? 'plg-spin' : undefined} aria-hidden="true" />
+                      <span>{checkUpBusy ? '检查中…' : '检查更新'}</span>
                     </button>
-                  );
-                })}
-              </div>
+                  ) : null}
+                </div>
+
+                {installedPlugins.length ? (
+                  <div className="st-list st-card" data-testid="plugins-installed-list">
+                    {installedPlugins.map((item: PluginIndexItem) => renderPluginRow(item, false))}
+                  </div>
+                ) : (
+                  <div className="plg-installed-empty" data-testid="plugins-installed-empty">
+                    <span className="plg-ico" aria-hidden="true"><Store /></span>
+                    <div className="plg-installed-empty-body">
+                      <div className="plg-installed-empty-title">还没有从插件市场安装插件</div>
+                      <div className="plg-installed-empty-desc">
+                        消息渠道、外部工具和更多模型入口可以在插件市场一键安装与升级。
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      data-testid="plugins-go-market-btn"
+                      onClick={() => updateQuery({ view: 'market' })}
+                    >
+                      去插件市场逛逛
+                    </button>
+                  </div>
+                )}
+              </section>
+
+              {builtinExtensions.length ? (
+                <section className="plg-sec" data-testid="plugins-builtin-section">
+                  <div className="plg-sec-head">
+                    <div className="plg-sec-title-wrap">
+                      <h3 className="plg-sec-title">系统内置扩展 ({builtinExtensions.length})</h3>
+                      {builtinAttnCount > 0 ? (
+                        <span className="plg-summary-txt">{builtinAttnCount} 个待处理</span>
+                      ) : null}
+                    </div>
+                  </div>
+                  <p className="plg-sec-lead">
+                    随 Covey 版本一起升级，不需要去插件市场安装，可点进去启停或查看说明。
+                  </p>
+                  <div className="st-list st-card" data-testid="plugins-builtin-list">
+                    {builtinExtensions.map((item: PluginIndexItem) => renderPluginRow(item, true))}
+                  </div>
+                </section>
+              ) : null}
             </>
           )}
         </div>
@@ -428,22 +568,24 @@ export const PluginsTab: React.FC<{
           {markets.length ? (
             <div className="plg-source-strip" data-testid="plugins-market-sources">
               <div className="plg-source-items">
-                {markets.map((m: PluginMarketSourceMeta) => (
-                  <span key={m.id} className="plg-source-item">
-                    {m.signature === 'verified' ? (
-                      <ShieldCheck className="plg-src-ok" aria-hidden="true" />
-                    ) : m.quarantined ? (
-                      <Lock className="plg-src-bad" aria-hidden="true" />
-                    ) : (
-                      <Store aria-hidden="true" />
-                    )}
-                    <span>
-                      {m.name}
-                      {m.signature === 'verified' ? ' · 已验签' : ''}
-                      {m.synced_at ? ` · ${shortWhen(m.synced_at)}` : ''}
+                {markets.map((m: PluginMarketSourceMeta) => {
+                  const trust = marketSourceTrustInfo(m);
+                  return (
+                    <span key={m.id} className="plg-source-item">
+                      {trust.icon === 'shield' ? (
+                        <ShieldCheck className="plg-src-ok" aria-hidden="true" />
+                      ) : trust.icon === 'lock' ? (
+                        <Lock className="plg-src-bad" aria-hidden="true" />
+                      ) : (
+                        <Store aria-hidden="true" />
+                      )}
+                      <span>
+                        {m.name} · {trust.label}
+                        {m.synced_at ? ` · ${shortWhen(m.synced_at)}` : ''}
+                      </span>
                     </span>
-                  </span>
-                ))}
+                  );
+                })}
               </div>
               <button
                 type="button"
@@ -501,45 +643,64 @@ export const PluginsTab: React.FC<{
             </label>
           </div>
 
-          <div className="plg-filter-row">
-            {markets.length > 1 ? (
-              <div className="plg-filter-group" role="group" aria-label="按来源筛选">
+          <div className="plg-filter-row" data-testid="plugins-market-filters">
+            {sourceOptions.length > 0 ? (
+              <>
+                {useSourceSelect ? (
+                  <div className="plg-src-select-wrap" data-testid="market-source-select-wrap">
+                    <select
+                      className="plg-src-select"
+                      aria-label="按来源筛选"
+                      data-testid="market-source-select"
+                      value={activeSource}
+                      onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
+                        updateQuery({ source: e.target.value === 'all' ? null : e.target.value })}
+                    >
+                      {sourceOptions.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.compactLabel}</option>
+                      ))}
+                    </select>
+                    <ChevronDown className="plg-src-caret" aria-hidden="true" />
+                  </div>
+                ) : (
+                  <div className="plg-seg" role="group" aria-label="按来源筛选" data-testid="market-source-seg">
+                    {sourceOptions.map((opt) => (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        className={`plg-seg-btn${activeSource === opt.value ? ' on' : ''}`}
+                        aria-pressed={activeSource === opt.value}
+                        onClick={() => updateQuery({ source: opt.value === 'all' ? null : opt.value })}
+                      >
+                        {opt.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <span className="plg-filter-sep" aria-hidden="true" />
+              </>
+            ) : null}
+            <HScroll className="plg-cat-scroll">
+              <div className="plg-cat-group" role="group" aria-label="按分类筛选" data-testid="market-cat-group">
                 {([
-                  ['all', '全部来源'],
-                  ['official', '官方开源'],
-                  ['private', '公司私有'],
+                  ['all', '全部'],
+                  ['channel', PLUGIN_CATEGORY_LABEL.channel],
+                  ['connector', PLUGIN_CATEGORY_LABEL.connector],
+                  ['tool', PLUGIN_CATEGORY_LABEL.tool],
+                  ['agent', PLUGIN_CATEGORY_LABEL.agent],
                 ] as const).map(([k, label]) => (
                   <button
                     key={k}
                     type="button"
-                    className={`plg-filter-btn${qState.source === k ? ' on' : ''}`}
-                    aria-pressed={qState.source === k}
-                    onClick={() => updateQuery({ source: k === 'all' ? null : k })}
+                    className={`plg-filter-btn${qState.cat === k ? ' on' : ''}`}
+                    aria-pressed={qState.cat === k}
+                    onClick={() => updateQuery({ cat: k === 'all' ? null : k })}
                   >
                     {label}
                   </button>
                 ))}
               </div>
-            ) : null}
-            <div className="plg-filter-group" role="group" aria-label="按分类筛选">
-              {([
-                ['all', '全部分类'],
-                ['channel', '消息渠道'],
-                ['connector', '连接器'],
-                ['tool', '工具与技能'],
-                ['agent', 'Agent 后端'],
-              ] as const).map(([k, label]) => (
-                <button
-                  key={k}
-                  type="button"
-                  className={`plg-filter-btn${qState.cat === k ? ' on' : ''}`}
-                  aria-pressed={qState.cat === k}
-                  onClick={() => updateQuery({ cat: k === 'all' ? null : k })}
-                >
-                  {label}
-                </button>
-              ))}
-            </div>
+            </HScroll>
           </div>
 
           {catalogErr ? (
@@ -550,7 +711,7 @@ export const PluginsTab: React.FC<{
             </div>
           ) : null}
 
-          {catalogLoading && !catalog ? (
+          {catalog === null && !catalogErr ? (
             <div className="st-skel" aria-busy="true">
               <div className="st-skel-card">
                 <div className="st-skel-row" />
@@ -558,10 +719,42 @@ export const PluginsTab: React.FC<{
                 <div className="st-skel-row" />
               </div>
             </div>
+          ) : (syncMarketBusy || pendingAutoSync || catalogLoading) && !(catalog?.items?.length) ? (
+            <div className="plg-empty-box" data-testid="plugins-market-syncing">
+              <p>{emptyInfo.title}</p>
+              <span>{emptyInfo.detail}</span>
+            </div>
           ) : !filteredMarket.length ? (
-            <div className="plg-empty-box">
-              <p>没有找到匹配的插件</p>
-              <span>换个关键词或切回“全部来源”试试。</span>
+            <div className="plg-empty-box" data-testid={`plugins-market-empty-${emptyInfo.kind}`}>
+              <p>{emptyInfo.title}</p>
+              <span>{emptyInfo.detail}</span>
+              {emptyInfo.kind === 'unsynced' ? (
+                <div className="plg-empty-act">
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={syncMarketBusy || offline}
+                    onClick={() => void onSyncMarket()}
+                  >
+                    <RefreshCw className={syncMarketBusy ? 'plg-spin' : undefined} aria-hidden="true" />
+                    <span>{emptyInfo.actionLabel}</span>
+                  </button>
+                </div>
+              ) : emptyInfo.actionLabel ? (
+                <div className="plg-empty-act">
+                  <button
+                    type="button"
+                    className="btn sm"
+                    onClick={() => {
+                      setSearchInput('');
+                      setDebouncedQ('');
+                      updateQuery({ source: null, cat: null, q: null });
+                    }}
+                  >
+                    {emptyInfo.actionLabel}
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : (
             <div className="st-list st-card" data-testid="plugins-market-list">
@@ -570,6 +763,8 @@ export const PluginsTab: React.FC<{
                 const cardSt = marketCardState(item, inst);
                 const locked: boolean = quarantinedMarketIds.has(item.market_id);
                 const isChannel: boolean = item.capabilities.includes('channel');
+                const cardCaps: string[] = pickPluginCardCaps(item, 2);
+                const publisherLabel: string = formatPluginPublisher(item.publisher, item.source);
                 return (
                   <div key={`${item.market_id}:${item.id}`} className="plg-mkt-row" data-testid={`market-item-${item.id}`}>
                     <span className="plg-ico" aria-hidden="true">
@@ -584,9 +779,9 @@ export const PluginsTab: React.FC<{
                       </div>
                       <p className="plg-mkt-desc">{item.summary}</p>
                       <div className="plg-mkt-meta">
-                        <span>{item.publisher}</span>
-                        {item.capabilities.map((c) => (
-                          <span key={c} className="plg-chip short">{PLUGIN_CAP_LABEL[c] ?? c}</span>
+                        {publisherLabel ? <span>{publisherLabel}</span> : null}
+                        {cardCaps.map((capLabel: string) => (
+                          <span key={capLabel} className="plg-chip short">{capLabel}</span>
                         ))}
                         {cardSt.state === 'problem' && cardSt.reason ? (
                           <span className="plg-mkt-problem">{cardSt.reason}</span>

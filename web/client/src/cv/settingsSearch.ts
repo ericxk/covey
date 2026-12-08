@@ -234,7 +234,7 @@ export function searchGroups(
       const srcLabel: string = PLUGIN_SOURCE_LABEL[p.source] ?? p.source;
       const capLabels: string[] = p.capabilities.map((c) => PLUGIN_CAP_LABEL[c] ?? c);
       const upgradeWord: string = p.upgradable_to ? `可升级 ${p.upgradable_to}` : '';
-      const value: string = [stLabel, p.auth_account ? `已登录 ${p.auth_account}` : authLabel, p.status_note || p.summary]
+      const value: string = [stLabel, p.auth_account ? `已登录 ${p.auth_account}` : authLabel, p.summary || p.status_note]
         .filter(Boolean)
         .join(' · ');
       items.push({
