@@ -16,8 +16,9 @@ from pathlib import Path
 from covey.app.butler.butler_env import arg_text
 from covey.app.launch.launch import launch_defaults
 from covey.app.launch_models import available_models, run_choice
+from covey.core import budgets
 from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, RECOMMENDED
-from covey.core.menu_choice import NATIVE, budget_effort, explicit, find_choice, plain_budget
+from covey.core.menu_choice import NATIVE, budget_effort, explicit, find_choice
 from covey.core.roster import NAMES
 
 # Where a field topic_start opens with came from, in the order resolve looks.
@@ -28,21 +29,17 @@ LIGHT_FLOOR = "low"  # The lowest budget 轻量档 picks: none and minimal may t
 
 
 def light_effort(choice, effort) -> str:
-    """The budget 轻量档 runs ``choice`` with instead of ``effort``: the lowest of its levels from LIGHT_FLOOR up (no
-    orchestration mode), only when it is lower than ``effort`` and a budget-preset model has a preset of it; '' else
-    (a model without levels, one already at its lowest)."""
+    """The budget 轻量档 runs ``choice`` with instead of ``effort``: the lowest of its registered levels (core/budgets.py)
+    from LIGHT_FLOOR up (no orchestration mode), only when it is lower than ``effort`` and a budget-preset model has a
+    preset of it; '' else (a model without levels, one already at its lowest)."""
     if not isinstance(choice, dict):
         return ""
     floor = EFFORT_ORDER.index(LIGHT_FLOOR)
-    levels = [level for level in choice.get("levels") or () if level in EFFORT_ORDER
-              and EFFORT_ORDER.index(level) >= floor and level not in ORCHESTRATION_MODES]
-    presets = choice.get("presets")
-    if presets is not None:
-        levels = [level for level in levels if level in presets]
-    if not levels:
-        return ""
-    lowest = min(levels, key=EFFORT_ORDER.index)
-    if effort in EFFORT_ORDER and EFFORT_ORDER.index(effort) <= EFFORT_ORDER.index(lowest):
+    presets = choice.get("presets")  # A budget-preset model runs only the levels it has a preset of.
+    lowest = next((level for level in budgets.of(choice).levels if level in EFFORT_ORDER
+                   and EFFORT_ORDER.index(level) >= floor and level not in ORCHESTRATION_MODES
+                   and (presets is None or level in presets)), "")
+    if not lowest or (effort in EFFORT_ORDER and EFFORT_ORDER.index(effort) <= EFFORT_ORDER.index(lowest)):
         return ""
     return lowest
 
@@ -95,13 +92,13 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
     """The Harness, model and budget a topic the butler opens runs with, each field on its own (a
     Harness alone in the settings had dropped the last launch's model): the call's value, else the settings'
     default (core/butler_settings.py TopicDefaults; its model and budget only for its Harness), else the
-    chat's last 开始任务 (its model and budget only for its Harness, a budget only one the model offers), else the
-    Bridge's own default. A model none of them names (the Bridge's own is '' on Antigravity, which then runs its saved
+    chat's last 开始任务 (its model and budget only for its Harness), else the Bridge's own default. A model none of
+    them names (the Bridge's own is '' on Antigravity, which then runs its saved
     /model; or Claude Code's NATIVE "Default (recommended)") is the Harness's first model on the menu that names
     itself (core/menu_choice.py explicit: what those defaults ran, Gemini 4 Neon and Opus 5.5 on 11-24); a budget
-    none of them names ('' or 模型原生默认) is the one the 设置 card saves for the model (plain_budget: 推荐, else the
-    highest without orchestration), so every topic it opens names both (T718). A model without levels keeps ''
-    (模型自动管理). A dict, ``sources`` saying where each came from (CALL, SETTINGS, LAST or BRIDGE); a str saying why
+    none of them names ('' or 模型原生默认) is the model's default, and one it does not list the level it runs (both
+    core/budgets.py, as every card draws them), so every topic it opens names both (T718). A model without levels
+    keeps '' (模型自动管理). A dict, ``sources`` saying where each came from (CALL, SETTINGS, LAST or BRIDGE); a str saying why
     not. ``choices``: available_models, when the caller has it. ``light`` true in ``args`` (轻量档, T1213): a call that
     names no Harness, model or budget runs on ``light_effort`` (``sources`` says LIGHT; the dict's ``light`` says whether
     it was lowered)."""
@@ -158,39 +155,31 @@ def resolve(topics, state_dir, chat, defaults, args=None, choices=None):
             if found and found[0] in listed:
                 key = found[0]
     choice = choices.get(key)
-    levels = (choice or {}).get("levels") or []
+    registered = budgets.of(choice)
     asked = arg_text(args.get("effort"))
-    if asked and asked != "default" and levels and asked not in levels:
-        return f"{model or '这个模型'} 没有思考预算「{asked}」，可选：{'、'.join(levels)}。"
-
-    def offered(option):
-        """A budget the launch card offers the model (core/menu_choice.py effort_options): a level, 推荐, 默认."""
-        return not levels or option in levels or option == "default" or (option == RECOMMENDED and bool(choice))
-
+    if asked and asked != "default" and choice and registered.levels and asked not in registered.levels:
+        return f"{model or '这个模型'} 没有思考预算「{asked}」，可选：{'、'.join(registered.levels)}。"
+    # A budget the settings or the last launch saved with another model goes with this one only where it offers it; one
+    # saved with this very model is its own (drawn and run as the level it runs, below).
     effort = ""
-    for value, source in ((asked, CALL), (defaults.effort if own else "", SETTINGS),
-                          (last[2] if follows else "", LAST)):
-        if value and offered(value):
+    for value, source, saved_with in ((asked, CALL, key), (defaults.effort if own else "", SETTINGS,
+                                                           f"{name}:{defaults.model}" if own and defaults.model else ""),
+                                      (last[2] if follows else "", LAST, last[1] if follows else "")):
+        if value and (saved_with == key or not registered.levels or value in registered.levels
+                      or value in budgets.RETIRED_OPTIONS):
             effort, sources["effort"] = value, source
             break
     else:
         sources["effort"] = BRIDGE
-        if choice and not levels:
-            effort = ""
-        elif base.effort and offered(base.effort):
-            effort = base.effort
-        elif choice and levels:
-            effort = plain_budget(choice)
-        elif callable(resolver):
+    if choice:
+        # A budget its cards can name (T718), as every card draws a saved one (core/budgets.py): the level it runs, the
+        # model's default for none (or 推荐, 模型原生默认 saved before); '' on a model without levels (模型自动管理).
+        effort = registered.runs(effort)
+    else:
+        # A model not on the menu: the Harness says what it runs.
+        effort = "" if effort in budgets.RETIRED_OPTIONS else effort or base.effort
+        if not effort and callable(resolver):
             effort = resolver(base, model, "")[1]
-        else:
-            effort = base.effort
-    # "default" is the model's own default budget, 推荐 the launch card's recommended one.
-    effort = "" if effort == "default" else budget_effort(choice, effort) if effort == RECOMMENDED else effort
-    if not effort and choice and choice.get("levels"):
-        effort = plain_budget(choice)  # A budget its cards can name, not the model's own unnamed one (T718).
-    elif not effort and not choice and callable(resolver):
-        effort = resolver(base, model, "")[1]
     # 轻量档: a quick read-only check the owner named no Harness, model or budget for runs lighter (``light_effort``).
     light = ""
     if args.get("light") is True and CALL not in sources.values():

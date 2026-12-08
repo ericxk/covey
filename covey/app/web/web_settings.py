@@ -73,7 +73,8 @@ from covey.app.web import web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
-from covey.core import butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
+from covey.core import budgets, butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
+from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
 from covey.app import worktrees
@@ -500,11 +501,17 @@ def build_model_catalog(choices: dict) -> list[dict]:
                     for val, lbl in menu_choice.plain_budgets(entry)
                 ]
                 default_effort = menu_choice.plain_budget(entry)
+                # A saved level the model does not list is drawn as the level it runs (core/budgets.py), as every other
+                # 思考预算 row draws it: the page looks it up here instead of keeping its own order of levels.
+                registered = budgets.of(entry)
+                runs = {word: registered.runs(word) for word in (*EFFORT_ORDER, *budgets.RETIRED_OPTIONS)
+                        if registered.levels and word not in registered.levels}
                 model_rows.append({
                     "id": model_id,
                     "label": model_label,
                     "default_effort": default_effort,
                     "efforts": efforts,
+                    **({"runs": runs} if runs else {}),
                 })
             if model_rows:
                 prov_rows.append({"id": prov_id, "label": prov_label, "models": model_rows})

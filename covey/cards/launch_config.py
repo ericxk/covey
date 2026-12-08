@@ -21,8 +21,8 @@ from typing import NamedTuple
 from covey.cards.elements import fits, fold, grey, md, note, panel_header, styled_panel
 from covey.core.card_limits import TARGET_BYTES, TARGET_NODES
 from covey.core.defaults import WORK_MODES
-from covey.core.menu_choice import (budget_options, effort_text, explicit, model_provider, model_tiers, models_of,
-                                    offered_models, named_budget, plain_budgets, tiers, work_modes)
+from covey.core.menu_choice import (effort_text, explicit, model_provider, model_tiers, models_of, offered_models,
+                                    plain_budget, plain_budgets, tiers, work_modes)
 from covey.core.workspaces import RUN_MODES
 
 MODEL_ACTION = 'bridge_launch_model'
@@ -137,14 +137,10 @@ def model_settings(choices, model, *, kinds, revision, effort, work_mode='', lim
     kinds. ``limit``: the most models the 模型 row lists (fitted), ``model`` and those of ``keep`` among them all
     the same; None, every one."""
     # Only what says what it runs (docs/ui.md 13 U5): no "Default (recommended)" (but the selected one), no 推荐 or
-    # 模型原生默认; a budget saved as one of them is drawn as the level it runs.
+    # 模型原生默认; a saved budget the model does not list (one of them, a level it lacks) is drawn as the level it runs.
     harness, provider, harnesses, providers, models = model_tiers(offered_models(choices, model), model)
     choice = choices.get(model, {})
-    options, every = plain_budgets(choice), dict(budget_options(choice)[0])
-    if effort in every and effort not in dict(options):
-        options = [*options, (effort, every[effort])]  # Chosen before (a topic's binding, a card sent before): as it was.
-    elif effort not in every:
-        effort = named_budget(choice, effort)
+    options, effort = plain_budgets(choice), plain_budget(choice, effort)
     settings = [Setting('harness', 'Harness', kinds[0], harness, list(harnesses.items())),
                 Setting('provider', '供应商', kinds[1], provider, list(providers.items())),
                 Setting('model', '模型', kinds[2], model, shortened(list(models.items()), limit, {model, *keep})),
@@ -228,12 +224,12 @@ def tier_rows(choices, harness, model, effort, entry, *, keys, kinds, limit, fol
     budget: the 设置 card's 私聊默认, 新话题默认 and 代答 (``keys`` and ``kinds`` theirs, in that order). Each as the
     launch card's (core/menu_choice.py tiers), with an empty choice first where ``empty``, named by ``follows`` (row
     key -> text) or 默认. Every other choice names what it runs (T615): the 模型 row has no "Default (recommended)"
-    (explicit) and the 思考预算 row no 推荐 or 模型原生默认 (effort_choices); a saved one of them is still drawn, chosen,
-    by its old name until another replaces it. A Harness of several providers (Codex: its own, Acme) chooses a
+    (explicit) and the 思考预算 row no 推荐 or 模型原生默认 (effort_choices); a saved one of them, or a level the model
+    does not list, is drawn as the level it runs (core/budgets.py). A Harness of several providers (Codex: its own, Acme) chooses a
     provider before a model, and its 模型 row lists that provider's models only (at most ``limit``). The 思考预算 row
     offers the budgets of ``entry`` (the model's menu entry, or what an empty 模型 runs; no row without either).
     Without ``empty`` (管家, 代答: always a model, as the launch card) a row has no empty choice, and an empty
-    current choice is drawn 未选."""
+    current choice is drawn as the model's default (未选 only without a model)."""
     follows = follows or {}
 
     def blank(key):
@@ -256,10 +252,13 @@ def tier_rows(choices, harness, model, effort, entry, *, keys, kinds, limit, fol
             model, models_of(choices, harness, shown)), model, limit)))
     if model or entry:
         budgets = effort_choices(entry, follows.get(keys[2]) or DEFAULT, empty=empty)
-        # A model without levels runs 模型自动管理 with none saved ('').
-        effort = effort or ('default' if not empty and entry and not entry.get('levels') else '')
-        rows.append(Setting(keys[2], '思考预算', kinds[2], effort,
-                            kept(budgets, effort, dict(budget_options(entry)[0]) if entry else {})))
+        # Every saved budget is drawn as the level it runs (core/budgets.py), as the launch and 换配置 cards draw it: none
+        # saved on a row without an empty choice the model's default (模型自动管理 for a model without levels), one the
+        # model does not list the level below it. The empty choice stays where the row has one; a model the menu does
+        # not have (nothing to say what it runs) keeps the saved one by its name.
+        if entry and (effort or not empty):
+            effort = plain_budget(entry, effort)
+        rows.append(Setting(keys[2], '思考预算', kinds[2], effort, kept(budgets, effort, {})))
     return rows
 
 

@@ -8,8 +8,8 @@ entry from before the field, named 自带), ``display_name``, budgets (``levels`
 """
 from __future__ import annotations
 
-from covey.core.defaults import (EFFORT_ORDER, ORCHESTRATION_MODES, RECOMMENDED, WORK_MODES, recommended_effort,
-                                 stored_work_mode)
+from covey.core import budgets
+from covey.core.defaults import RECOMMENDED, WORK_MODES, stored_work_mode
 from covey.core.providers import provider_of
 
 AUTO_EFFORT_LABEL = '模型自动管理（无可选预算）'
@@ -74,23 +74,17 @@ def parse_budget(option, revision, choice):
 
 
 def effort_options(choice):
-    levels = choice.get('levels', [])
-    if not levels:
+    """Every 思考预算 option a card or the page may send for the menu entry ``choice``, and the one a choice nobody made
+    takes: 推荐 (core/budgets.py's default, for a card sent before), the levels from the lowest up, 模型原生默认 for a
+    budget-preset model with a plain preset; a model without levels only 模型自动管理. The levels and the default are
+    core/budgets.py's: no card or page lists, orders or defaults them its own way."""
+    registered = budgets.of(choice)
+    if not registered.levels:
         return [('default', AUTO_EFFORT_LABEL)], 'default'
-    try:
-        recommended = choice.get('recommended') or recommended_effort(levels)
-    except ValueError:
-        recommended = ''
-    options = [(RECOMMENDED, '推荐 · ' + recommended)] if recommended else []
-    ordered = sorted(levels, key=lambda level: EFFORT_ORDER.index(level) if level in EFFORT_ORDER else -1,
-                     reverse=True)
-    options += [(level, level) for level in ordered]
+    options = [(RECOMMENDED, '推荐 · ' + registered.default), *((level, level) for level in registered.levels)]
     # A budget-preset model's native default is its plain preset; a model with budget presets only has none.
     options += [('default', '模型原生默认（不指定）')] if '' in choice.get('presets', {'': ''}) else []
-    if recommended:
-        return options, RECOMMENDED
-    # A model with a single budget (a budget preset runs only its own) needs no choice.
-    return options, levels[0] if len(levels) == 1 else ''
+    return options, RECOMMENDED
 
 
 def budget_options(choice):
@@ -101,48 +95,19 @@ def budget_options(choice):
 
 def plain_budgets(choice):
     """The 思考预算 options of ``choice`` on every card (设置, 代答, the launch card, 换配置) and the web page: its levels
-    from the highest, each by its name; not 推荐 or 模型原生默认, which do not say what they run (the owner asked them off
-    the 设置 card, T615, then off the launch and 换配置 cards too). A model without levels keeps its one 模型自动管理.
-    effort_options keeps the whole list: a card sent before may still send one of them."""
-    options = budget_options(choice)[0]
-    return [option for option in options if option[0] not in (RECOMMENDED, 'default')] or options
+    from the lowest up (core/budgets.py), each by its name; not 推荐 or 模型原生默认, which do not say what they run (the
+    owner asked them off the 设置 card, T615, then off the launch and 换配置 cards too). A model without levels keeps its
+    one 模型自动管理. effort_options keeps the whole list: a card sent before may still send one of them."""
+    return [(level, level) for level in budgets.of(choice).levels] or [('default', AUTO_EFFORT_LABEL)]
 
 
 def plain_budget(choice, effort=''):
-    """The budget by name a card keeps for ``choice``: ``effort`` where plain_budgets offers it, else the level 推荐
-    names now (the one 推荐 runs, budget_effort), else the highest one that is no orchestration mode; 'default'
-    (模型自动管理) for a model without levels. A 设置 row saves it when the model changes under it; the launch and 换配置
-    cards keep named_budget, which never picks a level nobody named."""
-    levels = [value for value, _ in plain_budgets(choice)]
-    if effort in levels:
-        return effort
-    if not choice.get('levels'):
-        return 'default'
-    try:
-        recommended = choice.get('recommended') or recommended_effort(choice['levels'])
-    except ValueError:
-        recommended = ''
-    if recommended in levels:
-        return recommended
-    return next((level for level in levels if level not in ORCHESTRATION_MODES), levels[0])
-
-
-def named_budget(choice, effort=''):
-    """The budget by name the launch and 换配置 cards keep for ``effort`` on ``choice``: ``effort`` where plain_budgets
-    offers it; 推荐 or 模型原生默认 (an option of a card sent before, a chat's usual one, a topic's binding) the level 推荐
-    names now, the one 推荐 runs (budget_effort); '' when the model has no such level, so the card asks for one as it
-    did for 推荐 there. Unlike plain_budget it never picks a level nobody named: 开始任务 never silently runs high."""
-    levels = [value for value, _ in plain_budgets(choice)]
-    if effort in levels:
-        return effort
-    default = effort_options(choice)[1]  # A model with one budget needs no choice: that one.
-    if default in levels:
-        return default
-    try:
-        recommended = choice.get('recommended') or recommended_effort(choice.get('levels') or [])
-    except ValueError:
-        recommended = ''
-    return recommended if recommended in levels else ''
+    """The level a 思考预算 row draws chosen for the saved ``effort`` on ``choice``, on every card and page alike: that
+    level where the model offers it, else the one it runs (core/budgets.py ``runs``: 推荐 or 模型原生默认 of a card sent
+    before its default, a level the model lacks the nearest one below); the default for none saved; 'default'
+    (模型自动管理) for a model without levels."""
+    registered = budgets.of(choice)
+    return registered.runs(effort) if registered.levels else 'default'
 
 
 def explicit(choices):
@@ -163,13 +128,10 @@ def offered_models(choices, keep=''):
 
 def effort_text(choice, selected):
     """How the summary names the budget ``selected`` (an effort_options value): by the level it runs (plain_budget), as
-    the 思考预算 row lists them."""
-    if not choice.get('levels'):
+    the 思考预算 row draws it."""
+    if not budgets.of(choice).levels:
         return '模型自动管理'
-    every = dict(budget_options(choice)[0])
-    if selected in every and selected not in dict(plain_budgets(choice)):
-        return every[selected]  # Chosen before (a topic's binding, a card sent before): as it was.
-    return dict(plain_budgets(choice)).get(named_budget(choice, selected), '未选')
+    return plain_budget(choice, selected)
 
 
 def work_modes(choice, selected, *, known=True):
@@ -192,10 +154,9 @@ def chosen_work_mode(choice, selected):
 
 
 def budget_effort(choice, option):
-    """The effort a budget option of the launch card's menu runs with ('' the model's own default)."""
-    if option == RECOMMENDED:
-        return choice.get('recommended') or recommended_effort(choice['levels'])
-    return '' if option == 'default' else option
+    """The effort a budget option of the launch card's menu runs with: the level core/budgets.py runs it at ('' for
+    模型原生默认: the model's own default)."""
+    return '' if option == 'default' else budgets.of(choice).runs(option)
 
 
 def preset_choice(choices, harness, model):

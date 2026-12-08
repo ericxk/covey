@@ -35,7 +35,7 @@ from support.records import write_topic
 from covey.cards.launch_config import PICKER_PREFIX
 from covey.cards.launch_config import (HARNESS_ACTION, PAGE_ACTION,
                                                 model_settings)
-from covey.core.menu_choice import AUTO_EFFORT_LABEL, budget_options, effort_options, models_of
+from covey.core.menu_choice import AUTO_EFFORT_LABEL, budget_options, effort_options, models_of, plain_budget
 from covey.cards.launch_receipt import build_receipt_card
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, json_size
 from covey.cards.launch_config import SHORTENED_NOTE, launch_form_card
@@ -641,17 +641,20 @@ class LaunchConfigTests(UnifiedCase):
 
     def test_model_specific_options_and_explicit_low_tier_override(self):
         self.assertEqual(effort_options({'levels': []}), ([('default', AUTO_EFFORT_LABEL)], 'default'))
-        for levels in (['low', 'medium', 'high'], ['high', 'max']):
+        # Without a level xhigh or deeper below the highest, the model's default is its highest (core/budgets.py).
+        for levels, default in ((['low', 'medium', 'high'], 'high'), (['high', 'max'], 'max')):
             setting = budget_setting({'levels': levels}, 7)
-            self.assertEqual((setting.current, setting.text), ('7:', '未选'))
+            self.assertEqual((setting.current, setting.text), (f'7:{default}', default))
             self.assertNotIn('7:top_minus_one', dict(setting.options))
-        # The levels by name, the one 推荐 names preselected; no 推荐 or 模型原生默认 (docs/ui.md 13 U5).
+        # The levels by name from the lowest up, the default preselected; no 推荐 or 模型原生默认 (docs/ui.md 13 U5).
         setting = budget_setting({'levels': ['max', 'xhigh', 'high', 'medium', 'low']}, 7)
         self.assertEqual(setting.current, '7:xhigh')
-        self.assertEqual([value for value, _ in setting.options], ['7:max', '7:xhigh', '7:high', '7:medium', '7:low'])
-        # 推荐 kept by a topic or tapped on a card sent before stays, drawn as it was.
-        setting = budget_setting({'levels': ['max', 'xhigh', 'high', 'medium', 'low']}, 7, effort='top_minus_one')
-        self.assertEqual((setting.current, setting.options[-1]), ('7:top_minus_one', ('7:top_minus_one', '推荐 xhigh')))
+        self.assertEqual([value for value, _ in setting.options], ['7:low', '7:medium', '7:high', '7:xhigh', '7:max'])
+        # 推荐 kept by a topic or tapped on a card sent before, and a level the model lacks: drawn as the level it runs.
+        for effort, shown in (('top_minus_one', 'xhigh'), ('ultra', 'max')):
+            setting = budget_setting({'levels': ['max', 'xhigh', 'high', 'medium', 'low']}, 7, effort=effort)
+            self.assertEqual(setting.current, f'7:{shown}')
+            self.assertEqual(len(setting.options), 5)
 
     def test_a_single_budget_is_preselected(self):
         setting = budget_setting({'levels': ['max']}, 7)
@@ -673,7 +676,8 @@ class LaunchConfigTests(UnifiedCase):
         self.assertEqual({p: clean[p]['levels'] for p in family},
                          {'grape_high': ['high'], 'grape_xhigh': ['xhigh'], 'grape_max': ['max']})
         self.assertEqual(clean['native']['levels'], ['high', 'max'])
-        self.assertEqual(effort_options(clean['grape_max'])[1], 'max')
+        self.assertEqual(effort_options(clean['grape_max'])[1], 'top_minus_one')  # 推荐, its one level.
+        self.assertEqual(plain_budget(clean['grape_max']), 'max')
 
 
 class RebuildLaunchCardTests(UnifiedCase):

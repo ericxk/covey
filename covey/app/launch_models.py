@@ -9,7 +9,7 @@ from typing import NamedTuple
 
 from covey.core.harness import backend_capabilities
 from covey.core.model_names import readable_model
-from covey.core import gateways
+from covey.core import budgets, gateways
 from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of
 from covey.core.roster import NAMES
 from covey.core.state import read_json, read_object, write_json
@@ -164,9 +164,10 @@ def refresh_catalog(app, ctx):
                   if isinstance(r.get('effort'), str) and r['effort'] and isinstance(r.get('provider'), str)}
         recommend = getattr(app.backend, 'recommended_reasoning_effort', None)
         recommendation = recommend(ctx, model, levels) if callable(recommend) else ''
-        clean[model] = {'display_name': row.get('display_name') or model,
-                        'levels': levels, 'default': row.get('default_reasoning_level') or '', 'recommended': recommendation,
-                        **({'family': family} if family else {})}
+        # Registered as core/budgets.py keeps them: ``levels`` from the lowest up, ``recommended`` the level a choice nobody
+        # made starts at on every card, page and background call; ``default`` is the catalog's own, as it reported it.
+        clean[model] = {'display_name': row.get('display_name') or model, **budgets.register(levels, recommendation),
+                        'default': row.get('default_reasoning_level') or '', **({'family': family} if family else {})}
     write_json(ctx.state_dir / 'launch-models' / (app.spec.name + '.json'), {'updated_at': time.time(), 'models': clean},
                ensure_ascii=False)
     return clean

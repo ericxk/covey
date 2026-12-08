@@ -14,7 +14,7 @@ from typing import NamedTuple
 
 from covey.app.launch import model_usage
 from covey.core.menu_choice import (NATIVE, default_entry, effort_options, explicit, find_choice, harness_of,
-                                    named_budget, preset_choice, work_modes)
+                                    plain_budget, preset_choice, work_modes)
 from covey.core.defaults import RECOMMENDED
 
 
@@ -133,10 +133,9 @@ def launch_selection(choices, usage, *, model, work_mode, fresh, saved=None, dra
               or (last[1] if last[0] == model else '') or RECOMMENDED)
     if effort not in dict(options):
         effort = default_effort
-    # By the level it runs: 推荐 and 模型原生默认 are on the card no more (docs/ui.md 13 U5); one the card's own draft has
-    # (tapped on a card sent before) stays as it was.
-    if not (effort == draft.get('effort') and effort in dict(options)):
-        effort = named_budget(choices.get(model, {}), effort)
+    # By the level it runs (core/budgets.py, docs/ui.md 13 U5): 推荐 and 模型原生默认 are on the card no more, and a level
+    # the model does not list is the one it runs.
+    effort = plain_budget(choices.get(model, {}), effort)
     mode = work_modes(choices.get(model, {}), mode, known=False)[1]
     return LaunchSelection(choices, model, effort, mode, device, notice)
 
@@ -162,13 +161,12 @@ def switch_selection(choices, usage, topic, names):
     # chosen here starts from the budget the chat usually gives it.
     choices = model_usage.ranked(choices, usage, key)
     usual = {name: model_usage.usual_effort(usage, name, dict(effort_options(entry)[0])) for name, entry in choices.items()}
-    usual = {name: named_budget(choices[name], value) for name, value in usual.items() if value}
+    usual = {name: plain_budget(choices[name], value) for name, value in usual.items() if value}
     selected = key if key in choices else next(iter(choices))
     options, default_effort = effort_options(choices[selected])
-    effort = budget if selected == key and budget in dict(options) else usual.get(selected) or default_effort
-    # By the level it runs (docs/ui.md 13 U5); the topic's own budget as it is bound.
-    if not (selected == key and effort == budget):
-        effort = named_budget(choices[selected], effort)
+    effort = budget if selected == key and budget else usual.get(selected) or default_effort
+    # By the level it runs (core/budgets.py, docs/ui.md 13 U5): the topic's own budget too, where its model no longer lists it.
+    effort = plain_budget(choices[selected], effort)
     workspace = topic.get("workspace_name") or str(topic.get("workdir") or "")
     names = names if workspace in names else [workspace, *names]
     return SwitchSelection(choices, key, selected, effort, usual, workspace, names)

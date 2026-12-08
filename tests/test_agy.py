@@ -887,12 +887,12 @@ class AntigravityTests(unittest.TestCase):
         self.assertEqual(Path(seen["home"]).parent, self.root / "state" / "tmp")
         self.assertIsNone(seen["conversations"])
         self.assertFalse(Path(seen["home"]).exists())
+        # The budgets its slugs name, from the lowest up; no default of its own (the card's is core/budgets.py's).
         self.assertEqual(catalog, {
-            "gemini-4-neon": {"display_name": "Gemini 4 Neon", "default_reasoning_level": "high",
+            "gemini-4-neon": {"display_name": "Gemini 4 Neon",
                               "supported_reasoning_levels": [{"effort": "low"}, {"effort": "high"}]},
             "gemini-pro-orchestrator": {"display_name": "Orchestrator (Carbon)", "supported_reasoning_levels": []},
-            "gemini-3.8-flash": {"display_name": "Gemini 3.8 Flash", "default_reasoning_level": "medium",
-                                 "supported_reasoning_levels": [{"effort": "medium"}]}})
+            "gemini-3.8-flash": {"display_name": "Gemini 3.8 Flash", "supported_reasoning_levels": [{"effort": "medium"}]}})
         os.environ["FAKE_AGY_SCENARIO"] = "logged-out"
         with self.assertRaisesRegex(ValueError, "还没有登录"):
             self.backend.refresh_model_catalog(self.ctx)

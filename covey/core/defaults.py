@@ -22,18 +22,6 @@ def budget_of(effort) -> str:
     return ULTRACODE_RUNS_AS if effort in ORCHESTRATION_MODES else str(effort or "")
 
 
-def recommended_effort(levels):
-    """Resolve the next-to-highest budget, never silently select high. An orchestration
-    mode on top does not count, so a model offering one recommends two tiers below it."""
-    available = set(levels)
-    if available - set(EFFORT_ORDER):
-        raise ValueError("该模型包含未知推理档位，请手动选择；未自动降低预算")
-    ordered = [value for value in EFFORT_ORDER if value in available and value not in ORCHESTRATION_MODES]
-    if len(ordered) < 2 or ordered[-2] not in {"xhigh", "max"}:
-        raise ValueError("该模型未提供符合要求的次高档（至少 xhigh）；请选择支持该档位的模型，或手动指定预算")
-    return ordered[-2]
-
-
 # The work modes a Harness offers (an extension's manifest, core/extensions.py: mode id -> (label, hint)) and the
 # default one, listed first. Bridge records keep "" for the default, so a topic, job or runtime payload from
 # before modes reads as the default, and a default one is written exactly as before them.

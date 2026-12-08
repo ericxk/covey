@@ -337,22 +337,19 @@ class ModelChoiceTest(UnifiedCase):
 
     def test_the_launch_and_switch_rows_name_theirs(self):
         """The launch card's and 换配置's rows (cards/launch_config.py model_settings): no "Default (recommended)" unless it is
-        the selected one (a topic bound to it), no 推荐 or 模型原生默认 unless it was chosen before (a topic's binding, a tap
-        on a card sent before: drawn as it was, as the 设置 card draws a saved one); nothing chosen, the level 推荐 names."""
+        the selected one (a topic bound to it), no 推荐 or 模型原生默认; the levels from the lowest up (core/budgets.py). A
+        saved one the model does not list (推荐 or 模型原生默认 of a topic's binding or a card sent before, a level it lacks)
+        is drawn as the level it runs, as the 设置 card draws it; nothing chosen, the model's default."""
         from covey.cards.launch_config import model_settings
         from covey.core.defaults import RECOMMENDED
         kinds = ("h", "p", "m", "b", "w")
-        for effort in ("", "xhigh"):
+        for effort, shown in (("", "xhigh"), ("xhigh", "xhigh"), (RECOMMENDED, "xhigh"), ("default", "xhigh"),
+                              ("medium", "low"), ("ultracode", "max")):
             with self.subTest(effort=effort):
                 rows = {row.key: row for row in model_settings(self.MENU, "claude:opus", kinds=kinds, revision=1, effort=effort)}
                 self.assertEqual([value for value, _ in rows["model"].options], ["claude:opus"])
-                self.assertEqual([text for _, text in rows["effort"].options], ["max", "xhigh", "high", "low"])
-                self.assertEqual(rows["effort"].current, "1:xhigh")
-        for effort in (RECOMMENDED, "default"):
-            with self.subTest(effort=effort):
-                rows = {row.key: row for row in model_settings(self.MENU, "claude:opus", kinds=kinds, revision=1, effort=effort)}
-                self.assertEqual([value for value, _ in rows["effort"].options][:4], ["1:max", "1:xhigh", "1:high", "1:low"])
-                self.assertEqual(rows["effort"].current, f"1:{effort}")
+                self.assertEqual([text for _, text in rows["effort"].options], ["low", "high", "xhigh", "max"])
+                self.assertEqual(rows["effort"].current, f"1:{shown}")
         kept = {row.key: row for row in model_settings(self.MENU, "claude:default", kinds=kinds, revision=1, effort="")}
         self.assertEqual([value for value, _ in kept["model"].options], ["claude:default", "claude:opus"])
 
@@ -362,15 +359,16 @@ class ModelChoiceTest(UnifiedCase):
         saved = {"model_choice": "claude:default", "effort": RECOMMENDED, "workdir": "/absolute/w"}
         found = launch_selection(self.MENU, [], model="claude:default", work_mode="", fresh=True, saved=saved)
         self.assertEqual((found.model, found.effort), ("claude:opus", "xhigh"))
+        # Tapped on a card sent before, a topic bound to it: 模型原生默认 by the level it runs (core/budgets.py).
         picked = launch_selection(self.MENU, [], model="claude:opus", work_mode="", fresh=False,
                                   draft={"model": "claude:default", "effort": "default"})
-        self.assertEqual((picked.model, picked.effort), ("claude:default", "default"))  # Tapped on a card sent before.
+        self.assertEqual((picked.model, picked.effort), ("claude:default", "xhigh"))
         usual = [{"model": "claude:opus", "effort": RECOMMENDED, "at": 1}]
         topic = {"harness_id": "claude", "model": "opus", "effort": "default"}
-        self.assertEqual(switch_selection(self.MENU, usual, topic, ["w"]).effort, "default")  # Its binding, as it is.
-        other = {"harness_id": "claude", "model": "gone", "effort": "default"}
-        self.assertEqual(switch_selection({**self.MENU, "claude:gone": {"harness": "claude", "levels": ["high", "xhigh", "max"]}},
-                                          [], other, ["w"]).effort, "default")
+        self.assertEqual(switch_selection(self.MENU, usual, topic, ["w"]).effort, "xhigh")
+        other = {"harness_id": "claude", "model": "gone", "effort": "max"}
+        self.assertEqual(switch_selection({**self.MENU, "claude:gone": {"harness": "claude", "levels": ["high", "xhigh"]}},
+                                          [], other, ["w"]).effort, "xhigh")
 
     def test_the_web_pages_new_topic_names_its_budgets(self):
         from covey.app.web.web_launch import catalog

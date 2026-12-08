@@ -495,6 +495,7 @@
 | `core/bg_cli.py` | `covey bg`: start, list, stop and watch local 长命令 from inside a topic turn |
 | `core/board_read.py` | What the owner's private chat's topics are doing, as the records say it |
 | `core/browser_env.py` | Where the headless browser lives and how it starts, and which interpreter has Playwright (`playwright_python`) |
+| `core/budgets.py` | 思考预算登记处：一个模型有哪些思考预算档位、没人选过时用哪档、存下的档位它没有时实际跑哪档，只在这里定。 |
 | `core/butler.py` | The butler (管家): the owner's private chat with the bot, at its top level, talks to one long-lived Claude Code … |
 | `core/butler_mcp.py` | The MCP server in the butler's session, run as bin/covey_butler_mcp.py by the Claude Code of a butler job |
 | `core/butler_opened.py` | The butler's requests that opened, forked or handed on to a topic |

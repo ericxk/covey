@@ -40,8 +40,8 @@ from covey.cards import switch_form
 from covey.cards.elements import notice_card
 from covey.cards.project_card import SWITCH_LEAD
 from covey.cards.launch_config import PAGES
-from covey.core import by_line
-from covey.core.menu_choice import budget_effort, chosen_work_mode, effort_options, parse_budget, named_budget, tier_pick
+from covey.core import budgets, by_line
+from covey.core.menu_choice import budget_effort, chosen_work_mode, effort_options, parse_budget, plain_budget, tier_pick
 from covey.cards.switch_form import (BUDGET, CANCEL, CONFIRM, HARNESS, MODEL, PAGE, PROVIDER,
                                               RUN_MODE, WORK_MODE, WORKSPACE, build_switch_card, stale_form)
 from covey.app.menu_panel import valid_token
@@ -305,7 +305,7 @@ class HarnessSwitch(CardActionQueue):
         if key == record["current"]["key"] and record["current"].get("budget"):
             return record["current"]["budget"]  # The topic's own, as it is bound.
         # By the level it runs (docs/ui.md 13 U5): the card lists no 推荐 or 模型原生默认.
-        return named_budget(record["models"][key], (record.get("usual_efforts") or {}).get(key)
+        return plain_budget(record["models"][key], (record.get("usual_efforts") or {}).get(key)
                             or effort_options(record["models"][key])[1])
 
     def open(self, ctx, event, raw):
@@ -352,7 +352,7 @@ class HarnessSwitch(CardActionQueue):
                     self.tell(app, target, chat, NO_OTHER_HARNESS, "no-other", click, top)
                     return
                 if picked:
-                    sel = sel._replace(selected=picked, effort=named_budget(
+                    sel = sel._replace(selected=picked, effort=plain_budget(
                         choices[picked], sel.usual.get(picked) or effort_options(choices[picked])[1]))
             current = choices.get(sel.key, {})
             mode, run_mode = str(topic.get("work_mode") or ""), run_mode_of(topic.get("workdir") or "")
@@ -592,7 +592,7 @@ class HarnessSwitch(CardActionQueue):
         if not choice or catalog_changed(choice, live):
             raise ValueError("模型或预算目录已更新，请重新点换配置后选择")
         effort = budget_effort(choice, record.get("selected_effort") or "")
-        if effort and effort not in choice["levels"]:
+        if effort and effort not in budgets.of(choice).levels:
             raise ValueError("该模型不支持此思考预算")
         return (choice["harness"], *run_choice(choice, effort), choice)
 

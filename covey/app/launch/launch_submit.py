@@ -11,7 +11,7 @@ import threading
 import time
 from pathlib import Path
 
-from covey.core import devices, timing
+from covey.core import budgets, devices, timing
 from covey.core import home as homes
 from covey.core.state import read_each, read_json
 from covey.core.locks import LOCK, resource_lock, topic_lock
@@ -280,8 +280,9 @@ def _launch_effort(record, choice, fields):
     """(effort to run with, effort to remember as the preference) of the form's selection."""
     preference_effort = selected_effort(record, fields.get('effort'))
     effort = budget_effort(choice, preference_effort)  # 'default': the selected backend's native default.
-    if not isinstance(effort, str) or (effort and effort not in choice['levels']):
-        raise ValueError('该模型不支持此推理强度，可选：模型默认' + ''.join(' / ' + e for e in choice['levels']))
+    levels = budgets.of(choice).levels
+    if not isinstance(effort, str) or (effort and effort not in levels):
+        raise ValueError('该模型不支持此推理强度，可选：模型默认' + ''.join(' / ' + e for e in levels))
     return effort, preference_effort
 
 
@@ -391,7 +392,7 @@ def start_at_once(app, ctx, chat_id, message_id, *, allow_draft=False) -> bool:
                         f'launch card instead')
         return False
     effort = budget_effort(choice, selection.effort)
-    if not isinstance(effort, str) or (effort and effort not in choice['levels']):
+    if not isinstance(effort, str) or (effort and effort not in budgets.of(choice).levels):
         return False
     name, (model, effort) = choice['harness'], run_choice(choice, effort)
     workspace, binding = home_binding(ctx)

@@ -16,8 +16,9 @@ every feature (T924, the owner: 这块不用分开): no light model is picked fo
 - 自动（跟随管家）: the butler's Harness while the butler or projects are on (core/butler.py ``enabled``; a project's lead
   runs on the same, T982), then the Harness of 新话题默认 where the settings name one (none named: the Bridge's default
   Harness), each with that setting's model and budget (``follow``, ``effort``: the butler's gemini-4-neon at xhigh is asked
-  at xhigh, never a lower one put in its place; an orchestration mode at its budget alone, core/defaults.py budget_of; a
-  gateway's Codex model is asked through that gateway; a setting with no model leaves both to the Harness). The first that
+  at xhigh, never a lower one put in its place; a level the model no longer lists at the level a job of it runs,
+  core/budgets.py; an orchestration mode at its budget alone, core/defaults.py budget_of; a gateway's Codex model is
+  asked through that gateway; a setting with no model leaves both to the Harness). The first that
   passes the checks above answers. One that fails on its environment (core/assist.py BREAKS) has
   the next one take the call (at most MAX_TRIES Harnesses a call), but for 分流, which asks once and falls back to a new
   track on any failure: it is on the path of the owner's message. A timeout or a refusal never goes to another Harness.
@@ -44,7 +45,7 @@ from typing import Callable
 from covey.app.butler import track_judge
 from covey.app.butler.track_judge import Failed
 from covey.core import assist as records
-from covey.core import butler, butler_settings, gates, gateways, projects
+from covey.core import budgets, butler, butler_settings, gates, gateways, projects
 from covey.core.harness import provides
 from covey.core import project_proposals as proposals
 from covey.core.defaults import budget_of
@@ -266,9 +267,16 @@ def check(state, runtime, apps, name, feature, *, manual, data, now=None, follow
 
 # Where a call goes -------------------------------------------------------------------------------------------------
 
+def asked_at(state, harness, model, effort) -> str:
+    """The budget a call on ``harness``'s ``model`` is asked at for the saved ``effort``: the level a job of that model runs
+    it at (core/budgets.py, as every 思考预算 row draws it), an orchestration mode at its budget alone (budget_of); ''
+    with no model named (the Harness's own)."""
+    return budget_of(budgets.lookup(state, harness, model).runs(effort)) if model else ""
+
+
 def followed(settings, apps, default) -> list:
-    """[(Harness, model id, budget)] of 自动 in its order (the module docstring), each Harness once: the budget the setting
-    runs its model with ('' with no model named: the Harness's own)."""
+    """[(Harness, model id, saved budget)] of 自动 in its order (the module docstring), each Harness once; ``route`` asks at
+    ``asked_at`` of the budget."""
     from covey.app import butler_harness
     out = []
     if butler.enabled() or projects.enabled():  # The projects' leads run on the butler's setting too (T982).
@@ -283,7 +291,7 @@ def followed(settings, apps, default) -> list:
     for name, model, effort in out:
         if name not in seen:
             seen.add(name)
-            kept.append((name, model, budget_of(effort) if model else ""))
+            kept.append((name, model, effort))
     return kept
 
 
@@ -311,7 +319,7 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
             return Route(mode="named", why=why, about=choice.harness, detail=detail)
         backend, ctx = tools_of(apps, choice.harness)
         return Route(Choice(choice.harness, backend, ctx, choice.model, lane, bypass,
-                            budget_of(choice.effort) if choice.model else "", named=True), mode="named")
+                            asked_at(state, choice.harness, choice.model, choice.effort), named=True), mode="named")
     passed, first_bad = [], None
     for name, model, effort in followed(settings, apps, default_of(topics)):
         why, detail, lane, bypass = check(state, runtime, apps, name, feature, manual=manual, data=data, now=now, follow=model)
@@ -319,7 +327,7 @@ def route(topics, feature=TRACK, *, manual=False, state=None, now=None) -> Route
             first_bad = first_bad or (why, name, detail)
             continue
         backend, ctx = tools_of(apps, name)
-        passed.append(Choice(name, backend, ctx, model, lane, bypass, effort))
+        passed.append(Choice(name, backend, ctx, model, lane, bypass, asked_at(state, name, model, effort)))
     if passed:
         return Route(passed[0], tuple(passed[1:]))
     if first_bad:

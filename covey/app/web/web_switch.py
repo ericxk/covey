@@ -149,14 +149,18 @@ def harness_fields(apps, harness, model="", workdir=None) -> dict:
 
 def topic_config(topic, choices=None, prefix=None):
     """The data contract v21 ``config`` of a topic's record (topic.json); None without a Harness. ``choices``: the menu (available_models),
-    to find a budget preset's model; None or {}: the topic's own model and budget as they are. ``device`` (T879): the device it works
+    to find a budget preset's model and to name a saved budget the model no longer lists by the level it runs (core/budgets.py, as
+    the 换配置 card draws it); None or {}: the topic's own model and budget as they are. ``device`` (T879): the device it works
     on, "" for 本机, read only (``switch`` does not move a topic to another machine)."""
-    from covey.core.menu_choice import preset_choice
+    from covey.core.menu_choice import plain_budget, preset_choice
     harness = str(topic.get("harness_id") or "")
     if not harness:
         return None
     model = str(topic.get("model") or "")
     key, budget = preset_choice(choices or {}, harness, model) or (f"{harness}:{model}", str(topic.get("effort") or ""))
+    entry = (choices or {}).get(key)
+    if budget and entry and entry.get("levels"):
+        budget = plain_budget(entry, budget)
     return {"model": key, "effort": budget, "work_mode": str(topic.get("work_mode") or ""),
             "workspace": str(topic.get("workspace_name") or ""), "run_mode": run_mode(topic.get("workdir"), prefix),
             "device": device_of(topic.get("workdir"))}

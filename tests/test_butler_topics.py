@@ -536,10 +536,12 @@ class TopicDefaultsTest(ButlerTopicsCase):
                                                {"harness": "last", "model": "last", "effort": "last"}))
             self.assertEqual(self.resolved(model="default")[1], "opus")
 
-    def test_a_budget_the_call_names_and_the_model_lacks_is_refused_one_from_elsewhere_falls_through(self):
-        self.defaults(harness="claude", model="sonnet", effort="max")  # Hand-edited: sonnet has no max or xhigh.
+    def test_a_budget_the_call_names_and_the_model_lacks_is_refused_a_saved_one_runs_as_its_level(self):
+        # Hand-edited: sonnet has no max or xhigh. Saved with sonnet, it runs at the level the 设置 card draws for it
+        # (core/budgets.py: the nearest one below).
+        self.defaults(harness="claude", model="sonnet", effort="max")
         self.assertEqual(self.resolved()[2:], ("high",
-                                               {"harness": "settings", "model": "settings", "effort": "bridge"}))
+                                               {"harness": "settings", "model": "settings", "effort": "settings"}))
         refused = self.start(effort="max")
         self.assertFalse(refused["ok"])
         self.assertIn("没有思考预算「max」", refused["text"])

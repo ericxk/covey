@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import extensions, gates, gateways, home, topic_wake
-from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, recommended_effort
+from covey.core.budgets import default_level
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
 from covey.core.process import device_of
@@ -84,23 +84,6 @@ def _catalog_levels(row) -> list[str]:
     return [level for level in levels if isinstance(level, str) and level] if isinstance(levels, list) else []
 
 
-def _fallback_effort(levels: list[str], want_effort: str) -> str:
-    """Choose a supported effort for a Claude model when none was explicitly given."""
-    if not levels:
-        return ""
-    if want_effort and want_effort in levels:
-        return want_effort
-    try:
-        picked = recommended_effort(levels)
-    except ValueError:
-        picked = ""
-    if picked and picked in levels:
-        return picked
-    plain = [level for level in levels if level not in ORCHESTRATION_MODES]
-    pool = plain or levels
-    return max(pool, key=lambda level: EFFORT_ORDER.index(level) if level in EFFORT_ORDER else -1)
-
-
 def _pick_catalog_model(catalog: dict, want_model: str) -> str:
     """Pick ``want_model`` if it is in ``catalog``; else the first explicit visible Claude model."""
     if want_model and want_model != "default" and want_model in catalog:
@@ -143,7 +126,8 @@ def resolve_settings(model, effort, *, default_model=DEFAULT_MODEL, default_effo
                     raise ValueError(f"Claude 模型 {chosen_model} 不支持推理档位 {raw_effort}"
                                      f"（它可选：{'、'.join(levels) or '无'}），请换模型或档位后再发")
                 return chosen_model, raw_effort
-            return chosen_model, _fallback_effort(levels, want_effort)
+            # None given: the Bridge's --effort where the model has it, else its registered default (core/budgets.py).
+            return chosen_model, want_effort if want_effort in levels else default_level(levels)
         if raw_effort:
             return chosen_model, raw_effort
         return chosen_model, ("" if "haiku" in chosen_model.lower() else want_effort)

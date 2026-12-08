@@ -149,9 +149,8 @@ class ProxyPanel:
         if not found:
             return None
         key, budget = found  # A budget preset comes with its budget; any other model takes the settings'.
-        effort = budget or settings.get('effort') or 'default'
-        options = dict(effort_options(choices[key])[0])
-        return key, effort if effort in options else ''
+        # Drawn as the level it runs (core/budgets.py), as every 思考预算 row draws a saved one.
+        return key, plain_budget(choices[key], budget or settings.get('effort') or '')
 
     def card(self, ctx, token, view):
         proxy = self.proxy

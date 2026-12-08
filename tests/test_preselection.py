@@ -65,9 +65,10 @@ class LaunchSelectionTests(unittest.TestCase):
              {'model': 'codex:gpt', 'effort': 'low', 'work_mode': ''}),
             ('the last launch budget when the chat has none', {'fresh': True, 'saved': {'model_choice': 'codex:gpt', 'effort': 'low'}},
              {'model': 'codex:gpt', 'effort': 'low'}),
+            # Its default (core/budgets.py): max, its highest, the one below it not being xhigh or deeper.
             ('a budget the model does not offer falls to its default', {'fresh': True,
                                                                         'saved': {'model_choice': 'acme:gpt56_sol', 'effort': 'low'}},
-             {'model': 'acme:gpt56_sol', 'effort': ''}),
+             {'model': 'acme:gpt56_sol', 'effort': 'max'}),
         ])
 
     def test_a_rebuilt_cards_draft(self):
@@ -79,7 +80,7 @@ class LaunchSelectionTests(unittest.TestCase):
             ('a draft budget alone', {'draft': {'effort': 'low'}}, {'model': 'codex:gpt', 'effort': 'low'}),
             ('a draft budget the model lacks', {'draft': {'effort': 'max'}}, {'model': 'codex:gpt', 'effort': 'high'}),
             ('the draft work mode', {'model': 'acme:gpt56_sol', 'draft': {'work_mode': 'adaptive'}},
-             {'model': 'acme:gpt56_sol', 'work_mode': 'adaptive', 'effort': ''}),
+             {'model': 'acme:gpt56_sol', 'work_mode': 'adaptive', 'effort': 'max'}),
             ('a work mode the model lacks is its first', {'model': 'acme:gpt56_sol', 'work_mode': 'turbo'},
              {'work_mode': 'focus'}),
             ('the draft device', {'device_harnesses': {'gpu1': ('claude',)}, 'draft': {'device': 'gpu1'}},
@@ -111,7 +112,7 @@ class LaunchSelectionTests(unittest.TestCase):
             ('a declared Harness stays', {**gpu1, 'model': 'codex:gpt'}, {'model': 'codex:gpt', 'first': 'claude:opus'}),
             ('the first declared one the hub offers', {'device_harnesses': {'gpu1': ('acme', 'dsh', 'codex')},
                                                        'draft': {'device': 'gpu1'}, 'model': 'claude:opus'},
-             {'model': 'acme:gpt56_sol', 'effort': '', 'work_mode': 'focus'}),
+             {'model': 'acme:gpt56_sol', 'effort': 'max', 'work_mode': 'focus'}),
             ('none of them offered: the model stays and 开始任务 refuses it', {'device_harnesses': {'gpu1': ('agy',)},
                                                                               'draft': {'device': 'gpu1'}, 'model': 'claude:opus'},
              {'model': 'claude:opus'}),
@@ -206,8 +207,9 @@ class SwitchSelectionTests(unittest.TestCase):
               'workspace': 'project', 'names': NAMES, 'first': 'codex:gpt'}),
             ('a Acme preset is its model with that budget', {'harness_id': 'acme', 'model': 'gpt56_sol_reasoning_high', 'effort': 'high'},
              [], {'key': 'acme:gpt56_sol', 'selected': 'acme:gpt56_sol', 'effort': 'high', 'first': 'acme:gpt56_sol'}),
+            # Its native default (模型原生默认) by the level it is drawn and runs as: the model's default (core/budgets.py).
             ('a plain Acme preset has the native default', {'harness_id': 'acme', 'model': 'gpt56_sol', 'effort': ''}, [],
-             {'key': 'acme:gpt56_sol', 'effort': 'default'}),
+             {'key': 'acme:gpt56_sol', 'effort': 'max'}),
             ('a budget not offered: the usual one', {'effort': 'max'}, used(('codex:gpt', 'high', ''), ('codex:gpt', 'high', '')),
              {'effort': 'high', 'usual': {'codex:gpt': 'high'}}),
             ('a budget not offered: the default', {'effort': 'max'}, [], {'effort': 'high'}),

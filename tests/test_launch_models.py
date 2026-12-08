@@ -29,7 +29,6 @@ from test_launch import InChat
 from covey.cards.launch_config import MODEL_ACTION
 from covey.core.menu_choice import model_tiers, parse_budget, tier_pick
 from covey.cards.launch_receipt import build_receipt_card
-from covey.core.defaults import recommended_effort
 from covey.core.model_settings import settings
 from covey.core.roster import NAMES
 from covey.core.state import write_private_text
@@ -115,22 +114,23 @@ class ModelOrderTests(UnifiedCase):
         # The 设置卡's 新话题默认 budget comes before the chat's last launch's (owner 2026-11-10), for its Harness only.
         self.remembered_launch_card()
         codex_before = self.model_select('codex:codex-model')[1]['selected_effort']
-        self.assertNotEqual(self.model_select('claude:fable')[1]['selected_effort'], 'max')  # Its last launch's.
+        # Its last launch's 推荐: the model's default, max (core/budgets.py: high below it is not xhigh or deeper).
+        self.assertEqual(self.model_select('claude:fable')[1]['selected_effort'], 'max')
         # A Harness and a budget alone: the last launch's model of that Harness, with that budget.
         butler_settings.update(self.ctx.state_dir, topic_defaults=butler_settings.TopicDefaults(
-            harness='claude', effort='max'))
+            harness='claude', effort='high'))
         record = self.model_select('claude:fable')[1]
-        self.assertEqual((record['selected_model'], record['selected_effort']), ('claude:fable', 'max'))
+        self.assertEqual((record['selected_model'], record['selected_effort']), ('claude:fable', 'high'))
         # The last launch on another Harness: the page's Harness wins (T546), the budget stays its own elsewhere.
         self.assertEqual(self.model_select('codex:codex-model')[1]['selected_model'].split(':')[0], 'claude')
         butler_settings.update(self.ctx.state_dir, topic_defaults=butler_settings.TopicDefaults())
         self.assertEqual(self.model_select('codex:codex-model')[1]['selected_effort'], codex_before)
         # A model named on the page wins over the last launch (T546).
         butler_settings.update(self.ctx.state_dir, topic_defaults=butler_settings.TopicDefaults(
-            harness='claude', model='opus', effort='max'))
+            harness='claude', model='opus', effort='high'))
         record = self.model_select('claude:fable')[1]
-        self.assertEqual((record['selected_model'], record['selected_effort']), ('claude:opus', 'max'))
-        self.assertEqual(topic_budget(self.ctx.state_dir), ('claude', 'max'))
+        self.assertEqual((record['selected_model'], record['selected_effort']), ('claude:opus', 'high'))
+        self.assertEqual(topic_budget(self.ctx.state_dir), ('claude', 'high'))
         (self.ctx.state_dir / 'main-thread.json').write_text('{')  # Unreadable: as before.
         self.assertEqual(topic_budget(self.ctx.state_dir), ('', ''))
 
@@ -288,24 +288,6 @@ class RedactionLaunchTests(InChat, UnifiedCase):
             submit_launch_form(self.child, self.target, {'chat_id': self.chat, 'message_id': 'mid',
                                                          'action_name': SUBMIT_PREFIX + token, 'form_value': {'path': ''}})
         self.assertEqual(self.launch_form(current_token(self.ctx.state_dir, token))['pending']['run_mode'], 'worktree')
-
-
-class BudgetTests(unittest.TestCase):
-    def test_rank_uses_intensity_not_provider_order(self):
-        self.assertEqual(recommended_effort(["max", "low", "xhigh", "high", "medium"]), "xhigh")
-
-    def test_an_orchestration_mode_on_top_is_not_counted(self):
-        # Codex's ultra and Claude Code's ultracode are xhigh plus orchestration, not a deeper budget.
-        self.assertEqual(recommended_effort(["ultra", "low", "max", "high", "xhigh", "medium"]), "xhigh")
-        self.assertEqual(recommended_effort(["low", "xhigh", "max", "ultracode"]), "xhigh")
-        for levels in (["max", "ultra"], ["high", "xhigh", "ultracode"]):
-            with self.subTest(levels=levels), self.assertRaises(ValueError):
-                recommended_effort(levels)
-
-    def test_inadequate_or_unknown_tiers_fail_without_downgrade(self):
-        for levels in ([], ["max"], ["high", "xhigh"], ["medium", "high"], ["low", "max"], ["xhigh", "max", "future"]):
-            with self.subTest(levels=levels), self.assertRaises(ValueError):
-                recommended_effort(levels)
 
 
 CATALOG = {

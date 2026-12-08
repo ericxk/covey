@@ -36,7 +36,7 @@ from covey.app.butler import config_basis
 from covey.app.butler.butler_env import arg_text, reply
 from covey.app.card_lanes import after_ack
 from covey.cards import batch_switch as cards
-from covey.core import butler, butler_settings, devices, limits, projects
+from covey.core import budgets, butler, butler_settings, devices, limits, projects
 from covey.core.butler_opened import request_token
 from covey.core.locks import resource_lock
 from covey.core.process import is_owned, process_identity
@@ -155,8 +155,9 @@ def plan(env, chat, name, args, lead=None, choices=None) -> dict:
         model, mode = row["from"]["model"], row["from"]["work_mode"]
         effort = arg_text(args.get("effort")) or row["from"]["effort"]
         entry = (choices or {}).get(f"{harness}:{model}") or {}
-        if arg_text(args.get("effort")) and entry.get("levels") and effort not in entry["levels"]:
-            return {**row, "why": f"{model} 没有思考预算「{effort}」，可选：{'、'.join(entry['levels'])}"}
+        levels = budgets.of(entry).levels
+        if arg_text(args.get("effort")) and levels and effort not in levels:
+            return {**row, "why": f"{model} 没有思考预算「{effort}」，可选：{'、'.join(levels)}"}
         model_key = f"{harness}:{model}" if entry else ""
     else:
         # Another Harness or model: found as topic_start finds one (the call's, else the 设置 card's 新话题 defaults, else the

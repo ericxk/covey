@@ -144,8 +144,8 @@ SWITCH_ROWS = [
     ("another Harness", {}, switch_form.HARNESS, "codex",
      {"selected_model": "codex:gpt", "selected_effort": "low", **PENDING}, True),
     ("the current Harness", {}, switch_form.HARNESS, "claude", None, False),
-    ("another provider", {}, switch_form.PROVIDER, "gateway",
-     {"selected_model": "claude:gateway", "selected_effort": "", **PENDING}, True),  # No default of its own.
+    # Its default (core/budgets.py: high, its highest), which is the budget the card had.
+    ("another provider", {}, switch_form.PROVIDER, "gateway", {"selected_model": "claude:gateway", **PENDING}, True),
     ("a row's page", {}, switch_form.PAGE, "model", {"page": "model", **PENDING}, True),
     ("the open row's page", {"page": "model"}, switch_form.PAGE, "model", None, False),
     ("an unknown page", {}, switch_form.PAGE, "nowhere", None, False),

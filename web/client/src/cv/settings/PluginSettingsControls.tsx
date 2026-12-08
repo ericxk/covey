@@ -102,6 +102,14 @@ export const ConfirmOffSwitch: React.FC<{
 
 /* ---------- 2. 4 级模型选择器（format: "model_binding"） ---------- */
 
+/** 已存（或换模型前）的思考预算在模型 m 上画成哪一档：m 列着就是它；没列着按 Covey 给的 runs（core/budgets.py 实际跑的那档）；
+ *  再没有就是 m 的默认档。档位列表、顺序和换算都以后端为准，页面不自己排、不自己挑。 */
+function effortOn(m: ModelCatalogModel | undefined, effort: string | undefined): string {
+  if (!m) return '';
+  if (effort && m.efforts.some((e) => e.value === effort)) return effort;
+  return (effort ? m.runs?.[effort] : undefined) || m.default_effort || '';
+}
+
 function pickInitialBinding(
   raw: unknown,
   catalog: readonly ModelCatalogHarness[],
@@ -122,8 +130,7 @@ function pickInitialBinding(
   const model: ModelCatalogModel | undefined = prov
     ? prov.models.find((m) => m.id === cur.model) ?? prov.models[0]
     : undefined;
-  const effValid = Boolean(model && cur.effort && model.efforts.some((e) => e.value === cur.effort));
-  const effort = effValid ? cur.effort : model?.default_effort || model?.efforts[0]?.value || '';
+  const effort = effortOn(model, cur.effort);
   return {
     harness: hEntry.harness,
     provider: prov?.id || '',
@@ -268,8 +275,7 @@ export const PluginModelBindingPicker: React.FC<{
     const h = catalog.find((x) => x.harness === harnessId);
     const p = h?.providers[0];
     const m = p?.models[0];
-    const e = m?.default_effort || m?.efforts[0]?.value || '';
-    const next: PluginModelBinding = { harness: harnessId, provider: p?.id || '', model: m?.id || '', effort: e };
+    const next: PluginModelBinding = { harness: harnessId, provider: p?.id || '', model: m?.id || '', effort: effortOn(m, draft.effort) };
     setDraft(next);
     emit(next);
   };
@@ -277,22 +283,18 @@ export const PluginModelBindingPicker: React.FC<{
   const selectProvider = (provId: string): void => {
     const p = providers.find((x) => x.id === provId);
     const m = p?.models[0];
-    const e = m?.default_effort || m?.efforts[0]?.value || '';
-    const next: PluginModelBinding = { harness: draft.harness || '', provider: provId, model: m?.id || '', effort: e };
+    const next: PluginModelBinding = { harness: draft.harness || '', provider: provId, model: m?.id || '', effort: effortOn(m, draft.effort) };
     setDraft(next);
     emit(next);
   };
 
   const selectModel = (modelId: string): void => {
     const m = models.find((x) => x.id === modelId);
-    const keepEff = m?.efforts.some((ef) => ef.value === draft.effort)
-      ? draft.effort
-      : m?.default_effort || m?.efforts[0]?.value || '';
     const next: PluginModelBinding = {
       harness: draft.harness || '',
       provider: selProvider?.id || '',
       model: modelId,
-      effort: keepEff || '',
+      effort: effortOn(m, draft.effort),
     };
     setDraft(next);
     emit(next);

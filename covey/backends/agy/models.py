@@ -7,10 +7,12 @@ import threading
 
 from covey.backends.gateway import connection
 from covey.core import extensions, gateways
+from covey.core.budgets import ladder
 
+# The budgets agy's --effort takes (it refuses others). Their order and the one a card preselects are core/budgets.py's: a
+# row here says only what the model offers, and its default only where agy or the gateway names one.
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 SLUG_RE = re.compile(r"[a-z][a-z0-9]*(?:[-._][a-z0-9]+)+")
-DEFAULT_EFFORTS = ("high", "medium")  # The budget a model's card preselects, the first it has.
 LOG = logging.getLogger(__name__)
 _REPORTED = set()  # What was logged already, so a bad row or a failing hook is one line, not one per refresh.
 EXTENSION_MODELS_TIMEOUT = 5.0
@@ -18,13 +20,11 @@ EXTENSION_MODELS_TIMEOUT = 5.0
 
 def catalog_row(slug, display_name, efforts=(), default=""):
     """One model of Antigravity's catalog, matching ``models_from_listing``'s shape."""
-    known = [e for e in efforts if isinstance(e, str) and e in EFFORTS]
-    ordered = sorted(dict.fromkeys(known), key=EFFORTS.index)
+    ordered = ladder(e for e in efforts if e in EFFORTS)
     row = {"display_name": str(display_name or slug),
            "supported_reasoning_levels": [{"effort": e} for e in ordered]}
-    picked = default if default in ordered else next((e for e in DEFAULT_EFFORTS if e in ordered), ordered[0] if ordered else "")
-    if picked:
-        row["default_reasoning_level"] = picked
+    if default in ordered:
+        row["default_reasoning_level"] = default
     return {"slug": str(slug), **row}
 
 
@@ -48,11 +48,7 @@ def models_from_listing(text):
         else:
             catalog.setdefault(slug, {"display_name": name or slug, "supported_reasoning_levels": []})
     for row in catalog.values():
-        row["supported_reasoning_levels"].sort(key=lambda level: EFFORTS.index(level["effort"]))
-        levels = [level["effort"] for level in row["supported_reasoning_levels"]]
-        default = next((effort for effort in DEFAULT_EFFORTS if effort in levels), levels[0] if levels else "")
-        if default:
-            row["default_reasoning_level"] = default
+        row["supported_reasoning_levels"] = [{"effort": e} for e in ladder(level["effort"] for level in row["supported_reasoning_levels"])]
     return catalog
 
 
@@ -127,16 +123,15 @@ def gateway_models(ctx, refresh: bool = False) -> dict:
                 if isinstance(item, dict) and item.get("effort") in EFFORTS
             ]
             levels = raw_levels or (list(EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
-            ordered = sorted(dict.fromkeys(levels), key=EFFORTS.index)
+            ordered = ladder(levels)
             display = str(row.get("display_name") or model) + f" ({gateway.display})"
             entry = {
                 "display_name": display,
                 "supported_reasoning_levels": [{"effort": e} for e in ordered],
             }
             default = str(row.get("default_reasoning_level") or "")
-            picked = default if default in ordered else next((e for e in DEFAULT_EFFORTS if e in ordered), ordered[0] if ordered else "")
-            if picked:
-                entry["default_reasoning_level"] = picked
+            if default in ordered:
+                entry["default_reasoning_level"] = default
             rows[slug] = entry
     return rows
 

@@ -1584,7 +1584,10 @@ export interface ModelCatalogModel {
   id: string;
   label: string;
   default_effort?: string;
+  /** 档位从低到高（Covey 的思考预算登记处 core/budgets.py） */
   efforts: ModelCatalogEffort[];
+  /** 这个模型没列的档位 → 存了它时实际跑的那档（同一个登记处），只列有换算的 */
+  runs?: Record<string, string>;
 }
 export interface ModelCatalogProvider {
   id: string;

@@ -697,17 +697,30 @@ class TopicOnlyTests(LaunchCase):
         self.app.handle_card_action_event({**event, 'action_name': '', 'event_id': 'budget',
             'action_value': {'kind': 'bridge_launch_budget', 'token': path.stem}, 'option': '1:ultra'}, self.ctx)
         self.assertNotEqual(json.loads(path.read_text())['selected_effort'], 'ultra')
-        # A recorded budget the model no longer supports is refused at start, not downgraded.
-        record = json.loads(path.read_text())
-        record['selected_effort'] = 'ultra'
-        write_private_text(path, json.dumps(record))
-        with self.assertRaisesRegex(ValueError, '不支持'):
-            submit_launch_form(app, ctx, {**event, 'form_value': {'path': ''}})
         self.assertEqual(read_topic(ctx), before)
         self.assertTrue(self.app.runtime.jobs.queue.empty())
+        # 模型原生默认 tapped on a card sent before: drawn and run as the model's default (core/budgets.py, docs/ui.md 13 U5).
         event['form_value']['effort'] = 'default'
         self.submit(event)
-        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().effort, '')
+        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().effort, 'xhigh')
+
+    def test_a_recorded_budget_the_model_lacks_starts_at_the_level_the_card_draws(self):
+        """A card sent before the catalog changed: its budget runs as core/budgets.py runs it (the nearest level below),
+        the level the card draws for it, not refused."""
+        from covey.app.launch_models import available_models
+        from covey.core import budgets
+        self.receive('task', 'work')
+        _, event = self.form('task')
+        app, ctx = self.route('task')
+        path = ctx.state_dir / 'launch-forms' / (event['action_name'][len(SUBMIT_PREFIX):] + '.json')
+        record = json.loads(path.read_text())
+        choice = available_models(app.topics, ctx)[record['selected_model']]
+        record['selected_effort'] = 'ultra'
+        write_private_text(path, json.dumps(record))
+        self.submit({**event, 'form_value': {'path': ''}})
+        runs = budgets.of(choice).runs('ultra')
+        self.assertNotEqual(runs, 'ultra')
+        self.assertEqual(self.app.runtime.jobs.queue.get_nowait().effort, runs)
 
     def test_local_cards_and_catalog_do_not_probe_native_processes_or_offer_menus(self):
         with mock.patch('subprocess.Popen', side_effect=AssertionError('not local')):

@@ -264,8 +264,8 @@ class PanelTests(ProxyCase):
         self.assertEqual(options[panel.HARNESS], ['codex', 'claude'])
         self.assertEqual(options[panel.PROVIDER], ['openai', 'acme'])
         self.assertEqual(options[panel.TIER_MODEL], ['acme/gpt-6-astra', 'acme/other'])  # That provider's only.
-        # Its levels by name: no 推荐 or 模型原生默认, which do not say what they run (T615).
-        self.assertEqual(options[panel.TIER_BUDGET], ['xhigh', 'high', 'medium', 'low'])
+        # Its levels by name from the lowest up (core/budgets.py): no 推荐 or 模型原生默认, which do not say what they run (T615).
+        self.assertEqual(options[panel.TIER_BUDGET], ['low', 'medium', 'high', 'xhigh'])
 
         def settings():
             saved = records.read_settings(self.state)

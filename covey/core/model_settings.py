@@ -8,6 +8,7 @@ import os
 import threading
 from pathlib import Path
 
+from covey.core import budgets
 from covey.core.topics import read_topic, workspace_locked
 from covey.core.state import read_json
 
@@ -130,7 +131,12 @@ class ModelSettings:
             return ctx  # Initial messages wait for all three selections.
         # A topic on a removed provider's model is frozen (core/migrate.py retired-topics): its message never comes here.
         self.harness.refuse_while_unavailable()
-        effort = "" if ctx.effort == "default" else ctx.effort
+        saved = "" if ctx.effort == "default" else ctx.effort
+        # A saved budget the model no longer lists (a topic bound before its catalog changed) runs at the level every card
+        # draws for it (core/budgets.py), so an older topic goes on instead of being refused by its backend below.
+        effort = budgets.lookup(ctx.state_dir, self.harness.spec.name, ctx.model).runs(saved)
+        if effort != saved:
+            LOG.info("model settings budget %s/%s: saved %r runs as %r", self.harness.spec.name, ctx.model, saved, effort)
         if effort != ctx.effort:
             ctx = dataclasses.replace(ctx, effort=effort)
         normalizer = getattr(self.harness.backend, "normalize_model_settings", None)
