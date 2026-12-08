@@ -1,7 +1,7 @@
 """The doctor's checks of how a machine's deployments are set up (service/doctor_baseline.py, T1202): agy's 中途汇报 rule and
 nudge hook in the service's HOME, how far a bot is behind with its daily automatic upgrade, and the bots of one root or data home
 in each other's way; each read only, said and never degrading, and absent where it has nothing to say: in the JSON report, the
-terminal's summary (service/doctor_words.py) and the 设置 card's 诊断 tab (app/panels/doctor_panel.py, cards/doctor_card.py)."""
+terminal's summary (service/doctor_words.py)."""
 from __future__ import annotations
 
 import json
@@ -16,9 +16,6 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from support import exec_tempdir
-from covey.app.panels.doctor_panel import summarize
-from covey.cards.doctor_card import doctor_card, doctor_rows
-from covey.cards.elements import CARD_NODES, element_count
 from covey.core import upgrader
 from covey.core.process import service_key
 from covey.service import doctor, doctor_baseline, doctor_words
@@ -195,7 +192,7 @@ class AgyRowTests(Case):
         self.assertIsNone(doctor.agy_baseline_row(self.manifest(None, ["--agy-cmd", f"{self.root}/no-agy"], path=str(bin_dir))))
         self.assertIsNone(doctor.agy_baseline_row(self.manifest(None, ["--agy-cmd", "agy 'unclosed"], path=str(bin_dir))))
 
-    def test_the_terminal_and_the_tab_say_it(self):
+    def test_the_terminal_says_it(self):
         found = agy_baseline(self.home)
         words = doctor_words.agy_baseline_rows(found)
         self.assertEqual(words[0][0], doctor_words.NOTE)
@@ -207,14 +204,6 @@ class AgyRowTests(Case):
         self.assertEqual(doctor_words.agy_baseline_rows(agy_baseline(self.home)),
                          [(doctor_words.OK, "Antigravity 有中途汇报规则和轻推钩子（silent-nudge）", "")])
         self.assertEqual(doctor_words.agy_baseline_rows({}), [])
-        many = {"problems": [f"问题 {n}" for n in range(5)], "hooks": [], "advice": "怎么办"}
-        data = summarize(report(agy_baseline=many), "k1", NOW)
-        self.assertEqual(data["agy_baseline"]["count"], 5)
-        row = next(row for row in doctor_rows(data) if "Antigravity" in row[1])
-        self.assertEqual(row[:2], (None, "Antigravity 的中途汇报配置有缺口"))
-        self.assertIn("问题 2｜等 5 处｜怎么办", row[2])
-        fine = summarize(report(agy_baseline=agy_baseline(self.home)), "k1", NOW)
-        self.assertIn((True, "Antigravity 有中途汇报规则和轻推钩子", "silent-nudge"), doctor_rows(fine))
 
 
 def report(others=1, instances_found=None, **service):
@@ -314,28 +303,6 @@ class UpgradeTests(Case):
         self.assertEqual(said(auto={"at": "05:00", "state": "new"})[0][1], "定时自动升级（每天 05:00）：状态不明")
         self.assertEqual(doctor_words.upgrade_rows({}), [])
 
-    def test_the_tab_says_each_case(self):
-        base = {"live": "r1", "latest": "r2", "bridge": True, "count": 3, "blocked": "", "error": "", "checked_at": NOW - 60}
-
-        def rows(check=None, auto=None, release="r1"):
-            upgrade = {"release": release, **({"check": check} if check else {}), **({"auto": auto} if auto else {})}
-            data = summarize(report(upgrade=upgrade), "k1", NOW)
-            return [row for row in doctor_rows(data) if "版本" in row[1] or "自动升级" in row[1]]
-        self.assertEqual(rows(dict(base, stale=False))[0][:2], (None, "版本落后 3 个提交"))
-        self.assertIn("r1 → r2", rows(dict(base, stale=False))[0][2])
-        self.assertIn("现在不能升：x", rows(dict(base, stale=False, blocked="x"))[0][2])
-        self.assertEqual(rows(dict(base, stale=True), release="r9")[0][:2], ("info", "版本检查早于这次部署"))
-        self.assertIn("现在跑 r9", rows(dict(base, stale=True), release="r9")[0][2])
-        self.assertEqual(rows(dict(base, stale=False, bridge=False))[0][:2], (True, "已是最新版本"))
-        self.assertEqual(rows(dict(base, stale=False, bridge=False, count=0, error="超时", latest=""))[0][:2],
-                         (None, "上次检查新版本没查成"))
-        self.assertEqual(rows(dict(base, stale=False, count=0))[0][1], "有新版本")
-        self.assertEqual(rows(auto={"at": "05:00"}), [("info", "定时自动升级：每天 05:00", "还没到点跑过")])
-        self.assertEqual(rows(auto={"at": "05:00", "state": "blocked", "why": "带扩展"})[0][:2], (None, "定时自动升级：每天 05:00"))
-        self.assertEqual(rows(auto={"state": "current"})[0], (True, "定时自动升级没开", "上次：查过，已是最新"))
-        self.assertEqual(rows(auto={"at": "05:00", "state": "?"})[0][2], "状态不明")
-
-
 class InstancesTests(Case):
     def setUp(self):
         super().setUp()
@@ -428,7 +395,7 @@ class InstancesTests(Case):
         self.assertEqual((one["kind"], one["ids"], one["states"]), ("shared_state", [a["id"], "other-id"], [a["state"], twin["state"]]))
         self.assertEqual(one["what"], "2 份服务清单用同一个状态目录 a：几个进程会同时写同一份记录")
 
-    def test_the_terminal_and_the_tab_say_each_with_what_to_do(self):
+    def test_the_terminal_says_each_with_what_to_do(self):
         findings = [{"kind": "shared_upgrader", "what": "机器人 a 没有自己的 upgrade.json", "states": ["/absolute/data/a"], "app": "cli_a"},
                     {"kind": "auto_upgrade", "what": "两个都开了", "states": ["/absolute/data/a", "/absolute/data/b"]},
                     {"kind": "idle", "what": "机器人 b 很久没用", "states": ["/absolute/data/b"]},
@@ -445,14 +412,6 @@ class InstancesTests(Case):
         self.assertIn("! 机器人 a 没有自己的 upgrade.json", text)
         self.assertIn("结论：都正常，有 4 条提示", text)
         self.assertLess(text.index("机器人 b 很久没用"), text.index("开机会自动拉起"))
-        data = summarize(report(instances_found={"count": 4, "findings": findings}), "k1", NOW)
-        self.assertEqual(len(data["instances"]["findings"]), 3)
-        self.assertNotIn("states", data["instances"]["findings"][0])  # The tab keeps what is said, no path.
-        rows = doctor_rows(data)
-        said = [row for row in rows if row[1] in ("机器人 a 没有自己的 upgrade.json", "两个都开了", "机器人 b 很久没用")]
-        self.assertEqual([row[0] for row in said], [None, None, None])
-        self.assertIn(("info", "还有 1 条", "完整的见 covey_doctor.py"), rows)
-        self.assertNotIn("instances", summarize(report(), "k1", NOW))
 
 
 class DiagnoseTests(Case):
@@ -509,25 +468,6 @@ class DiagnoseTests(Case):
         self.assertEqual(doctor.data_home_of({}, Path("/absolute/d/bridge-services")), Path("/absolute/d"))
         with mock.patch("covey.core.paths.data_home", return_value=Path("/absolute/own")):
             self.assertEqual(doctor.data_home_of({}, Path("/absolute/root")), Path("/absolute/own"))
-
-
-class CardTests(unittest.TestCase):
-    def test_a_plain_report_draws_as_before_and_everything_fits_one_card(self):
-        plain = summarize(report(), "k1", NOW)
-        for key in ("agy_baseline", "upgrade", "instances"):
-            self.assertNotIn(key, plain)
-        everything = report(
-            instances_found={"count": 6, "findings": [{"kind": "idle", "what": f"机器人 {n} 很久没用"} for n in range(6)]},
-            agy_baseline={"problems": ["a", "b", "c", "d"], "hooks": [], "advice": "x"},
-            upgrade={"release": "r1", "check": {"live": "r1", "latest": "r2", "bridge": True, "count": 3, "stale": False},
-                     "auto": {"at": "05:00", "state": "failed", "why": "预检没过", "at_time": NOW}},
-            claude_cleanup={"state": "low", "days": 30, "path": "/absolute/s.json", "hint": "x"},
-            agy_custom_agents={"found": ["/a", "/b", "/c", "/d"], "advice": "y"},
-            owner_ledger={"counts": {"waiting": 2}, "missing": ["a"], "tries": 3, "ok": 2, "failed": 1, "checked_at": NOW},
-            switches=[["COVEY_PROJECTS", "1"]] * 10)
-        card = doctor_card("t" * 24, {"revision": 1, "hub": True}, summarize(everything, "k1", time.time()))
-        self.assertLessEqual(element_count(card), CARD_NODES)
-        self.assertNotIn('"button"', json.dumps(card))
 
 
 class SelfUpgradeLogTests(unittest.TestCase):

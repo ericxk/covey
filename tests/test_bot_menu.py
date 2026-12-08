@@ -17,9 +17,11 @@ from covey.feishu import events, messenger, transport
 
 # The menu keys every deployment wires (app/unified.py ``menu``): the butler's own key comes with its switch, 看板
 # with the digest's times.
-KEYS = ('weekly_usage', 'proxy_settings', 'bridge_settings')
+KEYS = ('weekly_usage', 'proxy_settings')
 # The older 仓库, 脱敏 and 群聊 items (core/app_manifest.py STALE_MENU_KEYS) are off the app's menu; a cached copy is told where they went.
 STALE = ('manage_workspaces', 'redaction_dashboard', 'manage_groups')
+# The Feishu 设置 card's keys (app/panels/bot_menu.py RETIRED_KEYS): a click says settings are the web page's now.
+RETIRED = ('bridge_settings', 'main_thread_settings')
 
 
 class MenuTests(UnifiedCase):
@@ -51,32 +53,33 @@ class MenuTests(UnifiedCase):
     def test_the_real_features_are_wired_to_the_keys(self):
         switch_on(self)  # The butler's old key too, unless COVEY_BUTLER=0 (docs/butler.md 开不开管家).
         fresh = type(self.app)(script_path=self.app.runtime.script_path)
-        self.assertEqual(set(fresh.menu.actions), set(KEYS) | set(STALE) | {'main_thread_settings', 'digest_board', 'project_talk_picker'})
+        self.assertEqual(set(fresh.menu.actions), set(KEYS) | set(STALE) | set(RETIRED) | {'digest_board', 'project_talk_picker'})
         self.assertEqual({key: getattr(action, '__func__', None) or action.func.__func__
                           for key, action in fresh.menu.actions.items()}, {
             'digest_board': type(fresh.digest).board,
             'project_talk_picker': type(fresh.project_slash).open_picker,
             'weekly_usage': type(fresh.weekly_usage).send,
-            'proxy_settings': type(fresh.proxy.panel).open, 'bridge_settings': type(fresh.settings_hub).open,
-            'main_thread_settings': type(fresh.settings_hub).open_main,
-            **{key: type(fresh.menu).moved for key in STALE}})
+            'proxy_settings': type(fresh.proxy.panel).open,
+            **{key: type(fresh.menu).moved for key in (*STALE, *RETIRED)}})
         with mock.patch.dict('os.environ', {'COVEY_BUTLER': '0'}):
             ruled_out = type(self.app)(script_path=self.app.runtime.script_path)
-        self.assertEqual(set(ruled_out.menu.actions), set(KEYS) | set(STALE) | {'digest_board', 'project_talk_picker'})
+        self.assertEqual(set(ruled_out.menu.actions), set(KEYS) | set(STALE) | set(RETIRED) | {'digest_board', 'project_talk_picker'})
         # Each folds its newest card in place (app/panels/bot_menu.py).
         self.assertEqual({key: fold.__func__ for key, fold in fresh.menu.folds.items()}, {
             'weekly_usage': type(fresh.weekly_usage).fold, 'proxy_settings': type(fresh.proxy.panel).fold,
-            'bridge_settings': type(fresh.settings_hub).fold,
             'digest_board': type(fresh.digest).fold_board,
             'project_talk_picker': type(fresh.project_slash).fold_picker})  # 看板 & /p in every deployment.
 
     def test_a_cached_copy_of_a_removed_item_is_told_where_its_page_went_or_that_it_went(self):
         menu = bot_menu.BotMenu(self.app.runtime, 'inbound', {}, bot_menu.Panels(self.app.runtime, self.app.messenger))
-        self.assertEqual(set(menu.actions), set(STALE))
-        for key, name, tab in (('manage_workspaces', '仓库', '仓库'),):
+        self.assertEqual(set(menu.actions), set(STALE) | set(RETIRED))
+        menu.actions['manage_workspaces'](self.ctx, 'oc_dm', 'src-w', shown=lambda message_id: None)
+        self.assertEqual(self.app.messenger.send_text.call_args.args[1:3],
+                         ('oc_dm', '「仓库」已移到网页工作台设置页的「工作空间」，菜单里的这一项没有用了。'))
+        # The Feishu 设置 card was taken out: the menu's 设置 and the butler's older key say settings are the web page's.
+        for key in RETIRED:
             menu.actions[key](self.ctx, 'oc_dm', 'src-' + key, shown=lambda message_id: None)
-            args = self.app.messenger.send_text.call_args.args
-            self.assertEqual((args[1], args[2]), ('oc_dm', f'「{name}」已移到「设置」卡的「{tab}」页签：发 /设置 或点菜单的「设置」打开。'))
+            self.assertEqual(self.app.messenger.send_text.call_args.args[1:3], ('oc_dm', bot_menu.SETTINGS_GONE))
         # 群聊设置 was taken out with its tab (T987): its item only says so.
         menu.actions['manage_groups'](self.ctx, 'oc_dm', 'src-g', shown=lambda message_id: None)
         self.assertEqual(self.app.messenger.send_text.call_args.args[1:3],

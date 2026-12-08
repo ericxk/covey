@@ -40,14 +40,11 @@ from covey.app.harnesses import components
 from covey.cards.directory import DIRECTORY_FORM_PREFIX
 from covey.app.card_actions import GROUP_KINDS  # The retired 群聊 card's kinds: a click only gets one sentence (T987).
 from covey.app.panels.group_menu import KIND as GROUP_MENU_KIND
-from covey.cards.butler_panel import KINDS as BUTLER_PANEL_KINDS
-from covey.cards.node_panel import KINDS as NODE_PANEL_KINDS
-from covey.cards.memory_panel import KINDS as MEMORY_PANEL_KINDS
+from covey.cards.answer_card import MEMORY_ACCEPT_KIND
 from covey.cards.digest import MEMORY_KIND, WORKTREE_KIND
 from covey.cards.project_proposal import KINDS as TIDY_KINDS
 from covey.cards.topic_promote import KINDS as PROMOTE_KINDS
 from covey.cards.quick_ask import KINDS as QUICK_KINDS
-from covey.cards.settings_hub import KINDS as SETTINGS_KINDS
 from covey.cards.overview import DISMISS as OVERVIEW_DISMISS, UNDO as OVERVIEW_UNDO
 from covey.cards.board import KINDS as BOARD_KINDS
 from covey.cards.app_setup import SKIP as APP_SETUP_SKIP, START as APP_SETUP_START
@@ -88,13 +85,13 @@ class CardActionTableTest(unittest.TestCase):
         literal = re.compile(r"""["']kind["']\s*:\s*["'](bridge_[a-z_]+)["']""")
         emitted = {kind for path in PACKAGE.rglob("*.py") for kind in literal.findall(read(path))}
         constants = {JOB_STOP_ACTION_KIND, NOTE_KIND, CHECK_KIND, REQUEUE_KIND, WITHDRAW_KIND,
-                     *PROXY_PANEL_KINDS, *BUTLER_PANEL_KINDS}
+                     *PROXY_PANEL_KINDS}
         self.assertEqual((emitted | constants) - OTHER_ROUTES - set(ACTIONS), set())
 
     def test_every_topic_kind_names_one_component_method(self):
         # The reverse: BridgeApp hands a topic's click to the method its kind names (card_handler), which takes
         # (ctx, event). The owner's cards the Bridge takes before topic routing name none (app/unified.py).
-        before_routing = PROXY_PANEL_KINDS | set(GROUP_KINDS) | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
+        before_routing = PROXY_PANEL_KINDS | set(GROUP_KINDS) | {PROXY_RESEND, PROXY_SUGGEST}
         before_routing |= set(extensions.card_kinds())  # An enabled extension's cards (its features claim them).
         before_routing |= {OVERVIEW_DISMISS, OVERVIEW_UNDO}  # 手上的事's 这些都不用回答了 and its 撤销 (app/panels/overview.py).
         before_routing |= BOARD_KINDS  # The 看板's 刷新 and 记为看过 (app/panels/digest.py).
@@ -104,8 +101,7 @@ class CardActionTableTest(unittest.TestCase):
         before_routing |= WEB_LOGIN_KINDS  # 网页登录确认 (app/web/web_login.py).
         before_routing |= {WELCOME_KIND}  # 发这句 on the welcome card (app/panels/welcome.py).
         before_routing |= {GROUP_MENU_KIND}  # A personal group's menu card (app/panels/group_menu.py).
-        before_routing |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (app/nodes/node_panel.py).
-        before_routing |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (app/memory/memory_panel.py).
+        before_routing |= {MEMORY_ACCEPT_KIND}  # 采纳 under an answer card's line (app/memory/memory_collect.py AcceptLine).
         before_routing |= set(TIDY_KINDS)  # 整理专项's cards (app/project/project_tidy.py).
         before_routing |= set(PROMOTE_KINDS)  # 转成专项提醒's card (app/project/topic_promote.py).
         before_routing |= set(QUICK_KINDS)  # 交给它补充 on 忙时快问's card (app/steer/quick_ask.py).
@@ -1272,7 +1268,6 @@ class MemoryWriteTest(unittest.TestCase):
         "covey/app/butler/butler_knowledge.py::memory_revise::memstore.add_decision": 1,
         "covey/app/butler/butler_knowledge.py::memory_revise::memstore.supersede": 1,
         "covey/app/butler/butler_tools.py::principle_save::principles.save": 1,
-        "covey/app/memory/memory_panel.py::MemoryPanel.put_away::memstore.archive": 1,
         "covey/app/project/project_context.py::remember_answer::memstore.add_decision": 1,
         "covey/app/project/project_tools.py::revise_decision::memstore.settle": 1,
         "covey/app/project/project_tools.py::revise_decision::memstore.supersede": 1,

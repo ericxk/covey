@@ -4,7 +4,7 @@ picks a Harness or calls app/butler/track_judge.py's ``tools``, ``ask`` or ``jud
 (tests/test_structure.py AssistExitTest). 看看, the evening candidates and 整理记忆 work by their rules alone, the
 real-time merge and the patrol were taken out (T898).
 
-Which Harness, model and budget (``route``), from the 设置 card's 辅助模型 (core/butler_settings.py AssistChoice). One for
+Which Harness, model and budget (``route``), from the settings' 辅助模型 (the web page's 设置; core/butler_settings.py AssistChoice). One for
 every feature (T924, the owner: 这块不用分开): no light model is picked for 分流 and 记忆自己长 and another for 整理专项.
 
 - 不用模型 (``off``): no call at all; each feature has its own way without one (分流: a new track; 整理专项: no scheduled
@@ -479,7 +479,7 @@ def on_settings_changed(state_dir, before, after) -> None:
 butler_settings.listen(on_settings_changed)
 
 
-# What the settings card and the web page say -------------------------------------------------------------------------
+# What the web page's 设置 says ------------------------------------------------------------------------------------
 
 def shown_model(choice) -> str:
     """The model id a call through ``choice`` runs on ('' not known: the Harness's own default): Claude Code's
@@ -515,7 +515,7 @@ def describe(topics, *, state=None) -> dict:
               else found.first.effort)
     # Named as U5 asks (docs/ui.md 13): a model the Harness picks itself is its login's, a budget left to it is not said.
     shown = " · ".join([name_of(found.first.name), model or "当前登录账号的模型", *([effort] if effort else [])])
-    # The row's own line already names the background calls (cards/butler_panel.py ASSIST_NOTE): only what it runs on.
+    # The row's own line already names the background calls (cards/settings_rows.py ASSIST_NOTE): only what it runs on.
     words = f"现在：{'跟随管家，' if mode == AUTO else ''}{shown}。"
     return {"mode": mode, "harness": found.first.name, "model": model, "effort": effort, "why": "", "about": "",
             "words": words}
@@ -532,21 +532,21 @@ def offered(topics, *, state=None) -> list:
     named = settings_of(state).assist.harness if state is not None else ""
     if named and named not in names:
         names.append(named)
-    from covey.cards.butler_panel import ASSIST_AUTO, ASSIST_NONE, ASSIST_WORDS
+    from covey.cards.settings_rows import ASSIST_AUTO, ASSIST_NONE, ASSIST_WORDS
     return [(ASSIST_AUTO, ASSIST_WORDS[ASSIST_AUTO]), *((name, name_of(name)) for name in names),
             (ASSIST_NONE, ASSIST_WORDS[ASSIST_NONE])]
 
 
 def current(settings) -> str:
     """The row's value of ``settings`` (core/butler_settings.py Settings): auto, none or the Harness named."""
-    from covey.cards.butler_panel import ASSIST_AUTO, ASSIST_NONE
+    from covey.cards.settings_rows import ASSIST_AUTO, ASSIST_NONE
     choice = settings.assist
     return ASSIST_NONE if choice.off else choice.harness or ASSIST_AUTO
 
 
 def chosen(option, offered_) -> object:
     """The AssistChoice a click on ``option`` saves, None when it is not offered."""
-    from covey.cards.butler_panel import ASSIST_AUTO, ASSIST_NONE
+    from covey.cards.settings_rows import ASSIST_AUTO, ASSIST_NONE
     if option not in {value for value, _ in offered_}:
         return None
     if option == ASSIST_AUTO:

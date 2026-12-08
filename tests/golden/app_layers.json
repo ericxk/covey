@@ -29,7 +29,6 @@
   "app/memory/memory_collect.py -> app/launch/path_notes.py",
   "app/memory/memory_collect.py -> app/turns/answer_cards.py",
   "app/memory/memory_learn.py -> app/butler/track_judge.py",
-  "app/memory/memory_panel.py -> app/web/web_memory.py",
   "app/memory/memory_turn.py -> app/project/project_context.py",
   "app/memory/memory_weekly.py -> app/butler/track_judge.py",
   "app/memory/rule_layers.py -> app/project/project_lead.py",

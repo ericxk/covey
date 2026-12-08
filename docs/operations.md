@@ -176,7 +176,7 @@ Bridge 自己停了、或者和飞书断了，它自己说不了话。所以由�
 │  ├─ home-switch.json、home-switch.lock   最近一次换主目录走到哪一步和它的锁（`core/home_switch.py`，见“换主目录”；不进备份）
 │  ├─ path-observations.json        常用路径的观测账本（话题用到、你提到而没登记的路径，`core/path_ledger.py`）
 │  ├─ repos.md                     从常用路径画出来给每轮看的那份（接管已有主目录时放这里，不写进主目录）
-│  ├─ main-thread.json             管家和新话题的设置，子 Agent 的模型 `subagents`（`COVEY_BUTLER=0` 时设置卡没有它，默认 `light`，要跟主模型手写 `"same"`）
+│  ├─ main-thread.json             管家和新话题的设置，子 Agent 的模型 `subagents`（`COVEY_BUTLER=0` 时网页设置没有它，默认 `light`，要跟主模型手写 `"same"`）
 │  ├─ scheduler-failover.json      管家与专项负责人撞限流切到备用调度模型时的运行态（`core/scheduler_failover.py`，不进备份）
 │  └─ redaction/                   已下线的敏感词脱敏留下的词表等，不再读写、不进备份，原样留着（[已下线的功能](legacy.md)）
 ├─ 可选功能
@@ -342,7 +342,7 @@ python3 -B bin/covey_devices.py --state-dir "$STATE_DIR" check gpu1 --no-probe  
 python3 -B bin/covey_devices.py --state-dir "$STATE_DIR" list                 # 每台设备最近一次自检，不碰设备
 ```
 
-步骤是 `connect`（5 秒、ssh BatchMode）、`shim`（推设备端程序，声明了 Codex 就再推读取器）、`hello`、`profile`（环境档案）、`tools`（声明的 Harness 都装了）、`probe:<Harness>`（真跑一次最小请求，60 秒，带档案里的环境，会花一点点模型额度；没有最小请求的 Harness 只查程序，这一步写 `found, no minimal request`；Antigravity 另看设备上的登录文件，没登录这一步不过），最后对 `access: write` 的设备做 `exec-server`（网页「设备」页的体检也做这一步）：在设备上找 codex（PATH，再看 `~/.local/bin`、`/opt/homebrew/bin` 等常见目录；npm 装的 codex 要它旁边的 node，所以带着它所在目录跑），问 `--version`，对 `codex exec-server --listen stdio` 发一次 `initialize`、等到答复再关掉输入（0.172.0 起关掉输入它不答就退出），看它干净退出。记进 `profile.json` 的 `exec_server`：`executor`（executorVersion）、`os`、`capabilities` 和 Hub 自己的 exec-server 不同的几项（`differs`，平台不同时有几项不同是正常的）、`why`（为什么不能挂，空就是能挂）。这一步从不让体检失败，只决定 Codex 话题能不能把这台设备挂成[原生快路](harnesses.md#codex-原生快路)；只读设备不在上面跑 codex。Hub 升级 codex 以后，设备装同一版再体检一次。退出码：0 全部通过，2 有一步没过，3 多设备关着或别名不在 `devices.json` 里。结论写进状态目录 `devices/<别名>/profile.json` 的 `check`，设置卡「工作区」页的设备状态行和 `covey_doctor.py` 报告里每个服务的 `devices` 读的就是它（doctor 只读，不去连设备；设备没通过自检只报 `unverified`，不会让服务变成 `degraded`）。
+步骤是 `connect`（5 秒、ssh BatchMode）、`shim`（推设备端程序，声明了 Codex 就再推读取器）、`hello`、`profile`（环境档案）、`tools`（声明的 Harness 都装了）、`probe:<Harness>`（真跑一次最小请求，60 秒，带档案里的环境，会花一点点模型额度；没有最小请求的 Harness 只查程序，这一步写 `found, no minimal request`；Antigravity 另看设备上的登录文件，没登录这一步不过），最后对 `access: write` 的设备做 `exec-server`（网页「设备」页的体检也做这一步）：在设备上找 codex（PATH，再看 `~/.local/bin`、`/opt/homebrew/bin` 等常见目录；npm 装的 codex 要它旁边的 node，所以带着它所在目录跑），问 `--version`，对 `codex exec-server --listen stdio` 发一次 `initialize`、等到答复再关掉输入（0.172.0 起关掉输入它不答就退出），看它干净退出。记进 `profile.json` 的 `exec_server`：`executor`（executorVersion）、`os`、`capabilities` 和 Hub 自己的 exec-server 不同的几项（`differs`，平台不同时有几项不同是正常的）、`why`（为什么不能挂，空就是能挂）。这一步从不让体检失败，只决定 Codex 话题能不能把这台设备挂成[原生快路](harnesses.md#codex-原生快路)；只读设备不在上面跑 codex。Hub 升级 codex 以后，设备装同一版再体检一次。退出码：0 全部通过，2 有一步没过，3 多设备关着或别名不在 `devices.json` 里。结论写进状态目录 `devices/<别名>/profile.json` 的 `check`，网页设置里设备的状态和 `covey_doctor.py` 报告里每个服务的 `devices` 读的就是它（doctor 只读，不去连设备；设备没通过自检只报 `unverified`，不会让服务变成 `degraded`）。
 
 常见失败：「连不上」先在 Bridge 机器上手动 `ssh <host>` 一次（BatchMode 不会问密码，也不会确认主机密钥）；「没有登录」在设备上登录对应的 Harness；「连不上模型服务，而且环境档案里没有代理」在设备的 `~/.claude/settings.json` 的 `env` 里设 `HTTPS_PROXY`，或写进 `devices.json` 里这台设备的 `env`，再自检。
 

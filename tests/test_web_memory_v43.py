@@ -1099,14 +1099,8 @@ class EnvSuggestionTest(Case):
 
     def test_the_cards_offer_no_accept_for_it(self):
         from covey.cards import answer_card
-        from covey.cards import memory_panel as panel
 
         key = self.suggestion()
-        row = web_memory.review_view(memstore.review_items(self.state)[0], {})
-        self.assertEqual(panel.review_words(row), panel.ENV_WORDS)
-        elements = panel.review_elements([row], {}, lambda kind, **value: {"kind": kind, **value}, {})
-        self.assertNotIn('"采纳"', json.dumps(elements, ensure_ascii=False))
-        self.assertIn('"不要"', json.dumps(elements, ensure_ascii=False))
         lines = answer_card.memory_element([{"kind": "pending", "text": "评审工具装在 /opt/review/bin", "scope": "像本机环境说明",
                                              "entry_id": key}], "t1", "j1", url="")
         self.assertNotIn('"采纳"', json.dumps(lines, ensure_ascii=False))

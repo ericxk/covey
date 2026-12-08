@@ -311,8 +311,8 @@ def box(element_id, inputs, outputs, outputs_id=""):
 
 MEMORY_ID = "answer_memory"
 MEMORY_WRONG_KIND = "bridge_memory_wrong"
-# 采纳 on a line that waits in 待审核 (app/memory/memory_collect.py accept_click): the kind the 设置 card's 采纳 has (cards/memory_panel.py
-# ACCEPT, app/memory/memory_panel.py takes both), so no kind is new; this one carries the job (``job_id``), the 设置 card's never does.
+# 采纳 on a line that waits in 待审核 (app/memory/memory_collect.py AcceptLine, accept_click): the kind the retired 设置 card's 记忆 tab
+# had for its 采纳, so no kind is new; this one carries the job (``job_id``), the tab's never did (a click on that gets SETTINGS_RETIRED).
 MEMORY_ACCEPT_KIND = "bridge_memory_pin"
 MEMORY_LINES = {"remembered": "记下了", "voided": "作废了", "undone": "已撤销", "superseded": "收起了", "pending": "待审核"}
 LEAD_LINE = "负责人记下了"  # A line of the lead's project_remember (a note ``by`` lead, app/project/project_tools.py).
@@ -337,7 +337,7 @@ def memory_element(notes, topic_id="", job_id="", url=None):
     note."""
     from urllib.parse import quote
 
-    from covey.cards.memory_panel import center_url, url_button
+    from covey.cards.web_links import center_url, url_button
 
     url = center_url() if url is None else url
     rows = []
@@ -390,11 +390,11 @@ HINT_TAKE, HINT_SKIP = "记下", "不用"
 
 def path_url(url, name="") -> str:
     """The web page's 工作空间 (B1, /settings/workspace: once the 「路径与设备」 of 记忆, whose old /settings/memory/paths the cards
-    sent still gets there), at the entry ``name`` (``?path=``); ``url`` is the page's 记忆 (cards/memory_panel.py center_url), the
+    sent still gets there), at the entry ``name`` (``?path=``); ``url`` is the page's 记忆 (cards/web_links.py center_url), the
     page's address before its MEMORY_PATH. '' without the page."""
     from urllib.parse import quote
 
-    from covey.cards.memory_panel import MEMORY_PATH, WORKSPACE_PATH
+    from covey.cards.web_links import MEMORY_PATH, WORKSPACE_PATH
 
     if not url or "?" in url or "#" in url:
         return ""
@@ -405,7 +405,7 @@ def path_url(url, name="") -> str:
 
 def path_line(note, topic_id="", job_id="", url=""):
     """One line of 常用路径 at the bottom of a turn's answer card (``memory_element``): its words grey, then its buttons."""
-    from covey.cards.memory_panel import url_button
+    from covey.cards.web_links import url_button
 
     kind = note.get("kind")
     line = md(grey(literal_text(note.get("text"))), size="notation")

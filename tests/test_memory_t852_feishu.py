@@ -1,7 +1,7 @@
 """T852 飞书与核心包: the quota a project's parts lend each other (core/memory.py SPARE_ORDER, REFERENCE_CAP), the project card's
 count and the one choice of a turn and the card (app/project/project_facts.py, core/memory.py project_view ``used``), the lookup's label
 and the answer card's 记下了 line out of the fold (cards/answer_card.py tail). The 记忆 tab's workspaces, 常驻 hint and 升为全局
-are gone (M4: tests/test_memory_panel.py)."""
+are gone."""
 from __future__ import annotations
 
 import os

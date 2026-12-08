@@ -5,7 +5,7 @@ import unittest
 from unittest import mock
 
 from support.world import UnifiedCase
-from covey.app.card_actions import ACTIONS, REVIEW_KINDS, REVIEW_RETIRED, moved_card_text
+from covey.app.card_actions import ACTIONS, REVIEW_KINDS, REVIEW_RETIRED, SETTINGS_RETIRED, moved_card_text
 
 
 class ReviewRetiredTest(unittest.TestCase):
@@ -16,7 +16,8 @@ class ReviewRetiredTest(unittest.TestCase):
                 self.assertNotIn(kind, ACTIONS)
                 self.assertEqual(moved_card_text({"action_value": {"kind": kind, "topic_id": "t" * 64, "job_id": 7}}),
                                  REVIEW_RETIRED)
-        self.assertEqual(moved_card_text({"action_value": {"kind": "bridge_main_lead_harness"}}), "")
+        # Another row of the 设置 card is not 独立复核's: the whole card went, its rows say so (SETTINGS_RETIRED).
+        self.assertEqual(moved_card_text({"action_value": {"kind": "bridge_main_lead_harness"}}), SETTINGS_RETIRED)
 
 
 class ReviewClickTest(UnifiedCase):

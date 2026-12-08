@@ -160,7 +160,7 @@ def plan(env, chat, name, args, lead=None, choices=None) -> dict:
             return {**row, "why": f"{model} 没有思考预算「{effort}」，可选：{'、'.join(levels)}"}
         model_key = f"{harness}:{model}" if entry else ""
     else:
-        # Another Harness or model: found as topic_start finds one (the call's, else the 设置 card's 新话题 defaults, else the
+        # Another Harness or model: found as topic_start finds one (the call's, else the settings' 新话题 defaults, else the
         # chat's last 开始任务, else the Bridge's own), so its cards name a model and a budget.
         asked = {field: args.get(field) for field in config_basis.FIELDS if arg_text(args.get(field))}
         resolved = resolve(env.topics, env.state_dir, chat, butler_settings.load(env.state_dir).topic_defaults,

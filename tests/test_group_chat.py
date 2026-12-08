@@ -433,13 +433,6 @@ class RetiredGroupCardTests(GroupFixture, UnifiedCase):
         self.assertEqual({c.args[2] for c in self.app.messenger.reply.call_args_list}, {GROUPS_RETIRED})
         self.assertEqual(read_object(group_path(self.ctx.state_dir, 'oc_g')), before)
 
-    def test_the_settings_cards_older_groups_tab_lands_on_config(self):
-        from covey.app.menu_panel import hub_tabs
-        from covey.cards.settings_hub import CONFIG, GROUPS, successor
-        self.assertEqual(successor(GROUPS), CONFIG)
-        self.assertNotIn(GROUPS, hub_tabs())
-
-
 class GroupClickTests(GroupFixture, UnifiedCase):
     def setUp(self):
         super().setUp()

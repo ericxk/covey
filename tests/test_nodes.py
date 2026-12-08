@@ -686,64 +686,66 @@ class FakeGateway:
         self.revoked.append(alias)
 
 
-class PanelTest(unittest.TestCase):
+class WebNodesTest(unittest.TestCase):
+    """The web page's 设备 (app/web/web_panels.py): a node added by ssh off the page's inbox, 移除 never the hub's own, the nodes
+    with the hub first. The paste way's one-time join token stays off the page: adding needs an ssh address."""
+
     def setUp(self):
-        from covey.app.nodes import node_panel
-        self.node_panel = node_panel
+        from covey.app.web import web_panels
+        self.web = web_panels
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, True)
         self.ctx = make_context(self.root)
         self.gateway = FakeGateway()
-        self.started = []
-        self.panel = node_panel.NodePanel(Runtime(), FakeMessenger(), Voice(), self.gateway, start=self.started.append)
+        self.started, self.logs = [], []
 
-    def click(self, kind, **value):
-        return self.panel.act(self.ctx, {"kind": kind, **value}, {"form_value": value.pop("form", {})}, {})
-
-    def test_add_without_ssh_shows_the_command(self):
-        with mock.patch.object(self.node_panel, "form_fields", return_value={"node_name": "GPU1", "node_title": "训练机"}):
-            changes, later = self.panel.act(self.ctx, {"kind": "bridge_nodes_add"}, {}, {})
-        self.assertIsNone(later)
-        self.assertEqual(changes["adding"]["alias"], "gpu1")
-        self.assertIn("--pinnedpubkey 'sha256//AAAA' 'https://[::1]:9/join/", changes["adding"]["command"])
+    def test_add_needs_ssh_and_runs_it_off_the_inbox(self):
+        with self.assertRaisesRegex(ValueError, "只能通过 SSH 添加"):
+            self.web.node_add(self.ctx, self.gateway, {"name": "gpu1"}, self.logs.append, start=self.started.append)
+        words = self.web.node_add(self.ctx, self.gateway, {"name": "GPU1", "ssh": "me@host -p 2222"}, self.logs.append,
+                                  start=self.started.append)
+        self.assertIn("正在经 SSH 登录 gpu1", words)
+        self.assertEqual(len(self.started), 1)
         self.assertEqual(nodes.active(self.ctx.state_dir), {})  # Only a join is open until the device comes.
-
-    def test_add_over_ssh_runs_off_the_click(self):
-        with mock.patch.object(self.node_panel, "form_fields",
-                               return_value={"node_name": "gpu1", "node_ssh": "me@host -p 2222"}):
-            changes, later = self.panel.act(self.ctx, {"kind": "bridge_nodes_add"}, {}, {})
-        self.assertIn("正在经 ssh", changes["notice"])
-        self.assertIsNotNone(later)
         with mock.patch("subprocess.run") as run:
             run.return_value = subprocess.CompletedProcess([], 0, '{"ok": true, "alias": "gpu1"}\n', "")
-            notice = self.panel.ssh_join("gpu1", ["me@host", "-p", "2222"], "curl x | python3 -")
-        self.assertIn("已装好", notice)
-        self.assertNotIn("✅", notice)
+            self.started[0]()
         argv = run.call_args.args[0]
         self.assertEqual(argv[:5], ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"])
-        self.assertEqual(argv[-1], "curl x | python3 -")
+        self.assertEqual(argv[5:8], ["me@host", "-p", "2222"])
+        self.assertIn("--pinnedpubkey 'sha256//AAAA' 'https://[::1]:9/join/", argv[-1])
+        self.assertEqual(self.web.read_joins(self.ctx.state_dir)["gpu1"]["state"], "done")
+        self.assertIn("node ssh join alias=gpu1 rc=0", self.logs)
+
+    def test_a_join_that_fails_says_why(self):
+        with mock.patch("subprocess.run") as run:
+            run.return_value = subprocess.CompletedProcess([], 255, "", "ssh: connect to host refused\n")
+            notice = self.web.ssh_join(self.logs.append, "gpu1", ["me@host"], "curl x | python3 -")
+        self.assertEqual(notice, "⚠️ 经 ssh 安装 gpu1 没成功：ssh: connect to host refused")
+        with mock.patch("subprocess.run", side_effect=subprocess.TimeoutExpired("ssh", 90)):
+            self.assertIn("超时", self.web.ssh_join(self.logs.append, "gpu1", ["me@host"], "x"))
 
     def test_ssh_addresses_that_would_run_something_here_are_refused(self):
-        for bad in ("-oProxyCommand=sh host", "host -o LocalCommand=x", "'unclosed", "-p 22", ""):
+        for bad in ("-oProxyCommand=sh host", "host -o LocalCommand=x", "'unclosed", "-p 22"):
             with self.assertRaises(ValueError, msg=bad):
-                self.node_panel.ssh_args(bad)
-        self.assertEqual(self.node_panel.ssh_args("me@host -p 22 -i ~/.ssh/k"), ["me@host", "-p", "22", "-i", "~/.ssh/k"])
+                self.web.node_add(self.ctx, self.gateway, {"name": "gpu1", "ssh": bad}, self.logs.append,
+                                  start=self.started.append)
+        self.assertEqual(self.started, [])
 
-    def test_remove_asks_first_and_never_the_hub(self):
+    def test_remove_never_the_hub_and_tells_a_connected_node_at_once(self):
         nodes.claim(self.ctx.state_dir, nodes.open_join(self.ctx.state_dir, "box", ""), {})
-        self.assertEqual(self.panel.act(self.ctx, {"kind": "bridge_nodes_remove", "alias": "box", "op": "ask"}, {}, {})[0],
-                         {"confirm": "box"})
-        changes, _ = self.panel.act(self.ctx, {"kind": "bridge_nodes_remove", "alias": "box", "op": "confirm"}, {}, {})
-        self.assertIn("已移除", changes["notice"])
+        self.assertIn("已移除 box", self.web.node_remove(self.ctx, self.gateway, {"alias": "box"}))
         self.assertEqual(self.gateway.revoked, ["box"])
         self.assertNotIn("box", nodes.active(self.ctx.state_dir))
-        self.assertEqual(self.panel.act(self.ctx, {"kind": "bridge_nodes_remove", "alias": "local", "op": "confirm"}, {},
-                                        {}), ({}, None))
+        with self.assertRaisesRegex(ValueError, "本机不能移除"):
+            self.web.node_remove(self.ctx, self.gateway, {"alias": "local"})
+        with self.assertRaisesRegex(ValueError, "已经不在了"):
+            self.web.node_remove(self.ctx, self.gateway, {"alias": "box"})
 
     def test_facts_put_the_hub_first(self):
         nodes.ensure_local(self.ctx.state_dir)
         nodes.claim(self.ctx.state_dir, nodes.open_join(self.ctx.state_dir, "abox", "A 盒"), {})
-        rows = self.node_panel.facts(self.ctx.state_dir, "addr")["rows"]
+        rows = self.web.node_facts(self.ctx.state_dir)
         self.assertEqual([(r["alias"], r["title"], r["local"]) for r in rows],
                          [("local", "本机", True), ("abox", "A 盒（abox）", False)])
 

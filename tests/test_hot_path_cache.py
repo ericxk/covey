@@ -523,16 +523,15 @@ class WebSyncSettingsLogNoiseTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
 
-    def _make_sync(self, logs, panels=None):
+    def _make_sync(self, logs, proxy=None):
         runtime = SimpleNamespace(
             log=logs.append,
             access=SimpleNamespace(owner_space=lambda: "oc_dm"),
         )
-        panel_map = dict(panels or {})
         env = SimpleNamespace(
             state_dir=self.state,
             runtime=runtime,
-            settings=SimpleNamespace(panels=panel_map, panel=panel_map.__getitem__),
+            settings=web_settings.Parts(rules=None, proxy=proxy, workspaces=None, gateway=None),
             topics=SimpleNamespace(apps={}, default=""),
             profile=None,
         )
@@ -587,7 +586,7 @@ class WebSyncSettingsLogNoiseTest(unittest.TestCase):
 
     def test_background_push_settings_handles_extension_proxy_tab_without_late_gen(self):
         logs = []
-        sync, builder = self._make_sync(logs, panels={web_settings.PROXY: SimpleNamespace()})
+        sync, builder = self._make_sync(logs, proxy=SimpleNamespace())
 
         def slow_proxy(_ctx, _panel, _row, _limit):
             time.sleep(0.35)  # Exceeds PART_GRACE (0.3s) but well under PART_SECONDS (3.0s).

@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 from support import make_context
 from covey.app.web.web_settings import CHANGES, PARTS_OF, WebSettings
-from covey.cards.settings_hub import CONFIG
+from covey.app.web.web_settings import CONFIG
 from covey.core import web_sync
 
 

@@ -1,6 +1,6 @@
 """全文文档: a long reply's whole text in a Feishu cloud document, its card keeping only the conclusion, what it asks the
-owner and a line that opens the document (docs/usage.md 全文文档), as the owner chose on the 设置 card's 模型 or the web
-page's: 长回答 (core/butler_settings.py ``reply_doc``).
+owner and a line that opens the document (docs/usage.md 全文文档), as the owner chose on the web
+page's 设置: 长回答 (core/butler_settings.py ``reply_doc``).
 
 At 整段显示在卡片上 (``card``, the default) every card is as it was: the reply whole on it (docs/ui.md U10). At 超过 3000 字转成云文档
 (``doc``), a reply over CHARS characters (``long``), or one of at least TABLE_CHARS with two tables or a table of WIDE columns

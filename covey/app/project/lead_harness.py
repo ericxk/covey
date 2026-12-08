@@ -1,6 +1,6 @@
 """What Harness, model and budget a project's lead runs with (docs/projects.md 负责人用哪个 Harness), COVEY_PROJECTS=1.
 
-The lead and the butler have one setting (T982): the 设置 card's and the web page's 管家和负责人 section, the butler's own
+The lead and the butler have one setting: the web page's 管家和负责人 section of 设置, the butler's own
 Harness, model and budget (core/butler_settings.py; app/butler_harness.py current). There is no 专项负责人 setting of its own any more.
 
 A new lead (app/project/projects.py step_lead) takes what the butler's call named for it (topic_start with ``project`` true and a

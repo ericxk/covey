@@ -1,9 +1,8 @@
 """The optional switches a service has set, said to whoever helps with it (core/switches.py): in the 复制诊断 block
-(app/turns/diag_summary.py) and on the 设置 card's 诊断 tab (service/doctor.py, app/panels/doctor_panel.py, cards/doctor_card.py). Only
+(app/turns/diag_summary.py) and by the doctor (service/doctor.py). Only
 known names, never a credential-like name or value."""
 from __future__ import annotations
 
-import json
 import os
 import re
 import sys
@@ -13,11 +12,8 @@ from pathlib import Path
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from test_doctor_panel import NOW, report
 from test_structure import inventory_rows
 from covey.app.turns.diag_summary import summary
-from covey.app.panels.doctor_panel import summarize
-from covey.cards.doctor_card import doctor_card, doctor_rows
 from covey.core import switches
 
 REPO = Path(__file__).resolve().parents[1]
@@ -122,15 +118,6 @@ class WhereTheyAreSaidTests(unittest.TestCase):
         self.assertIn("COVEY_FEISHU_DIRECT=0", block)
         self.assertIn("COVEY_WEB_CONFIG=已设", block)
         self.assertNotIn("/a/b", block)
-
-    def test_the_tab_row_lists_the_switches_the_manifest_has_and_says_so_when_there_is_none(self):
-        data = summarize(report("k1", service={"switches": [["COVEY_MAX_WORKERS", "4"], ["COVEY_WEB_CONFIG", "已设"]]}),
-                         "k1", NOW)
-        rows = doctor_rows(data)
-        self.assertEqual(rows[2], ("info", "设了 2 项部署参数", "COVEY_MAX_WORKERS=4｜COVEY_WEB_CONFIG=已设"))
-        self.assertIn("COVEY_MAX_WORKERS=4", json.dumps(doctor_card("t" * 24, {"revision": 1, "hub": True}, data), ensure_ascii=False))
-        self.assertEqual(doctor_rows(summarize(report("k1"), "k1", NOW))[2][:2], ("info", "没设额外部署参数"))
-        self.assertNotIn("设了", " ".join(row[1] for row in doctor_rows(summarize(report("k1"), "other", NOW))))
 
     def test_the_doctor_reads_them_from_the_manifest(self):
         from covey.core.process import service_key

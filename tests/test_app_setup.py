@@ -109,7 +109,7 @@ class ManifestTests(unittest.TestCase):
         with mock.patch.object(manifest, "proxy_sender", return_value=True):
             self.assertEqual([c.command for c in manifest.slash_commands({})], ["p"])
             menu = [n for n in manifest.required({}, bottom_menu=True) if n.kind == "menu"]
-        self.assertEqual([n.name for n in menu], ["weekly_usage", "digest_board", "proxy_settings", "bridge_settings"])
+        self.assertEqual([n.name for n in menu], ["weekly_usage", "digest_board", "proxy_settings"])  # 设置 went with its card.
         with mock.patch("covey.core.extensions.manifests", side_effect=OSError):
             self.assertFalse(manifest.proxy_sender())
 
@@ -124,7 +124,7 @@ class ManifestTests(unittest.TestCase):
         online = {**FULL, "menu_keys": ["a", "b", "c", "d"], "menu_enable": True}
         with mock.patch.object(manifest, "proxy_sender", return_value=False):
             lacking, full = manifest.missing(SWITCHES, online, bottom_menu=True)
-        self.assertEqual(ids(full), ["menu:digest_board", "menu:bridge_settings"])
+        self.assertEqual(ids(full), ["menu:digest_board"])
         self.assertEqual(ids(manifest.offered(lacking, full)), ["menu:weekly_usage"])
 
     def test_the_older_menu_items_are_lacking_until_taken_off_and_free_their_room(self):
@@ -137,11 +137,14 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(ids([n for n in lacking if n.kind == "menu_remove"]),
                          ["menu_remove:manage_workspaces", "menu_remove:redaction_dashboard", "menu_remove:manage_groups"])
         self.assertEqual(ids(full), [])  # Five on, three of them to go: the room for the three new ones is there.
-        full_menu = {**online, "menu_keys": ["a", "b", "manage_workspaces", "redaction_dashboard", "manage_groups"]}
+        full_menu = {**online, "menu_keys": ["a", "b", "c", "manage_workspaces", "redaction_dashboard", "manage_groups"]}
         with mock.patch.object(manifest, "proxy_sender", return_value=True):
             lacking_full, full_now = manifest.missing(SWITCHES, full_menu, bottom_menu=True)
-        self.assertEqual(ids(full_now), ["menu:bridge_settings"])  # Four to add, room for three (the five on, minus the three to go).
-        self.assertNotIn("menu_remove:main_thread_settings", ids(lacking))  # The butler's 配置 key stays.
+        self.assertEqual(ids(full_now), ["menu:proxy_settings"])  # Three to add, room for two (the six on, minus the three to go).
+        # The Feishu 设置 card's keys are no stale items a sync offers to take off (app/panels/bot_menu.py RETIRED_KEYS answers them).
+        self.assertNotIn("menu_remove:main_thread_settings", ids(lacking))
+        with mock.patch.object(manifest, "proxy_sender", return_value=False):
+            self.assertNotIn("menu_remove:bridge_settings", ids(manifest.missing(SWITCHES, FULL, bottom_menu=True)[0]))
         # Taken off: nothing lacking of that kind.
         clean = {**online, "menu_keys": ["a", "main_thread_settings"]}
         self.assertFalse([n for n in manifest.missing(SWITCHES, clean)[0] if n.kind == "menu_remove"])
@@ -153,15 +156,15 @@ class ManifestTests(unittest.TestCase):
 
     def test_plan_and_remark(self):
         needs = [n for n in manifest.required(SWITCHES, bottom_menu=True)
-                 if n.name in ("im:message", "application.bot.menu_v6", "weekly_usage", "bridge_settings")]
+                 if n.name in ("im:message", "application.bot.menu_v6", "weekly_usage", "digest_board")]
         plan = manifest.plan(needs, remark=manifest.remark(needs))
         self.assertEqual(plan["scopes"], ["im:message"])
         self.assertEqual(plan["events"], ["application.bot.menu_v6"])
-        self.assertEqual([m["key"] for m in plan["menu"]], ["weekly_usage", "bridge_settings"])
+        self.assertEqual([m["key"] for m in plan["menu"]], ["weekly_usage", "digest_board"])
         self.assertTrue(plan["menu_enable"])
         self.assertFalse(plan["bot"])
         self.assertTrue(plan["remark"].startswith(app_console.REMARK_PREFIX))
-        self.assertIn("菜单 用量、设置", plan["remark"])
+        self.assertIn("菜单 用量、看板", plan["remark"])
         self.assertEqual(manifest.digest(needs), manifest.digest(list(reversed(needs))))
 
 
@@ -560,11 +563,11 @@ class RunTests(SetupCase):
         self.assertEqual(list((self.state / "app-setup" / "runs").iterdir()), [])
 
     def test_groups_are_blocks_of_their_own(self):
-        offer = [need_dict(n) for n in manifest.required(SWITCHES, bottom_menu=True) if n.name in ("im:message", "bridge_settings")]
+        offer = [need_dict(n) for n in manifest.required(SWITCHES, bottom_menu=True) if n.name in ("im:message", "weekly_usage")]
         card = cards.offer_card({"offer": offer})
         blocks = [e["content"] for e in card["body"]["elements"] if e.get("tag") == "markdown"]
         self.assertIn("**权限**\n- 撤回消息 <font color='grey'>im:message</font>", blocks)
-        self.assertIn("**菜单**\n- 菜单「设置」", blocks)
+        self.assertIn("**菜单**\n- 菜单「用量」", blocks)
 
     def test_no_browser(self):
         view = self.setup.check(self.ctx)

@@ -5,10 +5,10 @@ clicks that way), so a new button kind is added here first, with the BridgeApp c
 that takes it (``handler``: app/app.py dispatches a topic's click by it). Launch forms,
 pickers, the workspace manager, 换配置 (app/launch/harness_switch.py) and 回退
 (app/launch/rewind.py) are matched before this table and are not in it. The 代答设置 card's kinds, the
-重新发送 card's, the 代发草稿 card's, the 批量换配置 card's, the 管家 settings card's, the 设置 card's tabs, 手上的事's
+重新发送 card's, the 代发草稿 card's, the 批量换配置 card's, an answer card's 采纳, 手上的事's
 这些都不用回答了, 飞书应用待补's, the welcome card's, a group's menu card and the shared session's control are here but never reach a task, so
 they name no handler: the Bridge handles them before topic routing (app/proxy/proxy_panel.py, app/proxy/proxy_resend.py,
-app/proxy/owner_send.py, app/butler/batch_switch.py, app/butler/butler_panel.py, app/panels/settings_hub.py, app/memory/memory_panel.py,
+app/proxy/owner_send.py, app/butler/batch_switch.py, app/memory/memory_collect.py,
 app/panels/overview.py, app/panels/digest.py, app/panels/app_setup.py, app/panels/welcome.py, app/panels/group_menu.py, app/collab/collab_cards.py, app/web/web_login.py). The enabled extensions' kinds (core/extensions.py CARD_KINDS) are
 added below, bot_only, their features claiming the clicks.
 """
@@ -144,45 +144,8 @@ ACTIONS = {
     "bridge_owner_send_drop": CardAction("不发代发草稿"),
     "bridge_owner_send_pick": CardAction("选代发收件人"),
     "bridge_owner_send_ask": CardAction("先问话题一句"),  # T604 #13: a question about the draft, which stays as it is.
-    # The 设置 card's 设备 tab (app/nodes/node_panel.py, COVEY_NODE_LISTEN): handled before topic routing.
-    "bridge_nodes_add": CardAction("添加设备"),
-    "bridge_nodes_remove": CardAction("移除设备"),
-    "bridge_nodes_refresh": CardAction("刷新设备"),
-    # The 管家 settings card (cards/butler_panel.py KINDS).
-    "bridge_main_enable": CardAction("开关管家（已下线）"),
-    "bridge_main_mode": CardAction("选择私聊模式（已下线）"),
-    "bridge_main_start_row": CardAction("直接开工（已下线）"),
-    "bridge_main_harness": CardAction("选择管家 Harness"),
-    "bridge_main_model": CardAction("选择管家模型"),
-    "bridge_main_effort": CardAction("选择管家思考预算"),
-    "bridge_main_provider": CardAction("选择管家供应商"),
-    "bridge_main_compact": CardAction("选择压缩阈值"),
-    "bridge_main_topic_harness": CardAction("选择新话题 Harness"),
-    "bridge_main_topic_provider": CardAction("选择新话题供应商"),
-    "bridge_main_topic_model": CardAction("选择新话题模型"),
-    "bridge_main_topic_effort": CardAction("选择新话题思考预算"),
-    "bridge_main_subagents": CardAction("选择子 Agent 模型"),
-    "bridge_main_reply_doc": CardAction("选择长回答怎么显示"),
-    "bridge_main_assist_harness": CardAction("选择辅助模型"),
-    # 辅助模型's 供应商, 模型 and 思考预算 once a Harness is named there (core/butler_settings.py AssistChoice, T924).
-    "bridge_main_assist_provider": CardAction("选择辅助模型供应商"),
-    "bridge_main_assist_model": CardAction("选择辅助模型的模型"),
-    "bridge_main_assist_effort": CardAction("选择辅助模型思考预算"),
-    # Retired (T982): 专项负责人's own rows on an older card; a lead runs on the butler's setting (cards/butler_panel.py
-    # LEAD_KINDS): the click says so and changes nothing.
-    "bridge_main_lead_harness": CardAction("选择专项负责人 Harness（已下线）"),
-    "bridge_main_lead_provider": CardAction("选择专项负责人供应商（已下线）"),
-    "bridge_main_lead_model": CardAction("选择专项负责人模型（已下线）"),
-    "bridge_main_lead_effort": CardAction("选择专项负责人思考预算（已下线）"),
-    "bridge_main_section": CardAction("展开设置的一段"),
-    "bridge_main_start": CardAction("直接开工（已下线）"),
-    # The 设置 card's tab row (cards/settings_hub.py KINDS).
-    "bridge_settings_tab": CardAction("切换设置标签"),
-    # The 设置 card's 记忆 tab (cards/memory_panel.py KINDS, COVEY_MEMORY=1): handled before topic routing (app/memory/memory_panel.py).
-    "bridge_memory_open": CardAction("展开记忆"),
-    "bridge_memory_delete": CardAction("不要或收起记忆"),
-    # Also 采纳 on an answer card's line that waits in 待审核 (cards/answer_card.py MEMORY_ACCEPT_KIND, the value carries
-    # ``job_id``): the 记忆 tab takes it too (app/memory/memory_panel.py accept_line), no kind is new.
+    # 采纳 under an answer card's line that waits in 待审核 (cards/answer_card.py MEMORY_ACCEPT_KIND, the value carries ``job_id``):
+    # handled before topic routing (app/memory/memory_collect.py AcceptLine). Without ``job_id`` it is the retired 设置 card's.
     "bridge_memory_pin": CardAction("采纳待审核的记忆"),
     # 手上的事's line of old questions (cards/overview.py DISMISS): only the board's record changes.
     "bridge_overview_dismiss": CardAction("撤下看板"),
@@ -228,7 +191,7 @@ ACTIONS = {
     "bridge_ui": CardAction("改交互界面的输入"),
 }
 # 整理专项's cards (cards/project_proposal.py KINDS, COVEY_PROJECT_TIDY): the proposal card, its rename form, the 整理专项 card,
-# 移出 on a topic's card and the 设置 card's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).
+# 移出 on a topic's card and the 看板's 整理专项. The Bridge takes them before topic routing (app/project/project_tidy.py claim).
 ACTIONS.update({kind: CardAction(label) for kind, label in tidy_labels.items()})
 # 转成专项提醒's card (cards/topic_promote.py KINDS, COVEY_PROJECT_NUDGE): 转成专项 and 不管了, the Bridge's before topic routing
 # (app/project/topic_promote.py claim); 转成专项 makes a project, as 建专项 does, and starts no task of the topic.
@@ -314,7 +277,7 @@ MEMORY_RETIRED = {
     "bridge_memory_to_global": "升为全局已下线，这次点击没有改任何东西：到网页设置里的「记忆」把它提到更大的范围。",
     "bridge_memory_workspace": "这个选项已下线：记忆按全局、专项、话题管，改动到网页设置里的「记忆」。",
     "bridge_project_mem_del": "专项卡上的删除已下线，这次点击没有删任何东西：到网页设置里的「记忆」收起或作废。",
-    "bridge_digest_remember": "汇总里的「记下」「不用」已下线，没有记任何东西：待审核的记忆在设置卡「记忆」页签或网页设置里的「记忆」里处理。",
+    "bridge_digest_remember": "汇总里的「记下」「不用」已下线，没有记任何东西：待审核的记忆在网页设置里的「记忆」里处理。",
 }
 MOVED_CARDS.update({(kind, kind): text for kind, text in MEMORY_RETIRED.items()})
 # The 设置 card's 工作区 rows, 运行方式 row, 保存用途 and 记住的工作区 (T980): a new topic starts in the home, the repositories are
@@ -331,6 +294,20 @@ GROUP_KINDS = ("bridge_group_switch", "bridge_group_page", "bridge_group_view", 
 GROUPS_RETIRED = ("群聊设置已下线，这次点击没有改任何东西：把机器人拉进你在的群，群里的人 @ 它就直接开工；"
                   "不想让哪个群用，把机器人移出那个群。")
 MOVED_CARDS.update({(kind, kind): GROUPS_RETIRED for kind in GROUP_KINDS})
+# The Feishu 设置 card (the bot menu's 设置, the butler's settings_panel) was taken out: settings are changed on the web page's 设置
+# alone. Every button it had, on any of its tabs (配置, 仓库, 记忆, 设备, 诊断, the tab row itself), and 整理专项's 换辅助模型 / 看诊断
+# that opened it, gets the one line; nothing changes. 采纳 of its 记忆 tab shares its kind with an answer card's and is told the same
+# by app/memory/memory_collect.py AcceptLine.
+SETTINGS_KINDS = ("bridge_settings_tab", "bridge_main_enable", "bridge_main_mode", "bridge_main_start", "bridge_main_start_row",
+                  "bridge_main_section", "bridge_main_harness", "bridge_main_provider", "bridge_main_model", "bridge_main_effort",
+                  "bridge_main_compact", "bridge_main_topic_harness", "bridge_main_topic_provider", "bridge_main_topic_model",
+                  "bridge_main_topic_effort", "bridge_main_subagents", "bridge_main_reply_doc", "bridge_main_assist_harness",
+                  "bridge_main_assist_provider", "bridge_main_assist_model", "bridge_main_assist_effort", "bridge_main_lead_harness",
+                  "bridge_main_lead_provider", "bridge_main_lead_model", "bridge_main_lead_effort", "bridge_nodes_add",
+                  "bridge_nodes_remove", "bridge_nodes_refresh", "bridge_memory_open", "bridge_memory_delete",
+                  "bridge_tidy_open_settings")
+SETTINGS_RETIRED = "飞书里的设置已下线，这次点击没有改任何设置：请到网页工作台的设置页修改。"
+MOVED_CARDS.update({(kind, kind): SETTINGS_RETIRED for kind in SETTINGS_KINDS})
 
 
 def moved_card_text(event) -> str:

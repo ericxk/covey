@@ -1,8 +1,7 @@
 """Deployment settings shown in diagnostics and retired/redundant manifest keys for ``covey_service.py prune-env``.
 
 Which deployment settings a service has set is for the people who help with it: the 复制诊断 block
-(app/turns/diag_summary.py) and the 设置 card's 诊断 tab (service/doctor.py, app/panels/doctor_panel.py,
-cards/doctor_card.py). Read only, and limited on purpose: a name is shown only when it is one of ``KNOWN``
+(app/turns/diag_summary.py) and the doctor (service/doctor.py). Read only, and limited on purpose: a name is shown only when it is one of ``KNOWN``
 (non-credential deployment settings; a test keeps docs/configuration.md aligned) and not credential-like
 (``SECRET_NAME``), a value only when it is short, plain and unchanged by core/text.py ``redact`` (a path, an address
 or anything long reads 已设). The environment is a service manifest's ``environment`` (the names it stores,

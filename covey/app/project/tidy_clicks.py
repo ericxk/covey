@@ -1,4 +1,4 @@
-"""The clicks on 整理专项's cards: the proposal card, a row of the 整理专项 card, the reason form, 移出 and 设置's 整理专项.
+"""The clicks on 整理专项's cards: the proposal card, a row of the 整理专项 card, the reason form, 移出 and the 看板's 整理专项.
 The owner's only, each click once (app/unified.py PANELS, docs/projects.md 整理专项). The top of the app/tidy_*.py modules below
 app/project/tidy_web.py: it asks app/project/tidy_run.py to start a 整理, app/project/tidy_apply.py to do what was decided and app/project/tidy_proposals.py to
 redraw the proposal's card."""
@@ -49,8 +49,6 @@ class Clicks:
             after_ack(lambda: self.messenger.send_message(ctx.profile, chat, words, self.voice.safe_key(
                 self.voice.key("tidy-start", event_id)), voice=self.voice))
             return "tidy_start"
-        if kind == cards.OPEN_SETTINGS_KIND:
-            return self.open_settings(ctx, chat, raw, event_id)
         if kind == cards.LEAVE_KIND:
             topic, pid = str(raw.get("topic_id") or ""), str(raw.get("project_id") or "")
             if not projects.TOPIC_RE.fullmatch(topic) or not projects.valid_id(pid):
@@ -68,18 +66,6 @@ class Clicks:
         if raw.get("run"):
             return self.row_click(ctx, chat, event, raw, message)
         return self.proposal_click(ctx, chat, event, raw, message)
-
-    def open_settings(self, ctx, chat, raw, event_id) -> str:
-        """换辅助模型 or 看诊断 under a failed 整理: the 设置 card on 配置 with 辅助模型 open, or on 诊断 (app/panels/settings_hub.py)."""
-        from covey.cards.butler_panel import ASSIST_PART
-        from covey.cards.settings_hub import CONFIG, DOCTOR
-        hub = getattr(getattr(self.runs, "env", None), "settings", None)
-        tab = DOCTOR if raw.get("tab") == "doctor" else CONFIG
-        if hub is None:
-            return "tidy_no_settings"
-        after_ack(lambda: hub.open_on(ctx, chat, "tidy-settings-" + event_id, tab,
-                                      section=ASSIST_PART if tab == CONFIG else ""))
-        return "tidy_open_settings"
 
     def lesson(self, ctx, event, raw, message) -> str:
         from covey.app.card_actions import form_fields

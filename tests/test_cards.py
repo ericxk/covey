@@ -1269,7 +1269,7 @@ class ForwardTest(unittest.TestCase):
 
     def test_the_sensitive_cards_say_enable_forward_false_in_every_state(self):
         import test_card_golden as golden
-        from covey.cards import node_panel, project_slash, proxy_panel
+        from covey.cards import project_slash, proxy_panel
         from covey.cards.owner_send import owner_send_card, top_card as owner_send_top_card
         sensitive = {**golden.web_login_cards(), **golden.app_setup_cards(),
                      **{name: card for name, card in golden.proxy_cards().items() if name.startswith("resend")}}
@@ -1279,7 +1279,6 @@ class ForwardTest(unittest.TestCase):
         project_rows = [{"id": "p1", "name": "专项A", "state": "进行中"}]
         sensitive.update({
             "owner_send_top": owner_send_top_card("T1", "张三", "https://example.invalid/t"),
-            "node_panel": node_panel.node_panel_card("t" * 24, {"revision": 1}, {"address": "127.0.0.1:9", "rows": []}),
             "proxy_panel": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
                                                         batches=[], choices={}, current=None),
             "proxy_panel_web": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],

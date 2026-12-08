@@ -21,7 +21,7 @@ one leaves unused lent to the others, the rules first, then the decisions, the �
 crowded out), then the owner's words first, a whole entry or none (no entry is cut in the middle), the newest first within each
 (of the lead's notes, its decisions and constraints before its facts and contacts); the entries kept get a short number "M123"
 that is the same every turn (a hash of the ref; one taken by another bumps to the next). ``fill`` is the same choice scope by
-scope, with the room used and what was left out: the 设置 card's 记忆 tab says it (app/memory/memory_panel.py) rather than leave it to
+scope, with the room used and what was left out, rather than leave it to
 the one line the block ends with. ``project_view`` is a project's memory as every reader takes it, a member topic's turn, the
 lead's state pack and the web page alike: the same items, parts and choice, its version, and the lines voided since the reader's
 previous turn. Nothing here reads a file but through those stores, and nothing is written. Standard library and core only.

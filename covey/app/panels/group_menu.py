@@ -6,7 +6,8 @@ card of the menu's items as buttons, sent and pinned by this feature's thread (`
 ``message_id``, ``version``, ``pinned_at``; a card of an older VERSION is taken off the pins and replaced). A click
 is the owner's only and runs the item as a menu click does (BotMenu.run), its card in that group, once the click is
 acknowledged. The group's kind and title are noted on its space record (core/spaces.py ``save_space``) when the card
-is looked after.
+is looked after. Its 设置 went with the Feishu 设置 card (VERSION 2: a card of version 1 is replaced by one without it); a click on
+设置 of a card still pinned says where settings are now (app/panels/bot_menu.py RETIRED_KEYS).
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ import hashlib
 import time
 
 from covey.app.card_lanes import after_ack
+from covey.app.panels.bot_menu import RETIRED_KEYS
 from covey.cards.elements import callback_button, note, panel_header, row, styled_panel
 from covey.core.locks import resource_lock
 from covey.core.loops import every
@@ -23,9 +25,9 @@ from covey.feishu.messenger import CardWriteOp, deliver_card
 
 KIND = 'bridge_group_menu'
 RECORD = 'group-menu.json'
-VERSION = 1
+VERSION = 2  # 2: 设置 taken off.
 TICK = 600  # Seconds between looks: a card missing or not pinned is tried again.
-ITEMS = (('weekly_usage', '用量'), ('digest_board', '看板'), ('bridge_settings', '设置'))
+ITEMS = (('weekly_usage', '用量'), ('digest_board', '看板'))
 
 
 def group_menu_card(items):
@@ -114,7 +116,7 @@ class GroupMenu:
             return 'owner_only'
         chat, key = str(event.get('chat_id') or ''), str(raw.get('key') or '')
         event_id = str(event.get('event_id') or '')
-        if chat not in self.runtime.access.agent_groups or key not in dict(self.items()) or not event_id:
+        if chat not in self.runtime.access.agent_groups or key not in (*dict(self.items()), *RETIRED_KEYS) or not event_id:
             return 'group_menu_ignored'
         if not claim_once(ctx.state_dir / self.menu.inbound,
                           hashlib.sha256(('group-menu:' + event_id).encode()).hexdigest()):

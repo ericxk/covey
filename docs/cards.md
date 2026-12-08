@@ -77,7 +77,7 @@
 ### 状态标记、边框和内边距
 
 - 卡片模板自己画的状态标记不用彩色 emoji（✅ ⏳ 📌 🟠 🔴 📁 📦 ❌ 📡 ⏹）：状态说成状态词（`core/look.py` 的 `STATES`，带颜色的标签或 `cards/ui.py` 的 `state_word`）或带颜色的圆点（`ui.dot`），文件夹用 `folder_outlined` 图标；聊天列表摘要是纯文本，只用状态词。`tests/test_polish_marks.py` 按 AST 作用域扫描 `covey/cards/`（不再整文件豁免，仅在 `PROTOCOL_SCOPES` 内精确放行协议解码符号）以及 `APP_SCANNED` 中的关键卡片拼装与发卡模块核对。回答正文里模型写的 emoji、提示框的类型图标不动。
-- 带框折叠里不再套带框折叠：答案卡的 `relay_details` 里的产物和改动、设置卡「更多」里的格子、执行过程里的子任务折叠，外层留边框，里层去掉边框只留缩进（`cards/elements.py` 的 `unframed`）。
+- 带框折叠里不再套带框折叠：答案卡的 `relay_details` 里的产物和改动、执行过程里的子任务折叠，外层留边框，里层去掉边框只留缩进（`cards/elements.py` 的 `unframed`）。
 - 卡片正文和标题栏的左右内边距都是 12px（`styled_panel` 的 `6px 12px 12px 12px`，标题栏 `10px 12px 0px 12px`，头像行卡 `10px 12px 10px 12px`）；上下按各类卡的节奏，元素间距不动。
 
 ### 状态行
@@ -197,9 +197,7 @@
 |---|---|---|
 | 代答设置卡 | `bridge_proxy_*` | `ProxyPanel.click`：`proxy_panel`；旧 revision 且动作已不适用 `proxy_stale`，不是最新那张 `proxy_expired` |
 | 重新发送卡 | `bridge_proxy_resend` | `ProxyResend.click`，见[重新发送卡](proxy.md#重新发送卡) |
-| 已下线功能的旧按钮（敏感词脱敏的 `bridge_redaction_*`、`bridge_dashboard_rotate`、`bridge_main_redaction`、`bridge_main_topic_redaction`，独立复核；记忆的“升为全局”`bridge_memory_promote`、`bridge_memory_to_global`，旧记忆页的工作区行 `bridge_memory_workspace`，专项卡上删记忆 `bridge_project_mem_del`，早晚汇总的“你反复说的”`bridge_digest_remember`（`MEMORY_RETIRED`）；设置卡的工作区行、运行方式行、保存用途和记住的工作区 `bridge_main_workspace`、`bridge_main_topic_workspace`、`bridge_main_topic_run_mode`、`bridge_main_notes`、`bridge_main_untrust`（`WORKSPACE_KINDS`）；群聊卡和启用确认卡的 `bridge_group_*`（`GROUP_KINDS`，回 `GROUPS_RETIRED`）等） | `MOVED_CARDS` 里的 kind，不在 `ACTIONS` | `card_actions` 在任何面板认领之前只回一句已下线（敏感词脱敏是“敏感词脱敏已下线，这次点击没有改任何设置。”），不改设置、不改记忆、不重画卡片（`extension_missing`）；网页旧页面改工作区那几行同样只回这一句；见[已下线的功能](legacy.md#已下线的功能) |
-| 设置卡 | `bridge_settings_tab`（带 `tab`、`from`、`token`） | `SettingsHub.click`：`settings_tab`、`settings_fold`、`settings_unfold` |
-| 设置卡「记忆」标签（`COVEY_MEMORY` 没关） | `bridge_memory_open`（带 `scope`：`review` 或 `rules`、`page`：翻页）、`bridge_memory_pin`（现在是待审核的“采纳”：`key` 是 `review:…`、`op` 是 `accept`；沿用原 kind，不新增）、`bridge_memory_delete`（待审核的“不要”：`op` 是 `reject`；没网页时规矩的“收起”：`key` 是条目、`op` 是 `ask`、`confirm`、`cancel`）；带 `on` 的 `bridge_memory_pin`（旧记忆页的“常驻”）只接旧卡片的点击，回“这个选项已下线”、不改任何东西；都带 `token`、`revision` | `MemoryPanel.click`：`memory_tab`；同一事件再投递 `duplicate`。采纳、不要走 `web_memory.review_decide`，收起走 `memstore.archive`，都在卡锁之外，整卡重画在应答之后（`after_ack`） |
+| 已下线功能的旧按钮（敏感词脱敏的 `bridge_redaction_*`、`bridge_dashboard_rotate`、`bridge_main_redaction`、`bridge_main_topic_redaction`，独立复核；记忆的“升为全局”`bridge_memory_promote`、`bridge_memory_to_global`，旧记忆页的工作区行 `bridge_memory_workspace`，专项卡上删记忆 `bridge_project_mem_del`，早晚汇总的“你反复说的”`bridge_digest_remember`（`MEMORY_RETIRED`）；设置卡的工作区行、运行方式行、保存用途和记住的工作区 `bridge_main_workspace`、`bridge_main_topic_workspace`、`bridge_main_topic_run_mode`、`bridge_main_notes`、`bridge_main_untrust`（`WORKSPACE_KINDS`）；群聊卡和启用确认卡的 `bridge_group_*`（`GROUP_KINDS`，回 `GROUPS_RETIRED`）；整张飞书设置卡的按钮：页签 `bridge_settings_tab`、「模型」各行 `bridge_main_*`、「设备」`bridge_nodes_*`、「记忆」`bridge_memory_open`、`bridge_memory_delete`，以及整理专项卡上打开它的 `bridge_tidy_open_settings`（`SETTINGS_KINDS`，回 `SETTINGS_RETIRED`）等） | `MOVED_CARDS` 里的 kind，不在 `ACTIONS` | `card_actions` 在任何面板认领之前只回一句已下线（敏感词脱敏是“敏感词脱敏已下线，这次点击没有改任何设置。”），不改设置、不改记忆、不重画卡片（`extension_missing`）；网页旧页面改工作区那几行同样只回这一句；见[已下线的功能](legacy.md#已下线的功能) |
 | 晚间汇总的“整理记忆”（`COVEY_MEMORY` 没关） | `bridge_digest_memory`（带 `run`、`op`：只有 `undo`；旧卡上的 `confirm`、`wrong` 另带 `project`、`entry`） | `Digest.claim`：`digest_memory`，值不对 `digest_memory_ignored`，旧的 `confirm`、`wrong` 回一句已下线、不改记忆（`digest_memory_retired`）；只认用户。`undo` 应答后撤销这次收起（`memory_tidy.MemoryTidy.decide`），再照汇总卡保存的样子 `patch_card` 重画 |
 | 晚间汇总的“话题 worktree” | `bridge_digest_worktrees`（不带别的字段：删哪些按这张卡存下的 view 里的 `worktrees.paths`） | `Digest.claim`：只认用户，`digest_worktrees`；应答后 `worktrees_cleaned` 逐个核对还能不能删（话题结束超过一天、仍是 worktree 目录），不加 `--force` 删，分支不动，把结果写进存下的 view 再整卡重画；点过的、正在删的（10 分钟内）不再删；排着或正在删时再点（本进程记着的，或存下的 view 里 10 分钟内的 `cleaning`）回 `digest_worktrees_busy`，应答后在卡下回一句“正在清理这些 worktree……”（`CLEANING`）；没有 `message_id` 时 `digest_worktrees_ignored` |
 | 手上的事 | `bridge_overview_dismiss`（带 `topics`） | `Overview.claim`：只改看板记录，应答后由 `tick` 整卡重画 |
@@ -209,7 +207,6 @@
 | 飞书应用待补 | `covey_app_setup`、`bridge_app_setup_skip` | `AppSetup.claim`（表的最后）：`app_setup_start`、`app_setup_busy`（正在补时再点：应答后在卡下回一句“正在补齐……”，`BUSY`）、`app_setup_stale` |
 | 欢迎卡（新部署只发一次，`app/panels/welcome.py`） | `bridge_welcome_try`（带 `example`，示例的序号；`bot_only`） | `Welcome.claim`：只认用户（别人点了 `owner_only`）；同一事件再投递 `duplicate`，不是发出的那张卡或序号不对 `welcome_stale`，这句已经点过 `welcome_again`；否则 `welcome_try`：锁内记下这句在发（`tried`），应答后整卡重画成「已发出」，再把这句作为一条文字消息发到私聊顶层，交给 `handle_event` 当作用户的消息处理（有管家是管家的一轮，没有是一个新话题和它的启动卡）；没发出去的这句可以再点，可能已发出的不再发 |
 
-- 设置卡一张卡一条记录：点击在锁下核对后先应答，再整卡重画成目标标签，sequence 从这条记录取。点当前标签收起（`folded_hub`），再点展开。旧版每个面板一条记录的卡由 `takeover` 接过来，旧记录标成 `moved`。
 - 代答设置卡的慢操作在点击里只记视图，结果在后续里画。
 
 ## 卡片动作表与分发
@@ -232,7 +229,7 @@
 
 1. 操作者不是用户，聊天也不是已激活的群（`Access.allows`，见[谁被服务](architecture.md#谁被服务)）：`not_owner`。
 2. `app/unified.py` 的 `EARLY` 表按事件依次认领（每个控制器的 `claim(ctx, event, raw, owner)` 返回 outcome，不是自己的点击返回 None）：启用的扩展的功能对象（`claim`，`core/extensions.py`）、`workspace_manager`、`launch_option`、`directory`、`harness_switch`、`rewind`。群成员点工作区管理或目录选择是 `owner_only`：控制器在卡上提示“仅机器人的使用者可以…”。
-3. `action_value` 解析不了：`bad_value`；不是启动表单提交、kind 又不在 `ACTIONS`：`retired`（旧设置卡、菜单卡在此丢弃）；再由 `PANELS` 表按 `action_value` 依次认领（上节的用户卡片），都不经话题路由；卡片消息不在话题别名里且查不到：`unknown_message`。
+3. `action_value` 解析不了：`bad_value`；不是启动表单提交、kind 又不在 `ACTIONS`：`retired`（旧菜单卡在此丢弃；飞书设置卡这类已下线的卡先按 `MOVED_CARDS` 回一句）；再由 `PANELS` 表按 `action_value` 依次认领（上节的用户卡片），都不经话题路由；卡片消息不在话题别名里且查不到：`unknown_message`。
 4. 话题绑定的 Harness 已下架：`retired_harness`。
 5. 按钮 `topic_id` 与卡片所在话题不同：`other_topic`。带 `job_id` 的按钮交给该任务记录的 Harness（换过模型的话题，旧任务的执行过程和产物仍由原 Harness 处理）；它在最近一次换配置之前、kind 又会建任务：`stale_job`；按钮的 `harness_id`/`binding_revision` 与当前绑定不一致：`stale_route`；两者都回复一句说明。
 6. 任务进程活着且不是 Bridge 自己处理的点击：`forwarded`（`app/runner_ipc.py` 的 `forward_card_action`）。
@@ -251,18 +248,6 @@
 | `bridge_project_triage_wrong`、`bridge_project_triage_fix` | 专项卡“分流记录”里的「不对」和它的表单「提交纠正」 | 已下线，没有改任何东西：要纠正负责人替你答的，到那个专项话题里直接说 |
 
 看板上的四个小按钮不走这条（看板的卡不属于任何话题，它们在 `ACTIONS` 里没有 `handler`，和看板的别的 kind 一样）：`bridge_board_seen`（记为看过）、`bridge_board_revisit_cancel`（取消到点回来看）、`bridge_board_project_go`（继续专项）、`bridge_board_recover`（检查并继续）仍由 `Digest.claim` 认领（`cards/board.py` 的 `RETIRED_KINDS`），只认用户，应答后（`after_ack`）回 `RETIRED_TEXT` 里的一句并按新样子重画看板，什么都不做（`board_retired`）：看过点进话题即可，取消到点回来看和检查并继续到话题或任务卡上做，专项的「继续」在专项卡上。
-
-设置卡的 `bridge_main_start`、`bridge_main_start_row`（直接开工）不走这条：它们仍由设置卡认领（`app/butler/butler_panel.py`，`RETIRED_KINDS`），回一句“直接开工已下线”并重画，不改设置。记住的工作区（`bridge_main_untrust`）和工作区那几行在 `MOVED_CARDS`，见上表。
-
-### 设置卡配置页的格子版式
-
-配置页一段里的各项排成格子（`cards/butler_panel.py` 的 `tile_lines`、`cards/launch_config.py` 的 `setting_line`），顺序不变：新话题 Harness、供应商、模型、思考预算 / 工作区、运行方式；管家 Harness、供应商、模型、思考预算 / 工作区、压缩阈值；专项负责人四项；更多是子 Agent。每段里 `FOLDED` 的几项（且是平常的值）不排在格子里，排在段末“更多：…”折叠里，顺序同上。（网页设置页读的 `lines` 仍是原来的三行分法，没变。）
-
-- 每项还是原来的折叠行 `setting_row`（`cell=True`：灰色标签后面跟当前值，同一行，格子只有一行高），点开列选项，点一个选项照旧记下并整卡重画，现在是一个带细边框（`TILE_BORDER`，灰色、圆角 8px）的格子，下拉箭头都在格子右缘；去掉了原来整块灰底。不用下拉框（`select`）的原因不变：iOS 飞书的 select 是全屏选择器，取消按钮在状态栏下面（见 `cards/launch_config.py` 的模块说明）。
-- 两格一行，`column_set` 的 `flex_mode` 取 `LINE_FLEX`（`stretch`），两个等宽（`weighted`）的 `column`：卡片宽时左右并排，窄（话题侧栏约 250–300px，手机）时自动上下叠成单列，所以不会把“Claude 自带”折成“Claude 自 / 带”。选的值很长的项（显示宽度超过 `WIDE`，如工作区、子 Agent）单独一行占满；落单的一项占半行（另一半放空的 `column`），格子不错位。`bisect`（任何宽度都两列，窄屏会断词）和 `flow` + `auto`（宽度参差）都试过，不用。
-- 没展开的段是一个整块可点、带边框的容器（`closed_section`）：标题和蓝字“展开”同一行，下面一行灰字摘要（`summary`：只列值、不带标签、不带供应商，惯常的选择——默认工作区、原目录、压缩 20 万、交给管家——不列）。容器和展开的段共用同一个按钮 kind（`SECTION`），旧卡上的“展开”按钮照旧能点。
-- 元素数比原来少（新话题段约少 12 个节点），仍按 `CARD_NODES` 的预算由 `fits` 裁选项。
-- 卡片 JSON 变了，要真机验收（手机、话题侧栏、深色）：格子换行、点开的选项宽度、点开后其余格的位置。
 
 ## 卡片的客户端限制
 

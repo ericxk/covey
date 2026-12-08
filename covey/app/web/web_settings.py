@@ -1,17 +1,19 @@
-"""网页工作台的设置页 (docs/web.md; data contract v7 ``settings``): the 设置 card's tabs as one item the page
-draws (``snapshot``), and the few changes the page may make (``change``, app/web/web_ops.py's ``settings``), both through the code the card
-itself draws and writes with. Nothing here is a second copy of a rule.
+"""网页工作台的设置页 (docs/web.md; data contract v7 ``settings``): the settings as one item the page draws (``snapshot``),
+and the changes the page may make (``change``, app/web/web_ops.py's ``settings``). The rows and what a choice on one saves are
+cards/settings_rows.py and app/web/web_rules.py; nothing here is a second copy of a rule. The Feishu 设置 card that once
+showed the same tabs was taken out: the page is the one place the owner changes the settings.
 
-- What is pushed: the tabs ``hub_tabs`` shows (app/menu_panel.py): 配置 as the card has it (v22 ``config``: its sections 新话题,
-  管家 unless COVEY_BUTLER=0 and projects off (titled 管家和负责人 with COVEY_PROJECTS=1: a lead runs on the same, T982; the v36
-  ``lead`` section is no longer pushed), and 更多, all open: the
-  page has no card's size), 常用路径 (v43 ``repos``, the card's 仓库: the home, the repository map, the worktrees; v46 a plain directory's
+- What is pushed: the tabs (``web_tabs``): 配置 (v22 ``config``: its sections 新话题, 管家 unless COVEY_BUTLER=0 and projects off
+  (titled 管家和负责人 with COVEY_PROJECTS=1: a lead runs on the same; the v36 ``lead`` section is no longer pushed), and 更多,
+  all open), 常用路径 (v43 ``repos``: the home, the repository map, the worktrees; v46 a plain directory's
   ``kind`` and a device's path, the devices a path may be added on; the old 工作区 page ``workspace`` is still pushed, for a page that
   draws it, but is no tab), 设备 with COVEY_NODE_LISTEN, with devices on or with a node (v46 ``devices_page``: devices.json
-  and the nodes as one row a machine, app/web/web_panels.py); not 记忆, 能做什么 and 诊断, the card's alone: CARD_ONLY, each with the rows the card draws (cards/butler_panel.py ``topic_settings``, ``butler_setting_list``, ``subagent_setting``: label, kind, the chosen option and every option offered), the workspaces with their tags and 用途
-  (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page and the nodes' lines (app/nodes/node_panel.py
-  ``facts``). The 群聊 page went with the card's 群聊 tab (T987): no ``groups`` is pushed, and an older page's ``group`` (停用 /
-  启用) and ``free`` (免@) are refused, GROUPS_RETIRED. ``editable`` says which rows the page may change (EDITABLE); every other row says 去飞书改 (``feishu``: the bot's applink).
+  and the nodes as one row a machine, app/web/web_panels.py), each with its rows (cards/settings_rows.py ``topic_settings``,
+  ``butler_setting_list``, ``subagent_setting``: label, kind, the chosen option and every option offered), the workspaces with their
+  tags and 用途 (cards/workspace_manager.py ``list_entries``, ``tag_words``) on the old 工作区 page and the nodes' lines
+  (app/web/web_panels.py ``node_facts``). 记忆 is the ``memory`` items' (app/web/web_memory.py), 能做什么 a part of this item
+  (``about``). The 群聊 page is gone: no ``groups`` is pushed, and an older page's ``group`` (停用 / 启用) and ``free`` (免@) are
+  refused, GROUPS_RETIRED. ``editable`` says which rows the page may change (EDITABLE); ``feishu`` is the bot's applink.
 - What the page may change: every row of 新话题; 管家's 供应商, 模型, 思考预算 and
   压缩阈值; a workspace's 用途.
   Data contract v46: a device of devices.json added (checked first), changed, removed or checked (``device_add``, ``device_set``,
@@ -26,9 +28,9 @@ itself draws and writes with. Nothing here is a second copy of a rule.
   pages (app/web/web_panels.py); 本周用量 as the card counts it (``usage``, the item key USAGE_KEY).
   敏感词脱敏 is retired: the page no longer draws it, and a change of its two switches (``redaction``) or its terms (``terms``) from a
   page drawn before is refused, REDACTION_RETIRED. So is the butler's 私聊顶层的消息 (v15, 每条直接开一个话题 with ``confirm``): a
-  page that still sends it is told so (cards/butler_panel.py MODE_KINDS, MODE_RETIRED).
-  A row's change is the card's own (app/butler/butler_panel.py ButlerPanel ``changes`` then core/butler_settings.py ``update``), so both write the one
-  main-thread.json and the card and the page show the same; the page's receipt is the card's (``SAVED``). Only the owner: app/access.py
+  page that still sends it is told so (cards/settings_rows.py MODE_KINDS, MODE_RETIRED).
+  A row's change is app/web/web_rules.py SettingsRules ``changes`` then core/butler_settings.py ``update``, the one
+  main-thread.json every reader takes; the receipt is ``saved_notice``. Only the owner: app/access.py
   ``is_owner`` of the owner the Bridge knows (the page's own check is its login).
 - What is built for a push (T970): each part of the item (a tab, ``launch``, the old 工作区 page) is kept with the stamps of the files it
   reads (``part_sources``), and a push between two full looks builds only the parts whose files moved, so a change of one tab (a 代答
@@ -60,13 +62,11 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from covey.app import butler_harness
-from covey.app.butler import butler_panel as panel_rules
-from covey.app.menu_panel import hub_tabs
-from covey.cards import butler_panel as cards
-from covey.cards.settings_hub import (ABOUT, CONFIG, DOCTOR, LABELS, MEMORY, NODES, PROXY, REPOS, TOPIC,
-                                      WORKSPACE)
+from covey.app.web import web_rules
+from covey.cards import settings_rows
 from covey.cards.workspace_manager import list_entries, tag_words, tail
 from covey.app.panels import quota_watch, self_upgrade
 from covey.app.web import web_launch, web_panels
@@ -87,31 +87,32 @@ from covey.core.jobs import running_job_records
 from covey.core.state import Unreadable
 from covey.core.workspaces import add_workspace, load_config, missing_workspaces, remove_workspaces
 
-LIMIT = 60  # The most options a row lists (the card cuts to fit its size; the page need not).
-CARD_ONLY = (MEMORY, ABOUT, DOCTOR)  # The 设置 card's tabs the page's data contract has no page for: not pushed.
+LIMIT = 60  # The most options a row lists.
+# The page's tabs and the item's parts by key (data contract v7), and the tabs' words.
+CONFIG, REPOS, NODES, WORKSPACE, ABOUT = "config", "repos", "nodes", "workspace", "about"
+LABELS = {CONFIG: "模型", REPOS: "常用路径", NODES: "设备"}
 COARSE_SECONDS = 60  # WebSettings.stamps: a file that changes as the bot works moves its stamp once this long.
-NOTE_LENGTH = cards.NOTE_LENGTH
-EDITABLE = frozenset({cards.TOPIC_HARNESS, cards.TOPIC_PROVIDER, cards.TOPIC_MODEL, cards.TOPIC_EFFORT,
-                      cards.SUBAGENTS, cards.REPLY_DOC,
-                      cards.DIGEST_TIMES, cards.QUIET_HOURS, cards.AUTO_UPGRADE,
-                      cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
-                      cards.BACKUP_HARNESS, cards.BACKUP_PROVIDER, cards.BACKUP_MODEL, cards.BACKUP_EFFORT,
-                      cards.BACKUP_RESTORE,
-                      cards.ASSIST,
-                      cards.ASSIST_PROVIDER, cards.ASSIST_MODEL, cards.ASSIST_EFFORT})
-BUTLER_KINDS = frozenset({cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT,
-                          cards.BACKUP_HARNESS, cards.BACKUP_PROVIDER, cards.BACKUP_MODEL, cards.BACKUP_EFFORT,
-                          cards.BACKUP_RESTORE})
+NOTE_LENGTH = settings_rows.NOTE_LENGTH
+EDITABLE = frozenset({settings_rows.TOPIC_HARNESS, settings_rows.TOPIC_PROVIDER, settings_rows.TOPIC_MODEL, settings_rows.TOPIC_EFFORT,
+                      settings_rows.SUBAGENTS, settings_rows.REPLY_DOC,
+                      settings_rows.DIGEST_TIMES, settings_rows.QUIET_HOURS, settings_rows.AUTO_UPGRADE,
+                      settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT, settings_rows.COMPACT,
+                      settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT,
+                      settings_rows.BACKUP_RESTORE,
+                      settings_rows.ASSIST,
+                      settings_rows.ASSIST_PROVIDER, settings_rows.ASSIST_MODEL, settings_rows.ASSIST_EFFORT})
+BUTLER_KINDS = frozenset({settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT, settings_rows.COMPACT,
+                          settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT,
+                          settings_rows.BACKUP_RESTORE})
 CHANGES = ("row", "extension", "untrust", "note", "redaction", "terms", "group", "free", "workspace_add", "workspace_remove", "workspace_prune",
            "node_add", "node_remove", "refresh", "proxy", "repos_set", "repos_add", "repos_remove",
            "worktrees_prune", "device_add", "device_set", "device_remove", "device_check",
            "home_config", "home_file_save", "home_file_restore", "repo_rules_peek",
            "home_check", "home_set", "home_switch_cancel", "home_snapshot_peek",
            "role_rule_save", "role_rule_reset", "role_rule_restore")  # payload["what"].
-PAGE_LABELS = {REPOS: "常用路径"}  # The page's own word for a tab where it is not the card's (the card's 仓库 tab is read only).
-PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (not of the card's).
+PROXY_TAB, PROXY_LABEL = "proxy", "代答"  # The bot menu's own 代答 card, a tab of the page's 设置 (``parts``' ``proxy``).
 HOME = "home"  # The home block (data contract v52, SettingsHomePage): a part of the item, no tab of the card.
-ABOUT_PART = ABOUT  # 能做什么 (``about``): a part of the item like the home block, no tab and no page of the card's.
+ABOUT_PART = ABOUT  # 能做什么 (``about``): a part of the item like the home block, no tab.
 OPTIONAL_PARTS = ("launch", ABOUT_PART)  # Parts that are left out of the item when they cannot be read, not pushed as {"error"}.
 HOME_SECONDS = 10.0  # ``home_stamps``: the home's files (on the network disk) are looked at this often,
 HOME_STAT_SECONDS = 0.5  # and a look slower than this is left to its thread: the round keeps the stamps it had.
@@ -120,14 +121,14 @@ SHOTS_KEPT = 3  # The snapshots' texts (home_snapshot_peek, v55) the ``home_file
 APPLINK = "https://applink.feishu.cn/client/bot/open?appId="
 OWNER_ONLY = "只有本人能改设置"
 GONE = "这个选项已经失效，页面会自动刷新"
-READ_ONLY = "这一项网页上只读，请到飞书设置卡上改"
+READ_ONLY = "这一项不能在这里改"
 # 敏感词脱敏 is retired: what a page drawn before it was taken out asks for is refused with this (the rows' kinds as the cards had them).
 REDACTION_RETIRED = "敏感词脱敏已下线，这次没有改任何设置"
 REDACTION_KINDS = frozenset({"bridge_main_redaction", "bridge_main_topic_redaction"})
 
 
 def devices_page(state_dir=None) -> bool:
-    """Whether the page has a 设备 tab without the card having one (COVEY_NODE_LISTEN unset): devices on (COVEY_DEVICES=1, so the
+    """Whether the page has a 设备 tab with COVEY_NODE_LISTEN unset: devices on (COVEY_DEVICES=1, so the
     first one can be added) or a node in the registry besides the hub's own."""
     from covey.core import devices, nodes
     if devices.enabled():
@@ -139,11 +140,20 @@ def devices_page(state_dir=None) -> bool:
 
 
 def web_tabs(state_dir=None) -> list:
-    """The 设置 card's tabs (hub_tabs) as the page has them: the card's own tabs (CARD_ONLY) left out, 设备 also when ``devices_page``."""
-    tabs = [tab for tab in hub_tabs() if tab not in CARD_ONLY]
-    if NODES not in tabs and devices_page(state_dir):
-        tabs = [tab for tab in LABELS if tab in tabs or tab == NODES]
-    return tabs
+    """The page's tabs: 模型 and 常用路径 always, 设备 with COVEY_NODE_LISTEN (core/nodes.py) or ``devices_page``."""
+    from covey.core import nodes
+    return [CONFIG, REPOS, *([NODES] if nodes.enabled() or devices_page(state_dir) else [])]
+
+
+@dataclasses.dataclass(frozen=True)
+class Parts:
+    """What the page's settings read and change through, built once by app/unified.py (app/butler/butler_env.py ButlerEnv
+    ``settings``): the rules of 配置, the 代答 card's panel, the workspace manager (its ``status`` of the old 工作区 page's
+    directories) and the nodes' gateway (app/nodes/node_gateway.py: 添加 and 移除 of a node)."""
+    rules: Any  # app/web/web_rules.py SettingsRules.
+    proxy: Any  # app/proxy/proxy_panel.py ProxyPanel.
+    workspaces: Any  # app/launch/workspace_manager.py WorkspaceManager.
+    gateway: Any  # app/nodes/node_gateway.py Gateway.
 
 
 def row(setting, editable=False, follow="") -> dict:
@@ -154,11 +164,11 @@ def row(setting, editable=False, follow="") -> dict:
 
 
 def rows_of(settings_) -> list:
-    """``settings_`` as the page's rows, in the order of the card's lines, each with its ``line`` (1, 2, ...: the rows the
-    card draws side by side, cards/butler_panel.py ``lines``): the page may lay a line out as it likes. Each says ``when`` its
-    change takes effect (app/butler/butler_panel.py ``takes_effect``, T970: the grey line under it; '' when that is not known)."""
-    return [{**row(each, True), "line": number, "when": panel_rules.takes_effect(each.kind)}
-            for number, line in enumerate(cards.lines(settings_), 1) for each in line]
+    """``settings_`` as the page's rows, in the order of their lines, each with its ``line`` (1, 2, ...: the
+    model's rows and the others, cards/settings_rows.py ``lines``): the page may lay a line out as it likes. Each says ``when`` its
+    change takes effect (app/web/web_rules.py ``takes_effect``: the grey line under it; '' when that is not known)."""
+    return [{**row(each, True), "line": number, "when": web_rules.takes_effect(each.kind)}
+            for number, line in enumerate(settings_rows.lines(settings_), 1) for each in line]
 
 
 # The parts of the item a change from the page shows in (``parts_of``), by its ``what``: the push before its ack waits for these
@@ -521,8 +531,8 @@ def build_model_catalog(choices: dict) -> list[dict]:
 
 
 class WebSettings:
-    """The 设置 card's tabs for the page (``snapshot``) and the page's changes (``change``). ``env``: app/butler/butler_env.py ButlerEnv, whose
-    ``settings`` is the 设置 card (app/panels/settings_hub.py SettingsHub: its panels draw and write)."""
+    """The page's settings (``snapshot``) and its changes (``change``). ``env``: app/butler/butler_env.py ButlerEnv, whose ``settings``
+    is ``Parts``: what they read and change through (None in a task runner, which has no page)."""
 
     def __init__(self, env) -> None:
         self.env = env
@@ -543,7 +553,7 @@ class WebSettings:
         self.peeks, self.home_result, self.shots = {}, None, {}
 
     @property
-    def hub(self):
+    def parts(self):
         return getattr(self.env, "settings", None)
 
     def apps(self) -> dict:
@@ -551,7 +561,7 @@ class WebSettings:
         return getattr(getattr(self.env, "topics", None), "apps", {}) or {}
 
     def context(self):
-        """The Bridge's default Harness's context (state_dir, profile, default_workdir), as a panel's click gets one."""
+        """The Bridge's default Harness's context (state_dir, profile, default_workdir), as a card's click gets one."""
         topics = self.env.topics
         apps = getattr(topics, "apps", {}) or {}
         app = apps.get(getattr(topics, "default", "")) or next(iter(apps.values()), None)
@@ -729,7 +739,7 @@ class WebSettings:
         began = time.monotonic()
         ctx = self.context()
         tabs = web_tabs(ctx.state_dir)
-        labels = {**LABELS, **PAGE_LABELS, PROXY_TAB: PROXY_LABEL}
+        labels = {**LABELS, PROXY_TAB: PROXY_LABEL}
         proxy_redirect = proxy_replacement_page(ctx.state_dir)
         show_legacy_proxy = proxy_redirect is None and self.proxy_panel() is not None
         tabs = [*tabs, *([PROXY_TAB] if show_legacy_proxy else [])]
@@ -821,7 +831,7 @@ class WebSettings:
                 data[part] = found[part]
             elif part in found:  # Could not be read.
                 if part not in OPTIONAL_PARTS:
-                    data[part] = {"error": "这一页现在读不出来，请到飞书设置卡上看"}
+                    data[part] = {"error": "这一页现在读不出来，稍后刷新再看"}
             else:  # Still reading: as it was last built.
                 kept = self.built.get(part)
                 if kept is not None:
@@ -837,9 +847,8 @@ class WebSettings:
         return data
 
     def about(self, ctx) -> dict:
-        """What this deployment can do (``about``): app/panels/about_panel.py ``facts`` as the 诊断 card's 能做什么 part reads it
-        ({host, harnesses, down, groups, features, extensions, state_dir}), but ``state_dir`` as its tail (PATH_SIZE characters, as the
-        常用路径's), not the whole local path."""
+        """What this deployment can do (``about``): app/panels/about_panel.py ``facts`` ({host, harnesses, down, groups, features,
+        extensions, state_dir}), but ``state_dir`` as its tail (PATH_SIZE characters, as the 常用路径's), not the whole local path."""
         from covey.app.panels import about_panel
         found = about_panel.facts(ctx.state_dir, self.apps(), self.env.runtime)
         return {**found, "state_dir": tail(str(found.get("state_dir") or ""), PATH_SIZE)}
@@ -859,7 +868,7 @@ class WebSettings:
         """The home block built once in the background as the Bridge starts (app/web/web_sync.py ``threads``): a part never built is
         waited for PART_SECONDS by the push before a setting's ack, and the home is on the network disk. Kept as ``snapshot``
         keeps a part (``built``, the key it was built from); nothing when a build of it is under way. Whether it was built."""
-        if self.hub is None:
+        if self.parts is None:
             return False
         with self.read_lock:
             busy = self.running.get(HOME)
@@ -948,18 +957,16 @@ class WebSettings:
         return available_models(self.env.topics, ctx)
 
     def panel(self):
-        return self.hub.panel(TOPIC)
+        """The rules of 配置 (app/web/web_rules.py SettingsRules)."""
+        return self.parts.rules
 
     def proxy_panel(self):
         """The 代答 card's panel (app/proxy/proxy_panel.py) when this deployment has a sender, else None."""
         from covey.app.proxy.proxy_send import available
         state_dir = getattr(self.env, "state_dir", None)
-        if not available(state_dir):
+        if not available(state_dir) or self.parts is None:
             return None
-        try:
-            return self.hub.panel(PROXY)
-        except KeyError:
-            return None
+        return self.parts.proxy
 
     def usage(self, now=None) -> dict:
         """本周用量 as the bot menu's card counts it (app/panels/weekly_usage.py ``summarize`` over the job records of the window), for the
@@ -1033,17 +1040,18 @@ class WebSettings:
         raise ValueError(GONE)
 
     def config(self, ctx, settings, choices, chat) -> dict:
-        """配置 (v22), as the card's page (cards/butler_panel.py config_page) with every section open: ``topic`` (新话题), ``main``
-        (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note`` the card's
-        ROLES_NOTE; no ``lead`` since T982, no ``review`` since 独立复核 was taken out),
+        """配置 (v22) with every section open: ``topic`` (新话题), ``main``
+        (管家, unless COVEY_BUTLER=0 and projects off; titled 管家和负责人 with COVEY_PROJECTS=1, its ``note``
+        ROLES_NOTE; no ``lead`` any more, no ``review`` since 独立复核 was taken out),
         ``assist`` (辅助模型, always: ``assist``; an older page leaves it out), each with its ``title``; under 更多 (``more``) 子
-        Agent while a default role runs on Claude Code (app/butler/butler_panel.py ``claude_used``), else none; ``summary`` the card's title bar."""
+        Agent while a default role runs on Claude Code (app/web/web_rules.py ``claude_used``), else none; ``summary`` one line
+        of each use's model (cards/settings_rows.py ``config_subtitle``)."""
         on, leads = butler.enabled(), projects.enabled()
-        found = {"summary": cards.config_subtitle(settings, choices, on, leads),
-                 "topic": {"title": cards.SECTIONS[cards.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
+        found = {"summary": settings_rows.config_subtitle(settings, choices, on, leads),
+                 "topic": {"title": settings_rows.SECTIONS[settings_rows.TOPIC_PART], **self.topic(ctx, settings, choices, chat)}}
         if on or leads:
-            found["main"] = {"title": cards.section_title(cards.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
-                             **({"note": cards.ROLES_NOTE} if leads else {})}
+            found["main"] = {"title": settings_rows.section_title(settings_rows.BUTLER_PART, on, leads), **self.butler(ctx, settings, choices),
+                             **({"note": settings_rows.ROLES_NOTE} if leads else {})}
             found["backup"] = self.backup(ctx, settings, choices)
         try:  # 辅助模型: whether the butler is on or not (the background calls run without it).
             found["assist"] = self.assist(ctx, settings, choices)
@@ -1057,29 +1065,29 @@ class WebSettings:
             self.env.runtime.log(f"web settings harness_next unreadable: {type(exc).__name__}")
             ahead = {}
         extensions = self.extensions(ctx)  # The extensions' own sections (v64): a page before it leaves them out.
-        reminders = rows_of([cards.digest_times_setting(settings), cards.quiet_hours_setting(settings)])
-        auto_upgrade = {**row(cards.auto_upgrade_setting(settings), True),
-                        "when": panel_rules.takes_effect(cards.AUTO_UPGRADE)}
+        reminders = rows_of([settings_rows.digest_times_setting(settings), settings_rows.quiet_hours_setting(settings)])
+        auto_upgrade = {**row(settings_rows.auto_upgrade_setting(settings), True),
+                        "when": web_rules.takes_effect(settings_rows.AUTO_UPGRADE)}
         catalog = build_model_catalog(choices)
-        return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
-                "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else "",
+        return {**found, "more": rows_of([settings_rows.subagent_setting(settings)]) if sub else [],
+                "more_note": settings_rows.SUBAGENT_NOTE if sub else "", "locked": settings_rows.LOCKED if on else "",
                 "reminders": reminders, "auto_upgrade": auto_upgrade,
                 **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
     def harness_next(self, ctx, found, choices, chat) -> dict:
         """``next`` (T1001): {section: {Harness option: the section's rows once it is picked}} for 新话题 (``topic``), 管家和负责人
-        (``main``) and 辅助模型 (``assist``), each worked out by the very click handling a save goes through (app/butler/butler_panel.py
+        (``main``) and 辅助模型 (``assist``), each worked out by the very rules a save goes through (app/web/web_rules.py
         ``changes``) on a copy of the settings, nothing written; an option that changes nothing or is not offered is left out. A pick
         of a Harness waited for its save and the push of the new settings (seconds: the push waited on the slowest part); the page
         now draws these rows the moment the owner picks and takes the pushed ones when they come."""
         panel = self.panel()
         saved = butler_settings.load(ctx.state_dir)
-        sections = {"topic": cards.TOPIC_HARNESS, "assist": cards.ASSIST}
+        sections = {"topic": settings_rows.TOPIC_HARNESS, "assist": settings_rows.ASSIST}
         if "main" in found:
-            sections["main"] = cards.HARNESS
+            sections["main"] = settings_rows.HARNESS
         if "backup" in found:
-            sections["backup"] = cards.BACKUP_HARNESS
+            sections["backup"] = settings_rows.BACKUP_HARNESS
         offered = None
         ahead = {}
         for section, kind in sections.items():
@@ -1100,44 +1108,44 @@ class WebSettings:
                 elif section == "main":
                     picks[option] = self.butler(ctx, moved, choices)["rows"]
                 elif section == "backup":
-                    picks[option] = rows_of(cards.backup_setting_list(moved, choices, LIMIT))
+                    picks[option] = rows_of(settings_rows.backup_setting_list(moved, choices, LIMIT))
                 else:
                     if offered is None:
                         from covey.app import assist
                         offered = assist.offered(panel.topics, state=ctx.state_dir)
                     row = {"options": offered, "current": assist_current(moved), "words": ""}
-                    picks[option] = rows_of(cards.assist_setting_list(moved, choices, LIMIT, row))
+                    picks[option] = rows_of(settings_rows.assist_setting_list(moved, choices, LIMIT, row))
             if picks:
                 ahead[section] = picks
         return ahead
 
     def assist(self, ctx, settings, choices=None) -> dict:
-        """配置's 辅助模型 (app/assist.py): its rows as the card's section has them (Harness: 自动, each Harness that answers one
+        """配置's 辅助模型 (app/assist.py): its rows (Harness: 自动, each Harness that answers one
         question by itself, 不用模型; with a Harness named its 供应商, 模型 and 思考预算; the page may change them with the butler
-        off too), ``note`` the card's line under them, ``words`` what it runs on now, and ``recent`` the
+        off too), ``note`` the line under them, ``words`` what it runs on now, and ``recent`` the
         background calls' latest outcome, a row a feature (app/assist.py recent: who, ok or the reason's code and words, ms, at;
         never a word the owner or a model said)."""
         from covey.app import assist
         found = self.panel().assist_row(ctx, settings)
-        return {"title": cards.SECTIONS[cards.ASSIST_PART], "note": cards.ASSIST_NOTE, "words": found["words"],
-                "rows": rows_of(cards.assist_setting_list(settings, self.choices(ctx) if choices is None else choices,
+        return {"title": settings_rows.SECTIONS[settings_rows.ASSIST_PART], "note": settings_rows.ASSIST_NOTE, "words": found["words"],
+                "rows": rows_of(settings_rows.assist_setting_list(settings, self.choices(ctx) if choices is None else choices,
                                                               LIMIT, found)),
                 "recent": assist.recent(ctx.state_dir)}
 
     def topic(self, ctx, settings, choices, chat) -> dict:
-        """配置's 新话题: its rows (every one the page may change), in the card's two lines."""
+        """配置's 新话题: its rows (every one the page may change), in two lines (``rows_of``)."""
         panel, defaults = self.panel(), settings.topic_defaults
-        found = cards.topic_settings(defaults, choices, panel_rules.workspace_names(ctx.state_dir), LIMIT,
+        found = settings_rows.topic_settings(defaults, choices, web_rules.workspace_names(ctx.state_dir), LIMIT,
                                      panel.follows(ctx, defaults, choices, chat), LIMIT, panel.fallback(ctx, defaults, choices, chat),
                                      butler=butler.enabled())
         # 长回答 (bot-wide, app/turns/reply_docs.py) with them: the page draws a row that is no model's as a line of its own under
         # 新话题, its tooltip only when it takes effect (more_note is 子 Agent's).
-        return {"note": cards.TOPIC_NOTE, "rows": rows_of([*found, cards.reply_doc_setting(settings)])}
+        return {"note": settings_rows.TOPIC_NOTE, "rows": rows_of([*found, settings_rows.reply_doc_setting(settings)])}
 
     def butler(self, ctx, settings, choices) -> dict:
-        """配置's 管家, its rows as the card's section has them (Harness first, 压缩阈值 where it counts); the page may change
+        """配置's 管家, its rows (Harness first, 压缩阈值 where it counts); the page may change
         them all. ``on`` is always true (an older page drew the retired 私聊顶层的消息's 每条直接开一个话题 by it)."""
-        own = cards.butler_setting_list(settings, choices, LIMIT, panel_rules.workspace_names(ctx.state_dir))
+        own = settings_rows.butler_setting_list(settings, choices, LIMIT, web_rules.workspace_names(ctx.state_dir))
         return {"on": True, "rows": rows_of(own)}
 
     def backup(self, ctx, settings, choices) -> dict:
@@ -1149,24 +1157,24 @@ class WebSettings:
             backup = butler_harness.backup_configured(ctx.state_dir, apps)
             titles = {name: getattr(getattr(app, "spec", None), "title", name) for name, app in apps.items()}
             status = core_failover.status_view(
-                ctx.state_dir, primary, backup=backup, titles=titles, restore_kind=cards.BACKUP_RESTORE,
+                ctx.state_dir, primary, backup=backup, titles=titles, restore_kind=settings_rows.BACKUP_RESTORE,
             )
-        own = cards.backup_setting_list(settings, choices, LIMIT)
+        own = settings_rows.backup_setting_list(settings, choices, LIMIT)
         return {
             "title": "备用调度模型",
-            "note": cards.BACKUP_NOTE,
+            "note": settings_rows.BACKUP_NOTE,
             "rows": rows_of(own),
             **({"status": status} if status is not None else {}),
         }
 
     def nodes(self, ctx) -> dict:
-        """设备: app/web/web_panels.py ``nodes_tab`` (the card's panel only with COVEY_NODE_LISTEN: adding a node needs its gateway)."""
-        return web_panels.nodes_tab(ctx.state_dir, (getattr(self.hub, "panels", None) or {}).get(NODES))
+        """设备: app/web/web_panels.py ``nodes_tab`` (adding a node needs the gateway, which listens only with COVEY_NODE_LISTEN)."""
+        return web_panels.nodes_tab(ctx.state_dir, self.gateway())
 
     def workspaces(self, ctx, settings) -> dict:
-        """工作区: the list in the card's order, each row's tags, path's tail, last use and 用途 (with the butler)."""
+        """工作区: the list in its order, each row's tags, path's tail, last use and 用途 (with the butler)."""
         config = load_config(ctx.state_dir, ctx.default_workdir)
-        status = self.hub.panel(WORKSPACE).status(config)
+        status = self.parts.workspaces.status(config)
         notes = butler.available()
         items = [{"name": entry["name"], "path": tail(entry["path"], 80),
                   "tags": [{"text": text, "tone": colour} for text, colour in tag_words(entry, config["default"])],
@@ -1174,7 +1182,7 @@ class WebSettings:
                   **({"note": settings.note(entry["name"])} if notes else {})}
                  for entry in list_entries(config, status)]
         return {"summary": f"{len(items)} 个工作区", "items": items, "notes": notes,
-                "note": cards.WORKSPACE_NOTE if notes else "", "note_length": NOTE_LENGTH,
+                "note": settings_rows.WORKSPACE_NOTE if notes else "", "note_length": NOTE_LENGTH,
                 "missing": len(missing_workspaces(config, status))}
 
     def repos(self, ctx, now, background=False) -> dict:
@@ -1243,11 +1251,11 @@ class WebSettings:
     # -- a change from the page ------------------------------------------------------------------------------------------------
 
     def change(self, payload, owner, op_id="") -> str:
-        """One change the page asked for (``payload["what"]``, CHANGES); the card's receipt. ValueError says why it was not made.
+        """One change the page asked for (``payload["what"]``, CHANGES); the receipt. ValueError says why it was not made.
         ``op_id``: the page's operation (the ``home_files`` item's ``result`` names it)."""
         if not owner:
             raise ValueError(OWNER_ONLY)
-        if self.hub is None:
+        if self.parts is None:
             raise ValueError("设置暂时改不了，请稍后再试")
         what = str(payload.get("what") or "")
         if what not in CHANGES:
@@ -1257,14 +1265,14 @@ class WebSettings:
         return getattr(self, "change_" + what)(ctx, payload)
 
     def apply(self, ctx, kind, value) -> str:
-        """``value`` (a card button's value) through the card's ``changes``, written by ``update``; the card's receipt."""
+        """``value`` ({option}) of a row of ``kind`` through the rules' ``changes``, written by ``update``; the receipt."""
         changes = self.panel().changes(ctx, {}, {"kind": kind, **value})
         if changes is None:
             raise ValueError(GONE)
         if not changes:
             return "没有变化"
         _update_settings(ctx.state_dir, changes)
-        return panel_rules.saved_notice(kind)
+        return web_rules.saved_notice(kind)
 
     # Old contract R4 (the refusals below and change_untrust, change_redaction, change_terms, change_group, change_free: rows and
     # operations of pages drawn before they were taken out): retire each with the page code that still sends it (web/ R3, R4) once
@@ -1277,26 +1285,26 @@ class WebSettings:
             raise ValueError(REDACTION_RETIRED)
         if kind in REVIEW_KINDS:  # 独立复核's rows on a page drawn before it was taken out (app/card_actions.py).
             raise ValueError(REVIEW_RETIRED)
-        if kind in cards.MODE_KINDS:  # 私聊顶层的消息 on a page drawn before it was taken out.
-            raise ValueError(cards.MODE_RETIRED)
-        if kind in cards.LEAD_KINDS:  # 专项负责人's own rows on a page drawn before T982.
-            raise ValueError(cards.LEAD_RETIRED)
+        if kind in settings_rows.MODE_KINDS:  # 私聊顶层的消息 on a page drawn before it was taken out.
+            raise ValueError(settings_rows.MODE_RETIRED)
+        if kind in settings_rows.LEAD_KINDS:  # 专项负责人's own rows on a page drawn before T982.
+            raise ValueError(settings_rows.LEAD_RETIRED)
         if kind not in EDITABLE:
             raise ValueError(READ_ONLY)
         if not isinstance(option, str):
             raise ValueError(GONE)
         if kind in BUTLER_KINDS and not butler.enabled() and not projects.enabled():
             raise ValueError("管家没开，这一项现在不起作用")
-        if kind == cards.BACKUP_RESTORE:
+        if kind == settings_rows.BACKUP_RESTORE:
             return turn_failover.restore_primary(ctx.state_dir, self.apps(), runtime=self.env.runtime)
-        if kind == cards.DIGEST_TIMES and butler_settings.parse_digest_times(option) is None:
+        if kind == settings_rows.DIGEST_TIMES and butler_settings.parse_digest_times(option) is None:
             raise ValueError("时间格式不对，请填逗号分隔的 24 小时制时间（如 09:30,21:30）或 off")
-        if kind == cards.QUIET_HOURS and butler_settings.parse_quiet_hours(option) is None:
+        if kind == settings_rows.QUIET_HOURS and butler_settings.parse_quiet_hours(option) is None:
             raise ValueError("时段格式不对，请填起止时间（如 23:00-08:30）、留空跟随早晚汇总，或填 off")
-        if kind == cards.AUTO_UPGRADE and butler_settings.parse_auto_upgrade(option) is None:
+        if kind == settings_rows.AUTO_UPGRADE and butler_settings.parse_auto_upgrade(option) is None:
             raise ValueError("时间格式不对，请填 24 小时制时间（如 05:00）或留空关闭")
-        scheduler_kinds = (cards.HARNESS, cards.PROVIDER, cards.MODEL, cards.EFFORT,
-                           cards.BACKUP_HARNESS, cards.BACKUP_PROVIDER, cards.BACKUP_MODEL, cards.BACKUP_EFFORT)
+        scheduler_kinds = (settings_rows.HARNESS, settings_rows.PROVIDER, settings_rows.MODEL, settings_rows.EFFORT,
+                           settings_rows.BACKUP_HARNESS, settings_rows.BACKUP_PROVIDER, settings_rows.BACKUP_MODEL, settings_rows.BACKUP_EFFORT)
         was_failover = kind in scheduler_kinds and core_failover.read(ctx.state_dir).get("active") is True
         receipt = self.apply(ctx, kind, {"option": option})
         if kind in scheduler_kinds:
@@ -1312,15 +1320,15 @@ class WebSettings:
         raise ValueError("记住的工作区已下线：管家开的话题一律直接开工")
 
     def change_note(self, ctx, payload) -> str:
-        """A workspace's 用途, by the card's 保存用途 (ButlerPanel ``notes``): empty removes it."""
+        """A workspace's 用途 (SettingsRules ``notes``): empty removes it."""
         name, text = str(payload.get("workspace") or ""), payload.get("note")
         if not butler.available():
             raise ValueError("管家没开，没有工作区用途")
-        if name not in panel_rules.workspace_names(ctx.state_dir) or not isinstance(text, str):
+        if name not in web_rules.workspace_names(ctx.state_dir) or not isinstance(text, str):
             raise ValueError("没有这个工作区")
-        changes = panel_rules.ButlerPanel.notes(butler_settings.load(ctx.state_dir), {"workspaces": [name]}, {"note_0": text})
+        changes = web_rules.SettingsRules.notes(butler_settings.load(ctx.state_dir), {"workspaces": [name]}, {"note_0": text})
         _update_settings(ctx.state_dir, changes)
-        return panel_rules.SAVED[WORKSPACE]
+        return web_rules.SAVED_NOTE
 
     def change_redaction(self, ctx, payload) -> str:
         """敏感词脱敏's two switches, from a page drawn before it was retired: refused."""
@@ -1435,17 +1443,21 @@ class WebSettings:
             self.worktree_gen += 1  # and built again.
         return prune_worktrees(paths)
 
-    def nodes_panel(self):
+    def gateway(self):
+        """The nodes' gateway (Parts ``gateway``), None in a task runner."""
+        return getattr(self.parts, "gateway", None)
+
+    def nodes_gateway(self):
         from covey.core import nodes
-        if not nodes.enabled():
+        if not nodes.enabled() or self.gateway() is None:
             raise ValueError("当前没开设备功能")
-        return self.hub.panel(NODES)
+        return self.gateway()
 
     def change_node_add(self, ctx, payload) -> str:
-        return web_panels.node_add(ctx, self.nodes_panel(), payload)
+        return web_panels.node_add(ctx, self.nodes_gateway(), payload, self.env.runtime.log)
 
     def change_node_remove(self, ctx, payload) -> str:
-        return web_panels.node_remove(ctx, self.nodes_panel(), payload)
+        return web_panels.node_remove(ctx, self.nodes_gateway(), payload)
 
     def change_device_add(self, ctx, payload) -> str:
         return web_panels.device_add(ctx, payload)
@@ -1454,7 +1466,7 @@ class WebSettings:
         return web_panels.device_set(ctx, payload)
 
     def change_device_remove(self, ctx, payload) -> str:
-        return web_panels.device_remove(ctx, (getattr(self.hub, "panels", None) or {}).get(NODES), payload)
+        return web_panels.device_remove(ctx, self.gateway(), payload)
 
     def change_device_check(self, ctx, payload) -> str:
         return web_panels.device_check(ctx, payload)

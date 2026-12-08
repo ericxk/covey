@@ -1,8 +1,7 @@
 """The owner's principles (docs/butler.md 用户的原则): long-standing rules and preferences the owner stated once,
 so that every topic's turn and the butler's read them again (app/prompts.py principles_block) and the owner
 need not repeat "按照之前的设计理念". The butler records them with its tools (app/butler/butler_tools.py principle_save,
-principle_delete, principles_list); the 设置 card's 记忆 tab (app/memory/memory_panel.py, COVEY_MEMORY=1) shows them,
-deletes them (``delete``) and marks them 常驻 (``pin``).
+principle_delete, principles_list); ``delete`` takes one out.
 
 <state>/principles.json::
 
@@ -119,7 +118,7 @@ def for_turn(state_dir, workspace_name) -> tuple[list, list]:
 
 def entries(state_dir) -> list[dict]:
     """Every principle with its group, 通用 first then each workspace by name: {"scope", "workspace", "id", "text",
-    "at", "source"}. For principles_list and the settings card."""
+    "at", "source"}. For principles_list."""
     data = load(state_dir)
     rows = [{"scope": OWNER, "workspace": "", **item} for item in data["owner"]]
     for name in sorted(data["workspaces"]):

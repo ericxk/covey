@@ -22,7 +22,6 @@ from covey.app.butler import butler_tools
 from covey.app.launch import path_notes
 from covey.app.memory import memory_collect, memory_tidy
 from covey.cards import answer_card as cards
-from covey.cards import memory_panel as panel_cards
 from covey.cards import welcome as welcome_cards
 from covey.core import butler_requests, checkpoint, memstore, path_ledger, path_memory, path_probe, repomap, topic_repos
 from covey.core.jobs import find_job_record
@@ -521,13 +520,12 @@ class TidyTests(Base):
         self.assertIn(str(foo), path_ledger.ignored(self.state))
         self.assertEqual(self.put(path_memory.proposals(self.state, str(self.home), now=self.now)), [], "不要了的不再提")
 
-    def test_accept_of_a_removal_and_of_a_purpose_and_the_card_words(self):
+    def test_accept_of_a_removal_and_of_a_purpose(self):
         foo = make_git(self.work / "foo", readme="# foo：推荐服务\n")
         repomap.write(self.state, [repomap.Repo(name="foo", path=str(foo)), repomap.Repo(name="gone", path=str(self.work / "gone"))])
         keys = self.put(path_memory.proposals(self.state, str(self.home), now=self.now))
         views = {view["path"]["op"]: view for view in web_memory.overview(self.state, now=self.now)["review"]}
-        self.assertEqual(panel_cards.review_words(views["remove"]), panel_cards.PATH_GONE)
-        self.assertTrue(panel_cards.review_words(views["note"]).startswith(panel_cards.PATH_WORDS["note"]))
+        self.assertEqual(set(views), {"remove", "note"})
         for key in keys:
             web_memory.review_decide(self.state, [key], "accept", who="owner", token="t-" + key[-6:])
         self.assertEqual([(r.name, r.note) for r in repomap.read(self.state)], [("foo", "推荐服务")])

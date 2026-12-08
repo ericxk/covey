@@ -2,7 +2,7 @@
 
 Off unless COVEY_NODE_LISTEN is set (core/nodes.py): then there is no thread and nothing here runs. On:
 - ``nodes-gateway`` (app/nodes/node_gateway.py): the TLS server.
-- the 设置 card's 设备 tab (``panel``, app/nodes/node_panel.py): the nodes, 添加 and 移除.
+- the web page's 设备 (app/web/web_panels.py): the nodes, 添加 by ssh and 移除, through ``gateway``.
 - ``nodes-alerts`` (app/nodes/node_alerts.py): the alert cards.
 - ``nodes-local`` (``keep_local``, every LOCAL_EVERY seconds): the hub's own node, so the hub is watched like any
   device: ``~/.covey/node/`` gets core/node_agent.py and a config that dials the gateway on the loopback address,
@@ -22,7 +22,6 @@ from pathlib import Path
 from covey.core.listen import parse_bind
 from covey.app.nodes.node_alerts import NodeAlerts
 from covey.app.nodes.node_gateway import Gateway, local_config
-from covey.app.nodes.node_panel import NodePanel
 from covey.core import nodes
 from covey.core.loops import every
 from covey.core.state import ensure_private_dir, read_object, write_json
@@ -40,7 +39,6 @@ class Nodes:
         self.runtime, self.environ = runtime, environ
         self.alerts = NodeAlerts(runtime, messenger, voice, environ=environ)
         self.gateway = Gateway(runtime, environ=environ, events=lambda: None)
-        self.panel = NodePanel(runtime, messenger, voice, self.gateway, environ=environ)  # The 设置 card's 设备 tab.
         self.pruned = 0.0
 
     def threads(self):

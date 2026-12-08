@@ -185,7 +185,7 @@ def available_models(topics, ctx):
         # A Harness with work modes offers them with each model, its default first.
         modes = {'work_modes': list(app.backend.work_modes)} if getattr(app.backend, 'work_modes', ()) else {}
         capabilities = backend_capabilities(app.backend, ctx)
-        # A Harness that can run the butler (its Bridge tools), on the 设置 card's 管家 tab (cards/butler_panel.py).
+        # A Harness that can run the butler (its Bridge tools): the settings' 管家 rows offer it (cards/settings_rows.py).
         modes = {**modes, 'bridge_tools': True} if capabilities.bridge_tools else modes
         # One the Bridge compacts: the 管家 tab's 压缩阈值 counts only there.
         modes = {**modes, 'compaction': True} if capabilities.compaction else modes

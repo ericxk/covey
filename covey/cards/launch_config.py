@@ -111,8 +111,8 @@ def setting_row(setting, *, token, open_key='', changed=False, stamp='', value=N
 # A line of settings (setting_line): at most two tiles (setting_row ``cell``) side by side, the label then the choice on one line, each
 # still a fold whose options open under its tile. 'stretch': two columns of equal width where the card is wide, one
 # under the other where it is narrow (the 话题侧栏, a phone), so a choice is never cut into "Claude 自 / 带" and the tiles'
-# edges and chevrons line up from one line to the next; a setting whose words are long (``wide`` in cards/butler_panel.py)
-# is a line of its own, as wide as the card. ('bisect' kept two columns at any width; 'flow' with auto widths left the
+# edges and chevrons line up from one line to the next; a setting whose words are long
+# is a line of its own (``full``), as wide as the card. ('bisect' kept two columns at any width; 'flow' with auto widths left the
 # tiles ragged.)
 LINE_FLEX = 'stretch'
 TILE_BORDER = {'color': 'grey', 'corner_radius': '8px'}

@@ -377,5 +377,18 @@ class ToolTest(unittest.TestCase):
         self.assertIn("一次性的要求", specs["memory_save"]["description"])
 
 
+class PinTests(unittest.TestCase):
+    def test_principles_block_keeps_the_pinned_ones_past_its_limit(self):
+        old = {'text': '最早的', 'at': '2026-01-01T00:00:00Z'}
+        rows = [old, *({'text': f'第 {i} 条' + '庚' * 40, 'at': f'2026-02-{i + 1:02d}T00:00:00Z'} for i in range(5))]
+        self.assertNotIn('- 最早的', principles_block(rows, limit=120))
+        block = principles_block([{**old, 'pinned': True}, *rows[1:]], limit=120)
+        self.assertTrue(block.startswith(PRINCIPLES_HEAD))
+        self.assertIn('- 最早的', block)
+        self.assertIn('条较早的原则未列出', block)
+        # Nothing pinned: the block as it was.
+        self.assertEqual(principles_block(rows, limit=4000), principles_block([dict(row) for row in rows], limit=4000))
+
+
 if __name__ == "__main__":
     unittest.main()

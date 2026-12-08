@@ -18,7 +18,6 @@ from support.records import state_dir, write_job, write_topic
 
 from covey.app.panels import owner_ledger, pins
 from covey.app.web.web_collect import Collector
-from covey.cards import doctor_card
 from covey.core import owner_ledger as records
 from covey.core.state import write_json
 from covey.service import doctor, doctor_words
@@ -266,10 +265,6 @@ class DiagnosisTest(Case):
         self.assertTrue(words[0].startswith("等你的事：有结果 1（"), words[0])
         self.assertIn("有 1 张卡没到聊天里，对账会补发", words)
         self.assertIn("对账补发过 1 次卡：发出 0 次，没发出 1 次", words)
-        ok, what, detail = doctor_card.ledger_row({"counts": found["counts"], "missing": 1, "tries": 1, "ok": 0,
-                                                    "failed": 1, "checked_at": self.now})
-        self.assertEqual((ok, what), (None, "有卡片未送达聊天"))
-        self.assertIn("已补发 1 次，发出 0 次", detail)
 
     def test_the_command_says_the_record_and_now(self):
         self.job(4, "waiting_user")

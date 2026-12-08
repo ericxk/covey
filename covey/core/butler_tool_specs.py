@@ -1,7 +1,7 @@
 """The Bridge tools the butler's session gets (docs/butler.md): name, the description the model reads
 (Chinese, like the owner's other tool notes) and the arguments' JSON schema. The MCP server lists these
 (tools/list); the Bridge's handlers take the same arguments (app/butler/butler_tools.py, app/butler/butler_search.py,
-app/butler/butler_topics.py, app/butler/butler_panel.py). Standard library only.
+app/butler/butler_topics.py). Standard library only.
 
 Every handler answers {"ok": bool, "text": what the model reads, "data": {...}}; a topic is named by its number
 ("T12", "412") or its topic id.
@@ -287,9 +287,6 @@ TOOLS = (
      "input_schema": {"type": "object", "required": ["topic"], "properties": {
          "topic": TOPIC, "why": {"type": "string", "description": f"可选，一句为什么停（用用户的说法，{limits.STOP_WHY_CHARS} 字内），写进收掉的问题和任务"}}}},
     *MEMORY_TOOLS,
-    {"name": "settings_panel",
-     "description": "用户要看或改管家的设置时，在私聊里发出设置卡；设置只能由用户在卡上改，你不能改。",
-     "input_schema": {"type": "object", "properties": {}}},
     # 批量换配置 (app/butler/batch_switch.py, T786): a card the owner confirms; nothing is switched by the call itself. A lead has it too
     # (LEAD_SHARED), for its project's topics only.
     {"name": "topics_switch",
@@ -737,7 +734,7 @@ def lead_tools(environ=None) -> tuple:
 # loads the others up front first and lists these by name once the room is taken: they work the same, the model reads
 # one's schema when it calls it. Its budget is the skills' too, and over it agy drops the largest tool whole, which was
 # topic_start (T750: the butler forked a finished topic in its place).
-SECONDARY = frozenset({"topic_priority", "topic_rename", "topic_stop", "settings_panel", "topics_switch", "repos_list", "repos_edit",
+SECONDARY = frozenset({"topic_priority", "topic_rename", "topic_stop", "topics_switch", "repos_list", "repos_edit",
                        *(tool["name"] for tool in SCHEDULE_TOOLS),  # 周期任务 are set now and then.
                        "project_memory_revise",  # T852: a lead revises a line now and then; agy reads its schema when it calls it.
                        *(tool["name"] for tool in MEMORY_TOOLS + HISTORY_TOOLS), TIDY_TOOL["name"]})

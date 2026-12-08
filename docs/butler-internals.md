@@ -212,8 +212,7 @@
 - **纠正落地**：触发词是一组（`core/memory.py` 的 `CUES`：以后、每次、别再、不要再、记住、再也不要、从现在起、一律、永远、总是、老是、说过、规则是、默认、记一下、记下来），检查点规则和记忆自己长共用；规则段只有一条 `MEMORY_FIX_RULE`（原来知识条目的 `REMEMBER_RULE` 合进来了）；检查点里 `memory: [{quote, text, kind, scope}]` 至多 3 条，`kind` 是 `rule`（以后照做）或 `note`（记一下的事实、做法、坑），`scope` 是建议的范围 `topic`、`project`、`global`；另可写 `memory_void: [{id, quote}]`。
   - 一轮结束后 Bridge（`app/memory/memory_collect.py`）核对：`quote` 必须是用户这一轮原话里的一段，并由 `app/memory/memory_proof.py` 的 `prove` 在这一轮的任务记录里再核一次（消息是 Bridge 收进来的用户消息、来源是用户的话、`owner_turn`），核不到的不记（日志 `reason=unproven`）；`memory_void` 的编号必须是这一轮带过的、“它总结的”的专项记忆，才作废。
   - 写只走一个口（`memory_collect.take` → `core/memory_gate.py` 的 `write`，自动学习也走这里）：`topic` 记这个话题（专项的话题也是）；`project` 记话题所在的专项（不在专项里就记话题），当场生效，不进待审核；负责人话题没有自己的条目，用户在那里说的记专项；`global` 的规矩先记在说的地方（专项，否则话题），同时进待审核问要不要管全局（类型 `learn`，`items` 是当地那条；采纳时 `core/memory_review.py` 把那条 `promote` 到全局，不另建一条），资料直接记全局；没写 `scope` 的按最窄的地方。规矩的正文涉及部署、删除、花钱、对外发送、占机器（`core/ask_kinds.py` 的同一份词表）或命中闸词（`core/project_gates.py` 的 `words`）的不写入，进待审核（`suggest.grant`），采纳前不生效（`memory_gate.grants`）。和负责人记的某条正文相同时，就地确认那一条（`core/memstore.py` 的 `put`：算你定的，写上你的出处，记录里是一次 `confirm`）。
-  - 结果写进任务记录的 `memory_notes`，答案卡底部每条一行灰字：“记下了：… · 管这个专项”带“不对”按钮（`bridge_memory_wrong`，不建任务），资料在正文后写“（相关时才带）”（`entry_kind` 为 `note`）；管全局的规矩一行写“记下了：… · 先管这个专项，要管全局吗”（note 的 `review` 是待审核那一项），涉及要你点头的写“待审核：… · 涉及要你点头的事，采纳后才生效”，两种都带「采纳」（设置卡「记忆」同一种 kind `bridge_memory_pin`，值里带 `job_id`，`app/memory/memory_panel.py` 的 `accept_line` 认领，`app/memory/memory_collect.py` 的 `accept_click`：采纳后这一行变成“记下了：… · 管全局”或记到的地方）；“不对”撤掉规矩、同时把那一项标成不要，采纳过的再点“不对”作废它；负责人 `project_remember` 记下的规矩在任务记录的 `lead_notes` 里，同一张卡上一行“负责人记下了：…”带“不对”；“作废了：…”。点“不对”撤销那一条（墓碑），这一行改成“已撤销：…”。
-- **设置卡「记忆」**（`app/memory/memory_panel.py`、`cards/memory_panel.py`，开着记忆才有这个标签）：飞书上只留数字、待审核的轻处理和去网页的链接：数据来自 `web_memory.overview`（全局、各专项、各话题在用的规矩数，待审核的条数和最旧的几项）和网页地址（`web_memory.center_url`，没有网页时卡上列规矩标题，每条能“收起”，先问再 `memstore.archive`）；待审核的「采纳」「不要」走 `web_memory.review_decide`，和网页同一条路。点击只认用户，先改存储再在应答之后整卡重画，同一次点击重投只算一次（`SEEN`）。旧卡上的“常驻”只回一句已下线，工作区一行和升为全局的卡片 kind 在 `app/card_actions.py` 的 `MOVED_CARDS` 里。网页的「记忆」是一页（`app/web/web_memory.py`，[数据约定 v45](web.md#数据约定-v45记忆一页式)）：有待审核时页顶一条，下面按全局、各专项、话题分组，页底“记录”；没有页签、体检、“下一轮带什么”预览、导入和名额条。
+  - 结果写进任务记录的 `memory_notes`，答案卡底部每条一行灰字：“记下了：… · 管这个专项”带“不对”按钮（`bridge_memory_wrong`，不建任务），资料在正文后写“（相关时才带）”（`entry_kind` 为 `note`）；管全局的规矩一行写“记下了：… · 先管这个专项，要管全局吗”（note 的 `review` 是待审核那一项），涉及要你点头的写“待审核：… · 涉及要你点头的事，采纳后才生效”，两种都带「采纳」（kind `bridge_memory_pin`，值里带 `job_id`，`app/memory/memory_collect.py` 的 `AcceptLine` 认领；不带 `job_id` 的是已下线的设置卡「记忆」标签的按钮，只回一句去网页改；`app/memory/memory_collect.py` 的 `accept_click`：采纳后这一行变成“记下了：… · 管全局”或记到的地方）；“不对”撤掉规矩、同时把那一项标成不要，采纳过的再点“不对”作废它；负责人 `project_remember` 记下的规矩在任务记录的 `lead_notes` 里，同一张卡上一行“负责人记下了：…”带“不对”；“作废了：…”。点“不对”撤销那一条（墓碑），这一行改成“已撤销：…”。
 - **还没有的**：全局产物索引；负责人的话题不经这一块读专项记忆，它的状态包每一轮带同一份（`store_memory`）。按需查和问之前先查是[记忆自己长](#记忆自己长)的事，开关关着时没有。
 
 ### 记忆候选
@@ -239,19 +238,18 @@
 - **别处学到的**（Harness 记忆导入）：已下线，夜里收割和读各 Harness 记忆文件的两个模块删掉了，网页的导入和 `memory_edit` 的 `import`、`ignore` 也去掉了；`<state>/memory/imports.json` 原样留着，不读不写。待审核里旧版放进去的 `import` 项按过期算、不再列出。
 - **查记忆**（`core/memory_search.py`，只读、只用标准库和 core）：通用原则和通用知识条目只在 `--owner` 时查；工作区的原则和知识条目；话题自己的记忆；话题所在专项的全部条目（包括收起的，标“做完了”“被替代了”）、`memory-archive.json` 里放不下移出的、`answers/` 里每道题（专项条目里还有这道题的就不重复列）；代答话题什么都查不到。按词打分：拉丁字母和数字的连续串、中文每两个字算一个词，每个词按有几条含它加权（每道题都有的“要不要”权重很低），得分是查询里的词被这一条命中的加权比例，低于 0.15 的不列，同分时还有效的在前、新的在前。
 
-## 设置卡的细节
+## 设置的细节
 
-- 不用下拉框：每项点开是选项，点一个就记下并整卡重画；一行里几项并排（`lines`、`setting_line`，见 cards.md）。可选项和启动卡同源（`cards/launch_config.py` 的 `tiers`、`budget_options`）。留空的项（“跟上次一样”）写实际会用什么。
-- **私聊顶层的消息已下线**：旧卡上的这一行 `bridge_main_mode`、它的“确定改”和更早的“改成纯话题 / 改成管家”按钮 `bridge_main_enable` 仍归设置卡认领（`MODE_KINDS`），点了不改设置，回执写 `MODE_RETIRED`，管家一段展开、卡按现在的样子重画；网页旧页面改这一行回同一句。卡在问“确定改”时画的旧记录（`view.confirm`）下一次点击就去掉。
-- **直接开工已下线**：旧卡上的 `bridge_main_start`、`bridge_main_start_row`、`bridge_main_untrust` 仍归设置卡认领（`RETIRED_KINDS`），点了不改设置，回执写 `RETIRED_NOTICE`，卡按现在的样子重画。
-- **配置一页**：以前的新话题、管家两页（以及短暂存在过的模型页）合成「配置」（`cards/settings_hub.py` 的 `CONFIG`），旧页签的键 `topic`、`main`、`models` 退役到它（`RETIRED`）：旧卡上点这些页签、停在这些页上的记录、这些页上的按钮都落到配置页，按钮照存并展开它所在的段（`PAGE_OF`、`PART_OF`）。「展开」是 `bridge_main_section`，只改卡片的 `view.open`，不改设置。网页工作台的设置页仍是新话题、管家两页（`app/web/web_settings.py` 的 `web_tabs`）。
+设置只在网页工作台的设置页改（`app/web/web_settings.py`），飞书设置卡已下线（旧卡和旧菜单键的去向见 `app/card_actions.py` 的 `SETTINGS_KINDS`、`app/panels/bot_menu.py` 的 `RETIRED_KEYS`）。
+
+- 每一行的选项和启动卡同源（`cards/settings_rows.py`，`cards/launch_config.py` 的 `tiers`、`budget_options`）；留空的项（“跟上次一样”）写实际会用什么（`app/web/web_rules.py` 的 `follows`）。选了存什么、什么时候生效、回执怎么写都在 `app/web/web_rules.py`（`changes`、`takes_effect`、`saved_notice`）。
+- **已下线的行**：私聊顶层的消息（`bridge_main_mode`、`bridge_main_enable`）、直接开工（`bridge_main_start`、`bridge_main_start_row`）、专项负责人自己的几行：旧网页还发来时不改设置，回一句已下线。
 - **专项负责人的模型**就是管家的（`app/butler_harness.py` 的 `current`）：新建的负责人照管家的 `topic.json`（`app/project/lead_harness.py` 的 `binding`），专项巡检每次先把在做、暂停的专项的负责人对到管家的设置（`app/project/project_loop.py` 的 `follow` → `app/project/lead_harness.py` 的 `follow`）：模型、预算不同就直接写进负责人的 `topic.json`，下一轮生效；Harness 不同时等负责人没有排队、在跑的轮，也没有没答的问题，再走换配置的重绑（`app/binding.py` 的 `switch_topic`，`following=True`），新会话接上交接。用户在专项卡或网页上单独换过的负责人，`topic.json` 记 `lead_own`（`core/projects.py` 的 `LEAD_OWN`：换的那一刻管家的 Harness、模型、预算），管家的设置没变之前不跟，变了就跟上并去掉这一项；管家开专项时点名的同样记。`main-thread.json` 里旧的 `lead` 不再读，保存时原样留着（`KEPT`），回滚到旧版本还按它走。
-- **子 Agent** 在配置页的“更多”里，但对整个机器人生效：Bridge 起的每一轮 Claude Code（话题和管家，连同轮前压缩）都照它。
+- **子 Agent** 在「模型」页的“更多”里，但对整个机器人生效：Bridge 起的每一轮 Claude Code（话题和管家，连同轮前压缩）都照它。
   - `subagents` 是 `light`（默认，没有这一项或值不认识也算）时，进程带 `CLAUDE_CODE_SUBAGENT_MODEL=sonnet`，再用 `--agents` 换掉内置的 Explore：只读（Read、Grep、Glob、Bash），跑在 Haiku 上，只找文件、搜代码、看日志，不改东西、不下判断。这一轮的模型是 Haiku 时不设 `CLAUDE_CODE_SUBAGENT_MODEL`。
   - `same` 什么都不加，每个子 Agent 都跑主模型。
   - `backends/claude/subagents.py` 读这个设置；`ctx.options` 的 `subagent_model` 有值时压过设置（空字符串是不设），也不加 Haiku 的 Explore（安全拒绝后的重试用）。
-- 只有用户能改。旧卡的按钮照写：旧行按 `PAGE_OF` 落到对应页，下线的标签按 `RETIRED` 落到工作区页，更早的面板卡由 `SettingsHub.takeover` 接管。
-- 旧菜单键 `butler_settings` 还认，发的也是设置卡；新卡发出后撤回上一张（`app/panels/bot_menu.py` 的 `Panels`）。
+- 只有用户能改（`app/access.py` 的 `is_owner`，网页上是它的登录）。
 
 ## 派发卡
 

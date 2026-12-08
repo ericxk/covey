@@ -9,13 +9,12 @@ Harness's last probe), each fault or warning followed by ``下一步：`` and a 
 ``要你补的：`` (only said, no mark and no count), and where the full report is. A row's mark: ``✓`` fine, ``✗`` a fault, ``!`` to know, ``·`` only said.
 
 Only the report's fields are read: nothing is asked of a process, a model or Feishu here, and no value of an environment
-variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). The 设置 card's 诊断 tab
-(app/panels/doctor_panel.py, cards/doctor_card.py) says the same parts for one bot in the same words. Standard library only, and
+variable is shown but the switches' (core/switches.py ``shown`` already hides what may be a secret). Standard library only, and
 core/text.py's ``day_clock`` (standard library only too).
 """
 from __future__ import annotations
 
-from covey.core.text import day_clock as clock  # The 诊断 tab (cards/doctor_card.py) says times the same way.
+from covey.core.text import day_clock as clock
 
 OK, FAULT, NOTE, INFO = "✓", "✗", "!", "·"
 ENTRY = "python3 -B bin/covey_doctor.py"

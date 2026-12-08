@@ -1,5 +1,5 @@
 """The butler's settings (docs/butler.md): <state>/main-thread.json. Only the owner changes them, on the
-settings card (app/butler/butler_panel.py); the butler cannot change its own. A missing or bad field reads as
+web page's 设置 (app/web/web_rules.py); the butler cannot change its own. A missing or bad field reads as
 its default, so an older or hand-edited file still loads.
 
 A topic the butler opens always starts at once (its only wait is a worktree's launch card). The settings 直接开工
@@ -251,7 +251,7 @@ def desk_topics_left(state_dir) -> bool:
 
 
 # What a write of the settings says when the file is there but cannot be read now (core/state.py Unreadable: nothing is
-# written, so a network disk's passing error never resets them to the defaults). The settings card and the web page show it.
+# written, so a network disk's passing error never resets them to the defaults). The web page's 设置 shows it.
 UNREADABLE = "设置文件暂时读不出，未改动：稍后再试"
 
 
@@ -314,7 +314,7 @@ def save(state_dir, settings: Settings) -> None:
 
 
 def update(state_dir, **changes) -> Settings:
-    """Read, change the fields given, write; the new settings. One writer at a time (the settings card). Unreadable
+    """Read, change the fields given, write; the new settings. One writer at a time (the web page's 设置). Unreadable
     (nothing written: the fields not given would go back to their defaults) when the file is there and cannot be read now."""
     with resource_lock("main-thread-settings", str(path(state_dir))):
         data = _for_write(state_dir)

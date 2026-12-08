@@ -88,7 +88,7 @@ def launch_defaults(state_dir, chat_id):
 
 
 def topic_defaults(state_dir):
-    """The 设置 card's 新话题 page (core/butler_settings.py TopicDefaults), which the launch card preselects; its
+    """The settings' 新话题 defaults (core/butler_settings.py TopicDefaults), which the launch card preselects; its
     defaults where it can't be read."""
     try:
         return butler_settings.load(state_dir).topic_defaults
@@ -159,7 +159,7 @@ def legacy_place(config, draft, notice):
 def card_selection(topics, ctx, chat_id, draft, notice='', defaults=None):
     """What a launch card of ``ctx``'s topic in ``chat_id`` preselects (app/launch/preselection.py launch_selection) from
     ``draft``: the chat's recent launches and switches order the menu and give each model its usual budget, then its last
-    开始任务 and the 设置 card's 新话题 page (``defaults``, read when not given). A group's topic that starts at once
+    开始任务 and the settings' 新话题 defaults (``defaults``, read when not given). A group's topic that starts at once
     (app/launch/launch_submit.py start_at_once) starts with it."""
     usage = model_usage.recent(ctx.state_dir, chat_id)
     defaults = topic_defaults(ctx.state_dir) if defaults is None else defaults

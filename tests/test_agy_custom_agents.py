@@ -7,13 +7,10 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from test_doctor_panel import NOW, report
-from covey.app.panels.doctor_panel import summarize
 from covey.backends.agy import custom_agents
 from covey.backends.agy.bridge import AntigravityEventAdapter
 from covey.backends.agy.compaction import compact_argv
 from covey.backends.agy.judge import argv as judge_argv
-from covey.cards.doctor_card import doctor_rows
 from covey.service import doctor as doctor_module
 from covey.service.doctor_words import service_rows
 
@@ -185,14 +182,8 @@ class DoctorTests(unittest.TestCase):
         self.assertIn("AGENTS.md", row["advice"])
         self.assertIsNotNone(doctor_module.agy_custom_row(self.manifest(None, ["--agy-cmd", "agy"])))
 
-    def test_the_tab_and_the_terminal_say_it_and_it_stays_quiet_without(self):
+    def test_the_terminal_says_it(self):
         found = {"found": ["/a/.agents/agents（x）", "/b/.agents/agents（y）", "/c/x", "/d/y"], "advice": custom_agents.ADVICE}
-        rows = doctor_rows(summarize(report("k1", service={"agy_custom_agents": found}), "k1", NOW))
-        row = next(row for row in rows if "自定义 agent" in row[1])
-        self.assertEqual(row[:2], (None, "Antigravity 有自定义 agent，用到它的对话按 4 倍扣额度"))
-        self.assertIn("等 4 处", row[2])
-        self.assertIn(custom_agents.ADVICE, row[2])
-        self.assertFalse(any("自定义 agent" in row[1] for row in doctor_rows(summarize(report("k1"), "k1", NOW))))
         words = service_rows({"status": "ready", "agy_custom_agents": found}, "/absolute/state", "")
         self.assertTrue(any("按 4 倍扣额度" in what and "/d/y" in what for _level, what, _next in words))
 

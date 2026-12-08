@@ -22,7 +22,7 @@ class ButlerEnv:
     voice: Any  # The Bridge's own notices' voice (topics.voice).
     state_dir: Path
     profile: str
-    settings: Any = None  # app/panels/settings_hub.py SettingsHub: the 设置 card (the tool settings_panel).
+    settings: Any = None  # app/web/web_settings.py Parts: what the web page's 设置 reads and changes through.
     projects: Any = None  # app/project/projects.py Projects (COVEY_PROJECTS=1): topic_start's ``project`` and the 派发卡's upgrade.
     tidy: Any = None  # app/project/project_tidy.py ProjectTidy (COVEY_PROJECT_TIDY): projects_tidy and the web page's ``tidy``.
     collab: Any = None  # app/collab/collab_flow.py Collaboration (COVEY_COLLAB): what the web page's ``say`` and ``stop`` start and stop (app/web/web_ops.py).

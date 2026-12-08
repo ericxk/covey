@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from support import REPO  # noqa: E402
 
-from covey.cards import (answer_card, app_setup, dispatch_card, elements, held_note, node_cards, node_panel,
+from covey.cards import (answer_card, app_setup, dispatch_card, elements, held_note, node_cards,
                          owner_send, project_card, project_slash, proxy_panel, question_cards, steer_form,
                          steer_receipts, ui)  # noqa: E402
 
@@ -37,7 +37,6 @@ APP_SCANNED = (
     REPO / "covey" / "app" / "launch" / "launch.py",
     REPO / "covey" / "app" / "launch" / "launch_submit.py",
     REPO / "covey" / "app" / "menu_panel.py",
-    REPO / "covey" / "app" / "panels" / "settings_hub.py",
     REPO / "covey" / "app" / "project" / "project_talk.py",
     REPO / "covey" / "app" / "project" / "project_slash.py",
     REPO / "covey" / "app" / "proxy" / "proxy_resend.py",
@@ -103,13 +102,6 @@ class NoFrameInFrameTest(unittest.TestCase):
         self.assertFalse(framed(shown[0]) or framed(shown[0]["elements"][0]))
         self.assertTrue(framed(outer[0]) and framed(inner))  # The input is not changed.
 
-    def test_the_settings_more_fold_holds_unframed_rows(self):
-        from covey.cards import butler_panel
-        row = elements.collapsible("set_provider_r1", "供应商", [elements.md("x")])
-        fold = butler_panel.more_fold("butler", [type("S", (), {"label": "供应商"})()], lambda settings: [row], stamp="r1")
-        self.assertTrue(framed(fold))
-        self.assertFalse(framed(fold["elements"][0]))
-
     def test_a_sub_task_panel_in_the_trace_has_no_frame(self):
         source = (REPO / "covey" / "cards" / "trace_view.py").read_text(encoding="utf-8")
         self.assertRegex(source, r'markdown_panel\("sub_".*border=False\)')
@@ -159,7 +151,6 @@ class BodyPaddingTest(unittest.TestCase):
         project_rows = [{"id": "p1", "name": "专项A", "state": "进行中"}]
         sensitive = {
             "owner_send_top": owner_send.top_card("T1", "张三", "https://example.invalid/t"),
-            "node_panel": node_panel.node_panel_card("t" * 24, {"revision": 1}, {"address": "127.0.0.1:9", "rows": []}),
             "proxy_panel": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
                                                         batches=[], choices={}, current=None),
             "proxy_web": proxy_panel.proxy_panel_card("t" * 24, {"revision": 1}, settings=settings, contacts=[],
@@ -213,17 +204,9 @@ class StatusMarksTest(unittest.TestCase):
             voice=Voice("t", "COVEY_TEST"),
             messenger=SimpleNamespace(send_message=lambda p, chat, text, key, **kw: generic_sent.append(text)),
         )
-        MenuPanel(via, "settings-card", "settings-cards", "settings-card").unsaved(
-            SimpleNamespace(profile="p"), {"chat_id": "oc_1"}, "⚠️ 设置卡未能切换", "ev1")
-        self.assertEqual(generic_sent, ["设置卡未能切换"])
-
-    def test_node_panel_notice_renders_without_check_or_warning_emoji(self):
-        for notice in ("✓ gpu1 已装好节点并连上 Hub，之后不再经 ssh。", "⚠️ 经 ssh 安装 gpu1 超时。"):
-            built = node_panel.node_panel_card("t" * 24, {"revision": 1, "notice": notice},
-                                               {"address": "127.0.0.1:9", "rows": []})
-            dumped = json.dumps(built, ensure_ascii=False)
-            self.assertNotIn("✅", dumped)
-            self.assertNotIn("⚠", dumped)
+        MenuPanel(via, "usage-card", "usage-cards", "usage-card").unsaved(
+            SimpleNamespace(profile="p"), {"chat_id": "oc_1"}, "⚠️ 用量卡未能刷新", "ev1")
+        self.assertEqual(generic_sent, ["用量卡未能刷新"])
 
     def test_receipt_and_problem_line_strip_warning_emoji_and_use_red_dot(self):
         for built in (ui.receipt("⚠️ 没有保存"), ui.problem_line("⚠️ 没有保存"), ui.problem_line("没有保存")):

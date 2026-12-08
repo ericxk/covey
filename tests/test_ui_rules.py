@@ -56,8 +56,7 @@ MATRIX = {
     "U11": {"看板": ("digest.board", "digest.board_butler_waiting", "digest.board_stops", "digest.board_empty"),
             "手上的事": ("overview.overview_butler_waiting", "overview.overview_stopped_stuck", "overview.pinned_board"),
             "早晚汇总": ("digest.evening", "digest.three_parts")},
-    "U5": {BUTLER: ("settings.config_butler",), LEAD: ("settings.config_roles", "settings.config_roles_no_butler", "switch.card_lead"),
-           "新话题默认": ("settings.config",),
+    "U5": {BUTLER: ("task.answer_card_butler",), LEAD: ("switch.card_lead",),
            "代答": ("proxy.panel",), WEB: ("main_topic.numbered",),
            TOPIC: ("launch.codex", "launch.claude", "launch.maso_expanded", "switch.card", "switch.card_old_record"),
            "顶层换配置": ("switch.card_top",)},
@@ -424,63 +423,32 @@ class ButtonWordsTest(unittest.TestCase):
 
 
 class TidyFailedTest(unittest.TestCase):
-    """U13: a 整理 that failed says through which Harness, why and what next, its buttons by the reason; 过一会儿再试 only for
-    what passes by itself."""
+    """U13: a 整理 that failed says through which Harness, why and what next; where another 辅助模型 may help, with the web page a
+    link to its 设置「模型」(去网页换辅助模型), never a button that calls the Bridge; 过一会儿再试 only for what passes by itself."""
 
     def test_the_failed_cards_say_who_why_and_next(self):
-        from covey.cards.project_proposal import OPEN_SETTINGS_KIND
-        want = {"tidy.tidy_failed_login": (("换辅助模型", "看诊断"), "Codex", False),
-                "tidy.tidy_failed_refused": (("换辅助模型",), "Claude Code", False),
-                "tidy.tidy_failed_timeout": ((), "Codex", True),
-                "tidy.tidy_failed_none": (("换辅助模型",), "", False)}
-        for key, (labels, harness, retry) in want.items():
+        want = {"tidy.tidy_failed_login": ("Codex", False), "tidy.tidy_failed_refused": ("Claude Code", False),
+                "tidy.tidy_failed_timeout": ("Codex", True), "tidy.tidy_failed_none": ("", False)}
+        for key, (harness, retry) in want.items():
             with self.subTest(key=key):
                 card = CARDS[key]
                 text = "\n".join(shown_texts(card))
                 self.assertIn("这次没整理成：" + harness, text)
                 self.assertEqual("过一会儿再试" in text, retry)
-                found = [words(button) for button in buttons(card)]
-                self.assertEqual(tuple(found), labels)
-                self.assertTrue(all(kind(button) == OPEN_SETTINGS_KIND for button in buttons(card)))
+                self.assertEqual(buttons(card), [])  # The samples have no web page: no link either.
+
+    def test_with_the_web_page_the_link_opens_its_model_page(self):
+        from covey.cards.project_proposal import SETTINGS_LINK, failed_block
+        with mock.patch("covey.core.web_sync.page_url", return_value="https://page.example/app"):
+            login = json.dumps(failed_block({"why": "Codex 登录失效", "why_code": "authentication_error"}), ensure_ascii=False)
+            later = json.dumps(failed_block({"why": "Codex 超时", "why_code": "timeout", "retry": True}), ensure_ascii=False)
+        self.assertIn(SETTINGS_LINK, login)
+        self.assertIn("https://page.example/app/settings/config", login)
+        self.assertNotIn("callback", login)
+        self.assertNotIn(SETTINGS_LINK, later)
 
     def test_a_card_kept_before_the_reason_codes_promises_no_retry(self):
         self.assertNotIn("过一会儿再试", "\n".join(shown_texts(CARDS["tidy.tidy_failed"])))
-
-
-class AssistSectionTest(unittest.TestCase):
-    """U14: 辅助模型 is a section of 配置 of its own, folded like the others, its row and its line when open, there with the
-    butler off too."""
-
-    def test_open_closed_and_without_the_butler(self):
-        from covey.cards.butler_panel import ASSIST, ASSIST_NOTE, SECTION
-        opened = "\n".join(shown_texts(CARDS["settings.config_assist"]))
-        self.assertIn("**辅助模型**", opened)
-        self.assertIn(ASSIST_NOTE, opened)
-        self.assertIn("现在：", opened)
-        values = [node["value"] for node in walk(CARDS["settings.config_assist"]) if isinstance(node.get("value"), dict)]
-        self.assertTrue(any(value.get("kind") == ASSIST for value in values))
-        closed = [node["value"] for node in walk(CARDS["settings.config_assist_closed"]) if isinstance(node.get("value"), dict)]
-        self.assertTrue(any(value.get("kind") == SECTION and value.get("open") == "assist" for value in closed))
-
-
-class MoreFoldTest(unittest.TestCase):
-    """U15: the rows nobody changes are in their open section's 更多 at its end, closed unless the click was in it."""
-
-    def test_closed_open_and_in_sight(self):
-        from covey.cards.butler_panel import FOLDED, PROVIDER
-
-        def mores(card):
-            return [node for node in walk(card) if node.get("tag") == "collapsible_panel"
-                    and str(node.get("element_id", "")).startswith("more_")]
-        closed, = mores(CARDS["settings.config_butler"])
-        opened, = mores(CARDS["settings.config_butler_more"])
-        self.assertEqual((closed["expanded"], opened["expanded"]), (False, True))
-        self.assertTrue(closed["header"]["title"]["content"].startswith("更多："))
-        inside = {node["value"]["kind"] for node in walk(opened) if isinstance(node.get("value"), dict)}
-        self.assertTrue({PROVIDER} <= inside)
-        # 10 till 独立复核's 模型 and 供应商 went with its section (T937), 8 till the 脱敏 rows went (T947), 6 till
-        # 私聊顶层的消息 was taken out (T946), 5 till 专项负责人's own section went into the butler's (T982).
-        self.assertEqual(len(FOLDED), 2)
 
 
 class WebSettingsLayoutTest(unittest.TestCase):
@@ -712,12 +680,13 @@ class MemoryPathsTest(unittest.TestCase):
 
     def test_the_cards_link_to_the_new_places(self):
         """What the cards send (the old addresses above still go on, for the cards sent before)."""
-        from covey.cards import answer_card, memory_panel
+        from covey.cards import answer_card, web_links
         with mock.patch("covey.core.web_sync.page_url", return_value="https://web.example"):
-            self.assertEqual(memory_panel.center_url(scope="p:a1b2"), "https://web.example/projects/a1b2/memory")
-            self.assertEqual(memory_panel.center_url(code="RK7M2Q"), "https://web.example/settings/memory?code=RK7M2Q")
-            self.assertEqual(memory_panel.workspace_url("devices"), "https://web.example/settings/workspace?at=devices")
-            self.assertEqual(answer_card.path_url(memory_panel.center_url(), "demo"), "https://web.example/settings/workspace?path=demo")
+            self.assertEqual(web_links.center_url(scope="p:a1b2"), "https://web.example/projects/a1b2/memory")
+            self.assertEqual(web_links.center_url(code="RK7M2Q"), "https://web.example/settings/memory?code=RK7M2Q")
+            self.assertEqual(web_links.workspace_url("devices"), "https://web.example/settings/workspace?at=devices")
+            self.assertEqual(web_links.settings_url("config"), "https://web.example/settings/config")
+            self.assertEqual(answer_card.path_url(web_links.center_url(), "demo"), "https://web.example/settings/workspace?path=demo")
         self.assertEqual(answer_card.PATH_PAGE_LABEL, "去工作空间")
 
 
@@ -2065,7 +2034,7 @@ class WorkbenchAppsChatTest(unittest.TestCase):
 
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
-         "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
+         "U14": "WebSettingsLayoutTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
          "U18": "MemoryPathsTest", "U19": "LaunchNoReposTest", "U20": "WebSettingsSearchTest", "U21": "SessionChipTest",
          "U22": "ProgressLineTest", "U23": "MemoryCanvasTest", "U24": "AppFeelTest",
          "U25": "AppFrameTest", "U26": "WorkspacePageTest", "U28": "AlongsideTest",

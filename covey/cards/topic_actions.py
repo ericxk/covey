@@ -34,7 +34,7 @@ def topic_panel(topic_id, job_id, route, *, rewind=False, switch=True):
 
     `route` is the topic's (harness_id, binding_revision), which both buttons need; None leaves both out.
     `rewind`: the Harness can drop a turn (app/launch/rewind.py); whether this one can is checked on the click.
-    `switch` False leaves 换配置 out (the butler: its settings card holds its configuration)."""
+    `switch` False leaves 换配置 out (the butler: its configuration is the settings', changed on the web page's 设置)."""
     if not route:
         return None
     buttons = ([switch_button(topic_id, job_id, *route)] if switch else []) + (

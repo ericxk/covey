@@ -387,10 +387,10 @@ class WorkerTargetsTest(unittest.TestCase):
         # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.
         app_setup = ["digest", "app-setup", "source-watch", "bg-commands", "owner-ledger", "auto-upgrade"]
-        # 工作区, 脱敏 and 群聊 are tabs of 设置; their old keys are off the app's menu (core/app_manifest.py STALE_MENU_KEYS) and
-        # answered by one line of where they went (app/panels/bot_menu.py), last.
-        menu = ["weekly_usage", *(["proxy_settings"] if proxy else []), "bridge_settings"]
-        stale = ["manage_workspaces", "redaction_dashboard", "manage_groups"]
+        # The old keys of 工作区, 脱敏 and 群聊 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS), and the Feishu 设置
+        # card's went with it (app/panels/bot_menu.py RETIRED_KEYS): each answered by one line of where it went, last.
+        menu = ["weekly_usage", *(["proxy_settings"] if proxy else [])]
+        stale = ["manage_workspaces", "redaction_dashboard", "manage_groups", "bridge_settings", "main_thread_settings"]
         for env, extra in ((off, main + app_setup), ({}, ["overview", *main, *app_setup]), (ruled_out, app_setup)):
             with self.subTest(env=sorted(env)), mock.patch.dict(os.environ, env):
                 for name in ("COVEY_PINNED_OVERVIEW", "COVEY_BUTLER"):  # Unset: on.
@@ -398,7 +398,7 @@ class WorkerTargetsTest(unittest.TestCase):
                         os.environ.pop(name, None)
                 app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py")
                 self.assertEqual([name for name, _ in app.worker_targets()], always + extra)
-                self.assertEqual(list(app.menu.actions), menu + ([] if env is ruled_out else ["main_thread_settings"]) + ["digest_board", "project_talk_picker"] + stale)  # 看板 & /p 找负责人 are always wired on the menu.
+                self.assertEqual(list(app.menu.actions), menu + ["digest_board", "project_talk_picker"] + stale)  # 看板 & /p 找负责人 are always wired on the menu.
 
 
 if __name__ == "__main__":

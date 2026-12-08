@@ -1,9 +1,9 @@
 """What Harness, model and thinking budget a topic the butler opens runs with (docs/butler.md 开话题): ``resolve`` takes
-each field from the call, else the 设置 card's 新话题 defaults, else the chat's last 开始任务, else the Bridge's own, and
+each field from the call, else the settings' 新话题 defaults, else the chat's last 开始任务, else the Bridge's own, and
 says which of them it was (``sources``). It reads the menu app/launch_models.py ``available_models`` lists and the last
 launch app/launch/launch.py ``launch_defaults`` saved, and turns a budget the way 开始任务 does (core/menu_choice.py,
 app/launch_models.py ``run_choice``); it does not draw a card (app/launch/preselection.py is the launch card's own order of
-preference). Used by the butler's topic tools (app/butler/butler_topics.py) and the 管家 card's preview (app/butler/butler_panel.py).
+preference). Used by the butler's topic tools (app/butler/butler_topics.py) and the web page's 设置 preview (app/web/web_rules.py).
 
 What it finds always names the model and the budget where the menu can (T718): a topic the butler or a project's lead
 opens never runs "whatever the Harness picks" (agy without --model, Claude Code's "Default (recommended)"), nor a

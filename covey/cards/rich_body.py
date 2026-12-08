@@ -94,7 +94,7 @@ def callout(block, polish=str) -> dict:
 def metrics(block) -> list:
     """Metrics as rows of tiles: the label small and grey, the value large and bold, the change under it in grey (a
     rise is not always good: docs/ui.md 1 颜色只说状态). ``stretch`` stacks them on a narrow screen (``bisect`` broke
-    words in a topic's side panel: docs/cards.md 设置卡配置页的格子版式)."""
+    words in a topic's side panel)."""
     items = list(block.items)
     per = TILES_ROW if len(items) <= TILES_ROW or len(items) > 6 else 3
     rows = []

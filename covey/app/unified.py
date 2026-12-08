@@ -132,16 +132,14 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     # its own. EARLY match the event (a form button's name or the value's kind); PANELS, the value
     # once it passed the closed set of kinds (app/card_actions.py ACTIONS).
     EARLY = ('workspace_manager', 'launch_model_picker', 'directory_picker', 'harness_switch', 'rewind')
-    PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'nodes.panel',
-              'butler_panel', 'settings_hub', 'settings_hub.memory', 'overview', 'digest', 'app_setup', 'welcome',
+    PANELS = ('proxy.panel', 'proxy.resend', 'proxy.owner_send', 'memory_accept', 'overview', 'digest', 'app_setup', 'welcome',
               'group_menu', 'project_talk', 'project_slash', 'project_tidy', 'topic_promote', 'collab.cards', 'quick_ask', 'web_login',
               'fold_close', 'figure_flip', 'ui_input', 'batch_switch', 'first_import')
 
     # What only the Bridge uses, built by _build_parts: at once in the Bridge (the default), on first use in a
     # task runner (``task_runner=True``), which rarely meets any of it.
     PARTS = ('directory_picker', 'launch_model_picker', 'workspace_manager', 'harness_switch', 'rewind', 'proxy',
-             'weekly_usage', 'butler_panel',
-             'settings_hub', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
+             'weekly_usage', 'memory_accept', 'overview', 'butler_env', 'butler_tools', 'butler_search', 'memguard_alerts', 'storage_alerts', 'home_switch', 'digest', 'memory_tidy',
              'topic_seen', 'app_setup', 'dispatch_cards', 'project_cards', 'project_talk', 'project_slash', 'projects', 'project_tidy', 'topic_promote',
              'project_loop', 'devices', 'nodes', 'web_sync', 'web_login', 'source_watch', 'extension_features', 'features', 'menu', 'group_menu', 'group_boards',
              'welcome', 'revisits', 'bg_commands', 'schedules', 'collab', 'quick_ask', 'fold_close', 'figure_flip', 'ui_input', 'owner_ledger', 'quota_watch', 'batch_switch',
@@ -239,10 +237,10 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.launch.harness_switch import HarnessSwitch
         from covey.app.panels import schedules
         from covey.app.butler import (
-            batch_switch, butler_knowledge, butler_memory, butler_search, butler_panel, butler_tools, butler_topics,
+            batch_switch, butler_knowledge, butler_memory, butler_search, butler_tools, butler_topics,
         )
         from covey.app.butler.butler_env import ButlerEnv
-        from covey.app.butler.butler_panel import ButlerPanel
+        from covey.app.web.web_rules import SettingsRules
         from covey.app.butler.butler_tools import ButlerTools
         from covey.app.panels.memguard_alerts import MemguardAlerts
         from covey.app.panels.storage_alerts import StorageAlerts
@@ -251,7 +249,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         from covey.app.panels.overview import Overview
         from covey.app.proxy.proxy import Proxy
         from covey.app.launch.rewind import RewindCards
-        from covey.app.panels.settings_hub import SettingsHub
+        from covey.app.memory.memory_collect import AcceptLine
+        from covey.app.web.web_settings import Parts as SettingsParts
         from covey.app.steer.source_watch import SourceWatch
         from covey.app.panels.topic_seen import TopicSeen
         from covey.app.panels.weekly_usage import WeeklyUsage
@@ -273,26 +272,25 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             self.rewind = RewindCards(self.topics)
             self.proxy = Proxy(self.topics)
             self.weekly_usage = WeeklyUsage(self.runtime, self.messenger, self.voice, self.titles)
-            # The butler's settings card (docs/butler.md 设置卡): the 设置 card's 管家 tab.
-            self.butler_panel = ButlerPanel(self.topics)
-            # The bot menu's 设置 (app/panels/settings_hub.py): 配置, 仓库, 记忆, 设备, 诊断 on one card, a tab row on top.
-            # 节点 (app/nodes/nodes.py): the gateway the nodes dial, the hub's own node, their alerts and the 设置 card's 设备
-            # tab; no thread and no tab unless COVEY_NODE_LISTEN is set.
+            # 采纳 under an answer card's line that waits in 待审核 (app/memory/memory_collect.py AcceptLine).
+            self.memory_accept = AcceptLine(self.runtime, self.messenger, self.voice)
+            # 节点 (app/nodes/nodes.py): the gateway the nodes dial, the hub's own node, their alerts; no thread unless
+            # COVEY_NODE_LISTEN is set.
             self.nodes = Nodes(self.runtime, self.messenger, self.voice)
-            self.settings_hub = SettingsHub(self.runtime, self.messenger, self.voice, self.butler_panel,
-                                            self.proxy.panel, self.workspace_manager,
-                                            nodes=self.nodes.panel, topics=self.topics)
+            # What the web page's 设置 reads and changes through (app/web/web_settings.py Parts): settings are changed there alone.
+            settings_parts = SettingsParts(rules=SettingsRules(self.topics), proxy=self.proxy.panel,
+                                           workspaces=self.workspace_manager, gateway=self.nodes.gateway)
             # 手上的事 (app/panels/overview.py): the card pinned in the owner's private chat, when COVEY_PINNED_OVERVIEW=1.
             self.overview = Overview(self.runtime, self.messenger, self.voice, self.titles)
             # The butler's tools (app/butler/butler_tools.py), unless COVEY_BUTLER=0: the state directory and
             # profile are filled in by build_context, before any thread runs.
             self.butler_env = ButlerEnv(self.runtime, self.topics, self.messenger, self.voice, state_dir=None, profile='',
-                                    settings=self.settings_hub, owner_send=self.proxy.owner_send)
+                                    settings=settings_parts, owner_send=self.proxy.owner_send)
             if self.butler_paths is not None:
                 self.butler_env.state_dir, self.butler_env.profile = self.butler_paths
             # Every tool core/butler_tool_specs.py names, by the module that runs it.
             self.butler_tools = ButlerTools(self.butler_env, handlers={**butler_tools.TOOLS, **butler_search.TOOLS,
-                                                                 **butler_topics.TOOLS, **butler_panel.TOOLS,
+                                                                 **butler_topics.TOOLS,
                                                                  **butler_memory.TOOLS, **butler_knowledge.TOOLS,
                                                                  **batch_switch.TOOLS, **schedules.TOOLS,
                                                                  **PROJECT_BUTLER_TOOLS})
@@ -401,7 +399,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             features = (self.weekly_usage, self.workspace_manager, self.memguard_alerts, self.storage_alerts, self.home_switch,
                         self.proxy,
                         self.overview, self.topic_seen, self.butler_tools,
-                        self.butler_search, self.settings_hub, self.butler, self.digest, self.memory_tidy, self.app_setup,
+                        self.butler_search, self.butler, self.digest, self.memory_tidy, self.app_setup,
                         self.welcome, self.first_import,
                         self.dispatch_cards, self.project_cards, self.project_slash, self.projects, self.project_tidy,
                         self.project_loop, self.devices, self.nodes, self.web_sync, self.source_watch,

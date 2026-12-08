@@ -390,12 +390,12 @@ def buttons(project) -> list:
     return [button_row(row, "pj_btns"), button_row([{**one, "type": "text"} for one in quiet], "pj_btns_more")]
 
 
-WEB_PATH = "/projects/{}"  # The web page's 专项页 (docs/web.md 专项页): its key is the project's id, as cards/memory_panel.py uses it.
+WEB_PATH = "/projects/{}"  # The web page's 专项页 (docs/web.md 专项页): its key is the project's id, as cards/web_links.py uses it.
 
 
 def web_link(project_id) -> dict | None:
     """「打开网页」 to the project's page on the web page (``page_url`` + WEB_PATH), a text button on the card's second row;
-    None without the page (or a ``page_url`` with a query or fragment, as memory_panel.center_url leaves those)."""
+    None without the page (or a ``page_url`` with a query or fragment, as web_links.center_url leaves those)."""
     url = web_sync.page_url()
     if not url or "?" in url or "#" in url or not project_id:
         return None

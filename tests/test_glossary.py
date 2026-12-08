@@ -46,7 +46,7 @@ RETIRED = glossary_words.retired_words()
 # longer one (完成标准, 发送失败, 打断). They are checked where a state is said and the module is clean of them: the global
 # cards (T647 P0-1, B8: the 看板, 手上的事, the 专项卡, the status card and the 派发卡), then the conversation's cards and what
 # the butler and a turn read of a turn (B8's second batch: the task card, its 执行过程 and status line, the question and
-# recovery cards, the answer card, 换配置 and its handoff, the 设置 card's 能做什么 and 记忆), their golden samples and the code
+# recovery cards, the answer card, 换配置 and its handoff), their golden samples and the code
 # that draws them. Left out: an error a command or a check gave (git diff 失败, 创建 worktree 失败, Antigravity（agy models）失败, 启动检查失败),
 # core/look.py's own RETIRED table, and modules a parallel change owns now (the web page's, the installer's).
 STATUS_WORDS = sorted({re.sub(r"[^一-鿿]", "", word) for words in look.RETIRED.values() for word in words} - {""},
@@ -333,7 +333,7 @@ class RetiredWordsTest(unittest.TestCase):
 
     def test_the_global_cards_say_no_retired_status_word(self):
         """B8 (T647): the 看板, 手上的事, the 专项卡, the status card and the 派发卡, then the conversation's cards (the task
-        card and its 执行过程, the question, recovery and answer cards, 换配置's handoff, 能做什么 and 记忆) say a state in
+        card and its 执行过程, the question, recovery and answer cards, 换配置's handoff) say a state in
         core/look.py STATES' words (停住了, 已停止, 做完, 等你, 在做 ...), in what they show (the golden samples) and in the code
         that draws them and what the butler reads of a turn."""
         for word in ("失败", "已完成", "执行失败", "等你回答：推哪几个？", "进行中", "已中断。", "⚠️ 失败 · 后端退出"):

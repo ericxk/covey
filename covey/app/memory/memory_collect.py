@@ -39,14 +39,15 @@ butler handed on) whose words hold a trigger word, and not twice for one job. Ne
 other ending steps go on."""
 from __future__ import annotations
 
+import dataclasses
 from pathlib import Path
 
 from covey.app.turns import answer_cards
 from covey.app.launch import path_notes
 from covey.app.memory import memory_proof, memory_turn
-from covey.app.card_actions import action_value
+from covey.app.card_actions import SETTINGS_RETIRED, action_value
 from covey.app.card_lanes import after_ack
-from covey.cards.answer_card import memory_element
+from covey.cards.answer_card import MEMORY_ACCEPT_KIND, memory_element
 from covey.app.memory import memory_observe
 from covey.core import memory, memory_gate, memstore, principles, project_memory, projects, topic_memory, turn_source
 from covey.core.butler import is_butler_topic
@@ -282,8 +283,8 @@ def undo(host, ctx, event) -> bool:
 
 
 def accept_click(runtime, messenger, ctx, event) -> str:
-    """采纳 on a line of an answer card that waits in 待审核 (app/memory/memory_panel.py takes the click: the 设置 card's 采纳 kind, the
-    value naming the topic and the job; the owner's, checked there): the item accepted (core/memory_review.py decide), the line
+    """采纳 on a line of an answer card that waits in 待审核 (``AcceptLine`` takes the click: the value names the topic and the job;
+    the owner's, checked there): the item accepted (core/memory_review.py decide), the line
     a "记下了" of where it went, the lines redrawn. The click's outcome; ValueError says why nothing changed (a line of another
     chat's job, an item decided elsewhere); a second click does nothing."""
     raw = action_value(event)
@@ -306,6 +307,38 @@ def accept_click(runtime, messenger, ctx, event) -> str:
     runtime.log(f"memory line accepted from the answer card job=#{record.get('job_id')}")
     after_ack(lambda: show(ctx, messenger, record, notes, runtime.log))
     return "memory_accept"
+
+
+class AcceptLine:
+    """采纳 under an answer card's line that waits in 待审核 (cards/answer_card.py MEMORY_ACCEPT_KIND, the value naming the job), a
+    click the Bridge takes before topic routing (app/unified.py PANELS): ``accept_click``, the owner's only, and why nothing changed
+    said under the card. The same kind without a job is 采纳 on the 记忆 tab of the retired Feishu 设置 card: SETTINGS_RETIRED under
+    the card, nothing changes."""
+
+    def __init__(self, runtime, messenger, voice):
+        self.runtime, self.messenger, self.voice = runtime, messenger, voice
+
+    @staticmethod
+    def matches(raw):
+        return raw.get("kind") == MEMORY_ACCEPT_KIND
+
+    def claim(self, ctx, event, raw, owner):
+        if not self.matches(raw):
+            return None
+        if not raw.get("job_id"):
+            words, outcome = SETTINGS_RETIRED, "settings_retired"
+        elif not owner:
+            return "owner_only"
+        else:
+            try:
+                return accept_click(self.runtime, self.messenger, ctx, event)
+            except ValueError as exc:
+                words, outcome = f"⚠️ {exc}", "memory_accept_refused"
+        message = str(event.get("message_id") or "")
+        if message:
+            self.messenger.reply(dataclasses.replace(ctx, reply_to_message_id=message), str(event.get("chat_id") or ""), words,
+                                 self.voice.key("memory-accept", str(event.get("event_id") or message)), voice=self.voice)
+        return outcome
 
 
 UNDOABLE = ("remembered", "superseded", "pending")  # The kinds of a note 不对 takes back (cards/answer_card.py memory_element).
@@ -332,7 +365,7 @@ def adopt(state, record, entry_id):
     key = entry_id if note["kind"] == "pending" else str(note["review"])
     item = next((row for row in memstore.review_items(state, states=None) if row.get("key") == key), {})
     if memstore.review_state(item) != "open":
-        note.pop("review", None)  # Decided elsewhere (the 设置 card, the page): the line no longer asks.
+        note.pop("review", None)  # Decided elsewhere (the web page's 记忆): the line no longer asks.
         upsert_job_record(state, str(record["key"]), memory_notes=notes)
         raise ValueError("这条待审核已经处理过了（或不在了）")
     done = memory_review.decide(state, key, "accept", who="owner")

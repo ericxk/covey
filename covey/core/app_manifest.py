@@ -80,13 +80,14 @@ SCOPES = (
 )
 PIN_SCOPES = (("im:message.pins:read", "置顶看板"), ("im:message.pins:write_only", "置顶看板"))
 
-# The bot menu (docs/usage.md 机器人菜单: 看板 · 用量 · 代答 · 设置). 代答 only where an enabled extension has the
-# proxy_sender hook (``proxy_sender``).
+# The bot menu (docs/usage.md 机器人菜单: 看板 · 用量 · 代答). 代答 only where an enabled extension has the
+# proxy_sender hook (``proxy_sender``). Its 设置 went with the Feishu 设置 card: settings are the web page's (a click on a
+# copy still online is answered by app/panels/bot_menu.py RETIRED_KEYS).
 MENU = (("weekly_usage", "用量", "insert-chart_outlined"), ("digest_board", "看板", "bitablekanban_outlined"),
-        ("proxy_settings", "代答", "robot_outlined"), ("bridge_settings", "设置", "setting_outlined"))
-# Older floating-menu items whose cards moved onto 设置 tabs (T898 界面精简): event key -> the name it had. A sync takes
+        ("proxy_settings", "代答", "robot_outlined"))
+# Older floating-menu items whose pages moved or went: event key -> the name it had. A sync takes
 # them off the app's menu (``missing`` lists each still online as a ``menu_remove`` need); a click on a stale copy a
-# client cached is answered by app/panels/bot_menu.py. ``main_thread_settings`` (the butler's 配置 tab) stays.
+# client cached is answered by app/panels/bot_menu.py.
 STALE_MENU_KEYS = {"manage_workspaces": "仓库", "redaction_dashboard": "脱敏", "manage_groups": "群聊"}
 
 # Feishu official slash commands (POST /open-apis/application/v7/app_slash_commands, feishu/slash_commands.py):
@@ -100,9 +101,9 @@ MENU_SLASH_KEYS = frozenset({"weekly_usage", "digest_board", "proxy_settings", "
 @dataclasses.dataclass(frozen=True)
 class SlashCommand:
     """One Feishu slash command wired to a bot menu item."""
-    key: str          # BotMenu action key (e.g. "bridge_settings")
+    key: str          # BotMenu action key (e.g. "weekly_usage")
     command: str      # ASCII command name without leading '/'
-    label: str        # Chinese menu word ("设置"), also matched when typed as /设置
+    label: str        # Chinese menu word ("用量"), also matched when typed as /用量
     description: str  # Chinese description shown in Feishu's '/' panel (default_value and zh_cn)
     en_description: str = ""
     icon_key: str = SLASH_ICON
@@ -268,7 +269,7 @@ def missing(env, online, *, bottom_menu=False):
     if not bottom_menu and online.get("menu_enable"):
         needs.append(Need("event", MENU_EVENT, "机器人菜单的点击"))
     stale = [key for key in (online.get("menu_keys") or ()) if key in STALE_MENU_KEYS]
-    needs += [Need("menu_remove", key, f"菜单旧项「{STALE_MENU_KEYS[key]}」（已移到设置卡）") for key in stale]
+    needs += [Need("menu_remove", key, f"菜单旧项「{STALE_MENU_KEYS[key]}」（已下线）") for key in stale]
     lacking = [need for need in needs if not has(online, need)]
     room = MENU_LIMIT - len(online.get("menu_keys") or ()) + len(stale)
     full = []

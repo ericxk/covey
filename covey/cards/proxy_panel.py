@@ -11,7 +11,7 @@ members after a confirmation; gone from the card once something is added); last,
 card's settings rows (Harness, 供应商, 模型, 思考预算; no select) under a heading that names it. Every control's value
 carries its kind, the panel's token and the revision drawn.
 
-With the web page's address (``web``, cards/settings_hub.py web_url, U39) the card keeps what is done in a hurry: the status line,
+With the web page's address (``web``, cards/web_links.py settings_url, U39) the card keeps what is done in a hurry: the status line,
 关闭代答, 去登录 and 刷新, 最近 and the last RECENT_ROWS of the whitelist with 暂停 and 删除; adding, searching, a group's members
 and the model rows are the web page's 代答 (a grey line says so and a button goes there). A delete asks in place in either look
 (``view['confirm']``: {kind, key} of the one asked, drawn in the row by ``asking``): the row becomes a question with 确认删除 (red
@@ -28,7 +28,7 @@ from covey.cards.elements import (CARD_BYTES, CARD_NODES, callback_button, colla
                                             folded_panel, grey, item, json_size, md, menu_item, note, panel_header, plain, row, section,
                                             styled_panel, tag)
 from covey.cards.launch_config import harness_setting, setting_row, settings_block, tier_rows
-from covey.cards.settings_hub import WEB_GO
+from covey.cards.web_links import WEB_GO
 from covey.core.menu_choice import harness_of
 from covey.core.proxy import ANSWERED, DRAFTED, GROUP_NAME, NAMES, UNSURE, source_of
 
@@ -70,7 +70,7 @@ RESULT_NODES = card_limits.PROXY_RESULT_NODES
 SIZE_LIMIT = CARD_BYTES - 2000
 MEMBER_NAMES = 20  # Names a group's confirmation shows.
 FOLD_ROWS = 5  # A longer whitelist is a folded panel, open after a click on one of its rows.
-# The most models the 模型 row lists (the chosen one kept): as the 设置 card's other tabs (OPTIONS), fewer while a
+# The most models the 模型 row lists (the chosen one kept), fewer while a
 # search's result does not fit beside them.
 MODEL_ROWS = (12, 6, 3)
 FIRST_CHOICES = 2  # Candidates each name gets before any gets more, when not all fit.
@@ -198,15 +198,15 @@ def asking(view, kind, key) -> bool:
     return isinstance(asked, dict) and asked.get('kind') == kind and asked.get('key') == key
 
 
-def proxy_panel_card(token, view, *, settings, contacts, batches, choices, current, busy='', top=(), recent=(), web=''):
+def proxy_panel_card(token, view, *, settings, contacts, batches, choices, current, busy='', recent=(), web=''):
     """The whole card. ``current`` is (model key, budget option) of the settings' model on the menu,
     None when it is not there; while ``busy`` (what a click is still doing) every control except
-    刷新 is disabled. ``top``: elements above the body (the 设置 card's tab row), counted in the budget. ``recent``:
+    刷新 is disabled. ``recent``:
     core/proxy.py ``recent``, 最近's rows. ``web``: the web page's 代答 address (``web_part``'s card), '' as it was."""
     ui = Controls(token, view['revision'], busy)
     pending = Counter(b.get('contact') for b in batches)
     if web:
-        return web_card(ui, view, settings, contacts, pending, choices, current, recent, list(top), web)
+        return web_card(ui, view, settings, contacts, pending, choices, current, recent, web)
     rows = []
     for entry in entries(contacts):
         if not isinstance(entry, list):
@@ -217,7 +217,7 @@ def proxy_panel_card(token, view, *, settings, contacts, batches, choices, curre
         rows += [member_row(ui, contact, pending, view) for contact in entry] if opened else []
     add, group_rows, candidate_rows = add_part(ui, view, {c['key'] for c in contacts})
     head = title_bar(settings)
-    above = list(top) + top_part(ui, view, settings, contacts, pending) + recent_part(recent, contacts)
+    above = top_part(ui, view, settings, contacts, pending) + recent_part(recent, contacts)
     # A search's candidates first: the 模型 row lists fewer models (the chosen one kept) when they would not all fit.
     for limit in MODEL_ROWS:
         elements, whole = fitted(ui, view, contacts, head, above, rows, add, group_rows, candidate_rows,
@@ -228,7 +228,7 @@ def proxy_panel_card(token, view, *, settings, contacts, batches, choices, curre
                         forward=False)
 
 
-def web_card(ui, view, settings, contacts, pending, choices, current, recent, top, web):
+def web_card(ui, view, settings, contacts, pending, choices, current, recent, web):
     """The card with the web page (the module's docstring): the status and its buttons, 最近, the last RECENT_ROWS entries of
     the whitelist with 暂停 and 删除, the model's heading, the grey line and the button to the web page."""
     shown = []
@@ -245,7 +245,7 @@ def web_card(ui, view, settings, contacts, pending, choices, current, recent, to
     name, budget = model_name(settings, choices, current) if choices else (literal(settings.get('model') or '默认模型'),
                                                                           literal(settings.get('effort') or '模型默认'))
     older = len(entries(contacts)) - RECENT_ROWS
-    elements = [*top, *top_part(ui, view, settings, contacts, pending), *recent_part(recent, contacts),
+    elements = [*top_part(ui, view, settings, contacts, pending), *recent_part(recent, contacts),
                 *whitelist_part(view, contacts, False, drawn, empty=WEB_EMPTY),
                 *([note(f'只列最近加的 {RECENT_ROWS} 个，还有 {older} 个在网页里。')] if older > 0 else []),
                 heading('model', f'代答话题的模型 · {name} · 思考 {budget}'), note(WEB_NOTE), link_button(WEB_GO, web)]
@@ -586,8 +586,8 @@ def folded_card():
     return folded_panel('proxy', TITLE, menu_item(TITLE), forward=False)
 
 
-def expired_card(top=()):
-    """``top``: the 设置 card's tab row, which stays usable on it."""
+def expired_card():
+    """An older 代答 card once a newer one is out: nothing on it to click."""
     head = panel_header('proxy', TITLE, '这张卡已过期', [('已过期', 'neutral')])
-    return styled_panel(head, [*top, md('只有最新的一张代答卡能操作：请用最新的一张，或点机器人菜单「代答」重新打开。')],
+    return styled_panel(head, [md('只有最新的一张代答卡能操作：请用最新的一张，或点机器人菜单「代答」重新打开。')],
                         f'{TITLE} · 已过期', forward=False)

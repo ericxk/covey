@@ -41,16 +41,23 @@ from covey.feishu.messenger import CardWriteOp, Messenger, deliver_card
 FIRST_TEXT = '菜单的结果都发在这个私聊里。'
 PANELS = 'menu-panels.json'  # event_key -> the chat and message of the card it last sent.
 # Personal groups open these menu slash keys; 代答 stays in the owner's private chat.
-GROUP_SLASH_KEYS = frozenset({'weekly_usage', 'digest_board', 'bridge_settings', 'project_talk_picker'})
+GROUP_SLASH_KEYS = frozenset({'weekly_usage', 'digest_board', 'project_talk_picker'})
 SLASH_MESSAGE_TYPES = frozenset({'', 'text', 'post'})
-MOVED_TEXT = '「{name}」已移到「设置」卡的「{tab}」页签：发 /设置 或点菜单的「设置」打开。'  # An older menu item cached by a client.
-# A stale item whose page went with its feature: 敏感词脱敏 was taken out (T947, docs/legacy.md).
-GONE_TEXT = {'redaction_dashboard': '敏感词脱敏已下线，菜单里的「脱敏」没有用了。',
-             'manage_groups': '群聊设置已下线，菜单里的「群聊」没有用了：把机器人拉进你在的群，群里的人 @ 它就直接开工。'}
+SETTINGS_GONE = '飞书里的设置已下线，菜单里的「设置」没有用了：请到网页工作台的设置页修改。'
+# An older menu item a client cached (core/app_manifest.py STALE_MENU_KEYS, and RETIRED_KEYS): where its page went, or that it went
+# with its feature (敏感词脱敏 and 群聊设置 were taken out, docs/legacy.md).
+GONE_TEXT = {'manage_workspaces': '「仓库」已移到网页工作台设置页的「工作空间」，菜单里的这一项没有用了。',
+             'redaction_dashboard': '敏感词脱敏已下线，菜单里的「脱敏」没有用了。',
+             'manage_groups': '群聊设置已下线，菜单里的「群聊」没有用了：把机器人拉进你在的群，群里的人 @ 它就直接开工。',
+             'bridge_settings': SETTINGS_GONE, 'main_thread_settings': SETTINGS_GONE}
+# The Feishu 设置 card's keys: the menu's 设置 and the butler's own older key. The card was taken out, settings are the web page's;
+# a click on either says so (GONE_TEXT). They are not STALE_MENU_KEYS: a sync does not offer to take them off the app's menu, so the
+# Bridge does not send a 飞书应用待补 card for them at start.
+RETIRED_KEYS = ('bridge_settings', 'main_thread_settings')
 
 
 def slash_key(event):
-    """The bot menu event key a top-level slash command message names (/settings, /设置, …), else ''.
+    """The bot menu event key a top-level slash command message names (/usage, /用量, …), else ''.
 
     Never matches replies inside a topic thread, quoted replies, messages with images/files, or text with extra words."""
     if any(str(event.get(field) or '') for field in ('thread_id', 'root_id', 'reply_to', 'parent_id')):
@@ -150,14 +157,13 @@ class BotMenu:
         self.runtime, self.inbound, self.actions, self.panels = runtime, inbound, actions, panels
         self.hints, self.opener, self.folds = hints, opener, dict(folds or {})
         self.actions = {**actions, **{key: functools.partial(self.moved, key)  # Items taken off the app's menu:
-                                      for key in app_manifest.STALE_MENU_KEYS}}  # a cached copy still answers.
+                                      for key in (*app_manifest.STALE_MENU_KEYS, *RETIRED_KEYS)}}  # a cached copy still answers.
         self.started = time.time()  # A card sent before is not known to be the newest.
         self.said = {}  # chat_id -> when the owner's last top-level message there came (time.time()).
 
     def moved(self, key, ctx, chat_id, source, shown=None):
-        """The answer to a stale menu item (core/app_manifest.py STALE_MENU_KEYS): where its card went, or that it went."""
-        name = app_manifest.STALE_MENU_KEYS[key]
-        self.panels.messenger.send_text(ctx.profile, chat_id, GONE_TEXT.get(key) or MOVED_TEXT.format(name=name, tab=name),
+        """The answer to a stale menu item (GONE_TEXT): where its page went, or that it went."""
+        self.panels.messenger.send_text(ctx.profile, chat_id, GONE_TEXT[key],
                                         'menu-moved-' + hashlib.sha256(source.encode()).hexdigest()[:24])
 
     def owner_said(self, chat_id):
@@ -192,7 +198,7 @@ class BotMenu:
         return 'twice' if how == 'twice' else key
 
     def handle_slash(self, ctx, event, admitted, *, personal_group=False):
-        """A top-level slash command message (/usage, /board, /proxy, /settings or their Chinese aliases) from the
+        """A top-level slash command message (/usage, /board, /proxy, /p or their Chinese aliases) from the
         owner in a private chat or personal group: opens the menu card in that chat without starting a topic.
         Returns True when handled, False when the message should continue to normal routing."""
         if not getattr(admitted, 'owner', False):

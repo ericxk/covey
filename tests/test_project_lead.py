@@ -674,7 +674,7 @@ class ConfigTest(Case):
     def test_the_lead_has_none_of_the_tools_that_start_topics_for_the_owner_or_change_settings(self):
         listed = set(names["name"] for names in butler_tool_specs.lead_tools())
         self.assertFalse(listed & {"topic_start", "topic_send", "topic_fork", "question_answer", "principle_save",
-                                   "settings_panel", "topic_priority"})
+                                   "topic_priority"})
 
     def test_a_call_to_a_project_tool_outside_a_lead_session_is_refused_by_the_server(self):
         server = butler_mcp.Server({butler.STATE_ENV: str(self.state), butler.JOB_ENV: "k"}, submit=mock.Mock())

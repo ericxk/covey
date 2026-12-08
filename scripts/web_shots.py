@@ -327,7 +327,7 @@ def demo_assist(state, now):
     after that 整理 failed. Made-up words only; returns the two ``settings`` items."""
     from covey.app import assist
     from covey.app.web import web_settings
-    from covey.cards import butler_panel as cards
+    from covey.cards import settings_rows as cards
     from covey.core import assist as records
     from covey.core import web_sync
     for feature, harness, model, code, ms, ago, manual in (

@@ -1224,247 +1224,6 @@ def status_cards_samples():
     }
 
 
-# As app/launch_models.py available_models names them: each with its provider (core/providers.py).
-# The Bridge compacts the butler's session on Claude Code: every menu it draws marks its entries (app/launch_models.py).
-CLAUDE_OWN = {"provider": "anthropic", "provider_title": "Claude 自带", "compaction": True}
-BUTLER_CHOICES = {"claude:claude-opus-5-5": {"harness": "claude", "model": "claude-opus-5-5", "title": "Claude Code",
-                                          "display_name": "Opus 5.5", "levels": ["low", "high", "xhigh", "max"],
-                                          **CLAUDE_OWN},
-               "claude:claude-sonnet-5-5": {"harness": "claude", "model": "claude-sonnet-5-5", "title": "Claude Code",
-                                            "display_name": "Sonnet 5.5", "levels": ["low", "high"],
-                                            **CLAUDE_OWN},
-               "codex:gpt-6": {"harness": "codex", "model": "gpt-6", "title": "Codex", "display_name": "GPT-6",
-                               "levels": ["low", "medium", "high", "xhigh"], "provider": "openai",
-                               "provider_title": "Codex 自带"},
-               "codex:acme/gpt-6-astra": {"harness": "codex", "model": "acme/gpt-6-astra", "title": "Codex",
-                                            "provider": "acme", "provider_title": "Acme",
-                                            "display_name": "GPT-6 Astra", "levels": ["high"]}}
-# The same menu as the Bridge marks it (app/launch_models.py): Claude Code's and Codex's models take the Bridge's tools.
-LEAD_CHOICES = {key: {**entry, "bridge_tools": True} for key, entry in BUTLER_CHOICES.items()}
-
-
-def butler_panels():
-    from covey.cards.butler_panel import butler_panel_card
-    from covey.core.butler_settings import Settings, TopicDefaults
-
-    names = ["bridge", "docs", "scratch"]
-    changed = Settings(model="claude-opus-5-5", effort="high", compact_tokens=300_000,
-                       topic_defaults=TopicDefaults(harness="codex", model="gpt-6", effort="xhigh", run_mode="worktree",
-                                                    workspace="bridge"),
-                       workspace_notes=(("bridge", "Harness Bridge 本体"), ("docs", "文档")))
-    follows = {"t_harness": "跟随上次：Claude Code · Opus · max", "t_model": "跟随上次：Opus · max",
-               "t_effort": "Bridge 默认：high"}
-    return {"default": butler_panel_card("b" * 24, {"revision": 1}, Settings(), BUTLER_CHOICES, names),
-            # Empty defaults say what they resolve to now (app/butler/butler_panel.py follows).
-            "follows": butler_panel_card("b" * 24, {"revision": 2}, Settings(), BUTLER_CHOICES, names,
-                                              follows=follows),
-            "follows_model": butler_panel_card(
-                "b" * 24, {"revision": 3}, Settings(topic_defaults=TopicDefaults(harness="claude")), BUTLER_CHOICES,
-                names, follows=follows),
-            "changed": butler_panel_card("b" * 24, {"revision": 4, "notice": "⚠️ 只有机器人主人能改管家的设置。"},
-                                              changed, BUTLER_CHOICES, names)}
-
-
-def doctor_report(**service):
-    """service/doctor.py diagnose's report of service k1 (and one more in the root), for the 诊断 tab's samples."""
-    row = {"id": "k1", "desired_state": "running", "status": "ready", "alive": True, "generation": 463,
-           "bridge": {"status": "ready", "remote_connection": {"status": "receiving"}},
-           "events": {"status": "ready", "owned_required_consumers": True, "dropped": 0}, **service}
-    return {"status": "ready", "runtime_status": "ready", "boot": {"status": "ready", "mode": "systemd-user"},
-            "manager": {"lag": 0.42}, "services": [row, {"id": "k2", "desired_state": "running", "status": "ready"}],
-            "harness_probe": {"claude": {"ok": True, "reason": "ok", "checked_at": FROZEN - 3600},
-                              "codex": {"ok": False, "reason": "network", "checked_at": FROZEN - 120,
-                                        "advice": "连不上模型服务（网络或代理问题）：检查出口，必要时设置 HTTPS_PROXY 后重新注册服务"}}}
-
-
-def doctor_trouble():
-    """doctor_report with every part that needs a look: no Manager, the connection stalled, events dropped, a permission
-    variable kept, start at boot broken, no probe yet."""
-    service = {"status": "degraded", "permission_env": ["LARK_BRIDGE_CODEX_SANDBOX=read-only"],
-               "bridge": {"status": "degraded", "remote_connection": {"status": "stalled"}},
-               "events": {"status": "degraded", "owned_required_consumers": False, "dropped": 2}}
-    return {**doctor_report(**service), "manager": None, "boot": {"status": "degraded", "mode": "cron"}, "harness_probe": {}}
-
-
-def settings_cards():
-    """The 设置 card on each tab (cards/settings_hub.py): the panel's card with the tab row on top; the butler's
-    two pages, 新话题 and 管家 (no 私聊顶层的消息 row since T946; no 工作区 or 运行方式 row, v43), 仓库
-    (the home and the repositories, read only: with the web page's link, without it, and with none) and 诊断. 代答 is an older card's
-    tab; a record on the retired 工作区 or 其他 folds as 仓库."""
-    from covey.app.panels.doctor_panel import summarize
-    from covey.cards.doctor_card import doctor_card
-    from covey.cards.butler_panel import butler_panel_card
-    from covey.cards.proxy_panel import proxy_panel_card
-    from covey.cards.settings_hub import folded_hub, tab_row
-    from covey.cards.workspace_manager import repos_card
-    from covey.core.butler_settings import AssistChoice, Settings
-
-    tabs = ["config", "repos"]
-    ASSIST_ROW = {"options": [("auto", "自动（跟随管家）"), ("claude", "Claude Code"), ("codex", "Codex"),
-                              ("none", "不用模型（只按规则）")],
-                  "current": "auto", "words": "现在：跟随管家，Claude Code · 当前登录账号的模型，分流、整理专项、自动记记忆都用它。"}
-    ASSIST_NAMED = {**ASSIST_ROW, "current": "codex", "words": "现在：Codex · gpt-6 · high，分流、整理专项、自动记记忆都用它。"}
-
-    def row(tab):
-        return [tab_row(tab, "c" * 24, tabs)]
-
-    settings = {"enabled": True, "group_chat_id": "oc_fake_proxy", "harness": "codex", "model": "gpt-6-astra",
-                "effort": "xhigh", "user_profile": "me", "web_python": "/absolute/python", "workspace": "project"}
-    person = {"key": "p2p:ou_fake_z", "kind": "p2p", "target": "ou_fake_z", "name": "张三", "paused": False}
-    view = {"revision": 1, "hub": True}
-    repos = [{"name": "bridge", "status": "active", "note": "Bridge 的代码"}, {"name": "docs", "status": "readonly", "note": ""},
-             {"name": "legacy", "status": "frozen", "note": "只读归档"}]
-
-    return {
-        # 配置 (T619): the butler's settings on one page, a section open at a time (新话题 first; 管家 from the butler's
-        # tool).
-        "config": butler_panel_card("c" * 24, view, Settings(), BUTLER_CHOICES, ["bridge", "docs"], top=row("config"),
-                                    page="config"),
-        "config_butler": butler_panel_card("c" * 24, {**view, "open": "butler"}, Settings(), BUTLER_CHOICES,
-                                           ["bridge", "docs"], top=row("config"), page="config"),
-        # T982: with COVEY_PROJECTS=1 the butler and the projects' leads have one setting, the 管家和负责人 section (no
-        # 专项负责人 section of its own); with the butler off it is the leads' alone, 负责人.
-        "config_roles": butler_panel_card("c" * 24, {**view, "open": "butler"}, Settings(), LEAD_CHOICES,
-                                          ["bridge", "docs"], top=row("config"), page="config", lead_on=True),
-        "config_roles_no_butler": butler_panel_card("c" * 24, {**view, "open": "butler"}, Settings(), LEAD_CHOICES,
-                                                    ["bridge", "docs"], top=row("config"), page="config", lead_on=True,
-                                                    butler_on=False),
-        # T884: 辅助模型, a section of its own (the owner's choice A), shown with the butler off too.
-        "config_assist": butler_panel_card("c" * 24, {**view, "open": "assist"}, Settings(), BUTLER_CHOICES,
-                                           ["bridge", "docs"], top=row("config"), page="config", assist=ASSIST_ROW),
-        # T924: one setting for every background call; a Harness named there with its 供应商, 模型 and 思考预算 as the butler's.
-        "config_assist_named": butler_panel_card(
-            "c" * 24, {**view, "open": "assist"}, Settings(assist=AssistChoice(harness="codex", model="gpt-6", effort="high")),
-            LEAD_CHOICES, ["bridge", "docs"], top=row("config"), page="config", assist=ASSIST_NAMED),
-        "config_assist_closed": butler_panel_card("c" * 24, view, Settings(), BUTLER_CHOICES,
-                                                  ["bridge", "docs"], top=row("config"), page="config", assist=ASSIST_ROW,
-                                                  butler_on=False),
-        # U4 (T898, the owner's choice B): the rows nobody changes in their section's 更多, open after a click on one.
-        "config_butler_more": butler_panel_card("c" * 24, {**view, "open": "butler", "more": True}, Settings(), BUTLER_CHOICES,
-                                                ["bridge", "docs"], top=row("config"), page="config"),
-        # A record still on a retired page (管家, 新话题, 模型) is drawn as 配置.
-        "main_retired": butler_panel_card("c" * 24, view, Settings(), BUTLER_CHOICES, ["bridge", "docs"],
-                                          top=row("main"), page="main"),
-        # 仓库 (cards/workspace_manager.py repos_card): the home, the count and the web page's link; without the page the
-        # repositories with their states and 用途; with none.
-        "repos": repos_card("c" * 24, view, home="/absolute/home", items=repos, top=row("repos")),
-        "repos_web": repos_card("c" * 24, view, home="/absolute/home", items=repos, link="https://web.example/settings/memory/paths",
-                                top=row("repos")),
-        "repos_empty": repos_card("c" * 24, view, home="/absolute/home", items=[], top=row("repos")),
-        "repos_notice": repos_card("c" * 24, {**view, "notice": "⚠️ 只有机器人主人能改设置。"}, home="/absolute/home", items=repos[:1],
-                                   top=row("repos")),
-        "proxy": proxy_panel_card("c" * 24, view, settings=settings, contacts=[person], batches=[], choices=CHOICES,
-                                  current=("codex:gpt-6-astra", "xhigh"), top=row("proxy")),
-        # Folded by a click on the tab shown or the menu's 设置: the panel's title bar and the tab row.
-        "config_folded": folded_hub("config", "c" * 24, tabs),
-        "main_folded": folded_hub("main", "c" * 24, tabs),  # A record still on 管家 folds as 配置.
-        "proxy_folded": folded_hub("proxy", "c" * 24, tabs),
-        "repos_folded": folded_hub("repos", "c" * 24, tabs),
-        "workspace_folded": folded_hub("workspace", "c" * 24, tabs),  # A record still on the retired 工作区 folds as 仓库.
-        # A record still on the retired 其他 folds as 仓库.
-        "other_folded": folded_hub("other", "c" * 24, tabs),
-        **memory_tab_cards(), **about_tab_cards(),
-        # 诊断 (cards/doctor_card.py): service/doctor.py's report in words, read-only; one where every part needs a look.
-        "doctor": doctor_card("c" * 24, view, summarize(doctor_report(), "k1", FROZEN - 300),
-                              top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        # The deployment settings the service has set (core/switches.py), a row of its own after the service's.
-        "doctor_switches": doctor_card("c" * 24, view, summarize(doctor_report(switches=[
-            ["COVEY_MAX_WORKERS", "6"], ["COVEY_FEISHU_DIRECT", "0"], ["COVEY_WEB_CONFIG", "已设"]]), "k1", FROZEN - 300),
-                                       top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        # Claude Code keeps few days of sessions (core/claude_retention.py): to know, with the fix; and fine at 90 days or more.
-        "doctor_cleanup_low": doctor_card("c" * 24, view, summarize(doctor_report(claude_cleanup={
-            "state": "missing", "days": 30, "path": "/absolute/claude/settings.json",
-            "hint": "Claude Code 只保留最近 30 天的会话，更早的话题不能接着做、也不能回退一步；想留久一点，请自己在 "
-                    "/absolute/claude/settings.json 里加一行 \"cleanupPeriodDays\": 3650（Covey 不会替你改）"}), "k1", FROZEN - 300),
-                                          top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        "doctor_cleanup_ok": doctor_card("c" * 24, view, summarize(doctor_report(claude_cleanup={
-            "state": "ok", "days": 3650, "path": "/absolute/claude/settings.json"}), "k1", FROZEN - 300),
-                                         top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        "doctor_problems": doctor_card("c" * 24, view, summarize(doctor_trouble(), "k1", FROZEN - 60),
-                                       top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        "doctor_failed": doctor_card("c" * 24, view, {"checked_at": FROZEN, "error": "OSError"},
-                                     top=[tab_row("doctor", "c" * 24, tabs + ["doctor"])]),
-        "doctor_folded": folded_hub("doctor", "c" * 24, tabs + ["doctor"]),
-    }
-
-
-FULL_TABS = ["config", "repos", "memory", "nodes", "doctor"]
-
-
-def memory_tab_cards():
-    """The 设置 card's 记忆 tab (cards/memory_panel.py, COVEY_MEMORY=1): one line of counts (全局 · 专项 · 话题 · 待审核), 待审核 each
-    with what it is and what 采纳 and 不要 do, and without the web page the rules to 收起, a topic's too (one asking 确认收起);
-    with the web page 打开网页 and no rules; no memory at all."""
-    from covey.cards.memory_panel import memory_card
-    from covey.cards.settings_hub import tab_row
-
-    counts = {"rule": 5, "decision": 3, "note": 8, "pending": 4}
-    scopes = [{"key": "global", "title": "全局", "counts": {"rule": 2, "decision": 0, "note": 3, "pending": 1}},
-              {"key": "topics", "title": "话题", "counts": {"rule": 1, "decision": 0, "note": 2, "pending": 0}},
-              {"key": "p:acc0unt1", "title": "账号额度运行台", "counts": {"rule": 2, "decision": 3, "note": 3, "pending": 3}}]
-    review = [{"key": "review:learn:a1b2c3", "type": "learn", "title": "回答先给结论", "text": "你多次说过：回答先给结论，细节放后面",
-               "suggest": {"kind": "rule", "scope": "global"}},
-              {"key": "review:lead:d4e5f6", "type": "lead", "title": "额度低于 10% 先停新话题", "text": "负责人总结：额度低于 10% 先停新话题",
-               "suggest": {"kind": "rule", "scope": "project", "project_key": "acc0unt1"}},
-              {"key": "review:migrate:a0b1c2", "type": "migrate", "title": "发版前跑全量", "text": "发版前跑全量",
-               "suggest": {"kind": "rule", "scope": "project", "project_key": "acc0unt1"}}]
-    # 整理记忆's words about 常用路径 (T994, type path): one to take in, one gone.
-    paths = [{"key": "review:path:b1c2d3", "type": "path", "title": "常用路径建议：rank-lab", "text": "记进常用路径：/absolute/work/rank-lab",
-              "suggest": {"kind": "note", "scope": "global"},
-              "path": {"op": "add", "name": "rank-lab", "path": "/absolute/work/rank-lab", "kind": "git", "note": "排序实验", "topics": 3}},
-             {"key": "review:path:c2d3e4", "type": "path", "title": "失效或久未用路径：old-repo", "text": "从常用路径去掉：/absolute/old-repo",
-              "suggest": {"kind": "note", "scope": "global"},
-              "path": {"op": "remove", "name": "old-repo", "path": "/absolute/old-repo", "kind": "git", "note": "", "reason": "missing"}}]
-    rules = [{"key": "global:p00000c", "code": "R3K9M", "title": "回答先给结论", "scope": "global", "over_cap": False, "project_key": ""},
-             {"key": "global:p0000f0", "code": "R7T2A", "title": "测试通过就合并进 main 并推送", "scope": "global", "over_cap": True,
-              "project_key": ""},
-             {"key": "project:acc0unt1:a1b2c3", "code": "R5H8Q", "title": "额度低于 10% 先停新话题", "scope": "project", "over_cap": False,
-              "project_key": "acc0unt1"},
-             {"key": "topic:t0a1:r1b2c3", "code": "R2N6W", "title": "这个话题只读 demo-repo", "scope": "topic", "over_cap": False,
-              "project_key": "", "topic_number": 12}]
-    base = {"counts": counts, "rules_by": {"global": 2, "project": 2, "topic": 1}, "scopes": scopes, "review": review, "rules": rules}
-    web = {**base, "url": "https://covey.example.test/settings/memory"}
-    local = {**base, "url": ""}
-    empty = {"counts": {"rule": 0, "decision": 0, "note": 0, "pending": 0}, "rules_by": {}, "scopes": scopes[:2], "review": [],
-             "rules": [], "url": ""}
-    view = {"revision": 3, "hub": True, "token": "c" * 24, "review_page": 0, "rules_page": 0}
-    row = [tab_row("memory", "c" * 24, FULL_TABS)]
-    return {"memory": memory_card("c" * 24, view, local, top=row),
-            "memory_open": memory_card("c" * 24, {**view, "confirm": "global:p0000f0", "notice": "已采纳：回答先给结论"}, local, top=row),
-            "memory_web": memory_card("c" * 24, view, web, top=row),
-            "memory_empty": memory_card("c" * 24, view, empty, top=row),
-            "memory_paths": memory_card("c" * 24, view, {**web, "review": paths, "counts": {**counts, "pending": 2}}, top=row)}
-
-
-def about_tab_cards():
-    """The 设置 card's 能做什么 part under the 诊断 report (cards/about_panel.py; T604 #62, T647 D6, T898), read only: three
-    groups by what the owner does with them, each line what it does for him first, on with its switch, off grey with how to
-    get it; without Claude Code there is no butler and it says how to get one."""
-    from covey.app.panels.about_panel import FEATURES, GROUPS
-    from covey.cards.about_panel import about_elements
-    from covey.cards.doctor_card import doctor_card
-    from covey.cards.settings_hub import tab_row
-    from covey.cards.welcome import BUTLER_WORDS, NO_CLAUDE
-
-    off = {"早晚汇总": "在网页「设置」→「模型」开启或设置时间",
-           "代答": "需要带代答发送器的扩展，并在部署里配好 COVEY_PROXY_PROFILE",
-           "网页工作台": "运行 ./install --web 自托管，或配好 COVEY_WEB_CONFIG 启用",
-           "历史搜索": "在部署里配好 COVEY_HISTORY_CMD（历史搜索命令路径）启用",
-           "设备与机器状况": "在部署里配好 COVEY_NODE_LISTEN 启用"}
-    features = [{"name": name, "group": group, "good": good, "on": name not in off,
-                 "line": off.get(name, ""), "switch": ""}
-                for name, group, good, _ in FEATURES]
-    view = {"host": "devbox", "harnesses": ["Claude Code", "Codex"], "down": [["Codex", "没登录"]],
-            "groups": [list(group) for group in GROUPS], "features": features, "extensions": [], "state_dir": "/absolute/state"}
-    why, how = BUTLER_WORDS[NO_CLAUDE]
-    no_butler = [{**row, "on": False, "line": f"{why}；{how}"} if row["name"] in ("管家", "回退一步") else row for row in features]
-    top, data = [tab_row("doctor", "c" * 24, FULL_TABS)], {"checked_at": FROZEN, "error": "OSError"}
-    return {"doctor_about": doctor_card("c" * 24, {"token": "c" * 24, "hub": True}, data, top=top,
-                                        below=about_elements(view, heading=True)),
-            "doctor_about_no_butler": doctor_card("c" * 24, {"token": "c" * 24, "hub": True}, data, top=top, below=about_elements(
-                {**view, "harnesses": ["Codex"], "down": [], "features": no_butler, "extensions": ["covey_internal"]}, heading=True))}
-
-
 def overview_cards():
     from covey.cards.overview import overview_card
 
@@ -1758,7 +1517,7 @@ def app_setup_cards():
 
     needs = [need for need in app_manifest.required({"COVEY_DIGEST_TIMES": "09:30"}, bottom_menu=True)
              if need.name in ("application.bot.menu_v6", "im:message", "drive:file:upload", "weekly_usage",
-                              "bridge_settings", "digest_board")]
+                              "digest_board")]
     # No core need is reviewed any more (T987): a stand-in reviewed scope draws the review part of the card.
     needs.append(app_manifest.Need("scope", "im:message.group_msg", "群聊免@ 收群里全部消息", review=True))
     offer = [need_dict(n) for n in needs if not n.review]
@@ -1952,23 +1711,12 @@ def tidy_cards():
 
 
 def node_cards_samples():
-    from covey.cards.node_cards import alert_card, alert_text, cleared_card, machine_lines
-    from covey.cards.node_panel import node_panel_card
-    from covey.cards.settings_hub import tab_row
+    from covey.cards.node_cards import alert_card, alert_text, cleared_card
 
     top = [{"comm": "rg", "rss": 160 << 30, "cpu": 98.5, "task": "k1"}, {"comm": "python3", "rss": 3 << 30}]
     mem = {"rule": "mem", "kind": "raise", "at": FROZEN - 300, "pct": 93.5, "used": 215 << 30, "limit": 230 << 30,
            "top": top}
     tasks = {"k1": "T512 · 任务 #4664"}
-    latest = {"cpu": {"pct": 12.0, "cores": 56.0}, "mem": {"pct": 41.0, "used": 94 << 30, "limit": 230 << 30},
-              "disk": [{"path": "/", "pct": 87.0}], "gpu": [{"util": 90}, {"util": 3}]}
-    rows = [{"alias": "local", "title": "本机", "local": True,
-             "line": machine_lines("本机", {"connected": True, "heard": FROZEN}, latest, online=True)[0], "grey": "内存 94.0 GiB / 230.0 GiB · 56 核"},
-            {"alias": "gpu1", "title": "训练机（gpu1）", "local": False,
-             "line": machine_lines("训练机（gpu1）", {"heard": FROZEN - 2220}, latest, online=False)[0], "grey": "最后：CPU 12% · 内存 41%"}]
-    data = {"address": "[2001:db8::1]:10603", "rows": rows}
-    view = {"token": "d" * 24, "revision": 3, "hub": True}
-    row = [tab_row("nodes", "d" * 24, ["repos", "nodes"])]
     return {
         "alert_mem": alert_card(mem, "本机", tasks),
         "alert_oom_text": alert_text({"rule": "oom", "kind": "once", "at": FROZEN, "count": 2, "pct": 97.0, "top": top},
@@ -1982,13 +1730,6 @@ def node_cards_samples():
         "alert_write": alert_card({"rule": "write:/absolute/data", "kind": "raise", "at": FROZEN, "path": "/absolute/data",
                                    "error": "Disk quota exceeded"}, "本机", {}),
         "cleared_mem": cleared_card(mem, "本机", tasks, FROZEN + 1500),
-        "panel": node_panel_card("d" * 24, view, data, top=row),
-        "panel_adding": node_panel_card("d" * 24, {**view, "adding": {"alias": "gpu2", "until": "19:30",
-                                        "command": "curl -fsSk --noproxy '*' --pinnedpubkey 'sha256//AAAA' "
-                                                   "'https://[2001:db8::1]:10603/join/TOKEN' | python3 -"}}, data, top=row),
-        "panel_confirm": node_panel_card("d" * 24, {**view, "confirm": "gpu1", "notice": "⏳ 正在经 ssh 登上 gpu2 安装节点…"},
-                                         data, top=row),
-        "panel_empty": node_panel_card("d" * 24, view, {"address": "", "rows": []}, top=row),
     }
 
 
@@ -2060,7 +1801,6 @@ GROUPS = {"task": task_cards, "trace": trace_panels, "launch": launch_cards, "qu
           "proxy": proxy_cards, "steer": steer_cards, "recovery": recovery_cards, "rewind": rewind_cards,
           "switch": switch_cards, "topic": topic_panels,
           "weekly_usage": usage_cards, "menu": menu_panels, "main_topic": main_topic_cards, "main_task": main_task_cards, "status_card": status_cards_samples,
-          "main_thread": butler_panels, "settings": settings_cards,
           "overview": overview_cards, "digest": digest_cards, "app_setup": app_setup_cards, "welcome": welcome_cards, "web_login": web_login_cards,
           "project": project_cards, "project_slash": project_slash_cards, "tidy": tidy_cards, "nodes": node_cards_samples,
           "pages": paged_cards}

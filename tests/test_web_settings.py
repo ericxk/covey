@@ -20,12 +20,12 @@ from support.butler import switch_on
 from covey.app.card_actions import GROUPS_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app import worktrees
 from covey.app.web import web_settings, web_switch as web_switch_words
-from covey.app.butler import butler_panel
+from covey.app.web import web_rules
 from covey.app.butler.butler_env import ButlerEnv
 from covey.app.web.web_ops import Ops
 from covey.app.web import web_sync as web_sync_app
 from covey.app.web.web_sync import WebSync
-from covey.cards import butler_panel as cards
+from covey.cards import settings_rows as cards
 from covey.core import butler_settings as settings, groups as group_records, repomap, role_rules, web_sync
 from covey.core.jobs import upsert_job_record
 from covey.core.state import read_json, write_json
@@ -43,7 +43,7 @@ class SettingsCase(UnifiedCase):
             "project": str(self.work), "docs": str(self.root), "gone": str(self.root / "nope")}})
         switch_on(self)
         self.env = ButlerEnv(runtime=self.app.runtime, topics=self.app.topics, messenger=self.app.messenger, voice=self.app.voice,
-                             state_dir=self.ctx.state_dir, profile=self.ctx.profile, settings=self.app.settings_hub)
+                             state_dir=self.ctx.state_dir, profile=self.ctx.profile, settings=self.app.butler_env.settings)
         self.ops = Ops(self.env)
         self.web = self.ops.web_settings
         # The inbox does not wait for what it handed out (K6); these tests read an operation's outcome when its step returns.
@@ -94,7 +94,7 @@ class WebSettingsTest(SettingsCase):
                 json.dump(data, out, ensure_ascii=False, indent=1)
         from covey.app.proxy.proxy_send import available
         # 设备 only with nodes; 代答 only where a sender is (an extension's proxy_sender hook).
-        # T619: the card's 配置 is one page here too, every section open (no card's size to keep to).
+        # 配置 is one page, every section open.
         self.assertEqual([t["label"] for t in data["tabs"]], ["模型", "常用路径"] + (["代答"] if available() else []))
         # Data contract v34: the operations this Covey does, so the page shows 收尾、停止 and 不对 only where they are done.
         self.assertTrue({"project_finish", "project_stop", "memory_undo", "recover", "steps_fetch", "share_doc", "queue_edit", "bg_stop"} <= set(data["ops"]))
@@ -158,7 +158,7 @@ class WebSettingsTest(SettingsCase):
             self.assertEqual((found["main"]["title"], found["main"]["note"]), (cards.ROLES, cards.ROLES_NOTE))
             self.assertIn("管家和负责人 ", found["summary"])
             self.assertEqual(self.op(what="row", kind=cards.LEAD_HARNESS, option="agy"), ("failed", cards.LEAD_RETIRED))
-            self.assertEqual(self.op(what="row", kind=cards.COMPACT, option="100000"), ("done", butler_panel.SAVED_ROLES))
+            self.assertEqual(self.op(what="row", kind=cards.COMPACT, option="100000"), ("done", web_rules.SAVED_ROLES))
 
     def test_the_assist_section_its_row_and_the_recent_calls_with_the_butler_on_or_off(self):
         """T884 辅助模型: 配置 has it whether the butler is on or not (the background calls run without it), its row changed on the
@@ -181,7 +181,7 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual([(r["feature"], r["ok"], r["code"], r["words"]) for r in section["recent"]],
                          [("track", True, "", ""), ("tidy", False, "authentication_error", "登录失效或没有权限")])
         self.assertEqual(self.op(what="row", kind=cards.ASSIST, option=cards.ASSIST_NONE),
-                         ("done", butler_panel.SAVED_OF[cards.ASSIST]))
+                         ("done", web_rules.SAVED_OF[cards.ASSIST]))
         self.assertTrue(settings.load(self.ctx.state_dir).assist.off)
         assist.forget()
         self.assertEqual(self.snap()["config"]["assist"]["words"], "不调模型，只按规则做。")
@@ -685,11 +685,13 @@ class WebSettingsTest(SettingsCase):
         from covey.core import nodes
         ran = []
         gateway = mock.Mock(tls=mock.Mock(spki="pin"), address="hub:7443")
-        panel = mock.Mock(gateway=gateway, ssh_join=lambda alias, args, command: ran.append((alias, args, command)) or f"✓ {alias} 已装好")
+        self.enterContext(mock.patch.object(web_panels, "ssh_join", side_effect=lambda log, alias, args, command: (
+            ran.append((alias, args, command)) or f"✓ {alias} 已装好")))
         ctx = self.web.context()
         started = []
         with mock.patch.object(nodes, "open_join", return_value="tok") as opened:
-            words = web_panels.node_add(ctx, panel, {"name": "box1", "ssh": "me@box1 -p 22"}, start=started.append)
+            words = web_panels.node_add(ctx, gateway, {"name": "box1", "ssh": "me@box1 -p 22"}, self.logs.append,
+                                        start=started.append)
         self.assertIn("正在经 SSH 登录 box1", words)
         opened.assert_called_once_with(ctx.state_dir, "box1", "box1", via="ssh")
         self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["state"], "joining")
@@ -699,13 +701,13 @@ class WebSettingsTest(SettingsCase):
         self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["state"], "done")
         self.assertEqual(web_panels.read_joins(ctx.state_dir)["box1"]["message"], "box1 已装好")
         with self.assertRaisesRegex(ValueError, "通过 SSH"):
-            web_panels.node_add(ctx, panel, {"name": "box2", "ssh": ""})
+            web_panels.node_add(ctx, gateway, {"name": "box2", "ssh": ""}, self.logs.append)
         with self.assertRaisesRegex(ValueError, "本机执行命令"):
-            web_panels.node_add(ctx, panel, {"name": "box2", "ssh": "-oProxyCommand=sh me@x"})
+            web_panels.node_add(ctx, gateway, {"name": "box2", "ssh": "-oProxyCommand=sh me@x"}, self.logs.append)
         with self.assertRaisesRegex(ValueError, "本机不能移除"):
-            web_panels.node_remove(ctx, panel, {"alias": nodes.LOCAL})
+            web_panels.node_remove(ctx, gateway, {"alias": nodes.LOCAL})
         with mock.patch.object(nodes, "revoke", return_value=True):
-            self.assertIn("已移除 box1", web_panels.node_remove(ctx, panel, {"alias": "box1"}))
+            self.assertIn("已移除 box1", web_panels.node_remove(ctx, gateway, {"alias": "box1"}))
         gateway.revoke_now.assert_called_once_with("box1")
         self.assertEqual(web_panels.node_row({"alias": "box1", "title": "box1", "line": "🟠 box1 · CPU 3% · 内存 90%", "local": False}),
                          {"alias": "box1", "title": "box1", "dot": "tight", "line": "CPU 3% · 内存 90%", "grey": "", "local": False})
@@ -899,8 +901,8 @@ class WebSettingsTest(SettingsCase):
         row = rows[cards.REPLY_DOC]
         self.assertEqual((row["label"], row["current"], row["editable"]), ("长回答", "card", True))
         self.assertEqual([o["value"] for o in row["options"]], ["card", "doc"])
-        self.assertEqual(row["when"], butler_panel.WHEN_REPLY_DOC)
-        self.assertEqual(self.op(what="row", kind=cards.REPLY_DOC, option="doc"), ("done", butler_panel.SAVED_REPLY_DOC))
+        self.assertEqual(row["when"], web_rules.WHEN_REPLY_DOC)
+        self.assertEqual(self.op(what="row", kind=cards.REPLY_DOC, option="doc"), ("done", web_rules.SAVED_REPLY_DOC))
         self.assertEqual(settings.load(self.ctx.state_dir).reply_doc, "doc")
         rows = {r["kind"]: r for r in self.snap()["config"]["topic"]["rows"]}
         self.assertEqual(rows[cards.REPLY_DOC]["current"], "doc")
@@ -914,18 +916,18 @@ class WebSettingsTest(SettingsCase):
             return {r["kind"]: r["when"] for r in [*config["topic"]["rows"], *config["main"]["rows"], *config["assist"]["rows"],
                                                    *config["more"]]}
         found = whens()
-        self.assertEqual(found[cards.TOPIC_HARNESS], butler_panel.WHEN_TOPIC)
-        self.assertEqual(found[cards.HARNESS], butler_panel.WHEN_BUTLER_HARNESS)
-        self.assertEqual(found[cards.ASSIST], butler_panel.WHEN_ASSIST)
-        self.assertEqual(found[cards.SUBAGENTS], butler_panel.WHEN_SUBAGENTS)
+        self.assertEqual(found[cards.TOPIC_HARNESS], web_rules.WHEN_TOPIC)
+        self.assertEqual(found[cards.HARNESS], web_rules.WHEN_BUTLER_HARNESS)
+        self.assertEqual(found[cards.ASSIST], web_rules.WHEN_ASSIST)
+        self.assertEqual(found[cards.SUBAGENTS], web_rules.WHEN_SUBAGENTS)
         others = {found[kind] for kind in (cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT) if kind in found}
-        self.assertEqual(others, {butler_panel.WHEN_BUTLER})
+        self.assertEqual(others, {web_rules.WHEN_BUTLER})
         self.assertTrue(all(found.values()))
         with mock.patch.dict(os.environ, {"COVEY_PROJECTS": "1"}):
             found = whens()
-        self.assertEqual(found[cards.HARNESS], butler_panel.WHEN_ROLES_HARNESS)
+        self.assertEqual(found[cards.HARNESS], web_rules.WHEN_ROLES_HARNESS)
         self.assertTrue({found[kind] for kind in (cards.PROVIDER, cards.MODEL, cards.EFFORT, cards.COMPACT) if kind in found}
-                        <= {butler_panel.WHEN_ROLES})
+                        <= {web_rules.WHEN_ROLES})
         self.assertEqual(found[cards.SUBAGENTS], "用 Claude Code 的话题、管家和负责人下一轮起生效")
         # The card's receipt of 子 Agent says the same (it is no new topic's default), the leads too with projects on.
         self.assertEqual(self.op(what="row", kind=cards.SUBAGENTS, option="same"),

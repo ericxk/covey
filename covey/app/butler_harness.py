@@ -7,9 +7,9 @@ or cannot take the tools is not replaced: the owner chose it, and the start says
 ``drawn`` is the settings as the cards draw them: an empty ``harness`` shows the one the butler runs on now. It is never
 saved, so a deployment that names none follows what is enabled (Claude Code installed later takes over again).
 
-A model and budget saved with no Harness named are the Harness's they were picked for (``model_harness``: the 设置 card
-saves the first of the order as '' and names it there, and a model picked for another Harness saves that Harness with it,
-app/butler/butler_panel.py ``changes``); a file from before ``model_harness`` says nothing, and its model is the first of the
+A model and budget saved with no Harness named are the Harness's they were picked for (``model_harness``: the settings
+save the first of the order as '' and name it there, and a model picked for another Harness saves that Harness with it,
+app/web/web_rules.py ``changes``); a file from before ``model_harness`` says nothing, and its model is the first of the
 order's (core/butler.py HARNESS), as it always was. On another Harness the butler runs on its own default model instead
 (``model_of``)."""
 from __future__ import annotations
@@ -34,7 +34,7 @@ def takes_tools(app) -> bool:
 
 
 def preferred() -> str:
-    """The first of the roster's butler order (core/roster.py BUTLER_ORDER): the one the 设置 card saves as ''."""
+    """The first of the roster's butler order (core/roster.py BUTLER_ORDER): the one the settings save as ''."""
     return contract.HARNESS
 
 
@@ -150,8 +150,8 @@ def current(state_dir, apps) -> dict:
 
 def drawn(settings, apps):
     """``settings`` with an empty ``harness`` as the one the butler runs on now (``default_name``), and its model as that
-    Harness runs it (``_saved_model_of``): what the 设置 card and the web page draw and compute a model choice with. Never saved:
-    a change saves the fields it changed alone (and the Harness with a model, app/butler/butler_panel.py ``changes``)."""
+    Harness runs it (``_saved_model_of``): what the web page's 设置 draws and computes a model choice with. Never saved:
+    a change saves the fields it changed alone (and the Harness with a model, app/web/web_rules.py ``changes``)."""
     if settings.harness:
         return settings
     name = default_name(apps)

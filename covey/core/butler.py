@@ -4,8 +4,8 @@ a topic, forks one, or answers a topic's choice question for the owner. Topics k
 topic's thread still goes to that topic. With COVEY_BUTLER=0 the chat is as it was before the butler: each top-level
 message opens a topic.
 
-The deployment alone decides it (``enabled``): on unless COVEY_BUTLER=0. The private chat mode the owner once picked on
-the settings card (main-thread.json ``mode``, 私聊顶层的消息) is retired (docs/legacy.md): a file that has it loads, it
+The deployment alone decides it (``enabled``): on unless COVEY_BUTLER=0. The private chat mode the owner once picked in
+the settings (main-thread.json ``mode``, 私聊顶层的消息) is retired (docs/legacy.md): a file that has it loads, it
 is not read.
 
 The names every part shares: the switch, the butler's topic id, and its tool channel's entry and environment
@@ -45,7 +45,7 @@ def _switch() -> str:
 
 
 def available() -> bool:
-    """Whether this deployment lets the butler run: unless COVEY_BUTLER=0. Then the settings card has
+    """Whether this deployment lets the butler run: unless COVEY_BUTLER=0. Then the web page's 设置 has
     its 管家 section, the butler's workers run and the chat's top level talks to it (``enabled``)."""
     return _switch() != "0"
 

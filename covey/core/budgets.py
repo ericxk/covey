@@ -3,8 +3,8 @@
 档位的来源是各 Harness 的模型目录：后端的 ``model_catalog`` 报 ``supported_reasoning_levels``，
 app/launch_models.py ``refresh_catalog`` 用 ``register`` 把它整理成登记（档位从低到高、默认档），存进
 ``<状态目录>/launch-models/<harness>.json``，按 Harness、供应商、模型 ID 查（``lookup``；供应商由模型 ID 定，
-core/providers.py ``provider_of``）。启动卡、换配置卡、设置卡（管家、负责人、新话题默认、辅助模型、代答）、
-网页的设置和开新话题、辅助模型和管家的后台调用，以及每轮提交前的检查，都从这里读：同一个 Harness 下同一个模型，
+core/providers.py ``provider_of``）。启动卡、换配置卡、代答卡、
+网页的设置（管家、负责人、新话题默认、辅助模型）和开新话题、辅助模型和管家的后台调用，以及每轮提交前的检查，都从这里读：同一个 Harness 下同一个模型，
 哪里列出的档位、顺序和默认档都一样。
 
 存下的档位各处同一个处理（``runs``），界面上画的就是实际跑的：没人选过（存的是空）跑默认档；旧话题的绑定、以前的

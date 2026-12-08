@@ -13,7 +13,7 @@ other value): projects grow out of the topics by a mechanism, not by the one loo
   where they went. A new 新建 leaves out the topics already in a project and goes onto the card of a waiting proposal it mostly
   overlaps (core/project_proposals.py ``overlapping``) instead of a card of its own.
 - **Scheduled and asked for** (``start``): with the 早晚汇总 (COVEY_DIGEST_TIMES, the same times, a record of its own), the
-  butler's projects_tidy, the 设置 card's 整理专项 and the web page's ``tidy``. One at a time (``busy``): asked while one runs,
+  butler's projects_tidy, the 看板's 整理专项 and the web page's ``tidy``. One at a time (``busy``): asked while one runs,
   the answer is where it is. The 整理专项 card goes out first and shows 正在读 T88（12/40） while the topics without a 话题要点
   are read (app/project/project_sorter.py backfill: one call a topic, one that cannot be read sits out and is counted); then one judge
   call, and the card is redrawn with what was done at once (sure joins, folding an idle project) and at most CARD_ROWS

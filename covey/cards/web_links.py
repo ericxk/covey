@@ -1,0 +1,54 @@
+"""The web page's addresses the cards link to, and the button that opens one: the 设置 pages (``settings_url``), 记忆
+(``center_url``) and 工作空间 (``workspace_url``). Each is ``page_url`` (core/web_sync.py) and the page's path; '' without the
+web page, or with a ``page_url`` that has a query or a fragment (then it is given as it is). A card may not import app/, so the
+rule lives here and app/ reads it from here (app/web/web_memory.py center_url).
+"""
+from __future__ import annotations
+
+from covey.cards.elements import plain
+from covey.core import web_sync
+
+MEMORY_PATH = "/settings/memory"  # The web page's 记忆, under its 设置 (web/client/src/cv/pathsDevices.ts MEMORY_TO).
+WORKSPACE_PATH = "/settings/workspace"  # The web page's 工作空间, under its 设置 too (pathsDevices.ts WORKSPACE_TO): the home, paths, devices.
+PROJECT_MEMORY = "/projects/{}/memory"  # A project page's 记忆 tab, where a project's memory is.
+SETTINGS_PAGES = {"config": "/settings/config", "proxy": "/settings/proxy", "about": "/settings/about"}  # The 设置 pages a card opens.
+WEB_GO = "去网页改"  # The button of a card that sends the rest of its settings to the web page.
+
+
+def settings_url(page) -> str:
+    """The web page's 设置 page ``page`` (SETTINGS_PAGES: 模型 ``config``, 代答 ``proxy``, 能做什么 ``about``); '' without the page."""
+    url = web_sync.page_url()
+    if not url or "?" in url or "#" in url:
+        return url
+    return url.rstrip("/") + SETTINGS_PAGES[page]
+
+
+def center_url(code="", scope="") -> str:
+    """The web page's 记忆 (app/web/web_memory.py center_url, the same rule): ``page_url`` + /settings/memory, with
+    ``?code=<short code>`` opening that entry or ``?scope=<global|topics>`` that group; a project's (``scope`` p:<id>, no ``code``) is
+    that project page's 记忆 tab, /projects/<id>/memory (the old ?scope=p:<id> the cards sent still gets there); '' without the page."""
+    from urllib.parse import quote
+    url = web_sync.page_url()
+    if not url or "?" in url or "#" in url:
+        return url
+    if scope.startswith("p:") and scope[2:] and not code:
+        return url.rstrip("/") + PROJECT_MEMORY.format(quote(scope[2:], safe=""))
+    query = f"?code={quote(code)}" if code else f"?scope={quote(scope)}" if scope else ""
+    return url.rstrip("/") + MEMORY_PATH + query
+
+
+def workspace_url(at="", **query) -> str:
+    """The web page's 工作空间: ``page_url`` + /settings/workspace, ``?at=<home|agents|skills|devices|suggest>`` scrolling to that
+    part, or the other keys of ``query`` (path=<name>, device=<alias>) as they are; '' without the web page."""
+    from urllib.parse import urlencode
+    url = web_sync.page_url()
+    if not url or "?" in url or "#" in url:
+        return url
+    found = {**({"at": at} if at else {}), **{k: v for k, v in query.items() if v}}
+    return url.rstrip("/") + WORKSPACE_PATH + (f"?{urlencode(found)}" if found else "")
+
+
+def url_button(label, url):
+    """A small borderless button that opens ``url`` (it carries no kind: a click never reaches the Bridge)."""
+    return {"tag": "button", "text": plain(label), "type": "text", "size": "small",
+            "behaviors": [{"type": "open_url", "default_url": url}]}

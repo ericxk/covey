@@ -1,13 +1,11 @@
-"""The 设置 card's 能做什么 part (cards/about_panel.py): what this deployment can do and what it lacks, read only (no
-button, no model, no Feishu call). Shown always, under the report of the 诊断 tab (app/panels/doctor_panel.py; the
-能做什么 tab is retired into 诊断, cards/settings_hub.py RETIRED), so anyone using the bot can see what is ready.
+"""能做什么 on the web page's 设置 (app/web/web_settings.py ``about``): what this deployment can do and what it lacks, read
+only (no button, no model, no Feishu call), so anyone using the bot can see what is ready.
 
 Core features are enabled consistently by default; each entry reports its actual runtime readiness (available Harnesses,
 assistant model, personal web preferences, optional extension or deployment configuration such as web workbench or
 remote nodes) without exposing internal environment variable toggles.
 
-It has no record of its own: ``elements`` reads the facts at each draw of the 诊断 tab, so a tap on the tab (it folds,
-then unfolds afresh) shows the deployment as it is then.
+It has no record of its own: ``facts`` reads the deployment at each push of the page's settings.
 """
 from __future__ import annotations
 
@@ -19,8 +17,6 @@ from covey.app import butler_harness
 from covey.app.harnesses import able, title_of
 from covey.app.panels import welcome
 from covey.app.panels.overview import Overview
-from covey.cards.about_panel import about_elements
-from covey.cards.settings_hub import ABOUT, web_url
 from covey.cards.welcome import BUTLER_WORDS
 from covey.core import butler_settings, butler_tracks, extensions, gates, knowledge, memory, nodes, project_proposals, projects, revisits
 from covey.core.harness import backend_capabilities
@@ -190,7 +186,7 @@ FEATURES = (
     ("早晚汇总", SEE, "到点在私聊发一张汇总卡", _digest),
     ("手上的事", SEE, "私聊置顶一张「手上的事」，等你、在做、有结果的话题也能自动 Pin 上", _overview),
     ("派发卡", SEE, "管家把事转给已有话题后，你的提问下面挂一张实时刷新的卡", _dispatch),
-    ("记忆", SEE, "你说过的长期要求、让它“记一下”的事，以后每轮都带上；设置卡「记忆」里看、删、升为全局", _memory),
+    ("记忆", SEE, "你说过的长期要求、让它“记一下”的事，以后每轮都带上；网页设置「记忆」里看、改、收起", _memory),
     ("历史搜索", SEE, "管家和话题能搜以前做过的事",
      lambda _p: (True, "", "") if knowledge.history_cmd() else (False, "在部署里配好 COVEY_HISTORY_CMD（历史搜索命令路径）启用", "")),
     ("新话题带上最近话题的要点", SEE, "同一工作区新开的话题，先知道最近几个话题在做什么", _gists),
@@ -219,8 +215,8 @@ def features(probe) -> list:
 
 
 def facts(state_dir, apps, runtime) -> dict:
-    """The tab's view now (cards/about_panel.py): the machine, the Harnesses, the groups and their features, the
-    extensions and the state directory."""
+    """The deployment now: the machine, the Harnesses, the groups and their features, the extensions and the state
+    directory."""
     titles, down = welcome.harnesses(apps, runtime)
     try:
         enabled_pkgs = extensions.enabled()
@@ -234,15 +230,3 @@ def facts(state_dir, apps, runtime) -> dict:
     return {"host": platform.node(), "harnesses": titles, "down": down, "groups": [list(group) for group in GROUPS],
             "features": features(Probe(state_dir, apps, runtime)), "extensions": list(packages),
             "state_dir": str(state_dir)}
-
-
-class AboutPanel:
-    """``topics``: the Bridge's Topics (its Harness apps)."""
-
-    def __init__(self, runtime, messenger, voice, topics):
-        self.runtime, self.messenger, self.voice, self.topics = runtime, messenger, voice, topics
-
-    def elements(self, ctx):
-        """The part's card elements under the 诊断 report, from the deployment as it is now."""
-        found = facts(ctx.state_dir, self.topics.apps, self.runtime)
-        return about_elements(found, heading=True, url=web_url(ABOUT))

@@ -1,5 +1,6 @@
-"""网页设置页的设备和代答两页 (docs/web.md; data contract v15): what app/web/web_settings.py pushes and changes for the
-设置 card's 设备 tab (app/nodes/node_panel.py) and the bot menu's 代答 card (app/proxy/proxy_panel.py), through those panels' own code.
+"""网页设置页的设备和代答两页 (docs/web.md; data contract v15): what app/web/web_settings.py pushes and changes for 设备 (the
+nodes the hub's gateway serves, app/nodes/nodes.py, and devices.json) and for the bot menu's 代答 card (app/proxy/proxy_panel.py),
+through that card's own code.
 
 - 设备 (shown when devices or nodes are active; data contract v46 ``rows``): devices.json and the node registry joined
   by alias into one row a machine (``device_rows``: name, 用途, 可写 / 只读, its ssh and whether the last look reached it
@@ -9,9 +10,9 @@
   体检's state in <state>/web/device-checks.json (``CHECKS``). The older keys stay for an older page: each node's state as a word the
   page colours (``dot``: ok, tight, down, never; the card's emoji is not a glyph every font has) and its line without the name; the
   joins the page started (``joins``). 添加 is by ssh only: the
-  paste way's command carries a one-time join token, which would land in the page's database, so it stays on the card. The ssh
-  runs in a thread of its own (up to app/nodes/node_panel.py SSH_SECONDS), never in the inbox's: its outcome is written to <state>/web/
-  node-joins.json, whose mtime makes the settings item due (``JOINS``). 移除 is the card's (nodes.revoke, the gateway's revoke_now),
+  paste way's command carries a one-time join token, which would land in the page's database. The ssh
+  runs in a thread of its own (up to SSH_SECONDS), never in the inbox's: its outcome is written to <state>/web/
+  node-joins.json, whose mtime makes the settings item due (``JOINS``). 移除 revokes the node (nodes.revoke, the gateway's revoke_now),
   confirmed on the page first; the hub's own node is never removed. 刷新 changes nothing: it only makes the item due now.
 - 代答 (a deployment with a sender, app/proxy/proxy_send.py ``available``): on or off, the web login's state, what keeps the sender from sending,
   the model rows (cards/proxy_panel.py ``model_rows``, the page may change them as the card's ``pick``), and the whitelist, each contact's
@@ -21,11 +22,13 @@
 from __future__ import annotations
 
 import json
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 from covey.core.state import Unreadable, read_object, update_json, write_json
+from covey.core.text import cut
 
 JOINS = "node-joins.json"  # <state>/web/: {alias: {state: joining|failed|done, at, message}}.
 JOIN_KEPT = 1800  # A join that ended is shown this long.
@@ -33,6 +36,46 @@ CHECKS = "device-checks.json"  # <state>/web/: {alias: {state: checking|failed|d
 CHECK_STUCK = 300  # A 体检 still "checking" after this long (the Bridge restarted under it) is shown as not finished.
 NOTE_MAX, TITLE_MAX, SSH_MAX = 60, 40, 200  # core/devices.py NOTE_MAX; the page's boxes (core/web_sync.py checks the same).
 DOTS = {"🟢": "ok", "🟠": "tight", "🔴": "down", "⚪": "never"}
+SSH_SECONDS = 90  # The most an ssh join (``ssh_join``) runs.
+
+
+def node_facts(state_dir, now=None) -> list:
+    """The nodes and their state now, the hub's own node first, then the others by name: {alias, title, line, grey, local,
+    gauges} each (``line`` and ``grey`` as cards/node_cards.py machine_lines says them; ``gauges`` the newest sample's numbers,
+    core/nodes.py ``gauges``, for the page's charts)."""
+    from covey.cards.node_cards import machine_lines
+    from covey.core import nodes
+    now = time.time() if now is None else now
+    rows = []
+    active = nodes.active(state_dir)
+    for alias in sorted(active, key=lambda a: (a != nodes.LOCAL, a)):
+        entry = active[alias]
+        link, latest = nodes.read_link(state_dir, alias), nodes.read_latest(state_dir, alias)
+        title = '本机' if alias == nodes.LOCAL else (entry.get('title') or alias)
+        if alias != nodes.LOCAL and title != alias:
+            title = f'{title}（{alias}）'
+        line, grey = machine_lines(title, link, latest, online=nodes.online(link, now), now=now)
+        rows.append({'alias': alias, 'title': title, 'line': line, 'grey': grey, 'local': alias == nodes.LOCAL,
+                     'gauges': nodes.gauges(latest)})
+    return rows
+
+
+def ssh_join(log, alias, args, command) -> str:
+    """The node's install line (app/nodes/node_gateway.py paste_command) run on the device over ssh with ``args`` (core/devices.py
+    ``ssh_words``: split as a shell would, passed as arguments, never through a shell); what happened, in one line."""
+    try:
+        out = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', *args, command],
+                             capture_output=True, text=True, timeout=SSH_SECONDS, stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return f'⚠️ 经 ssh 安装 {alias} 超时。'
+    except OSError as exc:
+        return f'⚠️ 没能运行 ssh：{type(exc).__name__}'
+    tail = (out.stdout.strip().splitlines() or [''])[-1]
+    log(f'node ssh join alias={alias} rc={out.returncode}')
+    if out.returncode == 0 and '"ok": true' in tail:
+        return f'✓ {alias} 已装好节点并连上 Hub，之后不再经 ssh。'
+    reason = cut((out.stderr.strip().splitlines() or [tail or f'退出码 {out.returncode}'])[-1], 200)
+    return f'⚠️ 经 ssh 安装 {alias} 没成功：{reason}'
 
 
 def joins_path(state_dir) -> Path:
@@ -57,7 +100,7 @@ def write_join(state_dir, alias, **row) -> None:
 
 
 def node_row(row) -> dict:
-    """A row of app/nodes/node_panel.py ``facts`` as the page draws it: the dot's word and the line without its emoji and name."""
+    """A row of ``node_facts`` as the page draws it: the dot's word and the line without its emoji and name."""
     line = str(row.get("line") or "")
     emoji, _, rest = line.partition(" ")
     title = str(row.get("title") or "")
@@ -149,7 +192,6 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
     """(the 设备 page's rows, why devices.json cannot be read or ''): the hub's own node first, then every machine of devices.json
     (its ssh entries and the watched ones) and of the node registry, joined by alias, by alias. A row: {alias, title, note, access,
     listed, ssh, runs, link, node, check, checking, local}; ``node`` is {dot, line, grey, now, trend} (``monitor``)."""
-    from covey.app.nodes.node_panel import facts
     from covey.core import devices, nodes
     now = time.time() if now is None else now
     try:
@@ -159,7 +201,7 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
         error = ""
     except devices.DeviceConfigError as exc:
         listed, error = {}, " ".join(str(exc).split())[:300]
-    watched = {row["alias"]: row for row in facts(state_dir, "", now)["rows"]}
+    watched = {row["alias"]: row for row in node_facts(state_dir, now)}
     checks = read_checks(state_dir, now)
     rows = []
     for alias in sorted(set(listed) | set(watched), key=lambda a: (a != nodes.LOCAL, a)):
@@ -183,14 +225,13 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
     return rows, error
 
 
-def nodes_tab(state_dir, panel, now=None) -> dict:
-    """设备: the nodes as the card's tab reads them, and the joins the page started (``items``, ``joins``: an older page's); v46 the rows
+def nodes_tab(state_dir, gateway, now=None) -> dict:
+    """设备: the nodes (``node_facts``) and the joins the page started (``items``, ``joins``: an older page's); v46 the rows
     of devices.json and the nodes joined by alias (``rows``), the devices being added (``adding``), whether a device may be added
-    here (``can_add_device``: devices on) and a node (``can_add``: the hub listens)."""
-    from covey.app.nodes.node_panel import facts
+    here (``can_add_device``: devices on) and a node (``can_add``: the hub's ``gateway`` listens)."""
     from covey.core import devices
     now = time.time() if now is None else now
-    rows = facts(state_dir, "", now)["rows"]
+    rows = node_facts(state_dir, now)
     known = {r["alias"] for r in rows}
     joins = [{"alias": alias, "state": row.get("state"), "message": row.get("message") or ""}
              for alias, row in sorted(read_joins(state_dir).items()) if not (row.get("state") == "done" and alias in known)]
@@ -210,7 +251,7 @@ def nodes_tab(state_dir, panel, now=None) -> dict:
     # ``items``, ``joins``: an older page's (before v46, old contract R4); retire when every page in use says ``contract`` 46 or newer
     # (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告).
     return {"summary": " · ".join(parts), "items": [node_row(r) for r in rows], "joins": joins,
-            "can_add": getattr(getattr(panel, "gateway", None), "tls", None) is not None,
+            "can_add": getattr(gateway, "tls", None) is not None,
             "rows": merged, "adding": adding, "can_add_device": devices.enabled(), **({"error": error} if error else {})}
 
 
@@ -359,9 +400,9 @@ def device_set(ctx, payload) -> str:
     return f"已改 {alias}：" + "、".join(words)
 
 
-def device_remove(ctx, panel, payload) -> str:
-    """移除: the device out of devices.json (its records under ``devices/<别名>/`` kept) and a node of the same alias revoked (the
-    card's own revoke, told at once when it is connected). The receipt."""
+def device_remove(ctx, gateway, payload) -> str:
+    """移除: the device out of devices.json (its records under ``devices/<别名>/`` kept) and a node of the same alias revoked (the hub's
+    ``gateway`` tells it at once when it is connected). The receipt."""
     from covey.core import devices, nodes
     alias = _wanted(payload.get("alias"))
     removed = False
@@ -377,8 +418,8 @@ def device_remove(ctx, panel, payload) -> str:
     except devices.Unwritable as exc:
         raise ValueError(" ".join(str(exc).split())[:300]) from None
     revoked = alias != nodes.LOCAL and alias in nodes.active(ctx.state_dir) and nodes.revoke(ctx.state_dir, alias)
-    if revoked and panel is not None:
-        panel.gateway.revoke_now(alias)
+    if revoked and gateway is not None:
+        gateway.revoke_now(alias)
     if not removed and not revoked:
         raise ValueError(f"{alias} 已经不在了")
     words = (["已从设备名单去掉"] if removed else []) + (["撤销了它的监控节点"] if revoked else [])
@@ -415,46 +456,44 @@ def device_check(ctx, payload, start=None) -> str:
     return f"正在检测 {alias} 的 SSH 连接，结果将显示在设备页"
 
 
-def node_add(ctx, panel, payload, start=None) -> str:
-    """添加 by ssh: checked as the card checks it, the join opened, the ssh run off this thread; the receipt says it started."""
+def node_add(ctx, gateway, payload, log, start=None) -> str:
+    """添加 by ssh through the hub's ``gateway``: the address checked (core/devices.py ``ssh_words``), the join opened, the ssh run off
+    this thread (``ssh_join``, its lines to ``log``); the receipt says it started."""
     from covey.app.nodes.node_gateway import paste_command
-    from covey.app.nodes.node_panel import ssh_args
-    from covey.core import nodes
-    gateway = panel.gateway
+    from covey.core import devices, nodes
     if gateway.tls is None:
         raise ValueError("监控服务尚未就绪，请稍后再试")
     alias = str(payload.get("name") or "").strip().lower()
     title = str(payload.get("title") or "").strip()[:40]
     typed = str(payload.get("ssh") or "").strip()
     if not typed:
-        raise ValueError("网页端仅支持通过 SSH 添加；其他方式请在飞书设置卡获取命令")
-    args = ssh_args(typed)  # ValueError: said as it is.
+        raise ValueError("只能通过 SSH 添加：请填这台设备的 SSH 地址")
+    args = devices.ssh_words(typed)  # ValueError: said as it is.
     token = nodes.open_join(ctx.state_dir, alias, title or alias, via="ssh")
     command = paste_command(gateway.address, gateway.tls.spki, token)
     write_join(ctx.state_dir, alias, state="joining", message="")
 
     def join():
         try:
-            notice = panel.ssh_join(alias, args, command)
+            notice = ssh_join(log, alias, args, command)
         except Exception:  # noqa: BLE001 - said on the page
             notice = f"⚠️ 经 SSH 安装 {alias} 失败"
         ok = notice.startswith(("✓", "✅"))
         write_join(ctx.state_dir, alias, state="done" if ok else "failed", message=notice.lstrip("✓✅⚠️ ").strip())
 
     (start or (lambda work: threading.Thread(target=work, name=f"web-node-join-{alias}", daemon=True).start()))(join)
-    from covey.app.nodes.node_panel import SSH_SECONDS
     return f"正在经 SSH 登录 {alias} 安装监控节点（最多 {SSH_SECONDS} 秒），结果将显示在设备页"
 
 
-def node_remove(ctx, panel, payload) -> str:
-    """移除, the card's own: the node revoked and told at once when it is connected."""
+def node_remove(ctx, gateway, payload) -> str:
+    """移除: the node revoked and told at once by the hub's ``gateway`` when it is connected."""
     from covey.core import nodes
     alias = str(payload.get("alias") or "")
     if not alias or alias == nodes.LOCAL:
         raise ValueError("本机不能移除")
     if not nodes.revoke(ctx.state_dir, alias):
         raise ValueError(f"{alias} 已经不在了")
-    panel.gateway.revoke_now(alias)
+    gateway.revoke_now(alias)
     return f"已移除 {alias}（监控节点将在连接时自动卸载）"
 
 

@@ -18,7 +18,7 @@ from test_group_chat import MEMBER, GroupFixture, group_event
 from test_butler import ButlerUnifiedCase
 from test_pins import NOW, ON, FakePins
 from support.records import write_topic
-from covey.app.panels import digest, group_menu, pins
+from covey.app.panels import bot_menu, digest, group_menu, pins
 from covey.app.turns import saved_send
 from covey.app.panels.overview import RECORD as OVERVIEW_RECORD
 from covey.cards.overview import DISMISS
@@ -97,9 +97,10 @@ class GroupMenuTests(GroupFixture, UnifiedCase):
         self.assertEqual(len(self.sent()), 1)
         self.assertEqual(self.sent()[0].args[1], 'oc_room')
         card = json.dumps(self.sent()[0].args[2], ensure_ascii=False)
-        self.assertEqual([label for _, label in group_menu.ITEMS if f'"{label}"' in card], ['用量', '看板', '设置'])
+        self.assertEqual([label for _, label in group_menu.ITEMS if f'"{label}"' in card], ['用量', '看板'])
+        self.assertNotIn('"设置"', card)  # 设置 went with the Feishu 设置 card.
         self.messenger.pin.assert_called_once_with(self.ctx.profile, 'om_menu1')
-        with mock.patch.object(group_menu, 'VERSION', 2):
+        with mock.patch.object(group_menu, 'VERSION', group_menu.VERSION + 1):
             menu.tick(self.ctx)
         self.messenger.unpin.assert_called_once_with(self.ctx.profile, 'om_menu1')
         self.assertEqual(len(self.sent()), 2)
@@ -119,8 +120,9 @@ class GroupMenuTests(GroupFixture, UnifiedCase):
         self.click('e2', operator=MEMBER)
         self.click('e3', chat='oc_other')
         self.click('e4', key='nope')
-        self.click('e5', key='bridge_settings')
-        self.assertEqual(self.opened, [('digest_board', 'oc_room'), ('bridge_settings', 'oc_room')])
+        self.click('e5', key='bridge_settings')  # 设置 of a card pinned before it went: where settings are now, in that group.
+        self.assertEqual(self.opened, [('digest_board', 'oc_room')])
+        self.assertEqual(self.app.messenger.send_text.call_args.args[1:3], ('oc_room', bot_menu.SETTINGS_GONE))
         self.assertEqual(self.outcomes(), ['group_menu', 'duplicate', 'not_owner', 'group_menu_ignored',
                                            'group_menu_ignored', 'group_menu'])
 
@@ -308,16 +310,14 @@ class GroupBoardsDigestThreadTests(GroupFixture, UnifiedCase):
         self.assertEqual(room.unhanded[digest.Digest.origin], self.app.group_boards.digests['oc_room'].undismissed)  # 撤销 too.
 
 
-class SettingsCardChatTests(UnifiedCase):
-    """The 设置 card's 新话题 defaults follow the last launch of the chat the card is in."""
+class SettingsRulesChatTests(UnifiedCase):
+    """The 新话题 defaults the web page's 设置 shows follow the last launch of the chat named, the owner's private chat by
+    default."""
 
-    def test_the_card_resolves_with_its_own_chat(self):
-        panel = self.app.butler_panel
-        with mock.patch.object(panel, 'card', return_value={}) as card:
-            panel.tab_card(self.ctx, 'tok', {'view': {'token': 'tok'}, 'tab': 'topic', 'chat_id': 'oc_room'})
-        self.assertEqual(card.call_args.args[3], 'oc_room')
+    def test_the_rules_resolve_with_the_chat_given(self):
+        panel = self.app.butler_env.settings.rules
         seen = []
-        with mock.patch('covey.app.butler.butler_panel.resolve',
+        with mock.patch('covey.app.web.web_rules.resolve',
                         side_effect=lambda topics, state, chat, defaults, **kw: (seen.append(chat), 'no')[1]):
             from covey.core.butler_settings import load
             panel.follows(self.ctx, load(self.ctx.state_dir).topic_defaults, {}, 'oc_room')

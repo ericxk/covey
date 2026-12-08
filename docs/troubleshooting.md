@@ -106,7 +106,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `stale_route` | 卡片对应的 Harness 或话题绑定版本已过期，回复“此卡片已过期，请使用本话题最新的任务卡。” |
 | `retired_harness` | 话题绑定的 Harness 已下架，回复下架提示，不执行，见[已下线的功能与旧配置](legacy.md) |
 | `retired_topic` | 话题已冻结（旧版的前台话题），回复一句提示，什么都不做 |
-| `retired`、`extension_missing` | 按钮类型不在当前接受的列表里（多为旧的设置卡、菜单卡），不处理；功能已移出或扩展没装时在卡下回一句说明 |
+| `retired`、`extension_missing` | 按钮类型不在当前接受的列表里（多为旧的设置卡、菜单卡），不处理；飞书设置卡这类已下线的回一句去网页改；功能已移出或扩展没装时在卡下回一句说明 |
 | `bad_value`、`other_topic` | 按钮的值无法解析，或记录的话题与卡片所在话题不一致，不处理 |
 | `unknown_message` | 卡片所在的消息不在本机器人的话题记录里，也读不到消息详情 |
 | `error` | 处理时抛出异常，看同一时间前后的日志 |
@@ -177,7 +177,7 @@ tail -n 100 "$STATE_DIR/bridge.log"
 | `proxy send tool logged out: the owner was told`（发送器写的，在扩展里） | 发送工具登录失效，私聊提示过一次；`proxy send tool login is back` 是恢复了 |
 | `proxy batch=… failed: …` | 这个批次这一轮没推进，别的照常 |
 | `proxy take-in failed`、`proxy tick failed` | 这一轮没收进新消息 / 轮询出错，下一轮照常 |
-| `card action kind=bridge_proxy_… outcome=…` | 设置卡上的点击 |
+| `card action kind=bridge_proxy_… outcome=…` | 代答卡上的点击 |
 
 批次记录在 `<state>/proxy/batches/`。用户 token 过期（刷新期 7 天）时，`lark-cli --profile <COVEY_PROXY_PROFILE> auth login` 重新授权。
 
@@ -251,7 +251,7 @@ python3 -B scripts/bridge_timing.py --state "$STATE_DIR" --since 19:30   # 可�
 
 ## 健康诊断
 
-出问题先跑 doctor。飞书里也能看它的摘要：菜单「设置」的「诊断」标签（只读，见[使用参考 · 设置卡](reference.md#设置卡)）；同事来求助时，让他在停住的任务卡上点“复制诊断”，把那段摘要发过来，版本、任务编号、最近成功的一步和错误都在里面。
+出问题先跑 doctor。同事来求助时，让他在停住的任务卡上点“复制诊断”，把那段摘要发过来，版本、任务编号、最近成功的一步和错误都在里面。
 
 ```bash
 python3 -B bin/covey_doctor.py

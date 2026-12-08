@@ -1104,7 +1104,7 @@ class WebLaunchTests(LaunchCase):
 
     def test_each_model_says_whether_the_bridge_compacts_a_butlers_session_on_it(self):
         """v62: ``compaction`` as the menu has it (app/launch_models.py: the Harness's capabilities), what the 设置 card's 压缩阈值
-        reads (cards/butler_panel.py compacts)."""
+        reads (cards/settings_rows.py compacts)."""
         from covey.app.launch_models import available_models
         from covey.core.menu_choice import harness_of
         choices = available_models(self.app.topics, self.web_ctx)

@@ -444,7 +444,7 @@ def ended_figures(state, record) -> dict:
 
 # How the page carries out each next step (data contract v33): RECOVER is its ``recover`` operation (app/web/web_ops.py: the task card's
 # own click), SWITCH its own 换配置 (the ``switch`` operation over the topic's ``config``; a project's lead's too since v36), FEISHU
-# what only Feishu does (换个模型 of the butler, whose model is on the 设置 card).
+# what the page does not offer on the turn (换个模型 of the butler: its model is the settings', the page's 设置).
 RECOVER, SWITCH, FEISHU = "recover", "switch", "feishu"
 STOP_AUTO_RETRY = "stop_auto_retry"  # 停止自动重试, the ``recover`` action that cancels a pending automatic retry.
 

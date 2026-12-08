@@ -20,9 +20,7 @@ element inside its form. A refusal or error is written on the card and cleared b
   Both writes take their sequence from ``reserve`` under the lock, the result after the busy card.
 
 The card's record is <state>/proxy/panels/<token>.json (``latest.json`` names the newest panel);
-the card is cards/proxy_panel.py. On the bot menu's 设置 card it is the 代答 tab (app/panels/settings_hub.py): the 设置
-card's record holds the tab's view (``path`` finds it by the token), and turning the card to the tab makes that card
-the newest panel; expired there, it keeps its tab row.
+the card is cards/proxy_panel.py.
 """
 from __future__ import annotations
 
@@ -37,8 +35,8 @@ from covey.app.form_cards import replace_form_card, save_record
 from covey.app.launch_models import available_models, run_choice
 from covey.core.menu_choice import (budget_effort, effort_options, explicit, find_choice, harness_of, plain_budget,
                                     tier_pick, tiers)
-from covey.app.menu_panel import OPEN, MenuPanel, hub_top, valid_token
-from covey.cards.settings_hub import PROXY, web_url
+from covey.app.menu_panel import OPEN, MenuPanel, valid_token
+from covey.cards.web_links import settings_url
 from covey.cards.ui import strip_problem_mark
 from covey.cards.proxy_panel import (ADD, ADD_ALL, BUDGET, DISABLE, ENABLE, FIND, HARNESS, KINDS, LOGIN,
                                               MEMBERS, MEMBERS_ADD, MEMBERS_CANCEL, MODEL, PAGE, PAUSE, PROVIDER,
@@ -78,7 +76,7 @@ class ProxyPanel:
         # card shows the first. Changed under the panel's lock; empty again after a restart.
         self.working = {}
         self.menu = MenuPanel(proxy, 'proxy-panel', lambda state_dir: records.proxy_dir(state_dir) / 'panels',
-                              'proxy-panel', tab=PROXY)
+                              'proxy-panel')
 
     def folder(self, ctx):
         return self.menu.directory(ctx)
@@ -121,26 +119,6 @@ class ProxyPanel:
                                 lambda token, record: self.card(ctx, token, record['view']),
                                 lambda token, record: folded_card(), shown=functools.partial(self.opened, ctx))
 
-    # The 设置 card's 代答 tab (app/panels/settings_hub.py): its first view, its record's fields, its card; once shown it
-    # is the newest panel, as one opened.
-    @staticmethod
-    def tab_view(token):
-        return {'revision': 1, 'hub': True}
-
-    @staticmethod
-    def tab_fields(ctx):
-        return {}
-
-    def tab_card(self, ctx, token, record):
-        return self.card(ctx, token, record['view'])
-
-    def tab_shown(self, ctx, token):
-        self.opened(ctx, token)
-
-    def refuse(self, ctx, path, event):
-        """OWNER_ONLY on the card ``event`` clicked; whether it was a 代答 card's."""
-        return self.menu.refuse(ctx, path, event, OWNER_ONLY, lambda view, record: self.card(ctx, path.stem, view))
-
     # Drawing ---------------------------------------------------------------------------------
 
     def current(self, settings, choices):
@@ -162,8 +140,7 @@ class ProxyPanel:
         return proxy_panel_card(token, view, settings=settings, contacts=records.read_contacts(ctx.state_dir),
                                 batches=records.read_batches(ctx.state_dir), choices=choices,
                                 current=self.current(settings, choices), busy=(self.working.get(token) or [''])[0],
-                                top=hub_top(PROXY, token, view), recent=records.recent(ctx.state_dir),
-                                web=web_url(PROXY))
+                                recent=records.recent(ctx.state_dir), web=settings_url('proxy'))
 
     def publish(self, ctx, path, record, view):
         """The whole card drawn for ``view``, saved with it; False when CardKit did not confirm (the
@@ -223,7 +200,7 @@ class ProxyPanel:
                 return 'owner_only'
             if self.latest(ctx) != token:
                 replace_form_card(ctx, path, record, {**record, 'status': EXPIRED},
-                                  expired_card(hub_top(PROXY, token, view)), self.proxy.messenger, 'proxy-panel')
+                                  expired_card(), self.proxy.messenger, 'proxy-panel')
                 return 'proxy_expired'
             kind = value['kind']
             old = revision != view['revision']

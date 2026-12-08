@@ -84,8 +84,8 @@ def harnesses(apps, runtime) -> tuple[list, list]:
 
 def butler_state(apps, harness=HARNESS) -> str:
     """'' when the owner's top-level messages go to the butler now, else why not (cards/welcome.py BUTLER_WORDS);
-    ``apps``: the Bridge's Harness apps by name; ``harness``: the butler's (app/butler_harness.py name_of: the 设置 card's
-    choice, else Claude Code while it can run it, else the first enabled Harness that can). The 设置 card's 能做什么 says the
+    ``apps``: the Bridge's Harness apps by name; ``harness``: the butler's (app/butler_harness.py name_of: the settings'
+    choice, else Claude Code while it can run it, else the first enabled Harness that can). The web page's 能做什么 says the
     same (app/panels/about_panel.py)."""
     if not contract.available():
         return cards.OFF

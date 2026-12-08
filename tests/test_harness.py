@@ -49,12 +49,9 @@ from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.sessions import ClaudeSessionStore
 from covey.backends.codex.bridge import CODEX_SPEC
 from covey.app.card_actions import GROUP_KINDS  # The retired 群聊 card's kinds: a click only gets one sentence (T987).
-from covey.cards.butler_panel import KINDS as BUTLER_PANEL_KINDS
-from covey.cards.node_panel import KINDS as NODE_PANEL_KINDS
-from covey.cards.memory_panel import KINDS as MEMORY_PANEL_KINDS
+from covey.cards.answer_card import MEMORY_ACCEPT_KIND
 from covey.cards.digest import MEMORY_KIND, WORKTREE_KIND
 from covey.cards.project_proposal import KINDS as TIDY_KINDS
-from covey.cards.settings_hub import KINDS as SETTINGS_KINDS
 from covey.cards.overview import DISMISS as OVERVIEW_DISMISS, UNDO as OVERVIEW_UNDO
 from covey.cards.board import KINDS as BOARD_KINDS
 from covey.cards.app_setup import SKIP as APP_SETUP_SKIP, START as APP_SETUP_START
@@ -751,10 +748,9 @@ class RetiredHarnessTests(unittest.TestCase):
 
     def test_every_old_card_click_gets_the_notice_and_reaches_no_handler(self):
         remember_topic_message(self.state, self.topic.topic_id, 'chat', 'om_card')
-        # The 代答设置, 重新发送, 群管理, 管家 and 设置 cards' kinds (按建议回复 too) are not on task cards: they
-        # never route to a topic (tests/test_proxy_panel.py, test_group_chat.py,
-        # test_butler_panel.py).
-        private = PROXY_PANEL_KINDS | set(GROUP_KINDS) | BUTLER_PANEL_KINDS | SETTINGS_KINDS | {PROXY_RESEND, PROXY_SUGGEST}
+        # The 代答设置, 重新发送 and 群管理 cards' kinds (按建议回复 too) are not on task cards: they
+        # never route to a topic (tests/test_proxy_panel.py, test_group_chat.py).
+        private = PROXY_PANEL_KINDS | set(GROUP_KINDS) | {PROXY_RESEND, PROXY_SUGGEST}
         private |= set(extensions.card_kinds())  # An enabled extension's cards (tests/test_extension_cards.py).
         private |= {OVERVIEW_DISMISS, OVERVIEW_UNDO}  # 手上的事's 这些都不用回答了 and its 撤销 (tests/test_pins.py).
         private |= BOARD_KINDS  # The 看板's 刷新 and 记为看过 (tests/test_digest.py).
@@ -764,8 +760,7 @@ class RetiredHarnessTests(unittest.TestCase):
         private |= WEB_LOGIN_KINDS  # 网页登录确认 (tests/test_web_login.py).
         private |= {WELCOME_KIND}  # 发这句 on the welcome card (tests/test_welcome.py).
         private |= {GROUP_MENU_KIND}  # A personal group's menu card (tests/test_personal_spaces.py).
-        private |= NODE_PANEL_KINDS  # The 设置 card's 设备 tab (tests/test_nodes.py).
-        private |= MEMORY_PANEL_KINDS  # The 设置 card's 记忆 tab (tests/test_memory_panel.py).
+        private |= {MEMORY_ACCEPT_KIND}  # 采纳 under an answer card's line (tests/test_settings_retired.py).
         private |= set(TIDY_KINDS)  # 整理专项's cards, the private chat's or a topic card's 移出 (tests/test_project_tidy.py).
         private |= {OWNER_SEND, OWNER_SEND_DROP, OWNER_SEND_PICK,
                     OWNER_SEND_ASK}  # The 代发草稿 card (tests/test_owner_send.py, test_ask_first.py).

@@ -391,21 +391,6 @@ class RetiredWorkspaceManagerTests(UnifiedCase):
         (self.ctx.state_dir / 'repos.json').write_text('{broken')
         self.assertEqual(workspace_manager.repo_entries(self.ctx.state_dir, home), ([], True))  # Unreadable: none, never the old list.
 
-    def test_the_tab_is_read_only_and_names_the_web_page_or_the_repositories(self):
-        record = {'view': {'token': 'a' * 24, 'revision': 1, 'hub': True}, 'tab': 'repos'}
-        ctx = SimpleNamespace(state_dir=self.ctx.state_dir, default_workdir=self.work, profile=self.ctx.profile)
-        card = self.manager.tab_card(ctx, 'a' * 24, record)
-        text = json.dumps(card, ensure_ascii=False)
-        for part in ('主目录', '**docs**', '可写', '未开启网页工作台'):
-            self.assertIn(part, text)
-        self.assertEqual([e for e in walk(card['body']['elements']) if e.get('tag') in ('button', 'input', 'form')
-                          and 'bridge_settings_tab' not in json.dumps(e)], [])  # Only the tab row's buttons.
-        with mock.patch('covey.core.web_sync.page_url', return_value='https://web.example'):
-            text = json.dumps(self.manager.tab_card(ctx, 'a' * 24, record), ensure_ascii=False)
-        self.assertIn('(https://web.example/settings/workspace)', text)
-        self.assertNotIn('**docs**', text)
-
-
 class WorkspaceCliTests(unittest.TestCase):
     def test_remove_and_prune(self):
         with tempfile.TemporaryDirectory() as tmp:

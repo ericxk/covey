@@ -95,7 +95,7 @@ def catalog(env, ctx, chat) -> dict:
     for key, entry in ranked.items():
         harness = harness_of(key, entry)
         names, providers, _ = tiers(ranked, harness)
-        # The budgets by name, as the 设置 card lists them (T615): no 推荐 or 模型原生默认, which do not say what they run;
+        # The budgets by name, as the settings' rows list them: no 推荐 or 模型原生默认, which do not say what they run;
         # the preselected and default ones are replaced by the level they name. 开始任务's check (model_choice) still
         # takes the card's whole list, a superset.
         options = plain_budgets(entry)
@@ -108,8 +108,8 @@ def catalog(env, ctx, chat) -> dict:
                        "start_budget": start,
                        # v36: a project's lead can run on it (its Harness takes the Bridge's tools, app/project/lead_harness.py).
                        "bridge_tools": bool(entry.get("bridge_tools")),
-                       # v62: the Bridge compacts a butler's session on it (app/launch_models.py ``compaction``), as the 设置 card
-                       # reads it for its 压缩阈值 row (cards/butler_panel.py compacts).
+                       # v62: the Bridge compacts a butler's session on it (app/launch_models.py ``compaction``), as the settings
+                       # read it for their 压缩阈值 row (cards/settings_rows.py compacts).
                        "compaction": bool(entry.get("compaction")),
                        "work_modes": list(entry.get("work_modes") or ()),
                        # The card's words for each mode (core/defaults.py WORK_MODES: name（what it does）).

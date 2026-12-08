@@ -215,7 +215,7 @@ def review_view(state_dir, log=lambda _: None) -> dict:
     every one waiting is the 工作空间's (常用路径建议, AGENTS.md 建议: app/web/web_memory.py WORKSPACE_TYPES), ``url`` is the 工作空间's
     instead, at those (B1, ?at=suggest). {} with none waiting, or when the memory cannot be read (the digest goes out without the line)."""
     from covey.app.web import web_memory
-    from covey.cards.memory_panel import workspace_url
+    from covey.cards.web_links import workspace_url
 
     if not web_memory.enabled():
         return {}  # COVEY_MEMORY=0: the digest is as it was without the memory.

@@ -25,7 +25,7 @@ def slash(env):
 
 class ManifestTest(unittest.TestCase):
     def test_the_app_always_needs_the_item(self):
-        board = ["weekly_usage", "digest_board", "bridge_settings"]
+        board = ["weekly_usage", "digest_board"]
         with mock.patch.object(manifest, "proxy_sender", return_value=False):
             for reader, expected in ((slash, ["project_talk_picker"]), (menu, board)):
                 for env in ({}, {"COVEY_BOARD": "0"}):

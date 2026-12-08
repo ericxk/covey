@@ -2,7 +2,7 @@
 memory; for a disk who wrote the most, how fast it grew and its biggest places) and the same card redrawn in place
 once it clears (… 已恢复 · 持续 25 分钟); ``alert_text`` is the Markdown sent when Feishu refuses the card. Times are the machine's local time, as on every card.
 
-``machine_lines`` says one node's state in a line or two, for the 设备 tab (app/nodes/node_panel.py) and the butler.
+``machine_lines`` says one node's state in a line or two, for the web page's 设备 (app/web/web_panels.py node_facts) and the butler.
 """
 from __future__ import annotations
 

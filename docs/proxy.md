@@ -26,7 +26,7 @@
 | 设置与查找 | `commands` | `app/proxy/proxy_commands.py` | 开启、关闭、换模型、查找联系人、读群成员、加删白名单 |
 | 发送 | `web` | `app/proxy/proxy_send.py` | 经发送器以用户身份发送、读回、`owner_replied` |
 | 登录 | `web_login` | 发送器所在扩展的登录模块 | 发送工具的扫码登录、定时查登录、失效提醒、恢复后重发 |
-| 设置卡 | `panel` | `app/proxy/proxy_panel.py`、`cards/proxy_panel.py` | 设置卡的「代答」页 |
+| 代答卡 | `panel` | `app/proxy/proxy_panel.py`、`cards/proxy_panel.py` | 机器人菜单的「代答」卡 |
 | 重新发送卡 | `resend` | `app/proxy/proxy_resend.py`、`cards/proxy_resend.py` | 没发出的回复，用户点了再发 |
 | 记录 | | `core/proxy.py` | `<state>/proxy/` 的读写、状态表、提示词、标记；只用标准库，不调飞书 |
 
@@ -34,7 +34,7 @@
 
 ## 两把锁
 
-- **`Proxy.lock`**（`core/proxy.py` 的 `LOCK`）：联系人和批次的读改写。锁内只读写记录，不发网络请求（规则 1）。设置卡、重新发送卡的点击和后台线程都经它改记录。
+- **`Proxy.lock`**（`core/proxy.py` 的 `LOCK`）：联系人和批次的读改写。锁内只读写记录，不发网络请求（规则 1）。代答卡、重新发送卡的点击和后台线程都经它改记录。
 - **`Proxy.web_lock`**：同一时刻只跑一次发送工具（发送或登录）。拿不到时这一轮不发，下一轮再试。`check_login`、维护删浏览器缓存也只在拿得到时做。
 
 顺序固定：`Proxy.send` 先不等待地拿 `web_lock`，再短暂进 `Proxy.lock` 复查闸门、把批次转 `sending`，出锁后仍持 `web_lock` 发送。`ProxySend`、`ProxyLogin` 不碰 `Proxy.lock`（`tests/test_structure.py` 检查）。
@@ -83,8 +83,8 @@ IM 事件只有机器人身份，看不到用户的会话，所以 `ProxyIntake.
 `ProxyTopics`。联系人的话题像分叉一样在 `topic.json` 绑定 Harness、模型、工作区并 `workspace_locked`，另记 `proxy`（contact、chat_id、root_id），所以不出启动卡。
 
 - **开和找**（`ensure_topic`）：移出又加回的联系人沿用原来的话题和会话（`earlier_root` 按 `topic.json` 找）；从没有话题的才发起始卡，幂等键带这次加入的 `added_at`（`feishu/transport.py` 永久记着用过的键）。
-- **路由**（`topic_context`）：批次的任务按话题自己绑定的 Harness 找 app，和话题里的普通消息一样。设置卡上换 Harness 只影响新话题。
-- **换模型**（`sync_topics`，每轮 `tick` 跑）：设置卡改了模型时记 `settings.model_changed_at`；联系人的 `model_synced_at` 早于它、话题没有 `submitted`/`sending` 批次时，用 `app/binding.py` 的 `switch_topic` 换绑定，话题里提示一句。用户在话题里单独换的不会被改回，直到卡上再改。
+- **路由**（`topic_context`）：批次的任务按话题自己绑定的 Harness 找 app，和话题里的普通消息一样。代答卡上换 Harness 只影响新话题。
+- **换模型**（`sync_topics`，每轮 `tick` 跑）：代答卡改了模型时记 `settings.model_changed_at`；联系人的 `model_synced_at` 早于它、话题没有 `submitted`/`sending` 批次时，用 `app/binding.py` 的 `switch_topic` 换绑定，话题里提示一句。用户在话题里单独换的不会被改回，直到卡上再改。
 - **不等用户**：`app/turns/runs.py` 的 `_leave_checkpoint_question` 清掉代答话题检查点里的提问；Claude、Codex 的原生提问由 `app/questions/native_questions.py` 的 `refused_in_proxy_topic` 以 `NO_QUESTION` 拒绝，模型接着写回复。`HarnessSpec.refuses_questions` 为 False 的 Harness（扩展的 Harness）的提问不拒（会取消整个运行）。
 - **用户的一轮**：用户在代答话题里说话、而联系人有 `submitted` 或 `held` 批次时，`app/turns/runs.py` 的 `_turn_message` 附上 `owner_turn_note`：这一轮的回复会发给对方，不要发就以 `SKIP_MARK` 开头。
 - **规则**：代答话题的轮次用 `app/prompts.py` 的 `proxy_constraints` 代替普通话题的规则（不用 Markdown 排版、不写检查点和话题要点，只读查询，不发飞书消息），不附检查点说明（`Runs._checkpoint_note`），续接的会话也不再追加普通话题的提醒；新会话的“最近的对话”里，之前每批的提示词只留消息（`core/proxy.py` 的 `brief_history`），规则只在这一批里出现一次。
@@ -131,23 +131,23 @@ IM 事件只有机器人身份，看不到用户的会话，所以 `ProxyIntake.
 
 ## 发送器
 
-代答以用户身份发消息要有一个发送器：扩展钩子 `proxy_sender`（`core/extensions.py`）提供的模块，有 `Sender`（`web_send`、`run_tool`、`problems`）、`ProxyLogin`（登录检查、失效提醒、恢复后重发、缓存清理）、`tool_dir()` 和 `send_problem(settings)`。核心的 `app/proxy/proxy_send.py` 只管读用户的聊天（读回、`owner_replied`）和把发送交给发送器；没有发送器（没有启用提供它的扩展）时不起代答的两个后台线程、机器人菜单没有「代答」、设置卡没有「代答」标签。
+代答以用户身份发消息要有一个发送器：扩展钩子 `proxy_sender`（`core/extensions.py`）提供的模块，有 `Sender`（`web_send`、`run_tool`、`problems`）、`ProxyLogin`（登录检查、失效提醒、恢复后重发、缓存清理）、`tool_dir()` 和 `send_problem(settings)`。核心的 `app/proxy/proxy_send.py` 只管读用户的聊天（读回、`owner_replied`）和把发送交给发送器；没有发送器（没有启用提供它的扩展）时不起代答的两个后台线程、机器人菜单没有「代答」。
 
 公司部署的发送器，安装、运行、环境、幂等键和登录的说明在扩展自己的 README。
 
-## 设置卡
+## 代答卡
 
-代答设置是机器人菜单单独的一项「代答」（事件键 `proxy_settings`，`ProxyPanel.open`，再点收起 `fold`；`core/app_manifest.py` 只在启用的扩展有 `proxy_sender` hook 时要求这一项）。设置卡里记录还停在「代答」标签的旧卡，仍由 `app/panels/settings_hub.py` 经 `tab_card` 画。画卡在 `cards/proxy_panel.py`：状态行、开关与登录、最近、白名单、添加，最后是模型行；网页登录有效与否取自发送器登录状态 `web_login.login_seen`（开着代答时才轮询，`ProxyPanel.card` 算成 `login_ok`），没确认过按失效画“去登录”。
+代答设置是机器人菜单单独的一项「代答」（事件键 `proxy_settings`，`ProxyPanel.open`，再点收起 `fold`；`core/app_manifest.py` 只在启用的扩展有 `proxy_sender` hook 时要求这一项）。画卡在 `cards/proxy_panel.py`：状态行、开关与登录、最近、白名单、添加，最后是模型行；网页登录有效与否取自发送器登录状态 `web_login.login_seen`（开着代答时才轮询，`ProxyPanel.card` 算成 `login_ok`），没确认过按失效画“去登录”。
 
 - **最近**（`core/proxy.py` 的 `recent`，`cards/proxy_panel.py` 的 `recent_part`）：只列 24 小时内（`RECENT_HOURS`）这三类批次，新的在前，至多 5 条（`RECENT_ROWS`）：拟好没发（`held` 且有 `reply`：建议回复、发送没成、发前检查拦下的、等每小时限额的）、发送结果待核（`uncertain`）、你自己回了（因 `OWNER_REPLIED` 转 `skipped`）。每条一行：联系人名（已移出的写“已移出的联系人”）、类别标签、时间（今天只写时刻）。一条都没有时没有这一节。每次画卡读一遍批次目录（有缓存）。
 
-- **记录**：独立发的卡记在 `<state>/proxy/panels/<token>.json`，从设置卡打开时记在设置卡的记录里（`app/menu_panel.py`）；`latest.json` 指向最新的一张，只有它能操作，点旧卡整卡换成过期提示。
+- **记录**：独立发的卡记在 `<state>/proxy/panels/<token>.json`（`app/menu_panel.py`）；`latest.json` 指向最新的一张，只有它能操作，点旧卡整卡换成过期提示。
 - **点击**：控件的值带 `bridge_proxy_*` kind（都在 `ACTIONS`，不是 `bot_only`）、token 和画出时的 revision。`app/clicks/card_routing.py` 按 `PANELS` 表交给 `ProxyPanel`（`claim`、`click`），不经话题路由，不转发任务进程。点击在本卡的锁内判断，记录改动经 `Proxy` 的方法，然后整卡重画（`replace_form_card`，`reserve` 取 sequence），从不 PUT 表单里的单个组件。非用户本人写在卡上（`OWNER_ONLY`）。
 - **旧 revision 的点击**：每个动作自己判断还适不适用（`act`/`slow` 抛 `Refused`）：查找、刷新、翻页、选模型、登录照做；添加要求查找结果还在；暂停、恢复、删除要求条目还在、状态没变；确认只能点一次。不适用时卡上写 `STALE`。视图是一次只查一个名字时存的（只有 `found`、没有 `lookup`）的卡，点什么都只在卡下回一句“这张卡已失效，请重新发起。”，不改记录和卡面（`stale_view`）。
 - **慢操作**（开启、查找、读群成员、确认添加）：点击里只记视图和 `working` 里的忙碌提示，立即返回；`after_ack` 的后续里先画忙碌卡，同时做事，再画结果。两次写都从 `reserve` 取 sequence。
 - **查找**（`ProxyCommands.lookup`）：输入框按 `core/proxy.py` 的 `parse_names` 拆成至多 `NAMES`（20）个名字，查人（`contact +search-user`）和查群（`im +chat-search`）并行（`parallel`，至多 `LOOKUPS` 个）。每个名字是唯一匹配、多个候选、没有或出错；“全部添加”只加唯一匹配且不在白名单的。没有文字命令。
 - **群成员**（`ProxyCommands.group_members`）：以用户身份读成员（至多 `MEMBER_PAGES` 页），去掉用户和已在白名单的，作为确认页；超过 `MEMBER_LIMIT`（500）人不给确认。确认后每人一条私聊联系人，带 `source`；同一来源在卡上折成一行，批量操作经 `set_source_paused`、`remove_source`。
-- **选模型**：Harness、供应商、模型、思考预算四行，和启动卡、设置卡另两页一样是设置行（`cards/launch_config.py` 的 `harness_setting`、`tier_rows`，不给空选项；不用下拉框）：行在客户端展开，点一项整卡重画。点 Harness 或供应商换到它的第一个模型、用那个模型的默认预算，模型已在其中就不变；点和现在一样的一项只重画，写“没有变”。点击经 `ProxyPanel.pick`，保存经 `set_model`（改了才记 `model_changed_at`，`sync_topics` 据此换已有话题）。旧卡的两个下拉框（`bridge_proxy_model`、`bridge_proxy_budget`，选项在事件的 `option` 里）照旧生效（`choose`）。
+- **选模型**：Harness、供应商、模型、思考预算四行，和启动卡一样是设置行（`cards/launch_config.py` 的 `harness_setting`、`tier_rows`，不给空选项；不用下拉框）：行在客户端展开，点一项整卡重画。点 Harness 或供应商换到它的第一个模型、用那个模型的默认预算，模型已在其中就不变；点和现在一样的一项只重画，写“没有变”。点击经 `ProxyPanel.pick`，保存经 `set_model`（改了才记 `model_changed_at`，`sync_topics` 据此换已有话题）。旧卡的两个下拉框（`bridge_proxy_model`、`bridge_proxy_budget`，选项在事件的 `option` 里）照旧生效（`choose`）。
 - **版面**：白名单按节点预算分页（`PAGE_NODES`），超过 `FOLD_ROWS` 行收进折叠面板；候选先放唯一匹配，每个多候选的名字给 `FIRST_CHOICES` 个；放不下时模型行少列几个模型（`MODEL_ROWS`，当前的总在）。
 - **回调响应里带卡**：做不到。卡片回调由 lark-cli 的事件总线进程持有长连接并自己回响应，Bridge 只读它的标准输出，没有回写通道。
 
@@ -196,7 +196,7 @@ IM 事件只有机器人身份，看不到用户的会话，所以 `ProxyIntake.
 | `settings.json` | 开关、代答群、用户 profile 和用户 ID、新话题的 Harness/模型/预算、`model_changed_at`、`owner_quiet_minutes`（用户在聊时等多久，默认 15） |
 | `contacts/<sha>.json` | 一个白名单会话：`kind`、`target`、`chat_id`、`paused`、`since`、`seen`、话题、`source`、`added_at` |
 | `batches/<id>.json` | 一个批次（见「批次」） |
-| `panels/`、`resend/` | 设置卡、重新发送卡的记录 |
+| `panels/`、`resend/` | 代答卡、重新发送卡的记录 |
 | `style.md` | 用户的说话风格，附在每个批次的提示词后 |
 | `owner-context.md` | 用户在做的事（项目和术语），附在风格说明前，只用来听懂对方；“项目：”一节列的名字，回复里对方没提过就先给用户看；没有这个文件就不附 |
 | `send_login.json` | 已告诉用户的登录失效 |

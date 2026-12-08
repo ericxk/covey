@@ -1,7 +1,7 @@
 """What the launch card and the 换配置 card preselect when they are drawn: pure functions of what the callers read.
 
 launch_selection is app/launch/launch.py build_launch_card's order of preference (the binding, the chat's last launch,
-its latest selection, then what the 设置 card's 新话题 page names, the card's own draft, then what the menu still
+its latest selection, then what the settings' 新话题 defaults name, the card's own draft, then what the menu still
 offers; a budget the 新话题 page names comes before the chat's usual one); switch_selection is
 app/launch/harness_switch.py HarnessSwitch.open's (the topic's binding, the chat's
 usual budgets). The callers read the catalog, the chat's selections, the saved launch and the workspace list,
@@ -71,7 +71,7 @@ def launch_selection(choices, usage, *, model, work_mode, fresh, saved=None, dra
     ``work_mode`` the topic's binding; ``fresh`` whether it is the topic's first binding, the only one
     preferences prefill, with ``saved`` the chat's last launch (launch_defaults; anything but a dict is
     none); ``draft`` a rebuilt card's own choices (its ``device``: the 执行设备 row's alias). ``topic_budget`` (Harness, budget):
-    the 设置卡's 新话题默认 budget (core/butler_settings.py TopicDefaults; its Harness '' for any), ('', '') without one.
+    the settings' 新话题默认 budget (core/butler_settings.py TopicDefaults; its Harness '' for any), ('', '') without one.
     ``topic_model`` (Harness, model): what that page names, '' for 跟上次一样 (the page preselects every new topic): a fresh
     card starts from its model (with a Harness alone, the last launch's model where it is that Harness's, else the
     Harness's default one, ``harness_model``). ``device_harnesses`` (device alias → the Harnesses it declares, devices on

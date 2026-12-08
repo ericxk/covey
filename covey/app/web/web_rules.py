@@ -1,65 +1,43 @@
-"""The 管家 settings card (docs/butler.md 设置卡): the owner changes the butler's settings in the private
-chat. The butler only sends it (the tool ``settings_panel``, TOOLS); it cannot change its settings.
+"""The rules of 配置 on the web page's 设置 (app/web/web_settings.py): what a choice on a row of the butler's settings saves
+(``SettingsRules.changes``), when it takes effect (``takes_effect``) and what the page says once it is saved (``saved_notice``).
+The rows themselves are cards/settings_rows.py's. The settings are read from core/butler_settings.py and written only by its
+``update``, so whatever reads them (the butler, the leads, the launch card, the page) sees what holds now. The butler only reads
+them; the owner changes them on the page.
 
-It is the bot menu's 设置 card's tab 配置 (app/panels/settings_hub.py, cards/settings_hub.py CONFIG), one section a use: 新话题
-(every new topic's preselection), 管家 (the butler's own; its 私聊顶层的消息 row is retired, MODE_KINDS: an older card's
-click says MODE_RETIRED and changes nothing; titled 管家和负责人 with COVEY_PROJECTS=1, a project's lead runs on the same:
-app/project/lead_harness.py; the 专项负责人 section's rows are retired, LEAD_KINDS: an older card's click says LEAD_RETIRED) and 子 Agent; the
-pages 管家, 新话题 and 模型 it took the place of are retired into it. Its 工作区 and 运行方式 rows and the 工作区 tab's 保存用途 are gone
-(app/card_actions.py WORKSPACE_KINDS): an older card's click on one gets MOVED_CARDS's line and changes nothing; the repositories are the 设置 card's
-仓库 tab (app/launch/workspace_manager.py; ``pages``: this panel redraws that tab through it for a record still on it) and the web page's.
-A card on a retired page (其他, 管家, 新话题, 模型, 工作区) still acts: its rows land on 配置 (PAGE_OF). The tool and, unless COVEY_BUTLER=0, the menu key MENU_KEY send that card on 配置; the chat keeps one 设置
-card, a new one recalling the one before (app/panels/bot_menu.py Panels). A click redraws the page of its button (PAGE_OF; the
-record's ``tab`` follows). No topic, no job. The 设置 card's record holds the tab's view (revision, notice); a card
-sent before there was a 设置 card (gen 286) has its own record, <state>/main-thread-panels/<token>.json, and still
-acts. The settings themselves are read from core/butler_settings.py at each draw and written only by
-``update``, so every card shows what holds now. Each click changes one field to the state its value names, then
-the whole card is drawn again (rule 9). Only the owner acts; anyone else's click is refused on the card.
+The Feishu 设置 card that once drew these rows was taken out: settings are changed on the web page's 设置 alone, and a click on an
+older card gets app/card_actions.py SETTINGS_RETIRED.
 """
 from __future__ import annotations
 
 import dataclasses
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Callable, NamedTuple
 
 from covey.app import butler_harness
 from covey.app.launch_models import available_models
 from covey.core.menu_choice import (budget_effort, butler_harnesses, default_entry, entry_of, explicit,
                                     model_provider, models_of, plain_budget, tiers)
-from covey.app.butler.butler_env import reply
 from covey.app.butler.butler_model_choice import resolve
-from covey.app.menu_panel import MenuPanel, hub_top
-from covey.cards.butler_panel import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE,
-                                      BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_OFF, BACKUP_PROVIDER,
-                                      COMPACT, DIGEST_TIMES, EFFORT, HARNESS, KINDS, MODE_KINDS, MODE_RETIRED, MODEL,
-                                      MODEL_FOLLOW, NOTE_LENGTH, PAGE_OF, PROVIDER, QUIET_HOURS,
-                                      REPLY_DOC, RETIRED_KINDS, RETIRED_NOTICE, SUBAGENTS,
-                                      TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
-                                      CLAUDE, follow_text,
-                                      LEAD_KINDS, LEAD_RETIRED, MORE_KINDS,
-                                      PART_OF, SECTION, SECTIONS,
-                                      butler_panel_card)
+from covey.cards.settings_rows import (ASSIST, ASSIST_EFFORT, ASSIST_MODEL, ASSIST_PROVIDER, AUTO_UPGRADE,
+                                       BACKUP_EFFORT, BACKUP_HARNESS, BACKUP_MODEL, BACKUP_OFF, BACKUP_PROVIDER,
+                                       COMPACT, DIGEST_TIMES, EFFORT, HARNESS, MODE_KINDS, MODEL,
+                                       MODEL_FOLLOW, NOTE_LENGTH, PROVIDER, QUIET_HOURS,
+                                       REPLY_DOC, RETIRED_KINDS, SUBAGENTS,
+                                       TOPIC_EFFORT, TOPIC_HARNESS, TOPIC_MODEL, TOPIC_PROVIDER,
+                                       CLAUDE, follow_text, LEAD_KINDS)
 from covey.cards.launch_config import effort_choices
-from covey.cards.settings_hub import BUTLER, BUTLER_PAGES, CONFIG, OTHER, REPOS, RETIRED, TOPIC, WORKSPACE, web_url
-from covey.core import butler, butler_settings, projects, scheduler_failover
+from covey.core import butler, butler_settings, projects
 from covey.core.providers import provider_of
-from covey.core.jobs import job_file, read_job_record
 from covey.core.butler_settings import FallbackChoice, REPLY_DOCS, SUBAGENTS as SUBAGENT_MODES
-from covey.core.state import Unreadable, read_object
+from covey.core.state import read_object
 from covey.core.workspaces import config_path
 
-FOLDER = 'main-thread-panels'
-LOCK = 'main-thread-panel'
-MENU_KEY = 'main_thread_settings'  # The bot menu's event key that opens the 设置 card on this tab.
-OWNER_ONLY = '⚠️ 只有机器人的使用者能改管家的设置。'
-GONE = '⚠️ 这个选项已不可用，卡片已按最新设置重画。'
-UNREADABLE_NOTICE = '⚠️ ' + butler_settings.UNREADABLE + '。'
+BUTLER, TOPIC = 'main', 'topic'  # The scopes of a row (ROW_CHANGES): the butler's own and the leads', a new topic's or bot-wide.
 ASSIST_SCOPE = 'assist'  # The scope of 辅助模型's 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
 BACKUP_SCOPE = 'backup'  # The scope of 备用调度模型's Harness, 供应商, 模型 and 思考预算 rows (ROW_CHANGES).
-# Said on the card once another setting was saved (docs/ui.md 5.2: 保存后用一句灰字回执), by the scope of the row
-# (ROW_CHANGES), else its page.
-SAVED = {BUTLER: '已保存：管家下一轮起照这个来。', TOPIC: '已保存：之后新开的话题照这个来。', WORKSPACE: '已保存。'}
+# Said on the page once a setting was saved (docs/ui.md 5.2: 保存后用一句灰字回执), by the scope of the row (ROW_CHANGES).
+SAVED = {BUTLER: '已保存：管家下一轮起照这个来。', TOPIC: '已保存：之后新开的话题照这个来。'}
+SAVED_NOTE = '已保存。'  # A workspace's 用途 (``notes``), and a row whose scope says nothing more.
 # A row whose change waits for the butler to be idle and starts a new session (app/butler/butler.py write_topic).
 SAVED_NEW_SESSION = '已保存：管家手上这一轮做完后换过去，开一个新会话，最近的对话会带上。'
 # The same two with COVEY_PROJECTS=1: the projects' leads run on the butler's setting (app/project/lead_harness.py follow).
@@ -68,7 +46,7 @@ SAVED_ROLES_SESSION = '已保存：管家和各专项的负责人手上这一轮
 SAVED_OF = {HARNESS: SAVED_NEW_SESSION,
             **dict.fromkeys((ASSIST, ASSIST_PROVIDER, ASSIST_MODEL, ASSIST_EFFORT), '已保存：辅助模型下一次调用起照这个来。')}
 # When a row's change takes effect, in a few words: the grey line under it on the web page's 设置 (app/web/web_settings.py ``row``'s
-# ``when``, T970). The same as its saved notice says (saved_notice), shorter.
+# ``when``). The same as its saved notice says (saved_notice), shorter.
 WHEN_TOPIC = '之后新开的话题生效，已有的话题不变'
 WHEN_BUTLER, WHEN_ROLES = '管家下一轮起生效', '管家和负责人下一轮起生效'
 WHEN_BUTLER_HARNESS, WHEN_ROLES_HARNESS = '管家手上这一轮做完后换，开新会话', '管家和负责人手上这一轮做完后换，各开新会话'
@@ -145,7 +123,7 @@ def pick_provider(rows, choices, option, state_dir):
 
 def pick_model(rows, choices, option, state_dir):
     """模型: any of the Harness's models by name (a card drawn before may list another provider's, or "Default
-    (recommended)": no more, T615), the budget where it offers it too; '' only on 新话题默认. The saved one again
+    (recommended)": no more), the budget where it offers it too; '' only on 新话题默认. The saved one again
     changes nothing."""
     if option == rows.model:
         return {}
@@ -156,7 +134,7 @@ def pick_model(rows, choices, option, state_dir):
 
 
 def pick_effort(rows, choices, option, state_dir):
-    """思考预算: a level by name ('' only on 新话题默认); 推荐 or 模型原生默认 of a card drawn before is no more (T615).
+    """思考预算: a level by name ('' only on 新话题默认); 推荐 or 模型原生默认 of a page drawn before is no more.
     The saved one again changes nothing."""
     if option == rows.effort:
         return {}
@@ -175,7 +153,7 @@ def pick_harness(rows, choices, option, state_dir):
 
 def pick_butler_harness(rows, choices, option, state_dir):
     """The butler's Harness: one that can run it (butler_harnesses); another one takes its first model by name and that model's budget
-    (core/menu_choice.py plain_budget), so the rows say what the butler runs (T615). The first of the butler order
+    (core/menu_choice.py plain_budget), so the rows say what the butler runs. The first of the butler order
     (app/butler_harness.py preferred: Claude Code) is saved as '', the default, with its model's Harness named
     (``model_harness``)."""
     if option == rows.harness:
@@ -216,7 +194,7 @@ def takes_effect(kind):
 
 
 def saved_notice(kind):
-    """What the card says once a row of ``kind`` was saved (SAVED_OF, else its scope's or its page's SAVED); the butler's
+    """What the page says once a row of ``kind`` was saved (SAVED_OF, else its scope's SAVED); the butler's
     rows say the leads follow too with COVEY_PROJECTS=1 (SAVED_ROLES)."""
     if kind == SUBAGENTS:
         return SAVED_SUBAGENTS_ROLES if projects.enabled() else SAVED_SUBAGENTS
@@ -233,7 +211,9 @@ def saved_notice(kind):
     scope = ROW_CHANGES.get(kind, (None,))[0]
     if scope == BUTLER and projects.enabled():
         return SAVED_ROLES_SESSION if kind == HARNESS else SAVED_ROLES
-    return SAVED_OF.get(kind) or SAVED.get(scope) or SAVED.get(PAGE_OF.get(kind), '已保存。')
+    if kind in SAVED_OF:
+        return SAVED_OF[kind]
+    return SAVED.get(scope, SAVED_NOTE)
 
 
 # A settings row's kind -> (its scope, BUTLER the butler's own and the leads', TOPIC a new topic's or bot-wide; what a
@@ -286,51 +266,17 @@ def _native_claude(model):
     return provider is None or not provider.prefix or provider.own_login
 
 
-class ButlerPanel:
+class SettingsRules:
+    """The rules that need the Bridge's Harnesses: what a new topic resolves to now (``follows``, ``fallback``), whether 子 Agent is
+    worth a row (``claude_used``), 辅助模型's row (``assist_row``) and what a choice saves (``changes``)."""
+
     def __init__(self, topics):
-        """``topics`` (app/topics.py Topics) gives the model catalog's apps and the messenger and voice."""
+        """``topics`` (app/topics.py Topics) gives the model catalog's apps and the owner's chat."""
         self.topics = topics
-        # Its buttons act on its pages and, for an older card, on the retired 工作区 and 其他 (and the 仓库 they land on).
-        self.menu = MenuPanel(topics, 'main-thread-panel', FOLDER, LOCK, tab=(*BUTLER_PAGES, REPOS, WORKSPACE, OTHER))
-        # Another panel's tab its buttons are on -> tab_card(ctx, token, record) of that panel (app/panels/settings_hub.py).
-        self.pages = {}
-
-    def path(self, ctx, token):
-        return self.menu.path(ctx, token)
-
-    @staticmethod
-    def matches(value):
-        return value.get('kind') in KINDS
-
-    def claim(self, ctx, event, raw, owner):
-        """The click's outcome when it is a 管家 settings card's, else None (app/unified.py PANELS)."""
-        return self.click(ctx, event, raw, owner) if self.matches(raw) else None
-
-    def card(self, ctx, view, tab=CONFIG, chat=''):
-        """The card of ``view``: on the 设置 card (``hub`` in it) the page ``tab`` (配置, a retired one as it; another
-        panel's: ``pages``), else the card of its own (gen 286). ``chat``: the chat it is in, whose last launch a new topic follows ('' the
-        owner's private chat; a personal group opens its own)."""
-        tab = RETIRED.get(tab, tab)
-        if view.get('hub') and tab in self.pages:
-            return self.pages[tab](ctx, view['token'], {'view': view, 'tab': tab})
-        # The butler's Harness as it runs now when the settings name none (app/butler_harness.py drawn, never saved).
-        settings = butler_harness.drawn(butler_settings.load(ctx.state_dir), self.topics.apps)
-        choices = available_models(self.topics, ctx)
-        page = tab if view.get('hub') and tab in BUTLER_PAGES else None
-        defaults = settings.topic_defaults
-        return butler_panel_card(view['token'], view, settings, choices, workspace_names(ctx.state_dir),
-                                      top=hub_top(page or CONFIG, view['token'], view), page=page,
-                                      follows=self.follows(ctx, defaults, choices, chat),
-                                      fallback=self.fallback(ctx, defaults, choices, chat),
-                                      butler_on=butler.enabled(),
-                                      lead_on=projects.enabled(), assist=self.assist_row(ctx, settings),
-                                      subagents=self.claude_used(ctx, settings, choices, chat),
-                                      web=web_url(CONFIG) if page == CONFIG else '',
-                                      titles={name: app.harness.spec.title for name, app in self.topics.apps.items()})
 
     def claude_used(self, ctx, settings, choices, chat=''):
         """Whether 子 Agent (bot-wide, only native Claude Code models have Sonnet/Haiku subagents:
-        backends/claude/subagents.py) is worth a row on 配置 (T1001): the butler and the leads run on a native
+        backends/claude/subagents.py) is worth a row on 配置: the butler and the leads run on a native
         Claude Code model (``settings`` drawn, app/butler_harness.py), or a new topic does (its own Harness/model
         or, empty, the one it resolves to now). External prefixed providers (whose turns pin subagents to the
         turn's own model rather than Sonnet/Haiku) do not show it. True when the new topic's cannot be told."""
@@ -393,95 +339,18 @@ class ButlerPanel:
             texts['t_effort'] = follow_text([(effort['effort'] or '模型默认', effort['sources']['effort'])])
         return texts
 
-    # The 设置 card's 管家 tab (app/panels/settings_hub.py): its first view, its record's fields, its card, once shown.
-    @staticmethod
-    def tab_view(token):
-        return {'token': token, 'revision': 1, 'hub': True}
-
-    @staticmethod
-    def tab_fields(ctx):
-        return {}
-
-    def tab_card(self, ctx, token, record):
-        return self.card(ctx, record['view'], record.get('tab', CONFIG), record.get('chat_id') or '')
-
-    def tab_shown(self, ctx, token):
-        self.topics.runtime.log(f'main thread panel shown token={token[:8]}')
-
-    def refuse(self, ctx, path, event):
-        """OWNER_ONLY on the card ``event`` clicked; whether it was a settings card's."""
-        return self.menu.refuse(ctx, path, event, OWNER_ONLY,
-                                lambda view, record: self.card(ctx, view, record.get('tab', CONFIG),
-                                                               record.get('chat_id') or ''))
-
-    def click(self, ctx, event, value, owner):
-        """A click on a settings card; the outcome its ``card action`` line records."""
-        entry = self.menu.entry(ctx, event, value)
-        if entry is None:
-            return 'main_panel_unknown'
-        token, path, _ = entry
-        outcome = 'main_panel'
-        if not owner:
-            outcome, notice = 'owner_only', OWNER_ONLY
-        elif value['kind'] == SECTION:
-            notice = '' if value.get('open') in SECTIONS else GONE  # 展开: no setting changes, the view's ``open``.
-        else:
-            changes = self.changes(ctx, event, value)
-            notice = GONE if changes is None else ''
-            if changes:
-                try:
-                    butler_settings.update(ctx.state_dir, **changes)
-                    if value['kind'] in (HARNESS, PROVIDER, MODEL, EFFORT,
-                                         BACKUP_HARNESS, BACKUP_PROVIDER, BACKUP_MODEL, BACKUP_EFFORT):
-                        scheduler_failover.clear_if_primary_changed(
-                            ctx.state_dir,
-                            butler_harness.configured(ctx.state_dir, self.topics.apps),
-                            backup=butler_harness.backup_configured(ctx.state_dir, self.topics.apps),
-                        )
-                    notice = saved_notice(value['kind'])
-                except Unreadable as exc:  # Nothing written: the settings as they were, not reset (W1-F).
-                    self.topics.runtime.log(f'main thread settings not saved: {exc}'[:300])
-                    notice = UNREADABLE_NOTICE
-            elif value['kind'] in RETIRED_KINDS:
-                notice = RETIRED_NOTICE
-            elif value['kind'] in MODE_KINDS:
-                notice = MODE_RETIRED
-            elif value['kind'] in LEAD_KINDS:
-                notice = LEAD_RETIRED
-        with self.menu.lock(path):
-            record = self.menu.clicked(path, event)  # Read again: another click may have drawn it since.
-            if record is None:
-                return 'main_panel_unknown'
-            view = {**record['view'], 'token': token, 'notice': notice}
-            view['revision'] += 1
-            view.pop('confirm', None)  # A card drawn while 私聊顶层的消息 asked to confirm (MODE_KINDS): the question goes.
-            view.pop('more', None)  # 更多 stays open after a click on one of its rows (cards/butler_panel.py MORE_KINDS).
-            if outcome == 'main_panel' and value['kind'] in MORE_KINDS:
-                view['more'] = True
-            # 配置 opens the section 展开 names, or the one of the row clicked (a card drawn before the sections too).
-            part = value.get('open') if value['kind'] == SECTION else PART_OF.get(value['kind'])
-            if outcome == 'main_panel' and part in SECTIONS:
-                view['open'] = part
-            tab = record.get('tab', CONFIG)
-            if view.get('hub') and outcome == 'main_panel':
-                tab = PAGE_OF.get(value['kind'], tab)  # The page of the row it changed (a card from before the pages).
-                record = {**record, 'tab': tab}
-            if not self.menu.publish(ctx, path, record, view, self.card(ctx, view, tab, record.get('chat_id') or '')) \
-                    and notice:
-                self.menu.unsaved(ctx, record, notice + '\n管家设置卡未能刷新，请重新打开。', f"{token}-{view['revision']}")
-        return outcome
-
     def changes(self, ctx, event, value, saved=None, choices=None):
-        """The settings fields the click sets: {} when nothing changes, None when its choice is no longer offered. ``saved``: the
-        settings to start from instead of main-thread.json, ``choices`` the model menu already read (the web page's 设置 works out
-        what each Harness pick would set without saving it, app/web/web_settings.py ``harness_next``)."""
+        """The settings fields a choice ``value`` ({kind, option}) sets: {} when nothing changes, None when its choice is no longer
+        offered. ``saved``: the settings to start from instead of main-thread.json, ``choices`` the model menu already read (the page
+        works out what each Harness pick would set without saving it, app/web/web_settings.py ``harness_next``). ``event`` is unused
+        here: a page's change has none."""
         saved = butler_settings.load(ctx.state_dir) if saved is None else saved
         menu = (lambda: available_models(self.topics, ctx)) if choices is None else (lambda: choices)
         settings = butler_harness.drawn(saved, self.topics.apps)
         defaults = settings.topic_defaults
         kind, option = value['kind'], value.get('option')
         if kind in RETIRED_KINDS or kind in MODE_KINDS or kind in LEAD_KINDS:
-            # 直接开工, 私聊顶层的消息 and 专项负责人's own rows are gone: an older card's click changes nothing.
+            # 直接开工, 私聊顶层的消息 and 专项负责人's own rows are gone: a page drawn before that names one changes nothing.
             return {}
         if not isinstance(option, str):
             return None
@@ -557,7 +426,7 @@ class ButlerPanel:
     @staticmethod
     def notes(settings, value, fields):
         """A workspace's 用途 line from its input (note_<i>), empty removes it: what the web page's old 工作区 page's 用途 saves
-        (app/web/web_settings.py change_note); the card has no 保存用途 button any more."""
+        (app/web/web_settings.py change_note)."""
         named = value.get('workspaces')
         if not isinstance(named, list) or not isinstance(fields, dict):
             return None
@@ -572,25 +441,3 @@ class ButlerPanel:
             else:
                 notes.pop(name, None)
         return {'workspace_notes': tuple(notes.items())}
-
-
-def settings_panel(env, request):
-    """The tool ``settings_panel``: the 设置 card on its 管家 tab in the owner's private chat (env.settings,
-    app/panels/settings_hub.py), quoting the owner's message of the butler job that asked (at the top level); the
-    设置 card it sent before is recalled."""
-    chat = env.chat()
-    if not chat:
-        return reply(False, '机器人的使用者还没在私聊里给机器人发过消息，设置卡发不出去。')
-    if env.settings is None:
-        return reply(False, '设置卡不可用。')
-    job = read_job_record(job_file(env.state_dir, request.job_key)) or {}
-    quote = str(job.get('message_id') or '') if job.get('chat_id') == chat else ''
-    ctx = SimpleNamespace(state_dir=Path(env.state_dir), profile=env.profile)
-    source = 'tool:' + request.id
-    env.settings.open_main(ctx, chat, source, quote=quote)
-    if not env.settings.sent(ctx, chat, source):
-        return reply(False, '设置卡没有发出去，可以稍后再试一次。')
-    return reply(True, '设置卡已发到私聊，机器人的使用者在卡上改；你不能改设置。')
-
-
-TOOLS = {"settings_panel": settings_panel}

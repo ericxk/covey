@@ -5,7 +5,7 @@ Once the disk under the state directory is full (a quota: "Disk quota exceeded")
 step that saves the record indexes failed 130 times a day and the log said "OSError" alone, the task cards and the
 records stopped keeping up, and no one was told (T784). Now ``tick`` (every POLL seconds) sends the owner's private chat
 (``Access.notify_chat``) one line when a refused write was seen since the last one it sent, at most once in EVERY
-seconds; the diagnostics (service/doctor_words.py, the 设置 card's 诊断 tab) say it as long as it is recent. A send that
+seconds; the diagnostics (service/doctor_words.py) say it as long as it is recent. A send that
 fails (its own receipt may need the full disk) is tried again RETRY seconds on.
 """
 from __future__ import annotations

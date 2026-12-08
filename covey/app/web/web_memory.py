@@ -1,7 +1,7 @@
 """The web page's memory: the 记忆 tab of data contract v37 (COVEY_MEMORY=1) and the one-page 记忆 of data contracts v43/v45.
 
 v37 (``view``): the ``settings`` item ``memory`` (app/web/web_sync.py push_memory), the owner's main memory, 全局 and each
-workspace's, read as the 设置 card's 记忆 tab once did: the principles (core/principles.py) and, with COVEY_KNOWLEDGE=1, the
+workspace's: the principles (core/principles.py) and, with COVEY_KNOWLEDGE=1, the
 knowledge entries (core/knowledge.py), each group with the room it uses of its scope's limit and which entries the next turn
 carries, through core/memory.py ``items``, ``fill`` and ``select`` exactly as a turn does, and the block a new topic's turn in
 each workspace would read (app/prompts.py memory_block). Read only: v37's ``memory_edit`` without ``v`` is gone (T908 M3b; the
@@ -40,7 +40,7 @@ from pathlib import Path
 
 from covey.app.memory import memory_turn
 from covey.app.prompts import memory_block
-from covey.cards.memory_panel import center_url as memory_card_url
+from covey.cards.web_links import center_url as memory_card_url
 from covey.core import (knowledge, memory, memory_gate, memory_review, memory_rev, memory_usage, memstore, path_memory, principles,
                         projects, web_sync)
 from covey.core.jobs import job_path, read_job_record
@@ -673,12 +673,12 @@ def title_scope(entry) -> str:
 
 def center_url(code="", scope="") -> str:
     """The web page's 记忆 (``page_url`` + /memory, at the entry ``code`` or the group ``scope``), '' without the page: the
-    cards' rule (cards/memory_panel.py center_url, which a card reads without importing app/)."""
+    cards' rule (cards/web_links.py center_url, which a card reads without importing app/)."""
     return memory_card_url(code, scope)
 
 
 def overview(state_dir, now=None) -> dict:
-    """What the 设置 card's 记忆 tab and the evening digest show (app/memory/memory_panel.py, app/panels/digest.py): {counts (the active
+    """What the evening digest shows of the memory (app/panels/digest.py): {counts (the active
     rules, decisions and notes, ``pending`` the open items of 待审核), rules_by (the active rules of 全局, of the projects and
     of the topics: {global, project, topic}), scopes [{key, title, counts}] (全局, 话题, each project with memory), review: the
     open items, the oldest first [{key, type, title, text, suggest, items?}] (a 推断全局's held line in ``items``, a 放行类's
@@ -701,7 +701,7 @@ def overview(state_dir, now=None) -> dict:
             row["topic_number"] = store.topic(e.owner_key)["number"]
         rules.append(row)
     by = {scope: sum(1 for row in rules if row["scope"] == scope) for scope in memstore.SCOPES}
-    held = {}  # The lines a 推断全局 holds where it was said: the tab says so (cards/memory_panel.py review_words).
+    held = {}  # The lines a 推断全局 holds where it was said.
     for ref in {ref for item in store.review for ref in item.get("items") or () if isinstance(ref, str)}:
         entry = memstore.find(state_dir, ref)
         if entry is not None:
