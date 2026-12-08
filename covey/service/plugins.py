@@ -120,6 +120,15 @@ def _plugin_paths(environ=None, root: Path = extensions.ROOT) -> plugin_store.Pl
     return plugin_store.resolve_paths(environ=environ, repo_root=root)
 
 
+def _format_version(version: str) -> str:
+    clean = str(version or "").strip()
+    if clean == "bundled":
+        return "随系统版本"
+    if clean and clean[0].isdigit():
+        return f"v{clean}"
+    return clean
+
+
 def listing(environ=None, root: Path = extensions.ROOT) -> dict:
     """What ``list`` prints: legacy extensions plus unified catalog projection including v1 plugins."""
     effective = os.environ if environ is None else environ
@@ -127,15 +136,19 @@ def listing(environ=None, root: Path = extensions.ROOT) -> dict:
     on = extensions.enabled(effective, root)
     chose_on, chose_off = extensions.choices(effective, root)
     present = found(effective, root)
+    paths = _plugin_paths(effective, root)
+    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root, include_internal=True)
+    by_id = {item["id"]: item for item in catalog["items"] if item.get("runtime_kind") == "core_hook"}
     rows = []
     for package in list(present) + [name for name in on if name not in present]:
         source = ("COVEY_EXTENSIONS" if overridden else "数据根启用" if package in chose_on
                   else "数据根停用" if package in chose_off else "release 默认" if package in on else "")
+        meta = by_id.get(package) or {}
+        row_summary = str(meta.get("summary") or "") or (summary(present[package]) if package in present else "")
         rows.append({"package": package, "enabled": package in on, "source": source,
+                     "visibility": str(meta.get("visibility") or "user"),
                      "found": str(present[package]) if package in present else "",
-                     "summary": summary(present[package]) if package in present else ""})
-    paths = _plugin_paths(effective, root)
-    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root)
+                     "summary": row_summary})
     return {
         "enabled": on,
         "choice_file": str(extensions.choice_path(effective, root)),
@@ -568,13 +581,15 @@ def main(argv=None) -> int:
                 for row in result["packages"]:
                     mark = "●" if row["enabled"] else "○"
                     where = row["found"] or "找不到"
-                    print(f"{mark} {row['package']:<20} {row['source'] or '未启用':<12} {row['summary']}  [{where}]")
+                    base_tag = " [底座]" if row.get("visibility") == "internal" else ""
+                    print(f"{mark} {row['package']:<20} {row['source'] or '未启用':<12} {row['summary']}  [{where}]{base_tag}")
                 v1_items = [item for item in result["items"] if item["runtime_kind"] != "core_hook"]
                 if v1_items:
                     print("已安装插件：")
                     for item in v1_items:
                         mark = "●" if item["enabled"] else "○"
-                        print(f"{mark} {item['id']:<20} v{item['version']:<10} {item['status']:<12} auth={item['auth_state']}  {item['summary']}")
+                        ver_label = _format_version(item["version"])
+                        print(f"{mark} {item['id']:<20} {ver_label:<11} {item['status']:<12} auth={item['auth_state']}  {item['summary']}")
             return 0
 
         if args.command == "doctor":
@@ -650,7 +665,7 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "status":
-            catalog = plugin_catalog.unified_catalog(paths)
+            catalog = plugin_catalog.unified_catalog(paths, include_internal=True)
             match = next((item for item in catalog["items"] if item["id"] == args.plugin_id), None)
             if match is None:
                 msg = f"找不到插件或扩展: {args.plugin_id}"
@@ -659,7 +674,9 @@ def main(argv=None) -> int:
             if as_json:
                 print(json.dumps({"ok": True, "plugin": match}, ensure_ascii=False, indent=1))
             else:
-                print(f"{match['name']} ({match['id']}) v{match['version']} [{match['runtime_kind']}]")
+                ver_label = _format_version(match["version"])
+                base_tag = " [底座]" if match.get("visibility") == "internal" else ""
+                print(f"{match['name']} ({match['id']}) {ver_label} [{match['runtime_kind']}]{base_tag}")
                 print(f"状态：{match['status']}  登录态：{match['auth_state']}  启用：{'是' if match['enabled'] else '否'}")
                 if match.get("status_note"):
                     print(f"说明：{match['status_note']}")

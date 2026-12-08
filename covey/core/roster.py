@@ -38,6 +38,8 @@ class RosterEntry:
     # one true sets question_mode ("live", "paused"), and each is read back from it.
     live_questions: bool = False
     paused_questions: bool = False
+    title: str = ""  # Optional readable Harness display title for catalog views and synthesized provider notes.
+    own_access: str = ""  # Optional access description for the Harness's synthesized built-in provider.
 
     def __post_init__(self):
         mode = self.question_mode

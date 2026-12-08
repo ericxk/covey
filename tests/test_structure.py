@@ -502,14 +502,17 @@ class RosterTest(unittest.TestCase):
     def test_providers_are_not_harnesses_and_each_runs_in_one(self):
         # The owner (2026-11-03): Acme is where models come from, never a Harness of its own.
         from covey.core.providers import PROVIDERS, RETIRED_PREFIXES, providers
-        gateway_harnesses = {p.harness for p in providers()} - {p.harness for p in PROVIDERS}
-        self.assertLessEqual(gateway_harnesses, {"codex", "dsh", "acp"})  # A gateway's providers (core/gateways.py), an ACP agent's.
-        self.assertLessEqual({p.harness for p in providers()}, set(NAMES))
-        PROVIDERS = providers()
+        all_providers = providers()
+        explicit_own = {p.harness for p in PROVIDERS if not p.prefix}
+        synthesized_own = (set(NAMES) - {"dsh", "acp"}) - explicit_own
+        dynamic_harnesses = {p.harness for p in all_providers} - {p.harness for p in PROVIDERS}
+        # Gateways (codex/dsh), ACP agents (acp) and synthesized built-in providers for pure Harness extensions.
+        self.assertLessEqual(dynamic_harnesses, {"codex", "dsh", "acp"} | synthesized_own)
+        self.assertLessEqual({p.harness for p in all_providers}, set(NAMES))
         # A removed provider's prefix is no live provider's.
-        self.assertFalse([p for p in PROVIDERS if p.prefix and p.prefix in RETIRED_PREFIXES])
+        self.assertFalse([p for p in all_providers if p.prefix and p.prefix in RETIRED_PREFIXES])
         for harness in set(NAMES) - {"dsh", "acp"}:  # One own provider a Harness, its models without a prefix (ACP's are its agents').
-            self.assertEqual(len([p for p in PROVIDERS if p.harness == harness and not p.prefix]), 1, harness)
+            self.assertEqual(len([p for p in all_providers if p.harness == harness and not p.prefix]), 1, harness)
 
 
 # 环境变量与选项一览 (docs/configuration.md): what the code reads from the environment and its command lines.

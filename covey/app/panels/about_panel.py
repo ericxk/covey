@@ -223,7 +223,12 @@ def facts(state_dir, apps, runtime) -> dict:
     extensions and the state directory."""
     titles, down = welcome.harnesses(apps, runtime)
     try:
-        packages = extensions.enabled()
+        enabled_pkgs = extensions.enabled()
+        loaded = {ext.package: ext for ext in extensions.manifests()}
+        packages = [
+            pkg for pkg in enabled_pkgs
+            if (loaded[pkg].visibility if pkg in loaded else "user") != "internal"
+        ]
     except extensions.ExtensionError:
         packages = []
     return {"host": platform.node(), "harnesses": titles, "down": down, "groups": [list(group) for group in GROUPS],

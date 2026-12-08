@@ -86,13 +86,25 @@ _VERSION_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 _PIN_RE = re.compile(r"^\d{4,12}$")
 
 _VALID_SOURCES = frozenset({"builtin", "official", "private", "local"})
-_VALID_CAPABILITIES = frozenset({"channel", "connector", "declarative", "core_hook"})
+_VALID_CAPABILITIES = frozenset({"channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source"})
+_VALID_CATEGORIES = frozenset({"channel", "connector", "tool", "agent"})
 _VALID_UPGRADE_STATES = frozenset({"available", "needs_permission", "waiting_idle", "skipped", "failed"})
 _VALID_OP_STEP_KEYS = frozenset({"download", "verify", "unpack", "check", "install", "start", "stop", "remove"})
 _STEP_RUNNING = plugin_ops.VALID_STEP_STATES[1]
 _STEP_DONE = plugin_ops.VALID_STEP_STATES[2]
 _STEP_FAILED = plugin_ops.VALID_STEP_STATES[3]
 _STEP_SKIPPED = plugin_ops.VALID_STEP_STATES[4]
+
+HOOK_LABELS: dict[str, str] = {
+    "proxy_sender": "飞书代答发送与登录",
+    "service_hosting": "本机服务托管启动",
+    "deploy_check": "发版前环境预检",
+    "claude_turn": "Claude Code 请求中继与网关接入",
+    "claude_models": "Claude Code 扩展模型目录",
+    "quota_sources": "账号与额度数据源",
+    "agy_models": "Antigravity 扩展模型目录",
+    "agy_turn": "Antigravity 请求拦截与网关接入",
+}
 
 
 def _json_bytes(value: Any) -> int:
@@ -162,6 +174,75 @@ def _dir_sig(folder: Path, suffix: str) -> tuple[tuple[str, int, int], ...]:
         if sig is not None:
             out.append((child.name, sig[0], sig[1]))
     return tuple(out)
+
+
+def _format_joined_list(values: list[str], limit: int = 8) -> str:
+    shown = "、".join(values[:limit])
+    return f"{shown} 等 {len(values)} 项" if len(values) > limit else shown
+
+
+def _format_core_hook_provides(hook_details: dict[str, Any]) -> list[dict[str, str]]:
+    """Build user-facing capability items for built-in extensions, decoupled from security permissions."""
+    from covey.app import harnesses as app_harnesses
+
+    out: list[dict[str, str]] = []
+
+    harness_labels: list[str] = []
+    for raw in hook_details.get("harnesses") or ():
+        if isinstance(raw, dict):
+            key = str(raw.get("key") or "").strip()
+            title = str(raw.get("title") or "").strip()
+        else:
+            key = str(raw or "").strip()
+            title = ""
+        if not key:
+            continue
+        if not title:
+            title = app_harnesses.title_of(key)
+        harness_labels.append(title or key)
+    if harness_labels:
+        out.append({"key": "harnesses", "title": "Agent 后端", "detail": _format_joined_list(harness_labels)})
+
+    gateway_labels: list[str] = []
+    for raw in hook_details.get("gateways") or ():
+        if isinstance(raw, dict):
+            display = str(raw["display"]).strip() if "display" in raw and raw["display"] else ""
+            label = display if display else str(raw["key"]).strip() if "key" in raw and raw["key"] else ""
+        else:
+            label = str(raw or "").strip()
+        if label:
+            gateway_labels.append(label)
+    if gateway_labels:
+        out.append({"key": "gateways", "title": "模型网关", "detail": _format_joined_list(gateway_labels)})
+
+    provider_groups: dict[str, list[str]] = {}
+    for raw in hook_details.get("providers") or ():
+        if isinstance(raw, dict):
+            if not str(raw.get("prefix") or "").strip():
+                continue
+            raw_name = str(raw["name"]).strip() if "name" in raw and raw["name"] else ""
+            label = raw_name if raw_name else str(raw["key"]).strip() if "key" in raw and raw["key"] else ""
+            harness_id = str(raw.get("harness") or "").strip()
+        else:
+            label = str(raw or "").strip()
+            harness_id = ""
+        if not label:
+            continue
+        bucket = provider_groups.setdefault(label, [])
+        if harness_id and harness_id not in bucket:
+            bucket.append(harness_id)
+    if provider_groups:
+        provider_labels = [
+            f"{label}（{'、'.join(hs)}）" if hs else label
+            for label, hs in provider_groups.items()
+        ]
+        out.append({"key": "providers", "title": "模型提供方", "detail": _format_joined_list(provider_labels)})
+
+    hook_labels = [HOOK_LABELS.get(str(h), str(h)) for h in (hook_details.get("hooks") or ()) if str(h).strip()]
+    if hook_labels:
+        out.append({"key": "hooks", "title": "接入的系统能力", "detail": _format_joined_list(hook_labels)})
+
+    return out
 
 
 def _format_permissions(perms: dict[str, Any] | None) -> list[dict[str, str]]:
@@ -421,6 +502,9 @@ def _enforce_detail_budget(data: dict[str, Any]) -> dict[str, Any]:
         perms = meta.get("permissions")
         if isinstance(perms, list) and len(perms) > 8:
             meta["permissions"] = perms[:8]
+        provides = meta.get("provides")
+        if isinstance(provides, list) and len(provides) > 8:
+            meta["provides"] = provides[:8]
     if _json_bytes(data) <= ITEM_MAX_BYTES:
         return data
     schema = data.get("config_schema")
@@ -1147,6 +1231,8 @@ class WebPlugins:
         out: dict[str, dict[str, Any]] = {}
 
         for entry in catalog.get("items") or ():
+            if entry.get("visibility") == "internal":
+                continue
             pid = str(entry.get("id") or "")
             if not web_sync.PLUGIN_ID_RE.fullmatch(pid):
                 continue
@@ -1252,16 +1338,20 @@ class WebPlugins:
 
             if record is not None and manifest is not None:
                 permissions_list = _format_permissions(manifest.permissions.to_dict())
+                provides_list: list[dict[str, str]] = []
                 publisher = manifest.publisher or "未知发布者"
                 homepage = _safe_https_url(manifest.homepage)
                 risk_summary = _clip_chars(manifest.risk_notice, 240) if manifest.risk_notice else ""
+            elif record is not None:
+                permissions_list = []
+                provides_list = []
+                publisher = str(record.get("publisher", "")).strip() or "未知发布者"
+                homepage = ""
+                risk_summary = ""
             else:
                 hook_details = entry.get("core_hook_details") if isinstance(entry.get("core_hook_details"), dict) else {}
                 permissions_list = []
-                for label_key, title in (("hooks", "核心钩子"), ("providers", "模型提供方"), ("harnesses", "后端适配")):
-                    vals = [str(v) for v in (hook_details.get(label_key) or ()) if v]
-                    if vals:
-                        permissions_list.append({"key": label_key, "title": title, "detail": "、".join(vals[:8])})
+                provides_list = _format_core_hook_provides(hook_details)
                 publisher = "Covey 内置扩展"
                 homepage = ""
                 risk_summary = ""
@@ -1275,6 +1365,8 @@ class WebPlugins:
                 "capabilities": caps,
                 "permissions": permissions_list,
             }
+            if provides_list:
+                meta_block["provides"] = provides_list
             if market_id and market_id in market_names:
                 meta_block["market_name"] = market_names[market_id]
             if homepage:
@@ -1446,9 +1538,19 @@ class WebPlugins:
                 seen_pairs.add((mid, pid))
                 raw_mf = entry.get("manifest") if isinstance(entry.get("manifest"), dict) else {}
                 contributes = raw_mf.get("contributes") if isinstance(raw_mf.get("contributes"), dict) else {}
-                caps = [k for k in ("channel", "connector", "declarative") if k in contributes]
-                category = "channel" if "channel" in contributes else "connector"
-                if cat_filter and cat_filter != "all" and category != cat_filter:
+                caps = [k for k in ("channel", "connector", "declarative", "acp_agent", "quota_source") if k in contributes]
+                raw_cat = str(entry.get("category") or "").strip().lower()
+                if raw_cat in _VALID_CATEGORIES:
+                    category = raw_cat
+                elif "channel" in contributes:
+                    category = "channel"
+                elif "acp_agent" in contributes:
+                    category = "agent"
+                elif "connector" in contributes:
+                    category = "connector"
+                else:
+                    category = "tool"
+                if cat_filter and cat_filter != "all" and category != cat_filter and cat_filter not in caps:
                     continue
                 name = _clip_chars(raw_mf.get("name") or pid, 40)
                 summary = _clip_chars(raw_mf.get("description") or "", 120)
@@ -1643,12 +1745,15 @@ class WebPlugins:
         if (stage_pkg / plugin_manifest.MANIFEST_FILENAME).is_file():
             try:
                 staged_mf = plugin_manifest.load_manifest(stage_pkg, allow_core_hook=False)
+                out["runtime_kind"] = "declarative" if staged_mf.runtime is None else _map_runtime_kind(staged_mf.runtime.kind)
                 if staged_mf.publisher:
                     out["publisher"] = _clip_chars(staged_mf.publisher, 60)
                 if staged_mf.description:
                     out["manifest_summary"] = _clip_chars(staged_mf.description, 160)
             except plugin_manifest.ManifestError:
                 pass
+        elif plan.get("runtime_kind"):
+            out["runtime_kind"] = _map_runtime_kind(plan.get("runtime_kind"))
         added = _format_added_permissions(plan.get("permissions_diff"))
         if added:
             out["added_permissions"] = added
@@ -1953,8 +2058,12 @@ class WebPlugins:
 
     # -- light management actions ------------------------------------------------------------------------------------------
 
-    def _is_core_hook(self, mgr: PluginManager, plugin_id: str) -> bool:
-        return any(item.get("id") == plugin_id for item in plugin_catalog.project_core_hooks(root=mgr.repo_root))
+    def _find_core_hook(self, mgr: PluginManager, plugin_id: str) -> dict[str, Any] | None:
+        return next(
+            (item for item in plugin_catalog.project_core_hooks(root=mgr.repo_root, include_internal=True)
+             if item.get("id") == plugin_id),
+            None,
+        )
 
     def _act_toggle(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()
@@ -1973,8 +2082,11 @@ class WebPlugins:
                 True,
             )
 
-        if not self._is_core_hook(mgr, pid):
+        hook = self._find_core_hook(mgr, pid)
+        if hook is None:
             raise ValueError(f"找不到插件：{pid}")
+        if hook.get("visibility") == "internal":
+            raise ValueError("系统部署底座不可在网页停用")
         res = service_plugins.turn(pid, enabled, root=mgr.repo_root)
         if not res.get("ok"):
             raise ValueError(str(res.get("message") or f"无法切换内置扩展 {pid}"))
@@ -2007,8 +2119,11 @@ class WebPlugins:
                 {"ok": True, "status": snap.get("status", "stopped"), "status_note": str(snap.get("last_error") or "")},
                 True,
             )
-        if not self._is_core_hook(mgr, pid):
+        hook = self._find_core_hook(mgr, pid)
+        if hook is None:
             raise ValueError(f"找不到插件：{pid}")
+        if hook.get("visibility") == "internal":
+            raise ValueError("系统部署底座不可在网页重启")
         if self.env.state_dir and home_switch.manifest_of(self.env.state_dir) is not None:
             state_dir = Path(self.env.state_dir)
             after_ack(lambda: _schedule_core_hook_restart(state_dir, self.runtime.log), beside=True)

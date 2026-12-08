@@ -216,3 +216,59 @@ test('设置左栏分组、搜索命中与 opTrack 计划：插件位于「环�
     { t: 'plugin_detail', id: 'wechat-ilink' },
   ]);
 });
+
+test('版本格式化、预留能力/分类与市场筛选契约', () => {
+  assert.equal(P.formatPluginVersion('1.2.3'), 'v1.2.3');
+  assert.equal(P.formatPluginVersion('0.9.0-beta.1'), 'v0.9.0-beta.1');
+  assert.equal(P.formatPluginVersion('bundled'), '随系统版本');
+  assert.equal(P.formatPluginVersion('dev'), 'dev');
+  assert.equal(P.formatPluginVersion(''), '');
+
+  assert.equal(P.PLUGIN_CAP_LABEL.acp_agent, 'Agent 后端');
+  assert.equal(P.PLUGIN_CAP_LABEL.quota_source, '额度数据源');
+  assert.equal(P.PLUGIN_CATEGORY_LABEL.tool, '工具与技能');
+  assert.equal(P.PLUGIN_CATEGORY_LABEL.agent, 'Agent 后端');
+
+  const catalogItems = [
+    {
+      id: 'demo-tool',
+      name: '声明式技能包',
+      summary: '本地工具',
+      version: '1.0.0',
+      source: 'private',
+      market_id: 'team',
+      market_name: '私有源',
+      publisher: 'Demo',
+      category: 'tool',
+      capabilities: ['declarative'],
+    },
+    {
+      id: 'demo-agent',
+      name: '外部引擎',
+      summary: 'ACP 桥接与额度',
+      version: '0.2.0',
+      source: 'private',
+      market_id: 'team',
+      market_name: '私有源',
+      publisher: 'Demo',
+      category: 'agent',
+      capabilities: ['acp_agent', 'quota_source'],
+    },
+    {
+      id: 'demo-chat',
+      name: '消息渠道',
+      summary: '收发消息',
+      version: '1.1.0',
+      source: 'official',
+      market_id: 'official',
+      market_name: '官方开源',
+      publisher: 'Covey',
+      category: 'channel',
+      capabilities: ['channel'],
+    },
+  ];
+  assert.deepEqual(P.filterMarketItems(catalogItems, { cat: 'tool' }).map((x) => x.id), ['demo-tool']);
+  assert.deepEqual(P.filterMarketItems(catalogItems, { cat: 'agent' }).map((x) => x.id), ['demo-agent']);
+  assert.deepEqual(P.filterMarketItems(catalogItems, { q: '额度数据源' }).map((x) => x.id), ['demo-agent']);
+  assert.deepEqual(P.filterMarketItems(catalogItems, { q: '工具与技能' }).map((x) => x.id), ['demo-tool']);
+});

@@ -40,6 +40,7 @@ import {
   PLUGINS_TAB,
   PLUGINS_TO,
   filterMarketItems,
+  formatPluginVersion,
   isValidPluginId,
   marketCardState,
   marketSourceBanner,
@@ -396,7 +397,7 @@ export const PluginsTab: React.FC<{
                       <span className="plg-row-body">
                         <span className="plg-row-top">
                           <span className="plg-row-name">{item.name}</span>
-                          <span className="plg-row-ver mono">v{item.version}</span>
+                          <span className="plg-row-ver mono">{formatPluginVersion(item.version)}</span>
                           <span className="plg-chip short">{PLUGIN_SOURCE_LABEL[item.source] ?? item.source}</span>
                           {item.capabilities.slice(0, 2).map((c) => (
                             <span key={c} className="plg-chip short">{PLUGIN_CAP_LABEL[c] ?? c}</span>
@@ -407,7 +408,7 @@ export const PluginsTab: React.FC<{
                       </span>
                       <span className="plg-row-right">
                         {item.upgradable_to ? (
-                          <span className="plg-chip short accent">有新版 v{item.upgradable_to}</span>
+                          <span className="plg-chip short accent">有新版 {formatPluginVersion(item.upgradable_to)}</span>
                         ) : null}
                         <span className={`plg-pill short ${st.tone}`}>
                           <i className="plg-pill-dot" aria-hidden="true" />
@@ -520,11 +521,13 @@ export const PluginsTab: React.FC<{
                 ))}
               </div>
             ) : null}
-            <div className="plg-filter-group" role="group" aria-label="按能力筛选">
+            <div className="plg-filter-group" role="group" aria-label="按分类筛选">
               {([
-                ['all', '全部能力'],
+                ['all', '全部分类'],
                 ['channel', '消息渠道'],
-                ['connector', '收件箱与工具'],
+                ['connector', '连接器'],
+                ['tool', '工具与技能'],
+                ['agent', 'Agent 后端'],
               ] as const).map(([k, label]) => (
                 <button
                   key={k}
@@ -575,7 +578,7 @@ export const PluginsTab: React.FC<{
                     <div className="plg-mkt-body">
                       <div className="plg-row-top">
                         <span className="plg-row-name">{item.name}</span>
-                        <span className="plg-row-ver mono">v{item.version}</span>
+                        <span className="plg-row-ver mono">{formatPluginVersion(item.version)}</span>
                         <span className="plg-chip short">{PLUGIN_SOURCE_LABEL[item.source] ?? item.source}</span>
                         {item.unofficial ? <span className="plg-chip short risk">非官方协议</span> : null}
                       </div>
@@ -624,7 +627,7 @@ export const PluginsTab: React.FC<{
                             marketId: item.market_id,
                           })}
                         >
-                          升级到 v{item.version}
+                          升级到 {formatPluginVersion(item.version)}
                         </button>
                       ) : cardSt.state === 'installed' ? (
                         <div className="plg-mkt-done">

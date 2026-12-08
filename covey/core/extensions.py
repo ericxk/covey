@@ -45,7 +45,8 @@ DEFAULT_DIR = "extensions"
 PACKAGE_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*")
 # question_mode replaced live_questions and paused_questions (core/roster.py RosterEntry), both still taken for one release.
 HARNESS_FIELDS = {"module", "store", "store_module", "question_mode", "live_questions", "paused_questions", "after", "devices",
-                  "butler_rank"}
+                  "butler_rank", "title", "own_access"}
+VISIBILITY_VALUES = ("user", "internal")
 # The hooks the core calls: what a module must have is in the file that calls it.
 HOOK_NAMES = {
     "proxy_sender": "app/proxy.py: the 代答 sender (ProxySend, ProxyLogin and the helpers app/proxy_send.py names)",
@@ -108,6 +109,9 @@ class Extension:
     settings: dict = field(default_factory=dict)  # setting name -> str
     gateways: dict = field(default_factory=dict)  # name -> the fields of core/gateways.py's Gateway
     card_kinds: dict = field(default_factory=dict)  # card button kind -> label
+    title: str = ""  # Optional human-readable display name shown in Plugin Center.
+    summary: str = ""  # Optional short description shown in Plugin Center and CLI.
+    visibility: str = "user"  # "user" (shown in Plugin Center / About) or "internal" (deployment base, CLI only).
 
 
 def enabled(environ=None, root: Path = ROOT) -> list[str]:
@@ -236,6 +240,9 @@ def read(package: str) -> Extension:
         _fields(package, fields, HARNESS_FIELDS, f"HARNESSES[{name!r}]")
         if not isinstance(fields.get("module"), str) or not isinstance(fields.get("store"), str):
             raise ExtensionError(package, f"HARNESSES[{name!r}] needs the strings module and store")
+        for opt_text in ("title", "own_access"):
+            if opt_text in fields and not isinstance(fields[opt_text], str):
+                raise ExtensionError(package, f"HARNESSES[{name!r}].{opt_text} must be a string")
     providers = getattr(manifest, "PROVIDERS", [])
     if not isinstance(providers, (list, tuple)):
         raise ExtensionError(package, "manifest PROVIDERS must be a list")
@@ -269,12 +276,22 @@ def read(package: str) -> Extension:
     kinds = _mapping(package, getattr(manifest, "CARD_KINDS", {}), "CARD_KINDS")
     if not all(isinstance(v, str) for v in kinds.values()):
         raise ExtensionError(package, "manifest CARD_KINDS must map a button kind to its label")
+    title = getattr(manifest, "TITLE", "")
+    if not isinstance(title, str):
+        raise ExtensionError(package, "manifest TITLE must be a string")
+    summary = getattr(manifest, "SUMMARY", "")
+    if not isinstance(summary, str):
+        raise ExtensionError(package, "manifest SUMMARY must be a string")
+    visibility = getattr(manifest, "VISIBILITY", "user")
+    if not isinstance(visibility, str) or visibility not in VISIBILITY_VALUES:
+        raise ExtensionError(package, f"manifest VISIBILITY must be one of {list(VISIBILITY_VALUES)}, got {visibility!r}")
     return Extension(package, harnesses, providers,
                      _mapping(package, getattr(manifest, "RETIRED_PREFIXES", {}), "RETIRED_PREFIXES"),
                      _mapping(package, getattr(manifest, "RETIRED_HARNESSES", {}), "RETIRED_HARNESSES"),
                      {k: tuple(v) for k, v in modes.items()}, default_mode, tuple(agent_dirs),
                      {k: (v[0], tuple(v[1]) if isinstance(v[1], (list, tuple)) else v[1]) for k, v in ignored.items()},
-                     hooks, settings, _mapping(package, getattr(manifest, "GATEWAYS", {}), "GATEWAYS"), kinds)
+                     hooks, settings, _mapping(package, getattr(manifest, "GATEWAYS", {}), "GATEWAYS"), kinds,
+                     title.strip(), summary.strip(), visibility)
 
 
 def load(environ=None, root: Path = ROOT) -> tuple[Extension, ...]:

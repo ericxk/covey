@@ -66,7 +66,24 @@ export const PLUGIN_CAP_LABEL: Readonly<Record<string, string>> = {
   connector: '收件箱与工具',
   declarative: '声明式能力',
   core_hook: '核心钩子',
+  acp_agent: 'Agent 后端',
+  quota_source: '额度数据源',
 };
+
+export const PLUGIN_CATEGORY_LABEL: Readonly<Record<string, string>> = {
+  channel: '消息渠道',
+  connector: '连接器',
+  tool: '工具与技能',
+  agent: 'Agent 后端',
+};
+
+/** 格式化插件版本号：仅数字开头加 v，bundled 显示「随系统版本」，其他原样返回 */
+export function formatPluginVersion(version: string): string {
+  const clean: string = String(version ?? '').trim();
+  if (!clean) return '';
+  if (clean === 'bundled') return '随系统版本';
+  return /^\d/u.test(clean) ? `v${clean}` : clean;
+}
 
 export const PLUGIN_STEP_LABEL: Readonly<Record<string, string>> = {
   download: '下载安装包',
@@ -196,7 +213,7 @@ export function marketSourceBanner(source: PluginMarketSourceMeta): MarketSource
   return null;
 }
 
-/** 市场筛选（来源、能力、搜索词） */
+/** 市场筛选（来源、分类或能力、搜索词） */
 export function filterMarketItems(
   items: readonly PluginCatalogItem[],
   opts: { source?: string; cat?: string; q?: string },
@@ -206,13 +223,20 @@ export function filterMarketItems(
   const terms: string[] = (opts.q ?? '').toLowerCase().trim().split(/\s+/u).filter(Boolean);
   return items.filter((it: PluginCatalogItem) => {
     if (src && src !== 'all' && it.source !== src && it.market_id !== src) return false;
-    if (cat && cat !== 'all' && !it.capabilities.includes(cat as PluginIndexItem['capabilities'][number])) return false;
+    if (cat && cat !== 'all') {
+      const byCat: boolean = it.category === cat;
+      const byCap: boolean = it.capabilities.includes(cat as PluginIndexItem['capabilities'][number])
+        || (cat === 'agent' && it.capabilities.includes('acp_agent'))
+        || (cat === 'tool' && it.capabilities.includes('declarative') && !it.capabilities.includes('channel'));
+      if (!byCat && !byCap) return false;
+    }
     if (!terms.length) return true;
     const hay: string = [
       it.id,
       it.name,
       it.summary,
       it.publisher,
+      PLUGIN_CATEGORY_LABEL[it.category] ?? it.category,
       ...it.capabilities.map((c) => PLUGIN_CAP_LABEL[c] ?? c),
     ].join(' ').toLowerCase();
     return terms.every((t: string) => hay.includes(t));

@@ -17,6 +17,7 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
+  Info,
   KeyRound,
   Loader2,
   Lock,
@@ -41,6 +42,7 @@ import { toast } from 'sonner';
 import {
   PLUGIN_STEP_LABEL,
   exportQrPngDataUrl,
+  formatPluginVersion,
   qrPathFromRows,
   safeHttpsUrl,
 } from '../plugins';
@@ -230,11 +232,11 @@ export const PluginPreviewModal: React.FC<{
   const hasAddedPerms: boolean = Boolean(preview?.added_permissions?.length);
   const shortSha: string = preview?.sha256 ? preview.sha256.slice(0, 12) : '';
   const versionLine: string = mode === 'upgrade' && currentVersion && preview?.version
-    ? `v${currentVersion} → v${preview.version}`
+    ? `${formatPluginVersion(currentVersion)} → ${formatPluginVersion(preview.version)}`
     : preview?.version
-      ? `v${preview.version}`
+      ? formatPluginVersion(preview.version)
       : targetVersion
-        ? `v${targetVersion}`
+        ? formatPluginVersion(targetVersion)
         : '';
 
   const fallbackSteps: PluginActiveOp['steps'] = [
@@ -357,7 +359,16 @@ export const PluginPreviewModal: React.FC<{
                     <span>我已了解上述风险，继续{mode === 'upgrade' ? '升级' : '安装'}</span>
                   </label>
                 </div>
-              ) : null}
+              ) : (
+                <div className="plg-notice neutral" data-testid="preview-runtime-boundary">
+                  {preview.runtime_kind === 'declarative' ? <Info aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
+                  <span>
+                    {preview.runtime_kind === 'declarative'
+                      ? '运行边界：纯声明式技能/配置包，不常驻后台进程；仅按需向对话注入技能说明或受限本地工具。'
+                      : '安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。'}
+                  </span>
+                </div>
+              )}
 
               <div className="plg-sec-mini">
                 <div className="plg-sec-mini-h">它可以做什么（权限清单）</div>
@@ -1267,7 +1278,7 @@ export const PluginRollbackModal: React.FC<{
       setErr(res.message || '回滚没成功，请稍后再试');
       return;
     }
-    toast.success(`已开始回滚到 v${previousVersion}`);
+    toast.success(`已开始回滚到 ${formatPluginVersion(previousVersion)}`);
     onClose();
   };
 
@@ -1289,7 +1300,7 @@ export const PluginRollbackModal: React.FC<{
         <header className="plg-modal-hd">
           <div>
             <h3>回滚到上一版本</h3>
-            <p className="mono">v{currentVersion} → v{previousVersion}</p>
+            <p className="mono">{formatPluginVersion(currentVersion)} → {formatPluginVersion(previousVersion)}</p>
           </div>
           <button type="button" className="plg-ico-close" aria-label="关闭弹窗" onClick={onClose}>
             <X aria-hidden="true" />
@@ -1299,7 +1310,7 @@ export const PluginRollbackModal: React.FC<{
           <div className="plg-notice neutral">
             <RotateCcw aria-hidden="true" />
             <span>
-              已保存的配置和密钥会保留。回滚后会自动跳过故障版本 v{currentVersion}，不会立刻又被自动升级升回去。
+              已保存的配置和密钥会保留。回滚后会自动跳过故障版本 {formatPluginVersion(currentVersion)}，不会立刻又被自动升级升回去。
             </span>
           </div>
           {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
@@ -1307,7 +1318,7 @@ export const PluginRollbackModal: React.FC<{
         <footer className="plg-modal-ft">
           <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
           <button type="button" className="btn pri" disabled={busy} onClick={() => void confirmRollback()}>
-            {busy ? '回滚中…' : `确认回滚到 v${previousVersion}`}
+            {busy ? '回滚中…' : `确认回滚到 ${formatPluginVersion(previousVersion)}`}
           </button>
         </footer>
       </section>

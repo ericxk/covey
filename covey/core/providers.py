@@ -95,9 +95,25 @@ def acp_providers():
             for agent in acp_agents.agents().values()]
 
 
+def harness_own_providers(harnesses=None, existing=()):
+    """Synthesize a built-in prefix='' provider for each registered Harness (except dsh/acp) without an explicit one."""
+    from covey.core import roster
+
+    table = roster.HARNESSES if harnesses is None else harnesses
+    have_own = {p.harness for p in existing if not p.prefix}
+    out = []
+    for harness_name, entry in table.items():
+        if harness_name in ("dsh", "acp") or harness_name in have_own:
+            continue
+        label = entry.title or harness_name
+        access = entry.own_access or f"{label} 自己的配置"
+        out.append(Provider(harness_name, harness_name, "", "", access))
+    return out
+
+
 def providers():
-    """PROVIDERS, the model gateways' providers and the ACP agents' (those can come from harnesses.json after import)."""
-    return (*PROVIDERS, *gateway_providers(), *acp_providers())
+    """PROVIDERS, synthesized own providers for Harness extensions, the model gateways' providers and the ACP agents'."""
+    return (*PROVIDERS, *harness_own_providers(existing=PROVIDERS), *gateway_providers(), *acp_providers())
 
 
 def retired_provider(model):

@@ -355,7 +355,12 @@ class PluginManager:
             "secrets": plugin_secrets.describe_secrets(manifest.secrets, updated_secrets),
         }
 
-    def list_plugins(self, env_map: dict[str, str] | None = None, include_official: bool = True) -> dict[str, Any]:
+    def list_plugins(
+        self,
+        env_map: dict[str, str] | None = None,
+        include_official: bool = True,
+        include_internal: bool = False,
+    ) -> dict[str, Any]:
         """Return the unified plugin catalog combining v1 plugins, ``core_hook`` projections and runtime states."""
         updates = plugin_market.check_available_updates(self.paths, include_official=include_official)
         return plugin_catalog.unified_catalog(
@@ -365,6 +370,7 @@ class PluginManager:
             runtime_states=self.supervisor.all_snapshots(),
             market_updates=updates,
             covey_version=self.covey_version,
+            include_internal=include_internal,
         )
 
     def tail_logs(self, plugin_id: str, *, after_seq: int = 0, limit: int = 200,

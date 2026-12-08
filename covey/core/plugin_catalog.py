@@ -61,6 +61,7 @@ def _legacy_origin(pkg_dir: Path | None, root: Path) -> str:
 def project_core_hooks(
     env_map: dict[str, str] | None = None,
     root: Path = extensions.ROOT,
+    include_internal: bool = False,
 ) -> list[dict[str, Any]]:
     """Project legacy ``extensions/`` packages (``covey_internal``, ``covey_flux``, etc.) as ``core_hook`` descriptors."""
     effective = dict(os.environ) if env_map is None else dict(env_map)
@@ -97,22 +98,50 @@ def project_core_hooks(
             "settings": [],
             "card_kinds": [],
             "has_features": bool(pkg_dir and (pkg_dir / "features.py").is_file()),
-            "has_setup_hook": bool(pkg_dir and (pkg_dir / "setup_hook.sh").is_file()),
+            "has_setup_hook": bool(
+                pkg_dir and ((pkg_dir / "scripts" / "setup_hook.sh").is_file() or (pkg_dir / "setup_hook.sh").is_file())
+            ),
             "choice_source": choice_source,
             "path": str(pkg_dir) if pkg_dir is not None else "",
         }
         load_error = ""
+        visibility = "user"
+        ext_title = ""
+        ext_summary = ""
         if pkg_dir is not None:
             try:
                 ext = extensions.read(package)
-                details["harnesses"] = sorted(ext.harnesses)
-                details["providers"] = [str(p.get("key", "")) for p in ext.providers if isinstance(p, dict)]
-                details["gateways"] = sorted(ext.gateways)
+                visibility = ext.visibility
+                ext_title = ext.title
+                ext_summary = ext.summary
+                details["harnesses"] = [
+                    {"key": name, "title": str(fields.get("title") or "").strip()}
+                    for name, fields in sorted(ext.harnesses.items())
+                    if isinstance(fields, dict)
+                ]
+                details["providers"] = [
+                    {
+                        "key": str(p.get("key", "")),
+                        "name": str(p.get("name", "")),
+                        "harness": str(p.get("harness", "")),
+                        "prefix": str(p.get("prefix", "")),
+                    }
+                    for p in ext.providers
+                    if isinstance(p, dict) and str(p.get("prefix") or "").strip()
+                ]
+                details["gateways"] = [
+                    {"key": name, "display": str(fields.get("display") or name).strip()}
+                    for name, fields in sorted(ext.gateways.items())
+                    if isinstance(fields, dict)
+                ]
                 details["hooks"] = sorted(ext.hooks)
                 details["settings"] = sorted(ext.settings)
                 details["card_kinds"] = sorted(ext.card_kinds)
             except extensions.ExtensionError as exc:
                 load_error = str(exc)
+
+        if not include_internal and visibility == "internal":
+            continue
 
         run_status = "error" if load_error else (_STATUS_RUNNING if is_enabled else _STATUS_DISABLED)
         disabled_reasons: dict[str, str] = {
@@ -123,10 +152,16 @@ def project_core_hooks(
         if overridden:
             disabled_reasons["toggle"] = f"当前受 {extensions.ENABLED_ENV} 覆盖，无法直接切换"
 
+        summary_text = (
+            (ext_summary[:77] + "…" if len(ext_summary) > 80 else ext_summary)
+            if ext_summary
+            else (_readme_summary(pkg_dir) if pkg_dir is not None else "内置兼容扩展")
+        )
         descriptors.append({
             "id": package,
-            "name": package,
-            "summary": _readme_summary(pkg_dir) if pkg_dir is not None else "内置兼容扩展",
+            "name": ext_title or package,
+            "summary": summary_text,
+            "visibility": visibility,
             "version": "bundled",
             "previous_version": "",
             "source": "builtin" if origin == "release_bundled" else "local",
@@ -285,6 +320,7 @@ def project_installed_plugins(
             "id": plugin_id,
             "name": manifest.name if manifest is not None else str(record.get("name", plugin_id)),
             "summary": manifest.description[:77] + "…" if manifest is not None and len(manifest.description) > 80 else (manifest.description if manifest is not None else ""),
+            "visibility": "user",
             "version": version,
             "previous_version": previous_version,
             "source": str(record.get("source", "local")),
@@ -330,6 +366,7 @@ def unified_catalog(
     runtime_states: dict[str, dict[str, Any]] | None = None,
     market_updates: dict[str, dict[str, Any]] | None = None,
     covey_version: str = "1.0.0",
+    include_internal: bool = False,
 ) -> dict[str, Any]:
     """Return the combined view of installed v1 plugins and projected ``core_hook`` extensions."""
     installed = project_installed_plugins(
@@ -338,7 +375,7 @@ def unified_catalog(
         market_updates=market_updates,
         covey_version=covey_version,
     )
-    hooks = project_core_hooks(env_map=env_map, root=repo_root)
+    hooks = project_core_hooks(env_map=env_map, root=repo_root, include_internal=include_internal)
     installed_ids = {item["id"] for item in installed}
     merged = installed + [item for item in hooks if item["id"] not in installed_ids]
     attention_count = sum(1 for item in merged if item.get("attention"))

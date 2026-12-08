@@ -2828,7 +2828,8 @@ export const PLUGIN_AUTH_STATES = [
 export type PluginAuthState = (typeof PLUGIN_AUTH_STATES)[number];
 
 export type PluginSource = 'builtin' | 'official' | 'private' | 'local';
-export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook';
+export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'acp_agent' | 'quota_source';
+export type PluginCategory = 'channel' | 'connector' | 'tool' | 'agent';
 export type PluginUpgradeState = 'available' | 'needs_permission' | 'waiting_idle' | 'skipped' | 'failed';
 
 export interface PluginIndexItem {
@@ -2988,6 +2989,7 @@ export interface PluginDetailData {
     homepage?: string;
     unofficial_protocol?: boolean;
     risk_summary?: string;
+    provides?: PluginPermissionItem[];
     permissions: PluginPermissionItem[];
   };
   updates: {
@@ -3070,7 +3072,7 @@ export interface PluginCatalogItem {
   market_id: string;
   market_name: string;
   publisher: string;
-  category: 'channel' | 'connector';
+  category: PluginCategory;
   capabilities: PluginCapability[];
   runtime_kind?: string;
   sha256?: string;
@@ -3099,6 +3101,7 @@ export interface PluginPreviewResult {
   from_version?: string;
   source_name?: string;
   publisher?: string;
+  runtime_kind?: 'process' | 'declarative' | 'builtin';
   expires_at: number;
   permissions_digest: string;
   sha256: string;

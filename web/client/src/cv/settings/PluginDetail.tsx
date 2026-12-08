@@ -51,6 +51,7 @@ import {
   clearedSecretsForChanges,
   cloneConfigValues,
   compactPluginSourceNote,
+  formatPluginVersion,
   isConfigDirty,
   readConfigPath,
   safeHttpsUrl,
@@ -477,7 +478,8 @@ export const PluginDetail: React.FC<{
   const settingsCfg: SettingsConfigPage | undefined = rawCfg && !('error' in rawCfg) ? rawCfg : undefined;
   const modelOptions = useMemo(() => extractModelOptions(settingsCfg), [settingsCfg]);
 
-  const pluginName: string = summaryItem?.name ?? pluginId;
+  const pluginName: string = detail?.name || summaryItem?.name || pluginId;
+  const pluginSummary: string = detail?.summary || summaryItem?.summary || '';
   const status = detail?.status ?? summaryItem?.status ?? 'stopped';
   const statusMeta = PLUGIN_STATUS_META[status] ?? PLUGIN_STATUS_META.stopped;
   const isChannel: boolean = (detail?.meta.capabilities ?? summaryItem?.capabilities ?? []).includes('channel');
@@ -668,11 +670,50 @@ export const PluginDetail: React.FC<{
   }
 
   const homepageHref: string | null = safeHttpsUrl(detail.meta.homepage);
+  const isBuiltin: boolean = detail.meta.runtime_kind === 'builtin';
   const runtimeWord: string = detail.meta.runtime_kind === 'process'
     ? '独立进程'
     : detail.meta.runtime_kind === 'declarative'
       ? '声明式能力'
       : '内置模块';
+  const versionText: string = formatPluginVersion(detail.meta.version);
+  const hasSchemaFields: boolean = schemaSections.flat.length > 0 || schemaSections.groups.length > 0;
+  const hasInboxCard: boolean = Boolean((detail.has_inbox ?? summaryItem?.has_inbox) && detail.enabled);
+  const hasConfigSection: boolean = Boolean(
+    (detail.auth_tracks?.length ?? 0) > 0
+    || hasInboxCard
+    || detail.channel_notice
+    || hasSchemaFields
+    || detail.secrets.length > 0
+    || checkError
+    || dirty,
+  );
+  const isManagedBySystem: boolean = isBuiltin
+    && !detail.updates.can_update
+    && !detail.updates.can_rollback
+    && !detail.updates.available_version
+    && !detail.updates.previous_version;
+  const showUpdatesSection: boolean = !isManagedBySystem;
+  const showDangerSection: boolean = !(isBuiltin && !detail.danger.can_uninstall);
+  const toggleSubText: string = !detail.can_toggle && detail.toggle_disabled_reason
+    ? detail.toggle_disabled_reason
+    : detail.enabled
+      ? (isChannel
+        ? statusMeta.sub || '停用后不再收发该渠道消息，已保存的配置和密钥会保留。'
+        : isBuiltin
+          ? '停用后将关闭该扩展提供的能力，切换后需平滑重启生效。'
+          : statusMeta.sub || '停用后不再提供对应工具或服务能力，已保存的配置和密钥会保留。')
+      : isBuiltin
+        ? '已停用；开启后需平滑重启生效。'
+        : '已停用，配置与密钥保留在本地；需要时再打开即可。';
+  const boundaryNote: string = detail.meta.runtime_kind === 'builtin'
+    ? '运行边界：该模块随 Covey 主服务同进程加载（非独立子进程隔离），配置与凭据沿用本机部署环境或数据目录，升级与回滚跟随系统版本。'
+    : detail.meta.runtime_kind === 'declarative'
+      ? '运行边界：纯声明式技能/配置包，不常驻后台进程；仅按需向对话注入技能说明或受限本地工具。'
+      : `安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。${
+        detail.meta.unofficial_protocol && detail.meta.risk_summary ? ` ${detail.meta.risk_summary}` : ''
+      }`;
+  const providesList = detail.meta.provides ?? [];
 
   return (
     <div className="plg-root" data-testid="plugin-detail">
@@ -716,23 +757,25 @@ export const PluginDetail: React.FC<{
               </span>
             </div>
             <div className="plg-det-meta">
-              <span className="mono">v{detail.meta.version}</span>
+              <span className="mono">{versionText}</span>
               <span>·</span>
               <span>{compactPluginSourceNote(detail.meta.source, detail.meta.market_name)}</span>
             </div>
-            {summaryItem?.summary ? <p className="plg-det-sum">{summaryItem.summary}</p> : null}
+            {pluginSummary ? <p className="plg-det-sum">{pluginSummary}</p> : null}
           </div>
         </div>
         <div className="plg-det-actions">
-          <button
-            type="button"
-            className="btn sm"
-            data-testid="plugin-open-logs"
-            onClick={() => setLogsOpen(true)}
-          >
-            <FileText aria-hidden="true" />
-            <span>脱敏日志</span>
-          </button>
+          {!isBuiltin ? (
+            <button
+              type="button"
+              className="btn sm"
+              data-testid="plugin-open-logs"
+              onClick={() => setLogsOpen(true)}
+            >
+              <FileText aria-hidden="true" />
+              <span>脱敏日志</span>
+            </button>
+          ) : null}
           <button
             type="button"
             className="btn sm"
@@ -764,13 +807,7 @@ export const PluginDetail: React.FC<{
           <div className="st-item plg-item-inline">
             <div className="st-item-t">
               <div className="st-item-l">启用插件</div>
-              <div className="st-item-d">
-                {!detail.can_toggle && detail.toggle_disabled_reason
-                  ? detail.toggle_disabled_reason
-                  : detail.enabled
-                    ? statusMeta.sub || '停用后不再收发消息，已保存的配置和密钥会保留。'
-                    : '已停用，配置与密钥保留在本地；需要时再打开即可。'}
-              </div>
+              <div className="st-item-d" data-testid="plugin-toggle-desc">{toggleSubText}</div>
             </div>
             <button
               type="button"
@@ -808,13 +845,16 @@ export const PluginDetail: React.FC<{
                 <div className="st-item-l plg-text-fail">最近一次报错</div>
                 <div className="st-item-d">{detail.error}</div>
               </div>
-              <button type="button" className="btn sm" onClick={() => setLogsOpen(true)}>查看日志</button>
+              {!isBuiltin ? (
+                <button type="button" className="btn sm" onClick={() => setLogsOpen(true)}>查看日志</button>
+              ) : null}
             </div>
           ) : null}
         </div>
       </section>
 
-      {/* 第 2 段 · 配置与登录（唯一允许插件声明内容的区域） */}
+      {/* 第 2 段 · 配置与登录（无配置、无登录、无密钥时隐藏空分段） */}
+      {hasConfigSection ? (
       <section className="st-sec" data-plugin-section="config">
         <h3 className="st-h">配置与登录</h3>
 
@@ -869,12 +909,12 @@ export const PluginDetail: React.FC<{
           </div>
         ) : null}
 
-        {summaryItem?.has_inbox && detail.enabled ? (
+        {hasInboxCard ? (
           <div className="st-list st-card plg-block-gap">
             <div className="st-item plg-item-ctrl">
               <div className="st-item-t">
-                <div className="st-item-l">飞书只读收件箱</div>
-                <div className="st-item-d">按需拉取最近 20 条线索，一键转给管家或开新话题，不会标记飞书已读。</div>
+                <div className="st-item-l">只读收件箱</div>
+                <div className="st-item-d">按需拉取最近 20 条线索，一键转给管家或开新话题，不会标记原消息已读。</div>
               </div>
               <button
                 type="button"
@@ -1014,6 +1054,7 @@ export const PluginDetail: React.FC<{
           </div>
         ) : null}
       </section>
+      ) : null}
 
       {/* 第 3 段 · 信息与权限 */}
       <section className="st-sec" data-plugin-section="info">
@@ -1026,7 +1067,7 @@ export const PluginDetail: React.FC<{
             </div>
             <div className="plg-info-row">
               <span className="plg-info-k">版本</span>
-              <span className="plg-info-v mono">v{detail.meta.version}</span>
+              <span className="plg-info-v mono" data-testid="plugin-info-version">{versionText}</span>
             </div>
             <div className="plg-info-row">
               <span className="plg-info-k">来源与发布者</span>
@@ -1046,6 +1087,12 @@ export const PluginDetail: React.FC<{
                 ))}
               </span>
             </div>
+            {isManagedBySystem && !showDangerSection ? (
+              <div className="plg-info-row">
+                <span className="plg-info-k">更新与卸载</span>
+                <span className="plg-info-v">随系统版本同步更新，不支持单独卸载</span>
+              </div>
+            ) : null}
             {homepageHref ? (
               <div className="plg-info-row">
                 <span className="plg-info-k">说明主页</span>
@@ -1059,29 +1106,46 @@ export const PluginDetail: React.FC<{
             ) : null}
           </div>
         </div>
-        <div className="plg-notice neutral plg-block-gap">
-          <ShieldCheck aria-hidden="true" />
-          <span>
-            安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。
-            {detail.meta.unofficial_protocol && detail.meta.risk_summary ? ` ${detail.meta.risk_summary}` : ''}
-          </span>
+        <div className="plg-notice neutral plg-block-gap" data-testid="plugin-boundary-note">
+          {detail.meta.runtime_kind === 'process' ? <ShieldCheck aria-hidden="true" /> : <Info aria-hidden="true" />}
+          <span>{boundaryNote}</span>
         </div>
-        {detail.meta.permissions.length ? (
-          <div className="st-list st-card">
-            {detail.meta.permissions.map((perm) => (
-              <div key={perm.key} className="plg-perm-row">
-                <ShieldCheck aria-hidden="true" />
-                <div>
-                  <div className="plg-perm-t">{perm.title}</div>
-                  <div className="plg-perm-d">{perm.detail}</div>
+        {providesList.length ? (
+          <div className="plg-block-gap" data-testid="plugin-provides-list">
+            <h4 className="plg-subh">提供的能力</h4>
+            <div className="st-list st-card">
+              {providesList.map((item) => (
+                <div key={item.key} className="plg-perm-row">
+                  <Plug aria-hidden="true" />
+                  <div>
+                    <div className="plg-perm-t">{item.title}</div>
+                    <div className="plg-perm-d">{item.detail}</div>
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
+          </div>
+        ) : null}
+        {detail.meta.permissions.length ? (
+          <div data-testid="plugin-permissions-list">
+            {providesList.length ? <h4 className="plg-subh">申请的权限</h4> : null}
+            <div className="st-list st-card">
+              {detail.meta.permissions.map((perm) => (
+                <div key={perm.key} className="plg-perm-row">
+                  <ShieldCheck aria-hidden="true" />
+                  <div>
+                    <div className="plg-perm-t">{perm.title}</div>
+                    <div className="plg-perm-d">{perm.detail}</div>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
       </section>
 
-      {/* 第 4 段 · 更新与回滚 */}
+      {/* 第 4 段 · 更新与回滚（内置不可单独更新/回滚模块隐藏空灰大段） */}
+      {showUpdatesSection ? (
       <section className="st-sec" data-plugin-section="updates">
         <h3 className="st-h">更新与回滚</h3>
         <div className="st-list st-card">
@@ -1089,8 +1153,10 @@ export const PluginDetail: React.FC<{
             <div className="st-item-t">
               <div className="st-item-l">
                 {detail.updates.available_version
-                  ? `发现新版本 v${detail.updates.available_version}`
-                  : `当前 v${detail.meta.version}`}
+                  ? `发现新版本 ${formatPluginVersion(detail.updates.available_version)}`
+                  : detail.meta.version === 'bundled'
+                    ? '随系统版本同步'
+                    : `当前 ${versionText}`}
               </div>
               <div className="st-item-d">
                 {!detail.updates.can_update && detail.updates.update_disabled_reason
@@ -1111,7 +1177,7 @@ export const PluginDetail: React.FC<{
                   data-testid="plugin-upgrade-btn"
                   onClick={() => setUpgradeModalOpen(true)}
                 >
-                  查看并升级到 v{detail.updates.available_version}
+                  查看并升级到 {formatPluginVersion(detail.updates.available_version)}
                 </button>
               ) : (
                 <button
@@ -1153,7 +1219,7 @@ export const PluginDetail: React.FC<{
           <div className="st-item plg-item-ctrl">
             <div className="st-item-t">
               <div className="st-item-l">
-                {detail.updates.previous_version ? `上一版本 v${detail.updates.previous_version}` : '单步回滚'}
+                {detail.updates.previous_version ? `上一版本 ${formatPluginVersion(detail.updates.previous_version)}` : '单步回滚'}
               </div>
               <div className="st-item-d">
                 {detail.updates.can_rollback && detail.updates.previous_version
@@ -1169,13 +1235,15 @@ export const PluginDetail: React.FC<{
               onClick={() => setRollbackOpen(true)}
             >
               <RotateCcw aria-hidden="true" />
-              <span>{detail.updates.previous_version ? `回滚到 v${detail.updates.previous_version}` : '回滚'}</span>
+              <span>{detail.updates.previous_version ? `回滚到 ${formatPluginVersion(detail.updates.previous_version)}` : '回滚'}</span>
             </button>
           </div>
         </div>
       </section>
+      ) : null}
 
-      {/* 第 5 段 · 危险区 */}
+      {/* 第 5 段 · 危险区（内置不可卸载模块隐藏） */}
+      {showDangerSection ? (
       <section className="st-sec" data-plugin-section="danger">
         <h3 className="st-h">危险区</h3>
         <div className="st-list st-card">
@@ -1201,6 +1269,7 @@ export const PluginDetail: React.FC<{
           </div>
         </div>
       </section>
+      ) : null}
 
       <PluginLogsDrawer
         open={logsOpen}
