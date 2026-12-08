@@ -232,6 +232,28 @@ class QuestionKindTest(unittest.TestCase):
                 self.assertEqual(ask_kinds.classify(paid), "spend")
                 self.assertFalse(ask_kinds.delegatable([{"id": "q1", "question": paid, "options": opts}]))
 
+    def test_subscribing_to_a_product_ordering_and_sums_of_money_are_spending(self):
+        """Tightening 订阅 and 下单 to keep pub/sub and order-flow code questions delegatable must not let the plain
+        wordings of paying for something through: a product subscribed to, an order placed, a sum of money."""
+        from covey.core import ask_kinds
+
+        opts = [{"label": "方案 A"}, {"label": "方案 B"}]
+        for text in (
+            "要不要订阅 Copilot？", "要不要订阅 GitHub Copilot 个人版？", "Should I subscribe to GitHub Copilot?", "要不要下单？",
+            "要不要帮我下单这台显示器？", "要不要去结账？", "要不要充 100 块钱 OpenAI 额度？", "要不要把 API 额度提到 1000 美元？",
+            "要不要升级到 ChatGPT Pro？",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ask_kinds.classify(text), "spend", text)
+                self.assertFalse(ask_kinds.delegatable([{"id": "q1", "question": text, "options": opts}]), text)
+        for text in (
+            "订阅模式要不要改成推送？", "要不要把订阅关系存进 redis？", "订阅者数量要不要展示？", "前端要不要订阅 store 的更新？",
+            "要不要订阅 RSS？", "Should we subscribe to the Kafka topic?", "用户下单时要不要校验库存？", "要不要统计下单量？",
+            "二元分类用什么损失？", "要不要把 numpy 升级到最新版？", "单测的期望金额写 100 元还是 100.00 元？",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ask_kinds.classify(text), "", text)
+
 
 if __name__ == "__main__":
     unittest.main()

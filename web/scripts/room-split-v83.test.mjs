@@ -1,17 +1,19 @@
 // Batch 2 后端分房与跨端阅读水位单测（v83）：
 // 覆盖 PGlite schema 幂等初始化、/api/room 三路严格隔离（含删除 butlerToLeadCte 与旧参数兼容）、
 // PUT /api/room/read 单调防回退与并发竞态、/api/snapshot room_reads/room_unread（含原房已读扣除、
-// 未初始化防红点风暴、开放问题去重、上限 100 与 REV_SQL 联动）以及 outbox say target_room 校验。
+// 未初始化防红点风暴、开放问题去重、上限 100 与 REV_SQL 联动）、水位写入的时间上限、2 万多轮次 32 个房间时
+// 快照只扫一遍 turns，以及 outbox say target_room 校验。
 // 跑：npm run test:room-split-v83
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PGlite } from '@electric-sql/pglite';
+import { sql } from 'drizzle-orm';
 import { PgDialect } from 'drizzle-orm/pg-core';
 import { CONTRACT_VERSION } from '../shared/api.interface.ts';
 import { SCHEMA } from '../server/selfhost/schema.ts';
 import { checkOutbox } from '../server/modules/workbench/workbench.outbox-check.ts';
 import { readRev } from '../server/modules/workbench/workbench.rev.ts';
-import { RoomReadStore } from '../server/modules/workbench/workbench.room-read.ts';
+import { READ_AT_FUTURE_SLACK_S, RoomReadStore, snapshotRoomReadSql } from '../server/modules/workbench/workbench.room-read.ts';
 import { RoomReads } from '../server/modules/workbench/workbench.room.ts';
 import { SnapshotReads } from '../server/modules/workbench/workbench.snapshot.ts';
 
@@ -346,6 +348,141 @@ test('GET /api/snapshot room_reads/room_unread：未初始化防红点风暴、�
     const sCap = await snaps.snapshotFor(null, { compact: true });
     assert.equal(sCap.room_unread?.butler, 100);
     assert.equal(sCap.room_unread?.activity, 100);
+  } finally {
+    await pg.close();
+  }
+});
+
+test('PUT /api/room/read：read_at 夹到库里现在 + 容差与最新 room_at 之内，以前写进去的未来水位能被拉回', async () => {
+  const { pg, db } = await makeDb();
+  try {
+    const store = new RoomReadStore(db);
+    const now = Date.now() / 1000;
+    // 1. 浏览器时钟快了一天：写进去的水位不超过库里现在 + 容差，turn_key 清空（它指的那条不在这个时刻）
+    const fast = await store.upsert({ room_key: 'butler', turn_key: 'b:9', read_at: now + 86_400 });
+    assert.ok(fast.read_at <= Date.now() / 1000 + READ_AT_FUTURE_SLACK_S + 1, `水位被推到未来：${fast.read_at - now}s`);
+    assert.ok(fast.read_at >= now + READ_AT_FUTURE_SLACK_S - 5);
+    assert.equal(fast.turn_key, '');
+
+    // 2. 修好之前写进去的未来水位：下一次写入把它拉回上限以内，之后照旧单调
+    await pg.query("INSERT INTO room_read_state(room_key, turn_key, read_at) VALUES ('activity', 'x:1', $1)", [now + 30 * 86_400]);
+    const healed = await store.upsert({ room_key: 'activity', turn_key: 'a:3', read_at: now - 10 });
+    assert.equal(healed.turn_key, 'a:3');
+    assert.ok(Math.abs(healed.read_at - (now - 10)) < 1e-6);
+    const back = await store.upsert({ room_key: 'activity', turn_key: 'a:2', read_at: now - 20 });
+    assert.equal(back.turn_key, 'a:3', '拉回之后照旧单调，不再往回退');
+
+    // 3. Covey 主机时钟比库快：读到库里最新一条 room_at 仍然写得进去
+    const ahead = now + 3600;
+    await pg.query(
+      "INSERT INTO turns(key, topic_key, seq, role, status, body, rev, data) VALUES ('t:1', 't', 1, 'agent', 'done', 'x', 'r', $1::jsonb)",
+      [JSON.stringify({ room_at: ahead, ended_at: ahead, feed_scopes: ['lead:p1', 'activity'] })],
+    );
+    const lead = await store.upsert({ room_key: 'lead:p1', turn_key: 't:1', read_at: ahead });
+    assert.deepEqual(lead, { room_key: 'lead:p1', turn_key: 't:1', read_at: ahead });
+  } finally {
+    await pg.close();
+  }
+});
+
+test('快照未读：2 万多轮次、32 个房间水位只扫一遍 turns，延迟不随房间数放大；已删专项的水位不参与', async () => {
+  const { pg, db } = await makeDb();
+  try {
+    const t0 = 1_765_200_000;
+    const projects = [];
+    const topics = [['BUTLER', null, 'butler']];
+    for (let p = 0; p < 30; p += 1) {
+      projects.push(`p${p}`);
+      topics.push([`lead${p}`, `p${p}`, 'lead']);
+      for (let m = 0; m < 7; m += 1) topics.push([`m${p}_${m}`, `p${p}`, 'topic']);
+    }
+    for (let i = 0; i < 160; i += 1) topics.push([`ind${i}`, null, 'topic']);
+    for (const pk of projects) {
+      await pg.query(
+        "INSERT INTO projects(key, title, status, rev, data, updated_at) VALUES ($1, $2, '在做', 'r', $3::jsonb, $4)",
+        [pk, `专项${pk}`, JSON.stringify({ lead_topic_key: `lead${pk.slice(1)}` }), t0],
+      );
+    }
+    const rows = [];
+    for (const [key, pk, kind] of topics) {
+      await pg.query(
+        "INSERT INTO topics(key, project_key, title, state, unseen, rev, data, updated_at) VALUES ($1, $2, $3, '空闲', false, 'r', $4::jsonb, $5)",
+        [key, pk, key, JSON.stringify({ kind, project_key: pk }), t0],
+      );
+      // 每个话题 60 轮：一半 v83（带 room_at、feed_scopes），一半旧数据（成员和独立话题的结论只带 relayed_at）
+      for (let s = 0; s < 60; s += 1) {
+        const at = t0 + rows.length + 1;
+        const v83 = rows.length % 2 === 1;
+        const role = s % 2 ? 'agent' : 'owner';
+        const data = { started_at: at - 1, ended_at: at, pad: 'x'.repeat(200) };
+        if (kind === 'topic' && role === 'agent' && !v83) data.relayed_at = at;
+        if (v83) {
+          const home = kind === 'butler' ? 'butler' : kind === 'lead' ? `lead:${pk}` : `topic:${key}`;
+          let scopes = [];
+          if (home === 'butler') scopes = ['butler', 'activity'];
+          else if (home.startsWith('lead:')) scopes = [home, 'activity'];
+          else if (role === 'agent') scopes = [pk ? `lead:${pk}` : 'butler', 'activity'];
+          Object.assign(data, { home_room: home, turn_project_key: pk ?? '', room_at: at, feed_scopes: scopes });
+        }
+        rows.push([`${key}:${s}`, key, s, role, JSON.stringify(data)]);
+      }
+    }
+    for (let i = 0; i < rows.length; i += 500) {
+      const chunk = rows.slice(i, i + 500);
+      const values = chunk.map((_, j) => `($${j * 5 + 1}, $${j * 5 + 2}, $${j * 5 + 3}, $${j * 5 + 4}, 'done', 'b', 'r', $${j * 5 + 5}::jsonb)`);
+      await pg.query(`INSERT INTO turns(key, topic_key, seq, role, status, body, rev, data) VALUES ${values.join(',')}`, chunk.flat());
+    }
+    await pg.exec('ANALYZE');
+    assert.ok(rows.length >= 20_000, `轮次规模不够：${rows.length}`);
+
+    const half = t0 + Math.floor(rows.length / 2);
+    const snaps = new SnapshotReads(db, new RoomReadStore(db));
+    const median = async (fn) => {
+      const ms = [];
+      for (let i = 0; i < 3; i += 1) {
+        const started = performance.now();
+        await fn();
+        ms.push(performance.now() - started);
+      }
+      return ms.sort((a, b) => a - b)[1];
+    };
+    // 未读计数这一段的执行计划里 turns 一共被扫了几遍（以前每个水位行一遍）
+    const turnsScans = async () => {
+      const q = new PgDialect().sqlToQuery(
+        sql`with head as (select 'BUTLER'::text as butler_key), hit as (select false as ok) select ${snapshotRoomReadSql(sql.raw('not (select ok from hit)'), true)}`,
+      );
+      const plan = await pg.query(`EXPLAIN (ANALYZE, FORMAT JSON) ${q.sql}`, q.params);
+      let loops = 0;
+      const walk = (node) => {
+        if (node['Relation Name'] === 'turns') loops += node['Actual Loops'];
+        for (const child of node.Plans ?? []) walk(child);
+      };
+      walk(plan.rows[0]['QUERY PLAN'][0].Plan);
+      return loops;
+    };
+
+    await pg.query("INSERT INTO room_read_state(room_key, turn_key, read_at) VALUES ('butler', '', $1), ('activity', '', $1)", [half]);
+    const two = await median(() => snaps.snapshotFor(null, { compact: true }));
+    for (const pk of projects) {
+      await pg.query("INSERT INTO room_read_state(room_key, turn_key, read_at) VALUES ($1, '', $2)", [`lead:${pk}`, half]);
+    }
+    // 已删专项留下的水位行：照样回给前端，但不再参与计数
+    await pg.query("INSERT INTO room_read_state(room_key, turn_key, read_at) VALUES ('lead:gone', '', $1)", [half]);
+    const scans = await turnsScans();
+    const all = await median(() => snaps.snapshotFor(null, { compact: true }));
+    const since = await median(() => snaps.snapshotFor(new Date(Date.now() - 5_000).toISOString(), { compact: true }));
+    const snap = await snaps.snapshotFor(null, { compact: true });
+
+    assert.ok(scans <= 2, `未读计数对 turns 扫了 ${scans} 遍（应与房间数无关）`);
+    assert.ok(all < two * 2 + 50, `32 个房间 ${all.toFixed(0)}ms，2 个房间 ${two.toFixed(0)}ms：延迟随房间数放大`);
+    assert.ok(all < 1500 && since < 1500, `快照太慢：全量 ${all.toFixed(0)}ms，增量 ${since.toFixed(0)}ms`);
+    assert.equal(Object.keys(snap.room_reads ?? {}).length, 33);
+    assert.equal(snap.room_unread?.['lead:gone'], 0);
+    assert.equal(snap.room_unread?.butler, 100);
+    assert.equal(snap.room_unread?.activity, 100);
+    // 专项按顺序造数：p0 的轮次都在水位之前，p29 的都在之后
+    assert.equal(snap.room_unread?.['lead:p0'], 0);
+    assert.equal(snap.room_unread?.['lead:p29'], 100);
   } finally {
     await pg.close();
   }

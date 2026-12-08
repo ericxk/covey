@@ -635,12 +635,12 @@ def _topic_project_intervals(topic: str, all_projects) -> list[tuple[float, floa
     return intervals
 
 
-def resolve_turn_project_key(topic: str, turn_at: float, topic_data: dict, all_projects, job=None) -> str:
+def resolve_turn_project_key(turn_at: float, topic_data: dict, intervals, job=None) -> str:
     """Resolve ``turn_project_key`` for an ordinary/member topic turn: prefer the frozen snapshot on ``job``,
-    else backfill historically from project ``joins`` / ``joined`` / ``undo`` intervals without drifting on later moves."""
+    else backfill historically from the topic's project membership ``intervals`` (``_topic_project_intervals``, worked out
+    once per topic by the caller: per turn it cost a pass over every project for each old turn) without drifting on later moves."""
     if isinstance(job, dict) and "turn_project_key" in job and job["turn_project_key"] is not None:
         return str(job["turn_project_key"])
-    intervals = _topic_project_intervals(topic, all_projects)
     if intervals:
         if turn_at > 0:
             hits = [(start, pid) for start, end, pid in intervals if start <= turn_at < end]
@@ -1760,9 +1760,12 @@ class Collector:
             all_records.extend(topic_job_records(state, track_id))
         by_job_id = {str(rec.get("job_id") or ""): rec for rec in all_records if rec.get("job_id")}
         by_mid = {str(rec.get("message_id") or ""): rec for rec in all_records if rec.get("message_id")}
-        all_projects = list(self.projects.values()) if self.projects else (
-            projects.records(state, chat) if (not pure_butler and not lead_pid and projects.enabled()) else []
-        )
+        intervals = []
+        if not pure_butler and not lead_pid:
+            all_projects = list(self.projects.values()) if self.projects else (
+                projects.records(state, chat) if projects.enabled() else []
+            )
+            intervals = _topic_project_intervals(topic, all_projects)
         for turn in turns:
             job = None
             jid = str(turn.get("job_id") or "")
@@ -1777,7 +1780,7 @@ class Collector:
             elif lead_pid:
                 tpk = lead_pid
             else:
-                tpk = resolve_turn_project_key(topic, float(room_at or 0), topic_data, all_projects, job=job)
+                tpk = resolve_turn_project_key(float(room_at or 0), topic_data, intervals, job=job)
             turn["home_room"] = home_room
             turn["turn_project_key"] = tpk
             turn["room_at"] = room_at
@@ -2191,9 +2194,13 @@ class Collector:
             answer_event = str(asked.get("answer_event") or "").strip()
             if answer_event.startswith(web_sync.PREFIX):
                 raw = answer_event[len(web_sync.PREFIX):].strip()
-        if not raw and job is not None and turn_source.kind(job) == turn_source.ANSWER:
-            origin_mid = str(turn_source.origin(job).get("message_id") or "").strip()
-            if origin_mid.startswith(web_sync.PREFIX):
+        if not raw and job is not None and turn_source.kind(job) == turn_source.ANSWER and isinstance(asked, dict):
+            # Only the line that answers the question this continuation carries on: the same job can ask another question
+            # (answered in Feishu, or by its lead) whose line pairs to it too, and must not take the web answer's op.
+            origin = turn_source.origin(job)
+            origin_mid = str(origin.get("message_id") or "").strip()
+            token = str(asked.get("token") or "")
+            if origin_mid.startswith(web_sync.PREFIX) and token and str(origin.get("question") or "") == token:
                 raw = origin_mid[len(web_sync.PREFIX):].strip()
         if not raw:
             return

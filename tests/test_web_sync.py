@@ -5476,6 +5476,15 @@ class PaceTest(unittest.TestCase):
         self.assertEqual(lines, ["web sync push steps=4 p50=1000ms p90=3000ms max=3000ms"])
 
 
+def _wait_until(check, seconds=5.0) -> bool:
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if check():
+            return True
+        time.sleep(0.02)
+    return check()
+
+
 class WebAnswerEchoAndBesideTest(WebCase):
     def test_owner_and_lead_entries_emit_source_op_for_new_and_legacy_web_answers(self):
         from covey.core import turn_source
@@ -5533,6 +5542,69 @@ class WebAnswerEchoAndBesideTest(WebCase):
         lead_entries = self.sync.collector.lead_entries(self.state, topic, {"id": "proj-1"}, rows, records, wakes={}, questions=[q_new, q_legacy])
         lead_owners = [data for _, data, _ in lead_entries if data.get("role") == "owner"]
         self.assertEqual([d.get("source_op") for d in lead_owners], ["op-new-1", "op-legacy-2"])
+
+    def test_a_continuations_web_op_goes_only_to_the_answer_of_the_question_it_carries_on(self):
+        """Q1 answered on the page (op AAA) starts continuation #2, which asks Q2; Q2 answered in Feishu pairs its line to #2
+        too. Only Q1's line takes AAA from #2's origin: one op, one turn."""
+        t0 = epoch_seconds("2026-12-08T10:00:00+08:00")
+        lead_in = web_said.ANSWER_START
+        source = turn_source.stamp(turn_source.ANSWER, origin={"question": "Q1", "message_id": "web-AAA"}, via="web")
+        job1 = {"job_id": "1", "message_id": "om_first", "status": "continued", "created_at": "2026-12-08T10:00:00+08:00",
+                "timings": {"dispatched": t0 + 1}, "updated_at": "2026-12-08T10:01:00+08:00"}
+        job2 = {"job_id": "2", "message_id": "answer-Q1", "status": "running", "created_at": "2026-12-08T10:02:00+08:00",
+                "timings": {"dispatched": t0 + 125}, "updated_at": "2026-12-08T10:03:00+08:00", turn_source.FIELD: source}
+        # Q1's record lost its answer_event (as an older record may): the continuation's origin is what names the op.
+        q1 = {"token": "Q1", "job_id": "1", "status": "answered", "answers": {"0": "A"}, "continuation_job_id": "2",
+              "created_at": t0 + 50, "questions": [{"id": "0", "question": "第一题"}]}
+        q2 = {"token": "Q2", "job_id": "2", "status": "answered", "answers": {"0": "B"}, "answer_event": "om_feishu_click",
+              "created_at": t0 + 150, "questions": [{"id": "0", "question": "第二题"}]}
+        rows = [
+            {"role": "user", "content": "first", "message_id": "om_first", "time": "2026-12-08T10:00:00+08:00"},
+            {"role": "assistant", "content": "q1?", "job_id": "1", "time": "2026-12-08T10:01:00+08:00"},
+            {"role": "user", "content": f"{lead_in}\n第一题\nA", "time": "2026-12-08T10:01:30+08:00"},
+            {"role": "user", "content": f"{lead_in}\n第二题\nB", "time": "2026-12-08T10:02:40+08:00"},
+        ]
+        ops = {}
+        for row, job, asked in app_pairing.pair(rows, [job1, job2], [q1, q2]):
+            if row.get("role") != "user":
+                continue
+            data = {}
+            mid = str(row.get("message_id") or "")
+            own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
+            app_collect.Collector._attach_owner_source_op(data, row, job, own=own, asked=asked)
+            ops[str((asked or {}).get("token") or row["content"])] = data.get("source_op")
+        self.assertEqual(ops, {"first": None, "Q1": "AAA", "Q2": None})
+
+    def test_beside_repaints_of_one_topic_run_in_operation_order(self):
+        """Two operations in one topic each leave a card repaint beside the others (memory_undo redraws the answer card whole):
+        the second waits for the first, so the card ends on the later one even when the first Feishu write is slow."""
+        self.topic()
+        self.question()
+        done, gate = [], threading.Event()
+        self.addCleanup(gate.set)
+        calls = {"n": 0}
+
+        def submit(ctx, chat, token, fields, event, by=None):
+            calls["n"] += 1
+            n = calls["n"]
+
+            def redraw():
+                if n == 1:
+                    gate.wait(3)  # The first repaint's Feishu write is slow (a lock on the network disk, the network).
+                done.append(f"beside-of-op{n}")
+
+            card_lanes.after_ack(redraw, beside=True)
+
+        self.app.questions.submit_answer = submit
+        self.web.op("answer", 1, "op-1", TOPIC, token=TOKEN, answers={"q1": "A"})
+        self.web.op("answer", 2, "op-2", TOPIC, token=TOKEN, answers={"q1": "B"})
+        self.sync.inbox_once()
+        self.assertTrue(_wait_until(lambda: len(self.web.acks) == 2))
+        time.sleep(0.3)
+        self.assertEqual(done, [])  # The second repaint waits behind the first, which waits for the gate.
+        gate.set()
+        self.assertTrue(_wait_until(lambda: len(done) == 2))
+        self.assertEqual(done, ["beside-of-op1", "beside-of-op2"])
 
     def test_beside_card_repaint_does_not_block_touch_soon_or_next_topic_op(self):
         self.topic()

@@ -252,7 +252,7 @@ class NotesStorageTest(unittest.TestCase):
         delta_ok = notes.compute_feishu_delta(appended.markdown, appended.feishu)
         self.assertFalse(delta_ok.diverged)
         self.assertEqual(delta_ok.pending_count, 2)
-        self.assertEqual(delta_ok.delta, "- 新增条目A\n- 新增条目B")
+        self.assertEqual(delta_ok.delta, "- 新增条目A\n\n- 新增条目B")  # Entries go to Feishu a blank line apart.
         self.assertEqual(appended.to_meta()["feishu"]["pending_append"], 2)
         self.assertNotIn("diverged", appended.to_meta()["feishu"])
 
@@ -346,6 +346,55 @@ class NotesStorageTest(unittest.TestCase):
         assert raw_backup is not None
         self.assertEqual(raw_backup.read_bytes(), raw_gbk)
 
+
+    def test_feishu_append_keeps_entries_apart_and_archive_dividers_only_at_line_start(self) -> None:
+        """An excerpt followed by a remark, and two paragraphs, stay separate blocks in what is appended to Feishu; the words
+        上次汇总已发给 inside an entry do not make it an archive divider (the page only takes them at the start of a line)."""
+        base = "- 已同步条目"
+        notes.write_note(self.state, "topic", TOPIC_A, base, base_rev="", now=1700000001)
+        items_snap, prefix_snap, line_snap = notes.feishu_sync_snapshot(base)
+        notes.update_feishu_meta(
+            self.state, "topic", TOPIC_A,
+            notes.NoteFeishuMeta(doc_token="doxcnJoin001", doc_url="https://example.feishu.cn/docx/doxcnJoin001",
+                                 synced_cursor_line=line_snap, synced_items=items_snap, synced_prefix_sha256=prefix_snap),
+            now=1700000002,
+        )
+        cur = notes.read_note(self.state, "topic", TOPIC_A)
+        tail = "<!-- anchor: seq=3 sent=false -->\n> 摘录一行\n\n这是批注第一段\n\n这是批注第二段"
+        notes.write_note(self.state, "topic", TOPIC_A, base + "\n\n" + tail, base_rev=cur.rev, now=1700000003)
+        after = notes.read_note(self.state, "topic", TOPIC_A)
+        delta = notes.compute_feishu_delta(after.markdown, after.feishu)
+        self.assertFalse(delta.diverged)
+        self.assertEqual(delta.pending_count, 3)
+        self.assertEqual(delta.delta, tail)
+
+        quoting = "- 第一条\n\n我记一下：上次汇总已发给张三的那版有错\n"
+        self.assertEqual(notes.count_items(quoting), 2)
+        self.assertEqual(notes.count_unsent(quoting), 2)
+        self.assertEqual(len(notes.split_note_items(quoting)), 2)
+        divider = "- 第一条\n\n--- 上次汇总已发给 T1 · 10:00（1 条） ---\n\n- 第二条\n"
+        self.assertEqual(notes.count_items(divider), 2)
+        self.assertEqual(notes.count_unsent(divider), 1)
+
+    def test_plain_save_over_a_non_utf8_note_is_refused_and_keeps_its_bytes(self) -> None:
+        """Only the forced repair (which backs the raw bytes up first) may replace a note.md that is not UTF-8: a plain save,
+        with no base_rev or with the one the page was shown, is refused and the file keeps its bytes."""
+        path = notes.note_path(self.state, "topic", TOPIC_A)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw_gbk = b"---\nscope: topic\n---\n- \xc4\xe3\xba\xc3 GBK\n"
+        path.write_bytes(raw_gbk)
+        corrupt = notes.read_note(self.state, "topic", TOPIC_A)
+        self.assertTrue(corrupt.decode_error)
+        for base_rev in (None, corrupt.rev):
+            with self.subTest(base_rev=base_rev):
+                with self.assertRaises(notes.NoteConflict) as caught:
+                    notes.write_note(self.state, "topic", TOPIC_A, "- 新内容", base_rev=base_rev, now=1_700_000_700)
+                self.assertTrue(caught.exception.current.decode_error)
+                self.assertEqual(path.read_bytes(), raw_gbk)
+                self.assertEqual(list(path.parent.glob("note.bak.*")), [])
+        repaired, backup = notes.write_note(self.state, "topic", TOPIC_A, "- 新内容", force=True, now=1_700_000_800)
+        self.assertEqual(repaired.markdown, "- 新内容")
+        self.assertIsNotNone(backup)
 
 if __name__ == "__main__":
     unittest.main()

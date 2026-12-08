@@ -45,8 +45,9 @@ TOPIC_KEY_RE = re.compile(r"^[0-9a-f]{16,128}$")
 _FENCE_RE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
 _ANCHOR_RE = re.compile(r"<!--\s*anchor\b(.*?)-->", re.DOTALL)
 _ARCHIVE_COMMENT_RE = re.compile(r"^\s*<!--\s*(?:archive|sent)\b.*?-->\s*$")
+# The archive divider the page writes (noteModel.ts ARCHIVE_MARKER_RE): only at the start of a line, so a note quoting the
+# words elsewhere stays an entry on both sides.
 _ARCHIVE_RULE_RE = re.compile(r"^\s*---\s*上次汇总已发给.*$")
-_ARCHIVE_LINE_RE = re.compile(r"上次汇总已发给")
 _LIST_ITEM_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+\S")
 _YAML_KEY_RE = re.compile(r"^([A-Za-z_][A-Za-z0-9_-]*):(.*)$")
 _TAG_RE = re.compile(r"(?<!\\)<(/?[A-Za-z][A-Za-z0-9_.:-]*(?:\s+[^<>\n]*)?/?)>")
@@ -402,7 +403,7 @@ def split_note_items(markdown: str) -> list[NoteItem]:
             cur_end_line = line_no
             continue
 
-        if _ARCHIVE_COMMENT_RE.match(line) or _ARCHIVE_RULE_RE.match(line) or _ARCHIVE_LINE_RE.search(line):
+        if _ARCHIVE_COMMENT_RE.match(line) or _ARCHIVE_RULE_RE.match(line):
             finish_block()
             continue
 
@@ -496,7 +497,7 @@ def _scan_note_blocks(markdown: str) -> tuple[int, int]:
                 in_block = True
             continue
 
-        if _ARCHIVE_COMMENT_RE.match(line) or _ARCHIVE_RULE_RE.match(line) or _ARCHIVE_LINE_RE.search(line):
+        if _ARCHIVE_COMMENT_RE.match(line) or _ARCHIVE_RULE_RE.match(line):
             finish_block()
             unsent_items = 0
             continue
@@ -599,7 +600,9 @@ def compute_feishu_delta(markdown: str, feishu: NoteFeishuMeta | None) -> Feishu
                 synced_prefix_sha256=all_prefix_sha,
                 next_cursor_line=total_lines,
             )
-        delta_text = "\n".join(it.text for it in tail).strip()
+        # A blank line between entries: joined by one newline, two paragraphs became one and a remark after an excerpt
+        # went into its quote block.
+        delta_text = "\n\n".join(it.text for it in tail).strip()
         return FeishuDelta(
             delta=delta_text,
             pending_count=len(tail),
@@ -889,7 +892,7 @@ def write_note(
 
     Returns ``(updated_document, backup_path_or_none)``. Treats identical content with a stale ``base_rev``
     as an idempotent success rather than a false conflict; allows ``force=True`` to back up raw bytes and
-    recover non-UTF-8 files.
+    recover non-UTF-8 files; a plain save over a non-UTF-8 file raises NoteConflict instead.
     """
     clean_scope, clean_key = validate_scope_key(scope, key)
     if not isinstance(markdown, str):
@@ -907,6 +910,9 @@ def write_note(
         same_content = current.exists and not current.decode_error and current.rev == incoming_rev and current.markdown == markdown
         mismatch = base_rev is not None and base_rev != expected_rev
 
+        if current.decode_error and not force:
+            # Its bytes are not UTF-8: a plain save would replace them with no backup. Only the forced repair backs them up first.
+            raise NoteConflict("笔记文件编码异常，普通保存不会覆盖它；请先备份原文件并重置", current)
         if mismatch and not force:
             if same_content:
                 no_meta_change = (

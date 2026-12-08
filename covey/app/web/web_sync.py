@@ -55,7 +55,7 @@ from covey.app.web import web_files, web_images, web_memory, web_pairing, web_pl
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
-from covey.core import avatars, background, board_read, file_cache, notes, projects, spaces, store, topic_gist, web_sync
+from covey.core import avatars, board_read, file_cache, notes, projects, spaces, store, topic_gist, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.topics import topic_file
 from covey.core.loops import Stuck, Worker
@@ -2476,8 +2476,11 @@ class WebSync:
                 if touched:
                     self.touch_soon(touched)  # And what they made (the answer's new turn), without waiting for independent card repaints.
             if beside:
+                # Independent card repaints wait for neither the topic's next operation nor its touch, but run in operation
+                # order among themselves: two 不对 in a row redraw the answer card whole, and the earlier one finishing last
+                # would leave the card showing the memory before the second undo.
                 try:
-                    background.start(background.CARD_UPDATES, card_lanes.run_follow_ups, beside, self.runtime.log)
+                    self.op_lanes.put("beside:" + self.lane_of(row), functools.partial(card_lanes.run_follow_ups, beside, self.runtime.log))
                 except RuntimeError:
                     card_lanes.run_follow_ups(beside, self.runtime.log)
 

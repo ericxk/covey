@@ -91,11 +91,21 @@ KINDS = (
             ("花钱", "付费", "付款", "购买", "充值", "充钱", "续费", "套餐", "预算", "费用", "计费", "扣费",
              "开通", "采购", "转账", "买单", "升配", "包月", "包年", "按量计费", "按量付费"),
             (r"买(?!家)",
-             rf"订阅{_GAP}{{0,10}}?(?:pro|max|plus|team|enterprise|vip|会员|套餐|付费|包月|包年|计划|方案|服务|版|额度)",
+             # 订阅 a product is paying for it (订阅 Copilot); 订阅 a topic, an event or its messages is pub/sub in code.
+             rf"(?<!事件)(?<!消息)订阅(?!号|者|回调|接口|模式|关系|事件|消息|主题|方式|列表|状态|逻辑|功能|模块)"
+             rf"(?!{_GAP}{{0,16}}?(?:topic|主题|消息|事件|回调|通知|频道|队列|kafka|webhook|rss|推送|变更|更新|日志))",
+             # 下单 / 结账 as an act (要不要下单？帮我下单这台), not the order flow being built (下单接口, 结账页面, 下单后).
              r"(?:去|直接|帮我|执行|确认)(?:下单|结账)",
+             r"(?:下单|结账)(?!接口|页|按钮|流程|逻辑|功能|模块|服务|系统|请求|事件|回调|测试|字段|状态|时|后|前|的|量|数|率"
+             r"|链路|场景|用例|代码|入口|弹窗)",
+             # A sum of money (充 100 块钱, 提到 1000 美元); not a bare 元, which test values and prices in code use too.
+             r"[0-9一二两三四五六七八九十百千万几]+(?:\.[0-9]+)?\s*(?:块钱|美元|美金|欧元|英镑|日元|人民币)",
+             rf"升级{_GAP}{{0,12}}?(?:{_W}(?:pro|max|plus|team|enterprise|premium){_E}|会员|付费版|高级版|专业版|企业版|旗舰版)",
              rf"{_W}payments?{_E}", rf"{_W}billing{_E}", rf"{_W}purchas(?:e|ed|es|ing){_E}",
              rf"{_W}buy(?:s|ing)?{_E}", rf"{_W}spend(?:s|ing)?{_E}", rf"{_W}pay{_E}",
              rf"{_W}(?:subscrib(?:e|ed|es|ing)|subscriptions?){_E}{_GAP}{{0,16}}?(?:plan|pro|max|plus|tier|paid|billing|membership|service|quota|套餐|会员|付费|版)",
+             rf"{_W}subscrib(?:e|ing)\s+to{_E}(?!{_GAP}{{0,24}}?(?:topic|channel|event|queue|stream|feed|update|notification|message"
+             rf"|kafka|webhook|rss|newsletter|mailing|repo|issue|thread|store|observable|signal))",
              rf"{_W}(?:paid|pro|max|plus|monthly|annual)\s+subscriptions?{_E}",
              rf"{_W}upgrad(?:e|ing){_E}{_GAP}{{0,12}}?(?:plan|pro|max|tier|billing)",
              rf"{_W}paid\s+(?:plan|tier|version){_E}",

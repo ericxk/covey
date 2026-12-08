@@ -163,8 +163,41 @@ class RoomSplitMetaTest(WebCase):
         # 再核对一次仍处于降级态（未撤销）的场景：降级后不归属专项，降级前保持归属专项
         down_proj = {**proj, "state": projects.CANCELLED, "state_reason": projects.DOWNGRADED,
                      "threads": [], "undo": {"at": t_down, "until": T0 + 86400, "topics": [{"topic": TOPIC, "role": projects.MEMBER}]}}
-        self.assertEqual(app_collect.resolve_turn_project_key(TOPIC, t_in_proj, {}, [down_proj]), PID)
-        self.assertEqual(app_collect.resolve_turn_project_key(TOPIC, t_while_down, {}, [down_proj]), "")
+        self.assertEqual(app_collect.resolve_turn_project_key(t_in_proj, {}, app_collect._topic_project_intervals(TOPIC, [down_proj])), PID)
+        self.assertEqual(app_collect.resolve_turn_project_key(t_while_down, {}, app_collect._topic_project_intervals(TOPIC, [down_proj])), "")
+
+    def test_old_turns_work_out_the_topics_project_intervals_once_per_topic_not_per_turn(self):
+        """Turns from before v83 carry no frozen turn_project_key, so every topic build backfills it; the topic's membership
+        intervals over all projects are worked out once per build, not once per old turn (30 projects x 300 turns was 40 ms)."""
+        self._seed_project(threads=[TOPIC], joined={TOPIC: T0 - 1000})
+        write_topic(self.state, topic_id=TOPIC, title="老话题", number=41, chat_id=CHAT, project={"id": PID, "role": projects.MEMBER})
+        hist = self.state / "topics" / TOPIC / "history.jsonl"
+        for n in range(12):
+            ts = T0 - 895 + n * 10
+            _hist_at(hist, "user", f"老问题 {n}", ts - 5, message_id=f"om_old{n}")
+            _hist_at(hist, "assistant", f"老结论 {n}", ts)
+            _job_at(self.state, f"om_old{n}", ts_start=ts - 5, ts_end=ts, job_id=300 + n, topic_id=TOPIC, chat_id=CHAT,
+                    message_id=f"om_old{n}", status="done")
+        stamped, worked_out = [], []
+        real_stamp, real_intervals = app_collect.Collector._stamp_room_meta, app_collect._topic_project_intervals
+
+        def stamp_spy(collector, state, chat, topic, *args, **kwargs):
+            stamped.append(topic)
+            return real_stamp(collector, state, chat, topic, *args, **kwargs)
+
+        def intervals_spy(topic, all_projects):
+            worked_out.append(topic)
+            return real_intervals(topic, all_projects)
+
+        with mock.patch.object(app_collect.Collector, "_stamp_room_meta", stamp_spy), \
+                mock.patch.object(app_collect, "_topic_project_intervals", intervals_spy):
+            self.sync.push_once(T0)
+        self.assertGreater(stamped.count(TOPIC), 0)
+        self.assertEqual(worked_out.count(TOPIC), stamped.count(TOPIC))
+        agents = [item["data"] for item in self.web.items("turn")
+                  if item["data"]["topic_key"] == TOPIC and item["data"]["role"] == "agent"]
+        self.assertEqual(len(agents), 12)
+        self.assertEqual({t["turn_project_key"] for t in agents}, {PID})
 
     def test_boundary_2_join_leave_move_and_enqueue_freeze(self):
         """边界 ②：join / leave / move 按时间戳精准切分归属；enqueue_chat_job 入队即冻结 turn_project_key。"""
@@ -179,10 +212,10 @@ class RoomSplitMetaTest(WebCase):
             joins=[{"topic": TOPIC, "by": "owner", "why": "转入 P2", "at": T0 - 200, "left_at": T0 - 100}],
             name="二号专项",
         )
-        self.assertEqual(app_collect.resolve_turn_project_key(TOPIC, T0 - 450, {}, [p1, p2]), "")
-        self.assertEqual(app_collect.resolve_turn_project_key(TOPIC, T0 - 300, {}, [p1, p2]), PID)
-        self.assertEqual(app_collect.resolve_turn_project_key(TOPIC, T0 - 150, {}, [p1, p2]), pid2)
-        self.assertEqual(app_collect.resolve_turn_project_key(TOPIC, T0 - 50, {}, [p1, p2]), "")
+        self.assertEqual(app_collect.resolve_turn_project_key(T0 - 450, {}, app_collect._topic_project_intervals(TOPIC, [p1, p2])), "")
+        self.assertEqual(app_collect.resolve_turn_project_key(T0 - 300, {}, app_collect._topic_project_intervals(TOPIC, [p1, p2])), PID)
+        self.assertEqual(app_collect.resolve_turn_project_key(T0 - 150, {}, app_collect._topic_project_intervals(TOPIC, [p1, p2])), pid2)
+        self.assertEqual(app_collect.resolve_turn_project_key(T0 - 50, {}, app_collect._topic_project_intervals(TOPIC, [p1, p2])), "")
 
         # 验证 enqueue_chat_job 在入队时冻结 turn_project_key，落盘保留 "" 与 None 的语义区分
         write_topic(self.state, topic_id=TOPIC, title="成员话题", number=32, chat_id=CHAT,
@@ -226,7 +259,7 @@ class RoomSplitMetaTest(WebCase):
         # 后期把 OTHER 移入专项，已冻结的 "" 绝不漂移
         set_topic_project(self.state, OTHER, PID, projects.MEMBER)
         self.assertEqual(
-            app_collect.resolve_turn_project_key(OTHER, T0, {"project": {"id": PID, "role": projects.MEMBER}}, [p1],
+            app_collect.resolve_turn_project_key(T0, {"project": {"id": PID, "role": projects.MEMBER}}, app_collect._topic_project_intervals(OTHER, [p1]),
                                                  job=find_job_record(self.state, "om_f2")),
             "",
         )

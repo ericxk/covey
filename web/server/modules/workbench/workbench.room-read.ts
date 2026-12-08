@@ -1,6 +1,7 @@
 /**
  * 跨端分房已读水位（room_read_state）读写与分房未读计数（数据约定 v83）：
  * - PUT /api/room/read：单调防回退 UPSERT（支持单条与最多 20 项批量），旧设备永远无法把新设备水位往回拉；
+ *   read_at 夹在“库里现在 + 60 秒”和最新 room_at 里大的那个以内，时钟快的浏览器推不出未来水位；
  * - GET /api/snapshot：读全表 room_reads，按水位实时算出 butler、各活跃 lead:<pid>、activity 未读数（单房封顶 100），
  *   未写水位的房间默认返回 0 防红点风暴，activity 自动扣除已在原房读过的条目；
  * - 未迁移老库缺 room_read_state 表（42P01）时全程优雅降级，不报 500。
@@ -25,6 +26,12 @@ export const ROOM_READ_BATCH_MAX = 20;
 export const ROOM_UNREAD_CAP = 100;
 /** 合法时间戳上限（公元 5000 年，秒） */
 const MAX_READ_AT = 1e11;
+/**
+ * 水位最多比库里现在快多少秒。浏览器时钟快了、或者「全部标已读」拿本机时间当水位时，写进去的值会落在未来，
+ * 之后这段时间里到的回答在所有设备上都算已读，而且单调写入退不回来。上限取“库里现在 + 这么多秒”和库里最新一条
+ * room_at 里大的那个：Covey 主机时钟比库快时，读到最新一条仍然写得进去。
+ */
+export const READ_AT_FUTURE_SLACK_S = 60;
 
 /** 负责人话题集合：兼容 topics.kind = 'lead' 与 projects.lead_topic_key 任一先同步落库 */
 export const LEAD_TOPIC_KEYS_SQL: Frag = sql.raw(
@@ -71,8 +78,11 @@ export function effectiveHomeRoomSql(butlerKey: string | null | Frag): Frag {
 /**
  * 拼入单次快照 SQL（1q）的 room_reads 与 room_unread_turns 列：
  * - 表缺失降级（withReadState=false）直接返回空 JSON，不访问 room_read_state；
- * - 未命中缓存且表存在时，一次语句带回全部水位与各已初始化房间的未读轮次键（每房封顶 100），
- *   activity 同步扣除原房已读条目，零额外数据库往返。
+ * - 只算还有用的房间：butler、activity，以及专项还在 projects 表里的 lead:<pid>（已删专项的水位行不参与）；
+ * - turns 只扫一遍：取这些房间里最低的水位，一次挑出比它新的非 owner/event 轮次，按 feed_scopes（旧数据按话题兜底）
+ *   展开成（房间, 轮次）后和各房水位比，每房留前 100 个键。以前是每个水位行各扫一遍 turns，
+ *   32 个房间、2 万多条轮次时一次快照要 2 秒；
+ * - activity 同步扣除已在原房读过的条目，零额外数据库往返。
  */
 export function snapshotRoomReadSql(gate: Frag, withReadState: boolean): Frag {
   if (!withReadState) {
@@ -82,47 +92,51 @@ export function snapshotRoomReadSql(gate: Frag, withReadState: boolean): Frag {
   const homeExpr: Frag = effectiveHomeRoomSql(butlerExpr);
   return sql`(select coalesce(json_agg(json_build_array(room_key, turn_key, read_at)), '[]'::json) from room_read_state where ${gate}) as room_reads,
     (select coalesce(json_object_agg(z.rk, z.keys), '{}'::json) from (
-      select r.room_key as rk, coalesce((
-        select json_agg(x.key) from (
-          select u.key from turns u
-          left join topics t on t.key = u.topic_key
-          left join room_read_state hr on r.room_key = 'activity' and hr.room_key = (${homeExpr})
-          where u.role not in ('owner', 'event')
-            and ${EFF_ROOM_AT} > r.read_at
-            and (
-              (r.room_key = 'butler' and (
-                (jsonb_typeof(u.data->'feed_scopes') = 'array' and u.data->'feed_scopes' ? 'butler')
-                or (u.data->'feed_scopes' is null and (
-                  u.topic_key = ${butlerExpr}
-                  or (${RELAYED_SQL} and u.topic_key in ${INDEPENDENT_TOPIC_KEYS_SQL})
-                ))
-              ))
-              or (r.room_key like 'lead:%' and (
-                (jsonb_typeof(u.data->'feed_scopes') = 'array' and u.data->'feed_scopes' ? r.room_key)
-                or (u.data->'feed_scopes' is null and (
-                  u.topic_key = coalesce((select p.data->>'lead_topic_key' from projects p where p.key = substring(r.room_key from 6) limit 1), '')
-                  or (${RELAYED_SQL} and u.topic_key in (
-                    select tk.key from topics tk where tk.project_key = substring(r.room_key from 6) and coalesce(nullif(tk.data->>'kind', ''), 'topic') = 'topic'
-                  ))
-                ))
-              ))
-              or (r.room_key = 'activity'
-                and ${EFF_ROOM_AT} > coalesce(hr.read_at, 0)
-                and (
-                  (jsonb_typeof(u.data->'feed_scopes') = 'array' and u.data->'feed_scopes' ? 'activity')
-                  or (u.data->'feed_scopes' is null and (
-                    u.topic_key = ${butlerExpr}
-                    or u.topic_key in ${LEAD_TOPIC_KEYS_SQL}
-                    or ${RELAYED_SQL}
-                  ))
-                )
-              )
-            )
-          limit ${ROOM_UNREAD_CAP}
-        ) x
-      ), '[]'::json) as keys
-      from room_read_state r
-      where ${gate}
+      with rr_room as (
+        select r.room_key, r.read_at from room_read_state r
+        where ${gate} and (r.room_key in ('butler', 'activity')
+          or (r.room_key like 'lead:%' and exists (select 1 from projects p where p.key = substring(r.room_key from 6))))
+      ), rr_lead_topic as (
+        select 'lead:' || p.key as rk, p.data->>'lead_topic_key' as topic_key from projects p
+        where coalesce(p.data->>'lead_topic_key', '') <> ''
+      ), rr_turn as (
+        select u.key, u.topic_key, ${EFF_ROOM_AT} as eff, (${homeExpr}) as home, u.data->'feed_scopes' as fs,
+          ${RELAYED_SQL} as relayed, t.key is not null as known, coalesce(t.project_key, '') as tpk,
+          coalesce(nullif(t.data->>'kind', ''), 'topic') as tkind, coalesce(t.data->'chat'->>'key', '') as tchat
+        from turns u
+        left join topics t on t.key = u.topic_key
+        where u.role not in ('owner', 'event')
+          and ${EFF_ROOM_AT} > (select min(read_at) from rr_room)
+      ), rr_hit as (
+        -- 各支互不重叠（有 feed_scopes 的走第一支，旧数据按房间分支），union all 免去整体去重排序；
+        -- feed_scopes 里同一房间写了两次也只算一次，否则封顶前 100 个键里会有重复
+        select c.key, c.eff, c.home, s.rk
+          from rr_turn c
+          cross join lateral (
+            select distinct x from jsonb_array_elements_text(case when jsonb_typeof(c.fs) = 'array' then c.fs else '[]'::jsonb end) x
+          ) s(rk)
+        union all
+        select c.key, c.eff, c.home, 'butler' from rr_turn c
+          where c.fs is null and (c.topic_key = ${butlerExpr} or (c.relayed and c.known and c.tpk = '' and c.tkind = 'topic' and c.tchat = ''))
+        union all
+        select c.key, c.eff, c.home, lt.rk from rr_turn c join rr_lead_topic lt on lt.topic_key = c.topic_key
+          where c.fs is null
+        union all
+        select c.key, c.eff, c.home, 'lead:' || c.tpk from rr_turn c
+          where c.fs is null and c.relayed and c.known and c.tpk <> '' and c.tkind = 'topic'
+            and not exists (select 1 from rr_lead_topic lt where lt.topic_key = c.topic_key and lt.rk = 'lead:' || c.tpk)
+        union all
+        select c.key, c.eff, c.home, 'activity' from rr_turn c
+          where c.fs is null and (c.topic_key = ${butlerExpr} or c.relayed or (c.known and c.tkind = 'lead')
+            or c.topic_key in (select lt.topic_key from rr_lead_topic lt))
+      )
+      -- 每房只要前 100 个键（数到 100 封顶，开放问题按键去重），不排序，免得未读很多时整批排一遍
+      select h.rk, to_json((array_agg(h.key))[1:${ROOM_UNREAD_CAP}]) as keys
+      from rr_hit h
+      join rr_room r on r.room_key = h.rk and h.eff > r.read_at
+      left join room_read_state hr on h.rk = 'activity' and hr.room_key = h.home
+      where h.rk <> 'activity' or h.eff > coalesce(hr.read_at, 0)
+      group by h.rk
     ) z) as room_unread_turns`;
 }
 
@@ -261,15 +275,23 @@ export class RoomReadStore {
         continue;
       }
       try {
-        const res = await this.db.execute(sql`with up as (
+        // 超过上限的夹到上限（turn_key 跟着清空，它指的那条不在这个时刻）；库里已有的值超过上限（以前写进去的未来水位）时
+        // 允许这次写入把它拉回来，否则坏值永远退不回去
+        const res = await this.db.execute(sql`with lim as (
+            select greatest(extract(epoch from now())::double precision + ${READ_AT_FUTURE_SLACK_S},
+              coalesce((select max((data->>'room_at')::double precision) from turns where jsonb_typeof(data->'room_at') = 'number'), 0)) as cap
+          ), up as (
             insert into room_read_state (room_key, turn_key, read_at, _updated_at)
-            values (${item.room_key}, ${item.turn_key}, ${item.read_at}, current_timestamp)
+            select ${item.room_key}, case when ${item.read_at}::double precision > lim.cap then '' else ${item.turn_key} end,
+              least(${item.read_at}::double precision, lim.cap), current_timestamp
+            from lim
             on conflict (room_key) do update
               set turn_key = excluded.turn_key,
                   read_at = excluded.read_at,
                   _updated_at = current_timestamp
               where excluded.read_at > room_read_state.read_at
                  or (excluded.read_at = room_read_state.read_at and excluded.turn_key <> '' and room_read_state.turn_key = '')
+                 or room_read_state.read_at > (select cap from lim)
             returning room_key, turn_key, read_at
           )
           select room_key, turn_key, read_at from up
