@@ -23,6 +23,7 @@ from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
 from covey.core import (
     extensions,
     paths as cpaths,
+    plugin_cache,
     plugin_catalog,
     plugin_logs,
     plugin_manifest,
@@ -3151,7 +3152,7 @@ class WebPlugins:
             plugins_map[pid] = {**rec, "auto_upgrade": auto_up}
             return {**data, "schema_version": int(data.get("schema_version") or 1), "plugins": plugins_map}
 
-        with file_lock(paths.registry_file.with_name("registry.lock")):
+        with plugin_cache.writing(), file_lock(paths.registry_file.with_name("registry.lock")):
             update_json(paths.registry_file, apply, ensure_ascii=False, indent=2)
         if not found[0]:
             raise ValueError(f"未安装插件：{pid}")

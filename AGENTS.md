@@ -602,6 +602,7 @@
 | `core/path_probe.py` | What a path is, looked at with a bound on each look |
 | `core/paths.py` | Resolve service storage independently of the execution workspace |
 | `core/placement.py` | Where a turn's words go in the private chat: one table, the layout by the role |
+| `core/plugin_cache.py` | What the hot paths build from the plugin files, kept in memory and built again only when those files change |
 | `core/plugin_catalog.py` | Unified read-only plugin catalog projecting new plugins and legacy `core_hook` extensions |
 | `core/plugin_inject.py` | Pure-stdlib per-turn static plugin skill and stdio MCP injector with multi-Harness budget guards |
 | `core/plugin_logs.py` | Per-plugin 2000-line memory ring logs with dual-layer redaction and rotating `0o600` disk storage |

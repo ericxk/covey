@@ -16,7 +16,7 @@ import re
 import subprocess
 import time
 
-from covey.core import app_manifest, extensions, plugin_manifest, plugin_rpc, plugin_store
+from covey.core import app_manifest, extensions, plugin_cache, plugin_manifest, plugin_rpc, plugin_store
 from covey.core import proxy as records
 from covey.feishu.transport import CliFailed, cli_json, lark_argv
 
@@ -26,14 +26,18 @@ PLUGIN_LOGIN_POLL_SECONDS = 300
 
 
 def find_proxy_plugin(state_dir=None, action: str = "proxy_send") -> tuple[str, plugin_manifest.Manifest] | None:
-    """Return ``(plugin_id, manifest)`` of the first enabled v1 plugin declaring ``connector.write_actions`` with ``action``."""
+    """Return ``(plugin_id, manifest)`` of the first enabled v1 plugin declaring ``connector.write_actions`` with ``action``.
+    Asked for on every web page look and for each topic it builds (app/proxy/owner_send.py enabled): found again only when a
+    plugin file changed (core/plugin_cache.py)."""
     try:
         paths = app_manifest.plugin_paths_for(state_dir)
-        plugins_map = plugin_store.read_registry(paths)
     except Exception:  # noqa: BLE001 - treat unreadable store as no plugin sender
         return None
-    if not isinstance(plugins_map, dict):
-        return None
+    return plugin_cache.kept(("proxy_plugin", paths, action), lambda: _proxy_plugin(paths, action))
+
+
+def _proxy_plugin(paths, action):
+    plugins_map = plugin_store.read_registry(paths)
     for pid in sorted(plugins_map):
         rec = plugins_map.get(pid)
         if not isinstance(rec, dict) or not rec.get("enabled"):
@@ -42,8 +46,10 @@ def find_proxy_plugin(state_dir=None, action: str = "proxy_send") -> tuple[str, 
         if not ver:
             continue
         try:
-            manifest = plugin_manifest.load_manifest(paths.plugin_version_dir(pid, ver))
+            manifest = plugin_store.installed_manifest(paths.plugin_version_dir(pid, ver))
         except Exception:  # noqa: BLE001 - skip unreadable manifest
+            continue
+        if manifest is None:
             continue
         conn = manifest.contributes().get("connector")
         if not isinstance(conn, dict):

@@ -489,6 +489,7 @@ class Submission:
                     self.cards.card_facts(ctx, job)
                 except Exception as exc:  # noqa: BLE001 - the answer card falls back to the job's own fields
                     self.runtime.log(f"held card facts unavailable job=#{job.job_id}: {type(exc).__name__}")
+                timing.mark("facts")  # The model menu its label is read from (app/launch_models.py available_models).
             # Being sent into the task before it, the card says no more than where it waits: its receipt follows.
             # A message that goes into the task before it gets no card (B7): DONE on it says it went in, the task's card
             # says "已补充"; one that did not go in gets its card then (Steering._card_for_unsent), or when it starts.

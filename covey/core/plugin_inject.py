@@ -8,6 +8,7 @@ Standard library only.
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import hashlib
 import logging
@@ -20,7 +21,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from covey.core import plugin_manifest, plugin_store
+from covey.core import plugin_cache, plugin_manifest, plugin_store
 from covey.core.butler import MCP_SERVER
 from covey.core.file_lock import file_lock
 from covey.core.state import read_object
@@ -68,7 +69,12 @@ class PluginStaticView:
         self.paths = paths
 
     def enabled_entries(self) -> list[tuple[dict[str, Any], Path, plugin_manifest.Manifest]]:
-        """Return ``(registry_record, resolved_version_dir, manifest)`` for every enabled v1 plugin."""
+        """Return ``(registry_record, resolved_version_dir, manifest)`` for every enabled v1 plugin. Read at every turn's start:
+        built again only when a plugin file changed (core/plugin_cache.py), each record handed out as a copy."""
+        kept = plugin_cache.kept(("enabled_entries", self.paths), self._enabled_entries)
+        return [(copy.deepcopy(record), version_dir, manifest) for record, version_dir, manifest in kept]
+
+    def _enabled_entries(self) -> tuple[tuple[dict[str, Any], Path, plugin_manifest.Manifest], ...]:
         out: list[tuple[dict[str, Any], Path, plugin_manifest.Manifest]] = []
         for plugin_id, record in sorted(plugin_store.read_registry(self.paths).items()):
             if not isinstance(record, dict) or not record.get("enabled"):
@@ -77,15 +83,14 @@ class PluginStaticView:
             if not version:
                 continue
             version_dir = self.paths.plugin_version_dir(plugin_id, version).resolve()
-            if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
-                continue
             try:
-                manifest = plugin_manifest.load_manifest(version_dir)
-            except (plugin_manifest.ManifestError, OSError) as exc:
+                manifest = plugin_store.installed_manifest(version_dir)
+            except plugin_manifest.ManifestError as exc:
                 LOG.warning("skipping unreadable manifest for %s: %s", plugin_id, exc)
                 continue
-            out.append((record, version_dir, manifest))
-        return out
+            if manifest is not None:
+                out.append((record, version_dir, manifest))
+        return tuple(out)
 
     def enabled_manifests(self) -> list[plugin_manifest.Manifest]:
         """Load static ``covey-plugin.json`` manifests for all enabled plugins without spawning any process."""

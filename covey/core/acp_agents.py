@@ -48,7 +48,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from covey.core import plugin_manifest, plugin_store
+from covey.core import plugin_cache, plugin_manifest, plugin_store
 
 LOG = logging.getLogger(__name__)
 
@@ -207,9 +207,14 @@ def _plugin_venv_dir(paths: plugin_store.PluginPaths, plugin_id: str, record: di
 
 
 def plugin_agents(paths: plugin_store.PluginPaths | None = None) -> dict[str, Agent]:
-    """ACP agents contributed by enabled v1 plugins (``contributes.acp_agent``), validated within each plugin dir."""
+    """ACP agents contributed by enabled v1 plugins (``contributes.acp_agent``), validated within each plugin dir. Asked for on
+    every model label and web page look (core/providers.py): built again only when a plugin file changed (core/plugin_cache.py)."""
     resolved_paths = paths if paths is not None else plugin_store.resolve_paths()
-    if not resolved_paths.registry_file.is_file():
+    return dict(plugin_cache.kept(("acp_agents", resolved_paths), lambda: _plugin_agents(resolved_paths)))
+
+
+def _plugin_agents(resolved_paths: plugin_store.PluginPaths) -> dict[str, Agent]:
+    if not plugin_cache.present(resolved_paths.registry_file):
         return {}
     found: dict[str, Agent] = {}
     for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
@@ -219,12 +224,12 @@ def plugin_agents(paths: plugin_store.PluginPaths | None = None) -> dict[str, Ag
         if not version:
             continue
         version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
-        if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
-            continue
         try:
-            manifest = plugin_manifest.load_manifest(version_dir)
-        except (plugin_manifest.ManifestError, OSError) as exc:
+            manifest = plugin_store.installed_manifest(version_dir)
+        except plugin_manifest.ManifestError as exc:
             LOG.warning("skipping unreadable plugin manifest %s for acp_agent: %s", plugin_id, exc)
+            continue
+        if manifest is None:
             continue
         spec = manifest.acp_agent
         if spec is None:
@@ -299,11 +304,18 @@ def configured(config, paths: plugin_store.PluginPaths | None = None) -> bool:
 
 
 def agent_dirs(paths: plugin_store.PluginPaths | None = None) -> set[str]:
-    """Hidden agent directories (e.g. ``.<agent_id>``) belonging to configured or installed ACP agents."""
-    found = {f".{name}" for name in _configured}
+    """Hidden agent directories (e.g. ``.<agent_id>``) belonging to configured or installed ACP agents. Asked for on every 产物
+    the web page lists (app/artifact_policy.py): the installed ones' built again only when a plugin file changed
+    (core/plugin_cache.py)."""
     resolved_paths = paths if paths is not None else plugin_store.resolve_paths()
-    if not resolved_paths.registry_file.is_file():
-        return found
+    installed = plugin_cache.kept(("agent_dirs", resolved_paths), lambda: _installed_agent_dirs(resolved_paths))
+    return {f".{name}" for name in _configured} | installed
+
+
+def _installed_agent_dirs(resolved_paths: plugin_store.PluginPaths) -> frozenset[str]:
+    if not plugin_cache.present(resolved_paths.registry_file):
+        return frozenset()
+    found: set[str] = set()
     for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
         if not isinstance(record, dict):
             continue
@@ -311,19 +323,17 @@ def agent_dirs(paths: plugin_store.PluginPaths | None = None) -> set[str]:
         if not version:
             continue
         version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
-        if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
-            continue
         try:
-            manifest = plugin_manifest.load_manifest(version_dir)
-        except (plugin_manifest.ManifestError, OSError) as exc:
+            manifest = plugin_store.installed_manifest(version_dir)
+        except plugin_manifest.ManifestError as exc:
             LOG.debug("skipping unreadable plugin manifest %s for agent_dirs: %s", plugin_id, exc)
             continue
-        spec = manifest.acp_agent
+        spec = manifest.acp_agent if manifest is not None else None
         if spec is None:
             continue
         found.add(f".{spec.id}")
         found.update(spec.agent_dirs)
-    return found
+    return frozenset(found)
 
 
 def for_model(model, paths: plugin_store.PluginPaths | None = None):

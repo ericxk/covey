@@ -7,6 +7,8 @@ Standard library only.
 """
 from __future__ import annotations
 
+import copy
+import json
 import logging
 import os
 import re
@@ -16,9 +18,10 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, paths as core_paths
+from covey.core import extensions, paths as core_paths, plugin_cache
 from covey.core.file_lock import file_lock
-from covey.core.plugin_manifest import AUTH_STATES, MANIFEST_FILENAME, load_manifest, validate_plugin_id
+from covey.core.plugin_manifest import (AUTH_STATES, MANIFEST_FILENAME, Manifest, ManifestError, load_manifest,
+                                        parse_manifest_bytes, validate_plugin_id)
 from covey.core.state import ensure_private_dir, read_for_write, read_object, update_json, utc_now_iso
 
 LOG = logging.getLogger(__name__)
@@ -188,11 +191,38 @@ def ensure_layout(paths: PluginPaths) -> None:
 # --- Registry (registry.json) ---
 
 
+def _kept_object(path: Path) -> dict[str, Any]:
+    """The JSON object in ``path`` as core/plugin_cache.py keeps it: its stamp looked at on every use, read again only when it
+    moved or this process wrote a plugin file ({} when it is missing, cannot be read or holds anything else, as
+    ``read_object`` gives it; a failed read is read again at the next use). Shared between threads: copied by the caller."""
+    def build() -> dict[str, Any]:
+        try:
+            value = json.loads(plugin_cache.read_bytes(path))
+        except (OSError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    return plugin_cache.kept(("json", str(path)), build)
+
+
 def read_registry(paths: PluginPaths) -> dict[str, dict[str, Any]]:
-    """Read installed plugin records from ``registry.json`` (read-only snapshot)."""
-    data = read_object(paths.registry_file)
-    plugins = data.get("plugins")
-    return dict(plugins) if isinstance(plugins, dict) else {}
+    """Read installed plugin records from ``registry.json`` (read-only snapshot: a copy of what ``_kept_object`` keeps)."""
+    plugins = _kept_object(paths.registry_file).get("plugins")
+    return copy.deepcopy(plugins) if isinstance(plugins, dict) else {}
+
+
+def installed_manifest(version_dir: Path) -> Manifest | None:
+    """``covey-plugin.json`` of an installed version folder, for a value core/plugin_cache.py keeps: None when the folder has
+    none, ManifestError when it cannot be read or is not valid. The file is noted either way, so the value is built again
+    once it changes."""
+    target = Path(version_dir) / MANIFEST_FILENAME
+    try:
+        raw = plugin_cache.read_bytes(target)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ManifestError("manifest", f"读取清单失败（{target.name}）: {exc}") from exc
+    return parse_manifest_bytes(raw)
 
 
 def get_installed(paths: PluginPaths, plugin_id: str) -> dict[str, Any] | None:
@@ -220,7 +250,7 @@ def upsert_installed(paths: PluginPaths, plugin_id: str, record: dict[str, Any])
         saved.update(entry)
         return {"schema_version": SCHEMA_VERSION, "plugins": plugins}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.registry_file, apply, ensure_ascii=False, indent=2)
     return saved
 
@@ -240,7 +270,7 @@ def remove_installed(paths: PluginPaths, plugin_id: str) -> dict[str, Any] | Non
         removed[0] = dict(entry) if isinstance(entry, dict) else None
         return {"schema_version": SCHEMA_VERSION, "plugins": plugins}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.registry_file, apply, ensure_ascii=False, indent=2)
     return removed[0]
 
@@ -264,7 +294,7 @@ def set_enabled(paths: PluginPaths, plugin_id: str, enabled: bool) -> dict[str, 
         updated.update(entry)
         return {"schema_version": SCHEMA_VERSION, "plugins": plugins}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.registry_file, apply, ensure_ascii=False, indent=2)
     return updated
 
@@ -291,7 +321,7 @@ def add_skipped_version(paths: PluginPaths, plugin_id: str, version: str) -> dic
         updated.update(entry)
         return {"schema_version": SCHEMA_VERSION, "plugins": plugins}
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         update_json(paths.registry_file, apply, ensure_ascii=False, indent=2)
     return updated
 
@@ -615,8 +645,8 @@ def connections_for_plugin(paths: PluginPaths, plugin_id: str) -> tuple[list[dic
 
 
 def read_config(paths: PluginPaths, plugin_id: str) -> dict[str, Any]:
-    """Read a plugin's non-secret user configuration (read-only snapshot)."""
-    return read_object(paths.plugin_config_file(plugin_id))
+    """Read a plugin's non-secret user configuration (read-only snapshot: a copy of what ``_kept_object`` keeps)."""
+    return copy.deepcopy(_kept_object(paths.plugin_config_file(plugin_id)))
 
 
 def read_config_for_write(paths: PluginPaths, plugin_id: str) -> dict[str, Any]:
@@ -629,7 +659,7 @@ def write_config(paths: PluginPaths, plugin_id: str, values: dict[str, Any]) -> 
     cfg_path = paths.plugin_config_file(plugin_id)
     ensure_private_dir(paths.config_dir)
     lock_path = cfg_path.with_name(f"{plugin_id}.lock")
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         return update_json(cfg_path, lambda _old: dict(values), ensure_ascii=False, indent=2)
 
 
@@ -638,7 +668,7 @@ def delete_config(paths: PluginPaths, plugin_id: str) -> bool:
     cfg_path = paths.plugin_config_file(plugin_id)
     ensure_private_dir(paths.config_dir)
     lock_path = cfg_path.with_name(f"{plugin_id}.lock")
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         try:
             cfg_path.unlink()
             return True

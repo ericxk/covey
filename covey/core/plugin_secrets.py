@@ -17,7 +17,7 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-from covey.core import plugin_schema, plugin_store
+from covey.core import plugin_cache, plugin_schema, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.plugin_manifest import Manifest, SecretSpec
 from covey.core.state import atomic_write_bytes, ensure_private_dir, read_for_write, update_json
@@ -372,7 +372,7 @@ def save_config_with_clearing(
     ensure_private_dir(paths.plugin_secrets_dir)
     lock_path = cfg_path.with_name(f"{plugin_id}.lock")
 
-    with file_lock(lock_path):
+    with plugin_cache.writing(), file_lock(lock_path):
         old_config = read_for_write(cfg_path, expect=dict)
         to_clear = plugin_schema.clears_secrets_for_change(schema, old_config, normalized)
         cleared: list[str] = []

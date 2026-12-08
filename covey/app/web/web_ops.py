@@ -114,7 +114,7 @@ from covey.app.web import web_files, web_memory, web_plugins, web_quota, web_tur
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
-from covey.core import avatars, spaces, topic_pins
+from covey.core import avatars, spaces, timing, topic_pins
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
@@ -339,7 +339,10 @@ class Ops:
                                  else "Covey 还没初始化主空间，请先启动服务")
             payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
             chat = self.chat_for(Path(self.env.state_dir), chat, kind, row)
-            return DONE, handler(Path(self.env.state_dir), chat, row, payload) or "已执行"
+            # A ``timing flow=web_op`` line: where a say's seconds go before its turn is queued (prepare, records, reserve, facts,
+            # recorded), as a Feishu message's flow says it.
+            with timing.flow("web_op", kind=kind, seq=row.get("seq")):
+                return DONE, handler(Path(self.env.state_dir), chat, row, payload) or "已执行"
         except ValueError as exc:
             return FAILED, str(exc)
         except Exception as exc:  # noqa: BLE001 - the page is told, the Bridge goes on
