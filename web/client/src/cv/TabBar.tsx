@@ -9,6 +9,7 @@ import { useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-wor
 import { useNavOn } from '@client/src/lib/navIntent';
 import { computeMobileBoardCounts } from './mobileLobby';
 import { useTick } from './ui';
+import './m/lobby-history.css';
 
 export interface MobileTabBadges {
   lobbyUnread: number;
@@ -36,9 +37,10 @@ const MobileTabItem: React.FC<{
   icon: React.ReactNode;
   badgeText: string;
   badgeAria: string;
+  badgeTone: 'wait' | 'unread';
   testId: string;
   badgeTestId: string;
-}> = ({ to, match, label, icon, badgeText, badgeAria, testId, badgeTestId }) => {
+}> = ({ to, match, label, icon, badgeText, badgeAria, badgeTone, testId, badgeTestId }) => {
   const loc = useLocation();
   const on: boolean = useNavOn(match, loc.pathname);
   return (
@@ -51,7 +53,11 @@ const MobileTabItem: React.FC<{
       <span className="m-tab-ico" aria-hidden="true">{icon}</span>
       <span>{label}</span>
       {badgeText ? (
-        <span className="m-tab-badge short" data-testid={badgeTestId} aria-label={badgeAria}>
+        <span
+          className={`m-tab-badge short${badgeTone === 'unread' ? ' is-unread' : ''}`}
+          data-testid={badgeTestId}
+          aria-label={badgeAria}
+        >
           {badgeText}
         </span>
       ) : null}
@@ -83,7 +89,8 @@ export const TabBar: React.FC = () => {
           label="消息"
           icon={<MessageSquare strokeWidth={1.6} />}
           badgeText={badges.lobbyText}
-          badgeAria={`${badges.lobbyUnread} 条待看`}
+          badgeAria={`${badges.lobbyUnread} 个有结果`}
+          badgeTone="unread"
           testId="tab-lobby"
           badgeTestId="badge-lobby"
         />
@@ -94,6 +101,7 @@ export const TabBar: React.FC = () => {
           icon={<LayoutGrid strokeWidth={1.6} />}
           badgeText={badges.boardText}
           badgeAria={`${badges.boardAct} 项要处理`}
+          badgeTone="wait"
           testId="tab-board"
           badgeTestId="badge-board"
         />

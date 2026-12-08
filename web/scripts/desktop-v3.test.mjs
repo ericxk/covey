@@ -537,3 +537,22 @@ test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）
   assert.match(dcss, /\.a-side\s+\.a-tpw\s+\.a-pinb::after[\s\S]*?content:\s*none/u, '24px 实体按钮须关闭旧 a11y 伪元素，防止拦截相邻更多按钮点击');
   assert.match(dcss, /@media\s*\(hover:\s*none\)\s*\{[\s\S]*?\.a-tpw\s+\.a-tacts[\s\S]*?\.a-grph\s+\.a-gacts/u, '触屏宽屏须保留常驻轻量更多入口');
 });
+
+test('桌面侧栏与专项一览历史专项入口守卫：历史专项紧跟活跃专项且在管家前、搜索穿透只看活跃、/projects 支持历史专项视图', () => {
+  const side = read('cv/Sidebar.tsx');
+  const liveIdx = side.indexOf('{live.map(');
+  const histIdx = side.indexOf('data-testid="side-history-projects"');
+  const butlerIdx = side.indexOf('<div id="side-topics">');
+  assert.ok(liveIdx > 0 && histIdx > 0 && butlerIdx > 0, '侧栏须同时存在活跃专项、历史专项与普通话题区');
+  assert.ok(liveIdx < histIdx && histIdx < butlerIdx, '桌面侧栏历史专项折叠区须排在活跃专项紧下方且在管家/普通话题之前');
+  assert.match(side, /data-testid="side-projects-all-link"/u, '侧栏专项标题旁须提供清晰可辨的 /projects 全部入口');
+  assert.match(side, /st\.closed \|\| st\.ownerStopped \|\| quietLong/u, 'p2done 须将手动停止的空闲专项归入历史专项');
+  assert.match(side, /const historyProjects: SideProject\[\] = effectiveScope === 'all' \? old : \[\];/u, '开启只看活跃时仍保留历史专项折叠入口');
+  assert.match(side, /const filteredOld = filtering[\s\S]*?matchQuery\(t, x\.p\.title\)[\s\S]*?\.filter\(\(it\) => it\.kids\.length > 0 \|\| it\.projHit\)/u, '侧栏搜索命中历史专项名、目标或其话题时不受只看活跃遮挡');
+
+  const projPage = read('cv/ProjectsPage.tsx');
+  assert.match(projPage, /data-testid="projects-filter-history"/u, '/projects 须提供历史专项直达筛选');
+  assert.match(projPage, /data-testid="projects-history-list"/u, '/projects 历史视图须直接列出全部历史专项');
+  assert.match(projPage, /pref\('projects\.old', '1'\)/u, '/projects 全部视图默认展开历史专项区');
+  assert.match(projPage, /st\.closed \|\| st\.ownerStopped \|\| now - x\.last > QUIET_DAYS \* 86400/u, '/projects 历史专项分类须覆盖已停止状态');
+});

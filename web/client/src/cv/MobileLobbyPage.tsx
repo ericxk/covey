@@ -11,6 +11,7 @@ import { RoleAvatar } from './RoleAvatar';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { Dot, useTick } from './ui';
 import { topicPath } from './topicsList';
+import './m/lobby-history.css';
 
 const LONG_PRESS_MS = 500;
 const LONG_PRESS_SLOP = 10;
@@ -122,7 +123,7 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
   );
 };
 
-/** 手机一级「消息」大厅（暖石纸感通底 + 发丝细分割线）：顶部状态与新建/搜索/设置、4 档筛选、去看板轻条、置顶去重区与全量会话流 */
+/** 手机一级「消息」大厅（暖石纸感通底 + 发丝细分割线）：顶部状态与新建/搜索/设置、5 档筛选（含专项直达）、去看板轻条、置顶去重区与全量会话流 */
 const MobileLobbyPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
@@ -173,11 +174,14 @@ const MobileLobbyPage: React.FC = () => {
   if (counts.stoppedAndStuckCount > 0) noticeParts.push(`${counts.stoppedAndStuckCount} 件停住或可能卡住`);
 
   const filterCount = (k: LobbyFilter): number => {
+    if (k === 'projects') return filterCounts.projects;
     if (k === 'waiting') return filterCounts.waiting;
     if (k === 'running') return filterCounts.running;
     if (k === 'result') return filterCounts.result;
     return 0;
   };
+  const headFeed: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind !== 'topic') : [];
+  const topicFeed: LobbyFeedItem[] = filter === 'all' ? feed.filter((item: LobbyFeedItem) => item.kind === 'topic') : [];
 
   return (
     <div className="m-lobby-page" data-screen="mobile-lobby" data-testid="mobile-lobby">
@@ -254,36 +258,94 @@ const MobileLobbyPage: React.FC = () => {
           </>
         ) : null}
 
-        <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
-          {feed.length > 0 ? (
-            feed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)
-          ) : (
-            <div className="m-lobby-empty">
-              <b>{filter === 'all' ? '还没有会话' : '当前筛选下没有会话'}</b>
-              <span>{filter === 'all' ? '点右上角「+」新建话题，或在飞书里给 Covey 发一句话。' : '切回「全部」可查看所有会话。'}</span>
+        {filter === 'projects' ? (
+          <>
+            <div className="m-proj-tab-head" data-testid="lobby-projects-head">
+              <span className="m-proj-tab-sum">
+                {feed.length > 0 ? `活跃 ${feed.length} 个` : '当前没有活跃专项'}
+                {earlierProjects.length > 0 ? ` · 历史 ${earlierProjects.length} 个` : ''}
+              </span>
+              <Link to="/projects" className="m-proj-all-link short" data-testid="lobby-all-projects-link">
+                专项一览
+                <ChevronRight aria-hidden="true" />
+              </Link>
             </div>
-          )}
-        </section>
-
-        {filter === 'all' && earlierProjects.length > 0 ? (
-          <section className="m-fold-sec" aria-label="更早的专项" data-testid="lobby-earlier-projects">
-            <button
-              type="button"
-              className="m-fold-hd"
-              aria-expanded={earlierOpen}
-              data-testid="lobby-toggle-earlier"
-              onClick={() => setEarlierOpen((v: boolean) => !v)}
-            >
-              <span>更早的专项（{earlierProjects.length}）</span>
-              {earlierOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
-            </button>
-            {earlierOpen ? (
-              <div className="m-feed">
-                {earlierProjects.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+            <section className="m-feed" aria-label="专项列表" data-testid="lobby-feed">
+              {feed.length > 0 ? (
+                <>
+                  <div className="m-sec-hd">
+                    <span>活跃专项</span>
+                    <span>{feed.length}</span>
+                  </div>
+                  {feed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+                </>
+              ) : null}
+              {earlierProjects.length > 0 ? (
+                <section className="m-proj-hist m-proj-hist-open" aria-label="历史专项" data-testid="lobby-earlier-projects">
+                  <div className="m-sec-hd">
+                    <span>历史专项</span>
+                    <span>{earlierProjects.length}</span>
+                  </div>
+                  {earlierProjects.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+                </section>
+              ) : null}
+              {feed.length === 0 && earlierProjects.length === 0 ? (
+                <div className="m-lobby-empty">
+                  <b>还没有专项</b>
+                  <span>向管家交代长期任务会自动建立专项，也可去专项一览整理现有话题。</span>
+                </div>
+              ) : null}
+            </section>
+          </>
+        ) : filter === 'all' ? (
+          <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
+            {headFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+            {earlierProjects.length > 0 ? (
+              <div className="m-proj-hist" data-testid="lobby-earlier-projects">
+                <div className="m-proj-hist-bar">
+                  <button
+                    type="button"
+                    className="m-proj-hist-btn"
+                    aria-expanded={earlierOpen}
+                    data-testid="lobby-toggle-earlier"
+                    onClick={() => setEarlierOpen((v: boolean) => !v)}
+                  >
+                    {earlierOpen ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}
+                    <span>历史专项</span>
+                    <span className="m-proj-hist-n short">{earlierProjects.length}</span>
+                  </button>
+                  <Link to="/projects" className="m-proj-all-link short" data-testid="lobby-all-projects-link">
+                    全部专项
+                    <ChevronRight aria-hidden="true" />
+                  </Link>
+                </div>
+                {earlierOpen ? (
+                  <div className="m-proj-hist-list">
+                    {earlierProjects.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+            {topicFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+            {feed.length === 0 && earlierProjects.length === 0 ? (
+              <div className="m-lobby-empty">
+                <b>还没有会话</b>
+                <span>点右上角「+」新建话题，或在飞书里给 Covey 发一句话。</span>
               </div>
             ) : null}
           </section>
-        ) : null}
+        ) : (
+          <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
+            {feed.length > 0 ? (
+              feed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)
+            ) : (
+              <div className="m-lobby-empty">
+                <b>当前筛选下没有会话</b>
+                <span>切回「全部」可查看所有会话。</span>
+              </div>
+            )}
+          </section>
+        )}
 
         {filter === 'all' && groups.length > 0 ? (
           <section className="m-fold-sec" aria-label="群聊" data-testid="lobby-groups">

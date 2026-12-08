@@ -1,5 +1,5 @@
 import React, { useMemo, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { ChevronRight, Plus, Sparkles } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
@@ -36,11 +36,33 @@ const ActPill: React.FC<{ state: ActState }> = ({ state }) => (
   <span className={`pb-pl short pb-s-${ACT_CLS[state]}`}><b aria-hidden="true"><StateIcon k={state} size={11} /></b>{ACT_WORD[state]}</span>
 );
 
-/** 专项一览（/projects）：手机底部「专项」标签打开的一整页。
- *  顶部与电脑侧栏同口径提供「全部 | 只看活跃」切换；管家卡与各专项卡完全对称，共用 selectGroupTopics：
- *  活的话题全露、默认补最近 3 条已读完结微退让、组尾原地 +25 展开/收起，绝不出现管家专属跳页双标。 */
+/** 专项一览（/projects）：桌面与手机共用的专项总览页，支持「全部 / 只看活跃 / 历史专项」三档切换。
+ *  管家卡与各活跃专项卡完全对称，共用 selectGroupTopics；历史专项支持顶部一键直达与全量浏览。 */
+
+type ProjectsTab = 'all' | 'active' | 'history';
 
 const QUIET_DAYS = 3;
+
+const HistoryProjectRow: React.FC<{ x: View; now: number }> = ({ x, now }) => {
+  const st = selectProjectStatus(x.p);
+  const statusTone: ToneKey = st.finished ? 'done' : st.cancelled || st.ownerStopped ? 'cancelled' : 'idle';
+  const statusText: string = st.closed || st.ownerStopped ? (st.haltText || STATES.idle.word) : STATES.idle.word;
+  const note: string = projectNote(x.p);
+  return (
+    <Link to={`/projects/${encodeURIComponent(x.p.key)}`} className="pl-orow" data-testid={`projects-history-row-${x.p.key}`}>
+      <div className="pl-orow-top">
+        <span className="pl-bav"><RoleAvatar name={x.p.avatar} size={20} /></span>
+        <span className="pl-tt">{x.p.title}</span>
+        <Pill tone={statusTone} text={statusText} />
+      </div>
+      {note ? <div className="pl-goal">{note}</div> : null}
+      <div className="pl-om">
+        <span>{x.topics.length ? `${x.topics.length} 个话题` : '还没有话题'}</span>
+        <span className="pl-when short">{shortWhen(x.last, now)}</span>
+      </div>
+    </Link>
+  );
+};
 
 /** 一条细色条：按状态分段，段长是这个状态的话题数，要紧的在左（话题多时也不会挤出去） */
 const ToneBar: React.FC<{ tones: ToneKey[] }> = ({ tones }) => {
@@ -354,8 +376,18 @@ const ProjectsPage: React.FC = () => {
   const tidyData = useTidy().data;
   const tidyOn: boolean = !!tidyData;
   const now: number = useTick(30000);
-  const [oldOpen, setOldOpen] = useState<boolean>(() => pref('grp.old', '0') === '1');
-  const [activeOnly, setActiveOnly] = useState<boolean>(false);
+  const [params, setParams] = useSearchParams();
+  const [oldOpen, setOldOpen] = useState<boolean>(() => pref('projects.old', '1') === '1');
+  const rawTab: string = params.get('tab') ?? 'all';
+  const tab: ProjectsTab = rawTab === 'active' || rawTab === 'history' ? rawTab : 'all';
+  const setTab = (next: ProjectsTab): void => {
+    const sp = new URLSearchParams(params);
+    if (next === 'all') sp.delete('tab');
+    else sp.set('tab', next);
+    setParams(sp, { replace: true });
+  };
+  const activeOnly: boolean = tab === 'active';
+  const historyOnly: boolean = tab === 'history';
   const desktop: boolean = useIsDesktop();
   if (!snap) return null;
   const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
@@ -407,7 +439,10 @@ const ProjectsPage: React.FC = () => {
       rank: waitN || isHalted(p) ? 0 : hot.length || leadRole.live ? 1 : 2,
     };
   });
-  const quiet = (x: View): boolean => x.rank === 2 && (selectProjectStatus(x.p).closed || now - x.last > QUIET_DAYS * 86400);
+  const quiet = (x: View): boolean => {
+    const st = selectProjectStatus(x.p);
+    return x.rank === 2 && (st.closed || st.ownerStopped || now - x.last > QUIET_DAYS * 86400);
+  };
   const live: View[] = views.filter((x: View) => !quiet(x)).sort((a: View, b: View) => a.rank - b.rank || b.steady - a.steady || a.p.key.localeCompare(b.p.key));
   const old: View[] = views.filter(quiet).sort((a: View, b: View) => b.last - a.last || a.p.key.localeCompare(b.p.key));
   const act: number = live.filter((x: View) => x.rank === 0).length;
@@ -418,85 +453,132 @@ const ProjectsPage: React.FC = () => {
     allTopicLive: topics.filter((t: SnapshotTopic) => viewFor(t).live).length,
     projects: views.map((x: View) => ({ key: x.p.key, topicLive: x.hot.length, leadLive: x.leadLive })),
   });
-  const sub: string = views.length ? `${views.length} 个${act ? ` · ${act} 个要你处理` : ''}` : '';
-  const showButlerCard: boolean = Boolean(snap.butler_key) && (!activeOnly || looseHot.length > 0 || butlerRole.live);
-  const visibleLive: View[] = activeOnly ? live.filter((x: View) => x.hot.length > 0 || x.rank < 2) : live;
+  const sub: string = views.length
+    ? `${views.length} 个${old.length ? `（含历史 ${old.length}）` : ''}${act ? ` · ${act} 个要你处理` : ''}`
+    : '';
+  const showButlerCard: boolean = !historyOnly && Boolean(snap.butler_key) && (!activeOnly || looseHot.length > 0 || butlerRole.live);
+  const visibleLive: View[] = historyOnly ? [] : (activeOnly ? live.filter((x: View) => x.hot.length > 0 || x.rank < 2) : live);
   const activeEmpty: boolean = activeOnly && !showButlerCard && visibleLive.length === 0;
   const toggleOld = (): void => {
-    setPref('grp.old', oldOpen ? '0' : '1');
+    setPref('projects.old', oldOpen ? '0' : '1');
     setOldOpen(!oldOpen);
   };
-  const headRight: React.ReactNode = (
-    <div className="pl-head-acts">
-      <div className="pl-seg" role="group" aria-label="视图切换" data-testid="projects-active-toggle">
+  const segControl: React.ReactNode = (
+    <div className="pl-seg" role="group" aria-label="视图切换" data-testid="projects-active-toggle">
+      <button
+        type="button"
+        className={tab === 'all' ? 'on' : ''}
+        aria-pressed={tab === 'all'}
+        data-testid="projects-filter-all"
+        onClick={() => setTab('all')}
+      >
+        全部
+      </button>
+      <button
+        type="button"
+        className={activeOnly ? 'on' : ''}
+        aria-pressed={activeOnly}
+        data-testid="projects-filter-active"
+        onClick={() => setTab(activeOnly ? 'all' : 'active')}
+      >
+        只看活跃 {totalLiveTopics}
+      </button>
+      {old.length > 0 || historyOnly ? (
         <button
           type="button"
-          className={!activeOnly ? 'on' : ''}
-          aria-pressed={!activeOnly}
-          data-testid="projects-filter-all"
-          onClick={() => setActiveOnly(false)}
+          className={historyOnly ? 'on' : ''}
+          aria-pressed={historyOnly}
+          data-testid="projects-filter-history"
+          onClick={() => setTab(historyOnly ? 'all' : 'history')}
         >
-          全部
+          历史专项 {old.length}
         </button>
-        <button
-          type="button"
-          className={activeOnly ? 'on' : ''}
-          aria-pressed={activeOnly}
-          data-testid="projects-filter-active"
-          onClick={() => setActiveOnly((v: boolean) => !v)}
-        >
-          只看活跃 {totalLiveTopics}
-        </button>
-      </div>
-      {tidyOn ? <TidyButton compact /> : null}
+      ) : null}
     </div>
   );
+  const headRight: React.ReactNode = desktop ? (
+    <div className="pl-head-acts">
+      {segControl}
+      {tidyOn ? <TidyButton compact /> : null}
+    </div>
+  ) : tidyOn ? (
+    <div className="pl-head-acts">
+      <TidyButton compact />
+    </div>
+  ) : undefined;
   return (
     <>
       <Head title="专项" sub={sub || undefined} back={desktop ? undefined : '/lobby'} right={headRight} />
       <div className="scroll pl-page" style={{ '--tw': topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4) } as React.CSSProperties}>
         <div className="pl-col">
-          {showButlerCard ? (
-            <ButlerCard
-              butlerTopic={butlerTopic}
-              ordered={looseOrdered}
-              views={looseViews}
-              hot={looseHot}
-              hotKeys={looseHotKeys}
-              qKeys={qKeys}
-              liveOnline={liveOnline}
-              now={now}
-              launchOn={launchOn}
-              activeOnly={activeOnly}
-            />
-          ) : null}
-          {!views.length && !activeOnly ? (
-            <p className="pl-empty">{tidyOn ? '还没有专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '还没有专项。向管家交代长期任务会自动建立专项。'}</p>
-          ) : null}
-          {visibleLive.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} activeOnly={activeOnly} desktop={desktop} />)}
-          {activeEmpty ? (
-            <div className="pl-empty" data-testid="projects-active-empty">
-              <p>当前没有活跃话题</p>
-              <button type="button" className="btn sm" onClick={() => setActiveOnly(false)}>查看全部</button>
-            </div>
-          ) : null}
-          {!activeOnly && old.length ? (
-            <section className={`pl-old${oldOpen ? ' open' : ''}`}>
-              <button type="button" className="pl-oldh" onClick={toggleOld} aria-expanded={oldOpen}>
-                <ChevronRight />
-                <span>更早的专项</span>
-                <em>{old.length}</em>
-              </button>
-              {oldOpen
-                ? old.map((x: View) => (
-                    <Link key={x.p.key} to={`/projects/${encodeURIComponent(x.p.key)}`} className="pl-orow">
-                      <span className="pl-tt">{x.p.title}</span>
-                      <span className="pl-om">{x.topics.length} 个话题 · {selectProjectStatus(x.p).haltText || STATES.idle.word} · {shortWhen(x.last, now)}</span>
-                    </Link>
-                  ))
-                : null}
-            </section>
-          ) : null}
+          {!desktop ? <div className="pl-mob-seg">{segControl}</div> : null}
+          {historyOnly ? (
+            old.length > 0 ? (
+              <section className="pl-old open pl-old-solo" aria-label="历史专项" data-testid="projects-history-list">
+                {old.map((x: View) => <HistoryProjectRow key={x.p.key} x={x} now={now} />)}
+              </section>
+            ) : (
+              <div className="pl-empty" data-testid="projects-history-empty">
+                <p>当前没有历史专项</p>
+                <button type="button" className="btn sm" onClick={() => setTab('all')}>查看全部</button>
+              </div>
+            )
+          ) : (
+            <>
+              {showButlerCard ? (
+                <ButlerCard
+                  butlerTopic={butlerTopic}
+                  ordered={looseOrdered}
+                  views={looseViews}
+                  hot={looseHot}
+                  hotKeys={looseHotKeys}
+                  qKeys={qKeys}
+                  liveOnline={liveOnline}
+                  now={now}
+                  launchOn={launchOn}
+                  activeOnly={activeOnly}
+                />
+              ) : null}
+              {!views.length && !activeOnly ? (
+                <p className="pl-empty">{tidyOn ? '还没有专项。向管家交代长期任务会自动建立专项，也可点击右上角「整理」归类现有话题。' : '还没有专项。向管家交代长期任务会自动建立专项。'}</p>
+              ) : null}
+              {visibleLive.map((x: View) => <ProjectCard key={x.p.key} x={x} now={now} snap={snap} canNew={canProjectNew} activeOnly={activeOnly} desktop={desktop} />)}
+              {activeEmpty ? (
+                <div className="pl-empty" data-testid="projects-active-empty">
+                  <p>当前没有活跃话题</p>
+                  <button type="button" className="btn sm" onClick={() => setTab('all')}>查看全部</button>
+                </div>
+              ) : null}
+              {!activeOnly && old.length ? (
+                <section className={`pl-old${oldOpen || live.length === 0 ? ' open' : ''}`} data-testid="projects-history-section">
+                  <div className="pl-old-bar">
+                    <button
+                      type="button"
+                      className="pl-oldh"
+                      onClick={toggleOld}
+                      aria-expanded={oldOpen || live.length === 0}
+                      data-testid="projects-history-toggle"
+                    >
+                      <ChevronRight aria-hidden="true" />
+                      <span>历史专项</span>
+                      <em>{old.length}</em>
+                    </button>
+                    <button
+                      type="button"
+                      className="pl-old-solo-btn short"
+                      data-testid="projects-history-solo-btn"
+                      onClick={() => setTab('history')}
+                    >
+                      只看历史 ›
+                    </button>
+                  </div>
+                  {oldOpen || live.length === 0
+                    ? old.map((x: View) => <HistoryProjectRow key={x.p.key} x={x} now={now} />)
+                    : null}
+                </section>
+              ) : null}
+            </>
+          )}
         </div>
       </div>
     </>

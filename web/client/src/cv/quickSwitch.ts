@@ -16,7 +16,7 @@ import {
   type IndexedTopic,
   type SnapshotSearchIndex,
 } from './searchIndex';
-import { isLeadTopic, selectTopicView } from './topicSelectors';
+import { isLeadTopic, selectProjectStatus, selectTopicView } from './topicSelectors';
 
 export type QuickKind = 'topic' | 'project' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
 /** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
@@ -54,7 +54,7 @@ export interface ParsedAtScope {
 }
 
 /** 每组最多几条：本地话题、专项、页面、记忆，服务端的对话正文、历史话题；空着时置顶、等你和在做、最近各几条 */
-export const QUICK_MOST = { topics: 8, projects: 4, pages: 4, memory: 4, turns: 6, archive: 4, pinned: 6, live: 6, recent: 5 } as const;
+export const QUICK_MOST = { topics: 8, projects: 8, pages: 4, memory: 4, turns: 6, archive: 4, pinned: 6, live: 6, recent: 5 } as const;
 
 /** 一个会话的地址：管家在大厅，负责人在专项页的「对话」，其余是话题页；seq 定位到那一轮 */
 export function convPath(kind: TopicKind, key: string, projectKey: string | null, seq: number | null = null): string {
@@ -73,6 +73,7 @@ export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; su
   { title: '管家', to: '/butler', words: '管家 大厅 butler hall', sub: '全员时间线、和管家说话' },
   { title: '新话题', to: '/new', words: '新话题 新建 new topic launch', sub: '直接开新话题，可选归属专项' },
   { title: '所有话题', to: '/topics', words: '话题 列表 topics', sub: '按状态筛' },
+  { title: '全部专项', to: '/projects', words: '专项 历史专项 专项一览 projects history', sub: '活跃与历史专项' },
   { title: '周期任务', to: '/schedules', words: '周期任务 定时 schedule', sub: '到点起一轮' },
   { title: '设置', to: '/settings', words: '设置 配置 模型 settings config model', sub: '模型、代答、更新' },
   { title: '记忆', to: '/settings/memory', words: '记忆 规矩 资料 memory', sub: '规矩与资料' },
@@ -315,10 +316,20 @@ export function quickSections(input: QuickInput): QuickSection[] {
     key: 'projects', label: '专项',
     items: scoped
       ? []
-      : searchProjectsIndexed(index, terms, QUICK_MOST.projects).map((p: SnapshotProject) => ({
-          id: `j:${p.key}`, kind: 'project' as const, title: p.title, sub: p.goal, meta: p.counts?.topics ? `${p.counts.topics} 个话题` : '', number: null,
-          to: `/projects/${encodeURIComponent(p.key)}`,
-        })),
+      : searchProjectsIndexed(index, terms, QUICK_MOST.projects).map((p: SnapshotProject) => {
+          const st = selectProjectStatus(p);
+          const statusMeta: string = st.closed || st.ownerStopped || st.halted ? st.haltText : '';
+          const topicMeta: string = p.counts?.topics ? `${p.counts.topics} 个话题` : '';
+          return {
+            id: `j:${p.key}`,
+            kind: 'project' as const,
+            title: p.title,
+            sub: p.goal,
+            meta: [statusMeta, topicMeta].filter(Boolean).join(' · '),
+            number: null,
+            to: `/projects/${encodeURIComponent(p.key)}`,
+          };
+        }),
   };
   const memory: QuickSection = {
     key: 'memory', label: '记忆',

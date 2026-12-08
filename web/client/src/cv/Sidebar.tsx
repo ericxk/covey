@@ -1281,8 +1281,10 @@ const LoadMore: React.FC<{ root: React.RefObject<HTMLDivElement>; at: number; le
   );
 };
 
-const p2done = (p: Pick<SnapshotProject, 'status' | 'status_reason'>, quietLong: boolean): boolean =>
-  selectProjectStatus(p).closed || quietLong;
+const p2done = (p: Pick<SnapshotProject, 'status' | 'status_reason'>, quietLong: boolean): boolean => {
+  const st = selectProjectStatus(p);
+  return st.closed || st.ownerStopped || quietLong;
+};
 
 const SideSearch: React.FC<{
   mini: boolean;
@@ -2208,18 +2210,29 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const allowProject = (key: string): boolean => effectiveScope === 'all' || effectiveScope === key;
   const allowChats: boolean = effectiveScope === 'all';
 
-  // 文字搜索过滤后的专项树、群聊与独立话题（叠加上当前负责人范围与只看活跃）
+  const projMatch = (p: SnapshotProject): boolean => (
+    kw ? `${p.title} ${p.goal ?? ''}`.toLowerCase().includes(kw) : false
+  );
+  // 文字搜索过滤后的专项树、群聊与独立话题：搜到历史专项名/目标或其下话题时穿透「只看活跃」，确保历史专项随时可搜
   const filteredLive = filtering
     ? live
         .filter((x: SideProject) => allowProject(x.p.key))
-        .map((x: SideProject) => ({ x, kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)), projHit: kw ? x.p.title.toLowerCase().includes(kw) : false }))
-        .filter((it) => it.kids.length > 0 || (it.projHit && (!activeOnly || it.x.leadLive || isHalted(it.x.p))))
+        .map((x: SideProject) => ({
+          x,
+          kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)),
+          projHit: projMatch(x.p),
+        }))
+        .filter((it) => it.kids.length > 0 || it.projHit)
     : null;
   const filteredOld = filtering
     ? old
         .filter((x: SideProject) => allowProject(x.p.key))
-        .map((x: SideProject) => ({ x, kids: x.topics.filter((t: SnapshotTopic) => matchTopic(t, x.p.title)), projHit: kw ? x.p.title.toLowerCase().includes(kw) : false }))
-        .filter((it) => it.kids.length > 0 || (it.projHit && (!activeOnly || it.x.leadLive || isHalted(it.x.p))))
+        .map((x: SideProject) => ({
+          x,
+          kids: x.topics.filter((t: SnapshotTopic) => matchQuery(t, x.p.title)),
+          projHit: projMatch(x.p),
+        }))
+        .filter((it) => it.kids.length > 0 || it.projHit)
     : null;
   const filteredChats = filtering && allowChats
     ? chats
@@ -2248,8 +2261,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const scopedOldProject: SideProject | undefined = scopedProject && old.some((x: SideProject) => x.p.key === scopedProject.p.key)
     ? scopedProject
     : undefined;
-  const visibleOld: SideProject[] = old.filter(showProjectInTree);
-  const showOldSection: boolean = effectiveScope === 'all' && visibleOld.length > 0 && (!activeOnly || Boolean(oldHere));
+  const historyProjects: SideProject[] = effectiveScope === 'all' ? old : [];
+  const showOldSection: boolean = historyProjects.length > 0;
   const visibleLooseNoButler: SnapshotTopic[] = !data.butler_key && effectiveScope === 'all'
     ? (activeOnly ? numbered.filter((t: SnapshotTopic) => hot(t) || isOn(t)) : numbered)
     : [];
@@ -2257,7 +2270,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     && !showButlerInTree
     && !live.some(showProjectInTree)
     && !scopedOldProject
-    && !(showOldSection && visibleOld.length > 0)
+    && !oldHere
     && !chats.some(showChatInTree)
     && visibleLooseNoButler.length === 0;
 
@@ -2404,7 +2417,13 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
             <>
               {filteredLive?.length || filteredOld?.length ? (
                 <div className="sec" id="side-projects">
-                  <Link to="/projects" className="a-secl" title="专项一览">活跃专项</Link>
+                  <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（含全部历史专项）" data-testid="side-projects-all-link">
+                    <span>专项</span>
+                    <span className="a-secl-go">
+                      全部
+                      <ChevronRight aria-hidden="true" />
+                    </span>
+                  </Link>
                   <span>{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</span>
                 </div>
               ) : null}
@@ -2517,7 +2536,13 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                     </>
                   ) : (
                     <>
-                      <Link to="/projects" className="a-secl" title="专项一览">活跃专项</Link>
+                      <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（查看活跃与历史专项）" data-testid="side-projects-all-link">
+                        <span>活跃专项</span>
+                        <span className="a-secl-go">
+                          全部
+                          <ChevronRight aria-hidden="true" />
+                        </span>
+                      </Link>
                       <span className="a-sec-r">
                         {tidyOn ? <TidyButton compact /> : null}
                         {data.butler_key || live.length > 0 ? (
@@ -2576,6 +2601,45 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   foldSignal={foldSignal}
                   onOpenChange={onGroupOpenChange}
                 />
+              ) : null}
+              {showOldSection ? (
+                <section className={`a-archive a-proj-archive${oldOpen ? ' open' : ''}`} aria-label="历史专项" data-testid="side-history-projects">
+                  <button
+                    type="button"
+                    className="a-archive-toggle"
+                    aria-expanded={oldOpen}
+                    aria-controls="side-earlier-projects"
+                    data-testid="side-history-projects-toggle"
+                    onClick={toggleOld}
+                  >
+                    <span>历史专项</span>
+                    <span className="a-archive-count">{historyProjects.length}</span>
+                    <ChevronRight aria-hidden="true" />
+                  </button>
+                  {oldOpen ? (
+                    <div className="a-archive-list" id="side-earlier-projects">
+                      {historyProjects.map((x: SideProject) => (
+                        <ProjectGroup
+                          key={x.p.key}
+                          x={x}
+                          snap={data}
+                          stoppedKeys={stoppedKeys}
+                          qKeys={qKeys}
+                          topicSort={topicSort}
+                          now={now}
+                          topicOrder={sideOrder.topics[x.p.key]}
+                          dragEnabled={dragEnabled}
+                          canNew={canProjectNew}
+                          activeOnly={false}
+                          scoped={effectiveScope === x.p.key}
+                          onToggleScope={() => toggleScope(x.p.key)}
+                          foldSignal={foldSignal}
+                          onOpenChange={onGroupOpenChange}
+                        />
+                      ))}
+                    </div>
+                  ) : null}
+                </section>
               ) : null}
               {showButlerInTree ? (
                 <div id="side-topics">
@@ -2645,38 +2709,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                     <LoadMore root={scroller} at={shownN} left={visibleLooseNoButler.length - shownN} onMore={() => setShown(shownN + LOOSE_PAGE)} />
                   ) : null}
                 </>
-              ) : null}
-              {showOldSection ? (
-                <section className={`a-archive${oldOpen ? ' open' : ''}`} aria-label="更早的专项">
-                  <button type="button" className="a-archive-toggle" aria-expanded={oldOpen} aria-controls="side-earlier-projects" onClick={toggleOld}>
-                    <span>更早的专项</span>
-                    <span className="a-archive-count">{visibleOld.length}</span>
-                    <ChevronRight aria-hidden="true" />
-                  </button>
-                  {oldOpen ? (
-                    <div className="a-archive-list" id="side-earlier-projects">
-                      {visibleOld.map((x: SideProject) => (
-                        <ProjectGroup
-                          key={x.p.key}
-                          x={x}
-                          snap={data}
-                          stoppedKeys={stoppedKeys}
-                          qKeys={qKeys}
-                          topicSort={topicSort}
-                          now={now}
-                          topicOrder={sideOrder.topics[x.p.key]}
-                          dragEnabled={dragEnabled}
-                          canNew={canProjectNew}
-                          activeOnly={activeOnly}
-                          scoped={effectiveScope === x.p.key}
-                          onToggleScope={() => toggleScope(x.p.key)}
-                          foldSignal={foldSignal}
-                          onOpenChange={onGroupOpenChange}
-                        />
-                      ))}
-                    </div>
-                  ) : null}
-                </section>
               ) : null}
               {allowChats && chats.some(showChatInTree) ? (
                 <section className={`a-archive a-groups-archive${groupsOpen ? ' open' : ''}`} id="side-groups" aria-label="群聊">

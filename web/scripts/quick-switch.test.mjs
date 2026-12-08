@@ -38,13 +38,34 @@ test('本地话题：号对上最前，标题打头、标题里有、别处依�
   assert.deepEqual(keys(matchTopics(TOPICS, projectsMap, searchTerms('负责人'))), [], '负责人随专项走');
 });
 
-test('专项、页面：名字或目标里每个词都中；T 号不找专项；没有管家时没有大厅', () => {
+test('专项、页面：名字或目标里每个词都中；T 号不找专项；没有管家时没有大厅；历史专项与 /projects 随时可搜', () => {
   assert.deepEqual(matchProjects(PROJECTS, searchTerms('快切')).map((p) => p.key), ['p1']);
   assert.deepEqual(matchProjects(PROJECTS, searchTerms('T1')).map((p) => p.key), []);
   assert.deepEqual(matchPages(searchTerms('设置'), true).map((p) => p.to), ['/settings']);
   assert.deepEqual(matchPages(searchTerms('memory'), true).map((p) => p.to), ['/settings/memory']);
+  assert.deepEqual(matchPages(searchTerms('历史专项'), true).map((p) => p.to), ['/projects']);
+  assert.deepEqual(matchPages(searchTerms('projects'), true).map((p) => p.to), ['/projects']);
   assert.ok(matchPages(searchTerms('管家'), false).length === 0);
   assert.ok(matchPages([], true).length <= 4);
+
+  // 多个历史专项均可被 ⌘K 命中（上限 8 条不被 4 条截断），且 meta 明确标出已结束/收起/已停止/已取消状态
+  const manyProjects = [
+    ...PROJECTS,
+    { key: 'h1', title: '归档排查一', goal: '历史记录', status: '做完', updated_at: 40, counts: { topics: 5, waiting: 0, running: 0 } },
+    { key: 'h2', title: '归档排查二', goal: '历史记录', status: '收起', updated_at: 39, counts: { topics: 2, waiting: 0, running: 0 } },
+    { key: 'h3', title: '归档排查三', goal: '历史记录', status: '停住', status_reason: '主人停止', updated_at: 38, counts: { topics: 1, waiting: 0, running: 0 } },
+    { key: 'h4', title: '归档排查四', goal: '历史记录', status: '已取消', updated_at: 37, counts: { topics: 0, waiting: 0, running: 0 } },
+    { key: 'h5', title: '归档排查五', goal: '历史记录', status: '做完', updated_at: 36, counts: { topics: 3, waiting: 0, running: 0 } },
+    { key: 'h6', title: '归档排查六', goal: '历史记录', status: '做完', updated_at: 35, counts: { topics: 4, waiting: 0, running: 0 } },
+  ];
+  const qs = quickSections({ ...base, projects: manyProjects, q: '归档排查' });
+  const projSec = qs.find((s) => s.key === 'projects');
+  assert.ok(projSec, '⌘K 应返回命中的历史专项分组');
+  assert.equal(projSec.items.length, 6, '6 个历史专项全部命中，不被 4 条上限截断');
+  assert.equal(projSec.items[0].meta, '做完 · 5 个话题');
+  assert.equal(projSec.items[1].meta, '收起 · 2 个话题');
+  assert.equal(projSec.items[2].meta, '已停止 · 1 个话题');
+  assert.equal(projSec.items[3].meta, '已取消');
 });
 
 test('地址：话题页、大厅、负责人在专项页的对话，seq 定位到那一轮；历史话题带 fetch=1', () => {

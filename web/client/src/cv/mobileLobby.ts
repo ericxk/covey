@@ -19,10 +19,11 @@ import {
   selectUnreadResults,
 } from './topicSelectors';
 
-export type LobbyFilter = 'all' | 'waiting' | 'running' | 'result';
+export type LobbyFilter = 'all' | 'projects' | 'waiting' | 'running' | 'result';
 
 export const LOBBY_FILTERS: readonly { key: LobbyFilter; label: string }[] = [
   { key: 'all', label: '全部' },
+  { key: 'projects', label: '专项' },
   { key: 'waiting', label: '要处理' },
   { key: 'running', label: '在做' },
   { key: 'result', label: '有结果' },
@@ -78,7 +79,8 @@ export function computeMobileBoardCounts(
   const actTotal: number = waitingCount + stoppedAndStuckCount;
   const unreadResults: number = unread.length;
   const runningCount: number = running.length;
-  const lobbyUnread: number = unreadResults + waitingCount + stoppedCount;
+  // 底部两标签严格分工去重：「看板」只计要处理（actTotal），「消息」只计互斥的未读新结果（unreadResults），不再重复计入等你/停住项
+  const lobbyUnread: number = unreadResults;
   return {
     asks: dedupedAsks,
     waiting,
@@ -126,6 +128,7 @@ export interface LobbyFeedItem {
 }
 
 export interface LobbyFilterCounts {
+  projects: number;
   waiting: number;
   running: number;
   result: number;
@@ -146,6 +149,7 @@ function matchesLobbyFilter(
   opts: { isUnreadResult?: boolean; leadRunning?: boolean } = {},
 ): boolean {
   if (filter === 'all') return true;
+  if (filter === 'projects') return item.kind === 'project';
   if (filter === 'waiting') return item.tone === 'waiting' || item.tone === 'stopped' || item.tone === 'stuck';
   if (filter === 'running') return item.tone === 'running' || item.tone === 'queued' || Boolean(opts.leadRunning);
   return item.kind === 'topic' && (Boolean(opts.isUnreadResult) || item.tone === 'result');
@@ -211,7 +215,7 @@ export function buildMobileLobby(
   const dedupKeys = new Set<string>(filter === 'all' ? pinned.map((p: LobbyPinnedItem) => p.key) : []);
   const feed: LobbyFeedItem[] = [];
   const earlierProjects: LobbyFeedItem[] = [];
-  const filterCounts: LobbyFilterCounts = { waiting: 0, running: 0, result: 0 };
+  const filterCounts: LobbyFilterCounts = { projects: snap.projects.length, waiting: 0, running: 0, result: 0 };
   const tally = (item: Pick<LobbyFeedItem, 'kind' | 'tone'>, opts: { isUnreadResult?: boolean; leadRunning?: boolean } = {}): void => {
     if (matchesLobbyFilter(item, 'waiting', opts)) filterCounts.waiting += 1;
     if (matchesLobbyFilter(item, 'running', opts)) filterCounts.running += 1;
@@ -270,24 +274,26 @@ export function buildMobileLobby(
       ...topics.map((x: SnapshotTopic) => x.updated_at),
     );
     const steady: number = selectProjectSteadyAt(p, lead, topics, topicOpts);
+    const isEarlier: boolean = st.finished || st.cancelled || st.folded || st.ownerStopped;
+    const isHistorical: boolean = isEarlier && !isHalted(p);
     const preview: string = isHalted(p)
       ? haltWords(p)
-      : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : '点开和负责人说');
+      : plainPreview(lead?.latest || '') || projectNote(p) || (topics.length ? `${topics.length} 个话题` : isHistorical ? '查看专项记录' : '点开和负责人说');
+    const histTone: ToneKey = st.finished ? 'done' : st.cancelled || st.ownerStopped ? 'cancelled' : 'idle';
     const item: LobbyFeedItem = {
       key: `project:${p.key}`,
       kind: 'project',
       to: `/projects/${encodeURIComponent(p.key)}`,
       name: p.title,
       preview,
-      tone: pill.tone,
-      word: pill.text || toneWord(pill.tone),
+      tone: isHistorical ? histTone : pill.tone,
+      word: isHistorical ? (st.haltText || pill.text || toneWord(histTone)) : (pill.text || toneWord(pill.tone)),
       at: latestAt,
       unread,
       avatar: p.avatar,
       project: p,
     };
-    const isEarlier: boolean = st.finished || st.cancelled || st.folded || st.ownerStopped;
-    if (isEarlier && !isHalted(p)) {
+    if (isHistorical) {
       earlierProjRows.push({ item, steady });
     } else {
       tally(item, { leadRunning });

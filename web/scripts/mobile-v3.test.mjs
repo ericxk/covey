@@ -62,12 +62,13 @@ test('computeMobileBoardCounts 与 buildMobileLobby：全端计数 100% 自洽�
   assert.equal(counts.actTotal, 3);
   assert.equal(counts.unreadResults, 1);
   assert.equal(counts.runningCount, 2);
-  assert.equal(counts.lobbyUnread, 3);
+  assert.equal(counts.lobbyUnread, 1, '消息角标只计与看板互斥的未读新结果，不再重复计入等你/停住项');
 
   // 冷启缓存态（live=false）不误报 stuck
   const bootCounts = computeMobileBoardCounts(snap, NOW, false);
   assert.equal(bootCounts.stuckCount, 0);
   assert.equal(bootCounts.actTotal, 2);
+  assert.equal(bootCounts.lobbyUnread, 1);
 
   // 「全部」筛选：置顶话题 t-pin-wait 只出现在 pinned，绝不在 feed 重复出现
   const allView = buildMobileLobby(snap, NOW, true, 'all');
@@ -155,7 +156,7 @@ test('整理建议回流待处理（1A）与「有结果」精准筛选（#25）
   assert.equal(counts.proposals.length, 2);
   assert.equal(counts.waitingCount, 3, '等你回复(1) + 整理建议(2) = 3');
   assert.equal(counts.actTotal, 5, '待处理总数应包含整理建议');
-  assert.equal(counts.lobbyUnread, 5, '看板角标应与待处理总数对齐');
+  assert.equal(counts.lobbyUnread, 1, '消息角标严格去重：只计 1 条未读结果，不把看板里的等你/停住/整理建议重复算进来');
 
   const askRes = asks(snap, NOW, tidy);
   assert.equal(askRes.proposals.length, 2, '侧栏/看板共用 asks() 必须同步计入整理建议');
@@ -170,6 +171,57 @@ test('整理建议回流待处理（1A）与「有结果」精准筛选（#25）
 
   const runView = buildMobileLobby(snap, NOW, true, 'running', undefined, tidy);
   assert.equal(runView.filterCounts.running, runView.feed.length);
+});
+
+test('手机底栏两标签互斥去重与手机端历史专项入口：全状态历史专项不漏不截断、排在普通话题前并直达 /projects', () => {
+  // 1. 仅有 1 件等你处理且无未读新结果：看板挂 1，消息挂 0（彻底消除双 1）
+  const onlyWaitSnap = {
+    synced_at: new Date(NOW * 1000).toISOString(),
+    butler_key: 'butler-1',
+    projects: [
+      { key: 'p-live', title: '当前专项', status: '在做', avatar: 'fox', updated_at: NOW - 100, lead_key: 'lead-live' },
+      { key: 'p-done', title: '已做完专项', status: '做完', avatar: 'owl', updated_at: NOW - 5000, lead_key: 'lead-done' },
+      { key: 'p-folded', title: '已收起专项', status: '收起', avatar: 'cat', updated_at: NOW - 6000, lead_key: 'lead-folded' },
+      { key: 'p-cancelled', title: '已取消专项', status: '已取消', avatar: 'bear', updated_at: NOW - 7000, lead_key: 'lead-cancelled' },
+      { key: 'p-stopped', title: '手动停用专项', status: '停住', status_reason: '主人停止', avatar: 'deer', updated_at: NOW - 8000, lead_key: 'lead-stopped' },
+    ],
+    topics: [
+      { key: 'butler-1', kind: 'butler', number: null, title: '管家', tone: 'idle', updated_at: NOW - 50, latest: '在听' },
+      { key: 'lead-live', kind: 'lead', number: null, project_key: 'p-live', title: '当前专项 · 负责人', tone: 'running', updated_at: NOW - 60, latest: '推进中' },
+      { key: 't-wait-only', kind: 'topic', number: 1627, project_key: 'p-live', title: '等你拍板项', tone: 'waiting', unseen: true, updated_at: NOW - 30, latest: '请确认' },
+    ],
+    questions: [
+      { key: 'q-only', topic_key: 't-wait-only', token: 'tok-only', state: 'open', questions: [{ id: 'a', question: '确认？', options: [{ label: '确认（推荐）' }] }] },
+    ],
+  };
+  const dedup = computeMobileBoardCounts(onlyWaitSnap, NOW, true);
+  assert.equal(dedup.actTotal, 1);
+  assert.equal(dedup.unreadResults, 0);
+  assert.equal(dedup.lobbyUnread, 0, '仅有待处理事项时消息页签角标必须为 0，不再与看板双挂 1');
+
+  // 2. 手机「专项」筛选与历史专项：全部 4 类历史状态（做完/收起/已取消/主人停止）完整归入 earlierProjects 且文案准确
+  const projView = buildMobileLobby(onlyWaitSnap, NOW, true, 'projects');
+  assert.equal(projView.filterCounts.projects, 5);
+  assert.deepEqual(projView.feed.map((x) => x.project?.key), ['p-live']);
+  assert.deepEqual(
+    projView.earlierProjects.map((x) => [x.project?.key, x.word]),
+    [
+      ['p-done', '做完'],
+      ['p-folded', '收起'],
+      ['p-cancelled', '已取消'],
+      ['p-stopped', '已停止'],
+    ],
+  );
+
+  // 3. 页面排布与样式分工守卫：历史专项入口排在普通话题前，提供 /projects 直达，且消息角标使用 is-unread 与看板区分
+  const lobbySrc = readCv('MobileLobbyPage.tsx');
+  const histIdx = lobbySrc.indexOf('data-testid="lobby-earlier-projects"');
+  const topicIdx = lobbySrc.indexOf('topicFeed.map(');
+  assert.ok(histIdx > 0 && topicIdx > 0 && histIdx < topicIdx, '消息大厅全部视图中历史专项入口须排在普通话题流之前');
+  assert.match(lobbySrc, /to="\/projects"[^>]*data-testid="lobby-all-projects-link"/u, '手机大厅须提供直达 /projects 的入口');
+  assert.match(readCv('TabBar.tsx'), /badgeTone="unread"/u);
+  assert.match(readCv('TabBar.tsx'), /badgeTone="wait"/u);
+  assert.match(readCv('m/lobby-history.css'), /\.cv\.m \.m-tab-badge\.is-unread/u);
 });
 
 test('手机通知条避让顶栏与新版提示可关闭配置', () => {

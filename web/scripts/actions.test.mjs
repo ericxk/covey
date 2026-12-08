@@ -61,6 +61,7 @@ const tabBarMod = loadTsModule(path.join(CV, 'TabBar.tsx'), {
     computeMobileBoardCounts: () => ({ lobbyUnread: 0, actTotal: 0 }),
   },
   './ui': { useTick: () => 0 },
+  './m/lobby-history.css': {},
 });
 
 test('actions.ts：话题动作权限矩阵覆盖普通话题、归属专项、群聊与退群话题', () => {

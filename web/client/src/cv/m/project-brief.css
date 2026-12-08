@@ -235,14 +235,14 @@
   .cv.m .a-prmob :is(.a-rfold,.a-mrow,.fi,.a-fcopy,.a-mwrong,.ml-row,.a-rnowmore){min-height:var(--hit)}
 
   /* ---------- 专项一览 ---------- */
-  .cv.m .pl-seg button{min-height:var(--hit);min-width:var(--hit)}
+  .cv.m .pl-seg button{min-height:var(--hit);min-width:var(--hit);padding:0 var(--sp-2);font-size:var(--fs-xs)}
   .cv.m .pl-add{width:var(--hit);height:var(--hit)}
   .cv.m .pb-ocm{display:flex;flex-direction:column}
   .cv.m .pb-ocm .pb-orow{display:flex;align-items:center;gap:var(--sp-2);min-height:var(--hit);padding:0;color:inherit;text-decoration:none}
   .cv.m .pb-ocm .pb-otx{flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-overflow:ellipsis;font-size:var(--fs-sub)}
   .cv.m .pb-ocm .pb-omore{align-self:flex-start;min-height:var(--hit);padding:0;border:0;background:none;color:var(--accent-t);font:inherit;font-size:var(--fs-sub);cursor:pointer}
   .cv.m .pb-ocm .pb-ocf{display:flex;align-items:center;min-height:var(--hit);color:var(--t3);text-decoration:none}
-  .cv.m .pl-page :is(.pl-more-btn,.pl-foot-btn,.pl-oldh,.pl-orow){min-height:var(--hit)}
+  .cv.m .pl-page :is(.pl-more-btn,.pl-foot-btn,.pl-oldh,.pl-old-solo-btn,.pl-orow){min-height:var(--hit)}
 
   /* ---------- 专项记忆 ---------- */
   .cv.m .pm :is(.mc-search,.mc-btn,.mcv-sh,.mcv-add,.mcv-mini,.pm-dt,.mc-more,.btn){min-height:var(--hit)}
