@@ -733,11 +733,8 @@ def message_topic(state_dir: Path, chat_id: str, message_id: str) -> str:
     """The topic a message (or a card the bridge sent) belongs to, or ''."""
     if not chat_id or not message_id:
         return ""
-    try:
-        return str(json.loads(_alias_path(state_dir / "topics", chat_id, message_id).read_text())
-                   .get("topic_id") or "")
-    except (OSError, ValueError, AttributeError):
-        return ""
+    alias = file_cache.read_object_cached(_alias_path(state_dir / "topics", chat_id, message_id), copy_result=False)
+    return str(alias.get("topic_id") or "")
 
 
 def has_topic_message(state_dir: Path, chat_id: str, message_id: str) -> bool:

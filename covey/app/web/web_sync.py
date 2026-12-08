@@ -313,6 +313,7 @@ class WebSync:
         self.last_full = 0.0
         self.settings_due, self.settings_stamps = True, None  # The 设置 item: built on a full look, after the page changed one, or when its files did.
         self.settings_lock = threading.Lock()  # push_settings runs in both threads.
+        self.settings_failed, self.settings_build_failed = 0, 0
         self.tidy_stamps, self.tidy_lock, self.tidy_failed = None, threading.Lock(), 0  # The 整理专项 item (push_tidy).
         self.memory_stamps, self.memory_lock, self.memory_failed = None, threading.Lock(), 0  # The 记忆 item (push_memory).
         # The memory center's keys (push_memory_center, data contract v43): the sentinel last built at, when (monotonic), failures in a
@@ -1536,12 +1537,12 @@ class WebSync:
         lock held, so a push that is skipped again keeps it."""
         return self.held.pop(name, None) is not None or full
 
-    def settings_items(self, chat, now, full, fresh=None, need=()) -> list:
+    def settings_items(self, chat, now, full, fresh=None, need=None) -> list:
         """The ``settings`` item (app/web/web_settings.py) when it is due: on a full look, after the page changed a setting, when main-thread.json
         or the workspace list or the term list changed (three stats); else none. Never raises (a 设置 that cannot be read stops nothing).
         ``fresh`` (``full`` unless said): every part of it built again; else only the parts whose files moved (WebSettings ``snapshot``),
-        the worktrees scanned in a thread of their own. ``need``: the parts to wait for (``snapshot``; None: every one); unless said none
-        that was built before (T1001: a part slow to read is shown as last built and pushed once read, not waited for with the lock held)."""
+        the worktrees scanned in a thread of their own. ``need``: the parts to wait for (``snapshot``; None waits for every part up to
+        PART_SECONDS so background refreshes do not trip PART_GRACE and self-trigger ``late_gen``; ``before_ack`` passes the changed parts)."""
         if getattr(self.env, "settings", None) is None:
             return []
         builder = self.ops.web_settings
@@ -1556,19 +1557,23 @@ class WebSync:
                                    builder.snapshot(chat, now, fresh=fresh, background=True, need=need), ver=read_ver)]
             if full:  # 本周用量 as the card counts it (data contract v15): once a full look, its rev changes as tasks run.
                 items.append(web_sync.item("settings", web_sync.USAGE_KEY, builder.usage(now), ver=read_ver))
+            self.settings_build_failed = 0
             return items
         except Exception as exc:  # noqa: BLE001 - logged; the next look tries again
-            self.runtime.log(f"web settings not built: {type(exc).__name__}")
+            failed = getattr(self, "settings_build_failed", 0) + 1
+            self.settings_build_failed = failed
+            if failed == 1 or failed % 10 == 0:
+                self.runtime.log(f"web settings not built ({failed}): {type(exc).__name__}")
             return []
 
-    def push_settings(self, chat, now, full=False, wait=0.0, need=()) -> int:
+    def push_settings(self, chat, now, full=False, wait=0.0, need=None) -> int:
         """The ``settings`` item posted on its own when it is due and changed (``settings_items``): from the pass thread each step (a few
         stats of its files: a change on the card is on the page a second later, however long the quick looks take) and on a full pass;
         and from the inbox thread right after the page changed a setting, so it is on the page before the operation's ack (``wait``:
         seconds it waits for the other thread's push, SETTINGS_LOCK_WAIT). One at a time (``settings_lock``); a turn that finds the lock
         held leaves a mark (``lock_held``) and the next one pushes in full, building again only the parts that moved (a full look builds
-        them all; ``need``: the parts an operation changed, the only ones waited for, ``settings_items``). How many went (0 or 1); a failed
-        post is logged and tried on the next look."""
+        them all; ``need``: the parts an operation changed, or None on background passes, ``settings_items``). How many went (0 or 1); a failed
+        post is rate-limit logged and tried on the next look."""
         if not (self.settings_lock.acquire(timeout=wait) if wait > 0 else self.settings_lock.acquire(blocking=False)):
             # The other thread posts it, or a look left behind still holds it (a read on the network disk that hangs): the item is due
             # again, and the next turn pushes it in full.
@@ -1584,8 +1589,12 @@ class WebSync:
                 self.upsert({"items": due, "deleted": []})
             except Exception as exc:  # noqa: BLE001 - the inbox goes on; the settings are due again
                 self.settings_due = True
-                self.runtime.log(f"web settings not pushed: {type(exc).__name__}: {self.why(exc)}")
+                failed = getattr(self, "settings_failed", 0) + 1
+                self.settings_failed = failed
+                if failed == 1 or failed % 10 == 0:
+                    self.runtime.log(f"web settings not pushed ({failed}): {type(exc).__name__}: {self.why(exc)}")
                 return 0
+            self.settings_failed = 0
             with self.backlog_lock:
                 self.mark_sent(due)
             return len(due)

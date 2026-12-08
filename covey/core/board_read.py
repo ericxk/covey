@@ -49,7 +49,7 @@ import dataclasses
 import re
 from pathlib import Path
 
-from covey.core.jobs import find_job_record, jobs_dir, select_job_records, topic_job_records
+from covey.core.jobs import find_job_record, records_dir, select_job_records, topic_job_records
 from covey.core import avatars, file_cache, look, projects, turn_words, waiting
 from covey.core import progress as turn_progress
 from covey.core.butler import is_butler_topic, traits
@@ -303,7 +303,7 @@ def topic_jobs(state, chat) -> dict:
     """Every job record of ``chat``'s topics by topic id, each topic's oldest first; not the butler's, no 咨询通道's
     (core/collab.py is_channel: no topic of the owner's)."""
     topics = {}
-    for _, record in directory_store(jobs_dir(state)).query(chat_id=chat):
+    for _, record in directory_store(records_dir(state)).query(chat_id=chat):
         topic_id = record.get("topic_id")
         if isinstance(topic_id, str) and topic_id and not is_butler_topic(topic_id, chat) and not is_channel(topic_id):
             topics.setdefault(topic_id, []).append(record)
@@ -315,8 +315,9 @@ def topic_jobs(state, chat) -> dict:
 def has_topics(state, chat) -> bool:
     """Whether ``chat`` ever had a topic: a job record of a topic that is not the butler's. The card that has nothing
     to list tells a first use from a clear board with it (cards/ui.py empty_words)."""
-    return any(isinstance(row.get("topic_id"), str) and row["topic_id"] and not is_butler_topic(row["topic_id"], chat)
-               and not is_channel(row["topic_id"]) for _, row in directory_store(jobs_dir(state)).query(chat_id=chat))
+    return any(isinstance(topic_id, str) and topic_id and not is_butler_topic(topic_id, chat)
+               and not is_channel(topic_id)
+               for topic_id in directory_store(records_dir(state)).field_values("topic_id", chat_id=chat))
 
 
 def job_number(record):

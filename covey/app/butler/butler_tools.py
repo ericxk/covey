@@ -46,13 +46,13 @@ from covey.core import limits
 from covey.core.butler_opened import done, record_path
 from covey.core.checkpoint import (checkpoint_delivery, checkpoint_steps, current_step, step_words, turn_summary)
 from covey.core.checkpoint import current as current_checkpoint
-from covey.core.jobs import job_path, jobs_dir, read_job_record, topic_job_records, upsert_job_record
+from covey.core.jobs import job_file, read_job_record, records_dir, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.metrics import step_age
 from covey.core.loops import every
 from covey.core.state import epoch_seconds, read_object, write_json
 from covey.core.statuses import RUNNING
-from covey.core.store import directory_store
+from covey.core.store import directory_store, one_scan
 from covey.core.topics import retired_topic, topic_file, topic_title
 from covey.core.text import cut, stamp
 from covey.core.workspaces import config_path
@@ -145,8 +145,9 @@ class ButlerTools:
     def execute(self, request) -> dict:
         started = time.monotonic()
         try:
-            with self.env.serving(self.request_chat(request)):
-                answer = self.refusal(request) or self.handlers[request.tool](self.env, request)
+            with one_scan():
+                with self.env.serving(self.request_chat(request)):
+                    answer = self.refusal(request) or self.handlers[request.tool](self.env, request)
             if not isinstance(answer, dict) or not isinstance(answer.get("text"), str):
                 raise TypeError("a handler answers {ok, text, data}")
         except Exception as exc:  # noqa: BLE001 - the butler hears of it; the loop goes on.
@@ -161,14 +162,14 @@ class ButlerTools:
         """The chat of the butler whose job made ``request`` (Access.agent_chat); '' when it is none, and with an
         access that has no agent_chat: the owner's private chat then (ButlerEnv.chat)."""
         agent_chat = getattr(self.env.runtime.access, "agent_chat", None)
-        record = read_job_record(job_path(self.env.state_dir, request.job_key)) if request.job_key and agent_chat else None
+        record = read_job_record(job_file(self.env.state_dir, request.job_key)) if request.job_key and agent_chat else None
         chat = str((record or {}).get("chat_id") or "")
         return chat if chat and agent_chat(chat) else ""
 
     def refusal(self, request):
         """None for a call the Bridge runs, else its answer."""
         chat = self.env.chat()
-        record = read_job_record(job_path(self.env.state_dir, request.job_key)) if request.job_key else None
+        record = read_job_record(job_file(self.env.state_dir, request.job_key)) if request.job_key else None
         if (not chat or not record or not butler.is_butler_topic(record.get("topic_id"), chat)
                 or record.get("status") not in RUNNING):
             return reply(False, REFUSED)
@@ -438,7 +439,7 @@ def butler_records(env, chat):
     ``BUTLER_REF``. The ledger of 同时做几件事 names a track's turn by its number (core/track_ledger.py), and no topic
     lists the family's turns."""
     family = butler_tracks.family_ids(chat)
-    rows = [row for _, row in directory_store(jobs_dir(env.state_dir)).query(chat_id=chat) if row.get("topic_id") in family]
+    rows = [row for _, row in directory_store(records_dir(env.state_dir)).query(chat_id=chat, topic_id=frozenset(family))]
     return family[0], sorted(rows, key=job_number)
 
 
@@ -780,7 +781,7 @@ def question_answer(env, request):
     try:
         # Who the butler's turn answers (its record's sender) and on which of his messages: the owner's answer given to the
         # butler is noted as his decision, as his click would be (app/questions/questions.py owner_submitted); anyone else's is not.
-        sender = (read_job_record(job_path(Path(env.state_dir), str(request.job_key or ""))) or {}).get("sender_id") \
+        sender = (read_job_record(job_file(Path(env.state_dir), str(request.job_key or ""))) or {}).get("sender_id") \
             if request.job_key else ""
         app.questions.submit_answer(ctx, chat, record["token"], fields, f"main-{request.id}",
                                     by=AnswerBy(party=PARTY_BUTLER, channel=TOOL, open_id=str(sender or ""),
@@ -815,7 +816,7 @@ def principle_save(env, request):
         spaces, _ = workspace_spaces(env)
         if workspace not in spaces:
             raise ValueError(f"没有工作区“{workspace[:40]}”；可选：" + ("、".join(spaces) or "（没有）"))
-    record = read_job_record(job_path(env.state_dir, request.job_key)) if request.job_key else None
+    record = read_job_record(job_file(env.state_dir, request.job_key)) if request.job_key else None
     source = {"job_key": request.job_key, **({"job_id": record["job_id"]} if (record or {}).get("job_id") else {})}
     item, new = principles.save(env.state_dir, scope, args.get("text"), workspace=workspace, source=source)
     where = "通用" if scope == principles.OWNER else f"工作区 {workspace} "
@@ -863,7 +864,7 @@ def repos_context(env, request):
     own). Without a home known the state directory stands in for it, so the map's path is still the one a taken-over
     home has (core/repomap.py rendered_path)."""
     from types import SimpleNamespace
-    record = read_job_record(job_path(env.state_dir, request.job_key)) if request.job_key else None
+    record = read_job_record(job_file(env.state_dir, request.job_key)) if request.job_key else None
     home = home_of(env) or str(env.state_dir)
     topic = str((record or {}).get("topic_id") or "")
     history = topic_file(Path(env.state_dir), topic).parent / "history.jsonl" if topic else None
@@ -937,7 +938,7 @@ def repos_edit(env, request):
             **({"status": str(status)} if action == "set" and isinstance(status, str) and status.strip() else {})}
     if action == "set" and "note" not in item and "status" not in item:
         return reply(False, "set 要给 note（用途）或 status（active 可用、readonly 只读、frozen 冻结）。")
-    record = read_job_record(job_path(env.state_dir, request.job_key)) if request.job_key else None
+    record = read_job_record(job_file(env.state_dir, request.job_key)) if request.job_key else None
     notes = [dict(note) for note in (record or {}).get(path_notes.NOTES) or () if isinstance(note, dict)]
     note = path_notes.apply_edit(state, home, item, len(notes))
     if record and record.get("key") and note:

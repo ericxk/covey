@@ -17,8 +17,11 @@ from __future__ import annotations
 
 import collections
 import contextlib
+import copy
+import errno
 import functools
 import itertools
+import json
 import logging
 import os
 import threading
@@ -29,6 +32,21 @@ from covey.core import storage_watch
 
 LOG = logging.getLogger(__name__)
 ERROR_LOG_INTERVAL = 60.0  # Rate-limit background refresh and write-hook warning logs.
+TRANSIENT_PAUSES = (0.01, 0.03)  # Short bounded pauses for ByteFuse atomic-rename transient errors.
+_ESTALE = getattr(errno, "ESTALE", 116)
+
+
+def retry_transient(read_fn, retry_enoent: bool = False, pauses: tuple[float, ...] = TRANSIENT_PAUSES):
+    """Run ``read_fn()`` with short bounded retries on transient ESTALE (and ENOENT when opted in)."""
+    for pause in pauses:
+        try:
+            return read_fn()
+        except OSError as exc:
+            if exc.errno == _ESTALE or (retry_enoent and exc.errno == errno.ENOENT):
+                time.sleep(pause)
+                continue
+            raise
+    return read_fn()
 
 
 def _short_err(exc: Exception, limit: int = 200) -> str:
@@ -39,7 +57,13 @@ HOT_EVERY = 1.0  # A file read again within HOT_FOR seconds of its last read, an
 HOT_FOR = 15.0
 COLD_EVERY = 60.0  # Any other, this often.
 SAME_LOOK = 0.5  # Reads closer than this are one look's (a step reads one file several times): they do not make it hot.
-LIST_EVERY = 30.0  # A folder is listed again when its stamp moves, and this often whatever it says.
+LIST_EVERY = 120.0  # A folder is listed again when its stamp moves, and this often whatever it says.
+INPLACE_CHECK_MAX = 32  # Max kept files stat-checked per relist to detect same-inode in-place edits without stat storms.
+DIR_SETTLE_SECONDS = 2.0  # A folder stamp younger than this may still absorb same-tick renames.
+DIR_RECHECK_SECONDS = 15.0  # Safety periodic re-verify window for unchanged settled directories outside reading().
+DIR_CACHE_MAX = 512
+JSON_CACHE_MAX = 4096
+JSON_CACHE_BYTES = 32 << 20
 EVICT = 600.0  # Forgotten this long after its last use (a pinned one never).
 TICK = 0.5  # The thread's rounds.
 MAX_BYTES = 2 << 20  # A larger file's content is not kept: it is read where it is used, when its stamp moved, as before.
@@ -54,6 +78,11 @@ _scope = threading.local()  # ``on``: None (the disk), KEEP (the copy, and keep 
 KEEP, PEEK = "keep", "peek"
 _cache = None  # The Cache while enabled.
 _tokens = itertools.count(1)
+_dir_lock = threading.Lock()
+_dir_cache: collections.OrderedDict = collections.OrderedDict()  # str(folder) -> (dir_stamp, entries_tuple, listed_at, settled)
+_json_lock = threading.Lock()
+_json_cache: collections.OrderedDict = collections.OrderedDict()  # str(path) -> (stamp, size_bytes, parsed_dict)
+_json_bytes = 0
 
 
 class _Entry:
@@ -83,28 +112,50 @@ def _stamp_of(path):
     """(inode, mtime_ns, size) of ``path`` (following a link, as Path.stat does), None when there is none."""
     try:
         with storage_watch.watched("查文件 " + storage_watch.named(path)):
-            stat = os.stat(path)
+            stat = retry_transient(lambda: os.stat(path))
     except OSError:
         return None
     return stat.st_ino, stat.st_mtime_ns, stat.st_size
 
 
-def _read(path):
-    with storage_watch.watched("读文件 " + storage_watch.named(path)):
+def _stamp_retry_enoent(path):
+    """Like ``_stamp_of`` but also retries transient ENOENT for a path already known to exist."""
+    try:
+        with storage_watch.watched("查文件 " + storage_watch.named(path)):
+            stat = retry_transient(lambda: os.stat(path), retry_enoent=True)
+    except OSError:
+        return None
+    return stat.st_ino, stat.st_mtime_ns, stat.st_size
+
+
+def _read(path, retry_enoent: bool = False):
+    def once():
         with open(path, "rb") as handle:
             return handle.read()
+    with storage_watch.watched("读文件 " + storage_watch.named(path)):
+        return retry_transient(once, retry_enoent=retry_enoent)
+
+
+def _read_with_stamp(path, retry_enoent: bool = False):
+    """Read ``path`` bytes together with the opened descriptor's (inode, mtime_ns, size) without an extra path stat."""
+    def once():
+        with open(path, "rb") as handle:
+            st = os.fstat(handle.fileno())
+            return handle.read(), (st.st_ino, st.st_mtime_ns, st.st_size)
+    with storage_watch.watched("读文件 " + storage_watch.named(path)):
+        return retry_transient(once, retry_enoent=retry_enoent)
 
 
 def _list(path):
     """{name: (stamp, is_symlink, is_dir)} of the folder's entries; None when it cannot be listed.
-    Each entry carries (inode, mtime_ns, size) so in-place writes on non-NFSv4 filesystems are detected."""
-    try:
-        with storage_watch.watched("列目录 " + storage_watch.named(path)), os.scandir(path) as entries:
+    Uses directory-entry inode only (zero per-file stat RPCs on network filesystems); kept files
+    are checked for same-inode in-place edits in bounded batches during ``Cache._reload``."""
+    def once():
+        with os.scandir(path) as entries:
             found = {}
             for entry in entries:
                 try:
-                    stat = entry.stat(follow_symlinks=True)
-                    stamp = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
+                    stamp = (entry.inode(), 0, 0)
                 except OSError:
                     stamp = None
                 try:
@@ -113,13 +164,20 @@ def _list(path):
                     link = folder = False
                 found[entry.name] = (stamp, link, folder)
             return found
+    try:
+        with storage_watch.watched("列目录 " + storage_watch.named(path)):
+            return retry_transient(once)
     except OSError:
         return None
 
 
 def _same_file(one, other) -> bool:
-    """Whether two stamps describe the same unchanged file state: (inode, mtime_ns, size)."""
-    return one is not None and other is not None and one == other
+    """Whether two stamps describe the same file state: full tuple when both carry metadata, inode when one is listing-only."""
+    if one is None or other is None or one[0] != other[0]:
+        return False
+    if (one[1] == 0 and one[2] == 0) or (other[1] == 0 and other[2] == 0):
+        return True
+    return one == other
 
 
 def _skipped(path) -> bool:
@@ -146,6 +204,7 @@ class Cache:
         self.busy_since = None
         self._error_logged_at = -ERROR_LOG_INTERVAL
         self._wrote_error_logged_at = -ERROR_LOG_INTERVAL
+        self._inplace_cursor: dict[str, int] = {}
 
     # What the readers ask (``keep``: KEEP's, a new one is kept; PEEK's take what is kept, keep nothing new) --------------
 
@@ -213,7 +272,11 @@ class Cache:
             if not keep:
                 return _read(key)
             stamp = _stamp_of(key)
-        data = None if stamp is None else _read(key)  # Raises as the open did: not kept then.
+        if stamp is None:
+            data = None
+        else:
+            data, disk_stamp = _read_with_stamp(key, retry_enoent=True)
+            stamp = disk_stamp
         if keep:
             with self.lock:
                 entry = self.entries.get(key) or self._add(key)
@@ -224,6 +287,22 @@ class Cache:
         if data is None:
             raise FileNotFoundError(2, "No such file or directory", key)
         return data
+
+    def read_bytes_and_stamp(self, path, keep=True):
+        """Return ``(bytes, stamp)`` from the cache (reading from disk on miss)."""
+        key = str(path)
+        with self.lock:
+            folder, row = self._listed(key)
+            entry = self.entries.get(key)
+            if entry is not None and entry.has_data and (folder is None or (row is not None and _same_file(row[0], entry.stamp))):
+                self._use(key, entry, keep)
+                if entry.data is None:
+                    raise FileNotFoundError(2, "No such file or directory", key)
+                return entry.data, entry.stamp
+        data = self.read_bytes(path, keep=keep)
+        with self.lock:
+            entry = self.entries.get(key)
+            return data, (entry.stamp if entry is not None else None)
 
     def listing(self, folder, keep=True):
         """{name: (stamp, is_symlink, is_dir)} of the folder's entries ({} without it)."""
@@ -370,7 +449,7 @@ class Cache:
         read = want_data and moved and stamp is not None
         if read and stamp[2] <= MAX_BYTES:
             try:
-                data = _read(key)
+                data, stamp = _read_with_stamp(key, retry_enoent=True)
             except OSError:
                 return  # Looked at again next round; the readers keep what they had.
         relist = listed and stamp is not None and (moved or self.clock() - listed_at >= LIST_EVERY)
@@ -396,10 +475,11 @@ class Cache:
                     self._reload(key, names)
 
     def _reload(self, folder, names):
-        """After a listing of ``folder``: its kept files that changed read again (RELOAD_MOST a round), those gone let go. The
-        caller holds ``lock``; the reads are done with it let go and taken again."""
+        """After a listing of ``folder``: its kept files that changed read again (RELOAD_MOST a round), those gone let go.
+        For kept files whose inode did not move, a bounded rotating slice is stat-checked to detect same-inode in-place
+        writes without stat-storming large directories. The caller holds ``lock``; disk I/O runs unlocked."""
         prefix = folder + os.sep
-        stale, gone = [], []
+        stale, gone, same_ino = [], [], []
         for key, entry in self.entries.items():
             if not key.startswith(prefix) or os.sep in key[len(prefix):] or not entry.has_data:
                 continue
@@ -407,17 +487,30 @@ class Cache:
             if row is None:
                 gone.append(key)
             elif not _same_file(row[0], entry.stamp):
-                stale.append((key, entry, row[0]))
+                stale.append((key, entry))
+            else:
+                same_ino.append((key, entry, entry.stamp))
         for key in gone:
             self._drop(key, evicted=False)
-        if not stale:
+        probe = []
+        if same_ino:
+            cursor = self._inplace_cursor.get(folder, 0) % len(same_ino)
+            batch = min(INPLACE_CHECK_MAX, len(same_ino))
+            probe = [same_ino[(cursor + offset) % len(same_ino)] for offset in range(batch)]
+            self._inplace_cursor[folder] = (cursor + batch) % len(same_ino)
+        if not stale and not probe:
             return
         self.lock.release()
         try:
+            for key, entry, kept_stamp in probe:
+                disk_stamp = _stamp_retry_enoent(key)
+                if disk_stamp is not None and disk_stamp != kept_stamp:
+                    stale.append((key, entry))
             found = []
-            for key, entry, stamp in stale[:RELOAD_MOST]:
+            for key, entry in stale[:RELOAD_MOST]:
                 try:
-                    found.append((key, entry, stamp, _read(key)))
+                    data, disk_stamp = _read_with_stamp(key, retry_enoent=True)
+                    found.append((key, entry, disk_stamp, data))
                 except OSError:
                     continue
         finally:
@@ -548,17 +641,147 @@ def _listing(folder):
     return None if cache is None else cache.listing(folder, _keeping())
 
 
-def names(folder, suffix=".json", *, dots=True) -> list:
+def dir_entries(folder, suffix: str = ".json", dots: bool = False) -> list[tuple[str, int, bool, bool]]:
+    """Sorted ``(name, inode, is_symlink, is_dir)`` entries of ``folder`` ending with ``suffix``.
+
+    Inside ``reading()`` reads from the live listing cache; outside it validates ``folder``'s own
+    ``(ino, mtime_ns, size)`` with a settle window and short periodic recheck so cross-process writes
+    are visible immediately while unchanged hot directories avoid repeated full ``scandir`` calls."""
+    found = _listing(folder)
+    if found is not None:
+        return [
+            (name, row[0][0] if row[0] is not None else 0, bool(row[1]), bool(row[2]))
+            for name, row in sorted(found.items())
+            if name.endswith(suffix) and (dots or not name.startswith("."))
+        ]
+    key = str(folder)
+    dir_stamp = _stamp_of(key)
+    if dir_stamp is None:
+        with _dir_lock:
+            _dir_cache.pop(key, None)
+        return []
+    now_mono = time.monotonic()
+    with _dir_lock:
+        kept = _dir_cache.get(key)
+        if kept is not None and kept[0] == dir_stamp and kept[3] and (now_mono - kept[2]) < DIR_RECHECK_SECONDS:
+            _dir_cache.move_to_end(key)
+            all_rows = kept[1]
+        else:
+            all_rows = None
+    if all_rows is None:
+        def scan():
+            rows = []
+            with os.scandir(key) as entries:
+                for entry in entries:
+                    try:
+                        ino = entry.inode()
+                    except OSError:
+                        ino = 0
+                    try:
+                        link, is_dir = entry.is_symlink(), entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        link = is_dir = False
+                    rows.append((entry.name, ino, link, is_dir))
+            rows.sort(key=lambda item: item[0])
+            return tuple(rows)
+        try:
+            with storage_watch.watched("列目录 " + storage_watch.named(folder)):
+                all_rows = retry_transient(scan)
+        except OSError:
+            return []
+        settled = (time.time() - dir_stamp[1] / 1e9) >= DIR_SETTLE_SECONDS
+        with _dir_lock:
+            _dir_cache[key] = (dir_stamp, all_rows, now_mono, settled)
+            _dir_cache.move_to_end(key)
+            while len(_dir_cache) > DIR_CACHE_MAX:
+                _dir_cache.popitem(last=False)
+    return [row for row in all_rows if row[0].endswith(suffix) and (dots or not row[0].startswith("."))]
+
+
+def _json_cache_put(key: str, stamp, size_bytes: int, value: dict) -> None:
+    global _json_bytes
+    with _json_lock:
+        old = _json_cache.pop(key, None)
+        if old is not None:
+            _json_bytes -= old[1]
+        if size_bytes <= MAX_BYTES:
+            _json_cache[key] = (stamp, size_bytes, value)
+            _json_bytes += size_bytes
+            while (len(_json_cache) > JSON_CACHE_MAX or _json_bytes > JSON_CACHE_BYTES) and _json_cache:
+                _, dropped = _json_cache.popitem(last=False)
+                _json_bytes -= dropped[1]
+
+
+def _json_cache_evict(key: str) -> None:
+    global _json_bytes
+    with _json_lock:
+        old = _json_cache.pop(key, None)
+        if old is not None:
+            _json_bytes -= old[1]
+
+
+def read_object_cached(path, copy_result: bool = True) -> dict:
+    """Read a JSON object with multi-process safe ``(ino, mtime_ns, size)`` validation and parsed-dict caching.
+
+    Returns ``{}`` when absent, unreadable, or not a JSON object. Callers that never mutate the returned dict
+    may pass ``copy_result=False`` to avoid both re-parsing and deep-copying."""
+    key = str(path)
+    cache = active()
+    if cache is not None and not _skipped(path):
+        try:
+            raw, stamp = cache.read_bytes_and_stamp(path, _keeping())
+        except OSError:
+            _json_cache_evict(key)
+            return {}
+        if stamp is not None:
+            with _json_lock:
+                kept = _json_cache.get(key)
+                if kept is not None and kept[0] == stamp:
+                    _json_cache.move_to_end(key)
+                    return copy.deepcopy(kept[2]) if copy_result else kept[2]
+        try:
+            parsed = json.loads(raw)
+        except ValueError:
+            _json_cache_evict(key)
+            return {}
+        if not isinstance(parsed, dict):
+            _json_cache_evict(key)
+            return {}
+        if stamp is not None:
+            _json_cache_put(key, stamp, len(raw), parsed)
+        return copy.deepcopy(parsed) if copy_result else parsed
+
+    with _json_lock:
+        kept = _json_cache.get(key)
+        seen_before = kept is not None
+    stamp = _stamp_retry_enoent(key) if seen_before else _stamp_of(key)
+    if stamp is None:
+        if seen_before:
+            _json_cache_evict(key)
+        return {}
+    if kept is not None and kept[0] == stamp:
+        with _json_lock:
+            cur = _json_cache.get(key)
+            if cur is not None and cur[0] == stamp:
+                _json_cache.move_to_end(key)
+                return copy.deepcopy(cur[2]) if copy_result else cur[2]
+    try:
+        raw, disk_stamp = _read_with_stamp(key, retry_enoent=True)
+        parsed = json.loads(raw)
+    except (OSError, ValueError):
+        _json_cache_evict(key)
+        return {}
+    if not isinstance(parsed, dict):
+        _json_cache_evict(key)
+        return {}
+    _json_cache_put(key, disk_stamp, len(raw), parsed)
+    return copy.deepcopy(parsed) if copy_result else parsed
+
+
+def names(folder, suffix=".json", dots=True) -> list:
     """The sorted names of the folder's entries ending in ``suffix`` ([] without it); ``dots``: with those starting with a dot, as
     Path.glob('*.json') gives them."""
-    found = _listing(folder)
-    if found is None:
-        try:
-            with storage_watch.watched("列目录 " + storage_watch.named(folder)), os.scandir(folder) as entries:
-                found = {entry.name: None for entry in entries}
-        except OSError:
-            found = {}
-    return sorted(name for name in found if name.endswith(suffix) and (dots or not name.startswith(".")))
+    return [row[0] for row in dir_entries(folder, suffix, dots=dots)]
 
 
 def paths(folder, pattern="*.json") -> list:
@@ -570,27 +793,10 @@ def paths(folder, pattern="*.json") -> list:
     return [Path(folder) / name for name in names(folder, pattern[1:])]
 
 
-def stamps(folder, suffix=".json", *, dots=False) -> dict:
-    """{name: stamp} of the folder's files ending in ``suffix`` (none starting with a dot unless ``dots``), {} without the folder:
-    to tell a file that changed (a writer renames a new one in). Outside ``reading()`` (inode, mtime_ns, size) from one listing and
-    a stat a file; inside it (inode, 0, 0) from the kept listing (``_list``). Compare one with one of the same kind only."""
-    found = _listing(folder)
-    if found is not None:
-        found = {name: row[0] for name, row in found.items()}
-    else:
-        found = {}
-        try:
-            with storage_watch.watched("列目录 " + storage_watch.named(folder)), os.scandir(folder) as entries:
-                for entry in entries:
-                    try:
-                        stat = entry.stat()
-                    except OSError:
-                        continue
-                    found[entry.name] = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
-        except OSError:
-            return {}
-    return {name: stamp for name, stamp in sorted(found.items())
-            if stamp is not None and name.endswith(suffix) and (dots or not name.startswith("."))}
+def stamps(folder, suffix=".json", dots=False) -> dict:
+    """{name: (inode, 0, 0)} of the folder's files ending in ``suffix`` (none starting with a dot unless ``dots``),
+    {} without the folder, backed by the multi-process safe directory listing cache."""
+    return {name: (ino, 0, 0) for name, ino, _, _ in dir_entries(folder, suffix, dots=dots) if ino}
 
 
 def is_symlink(path) -> bool:
@@ -603,7 +809,12 @@ def is_symlink(path) -> bool:
 
 
 def wrote(path, data) -> None:
-    """core/state.py atomic_write_bytes' hook: this process wrote ``path`` whole. Nothing when not enabled; never raises."""
+    """core/state.py atomic_write_bytes' hook: this process wrote ``path`` whole. Invalidates local stat/dir caches
+    unconditionally and updates the live cache when enabled; never raises."""
+    key = str(path)
+    _json_cache_evict(key)
+    with _dir_lock:
+        _dir_cache.pop(os.path.dirname(key), None)
     cache = _cache
     if cache is None:
         return
@@ -613,18 +824,34 @@ def wrote(path, data) -> None:
         now = cache.clock()
         if now - cache._wrote_error_logged_at >= ERROR_LOG_INTERVAL:
             cache._wrote_error_logged_at = now
-            LOG.warning("file cache wrote hook failed for %s: %s: %s", os.path.basename(str(path)),
+            LOG.warning("file cache wrote hook failed for %s: %s: %s", os.path.basename(key),
                         type(exc).__name__, _short_err(exc))
 
 
 def drop(path) -> None:
     """Forget ``path``'s cached copy so the next read goes straight to disk."""
+    key = str(path)
+    _json_cache_evict(key)
+    with _dir_lock:
+        _dir_cache.pop(os.path.dirname(key), None)
     cache = _cache
     if cache is not None:
         cache.drop(path)
 
 
+def drop_dir(folder) -> None:
+    """Forget a folder's cached directory listing."""
+    with _dir_lock:
+        _dir_cache.pop(str(folder), None)
+
+
 def reset():
-    """Tests: no copy, no scope."""
+    """Tests: no copy, no scope, empty stat/dir caches."""
+    global _json_bytes
     disable()
     _scope.on = None
+    with _dir_lock:
+        _dir_cache.clear()
+    with _json_lock:
+        _json_cache.clear()
+        _json_bytes = 0

@@ -88,14 +88,14 @@ def _parsed(state_dir) -> list[tuple[str, dict]]:
     """(token, record) of every file in the folder, in sorted name order; the kept record itself, not a copy."""
     where = folder(state_dir)
     key = str(where)
-    found = file_cache.stamps(where, dots=True)
+    entries = file_cache.dir_entries(where, ".json", dots=True)
     with _PARSED_LOCK:
         kept = _PARSED.get(key) or {}
     fresh = {}
-    for name, stamp in found.items():
+    for name, ino, _, _ in entries:
         row = kept.get(name)
-        if row is None or row[0] != stamp:
-            row = (stamp, read_object(where / name))
+        if row is None or row[0] != ino or ino == 0:
+            row = (ino, read_object(where / name))
         fresh[name] = row
     with _PARSED_LOCK:
         _PARSED[key] = fresh
@@ -112,7 +112,7 @@ def records(state_dir) -> list[tuple[str, dict]]:
 
 def by_token(state_dir, token) -> dict:
     """The record of the request ``token``; {} when there is none."""
-    return read_object(folder(state_dir) / (str(token) + ".json"))
+    return file_cache.read_object_cached(folder(state_dir) / (str(token) + ".json"), copy_result=True)
 
 
 def by_job(state_dir, job_key) -> list[tuple[str, dict]]:

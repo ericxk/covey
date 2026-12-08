@@ -42,14 +42,14 @@ from covey.app.butler import butler_asks
 from covey.app.project import project_approvals, project_context
 from covey.app.prompts import HANDOFF_EXAMPLE, HANDOFF_FOUR, HANDOFF_PLAIN, project_memory_lines
 from covey.app.project.triage_view import pack_block
-from covey.core import board_read, butler, collab, deliveries, devices, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
+from covey.core import board_read, butler, collab, deliveries, devices, file_cache, project_actions, project_checklist, project_library, project_memory, projects, revisits, topic_first, triage
 from covey.core import memory as core_memory
 from covey.core import role_rules, turn_source
 from covey.core.checkpoint import (ASK_SHORT, checked, checkpoint_delivery, delivery_commits, read_checkpoint, short_commit,
                                    turn_summary)
 from covey.core.harness import CONSULT, LEAD, PROXY, READ, TOOL_LIMIT
 from covey.core import limits
-from covey.core.jobs import job_key, job_path, owner_stopped, read_job_record, topic_job_records, upsert_job_record
+from covey.core.jobs import job_file, job_key, owner_stopped, read_job_record, topic_job_records, upsert_job_record
 from covey.core.locks import resource_lock
 from covey.core.state import epoch_seconds, read_for_write, read_object, write_json
 from covey.core.statuses import ENDED, RUNNING, retry_pending
@@ -413,7 +413,7 @@ def took_it(state_dir, taken_by, key) -> bool:
     that did not end well and the owner did not stop (``gives_back``: the receipts it was given may never have been read)."""
     if not taken_by or taken_by == key:
         return True
-    return gives_back(read_job_record(job_path(state_dir, taken_by)) or {})
+    return gives_back(read_job_record(job_file(state_dir, taken_by)) or {})
 
 
 class Taken(list):
@@ -434,23 +434,30 @@ def chosen(items, limit) -> Taken:
     return found
 
 
+def _inbox_records(state_dir, project_id) -> list[tuple[Path, dict]]:
+    """``(path, cached_record)`` for every receipt JSON in the project's inbox, backed by stat-validated caches."""
+    folder = inbox_dir(state_dir, project_id)
+    out = []
+    for name, _, _, _ in file_cache.dir_entries(folder, ".json", dots=False):
+        path = folder / name
+        item = file_cache.read_object_cached(path, copy_result=False)
+        if item:
+            out.append((path, item))
+    return out
+
+
 def _waiting(state_dir, project_id, key) -> list:
     """(path, receipt) of each receipt the lead's turn ``key`` has to read (``took_it``), oldest first; read only."""
-    try:
-        paths = sorted(inbox_dir(state_dir, project_id).glob("*.json"))
-    except OSError:
-        return []
     takers = {}  # A turn's record is read once.
     found = []
-    for path in paths:
-        item = read_object(path)
+    for path, item in _inbox_records(state_dir, project_id):
         taker = item.get("taken_by")
         if taker not in takers:
             takers[taker] = took_it(state_dir, taker, key)
         if item.get(RECEIPT_DONE) and (not key or taker != key):
             continue  # Settled by the Bridge (``settle_receipt``): no turn's to read, nor counted as left.
         if item.get("id") and takers[taker]:
-            found.append((path, item))
+            found.append((path, dict(item)))
     found.sort(key=lambda pair: receipt_order(pair[1]))
     return found
 
@@ -481,11 +488,9 @@ def take_receipts(state_dir, project_id, key, limit=INBOX_ROWS) -> Taken:
 
 def taken_receipts(state_dir, project_id, key) -> list:
     """The receipts the lead's turn ``key`` took (``take_receipts``), oldest first; reads only."""
-    try:
-        paths = sorted(inbox_dir(state_dir, project_id).glob("*.json"))
-    except OSError:
+    if not key:
         return []
-    rows = [item for item in (read_object(path) for path in paths) if key and item.get("taken_by") == key]
+    rows = [dict(item) for _, item in _inbox_records(state_dir, project_id) if item.get("taken_by") == key]
     rows.sort(key=receipt_order)
     return rows
 
@@ -493,11 +498,7 @@ def taken_receipts(state_dir, project_id, key) -> list:
 def inbox_items(state_dir, project_id) -> list:
     """Every receipt of the project's inbox, read or not, oldest first: the 协作 gaps are read from them
     (core/project_checklist.py gaps). Reads only."""
-    try:
-        paths = sorted(inbox_dir(state_dir, project_id).glob("*.json"))
-    except OSError:
-        return []
-    rows = [item for item in (read_object(path) for path in paths) if item.get("id")]
+    rows = [dict(item) for _, item in _inbox_records(state_dir, project_id) if item.get("id")]
     rows.sort(key=receipt_order)
     return rows
 
@@ -1714,7 +1715,7 @@ def pack_settle(ctx, job, log=None) -> None:
 def outcome_line(state_dir, key) -> str:
     """The lead's turn ``key`` in a line when it opened or handed on to no thread (app/butler/butler_reply.py outcome_words says
     those): the note it recorded or the project it finished; '' with neither."""
-    job = read_job_record(job_path(state_dir, key)) or {}
+    job = read_job_record(job_file(state_dir, key)) or {}
     found = projects.topic_project(state_dir, str(job.get("topic_id") or ""))
     record = projects.read_record(state_dir, found.id) if found is not None else {}
     if record.get("state") == projects.DONE and record.get("state_job") == key:

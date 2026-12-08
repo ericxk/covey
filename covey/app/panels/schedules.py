@@ -48,6 +48,7 @@ from covey.core.history_storage import append_history
 from covey.core.jobs import find_job_record, select_job_records
 from covey.core.loops import every
 from covey.core.statuses import NOT_ENDED
+from covey.core.store import one_scan
 from covey.core.text import cut
 from covey.core.topics import label_title, remember_topic_message
 
@@ -192,7 +193,7 @@ def pinned(state, record) -> str:
     return (label + (f"「{title}」" if title else "")).strip()
 
 
-def item(state, record, now) -> dict:
+def item(state, record, now, runs_limit=RUNS_SHOWN) -> dict:
     """One schedule as the page reads it (docs/web.md 周期任务, data contract v48). ``target`` is the butler's always: a
     page before T991's second round draws it."""
     rule = record.get("rule") or {}
@@ -205,7 +206,7 @@ def item(state, record, now) -> dict:
             **({"check": check_view(record["check"])} if isinstance(record.get("check"), dict) else {}),
             "updated_at": record.get("updated_at"), "created_by": str(record.get("created_by") or ""),
             "runs": [run_view(state, entry, now, latest=index == 0)
-                     for index, entry in enumerate((record.get("runs") or [])[:RUNS_SHOWN])]}
+                     for index, entry in enumerate((record.get("runs") or [])[:runs_limit])]}
 
 
 def check_view(check) -> dict:
@@ -223,9 +224,10 @@ def view(state, chat, now) -> dict:
     """The page's ``schedules`` item: {on, limits, items}; {on: false} with the switch or the butler off."""
     if not records.enabled() or not butler.enabled():
         return {"on": False}
-    return {"on": True, "limits": {"title": records.TITLE_CHARS, "prompt": records.PROMPT_CHARS, "count": records.COUNT,
-                                   "hours_max": records.HOURS_MAX, "check": checks.enabled()},
-            "items": [item(state, record, now) for record in records.records(state, chat)]}
+    with one_scan():
+        return {"on": True, "limits": {"title": records.TITLE_CHARS, "prompt": records.PROMPT_CHARS, "count": records.COUNT,
+                                       "hours_max": records.HOURS_MAX, "check": checks.enabled()},
+                "items": [item(state, record, now) for record in records.records(state, chat)]}
 
 
 # -- set, changed, removed ------------------------------------------------------------------------------------------------
@@ -643,27 +645,28 @@ def schedules_list(env, request):
     if not records.enabled():
         return reply(False, "周期任务没开（COVEY_SCHEDULES=0）。")
     now, state = time.time(), Path(env.state_dir)
-    found = records.records(state, chat)
-    if not found:
-        return reply(True, "还没有周期任务。", total=0)
-    lines = []
-    for record in found:
-        shown = item(state, record, now)
-        when = (f"下一次 {word_at(shown['next_at'], now)}" if shown["enabled"]
-                else "停着" + (f"（{shown['paused_why']}）" if shown["paused_why"] else ""))
-        last = shown["runs"][0] if shown["runs"] else None
-        said = f" · 上一次 {word_at(last['at'], now)} {RUN_WORDS.get(last['state'], last['state'])}" \
-               + (f"：{last['why']}" if last and last["why"] else "") if last else ""
-        hint = pinned(state, record)
-        check = shown.get("check") or {}
-        if check and shown["enabled"]:
-            last = check.get("last") or {}
-            when = ("还没查过" if not last else f"最近一次 {word_at(last['at'], now)}："
-                    + {checks.MET: "满足了", checks.ERROR: "出错"}.get(last.get("found"), "还没满足") + f"（{cut(last.get('said'), 60)}）")
-        lines.append(f"{record['id']} · {shown['title']} · {shown['rule_text']} · {when}{said}"
-                     + (f"\n  检查命令：{check['run_text']}（{'结果变了' if check.get('when') == checks.CHANGED else '退出码 0'}算满足）"
-                        if check else "")
-                     + (f"\n  原来指定过交给 {hint}" if hint else "") + f"\n  要做的事：{cut(shown['prompt'], 160)}")
+    with one_scan():
+        found = records.records(state, chat)
+        if not found:
+            return reply(True, "还没有周期任务。", total=0)
+        lines = []
+        for record in found:
+            shown = item(state, record, now, runs_limit=1)
+            when = (f"下一次 {word_at(shown['next_at'], now)}" if shown["enabled"]
+                    else "停着" + (f"（{shown['paused_why']}）" if shown["paused_why"] else ""))
+            last = shown["runs"][0] if shown["runs"] else None
+            said = f" · 上一次 {word_at(last['at'], now)} {RUN_WORDS.get(last['state'], last['state'])}" \
+                   + (f"：{last['why']}" if last and last["why"] else "") if last else ""
+            hint = pinned(state, record)
+            check = shown.get("check") or {}
+            if check and shown["enabled"]:
+                last = check.get("last") or {}
+                when = ("还没查过" if not last else f"最近一次 {word_at(last['at'], now)}："
+                        + {checks.MET: "满足了", checks.ERROR: "出错"}.get(last.get("found"), "还没满足") + f"（{cut(last.get('said'), 60)}）")
+            lines.append(f"{record['id']} · {shown['title']} · {shown['rule_text']} · {when}{said}"
+                         + (f"\n  检查命令：{check['run_text']}（{'结果变了' if check.get('when') == checks.CHANGED else '退出码 0'}算满足）"
+                            if check else "")
+                         + (f"\n  原来指定过交给 {hint}" if hint else "") + f"\n  要做的事：{cut(shown['prompt'], 160)}")
     return reply(True, "\n".join(lines), total=len(found))
 
 

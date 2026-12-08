@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import collections
 import errno
 import gzip
 import hashlib
@@ -10,10 +11,11 @@ import logging
 import os
 import re
 import stat
+import threading
 import zlib
 from pathlib import Path
 
-from covey.core import ask_kinds, storage_watch
+from covey.core import ask_kinds, file_cache, storage_watch
 from covey.core.statuses import NOT_ENDED
 from covey.core.paths import expand_user
 from covey.core.state import read_object, utc_now_iso, write_private_text
@@ -21,12 +23,63 @@ from covey.core.turn_words import UNSET_PHASES
 
 LOG = logging.getLogger(__name__)
 MAX_CHECKPOINT_BYTES = 1 << 20  # 1 MiB cap: stops oversized files or gzip bombs from stalling Bridge threads.
+BAD_CHECKPOINT_LIMIT = 4096  # Max refused/corrupt checkpoint entries remembered to prevent per-poll re-reads.
 _OPEN_FLAGS = (
     os.O_RDONLY
     | getattr(os, "O_NOFOLLOW", 0)
     | getattr(os, "O_NONBLOCK", 0)
     | getattr(os, "O_CLOEXEC", 0)
 )
+_SKIP: collections.OrderedDict = collections.OrderedDict()  # str(path) -> ((mode, ino, mtime_ns, size), scope)
+_SKIP_LOCK = threading.Lock()
+
+
+def _skip_hit(target: Path, scopes: tuple[str, ...]) -> bool:
+    """Whether ``target`` was already refused for the same ``(mode, ino, mtime_ns, size)``; clears on change/delete."""
+    key = str(target)
+    with _SKIP_LOCK:
+        entry = _SKIP.get(key)
+    if entry is None or entry[1] not in scopes:
+        return False
+    try:
+        info = os.lstat(target)
+    except FileNotFoundError:
+        with _SKIP_LOCK:
+            _SKIP.pop(key, None)
+        return False
+    except OSError:
+        return False
+    stamp = (info.st_mode, info.st_ino, info.st_mtime_ns, info.st_size)
+    if stamp == entry[0]:
+        with _SKIP_LOCK:
+            if key in _SKIP:
+                _SKIP.move_to_end(key)
+        return True
+    with _SKIP_LOCK:
+        _SKIP.pop(key, None)
+    return False
+
+
+def _remember_bad(target: Path, info, scope: str) -> None:
+    """Remember a refused/corrupt checkpoint by its lstat metadata so unchanged polls skip silently."""
+    if info is None:
+        try:
+            info = os.lstat(target)
+        except OSError:
+            return
+    stamp = (info.st_mode, info.st_ino, info.st_mtime_ns, info.st_size)
+    key = str(target)
+    with _SKIP_LOCK:
+        _SKIP[key] = (stamp, scope)
+        _SKIP.move_to_end(key)
+        while len(_SKIP) > BAD_CHECKPOINT_LIMIT:
+            _SKIP.popitem(last=False)
+
+
+def reset_skip_cache() -> None:
+    """Clear the refused-checkpoint skip table."""
+    with _SKIP_LOCK:
+        _SKIP.clear()
 
 UPLOADS = "artifact-drive"  # <state>/artifact-drive/: each job's ledger of its artifacts' upload to the cloud space (app/artifacts.py).
 
@@ -59,17 +112,21 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
 
     Opens with ``O_NOFOLLOW | O_NONBLOCK``, verifies ``S_ISREG`` on the opened descriptor, and enforces
     ``MAX_CHECKPOINT_BYTES`` (including decompressed ``.gz`` archives). Returns ``None`` silently when absent;
-    logs a warning and returns ``None`` on symlink, special file, oversized file, or I/O error.
+    logs a warning once and records a skip entry by file metadata on symlink, special file, oversized file, or
+    corrupt archive so unchanged historical files are not re-read on every poll.
     """
     target = Path(path)
+    if _skip_hit(target, ("bytes",)):
+        return None
     with storage_watch.watched("读文件 " + storage_watch.named(target)):
         try:
-            fd = os.open(target, _OPEN_FLAGS)
+            fd = file_cache.retry_transient(lambda: os.open(target, _OPEN_FLAGS))
         except FileNotFoundError:
             return None
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 LOG.warning("checkpoint refused (symlink): %s", target.name)
+                _remember_bad(target, None, "bytes")
             else:
                 LOG.warning("checkpoint open failed (%s): %s", type(exc).__name__, target.name)
             return None
@@ -77,11 +134,13 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
             info = os.fstat(fd)
             if not stat.S_ISREG(info.st_mode):
                 LOG.warning("checkpoint refused (not regular file): %s", target.name)
+                _remember_bad(target, info, "bytes")
                 os.close(fd)
                 return None
             if info.st_size > MAX_CHECKPOINT_BYTES:
                 LOG.warning("checkpoint refused (too large: %d > %d bytes): %s",
                             info.st_size, MAX_CHECKPOINT_BYTES, target.name)
+                _remember_bad(target, info, "bytes")
                 os.close(fd)
                 return None
         except OSError as exc:
@@ -98,11 +157,16 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
                         raw = stream.read(MAX_CHECKPOINT_BYTES + 1)
                 else:
                     raw = handle.read(MAX_CHECKPOINT_BYTES + 1)
-        except (OSError, EOFError, zlib.error) as exc:
+        except (gzip.BadGzipFile, EOFError, zlib.error) as exc:
+            LOG.warning("checkpoint read failed (%s): %s", type(exc).__name__, target.name)
+            _remember_bad(target, info, "bytes")
+            return None
+        except OSError as exc:
             LOG.warning("checkpoint read failed (%s): %s", type(exc).__name__, target.name)
             return None
     if len(raw) > MAX_CHECKPOINT_BYTES:
         LOG.warning("checkpoint refused (too large > %d bytes): %s", MAX_CHECKPOINT_BYTES, target.name)
+        _remember_bad(target, info, "bytes")
         return None
     return raw
 
@@ -110,6 +174,8 @@ def read_checkpoint_bytes(path: Path) -> bytes | None:
 def read_checkpoint(path: Path) -> dict:
     """Read a checkpoint JSON object safely, returning ``{}`` when absent or invalid."""
     target = Path(path)
+    if _skip_hit(target, ("bytes", "json")):
+        return {}
     raw = read_checkpoint_bytes(target)
     if raw is None:
         return {}
@@ -117,9 +183,11 @@ def read_checkpoint(path: Path) -> dict:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError) as exc:
         LOG.warning("checkpoint parse failed (%s): %s", type(exc).__name__, target.name)
+        _remember_bad(target, None, "json")
         return {}
     if not isinstance(data, dict):
         LOG.warning("checkpoint refused (not json object): %s", target.name)
+        _remember_bad(target, None, "json")
         return {}
     return data
 
@@ -164,6 +232,8 @@ def release_user_wait(path: Path, *, drop_questions: bool = False) -> None:
     if drop_questions:
         data.pop("questions", None)
     write_private_text(path, json.dumps(data, ensure_ascii=False))
+    with _SKIP_LOCK:
+        _SKIP.pop(str(Path(path)), None)
 
 
 # A topic's reply that left a choice to the owner in its words while its checkpoint asked nothing (core/turn_words.py
@@ -179,6 +249,8 @@ def ask_from_reply(path: Path, words: str) -> dict:
     data.update(requires_user=True, question=words, questions=[
         {"id": FREE_QUESTION_ID, "header": REPLY_ASK_HEADER, "question": words, "context": REPLY_ASK_CONTEXT}])
     write_private_text(path, json.dumps(data, ensure_ascii=False))
+    with _SKIP_LOCK:
+        _SKIP.pop(str(Path(path)), None)
     return data
 
 

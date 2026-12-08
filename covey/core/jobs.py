@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from covey.core import look
+from covey.core import file_cache, look
 from covey.core.state import ensure_private_dir, utc_now_iso, write_private_text
 from covey.core.locks import resource_lock
 from covey.core.metrics import durations
@@ -432,8 +432,16 @@ def checkpoint_file(state_dir, key: str) -> Path:
 def read_job_record(path: Path, archived: bool = True) -> dict[str, Any] | None:
     """The record in ``path``, None when it is not there or not a JSON object. A jobs/ record that is not there is looked for
     in the archive (core/job_archive.py, 按月归档) unless ``archived`` is False: a writer's read, which puts it back first."""
+    if archived:
+        cached = file_cache.read_object_cached(path, copy_result=True)
+        if cached:
+            return cached
+        if file_cache.stamp(path) is None:
+            from covey.core import job_archive
+            return job_archive.read_archived(path)
     try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
+        text = file_cache.retry_transient(lambda: path.read_text(encoding="utf-8"))
+        payload = json.loads(text)
     except FileNotFoundError:
         if not archived:
             return None
@@ -722,13 +730,14 @@ def find_job_record(state_dir: Path, ref: str) -> dict[str, Any] | None:
     if not ref:
         return None
     normalized = ref[1:] if ref.startswith("#") else ref
-    direct = read_job_record(job_path(state_dir, normalized))
+    direct = read_job_record(job_file(state_dir, normalized))
     if direct and normalized in {str(direct.get("key", "")), str(direct.get("message_id", "")), str(direct.get("job_id", ""))}:
         return direct
     if normalized.isdigit():
-        records = directory_store(jobs_dir(state_dir)).query(job_id=int(normalized))
+        store = directory_store(records_dir(state_dir))
+        records = store.query(job_id=int(normalized))
         if not records:
-            records = directory_store(jobs_dir(state_dir)).query(job_id=normalized)
+            records = store.query(job_id=normalized)
         if records:
             return records[0][1]
         from covey.core import job_archive

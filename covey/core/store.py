@@ -11,12 +11,14 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 
-from covey.core import storage_watch, timing
+from covey.core import file_cache, storage_watch, timing
 from covey.core.locks import resource_lock
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS
 from covey.core.state import atomic_write_bytes
 
 FRESH_SECONDS = 1.0  # A scan older than this is redone whatever the directory says.
+SETTLE_SECONDS = 2.0  # Non-journaled directory mtime younger than this may still absorb same-tick renames.
+UNCHANGED_RESCAN_SECONDS = 15.0  # Periodic recheck interval for settled unchanged non-journaled directories.
 # A scan reads this many files at a time. On NAS, 927 job records read one by one took 2.0-2.3 s for a
 # new process (a task runner's first query) and 0.65 s eight at a time; their stats 0.2 s and 0.03 s (S35).
 SCAN_THREADS = 8
@@ -175,6 +177,7 @@ class JsonDirectoryStore:
         self.known = False  # A catch-up has ended: a query can answer from it while another one is under way.
         self.marks = itertools.count(1)  # Taken around each read and at each write: their order across threads.
         self.signature = None
+        self.settled = False
         self.checked_at = 0.0
         self.cache = ({}, {})  # (fingerprints, records), replaced whole under ``lock``: _read takes it without.
         self.fields = {}  # name -> its INDEXED fields, for every record known.
@@ -269,6 +272,15 @@ class JsonDirectoryStore:
         self._look(time.monotonic())
         with self._held():
             return len(self._selected(filters))
+
+    def field_values(self, field, **filters) -> set:
+        """Distinct values of indexed/carried ``field`` among records matching ``filters``, without copying records."""
+        self._look(time.monotonic())
+        with self._held():
+            return {
+                val for name in self._selected(filters)
+                if (val := self.fields.get(name, {}).get(field)) is not None
+            }
 
     def _take(self, lock, within=None):
         """``lock`` acquired: waited for as long as it takes, or (inside ``bounded``) at most that long: Busy then.
@@ -430,12 +442,16 @@ class JsonDirectoryStore:
             self._seed(now)
         try:
             with storage_watch.watched("查目录 " + self.directory.name):
-                stat = self.directory.stat()
+                stat = file_cache.retry_transient(self.directory.stat)
             signature = (stat.st_ino, stat.st_mtime_ns)
         except FileNotFoundError:
             signature = None
         with self._held():
             if signature == self.signature and now - self.checked_at <= FRESH_SECONDS:
+                return
+            if (not self.journaled and signature is not None and signature == self.signature
+                    and self.settled and self.written == {} and now - self.listed_at < UNCHANGED_RESCAN_SECONDS):
+                self.checked_at = now
                 return
             self.checked_at = now
             before, journal, listed_at = self.signature, self.journal, self.listed_at
@@ -474,6 +490,7 @@ class JsonDirectoryStore:
 
         def listed():
             self.listed_at, self.journal = now, position
+            self.settled = signature is not None and (time.time() - signature[1] / 1e9) >= SETTLE_SECONDS
             if self.written is None and self.blind < first:  # Every write it could not name was before the listing.
                 self.written = {}
             if self.flying == 1:  # No other read under way: no read older than a gone file's is left to drop.
@@ -532,9 +549,12 @@ class JsonDirectoryStore:
 
     def _list(self):
         """Name -> inode number of each record file (_record_name), without a stat per file."""
-        try:
-            with storage_watch.watched("列目录 " + self.directory.name), os.scandir(self.directory) as entries:
+        def scan():
+            with os.scandir(self.directory) as entries:
                 return {e.name: e.inode() for e in entries if _record_name(e.name)}
+        try:
+            with storage_watch.watched("列目录 " + self.directory.name):
+                return file_cache.retry_transient(scan)
         except OSError:
             return {}
 
@@ -560,16 +580,21 @@ class JsonDirectoryStore:
         path = self.directory / JOURNAL
         try:
             with storage_watch.watched(f"查文件 {self.directory.name}/{JOURNAL}"):
-                stat = os.stat(path)
+                stat = file_cache.retry_transient(lambda: os.stat(path))
             if stat.st_ino != inode or stat.st_size < offset:
                 return None
             data = b""
             if stat.st_size > offset:
-                with storage_watch.watched(f"读文件 {self.directory.name}/{JOURNAL}"), open(path, "rb") as handle:
-                    if os.fstat(handle.fileno()).st_ino != inode:  # Replaced since the stat.
-                        return None
-                    handle.seek(offset)
-                    data = handle.read(stat.st_size - offset)
+                def read_tail():
+                    with open(path, "rb") as handle:
+                        if os.fstat(handle.fileno()).st_ino != inode:  # Replaced since the stat.
+                            return None
+                        handle.seek(offset)
+                        return handle.read(stat.st_size - offset)
+                with storage_watch.watched(f"读文件 {self.directory.name}/{JOURNAL}"):
+                    data = file_cache.retry_transient(read_tail)
+                if data is None:
+                    return None
         except OSError:
             return None
         end = data.rfind(b"\n") + 1  # A line still being appended is read next time, whole.
@@ -626,8 +651,17 @@ class JsonDirectoryStore:
 
     def _sample(self, path, again):
         first = next(self.marks)
-        if again and not (path.suffix == '.json' and self._there(path)):  # What the scan's glob would find.
-            return path.name, first, next(self.marks), None, None, False
+        if again:
+            if path.suffix != '.json':
+                return path.name, first, next(self.marks), None, None, False
+            if not self._there(path):
+                # Guard against a brief ByteFuse rename window for a previously known record.
+                if path.name in self.records:
+                    time.sleep(file_cache.TRANSIENT_PAUSES[0])
+                    if self._there(path):
+                        name, fingerprint, record = self._read(path)
+                        return name, first, next(self.marks), fingerprint, record, True
+                return path.name, first, next(self.marks), None, None, False
         name, fingerprint, record = self._read(path)
         return name, first, next(self.marks), fingerprint, record, True
 
@@ -833,18 +867,20 @@ class JsonDirectoryStore:
     def _read(self, path):
         """(name, fingerprint, record) of one file; the record this store has when the file is unchanged,
         None when it cannot be read or is not an object. Reads only: the scans run it in parallel."""
+        fingerprints, records = self.cache  # One pair, as it runs without the lock.
+        known = path.name in records
         try:
             with storage_watch.watched("查文件 " + storage_watch.named(path)):
-                st = path.stat()
+                st = file_cache.retry_transient(path.stat, retry_enoent=known)
         except OSError:
             return path.name, None, None
         fingerprint = (st.st_ino, st.st_mtime_ns, st.st_size)
-        fingerprints, records = self.cache  # One pair, as it runs without the lock.
-        if fingerprints.get(path.name) == fingerprint and path.name in records:  # A failed read is tried again.
+        if fingerprints.get(path.name) == fingerprint and known:  # A failed read is tried again.
             return path.name, fingerprint, records[path.name]
         try:
             with storage_watch.watched("读记录 " + storage_watch.named(path)):
-                value = json.loads(path.read_text())
+                text = file_cache.retry_transient(path.read_text, retry_enoent=True)
+                value = json.loads(text)
         except (OSError, ValueError):
             return path.name, fingerprint, None
         return path.name, fingerprint, value if isinstance(value, dict) else None
@@ -921,7 +957,7 @@ def update_question(path, change, *, expected=None):
     from covey.core.state import write_private_text
     path = Path(path)
     with resource_lock('question', path):
-        before = json.loads(path.read_text())
+        before = json.loads(file_cache.retry_transient(path.read_text, retry_enoent=True))
         if expected is not None and before.get('status') not in expected:
             return None
         after = change(copy.deepcopy(before))
@@ -977,6 +1013,7 @@ def invalidate_directory(path, name=None):
     if store is not None:
         with store.lock:  # Held for no read of the disk: another thread's catch-up stuck on one does not hold this up.
             store.signature = object()
+            store.settled = False
             mark = next(store.marks)
             if name is None or store.written is None:
                 store.written, store.blind = None, mark

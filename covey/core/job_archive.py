@@ -25,6 +25,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 
+from covey.core import file_cache
 from covey.core.locks import resource_lock
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS
 
@@ -46,7 +47,7 @@ WAITING_QUESTIONS = OPEN_QUESTIONS | {"set_aside"}
 # The record fields the manifest keeps of each record, for a find by number or by topic without reading it (core/store.py).
 FIELDS = ("topic_id", "chat_id", "job_id", "status", "request_id", "updated_at", "retry_of")
 
-_cache: dict[str, tuple[float, dict]] = {}
+_cache: dict[str, tuple[float, object, dict, dict]] = {}  # key -> (checked_at, dir_stamp, {month: manifest_stamp}, index)
 _guard = threading.Lock()
 
 
@@ -73,26 +74,49 @@ def _trace_names(name):
     return (stem + ".jsonl", stem + ".jsonl.gz")
 
 
-def _months(state) -> list[str]:
+def _raw_stamp(path: Path):
+    """Unwatched (ino, mtime_ns, size) stat with transient ESTALE retry; None if absent."""
     try:
+        st = file_cache.retry_transient(lambda: os.stat(path))
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
+
+
+def _months(state) -> list[str]:
+    def scan():
         with os.scandir(folder(state)) as entries:
             return sorted(entry.name for entry in entries if MONTH.fullmatch(entry.name) and entry.is_dir())
+    try:
+        return file_cache.retry_transient(scan)
     except OSError:
         return []
 
 
 def _index(state, fresh=False) -> dict:
-    """name -> (month, fields) of every record the manifests say is archived, as of at most CACHE_SECONDS ago. One stat
-    when there is no archive at all."""
+    """name -> (month, fields) of every record the manifests say is archived, validated by archive directory and
+    manifest file stamps so unchanged manifests are never re-parsed after CACHE_SECONDS."""
     key, now = str(Path(state)), time.monotonic()
     with _guard:
         kept = _cache.get(key)
     if kept is not None and not fresh and now - kept[0] < CACHE_SECONDS:
-        return kept[1]
+        return kept[3]
+    root = folder(state)
+    dir_stamp = _raw_stamp(root)
+    if dir_stamp is None:
+        with _guard:
+            _cache[key] = (now, None, {}, {})
+        return {}
+    months = list(kept[2]) if (kept is not None and not fresh and kept[1] == dir_stamp) else _months(state)
+    manifest_stamps = {month: _raw_stamp(root / month / MANIFEST) for month in months}
+    if kept is not None and not fresh and kept[1] == dir_stamp and manifest_stamps == kept[2]:
+        with _guard:
+            _cache[key] = (now, dir_stamp, manifest_stamps, kept[3])
+        return kept[3]
     index = {}
-    for month in _months(state):
+    for month in months:
         try:
-            lines = (folder(state) / month / MANIFEST).read_text(encoding="utf-8").splitlines()
+            lines = file_cache.retry_transient(lambda m=month: (root / m / MANIFEST).read_text(encoding="utf-8")).splitlines()
         except OSError:
             continue
         for line in lines:
@@ -108,7 +132,7 @@ def _index(state, fresh=False) -> dict:
             elif row.get("op") == "out" and index.get(name, ("",))[0] == month:
                 index.pop(name)
     with _guard:
-        _cache[key] = (now, index)
+        _cache[key] = (now, dir_stamp, manifest_stamps, index)
     return index
 
 
@@ -135,8 +159,11 @@ def locate(state, name) -> Path | None:
 
 
 def _read(path) -> dict | None:
+    found = file_cache.read_object_cached(path, copy_result=True)
+    if found:
+        return found
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
+        value = json.loads(file_cache.retry_transient(lambda: Path(path).read_text(encoding="utf-8")))
     except (OSError, ValueError):
         return None
     return value if isinstance(value, dict) else None

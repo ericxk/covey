@@ -27,11 +27,11 @@ import secrets
 import time
 from pathlib import Path
 
-from covey.core import limits, revisit_checks as checks
+from covey.core import file_cache, limits, revisit_checks as checks
 from covey.core.locks import resource_lock
 from covey.core.process_env import env_flag
 from covey.core.quiet_hours import ZONE
-from covey.core.state import read_for_write, read_object, write_json
+from covey.core.state import read_for_write, write_json
 
 SWITCH = "COVEY_SCHEDULES"
 FOLDER = "schedules"
@@ -189,17 +189,14 @@ def new_id() -> str:
 def read(state_dir, schedule_id) -> dict:
     if not isinstance(schedule_id, str) or not ID.fullmatch(schedule_id):
         return {}
-    record = read_object(path(state_dir, schedule_id))
+    record = file_cache.read_object_cached(path(state_dir, schedule_id), copy_result=True)
     return record if record.get("id") == schedule_id else {}
 
 
 def records(state_dir, chat_id=None) -> list:
     """Every schedule (of ``chat_id`` when given): the ones on by their next time, then the ones off by when they were set."""
     folder = Path(state_dir) / FOLDER
-    try:
-        names = sorted(p.stem for p in folder.glob("*.json"))
-    except OSError:
-        return []
+    names = [name[:-5] for name, _, _, _ in file_cache.dir_entries(folder, ".json", dots=False)]
     found = [record for record in (read(state_dir, name) for name in names)
              if record and (chat_id is None or record.get("chat_id") == chat_id)]
     return sorted(found, key=lambda r: (not r.get("enabled"), float(r.get("next_at") or 0) if r.get("enabled") else 0,
@@ -209,10 +206,12 @@ def records(state_dir, chat_id=None) -> list:
 def stamps(state_dir) -> tuple:
     """What tells a change of any record: each file's name and mtime."""
     folder = Path(state_dir) / FOLDER
-    try:
-        return tuple(sorted((p.name, p.stat().st_mtime_ns) for p in folder.glob("*.json")))
-    except OSError:
-        return ()
+    rows = []
+    for name, _, _, _ in file_cache.dir_entries(folder, ".json", dots=False):
+        st = file_cache.stamp(folder / name)
+        if st is not None:
+            rows.append((name, st[1]))
+    return tuple(rows)
 
 
 def change(state_dir, schedule_id, edit):
@@ -228,6 +227,7 @@ def change(state_dir, schedule_id, edit):
                 target.unlink()
             except FileNotFoundError:
                 pass
+            file_cache.drop(target)
             return None
         target.parent.mkdir(parents=True, exist_ok=True)
         write_json(target, {"schema_version": 1, **new}, ensure_ascii=False)

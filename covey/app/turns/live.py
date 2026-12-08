@@ -295,9 +295,18 @@ class CheckpointWatch:
             if stamp == self.stamp:
                 return
             data = checkpoints.read_checkpoint_bytes(Path(self.path))
-            if data is None or not isinstance(json.loads(data), dict):
+            if data is None:
+                self.stamp = stamp
                 return
-        except (OSError, ValueError):
+            try:
+                parsed = json.loads(data)
+            except (UnicodeDecodeError, ValueError):
+                self.stamp = stamp
+                return
+            if not isinstance(parsed, dict):
+                self.stamp = stamp
+                return
+        except OSError:
             return
         self.stamp = stamp
         self.sender.checkpoint(self.key, self.path, stamp, data)

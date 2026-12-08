@@ -163,23 +163,26 @@ def read_record(state_dir, project_id) -> dict:
     """The record of ``project_id``; {} when there is none or it cannot be read (or the id is not one)."""
     if not valid_id(project_id):
         return {}
-    return read_object(record_path(state_dir, project_id))
+    return file_cache.read_object_cached(record_path(state_dir, project_id), copy_result=True)
+
+
+def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
+    """Every valid project record (of ``chat_id`` alone, when given), oldest first, backed by stat-validated caches."""
+    root = folder(state_dir)
+    found = []
+    for name, _, is_link, _ in file_cache.dir_entries(root, ".json", dots=False):
+        stem = name[:-5]
+        if is_link or not valid_id(stem):
+            continue
+        record = file_cache.read_object_cached(root / name, copy_result=copy_result)
+        if record.get("id") == stem and (chat_id is None or record.get("chat_id") == chat_id):
+            found.append(record)
+    return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 
 
 def records(state_dir, chat_id=None) -> list:
     """Every record (of ``chat_id`` alone, when given), the oldest first. One that cannot be read is left out."""
-    found = []
-    try:
-        paths = file_cache.paths(folder(state_dir))  # The web page's threads: the listing kept with the 本机实时通道 on.
-    except OSError:
-        return found
-    for path in paths:
-        if file_cache.is_symlink(path) or not valid_id(path.stem):
-            continue
-        record = read_object(path)
-        if record.get("id") == path.stem and (chat_id is None or record.get("chat_id") == chat_id):
-            found.append(record)
-    return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
+    return _records_iter(state_dir, chat_id=chat_id, copy_result=True)
 
 
 class Unreadable(cstate.Unreadable, KeyError):
@@ -392,7 +395,7 @@ def cells(state_dir, chat_id) -> dict:
     if not enabled() or not state_dir:
         return {}
     found = {}
-    for record in records(state_dir, chat_id):
+    for record in _records_iter(state_dir, chat_id, copy_result=False):
         if record.get("state") == CANCELLED or not valid_id(record.get("id")):
             continue
         lead = lead_topic_id(chat_id, record["id"])
@@ -477,7 +480,7 @@ def active_count(state_dir) -> int:
     it is written. 0 without COVEY_PROJECTS."""
     if not enabled() or not state_dir:
         return 0
-    return sum(1 for record in records(state_dir) if (record.get("state") or ACTIVE) == ACTIVE)
+    return sum(1 for record in _records_iter(state_dir, copy_result=False) if (record.get("state") or ACTIVE) == ACTIVE)
 
 
 # Continuing runs and their guards (phase 2's P2-6, app/project/project_loop.py): the switches, the owner's numbers, the id of a

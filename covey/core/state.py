@@ -192,15 +192,16 @@ def write_json(path: Path, value, **dumps) -> None:
 _RAISE = object()
 
 
-def read_json(path: Path, default=_RAISE):
+def read_json(path: Path, default=_RAISE, retry_enoent: bool = False):
     """``json.loads(path.read_text())``: its OSError and ValueError reach the caller unchanged, but for a missing
-    file when ``default`` is given, which is returned instead. The read is watched (core/storage_watch.py): a topic.json
+    file when ``default`` is given, which is returned instead. Retries briefly on transient ByteFuse ESTALE
+    (and ENOENT when ``retry_enoent`` is True). The read is watched (core/storage_watch.py): a topic.json
     or a config read that hangs on the network disk is logged with its stack."""
     try:
         if file_cache.active() is not None:  # The web page's and the boards' threads with the 本机实时通道 on: from memory.
             return json.loads(file_cache.read_bytes(path))
         with storage_watch.watched("读文件 " + storage_watch.named(path)):
-            text = path.read_text()
+            text = file_cache.retry_transient(path.read_text, retry_enoent=retry_enoent)
         return json.loads(text)
     except FileNotFoundError:
         if default is _RAISE:
