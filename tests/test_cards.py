@@ -391,7 +391,7 @@ NUMBERS = "".join(f"{i}\n" for i in range(1, 5001))  # #1150's answer: 23,893 ch
 
 
 
-INTERNAL = Failure("api_rejected", code="2200", detail="Something went wrong. Please contact technical support")
+REFUSED_REPLY = Failure("api_rejected", code="231003", detail="The message is not found, maybe not exist or deleted")
 
 
 class TaskHeadOnAPhoneTests(unittest.TestCase):
@@ -464,8 +464,8 @@ class TaskHeadOnAPhoneTests(unittest.TestCase):
 
 
 class TaskCardReplyFallbackTests(unittest.TestCase):
-    """#3560 (2026-11-10 13:46): Feishu refused its card's reply to the topic's root with 2200 ("Something went
-    wrong"; the root was not withdrawn and took a text reply a second later), and the task ran with no card."""
+    """When replying to the topic's root is refused outright (e.g. deleted target 231003), retry once and fall
+    back to top level; when Feishu returns an ambiguous internal error like 2200, never send under a new key."""
 
     def create(self, sends, reply_to="om_root"):
         calls = []
@@ -487,37 +487,43 @@ class TaskCardReplyFallbackTests(unittest.TestCase):
         return progress, job, calls, logs
 
     def test_a_reply_refused_outright_goes_once_more_then_to_the_chat(self):
-        progress, job, calls, logs = self.create([INTERNAL, INTERNAL, "om_top"])
+        progress, job, calls, logs = self.create([REFUSED_REPLY, REFUSED_REPLY, "om_top"])
         self.assertEqual(progress["message_id"], "om_top")
         self.assertEqual([target for _, target in calls], ["om_root", "om_root", ""])
         first = calls[0][0]
         self.assertEqual([key for key, _ in calls], [first, f"{first}-again", f"{first}-top"])
-        self.assertIn("2200", job.last_card_error)
+        self.assertIn("231003", job.last_card_error)
         self.assertTrue(job.last_card_error.endswith("改发到会话顶层成功"))
         self.assertTrue(any("task card sent after a refused reply" in line and "to=top" in line for line in logs))
 
     def test_the_second_reply_is_enough(self):
-        progress, job, calls, _ = self.create([INTERNAL, "om_again"])
+        progress, job, calls, _ = self.create([REFUSED_REPLY, "om_again"])
         self.assertEqual(progress["message_id"], "om_again")
         self.assertEqual(len(calls), 2)
         self.assertTrue(job.last_card_error.endswith("回复重发成功"))
 
     def test_a_reply_that_may_have_landed_is_sent_nowhere_else(self):
-        progress, job, calls, _ = self.create([Failure("timeout", retryable=True, ambiguous=True)])
-        self.assertIsNone(progress)
-        self.assertEqual(len(calls), 1)  # Rule 1: it may be in the thread already.
-        self.assertIn("timeout", job.last_card_error)
+        for ambiguous in (
+            Failure("timeout", retryable=True, ambiguous=True),
+            classify({"ok": False, "error": {"type": "api", "code": 2200, "message": "Something went wrong"}}),
+            Failure("api_rejected", code="2200", detail="Something went wrong"),
+        ):
+            with self.subTest(failure=ambiguous):
+                progress, job, calls, _ = self.create([ambiguous])
+                self.assertIsNone(progress)
+                self.assertEqual(len(calls), 1)  # Rule 1: it may be in the thread already.
+                self.assertTrue(job.last_card_error)
 
     def test_a_card_for_the_chat_itself_is_not_tried_again(self):
-        progress, _, calls, _ = self.create([INTERNAL], reply_to="")
+        progress, _, calls, _ = self.create([REFUSED_REPLY], reply_to="")
         self.assertIsNone(progress)
         self.assertEqual(len(calls), 1)
 
     def test_refused_everywhere_the_job_keeps_why(self):
-        progress, job, calls, _ = self.create([INTERNAL, INTERNAL, Failure("forbidden", code="230002")])
+        progress, job, calls, _ = self.create([REFUSED_REPLY, REFUSED_REPLY, Failure("forbidden", code="230002")])
         self.assertIsNone(progress)
         self.assertEqual(len(calls), 3)
-        self.assertIn("2200", job.last_card_error)
+        self.assertIn("231003", job.last_card_error)
         self.assertIn("230002", job.last_card_error)
         notice = task_card.card_failure_notice(job)
         self.assertIn("我会再补发任务卡", notice)

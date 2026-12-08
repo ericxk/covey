@@ -34,6 +34,9 @@ class OutcomeTest(unittest.TestCase):
             "no failure known": (False, None, UNCERTAIN),
             "timeout": (False, classify(exception=subprocess.TimeoutExpired("lark-cli", 30)), UNCERTAIN),
             "network": (False, classify({"error": {"type": "network"}}), UNCERTAIN),
+            "internal server error 2200": (
+                False, classify({"error": {"type": "api", "code": 2200, "message": "Something went wrong"}}), UNCERTAIN
+            ),
             "unconfirmed": (False, classify({"ok": False}), UNCERTAIN),
             "an earlier try still unknown": (False, Failure("reconciliation_required"), UNCERTAIN),
             "rate limited": (False, classify({"error": {"type": "rate_limit"}}), NOT_SENT),

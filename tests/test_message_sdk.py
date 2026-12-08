@@ -145,6 +145,8 @@ class MessageSdkTests(unittest.TestCase):
         cases = [  # (response, category, retryable, ambiguous)
             ((400, {"code": 230002, "msg": "Bot/User can NOT be out of the chat."}), "api_rejected", False, False),
             ((500, {"code": 1000, "msg": "internal"}), "api_rejected", False, False),  # The code, not the status.
+            ((500, {"code": 2200, "msg": "Something went wrong. Please contact technical support"}), "network", True, True),
+            ((200, {"code": 2200, "msg": "internal error"}), "network", True, True),
             ((404, b"404 page not found"), "api_rejected", False, False),
             ((502, b"<html>bad gateway</html>"), "network", True, True),
             ((429, {"code": 99991400, "msg": "request trigger frequency limit"}), "rate_limited", True, False),

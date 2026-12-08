@@ -176,6 +176,53 @@ class CardFirstSendTests(unittest.TestCase):
         self.assertTrue(all("--msg-type" in argv for argv in calls))
         self.assertEqual(last_failure().category, "network")
 
+    def test_feishu_2200_internal_error_retries_same_card_uuid_and_never_falls_back_to_markdown(self):
+        from covey.feishu.delivery import refused_outright
+
+        err_2200 = subprocess.CompletedProcess(
+            [], 1, "",
+            '{"ok":false,"error":{"type":"api","code":2200,'
+            '"message":"Something went wrong. Please contact technical support"}}',
+        )
+        # Case 1: 2200 on attempt 1, then Feishu returns the original card message_id on idempotent retry.
+        replies = [err_2200, subprocess.CompletedProcess([], 0, '{"data":{"message_id":"om_card_2200"}}', "")]
+        calls, card_ids = [], []
+
+        def run_recover(argv, **kwargs):
+            calls.append(argv)
+            if "--msg-type" in argv:
+                return replies.pop(0)
+            return subprocess.CompletedProcess(argv, 0, '{"data":{"message_id":"om_md_dup"}}', "")
+
+        with mock.patch("covey.feishu.delivery.subprocess.run", side_effect=run_recover), \
+                mock.patch("covey.feishu.transport.time.sleep"):
+            sent = send_message_with_fallback(
+                profile=None, chat_id="oc", text="正文", idempotency_key="unit-2200-recover", card=CARD,
+                message_format="markdown", chunk_limit=4000, fallback_chunk_limit=1500, log=lambda _: None,
+                fallback_key_prefix="unit", reply_to_message_id="om_root", on_card=card_ids.append)
+        self.assertTrue(sent)
+        self.assertEqual(card_ids, ["om_card_2200"])
+        self.assertEqual(len(calls), 2)
+        self.assertTrue(all("--msg-type" in argv for argv in calls))
+        self.assertEqual(
+            {self.flag(argv, "--idempotency-key") for argv in calls},
+            {safe_idempotency_key("unit-2200-recover-card")},
+        )
+
+        # Case 2: 2200 across all 3 attempts stays ambiguous and never falls back to Markdown.
+        sent, calls = self.send(err_2200)
+        self.assertFalse(sent)
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all("--msg-type" in argv for argv in calls))
+        failure = last_failure()
+        self.assertEqual((failure.category, failure.code, failure.retryable, failure.ambiguous),
+                         ("network", "2200", True, True))
+        self.assertFalse(refused_outright(failure))
+        self.assertFalse(refused_outright(transport.Failure("api_rejected", code="2200")))
+        card_receipt = transport._receipt_path(safe_idempotency_key("unit-verified-result-k-card"))
+        self.assertIn("uncertain_since", json.loads(card_receipt.read_text()))
+        self.assertFalse(transport._receipt_path("unit-verified-result-k").exists())
+
     def test_an_answer_markdown_was_tried_for_before_cards_stays_markdown(self):
         # A release before answer cards sent this text as Markdown, and that send may have landed.
         receipt = transport._receipt_path("unit-verified-result-k")

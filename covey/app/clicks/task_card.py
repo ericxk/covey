@@ -512,8 +512,9 @@ class StreamingCard:
 
     def _send_elsewhere(self, profile, job, card_id, key) -> str:
         """The card ``card_id`` once its reply to ``card_target(job)`` was refused outright (a definite
-        failure, never one that may have landed, rule 1): in reply once more under a key of its own (Feishu's
-        2200 "Something went wrong" has refused a card and taken a text reply to the same message a second later), then at the chat's top level. Each failure is the job's ``last_card_error``
+        failure such as a deleted reply target, never an ambiguous server error like 2200 that may have
+        landed and is retried under the same UUID in feishu/transport.py, rule 1): in reply once more
+        under a key of its own, then at the chat's top level. Each failure is the job's ``last_card_error``
         (its record keeps it); the message ID, '' when none went out."""
         failure = last_failure()
         if not card_target(job) or not refused_outright(failure):

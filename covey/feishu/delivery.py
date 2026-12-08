@@ -12,7 +12,7 @@ from collections.abc import Callable
 
 from covey.feishu import message_request
 from covey.feishu.message_request import message_argv
-from covey.feishu.transport import call, last_failure, message_id_of, tried
+from covey.feishu.transport import INTERNAL_SERVER_CODES, call, last_failure, message_id_of, tried
 
 # A card refused with these is not refused for what it shows: Markdown would fare no better (authentication),
 # or the key's earlier try must be settled first (rule 1), so the answer stays on the card's route.
@@ -113,7 +113,8 @@ def refused_outright(failure) -> bool:
     """Whether Feishu turned a card down for good: for its content, its size or its audit, not a try that may
     have landed or may pass later."""
     return (failure is not None and not failure.ambiguous and not failure.retryable
-            and failure.category not in CARD_KEPT)
+            and failure.category not in CARD_KEPT
+            and failure.code not in INTERNAL_SERVER_CODES)
 
 
 def first_chunk_key(idempotency_key: str, total: int) -> str:

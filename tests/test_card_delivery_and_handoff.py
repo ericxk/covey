@@ -40,6 +40,7 @@ class CardErrorCodeAndDeliverCardTest(unittest.TestCase):
             "230020": CardErrorCode.PATCH_TOO_FREQUENT,
             "230429": CardErrorCode.CARD_TOO_FREQUENT,
             "99991400": CardErrorCode.RATE_LIMITED,
+            "2200": CardErrorCode.INTERNAL_ERROR,
         }
         for raw, enum_val in expected.items():
             self.assertIs(card_error_code(raw), enum_val)
@@ -177,6 +178,11 @@ class CardErrorCodeAndDeliverCardTest(unittest.TestCase):
             self.assertTrue(failure.retryable, raw_code)
             self.assertFalse(failure.ambiguous, raw_code)
             self.assertEqual(failure.code, raw_code)
+
+        # Feishu 2200 generic internal/gateway error may have landed: classify as retryable & ambiguous network error.
+        internal = classify({"code": 2200, "msg": "Something went wrong. Please contact technical support"})
+        self.assertEqual((internal.category, internal.retryable, internal.ambiguous, internal.code),
+                         ("network", True, True, "2200"))
 
 
 class OverPageFallbackAndLimitsTest(unittest.TestCase):

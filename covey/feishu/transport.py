@@ -64,6 +64,7 @@ class CardErrorCode(str, Enum):
     SEQUENCE_CONFLICT = "300317"  # CardKit concurrent sequence number mismatch
     DUPLICATE_ID = "300315"  # CardKit element ID already exists
     SERVER_ERROR = "300308"  # CardKit server internal error (may have landed)
+    INTERNAL_ERROR = "2200"  # Feishu OpenAPI generic internal/gateway error (may have landed)
     UUID_CONSUMED = "200770"  # CardKit idempotency uuid already consumed
     AUDIT_REJECTED = "230028"  # Feishu DLP rejected plaintext email or phone
     INVALID_CARD = "230001"  # invalid card_id
@@ -101,6 +102,13 @@ RATE_LIMIT_CODES = frozenset({
     CardErrorCode.RATE_LIMITED,
     CardErrorCode.PATCH_TOO_FREQUENT,
     CardErrorCode.CARD_TOO_FREQUENT,
+})
+# Feishu generic server/gateway internal errors that may return after the write has already landed
+# (e.g. code 2200 "Something went wrong" / "Gateway timeout", whose HTTP 5xx status is dropped by CLI
+# error payloads). They must stay ambiguous and retry under the same idempotency key rather than
+# falling back to a different format or key.
+INTERNAL_SERVER_CODES = frozenset({
+    CardErrorCode.INTERNAL_ERROR,
 })
 
 
@@ -229,7 +237,7 @@ def _classify(payload=None, *, returncode=1, exception=None):
         return Failure('rate_limited', True, False, delay)
     if kind in {'auth', 'authentication', 'authorization', 'permission'} or status in {'401', '403'} or returncode == 3:
         return Failure('authentication')
-    if kind == 'network' or status in {'500', '502', '503', '504'}:
+    if kind == 'network' or status in {'500', '502', '503', '504'} or code in INTERNAL_SERVER_CODES:
         return Failure('network', True, True, delay)
     if subtype == 'invalid_card' or (code == '230001' and 'cardid is invalid' in str(error.get('message', '')).lower()):
         return Failure('invalid_card')
