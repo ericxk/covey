@@ -2,7 +2,8 @@ import React, { startTransition, useCallback, useEffect, useMemo, useRef, useSta
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
+import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, ListOrdered, MoreHorizontal, NotebookPen, PanelRight, Pencil, Pin, Share2, UserPlus, X } from 'lucide-react';
+import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
@@ -55,6 +56,19 @@ import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
+import { NoteRail } from './NoteRail';
+import { NoteSheet } from './NoteSheet';
+import { jumpToNoteAnchor } from './noteAnchorJump';
+import type { NoteExcerptRequest } from './noteExcerptCtx';
+import { buildExcerptMarkdown, type NoteAnchorInfo } from './noteModel';
+import {
+  appendExcerptToNote,
+  setNoteRailOpen,
+  toggleNoteRail,
+  useNoteEntry,
+  useNoteRailOpen,
+  useNoteScopeForTopic,
+} from './noteStore';
 
 /** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
 const ReadOnlyBar: React.FC<{ t: SnapshotTopic }> = ({ t }) => (
@@ -80,8 +94,12 @@ const TopicHead: React.FC<{
   lastStatus?: string;
   drawerCount: string;
   onOpenDrawer: () => void;
+  noteOpen: boolean;
+  noteUnsentCount: number;
+  noteFeishuLinked: boolean;
+  onToggleNote: () => void;
   onInvite: () => void;
-}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, onInvite }) => {
+}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite }) => {
   const desktop: boolean = useIsDesktop();
   const nav = usePaneNavigate();
   const paneRoot = usePaneRootRef();
@@ -216,10 +234,34 @@ const TopicHead: React.FC<{
                 <span>进度与产物</span>
                 {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
               </button>
+              <button
+                type="button"
+                className={`btn sm nr-open-btn${noteOpen ? ' is-on' : ''}`}
+                onClick={onToggleNote}
+                aria-pressed={noteOpen}
+                data-testid="topic-note-open"
+                title={noteFeishuLinked ? '旁栏精读笔记（已关联飞书文档）' : '打开旁栏精读笔记'}
+              >
+                <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+                <span>笔记</span>
+                {noteUnsentCount > 0 ? <span className="nr-open-n short">{noteUnsentCount}</span> : null}
+                {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
+              </button>
               {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
             </span>
           ) : (
             <>
+              <button
+                type="button"
+                className={`m-hdr-note-btn${noteOpen ? ' is-on' : ''}`}
+                data-testid="mobile-note-btn"
+                aria-label={noteUnsentCount > 0 ? `精读笔记（${noteUnsentCount} 条待发）` : '精读笔记'}
+                aria-pressed={noteOpen}
+                onClick={onToggleNote}
+              >
+                <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+                <span>{noteUnsentCount > 0 ? `笔记 ${noteUnsentCount}` : '笔记'}</span>
+              </button>
               <button
                 type="button"
                 className="m-hdr-art-btn"
@@ -290,6 +332,22 @@ const TopicHead: React.FC<{
                 <span className="tm-item-sub">查看步骤、交付物与改动记录</span>
               </span>
               {drawerCount ? <span className="tm-item-val short">{drawerCount}</span> : null}
+            </button>
+            <button
+              type="button"
+              className="tm-item"
+              data-testid="topic-more-note"
+              onClick={() => {
+                closeMore();
+                onToggleNote();
+              }}
+            >
+              <NotebookPen aria-hidden="true" />
+              <span className="tm-item-tx">
+                <span>精读笔记</span>
+                <span className="tm-item-sub">记录摘录、要点并同步到飞书文档</span>
+              </span>
+              {noteUnsentCount > 0 ? <span className="tm-item-val short">{noteUnsentCount} 条</span> : null}
             </button>
             {tFlags.pin ? (
               <button
@@ -446,6 +504,9 @@ const TopicPage: React.FC = () => {
   const paneActive: boolean = usePaneActive();
   const paneFocused: boolean = usePaneFocused();
   const paneRoot = usePaneRootRef();
+  const nav = usePaneNavigate();
+  const qc = useQueryClient();
+  const topicBoxRef = useRef<HTMLDivElement | null>(null);
   const key: string = topicKeyOf(loc.pathname);
   // 768–1023 的电脑外壳没有右栏：进度和总览照手机放在对话最上面（T1253）
   const wide: boolean = useIsWide();
@@ -474,6 +535,8 @@ const TopicPage: React.FC = () => {
   const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
   const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
   const [inviteSignal, setInviteSignal] = useState<number>(0);
+  const [composerAppendSignal, setComposerAppendSignal] = useState<{ id: number; text: string } | null>(null);
+  const noteOpen: boolean = useNoteRailOpen(paneId);
   useEffect(() => {
     if (hasRailParam) setDrawerOpen(true);
   }, [hasRailParam, key]);
@@ -488,6 +551,22 @@ const TopicPage: React.FC = () => {
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   // 精简快照里归档话题没有 config：退回轮次接口回的完整 topic.config（换配置栏照旧有东西画）
   const t: SnapshotTopic | undefined = withTurnsConfig(snap?.topics.find((x: SnapshotTopic) => x.key === key), data?.topic);
+  const topicProject: SnapshotProject | undefined = t?.project_key
+    ? snap?.projects.find((p: SnapshotProject) => p.key === t.project_key)
+    : undefined;
+  const noteScope = useNoteScopeForTopic(key, Boolean(topicProject));
+  const activeNoteKey: string = noteScope === 'project' && topicProject ? topicProject.key : key;
+  const activeNoteEntry = useNoteEntry(noteScope, activeNoteKey);
+  const topicNoteEntry = useNoteEntry('topic', key);
+  const noteUnsentCount: number = topicNoteEntry.loaded
+    ? topicNoteEntry.unsentCount
+    : (t?.note_meta?.unsent_count ?? 0);
+  const noteFeishuLinked: boolean = Boolean(
+    (activeNoteEntry.loaded ? activeNoteEntry.meta?.feishu : undefined)
+    ?? (noteScope === 'project' ? topicProject?.note_meta?.feishu : t?.note_meta?.feishu),
+  );
+  const noteReadOnly: boolean = isLeftGroup(t);
+  const topicReadOnly: boolean = Boolean(t && !topicAllows(t, 'say'));
   const missingTopic: boolean = shouldTreatTopicMissing({
     pathname: loc.pathname,
     hasTopic: Boolean(t),
@@ -503,6 +582,7 @@ const TopicPage: React.FC = () => {
   }, [missingTopic, loc.pathname]);
   const turnsReady: boolean = !!data && !isPlaceholderData;
   const turns: TurnView[] = turnsReady ? (data?.turns ?? []) : [];
+  const noteDisplayTitle: string = topicDisplayTitle(t, turns) || '话题';
   const last: TurnView | undefined = lastAgent(turns);
   const hasRunningTurn: boolean = turns.some(isRunningTurn);
   const running: boolean = turnsReady
@@ -518,6 +598,47 @@ const TopicPage: React.FC = () => {
     ? `${t.progress.plan_done ?? 0}/${t.progress.plan_total}`
     : '';
   const openDrawer = useCallback((): void => setDrawerOpen(true), []);
+  const onToggleNote = useCallback((): void => {
+    toggleNoteRail(paneId);
+  }, [paneId]);
+  const onCloseNote = useCallback((): void => {
+    setNoteRailOpen(paneId, false);
+  }, [paneId]);
+  const onInsertComposer = useCallback((markdown: string): void => {
+    if (!markdown.trim()) return;
+    setComposerAppendSignal((prev) => ({ id: (prev?.id ?? 0) + 1, text: markdown }));
+  }, []);
+  const onNoteExcerpt = useCallback((req: NoteExcerptRequest): void => {
+    const excerptMd: string = buildExcerptMarkdown({
+      seq: req.seq,
+      topicKey: req.topicKey || key,
+      heading: req.heading,
+      text: req.text,
+      kind: req.kind,
+    });
+    if (!excerptMd) return;
+    const targetScope = noteScope;
+    const targetKey = targetScope === 'project' && topicProject ? topicProject.key : key;
+    if (targetScope === 'topic' && noteReadOnly) {
+      toast.error('机器人已不在该群，无法修改当前话题笔记');
+      return;
+    }
+    appendExcerptToNote(targetScope, targetKey, excerptMd, qc, { paneId, readOnly: false });
+    toast.success(targetScope === 'project' ? '已摘录到专项总记' : '已记入精读笔记');
+  }, [key, noteScope, topicProject, noteReadOnly, qc, paneId]);
+  const onJumpAnchor = useCallback((anchor: NoteAnchorInfo): void => {
+    if (anchor.topicKey && anchor.topicKey !== key) {
+      void nav(`/topics/${encodeURIComponent(anchor.topicKey)}${anchor.seq ? `?seq=${anchor.seq}` : ''}`);
+      return;
+    }
+    const status = jumpToNoteAnchor(paneRoot.current ?? topicBoxRef.current, anchor);
+    if (status === 'not_found') {
+      if (anchor.seq > 0) {
+        void nav(`?seq=${anchor.seq}`, { replace: true });
+      }
+      toast.message(`未在当前可见对话中找到第 ${anchor.seq} 轮，可先展开更早的对话`);
+    }
+  }, [key, nav, paneRoot]);
   const triggerInvite = useCallback((): void => setInviteSignal((n: number) => n + 1), []);
   const splitHeadAction: HeadAction | null = useMemo(() => {
     if (!t) return null;
@@ -553,9 +674,12 @@ const TopicPage: React.FC = () => {
       openDrawer,
       onInvite: triggerInvite,
       runHeadAction: splitHeadAction ? runSplitHeadAction : null,
+      noteOpen,
+      noteUnsentCount,
+      toggleNote: onToggleNote,
     });
     return () => setTopicPaneActions(paneId, null);
-  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction]);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteOpen, noteUnsentCount, onToggleNote]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
@@ -574,10 +698,26 @@ const TopicPage: React.FC = () => {
     return inSplit ? <PaneRedirect to="/" replace /> : <Navigate to="/" replace />;
   }
   return (
-    <div className="a-topic">
+    <div className="a-topic" ref={topicBoxRef}>
       <div className="a-center">
         {t && fetchWanted(loc.search) ? <ArchiveFetch topicKey={key} here /> : null}
-        <TopicHead t={t} qKeys={qKeys} workspace={workspace} turns={turns} turnsReady={turnsReady} running={running} failed={failed} lastStatus={last?.status} drawerCount={drawerCount} onOpenDrawer={openDrawer} onInvite={triggerInvite} />
+        <TopicHead
+          t={t}
+          qKeys={qKeys}
+          workspace={workspace}
+          turns={turns}
+          turnsReady={turnsReady}
+          running={running}
+          failed={failed}
+          lastStatus={last?.status}
+          drawerCount={drawerCount}
+          onOpenDrawer={openDrawer}
+          noteOpen={noteOpen}
+          noteUnsentCount={noteUnsentCount}
+          noteFeishuLinked={noteFeishuLinked}
+          onToggleNote={onToggleNote}
+          onInvite={triggerInvite}
+        />
         <OwnerSendTopicBanner topic={t} />
         <Conversation
           key={key}
@@ -586,6 +726,8 @@ const TopicPage: React.FC = () => {
           placeholder={placeholder}
           hold={hold}
           inviteSignal={inviteSignal}
+          onNoteExcerpt={noteReadOnly && !topicProject ? undefined : onNoteExcerpt}
+          composerAppendSignal={composerAppendSignal}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           // 顶部仅在有活跃长命令、到点回来看或代发草稿时露轻巧无框提示带，无则零占位直进对话流
           lead={
@@ -601,6 +743,37 @@ const TopicPage: React.FC = () => {
           tail={desktop && !wide ? <MobileTopicMemory topicKey={key} /> : undefined}
         />
       </div>
+      {desktop ? (
+        <NoteRail
+          open={noteOpen}
+          containerRef={topicBoxRef}
+          focused={paneFocused}
+          topic={t}
+          topicKey={key}
+          topicTitle={noteDisplayTitle}
+          project={topicProject}
+          topicReadOnly={topicReadOnly}
+          noteReadOnly={noteReadOnly}
+          onClose={onCloseNote}
+          onInsertComposer={onInsertComposer}
+          onJumpAnchor={onJumpAnchor}
+          onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
+        />
+      ) : (
+        <NoteSheet
+          open={noteOpen}
+          onClose={onCloseNote}
+          topic={t}
+          topicKey={key}
+          topicTitle={noteDisplayTitle}
+          project={topicProject}
+          topicReadOnly={topicReadOnly}
+          noteReadOnly={noteReadOnly}
+          onInsertComposer={onInsertComposer}
+          onJumpAnchor={onJumpAnchor}
+          onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
+        />
+      )}
       {desktop && drawerOpen
         ? createPortal(
             <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>

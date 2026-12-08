@@ -122,6 +122,9 @@ export interface TopicPaneActions {
   openDrawer: () => void;
   onInvite: () => void;
   runHeadAction: (() => void) | null;
+  noteOpen?: boolean;
+  noteUnsentCount?: number;
+  toggleNote?: () => void;
 }
 
 const topicPaneBridge = new Map<string, TopicPaneActions>();
@@ -147,6 +150,9 @@ export function setTopicPaneActions(paneId: string, actions: TopicPaneActions | 
     && prev.openDrawer === actions.openDrawer
     && prev.onInvite === actions.onInvite
     && prev.runHeadAction === actions.runHeadAction
+    && prev.noteOpen === actions.noteOpen
+    && prev.noteUnsentCount === actions.noteUnsentCount
+    && prev.toggleNote === actions.toggleNote
   ) {
     return;
   }

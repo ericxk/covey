@@ -1,0 +1,566 @@
+/**
+ * 旁栏精读笔记的纯领域模型（零 React / DOM / 网络依赖，供组件与 node:test 单测共用）：
+ * - 锚点注释（<!-- anchor ... -->）与归档分隔线（--- 上次汇总已发给 ... ---）无损编解码；
+ * - 块计数与未发条目计数严格对齐后端 covey/core/notes.py:_scan_note_blocks；
+ * - 未发条目拆分、按勾选子集汇总发送并在笔记中插入归档分隔线（保留完整历史、未勾条目留在分隔线下方）；
+ * - 桌面宽屏并排 / 分屏窄窗滑层（<780px）布局计算、飞书文档链接校验与富媒体块中文名映射。
+ */
+import type { LaunchData, NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+
+export const NOTE_WIDTH_MIN = 360;
+export const NOTE_WIDTH_MAX = 480;
+export const NOTE_WIDTH_DEFAULT = 400;
+export const NOTE_SPLIT_OVERLAY_PX = 780;
+export const NOTE_CONVO_MIN_PX = 520;
+export const NOTE_DEBOUNCE_MS = 800;
+
+export interface NoteAnchorInfo {
+  seq: number;
+  topicKey?: string;
+  label: string;
+  snippet: string;
+}
+
+export interface UnsentNoteEntry {
+  id: string;
+  index: number;
+  preview: string;
+  rawMarkdown: string;
+  cleanMarkdown: string;
+  anchor?: NoteAnchorInfo;
+}
+
+export interface NoteRailLayout {
+  mode: 'docked' | 'overlay';
+  width: number;
+}
+
+const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/u;
+const ANCHOR_LINE_RE = /^\s*<!--\s*anchor\b(.*?)-->\s*$/u;
+const ARCHIVE_COMMENT_RE = /^\s*<!--\s*(?:archive|sent)\b.*?-->\s*$/u;
+const ARCHIVE_RULE_RE = /^\s*(?:[-*_]{3,}|---\s*上次汇总已发给.*)\s*$/u;
+const ARCHIVE_LINE_RE = /上次汇总已发给/u;
+const LIST_ITEM_RE = /^(?:[-*+]|\d+[.)])\s+\S/u;
+const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#].*)?$/u;
+
+const RICH_BLOCK_NAMES: Readonly<Record<string, string>> = {
+  whiteboard: '画板',
+  callout: '高亮块',
+  bitable: '多维表格',
+  sheet: '电子表格',
+  image: '图片',
+  file: '附件',
+  iframe: '嵌入视图',
+  mindnote: '思维笔记',
+  diagram: '图表',
+  grid: '分栏布局',
+  board: '画板',
+  synced_block: '同步块',
+  isv: '三方组件',
+};
+
+export function noteKeyOf(scope: NoteScope, key: string): string {
+  return `${scope}:${key}`;
+}
+
+export function clampNoteWidth(raw: number): number {
+  if (!Number.isFinite(raw)) return NOTE_WIDTH_DEFAULT;
+  return Math.max(NOTE_WIDTH_MIN, Math.min(NOTE_WIDTH_MAX, Math.round(raw)));
+}
+
+/**
+ * 桌面精读边栏布局计算：
+ * - 窗格净宽 < 780px：退化为窗格右侧轻滑层（无遮罩），避免把对话区压窄到无法阅读；
+ * - 窗格净宽 >= 780px：右侧并排借位展开，优先保住对话列 520px 底线，拖拽范围 360–480px。
+ */
+export function computeNoteRailLayout(containerWidth: number, savedWidth: number): NoteRailLayout {
+  const desired: number = clampNoteWidth(savedWidth);
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return { mode: 'docked', width: desired };
+  }
+  if (containerWidth < NOTE_SPLIT_OVERLAY_PX) {
+    const overlayW: number = Math.min(380, Math.max(280, Math.round(containerWidth - 24)));
+    return { mode: 'overlay', width: overlayW };
+  }
+  const maxForFloor: number = Math.floor(containerWidth - NOTE_CONVO_MIN_PX);
+  if (maxForFloor >= NOTE_WIDTH_MIN) {
+    return { mode: 'docked', width: Math.min(desired, maxForFloor) };
+  }
+  return { mode: 'docked', width: NOTE_WIDTH_MIN };
+}
+
+function safeDecode(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+function cleanOneLine(text: string, maxChars: number): string {
+  const compact: string = text.replace(/\s+/gu, ' ').trim();
+  const chars: string[] = Array.from(compact);
+  if (chars.length <= maxChars) return compact;
+  return `${chars.slice(0, maxChars).join('')}…`;
+}
+
+export function formatAnchorComment(info: NoteAnchorInfo): string {
+  const parts: string[] = [`seq=${Math.max(0, Math.round(info.seq))}`];
+  if (info.topicKey && /^[0-9a-f]{16,128}$/u.test(info.topicKey)) {
+    parts.push(`topic=${info.topicKey}`);
+  }
+  const cleanLabel: string = info.label.replace(/\s+/gu, ' ').trim();
+  if (cleanLabel) parts.push(`label=${encodeURIComponent(cleanLabel)}`);
+  const cleanSnippet: string = info.snippet.replace(/\s+/gu, ' ').trim();
+  if (cleanSnippet) parts.push(`snippet=${encodeURIComponent(cleanSnippet)}`);
+  return `<!-- anchor ${parts.join(' ')} -->`;
+}
+
+export function parseAnchorComment(line: string): NoteAnchorInfo | null {
+  const m = ANCHOR_LINE_RE.exec(line);
+  if (!m) return null;
+  const attrs: string = m[1];
+  const seq: number = Number(/\bseq=(\d+)/u.exec(attrs)?.[1] ?? 0);
+  const topicKey: string | undefined = /\btopic=([0-9a-f]{16,128})/u.exec(attrs)?.[1];
+  const rawLabel: string = /\blabel=([^\s]+)/u.exec(attrs)?.[1] ?? '';
+  const rawSnippet: string = /\bsnippet=([^\s]+)/u.exec(attrs)?.[1] ?? '';
+  const snippet: string = rawSnippet ? safeDecode(rawSnippet) : '';
+  const label: string = rawLabel
+    ? safeDecode(rawLabel)
+    : seq > 0
+      ? snippet
+        ? `第 ${seq} 轮 · §${cleanOneLine(snippet, 16)}`
+        : `第 ${seq} 轮`
+      : '摘录';
+  return { seq, ...(topicKey ? { topicKey } : {}), label, snippet };
+}
+
+/** 构造一条带回跳锚点的摘录 Markdown（选区、段落或表格共用） */
+export function buildExcerptMarkdown(opts: {
+  seq?: number;
+  topicKey?: string;
+  heading?: string;
+  text: string;
+  kind?: 'selection' | 'paragraph' | 'table';
+}): string {
+  const body: string = opts.text.replace(/\r\n?/gu, '\n').trim();
+  if (!body) return '';
+  const seq: number = typeof opts.seq === 'number' && Number.isFinite(opts.seq) && opts.seq > 0 ? Math.round(opts.seq) : 0;
+  const snippetSource: string = opts.kind === 'table'
+    ? (body.split('\n').find((l: string) => l.trim().startsWith('|')) ?? body).replace(/\|/gu, ' ').trim()
+    : body;
+  const snippet: string = cleanOneLine(snippetSource, 40);
+  const sectionTag: string = opts.heading?.trim()
+    ? cleanOneLine(opts.heading, 18)
+    : opts.kind === 'table'
+      ? '表格'
+      : cleanOneLine(snippetSource, 16);
+  const label: string = seq > 0
+    ? sectionTag ? `第 ${seq} 轮 · §${sectionTag}` : `第 ${seq} 轮`
+    : sectionTag ? `§${sectionTag}` : '摘录';
+  const anchorLine: string = seq > 0
+    ? formatAnchorComment({ seq, topicKey: opts.topicKey, label, snippet })
+    : '';
+  if (opts.kind === 'table') {
+    return anchorLine ? `${anchorLine}\n${body}` : body;
+  }
+  const quoted: string = body
+    .split('\n')
+    .map((line: string) => (line.trim() ? `> ${line}` : '>'))
+    .join('\n');
+  return anchorLine ? `${anchorLine}\n${quoted}` : quoted;
+}
+
+/** 清理 TipTap 序列化时在锚点注释与紧随引文/表格之间多出的空行，保证后端与前端条目计数严格一致 */
+export function tidyNoteMarkdown(markdown: string): string {
+  if (!markdown) return '';
+  const normalized: string = markdown.replace(/\r\n?/gu, '\n');
+  const lines: string[] = normalized.split('\n');
+  const out: string[] = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    const line: string = lines[i];
+    out.push(line);
+    if (ANCHOR_LINE_RE.test(line)) {
+      let j: number = i + 1;
+      while (j < lines.length && !lines[j].trim()) j += 1;
+      const next: string | undefined = lines[j];
+      if (next && (next.trimStart().startsWith('>') || next.trimStart().startsWith('|'))) {
+        i = j - 1;
+      }
+    }
+  }
+  return out.join('\n').replace(/\n{3,}/gu, '\n\n').trimEnd();
+}
+
+export function isArchiveDividerLine(line: string): boolean {
+  return ARCHIVE_COMMENT_RE.test(line) || ARCHIVE_RULE_RE.test(line) || ARCHIVE_LINE_RE.test(line);
+}
+
+/** 与后端 covey/core/notes.py:_scan_note_blocks 完全一致的总条目与未发条目计数 */
+export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCount: number } {
+  if (!markdown || !markdown.trim()) return { itemCount: 0, unsentCount: 0 };
+  let fenceChar = '';
+  let fenceLen = 0;
+  let itemCount = 0;
+  let unsentCount = 0;
+  let inBlock = false;
+  let pendingAnchorSent: boolean | null = null;
+
+  const finishBlock = (): void => {
+    if (!inBlock) return;
+    itemCount += 1;
+    if (pendingAnchorSent !== true) unsentCount += 1;
+    inBlock = false;
+    pendingAnchorSent = null;
+  };
+
+  for (const line of markdown.replace(/\r\n?/gu, '\n').split('\n')) {
+    const stripped: string = line.trim();
+    if (fenceChar) {
+      if (stripped.startsWith(fenceChar.repeat(fenceLen)) && stripped.split(fenceChar).join('') === '') {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const fm = FENCE_RE.exec(line);
+    if (fm) {
+      fenceChar = fm[1][0];
+      fenceLen = fm[1].length;
+      if (!inBlock) inBlock = true;
+      continue;
+    }
+    if (isArchiveDividerLine(line)) {
+      finishBlock();
+      unsentCount = 0;
+      continue;
+    }
+    const am = ANCHOR_LINE_RE.exec(line);
+    if (am) {
+      finishBlock();
+      const attrs: string = am[1];
+      if (attrs.includes('sent=true')) pendingAnchorSent = true;
+      else if (attrs.includes('sent=false')) pendingAnchorSent = false;
+      else pendingAnchorSent = null;
+      inBlock = true;
+      continue;
+    }
+    if (!stripped) {
+      finishBlock();
+      continue;
+    }
+    if (stripped.startsWith('<!--') && stripped.endsWith('-->')) {
+      continue;
+    }
+    if (LIST_ITEM_RE.test(line)) {
+      if (inBlock && pendingAnchorSent === null) finishBlock();
+      inBlock = true;
+      continue;
+    }
+    if (!inBlock) inBlock = true;
+  }
+  finishBlock();
+  return { itemCount, unsentCount };
+}
+
+function stripAnchorComments(raw: string): string {
+  return raw
+    .split('\n')
+    .filter((line: string) => !ANCHOR_LINE_RE.test(line))
+    .join('\n')
+    .trim();
+}
+
+function previewOfBlock(raw: string, anchor?: NoteAnchorInfo): string {
+  const clean: string = stripAnchorComments(raw);
+  const firstReadable: string = clean
+    .split('\n')
+    .map((line: string) => line.replace(/^\s*(?:>+\s*|#{1,6}\s*|[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, '').trim())
+    .find((line: string) => Boolean(line) && !/^\|?[-:\s|]+\|?$/u.test(line)) ?? '';
+  if (firstReadable) return cleanOneLine(firstReadable.replace(/\|/gu, ' '), 52);
+  return anchor?.label ?? '笔记条目';
+}
+
+/** 拆出最后一条归档分隔线之后的全部未发条目（供勾选子集「填入输入框」与「汇总发送」） */
+export function extractUnsentEntries(markdown: string): { prefix: string; entries: UnsentNoteEntry[] } {
+  if (!markdown || !markdown.trim()) return { prefix: '', entries: [] };
+  const lines: string[] = markdown.replace(/\r\n?/gu, '\n').split('\n');
+  let fenceChar = '';
+  let fenceLen = 0;
+  let lastArchiveIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line: string = lines[i];
+    const stripped: string = line.trim();
+    if (fenceChar) {
+      if (stripped.startsWith(fenceChar.repeat(fenceLen)) && stripped.split(fenceChar).join('') === '') {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const fm = FENCE_RE.exec(line);
+    if (fm) {
+      fenceChar = fm[1][0];
+      fenceLen = fm[1].length;
+      continue;
+    }
+    if (isArchiveDividerLine(line)) {
+      lastArchiveIdx = i;
+    }
+  }
+
+  const prefix: string = lastArchiveIdx >= 0 ? lines.slice(0, lastArchiveIdx + 1).join('\n').trimEnd() : '';
+  const tailLines: string[] = lastArchiveIdx >= 0 ? lines.slice(lastArchiveIdx + 1) : lines;
+
+  const entries: UnsentNoteEntry[] = [];
+  let buf: string[] = [];
+  let curAnchor: NoteAnchorInfo | undefined;
+  let curSent = false;
+  fenceChar = '';
+  fenceLen = 0;
+
+  const flush = (): void => {
+    const raw: string = buf.join('\n').trim();
+    const anchor: NoteAnchorInfo | undefined = curAnchor;
+    const sent: boolean = curSent;
+    buf = [];
+    curAnchor = undefined;
+    curSent = false;
+    if (!raw || sent) return;
+    const clean: string = stripAnchorComments(raw);
+    if (!clean && !anchor) return;
+    const index: number = entries.length;
+    entries.push({
+      id: `u-${index}`,
+      index,
+      preview: previewOfBlock(raw, anchor),
+      rawMarkdown: raw,
+      cleanMarkdown: clean || raw,
+      ...(anchor ? { anchor } : {}),
+    });
+  };
+
+  for (const line of tailLines) {
+    const stripped: string = line.trim();
+    if (fenceChar) {
+      buf.push(line);
+      if (stripped.startsWith(fenceChar.repeat(fenceLen)) && stripped.split(fenceChar).join('') === '') {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      continue;
+    }
+    const fm = FENCE_RE.exec(line);
+    if (fm) {
+      fenceChar = fm[1][0];
+      fenceLen = fm[1].length;
+      buf.push(line);
+      continue;
+    }
+    const am = ANCHOR_LINE_RE.exec(line);
+    if (am) {
+      flush();
+      curAnchor = parseAnchorComment(line) ?? undefined;
+      curSent = am[1].includes('sent=true');
+      buf.push(line);
+      continue;
+    }
+    if (!stripped) {
+      flush();
+      continue;
+    }
+    if (stripped.startsWith('<!--') && stripped.endsWith('-->')) {
+      continue;
+    }
+    if (LIST_ITEM_RE.test(line)) {
+      if (buf.length > 0 && !curAnchor) flush();
+      buf.push(line);
+      continue;
+    }
+    buf.push(line);
+  }
+  flush();
+  return { prefix, entries };
+}
+
+export function buildSummaryPayload(
+  entries: readonly UnsentNoteEntry[],
+  selectedIds?: ReadonlySet<string>,
+): { markdown: string; count: number; sentEntries: UnsentNoteEntry[]; remainingEntries: UnsentNoteEntry[] } {
+  const sentEntries: UnsentNoteEntry[] = [];
+  const remainingEntries: UnsentNoteEntry[] = [];
+  for (const entry of entries) {
+    if (!selectedIds || selectedIds.has(entry.id)) sentEntries.push(entry);
+    else remainingEntries.push(entry);
+  }
+  const markdown: string = sentEntries
+    .map((e: UnsentNoteEntry) => e.cleanMarkdown.trim())
+    .filter(Boolean)
+    .join('\n\n');
+  return { markdown, count: sentEntries.length, sentEntries, remainingEntries };
+}
+
+export function formatArchiveDivider(targetLabel: string, count: number, nowDate: Date = new Date()): string {
+  const hh: string = String(nowDate.getHours()).padStart(2, '0');
+  const mm: string = String(nowDate.getMinutes()).padStart(2, '0');
+  const safeTarget: string = targetLabel.replace(/\s+/gu, ' ').trim() || '当前话题';
+  return `--- 上次汇总已发给 ${safeTarget} · ${hh}:${mm}（${count} 条） ---`;
+}
+
+/**
+ * 汇总发送成功后更新笔记文本：保留历史不清空，在已发送条目后插入浅色归档分隔线；
+ * 若用户仅勾选了部分条目，未勾选条目会留在归档分隔线下方继续计为未发。
+ */
+export function applySummaryArchive(
+  markdown: string,
+  targetLabel: string,
+  selectedIds?: ReadonlySet<string>,
+  nowDate: Date = new Date(),
+): { nextMarkdown: string; sentMarkdown: string; sentCount: number; remainingUnsent: number } {
+  const { prefix, entries } = extractUnsentEntries(markdown);
+  const { markdown: sentMarkdown, count, sentEntries, remainingEntries } = buildSummaryPayload(entries, selectedIds);
+  if (count === 0) {
+    return { nextMarkdown: markdown, sentMarkdown: '', sentCount: 0, remainingUnsent: remainingEntries.length };
+  }
+  const divider: string = formatArchiveDivider(targetLabel, count, nowDate);
+  const parts: string[] = [];
+  if (prefix) parts.push(prefix);
+  parts.push(sentEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+  parts.push(divider);
+  if (remainingEntries.length > 0) {
+    parts.push(remainingEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+  }
+  return {
+    nextMarkdown: tidyNoteMarkdown(parts.join('\n\n')),
+    sentMarkdown,
+    sentCount: count,
+    remainingUnsent: remainingEntries.length,
+  };
+}
+
+export function appendNoteBlock(existing: string, block: string): string {
+  const cleanBlock: string = tidyNoteMarkdown(block);
+  if (!cleanBlock) return existing;
+  const base: string = tidyNoteMarkdown(existing);
+  if (!base) return cleanBlock;
+  return tidyNoteMarkdown(`${base}\n\n${cleanBlock}`);
+}
+
+export function appendToDraftMarkdown(existingDraft: string, addition: string): string {
+  const cleanAdd: string = addition.trim();
+  if (!cleanAdd) return existingDraft;
+  const base: string = existingDraft.trimEnd();
+  if (!base) return cleanAdd;
+  return `${base}\n\n${cleanAdd}`;
+}
+
+export function mergeLocalAndRemoteMarkdown(localMd: string, remoteMd: string): string {
+  const local: string = tidyNoteMarkdown(localMd);
+  const remote: string = tidyNoteMarkdown(remoteMd);
+  if (!local) return remote;
+  if (!remote || local === remote) return local;
+  if (local.includes(remote)) return local;
+  if (remote.includes(local)) return remote;
+  return tidyNoteMarkdown(`${local}\n\n### 远端版本补充\n\n${remote}`);
+}
+
+export function validateFeishuDocUrl(
+  rawUrl: string,
+): { ok: true; url: string; docType: 'docx' | 'wiki' } | { ok: false; error: string } {
+  const clean: string = rawUrl.trim();
+  if (!clean) {
+    return { ok: false, error: '请先粘贴飞书云文档或知识库链接' };
+  }
+  if (clean.length > 1000) {
+    return { ok: false, error: '链接太长，请检查是否贴了多余文字' };
+  }
+  const m = FEISHU_DOC_URL_RE.exec(clean);
+  if (!m) {
+    return { ok: false, error: '仅支持 https:// 开头的飞书 /docx/ 或 /wiki/ 链接' };
+  }
+  return { ok: true, url: clean, docType: m[1] === 'wiki' ? 'wiki' : 'docx' };
+}
+
+export function formatRichBlockNames(blocks: readonly string[]): string {
+  const seen = new Set<string>();
+  const labels: string[] = [];
+  for (const raw of blocks) {
+    const key: string = raw.trim().toLowerCase();
+    if (!key) continue;
+    const label: string = RICH_BLOCK_NAMES[key] ?? raw.trim();
+    if (!seen.has(label)) {
+      seen.add(label);
+      labels.push(label);
+    }
+  }
+  return labels.join('、');
+}
+
+export function tableRowsToMarkdown(rows: readonly (readonly string[])[]): string {
+  const cleanRows: string[][] = rows
+    .map((r: readonly string[]) => r.map((cell: string) => cell.replace(/[\t\r\n]+/gu, ' ').replace(/\|/gu, '\\|').trim()))
+    .filter((r: string[]) => r.some(Boolean));
+  if (cleanRows.length === 0) return '';
+  const colCount: number = Math.max(...cleanRows.map((r: string[]) => r.length));
+  const pad = (r: string[]): string => `| ${Array.from({ length: colCount }, (_, i) => r[i] ?? '').join(' | ')} |`;
+  const sep = `| ${Array.from({ length: colCount }, () => '---').join(' | ')} |`;
+  const [head, ...body] = cleanRows;
+  return [pad(head), sep, ...body.map(pad)].join('\n');
+}
+
+/** 计算划词浮条在视口中的安全锚点（桌面与手机 390px 边缘不裁切） */
+export function clampSelectionCoords(
+  rect: { left: number; width: number; top: number; bottom?: number },
+  viewport: { width: number; height: number },
+  barWidth = 228,
+): { x: number; y: number } {
+  const half: number = Math.ceil(barWidth / 2) + 8;
+  const minX: number = Math.min(half, Math.max(12, Math.floor(viewport.width / 2)));
+  const maxX: number = Math.max(minX, viewport.width - half);
+  const rawX: number = rect.left + rect.width / 2;
+  const x: number = Math.round(Math.min(Math.max(rawX, minX), maxX));
+  const preferredTop: number = rect.top - 8;
+  const y: number = preferredTop >= 48
+    ? Math.round(preferredTop)
+    : Math.round(Math.min(viewport.height - 16, (rect.bottom ?? rect.top + 24) + 42));
+  return { x, y };
+}
+
+export type NoteSendTargetKind = 'current_topic' | 'project_lead' | 'butler' | 'new_topic';
+
+export interface NoteSendTargetOption {
+  kind: NoteSendTargetKind;
+  label: string;
+  shortLabel: string;
+  targetTopicKey?: string;
+}
+
+export function buildSendTargetOptions(opts: {
+  topic: Pick<SnapshotTopic, 'key' | 'number'> | undefined;
+  topicKey: string;
+  topicReadOnly: boolean;
+  project?: Pick<SnapshotProject, 'key' | 'title' | 'lead_topic_key'>;
+  snap?: Pick<SnapshotResponse, 'butler_key'>;
+  launchData?: LaunchData;
+}): NoteSendTargetOption[] {
+  const list: NoteSendTargetOption[] = [];
+  if (!opts.topicReadOnly && opts.topicKey) {
+    const tLabel: string = opts.topic?.number ? `T${opts.topic.number}` : '当前话题';
+    list.push({ kind: 'current_topic', label: '当前话题', shortLabel: tLabel, targetTopicKey: opts.topicKey });
+  }
+  if (opts.project?.lead_topic_key) {
+    list.push({
+      kind: 'project_lead',
+      label: `专项负责人（${opts.project.title}）`,
+      shortLabel: '专项负责人',
+      targetTopicKey: opts.project.lead_topic_key,
+    });
+  }
+  if (opts.snap?.butler_key) {
+    list.push({ kind: 'butler', label: '管家', shortLabel: '管家', targetTopicKey: opts.snap.butler_key });
+  }
+  if (opts.launchData) {
+    list.push({ kind: 'new_topic', label: '新开话题', shortLabel: '新话题' });
+  }
+  return list;
+}

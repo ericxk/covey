@@ -1,0 +1,73 @@
+/**
+ * 手机端（390px）精读笔记半屏抽屉：
+ * - 严格复用现有 cv/m/Sheet.tsx（零改动 Sheet 内部），默认 65dvh 半屏高度露出上方对话原文；
+ * - 支持一键展开至 92dvh 与滚顶下拉手势关闭，全部交互触控区 >= 44px、输入框字号 16px 防缩放。
+ */
+import React, { useEffect, useState } from 'react';
+import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import { Sheet } from './m/Sheet';
+import { NoteBody } from './NoteBody';
+import type { NoteAnchorInfo } from './noteModel';
+import './notes.css';
+
+export interface NoteSheetProps {
+  open: boolean;
+  onClose: () => void;
+  topic: SnapshotTopic | undefined;
+  topicKey: string;
+  topicTitle: string;
+  project?: SnapshotProject;
+  topicReadOnly?: boolean;
+  noteReadOnly?: boolean;
+  onInsertComposer: (markdown: string) => void;
+  onJumpAnchor: (anchor: NoteAnchorInfo) => void;
+  onNavigateTopic?: (topicKey: string) => void;
+}
+
+export const NoteSheet: React.FC<NoteSheetProps> = ({
+  open,
+  onClose,
+  topic,
+  topicKey,
+  topicTitle,
+  project,
+  topicReadOnly = false,
+  noteReadOnly = false,
+  onInsertComposer,
+  onJumpAnchor,
+  onNavigateTopic,
+}) => {
+  const [expanded, setExpanded] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (!open) setExpanded(false);
+  }, [open, topicKey]);
+
+  return (
+    <Sheet
+      open={open}
+      onClose={onClose}
+      className={expanded ? 'note-msheet is-tall' : 'note-msheet'}
+      scrimClassName="note-mscrim"
+    >
+      <NoteBody
+        topic={topic}
+        topicKey={topicKey}
+        topicTitle={topicTitle}
+        project={project}
+        topicReadOnly={topicReadOnly}
+        noteReadOnly={noteReadOnly}
+        mobile
+        expanded={expanded}
+        onToggleExpand={() => setExpanded((v: boolean) => !v)}
+        onClose={onClose}
+        onInsertComposer={onInsertComposer}
+        onJumpAnchor={(anchor: NoteAnchorInfo) => {
+          onClose();
+          window.requestAnimationFrame(() => onJumpAnchor(anchor));
+        }}
+        onNavigateTopic={onNavigateTopic}
+      />
+    </Sheet>
+  );
+};

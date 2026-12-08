@@ -15,6 +15,8 @@ import { dropMention, participants, plainMentions, type MentionAttrs } from './m
 import { clearMentionEnv, clearMentionListInteraction, onMentionRequest, setMentionEnv } from './mentionEnv';
 import { usePaneId } from './PaneContext';
 import type { Trigger } from './RichText';
+import { resolveFeedSelection, type SelectionPopoverState } from './SelectionToolbar';
+import { appendToDraftMarkdown } from './noteModel';
 import {
   boxInput,
   candidates,
@@ -108,7 +110,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       setChosen(next.integrator);
     }
   };
-  const [sel, setSel] = useState<{ x: number; y: number; turn: RoomTurn; text: string } | null>(null);
+  const [sel, setSel] = useState<SelectionPopoverState | null>(null);
   // 问题面板“写回答”：引用不变，面板不因它重画
   const focusComposer = React.useCallback((): void => input.current?.focus(), []);
   const focusInput = (): void => {
@@ -296,27 +298,59 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     putQuote({ key: row.key, topic_key: topicKey, ...(row.seq ? { seq: row.seq } : {}), collab: c.key, who: '这次协作', text: asked });
   };
 
-  // 选中回答里的一段：浮出“引用这段”（只认一条回答之内的字）
-  const onMouseUp = (): void => {
-    if (!room) return;
+  // 选中回答里的一段：在话题页与大厅/负责人房间均浮出轻工具条（只认单条消息之内的选区）
+  const onMouseUp = (feedRoot?: Element | null): void => {
+    if (!room && mode !== 'topic') return;
     window.setTimeout(() => {
-      const s = window.getSelection();
-      const words: string = s?.toString().trim() ?? '';
-      const node: Node | null | undefined = s?.anchorNode;
-      const el: Element | null = node ? (node.nodeType === 1 ? (node as Element) : node.parentElement) : null;
-      const host: Element | null | undefined = el?.closest('[data-room-key]');
-      const focusEl: Node | null | undefined = s?.focusNode;
-      if (!words || !host || !s?.rangeCount || (focusEl && !host.contains(focusEl))) {
+      const parsed: SelectionPopoverState | null = resolveFeedSelection(
+        window.getSelection(),
+        feedRoot ?? null,
+        { width: window.innerWidth, height: window.innerHeight },
+      );
+      if (!parsed) {
         setSel(null);
         return;
       }
-      const t: RoomTurn | undefined = roomTurns.find((x: RoomTurn) => x.key === host.getAttribute('data-room-key'));
-      if (!t) return;
-      const r: DOMRect = s.getRangeAt(0).getBoundingClientRect();
-      // 按钮约 96px 宽、居中在选区上方：选区贴着屏幕左右边或顶上时收进来，不被视口裁掉一半（手机上常见，T1156）
-      const x: number = Math.min(Math.max(r.left + r.width / 2, 56), window.innerWidth - 56);
-      setSel({ x, y: Math.max(r.top - 6, 40), turn: t, text: words });
+      if (room && parsed.roomKey) {
+        const hit: RoomTurn | undefined = roomTurns.find((x: RoomTurn) => x.key === parsed.roomKey);
+        if (!hit) {
+          setSel(null);
+          return;
+        }
+      }
+      setSel(parsed);
     }, 0);
   };
-  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: isDirectHere(sayPlan), hasMentionTrigger: Boolean(trigger) };
+
+  /** 划词点击「追问这段」：大厅走结构化引用；普通话题页优先带结构化引用芯片，不可点名时以引用块填入输入框 */
+  const askSelection = (target: SelectionPopoverState, fallbackWho = '原回答'): void => {
+    if (room && target.roomKey) {
+      const rt: RoomTurn | undefined = roomTurns.find((x: RoomTurn) => x.key === target.roomKey);
+      if (rt) {
+        quoteOf(rt, target.text);
+        return;
+      }
+    }
+    if (canPick) {
+      putQuote({
+        key: target.seq ? `${topicKey}:${target.seq}` : topicKey,
+        topic_key: target.topicKey || topicKey,
+        ...(target.seq ? { seq: target.seq } : {}),
+        who: fallbackWho,
+        text: quoteText(target.text),
+      });
+      return;
+    }
+    const quoted: string = target.text
+      .split('\n')
+      .map((line: string) => `> ${line}`)
+      .join('\n');
+    const merged: string = appendToDraftMarkdown(getDraft(topicKey), `${quoted}\n\n`);
+    if (input.current) input.current.setValue(merged);
+    else setDraft(topicKey, merged);
+    setSel(null);
+    focusInput();
+  };
+
+  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: isDirectHere(sayPlan), hasMentionTrigger: Boolean(trigger) };
 }

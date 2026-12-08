@@ -7,7 +7,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, X } from 'lucide-react';
+import { ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -48,6 +48,7 @@ import {
 } from './splitLayout';
 
 import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
+import { useTopicPaneActions } from './PaneContext';
 
 function paneMetaOf(
   target: PaneTarget,
@@ -173,6 +174,10 @@ export const SplitPaneHeader: React.FC<{
     if (!parsed) return undefined;
     return findWorkbenchApp(pluginsIdx.data?.data, parsed.pluginId, parsed.entryId) ?? undefined;
   }, [pane.target, pluginsIdx.data?.data]);
+  const topicActions = useTopicPaneActions(pane.id);
+  const activeTopicNote = pane.target.kind === 'topic' && topicActions && topicActions.topicKey === pane.target.key && topicActions.toggleNote
+    ? topicActions
+    : null;
   const meta = useMemo(() => paneMetaOf(pane.target, snap, live, appItem), [pane.target, snap, live, appItem]);
   const projSub: string = pane.target.kind === 'project' ? (pane.target.sub ?? '') : '';
   const activeProjTab: 'chat' | 'brief' | 'memory' = projSub.startsWith('/brief') || projSub.startsWith('/rail')
@@ -380,6 +385,24 @@ export const SplitPaneHeader: React.FC<{
       ) : null}
 
       <div className="sp-hd-r">
+        {activeTopicNote ? (
+          <button
+            type="button"
+            className={`sp-note-btn short${activeTopicNote.noteOpen ? ' is-on' : ''}`}
+            data-testid={`split-pane-note-${pane.id}`}
+            aria-pressed={Boolean(activeTopicNote.noteOpen)}
+            aria-label={activeTopicNote.noteOpen ? '收起精读笔记' : '打开精读笔记'}
+            title="精读笔记"
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              activeTopicNote.toggleNote?.();
+            }}
+          >
+            <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+            <span>笔记</span>
+            {activeTopicNote.noteUnsentCount ? <span className="nr-open-n short">{activeTopicNote.noteUnsentCount}</span> : null}
+          </button>
+        ) : null}
         <SplitPaneMoreMenu pane={pane} snap={snap} />
         <button
           type="button"

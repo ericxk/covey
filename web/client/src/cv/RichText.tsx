@@ -72,14 +72,14 @@ function triggerOf(ed: Editor, ignoreComposing = false): Trigger | null {
 const replayed = new WeakSet<KeyboardEvent>();
 
 /** 允许行内代码与加粗、斜体、删除线、链接共存（只排斥重复 code），匹配 Markdown 语义并避免非空粘贴 node.check() 抛错 */
-const RichStarterKit = StarterKit.extend({
+export const RichStarterKit = StarterKit.extend({
   addExtensions() {
     return (this.parent?.() ?? []).map((ext) => (ext.name === 'code' ? ext.extend({ excludes: 'code' }) : ext));
   },
 });
 
 /** 包装 Markdown 扩展：所有入口（初始化、外部受控同步、setValue、粘贴解析）统一先补齐中文标点紧邻强调边界，清零哨兵并按 Schema 清洗 */
-const CjkMarkdown = Markdown.extend({
+export const CjkMarkdown = Markdown.extend({
   onBeforeCreate(props) {
     const raw: string | null = typeof this.editor.options.content === 'string' && this.editor.options.contentType === 'markdown'
       ? this.editor.options.content

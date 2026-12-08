@@ -1,0 +1,291 @@
+/**
+ * 旁栏精读笔记正文编辑器：
+ * - 支持 TipTap 3 所见即所得富文本与 </> Markdown 源码双模式无损切换；
+ * - 复用 RichStarterKit / CjkMarkdown / CjkMarkdownInput / MarkdownTable / sanitizeTiptapDoc / applyMarkdownPaste
+ *   以及富链接转 Markdown（htmlLinksToMarkdown）；
+ * - 关闭 TipTap 默认样式注入并加载进层基础样式 editor-base.css；
+ * - 点击锚点块（↩ 第 N 轮 · §要点）委托触发原回答定位与 1.2s 高亮。
+ */
+import React, { useEffect, useLayoutEffect, useRef } from 'react';
+import { EditorContent, useEditor, type Editor } from '@tiptap/react';
+import type { JSONContent } from '@tiptap/core';
+import { Placeholder } from '@tiptap/extensions';
+import { TaskItem, TaskList } from '@tiptap/extension-list';
+import { toast } from 'sonner';
+import { applyTextPaste, htmlLinksToMarkdown } from './composerText';
+import { looksLikeMarkdown, tidyMarkdown } from './markdownCjk';
+import { applyMarkdownPaste, revertMarkdownPasteToPlain } from './richPaste';
+import { CjkMarkdown, CjkMarkdownInput, MarkdownTable, RichStarterKit } from './RichText';
+import { NoteAnchor, NoteArchive } from './noteExtensions';
+import { tidyNoteMarkdown, type NoteAnchorInfo } from './noteModel';
+import './editor-base.css';
+
+const SERIALIZE_MS = 180;
+
+export interface NoteEditorProps {
+  value: string;
+  externalRev: number;
+  sourceMode: boolean;
+  readOnly?: boolean;
+  placeholder?: string;
+  onChange: (markdown: string) => void;
+  onBlurFlush?: () => void;
+  onJumpAnchor: (anchor: NoteAnchorInfo) => void;
+}
+
+export const NoteEditor: React.FC<NoteEditorProps> = ({
+  value,
+  externalRev,
+  sourceMode,
+  readOnly = false,
+  placeholder = '选中对话文字点「记入笔记」，或直接写下精读要点…',
+  onChange,
+  onBlurFlush,
+  onJumpAnchor,
+}) => {
+  const lastMd = useRef<string>(value);
+  const lastExtRev = useRef<number>(externalRev);
+  const edRef = useRef<Editor | null>(null);
+  const plainPasteUntil = useRef<number>(0);
+  const timer = useRef<number>(0);
+  const hint = useRef<string>(placeholder);
+  hint.current = placeholder;
+  const cb = useRef({ onChange, onBlurFlush, onJumpAnchor, readOnly });
+  cb.current = { onChange, onBlurFlush, onJumpAnchor, readOnly };
+
+  const cancelTimer = (): void => {
+    if (timer.current) {
+      window.clearTimeout(timer.current);
+      timer.current = 0;
+    }
+  };
+
+  const serializeNow = (ed: Editor | null): string => {
+    cancelTimer();
+    if (!ed || ed.isDestroyed) return lastMd.current;
+    const raw: string = ed.isEmpty ? '' : tidyNoteMarkdown(tidyMarkdown(ed.getMarkdown()));
+    if (raw !== lastMd.current) {
+      lastMd.current = raw;
+      cb.current.onChange(raw);
+    }
+    return raw;
+  };
+
+  const editor: Editor | null = useEditor({
+    extensions: [
+      RichStarterKit.configure({
+        link: { openOnClick: true, autolink: true, linkOnPaste: false },
+        underline: false,
+      }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      CjkMarkdownInput,
+      MarkdownTable,
+      NoteAnchor,
+      NoteArchive,
+      CjkMarkdown.configure({ indentation: { style: 'space', size: 2 } }),
+      Placeholder.configure({ placeholder: () => hint.current }),
+    ],
+    editable: !readOnly,
+    content: value,
+    contentType: 'markdown',
+    immediatelyRender: false,
+    shouldRerenderOnTransaction: false,
+    injectCSS: false,
+    editorProps: {
+      attributes: {
+        class: 'nr-rich prose max-w-none',
+        'aria-label': '精读笔记正文',
+        'aria-multiline': 'true',
+        role: 'textbox',
+        spellcheck: 'false',
+        'data-testid': 'note-rich-editor',
+      },
+      handleDOMEvents: {
+        blur: () => {
+          serializeNow(edRef.current);
+          cb.current.onBlurFlush?.();
+          return false;
+        },
+      },
+      handleKeyDown: (_view, e: KeyboardEvent): boolean => {
+        if ((e.metaKey || e.ctrlKey) && e.shiftKey && e.key.toLowerCase() === 'v') {
+          plainPasteUntil.current = Date.now() + 500;
+        }
+        return false;
+      },
+      handlePaste: (view, e: ClipboardEvent): boolean => {
+        if (cb.current.readOnly) return false;
+        const shiftPaste: boolean =
+          Boolean((view as unknown as { input?: { shiftKey?: boolean } }).input?.shiftKey)
+          || Date.now() <= plainPasteUntil.current;
+        plainPasteUntil.current = 0;
+        if (shiftPaste) return false;
+
+        const html: string = e.clipboardData?.getData('text/html') ?? '';
+        const plain: string = e.clipboardData?.getData('text/plain') ?? '';
+        const ed: Editor | null = edRef.current;
+        if (!ed || ed.isDestroyed || !ed.markdown || ed.isActive('codeBlock')) return false;
+
+        // 1. 优先复用飞书/网页富链接转 Markdown（[标题](url)）
+        const linkedMd: string | null = html ? htmlLinksToMarkdown(html, plain) : null;
+        if (linkedMd) {
+          try {
+            const parsed: JSONContent = ed.markdown.parse(linkedMd);
+            const snap = applyMarkdownPaste(ed, parsed, plain || linkedMd);
+            if (snap) {
+              e.preventDefault();
+              toast.message('已转换富链接为 Markdown', {
+                duration: 3800,
+                action: {
+                  label: '改为纯文本',
+                  onClick: () => {
+                    const curEd: Editor | null = edRef.current;
+                    if (!curEd || curEd.isDestroyed) return;
+                    revertMarkdownPasteToPlain(curEd, snap);
+                  },
+                },
+              });
+              return true;
+            }
+          } catch {
+            return false;
+          }
+        }
+
+        // 2. 纯文本像 Markdown 时复用非空粘贴 Schema 清洗与回退
+        if (html || !plain || !looksLikeMarkdown(plain)) return false;
+        let parsed: JSONContent;
+        try {
+          parsed = ed.markdown.parse(plain);
+        } catch {
+          return false;
+        }
+        const pasteSnap = applyMarkdownPaste(ed, parsed, plain);
+        if (!pasteSnap) return false;
+        e.preventDefault();
+        toast.message('已按 Markdown 格式粘贴', {
+          duration: 4200,
+          action: {
+            label: '改为纯文本',
+            onClick: () => {
+              const curEd: Editor | null = edRef.current;
+              if (!curEd || curEd.isDestroyed) return;
+              if (revertMarkdownPasteToPlain(curEd, pasteSnap) === 'edited') {
+                toast.message('内容已继续编辑，可用撤销键退回');
+              }
+            },
+          },
+        });
+        return true;
+      },
+    },
+    onUpdate: ({ editor: ed }: { editor: Editor }) => {
+      if (cb.current.readOnly) return;
+      if (!timer.current) {
+        timer.current = window.setTimeout(() => serializeNow(edRef.current), SERIALIZE_MS);
+      }
+    },
+  });
+
+  edRef.current = editor;
+
+  useEffect(() => {
+    if (editor && !editor.isDestroyed) {
+      editor.setEditable(!readOnly);
+    }
+  }, [editor, readOnly]);
+
+  useEffect(() => () => {
+    if (timer.current) serializeNow(edRef.current);
+  }, []);
+
+  // 切换为源码模式前先把编辑器里还没到防抖节拍的修改序列化出来
+  useEffect(() => {
+    if (sourceMode && timer.current) {
+      serializeNow(edRef.current);
+    }
+  }, [sourceMode]);
+
+  // 外部变化（加载完成、切话题/专项、摘录追加、归档分割线、切回富文本）同步进编辑器
+  useLayoutEffect(() => {
+    if (!editor || editor.isDestroyed || sourceMode) return;
+    const revChanged: boolean = externalRev !== lastExtRev.current;
+    if (!revChanged && value === lastMd.current) return;
+    cancelTimer();
+    lastExtRev.current = externalRev;
+    lastMd.current = value;
+    if (value) {
+      editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false });
+    } else {
+      editor.commands.clearContent(false);
+    }
+  }, [editor, value, externalRev, sourceMode]);
+
+  const handleContainerClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+    const target = e.target as Element | null;
+    const anchorHost: Element | null | undefined = target?.closest('[data-note-anchor-seq]');
+    if (anchorHost) {
+      e.preventDefault();
+      e.stopPropagation();
+      const seq: number = Number(anchorHost.getAttribute('data-note-anchor-seq') ?? 0);
+      if (seq > 0) {
+        cb.current.onJumpAnchor({
+          seq,
+          topicKey: anchorHost.getAttribute('data-note-anchor-topic') || undefined,
+          label: anchorHost.getAttribute('data-note-anchor-label') || `第 ${seq} 轮`,
+          snippet: anchorHost.getAttribute('data-note-anchor-snippet') || '',
+        });
+      }
+    }
+  };
+
+  const handleSourcePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+    if (readOnly) return;
+    const html: string = e.clipboardData?.getData('text/html') ?? '';
+    const plain: string = e.clipboardData?.getData('text/plain') ?? '';
+    if (!html) return;
+    const linkedMd: string | null = htmlLinksToMarkdown(html, plain);
+    if (!linkedMd) return;
+    const ta = e.currentTarget;
+    e.preventDefault();
+    const edit = applyTextPaste(ta.value, ta.selectionStart ?? ta.value.length, ta.selectionEnd ?? ta.value.length, linkedMd);
+    lastMd.current = edit.value;
+    onChange(edit.value);
+    window.requestAnimationFrame(() => {
+      ta.setSelectionRange(edit.start, edit.end);
+    });
+  };
+
+  if (sourceMode) {
+    return (
+      <div className="nr-src-wrap" data-sheet-no-drag="1">
+        <textarea
+          className="nr-src"
+          data-testid="note-source-editor"
+          aria-label="精读笔记 Markdown 源码"
+          value={value}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          spellCheck={false}
+          onPaste={handleSourcePaste}
+          onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
+            lastMd.current = e.target.value;
+            onChange(e.target.value);
+          }}
+          onBlur={() => onBlurFlush?.()}
+        />
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="nr-rich-wrap"
+      data-sheet-no-drag="1"
+      onClick={handleContainerClick}
+    >
+      <EditorContent editor={editor} />
+    </div>
+  );
+};

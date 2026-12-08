@@ -72,7 +72,11 @@ import './conversation-c.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
 import { buildRoom, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
-import { RoleAvatar, RouteWho, SelectionQuote, toQuestion } from './RoomBits';
+import { RoleAvatar, RouteWho, toQuestion } from './RoomBits';
+import { SelectionToolbar } from './SelectionToolbar';
+import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
+import { appendToDraftMarkdown } from './noteModel';
+import { copyText } from '@client/src/lib/clipboard';
 import { olderBannerState, pickQuestion } from './topicSlot';
 import { groupTurns, knownKey, mentionInfo, roomCollabs, topicRows, type Group, type MentionInfo, type QuoteRef } from './collab';
 import { UnreadLine, LivePill, ContextMeter, PendingList, QuestionSlot, chatMarks, usePageVisible } from './ConvBits';
@@ -144,7 +148,11 @@ export const Conversation: React.FC<{
   /** 手机端无换配置栏（管家页等）时的可点短模型标签与跳转目标 */
   mobileModelLabel?: string;
   mobileModelTo?: string;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo }) => {
+  /** 旁栏精读笔记摘录回调（划词「记入笔记」/ 段落与表格摘录 / 整轮摘录统一走这里） */
+  onNoteExcerpt?: (req: NoteExcerptRequest) => void;
+  /** 笔记栏「填入输入框」信号：每次递增把 Markdown 追加到当前话题输入框并聚焦（不关笔记栏） */
+  composerAppendSignal?: { id: number; text: string } | null;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const snapLive: boolean = useSnapshotLive();
@@ -372,7 +380,7 @@ export const Conversation: React.FC<{
   const steerTargetJobId: string = !butler && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
     : '';
-  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, canQueue: routeCanQueue, hasMentionTrigger } = useConvRoute({
+  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, hasMentionTrigger } = useConvRoute({
     room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive,
   });
   const onScroll = (): void => {
@@ -413,6 +421,7 @@ export const Conversation: React.FC<{
     const rootEl: HTMLElement | null = paneRoot.current;
     if (rootEl?.querySelector('[aria-expanded="true"][aria-haspopup="menu"]')) return true;
     if (eventTarget instanceof Element) {
+      if (eventTarget.closest('[data-testid="note-body"], [data-testid="note-rail"]')) return true;
       const editable = eventTarget.closest('input, textarea, [contenteditable="true"]');
       if (editable && (!rootEl || !rootEl.contains(editable))) return true;
     }
@@ -611,6 +620,24 @@ export const Conversation: React.FC<{
     input.current?.insert(curText && !/\s$/u.test(curText) ? ' @' : '@');
   }, [inviteSignal, topicKey]);
 
+  const prevAppendIdRef = useRef<number>(0);
+  useEffect(() => {
+    if (!composerAppendSignal || composerAppendSignal.id <= prevAppendIdRef.current || readonly) return;
+    prevAppendIdRef.current = composerAppendSignal.id;
+    const curText: string = getDraft(topicKey);
+    const merged: string = appendToDraftMarkdown(curText, composerAppendSignal.text);
+    if (input.current) input.current.setValue(merged);
+    else setDraft(topicKey, merged);
+    onText(merged);
+    window.requestAnimationFrame(() => input.current?.focus());
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [composerAppendSignal, readonly, topicKey]);
+
+  const noteExcerptCtxValue = useMemo(
+    () => (onNoteExcerpt ? { onExcerpt: onNoteExcerpt } : null),
+    [onNoteExcerpt],
+  );
+
   const stableQuote = useCallback((t: RoomTurn): void => actRef.current.quoteOf(t), []);
   const stablePutQuote = useCallback((q: QuoteRef): void => actRef.current.putQuote(q), []);
   const stableReplyCollab = useCallback((t: RoomTurn, c: CollabView | undefined): void => actRef.current.replyCollab(t, c), []);
@@ -627,7 +654,7 @@ export const Conversation: React.FC<{
     );
   }
   const recentOps: OutboxView[] = ownOutbox
-    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit')
+    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op')
     .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
     .slice(0, 3);
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
@@ -839,6 +866,7 @@ export const Conversation: React.FC<{
 
   return (
     <TurnActionsCtx.Provider value={turnActions}>
+    <NoteExcerptCtx.Provider value={noteExcerptCtxValue}>
     <div className={`conv${sceneCls}`}>
       {head}
       <div className="feedwrap">
@@ -849,9 +877,17 @@ export const Conversation: React.FC<{
         onWheel={onWheel}
         onTouchStart={onTouchStart}
         onTouchMove={onTouchMove}
+        onTouchEnd={() => {
+          if (room || mode === 'topic') onMouseUp(box.current);
+        }}
         onKeyDown={onKeyDown}
-        onPointerDown={onPointerDown}
-        onMouseUp={room ? onMouseUp : undefined}
+        onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => {
+          if (sel && !(e.target instanceof Element && e.target.closest('[data-testid="selection-toolbar"]'))) {
+            setSel(null);
+          }
+          onPointerDown(e);
+        }}
+        onMouseUp={room || mode === 'topic' ? () => onMouseUp(box.current) : undefined}
         data-testid="turns"
       >
         <div className="col">
@@ -1089,7 +1125,35 @@ export const Conversation: React.FC<{
       {marks.length > 1 ? (
         <JumpRail marks={marks} feed={box} onJump={(seq: number, tk?: string) => setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: location.key }))} />
       ) : null}
-      {sel ? <SelectionQuote at={{ x: sel.x, y: sel.y }} onClick={() => quoteOf(sel.turn, sel.text)} /> : null}
+      {sel ? (
+        <SelectionToolbar
+          selection={sel}
+          onAsk={!readonly ? () => {
+            askSelection(sel, topicWho);
+            window.getSelection?.()?.removeAllRanges();
+          } : undefined}
+          onNote={onNoteExcerpt ? () => {
+            onNoteExcerpt({
+              text: sel.text,
+              seq: sel.seq,
+              topicKey: sel.topicKey || topicKey,
+              heading: sel.heading,
+              kind: 'selection',
+            });
+            setSel(null);
+            window.getSelection?.()?.removeAllRanges();
+          } : undefined}
+          onCopy={() => {
+            const text: string = sel.text;
+            setSel(null);
+            window.getSelection?.()?.removeAllRanges();
+            void copyText(text, { readonly: true }).then((ok: boolean) => {
+              if (ok) toast.success('已复制选中内容');
+              else toast.error('没复制上，请手动复制');
+            });
+          }}
+        />
+      ) : null}
       {askSeen || queueEditing ? null : stage === 'unread' ? (
         <button type="button" className="btn sm to-latest to-unread" onClick={toUnread} data-testid="to-unread">
           <span className="to-latest-in short"><ArrowDown /> {U.unreadWords(unread.n)}</span>
@@ -1162,6 +1226,7 @@ export const Conversation: React.FC<{
         </Suspense>
       ) : null}
     </div>
+    </NoteExcerptCtx.Provider>
     </TurnActionsCtx.Provider>
   );
 };

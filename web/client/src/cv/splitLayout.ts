@@ -1577,6 +1577,7 @@ export interface PaneMoreCapsInput {
   hasTarget?: boolean;
   hasHeadAction?: boolean;
   hasDrawer?: boolean;
+  hasNote?: boolean;
   canPin?: boolean;
   canRename?: boolean;
   canOpenProject?: boolean;
@@ -1602,6 +1603,7 @@ export function paneMoreCapabilities(input: PaneMoreCapsInput): PaneMoreCaps {
   if (input.kind === 'topic') {
     if (input.hasHeadAction) items.push('headAction');
     if (input.hasDrawer) items.push('drawer');
+    if (input.hasNote) items.push('note');
     if (input.canPin) items.push('pin');
     if (input.canRename) items.push('rename');
     if (input.canOpenProject) items.push('toProject');

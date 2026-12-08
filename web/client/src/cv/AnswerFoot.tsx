@@ -1,5 +1,6 @@
 import React, { useContext, useState } from 'react';
 import {
+  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronRight,
@@ -19,6 +20,7 @@ import type { ArtifactItem, SnapshotTopic, StartedTopic, TurnRanWith, TurnView }
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useMemoryIndex, useSnapshot } from '@client/src/hooks/use-workbench';
 import { Sheet } from './m/Sheet';
+import { NoteExcerptCtx } from './noteExcerptCtx';
 import { artifactFold, fileSize, type ArtifactFold as Fold } from './artifactList';
 import { codeHref, turnMemoryRows, type TurnMemoryRow } from './memoryCenter';
 import { harnessName, isRunning, isWaiting, turnStats } from './lib';
@@ -219,6 +221,7 @@ export const AnswerFoot: React.FC<{
 }> = ({ turn, copy: what, process, onQuote }) => {
   const desktop: boolean = useIsDesktop();
   const actions = useContext(TurnActionsCtx);
+  const excerptCtx = useContext(NoteExcerptCtx);
   const [done, setDone] = useState<boolean>(false);
   const [memOpen, setMemOpen] = useState<boolean>(false);
   const [more, setMore] = useState<boolean>(false);
@@ -294,7 +297,17 @@ export const AnswerFoot: React.FC<{
       <span className="afoot-bits">{r.bits.map((x: string, j: number) => <span key={j} title={r.tip}>{x}</span>)}</span>
     </div>
   );
-  const hasSheet: boolean = !desktop && (Boolean(onQuote) || Boolean(actions && turn.key) || hasMore);
+  const canExcerpt: boolean = Boolean(excerptCtx && canCopy);
+  const triggerExcerpt = (): void => {
+    if (!excerptCtx || !canCopy) return;
+    excerptCtx.onExcerpt({
+      text: copyPayload,
+      seq: turn.seq || undefined,
+      topicKey: turn.topic_key || undefined,
+      kind: 'paragraph',
+    });
+  };
+  const hasSheet: boolean = !desktop && (Boolean(onQuote) || canExcerpt || Boolean(actions && turn.key) || hasMore);
 
   return (
     <div className="afoot">
@@ -330,6 +343,19 @@ export const AnswerFoot: React.FC<{
                 >
                   <CornerUpLeft />
                   <span>引用</span>
+                </button>
+              ) : null}
+              {canExcerpt ? (
+                <button
+                  type="button"
+                  className="afoot-copy"
+                  onClick={triggerExcerpt}
+                  title="记入精读笔记"
+                  aria-label="记入精读笔记"
+                  data-testid="turn-excerpt"
+                >
+                  <BookmarkPlus />
+                  <span>记笔记</span>
                 </button>
               ) : null}
               {actions && turn.key ? (
@@ -395,8 +421,25 @@ export const AnswerFoot: React.FC<{
 
       {hasSheet ? (
         <Sheet open={sheetOpen} onClose={() => setSheetOpen(false)} title="这条回答">
-          {(onQuote || (actions && turn.key)) ? (
+          {(onQuote || canExcerpt || (actions && turn.key)) ? (
             <div className="tm-list">
+              {canExcerpt ? (
+                <button
+                  type="button"
+                  className="tm-item"
+                  data-testid="turn-excerpt"
+                  onClick={() => {
+                    setSheetOpen(false);
+                    triggerExcerpt();
+                  }}
+                >
+                  <BookmarkPlus aria-hidden="true" />
+                  <span className="tm-item-tx">
+                    <span>记入精读笔记</span>
+                    <span className="tm-item-sub">把这条回答摘录进旁栏笔记并保留回跳锚点</span>
+                  </span>
+                </button>
+              ) : null}
               {onQuote ? (
                 <button
                   type="button"

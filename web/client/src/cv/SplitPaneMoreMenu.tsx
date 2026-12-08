@@ -14,6 +14,7 @@ import {
   ImageIcon,
   Link2,
   MoreHorizontal,
+  NotebookPen,
   PanelRight,
   Pencil,
   Pin,
@@ -226,6 +227,7 @@ export const SplitPaneMoreMenu: React.FC<{
     kind: pane.target.kind,
     hasTarget: pane.target.kind === 'topic' ? Boolean(topic) : pane.target.kind === 'project' ? Boolean(project) : true,
     hasDrawer: Boolean(activeTopicActions),
+    hasNote: Boolean(activeTopicActions?.toggleNote),
     hasHeadAction: Boolean(activeTopicActions?.headActionLabel && activeTopicActions.runHeadAction),
     canPin: Boolean(tFlags?.pin),
     canRename: Boolean(pane.target.kind === 'topic' ? tFlags?.rename : pFlags?.rename),
@@ -418,6 +420,22 @@ export const SplitPaneMoreMenu: React.FC<{
                       <PanelRight className="sp-more-ic" aria-hidden="true" />
                       <span className="sp-more-tx">进度与产物</span>
                       {activeTopicActions.drawerCount ? <span className="sp-more-cnt short">{activeTopicActions.drawerCount}</span> : null}
+                    </button>
+                  ) : null}
+                  {activeTopicActions?.toggleNote ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-note"
+                      onClick={() => {
+                        close();
+                        activeTopicActions.toggleNote?.();
+                      }}
+                    >
+                      <NotebookPen className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">{activeTopicActions.noteOpen ? '收起精读笔记' : '打开精读笔记'}</span>
+                      {activeTopicActions.noteUnsentCount ? <span className="sp-more-cnt short">{activeTopicActions.noteUnsentCount}</span> : null}
                     </button>
                   ) : null}
                   {tFlags.pin ? (
