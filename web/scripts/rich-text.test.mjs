@@ -12,7 +12,7 @@ import {
   stripSentinelFromTiptapDoc,
   tidyMarkdown,
 } from '../client/src/cv/markdownCjk.ts';
-import { applyMarkdownPaste, revertMarkdownPasteToPlain } from '../client/src/cv/richPaste.ts';
+import { applyMarkdownPaste, revertMarkdownPasteToPlain, sanitizeTiptapDoc } from '../client/src/cv/richPaste.ts';
 
 const src = readFileSync(new URL('../client/src/cv/RichText.tsx', import.meta.url), 'utf8');
 
@@ -516,4 +516,229 @@ test('二轮补修 #10B：looksLikeMarkdown 不再误排除 4 空格嵌套列表
   assert.equal(looksLikeMarkdown(hugeTrailingBlanks), true);
   const elapsed = performance.now() - t0;
   assert.ok(elapsed < 100, `48KB 连续尾部空行耗时 ${elapsed.toFixed(1)}ms，超过 100ms 预算`);
+});
+
+test('真实 TipTap 3 insertContentAt：含互斥/重复 mark、空容器、顶层图片与综合 Markdown 在空框和非空框全光标位置完整粘贴且可还原纯文本', async () => {
+  const { commands: tiptapCommands, getSchema, Node } = await import('@tiptap/core');
+  const { default: StarterKit } = await import('@tiptap/starter-kit');
+  const { MarkdownManager } = await import('@tiptap/markdown');
+  const { TaskItem, TaskList } = await import('@tiptap/extension-list');
+  const { EditorState, TextSelection } = await import('@tiptap/pm/state');
+  const { history, undo } = await import('@tiptap/pm/history');
+
+  const TableNode = Node.create({
+    name: 'markdownTable',
+    group: 'block',
+    atom: true,
+    addAttributes: () => ({ raw: { default: '' } }),
+    markdownTokenName: 'table',
+    parseMarkdown: (t) => ({ type: 'markdownTable', attrs: { raw: String(t.raw || '').trim() } }),
+    renderMarkdown: (n) => String(n.attrs?.raw || ''),
+  });
+  const RichKit = StarterKit.extend({
+    addExtensions() {
+      return (this.parent?.() ?? []).map((ext) => (ext.name === 'code' ? ext.extend({ excludes: 'code' }) : ext));
+    },
+  });
+
+  const buildEditorEnv = (useRichKit) => {
+    const extensions = [
+      (useRichKit ? RichKit : StarterKit).configure({
+        link: { openOnClick: false, autolink: false, linkOnPaste: false },
+        underline: false,
+      }),
+      TaskList,
+      TaskItem.configure({ nested: true }),
+      TableNode,
+    ];
+    const schema = getSchema(extensions);
+    const mgr = new MarkdownManager({ extensions, indentation: { style: 'space', size: 2 } });
+    const parse = (md) => {
+      const p = prepareCjkMarkdown(md);
+      const raw = mgr.parse(p.text);
+      return p.sentinel ? stripSentinelFromTiptapDoc(raw, p.sentinel) : raw;
+    };
+    const createEditor = (initDoc, selFrom, selTo) => {
+      let state = EditorState.create({
+        schema,
+        doc: initDoc ? schema.nodeFromJSON(initDoc) : undefined,
+        plugins: [history({ newGroupDelay: 500 })],
+      });
+      if (selFrom !== undefined) {
+        state = state.apply(state.tr.setSelection(TextSelection.create(state.doc, selFrom, selTo ?? selFrom)));
+      }
+      const fakeEditor = {
+        schema,
+        options: { parseOptions: {}, enableContentCheck: false, emitContentError: false },
+        emit() {},
+        storage: {},
+      };
+      return {
+        get isEmpty() {
+          return state.doc.textContent.length === 0
+            && state.doc.childCount === 1
+            && state.doc.firstChild?.type.name === 'paragraph';
+        },
+        get state() { return state; },
+        view: {
+          dispatch(tr) { state = state.apply(tr); },
+        },
+        commands: {
+          setContent(content) {
+            const tr = state.tr;
+            const ok = tiptapCommands.setContent(content)({ editor: fakeEditor, tr, dispatch: () => {}, commands: {} });
+            if (ok) state = state.apply(tr);
+            return ok;
+          },
+          insertContent(content) {
+            const tr = state.tr;
+            const ok = tiptapCommands.insertContentAt({ from: tr.selection.from, to: tr.selection.to }, content)({
+              editor: fakeEditor,
+              tr,
+              dispatch: () => {},
+              commands: {},
+            });
+            if (ok) state = state.apply(tr);
+            return ok;
+          },
+          focus(pos) {
+            if (pos === 'end') state = state.apply(state.tr.setSelection(TextSelection.atEnd(state.doc)));
+            return true;
+          },
+          undo() {
+            return undo(state, (tr) => { state = state.apply(tr); });
+          },
+        },
+      };
+    };
+    return { schema, mgr, parse, createEditor };
+  };
+
+  const trickySamples = [
+    ['加粗含行内代码', '**先改 `richPaste.ts` 里的逻辑**'],
+    ['斜体含行内代码', '*注意 `code` 写法*'],
+    ['删除线含行内代码', '~~旧的 `foo()` 写法~~'],
+    ['链接含行内代码', '查看 [`RichText.tsx`](https://example.com/RichText.tsx) 文件'],
+    ['重复加粗', '****重复加粗****'],
+    ['嵌套链接', '[外层 [内层](https://a.example)](https://b.example)'],
+    ['空引用', '> '],
+    ['空有序列表项', '1. \n2. 第二项'],
+    ['空任务清单项', '- [ ] \n- [x] 已完成'],
+    ['独立图片裸文本', '![结构图](https://example.com/fig.png)'],
+    [
+      '综合助手回复',
+      '**已定位根因：`richPaste.ts` 缺清洗。**\n\n### 核心明细\n\n- 查看 [`RichText.tsx`](https://example.com/r) 粘贴入口\n- 覆盖空框与非空框\n\n| 场景 | 结果 |\n| --- | --- |\n| 空框 | 通过 |\n| 非空框 | 通过 |\n\n```ts\nconst ok = true;\n```\n\n> 详见说明',
+    ],
+  ];
+
+  // 默认 StarterKit（code.excludes='_'）与 RichStarterKit（code.excludes='code'）两条链路都必须通过 node.check()
+  for (const useRichKit of [false, true]) {
+    const { schema, mgr, parse, createEditor } = buildEditorEnv(useRichKit);
+    for (const [label, md] of trickySamples) {
+      const parsed = parse(md);
+      const clean = sanitizeTiptapDoc(parsed, schema);
+      schema.nodeFromJSON(clean).check();
+
+      const singlePara = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '前面后面' }] }] };
+      const twoParas = {
+        type: 'doc',
+        content: [
+          { type: 'paragraph', content: [{ type: 'text', text: '第一段文字' }] },
+          { type: 'paragraph', content: [{ type: 'text', text: '第二段文字' }] },
+        ],
+      };
+      const placements = [
+        ['空框', null, undefined, undefined],
+        ['行首', singlePara, 1, 1],
+        ['行中', singlePara, 3, 3],
+        ['行尾', singlePara, 5, 5],
+        ['选中替换', singlePara, 2, 4],
+        ['跨段替换', twoParas, 3, 10],
+      ];
+
+      for (const [posLabel, initDoc, from, to] of placements) {
+        const ed = createEditor(initDoc, from, to);
+        const beforeText = ed.state.doc.textContent;
+        const snap = applyMarkdownPaste(ed, parsed, md);
+        assert.ok(snap, `${useRichKit ? 'RichKit' : 'DefaultKit'} ${label} @ ${posLabel} 必须成功返回快照`);
+        ed.state.doc.check();
+        const afterMd = tidyMarkdown(mgr.serialize(ed.state.doc.toJSON()));
+        if (posLabel === '行首') assert.ok(afterMd.includes('前面后面'), `${label} 行首粘贴不得丢原正文`);
+        if (posLabel === '行中') {
+          assert.ok(afterMd.includes('前面') && afterMd.includes('后面'), `${label} 行中粘贴须保留前后正文`);
+        }
+        if (posLabel === '行尾') assert.ok(afterMd.includes('前面后面'), `${label} 行尾粘贴不得丢原正文`);
+        if (posLabel === '选中替换') {
+          assert.ok(afterMd.includes('前') && afterMd.includes('面') && !afterMd.includes('面后'), `${label} 选中替换须只替选区`);
+        }
+        if (posLabel === '跨段替换') {
+          assert.ok(afterMd.includes('第一') && afterMd.includes('段文字'), `${label} 跨段替换须保留选区外前后文`);
+        }
+        if (useRichKit && label === '综合助手回复' && posLabel === '行尾') {
+          assert.ok(afterMd.includes('**已定位根因：`richPaste.ts` 缺清洗。**'), 'RichKit 须无损保留加粗内行内代码');
+          assert.ok(afterMd.includes('[`RichText.tsx`](https://example.com/r)'), 'RichKit 须无损保留链接内行内代码');
+          assert.ok(afterMd.includes('### 核心明细') && afterMd.includes('| 场景 | 结果 |') && afterMd.includes('```ts') && afterMd.includes('> 详见说明'));
+        }
+
+        // 「改为纯文本」与后续 Ctrl+Z 撤销隔离
+        assert.equal(revertMarkdownPasteToPlain(ed, snap), 'reverted', `${label} @ ${posLabel} 改为纯文本须成功`);
+        ed.state.doc.check();
+        ed.commands.undo();
+        if (posLabel !== '空框') {
+          assert.equal(ed.state.doc.textContent, beforeText, `${label} @ ${posLabel} 撤销纯文本后须完整回到粘贴前正文`);
+        }
+      }
+    }
+  }
+});
+
+test('applyMarkdownPaste 失败或文档未变时返回 null 且 RichText 仅在写入确认后才 e.preventDefault()', async () => {
+  const { Schema } = await import('@tiptap/pm/model');
+  const { EditorState } = await import('@tiptap/pm/state');
+  const schema = new Schema({
+    nodes: {
+      doc: { content: 'block+' },
+      paragraph: { group: 'block', content: 'inline*', toDOM: () => ['p', 0] },
+      text: { group: 'inline' },
+    },
+  });
+  const baseState = EditorState.create({
+    schema,
+    doc: schema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '已有内容' }] }] }),
+  });
+
+  const makeFailingEditor = (insertImpl) => ({
+    isEmpty: false,
+    state: baseState,
+    view: { dispatch() {} },
+    commands: {
+      setContent: () => false,
+      insertContent: insertImpl,
+      focus: () => true,
+      undo: () => true,
+    },
+  });
+
+  const parsed = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '新内容' }] }] };
+  assert.equal(applyMarkdownPaste(makeFailingEditor(() => false), parsed, '新内容'), null, 'insertContent 返回 false 须返回 null');
+  assert.equal(applyMarkdownPaste(makeFailingEditor(() => true), parsed, '新内容'), null, '文档未实际变化时须返回 null');
+  assert.equal(
+    applyMarkdownPaste(makeFailingEditor(() => { throw new RangeError('boom'); }), parsed, '新内容'),
+    null,
+    'insertContent 抛错时须捕获并返回 null 以便回退原生粘贴',
+  );
+  assert.equal(
+    applyMarkdownPaste(makeFailingEditor(() => true), { type: 'doc', content: [{ type: 'text', text: '' }] }, ''),
+    null,
+    '清洗后无有效块时须返回 null',
+  );
+
+  // RichText 接线守卫：先确认 applyMarkdownPaste 成功再调用 e.preventDefault()，并启用 RichStarterKit 与 sanitizeTiptapDoc
+  const applyAt = src.indexOf('const pasteSnap = applyMarkdownPaste(ed, parsed, plain);');
+  const guardAt = src.indexOf('if (!pasteSnap) return false;', applyAt);
+  const preventAt = src.indexOf('e.preventDefault();', guardAt);
+  assert.ok(applyAt > 0 && guardAt > applyAt && preventAt > guardAt, 'RichText 必须在确认 applyMarkdownPaste 写入成功后再 e.preventDefault()');
+  assert.match(src, /const RichStarterKit = StarterKit\.extend\(/u, 'RichText 须通过 RichStarterKit 放开 code mark 互斥');
+  assert.match(src, /excludes:\s*'code'/u, 'code mark 须仅排斥自身重复，允许与加粗/链接等共存');
+  assert.match(src, /sanitizeTiptapDoc\(/u, 'CjkMarkdown 解析出口须统一按 Schema 清洗');
 });

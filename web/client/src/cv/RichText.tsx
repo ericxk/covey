@@ -18,7 +18,7 @@ import {
   stripSentinelFromTiptapDoc,
   tidyMarkdown,
 } from './markdownCjk';
-import { applyMarkdownPaste, revertMarkdownPasteToPlain } from './richPaste';
+import { applyMarkdownPaste, revertMarkdownPasteToPlain, sanitizeTiptapDoc } from './richPaste';
 import { mentionAt, OBJ, type MentionTrigger } from './room';
 import { Mention } from './MentionNode';
 import type { MentionAttrs } from './mention';
@@ -71,7 +71,14 @@ function triggerOf(ed: Editor, ignoreComposing = false): Trigger | null {
 /** 换行键（Shift / Ctrl / ⌘ / Alt + Enter）转成的普通 Enter：自己的 handleKeyDown 认出它就放过，交给编辑器的键位 */
 const replayed = new WeakSet<KeyboardEvent>();
 
-/** 包装 Markdown 扩展：所有入口（初始化、外部受控同步、setValue、粘贴解析）统一先补齐中文标点紧邻强调边界，再清零哨兵 */
+/** 允许行内代码与加粗、斜体、删除线、链接共存（只排斥重复 code），匹配 Markdown 语义并避免非空粘贴 node.check() 抛错 */
+const RichStarterKit = StarterKit.extend({
+  addExtensions() {
+    return (this.parent?.() ?? []).map((ext) => (ext.name === 'code' ? ext.extend({ excludes: 'code' }) : ext));
+  },
+});
+
+/** 包装 Markdown 扩展：所有入口（初始化、外部受控同步、setValue、粘贴解析）统一先补齐中文标点紧邻强调边界，清零哨兵并按 Schema 清洗 */
 const CjkMarkdown = Markdown.extend({
   onBeforeCreate(props) {
     const raw: string | null = typeof this.editor.options.content === 'string' && this.editor.options.contentType === 'markdown'
@@ -80,16 +87,22 @@ const CjkMarkdown = Markdown.extend({
     const prep = raw ? prepareCjkMarkdown(raw) : null;
     if (prep?.sentinel) this.editor.options.content = prep.text;
     this.parent?.(props);
-    if (prep?.sentinel && this.editor.options.content && typeof this.editor.options.content === 'object') {
-      this.editor.options.content = stripSentinelFromTiptapDoc(this.editor.options.content, prep.sentinel);
+    if (this.editor.options.content && typeof this.editor.options.content === 'object') {
+      const cleaned = prep?.sentinel
+        ? stripSentinelFromTiptapDoc(this.editor.options.content, prep.sentinel)
+        : this.editor.options.content;
+      this.editor.options.content = this.editor.schema
+        ? sanitizeTiptapDoc(cleaned as JSONContent, this.editor.schema)
+        : cleaned;
     }
     const mgr = this.editor.markdown;
     if (mgr) {
       const origParse = mgr.parse.bind(mgr);
       mgr.parse = (md: string) => {
         const p = prepareCjkMarkdown(md);
-        const doc = origParse(p.text);
-        return p.sentinel ? stripSentinelFromTiptapDoc(doc, p.sentinel) : doc;
+        const rawDoc = origParse(p.text);
+        const stripped = p.sentinel ? stripSentinelFromTiptapDoc(rawDoc, p.sentinel) : rawDoc;
+        return this.editor.schema ? sanitizeTiptapDoc(stripped, this.editor.schema) : stripped;
       };
     }
   },
@@ -289,7 +302,7 @@ export const RichText = forwardRef<
   };
   const editor: Editor | null = useEditor({
     extensions: [
-      StarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false }, underline: false }),
+      RichStarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false }, underline: false }),
       TaskList,
       TaskItem.configure({ nested: true }),
       CjkMarkdownInput,
@@ -367,12 +380,16 @@ export const RichText = forwardRef<
         if (html || !plain || !ed || ed.isDestroyed || !ed.markdown || ed.isActive('codeBlock') || !looksLikeMarkdown(plain)) {
           return false;
         }
-        const parsed: JSONContent = ed.markdown.parse(plain);
-        const blocks: JSONContent[] = Array.isArray(parsed.content) ? parsed.content : [];
-        if (!blocks.length) return false;
-        e.preventDefault();
+        let parsed: JSONContent;
+        try {
+          parsed = ed.markdown.parse(plain);
+        } catch {
+          // Markdown 解析异常时放行原生纯文本粘贴
+          return false;
+        }
         const pasteSnap = applyMarkdownPaste(ed, parsed, plain);
         if (!pasteSnap) return false;
+        e.preventDefault();
         toast.message('已按 Markdown 格式粘贴', {
           duration: 4500,
           action: {
