@@ -8,6 +8,7 @@ without its picture; a topic has no picture, its T number is its badge (T638).""
 from __future__ import annotations
 
 import json
+import struct
 from html import unescape
 import tempfile
 import unittest
@@ -448,15 +449,19 @@ class AvatarsTest(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.state = Path(self.tmp.name)
 
-    def test_the_pool_is_twenty_files_that_are_there_and_the_butler_has_its_own(self):
-        self.assertEqual(47, len(set(avatars.POOL)))
+    def test_the_pool_files_exist_in_hd_and_the_butler_has_its_own(self):
+        self.assertEqual(79, len(set(avatars.POOL)))
         for name in (*avatars.POOL, avatars.BUTLER):
-            self.assertTrue(avatars.asset(name).is_file(), name)
+            path = avatars.asset(name)
+            self.assertTrue(path.is_file(), name)
+            head = path.read_bytes()[:26]
+            self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n", name)
+            self.assertEqual((480, 480), struct.unpack(">II", head[16:24]), name)
         self.assertIsNone(avatars.asset("../x"))
         self.assertIsNone(avatars.asset("nobody"))
         self.assertIsNone(avatars.asset("topic"))  # A topic's T number is its badge (T638): no picture to upload.
         self.assertEqual(
-            {"bot": 8, "G": 4, "sea": 3, "meme": 32},
+            {"bot": 8, "G": 4, "sea": 3, "meme": 64},
             {k: sum(n.startswith(f"{k}-") for n in avatars.POOL) for k in ("bot", "G", "sea", "meme")},
         )
 
@@ -477,13 +482,19 @@ class AvatarsTest(unittest.TestCase):
         from covey.core import projects
 
         self._seed_project("plegacy1", state=projects.ACTIVE, created_at=1000.0)
+        self._seed_project("pkeep001", state=projects.ACTIVE, created_at=900.0)
         (self.state / avatars.FILE).write_text(
-            json.dumps({"leads": {"oc_1": {"plegacy1": "M-2"}}}, ensure_ascii=False)
+            json.dumps({
+                "leads": {"oc_1": {"plegacy1": "M-2", "pkeep001": "G-1"}},
+                "manual": {"oc_1": ["plegacy1", "pkeep001"]},
+            }, ensure_ascii=False)
         )
         migrated = avatars.lead_name(self.state, "oc_1", "plegacy1")
         self.assertIn(migrated, avatars.POOL)
         saved = json.loads((self.state / avatars.FILE).read_text())
         self.assertEqual(migrated, saved["leads"]["oc_1"]["plegacy1"])
+        # Auto-migration must drop stale manual flag on the migrated project while preserving other manual picks.
+        self.assertEqual(["pkeep001"], saved.get("manual", {}).get("oc_1", []))
 
     def test_a_project_that_is_gone_lets_go_of_its_picture(self):
         with mock.patch("covey.core.avatars.projects.read_record", return_value={"id": "x"}):
@@ -553,7 +564,7 @@ class AvatarsTest(unittest.TestCase):
         tie_healed = avatars.lead_name(self.state, "oc_1", "ptie000b")
         self.assertNotIn(tie_healed, {"G-9", "bot-cobalt", healed, "G-3"})
 
-        # Pool saturated (>20 active projects): stays stable on a least-used avatar without churning.
+        # Pool saturated (>len(POOL) active projects): stays stable on a least-used avatar without churning.
         full_leads = {}
         for i, pic in enumerate(avatars.POOL):
             pid = f"pfull{i:03d}"

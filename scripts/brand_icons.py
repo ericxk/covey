@@ -12,7 +12,7 @@
 - web/client/public/apple-touch-icon.png  180 px 方图、不透明（iPhone 把透明处画成黑色），加到主屏幕用
 - web/client/public/icon-192.png、icon-512.png  manifest 的图标（purpose any），方图、不透明
 - web/client/public/icon-maskable-512.png       manifest 的 maskable 图标：安卓按圆、方、水滴裁，鸟都在中间 80% 里
-- covey/assets/avatars/butler.svg、butler.png  管家头像：靛色圆底上一只系领结的白色鹌鹑（PNG 240 px，飞书卡片和网页用）
+- covey/assets/avatars/butler.svg、butler.png  管家头像：靛色圆底上一只系领结的白色鹌鹑（PNG 480 px，飞书卡片和网页用）
 
 主体要大：两只鹌鹑占圆的约四分之三（原来不到一半），在 16~28 px 的地方也看得出是鸟。
 """
@@ -125,7 +125,7 @@ PNGS = (
     ("web/client/public/icon-192.png", app_icon, 192, False),
     ("web/client/public/icon-512.png", app_icon, 512, False),
     ("web/client/public/icon-maskable-512.png", lambda: app_icon(0.8), 512, False),
-    ("covey/assets/avatars/butler.png", butler, 240, True),
+    ("covey/assets/avatars/butler.png", butler, 480, True),
 )
 
 

@@ -17,7 +17,7 @@ from covey.core.locks import shared_file_lock
 from covey.core.state import read_for_write, read_object, write_json
 
 BUTLER = "butler"
-# Modern geometric bots (8), retained high-saturation DiceBear Moods (4) & sea set (3), and redrawn memes (32):
+# Modern geometric bots (8), retained high-saturation DiceBear Moods (4) & sea set (3), and stylized memes (64):
 # filenames without ".png".
 POOL = (
     "bot-cobalt", "bot-coral", "bot-emerald", "bot-amber",
@@ -32,6 +32,14 @@ POOL = (
     "meme-khaby", "meme-marmot", "meme-shushu", "meme-wooden-fish",
     "meme-eat-melon", "meme-salted-fish", "meme-table-flip", "meme-deal-with-it",
     "meme-loading-cat", "meme-zundu-cat", "meme-touch-fish", "meme-zhenxiang",
+    "meme-banana-cat", "meme-happy-cat", "meme-pop-cat", "meme-side-eye-dog",
+    "meme-bonk-shiba", "meme-sad-hamster", "meme-scream-chicken", "meme-goose-knife",
+    "meme-fire-chaos", "meme-cool-frog", "meme-coffee-iv", "meme-ddl-rush",
+    "meme-code-works", "meme-cyber-incense", "meme-clock-out", "meme-meeting-daze",
+    "meme-payday", "meme-night-owl", "meme-pass-pot", "meme-move-bricks",
+    "meme-galaxy-brain", "meme-milk-tea", "meme-panda-point", "meme-smart-fox",
+    "meme-hold-on", "meme-red-flower", "meme-clown", "meme-empty-wallet",
+    "meme-shock-cat", "meme-zen-cat", "meme-lucky-koi", "meme-charge-duck",
 )
 LIVE_STATES = (projects.ACTIVE, projects.PAUSED)
 ASSETS = Path(__file__).resolve().parents[1] / "assets" / "avatars"
@@ -57,8 +65,9 @@ def digest(name) -> str:
 
 def pick(project_id, taken=(), active_counts=None) -> str:
     """The name of POOL for ``project_id``: its hash's place, else the next one not in ``taken``. When every name in
-    POOL has been taken (e.g. >20 historical projects) and ``active_counts`` ({name: count among active/paused
-    projects}) is given, prefer an avatar unused by active projects, else the least-used active avatar in ring order."""
+    POOL has been taken (more historical projects than ``len(POOL)``) and ``active_counts`` ({name: count among
+    active/paused projects}) is given, prefer an avatar unused by active projects, else the least-used active avatar in
+    ring order."""
     start = int(hashlib.sha256(str(project_id).encode()).hexdigest(), 16) % len(POOL)
     ring = [POOL[(start + step) % len(POOL)] for step in range(len(POOL))]
     free = next((name for name in ring if name not in taken), None)
@@ -195,12 +204,13 @@ def _resolve_lead(state_dir, chat_id, project_id, *, create: bool, prefer_yield:
                 return candidate
             if not create:
                 return ""
-            # A project that is gone (no record) lets go of its picture.
+            # A project that is gone (no record) lets go of its picture. Prune manual before inserting the
+            # auto-assigned/migrated project so an automatically migrated avatar is not marked manually chosen.
             cleaned = _clean_leads(state_dir, leads, project_id)
+            _prune_manual(manual_chats, chat_id, cleaned)
             active_counts = _active_counts(state_dir, cleaned, project_id)
             name = pick(project_id, set(cleaned.values()), active_counts=active_counts)
             cleaned[project_id] = name
-            _prune_manual(manual_chats, chat_id, cleaned)
             _write_ledger(path, data, chats, chat_id, cleaned, manual_chats)
             return name
     except OSError:

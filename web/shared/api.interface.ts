@@ -860,6 +860,14 @@ export const PROJECT_AVATARS = [
   'meme-khaby', 'meme-marmot', 'meme-shushu', 'meme-wooden-fish',
   'meme-eat-melon', 'meme-salted-fish', 'meme-table-flip', 'meme-deal-with-it',
   'meme-loading-cat', 'meme-zundu-cat', 'meme-touch-fish', 'meme-zhenxiang',
+  'meme-banana-cat', 'meme-happy-cat', 'meme-pop-cat', 'meme-side-eye-dog',
+  'meme-bonk-shiba', 'meme-sad-hamster', 'meme-scream-chicken', 'meme-goose-knife',
+  'meme-fire-chaos', 'meme-cool-frog', 'meme-coffee-iv', 'meme-ddl-rush',
+  'meme-code-works', 'meme-cyber-incense', 'meme-clock-out', 'meme-meeting-daze',
+  'meme-payday', 'meme-night-owl', 'meme-pass-pot', 'meme-move-bricks',
+  'meme-galaxy-brain', 'meme-milk-tea', 'meme-panda-point', 'meme-smart-fox',
+  'meme-hold-on', 'meme-red-flower', 'meme-clown', 'meme-empty-wallet',
+  'meme-shock-cat', 'meme-zen-cat', 'meme-lucky-koi', 'meme-charge-duck',
 ] as const;
 export type ProjectAvatarName = (typeof PROJECT_AVATARS)[number];
 

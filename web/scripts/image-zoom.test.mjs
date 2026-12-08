@@ -369,17 +369,21 @@ test('ZoomStage、TurnImages 与 DraftLightbox 统一接入 lightbox.css、加�
   assert.match(draftLightbox, /document\.body\.style\.overflow/u, 'DraftLightbox 打开时须锁定背景滚动');
 });
 
-test('AvatarLightbox、默认不拦截导航与头像选择器契约：全员默认不放大、非导航显式开启、灯箱焦点与 Esc 避让 ⌘K', async () => {
+test('AvatarLightbox、79 高清头像池与默认不拦截导航契约：全量 480px、全员默认不放大、非导航显式开启、灯箱焦点与 Esc 避让 ⌘K', async () => {
   const { PROJECT_AVATARS } = await import('../shared/api.interface.ts');
-  assert.equal(PROJECT_AVATARS.length, 47, '候选池应为 8 个几何同事 + 7 个高饱和旧头 + 32 个热梗共 47 个');
-  assert.equal(new Set(PROJECT_AVATARS).size, 47, '候选池头像名不得重复');
+  assert.equal(PROJECT_AVATARS.length, 79, '候选池应为 8 个几何同事 + 7 个高饱和旧头 + 64 个热梗共 79 个');
+  assert.equal(new Set(PROJECT_AVATARS).size, 79, '候选池头像名不得重复');
   assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('bot-')).length, 8);
   assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('G-') || n.startsWith('sea-')).length, 7);
-  assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('meme-')).length, 32);
+  assert.equal(PROJECT_AVATARS.filter((n) => n.startsWith('meme-')).length, 64);
 
   const avatarsDir = path.resolve(CV_DIR, '..', '..', '..', '..', 'covey', 'assets', 'avatars');
   for (const name of ['butler', ...PROJECT_AVATARS]) {
-    assert.ok(fs.existsSync(path.join(avatarsDir, `${name}.png`)), `缺少头像资源 ${name}.png`);
+    const fp = path.join(avatarsDir, `${name}.png`);
+    assert.ok(fs.existsSync(fp), `缺少头像资源 ${name}.png`);
+    const head = fs.readFileSync(fp).subarray(0, 24);
+    assert.equal(head.readUInt32BE(16), 480, `头像 ${name}.png 宽度须为 480px`);
+    assert.equal(head.readUInt32BE(20), 480, `头像 ${name}.png 高度须为 480px`);
   }
 
   const avLightbox = fs.readFileSync(path.join(CV_DIR, 'AvatarLightbox.tsx'), 'utf8');
