@@ -3,7 +3,9 @@ without a sender, an installer with systemd only, the default web host; a retire
 from __future__ import annotations
 
 import argparse
+import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -118,7 +120,10 @@ class WithoutHooksTests(unittest.TestCase):
         from covey.app.menu_panel import hub_tabs
         from covey.app.proxy.proxy import Proxy
         from covey.cards.settings_hub import PROXY
-        with mock.patch.object(extensions, "hook", return_value=None):
+        # No v1 plugin sends either: a data home of its own, not the machine's, whose plugins may well have one
+        # (proxy_send's lookups without a state directory read the data home's plugin registry).
+        with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"COVEY_DATA_HOME": home}), \
+                mock.patch.object(extensions, "hook", return_value=None):
             self.assertFalse(proxy_send.available())
             self.assertNotIn(PROXY, hub_tabs())
             proxy = Proxy.__new__(Proxy)
