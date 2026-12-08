@@ -666,6 +666,60 @@
     background: var(--hover);
   }
 
+  /* 失败发言（待发气泡和历史里的残留行共用 SayFail）：气泡描红、至少放得下一行原因；
+     底下一块先写红字“未发送”，后面是 Covey 的原话（换行写全，不截断），再一排修法，删掉放最后、最轻 */
+  .cv .feed .um.is-failed {
+    min-width: min(86%, 440px);
+  }
+  .cv .feed .um > .um-fail {
+    flex: 1 0 100%;
+    min-width: 0;
+    margin-top: 6px;
+    padding-top: 8px;
+    border-top: 1px solid color-mix(in srgb, var(--fail) 24%, var(--line));
+    display: grid;
+    gap: 8px;
+    text-align: left;
+  }
+  .cv .um-fail-why {
+    display: flex;
+    align-items: flex-start;
+    gap: 6px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.6;
+    color: color-mix(in srgb, var(--fail) 62%, var(--t1));
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+  .cv .um-fail-why > svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+    margin-top: 4px;
+    color: var(--fail);
+  }
+  .cv .um-fail-why b {
+    font-weight: 600;
+    color: var(--fail);
+  }
+  .cv .um-fail .um-fail-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: 0;
+  }
+  .cv .um-fail-btn.quiet {
+    border-color: transparent;
+    background: transparent;
+    color: var(--t2);
+  }
+  .cv .um-fail-btn.quiet:hover {
+    border-color: transparent;
+    background: color-mix(in srgb, var(--fail) 9%, transparent);
+    color: var(--fail);
+  }
+
   /* 已停止空轮次瘦身单行：收拢模板正文，克制灰字展示 + 右侧编辑重发 */
   .cv .conv .feed .msg.msg-stopped-slim,
   .cv .conv.conv-room .feed .msg.msg-stopped-slim,

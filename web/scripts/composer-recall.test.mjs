@@ -279,10 +279,13 @@ test('必做 3D：已停止空轮次瘦身单行精准识别三类模板句，�
   assert.equal(R.isStoppedTemplateTurn({ ...base, body: '任务 #12871 已停止。已保存的结果和记录保留在本话题。', artifacts: [{ name: 'out.md' }] }), false);
   assert.equal(R.isStoppedTemplateTurn({ ...base, body: '任务 #12871 已停止。已保存的结果和记录保留在本话题。', images: [{ id: 'a'.repeat(32), kind: 'shown' }] }), false);
 
-  // 组件接线检查：失败气泡一键恢复钮 + 已停止单行瘦身 + 停并重改
+  // 组件接线检查：失败气泡一键恢复钮（重试的发法写在悬停提示里：按新一轮发送、作为补充再发、重新提交）+ 已停止单行瘦身 + 停并重改
   const bits = read('cv/ConvBits.tsx');
-  assert.match(bits, /按新一轮发送/u);
-  assert.match(bits, /放回输入框/u);
+  assert.match(bits, /<SayFail[\s\S]*resendTitle=\{resendTitle\}/u);
+  const sayFail = read('cv/SayFail.tsx');
+  assert.match(sayFail, />重试</u);
+  assert.match(sayFail, />放回输入框</u);
+  assert.match(read('cv/Conversation.tsx'), /'按新一轮发送'/u);
   const ct = read('cv/chatTurn.tsx');
   assert.match(ct, /isStoppedTemplateTurn/u);
   assert.match(ct, /编辑重发/u);

@@ -53,7 +53,7 @@ const isAnswer = (o: TurnView): boolean => !!o.answers?.length || isAnswerBody(o
 const JUMP_RING = '0 0 0 2px color-mix(in srgb, var(--a1) 70%, transparent)';
 
 /** 你说的一句（或负责人、管家替你说的）：靠右的气泡。答题的那句画成“问题 → 选择”的表，选项外写的字跟在下面；改过的能看原文 */
-export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, route, opNotes }: {
+export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, route, opNotes, fail }: {
   o: TurnView;
   answers?: TurnAnswer[] | null;
   hl?: boolean;
@@ -61,6 +61,8 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
   route?: React.ReactNode;
   /** 附着在这条气泡下方的网页操作回执小字 */
   opNotes?: OutboxView[];
+  /** 这一行其实没发出去（Covey 拒收，旧版先写进了历史）：气泡描红，底下写未发送和原因、修法（cv/SayFail.tsx） */
+  fail?: React.ReactNode;
 }) {
   const [raw, setRaw] = useState<boolean>(false);
   const [quoteOpen, setQuoteOpen] = useState<boolean>(false);
@@ -75,7 +77,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
     ? local.length === o.images.length ? o.images.map((img: TurnImage, i: number): DrawnImage => (img.gone ? img : { ...img, src: local[i].src })) : o.images
     : local.length ? local : undefined;
   return (
-    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}`} data-seq={o.seq} data-topic-key={o.topic_key || undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
+    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}${fail ? ' is-failed' : ''}`} data-seq={o.seq} data-topic-key={o.topic_key || undefined} data-testid={fail ? 'owner-failed-bubble' : undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
       <div className="um-tx">
         {label ? (
           <span className="a-who">
@@ -121,6 +123,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
         {route ? <span className="rm-route"> {route}</span> : null}
       </span>
       {imgs?.length ? <SentImages images={imgs} /> : null}
+      {fail ?? null}
       {opNotes?.length ? (
         <div className="um-ops" data-testid="owner-op-notes">
           {opNotes.map((op: OutboxView) => (
@@ -450,7 +453,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
 });
 
 /** 一轮：你说的几句（气泡）和回答 */
-export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey }: {
+export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, avatar, fail, hideBody, onEditResend, topicKey, liveTopic, replyRef, autoReport, opNotes, lastOwnerKey, ownerFails }: {
   owner: TurnView[];
   agent: TurnView | null;
   hl: number | null;
@@ -465,6 +468,8 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
   autoReport?: boolean;
   opNotes?: OutboxView[];
   lastOwnerKey?: string | null;
+  /** 其实没发出去的那几行（轮次 key → 底下那块未发送） */
+  ownerFails?: ReadonlyMap<string, React.ReactNode>;
 }) {
   return (
     <>
@@ -475,6 +480,7 @@ export const ChatRound = React.memo(function ChatRound({ owner, agent, hl, who, 
           answers={agent?.answers}
           hl={hl === o.seq}
           opNotes={opNotes?.length && o.key === lastOwnerKey ? opNotes : undefined}
+          fail={ownerFails?.get(o.key)}
         />
       ))}
       {agent ? <AgentTurn turn={agent} hl={hl === agent.seq} who={who} avatar={avatar} fail={fail} hideBody={hideBody} onEditResend={onEditResend} topicKey={topicKey} liveTopic={liveTopic} replyRef={replyRef} autoReport={autoReport} /> : null}

@@ -1365,6 +1365,13 @@
   .cv.m .um-fail-acts {
     gap: var(--hit-gap);
   }
+  /* 手机上失败气泡占满气泡宽度，原因照样写全；四个修法按 44px 热区排，挤不下自动换行 */
+  .cv.m .feed .um.is-failed {
+    min-width: min(92%, 440px);
+  }
+  .cv.m .um-fail .um-fail-why {
+    font-size: 14px;
+  }
   .cv.m .qb-bubble {
     border: 0;
     border-left: 2px dashed var(--accent-t);

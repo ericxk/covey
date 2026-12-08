@@ -10,10 +10,13 @@ import { useQueryClient } from '@tanstack/react-query';
 import { isRoomFetched, newOpId, useRoomTurns, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, withTurnsConfig } from '../data/feedPage';
-import { isOverlayPhase, type PendingOp } from '../data/pendingOps';
+import { isOverlayPhase, pendingOps, type PendingOp } from '../data/pendingOps';
 import { seenToken } from '../data/topicSeen';
 import { attachQueueDropRecall, sendOp, sendQuiet, useSendOutbox, useTopicOverlayOps, type OpResult } from './sendOp';
-import { addPending, getDraft, getLocalImages, getPending, markSeenSent, patchPending, removePending, setDraft, type Pending, type PendingFile } from '@client/src/lib/conv-store';
+import { addPending, dismissFailedSay, getDraft, getLocalImages, getPending, markSeenSent, patchPending, removePending, setDraft, useFailedSays, type Pending, type PendingFile } from '@client/src/lib/conv-store';
+import { failFix, failedSayIndex, failedTurnsOf, type FailFix, type FailedSay } from './failedSay';
+import { SayFail } from './SayFail';
+import { openSwitch } from './switchOpen';
 import { afterSend } from '@client/src/lib/idle';
 import { ageMs, dateDividerLabel, dayKey, errorText, loadErrorText } from './format';
 import { byMember, starterWords, topicAllows } from './groups';
@@ -116,6 +119,8 @@ function oid(o: object | null | undefined): number {
 const NO_COLLABS: CollabView[] = [];
 /** 没有排队消息时用同一个空数组 */
 const NO_QUEUED: QueuedJobView[] = [];
+/** 没有失败发言时用同一个空表 */
+const NO_FAIL_ELS: ReadonlyMap<string, React.ReactNode> = new Map<string, React.ReactNode>();
 
 /** 一个对话：话题、负责人、管家共用，一条线三种行（对话块、动作行、动态组）。 */
 export const Conversation: React.FC<{
@@ -316,6 +321,10 @@ export const Conversation: React.FC<{
   const outbox: OutboxView[] = data?.outbox ?? [];
   const ownOutbox: OutboxView[] = useMemo(() => filterOwnOutbox(outbox, topicKey), [outbox, topicKey]);
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
+  // 失败的发言（本页记着的和发件箱里被拒的）：历史里有残留行的在原位画成未发送，删掉的整行藏起来（cv/failedSay.ts）
+  const failedLocal: readonly Pending[] = useFailedSays();
+  const failIdx: ReadonlyMap<string, FailedSay> = useMemo(() => failedSayIndex(outbox, failedLocal), [outbox, failedLocal]);
+  const failedTurns: ReadonlyMap<string, FailedSay> = useMemo(() => failedTurnsOf(turns, failIdx), [turns, failIdx]);
   const roomKind: ConversationRoomKind = !room ? 'topic' : room.lead ? 'lead' : 'butler';
   // 三类房间统一只认本会话主角自己的真实轮次：普通话题、负责人与纯管家页优先读 tq.data，全部动态页无单一主角运行态
   const ownTurnsReady: boolean = isActivityRoom
@@ -410,7 +419,12 @@ export const Conversation: React.FC<{
   }, [butler, paneActive, paneFocused, pageVisible, topicUnread, topic, seenSig, topicKey, qc]);
 
   // 分组：你说的几句 + 回答（cv/collab.ts groupTurns）
-  const rows: TurnView[] = useMemo(() => (room ? turns : topicRows(turns, collabs, topicKey)), [room, turns, collabs, topicKey]);
+  const rows: TurnView[] = useMemo(() => {
+    const kept: TurnView[] = [...failedTurns.values()].some((f: FailedSay) => f.dismissed)
+      ? turns.filter((t: TurnView) => !failedTurns.get(t.key)?.dismissed)
+      : turns;
+    return room ? kept : topicRows(kept, collabs, topicKey);
+  }, [room, turns, failedTurns, collabs, topicKey]);
   const prevGroups = useRef<Group[] | null>(null);
   const groups: Group[] = useMemo(() => {
     const st: Group[] = stableList(prevGroups.current, groupTurns(rows), groupKey, 2);
@@ -468,6 +482,39 @@ export const Conversation: React.FC<{
     onFeedScroll();
   };
   const turnTopic = (key: string): SnapshotTopic | undefined => snap?.topics.find((x: SnapshotTopic) => x.key === key);
+  /** 失败的这句往哪儿修：发给谁就修谁的配置（管家去设置 → 模型，负责人和话题就地换配置） */
+  const failFixOf = (p: Pending, reason: string): FailFix | null => {
+    const target: string = (p.targetTopicKey || topicKey).trim();
+    return failFix(reason, target, { butlerKey, topic: turnTopic(target) ?? (target === topicKey ? topic : undefined) });
+  };
+  // 历史残留行原位那块“未发送”：动作在点下去时再取最新的（是否在跑、能否排队都会变），元素只随失败本身变
+  const failActRef = useRef<{ resend: (p: Pending) => void; restore: (p: Pending) => void; fix: (f: FailFix) => void }>({
+    resend: () => undefined,
+    restore: () => undefined,
+    fix: () => undefined,
+  });
+  const ownerFailEls: ReadonlyMap<string, React.ReactNode> = useMemo(() => {
+    if (!failedTurns.size) return NO_FAIL_ELS;
+    const out = new Map<string, React.ReactNode>();
+    for (const [key, f] of failedTurns) {
+      if (f.dismissed) continue;
+      const fix: FailFix | null = failFixOf(f.pending, f.reason);
+      const p: Pending = f.pending;
+      const hasBody: boolean = Boolean(restorePendingDraftText(p).trim() || p.files?.length || p.reuseImages?.length);
+      out.set(key, (
+        <SayFail
+          reason={f.reason}
+          fix={fix}
+          onFix={fix ? () => failActRef.current.fix(fix) : undefined}
+          onResend={readonly || !hasBody ? undefined : () => failActRef.current.resend(p)}
+          onRestore={readonly || !hasBody ? undefined : () => failActRef.current.restore(p)}
+          onDelete={() => dismissFailedSay(topicKey, f.pending)}
+        />
+      ));
+    }
+    return out;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [failedTurns, readonly, topicKey, butlerKey, snap?.topics, topic]);
   const roomLast: Map<string, string> = useMemo(() => {
     const m = new Map<string, string>();
     if (room) for (const t of roomTurns) if (t.role !== 'owner' && t.role !== 'event' && !t.synth && t.topic_key) m.set(t.topic_key, t.key);
@@ -505,8 +552,9 @@ export const Conversation: React.FC<{
     }
     return false;
   };
-  const fillRecallToComposer = (draft: RecallDraft, opts: { warnFiles?: boolean } = {}): void => {
-    if (readonly) return;
+  /** 把原文放回输入框；返回失败气泡收掉了没有（附件放不回去时留着气泡） */
+  const fillRecallToComposer = (draft: RecallDraft, opts: { warnFiles?: boolean } = {}): boolean => {
+    if (readonly) return false;
     const cur: string = getDraft(topicKey);
     const merged: string = mergeRecallIntoDraft(cur, draft.text);
     if (merged !== cur) {
@@ -542,6 +590,7 @@ export const Conversation: React.FC<{
       );
     }
     window.requestAnimationFrame(() => input.current?.focus());
+    return !keepFailedBubble;
   };
   const stopAndRecall = (): void => {
     if (readonly || isActivityRoom || answering || !running || stopping) return;
@@ -758,7 +807,7 @@ export const Conversation: React.FC<{
     else setDraft(topicKey, text);
     window.requestAnimationFrame(() => input.current?.focus());
   };
-  const restorePendingToComposer = (p: Pending): void => {
+  const restorePendingToComposer = (p: Pending): boolean =>
     fillRecallToComposer({
       source: 'failed',
       text: restorePendingDraftText(p),
@@ -766,7 +815,6 @@ export const Conversation: React.FC<{
       ...(p.reuseImages?.length ? { reuseImages: p.reuseImages } : {}),
       pendingId: p.id,
     });
-  };
   const canRetryAnswer = (p: Pending): boolean =>
     p.kind === 'answer' && !!p.answerPayload && !!question && question.token === p.answerToken && isOpenQuestion(question);
   const resendPlanOf = (p: Pending) => buildResendPlan(
@@ -786,18 +834,19 @@ export const Conversation: React.FC<{
   const canRestorePending = (p: Pending): boolean => p.kind !== 'answer' || restorePendingDraftText(p).length > 0;
   const resendLabelFor = (p: Pending): string =>
     canRetryAnswer(p) ? '重新提交' : (resendPlanOf(p)?.mode === 'steer' ? '作为补充再发' : '按新一轮发送');
-  const resendPendingAsNew = (p: Pending): void => {
-    if (readonly) return;
+  /** 重发失败的这句；返回真的发出去了没有 */
+  const resendPendingAsNew = (p: Pending): boolean => {
+    if (readonly) return false;
     if (canRetryAnswer(p) && p.answerPayload) {
       const target: string = (p.targetTopicKey || topicKey).trim();
       removePending(topicKey, [p.id]);
       sendOutbox.mutate({ op_id: newOpId(), kind: 'answer', topic_key: target, payload: { ...p.answerPayload } });
-      return;
+      return true;
     }
     const plan = resendPlanOf(p);
     if (!plan) {
       removePending(topicKey, [p.id]);
-      return;
+      return false;
     }
     const id: string = newOpId();
     const at: number = Date.now();
@@ -837,6 +886,22 @@ export const Conversation: React.FC<{
       plan.targetTopicKey,
       plan.room,
     ));
+    return true;
+  };
+  const runFailFix = (fix: FailFix): void => {
+    // 换配置面板就在这一页（话题页、负责人页的配置栏）时直接展开；不在就带 ?switch=1 过去，到了自动展开
+    if (fix.kind === 'switch' && openSwitch(fix.topicKey, 'model')) return;
+    void nav(fix.to);
+  };
+  // 残留行只在发件箱里认得出来（别的设备发的）时，本页没有它的记录：真的重发了、放回去了，才补记一个删掉的记号，免得一直红着
+  const thenDismiss = (p: Pending, act: (p: Pending) => boolean): void => {
+    const local: boolean = !!pendingOps.get(p.id);
+    if (act(p) && !local) dismissFailedSay(topicKey, p);
+  };
+  failActRef.current = {
+    resend: (p: Pending) => thenDismiss(p, resendPendingAsNew),
+    restore: (p: Pending) => thenDismiss(p, restorePendingToComposer),
+    fix: runFailFix,
   };
   const handleUpArrowRecall = (): boolean => {
     if (readonly || isActivityRoom || answering || isRecallBlocked()) return false;
@@ -1116,6 +1181,7 @@ export const Conversation: React.FC<{
                     autoReport={row.autoReport}
                     opNotes={recentOps.length ? recentOps : undefined}
                     lastOwnerKey={lastOwnerKey}
+                    ownerFails={g.owner.some((o: TurnView) => ownerFailEls.has(o.key)) ? ownerFailEls : undefined}
                   />
                 ) : room ? (
                   <>
@@ -1127,6 +1193,7 @@ export const Conversation: React.FC<{
                         hl={isHlMatch(hl, o)}
                         route={routeEl(o as RoomTurn)}
                         opNotes={recentOps.length && o.key === lastOwnerKey ? recentOps : undefined}
+                        fail={ownerFailEls.get(o.key)}
                       />
                     ))}
                     {line}
@@ -1208,7 +1275,7 @@ export const Conversation: React.FC<{
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={() => input.current?.clear()} readonly={!!readonly} />
             </div>
           ) : null}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}

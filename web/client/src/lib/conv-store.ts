@@ -248,12 +248,55 @@ export function patchPending(_key: string, id: string, patch: Partial<Pending>):
   if (Object.keys(delta).length) pendingOps.patch(id, delta);
 }
 
+/** 收掉几条刚发的话。被 Covey 拒收的发言不真删：留一个删掉的记号（不再画），它在历史里的残留行也跟着一直藏着，刷新后也不冒出来；
+ *  答题气泡照旧直接删（问题卡按回执自己写状态，留着记号会让题卡一直说没办成） */
 export function removePending(_key: string, ids: string[]): void {
-  for (const id of ids) earlySayPhase.delete(id);
-  pendingOps.removeMany(ids);
+  const gone: string[] = [];
+  for (const id of ids) {
+    earlySayPhase.delete(id);
+    const op: PendingOp | undefined = pendingOps.get(id);
+    if (op && op.phase === 'failed' && op.kind === 'say') {
+      if (!op.dismissed) pendingOps.patch(id, { dismissed: true });
+    } else {
+      gone.push(id);
+    }
+  }
+  if (gone.length) pendingOps.removeMany(gone);
+}
+
+/** 删掉一条失败的发言：本页记着的照 removePending；只在历史残留行和发件箱里认出来的（别的设备发的、或回显比回执先到），补记一个删掉的记号 */
+export function dismissFailedSay(viewKey: string, p: Pending): void {
+  if (pendingOps.get(p.id)) {
+    removePending(viewKey, [p.id]);
+    return;
+  }
+  const nowMs: number = Date.now();
+  pendingOps.upsert({
+    opId: p.id,
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: p.targetTopicKey || viewKey,
+    viewKey,
+    phase: 'failed',
+    message: p.error ?? '',
+    ...(p.error ? { error: p.error } : {}),
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    settled: true,
+    dismissed: true,
+    intent: { type: 'say', text: p.text, baseSeq: p.baseSeq },
+  });
 }
 
 export const getPending = (key: string): Pending[] => pendingOps.pendingSayOf(key) as Pending[];
+
+/** 所有失败的发言与答题气泡（含删掉的记号）：内容不变时引用不变，只在失败增减或删掉时让对话重画 */
+export function useFailedSays(): readonly Pending[] {
+  return useSyncExternalStore(
+    (cb: () => void) => pendingOps.subscribeAll(cb),
+    () => pendingOps.failedSays(),
+  );
+}
 
 export function usePending(key: string): Pending[] {
   return useSyncExternalStore(

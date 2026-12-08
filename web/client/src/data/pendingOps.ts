@@ -35,6 +35,8 @@ export const PENDING_OPS_VERSION = 1;
 const OPS_PREFIX = 'covey.ops.';
 /** IndexedDB 中未确认操作的最长保留时长（24 小时），防止陈旧孤儿条目永久滞留 */
 export const PENDING_OP_TTL_MS = 24 * 60 * 60 * 1000;
+/** 被 Covey 拒收的发言气泡和删掉后留下的记号保留多久（7 天）：旧 Covey 写进历史的残留行一直在，记号过期太快它会重新冒出来；删掉的记号从删掉那一刻算 */
+export const FAILED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** 回执已确认（done）但服务端快照尚未对齐时的最长过渡保护时长 */
 export const DONE_HOLD_MS = 60_000;
 /** 答题即时气泡在收到 done 回执后等待服务端轮次回显的最长宽限期（毫秒） */
@@ -82,6 +84,10 @@ export interface Pending {
   files?: PendingFile[];
   reuseImages?: string[];
   awaitingConfirm?: boolean;
+  /** phase 为 failed 时：true 是 Covey 收到后明确拒收（回执 failed），否则是请求没到网页服务 */
+  rejected?: boolean;
+  /** 失败气泡已被删掉：不再画，只留着把它在历史里的残留行一起藏起来，随 IndexedDB 保留到过期 */
+  dismissed?: boolean;
   /** 答题/补充回答的即时气泡字段（仅提交回答/补充说明/交给你定携带） */
   kind?: 'say' | 'answer';
   doneAt?: number;
@@ -169,6 +175,8 @@ export interface PendingOp {
   restored?: boolean;
   /** 携带 recallText 的 queue_drop 确认 done 后已幂等回填到原话题草稿 */
   recallApplied?: boolean;
+  /** 失败气泡被删掉后留下的记号：不再画气泡，但它在历史里的残留行照样藏着 */
+  dismissed?: boolean;
 }
 
 const SNAPSHOT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
@@ -212,10 +220,22 @@ export const isAnswerBubbleOp = (op: Pick<PendingOp, 'intent'>): boolean =>
   && op.intent.act === 'answer'
   && Boolean((op.intent.answers && op.intent.answers.length > 0) || op.intent.note || op.intent.text);
 
-/** 是否需要随 IndexedDB 跨刷新持久化：叠加态全部持久化，发送失败（unsent）的发言与答题气泡也保留到刷新后重发或删掉 */
+/** 发言或带即时气泡的答题：失败时要留成气泡等你处理 */
+export const isBubbleKind = (op: Pick<PendingOp, 'kind' | 'intent'>): boolean => op.kind === 'say' || isAnswerBubbleOp(op);
+
+/** 失败没处理的气泡：没发到网页服务（unsent）或 Covey 拒收（failed） */
+export const isFailedPhase = (phase: PendingOpPhase): boolean => phase === 'failed' || phase === 'unsent';
+
+/** 是否需要随 IndexedDB 跨刷新持久化：叠加态全部持久化；发言与答题气泡没发出去（unsent）或被 Covey 拒收（failed）的也留到刷新后重试或删掉 */
 export const isDurableOp = (op: Pick<PendingOp, 'kind' | 'phase' | 'intent'>): boolean =>
   DURABLE_KINDS.has(op.kind)
-  && (isOverlayPhase(op.phase) || ((op.kind === 'say' || isAnswerBubbleOp(op)) && op.phase === 'unsent'));
+  && (isOverlayPhase(op.phase) || (isBubbleKind(op) && isFailedPhase(op.phase)));
+
+/** 这条记录过期了没有：拒收的气泡和删掉记号按 FAILED_KEEP_MS，其余按 PENDING_OP_TTL_MS */
+export function opExpired(op: Pick<PendingOp, 'kind' | 'phase' | 'intent' | 'createdAt' | 'updatedAt' | 'dismissed'>, nowMs: number): boolean {
+  if (op.phase === 'failed' && isBubbleKind(op)) return nowMs - (op.dismissed ? op.updatedAt : op.createdAt) >= FAILED_KEEP_MS;
+  return nowMs - op.createdAt >= PENDING_OP_TTL_MS;
+}
 
 /** 网页发出的排队/补充消息对应的 message_id（与后端 PREFIX = "web-" 一致） */
 export const pendingMessageId = (opId: string): string => `web-${opId}`;
@@ -229,6 +249,15 @@ export function turnSourceOp(t: Pick<TurnView, 'key' | 'source_op' | 'message_id
   const key: string = typeof t.key === 'string' ? t.key.trim() : '';
   if (key.startsWith('ob-') && key.length > 3) return key.slice(3);
   return '';
+}
+
+/** 失败发言在历史里的残留行（旧 Covey 先写历史再校验）：只按 op_id 精确认（source_op、web-<op_id> 的 message_id、大厅 ob-<op_id>），
+ *  不用正文和时刻去猜，免得把别处（飞书、别的设备）发的同一句话画成未发送 */
+export function findResidualTurn<T extends Pick<TurnView, 'key' | 'role' | 'source_op' | 'message_id'>>(
+  p: Pick<Pending, 'id'>,
+  turns: readonly T[],
+): T | undefined {
+  return turns.find((t: T) => t.role === 'owner' && turnSourceOp(t) === p.id);
 }
 
 const ANSWER_BODY_RE = /^\s*(?:用户补充回答：|用户对当前提问的反馈)/u;
@@ -970,6 +999,7 @@ export function opToPending(op: PendingOp): Pending {
       : 'sent';
   const errorPart = op.error ? { error: op.error } : op.phase === 'failed' && op.message ? { error: op.message } : {};
   const doneAtPart = typeof op.doneAt === 'number' && Number.isFinite(op.doneAt) ? { doneAt: op.doneAt } : {};
+  const failPart = op.phase === 'failed' ? { rejected: true, ...(op.dismissed ? { dismissed: true } : {}) } : {};
   if (op.intent.type === 'answer') {
     const it = op.intent;
     return {
@@ -981,6 +1011,7 @@ export function opToPending(op: PendingOp): Pending {
       baseSeq: it.baseSeq ?? 0,
       phase,
       ...errorPart,
+      ...failPart,
       ...(op.topicKey ? { targetTopicKey: op.topicKey } : {}),
       ...(it.room !== undefined ? { room: it.room } : {}),
       answerToken: it.token,
@@ -1001,6 +1032,7 @@ export function opToPending(op: PendingOp): Pending {
     baseSeq: intent?.baseSeq ?? 0,
     phase,
     ...errorPart,
+    ...failPart,
     ...(intent?.delivery ? { delivery: intent.delivery } : {}),
     ...(intent?.targetTopicKey || op.topicKey ? { targetTopicKey: intent?.targetTopicKey || op.topicKey } : {}),
     ...(intent?.room !== undefined ? { room: intent.room } : {}),
@@ -1105,10 +1137,12 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
     if (typeof op.opId !== 'string' || !op.opId || typeof op.kind !== 'string' || !DURABLE_KINDS.has(op.kind as PendingOpKind)) continue;
     if (typeof op.outboxKind !== 'string' || !op.intent || typeof op.intent !== 'object') continue;
     if (typeof op.createdAt !== 'number' || !Number.isFinite(op.createdAt)) continue;
-    if (op.createdAt > nowMs + 60_000 || nowMs - op.createdAt >= PENDING_OP_TTL_MS) continue;
     const isBubble: boolean = op.kind === 'say' || isAnswerBubbleOp({ intent: op.intent as PendingIntent });
+    const updatedAt: number = typeof op.updatedAt === 'number' && Number.isFinite(op.updatedAt) ? op.updatedAt : op.createdAt;
+    if (op.createdAt > nowMs + 60_000) continue;
+    if (opExpired({ kind: op.kind as PendingOpKind, phase: op.phase as PendingOpPhase, intent: op.intent as PendingIntent, createdAt: op.createdAt, updatedAt, dismissed: op.dismissed }, nowMs)) continue;
     const phase: PendingOpPhase = op.phase === 'sending' || op.phase === 'waiting' || op.phase === 'awaiting_confirm' || op.phase === 'done'
-      || (isBubble && op.phase === 'unsent')
+      || (isBubble && (op.phase === 'unsent' || op.phase === 'failed'))
       ? op.phase
       : 'waiting';
     if (phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) >= DONE_HOLD_MS) continue;
@@ -1123,12 +1157,13 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
       message: typeof op.message === 'string' ? op.message : '',
       ...(typeof op.error === 'string' && op.error ? { error: op.error } : {}),
       createdAt: op.createdAt,
-      updatedAt: typeof op.updatedAt === 'number' && Number.isFinite(op.updatedAt) ? op.updatedAt : op.createdAt,
+      updatedAt,
       ...(typeof op.doneAt === 'number' ? { doneAt: op.doneAt } : {}),
       settled: Boolean(op.settled),
       intent: op.intent as PendingIntent,
       restored: true,
       ...(op.recallApplied ? { recallApplied: true } : {}),
+      ...(op.dismissed && isBubble && phase === 'failed' ? { dismissed: true } : {}),
     });
   }
   return out.slice(-MAX_PERSISTED_OPS);
@@ -1139,6 +1174,10 @@ export function parsePersistedOps(raw: unknown, site: string, who: string, nowMs
 const EMPTY_PENDING: Pending[] = [];
 const EMPTY_OPS: PendingOp[] = [];
 
+/** 失败气泡列表的签名：只在增删、删掉或原因变了时换引用，避免每次发送都让整段对话重画 */
+const failedSig = (list: readonly Pending[]): string =>
+  list.map((p: Pending) => `${p.id}\u0001${p.rejected ? 1 : 0}${p.dismissed ? 1 : 0}\u0001${p.error ?? ''}`).join('\u0002');
+
 export interface PendingOpsStore {
   get: (opId: string) => PendingOp | undefined;
   all: () => readonly PendingOp[];
@@ -1146,6 +1185,8 @@ export interface PendingOpsStore {
   topicOps: (key: string) => readonly PendingOp[];
   topicOverlayOps: (key: string) => readonly PendingOp[];
   pendingSayOf: (viewKey: string) => readonly Pending[];
+  /** 所有失败的发言与答题气泡（含已删掉的记号），对话区据此把历史里对应的残留行画成未发送或藏起来；内容不变时引用不变 */
+  failedSays: () => readonly Pending[];
   activeStopOf: (topicKey: string) => PendingOp | undefined;
   activeAnswerOf: (topicKey: string, token: string) => PendingOp | undefined;
   activeQueueDropsOf: (topicKey: string) => readonly PendingOp[];
@@ -1193,6 +1234,8 @@ export function createPendingOpsStore(opts: {
   // 缓存只读数组引用，确保 useSyncExternalStore 快照引用稳定
   let allCache: readonly PendingOp[] = EMPTY_OPS;
   let snapCache: readonly PendingOp[] = EMPTY_OPS;
+  let failedCache: readonly Pending[] = EMPTY_PENDING;
+  let failedCacheSig = '';
   const topicOpsCache = new Map<string, readonly PendingOp[]>();
   const topicOverlayCache = new Map<string, readonly PendingOp[]>();
   const pendingSayCache = new Map<string, readonly Pending[]>();
@@ -1206,6 +1249,15 @@ export function createPendingOpsStore(opts: {
 
   const rebuildAll = (): void => {
     allCache = map.size ? [...map.values()] : EMPTY_OPS;
+    const failed: Pending[] = [];
+    for (const op of map.values()) {
+      if (isBubbleKind(op) && isFailedPhase(op.phase)) failed.push(opToPending(op));
+    }
+    const sig: string = failedSig(failed);
+    if (sig !== failedCacheSig) {
+      failedCacheSig = sig;
+      failedCache = failed.length ? failed : EMPTY_PENDING;
+    }
   };
   const rebuildSnap = (): void => {
     const list: PendingOp[] = [];
@@ -1223,7 +1275,7 @@ export function createPendingOpsStore(opts: {
     for (const op of map.values()) {
       if (op.topicKey === key || op.viewKey === key) opsFor.push(op);
       if (op.topicKey === key && SNAPSHOT_KINDS.has(op.kind)) overlayFor.push(op);
-      if (isBubbleOp(op) && (op.viewKey === key || (!op.viewKey && op.topicKey === key))) {
+      if (isBubbleOp(op) && !op.dismissed && (op.viewKey === key || (!op.viewKey && op.topicKey === key))) {
         sayFor.push(opToPending(op));
       }
     }
@@ -1271,7 +1323,7 @@ export function createPendingOpsStore(opts: {
     for (const op of map.values()) {
       if (!isDurableOp(op)) continue;
       if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) >= DONE_HOLD_MS) continue;
-      if (nowMs - op.createdAt >= PENDING_OP_TTL_MS) continue;
+      if (opExpired(op, nowMs)) continue;
       out.push(serializeForIdb(op));
     }
     return out.slice(-MAX_PERSISTED_OPS);
@@ -1294,9 +1346,10 @@ export function createPendingOpsStore(opts: {
         }
       }
       const existing: PendingOp | undefined = merged.get(lop.opId);
-      if (!existing || lop.updatedAt >= existing.updatedAt) {
-        merged.set(lop.opId, lop);
-      }
+      const winner: PendingOp = !existing || lop.updatedAt >= existing.updatedAt ? lop : existing;
+      // 删掉记号粘住：另一个标签页晚一步把同一条重查成 failed 时，不把这边的删掉覆盖回去
+      const dismissed: boolean = winner.phase === 'failed' && (lop.dismissed === true || existing?.dismissed === true);
+      merged.set(lop.opId, dismissed && !winner.dismissed ? { ...winner, dismissed: true } : winner);
     }
     const items: PendingOp[] = [...merged.values()].slice(-MAX_PERSISTED_OPS);
     if (!items.length) return undefined;
@@ -1351,10 +1404,12 @@ export function createPendingOpsStore(opts: {
 
   const trimMemory = (): void => {
     if (map.size <= KEEP_MEMORY_OPS) return;
-    // 优先淘汰已终态的旧记录，绝不淘汰尚未确认的持久化操作或未处理的失败发件
+    // 优先淘汰已终态的旧记录，绝不淘汰尚未确认的持久化操作、失败气泡和删掉记号（记号一丢，残留行就在这一页重新冒出来）
     for (const [id, op] of map.entries()) {
       if (map.size <= KEEP_MEMORY_OPS) break;
-      if (!isUnconfirmedPhase(op.phase) && (!isDurableOp(op) || op.phase === 'failed' || (op.settled && op.phase !== 'unsent'))) {
+      if (isUnconfirmedPhase(op.phase)) continue;
+      if (isBubbleKind(op) && isFailedPhase(op.phase)) continue;
+      if (!isDurableOp(op) || isFailedPhase(op.phase) || op.settled) {
         map.delete(id);
       }
     }
@@ -1493,7 +1548,8 @@ export function createPendingOpsStore(opts: {
       if (row.state === 'failed' && cur.phase !== 'failed') {
         const updated = patch(cur.opId, { phase: 'failed', message: row.message || '', error: row.message || '', settled: true, updatedAt: nowMs });
         if (updated) failedOps.push(updated);
-      } else if (row.state === 'done' && (cur.phase === 'sending' || cur.phase === 'waiting' || cur.phase === 'awaiting_confirm')) {
+      } else if (row.state === 'done' && (cur.phase === 'sending' || cur.phase === 'waiting' || cur.phase === 'awaiting_confirm' || cur.phase === 'unsent')) {
+        // unsent 也认：请求报错但网页服务其实收下了、Covey 也办好了，别再画成没发出去
         patch(cur.opId, { phase: 'done', message: row.message || '', doneAt: nowMs, updatedAt: nowMs });
       }
     }
@@ -1664,6 +1720,8 @@ export function createPendingOpsStore(opts: {
     map.clear();
     allCache = EMPTY_OPS;
     snapCache = EMPTY_OPS;
+    failedCache = EMPTY_PENDING;
+    failedCacheSig = '';
     const keys = new Set<string>();
     for (const op of prevOps) {
       if (op.topicKey) keys.add(op.topicKey);
@@ -1689,6 +1747,7 @@ export function createPendingOpsStore(opts: {
     topicOps: (key: string) => topicOpsCache.get(key) ?? EMPTY_OPS,
     topicOverlayOps: (key: string) => topicOverlayCache.get(key) ?? EMPTY_OPS,
     pendingSayOf: (viewKey: string) => pendingSayCache.get(viewKey) ?? EMPTY_PENDING,
+    failedSays: () => failedCache,
     activeStopOf: (topicKey: string) => {
       let latest: PendingOp | undefined;
       for (const op of topicOpsCache.get(topicKey) ?? EMPTY_OPS) {

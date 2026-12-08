@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { CornerDownLeft, Paperclip, RotateCw } from 'lucide-react';
+import { Paperclip } from 'lucide-react';
 import type { OutboxView, QueuedJobView, SnapshotTopic, TurnAnswer, TurnView } from '@shared/api.interface';
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
@@ -16,6 +16,8 @@ import { oneLine, type Mark } from './jumpMarks';
 import { SentImages, withoutImageLine, type DrawnImage } from './TurnImages';
 import { findEchoedTurn, pendingMessageId, visiblePendingItems } from './queuedState';
 import type { Group } from './collab';
+import { failReason, type FailFix } from './failedSay';
+import { SayFail } from './SayFail';
 
 /** 标签页现在看得见吗（大厅的已读位置只在看着的时候往前推，T992） */
 export function usePageVisible(): boolean {
@@ -73,19 +75,28 @@ export const ContextMeter: React.FC<{ used: number; limit: number }> = ({ used, 
   );
 };
 
-/** 刚发出的一句话或提交的回答：发送中时半透明；写进网页库就画成正式样子；失败时提供重发、放回输入框与关闭 */
+/** 刚发出的一句话或提交的回答：发送中时半透明；写进网页库就画成正式样子；
+ *  没发出去或 Covey 拒收时留在原位，红字写“未发送”和完整原因，下面一排修法（换配置或去设置、重试、放回输入框、删掉） */
 const PendingBubble: React.FC<{
   p: Pending;
   row: OutboxView | undefined;
-  onClose: () => void;
+  onDelete: () => void;
   onResend?: () => void;
-  resendLabel?: string;
+  resendTitle?: string;
   onRestore?: () => void;
-}> = ({ p, row, onClose, onResend, resendLabel = '按新一轮发送', onRestore }) => {
+  fixFor?: (p: Pending, reason: string) => FailFix | null;
+  onFix?: (fix: FailFix) => void;
+}> = ({ p, row, onDelete, onResend, resendTitle, onRestore, fixFor, onFix }) => {
   const tr = useTrackedOp(p.id);
   const w = bubbleWords(p, row, tr);
   const failed: boolean = w.tone === 'bad';
-  const text: string = w.text;
+  // 失败原因：本页记着的优先，其次发件箱那一行、跟踪器问到的回执（拒收），都写全
+  const reason: string = !failed
+    ? ''
+    : p.phase === 'failed'
+      ? failReason(p)
+      : failReason({ rejected: true }, row?.state === 'failed' ? row.message : tr?.message ?? '');
+  const fix: FailFix | null = failed && fixFor ? fixFor(p, reason) : null;
   const qa: TurnAnswer[] | null = p.answers?.length ? p.answers : null;
   const localImgs: LocalImage[] = localImagesOf(p.files);
   const imgs: DrawnImage[] = localImgs.length
@@ -117,27 +128,23 @@ const PendingBubble: React.FC<{
           </div>
         ) : null}
       </div>
-      <span className="tm" role={failed ? 'alert' : undefined} title={w.title || undefined} style={failed ? { color: 'var(--fail)' } : undefined}>
-        <span>{text}</span>
-        {failed ? (
-          <span className="um-fail-acts">
-            {onResend ? (
-              <button type="button" className="um-fail-btn pri" onClick={onResend} data-testid="pending-resend-new">
-                <RotateCw aria-hidden="true" />
-                <span>{resendLabel}</span>
-              </button>
-            ) : null}
-            {onRestore ? (
-              <button type="button" className="um-fail-btn" onClick={onRestore} data-testid="pending-restore-draft">
-                <CornerDownLeft aria-hidden="true" />
-                <span>放回输入框</span>
-              </button>
-            ) : null}
-            <button type="button" className="um-fail-x" aria-label="关闭" onClick={onClose}>×</button>
-          </span>
-        ) : null}
-      </span>
+      {failed ? null : (
+        <span className="tm" title={w.title || undefined}>
+          <span>{w.text}</span>
+        </span>
+      )}
       {imgs.length ? <SentImages images={imgs} /> : null}
+      {failed ? (
+        <SayFail
+          reason={reason}
+          fix={fix}
+          onFix={fix && onFix ? () => onFix(fix) : undefined}
+          onResend={onResend}
+          resendTitle={resendTitle}
+          onRestore={onRestore}
+          onDelete={onDelete}
+        />
+      ) : null}
     </div>
   );
 };
@@ -160,12 +167,19 @@ export const PendingList: React.FC<{
   resendLabelFor?: (p: Pending) => string;
   onRestore?: (p: Pending) => void;
   canRestoreFor?: (p: Pending) => boolean;
-}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, hasCustomEmpty = false, queueBubbleOn = false, queuedJobs, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor }) {
+  /** 失败的这句能往哪儿修（模型或推理档位不对时：换配置、去设置），没有就不画 */
+  fixFor?: (p: Pending, reason: string) => FailFix | null;
+  onFix?: (fix: FailFix) => void;
+  /** 删掉失败气泡；不给时照旧从本页收掉 */
+  onDelete?: (p: Pending) => void;
+}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, hasCustomEmpty = false, queueBubbleOn = false, queuedJobs, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor, fixFor, onFix, onDelete }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
     const gone: string[] = [];
     for (const p of pending) {
+      // Covey 拒收的不自动收：等你重试、放回输入框或删掉（回来的那一行是旧 Covey 写进历史的残留，不算发出去了）
+      if ((p.phase === 'failed' && p.rejected) || outbox.some((o: OutboxView) => o.op_id === p.id && o.state === 'failed')) continue;
       // 带附件的那一轮，Covey 在正文后面拼了附件块：比开头；只有附件没有字的，比“这之后来了你的一轮”
       // 补充进在跑的任务时，你那一行排在在跑那一轮前面、占了它原来的 seq（它挪到下一个）：同 seq 的，写下的时刻在发出之后（容两分钟钟差）也算回来了
       const back: TurnView | undefined = findEchoedTurn(p, turns, room);
@@ -187,10 +201,12 @@ export const PendingList: React.FC<{
           key={p.id}
           p={p}
           row={outbox.find((o: OutboxView) => o.op_id === p.id)}
-          onClose={() => removePending(topicKey, [p.id])}
+          onDelete={() => (onDelete ? onDelete(p) : removePending(topicKey, [p.id]))}
           onResend={onResend && (!canResendFor || canResendFor(p)) ? () => onResend(p) : undefined}
-          resendLabel={resendLabelFor ? resendLabelFor(p) : undefined}
+          resendTitle={resendLabelFor ? resendLabelFor(p) : undefined}
           onRestore={onRestore && (!canRestoreFor || canRestoreFor(p)) ? () => onRestore(p) : undefined}
+          fixFor={fixFor}
+          onFix={onFix}
         />
       ))}
     </>

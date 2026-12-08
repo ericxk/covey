@@ -1,5 +1,5 @@
 import type { OutboxView, QueuedJobView, SayDelivery, StopPayload, TurnView } from '@shared/api.interface';
-import { ECHO_SKEW_MS, findEchoedTurn, pendingMessageId, turnSourceOp, type Pending } from '@client/src/data/pendingOps';
+import { ECHO_SKEW_MS, findEchoedTurn, findResidualTurn, pendingMessageId, turnSourceOp, type Pending } from '@client/src/data/pendingOps';
 
 export { ECHO_SKEW_MS, findEchoedTurn, pendingMessageId, turnSourceOp };
 
@@ -32,25 +32,30 @@ export function buildStopPayload(roomLead: boolean, targetJobId: string): StopPa
 export const queuedJobKey = (job: Pick<QueuedJobView, 'job_id' | 'message_id'>): string =>
   job.message_id || `job:${job.job_id}`;
 
-/** 这条乐观发送中的消息是否归属对话区底部的 QueuedBubbles（而非上方的 PendingList），两处共用同一判据保证互斥且完备 */
-export const isPendingInQueueBubbles = (p: Pick<Pending, 'delivery'>, queueBubbleOn: boolean): boolean =>
-  queueBubbleOn && p.delivery === 'queue';
+/** 这条乐观发送中的消息是否归属对话区底部的 QueuedBubbles（而非上方的 PendingList），两处共用同一判据保证互斥且完备；
+ *  失败的不算排队：一律回到 PendingList，和别的失败发言同一个样子、同一排修法 */
+export const isPendingInQueueBubbles = (p: Pick<Pending, 'delivery' | 'phase'>, queueBubbleOn: boolean): boolean =>
+  queueBubbleOn && p.delivery === 'queue' && p.phase !== 'failed';
 
 type EchoTurnLike = Pick<TurnView, 'key' | 'role' | 'seq' | 'body' | 'started_at' | 'source_op' | 'message_id' | 'answers' | 'note'>;
 
-/** 当前渲染帧下这条待确认消息是否已被服务端承接（已进入 turns 或 queued_jobs）。 */
+/** 当前渲染帧下这条待确认消息是否已被服务端承接（已进入 turns 或 queued_jobs）。Covey 拒收的从不算承接：
+ *  旧 Covey 先写历史再校验，回来的那一行只是残留，不能把失败气泡收掉、画成已发送。
+ *  请求报错（unsent）的照旧认回显：请求可能其实到了，回显回来就说明发出去了 */
 export function isPendingHandedOff(
-  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files' | 'reuseImages' | 'kind' | 'answers' | 'note'>,
+  p: Pick<Pending, 'id' | 'text' | 'baseSeq' | 'at' | 'files' | 'reuseImages' | 'kind' | 'answers' | 'note' | 'phase' | 'rejected'>,
   turns: readonly EchoTurnLike[],
   queuedJobs?: readonly Pick<QueuedJobView, 'message_id'>[],
   room = false,
 ): boolean {
+  if (p.phase === 'failed' && p.rejected) return false;
   if (findEchoedTurn(p, turns, room)) return true;
   const mid: string = pendingMessageId(p.id);
   return !!queuedJobs?.some((j) => j.message_id === mid);
 }
 
-/** PendingList 在当前渲染帧实际展示的乐观气泡：与 QueuedBubbles 严格互斥，并同步隐藏已回显或已入队消息，消除 1 帧双气泡。 */
+/** PendingList 在当前渲染帧实际展示的乐观气泡：与 QueuedBubbles 严格互斥，并同步隐藏已回显或已入队消息，消除 1 帧双气泡。
+ *  失败的照常留着；只有历史里已有它的残留行时不在这里画（那一行原位画成未发送，见 failedSay.ts）。 */
 export function visiblePendingItems(
   pending: readonly Pending[],
   opts: {
@@ -60,10 +65,12 @@ export function visiblePendingItems(
     room?: boolean;
   },
 ): Pending[] {
-  return pending.filter((p: Pending) => (
-    !isPendingInQueueBubbles(p, opts.queueBubbleOn)
-    && !isPendingHandedOff(p, opts.turns, opts.queuedJobs, !!opts.room)
-  ));
+  return pending.filter((p: Pending) => {
+    if (p.dismissed) return false;
+    if (p.phase === 'failed' && p.rejected) return !findResidualTurn(p, opts.turns);
+    return !isPendingInQueueBubbles(p, opts.queueBubbleOn)
+      && !isPendingHandedOff(p, opts.turns, opts.queuedJobs, !!opts.room);
+  });
 }
 
 /** 停止按钮是否显示“正在停…”/“等 Covey 确认”并锁定：仅绑定发起停止时的目标任务号与当前会话 topicKey，轮次一停立刻解锁，换到新任务或其他会话停止均不误锁。 */

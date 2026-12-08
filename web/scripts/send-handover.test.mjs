@@ -990,3 +990,216 @@ test('发送失败的 unsent 发件纳入持久化、多标签页读改写合并
   );
   assert.equal(sRoom.pendingSayOf('t-normal').length, 1, '独立话题页的同名发件气泡必须完好保留');
 });
+
+/* ---------- 发件被拒（回执 failed）：失败气泡留在原位、写全原因、刷新切页不丢、不被历史残留行盖成已发送 ---------- */
+
+const failedSayOp = (clock, over = {}) => ({
+  opId: 'op-rejected',
+  kind: 'say',
+  outboxKind: 'say',
+  topicKey: 't-lead',
+  viewKey: 'room-lead',
+  phase: 'waiting',
+  message: '',
+  createdAt: clock,
+  updatedAt: clock,
+  settled: false,
+  intent: { type: 'say', text: '我看插件市场有一些旧插件显示过渡，后面你这里会迁移吧', baseSeq: 3, targetTopicKey: 't-lead', room: true },
+  ...over,
+});
+const REJECT_MSG = '任务未提交：模型配置无法确认。此模型不支持所选推理档位（可选：low、medium、high）';
+
+test('被拒的发言随 IndexedDB 保留：回执 failed 后刷新页面，红态气泡和完整原因都还在', async () => {
+  const clock = 1_765_100_000_000;
+  const mem = memoryStorage();
+  const s1 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock });
+  await s1.setScope('https://covey.local', 'alice');
+  s1.upsert(failedSayOp(clock));
+  await s1.flush();
+  s1.reconcileRoom({ turns: [], outbox: [{ seq: 9, op_id: 'op-rejected', kind: 'say', topic_key: 't-lead', project_key: null, payload: { text: 'x' }, state: 'failed', message: REJECT_MSG, created_at: new Date(clock).toISOString() }] }, ['room-lead'], clock + 1500);
+  assert.equal(s1.get('op-rejected')?.phase, 'failed');
+  assert.equal(PO.isDurableOp(s1.get('op-rejected')), true, '被拒的发言气泡要跨刷新保留');
+  await s1.flush();
+
+  const s2 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 60_000 });
+  assert.equal(await s2.prime('https://covey.local', 'alice', 0), 1, '刷新后从 IndexedDB 读回那条失败发言');
+  const back = s2.pendingSayOf('room-lead');
+  assert.equal(back.length, 1);
+  assert.equal(back[0].phase, 'failed');
+  assert.equal(back[0].rejected, true, '能分清是 Covey 拒收，不是网络没发出去');
+  assert.equal(back[0].error, REJECT_MSG, '原因原样保留，不截断模型和档位提示');
+});
+
+test('被拒的发言不被快照、轮次对账或历史残留行收掉，也不被淘汰', () => {
+  const clock = 1_765_100_100_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  store.upsert(failedSayOp(clock, { phase: 'failed', message: REJECT_MSG, error: REJECT_MSG, settled: true }));
+  // 旧 Covey 先把这句写进了历史（带 source_op），回执才说拒收
+  const residual = { key: 't-lead:4', topic_key: 't-lead', seq: 4, role: 'owner', status: 'done', body: '我看插件市场有一些旧插件显示过渡，后面你这里会迁移吧', source_op: 'op-rejected', started_at: Math.floor(clock / 1000) };
+  const failedRow = { seq: 9, op_id: 'op-rejected', kind: 'say', topic_key: 't-lead', project_key: null, payload: {}, state: 'failed', message: REJECT_MSG, created_at: new Date(clock).toISOString() };
+  assert.deepEqual(store.reconcileRoom({ turns: [residual], outbox: [failedRow] }, ['room-lead'], clock + 30_000).removed, []);
+  assert.deepEqual(store.reconcileTurns('t-lead', { topic: { key: 't-lead', state: '空闲' }, turns: [residual], outbox: [failedRow] }, clock + 30_000).removed, []);
+  assert.deepEqual(store.reconcileSnapshot({ topics: [], projects: [], questions: [] }, clock + 30_000), []);
+  for (let i = 0; i < 140; i += 1) {
+    store.upsert({ opId: `op-done-${i}`, kind: 'other', outboxKind: 'tidy', phase: 'done', message: '', createdAt: clock + i, updatedAt: clock + i, settled: true, intent: { type: 'other', kind: 'tidy' } });
+  }
+  assert.ok(store.get('op-rejected'), '内存条目再多也不淘汰还没处理的失败气泡');
+
+  const p = store.pendingSayOf('room-lead')[0];
+  assert.equal(Q.isPendingHandedOff(p, [residual], [], true), false, '残留行不算承接');
+  assert.equal(Q.isPendingInQueueBubbles({ ...p, delivery: 'queue' }, true), false, '失败的排队发言回到失败气泡，不留在排队区');
+  assert.deepEqual(Q.visiblePendingItems([p], { turns: [], queueBubbleOn: false, room: true }).map((x) => x.id), ['op-rejected'], '没有残留行时留在刚发出的位置');
+  assert.deepEqual(Q.visiblePendingItems([p], { turns: [residual], queueBubbleOn: false, room: true }), [], '有残留行时改在那一行原位画，不重复画');
+});
+
+test('删掉被拒的发言：不再画气泡，留一个记号把残留行一起藏住，刷新后也不冒出来', async () => {
+  const clock = 1_765_100_200_000;
+  const mem = memoryStorage();
+  const s1 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock });
+  await s1.setScope('https://covey.local', 'bob');
+  s1.upsert(failedSayOp(clock, { phase: 'failed', message: REJECT_MSG, error: REJECT_MSG, settled: true }));
+  assert.equal(s1.failedSays().length, 1);
+  const before = s1.failedSays();
+  s1.upsert({ opId: 'op-other', kind: 'other', outboxKind: 'tidy', phase: 'waiting', message: '', createdAt: clock, updatedAt: clock, settled: false, intent: { type: 'other', kind: 'tidy' } });
+  assert.equal(s1.failedSays(), before, '失败列表没变时引用不变，发别的操作不让整段对话重画');
+  s1.patch('op-rejected', { dismissed: true });
+  assert.deepEqual(s1.pendingSayOf('room-lead'), [], '删掉后不再画气泡');
+  assert.equal(s1.failedSays()[0].dismissed, true, '记号还在，残留行照样藏着');
+  await s1.flush();
+  const s2 = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 5_000 });
+  await s2.prime('https://covey.local', 'bob', 0);
+  assert.equal(s2.failedSays()[0]?.dismissed, true, '刷新后记号还在');
+  assert.deepEqual(s2.pendingSayOf('room-lead'), []);
+});
+
+test('conv-store 的 removePending：被拒的发言留删掉记号，没发到网页服务的直接收掉；只在发件箱认出的补记号', async () => {
+  const CS = await import('../client/src/lib/conv-store.ts');
+  const clock = Date.now();
+  PO.pendingOps.upsert(failedSayOp(clock, { opId: 'op-cs-rejected', phase: 'failed', message: REJECT_MSG, error: REJECT_MSG, settled: true }));
+  PO.pendingOps.upsert(failedSayOp(clock, { opId: 'op-cs-unsent', phase: 'unsent', error: 'Network Error', settled: true }));
+  PO.pendingOps.upsert({ opId: 'op-cs-answer', kind: 'answer', outboxKind: 'answer', topicKey: 't-lead', viewKey: 't-lead', phase: 'failed', message: '题已经答过了', error: '题已经答过了', createdAt: clock, updatedAt: clock, settled: true, intent: { type: 'answer', token: 'q1', act: 'answer', text: '选 A', answers: [{ question: 'Q', choice: 'A' }] } });
+  CS.removePending('room-lead', ['op-cs-rejected', 'op-cs-unsent', 'op-cs-answer']);
+  assert.equal(PO.pendingOps.get('op-cs-rejected')?.dismissed, true);
+  assert.equal(PO.pendingOps.get('op-cs-unsent'), undefined);
+  assert.equal(PO.pendingOps.get('op-cs-answer'), undefined, '答题气泡照旧直接删，题卡不再说没办成');
+  CS.dismissFailedSay('room-lead', { id: 'op-cs-remote', kind: 'say', text: '别的设备发的', at: clock, baseSeq: 0, phase: 'failed', rejected: true, error: REJECT_MSG, targetTopicKey: 't-lead' });
+  const tomb = PO.pendingOps.get('op-cs-remote');
+  assert.equal(tomb?.dismissed, true);
+  assert.equal(tomb?.phase, 'failed');
+  assert.ok(PO.pendingOps.failedSays().some((p) => p.id === 'op-cs-remote' && p.dismissed));
+  PO.pendingOps.clearMemory();
+});
+
+test('failedSay：发件箱被拒的行和本页失败气泡合成一张表，残留行按 op_id 认出、原因写全、模型档位报错给出修法', async () => {
+  const FS = await import('../client/src/cv/failedSay.ts');
+  const row = { seq: 12, op_id: 'op-remote', kind: 'say', topic_key: 't-lead', project_key: null, payload: { text: '同时插件市场也帮忙新建几个logo吧', room: true, target_room: 'lead:p1', to: ['t-lead'], reuse_images: ['ABC'] }, state: 'failed', message: REJECT_MSG, created_at: '2026-12-08T15:07:00.000Z' };
+  const okRow = { ...row, op_id: 'op-ok', state: 'done' };
+  const local = { id: 'op-local', kind: 'say', text: '继续', at: 1, baseSeq: 0, phase: 'failed', rejected: true, error: REJECT_MSG, targetTopicKey: 't-lead' };
+  const unsent = { id: 'op-net', kind: 'say', text: '继续', at: 1, baseSeq: 0, phase: 'failed', error: 'timeout of 15000ms exceeded' };
+  const idx = FS.failedSayIndex([row, okRow], [local, unsent]);
+  assert.deepEqual([...idx.keys()].sort(), ['op-local', 'op-remote'], '请求报错的不进表：它可能其实到了，历史里那一行是真发出去的');
+  assert.equal(idx.get('op-remote').reason, REJECT_MSG, '原因原样写全');
+  assert.equal(FS.failReason(unsent), '网页服务没收到：timeout of 15000ms exceeded');
+  const p = idx.get('op-remote').pending;
+  assert.equal(p.text, '同时插件市场也帮忙新建几个logo吧');
+  assert.equal(p.targetRoom, 'lead:p1');
+  assert.deepEqual(p.reuseImages, ['abc']);
+  const withFile = FS.pendingFromOutbox({ ...row, payload: { text: '', files: [{ id: 'f1', name: 'a.png', mime: 'image/png', size: 12 }, { name: '没 id 的丢掉' }] } });
+  assert.deepEqual(withFile.files, [{ id: 'f1', name: 'a.png', mime: 'image/png', size: 12 }], '附件一起还原，重试时照原样带上');
+  assert.equal(FS.failHead('话题现在排不上这一轮，话已记进历史但没有开始'), '没开始', '话已记进历史的不写未发送');
+  assert.equal(FS.failHead(REJECT_MSG), '未发送');
+  assert.equal(FS.failedSayIndex([okRow], []), FS.failedSayIndex([], []), '没有失败时复用同一个空表');
+
+  const turns = [
+    { key: 'a:1', role: 'owner', seq: 1, body: '旧的一句', source_op: 'op-ok' },
+    { key: 'a:2', role: 'owner', seq: 2, body: '同时插件市场也帮忙新建几个logo吧', source_op: 'op-remote' },
+    { key: 'a:3', role: 'agent', seq: 3, body: '在做' },
+  ];
+  assert.deepEqual([...FS.failedTurnsOf(turns, idx).keys()], ['a:2'], '历史残留行按 source_op 认出来，成功的那句不动');
+  // 飞书或别的设备发的同一句话（没有 source_op）不算残留：不画成未发送，本页的失败气泡照样留在原处
+  const sameText = [{ key: 'b:7', role: 'owner', seq: 7, body: '继续', started_at: 2 }];
+  assert.equal(FS.failedTurnsOf(sameText, idx).size, 0);
+  assert.deepEqual(Q.visiblePendingItems([local], { turns: sameText, queueBubbleOn: false }).map((x) => x.id), ['op-local']);
+
+  assert.equal(FS.isConfigFailure(REJECT_MSG), true);
+  assert.equal(FS.isConfigFailure('该 Claude 模型不支持此推理档位'), true);
+  assert.equal(FS.isConfigFailure('Antigravity 的模型 gemini-4-neon 261118 (Flux) 不支持推理档位 xhigh（它可选：low、medium、high），请换模型或档位后再发'), true, '后端提交前校验的新说法');
+  assert.equal(FS.isConfigFailure('任务未提交，模型配置有问题：DeepSeek Harness 启动检查超时'), true);
+  assert.equal(FS.isConfigFailure('网页服务没收到：timeout of 15000ms exceeded'), false);
+  const butler = FS.failFix(REJECT_MSG, 't-butler', { butlerKey: 't-butler', topic: { key: 't-butler', kind: 'butler' } });
+  assert.deepEqual(butler, { kind: 'settings', label: '去设置 → 模型', to: '/settings/config' }, '管家页去设置 → 模型');
+  const lead = FS.failFix(REJECT_MSG, 't-lead', { butlerKey: 't-butler', topic: { key: 't-lead', kind: 'lead', project_key: 'p1' } });
+  assert.deepEqual(lead, { kind: 'switch', label: '换配置', topicKey: 't-lead', to: '/projects/p1/chat?switch=1' }, '负责人就地换配置');
+  const topicFix = FS.failFix(REJECT_MSG, 't-9', { butlerKey: 't-butler', topic: { key: 't-9', kind: 'topic' } });
+  assert.equal(topicFix?.to, '/topics/t-9?switch=1');
+  assert.equal(FS.failFix('网页服务没收到：连不上网页服务', 't-9', { butlerKey: null, topic: { key: 't-9', kind: 'topic' } }), null, '和配置无关的报错不给换配置');
+});
+
+test('失败气泡的界面接线：四类对话共用一个未发送块，原因不进省略号时间行，样式都在 @layer 里', () => {
+  const conv = readSrc('cv/Conversation.tsx');
+  const bits = readSrc('cv/ConvBits.tsx');
+  const turn = readSrc('cv/chatTurn.tsx');
+  const fail = readSrc('cv/SayFail.tsx');
+  assert.match(bits, /<SayFail[\s\S]*onDelete=\{onDelete\}/u, '待发气泡失败时画 SayFail');
+  assert.doesNotMatch(bits, /opWords\('unsent'|um-fail-x/u, '不再把原因塞进时间行，也不再只给一个 ×');
+  assert.match(turn, /fail\?: React\.ReactNode/u, '历史残留行原位画未发送');
+  assert.match(conv, /failedTurnsOf\(turns, failIdx\)/u);
+  assert.match(conv, /ownerFails=\{/u);
+  assert.match(conv, /fail=\{ownerFailEls\.get\(o\.key\)\}/u);
+  assert.match(conv, /fixFor=\{failFixOf\} onFix=\{runFailFix\}/u);
+  for (const word of ['重试', '放回输入框', '删掉']) assert.ok(fail.includes(`>${word}<`), `失败块有「${word}」`);
+  const css = readSrc('cv/conversation-c.css');
+  const at = css.indexOf('.cv .feed .um > .um-fail');
+  assert.ok(at > 0);
+  const opened = css.lastIndexOf('@layer', at);
+  assert.ok(opened >= 0 && css.slice(opened, at).split('{').length > css.slice(opened, at).split('}').length, '失败块样式在 @layer 里');
+  assert.match(css, /\.um-fail-why \{[\s\S]*?white-space: normal;[\s\S]*?overflow-wrap: anywhere;/u, '长原因换行写全，不截断');
+});
+
+test('审查补漏：请求报错但其实到了的照旧认回显；删掉记号按删掉时刻保留 7 天、不被淘汰、多标签页不被覆盖', async () => {
+  const clock = 1_765_100_300_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  store.upsert(failedSayOp(clock, { opId: 'op-net', phase: 'unsent', error: 'Network Error', settled: true }));
+  const pNet = store.pendingSayOf('room-lead')[0];
+  assert.equal(pNet.rejected, undefined);
+  const echo = { key: 't-lead:9', role: 'owner', seq: 9, body: pNet.text, source_op: 'op-net', started_at: Math.floor(clock / 1000) };
+  assert.equal(Q.isPendingHandedOff(pNet, [echo], [], true), true, '请求报错但回显回来了：算发出去了');
+  assert.deepEqual(Q.visiblePendingItems([pNet], { turns: [echo], queueBubbleOn: false, room: true }), []);
+  store.reconcileRoom({ turns: [], outbox: [{ seq: 1, op_id: 'op-net', kind: 'say', topic_key: 't-lead', project_key: null, payload: {}, state: 'done', message: '已开下一轮', created_at: new Date(clock).toISOString() }] }, ['room-lead'], clock + 1000);
+  assert.equal(store.get('op-net')?.phase, 'done', '发件箱说办好了：不再画成没发出去');
+
+  // 删掉记号：原句 3 天前发的、1 小时前删掉，刷新读回还在；普通未确认操作照旧 24 小时过期
+  const old = clock - 3 * 24 * 3600_000;
+  const env = { v: PO.PENDING_OPS_VERSION, site: 's', who: 'w', savedAt: clock, ops: [
+    { ...failedSayOp(old, { opId: 'op-tomb', phase: 'failed', error: REJECT_MSG, settled: true, dismissed: true }), updatedAt: clock - 3600_000 },
+    { ...failedSayOp(old, { opId: 'op-wait', phase: 'waiting' }), updatedAt: old },
+  ] };
+  assert.deepEqual(PO.parsePersistedOps(env, 's', 'w', clock).map((o) => o.opId), ['op-tomb']);
+  assert.equal(PO.parsePersistedOps(env, 's', 'w', clock + 8 * 24 * 3600_000).length, 0, '7 天后记号也过期');
+
+  // 内存条目再多也不淘汰删掉记号（一丢，残留行在这一页又冒出来）
+  store.upsert(failedSayOp(clock, { opId: 'op-tomb2', phase: 'failed', error: REJECT_MSG, settled: true, dismissed: true }));
+  for (let i = 0; i < 140; i += 1) {
+    store.upsert({ opId: `op-x-${i}`, kind: 'other', outboxKind: 'tidy', phase: 'done', message: '', createdAt: clock + i, updatedAt: clock + i, settled: true, intent: { type: 'other', kind: 'tidy' } });
+  }
+  assert.equal(store.get('op-tomb2')?.dismissed, true);
+
+  // 多标签页：B 晚一步把同一条重查成 failed（没删掉、更新时刻更晚），写回时不覆盖 A 的删掉
+  const mem = memoryStorage();
+  const tabA = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock });
+  await tabA.setScope('https://covey.local', 'carol');
+  tabA.upsert(failedSayOp(clock, { opId: 'op-mt', phase: 'failed', error: REJECT_MSG, settled: true }));
+  tabA.patch('op-mt', { dismissed: true });
+  await tabA.flush();
+  const tabB = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 5000 });
+  await tabB.setScope('https://covey.local', 'carol');
+  tabB.upsert(failedSayOp(clock, { opId: 'op-mt', phase: 'failed', error: REJECT_MSG, settled: true, dismissed: false, updatedAt: clock + 5000 }));
+  await tabB.flush();
+  const tabC = PO.createPendingOpsStore({ storage: () => mem.storage, now: () => clock + 6000 });
+  await tabC.prime('https://covey.local', 'carol', 0);
+  assert.equal(tabC.get('op-mt')?.dismissed, true, '删掉记号粘住');
+
+  // 回显比回执先到、本页那条已收掉：回执拒收时按发件请求补一条拒收的发言
+  const sendOpSrc = readSrc('cv/sendOp.ts');
+  assert.match(sendOpSrc, /if \(!latest && body\.kind === 'say'\) \{[\s\S]*?pendingOps\.upsert\(rejectedSayOf\(body, r\.message/u);
+});

@@ -248,6 +248,23 @@ function clearSeenDedupeIfNeeded(op: PendingOp | undefined): void {
   }
 }
 
+/** 回执拒收时本页已没有这条发言的记录（回显先到被收掉了）：按发件请求补一条拒收的发言 */
+function rejectedSayOf(body: OutboxRequest, message: string, nowMs: number): PendingOp {
+  return {
+    opId: body.op_id,
+    kind: 'say',
+    outboxKind: 'say',
+    ...(body.topic_key ? { topicKey: body.topic_key, viewKey: body.topic_key } : {}),
+    phase: 'failed',
+    message,
+    error: message,
+    createdAt: nowMs,
+    updatedAt: nowMs,
+    settled: true,
+    intent: buildIntentFromOutbox(body, { nowMs }),
+  };
+}
+
 /** 同一 op_id 正在运行中的回执跟踪去重表，避免恢复逻辑与原始调用重复轮询 */
 const activeTracks = new Map<string, Promise<OpResult>>();
 
@@ -272,7 +289,13 @@ export function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => 
     const latest: PendingOp | undefined = pendingOps.get(body.op_id);
     if (shouldUndo(r.phase, !!o.gone?.())) {
       clearSeenDedupeIfNeeded(latest);
-      pendingOps.patch(body.op_id, { phase: 'failed', message: r.message, error: r.message, settled: true });
+      if (!latest && body.kind === 'say') {
+        // 旧 Covey 先写历史再校验：回显比回执先到，本页那条已按回显收掉了。补回一条拒收的发言，
+        // 残留行才一直认得出是没发出去的（发件箱只带最近几十条，滚过去就认不出了）
+        pendingOps.upsert(rejectedSayOf(body, r.message, Date.now()));
+      } else {
+        pendingOps.patch(body.op_id, { phase: 'failed', message: r.message, error: r.message, settled: true });
+      }
       if (!o.quiet && !o.gone?.() && (body.kind === 'stop' || body.kind === 'answer')) {
         toast.error(opWords('failed', r.message), body.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
       }
