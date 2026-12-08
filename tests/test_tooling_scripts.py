@@ -754,6 +754,27 @@ class DeployExtensionTests(DeployFixture):
         self.assertEqual((code, out["ok"], out["release_id"]), (0, True, f"{self.head[:8]}-{sha[:8]}"), out)
         self.assertNotIn("extension_disable", out["pre"])
 
+    def test_nested_extensions_layout_is_recognized_as_ext_repo_package(self):
+        nested_ext = self.root / "nested-ext-repo"
+        make_repo(nested_ext, {
+            "core.lock": self.head + "\n",
+            "extensions/enabled": "covey_nested\n",
+            "extensions/covey_nested/__init__.py": "",
+            "extensions/covey_nested/manifest.py": "HOOKS = {'claude_turn': 'covey_nested.turn'}\n",
+            "extensions/covey_nested/turn.py": "from covey.core.extensions import no_such_symbol\n",
+        })
+        self.personal(files={
+            "covey_mine/manifest.py": "HOOKS = {'claude_turn': 'covey_mine.turn'}\n",
+            "covey_mine/__init__.py": "",
+            "covey_mine/turn.py": "from covey.core.extensions import no_such_symbol\n",
+        })
+        code, out = self.check("--ext-repo", str(nested_ext))
+        self.assertEqual((code, out["ok"]), (1, False), out)
+        self.assertIn("extension_checks", out["error"])
+        # Official nested --ext-repo package must not be misclassified as a personal extension in extension_disable.
+        self.assertNotIn("covey_nested", out["pre"].get("extension_disable", {}))
+        self.assertIn("covey_mine", out["pre"].get("extension_disable", {}))
+
     def test_bash_env_in_the_shell_is_said(self):
         startup = self.root / "bashrc"
         startup.write_text('export PATH="/absolute/login/bin:$PATH"\n')

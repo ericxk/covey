@@ -18,7 +18,7 @@ from covey.core.checkpoint import artifact_key, upload_ledger
 from covey.core.history_storage import HISTORY_LOCK
 from covey.core.jobs import (FINISHED_UNREAD_FIELDS, job_file, read_job_record, repoint_job_checkpoint,
                              slim_finished_job_record)
-from covey.core.file_lock import runtime_locks_enabled
+from covey.core.file_lock import remove_stale_runtime_lock, runtime_locks_enabled, stale_runtime_locks
 from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
 from covey.core.process import paths_in_use
@@ -648,6 +648,43 @@ class Locks(Rule):
                 + "，".join(f"{k} {v}" for k, v in sorted(by_dir.items())) + "）"]
 
 
+class RuntimeLocks(Rule):
+    """Stale 0-byte ``.lock`` files under ``COVEY_LOCK_ROOT`` untouched for TEMPORARY_DAYS and not opened or
+    flocked by any process: unlinked safely after re-checking ownership, mode, size, age, open fds and flock.
+    Active locks, non-empty files, symlinks and sockets (``live-*.sock``) are never touched."""
+    keys = ("remove_runtime_locks",)
+    days = TEMPORARY_DAYS
+
+    def select(self, run):
+        if not runtime_locks_enabled():
+            return []
+        stale = stale_runtime_locks(run.cutoff(self.days))
+        if not stale:
+            return []
+        used = paths_in_use(stale[0].parent)
+        return [str(path) for path in stale if path not in used]
+
+    def apply(self, run, plan):
+        names = plan[self.keys[0]]
+        if not runtime_locks_enabled() or not names:
+            plan[self.keys[0]] = []
+            return
+        cutoff = run.cutoff(self.days)
+        used = paths_in_use(Path(names[0]).parent)
+        plan[self.keys[0]] = [
+            name for name in names
+            if Path(name) not in used and remove_stale_runtime_lock(Path(name).name, cutoff)
+        ]
+
+    def report(self, out, plan):
+        if not runtime_locks_enabled():
+            return ["删除本机运行锁：不扫（未开启 COVEY_LOCK_ROOT）"]
+        return [
+            f"删除本机运行锁：{len(plan['remove_runtime_locks'])} 个"
+            f"（COVEY_LOCK_ROOT 下超 {self.days} 天未改动、无进程占用且 0 字节的 .lock 空文件）"
+        ]
+
+
 class Diffs(Rule):
     """job-diffs/ folders to remove: older than ``days``, then the oldest uploaded ones while over DIFF_BYTES; never
     one changed in the last day."""
@@ -787,15 +824,16 @@ class ArchiveJobs(Rule):
 
 HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS = History(), Checkpoints(), Traces(), SlimRecords()
 TEMPORARY, RUNS_DIRS, PROXY_BATCHES, JOURNALS = Temporary(), Runs(), ProxyBatches(), Journals()
-LOCKS, DIFFS, BACKUPS, STALE = Locks(), Diffs(), Backups(), Stale()
+LOCKS, RUNTIME_LOCKS, DIFFS, BACKUPS, STALE = Locks(), RuntimeLocks(), Diffs(), Backups(), Stale()
 TRACK_SESSIONS, PROJECT_RECORDS = TrackSessions(), ProjectRecords()
 PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES = ProjectLibraries(), ProjectMemories(), MemoryFiles()
 ARCHIVE_JOBS = ArchiveJobs()
 
 
 # Every rule, in the order of the plan's keys (then "backup", the run's own, named by maintain).
-RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, LOCKS, DIFFS, BACKUPS, STALE,
-         JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES, ARCHIVE_JOBS)
+RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, LOCKS, RUNTIME_LOCKS,
+         DIFFS, BACKUPS, STALE, JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES,
+         MEMORY_FILES, ARCHIVE_JOBS)
 
 
 # The order the cleanup carries them out in. LOCKED first: each step under LOCK, only while no job is registered.
@@ -805,7 +843,7 @@ RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY
 # directories (T1138). Old backups go in maintain, stale records in close_stale.
 LOCKED = (HISTORY, CHECKPOINTS)
 FREE = (TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
-        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, DIFFS, ARCHIVE_JOBS)
+        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, RUNTIME_LOCKS, DIFFS, ARCHIVE_JOBS)
 CLEANUP = LOCKED + FREE
 
 
@@ -814,4 +852,4 @@ REMOVALS = tuple(key for rule in RULES for key in rule.keys if key.startswith("r
 # The order --dry-run lists them in.
 DRY_RUN = (BACKUPS, HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, TRACK_SESSIONS, PROXY_BATCHES, PROJECT_LIBRARIES,
            PROJECT_MEMORIES, PROJECT_RECORDS,
-           RUNS_DIRS, LOCKS, DIFFS, STALE, ARCHIVE_JOBS)
+           RUNS_DIRS, LOCKS, RUNTIME_LOCKS, DIFFS, STALE, ARCHIVE_JOBS)

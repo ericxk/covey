@@ -760,6 +760,8 @@
 | `service/memguard.py` | Memory watchdog: stop runaway search tools before they exhaust the machine |
 | `service/pairing.py` | Issue a one-time owner pairing code for an explicitly configured bot app |
 | `service/personal_extensions.py` | Personal extensions: git checkouts under the data home's `extensions/` that every deploy packs into the … |
+| `service/plugin_dev.py` | Developer workflow for Covey v1 plugins |
+| `service/plugin_migrate.py` | Detect and archive legacy manual plugin copies and duplicate user-level skills into a reversible backup |
 | `service/plugins.py` | Extensions and v1 plugins from the command line |
 | `service/web_cli.py` | Terminal CLI for self-hosted web workbench login approval and one-time `/pair` links (`covey web`) |
 | `service/web_selfhost.py` | 自托管网页工作台的准备和托管参数: what configuring `COVEY_WEB_SELFHOST_DIR` asks of the Manager (`wanted`, `spec` |

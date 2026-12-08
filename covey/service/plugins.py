@@ -1,8 +1,8 @@
-"""Extensions and v1 plugins from the command line: list, enable/disable, dual static markets, install/upgrade/rollback/uninstall, login, status, logs, doctor and deploy-check.
+"""Extensions and v1 plugins from the command line: list, enable/disable, dual static markets, install/upgrade/rollback/uninstall, login, status, logs, doctor, deploy-check and developer scaffold/validate/test/dev-install/migrate-legacy tools.
 
     python3 -B bin/covey_plugins.py list [--json]
     python3 -B bin/covey_plugins.py enable <package> | disable <package>
-    python3 -B bin/covey_plugins.py doctor [--json]
+    python3 -B bin/covey_plugins.py doctor [--fix] [--json]
     python3 -B bin/covey_plugins.py deploy-check [--harness-config FILE]
     python3 -B bin/covey_plugins.py market list|add|remove|refresh ...
     python3 -B bin/covey_plugins.py preset show <source> [--json]
@@ -14,6 +14,11 @@
     python3 -B bin/covey_plugins.py status <id> [--json]
     python3 -B bin/covey_plugins.py logs <id> [--limit N] [--json]
     python3 -B bin/covey_plugins.py login <id> [--json]
+    python3 -B bin/covey_plugins.py new <id> [--template tool|channel|acp-agent|connector] [--dir DIR] [--name NAME] [--force] [--json]
+    python3 -B bin/covey_plugins.py validate <plugin_dir> [--json]
+    python3 -B bin/covey_plugins.py test <plugin_dir> [--json]
+    python3 -B bin/covey_plugins.py dev-install <plugin_dir> [--dry-run] [--json]
+    python3 -B bin/covey_plugins.py migrate-legacy [--dry-run|--apply] [--home DIR] [--backup-dir DIR] [--manifest FILE] [--json]
 
 Legacy Python extensions (``extensions/<pkg>/manifest.py``) remain fully compatible through
 ``<COVEY_DATA_HOME>/extensions/enabled`` and ``deploy-check`` while v1 plugins live under
@@ -46,6 +51,7 @@ from covey.core import (
 )
 from covey.core.file_lock import file_lock
 from covey.core.state import atomic_write_bytes
+from covey.service import plugin_dev, plugin_migrate
 
 RESTART = 'python3 -B bin/covey_service.py restart --state-dir "$STATE_DIR"'
 
@@ -162,9 +168,40 @@ def listing(environ=None, root: Path = extensions.ROOT) -> dict:
     }
 
 
+def _format_choice_migrations(migrations: list[dict[str, str]]) -> list[str]:
+    lines: list[str] = []
+    for item in migrations:
+        if item.get("action") == "alias":
+            lines.append(f"数据根扩展配置已自动映射旧包名：{item['sign']}{item['from']} -> {item['sign']}{item['to']}")
+        elif item.get("action") == "retired":
+            reason = f"（{item['reason']}）" if item.get("reason") else ""
+            lines.append(f"数据根扩展配置已自动跳过已退役包：{item['sign']}{item['package']}{reason}")
+    return lines
+
+
+def prune_choices(environ=None, root: Path = extensions.ROOT) -> dict[str, Any]:
+    """Rewrite ``<COVEY_DATA_HOME>/extensions/enabled`` to replace aliased names and drop missing retired packages."""
+    effective = os.environ if environ is None else environ
+    path = extensions.choice_path(effective, root)
+    on, off, migrations = extensions.inspect_choices(effective, root)
+    if not path.is_file() or not migrations:
+        return {"ok": True, "changed": False, "path": str(path), "migrations": migrations}
+    with file_lock(path.with_name(path.name + ".lock")):
+        comments = [line for line in path.read_text(encoding="utf-8").splitlines() if line.lstrip().startswith("#")]
+        header = comments or [
+            "# 这个部署自己启用(+)或停用(-)的扩展，盖在 release 的 extensions/enabled 之上；",
+            "# 由 bin/covey_plugins.py enable/disable 写，改完重启 Bridge 生效。",
+        ]
+        body = [f"+{name}" for name in on] + [f"-{name}" for name in off]
+        atomic_write_bytes(path, ("\n".join(header + body) + "\n").encode("utf-8"), prefix=path.name + ".", notify=False)
+    return {"ok": True, "changed": True, "path": str(path), "migrations": migrations}
+
+
 def write_choice(package: str, sign: str, environ=None, root: Path = extensions.ROOT) -> Path:
     """Record ``sign`` ('+' or '-') for ``package`` in the data home's choice file, replacing an earlier line about
-    it; the file replaced whole (a reader sees the old one or the new one)."""
+    it (including aliases); the file replaced whole (a reader sees the old one or the new one)."""
+    aliases, _, _ = extensions.package_compat(environ, root)
+    canonical = extensions.resolve_alias(package, aliases)
     path = extensions.choice_path(environ, root)
     path.parent.mkdir(parents=True, exist_ok=True)
     with file_lock(path.with_name(path.name + ".lock")):
@@ -173,9 +210,13 @@ def write_choice(package: str, sign: str, environ=None, root: Path = extensions.
         except FileNotFoundError:
             lines = ["# 这个部署自己启用(+)或停用(-)的扩展，盖在 release 的 extensions/enabled 之上；",
                      "# 由 bin/covey_plugins.py enable/disable 写，改完重启 Bridge 生效。"]
-        kept = [line for line in lines
-                if line.split("#", 1)[0].strip().lstrip("+-").strip() != package]
-        kept.append(sign + package)
+        kept = []
+        for line in lines:
+            entry = line.split("#", 1)[0].strip().lstrip("+-").strip()
+            if entry and extensions.resolve_alias(entry, aliases) == canonical:
+                continue
+            kept.append(line)
+        kept.append(sign + canonical)
         atomic_write_bytes(path, ("\n".join(kept) + "\n").encode("utf-8"), prefix=path.name + ".", notify=False)
     return path
 
@@ -196,25 +237,32 @@ def turn(package: str, on: bool, environ=None, root: Path = extensions.ROOT) -> 
 
     if not extensions.PACKAGE_NAME.fullmatch(package):
         return {"ok": False, "message": f"{package!r} 不是包名"}
+    aliases, _, _ = extensions.package_compat(effective, root)
+    canonical = extensions.resolve_alias(package, aliases)
     current = extensions.enabled(effective, root)
-    if on and package not in found(effective, root):
-        return {"ok": False, "message": f"找不到扩展 {package}：搜索路径 {extensions.search_path(effective, root)} 下没有带 "
-                                        f"manifest.py 的 {package}/"}
-    wanted = (current + [package] if package not in current else current) if on else [n for n in current if n != package]
+    if on and canonical not in found(effective, root):
+        return {"ok": False, "message": f"找不到扩展 {canonical}：搜索路径 {extensions.search_path(effective, root)} 下没有带 "
+                                        f"manifest.py 的 {canonical}/"}
+    wanted = (current + [canonical] if canonical not in current else current) if on else [n for n in current if n != canonical]
     problem = check(wanted, effective, root) if on else ""
     if problem:
         return {"ok": False, "message": f"没有启用：{problem}", "enabled": current}
-    path = write_choice(package, "+" if on else "-", effective, root)
+    path = write_choice(canonical, "+" if on else "-", effective, root)
+    alias_note = f"（已由旧包名 {package} 映射）" if canonical != package else ""
     note = ""
     if extensions.cenv.has(extensions.ENABLED_ENV, effective):
         note = f"；注意：这个环境设了 {extensions.ENABLED_ENV}，它盖过数据根的选择，要先去掉它"
     return {"ok": True, "enabled": extensions.enabled(effective, root),
-            "message": f"已{'启用' if on else '停用'} {package}（写在 {path}）。重启 Bridge 生效：{RESTART}{note}"}
+            "message": f"已{'启用' if on else '停用'} {canonical}{alias_note}（写在 {path}）。重启 Bridge 生效：{RESTART}{note}"}
 
 
-def doctor(environ=None, root: Path = extensions.ROOT) -> dict:
+def doctor(environ=None, root: Path = extensions.ROOT, fix: bool = False) -> dict:
     """Whether enabled legacy extensions load cleanly and installed v1 plugins have valid compatible manifests."""
     effective = os.environ if environ is None else environ
+    migrations = extensions.choice_migrations(effective, root)
+    fixed_choices = False
+    if fix and migrations:
+        fixed_choices = bool(prune_choices(effective, root).get("changed"))
     on = extensions.enabled(effective, root)
     problem = check(on, effective, root)
     paths = _plugin_paths(effective, root)
@@ -232,11 +280,22 @@ def doctor(environ=None, root: Path = extensions.ROOT) -> dict:
         except plugin_manifest.ManifestError as exc:
             plugin_problems.append(f"{pid}: 清单无效（{exc}）")
     all_problems = ([problem] if problem else []) + plugin_problems
+    notes = _format_choice_migrations(migrations)
+    if notes and fixed_choices:
+        notes.append("已按 --fix 自动清理数据根 extensions/enabled 中的旧包名与退役残留")
+    elif notes:
+        notes.append("可运行 covey_plugins.py doctor --fix 清理数据根 extensions/enabled 中的旧条目")
+    summary_msg = "；".join(all_problems) if all_problems else "启用的扩展与已装插件均正常，没有冲突"
+    if notes:
+        summary_msg = summary_msg + "\n" + "\n".join(f"提示：{line}" for line in notes)
     return {
         "ok": not all_problems,
         "enabled": on,
         "plugin_problems": plugin_problems,
-        "message": "；".join(all_problems) if all_problems else "启用的扩展与已装插件均正常，没有冲突",
+        "choice_migrations": migrations,
+        "fixed_choices": fixed_choices,
+        "notes": notes,
+        "message": summary_msg,
     }
 
 
@@ -246,7 +305,7 @@ def deploy_check(harness_config: Path | None = None, environ=None, root: Path = 
     hook that fails or answers in another shape is a problem. ``packages`` names the packages with a problem, so the
     deploy can say which one stopped it and how to turn it off (``disable``). Two that would switch agy accounts
     (``agy_switching``) are one too."""
-    problems, notes, failed = [], [], []
+    problems, notes, failed = [], _format_choice_migrations(extensions.choice_migrations(environ, root)), []
     try:
         loaded = extensions.load(environ, root)
     except extensions.ExtensionError as error:
@@ -731,6 +790,7 @@ def _build_parser() -> argparse.ArgumentParser:
         commands.add_parser(name, help=help_text).add_argument("package")
 
     doc_cmd = commands.add_parser("doctor", help="检查启用的扩展与已装插件能否正常加载")
+    doc_cmd.add_argument("--fix", action="store_true", help="自动清理数据根 extensions/enabled 中的旧包别名与退役包残留")
     doc_cmd.add_argument("--json", action="store_true")
 
     checking = commands.add_parser("deploy-check", help="部署前让启用的扩展检查这份代码能否在本机运行（打印一行 JSON）")
@@ -799,6 +859,35 @@ def _build_parser() -> argparse.ArgumentParser:
     lgn = commands.add_parser("login", help="在终端触发插件多步登录（支持二维码与 PIN 码）")
     lgn.add_argument("plugin_id", help="插件 ID")
     lgn.add_argument("--json", action="store_true")
+
+    new_cmd = commands.add_parser("new", help="按模板新建独立自包含的 v1 插件脚手架目录")
+    new_cmd.add_argument("plugin_id", help="插件 ID（2–32 位小写字母、数字和连字符）")
+    new_cmd.add_argument("--template", choices=plugin_dev.TEMPLATES, default="tool", help="模板类型（tool/channel/acp-agent/connector）")
+    new_cmd.add_argument("--dir", type=Path, default=None, help="父目录（默认当前目录下的 plugins/）")
+    new_cmd.add_argument("--name", default="", help="插件显示名称")
+    new_cmd.add_argument("--force", action="store_true", help="允许覆盖已有非空目录")
+    new_cmd.add_argument("--json", action="store_true")
+
+    val_cmd = commands.add_parser("validate", help="校验插件清单、Python AST 零核心导入隔离与打包回环")
+    val_cmd.add_argument("plugin_dir", type=Path, help="插件源码目录")
+    val_cmd.add_argument("--json", action="store_true")
+
+    tst_cmd = commands.add_parser("test", help="在隔离 Python 环境下运行插件自带 tests/test_*.py 单测")
+    tst_cmd.add_argument("plugin_dir", type=Path, help="插件源码目录")
+    tst_cmd.add_argument("--json", action="store_true")
+
+    dinst = commands.add_parser("dev-install", help="先校验再将本地插件目录安装到本机数据根试跑（不改动源码仓）")
+    dinst.add_argument("plugin_dir", type=Path, help="本地插件源码目录")
+    dinst.add_argument("--dry-run", action="store_true", help="仅校验并预览，不写入数据根")
+    dinst.add_argument("--json", action="store_true")
+
+    mig = commands.add_parser("migrate-legacy", help="扫描并安全归档与已装插件重复的手工技能及声明的旧手工副本")
+    mig.add_argument("--dry-run", action="store_true", help="仅只读扫描并预览待归档项（默认）")
+    mig.add_argument("--apply", action="store_true", help="执行归档迁移并将旧副本备份到可逆目录")
+    mig.add_argument("--home", type=Path, default=None, help="待扫描的用户家目录（默认当前家目录）")
+    mig.add_argument("--backup-dir", type=Path, default=None, help="指定可逆归档备份目录")
+    mig.add_argument("--manifest", type=Path, action="append", default=[], help="附加通用旧路径/旧技能迁移声明 JSON 文件（可重复）")
+    mig.add_argument("--json", action="store_true")
     return parser
 
 
@@ -840,7 +929,12 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "doctor":
-            result = doctor()
+            if args.fix:
+                lock_err = _adopt_locks()
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+            result = doctor(fix=bool(args.fix))
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 
@@ -948,6 +1042,62 @@ def main(argv=None) -> int:
                 print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
                 return 1
             result = _cli_login(paths, args.plugin_id, as_json=as_json)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0 if result["ok"] else 1
+
+        if args.command == "new":
+            result = plugin_dev.scaffold_plugin(
+                args.plugin_id,
+                template=args.template,
+                target_parent=args.dir,
+                name=args.name,
+                force=bool(args.force),
+            )
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0
+
+        if args.command == "validate":
+            result = plugin_dev.validate_plugin(args.plugin_dir)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0 if result["ok"] else 1
+
+        if args.command == "test":
+            result = plugin_dev.run_plugin_tests(args.plugin_dir)
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0 if result["ok"] else 1
+
+        if args.command == "dev-install":
+            if not args.dry_run:
+                lock_err = _adopt_locks()
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+            result = plugin_dev.dev_install_plugin(paths, args.plugin_dir, dry_run=bool(args.dry_run))
+            print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
+            return 0 if result["ok"] else 1
+
+        if args.command == "migrate-legacy":
+            if args.dry_run and args.apply:
+                msg = "--dry-run 与 --apply 不能同时使用"
+                print(json.dumps({"ok": False, "message": msg}, ensure_ascii=False) if as_json else msg)
+                return 2
+            if args.apply:
+                lock_err = _adopt_locks()
+                if lock_err:
+                    print(json.dumps({"ok": False, "message": lock_err}, ensure_ascii=False) if as_json else lock_err)
+                    return 1
+                result = plugin_migrate.apply_legacy_migration(
+                    paths,
+                    home_dir=args.home,
+                    manifests=args.manifest,
+                    backup_dir=args.backup_dir,
+                )
+            else:
+                result = plugin_migrate.plan_legacy_migration(
+                    paths,
+                    home_dir=args.home,
+                    manifests=args.manifest,
+                )
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 

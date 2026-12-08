@@ -451,6 +451,115 @@ class MergeTest(ExtensionCase):
             self.assertEqual(providers.retired_provider("gone/x"), "Gone")
 
 
+class PackageCompatTest(ExtensionCase):
+    """PACKAGE_ALIASES and RETIRED_PACKAGES: smooth upgrades across package renames and removals."""
+
+    def setUp(self):
+        super().setUp()
+        from covey.service import plugins
+        self.plugins = plugins
+        self.home = self.root / "data"
+        self.environ = {"COVEY_DATA_HOME": str(self.home)}
+
+    def choose(self, text):
+        (self.home / "extensions").mkdir(parents=True, exist_ok=True)
+        (self.home / "extensions" / "enabled").write_text(text, encoding="utf-8")
+
+    def test_manifest_aliases_and_retired_packages_work_without_importing_or_mutating_sys_path(self):
+        make_package(
+            self.root / "extensions",
+            name="base_ext",
+            manifest="""
+                PACKAGE_ALIASES = {"old_alias": "new_ext", "chain_a": "old_alias"}
+                RETIRED_PACKAGES = {"gone_ext": "replaced by v1 plugin", "still_here": "transition"}
+            """,
+            features=None,
+        )
+        make_package(self.root / "extensions", name="new_ext", manifest="HARNESSES = {}\n", features=None)
+        make_package(self.root / "extensions", name="still_here", manifest="HARNESSES = {}\n", features=None)
+        self.enable_file("base_ext\n")
+        self.choose("+old_alias\n+gone_ext\n+still_here\n-gone_ext\n+chain_a\n")
+
+        before_path = list(sys.path)
+        with self.assertLogs(extensions.LOG.name, level="INFO") as logs:
+            on_list = extensions.enabled(self.environ, self.root)
+        self.assertEqual(sys.path, before_path)
+        # Later '+chain_a' maps to 'new_ext' and moves it to the end per choice-file last-line-wins order.
+        self.assertEqual(on_list, ["base_ext", "still_here", "new_ext"])
+        self.assertTrue(any("mapped to" in line for line in logs.output), logs.output)
+        self.assertTrue(any("skipping retired extension" in line for line in logs.output), logs.output)
+
+        # Load and deploy_check succeed without blocking upgrade, and emit migration notes.
+        loaded = extensions.load(self.environ, self.root)
+        self.assertEqual([ext.package for ext in loaded], ["base_ext", "still_here", "new_ext"])
+        dep = self.plugins.deploy_check(None, self.environ, self.root)
+        self.assertTrue(dep["ok"], dep)
+        self.assertTrue(any("自动映射旧包名" in n for n in dep["notes"]), dep["notes"])
+        self.assertTrue(any("自动跳过已退役包" in n for n in dep["notes"]), dep["notes"])
+
+    def test_core_level_aliases_and_retired_sets_apply_to_choices_and_env(self):
+        make_package(self.root / "extensions", name="renamed_pkg", manifest="HARNESSES = {}\n", features=None)
+        self.enable_file("renamed_pkg\n")
+        self.choose("-legacy_pkg\n+retired_pkg\n")
+        with mock.patch.object(extensions, "PACKAGE_ALIASES", {"legacy_pkg": "renamed_pkg"}), \
+                mock.patch.object(extensions, "RETIRED_PACKAGES", frozenset({"retired_pkg"})):
+            self.assertEqual(extensions.choices(self.environ, self.root), ([], ["renamed_pkg"]))
+            self.assertEqual(extensions.enabled(self.environ, self.root), [])
+            env_enabled = extensions.enabled(
+                {**self.environ, "COVEY_EXTENSIONS": "legacy_pkg,retired_pkg"},
+                self.root,
+            )
+            self.assertEqual(env_enabled, ["renamed_pkg"])
+
+    def test_unretired_missing_package_still_raises_extension_error(self):
+        self.choose("+unknown_missing\n")
+        self.assertEqual(extensions.enabled(self.environ, self.root), ["unknown_missing"])
+        with self.assertRaisesRegex(extensions.ExtensionError, "unknown_missing"):
+            extensions.load(self.environ, self.root)
+
+    def test_invalid_manifest_compat_fields_are_refused(self):
+        for idx, bad in enumerate((
+            'PACKAGE_ALIASES = {"same": "same"}\n',
+            'PACKAGE_ALIASES = {"bad-name": "ok"}\n',
+            'RETIRED_PACKAGES = 123\n',
+            'RETIRED_PACKAGES = ["bad-name"]\n',
+        )):
+            pkg = f"bad_compat_{idx}"
+            make_package(self.root / "extensions", name=pkg, manifest=bad, features=None)
+            with self.assertRaises(extensions.ExtensionError):
+                self.load(COVEY_EXTENSIONS=pkg)
+
+    def test_doctor_fix_rewrites_choice_file_and_turn_maps_alias(self):
+        make_package(
+            self.root / "extensions",
+            name="base_ext",
+            manifest='PACKAGE_ALIASES = {"old_ext": "new_ext"}\nRETIRED_PACKAGES = ["old_gone"]\n',
+            features=None,
+        )
+        make_package(self.root / "extensions", name="new_ext", manifest="HARNESSES = {}\n", features=None)
+        self.enable_file("base_ext\n")
+        self.choose("# keep comment\n+old_ext\n+old_gone\n")
+
+        doc = self.plugins.doctor(self.environ, self.root)
+        self.assertTrue(doc["ok"], doc)
+        self.assertTrue(doc["choice_migrations"])
+        self.assertFalse(doc["fixed_choices"])
+
+        fixed = self.plugins.doctor(self.environ, self.root, fix=True)
+        self.assertTrue(fixed["ok"], fixed)
+        self.assertTrue(fixed["fixed_choices"])
+        rewritten = (self.home / "extensions" / "enabled").read_text(encoding="utf-8")
+        self.assertIn("+new_ext", rewritten)
+        self.assertNotIn("old_ext", rewritten)
+        self.assertNotIn("old_gone", rewritten)
+
+        # Turning by old alias name resolves to canonical package name.
+        turned = self.plugins.turn("old_ext", False, self.environ, self.root)
+        self.assertTrue(turned["ok"], turned)
+        self.assertIn("已由旧包名 old_ext 映射", turned["message"])
+        self.assertEqual(extensions.enabled(self.environ, self.root), ["base_ext"])
+
+
 class UnifiedFeaturesTest(UnifiedCase):
     def test_the_extensions_features_come_last_and_add_their_threads_and_menu_items(self):
         class Thing:

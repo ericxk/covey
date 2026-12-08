@@ -349,6 +349,7 @@ input()
             ("covey/core/locks.py", "__exit__"): "unlocks the descriptor _open_locked took",
             ("covey/core/locks.py", "remove_unused_lock"): "returns before it without COVEY_LOCK_ROOT",
             ("covey/core/file_lock.py", "file_lock"): "the lock itself",
+            ("covey/core/file_lock.py", "remove_stale_runtime_lock"): "only probes and unlinks stale 0-byte locks inside validated COVEY_LOCK_ROOT via _open_root",
             ("covey/core/node_agent.py", "take_lock"): "a device's daemon, its home on the device's own disk",
             ("covey/core/node_agent.py", "running"): "the same lock, only looked at",
             ("covey/service/manager.py", "deploy_lock"): "shared with scripts/deploy_bridge.sh, which locks it in place",

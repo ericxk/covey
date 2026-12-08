@@ -24,7 +24,9 @@ Standard library only: core/roster.py imports this and an extension's isolated i
 
 from __future__ import annotations
 
+import ast
 import importlib
+import logging
 import os
 import re
 import sys
@@ -33,6 +35,8 @@ from functools import cache
 from pathlib import Path
 
 import covey.core.env as cenv
+
+LOG = logging.getLogger(__name__)
 
 ENABLED_ENV = "COVEY_EXTENSIONS"  # Comma-separated package names; set to '' for none.
 PATH_ENV = "COVEY_EXTENSION_PATH"  # os.pathsep-separated directories the packages are found in.
@@ -79,10 +83,16 @@ SETTING_NAMES = {
     "deploy_notes": "app/butler_handoff.py: optional extra deployment notes appended after MEMBER_DEPLOY_RULE and "
                     "DEFAULT_DEPLOY_NOTES; not for a read-only turn",
     "plugin_markets": "core/plugin_market.py: JSON array string of additional static plugin market definitions",
+    "legacy_migrations": "service/plugin_migrate.py: JSON string or package-relative JSON path declaring legacy manual paths/skills to migrate",
 }
 # compat: variables of features that were taken out -> the feature; still set, they are ignored and the Bridge logs one
 # line for each (``unused_env``). Paseo (the covey_paseo extension) was taken out.
 RETIRED_ENV = {"COVEY_PASEO_FLEET": "Paseo"}
+# Package-level rename aliases (old_name -> new_name) and retired packages (old_name -> reason).
+# Extensions may also declare PACKAGE_ALIASES and RETIRED_PACKAGES in manifest.py so data-home choices
+# migrate or skip retired packages cleanly across upgrades without hardcoding private names in core.
+PACKAGE_ALIASES: dict[str, str] = {}
+RETIRED_PACKAGES: dict[str, str] = {}
 PROVIDER_FIELDS = {"key", "harness", "name", "prefix", "access", "menu", "own_login"}  # own_login: a bool (T786).
 
 
@@ -112,17 +122,131 @@ class Extension:
     title: str = ""  # Optional human-readable display name shown in Plugin Center.
     summary: str = ""  # Optional short description shown in Plugin Center and CLI.
     visibility: str = "user"  # "user" (Plugin Center / About), "environment" (visible env adapter, no web toggle), or "internal" (CLI only).
+    package_aliases: tuple[tuple[str, str], ...] = ()
+    retired_packages: tuple[tuple[str, str], ...] = ()
+
+
+def _normalize_aliases(raw) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, str] = {}
+    for old, new in raw.items():
+        if (isinstance(old, str) and isinstance(new, str) and old != new
+                and PACKAGE_NAME.fullmatch(old) and PACKAGE_NAME.fullmatch(new)):
+            out[old] = new
+    return out
+
+
+def _normalize_retired(raw) -> dict[str, str]:
+    out: dict[str, str] = {}
+    if isinstance(raw, dict):
+        for pkg, reason in raw.items():
+            if isinstance(pkg, str) and PACKAGE_NAME.fullmatch(pkg):
+                out[pkg] = str(reason or "").strip()
+    elif isinstance(raw, (list, tuple, set, frozenset)):
+        for pkg in raw:
+            if isinstance(pkg, str) and PACKAGE_NAME.fullmatch(pkg):
+                out[pkg] = ""
+    return out
+
+
+def _manifest_compat(path: Path) -> tuple[dict[str, str], dict[str, str]]:
+    """Statically extract literal PACKAGE_ALIASES and RETIRED_PACKAGES from a manifest.py without importing it."""
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, SyntaxError, UnicodeDecodeError) as exc:
+        LOG.debug("skipping unreadable manifest during compat scan (%s): %s", path, exc)
+        return {}, {}
+    aliases: dict[str, str] = {}
+    retired: dict[str, str] = {}
+    for node in tree.body:
+        if isinstance(node, ast.Assign):
+            targets = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            value_node = node.value
+        elif isinstance(node, ast.AnnAssign) and isinstance(node.target, ast.Name) and node.value is not None:
+            targets = [node.target.id]
+            value_node = node.value
+        else:
+            continue
+        for target in targets:
+            if target not in ("PACKAGE_ALIASES", "RETIRED_PACKAGES"):
+                continue
+            try:
+                value = ast.literal_eval(value_node)
+            except (ValueError, SyntaxError) as exc:
+                LOG.debug("skipping non-literal %s in %s: %s", target, path, exc)
+                continue
+            if target == "PACKAGE_ALIASES":
+                aliases.update(_normalize_aliases(value))
+            else:
+                retired.update(_normalize_retired(value))
+    return aliases, retired
+
+
+def package_compat(environ=None, root: Path = ROOT) -> tuple[dict[str, str], dict[str, str], set[str]]:
+    """Return ``(aliases, retired, present_packages)`` merged from core tables and discovered manifest files."""
+    aliases = _normalize_aliases(PACKAGE_ALIASES)
+    retired = _normalize_retired(RETIRED_PACKAGES)
+    present: set[str] = set()
+    for directory in search_path(environ, root):
+        try:
+            children = sorted(Path(directory).iterdir())
+        except OSError:
+            continue
+        for child in children:
+            manifest_file = child / "manifest.py"
+            if manifest_file.is_file() and PACKAGE_NAME.fullmatch(child.name):
+                present.add(child.name)
+                ext_aliases, ext_retired = _manifest_compat(manifest_file)
+                for old, new in ext_aliases.items():
+                    aliases.setdefault(old, new)
+                for pkg, reason in ext_retired.items():
+                    retired.setdefault(pkg, reason)
+    return aliases, retired, present
+
+
+def resolve_alias(name: str, aliases: dict[str, str]) -> str:
+    """Follow ``PACKAGE_ALIASES`` chains safely without looping and return the canonical package name."""
+    seen: set[str] = set()
+    current = name
+    while current in aliases and current not in seen:
+        seen.add(current)
+        target = aliases[current]
+        if not target or not PACKAGE_NAME.fullmatch(target):
+            break
+        current = target
+    return current
+
+
+def _apply_compat_list(names: list[str], aliases: dict[str, str], retired: dict[str, str],
+                       present: set[str], source: str) -> list[str]:
+    resolved: list[str] = []
+    for raw in names:
+        canonical = resolve_alias(raw, aliases)
+        if canonical != raw:
+            LOG.info("extension %r in %s mapped to %r via PACKAGE_ALIASES", raw, source, canonical)
+        if canonical in retired and canonical not in present:
+            reason = f" ({retired[canonical]})" if retired[canonical] else ""
+            LOG.info("skipping retired extension %r in %s%s", canonical, source, reason)
+            continue
+        if canonical not in resolved:
+            resolved.append(canonical)
+    return resolved
 
 
 def enabled(environ=None, root: Path = ROOT) -> list[str]:
     """The enabled package names, in order, without repeats: ``COVEY_EXTENSIONS`` when set (even to ''), else the
     lines of ``extensions/enabled`` under ``root`` (none when the file is missing) with the data home's choices
-    (``choices``) applied: a package it enables comes after the release's, one it disables is left out."""
+    (``choices``) applied: a package it enables comes after the release's, one it disables is left out.
+    Renamed packages declared in ``PACKAGE_ALIASES`` map automatically, and retired packages absent from the
+    search path are logged and skipped instead of blocking startup or upgrade."""
     environ = os.environ if environ is None else environ
+    aliases, retired, present = package_compat(environ, root)
     if cenv.has(ENABLED_ENV, environ):
-        return _names(cenv.get(ENABLED_ENV, "", environ).split(","))
-    names = _names(_lines(root / ENABLED_FILE))
-    on, off = choices(environ, root)
+        raw_names = _names(cenv.get(ENABLED_ENV, "", environ).split(","))
+        return _apply_compat_list(raw_names, aliases, retired, present, ENABLED_ENV)
+    names = _apply_compat_list(_names(_lines(root / ENABLED_FILE)), aliases, retired, present, str(root / ENABLED_FILE))
+    on, off, _ = inspect_choices(environ, root, _compat=(aliases, retired, present))
     return [name for name in names + [n for n in on if n not in names] if name not in off]
 
 
@@ -161,20 +285,51 @@ def choice_path(environ=None, root: Path = ROOT) -> Path:
     return data_home(environ, root) / CHOICE_FILE
 
 
-def choices(environ=None, root: Path = ROOT) -> tuple[list[str], list[str]]:
-    """(enabled, disabled) by the data home's CHOICE_FILE, each in its order; a later line about a package
-    replaces an earlier one. Both empty when the file is missing."""
-    chosen = {}
-    for line in _lines(choice_path(environ, root)):
+def inspect_choices(environ=None, root: Path = ROOT,
+                    _compat: tuple[dict[str, str], dict[str, str], set[str]] | None = None
+                    ) -> tuple[list[str], list[str], list[dict[str, str]]]:
+    """Return ``(enabled, disabled, migrations)`` from the data home's ``CHOICE_FILE`` with ``PACKAGE_ALIASES``
+    mapping and missing ``RETIRED_PACKAGES`` skipping applied."""
+    aliases, retired, present = package_compat(environ, root) if _compat is None else _compat
+    path = choice_path(environ, root)
+    chosen: dict[str, str] = {}
+    migrations: list[dict[str, str]] = []
+    for line in _lines(path):
         line = line.strip()
         if not line:
             continue
-        sign, name = (line[0], line[1:].strip()) if line[0] in "+-" else ("+", line)
-        [name] = _names([name]) or [""]
-        if name:
-            chosen.pop(name, None)
-            chosen[name] = sign
-    return [n for n, sign in chosen.items() if sign == "+"], [n for n, sign in chosen.items() if sign == "-"]
+        sign, raw = (line[0], line[1:].strip()) if line[0] in "+-" else ("+", line)
+        [raw] = _names([raw]) or [""]
+        if not raw:
+            continue
+        canonical = resolve_alias(raw, aliases)
+        if canonical != raw:
+            LOG.info("extension choice %s%s in %s mapped to %s%s via PACKAGE_ALIASES", sign, raw, path, sign, canonical)
+            migrations.append({"action": "alias", "sign": sign, "from": raw, "to": canonical})
+        if canonical in retired and canonical not in present:
+            reason = retired[canonical]
+            note = f" ({reason})" if reason else ""
+            LOG.info("skipping retired extension choice %s%s in %s%s", sign, canonical, path, note)
+            migrations.append({"action": "retired", "sign": sign, "package": canonical, "reason": reason})
+            continue
+        chosen.pop(canonical, None)
+        chosen[canonical] = sign
+    return ([n for n, s in chosen.items() if s == "+"],
+            [n for n, s in chosen.items() if s == "-"],
+            migrations)
+
+
+def choices(environ=None, root: Path = ROOT) -> tuple[list[str], list[str]]:
+    """(enabled, disabled) by the data home's CHOICE_FILE, each in its order; a later line about a package
+    replaces an earlier one. Both empty when the file is missing."""
+    on, off, _ = inspect_choices(environ, root)
+    return on, off
+
+
+def choice_migrations(environ=None, root: Path = ROOT) -> list[dict[str, str]]:
+    """Return alias-mapped or retired-skipped entries found in the data home's CHOICE_FILE."""
+    _, _, migrations = inspect_choices(environ, root)
+    return migrations
 
 
 def search_path(environ=None, root: Path = ROOT) -> list[str]:
@@ -321,13 +476,32 @@ def read(package: str) -> Extension:
     visibility = getattr(manifest, "VISIBILITY", "user")
     if not isinstance(visibility, str) or visibility not in VISIBILITY_VALUES:
         raise ExtensionError(package, f"manifest VISIBILITY must be one of {list(VISIBILITY_VALUES)}, got {visibility!r}")
+    raw_aliases = _mapping(package, getattr(manifest, "PACKAGE_ALIASES", {}), "PACKAGE_ALIASES")
+    for old_pkg, new_pkg in raw_aliases.items():
+        if not PACKAGE_NAME.fullmatch(old_pkg) or not isinstance(new_pkg, str) or not PACKAGE_NAME.fullmatch(new_pkg) or old_pkg == new_pkg:
+            raise ExtensionError(package, f"manifest PACKAGE_ALIASES must map distinct valid package names, got {old_pkg!r}: {new_pkg!r}")
+    raw_retired = getattr(manifest, "RETIRED_PACKAGES", ())
+    retired_pairs: list[tuple[str, str]] = []
+    if isinstance(raw_retired, dict):
+        for old_pkg, reason in sorted(raw_retired.items()):
+            if not isinstance(old_pkg, str) or not PACKAGE_NAME.fullmatch(old_pkg) or not isinstance(reason, str):
+                raise ExtensionError(package, f"manifest RETIRED_PACKAGES must map valid package names to strings, got {old_pkg!r}: {reason!r}")
+            retired_pairs.append((old_pkg, reason.strip()))
+    elif isinstance(raw_retired, (list, tuple, set, frozenset)):
+        for old_pkg in sorted(raw_retired, key=str):
+            if not isinstance(old_pkg, str) or not PACKAGE_NAME.fullmatch(old_pkg):
+                raise ExtensionError(package, f"manifest RETIRED_PACKAGES must contain valid package names, got {old_pkg!r}")
+            retired_pairs.append((old_pkg, ""))
+    else:
+        raise ExtensionError(package, "manifest RETIRED_PACKAGES must be a dict, list, tuple or set of package names")
     return Extension(package, harnesses, providers,
                      _mapping(package, getattr(manifest, "RETIRED_PREFIXES", {}), "RETIRED_PREFIXES"),
                      _mapping(package, getattr(manifest, "RETIRED_HARNESSES", {}), "RETIRED_HARNESSES"),
                      {k: tuple(v) for k, v in modes.items()}, default_mode, tuple(agent_dirs),
                      {k: (v[0], tuple(v[1]) if isinstance(v[1], (list, tuple)) else v[1]) for k, v in ignored.items()},
                      hooks, settings, _mapping(package, getattr(manifest, "GATEWAYS", {}), "GATEWAYS"), kinds,
-                     title.strip(), summary.strip(), visibility)
+                     title.strip(), summary.strip(), visibility,
+                     tuple(sorted(raw_aliases.items())), tuple(retired_pairs))
 
 
 def load(environ=None, root: Path = ROOT) -> tuple[Extension, ...]:

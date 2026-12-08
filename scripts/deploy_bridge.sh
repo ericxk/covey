@@ -421,9 +421,9 @@ if packed:
     # A package that stopped it and is not an --ext-repo one (a personal one, or one the data home still enables that the
     # release no longer has): the command that turns it off for this deployment until it is fixed.
     plugins = Path(sys.argv[1]) / "bin" / "covey_plugins.py"
-    theirs_packages = {name.split("/")[0] for path, sha, _ in exts
+    theirs_packages = {match.group(1) for path, sha, _ in exts
                        for name in sh(["git", "ls-tree", "-r", "--name-only", sha], cwd=path).stdout.splitlines()
-                       if re.fullmatch(r"[^/]+/manifest\.py", name)}
+                       if (match := re.fullmatch(r"(?:extensions/)?([^/]+)/manifest\.py", name))}
     disable = {name: f"COVEY_DATA_HOME={shlex.quote(str(DATA))} python3 -B {shlex.quote(str(plugins))} disable {name}"
                for name in failing if name not in theirs_packages}
     if disable:
