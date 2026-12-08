@@ -2056,7 +2056,7 @@ class ShareDialogTest(unittest.TestCase):
             with self.subTest(old=old):
                 self.assertNotIn(old, modal)
         picker = self.read("SharePicker.tsx")
-        for word in ("从这开始", "到这结束", "只看我问过的", "定位已选", "selectSpan(order, selected, anchorRef.current, key)",
+        for word in ("从这开始", "到这结束", "只看我问过的", "定位已选", "selectSpan(spanOrder, selected, anchorRef.current, key)",
                      "groupByPart(shown)", "e.shiftKey"):
             with self.subTest(word=word):
                 self.assertIn(word, picker)
