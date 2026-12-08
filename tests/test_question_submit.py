@@ -217,6 +217,68 @@ class SubmitTest(TopicFixture, unittest.TestCase):
         self.assertEqual(self.saved()["answers"], {"fmt": {"answers": [SKIPPED]}, "note": {"answers": [SKIPPED]}})
         self.assertIn(UNANSWERED_NOTE, job.prompt_text)
 
+    def test_submit_answer_ignores_stale_remote_control_and_queues_continuation(self):
+        from covey.app.runner_ipc import RemoteControl
+
+        dead_dir = self.root / "runs" / self.asking.message_id
+        (dead_dir / "inbox").mkdir(parents=True, exist_ok=True)
+        self.asking.detached_run_dir = dead_dir
+        self.asking.backend_control = RemoteControl(dead_dir, True)
+        self.app.runtime.jobs.register(self.asking)
+
+        with mock.patch.object(RemoteControl, "steer", side_effect=AssertionError("must not steer dead runner")):
+            self.click({"option_0": "0", "answer_1": "纯文本即可"})
+
+        [job] = self.follow_up()
+        saved = self.saved()
+        self.assertEqual((saved["status"], saved["delivery_state"]), ("answered", "queued"))
+        self.assertEqual(saved["continuation_job_id"], job.job_id)
+        self.assertEqual(list((dead_dir / "inbox").glob("*.json")), [])
+
+    def test_native_live_question_refuses_stale_remote_control_without_transition(self):
+        from covey.app.runner_ipc import RemoteControl
+
+        dead_dir = self.root / "runs" / self.asking.message_id
+        dead_dir.mkdir(parents=True, exist_ok=True)
+        self.asking.detached_run_dir = dead_dir
+        self.asking.backend_control = RemoteControl(dead_dir, True)
+        self.app.runtime.jobs.register(self.asking)
+        self.path.write_text(json.dumps({**self.record, "native_live_question": True}, ensure_ascii=False))
+
+        with self.assertRaisesRegex(ValueError, "原生问题已失去原执行上下文"):
+            self.click({"option_0": "0", "answer_1": "纯文本即可"})
+        self.assertEqual(self.saved()["status"], "pending")
+        self.assertEqual(self.follow_up(), [])
+
+    def test_resume_saved_answer_ignores_dead_remote_runner_and_blocks_live_remote_runner(self):
+        from covey.app.runner_ipc import RemoteControl
+
+        run_dir = self.root / "runs" / self.asking.message_id
+        run_dir.mkdir(parents=True, exist_ok=True)
+        self.asking.detached_run_dir = run_dir
+        self.asking.backend_control = RemoteControl(run_dir, True)
+        self.app.runtime.jobs.register(self.asking)
+        self.path.write_text(json.dumps({
+            **self.record,
+            "status": "uncertain",
+            "answers": {"fmt": {"answers": ["表格"]}, "note": {"answers": ["没有"]}},
+            "answer_by": {"party": "owner", "channel": "card"},
+        }, ensure_ascii=False))
+
+        with mock.patch("covey.app.runner_ipc.here", return_value=True), \
+                mock.patch("covey.app.runner_ipc.alive", return_value=True):
+            with self.assertRaisesRegex(ValueError, "本话题仍有任务运行"):
+                self.app.questions.resume_saved_answer(self.ctx_topic, "oc_chat", self.record["token"], "ev-resume-live")
+        self.assertEqual(self.saved()["status"], "uncertain")
+
+        with mock.patch("covey.app.runner_ipc.here", return_value=False), \
+                mock.patch("covey.app.runner_ipc.alive", return_value=False):
+            self.app.questions.resume_saved_answer(self.ctx_topic, "oc_chat", self.record["token"], "ev-resume-dead")
+        [job] = self.follow_up()
+        saved = self.saved()
+        self.assertEqual((saved["status"], saved["delivery_state"]), ("answered", "queued"))
+        self.assertEqual(saved["continuation_job_id"], job.job_id)
+
 
 class DraftTest(unittest.TestCase):
     def test_a_redrawn_form_keeps_what_the_click_sent(self):

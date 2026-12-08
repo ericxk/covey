@@ -164,10 +164,16 @@ class WorkspaceScheduler:
         self._drain_incoming()
         job = self.pending[index]
         key = topic_key(job)
-        if (getattr(job, "start_held_until", 0) or 0) > time.time():
-            return False  # Held for the owner's words (app/butler/butler.py); its topic's later jobs wait behind it.
         if key in self.active.values():
             return False
+        if getattr(job, "detached_run_dir", None):
+            # Adopted runners are already executing in their own process; open questions (including ones
+            # the runner just created before restart), start holds, or queued follow-ups must not block watching them.
+            return not any(topic_key(j) == key and getattr(j, "detached_run_dir", None) for j in self.pending[:index])
+        if any(topic_key(j) == key and getattr(j, "detached_run_dir", None) for j in self.pending):
+            return False
+        if (getattr(job, "start_held_until", 0) or 0) > time.time():
+            return False  # Held for the owner's words (app/butler/butler.py); its topic's later jobs wait behind it.
         if is_answer_continuation(job):
             # Answer continuations take priority over ordinary queued follow-ups paused on a question card.
             return not any(topic_key(j) == key and is_answer_continuation(j) for j in self.pending[:index])

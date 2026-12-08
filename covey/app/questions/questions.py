@@ -49,7 +49,7 @@ from covey.core.history_storage import append_history
 from covey.core.store import directory_store, transition_question, update_question
 from covey.core.statuses import NOT_ENDED, OPEN_QUESTIONS, QUESTION_TRANSITIONS, TERMINAL, merge_job_record
 from covey.app.turns.detached import live_keys
-from covey.app.runner_ipc import answer_runner, forward_answer
+from covey.app.runner_ipc import answer_runner, forward_answer, runner_for
 
 
 def _topic_lock_for(ctx, topic_id=""):
@@ -252,7 +252,11 @@ class Questions:
                 record = scoped_question(ctx, chat, token)
                 if record['status'] != 'uncertain' or not record.get('answers'):
                     raise ValueError('该回答无需恢复，或已进入后续任务')
-                if self.runtime.jobs.live_job(ctx.topic_id, chat):
+                live = self.runtime.jobs.live_job(ctx.topic_id, chat)
+                if live is not None and (
+                    not getattr(live.backend_control, "remote", False)
+                    or runner_for(self.runtime, ctx.state_dir, job_id=live.job_id, key=live.message_id) is not None
+                ):
                     raise ValueError('本话题仍有任务运行，请等待结束后核查')
                 # Refused before the record turns pending: a pending answer no one can submit holds the topic.
                 if record.get('native_live_question') is True:
@@ -334,8 +338,9 @@ class Questions:
             self.require_delivered_question(ctx, record)
             if record["status"] == "submitting" and token in self.answering:
                 # Another answer of this Bridge is on its way (WAVE12 §5.4 R2: a click and a lead's answer at once): it won.
-                live = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"]) is not None
-                raise ValueError("回答已提交，正在送给任务；不会重复发送" if live else "回答已提交，正在创建后续任务；不会重复发送")
+                live = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
+                to_live = live is not None and not getattr(live.backend_control, "remote", False)
+                raise ValueError("回答已提交，正在送给任务；不会重复发送" if to_live else "回答已提交，正在创建后续任务；不会重复发送")
             if record["status"] in {"submitting", "uncertain"}:
                 raise ValueError("上次回答已保存，但送达状态未确认；请先核查任务，不会重复发送")
             if record["status"] == SET_ASIDE:
@@ -345,7 +350,7 @@ class Questions:
             if record.get("native_live_question") is True:
                 active = self.runtime.jobs.by_id.get(record["job_id"])
                 control = active.backend_control if active is not None else None
-                if control is None:
+                if control is None or getattr(control, "remote", False):
                     raise ValueError("原生问题已失去原执行上下文")
                 with control.control_lock:
                     self.native.live_control(ctx, active, record)
@@ -417,6 +422,9 @@ class Questions:
         else:
             self.paint_question_state(ctx, record)
         job = self.runtime.jobs.live_job(ctx.topic_id, chat, record["job_id"])
+        if job is not None and getattr(job.backend_control, "remote", False):
+            # Detached runners receive answers via forward_answer; a RemoteControl here means the runner is no longer live.
+            job = None
         if record.get("native_live_question") is True and job is None:
             raise ValueError("原生问题已失去原执行上下文，不会新建续答任务")
         if job:

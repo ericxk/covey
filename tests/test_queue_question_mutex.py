@@ -224,6 +224,57 @@ class SchedulerQuestionMutexTest(unittest.TestCase):
             _write_question(state, "dededededededede", topic_id=member_tid, chat_id=CHAT, status="pending")
             self.assertTrue(topic_waiting_for_question(state, CHAT, member_tid))
 
+    def test_adopted_runner_bypasses_open_question_block_and_precedes_queued_jobs(self):
+        state = state_dir(self)
+        shutdown = threading.Event()
+        incoming = queue.Queue()
+        self.addCleanup(shutdown.set)
+
+        write_job(state, "k1", topic_id=TOPIC, chat_id=CHAT, job_id=1, message_id="k1",
+                  status="waiting_user", execution_status="waiting_user")
+        _write_question(state, "abababababababab", job_id=1, job_key="k1", status="pending", display_pending=True)
+
+        order = []
+        adopted_ran = threading.Event()
+        answer_ran = threading.Event()
+        release_adopted = threading.Event()
+        self.addCleanup(release_adopted.set)
+
+        def process(job):
+            order.append(job.message_id)
+            if job.message_id == "k1":
+                adopted_ran.set()
+                release_adopted.wait(3)
+            elif job.message_id == "answer-abababababababab":
+                answer_ran.set()
+
+        adopted = _sched_job(1, "k1")
+        adopted.detached_run_dir = state / "runs" / "k1"
+        adopted.start_held_until = time.time() + 60.0  # Already running before restart; hold must not block watching.
+        queued_ordinary = _sched_job(2, "web-queued-after-restart")
+        queued_answer = _sched_job(3, "answer-abababababababab",
+                                   turn_source_data={"v": 1, "kind": turn_source.ANSWER})
+
+        scheduler = WorkspaceScheduler(shutdown, incoming, process, lambda _: None, state_dir=state)
+        thread = threading.Thread(target=scheduler.run, daemon=True)
+        thread.start()
+        try:
+            # Even if queued follow-ups or answer continuations sit ahead in pending, the adopted runner runs first.
+            incoming.put(queued_ordinary)
+            incoming.put(queued_answer)
+            incoming.put(adopted)
+            self.assertTrue(adopted_ran.wait(3))
+            self.assertEqual(order, ["k1"])
+
+            release_adopted.set()
+            self.assertTrue(answer_ran.wait(3))
+            time.sleep(0.3)
+            # Ordinary queued follow-up stays blocked behind the still-pending question.
+            self.assertEqual(order, ["k1", "answer-abababababababab"])
+        finally:
+            shutdown.set()
+            thread.join(3)
+
 
 class QueueQuestionSubmissionAndControlsTest(unittest.TestCase):
     def test_ahead_of_lets_answer_continuation_bypass_paused_queued_jobs_only(self):
