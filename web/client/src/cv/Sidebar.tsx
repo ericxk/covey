@@ -693,20 +693,26 @@ const GroupTopicList: React.FC<{
         <div className="a-gfoot a-gfoot-more-row">
           <button
             type="button"
-            className={`a-more a-gmore${onOpenHistory ? ' is-scope-qs' : ''}`}
+            className="a-more a-gmore"
             data-testid="side-group-more"
-            title={onOpenHistory ? `打开范围快切，搜索本组全部 ${ordered.length} 个话题` : undefined}
-            onClick={() => (onOpenHistory ? onOpenHistory() : onExpand(sel.nextExtra))}
+            title={`原地展开 ${sel.nextStepCount} 个话题`}
+            onClick={() => onExpand(sel.nextExtra)}
           >
             <span className="a-st-rail" aria-hidden="true" />
             <span className="a-gmore-label">{morePrefix} {sel.hiddenCount} 个</span>
-            {onOpenHistory ? (
-              <span className="a-gmore-hint" aria-hidden="true">
-                <span>范围快切</span>
-                <ChevronRight />
-              </span>
-            ) : null}
           </button>
+          {onOpenHistory ? (
+            <button
+              type="button"
+              className="a-gfoot-btn a-gmore-search"
+              data-testid="side-group-search"
+              title={`在本组全部 ${ordered.length} 个话题中搜索或快速切换`}
+              onClick={onOpenHistory}
+            >
+              <Search aria-hidden="true" />
+              <span>搜本组</span>
+            </button>
+          ) : null}
           {activeOnly && revealCalm && hasCalmInGroup ? (
             <button
               type="button"
@@ -722,34 +728,48 @@ const GroupTopicList: React.FC<{
           ) : null}
         </div>
       ) : sel.isExpanded ? (
-        <div className="a-gfoot" data-testid="side-group-foot">
-          <LogoSpace />
+        <div className="a-gfoot a-gfoot-expanded" data-testid="side-group-foot">
           <div className="a-gfoot-acts">
             {sel.hiddenCount > 0 ? (
               <button
                 type="button"
                 className="a-gfoot-more"
                 data-testid="side-group-more"
+                title={`还有 ${sel.hiddenCount} 个话题可原地展开`}
                 onClick={() => onExpand(sel.nextExtra)}
               >
                 {sel.hiddenCount <= GROUP_EXPAND_STEP + 1
                   ? `展开其余 ${sel.hiddenCount} 个`
-                  : `再展开 ${sel.nextStepCount} 个 · 还有 ${sel.hiddenCount}`}
+                  : `再展开 ${sel.nextStepCount} 个`}
               </button>
             ) : (
               <span className="a-gfoot-done">已全部展开</span>
             )}
-            <button
-              type="button"
-              className="a-gfoot-btn"
-              data-testid="side-group-collapse"
-              onClick={() => {
-                onExpand(0);
-                if (activeOnly && revealCalm) onHideCalm();
-              }}
-            >
-              {activeOnly && revealCalm ? '重新隐藏' : '收起'}
-            </button>
+            <div className="a-gfoot-right">
+              {onOpenHistory ? (
+                <button
+                  type="button"
+                  className="a-gfoot-btn a-gmore-search"
+                  data-testid="side-group-search"
+                  title={`在本组全部 ${ordered.length} 个话题中搜索或快速切换`}
+                  onClick={onOpenHistory}
+                >
+                  <Search aria-hidden="true" />
+                  <span>搜本组</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="a-gfoot-btn"
+                data-testid="side-group-collapse"
+                onClick={() => {
+                  onExpand(0);
+                  if (activeOnly && revealCalm) onHideCalm();
+                }}
+              >
+                {activeOnly && revealCalm ? '重新隐藏' : '收起'}
+              </button>
+            </div>
           </div>
         </div>
       ) : activeOnly && revealCalm && hasCalmInGroup ? (

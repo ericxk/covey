@@ -5,11 +5,10 @@ import type {
   SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicKind,
 } from '@shared/api.interface';
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
-import type { ToneKey } from './lib';
+import { byNumberDesc, type ToneKey } from './lib';
 import {
   getSearchIndex,
   indexedTopicInScope,
-  pickTopRecent,
   searchProjectsIndexed,
   searchTopicsIndexed,
   type IndexedProject,
@@ -43,6 +42,17 @@ export interface QuickSection {
   hint?: string;
   items: QuickItem[];
 }
+export interface VisibleQuickSection extends QuickSection {
+  /** 该分组总条数（未截断前） */
+  totalCount: number;
+  /** 超长分组渐进渲染下尚未露出的剩余条数 */
+  hiddenCount: number;
+}
+export interface VisibleSectionsSlice {
+  sections: VisibleQuickSection[];
+  hasMore: boolean;
+  totalHidden: number;
+}
 
 export interface ParsedAtScope {
   /** 已确定的作用域（输入 `@管家 词` 或 `@专项名 词` 时命中），否则为 null */
@@ -53,8 +63,12 @@ export interface ParsedAtScope {
   prefix: string | null;
 }
 
-/** 每组最多几条：本地话题、专项、页面、记忆，服务端的对话正文、历史话题；空着时置顶、等你和在做、最近各几条 */
+/** 每组最多几条：全局 scope='all' 保持紧凑上限；限定单个专项/管家范围时放开完整翻阅 */
 export const QUICK_MOST = { topics: 8, projects: 8, pages: 4, memory: 4, turns: 6, archive: 4, pinned: 6, live: 6, recent: 5 } as const;
+/** 单组超过此条数时启用分批渐进渲染，避免超大专项首屏卡顿 */
+export const QUICK_SCOPED_RENDER_THRESHOLD = 60;
+/** 超大专项首屏及每次滚底/点行追加渲染条数 */
+export const QUICK_SCOPED_RENDER_BATCH = 40;
 
 /** 一个会话的地址：管家在大厅，负责人在专项页的「对话」，其余是话题页；seq 定位到那一轮 */
 export function convPath(kind: TopicKind, key: string, projectKey: string | null, seq: number | null = null): string {
@@ -281,34 +295,29 @@ export function quickSections(input: QuickInput): QuickSection[] {
       live = index.live.slice(0, QUICK_MOST.live);
       recent = index.recentTop.slice(0, QUICK_MOST.recent);
     } else {
-      pinned = index.pinned
-        .filter((e: IndexedTopic) => indexedTopicInScope(e, scope, projectIds))
-        .slice(0, QUICK_MOST.pinned);
+      pinned = index.pinned.filter((e: IndexedTopic) => indexedTopicInScope(e, scope, projectIds));
       const taken = new Set<string>(pinned.map((e: IndexedTopic) => e.key));
-      live = index.live
-        .filter((e: IndexedTopic) => !taken.has(e.key) && indexedTopicInScope(e, scope, projectIds))
-        .slice(0, QUICK_MOST.live);
+      live = index.live.filter((e: IndexedTopic) => !taken.has(e.key) && indexedTopicInScope(e, scope, projectIds));
       for (const e of live) taken.add(e.key);
-      recent = pickTopRecent(
-        index.topics,
-        QUICK_MOST.topics,
-        taken,
-        (e: IndexedTopic) => indexedTopicInScope(e, scope, projectIds),
-      );
+      recent = index.topics
+        .filter((e: IndexedTopic) => !taken.has(e.key) && indexedTopicInScope(e, scope, projectIds))
+        .sort((a: IndexedTopic, b: IndexedTopic) => (b.activityAt - a.activityAt) || byNumberDesc(a.topic, b.topic));
     }
+    const labelWithCount = (base: string, n: number): string => (scoped ? `${base} · ${n}` : base);
     return [
-      { key: 'pinned', label: '置顶', items: pinned.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
-      { key: 'live', label: '等你和在做', items: live.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
-      { key: 'recent', label: '最近', items: recent.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
+      { key: 'pinned', label: labelWithCount('置顶', pinned.length), items: pinned.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
+      { key: 'live', label: labelWithCount('等你和在做', live.length), items: live.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
+      { key: 'recent', label: labelWithCount('最近', recent.length), items: recent.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
       pages,
     ].filter((s: QuickSection) => s.items.length);
   }
 
-  const local: IndexedTopic[] = searchTopicsIndexed(index, terms, QUICK_MOST.topics, scope);
+  const localLimit: number = scoped ? index.topics.length : QUICK_MOST.topics;
+  const local: IndexedTopic[] = searchTopicsIndexed(index, terms, localLimit, scope);
   const seen = new Set<string>(local.map((e: IndexedTopic) => e.key));
   const topics: QuickSection = {
     key: 'topics',
-    label: '话题',
+    label: scoped ? `话题 · ${local.length}` : '话题',
     hint: local.length ? '含已折叠更早话题' : undefined,
     items: local.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)),
   };
@@ -379,6 +388,25 @@ export function quickSections(input: QuickInput): QuickSection[] {
     ? [archive, topics, projectHits, pages, memory, turns]
     : [topics, projectHits, pages, memory, turns, archive];
   return [...order, all].filter((s: QuickSection) => s.items.length);
+}
+
+/** 超大分组渐进渲染切片：单组 ≤ QUICK_SCOPED_RENDER_THRESHOLD 条时直接全量露出；超出时按 limit 分批截断并返回剩余计数 */
+export function sliceVisibleSections(
+  sections: readonly QuickSection[],
+  limit: number = QUICK_SCOPED_RENDER_BATCH,
+): VisibleSectionsSlice {
+  const cap: number = Math.max(1, limit);
+  let totalHidden = 0;
+  const out: VisibleQuickSection[] = sections.map((s: QuickSection) => {
+    const totalCount: number = s.items.length;
+    if (totalCount <= QUICK_SCOPED_RENDER_THRESHOLD || totalCount <= cap) {
+      return { ...s, totalCount, hiddenCount: 0 };
+    }
+    const hiddenCount: number = totalCount - cap;
+    totalHidden += hiddenCount;
+    return { ...s, items: s.items.slice(0, cap), totalCount, hiddenCount };
+  });
+  return { sections: out, hasMore: totalHidden > 0, totalHidden };
 }
 
 /** 拍平成上下键走的一列 */

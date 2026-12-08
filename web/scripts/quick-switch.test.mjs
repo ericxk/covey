@@ -5,7 +5,21 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { archivePath, convPath, flatItems, matchPages, matchProjects, matchTopics, moveIndex, parseAtScope, quickSections } from '../client/src/cv/quickSwitch.ts';
+import {
+  archivePath,
+  convPath,
+  flatItems,
+  matchPages,
+  matchProjects,
+  matchTopics,
+  moveIndex,
+  parseAtScope,
+  QUICK_MOST,
+  QUICK_SCOPED_RENDER_BATCH,
+  QUICK_SCOPED_RENDER_THRESHOLD,
+  quickSections,
+  sliceVisibleSections,
+} from '../client/src/cv/quickSwitch.ts';
 import { searchTerms } from '../shared/search.ts';
 
 const CV = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv');
@@ -153,6 +167,183 @@ test('作用域与 @负责人 语法：限定管家或指定专项时同步过�
   assert.deepEqual(projRes[1].items.map((i) => i.id), ['a:old_p']);
 });
 
+test('限定范围空输入与筛选解除 8 条截断：43+ 条专项完整倒序列出、超大专项分批追加，全局 all 保持精简上限', () => {
+  const bigProjects = [
+    { key: 'p_big', title: '长标题专项瓶颈定位与消融分析', goal: '全量复盘与消融', status: '在做', updated_at: 999999, counts: { topics: 50, waiting: 1, running: 1 } },
+    { key: 'p_other', title: '其他无关专项', goal: '对照隔离', status: '在做', updated_at: 888888, counts: { topics: 10, waiting: 0, running: 0 } },
+  ];
+  const bigTopics = [];
+  // 2 条置顶
+  for (let i = 1; i <= 2; i += 1) {
+    bigTopics.push(topic(`pin_${i}`, 2000 + i, `关键排查置顶 ${i}`, {
+      project_key: 'p_big',
+      updated_at: 50000 + i * 10,
+      pinned_at: 100 + i,
+    }));
+  }
+  // 2 条活跃（等你 / 在做）
+  bigTopics.push(topic('live_1', 2101, '关键排查等你确认', { project_key: 'p_big', state: '等你', updated_at: 60000 }));
+  bigTopics.push(topic('live_2', 2102, '关键排查运行中', { project_key: 'p_big', state: '在做', updated_at: 60010 }));
+  // 43 条最近完结话题（时间单调递增，编号 1001..1043）
+  for (let i = 1; i <= 43; i += 1) {
+    bigTopics.push(topic(`rec_${i}`, 1000 + i, `关键排查历史话题 ${i}`, {
+      project_key: 'p_big',
+      state: '做完',
+      updated_at: 10000 + i * 100,
+    }));
+  }
+  // 10 条其他专项话题 + 20 条管家话题 + 5 条群聊话题
+  for (let i = 1; i <= 10; i += 1) {
+    bigTopics.push(topic(`other_${i}`, 3000 + i, `关键排查别组话题 ${i}`, {
+      project_key: 'p_other',
+      state: '做完',
+      updated_at: 40000 + i * 100,
+    }));
+  }
+  for (let i = 1; i <= 20; i += 1) {
+    bigTopics.push(topic(`butler_${i}`, 4000 + i, `管家独立事项 ${i}`, {
+      project_key: null,
+      state: '做完',
+      updated_at: 30000 + i * 100,
+    }));
+  }
+  for (let i = 1; i <= 5; i += 1) {
+    bigTopics.push(topic(`chat_${i}`, 5000 + i, `群聊事项 ${i}`, {
+      project_key: null,
+      chat: { key: 'c1', space: 'team', name: '项目群' },
+      state: '做完',
+      updated_at: 35000 + i * 100,
+    }));
+  }
+
+  // 1. 限定专项 scope='p_big' 空输入：置顶 2 + 等你和在做 2 + 最近 43 完整列出，分组头带总数，最近按时间倒序
+  const scopedEmpty = quickSections({
+    q: '',
+    scope: 'p_big',
+    topics: bigTopics,
+    projects: bigProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999999,
+  });
+  assert.deepEqual(scopedEmpty.map((s) => s.key), ['pinned', 'live', 'recent']);
+  assert.equal(scopedEmpty[0].label, '置顶 · 2');
+  assert.equal(scopedEmpty[0].items.length, 2);
+  assert.equal(scopedEmpty[1].label, '等你和在做 · 2');
+  assert.equal(scopedEmpty[1].items.length, 2);
+  assert.equal(scopedEmpty[2].label, '最近 · 43');
+  assert.equal(scopedEmpty[2].items.length, 43, '限定专项空输入不得被 8 条上限截断');
+  assert.equal(scopedEmpty[2].items[0].id, 't:rec_43', '最近第一条应为最新话题');
+  assert.equal(scopedEmpty[2].items[42].id, 't:rec_1', '最近第 43 条应为最早话题');
+
+  // 43 条 ≤ 渐进渲染阈值（60），首屏即全量渲染无折叠
+  const vis43 = sliceVisibleSections(scopedEmpty, QUICK_SCOPED_RENDER_BATCH);
+  assert.equal(vis43.hasMore, false);
+  assert.equal(vis43.sections[2].items.length, 43);
+  assert.equal(vis43.sections[2].hiddenCount, 0);
+
+  // 2. 限定管家 scope='butler' 空输入：完整列出全部 20 条管家话题且排除群聊与其他专项
+  const butlerEmpty = quickSections({
+    q: '',
+    scope: 'butler',
+    topics: bigTopics,
+    projects: bigProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999999,
+  });
+  assert.deepEqual(butlerEmpty.map((s) => s.key), ['recent']);
+  assert.equal(butlerEmpty[0].label, '最近 · 20');
+  assert.equal(butlerEmpty[0].items.length, 20);
+  assert.ok(butlerEmpty[0].items.every((it) => it.id.startsWith('t:butler_')));
+
+  // 3. 限定专项有词筛选：47 条全部命中「关键排查」，全部返回且分组头标清总数
+  const scopedSearch = quickSections({
+    q: '关键排查',
+    scope: 'p_big',
+    topics: bigTopics,
+    projects: bigProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999999,
+  });
+  const scopedTopicSec = scopedSearch.find((s) => s.key === 'topics');
+  assert.ok(scopedTopicSec);
+  assert.equal(scopedTopicSec.label, '话题 · 47');
+  assert.equal(scopedTopicSec.items.length, 47, '限定专项搜索不得被 8 条上限截断');
+
+  // 4. 全局 scope='all' 保持现有精简上限（空输入 pinned<=6, live<=6, recent<=5；搜索 topics<=8）
+  const globalEmpty = quickSections({
+    q: '',
+    scope: 'all',
+    topics: bigTopics,
+    projects: bigProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999999,
+  });
+  assert.ok((globalEmpty.find((s) => s.key === 'pinned')?.items.length ?? 0) <= QUICK_MOST.pinned);
+  assert.ok((globalEmpty.find((s) => s.key === 'live')?.items.length ?? 0) <= QUICK_MOST.live);
+  assert.equal(globalEmpty.find((s) => s.key === 'recent')?.items.length, QUICK_MOST.recent);
+  assert.equal(globalEmpty.find((s) => s.key === 'recent')?.label, '最近');
+
+  const globalSearch = quickSections({
+    q: '关键排查',
+    scope: 'all',
+    topics: bigTopics,
+    projects: bigProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999999,
+  });
+  assert.equal(globalSearch.find((s) => s.key === 'topics')?.items.length, QUICK_MOST.topics);
+  assert.equal(globalSearch.find((s) => s.key === 'topics')?.label, '话题');
+
+  // 5. 超大专项（120 条 > 阈值 60）：sliceVisibleSections 首屏渲染 40 条，按步长递增直至全部露出
+  const hugeTopics = Array.from({ length: 120 }, (_, i) =>
+    topic(`huge_${i + 1}`, 6000 + i + 1, `超大专项话题 ${i + 1}`, {
+      project_key: 'p_big',
+      state: '做完',
+      updated_at: 20000 + i * 10,
+    }),
+  );
+  const hugeSections = quickSections({
+    q: '',
+    scope: 'p_big',
+    topics: hugeTopics,
+    projects: bigProjects,
+    hasButler: true,
+    memory: [],
+    server: null,
+    now: 999999,
+  });
+  assert.equal(hugeSections[0].items.length, 120);
+  assert.equal(hugeSections[0].label, '最近 · 120');
+  assert.equal(QUICK_SCOPED_RENDER_THRESHOLD, 60);
+  assert.equal(QUICK_SCOPED_RENDER_BATCH, 40);
+
+  const page1 = sliceVisibleSections(hugeSections, 40);
+  assert.equal(page1.hasMore, true);
+  assert.equal(page1.sections[0].items.length, 40);
+  assert.equal(page1.sections[0].hiddenCount, 80);
+  assert.equal(page1.sections[0].totalCount, 120);
+
+  const page2 = sliceVisibleSections(hugeSections, 80);
+  assert.equal(page2.hasMore, true);
+  assert.equal(page2.sections[0].items.length, 80);
+  assert.equal(page2.sections[0].hiddenCount, 40);
+
+  const page3 = sliceVisibleSections(hugeSections, 120);
+  assert.equal(page3.hasMore, false);
+  assert.equal(page3.sections[0].items.length, 120);
+  assert.equal(page3.sections[0].hiddenCount, 0);
+});
+
 test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切；支持作用域胶囊与 ⌘1–9 直达；搜索页走按会话聚合；负责人调度是折叠的一行；老话题先取回', () => {
   assert.match(src('Shell.tsx'), /<QuickSwitch \/>/);
   const side = src('Sidebar.tsx');
@@ -164,6 +355,12 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(qs, /role="listbox"/);
   assert.match(qs, /data-testid="qs-scopes"/);
   assert.match(qs, /\/\^\[1-9\]\$\/u\.test\(e\.key\)/);
+  assert.match(qs, /sliceVisibleSections\(/);
+  assert.match(qs, /data-testid="qs-load-more"/);
+  assert.doesNotMatch(qs, /在「\$\{activeScopeOpt\.label\}」下搜话题/);
+  const qcss = src('quickswitch.css');
+  assert.match(qcss, /\.cv \.qs-in input\s*\{[^}]*min-width:\s*0;[^}]*text-overflow:\s*ellipsis;/u);
+  assert.match(qcss, /\.cv \.qs-in > kbd\s*\{[^}]*flex:\s*none;/u);
   assert.match(src('Search.tsx'), /useSearchResult\(term\)/);
   assert.match(src('Conversation.tsx'), /<ActRow\b/u);
   assert.match(src('ActRow.tsx'), /aria-expanded=\{open\}/u);

@@ -789,6 +789,9 @@
   }
 
   .cv:not(.m) .a-side .a-gfoot-more-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
     padding: 0;
   }
 
@@ -796,9 +799,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-1);
-    width: 100%;
+    flex: 1;
+    width: auto;
+    min-width: 0;
     min-height: 28px;
-    padding: 4px var(--sp-2);
+    padding: var(--sp-1) var(--sp-2);
     border-radius: var(--r-md);
     text-align: left;
     color: var(--ink-3);
@@ -818,26 +823,84 @@
     white-space: nowrap;
   }
 
-  .cv:not(.m) .a-side .a-gmore-hint {
-    margin-left: auto;
+  .cv:not(.m) .a-side .a-gmore-search {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: none;
+    min-height: 28px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-md);
+    color: var(--ink-3);
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-normal);
+  }
+
+  .cv:not(.m) .a-side .a-gmore-search:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .a-side .a-gmore-search svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-expanded {
+    display: flex;
+    align-items: center;
+    padding: 0 0 0 var(--sp-2);
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-expanded .a-gfoot-acts {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-1);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-expanded .a-gfoot-more {
+    min-height: 28px;
+    padding: var(--sp-1);
+    margin-left: 0;
+    border-radius: var(--r-md);
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    text-align: left;
+    min-width: 0;
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-expanded .a-gfoot-more:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-right {
     display: inline-flex;
     align-items: center;
     gap: 2px;
     flex: none;
-    font-size: var(--fs-badge);
+  }
+
+  .cv:not(.m) .a-side .a-gfoot-expanded .a-gfoot-btn {
+    min-height: 28px;
+    padding: 0 var(--sp-1);
+    border-radius: var(--r-md);
     color: var(--ink-3);
-    opacity: 0.78;
+    font-size: var(--fs-badge);
   }
 
-  .cv:not(.m) .a-side .a-gmore:hover .a-gmore-hint {
-    color: var(--ink-2);
-    opacity: 1;
+  .cv:not(.m) .a-side .a-gfoot-expanded .a-gmore-search {
+    gap: 2px;
+    padding: 0 var(--sp-1);
   }
 
-  .cv:not(.m) .a-side .a-gmore-hint svg {
-    width: 12px;
-    height: 12px;
-    flex: none;
+  .cv:not(.m) .a-side .a-gfoot-expanded .a-gfoot-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
   }
 
   @media (hover: none) {

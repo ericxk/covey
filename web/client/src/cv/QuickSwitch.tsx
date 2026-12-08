@@ -11,7 +11,18 @@ import { searchTerms } from '@shared/search';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, useMemoryIndex, useSearchResult, useSnapshot } from '@client/src/hooks/use-workbench';
 import { codeHref, hrefIn, KIND_WORD, kindOf } from './memoryCenter';
-import { flatItems, moveIndex, parseAtScope, quickSections, type QuickItem, type QuickScope, type QuickSection } from './quickSwitch';
+import {
+  flatItems,
+  moveIndex,
+  parseAtScope,
+  QUICK_SCOPED_RENDER_BATCH,
+  quickSections,
+  sliceVisibleSections,
+  type QuickItem,
+  type QuickScope,
+  type QuickSection,
+  type VisibleQuickSection,
+} from './quickSwitch';
 import { getSearchIndex, searchMemoryIndexed, type IndexedProject, type SnapshotSearchIndex } from './searchIndex';
 import { openQuestionKeys } from './topicSelectors';
 import { Marked } from './Marked';
@@ -219,22 +230,30 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const { viewportWidth } = useSplitViewport();
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const qs = useQuickSwitchSearch(startScope, true);
-  const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, items, terms, waiting, server, hasButler, projects } = qs;
+  const { scope, setScope, q, effectiveQ, parsed, scopeOptions, activeScopeOpt, sections, terms, waiting, server, hasButler, projects } = qs;
   const [active, setActive] = useState<number>(0);
+  const [renderLimit, setRenderLimit] = useState<number>(QUICK_SCOPED_RENDER_BATCH);
   const composing = useRef<boolean>(false);
   const input = useRef<HTMLInputElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const navMoved = useRef<boolean>(false);
 
+  const sliced = useMemo(() => sliceVisibleSections(sections, renderLimit), [sections, renderLimit]);
+  const visibleSections: readonly VisibleQuickSection[] = sliced.sections;
+  const visibleItems: QuickItem[] = useMemo(() => flatItems(visibleSections), [visibleSections]);
+  const loadMore = (): void => setRenderLimit((cur: number) => cur + QUICK_SCOPED_RENDER_BATCH);
+
   useEffect(() => {
     navMoved.current = false;
     setActive(0);
+    setRenderLimit(QUICK_SCOPED_RENDER_BATCH);
+    if (list.current) list.current.scrollTop = 0;
   }, [q, scope]);
-  const pick: number = Math.min(active, Math.max(items.length - 1, 0));
+  const pick: number = Math.min(active, Math.max(visibleItems.length - 1, 0));
   useEffect(() => {
     if (!navMoved.current) return;
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
-  }, [pick]);
+  }, [pick, visibleItems.length]);
 
   const pickScope = (next: QuickScope): void => qs.pickScope(next, input.current);
   const handleInputChange = (val: string): void => qs.handleInputChange(val, composing.current);
@@ -284,7 +303,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/u.test(e.key)) {
       e.preventDefault();
       e.stopPropagation();
-      const target: QuickItem | undefined = items[Number(e.key) - 1];
+      const target: QuickItem | undefined = visibleItems[Number(e.key) - 1];
       if (target && target.kind !== 'all') go(target);
     }
   };
@@ -307,7 +326,12 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       navMoved.current = true;
-      setActive(moveIndex(pick, e.key === 'ArrowDown' ? 1 : -1, items.length));
+      if (e.key === 'ArrowDown' && sliced.hasMore && pick >= visibleItems.length - 1) {
+        loadMore();
+        setActive(pick + 1);
+        return;
+      }
+      setActive(moveIndex(pick, e.key === 'ArrowDown' ? 1 : -1, visibleItems.length));
       return;
     }
     if (e.key === 'Escape') {
@@ -328,10 +352,10 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       return;
     }
     if (desktop && e.altKey && !e.metaKey && !e.ctrlKey && !e.shiftKey) {
-      goSplit(items[pick]);
+      goSplit(visibleItems[pick]);
       return;
     }
-    go(items[pick]);
+    go(visibleItems[pick]);
   };
   let i = -1;
   return (
@@ -361,12 +385,12 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
             ref={input}
             autoFocus
             value={q}
-            placeholder={activeScopeOpt ? `在「${activeScopeOpt.label}」下搜话题、T 号或正文…` : '搜话题、专项、T 号或输入 @负责人'}
+            placeholder={activeScopeOpt ? (activeScopeOpt.scope === 'butler' ? '搜管家话题、T 号或正文…' : '搜本组话题、T 号或正文…') : '搜话题、专项、T 号或输入 @负责人'}
             aria-label="快速切换"
             role="combobox"
             aria-expanded="true"
             aria-controls="qs-list"
-            aria-activedescendant={items.length ? `qs-${pick}` : undefined}
+            aria-activedescendant={visibleItems.length ? `qs-${pick}` : undefined}
             onCompositionStart={() => { composing.current = true; }}
             onCompositionEnd={(e: React.CompositionEvent<HTMLInputElement>) => {
               composing.current = false;
@@ -402,8 +426,19 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
             <span className="qs-scopes-tip">输入 @ 切换范围</span>
           </div>
         ) : null}
-        <div className="qs-list" id="qs-list" role="listbox" ref={list} aria-label="结果">
-          {sections.map((s: QuickSection) => (
+        <div
+          className="qs-list"
+          id="qs-list"
+          role="listbox"
+          ref={list}
+          aria-label="结果"
+          onScroll={(e: React.UIEvent<HTMLDivElement>) => {
+            if (!sliced.hasMore) return;
+            const el: HTMLDivElement = e.currentTarget;
+            if (el.scrollTop + el.clientHeight >= el.scrollHeight - 120) loadMore();
+          }}
+        >
+          {visibleSections.map((s: VisibleQuickSection) => (
             <div key={s.key} className="qs-sec" role="group" aria-label={s.label || '全部结果'}>
               {s.label ? (
                 <div className="qs-h">
@@ -460,9 +495,24 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                   </div>
                 );
               })}
+              {s.hiddenCount > 0 ? (
+                <button
+                  type="button"
+                  className="qs-load-more"
+                  data-testid="qs-load-more"
+                  onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
+                  onClick={() => {
+                    loadMore();
+                    input.current?.focus();
+                  }}
+                >
+                  继续显示更多（还有 {s.hiddenCount} 条）
+                </button>
+              ) : null}
             </div>
           ))}
-          {effectiveQ && !items.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
+          {effectiveQ && !visibleItems.some((x: QuickItem) => x.kind !== 'all') && !waiting ? <p className="qs-empty">没有找到。试试别的词，或按 {mac ? '⌘回车' : 'Ctrl+回车'} 去搜索页。</p> : null}
+          {!effectiveQ && scope !== 'all' && !visibleItems.length ? <p className="qs-empty" data-testid="qs-scope-empty">当前范围里还没有本地话题，输入关键词可穿透历史归档。</p> : null}
         </div>
         <div className="qs-foot">
           <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>

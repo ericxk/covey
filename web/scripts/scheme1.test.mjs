@@ -1077,6 +1077,7 @@ test('管家与全部分组统一减法规则（活的全露、最近 3 条微�
   assert.match(side, /data-testid="side-collapse-all-btn"/u);
   assert.match(side, /data-testid="side-filter-active"/u);
   assert.match(side, /data-testid="side-group-more"/u);
+  assert.match(side, /data-testid="side-group-search"/u);
   assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\(p\.key\)\}/u);
   assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\('butler'\)\}/u);
   assert.match(side, /data-testid="side-group-hide-calm"/u);

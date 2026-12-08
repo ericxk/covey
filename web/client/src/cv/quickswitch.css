@@ -67,18 +67,27 @@
 }
 
 .cv .qs-in input {
-  flex: 1;
+  flex: 1 1 0%;
   min-width: 0;
+  width: 0;
+  padding-right: 4px;
   border: 0;
   outline: 0;
   background: transparent;
   color: var(--t1);
   font: inherit;
   font-size: 16px;
+  text-overflow: ellipsis;
 }
 
 .cv .qs-in input::placeholder {
   color: var(--t3);
+  text-overflow: ellipsis;
+}
+
+.cv .qs-in > kbd {
+  flex: none;
+  margin-left: 2px;
 }
 
 .cv .qs-chip {
@@ -337,6 +346,28 @@
   padding: 24px 8px;
   color: var(--t3);
   text-align: center;
+}
+
+.cv .qs-load-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 36px;
+  margin-top: 4px;
+  padding: 6px 12px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--t3);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.cv .qs-load-more:hover {
+  background: var(--hover);
+  color: var(--t1);
 }
 
 .cv .qs-foot {

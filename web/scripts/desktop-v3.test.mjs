@@ -532,6 +532,26 @@ test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）
   assert.match(side, /data-testid="side-butler-more-btn"/u);
   assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\(p\.key\)\}/u);
   assert.match(side, /onOpenHistory=\{\(\) => openQuickSwitch\('butler'\)\}/u);
+  assert.match(
+    side,
+    /data-testid="side-group-more"[\s\S]*?onClick=\{\(\) => onExpand\(sel\.nextExtra\)\}/u,
+    '左侧「更早的 N 个」须直接触发原地展开 onExpand，不被 onOpenHistory 劫持',
+  );
+  assert.doesNotMatch(
+    side,
+    /onOpenHistory\s*\?\s*onOpenHistory\(\)\s*:\s*onExpand/u,
+    '不得把「更早的 N 个」与范围快切绑在同一个按钮的 onClick 里',
+  );
+  assert.match(
+    side,
+    /data-testid="side-group-search"[\s\S]*?onClick=\{onOpenHistory\}[\s\S]*?搜本组/u,
+    '右侧须提供独立的「搜本组」按钮单独调用 onOpenHistory',
+  );
+  assert.doesNotMatch(side, /is-scope-qs|范围快切/u, '应移除旧版混绑的范围快切假双按钮样式与文案');
+
+  assert.match(dcss, /\.a-side\s+\.a-gmore\s*\{[^}]*flex:\s*1;[^}]*min-width:\s*0;/u, '左侧原地展开按钮须以 flex: 1 占左侧空间，不再 width: 100% 霸占整行');
+  assert.match(dcss, /\.a-side\s+\.a-gmore-search\s*\{[^}]*min-height:\s*28px/u, '右侧独立「搜本组」按钮须具备独立点击热区');
+  assert.match(dcss, /\.a-side\s+\.a-gmore-search:hover\s*\{[^}]*background:\s*var\(--bg-hover\)/u, '右侧独立「搜本组」按钮须有独立悬停反馈');
 
   assert.match(dcss, /\.a-side\s+\.a-tpw\.pinned\s+\.a-tp\s*\{[^}]*padding-right:\s*var\(--sp-2\)/u, '桌面侧栏须取消置顶行 28px 右偏');
   assert.match(dcss, /\.a-side\s+\.a-st-rail\s*\{[^}]*width:\s*12px/u, '桌面侧栏状态轨道须固定 12px');
