@@ -1896,6 +1896,8 @@ class PluginAccountAndLoginTest(unittest.TestCase):
                 self.assertNotIn("PluginInboxDrawer", src)
                 self.assertNotIn("InboxBtn", src)
         self.assertNotIn("plg-inbox", self.read("plugins.css"))
+        # 插件样式以前跟着收件箱抽屉进来；抽屉下线后由外壳直接引入，不能跟着一起丢
+        self.assertIn("import './plugins.css';", self.read("Shell.tsx"))
 
     def test_apps_section_does_not_double_the_nav_rule(self):
         css = self.read("desktop-v3.css")

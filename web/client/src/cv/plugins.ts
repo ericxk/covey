@@ -513,28 +513,29 @@ export function enumControlKind(labels: readonly string[]): 'seg' | 'select' {
   return labels.every((l: string) => l.length <= 4) && total <= 12 ? 'seg' : 'select';
 }
 
-/** 配置字段当前值说成一句短话：枚举取它的中文名，开关说开或关，空值说“默认” */
+/** 配置字段当前值说成一句短话：枚举取它的中文名，开关说开或关，模型没选说“跟随默认”，别的空值说“未填” */
 export function configValueWords(
   field: Pick<PluginConfigFieldSchema, 'type' | 'format' | 'enum' | 'enum_labels' | 'oneOf' | 'default'>,
   value: unknown,
   modelLabel?: (id: string) => string,
 ): string {
   const v: unknown = value !== undefined ? value : field.default;
+  const isModel: boolean = field.format === 'model' || field.format === 'model_binding';
   if (field.type === 'boolean') return v ? '开' : '关';
-  if (v === undefined || v === null || v === '') return '默认';
+  if (v === undefined || v === null || v === '') return isModel ? '跟随默认' : '未填';
   if (typeof v === 'string') {
     const one = field.oneOf?.find((o) => o.const === v);
     if (one) return one.title || v;
     if (field.enum_labels?.[v]) return field.enum_labels[v];
-    return modelLabel && (field.format === 'model' || field.format === 'model_binding') ? modelLabel(v) : v;
+    return modelLabel && isModel ? modelLabel(v) : v;
   }
   if (typeof v === 'number') return String(v);
-  if (Array.isArray(v)) return v.length ? `${v.length} 项` : '默认';
+  if (Array.isArray(v)) return v.length ? `${v.length} 项` : '未填';
   if (typeof v === 'object') {
     const model: unknown = (v as Record<string, unknown>).model;
-    return typeof model === 'string' && model ? (modelLabel ? modelLabel(model) : model) : '默认';
+    return typeof model === 'string' && model ? (modelLabel ? modelLabel(model) : model) : '跟随默认';
   }
-  return '默认';
+  return '未填';
 }
 
 /** 详情页一行内联配置的摘要：“前缀 /agent · 默认模型 X” */

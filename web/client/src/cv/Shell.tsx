@@ -109,6 +109,8 @@ import {
 import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
 import { AvatarLightbox } from './AvatarLightbox';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
+// 插件中心、详情页和登录弹窗的样式（原来跟着只读收件箱抽屉一起进来，抽屉下线后在这里引入，载入顺序不变）
+import './plugins.css';
 import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
 import { whenIdle } from '@client/src/lib/idle';

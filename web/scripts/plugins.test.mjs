@@ -905,9 +905,9 @@ test('单行账号：几份凭证合成一句状态，登录只走缺的步骤�
   assert.deepEqual(ok.steps.map((x) => x.trackId), ['cli', 'web']);
   assert.equal(ok.canLogout, true);
 
-  const half = PA.accountSummaryOf([{ ...both[0], state: 'signed_out', hint: '本机飞书命令行还没授权' }, both[1]]);
+  const half = PA.accountSummaryOf([{ ...both[0], state: 'signed_out', hint: '本机命令行工具还没授权' }, both[1]]);
   assert.equal(half.state, '登录还差一步');
-  assert.equal(half.hint, '本机飞书命令行还没授权');
+  assert.equal(half.hint, '本机命令行工具还没授权');
   assert.deepEqual(half.steps.map((x) => x.trackId), ['cli']);
 
   const expired = PA.accountSummaryOf([both[0], { ...both[1], state: 'expired' }]);
@@ -932,12 +932,12 @@ test('详情页：长文字枚举改下拉、行内配置摘要、列表行写�
     },
   };
   const row = { id: 'agent', title: '/agent', fields: ['web_channel.agent_prefix', 'default_model'] };
-  assert.equal(P.detailRowSummary(row, schema, {}, (id) => id), '前缀 /agent · 默认模型 默认');
+  assert.equal(P.detailRowSummary(row, schema, {}, (id) => id), '前缀 /agent · 默认模型 跟随默认');
   assert.equal(P.detailRowSummary(row, schema, { default_model: 'm1' }, () => '模型一'), '前缀 /agent · 默认模型 模型一');
   assert.equal(P.schemaFieldAt(schema, 'web_channel.agent_prefix').title, '前缀');
 
-  const hint = P.pluginRowStateHint({ status: 'running', summary: '', auth_account: '林屿', attention: true, attention_note: '飞书账号登录已过期' });
-  assert.deepEqual(hint, { text: '飞书账号登录已过期', tone: 'wait' });
+  const hint = P.pluginRowStateHint({ status: 'running', summary: '', auth_account: '林屿', attention: true, attention_note: '示例账号登录已过期' });
+  assert.deepEqual(hint, { text: '示例账号登录已过期', tone: 'wait' });
   assert.equal(P.parsePluginsQuery(new URLSearchParams('action=login&track=web')).track, 'web');
 
   assert.ok(API.PLUGIN_WRITE_ACTIONS.includes('auth_cancel'));
