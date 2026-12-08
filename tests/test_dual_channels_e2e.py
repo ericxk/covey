@@ -1641,9 +1641,20 @@ class FeishuYieldScopeTest(UnifiedCase):
         self.assertNotEqual(self.feishu("om_dm2", "下游同学睡着了，你尝试用这批数据发压一波，测测tpm",
                                         parent_id="om_lead_card", root_id="om_lead_card"), "yielded")
         self.assertNotEqual(self.feishu("om_dm3", "接着做", thread_id="omt_1", root_id="om_lead_card"), "yielded")
-        # The plugin reads a post as "[富文本] …" and forwards no command of it.
-        self.assertNotEqual(self.feishu("om_dm4", "/agent 看看这张图", message_type="post"), "yielded")
         self.assertEqual(self.took_ids(), ["om_dm1", "om_dm2", "om_dm3"])
+
+    def test_a_post_goes_only_to_a_plugin_that_reads_its_command(self):
+        self.connected()
+        config = self.plugin_paths.plugin_config_file(self.PLUGIN)
+        # Up to 1.2 (a web track mode in the config) the plugin reads a post as "[富文本] …" and forwards nothing of it.
+        write_json(config, {"web_channel": {"mode": "full", "agent_prefix": "/agent"}})
+        self.assertNotEqual(self.feishu("om_po1", "/agent 看看这张图", message_type="post"), "yielded")
+        self.assertEqual(self.feishu("om_po2", "/agent 看看这个"), "yielded")
+        # From 1.3 (no mode) it reads a post's command as this bot does: leading images skipped, a title first is no command.
+        write_json(config, {"web_channel": {"agent_prefix": "/agent"}})
+        self.assertEqual(self.feishu("om_po3", "", message_type="post", content="![Image](img_v3_x)/agent 看看这张图"), "yielded")
+        self.assertNotEqual(self.feishu("om_po4", "", message_type="post", content="周报\n/agent 总结一下"), "yielded")
+        self.assertEqual(self.took_ids(), ["om_po4"])  # om_po1 is the official bot's own /agent, not the butler's.
 
     def test_a_slash_stop_with_something_official_to_stop_stays(self):
         self.connected()
@@ -1709,6 +1720,14 @@ class FeishuYieldScopeTest(UnifiedCase):
         # The old switch with the mode left off means full.
         write_json(config, {"web_channel": {"mode": "off", "enabled": True}})
         self.assertEqual(self.feishu("om_p5", "/agent 总结一下"), "yielded")
+        write_json(config, {"web_channel": {"enabled": False}})
+        self.assertNotEqual(self.feishu("om_p6", "/agent 总结一下"), "yielded")
+        # From 1.3 there is no mode: logged in and connected, it takes /agent, also followed by a colon or comma.
+        write_json(config, {"web_channel": {"agent_prefix": "/agent"}})
+        self.assertEqual(self.feishu("om_p7", "/agent 总结一下"), "yielded")
+        self.assertEqual(self.feishu("om_p8", "/agent：总结一下"), "yielded")
+        self.assertEqual(self.feishu("om_p9", "/Agent,总结一下"), "yielded")
+        self.assertNotEqual(self.feishu("om_p10", "/agentx 总结一下"), "yielded")
 
     def test_a_plugin_that_has_not_said_it_is_connected_takes_nothing(self):
         self.assertFalse(self.app.channels.get(self.PLUGIN).status().ready)

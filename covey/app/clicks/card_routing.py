@@ -174,9 +174,10 @@ class CardRouting:
         return app.handle_event(event, target)
 
     def _feishu_yields(self, ctx, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
-        """The connected channel plugin the official bot leaves this message to, or ''. Only a text message Feishu itself
-        delivered (``om_…``; the web page's words ``web-…`` and other ids of the Bridge's own reach no plugin, and the
-        plugin reads a post as "[富文本] …", never a command) that the plugin's rule takes
+        """The connected channel plugin the official bot leaves this message to, or ''. Only a text or post message Feishu
+        itself delivered (``om_…``; the web page's words ``web-…`` and other ids of the Bridge's own reach no plugin; a
+        post only to a plugin that reads one's command as this bot does, ``reads_rich_text``: feishu-personal up to 1.2
+        reads a post as "[富文本] …", never a command) that the plugin's rule takes
         (``SubprocessChannelAdapter.takes_over``: the owner's ``/agent`` or a slash stop, the text the plugin also
         receives and acts on). Its private chat, a reply quoting one of its cards and any other word stay with it, and
         so does a slash stop that has something of its own to stop (below)."""
@@ -184,7 +185,8 @@ class CardRouting:
         if channels is None:
             return ''
         mid = str(event['message_id']) if event.get('message_id') else str(event.get('id') or '')
-        if channel_ids.parse_channel(mid) != channel_ids.FEISHU or str(event.get('message_type') or '') not in ('', 'text'):
+        message_type = str(event.get('message_type') or '')
+        if channel_ids.parse_channel(mid) != channel_ids.FEISHU or message_type not in ('', 'text', 'post'):
             return ''
         chat = str(event.get('chat_id') or '')
         thread = str(event.get('thread_id') or '')
@@ -203,6 +205,8 @@ class CardRouting:
         )
         winner = channels.yields('feishu', canonical)
         if not winner:
+            return ''
+        if message_type == 'post' and not getattr(channels.get(winner), 'reads_rich_text', lambda: False)():
             return ''
         if canonical.text.strip().lower() in SLASH_STOPS and (
                 any(message_topic(ctx.state_dir, chat, str(event.get(key) or '')) for key in ('root_id', 'parent_id'))

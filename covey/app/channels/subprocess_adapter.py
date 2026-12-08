@@ -36,6 +36,7 @@ from covey.core.text import cut
 _LOG = logging.getLogger(__name__)
 
 SENT_REF_LRU_LIMIT = 256
+_COMMAND_SEPARATORS = ":：,，"  # What may follow a direct-answer prefix besides a space (``/agent：看下``).
 PEER_CACHE_LIMIT = 512
 DEFAULT_TYPING_TIMEOUT = 5.0
 NON_RETRYABLE_ERROR_CODES = frozenset({
@@ -506,25 +507,48 @@ class SubprocessChannelAdapter:
             )
         return current
 
+    def _saved_config(self) -> tuple[Mapping[str, Any], Mapping[str, Any]]:
+        """This plugin's saved config and its ``web_channel`` group ({} without one)."""
+        cfg = file_cache.read_object_cached(self._supervisor.paths.plugin_config_file(self.plugin_id), copy_result=False)
+        group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
+        return cfg, group
+
+    @staticmethod
+    def _has_web_modes(group: Mapping[str, Any]) -> bool:
+        """feishu-personal up to 1.2 keeps a web track mode in its config (``mode``, or the older ``enabled`` switch);
+        from 1.3 on there is none: its web channel takes ``/agent`` whenever it is logged in and connected."""
+        return "mode" in group or "enabled" in group
+
+    def reads_rich_text(self) -> bool:
+        """Whether the plugin acts on an ``/agent`` in a rich text (post) as the official bot reads it (``first_text``:
+        leading images skipped, a titled post starting with its title): feishu-personal from 1.3 on, the version
+        without web track modes; up to 1.2 it reads a post as "[富文本] …" and forwards no command of it."""
+        _cfg, group = self._saved_config()
+        return not self._has_web_modes(group)
+
     def takes_over(self, event: CanonicalInboundEvent) -> bool:
         """Whether this plugin also receives ``event``, a message another channel delivered (the official Feishu bot's), and
         acts on it itself: the owner's direct-answer command with this plugin's prefix (``agent_prefix`` in its saved
-        config, ``/agent`` by default) or a slash stop. A channel that declares ``yields`` takes over these alone
-        (app/unified.py wires it as the yield rule): anything else stays with the channel that delivered it, which the
-        plugin never sees forwarded, so yielding it would lose it."""
+        config, ``/agent`` by default; also followed by a colon or comma, ``/agent：看下``, which the plugin hands on as
+        ``/agent 看下``) or a slash stop. A channel that declares ``yields`` takes over these alone (app/unified.py wires
+        it as the yield rule): anything else stays with the channel that delivered it, which the plugin never sees
+        forwarded, so yielding it would lose it."""
         if not event.is_owner:
             return False
-        cfg = file_cache.read_object_cached(self._supervisor.paths.plugin_config_file(self.plugin_id), copy_result=False)
-        group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
-        mode = str(group.get("mode") or "").strip().lower()
-        if group and mode != "full" and (mode == "dirty_hint_only" or not group.get("enabled")):
-            # feishu-personal forwards nothing unless its web track is in full mode (the old ``enabled`` means full),
-            # while it reports connected in every mode that runs the web track.
-            return False
+        cfg, group = self._saved_config()
+        if self._has_web_modes(group):
+            mode = str(group.get("mode") or "").strip().lower()
+            if mode != "full" and (mode == "dirty_hint_only" or not group.get("enabled")):
+                # Up to 1.2 feishu-personal forwards nothing unless its web track is in full mode (the old ``enabled``
+                # means full), while it reports connected in every mode that runs the web track.
+                return False
         text = event.text.strip()
         if text.lower() in SLASH_STOPS:
             return True
         prefix = normalize_agent_prefix(cfg["agent_prefix"] if "agent_prefix" in cfg else group.get("agent_prefix", ""))
+        separator = text[len(prefix):len(prefix) + 1]
+        if separator and separator in _COMMAND_SEPARATORS and text[:len(prefix)].lower() == prefix.lower():
+            text = f"{prefix} {text[len(prefix) + 1:]}"
         return extract_agent_command(text, prefix) is not None
 
     def handle_notification(self, method: str, params: Mapping[str, Any], at: float | None = None) -> None:
