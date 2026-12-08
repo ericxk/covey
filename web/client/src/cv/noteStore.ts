@@ -51,6 +51,12 @@ export const FEISHU_OP_WAIT_MS = 100_000;
 
 export type NoteSyncStatus = 'idle' | 'loading' | 'saving' | 'saved' | 'conflict' | 'error';
 
+/** 一条暂存摘录：id 让同一条在内存队列和本机草稿里只认一次 */
+export interface StashedExcerpt {
+  id: string;
+  excerpt: string;
+}
+
 export interface LocalDraftRecord {
   markdown: string;
   baseRev: string;
@@ -58,7 +64,7 @@ export interface LocalDraftRecord {
   dirty: boolean;
   lastSentAt?: number;
   /** 未载入远端基线前排队等待合入的摘录，拉取失败或关页时持久化到本机防丢失 */
-  pendingExcerpts?: string[];
+  pendingExcerpts?: StashedExcerpt[];
 }
 
 export interface LocalNoteConflict {
@@ -146,6 +152,23 @@ function writeStoredWidth(width: number): void {
   }
 }
 
+/** 读本机草稿里的暂存摘录；旧版页面存的是纯文本，按位置和内容补一个 id */
+function stashedExcerptsOf(raw: unknown): StashedExcerpt[] {
+  if (!Array.isArray(raw)) return [];
+  const out: StashedExcerpt[] = [];
+  raw.forEach((x: unknown, i: number) => {
+    if (typeof x === 'string') {
+      if (x.trim()) out.push({ id: `legacy-${i}-${hash(x)}`, excerpt: x });
+      return;
+    }
+    const item = x as Partial<StashedExcerpt> | null;
+    if (typeof item?.id === 'string' && typeof item.excerpt === 'string' && item.excerpt.trim()) {
+      out.push({ id: item.id, excerpt: item.excerpt });
+    }
+  });
+  return out;
+}
+
 function defaultPersistence(): NoteDraftPersistence {
   const lsGet = (k: string): LocalDraftRecord | undefined => {
     if (typeof window === 'undefined') return undefined;
@@ -154,9 +177,7 @@ function defaultPersistence(): NoteDraftPersistence {
       if (!raw) return undefined;
       const parsed = JSON.parse(raw) as Partial<LocalDraftRecord>;
       if (typeof parsed.markdown !== 'string') return undefined;
-      const queuedExcerpts: string[] = Array.isArray(parsed.pendingExcerpts)
-        ? parsed.pendingExcerpts.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
-        : [];
+      const queuedExcerpts: StashedExcerpt[] = stashedExcerptsOf(parsed.pendingExcerpts);
       return {
         markdown: parsed.markdown,
         baseRev: typeof parsed.baseRev === 'string' ? parsed.baseRev : '',
@@ -239,6 +260,7 @@ const defaultNoteOpRunner: NoteOpRunner = async (req: OutboxRequest, qc: QueryCl
 };
 
 interface PendingExcerptItem {
+  id: string;
   excerpt: string;
   readOnly?: boolean;
 }
@@ -258,7 +280,8 @@ const saveLaneInFlight = new Map<string, Promise<boolean>>();
 const queuedSaveOpts = new Map<string, QueuedSaveOpts>();
 const fetchingInFlight = new Map<string, Promise<NoteEntryState>>();
 const pendingExcerpts = new Map<string, PendingExcerptItem[]>();
-const hydratedExcerptIds = new Set<string>();
+/** 每条笔记 fetchNote 最近一次从本机读到的草稿（null 是读过但没有）；没载入的笔记关页刷盘写回它，不写界面上拼了暂存摘录的预览 */
+const stagedDrafts = new Map<string, LocalDraftRecord | null>();
 const needsReconcileIds = new Set<string>();
 const inFlightSentMd = new Map<string, string>();
 const uncertainSentMd = new Map<string, string>();
@@ -307,7 +330,7 @@ function clearRuntimeMaps(): void {
   queuedSaveOpts.clear();
   fetchingInFlight.clear();
   pendingExcerpts.clear();
-  hydratedExcerptIds.clear();
+  stagedDrafts.clear();
   needsReconcileIds.clear();
   inFlightSentMd.clear();
   uncertainSentMd.clear();
@@ -393,6 +416,28 @@ function persistLocalDraftNow(scope: NoteScope, key: string, record: LocalDraftR
     /* 异步写入失败时尽力留存同步副本 */
     draftStorage.setSync?.(storageKey, record);
   });
+}
+
+/** 把暂存摘录连同草稿写进本机（同步留一份兜底）；草稿的正文、基线和脏标记由调用方给原样的那份 */
+function persistStash(
+  scope: NoteScope,
+  key: string,
+  draft: Omit<LocalDraftRecord, 'updatedAt' | 'pendingExcerpts'> | null,
+  queue: PendingExcerptItem[],
+): void {
+  persistLocalDraftNow(
+    scope,
+    key,
+    {
+      markdown: draft?.markdown ?? '',
+      baseRev: draft?.baseRev ?? '',
+      updatedAt: Date.now(),
+      dirty: Boolean(draft?.dirty),
+      ...(draft?.lastSentAt !== undefined ? { lastSentAt: draft.lastSentAt } : {}),
+      ...(queue.length > 0 ? { pendingExcerpts: queue.map(({ id, excerpt }) => ({ id, excerpt })) } : {}),
+    },
+    true,
+  );
 }
 
 /* ---------- 界面开关、归属切换与宽度控制 ---------- */
@@ -505,6 +550,16 @@ async function fetchRemoteWithDataRetry(
   return { ok: false, missingData: lastMissingData, message: lastMessage };
 }
 
+const ENCODING_HOLD_MESSAGE = '笔记文件不是 UTF-8 编码，请先重新加载或备份原文件后修复';
+
+/**
+ * 远端笔记文件不是 UTF-8 时后端读出来是空正文：这不是别处改过，不进冲突面板（那里的“采用远端最新”会清空正文和本机草稿），
+ * 正文和脏标记原样留着，只亮编码提示，等用户重新载入或备份后修复
+ */
+function holdForEncoding(scope: NoteScope, key: string, meta: NoteMeta): void {
+  patchEntry(scope, key, { meta, syncStatus: 'error', syncError: ENCODING_HOLD_MESSAGE, localConflict: null });
+}
+
 /** 将在未载入前排队的摘录按顺序无损合入已载入条目（兼容正常态与已有本地冲突态，编码异常时拦截不覆盖） */
 function drainPendingExcerpts(
   scope: NoteScope,
@@ -520,7 +575,6 @@ function drainPendingExcerpts(
   let cur: NoteEntryState = getEntry(scope, key);
   if (cur.meta?.encoding_error) {
     pendingExcerpts.delete(id);
-    hydratedExcerptIds.delete(id);
     return patchEntry(scope, key, {
       syncStatus: 'error',
       syncError: '笔记文件不是 UTF-8 编码，请先重新加载或备份修复后再摘录',
@@ -528,7 +582,6 @@ function drainPendingExcerpts(
   }
 
   pendingExcerpts.delete(id);
-  hydratedExcerptIds.delete(id);
   let nextMd: string = cur.markdown;
   let allReadOnly = true;
   for (const item of queued) {
@@ -590,13 +643,14 @@ export async function fetchNote(
     // 1. 读取本站点+身份下的本地未同步草稿与跨刷新暂存摘录（未载入远端基线前不标 loaded=true，编辑器保持只读）
     const storageKey: string = noteDraftKeyOf(scope, key);
     const localDraft: LocalDraftRecord | undefined = await draftStorage.get(storageKey);
-    if (localDraft?.pendingExcerpts?.length && !hydratedExcerptIds.has(id)) {
-      hydratedExcerptIds.add(id);
-      const restored: PendingExcerptItem[] = localDraft.pendingExcerpts.map((excerpt: string) => ({
-        excerpt,
-        readOnly: opts?.readOnly,
-      }));
-      const currentMem: PendingExcerptItem[] = pendingExcerpts.get(id) ?? [];
+    stagedDrafts.set(id, localDraft ?? null);
+    // 本机存的暂存摘录和内存队列按 id 去重：拉取失败时存下的就是内存里这几条，点重试加载时不能再拼一遍
+    const currentMem: PendingExcerptItem[] = pendingExcerpts.get(id) ?? [];
+    const inMemory = new Set<string>(currentMem.map((item: PendingExcerptItem) => item.id));
+    const restored: PendingExcerptItem[] = stashedExcerptsOf(localDraft?.pendingExcerpts)
+      .filter((item: StashedExcerpt) => !inMemory.has(item.id))
+      .map((item: StashedExcerpt) => ({ ...item, readOnly: opts?.readOnly }));
+    if (restored.length > 0) {
       pendingExcerpts.set(id, [...restored, ...currentMem]);
     }
 
@@ -611,23 +665,10 @@ export async function fetchNote(
       }
       // 条目未载入但有排队摘录：持久化到本机草稿（不伪标 dirty 引发重连假冲突），并即时预览暂存摘录
       if (!latestBeforeFail.loaded && queued && queued.length > 0) {
-        const queuedTexts: string[] = queued.map((item: PendingExcerptItem) => item.excerpt);
-        persistLocalDraftNow(
-          scope,
-          key,
-          {
-            markdown: localDraft?.markdown ?? '',
-            baseRev: localDraft?.baseRev ?? '',
-            updatedAt: Date.now(),
-            dirty: Boolean(localDraft?.dirty),
-            ...(localDraft?.lastSentAt !== undefined ? { lastSentAt: localDraft.lastSentAt } : {}),
-            pendingExcerpts: queuedTexts,
-          },
-          true,
-        );
+        persistStash(scope, key, localDraft ?? null, queued);
         let stagedMd: string = localDraft?.dirty ? localDraft.markdown : '';
-        for (const text of queuedTexts) {
-          stagedMd = appendNoteBlock(stagedMd, text);
+        for (const item of queued) {
+          stagedMd = appendNoteBlock(stagedMd, item.excerpt);
         }
         const counts = scanNoteBlocks(stagedMd);
         return patchEntry(scope, key, {
@@ -637,7 +678,7 @@ export async function fetchNote(
           loading: false,
           dirty: Boolean(localDraft?.dirty),
           syncStatus: 'error',
-          syncError: `暂时没读到远端笔记，已暂存 ${queuedTexts.length} 条摘录到本机，请点重试加载后自动合入`,
+          syncError: `暂时没读到远端笔记，已暂存 ${queued.length} 条摘录到本机，请点重试加载后自动合入`,
           itemCount: counts.itemCount,
           unsentCount: counts.unsentCount,
           externalRev: latestBeforeFail.externalRev + 1,
@@ -686,6 +727,23 @@ export async function fetchNote(
       || (ownUncertain !== undefined && remoteMd === ownUncertain);
 
     if (hasLocalUnsynced && tidyNoteMarkdown(candidateLocalMd) !== remoteMd) {
+      if (remoteEncodingErr && remoteMeta) {
+        const counts = scanNoteBlocks(candidateLocalMd);
+        patchEntry(scope, key, {
+          markdown: candidateLocalMd,
+          serverRev: candidateBaseRev,
+          loaded: true,
+          loading: false,
+          dirty: true,
+          itemCount: counts.itemCount,
+          unsentCount: counts.unsentCount,
+          feishuReady,
+          feishuHint,
+          ...(latest.loaded && latest.markdown === candidateLocalMd ? {} : { externalRev: latest.externalRev + 1 }),
+        });
+        holdForEncoding(scope, key, remoteMeta);
+        return drainPendingExcerpts(scope, key, qc, opts?.readOnly);
+      }
       // 远端没变（baseRev 匹配）或远端正是本机刚刚在途/超时发出的保存 → 推进基线不弹假冲突，继续保留并同步本地草稿
       if (candidateBaseRev === remoteRev || remoteMatchesOwnSave) {
         if (ownUncertain !== undefined && remoteMd === ownUncertain) {
@@ -738,6 +796,13 @@ export async function fetchNote(
           message: '这份笔记在别处已更新，且你本机有尚未同步的草稿，请先选择保留哪一版或合并',
         },
       });
+      return drainPendingExcerpts(scope, key, qc, opts?.readOnly);
+    }
+
+    // 页面开着时文件变成非 UTF-8：编辑器里还是上次读到的正文，不拿读不出来的空正文盖掉它和本机草稿
+    if (remoteEncodingErr && remoteMeta && latest.loaded && latest.markdown) {
+      patchEntry(scope, key, { loading: false, feishuReady, feishuHint });
+      holdForEncoding(scope, key, remoteMeta);
       return drainPendingExcerpts(scope, key, qc, opts?.readOnly);
     }
 
@@ -850,7 +915,7 @@ export function appendExcerptToNote(
   }
   if (!cur.loaded || cur.loading) {
     const queue: PendingExcerptItem[] = pendingExcerpts.get(id) ?? [];
-    queue.push({ excerpt: excerptMarkdown, readOnly: opts?.readOnly });
+    queue.push({ id: makeNoteOpId(), excerpt: excerptMarkdown, readOnly: opts?.readOnly });
     pendingExcerpts.set(id, queue);
     void fetchNote(scope, key, qc, { readOnly: opts?.readOnly });
     return getEntry(scope, key);
@@ -905,7 +970,7 @@ async function executeOneSave(
     if (snap.syncStatus === 'saving') {
       patchEntry(scope, key, {
         syncStatus: 'error',
-        syncError: '笔记文件不是 UTF-8 编码，请先重新加载或备份原文件后修复',
+        syncError: ENCODING_HOLD_MESSAGE,
       });
     }
     return false;
@@ -925,6 +990,10 @@ async function executeOneSave(
     }
     const remoteMd: string = tidyNoteMarkdown(typeof aligned.data.markdown === 'string' ? aligned.data.markdown : '');
     const remoteMeta: NoteMeta | null = aligned.data.meta ?? null;
+    if (remoteMeta?.encoding_error) {
+      holdForEncoding(scope, key, remoteMeta);
+      return false;
+    }
     const remoteRev: string = remoteMeta?.rev ?? (remoteMd ? '' : '');
     const latestNow: NoteEntryState = getEntry(scope, key);
     const localTidied: string = tidyNoteMarkdown(latestNow.markdown);
@@ -1021,6 +1090,10 @@ async function executeOneSave(
     if (aligned.ok) {
       const remoteMd: string = tidyNoteMarkdown(typeof aligned.data.markdown === 'string' ? aligned.data.markdown : '');
       const remoteMeta: NoteMeta | null = aligned.data.meta ?? null;
+      if (remoteMeta?.encoding_error) {
+        holdForEncoding(scope, key, remoteMeta);
+        return false;
+      }
       const remoteRev: string = remoteMeta?.rev ?? (remoteMd === '' ? EMPTY_NOTE_REV : '');
       if (remoteMd === sentMarkdown && (remoteRev || sentMarkdown === '')) {
         finalizeSuccessfulSave(scope, key, sentMarkdown, remoteRev || EMPTY_NOTE_REV, remoteMeta);
@@ -1049,6 +1122,10 @@ async function executeOneSave(
     return false;
   }
 
+  if (data.conflict && data.meta?.encoding_error) {
+    holdForEncoding(scope, key, data.meta);
+    return false;
+  }
   if (data.conflict && data.conflict.kind === 'local_rev_mismatch') {
     const remoteMd: string = tidyNoteMarkdown(typeof data.markdown === 'string' ? data.markdown : '');
     const remoteRev: string = String(data.conflict.remote_rev ?? data.meta?.rev ?? '');
@@ -1169,18 +1246,11 @@ export function flushDirtyNotesOnHide(qc: QueryClient | null = null): number {
   const flushedIds = new Set<string>();
   for (const [id, entry] of Object.entries(entries)) {
     if (!entry.loaded || !entry.dirty) continue;
-    const queuedTexts: string[] = (pendingExcerpts.get(id) ?? []).map((x: PendingExcerptItem) => x.excerpt);
-    persistLocalDraftNow(
+    persistStash(
       entry.scope,
       entry.key,
-      {
-        markdown: entry.markdown,
-        baseRev: entry.serverRev,
-        updatedAt: Date.now(),
-        dirty: true,
-        ...(queuedTexts.length > 0 ? { pendingExcerpts: queuedTexts } : {}),
-      },
-      true,
+      { markdown: entry.markdown, baseRev: entry.serverRev, dirty: true },
+      pendingExcerpts.get(id) ?? [],
     );
     flushed += 1;
     flushedIds.add(id);
@@ -1198,18 +1268,13 @@ export function flushDirtyNotesOnHide(qc: QueryClient | null = null): number {
     const scope = id.slice(0, sep) as NoteScope;
     const key: string = id.slice(sep + 1);
     const entry: NoteEntryState | undefined = entries[id];
-    persistLocalDraftNow(
-      scope,
-      key,
-      {
-        markdown: entry?.dirty ? entry.markdown : '',
-        baseRev: entry?.serverRev ?? '',
-        updatedAt: Date.now(),
-        dirty: Boolean(entry?.dirty),
-        pendingExcerpts: queued.map((x: PendingExcerptItem) => x.excerpt),
-      },
-      true,
-    );
+    // 没载入的笔记界面上是拼了暂存摘录的预览，写回去刷新后会再合入一遍，所以写 fetchNote 读到的原草稿。
+    // 还没读到本机草稿（摘录刚点、拉取还没起步）时不写：这时写空正文会盖掉本机原有的草稿
+    const draft: Omit<LocalDraftRecord, 'updatedAt' | 'pendingExcerpts'> | null | undefined = entry?.loaded
+      ? { markdown: entry.markdown, baseRev: entry.serverRev, dirty: entry.dirty }
+      : stagedDrafts.get(id);
+    if (draft === undefined) continue;
+    persistStash(scope, key, draft, queued);
     flushed += 1;
   }
   return flushed;

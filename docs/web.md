@@ -889,7 +889,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - **笔记的几条规矩**（`covey/core/notes.py`）：
   - 条目按空行、锚点注释和列表项切开，每条记一个指纹；已同步到飞书的条目指纹存在 frontmatter 的 `feishu.synced_items`，追加时只发它们后面的条目，条目之间空一行（只换一行时，两段批注会并成一段，摘录后面的批注会被吞进引用块）。
   - 归档线只认行首的 `--- 上次汇总已发给 … ---` 和 `<!-- archive … -->`，和网页 `noteModel.ts` 一致；正文里提到这几个字不算。
-  - `save` 遇到不是 UTF-8 的 `note.md`，只有 `force: true` 才写（先把原字节备份成 `note.bak.<ts>.md`）；普通保存回 `conflict`（`local_rev_mismatch`，`meta.encoding_error: true`），不碰原文件。
+  - `save` 遇到不是 UTF-8 的 `note.md`，只有 `force: true` 才写（先把原字节备份成 `note.bak.<ts>.md`）；普通保存回 `conflict`（`local_rev_mismatch`，`meta.encoding_error: true`），不碰原文件。网页收到这种回执只亮编码提示、留着编辑器正文和本机草稿，不进“采用远端最新”的冲突面板。
+  - 写飞书关联信息（`update_feishu_meta`，`doc_bind`、`doc_create` 和追加结果不确定时都走它）遇到不是 UTF-8 的 `note.md` 一律拒绝，回“笔记文件编码异常”，原文件一个字节不动：改写 frontmatter 会把读不出来的正文换成空的。
   - 强制覆盖飞书文档要带 `overwrite_check` 回给的一次性 `confirm_token`（`NoteOpPayload.confirm_token`、`NoteOpConflict.confirm_token`），用一次即作废。
 
 ### 数据约定 v83：纯管家与全部动态分房、跨端已读水位

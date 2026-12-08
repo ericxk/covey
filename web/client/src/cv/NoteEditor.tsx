@@ -9,6 +9,7 @@
 import React, { useEffect, useLayoutEffect, useRef } from 'react';
 import { EditorContent, useEditor, type Editor } from '@tiptap/react';
 import type { JSONContent } from '@tiptap/core';
+import type { Transaction } from '@tiptap/pm/state';
 import { Placeholder } from '@tiptap/extensions';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 import { toast } from 'sonner';
@@ -16,7 +17,7 @@ import { applyTextPaste, htmlLinksToMarkdown } from './composerText';
 import { looksLikeMarkdown, tidyMarkdown } from './markdownCjk';
 import { applyMarkdownPaste, revertMarkdownPasteToPlain } from './richPaste';
 import { CjkMarkdown, CjkMarkdownInput, MarkdownTable } from './RichText';
-import { NoteAnchor, NoteArchive, NoteRichStarterKit, NoteSentMark } from './noteExtensions';
+import { NOTE_STARTER_OPTIONS, NoteAnchor, NoteArchive, NoteRichStarterKit, NoteSentMark } from './noteExtensions';
 import { shouldSyncRichEditor, tidyNoteMarkdown, type NoteAnchorInfo } from './noteModel';
 import './editor-base.css';
 
@@ -81,10 +82,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const editor: Editor | null = useEditor({
     extensions: [
-      NoteRichStarterKit.configure({
-        link: { openOnClick: true, autolink: true, linkOnPaste: false },
-        underline: false,
-      }),
+      NoteRichStarterKit.configure(NOTE_STARTER_OPTIONS),
       TaskList,
       TaskItem.configure({ nested: true }),
       CjkMarkdownInput,
@@ -192,8 +190,9 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
         return true;
       },
     },
-    onUpdate: ({ editor: ed }: { editor: Editor }) => {
-      if (cb.current.readOnly) return;
+    // 切换可编辑、只聚焦（文末是引用块或列表时 StarterKit 会追加一个空段落）也会发 update，这些不是用户改的，不整篇序列化
+    onUpdate: ({ transaction }: { transaction: Transaction }) => {
+      if (cb.current.readOnly || !transaction.docChanged) return;
       dirtyEdRef.current = true;
       if (!timer.current) {
         timer.current = window.setTimeout(() => serializeNow(edRef.current), SERIALIZE_MS);

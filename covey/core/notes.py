@@ -982,12 +982,18 @@ def update_feishu_meta(
     feishu: NoteFeishuMeta,
     now: int | None = None,
 ) -> NoteDocument:
-    """Update only the ``feishu`` binding metadata in frontmatter without overwriting body edits."""
+    """Update only the ``feishu`` binding metadata in frontmatter without overwriting body edits.
+
+    Raises NoteConflict over a note.md that is not UTF-8: its body reads as empty, so rewriting the frontmatter
+    would replace the unread bytes with an empty note and no backup.
+    """
     clean_scope, clean_key = validate_scope_key(scope, key)
     path = note_path(state_dir, clean_scope, clean_key)
     ts = int(time.time() if now is None else now)
     with resource_lock("note", str(path)):
         current = read_note(state_dir, clean_scope, clean_key)
+        if current.decode_error:
+            raise NoteConflict("笔记文件编码异常，不能关联飞书文档；请先备份原文件并重置", current)
         next_feishu = _populate_missing_fingerprints(feishu, current.markdown)
         updated = NoteDocument(
             scope=clean_scope,

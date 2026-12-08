@@ -4,7 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import StarterKit from '@tiptap/starter-kit';
-import { MarkdownManager } from '@tiptap/markdown';
+import { Editor } from '@tiptap/core';
+import { Markdown, MarkdownManager } from '@tiptap/markdown';
 import { TaskItem, TaskList } from '@tiptap/extension-list';
 
 import {
@@ -64,7 +65,7 @@ import {
   useNoteStore,
 } from '../client/src/cv/noteStore.ts';
 import { extractSelectionText } from '../client/src/cv/noteExcerptCtx.ts';
-import { NoteAnchor, NoteArchive, NoteRichStarterKit, NoteSentMark } from '../client/src/cv/noteExtensions.ts';
+import { NOTE_STARTER_OPTIONS, NoteAnchor, NoteArchive, NoteRichStarterKit, NoteSentMark } from '../client/src/cv/noteExtensions.ts';
 import { matchSnippetIndex } from '../client/src/cv/noteAnchorJump.ts';
 import { pullPlan } from '../client/src/cv/opTrack.ts';
 import { tidyMarkdown } from '../client/src/cv/markdownCjk.ts';
@@ -1333,7 +1334,7 @@ test('终审回归（重要 11、12、13 前端、14）：拉取失败持久化�
   assert.equal(failedState.syncStatus, 'error');
   assert.ok(failedState.markdown.includes('离线期间点的摘录'), '拉取失败后界面应展示已暂存的摘录预览');
   assert.equal(pendingExcerptCountOf('topic', TOPIC_KEY), 1);
-  assert.ok(sync11.some((x) => x.v.pendingExcerpts?.includes('> 离线期间点的摘录')), '排队摘录必须同步持久化到本机存储');
+  assert.ok(sync11.some((x) => x.v.pendingExcerpts?.some((p) => p.excerpt === '> 离线期间点的摘录')), '排队摘录必须同步持久化到本机存储');
   const persistedRecord = [...mem11.map.values()][0];
   assert.equal(persistedRecord.dirty, false, '原无本地脏稿时不得把草稿伪标 dirty，防止重连触发假冲突');
 
@@ -1497,5 +1498,234 @@ test('终审回归（重要 11、12、13 前端、14）：拉取失败持久化�
   const editorSrc = readCv('NoteEditor.tsx');
   assert.match(editorSrc, /const editorSyncedMd = useRef<string>\(value\)/u, 'NoteEditor 须用独立 editorSyncedMd 区分源码草稿与富文本实例内容');
   assert.match(editorSrc, /if \(timer\.current \|\| dirtyEdRef\.current\)\s*\{\s*serializeNow\(edRef\.current\);/u, '富文本失焦仅在有未序列化改动时才序列化，点进点出不改写笔记');
+  resetNoteStoreForTest();
+});
+
+// NoteEditor 同款的笔记扩展（RichText.tsx 里的中文强调补丁、表格和输入规则不影响链接，单测里换成原版 Markdown 扩展）
+const noteEditorExts = () => [
+  NoteRichStarterKit.configure(NOTE_STARTER_OPTIONS),
+  TaskList,
+  TaskItem.configure({ nested: true }),
+  NoteAnchor,
+  NoteSentMark,
+  NoteArchive,
+  Markdown.configure({ indentation: { style: 'space', size: 2 } }),
+];
+// 按 NoteEditor 挂载 Markdown 正文，再按 serializeNow 的管线写回
+const editorRoundTrip = (md) => {
+  const ed = new Editor({ element: null, extensions: noteEditorExts(), content: md, contentType: 'markdown' });
+  const out = ed.isEmpty ? '' : tidyNoteMarkdown(tidyMarkdown(ed.getMarkdown()));
+  ed.destroy();
+  return out;
+};
+const backslashes = (s) => (s.match(/\\/gu) ?? []).length;
+
+test('裸链接经编辑器反复载入再序列化，反斜杠不再越滚越多：摘录原样不动，手写源码一轮后稳定', () => {
+  const excerptTexts = [
+    '见 https://en.wikipedia.org/wiki/Python_(programming_language) 一节',
+    '主页 https://example.com/~alice/notes',
+    'https://docs.python.org/3/reference/datamodel.html#object.__init__',
+    'https://example.com/foo_ 后面',
+    'https://example.com/?q[0]=1',
+    'www.example.com/~bob',
+    'https://example.com/a*b 与 https://e.com/a\\b',
+    '链接 https://example.com/a_b?x=1&y=2_(z) 结尾',
+    'mail first_last_@example.com',
+  ];
+  for (const text of excerptTexts) {
+    const r0 = tidyNoteMarkdown(buildExcerptMarkdown({ seq: 5, topicKey: TOPIC_KEY, text, kind: 'selection' }));
+    const r1 = editorRoundTrip(r0);
+    const r2 = editorRoundTrip(r1);
+    const r3 = editorRoundTrip(r2);
+    assert.equal(r1, r0, `摘录里的裸链接载入一次就被改写：${text}`);
+    assert.equal(r2, r1, `摘录里的裸链接第二轮漂移：${text}`);
+    assert.equal(r3, r2, `摘录里的裸链接第三轮漂移：${text}`);
+  }
+  const sources = [
+    '见 https://en.wikipedia.org/wiki/Python_(programming_language) 一节',
+    '主页 https://example.com/~alice/notes',
+    '链接 https://example.com/a_b?x=1&y=2_(z) 结尾',
+    'https://e.com/a\\\\b 两个反斜杠是转义过的一个',
+    '[维基](https://en.wikipedia.org/wiki/Python_(programming_language))',
+  ];
+  for (const md of sources) {
+    const r1 = editorRoundTrip(md);
+    const r2 = editorRoundTrip(r1);
+    const r3 = editorRoundTrip(r2);
+    assert.equal(r2, r1, `手写裸链接第二轮漂移：${md}`);
+    assert.equal(r3, r2, `手写裸链接第三轮漂移：${md}`);
+    assert.ok(backslashes(r1) <= backslashes(md) + 2, `手写裸链接首轮只该补一处转义：${md} → ${r1}`);
+  }
+  // 改前已经多出反斜杠的笔记不再继续翻倍
+  const polluted = '> 见 https://en.wikipedia.org/wiki/Python\\\\\\_(programming_language) 一节';
+  assert.equal(editorRoundTrip(polluted), polluted);
+});
+
+test('笔记编辑器只是聚焦或切换可编辑时发的更新不改文档，NoteEditor 据此不整篇序列化', () => {
+  const value = tidyNoteMarkdown(`我的批注\n\n${buildExcerptMarkdown({ seq: 3, topicKey: TOPIC_KEY, text: '普通一句摘录', kind: 'selection' })}`);
+  const changed = [];
+  const ed = new Editor({
+    element: null,
+    extensions: noteEditorExts(),
+    content: value,
+    contentType: 'markdown',
+    onUpdate: ({ transaction }) => { changed.push(transaction.docChanged); },
+  });
+  // 拉取完成后只读切可编辑：TipTap 照样发一次 update
+  ed.setEditable(false);
+  ed.setEditable(true);
+  // 文末是引用块时只聚焦：补空段落的插件追加一笔改文档的事务，触发 update，但用户这一笔没改文档
+  ed.view.dispatch(ed.state.tr.setMeta('focus', { event: {} }).setMeta('addToHistory', false));
+  assert.ok(changed.length >= 2, `预期聚焦与切换可编辑都会发 update，实际 ${changed.length} 次`);
+  assert.ok(changed.every((c) => c === false), `这些 update 的事务都不该改文档：${JSON.stringify(changed)}`);
+  ed.view.dispatch(ed.state.tr.insertText('新', 1));
+  assert.equal(changed.at(-1), true, '真打字的 update 事务要改文档');
+  ed.destroy();
+  const editorSrc = readCv('NoteEditor.tsx');
+  assert.match(
+    editorSrc,
+    /onUpdate: \(\{ transaction \}[^)]*\) => \{\s*if \(cb\.current\.readOnly \|\| !transaction\.docChanged\) return;/u,
+    'NoteEditor 的 onUpdate 要跳过没改文档的事务',
+  );
+});
+
+function failingThenOkRunner(state, saved, remote = '> 远端原有第一条') {
+  return async (req) => {
+    if (req.payload.action === 'fetch') {
+      if (!state.fetchOk) return { phase: 'failed', message: '网络暂时断开' };
+      return {
+        phase: 'done',
+        message: 'ok',
+        data: { action: 'fetch', scope: 'topic', markdown: remote, meta: { rev: 'rev-1', updated_at: 10, item_count: 1, unsent_count: 1 } },
+      };
+    }
+    if (req.payload.action === 'save') {
+      saved.push(req.payload.markdown);
+      return {
+        phase: 'done',
+        message: '已保存',
+        data: { action: 'save', scope: 'topic', meta: { rev: `rev-${saved.length + 1}`, updated_at: 20, item_count: 2, unsent_count: 2 } },
+      };
+    }
+    return { phase: 'done', message: 'ok' };
+  };
+}
+
+test('暂存摘录：首次拉取失败后在同一页点重试加载只合入一份；关页写回原草稿而不是拼了摘录的预览', async () => {
+  // 1. 同一页面：失败、再失败、点重试加载成功
+  resetNoteStoreForTest();
+  const mem = makeMemStorage();
+  mem.storage.setSync = (k, v) => { mem.map.set(k, structuredClone(v)); };
+  const net = { fetchOk: false };
+  const saved = [];
+  configureNoteRuntimeForTest({ storage: mem.storage, debounceMs: 10_000, runner: failingThenOkRunner(net, saved) });
+  appendExcerptToNote('topic', TOPIC_KEY, '> 断网时点的摘录', null, { paneId: 'p1' });
+  await waitMs(25);
+  await fetchNote('topic', TOPIC_KEY, null, { force: true });
+  assert.equal(pendingExcerptCountOf('topic', TOPIC_KEY), 1, '失败两次后内存里仍只排着一条');
+  net.fetchOk = true;
+  const retried = await fetchNote('topic', TOPIC_KEY, null, { force: true });
+  assert.equal(retried.markdown, '> 远端原有第一条\n\n> 断网时点的摘录');
+  assert.equal(pendingExcerptCountOf('topic', TOPIC_KEY), 0);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), true);
+  assert.deepEqual(saved, ['> 远端原有第一条\n\n> 断网时点的摘录']);
+  const draftKey = noteDraftKeyOf('topic', TOPIC_KEY);
+  assert.equal(mem.map.get(draftKey).pendingExcerpts, undefined, '合入后本机不再留暂存摘录');
+
+  // 2. 本机有没同步的草稿时拉取失败，再切后台或关页：写回的是原草稿，刷新后摘录只合入一次
+  resetNoteStoreForTest();
+  const mem2 = makeMemStorage();
+  mem2.storage.setSync = (k, v) => { mem2.map.set(k, structuredClone(v)); };
+  const net2 = { fetchOk: false };
+  const saved2 = [];
+  configureNoteRuntimeForTest({ storage: mem2.storage, debounceMs: 10_000, runner: failingThenOkRunner(net2, saved2) });
+  const draftKey2 = noteDraftKeyOf('topic', TOPIC_KEY);
+  mem2.map.set(draftKey2, { markdown: '> 远端原有第一条\n\n本机没同步的批注', baseRev: 'rev-1', updatedAt: 1, dirty: true });
+  appendExcerptToNote('topic', TOPIC_KEY, '> 断网时点的摘录', null, { paneId: 'p1' });
+  await waitMs(25);
+  const preview = selectNoteEntry(useNoteStore.getState(), 'topic', TOPIC_KEY);
+  assert.equal(preview.loaded, false);
+  assert.equal(preview.markdown, '> 远端原有第一条\n\n本机没同步的批注\n\n> 断网时点的摘录', '拉取失败时界面预览带上暂存摘录');
+  flushDirtyNotesOnHide(null);
+  const onHide = mem2.map.get(draftKey2);
+  assert.equal(onHide.markdown, '> 远端原有第一条\n\n本机没同步的批注', '关页写回的是原草稿，不是拼了摘录的预览');
+  assert.equal(onHide.dirty, true);
+  assert.equal(onHide.baseRev, 'rev-1');
+  assert.equal(onHide.pendingExcerpts.length, 1);
+
+  resetNoteStoreForTest();
+  net2.fetchOk = true;
+  configureNoteRuntimeForTest({ storage: mem2.storage, debounceMs: 10_000, runner: failingThenOkRunner(net2, saved2) });
+  const reopened = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(reopened.markdown, '> 远端原有第一条\n\n本机没同步的批注\n\n> 断网时点的摘录');
+  assert.equal(reopened.localConflict, null);
+
+  // 3. 旧版页面按纯文本存下的暂存摘录照样认，只合入一次
+  resetNoteStoreForTest();
+  const mem3 = makeMemStorage();
+  const saved3 = [];
+  configureNoteRuntimeForTest({ storage: mem3.storage, debounceMs: 10_000, runner: failingThenOkRunner({ fetchOk: true }, saved3) });
+  mem3.map.set(noteDraftKeyOf('topic', TOPIC_KEY), {
+    markdown: '',
+    baseRev: '',
+    updatedAt: 1,
+    dirty: false,
+    pendingExcerpts: ['> 旧版页面暂存的摘录'],
+  });
+  const legacy = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(legacy.markdown, '> 远端原有第一条\n\n> 旧版页面暂存的摘录');
+  resetNoteStoreForTest();
+});
+
+test('页面开着时笔记文件变成非 UTF-8：保存被拒只亮编码提示，正文和本机草稿都留着，没有“采用远端最新”可点', async () => {
+  resetNoteStoreForTest();
+  const mem = makeMemStorage();
+  const disk = { corrupt: false };
+  const badMeta = { rev: 'rev-bad', updated_at: 30, item_count: 0, unsent_count: 0, encoding_error: true };
+  configureNoteRuntimeForTest({
+    storage: mem.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      const p = req.payload;
+      if (p.action === 'fetch') {
+        return disk.corrupt
+          ? { phase: 'done', message: 'ok', data: { action: 'fetch', scope: 'topic', markdown: '', meta: badMeta } }
+          : { phase: 'done', message: 'ok', data: { action: 'fetch', scope: 'topic', markdown: '原有正文', meta: { rev: 'rev-1', updated_at: 10, item_count: 1, unsent_count: 1 } } };
+      }
+      if (p.action === 'save' && disk.corrupt) {
+        // 后端拒写坏编码文件时回的冲突回执：正文读不出来是空的，meta 带 encoding_error
+        const message = '笔记文件编码异常，普通保存不会覆盖它；请先备份原文件并重置';
+        return {
+          phase: 'done',
+          message,
+          data: { action: 'save', scope: 'topic', markdown: '', conflict: { kind: 'local_rev_mismatch', remote_rev: 'rev-bad', message }, meta: badMeta },
+        };
+      }
+      return { phase: 'done', message: 'ok', data: { action: 'save', scope: 'topic', meta: { rev: 'rev-2', updated_at: 20, item_count: 1, unsent_count: 1 } } };
+    },
+  });
+  await fetchNote('topic', TOPIC_KEY, null);
+  disk.corrupt = true;
+  const mine = '原有正文\n\n页面开着时新写的一段';
+  updateNoteMarkdown('topic', TOPIC_KEY, mine, null);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), false);
+  const blocked = selectNoteEntry(useNoteStore.getState(), 'topic', TOPIC_KEY);
+  assert.equal(blocked.localConflict, null, '编码损坏不能当成“别处已更新”的冲突');
+  assert.equal(blocked.meta?.encoding_error, true);
+  assert.equal(blocked.syncStatus, 'error');
+  assert.equal(blocked.markdown, mine);
+  assert.equal(blocked.dirty, true);
+  const draft = mem.map.get(noteDraftKeyOf('topic', TOPIC_KEY));
+  assert.equal(draft.markdown, mine);
+  assert.equal(draft.dirty, true);
+
+  // 编码面板的“重新载入”读到的还是坏文件：照样不弹冲突、不清正文
+  const reloaded = await fetchNote('topic', TOPIC_KEY, null, { force: true });
+  assert.equal(reloaded.localConflict, null);
+  assert.equal(reloaded.meta?.encoding_error, true);
+  assert.equal(reloaded.markdown, mine);
+  assert.equal(await resolveLocalNoteConflict('topic', TOPIC_KEY, 'use_remote', null), true);
+  assert.equal(selectNoteEntry(useNoteStore.getState(), 'topic', TOPIC_KEY).markdown, mine);
+  assert.equal(mem.map.get(noteDraftKeyOf('topic', TOPIC_KEY)).markdown, mine);
   resetNoteStoreForTest();
 });

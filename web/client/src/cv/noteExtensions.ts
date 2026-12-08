@@ -5,9 +5,9 @@
  * - NoteSentMark：无损解析并渲染 <!-- covey-sent target=... time=... --> 为原位已汇总微签（不重排条目顺序）；
  * - NoteArchive：无损解析并渲染「--- 上次汇总已发给 ... ---」为浅色归档分隔线。
  */
-import { Node, type JSONContent, type MarkdownRendererHelpers, type RenderContext } from '@tiptap/core';
+import { Node, decodeHtmlEntities, type JSONContent, type MarkdownRendererHelpers, type RenderContext } from '@tiptap/core';
 import type { DOMOutputSpec } from '@tiptap/pm/model';
-import StarterKit from '@tiptap/starter-kit';
+import StarterKit, { type StarterKitOptions } from '@tiptap/starter-kit';
 import {
   escapeBlockStartMarker,
   formatAnchorComment,
@@ -30,8 +30,11 @@ export const NoteRichStarterKit = StarterKit.extend({
             const raw: string = typeof token.raw === 'string' ? token.raw : '';
             // 仅把显式 Markdown 链接 [text](url) 与 <url> 转为 link mark；Marked 猜测的裸文本 GFM autolink 保持纯文本，防误吞 HTML 属性与摘录原文
             if (raw && !raw.startsWith('[') && !raw.startsWith('<')) {
-              const inner = Array.isArray(token.tokens) ? helpers.parseInline(token.tokens) : [];
-              return inner.length ? inner : [helpers.createTextNode(String(token.text ?? raw))];
+              // Marked 切裸链接时不认反斜杠转义，`Python\_(` 里的 `\` 会原样进正文，序列化再转义一次，每次往返反斜杠翻倍。
+              // 这里按 CommonMark 把转义还原成字符。链接末尾落单的反斜杠转义的是被 Marked 退回到链接外的标点
+              // （`foo\_` 切成 `foo\` 和 `_`），一并去掉；我们自己序列化出来的字面反斜杠总是成对的。
+              const body: string = /(?<!\\)(?:\\\\)*\\$/u.test(raw) ? raw.slice(0, -1) : raw;
+              return [helpers.createTextNode(decodeHtmlEntities(body.replace(/\\([!-/:-@[-`{-~])/gu, '$1')))];
             }
             return helpers.applyMark('link', helpers.parseInline(Array.isArray(token.tokens) ? token.tokens : []), {
               href: token.href,
@@ -62,6 +65,12 @@ export const NoteRichStarterKit = StarterKit.extend({
     });
   },
 });
+
+/** NoteEditor 给 NoteRichStarterKit 的配置；往返单测按同一份配置起编辑器 */
+export const NOTE_STARTER_OPTIONS: Partial<StarterKitOptions> = {
+  link: { openOnClick: true, autolink: true, linkOnPaste: false },
+  underline: false,
+};
 
 export const NoteAnchor = Node.create({
   name: 'noteAnchor',

@@ -532,6 +532,38 @@ class WebNotesTest(WebCase):
             proj_item = self._latest_item("project", rec["id"])
             self.assertTrue(proj_item["data"]["note_meta"].get("encoding_error"))
 
+    def test_doc_bind_and_create_over_a_non_utf8_note_fail_and_keep_its_bytes(self) -> None:
+        """A page loaded before the note went bad can still send doc_bind or doc_create: both fail and note.md keeps its bytes."""
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        path = notes.note_path(self.state, "topic", TOPIC)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw_gbk = b"---\nscope: topic\n---\n- \xc4\xe3\xba\xc3 GBK\n"
+        path.write_bytes(raw_gbk)
+        bound = {
+            "url": "https://example.feishu.cn/docx/doxcnBadEnc01",
+            "token": "doxcnBadEnc01",
+            "doc_type": "docx",
+            "title": "精读笔记",
+            "revision_id": 3,
+            "mode": "user",
+        }
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "inspect_doc", return_value=bound), \
+                mock.patch.object(feishu_docs, "create_doc", return_value=bound):
+            self.web.op("note_op", 40, "op-enc-bind", TOPIC, action="doc_bind", scope="topic",
+                        doc_url="https://example.feishu.cn/docx/doxcnBadEnc01")
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
+            self.assertIn("编码异常", self.web.acks[-1]["message"])
+            self.assertEqual(path.read_bytes(), raw_gbk)
+            self.web.op("note_op", 41, "op-enc-create", TOPIC, action="doc_create", scope="topic")
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
+            self.assertIn("编码异常", self.web.acks[-1]["message"])
+        self.assertEqual(path.read_bytes(), raw_gbk)
+        self.assertEqual(list(path.parent.glob("note.bak.*")), [])
+
 
 if __name__ == "__main__":
     unittest.main()

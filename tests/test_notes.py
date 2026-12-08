@@ -396,5 +396,25 @@ class NotesStorageTest(unittest.TestCase):
         self.assertEqual(repaired.markdown, "- 新内容")
         self.assertIsNotNone(backup)
 
+    def test_feishu_binding_over_a_non_utf8_note_is_refused_and_keeps_its_bytes(self) -> None:
+        """Binding or creating a Feishu doc rewrites the frontmatter: over a note.md that is not UTF-8 it would replace the body
+        it could not read with an empty one, so it is refused and the file keeps its bytes."""
+        path = notes.note_path(self.state, "topic", TOPIC_A)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw_gbk = b"---\nscope: topic\n---\n- \xc4\xe3\xba\xc3 GBK\n"
+        path.write_bytes(raw_gbk)
+        meta = notes.NoteFeishuMeta(
+            doc_token="doxcnFake0001",
+            doc_url="https://example.feishu.cn/docx/doxcnFake0001",
+            doc_type="docx",
+            doc_title="精读笔记",
+            synced_at=1_700_000_900,
+        )
+        with self.assertRaises(notes.NoteConflict) as caught:
+            notes.update_feishu_meta(self.state, "topic", TOPIC_A, meta, now=1_700_000_900)
+        self.assertTrue(caught.exception.current.decode_error)
+        self.assertEqual(path.read_bytes(), raw_gbk)
+        self.assertEqual(list(path.parent.glob("note.bak.*")), [])
+
 if __name__ == "__main__":
     unittest.main()
