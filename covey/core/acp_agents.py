@@ -43,8 +43,14 @@ Only the standard library: the deploy checks and the task runner import this.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
+from pathlib import Path
+
+from covey.core import plugin_manifest, plugin_store
+
+LOG = logging.getLogger(__name__)
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 FIELDS = {"command", "display", "env", "approve_args", "model_args", "models", "models_command", "auth_method", "error_map",
@@ -189,6 +195,83 @@ def parse(name, fields) -> Agent:
 _configured: dict = {}  # name -> Agent: harnesses.json's acp_agents, taken when the Bridge starts (``configure``).
 
 
+def _plugin_venv_dir(paths: plugin_store.PluginPaths, plugin_id: str, record: dict) -> Path | None:
+    venv_name = str(record.get("venv_name", "")).strip()
+    if not venv_name or "/" in venv_name or "\\" in venv_name or ".." in Path(venv_name).parts:
+        return None
+    install_root = paths.plugin_install_root(plugin_id).resolve()
+    candidate = (install_root / venv_name).resolve()
+    if not candidate.is_relative_to(install_root) or not candidate.is_dir():
+        return None
+    return candidate
+
+
+def plugin_agents(paths: plugin_store.PluginPaths | None = None) -> dict[str, Agent]:
+    """ACP agents contributed by enabled v1 plugins (``contributes.acp_agent``), validated within each plugin dir."""
+    resolved_paths = paths if paths is not None else plugin_store.resolve_paths()
+    if not resolved_paths.registry_file.is_file():
+        return {}
+    found: dict[str, Agent] = {}
+    for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
+        if not isinstance(record, dict) or not record.get("enabled"):
+            continue
+        version = str(record.get("current_version", "")).strip()
+        if not version:
+            continue
+        version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
+        if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
+            continue
+        try:
+            manifest = plugin_manifest.load_manifest(version_dir)
+        except (plugin_manifest.ManifestError, OSError) as exc:
+            LOG.warning("skipping unreadable plugin manifest %s for acp_agent: %s", plugin_id, exc)
+            continue
+        spec = manifest.acp_agent
+        if spec is None:
+            continue
+        if spec.id in found:
+            LOG.warning("skipping duplicate acp_agent %s from plugin %s", spec.id, plugin_id)
+            continue
+        venv_dir = _plugin_venv_dir(resolved_paths, plugin_id, record)
+        try:
+            command = plugin_manifest.resolve_plugin_command(spec.entry, spec.args, version_dir, venv_dir)
+            models_command = (
+                plugin_manifest.resolve_plugin_command(
+                    spec.models_command[0],
+                    spec.models_command[1:],
+                    version_dir,
+                    venv_dir,
+                )
+                if spec.models_command
+                else ()
+            )
+        except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
+            LOG.warning("skipping invalid acp_agent %s from plugin %s: %s", spec.id, plugin_id, exc)
+            continue
+        config = plugin_store.read_config(resolved_paths, plugin_id)
+        env_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+        found[spec.id] = Agent(
+            name=spec.id,
+            command=command,
+            display=spec.display or manifest.name,
+            env=env_pairs,
+            approve_args=spec.approve_args,
+            model_args=spec.model_args,
+            models=spec.models,
+            models_command=models_command,
+            auth_method=spec.auth_method,
+            error_map=spec.error_map,
+            stderr_ignore=spec.stderr_ignore,
+            permission=spec.permission,
+            quota_notice=spec.quota_notice,
+            drops_images=spec.drops_images,
+            session_lost=spec.session_lost,
+            question_requests=spec.question_requests,
+            verified=spec.verified,
+        )
+    return found
+
+
 def configure(rows) -> None:
     """Take harnesses.json's ``acp_agents`` (name -> fields; None for none); a bad entry raises ValueError."""
     if rows is None:
@@ -200,20 +283,25 @@ def configure(rows) -> None:
     _configured.update(found)
 
 
-def agents() -> dict:
-    """name -> Agent, in the order harnesses.json lists them; {} when nothing is configured."""
-    return dict(_configured)
+def agents(paths: plugin_store.PluginPaths | None = None) -> dict:
+    """name -> Agent, combining harnesses.json (priority on name conflict) and enabled v1 plugins; {} when none."""
+    merged = dict(_configured)
+    for name, agent in plugin_agents(paths=paths).items():
+        if name not in merged:
+            merged[name] = agent
+    return merged
 
 
-def configured(config) -> bool:
-    """Whether ``config`` (the parsed harnesses.json) has at least one entry: the Harness is only started then."""
-    return isinstance(config, dict) and isinstance(config.get("acp_agents"), dict) and bool(config["acp_agents"])
+def configured(config, paths: plugin_store.PluginPaths | None = None) -> bool:
+    """Whether ``config`` (harnesses.json) or enabled v1 plugins define at least one ACP agent."""
+    has_explicit = isinstance(config, dict) and isinstance(config.get("acp_agents"), dict) and bool(config["acp_agents"])
+    return has_explicit or bool(plugin_agents(paths=paths))
 
 
-def for_model(model):
+def for_model(model, paths: plugin_store.PluginPaths | None = None):
     """(Agent, the agent's own id of the model) for a model id carrying an agent's prefix; (None, model) otherwise."""
     text = str(model or "")
-    for agent in _configured.values():
+    for agent in agents(paths=paths).values():
         if text.startswith(agent.prefix):
             return agent, text[len(agent.prefix):]
     return None, text

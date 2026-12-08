@@ -26,22 +26,27 @@ from __future__ import annotations
 import dataclasses
 import fcntl
 import json
+import logging
 import os
 import stat
 import subprocess
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import quota
+from covey.core import plugin_manifest, plugin_store, quota
 from covey.core.file_lock import file_lock
 from covey.core.process import kill_group
 from covey.core.paths import data_home
 from covey.core.state import ensure_private_dir
 
+LOG = logging.getLogger(__name__)
+
 CONFIG_FILE = "quota-sources.json"  # Under the data home.
 INTERVAL, MIN_INTERVAL = 300, 60  # Seconds between reads of a source.
+SWR_SECONDS = 45  # Serve cached snapshot immediately and revalidate in background past this age.
 TIMEOUT, MAX_TIMEOUT = 30, 120
 ABSENT_SECONDS = 6 * 3600  # A gateway without /covey/quota is asked again after this long.
 FORGET_SECONDS = 3600  # A source no longer given loses its snapshot once it was not read this long (``forget_gone``).
@@ -50,13 +55,17 @@ MAX_SOURCES = 20
 MAX_PARALLEL = 8  # Sources read at once (``refresh``).
 USER_AGENT = "covey-quota/1"
 
+_SWR_LOCK = threading.Lock()
+_SWR_INFLIGHT: set[tuple[str, str]] = set()
+
 
 class SourceError(RuntimeError):
     """A read that gave no snapshot. ``absent``: the source has none at all (a gateway's 404)."""
 
-    def __init__(self, why, *, absent=False):
+    def __init__(self, why, absent=False, warning=""):
         super().__init__(why)
         self.absent = absent
+        self.warning = warning
 
 
 @dataclasses.dataclass(frozen=True)
@@ -71,6 +80,9 @@ class Source:
     title: str = ""
     key: str = dataclasses.field(default="", repr=False)  # A gateway's: the key it knows its caller by (sent, never shown).
     claude: bool = False  # The pool behind Claude Code's own login (app/turns/quota_failure.py).
+    env: tuple = ()  # ((name, value), ...), non-secret config values for plugin commands.
+    plugin_protocol: bool = False  # True for v1 plugin contributes.quota_source commands.
+    pooled: bool = True  # Default pooled setting for plugin probe payloads that omit it.
 
 
 def enabled(environ=None) -> bool:
@@ -159,16 +171,74 @@ def address_ok(url) -> bool:
     return scheme == "https" or (scheme == "http" and parts.hostname in ("127.0.0.1", "::1", "localhost"))
 
 
-def plugin_sources(environ=None) -> tuple:
-    """(sources, problems): the Source rows the enabled extensions' ``quota_sources`` hooks give, each checked (its id,
-    kind and address); a hook that fails or gives a row that may not be used is a problem, led by its package."""
+def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
+    """Collect quota sources declared via ``contributes.quota_source`` in enabled v1 plugins."""
+    resolved_paths = paths if paths is not None else plugin_store.resolve_paths(environ=environ)
+    if not resolved_paths.registry_file.is_file():
+        return [], []
+    found, problems, ids = [], [], set()
+    for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
+        if not isinstance(record, dict) or not record.get("enabled"):
+            continue
+        version = str(record.get("current_version", "")).strip()
+        if not version:
+            continue
+        version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
+        if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
+            continue
+        try:
+            manifest = plugin_manifest.load_manifest(version_dir)
+        except (plugin_manifest.ManifestError, OSError) as exc:
+            problems.append(f"{plugin_id}: 清单读不了（{exc}）")
+            continue
+        spec = manifest.quota_source
+        if spec is None:
+            continue
+        if spec.id in ids or not quota.SOURCE_ID.fullmatch(spec.id) or spec.id.startswith(("agy", "gateway")):
+            problems.append(f"{plugin_id}: 额度来源 {spec.id!r} 重复或不合法")
+            continue
+        venv_name = str(record.get("venv_name", "")).strip()
+        venv_dir = None
+        if venv_name and "/" not in venv_name and "\\" not in venv_name and ".." not in Path(venv_name).parts:
+            install_root = resolved_paths.plugin_install_root(plugin_id).resolve()
+            candidate = (install_root / venv_name).resolve()
+            if candidate.is_relative_to(install_root) and candidate.is_dir():
+                venv_dir = candidate
+        try:
+            argv = plugin_manifest.resolve_plugin_command(spec.command, spec.args, version_dir, venv_dir)
+        except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
+            problems.append(f"{plugin_id}: 额度命令不可用（{exc}）")
+            continue
+        config = plugin_store.read_config(resolved_paths, plugin_id)
+        env_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+        ids.add(spec.id)
+        found.append(
+            Source(
+                id=spec.id,
+                kind="command",
+                argv=argv,
+                interval=spec.interval,
+                timeout=spec.timeout,
+                title=spec.title or manifest.name,
+                env=env_pairs,
+                plugin_protocol=True,
+                pooled=spec.pooled,
+            )
+        )
+    return found, problems
+
+
+def plugin_sources(environ=None, paths=None) -> tuple:
+    """(sources, problems): the Source rows from enabled legacy extensions' ``quota_sources`` hooks and enabled v1
+    plugins' ``contributes.quota_source``, each validated; failures are reported per package."""
     from covey.core import extensions
 
     found, problems, ids = [], [], set()
     for package, module in extensions.hooks("quota_sources"):
         try:
             rows = list(module.sources(environ) or ())
-        except Exception as exc:  # A package's sources: never the core's thread.
+        except Exception as exc:  # noqa: BLE001 - A package's sources: never break the core's thread.
+            LOG.warning("quota_sources hook %s failed: %s", package, exc)
             problems.append(f"{package}: {type(exc).__name__}")
             continue
         for row in rows:
@@ -180,6 +250,15 @@ def plugin_sources(environ=None) -> tuple:
                 continue
             ids.add(row.id)
             found.append(row)
+
+    v1_found, v1_problems = _v1_plugin_sources(environ=environ, paths=paths)
+    problems.extend(v1_problems)
+    for row in v1_found:
+        if row.id in ids:
+            problems.append(f"{row.id}: 与已有额度来源重名")
+            continue
+        ids.add(row.id)
+        found.append(row)
     return found, problems
 
 
@@ -215,13 +294,34 @@ def no_redirect():
     return NoRedirect
 
 
-def _decode(raw) -> dict:
+def _decode(raw, source=None, now=None) -> dict:
     if len(raw) > quota.MAX_BYTES:
         raise SourceError(f"快照超过 {quota.MAX_BYTES // 1024} KB")
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise SourceError("输出不是 JSON") from None
+    use_plugin = bool(
+        (source is not None and source.plugin_protocol)
+        or (isinstance(data, dict) and "schema" not in data and ("pools" in data or "status" in data))
+    )
+    if use_plugin:
+        try:
+            parsed = quota.parse_plugin_payload(
+                data,
+                default_title=source.title if source is not None else "",
+                default_pooled=source.pooled if source is not None else True,
+                now=now,
+            )
+        except ValueError as exc:
+            raise SourceError(f"不是额度快照：{exc}") from None
+        if parsed.get("status") == "error":
+            raise SourceError(str(parsed.get("error") or "额度探针返回错误状态"), warning=str(parsed.get("warning") or ""))
+        return parsed
+    if isinstance(data, dict) and data.get("status") == "error":
+        warn = quota.scrub(data.get("warning"), quota.WARNING_CHARS) if data.get("warning") else ""
+        err = quota.scrub(data.get("error"), 120) if data.get("error") else ""
+        raise SourceError(err or warn or "额度探针返回错误状态", warning=warn)
     try:
         return quota.parse(data)
     except ValueError as exc:
@@ -255,9 +355,10 @@ def _get(source) -> bytes:
 
 
 def _run(source) -> bytes:
+    child_env = {**os.environ, **dict(source.env)} if source.env else None
     try:
         process = subprocess.Popen(list(source.argv), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                   stderr=subprocess.DEVNULL, start_new_session=True, cwd="/")
+                                   stderr=subprocess.DEVNULL, start_new_session=True, cwd="/", env=child_env)
     except OSError as exc:
         raise SourceError(f"命令不能运行：{exc.strerror or type(exc).__name__}") from None
     try:
@@ -271,9 +372,9 @@ def _run(source) -> bytes:
     return out
 
 
-def read(source) -> dict:
+def read(source, now=None) -> dict:
     """The snapshot ``source`` gives now (parsed); SourceError when it gives none."""
-    return _decode(_run(source) if source.kind == "command" else _get(source))
+    return _decode(_run(source) if source.kind == "command" else _get(source), source=source, now=now)
 
 
 def due(entry, source, now) -> bool:
@@ -313,15 +414,92 @@ def refresh(state_dir, found=None, *, only=(), force=False, now=None) -> list:
 
 def take(store, source, now=None) -> dict:
     """Read ``source`` once and keep what it gave in ``store``; the entry as written. A gateway's 404 is ``absent`` (no
-    such address) only while the source never gave a snapshot; after one it is a failed read (see the module docstring)."""
+    such address) only while the source never gave a snapshot; after one it is a failed read (see the module docstring).
+    Transient failures preserve the previous valid snapshot/pools and mark ``stale=True``."""
     try:
-        snapshot = read(source)
+        snapshot = read(source, now=now)
     except SourceError as exc:
         absent = exc.absent and not store.read(source.id).get("ok_at")
-        return store.failed(source.id, source.kind, str(exc), title=source.title, absent=absent, now=now)
-    except Exception as exc:  # Never a source's failure beyond its own entry.
+        return store.failed(
+            source.id,
+            source.kind,
+            str(exc),
+            title=source.title,
+            absent=absent,
+            now=now,
+            warning=exc.warning,
+        )
+    except Exception as exc:  # noqa: BLE001 - Never a source's failure beyond its own entry.
+        LOG.warning("quota source %s raised %s: %s", source.id, type(exc).__name__, exc)
         return store.failed(source.id, source.kind, f"读取出错：{type(exc).__name__}", title=source.title, now=now)
+    if snapshot.get("status") == "degraded":
+        has_data = bool(snapshot.get("accounts"))
+        return store.degraded(
+            source.id,
+            source.kind,
+            str(snapshot.get("warning") or ""),
+            title=source.title,
+            snapshot=snapshot if has_data else None,
+            now=now,
+        )
     return store.saved(source.id, source.kind, snapshot, title=source.title, now=now)
+
+
+def read_swr(
+    state_dir,
+    source: Source,
+    *,
+    now: float | None = None,
+    force: bool = False,
+    swr_seconds: int = SWR_SECONDS,
+    background: bool = True,
+) -> dict:
+    """Stale-while-revalidate read (default 45 s): return fresh cache immediately; past ``swr_seconds`` serve the last
+    cached entry marked ``stale=True`` while singleflight-revalidating in the background; sync-read on cold start or
+    when ``force=True``."""
+    current_now = time.time() if now is None else float(now)
+    store = quota.Store(state_dir)
+    cached = store.read(source.id)
+    last_read = float(cached.get("read_at") or 0)
+    if force or not last_read:
+        return take(store, source, now=current_now)
+
+    age = current_now - last_read
+    if 0 <= age < swr_seconds:
+        return cached
+
+    stale_view = dict(cached)
+    stale_view["stale"] = True
+    if isinstance(cached.get("snapshot"), dict):
+        stale_view["snapshot"] = {**cached["snapshot"], "stale": True}
+
+    key = (str(Path(state_dir).resolve()), source.id)
+
+    def _revalidate() -> None:
+        try:
+            ensure_private_dir(store.folder)
+            with file_lock(store.folder / f".{source.id}.lock", operation=fcntl.LOCK_EX | fcntl.LOCK_NB):
+                take(store, source)
+        except (BlockingIOError, OSError) as exc:
+            LOG.warning("quota swr lock/io skip for %s: %s", source.id, exc)
+        except Exception as exc:  # noqa: BLE001 - background revalidation never crashes host
+            LOG.warning("quota swr background refresh failed for %s: %s", source.id, exc)
+        finally:
+            with _SWR_LOCK:
+                _SWR_INFLIGHT.discard(key)
+
+    with _SWR_LOCK:
+        should_start = key not in _SWR_INFLIGHT
+        if should_start:
+            _SWR_INFLIGHT.add(key)
+
+    if should_start:
+        if background:
+            thread = threading.Thread(target=_revalidate, name=f"quota-swr-{source.id}", daemon=True)
+            thread.start()
+        else:
+            _revalidate()
+    return stale_view
 
 
 def forget_gone(state_dir, found, now=None) -> None:

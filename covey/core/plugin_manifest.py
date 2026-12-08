@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sys
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,9 +31,14 @@ MAX_SETTINGS_CHECK_TIMEOUT = 15
 # Unified across runtime, channel adapters and web plugin center (2-32 chars).
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
 HYPHEN_PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
+ACP_AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
+QUOTA_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}$")
+ENV_NAME_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
+CONFIG_KEY_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}$")
 SEMVER_RE = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$")
 SECRET_KEY_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 HOST_RE = re.compile(r"^(?=.{1,253}$)(?:\*\.)?(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+_PLACEHOLDER_RE = re.compile(r"\$\{[^}]+\}")
 
 RUN_STATUSES = (
     "running",
@@ -54,7 +61,7 @@ AUTH_STATES = (
 )
 RUNTIME_KINDS = ("python_venv", "binary", "node_cli", "core_hook")
 ACTIVATION_MODES = ("on_startup", "on_call")
-CAPABILITY_SLOTS = ("channel", "connector", "declarative", "core_hook")
+CAPABILITY_SLOTS = ("channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source")
 AUTH_MODES = ("multi_step", "fields", "none")
 AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify")
 RISK_LEVELS = ("low", "medium", "high")
@@ -62,9 +69,23 @@ RISK_RANK = {"low": 0, "medium": 1, "high": 2}
 WRITE_CONFIRMATIONS = ("none", "confirm_external", "confirm_always")
 WRITE_CONFIRM_RANK = {"confirm_always": 2, "confirm_external": 1, "none": 0}
 SCOPES_ALLOWED = frozenset({"topic", "butler", "lead"})
+ACP_PERMISSIONS = ("auto", "safe")
+ACP_VERIFIABLE = ("read_only", "consult")
+MIN_QUOTA_INTERVAL = 45
+MAX_QUOTA_INTERVAL = 86400
+DEFAULT_QUOTA_INTERVAL = 300
+DEFAULT_QUOTA_TIMEOUT = 15
+MAX_QUOTA_TIMEOUT = 120
 DISALLOWED_MCP_COMMANDS = frozenset({
     "sh", "bash", "zsh", "dash", "ksh", "csh", "fish", "curl", "wget", "env",
     "/bin/sh", "/bin/bash", "/usr/bin/env", "/bin/zsh", "/bin/dash",
+})
+DISALLOWED_PLUGIN_ENV_NAMES = frozenset({
+    "PATH", "HOME", "USER", "SHELL", "IFS", "ENV", "BASH_ENV",
+    "LD_PRELOAD", "LD_LIBRARY_PATH", "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH",
+    "PYTHONPATH", "PYTHONHOME", "PYTHONSTARTUP",
+    "SSL_CERT_FILE", "SSL_CERT_DIR",
+    "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
 })
 
 TOP_KEYS = frozenset({
@@ -87,7 +108,7 @@ TOP_KEYS = frozenset({
     "settings_check",
     "permissions",
 })
-KNOWN_CONTRIBUTES_KEYS = frozenset({"channel", "connector", "declarative", "mcp_servers"})
+KNOWN_CONTRIBUTES_KEYS = frozenset({"channel", "connector", "declarative", "mcp_servers", "acp_agent", "quota_source"})
 ENGINES_KEYS = frozenset({"covey", "plugin_protocol"})
 RUNTIME_KEYS = frozenset({
     "kind",
@@ -115,6 +136,36 @@ CONNECTOR_KEYS = frozenset({"id", "capabilities", "connection_provider", "read_t
 DECLARATIVE_KEYS = frozenset({"skills", "prompts"})
 SKILL_SPEC_KEYS = frozenset({"name", "path", "scopes", "description_bytes_max"})
 MCP_SERVER_KEYS = frozenset({"id", "transport", "command", "args", "scopes", "eager_hint", "timeout_seconds", "env_keys"})
+ACP_AGENT_KEYS = frozenset({
+    "id",
+    "display",
+    "entry",
+    "args",
+    "approve_args",
+    "model_args",
+    "models",
+    "models_command",
+    "env_from_config",
+    "auth_method",
+    "error_map",
+    "stderr_ignore",
+    "permission",
+    "quota_notice",
+    "drops_images",
+    "session_lost",
+    "question_requests",
+    "verified",
+})
+QUOTA_SOURCE_KEYS = frozenset({
+    "id",
+    "title",
+    "command",
+    "args",
+    "interval",
+    "timeout",
+    "pooled",
+    "env_from_config",
+})
 INDEX_MATCH_FIELDS = (
     "id",
     "version",
@@ -231,6 +282,40 @@ class PermissionsSpec:
 
 
 @dataclass(frozen=True)
+class AcpAgentSpec:
+    id: str
+    entry: str
+    display: str = ""
+    args: tuple[str, ...] = ()
+    approve_args: tuple[str, ...] = ()
+    model_args: tuple[str, ...] = ()
+    models: tuple[tuple[str, str], ...] = ()
+    models_command: tuple[str, ...] = ()
+    env_from_config: tuple[tuple[str, str], ...] = ()
+    auth_method: str = ""
+    error_map: tuple[tuple[str, str], ...] = ()
+    stderr_ignore: tuple[str, ...] = ()
+    permission: str = ""
+    quota_notice: tuple[str, ...] = ()
+    drops_images: bool = False
+    session_lost: tuple[str, ...] = ()
+    question_requests: tuple[str, ...] = ()
+    verified: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class QuotaSourceSpec:
+    id: str
+    command: str
+    title: str = ""
+    args: tuple[str, ...] = ()
+    interval: int = DEFAULT_QUOTA_INTERVAL
+    timeout: int = DEFAULT_QUOTA_TIMEOUT
+    pooled: bool = True
+    env_from_config: tuple[tuple[str, str], ...] = ()
+
+
+@dataclass(frozen=True)
 class Manifest:
     manifest_version: int
     id: str
@@ -253,6 +338,8 @@ class Manifest:
     permissions_digest: str
     warnings: tuple[str, ...]
     raw_json: str
+    acp_agent: AcpAgentSpec | None = None
+    quota_source: QuotaSourceSpec | None = None
 
     @property
     def is_declarative_only(self) -> bool:
@@ -508,6 +595,322 @@ def _parse_runtime(raw: Any, allow_core_hook: bool) -> RuntimeSpec | None:
     )
 
 
+def _check_scoped_command(raw: Any, field: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        raise ManifestError(field, "命令路径不能为空")
+    cmd = raw.strip()
+    if "\x00" in cmd or "\\" in cmd:
+        raise ManifestError(field, f"命令路径包含非法字符: {cmd!r}")
+    base_cmd = Path(cmd).name.lower() if not cmd.startswith("${") else cmd
+    if cmd in DISALLOWED_MCP_COMMANDS or base_cmd in DISALLOWED_MCP_COMMANDS:
+        raise ManifestError(field, f"禁止直接使用裸 shell 或下载器命令: {cmd!r}")
+    if cmd.startswith("${plugin_dir}/"):
+        rel = cmd[len("${plugin_dir}/"):]
+        _check_relative_path(rel, field)
+    elif cmd.startswith("${plugin_venv}/"):
+        rel = cmd[len("${plugin_venv}/"):]
+        _check_relative_path(rel, field)
+    else:
+        if _PLACEHOLDER_RE.search(cmd):
+            raise ManifestError(field, f"包含未受支持的占位符: {cmd!r}")
+        _check_relative_path(cmd, field)
+    leaf = Path(cmd.split("/", 1)[-1] if cmd.startswith("${") else cmd).name.lower()
+    if leaf in DISALLOWED_MCP_COMMANDS:
+        raise ManifestError(field, f"禁止直接使用裸 shell 或下载器命令: {cmd!r}")
+    return cmd
+
+
+def _check_command_args(raw: Any, field: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+        raise ManifestError(field, "必须是非空字符串列表")
+    out: list[str] = []
+    for idx, item in enumerate(raw):
+        item_field = f"{field}[{idx}]"
+        if "\x00" in item:
+            raise ManifestError(item_field, "参数禁止包含空字节")
+        if item.startswith("${plugin_dir}/"):
+            _check_relative_path(item[len("${plugin_dir}/"):], item_field)
+        elif item.startswith("${plugin_venv}/"):
+            _check_relative_path(item[len("${plugin_venv}/"):], item_field)
+        else:
+            for token in _PLACEHOLDER_RE.findall(item):
+                if token not in ("${plugin_dir}", "${plugin_venv}"):
+                    raise ManifestError(item_field, f"包含未受支持的占位符: {token!r}")
+            if ("${plugin_dir}" in item or "${plugin_venv}" in item) and (".." in Path(item).parts or "\\" in item):
+                raise ManifestError(item_field, f"参数中的插件路径禁止穿越: {item!r}")
+        out.append(item)
+    return tuple(out)
+
+
+def _parse_env_from_config(raw: Any, field: str) -> tuple[tuple[str, str], ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, dict):
+        raise ManifestError(field, "必须是环境变量名到配置键名的映射对象")
+    pairs: list[tuple[str, str]] = []
+    for env_key, cfg_key in raw.items():
+        if not isinstance(env_key, str) or not ENV_NAME_RE.fullmatch(env_key):
+            raise ManifestError(field, f"环境变量名不合法: {env_key!r}")
+        if env_key in DISALLOWED_PLUGIN_ENV_NAMES or env_key.startswith(("COVEY_", "LARK_BRIDGE_")):
+            raise ManifestError(field, f"禁止通过 env_from_config 覆盖受保护环境变量: {env_key!r}")
+        if not isinstance(cfg_key, str) or not CONFIG_KEY_RE.fullmatch(cfg_key):
+            raise ManifestError(field, f"配置键名不合法: {cfg_key!r}")
+        pairs.append((env_key, cfg_key))
+    return tuple(pairs)
+
+
+def _check_regex_list(raw: Any, field: str) -> tuple[str, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not all(isinstance(item, str) and item for item in raw):
+        raise ManifestError(field, "必须是非空正则表达式字符串列表")
+    for idx, expr in enumerate(raw):
+        try:
+            re.compile(expr)
+        except re.error:
+            raise ManifestError(f"{field}[{idx}]", f"不是合法正则表达式: {expr!r}") from None
+    return tuple(raw)
+
+
+def _parse_acp_agent(raw: Any) -> AcpAgentSpec:
+    path = "contributes.acp_agent"
+    obj = _check_keys(raw, ACP_AGENT_KEYS, path)
+    agent_id = obj.get("id")
+    if not isinstance(agent_id, str) or not ACP_AGENT_ID_RE.fullmatch(agent_id):
+        raise ManifestError(f"{path}.id", f"ACP Agent id 不合法（须为小写字母开头、数字与连字符）: {agent_id!r}")
+    display = obj.get("display", "")
+    if not isinstance(display, str) or len(display) > 60:
+        raise ManifestError(f"{path}.display", "display 必须是 60 字以内字符串")
+    entry = _check_scoped_command(obj.get("entry"), f"{path}.entry")
+    args = _check_command_args(obj.get("args", []), f"{path}.args")
+
+    approve_args = _check_command_args(obj.get("approve_args", []), f"{path}.approve_args")
+    model_args = _check_command_args(obj.get("model_args", []), f"{path}.model_args")
+
+    models_raw = obj.get("models", [])
+    if isinstance(models_raw, list) and all(isinstance(m, str) and m for m in models_raw):
+        models = tuple((m, m) for m in models_raw)
+    elif isinstance(models_raw, dict) and all(isinstance(k, str) and k and isinstance(v, str) for k, v in models_raw.items()):
+        models = tuple((k, v or k) for k, v in models_raw.items())
+    else:
+        raise ManifestError(f"{path}.models", "models 必须是模型 ID 列表或 id 到名称的映射对象")
+
+    models_cmd_raw = obj.get("models_command", [])
+    models_command: tuple[str, ...] = ()
+    if models_cmd_raw:
+        if not isinstance(models_cmd_raw, list) or not all(isinstance(item, str) and item for item in models_cmd_raw):
+            raise ManifestError(f"{path}.models_command", "models_command 必须是非空字符串列表")
+        cmd_head = _check_scoped_command(models_cmd_raw[0], f"{path}.models_command[0]")
+        cmd_tail = _check_command_args(models_cmd_raw[1:], f"{path}.models_command")
+        models_command = (cmd_head, *cmd_tail)
+    elif models_cmd_raw is not None and not isinstance(models_cmd_raw, list):
+        raise ManifestError(f"{path}.models_command", "models_command 必须是字符串列表")
+
+    env_from_config = _parse_env_from_config(obj.get("env_from_config"), f"{path}.env_from_config")
+    auth_method = obj.get("auth_method", "")
+    if not isinstance(auth_method, str):
+        raise ManifestError(f"{path}.auth_method", "auth_method 必须是字符串")
+    permission = obj.get("permission", "")
+    if not isinstance(permission, str) or permission not in ("", *ACP_PERMISSIONS):
+        raise ManifestError(f"{path}.permission", f"permission 只允许空串或 {'/'.join(ACP_PERMISSIONS)}")
+
+    error_map_raw = obj.get("error_map", {})
+    if not isinstance(error_map_raw, dict) or not all(
+        isinstance(k, str) and k and isinstance(v, str) and v for k, v in error_map_raw.items()
+    ):
+        raise ManifestError(f"{path}.error_map", "error_map 必须是非空字符串映射对象")
+    for expr in error_map_raw:
+        try:
+            re.compile(expr)
+        except re.error:
+            raise ManifestError(f"{path}.error_map", f"不是合法正则表达式: {expr!r}") from None
+    error_map = tuple(error_map_raw.items())
+
+    stderr_ignore = _check_regex_list(obj.get("stderr_ignore", []), f"{path}.stderr_ignore")
+    quota_notice = _check_regex_list(obj.get("quota_notice", []), f"{path}.quota_notice")
+    session_lost = _check_regex_list(obj.get("session_lost", []), f"{path}.session_lost")
+    question_requests = _check_regex_list(obj.get("question_requests", []), f"{path}.question_requests")
+
+    drops_images = obj.get("drops_images", False)
+    if not isinstance(drops_images, bool):
+        raise ManifestError(f"{path}.drops_images", "drops_images 必须是布尔值")
+
+    verified_raw = obj.get("verified", [])
+    if not isinstance(verified_raw, list) or not all(isinstance(v, str) and v in ACP_VERIFIABLE for v in verified_raw):
+        raise ManifestError(f"{path}.verified", f"verified 只允许 {list(ACP_VERIFIABLE)} 的子集")
+    verified = tuple(dict.fromkeys(verified_raw))
+
+    return AcpAgentSpec(
+        id=agent_id,
+        entry=entry,
+        display=display.strip(),
+        args=args,
+        approve_args=approve_args,
+        model_args=model_args,
+        models=models,
+        models_command=models_command,
+        env_from_config=env_from_config,
+        auth_method=auth_method,
+        error_map=error_map,
+        stderr_ignore=stderr_ignore,
+        permission=permission,
+        quota_notice=quota_notice,
+        drops_images=drops_images,
+        session_lost=session_lost,
+        question_requests=question_requests,
+        verified=verified,
+    )
+
+
+def _parse_quota_source(raw: Any) -> QuotaSourceSpec:
+    path = "contributes.quota_source"
+    obj = _check_keys(raw, QUOTA_SOURCE_KEYS, path)
+    source_id = obj.get("id")
+    if (
+        not isinstance(source_id, str)
+        or not QUOTA_SOURCE_ID_RE.fullmatch(source_id)
+        or source_id.startswith(("agy", "gateway"))
+    ):
+        raise ManifestError(f"{path}.id", f"quota_source.id 不合法（不能以 agy/gateway 开头）: {source_id!r}")
+    title = obj.get("title", "")
+    if not isinstance(title, str) or len(title) > 40:
+        raise ManifestError(f"{path}.title", "title 必须是 40 字以内字符串")
+    command = _check_scoped_command(obj.get("command"), f"{path}.command")
+    args = _check_command_args(obj.get("args", []), f"{path}.args")
+    interval = obj.get("interval", DEFAULT_QUOTA_INTERVAL)
+    if isinstance(interval, bool) or not isinstance(interval, int) or not (MIN_QUOTA_INTERVAL <= interval <= MAX_QUOTA_INTERVAL):
+        raise ManifestError(f"{path}.interval", f"interval 须为 {MIN_QUOTA_INTERVAL}..{MAX_QUOTA_INTERVAL} 的整数")
+    timeout = obj.get("timeout", DEFAULT_QUOTA_TIMEOUT)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not (1 <= timeout <= MAX_QUOTA_TIMEOUT):
+        raise ManifestError(f"{path}.timeout", f"timeout 须为 1..{MAX_QUOTA_TIMEOUT} 的整数")
+    pooled = obj.get("pooled", True)
+    if not isinstance(pooled, bool):
+        raise ManifestError(f"{path}.pooled", "pooled 必须是布尔值")
+    env_from_config = _parse_env_from_config(obj.get("env_from_config"), f"{path}.env_from_config")
+    return QuotaSourceSpec(
+        id=source_id,
+        command=command,
+        title=title.strip(),
+        args=args,
+        interval=interval,
+        timeout=timeout,
+        pooled=pooled,
+        env_from_config=env_from_config,
+    )
+
+
+def _expand_in_bounds(template: str, prefix: str, base_dir: Path, preserve_symlink: bool) -> Path:
+    rel = template[len(prefix):]
+    if not rel or "\x00" in rel or "\\" in rel or rel.startswith("/"):
+        raise ValueError(f"非法路径模板: {template!r}")
+    if any(part == ".." for part in Path(rel).parts):
+        raise ValueError(f"禁止路径穿越: {template!r}")
+    joined = Path(os.path.normpath(str(base_dir / rel)))
+    base_norm = Path(os.path.normpath(str(base_dir)))
+    if not joined.is_relative_to(base_norm):
+        raise ValueError(f"路径越出插件目录: {template!r}")
+    if preserve_symlink:
+        return joined
+    resolved = joined.resolve()
+    if not resolved.is_relative_to(base_dir.resolve()):
+        raise ValueError(f"符号链接越出插件目录: {template!r}")
+    return resolved
+
+
+def resolve_plugin_command(
+    raw_command: str,
+    raw_args: tuple[str, ...] | list[str],
+    version_dir: Path,
+    venv_dir: Path | None = None,
+) -> tuple[str, ...]:
+    """Resolve a plugin-scoped command and args strictly inside ``version_dir`` or ``venv_dir``."""
+    cmd = _check_scoped_command(raw_command, "command")
+    if cmd.startswith("${plugin_venv}/"):
+        if venv_dir is None:
+            raise ValueError("插件未准备独立 venv，无法展开 ${plugin_venv}")
+        cmd_path = _expand_in_bounds(cmd, "${plugin_venv}/", venv_dir, preserve_symlink=True)
+    elif cmd.startswith("${plugin_dir}/"):
+        cmd_path = _expand_in_bounds(cmd, "${plugin_dir}/", version_dir, preserve_symlink=False)
+    else:
+        cmd_path = _expand_in_bounds(f"${{plugin_dir}}/{cmd}", "${plugin_dir}/", version_dir, preserve_symlink=False)
+
+    if cmd_path.name.lower() in DISALLOWED_MCP_COMMANDS:
+        raise ValueError(f"禁止直接使用裸 shell 或下载器命令: {raw_command!r}")
+    if not cmd_path.is_file():
+        raise ValueError(f"插件入口文件不存在: {cmd_path.name}")
+
+    expanded_args: list[str] = []
+    for raw in raw_args:
+        if not isinstance(raw, str) or "\x00" in raw:
+            raise ValueError("命令参数非法")
+        if raw.startswith("${plugin_venv}/"):
+            if venv_dir is None:
+                raise ValueError("插件未准备独立 venv，无法展开参数中的 ${plugin_venv}")
+            value = str(_expand_in_bounds(raw, "${plugin_venv}/", venv_dir, preserve_symlink=True))
+        elif raw.startswith("${plugin_dir}/"):
+            value = str(_expand_in_bounds(raw, "${plugin_dir}/", version_dir, preserve_symlink=False))
+        else:
+            if "${plugin_venv}" in raw and venv_dir is None:
+                raise ValueError("插件未准备独立 venv，无法展开参数中的 ${plugin_venv}")
+            if ("${plugin_dir}" in raw or "${plugin_venv}" in raw) and (".." in Path(raw).parts or "\\" in raw):
+                raise ValueError(f"命令参数中的插件路径禁止穿越: {raw!r}")
+            value = raw.replace("${plugin_dir}", str(version_dir.resolve()))
+            if venv_dir is not None:
+                value = value.replace("${plugin_venv}", str(venv_dir))
+        if _PLACEHOLDER_RE.search(value):
+            raise ValueError(f"命令参数包含未受支持的占位符: {raw!r}")
+        expanded_args.append(value)
+
+    if cmd_path.suffix.lower() == ".py":
+        venv_python = (venv_dir / "bin" / "python") if venv_dir is not None else None
+        interpreter = str(venv_python) if (venv_python is not None and venv_python.is_file()) else sys.executable
+        return (interpreter, str(cmd_path), *expanded_args)
+    return (str(cmd_path), *expanded_args)
+
+
+def resolve_plugin_env(
+    env_from_config: tuple[tuple[str, str], ...],
+    config: dict[str, Any] | None,
+    schema: dict[str, Any] | None = None,
+) -> tuple[tuple[str, str], ...]:
+    """Map non-secret plugin config values (merged with schema defaults) into safe subprocess env pairs."""
+    if not env_from_config:
+        return ()
+    merged: dict[str, Any] = {}
+    if isinstance(schema, dict):
+        merged.update(plugin_schema.extract_defaults(schema))
+    if isinstance(config, dict):
+        merged.update(config)
+
+    pairs: list[tuple[str, str]] = []
+    for env_key, cfg_key in env_from_config:
+        if not ENV_NAME_RE.fullmatch(env_key) or env_key in DISALLOWED_PLUGIN_ENV_NAMES or env_key.startswith(("COVEY_", "LARK_BRIDGE_")):
+            continue
+        cursor: Any = merged
+        found = True
+        for segment in cfg_key.split("."):
+            if isinstance(cursor, dict) and segment in cursor:
+                cursor = cursor[segment]
+            else:
+                found = False
+                break
+        if not found or cursor is None:
+            continue
+        if isinstance(cursor, bool):
+            text = "1" if cursor else "0"
+        elif isinstance(cursor, (int, float)):
+            text = str(cursor)
+        elif isinstance(cursor, str):
+            text = cursor.strip()
+        else:
+            continue
+        if text:
+            pairs.append((env_key, text))
+    return tuple(pairs)
+
+
 def _validate_mcp_server(entry: Any, idx: int) -> None:
     path = f"contributes.mcp_servers[{idx}]"
     obj = _check_keys(entry, MCP_SERVER_KEYS, path)
@@ -541,10 +944,16 @@ def _validate_mcp_server(entry: Any, idx: int) -> None:
         raise ManifestError(f"{path}.env_keys", "env_keys 必须是字符串列表")
 
 
-def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str]) -> tuple[str, ...]:
+def _parse_contributes(
+    raw: Any,
+    runtime: RuntimeSpec | None,
+    warnings: list[str],
+) -> tuple[tuple[str, ...], AcpAgentSpec | None, QuotaSourceSpec | None]:
     if not isinstance(raw, dict):
         raise ManifestError("contributes", "contributes 必须是 JSON 对象")
     slots: list[str] = []
+    acp_agent: AcpAgentSpec | None = None
+    quota_source: QuotaSourceSpec | None = None
     for key in raw:
         if key not in KNOWN_CONTRIBUTES_KEYS:
             warnings.append(f"忽略未知扩展点 contributes.{key}（可能需要更新 Covey 版本）")
@@ -608,14 +1017,22 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
         for idx, entry in enumerate(servers):
             _validate_mcp_server(entry, idx)
 
+    if "acp_agent" in raw and raw["acp_agent"] is not None:
+        acp_agent = _parse_acp_agent(raw["acp_agent"])
+        slots.append("acp_agent")
+
+    if "quota_source" in raw and raw["quota_source"] is not None:
+        quota_source = _parse_quota_source(raw["quota_source"])
+        slots.append("quota_source")
+
     if runtime is not None and runtime.kind == "core_hook" and "core_hook" not in slots:
         slots.append("core_hook")
     if not slots:
         if runtime is None:
             slots.append("declarative")
         else:
-            raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative）")
-    return tuple(slots)
+            raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source）")
+    return tuple(slots), acp_agent, quota_source
 
 
 def _parse_auth(raw: Any) -> AuthSpec | None:
@@ -766,7 +1183,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     if isinstance(protocol, bool) or not isinstance(protocol, int):
         raise ManifestError("engines.plugin_protocol", "engines.plugin_protocol 必须是整数")
 
-    slots = _parse_contributes(obj.get("contributes"), runtime, warnings)
+    slots, acp_agent, quota_source = _parse_contributes(obj.get("contributes"), runtime, warnings)
     auth = _parse_auth(obj.get("auth"))
     secrets = _parse_secrets(obj.get("secrets"))
     secret_keys = tuple(item.key for item in secrets)
@@ -802,6 +1219,8 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         permissions_digest=digest,
         warnings=tuple(warnings),
         raw_json=raw_json,
+        acp_agent=acp_agent,
+        quota_source=quota_source,
     )
 
 

@@ -728,6 +728,136 @@ def browse_catalog(paths: plugin_store.PluginPaths, include_official: bool = Tru
     }
 
 
+def _mcp_server_fingerprints(manifest: plugin_manifest.Manifest) -> dict[str, dict[str, Any]]:
+    servers = manifest.contributes().get("mcp_servers")
+    if not isinstance(servers, list):
+        return {}
+    out: dict[str, dict[str, Any]] = {}
+    for row in servers:
+        if not isinstance(row, dict):
+            continue
+        sid = str(row.get("id", "")).strip()
+        if not sid:
+            continue
+        out[sid] = {
+            "transport": str(row.get("transport", "stdio")),
+            "command": str(row.get("command", "")),
+            "args": list(row.get("args") or ()),
+            "env_keys": list(row.get("env_keys") or ()),
+        }
+    return out
+
+
+def _acp_agent_fingerprint(manifest: plugin_manifest.Manifest) -> dict[str, Any] | None:
+    spec = manifest.acp_agent
+    if spec is None:
+        return None
+    return {
+        "id": spec.id,
+        "entry": spec.entry,
+        "args": list(spec.args),
+        "approve_args": list(spec.approve_args),
+        "model_args": list(spec.model_args),
+        "models_command": list(spec.models_command),
+        "env_from_config": [list(pair) for pair in spec.env_from_config],
+        "permission": spec.permission,
+        "verified": list(spec.verified),
+    }
+
+
+def _quota_source_fingerprint(manifest: plugin_manifest.Manifest) -> dict[str, Any] | None:
+    spec = manifest.quota_source
+    if spec is None:
+        return None
+    return {
+        "id": spec.id,
+        "command": spec.command,
+        "args": list(spec.args),
+        "env_from_config": [list(pair) for pair in spec.env_from_config],
+    }
+
+
+def diff_manifest_commands(
+    old_manifest: plugin_manifest.Manifest | None,
+    new_manifest: plugin_manifest.Manifest,
+) -> dict[str, Any]:
+    """Detect command or launch-argument changes across ``runtime.entry``, ``mcp_servers``, ``acp_agent`` and
+    ``quota_source`` during an upgrade so callers force explicit risk review."""
+    if old_manifest is None:
+        return {
+            "changed": False,
+            "runtime_entry_changed": False,
+            "mcp_servers_changed": False,
+            "acp_agent_changed": False,
+            "quota_source_changed": False,
+            "changes": [],
+            "summary": [],
+        }
+
+    changes: list[dict[str, Any]] = []
+    old_rt = {"kind": old_manifest.runtime.kind, "entry": list(old_manifest.runtime.entry)} if old_manifest.runtime else None
+    new_rt = {"kind": new_manifest.runtime.kind, "entry": list(new_manifest.runtime.entry)} if new_manifest.runtime else None
+    runtime_changed = old_rt != new_rt
+    if runtime_changed:
+        changes.append({
+            "scope": "runtime.entry",
+            "before": old_rt,
+            "after": new_rt,
+            "summary": "插件运行入口命令（runtime.entry）发生变更，请复核启动参数",
+        })
+
+    old_mcps = _mcp_server_fingerprints(old_manifest)
+    new_mcps = _mcp_server_fingerprints(new_manifest)
+    mcp_changed = old_mcps != new_mcps
+    if mcp_changed:
+        for sid in sorted(set(old_mcps) | set(new_mcps)):
+            before_srv = old_mcps.get(sid)
+            after_srv = new_mcps.get(sid)
+            if before_srv != after_srv:
+                action = "新增" if before_srv is None else ("移除" if after_srv is None else "变更")
+                changes.append({
+                    "scope": "mcp_servers",
+                    "id": sid,
+                    "before": before_srv,
+                    "after": after_srv,
+                    "summary": f"MCP 工具命令（mcp_servers.{sid}）发生{action}，请复核执行参数",
+                })
+
+    old_acp = _acp_agent_fingerprint(old_manifest)
+    new_acp = _acp_agent_fingerprint(new_manifest)
+    acp_changed = old_acp != new_acp
+    if acp_changed:
+        action = "新增" if old_acp is None else ("移除" if new_acp is None else "变更")
+        changes.append({
+            "scope": "acp_agent",
+            "before": old_acp,
+            "after": new_acp,
+            "summary": f"ACP Agent 启动命令或参数（acp_agent）发生{action}，请复核执行入口与权限",
+        })
+
+    old_qs = _quota_source_fingerprint(old_manifest)
+    new_qs = _quota_source_fingerprint(new_manifest)
+    qs_changed = old_qs != new_qs
+    if qs_changed:
+        action = "新增" if old_qs is None else ("移除" if new_qs is None else "变更")
+        changes.append({
+            "scope": "quota_source",
+            "before": old_qs,
+            "after": new_qs,
+            "summary": f"额度探针命令（quota_source）发生{action}，请复核执行参数",
+        })
+
+    return {
+        "changed": bool(changes),
+        "runtime_entry_changed": runtime_changed,
+        "mcp_servers_changed": mcp_changed,
+        "acp_agent_changed": acp_changed,
+        "quota_source_changed": qs_changed,
+        "changes": changes,
+        "summary": [item["summary"] for item in changes],
+    }
+
+
 def check_available_updates(paths: plugin_store.PluginPaths, include_official: bool = True) -> dict[str, dict[str, Any]]:
     """Compute available upgrades for installed plugins, strictly locked to each plugin's ``origin_market_id``."""
     indexes = {str(idx.get("market_id", "")): idx for idx in load_cached_indexes(paths, include_official=include_official)}
@@ -739,6 +869,13 @@ def check_available_updates(paths: plugin_store.PluginPaths, include_official: b
         if not origin_mid or not cur_ver or origin_mid not in indexes:
             continue
         skipped = set(record.get("skipped_versions") or ())
+        old_manifest: plugin_manifest.Manifest | None = None
+        old_dir = paths.plugin_version_dir(pid, cur_ver)
+        if (old_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
+            try:
+                old_manifest = plugin_manifest.load_manifest(old_dir)
+            except plugin_manifest.ManifestError:
+                old_manifest = None
         for entry in indexes[origin_mid].get("plugins", []):
             if entry.get("id") != pid:
                 continue
@@ -754,7 +891,15 @@ def check_available_updates(paths: plugin_store.PluginPaths, include_official: b
                 continue
             old_digest = str(record.get("permissions_digest", ""))
             new_digest = plugin_manifest.permissions_digest(cand_manifest.get("permissions") or {})
-            state = "needs_permission" if (old_digest and new_digest != old_digest) else "available"
+            cmd_changed = False
+            if old_manifest is not None:
+                try:
+                    parsed_cand = plugin_manifest.parse_manifest_dict(cand_manifest, allow_core_hook=False)
+                    cmd_changed = bool(diff_manifest_commands(old_manifest, parsed_cand)["changed"])
+                except plugin_manifest.ManifestError:
+                    cmd_changed = False
+            needs_review = bool((old_digest and new_digest != old_digest) or cmd_changed)
+            state = "needs_permission" if needs_review else "available"
             updates[pid] = {"version": cand_ver, "market_id": origin_mid, "upgrade_state": state}
             break
     return updates
@@ -1057,14 +1202,17 @@ def preview_install(
             if locked_origin and locked_origin != origin_market_id:
                 raise MarketError(f"插件 {pkg_manifest.id} 已锁定市场源 {locked_origin}，拒绝跨源升级")
 
+        old_manifest: plugin_manifest.Manifest | None = None
         old_perms: dict[str, Any] | None = None
         config_conflicts: list[str] = []
         if is_upgrade and previous_version:
             old_dir = paths.plugin_version_dir(pkg_manifest.id, previous_version)
             if (old_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
                 try:
-                    old_perms = plugin_manifest.load_manifest(old_dir).permissions.to_dict()
+                    old_manifest = plugin_manifest.load_manifest(old_dir)
+                    old_perms = old_manifest.permissions.to_dict()
                 except plugin_manifest.ManifestError:
+                    old_manifest = None
                     old_perms = None
             old_cfg = plugin_store.read_config(paths, pkg_manifest.id)
             config_conflicts = plugin_schema.check_saved(old_cfg, pkg_manifest.configuration())
@@ -1072,9 +1220,24 @@ def preview_install(
                 raise MarketError("现有配置与新版 Schema 不兼容，已阻止升级：" + "；".join(config_conflicts))
 
         perm_diff = plugin_manifest.diff_permissions(old_perms, pkg_manifest.permissions.to_dict())
+        cmd_diff = diff_manifest_commands(old_manifest, pkg_manifest)
+        perm_diff["commands_changed"] = cmd_diff["changed"]
+        perm_diff["command_changes"] = cmd_diff["changes"]
+        perm_diff["command_summary"] = cmd_diff["summary"]
+        plan_warnings = list(pkg_manifest.warnings)
+        if cmd_diff["changed"]:
+            perm_diff["expanded"] = True
+            existing_summary = set(perm_diff.get("added_summary") or ())
+            for line in cmd_diff["summary"]:
+                if line not in existing_summary:
+                    perm_diff["added_summary"].append(line)
+                    existing_summary.add(line)
+            plan_warnings.append("新版变更了插件执行命令或启动参数，请复核差异后再确认升级")
+
         requires_risk_ack = bool(
             (not pkg_manifest.official_protocol)
             or perm_diff["expanded"]
+            or cmd_diff["changed"]
             or trust_tier in ("custom", "local")
         )
         now_ts = time.time()
@@ -1112,12 +1275,13 @@ def preview_install(
             "permissions": pkg_manifest.permissions.to_dict(),
             "permissions_digest": pkg_manifest.permissions_digest,
             "permissions_diff": perm_diff,
+            "command_diff": cmd_diff,
             "config_conflicts": config_conflicts,
             "requires_restart": False,
             "requires_login_after_install": bool(pkg_manifest.auth and pkg_manifest.auth.requires_login_after_install),
             "runtime_kind": pkg_manifest.runtime.kind if pkg_manifest.runtime is not None else "declarative",
             "activation": pkg_manifest.runtime.activation if pkg_manifest.runtime is not None else "declarative",
-            "warnings": list(pkg_manifest.warnings),
+            "warnings": plan_warnings,
             "created_at": utc_now_iso(),
             "expires_at": expires_at,
             "expires_at_ts": expires_ts,
@@ -1257,7 +1421,7 @@ def commit_install(
         shutil.rmtree(stage_root, ignore_errors=True)
         raise MarketError("安装预览已超过 10 分钟有效期，请重新预览")
     if plan.get("requires_risk_ack") and not risk_acknowledged:
-        raise MarketError("该操作涉及非官方协议、第三方来源或权限扩张，必须显式确认风险后才能继续")
+        raise MarketError("该操作涉及非官方协议、第三方来源、权限扩张或执行命令变更，必须显式确认风险后才能继续")
 
     pkg_dir = stage_root / "package"
     manifest = plugin_manifest.load_manifest(pkg_dir, allow_core_hook=False)

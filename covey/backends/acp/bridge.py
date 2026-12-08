@@ -90,49 +90,159 @@ def session_of(agent, pointer):
 # --- models -------------------------------------------------------------------------------------------------------
 
 
-def models_of(result):
-    """(id -> name, current id) of what ``session/new`` or ``session/load`` said of the models: the ``models`` state, else
-    the config option of category ``model``."""
-    state = result.get("models")
-    if isinstance(state, dict) and isinstance(state.get("availableModels"), list):
-        found = {row["modelId"]: str(row.get("name") or row["modelId"]) for row in state["availableModels"]
-                 if isinstance(row, dict) and isinstance(row.get("modelId"), str) and row["modelId"]}
-        return found, str(state.get("currentModelId") or "")
+def _normalize_reasoning_levels(raw) -> list[dict]:
+    """Normalize reasoning levels from strings or ``{"effort": ...}`` objects into catalog rows."""
+    levels: list[str] = []
+    if not isinstance(raw, (list, tuple)):
+        return []
+    for item in raw:
+        effort = item.get("effort") if isinstance(item, dict) else item
+        if isinstance(effort, str):
+            cleaned = effort.strip()
+            if cleaned and cleaned not in levels:
+                levels.append(cleaned)
+    return [{"effort": level} for level in levels]
+
+
+def _model_entry(display_name: str, levels=(), default_level: str = "") -> dict:
+    """Build a normalized per-model metadata entry with optional reasoning levels."""
+    normalized = _normalize_reasoning_levels(levels)
+    allowed = {row["effort"] for row in normalized}
+    cleaned_default = str(default_level).strip() if isinstance(default_level, str) else ""
+    return {
+        "display_name": display_name,
+        "supported_reasoning_levels": normalized,
+        "default_reasoning_level": cleaned_default if cleaned_default in allowed else "",
+    }
+
+
+def _select_option_values(option: dict) -> list[tuple[str, str]]:
+    """Flatten a configOption's ``options`` (including option groups) into ``(value, name)`` pairs."""
+    raw_options = option.get("options")
+    if not isinstance(raw_options, list):
+        return []
+    pairs: list[tuple[str, str]] = []
+    for row in raw_options:
+        rows = row.get("options") if isinstance(row, dict) and isinstance(row.get("options"), list) else [row]
+        for each in rows:
+            if isinstance(each, dict) and isinstance(each.get("value"), str) and each["value"]:
+                label = each["name"] if isinstance(each.get("name"), str) and each["name"] else each["value"]
+                pairs.append((each["value"], label))
+    return pairs
+
+
+def thought_level_of(result) -> tuple[str, list[str], str]:
+    """``(config_id, levels, current_value)`` for the ``thought_level`` configOption in a session answer."""
+    if not isinstance(result, dict):
+        return "", [], ""
     for option in result.get("configOptions") or ():
+        if not isinstance(option, dict) or option.get("category") != "thought_level":
+            continue
+        opt_id = option["id"] if isinstance(option.get("id"), str) and option["id"] else "thought_level"
+        levels: list[str] = []
+        for value, _label in _select_option_values(option):
+            if value not in levels:
+                levels.append(value)
+        raw_cur = option.get("currentValue")
+        current = raw_cur.strip() if isinstance(raw_cur, str) else ""
+        if current and not levels:
+            levels.append(current)
+        return opt_id, levels, current
+    return "", [], ""
+
+
+def models_of(result):
+    """(id -> model metadata dict, current id) of what ``session/new`` or ``session/load`` said of the models and
+    optional ``thought_level`` config option: the ``models`` state, else the config option of category ``model``."""
+    _opt_id, thought_levels, thought_default = thought_level_of(result)
+    state = result.get("models") if isinstance(result, dict) else None
+    if isinstance(state, dict) and isinstance(state.get("availableModels"), list):
+        found = {}
+        for row in state["availableModels"]:
+            if isinstance(row, dict) and isinstance(row.get("modelId"), str) and row["modelId"]:
+                name = row["name"] if isinstance(row.get("name"), str) and row["name"] else row["modelId"]
+                row_levels = row.get("supported_reasoning_levels") if "supported_reasoning_levels" in row else thought_levels
+                row_default = row.get("default_reasoning_level") if "default_reasoning_level" in row else thought_default
+                found[row["modelId"]] = _model_entry(name, row_levels, row_default)
+        return found, str(state.get("currentModelId") or "")
+    for option in (result.get("configOptions") if isinstance(result, dict) else None) or ():
         if isinstance(option, dict) and option.get("category") == "model" and isinstance(option.get("options"), list):
-            found = {}
-            for row in option["options"]:
-                rows = row.get("options") if isinstance(row, dict) and isinstance(row.get("options"), list) else [row]  # A group.
-                for each in rows:
-                    if isinstance(each, dict) and isinstance(each.get("value"), str) and each["value"]:
-                        found[each["value"]] = str(each.get("name") or each["value"])
+            found = {
+                value: _model_entry(label, thought_levels, thought_default)
+                for value, label in _select_option_values(option)
+            }
             return found, str(option.get("currentValue") or "")
     return {}, ""
 
 
 def model_option(result):
     """The id of the model config option of a session, '' when it has none."""
-    for option in result.get("configOptions") or ():
+    for option in (result.get("configOptions") if isinstance(result, dict) else None) or ():
         if isinstance(option, dict) and option.get("category") == "model" and isinstance(option.get("id"), str):
             return option["id"]
     return ""
 
 
+def _parse_model_object(row: dict, fallback_id: str = "") -> tuple[str, dict] | None:
+    model_id = fallback_id
+    if not model_id:
+        for key in ("id", "modelId"):
+            raw_id = row.get(key)
+            if isinstance(raw_id, str) and raw_id.strip():
+                model_id = raw_id.strip()
+                break
+    if not model_id:
+        return None
+    display = model_id
+    for key in ("display_name", "name"):
+        raw_name = row.get(key)
+        if isinstance(raw_name, str) and raw_name.strip():
+            display = raw_name.strip()
+            break
+    levels = row.get("supported_reasoning_levels")
+    default_level = row.get("default_reasoning_level")
+    return model_id, _model_entry(display, levels, default_level if isinstance(default_level, str) else "")
+
+
 def listed(text):
-    """id -> name of a models command's output: a JSON list or object, else one id a line (the words after the id are its name)."""
+    """id -> model metadata dict of a models command's output: JSON list/object (plain or structured with
+    ``supported_reasoning_levels`` / ``default_reasoning_level``), else one id a line."""
     try:
         value = json.loads(text)
     except ValueError:
         value = None
+    if isinstance(value, dict) and isinstance(value.get("models"), list):
+        value = value["models"]
     if isinstance(value, list):
-        return {each: each for each in value if isinstance(each, str) and each}
+        found = {}
+        for each in value:
+            if isinstance(each, str) and each.strip():
+                mid = each.strip()
+                found[mid] = _model_entry(mid)
+            elif isinstance(each, dict):
+                parsed = _parse_model_object(each)
+                if parsed is not None:
+                    found[parsed[0]] = parsed[1]
+        return found
     if isinstance(value, dict):
-        return {k: str(v or k) for k, v in value.items() if isinstance(k, str) and k}
+        found = {}
+        for k, v in value.items():
+            if not isinstance(k, str) or not k.strip():
+                continue
+            mid = k.strip()
+            if isinstance(v, dict):
+                parsed = _parse_model_object(v, fallback_id=mid)
+                if parsed is not None:
+                    found[parsed[0]] = parsed[1]
+            else:
+                found[mid] = _model_entry(str(v) if v else mid)
+        return found
     found = {}
     for line in text.splitlines():
         parts = line.strip().split(None, 1)
         if parts and not parts[0].startswith(("#", "-")):
-            found[parts[0]] = parts[1].strip(" -") if len(parts) > 1 else parts[0]
+            display = parts[1].strip(" -") if len(parts) > 1 else parts[0]
+            found[parts[0]] = _model_entry(display)
     return found
 
 
@@ -144,21 +254,40 @@ def catalog_path(ctx, agent):
     return ctx.state_dir / "acp-models" / f"{agent.name}.json"
 
 
+def _normalize_catalog_map(raw_models) -> dict[str, dict]:
+    """Normalize either ``{id: name}`` or ``{id: {display_name, ...}}`` into uniform metadata entries."""
+    out: dict[str, dict] = {}
+    if not isinstance(raw_models, dict):
+        return out
+    for model_id, item in raw_models.items():
+        if not isinstance(model_id, str) or not model_id:
+            continue
+        if isinstance(item, dict):
+            parsed = _parse_model_object(item, fallback_id=model_id)
+            if parsed is not None:
+                out[parsed[0]] = parsed[1]
+        else:
+            out[model_id] = _model_entry(str(item) if item else model_id)
+    return out
+
+
 def read_catalog(ctx, agent):
-    """The models a probe of ``agent`` saved: (id -> name, saved at); ({}, 0) for none."""
+    """The models a probe of ``agent`` saved: (id -> metadata dict, saved at); ({}, 0) for none."""
     try:
         saved = read_json(catalog_path(ctx, agent))
-        models = {k: str(v) for k, v in saved["models"].items() if isinstance(k, str) and k}
-        return models, float(saved["updated_at"])
+        details = saved.get("details")
+        raw = details if isinstance(details, dict) else saved["models"]
+        return _normalize_catalog_map(raw), float(saved["updated_at"])
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}, 0.0
 
 
 def probe(agent, ctx):
-    """The models of ``agent`` (id -> name): its ``models``, else its ``models_command``'s output, else what a session of its
-    own process says (``session/new`` in a directory of the state's). Raises ValueError when there are none."""
+    """The models of ``agent`` (id -> metadata dict): its ``models``, else its ``models_command``'s output, else what
+    a session of its own process says (``session/new`` including ``thought_level`` configOptions). Raises ValueError
+    when there are none."""
     if agent.models:
-        return dict(agent.models)
+        return _normalize_catalog_map(dict(agent.models))
     env = agent_env(agent, ctx)
     if agent.models_command:
         try:
@@ -319,25 +448,49 @@ class Session:
     rules = ""
     rules_in_prompt = False
 
-    def choose_model(self, result, model):
-        """Have the session on ``model`` (the agent's own id) when it is not: ``session/set_model``, else the model config
-        option; a model the session does not offer raises ValueError. Whether the agent was asked."""
+    def choose_model(self, result, model, effort=""):
+        """Have the session on ``model`` (the agent's own id) and optional ``effort`` (``thought_level`` config option):
+        ``session/set_model`` or the model config option, then ``session/set_config_option`` for ``thought_level`` when
+        needed. Raises ValueError when the session rejects either. Returns whether the agent was asked."""
         available, current = models_of(result)
-        if not model or model == current or not available:
-            return False
-        if model not in available:
-            raise ValueError(f"{self.agent.title} 的会话里没有模型 {model}")
-        option = model_option(result)
-        try:
-            if option:
-                self.call("session/set_config_option", {"sessionId": self.session_id, "configId": option, "value": model})
-            else:
-                self.call("session/set_model", {"sessionId": self.session_id, "modelId": model})
-        except client.AcpError as exc:
-            if exc.code is None:
-                raise
-            raise ValueError(f"{self.agent.title} 不接受换到模型 {model}：{said_of(exc)}") from None
-        return True
+        changed = False
+        latest = result
+        if model and available and model != current:
+            if model not in available:
+                raise ValueError(f"{self.agent.title} 的会话里没有模型 {model}")
+            option = model_option(result)
+            try:
+                if option:
+                    updated = self.call("session/set_config_option",
+                                        {"sessionId": self.session_id, "configId": option, "value": model})
+                else:
+                    updated = self.call("session/set_model", {"sessionId": self.session_id, "modelId": model})
+                if isinstance(updated, dict) and isinstance(updated.get("configOptions"), list):
+                    latest = updated
+            except client.AcpError as exc:
+                if exc.code is None:
+                    raise
+                raise ValueError(f"{self.agent.title} 不接受换到模型 {model}：{said_of(exc)}") from None
+            changed = True
+
+        cleaned_effort = str(effort or "").strip()
+        if cleaned_effort:
+            opt_id, levels, current_level = thought_level_of(latest)
+            if not opt_id and latest is not result:
+                opt_id, levels, current_level = thought_level_of(result)
+            if opt_id and levels and cleaned_effort not in levels:
+                raise ValueError(f"{self.agent.title} 的会话不支持思考强度 {cleaned_effort}")
+            if not opt_id or cleaned_effort != current_level:
+                target_id = opt_id or "thought_level"
+                try:
+                    self.call("session/set_config_option",
+                              {"sessionId": self.session_id, "configId": target_id, "value": cleaned_effort})
+                except client.AcpError as exc:
+                    if exc.code is None:
+                        raise
+                    raise ValueError(f"{self.agent.title} 不接受思考强度 {cleaned_effort}：{said_of(exc)}") from None
+                changed = True
+        return changed
 
 
 def mcp_servers(ctx, offer):
@@ -420,13 +573,15 @@ class AcpBackend(BackendRuntime):
         found, why = {}, ""
         for agent in self.agents().values():
             if agent.models:
-                models = dict(agent.models)
+                models = _normalize_catalog_map(dict(agent.models))
             else:
                 models, saved = read_catalog(ctx, agent)
                 if not (models and time.time() - saved < CATALOG_FRESH):  # A failed probe leaves the older answer in use.
                     try:
                         models = probe(agent, ctx)
-                        write_json(catalog_path(ctx, agent), {"updated_at": time.time(), "models": models}, ensure_ascii=False)
+                        plain = {mid: row["display_name"] for mid, row in models.items()}
+                        write_json(catalog_path(ctx, agent),
+                                   {"updated_at": time.time(), "models": plain, "details": models}, ensure_ascii=False)
                     except (ValueError, OSError) as exc:
                         why = why or str(exc)
             found.update(catalog_rows(agent, models))
@@ -438,12 +593,28 @@ class AcpBackend(BackendRuntime):
         agent, _ = acp_agents.for_model(model)
         if model and agent is None:
             raise ValueError(f"ACP 里没有 {model} 这个 agent 的模型，请选已配置的")
+        catalog = self.model_catalog(ctx)
         if not model:
-            catalog = self.model_catalog(ctx)
             if not catalog:
                 raise ValueError("ACP 的模型目录还没有读到，稍后再试")
             model = next(iter(catalog))
-        return model, ""
+            agent, _ = acp_agents.for_model(model)
+        row = catalog.get(model)
+        supported = [
+            item["effort"]
+            for item in (row.get("supported_reasoning_levels") if isinstance(row, dict) else ()) or ()
+            if isinstance(item, dict) and isinstance(item.get("effort"), str) and item["effort"]
+        ]
+        default_level = str(row.get("default_reasoning_level") or "").strip() if isinstance(row, dict) else ""
+        cleaned_effort = str(effort or "").strip()
+        if not supported:
+            return model, ""
+        if not cleaned_effort:
+            return model, default_level if default_level in supported else ""
+        if cleaned_effort not in supported:
+            label = agent.title if agent is not None else "ACP"
+            raise ValueError(f"{label} 的模型 {model} 不支持思考强度 {cleaned_effort}（可选：{' / '.join(supported)}）")
+        return model, cleaned_effort
 
     def prompt_runtime_note(self, ctx):
         if auto(ctx):
@@ -487,11 +658,17 @@ def live_questions() -> bool:
 def catalog_rows(agent, models):
     """The menu's rows of ``agent``'s models; two with the same name are told apart by the parameters in their ids
     (Cursor's ``grok-4.7[fast=true]``)."""
-    names = list(models.values())
+    normalized = _normalize_catalog_map(models)
+    names = [entry["display_name"] for entry in normalized.values()]
     rows = {}
-    for model, name in models.items():
+    for model, entry in normalized.items():
+        name = entry["display_name"]
         shown = f"{name} {model[model.index('['):]}" if names.count(name) > 1 and "[" in model else name
-        rows[agent.prefix + model] = {"display_name": shown, "supported_reasoning_levels": [], "default_reasoning_level": ""}
+        rows[agent.prefix + model] = {
+            "display_name": shown,
+            "supported_reasoning_levels": [dict(level) for level in entry["supported_reasoning_levels"]],
+            "default_reasoning_level": entry["default_reasoning_level"],
+        }
     return rows
 
 
@@ -630,8 +807,8 @@ def run_turn(request, agent, model):
                 pass
         if session.note:
             request.emit("progress_note", {"id": "acp-session", "text": session.note, "received_at": time.time()}, None)
-        session.choose_model(opened, model)
-        result = prompt(request, turn, session)
+        session.choose_model(opened, model, effort=ctx.effort)
+        result = prompt(request, turn, session, model=model, effort=ctx.effort)
         sid = session_ref(agent, session.session_id)  # A session lost at the prompt went on in a new one.
         stop, usage = result.get("stopReason"), result.get("usage")
         text = turn.adapter.final()
@@ -725,7 +902,7 @@ def opened_on(request, turn, session, pointer):
     return opened
 
 
-def prompt(request, turn, session):
+def prompt(request, turn, session, model="", effort=""):
     """``session/prompt`` of the turn's words (the rules ahead of them when they could not go at the system level) and its
     images; a prompt the agent refuses before any of it ran, saying it lost the session, goes once more in a new session."""
     agent, ctx = session.agent, request.context
@@ -744,11 +921,13 @@ def prompt(request, turn, session):
             if (attempt == 2 or exc.code is None or turn.stopping or turn.adapter.seen
                     or not errors.lost(agent, exc.code, *errors.parts(exc))):
                 raise
-            session.fresh({"cwd": str(session.cwd), "mcpServers": mcp_servers(ctx, session.offer)})
+            fresh_opened = session.fresh({"cwd": str(session.cwd), "mcpServers": mcp_servers(ctx, session.offer)})
             turn.control.session_id = session.session_id
             sid = session_ref(agent, session.session_id)
             if request.observers.session:
                 request.observers.session(sid)
+            if model or effort:
+                session.choose_model(fresh_opened, model, effort=effort)
             request.emit("progress_note", {"id": "acp-session-lost", "received_at": time.time(),
                                            "text": "ACP agent 说原来的会话已经找不到了，已开新会话，之前的对话没有带过来"}, None)
         finally:

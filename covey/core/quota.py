@@ -18,6 +18,7 @@ standard library only (backends read it).
 """
 from __future__ import annotations
 
+import datetime
 import math
 import re
 import time
@@ -30,12 +31,15 @@ FOLDER = "quota"  # Under the state directory.
 MAX_BYTES = 64 * 1024  # A snapshot as the source gives it.
 MAX_ACCOUNTS, MAX_WINDOWS = 50, 8
 TITLE_CHARS, ALIAS_CHARS, LABEL_CHARS = 20, 20, 12
+WARNING_CHARS = 160
 LOGIN_CHARS = 80  # ``login``: the Google e-mail an account of agy signed in with (W1b): the one text that is not scrubbed.
 EMAIL = re.compile(r"[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 MIN_TTL, MAX_TTL = 30, 7 * 86400
+DEFAULT_PLUGIN_TTL = 300.0
 OK, SPENT, COOLING, PAUSED, LOGIN, EXPIRED, UNKNOWN = ("ok", "spent", "cooling", "paused", "login_required", "expired",
                                                        "unknown")
 STATES = (OK, SPENT, COOLING, PAUSED, LOGIN, EXPIRED, UNKNOWN)
+PROBE_STATUSES = ("ok", "degraded", "error")
 # States that end by themselves at ``available_at``; the others wait on someone (a sign-in, a renewal, the owner).
 WAITING = (SPENT, COOLING, UNKNOWN)
 WINDOW_KINDS = ("5h", "7d", "day", "other")
@@ -70,9 +74,24 @@ def login_ok(value) -> bool:
 
 
 def _time(value, what):
-    """Epoch seconds of ``value`` (a number; None for none); ValueError for anything else."""
+    """Epoch seconds of ``value`` (a number or ISO-8601 timestamp string; None for none); ValueError for anything else."""
     if value is None:
         return None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return None
+        iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+        try:
+            dt = datetime.datetime.fromisoformat(iso)
+        except ValueError:
+            raise ValueError(f"{what} 要是 epoch 秒或 ISO 时间") from None
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=datetime.timezone.utc)
+        epoch = dt.timestamp()
+        if not math.isfinite(epoch) or epoch < 0:
+            raise ValueError(f"{what} 要是有效时间")
+        return float(epoch) or None
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
         raise ValueError(f"{what} 要是 epoch 秒")
     return float(value) or None
@@ -184,6 +203,210 @@ def parse(data) -> dict:
         snapshot["link"] = str(data["link"])
     if data.get("pooled") is False:
         snapshot["pooled"] = False  # Each account its own quota (a model's daily one): none stands in for another.
+    if "status" in data and data["status"] is not None:
+        status = data["status"]
+        if status not in PROBE_STATUSES:
+            raise ValueError(f"status 要是 {'、'.join(PROBE_STATUSES)} 之一")
+        snapshot["status"] = status
+    if data.get("warning") is not None:
+        warn = scrub(data.get("warning"), WARNING_CHARS)
+        if warn and warn != CUT:
+            snapshot["warning"] = warn
+    if data.get("stale") is True:
+        snapshot["stale"] = True
+    return snapshot
+
+
+def _plugin_window(row, where) -> tuple[dict, dict, bool]:
+    if not isinstance(row, dict):
+        raise ValueError(f"{where} 要是对象")
+    raw_kind = row.get("kind", "other")
+    if not isinstance(raw_kind, str):
+        raise ValueError(f"{where}.kind 要是字符串")
+    kind = raw_kind if raw_kind in WINDOW_KINDS else "other"
+
+    used = None
+    if "used" in row:
+        used = _fraction(row.get("used"), f"{where}.used")
+    elif "remaining_pct" in row and row.get("remaining_pct") is not None:
+        pct = row.get("remaining_pct")
+        if isinstance(pct, bool) or not isinstance(pct, (int, float)) or not math.isfinite(pct):
+            raise ValueError(f"{where}.remaining_pct 要是 0 到 100 的数")
+        clamped = min(100.0, max(0.0, float(pct)))
+        used = round(1.0 - clamped / 100.0, 6)
+
+    window: dict = {"kind": kind, "used": used}
+    label = scrub(row.get("label"), LABEL_CHARS) if row.get("label") is not None else ""
+    if label and label != CUT:
+        window["label"] = label
+    raw_reset = row["resets_at"] if "resets_at" in row else row.get("reset_at")
+    reset_at = _time(raw_reset, f"{where}.resets_at")
+    if reset_at:
+        window["resets_at"] = reset_at
+    checked = _time(row.get("checked_at"), f"{where}.checked_at")
+    if checked:
+        window["checked_at"] = checked
+    ceiling = _fraction(row.get("ceiling"), f"{where}.ceiling")
+    if ceiling is not None:
+        window["ceiling"] = ceiling
+
+    pool_window = dict(window)
+    if used is not None:
+        pool_window["remaining_pct"] = round((1.0 - used) * 100.0, 2)
+    if isinstance(row.get("enforcing"), bool):
+        pool_window["enforcing"] = row["enforcing"]
+    over = row.get("over") is True or (used is not None and used >= 1.0)
+    if isinstance(row.get("over"), bool):
+        pool_window["over"] = row["over"]
+    return window, pool_window, over
+
+
+def _plugin_pool_item(row, index) -> tuple[dict, dict]:
+    where = f"pools[{index}]"
+    if not isinstance(row, dict):
+        raise ValueError(f"{where} 要是对象")
+    raw_alias = ""
+    for key in ("alias", "label", "name", "id"):
+        candidate = row.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            raw_alias = candidate
+            break
+    alias = scrub(raw_alias, ALIAS_CHARS)
+    if not alias or alias == CUT:
+        raise ValueError(f"{where} 缺少合法名称（alias/label/name/id）")
+
+    raw_windows = row.get("windows", [])
+    if not isinstance(raw_windows, list) or len(raw_windows) > MAX_WINDOWS:
+        raise ValueError(f"{where}.windows 要是不超过 {MAX_WINDOWS} 个的列表")
+    account_windows = []
+    pool_windows = []
+    any_over = False
+    for w_idx, w_row in enumerate(raw_windows):
+        acc_w, pool_w, is_over = _plugin_window(w_row, f"{where}.windows[{w_idx}]")
+        account_windows.append(acc_w)
+        pool_windows.append(pool_w)
+        if is_over:
+            any_over = True
+
+    if "state" in row and row["state"] is not None:
+        state = row["state"]
+        if state not in STATES:
+            raise ValueError(f"{where}.state 要是 {'、'.join(STATES)} 之一")
+    else:
+        state = SPENT if any_over else OK
+
+    available_at = None
+    if state != OK:
+        available_at = _time(row.get("available_at"), f"{where}.available_at")
+        if available_at is None:
+            reset_times = [w["resets_at"] for w in account_windows if w.get("resets_at")]
+            if reset_times:
+                available_at = min(reset_times)
+
+    account_row: dict = {
+        "alias": alias,
+        "state": state,
+        "available_at": available_at,
+        "windows": account_windows,
+    }
+    if row.get("active") is True:
+        account_row["active"] = True
+    if login_ok(row.get("login")):
+        account_row["login"] = row["login"]
+    expires = _time(row.get("expires_at"), f"{where}.expires_at")
+    if expires:
+        account_row["expires_at"] = expires
+
+    pool_id = scrub(row.get("id"), ALIAS_CHARS) if isinstance(row.get("id"), str) and row.get("id") else alias
+    pool_entry = {
+        "id": pool_id if pool_id and pool_id != CUT else alias,
+        "alias": alias,
+        "state": state,
+        "available_at": available_at,
+        "windows": pool_windows,
+    }
+    return account_row, pool_entry
+
+
+def parse_plugin_payload(data, default_title="", default_pooled=True, now=None) -> dict:
+    """Parse a generic plugin quota probe JSON payload (``status``, ``warning``, ``pools``, ``pooled``) or native
+    schema-1 snapshot into a normalized Covey snapshot dict.
+
+    Returns ``{"status": "error", "error": ..., "warning": ...}`` when the probe explicitly reports ``status="error"``
+    so callers never treat an error response with exit code 0 as a healthy snapshot.
+    """
+    if not isinstance(data, dict):
+        raise ValueError("额度探针输出要是 JSON 对象")
+
+    raw_status = data.get("status", "ok")
+    if raw_status not in PROBE_STATUSES:
+        raise ValueError(f"status 要是 {'、'.join(PROBE_STATUSES)} 之一")
+
+    warning = scrub(data.get("warning"), WARNING_CHARS) if data.get("warning") is not None else ""
+    if warning == CUT:
+        warning = ""
+    err_text = scrub(data.get("error"), 120) if data.get("error") is not None else ""
+    if err_text == CUT:
+        err_text = ""
+
+    if raw_status == "error":
+        reason = err_text or warning or "额度探针返回错误状态"
+        return {"status": "error", "error": reason, "warning": warning}
+
+    if data.get("schema") == SCHEMA and isinstance(data.get("accounts"), list):
+        snapshot = parse(data)
+        snapshot["status"] = raw_status
+        if warning:
+            snapshot["warning"] = warning
+        if "pooled" not in data and default_pooled is False:
+            snapshot["pooled"] = False
+        return snapshot
+
+    raw_pools = data.get("pools")
+    if raw_pools is None:
+        if raw_status == "degraded":
+            raw_pools = []
+        else:
+            raise ValueError("pools 缺了（应为额度池列表）")
+    if not isinstance(raw_pools, list):
+        raise ValueError("pools 要是列表")
+    if len(raw_pools) > MAX_ACCOUNTS:
+        raise ValueError(f"pools 不能超过 {MAX_ACCOUNTS} 个")
+
+    accounts = []
+    pools = []
+    for idx, item in enumerate(raw_pools):
+        acc_row, pool_row = _plugin_pool_item(item, idx)
+        accounts.append(acc_row)
+        pools.append(pool_row)
+
+    collected = _time(data.get("collected_at"), "collected_at")
+    if not collected:
+        collected = float(time.time() if now is None else now)
+    raw_ttl = data.get("ttl", DEFAULT_PLUGIN_TTL)
+    if isinstance(raw_ttl, bool) or not isinstance(raw_ttl, (int, float)) or not math.isfinite(raw_ttl) or raw_ttl <= 0:
+        raise ValueError("ttl 要是正数（秒）")
+
+    payload: dict = {
+        "schema": SCHEMA,
+        "collected_at": collected,
+        "ttl": min(MAX_TTL, max(MIN_TTL, float(raw_ttl))),
+        "accounts": accounts,
+        "status": raw_status,
+    }
+    raw_title = data.get("title") if data.get("title") is not None else default_title
+    if raw_title:
+        payload["title"] = raw_title
+    if data.get("link") is not None:
+        payload["link"] = data["link"]
+    if warning:
+        payload["warning"] = warning
+    pooled_val = data.get("pooled") if isinstance(data.get("pooled"), bool) else default_pooled
+    if pooled_val is False:
+        payload["pooled"] = False
+    snapshot = parse(payload)
+    snapshot["pools"] = pools
+    snapshot["stale"] = False
     return snapshot
 
 
@@ -254,16 +477,90 @@ class Store:
     def saved(self, source, kind, snapshot, *, title="", now=None, **extra) -> dict:
         """Keep ``snapshot`` (parsed) as ``source``'s latest; the entry as written."""
         now = time.time() if now is None else now
-        entry = {"source": source, "kind": kind, "title": title or snapshot.get("title") or "", "snapshot": snapshot,
-                 "read_at": now, "ok_at": now, "error": "", "absent": False, **extra}
+        clean_snapshot = dict(snapshot)
+        clean_snapshot.pop("stale", None)
+        if snapshot.get("stale") is True:
+            clean_snapshot["stale"] = True
+        entry = {
+            "source": source,
+            "kind": kind,
+            "title": title or clean_snapshot.get("title") or "",
+            "snapshot": clean_snapshot,
+            "read_at": now,
+            "ok_at": now,
+            "error": "",
+            "absent": False,
+            "stale": bool(clean_snapshot.get("stale", False)),
+            "status": str(clean_snapshot.get("status") or "ok"),
+            "warning": str(clean_snapshot.get("warning") or ""),
+            **extra,
+        }
         return self._write(source, entry)
 
-    def failed(self, source, kind, why, *, title="", absent=False, now=None, **extra) -> dict:
-        """A read of ``source`` that gave no snapshot: the last one stays, with ``why`` (no secret in it)."""
+    def degraded(self, source, kind, warning, *, title="", snapshot=None, now=None, **extra) -> dict:
+        """Record a degraded probe result: use fresh ``snapshot`` when provided, else retain last valid snapshot as stale."""
         now = time.time() if now is None else now
-        entry = {**self.read(source), "source": source, "kind": kind, "read_at": now,
-                 "error": scrub(why, 120), "absent": bool(absent), **extra}
-        entry.setdefault("snapshot", None)
+        clean_warn = scrub(warning, WARNING_CHARS)
+        if clean_warn == CUT:
+            clean_warn = ""
+        if isinstance(snapshot, dict) and bool(snapshot.get("accounts")):
+            merged = {**snapshot, "status": "degraded", "stale": False}
+            if clean_warn:
+                merged["warning"] = clean_warn
+            return self.saved(source, kind, merged, title=title, now=now, status="degraded", warning=clean_warn, **extra)
+        prev = self.read(source)
+        prev_snapshot = prev.get("snapshot") if isinstance(prev.get("snapshot"), dict) else None
+        kept_snapshot = None
+        if prev_snapshot is not None:
+            kept_snapshot = {**prev_snapshot, "stale": True, "status": "degraded"}
+            if clean_warn:
+                kept_snapshot["warning"] = clean_warn
+        elif isinstance(snapshot, dict):
+            kept_snapshot = {**snapshot, "status": "degraded", "stale": False}
+            if clean_warn:
+                kept_snapshot["warning"] = clean_warn
+        entry = {
+            **prev,
+            "source": source,
+            "kind": kind,
+            "read_at": now,
+            "error": "",
+            "absent": False,
+            "stale": prev_snapshot is not None,
+            "status": "degraded",
+            "warning": clean_warn,
+            "snapshot": kept_snapshot,
+            **extra,
+        }
+        entry.setdefault("ok_at", now if kept_snapshot is not None and prev_snapshot is None else 0)
+        if title:
+            entry["title"] = title
+        elif kept_snapshot and kept_snapshot.get("title"):
+            entry.setdefault("title", kept_snapshot["title"])
+        return self._write(source, entry)
+
+    def failed(self, source, kind, why, *, title="", absent=False, now=None, warning="", **extra) -> dict:
+        """A read of ``source`` that gave no snapshot: the last valid one stays with ``stale=True`` and ``why``."""
+        now = time.time() if now is None else now
+        prev = self.read(source)
+        prev_snapshot = prev.get("snapshot") if isinstance(prev.get("snapshot"), dict) else None
+        kept_snapshot = {**prev_snapshot, "stale": True} if prev_snapshot is not None else None
+        clean_warn = scrub(warning, WARNING_CHARS) if warning else ""
+        if clean_warn == CUT:
+            clean_warn = ""
+        entry = {
+            **prev,
+            "source": source,
+            "kind": kind,
+            "read_at": now,
+            "error": scrub(why, 120),
+            "absent": bool(absent),
+            "stale": kept_snapshot is not None,
+            "status": "error",
+            "warning": clean_warn,
+            "snapshot": kept_snapshot,
+            **extra,
+        }
         entry.setdefault("ok_at", 0)
         if title:
             entry["title"] = title
