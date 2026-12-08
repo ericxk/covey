@@ -38,6 +38,8 @@ PROTOCOL_ALIASES = {
 }
 PROTOCOL_MODES = ("field", "default")
 AUTH_MODES = ("env", "relay_lazy")
+# 网关能声明的推理档位，和协议桥的 VALID_EFFORTS（backends/gateway/bridges.py）同一套。
+REASONING_LEVELS = ("low", "medium", "high", "xhigh", "max")
 
 NAME = re.compile(r"[a-z][a-z0-9-]{0,30}")
 ADAPTER_REF = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -48,6 +50,7 @@ LEGACY_FIELDS = frozenset({
 })
 EXTENDED_FIELDS = frozenset({
     "protocols", "models_path", "protocol_mode", "allow_bridge", "auth_mode", "adapter", "normalize_anthropic",
+    "reasoning_levels",
 })
 FIELDS = LEGACY_FIELDS | EXTENDED_FIELDS
 
@@ -111,6 +114,8 @@ class Gateway:
     auth_mode: str = "env"  # "env" 传统环境变量直传；"relay_lazy" 本地回环中继惰性读密钥。
     adapter: str = ""  # 可选扩展适配器模块路径（承载冷启动、运行时才知道的地址、非标发现或 ID 还原）。
     normalize_anthropic: bool = False  # 可选标准 Anthropic 请求协议归一（sdk-cli -> cli）。
+    # 每个模型都接受的推理档位。有的网关目录不写档位或只写一部分，上游其实都收；声明了就和目录给的合起来列。
+    reasoning_levels: tuple = ()
 
     @property
     def missing_key(self):
@@ -266,6 +271,10 @@ def parse(name, fields, where, strict=True):
     if not isinstance(normalize_anthropic, bool):
         raise bad("normalize_anthropic must be a boolean")
 
+    reasoning_levels = fields.get("reasoning_levels", [])
+    if not isinstance(reasoning_levels, list) or not all(level in REASONING_LEVELS for level in reasoning_levels):
+        raise bad(f"reasoning_levels must be a list of {list(REASONING_LEVELS)}")
+
     default_auth = "env" if texts["key_env"] or not (texts["key_file"] or texts["key_file_env"] or texts["adapter"]) else "relay_lazy"
     auth_mode = fields.get("auth_mode", default_auth)
     if not isinstance(auth_mode, str) or auth_mode not in AUTH_MODES:
@@ -311,6 +320,7 @@ def parse(name, fields, where, strict=True):
         allow_bridge=allow_bridge,
         auth_mode=auth_mode,
         normalize_anthropic=normalize_anthropic,
+        reasoning_levels=tuple(level for level in REASONING_LEVELS if level in reasoning_levels),
         **texts,
     )
 

@@ -211,6 +211,11 @@ class ConfiguredGatewayTest(unittest.TestCase):
         with mock.patch.dict(os.environ, {"MYGW_FILE": "/k"}):
             self.assertEqual(gateways.parse("g", {**OWN, "key_file_env": "MYGW_FILE"}, "").key_path(), Path("/k"))
 
+    def test_declared_reasoning_levels_are_kept_low_to_max(self):
+        self.assertEqual(gateways.parse("mygw", OWN, "").reasoning_levels, ())
+        self.assertEqual(gateways.parse("mygw", {**OWN, "reasoning_levels": ["max", "low", "xhigh"]}, "").reasoning_levels,
+                         ("low", "xhigh", "max"))
+
     def test_bad_entries_are_refused(self):
         for fields in (
             {**OWN, "extra": 1},
@@ -227,6 +232,8 @@ class ConfiguredGatewayTest(unittest.TestCase):
             {**OWN, "auth_mode": "oauth"},
             {**OWN, "adapter": "bad/module/path"},
             {**OWN, "normalize_anthropic": "yes"},
+            {**OWN, "reasoning_levels": "max"},
+            {**OWN, "reasoning_levels": ["high", "ultra"]},
             {**OWN, "quota_pattern": "("},
             {**OWN, "headers": {"a": 1}},
         ):

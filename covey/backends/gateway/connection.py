@@ -201,8 +201,11 @@ def _row_efforts(row: dict) -> tuple[list[str], str]:
     return levels, default_str
 
 
-def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocols: tuple = ()):
-    """Manual models served over one wire protocol, in launch-catalog form."""
+def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocols: tuple = (),
+                  reasoning_levels: tuple = ()):
+    """Manual models served over one wire protocol, in launch-catalog form. ``reasoning_levels``: the levels the
+    gateway declares every model takes (core/gateways.py), added to the ones a row lists: a directory that writes
+    none or only some of them would otherwise narrow the launch card and refuse a level the upstream serves."""
     catalog = {}
     for row in rows:
         if not isinstance(row, dict):
@@ -224,6 +227,10 @@ def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocol
         else:
             continue
         levels, default = _row_efforts(row)
+        if reasoning_levels:
+            # Levels below low (none, minimal) as the row has them, then low..max in order.
+            levels = [level for level in levels if level not in gateways.REASONING_LEVELS] + [
+                level for level in gateways.REASONING_LEVELS if level in levels or level in reasoning_levels]
         display_raw = row.get("display_name")
         entry = {
             "display_name": display_raw if isinstance(display_raw, str) and display_raw else model,
@@ -257,6 +264,7 @@ def cached_catalog(gateway, state_dir, protocol):
                 protocol,
                 protocol_mode=gateway.protocol_mode,
                 default_protocols=gateway.protocols,
+                reasoning_levels=gateway.reasoning_levels,
             )
     except (OSError, ValueError, TypeError, KeyError):
         pass
@@ -266,7 +274,8 @@ def cached_catalog(gateway, state_dir, protocol):
 def refresh_catalog(gateway, state_dir, protocol):
     rows = fetch_models(gateway, protocol=protocol)
     write_json(cache_path(gateway, state_dir), {"updated_at": time.time(), "rows": rows}, ensure_ascii=False)
-    return parse_catalog(rows, protocol, protocol_mode=gateway.protocol_mode, default_protocols=gateway.protocols)
+    return parse_catalog(rows, protocol, protocol_mode=gateway.protocol_mode, default_protocols=gateway.protocols,
+                         reasoning_levels=gateway.reasoning_levels)
 
 
 def catalog(gateway, state_dir, protocol):

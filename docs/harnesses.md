@@ -146,6 +146,7 @@ agy 默认一口气调很多工具、中间一句话不说，看执行过程的�
 - 密钥先读 `key_env` 指的环境变量，再读 `key_file`（相对路径在 `$XDG_CONFIG_HOME` 或 `~/.config` 下，默认 `harness-bridge/<名字>-api-key`，必须本人所有、权限 `600`）。
 - 没有网关时 Codex 只剩自己账号的模型，dsh 没有模型；一个网关的密钥没配时只是它的模型不出现。目录缓存在状态目录的 `native-models/<名字>.json`，繁忙日志在 `<名字>/relay.log`。Codex 的网关请求经本地中继，429 时在中继里等一阵再试（`backends/gateway/relay.py`）。
 - 目录每行用 `protocol` 写这个模型走哪种协议（`anthropic` 这类旧名照认）；同一个模型能走几种协议时，可以另写 `supported_protocols` 列表，和 `protocol` 合起来算，这个模型在每种协议下都列出。两处都没写的行，只在 `protocol_mode` 是 `default` 时按网关声明的 `protocols` 收下。
+- 目录每行可以用 `supported_reasoning_levels`（或 `efforts`）写这个模型的推理档位。有的网关目录不写档位，或只写一部分，上游其实都收：在网关配置里写 `reasoning_levels`（`low`、`medium`、`high`、`xhigh`、`max` 里的几个），每个模型在目录给的之外都补上这几档。启动卡、换配置卡、开工前的档位校验和协议桥都按补过的列，旧话题选过的这几档照常能用。写之前先用真实请求确认上游真的收、而且真的按档位思考。
 - 扩展带的网关可以挂一个适配器模块（`adapter`）处理不标准的地方，能定义的钩子列在 `backends/gateway/connection.py` 开头。其中 `base_url(gateway, env, protocol)` 给出运行时才知道的地址（比如每台机器不一样的路由），返回空字符串就用声明的地址；部署时设了 `base_url_env` 的仍以它为准。
 
 ### 每日额度用完

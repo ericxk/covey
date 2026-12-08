@@ -16,11 +16,12 @@ from unittest import mock
 from support.fake_backends import codex_server
 from covey.app.launch_models import available_models, refresh_catalog
 from covey.app.unified import UnifiedBridgeApp
-from support import acme as acme_gateway
+from support import ACME_TEST_GATEWAY, acme as acme_gateway
 from covey.backends.codex import gateway as codex_gateway
 from covey.backends.gateway import connection
 from covey.backends.gateway.catalog import launch_catalog
 from covey.core.menu_choice import effort_options
+from covey.core import gateways
 from covey.core.defaults import RECOMMENDED
 from covey.core.harness import RunCallbacks, RunInputs, RunRequest
 from covey.core.serving import serve_thread
@@ -164,6 +165,20 @@ class GatewayTests(AcmeTestCase):
         path.chmod(0o600)
         self.assertEqual(connection.child_env(acme_gateway(), {"A": "1"}), {"A": "1", "ACME_API_KEY": "sk-from-file"})
 
+    def test_levels_the_gateway_declares_are_added_to_the_directorys(self):
+        five = ["low", "medium", "high", "xhigh", "max"]
+        listed = connection.parse_catalog(rows() + [{"id": "with-none", "protocol": "anthropic", "efforts": ["none", "high"]}],
+                                          connection.MESSAGES, reasoning_levels=tuple(five))
+        # None written (seed-evolving), some written (low/high/max): every declared level, low to max; the row's own
+        # default stays, and a level below low the row has comes first.
+        self.assertEqual([r["effort"] for r in listed["seed-evolving"]["supported_reasoning_levels"]], five)
+        self.assertEqual([r["effort"] for r in listed["ali-deepseek-v4.1-flash"]["supported_reasoning_levels"]], five)
+        self.assertEqual(listed["ali-deepseek-v4.1-flash"]["default_reasoning_level"], "high")
+        self.assertEqual([r["effort"] for r in listed["with-none"]["supported_reasoning_levels"]], ["none", *five])
+        # Without a declaration the directory is taken as it is.
+        plain = connection.parse_catalog(rows(), connection.MESSAGES)
+        self.assertEqual(plain["seed-evolving"]["supported_reasoning_levels"], [])
+
     def test_task_model_and_effort_are_checked_against_the_directory(self):
         with self.fetch():
             connection.check_model(acme_gateway(), self.state, connection.RESPONSES, "gpt-6-astra", "xhigh")
@@ -212,6 +227,21 @@ class CodexAcmeTests(AcmeTestCase):
         self.assertFalse({"codex:acme/ali-deepseek-v4.1-flash", "dsh:gpt-6-astra", "dsh:auto",
                           "codex:acme/auto", "codex:acme/seed-evolving"} & set(choices))
         self.assertIn("dsh:seed-evolving", choices)
+
+    def test_a_level_the_gateway_declares_is_offered_and_runs_where_the_directory_omits_it(self):
+        # A directory that writes no levels for a model, or only some, would leave the cards without them and
+        # refuse a topic that chose one before; the gateway's declared levels keep them.
+        gateways.configure({"acme": {**ACME_TEST_GATEWAY, "reasoning_levels": ["low", "medium", "high", "xhigh", "max"]}})
+        self.addCleanup(gateways.configure, None)
+        self.refresh("dsh")
+        choices = available_models(self.app.topics, self.ctx)
+        self.assertEqual(choices["dsh:seed-evolving"]["levels"], ["low", "medium", "high", "xhigh", "max"])
+        self.assertEqual(choices["dsh:ali-deepseek-v4.1-flash"]["levels"], ["low", "medium", "high", "xhigh", "max"])
+        with self.fetch():
+            connection.check_model(acme_gateway(), self.state, connection.MESSAGES, "seed-evolving", "max")
+            connection.check_model(acme_gateway(), self.state, connection.MESSAGES, "ali-deepseek-v4.1-flash", "xhigh")
+            with self.assertRaisesRegex(ValueError, "不支持.*ultra"):
+                connection.check_model(acme_gateway(), self.state, connection.MESSAGES, "seed-evolving", "ultra")
 
     def test_unreachable_acme_keeps_the_account_models(self):
         with mock.patch("covey.backends.gateway.connection.NO_REDIRECT.open", side_effect=OSError):
