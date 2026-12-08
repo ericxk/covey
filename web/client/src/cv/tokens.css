@@ -194,19 +194,22 @@
     --shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
     --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35);
     --elev-shadow: 0 12px 32px rgba(0, 0, 0, 0.56);
+    --dock-shadow: 0 -6px 20px rgba(0, 0, 0, 0.34);
 
-    /* 用户气泡与对话场景 */
-    --owner-bubble: #262420;
-    --said-bg: #262420;
-    --said-line: rgba(245, 240, 230, 0.14);
+    /* 用户气泡与对话场景（柔和石板蓝调，与暖黑曜石主底及助手回复自然分层） */
+    --owner-bubble: #1D2A40;
+    --said-bg: #1D2A40;
+    --said-line: rgba(104, 162, 255, 0.22);
     --room-feed: #141311;
-    --room-um-bg: #262420;
-    --room-um-line: rgba(245, 240, 230, 0.14);
+    --room-um-bg: #1D2A40;
+    --room-um-line: rgba(104, 162, 255, 0.22);
     --room-msg-bg: #1E1D1A;
     --room-msg-line: rgba(245, 240, 230, 0.10);
     --topic-who-bg: #1B1A17;
     --topic-who-top: rgba(245, 240, 230, 0.10);
     --topic-who-bot: rgba(245, 240, 230, 0.09);
+    --mcomp-bg: #22211D;
+    --mcomp-btn-bg: #2E2C27;
 
     /* 会话体检构成条冷色刻度与图片标注暗画布衬底 */
     --sx-tools: #68A2FF;
@@ -257,15 +260,17 @@
     --d-paper-bg: #1A1917;
     --d-paper-line: rgba(245, 240, 230, 0.09);
     --d-paper-shadow: 0 4px 16px rgba(0, 0, 0, 0.36);
-    --d-comp-bg: #24221F;
-    --d-comp-line: rgba(245, 240, 230, 0.16);
-    --d-comp-focus-line: rgba(245, 240, 230, 0.28);
+    --d-dock-bg: #161513;
+    --d-comp-bg: #262420;
+    --d-comp-line: rgba(245, 240, 230, 0.22);
+    --d-comp-focus-line: rgba(104, 162, 255, 0.50);
     --d-comp-shadow: 0 10px 28px -4px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(255, 255, 255, 0.07);
     --d-comp-focus-shadow: 0 14px 34px -4px rgba(0, 0, 0, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 0 0 3px rgba(104, 162, 255, 0.14);
     --d-ask-bg: #241F17;
     --d-ask-line: rgba(245, 165, 36, 0.24);
     --d-chip-bg: #24221E;
-    --d-um-bg: #262420;
+    --d-um-bg: #1D2A40;
+    --d-um-line: rgba(104, 162, 255, 0.22);
   }
 
   .cv:not(.light) {
@@ -386,19 +391,22 @@
     --shadow: 0 8px 28px rgba(28, 27, 24, 0.14);
     --shadow-sm: 0 1px 2px rgba(28, 27, 24, 0.06);
     --elev-shadow: 0 8px 28px rgba(28, 27, 24, 0.14);
+    --dock-shadow: 0 -6px 18px rgba(28, 27, 24, 0.06);
 
-    /* 用户气泡与对话场景 */
-    --owner-bubble: #ECE8DF;
-    --said-bg: #ECE8DF;
-    --said-line: rgba(28, 27, 24, 0.12);
+    /* 用户气泡与对话场景（柔和品牌淡蓝，与暖象牙通纸及助手回复清晰分层） */
+    --owner-bubble: #E4EEFB;
+    --said-bg: #E4EEFB;
+    --said-line: rgba(31, 84, 199, 0.16);
     --room-feed: #FAF9F6;
-    --room-um-bg: #ECE8DF;
-    --room-um-line: rgba(28, 27, 24, 0.12);
+    --room-um-bg: #E4EEFB;
+    --room-um-line: rgba(31, 84, 199, 0.16);
     --room-msg-bg: #FFFFFF;
     --room-msg-line: rgba(28, 27, 24, 0.09);
     --topic-who-bg: #F3F1EB;
     --topic-who-top: rgba(28, 27, 24, 0.09);
     --topic-who-bot: rgba(28, 27, 24, 0.09);
+    --mcomp-bg: #FFFFFF;
+    --mcomp-btn-bg: #F0EDE6;
 
     /* 会话体检与图片标注 */
     --sx-tools: #1F54C7;
@@ -449,15 +457,17 @@
     --d-paper-bg: #FFFFFF;
     --d-paper-line: rgba(28, 27, 24, 0.08);
     --d-paper-shadow: 0 2px 10px -2px rgba(28, 27, 24, 0.05);
+    --d-dock-bg: #F4F2ED;
     --d-comp-bg: #FFFFFF;
-    --d-comp-line: rgba(28, 27, 24, 0.16);
-    --d-comp-focus-line: rgba(28, 27, 24, 0.28);
-    --d-comp-shadow: 0 8px 26px -6px rgba(28, 27, 24, 0.10), 0 2px 6px rgba(28, 27, 24, 0.05);
-    --d-comp-focus-shadow: 0 12px 32px -6px rgba(28, 27, 24, 0.13), 0 2px 8px rgba(28, 27, 24, 0.06), 0 0 0 3px rgba(31, 84, 199, 0.08);
+    --d-comp-line: rgba(28, 27, 24, 0.20);
+    --d-comp-focus-line: rgba(31, 84, 199, 0.44);
+    --d-comp-shadow: 0 10px 28px -6px rgba(28, 27, 24, 0.13), 0 2px 8px rgba(28, 27, 24, 0.07);
+    --d-comp-focus-shadow: 0 12px 32px -6px rgba(28, 27, 24, 0.15), 0 2px 8px rgba(28, 27, 24, 0.07), 0 0 0 3px rgba(31, 84, 199, 0.10);
     --d-ask-bg: #FCF8F1;
     --d-ask-line: rgba(154, 70, 0, 0.18);
     --d-chip-bg: #F6F4EF;
-    --d-um-bg: #F4F2ED;
+    --d-um-bg: #E4EEFB;
+    --d-um-line: rgba(31, 84, 199, 0.16);
   }
 }
 

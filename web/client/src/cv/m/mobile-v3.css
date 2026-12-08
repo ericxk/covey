@@ -538,6 +538,59 @@
     font-weight: var(--fw-medium);
     color: var(--ink-3);
   }
+  /* 手机全站话题 T 号统一 12 色无框柔底彩字（覆盖大厅置顶、看板各区与最近交付、页头、话题列表、搜索与长命令），亮暗双色均过 WCAG AA */
+  .cv.m .a-tbadge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    border: 0;
+    box-shadow: none;
+    height: 18px;
+    min-width: 0;
+    padding: 0 6px;
+    border-radius: 5px;
+    background: var(--bg-subtle);
+    color: var(--ink-3);
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-semibold);
+    line-height: 1;
+    letter-spacing: -0.02em;
+  }
+  .cv.m .a-tbadge:not(.none) {
+    background: color-mix(in srgb, var(--tc) 20%, transparent);
+    color: color-mix(in srgb, var(--tc) 42%, var(--ink));
+  }
+  .cv.m.light .a-tbadge:not(.none) {
+    background: color-mix(in srgb, var(--tc) 12%, transparent);
+    color: color-mix(in srgb, var(--tc) 72%, var(--ink));
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
+  }
+  .cv.m .m-conv-title-line .a-tbadge {
+    height: 20px;
+    padding: 0 6px;
+    font-size: var(--fs-xs);
+  }
+  .cv.m .msg > .who .a-tbadge {
+    height: 24px;
+    min-width: 26px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    font-size: var(--fs-xs);
+  }
+  .cv.m .tl-logo .a-tbadge {
+    height: 24px;
+    min-width: 44px;
+    padding: 0 6px;
+    border-radius: var(--r-sm);
+    font-size: var(--fs-xs);
+  }
+  .cv.m .br-drow .a-tbadge {
+    min-width: calc(var(--tw, 4) * 1ch + 10px);
+  }
   .cv.m .m-st-word {
     font-size: var(--fs-xs);
     font-weight: var(--fw-medium);
@@ -618,6 +671,12 @@
     gap: 2px;
     flex: none;
   }
+  .cv.m .m-av-topic-mark.has-tc {
+    background: color-mix(in srgb, var(--tc) 24%, var(--bg));
+  }
+  .cv.m.light .m-av-topic-mark.has-tc {
+    background: color-mix(in srgb, var(--tc) 16%, var(--bg));
+  }
   .cv.m .m-av-topic-code {
     font-family: var(--mono);
     font-variant-numeric: tabular-nums;
@@ -625,6 +684,14 @@
     font-weight: var(--fw-semibold);
     color: var(--ink-2);
     line-height: 1;
+  }
+  .cv.m .m-av-topic-mark.has-tc .m-av-topic-code {
+    color: color-mix(in srgb, var(--tc) 40%, var(--ink));
+  }
+  .cv.m.light .m-av-topic-mark.has-tc .m-av-topic-code {
+    color: color-mix(in srgb, var(--tc) 72%, var(--ink));
+    -webkit-font-smoothing: auto;
+    -moz-osx-font-smoothing: auto;
   }
   .cv.m .m-row-body {
     flex: 1 1 auto;
@@ -734,7 +801,7 @@
     gap: var(--sp-3);
   }
 
-  /* 6. 手机看板（/）：通底无框 4 列 KPI + 细分割线分区，去除 1px 外框和彩色 T 号 */
+  /* 6. 手机看板（/）：通底无框 4 列 KPI + 细分割线分区，统一 12 色无框柔底彩字 T 号 */
   .cv.m .nb-board .nb-scroll {
     padding: 0 0 var(--sp-6);
     background: var(--bg);

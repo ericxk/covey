@@ -387,6 +387,15 @@
     opacity: 0.8;
   }
 
+  /* 用户消息气泡（普通话题与房间共享，压过旧样式表暖灰无框背景，保持品牌淡蓝/石板蓝层次） */
+  .cv .conv .feed .um {
+    background: var(--owner-bubble);
+    border: 1px solid var(--said-line);
+  }
+  .cv .conv .feed .um .mdans :not(pre) > code {
+    background: color-mix(in srgb, var(--ink) 7%, transparent);
+  }
+
   /* 场景 1：管家大厅与专项负责人页（.conv-room）—— 轻卡片强分界 */
   .cv .conv.conv-room .feed {
     background: var(--room-feed);
@@ -581,8 +590,11 @@
   }
 
   /* 失败气泡一键恢复操作区（按新一轮发送 / 放回输入框 / 关闭） */
-  .cv .feed .um.is-failed {
-    border-color: color-mix(in srgb, var(--fail) 36%, var(--line));
+  .cv .feed .um.is-failed,
+  .cv .conv .feed .um.is-failed,
+  .cv .conv.conv-room .feed .um.is-failed,
+  .cv .conv.conv-topic .feed .um.is-failed {
+    border-color: color-mix(in srgb, var(--fail) 45%, var(--line));
   }
   .cv .feed .um.is-failed > .tm {
     flex: 1 0 100%;
@@ -772,9 +784,14 @@
   .cv:not(.m) .conv.conv-room .brief-fade {
     background: linear-gradient(180deg, transparent, var(--d-paper-bg));
   }
-  .cv:not(.m) .conv.conv-room .feed .um {
+  .cv:not(.m) .conv.conv-room .feed .um,
+  .cv:not(.m) .conv.conv-topic .feed .um {
     background: var(--d-um-bg);
-    border-color: transparent;
+    border: 1px solid var(--d-um-line);
+  }
+  .cv:not(.m) .conv.conv-room .feed .um.is-failed,
+  .cv:not(.m) .conv.conv-topic .feed .um.is-failed {
+    border-color: color-mix(in srgb, var(--fail) 45%, var(--line));
   }
   .cv:not(.m) .conv.conv-room .msg .chips .chip {
     background: var(--d-chip-bg);

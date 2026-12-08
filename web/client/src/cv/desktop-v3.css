@@ -1237,9 +1237,9 @@
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
-    border-top: 0;
-    background: transparent;
-    padding: 6px var(--sp-5) var(--sp-4);
+    border-top: 1px solid var(--d-paper-line);
+    background: linear-gradient(180deg, var(--d-paper-bg) 0%, var(--d-dock-bg) 36%);
+    padding: 10px var(--sp-5) var(--sp-4);
     position: relative;
   }
 

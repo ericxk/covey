@@ -128,18 +128,16 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
   };
   const said: React.ReactNode = quickOp.line ? <span className={`rc-said${quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? ' bad' : ''}`} role={quickOp.phase === 'failed' || quickOp.phase === 'unsent' ? 'alert' : 'status'} title={quickOp.title || undefined}>{quickOp.line}</span> : null;
   if (!desktop) {
-    // 手机暖石无框扁平条目：清晰展示专项与等宽 T 号、推荐项/操作与「看上下文 ›」直达
+    // 手机暖石无框扁平条目：清晰展示专项与 12 色无框 T 号、推荐项/操作与「看上下文 ›」直达
     const pickedOpt = item?.options.find((o) => o.label === picked);
     const recOpt = quick && q && item ? item.options.find(isRec) : undefined;
-    const headMeta: string = [
-      p && t.kind === 'topic' ? p.title : t.kind === 'butler' ? '管家' : '',
-      t.kind === 'topic' && t.number ? tno(t) : '',
-    ].filter(Boolean).join(' · ');
+    const headProj: string = p && t.kind === 'topic' ? p.title : t.kind === 'butler' ? '管家' : '';
     return (
       <article className={`nb-act nb-mact tone-${tone}`} data-testid={`board-mobile-act-${tone}`}>
         <div className="nb-acth">
           <span className={`m-st-word short tone-${tone}`}>{STATES[tone].word}</span>
-          {headMeta ? <span className="nb-mproj">{headMeta}</span> : null}
+          {t.kind === 'topic' && t.number ? <TopicBadge number={t.number} /> : null}
+          {headProj ? <span className="nb-mproj">{headProj}</span> : null}
           <span className="nb-meta short">{meta}</span>
         </div>
         <div className="nb-actt">
@@ -411,7 +409,7 @@ const RunRow: React.FC<{ t: SnapshotTopic; p?: SnapshotProject; qKeys: ReadonlyS
       >
         <span className="nb-mr1">
           <Dot tone={v.queued ? 'queued' : 'running'} />
-          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : t.number ? <span className="m-tcode short">T{t.number}</span> : null}
+          {isLead ? <RoleAvatar name={p?.avatar} size={22} /> : t.number ? <TopicBadge number={t.number} /> : null}
           <b className="nb-mrt">{isLead ? whoName(t, p) : t.title}<GroupTag t={t} /></b>
         </span>
         <span className="nb-mr2">
@@ -493,7 +491,7 @@ const ResultRow: React.FC<{ t: SnapshotTopic }> = ({ t }) => {
       <div className="nb-row nb-res nb-mres" role="link" tabIndex={0} onClick={() => nav(topicPath(t))} onKeyDown={(e: React.KeyboardEvent) => { if (e.key === 'Enter') nav(topicPath(t)); }}>
         <div className="nb-mres-head">
           <div className="nb-mres-top">
-            {t.number ? <span className="m-tcode short">T{t.number}</span> : null}
+            {t.number ? <TopicBadge number={t.number} /> : null}
             <b className="nb-rowt">{t.title}</b>
             <GroupTag t={t} />
           </div>

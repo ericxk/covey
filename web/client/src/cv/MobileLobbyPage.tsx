@@ -7,7 +7,8 @@ import { openPhoneAction, useActionCaps } from './actions';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
 import { buildMobileLobby, LOBBY_FILTERS, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
-import { RoleAvatar } from './RoleAvatar';
+import { topicColor } from './look.gen';
+import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { Dot, useTick } from './ui';
 import { topicPath } from './topicsList';
@@ -67,7 +68,7 @@ const PinnedRow: React.FC<{ item: LobbyPinnedItem }> = ({ item }) => {
       data-testid={`pin-row-${item.number ? `T${item.number}` : item.key}`}
       {...press}
     >
-      {item.number ? <span className="m-tcode short">T{item.number}</span> : null}
+      {item.number ? <TopicBadge number={item.number} /> : null}
       <span className="m-pin-title">{item.title}</span>
       <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span>
     </Link>
@@ -85,6 +86,7 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
           : null,
   );
   const timeText: string = item.at ? shortWhen(item.at, now) : '';
+  const tc: string | null = item.kind === 'topic' ? topicColor(item.number) : null;
   return (
     <Link
       to={item.to}
@@ -97,7 +99,11 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
           <RoleAvatar name={item.avatar} size={40} />
         </span>
       ) : (
-        <span className="m-av-topic-mark" aria-hidden="true">
+        <span
+          className={`m-av-topic-mark${tc ? ' has-tc' : ''}`}
+          style={tc ? ({ '--tc': tc } as React.CSSProperties) : undefined}
+          aria-hidden="true"
+        >
           <Dot tone={item.tone} />
           {item.number ? <span className="m-av-topic-code">T{item.number}</span> : null}
         </span>

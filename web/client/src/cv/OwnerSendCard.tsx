@@ -18,7 +18,6 @@ import {
   type OwnerSendDraft,
   type SnapshotTopic,
 } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useSettings, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortWhen } from './format';
 import { opWords } from './opWords';
@@ -78,7 +77,6 @@ export interface OwnerSendCardViewProps {
   draft: OwnerSendDraft;
   canAct: boolean;
   feishuUrl: string;
-  desktop: boolean;
   now: number;
   variant: 'board' | 'topic';
   defaultExpanded?: boolean;
@@ -93,7 +91,6 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
   draft,
   canAct,
   feishuUrl,
-  desktop,
   now,
   variant,
   defaultExpanded = false,
@@ -218,11 +215,7 @@ export const OwnerSendCardView: React.FC<OwnerSendCardViewProps> = ({
               data-testid="owner-send-topic-link"
             >
               {topic.kind === 'topic' ? (
-                desktop ? (
-                  <TopicBadge number={topic.number} />
-                ) : topic.number ? (
-                  <span className="m-tcode short">T{topic.number}</span>
-                ) : null
+                topic.number ? <TopicBadge number={topic.number} /> : null
               ) : (
                 <RoleAvatar name={topic.kind === 'butler' ? 'butler' : undefined} size={20} />
               )}
@@ -594,7 +587,6 @@ export const OwnerSendCard: React.FC<{
 }> = ({ topic, draft, variant, defaultExpanded = false }) => {
   const ops = useWebOps();
   const feishuUrl: string = useSettings().data?.data?.feishu ?? '';
-  const desktop: boolean = useIsDesktop();
   const now: number = useTick(30000);
   const overlays = useDraftOverlays();
   const snapKey: string = draftSnapshotKey(topic.key, draft);
@@ -632,7 +624,6 @@ export const OwnerSendCard: React.FC<{
       draft={draft}
       canAct={canAct}
       feishuUrl={feishuUrl}
-      desktop={desktop}
       now={now}
       variant={variant}
       defaultExpanded={defaultExpanded}

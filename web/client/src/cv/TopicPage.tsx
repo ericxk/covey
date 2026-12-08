@@ -196,7 +196,7 @@ const TopicHead: React.FC<{
         title={desktop ? <TitleEdit t={t} /> : mobileTitle}
         mSub={mobileSub}
         back={desktop ? undefined : '/lobby'}
-        tags={t.number ? (desktop ? <TopicBadge number={t.number} /> : <span className="m-tcode short">T{t.number}</span>) : undefined}
+        tags={t.number ? <TopicBadge number={t.number} /> : undefined}
         badge={desktop ? badgeEl : undefined}
         right={
           desktop ? (

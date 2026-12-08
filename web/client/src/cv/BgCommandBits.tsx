@@ -3,7 +3,6 @@ import React, { useSyncExternalStore } from 'react';
 import { Link } from 'react-router-dom';
 import { Terminal } from 'lucide-react';
 import type { SnapshotTopic, TopicBgCommand } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useWebOps } from '@client/src/hooks/use-workbench';
 import { TopicBadge } from './RoleAvatar';
 import { useOutboxOp, type OpResult } from './sendOp';
@@ -104,7 +103,6 @@ export const BgCommandList: React.FC<{ t: BgTopic; compact?: boolean }> = ({ t, 
 
 /** 看板右栏的「长命令」卡：紧邻 Covey 定时回看，列有活跃长命令的话题与停掉操作；没有就不画 */
 export const BgCommandPanel: React.FC<{ topics: SnapshotTopic[] }> = ({ topics }) => {
-  const desktop: boolean = useIsDesktop();
   const gone: ReadonlySet<string> = useStoppedBg();
   const active: Array<{ topic: SnapshotTopic; rows: TopicBgCommand[] }> = topics
     .map((topic: SnapshotTopic) => ({ topic, rows: visibleBg(topic, gone) }))
@@ -118,7 +116,7 @@ export const BgCommandPanel: React.FC<{ topics: SnapshotTopic[] }> = ({ topics }
       {active.map(({ topic }) => (
         <div className="nr-item" key={`bg-${topic.key}`}>
           <Link className="nr-t" to={`/topics/${encodeURIComponent(topic.key)}`} title={topic.title}>
-            {desktop ? <TopicBadge number={topic.number} /> : topic.number ? <span className="m-tcode short">T{topic.number}</span> : null}
+            {topic.number ? <TopicBadge number={topic.number} /> : null}
             <span>{topic.title}</span>
           </Link>
           <BgCommandList t={topic} compact />

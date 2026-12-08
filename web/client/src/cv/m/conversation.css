@@ -309,12 +309,13 @@
     position: relative;
     flex: none;
     padding: var(--sp-2) var(--sp-3) calc(var(--sp-2) + var(--sa-b));
-    border-top: 1px solid var(--hairline);
-    background: var(--bg);
+    border-top: 1px solid var(--hairline-strong);
+    background: var(--bg-tabbar);
+    box-shadow: var(--dock-shadow);
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: var(--sp-1);
+    gap: var(--sp-2);
   }
   .cv.m .mdock .mcroute:empty,
   .cv.m .mdock .mcchip:empty,
@@ -323,14 +324,19 @@
   }
   .cv.m .mcomp {
     margin: 0;
-    padding: 0;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
+    padding: var(--sp-1) var(--sp-2) 2px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-lg);
+    background: var(--mcomp-bg);
+    box-shadow: var(--shadow-sm);
     display: flex;
     flex-direction: column;
     align-items: stretch;
-    gap: var(--sp-1);
+    gap: 2px;
+    transition: border-color 140ms ease;
+  }
+  .cv.m .mcomp:focus-within {
+    border-color: var(--d-comp-focus-line);
   }
   .cv.m .mcomp .mcomp-row1 {
     width: 100%;
@@ -532,7 +538,7 @@
     color: var(--ink);
   }
   .cv.m .mcomp .comp-action.stopb.is-subtle::before {
-    background: var(--bg-subtle);
+    background: var(--mcomp-btn-bg);
   }
   .cv.m .mcomp .comp-action.stopb.is-busy {
     color: var(--bg);
@@ -553,7 +559,7 @@
   }
   .cv.m .mcomp .comp-action.cp-recall-btn::before,
   .cv.m .mcomp .comp-action.cp-qicon::before {
-    background: var(--bg-subtle);
+    background: var(--mcomp-btn-bg);
   }
   .cv.m .mcomp .comp-action.cp-qicon:disabled {
     color: var(--ink-3);
@@ -564,7 +570,7 @@
     color: var(--ink-3);
   }
   .cv.m .mcomp .comp-action.send::before {
-    background: var(--bg-subtle);
+    background: var(--mcomp-btn-bg);
   }
   .cv.m .mcomp .comp-action.send.is-active {
     color: var(--btn-fg);
@@ -1375,12 +1381,13 @@
   /* 键盘态（SE3 375×287 与 Pro 402×383）：顶栏 44px、底安全区归零、输入底座紧贴键盘上沿零黑带，正文可读高 >= 49% */
   .cv.m.kb-open .mdock,
   .cv.m.kb-open:not(.notabs) .mdock {
-    padding: var(--sp-1) var(--sp-3) var(--sp-1);
+    padding: var(--sp-1) var(--sp-2) var(--sp-1);
     gap: 2px;
   }
   .cv.m.kb-open .mcomp {
     margin-bottom: 0;
-    gap: 2px;
+    padding: 2px var(--sp-2) 0;
+    gap: 0;
   }
   .cv.m.kb-open .mcomp .mcomp-row1 .in {
     min-height: 32px;
