@@ -578,6 +578,7 @@
     z-index: 2;
   }
 
+  .cv:not(.m) .a-side .a-tpw .a-rerunb,
   .cv:not(.m) .a-side .a-tpw .a-pinb,
   .cv:not(.m) .a-side .a-tpw.pinned .a-pinb,
   .cv:not(.m) .a-side .a-tpw .a-moreb {
@@ -606,10 +607,20 @@
     content: none;
   }
 
+  .cv:not(.m) .a-side .a-tpw .a-rerunb svg,
   .cv:not(.m) .a-side .a-tpw .a-pinb svg,
   .cv:not(.m) .a-side .a-tpw .a-moreb svg {
     width: 13px;
     height: 13px;
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-rerunb {
+    color: var(--fail);
+  }
+
+  .cv:not(.m) .a-side .a-tpw .a-rerunb:disabled {
+    opacity: 0.45;
+    cursor: default;
   }
 
   .cv:not(.m) .a-side .a-tpw.pinned .a-pinb {
@@ -638,6 +649,10 @@
     pointer-events: none;
   }
 
+  .cv:not(.m) .a-side .a-tpw.has-three-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
+    padding-right: 84px;
+  }
+
   .cv:not(.m) .a-side .a-tpw.has-two-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
     padding-right: 56px;
   }
@@ -646,6 +661,7 @@
     padding-right: 32px;
   }
 
+  .cv:not(.m) .a-side .a-tpw .a-rerunb:hover,
   .cv:not(.m) .a-side .a-tpw .a-pinb:hover,
   .cv:not(.m) .a-side .a-tpw .a-moreb:hover {
     background: color-mix(in srgb, var(--ink) 8%, transparent);

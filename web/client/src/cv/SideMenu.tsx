@@ -4,14 +4,18 @@ import React, { useEffect, useLayoutEffect, useRef, useState, useSyncExternalSto
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, Smile } from 'lucide-react';
+import { ExternalLink, Filter, FolderInput, FolderOutput, Link2, Pen, Pin, Plus, RotateCw, Smile } from 'lucide-react';
+import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { isPinned } from '@client/src/data/topicPins';
-import { useSnapshot } from '@client/src/hooks/use-workbench';
+import { newOpId, useSnapshot } from '@client/src/hooks/use-workbench';
 import { butlerActionFlags, copyActionLink, projectActionFlags, topicActionFlags, useActionCaps } from './actions';
 import { usePinTopic } from './PinBits';
 import { moveTopicToProject } from './TitleEdit';
 import { openAvatarPicker } from './ProjectAvatarPicker';
+import { sendOp } from './sendOp';
+import { quickRerunAction } from './sideGroupTopics';
+import { selectTopicView } from './topicSelectors';
 import { portalRoot } from './useFloatingPop';
 import './projectmenu.css';
 
@@ -362,11 +366,31 @@ export const SideMenu: React.FC = () => {
   }
   const pinned: boolean = isPinned(m.t);
   const tFlags = topicActionFlags(m.t, caps, snap?.projects ?? []);
+  const rerun = selectTopicView(m.t).stopped ? quickRerunAction(m.t) : null;
   const W = 224;
   const left: number = pos?.left ?? Math.max(8, Math.min(m.x, window.innerWidth - W - 8));
   const top: number = pos?.top ?? Math.max(8, Math.min(m.y, window.innerHeight - 240 - 8));
   return createPortal(
     <div ref={box} className="pj-pop tp-ctx" role="menu" aria-label={`T${m.t.number ?? ''} 的菜单`} data-testid="side-topic-menu" style={{ position: 'fixed', left, top, right: 'auto', width: W, zIndex: 75 }}>
+      {rerun ? (
+        <button
+          type="button"
+          role="menuitem"
+          className="pj-mi"
+          data-testid="side-menu-topic-rerun"
+          onClick={act(() => {
+            void sendOp(
+              { op_id: newOpId(), kind: 'recover', topic_key: m.t.key, payload: { ...rerun.payload } },
+              qc,
+            ).then((res) => {
+              if (res.phase === 'done') toast.success(`已发起「${rerun.label}」`);
+              else if (res.phase === 'failed') toast.error(res.message || '快捷重跑失败，可点进话题再试');
+            });
+          })}
+        >
+          <b><RotateCw aria-hidden="true" />{rerun.label}</b>
+        </button>
+      ) : null}
       {tFlags.rename ? (
         <button type="button" role="menuitem" className="pj-mi" data-testid="side-menu-topic-rename" onClick={act(() => { renaming = m.rid; emit(); })}>
           <b><Pen aria-hidden="true" />改名</b>

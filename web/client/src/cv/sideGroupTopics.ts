@@ -1,16 +1,24 @@
 /** 侧栏与移动端专项卡统一的分组话题折叠纯函数（管家、全部专项与群聊共用同一套规则）：
- *  - 活的话题（等你、停住了、可能卡住、在做、有结果未读）始终全露、绝不截断；
+ *  - 活的话题（等你、未看失败停住了、可能卡住、在做、有结果未读）始终全露、绝不截断；
+ *  - 已打开看过的失败话题，或同专项下已有更新活跃/完结话题接管时，自动静默退入普通区并保留原状态标与快捷重跑入口；
  *  - 当前打开的话题保底外露，不占默认名额；
  *  - 已读完结的话题默认留最近 GROUP_CALM_DEFAULT 条并视觉微弱退让，余量收进「更早的 N 个」原地按 GROUP_EXPAND_STEP 步进展开（无硬上限）；
  *  - 绝不折 1 条：折起前若只多出 1 条直接全露，不出现「更早的 1 个」。 */
-import type { SnapshotTopic } from '@shared/api.interface';
+import { useSyncExternalStore } from 'react';
+import type { RecoverPayload, SnapshotTopic } from '@shared/api.interface';
+import { seenToken } from '@client/src/data/topicSeen';
+import { isLeftGroup, topicAllows } from './groups';
 import { byNumberDesc } from './lib';
-import { selectIsLiveTopic, selectRoleActivity, selectTopicView } from './topicSelectors';
+import { recoverPayload, recoverPlan } from './recover';
+import { isOrdinaryTopic, selectIsLiveTopic, selectRoleActivity, selectTopicView } from './topicSelectors';
 
 /** 每个分组默认外露的近期已读完结话题条数 */
 export const GROUP_CALM_DEFAULT = 3;
 /** 原地渐进展开步长（无硬上限） */
 export const GROUP_EXPAND_STEP = 25;
+/** 侧栏已看失败话题签名的本机持久化键（最多留最近 200 条，防止无界增长） */
+export const SIDE_STOPPED_SEEN_KEY = 'covey.sideStoppedSeen.v1';
+const MAX_STOPPED_SEEN_ENTRIES = 200;
 
 export interface GroupTopicsSelection {
   shown: SnapshotTopic[];
@@ -40,13 +48,123 @@ export interface SelectGroupTopicsInput {
   expandStep?: number;
 }
 
-/** 判定话题是否属于「活的」：等你、停住了、可能卡住、在做（含排队），或有结果未读（排除失败停住且未读） */
+export interface ProjectGroupCounts {
+  waiting: number;
+  stopped: number;
+  stuck: number;
+  running: number;
+  leadWaiting: boolean;
+  leadRunning: boolean;
+  leadLive: boolean;
+}
+
+export interface QuickRerunAction {
+  payload: RecoverPayload;
+  label: string;
+}
+
+/** 标识一条失败话题当前这一轮失败的版本签名：重跑并再次失败后签名变化，立刻重新回到高优提醒 */
+export function stoppedFailureSig(
+  t: Pick<SnapshotTopic, 'round' | 'updated_at' | 'latest_job_id' | 'latest_key'>,
+): string {
+  return seenToken(t);
+}
+
+/** 解析本机持久化保存的已看失败签名映射 */
+export function parseStoppedSeenMap(raw: string | null): Record<string, string> {
+  if (!raw) return {};
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (k && typeof v === 'string' && v) out[k] = v;
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+/** 比较两条话题的新旧（优先采用不随心跳变化的单调 T 号与开工时间 started_at，确保排序与退场判定稳定） */
+function isStrictlyNewerTopic(
+  cand: Pick<SnapshotTopic, 'number' | 'started_at' | 'updated_at'>,
+  base: Pick<SnapshotTopic, 'number' | 'started_at' | 'updated_at'>,
+): boolean {
+  const cn: number | null = typeof cand.number === 'number' && Number.isFinite(cand.number) && cand.number > 0 ? cand.number : null;
+  const bn: number | null = typeof base.number === 'number' && Number.isFinite(base.number) && base.number > 0 ? base.number : null;
+  if (cn !== null && bn !== null && cn !== bn) return cn > bn;
+  const cs: number | null = typeof cand.started_at === 'number' && Number.isFinite(cand.started_at) && cand.started_at > 0 ? cand.started_at : null;
+  const bs: number | null = typeof base.started_at === 'number' && Number.isFinite(base.started_at) && base.started_at > 0 ? base.started_at : null;
+  if (cs !== null && bs !== null && cs !== bs) return cs > bs;
+  return (cand.updated_at || 0) > (base.updated_at || 0);
+}
+
+/** 判断同专项下是否已有更新且处于活跃/完结（非失败、非手动停止、非空闲）的话题接管 */
+export function hasNewerProjectTakeover(
+  topic: SnapshotTopic,
+  allTopics: readonly SnapshotTopic[],
+  opts: { qKeys?: ReadonlySet<string>; live?: boolean } = {},
+): boolean {
+  if (!topic.project_key || !isOrdinaryTopic(topic)) return false;
+  for (const other of allTopics) {
+    if (other.key === topic.key || other.project_key !== topic.project_key || !isOrdinaryTopic(other)) continue;
+    if (!isStrictlyNewerTopic(other, topic)) continue;
+    const v = selectTopicView(other, { qKeys: opts.qKeys, live: opts.live });
+    if (v.doing || v.waiting || v.stuck || v.finished || v.unreadResult) return true;
+  }
+  return false;
+}
+
+/** 计算侧栏可自动静默退场到普通区的失败话题集合（已看过同轮失败，或同专项已有更新话题接管） */
+export function resolveRetiredStoppedKeys(
+  topics: readonly SnapshotTopic[],
+  stoppedKeys: ReadonlySet<string>,
+  seenMap: Readonly<Record<string, string>>,
+  opts: { qKeys?: ReadonlySet<string>; live?: boolean } = {},
+): Set<string> {
+  const retired = new Set<string>();
+  if (!stoppedKeys.size) return retired;
+  for (const t of topics) {
+    if (!isOrdinaryTopic(t) || !stoppedKeys.has(t.key)) continue;
+    if (opts.qKeys?.has(t.key)) continue;
+    const seenSig: string | undefined = seenMap[t.key];
+    if (seenSig && seenSig === stoppedFailureSig(t)) {
+      retired.add(t.key);
+      continue;
+    }
+    if (hasNewerProjectTakeover(t, topics, opts)) {
+      retired.add(t.key);
+    }
+  }
+  return retired;
+}
+
+/** 从原始失败集合中剔除已静默退场的话题，得到仍需高优红点提醒的失败集合 */
+export function activeStoppedKeys(
+  stoppedKeys: ReadonlySet<string>,
+  retiredStoppedKeys?: ReadonlySet<string>,
+): Set<string> {
+  if (!retiredStoppedKeys?.size) return new Set<string>(stoppedKeys);
+  const out = new Set<string>();
+  for (const k of stoppedKeys) {
+    if (!retiredStoppedKeys.has(k)) out.add(k);
+  }
+  return out;
+}
+
+/** 判定话题是否属于「活的」：等你、未退场的停住了、可能卡住、在做（含排队），或有结果未读 */
 export function isLiveTopic(
   t: SnapshotTopic,
   stoppedKeys: ReadonlySet<string>,
   qKeys: ReadonlySet<string>,
   live = true,
+  retiredStoppedKeys?: ReadonlySet<string>,
 ): boolean {
+  if (retiredStoppedKeys?.has(t.key) && !qKeys.has(t.key)) {
+    const v = selectTopicView(t, { stoppedKeys, qKeys, live });
+    if (v.stopped && !v.waiting && !v.doing && !v.stuck && !v.unreadResult) return false;
+  }
   return selectIsLiveTopic(t, { stoppedKeys, qKeys, live });
 }
 
@@ -68,7 +186,7 @@ export function projectGroupCounts(
   stoppedKeys: ReadonlySet<string>,
   qKeys: ReadonlySet<string>,
   live = true,
-): { waiting: number; stopped: number; stuck: number; running: number; leadWaiting: boolean; leadRunning: boolean; leadLive: boolean } {
+): ProjectGroupCounts {
   const la = leadActivity(lead, qKeys, live);
   let topicWaiting = 0;
   let topicStopped = 0;
@@ -90,6 +208,43 @@ export function projectGroupCounts(
     leadRunning: la.running,
     leadLive: la.live,
   };
+}
+
+/** 在侧栏专项分组计数里扣除已静默退场的失败话题，避免已读/已接管失败继续撑起红点数字 */
+export function retireProjectGroupCounts(
+  counts: ProjectGroupCounts,
+  own: readonly SnapshotTopic[],
+  retiredStoppedKeys: ReadonlySet<string>,
+  qKeys: ReadonlySet<string>,
+  live = true,
+): ProjectGroupCounts {
+  if (!retiredStoppedKeys.size || counts.stopped <= 0) return counts;
+  let retiredCount = 0;
+  for (const t of own) {
+    if (!retiredStoppedKeys.has(t.key)) continue;
+    const v = selectTopicView(t, { qKeys, live });
+    if (!v.waiting && v.stopped) retiredCount += 1;
+  }
+  if (!retiredCount) return counts;
+  return { ...counts, stopped: Math.max(0, counts.stopped - retiredCount) };
+}
+
+/** 解析侧栏失败话题的一键快捷重跑参数与按钮文案（严格校验群权限、topicAllows 与 job_id） */
+export function quickRerunAction(t: SnapshotTopic): QuickRerunAction | null {
+  if (!isOrdinaryTopic(t) || isLeftGroup(t) || !topicAllows(t, 'recover')) return null;
+  const jobId: string = String(t.latest_job_id ?? '').trim();
+  if (!jobId) return null;
+  if (t.latest_failure && Array.isArray(t.latest_failure.actions)) {
+    const plan = recoverPlan(t.latest_failure, { canSwitch: false });
+    const pick = plan.buttons.find((b) => b.primary && b.how === 'recover' && b.key !== 'stop_auto_retry')
+      ?? plan.buttons.find((b) => b.how === 'recover' && b.key !== 'stop_auto_retry');
+    if (pick) {
+      const payload = recoverPayload(jobId, pick.key);
+      if (payload) return { payload, label: pick.label };
+    }
+  }
+  const fallback = recoverPayload(jobId, 'continue');
+  return fallback ? { payload: fallback, label: '检查并继续' } : null;
 }
 
 /** 桌面侧栏当前作用域下「只看活跃 N」计数：纳入有待答或运行中的专项负责人（kind === 'lead'） */
@@ -213,4 +368,50 @@ export function selectGroupTopics(input: SelectGroupTopicsInput): GroupTopicsSel
     nextExtra,
     nextStepCount,
   };
+}
+
+/* ---------- 本机已看失败话题签名 store（桌面侧栏与手机 SwitcherSheet 共享） ---------- */
+
+let stoppedSeenState: Readonly<Record<string, string>> = (() => {
+  try {
+    if (typeof window === 'undefined') return {};
+    return parseStoppedSeenMap(window.localStorage.getItem(SIDE_STOPPED_SEEN_KEY));
+  } catch {
+    return {};
+  }
+})();
+
+const stoppedSeenListeners = new Set<() => void>();
+
+export const getStoppedSeenMap = (): Readonly<Record<string, string>> => stoppedSeenState;
+
+export const useStoppedSeenMap = (): Readonly<Record<string, string>> =>
+  useSyncExternalStore(
+    (cb: () => void) => {
+      stoppedSeenListeners.add(cb);
+      return () => stoppedSeenListeners.delete(cb);
+    },
+    getStoppedSeenMap,
+    () => stoppedSeenState,
+  );
+
+/** 记录用户已点开看过某条失败话题的当前失败轮次签名 */
+export function markStoppedTopicSeen(key: string, sig: string): void {
+  if (!key || !sig || stoppedSeenState[key] === sig) return;
+  const next: Record<string, string> = { ...stoppedSeenState, [key]: sig };
+  const keys = Object.keys(next);
+  if (keys.length > MAX_STOPPED_SEEN_ENTRIES) {
+    for (const dropKey of keys.slice(0, keys.length - MAX_STOPPED_SEEN_ENTRIES)) {
+      delete next[dropKey];
+    }
+  }
+  stoppedSeenState = next;
+  try {
+    if (typeof window !== 'undefined') {
+      window.localStorage.setItem(SIDE_STOPPED_SEEN_KEY, JSON.stringify(next));
+    }
+  } catch {
+    /* 静默降级 */
+  }
+  stoppedSeenListeners.forEach((fn: () => void) => fn());
 }

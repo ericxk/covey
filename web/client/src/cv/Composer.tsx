@@ -15,7 +15,7 @@ import { newOpId, snapshotFetched } from '@client/src/hooks/use-workbench';
 const RICH_PRELOAD_MS = 5000;
 import { errorText } from './format';
 import { localImage, useAttachments, type Attachment } from './attachments';
-import { BIG_HINT, composerMaxHeight, ENTER_HINT, QUEUE_KEY, SEND_KEY } from './composerText';
+import { applyTextPaste, BIG_HINT, composerMaxHeight, ENTER_HINT, htmlLinksToMarkdown, QUEUE_KEY, SEND_KEY } from './composerText';
 import type { LaunchBox } from './launch';
 import { LaunchLine, LaunchNote, LaunchPanel } from './LaunchPanel';
 import { pref, setPref } from './lib';
@@ -369,7 +369,26 @@ export const Composer: React.FC<{
   const sendLabel: string = fresh ? '开始任务' : baseLabel;
   // 开新话题、答题时不带附件
   const noFiles: string = onSubmit ? '答题时不带附件，答完再发' : '';
-  const { drag, pick, addFiles, onPaste, dropProps, chips, fileInput } = useComposerFiles({ att, noFiles });
+  const { drag, pick, addFiles, onPaste: onFilePaste, dropProps, chips, fileInput } = useComposerFiles({ att, noFiles });
+  // 纯文本/手机模式粘贴富链接（text/html <a href>）时自动转成 [文字](链接)，不影响文件粘贴与桌面富文本模式
+  const onAreaPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>): void => {
+    if ((e.clipboardData?.files?.length ?? 0) > 0) {
+      onFilePaste(e);
+      return;
+    }
+    const html: string = e.clipboardData?.getData('text/html') ?? '';
+    const plainClip: string = e.clipboardData?.getData('text/plain') ?? '';
+    const md: string | null = htmlLinksToMarkdown(html, plainClip);
+    if (md === null) return;
+    e.preventDefault();
+    const el: HTMLTextAreaElement = e.currentTarget;
+    const start: number = el.selectionStart ?? el.value.length;
+    const end: number = el.selectionEnd ?? start;
+    const edited = applyTextPaste(el.value, start, end, md);
+    change(fromShown(edited.value));
+    caret.current = { start: edited.start, end: edited.end };
+    if (route?.onTrigger) emitTrigger(resolveMentionTrigger(edited.value, edited.end, false, lastTriggerRef.current));
+  };
 
   // 随内容长高：编辑器（contenteditable）本来就随内容长高，文本框用 CSS field-sizing（不支持的浏览器按帧量一次文本框自己）；
   // 这里只在对话区变高变矮、放大收回、换模式、附件增减时算一次上限（max-height），不再每个按键先放开高度、量 scrollHeight、
@@ -620,7 +639,7 @@ export const Composer: React.FC<{
         }, 120);
       } : undefined}
       onKeyDown={onKeyDown}
-      onPaste={onPaste}
+      onPaste={onAreaPaste}
       onFocus={boxMode === 'lite' && wantRich ? upgradeNow : undefined}
       onPointerDown={boxMode === 'lite' && wantRich ? upgradeNow : undefined}
     />

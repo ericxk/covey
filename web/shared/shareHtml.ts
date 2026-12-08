@@ -55,6 +55,16 @@ export interface CreateShareResponse {
 
 const SAFE_DATA_IMG_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/u;
 const SAFE_HREF_RE = /^(?:https?:\/\/|mailto:)/iu;
+const REDACT_INLINE_LITERAL = '[[已脱敏]]';
+const REDACT_BLOCK_LITERAL = '[[已隐私涂红]]';
+const REDACT_INLINE_HTML = '<span class="sh-redact" aria-label="已隐私脱敏">已脱敏</span>';
+const REDACT_BLOCK_HTML = '<div class="sh-redact-blk" aria-label="已隐私涂红">已隐私涂红</div>';
+
+function renderRedactionTokens(escaped: string): string {
+  return escaped
+    .split(REDACT_BLOCK_LITERAL).join(REDACT_BLOCK_HTML)
+    .split(REDACT_INLINE_LITERAL).join(REDACT_INLINE_HTML);
+}
 
 export interface NormalizedShareInput {
   title: string;
@@ -160,7 +170,7 @@ function renderInline(raw: string): string {
   text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? '');
-  return text;
+  return renderRedactionTokens(text);
 }
 
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/u;
@@ -185,6 +195,12 @@ export function renderShareMarkdown(md: string): string {
       continue;
     }
 
+    if (trimmed === REDACT_BLOCK_LITERAL) {
+      out.push(REDACT_BLOCK_HTML);
+      i += 1;
+      continue;
+    }
+
     // Fenced code block
     const fence = /^(`{3,}|~{3,})\s*([^\s`~]*)\s*$/u.exec(trimmed);
     if (fence) {
@@ -202,7 +218,7 @@ export function renderShareMarkdown(md: string): string {
         codeLines.push(lines[i]);
         i += 1;
       }
-      const codeHtml = escapeHtml(codeLines.join('\n'));
+      const codeHtml = renderRedactionTokens(escapeHtml(codeLines.join('\n')));
       out.push(
         `<div class="sh-code"><div class="sh-code-head"><span>${lang || 'text'}</span><button type="button" class="sh-copy" data-copy>复制</button></div><pre><code>${codeHtml}</code></pre></div>`,
       );
@@ -327,8 +343,10 @@ function fmtShareTime(epochSec?: number): string {
 }
 
 export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonce?: string }): string {
-  const title = escapeHtml((doc.title || 'Covey 对话分享').trim().slice(0, 120));
-  const subtitle = doc.subtitle ? escapeHtml(doc.subtitle.trim().slice(0, 160)) : '';
+  const rawTitle = (doc.title || 'Covey 对话分享').trim().slice(0, 120);
+  const pageTitle = escapeHtml(rawTitle.split(REDACT_INLINE_LITERAL).join('已脱敏'));
+  const title = renderRedactionTokens(escapeHtml(rawTitle));
+  const subtitle = doc.subtitle ? renderRedactionTokens(escapeHtml(doc.subtitle.trim().slice(0, 160))) : '';
   const created = fmtShareTime(doc.createdAt);
   const expires = doc.expiresAt ? fmtShareTime(doc.expiresAt) : '';
   const initialTheme = doc.theme === 'dark' ? 'dark' : 'light';
@@ -342,9 +360,12 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
       ? `<div class="sh-imgs">${safeImgs.map((img) => `<img src="${img.dataUrl}" alt="${escapeHtml(img.alt || '附图')}" class="sh-img" loading="lazy" />`).join('')}</div>`
       : '';
     if (t.role === 'owner') {
-      const bodyHtml = t.body.trim()
-        ? `<div class="sh-owner-body">${escapeHtml(t.body).replace(/\n/g, '<br />')}</div>`
-        : '';
+      const bodyTrimmed = t.body.trim();
+      const bodyHtml = !bodyTrimmed
+        ? ''
+        : bodyTrimmed === REDACT_BLOCK_LITERAL
+          ? REDACT_BLOCK_HTML
+          : `<div class="sh-owner-body">${renderRedactionTokens(escapeHtml(t.body)).replace(/\n/g, '<br />')}</div>`;
       return `<section class="sh-turn sh-owner"><div class="sh-bubble"><div class="sh-meta"><b>${who}</b>${when}</div>${bodyHtml}${imgsHtml}</div></section>`;
     }
     return `<section class="sh-turn sh-agent"><div class="sh-who"><span class="sh-av">${escapeHtml(who.slice(0, 1))}</span><b>${who}</b>${when}</div><div class="sh-md">${renderShareMarkdown(t.body)}</div>${imgsHtml}</section>`;
@@ -356,10 +377,10 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <meta name="robots" content="noindex, nofollow" />
-<title>${title} · Covey</title>
+<title>${pageTitle} · Covey</title>
 <style>
-:root{--bg:#ffffff;--side:#f5f6f8;--card:#f7f8fa;--line:#e5e7eb;--t1:#111318;--t2:#3f4552;--t3:#6b7280;--brand:#2563eb;--bubble:#eef4ff;--bubble-bd:#dbe7ff;--code-bg:#f3f4f6;}
-html[data-theme="dark"]{--bg:#14161a;--side:#0e1013;--card:#1a1d23;--line:#262a33;--t1:#edeef1;--t2:#c8cdd8;--t3:#8a909e;--brand:#60a5fa;--bubble:#1b2438;--bubble-bd:#2a3a5c;--code-bg:#1c2028;}
+:root{--bg:#FAF9F6;--side:#F3F1EB;--card:#F0EDE6;--line:#E6E3DB;--t1:#1C1B18;--t2:#4A4740;--t3:#5B574E;--brand:#1F54C7;--bubble:#ECE8DF;--bubble-bd:#DDD8CC;--code-bg:#F2EFE8;--redact-bg:#F3E8E6;--redact-bd:#D9B8B4;--redact-fg:#8E2323;--redact-hatch:rgba(184,38,38,.12);}
+html[data-theme="dark"]{--bg:#1E1D1A;--side:#141311;--card:#262420;--line:#2E2D29;--t1:#EFECE6;--t2:#B8B3A8;--t3:#A6A094;--brand:#68A2FF;--bubble:#262420;--bubble-bd:#36332D;--code-bg:#181714;--redact-bg:#2B1B1B;--redact-bd:#5D3636;--redact-fg:#F3B4B6;--redact-hatch:rgba(244,114,118,.16);}
 *{box-sizing:border-box}
 body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
 .sh-wrap{max-width:780px;margin:24px auto;background:var(--bg);border:1px solid var(--line);border-radius:16px;overflow:hidden}
@@ -412,6 +433,8 @@ body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system
 .sh-lb{position:fixed;inset:0;background:rgba(0,0,0,.82);display:none;align-items:center;justify-content:center;padding:20px;z-index:50;cursor:zoom-out}
 .sh-lb.open{display:flex}
 .sh-lb img{max-width:96vw;max-height:92vh;border-radius:8px}
+.sh-redact{display:inline-flex;align-items:center;padding:0 6px;margin:0 2px;border-radius:4px;border:1px solid var(--redact-bd);background:repeating-linear-gradient(-45deg,var(--redact-bg),var(--redact-bg) 4px,var(--redact-hatch) 4px,var(--redact-hatch) 6px);color:var(--redact-fg);font-size:11px;font-weight:500;line-height:18px;vertical-align:baseline}
+.sh-redact-blk{margin:8px 0;padding:10px 14px;border-radius:8px;border:1px solid var(--redact-bd);background:repeating-linear-gradient(-45deg,var(--redact-bg),var(--redact-bg) 6px,var(--redact-hatch) 6px,var(--redact-hatch) 10px);color:var(--redact-fg);font-size:12px;font-weight:500;text-align:center}
 @media(max-width:640px){.sh-wrap{margin:0;border-radius:0;border-left:0;border-right:0}.sh-head,.sh-body,.sh-foot{padding-left:16px;padding-right:16px}}
 </style>
 </head>

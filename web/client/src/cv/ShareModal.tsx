@@ -6,7 +6,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Check, Copy, Download, ExternalLink, FileText, Globe, Image as ImageIcon, Trash2, X } from 'lucide-react';
+import { Check, Copy, Download, ExternalLink, EyeOff, FileText, Globe, Image as ImageIcon, RotateCcw, ShieldCheck, ShieldOff, Trash2, X } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { axiosForBackend } from '@lark-apaas/client-toolkit/utils/getAxiosForBackend';
@@ -15,7 +15,15 @@ import { createShare, deleteShare, fetchShares } from '@client/src/api/workbench
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { copyText } from '@client/src/lib/clipboard';
 import { sendOp } from './sendOp';
-import { renderLongImage } from './longImage';
+import { renderLongImageWithLayout } from './longImage';
+import {
+  applyShareRedaction,
+  countSensitiveHits,
+  extractShareBlocks,
+  hitLongImageBlock,
+  toggleRedactedBlock,
+  type LongImageBlockRect,
+} from './shareRedact';
 import {
   collectRoundImageIds,
   composeShareMarkdown,
@@ -151,7 +159,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [imgWidth, setImgWidth] = useState<number>(740);
   const [imgBlob, setImgBlob] = useState<Blob | null>(null);
   const [imgPreviewUrl, setImgPreviewUrl] = useState<string>('');
+  const [imgLayout, setImgLayout] = useState<{ width: number; height: number; blocks: LongImageBlockRect[] } | null>(null);
   const [imgBusy, setImgBusy] = useState<boolean>(false);
+  const [autoRedact, setAutoRedact] = useState<boolean>(true);
+  const [redactedBlocks, setRedactedBlocks] = useState<Set<string>>(() => new Set());
+  const [pickingRedactBlocks, setPickingRedactBlocks] = useState<boolean>(false);
 
   const imageCacheRef = useRef<Map<string, string>>(new Map());
   const renderSeqRef = useRef<number>(0);
@@ -192,7 +204,29 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const roundsBody = useMemo(() => roundsToBodyMarkdown(selectedRounds), [selectedRounds]);
   const roundsBodyBytes = useMemo(() => utf8ByteLength(roundsBody), [roundsBody]);
   const shareTurns = useMemo(() => roundsToShareTurns(selectedRounds), [selectedRounds]);
-  const shareTurnsJsonBytes = useMemo(() => utf8ByteLength(JSON.stringify(shareTurns)), [shareTurns]);
+  const shareBlocks = useMemo(() => extractShareBlocks(shareTurns), [shareTurns]);
+  const validBlockIds = useMemo(() => new Set(shareBlocks.map((b) => b.id)), [shareBlocks]);
+  const activeRedactedBlocks = useMemo(() => {
+    const next = new Set<string>();
+    redactedBlocks.forEach((id) => {
+      if (validBlockIds.has(id)) next.add(id);
+    });
+    return next;
+  }, [redactedBlocks, validBlockIds]);
+  const redactedTurnsRes = useMemo(
+    () => applyShareRedaction(
+      { title: '', subtitle, turns: shareTurns, theme },
+      { autoRedact, redactedBlockIds: activeRedactedBlocks },
+    ),
+    [subtitle, shareTurns, theme, autoRedact, activeRedactedBlocks],
+  );
+  const titleSensitiveHits = useMemo(() => countSensitiveHits(debouncedTitle), [debouncedTitle]);
+  const autoHitCount = redactedTurnsRes.autoHitCount + titleSensitiveHits;
+  const manualBlockCount = redactedTurnsRes.manualBlockCount;
+  const shareTurnsJsonBytes = useMemo(
+    () => utf8ByteLength(JSON.stringify(redactedTurnsRes.doc.turns)),
+    [redactedTurnsRes.doc.turns],
+  );
   const imageCount = useMemo(() => collectRoundImageIds(selectedRounds, 9).length, [selectedRounds]);
   const approxMarkdownChars = useMemo(
     () => shareMarkdownHeader(debouncedTitle, subtitle).length + (roundsBody ? 2 + roundsBody.length + 1 : 1),
@@ -206,17 +240,17 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     () => validateWebSharePrepared({
       title: debouncedTitle,
       subtitle,
-      turnsCount: shareTurns.length,
+      turnsCount: redactedTurnsRes.doc.turns.length,
       turnsJsonBytes: shareTurnsJsonBytes,
       theme,
       expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
     }),
-    [debouncedTitle, subtitle, shareTurns.length, shareTurnsJsonBytes, theme, expiresDays],
+    [debouncedTitle, subtitle, redactedTurnsRes.doc.turns.length, shareTurnsJsonBytes, theme, expiresDays],
   );
 
   useEffect(() => {
     setWebPayloadError('');
-  }, [selectedSig, debouncedTitle, theme, expiresDays]);
+  }, [selectedSig, debouncedTitle, theme, expiresDays, autoRedact, activeRedactedBlocks]);
 
   // 自动渲染长图预览：按防抖后标题、稳定轮次指纹与递增序号防竞态，复用已拉取的内嵌图片
   const rebuildImage = useCallback(async (): Promise<void> => {
@@ -227,14 +261,18 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       const dataUrls = await fetchEmbeddedImages(rounds, imageCacheRef.current);
       if (seq !== renderSeqRef.current || !mountedRef.current) return;
       const turns = roundsToShareTurns(rounds, dataUrls);
-      const blob = await renderLongImage({ title: debouncedTitle, subtitle, turns, theme }, { width: imgWidth, theme });
+      const rendered = await renderLongImageWithLayout(
+        { title: debouncedTitle, subtitle, turns, theme },
+        { width: imgWidth, theme, redact: { auto: autoRedact, redactedBlocks: activeRedactedBlocks } },
+      );
       if (seq !== renderSeqRef.current || !mountedRef.current) return;
-      const nextUrl = URL.createObjectURL(blob);
+      const nextUrl = URL.createObjectURL(rendered.blob);
       const prevUrl = previewUrlRef.current;
       previewUrlRef.current = nextUrl;
       if (prevUrl) URL.revokeObjectURL(prevUrl);
-      setImgBlob(blob);
+      setImgBlob(rendered.blob);
       setImgPreviewUrl(nextUrl);
+      setImgLayout({ width: rendered.width, height: rendered.height, blocks: rendered.blocks });
     } catch (e: unknown) {
       if (seq === renderSeqRef.current && mountedRef.current) {
         toast.error(e instanceof Error ? e.message : '长图生成失败');
@@ -244,7 +282,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         setImgBusy(false);
       }
     }
-  }, [selectedSig, debouncedTitle, subtitle, theme, imgWidth]);
+  }, [selectedSig, debouncedTitle, subtitle, theme, imgWidth, autoRedact, activeRedactedBlocks]);
 
   useEffect(() => {
     if (tab === 'image') void rebuildImage();
@@ -323,7 +361,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     const livePreCheck = validateWebSharePrepared({
       title,
       subtitle,
-      turnsCount: shareTurns.length,
+      turnsCount: redactedTurnsRes.doc.turns.length,
       turnsJsonBytes: shareTurnsJsonBytes,
       theme,
       expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
@@ -336,11 +374,15 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     setWebPayloadError('');
     try {
       const dataUrls = await fetchEmbeddedImages(selectedRounds, imageCacheRef.current);
-      const turns = roundsToShareTurns(selectedRounds, dataUrls);
+      const rawTurns = roundsToShareTurns(selectedRounds, dataUrls);
+      const redactedDoc = applyShareRedaction(
+        { title, subtitle, turns: rawTurns, theme },
+        { autoRedact, redactedBlockIds: activeRedactedBlocks },
+      ).doc;
       const fullCheck = validateWebShare({
-        title,
-        subtitle,
-        turns,
+        title: redactedDoc.title,
+        subtitle: redactedDoc.subtitle,
+        turns: redactedDoc.turns,
         theme,
         expiresAt: expiresDays > 0 ? Math.floor(Date.now() / 1000) + expiresDays * 86400 : null,
       });
@@ -349,7 +391,13 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         toast.error(fullCheck.error);
         return;
       }
-      const created = await createShare({ title, subtitle, turns, expires_days: expiresDays, theme });
+      const created = await createShare({
+        title: redactedDoc.title,
+        subtitle: redactedDoc.subtitle,
+        turns: redactedDoc.turns,
+        expires_days: expiresDays,
+        theme,
+      });
       const fullUrl = resolveShareUrl(created.url);
       if (mountedRef.current) setWebResult({ url: fullUrl, token: created.token });
       toast.success('网页分享链接已生成');
@@ -363,8 +411,18 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const downloadOfflineHtml = async (previewOnly = false): Promise<void> => {
     const dataUrls = await fetchEmbeddedImages(selectedRounds, imageCacheRef.current);
-    const turns = roundsToShareTurns(selectedRounds, dataUrls);
-    const html = renderShareDocument({ title, subtitle, turns, createdAt: Math.floor(Date.now() / 1000), theme });
+    const rawTurns = roundsToShareTurns(selectedRounds, dataUrls);
+    const redactedDoc = applyShareRedaction(
+      { title, subtitle, turns: rawTurns, theme },
+      { autoRedact, redactedBlockIds: activeRedactedBlocks },
+    ).doc;
+    const html = renderShareDocument({
+      title: redactedDoc.title,
+      subtitle: redactedDoc.subtitle,
+      turns: redactedDoc.turns,
+      createdAt: Math.floor(Date.now() / 1000),
+      theme,
+    });
     const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     if (previewOnly) {
@@ -378,6 +436,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     a.click();
     window.setTimeout(() => URL.revokeObjectURL(url), 5000);
     toast.success('离线网页（.html）已下载，发给同事双击即可打开');
+  };
+
+  const onToggleBlockRedact = (blockId: string): void => {
+    setRedactedBlocks((prev) => toggleRedactedBlock(prev, blockId));
+  };
+
+  const onPreviewStageClick = (e: React.MouseEvent<HTMLDivElement>): void => {
+    if (!imgLayout || (e.target as HTMLElement).closest('button')) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const lx = ((e.clientX - rect.left) / rect.width) * imgLayout.width;
+    const ly = ((e.clientY - rect.top) / rect.height) * imgLayout.height;
+    const hit = hitLongImageBlock(imgLayout.blocks, lx, ly);
+    if (hit) onToggleBlockRedact(hit.id);
   };
 
   const toggleRound = (key: string): void => {
@@ -467,6 +539,40 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         ) : null}
       </div>
 
+      {tab === 'image' || tab === 'web' ? (
+        <div className={`shm-privacy${!autoRedact && autoHitCount > 0 ? ' is-raw' : ''}`} data-testid="share-privacy-bar">
+          <div className="shm-privacy-info">
+            {autoRedact ? <ShieldCheck aria-hidden="true" /> : <ShieldOff aria-hidden="true" />}
+            <span>
+              {autoRedact
+                ? (autoHitCount > 0 ? `已自动脱敏 ${autoHitCount} 处敏感信息` : '已开启本地隐私脱敏（未检出敏感词）')
+                : (autoHitCount > 0 ? `已还原原文（含 ${autoHitCount} 处敏感信息）` : '已关闭自动脱敏')}
+              {manualBlockCount > 0 ? ` · 手动涂红 ${manualBlockCount} 块` : ''}
+            </span>
+          </div>
+          <div className="shm-privacy-acts">
+            <button
+              type="button"
+              className="shm-opt"
+              data-testid="share-redact-toggle"
+              onClick={() => setAutoRedact((v) => !v)}
+            >
+              {autoRedact ? <><RotateCcw aria-hidden="true" /> 还原原文</> : <><ShieldCheck aria-hidden="true" /> 重新脱敏</>}
+            </button>
+            {manualBlockCount > 0 ? (
+              <button
+                type="button"
+                className="shm-link-btn"
+                data-testid="share-redact-clear"
+                onClick={() => setRedactedBlocks(new Set())}
+              >
+                清除涂红
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+
       {tab === 'image' ? (
         <>
           <div className="shm-opts">
@@ -474,9 +580,35 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             <button type="button" className={`shm-opt${theme === 'dark' ? ' on' : ''}`} onClick={() => setTheme('dark')}>深色版</button>
             <button type="button" className={`shm-opt${imgWidth === 740 ? ' on' : ''}`} onClick={() => setImgWidth(740)}>电脑宽图</button>
             <button type="button" className={`shm-opt${imgWidth === 420 ? ' on' : ''}`} onClick={() => setImgWidth(420)}>手机竖图</button>
+            <span className="shm-note shm-redact-tip">点按预览区块可手动涂红或复原</span>
           </div>
           <div className="shm-preview">
-            {imgBusy ? <p className="shm-note">正在渲染高清长图…</p> : imgPreviewUrl ? <img src={imgPreviewUrl} alt="对话长图预览" /> : null}
+            {imgBusy ? (
+              <p className="shm-note">正在渲染高清长图…</p>
+            ) : imgPreviewUrl ? (
+              <div className="shm-stage" onClick={onPreviewStageClick} data-testid="share-image-stage">
+                <img src={imgPreviewUrl} alt="对话长图预览" />
+                {imgLayout ? imgLayout.blocks.map((b) => (
+                  <button
+                    key={b.id}
+                    type="button"
+                    className={`shm-hit${b.redacted ? ' on' : ''}`}
+                    data-testid="share-redact-hit"
+                    data-block-id={b.id}
+                    aria-pressed={b.redacted}
+                    aria-label={b.redacted ? `取消涂红${b.label}` : `涂红${b.label}`}
+                    title={b.redacted ? `点按取消涂红（${b.label}）` : `点按手动涂红（${b.label}）`}
+                    style={{
+                      left: `${(b.x / imgLayout.width) * 100}%`,
+                      top: `${(b.y / imgLayout.height) * 100}%`,
+                      width: `${(b.w / imgLayout.width) * 100}%`,
+                      height: `${(b.h / imgLayout.height) * 100}%`,
+                    }}
+                    onClick={() => onToggleBlockRedact(b.id)}
+                  />
+                )) : null}
+              </div>
+            ) : null}
           </div>
         </>
       ) : null}
@@ -515,8 +647,48 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             <button type="button" className={`shm-opt${theme === 'dark' ? ' on' : ''}`} onClick={() => setTheme('dark')}>默认深色</button>
           </div>
           <p className="shm-note">
-            在线链接为只读静态快照，不暴露工作台其它话题。若当前妙搭应用可见范围设为仅自己可见，发给外部同事建议使用下方「下载离线网页（.html）」，双击即可完整浏览。
+            在线链接与离线网页均同步应用上方隐私脱敏与涂红设置，仅包含勾选对话快照，不暴露工作台其它话题。若当前妙搭应用可见范围设为仅自己可见，发给外部同事建议使用下方「下载离线网页（.html）」，双击即可完整浏览。
           </p>
+          {shareBlocks.length > 0 ? (
+            <div className="shm-web-redact">
+              <button
+                type="button"
+                className="shm-link-btn"
+                data-testid="share-web-redact-toggle"
+                onClick={() => setPickingRedactBlocks((v) => !v)}
+              >
+                {pickingRedactBlocks
+                  ? '收起逐块涂红清单'
+                  : `按区块手动涂红（共 ${shareBlocks.length} 块${manualBlockCount > 0 ? `，已涂红 ${manualBlockCount} 块` : ''}）`}
+              </button>
+              {pickingRedactBlocks ? (
+                <div className="shm-list" style={{ marginTop: 8 }}>
+                  {shareBlocks.map((b) => {
+                    const on = activeRedactedBlocks.has(b.id);
+                    return (
+                      <button
+                        key={b.id}
+                        type="button"
+                        className={`shm-row shm-blk-row${on ? ' is-redacted' : ''}`}
+                        data-testid="share-web-redact-block"
+                        aria-pressed={on}
+                        onClick={() => onToggleBlockRedact(b.id)}
+                      >
+                        <div className="shm-row-main">
+                          <div className="shm-row-title">{b.label}</div>
+                          <div className="shm-row-sub">{b.preview}</div>
+                        </div>
+                        <span className={`short shm-blk-state${on ? ' on' : ''}`}>
+                          <EyeOff aria-hidden="true" />
+                          {on ? '已涂红' : '涂红'}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
           {webError ? <div className="shm-warn" role="alert">{webError}</div> : null}
           {webResult ? (
             <div className="shm-res">

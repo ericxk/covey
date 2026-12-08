@@ -206,3 +206,182 @@ export function composerMaxHeight(i: ComposerHeightInput): number {
   if (kbOpen) return fit(Math.min(132, Math.max(64, Math.round(space * 0.36))));
   return fit(Math.round(vh * (i.desktop ? 0.4 : 0.28)));
 }
+
+/* ---------- 纯文本与手机模式粘贴富链接转 Markdown（纯函数，零 DOM 依赖、防脚本协议） ---------- */
+
+const SAFE_PASTE_HREF_RE = /^(?:https?:\/\/|mailto:)/iu;
+const CTRL_CHAR_RE = /[\u0000-\u001f\u007f]/u;
+const SKIP_HTML_TAGS = new Set(['script', 'style', 'head', 'title', 'noscript', 'template']);
+const BLOCK_BREAK_TAGS = new Set(['p', 'div', 'li', 'tr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote']);
+
+function decodeHtmlEntities(raw: string): string {
+  return raw.replace(/&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z]+));/gu, (m, hex?: string, dec?: string, named?: string) => {
+    if (hex) {
+      const code = Number.parseInt(hex, 16);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    if (dec) {
+      const code = Number.parseInt(dec, 10);
+      return Number.isFinite(code) && code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : m;
+    }
+    switch (named) {
+      case 'amp': return '&';
+      case 'lt': return '<';
+      case 'gt': return '>';
+      case 'quot': return '"';
+      case 'apos': return "'";
+      case 'nbsp': return ' ';
+      default: return m;
+    }
+  });
+}
+
+function safePasteHref(raw: string): string | null {
+  const decoded = decodeHtmlEntities(raw).trim();
+  if (!decoded || CTRL_CHAR_RE.test(decoded)) return null;
+  if (!SAFE_PASTE_HREF_RE.test(decoded)) return null;
+  return decoded.replace(/\(/gu, '%28').replace(/\)/gu, '%29').replace(/\s+/gu, '%20');
+}
+
+function extractHrefAttr(attrText: string): string {
+  const m = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/iu.exec(attrText);
+  return m ? (m[1] ?? m[2] ?? m[3] ?? '') : '';
+}
+
+function escapeMdLinkLabel(label: string): string {
+  return label.replace(/\[/gu, '\\[').replace(/\]/gu, '\\]');
+}
+
+/**
+ * 解析剪贴板 text/html 中的有效 <a href> 链接并转为 [文字](链接) Markdown：
+ * - 仅放行 http / https / mailto 协议，拦截 javascript / vbscript / data 及控制字符混淆；
+ * - 无有效富链接、链接文字与地址相同（裸 URL），或纯文本已包含对应 Markdown 链接时返回 null，交回浏览器原生纯文本粘贴。
+ */
+export function htmlLinksToMarkdown(html: string, plainText = ''): string | null {
+  if (!html || !/<a\b/iu.test(html)) return null;
+
+  let frag = html;
+  const startMark = /<!--\s*StartFragment\s*-->/iu.exec(frag);
+  const endMark = /<!--\s*EndFragment\s*-->/iu.exec(frag);
+  if (startMark && endMark && endMark.index > startMark.index) {
+    frag = frag.slice(startMark.index + startMark[0].length, endMark.index);
+  }
+
+  const tokenRe = /<!--[\s\S]*?-->|<(\/?)([a-zA-Z][a-zA-Z0-9:-]*)([^>]*)>|([^<]+)/gu;
+  let skipDepth = 0;
+  let preDepth = 0;
+  let inAnchor = false;
+  let anchorHref: string | null = null;
+  let anchorBuf = '';
+  let out = '';
+  let pendingBreak = false;
+  let pendingTab = false;
+  let convertedCount = 0;
+
+  const flushBreaks = (): void => {
+    if (pendingBreak && out) {
+      out += '\n';
+      pendingBreak = false;
+      pendingTab = false;
+    } else if (pendingTab && out && !out.endsWith('\n')) {
+      out += '\t';
+      pendingTab = false;
+    }
+  };
+
+  const closeAnchor = (): void => {
+    if (!inAnchor) return;
+    const leadSpace = /^\s/u.test(anchorBuf) ? ' ' : '';
+    const trailSpace = /\s$/u.test(anchorBuf) ? ' ' : '';
+    const cleanLabel = anchorBuf.replace(/\s+/gu, ' ').trim();
+    const safeUrl = anchorHref;
+    inAnchor = false;
+    anchorHref = null;
+    anchorBuf = '';
+
+    if (!cleanLabel) return;
+    flushBreaks();
+    const alreadyMd = Boolean(safeUrl && plainText && plainText.includes(`](${safeUrl})`));
+    if (safeUrl && preDepth === 0 && !alreadyMd && cleanLabel !== safeUrl) {
+      out += `${leadSpace}[${escapeMdLinkLabel(cleanLabel)}](${safeUrl})${trailSpace}`;
+      convertedCount += 1;
+    } else {
+      out += `${leadSpace}${cleanLabel}${trailSpace}`;
+    }
+  };
+
+  let m: RegExpExecArray | null;
+  while ((m = tokenRe.exec(frag)) !== null) {
+    if (m[4] !== undefined) {
+      if (skipDepth > 0) continue;
+      const decoded = decodeHtmlEntities(m[4]).replace(/\r\n?/gu, '\n');
+      if (inAnchor) {
+        anchorBuf += decoded;
+      } else {
+        const text = preDepth > 0 ? decoded : decoded.replace(/[ \t\n]+/gu, (ws) => (ws.includes('\n') && !out ? '' : ' '));
+        if (!text) continue;
+        if (!out && text === ' ') continue;
+        if (pendingBreak && text.trim() === '') continue;
+        flushBreaks();
+        if (out.endsWith('\n') && preDepth === 0) out += text.replace(/^ +/u, '');
+        else out += text;
+      }
+      continue;
+    }
+    const closing = m[1] === '/';
+    const tag = (m[2] || '').toLowerCase();
+    const attrs = m[3] || '';
+    if (!tag) continue;
+
+    if (SKIP_HTML_TAGS.has(tag)) {
+      skipDepth = closing ? Math.max(0, skipDepth - 1) : skipDepth + 1;
+      continue;
+    }
+    if (skipDepth > 0) continue;
+
+    if (tag === 'pre') {
+      preDepth = closing ? Math.max(0, preDepth - 1) : preDepth + 1;
+      if (closing) pendingBreak = true;
+      continue;
+    }
+    if (tag === 'a') {
+      if (!closing) {
+        if (inAnchor) closeAnchor();
+        inAnchor = true;
+        anchorHref = safePasteHref(extractHrefAttr(attrs));
+        anchorBuf = '';
+      } else {
+        closeAnchor();
+      }
+      continue;
+    }
+    if (tag === 'br') {
+      if (inAnchor) anchorBuf += ' ';
+      else out += '\n';
+      pendingBreak = false;
+      continue;
+    }
+    if (closing && (tag === 'td' || tag === 'th')) {
+      if (!inAnchor) pendingTab = true;
+      continue;
+    }
+    if (closing && BLOCK_BREAK_TAGS.has(tag)) {
+      if (inAnchor) anchorBuf += ' ';
+      else if (out && !out.endsWith('\n')) pendingBreak = true;
+    }
+  }
+  if (inAnchor) closeAnchor();
+
+  if (convertedCount === 0) return null;
+  const normalized = out.replace(/[ \t]+\n/gu, '\n').replace(/\n{3,}/gu, '\n\n').trim();
+  return normalized || null;
+}
+
+/** 在文本框当前选区插入粘贴文本并推进光标到写入末尾 */
+export function applyTextPaste(value: string, start: number, end: number, pasted: string): TextEdit {
+  const s: number = Math.max(0, Math.min(start, value.length));
+  const e: number = Math.max(s, Math.min(end, value.length));
+  const next: string = value.slice(0, s) + pasted + value.slice(e);
+  const pos: number = s + pasted.length;
+  return { value: next, start: pos, end: pos };
+}

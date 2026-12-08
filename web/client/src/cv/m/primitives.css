@@ -11,13 +11,18 @@
   .cv .m-hs[data-fade~="start"]{--fade-l:var(--sp-6)}
   .cv .m-hs[data-fade~="end"]{--fade-r:var(--sp-6)}
 
-  /* Sheet：遮罩 + 从底下升起的面板；底部只让出 Home 条，主按钮贴左或在顶栏右上 */
-  .cv .m-scrim{position:fixed;inset:0;z-index:var(--z-mask);background:var(--overlay-scrim);animation:cv-fade-in .18s ease both}
+  /* Sheet：遮罩 + 从底下升起的面板；底部只让出 Home 条，主按钮贴左或在顶栏右上。
+     入场动画用 backwards（不用 both/forwards），避免动画结束后继续锁死 transform/opacity 盖掉下拉跟手与回弹 */
+  .cv .m-scrim{position:fixed;inset:0;z-index:var(--z-mask);background:var(--overlay-scrim);animation:cv-fade-in .18s ease backwards}
   .cv.light .m-scrim{background:rgba(28,27,24,.32)}
   .cv .m-sheet{position:fixed;left:0;right:0;bottom:0;z-index:var(--z-sheet);display:flex;flex-direction:column;
     max-height:calc(var(--app-h,100dvh) - 48px);padding:0 var(--sa-r) var(--sa-b) var(--sa-l);border-top:1px solid var(--hairline-strong);
     border-radius:var(--r-lg) var(--r-lg) 0 0;background:var(--surface);color:var(--t1);box-shadow:var(--elev-shadow);
-    outline:none;animation:m-sheet-in .22s var(--ease) both}
+    outline:none;animation:m-sheet-in .22s var(--ease) backwards}
+  .cv .m-sheet.is-dragging{animation:none;transition:none;will-change:transform}
+  .cv .m-scrim.is-dragging{animation:none;transition:none;will-change:opacity}
+  .cv .m-sheet.is-spring{animation:none;transition:transform .24s var(--ease)}
+  .cv .m-scrim.is-spring{animation:none;transition:opacity .22s ease}
   .cv .m-sheet-grip{flex:none;display:grid;place-items:center;height:var(--sp-5);touch-action:none;cursor:grab}
   .cv .m-sheet-grip::before{content:"";width:36px;height:4px;border-radius:2px;background:var(--line2)}
   .cv .m-sheet-bar{flex:none;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:var(--sp-2);
@@ -87,5 +92,6 @@
 @media (prefers-reduced-motion:reduce){
   @layer ui {
     .cv :is(.m-scrim,.m-sheet){animation:none}
+    .cv :is(.m-scrim.is-spring,.m-sheet.is-spring){transition:none}
   }
 }

@@ -17,13 +17,16 @@ import {
   LayoutDashboard,
   LayoutGrid,
   Plus,
+  RotateCw,
   Search,
   Settings,
   StickyNote,
   X,
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
+import { newOpId, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import {
   openPhoneAction,
   projectActionFlags,
@@ -39,13 +42,21 @@ import { useQuickSwitchSearch, type ScopeChipOption } from '../QuickSwitch';
 import { RoleAvatar, TopicBadge } from '../RoleAvatar';
 import { usePending, useUpgradeMark } from '../shellNav';
 import {
+  activeStoppedKeys,
   GROUP_EXPAND_STEP,
   isLiveTopic,
   leadActivity,
+  markStoppedTopicSeen,
   projectGroupCounts,
+  quickRerunAction,
+  resolveRetiredStoppedKeys,
+  retireProjectGroupCounts,
   selectGroupTopics,
   sortHotTopics,
+  stoppedFailureSig,
+  useStoppedSeenMap,
 } from '../sideGroupTopics';
+import { sendOp } from '../sendOp';
 import { applySavedOrder, sortSideTopics, useSideOrder, useSideTopicSort } from '../sidePrefs';
 import { openQuestionKeys, selectProjectSteadyAt, selectTopicSteadyAt, selectTopicView } from '../topicSelectors';
 import { useTick } from '../ui';
@@ -169,6 +180,7 @@ function buildAskRows(
   snap: SnapshotResponse,
   found: ReturnType<typeof asks>,
   snapLive: boolean,
+  retiredStoppedKeys: ReadonlySet<string>,
 ): AskRowItem[] {
   const stuckList = snapLive ? found.stuck : [];
   const seen = new Set<string>();
@@ -222,6 +234,7 @@ function buildAskRows(
     });
   }
   for (const t of found.stopped) {
+    if (retiredStoppedKeys.has(t.key)) continue;
     const to = `/topics/${encodeURIComponent(t.key)}`;
     if (seen.has(to)) continue;
     seen.add(to);
@@ -338,28 +351,67 @@ const SwitcherTopicRow: React.FC<{
   t: SnapshotTopic;
   activeKey: string;
   stoppedKeys: ReadonlySet<string>;
+  retiredStoppedKeys: ReadonlySet<string>;
   qKeys: ReadonlySet<string>;
   snapLive: boolean;
   calm?: boolean;
-}> = ({ t, activeKey, stoppedKeys, qKeys, snapLive, calm = false }) => {
+}> = ({ t, activeKey, stoppedKeys, retiredStoppedKeys, qKeys, snapLive, calm = false }) => {
+  const qc = useQueryClient();
+  const [rerunning, setRerunning] = useState<boolean>(false);
   const lp = useLongPress({ kind: 'topic', topic: t });
   const v = selectTopicView(t, { qKeys, live: snapLive });
-  const tn: ToneKey = stoppedKeys.has(t.key) ? 'stopped' : v.tone;
+  const isStopped: boolean = stoppedKeys.has(t.key);
+  const isRetired: boolean = retiredStoppedKeys.has(t.key);
+  const tn: ToneKey = isStopped ? 'stopped' : v.tone;
   const loud: boolean = tn === 'waiting' || tn === 'stopped' || tn === 'stuck' || tn === 'running' || tn === 'result';
+  const rerun = isStopped ? quickRerunAction(t) : null;
   const to = `/topics/${encodeURIComponent(t.key)}`;
   const active: boolean = activeKey === t.key;
-  return (
+  const rowLink = (
     <Link
       to={to}
       className={`sw-row${active ? ' on' : ''}${calm ? ' calm' : ''}`}
       data-testid="switcher-topic-row"
-      onClick={closeSwitcher}
+      data-retired-stopped={isRetired ? '1' : undefined}
+      onClick={() => {
+        if (isStopped) markStoppedTopicSeen(t.key, stoppedFailureSig(t));
+        closeSwitcher();
+      }}
       {...lp}
     >
       {t.number ? <TopicBadge number={t.number} /> : <span className={`sw-dot ${tn}`} aria-hidden="true" />}
       <span className="sw-row-t">{t.title || '未命名话题'}</span>
       {loud ? <span className={`sw-tag ${tn}`}>{toneWord(tn)}</span> : null}
     </Link>
+  );
+  if (!rerun) return rowLink;
+  return (
+    <div className="sw-row-line">
+      {rowLink}
+      <button
+        type="button"
+        className="sw-rerun-btn"
+        disabled={rerunning}
+        aria-label={`${t.title || '话题'} ${rerun.label}`}
+        title={rerun.label}
+        data-testid="switcher-topic-rerun"
+        onClick={() => {
+          if (rerunning) return;
+          setRerunning(true);
+          void sendOp(
+            { op_id: newOpId(), kind: 'recover', topic_key: t.key, payload: { ...rerun.payload } },
+            qc,
+          ).then((res) => {
+            if (res.phase === 'done') toast.success(`已发起「${rerun.label}」`);
+            else if (res.phase === 'failed') toast.error(res.message || '快捷重跑失败，可点进话题再试');
+          }).finally(() => {
+            setRerunning(false);
+          });
+        }}
+      >
+        <RotateCw aria-hidden="true" />
+      </button>
+    </div>
   );
 };
 
@@ -445,6 +497,21 @@ const SwitcherBody: React.FC = () => {
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   const asksData = useMemo(() => (snap ? asks(snap, now, tidy) : null), [snap, now, tidy]);
   const stoppedKeys: Set<string> = useMemo(() => (asksData ? stoppedSet(asksData) : new Set<string>()), [asksData]);
+  const stoppedSeen = useStoppedSeenMap();
+  const retiredStoppedKeys: Set<string> = useMemo(() => {
+    if (!snap) return new Set<string>();
+    const allNormal = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+    return resolveRetiredStoppedKeys(allNormal, stoppedKeys, stoppedSeen, { qKeys, live: snapLive });
+  }, [snap, stoppedKeys, stoppedSeen, qKeys, snapLive]);
+  const alertStoppedKeys: Set<string> = useMemo(
+    () => activeStoppedKeys(stoppedKeys, retiredStoppedKeys),
+    [stoppedKeys, retiredStoppedKeys],
+  );
+  useEffect(() => {
+    if (!activeTopicKey || !stoppedKeys.has(activeTopicKey)) return;
+    const hit = topicMap.get(activeTopicKey);
+    if (hit) markStoppedTopicSeen(hit.key, stoppedFailureSig(hit));
+  }, [activeTopicKey, stoppedKeys, topicMap]);
 
   // 区 1：最近打开（最新在左）
   const recentItems = useMemo(() => {
@@ -468,10 +535,10 @@ const SwitcherBody: React.FC = () => {
     return out;
   }, [snap, workTabs, projectMap, topicMap]);
 
-  // 区 2：要你处理 N
+  // 区 2：要你处理 N（排除已看过或已接管退场的失败话题，缓解红点疲劳）
   const askRows: AskRowItem[] = useMemo(
-    () => (snap && asksData ? buildAskRows(snap, asksData, snapLive) : []),
-    [snap, asksData, snapLive],
+    () => (snap && asksData ? buildAskRows(snap, asksData, snapLive, retiredStoppedKeys) : []),
+    [snap, asksData, snapLive, retiredStoppedKeys],
   );
 
   // 区 3 & 4：专项树、管家、群聊与独立话题（复用 sideGroupTopics.ts + sidePrefs.ts）
@@ -488,11 +555,12 @@ const SwitcherBody: React.FC = () => {
     }
     const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
     const projIds = new Set<string>(snap.projects.map((p: SnapshotProject) => p.key));
-    const viewOpts = { qKeys, stoppedKeys, now, live: snapLive };
+    const viewOpts = { qKeys, stoppedKeys: alertStoppedKeys, now, live: snapLive };
     const projGroups: SwitcherProjectGroup[] = snap.projects.map((p: SnapshotProject) => {
       const own: SnapshotTopic[] = topics.filter((t: SnapshotTopic) => t.project_key === p.key);
       const lead: SnapshotTopic | undefined = leadOf(snap, p);
-      const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
+      const baseCounts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
+      const counts = retireProjectGroupCounts(baseCounts, own, retiredStoppedKeys, qKeys, snapLive);
       const last: number = Math.max(p.updated_at || 0, lead?.updated_at || 0, ...own.map((t: SnapshotTopic) => t.updated_at || 0));
       const steady: number = selectProjectSteadyAt(p, lead, own, viewOpts);
       const closed: boolean = p.status === '做完' || p.status === '已取消';
@@ -522,7 +590,7 @@ const SwitcherBody: React.FC = () => {
     const chats: SideGroup[] = sideGroups(
       topics,
       (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).waiting,
-      (t: SnapshotTopic) => stoppedKeys.has(t.key),
+      (t: SnapshotTopic) => alertStoppedKeys.has(t.key),
       (t: SnapshotTopic) => selectTopicView(t, { qKeys, live: snapLive }).doing,
       (t: SnapshotTopic) => selectTopicSteadyAt(t, viewOpts),
     );
@@ -530,22 +598,25 @@ const SwitcherBody: React.FC = () => {
       (t: SnapshotTopic) => (!t.project_key || !projIds.has(t.project_key)) && !t.chat,
     );
     const looseMain: SnapshotTopic[] = loose.filter(
-      (t: SnapshotTopic) => isLiveTopic(t, stoppedKeys, qKeys, snapLive) || Boolean(t.number),
+      (t: SnapshotTopic) => isLiveTopic(t, alertStoppedKeys, qKeys, snapLive, retiredStoppedKeys) || Boolean(t.number),
     );
     const butlerTopic: SnapshotTopic | undefined = snap.butler_key ? topicMap.get(snap.butler_key) : undefined;
     const butlerRole = leadActivity(butlerTopic, qKeys, snapLive);
     let butlerWait = butlerRole.waiting ? 1 : 0;
     let butlerLive = butlerRole.live ? 1 : 0;
     for (const t of looseMain) {
-      if (isLiveTopic(t, stoppedKeys, qKeys, snapLive)) butlerLive += 1;
+      if (isLiveTopic(t, alertStoppedKeys, qKeys, snapLive, retiredStoppedKeys)) butlerLive += 1;
       const v = selectTopicView(t, { qKeys, live: snapLive });
-      if (v.tone === 'waiting' || stoppedKeys.has(t.key) || v.tone === 'stuck') butlerWait += 1;
+      if (v.tone === 'waiting' || alertStoppedKeys.has(t.key) || v.tone === 'stuck') butlerWait += 1;
     }
 
     return { liveProjects, oldProjects, chats, looseMain, butlerLiveCount: butlerLive, butlerWaitCount: butlerWait };
-  }, [snap, stoppedKeys, qKeys, snapLive, now, sideOrder.projects, topicMap]);
+  }, [snap, stoppedKeys, alertStoppedKeys, retiredStoppedKeys, qKeys, snapLive, now, sideOrder.projects, topicMap]);
 
-  const sortCtx = useMemo(() => ({ qKeys, stoppedKeys, now, live: snapLive }), [qKeys, stoppedKeys, now, snapLive]);
+  const sortCtx = useMemo(
+    () => ({ qKeys, stoppedKeys: alertStoppedKeys, retiredStoppedKeys, now, live: snapLive }),
+    [qKeys, alertStoppedKeys, retiredStoppedKeys, now, snapLive],
+  );
   const butlerLp = useLongPress({ kind: 'butler' });
 
   const renderOrderedTopics = (
@@ -557,14 +628,14 @@ const SwitcherBody: React.FC = () => {
     const hotList: SnapshotTopic[] = [];
     const calmList: SnapshotTopic[] = [];
     for (const t of raw) {
-      if (isLiveTopic(t, stoppedKeys, qKeys, snapLive)) {
+      if (isLiveTopic(t, alertStoppedKeys, qKeys, snapLive, retiredStoppedKeys)) {
         hotKeys.add(t.key);
         hotList.push(t);
       } else {
         calmList.push(t);
       }
     }
-    const orderedHot = sortHotTopics(hotList, qKeys, stoppedKeys);
+    const orderedHot = sortHotTopics(hotList, qKeys, alertStoppedKeys);
     const orderedCalm = topicSort === 'status'
       ? applySavedOrder([...calmList].sort(byRecent), (t: SnapshotTopic) => t.key, bucketOrder ?? [], { newFirst: true })
       : sortSideTopics(calmList, topicSort, sortCtx);
@@ -587,6 +658,7 @@ const SwitcherBody: React.FC = () => {
             t={t}
             activeKey={activeTopicKey}
             stoppedKeys={stoppedKeys}
+            retiredStoppedKeys={retiredStoppedKeys}
             qKeys={qKeys}
             snapLive={snapLive}
             calm={!hotKeys.has(t.key)}

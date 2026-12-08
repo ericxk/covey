@@ -212,9 +212,136 @@
 }
 
 .shm-preview img {
+  display: block;
   max-width: 100%;
+  height: auto;
   border-radius: 8px;
   border: 1px solid var(--line, #e5e7eb);
+}
+
+.shm-stage {
+  position: relative;
+  display: inline-block;
+  max-width: 100%;
+  cursor: pointer;
+}
+
+.shm-hit {
+  position: absolute;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  cursor: pointer;
+  transition: border-color 140ms ease, background-color 140ms ease;
+}
+
+.shm-hit:hover,
+.shm-hit:focus-visible {
+  border-color: var(--fail);
+  background: color-mix(in srgb, var(--fail) 10%, transparent);
+  outline: none;
+}
+
+.shm-hit.on {
+  border-color: color-mix(in srgb, var(--fail) 45%, transparent);
+}
+
+.shm-privacy {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--s2);
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--t2);
+}
+
+.shm-privacy.is-raw {
+  border-color: color-mix(in srgb, var(--wait) 36%, var(--line));
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+
+.shm-privacy-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shm-privacy-info svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--done);
+}
+
+.shm-privacy.is-raw .shm-privacy-info svg {
+  color: var(--wait);
+}
+
+.shm-privacy-acts {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.shm-privacy .shm-opt {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 8px;
+}
+
+.shm-privacy .shm-opt svg {
+  width: 12px;
+  height: 12px;
+  flex: none;
+}
+
+.shm-redact-tip {
+  margin-left: auto;
+}
+
+.shm-web-redact {
+  display: flex;
+  flex-direction: column;
+}
+
+.shm-blk-row.is-redacted {
+  border-color: color-mix(in srgb, var(--fail) 38%, var(--line));
+  background: var(--stop-bg);
+}
+
+.shm-blk-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--line);
+  font-size: 11px;
+  color: var(--t3);
+  background: var(--surface);
+}
+
+.shm-blk-state svg {
+  width: 12px;
+  height: 12px;
+}
+
+.shm-blk-state.on {
+  border-color: color-mix(in srgb, var(--fail) 42%, var(--line));
+  color: var(--fail);
+  background: var(--stop-bg);
 }
 
 .shm-res {

@@ -193,3 +193,51 @@ test('运行中输入框底栏：停止/排队/发送按钮永不收缩换行，
   assert.equal((compTsx.match(/className="mcomp-tools"/gu) || []).length, 1);
   assert.equal((compTsx.match(/className="mcomp-right"/gu) || []).length, 1);
 });
+
+test('纯文本与手机模式粘贴富链接转 Markdown：有效 http/https/mailto 链接保留 URL、拦截脚本协议且不误伤普通粘贴', () => {
+  // 1. 飞书文档与网页典型富链接片段（含 StartFragment、嵌套 span、实体与多链接）
+  const feishuHtml = [
+    '<html><body><!--StartFragment-->',
+    '<p>请看 <a href="https://bytedance.feishu.cn/docx/abc123?from=chat&amp;tab=1"><span>架构设计 &amp; 评审</span></a> 和 ',
+    '<a href="https://example.com/path_(v2)">参考 [草案]</a></p>',
+    '<p>联系 <a href="mailto:dev@example.com">开发组</a></p>',
+    '<!--EndFragment--></body></html>',
+  ].join('');
+  const md = C.htmlLinksToMarkdown(feishuHtml, '请看 架构设计 & 评审 和 参考 [草案]\n联系 开发组');
+  assert.equal(
+    md,
+    '请看 [架构设计 & 评审](https://bytedance.feishu.cn/docx/abc123?from=chat&tab=1) 和 [参考 \\[草案\\]](https://example.com/path_%28v2%29)\n联系 [开发组](mailto:dev@example.com)',
+  );
+
+  // 2. 拦截脚本与危险协议（javascript / vbscript / data / 控制字符混淆）
+  assert.equal(C.htmlLinksToMarkdown('<a href="javascript:alert(1)">点我</a>'), null);
+  assert.equal(C.htmlLinksToMarkdown('<a href="java\nscript:alert(1)">点我</a>'), null);
+  assert.equal(C.htmlLinksToMarkdown('<a href="data:text/html,<script>alert(1)</script>">载荷</a>'), null);
+  assert.equal(C.htmlLinksToMarkdown('<a href="vbscript:msgbox(1)">旧脚本</a>'), null);
+  const mixed = C.htmlLinksToMarkdown('<p><a href="javascript:alert(1)">危险文字</a> 与 <a href="https://safe.example/doc">安全文档</a></p>');
+  assert.equal(mixed, '危险文字 与 [安全文档](https://safe.example/doc)');
+
+  // 3. 普通纯文本 HTML（无链接）或裸链接（文字与 URL 相同）返回 null，走原生粘贴
+  assert.equal(C.htmlLinksToMarkdown('<p>只是普通复制的一段话</p>'), null);
+  assert.equal(C.htmlLinksToMarkdown('<a href="https://example.com/a">https://example.com/a</a>'), null);
+
+  // 4. 已经是 Markdown 链接的纯文本（如从代码编辑器复制）不重复套娃
+  assert.equal(
+    C.htmlLinksToMarkdown(
+      '<pre><a href="https://example.com/doc">文档</a></pre>',
+      '[文档](https://example.com/doc)',
+    ),
+    null,
+  );
+
+  // 5. applyTextPaste 在选区处写入并准确推进光标
+  assert.deepEqual(
+    C.applyTextPaste('看这里：旧词。', 4, 6, '[文档](https://example.com)'),
+    { value: '看这里：[文档](https://example.com)。', start: 29, end: 29 },
+  );
+
+  // 6. Composer.tsx 仅在原生 textarea（纯文本/手机轻量/源码模式）接入富链接粘贴，不动桌面富文本
+  const compSrc = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '../client/src/cv/Composer.tsx'), 'utf8');
+  assert.match(compSrc, /htmlLinksToMarkdown/u, 'Composer.tsx 须在纯文本/手机 textarea onPaste 接入富链接转 Markdown');
+  assert.match(compSrc, /applyTextPaste/u, 'Composer.tsx 须在光标/选区处写入转换后的 Markdown 链接');
+});

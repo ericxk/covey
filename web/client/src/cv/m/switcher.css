@@ -194,6 +194,38 @@
   .cv.m .sw-row.ask-first {
     background: var(--wait-tint);
   }
+  .cv.m .sw-row-line {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+  .cv.m .sw-row-line > .sw-row {
+    flex: 1 1 auto;
+  }
+  .cv.m .sw-rerun-btn {
+    flex: none;
+    width: var(--hit);
+    height: var(--hit);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--fail);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+  .cv.m .sw-rerun-btn svg {
+    width: 15px;
+    height: 15px;
+  }
+  .cv.m .sw-rerun-btn:active {
+    background: var(--hover);
+  }
+  .cv.m .sw-rerun-btn:disabled {
+    opacity: 0.45;
+  }
   .cv.m .sw-dot {
     flex: none;
     width: 7px;

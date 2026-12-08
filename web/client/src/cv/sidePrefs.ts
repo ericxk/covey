@@ -34,6 +34,7 @@ export type SortableSideTopic = Pick<
 
 export interface SideSortContext {
   readonly stoppedKeys?: ReadonlySet<string>;
+  readonly retiredStoppedKeys?: ReadonlySet<string>;
   readonly qKeys?: ReadonlySet<string>;
   readonly now?: number;
   readonly live?: boolean;
@@ -237,8 +238,10 @@ export function compareSideTopics(
     if (nb !== null) return 1;
     return selectTopicActivityAt(b, selectOpts) - selectTopicActivityAt(a, selectOpts) || a.key.localeCompare(b.key);
   }
-  const ta: ToneKey = sideTopicTone(a, ctx);
-  const tb: ToneKey = sideTopicTone(b, ctx);
+  const rawTa: ToneKey = sideTopicTone(a, ctx);
+  const rawTb: ToneKey = sideTopicTone(b, ctx);
+  const ta: ToneKey = rawTa === 'stopped' && ctx?.retiredStoppedKeys?.has(a.key) ? 'done' : rawTa;
+  const tb: ToneKey = rawTb === 'stopped' && ctx?.retiredStoppedKeys?.has(b.key) ? 'done' : rawTb;
   const rankDiff: number = TONE_RANK[ta] - TONE_RANK[tb];
   if (rankDiff !== 0) return rankDiff;
   // stopped 与 stuck 同在要处理档时先排停住再排可能卡住，确保严格弱序不跨态混比

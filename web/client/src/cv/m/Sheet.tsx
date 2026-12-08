@@ -1,7 +1,8 @@
-/** 手机的底部弹层（手机端重构第 2 批，cv/m/ 原语之一）：全站从下面升起来的面板都用它（成员列表、换配置、选模型、用量日历、
- * 工作空间、分享……各批换过来）。
+/** 手机的底部弹层（cv/m/ 原语之一）：全站从下面升起来的面板都用它（成员列表、换配置、选模型、用量日历、
+ * 工作空间、分享、底部切换器……）。
  *
- * - 后面一层遮罩，点遮罩、按 Esc、按住顶上的把手往下拖（gesture.ts 的 sheetDragClose）都关；
+ * - 后面一层遮罩，点遮罩、按 Esc、按住顶部把手往下拖、或正文滚到顶部（scrollTop <= 0）继续下滑都可平滑拉关；
+ * - 正文下拉带 1.3 方向锁定（不误拦横滑）、正在选字保护与平滑阻尼回弹；
  * - 最高到可视区往下 48px（键盘开着时按 --app-h 算，不落到键盘后面）；里面自己竖着滚，滚到头不带着下面的页面；
  * - 底部只让出 Home 条（--sa-b），不为右下角的平台浮标抬高。主确认键放在浮标盖不到的地方，二选一：
  *   1. done：顶栏右上「完成」（左边「取消」、中间标题），iOS 的做法；
@@ -10,13 +11,45 @@
  * 挂在 .cv 下面（读得到主题颜色和令牌），不在页面里面（页面切换的动画会带着 fixed 的东西一起动）。样式在 primitives.css 的 Sheet 一节。 */
 import React, { useEffect, useId, useRef } from 'react';
 import { createPortal } from 'react-dom';
-import { sheetDragClose } from './gesture';
+import {
+  beginSheetBodyDrag,
+  hasActiveSelection,
+  moveSheetBodyDrag,
+  sheetDragClose,
+  sheetDragOffset,
+  sheetScrimOpacity,
+  type SheetBodyDragState,
+} from './gesture';
 import { useBackgroundInert } from '../bgInert';
 
 interface Act {
   label?: string;
   onClick: () => void;
   disabled?: boolean;
+}
+
+const NO_BODY_DRAG_SEL = 'input[type="range"], textarea, [contenteditable="true"], [data-sheet-no-drag]';
+const POINTER_SKIP_SEL = 'button, a, input, select, textarea, label, [contenteditable="true"], [data-sheet-no-drag]';
+
+/** 检查目标节点到弹层正文根路径上的全部竖向滚动容器是否均已滚到顶部 */
+function allScrollAncestorsAtTop(target: EventTarget | null, boundary: HTMLElement): boolean {
+  if (target instanceof Element && target.closest(NO_BODY_DRAG_SEL)) return false;
+  let cur: Element | null = target instanceof Element ? target : boundary;
+  while (cur) {
+    if (cur instanceof HTMLElement) {
+      const ov: string = window.getComputedStyle(cur).overflowY;
+      const scrollable: boolean = (ov === 'auto' || ov === 'scroll' || ov === 'overlay')
+        && cur.scrollHeight > cur.clientHeight + 1;
+      if (scrollable && cur.scrollTop > 1) return false;
+    }
+    if (cur === boundary) break;
+    cur = cur.parentElement;
+  }
+  return boundary.scrollTop <= 1;
+}
+
+function prefersReducedMotion(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
 }
 
 export const Sheet: React.FC<{
@@ -33,12 +66,65 @@ export const Sheet: React.FC<{
   children: React.ReactNode;
 }> = ({ open, onClose, title, done, foot, className, scrimClassName, children }) => {
   const ref = useRef<HTMLDivElement | null>(null);
+  const scrimRef = useRef<HTMLDivElement | null>(null);
+  const bodyRef = useRef<HTMLDivElement | null>(null);
   const titleId: string = useId();
-  // 按下把手的位置和时刻：松手时按拖了多远、多快决定关不关
+  // 按下顶部把手的位置和时刻：松手时按拖了多远、多快决定关不关
   const drag = useRef<{ y: number; at: number; id: number } | null>(null);
+  const springTimerRef = useRef<number>(0);
   const closeRef = useRef<() => void>(onClose);
   closeRef.current = onClose;
   useBackgroundInert(open);
+
+  const clearSpring = (): void => {
+    if (springTimerRef.current) {
+      window.clearTimeout(springTimerRef.current);
+      springTimerRef.current = 0;
+    }
+    ref.current?.classList.remove('is-spring');
+    scrimRef.current?.classList.remove('is-spring');
+  };
+
+  const applyDragFrame = (offsetPx: number): void => {
+    const sheetEl: HTMLDivElement | null = ref.current;
+    const scrimEl: HTMLDivElement | null = scrimRef.current;
+    if (!sheetEl) return;
+    clearSpring();
+    sheetEl.classList.add('is-dragging');
+    sheetEl.style.transform = offsetPx > 0 ? `translate3d(0,${offsetPx}px,0)` : '';
+    if (scrimEl) {
+      scrimEl.classList.add('is-dragging');
+      scrimEl.style.opacity = offsetPx > 0 ? String(sheetScrimOpacity(offsetPx, sheetEl.offsetHeight || 480)) : '';
+    }
+  };
+
+  const settleDrag = (shouldClose: boolean): void => {
+    const sheetEl: HTMLDivElement | null = ref.current;
+    const scrimEl: HTMLDivElement | null = scrimRef.current;
+    if (sheetEl) sheetEl.classList.remove('is-dragging');
+    if (scrimEl) scrimEl.classList.remove('is-dragging');
+    if (shouldClose) {
+      clearSpring();
+      if (sheetEl) sheetEl.style.transform = '';
+      if (scrimEl) scrimEl.style.opacity = '';
+      closeRef.current();
+      return;
+    }
+    const hadShift: boolean = Boolean(sheetEl && sheetEl.style.transform);
+    if (hadShift && !prefersReducedMotion()) {
+      clearSpring();
+      sheetEl?.classList.add('is-spring');
+      scrimEl?.classList.add('is-spring');
+      springTimerRef.current = window.setTimeout(() => {
+        springTimerRef.current = 0;
+        sheetEl?.classList.remove('is-spring');
+        scrimEl?.classList.remove('is-spring');
+      }, 280);
+    }
+    if (sheetEl) sheetEl.style.transform = '';
+    if (scrimEl) scrimEl.style.opacity = '';
+  };
+
   // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回；
   // onClose 走 ref，外层重渲染不重跑聚焦，避免抢走弹层内输入框焦点
   useEffect(() => {
@@ -60,6 +146,144 @@ export const Sheet: React.FC<{
       if (shouldRestore && back instanceof HTMLElement && back.isConnected) back.focus({ preventScroll: true });
     };
   }, [open]);
+
+  // 正文滚顶接管下拉关闭：原生 touchmove（non-passive）覆盖 iOS WebKit/飞书内置浏览器，非 touch pointer 覆盖鼠标/仿真
+  useEffect(() => {
+    if (!open) return undefined;
+    const bodyEl: HTMLDivElement | null = bodyRef.current;
+    if (!bodyEl) return undefined;
+
+    let touchState: SheetBodyDragState | null = null;
+    let touchId: number | null = null;
+    let lastTouchY = 0;
+    let pointerState: SheetBodyDragState | null = null;
+    let activePointerId: number | null = null;
+    let lastPointerY = 0;
+
+    const onTouchStart = (e: TouchEvent): void => {
+      if (e.touches.length !== 1) {
+        if (touchState?.mode === 'drag') settleDrag(false);
+        touchState = null;
+        touchId = null;
+        return;
+      }
+      const t = e.touches[0];
+      const next = beginSheetBodyDrag({
+        x: t.clientX,
+        y: t.clientY,
+        at: e.timeStamp,
+        atTop: allScrollAncestorsAtTop(e.target, bodyEl),
+        selecting: hasActiveSelection(window.getSelection?.()),
+      });
+      touchState = next;
+      touchId = next ? t.identifier : null;
+      lastTouchY = t.clientY;
+    };
+
+    const onTouchMove = (e: TouchEvent): void => {
+      if (!touchState || touchId === null) return;
+      if (e.touches.length !== 1) {
+        const wasDragging = touchState.mode === 'drag';
+        touchState = null;
+        touchId = null;
+        if (wasDragging) settleDrag(false);
+        return;
+      }
+      const t = Array.from(e.touches).find((item) => item.identifier === touchId);
+      if (!t) return;
+      lastTouchY = t.clientY;
+      const step = moveSheetBodyDrag(touchState, {
+        x: t.clientX,
+        y: t.clientY,
+        at: e.timeStamp,
+        atTop: allScrollAncestorsAtTop(e.target, bodyEl),
+        selecting: hasActiveSelection(window.getSelection?.()),
+      });
+      touchState = step.state;
+      if (step.state.mode === 'drag') {
+        if (e.cancelable) e.preventDefault();
+        applyDragFrame(step.offset);
+      }
+    };
+
+    const finishTouch = (e: TouchEvent, cancelled: boolean): void => {
+      if (!touchState || touchId === null) return;
+      const cur = touchState;
+      const changed = Array.from(e.changedTouches).find((item) => item.identifier === touchId);
+      const endY: number = changed ? changed.clientY : lastTouchY;
+      touchState = null;
+      touchId = null;
+      if (cur.mode !== 'drag') return;
+      settleDrag(!cancelled && sheetDragClose(endY - cur.lockY, e.timeStamp - cur.lockAt));
+    };
+    const onTouchEnd = (e: TouchEvent): void => finishTouch(e, false);
+    const onTouchCancel = (e: TouchEvent): void => finishTouch(e, true);
+
+    const onPointerDown = (e: PointerEvent): void => {
+      if (e.pointerType === 'touch' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+      if (e.target instanceof Element && e.target.closest(POINTER_SKIP_SEL)) return;
+      const next = beginSheetBodyDrag({
+        x: e.clientX,
+        y: e.clientY,
+        at: e.timeStamp,
+        atTop: allScrollAncestorsAtTop(e.target, bodyEl),
+        selecting: hasActiveSelection(window.getSelection?.()),
+      });
+      pointerState = next;
+      activePointerId = next ? e.pointerId : null;
+      lastPointerY = e.clientY;
+    };
+
+    const onPointerMove = (e: PointerEvent): void => {
+      if (!pointerState || activePointerId !== e.pointerId) return;
+      lastPointerY = e.clientY;
+      const step = moveSheetBodyDrag(pointerState, {
+        x: e.clientX,
+        y: e.clientY,
+        at: e.timeStamp,
+        atTop: allScrollAncestorsAtTop(e.target, bodyEl),
+        selecting: hasActiveSelection(window.getSelection?.()),
+      });
+      pointerState = step.state;
+      if (step.state.mode === 'drag') {
+        e.preventDefault();
+        applyDragFrame(step.offset);
+      }
+    };
+
+    const finishPointer = (e: PointerEvent, cancelled: boolean): void => {
+      if (!pointerState || activePointerId !== e.pointerId) return;
+      const cur = pointerState;
+      const endY: number = Number.isFinite(e.clientY) ? e.clientY : lastPointerY;
+      pointerState = null;
+      activePointerId = null;
+      if (cur.mode !== 'drag') return;
+      settleDrag(!cancelled && sheetDragClose(endY - cur.lockY, e.timeStamp - cur.lockAt));
+    };
+    const onPointerUp = (e: PointerEvent): void => finishPointer(e, false);
+    const onPointerCancel = (e: PointerEvent): void => finishPointer(e, true);
+
+    bodyEl.addEventListener('touchstart', onTouchStart, { passive: true });
+    bodyEl.addEventListener('touchmove', onTouchMove, { passive: false });
+    bodyEl.addEventListener('touchend', onTouchEnd, { passive: true });
+    bodyEl.addEventListener('touchcancel', onTouchCancel, { passive: true });
+    bodyEl.addEventListener('pointerdown', onPointerDown);
+    window.addEventListener('pointermove', onPointerMove);
+    window.addEventListener('pointerup', onPointerUp);
+    window.addEventListener('pointercancel', onPointerCancel);
+    return () => {
+      bodyEl.removeEventListener('touchstart', onTouchStart);
+      bodyEl.removeEventListener('touchmove', onTouchMove);
+      bodyEl.removeEventListener('touchend', onTouchEnd);
+      bodyEl.removeEventListener('touchcancel', onTouchCancel);
+      bodyEl.removeEventListener('pointerdown', onPointerDown);
+      window.removeEventListener('pointermove', onPointerMove);
+      window.removeEventListener('pointerup', onPointerUp);
+      window.removeEventListener('pointercancel', onPointerCancel);
+      clearSpring();
+    };
+  }, [open]);
+
   if (!open || typeof document === 'undefined') return null;
   const host: Element = document.querySelector('.cv') ?? document.body;
   const down = (e: React.PointerEvent<HTMLElement>): void => {
@@ -70,19 +294,19 @@ export const Sheet: React.FC<{
   const move = (e: React.PointerEvent<HTMLElement>): void => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId || !ref.current) return;
-    ref.current.style.transform = `translate3d(0,${Math.max(0, e.clientY - d.y)}px,0)`;
+    applyDragFrame(sheetDragOffset(e.clientY - d.y));
   };
   const up = (e: React.PointerEvent<HTMLElement>): void => {
     const d = drag.current;
     if (!d || d.id !== e.pointerId) return;
     drag.current = null;
-    if (ref.current) ref.current.style.transform = '';
-    if (sheetDragClose(e.clientY - d.y, e.timeStamp - d.at)) onClose();
+    const cancelled: boolean = e.type === 'pointercancel';
+    settleDrag(!cancelled && sheetDragClose(e.clientY - d.y, e.timeStamp - d.at));
   };
   const grip = { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: up };
   return createPortal(
     <>
-      <div className={`m-scrim${scrimClassName ? ` ${scrimClassName}` : ''}`} aria-hidden="true" onClick={onClose} />
+      <div ref={scrimRef} className={`m-scrim${scrimClassName ? ` ${scrimClassName}` : ''}`} aria-hidden="true" onClick={onClose} />
       <div
         ref={ref}
         className={`m-sheet${className ? ` ${className}` : ''}`}
@@ -101,7 +325,7 @@ export const Sheet: React.FC<{
         ) : title ? (
           <h2 className="m-sheet-title" id={titleId} {...grip}>{title}</h2>
         ) : null}
-        <div className="m-sheet-body">{children}</div>
+        <div ref={bodyRef} className="m-sheet-body">{children}</div>
         {foot ? (
           <div className="m-sheet-foot">
             <button type="button" className="btn pri" onClick={foot.primary.onClick} disabled={foot.primary.disabled}>{foot.primary.label ?? '确定'}</button>
