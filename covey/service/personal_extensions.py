@@ -61,7 +61,10 @@ def discover(data_home: Path, skip=()) -> dict:
         if child.resolve() in skipped:
             continue
         if not (child / ".git").exists():
-            if any((grand / "manifest.py").is_file() for grand in child.iterdir() if grand.is_dir()):
+            nested_ext = child / "extensions"
+            has_nested = nested_ext.is_dir() and any((grand / "manifest.py").is_file() for grand in nested_ext.iterdir() if grand.is_dir())
+            has_top = any((grand / "manifest.py").is_file() for grand in child.iterdir() if grand.is_dir())
+            if has_nested or has_top:
                 found["notes"].append(f"{child}: not a git checkout, not packed (git init and commit it)")
             continue
         unsafe = _unsafe(child)
@@ -74,7 +77,9 @@ def discover(data_home: Path, skip=()) -> dict:
             continue
         commit = head.stdout.strip()
         names = _git(child, "ls-tree", "-r", "--name-only", commit).stdout.splitlines()
-        packages = sorted({name.split("/")[0] for name in names if re.fullmatch(r"[^/]+/manifest\.py", name)})
+        packages = sorted({name.split("/")[1] for name in names if re.fullmatch(r"extensions/[^/]+/manifest\.py", name)})
+        if not packages:
+            packages = sorted({name.split("/")[0] for name in names if re.fullmatch(r"[^/]+/manifest\.py", name)})
         if not packages:
             found["notes"].append(f"{child}: no package (a directory with manifest.py) at {commit[:8]}, not packed")
             continue

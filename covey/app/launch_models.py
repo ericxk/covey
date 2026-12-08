@@ -8,7 +8,6 @@ from pathlib import Path
 from typing import NamedTuple
 
 from covey.core.harness import backend_capabilities
-from covey.core.loops import every
 from covey.core.model_names import readable_model
 from covey.core import gateways
 from covey.core.providers import RETIRED_PREFIXES, menu_name, own_account, provider_of
@@ -166,8 +165,10 @@ def available_models(topics, ctx):
     catalog's order but the Harness's ``models_first`` (harnesses.json) ahead. The launch and 换配置 cards list
     them by the chat's recent use first (app/model_usage.ranked); models nobody chose lately keep this order."""
     result = {}
-    for name in sorted(topics.apps, key=harness_rank):
-        app = topics.apps[name]
+    for name in sorted(list(topics.apps), key=harness_rank):
+        app = topics.apps.get(name)
+        if app is None:
+            continue
         # A Harness with work modes offers them with each model, its default first.
         modes = {'work_modes': list(app.backend.work_modes)} if getattr(app.backend, 'work_modes', ()) else {}
         capabilities = backend_capabilities(app.backend, ctx)
@@ -282,8 +283,26 @@ def refresh_once(topics, app, ctx):
                            f'detail={" ".join(str(exc).split())[:80]}')
 
 
+def ensure_catalog_refresh(topics, name, app, trigger_now=True):
+    """Ensure a background refresh loop runs for ``app`` and optionally trigger an immediate refresh."""
+    ctx = app.harness.context
+    if ctx is None:
+        return
+    if getattr(app, '_catalog_refresh_topics', None) is not topics:
+        app._catalog_refresh_topics = topics
+
+        def refresh():
+            while not topics.runtime.shutdown.is_set() and topics.apps.get(name) is app:
+                refresh_once(topics, app, ctx)
+                if topics.runtime.shutdown.wait(300):
+                    break
+
+        threading.Thread(target=refresh, daemon=True).start()
+        return
+    if trigger_now:
+        threading.Thread(target=refresh_once, args=(topics, app, ctx), daemon=True).start()
+
+
 def start_catalog_refresh(topics):
-    def refresh(app, ctx):
-        every(topics.runtime, 300, refresh_once, args=(topics, app, ctx))
-    for name, app in topics.apps.items():
-        threading.Thread(target=refresh, args=(app, app.harness.context), daemon=True).start()
+    for name, app in list(topics.apps.items()):
+        ensure_catalog_refresh(topics, name, app, trigger_now=False)

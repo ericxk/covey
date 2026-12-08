@@ -247,10 +247,40 @@ def note(text) -> None:
     print("# " + text, file=sys.stderr)
 
 
+def _plugin_test_dirs() -> list[Path]:
+    """Locate ``plugins/*/tests`` in this repository and companion extension checkouts (deduplicated)."""
+    bases: list[Path] = [REPO]
+    for directory in extensions.search_path():
+        path = Path(directory).resolve()
+        bases.append(path)
+        if path.name == extensions.DEFAULT_DIR:
+            bases.append(path.parent)
+    found: list[Path] = []
+    seen: set[Path] = set()
+    for base in bases:
+        plugins_dir = base / "plugins"
+        if not plugins_dir.is_dir():
+            continue
+        for child in sorted(plugins_dir.iterdir()):
+            tests_dir = child / "tests"
+            if tests_dir.is_dir():
+                resolved = tests_dir.resolve()
+                if resolved not in seen:
+                    seen.add(resolved)
+                    found.append(tests_dir)
+    return found
+
+
 def test_roots() -> list[Path]:
-    """tests/, then the tests/ of each enabled extension (core/extensions.py; COVEY_EXTENSIONS=''
-    leaves them out). Module names are unique across them; an extension's tests/support/ joins the support package."""
-    return [TESTS, *(d / "tests" for d in extensions.package_dirs() if (d / "tests").is_dir())]
+    """tests/, enabled extensions' tests/, then any ``plugins/*/tests`` directories."""
+    roots: list[Path] = [TESTS]
+    seen: set[Path] = {TESTS.resolve()}
+    for candidate in [*(d / "tests" for d in extensions.package_dirs() if (d / "tests").is_dir()), *_plugin_test_dirs()]:
+        resolved = candidate.resolve()
+        if resolved not in seen:
+            seen.add(resolved)
+            roots.append(candidate)
+    return roots
 
 
 def test_modules() -> list[str]:
@@ -267,8 +297,8 @@ def gated_modules() -> list[str]:
     return sorted(path.stem for path in TESTS.glob("test*.py") if GATED.search(path.read_text(encoding="utf-8")))
 
 
-TEST_PATH = re.compile(r"(?:tests|extensions/[^/]+/tests)/test")
-SUPPORT_PATH = re.compile(r"(?:tests|extensions/[^/]+/tests)/support/")
+TEST_PATH = re.compile(r"(?:tests|(?:extensions|plugins)/[^/]+/tests)/test")
+SUPPORT_PATH = re.compile(r"(?:tests|(?:extensions|plugins)/[^/]+/tests)/support/")
 
 
 def is_test(path) -> bool:
@@ -654,8 +684,8 @@ def module_of(path) -> str | None:
     parts = list(Path(path).with_suffix("").parts)
     if not path.endswith(".py"):
         return None
-    if parts[0] == "extensions" and len(parts) > 3 and parts[2] == "tests":
-        parts = parts[2:]  # An extension's tests: extensions/<package>/tests/... as tests/....
+    if parts[0] in ("extensions", "plugins") and len(parts) > 3 and parts[2] == "tests":
+        parts = parts[2:]  # An extension's or plugin's tests: (extensions|plugins)/<name>/tests/... as tests/....
     elif parts[0] == "extensions" and len(parts) > 2 and parts[2] not in ("scripts", "tests"):
         parts = parts[1:]  # An extension's code: extensions/<package>/a/b.py -> <package>.a.b.
         return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)

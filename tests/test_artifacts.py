@@ -664,3 +664,68 @@ class ArtifactTest(TopicFixture, unittest.TestCase):
             self.assertEqual(self.app.artifacts.send_artifact(self.ctx_topic, top_only, artifact_key(str(self.file))), "")
         self.assertEqual(send.last.path, "/open-apis/im/v1/messages")
         self.assertEqual(send.last.data["receive_id"], "oc_chat")
+
+    def test_installed_acp_plugin_agent_dir_is_protected_without_legacy_extension(self):
+        from covey.core import plugin_manifest, plugin_store
+
+        data_home = self.root / "acp-data-home"
+        paths = plugin_store.PluginPaths(data_home, self.ctx.state_dir)
+        vdir = paths.plugin_version_dir("demo-maso", "1.0.0")
+        vdir.mkdir(parents=True, exist_ok=True)
+        (vdir / "agent.py").write_text("print('ok')\n", encoding="utf-8")
+        mf = {
+            "manifest_version": 1,
+            "id": "demo-maso",
+            "name": "测试 ACP 代理",
+            "version": "1.0.0",
+            "description": "测试动态保护插件隐藏目录",
+            "publisher": "covey-test",
+            "homepage": "https://example.com/demo-maso",
+            "license": "MIT",
+            "official_protocol": True,
+            "risk_notice": "",
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "runtime": None,
+            "contributes": {
+                "acp_agent": {
+                    "id": "maso",
+                    "display": "TestAgent",
+                    "entry": "agent.py",
+                }
+            },
+            "permissions": {
+                "network_hosts": [],
+                "local_data": False,
+                "connections": [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "summary": ["测试目录保护"],
+            },
+        }
+        (vdir / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(mf, ensure_ascii=False), encoding="utf-8")
+        plugin_store.upsert_installed(
+            paths,
+            "demo-maso",
+            {
+                "id": "demo-maso",
+                "name": mf["name"],
+                "current_version": "1.0.0",
+                "enabled": True,
+                "source": "local",
+                "runtime_kind": "declarative",
+                "activation": "declarative",
+            },
+        )
+        secret_file = self.root / ".maso" / "instances.json"
+        wt_file = self.root / ".maso" / "worktrees" / "w1" / "report.md"
+        secret_file.parent.mkdir(parents=True, exist_ok=True)
+        wt_file.parent.mkdir(parents=True, exist_ok=True)
+        secret_file.write_text("{}", encoding="utf-8")
+        wt_file.write_text("ok", encoding="utf-8")
+
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data_home)}):
+            self.assertTrue(artifact_policy.config_path(self.record, str(secret_file)))
+            self.assertFalse(artifact_policy.config_path(self.record, str(wt_file)))
+            policy = artifact_policy.device_policy()
+            self.assertIn(".maso", policy.names)
+            self.assertIn("~/.maso", policy.dirs)

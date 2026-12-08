@@ -113,7 +113,7 @@ def warm_records(state_dir, then=None):
 
 def fold_questions(gateway, ctx):
     """An outbox-loop step: a question card a task runner showed folds its topic's older ones within a poll."""
-    fold_older_questions(ctx, [app.questions for app in gateway.apps.values()])
+    fold_older_questions(ctx, [app.questions for app in list(gateway.apps.values())])
 
 
 # What the outbox loop does each round after resuming saved deliveries (app/turns/outbox.py run).
@@ -154,6 +154,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     def __init__(self, *, script_path, component_factory=components, task_runner=False):
         self.runtime = Runtime(script_path=script_path)
         self.messenger = Messenger(self.runtime.log)
+        self._component_factory = component_factory
         self.harnesses = {name: Harness(*component_factory(name)) for name in NAMES}
         # The service command line stays Codex-compatible even when a bot enables only another Harness.
         self.argument_harness = self.harnesses[DEFAULT]
@@ -183,6 +184,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.plugin_manager = None
         self.feishu_channel = None
         self._plugin_ctx = None
+        self._plugin_paths = None
+        self._harness_config: dict[str, Any] = {}
+        self._base_ctx = None
+        self._acp_allowed_by_config = True
+        self._catalog_refresh_active = False
+        self._acp_lock = threading.RLock()
         self._channel_plugins: dict[str, Any] = {}
         self._channel_plugins_lock = threading.RLock()
         self.parts_lock = threading.RLock()
@@ -553,7 +560,6 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     def build_context(self, args):
         config = read_json(args.harness_config) if args.harness_config else {}
         acp_agents.configure(config.get('acp_agents'))  # Before enabled_names: the ACP Harness is on with an agent (core/acp_agents.py).
-        names = enabled_names(config)
         gateways.configure(config.get('gateways'))  # Before any Harness reads its gateways (core/gateways.py).
         gateways.configure_quotas(config.get('gateway_quotas'))  # Routes sharing a gateway's quota (core/quota_hold.py).
         ctx = self.argument_harness.context = self.argument_harness.build_context(args)
@@ -562,7 +568,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.state_dir = ctx.state_dir
         self.runtime.feishu_enabled = bool((ctx.profile or '').strip() or self.expected_app_id or self.pairing_file)
         data_root = paths.data_home() if cenv.get('COVEY_DATA_HOME', '').strip() else ctx.state_dir.parent
-        self.runtime.plugins = PluginStaticView(plugin_store.PluginPaths(data_root, ctx.state_dir))
+        plugin_paths = plugin_store.PluginPaths(data_root, ctx.state_dir)
+        self._plugin_paths = plugin_paths
+        self._harness_config = dict(config)
+        self._base_ctx = ctx
+        self._acp_allowed_by_config = 'acp' in (config.get('enabled_harnesses') or NAMES)
+        names = enabled_names(config, paths=plugin_paths)
+        self.runtime.plugins = PluginStaticView(plugin_paths)
         if not self.runtime.feishu_enabled:
             ctx = dataclasses.replace(ctx, channel='web')
             self.argument_harness.context = ctx
@@ -658,6 +670,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         try:
             self.plugin_manager.start(background=True)
             self._sync_channel_plugins(ctx)
+            self._sync_acp_harness(ctx)
         except Exception as exc:  # noqa: BLE001 - plugin failure must not block Bridge startup
             self.runtime.log(f"plugin manager start failed: {type(exc).__name__}: {exc}")
 
@@ -669,7 +682,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             adapter.handle_notification(method, params)
 
     def _on_plugin_lifecycle(self, event: str, plugin_id: str) -> None:
-        """Hot-register or hot-unload channel adapters when plugins are enabled, disabled, or uninstalled."""
+        """Hot-register or hot-unload channel adapters and ACP harness when plugins transition."""
         ctx = self._plugin_ctx
         if ctx is None:
             return
@@ -678,6 +691,63 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         elif event in ('enabled', 'rolled_back'):
             self._detach_channel_plugin(plugin_id)
             self._attach_channel_plugin(plugin_id, ctx)
+        self._sync_acp_harness(ctx)
+
+    def _sync_acp_harness(self, ctx) -> bool:
+        """Hot-attach or detach the ``acp`` Harness as plugin-contributed ACP agents appear or disappear."""
+        if 'acp' not in NAMES:
+            return False
+        plugin_paths = self.plugin_manager.paths if self.plugin_manager is not None else self._plugin_paths
+        has_plugin_acp = bool(acp_agents.plugin_agents(paths=plugin_paths))
+        has_config_acp = self._acp_allowed_by_config and bool(self._harness_config.get('acp_agents'))
+        want_acp = has_plugin_acp or has_config_acp
+        refresh_app = None
+        attached_now = False
+        with self._acp_lock:
+            if want_acp:
+                if 'acp' not in self.apps:
+                    base = self._base_ctx or ctx
+                    harness = Harness(*self._component_factory('acp'))
+                    options = self._harness_config.get('harnesses', {}).get('acp', {}).get('args', [])
+                    if not isinstance(options, list) or not all(isinstance(x, str) for x in options):
+                        options = []
+                    parsed = harness.build_parser().parse_args(
+                        options
+                        + [
+                            '--state-dir', str(base.state_dir),
+                            '--workdir', str(base.default_workdir),
+                            '--profile', base.profile or '',
+                        ]
+                    )
+                    harness.context = harness.build_context(parsed)
+                    if not self.runtime.feishu_enabled:
+                        harness.context = dataclasses.replace(harness.context, channel='web')
+                    first = models_first(self._harness_config, 'acp')
+                    if first:
+                        harness.context.options['models_first'] = first
+                    app = BridgeApp(harness, runtime=self.runtime, messenger=self.messenger, topics=self.topics)
+                    if 'quick_ask' in self.__dict__:
+                        app.quick_ask = self.quick_ask.take
+                    self.titles.setdefault('acp', harness.spec.title)
+                    self.harnesses['acp'] = harness
+                    self.apps['acp'] = app
+                    attached_now = True
+                    refresh_app = app
+                    self.runtime.log('acp harness hot-attached from enabled acp_agent plugin')
+                else:
+                    refresh_app = self.apps.get('acp')
+            elif 'acp' in self.apps and self.topics.default != 'acp':
+                self.apps.pop('acp', None)
+                self.harnesses.pop('acp', None)
+                try:
+                    (ctx.state_dir / 'launch-models' / 'acp.json').unlink(missing_ok=True)
+                except OSError as exc:
+                    self.runtime.log(f'acp launch-models cleanup failed: {exc}')
+                self.runtime.log('acp harness detached (no active acp_agent)')
+        if refresh_app is not None and self._catalog_refresh_active and not self.task_runner:
+            from covey.app.launch_models import ensure_catalog_refresh
+            ensure_catalog_refresh(self.topics, 'acp', refresh_app, trigger_now=True)
+        return attached_now
 
     def _on_channel_auth_expired(self, channel_id: str) -> None:
         """Invalidate pending plain-text prompts and approval tokens when a channel loses authentication."""
@@ -851,6 +921,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         note = self.butler.harness_note(ctx.state_dir)
         if note:
             self.runtime.log(note)
+        self._catalog_refresh_active = True
         start_catalog_refresh(self.topics)
         model_usage.start(ctx.state_dir, self.runtime.log)  # The model selects' order (app/launch/model_usage.py).
 

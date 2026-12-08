@@ -178,10 +178,28 @@ def choices(environ=None, root: Path = ROOT) -> tuple[list[str], list[str]]:
 
 
 def search_path(environ=None, root: Path = ROOT) -> list[str]:
-    """The directories the packages are found in: ``COVEY_EXTENSION_PATH``, else ``extensions/`` under ``root``."""
+    """The directories the packages are found in: ``COVEY_EXTENSION_PATH``, else ``extensions/`` under ``root``.
+
+    When an entry in ``COVEY_EXTENSION_PATH`` holds packages under ``<entry>/extensions/<pkg>/manifest.py``,
+    that ``extensions/`` subdirectory is placed ahead of ``<entry>`` while keeping the root as fallback.
+    """
     environ = os.environ if environ is None else environ
     if cenv.has(PATH_ENV, environ):
-        return [part for part in cenv.get(PATH_ENV, "", environ).split(os.pathsep) if part]
+        expanded: list[str] = []
+        seen: set[str] = set()
+        for part in cenv.get(PATH_ENV, "", environ).split(os.pathsep):
+            if not part:
+                continue
+            nested = Path(part) / DEFAULT_DIR
+            if nested.is_dir() and any(nested.glob("*/manifest.py")):
+                nested_str = str(nested)
+                if nested_str not in seen:
+                    seen.add(nested_str)
+                    expanded.append(nested_str)
+            if part not in seen:
+                seen.add(part)
+                expanded.append(part)
+        return expanded
     return [str(root / DEFAULT_DIR)]
 
 
@@ -189,12 +207,30 @@ def package_dirs(environ=None, root: Path = ROOT) -> list[Path]:
     """The directories of the enabled packages that are found on the search path (the tests and tools find an
     extension's own files by them), in the enabled order."""
     found = []
+    dirs = search_path(environ, root)
     for package in enabled(environ, root):
-        for directory in search_path(environ, root):
-            candidate = Path(directory).joinpath(*package.split("."))
-            if candidate.is_dir():
-                found.append(candidate)
-                break
+        parts = package.split(".")
+        matched = next(
+            (
+                candidate
+                for directory in dirs
+                for candidate in (Path(directory).joinpath(*parts),)
+                if (candidate / "manifest.py").is_file()
+            ),
+            None,
+        )
+        if matched is None:
+            matched = next(
+                (
+                    candidate
+                    for directory in dirs
+                    for candidate in (Path(directory).joinpath(*parts),)
+                    if candidate.is_dir()
+                ),
+                None,
+            )
+        if matched is not None:
+            found.append(matched)
     return found
 
 

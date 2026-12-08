@@ -357,8 +357,15 @@ class ManifestAndPackagingTests(unittest.TestCase):
         self.assertIn("*.weixin.qq.com", manifest.permissions.network_hosts)
         self.assertIn("weixin110.qq.com", manifest.permissions.network_hosts)
 
-        compat_reasons = plugin_manifest.check_compatibility(manifest, covey_version="1.0.0")
+        compat_reasons = plugin_manifest.check_compatibility(manifest)
         self.assertEqual(compat_reasons, [])
+        self.assertEqual(manifest.name, "微信 1v1 机器人")
+        self.assertEqual(manifest.publisher, "Covey 官方")
+        self.assertEqual(manifest.covey_engine, ">=0.3.0")
+        self.assertEqual(plugin_manifest.display_capabilities(manifest.contributes(), manifest.slots), ["channel"])
+        raw_text = (PLUGIN_SRC / plugin_manifest.MANIFEST_FILENAME).read_text(encoding="utf-8")
+        for jargon in ("iLink 3.0", "主逻辑空间", "输入态脉冲", "单条消息分片字数上限"):
+            self.assertNotIn(jargon, raw_text)
 
         caps = capabilities_from_manifest(manifest.contributes()["channel"])
         self.assertEqual(caps.format, "plain")

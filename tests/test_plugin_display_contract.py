@@ -339,7 +339,7 @@ class WebPluginsDisplayContractTest(WebCase):
             "enabled": True,
             "requires_restart": True,
             "status": "running",
-            "status_note": "随系统版本加载",
+            "status_note": "",
             "auth_state": "none",
             "auth_account": "",
             "official_protocol": True,
@@ -470,7 +470,7 @@ class WebPluginsDisplayContractTest(WebCase):
                         "version": "1.0.0",
                         "description": "只注入技能，无常驻进程",
                         "publisher": "Demo",
-                        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+                        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
                         "contributes": {"declarative": {"skills": [], "prompts": []}},
                         "permissions": {"summary": []},
                     },
@@ -485,7 +485,7 @@ class WebPluginsDisplayContractTest(WebCase):
                         "version": "1.0.0",
                         "description": "提供 ACP Agent 与额度数据源",
                         "publisher": "Demo",
-                        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+                        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
                         "contributes": {"acp_agent": {"id": "demo"}, "quota_source": {"command": ["status"]}},
                         "permissions": {"summary": []},
                     },
@@ -522,7 +522,7 @@ class WebPluginsDisplayContractTest(WebCase):
             "homepage": "https://plugins.example.com/demo-decl",
             "license": "MIT",
             "official_protocol": True,
-            "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
             "contributes": {
                 "declarative": {
                     "skills": [{"name": "demo", "path": "skills/demo", "scopes": ["topic"]}],
@@ -585,6 +585,95 @@ class WebPluginsDisplayContractTest(WebCase):
             },
         )
         self.assertEqual(proc_projected["runtime_kind"], "process")
+
+    def test_honest_market_trust_connector_mapping_and_summary_status_note_separation(self):
+        # 1) Official market with cached index never fakes signature="verified" or catalog verified=True.
+        site = self.root / "contract-market"
+        site.mkdir(parents=True, exist_ok=True)
+        idx_file = site / "covey-plugins.json"
+        channel_conn_mf = {
+            "manifest_version": 1,
+            "id": "chan-only-conn",
+            "name": "纯渠道连接测试",
+            "version": "1.0.0",
+            "description": "只有状态和登录能力的渠道插件",
+            "publisher": "Covey 官方",
+            "homepage": "https://example.com/chan",
+            "license": "MIT",
+            "official_protocol": True,
+            "risk_notice": "",
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "runtime": {"kind": "python_venv", "entry": ["python", "-I", "main.py"], "activation": "on_startup"},
+            "contributes": {
+                "channel": {"id": "chanonly", "display_name": "纯渠道", "connection_provider": "chan_p", "capabilities": {}},
+                "connector": {"id": "chan-conn", "capabilities": ["status", "auth"], "connection_provider": "chan_p"},
+            },
+            "permissions": {
+                "network_hosts": [],
+                "local_data": False,
+                "connections": [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "summary": ["测试渠道权限"],
+            },
+        }
+        inbox_conn_mf = {
+            **channel_conn_mf,
+            "id": "real-inbox-conn",
+            "name": "收件箱连接测试",
+            "contributes": {
+                "connector": {"id": "inbox-conn", "capabilities": ["status", "auth", "inbox"], "connection_provider": "inbox_p"},
+            },
+        }
+        idx_payload = {
+            "index_version": 1,
+            "market_id": "covey-official",
+            "name": "Covey 官方插件目录",
+            "trust_tier": "official",
+            "updated_at": "2026-12-08T00:00:00Z",
+            "plugins": [
+                {
+                    "id": "chan-only-conn",
+                    "manifest": channel_conn_mf,
+                    "packages": [{"platforms": ["any"], "url": "https://example.com/a.tar.gz", "sha256": "a" * 64, "size_bytes": 10}],
+                },
+                {
+                    "id": "real-inbox-conn",
+                    "manifest": inbox_conn_mf,
+                    "packages": [{"platforms": ["any"], "url": "https://example.com/b.tar.gz", "sha256": "b" * 64, "size_bytes": 10}],
+                },
+            ],
+        }
+        idx_file.write_text(json.dumps(idx_payload, ensure_ascii=False), encoding="utf-8")
+        self.paths.market_cache_dir.mkdir(parents=True, exist_ok=True)
+        (self.paths.market_cache_dir / "covey-official.json").write_text(
+            json.dumps({**idx_payload, "synced_at": "2026-12-08T00:00:00Z", "source_url": idx_file.as_uri()}, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+        _, cat_data, _ = self.sync.ops.web_plugins.execute({"action": "catalog_fetch"})
+        official_meta = next(m for m in cat_data["markets"] if m["id"] == "covey-official")
+        self.assertEqual(official_meta["signature"], "unsigned")
+        by_id = {row["id"]: row for row in cat_data["items"]}
+        self.assertFalse(by_id["chan-only-conn"]["verified"])
+        self.assertEqual(by_id["chan-only-conn"]["capabilities"], ["channel"])
+        self.assertEqual(by_id["real-inbox-conn"]["capabilities"], ["connector"])
+        self.assertEqual(by_id["real-inbox-conn"]["category"], "connector")
+
+        # 2) Failed sync with no cache stays "missing" instead of falsely flagging "invalid".
+        self.sync.ops.web_plugins._record_market_results([{"market_id": "missing-mkt", "ok": False, "error": "timeout"}])
+        self.assertEqual(self.sync.ops.web_plugins._market_status["missing-mkt"]["signature"], "missing")
+
+        # 3) Enabled built-in core_hook and healthy declarative plugin leave status_note empty so summary stays visible.
+        ext_root = self.root / "ext-clean-note"
+        pkg = ext_root / "extensions" / "clean_ext"
+        pkg.mkdir(parents=True, exist_ok=True)
+        (pkg / "__init__.py").write_text("", encoding="utf-8")
+        (pkg / "manifest.py").write_text('TITLE = "清晰扩展"\nSUMMARY = "一句话功能简介"\n', encoding="utf-8")
+        (ext_root / "extensions" / "enabled").write_text("clean_ext\n", encoding="utf-8")
+        hooks = plugin_catalog.project_core_hooks(env_map={}, root=ext_root)
+        self.assertEqual(hooks[0]["summary"], "一句话功能简介")
+        self.assertEqual(hooks[0]["status_note"], "")
 
 
 if __name__ == "__main__":

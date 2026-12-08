@@ -49,7 +49,7 @@ def make_base_manifest(plugin_id: str = "demo-acp", version: str = "1.0.0", **ov
         "license": "MIT",
         "official_protocol": True,
         "risk_notice": "",
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "contributes": {},
         "permissions": {
             "network_hosts": ["api.example.com"],
@@ -267,6 +267,103 @@ class PluginAcpSlotTests(unittest.TestCase):
         plugin_store.set_enabled(self.paths, "acme-agent", False)
         self.assertEqual(acp_agents.agents(), {})
         self.assertFalse(acp_agents.configured({}))
+
+    def test_enabled_names_includes_acp_for_plugin_despite_explicit_enabled_harnesses(self):
+        explicit_cfg = {"enabled_harnesses": ["claude", "codex"]}
+        self.assertEqual(enabled_names(explicit_cfg, paths=self.paths), ("claude", "codex"))
+
+        mf = make_base_manifest(
+            plugin_id="auto-acp-plugin",
+            contributes={"acp_agent": {"id": "autoacp", "display": "AutoACP", "entry": "bridge.py"}},
+        )
+        install_enabled_plugin(self.paths, mf, {"bridge.py": "print('ok')\n"})
+        self.assertEqual(enabled_names(explicit_cfg, paths=self.paths), ("claude", "codex", "acp"))
+
+        plugin_store.set_enabled(self.paths, "auto-acp-plugin", False)
+        self.assertEqual(enabled_names(explicit_cfg, paths=self.paths), ("claude", "codex"))
+
+    def test_runtime_null_settings_check_runs_short_lived_probe_and_blocks_bad_config(self):
+        from covey.app.plugins import manager as plugin_manager
+
+        probe_script = (
+            "import json, os, sys\n"
+            "url = os.environ.get('DEMO_LOOPBACK_URL', '').strip()\n"
+            "home_seen = os.environ.get('HOME', '')\n"
+            "if url == 'http://127.0.0.1:9999/fake-green':\n"
+            "    print(json.dumps({'ok': False, 'status': 'error', 'message': '令牌已过期'}))\n"
+            "    sys.exit(0)\n"
+            "if url and not url.startswith('http://127.0.0.1:'):\n"
+            "    print(json.dumps({'ok': False, 'status': 'error', 'message': '仅允许本机回环地址'}))\n"
+            "    sys.exit(1)\n"
+            "print(json.dumps({'ok': True, 'status': 'ok', 'message': f'probe-ok home={home_seen}'}))\n"
+        )
+        mf = make_base_manifest(
+            plugin_id="probe-acp",
+            contributes={
+                "acp_agent": {
+                    "id": "probeacp",
+                    "display": "ProbeACP",
+                    "entry": "agent.py",
+                    "args": ["--stdio"],
+                    "env_from_config": {"DEMO_LOOPBACK_URL": "base_url"},
+                }
+            },
+            configuration={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "base_url": {"type": "string", "title": "服务地址", "default": ""},
+                },
+            },
+            settings_check={"enabled": True, "timeout_seconds": 5},
+        )
+        install_enabled_plugin(self.paths, mf, {"agent.py": probe_script})
+        mgr = plugin_manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+
+        # 1) Non-loopback URL is rejected by real short-lived --check subprocess.
+        bad = mgr.save_config("probe-acp", {"base_url": "https://example.com"})
+        self.assertFalse(bad["ok"])
+        self.assertIn("仅允许本机回环地址", bad["message"])
+        self.assertEqual(plugin_store.read_config(self.paths, "probe-acp"), {})
+
+        # 2) Anti-fake-green: exit code 0 with JSON ok=false is still rejected.
+        fake_green = mgr.save_config("probe-acp", {"base_url": "http://127.0.0.1:9999/fake-green"})
+        self.assertFalse(fake_green["ok"])
+        self.assertIn("令牌已过期", fake_green["message"])
+
+        # 3) Empty config {} still runs probe (not skipped) and inherits host HOME.
+        empty_probe = mgr.supervisor.check_settings("probe-acp", {})
+        self.assertTrue(empty_probe["ok"])
+        self.assertFalse(empty_probe["skipped"])
+        self.assertIn(f"home={os.environ.get('HOME', '')}", empty_probe["message"])
+
+        good = mgr.save_config("probe-acp", {"base_url": "http://127.0.0.1:19009"})
+        self.assertTrue(good["ok"])
+        self.assertEqual(plugin_store.read_config(self.paths, "probe-acp")["base_url"], "http://127.0.0.1:19009")
+
+        # 4) Explicit settings_check.command + args + env_from_config works independently too.
+        mf_explicit = make_base_manifest(
+            plugin_id="probe-explicit",
+            contributes={"declarative": {"skills": [], "prompts": []}},
+            configuration={
+                "type": "object",
+                "properties": {"base_url": {"type": "string", "title": "地址", "default": ""}},
+            },
+            settings_check={
+                "enabled": True,
+                "timeout_seconds": 5,
+                "command": "check_probe.py",
+                "args": ["--strict"],
+                "env_from_config": {"DEMO_LOOPBACK_URL": "base_url"},
+            },
+        )
+        install_enabled_plugin(self.paths, mf_explicit, {"check_probe.py": probe_script})
+        res_bad = mgr.save_config("probe-explicit", {"base_url": "https://evil.example.com"})
+        self.assertFalse(res_bad["ok"])
+        self.assertIn("仅允许本机回环地址", res_bad["message"])
+        res_ok = mgr.save_config("probe-explicit", {"base_url": "http://127.0.0.1:8080"})
+        self.assertTrue(res_ok["ok"])
 
     def test_runtime_symlink_escape_outside_plugin_dir_is_rejected(self):
         outside = self.root / "outside.py"

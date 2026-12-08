@@ -34,7 +34,7 @@ def sample_manifest_dict(**overrides) -> dict:
         "license": "MIT",
         "official_protocol": True,
         "risk_notice": "",
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "runtime": {
             "kind": "python_venv",
             "entry": ["python", "-I", "plugin_main.py"],

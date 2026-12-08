@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 
 from covey.app.nodes import device_files
-from covey.core import extensions
+from covey.core import acp_agents, extensions
 from covey.core.checkpoint import artifact_key, artifact_paths
 from covey.core.state import read_json
 
@@ -52,17 +52,19 @@ def _entry_name(name):
     return name.encode("utf-8", "surrogateescape").decode("utf-8", "replace")
 
 
-def _secret_name(name):
-    return name in SENSITIVE_NAMES or name == ".env" or name.startswith(".env.")
+def _secret_name(name, sensitive_names=None):
+    denied = SENSITIVE_NAMES | acp_agents.agent_dirs() if sensitive_names is None else sensitive_names
+    return name in denied or name == ".env" or name.startswith(".env.")
 
 
-def _judged_parts(path):
+def _judged_parts(path, agent_dirs=None):
     """The parts the denylist judges. Below an agent worktree (``<agent dir>/worktrees/<name>/``, as
     ``.claude/worktrees/<name>/``) the path is the agent's working copy, so the agent dir
     and ``worktrees`` are left out; everything else, the worktree name included, is still judged."""
+    dirs = AGENT_DIRS | acp_agents.agent_dirs() if agent_dirs is None else agent_dirs
     parts = path.parts
     for i, part in enumerate(parts[:-3]):
-        if part in AGENT_DIRS and parts[i + 1] == "worktrees":
+        if part in dirs and parts[i + 1] == "worktrees":
             return parts[:i] + parts[i + 2:]
     return parts
 
@@ -70,12 +72,16 @@ def _judged_parts(path):
 def device_policy():
     """The denylist a device's ``stat`` is given and the hub's own rule over the real path it reports back
     (app/nodes/device_files.py): the names and directories this module never publishes."""
-    def denied(path):
-        parts = _judged_parts(path)
-        return ".local-state" in parts or any(part in SENSITIVE_NAMES for part in parts) or _secret_name(path.name)
+    extra_dirs = acp_agents.agent_dirs()
+    agent_dirs = AGENT_DIRS | extra_dirs
+    sensitive_names = SENSITIVE_NAMES | extra_dirs
 
-    return device_files.Policy(tuple(sorted({*SENSITIVE_NAMES, ".env", ".env.*", ".local-state"})),
-                               tuple(sorted("~/" + name for name in {".ssh", ".codex", *AGENT_DIRS})), denied)
+    def denied(path):
+        parts = _judged_parts(path, agent_dirs)
+        return ".local-state" in parts or any(part in sensitive_names for part in parts) or _secret_name(path.name, sensitive_names)
+
+    return device_files.Policy(tuple(sorted({*sensitive_names, ".env", ".env.*", ".local-state"})),
+                               tuple(sorted("~/" + name for name in {".ssh", ".codex", *agent_dirs})), denied)
 
 
 def config_path(record, raw):
@@ -86,12 +92,15 @@ def config_path(record, raw):
         path = _local_path(record, raw)  # Resolved first, so ../ and links are judged where they lead.
     except ValueError:
         return False  # Not judged here: resolve_artifact reports it on the card.
-    parts = _judged_parts(path)
+    extra_dirs = acp_agents.agent_dirs()
+    agent_dirs = AGENT_DIRS | extra_dirs
+    sensitive_names = SENSITIVE_NAMES | extra_dirs
+    parts = _judged_parts(path, agent_dirs)
     # A device's paths are not the hub's: its artifacts never live in the checkpoint's artifacts/ here.
     state_artifact = (bool(record.get("checkpoint_path")) and not device_files.is_remote(record, raw)
                       and path.is_relative_to(Path(record["checkpoint_path"]).resolve().parent / "artifacts"))
     return ((".local-state" in parts and not state_artifact) or
-            any(part in SENSITIVE_NAMES for part in parts) or _secret_name(path.name))
+            any(part in sensitive_names for part in parts) or _secret_name(path.name, sensitive_names))
 
 
 def proxy_task(record):
@@ -155,13 +164,14 @@ def zip_directory(source, dest, max_bytes=MAX_DRIVE_ARTIFACT_BYTES, max_files=MA
     unchanged directory packs to the same bytes and is uploaded once.
     """
     too_big = f"目录超过 {max_bytes // (1024 * 1024)} MB，未打包"
+    sensitive_names = SENSITIVE_NAMES | acp_agents.agent_dirs()
     entries, total, pending = [], 0, [(source, _entry_name(source.name or "artifact"))]
     try:
         while pending:
             folder, prefix = pending.pop()
             with os.scandir(folder) as listing:
                 for entry in listing:
-                    if _secret_name(entry.name) or entry.name == ".local-state" or entry.is_symlink():
+                    if _secret_name(entry.name, sensitive_names) or entry.name == ".local-state" or entry.is_symlink():
                         continue
                     name = f"{prefix}/{_entry_name(entry.name)}"
                     if entry.is_dir(follow_symlinks=False):

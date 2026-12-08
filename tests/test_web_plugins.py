@@ -215,7 +215,7 @@ def _make_manifest(
         "license": "MIT",
         "official_protocol": official_protocol,
         **({"risk_notice": risk_notice} if risk_notice else {}),
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "runtime": {
             "kind": "binary",
             "entry": ["run.sh"],
@@ -847,7 +847,7 @@ class WebPluginsEndToEndTest(WebCase):
             "enabled": True,
             "requires_restart": True,
             "status": "running",
-            "status_note": "随系统版本加载",
+            "status_note": "",
             "auth_state": "none",
             "auth_account": "",
             "official_protocol": True,

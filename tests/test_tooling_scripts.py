@@ -853,6 +853,64 @@ class PrecompileReleaseTests(unittest.TestCase):
         self.assertFalse(json.loads(bad.stdout)["precompile"]["ok"])
         self.assertTrue((self.root / "bad" / "covey" / "a.py").exists())
 
+    def test_assemble_and_personal_support_nested_extensions_layout_and_plugin_tests(self):
+        from covey.service import personal_extensions
+        import importlib.util
+
+        core = self.root / "core-nested"
+        make_repo(core, {"covey/__init__.py": "", "covey/a.py": "A = 1\n", "bin/covey_bridge.py": "# b\n"})
+        ext_repo = self.root / "ext-nested"
+        make_repo(
+            ext_repo,
+            {
+                "extensions/enabled": "nested_pkg\n",
+                "extensions/nested_pkg/__init__.py": "",
+                "extensions/nested_pkg/manifest.py": 'TITLE = "嵌套扩展"\n',
+                "extensions/nested_pkg/bin/ext_helper.py": "# helper\n",
+                "extensions/opt_pkg/__init__.py": "",
+                "extensions/opt_pkg/manifest.py": 'TITLE = "可选扩展"\n',
+            },
+        )
+        out = self.root / "out-nested"
+        done = subprocess.run(
+            [sys.executable, "-B", "-I", str(ASSEMBLE), "--core", str(core), "--ext", str(ext_repo), "--out", str(out)],
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        self.assertEqual(done.returncode, 0, done.stderr)
+        info = json.loads(done.stdout.strip().splitlines()[-1])
+        self.assertEqual(info["extensions"][0]["packages"], ["nested_pkg", "opt_pkg"])
+        self.assertTrue((out / "extensions" / "nested_pkg" / "manifest.py").is_file())
+        self.assertTrue((out / "extensions" / "opt_pkg" / "manifest.py").is_file())
+        self.assertFalse((out / "extensions" / "extensions").exists())
+        self.assertTrue((out / "bin" / "ext_helper.py").is_file())
+        enabled_lines = [ln.strip() for ln in (out / "extensions" / "enabled").read_text().splitlines() if ln.strip() and not ln.startswith("#")]
+        self.assertEqual(enabled_lines, ["nested_pkg"])
+
+        # personal_extensions.discover recognizes extensions/<pkg>/manifest.py layout too.
+        data_home = self.root / "personal-data"
+        personal_repo = data_home / "extensions" / "my-ext"
+        make_repo(
+            personal_repo,
+            {
+                "extensions/mine_pkg/__init__.py": "",
+                "extensions/mine_pkg/manifest.py": "SETTINGS = {}\n",
+            },
+        )
+        discovered = personal_extensions.discover(data_home)
+        self.assertEqual(discovered["problems"], [])
+        self.assertEqual([r["packages"] for r in discovered["repos"]], [["mine_pkg"]])
+
+        # test_map recognizes plugins/*/tests/ paths and module names.
+        spec = importlib.util.spec_from_file_location("test_map_probe", REPO / "scripts" / "test_map.py")
+        tm = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tm)
+        self.assertTrue(tm.is_test("plugins/demo/tests/test_demo.py"))
+        self.assertTrue(tm.is_support("plugins/demo/tests/support/helper.py"))
+        self.assertEqual(tm.module_of("plugins/demo/tests/test_demo.py"), "test_demo")
+        self.assertEqual(tm.module_of("plugins/demo/tests/support/helper.py"), "support.helper")
+
 
 class DeployPrecompileTests(DeployFixture):
     """deploy_bridge.sh compiles the release it bootstraps from, also one that already exists, and a compile failure

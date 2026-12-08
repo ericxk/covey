@@ -33,7 +33,7 @@ def _build_declarative_tarball(dest_dir: Path, plugin_id: str, version: str = "1
         "license": "MIT",
         "official_protocol": official,
         **({"risk_notice": "第三方测试协议提示"} if not official else {}),
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "contributes": {
             "declarative": {
                 "skills": [{"name": plugin_id, "path": f"skills/{plugin_id}", "scopes": ["topic"]}],

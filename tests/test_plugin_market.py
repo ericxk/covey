@@ -31,7 +31,7 @@ def make_plugin_manifest(plugin_id: str, version: str, *, official: bool = True,
         "license": "MIT",
         "official_protocol": official,
         "risk_notice": risk_notice,
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "contributes": {
             "declarative": {"skills": [], "prompts": []},
         },
@@ -72,13 +72,19 @@ def build_tar_package(dest: Path, manifest: dict, extra_files: dict[str, bytes] 
     return dest, hashlib.sha256(raw).hexdigest(), len(raw)
 
 
-def write_static_index(path: Path, market_id: str, trust_tier: str, entries: list[dict]) -> Path:
+def write_static_index(
+    path: Path,
+    market_id: str,
+    trust_tier: str,
+    entries: list[dict],
+    updated_at: str = "2026-12-08T00:00:00Z",
+) -> Path:
     doc = {
         "index_version": 1,
         "market_id": market_id,
         "name": f"测试市场 {market_id}",
         "trust_tier": trust_tier,
-        "updated_at": "2026-12-08T00:00:00Z",
+        "updated_at": updated_at,
         "plugins": entries,
     }
     path.write_text(json.dumps(doc, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -701,6 +707,171 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
                 by_id = {item["id"]: item for item in parsed_ext}
                 self.assertEqual(by_id["ext-fb-mkt"]["fallback_url"], fallback_url)
                 self.assertEqual(by_id["ext-bad-fb"]["fallback_url"], "")
+
+    def test_bundled_startup_refresh_and_offline_fallback_updates_when_bundled_changes(self):
+        from covey.app.plugins.manager import PluginManager
+
+        fake_release = self.root / "bundled-upgrade-release"
+        mkt_dir = fake_release / "plugins" / "market"
+        pkg_dir = mkt_dir / "packages"
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+
+        v1_mf = make_plugin_manifest("bundled-up", "1.0.0")
+        p1, s1, z1 = build_tar_package(pkg_dir / "bundled-up-1.0.0.tar.gz", v1_mf)
+        write_static_index(
+            mkt_dir / "covey-plugins.json",
+            "bundled-fb",
+            "official",
+            [{
+                "id": "bundled-up",
+                "manifest": v1_mf,
+                "packages": [{"platforms": ["any"], "url": "packages/bundled-up-1.0.0.tar.gz", "sha256": s1, "size_bytes": z1}],
+            }],
+            updated_at="2026-12-01T00:00:00Z",
+        )
+        write_static_index(
+            mkt_dir / "private-bundled.json",
+            "priv-bundled",
+            "private",
+            [{
+                "id": "bundled-up",
+                "manifest": v1_mf,
+                "packages": [{"platforms": ["any"], "url": "packages/bundled-up-1.0.0.tar.gz", "sha256": s1, "size_bytes": z1}],
+            }],
+            updated_at="2026-12-01T00:00:00Z",
+        )
+        missing_primary = (self.site / "offline-primary.json").as_uri()
+        plugin_market.add_market_source(
+            self.paths,
+            "bundled-fb",
+            missing_primary,
+            trust_tier="official",
+            fallback_url="bundled://core/plugins/market/covey-plugins.json",
+        )
+        plugin_market.add_market_source(
+            self.paths,
+            "priv-bundled",
+            "bundled://core/plugins/market/private-bundled.json",
+            trust_tier="private",
+        )
+
+        with mock.patch.object(plugin_market.core_paths, "tool_root", return_value=fake_release), \
+                mock.patch("urllib.request.urlopen", side_effect=AssertionError("startup must not hit network")):
+            mgr = PluginManager(self.paths)
+            self.addCleanup(mgr.close)
+            report = mgr.reconcile_on_startup()
+            self.assertGreaterEqual(report["refreshed_bundled_markets"], 2)
+
+            cached_fb = json.loads((self.paths.market_cache_dir / "bundled-fb.json").read_text(encoding="utf-8"))
+            self.assertEqual(cached_fb["plugins"][0]["manifest"]["version"], "1.0.0")
+            self.assertTrue(cached_fb["fallback_used"])
+
+            # Simulate upgrading Covey release with a newer bundled index while still offline.
+            v2_mf = make_plugin_manifest("bundled-up", "1.1.0")
+            p2, s2, z2 = build_tar_package(pkg_dir / "bundled-up-1.1.0.tar.gz", v2_mf)
+            write_static_index(
+                mkt_dir / "covey-plugins.json",
+                "bundled-fb",
+                "official",
+                [{
+                    "id": "bundled-up",
+                    "manifest": v2_mf,
+                    "packages": [{"platforms": ["any"], "url": "packages/bundled-up-1.1.0.tar.gz", "sha256": s2, "size_bytes": z2}],
+                }],
+                updated_at="2026-12-08T00:00:00Z",
+            )
+            write_static_index(
+                mkt_dir / "private-bundled.json",
+                "priv-bundled",
+                "private",
+                [{
+                    "id": "bundled-up",
+                    "manifest": v2_mf,
+                    "packages": [{"platforms": ["any"], "url": "packages/bundled-up-1.1.0.tar.gz", "sha256": s2, "size_bytes": z2}],
+                }],
+                updated_at="2026-12-08T00:00:00Z",
+            )
+
+            # Offline refresh_market must replace old fallback cache with new bundled index.
+            refreshed = plugin_market.refresh_all_markets(self.paths, market_id="bundled-fb", include_official=False)[0]
+            self.assertTrue(refreshed["ok"])
+            self.assertTrue(refreshed["fallback_used"])
+            self.assertFalse(refreshed["offline_cache"])
+            self.assertEqual(refreshed["index"]["plugins"][0]["manifest"]["version"], "1.1.0")
+
+            # Corrupt cache file falls back cleanly instead of aborting before fallback_url.
+            (self.paths.market_cache_dir / "bundled-fb.json").write_text("{corrupt", encoding="utf-8")
+            recovered = plugin_market.refresh_all_markets(self.paths, market_id="bundled-fb", include_official=False)[0]
+            self.assertTrue(recovered["ok"])
+            self.assertTrue(recovered["fallback_used"])
+            self.assertEqual(recovered["index"]["plugins"][0]["manifest"]["version"], "1.1.0")
+
+            # Startup reconcile also updates primary bundled:// cache to v1.1.0.
+            report2 = mgr.reconcile_on_startup()
+            self.assertGreaterEqual(report2["refreshed_bundled_markets"], 1)
+            cached_priv = json.loads((self.paths.market_cache_dir / "priv-bundled.json").read_text(encoding="utf-8"))
+            self.assertEqual(cached_priv["plugins"][0]["manifest"]["version"], "1.1.0")
+
+    def test_zero_dep_python_venv_skips_empty_venv_and_version_matches_pyproject(self):
+        self.assertEqual(plugin_market.DEFAULT_COVEY_VERSION, plugin_manifest.host_covey_version())
+        self.assertEqual(plugin_manifest.DEFAULT_COVEY_VERSION, plugin_manifest.host_covey_version())
+        self.assertNotEqual(plugin_market.DEFAULT_COVEY_VERSION, "1.0.0")
+
+        # 1) python_venv plugin without requirements skips creating an empty venv even with install_deps=True.
+        no_req_mf = make_plugin_manifest("zero-dep-no-req", "1.0.0")
+        no_req_mf["runtime"] = {"kind": "python_venv", "entry": ["python", "-I", "main.py"], "activation": "on_call"}
+        no_req_mf["contributes"] = {
+            "connector": {"id": "zero-dep-a", "capabilities": ["status"], "connection_provider": "zero_a"}
+        }
+        p1, s1, z1 = build_tar_package(
+            self.site / "zero-dep-no-req.tar.gz",
+            no_req_mf,
+            extra_files={"main.py": b"print('ok')\n"},
+        )
+
+        # 2) python_venv plugin with comment-only requirements.txt also skips creating an empty venv.
+        comment_req_mf = make_plugin_manifest("zero-dep-comments", "1.0.0")
+        comment_req_mf["runtime"] = {
+            "kind": "python_venv",
+            "entry": ["python", "-I", "main.py"],
+            "activation": "on_call",
+            "requirements": "requirements.txt",
+        }
+        comment_req_mf["contributes"] = {
+            "connector": {"id": "zero-dep-b", "capabilities": ["status"], "connection_provider": "zero_b"}
+        }
+        p2, s2, z2 = build_tar_package(
+            self.site / "zero-dep-comments.tar.gz",
+            comment_req_mf,
+            extra_files={"main.py": b"print('ok')\n", "requirements.txt": b"# pure stdlib\n\n   # no deps\n"},
+        )
+        idx = self.site / "zero-dep-index.json"
+        write_static_index(
+            idx,
+            "zero-dep-mkt",
+            "official",
+            [
+                {
+                    "id": "zero-dep-no-req",
+                    "manifest": no_req_mf,
+                    "packages": [{"platforms": ["any"], "url": p1.as_uri(), "sha256": s1, "size_bytes": z1}],
+                },
+                {
+                    "id": "zero-dep-comments",
+                    "manifest": comment_req_mf,
+                    "packages": [{"platforms": ["any"], "url": p2.as_uri(), "sha256": s2, "size_bytes": z2}],
+                },
+            ],
+        )
+        plugin_market.add_market_source(self.paths, "zero-dep-mkt", idx.as_uri(), trust_tier="official")
+        ref = plugin_market.refresh_all_markets(self.paths, market_id="zero-dep-mkt", include_official=False)[0]
+        self.assertTrue(ref["ok"], ref)
+
+        with mock.patch("subprocess.run", side_effect=AssertionError("zero-dep plugin must not spawn venv/uv")):
+            for pid in ("zero-dep-no-req", "zero-dep-comments"):
+                plan = plugin_market.preview_install(self.paths, pid, market_id="zero-dep-mkt", include_official=False)
+                done = plugin_market.commit_install(self.paths, plan["plan_id"], plan["plan_hash"], install_deps=True)
+                self.assertEqual(done["record"]["venv_name"], "")
 
 
 if __name__ == "__main__":

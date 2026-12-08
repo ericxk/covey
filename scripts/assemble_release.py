@@ -62,10 +62,20 @@ def extract(repo: Path, sha: str, dest: Path, *paths: str) -> None:
     subprocess.run(["tar", "-x", "-C", str(dest)], input=packed, check=True, timeout=300)
 
 
-def packages_of(repo: Path, sha: str) -> list[str]:
-    """Top-level directories of the checkout at sha that hold a manifest.py: the extension packages."""
+def _package_prefix_and_names(repo: Path, sha: str) -> tuple[str, list[str]]:
+    """Prefer ``extensions/<pkg>/manifest.py`` layout; fall back to root ``<pkg>/manifest.py``."""
     names = git(repo, "ls-tree", "-r", "--name-only", sha).decode().splitlines()
-    return sorted({n.split("/")[0] for n in names if re.fullmatch(r"[^/]+/manifest\.py", n)})
+    nested = sorted({n.split("/")[1] for n in names if re.fullmatch(r"extensions/[^/]+/manifest\.py", n)})
+    if nested:
+        return "extensions/", nested
+    top = sorted({n.split("/")[0] for n in names if re.fullmatch(r"[^/]+/manifest\.py", n)})
+    return "", top
+
+
+def packages_of(repo: Path, sha: str) -> list[str]:
+    """Directories of the checkout at sha that hold a manifest.py: prefer ``extensions/<pkg>``, fallback to root."""
+    _, packages = _package_prefix_and_names(repo, sha)
+    return packages
 
 
 def core_lock(repo: Path, sha: str) -> str | None:
@@ -79,12 +89,18 @@ def core_lock(repo: Path, sha: str) -> str | None:
     return None
 
 
-def enabled_of(repo: Path, sha: str, packages: list[str]) -> list[str]:
-    """The packages this extension checkout turns on by default: its root `enabled` file, or all of its packages."""
-    p = subprocess.run(["git", "-C", str(repo), "show", f"{sha}:enabled"], capture_output=True, text=True)
-    if p.returncode:
+def enabled_of(repo: Path, sha: str, packages: list[str], prefix: str = "") -> list[str]:
+    """The packages this extension checkout turns on by default: ``extensions/enabled`` (when nested) or root ``enabled``."""
+    candidates = [f"{prefix}enabled", "enabled"] if prefix else ["enabled"]
+    stdout = None
+    for rel in dict.fromkeys(candidates):
+        p = subprocess.run(["git", "-C", str(repo), "show", f"{sha}:{rel}"], capture_output=True, text=True)
+        if p.returncode == 0:
+            stdout = p.stdout
+            break
+    if stdout is None:
         return list(packages)
-    names = [ln.strip() for ln in p.stdout.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
+    names = [ln.strip() for ln in stdout.splitlines() if ln.strip() and not ln.lstrip().startswith("#")]
     unknown = [n for n in names if n not in packages]
     if unknown:
         raise AssembleError(f"{repo}: enabled names {unknown}, which are not packages of that checkout ({packages})")
@@ -99,17 +115,19 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
     for kind, repos in (("extension", exts), ("personal", personal)):
         for repo, ref in repos:
             sha = resolve(repo, ref)
-            packages = packages_of(repo, sha)
+            prefix, packages = _package_prefix_and_names(repo, sha)
             if not packages:
-                raise AssembleError(f"{repo} at {sha[:8]} has no extension package (a top-level directory with manifest.py)")
-            found.append((repo, sha, packages, kind))
+                raise AssembleError(
+                    f"{repo} at {sha[:8]} has no extension package (extensions/<pkg>/manifest.py or <pkg>/manifest.py)"
+                )
+            found.append((repo, sha, prefix, packages, kind))
     if out.exists() and any(out.iterdir()):
         raise AssembleError(f"{out} is not empty")
     extract(core, core_sha, out)
     manifest = [f"core {core_sha}"]
     resolved_version = str(version or "").strip()
     if not resolved_version:
-        first_ext = next(((repo, sha) for repo, sha, _, kind in found if kind == "extension"), None)
+        first_ext = next(((repo, sha) for repo, sha, _, _, kind in found if kind == "extension"), None)
         if first_ext is not None:
             resolved_version = versions.describe_commit(first_ext[0], first_ext[1])
         if not resolved_version:
@@ -117,7 +135,7 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
     resolved_channel = str(channel or "").strip()
     if found:
         owners = {}
-        for repo, _, packages, _ in found:
+        for repo, _, _, packages, _ in found:
             for name in packages:
                 owners.setdefault(name, []).append(str(repo))
         twice = {name: repos for name, repos in owners.items() if len(repos) > 1}
@@ -126,10 +144,13 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
                 f"{name} in {' and '.join(repos)}" for name, repos in sorted(twice.items())))
         (out / "extensions").mkdir(exist_ok=True)
         (out / "extensions" / "enabled").unlink(missing_ok=True)
-        for repo, sha, packages, kind in found:
+        for repo, sha, prefix, packages, kind in found:
             for name in packages:
                 shutil.rmtree(out / "extensions" / name, ignore_errors=True)  # A core that still carries it: ours wins.
-            extract(repo, sha, out / "extensions", *packages)
+            if prefix:
+                extract(repo, sha, out, *(f"{prefix}{name}" for name in packages))
+            else:
+                extract(repo, sha, out / "extensions", *packages)
             for name in packages:
                 shutil.rmtree(out / "extensions" / name / "standalone", ignore_errors=True)
                 scripts = out / "extensions" / name / "bin"
@@ -145,7 +166,7 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
                                   capture_output=True, text=True)
             if done.returncode:
                 raise AssembleError(f"code_map.py --write failed: {(done.stderr or done.stdout).strip()[-300:]}")
-        turned_on = [n for repo, sha, packages, _ in found for n in enabled_of(repo, sha, packages)]
+        turned_on = [n for repo, sha, prefix, packages, _ in found for n in enabled_of(repo, sha, packages, prefix)]
         (out / "extensions" / "enabled").write_text(ENABLED_HEADER + "".join(f"{n}\n" for n in turned_on))
     if resolved_version:
         manifest.append(f"version {resolved_version}")
@@ -154,8 +175,8 @@ def assemble(core: Path, core_ref: str, exts: list[tuple[Path, str]], out: Path,
     if found or resolved_version or resolved_channel:
         (out / "RELEASE_MANIFEST").write_text("\n".join(manifest) + "\n")
     info = {"core": core_sha, "out": str(out),
-            "extensions": [{"repo": str(r), "commit": s, "packages": p} for r, s, p, kind in found if kind == "extension"],
-            "personal": [{"repo": str(r), "commit": s, "packages": p} for r, s, p, kind in found if kind == "personal"]}
+            "extensions": [{"repo": str(r), "commit": s, "packages": p} for r, s, _, p, kind in found if kind == "extension"],
+            "personal": [{"repo": str(r), "commit": s, "packages": p} for r, s, _, p, kind in found if kind == "personal"]}
     if resolved_version:
         info["version"] = resolved_version
     if resolved_channel:

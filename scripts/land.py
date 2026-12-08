@@ -608,9 +608,18 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
     return ran, failed, repro, "", "\n".join(tails[-30:])
 
 
+def _ext_package_root(folder: Path) -> Path:
+    """Prefer ``folder/extensions`` when it holds ``<pkg>/manifest.py`` packages; otherwise ``folder``."""
+    nested = folder / "extensions"
+    if nested.is_dir() and any(nested.glob("*/manifest.py")):
+        return nested
+    return folder
+
+
 def _read_enabled_packages(folder: Path) -> list[str]:
-    """Package names listed in ``folder/enabled`` whose ``<pkg>/manifest.py`` exists."""
-    enabled_file = folder / "enabled"
+    """Package names listed in ``enabled`` whose ``<pkg>/manifest.py`` exists (supporting ``extensions/`` layout)."""
+    pkg_root = _ext_package_root(folder)
+    enabled_file = pkg_root / "enabled" if (pkg_root / "enabled").is_file() else folder / "enabled"
     if not enabled_file.is_file():
         return []
     packages: list[str] = []
@@ -620,7 +629,7 @@ def _read_enabled_packages(folder: Path) -> list[str]:
         return []
     for raw in lines:
         name = raw.split("#", 1)[0].strip()
-        if name and EXT_PACKAGE_RE.match(name) and (folder / name / "manifest.py").is_file() and name not in packages:
+        if name and EXT_PACKAGE_RE.match(name) and (pkg_root / name / "manifest.py").is_file() and name not in packages:
             packages.append(name)
     return packages
 
@@ -633,8 +642,8 @@ def discover_extensions(root: Path, cwd=None) -> tuple[list[Path], list[str]]:
     env_path = os.environ.get("COVEY_EXTENSION_PATH", "").strip()
     env_exts = os.environ.get("COVEY_EXTENSIONS")
     if env_path:
-        dirs = [Path(item).expanduser().resolve() for item in env_path.split(os.pathsep) if item.strip()]
-        dirs = [item for item in dirs if item.is_dir()]
+        raw_dirs = [Path(item).expanduser().resolve() for item in env_path.split(os.pathsep) if item.strip()]
+        dirs = [_ext_package_root(item) for item in raw_dirs if item.is_dir()]
         if not dirs:
             return [], []
         if env_exts is not None:
@@ -642,8 +651,8 @@ def discover_extensions(root: Path, cwd=None) -> tuple[list[Path], list[str]]:
             packages = [pkg for pkg in wanted if any((folder / pkg / "manifest.py").is_file() for folder in dirs)]
             return (dirs, packages) if packages else ([], [])
         packages = []
-        for folder in dirs:
-            found = _read_enabled_packages(folder) or [
+        for raw_dir, folder in zip(raw_dirs, dirs):
+            found = _read_enabled_packages(raw_dir) or [
                 p.parent.name for p in sorted(folder.glob("*/manifest.py")) if EXT_PACKAGE_RE.match(p.parent.name)
             ]
             for pkg in found:
@@ -702,7 +711,7 @@ def discover_extensions(root: Path, cwd=None) -> tuple[list[Path], list[str]]:
     for cand in candidates:
         found = _read_enabled_packages(cand)
         if found:
-            ext_dirs.append(cand)
+            ext_dirs.append(_ext_package_root(cand))
             for pkg in found:
                 if pkg not in packages:
                     packages.append(pkg)

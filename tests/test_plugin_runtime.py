@@ -249,7 +249,7 @@ def install_fake_plugin(
         "license": "MIT",
         "official_protocol": True,
         "risk_notice": "",
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "runtime": {
             "kind": "python_venv",
             "entry": ["python", "-I", "plugin_main.py"],
@@ -631,6 +631,48 @@ class SupervisorAuthManagerTests(unittest.TestCase):
         self.assertEqual(commit["current_version"], "1.0.0")
         self.assertIn("2.0.0", commit["skipped_versions"])
         self.assertEqual(plugin_store.get_installed(self.paths, "demo-static")["current_version"], "1.0.0")
+
+    def test_tick_once_reconciles_external_cli_install_disable_uninstall_and_corrupt_guard(self):
+        mgr = manager.PluginManager(self.paths)
+        self.addCleanup(mgr.close)
+        events: list[tuple[str, str]] = []
+        mgr.add_lifecycle_listener(lambda ev, pid: events.append((ev, pid)))
+
+        # 1) External CLI writes registry.json (install + enable on_startup) -> tick_once starts & emits enabled.
+        install_fake_plugin(self.paths, "cli-hot", "1.0.0", activation="on_startup")
+        mgr.supervisor.tick_once()
+        snap = mgr.supervisor.get_managed("cli-hot").snapshot()
+        self.assertTrue(snap["pid_alive"])
+        self.assertEqual(snap["status"], "running")
+        self.assertIn(("enabled", "cli-hot"), events)
+
+        # 2) Corrupt registry.json must not stop running plugins.
+        raw_backup = self.paths.registry_file.read_bytes()
+        self.paths.registry_file.write_text("{broken-json", encoding="utf-8")
+        mgr.supervisor.tick_once()
+        self.assertTrue(mgr.supervisor.get_managed("cli-hot").snapshot()["pid_alive"])
+        self.paths.registry_file.write_bytes(raw_backup)
+
+        # 3) suspend_reconcile blocks tick_once from touching a plugin undergoing in-process op.
+        events.clear()
+        with mgr.supervisor.suspend_reconcile("cli-hot"):
+            plugin_store.set_enabled(self.paths, "cli-hot", False)
+            mgr.supervisor.tick_once()
+            self.assertTrue(mgr.supervisor.get_managed("cli-hot").snapshot()["pid_alive"])
+            self.assertEqual(events, [])
+
+        # 4) Once lock released, next tick_once observes disabled state, stops process and emits disabled.
+        mgr.supervisor.tick_once()
+        snap_off = mgr.supervisor.get_managed("cli-hot").snapshot()
+        self.assertFalse(snap_off["pid_alive"])
+        self.assertEqual(snap_off["status"], "disabled")
+        self.assertEqual(events, [("disabled", "cli-hot")])
+
+        # 5) External CLI uninstall removes record -> tick_once clears plugin and emits uninstalled.
+        events.clear()
+        plugin_store.remove_installed(self.paths, "cli-hot")
+        mgr.supervisor.tick_once()
+        self.assertEqual(events, [("uninstalled", "cli-hot")])
 
 
 if __name__ == "__main__":

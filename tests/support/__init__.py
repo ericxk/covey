@@ -74,6 +74,22 @@ _old_paths.install()
 from covey.core import extensions as _extensions  # noqa: E402
 
 EXTENSION_TESTS = [d / "tests" for d in _extensions.package_dirs() if (d / "tests").is_dir()]
+_plugin_test_bases = [_extensions.ROOT]
+for _ext_dir in _extensions.search_path():
+    _ext_path = Path(_ext_dir).resolve()
+    _plugin_test_bases.append(_ext_path)
+    if _ext_path.name == _extensions.DEFAULT_DIR:
+        _plugin_test_bases.append(_ext_path.parent)
+_seen_ext_tests = {d.resolve() for d in EXTENSION_TESTS}
+for _base in _plugin_test_bases:
+    _plugins_root = _base / "plugins"
+    if not _plugins_root.is_dir():
+        continue
+    for _child in sorted(_plugins_root.iterdir()):
+        _tests_dir = _child / "tests"
+        if _tests_dir.is_dir() and _tests_dir.resolve() not in _seen_ext_tests:
+            _seen_ext_tests.add(_tests_dir.resolve())
+            EXTENSION_TESTS.append(_tests_dir)
 __path__.extend(str(d / "support") for d in EXTENSION_TESTS if (d / "support").is_dir())
 sys.path.extend(str(d) for d in EXTENSION_TESTS)
 if _extensions.enabled():

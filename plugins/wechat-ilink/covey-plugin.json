@@ -1,16 +1,16 @@
 {
   "manifest_version": 1,
   "id": "wechat-ilink",
-  "name": "微信官方 1v1 机器人",
+  "name": "微信 1v1 机器人",
   "version": "1.0.0",
-  "description": "通过腾讯官方 iLink 3.0 协议在个人微信中与 Covey 1v1 对话，支持扫码与 6 位 PIN 绑定、图文文件加密收发与 24 小时回复窗保护。",
-  "publisher": "Covey",
+  "description": "在个人微信里直接和 Covey 聊天，支持扫码绑定和收发文字、图片与文件。",
+  "publisher": "Covey 官方",
   "homepage": "https://github.com/ericxk/covey",
   "license": "MIT",
   "official_protocol": true,
   "risk_notice": "",
   "engines": {
-    "covey": ">=1.0.0",
+    "covey": ">=0.3.0",
     "plugin_protocol": 1
   },
   "runtime": {
@@ -70,37 +70,37 @@
   },
   "configuration": {
     "type": "object",
-    "title": "微信 1v1 机器人配置",
+    "title": "微信 1v1 机器人设置",
     "additionalProperties": false,
     "properties": {
       "space_mode": {
         "type": "string",
-        "title": "对话空间归属",
-        "description": "默认与网页/飞书共享同一个主逻辑空间（共用管家、话题与记忆）；切换为独立空间则单独隔离会话。",
+        "title": "对话空间",
+        "description": "默认与网页和飞书共用同一个管家、话题和记忆；切换为独立空间则单独分开管理对话。",
         "default": "shared",
         "oneOf": [
-          {"const": "shared", "title": "共享主逻辑空间（推荐）"},
+          {"const": "shared", "title": "共用默认空间（推荐）"},
           {"const": "isolated", "title": "独立对话空间"}
         ]
       },
       "send_typing": {
         "type": "boolean",
-        "title": "发送“对方正在输入…”状态",
-        "description": "任务处理期间每 5 秒发送输入态脉冲，回复结束后自动取消。",
+        "title": "显示“对方正在输入…”",
+        "description": "处理回复期间每 5 秒刷新一次输入状态，回复发出后自动取消。",
         "default": true
       },
       "max_text_chars": {
         "type": "integer",
-        "title": "单条消息分片字数上限",
-        "description": "长回复按此上限做代码块安全分段后依次发送（建议保持 3500）。",
+        "title": "单条消息最长字数",
+        "description": "回复较长时按此字数自动分段发送，避免拆断代码块（建议保持 3500）。",
         "default": 3500,
         "minimum": 1000,
         "maximum": 4000
       },
       "receive_voice_transcript": {
         "type": "boolean",
-        "title": "自动接收微信语音转写",
-        "description": "收到微信语音消息时，直接使用微信服务端返回的文字转写作为输入内容。",
+        "title": "自动接收微信语音转文字",
+        "description": "收到微信语音消息时，直接使用微信自带的文字转写作为消息内容。",
         "default": true
       }
     }
@@ -117,9 +117,9 @@
     "write_confirmation": "confirm_external",
     "risk_level": "low",
     "summary": [
-      "仅向腾讯官方 *.weixin.qq.com 与 weixin110.qq.com 发起 HTTPS 请求（禁用自动重定向）",
-      "在本机密封凭据仓保存微信机器人登录令牌，不写入明文配置",
-      "作为 1v1 私聊消息渠道收发消息与加密图文文件，并在本地缓存近期 1000 条消息摘要用于还原引用"
+      "只连接腾讯官方 *.weixin.qq.com 与 weixin110.qq.com 接口收发微信消息",
+      "在本机加密保存微信机器人登录凭据，不写入明文配置文件",
+      "作为微信 1v1 私聊渠道收发文字、图片与文件，并在本地保留近期 1000 条消息摘要用于还原引用"
     ]
   }
 }

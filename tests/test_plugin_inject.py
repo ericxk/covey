@@ -87,7 +87,7 @@ def _install_plugin(
         "license": "MIT",
         "official_protocol": True,
         "risk_notice": "",
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "contributes": contributes,
         "permissions": {
             "network_hosts": [],

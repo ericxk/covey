@@ -298,6 +298,34 @@ def configured(config, paths: plugin_store.PluginPaths | None = None) -> bool:
     return has_explicit or bool(plugin_agents(paths=paths))
 
 
+def agent_dirs(paths: plugin_store.PluginPaths | None = None) -> set[str]:
+    """Hidden agent directories (e.g. ``.<agent_id>``) belonging to configured or installed ACP agents."""
+    found = {f".{name}" for name in _configured}
+    resolved_paths = paths if paths is not None else plugin_store.resolve_paths()
+    if not resolved_paths.registry_file.is_file():
+        return found
+    for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
+        if not isinstance(record, dict):
+            continue
+        version = str(record.get("current_version", "")).strip()
+        if not version:
+            continue
+        version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
+        if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
+            continue
+        try:
+            manifest = plugin_manifest.load_manifest(version_dir)
+        except (plugin_manifest.ManifestError, OSError) as exc:
+            LOG.debug("skipping unreadable plugin manifest %s for agent_dirs: %s", plugin_id, exc)
+            continue
+        spec = manifest.acp_agent
+        if spec is None:
+            continue
+        found.add(f".{spec.id}")
+        found.update(spec.agent_dirs)
+    return found
+
+
 def for_model(model, paths: plugin_store.PluginPaths | None = None):
     """(Agent, the agent's own id of the model) for a model id carrying an agent's prefix; (None, model) otherwise."""
     text = str(model or "")

@@ -162,9 +162,9 @@ def project_core_hooks(
         )
         capabilities = ["core_hook", "environment_adapter"] if is_env_adapter else ["core_hook"]
         default_note = (
-            ("运行环境适配（随当前运行环境托管）" if is_enabled else "已停用（运行环境适配）")
-            if is_env_adapter
-            else ("随系统版本加载" if is_enabled else "已停用（切换后需平滑重启生效）")
+            ""
+            if is_enabled
+            else ("已停用（需重启恢复）" if is_env_adapter else "已停用（重启后生效）")
         )
         descriptors.append({
             "id": package,
@@ -242,7 +242,7 @@ def project_installed_plugins(
     *,
     runtime_states: dict[str, dict[str, Any]] | None = None,
     market_updates: dict[str, dict[str, Any]] | None = None,
-    covey_version: str = "1.0.0",
+    covey_version: str = plugin_manifest.DEFAULT_COVEY_VERSION,
 ) -> list[dict[str, Any]]:
     """Project installed v1 plugins from ``registry.json`` merged with runtime, auth and update metadata."""
     registry = plugin_store.read_registry(paths)
@@ -302,10 +302,8 @@ def project_installed_plugins(
                 status_note = status_note or setup_reason
             elif manifest is not None and manifest.is_declarative_only:
                 run_status = _STATUS_RUNNING
-                status_note = status_note or "纯声明式技能包（零常驻进程）"
             else:
                 run_status = _STATUS_STOPPED
-                status_note = status_note or "要用时自动启动"
 
         update_info = updates.get(plugin_id) or {}
         upgradable_to = str(update_info.get("version", ""))
@@ -355,7 +353,7 @@ def project_installed_plugins(
             "market_id": str(record.get("origin_market_id", "")),
             "runtime_kind": manifest.runtime.kind if manifest is not None and manifest.runtime is not None else "declarative",
             "activation": manifest.runtime.activation if manifest is not None and manifest.runtime is not None else "declarative",
-            "capabilities": list(manifest.slots) if manifest is not None else [],
+            "capabilities": plugin_manifest.display_capabilities(contributes, manifest.slots) if manifest is not None else [],
             "enabled": enabled,
             "requires_restart": False,
             "status": run_status,
@@ -395,7 +393,7 @@ def unified_catalog(
     repo_root: Path = extensions.ROOT,
     runtime_states: dict[str, dict[str, Any]] | None = None,
     market_updates: dict[str, dict[str, Any]] | None = None,
-    covey_version: str = "1.0.0",
+    covey_version: str = plugin_manifest.DEFAULT_COVEY_VERSION,
     include_internal: bool = False,
 ) -> dict[str, Any]:
     """Return the combined view of installed v1 plugins and projected ``core_hook`` extensions."""

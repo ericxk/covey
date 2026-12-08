@@ -146,7 +146,7 @@ def watch(gateway, ctx):
 
 def sample(gateway, ctx):
     """Each Harness's local preflight and the model-access observations, for the health endpoint."""
-    contexts = {name: harness.context for name, harness in gateway.harnesses.items()}
+    contexts = {name: harness.context for name, harness in list(gateway.harnesses.items())}
     checks = {}
     for name, target in contexts.items():
         try:

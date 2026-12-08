@@ -95,7 +95,7 @@ def title_of(name) -> str:
     return str(getattr(spec, "title", "") or name)
 
 
-def enabled_names(config):
+def enabled_names(config, paths=None):
     """The bot's enabled Harnesses, default first; an omitted list preserves the full roster (but ``acp`` without ACP agents). A retired Harness the
     list still names (core/roster.py RETIRED: an older install wrote it) is left out (``retired_enabled`` says which);
     a list of retired ones alone counts as omitted, so the Bridge still starts."""
@@ -107,7 +107,10 @@ def enabled_names(config):
             or len(set(names)) != len(names)):
         raise ValueError('enabled_harnesses must be a non-empty list of distinct Harness IDs: ' + ', '.join(NAMES))
     found = tuple(name for name in names if name in NAMES) or NAMES
-    if not acp_agents.configured(config):  # ACP is off until harnesses.json configures an agent (core/acp_agents.py).
+    if acp_agents.plugin_agents(paths=paths):
+        if 'acp' in NAMES and 'acp' not in found:
+            found = (*found, 'acp')
+    elif not acp_agents.configured(config, paths=paths):  # ACP is off until harnesses.json or a plugin provides an agent.
         found = tuple(name for name in found if name != 'acp') or tuple(name for name in NAMES if name != 'acp')
     return found
 

@@ -184,7 +184,7 @@ def _install_channel_plugin(
         "license": "MIT",
         "official_protocol": True,
         "risk_notice": "",
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "runtime": {
             "kind": "python_venv",
             "entry": ["python", "-I", "plugin_main.py"],
@@ -590,6 +590,264 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
         reattached = app.channels.get("hotch")
         self.assertIsNotNone(reattached)
         self.assertTrue(reattached.status().ready)
+
+    def test_web_install_upgrade_rollback_uninstall_hot_mounts_channel_and_acp_on_unified_app(self):
+        import hashlib
+        import tarfile
+        from types import SimpleNamespace
+        from covey.app.web.web_plugins import WebPlugins
+        from covey.core import plugin_market, plugin_ops
+
+        site = self.root / "web-market-site"
+        site.mkdir(parents=True, exist_ok=True)
+
+        def build_pkg(name: str, manifest_obj: dict, extra_files: dict[str, str]) -> tuple[Path, str, int]:
+            src = site / f"src-{name}"
+            src.mkdir(parents=True, exist_ok=True)
+            (src / plugin_manifest.MANIFEST_FILENAME).write_text(
+                json.dumps(manifest_obj, ensure_ascii=False), encoding="utf-8"
+            )
+            for rel, content in extra_files.items():
+                p = src / rel
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(content, encoding="utf-8")
+            archive = site / f"{name}.tar.gz"
+            with tarfile.open(archive, "w:gz") as tf:
+                for item in sorted(src.rglob("*")):
+                    if item.is_file():
+                        tf.add(item, arcname=f"{manifest_obj['id']}-{manifest_obj['version']}/{item.relative_to(src).as_posix()}")
+            raw = archive.read_bytes()
+            return archive, hashlib.sha256(raw).hexdigest(), len(raw)
+
+        def write_index(idx_path: Path, entries: list[dict]) -> None:
+            payload = {
+                "index_version": 1,
+                "market_id": "hot-mkt",
+                "name": "本地测试目录",
+                "trust_tier": "official",
+                "updated_at": "2026-12-08T00:00:00Z",
+                "plugins": entries,
+            }
+            idx_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+        def ch_manifest(version: str) -> dict:
+            return {
+                "manifest_version": 1,
+                "id": "hotweb-ch",
+                "name": "网页热挂渠道",
+                "version": version,
+                "description": "测试网页装卸回滚实时挂摘",
+                "publisher": "covey-test",
+                "homepage": "https://example.com/plugins/hotweb-ch",
+                "license": "MIT",
+                "official_protocol": True,
+                "risk_notice": "",
+                "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+                "runtime": {
+                    "kind": "python_venv",
+                    "entry": ["python", "-I", "plugin_main.py"],
+                    "activation": "on_startup",
+                    "idle_timeout_seconds": 600,
+                    "ready_timeout_seconds": 10,
+                    "rpc_timeout_seconds": 10,
+                },
+                "contributes": {
+                    "channel": {
+                        "id": "hotweb",
+                        "display_name": "热挂渠道",
+                        "connection_provider": "hotweb_proto",
+                        "capabilities": {"format": "plain", "max_text": 1800, "asks": "text", "rich_cards": False},
+                        "yields": [],
+                    },
+                    "connector": {"id": "hotweb-conn", "capabilities": ["status"], "connection_provider": "hotweb_proto"},
+                },
+                "auth": {
+                    "connection_provider": "hotweb_proto",
+                    "mode": "none",
+                    "supported_steps": [],
+                    "requires_login_after_install": False,
+                },
+                "configuration": {"type": "object", "properties": {}},
+                "secrets": [],
+                "settings_check": {"enabled": False, "timeout_seconds": 5},
+                "permissions": {
+                    "network_hosts": [],
+                    "local_data": True,
+                    "connections": [],
+                    "write_confirmation": "none",
+                    "risk_level": "low",
+                    "summary": ["本地模拟热挂渠道"],
+                },
+            }
+
+        acp_mf = {
+            "manifest_version": 1,
+            "id": "hotweb-acp",
+            "name": "网页热挂模型插件",
+            "version": "1.0.0",
+            "description": "测试在 enabled_harnesses 不含 acp 时热挂入与摘除",
+            "publisher": "covey-test",
+            "homepage": "https://example.com/plugins/hotweb-acp",
+            "license": "MIT",
+            "official_protocol": True,
+            "risk_notice": "",
+            "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
+            "runtime": None,
+            "contributes": {
+                "acp_agent": {
+                    "id": "hotacp",
+                    "display": "HotACP",
+                    "entry": "acp_main.py",
+                    "args": ["--stdio"],
+                }
+            },
+            "permissions": {
+                "network_hosts": [],
+                "local_data": False,
+                "connections": [],
+                "write_confirmation": "none",
+                "risk_level": "low",
+                "summary": ["本地模拟 ACP 模型后端"],
+            },
+        }
+
+        header = f"import os; os.environ['FAKE_BEHAVIOR_JSON'] = {json.dumps(json.dumps({}))}\n"
+        ch_script = header + FAKE_CHANNEL_PLUGIN_SCRIPT
+        v1_mf = ch_manifest("1.0.0")
+        v2_mf = ch_manifest("1.1.0")
+        p1, s1, z1 = build_pkg("hotweb-1.0.0", v1_mf, {"plugin_main.py": ch_script})
+        p2, s2, z2 = build_pkg("hotweb-1.1.0", v2_mf, {"plugin_main.py": ch_script})
+        pa, sa, za = build_pkg("hotacp-1.0.0", acp_mf, {"acp_main.py": "import sys\nprint('ok')\n"})
+
+        idx_path = site / "covey-plugins.json"
+        write_index(
+            idx_path,
+            [
+                {
+                    "id": "hotweb-ch",
+                    "manifest": v1_mf,
+                    "packages": [{"platforms": ["any"], "url": p1.as_uri(), "sha256": s1, "size_bytes": z1}],
+                },
+                {
+                    "id": "hotweb-acp",
+                    "manifest": acp_mf,
+                    "packages": [{"platforms": ["any"], "url": pa.as_uri(), "sha256": sa, "size_bytes": za}],
+                },
+            ],
+        )
+
+        # Simulate ./install writing explicit enabled_harnesses without "acp".
+        hcfg_path = self.root / "harnesses.json"
+        hcfg_path.write_text(json.dumps({"enabled_harnesses": ["claude", "codex"]}), encoding="utf-8")
+
+        app = UnifiedBridgeApp(script_path=REPO / "bin/covey_bridge.py")
+        args = app.build_parser().parse_args(
+            ["--workdir", str(self.work_dir), "--state-dir", str(self.state_dir), "--harness-config", str(hcfg_path)]
+        )
+        ctx = app.build_context(args)
+        self.assertNotIn("acp", app.harnesses)
+        self.assertNotIn("acp", app.apps)
+
+        plugin_paths = plugin_store.PluginPaths(self.root, self.state_dir)
+        plugin_market.add_market_source(plugin_paths, "hot-mkt", idx_path.as_uri(), trust_tier="official")
+        plugin_market.refresh_all_markets(plugin_paths, market_id="hot-mkt", include_official=False)
+
+        app._start_plugins(ctx)
+        self.addCleanup(app.stop_children)
+        wp = WebPlugins(SimpleNamespace(runtime=app.runtime, state_dir=self.state_dir, features=()))
+        wp.upgrade_observe_seconds = 0.05
+        self.addCleanup(wp.wait_workers)
+
+        def wait_op(op_run_id: str) -> dict:
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline:
+                rec = plugin_ops.get_op(plugin_paths, op_run_id)
+                if rec and rec.get("state") in ("succeeded", "failed"):
+                    return rec
+                time.sleep(0.05)
+            self.fail(f"op {op_run_id} did not settle in time")
+
+        # 1) Web install channel plugin -> hot-mounts adapter into UnifiedBridgeApp.channels without restart.
+        _, prev_ch, _ = wp.execute({"action": "preview", "plugin_id": "hotweb-ch", "market_id": "hot-mkt"})
+        _, inst_ch, _ = wp.execute(
+            {
+                "action": "install",
+                "plugin_id": "hotweb-ch",
+                "preview_id": prev_ch["preview_id"],
+                "permissions_digest": prev_ch["permissions_digest"],
+                "accept_unofficial_risk": True,
+            }
+        )
+        self.assertEqual(wait_op(inst_ch["op_run_id"])["state"], "succeeded")
+        adapter = app.channels.get("hotweb")
+        self.assertIsNotNone(adapter)
+        self.assertTrue(adapter.status().ready)
+
+        # 2) Web upgrade -> v1.1.0, then rollback -> v1.0.0 keeps adapter hot-attached and marks 1.1.0 skipped.
+        write_index(
+            idx_path,
+            [
+                {
+                    "id": "hotweb-ch",
+                    "manifest": v2_mf,
+                    "packages": [{"platforms": ["any"], "url": p2.as_uri(), "sha256": s2, "size_bytes": z2}],
+                },
+                {
+                    "id": "hotweb-acp",
+                    "manifest": acp_mf,
+                    "packages": [{"platforms": ["any"], "url": pa.as_uri(), "sha256": sa, "size_bytes": za}],
+                },
+            ],
+        )
+        plugin_market.refresh_all_markets(plugin_paths, market_id="hot-mkt", include_official=False)
+        _, prev_up, _ = wp.execute({"action": "preview", "plugin_id": "hotweb-ch"})
+        _, up_ch, _ = wp.execute(
+            {
+                "action": "upgrade",
+                "plugin_id": "hotweb-ch",
+                "preview_id": prev_up["preview_id"],
+                "permissions_digest": prev_up["permissions_digest"],
+                "accept_unofficial_risk": True,
+            }
+        )
+        self.assertEqual(wait_op(up_ch["op_run_id"])["state"], "succeeded")
+        self.assertIsNotNone(app.channels.get("hotweb"))
+
+        _, rb_ch, _ = wp.execute({"action": "rollback", "plugin_id": "hotweb-ch", "version": "1.0.0"})
+        self.assertEqual(wait_op(rb_ch["op_run_id"])["state"], "succeeded")
+        self.assertIsNotNone(app.channels.get("hotweb"))
+        self.assertIn("1.1.0", plugin_store.get_installed(plugin_paths, "hotweb-ch")["skipped_versions"])
+
+        # 3) Web uninstall -> hot-detaches adapter from UnifiedBridgeApp.channels immediately.
+        _, un_ch, _ = wp.execute({"action": "uninstall", "plugin_id": "hotweb-ch", "keep_data": False})
+        self.assertEqual(wait_op(un_ch["op_run_id"])["state"], "succeeded")
+        self.assertIsNone(app.channels.get("hotweb"))
+
+        # 4) Web install ACP plugin -> hot-attaches acp harness even though enabled_harnesses omitted "acp".
+        _, prev_acp, _ = wp.execute({"action": "preview", "plugin_id": "hotweb-acp", "market_id": "hot-mkt"})
+        _, inst_acp, _ = wp.execute(
+            {
+                "action": "install",
+                "plugin_id": "hotweb-acp",
+                "preview_id": prev_acp["preview_id"],
+                "permissions_digest": prev_acp["permissions_digest"],
+                "accept_unofficial_risk": True,
+            }
+        )
+        self.assertEqual(wait_op(inst_acp["op_run_id"])["state"], "succeeded")
+        self.assertIn("acp", app.harnesses)
+        self.assertIn("acp", app.apps)
+        self.assertIsNotNone(app.apps["acp"].harness.context)
+
+        # 5) Web uninstall ACP plugin -> detaches acp harness and removes launch-models/acp.json.
+        acp_cache = self.state_dir / "launch-models" / "acp.json"
+        acp_cache.parent.mkdir(parents=True, exist_ok=True)
+        acp_cache.write_text("{}", encoding="utf-8")
+        _, un_acp, _ = wp.execute({"action": "uninstall", "plugin_id": "hotweb-acp", "keep_data": False})
+        self.assertEqual(wait_op(un_acp["op_run_id"])["state"], "succeeded")
+        self.assertNotIn("acp", app.harnesses)
+        self.assertNotIn("acp", app.apps)
+        self.assertFalse(acp_cache.exists())
 
     def test_parse_inbound_event_canonical_ids(self):
         ev = parse_inbound_event(

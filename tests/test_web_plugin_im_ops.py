@@ -310,7 +310,7 @@ def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True) -> dict:
         "license": "MIT",
         "official_protocol": True,
         "risk_notice": "",
-        "engines": {"covey": ">=1.0.0", "plugin_protocol": 1},
+        "engines": {"covey": ">=0.3.0", "plugin_protocol": 1},
         "runtime": {
             "kind": "python_venv",
             "entry": ["python3", "-I", "run.py"],

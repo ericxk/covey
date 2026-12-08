@@ -30,7 +30,15 @@ from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
 from covey.core import extensions, paths as core_paths, plugin_manifest, plugin_schema, plugin_secrets, plugin_store
 from covey.core.file_lock import file_lock
-from covey.core.state import atomic_write_bytes, ensure_private_dir, read_for_write, read_object, utc_now_iso, write_json
+from covey.core.state import (
+    atomic_write_bytes,
+    ensure_private_dir,
+    epoch_seconds,
+    read_for_write,
+    read_object,
+    utc_now_iso,
+    write_json,
+)
 
 LOG = logging.getLogger(__name__)
 
@@ -49,7 +57,7 @@ MAX_UNPACKED_BYTES = 256 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 4096
 PREVIEW_TTL_SECONDS = 600
 VENV_INSTALL_TIMEOUT = 300
-DEFAULT_COVEY_VERSION = "1.0.0"
+DEFAULT_COVEY_VERSION = plugin_manifest.DEFAULT_COVEY_VERSION
 
 TRUST_TIERS = ("official", "private", "custom", "local")
 TRUST_PRIORITY = {"official": 0, "private": 1, "custom": 2, "local": 3}
@@ -603,6 +611,37 @@ def fetch_market_index_readonly(market: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
+def _index_content_digest(index: dict[str, Any] | None) -> str:
+    """Stable SHA-256 of an index payload ignoring volatile sync metadata."""
+    if not isinstance(index, dict):
+        return ""
+    stripped = {
+        k: v
+        for k, v in index.items()
+        if k not in ("synced_at", "source_url", "fallback_used")
+    }
+    raw = json.dumps(stripped, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _should_replace_cached_with_fallback(
+    cached: dict[str, Any] | None,
+    fallback_index: dict[str, Any],
+    fallback_url: str,
+) -> bool:
+    """Decide whether a freshly read bundled/fallback index should replace an existing on-disk cache."""
+    if not isinstance(cached, dict) or not isinstance(cached.get("plugins"), list):
+        return True
+    cached_src = str(cached.get("source_url", ""))
+    if bool(cached.get("fallback_used")) or cached_src == fallback_url or cached_src.startswith("bundled://"):
+        return True
+    fb_ts = epoch_seconds(fallback_index.get("updated_at"))
+    cached_ts = epoch_seconds(cached.get("updated_at"))
+    if fb_ts is not None and (cached_ts is None or fb_ts > cached_ts):
+        return True
+    return False
+
+
 def refresh_market(paths: plugin_store.PluginPaths, market: dict[str, Any]) -> dict[str, Any]:
     """Fetch and cache one static market index, falling back to offline cache or optional ``fallback_url``."""
     market_id = str(market["id"])
@@ -625,27 +664,16 @@ def refresh_market(paths: plugin_store.PluginPaths, market: dict[str, Any]) -> d
             "error": "",
         }
     except MarketError as exc:
+        cached: dict[str, Any] | None = None
+        cache_err = ""
         try:
-            cached = read_for_write(cache_file, expect=dict)
+            raw_cached = read_for_write(cache_file, expect=dict)
+            if raw_cached and isinstance(raw_cached.get("plugins"), list):
+                cached = raw_cached
         except OSError as cache_exc:
+            cache_err = str(cache_exc)
             LOG.warning("market %s cache unreadable during fallback check: %s", market_id, cache_exc)
-            return {
-                "ok": False,
-                "market_id": market_id,
-                "offline_cache": False,
-                "fallback_used": False,
-                "index": None,
-                "error": f"主地址出错（{exc}）；本地缓存不可读（{cache_exc}）",
-            }
-        if cached and isinstance(cached.get("plugins"), list):
-            return {
-                "ok": True,
-                "market_id": market_id,
-                "offline_cache": True,
-                "fallback_used": False,
-                "index": cached,
-                "error": str(exc),
-            }
+
         if fallback_url:
             p_parts = urlsplit(primary_url)
             fb_parts = urlsplit(fallback_url)
@@ -657,28 +685,69 @@ def refresh_market(paths: plugin_store.PluginPaths, market: dict[str, Any]) -> d
                 else ""
             )
             try:
-                parsed = _fetch_and_parse_index(fallback_url, market_id, fb_token)
-                parsed["fallback_used"] = True
-                _write_market_cache(paths, market_id, cache_file, parsed)
-                LOG.info("market %s primary fetch failed (%s); fell back to %s", market_id, exc, fallback_url)
-                return {
-                    "ok": True,
-                    "market_id": market_id,
-                    "offline_cache": False,
-                    "fallback_used": True,
-                    "index": parsed,
-                    "error": "",
-                    "primary_error": str(exc),
-                }
+                fb_parsed = _fetch_and_parse_index(fallback_url, market_id, fb_token)
+                fb_parsed["fallback_used"] = True
             except MarketError as fb_exc:
+                if cached is not None:
+                    return {
+                        "ok": True,
+                        "market_id": market_id,
+                        "offline_cache": True,
+                        "fallback_used": False,
+                        "index": cached,
+                        "error": str(exc),
+                    }
+                detail = f"主地址出错（{exc}）；备选地址出错（{fb_exc}）"
+                if cache_err:
+                    detail += f"；本地缓存不可读（{cache_err}）"
                 return {
                     "ok": False,
                     "market_id": market_id,
                     "offline_cache": False,
                     "fallback_used": False,
                     "index": None,
-                    "error": f"主地址出错（{exc}）；备选地址出错（{fb_exc}）",
+                    "error": detail,
                 }
+            if _should_replace_cached_with_fallback(cached, fb_parsed, fallback_url):
+                if cached is None or _index_content_digest(cached) != _index_content_digest(fb_parsed):
+                    _write_market_cache(paths, market_id, cache_file, fb_parsed)
+                LOG.info("market %s primary fetch failed (%s); fell back to %s", market_id, exc, fallback_url)
+                return {
+                    "ok": True,
+                    "market_id": market_id,
+                    "offline_cache": False,
+                    "fallback_used": True,
+                    "index": fb_parsed,
+                    "error": "",
+                    "primary_error": str(exc),
+                }
+            return {
+                "ok": True,
+                "market_id": market_id,
+                "offline_cache": True,
+                "fallback_used": False,
+                "index": cached,
+                "error": str(exc),
+            }
+
+        if cached is not None:
+            return {
+                "ok": True,
+                "market_id": market_id,
+                "offline_cache": True,
+                "fallback_used": False,
+                "index": cached,
+                "error": str(exc),
+            }
+        if cache_err:
+            return {
+                "ok": False,
+                "market_id": market_id,
+                "offline_cache": False,
+                "fallback_used": False,
+                "index": None,
+                "error": f"主地址出错（{exc}）；本地缓存不可读（{cache_err}）",
+            }
         return {
             "ok": False,
             "market_id": market_id,
@@ -687,6 +756,59 @@ def refresh_market(paths: plugin_store.PluginPaths, market: dict[str, Any]) -> d
             "index": None,
             "error": str(exc),
         }
+
+
+def refresh_bundled_markets(
+    paths: plugin_store.PluginPaths,
+    include_official: bool = True,
+) -> list[dict[str, Any]]:
+    """Locally refresh ``bundled://`` market caches on startup without issuing any network requests."""
+    ensure_private_dir(paths.market_cache_dir)
+    results: list[dict[str, Any]] = []
+    for market in configured_markets(paths, include_official=include_official):
+        if not market.get("enabled", True):
+            continue
+        market_id = str(market.get("id") or "")
+        primary_url = str(market.get("url") or "").strip()
+        fallback_url = str(market.get("fallback_url") or "").strip()
+        if not market_id:
+            continue
+        is_primary_bundled = primary_url.startswith("bundled://")
+        is_fallback_bundled = (not is_primary_bundled) and fallback_url.startswith("bundled://")
+        if not is_primary_bundled and not is_fallback_bundled:
+            continue
+        cache_file = paths.market_cache_dir / f"{market_id}.json"
+        target_url = primary_url if is_primary_bundled else fallback_url
+        try:
+            cached: dict[str, Any] | None = None
+            try:
+                raw_cached = read_for_write(cache_file, expect=dict)
+                if raw_cached and isinstance(raw_cached.get("plugins"), list):
+                    cached = raw_cached
+            except OSError as cache_exc:
+                LOG.warning("market %s cache unreadable during bundled refresh: %s", market_id, cache_exc)
+
+            parsed = _fetch_and_parse_index(target_url, market_id, "")
+            if is_fallback_bundled:
+                parsed["fallback_used"] = True
+                if not _should_replace_cached_with_fallback(cached, parsed, fallback_url):
+                    results.append({"market_id": market_id, "ok": True, "updated": False, "fallback_used": False})
+                    continue
+            changed = cached is None or _index_content_digest(cached) != _index_content_digest(parsed)
+            if changed:
+                _write_market_cache(paths, market_id, cache_file, parsed)
+            results.append(
+                {
+                    "market_id": market_id,
+                    "ok": True,
+                    "updated": changed,
+                    "fallback_used": is_fallback_bundled,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate broken bundled market from Bridge startup
+            LOG.warning("bundled market %s refresh failed (%s): %s", market_id, target_url, exc)
+            results.append({"market_id": market_id, "ok": False, "updated": False, "error": str(exc)})
+    return results
 
 
 def refresh_all_markets(paths: plugin_store.PluginPaths, market_id: str = "",
@@ -813,12 +935,23 @@ def _quota_source_fingerprint(manifest: plugin_manifest.Manifest) -> dict[str, A
     }
 
 
+def _settings_check_fingerprint(manifest: plugin_manifest.Manifest) -> dict[str, Any] | None:
+    spec = manifest.settings_check
+    if not spec.command:
+        return None
+    return {
+        "command": spec.command,
+        "args": list(spec.args),
+        "env_from_config": [list(pair) for pair in spec.env_from_config],
+    }
+
+
 def diff_manifest_commands(
     old_manifest: plugin_manifest.Manifest | None,
     new_manifest: plugin_manifest.Manifest,
 ) -> dict[str, Any]:
-    """Detect command or launch-argument changes across ``runtime.entry``, ``mcp_servers``, ``acp_agent`` and
-    ``quota_source`` during an upgrade so callers force explicit risk review."""
+    """Detect command or launch-argument changes across ``runtime.entry``, ``mcp_servers``, ``acp_agent``,
+    ``quota_source`` and ``settings_check`` during an upgrade so callers force explicit risk review."""
     if old_manifest is None:
         return {
             "changed": False,
@@ -826,6 +959,7 @@ def diff_manifest_commands(
             "mcp_servers_changed": False,
             "acp_agent_changed": False,
             "quota_source_changed": False,
+            "settings_check_changed": False,
             "changes": [],
             "summary": [],
         }
@@ -883,12 +1017,25 @@ def diff_manifest_commands(
             "summary": f"额度探针命令（quota_source）发生{action}，请复核执行参数",
         })
 
+    old_sc = _settings_check_fingerprint(old_manifest)
+    new_sc = _settings_check_fingerprint(new_manifest)
+    sc_changed = old_sc != new_sc
+    if sc_changed:
+        action = "新增" if old_sc is None else ("移除" if new_sc is None else "变更")
+        changes.append({
+            "scope": "settings_check",
+            "before": old_sc,
+            "after": new_sc,
+            "summary": f"配置校验命令（settings_check）发生{action}，请复核执行参数",
+        })
+
     return {
         "changed": bool(changes),
         "runtime_entry_changed": runtime_changed,
         "mcp_servers_changed": mcp_changed,
         "acp_agent_changed": acp_changed,
         "quota_source_changed": qs_changed,
+        "settings_check_changed": sc_changed,
         "changes": changes,
         "summary": [item["summary"] for item in changes],
     }
@@ -1392,6 +1539,12 @@ def _prepare_runtime(install_root: Path, pkg_dir: Path, manifest: plugin_manifes
             if not req_file.is_relative_to(pkg_dir.resolve()) or not req_file.is_file():
                 raise MarketError(f"找不到声明的依赖清单: {rt.requirements}")
             req_bytes = req_file.read_bytes()
+        has_deps = any(
+            line.strip() and not line.strip().startswith("#")
+            for line in req_bytes.decode("utf-8", errors="replace").splitlines()
+        )
+        if not has_deps and "${plugin_venv}" not in manifest.raw_json:
+            return ""
         req_sha12 = hashlib.sha256(req_bytes).hexdigest()[:12]
         venv_name = f"venv-{req_sha12}"
         venv_dir = install_root / venv_name

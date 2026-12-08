@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,12 @@ from covey.core import plugin_schema
 MANIFEST_FILENAME = "covey-plugin.json"
 MANIFEST_VERSION = 1
 PLUGIN_PROTOCOL_VERSION = 1
+_FALLBACK_COVEY_VERSION = "0.3.1"
+_PYPROJECT_VERSION_RE = re.compile(r'^\s*version\s*=\s*"([^"]+)"', re.MULTILINE)
+_PROJECT_SECTION_RE = re.compile(r"^\s*\[project\]\s*$", re.MULTILINE)
+_NEXT_SECTION_RE = re.compile(r"^\s*\[", re.MULTILINE)
+_AGENT_DIR_RE = re.compile(r"^\.[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
+USER_CONNECTOR_CAPS = frozenset({"inbox", "read_tools", "write_actions"})
 MAX_MANIFEST_BYTES = 256 * 1024
 MAX_SECRETS = 32
 MAX_NAME_CHARS = 40
@@ -190,7 +197,7 @@ RUNTIME_KEYS = frozenset({
 })
 AUTH_KEYS = frozenset({"connection_provider", "mode", "supported_steps", "requires_login_after_install"})
 SECRET_SPEC_KEYS = frozenset({"key", "title", "description", "managed_by", "required"})
-SETTINGS_CHECK_KEYS = frozenset({"enabled", "timeout_seconds"})
+SETTINGS_CHECK_KEYS = frozenset({"enabled", "timeout_seconds", "command", "args", "env_from_config"})
 PERMISSIONS_KEYS = frozenset({
     "network_hosts",
     "local_data",
@@ -223,6 +230,7 @@ ACP_AGENT_KEYS = frozenset({
     "session_lost",
     "question_requests",
     "verified",
+    "agent_dirs",
 })
 QUOTA_SOURCE_KEYS = frozenset({
     "id",
@@ -242,6 +250,7 @@ INDEX_MATCH_FIELDS = (
     "contributes",
     "configuration",
     "secrets",
+    "settings_check",
     "permissions",
     "official_protocol",
     "risk_notice",
@@ -324,9 +333,19 @@ class AuthSpec:
 class SettingsCheckSpec:
     enabled: bool = False
     timeout_seconds: int = 10
+    command: str = ""
+    args: tuple[str, ...] = ()
+    env_from_config: tuple[tuple[str, str], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "timeout_seconds": self.timeout_seconds}
+        out: dict[str, Any] = {"enabled": self.enabled, "timeout_seconds": self.timeout_seconds}
+        if self.command:
+            out["command"] = self.command
+        if self.args:
+            out["args"] = list(self.args)
+        if self.env_from_config:
+            out["env_from_config"] = dict(self.env_from_config)
+        return out
 
 
 @dataclass(frozen=True)
@@ -369,6 +388,7 @@ class AcpAgentSpec:
     session_lost: tuple[str, ...] = ()
     question_requests: tuple[str, ...] = ()
     verified: tuple[str, ...] = ()
+    agent_dirs: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -944,6 +964,13 @@ def _parse_acp_agent(raw: Any) -> AcpAgentSpec:
         raise ManifestError(f"{path}.verified", f"verified 只允许 {list(ACP_VERIFIABLE)} 的子集")
     verified = tuple(dict.fromkeys(verified_raw))
 
+    agent_dirs_raw = obj.get("agent_dirs", [])
+    if not isinstance(agent_dirs_raw, list) or not all(
+        isinstance(item, str) and _AGENT_DIR_RE.fullmatch(item) for item in agent_dirs_raw
+    ):
+        raise ManifestError(f"{path}.agent_dirs", "agent_dirs 必须是以 . 开头的隐藏目录名列表")
+    agent_dirs = tuple(dict.fromkeys(agent_dirs_raw))
+
     return AcpAgentSpec(
         id=agent_id,
         entry=entry,
@@ -963,6 +990,7 @@ def _parse_acp_agent(raw: Any) -> AcpAgentSpec:
         session_lost=session_lost,
         question_requests=question_requests,
         verified=verified,
+        agent_dirs=agent_dirs,
     )
 
 
@@ -1411,7 +1439,21 @@ def _parse_settings_check(raw: Any) -> SettingsCheckSpec:
     timeout = obj.get("timeout_seconds", 10)
     if isinstance(timeout, bool) or not isinstance(timeout, int) or not (1 <= timeout <= MAX_SETTINGS_CHECK_TIMEOUT):
         raise ManifestError("settings_check.timeout_seconds", f"timeout_seconds 须为 1..{MAX_SETTINGS_CHECK_TIMEOUT} 整数")
-    return SettingsCheckSpec(enabled=enabled, timeout_seconds=timeout)
+    command_raw = obj.get("command")
+    command = ""
+    if command_raw is not None and command_raw != "":
+        command = _check_scoped_command(command_raw, "settings_check.command")
+    args = _check_command_args(obj.get("args", []), "settings_check.args")
+    if args and not command:
+        raise ManifestError("settings_check.args", "声明 settings_check.args 时必须提供 command")
+    env_from_config = _parse_env_from_config(obj.get("env_from_config"), "settings_check.env_from_config")
+    return SettingsCheckSpec(
+        enabled=enabled,
+        timeout_seconds=timeout,
+        command=command,
+        args=args,
+        env_from_config=env_from_config,
+    )
 
 
 def _parse_permissions(raw: Any) -> PermissionsSpec:
@@ -1557,7 +1599,69 @@ def load_manifest(path: Path, allow_core_hook: bool = False) -> Manifest:
     return parse_manifest_bytes(raw, allow_core_hook=allow_core_hook)
 
 
-def check_compatibility(manifest: Manifest, covey_version: str = "1.0.0") -> list[str]:
+def host_covey_version(root: Path | None = None) -> str:
+    """Read the host Covey SemVer from ``pyproject.toml`` under ``root`` (or repository root)."""
+    base = Path(__file__).resolve().parents[2] if root is None else Path(root)
+    pyproject = base / "pyproject.toml"
+    try:
+        text = pyproject.read_text(encoding="utf-8")
+    except OSError:
+        return _FALLBACK_COVEY_VERSION
+    sec = _PROJECT_SECTION_RE.search(text)
+    if sec is None:
+        return _FALLBACK_COVEY_VERSION
+    body = text[sec.end():]
+    nxt = _NEXT_SECTION_RE.search(body)
+    if nxt is not None:
+        body = body[:nxt.start()]
+    ver_match = _PYPROJECT_VERSION_RE.search(body)
+    if ver_match is None:
+        return _FALLBACK_COVEY_VERSION
+    candidate = ver_match.group(1).strip()
+    try:
+        parse_semver(candidate)
+    except ValueError:
+        return _FALLBACK_COVEY_VERSION
+    return candidate
+
+
+DEFAULT_COVEY_VERSION = host_covey_version()
+
+
+def has_user_connector(contributes: Mapping[str, Any] | None) -> bool:
+    """Return True when ``contributes.connector`` exposes inbox or read/write tools beyond status/auth."""
+    if not isinstance(contributes, Mapping):
+        return False
+    conn = contributes.get("connector")
+    if not isinstance(conn, Mapping):
+        return False
+    caps = {str(c) for c in (conn.get("capabilities") or ()) if isinstance(c, str)}
+    if caps & USER_CONNECTOR_CAPS:
+        return True
+    return bool(conn.get("read_tools")) or bool(conn.get("write_actions"))
+
+
+def display_capabilities(
+    contributes: Mapping[str, Any] | None,
+    slots: Sequence[str] | None = None,
+) -> list[str]:
+    """Filter raw capability slots for UI cards, dropping status/auth-only internal connectors."""
+    if slots is not None:
+        raw_slots = [str(s) for s in slots]
+    elif isinstance(contributes, Mapping):
+        raw_slots = [
+            key
+            for key in ("channel", "connector", "declarative", "acp_agent", "quota_source", "workbench")
+            if contributes.get(key) is not None
+        ]
+    else:
+        return []
+    show_connector = has_user_connector(contributes)
+    out = [slot for slot in raw_slots if slot != "connector" or show_connector]
+    return out if out else raw_slots
+
+
+def check_compatibility(manifest: Manifest, covey_version: str = DEFAULT_COVEY_VERSION) -> list[str]:
     """Return compatibility blockers for ``manifest`` on this host, empty list when compatible."""
     issues: list[str] = []
     if manifest.plugin_protocol != PLUGIN_PROTOCOL_VERSION:

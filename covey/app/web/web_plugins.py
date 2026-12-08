@@ -1480,9 +1480,7 @@ class WebPlugins:
             if last.get("signature"):
                 sig = str(last["signature"])
             elif cached and isinstance(cached.get("plugins"), list):
-                sig = "verified" if kind == "official" else "unsigned"
-            elif err:
-                sig = "invalid"
+                sig = "unsigned"
             else:
                 sig = "missing"
             market_name = str(market.get("name") or "")
@@ -2003,10 +2001,7 @@ class WebPlugins:
                 seen_pairs.add((mid, pid))
                 raw_mf = entry.get("manifest") if isinstance(entry.get("manifest"), dict) else {}
                 contributes = raw_mf.get("contributes") if isinstance(raw_mf.get("contributes"), dict) else {}
-                caps = [
-                    k for k in ("channel", "connector", "declarative", "acp_agent", "quota_source", "workbench")
-                    if k in contributes
-                ]
+                caps = plugin_manifest.display_capabilities(contributes)
                 raw_cat = str(entry.get("category") or "").strip().lower()
                 if raw_cat in _VALID_CATEGORIES:
                     category = raw_cat
@@ -2014,7 +2009,7 @@ class WebPlugins:
                     category = "channel"
                 elif "acp_agent" in contributes:
                     category = "agent"
-                elif "connector" in contributes:
+                elif plugin_manifest.has_user_connector(contributes):
                     category = "connector"
                 else:
                     category = "tool"
@@ -2053,7 +2048,7 @@ class WebPlugins:
                     "publisher": publisher,
                     "category": category,
                     "capabilities": caps,
-                    "verified": item_source == "official",
+                    "verified": False,
                     "permissions": _format_permissions(raw_mf.get("permissions")),
                 }
                 if rt_spec.get("kind"):
@@ -2575,74 +2570,21 @@ class WebPlugins:
 
         def worker() -> None:
             try:
-                was_enabled = False
-                if op_kind == "upgrade":
-                    prev_rec = plugin_store.get_installed(paths, pid)
-                    was_enabled = bool(prev_rec and prev_rec.get("enabled"))
-                    plugin_ops.update_step(paths, op_run_id, "stop", _STEP_RUNNING)
-                    mgr.supervisor.stop_plugin(pid)
-                    plugin_ops.update_step(paths, op_run_id, "stop", _STEP_DONE)
-
-                plugin_ops.update_step(paths, op_run_id, "install", _STEP_RUNNING)
-                self._bump_change()
-                try:
-                    result = plugin_market.commit_install(
-                        paths,
-                        preview_id,
-                        plan_hash,
-                        risk_acknowledged=risk_ack,
-                        enable_after=was_enabled if op_kind == "upgrade" else True,
-                        install_deps=True,
-                    )
-                except Exception as exc:  # noqa: BLE001
-                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                    plugin_ops.update_step(paths, op_run_id, "install", _STEP_FAILED, error=err_text)
-                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                    return
-                plugin_ops.update_step(paths, op_run_id, "install", _STEP_DONE)
-
-                record = result["record"]
-                needs_login = result.get("next_action") == "auth"
-                activation = str(record.get("activation") or "on_call")
-                should_start = (
-                    bool(record.get("enabled"))
-                    and not needs_login
-                    and record.get("runtime_kind") != "declarative"
-                    and (op_kind == "upgrade" or activation == "on_startup")
+                mgr.commit_install(
+                    preview_id,
+                    plan_hash,
+                    risk_acknowledged=risk_ack,
+                    enable_after=True,
+                    install_deps=True,
+                    observe_seconds=self.upgrade_observe_seconds,
+                    op_run_id=op_run_id,
+                    on_step=self._bump_change,
                 )
-                if not should_start:
-                    plugin_ops.update_step(paths, op_run_id, "start", _STEP_SKIPPED)
-                    plugin_ops.finish_op(paths, op_run_id, "succeeded", next_action=str(result.get("next_action") or ""))
-                    return
-
-                plugin_ops.update_step(paths, op_run_id, "start", _STEP_RUNNING)
-                self._bump_change()
-                try:
-                    if op_kind == "upgrade":
-                        mgr._verify_upgraded_plugin(pid, activation, observe_seconds=self.upgrade_observe_seconds)
-                    else:
-                        mgr.supervisor.start_plugin(pid)
-                except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - guarantee op settles and log failure
+                op_rec = plugin_ops.get_op(paths, op_run_id)
+                if op_rec is None or op_rec.get("state") == "running":
                     err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                    plugin_ops.update_step(paths, op_run_id, "start", _STEP_FAILED, error=err_text)
-                    if op_kind == "upgrade" and record.get("previous_version"):
-                        rb = mgr._auto_rollback_upgrade(pid, was_enabled=was_enabled)
-                        plugin_ops.finish_op(
-                            paths,
-                            op_run_id,
-                            "failed",
-                            error=f"新版本健康检查失败，已自动回滚至 {rb['current_version']}：{err_text}",
-                            retryable=False,
-                        )
-                        return
                     plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                    return
-
-                plugin_ops.update_step(paths, op_run_id, "start", _STEP_DONE)
-                plugin_ops.finish_op(paths, op_run_id, "succeeded", next_action=str(result.get("next_action") or ""))
-            except Exception as exc:  # noqa: BLE001 - guarantee op settles on unexpected error
-                err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
                 self.runtime.log(f"web plugin {op_kind} {pid} failed: {type(exc).__name__}")
             finally:
                 self._release_heavy(pid)
@@ -2675,37 +2617,17 @@ class WebPlugins:
 
         def worker() -> None:
             try:
-                plugin_ops.update_step(paths, op_run_id, "stop", _STEP_RUNNING)
-                mgr.supervisor.stop_plugin(pid)
-                mgr.supervisor.reset_circuit(pid)
-                plugin_ops.update_step(paths, op_run_id, "stop", _STEP_DONE)
-                plugin_ops.update_step(paths, op_run_id, "install", _STEP_RUNNING)
-                self._bump_change()
-                try:
-                    rb = plugin_market.rollback_plugin(paths, pid, record_bad_version=True)
-                except Exception as exc:  # noqa: BLE001
-                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                    plugin_ops.update_step(paths, op_run_id, "install", _STEP_FAILED, error=err_text)
-                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                    return
-                plugin_ops.update_step(paths, op_run_id, "install", _STEP_DONE)
-                rec = rb["record"]
-                if rec.get("enabled") and rec.get("activation") == "on_startup" and rec.get("runtime_kind") != "declarative":
-                    plugin_ops.update_step(paths, op_run_id, "start", _STEP_RUNNING)
-                    try:
-                        mgr.supervisor.start_plugin(pid)
-                    except Exception as exc:  # noqa: BLE001
-                        err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                        plugin_ops.update_step(paths, op_run_id, "start", _STEP_FAILED, error=err_text)
-                        plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                        return
-                    plugin_ops.update_step(paths, op_run_id, "start", _STEP_DONE)
-                else:
-                    plugin_ops.update_step(paths, op_run_id, "start", _STEP_SKIPPED)
-                plugin_ops.finish_op(paths, op_run_id, "succeeded")
+                mgr.rollback_plugin(
+                    pid,
+                    record_bad_version=True,
+                    op_run_id=op_run_id,
+                    on_step=self._bump_change,
+                )
             except Exception as exc:  # noqa: BLE001
-                err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
+                op_rec = plugin_ops.get_op(paths, op_run_id)
+                if op_rec is None or op_rec.get("state") == "running":
+                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
+                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
                 self.runtime.log(f"web plugin rollback {pid} failed: {type(exc).__name__}")
             finally:
                 self._release_heavy(pid)
@@ -2736,22 +2658,17 @@ class WebPlugins:
 
         def worker() -> None:
             try:
-                plugin_ops.update_step(paths, op_run_id, "stop", _STEP_RUNNING)
-                mgr.supervisor.clear_plugin(pid)
-                plugin_ops.update_step(paths, op_run_id, "stop", _STEP_DONE)
-                plugin_ops.update_step(paths, op_run_id, "remove", _STEP_RUNNING)
-                self._bump_change()
-                try:
-                    plugin_market.uninstall_plugin(paths, pid, keep_data=keep_data)
-                except Exception as exc:  # noqa: BLE001
-                    err_text = str(exc)
-                    plugin_ops.update_step(paths, op_run_id, "remove", _STEP_FAILED, error=err_text)
-                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                    return
-                plugin_ops.update_step(paths, op_run_id, "remove", _STEP_DONE)
-                plugin_ops.finish_op(paths, op_run_id, "succeeded")
+                mgr.uninstall_plugin(
+                    pid,
+                    keep_data=keep_data,
+                    op_run_id=op_run_id,
+                    on_step=self._bump_change,
+                )
             except Exception as exc:  # noqa: BLE001
-                plugin_ops.finish_op(paths, op_run_id, "failed", error=str(exc), retryable=True)
+                op_rec = plugin_ops.get_op(paths, op_run_id)
+                if op_rec is None or op_rec.get("state") == "running":
+                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
+                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
                 self.runtime.log(f"web plugin uninstall {pid} failed: {type(exc).__name__}")
             finally:
                 self._release_heavy(pid)
@@ -2855,7 +2772,7 @@ class WebPlugins:
             return "配置校验未通过", {"ok": False, "field_errors": field_errors, "check_error": errors[0]}, False
         try:
             res = mgr.save_config(pid, clean["config"], run_check=clean["check"])
-        except (KeyError, ValueError, plugin_manifest.ManifestError, plugin_secrets.CredentialError) as exc:
+        except (KeyError, ValueError, plugin_manifest.ManifestError, plugin_secrets.CredentialError, plugin_rpc.PluginRpcError) as exc:
             raise ValueError(str(exc)) from exc
         if not res.get("ok"):
             msg = str(res.get("message") or "配置连通性校验未通过")
@@ -3011,13 +2928,7 @@ class WebPlugins:
                     continue
                 err = str(item.get("error") or "")
                 idx = item.get("index") if isinstance(item.get("index"), dict) else None
-                tier = str((idx or {}).get("trust_tier") or "")
-                if item.get("ok") and not err:
-                    sig = "verified" if tier == "official" else "unsigned"
-                elif idx is not None:
-                    sig = "verified" if tier == "official" else "unsigned"
-                else:
-                    sig = "invalid" if err else "missing"
+                sig = "unsigned" if idx is not None else "missing"
                 self._market_status[mid] = {
                     "error": err,
                     "offline_cache": bool(item.get("offline_cache", False)),

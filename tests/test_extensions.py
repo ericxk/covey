@@ -107,6 +107,17 @@ class EnabledTest(ExtensionCase):
         both = os.pathsep.join(["/one", "/two"])
         self.assertEqual(extensions.search_path({"COVEY_EXTENSION_PATH": both}, self.root), ["/one", "/two"])
 
+    def test_search_path_prefers_nested_extensions_dir_and_falls_back_to_root(self):
+        nested_repo = self.root / "nested-repo"
+        make_package(nested_repo / "extensions", name="nested_pkg")
+        (nested_repo / "nested_pkg").mkdir(parents=True, exist_ok=True)  # Empty stale root dir must not shadow manifest.py.
+        env_map = {"COVEY_EXTENSION_PATH": str(nested_repo), "COVEY_EXTENSIONS": "nested_pkg"}
+        self.assertEqual(
+            extensions.search_path(env_map, self.root),
+            [str(nested_repo / "extensions"), str(nested_repo)],
+        )
+        self.assertEqual(extensions.package_dirs(env_map, self.root), [nested_repo / "extensions" / "nested_pkg"])
+
     def test_the_path_goes_in_front_of_sys_path_once(self):
         extensions.prepare_path(["/one", "/two"])
         extensions.prepare_path(["/one", "/two"])

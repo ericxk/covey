@@ -9,21 +9,24 @@ Supports ``on_startup`` resident daemons, ``on_call`` demand-started processes w
 from __future__ import annotations
 
 import collections
+import contextlib
+import json
 import logging
 import os
 import shutil
+import subprocess
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
-from covey.core import plugin_logs, plugin_manifest, plugin_rpc, plugin_secrets, plugin_store
+from covey.core import plugin_logs, plugin_manifest, plugin_ops, plugin_rpc, plugin_secrets, plugin_store
 from covey.core.file_lock import file_lock
-from covey.core.process import is_owned, process_identity
-from covey.core.state import ensure_private_dir, update_json, utc_now_iso
+from covey.core.process import is_owned, kill_group, process_identity
+from covey.core.state import ensure_private_dir, read_for_write, update_json, utc_now_iso
 
 LOG = logging.getLogger(__name__)
 
@@ -40,6 +43,17 @@ DEFAULT_RATE_LIMIT_COOLDOWN = 900.0
 AUTH_ALERT_COOLDOWN_SECONDS = 3600.0
 STOP_MAX_WORKERS = 8
 STOP_TOTAL_TIMEOUT = 12.0
+MAX_SETTINGS_CHECK_BYTES = 64 * 1024
+_REGISTRY_ENTRY_FIELDS = tuple[bool, str, str, str]
+
+
+def _registry_entry_state(record: dict[str, Any]) -> _REGISTRY_ENTRY_FIELDS:
+    return (
+        bool(record.get("enabled", False)),
+        str(record.get("current_version", "")),
+        str(record.get("runtime_kind", "")),
+        str(record.get("activation", "")),
+    )
 
 
 def _normalize_auth_state(raw: str, has_auth: bool) -> str:
@@ -157,7 +171,7 @@ class PluginSupervisor:
         self,
         paths: plugin_store.PluginPaths,
         *,
-        covey_version: str = "1.0.0",
+        covey_version: str = plugin_manifest.DEFAULT_COVEY_VERSION,
         tick_interval: float = 5.0,
         ping_interval: float = PING_INTERVAL_SECONDS,
         ping_timeout: float = PING_TIMEOUT_SECONDS,
@@ -186,6 +200,75 @@ class PluginSupervisor:
         self._notification_listeners: list[Callable[[str, str, dict[str, Any]], None]] = []
         self._request_handler: Callable[[str, str, dict[str, Any]], Any] | None = None
         self._alert_handler: Callable[[str, str, str], None] | None = None
+        self._registry_change_handler: Callable[[str, str], None] | None = None
+        self._in_progress_ops: dict[str, int] = {}
+        self._registry_sig: tuple[int, int, int] | None = None
+        self._known_registry: dict[str, _REGISTRY_ENTRY_FIELDS] = {}
+        self._snapshot_registry_baseline()
+
+    def set_registry_change_handler(self, handler: Callable[[str, str], None] | None) -> None:
+        self._registry_change_handler = handler
+
+    @contextlib.contextmanager
+    def suspend_reconcile(self, plugin_id: str) -> Iterator[None]:
+        """Pause ``tick_once`` registry reconciliation for ``plugin_id`` while an in-process op runs."""
+        with self._lock:
+            self._in_progress_ops[plugin_id] = self._in_progress_ops.get(plugin_id, 0) + 1
+        try:
+            yield
+        finally:
+            with self._lock:
+                remaining = self._in_progress_ops.get(plugin_id, 0) - 1
+                if remaining <= 0:
+                    self._in_progress_ops.pop(plugin_id, None)
+                else:
+                    self._in_progress_ops[plugin_id] = remaining
+
+    def _read_registry_stat(self) -> tuple[int, int, int] | None:
+        try:
+            st = self.paths.registry_file.stat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            LOG.warning("failed to stat plugin registry %s: %s", self.paths.registry_file, exc)
+            raise
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def _snapshot_registry_baseline(self) -> None:
+        try:
+            sig = self._read_registry_stat()
+            if sig is None:
+                raw_plugins: dict[str, Any] = {}
+            else:
+                data = read_for_write(self.paths.registry_file, expect=dict)
+                plugins_obj = data.get("plugins") if isinstance(data, dict) else {}
+                raw_plugins = plugins_obj if isinstance(plugins_obj, dict) else {}
+        except OSError as exc:
+            LOG.warning("unable to snapshot initial plugin registry: %s", exc)
+            return
+        with self._lock:
+            self._registry_sig = sig
+            self._known_registry = {
+                str(pid): _registry_entry_state(rec)
+                for pid, rec in raw_plugins.items()
+                if isinstance(rec, dict)
+            }
+
+    def record_registry_state(self, plugin_id: str) -> None:
+        """Sync ``plugin_id``'s known registry state after an in-process lifecycle transition."""
+        try:
+            sig = self._read_registry_stat()
+            record = plugin_store.get_installed(self.paths, plugin_id)
+        except OSError as exc:
+            LOG.warning("failed to sync registry state for %s: %s", plugin_id, exc)
+            return
+        with self._lock:
+            if record is None:
+                self._known_registry.pop(plugin_id, None)
+            else:
+                self._known_registry[plugin_id] = _registry_entry_state(record)
+            if not self._in_progress_ops:
+                self._registry_sig = sig
 
     def set_notification_handler(self, handler: Callable[[str, str, dict[str, Any]], None]) -> None:
         self._notification_handler = handler
@@ -673,16 +756,130 @@ class PluginSupervisor:
         self._persist_runtime()
         return managed.snapshot()
 
+    def _check_declarative_settings(
+        self,
+        plugin_id: str,
+        record: dict[str, Any],
+        manifest: plugin_manifest.Manifest,
+        managed: ManagedPlugin,
+        candidate_config: dict[str, Any],
+        candidate_secrets: dict[str, str] | None,
+        timeout: float,
+        extra_secrets: list[str],
+    ) -> dict[str, Any]:
+        spec = manifest.settings_check
+        cmd = spec.command
+        args = spec.args
+        env_mapping = spec.env_from_config
+        if not cmd:
+            if manifest.acp_agent is not None:
+                cmd = manifest.acp_agent.entry
+                args = ("--check",)
+                env_mapping = manifest.acp_agent.env_from_config
+            elif manifest.quota_source is not None:
+                cmd = manifest.quota_source.command
+                args = ("--check",)
+                env_mapping = manifest.quota_source.env_from_config
+            else:
+                return {"ok": True, "skipped": True, "message": ""}
+
+        version = str(record.get("current_version", "")).strip()
+        version_dir = self.paths.plugin_version_dir(plugin_id, version).resolve()
+        venv_name = str(record.get("venv_name", "")).strip()
+        venv_dir: Path | None = None
+        if venv_name and "/" not in venv_name and "\\" not in venv_name and ".." not in Path(venv_name).parts:
+            install_root = self.paths.plugin_install_root(plugin_id).resolve()
+            candidate_venv = (install_root / venv_name).resolve()
+            if candidate_venv.is_relative_to(install_root) and candidate_venv.is_dir():
+                venv_dir = candidate_venv
+
+        try:
+            argv = plugin_manifest.resolve_plugin_command(cmd, args, version_dir, venv_dir)
+        except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
+            clean = managed.log_ring.sanitize(f"无法解析配置校验命令: {exc}", extra_secrets=extra_secrets)
+            return {"ok": False, "skipped": False, "message": clean}
+
+        env_pairs = plugin_manifest.resolve_plugin_env(env_mapping, candidate_config, manifest.configuration())
+        child_env = {**os.environ, **dict(env_pairs)}
+        payload_bytes = json.dumps(
+            {"config": candidate_config, "secrets": candidate_secrets or {}},
+            ensure_ascii=False,
+        ).encode("utf-8")
+        try:
+            proc = subprocess.Popen(
+                list(argv),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                start_new_session=True,
+                cwd=str(version_dir),
+                env=child_env,
+            )
+        except OSError as exc:
+            clean = managed.log_ring.sanitize(f"无法启动配置校验进程: {exc}", extra_secrets=extra_secrets)
+            return {"ok": False, "skipped": False, "message": clean}
+
+        try:
+            raw_out, raw_err = proc.communicate(input=payload_bytes, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            kill_group(proc.pid)
+            proc.communicate()
+            return {"ok": False, "skipped": False, "message": f"配置校验超过 {int(timeout)} 秒未返回结果"}
+
+        out_text = raw_out[:MAX_SETTINGS_CHECK_BYTES].decode("utf-8", errors="replace").strip()
+        err_text = raw_err[:MAX_SETTINGS_CHECK_BYTES].decode("utf-8", errors="replace").strip()
+        parsed: Any = None
+        if out_text:
+            try:
+                parsed = json.loads(out_text)
+            except ValueError:
+                for line in reversed(out_text.splitlines()):
+                    stripped = line.strip()
+                    if not stripped:
+                        continue
+                    try:
+                        parsed = json.loads(stripped)
+                        break
+                    except ValueError:
+                        continue
+
+        if isinstance(parsed, dict) and isinstance(parsed.get("ok"), bool):
+            ok = parsed["ok"] is True and str(parsed.get("status", "")).lower() != "error"
+            msg = str(parsed.get("message", "") or "").strip()
+            warning = str(parsed.get("warning", "") or "").strip()
+            if warning and warning not in msg:
+                msg = f"{msg}（{warning}）" if msg else warning
+            if not ok and not msg:
+                msg = "配置校验未通过"
+            return {
+                "ok": ok,
+                "skipped": False,
+                "message": managed.log_ring.sanitize(msg, extra_secrets=extra_secrets),
+            }
+
+        if proc.returncode == 0:
+            return {"ok": False, "skipped": False, "message": "配置校验返回格式错误"}
+        detail = err_text.splitlines()[-1] if err_text else (out_text.splitlines()[-1] if out_text else "")
+        raw_msg = detail or f"配置校验失败（退出码 {proc.returncode}）"
+        return {"ok": False, "skipped": False, "message": managed.log_ring.sanitize(raw_msg, extra_secrets=extra_secrets)}
+
     def check_settings(
         self,
         plugin_id: str,
         candidate_config: dict[str, Any],
         candidate_secrets: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        """Run rate-limited (6/min, <=15s timeout) ``settings.check`` RPC with redacted error feedback."""
+        """Run rate-limited (6/min, <=15s timeout) ``settings.check`` RPC or short-lived probe with redacted feedback."""
         managed = self.get_managed(plugin_id)
-        _, manifest = self._load_plugin_meta(plugin_id)
-        if not manifest.settings_check.enabled or manifest.is_declarative_only:
+        record, manifest = self._load_plugin_meta(plugin_id)
+        if not manifest.settings_check.enabled:
+            return {"ok": True, "skipped": True, "message": ""}
+        if (
+            manifest.is_declarative_only
+            and not manifest.settings_check.command
+            and manifest.acp_agent is None
+            and manifest.quota_source is None
+        ):
             return {"ok": True, "skipped": True, "message": ""}
         now = time.monotonic()
         with managed.lock:
@@ -699,6 +896,17 @@ class PluginSupervisor:
 
         extra_secrets: list[str] = [v for v in (candidate_secrets or {}).values() if isinstance(v, str)]
         timeout = float(min(manifest.settings_check.timeout_seconds, plugin_manifest.MAX_SETTINGS_CHECK_TIMEOUT))
+        if manifest.is_declarative_only:
+            return self._check_declarative_settings(
+                plugin_id,
+                record,
+                manifest,
+                managed,
+                candidate_config,
+                candidate_secrets,
+                timeout,
+                extra_secrets,
+            )
         try:
             resp = self.call(
                 plugin_id,
@@ -760,8 +968,128 @@ class PluginSupervisor:
         self._persist_runtime()
         return notified
 
+    def _reconcile_registry_changes(self) -> None:
+        """Detect out-of-process edits to ``registry.json`` (e.g. CLI install/disable/uninstall) and reconcile."""
+        try:
+            sig = self._read_registry_stat()
+        except OSError:
+            return
+        with self._lock:
+            if sig == self._registry_sig:
+                return
+            known = dict(self._known_registry)
+            busy_in_proc = set(self._in_progress_ops)
+
+        if sig is None:
+            raw_plugins: dict[str, Any] = {}
+        else:
+            try:
+                data = read_for_write(self.paths.registry_file, expect=dict)
+            except OSError as exc:
+                LOG.warning("registry.json unreadable during reconcile; skipping tick: %s", exc)
+                return
+            plugins_obj = data.get("plugins") if isinstance(data, dict) else None
+            if plugins_obj is None:
+                raw_plugins = {}
+            elif isinstance(plugins_obj, dict):
+                raw_plugins = plugins_obj
+            else:
+                LOG.warning("registry.json plugins field invalid during reconcile; skipping tick")
+                return
+
+        current_map: dict[str, _REGISTRY_ENTRY_FIELDS] = {
+            str(pid): _registry_entry_state(rec)
+            for pid, rec in raw_plugins.items()
+            if isinstance(rec, dict)
+        }
+        try:
+            active_op_pids = {
+                str(op.get("plugin_id") or "")
+                for op in plugin_ops.list_ops(self.paths)
+                if op.get("state") == "running"
+            }
+        except OSError as exc:
+            LOG.warning("failed to inspect ops.json during reconcile: %s", exc)
+            active_op_pids = set()
+
+        events: list[tuple[str, str]] = []
+        skipped_busy = False
+        changed_runtime = False
+
+        for pid in sorted(set(known) | set(current_map)):
+            old = known.get(pid)
+            new = current_map.get(pid)
+            if old == new:
+                continue
+            with self._lock:
+                if pid in self._in_progress_ops or pid in busy_in_proc or pid in active_op_pids:
+                    skipped_busy = True
+                    continue
+
+            if new is None:
+                self.clear_plugin(pid)
+                known.pop(pid, None)
+                events.append(("uninstalled", pid))
+                changed_runtime = True
+                continue
+
+            new_enabled, _, new_rt_kind, new_activation = new
+            if old is not None and old[0] and not new_enabled:
+                self.stop_plugin(pid, mark_disabled=True)
+                known[pid] = new
+                events.append(("disabled", pid))
+                changed_runtime = True
+                continue
+
+            if not new_enabled:
+                managed = self.get_managed(pid)
+                with managed.lock:
+                    managed.status = "disabled"
+                known[pid] = new
+                changed_runtime = True
+                continue
+
+            # Newly installed+enabled, re-enabled, or version/runtime changed while enabled.
+            if old is not None and old[0]:
+                self.stop_plugin(pid)
+            self.reset_circuit(pid)
+            if new_rt_kind == "declarative":
+                managed = self.get_managed(pid)
+                with managed.lock:
+                    managed.status = "running"
+                    managed.auth_state = "none"
+                    managed.last_error = ""
+            elif new_activation == "on_startup":
+                try:
+                    self.start_plugin(pid)
+                except Exception as exc:  # noqa: BLE001 - isolate broken external install
+                    LOG.warning("registry reconcile failed to start plugin %s: %s", pid, exc)
+            else:
+                managed = self.get_managed(pid)
+                with managed.lock:
+                    managed.status = "stopped"
+            known[pid] = new
+            events.append(("enabled", pid))
+            changed_runtime = True
+
+        with self._lock:
+            self._known_registry = known
+            if not skipped_busy:
+                self._registry_sig = sig
+        if changed_runtime:
+            self._persist_runtime()
+
+        handler = self._registry_change_handler
+        if handler is not None:
+            for event, pid in events:
+                try:
+                    handler(event, pid)
+                except Exception as exc:  # noqa: BLE001 - isolate lifecycle listener errors
+                    LOG.warning("registry change handler failed for %s (%s): %s", pid, event, exc)
+
     def tick_once(self, now: float | None = None) -> None:
-        """Run one supervisor maintenance pass: healthy reset, idle reclaim, heartbeat ping and backoff restart."""
+        """Run one supervisor maintenance pass: registry reconcile, healthy reset, idle reclaim, heartbeat and backoff."""
+        self._reconcile_registry_changes()
         ts = time.monotonic() if now is None else now
         with self._lock:
             managed_list = list(self._plugins.values())
@@ -838,6 +1166,7 @@ class PluginSupervisor:
 
     def start_all_on_startup(self, background: bool = True) -> None:
         """Start all enabled ``on_startup`` plugins asynchronously so Bridge startup is never blocked."""
+        self._snapshot_registry_baseline()
         self.start_background_monitor()
 
         def launch_all() -> None:
