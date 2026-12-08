@@ -17,11 +17,9 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support import require_hook  # noqa: E402
-require_hook("proxy_sender")  # The flow runs through an extension's sender (core/extensions.py hook proxy_sender).
 from support.fake_lark import FakeCardKit  # noqa: E402
 from support.proxy import (  # noqa: E402
-    GROUP, OWNER, PERSON, RECEIPT, SENT, ProxyCase, controls, failure, item, owner_cli)
+    GROUP, OWNER, PERSON, SENT, ProxyCase, controls, item, owner_cli)
 from support.records import write_topic
 from covey.app.proxy import proxy as proxy_module  # noqa: E402
 from covey.app.proxy import proxy_intake as intake_module  # noqa: E402
@@ -1341,51 +1339,20 @@ class FlowTests(ProxyCase):
         self.assertIn(f"proxy batch={self.batches()[0]['id'][:8]} waits: the send tool's login is under way", self.logs)
         self.run_tick('好的', {'ok': True, 'submitted': True}).assert_called_once()
 
-    def test_each_answer_of_the_tool_is_sent_may_have_been_or_certainly_not(self):
+    def test_the_sender_s_answer_is_taken_as_given_and_certainly_not_sent_is_tried_again(self):
+        # How a sender tells sent, may have been sent and certainly not sent is the sender's own (its extension's or
+        # plugin's tests); the core hands it the send and keeps its answer as it gave it.
         batch = self.submitted()
         contact = records.read_contacts(self.state)[0]
-
-        def send(*answers, run=None):
-            patch, runs = self.tool_runs(*answers)
-            with (mock.patch.object(self.proxy.web, 'run_tool', **run) if run else patch):
-                return self.proxy.web.web_send(self.ctx, self.settings(), contact, records.read_batch(self.state, batch['id']), '好的'), runs
-        for kind in ('validation', 'unsupported', 'auth', 'failed'):
-            result, _ = send(failure(kind))
-            self.assertEqual((result['ok'], result['submitted'], result['type'], result['error']), (False, False, kind, '原因'))
-        for kind in ('unknown_result', 'a_type_of_later'):
-            self.assertTrue(send(failure(kind))[0]['submitted'])
-        # No answer at all (repo review F6: killed after sending, or uv could not fetch its packages): the same
-        # command with the same key once more, the tool's own record answers; no answer again may have been sent.
-        silent = ('', ['Traceback (most recent call last):\n', 'MemoryError\n'])
-        replayed = (RECEIPT[0].replace('"om_tool"', '"om_tool", "replayed": true'), [])
-        result, runs = send(silent, replayed)
-        self.assertEqual((result['ok'], result['message_id'], result['replayed'], runs[0].args), (True, 'om_tool', True, runs[1].args))
-        result, runs = send(silent, failure('unknown_result'))
-        self.assertEqual((result['submitted'], result['type'], len(runs)), (True, 'unknown_result', 2))
-        result, runs = send(silent, failure('validation'))  # Its record has no send of the key: certainly not.
-        self.assertEqual((result['submitted'], result['type']), (False, 'validation'))
-        result, runs = send(silent, ('', ['error: Failed to download `requests==2.32.5`\n']))
-        self.assertEqual((result['submitted'], result['type'], len(runs)), (True, 'no_result', 2))
-        self.assertIn('Failed to download', result['error'])
-        # Sent, not read back: the same command with the same key only reads back; still not, sent all the same.
-        result, runs = send(failure('readback_failed', '消息已发出，回读核验未完成'), RECEIPT)
-        self.assertEqual((result['ok'], result['message_id'], runs[0].args), (True, 'om_tool', runs[1].args))
-        result, _ = send(failure('readback_failed', '消息已发出，回读核验未完成'), failure('readback_failed'))
-        self.assertEqual((result['ok'], result['message_id'], result['note']), (True, '', '消息已发出，回读核验未完成'))
-        timed, _ = send(run={'side_effect': TimeoutError('发送工具 300 秒没有结果')})
-        self.assertEqual((timed['submitted'], timed['type']), (True, 'timeout'))
-        self.assertFalse(send(run={'side_effect': FileNotFoundError(2, 'No such file', 'uv')})[0]['submitted'])
+        refused = {'ok': False, 'submitted': False, 'type': 'failed', 'error': '当前用户无发言权限'}
+        self.proxy.web.sender.web_send.return_value = refused
+        self.assertEqual(self.proxy.web.web_send(self.ctx, self.settings(), contact, batch, '好的'), refused)
+        self.proxy.web.sender.web_send.assert_called_once_with(self.ctx, mock.ANY, contact, batch, '好的')
         # The whole way: certainly not sent is held and tried again on the next poll.
-        self.run_tick('好的', {'ok': False, 'submitted': False, 'type': 'failed', 'error': '当前用户无发言权限'})
+        self.run_tick('好的', refused)
         held = records.read_batch(self.state, batch['id'])
         self.assertEqual((held['status'], held['send_failed'], held['attempts']), ('held', True, 1))
         self.assertEqual(self.run_tick('好的', {'ok': True, 'submitted': True}).call_count, 1)
-        # A tool file changed since it was installed: not run at all.
-        (Path(self.settings()['send_tool']) / 'scripts' / 'send-as-user.py').write_text('# changed\n')
-        with mock.patch.object(self.proxy.web, 'run_tool') as run:
-            result = self.proxy.web.web_send(self.ctx, self.settings(), contact, held, '好的')
-        run.assert_not_called()
-        self.assertEqual((result['submitted'], result['error']), (False, '代答发送工具文件校验失败，请重新安装'))
 
     def test_every_reason_a_batch_was_given_stays_in_its_history(self):
         # Repo review E3: 钱七's d40626116d was held three times by a failed send, and kept only the reason of

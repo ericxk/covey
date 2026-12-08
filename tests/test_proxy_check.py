@@ -5,12 +5,10 @@ import time
 import unittest
 from unittest import mock
 
-from support import require_hook
 from support.proxy import PERSON, ProxyCase
 from covey.cards import proxy_panel as panel
 from covey.core import proxy as records
 
-require_hook("proxy_sender")  # ProxyCase runs an extension's sender (core/extensions.py hook proxy_sender).
 
 SENT = {'ok': True, 'submitted': True}
 # Obviously fake values in the shapes the check looks for, made up here so no real-looking one is in the source.

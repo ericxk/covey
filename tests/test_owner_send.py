@@ -14,8 +14,6 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from support import require_hook  # noqa: E402
-require_hook("proxy_sender")  # The sender is an extension's (core/extensions.py hook proxy_sender).
 from support.cards import form_structure_problems  # noqa: E402
 from support.proxy import ProxyCase, lark, user  # noqa: E402
 from covey.app.proxy import owner_send as module  # noqa: E402

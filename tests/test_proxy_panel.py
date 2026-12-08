@@ -8,8 +8,6 @@ import unittest
 from collections import Counter
 from unittest import mock
 
-from support import require_hook
-require_hook("proxy_sender")  # 代答 runs through an extension's sender (core/extensions.py hook proxy_sender).
 from support.fake_lark import FakeCardKit
 from support.proxy import GROUP, OWNER, PERSON, ProxyCase, controls, item, lark, owner_cli, user, walk
 from covey.app.card_actions import ACTIONS, BOT_ONLY, STALE_TEXT

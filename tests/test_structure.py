@@ -74,7 +74,7 @@ from covey.cards.review import FOLD_CLOSE_KIND
 from covey.cards.rich_body import FIGURE_KIND
 from covey.cards.ui_card import UI_KIND
 from covey.core.paths import BIN_DIR, entry_script, tool_root
-from covey.core.roster import CORE_HARNESSES, HARNESSES, LIVE_QUESTIONS, NAMES, PAUSED_QUESTIONS, RETIRED
+from covey.core.roster import CORE_HARNESSES, CORE_RETIRED, HARNESSES, LIVE_QUESTIONS, NAMES, PAUSED_QUESTIONS, RETIRED
 
 
 PACKAGE = REPO / "covey"
@@ -487,9 +487,11 @@ class RosterTest(unittest.TestCase):
 
     def test_retired_harnesses_are_out_of_the_roster(self):
         self.assertEqual(set(RETIRED) & set(HARNESSES), set())
-        # Their old topics and records keep the name they showed.
-        self.assertEqual(RETIRED, {"neeko": "Neeko", "codex-w": "Codex-W", "claude-w": "Claude-W", "neeko-next": "Neeko Next",
-                                   "doubao": "豆包", "kiro": "Kiro", "pi": "Pi"})
+        # Their old topics and records keep the name they showed. The core's own table only: an enabled extension
+        # adds the Harnesses it retired to the merged one (core/extensions.py RETIRED_HARNESSES), the core's kept as they are.
+        self.assertEqual(CORE_RETIRED, {"neeko": "Neeko", "codex-w": "Codex-W", "claude-w": "Claude-W", "neeko-next": "Neeko Next",
+                                        "doubao": "豆包", "kiro": "Kiro", "pi": "Pi"})
+        self.assertLessEqual(CORE_RETIRED.items(), RETIRED.items())
         self.assertFalse((BIN / "acme_bridge_exec.sh").exists())  # The Acme wrappers' launcher is gone.
         self.assertFalse((PACKAGE / "backends" / "neeko_next").exists())  # 2026-11-02.
         self.assertFalse((PACKAGE / "backends" / "pi").exists())  # T766: the owner, 2026-11-25: Pi 没啥用了.
