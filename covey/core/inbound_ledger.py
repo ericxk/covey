@@ -61,6 +61,7 @@ REASONS = {
     "bot_sender": "机器人发的消息", "no_sender": "消息里没有发送人", "bot_identity_unknown": "还不知道机器人自己的身份",
     "pairing_in_group": "配对只能在私聊里做", "empty": "群里只有 @ 机器人、没有内容",
     "no_text": "消息里没有读得出的内容（不支持的消息类型）",
+    "plugin_echo": "渠道插件以用户身份发的回复（带 Covey 尾标），不是用户的新话",
 }
 
 

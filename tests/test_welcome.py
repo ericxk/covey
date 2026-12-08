@@ -180,6 +180,16 @@ class CardTest(unittest.TestCase):
                 self.assertNotIn("表情", words)
         self.assertIn("安装并登录 Claude Code", texts(cards.welcome_card({**VIEW, "butler": cards.NO_CLAUDE})))
 
+    def test_settings_are_on_the_web_page_and_no_retired_feishu_entry_is_named(self):
+        # The Feishu settings card and its menu item are gone (docs/legacy.md 飞书设置卡).
+        for view in (VIEW, *({**VIEW, "butler": why} for why in (cards.NO_CLAUDE, cards.OFF, cards.DOWN))):
+            with self.subTest(butler=view.get("butler", "")):
+                words = texts(cards.welcome_card(view))
+                for gone in ("「设置」", "「设置 → 模型」"):
+                    self.assertNotIn(gone, words)
+                self.assertIn("网页工作台的设置页", words)
+        self.assertIn("网页工作台设置的「模型」页", texts(cards.welcome_card({**VIEW, "butler": cards.NO_CLAUDE})))
+
     def test_a_home_with_no_project_yet_says_how_to_add_one(self):
         words = texts(cards.welcome_card({**VIEW, "bare_workspace": True}))
         self.assertIn(cards.BARE_WORKSPACE, words)

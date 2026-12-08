@@ -497,9 +497,11 @@ class NoBrowserTest(InstallerCase):
         (self.fake / "phone").touch()
         self.lacking.clear()
         self.slash_sync.return_value = {"ok": False, "error": "no_scope", "detail": "99991672",
-                                        "wanted": ["usage", "board", "settings"], "synced": [], "unchanged": [], "failed": []}
+                                        "wanted": ["p"], "synced": [], "unchanged": [], "failed": []}
         self.assertEqual(0, self.make("--no-start").run())
         self.assertIn("还差：斜杠命令没注册到输入框面板", self.text())
+        self.assertIn("私聊里直接发 /p 照样能用", self.text())
+        self.assertNotIn("/设置", self.text())  # Retired with the Feishu settings card; /看板 and /用量 too.
         self.assertIn("application:app_slash_command", self.text())
 
 
@@ -1349,6 +1351,12 @@ class WithoutClaudeTest(InstallerCase):
                               self.text())
                 self.assertEqual(butler_settings.load(self.state).butler_harness, butler)
 
+    def test_a_butler_setting_it_cannot_write_says_where_to_change_it(self):
+        with mock.patch.object(butler_settings, "preset_harness", side_effect=PermissionError(13, "Permission denied")):
+            self.start(working=("codex",))
+        self.assertIn("没能把管家设成 Codex（Permission denied）：装好后在网页工作台设置的「模型」页、管家一段换", self.text())
+        self.assertNotIn("飞书「设置」", self.text())  # The Feishu settings card is gone.
+
     def test_with_claude_code_working_nothing_changes(self):
         for working in (("claude", "codex"), ("claude",), ("claude", "agy")):
             with self.subTest(working=working):
@@ -1432,8 +1440,9 @@ class WithoutClaudeTest(InstallerCase):
         text = self.closing(("codex",), {}, butler="codex")
         for words in ("默认已开：管家（Codex）、专项与整理", "Claude Code 没调通：管家用 Codex，专项的负责人和整理专项、同时做几件事的"
                       "辅助模型也用它", "装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
-                      "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code"):
+                      "想让管家用它，在网页工作台设置的「模型」页、管家一段换成 Claude Code"):
             self.assertIn(words, text)
+        self.assertNotIn("「设置」→「模型」", text)  # The Feishu settings card is gone: models are changed on the web page.
         self.assertNotIn("--preset showcase", text)
         self.assertNotIn("Claude Code 这次：", text)
         text = self.closing(("codex",), {}, butler="codex", reasons={"claude": "没装（PATH 里没有 claude 命令）"})
@@ -1442,7 +1451,7 @@ class WithoutClaudeTest(InstallerCase):
         self.assertIn("默认已开：管家（Antigravity）", text)
         self.assertIn("Claude Code 没调通：管家用 Antigravity", text)
         text = self.closing(("claude", "codex"), {}, butler="codex")  # Claude Code installed since.
-        self.assertIn("Claude Code 能用了：管家用的是 Codex，想换在飞书「设置」→「模型」的管家一段改", text)
+        self.assertIn("Claude Code 能用了：管家用的是 Codex，想换在网页工作台设置的「模型」页、管家一段改", text)
         text = self.closing(("claude", "codex"), {})  # Claude Code's own butler: nothing said.
         self.assertNotIn("Claude Code 能用了", text)
         self.assertNotIn("Claude Code 没调通", text)

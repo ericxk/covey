@@ -830,18 +830,18 @@ class Installer:
                     remove(self.browser_home, self.note)
 
     def sync_slash_commands(self):
-        """Register Covey's official Feishu slash commands (/usage, /board, /proxy, /settings) via Bot OpenAPI."""
+        """Register Covey's official Feishu slash commands (/p and the projects' own; core/app_manifest.py slash_commands) via
+        Bot OpenAPI, and take the retired menu ones off."""
         result = self.sync_slash(self.args.profile, self.env)
-        wanted = result.get("wanted") or []
+        cmds = "、".join(f"/{name}" for name in result.get("wanted") or ())
         if result.get("ok"):
-            if wanted:
-                cmds = "、".join(f"/{name}" for name in wanted)
+            if cmds:
                 self.note(f"斜杠命令已就绪：{cmds}（私聊输入框打 / 呼出，新注册约 5 分钟内生效）")
             return
         why = {"no_scope": "应用缺少 application:app_slash_command 权限",
                "unsupported": "当前 lark-cli 版本不支持斜杠命令注册（请升级 @larksuite/cli）"}.get(
             result.get("error"), result.get("detail") or "接口报错")
-        self.leftovers.append(f"斜杠命令没注册到输入框面板（{why}）；不影响使用，私聊直接发 /设置、/看板、/用量 也能打开菜单卡")
+        self.leftovers.append(f"斜杠命令没注册到输入框面板（{why}）；不影响使用" + (f"，私聊里直接发 {cmds} 照样能用" if cmds else ""))
 
     def create_and_authorize(self, python, have_profile):
         profile = self.args.profile
@@ -1378,7 +1378,7 @@ class Installer:
         try:
             written = butler_settings.preset_harness(self.service_state(), name)
         except OSError as exc:
-            self.note(f"没能把管家设成 {title}（{exc.strerror or str(exc) or type(exc).__name__}）：装好后在飞书「设置」→「模型」的管家一段换")
+            self.note(f"没能把管家设成 {title}（{exc.strerror or str(exc) or type(exc).__name__}）：装好后在网页工作台设置的「模型」页、管家一段换")
             return
         self.note((f"Claude Code 没调通：管家用 {title}" if written else "Claude Code 没调通：管家的 Harness 选过了，照旧")
                   + f"；专项、整理专项照常开，负责人和辅助模型也用 {title}")
@@ -1401,13 +1401,13 @@ class Installer:
         title = HARNESS_TITLES.get(butler, butler)
         if "claude" in self.working:
             if butler in BUTLER_HARNESSES:
-                return [f"Claude Code 能用了：管家用的是 {title}，想换在飞书「设置」→「模型」的管家一段改"]
+                return [f"Claude Code 能用了：管家用的是 {title}，想换在网页工作台设置的「模型」页、管家一段改"]
             return []
         if butler not in BUTLER_HARNESSES or butler not in self.working:
             return []
         first = f"Claude Code 没调通：管家用 {title}，专项的负责人和整理专项、同时做几件事的辅助模型也用它"
         then = ("装好并登录 Claude Code 以后：重新运行 ./install（它会把 Claude Code 加进启用的 Harness）；"
-                "想让管家用它，在「设置」→「模型」的管家一段换成 Claude Code")
+                "想让管家用它，在网页工作台设置的「模型」页、管家一段换成 Claude Code")
         why = self.reasons.get("claude")  # What step 3 found (T766: a colleague saw only "没调通" and not why).
         return [first, *([f"    Claude Code 这次：{why}"] if why else []), then]
 

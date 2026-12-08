@@ -489,7 +489,7 @@ class StaleAskTest(Loop):
         project_loop.heard(self.state, THREAD, "假阴先统计，关键看出包比例和假阳比例")
         self.loop.tick(NOW + 5)
         self.assertEqual(len(self.queued), 1)  # His topic is the only one at work, yet the card may be stale now.
-        self.assertEqual(self.reload()[project_loop.RECHECKED], [self.CARD])
+        self.assertEqual(self.reload()[project_loop.RECHECKED], [f"{self.CARD}@{THREAD}"])
         self.lead_reads(1)
         project_loop.heard(self.state, THREAD, "再补一句：全 0 题也看看")
         self.loop.tick(NOW + 10)
@@ -516,6 +516,52 @@ class StaleAskTest(Loop):
         write_job(self.state, "lead-ask-1", topic_id=LEAD, chat_id=CHAT, job_id=1, message_id="lead-ask-1", status="continued")
         self.lead_asks("b" * 16, job_id=2)
         project_loop.heard(self.state, THREAD, "这张也定了")
+        self.loop.tick(NOW + 10)
+        self.assertEqual(len(self.queued), 2)
+
+    def close(self, token, job_id):
+        """The lead closed its card ``token`` with project_ask_close: its turn ``job_id`` goes on."""
+        write_json(self.state / "questions" / f"{token}.json",
+                   {"token": token, "topic_id": LEAD, "chat_id": CHAT, "job_id": job_id, "status": "cancelled",
+                    "origin": project_loop.ASK_ORIGIN})
+        write_job(self.state, f"lead-ask-{job_id}", topic_id=LEAD, chat_id=CHAT, job_id=job_id,
+                  message_id=f"lead-ask-{job_id}", status="continued")
+
+    def test_a_card_is_looked_at_again_for_each_member_topic_he_goes_on_in(self):
+        # 2026-12-09 review: his word in T41 marked both cards, so when he settled the second one's matter in T42 the
+        # lead was not woken and the card waited for T42's turn to end.
+        self.thread(OTHER, "压测", 42)
+        self.lead_asks("a" * 16, job_id=1)
+        self.lead_asks("d" * 16, job_id=2)
+        project_loop.heard(self.state, THREAD, "T41 这边我定了：先统计假阴")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+        self.lead_reads(1)
+        self.close("a" * 16, 1)  # That card was about T41; the other one stays.
+        write_job(self.state, "k-o42", topic_id=OTHER, chat_id=CHAT, job_id=42, message_id="om_o42", status="running")
+        project_loop.heard(self.state, OTHER, "T42 用 3 台机器压就行")
+        self.loop.tick(NOW + 10)
+        self.assertEqual(len(self.queued), 2)
+        self.lead_reads(2)
+        project_loop.heard(self.state, OTHER, "再补一句")  # The same card and topic: looked at already.
+        self.loop.tick(NOW + 15)
+        self.assertEqual(len(self.queued), 2)
+
+    def test_only_the_cards_its_state_pack_shows_count_as_looked_at(self):
+        tokens = [f"{n:x}" * 16 for n in range(project_lead.ASKS_SHOWN + 2)]
+        for job_id, token in enumerate(tokens, 1):
+            self.lead_asks(token, job_id=job_id)
+        project_loop.heard(self.state, THREAD, "先这样")
+        self.loop.tick(NOW + 5)
+        self.assertEqual(len(self.queued), 1)
+        said = project_lead.add_receipt(self.state, PID, "owner_said", "用户在 T41 里说：先这样", thread=THREAD)
+        shown = project_lead.asks_block(self.state, self.reload(), [said])
+        self.assertEqual([token in shown for token in tokens], [False, False] + [True] * project_lead.ASKS_SHOWN)
+        self.lead_reads(1)
+        # He closes the two newest: the two oldest come into the pack, and the lead never saw them.
+        self.close(tokens[-1], len(tokens))
+        self.close(tokens[-2], len(tokens) - 1)
+        project_loop.heard(self.state, THREAD, "还是这样")
         self.loop.tick(NOW + 10)
         self.assertEqual(len(self.queued), 2)
 

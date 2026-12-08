@@ -33,7 +33,7 @@ NO_CLAUDE, OFF, DOWN = "no_claude", "off", "down"  # Why the private chat has no
 # Why there is no butler (the band's grey line) and how to get it (its 要你做 bar, labelled 要管家).
 BUTLER_WORDS = {
     NO_CLAUDE: ("管家所用 Harness 在这台机器上未启用",
-                "安装并登录 Claude Code、Codex 或 Antigravity 之一后再运行 ./install；或在「设置 → 模型」的管家一段换用已启用的 Harness"),
+                "安装并登录 Claude Code、Codex 或 Antigravity 之一后再运行 ./install；或在网页工作台设置的「模型」页，把管家换成已启用的 Harness"),
     OFF: ("当前服务未开启管家", "如需开启，请在服务配置中启用管家并重新注册服务"),
     DOWN: ("管家所用 Harness 暂时不可用", "几分钟后将自动重试，无需手动操作"),
 }
@@ -84,7 +84,7 @@ def welcome_card(view) -> dict:
     elements += example_rows(view)
     if view.get("notice"):
         elements.append(note(literal(view["notice"])))
-    elements.append(note("这几句都只读，不改文件。发完点菜单「看板」，看它们做到哪、有没有在等你；新话题用的模型在「设置」里改。"))
+    elements.append(note("这几句都只读，不改文件。发完点菜单「看板」，看它们做到哪、有没有在等你；新话题用的模型在网页工作台的设置页改。"))
     headline = "每条消息开一个话题" if butler else "有事直接在这里说"
     head = panel_header(ICON, TITLE, f"装在 {view['host']}" if view.get("host") else "")
     return ui.styled(styled_panel(head, elements, f"{TITLE} · {headline}", spacing="8px"))

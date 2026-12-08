@@ -14,6 +14,7 @@ from typing import Any
 
 from covey.app import runner_ipc
 from covey.app.channels.plain_presenter import PlainPresenter, render_question_prompt
+from covey.app.channels.text_router import AGENT_SIGNATURE
 from covey.app.clicks.agent_command import SLASH_STOPS, USAGE as AGENT_USAGE, first_text
 from covey.app.panels import strangers
 from covey.app.butler import butler_tracks, relay_stops
@@ -24,7 +25,7 @@ from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, WITHDRAW_KIND
-from covey.core import channel_ids, failure, inbound_ledger, job_archive, timing
+from covey.core import agent_command, channel_ids, failure, inbound_ledger, job_archive, timing
 from covey.core.channels import CanonicalInboundEvent
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
@@ -34,7 +35,7 @@ from covey.core.state import read_json, read_object, write_durable_json
 from covey.core.store import directory_store, one_scan
 from covey.core.topics import find_topic_by_number, has_topic_message, message_topic, read_topic
 from covey.feishu.events import with_parent
-from covey.feishu.message_parts import collect_message_parts
+from covey.feishu.message_parts import collect_message_parts, text_message_texts
 
 STOP_KINDS = (JOB_STOP_ACTION_KIND, dispatch_cards.STOP_KIND)  # The clicks that stop a task (job_route's live_route).
 # The clicks job_route sends by live_route: a stop, and the 补充 form and its receipt's buttons, whose first submit once
@@ -116,6 +117,18 @@ class CardRouting:
         return result
 
     def _route_claimed_event(self, event, ctx, admitted, access, message_id):
+        if admitted.owner and channel_ids.parse_channel(message_id) == channel_ids.FEISHU:
+            raw = str(event.get('content') or '')
+            words = '\n'.join(collect_message_parts(raw)[0] or text_message_texts(raw, plain=True)).rstrip()
+            if words.rsplit('\n', 1)[-1].strip() == AGENT_SIGNATURE and agent_command.request_of(first_text(event)) is None:
+                # A reply a channel plugin sent as the owner (feishu-personal answering his /agent, or saying it had
+                # nothing to stop) ends with this footer on a line of its own (text_router.py format_agent_reply), and
+                # Feishu hands it to this bot as one of his messages. It is Covey's own answer, not his word: routed, it
+                # would start the butler again. His words that paste such a reply and go on, quote it, or start with
+                # /agent are his.
+                self.runtime.log(f'dropped the echo of a channel plugin reply id={message_id[-10:]}')
+                inbound_ledger.note(ctx.state_dir, message_id, 'ignored', reason='plugin_echo')
+                return
         chat_id = str(event.get('chat_id') or '')
         thread_id = str(event.get('thread_id') or '')
         if admitted.owner and (not admitted.group or access.agent_chat(chat_id, True)) and not thread_id:

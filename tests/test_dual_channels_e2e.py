@@ -1,6 +1,7 @@
 """End-to-end tests for SubprocessChannelAdapter and the 5 dual-track convergence points."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import tempfile
@@ -31,6 +32,7 @@ from covey.app.channels.subprocess_adapter import (
     SubprocessChannelAdapter,
     parse_inbound_event,
 )
+from covey.app.channels.text_router import AGENT_SIGNATURE
 from covey.app.plugins import manager as plugin_manager_mod
 from covey.app.project import project_approvals
 from covey.app.turns import outbox, recovery_cards, saved_send
@@ -1427,6 +1429,24 @@ class DualTrackRelayRecoveryAndRoutingE2ETest(UnifiedCase):
         self.app.runtime.access.files.pop(owner_identity.FILE_NAME, None)
         self.adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
 
+    def test_an_agent_its_model_settings_refuse_is_told_why_in_its_channel_and_loses_its_onit(self):
+        self.adapter._caps = dataclasses.replace(self.adapter.capabilities, reactions=True)
+        reactions = []
+        self.adapter.react = lambda _target, message, emoji: reactions.append(("+", message, emoji)) or True
+        self.adapter.unreact = lambda _target, message, emoji: reactions.append(("-", message, emoji)) or True
+        before = len(self.adapter.sent)
+        with contextlib.ExitStack() as stack:
+            for app in self.app.topics.apps.values():
+                stack.enter_context(mock.patch.object(app.models, "prepare_submission_context",
+                                                      side_effect=ValueError("模型 x 已下线")))
+            self.app.handle_channel_event(_demo_event("/agent 帮我看下", raw_msg="m-refused"), self.ctx)
+        said = [msg.text for _target, _ref, msg in self.adapter.sent[before:]]
+        # 2026-12-09: it went to the official bot's Messenger with the channel's chat id; Feishu got nothing and the
+        # owner saw only OnIt, which never came off.
+        self.assertEqual(sum("任务未提交，模型配置有问题：模型 x 已下线" in text for text in said), 1, said)
+        self.assertEqual(reactions, [("+", "m-refused", "OnIt"), ("-", "m-refused", "OnIt"),
+                                     ("+", "m-refused", "CrossMark")])
+
     def test_plain_relay_merge_and_stale_flush(self):
         target1 = {"chat_id": self.demo_chat, "reply_to": "", "label": "T12", "kind": "main", "topic_id": "topic-12", "token": "req-12"}
         target2 = {"chat_id": self.demo_chat, "reply_to": "", "label": "T13", "kind": "main", "topic_id": "topic-13", "token": "req-13"}
@@ -1680,6 +1700,30 @@ class FeishuYieldScopeTest(UnifiedCase):
         self.assertEqual(self.took_ids(), ["web-op1"])
         self.assertEqual(self.app._feishu_yields(self.ctx, {**event, "content": json.dumps({"text": "/agent 查一下"})},
                                                  is_owner=True), "")
+
+    def test_the_echo_of_a_reply_the_plugin_sent_as_the_owner_is_dropped(self):
+        self.connected()
+        echo = "这是答案第一段\n\n" + AGENT_SIGNATURE
+        # The plugin answered the owner's /agent as the owner, in that /agent's thread: Feishu gives the official bot its
+        # reply as a message of his too.
+        self.assertEqual(self.feishu("om_e1", echo, thread_id="omt_a1", root_id="om_a1", parent_id="om_a1"), "ignored")
+        # 2026-12-09: /stop stopped the butler, the plugin's copy found nothing of its own and said so: that must not
+        # start the butler again.
+        with mock.patch.object(self.app.runtime.jobs, "family_live", return_value=[object()]):
+            self.assertNotEqual(self.feishu("om_e2", "/stop"), "yielded")
+        self.assertEqual(self.feishu("om_e3", "当前没有在做的事。\n\n" + AGENT_SIGNATURE), "ignored")
+        self.assertEqual(inbound_ledger.entry(self.ctx.state_dir, "om_e3")["reason"], "plugin_echo")
+        # His own words that paste a reply and go on, or only name the footer, are his.
+        self.feishu("om_e4", echo + "\n这段说得对吗？")
+        self.feishu("om_e5", "Covey 的尾标是 — 🤖 Covey 这样吗")
+        self.feishu("om_e6", "引用这条回复：接着做", parent_id="om_e1", root_id="om_a1")
+        self.assertEqual(self.took_ids(), ["om_e2", "om_e4", "om_e5", "om_e6"])
+        # The page's words never come from the plugin: one that ends with a pasted footer goes to the butler.
+        web = {"message_id": "web-op9", "chat_id": "oc_dm", "chat_type": "p2p", "sender_id": "owner",
+               "sender_type": "user", "message_type": "text", "content": json.dumps({"text": echo})}
+        with mock.patch.object(self.app.butler, "app_for", return_value=object()):
+            self.assertEqual(self.app.web_message(web), "")
+        self.assertEqual(self.took_ids()[-1], "web-op9")
 
     def test_web_words_nothing_took_are_not_shown_as_sent(self):
         event = {"message_id": "web-op2", "chat_id": "oc_dm", "chat_type": "p2p", "sender_id": "owner",

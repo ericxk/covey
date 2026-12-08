@@ -682,14 +682,31 @@ class Submission:
         chat's top level naming whose task it was (``whose_task``: a lead's or the butler's turn has no thread to answer
         in). Words from the web page (core/web_sync.py is_web_message) are not said in Feishu: there is no Feishu message
         of theirs to answer, so they would land at the private chat's top level with nothing to say whose they were; the
-        page's op fails with the returned words instead (app/web/web_ops.py)."""
+        page's op fails with the returned words instead (app/web/web_ops.py). Words a channel plugin handed over (its
+        ``/agent``) are answered through that channel, as its turns are, and lose the OnIt app/clicks/agent_command.py put
+        on them for CrossMark (app/turns/worker.py does so at a turn's end): its chat id is no Feishu chat."""
+        from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
+
         words = f"任务未提交，模型配置有问题：{exc}"
         self.runtime.log(f"job refused by its model settings message={str(message_id)[-12:]}: {exc}")
         if web_sync.is_web_message(message_id):
             return words
         who = "" if ctx.reply_to_message_id else whose_task(ctx.state_dir, getattr(ctx, "topic_id", ""), chat_id)
-        self.messenger.reply(ctx, chat_id, f"{who}的{words}" if who else words,
-                             self.voice.key("model-config-error", message_id), voice=self.voice)
+        said = f"{who}的{words}" if who else words
+        plain_route = resolve_plain_channel(self.runtime, {"chat_id": chat_id}, ctx)
+        if plain_route is not None:
+            adapter, target = plain_route
+            presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+            report = presenter.deliver_text(adapter, target, delivery_key=f"model-config-error:{message_id}", text=said,
+                                            kind="note")
+            if not report.ok:
+                self.runtime.log(f"refusal not said channel={adapter.channel_id} outcome={report.outcome}")
+            if adapter.capabilities.reactions:
+                raw = str(ctx.options.get("raw_message_id") or message_id)
+                adapter.unreact(target, raw, butler_reactions.ON_IT)
+                adapter.react(target, raw, butler_reactions.FAILED)
+            return words
+        self.messenger.reply(ctx, chat_id, said, self.voice.key("model-config-error", message_id), voice=self.voice)
         butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)  # Said in its topic's thread.
         return words
 
