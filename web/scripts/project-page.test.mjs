@@ -30,7 +30,8 @@ test('⋯ 菜单：点外面、按 Esc 收起；里面是收尾、停止（停�
   assert.ok(menu.length > 200);
   assert.match(menu, /useProjectOps\(p, false, false\)/u);
   assert.match(menu, /useFloatingPop\(/u);
-  const popHook = src('useFloatingPop.ts');
+  assert.match(src('useFloatingPop.ts'), /watchPopDismiss\(/u);
+  const popHook = src('popDismiss.ts');
   assert.match(popHook, /document\.addEventListener\('pointerdown', away, true\)/u);
   assert.match(popHook, /contains\(target\)/u);
   assert.match(popHook, /e\.key === 'Escape'/u);

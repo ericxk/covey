@@ -347,6 +347,20 @@
     font-variant-numeric: tabular-nums;
   }
 
+  /* 群话题的“某某发起”“已退群”：名字太长的截成省略号（最多约 8 个字宽），主区 599px 以下收起，页头有主按钮
+   * （去回答、检查并继续）时 759px 以下就收起（见下面分档）；群名、谁发起、已退群在「⋯」顶上那一行看全。
+   * 按标签、状态带“第 N 轮”、主按钮都在量过：标签露出来时标题至少还有约 100px。以前不收，主区 360px 时
+   * 标题被挤成 0、标签压到「⋯」和笔记钮下面 */
+  .cv:not(.m) .a-topic .hd .l1 .a-htag {
+    display: inline-block;
+    flex: none;
+    max-width: 8em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    line-height: 18px;
+  }
+
   /* 右侧操作整组不被压缩：放不下的由下面的分档收走，挤压只落在标题上 */
   .cv:not(.m) .a-topic .a-hmeta {
     flex: none;
@@ -453,10 +467,18 @@
     .cv:not(.m) .a-topic .a-hmeta > [data-fold="drawer"] {
       display: none;
     }
+
+    .cv:not(.m) .a-topic .hd:has(.a-hact) .l1 .a-htag {
+      display: none;
+    }
   }
 
   @container topic-main (max-width: 599px) {
     .cv:not(.m) .a-topic .hd .l1 .a-hround {
+      display: none;
+    }
+
+    .cv:not(.m) .a-topic .hd .l1 .a-htag {
       display: none;
     }
   }

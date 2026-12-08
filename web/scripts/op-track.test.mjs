@@ -112,7 +112,7 @@ test('回执后取数的节奏：先取齐一次，没看到预期的新状态�
 
 test('停止回执后跟得久（T1130）：任务进程停下、推来要回执后 1.5–10 秒，最长跟 15 秒，看到停了就停；补丁（K5）也不提前收手', async () => {
   assert.equal(K.settleMs('stop'), 15000);
-  assert.equal(K.settleMs('say'), K.SETTLE_MS);
+  assert.equal(K.settleMs('say'), 15000, '普通发话回执后也跟 15 秒：挂载盘推送慢时你那一轮常在 3 秒以后才到');
   const plan = K.pullPlan({ kind: 'stop', topic_key: 't1', payload: {} });
   // 回执后 4.2 秒才推来已停止：3 秒的窗口会错过，15 秒的在 4.5 秒那次看到
   const c = clock(() => null);
@@ -136,6 +136,18 @@ test('停止回执后跟得久（T1130）：任务进程停下、推来要回执
   const r = { phase: 'done', message: '已转给任务进程停止 #9', patched: true, patchedItems: [{ type: 'topic', key: 't1' }] };
   assert.equal(await K.settle({ now: patched.now, sleep: patched.sleep, pull: patched.pull, view: () => ({}) }, plan, r, () => patched.t >= 1000, K.settleMs('stop')), true);
   assert.deepEqual(patched.pulls.map((x) => x.id), ['turns:t1', 'snapshot', 'turns:t1', 'turns:t1', 'snapshot']);
+});
+
+test('普通发话回执后跟 15 秒：你那一轮 8 秒后才推来也在跟取窗口里接上，看到就停', async () => {
+  const plan = K.pullPlan({ kind: 'say', topic_key: 't1', payload: { text: 'hi' } });
+  const c = clock(() => null);
+  const seen = await K.settle({ now: c.now, sleep: c.sleep, pull: c.pull, view: () => ({}) }, plan, { phase: 'done', message: '' }, () => c.t >= 8000, K.settleMs('say'));
+  assert.equal(seen, true, '3 秒的窗口会错过 8 秒才推来的那一轮');
+  assert.equal(c.pulls[c.pulls.length - 1].at, 8000, '看到就停，不跟满 15 秒');
+  // 回执随带补丁但你那一轮还没推来：照样接着跟，不在取齐一次后就收手
+  const patched = clock(() => null);
+  const r = { phase: 'done', message: '已转给话题', patched: true, patchedItems: [{ type: 'topic', key: 't1' }] };
+  assert.equal(await K.settle({ now: patched.now, sleep: patched.sleep, pull: patched.pull, view: () => ({}) }, plan, r, () => patched.t >= 5000, K.settleMs('say')), true);
 });
 
 test('回执后取数：没有预期的新状态的只补取两次；没办成的取一次；预期一开始就成立不再取', async () => {

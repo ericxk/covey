@@ -303,9 +303,10 @@ export function isPureButlerVisibleTarget(
 }
 
 /**
- * 纯管家页（scope=butler）路由收口：
- * - 对管家自身与直管独立话题（如引用直管话题结论）保留原路由；
- * - 对专项负责人或专项子话题改由管家接住并转达（落盘在纯管家历史中，跨端/刷新永久可见，不污染纯管家边界也不在 20 秒后消失）。
+ * 纯管家页（scope=butler）路由收口：只看这句话的参与者（直达的那一位，协作的汇总方和协助方）。
+ * - 都是本页看得到的（管家、直管的独立话题）：照原路由走，直达、发起协作、回复协作都不变，回话也落在本页；
+ * - 有专项负责人、专项子话题（或群里的话题）：它们的回话不在纯管家页，改由管家接住并转达，
+ *   这句话落在管家自己的历史里，刷新、换设备都还在本页。
  */
 export function resolvePureButlerPlan(
   p: Plan,
@@ -313,7 +314,8 @@ export function resolvePureButlerPlan(
 ): { plan: Plan; relayViaButler: boolean } {
   if (!input.butler || p.blocked || !p.topicKey) return { plan: p, relayViaButler: false };
   if (p.topicKey === input.butler) return { plan: p, relayViaButler: false };
-  if (p.route?.to === DIRECT && isPureButlerVisibleTarget(p.topicKey, input.butler, input.snap)) {
+  const involved: string[] = p.route ? [p.route.owner, ...p.route.helpers].filter(Boolean) : [p.topicKey];
+  if (involved.length && involved.every((k: string) => isPureButlerVisibleTarget(k, input.butler, input.snap))) {
     return { plan: p, relayViaButler: false };
   }
   const names: string[] = (input.picks.length ? input.picks : [p.topicKey])

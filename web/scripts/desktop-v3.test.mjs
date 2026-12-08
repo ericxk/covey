@@ -668,3 +668,119 @@ test('话题页头按话题主区实际宽度收拢：主区自带容器与横�
   assert.equal(HF.foldedIn(null).size, 0);
 });
 
+
+/** 只够浮层收起逻辑用的假 document：按 Node 自带的 EventTarget 派发，activeElement 跟着 focus() 走 */
+function fakeDoc() {
+  const doc = new EventTarget();
+  doc.activeElement = null;
+  return doc;
+}
+const keyEvent = (key, extra = {}) => Object.assign(new Event('keydown', { cancelable: true }), { key, isComposing: false, ...extra });
+function fakeEl(name, doc, { shown = true } = {}) {
+  return { name, getClientRects: () => (shown ? [{}] : []), focus() { doc.activeElement = this; }, contains: (x) => x?.name === name };
+}
+
+test('共用浮层按 Esc：收起浮层并标记已处理，焦点不在浮层里也不连旁栏笔记一起收；组字中、别的窗格不收', async () => {
+  const FPop = await import('../client/src/cv/popDismiss.ts');
+  const saved = globalThis.document;
+  const doc = fakeDoc();
+  globalThis.document = doc;
+  try {
+    let closed = 0;
+    const stop = FPop.watchPopDismiss({ triggerRef: { current: null }, popRef: { current: null }, paneFocused: true, onClose: () => { closed += 1; } });
+    // 旁栏笔记挂在 window 上、只认 defaultPrevented：照它的判法在 document 之后看同一个事件
+    const railWouldClose = (e) => !e.defaultPrevented;
+    const esc = keyEvent('Escape');
+    doc.dispatchEvent(esc);
+    assert.equal(closed, 1, 'Esc 收起浮层');
+    assert.equal(esc.defaultPrevented, true, 'Esc 用掉了，后面的监听不再收别的');
+    assert.equal(railWouldClose(esc), false, '笔记栏不跟着收');
+    const composing = keyEvent('Escape', { isComposing: true });
+    doc.dispatchEvent(composing);
+    assert.equal(closed, 1, '组字时的 Esc 是取消候选词，不收浮层');
+    assert.equal(composing.defaultPrevented, false);
+    stop();
+    doc.dispatchEvent(keyEvent('Escape'));
+    assert.equal(closed, 1, '收起后不再监听');
+
+    // 分屏时别的窗格开着浮层：本窗格不收、不标记
+    let other = 0;
+    const stopOther = FPop.watchPopDismiss({ triggerRef: { current: null }, popRef: { current: null }, paneFocused: false, onClose: () => { other += 1; } });
+    const esc2 = keyEvent('Escape');
+    doc.dispatchEvent(esc2);
+    assert.equal(other, 0);
+    assert.equal(esc2.defaultPrevented, false);
+    stopOther();
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test('浮层里按 Tab 不出去：在能聚焦的几处之间转圈，只有一个返回钮时留在原地，Shift+Tab 倒着走', async () => {
+  const FPop = await import('../client/src/cv/popDismiss.ts');
+  const saved = globalThis.document;
+  const doc = fakeDoc();
+  globalThis.document = doc;
+  try {
+    const back = fakeEl('back', doc);
+    const hidden = fakeEl('hidden', doc, { shown: false });
+    const one = { querySelectorAll: () => [back, hidden] };
+    back.focus();
+    assert.equal(FPop.keepTabInside(one, false), true);
+    assert.equal(doc.activeElement, back, '会话上下文里只有返回钮：Tab 后焦点还在它上面，不掉回页面');
+    doc.activeElement = null;
+    assert.equal(FPop.keepTabInside(one, false), true);
+    assert.equal(doc.activeElement, back, '焦点不在浮层里时拉回第一处');
+
+    const a = fakeEl('a', doc);
+    const b = fakeEl('b', doc);
+    const c = fakeEl('c', doc);
+    const three = { querySelectorAll: () => [a, b, c] };
+    c.focus();
+    FPop.keepTabInside(three, false);
+    assert.equal(doc.activeElement, a, '最后一处再 Tab 回到第一处');
+    FPop.keepTabInside(three, true);
+    assert.equal(doc.activeElement, c, 'Shift+Tab 从第一处回到最后一处');
+    assert.equal(FPop.keepTabInside({ querySelectorAll: () => [hidden] }, false), false, '没有能聚焦的就交给调用方');
+    assert.equal(FPop.keepTabInside(null, false), false);
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test('「⋯」开着时主区变宽变窄：跟着重读页头收起了哪几颗，菜单列表不停在打开那一刻；没变不回调，关掉就停', () => {
+  const saved = globalThis.ResizeObserver;
+  const observers = [];
+  globalThis.ResizeObserver = class {
+    constructor(cb) { this.cb = cb; this.targets = []; this.off = false; observers.push(this); }
+    observe(el) { this.targets.push(el); }
+    disconnect() { this.off = true; }
+  };
+  try {
+    const shown = { chat: false, proj: false, pin: false, sess: false, drawer: false };
+    const box = { querySelectorAll: () => Object.keys(shown).map((fold) => ({ dataset: { fold }, getClientRects: () => (shown[fold] ? [{}] : []) })) };
+    const seen = [];
+    const stop = HF.watchFolds(box, (next) => seen.push([...next].sort()));
+    assert.equal(observers.length, 1);
+    assert.deepEqual(observers[0].targets, [box], '看的是页头右侧那一组（有颗按钮放回或收起，它的宽度就变）');
+    observers[0].cb();
+    assert.deepEqual(seen, [], '刚打开时的那次回调和打开时读的一样，不重画');
+    // 拉宽：进度与产物、上下文用量放回页头
+    shown.drawer = true;
+    shown.sess = true;
+    observers[0].cb();
+    assert.deepEqual(seen, [['chat', 'pin', 'proj']]);
+    // 只是笔记钮文字显隐、收起的集合没变：不回调
+    observers[0].cb();
+    assert.equal(seen.length, 1);
+    // 再拉窄：又收回去
+    shown.drawer = false;
+    observers[0].cb();
+    assert.deepEqual(seen[1], ['chat', 'drawer', 'pin', 'proj']);
+    stop();
+    assert.equal(observers[0].off, true, '菜单关了就不再看');
+    assert.equal(typeof HF.watchFolds(null, () => {}), 'function', '没有页头时给一个空的停止函数');
+  } finally {
+    globalThis.ResizeObserver = saved;
+  }
+});

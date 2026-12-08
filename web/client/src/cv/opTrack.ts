@@ -37,8 +37,10 @@ export const SETTLE_BLIND = 2;
  * 回执只说“已转交”、新状态要等后台真做完才推来的操作，回执后跟得久一些（T1130）：stop 的回执是“已转给任务进程停止”，
  * 任务进程停下、记录写成已停止、Covey 推来，实测要回执后 1.5–10 秒；3 秒的窗口常常错过，之后只剩每 1–2 秒的常规取数，
  * 点了停止要再多等一两秒才看到停下。看到预期的新状态就停，不会多取。
+ * 普通发话（say）也一样：回执只说 Covey 收下了，你那一轮写进记录、推到网页在挂载盘慢的时候要回执后几秒到几十秒。
+ * 本地待发气泡另有 60 秒宽限（pendingOps.ts 的 ECHO_GRACE_MS）不会提前收掉，这里多跟一会儿是让那一轮一推来就接上。
  */
-const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000, answer: 15000 };
+const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000, answer: 15000, say: 15000 };
 /** 这种操作回执后最多跟多久（不处理和撤销不产生新轮次，仍走常规 3 秒窗口） */
 export const settleMs = (kind: string, payload?: Record<string, unknown>): number => {
   if (kind === 'answer' && (payload?.aside === true || payload?.restore === true)) return SETTLE_MS;

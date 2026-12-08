@@ -371,7 +371,7 @@ test('接线守卫：答题气泡复用 AnswerTable、问题卡位于 PendingLis
 });
 
 test('答题待发气泡回显等待放宽至 60 秒（严格从回执完成 doneAt 起算）', () => {
-  assert.equal(PO.ANSWER_ECHO_GRACE_MS, 60_000);
+  assert.equal(PO.ECHO_GRACE_MS, 60_000);
   let clock = 1_700_000_000_000;
   const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
   const q = makeQuestion();

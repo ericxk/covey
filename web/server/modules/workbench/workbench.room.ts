@@ -83,11 +83,25 @@ const turnTrack = (a: string): string =>
 const turnTrackSeq = (a: string): string =>
   `coalesce(case when jsonb_typeof(${a}.data->'track_seq') = 'number' then (${a}.data->>'track_seq')::int end, 0)`;
 
+/** 协作的协助方（data.helpers，不是数组时当空） */
+const HELPER_KEYS: Frag = sql`jsonb_array_elements_text(case when jsonb_typeof(data->'helpers') = 'array' then data->'helpers' else '[]'::jsonb end) h(k)`;
+
 /** 协作：汇总方或协助方是这几位之一 */
 function collabIn(keys: string[]): Frag {
   if (!keys.length) return sql`false`;
-  return sql`(integrator in (${keyList(keys)}) or exists (select 1 from jsonb_array_elements_text(case when jsonb_typeof(data->'helpers') = 'array'
-    then data->'helpers' else '[]'::jsonb end) h(k) where h.k in (${keyList(keys)})))`;
+  return sql`(integrator in (${keyList(keys)}) or exists (select 1 from ${HELPER_KEYS} where h.k in (${keyList(keys)})))`;
+}
+
+/**
+ * 某个房间取哪些协作：负责人房是负责人和专项子话题参与的；纯管家房是管家参与的，再加上汇总方、协助方全是管家或直管独立话题的
+ * （纯管家页 @ 几个独立话题直接发起的协作，各方的回话本来就在这一页，协作卡和“回复这次协作”要跟着出来）；全部动态不筛
+ */
+function collabsOfRoom(scopeKind: RoomScopeKind, keys: string[], butler: string | null): Frag | null {
+  if (scopeKind === 'lead') return collabIn(keys);
+  if (scopeKind !== 'butler') return null;
+  const own: string = butler ?? '';
+  return sql`(${collabIn(keys)} or (integrator in ${INDEPENDENT_TOPIC_KEYS_SQL}
+    and not exists (select 1 from ${HELPER_KEYS} where h.k <> ${own} and h.k not in ${INDEPENDENT_TOPIC_KEYS_SQL})))`;
 }
 
 /** 专项页的负责人对话取哪些行：保留普通对话、负责人调度行（wake）和转交管家回执行（handover，兼容旧库未带 handover 字段的已落盘回执）；
@@ -171,9 +185,10 @@ export class RoomReads {
       : scopeKind === 'butler' && butler
         ? [butler]
         : [];
+    const collabScope: Frag | null = collabsOfRoom(scopeKind, keys, butler);
     const collabWhere: Frag[] = [
       ...(since ? [sql`_updated_at > ${since}::timestamptz`] : []),
-      ...(scopeKind === 'lead' || scopeKind === 'butler' ? [collabIn(keys)] : []),
+      ...(collabScope ? [collabScope] : []),
     ];
     const delWhere: Frag = scopeKind === 'lead' || scopeKind === 'butler'
       ? sql` and ${inKeys(sql`topic_key`, keys)}`
@@ -611,6 +626,7 @@ export class RoomReads {
       : scopeKind === 'butler' && butler
         ? [butler]
         : [];
+    const collabScope: Frag | null = collabsOfRoom(scopeKind, keys, butler);
     const delWhere: Frag = scopeKind === 'lead' || scopeKind === 'butler'
       ? sql` and ${inKeys(sql`topic_key`, keys)}`
       : sql``;
@@ -626,7 +642,7 @@ export class RoomReads {
             from outbox where kind = 'say' and (${outboxSql})${outOlder}
             order by seq desc limit ${before === null ? 40 : n}`),
         before === null
-          ? this.db.execute(sql`select key, data, _updated_at as at from collabs${scopeKind === 'lead' || scopeKind === 'butler' ? sql` where ${collabIn(keys)}` : sql``}
+          ? this.db.execute(sql`select key, data, _updated_at as at from collabs${collabScope ? sql` where ${collabScope}` : sql``}
               order by updated_at desc limit 40`)
               .catch((e: unknown) => { if (missingTable(e)) return []; throw e; })
           : Promise.resolve([]),

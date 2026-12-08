@@ -1203,3 +1203,86 @@ test('审查补漏：请求报错但其实到了的照旧认回显；删掉记�
   const sendOpSrc = readSrc('cv/sendOp.ts');
   assert.match(sendOpSrc, /if \(!latest && body\.kind === 'say'\) \{[\s\S]*?pendingOps\.upsert\(rejectedSayOf\(body, r\.message/u);
 });
+
+test('普通发话遇到慢同步：回执办好后按 doneAt 起算留 60 秒等你那一轮推回来，推回来立刻接棒，不在发出 20 秒时凭空消失', () => {
+  const clock = 1_765_200_000_000;
+  const text = '帮我把改动清单按模块再分一下';
+  const sayOp = (opId, over = {}) => ({
+    opId,
+    kind: 'say',
+    outboxKind: 'say',
+    topicKey: 't-say',
+    viewKey: 't-say',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent: { type: 'say', text, baseSeq: 5, targetTopicKey: 't-say' },
+    ...over,
+  });
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  store.upsert(sayOp('op-say-slow'));
+  store.upsert(sayOp('op-say-never'));
+  const doneRow = (opId) => ({ seq: 1, op_id: opId, kind: 'say', topic_key: 't-say', project_key: null, payload: { text }, state: 'done', message: '已转给话题', created_at: new Date(clock).toISOString() });
+  const turnsNoEcho = {
+    topic: { key: 't-say', state: '在做', tone: 'running', queued_jobs: [] },
+    turns: [{ key: 't-say:5', topic_key: 't-say', seq: 5, role: 'agent', status: 'done', body: '上一轮的回答' }],
+    outbox: [doneRow('op-say-slow'), doneRow('op-say-never')],
+  };
+  const snap = { synced_at: 's', butler_key: null, projects: [], topics: [{ key: 't-say', kind: 'topic', title: 'x', state: '在做', tone: 'running', updated_at: 1, unseen: false, board: '' }], questions: [] };
+
+  // 发出 2 秒后 Covey 回执办好：轮次对账里看到发件行 done，记下 doneAt
+  assert.deepEqual(store.reconcileTurns('t-say', turnsNoEcho, clock + 2_000).removed, []);
+  assert.equal(store.get('op-say-slow')?.phase, 'done');
+  assert.equal(store.get('op-say-slow')?.doneAt, clock + 2_000);
+
+  // 发出 21 秒、45 秒（回执后 19、43 秒）：挂载盘推送还没到，气泡层、轮次、快照对账都不许收掉
+  for (const at of [clock + 21_000, clock + 45_000]) {
+    const p = store.pendingSayOf('t-say').find((x) => x.id === 'op-say-slow');
+    assert.ok(p, `发出 ${(at - clock) / 1000} 秒时气泡还在`);
+    assert.equal(PO.shouldDropPendingBubble(p, 'done', at), false, `发出 ${(at - clock) / 1000} 秒时气泡层不收`);
+    assert.deepEqual(store.reconcileTurns('t-say', turnsNoEcho, at).removed, []);
+    assert.deepEqual(store.reconcileSnapshot(snap, at), []);
+  }
+
+  // 发出 53 秒时真实的那一轮推回来（带 source_op）：立刻接棒收掉本地气泡，不等宽限期
+  const echo = { key: 't-say:6', topic_key: 't-say', seq: 6, role: 'owner', status: 'done', body: text, source_op: 'op-say-slow', started_at: Math.floor((clock + 1_000) / 1000) };
+  const withEcho = { ...turnsNoEcho, turns: [...turnsNoEcho.turns, echo] };
+  assert.deepEqual(store.reconcileTurns('t-say', withEcho, clock + 53_000).removed, ['op-say-slow']);
+
+  // 一直等不到回显的：回执后 59 秒还留着，过了 60 秒兜底收掉
+  const never = store.pendingSayOf('t-say').find((x) => x.id === 'op-say-never');
+  assert.equal(PO.shouldDropPendingBubble(never, 'done', clock + 2_000 + 59_000), false);
+  assert.deepEqual(store.reconcileTurns('t-say', withEcho, clock + 2_000 + 59_000).removed, []);
+  assert.equal(PO.shouldDropPendingBubble(never, 'done', clock + 2_000 + 60_500), true);
+  assert.deepEqual(store.reconcileTurns('t-say', withEcho, clock + 2_000 + 60_500).removed, ['op-say-never']);
+});
+
+test('大厅发话（管家、负责人、纯管家、全部动态）同样从回执办好起留 60 秒；宽限期内内存再挤也不淘汰；被拒的照旧一直留着', () => {
+  const clock = 1_765_200_100_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const roomSay = { opId: 'op-room-slow', kind: 'say', outboxKind: 'say', topicKey: 't-butler', viewKey: 'room-butler', phase: 'waiting', message: '', createdAt: clock, updatedAt: clock, settled: false, intent: { type: 'say', text: '今天先看哪个', baseSeq: 0, targetTopicKey: 't-butler', room: true, targetRoom: 'butler' } };
+  store.upsert(roomSay);
+  store.upsert(failedSayOp(clock, { phase: 'failed', message: REJECT_MSG, error: REJECT_MSG, settled: true }));
+  const row = { seq: 3, op_id: 'op-room-slow', kind: 'say', topic_key: 't-butler', project_key: null, payload: { text: '今天先看哪个', room: true }, state: 'done', message: '已交给管家', created_at: new Date(clock).toISOString() };
+  assert.deepEqual(store.reconcileRoom({ turns: [], outbox: [row] }, ['room-butler'], clock + 3_000).removed, []);
+  assert.equal(store.get('op-room-slow')?.doneAt, clock + 3_000);
+  // 回执后 3 秒的取数窗口早过了（settled），别的操作把内存挤满也不淘汰还在等回显的气泡
+  store.patch('op-room-slow', { settled: true });
+  for (let i = 0; i < 140; i += 1) {
+    store.upsert({ opId: `op-fill-${i}`, kind: 'other', outboxKind: 'tidy', phase: 'done', message: '', createdAt: clock + i, updatedAt: clock + i, settled: true, intent: { type: 'other', kind: 'tidy' } });
+  }
+  assert.ok(store.get('op-room-slow'), '宽限期内的已办好气泡不被内存淘汰');
+  assert.deepEqual(store.reconcileRoom({ turns: [], outbox: [row] }, ['room-butler'], clock + 30_000).removed, [], '发出 30 秒仍在等回显');
+  assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: 't-butler', projects: [], topics: [], questions: [] }, clock + 30_000), []);
+  assert.equal(store.pendingSayOf('room-butler').length, 1);
+  // 大厅里那一行回来（ob-<op_id>）：立刻接棒
+  const back = { key: 'ob-op-room-slow', topic_key: 't-butler', seq: 0, role: 'owner', status: 'done', body: '今天先看哪个' };
+  assert.deepEqual(store.reconcileRoom({ turns: [back], outbox: [row] }, ['room-butler'], clock + 40_000).removed, ['op-room-slow']);
+  // 被拒的发言不受宽限期影响：过了 70 秒也不被收掉
+  const failedRow = { seq: 9, op_id: 'op-rejected', kind: 'say', topic_key: 't-lead', project_key: null, payload: {}, state: 'failed', message: REJECT_MSG, created_at: new Date(clock).toISOString() };
+  assert.deepEqual(store.reconcileRoom({ turns: [], outbox: [failedRow] }, ['room-lead'], clock + 70_000).removed, []);
+  assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [], questions: [] }, clock + 70_000), []);
+  assert.equal(store.get('op-rejected')?.phase, 'failed');
+});

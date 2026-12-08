@@ -14,7 +14,7 @@ import { roomKey } from '../client/src/hooks/query-shared.ts';
 import { mergeRoomInc, mergeRoomPollResult, resolveRoomPollStrategy, turnAt } from '../client/src/data/feedPage.ts';
 import { changedTopicSignals, mergeSnapshot, pollPage } from '../client/src/data/snapshotMerge.ts';
 import { buildResendPlan } from '../client/src/cv/recallState.ts';
-import { isPureButlerVisibleTarget, plan, resolvePureButlerPlan } from '../client/src/cv/collab.ts';
+import { isPureButlerVisibleTarget, plan, resolvePureButlerPlan, sayPayload } from '../client/src/cv/collab.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, '..');
@@ -562,4 +562,44 @@ test('终审回归（重要 3-7）：maxSnapRoomAt 不用快钟、失败退避�
   const indepRes = resolvePureButlerPlan(rawIndepPlan, { picks: ['t-18'], quote: null, snap, butler: 'b-main' });
   assert.equal(indepRes.relayViaButler, false, '纯管家页 @ 独立话题仍直发原话题（后端 scope=butler 照常展示）');
   assert.equal(indepRes.plan.topicKey, 't-18');
+});
+
+test('纯管家页 @ 两个独立话题、回复独立话题之间的协作：直接发起协作、回到汇总方，不改成由管家转达；带上负责人或专项子话题才转达', () => {
+  const snap = makeSnap();
+  snap.topics.push({ key: 't-20', kind: 'topic', number: 20, title: '整理上线清单', state: '空闲', tone: 'idle', updated_at: 1170, project_key: null, latest: '', unseen: false });
+  const collabs = [
+    { key: 'c-ind', root: { message_id: 'web-op-c1' }, integrator: 't-18', helpers: ['t-20'], state: 'open', created_at: 1000, updated_at: 1100, asks: [{ id: 'a1', from: 't-18', to: 't-20', number: 1, state: 'replied', text: '上线清单里有网关吗', reply: { text: '有', evidence: [] } }] },
+    { key: 'c-lead', root: { message_id: 'web-op-c2' }, integrator: 'l-alpha', helpers: ['t-18'], state: 'open', created_at: 1000, updated_at: 1100, asks: [] },
+  ];
+  const input = (over) => ({ where: 'room', here: null, picks: [], integrator: null, quote: null, snap, butler: 'b-main', collabs, ...over });
+  const resolve = (inp) => resolvePureButlerPlan(plan(inp), inp);
+
+  // 1. @ 两个独立话题：第一个汇总、另一个协助，发件交给汇总方，带 to，落在汇总方话题（纯管家页本来就看得到）
+  const two = input({ picks: ['t-18', 't-20'] });
+  const twoRes = resolve(two);
+  assert.equal(twoRes.relayViaButler, false, '两个独立话题都在本页可见，不该改成由管家转达');
+  assert.equal(twoRes.plan.chip, 'collab');
+  assert.deepEqual([twoRes.plan.topicKey, twoRes.plan.owner, twoRes.plan.helpers], ['t-18', 't-18', ['t-20']]);
+  assert.match(twoRes.plan.line, /由 T18 汇总/u);
+  const twoPayload = sayPayload('一起看下网关超时和上线清单', [], two, twoRes.plan);
+  assert.deepEqual(twoPayload.to, ['t-18', 't-20'], '服务端靠 to 认出这是协作');
+  assert.equal(twoPayload.room, true);
+  assert.equal(targetRoomForTopic(twoRes.plan.topicKey, 'b-main', snap), 'topic:t-18');
+
+  // 2. 引用独立话题之间那次协作里的一句、回复协作：交给那次协作的汇总方，带 quote.collab
+  const reply = input({ quote: { key: 'rc-1', topic_key: 't-20', seq: 3, collab: 'c-ind', who: '这次协作', text: '' } });
+  const replyRes = resolve(reply);
+  assert.equal(replyRes.relayViaButler, false, '回复独立话题之间的协作不改道');
+  assert.equal(replyRes.plan.chip, 'reply');
+  assert.deepEqual([replyRes.plan.topicKey, replyRes.plan.collab], ['t-18', 'c-ind']);
+  assert.deepEqual(sayPayload('再补一句', [], reply, replyRes.plan).quote, { topic_key: 't-20', seq: 3, collab: 'c-ind' });
+
+  // 3. 参与者里有专项负责人或专项子话题：照旧由管家转达（它们的回话不在纯管家页）
+  for (const picks of [['t-18', 'l-alpha'], ['t-18', 't-19']]) {
+    const res = resolve(input({ picks }));
+    assert.equal(res.relayViaButler, true, `${picks.join(' + ')} 要由管家转达`);
+    assert.deepEqual([res.plan.topicKey, res.plan.chip, res.plan.collab, res.plan.integrator], ['b-main', 'relay', '', null]);
+  }
+  const leadReply = resolve(input({ quote: { key: 'rc-2', topic_key: 't-18', seq: 5, collab: 'c-lead', who: '这次协作', text: '' } }));
+  assert.equal(leadReply.relayViaButler, true, '汇总方是负责人的协作，回复也由管家转达');
 });

@@ -39,8 +39,12 @@ export const PENDING_OP_TTL_MS = 24 * 60 * 60 * 1000;
 export const FAILED_KEEP_MS = 7 * 24 * 60 * 60 * 1000;
 /** 回执已确认（done）但服务端快照尚未对齐时的最长过渡保护时长 */
 export const DONE_HOLD_MS = 60_000;
-/** 答题即时气泡在收到 done 回执后等待服务端轮次回显的最长宽限期（毫秒） */
-export const ANSWER_ECHO_GRACE_MS = 60_000;
+/**
+ * 待发气泡（普通发话和答题）收到 done 回执后等你那一轮推回来的最长宽限期（毫秒），从回执办好那一刻（doneAt）起算。
+ * 回执办好只说明 Covey 收下了，那一轮写进记录、推到网页还要一段：挂载盘慢的时候实测要 50 多秒。
+ * 宽限期内那一轮一推回来就按 source_op 接棒收掉气泡，不会和它并排；等满还没来才兜底收掉。
+ */
+export const ECHO_GRACE_MS = 60_000;
 /** 冷启动最多等待 IndexedDB 恢复的毫秒数，超时先画首屏、读到后补合并 */
 const BOOT_WAIT_MS = 150;
 /** 内存中保留的已完结/非持久跟踪条目上限 */
@@ -870,7 +874,7 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
   }
   if (!op.topicKey) {
     if (intent.type === 'say' && intent.targetRoom) {
-      return op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > 20_000;
+      return op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
     }
     return false;
   }
@@ -898,8 +902,8 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       if (intent.act === 'restore') return open;
       const stillWaiting: boolean = !!t && ((t.view?.tone ?? t.tone) === 'waiting' || t.state === '等你');
       if (isAnswerBubbleOp(op)) {
-        if (op.phase === 'done') return nowMs - (op.doneAt ?? op.updatedAt) > ANSWER_ECHO_GRACE_MS;
-        return !open && !stillWaiting && nowMs - op.createdAt > ANSWER_ECHO_GRACE_MS;
+        if (op.phase === 'done') return nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
+        return !open && !stillWaiting && nowMs - op.createdAt > ECHO_GRACE_MS;
       }
       return !open && !stillWaiting;
     }
@@ -915,7 +919,7 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
     case 'say': {
       const mid: string = pendingMessageId(op.opId);
       if ((t?.queued_jobs ?? []).some((q: QueuedJobView) => q.message_id === mid)) return true;
-      return op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > 20_000;
+      return op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
     }
     default:
       return false;
@@ -929,9 +933,9 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
     if (findEchoedTurn(p, data.turns, !!intent.room)) return true;
     const mid: string = pendingMessageId(op.opId);
     if ((data.topic.queued_jobs ?? []).some((q: QueuedJobView) => q.message_id === mid)) return true;
+    // 回执办好（这一页跟到的，或发件箱里那一行）以后等宽限期：慢同步时你那一轮要回执后几十秒才推来
     const row: OutboxView | undefined = data.outbox.find((o: OutboxView) => o.op_id === op.opId);
-    if (row?.state === 'done' && nowMs - op.createdAt > 20_000) return true;
-    return false;
+    return (op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
   }
   if (op.phase === 'sending') return false;
   if (op.superseded && op.phase === 'waiting') return false;
@@ -951,13 +955,7 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       const p: Pending = opToPending(op);
       if (findEchoedTurn(p, data.turns, !!intent.room)) return true;
       const row: OutboxView | undefined = data.outbox.find((o: OutboxView) => o.op_id === op.opId);
-      if (op.phase === 'done') {
-        return nowMs - (op.doneAt ?? op.updatedAt) > ANSWER_ECHO_GRACE_MS;
-      }
-      if (row?.state === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) > ANSWER_ECHO_GRACE_MS) {
-        return true;
-      }
-      return false;
+      return (op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS;
     }
     case 'queue_edit': {
       const hit = (data.topic.queued_jobs ?? []).find((q: QueuedJobView) => q.job_id === intent.jobId);
@@ -976,18 +974,15 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   }
 }
 
-/** 判断待发气泡在收到 done 回执但尚未等到真实轮次回显时是否已超过宽限期：答题按 doneAt 起算 60 秒，普通发言 20 秒 */
+/** 待发气泡（普通发话、答题）收到 done 回执但还没等到你那一轮时，是否已过宽限期：都从回执办好（doneAt）起算 ECHO_GRACE_MS */
 export function shouldDropPendingBubble(
-  p: Pick<Pending, 'at' | 'doneAt' | 'kind'>,
+  p: Pick<Pending, 'at' | 'doneAt'>,
   rowState: OutboxView['state'] | undefined,
   nowMs: number = Date.now(),
 ): boolean {
   if (rowState !== 'done') return false;
-  if (p.kind === 'answer') {
-    const base: number = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt) ? p.doneAt : p.at;
-    return nowMs - base > ANSWER_ECHO_GRACE_MS;
-  }
-  return nowMs - p.at > 20_000;
+  const base: number = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt) ? p.doneAt : p.at;
+  return nowMs - base > ECHO_GRACE_MS;
 }
 
 /** 将一条 say 或带即时气泡的 answer PendingOp 投影为既有 Pending 气泡结构 */
@@ -1408,7 +1403,8 @@ export function createPendingOpsStore(opts: {
     for (const [id, op] of map.entries()) {
       if (map.size <= KEEP_MEMORY_OPS) break;
       if (isUnconfirmedPhase(op.phase)) continue;
-      if (isBubbleKind(op) && isFailedPhase(op.phase)) continue;
+      // 已办好的气泡在等你那一轮推回来（最多 ECHO_GRACE_MS，之后由对账收掉）：回执后的取数窗口过了（settled）也不淘汰，否则慢同步时气泡凭空消失
+      if (isBubbleKind(op) && (isFailedPhase(op.phase) || op.phase === 'done')) continue;
       if (!isDurableOp(op) || isFailedPhase(op.phase) || op.settled) {
         map.delete(id);
       }
@@ -1610,7 +1606,7 @@ export function createPendingOpsStore(opts: {
         continue;
       }
       const row: OutboxView | undefined = (data.outbox ?? []).find((o: OutboxView) => o.op_id === op.opId);
-      if (row?.state === 'done' && nowMs - op.createdAt > 20_000) gone.push(op.opId);
+      if ((op.phase === 'done' || row?.state === 'done') && nowMs - (op.doneAt ?? op.updatedAt) > ECHO_GRACE_MS) gone.push(op.opId);
     }
     if (gone.length) removeMany(gone);
     return { removed: gone, failed };

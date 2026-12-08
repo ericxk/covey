@@ -166,8 +166,9 @@ const TopicHead: React.FC<{
           {headEta.label}
         </span>
       ) : null}
-      {byMember(t) ? <span className="tag" data-testid="topic-member-tag">{starterWords(t)}</span> : null}
-      {isLeftGroup(t) ? <span className="tag" data-testid="topic-left-tag">已退群</span> : null}
+      {/* 群话题的两个标签：主区窄时比标题先让（缩成省略号、再窄收起，desktop-v3.css 的 .a-htag），全文在「⋯」顶上那一行 */}
+      {byMember(t) ? <span className="tag a-htag" data-testid="topic-member-tag" title={starterWords(t)}>{starterWords(t)}</span> : null}
+      {isLeftGroup(t) ? <span className="tag a-htag" data-testid="topic-left-tag" title="机器人已不在该群，这个话题只能看和整理">已退群</span> : null}
     </>
   );
   const mobileTitle: string = topicDisplayTitle(t, turns) || '未命名话题';

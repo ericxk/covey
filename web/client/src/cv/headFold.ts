@@ -19,3 +19,23 @@ export function foldedIn(box: ParentNode | null | undefined): ReadonlySet<HeadFo
   }
   return out;
 }
+
+/**
+ * 「⋯」开着时主区宽度变了（拉窗口、浏览器缩放；拖笔记栏要先按下鼠标，菜单已经收起），页头放回或收起几颗：
+ * 跟着重读 foldedIn，菜单列表不停在打开那一刻。
+ * 看的是页头右侧那一组（box）：有颗按钮放回或收起，它的宽度就变；收起的集合没变不回调，菜单不跟着每帧重画。返回停止观察。
+ */
+export function watchFolds(box: Element | null | undefined, onChange: (next: ReadonlySet<HeadFold>) => void): () => void {
+  if (!box || typeof ResizeObserver === 'undefined') return () => undefined;
+  const sig = (set: ReadonlySet<HeadFold>): string => HEAD_FOLDS.filter((k: HeadFold) => set.has(k)).join(',');
+  let last: string = sig(foldedIn(box));
+  const ro = new ResizeObserver(() => {
+    const next: ReadonlySet<HeadFold> = foldedIn(box);
+    const now: string = sig(next);
+    if (now === last) return;
+    last = now;
+    onChange(next);
+  });
+  ro.observe(box);
+  return () => ro.disconnect();
+}

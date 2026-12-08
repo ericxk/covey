@@ -505,3 +505,54 @@ test('outbox checkOutbox：say 支持合法 target_room 与 from_activity，拒�
     assert.throws(() => checkOutbox('say', payload, req), (err) => err?.status === 400, `非法 outbox 必须 400：${JSON.stringify(payload)}`);
   }
 });
+
+test('纯管家房取协作：管家参与的，加上汇总方、协助方全是直管独立话题的；有负责人、专项子话题或群话题参与的不取（整页和增量一致）', async () => {
+  const { pg, db } = await makeDb();
+  try {
+    const t0 = 1_790_000_000;
+    const B = 'f'.repeat(32);
+    const L1 = 'e'.repeat(32);
+    const T18 = '1'.repeat(32);
+    const T20 = '2'.repeat(32);
+    const T_MEM = '3'.repeat(32);
+    const T_GRP = '4'.repeat(32);
+    await pg.query(
+      "INSERT INTO projects(key, title, status, rev, data, updated_at) VALUES ('p1', '数据专项', '在做', 'rp1', $1::jsonb, $2)",
+      [JSON.stringify({ title: '数据专项', lead_topic_key: L1, updated_at: t0 }), t0],
+    );
+    const addTopic = (key, pkey, kind, extra = {}) => pg.query(
+      'INSERT INTO topics(key, project_key, number, title, state, unseen, rev, data, updated_at) VALUES ($1, $2, $3, $4, $5, false, $6, $7::jsonb, $8)',
+      [key, pkey, extra.number ?? null, key.slice(0, 4), '空闲', `rt-${key}`, JSON.stringify({ kind, project_key: pkey, updated_at: t0, ...extra }), t0],
+    );
+    await addTopic(B, null, 'butler');
+    await addTopic(L1, 'p1', 'lead');
+    await addTopic(T18, null, 'topic', { number: 18 });
+    await addTopic(T20, null, 'topic', { number: 20 });
+    await addTopic(T_MEM, 'p1', 'topic', { number: 21 });
+    await addTopic(T_GRP, null, 'topic', { number: 22, chat: { key: 'oc_grp1', name: '测试群' } });
+    const addCollab = (key, integrator, helpers) => pg.query(
+      "INSERT INTO collabs(key, integrator, state, rev, data, updated_at) VALUES ($1, $2, 'open', $3, $4::jsonb, $5)",
+      [key, integrator, `rc-${key}`, JSON.stringify({ integrator, helpers, root: { message_id: `web-op-${key}` }, created_at: t0, updated_at: t0, asks: [] }), t0],
+    );
+    await addCollab('c-ind', T18, [T20]);
+    await addCollab('c-ind-butler', T18, [B]);
+    await addCollab('c-butler-lead', B, [L1]);
+    await addCollab('c-ind-lead', T18, [L1]);
+    await addCollab('c-ind-mem', T18, [T_MEM]);
+    await addCollab('c-grp', T_GRP, [T18]);
+    await addCollab('c-lead', L1, [T_MEM]);
+
+    const rooms = new RoomReads(db, new RoomReadStore(db));
+    const want = ['c-butler-lead', 'c-ind', 'c-ind-butler'];
+    const page = await rooms.room(null, { limit: 50 }, null, { scope: 'butler' });
+    assert.deepEqual(page.collabs.map((c) => c.key).sort(), want, '整页：独立话题之间的协作也要进纯管家房');
+    const delta = await rooms.room('2000-01-01T00:00:00.000Z', {}, null, { scope: 'butler' });
+    assert.deepEqual(delta.collabs.map((c) => c.key).sort(), want, '增量：同一套条件');
+    const lead = await rooms.room(null, { limit: 50 }, 'p1', { scope: 'lead' });
+    assert.deepEqual(lead.collabs.map((c) => c.key).sort(), ['c-butler-lead', 'c-ind-lead', 'c-ind-mem', 'c-lead'], '负责人房照旧：负责人或专项子话题参与的');
+    const act = await rooms.room(null, { limit: 50 }, null, { scope: 'activity' });
+    assert.equal(act.collabs.length, 7, '全部动态照旧不筛');
+  } finally {
+    await pg.close();
+  }
+});

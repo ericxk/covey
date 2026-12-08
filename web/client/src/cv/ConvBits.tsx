@@ -151,7 +151,7 @@ const PendingBubble: React.FC<{
 
 /**
  * 刚发出的那几句（单独订阅 pending，不带着整段对话重画）：发话时只有这一块跟着变。认回显（你那一行回来了、大厅里落成 ob-<op_id>、
- * 排进 topic.queued_jobs、回执办好过了 20 秒）就收掉。对话还空着、也没有刚发的，写“还没有对话。”
+ * 排进 topic.queued_jobs）就收掉；回执办好以后一直等不到回显的，从回执办好起留 60 秒兜底（ECHO_GRACE_MS）。对话还空着、也没有刚发的，写“还没有对话。”
  */
 export const PendingList: React.FC<{
   topicKey: string;
