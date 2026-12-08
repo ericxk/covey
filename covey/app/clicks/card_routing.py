@@ -14,7 +14,7 @@ from typing import Any
 
 from covey.app import runner_ipc
 from covey.app.channels.plain_presenter import PlainPresenter, render_question_prompt
-from covey.app.clicks.agent_command import USAGE as AGENT_USAGE
+from covey.app.clicks.agent_command import USAGE as AGENT_USAGE, first_text
 from covey.app.panels import strangers
 from covey.app.butler import butler_tracks, relay_stops
 from covey.app.project import dispatch_cards
@@ -24,7 +24,7 @@ from covey.app.binding import JOB_STARTING, STALE_CARD, stale_job_card
 from covey.app.card_actions import action_value, card_object, click_kind, moved_card_text, tell_stale, ACTIONS
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.steer_receipts import CHECK_KIND, INTERRUPT_KIND, WITHDRAW_KIND
-from covey.core import failure, inbound_ledger, job_archive, timing
+from covey.core import channel_ids, failure, inbound_ledger, job_archive, timing
 from covey.core.channels import CanonicalInboundEvent
 from covey.core.harness import BridgeContext
 from covey.core.jobs import JOB_STOP_ACTION_KIND, harness_of
@@ -152,7 +152,7 @@ class CardRouting:
                for feature in self.extension_features if hasattr(feature, 'takes_agent_command')):
             inbound_ledger.note(ctx.state_dir, message_id, 'extension')
             return
-        if self._feishu_yields(event, admitted.owner, bot_mentioned=bot_mentioned):
+        if self._feishu_yields(ctx, event, admitted.owner, bot_mentioned=bot_mentioned):
             inbound_ledger.note(ctx.state_dir, message_id, 'yielded')
             return
         agent = getattr(self, 'agent_command', None)
@@ -173,28 +173,37 @@ class CardRouting:
         app, target = routed
         return app.handle_event(event, target)
 
-    def _feishu_yields(self, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
-        """Check whether the built-in Feishu channel should yield this message to a connected plugin channel."""
+    def _feishu_yields(self, ctx, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
+        """The connected channel plugin the official bot leaves this message to, or ''. Only a message Feishu itself
+        delivered (``om_…``; the web page's words ``web-…`` and other ids of the Bridge's own reach no plugin) that the
+        plugin's rule takes (``SubprocessChannelAdapter.takes_over``: the owner's ``/agent`` or a slash stop, the text
+        the plugin also receives and acts on), and not one in the thread of a topic the official bot runs: there
+        ``/agent`` and ``/stop`` mean that topic, which only the official bot knows (app/clicks/agent_command.py
+        in_thread). Its private chat, a reply quoting one of its cards and any other word stay with it."""
         channels = getattr(self, 'channels', None)
         if channels is None:
             return ''
         mid = str(event['message_id']) if event.get('message_id') else str(event.get('id') or '')
-        ev_id = str(event.get('event_id') or mid)
-        raw_chat_type = str(event.get('chat_type') or 'p2p')
-        chat_type = 'group' if raw_chat_type == 'group' else 'p2p'
+        if channel_ids.parse_channel(mid) != channel_ids.FEISHU:
+            return ''
+        chat = str(event.get('chat_id') or '')
+        thread = str(event.get('thread_id') or '')
         canonical = CanonicalInboundEvent(
             channel='feishu',
             account_id='',
-            event_id=ev_id,
+            event_id=str(event.get('event_id') or mid),
             message_id=mid,
-            chat_id=str(event.get('chat_id') or ''),
+            chat_id=chat,
             actor_id=str(event.get('sender_id') or ''),
-            text=str(event.get('content') or ''),
-            chat_type=chat_type,  # type: ignore[arg-type]
+            text=first_text(event),
+            chat_type='group' if str(event.get('chat_type') or 'p2p') == 'group' else 'p2p',
             is_owner=is_owner,
+            thread_id=thread,
             bot_mentioned=bot_mentioned,
         )
         winner = channels.yields('feishu', canonical)
+        if winner and thread and message_topic(ctx.state_dir, chat, str(event.get('root_id') or thread)):
+            return ''
         if winner:
             self.runtime.log(f'feishu yielded message id={mid[-10:]} to channel={winner}')
         return winner

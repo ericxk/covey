@@ -15,8 +15,9 @@ import threading
 import time
 from typing import Any
 
+from covey.app.channels.text_router import extract_agent_command, normalize_agent_prefix
 from covey.app.plugins.supervisor import PluginSupervisor
-from covey.core import channel_ids, plugin_manifest, plugin_rpc
+from covey.core import channel_ids, file_cache, plugin_manifest, plugin_rpc
 from covey.core.channels import (
     AttachmentRef,
     CanonicalInboundEvent,
@@ -60,6 +61,9 @@ _STATUS_MAP = {
     "stopped": "stopped",
 }
 _ATTACHMENT_KINDS = frozenset({"image", "file", "voice", "audio", "video"})
+# What a channel plugin that mirrors the owner's Feishu account forwards besides its direct-answer prefix (the plugin's
+# own list; app/clicks/agent_command.py SLASH_STOPS is the official bot's).
+SLASH_STOPS = frozenset({"/stop", "/停止", "/停"})
 
 
 @dataclass
@@ -321,6 +325,9 @@ class SubprocessChannelAdapter:
             account_id=self._account_id,
             updated_at=time.time(),
         )
+        # When (time.monotonic) the plugin last sent ``channel.status``: a report older than the running process came
+        # from an earlier run of it and does not say this one is connected.
+        self._reported_at = 0.0
 
     @classmethod
     def from_manifest(
@@ -437,11 +444,12 @@ class SubprocessChannelAdapter:
             except Exception as exc:  # noqa: BLE001 - surface startup failure via ChannelStatus
                 self._set_status("error", detail=str(exc), error_code=type(exc).__name__)
                 raise
+        # Connected only once the plugin says so (``channel.status``): a running process may not have logged in yet, or
+        # not have switched on what it takes over (feishu-personal's web track off), and a channel that yields another
+        # one would take that one's messages from that moment (app/channels/registry.py yields).
         snap = self._supervisor.get_managed(self.plugin_id).snapshot()
         if snap.get("auth_state") == "expired":
             self._set_status("auth_expired", detail=str(snap.get("last_error", "")))
-        elif snap.get("pid_alive") and snap.get("status") == "running":
-            self._set_status("connected")
 
     def stop(self) -> None:
         """Detach inbound handler and mark the channel adapter stopped."""
@@ -451,11 +459,14 @@ class SubprocessChannelAdapter:
         self._set_status("stopped")
 
     def status(self) -> ChannelStatus:
-        """Return live ``ChannelStatus`` reconciled against ``PluginSupervisor`` process health."""
-        snap = self._supervisor.get_managed(self.plugin_id).snapshot()
+        """Return live ``ChannelStatus`` reconciled against ``PluginSupervisor`` process health: ``connected`` only on the
+        plugin's own ``channel.status`` report from the process running now."""
+        managed = self._supervisor.get_managed(self.plugin_id)
+        snap = managed.snapshot()
         with self._lock:
             current = self._status
             stopped = self._stopped
+            reported_at = self._reported_at
         if stopped:
             return current
         proc_status = str(snap.get("status", ""))
@@ -485,13 +496,36 @@ class SubprocessChannelAdapter:
                 detail=cut(str(snap.get("last_error", "")), 200),
                 updated_at=time.time(),
             )
-        if pid_alive and proc_status == "running" and current.state == "starting":
-            self._set_status("connected")
-            return self._status
+        if current.state == "connected" and reported_at < managed.started_mono:
+            return ChannelStatus(
+                channel_id=self._channel_id,
+                state="starting",
+                account_id=current.account_id,
+                detail="插件重启后还没有报告连上",
+                updated_at=time.time(),
+            )
         return current
 
-    def handle_notification(self, method: str, params: Mapping[str, Any]) -> None:
-        """Handle ``channel.status`` and ``channel.receive`` notifications from the plugin subprocess."""
+    def takes_over(self, event: CanonicalInboundEvent) -> bool:
+        """Whether this plugin also receives ``event``, a message another channel delivered (the official Feishu bot's), and
+        acts on it itself: the owner's direct-answer command with this plugin's prefix (``agent_prefix`` in its saved
+        config, ``/agent`` by default) or a slash stop. A channel that declares ``yields`` takes over these alone
+        (app/unified.py wires it as the yield rule): anything else stays with the channel that delivered it, which the
+        plugin never sees forwarded, so yielding it would lose it."""
+        if not event.is_owner:
+            return False
+        text = event.text.strip()
+        if text.lower() in SLASH_STOPS:
+            return True
+        cfg = file_cache.read_object_cached(self._supervisor.paths.plugin_config_file(self.plugin_id), copy_result=False)
+        group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
+        prefix = normalize_agent_prefix(cfg["agent_prefix"] if "agent_prefix" in cfg else group.get("agent_prefix", ""))
+        return extract_agent_command(text, prefix) is not None
+
+    def handle_notification(self, method: str, params: Mapping[str, Any], at: float | None = None) -> None:
+        """Handle ``channel.status`` and ``channel.receive`` notifications from the plugin subprocess. ``at``: when
+        (time.monotonic) the plugin sent a ``channel.status`` replayed to an adapter attached after it (app/unified.py
+        keeps each plugin's last one), now when not given."""
         if not isinstance(params, Mapping):
             return
         if method == "channel.status":
@@ -499,7 +533,11 @@ class SubprocessChannelAdapter:
             detail = str(params.get("detail", "") or "")
             error_code = str(params.get("error_code", "") or "")
             account = str(params.get("account_id", "") or "").strip()
-            self._set_status(raw_state or "error", detail=detail, error_code=error_code, account_id=account)
+            with self._lock:
+                if at is not None and at < self._reported_at:
+                    return  # A replayed report older than one the plugin has sent since.
+                self._set_status(raw_state or "error", detail=detail, error_code=error_code, account_id=account)
+                self._reported_at = time.monotonic() if at is None else at
             if _STATUS_MAP.get(raw_state) == "auth_expired":
                 self._notify_auth_expired()
             return

@@ -191,6 +191,9 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self._catalog_refresh_active = False
         self._acp_lock = threading.RLock()
         self._channel_plugins: dict[str, Any] = {}
+        # Each plugin's last ``channel.status`` and when (time.monotonic) it came, for an adapter attached after it: at
+        # startup, or after an upgrade's health check heard it on the adapter it replaced.
+        self._channel_reports: dict[str, tuple[dict[str, Any], float]] = {}
         self._channel_plugins_lock = threading.RLock()
         self.parts_lock = threading.RLock()
         if task_runner:
@@ -435,7 +438,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             return '管家现在没有开（部署关了管家，或管家的 Harness 不可用），话没有发出'
         self.handle_event(event, ctx)
         fate = inbound_ledger.entry(ctx.state_dir, str(event.get('message_id') or ''))
-        return str(fate.get('why') or '') if fate.get('fate') == 'not_queued' else ''
+        if fate.get('fate') == 'not_queued':
+            return str(fate.get('why') or '')
+        if fate.get('fate') in ('yielded', 'ignored'):
+            # Nothing took it in: the page must not show it as sent.
+            why = inbound_ledger.REASONS.get(str(fate.get('reason') or ''), inbound_ledger.FATES[fate['fate']])
+            return f'话没有交给管家（{why}），请再发一次'
+        return ''
 
     def main(self, argv=None):
         # Task runners rebuild this Bridge from the same arguments.
@@ -680,6 +689,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
         """Forward plugin NDJSON notifications to the matching ``SubprocessChannelAdapter``."""
         with self._channel_plugins_lock:
+            if method == 'channel.status':
+                self._channel_reports[plugin_id] = (dict(params), time.monotonic())
             adapter = self._channel_plugins.get(plugin_id)
         if adapter is not None:
             adapter.handle_notification(method, params)
@@ -800,8 +811,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.channels.register(adapter, priority=80)
         for loser in adapter.yields_channels:
             if loser != adapter.channel_id:
-                self.channels.set_yield(loser, adapter.channel_id)
+                # Only what the plugin also receives and acts on itself; every other message stays with ``loser``.
+                self.channels.set_yield(loser, adapter.channel_id, adapter.takes_over)
         adapter.start(lambda ev: self.handle_channel_event(ev, ctx), start_process=False)
+        with self._channel_plugins_lock:
+            report = self._channel_reports.get(plugin_id)
+        if report is not None:
+            adapter.handle_notification('channel.status', report[0], at=report[1])
         self.runtime.log(f"channel plugin attached plugin={plugin_id} channel={adapter.channel_id}")
         return True
 

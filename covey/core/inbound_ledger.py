@@ -4,8 +4,8 @@ A message that becomes a turn is found by its id in the job records (the job key
 a running task is found by its job record's ``merged_into_job_id`` or its supplement's delivery record. What no such record
 says is written here, a small JSON in the message's own marker of ``inbound-messages/<sha256 of the id>`` (the empty file
 app/clicks/card_routing.py claims against a second delivery; a restore does not hold it, maintenance drops it after 7 days): the
-fates ``ignored``, ``refused``, ``answer``, ``held_note``, ``stop_word``, ``supplement``, ``job``, ``not_queued``, ``error``, ``quick_ask``
-and ``lost``, with a reason.
+fates ``ignored``, ``refused``, ``answer``, ``held_note``, ``stop_word``, ``supplement``, ``job``, ``not_queued``, ``error``, ``quick_ask``,
+``yielded`` and ``lost``, with a reason.
 
 Reading is read-only: no lock, no Feishu request, nothing created. Writing (``received``, ``note``) is best effort, never
 raises, holds the marker's shared file lock and sends nothing (rules 1 and 2). A message whose marker holds no
@@ -52,6 +52,7 @@ FATES = {
     "lost": "收下后没有处理完",
     "command": "当作命令处理",
     "extension": "交给扩展处理",
+    "yielded": "让给了外部渠道插件",
     "quick_ask": "只读快查先答了，没有交给在做的一轮",
 }
 # Why a message was ignored, as Access.admit says it (app/access.py).

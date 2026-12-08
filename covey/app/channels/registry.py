@@ -128,9 +128,11 @@ class ChannelRegistry:
         self,
         loser_channel: str,
         winner_channel: str,
-        predicate: Callable[[CanonicalInboundEvent], bool] = bool,
+        predicate: Callable[[CanonicalInboundEvent], bool],
     ) -> None:
-        """Configure ``loser_channel`` to yield to ``winner_channel`` when the winner is connected."""
+        """Configure ``loser_channel`` to yield to ``winner_channel`` when the winner is connected, for the events
+        ``predicate`` says the winner also receives and acts on itself. There is no default: a rule without one would
+        hand the winner every message of the loser, and those it never sees are lost."""
         if not loser_channel or not winner_channel or loser_channel == winner_channel:
             raise ValueError("yield rule requires two distinct channel IDs")
         with self._lock:
@@ -153,7 +155,8 @@ class ChannelRegistry:
     def yields(self, channel_id: str, event: CanonicalInboundEvent | None = None) -> str:
         """Return the winning channel ID if ``channel_id`` should yield for ``event``, else ''.
 
-        Explicit ``@bot`` mentions never yield so direct bot invocations stay handled by the official channel.
+        A connected winner (``status().ready``) whose rule's predicate takes ``event``. Explicit ``@bot`` mentions never
+        yield so direct bot invocations stay handled by the official channel.
         """
         if event is not None and event.bot_mentioned:
             return ""

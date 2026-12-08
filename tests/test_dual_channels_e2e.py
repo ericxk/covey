@@ -1,6 +1,7 @@
 """End-to-end tests for SubprocessChannelAdapter and the 5 dual-track convergence points."""
 from __future__ import annotations
 
+import dataclasses
 import json
 import tempfile
 import textwrap
@@ -35,9 +36,9 @@ from covey.app.project import project_approvals
 from covey.app.turns import outbox, recovery_cards, saved_send
 from covey.app.turns.turn_delivery import TurnDelivery
 from covey.app.unified import UnifiedBridgeApp
-from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_store, projects
+from covey.core import channel_ids, inbound_ledger, owner_identity, plugin_manifest, plugin_store, projects
 from covey.core import owner_send as owner_send_core
-from covey.core.topics import topic_label
+from covey.core.topics import remember_topic_message, topic_label
 from covey.core.channels import (
     CanonicalInboundEvent,
     ChannelCapabilities,
@@ -419,6 +420,12 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
             lambda pid, method, params: adapter.handle_notification(method, params) if pid == "demo-channel" else None
         )
         adapter.start(received.append, start_process=False)
+        # A running process is not connected until the plugin says so.
+        self.assertEqual(adapter.status().state, "starting")
+        mgr.supervisor.call("demo-channel", "test.emit_status", {"state": "connected"})
+        deadline = time.monotonic() + 3.0
+        while time.monotonic() < deadline and adapter.status().state != "connected":
+            time.sleep(0.02)
         self.assertEqual(adapter.status().state, "connected")
 
         chat_id = channel_ids.make_chat_id("demo", "acct-1", "owner@im.example")
@@ -555,11 +562,9 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
             time.sleep(0.05)
         adapter = app.channels.get("hotch")
         self.assertIsNotNone(adapter)
-        # Wait briefly until background plugin startup reaches running/connected.
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not adapter.status().ready:
-            time.sleep(0.05)
-        self.assertTrue(adapter.status().ready)
+        # Connected once the plugin reports it (its process running is not enough).
+        self.assertFalse(adapter.status().ready)
+        self._report_connected(app, "hot-ch", adapter)
 
         # Register a pending prompt on hotch so we verify hot disable clears it and yield rules.
         app.text_router.register_pending_question(
@@ -576,10 +581,12 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
             message_id="om_1",
             chat_id="oc_1",
             actor_id="ou_1",
-            text="hi",
+            text="/agent hi",
             is_owner=True,
         )
         self.assertEqual(app.channels.yields("feishu", feishu_ev), "hotch")
+        # Only what the plugin takes over itself: an ordinary word stays with the official bot.
+        self.assertEqual(app.channels.yields("feishu", dataclasses.replace(feishu_ev, text="hi")), "")
 
         app.plugin_manager.disable_plugin("hot-ch")
         self.assertIsNone(app.channels.get("hotch"))
@@ -589,7 +596,18 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
         app.plugin_manager.enable_plugin("hot-ch")
         reattached = app.channels.get("hotch")
         self.assertIsNotNone(reattached)
-        self.assertTrue(reattached.status().ready)
+        # The report came from the process before the restart: the new one has not said it is connected.
+        self.assertFalse(reattached.status().ready)
+        self.assertEqual(app.channels.yields("feishu", feishu_ev), "")
+        self._report_connected(app, "hot-ch", reattached)
+        self.assertEqual(app.channels.yields("feishu", feishu_ev), "hotch")
+
+    def _report_connected(self, app, plugin_id, adapter):
+        app.plugin_manager.supervisor.call(plugin_id, "test.emit_status", {"state": "connected"})
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline and not adapter.status().ready:
+            time.sleep(0.05)
+        self.assertTrue(adapter.status().ready)
 
     def test_web_install_upgrade_rollback_uninstall_hot_mounts_channel_and_acp_on_unified_app(self):
         import hashlib
@@ -767,6 +785,13 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
                 time.sleep(0.05)
             self.fail(f"op {op_run_id} did not settle in time")
 
+        def eventually(check) -> None:
+            # An op is marked done just before its lifecycle event reaches the app (app/plugins/manager.py).
+            deadline = time.monotonic() + 10.0
+            while time.monotonic() < deadline and not check():
+                time.sleep(0.05)
+            self.assertTrue(check())
+
         # 1) Web install channel plugin -> hot-mounts adapter into UnifiedBridgeApp.channels without restart.
         _, prev_ch, _ = wp.execute({"action": "preview", "plugin_id": "hotweb-ch", "market_id": "hot-mkt"})
         _, inst_ch, _ = wp.execute(
@@ -779,9 +804,9 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
             }
         )
         self.assertEqual(wait_op(inst_ch["op_run_id"])["state"], "succeeded")
+        eventually(lambda: app.channels.get("hotweb") is not None)
         adapter = app.channels.get("hotweb")
-        self.assertIsNotNone(adapter)
-        self.assertTrue(adapter.status().ready)
+        self._report_connected(app, "hotweb-ch", adapter)
 
         # 2) Web upgrade -> v1.1.0, then rollback -> v1.0.0 keeps adapter hot-attached and marks 1.1.0 skipped.
         write_index(
@@ -811,17 +836,17 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
             }
         )
         self.assertEqual(wait_op(up_ch["op_run_id"])["state"], "succeeded")
-        self.assertIsNotNone(app.channels.get("hotweb"))
+        eventually(lambda: app.channels.get("hotweb") is not None)
 
         _, rb_ch, _ = wp.execute({"action": "rollback", "plugin_id": "hotweb-ch", "version": "1.0.0"})
         self.assertEqual(wait_op(rb_ch["op_run_id"])["state"], "succeeded")
-        self.assertIsNotNone(app.channels.get("hotweb"))
+        eventually(lambda: app.channels.get("hotweb") is not None)
         self.assertIn("1.1.0", plugin_store.get_installed(plugin_paths, "hotweb-ch")["skipped_versions"])
 
         # 3) Web uninstall -> hot-detaches adapter from UnifiedBridgeApp.channels immediately.
         _, un_ch, _ = wp.execute({"action": "uninstall", "plugin_id": "hotweb-ch", "keep_data": False})
         self.assertEqual(wait_op(un_ch["op_run_id"])["state"], "succeeded")
-        self.assertIsNone(app.channels.get("hotweb"))
+        eventually(lambda: app.channels.get("hotweb") is None)
 
         # 4) Web install ACP plugin -> hot-attaches acp harness even though enabled_harnesses omitted "acp".
         _, prev_acp, _ = wp.execute({"action": "preview", "plugin_id": "hotweb-acp", "market_id": "hot-mkt"})
@@ -835,6 +860,7 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
             }
         )
         self.assertEqual(wait_op(inst_acp["op_run_id"])["state"], "succeeded")
+        eventually(lambda: "acp" in app.apps)
         self.assertIn("acp", app.harnesses)
         self.assertIn("acp", app.apps)
         self.assertIsNotNone(app.apps["acp"].harness.context)
@@ -845,6 +871,7 @@ class SubprocessChannelAdapterE2ETest(unittest.TestCase):
         acp_cache.write_text("{}", encoding="utf-8")
         _, un_acp, _ = wp.execute({"action": "uninstall", "plugin_id": "hotweb-acp", "keep_data": False})
         self.assertEqual(wait_op(un_acp["op_run_id"])["state"], "succeeded")
+        eventually(lambda: "acp" not in app.apps)
         self.assertNotIn("acp", app.harnesses)
         self.assertNotIn("acp", app.apps)
         self.assertFalse(acp_cache.exists())
@@ -1539,13 +1566,14 @@ class DualTrackRelayRecoveryAndRoutingE2ETest(UnifiedCase):
         self.assertEqual(len(self.adapter.sent) - sends_before, 1)
 
         # Channel yields: connected demo yields feishu unless @bot or demo disconnects.
-        self.app.channels.set_yield("feishu", "demo")
+        self.app.channels.set_yield("feishu", "demo", lambda ev: ev.is_owner)
         feishu_ev = {"chat_id": "oc_1", "sender_id": "owner", "message_id": "om_1", "content": "hello", "chat_type": "p2p"}
-        self.assertEqual(self.app._feishu_yields(feishu_ev, is_owner=True, bot_mentioned=False), "demo")
-        self.assertEqual(self.app._feishu_yields(feishu_ev, is_owner=True, bot_mentioned=True), "")
+        self.assertEqual(self.app._feishu_yields(self.ctx, feishu_ev, is_owner=True, bot_mentioned=False), "demo")
+        self.assertEqual(self.app._feishu_yields(self.ctx, feishu_ev, is_owner=True, bot_mentioned=True), "")
         self.adapter.set_state("disconnected")
-        self.assertEqual(self.app._feishu_yields(feishu_ev, is_owner=True, bot_mentioned=False), "")
+        self.assertEqual(self.app._feishu_yields(self.ctx, feishu_ev, is_owner=True, bot_mentioned=False), "")
         self.adapter.set_state("connected")
+        self.app.channels.clear_yield("feishu")
 
         # 3-minute cross-channel notification dedup via deliver_system_notice.
         ch1, ok1 = deliver_system_notice(
@@ -1564,6 +1592,121 @@ class DualTrackRelayRecoveryAndRoutingE2ETest(UnifiedCase):
             preferred=("feishu", "demo"),
         )
         self.assertEqual((ch2, ok2), ("deduped", True))
+
+
+
+class FeishuYieldScopeTest(UnifiedCase):
+    """A channel plugin that declares ``yields: ["feishu"]`` and mirrors the owner's own Feishu account (feishu-personal:
+    it forwards the owner's /agent and slash stops, nothing else) takes from the official bot only those; the bot's own
+    conversations, the web page's words and its topics' threads stay with it."""
+
+    PLUGIN = "feishu-personal"
+
+    def setUp(self):
+        super().setUp()
+        self.plugin_paths = plugin_store.PluginPaths(self.root / "data", self.ctx.state_dir)
+        _install_channel_plugin(self.plugin_paths, plugin_id=self.PLUGIN, channel_id=self.PLUGIN, yields=["feishu"])
+        # The plugin's process has run for a minute; nothing here starts one.
+        self.managed = SimpleNamespace(
+            started_mono=time.monotonic() - 60,
+            snapshot=lambda: {"status": "running", "pid_alive": True, "auth_state": "none", "uptime_sec": 60},
+        )
+        supervisor = SimpleNamespace(paths=self.plugin_paths, get_managed=lambda _pid: self.managed)
+        self.app.plugin_manager = SimpleNamespace(paths=self.plugin_paths, supervisor=supervisor)
+        self.assertTrue(self.app._attach_channel_plugin(self.PLUGIN, self.ctx))
+        self.took = []
+        butler = mock.patch.object(self.app.butler, "handle_event",
+                                   side_effect=lambda _ctx, event, _owner: self.took.append(event) or True)
+        butler.start()
+        self.addCleanup(butler.stop)
+
+    def connected(self):
+        self.app._on_plugin_notification(self.PLUGIN, "channel.status", {"state": "connected"})
+
+    def feishu(self, mid, text, **fields):
+        """The owner's message ``mid`` in the private chat with the bot; where it went (its ledger fate)."""
+        self.app.handle_event({"chat_id": "oc_dm", "chat_type": "p2p", "sender_type": "user", "sender_id": "owner",
+                               "message_id": mid, "message_type": "text",
+                               "content": json.dumps({"text": text}, ensure_ascii=False), **fields}, self.ctx)
+        return inbound_ledger.entry(self.ctx.state_dir, mid).get("fate", "")
+
+    def took_ids(self):
+        return [event["message_id"] for event in self.took]
+
+    def test_private_chat_card_replies_and_threads_stay_with_the_official_bot(self):
+        self.connected()
+        remember_topic_message(self.ctx.state_dir, "topic-1", "oc_dm", "om_lead_card")
+        self.assertNotEqual(self.feishu("om_dm1", "帮我看看今天的进展"), "yielded")
+        # The reply quoting a lead's card that went nowhere (12-09 01:49).
+        self.assertNotEqual(self.feishu("om_dm2", "下游同学睡着了，你尝试用这批数据发压一波，测测tpm",
+                                        parent_id="om_lead_card", root_id="om_lead_card"), "yielded")
+        self.assertNotEqual(self.feishu("om_dm3", "接着做", thread_id="omt_1", root_id="om_lead_card"), "yielded")
+        # In an official topic's thread /stop and /agent mean that topic, which only the official bot knows.
+        self.assertNotEqual(self.feishu("om_dm4", "/stop", thread_id="omt_1", root_id="om_lead_card"), "yielded")
+        self.assertNotEqual(self.feishu("om_dm5", "/agent 再查一下", thread_id="omt_1", root_id="om_lead_card"), "yielded")
+        self.assertEqual(self.took_ids(), ["om_dm1", "om_dm2", "om_dm3", "om_dm4", "om_dm5"])
+
+    def test_web_words_to_the_butler_never_yield(self):
+        self.connected()
+        event = {"message_id": "web-op1", "chat_id": "oc_dm", "chat_type": "p2p", "sender_id": "owner",
+                 "sender_type": "user", "message_type": "text", "content": json.dumps({"text": "帮我看看今天的进展"})}
+        with mock.patch.object(self.app.butler, "app_for", return_value=object()):
+            self.assertEqual(self.app.web_message(event), "")
+        self.assertEqual(self.took_ids(), ["web-op1"])
+        self.assertEqual(self.app._feishu_yields(self.ctx, {**event, "content": json.dumps({"text": "/agent 查一下"})},
+                                                 is_owner=True), "")
+
+    def test_web_words_nothing_took_are_not_shown_as_sent(self):
+        event = {"message_id": "web-op2", "chat_id": "oc_dm", "chat_type": "p2p", "sender_id": "owner",
+                 "sender_type": "user", "message_type": "text", "content": json.dumps({"text": "帮我看看"})}
+
+        def nobody(_event, ctx, _admitted, _access, message_id):
+            inbound_ledger.note(ctx.state_dir, message_id, "yielded")
+
+        with mock.patch.object(self.app.butler, "app_for", return_value=object()), \
+                mock.patch.object(self.app, "_route_claimed_event", side_effect=nobody):
+            why = self.app.web_message(event)
+        self.assertIn("话没有交给管家", why)
+        self.assertIn("让给了外部渠道插件", why)
+
+    def test_what_the_plugin_takes_over_yields(self):
+        self.connected()
+        self.assertEqual(self.feishu("om_a1", "/agent 总结一下这个仓库"), "yielded")
+        self.assertEqual(self.feishu("om_a2", "/stop", thread_id="omt_9", root_id="om_not_a_topic"), "yielded")
+        self.assertEqual(self.took_ids(), [])
+        # A member's /agent in a group is not the owner's: the plugin never forwards it.
+        group = {"chat_id": "oc_group", "chat_type": "group", "sender_id": "ou_member", "message_id": "om_g1",
+                 "content": json.dumps({"text": "/agent 看看"})}
+        self.assertEqual(self.app._feishu_yields(self.ctx, group, is_owner=False), "")
+        self.assertEqual(self.app._feishu_yields(self.ctx, {**group, "sender_id": "owner"}, is_owner=True), self.PLUGIN)
+        self.assertEqual(self.app._feishu_yields(
+            self.ctx, {**group, "sender_id": "owner", "content": json.dumps({"text": "今天群里聊了啥"})}, is_owner=True), "")
+
+    def test_the_plugins_own_prefix_decides(self):
+        self.connected()
+        write_json(self.plugin_paths.plugin_config_file(self.PLUGIN), {"web_channel": {"agent_prefix": "/ai"}})
+        self.assertEqual(self.feishu("om_p1", "/ai 总结一下"), "yielded")
+        self.assertNotEqual(self.feishu("om_p2", "/agent 总结一下"), "yielded")
+
+    def test_a_plugin_that_has_not_said_it_is_connected_takes_nothing(self):
+        self.assertFalse(self.app.channels.get(self.PLUGIN).status().ready)
+        self.assertNotEqual(self.feishu("om_s1", "/agent 总结一下"), "yielded")
+        # A report from before the process restarted says nothing about this run.
+        self.connected()
+        self.managed.started_mono = time.monotonic() + 1e-6  # The process restarted after that report.
+        self.assertNotEqual(self.feishu("om_s2", "/agent 总结一下"), "yielded")
+        while time.monotonic() <= self.managed.started_mono:
+            pass
+        self.connected()
+        self.assertEqual(self.feishu("om_s3", "/agent 总结一下"), "yielded")
+
+    def test_reattaching_keeps_the_plugins_last_report(self):
+        # The report an upgrade's health check heard on the adapter it then replaced.
+        self.connected()
+        self.app._detach_channel_plugin(self.PLUGIN)
+        self.assertTrue(self.app._attach_channel_plugin(self.PLUGIN, self.ctx))
+        self.assertTrue(self.app.channels.get(self.PLUGIN).status().ready)
+        self.assertEqual(self.feishu("om_r1", "/agent 总结一下"), "yielded")
 
 
 if __name__ == "__main__":

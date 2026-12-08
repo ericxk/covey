@@ -101,6 +101,7 @@ feishu/events.py consume：每个订阅一个 lark-cli 消费者，逐行交给�
 | 当成问题的回答 / 暂存等答案 | 问题记录、`held-notes/`；条目的 `answer`、`held_note` | 问题卡、暂存卡 |
 | 停止词 | 条目的 `stop_word` | 停止的回复 |
 | 斜杠命令、扩展认领 | 条目的 `command`、`extension` | 命令的卡 |
+| 让给外部渠道插件（只有插件自己也收到、会接手的那几种，见下） | 条目的 `yielded` | 插件那边的回复 |
 | 没处理：群里只有 @、没有读得出的内容、机器人身份未知、配对在群里 | 条目的 `ignored` 和原因（`Access.ignore`，只记用户的，群里没 @ 的不记） | 读不出内容的现在回一句；其余只有日志 |
 | 被拒绝：话题冻结、回答被拒 | 条目的 `refused` | 话题里有说明 |
 | 入队出错、没排上队 | 条目的 `error`、`not_queued` | 出错的现在回一句；没排上队本来就有说明 |
@@ -108,6 +109,8 @@ feishu/events.py consume：每个订阅一个 lark-cli 消费者，逐行交给�
 | 重复投递 | 不新建；以第一次的记录为准 | 无需 |
 
 条目是每条消息在 `inbound-messages/<sha256(消息 id)>` 里的一小段 JSON（原来是空标记，同一个文件，7 天后维护清掉，备份不收）：`at`、`chat_id`、`text`（前 40 字）、`fate`、`reason`、`topic_id`、`job_id`。写它尽力而为：从不抛错，只持进程内的一把小锁，锁内不发请求；读口先看任务记录和送达记录，再看条目，所以升级前的消息只要任务记录还在也查得到。一条消息的条目没有 `fate`、没有任务记录，过了 `STALE_SECONDS`（120 秒）就算“收下后没处理完”。
+
+**让给外部渠道插件**：渠道插件的清单写了 `contributes.channel.yields: ["feishu"]`（如以用户本人身份收飞书消息的 feishu-personal），官方机器人也只把插件自己同样收到、会接手的消息让给它：用户本人发的、以插件的直答前缀开头的（插件配置里的 `agent_prefix`，默认 `/agent`）或 `/stop`、`/停止`、`/停`（`app/channels/subprocess_adapter.py` 的 `takes_over`，挂载时作为让步条件，`app/channels/registry.py` 的 `set_yield` 不给条件就不让）。其余一律留给官方机器人：和机器人的私聊、个人群和群里的普通对话、引用卡片的回复、网页发的话（`web-…`，不是飞书的消息）、@ 机器人的，以及官方话题的话题串里的话（那里的 `/agent`、`/stop` 指这个话题，只有官方机器人认得，`app/clicks/card_routing.py` 的 `_feishu_yields`）。插件算连上只看它自己报的 `channel.status`，而且要是这次启动的进程报的：进程在跑不算（可能没登录、没开接管 `/agent` 的模式），重挂适配器时沿用这个进程最近一次的报告（`app/unified.py`）。网页发给管家的话要是没被收下（`yielded`、`ignored`），网页那条显示发送失败和原因，不当作已发出（`web_message`）。
 
 ### 谁被服务
 
