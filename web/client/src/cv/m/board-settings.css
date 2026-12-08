@@ -205,11 +205,5 @@
   .cv.m .ws-dnote{margin:0;font-size:var(--fs-note);line-height:var(--lh-note);color:var(--t3)}
   .cv.m .ws-dnote.bad{color:var(--fail)}
 
-  /* ---------- 分享对话（ShareModal.tsx）：底部弹层，页签一排、正文、底部一排按钮吸在弹层底上（主按钮在最左） ---------- */
-  .cv.m .shm-sheet .shm-tabs{display:flex;width:100%;margin:0 0 var(--sp-3)}
-  .cv.m .shm-sheet .shm-tab{flex:1 1 0%;display:inline-flex;align-items:center;justify-content:center;gap:var(--sp-1);min-height:var(--hit);font-size:var(--fs-sub)}
-  .cv.m .shm-sheet .shm-body{flex:none;overflow:visible;padding:0}
-  .cv.m .shm-mfoot{position:sticky;bottom:0;display:flex;flex-wrap:wrap;gap:var(--hit-gap);margin:var(--sp-3) calc(var(--sp-4) * -1) calc(var(--sp-4) * -1);
-    padding:var(--sp-3) var(--sp-4);border-top:1px solid var(--line);background:var(--s1)}
-  .cv.m .shm-mfoot .shm-btn{min-height:var(--hit)}
+  /* 分享对话（ShareModal.tsx）的手机样式在 share.css 的 phone 层 */
 }

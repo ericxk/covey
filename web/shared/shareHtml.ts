@@ -16,6 +16,12 @@ export interface ShareTurn {
   time?: string;
   body: string;
   images?: ShareImage[];
+  /** 回答头的头像图（管家、负责人的，data:image）；没有时看 badge，再没有画名字首字 */
+  avatar?: string;
+  /** 话题的 T 号（“T12”），画成话题颜色的胶囊放在名字前 */
+  badge?: string;
+  /** badge 的底色（话题的身份色，#RRGGBB） */
+  hue?: string;
 }
 
 export interface ShareDocumentInput {
@@ -77,6 +83,10 @@ export interface NormalizedShareInput {
 const MAX_SHARE_TURNS = 50;
 const MAX_SHARE_IMAGES_PER_TURN = 6;
 const MAX_SHARE_PAYLOAD_CHARS = 2_000_000;
+/** 头像图是缩成 44px 的小图，几 KB；放宽到 64 KB，再大就不要了（画首字） */
+const MAX_AVATAR_CHARS = 64_000;
+const BADGE_RE = /^T\d{1,6}$/u;
+const HUE_RE = /^#[0-9A-Fa-f]{6}$/u;
 
 /** 校验并整理客户端提交的网页分享内容（纯函数，前后端和单测共用） */
 export function normalizeShareInput(
@@ -111,14 +121,25 @@ export function normalizeShareInput(
         if (rawAlt.length > 80) {
           let cut = 79;
           const openIdx = rawAlt.lastIndexOf('[[', cut);
-          if (openIdx >= 0 && rawAlt.indexOf(']]', openIdx) >= cut) cut = openIdx;
+          if (openIdx >= 0 && rawAlt.indexOf(']]', openIdx) + 2 > cut) cut = openIdx;
           alt = `${rawAlt.slice(0, cut).trimEnd()}…`;
         }
         images.push({ dataUrl, ...(alt ? { alt } : {}) });
       }
     }
     if (!body.trim() && !images.length) continue;
-    turns.push({ role, who, ...(time ? { time } : {}), body, ...(images.length ? { images } : {}) });
+    const avatar = asStr(t.avatar);
+    const badge = asStr(t.badge);
+    const hue = asStr(t.hue);
+    turns.push({
+      role,
+      who,
+      ...(time ? { time } : {}),
+      body,
+      ...(images.length ? { images } : {}),
+      ...(role === 'agent' && avatar.length <= MAX_AVATAR_CHARS && isSafeShareImageUrl(avatar) ? { avatar } : {}),
+      ...(role === 'agent' && BADGE_RE.test(badge) ? { badge, ...(HUE_RE.test(hue) ? { hue } : {}) } : {}),
+    });
   }
   if (!turns.length) {
     return { ok: false, error: '勾选的对话没有可分享的正文或图片' };
@@ -240,6 +261,45 @@ const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/u;
 function splitTableRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/u, '').replace(/\|$/u, '');
   return trimmed.split('|').map((c) => c.trim());
+}
+
+const QUOTE_CHARS = 40;
+
+/**
+ * 提问气泡里写的字（长图和网页分享页共用，拿的是脱敏以后的正文）：
+ * - 不露 Markdown 记号：粗体、删除线、反引号去掉，链接只留文字，标题井号去掉，列表符号换成“•”；
+ * - 开头引用的那几行（“> 引用 X：…”）缩成一行 quote：“负责人：前 40 个字…”，脱敏记号不从中间截断。
+ */
+export function ownerShareText(body: string): { quote: string; text: string } {
+  const lines: string[] = String(body ?? '').replace(/\r\n?/gu, '\n').split('\n');
+  let i = 0;
+  while (i < lines.length && !lines[i].trim()) i += 1;
+  const quoted: string[] = [];
+  while (i < lines.length && /^\s*>/u.test(lines[i])) {
+    quoted.push(lines[i].replace(/^\s*(?:>\s?)+/u, '').trim());
+    i += 1;
+  }
+  // 只去成对的粗体、删除线、反引号：__init__.py、a__b 这类字原样留着
+  const strip = (t: string): string => replaceMarkdownLinks(t, (label: string) => label)
+    .replace(/\*\*([^*\n]+)\*\*/gu, '$1')
+    .replace(/~~([^~\n]+)~~/gu, '$1')
+    .replace(/`([^`\n]+)`/gu, '$1');
+  let quote: string = strip(quoted.filter(Boolean).join(' ')).replace(/^引用\s*/u, '').replace(/^[^：:\n]{1,40}\s负责人([：:])/u, '负责人$1').replace(/^([^：:\n]{1,40}[：:])\s+/u, '$1').trim();
+  if (quote.length > QUOTE_CHARS) {
+    let cut = QUOTE_CHARS - 1;
+    const open: number = quote.lastIndexOf('[[', cut);
+    if (open >= 0 && quote.indexOf(']]', open) + 2 > cut) cut = open;
+    quote = `${quote.slice(0, cut).trimEnd()}…`;
+  }
+  const text: string = lines.slice(i)
+    .map((l) => strip(l)
+      .replace(/^\s{0,3}#{1,6}\s+/u, '')
+      .replace(/^(\s*)[-*+]\s+(?:\[[ xX]\]\s+)?/u, '$1• ')
+      .replace(/^\s*(?:>\s?)+/u, ''))
+    .join('\n')
+    .replace(/\n{3,}/gu, '\n\n')
+    .trim();
+  return { quote, text };
 }
 
 /** 块级 Markdown 转安全 HTML（支持标题、代码块、表格、列表/任务项、引用与提示框、details 折叠、分隔线） */
@@ -404,7 +464,8 @@ function fmtShareTime(epochSec?: number): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonce?: string }): string {
+/** opts.noScript：分享弹窗里的沙箱预览用，不带切换深浅色和复制代码的小脚本（沙箱不让跑，带着只会在控制台报错） */
+export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonce?: string; noScript?: boolean }): string {
   const rawTitle = (doc.title || 'Covey 对话分享').trim().slice(0, 120);
   const pageTitle = escapeHtml(rawTitle.split(REDACT_INLINE_LITERAL).join('已脱敏'));
   const title = renderRedactionTokens(escapeHtml(rawTitle));
@@ -426,16 +487,28 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
           return `<img src="${img.dataUrl}" alt="${escapeHtml(cleanAlt)}" class="sh-img" loading="lazy" />`;
         }).join('')}</div>`
       : '';
+    if (!t.body.trim() && !safeImgs.length) return '';
     if (t.role === 'owner') {
+      // 提问只有一块浅灰气泡：不写“我 · 时间”，引用缩成一行淡字，正文不露 Markdown 记号
       const bodyTrimmed = t.body.trim();
+      const said = ownerShareText(t.body);
+      const quoteHtml = bodyTrimmed && bodyTrimmed !== REDACT_BLOCK_LITERAL && said.quote
+        ? `<div class="sh-quote">引用「${renderRedactionTokens(escapeHtml(said.quote))}」</div>`
+        : '';
       const bodyHtml = !bodyTrimmed
         ? ''
         : bodyTrimmed === REDACT_BLOCK_LITERAL
           ? REDACT_BLOCK_HTML
-          : `<div class="sh-owner-body">${renderRedactionTokens(escapeHtml(t.body)).replace(/\n/g, '<br />')}</div>`;
-      return `<section class="sh-turn sh-owner"><div class="sh-bubble"><div class="sh-meta"><b>${who}</b>${when}</div>${bodyHtml}${imgsHtml}</div></section>`;
+          : said.text ? `<div class="sh-owner-body">${renderRedactionTokens(escapeHtml(said.text)).replace(/\n/g, '<br />')}</div>` : '';
+      return `<section class="sh-turn sh-owner"><div class="sh-bubble">${quoteHtml}${bodyHtml}${imgsHtml}</div></section>`;
     }
-    return `<section class="sh-turn sh-agent"><div class="sh-who"><span class="sh-av">${escapeHtml(who.slice(0, 1))}</span><b>${who}</b>${when}</div><div class="sh-md">${renderShareMarkdown(t.body)}</div>${imgsHtml}</section>`;
+    // 回答平铺：圆头像（头像图、话题的 T 号胶囊或名字首字）、短名、淡一档的时间
+    const face = t.avatar && t.avatar.length <= MAX_AVATAR_CHARS && isSafeShareImageUrl(t.avatar)
+      ? `<img class="sh-av sh-av-pic" src="${t.avatar}" alt="" />`
+      : t.badge && BADGE_RE.test(t.badge)
+        ? `<span class="sh-tag"${t.hue && HUE_RE.test(t.hue) ? ` style="background:${t.hue}"` : ''}>${escapeHtml(t.badge)}</span>`
+        : `<span class="sh-av">${escapeHtml(Array.from(t.who || 'Covey')[0] ?? 'C')}</span>`;
+    return `<section class="sh-turn sh-agent"><div class="sh-who">${face}<b>${who}</b>${when}</div><div class="sh-md">${renderShareMarkdown(t.body)}</div>${imgsHtml}</section>`;
   }).join('\n');
 
   return `<!doctype html>
@@ -446,8 +519,8 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
 <meta name="robots" content="noindex, nofollow" />
 <title>${pageTitle} · Covey</title>
 <style>
-:root{--bg:#FAF9F6;--side:#F3F1EB;--card:#F0EDE6;--line:#E6E3DB;--t1:#1C1B18;--t2:#4A4740;--t3:#5B574E;--brand:#1F54C7;--bubble:#ECE8DF;--bubble-bd:#DDD8CC;--code-bg:#F2EFE8;--redact-bg:#F3E8E6;--redact-bd:#D9B8B4;--redact-fg:#8E2323;--redact-hatch:rgba(184,38,38,.12);}
-html[data-theme="dark"]{--bg:#1E1D1A;--side:#141311;--card:#262420;--line:#2E2D29;--t1:#EFECE6;--t2:#B8B3A8;--t3:#A6A094;--brand:#68A2FF;--bubble:#262420;--bubble-bd:#36332D;--code-bg:#181714;--redact-bg:#2B1B1B;--redact-bd:#5D3636;--redact-fg:#F3B4B6;--redact-hatch:rgba(244,114,118,.16);}
+:root{--bg:#FAF9F6;--side:#F3F1EB;--card:#F0EDE6;--line:#E6E3DB;--t1:#1C1B18;--t2:#4A4740;--t3:#5B574E;--t4:#827C70;--brand:#1F54C7;--bubble:#ECE8DF;--bubble-bd:#DDD8CC;--code-bg:#F2EFE8;--redact-bg:#F3E8E6;--redact-bd:#D9B8B4;--redact-fg:#8E2323;--redact-hatch:rgba(184,38,38,.12);}
+html[data-theme="dark"]{--bg:#1E1D1A;--side:#141311;--card:#262420;--line:#2E2D29;--t1:#EFECE6;--t2:#B8B3A8;--t3:#A6A094;--t4:#857F74;--brand:#68A2FF;--bubble:#262420;--bubble-bd:#36332D;--code-bg:#181714;--redact-bg:#2B1B1B;--redact-bd:#5D3636;--redact-fg:#F3B4B6;--redact-hatch:rgba(244,114,118,.16);}
 *{box-sizing:border-box}
 body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
 .sh-wrap{max-width:780px;margin:24px auto;background:var(--bg);border:1px solid var(--line);border-radius:16px;overflow:hidden}
@@ -457,13 +530,15 @@ body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system
 .sh-theme{border:1px solid var(--line);background:var(--card);color:var(--t2);border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer;flex:none}
 .sh-body{padding:24px 28px;display:flex;flex-direction:column;gap:22px}
 .sh-owner{display:flex;justify-content:flex-end}
-.sh-bubble{max-width:86%;background:var(--bubble);border:1px solid var(--bubble-bd);border-radius:14px;padding:12px 16px}
-.sh-meta{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--t3);margin-bottom:4px}
-.sh-meta b{color:var(--t1);font-weight:600}
-.sh-owner-body{font-size:14px;line-height:1.65;color:var(--t1);word-break:break-word}
+.sh-bubble{max-width:84%;background:var(--bubble);border-radius:16px;padding:13px 18px}
+.sh-quote{font-size:13px;line-height:20px;color:var(--t4);margin-bottom:4px;word-break:break-word}
+.sh-owner-body{font-size:15px;line-height:24px;color:var(--t1);word-break:break-word}
 .sh-who{display:flex;align-items:center;gap:8px;margin-bottom:10px;font-size:13px}
-.sh-av{width:22px;height:22px;border-radius:6px;background:var(--brand);color:#fff;font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
-.sh-time{font-size:12px;color:var(--t3);font-variant-numeric:tabular-nums}
+.sh-who b{font-weight:600}
+.sh-av{width:22px;height:22px;flex:none;border-radius:50%;background:var(--brand);color:#fff;font-size:11px;font-weight:600;display:inline-flex;align-items:center;justify-content:center}
+.sh-av-pic{object-fit:cover;background:var(--card)}
+.sh-tag{flex:none;height:20px;padding:0 7px;border-radius:10px;background:var(--brand);color:#fff;font-size:11px;font-weight:600;line-height:20px}
+.sh-time{font-size:12px;color:var(--t4);font-variant-numeric:tabular-nums}
 .sh-md h1,.sh-md h2{font-size:18px;font-weight:600;margin:20px 0 8px}
 .sh-md h3{font-size:15px;font-weight:600;margin:14px 0 6px}
 .sh-md h4{font-size:14px;font-weight:600;margin:12px 0 4px}
@@ -516,7 +591,7 @@ body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system
         ${expires ? `<span>有效期至 ${expires}</span>` : ''}
       </div>
     </div>
-    <button type="button" class="sh-theme" id="sh-theme-btn">切换深浅色</button>
+    ${opts?.noScript ? '' : '<button type="button" class="sh-theme" id="sh-theme-btn">切换深浅色</button>'}
   </header>
   <main class="sh-body">${turnsHtml}</main>
   <footer class="sh-foot">
@@ -525,7 +600,7 @@ body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system
   </footer>
 </article>
 <div class="sh-lb" id="sh-lb"><img alt="" id="sh-lb-img" /></div>
-<script${nonceAttr}>
+${opts?.noScript ? '' : `<script${nonceAttr}>
 (function(){
   var btn=document.getElementById('sh-theme-btn');
   if(btn){btn.addEventListener('click',function(){var r=document.documentElement;r.setAttribute('data-theme',r.getAttribute('data-theme')==='dark'?'light':'dark');});}
@@ -543,7 +618,59 @@ body{margin:0;background:var(--side);color:var(--t1);font:15px/1.7 -apple-system
   var lb=document.getElementById('sh-lb');
   if(lb){lb.addEventListener('click',function(){lb.classList.remove('open');});}
 })();
-</script>
+</script>`}
 </body>
+</html>`;
+}
+
+/**
+ * 飞书文档的成稿预览（分享弹窗右栏的沙箱 iframe 里显示，不对外）：照导入飞书以后的样子排，
+ * 一级标题是分享标题、引用块是副标题、每条记录一个三级标题。Markdown 照样走 renderShareMarkdown，正文都先转义。
+ */
+export function renderDocPreview(markdown: string, theme: 'light' | 'dark' = 'light'): string {
+  const dark = theme === 'dark';
+  const v = dark
+    ? '--bg:#1E1D1A;--paper:#262420;--line:#3A3833;--t1:#EFECE6;--t2:#B8B3A8;--t3:#A6A094;--brand:#68A2FF;--code-bg:#1E1D1A;--card:#2E2C27'
+    : '--bg:#F3F1EB;--paper:#FFFFFF;--line:#E6E3DB;--t1:#1C1B18;--t2:#4A4740;--t3:#5B574E;--brand:#1F54C7;--code-bg:#F2EFE8;--card:#F0EDE6';
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<style>
+:root{${v}}
+*{box-sizing:border-box}
+body{margin:0;padding:24px;background:var(--bg);color:var(--t1);font:15px/1.75 -apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Segoe UI","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+.doc{max-width:820px;margin:0 auto;padding:40px 56px 56px;background:var(--paper);border:1px solid var(--line);border-radius:10px;word-break:break-word}
+.doc h1{margin:0 0 12px;font-size:28px;line-height:1.35;font-weight:700}
+.doc h2{margin:22px 0 8px;font-size:20px;font-weight:600}
+.doc h3{margin:24px 0 6px;font-size:16px;line-height:1.5;font-weight:600}
+.doc h4{margin:14px 0 4px;font-size:15px;font-weight:600}
+.doc p{margin:0 0 10px}
+.doc ul,.doc ol{margin:0 0 10px;padding-left:22px}
+.doc li{margin:3px 0}
+.doc a{color:var(--brand);text-decoration:none}
+.doc blockquote{margin:0 0 14px;padding:0 12px;border-left:3px solid var(--line);color:var(--t3)}
+.doc blockquote p{margin:0}
+.doc code{font:13px/1.5 ui-monospace,"SF Mono","JetBrains Mono",monospace;background:var(--code-bg);padding:1px 5px;border-radius:4px}
+.sh-code{margin:10px 0;border:1px solid var(--line);border-radius:8px;background:var(--code-bg);overflow:hidden}
+.sh-code-head{display:none}
+.sh-code pre{margin:0;padding:12px;overflow:auto;font:12px/1.6 ui-monospace,"SF Mono","JetBrains Mono",monospace}
+.sh-code pre code{background:transparent;padding:0}
+.sh-tbl{margin:10px 0;overflow:auto}
+.sh-tbl table{border-collapse:collapse;font-size:14px}
+.sh-tbl th,.sh-tbl td{padding:6px 10px;border:1px solid var(--line);text-align:left;vertical-align:top}
+.sh-tbl th{background:var(--card);font-weight:600}
+.sh-call{margin:10px 0;padding:8px 12px;border-radius:8px;background:var(--card)}
+.sh-call-h{font-size:13px;font-weight:600;color:var(--t2);margin-bottom:4px}
+.sh-det{margin:10px 0}
+.sh-det summary{color:var(--t2)}
+.doc hr{border:0;border-top:1px solid var(--line);margin:16px 0}
+.sh-chk{display:inline-flex;width:14px;height:14px;margin-right:6px;border:1px solid var(--line);border-radius:3px;font-size:10px;align-items:center;justify-content:center}
+.sh-task{list-style:none;margin-left:-18px}
+.sh-redact,.sh-redact-blk{color:var(--t3)}
+@media(max-width:640px){body{padding:0}.doc{padding:20px 18px;border:0;border-radius:0}}
+</style>
+</head>
+<body><article class="doc">${renderShareMarkdown(markdown)}</article></body>
 </html>`;
 }

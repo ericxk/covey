@@ -127,6 +127,7 @@
     "test:share-capture": "node --import ./scripts/alias.mjs --test scripts/share-capture.test.mjs",
     "test:share-redact": "node --import ./scripts/alias.mjs --test scripts/share-redact.test.mjs",
     "test:share-preview": "node --import ./scripts/alias.mjs --test scripts/share-preview.test.mjs",
+    "test:share-pick": "node --import ./scripts/alias.mjs --test scripts/share-pick.test.mjs",
     "test:side-retire": "node --import ./scripts/alias.mjs --test scripts/side-stopped-retire.test.mjs",
     "test:topic-question": "node --import ./scripts/alias.mjs --test scripts/topic-question.test.mjs",
     "test:consistency": "node --import ./scripts/alias.mjs --test scripts/cross-view-consistency.test.mjs",

@@ -546,10 +546,11 @@ test('二轮补修 #8：分享弹窗标题打字不整份重算 Markdown/turns�
   const elapsed = performance.now() - t0;
   assert.ok(elapsed < 50, `200 次标题增量校验耗时 ${elapsed.toFixed(1)}ms，应远低于 50ms`);
 
-  // 4. ShareModal 接线守卫：正文与 turns 按 selectedRounds 缓存，预览字节校验吃 debouncedTitle 而非逐字重算整份 markdown
+  // 4. ShareModal 接线守卫：飞书文档正文按脱敏后的记录缓存，预览字节校验吃防抖后的标题（docTitle）而非逐字重算整份 markdown
   const share = readCv('ShareModal.tsx');
-  assert.match(share, /roundsToBodyMarkdown\(selectedRounds\)/u);
-  assert.match(share, /validateFeishuDocPrepared\(debouncedTitle,/u);
+  assert.match(share, /turnsToBodyMarkdown\(redactedTurnsRes\.doc\.turns\)/u);
+  assert.match(share, /const docTitle: string = readableRedaction\(titleRedactRes\.doc\.title\)/u);
+  assert.match(share, /validateFeishuDocPrepared\(docTitle,/u);
   assert.match(share, /validateWebSharePrepared\(\{\s*title:\s*debouncedTitle,/u);
   assert.doesNotMatch(share, /useMemo\(\(\) => roundsToMarkdown\(/u, '禁止把全量 roundsToMarkdown 绑在随 title 抖动的 useMemo 上');
 });

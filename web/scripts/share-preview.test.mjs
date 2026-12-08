@@ -121,16 +121,18 @@ const STUBS = {
   '@tanstack/react-query': 'export const useQueryClient = () => ({});',
   sonner: 'const note = (m) => globalThis.__shareBox.toasts.push(String(m)); export const toast = Object.assign(note, { error: note, success: note, message: note });',
   '@lark-apaas/client-toolkit/utils/getAxiosForBackend': 'export const axiosForBackend = async () => { throw new Error("测试里不拉图"); };',
-  '@shared/shareHtml': 'export const renderShareDocument = () => "";',
+  '@shared/shareHtml': 'export const renderShareDocument = () => { globalThis.__shareBox.webRenders += 1; return ""; }; export const renderDocPreview = () => { globalThis.__shareBox.docRenders += 1; return ""; };',
   '@client/src/api/workbench': 'export const createShare = async () => ({}); export const deleteShare = async () => {}; export const fetchShares = async () => [];',
   '@client/src/hooks/use-workbench': 'export const newOpId = () => "op";',
   '@client/src/lib/clipboard': 'export const copyText = async () => true;',
-  '@client/src/hooks/use-breakpoint': 'export const useIsDesktop = () => true;',
+  '@client/src/hooks/use-breakpoint': 'export const useIsDesktop = () => true; export const useIsWide = () => true;',
   './sendOp': 'export const sendOp = async () => ({ phase: "done" });',
   './longImage': 'export const renderLongImageWithLayout = (doc, opts) => globalThis.__shareBox.draw(doc, opts);',
   './bgInert': 'export const useBackgroundInert = () => {};',
   './useFloatingPop': 'export const portalRoot = () => null;',
   './m/Sheet': 'export const Sheet = () => null;',
+  './SharePicker': 'export const SharePicker = () => null;',
+  './RoleAvatar': 'export const pictureUrl = () => undefined;',
   './share.css': 'export {};',
   './m/board-settings.css': 'export {};',
 };
@@ -238,7 +240,7 @@ const ROUNDS = [
 // 背景每轮询一次：一份内容一样、引用全新的轮次数组，还有一个新的 onClose
 const poll = () => ({ allRounds: structuredClone(ROUNDS), onClose: () => {} });
 const reset = () => {
-  Object.assign(box, { draws: 0, hold: false, release: null, made: [], revoked: [], keydownAdds: 0, toasts: [] });
+  Object.assign(box, { draws: 0, hold: false, release: null, made: [], revoked: [], keydownAdds: 0, toasts: [], docRenders: 0, webRenders: 0 });
 };
 const open = async () => {
   reset();
@@ -282,7 +284,7 @@ test('换浅深色：画新图时旧图留在预览区，新图在后面加载�
   const first = imgOf(modal.tree).props.src;
   await modal.imgLoaded();
   box.hold = true;
-  await modal.click('浅色版');
+  await modal.click('浅色');
   assert.equal(box.draws, 2, '换浅色重画一次');
   assert.equal(busyPlaceholder(modal.tree), false, '画新图期间不应把旧图换成“正在渲染”占位');
   assert.equal(imgOf(modal.tree)?.props.src, first, '画新图期间旧图要留在预览区');
@@ -315,6 +317,34 @@ test('选中轮次的正文真变了才重画，切去别的页签再切回来�
   await modal.click('飞书文档');
   await modal.click('长图');
   assert.equal(box.draws, 2, '切回长图页签时内容没变不重画');
+  modal.unmount();
+});
+
+test('选中正在回答的那一轮：背景轮询正文一直变长，飞书文档和网页两个预览都不重算（不会整页重载、滚回顶上）', async () => {
+  reset();
+  const live = () => {
+    const rounds = structuredClone(ROUNDS);
+    rounds[0].agent.status = 'running';
+    return rounds;
+  };
+  const modal = mount({ topicTitle: '推理档位', subtitle: '专项负责人对话', initialRoundKey: 'r1', allRounds: live(), onClose: () => {} });
+  await modal.settle();
+  await modal.click('飞书文档');
+  const docs = box.docRenders;
+  for (let n = 1; n <= 10; n += 1) {
+    const rounds = live();
+    rounds[0].agent.body += '还在写'.repeat(n);
+    await modal.rerender({ allRounds: rounds, onClose: () => {} });
+  }
+  assert.equal(box.docRenders, docs, `飞书文档预览重算了 ${box.docRenders - docs} 次`);
+  await modal.click('网页');
+  const webs = box.webRenders;
+  for (let n = 1; n <= 10; n += 1) {
+    const rounds = live();
+    rounds[0].agent.body += '又写了'.repeat(n);
+    await modal.rerender({ allRounds: rounds, onClose: () => {} });
+  }
+  assert.equal(box.webRenders, webs, `网页预览重算了 ${box.webRenders - webs} 次`);
   modal.unmount();
 });
 

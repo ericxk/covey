@@ -1278,7 +1278,7 @@ export function applyShareRedaction(
         if (rawAltText.length > 160) {
           let cut = 159;
           const openIdx: number = rawAltText.lastIndexOf('[[', cut);
-          if (openIdx >= 0 && rawAltText.indexOf(']]', openIdx) >= cut) cut = openIdx;
+          if (openIdx >= 0 && rawAltText.indexOf(']]', openIdx) + 2 > cut) cut = openIdx;
           finalAlt = `${rawAltText.slice(0, cut).trimEnd()}…`;
         }
         keptImages.push({ dataUrl: im.dataUrl, alt: finalAlt });

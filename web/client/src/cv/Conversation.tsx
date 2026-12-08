@@ -32,6 +32,7 @@ import {
   isLeadTopic,
   isManualStoppedTurn,
   isOpenQuestion,
+  isOrdinaryTopic,
   isOutboxDone,
   isOutboxFailed,
   isRunningTurn,
@@ -95,7 +96,7 @@ import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
 import { TurnActionsCtx } from './AnswerFoot';
-import type { ShareRound } from './shareFormat';
+import type { ShareRound, ShareSpeaker } from './shareFormat';
 
 const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
 const ForwardLeadModalLazy = React.lazy(() => import('./ForwardLeadModal').then((m) => ({ default: m.ForwardLeadModal })));
@@ -681,14 +682,19 @@ export const Conversation: React.FC<{
       const rt = g.agent as RoomTurn | null;
       if (rt?.synth || g.agent?.role === 'event') continue;
       if (!g.owner.length && !g.agent) continue;
-      const roundWho: string = mode === 'topic'
-        ? topicWho
-        : room && rt
-          ? speaker(rt, snap, butlerKey).name
-          : (who || 'Covey');
+      const sp: Speaker | null = mode !== 'topic' && room && rt ? speaker(rt, snap, butlerKey) : null;
+      const roundWho: string = mode === 'topic' ? topicWho : sp ? sp.name : (who || 'Covey');
       const key: string = g.agent?.key ?? g.owner[0]?.key ?? '';
       const seq: number = g.agent?.seq ?? g.owner[0]?.seq ?? 0;
-      if (key) allRounds.push({ key, seq, who: roundWho, owner: g.owner, agent: g.agent });
+      // 分享里回答头写短名：负责人、管家，话题写标题（T 号画在头像上），不再每轮重复整串专项名
+      const shareSpeaker: ShareSpeaker | undefined = !sp
+        ? undefined
+        : isOrdinaryTopic(sp)
+          ? { kind: 'topic', name: sp.title || sp.name, number: sp.number ?? null }
+          : isLeadTopic(sp)
+            ? { kind: 'lead', name: '负责人', ...(sp.avatar ? { avatar: sp.avatar } : {}) }
+            : { kind: 'butler', name: '管家', avatar: 'butler' };
+      if (key) allRounds.push({ key, seq, who: roundWho, owner: g.owner, agent: g.agent, ...(shareSpeaker ? { speaker: shareSpeaker } : {}) });
     }
     const findRound = (k: string | null): ShareRound | null =>
       k ? (allRounds.find((r) => r.key === k || r.agent?.key === k || r.owner.some((o) => o.key === k)) ?? null) : null;

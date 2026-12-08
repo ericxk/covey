@@ -2032,6 +2032,67 @@ class WorkbenchAppsChatTest(unittest.TestCase):
             self.assertIn(tpl, host)
 
 
+class ShareDialogTest(unittest.TestCase):
+    """U56: 分享对话左选右看、手机回落选轮次页；分享成品只有提问是浅灰气泡、回答平铺带圆头像和短名；
+    飞书文档也走脱敏；share.css 自己写 @layer，不在旧样式表名单里。"""
+
+    WEB = REPO / "web"
+    CV = WEB / "client" / "src" / "cv"
+
+    def read(self, rel: str) -> str:
+        return (self.CV / rel).read_text(encoding="utf-8")
+
+    def test_modal_picks_left_and_previews_right(self):
+        modal = self.read("ShareModal.tsx")
+        self.assertIn('<aside className="shm-side" aria-label="选轮次">{picker}</aside>', modal)
+        self.assertIn("const wide: boolean = useIsWide();", modal)
+        self.assertIn("{wide ? null : rangeBar}", modal)  # 768–1023：范围条加右侧抽屉
+        self.assertIn('className="shm-mpick" role="dialog"', modal)  # 手机：整屏选轮次页
+        self.assertIn("useState<number>(() => (desktop ? 740 : 420))", modal)  # 手机默认手机竖图
+        self.assertIn("cutNotice(c.keys, c.roundOf, c.done, c.started", modal)  # 长图装不下按渲染器报的位置说
+        self.assertIn("只留装得下的 {cut.keep.length} 轮", modal)
+        self.assertIn("改用飞书文档", modal)
+        for old in ("仅当前轮", "自选轮次", "shm-picks", "第 {idx + 1} 轮："):
+            with self.subTest(old=old):
+                self.assertNotIn(old, modal)
+        picker = self.read("SharePicker.tsx")
+        for word in ("从这开始", "到这结束", "只看我问过的", "定位已选", "selectSpan(order, selected, anchorRef.current, key)",
+                     "groupByPart(shown)", "e.shiftKey"):
+            with self.subTest(word=word):
+                self.assertIn(word, picker)
+
+    def test_feishu_doc_goes_through_redaction(self):
+        modal = self.read("ShareModal.tsx")
+        live = modal.split("const liveDoc = ", 1)[1].split("};", 1)[0]
+        self.assertIn("applyShareRedaction(", live)
+        self.assertIn("shareDocMarkdown(doc)", live)
+        self.assertIn("turnsToBodyMarkdown(redactedTurnsRes.doc.turns)", modal)
+        self.assertNotIn("roundsToBodyMarkdown(selectedRounds)", modal)
+
+    def test_only_the_question_is_a_bubble(self):
+        html = (self.WEB / "shared" / "shareHtml.ts").read_text(encoding="utf-8")
+        self.assertIn(".sh-bubble{max-width:84%;background:var(--bubble);border-radius:16px;padding:13px 18px}", html)
+        self.assertNotIn('class="sh-meta"', html)
+        self.assertIn("ownerShareText(t.body)", html)
+        self.assertIn(".sh-av{width:22px;height:22px;flex:none;border-radius:50%", html)
+        image = self.read("longImage.ts")
+        owner = image.split("if (turn.role === 'owner') {", 1)[1].split("// 回答平铺", 1)[0]
+        self.assertIn("ownerShareText(turn.body)", owner)
+        self.assertIn("const bodyFont = `400 15px ${SANS}`;", owner)
+        self.assertNotIn("bubbleBd", owner)  # 气泡不描边
+        self.assertNotIn("metaStr", owner)  # 不写“我 · 时间”
+        self.assertIn("turnsDone: drawn.done", image)
+
+    def test_share_css_is_layered(self):
+        legacy = (self.WEB / "scripts" / "wrap-legacy-layer.cjs").read_text(encoding="utf-8")
+        self.assertNotIn("'cv/share.css'", legacy)
+        css = self.read("share.css")
+        self.assertIn("@layer ui {", css)
+        self.assertIn("@layer phone {", css)
+        body = re.sub(r"/\*.*?\*/", "", css, flags=re.S)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", body), "share.css 只读令牌，不写裸色值")
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": "WebSettingsLayoutTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -2043,7 +2104,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
          "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
          "U54": "PluginKindIconsTest",
-         "U55": "PluginAccountAndLoginTest"}
+         "U55": "PluginAccountAndLoginTest", "U56": "ShareDialogTest"}
 
 
 def decisions() -> list:

@@ -4,7 +4,7 @@
  * 支持本地敏感信息自动脱敏与手动点击区块涂红：敏感原文与涂红块绝不写入 Canvas 文本/图像像素，而是直接覆盖斜纹遮挡层。
  * 严格按 iOS Safari 单张画布像素面积上限截断，避免长对话导出空白图或 toBlob 返回 null。
  */
-import type { ShareDocumentInput } from '@shared/shareHtml';
+import { ownerShareText, type ShareDocumentInput } from '@shared/shareHtml';
 import {
   REDACT_BLOCK_TOKEN,
   agentBlockId,
@@ -34,6 +34,12 @@ export interface LongImageResult {
   width: number;
   height: number;
   blocks: LongImageBlockRect[];
+  /** 画满了，后面的记录没画上（图底也写了一行“内容较长已截断”） */
+  truncated: boolean;
+  /** 整条画完的记录数 */
+  turnsDone: number;
+  /** 动了笔的记录数：比 turnsDone 多 1 就是有一条只画了一半 */
+  turnsStarted: number;
 }
 
 interface Palette {
@@ -43,6 +49,8 @@ interface Palette {
   t1: string;
   t2: string;
   t3: string;
+  /** 比 t3 再淡一档：回答头的时间、提问里的引用 */
+  t4: string;
   brand: string;
   bubbleBg: string;
   bubbleBd: string;
@@ -60,6 +68,7 @@ const LIGHT: Palette = {
   t1: '#1C1B18',
   t2: '#4A4740',
   t3: '#5B574E',
+  t4: '#827C70',
   brand: '#1F54C7',
   bubbleBg: '#ECE8DF',
   bubbleBd: '#DDD8CC',
@@ -77,6 +86,7 @@ const DARK: Palette = {
   t1: '#EFECE6',
   t2: '#B8B3A8',
   t3: '#A6A094',
+  t4: '#857F74',
   brand: '#68A2FF',
   bubbleBg: '#262420',
   bubbleBd: '#36332D',
@@ -352,10 +362,14 @@ export async function renderLongImageWithLayout(
       }).doc
     : doc;
 
-  // 预加载内嵌图片（已手动涂红的图片跳过加载）
+  // 预加载内嵌图片（已手动涂红的图片跳过加载）和回答头的头像图
   const imgMap = new Map<string, HTMLImageElement>();
   for (let ti = 0; ti < viewDoc.turns.length; ti += 1) {
     const t = viewDoc.turns[ti];
+    if (t.avatar && !imgMap.has(t.avatar)) {
+      const face = await loadHtmlImage(t.avatar);
+      if (face) imgMap.set(t.avatar, face);
+    }
     const imgs = t.images ?? [];
     for (let ii = 0; ii < imgs.length; ii += 1) {
       if (redactedBlocks.has(imageBlockId(ti, ii))) continue;
@@ -390,8 +404,10 @@ export async function renderLongImageWithLayout(
         dryRun: boolean,
         totalH: number,
         recordedBlocks?: LongImageBlockRect[],
-      ): number => {
+      ): { height: number; truncated: boolean; done: number; started: number } => {
         let y = 0;
+        let done = 0;
+        let started = 0;
         if (!dryRun) {
           ctx.fillStyle = pal.cardBg;
           ctx.fillRect(0, 0, width, totalH);
@@ -430,19 +446,29 @@ export async function renderLongImageWithLayout(
             truncated = true;
             break;
           }
+          // 字和图都没有（图没拉到）的记录不画；它照样占一个下标，涂红编号和网页、飞书文档对得上
+          if (!turn.body.trim() && !(turn.images ?? []).length) {
+            done = ti + 1;
+            continue;
+          }
 
           if (turn.role === 'owner') {
+            // 提问是一块浅灰气泡：不写“我 · 时间”、不描边，字号跟回答一样；引用缩成一行淡字，正文不露 Markdown 记号
             const ownerBid = ownerBlockId(ti);
             const ownerRedacted = redactedBlocks.has(ownerBid) || turn.body.trim() === REDACT_BLOCK_TOKEN;
+            const said = ownerRedacted ? { quote: '', text: '' } : ownerShareText(turn.body);
             const bubbleMaxW = Math.round(contentW * 0.84);
-            const innerPadX = 14;
-            const innerPadY = 12;
-            const bodyFont = `400 14px ${SANS}`;
+            const innerPadX = 18;
+            const innerPadY = 13;
+            const innerW = bubbleMaxW - innerPadX * 2;
+            const bodyFont = `400 15px ${SANS}`;
+            const quoteFont = `400 13px ${SANS}`;
+            ctx.font = quoteFont;
+            const quoteLines = said.quote ? wrapSegmentedText(ctx, `引用「${said.quote}」`, innerW, false) : [];
+            const quoteH = quoteLines.length ? quoteLines.length * 20 + 4 : 0;
             ctx.font = bodyFont;
-            const allBodyLines = turn.body.trim()
-              ? wrapSegmentedText(ctx, turn.body.trim(), bubbleMaxW - innerPadX * 2, false)
-              : [];
-            const maxBodyLines = Math.max(0, Math.floor((limitY - y - innerPadY * 2 - 22) / 22));
+            const allBodyLines = said.text ? wrapSegmentedText(ctx, said.text, innerW, false) : [];
+            const maxBodyLines = Math.max(0, Math.floor((limitY - y - innerPadY * 2 - quoteH) / 24));
             let bodyLines = allBodyLines;
             if (allBodyLines.length > maxBodyLines) {
               if (maxBodyLines < 1) {
@@ -452,17 +478,15 @@ export async function renderLongImageWithLayout(
               bodyLines = allBodyLines.slice(0, maxBodyLines);
               truncated = true;
             }
+            started = ti + 1;
 
-            let maxLineW = ownerRedacted ? Math.min(bubbleMaxW - innerPadX * 2, 180) : 80;
-            for (const l of bodyLines) maxLineW = Math.max(maxLineW, l.width);
-            const metaStr = [turn.who || '我', turn.time].filter(Boolean).join(' · ');
-            ctx.font = `500 12px ${SANS}`;
-            maxLineW = Math.max(maxLineW, ctx.measureText(metaStr).width);
-
-            const bubbleW = Math.min(bubbleMaxW, Math.ceil(maxLineW + innerPadX * 2 + 4));
+            let maxLineW = ownerRedacted ? Math.min(innerW, 180) : 24;
+            for (const l of [...quoteLines, ...bodyLines]) maxLineW = Math.max(maxLineW, l.width);
+            const bubbleW = Math.min(bubbleMaxW, Math.ceil(maxLineW + innerPadX * 2 + 2));
             const imgItems: { bid: string; img: HTMLImageElement | null; w: number; h: number; redacted: boolean }[] = [];
-            const bodyH = ownerRedacted ? Math.max(36, bodyLines.length * 22) : bodyLines.length * 22;
-            let usedH = innerPadY * 2 + 18 + bodyH;
+            const bodyH = ownerRedacted ? 36 : bodyLines.length * 24;
+            const hasBody = ownerRedacted || bodyLines.length > 0 || quoteLines.length > 0;
+            let usedH = innerPadY * 2 + quoteH + bodyH;
             if (!truncated) {
               const rawImgs = turn.images ?? [];
               for (let ii = 0; ii < rawImgs.length; ii += 1) {
@@ -471,14 +495,13 @@ export async function renderLongImageWithLayout(
                 const imRedacted = redactedBlocks.has(bid);
                 const el = imRedacted ? null : (imgMap.get(im.dataUrl) ?? null);
                 if (!imRedacted && !el) continue;
-                const maxIw = bubbleMaxW - innerPadX * 2;
                 const iw = el
-                  ? Math.round(el.naturalWidth * Math.min(1, maxIw / Math.max(1, el.naturalWidth), 320 / Math.max(1, el.naturalHeight)))
-                  : Math.min(maxIw, 220);
+                  ? Math.round(el.naturalWidth * Math.min(1, innerW / Math.max(1, el.naturalWidth), 320 / Math.max(1, el.naturalHeight)))
+                  : Math.min(innerW, 220);
                 const ih = el
-                  ? Math.round(el.naturalHeight * Math.min(1, maxIw / Math.max(1, el.naturalWidth), 320 / Math.max(1, el.naturalHeight)))
+                  ? Math.round(el.naturalHeight * Math.min(1, innerW / Math.max(1, el.naturalWidth), 320 / Math.max(1, el.naturalHeight)))
                   : 88;
-                const addH = (imgItems.length === 0 ? 4 : 0) + ih + 8;
+                const addH = (imgItems.length === 0 && !hasBody ? 0 : 8) + ih;
                 if (y + usedH + addH > limitY) {
                   truncated = true;
                   break;
@@ -492,46 +515,44 @@ export async function renderLongImageWithLayout(
             const bx = width - padX - finalBubbleW;
 
             if (!dryRun) {
-              drawRoundedRect(ctx, bx, y, finalBubbleW, bubbleH, 12);
+              drawRoundedRect(ctx, bx, y, finalBubbleW, bubbleH, 16);
               ctx.fillStyle = pal.bubbleBg;
               ctx.fill();
-              ctx.strokeStyle = pal.bubbleBd;
-              ctx.lineWidth = 1;
-              ctx.stroke();
 
               let by = y + innerPadY;
-              ctx.font = `500 12px ${SANS}`;
-              ctx.fillStyle = pal.t3;
-              ctx.textAlign = 'left';
-              ctx.textBaseline = 'top';
-              ctx.fillText(metaStr, bx + innerPadX, by);
-              by += 20;
-
-              if (turn.body.trim()) {
+              for (const l of quoteLines) {
+                paintSegmentedLine(ctx, l, bx + innerPadX, by, 20, pal.t4, quoteFont, pal);
+                by += 20;
+              }
+              if (quoteLines.length) by += 4;
+              if (ownerRedacted || bodyLines.length) {
                 if (ownerRedacted) {
                   drawRedactedBlockCanvas(ctx, bx + innerPadX, by, finalBubbleW - innerPadX * 2, bodyH, pal);
                 } else {
                   let ty = by;
                   for (const l of bodyLines) {
-                    paintSegmentedLine(ctx, l, bx + innerPadX, ty, 22, pal.t1, bodyFont, pal);
-                    ty += 22;
+                    paintSegmentedLine(ctx, l, bx + innerPadX, ty, 24, pal.t1, bodyFont, pal);
+                    ty += 24;
                   }
                 }
+              }
+              if (hasBody) {
+                // 涂红的是整句提问（连引用那行）：点气泡里字的那块就行
                 recordedBlocks?.push({
                   id: ownerBid,
                   turnIndex: ti,
                   kind: 'owner',
                   label: '提问正文',
                   x: bx + innerPadX,
-                  y: by,
+                  y: y + innerPadY,
                   w: finalBubbleW - innerPadX * 2,
-                  h: Math.max(24, bodyH),
+                  h: Math.max(24, quoteH + bodyH),
                   redacted: ownerRedacted,
                 });
-                by += bodyH;
               }
-              for (const ih of imgItems) {
-                by += 6;
+              by += bodyH;
+              imgItems.forEach((ih, k) => {
+                if (k > 0 || hasBody) by += 8;
                 if (ih.redacted || !ih.img) {
                   drawRedactedBlockCanvas(ctx, bx + innerPadX, by, ih.w, ih.h, pal);
                 } else {
@@ -548,35 +569,64 @@ export async function renderLongImageWithLayout(
                   h: ih.h,
                   redacted: ih.redacted,
                 });
-                by += ih.h + 2;
-              }
+                by += ih.h;
+              });
             }
-            y += bubbleH + 20;
+            y += bubbleH + 22;
             if (truncated) break;
+            done = ti + 1;
             continue;
           }
 
-          // Agent turn
+          // 回答平铺：头上一行圆头像（头像图、话题的 T 号胶囊，或名字首字）、短名、淡一档的时间
           const who = turn.who || 'Covey';
+          started = ti + 1;
           if (!dryRun) {
-            drawRoundedRect(ctx, padX, y, 22, 22, 6);
-            ctx.fillStyle = pal.brand;
-            ctx.fill();
-            ctx.font = `600 11px ${SANS}`;
-            ctx.fillStyle = '#ffffff';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(who.slice(0, 1), padX + 11, y + 11);
+            const face = turn.avatar ? imgMap.get(turn.avatar) : undefined;
+            let nameX = padX + 30;
+            if (face) {
+              ctx.save();
+              drawRoundedRect(ctx, padX, y, 22, 22, 11);
+              ctx.clip();
+              ctx.drawImage(face, padX, y, 22, 22);
+              ctx.restore();
+            } else if (turn.badge) {
+              ctx.font = `600 11px ${SANS}`;
+              const tagW = Math.ceil(ctx.measureText(turn.badge).width) + 14;
+              drawRoundedRect(ctx, padX, y + 1, tagW, 20, 10);
+              ctx.fillStyle = turn.hue || pal.brand;
+              ctx.fill();
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(turn.badge, padX + tagW / 2, y + 11.5);
+              nameX = padX + tagW + 8;
+            } else {
+              drawRoundedRect(ctx, padX, y, 22, 22, 11);
+              ctx.fillStyle = pal.brand;
+              ctx.fill();
+              ctx.font = `600 11px ${SANS}`;
+              ctx.fillStyle = '#ffffff';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(Array.from(who)[0] ?? 'C', padX + 11, y + 11);
+            }
             ctx.textAlign = 'left';
             ctx.textBaseline = 'top';
             ctx.font = `600 13px ${SANS}`;
             ctx.fillStyle = pal.t1;
-            ctx.fillText(who, padX + 30, y + 3);
-            const whoW = ctx.measureText(who).width;
+            const nameMax = Math.max(40, contentW - (nameX - padX) - 90);
+            let name = who;
+            if (ctx.measureText(name).width > nameMax) {
+              while (name.length > 1 && ctx.measureText(`${name}…`).width > nameMax) name = name.slice(0, -1);
+              name = `${name}…`;
+            }
+            ctx.fillText(name, nameX, y + 3);
+            const whoW = ctx.measureText(name).width;
             if (turn.time) {
               ctx.font = `400 12px ${SANS}`;
-              ctx.fillStyle = pal.t3;
-              ctx.fillText(turn.time, padX + 38 + whoW, y + 4);
+              ctx.fillStyle = pal.t4;
+              ctx.fillText(turn.time, nameX + 8 + whoW, y + 4);
             }
           }
           y += 30;
@@ -813,6 +863,7 @@ export async function renderLongImageWithLayout(
           }
           if (truncated) break;
           y += 14;
+          done = ti + 1;
         }
 
         if (truncated) {
@@ -840,10 +891,10 @@ export async function renderLongImageWithLayout(
           ctx.fillText('由 Covey 工作台生成', padX, y);
         }
         y += 30;
-        return Math.min(budget.maxLogicalHeight, Math.max(200, Math.ceil(y)));
+        return { height: Math.min(budget.maxLogicalHeight, Math.max(200, Math.ceil(y))), truncated, done, started: Math.max(done, started) };
       };
 
-      const totalH = drawPass(mctx, true, 0);
+      const totalH = drawPass(mctx, true, 0).height;
       const canvas = document.createElement('canvas');
       try {
         canvas.width = width * dpr;
@@ -852,10 +903,10 @@ export async function renderLongImageWithLayout(
         if (!ctx) return null;
         ctx.scale(dpr, dpr);
         const blocks: LongImageBlockRect[] = [];
-        drawPass(ctx, false, totalH, blocks);
+        const drawn = drawPass(ctx, false, totalH, blocks);
         const blob = await canvasToPng(canvas);
         if (!blob) return null;
-        return { blob, width, height: totalH, blocks };
+        return { blob, width, height: totalH, blocks, truncated: drawn.truncated, turnsDone: drawn.done, turnsStarted: drawn.started };
       } finally {
         releaseCanvas(canvas);
       }
