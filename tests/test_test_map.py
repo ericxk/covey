@@ -487,10 +487,17 @@ class StaleTest(unittest.TestCase):
         self.assertEqual(test_map.stale(data, dict(state, broken={})), ["test ids (16 recorded, 1 now)"])
 
     def test_modules_that_skip_whole_without_the_extension_are_not_compared(self):
-        # A map built with an extension on lists their cases, CI without it none (T570): require_hook's modules.
-        self.assertTrue({"test_proxy", "test_owner_send"} <= set(test_map.gated_modules()))
-        self.assertNotIn("test_steer", test_map.gated_modules())  # Its MASO case went to the extension: it runs anywhere.
-        self.assertNotIn("test_web_sync", test_map.gated_modules())
+        # A map built with an extension on lists their cases, CI without it none (T570): a module that calls
+        # require_hook() or require_extension() at its top level, not one that marks a case with requires_hook.
+        with tempfile.TemporaryDirectory() as folder:
+            Path(folder, "test_gated.py").write_text('from support import require_hook\nrequire_hook("proxy_sender")\n')
+            Path(folder, "test_one_case.py").write_text(
+                'from support import requires_hook\n\n\n@requires_hook("proxy_sender")\ndef test_x():\n    pass\n')
+            with mock.patch.object(test_map, "TESTS", Path(folder)):
+                self.assertEqual(test_map.gated_modules(), ["test_gated"])
+        # test_steer's MASO case went to the extension, and 代答's tests run on a faked sender: they run anywhere.
+        for name in ("test_steer", "test_web_sync", "test_proxy", "test_owner_send"):
+            self.assertNotIn(name, test_map.gated_modules())
 
         def state(gated_cases):
             class Case(unittest.TestCase):

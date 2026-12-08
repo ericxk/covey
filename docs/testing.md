@@ -303,9 +303,9 @@ python3 -B scripts/brand_assets.py demo --out /absolute/covey/docs/media --work 
 | `clock.py`、`processes.py`、`git.py`、`cards.py`、`sessions.py` | 不真等的时钟；`leftover_check()`（有后台线程或子进程活过模块就失败）；git 夹具；卡片断言；直接写会话标识 |
 | `step_contract.py` | 每个 Harness 适配器都守的步骤生命周期（`check_step_lifecycle`），扩展子类化 `StepDriver` 跑同一套 |
 | `form_transitions.py` | 测试期检查表单记录的状态变化（见下） |
-| `memguard.py`、`proxy.py` | 内存看门狗的 `GuardCase`，代答的 `ProxyCase` |
+| `memguard.py`、`proxy.py` | 内存看门狗的 `GuardCase`，代答的 `ProxyCase`（换上假的代答发送器 `fake_sender`，不靠扩展） |
 
-- 核心测试不按名字引用扩展：测扩展自己行为的用例放在扩展仓；核心里要经扩展钩子才跑的（代答经 `proxy_sender`）用 `requires_hook`、`require_hook`（`support/__init__.py`），没有提供这个钩子的扩展时跳过。`requires_extension`、`require_extension` 要写明包名，给扩展自己的测试用。
+- 核心测试不按名字引用扩展：测扩展自己行为的用例放在扩展仓；核心里要经扩展钩子才跑的用 `requires_hook`、`require_hook`（`support/__init__.py`），没有提供这个钩子的扩展时跳过。能用 mock 换上假钩子的就换上，带不带扩展都真跑：代答的几组测试经 `support/proxy.py` 的 `fake_sender` 拿发送器，发送器自己怎么发由它的扩展或插件测。`requires_extension`、`require_extension` 要写明包名，给扩展自己的测试用。
 - `@slow`（`support/__init__.py`）只在 `BRIDGE_TESTS_SLOW=1` 时运行，`build` 总是带上。`tests/fixtures/` 是合成或脱敏的线上格式。
 - `support/__init__.py` 装上 `form_transitions.install()`：covey 每写一次启动卡、换配置、回退的表单记录，都拿旧状态和新状态比对 `core/statuses.py` 的 `FORM_TRANSITIONS`，表外的变化让当时的用例失败。测试自己写的记录（调用栈里没有 covey 的帧）不查；子进程里的写入也不查。`BRIDGE_FORM_TRANSITIONS_LOG=<文件>` 把每次变化写成一行 JSON。
 - 边界上的替身优先于按模块路径打补丁：任务记录写到 `records.state_dir` 再 `records.saved` 读回；CardKit 写用 `FakeCardKit`，不给 `cardkit_api` 打补丁。替身保留原函数签名，参数不对时测试失败。
@@ -371,7 +371,7 @@ python3 -B scripts/cross_release.py compare /absolute/runs/cross-<提交>   # �
 
 - 时区设成 `Asia/Shanghai`，和跑 Covey 的机器一样；测试里写死的日期、时刻按 UTC+8 写。新测试仍别依赖机器时区：代码按固定 +08:00 算的（如早晚汇总的时刻）就用同一个时区算期望值，按本机时间算的就在测试里固定 `TZ`。
 - 测试里的时间串按线上写法 `+08:00` 带冒号；`%z` 写出的 `+0800` 在 3.10 的 `fromisoformat` 上读不出。
-- CI 不装公司扩展，整模块 `require_hook(...)` 的测试（要扩展提供钩子，如代答）在那里收不到用例；`test_map.py` 比对用例清单时不算这些模块，开着扩展 `build` 出的地图在 CI 上也不算过期。
+- CI 不装公司扩展，整模块 `require_hook(...)` 的测试（要扩展提供钩子）在那里收不到用例；`test_map.py` 比对用例清单时不算这些模块，开着扩展 `build` 出的地图在 CI 上也不算过期。
 - CI 除了 pyflakes 什么包都不装（核心不依赖第三方包）。测试和核心代码在模块加载时只导入标准库和本仓库的模块；可选的包（Pillow、lark-oapi、Playwright）放进 `try … except ImportError` 或用到它的函数里，要它的用例用 `unittest.skipUnless` 跳过，这样没装它的机器上用例数不变。`test_structure` 的 `StandardLibraryTest` 查这一条。本机想看 CI 收到的用例，用 `COVEY_EXTENSIONS='' python3 -S`（不加载第三方包）跑。
 - 某个测试模块在这台机器上导入不了时，`run` 先指出它和导入错误，再照常跑（它算一个错误），不说地图过期；`build` 拒绝写地图。
 - 全量有失败时，`scripts/ci_retry_modules.py` 从台账（`/var/lib/covey-ci/`，`test_map.py` 不在 `$HOME` 和临时目录下记台账，GitHub 的 `runner.temp` 在 `$HOME` 下）最后一行取失败的模块（最多 4 个，台账要列全每个失败），再跑一次，第二次还失败才算 CI 失败；第一次的失败留在日志里，并有一条 warning。
