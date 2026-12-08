@@ -219,6 +219,38 @@
   border: 1px solid var(--line, #e5e7eb);
 }
 
+/* 预览区外面再包一层，只为给“正在更新”角标定位：角标不占位置、不跟着滚，旧图在它下面原样留着 */
+.shm-preview-box {
+  position: relative;
+}
+
+/* 叠在屏幕上那张后面加载的下一张：不占位置、看不见，加载解码好才换上 */
+.shm-img-next {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.shm-preview-wait {
+  padding: 48px 0;
+}
+
+.shm-preview-busy {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  padding: 2px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--t2);
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
+}
+
 .shm-stage {
   position: relative;
   display: inline-block;

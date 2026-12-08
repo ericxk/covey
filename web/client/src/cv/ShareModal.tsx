@@ -40,6 +40,7 @@ import {
   validateWebSharePrepared,
   type ShareRound,
 } from './shareFormat';
+import { LongImagePreview, idsKey, idsOf, longImageKey } from './sharePreview';
 import { useBackgroundInert } from './bgInert';
 import { portalRoot } from './useFloatingPop';
 import './share.css';
@@ -67,6 +68,14 @@ export interface ShareModalProps {
 }
 
 type ShareTab = 'image' | 'doc' | 'web';
+
+/** 预览区里的一张长图：blob 地址和画它时的区块坐标（点按涂红按它算） */
+interface PreviewPic {
+  url: string;
+  width: number;
+  height: number;
+  blocks: LongImageBlockRect[];
+}
 
 function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -134,8 +143,6 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   }, [allRounds, selectedKeys, initialRoundKey]);
 
   const selectedSig = useMemo(() => roundSelectionSignature(selectedRounds), [selectedRounds]);
-  const selectedRoundsRef = useRef<ShareRound[]>(selectedRounds);
-  selectedRoundsRef.current = selectedRounds;
 
   const [title, setTitle] = useState<string>(() => defaultShareTitle(topicTitle, selectedRounds));
   const [debouncedTitle, setDebouncedTitle] = useState<string>(title);
@@ -159,8 +166,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   );
   const [imgWidth, setImgWidth] = useState<number>(740);
   const [imgBlob, setImgBlob] = useState<Blob | null>(null);
-  const [imgPreviewUrl, setImgPreviewUrl] = useState<string>('');
-  const [imgLayout, setImgLayout] = useState<{ width: number; height: number; blocks: LongImageBlockRect[] } | null>(null);
+  // 屏幕上的那张和画好了、还在后面加载的下一张：下一张加载解码好才换上，换图前后预览区一直有一张完整的图
+  const [shownPic, setShownPic] = useState<PreviewPic | null>(null);
+  const [nextPic, setNextPic] = useState<PreviewPic | null>(null);
   const [imgBusy, setImgBusy] = useState<boolean>(false);
   const [autoRedact, setAutoRedact] = useState<boolean>(true);
   const [redactedBlocks, setRedactedBlocks] = useState<Set<string>>(() => new Set());
@@ -169,9 +177,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [pickingRedactBlocks, setPickingRedactBlocks] = useState<boolean>(false);
 
   const imageCacheRef = useRef<Map<string, string>>(new Map());
-  const renderSeqRef = useRef<number>(0);
   const mountedRef = useRef<boolean>(true);
-  const previewUrlRef = useRef<string>('');
+  const [preview] = useState<LongImagePreview>(() => new LongImagePreview());
 
   const [docBusy, setDocBusy] = useState<boolean>(false);
   const [docResult, setDocResult] = useState<{ url: string; title: string } | null>(null);
@@ -187,21 +194,20 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      renderSeqRef.current += 1;
-      if (previewUrlRef.current) {
-        URL.revokeObjectURL(previewUrlRef.current);
-        previewUrlRef.current = '';
-      }
+      preview.close();
     };
-  }, []);
+  }, [preview]);
 
+  // 父组件每次轮询都传一个新的 onClose：走 ref，Esc 监听只挂一次
+  const onCloseRef = useRef<() => void>(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') onCloseRef.current();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
+  }, []);
 
   // 按选中轮次预计算正文与 turns 体积，打字改标题仅按防抖标题做 O(1) 增量校验，绝不每敲一字整份重算
   const roundsBody = useMemo(() => roundsToBodyMarkdown(selectedRounds), [selectedRounds]);
@@ -209,13 +215,9 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const shareTurns = useMemo(() => roundsToShareTurns(selectedRounds), [selectedRounds]);
   const shareBlocks = useMemo(() => extractShareBlocks(shareTurns), [shareTurns]);
   const validBlockIds = useMemo(() => new Set(shareBlocks.map((b) => b.id)), [shareBlocks]);
-  const activeRedactedBlocks = useMemo(() => {
-    const next = new Set<string>();
-    redactedBlocks.forEach((id) => {
-      if (validBlockIds.has(id)) next.add(id);
-    });
-    return next;
-  }, [redactedBlocks, validBlockIds]);
+  // 背景轮询每次都给新的 allRounds，上面几个都会换新对象；涂红和还原先折成字符串，内容没变时集合对象也不换
+  const redactedKey = useMemo(() => idsKey(redactedBlocks, validBlockIds), [redactedBlocks, validBlockIds]);
+  const activeRedactedBlocks = useMemo(() => idsOf(redactedKey), [redactedKey]);
   const redactedTurnsRes = useMemo(
     () => applyShareRedaction(
       { title: '', subtitle, turns: shareTurns, theme },
@@ -234,15 +236,11 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     () => [...titleRedactRes.hits, ...redactedTurnsRes.hits],
     [titleRedactRes.hits, redactedTurnsRes.hits],
   );
-  const activeRestoredHits = useMemo(() => {
-    if (!restoredHits.size) return restoredHits;
-    const valid = new Set(sensitiveHits.map((h) => h.id));
-    const next = new Set<string>();
-    restoredHits.forEach((id) => {
-      if (valid.has(id)) next.add(id);
-    });
-    return next;
-  }, [restoredHits, sensitiveHits]);
+  const restoredKey = useMemo(
+    () => idsKey(restoredHits, new Set(sensitiveHits.map((h) => h.id))),
+    [restoredHits, sensitiveHits],
+  );
+  const activeRestoredHits = useMemo(() => idsOf(restoredKey), [restoredKey]);
   const autoHitCount = sensitiveHits.length;
   const restoredHitCount = activeRestoredHits.size;
   const activeAutoHitCount = autoRedact ? Math.max(0, autoHitCount - restoredHitCount) : 0;
@@ -274,43 +272,60 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   useEffect(() => {
     setWebPayloadError('');
-  }, [selectedSig, debouncedTitle, theme, expiresDays, autoRedact, activeRedactedBlocks, activeRestoredHits]);
+  }, [selectedSig, debouncedTitle, theme, expiresDays, autoRedact, redactedKey, restoredKey]);
 
-  // 自动渲染长图预览：按防抖后标题、稳定轮次指纹与递增序号防竞态，复用已拉取的内嵌图片
-  const rebuildImage = useCallback(async (): Promise<void> => {
-    const seq = ++renderSeqRef.current;
-    setImgBusy(true);
-    try {
-      const rounds = selectedRoundsRef.current;
-      const dataUrls = await fetchEmbeddedImages(rounds, imageCacheRef.current);
-      if (seq !== renderSeqRef.current || !mountedRef.current) return;
-      const turns = roundsToShareTurns(rounds, dataUrls);
-      const rendered = await renderLongImageWithLayout(
-        { title: debouncedTitle, subtitle, turns, theme },
-        { width: imgWidth, theme, redact: { auto: autoRedact, redactedBlocks: activeRedactedBlocks, restoredHitIds: activeRestoredHits } },
-      );
-      if (seq !== renderSeqRef.current || !mountedRef.current) return;
-      const nextUrl = URL.createObjectURL(rendered.blob);
-      const prevUrl = previewUrlRef.current;
-      previewUrlRef.current = nextUrl;
-      if (prevUrl) URL.revokeObjectURL(prevUrl);
-      setImgBlob(rendered.blob);
-      setImgPreviewUrl(nextUrl);
-      setImgLayout({ width: rendered.width, height: rendered.height, blocks: rendered.blocks });
-    } catch (e: unknown) {
-      if (seq === renderSeqRef.current && mountedRef.current) {
-        toast.error(e instanceof Error ? e.message : '长图生成失败');
-      }
-    } finally {
-      if (seq === renderSeqRef.current && mountedRef.current) {
-        setImgBusy(false);
-      }
-    }
-  }, [selectedSig, debouncedTitle, subtitle, theme, imgWidth, autoRedact, activeRedactedBlocks, activeRestoredHits]);
-
+  // 长图只按内容指纹重画（sharePreview.ts）：指纹里已经有下面用到的轮次、标题、主题、版宽和脱敏设置，
+  // 所以依赖只写它；背景轮询换了对象、内容没变时指纹不变，长图一次都不重画。按序号丢弃晚到的旧结果，复用已拉取的内嵌图片
+  const imageKey: string = longImageKey({
+    rounds: selectedSig,
+    title: debouncedTitle,
+    subtitle,
+    theme,
+    width: imgWidth,
+    autoRedact,
+    redacted: redactedKey,
+    restored: restoredKey,
+  });
   useEffect(() => {
-    if (tab === 'image') void rebuildImage();
-  }, [tab, rebuildImage]);
+    if (tab !== 'image') return;
+    const seq: number = preview.ask(imageKey);
+    if (!seq) return;
+    const rounds: ShareRound[] = selectedRounds;
+    const redact = { auto: autoRedact, redactedBlocks: activeRedactedBlocks, restoredHitIds: activeRestoredHits };
+    setImgBusy(true);
+    void (async (): Promise<void> => {
+      try {
+        const dataUrls = await fetchEmbeddedImages(rounds, imageCacheRef.current);
+        if (!preview.latest(seq)) return;
+        const rendered = await renderLongImageWithLayout(
+          { title: debouncedTitle, subtitle, turns: roundsToShareTurns(rounds, dataUrls), theme },
+          { width: imgWidth, theme, redact },
+        );
+        if (!preview.latest(seq)) return;
+        const nextUrl: string = URL.createObjectURL(rendered.blob);
+        preview.stage(nextUrl);
+        setImgBlob(rendered.blob);
+        setNextPic({ url: nextUrl, width: rendered.width, height: rendered.height, blocks: rendered.blocks });
+      } catch (e: unknown) {
+        preview.failed(seq);
+        if (preview.latest(seq)) toast.error(e instanceof Error ? e.message : '长图生成失败');
+      } finally {
+        if (preview.latest(seq)) setImgBusy(false);
+      }
+    })();
+  }, [tab, imageKey, preview]);
+
+  // 下一张加载、解码好了才换上；换上以后（下面的 effect，页面已经不再显示旧图）才放掉之前几张的地址
+  const promote = (pic: PreviewPic): void => {
+    setShownPic(pic);
+    setNextPic((cur) => (cur === pic ? null : cur));
+  };
+  useEffect(() => {
+    if (shownPic) preview.showing(shownPic.url);
+  }, [shownPic, preview]);
+  // 预览区的图：第一张是屏幕上看得到的，第二张是叠在它后面、还看不见的下一张
+  const pics: PreviewPic[] = [shownPic, nextPic].filter((pic): pic is PreviewPic => pic !== null);
+  const visiblePic: PreviewPic | null = pics[0] ?? null;
 
   const loadShareHistory = useCallback(async (): Promise<void> => {
     try {
@@ -471,12 +486,12 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   };
 
   const onPreviewStageClick = (e: React.MouseEvent<HTMLDivElement>): void => {
-    if (!imgLayout || (e.target as HTMLElement).closest('button')) return;
+    if (!visiblePic || (e.target as HTMLElement).closest('button')) return;
     const rect = e.currentTarget.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
-    const lx = ((e.clientX - rect.left) / rect.width) * imgLayout.width;
-    const ly = ((e.clientY - rect.top) / rect.height) * imgLayout.height;
-    const hit = hitLongImageBlock(imgLayout.blocks, lx, ly);
+    const lx = ((e.clientX - rect.left) / rect.width) * visiblePic.width;
+    const ly = ((e.clientY - rect.top) / rect.height) * visiblePic.height;
+    const hit = hitLongImageBlock(visiblePic.blocks, lx, ly);
     if (hit) onToggleBlockRedact(hit.id);
   };
 
@@ -665,33 +680,51 @@ export const ShareModal: React.FC<ShareModalProps> = ({
             <button type="button" className={`shm-opt${imgWidth === 420 ? ' on' : ''}`} onClick={() => setImgWidth(420)}>手机竖图</button>
             <span className="shm-note shm-redact-tip">点按预览区块可手动涂红或复原</span>
           </div>
-          <div className="shm-preview">
-            {imgBusy ? (
-              <p className="shm-note">正在渲染高清长图…</p>
-            ) : imgPreviewUrl ? (
-              <div className="shm-stage" onClick={onPreviewStageClick} data-testid="share-image-stage">
-                <img src={imgPreviewUrl} alt="对话长图预览" />
-                {imgLayout ? imgLayout.blocks.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    className={`shm-hit${b.redacted ? ' on' : ''}`}
-                    data-testid="share-redact-hit"
-                    data-block-id={b.id}
-                    aria-pressed={b.redacted}
-                    aria-label={b.redacted ? `取消涂红${b.label}` : `涂红${b.label}`}
-                    title={b.redacted ? `点按取消涂红（${b.label}）` : `点按手动涂红（${b.label}）`}
-                    style={{
-                      left: `${(b.x / imgLayout.width) * 100}%`,
-                      top: `${(b.y / imgLayout.height) * 100}%`,
-                      width: `${(b.w / imgLayout.width) * 100}%`,
-                      height: `${(b.h / imgLayout.height) * 100}%`,
-                    }}
-                    onClick={() => onToggleBlockRedact(b.id)}
-                  />
-                )) : null}
-              </div>
-            ) : null}
+          {/* 重画时旧图一直留着，只在角上标一句“正在更新”：预览区不换成占位文字，高度和滚动位置都不动 */}
+          <div className="shm-preview-box">
+            <div className="shm-preview" aria-busy={imgBusy}>
+              {visiblePic ? (
+                <div className="shm-stage" onClick={onPreviewStageClick} data-testid="share-image-stage">
+                  {/* 按地址做 key：换上新图时它那个 img 原样留下、不重新加载，旧的直接撤掉 */}
+                  {pics.map((pic, i) => (
+                    <img
+                      key={pic.url}
+                      src={pic.url}
+                      alt={i === 0 ? '对话长图预览' : ''}
+                      aria-hidden={i > 0 ? true : undefined}
+                      className={i > 0 ? 'shm-img-next' : undefined}
+                      onLoad={pic === nextPic ? (e) => {
+                        // 解码失败也换上，让破图露出来，不卡在旧图上
+                        void e.currentTarget.decode().catch(() => undefined).then(() => promote(pic));
+                      } : undefined}
+                      onError={pic === nextPic ? () => promote(pic) : undefined}
+                    />
+                  ))}
+                  {visiblePic.blocks.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className={`shm-hit${b.redacted ? ' on' : ''}`}
+                      data-testid="share-redact-hit"
+                      data-block-id={b.id}
+                      aria-pressed={b.redacted}
+                      aria-label={b.redacted ? `取消涂红${b.label}` : `涂红${b.label}`}
+                      title={b.redacted ? `点按取消涂红（${b.label}）` : `点按手动涂红（${b.label}）`}
+                      style={{
+                        left: `${(b.x / visiblePic.width) * 100}%`,
+                        top: `${(b.y / visiblePic.height) * 100}%`,
+                        width: `${(b.w / visiblePic.width) * 100}%`,
+                        height: `${(b.h / visiblePic.height) * 100}%`,
+                      }}
+                      onClick={() => onToggleBlockRedact(b.id)}
+                    />
+                  ))}
+                </div>
+              ) : imgBusy ? (
+                <p className="shm-note shm-preview-wait">正在渲染高清长图…</p>
+              ) : null}
+            </div>
+            {imgBusy && visiblePic ? <span className="shm-preview-busy" role="status">正在更新长图…</span> : null}
           </div>
         </>
       ) : null}

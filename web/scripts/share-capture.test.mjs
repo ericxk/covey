@@ -461,7 +461,8 @@ test('弹层、标注、会话胶囊与宽表格共享防线：统一进 .cv 与
   const share = readCv('ShareModal.tsx');
   assert.match(share, /TITLE_DEBOUNCE_MS/u);
   assert.match(share, /onCompositionStart/u);
-  assert.match(share, /renderSeqRef/u);
+  // 长图的竞态保护在 sharePreview.ts 的 LongImagePreview：晚到的旧结果按序号丢掉（行为见 share-preview.test.mjs）
+  assert.match(share, /preview\.latest\(seq\)/u);
   assert.match(share, /useBackgroundInert\(desktop\)/u);
   assert.match(share, /portalRoot\(\)/u);
 
