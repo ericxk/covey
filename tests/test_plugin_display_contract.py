@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib
 import io
 import json
 import sys
@@ -30,6 +31,7 @@ def _write_pkg(ext_root: Path, pkg_name: str, manifest_src: str, *, setup_hook_r
         hook_path = pkg_dir / setup_hook_rel
         hook_path.parent.mkdir(parents=True, exist_ok=True)
         hook_path.write_text("#!/usr/bin/env bash\n", encoding="utf-8")
+    importlib.invalidate_caches()
     return pkg_dir
 
 
