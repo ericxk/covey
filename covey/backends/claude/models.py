@@ -11,13 +11,15 @@ from pathlib import Path
 
 from covey.backends.claude.argv import stream_argv
 from covey.backends.claude.process import ClaudeProcess
-from covey.core import extensions
+from covey.backends.gateway import connection
+from covey.core import extensions, gateways
 from covey.core.defaults import ULTRACODE, ULTRACODE_RUNS_AS
 from covey.core.state import read_json, write_json
 
 _LOCK = threading.RLock()
 _CACHE = {}
 EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max", ULTRACODE})
+STANDARD_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 
 def levels_with_ultracode(efforts):
@@ -177,6 +179,36 @@ def extension_models():
                         "dropped: its slug must start with a prefix its PROVIDERS declare for claude")
             elif slug not in rows:
                 rows[slug] = row
+    return rows
+
+
+def gateway_models(ctx, refresh: bool = False) -> dict:
+    """Unified model gateways (core/gateways.py) matching ``claude``, formatted as Claude catalog rows."""
+    state_dir = getattr(ctx, "state_dir", None)
+    if not state_dir:
+        return {}
+    rows = {}
+    for gateway in gateways.for_harness("claude"):
+        if not gateway.prefix:
+            continue
+        try:
+            fetched = connection.catalog_for_harness(gateway, state_dir, "claude", refresh=refresh)
+        except ValueError:
+            continue
+        _proto, bridged = gateway.wire_for("claude")
+        for model, row in fetched.items():
+            slug = gateway.prefix + model
+            if slug in rows:
+                continue
+            raw_levels = [
+                item["effort"] for item in row.get("supported_reasoning_levels") or []
+                if isinstance(item, dict) and item.get("effort") in EFFORTS
+            ]
+            levels = raw_levels or (list(STANDARD_EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
+            display = str(row.get("display_name") or model) + f" ({gateway.display})"
+            desc = str(row.get("description") or gateway.display)
+            default = str(row.get("default_reasoning_level") or "")
+            rows[slug] = catalog_row(slug, display, desc, levels, default if default in levels else "")
     return rows
 
 

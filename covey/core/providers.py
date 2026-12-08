@@ -75,7 +75,9 @@ def merged(core: tuple, core_retired: dict, found) -> tuple[tuple, dict]:
 PROVIDERS, RETIRED_PREFIXES = merged(CORE_PROVIDERS, CORE_RETIRED_PREFIXES, manifests())
 
 
-def gateway_providers():
+def gateway_providers(existing=()):
+    """Synthesize a Provider for each ``(gateway, harness)`` pair across codex/claude/agy/dsh, skipping duplicates."""
+    seen = {(p.harness, p.prefix) for p in existing if p.prefix}
     found = []
     for gateway in gateways.all_gateways():
         access = gateway.access or f"{gateway.display} 个人密钥"
@@ -84,6 +86,9 @@ def gateway_providers():
                 if gateway is gateways.dsh_gateway():
                     found.append(Provider(gateway.name, "dsh", "", "", access, menu=gateway.display))
             else:
+                if (harness, gateway.prefix) in seen:
+                    continue
+                seen.add((harness, gateway.prefix))
                 found.append(Provider(gateway.name, harness, gateway.display, gateway.prefix, access))
     return found
 
@@ -113,7 +118,7 @@ def harness_own_providers(harnesses=None, existing=()):
 
 def providers():
     """PROVIDERS, synthesized own providers for Harness extensions, the model gateways' providers and the ACP agents'."""
-    return (*PROVIDERS, *harness_own_providers(existing=PROVIDERS), *gateway_providers(), *acp_providers())
+    return (*PROVIDERS, *harness_own_providers(existing=PROVIDERS), *gateway_providers(existing=PROVIDERS), *acp_providers())
 
 
 def retired_provider(model):

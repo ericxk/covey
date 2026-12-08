@@ -108,7 +108,8 @@ ACME_TEST_GATEWAY = {
     "display": "Acme", "prefix": "acme/", "base_url": "https://gateway.example.com",
     "base_url_env": "ACME_BASE_URL", "key_env": "ACME_API_KEY", "key_file_env": "ACME_API_KEY_FILE",
     "key_file": "harness-bridge/acme-api-key", "headers": {"x-source": "bridge-tests"},
-    "header_envs": {"x-source": "ACME_SOURCE"}, "quota_pattern": r"quota exceeded|daily limits? exceeded",
+    "header_envs": {"x-source": "ACME_SOURCE"}, "harnesses": ["codex", "dsh"],
+    "quota_pattern": r"quota exceeded|daily limits? exceeded",
     "busy_hint": "一直如此时到 Acme 个人仪表盘看一下当日额度", "access": "Acme 个人密钥"}
 
 

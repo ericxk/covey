@@ -539,7 +539,7 @@
 | `core/file_lock.py` | Explicit host-local lock files |
 | `core/first_import.py` | 首次导入, its first part (no model, nothing sent to Feishu) |
 | `core/gates.py` | What a topic may do on its Harness |
-| `core/gateways.py` | 模型网关的配置：一个网关是“OpenAI Responses / Anthropic Messages 兼容”的上游，由数据描述，可以有多个。 |
+| `core/gateways.py` | 模型网关的配置：一个网关是按协议面描述的 HTTP 模型上游（OpenAI Responses / Anthropic Messages / Gemini GenAI），可以有多个。 |
 | `core/git_guard.py` | 仓库出口检查's commit guard |
 | `core/glossary_words.py` | The retired words of docs/glossary.md (名词 · 不再用) as one pattern, read from the glossary itself |
 | `core/groups.py` | The group records: one per group, `<state>/groups/<sha256(chat_id)>.json`, with `chat_id`, `active` … |
@@ -855,9 +855,10 @@
 
 | 文件 | 管什么 |
 | --- | --- |
-| `backends/gateway/catalog.py` | A gateway's Responses models on the launch card, and the relay's waits on the task card |
-| `backends/gateway/connection.py` | 模型网关的连接：个人密钥、模型目录、请求头（网关由 core/gateways.py 的配置描述，可以有多个）。 |
-| `backends/gateway/relay.py` | A local relay in front of a model gateway for one Codex task, so its 429s are ridden out |
+| `backends/gateway/bridges.py` | Streaming protocol bridges between Gemini v1beta / Anthropic Messages and OpenAI Responses, plus a … |
+| `backends/gateway/catalog.py` | A gateway's models on the launch card, and unified per-turn local relays / protocol bridges for all four … |
+| `backends/gateway/connection.py` | 模型网关的连接：个人密钥、模型目录、请求头与可选适配器挂接（网关由 core/gateways.py 的配置描述，可以有多个）。 |
+| `backends/gateway/relay.py` | A local relay and reusable upstream retry transport in front of a model gateway, so its 429s are ridden out … |
 
 ### bin
 

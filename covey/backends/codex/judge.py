@@ -34,7 +34,7 @@ from covey.backends.codex import gateway as gateway_models
 from covey.backends.codex.consult import FLAGS as CONSULT_FLAGS, LEFT_OUT, ConsultHome, real_home, tomllib
 from covey.backends.codex.turn import SPENT, codex_failure_code, said_words
 from covey.backends.gateway import connection
-from covey.backends.gateway.catalog import ULTRA, ULTRA_WIRE
+from covey.backends.gateway.catalog import PLACEHOLDER_KEY, ULTRA, ULTRA_WIRE, gateway_relay, with_loopback_no_proxy
 from covey.backends.gateway.relay import BusyRelay
 from covey.core import gateways, one_shot, quota_hold
 from covey.core.failure import said_of
@@ -139,8 +139,9 @@ def answer_of(rows) -> str:
 
 def relay(gateway, state_dir):
     """The local relay of a gateway question: a turn's (backends/gateway/catalog.py turn_relay) with no card to tell."""
-    return BusyRelay(gateway.url(), log=connection.relay_log(gateway, state_dir), name=gateway.name,
-                     display=gateway.display, hold=quota_hold.Hold(state_dir, gateway) if gateway.quota_pattern else None)
+    return BusyRelay(gateway.url_for(connection.RESPONSES), log=connection.relay_log(gateway, state_dir), name=gateway.name,
+                     display=gateway.display, hold=quota_hold.Hold(state_dir, gateway) if gateway.quota_pattern else None,
+                     direct=connection.is_loopback(gateway.url_for(connection.RESPONSES)))
 
 
 def on_gateway(gateway, model, env, base_url, command) -> tuple:
@@ -148,12 +149,14 @@ def on_gateway(gateway, model, env, base_url, command) -> tuple:
     provider on the command line (backends/codex/gateway.py provider_config), the gateway's key in the environment
     (AskFailed authentication_error without one), the loopback hop kept from any proxy."""
     config = gateway_models.provider_config(gateway, model[len(gateway.prefix):], base_url)
-    try:
-        env = connection.child_env(gateway, env)
-    except ValueError as exc:
-        raise AskFailed("authentication_error", said_of(str(exc))) from None
-    for name in ("NO_PROXY", "no_proxy"):
-        env[name] = ",".join(filter(None, [env.get(name, ""), "127.0.0.1"]))
+    if gateway.auth_mode == "relay_lazy":
+        env = {**env, config["model_providers." + gateway.name + ".env_key"]: PLACEHOLDER_KEY}
+    else:
+        try:
+            env = connection.child_env(gateway, env)
+        except ValueError as exc:
+            raise AskFailed("authentication_error", said_of(str(exc))) from None
+    env = with_loopback_no_proxy(env)
     for key, value in config.items():
         command = [*command, "-c", key + "=" + json.dumps(value)]
     return command, env
@@ -175,9 +178,10 @@ def ask_once(ctx, system: str, data: str, *, limit: float, cwd=None, follow: str
             if gateway is None:
                 yield argv(ctx, system, model, level, ctx.backend_cmd), data, home_env
                 return
-            with relay(gateway, ctx.state_dir) as busy:
+            bare = model[len(gateway.prefix):]
+            with gateway_relay(None, gateway, ctx.state_dir, "codex", model=bare, effort=level, env=home_env) as (busy, _specs):
                 command, run_env = on_gateway(gateway, model, home_env, busy.base_url, ctx.backend_cmd)
-                yield argv(ctx, system, model[len(gateway.prefix):], level, command), data, run_env
+                yield argv(ctx, system, bare, level, command), data, run_env
 
     return one_shot.ask(ctx, "codex-judge", cwd=cwd, limit=limit, start=started, done=finished, answer=answer_of)
 

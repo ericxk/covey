@@ -27,7 +27,7 @@ from covey.backends.codex import device_home
 from covey.core import device_access, device_native, devices, topic_repos, topic_wake
 from covey.core.topics import update_repos
 from covey.core.harness import CONSULT, EXTERNAL, LEAD, READ, TOOL_LIMIT
-from covey.backends.gateway.catalog import turn_relay
+from covey.backends.gateway.catalog import gateway_relay
 from covey.core import gateways
 
 STATE_DIR_NAME = "codex-lark-bridge"
@@ -219,8 +219,9 @@ class CodexBackend(BackendRuntime):
         gateway = gateways.for_model("codex", ctx.model)
         if gateway is not None:
             gateway_models.check(ctx, gateway, self.account_models(ctx))
+            bare = ctx.model[len(gateway.prefix):]
             # Lives exactly as long as this turn; its waits show on the card like Codex's own retries.
-            with turn_relay(request, gateway, ctx.state_dir) as relay:
+            with gateway_relay(request, gateway, ctx.state_dir, "codex", model=bare, effort=ctx.effort, env=env) as (relay, _specs):
                 ctx, env = gateway_models.bind(ctx, gateway, env, relay.base_url)
                 return run_appserver(dataclasses.replace(request, context=ctx), env)
         return run_appserver(request, env)
@@ -240,7 +241,9 @@ class CodexBackend(BackendRuntime):
                 if gateway is None:
                     return summarize(ctx, session_id, prompt, env, cancel=cancel)
                 gateway_models.check(ctx, gateway, self.account_models(ctx))
-                with turn_relay(RunRequest(ctx, prompt), gateway, ctx.state_dir) as relay:
+                bare = ctx.model[len(gateway.prefix):]
+                with gateway_relay(RunRequest(ctx, prompt), gateway, ctx.state_dir, "codex",
+                                   model=bare, effort=ctx.effort, env=env) as (relay, _specs):
                     ctx, env = gateway_models.bind(ctx, gateway, env, relay.base_url)
                     return summarize(ctx, session_id, prompt, env, cancel=cancel)
         except ValueError as exc:  # A gateway model's catalog or budget, in the owner's words: their first sentence.

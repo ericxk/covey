@@ -1,0 +1,624 @@
+"""Unified model gateway protocol bridges, BusyTransport/quota_hold integration, four-Harness wiring, and Claude availability."""
+from __future__ import annotations
+
+import base64
+import json
+import os
+import sys
+import tempfile
+import types
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import support
+
+support.ensure_acme_gateway()
+
+from covey.app import availability, launch_models
+from covey.backends.agy import bridge as agy_bridge
+from covey.backends.claude import argv as claude_argv, bridge as claude_bridge, upstream as claude_upstream
+from covey.backends.codex import gateway as codex_gateway
+from covey.backends.dsh import bridge as dsh_bridge
+from covey.backends.gateway import connection
+from covey.backends.gateway.bridges import (
+    AnthropicResponsesBridge,
+    GeminiResponsesBridge,
+    ModelSpec,
+    PassthroughRelay,
+    ResponsesUpstream,
+    _PassthroughRelay,
+    decode_thought_signature,
+    encode_thought_signature,
+)
+from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay
+from covey.backends.gateway.relay import BusyTransport, read_http_body
+from covey.core import gateways, quota_hold
+from covey.core.harness import BridgeContext, RunRequest
+from covey.core.http_upstream import opener as build_opener
+from covey.core.serving import LoopbackServer
+
+
+def _http_call(url: str, method: str = "GET", payload: dict | None = None, headers: dict | None = None):
+    body = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req_headers = {"Content-Type": "application/json", **(headers or {})}
+    req = urllib.request.Request(url, data=body, headers=req_headers, method=method)
+    http = build_opener(direct=True)
+    try:
+        with http.open(req, timeout=10) as resp:
+            return int(resp.status), resp.read(), dict(resp.headers.items())
+    except urllib.error.HTTPError as exc:
+        return int(exc.code), exc.read(), dict(exc.headers.items())
+
+
+def _sse_bytes(events: list[dict]) -> bytes:
+    chunks = []
+    for ev in events:
+        chunks.append(f"data: {json.dumps(ev, ensure_ascii=False)}\n\n".encode("utf-8"))
+    chunks.append(b"data: [DONE]\n\n")
+    return b"".join(chunks)
+
+
+def _send_bytes(handler, status: int, content_type: str, data: bytes, extra_headers: dict | None = None) -> None:
+    handler.send_response(status)
+    handler.send_header("Content-Type", content_type)
+    handler.send_header("Content-Length", str(len(data)))
+    for k, v in (extra_headers or {}).items():
+        handler.send_header(k, v)
+    handler.send_header("Connection", "close")
+    handler.end_headers()
+    handler.wfile.write(data)
+    handler.close_connection = True
+
+
+def _sample_responses_sse(text: str = "Hello world", thinking: str = "step 1", enc: str = "enc-sig-1",
+                          tool_call: tuple[str, str, dict] | None = None) -> bytes:
+    reasoning_item = {
+        "type": "reasoning", "id": "rs_1", "encrypted_content": enc,
+        "summary": [{"type": "summary_text", "text": thinking}],
+    }
+    message_item = {
+        "type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+        "content": [{"type": "output_text", "text": text}],
+    }
+    output_items: list[dict] = [reasoning_item, message_item]
+    events: list[dict] = [
+        {"type": "response.created", "response": {"id": "resp_1", "status": "in_progress"}},
+        {"type": "response.output_item.added", "item": {"type": "reasoning", "id": "rs_1", "summary": []}},
+        {"type": "response.reasoning_summary_text.delta", "delta": thinking},
+        {"type": "response.output_item.done", "item": reasoning_item},
+        {"type": "response.output_text.delta", "delta": text},
+    ]
+    if tool_call:
+        call_id, name, args = tool_call
+        fc_item = {"type": "function_call", "call_id": call_id, "name": name, "arguments": json.dumps(args)}
+        output_items.append(fc_item)
+        events.append({"type": "response.output_item.done", "item": fc_item})
+    events.append({
+        "type": "response.completed",
+        "response": {
+            "id": "resp_1", "status": "completed", "output": output_items,
+            "usage": {"input_tokens": 20, "output_tokens": 12, "input_tokens_details": {"cached_tokens": 5}},
+        },
+    })
+    return _sse_bytes(events)
+
+
+def _ctx(root: Path, **overrides) -> BridgeContext:
+    state = root / "state"
+    state.mkdir(parents=True, exist_ok=True)
+    fields = dict(
+        profile="unit", workspace_name="ws", default_workdir=root, workdir=root, state_dir=state,
+        history_path=state / "history.jsonl", session_path=state / "session", sessions_dir=state / "sessions",
+        model="", effort="high", timeout=0, backend_cmd=["claude"], skip_permissions=True, options={},
+    )
+    fields.update(overrides)
+    return BridgeContext(**fields)
+
+
+class ResponsesBridgeCoreTests(unittest.TestCase):
+    def test_anthropic_bridge_streaming_non_streaming_tools_thinking_and_encrypted_retry(self):
+        seen: list[tuple[dict, dict]] = []
+        tokens = iter(["tok-1", "tok-2", "tok-3"])
+
+        def fake_upstream(handler, body):
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            seen.append((dict(handler.headers.items()), payload))
+            # Reject first request if encrypted reasoning is present, verifying single retry strips reasoning items.
+            if len(seen) == 1 and any(isinstance(it, dict) and it.get("type") == "reasoning" for it in payload.get("input") or []):
+                _send_bytes(handler, 400, "application/json",
+                            json.dumps({"error": {"message": "invalid_encrypted_content"}}).encode("utf-8"))
+                return
+            sse = _sample_responses_sse(text="Answer!", thinking="plan", enc="enc-abc",
+                                        tool_call=("call_7", "read_file", {"path": "a.py"}))
+            _send_bytes(handler, 200, "text/event-stream", sse)
+
+        specs = [ModelSpec(id="gpt-test", display_name="GPT Test", upstream_id="upstream/gpt-test-raw")]
+        with LoopbackServer(fake_upstream, "fake-responses", read_body=read_http_body, verbs=("POST",)) as up:
+            upstream = ResponsesUpstream(
+                up.base_url, token_loader=lambda: next(tokens, "tok-last"),
+                headers={"X-Custom": "yes"}, responses_path="/responses",
+            )
+            bridge = AnthropicResponsesBridge(upstream, specs, default_model="gpt-test", default_effort="high")
+            with LoopbackServer(bridge.handle, "anth-bridge", read_body=read_http_body, verbs=("GET", "POST")) as srv:
+                status, raw, _ = _http_call(srv.base_url + "/v1/models")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw)["data"][0]["id"], "gpt-test")
+
+                status, raw, _ = _http_call(srv.base_url + "/v1/messages/count_tokens", "POST",
+                                            {"model": "gpt-test", "messages": [{"role": "user", "content": "hello world"}]})
+                self.assertEqual(status, 200)
+                self.assertGreater(json.loads(raw)["input_tokens"], 0)
+
+                # Non-streaming with prior thinking signature + tool_result + image triggers encrypted retry once.
+                prior_sig = encode_thought_signature(reasoning={"id": "rs_bad", "encrypted_content": "bad-enc", "summary": []})
+                req_payload = {
+                    "model": "gpt-test",
+                    "stream": False,
+                    "output_config": {"effort": "max"},
+                    "system": [{"type": "text", "text": "Be concise."}],
+                    "tools": [{"name": "read_file", "description": "Read", "input_schema": {"type": "object", "properties": {"path": {"type": "string"}}}}],
+                    "messages": [
+                        {"role": "assistant", "content": [
+                            {"type": "thinking", "thinking": "old thought", "signature": prior_sig},
+                            {"type": "tool_use", "id": "c1", "name": "read_file", "input": {"path": "x"}},
+                        ]},
+                        {"role": "user", "content": [
+                            {"type": "tool_result", "tool_use_id": "c1", "content": "file-data"},
+                            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": base64.b64encode(b"png").decode()}},
+                        ]},
+                    ],
+                }
+                status, raw, _ = _http_call(srv.base_url + "/v1/messages", "POST", req_payload)
+                self.assertEqual(status, 200)
+                ans = json.loads(raw)
+                self.assertEqual(ans["stop_reason"], "tool_use")
+                self.assertEqual(ans["content"][0]["type"], "thinking")
+                self.assertEqual(ans["content"][0]["thinking"], "plan")
+                dec = decode_thought_signature(ans["content"][0]["signature"])
+                self.assertEqual(dec["reasoning"]["encrypted_content"], "enc-abc")
+                self.assertEqual(ans["content"][1], {"type": "text", "text": "Answer!"})
+                self.assertEqual(ans["content"][2]["name"], "read_file")
+                self.assertEqual(len(seen), 2)
+                self.assertEqual(seen[0][1]["model"], "upstream/gpt-test-raw")
+                self.assertEqual(seen[0][1]["reasoning"]["effort"], "max")
+                self.assertEqual(seen[0][0].get("Authorization"), "Bearer tok-1")
+                self.assertEqual(seen[0][0].get("X-Custom"), "yes")
+                self.assertEqual(seen[1][0].get("Authorization"), "Bearer tok-2")
+                self.assertFalse(any(it.get("type") == "reasoning" for it in seen[1][1]["input"]))
+
+                # Streaming mode emits Anthropic SSE blocks.
+                status, raw, _ = _http_call(srv.base_url + "/v1/messages", "POST",
+                                            {"model": "gpt-test", "stream": True, "messages": [{"role": "user", "content": "hi"}]})
+                self.assertEqual(status, 200)
+                text = raw.decode("utf-8")
+                self.assertIn("event: message_start", text)
+                self.assertIn("thinking_delta", text)
+                self.assertIn("signature_delta", text)
+                self.assertIn("text_delta", text)
+                self.assertIn("input_json_delta", text)
+                self.assertIn("event: message_stop", text)
+
+    def test_gemini_bridge_streaming_non_streaming_thought_signature_and_tools(self):
+        seen: list[dict] = []
+
+        def fake_upstream(handler, body):
+            payload = json.loads((body or b"{}").decode("utf-8"))
+            seen.append(payload)
+            sse = _sample_responses_sse(text="Gemini reply", thinking="deep thought", enc="enc-gem-9",
+                                        tool_call=("fc_1", "lookup", {"q": "covey"}))
+            _send_bytes(handler, 200, "text/event-stream", sse)
+
+        specs = [ModelSpec(id="gem-pro", display_name="Gem Pro", max_tokens=1048576, upstream_id="raw/gem-pro")]
+        with LoopbackServer(fake_upstream, "fake-responses", read_body=read_http_body, verbs=("POST",)) as up:
+            upstream = ResponsesUpstream(up.base_url, token_loader=lambda: "gem-tok", responses_path="/responses")
+            bridge = GeminiResponsesBridge(upstream, specs, default_model="gem-pro", default_effort="high")
+            with LoopbackServer(bridge.handle, "gem-bridge", read_body=read_http_body, verbs=("GET", "POST")) as srv:
+                status, raw, _ = _http_call(srv.base_url + "/v1beta/models")
+                self.assertEqual(status, 200)
+                self.assertEqual(json.loads(raw)["models"][0]["inputTokenLimit"], 1048576)
+
+                status, raw, _ = _http_call(srv.base_url + "/v1beta/models/gem-pro:countTokens", "POST",
+                                            {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]})
+                self.assertEqual(status, 200)
+                self.assertGreater(json.loads(raw)["totalTokens"], 0)
+
+                sig = encode_thought_signature(reasoning={"id": "rs_prev", "encrypted_content": "enc_prev", "summary": []})
+                self.assertEqual(decode_thought_signature(sig)["reasoning"]["encrypted_content"], "enc_prev")
+                gem_req = {
+                    "systemInstruction": {"parts": [{"text": "System note"}]},
+                    "generationConfig": {"thinkingConfig": {"thinkingLevel": "LOW"}},
+                    "tools": [{"functionDeclarations": [{"name": "lookup", "description": "Search", "parameters": {"type": "OBJECT", "properties": {"q": {"type": "STRING"}}}}]}],
+                    "contents": [
+                        {"role": "model", "parts": [{"thought": True, "text": "prev", "thoughtSignature": sig}]},
+                        {"role": "user", "parts": [{"text": "find it"}]},
+                    ],
+                }
+                status, raw, _ = _http_call(srv.base_url + "/v1beta/models/gem-pro:generateContent", "POST", gem_req)
+                self.assertEqual(status, 200)
+                body = json.loads(raw)
+                parts = body["candidates"][0]["content"]["parts"]
+                self.assertTrue(parts[0]["thought"])
+                self.assertEqual(parts[1]["text"], "Gemini reply")
+                self.assertEqual(decode_thought_signature(parts[1]["thoughtSignature"])["reasoning"]["encrypted_content"], "enc-gem-9")
+                self.assertEqual(parts[2]["functionCall"]["name"], "lookup")
+                self.assertEqual(seen[0]["model"], "raw/gem-pro")
+                self.assertEqual(seen[0]["reasoning"]["effort"], "low")
+
+                # Streaming SSE endpoint
+                status, raw, _ = _http_call(srv.base_url + "/v1beta/models/gem-pro:streamGenerateContent?alt=sse", "POST",
+                                            {"contents": [{"role": "user", "parts": [{"text": "stream"}]}]})
+                self.assertEqual(status, 200)
+                self.assertIn("Gemini reply", raw.decode("utf-8"))
+
+    def test_bridge_and_passthrough_share_busy_retry_and_quota_hold(self):
+        self.assertIs(_PassthroughRelay, PassthroughRelay)
+        with tempfile.TemporaryDirectory() as td:
+            gw = gateways.parse("qgw", {
+                "display": "QGW", "prefix": "qgw/", "base_url": "http://127.0.0.1:1",
+                "key_env": "QGW_KEY", "protocols": ["openai-responses"], "quota_pattern": "daily quota exceeded",
+            }, "")
+            hold = quota_hold.Hold(Path(td), gw)
+            calls = {"n": 0}
+            seen_busy = []
+
+            def flaky_upstream(handler, body):
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    # 429 capacity retry -> BusyTransport retries automatically.
+                    _send_bytes(handler, 429, "application/json",
+                                json.dumps({"error": {"code": "too_many_requests", "message": "busy"}}).encode("utf-8"))
+                    return
+                if calls["n"] == 2:
+                    _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="recovered!"))
+                    return
+                # 3rd call hits 403 daily quota with reset timestamp -> triggers quota_hold!
+                _send_bytes(handler, 403, "application/json",
+                            json.dumps({"error": {"message": "daily quota exceeded. Resets at 2099-01-01T00:00:00Z"}}).encode("utf-8"))
+
+            with LoopbackServer(flaky_upstream, "flaky-resp", read_body=read_http_body, verbs=("POST",)) as up:
+                transport = BusyTransport(window=10, show_after=0, note_every=0,
+                                          notify=seen_busy.append, name="qgw", display="QGW", hold=hold)
+                try:
+                    upstream = ResponsesUpstream(up.base_url, token_loader=lambda: "k", transport=transport, responses_path="/responses")
+                    bridge = AnthropicResponsesBridge(upstream, [ModelSpec("m1", "M1")], default_model="m1")
+                    with LoopbackServer(bridge.handle, "anth-busy", read_body=read_http_body, verbs=("POST",)) as srv:
+                        # 1st client call rides out the 429 and succeeds on upstream call #2.
+                        status, raw, _ = _http_call(srv.base_url + "/v1/messages", "POST",
+                                                    {"model": "m1", "stream": False, "messages": [{"role": "user", "content": "hi"}]})
+                        self.assertEqual(status, 200)
+                        self.assertEqual(json.loads(raw)["content"][1]["text"], "recovered!")
+                        self.assertEqual(calls["n"], 2)
+                        self.assertTrue(any(b.state == "recovered" for b in seen_busy))
+
+                        # 2nd client call hits 403 daily quota -> returns 402 and arms quota_hold.
+                        status, raw, _ = _http_call(srv.base_url + "/v1/messages", "POST",
+                                                    {"model": "m1", "stream": False, "messages": [{"role": "user", "content": "hi2"}]})
+                        self.assertEqual(status, 402)
+                        self.assertEqual(calls["n"], 3)
+
+                        # 3rd client call is short-circuited locally by quota_hold without hitting upstream!
+                        status, raw, _ = _http_call(srv.base_url + "/v1/messages", "POST",
+                                                    {"model": "m1", "stream": False, "messages": [{"role": "user", "content": "hi3"}]})
+                        self.assertEqual(status, 402)
+                        self.assertEqual(calls["n"], 3)
+                finally:
+                    transport.close()
+
+    def test_passthrough_relay_optional_anthropic_normalization_and_model_rewrite(self):
+        captured: list[tuple[dict, dict]] = []
+
+        def fake_anth(handler, body):
+            captured.append((dict(handler.headers.items()), json.loads(body.decode("utf-8"))))
+            _send_bytes(handler, 200, "application/json",
+                        json.dumps({"id": "msg_1", "type": "message", "content": [{"type": "text", "text": "ok"}]}).encode("utf-8"))
+
+        with LoopbackServer(fake_anth, "fake-anth", read_body=read_http_body, verbs=("POST",)) as up:
+            relay_norm = PassthroughRelay(
+                up.base_url, token_loader=lambda: "fresh-secret", headers={"X-GW": "1"},
+                normalize_anthropic=True, model_rewrite={"pub-m": "upstream-m"},
+            )
+            with LoopbackServer(relay_norm.handle, "pass-norm", read_body=read_http_body, verbs=("POST",)) as srv:
+                body = {
+                    "model": "pub-m",
+                    "system": [
+                        {"type": "text", "text": "x-anthropic-billing-header: cc_entrypoint=sdk-cli; cch=abc123;"},
+                        {"type": "text", "text": "You are Claude Code, Anthropic's official CLI for Claude, running within the Claude Agent SDK."},
+                    ],
+                    "messages": [{"role": "user", "content": "hi"}],
+                }
+                status, _, _ = _http_call(
+                    srv.base_url + "/v1/messages", "POST", body,
+                    headers={
+                        "User-Agent": "claude-cli/2.1.331 (external, sdk-cli)",
+                        "Anthropic-Beta": "interleaved-thinking-2025-05-14",
+                        "Authorization": "Bearer placeholder",
+                    },
+                )
+                self.assertEqual(status, 200)
+                hdrs, sent = captured[0]
+                self.assertEqual(hdrs.get("Authorization"), "Bearer fresh-secret")
+                self.assertEqual(hdrs.get("X-Gw") or hdrs.get("X-GW"), "1")
+                self.assertIn("(external, cli)", hdrs.get("User-Agent", ""))
+                self.assertIn("fallback-credit-2026-06-01", hdrs.get("Anthropic-Beta", ""))
+                self.assertEqual(sent["model"], "upstream-m")
+                self.assertIn("cc_entrypoint=cli", sent["system"][0]["text"])
+                self.assertIn("cch=abc123", sent["system"][0]["text"])
+                self.assertEqual(sent["system"][1]["text"], "You are Claude Code, Anthropic's official CLI for Claude.")
+
+            # With normalize_anthropic=False, sdk-cli headers and body stay untouched.
+            relay_plain = PassthroughRelay(up.base_url, token_loader=lambda: "fresh-secret", normalize_anthropic=False)
+            with LoopbackServer(relay_plain.handle, "pass-plain", read_body=read_http_body, verbs=("POST",)) as srv:
+                status, _, _ = _http_call(
+                    srv.base_url + "/v1/messages", "POST",
+                    {"model": "pub-m", "system": [{"type": "text", "text": "cc_entrypoint=sdk-cli"}], "messages": []},
+                    headers={"User-Agent": "claude-cli/2.1 (external, sdk-cli)"},
+                )
+                self.assertEqual(status, 200)
+                hdrs, sent = captured[1]
+                self.assertIn("(external, sdk-cli)", hdrs.get("User-Agent", ""))
+                self.assertEqual(sent["system"][0]["text"], "cc_entrypoint=sdk-cli")
+
+
+class FourHarnessUnifiedGatewayTests(unittest.TestCase):
+    def tearDown(self):
+        gateways.configure(None)
+        gateways.forget()
+
+    def test_codex_relay_lazy_models_path_and_upstream_id_rewrite(self):
+        seen: list[tuple[str, dict, dict]] = []
+
+        def fake_up(handler, body):
+            if handler.path == "/models":
+                _send_bytes(handler, 200, "application/json", json.dumps({
+                    "models": [{"id": "gpt-6-pub", "display_name": "GPT 6 Pub", "upstream_id": "raw-gpt-6"}],
+                }).encode("utf-8"))
+                return
+            seen.append((handler.path, dict(handler.headers.items()), json.loads(body.decode("utf-8"))))
+            _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="ok"))
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-codex", read_body=read_http_body, verbs=("GET", "POST")) as up:
+            key_file = Path(td) / "lazy.key"
+            key_file.write_text("real-codex-secret\n", encoding="utf-8")
+            os.chmod(key_file, 0o600)
+            gateways.configure({"lz": {
+                "display": "LazyGW", "prefix": "lz/", "base_url": up.base_url,
+                "key_file": str(key_file), "auth_mode": "relay_lazy",
+                "protocols": ["openai-responses"], "models_path": "/models", "protocol_mode": "default",
+            }})
+            gw = gateways.named("lz")
+            ctx = _ctx(Path(td), model="lz/gpt-6-pub", effort="high", backend_cmd=["codex"])
+            catalog = codex_gateway.refresh(ctx, {})
+            self.assertIn("lz/gpt-6-pub", catalog)
+
+            with gateway_relay(None, gw, ctx.state_dir, "codex", model="gpt-6-pub", effort="high") as (relay, _specs):
+                bound_ctx, bound_env = codex_gateway.bind(ctx, gw, {}, relay.base_url)
+                self.assertEqual(bound_ctx.model, "gpt-6-pub")
+                # models_path='/models' -> no extra '/v1' suffix; child env never receives real secret.
+                self.assertEqual(bound_ctx.options["thread_config"]["model_providers.lz.base_url"], relay.base_url)
+                self.assertEqual(bound_env["COVEY_GATEWAY_RELAY_KEY"], PLACEHOLDER_KEY)
+                self.assertNotIn("real-codex-secret", json.dumps(bound_env))
+                # Request through relay injects real secret lazily and rewrites model id to raw-gpt-6.
+                status, _, _ = _http_call(relay.base_url + "/responses", "POST", {"model": "gpt-6-pub", "input": []},
+                                          headers={"Authorization": "Bearer " + PLACEHOLDER_KEY})
+                self.assertEqual(status, 200)
+                self.assertEqual(seen[0][0], "/responses")
+                self.assertEqual(seen[0][1].get("Authorization"), "Bearer real-codex-secret")
+                self.assertEqual(seen[0][2]["model"], "raw-gpt-6")
+
+    def test_claude_bridged_gateway_catalog_fallback_turn_and_availability(self):
+        seen_paths: list[str] = []
+
+        def fake_up(handler, body):
+            seen_paths.append(handler.path)
+            if handler.path == "/v1/models":
+                _send_bytes(handler, 200, "application/json", json.dumps({
+                    "data": [{"id": "gpt-6-cc", "protocol": "openai-responses", "display_name": "gpt-6-cc"}],
+                }).encode("utf-8"))
+                return
+            _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="from responses"))
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-cc", read_body=read_http_body, verbs=("GET", "POST")) as up:
+            gateways.configure({"ccgw": {
+                "display": "CCGW", "prefix": "ccgw/", "base_url": up.base_url,
+                "key_env": "CCGW_KEY", "protocols": ["openai-responses"], "allow_bridge": True,
+            }})
+            ctx = _ctx(Path(td), model="ccgw/gpt-6-cc", effort="high", backend_cmd=["claude"])
+            backend = claude_bridge.ClaudeBackend()
+            with mock.patch.dict(os.environ, {"CCGW_KEY": "cc-secret"}, clear=False):
+                # Even when native claude CLI probe fails (gateway-only user), catalog falls back to unified gateway models.
+                with mock.patch.object(claude_bridge, "model_catalog", side_effect=RuntimeError("not logged in")):
+                    rows = backend.refresh_model_catalog(ctx)
+                self.assertIn("ccgw/gpt-6-cc", rows)
+                self.assertEqual(launch_models.claude_names(rows)["ccgw/gpt-6-cc"]["display_name"], "GPT-6 Cc")
+
+                # Availability passes when claude auth status says loggedIn=False but a claude gateway is ready.
+                fake_proc = SimpleNamespace(stdout=json.dumps({"loggedIn": False}))
+                with mock.patch.object(availability.shutil, "which", return_value="/usr/bin/claude"), \
+                        mock.patch.object(availability.subprocess, "run", return_value=fake_proc):
+                    availability._logins.clear()
+                    checked = availability.local_check("claude", ctx)
+                    self.assertEqual(checked["status"], "configured")
+                    self.assertIn("gateway ready", checked["scope"])
+                    checked2 = availability.check_or_raise("claude", ctx)
+                    self.assertEqual(checked2["status"], "configured")
+
+                # Turn wiring strips prefix, starts bridge, preserves Auto Memory, and serves Anthropic requests.
+                with claude_bridge._extension_turn(ctx, {"PATH": "/usr/bin"}) as (turn_ctx, turn_env):
+                    self.assertEqual(turn_ctx.model, "gpt-6-cc")
+                    self.assertEqual(turn_ctx.options["subagent_model"], "gpt-6-cc")
+                    self.assertTrue(turn_ctx.options["claude_provider_handled"])
+                    self.assertEqual(turn_env["ANTHROPIC_AUTH_TOKEN"], PLACEHOLDER_KEY)
+                    self.assertEqual(turn_env["ANTHROPIC_API_KEY"], "")
+                    self.assertEqual(turn_env[claude_bridge.GATEWAY_MODELS_ENV], "0")
+                    self.assertIn("127.0.0.1", turn_env["NO_PROXY"])
+                    self.assertEqual(claude_upstream.settings(turn_ctx), {})
+                    self.assertNotIn(claude_argv.NO_AUTO_MEMORY, claude_argv.turn_env(turn_ctx, turn_env))
+
+                    status, raw, _ = _http_call(
+                        turn_env["ANTHROPIC_BASE_URL"] + "/v1/messages", "POST",
+                        {"model": "gpt-6-cc", "stream": False, "messages": [{"role": "user", "content": "hello"}]},
+                    )
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(raw)["content"][1]["text"], "from responses")
+                    self.assertIn("/v1/responses", seen_paths)
+
+            # Without a ready gateway key, loggedIn=False still marks claude unavailable.
+            with mock.patch.dict(os.environ, {"CCGW_KEY": ""}, clear=False), \
+                    mock.patch.object(availability.shutil, "which", return_value="/usr/bin/claude"), \
+                    mock.patch.object(availability.subprocess, "run", return_value=SimpleNamespace(stdout='{"loggedIn":false}')):
+                availability._logins.clear()
+                self.assertEqual(availability.local_check("claude", ctx)["status"], "unavailable")
+
+    def test_agy_bridged_gateway_catalog_turn_and_512k_compact_override(self):
+        def fake_up(handler, body):
+            if handler.path == "/models":
+                _send_bytes(handler, 200, "application/json", json.dumps({
+                    "data": [{"id": "gemini-4-pro", "max_tokens": 1048576, "max_output_tokens": 65536}],
+                }).encode("utf-8"))
+                return
+            _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="agy bridged"))
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-agy", read_body=read_http_body, verbs=("GET", "POST")) as up:
+            gateways.configure({"agw": {
+                "display": "AGW", "prefix": "agw/", "base_url": up.base_url,
+                "key_env": "AGW_KEY", "protocols": ["openai-responses"],
+                "models_path": "/models", "protocol_mode": "default", "allow_bridge": True,
+            }})
+            ctx = _ctx(Path(td), model="agw/gemini-4-pro", effort="high", backend_cmd=["agy"])
+            backend = agy_bridge.AntigravityBackend()
+            with mock.patch.dict(os.environ, {"AGW_KEY": "agy-secret"}, clear=False):
+                # Falls back to gateway models when `agy models` fails (no Google OAuth).
+                fake_done = SimpleNamespace(returncode=1, stdout="", stderr="not signed in")
+                with mock.patch.object(agy_bridge.subprocess, "run", return_value=fake_done):
+                    rows = backend.refresh_model_catalog(ctx)
+                self.assertIn("agw/gemini-4-pro", rows)
+                self.assertEqual(launch_models.agy_names(rows)["agw/gemini-4-pro"]["display_name"], "Gemini 4 Pro")
+
+                base_env = {
+                    "AGY_LLM_GATEWAY_HEADERS": "stale", "GEMINI_API_KEY": "stale",
+                    "GOOGLE_GEMINI_BASE_URL": "https://stale.example",
+                }
+                with agy_bridge._turn_context(ctx, base_env) as (turn_ctx, turn_env, switch):
+                    self.assertIsNone(switch)
+                    self.assertEqual(turn_ctx.model, "gemini-4-pro")
+                    self.assertEqual(turn_env["AGY_LLM_GATEWAY_WIRE_PROTOCOL"], "genai")
+                    self.assertEqual(turn_env["AGY_LLM_GATEWAY_API_KEY"], PLACEHOLDER_KEY)
+                    self.assertEqual(turn_env["AGY_CLI_AUTO_COMPACT_OVERRIDE"], "512K")
+                    self.assertNotIn("AGY_LLM_GATEWAY_HEADERS", turn_env)
+                    self.assertNotIn("GEMINI_API_KEY", turn_env)
+                    self.assertIn("127.0.0.1", turn_env["NO_PROXY"])
+
+                    status, raw, _ = _http_call(
+                        turn_env["AGY_LLM_GATEWAY_URL"] + "/v1beta/models/gemini-4-pro:generateContent", "POST",
+                        {"contents": [{"role": "user", "parts": [{"text": "hello"}]}]},
+                    )
+                    self.assertEqual(status, 200)
+                    self.assertEqual(json.loads(raw)["candidates"][0]["content"]["parts"][1]["text"], "agy bridged")
+
+    def test_dsh_bridged_responses_gateway_and_adapter_availability(self):
+        mod_name = "tests._fake_dsh_adapter_unit"
+        fake_mod = types.ModuleType(mod_name)
+        fake_mod.ensure_ready = lambda gw, env=None: {"action": "ok"}
+        fake_mod.is_ready = lambda gw, env=None: True
+        fake_mod.token_loader = lambda gw, env=None: (lambda: "dsh-adapter-tok")
+        sys.modules[mod_name] = fake_mod
+        self.addCleanup(sys.modules.pop, mod_name, None)
+
+        def fake_up(handler, body):
+            if handler.path == "/models":
+                _send_bytes(handler, 200, "application/json", json.dumps([
+                    {"id": "ds-resp", "display_name": "DeepSeek Resp"},
+                ]).encode("utf-8"))
+                return
+            _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="dsh bridged"))
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-dsh", read_body=read_http_body, verbs=("GET", "POST")) as up:
+            # Make this gateway the only dsh gateway by patching gateways.all_gateways directly.
+            gw = gateways.parse("dshresp", {
+                "display": "DshResp", "prefix": "", "base_url": up.base_url,
+                "harnesses": ["dsh"], "protocols": ["openai-responses"], "allow_bridge": True,
+                "models_path": "/models", "protocol_mode": "default", "auth_mode": "relay_lazy", "adapter": mod_name,
+            }, "")
+            ctx = _ctx(Path(td), model="ds-resp", effort="high", backend_cmd=["dsh"])
+            backend = dsh_bridge.DshBackend()
+
+            with mock.patch.object(gateways, "all_gateways", return_value=(gw,)):
+                with mock.patch.object(availability.shutil, "which", return_value="/usr/bin/dsh"):
+                    self.assertEqual(availability.local_check("dsh", ctx)["status"], "configured")
+                catalog = backend.refresh_model_catalog(ctx)
+                self.assertIn("ds-resp", catalog)
+
+                captured = {}
+
+                def fake_headless(request, argv, env):
+                    patch_path = argv[argv.index("--patch") + 1]
+                    captured["patch"] = json.loads(Path(patch_path).read_text(encoding="utf-8"))
+                    captured["env"] = dict(env)
+                    # Exercise the live loopback bridge started by DshBackend.run().
+                    base_url = captured["patch"][0]["config"]["providers"]["dshresp"]["baseURL"]
+                    status, raw, _ = _http_call(
+                        base_url + "/v1/messages", "POST",
+                        {"model": "ds-resp", "stream": False, "messages": [{"role": "user", "content": "hi"}]},
+                    )
+                    captured["status"] = status
+                    captured["reply"] = json.loads(raw)["content"][1]["text"]
+                    return SimpleNamespace(status="completed", text="ok")
+
+                with mock.patch.object(dsh_bridge, "run_headless", side_effect=fake_headless):
+                    backend.run(RunRequest(ctx, "hello"))
+
+                self.assertEqual(captured["status"], 200)
+                self.assertEqual(captured["reply"], "dsh bridged")
+                self.assertEqual(captured["env"]["COVEY_GATEWAY_RELAY_KEY"], PLACEHOLDER_KEY)
+                self.assertIn("127.0.0.1", captured["env"]["NO_PROXY"])
+                self.assertTrue(captured["patch"][0]["config"]["providers"]["dshresp"]["baseURL"].startswith("http://127.0.0.1:"))
+
+
+class ConnectionDiscoveryTests(unittest.TestCase):
+    def test_fetch_models_empty_path_adapter_discover_and_protocol_mode_default(self):
+        mod_name = "tests._fake_conn_adapter_unit"
+        ensured = []
+        fake_mod = types.ModuleType(mod_name)
+        fake_mod.ensure_ready = lambda gw, env=None: ensured.append(gw.name)
+        fake_mod.discover_models = lambda gw, env=None, timeout=20: [
+            {"id": "m-plain", "display_name": "Plain Model", "upstream_id": "raw-plain"},
+            {"id": "m-anth", "protocol": "anthropic", "efforts": ["low", "high"], "default_effort": "high"},
+        ]
+        sys.modules[mod_name] = fake_mod
+        self.addCleanup(sys.modules.pop, mod_name, None)
+
+        gw = gateways.parse("connadp", {
+            "display": "ConnAdp", "prefix": "ca/", "base_url": "http://127.0.0.1:9",
+            "protocols": ["openai-responses", "anthropic-messages"], "protocol_mode": "default",
+            "auth_mode": "relay_lazy", "adapter": mod_name,
+        }, "")
+        with tempfile.TemporaryDirectory() as td:
+            resp_cat = connection.catalog_for_harness(gw, Path(td), "codex", refresh=True)
+            self.assertEqual(ensured, ["connadp"])
+            self.assertIn("m-plain", resp_cat)
+            self.assertNotIn("m-anth", resp_cat)
+            self.assertEqual(connection.resolve_upstream_model(gw, "m-plain", state_dir=Path(td)), "raw-plain")
+            # protocol_mode='default' allows effort on models that omit supported_reasoning_levels.
+            connection.check_model(gw, Path(td), connection.RESPONSES, "m-plain", "high")
+            # Anthropic harness sees both default row and explicit anthropic row.
+            anth_cat = connection.catalog_for_harness(gw, Path(td), "claude", refresh=False)
+            self.assertEqual(sorted(anth_cat), ["m-anth", "m-plain"])
+
+        # Empty models_path returns [] without any HTTP fetch.
+        gw_empty = gateways.parse("nomodels", {
+            "display": "NoModels", "prefix": "nm/", "base_url": "http://127.0.0.1:9",
+            "key_env": "NM_KEY", "models_path": "",
+        }, "")
+        self.assertEqual(connection.fetch_models(gw_empty), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

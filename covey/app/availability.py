@@ -62,24 +62,26 @@ def local_check(name, ctx):
         return {'status': 'unavailable', 'reason': 'executable_missing', 'scope': 'local_preflight'}
     if name == 'claude':
         # The last pass stays reusable while this runs: cleared up front, a task starting during the
-        # watch's check ran its own (2 s).
+        # watch's check ran its own (2 s). A ready unified gateway lets Claude Code run without an official login.
+        ready_gateway = any(gateways.ready(g) for g in gateways.for_harness('claude'))
         try:
             proc = subprocess.run([executable, 'auth', 'status', '--json'], cwd=ctx.workdir,
                                   text=True, capture_output=True, timeout=8, check=False)
             data = json.loads(proc.stdout)
             if data.get('loggedIn') is False:
                 _logins.pop(executable, None)
+                if ready_gateway:
+                    return {'status': 'configured', 'scope': 'local_preflight; gateway ready'}
                 return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
         except (OSError, ValueError, subprocess.SubprocessError):
             _logins.pop(executable, None)
+            if ready_gateway:
+                return {'status': 'configured', 'scope': 'local_preflight; gateway ready'}
             return {'status': 'unknown', 'reason': 'auth_check_unavailable', 'scope': 'local_preflight'}
         _logins[executable] = time.monotonic()
     if name == 'dsh':
         gateway = gateways.dsh_gateway()
-        try:
-            if gateway is None or not gateways.api_key(gateway):
-                return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
-        except ValueError:
+        if gateway is None or not gateways.ready(gateway):
             return {'status': 'unavailable', 'reason': 'authentication', 'scope': 'local_preflight'}
     return {'status': 'configured', 'scope': 'local_preflight; model access not probed'}
 
@@ -131,9 +133,12 @@ def usable(runtime, state, name, now=None) -> bool:
 
 def check_or_raise(name, ctx):
     executable = _executable(ctx)
-    passed = _logins.get(executable) if name == 'claude' and not device_of(ctx) else None
-    if passed is not None and time.monotonic() - passed < LOGIN_REUSE and shutil.which(executable):
-        return {'status': 'configured', 'scope': 'local_preflight; login check reused'}
+    if name == 'claude' and not device_of(ctx):
+        passed = _logins.get(executable)
+        if passed is not None and time.monotonic() - passed < LOGIN_REUSE and shutil.which(executable):
+            return {'status': 'configured', 'scope': 'local_preflight; login check reused'}
+        if executable and shutil.which(executable) and any(gateways.ready(g) for g in gateways.for_harness('claude')):
+            return {'status': 'configured', 'scope': 'local_preflight; gateway ready'}
     check = local_check(name, ctx)
     if check['status'] == 'unavailable':
         raise ValueError('模型后端尚未登录' if check['reason'] == 'authentication' else '模型后端程序不可用')

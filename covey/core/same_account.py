@@ -89,16 +89,27 @@ def own_login(harness, environ=None):
     return reader(os.environ if environ is None else environ) if reader else None
 
 
-def gateway_login(gateway, environ=None):
-    """(address, key digest) of ``gateway`` (core/gateways.py Gateway): its key from its variable, else its file."""
+def gateway_login(gateway, environ=None, harness=""):
+    """(address, key digest) of ``gateway`` (core/gateways.py Gateway): its key from its variable, else its file.
+
+    When ``harness`` is given, compares against the protocol-specific endpoint URL used for that Harness if declared.
+    """
     environ = os.environ if environ is None else environ
-    key = str(environ.get(gateway.key_env) or "").strip()
+    key = str(environ.get(gateway.key_env) or "").strip() if gateway.key_env else ""
     if not key:
         try:
             key = gateway.key_path().read_text().strip()
         except OSError:
             key = ""
-    url = address((str(environ.get(gateway.base_url_env) or "").strip() if gateway.base_url_env else "") or gateway.base_url)
+    env_url = str(environ.get(gateway.base_url_env) or "").strip() if gateway.base_url_env else ""
+    if env_url:
+        raw_url = env_url
+    elif harness:
+        proto, _bridged = gateway.wire_for(harness)
+        raw_url = gateway.url_for(proto) if proto else gateway.base_url
+    else:
+        raw_url = gateway.base_url
+    url = address(raw_url)
     return (url, digest(key)) if url and key else None
 
 
@@ -114,7 +125,10 @@ def folded(harness, environ=None) -> tuple:
         if hit and now - hit[0] < FRESH and environ is None:
             return hit[1]
     own = own_login(harness, environ)
-    names = tuple(g.name for g in gateways.for_harness(harness) if gateway_login(g, environ) == own) if own else ()
+    names = tuple(
+        g.name for g in gateways.for_harness(harness)
+        if gateway_login(g, environ, harness) == own
+    ) if own else ()
     if environ is None:
         with _lock:
             _cache[key] = (now, names)

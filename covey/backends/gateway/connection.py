@@ -1,35 +1,52 @@
-"""模型网关的连接：个人密钥、模型目录、请求头（网关由 core/gateways.py 的配置描述，可以有多个）。
+"""模型网关的连接：个人密钥、模型目录、请求头与可选适配器挂接（网关由 core/gateways.py 的配置描述，可以有多个）。
 
-模型用个人密钥直接调用，不经封装也不带 SSO 令牌。Codex 经每线程一个的 provider 跑 OpenAI Responses 模型
-（backends/codex/gateway.py），dsh 跑 Anthropic Messages 模型（backends/dsh/bridge.py）。
-密钥只经 Harness 的环境变量到达它，从不进 argv、配置文件或日志。
+支持按协议面发现和缓存模型目录（OpenAI Responses / Anthropic Messages / Gemini GenAI），并兼容
+``env``（密钥进子进程环境变量）和 ``relay_lazy``（由本机回环中继惰性读取密钥、不暴露给子进程）两种鉴权方式。
+密钥从不进 argv、配置文件或日志。
 """
 from __future__ import annotations
 
+import ipaddress
 import json
 import math
 import time
+import urllib.parse
 from pathlib import Path
 
-from covey.core import http_upstream
-from covey.core.gateways import api_key  # Its home is core/gateways.py, where the app reads it too.
+from covey.core import gateways, http_upstream
+from covey.core.gateways import (  # api_key lives in core/gateways.py where the app reads it too.
+    PROTO_GENAI,
+    PROTO_MESSAGES,
+    PROTO_RESPONSES,
+    adapter_module,
+    api_key,
+)
 from covey.core.logs import line_log
 from covey.core.state import read_json, write_json
 
-RESPONSES, MESSAGES = "openai-responses", "anthropic-messages"
-# 目录里协议的别名：Acme 把它的 Messages 模型标成 "anthropic"（deepseek-v4.1-1017 经 anthropic-messages
-# 跑通 dsh）。别的网关不会写这个，留着无害。
-PROTOCOL_ALIASES = {"anthropic": MESSAGES}
+RESPONSES, MESSAGES, GENAI = PROTO_RESPONSES, PROTO_MESSAGES, PROTO_GENAI
+PROTOCOL_ALIASES = gateways.PROTOCOL_ALIASES
 CACHE_SECONDS = 900
 # 没有固定上游模型的路由别名，从不是手选的启动选项。
 DISABLED_MODELS = frozenset({"auto", "auto-max"})
 # 429 表示上游容量不足或密钥请求太频繁，不是额度用完（那是 403）。dsh 一轮重试多久：见过的故障最长约
-# 40 分钟，所以定一小时。Codex 的中继（relay.py）没有上限。
+# 40 分钟，所以定一小时。Codex 与统一中继（relay.py）没有上限。
 BUSY_WINDOW = 60 * 60
 # dsh 的请求重试：2、4、8、16、32，然后 60 s（±20 %），次数以填满 BUSY_WINDOW 为准（一小时 64 次）。dsh 用 maxDelayMs
 # 封顶每次等待（dsh-llm-retry, 0.2.1-rc.2）。
 RETRY_POLICY = {"mode": "normal", "maxRetries": 5 + math.ceil((BUSY_WINDOW - 62) / 60),
                 "backoff": {"initialDelayMs": 2000, "maxDelayMs": 60000, "jitterRatio": 0.2}}
+
+
+def is_loopback(url: str) -> bool:
+    """Whether ``url`` targets localhost or a loopback IP address."""
+    host = urllib.parse.urlsplit(str(url or "")).hostname or ""
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def busy_text(gateway):
@@ -42,6 +59,8 @@ def child_env(gateway, env):
     key = api_key(gateway)
     if not key:
         raise ValueError(gateway.missing_key)
+    if not gateway.key_env:
+        return dict(env)
     return {**env, gateway.key_env: key}
 
 
@@ -55,44 +74,164 @@ def relay_log(gateway, state_dir):
 
 
 NO_REDIRECT = http_upstream.opener()  # 密钥只发往网关地址：3xx 就是答案，不跟随。
+DIRECT_NO_REDIRECT = http_upstream.opener(direct=True)
 
 
-def fetch_models(gateway, timeout=20):
-    key = api_key(gateway)
-    if not key:
+def ensure_ready(gateway, env=None):
+    """Invoke an adapter's optional ``ensure_ready(gateway, env)`` hook (e.g. cold-starting a local resident gateway)."""
+    mod = adapter_module(gateway)
+    if mod is None:
+        return None
+    hook = getattr(mod, "ensure_ready", None)
+    if not callable(hook):
+        return None
+    return hook(gateway, env)
+
+
+def token_loader(gateway, env=None):
+    """Return a zero-arg callable that lazily reads the current gateway credential on every upstream request."""
+    mod = adapter_module(gateway)
+    if mod is not None:
+        factory = getattr(mod, "token_loader", None)
+        if callable(factory):
+            return factory(gateway, env)
+        reader = getattr(mod, "api_key", None)
+        if callable(reader):
+            return lambda: str(reader(gateway, env) or "").strip()
+
+    def load() -> str:
+        return api_key(gateway, env)
+
+    return load
+
+
+def gateway_headers(gateway, env=None) -> dict[str, str]:
+    """Static + env-expanded gateway headers, merged with an adapter's optional ``headers(gateway, env)`` hook."""
+    merged = gateway.header_dict()
+    mod = adapter_module(gateway)
+    if mod is not None:
+        hook = getattr(mod, "headers", None)
+        if callable(hook):
+            extra = hook(gateway, env)
+            if isinstance(extra, dict):
+                merged.update({str(k): str(v) for k, v in extra.items() if isinstance(k, str) and isinstance(v, str)})
+    return merged
+
+
+def _models_url(gateway, protocol: str = "") -> str:
+    path = gateway.models_path
+    if not path:
+        return ""
+    base = gateway.url_for(protocol)
+    if base.endswith("/v1") and path.startswith("/v1/"):
+        return base + path[3:]
+    return base + path
+
+
+def fetch_models(gateway, timeout=20, env=None, protocol: str = ""):
+    ensure_ready(gateway, env)
+    mod = adapter_module(gateway)
+    if mod is not None:
+        discover = getattr(mod, "discover_models", None)
+        if callable(discover):
+            rows = discover(gateway, env=env, timeout=timeout)
+            if not isinstance(rows, list):
+                raise ValueError(f"{gateway.display} 模型目录格式无效")
+            return [row for row in rows if isinstance(row, dict)]
+    url = _models_url(gateway, protocol)
+    if not url:
+        return []
+    key = token_loader(gateway, env)()
+    if not key and not gateway.adapter:
         raise ValueError(gateway.missing_key)
     import urllib.request  # Here: the Bridge's startup and a model-catalog read use it, a task runner's start does not.
-    request = urllib.request.Request(gateway.url() + "/v1/models", headers={
-        "Authorization": "Bearer " + key, **gateway.header_dict(), "Accept": "application/json"})
+    headers = {**gateway_headers(gateway, env), "Accept": "application/json"}
+    if key and not any(k.lower() == "authorization" for k in headers):
+        headers["Authorization"] = "Bearer " + key
+    request = urllib.request.Request(url, headers=headers)
+    http = DIRECT_NO_REDIRECT if is_loopback(url) else NO_REDIRECT
     try:
-        with NO_REDIRECT.open(request, timeout=timeout) as response:
+        with http.open(request, timeout=timeout) as response:
             data = json.loads(response.read(8 * 1024 * 1024))
     except (OSError, ValueError):
         # Response bodies and request headers never reach cards or logs.
         raise ValueError(f"{gateway.display} 模型目录不可用，请检查个人密钥和网络") from None
-    rows = data.get("data") if isinstance(data, dict) else None
+    if isinstance(data, list):
+        rows = data
+    elif isinstance(data, dict):
+        rows = data.get("data")
+        if not isinstance(rows, list):
+            rows = data.get("models")
+    else:
+        rows = None
     if not isinstance(rows, list):
         raise ValueError(f"{gateway.display} 模型目录格式无效")
     return [row for row in rows if isinstance(row, dict)]
 
 
-def parse_catalog(rows, protocol):
+def _row_model_id(row: dict) -> str:
+    raw = row.get("id")
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    slug = row.get("slug")
+    if isinstance(slug, str) and slug.strip():
+        return slug.strip()
+    return ""
+
+
+def _row_efforts(row: dict) -> tuple[list[str], str]:
+    levels: list[str] = []
+    raw_levels = row.get("supported_reasoning_levels")
+    if not isinstance(raw_levels, list):
+        raw_levels = row.get("efforts")
+    for value in raw_levels or []:
+        effort = value.get("effort") if isinstance(value, dict) else value
+        if isinstance(effort, str) and effort and effort not in levels:
+            levels.append(effort)
+    default = row.get("default_reasoning_level")
+    if not isinstance(default, str) or not default:
+        default = row.get("default_effort")
+    default_str = default if isinstance(default, str) and default in levels else ""
+    return levels, default_str
+
+
+def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocols: tuple = ()):
     """Manual models served over one wire protocol, in launch-catalog form."""
     catalog = {}
     for row in rows:
-        model = row.get("id")
-        if (not isinstance(model, str) or not model or model in DISABLED_MODELS or PROTOCOL_ALIASES.get(row.get("protocol"), row.get("protocol")) != protocol
-                or row.get("status") in {"deprecated", "removed"} or row.get("hidden")):
+        if not isinstance(row, dict):
             continue
-        levels = []
-        for value in row.get("supported_reasoning_levels") or []:
-            effort = value.get("effort") if isinstance(value, dict) else value
-            if isinstance(effort, str) and effort and effort not in levels:
-                levels.append(effort)
-        default = row.get("default_reasoning_level") or ""
-        catalog[model] = {"display_name": row.get("display_name") or model,
-                          "supported_reasoning_levels": [{"effort": value} for value in levels],
-                          "default_reasoning_level": default if default in levels else ""}
+        model = _row_model_id(row)
+        if not model or model in DISABLED_MODELS or row.get("status") in {"deprecated", "removed"} or row.get("hidden"):
+            continue
+        raw_proto = row.get("protocol")
+        if isinstance(raw_proto, str) and raw_proto.strip():
+            norm_proto = gateways.normalize_protocol(raw_proto)
+            if norm_proto != protocol:
+                continue
+        elif protocol_mode == "default":
+            if default_protocols and protocol not in default_protocols:
+                continue
+        else:
+            continue
+        levels, default = _row_efforts(row)
+        display_raw = row.get("display_name")
+        entry = {
+            "display_name": display_raw if isinstance(display_raw, str) and display_raw else model,
+            "supported_reasoning_levels": [{"effort": value} for value in levels],
+            "default_reasoning_level": default,
+        }
+        upstream_id = row.get("upstream_id")
+        if isinstance(upstream_id, str) and upstream_id.strip() and upstream_id.strip() != model:
+            entry["upstream_id"] = upstream_id.strip()
+        for num_key in ("max_tokens", "max_output_tokens"):
+            val = row.get(num_key)
+            if isinstance(val, int) and val > 0:
+                entry[num_key] = val
+        desc = row.get("description")
+        if isinstance(desc, str) and desc:
+            entry["description"] = desc
+        catalog[model] = entry
     return catalog
 
 
@@ -104,16 +243,21 @@ def cached_catalog(gateway, state_dir, protocol):
     try:
         saved = read_json(cache_path(gateway, state_dir))
         if 0 <= time.time() - saved["updated_at"] <= CACHE_SECONDS and isinstance(saved["rows"], list):
-            return parse_catalog([row for row in saved["rows"] if isinstance(row, dict)], protocol)
+            return parse_catalog(
+                [row for row in saved["rows"] if isinstance(row, dict)],
+                protocol,
+                protocol_mode=gateway.protocol_mode,
+                default_protocols=gateway.protocols,
+            )
     except (OSError, ValueError, TypeError, KeyError):
         pass
     return {}
 
 
 def refresh_catalog(gateway, state_dir, protocol):
-    rows = fetch_models(gateway)
+    rows = fetch_models(gateway, protocol=protocol)
     write_json(cache_path(gateway, state_dir), {"updated_at": time.time(), "rows": rows}, ensure_ascii=False)
-    return parse_catalog(rows, protocol)
+    return parse_catalog(rows, protocol, protocol_mode=gateway.protocol_mode, default_protocols=gateway.protocols)
 
 
 def catalog(gateway, state_dir, protocol):
@@ -121,10 +265,45 @@ def catalog(gateway, state_dir, protocol):
     return cached_catalog(gateway, state_dir, protocol) or refresh_catalog(gateway, state_dir, protocol)
 
 
+def catalog_for_harness(gateway, state_dir, harness, *, refresh: bool = False):
+    """Cached or refreshed catalog for ``harness`` using ``gateway.wire_for(harness)``."""
+    proto, _bridged = gateway.wire_for(harness)
+    if not proto:
+        return {}
+    return refresh_catalog(gateway, state_dir, proto) if refresh else cached_catalog(gateway, state_dir, proto)
+
+
+def resolve_upstream_model(gateway, model: str, state_dir=None, catalog_rows=None) -> str:
+    """Resolve a public catalog model id to its upstream id via adapter hook or cached catalog ``upstream_id``."""
+    mod = adapter_module(gateway)
+    if mod is not None:
+        resolver = getattr(mod, "resolve_upstream_model", None)
+        if callable(resolver):
+            mapped = resolver(gateway, model)
+            if isinstance(mapped, str) and mapped.strip():
+                return mapped.strip()
+    if isinstance(catalog_rows, dict):
+        row = catalog_rows.get(model)
+        if isinstance(row, dict) and isinstance(row.get("upstream_id"), str) and row["upstream_id"].strip():
+            return row["upstream_id"].strip()
+    if state_dir:
+        try:
+            saved = read_json(cache_path(gateway, state_dir))
+            for row in saved.get("rows") or ():
+                if isinstance(row, dict) and _row_model_id(row) == model:
+                    uid = row.get("upstream_id")
+                    if isinstance(uid, str) and uid.strip():
+                        return uid.strip()
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+    return model
+
+
 def check_model(gateway, state_dir, protocol, model, effort):
     models = catalog(gateway, state_dir, protocol)
     if model not in models:
         raise ValueError(f"模型已不在 {gateway.display} 目录中；请在主聊天发送新消息，在启动卡上选择其他模型")
-    if effort and effort not in {row["effort"] for row in models[model]["supported_reasoning_levels"]}:
+    supported = {row["effort"] for row in models[model]["supported_reasoning_levels"]}
+    if effort and (supported or gateway.protocol_mode == "field") and effort not in supported:
         raise ValueError(f"此 {gateway.display} 模型不支持所选推理档位")
     return models

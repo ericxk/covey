@@ -29,25 +29,36 @@ def readable_names(models):
             for model, row in models.items()}
 
 
-def codex_names(models):
-    """Codex's models read like the others: its gateways' ones ("gpt-6-astra (Acme)") and its own ones that only spell
-    out their id ("GPT-6-Luna", which reads oddly next to the same model from another gateway) as "GPT-6 Astra", "GPT-6 Luna"."""
+def gateway_names(harness, models):
+    """Strip `` (<gateway.display>)`` from unified gateway entries for ``harness`` and humanize bare id names."""
     rows = {}
     for model, row in models.items():
-        gateway = gateways.for_model('codex', model)
+        gateway = gateways.for_model(harness, model)
         bare = model.removeprefix(gateway.prefix) if gateway else model
         name = str(row.get('display_name') or bare)
         if gateway:
             name = name.removesuffix(f' ({gateway.display})')
-        rows[model] = {**row, 'display_name': readable_name(bare, name)}
+        rows[model] = {**row, 'display_name': readable_name(bare, name) if (gateway or harness == 'codex') else name}
     return rows
+
+
+def codex_names(models):
+    """Codex's models read like the others: its gateways' ones ("gpt-6-astra (Acme)") and its own ones that only spell
+    out their id ("GPT-6-Luna", which reads oddly next to the same model from another gateway) as "GPT-6 Astra", "GPT-6 Luna"."""
+    return gateway_names('codex', models)
 
 
 def claude_names(models):
     """Claude Code names a gateway's models "Claude Opus 5"; they read "Opus 5" like its own entries
     (Claude · Opus 5 next to Claude · Opus 5.5, not Claude · Claude Opus 5)."""
+    rows = gateway_names('claude', models)
     return {model: {**row, 'display_name': str(row.get('display_name') or model).removeprefix('Claude ')}
-            for model, row in models.items()}
+            for model, row in rows.items()}
+
+
+def agy_names(models):
+    """Antigravity gateway models strip their `` (<gateway.display>)`` suffix and humanize raw ids; native rows stay as-is."""
+    return gateway_names('agy', models)
 
 
 def catalog_changed(choice, live):
@@ -109,6 +120,7 @@ CATALOG_FILTERS = {
                             view=claude_names),
     'dsh': CatalogFilter(view=readable_names),
     'codex': CatalogFilter(view=codex_names),
+    'agy': CatalogFilter(view=agy_names),
 }
 
 

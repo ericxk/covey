@@ -21,7 +21,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, gates, home, topic_wake
+from covey.core import extensions, gates, gateways, home, topic_wake
 from covey.core.defaults import EFFORT_ORDER, ORCHESTRATION_MODES, recommended_effort
 from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGISTRY, for_device
 
@@ -29,9 +29,15 @@ from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
 from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
 from covey.core.state import read_json
-from covey.backends.claude.models import cached_catalog as memory_cached_catalog, model_catalog, with_extension_models
+from covey.backends.claude.models import (
+    cached_catalog as memory_cached_catalog,
+    gateway_models,
+    model_catalog,
+    with_extension_models,
+)
 from covey.backends.claude import rewind, upstream
 from covey.backends.claude.argv import TURN_HOOKS, merge_hooks
+from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
 from covey.core.providers import provider_of, retired_provider, retired_provider_notice
 
 LOG = logging.getLogger(__name__)
@@ -284,18 +290,33 @@ class ClaudeBackend(BackendRuntime):
             provides=frozenset({gates.STOP_COMMAND, gates.HANDOFF_SUMMARY, gates.SUBAGENT_REPORT, gates.FORK_AT,
                                 gates.COMPACT_SESSION, gates.POLICY_SIGNALS, gates.QUOTA_REFINE, gates.ONE_SHOT})), ctx)
 
+    def _catalog_with_extras(self, ctx, refresh: bool = False):
+        try:
+            native = model_catalog(self, ctx, self.child_env(ctx), refresh=refresh)
+        except (RuntimeError, ValueError, OSError):
+            extra = with_extension_models(gateway_models(ctx, refresh=refresh))
+            if extra:
+                return extra
+            raise
+        merged = dict(native)
+        for slug, row in gateway_models(ctx, refresh=refresh).items():
+            merged.setdefault(slug, row)
+        return with_extension_models(merged)
+
     def model_catalog(self, ctx):
-        return with_extension_models(model_catalog(self, ctx, self.child_env(ctx)))
+        return self._catalog_with_extras(ctx, refresh=False)
 
     def refresh_model_catalog(self, ctx):
-        return with_extension_models(model_catalog(self, ctx, self.child_env(ctx), refresh=True))
+        return self._catalog_with_extras(ctx, refresh=True)
 
     def cached_catalog(self, ctx):
         """Return warm in-memory or cached launch catalog without spawning a Claude CLI probe."""
         warm = memory_cached_catalog(ctx)
-        if warm:
-            return warm
-        return launch_cached_catalog(getattr(ctx, "state_dir", None))
+        base = warm if warm else launch_cached_catalog(getattr(ctx, "state_dir", None))
+        gw = gateway_models(ctx, refresh=False)
+        if not gw:
+            return base
+        return {**gw, **base}
 
     def _configured_defaults(self, ctx=None, prefer_ctx=False) -> tuple[str, str]:
         want_model = (getattr(ctx, "model", "") or "").strip() if prefer_ctx and ctx is not None else ""
@@ -379,7 +400,7 @@ class ClaudeBackend(BackendRuntime):
         if device_of(request.context):
             return False  # The session is on a device: its file is not ours to read (compact_before_turn).
         ctx, env = request.context, self.child_env(request.context)
-        with _extension_turn(ctx, env, run_id=request.inputs.run_id) as (ctx, env):
+        with _extension_turn(ctx, env, run_id=request.inputs.run_id, request=request) as (ctx, env):
             return compact_only(self, dataclasses.replace(request, context=ctx), env)
 
     def handoff_summary(self, ctx, session_id, prompt, *, cancel=None, run_id=""):
@@ -470,14 +491,38 @@ class ClaudeBackend(BackendRuntime):
 
 
 @contextlib.contextmanager
-def _extension_turn(ctx, env, *, run_id=""):
-    """Optional extension hooks around a Claude Code turn (core/extensions.py ``claude_turn``): every enabled
-    package's, nested in the order they are enabled (the first is the outermost, so the last one's context and
-    environment reach Claude Code). The Claude Code hooks each puts under argv.TURN_HOOKS are its own (it is handed the
-    context without the ones outside it gave); they are merged by event in the same order, so no package's replace
-    another's. ExtensionError, with the package, for hooks of another shape."""
+def _gateway_turn(ctx, env, request=None):
+    """Route a unified ``core/gateways.py`` Claude model through a per-turn loopback relay or Responses bridge."""
+    if device_of(ctx):
+        yield ctx, env
+        return
+    gateway = gateways.for_model("claude", ctx.model)
+    if gateway is None:
+        yield ctx, env
+        return
+    bare_model = ctx.model[len(gateway.prefix):]
+    with gateway_relay(request, gateway, getattr(ctx, "state_dir", None), "claude",
+                       model=bare_model, effort=ctx.effort, env=env) as (server, _specs):
+        next_env = with_loopback_no_proxy(dict(env))
+        next_env.update({
+            "ANTHROPIC_BASE_URL": server.base_url,
+            "ANTHROPIC_AUTH_TOKEN": PLACEHOLDER_KEY,
+            "ANTHROPIC_API_KEY": "",
+            GATEWAY_MODELS_ENV: "0",
+        })
+        next_options = {**dict(ctx.options), "subagent_model": bare_model, "claude_provider_handled": True}
+        yield dataclasses.replace(ctx, model=bare_model, options=next_options), next_env
+
+
+@contextlib.contextmanager
+def _extension_turn(ctx, env, *, run_id="", request=None):
+    """Unified gateway routing plus optional extension hooks around a Claude Code turn (core/extensions.py
+    ``claude_turn``): unified gateway runs outermost so ``claude_provider_handled`` lets relay hooks skip wrapping it,
+    then every enabled package's hook nests in enable order. The Claude Code hooks each puts under argv.TURN_HOOKS are
+    merged by event in the same order, so no package's replace another's."""
     given = [ctx.options.get(TURN_HOOKS)]
     with contextlib.ExitStack() as stack:
+        ctx, env = stack.enter_context(_gateway_turn(ctx, env, request=request))
         for package, hook in extensions.hooks("claude_turn"):
             if TURN_HOOKS in ctx.options:
                 ctx = dataclasses.replace(ctx, options={k: v for k, v in ctx.options.items() if k != TURN_HOOKS})
@@ -493,9 +538,9 @@ def _extension_turn(ctx, env, *, run_id=""):
 
 
 def extension_stream(backend, request, env):
-    """``run_stream`` for the turn, inside the extensions' ``claude_turn`` hooks (``_extension_turn``)."""
+    """``run_stream`` for the turn, inside unified gateway routing and extensions' ``claude_turn`` hooks."""
     from covey.backends.claude.runtime import run_stream
-    with _extension_turn(request.context, env, run_id=request.inputs.run_id) as (ctx, env):
+    with _extension_turn(request.context, env, run_id=request.inputs.run_id, request=request) as (ctx, env):
         return run_stream(backend, dataclasses.replace(request, context=ctx), env)
 
 

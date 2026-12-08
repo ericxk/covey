@@ -506,8 +506,8 @@ class RosterTest(unittest.TestCase):
         explicit_own = {p.harness for p in PROVIDERS if not p.prefix}
         synthesized_own = (set(NAMES) - {"dsh", "acp"}) - explicit_own
         dynamic_harnesses = {p.harness for p in all_providers} - {p.harness for p in PROVIDERS}
-        # Gateways (codex/dsh), ACP agents (acp) and synthesized built-in providers for pure Harness extensions.
-        self.assertLessEqual(dynamic_harnesses, {"codex", "dsh", "acp"} | synthesized_own)
+        # Gateways (codex/claude/agy/dsh), ACP agents (acp) and synthesized built-in providers for pure Harness extensions.
+        self.assertLessEqual(dynamic_harnesses, {"codex", "claude", "agy", "dsh", "acp"} | synthesized_own)
         self.assertLessEqual({p.harness for p in all_providers}, set(NAMES))
         # A removed provider's prefix is no live provider's.
         self.assertFalse([p for p in all_providers if p.prefix and p.prefix in RETIRED_PREFIXES])

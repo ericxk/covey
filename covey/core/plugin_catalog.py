@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, plugin_manifest, plugin_secrets, plugin_store
+from covey.core import extensions, gateways, plugin_manifest, plugin_secrets, plugin_store
 from covey.core.state import read_object
 
 _ATTENTION_STATUSES = frozenset({"needs_setup", "error", "error_paused", "incompatible"})
@@ -119,6 +119,33 @@ def project_core_hooks(
                     for name, fields in sorted(ext.harnesses.items())
                     if isinstance(fields, dict)
                 ]
+                gateway_owned: set[tuple[str, str]] = set()
+                gateway_rows = []
+                gateway_details = []
+                for name, fields in sorted(ext.gateways.items()):
+                    if not isinstance(fields, dict):
+                        continue
+                    display = str(fields.get("display") or name).strip()
+                    gateway_rows.append({"key": name, "display": display})
+                    try:
+                        parsed_gw = gateways.parse(name, fields, package, strict=False)
+                    except (extensions.ExtensionError, ValueError):
+                        parsed_gw = None
+                    if parsed_gw is not None:
+                        for h_name in parsed_gw.harnesses:
+                            if parsed_gw.prefix:
+                                gateway_owned.add((h_name, parsed_gw.prefix))
+                        gateway_details.append({
+                            "key": parsed_gw.name,
+                            "display": parsed_gw.display,
+                            "protocols": list(parsed_gw.protocols),
+                            "harnesses": list(parsed_gw.harnesses),
+                            "allow_bridge": parsed_gw.allow_bridge,
+                            "auth_mode": parsed_gw.auth_mode,
+                        })
+                details["gateways"] = gateway_rows
+                if gateway_details:
+                    details["gateway_details"] = gateway_details
                 details["providers"] = [
                     {
                         "key": str(p.get("key", "")),
@@ -127,12 +154,9 @@ def project_core_hooks(
                         "prefix": str(p.get("prefix", "")),
                     }
                     for p in ext.providers
-                    if isinstance(p, dict) and str(p.get("prefix") or "").strip()
-                ]
-                details["gateways"] = [
-                    {"key": name, "display": str(fields.get("display") or name).strip()}
-                    for name, fields in sorted(ext.gateways.items())
-                    if isinstance(fields, dict)
+                    if isinstance(p, dict)
+                    and str(p.get("prefix") or "").strip()
+                    and (str(p.get("harness", "")), str(p.get("prefix", ""))) not in gateway_owned
                 ]
                 details["hooks"] = sorted(ext.hooks)
                 details["settings"] = sorted(ext.settings)

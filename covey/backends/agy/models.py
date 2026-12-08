@@ -5,7 +5,8 @@ import logging
 import re
 import threading
 
-from covey.core import extensions
+from covey.backends.gateway import connection
+from covey.core import extensions, gateways
 
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 SLUG_RE = re.compile(r"[a-z][a-z0-9]*(?:[-._][a-z0-9]+)+")
@@ -100,6 +101,43 @@ def extension_models():
                 if isinstance(default, str) and default:
                     entry["default_reasoning_level"] = default
                 rows[slug] = entry
+    return rows
+
+
+def gateway_models(ctx, refresh: bool = False) -> dict:
+    """Unified model gateways (core/gateways.py) matching ``agy``, formatted as Antigravity catalog rows."""
+    state_dir = getattr(ctx, "state_dir", None)
+    if not state_dir:
+        return {}
+    rows = {}
+    for gateway in gateways.for_harness("agy"):
+        if not gateway.prefix:
+            continue
+        try:
+            fetched = connection.catalog_for_harness(gateway, state_dir, "agy", refresh=refresh)
+        except ValueError:
+            continue
+        _proto, bridged = gateway.wire_for("agy")
+        for model, row in fetched.items():
+            slug = gateway.prefix + model
+            if slug in rows:
+                continue
+            raw_levels = [
+                item["effort"] for item in row.get("supported_reasoning_levels") or []
+                if isinstance(item, dict) and item.get("effort") in EFFORTS
+            ]
+            levels = raw_levels or (list(EFFORTS) if (bridged or gateway.protocol_mode == "default") else [])
+            ordered = sorted(dict.fromkeys(levels), key=EFFORTS.index)
+            display = str(row.get("display_name") or model) + f" ({gateway.display})"
+            entry = {
+                "display_name": display,
+                "supported_reasoning_levels": [{"effort": e} for e in ordered],
+            }
+            default = str(row.get("default_reasoning_level") or "")
+            picked = default if default in ordered else next((e for e in DEFAULT_EFFORTS if e in ordered), ordered[0] if ordered else "")
+            if picked:
+                entry["default_reasoning_level"] = picked
+            rows[slug] = entry
     return rows
 
 

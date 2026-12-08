@@ -62,14 +62,20 @@ from covey.backends.agy.control import AgyControl, StallWatch, stall_seconds
 from covey.backends.agy.errors import AUTH_RE, error_code, failure_words, stream_outcome
 from covey.backends.agy.events import AntigravityEventAdapter, StreamRows, tool_inputs
 from covey.backends.agy.home import READ_ONLY_SETTINGS, Homes, consulting, device_server, home_config, settings_args
-from covey.backends.agy.models import EFFORTS, extension_models, models_from_listing, with_extension_models
+from covey.backends.agy.models import EFFORTS, extension_models, gateway_models, models_from_listing, with_extension_models
 from covey.backends.agy.runtime import MAX_SWITCHES, run_stream
 from covey.backends.agy.sessions import AntigravitySessionStore, native_home
 from covey.backends.agy.trajectory import CONVERSATIONS, left_out, tool_summary
 from covey.backends.agy.words import SWITCH_RESUMED, stall_words, user_line
+from covey.backends.gateway.catalog import (
+    PLACEHOLDER_KEY,
+    agy_auto_compact_override,
+    gateway_relay,
+    with_loopback_no_proxy,
+)
 from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec,
                                 EXTERNAL, LEAD, UUID_RE, for_device)
-from covey.core import env as cenv, gates, topic_wake
+from covey.core import env as cenv, gates, gateways, topic_wake
 from covey.core import home as covey_home
 from covey.core import extensions
 from covey.core.agy_home import ScratchHome
@@ -189,7 +195,8 @@ class AntigravityBackend(BackendRuntime):
         self.normalize_model_settings(ctx, ctx.model, ctx.effort)
         effort = "" if self.levels(ctx, ctx.model) == [] else ctx.effort
         env = self.environment(ctx)
-        with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (turn_ctx, env, _switch):
+        with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id,
+                           request=request) as (turn_ctx, env, _switch):
             argv = self.argv(turn_ctx, request.session_id, effort=effort)
             homes = Homes(turn_ctx, request.instructions, request.session_id)  # The rules too: its request starts as the turn's does.
             try:
@@ -201,9 +208,9 @@ class AntigravityBackend(BackendRuntime):
                 homes.close()
 
     @staticmethod
-    def turn_context(ctx, env, *, run_id="", session_id=""):
+    def turn_context(ctx, env, *, run_id="", session_id="", request=None):
         """Public turn context for ``run``, ``compact_session`` and ``judge.ask_once`` (avoids a judge -> bridge import)."""
-        return _turn_context(ctx, env, run_id=run_id, session_id=session_id)
+        return _turn_context(ctx, env, run_id=run_id, session_id=session_id, request=request)
 
     def ask_once(self, ctx, system, data, *, limit, cwd=None, follow="", effort=""):
         """One question to agy and nothing else (backends/agy/judge.py): the answer's text, or AskFailed with the reason
@@ -287,13 +294,15 @@ class AntigravityBackend(BackendRuntime):
                            "supported_reasoning_levels": [{"effort": e} for e in row.get("levels") or ()],
                            **({"default_reasoning_level": row["default"]} if row.get("default") else {})}
                    for model, row in saved.items() if isinstance(row, dict)}
+        for slug, row in gateway_models(ctx, refresh=False).items():
+            catalog.setdefault(slug, row)
         return with_extension_models(catalog)
 
     def refresh_model_catalog(self, ctx):
-        """The models ``agy models`` lists for the signed-in account joined with extensions' ``agy_models``; none
-        (not signed in, not installed, and no extension models) raises. In a scratch HOME (core/agy_home.py
-        ``ScratchHome``: the login, no conversations), as each agy that is no topic's turn: through an LLM gateway
-        even ``agy models`` goes on, as it starts, with the conversations it finds (backends/agy/home.py)."""
+        """The models ``agy models`` lists for the signed-in account joined with unified gateways and extensions'
+        ``agy_models``; none (not signed in, not installed, and no gateway/extension models) raises. In a scratch HOME
+        (core/agy_home.py ``ScratchHome``: the login, no conversations), as each agy that is no topic's turn: through
+        an LLM gateway even ``agy models`` goes on, as it starts, with the conversations it finds (backends/agy/home.py)."""
         env = self.environment(ctx)
         error = None
         catalog = {}
@@ -313,15 +322,20 @@ class AntigravityBackend(BackendRuntime):
             error = RuntimeError("Antigravity（agy models）没有回应")
         except OSError as exc:
             error = ValueError(f"Antigravity（agy）不能运行：{exc.strerror or exc}")
+        gw_extra = gateway_models(ctx, refresh=True)
         if error is not None:
             try:
-                extra = extension_models()
+                ext_extra = extension_models()
             except Exception:  # noqa: BLE001
-                extra = {}
-            if extra:
-                return extra
+                ext_extra = {}
+            combined = {**gw_extra, **{slug: row for slug, row in ext_extra.items() if slug not in gw_extra}}
+            if combined:
+                return combined
             raise error
-        return with_extension_models(catalog)
+        merged = dict(catalog)
+        for slug, row in gw_extra.items():
+            merged.setdefault(slug, row)
+        return with_extension_models(merged)
 
     def normalize_model_settings(self, ctx, model, effort):
         """An empty model is agy's own default; a budget agy does not know never reaches it, nor one the saved
@@ -366,7 +380,8 @@ class AntigravityBackend(BackendRuntime):
         request = dataclasses.replace(request, context=dataclasses.replace(ctx, options=options))
         stdin = json.dumps({"event": "user", "message": {"content": request.prompt}}, ensure_ascii=False) + "\n"
         env = self.environment(ctx)
-        with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id) as (turn_ctx, env, switch):
+        with _turn_context(ctx, env, run_id=request.inputs.run_id, session_id=request.session_id,
+                           request=request) as (turn_ctx, env, switch):
             argv = self.argv(turn_ctx, request.session_id, effort=effort)
             homes = Homes(turn_ctx, request.instructions, request.session_id)
             try:
@@ -447,12 +462,34 @@ def extension_turn(ctx, env, *, run_id="", session_id=""):
 
 
 @contextlib.contextmanager
-def _turn_context(ctx, env, *, run_id="", session_id=""):
-    """``(ctx, env, switch)`` around an Antigravity turn on this machine: prefixed extension providers skip Google's
-    account pool and nest every enabled package's ``agy_turn`` hook (first outermost) so a provider can strip its
-    prefix and inject gateway env; unprefixed models keep ``extension_turn`` (core accounts or legacy switcher)."""
+def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
+    """``(ctx, env, switch)`` around an Antigravity turn on this machine: unified ``core/gateways.py`` models route
+    through ``gateway_relay`` (Gemini GenAI passthrough or Responses->Gemini bridge) and skip Google's account pool;
+    other prefixed extension providers nest every enabled package's ``agy_turn`` hook; unprefixed models keep
+    ``extension_turn`` (core accounts or legacy switcher)."""
     if device_of(ctx):
         yield ctx, env, None
+        return
+    gateway = gateways.for_model("agy", ctx.model)
+    if gateway is not None:
+        bare_model = ctx.model[len(gateway.prefix):]
+        with gateway_relay(request, gateway, getattr(ctx, "state_dir", None), "agy",
+                           model=bare_model, effort=ctx.effort, env=env) as (server, specs):
+            stripped = {
+                k: v for k, v in env.items()
+                if k not in ("AGY_LLM_GATEWAY_HEADERS", "AGY_LLM_GATEWAY_PROXY_URL", "GEMINI_API_KEY", "GOOGLE_GEMINI_BASE_URL")
+            }
+            next_env = with_loopback_no_proxy(stripped)
+            next_env.update({
+                "AGY_LLM_GATEWAY_URL": server.base_url,
+                "AGY_LLM_GATEWAY_API_KEY": PLACEHOLDER_KEY,
+                "AGY_LLM_GATEWAY_WIRE_PROTOCOL": "genai",
+            })
+            if not str(next_env.get("AGY_CLI_AUTO_COMPACT_OVERRIDE") or "").strip():
+                compact_override = agy_auto_compact_override(specs, bare_model)
+                if compact_override:
+                    next_env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = compact_override
+            yield dataclasses.replace(ctx, model=bare_model), next_env, None
         return
     if _external_provider(ctx.model):
         switch = None

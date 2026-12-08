@@ -206,13 +206,13 @@ def clock(reset_at, now=None):
 
 
 def routes(gateway):
-    """The model prefixes on ``gateway``'s quota: its own (a Codex gateway's) and the routes sharing it."""
+    """The model prefixes on ``gateway``'s quota: its own prefix and any routes sharing it."""
     own = (gateway.prefix,) if gateway.prefix else ()
     return own + tuple(p for p in gateways.quota_share(gateway.name).shared if p not in own)
 
 
 def instead_words(gateway, catalog):
-    """Where to go instead, from ``gateway_quotas`` instead, named as Codex's model ``catalog`` (slug -> row) names
+    """Where to go instead, from ``gateway_quotas`` instead, named as the Harness model ``catalog`` (slug -> row) names
     them; a prefix the catalog has no model of is left out. "" when there is none."""
     names = []
     for item in gateways.quota_share(gateway.name).instead:

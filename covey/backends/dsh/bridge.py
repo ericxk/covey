@@ -8,6 +8,7 @@ asks through the checkpoint file like every other Harness.
 """
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -19,6 +20,7 @@ import time
 
 from covey.core import env as cenv, home, plugin_inject
 from covey.backends.gateway import connection
+from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
 from covey.core import gates, gateways
 from covey.core import turn_outcome
 from covey.core.failure_rules import Rules, rule
@@ -116,7 +118,8 @@ def persona_suffix(text) -> str:
     return str(text or "").replace("{{", "{ {").replace("}}", "} }")
 
 
-def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions="", plugin_meta=None):
+def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions="", plugin_meta=None,
+                *, base_url="", api_key_env="", headers=None):
     """The patch overlay: the gateway's route with every dsh model, the task's model as the default, the Bridge's
     tools when the turn has them, and the bridge rules (``instructions``) at the end of the system prompt, put in again
     at every turn (app/memory/rules_sent.py)."""
@@ -128,10 +131,13 @@ def route_patch(gateway, catalog, model, effort, mcp_config=None, instructions="
             # The gateway reads the level from output_config.effort, sent with adaptive thinking.
             entry["compat"] = {"forceAdaptiveThinking": True}
         models.append(entry)
+    target_url = base_url or (gateway.url_for(connection.MESSAGES) if hasattr(gateway, "url_for") else gateway.url())
+    key_env = api_key_env or gateway.key_env or "COVEY_GATEWAY_RELAY_KEY"
+    hdrs = gateway.header_dict() if headers is None else headers
     return [
         {"id": "llm-pi-ai", "config": {"providers": {gateway.name: {
-            "displayName": gateway.display, "api": connection.MESSAGES, "baseURL": gateway.url(),
-            "apiKeyEnv": gateway.key_env, "headers": gateway.header_dict(), "models": models,
+            "displayName": gateway.display, "api": connection.MESSAGES, "baseURL": target_url,
+            "apiKeyEnv": key_env, "headers": hdrs, "models": models,
             # A 429 usually means the upstream is busy: retry it for minutes, not seconds.
             "retryPolicy": connection.RETRY_POLICY}}}},
         {"id": "agent-default-model", "config": {"provider": gateway.name, "model": model,
@@ -220,11 +226,11 @@ class DshBackend(BackendRuntime):
 
     def model_catalog(self, ctx):
         found = gateways.dsh_gateway()
-        return connection.cached_catalog(found, ctx.state_dir, connection.MESSAGES) if found else {}
+        return connection.catalog_for_harness(found, ctx.state_dir, "dsh", refresh=False) if found else {}
 
     def refresh_model_catalog(self, ctx):
         found = self.gateway()
-        catalog = connection.refresh_catalog(found, ctx.state_dir, connection.MESSAGES)
+        catalog = connection.catalog_for_harness(found, ctx.state_dir, "dsh", refresh=True)
         if not catalog:
             raise ValueError(f"{found.display} 当前没有 dsh 可用的模型")
         return catalog
@@ -237,11 +243,16 @@ class DshBackend(BackendRuntime):
         found = self.gateway()
         if not model:
             raise ValueError(f"dsh 必须选择 {found.display} 模型")
-        connection.check_model(found, ctx.state_dir, connection.MESSAGES, model, effort)
+        proto, _bridged = found.wire_for("dsh")
+        connection.check_model(found, ctx.state_dir, proto, model, effort)
         return model, effort
 
-    def environment(self, ctx):
-        env = connection.child_env(self.gateway(), {**child_process_env(ctx.workdir), **home.env(ctx)})
+    def environment(self, ctx, relay_key_env="", relay_key_value=""):
+        base = {**child_process_env(ctx.workdir), **home.env(ctx)}
+        if relay_key_env:
+            env = with_loopback_no_proxy({**base, relay_key_env: relay_key_value})
+        else:
+            env = connection.child_env(self.gateway(), base)
         # Full access matches Codex's default; dsh's headless approvals have nobody to ask. A lead's turn is read-only.
         env.update(DSH_HOME=str(native_home()), DSH_PERMISSION_MODE="read-only" if lead_turn(ctx) else "danger-full-access",
                    DSH_TELEMETRY_MODE="DISABLED")
@@ -251,33 +262,53 @@ class DshBackend(BackendRuntime):
         request.check_cancelled()
         ctx, session_id = request.context, request.session_id
         found = self.gateway()
-        catalog = connection.check_model(found, ctx.state_dir, connection.MESSAGES, ctx.model, ctx.effort)
-        env = self.environment(ctx)
+        proto, needs_bridge = found.wire_for("dsh")
+        catalog = connection.check_model(found, ctx.state_dir, proto, ctx.model, ctx.effort)
+        use_relay = needs_bridge or found.auth_mode == "relay_lazy" or found.normalize_anthropic
         tmp = ctx.state_dir / "tmp"
         ensure_private_dir(tmp)
-        fd, patch = tempfile.mkstemp(prefix="dsh-patch-", suffix=".yml", dir=str(tmp))
+        patch = ""
         try:
-            with os.fdopen(fd, "w") as handle:  # JSON is YAML; mkstemp already made it owner-only.
-                json.dump(
-                    route_patch(
+            with contextlib.ExitStack() as stack:
+                if use_relay:
+                    base_env = {**child_process_env(ctx.workdir), **home.env(ctx)}
+                    server, _specs = stack.enter_context(
+                        gateway_relay(request, found, ctx.state_dir, "dsh", model=ctx.model, effort=ctx.effort, env=base_env)
+                    )
+                    key_env = found.key_env or "COVEY_GATEWAY_RELAY_KEY"
+                    env = self.environment(ctx, relay_key_env=key_env, relay_key_value=PLACEHOLDER_KEY)
+                    patch_rows = route_patch(
                         found, catalog, ctx.model, ctx.effort,
                         plugin_inject.effective_mcp_config(ctx),
                         request.instructions,
                         plugin_meta=ctx.options.get(plugin_inject.MCP_META_OPTION),
-                    ),
-                    handle,
-                )
-            argv = [*ctx.backend_cmd, "--profile", "headless", "--patch", patch, "--json",
-                    *(LEAD_ARGS if lead_turn(ctx) else ()),
-                    *(["--session-id", session_id] if session_id else []), "-"]
-            options = {**ctx.options, "harness_id": "dsh", "harness_label": "dsh",
-                       "error_texts": {**ctx.options.get("error_texts", {}), "rate_limited": connection.busy_text(found)}}
-            return run_headless(dataclasses.replace(request, context=dataclasses.replace(ctx, options=options)), argv, env)
+                        base_url=server.base_url,
+                        api_key_env=key_env,
+                        headers={},
+                    )
+                else:
+                    env = self.environment(ctx)
+                    patch_rows = route_patch(
+                        found, catalog, ctx.model, ctx.effort,
+                        plugin_inject.effective_mcp_config(ctx),
+                        request.instructions,
+                        plugin_meta=ctx.options.get(plugin_inject.MCP_META_OPTION),
+                    )
+                fd, patch = tempfile.mkstemp(prefix="dsh-patch-", suffix=".yml", dir=str(tmp))
+                with os.fdopen(fd, "w") as handle:  # JSON is YAML; mkstemp already made it owner-only.
+                    json.dump(patch_rows, handle)
+                argv = [*ctx.backend_cmd, "--profile", "headless", "--patch", patch, "--json",
+                        *(LEAD_ARGS if lead_turn(ctx) else ()),
+                        *(["--session-id", session_id] if session_id else []), "-"]
+                options = {**ctx.options, "harness_id": "dsh", "harness_label": "dsh",
+                           "error_texts": {**ctx.options.get("error_texts", {}), "rate_limited": connection.busy_text(found)}}
+                return run_headless(dataclasses.replace(request, context=dataclasses.replace(ctx, options=options)), argv, env)
         finally:
-            try:
-                os.unlink(patch)
-            except OSError:
-                pass
+            if patch:
+                try:
+                    os.unlink(patch)
+                except OSError:
+                    pass
 
     def prompt_runtime_note(self, ctx):
         if lead_turn(ctx):
