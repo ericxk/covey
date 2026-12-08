@@ -23,6 +23,7 @@ from covey.backends.gateway import connection
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
 from covey.core import gates, gateways
 from covey.core import turn_outcome
+from covey.core.failure import said_of
 from covey.core.failure_rules import Rules, rule
 from covey.core.harness import BackendConfig, BackendRuntime, HARNESS_REGISTRY, HarnessCapabilities, HarnessSpec, LEAD
 from covey.core.process import stream_subprocess_lines
@@ -53,6 +54,10 @@ FAULT_CODES = frozenset({"SERVER", "TIMEOUT", "TRANSPORT", "STREAM_CLOSED"})
 # daily quota is that quota (``headless_outcome``, as Codex's 403: backends/codex/turn.py).
 CODES = Rules((rule("quota_exhausted", typed=SPENT_CODES), rule("authentication_error", typed=AUTH_CODES),
                rule("rate_limited", typed=LIMIT_CODES), rule("server_fault", typed=FAULT_CODES)))
+# A stderr line that names an error. dsh is a Node program: an uncaught one (a DSH_HOME it cannot create, say) prints
+# "Error: ENOENT: …" between the source excerpt and the stack, and ends with Node's version line, so its last line says
+# nothing of why.
+ERROR_LINE = re.compile(r"\s*\w*error\b", re.I)
 
 
 def native_home():
@@ -331,6 +336,7 @@ class HeadlessRows:
         self.session_observer = request.observers.session
         self.sid, self.final, self.reason = None, None, None
         self.started = self.invalid = self.driver_error = False
+        self.said = ""  # dsh's own message of a failure: a runner error row's, else its turn_end error's.
         self.process = None
 
     def observe(self, p):
@@ -353,6 +359,7 @@ class HeadlessRows:
         kind = row.get("type")
         if kind == "error":
             self.driver_error = True  # A runner failure outside a turn; may precede the session row.
+            self.said = str(row.get("message") or "")
             return
         if kind == "session":
             value = row.get("sessionId")
@@ -374,6 +381,9 @@ class HeadlessRows:
             self.started = True
         elif kind == "status" and row.get("phase") == "turn_end":
             self.reason = row.get("reason") if isinstance(row.get("reason"), dict) else {}
+            error = self.reason.get("error")
+            if isinstance(error, dict) and error.get("message") and not self.said:
+                self.said = str(error["message"])
         elif kind == "final":
             self.final = row.get("text") if isinstance(row.get("text"), str) else ""
         try:
@@ -409,17 +419,30 @@ def headless_outcome(rows, rc, cancel_event):
     return "completed", ""
 
 
+def said_words(rows, stderr, rc) -> str:
+    """What dsh said of a failed turn (RunResult.backend_said, shown in the failure card's 技术详情 after
+    core/failure.py said_of): its own error message, else the last stderr line that names an error (``ERROR_LINE``),
+    else its last line of stderr, else its exit code."""
+    said = rows.said
+    if not said:
+        lines = [line.strip() for line in str(stderr or "").splitlines() if line.strip()]
+        said = next((line for line in reversed(lines) if ERROR_LINE.match(line)), lines[-1] if lines else "")
+    if not said and type(rc) is int and rc:
+        said = f"dsh 退出码 {rc}"
+    return said_of(said)
+
+
 def run_headless(request, argv, env):
     ctx, prompt, expected_session = request.context, request.prompt, request.session_id
     state = ReplyState({"harness_label": DSH_SPEC.title, **ctx.options}, request.inputs.run_id, request.publish)
     adapter = DshEventAdapter(lambda kind, data: request.emit(kind, data, None))
     rows = HeadlessRows(request, adapter, expected_session)
     cancel_event = request.inputs.cancel_event
-    rc = None
+    rc, stderr = None, ""
     status, code, text = "failed", "root_incomplete", ""
     try:
         state.invalidate()
-        rc, _ = stream_subprocess_lines(argv, stdin_text=prompt, timeout=ctx.timeout, on_line=rows.on_line, env=env,
+        rc, stderr = stream_subprocess_lines(argv, stdin_text=prompt, timeout=ctx.timeout, on_line=rows.on_line, env=env,
                                         cwd=str(ctx.workdir), cancel_event=cancel_event, process_observer=rows.observe)
         outcome = headless_outcome(rows, rc, cancel_event)
         if outcome[0] == "completed":
@@ -432,10 +455,12 @@ def run_headless(request, argv, env):
         # Only an exceptional exit leaves the process unreaped; signal its private group.
         process = rows.process
         forced_cleanup = turn_outcome.reap(process)
-    return state.finish(text, rows.sid or expected_session, status, code,
-                        identity=bool(rows.sid and rows.started and not rows.invalid),
-                        cleanup=turn_outcome.cleaned_up(process, rc, forced_cleanup),
-                        cancel_event=cancel_event, emit=request.emit)
+    result = state.finish(text, rows.sid or expected_session, status, code,
+                          identity=bool(rows.sid and rows.started and not rows.invalid),
+                          cleanup=turn_outcome.cleaned_up(process, rc, forced_cleanup),
+                          cancel_event=cancel_event, emit=request.emit)
+    # Without these words a dsh that died at start-up (a missing DSH_HOME) showed only 工作进程异常退出 on its card.
+    return turn_outcome.with_said(result, said_words(rows, stderr, rc) if status == "failed" else "")
 
 
 HARNESS_REGISTRY.register("dsh", DshBackend)

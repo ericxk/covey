@@ -200,6 +200,17 @@ class DshTests(unittest.TestCase):
                 self.assertNotIn("PRIVATE_DETAIL", result.text)
                 self.assertEqual(replies, [])
 
+    def test_a_failed_turn_shows_what_dsh_said_on_the_card(self):
+        """dsh's own words go to the failure card's 技术详情 (backend_said), paths hidden: its error message when it
+        printed one, else the stderr line that names the error (a crash at start-up ends with Node's version line)."""
+        for scenario, code, said in (("home-missing", "process_exit", "Error: ENOENT: no such file or directory, mkdir '…'"),
+                                     ("usage-error", "process_exit", "unknown option"),
+                                     ("server", "server_fault", "503 PRIVATE_DETAIL"), ("ok", "", "")):
+            with self.subTest(scenario=scenario):
+                result, *_rest = self.run_dsh(scenario)
+                self.assertEqual((result.outcome.error_code, result.backend_said), (code, said))
+                self.assertNotIn("dsh-home", result.text + result.backend_said)
+
     def test_stop_ends_the_process_and_is_not_resumable(self):
         cancel = threading.Event()
         threading.Timer(1.0, cancel.set).start()
