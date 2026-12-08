@@ -842,6 +842,9 @@
   .cv.m .os-board > .nb-sh {
     margin: 0;
     padding: 0 var(--sp-4) var(--sp-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    color: var(--ink-3);
   }
 
   .cv.m .os-board-list .os-card {

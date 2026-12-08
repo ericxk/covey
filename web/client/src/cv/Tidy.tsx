@@ -203,7 +203,7 @@ const SettledRow: React.FC<{ p: TidyProposal; project: string; said: boolean }> 
   const note: string = plainReceipt(p.note) || TIDY_WORD[p.state] || '';
   const bad: boolean = o.tone === 'bad';
   return (
-    <div className={`td-row${open ? ' open' : ''}`}>
+    <div className={`td-row${open ? ' open' : ''}${project ? ' has-go' : ''}`}>
       <button type="button" className="td-rt" aria-expanded={open} aria-controls={id} onClick={() => setOpen(!open)} title={note}>
         <span className="td-tag">{p.tag}</span>
         <span className="td-rh">{p.headline}</span>
@@ -260,15 +260,19 @@ export const TidyPanel: React.FC = () => {
   };
   const fail: TidyLastRun | null = failedRun(l);
   if (!l.open.length && !l.settled.length) {
-    // 一条建议都没有：正在整理就画进度，没整理成就画原因和「去设置」（T884：网页上点的整理在这里看得到）
+    // 一条建议都没有：正在整理就画进度，没整理成就画原因和「去设置」
     return (
       <section className="nb-panel td-panel td-solo" aria-label="整理专项">
-        <h3 className="nb-ph">整理专项
-          {w.run ? <em>· {w.run}</em> : fail ? <em className="st-failed">· 整理失败</em> : null}
+        <h3 className="nb-ph">
+          <span className="td-ph-main">
+            <span className="td-ph-name short">整理专项</span>
+            {l.running ? <em className="td-ph-state short">· 正在整理</em> : fail ? <em className="td-ph-state st-failed short">· 整理失败</em> : null}
+          </span>
           <span className="td-acts">
             {canGo ? <button type="button" className="td-act" onClick={dismiss} title="暂时收起，下次失败时重新提醒">知道了</button> : null}
           </span>
         </h3>
+        {l.running && w.state ? <p className="td-run-line">{w.state}</p> : null}
         {l.running ? <RunBar l={l} /> : null}
         {fail ? <FailNote r={fail} /> : null}
       </section>
@@ -287,9 +291,9 @@ export const TidyPanel: React.FC = () => {
           {w.count ? <span className="td-cnt td-mn">{w.count}</span> : null}
           {w.head ? <b>{w.head}</b> : null}
           {w.more ? <span className="td-cnt td-lmore">{w.more}</span> : null}
-          {w.run ? <span className="td-cnt">{w.run}</span> : null}
+          {w.run ? <span className="td-cnt td-lm-note">{w.run}</span> : null}
           {w.failed ? <span className="td-cnt st-failed">{w.failed}</span> : null}
-          {w.fail ? <span className="td-cnt st-failed">{w.fail}</span> : null}
+          {w.fail ? <span className="td-cnt td-lm-note st-failed">{w.fail}</span> : null}
           <span className="td-open"><span className="td-ot">展开</span><ChevronDown /></span>
         </button>
         {canGo ? <button type="button" className="td-x" onClick={dismiss} title="暂时收起，有新建议时重新显示">知道了</button> : null}
@@ -301,15 +305,18 @@ export const TidyPanel: React.FC = () => {
   const tuck: boolean = l.open.length > 0 && others.length > 0;
   return (
     <section className="nb-panel td-panel" aria-label="整理专项">
-      <h3 className="nb-ph">整理专项
-        {w.state ? <em className={l.open.length ? 'asking' : undefined}>· {w.state}</em> : null}
-        {w.run && w.run !== w.state ? <span className="td-run">{w.run}</span> : null}
-        {w.failed ? <span className="td-run st-failed">{w.failed}</span> : null}
+      <h3 className="nb-ph">
+        <span className="td-ph-main">
+          <span className="td-ph-name short">整理专项</span>
+          {w.state ? <em className={`td-ph-state short${l.open.length ? ' asking' : ''}`}>· {w.state}</em> : null}
+          {w.failed ? <span className="td-run st-failed short">{w.failed}</span> : null}
+        </span>
         <span className="td-acts">
           {canGo ? <button type="button" className="td-act" onClick={dismiss} title="暂时收起，有新建议时重新显示">知道了</button> : null}
           <button type="button" className="td-act" onClick={fold} aria-expanded>收起<ChevronUp /></button>
         </span>
       </h3>
+      {w.run && w.run !== w.state ? <p className="td-run-line">{w.run}</p> : null}
       {l.running ? <RunBar l={l} /> : null}
       {fail ? <FailNote r={fail} /> : null}
       {l.open.length ? (

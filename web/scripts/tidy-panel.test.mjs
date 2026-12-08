@@ -1,7 +1,17 @@
-// 看板「整理专项」面板（T628）的纯函数：什么时候画、一进来展开还是收成一行、「知道了」以后什么时候再出来、一行说什么。跑：npm run test:tidy
+// 看板「整理专项」面板纯函数、样式分层与双端边距/触控热区守卫。跑：npm run test:tidy
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
+import postcss from 'postcss';
 import * as T from '../client/src/cv/tidyData.ts';
+
+const require = createRequire(import.meta.url);
+const HERE = path.dirname(fileURLToPath(import.meta.url));
+const CV = path.resolve(HERE, '..', 'client', 'src', 'cv');
+const readCv = (rel) => fs.readFileSync(path.join(CV, rel), 'utf8');
 
 const P = (id, state, extra = {}) => ({
   id, run: 'r', kind: 'split', tag: '拆出', verb: '拆出来', headline: `拆出新专项「${id}」`, from: '', why: '', goal: '',
@@ -118,4 +128,59 @@ test('T884 有建议时最近一次没整理成：收成一行也写原因', () 
   const l = T.look(D([P('a', 'done')], null, RUN('failed', { why: 'Claude Code 被官方内容安全拦了' })));
   assert.equal(T.panelWords(l).fail, '整理失败：Claude Code 被官方内容安全拦了');
   assert.equal(T.shown(l, []), true);
+});
+
+test('tidy.css 全量进 @layer ui/desktop/phone、已迁出 legacy、零禁用断点媒体查询与零裸 hex', () => {
+  const { LEGACY } = require('./wrap-legacy-layer.cjs');
+  assert.ok(!LEGACY.includes('cv/tidy.css'), 'cv/tidy.css 已自行声明 @layer，不得留在 wrap-legacy-layer.cjs LEGACY 名单');
+
+  const css = readCv('tidy.css');
+  const root = postcss.parse(css, { from: 'cv/tidy.css' });
+  const topLayers = [];
+  root.walkRules((rule) => {
+    let cur = rule.parent;
+    let inLayer = false;
+    while (cur && cur.type !== 'root') {
+      if (cur.type === 'atrule' && cur.name === 'layer') inLayer = true;
+      cur = cur.parent;
+    }
+    assert.ok(inLayer, `tidy.css 存在未进 @layer 的规则：${rule.selector}`);
+  });
+  root.walkAtRules('layer', (at) => {
+    if (at.params) topLayers.push(at.params.trim());
+  });
+  for (const name of ['ui', 'desktop', 'phone']) {
+    assert.ok(topLayers.includes(name), `tidy.css 缺少 @layer ${name}`);
+  }
+  root.walkAtRules('media', (at) => {
+    assert.doesNotMatch(at.params, /max-width\s*:\s*767/u, 'tidy.css 不得保留 @media (max-width:767px)，手机规则统一放 @layer phone');
+  });
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.doesNotMatch(stripped, /#[0-9a-fA-F]{3,8}\b/u, 'tidy.css 不得含裸十六进制色值');
+  assert.doesNotMatch(stripped, /(?<![\w-])\d+(?:\.\d+)?vh\b/u, 'tidy.css 不得使用裸 vh');
+});
+
+test('手机端整理专项与紧邻代发草稿：16px 对齐、顶部发丝线、44px 真热区、无竖排挤碎标题', () => {
+  const css = readCv('tidy.css');
+  assert.match(css, /\.cv\.m\s+\.td-panel\s*\{[^}]*padding:\s*var\(--sp-1\)\s+var\(--sp-4\)/u, '手机 .td-panel 须统一 16px 左右内边距');
+  assert.match(css, /\.cv\.m\s+\.td-panel\s*\{[^}]*border-top:\s*1px solid var\(--hairline\)/u, '手机 .td-panel 须带顶部细分割线衔接上下分区');
+  assert.match(css, /\.cv\.m\s+\.td-lm\s*\{[^}]*padding:\s*var\(--sp-2\)\s+var\(--sp-3\)\s+var\(--sp-2\)\s+var\(--sp-4\)/u, '手机收起条 .td-lm 左侧须对齐 16px');
+  for (const sel of ['\\.td-act', '\\.td-lm', '\\.td-rt', '\\.td-go', '\\.td-btns \\.btn', '\\.td-fail-go', '\\.td-topics \\.nb-tno']) {
+    assert.match(css, new RegExp(`\\.cv\\.m[^\\n{]*${sel}[^{]*\\{[^}]*min-height:\\s*var\\(--hit\\)`, 'u'), `手机 ${sel} 须保证 >= 44px（--hit）真高`);
+  }
+  assert.match(css, /\.cv\.m\s+\.td-panel\s+\.td-acts\s*\{[^}]*gap:\s*var\(--hit-gap\)/u, '手机标题栏右侧按钮间距须 >= 8px（--hit-gap）');
+  assert.match(css, /\.cv\.m\s+:is\([^)]*\.td-act[^)]*\)::after\s*\{\s*content:\s*none/u, '手机端已给 44px 真高后须关闭 a11y 透明 ::after 扩区');
+
+  const tsx = readCv('Tidy.tsx');
+  assert.match(tsx, /className="td-ph-name short"/u, '整理专项标题须标记 short 防止窄屏被挤成竖排换行');
+  assert.match(tsx, /className="td-run-line"/u, '正在整理的进度文案须独立成行，不与标题按钮争宽');
+  assert.match(tsx, /l\.running && w\.state \? <p className="td-run-line">\{w\.state\}<\/p>/u, '无建议仅正在整理时须读取 w.state 展示实时进度文案');
+  assert.match(tsx, /has-go/u, '已处理行须标记 has-go 以便手机端按是否有「去专项」自适应列宽');
+
+  const osCss = readCv('owner-send.css');
+  assert.match(
+    osCss,
+    /\.cv\.m\s+\.os-board\s*>\s*\.nb-sh\s*\{[^}]*padding:\s*0\s+var\(--sp-4\)\s+var\(--sp-2\)[^}]*font-size:\s*var\(--fs-xs\)/u,
+    '手机看板代发草稿标题须与「等你/在做」同阶（12px、16px 内边距）',
+  );
 });

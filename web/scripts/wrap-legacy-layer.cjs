@@ -26,7 +26,7 @@ const LEGACY = Object.freeze([
   'cv/panes.css', 'cv/plain.css', 'cv/projectmenu.css', 'cv/projects.css', 'cv/queuedBubbles.css', 'cv/quickswitch.css',
   'cv/quota.css', 'cv/rail.css', 'cv/reading.css', 'cv/recover.css', 'cv/repos.css', 'cv/rich.css',
   'cv/room.css', 'cv/schedules.css', 'cv/scheme1.css', 'cv/search.css', 'cv/settings.css',
-  'cv/share.css', 'cv/sidebar.css', 'cv/snappy.css', 'cv/table.css', 'cv/tags.css', 'cv/tidy.css',
+  'cv/share.css', 'cv/sidebar.css', 'cv/snappy.css', 'cv/table.css', 'cv/tags.css',
   'cv/unify.css', 'cv/unread.css', 'cv/upgrade.css', 'cv/usage.css', 'cv/v2.css', 'cv/v3.css',
   'cv/webops.css', 'cv/workspace.css',
 ]);
