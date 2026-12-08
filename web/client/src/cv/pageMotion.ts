@@ -20,7 +20,7 @@ const SECOND = /^\/(?:(?:topics|projects)\/[^/]+|apps\/[^/]+\/[^/]+)/u;
 
 /** 手机二级全屏页：仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，其余对话（管家、负责人、话题）、
  *  已装应用、设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
-const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|topics|projects|apps|schedules|search|new)(?=\/|$)/u;
+const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|activity|topics|projects|apps|schedules|search|new)(?=\/|$)/u;
 
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
 function pageOf(path: string, phone: boolean): string {

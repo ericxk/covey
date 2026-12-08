@@ -159,7 +159,7 @@ const Figures: React.FC<{ turn: TurnView }> = ({ turn }) => {
 };
 
 /** 回答的那一轮：统一四块（头行 + 正文/运行中过程卡 + 附带条 + 尾行与展开态过程流） */
-export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef }: {
+export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, fail, hideBody, onQuote, onEditResend, roomKey, topicKey, brief, autoReport, liveTopic, replyRef, homeRead = false, replyAction, handoverCard }: {
   turn: TurnView;
   hl: boolean;
   who: string;
@@ -184,6 +184,12 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   liveTopic?: SnapshotTopic;
   /** 回答上方的承接锚点：回你哪句或同步进展 */
   replyRef?: ReplyRef;
+  /** 全部动态中该条已在原所属房间读过：视觉轻度退让且不计入未读 */
+  homeRead?: boolean;
+  /** 全部动态中单条「回这句」轻按钮：自动切底栏发话对象并附带引用 */
+  replyAction?: { label: string; onClick: () => void };
+  /** 纯管家页转交专项后在回答下方展示的紧凑转交回执小卡 */
+  handoverCard?: React.ReactNode;
 }) {
   const ops = useWebOps();
   const snapLive: boolean = useSnapshotLive();
@@ -315,13 +321,25 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   }
 
   return (
-    <div className="msg" data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} style={ring}>
+    <div className={`msg${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-home-read={homeRead ? '1' : undefined} style={ring}>
       {/* 第 1 块：头行 + 承接锚点 */}
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
         <b>{who}</b>
         <span>{headTime}</span>
         {live && (roomKey || brief) ? <Pill tone="running" /> : null}
+        {homeRead ? <span className="act-home-read-mark short">原房已读</span> : null}
+        {replyAction ? (
+          <button
+            type="button"
+            className="act-reply-btn short"
+            data-testid="activity-reply-btn"
+            onClick={replyAction.onClick}
+          >
+            <CornerUpLeft aria-hidden="true" />
+            <span>{replyAction.label}</span>
+          </button>
+        ) : null}
       </div>
       {replyRef ? (
         <div className={`msg-ref${replyRef.kind === 'sync' ? ' msg-ref-sync' : ''}`} data-testid="reply-ref">
@@ -384,8 +402,9 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       ) : null}
       {turn.notes?.length ? <Notes notes={turn.notes} topicKey={turn.topic_key ?? topicKey} jobId={turn.job_id} /> : null}
 
-      {/* 第 3 块：附带条（开的话题 / 产物 / 改动 / 完成标准） */}
+      {/* 第 3 块：附带条（开的话题 / 产物 / 改动 / 完成标准）与纯管家转交回执小卡 */}
       {live ? null : <TurnAttachments turn={turn} />}
+      {!live && handoverCard ? handoverCard : null}
 
       {/* 第 4 块：尾行（左：执行过程入口或用时；右：紧凑操作）+ 展开态过程流 + 停住块 */}
       {showFailedFoot ? (

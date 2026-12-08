@@ -11,7 +11,11 @@ import type {
   PluginIndexResponse,
   ProjectDetailResponse,
   ReportResponse,
+  RoomReadRequest,
+  RoomReadResponse,
   RoomResponse,
+  RoomRoleFilter,
+  RoomScopeKind,
   SearchGroup,
   SearchHit,
   SearchResult,
@@ -112,11 +116,23 @@ export const ROOM_FIRST_PHONE = 40;
 export const ROOM_PAGE = 100;
 export const ROOM_PAGE_PHONE = 40;
 
-/** 大厅：after 是上次的 cursor，只取这之后改过的。没有 after 时可带 limit、before（K3，秒）；旧服务端不认，照旧回最近的一大段。
- * project（T1144）：专项页的负责人对话，服务端只回这个专项的那部分（增量、分页都是）；旧服务端不认，回的是整个大厅，页面照旧筛 */
-export async function fetchRoom(after: string | null, o: ReqOpts & { limit?: number; before?: number; project?: string | null } = {}): Promise<RoomWire> {
+export interface FetchRoomOpts extends ReqOpts {
+  limit?: number;
+  before?: number;
+  project?: string | null;
+  scope?: RoomScopeKind;
+  role?: RoomRoleFilter;
+  unreadOnly?: boolean;
+}
+
+/** 房间对话流（v83 三路分房：butler 纯管家 / lead 专项负责人 / activity 全部动态）：
+ * after 是上次的 cursor，只取这之后改过的；没有 after 时可带 limit、before（秒）。 */
+export async function fetchRoom(after: string | null, o: FetchRoomOpts = {}): Promise<RoomWire> {
   const params: Record<string, string | number> = {};
+  if (o.scope) params.scope = o.scope;
   if (o.project) params.project = o.project;
+  if (o.role && o.role !== 'all') params.role = o.role;
+  if (o.unreadOnly) params.unread_only = '1';
   if (after) params.after = after;
   else {
     if (o.limit) params.limit = o.limit;
@@ -124,6 +140,47 @@ export async function fetchRoom(after: string | null, o: ReqOpts & { limit?: num
   }
   const res = await axiosForBackend({ url: '/api/room', method: 'GET', params: Object.keys(params).length ? params : undefined, ...extra(o) });
   return res.data as RoomWire;
+}
+
+/** v83：跨端上报单房或批量已读水位（服务端单调防回退） */
+export async function putRoomRead(body: RoomReadRequest, o: ReqOpts = {}): Promise<RoomReadResponse> {
+  const res = await axiosForBackend({ url: '/api/room/read', method: 'PUT', data: body, ...extra(o) });
+  return res.data as RoomReadResponse;
+}
+
+/** 切后台或关页时使用 fetch keepalive 立即上报未落库的已读水位，兼容自托管与托管前缀 */
+export function flushRoomReadKeepalive(body: RoomReadRequest): void {
+  if (typeof fetch !== 'function') return;
+  let url = '/api/room/read';
+  try {
+    const resolved: string = typeof axiosForBackend.getUri === 'function'
+      ? axiosForBackend.getUri({ url: '/api/room/read' })
+      : '';
+    if (resolved) url = resolved;
+  } catch {
+    url = '/api/room/read';
+  }
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'x-covey-csrf': '1',
+  };
+  const sudaCsrf: unknown = typeof window !== 'undefined'
+    ? (window as unknown as { csrfToken?: unknown }).csrfToken
+    : undefined;
+  if (typeof sudaCsrf === 'string' && sudaCsrf) {
+    headers['X-Suda-Csrf-Token'] = sudaCsrf;
+  }
+  try {
+    void fetch(url, {
+      method: 'PUT',
+      credentials: 'include',
+      keepalive: true,
+      headers,
+      body: JSON.stringify(body),
+    }).catch(() => undefined);
+  } catch {
+    /* 页面卸载或离线时静默忽略，本地缓存保留水位待下次同步 */
+  }
 }
 
 /** v68：按会话聚合的搜索（?v=2）。是打字时要的，按交互排（意图 user）；signal 在换了词时取消上一次。

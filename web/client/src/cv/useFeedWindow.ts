@@ -4,7 +4,7 @@ import type { QueryClient } from '@tanstack/react-query';
 import type { Location } from 'react-router-dom';
 import { toast } from 'sonner';
 import { ROOM_PAGE, ROOM_PAGE_PHONE, TURNS_PAGE, TURNS_PAGE_PHONE } from '@client/src/api/workbench';
-import { loadOlderRoom, loadOlderTurns, turnsKey, type OlderLoadStatus } from '@client/src/hooks/use-workbench';
+import { loadOlderRoom, loadOlderTurns, turnsKey, type OlderLoadStatus, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { getFeedWin, setFeedWin } from '@client/src/lib/conv-store';
 import { usePaneNavigate } from './PaneContext';
 import * as F from './scrollFollow';
@@ -64,7 +64,7 @@ function findSeqElement(root: HTMLElement | null, seq: number, topicKey: string 
  * 对话的末屏窗口：首帧轻绘下一帧扩窗、滚近顶部约 280px 自动续载更早对话并稳稳锚定阅读位置，
  * 以及按 ?seq=、?turn=、刻度栏、?collab= 定位到那一轮（不在窗口里就先把窗口放到它）。
  */
-export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
+export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl }: {
   topicKey: string;
   desktop: boolean;
   groups: Group[];
@@ -73,6 +73,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   roomTurns: RoomTurn[];
   room: { lead?: { key: string; project: string } } | undefined;
   roomProject: string | null;
+  roomSpec?: RoomQuerySpec;
   /** 服务端说还有更早的（K2/K3 的 has_more） */
   older: boolean;
   qc: QueryClient;
@@ -198,7 +199,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     // 在异步请求发出去之前先记离底距离，用户等待期间若继续滚由 onFeedScroll 实时刷新，确保回填当帧即稳稳锚定
     if (el) armGrow(el.scrollHeight - el.scrollTop, false);
     const req: Promise<OlderLoadStatus> = room
-      ? loadOlderRoom(qc, roomProject, undefined, { limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE })
+      ? loadOlderRoom(qc, roomSpec ?? roomProject, undefined, { limit: desktop ? ROOM_PAGE : ROOM_PAGE_PHONE })
       : loadOlderTurns(qc, topicKey, undefined, { limit: desktop ? TURNS_PAGE : TURNS_PAGE_PHONE });
     void req.then((status: OlderLoadStatus) => {
       if (status === 'error') {
@@ -373,7 +374,7 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
       const req: Promise<OlderLoadStatus> = room
         ? (() => {
             roomFetchedFor.current = id;
-            return loadOlderRoom(qc, roomProject, { topicKey: fetchTopicKey, seq: resolved?.fetchSeq ?? wantSeq });
+            return loadOlderRoom(qc, roomSpec ?? roomProject, { topicKey: fetchTopicKey, seq: resolved?.fetchSeq ?? wantSeq });
           })()
         : loadOlderTurns(qc, topicKey, wantSeq);
       void req

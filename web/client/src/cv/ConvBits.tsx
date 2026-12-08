@@ -151,6 +151,7 @@ export const PendingList: React.FC<{
   outbox: OutboxView[];
   loaded: boolean;
   room: boolean;
+  hasCustomEmpty?: boolean;
   queueBubbleOn?: boolean;
   queuedJobs?: readonly QueuedJobView[];
   onResend?: (p: Pending) => void;
@@ -158,7 +159,7 @@ export const PendingList: React.FC<{
   resendLabelFor?: (p: Pending) => string;
   onRestore?: (p: Pending) => void;
   canRestoreFor?: (p: Pending) => boolean;
-}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, queueBubbleOn = false, queuedJobs, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor }) {
+}> = React.memo(function PendingList({ topicKey, turns, outbox, loaded, room, hasCustomEmpty = false, queueBubbleOn = false, queuedJobs, onResend, canResendFor, resendLabelFor, onRestore, canRestoreFor }) {
   const pending: Pending[] = usePending(topicKey);
   useEffect(() => {
     if (!pending.length || !loaded) return;
@@ -179,7 +180,7 @@ export const PendingList: React.FC<{
   const visiblePending: Pending[] = visiblePendingItems(pending, { turns, queuedJobs, queueBubbleOn, room });
   return (
     <>
-      {loaded && !turns.length && !visiblePending.length && !(queuedJobs?.length) ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}
+      {loaded && !hasCustomEmpty && !turns.length && !visiblePending.length && !(queuedJobs?.length) ? <p className="t3" style={{ textAlign: 'center', padding: 24 }}>还没有对话。</p> : null}
       {visiblePending.map((p: Pending) => (
         <PendingBubble
           key={p.id}

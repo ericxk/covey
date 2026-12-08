@@ -239,6 +239,22 @@
     color: var(--wt-tab-idle-ink);
   }
 
+  .cv:not(.m) .wt-tab .wt-act-num {
+    padding: 0 var(--sp-1);
+    min-width: 16px;
+    height: 16px;
+    border-radius: var(--r-pill);
+    background: var(--bg-subtle);
+    color: var(--ink-3);
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-medium);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
   .cv:not(.m) .wt-tab.on .wt-code {
     font-weight: var(--fw-medium);
     color: var(--ink-2);
@@ -511,6 +527,37 @@
     flex-shrink: 0;
   }
 
+  .cv:not(.m) .a-side .a-nav-activity {
+    position: relative;
+  }
+
+  .cv:not(.m) .a-side .a-act-num {
+    margin-left: auto;
+    min-width: 18px;
+    height: 18px;
+    padding: 0 var(--sp-1);
+    border-radius: var(--r-pill);
+    background: var(--bg-subtle);
+    color: var(--ink-3);
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-medium);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cv:not(.m) .a-side .a-act-mini-dot {
+    position: absolute;
+    right: 12px;
+    top: 8px;
+    width: 6px;
+    height: 6px;
+    border-radius: var(--r-pill);
+    background: var(--ink-3);
+  }
+
   .cv:not(.m) .a-side .a-nav-wrap .a-nav-new {
     position: absolute;
     right: var(--sp-2);
@@ -694,6 +741,11 @@
     opacity: 1;
     visibility: visible;
     flex: none;
+  }
+
+  .cv:not(.m) .a-side .a-grph .a-cnt.unread {
+    background: color-mix(in srgb, var(--accent-t) 14%, transparent);
+    color: var(--accent-t);
   }
 
   .cv:not(.m) .a-side .a-grph .a-gacts {

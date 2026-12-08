@@ -1,7 +1,7 @@
 /* 话题对话、大厅的分段取数（T1081，契约 K2、K3）：首屏只取最近一段（话题 30 轮、大厅 40 条），往上翻到顶再按 before 取更早的一段，
  * 并进同一份缓存。增量（after）照旧按 key 合并。游标不进缓存（每次都变，放进去对话会每秒整段重画），在 hooks/use-workbench.ts 的模块变量里。
  * 纯函数，单测在 scripts/feed-page.test.mjs。 */
-import type { CollabView, SyncTombstone, TurnView } from '@shared/api.interface';
+import type { CollabView, RoomReadMark, SyncTombstone, TurnView } from '@shared/api.interface';
 import type { RoomWire, TurnsWire } from '@client/src/api/workbench';
 import { equalTo } from '@client/src/lib/stable';
 import { tombstoneApplies } from './snapshotMerge';
@@ -274,8 +274,15 @@ export interface MergeRoomOptions {
   scopeKey?: string | null;
 }
 
-/** 大厅的增量（after）并进上一份：消费 last_seq / last_seqs / deleted 与 job_id 清退陈旧在跑行，
- *  轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件取最新的；has_more 沿用上一份。
+const sameRoomRead = (a: RoomReadMark | null | undefined, b: RoomReadMark | null | undefined): boolean => {
+  const na: RoomReadMark | null = a ?? null;
+  const nb: RoomReadMark | null = b ?? null;
+  if (na === nb) return true;
+  return !!na && !!nb && na.key === nb.key && na.at === nb.at;
+};
+
+/** 房间增量（after）并进上一份：消费 last_seq / last_seqs / deleted 与 job_id 清退陈旧在跑行，
+ *  轮次按 key 合并（同一轮的新内容覆盖旧的），协作按 key 合并，发件与服务端已读水位取最新的；has_more 沿用上一份。
  *  两端都有具体 butler_key 且不相等（真换了管家）时整份换掉；某次响应 butler_key 暂缺（null）或从 null 恢复时不丢弃已有历史 */
 export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: MergeRoomOptions = {}): RoomWire {
   const { floor: _resFloor, ...cleanRes } = withoutCursor(res) as Omit<RoomWire, 'cursor' | 'deleted'> & Floor;
@@ -288,6 +295,7 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
     return { ...cleanRes, turns: incomingBase, cursor: null, ...(initialFloor === undefined ? {} : { floor: initialFloor }) } as RoomWire;
   }
   const butlerKey: string | null = res.butler_key ?? prev.butler_key;
+  const nextRoomRead: RoomReadMark | null | undefined = res.room_read !== undefined ? res.room_read : prev.room_read;
   const scopeKey: string | null = opts.scopeKey ?? butlerKey;
   let kept: TurnView[] = cutRoomTurns(prev.turns, res.last_seq, res.last_seqs, scopeKey);
   kept = applyTurnTombstones(kept, res.deleted);
@@ -304,14 +312,29 @@ export function mergeRoomInc(prev: RoomWire | undefined, res: RoomWire, opts: Me
     }
   }
   const dedupedPrev: TurnView[] = dedupeRoomRunning(kept);
-  // 零变更短路：没有新轮次、没有水位裁剪/墓碑/在跑清退、没有新协作，发件与管家键也一样：还上一份
-  if (butlerKey === prev.butler_key && !incomingBase.length && dedupedPrev === prev.turns && !res.collabs?.length && same(prev.outbox, res.outbox)) return prev;
+  // 零变更短路：没有新轮次、没有水位裁剪/墓碑/在跑清退、没有新协作，发件、管家键与已读水位也一样：还上一份
+  if (
+    butlerKey === prev.butler_key
+    && !incomingBase.length
+    && dedupedPrev === prev.turns
+    && !res.collabs?.length
+    && same(prev.outbox, res.outbox)
+    && sameRoomRead(prev.room_read, nextRoomRead)
+  ) return prev;
   const merged: TurnView[] = dedupeRoomRunning(union(dedupedPrev, incomingBase));
   const turns: TurnView[] = sameList(merged, prev.turns) ? prev.turns : merged;
   const collabs: CollabView[] | undefined = prev.collabs || res.collabs ? mergeCollabs(prev.collabs, res.collabs) : undefined;
   // 往上翻的下界照上一份：增量带回的旧行不拉低它（floor）；若上一份无常规下界且本次是完整首屏，则采用本次首屏下界
   const floor: number | undefined = roomFloorOf(prev) ?? roomMinAt(prev.turns) ?? (opts.full ? initialFloor : undefined);
-  const { has_more: _hm, ...rest } = { ...cleanRes, butler_key: butlerKey, turns, cursor: null, ...(collabs?.length ? { collabs } : {}), ...(floor === undefined ? {} : { floor }) };
+  const { has_more: _hm, ...rest } = {
+    ...cleanRes,
+    butler_key: butlerKey,
+    turns,
+    cursor: null,
+    ...(nextRoomRead !== undefined ? { room_read: nextRoomRead } : {}),
+    ...(collabs?.length ? { collabs } : {}),
+    ...(floor === undefined ? {} : { floor }),
+  };
   const hasMore: boolean | undefined = prev.has_more === true || res.has_more === true ? true : prev.has_more;
   return (hasMore === undefined ? rest : { ...rest, has_more: hasMore }) as RoomWire;
 }
@@ -411,8 +434,9 @@ export function mergeCollabs(prev: readonly CollabView[] | undefined, next: read
   return [...by.values()].sort((a: CollabView, b: CollabView) => b.updated_at - a.updated_at);
 }
 
-/** 一轮在时间线上的时刻：你说的按开始，回答按结束（在跑的按开始），发到私聊的话题结论按发出的时刻 */
+/** 一轮在时间线上的时刻：优先使用 v83 服务端权威 room_at，其次 relayed_at，最后按角色取开始或结束时刻 */
 export function turnAt(t: TurnView): number {
+  if (typeof t.room_at === 'number' && Number.isFinite(t.room_at) && t.room_at > 0) return t.room_at;
   if (t.relayed_at) return t.relayed_at;
   if (t.role === 'owner') return t.started_at ?? t.ended_at ?? 0;
   return t.ended_at || t.started_at || 0;

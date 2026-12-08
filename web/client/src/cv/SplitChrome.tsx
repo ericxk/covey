@@ -7,7 +7,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
+import { Activity, ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -62,6 +62,9 @@ function paneMetaOf(
   }
   if (target.kind === 'app') {
     return { title: appItem?.title ?? target.key, code: '', tone: null };
+  }
+  if (target.kind === 'activity') {
+    return { title: '全部动态', code: '', tone: null };
   }
   if (target.kind === 'butler') {
     const bt: SnapshotTopic | undefined = snap?.butler_key ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key) : undefined;
@@ -289,6 +292,8 @@ export const SplitPaneHeader: React.FC<{
             <LayoutDashboard className="sp-ic" />
           ) : pane.target.kind === 'app' ? (
             <WorkbenchIcon name={appItem?.icon ?? 'grid'} className="sp-ic" />
+          ) : pane.target.kind === 'activity' ? (
+            <Activity className="sp-ic" />
           ) : pane.target.kind === 'butler' ? (
             meta.tone ? <Dot tone={meta.tone} /> : <RoleAvatar name="butler" size={14} />
           ) : pane.target.kind === 'project' ? (

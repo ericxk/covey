@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
-import type { RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
+import type { RoomResponse, RoomRoleFilter, RoomScopeKind, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import {
   fetchRoom,
   fetchTurns,
@@ -14,14 +14,14 @@ import {
   type RoomWire,
   type TurnsWire,
 } from '@client/src/api/workbench';
-import { bootEntry, bootRoom, rememberRoom } from '@client/src/data/snapCache';
+import { bootRoom, rememberRoom } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
 import { panePollInterval, trackFocusedQueryKey, UNFOCUSED_POLL_MS } from '@client/src/data/snapshotMerge';
 import { isRunningTurn } from '@client/src/cv/lib';
 import { useIsDesktop } from './use-breakpoint';
-import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey } from './query-shared';
+import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey, type RoomQuerySpec } from './query-shared';
 
 export { panePollInterval, UNFOCUSED_POLL_MS };
 
@@ -160,22 +160,66 @@ export function loadOlderTurns(qc: QueryClient, key: string, untilSeq?: number, 
   return p;
 }
 
-/** 推导大厅或专项负责人房间对账时允许认领的 viewKey 集合，避免房间同名文字误收独立话题页的乐观气泡 */
+export interface RoomTurnsOptions {
+  scope?: RoomScopeKind;
+  role?: RoomRoleFilter;
+  unreadOnly?: boolean;
+}
+
+function resolveRoomSpec(
+  projectOrSpec: string | null | RoomQuerySpec = null,
+  opts?: RoomTurnsOptions,
+): { scope: RoomScopeKind; project: string | null; role: RoomRoleFilter; unreadOnly: boolean } {
+  if (projectOrSpec && typeof projectOrSpec === 'object') {
+    const project: string | null = projectOrSpec.project ?? null;
+    const scope: RoomScopeKind = projectOrSpec.scope ?? (project ? 'lead' : 'butler');
+    const role: RoomRoleFilter = scope === 'activity' ? (projectOrSpec.role ?? 'all') : 'all';
+    const unreadOnly: boolean = scope === 'activity' ? Boolean(projectOrSpec.unreadOnly) : false;
+    return { scope, project: scope === 'lead' ? project : null, role, unreadOnly };
+  }
+  const project: string | null = typeof projectOrSpec === 'string' && projectOrSpec ? projectOrSpec : null;
+  const scope: RoomScopeKind = opts?.scope ?? (project ? 'lead' : 'butler');
+  const role: RoomRoleFilter = scope === 'activity' ? (opts?.role ?? 'all') : 'all';
+  const unreadOnly: boolean = scope === 'activity' ? Boolean(opts?.unreadOnly) : false;
+  return { scope, project: scope === 'lead' ? project : null, role, unreadOnly };
+}
+
+function roomIdOf(spec: { scope: RoomScopeKind; project: string | null; role: RoomRoleFilter; unreadOnly: boolean }): string {
+  if (spec.scope === 'lead' && spec.project) return `p:${spec.project}`;
+  if (spec.scope === 'activity') return `a:${spec.role}:${spec.unreadOnly ? 'u' : 'all'}`;
+  return 'b:butler';
+}
+
+function roomCacheSlotOf(spec: { scope: RoomScopeKind; project: string | null; role: RoomRoleFilter; unreadOnly: boolean }): string | null {
+  if (spec.scope === 'lead' && spec.project) return spec.project;
+  if (spec.scope === 'butler') return 'scope:butler';
+  if (spec.scope === 'activity' && spec.role === 'all' && !spec.unreadOnly) return 'scope:activity';
+  return null;
+}
+
+/** 推导纯管家、专项负责人或全部动态房间对账时允许认领的 viewKey 集合，避免同名文字误收其他对话的乐观气泡 */
 export function roomViewKeys(
   roomData: Pick<RoomResponse, 'butler_key'>,
   project: string | null,
   snap?: SnapshotResponse,
   extraViewKey?: string | null,
+  scope: RoomScopeKind = project ? 'lead' : 'butler',
 ): string[] {
   const keys = new Set<string>();
   if (extraViewKey) keys.add(extraViewKey);
-  if (project) {
+  if (scope === 'lead' && project) {
+    keys.add(`lead:${project}`);
     const proj: SnapshotProject | undefined = snap?.projects.find((p: SnapshotProject) => p.key === project);
     if (proj?.lead_topic_key) keys.add(proj.lead_topic_key);
     for (const t of snap?.topics ?? []) {
       if (t.kind === 'lead' && t.project_key === project) keys.add(t.key);
     }
+  } else if (scope === 'activity') {
+    keys.add('activity');
+    if (roomData.butler_key) keys.add(roomData.butler_key);
+    if (snap?.butler_key) keys.add(snap.butler_key);
   } else {
+    keys.add('butler');
     if (roomData.butler_key) keys.add(roomData.butler_key);
     if (snap?.butler_key) keys.add(snap.butler_key);
   }
@@ -185,53 +229,60 @@ export function roomViewKeys(
 /** 页面打开后从服务端拉取过房间首屏的标识，首次线上到达时整份替换冷启动 IDB 缓存，避免残留陈旧在跑行 */
 const fetchedRooms = new Set<string>();
 
-/** 该房间（大厅或某专项负责人对话）在本会话中是否已从服务端拉回过真实轮次（区分冷启 IDB 缓存） */
-export const isRoomFetched = (project: string | null = null): boolean => fetchedRooms.has(project ? `p:${project}` : 'hall');
+/** 该房间（纯管家、全部动态或专项负责人对话）在本会话中是否已从服务端拉回过真实轮次（区分冷启 IDB 缓存） */
+export const isRoomFetched = (projectOrSpec: string | null | RoomQuerySpec = null, opts?: RoomTurnsOptions): boolean =>
+  fetchedRooms.has(roomIdOf(resolveRoomSpec(projectOrSpec, opts)));
 
-/** 大厅的几路轮次：按 cursor 增量取，按 key 合并（同一轮的新内容覆盖旧的），发件取最新的。第一次只取最近 ROOM_FIRST 条（K3），往上翻再取。
- * project：专项页的负责人对话只取这个专项的（T1144；以前取大厅最近 40 条再在页面上筛，专项安静一阵就只剩一行） */
-export function useRoomTurns(enabled = true, project: string | null = null, viewKey: string | null = null) {
+/** 三路分房轮次（v83）：butler 纯管家 / lead 专项负责人 / activity 全部动态，按 cursor 增量取并按 key 合并 */
+export function useRoomTurns(
+  enabled = true,
+  project: string | null = null,
+  viewKey: string | null = null,
+  opts?: RoomTurnsOptions,
+) {
   const qc: QueryClient = useQueryClient();
   const live: boolean = usePaneActive();
   const tier: PaneTier = usePaneTier();
   const phone: boolean = !useIsDesktop();
-  const key: readonly unknown[] = useMemo(() => roomKey(project), [project]);
+  const spec = resolveRoomSpec(project, opts);
+  const { scope, project: roomProject, role, unreadOnly } = spec;
+  const key: readonly unknown[] = useMemo(
+    () => roomKey({ scope, project: roomProject, role, unreadOnly }),
+    [scope, roomProject, role, unreadOnly],
+  );
   useTrackFocusedQuery(key, enabled && live && tier === 'focused');
-  const roomId: string = project ? `p:${project}` : 'hall';
-  // 同上：大厅最近的一段（游标没存，所以第一次取最近一段，和快照里的轮次按 key 合并）。专项的负责人对话另存了最近几个专项的尾巴
-  // （snapCache.ts bootRoom）：冷启动、关了再开时先画上次的那一屏，同一刻照常取线上的一整段整份替换
-  const boot = project ? {
-    initialData: (): RoomWire | undefined => bootRoom(project)?.data,
-    initialDataUpdatedAt: (): number | undefined => bootRoom(project)?.at,
-  } : {
-    initialData: (): RoomWire | undefined => bootEntry()?.room ?? undefined,
-    initialDataUpdatedAt: (): number | undefined => bootEntry()?.roomAt || undefined,
-  };
+  const roomId: string = roomIdOf(spec);
+  const cacheSlot: string | null = roomCacheSlotOf(spec);
+  const boot = cacheSlot ? {
+    initialData: (): RoomWire | undefined => bootRoom(cacheSlot)?.data,
+    initialDataUpdatedAt: (): number | undefined => bootRoom(cacheSlot)?.at,
+  } : {};
   const roomLimit: number = phone ? ROOM_FIRST_PHONE : ROOM_FIRST;
   return useQuery<RoomWire>({
     queryKey: key,
     queryFn: async (): Promise<RoomWire> => {
       const prev: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
       const seeded: boolean = !!prev && !fetchedRooms.has(roomId);
-      const after: string | null = seeded ? null : cursorOf(prev);
-      const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', project } : { limit: roomLimit, intent: 'user', project });
+      // 全部动态只看未读模式下，原房已读条目不会下发删除墓碑，统一拉首屏避免已读项滞留
+      const after: string | null = seeded || (scope === 'activity' && unreadOnly) ? null : cursorOf(prev);
+      const baseOpts = { scope, project: roomProject, role, unreadOnly };
+      const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', ...baseOpts } : { limit: roomLimit, intent: 'user', ...baseOpts });
       fetchedRooms.add(roomId);
       const cur: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? prev;
-      const scopeKey: string | null = project ? viewKey : (res.butler_key ?? cur?.butler_key ?? null);
-      // 增量轮询发现管家刚恢复或换了新管家时，不能拿空增量替换已有历史并沿用旧游标，补拉一页完整首屏再合并
-      if (after && cur && roomNeedsFullRefetch(cur, res)) {
-        const full: RoomWire = await fetchRoom(null, { limit: roomLimit, intent: 'poll', project });
+      const scopeKey: string | null = scope === 'lead' ? viewKey : (res.butler_key ?? cur?.butler_key ?? null);
+      if (after && cur && scope !== 'lead' && roomNeedsFullRefetch(cur, res)) {
+        const full: RoomWire = await fetchRoom(null, { limit: roomLimit, intent: 'poll', ...baseOpts });
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
-        const mergedFull: RoomWire = mergeRoomInc(latest, full, { full: true, scopeKey: project ? viewKey : full.butler_key });
-        pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
-        if (project) rememberRoom(project, mergedFull);
+        const mergedFull: RoomWire = mergeRoomInc(latest, full, { full: true, scopeKey: full.butler_key });
+        pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, roomProject, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey, scope));
+        if (cacheSlot) rememberRoom(cacheSlot, mergedFull);
         return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
-      const merged: RoomWire = seeded
+      const merged: RoomWire = seeded || (scope === 'activity' && unreadOnly)
         ? mergeRoomInc(undefined, res, { full: true, scopeKey })
         : mergeRoomInc(cur, res, { full: !after, scopeKey });
-      pendingOps.reconcileRoom(merged, roomViewKeys(merged, project, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey));
-      if (project) rememberRoom(project, merged);
+      pendingOps.reconcileRoom(merged, roomViewKeys(merged, roomProject, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey, scope));
+      if (cacheSlot) rememberRoom(cacheSlot, merged);
       return withCursor(merged, res.cursor ?? after);
     },
     structuralSharing: keepCursor,
@@ -239,9 +290,15 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
     refetchInterval: (q): number | false => {
       if (q.state.data?.turns.some(isRunningTurn)) return panePollInterval(tier, true, phone, POLL_MS, SLOW_POLL_MS);
       const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
-      const busy: boolean = project
-        ? !!snap?.topics.some((t: SnapshotTopic) => t.kind === 'lead' && t.project_key === project && t.state === '在做')
-        : !!snap?.topics.some((t: SnapshotTopic) => (t.kind === 'butler' || t.kind === 'lead') && t.state === '在做');
+      let busy = false;
+      if (scope === 'lead' && roomProject) {
+        busy = !!snap?.topics.some((t: SnapshotTopic) => t.project_key === roomProject && (t.kind === 'lead' || t.kind === 'topic') && t.state === '在做');
+      } else if (scope === 'butler') {
+        // 纯管家页只由管家自身和直管独立话题驱动高频轮询，不受无关专项负责人拖累
+        busy = !!snap?.topics.some((t: SnapshotTopic) => (t.kind === 'butler' || (t.kind === 'topic' && !t.project_key && !t.chat)) && t.state === '在做');
+      } else {
+        busy = !!snap?.topics.some((t: SnapshotTopic) => !t.chat && t.state === '在做');
+      }
       return panePollInterval(tier, busy, phone, POLL_MS, SLOW_POLL_MS);
     },
     staleTime: 1000,
@@ -250,19 +307,21 @@ export function useRoomTurns(enabled = true, project: string | null = null, view
   });
 }
 
-/** 大厅（或专项页的负责人对话）往上翻到顶：取更早的一段（K3）；带 until 时循环往回取到目标轮次（最多 12 页） */
+/** 房间往上翻到顶：取更早的一段（K3）；带 until 时循环往回取到目标轮次（最多 12 页） */
 const roomOlder = new Map<string, Promise<OlderLoadStatus>>();
 
 export function loadOlderRoom(
   qc: QueryClient,
-  project: string | null = null,
+  projectOrSpec: string | null | RoomQuerySpec = null,
   until?: { topicKey: string; seq: number },
-  opts?: { limit?: number },
+  opts?: { limit?: number; scope?: RoomScopeKind; role?: RoomRoleFilter; unreadOnly?: boolean },
 ): Promise<OlderLoadStatus> {
-  const id: string = `${project ?? ''}:${until ? `${until.topicKey}#${until.seq}` : ''}`;
+  const spec = resolveRoomSpec(projectOrSpec, opts);
+  const { scope, project: roomProject, role, unreadOnly } = spec;
+  const id: string = `${roomIdOf(spec)}:${until ? `${until.topicKey}#${until.seq}` : ''}`;
   const inFlight: Promise<OlderLoadStatus> | undefined = roomOlder.get(id);
   if (inFlight) return inFlight;
-  const key: readonly unknown[] = roomKey(project);
+  const key: readonly unknown[] = roomKey({ scope, project: roomProject, role, unreadOnly });
   const pageLimit: number = opts?.limit ?? ROOM_PAGE;
   const reached = (cur: RoomWire): boolean => {
     if (!until) return true;
@@ -283,7 +342,7 @@ export function loadOlderRoom(
         qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor({ ...c, has_more: false }, cursorOf(c)) : c));
         return loadedAny ? 'loaded' : 'empty';
       }
-      const res: RoomWire = await fetchRoom(null, { limit: pageLimit, before, intent: 'user', project });
+      const res: RoomWire = await fetchRoom(null, { limit: pageLimit, before, intent: 'user', scope, project: roomProject, role, unreadOnly });
       qc.setQueryData<RoomWire>(key, (c: RoomWire | undefined) => (c ? withCursor(mergeRoomOlder(c, res), cursorOf(c)) : c));
       if (!res.turns.length) return loadedAny ? 'loaded' : 'empty';
       loadedAny = true;

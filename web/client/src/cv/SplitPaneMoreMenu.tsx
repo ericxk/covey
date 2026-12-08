@@ -28,6 +28,7 @@ import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useNavigate } from 'react-router-dom';
 import {
+  activityHref,
   butlerActionFlags,
   butlerHref,
   copyActionLink,
@@ -156,7 +157,7 @@ export const SplitPaneMoreMenu: React.FC<{
   );
 
   const memberCount: number = useMemo(() => {
-    if (pane.target.kind !== 'butler' || !snap) return 0;
+    if (pane.target.kind !== 'activity' || !snap) return 0;
     return candidates(snap).filter((c) => c.role !== TOPIC).length;
   }, [pane.target.kind, snap]);
 
@@ -233,17 +234,17 @@ export const SplitPaneMoreMenu: React.FC<{
     canRename: Boolean(pane.target.kind === 'topic' ? tFlags?.rename : pFlags?.rename),
     canOpenProject: Boolean(tFlags?.openProject),
     hasFeishuUrl: Boolean(topic?.chat?.open_url),
-    canNewTopic: Boolean(pane.target.kind === 'project' ? pFlags?.newTopic : bFlags.newTopic),
+    canNewTopic: Boolean(pane.target.kind === 'project' ? pFlags?.newTopic : pane.target.kind === 'butler' ? bFlags.newTopic : false),
     canAvatar: Boolean(pFlags?.avatar),
     hasSession: Boolean(sessionView),
-    hasMembers: pane.target.kind === 'butler' && Boolean(snap),
+    hasMembers: pane.target.kind === 'activity' && Boolean(snap),
     hasProjectOps: Boolean(project && !isHalted(project)),
     canCopyLink: Boolean(
       pane.target.kind === 'topic'
         ? tFlags?.copyLink
         : pane.target.kind === 'project'
           ? pFlags?.copyLink
-          : pane.target.kind === 'app'
+          : pane.target.kind === 'app' || pane.target.kind === 'activity'
             ? true
             : bFlags.copyLink,
     ),
@@ -616,7 +617,7 @@ export const SplitPaneMoreMenu: React.FC<{
                     <span className="sp-more-tx">复制链接</span>
                   </button>
                 </>
-              ) : pane.target.kind === 'butler' ? (
+              ) : pane.target.kind === 'activity' ? (
                 <>
                   {snap ? (
                     <button
@@ -632,6 +633,23 @@ export const SplitPaneMoreMenu: React.FC<{
                       <ChevronRight className="sp-more-chev" aria-hidden="true" />
                     </button>
                   ) : null}
+                  <div className="wt-msep" role="separator" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-copy"
+                    onClick={() => {
+                      copyActionLink(activityHref());
+                      close({ restoreFocus: true });
+                    }}
+                  >
+                    <Link2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">复制链接</span>
+                  </button>
+                </>
+              ) : pane.target.kind === 'butler' ? (
+                <>
                   {bFlags.newTopic ? (
                     <button
                       type="button"

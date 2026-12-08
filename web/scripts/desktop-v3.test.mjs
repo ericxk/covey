@@ -561,13 +561,13 @@ test('跨层话题配色守卫（风格 1 无框柔底彩字 + 12 色 WCAG AA）
   assert.match(dcss, /@media\s*\(hover:\s*none\)\s*\{[\s\S]*?\.a-tpw\s+\.a-tacts[\s\S]*?\.a-grph\s+\.a-gacts/u, '触屏宽屏须保留常驻轻量更多入口');
 });
 
-test('桌面侧栏与专项一览历史专项入口守卫：历史专项紧跟活跃专项且在管家前、搜索穿透只看活跃、/projects 支持历史专项视图', () => {
+test('桌面侧栏与专项一览结构守卫（方案 B）：管家置顶于对话树并紧接活跃专项与历史专项、搜索穿透只看活跃、/projects 支持历史专项视图', () => {
   const side = read('cv/Sidebar.tsx');
-  const liveIdx = side.indexOf('{live.map(');
+  const butlerIdx = side.indexOf('{showButlerInTree ? (');
+  const liveIdx = side.indexOf('{live.map((x: SideProject) => (showProjectInTree');
   const histIdx = side.indexOf('data-testid="side-history-projects"');
-  const butlerIdx = side.indexOf('<div id="side-topics">');
-  assert.ok(liveIdx > 0 && histIdx > 0 && butlerIdx > 0, '侧栏须同时存在活跃专项、历史专项与普通话题区');
-  assert.ok(liveIdx < histIdx && histIdx < butlerIdx, '桌面侧栏历史专项折叠区须排在活跃专项紧下方且在管家/普通话题之前');
+  assert.ok(butlerIdx > 0 && liveIdx > 0 && histIdx > 0, '侧栏须同时存在树顶管家、活跃专项与历史专项区');
+  assert.ok(butlerIdx < liveIdx && liveIdx < histIdx, '方案 B 桌面侧栏顺序须为：管家树顶分组 → 活跃专项 → 历史专项折叠区');
   assert.match(side, /data-testid="side-projects-all-link"/u, '侧栏专项标题旁须提供清晰可辨的 /projects 全部入口');
   assert.match(side, /st\.closed \|\| st\.ownerStopped \|\| quietLong/u, 'p2done 须将手动停止的空闲专项归入历史专项');
   assert.match(side, /const historyProjects: SideProject\[\] = effectiveScope === 'all' \? old : \[\];/u, '开启只看活跃时仍保留历史专项折叠入口');

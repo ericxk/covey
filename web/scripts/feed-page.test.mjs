@@ -117,7 +117,7 @@ test('大厅与负责人增量合并：butler_key 暂缺（null）或从 null �
   assert.equal(P.roomNeedsFullRefetch(prev, { butler_key: 'x' }), true);
   const hookSrc = readFileSync(new URL('../client/src/hooks/use-turns.ts', import.meta.url), 'utf8');
   assert.match(hookSrc, /roomNeedsFullRefetch\(cur, res\)/u);
-  assert.match(hookSrc, /fetchRoom\(null, \{ limit: roomLimit, intent: 'poll', project \}\)/u);
+  assert.match(hookSrc, /fetchRoom\(null, \{ limit: roomLimit, intent: 'poll', \.\.\.baseOpts \}\)/u);
 });
 
 test('没变的对象沿用上一次的：浅相等就用旧对象；大厅每次新建的 targets、routeView 按有限深度比', () => {

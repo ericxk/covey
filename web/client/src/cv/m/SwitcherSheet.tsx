@@ -9,6 +9,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
+  Activity,
   ChevronRight,
   Clock,
   FileText,
@@ -517,10 +518,12 @@ const SwitcherBody: React.FC = () => {
   // 区 1：最近打开（最新在左）
   const recentItems = useMemo(() => {
     if (!snap) return [];
-    const out: { tab: WorkTab; id: string; to: string; label: string; number?: number; avatar?: string }[] = [];
+    const out: { tab: WorkTab; id: string; to: string; label: string; number?: number; avatar?: string; isActivity?: boolean }[] = [];
     for (const tab of [...workTabs].reverse()) {
       const id = tabId(tab);
-      if (tab.type === 'butler') {
+      if (tab.type === 'activity') {
+        out.push({ tab, id, to: '/activity', label: '全部动态', isActivity: true });
+      } else if (tab.type === 'butler') {
         if (!snap.butler_key) continue;
         out.push({ tab, id, to: '/butler', label: '管家', avatar: 'butler' });
       } else if (tab.type === 'project') {
@@ -793,6 +796,7 @@ const SwitcherBody: React.FC = () => {
                           onClick={closeSwitcher}
                         >
                           <span className="sw-chip-in">
+                            {item.isActivity ? <Activity size={15} aria-hidden="true" /> : null}
                             {item.avatar ? <RoleAvatar name={item.avatar} size={18} /> : null}
                             {item.number ? <TopicBadge number={item.number} /> : null}
                             <span className="sw-chip-t">{item.label}</span>

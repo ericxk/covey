@@ -1,7 +1,7 @@
 /** 方案 1 顶部多话题/多专项工作标签栏的状态与纯函数（持久化到 localStorage）。 */
 import { useSyncExternalStore } from 'react';
 
-export type WorkTabKind = 'topic' | 'project' | 'butler' | 'app';
+export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app';
 
 export interface WorkTab {
   type: WorkTabKind;
@@ -17,6 +17,7 @@ export const tabId = (t: WorkTab): string => `${t.type}:${t.key}`;
 
 export const tabPath = (t: WorkTab): string => {
   if (t.type === 'butler') return '/butler';
+  if (t.type === 'activity') return '/activity';
   if (t.type === 'project') return `/projects/${encodeURIComponent(t.key)}`;
   if (t.type === 'app') {
     const slash: number = t.key.indexOf('/');
@@ -28,9 +29,10 @@ export const tabPath = (t: WorkTab): string => {
   return `/topics/${encodeURIComponent(t.key)}`;
 };
 
-/** 把路径解析成可挂进工作标签栏的项（话题页、专项页、管家页或工作台应用页）；看板、设置等不是工作标签 */
+/** 把路径解析成可挂进工作标签栏的项（话题页、专项页、管家页、全部动态页或工作台应用页）；看板、设置等不是工作标签 */
 export function parseWorkRoute(pathname: string): WorkTab | null {
   if (pathname === '/butler') return { type: 'butler', key: 'butler' };
+  if (pathname === '/activity') return { type: 'activity', key: 'activity' };
   const am: RegExpMatchArray | null = /^\/apps\/([^/]+)\/([^/]+)(?:\/|$)/u.exec(pathname);
   if (am) {
     try {
@@ -235,6 +237,7 @@ export function isWorkPathValid(
   const tab: WorkTab | null = parseWorkRoute(pathname);
   if (!tab) return true;
   if (tab.type === 'butler') return hasButler;
+  if (tab.type === 'activity') return true;
   if (tab.type === 'app') return appKeys ? appKeys.has(tab.key) : true;
   if (tab.type === 'topic') return topicKeys.has(tab.key) || !!keepTopicKeys?.has(tab.key);
   return projectKeys.has(tab.key);
@@ -252,11 +255,13 @@ export function pruneTabs(
   const next: WorkTab[] = tabs.filter((t: WorkTab) => (
     t.type === 'butler'
       ? hasButler
-      : t.type === 'app'
-        ? (appKeys ? appKeys.has(t.key) : true)
-        : t.type === 'topic'
-          ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
-          : projectKeys.has(t.key)
+      : t.type === 'activity'
+        ? true
+        : t.type === 'app'
+          ? (appKeys ? appKeys.has(t.key) : true)
+          : t.type === 'topic'
+            ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
+            : projectKeys.has(t.key)
   ));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
@@ -275,7 +280,7 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
       const rawPreview = (item as { preview?: unknown }).preview;
-      if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'app') || typeof key !== 'string' || !key) continue;
+      if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'activity' && type !== 'app') || typeof key !== 'string' || !key) continue;
       const preview: boolean = Boolean(rawPreview) && !hasPreview;
       if (preview) hasPreview = true;
       const t: WorkTab = preview ? { type, key, preview: true } : { type, key };

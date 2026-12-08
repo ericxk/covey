@@ -1,4 +1,6 @@
 
+import type { RoomRoleFilter, RoomScopeKind } from '@shared/api.interface';
+
 /**
  * 所有列表来自同一份快照，每 1 秒取一次：带 ?since= 只取变过的话题（数据约定 v38，见 data/snapshotMerge.ts），整份只在要校准时取
  * （第一次、增量断档、断线或离线满 10 分钟、在后台待满 10 分钟切回来，另有 30 分钟的长兜底：data/snapshotMerge.ts planSnapshot）；
@@ -24,11 +26,36 @@ export const quietWhenHidden = (live: boolean): { notifyOnChangeProps?: [] } => 
 
 export const ROOM_KEY = ['room'] as const;
 
+export interface RoomQuerySpec {
+  scope?: RoomScopeKind;
+  project?: string | null;
+  role?: RoomRoleFilter;
+  unreadOnly?: boolean;
+}
+
 /**
- * 大厅（不给 project）或专项页负责人对话（T1144）的那一份：专项的单独一份缓存，有自己的游标、往上翻，服务端只回这个专项的部分。
- * 键以 ROOM_KEY 开头：按 ROOM_KEY 刷新、作废、停取（发件回执后取大厅、撤销记忆后改缓存）时连专项的几份一起
+ * 三路分房查询键（v83）：
+ * - 专项负责人（lead）：['room', 'project', project]
+ * - 纯管家（butler）：['room', 'butler']
+ * - 全部动态（activity）：['room', 'activity', role, unreadOnly ? 'unread' : 'all']
+ * 键均以 ROOM_KEY 开头，按 ROOM_KEY 刷新、作废、停取时统一覆盖全部房间缓存。
  */
-export const roomKey = (project?: string | null): readonly unknown[] => (project ? [...ROOM_KEY, 'project', project] : ROOM_KEY);
+export function roomKey(spec?: string | null | RoomQuerySpec): readonly unknown[] {
+  if (typeof spec === 'string') {
+    return spec ? [...ROOM_KEY, 'project', spec] : [...ROOM_KEY, 'butler'];
+  }
+  if (!spec) return [...ROOM_KEY, 'butler'];
+  const scope: RoomScopeKind = spec.scope ?? (spec.project ? 'lead' : 'butler');
+  if (scope === 'lead' && spec.project) return [...ROOM_KEY, 'project', spec.project];
+  if (scope === 'activity') {
+    const role: RoomRoleFilter = spec.role ?? 'all';
+    return [...ROOM_KEY, 'activity', role, spec.unreadOnly ? 'unread' : 'all'];
+  }
+  return [...ROOM_KEY, 'butler'];
+}
+
+/** 全部动态各筛选变体的公共缓存前缀（供快照失效与水位更新） */
+export const ACTIVITY_ROOM_KEY = [...ROOM_KEY, 'activity'] as const;
 
 /** 悬停预取的意图延迟：鼠标停 120 毫秒才算想点（划过侧栏不发一串请求）；触屏不预取（滑动列表时手指一按就发 200 轮请求，T1073 实测） */
 export const HOVER_INTENT_MS = 120;

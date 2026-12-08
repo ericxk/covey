@@ -11,7 +11,7 @@ import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { markCompactSnap } from '@client/src/lib/compactSnap';
 import { whenIdle } from '@client/src/lib/idle';
 import { seedBootSync, snapshotSyncMeta } from './use-snapshot';
-import { ROOM_KEY, SNAPSHOT_KEY, turnsKey, useMe } from './use-workbench';
+import { ROOM_KEY, roomKey, SNAPSHOT_KEY, turnsKey, useMe } from './use-workbench';
 
 /** 冷启动读到的最近几个话题放进查询缓存（Shell 第一次画的时候做一次，话题页挂上时已经有了；更新时刻是存下的那一刻，照常马上取增量） */
 function seedTurns(qc: QueryClient): void {
@@ -46,7 +46,7 @@ export function useSnapshotCache(): void {
       setSyncedAt(e.snapshot.synced_at);
       syncTopicIndex(e.snapshot.topics);
     }
-    if (e.room && !qc.getQueryData(ROOM_KEY)) qc.setQueryData(ROOM_KEY, e.room, { updatedAt: e.roomAt });
+    // 旧单一大厅缓存不再回灌到新纯管家查询键，避免旧版本地缓存里混杂的负责人轮次首屏闪现
     for (const [key, t] of Object.entries(e.turns)) {
       if (!qc.getQueryData(turnsKey(key))) qc.setQueryData<TurnsWire>(turnsKey(key), t.data, { updatedAt: t.at });
     }
@@ -94,7 +94,7 @@ export function useSnapshotCache(): void {
       const sq: Query | undefined = cache.find({ queryKey: SNAPSHOT_KEY });
       if (!w || !sq || sq.state.dataUpdateCount === 0) return;
       const snap = sq.state.data as SnapshotResponse | undefined;
-      const rq: Query | undefined = cache.find({ queryKey: ROOM_KEY });
+      const rq: Query | undefined = cache.find({ queryKey: roomKey({ scope: 'butler' }), exact: true });
       const room = (rq?.state.data as RoomResponse | undefined) ?? null;
       if (!snap) return;
       // 最近从线上取过的话题（预取的也算）

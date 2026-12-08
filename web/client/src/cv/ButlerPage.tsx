@@ -6,7 +6,6 @@ import { isRoomFetched, useRoomTurns, useSnapshot, useSnapshotLive } from '@clie
 import { butlerActionFlags, butlerHref, copyActionLink, useActionCaps } from './actions';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
-import { MemberMenu } from './MemberMenu';
 import { RoleAvatar } from './RoleAvatar';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
 import { SessionChip } from './SessionChip';
@@ -15,7 +14,6 @@ import { Pill } from './ui';
 import { engineText, toneWord, type ToneKey } from './lib';
 import {
   isFailedTurn,
-  isLeadTopic,
   openQuestionKeys,
   resolveTopicHeadTone,
   selectStopPressing,
@@ -33,12 +31,12 @@ const ButlerPage: React.FC = () => {
   const flags = butlerActionFlags(caps);
   const [moreOpen, setMoreOpen] = useState<boolean>(false);
 
-  const room = useMemo(() => ({}), []);
+  const room = useMemo(() => ({ scope: 'butler' as const }), []);
   const key: string | null = data?.butler_key ?? null;
-  const rq = useRoomTurns(Boolean(key), null, key);
+  const rq = useRoomTurns(Boolean(key), null, key, { scope: 'butler' });
   const t = data?.topics.find((x) => x.key === key);
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(data), [data]);
-  const ownTurnsReady: boolean = Boolean(key && rq.data && (rq.isFetchedAfterMount || isRoomFetched(null)));
+  const ownTurnsReady: boolean = Boolean(key && rq.data && (rq.isFetchedAfterMount || isRoomFetched({ scope: 'butler' })));
   const ownTurns = useMemo(
     () => (key && rq.data ? filterOwnTurns(rq.data.turns, key, true) : []),
     [key, rq.data],
@@ -78,72 +76,66 @@ const ButlerPage: React.FC = () => {
     || butlerTone === 'stuck'
     || butlerTone === 'running'
     || butlerTone === 'queued';
-  const activeLeads: number = useMemo(
-    () => (data?.topics ?? []).filter((x) => isLeadTopic(x) && selectTopicView(x, { qKeys, live: snapLive }).doing).length,
-    [data?.topics, qKeys, snapLive],
-  );
   const mobileSub: React.ReactNode = useMemo(() => {
     if (desktop) return undefined;
     if (t && showHeadBadge && butlerTone) {
       return (
         <>
-          <span className="short">大厅管家</span>
+          <span className="short">管家</span>
           <span className="m-conv-sub-sep">·</span>
           <span className={`m-conv-sub-txt tone-${butlerTone}`}>{toneWord(butlerTone)}</span>
         </>
       );
     }
-    if (activeLeads > 0) {
-      return (
-        <>
-          <span className="short">大厅管家</span>
-          <span className="m-conv-sub-sep">·</span>
-          <span className="m-conv-sub-txt tone-running">{activeLeads} 位负责人在做</span>
-        </>
-      );
-    }
-    return <span className="short">大厅管家</span>;
-  }, [desktop, t, showHeadBadge, butlerTone, activeLeads]);
+    return <span className="short">一对一对话 · 含直管话题回显</span>;
+  }, [desktop, t, showHeadBadge, butlerTone]);
+  const desktopSub: string | undefined = useMemo(() => {
+    if (!desktop) return undefined;
+    const parts: string[] = [t ? engineText(t) : '', '一对一对话 · 含直管话题回显'].filter(Boolean);
+    return parts.join(' · ') || undefined;
+  }, [desktop, t]);
   const butlerShortModel: string = t ? shortModelLabel(t.model_name || engineText(t)) : '';
   const hasMoreMenu: boolean = Boolean(t?.session || flags.newTopic || flags.copyLink);
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+    <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }} data-testid="butler-page">
       <Head
         title="管家"
         back={desktop ? undefined : '/lobby'}
         tags={<span className="pj-av-static"><RoleAvatar name="butler" size={desktop ? 24 : 20} zoom zoomLabel="管家" /></span>}
-        sub={desktop && t && engineText(t) ? engineText(t) : undefined}
+        sub={desktopSub}
         mSub={mobileSub}
         badge={desktop && t && showHeadBadge && butlerTone ? <Pill tone={butlerTone} big /> : undefined}
         right={key ? (
           desktop ? (
             <>
               <SessionChip topic={t} />
-              <MemberMenu />
-            </>
-          ) : (
-            <>
-              <MemberMenu />
-              {hasMoreMenu ? (
-                <button
-                  type="button"
-                  className="mtop-more"
-                  aria-label="管家更多操作"
-                  aria-expanded={moreOpen}
-                  onClick={() => setMoreOpen(true)}
-                  data-testid="butler-more-btn"
-                >
-                  <MoreHorizontal aria-hidden="true" />
-                </button>
+              {flags.newTopic ? (
+                <Link to="/new" className="butler-new-btn short" data-testid="butler-new-topic-btn">
+                  <Plus aria-hidden="true" />
+                  <span>新建话题</span>
+                </Link>
               ) : null}
             </>
+          ) : (
+            hasMoreMenu ? (
+              <button
+                type="button"
+                className="mtop-more"
+                aria-label="管家更多操作"
+                aria-expanded={moreOpen}
+                onClick={() => setMoreOpen(true)}
+                data-testid="butler-more-btn"
+              >
+                <MoreHorizontal aria-hidden="true" />
+              </button>
+            ) : null
           )
         ) : undefined}
       />
       <SchedulerBackupBar role="butler" />
       {!desktop && key && hasMoreMenu ? (
-        <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="管家大厅">
+        <Sheet open={moreOpen} onClose={() => setMoreOpen(false)} title="管家">
           {t?.session ? (
             <div className="tm-meta">
               <div className="tm-sess">
@@ -191,7 +183,13 @@ const ButlerPage: React.FC = () => {
           room={room}
           mobileModelLabel={butlerShortModel}
           mobileModelTo="/settings/config"
-          placeholder={desktop ? '发消息给管家，或输入 @ 提及成员、话题' : '发消息，输入 @ 可提及管家或专项…'}
+          empty={(
+            <div className="nb-empty" data-testid="butler-empty">
+              <b>还没有和管家的对话记录</b>
+              <span>在下方直接和管家一对一沟通，直管独立话题的结论也会回显在这里。</span>
+            </div>
+          )}
+          placeholder={desktop ? '和管家说话，或输入 @ 提及专项、话题' : '发消息给管家…'}
         />
       ) : (
         // 空状态照 docs/ui.md 第 7 节：说真的，说下一步做什么

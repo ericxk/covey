@@ -2,9 +2,11 @@
  * 大厅（T624）：你、管家和各专项的负责人在一条时间线上，和飞书私聊顶层一样。
  * 这里是纯函数：把 /api/room 的几路轮次排成一条线、补上专项的进出和等你回答的问题、算出每句话交给了谁、拼出发出去的话。
  */
-import type { HandedTarget, OutboxView, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnHandoverPhase, TurnView } from '@shared/api.interface';
+import type { HandedTarget, OutboxView, RoomReadMark, RoomRoleFilter, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnHandoverPhase, TurnView } from '@shared/api.interface';
 import { isRoomPinnedTurn, turnAt } from '../data/feedPage';
+import { turnSourceOp } from '../data/pendingOps';
 import { isRunning, isWaiting, toneOf, toneWord } from './lib';
+import { counts as unreadCounts, isHomeRead } from './unread';
 
 /** 成员栏和 @ 的一位：管家，或一个没结束的专项的负责人 */
 export interface Member {
@@ -200,31 +202,31 @@ export function handoverGoes(t: Pick<TurnView, 'handed'>, snap: Pick<SnapshotRes
   return out;
 }
 
-/** 管家转交给负责人的原话配对窗：允许少量时钟抖动与负责人排队等待时间，避免跨页或历史老化时被无关新轮误隐藏 */
-const HANDOFF_CLOCK_SLACK_S = 60;
-const HANDOFF_MATCH_WINDOW_S = 6 * 3600;
+/** # compat(v83): 无 handoff_ref 的历史旧数据轻量配对窗（仅限缺少 handoff_ref 的旧记录，v83 新记录严格走 O(1) handoff_ref） */
+const LEGACY_HANDOFF_SLACK_S = 60;
+const LEGACY_HANDOFF_WINDOW_S = 600;
 
-interface ButlerHandedSlot {
+interface LegacyButlerHandedSlot {
   at: number;
   ansAt: number;
   text: string;
   used: boolean;
 }
 
-const sameHandoffText = (a: string, b: string): boolean => Boolean(a && b && (a === b || a.includes(b) || b.includes(a)));
+const sameLegacyHandoffText = (a: string, b: string): boolean => Boolean(a && b && (a === b || a.includes(b) || b.includes(a)));
 
-/** 仅当当前视图里确实存在指向该负责人的配对管家原话时，才隐藏负责人侧的转交副本 */
-function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, text: string): boolean {
+/** # compat(v83): 仅用于无 handoff_ref 的历史老数据在同视图配对管家原话，绝不作用于带 handoff_ref 的 v83 轮次 */
+function matchLegacyButlerHanded(slots: LegacyButlerHandedSlot[] | undefined, at: number, text: string): boolean {
   if (!slots?.length) return false;
   let bestIdx = -1;
   let bestTextHit = false;
   let bestDelta = Infinity;
   for (let idx = 0; idx < slots.length; idx += 1) {
-    const slot: ButlerHandedSlot = slots[idx];
+    const slot: LegacyButlerHandedSlot = slots[idx];
     if (slot.used) continue;
-    if (at < slot.at - HANDOFF_CLOCK_SLACK_S) continue;
-    if (at > Math.max(slot.at, slot.ansAt) + HANDOFF_MATCH_WINDOW_S) continue;
-    const textHit: boolean = sameHandoffText(text, slot.text);
+    if (at < slot.at - LEGACY_HANDOFF_SLACK_S) continue;
+    if (at > Math.max(slot.at, slot.ansAt) + LEGACY_HANDOFF_WINDOW_S) continue;
+    const textHit: boolean = sameLegacyHandoffText(text, slot.text);
     const delta: number = Math.abs(at - slot.at);
     if (bestIdx === -1 || (textHit && !bestTextHit) || (textHit === bestTextHit && delta < bestDelta)) {
       bestIdx = idx;
@@ -236,22 +238,115 @@ function matchButlerHanded(slots: ButlerHandedSlot[] | undefined, at: number, te
     slots[bestIdx].used = true;
     return true;
   }
-  // 同一轮管家对同一负责人连续转发多条时，仅当原文相同或互相包含且仍落在该轮执行区间内，才由已用管家原话覆盖
-  return slots.some((slot: ButlerHandedSlot) => slot.used
-    && sameHandoffText(text, slot.text)
-    && at >= slot.at - HANDOFF_CLOCK_SLACK_S
-    && at <= slot.ansAt + HANDOFF_CLOCK_SLACK_S);
+  return slots.some((slot: LegacyButlerHandedSlot) => slot.used
+    && sameLegacyHandoffText(text, slot.text)
+    && at >= slot.at - LEGACY_HANDOFF_SLACK_S
+    && at <= slot.ansAt + LEGACY_HANDOFF_SLACK_S);
+}
+
+/** 从负责人侧轮次判断它是否已在当前视图中被管家侧原话覆盖（v83 走 O(1) handoff_ref 精确去重，历史无 handoff_ref 走轻量 via='butler' 过渡兼容） */
+function isButlerHandoffDeduped(
+  t: TurnView,
+  rowAt: number,
+  butlerMsgIds: ReadonlySet<string>,
+  butlerJobKeys: ReadonlySet<string>,
+  legacySlots: LegacyButlerHandedSlot[] | undefined,
+): boolean {
+  const ref = t.handoff_ref;
+  if (ref) {
+    const srcMsg: string = (ref.source_message_id ?? '').trim();
+    if (srcMsg && butlerMsgIds.has(srcMsg)) return true;
+    const fromJob: string = (ref.from_job_key ?? '').trim();
+    if (fromJob && butlerJobKeys.has(fromJob)) return true;
+    return false;
+  }
+  // # compat(v83): 兼容无 handoff_ref 的历史旧数据
+  if (t.merged) return true;
+  const mid: string = (t.message_id ?? '').trim();
+  if (mid && butlerMsgIds.has(mid)) return true;
+  const lText: string = (t.display || t.body || '').trim();
+  return matchLegacyButlerHanded(legacySlots, rowAt, lText);
+}
+
+/** 将一个目标话题 key 规范化为 v83 outbox.payload.target_room（butler | lead:<project> | topic:<topic_key>） */
+export function targetRoomForTopic(
+  topicKey: string | null | undefined,
+  butlerKey: string | null,
+  snap?: Pick<SnapshotResponse, 'projects' | 'topics'>,
+): string | undefined {
+  const k: string = (topicKey ?? '').trim();
+  if (!k) return undefined;
+  if (butlerKey && k === butlerKey) return 'butler';
+  const proj: SnapshotProject | undefined = snap?.projects.find((p: SnapshotProject) => p.lead_topic_key === k);
+  if (proj) return `lead:${proj.key}`;
+  const topic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === k);
+  if (topic?.kind === 'butler') return 'butler';
+  if (topic?.kind === 'lead' && topic.project_key) return `lead:${topic.project_key}`;
+  return `topic:${k}`;
+}
+
+/** 全部动态页的成员与只看未读客户端精滤（与服务端 scope=activity 配合，确保切成员或跨端已读后即时收敛） */
+export function filterActivityRows(
+  rows: readonly RoomTurn[],
+  opts: {
+    role?: RoomRoleFilter;
+    memberKey?: string | null;
+    butlerKey?: string | null;
+    snap?: Pick<SnapshotResponse, 'projects' | 'topics'>;
+    unreadOnly?: boolean;
+    activityMark?: RoomReadMark | null;
+    homeReads?: Readonly<Record<string, RoomReadMark>> | null;
+  },
+): RoomTurn[] {
+  const { role = 'all', memberKey = null, butlerKey = null, snap, unreadOnly = false, activityMark = null, homeReads = null } = opts;
+  const leadsByTopic = new Map<string, string>();
+  for (const p of snap?.projects ?? []) {
+    if (p.lead_topic_key) leadsByTopic.set(p.lead_topic_key, p.key);
+  }
+  const topicProject = new Map<string, string>();
+  for (const t of snap?.topics ?? []) {
+    if (t.project_key) topicProject.set(t.key, t.project_key);
+  }
+  const filtered: RoomTurn[] = rows.filter((r: RoomTurn) => {
+    if (memberKey) {
+      if (memberKey === 'butler') {
+        const isButlerTurn: boolean = r.topic_key === butlerKey || r.home_room === 'butler';
+        const isLooseTopic: boolean = !leadsByTopic.has(r.topic_key) && !topicProject.has(r.topic_key) && r.topic_key !== butlerKey;
+        if (!isButlerTurn && !isLooseTopic) return false;
+      } else if (memberKey === 'topic') {
+        if (r.topic_key === butlerKey || leadsByTopic.has(r.topic_key)) return false;
+      } else if (memberKey.startsWith('lead:')) {
+        const pk: string = memberKey.slice(5);
+        const hitLead: boolean = leadsByTopic.get(r.topic_key) === pk
+          || r.home_room === memberKey
+          || (r.turn_project_key !== undefined ? r.turn_project_key === pk : topicProject.get(r.topic_key) === pk);
+        if (!hitLead) return false;
+      } else if (r.topic_key !== memberKey) {
+        return false;
+      }
+    } else if (role !== 'all') {
+      if (role === 'butler' && r.topic_key !== butlerKey && r.home_room !== 'butler') return false;
+      if (role === 'lead' && !leadsByTopic.has(r.topic_key) && !(r.home_room?.startsWith('lead:'))) return false;
+      if (role === 'topic' && (r.topic_key === butlerKey || leadsByTopic.has(r.topic_key))) return false;
+    }
+    if (unreadOnly) {
+      if (!unreadCounts(r)) return false;
+      if (activityMark && r.room_at <= activityMark.at) return false;
+      if (isHomeRead(r, homeReads, 'activity', { butlerKey, topicProject, projects: snap?.projects, topics: snap?.topics })) return false;
+    }
+    return true;
+  });
+  return filtered.map((r: RoomTurn, i: number) => ({ ...r, seq: i + 1 }));
 }
 
 /**
  * 排成一条线：
  * - 管家：全部轮次；你说的那句后面写交给了谁（取它后面紧跟的那条管家回答的 handed）。
- * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句仅在同视图确有管家配对原话时不再重画，
- *   管家滚出百轮、opened 清理、失败缺 handed 或分页跨页时保留原话兜底；内部事件行（派出了、做完了）不画，
- *   只有专项页（wakes）画负责人调度行（带 wake）和转交回执行（handover）。
+ * - 负责人：它的回答；你直接对它说的（不经管家）也在，写“→ X 负责人”；经管家转来的那句通过 v83 handoff_ref O(1) 精确去重，
+ *   管家原话已滚出当前窗口时保留原话兜底；内部事件行不画，只有专项页（wakes）画负责人调度行和转交回执行。
  * - 普通话题：只有结论发到私聊的那一轮。
- * - 补上：专项建好（负责人加入）、专项做完或降级（负责人离开）、等你回答的问题、引用转给话题的那句话（发件箱里的）。
- * 时刻相同按话题内的 seq；最后从 1 重新编号（刻度、跳转、刚发出的气泡都按它）。
+ * - 补上：专项建好/离开、等你回答的问题、引用转给话题的已完成发件（按 source_op / op_id 精确判重）。
+ * 时刻相同按话题内的 seq；最后从 1 重新编号。
  */
 export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder = false, floor }: Build): RoomTurn[] {
   const leads = new Map<string, SnapshotProject>();
@@ -263,9 +358,11 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
     if (!byTopic.has(k)) byTopic.set(k, []);
     byTopic.get(k)!.push(t);
   }
-  const handedFromButler = new Map<string, ButlerHandedSlot[]>();
+  const butlerMsgIds = new Set<string>();
+  const butlerJobKeys = new Set<string>();
+  const legacyHandedFromButler = new Map<string, LegacyButlerHandedSlot[]>();
   const topicOrder: [string, TurnView[]][] = [...byTopic.entries()];
-  // 先处理管家桶以收齐每个负责人对应的管家配对原话，再处理各负责人桶决定是否隐藏转交副本
+  // 先处理管家桶收齐 O(1) source_message_id 与 from_job_key 索引（及旧数据 handed 过渡索引），再处理各负责人桶精确去重转交副本
   topicOrder.sort((a: [string, TurnView[]], b: [string, TurnView[]]) => (a[0] === butler ? -1 : b[0] === butler ? 1 : 0));
   const out: RoomTurn[] = [];
   for (const [key, list] of topicOrder) {
@@ -281,25 +378,35 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
           row.targets = (answer?.handed ?? []).map((h: HandedTarget) => h.key);
           row.routeView = { via: 'butler', to: row.targets };
           row.answer_key = answerKey(list, i);
-          if (!t.merged && answer?.handed?.length) {
-            const ansAt: number = Math.max(row.room_at, turnAt(answer));
-            const text: string = (t.display || t.body || '').trim();
-            for (const h of answer.handed) {
-              if (!handedFromButler.has(h.key)) handedFromButler.set(h.key, []);
-              handedFromButler.get(h.key)!.push({ at: row.room_at, ansAt, text, used: false });
+          if (!t.merged) {
+            if (t.message_id) butlerMsgIds.add(t.message_id.trim());
+            const srcOp: string = turnSourceOp(t);
+            if (srcOp) {
+              butlerMsgIds.add(srcOp);
+              butlerMsgIds.add(`web-${srcOp}`);
+            }
+            if (t.key) butlerMsgIds.add(t.key);
+            if (answer?.handed?.length) {
+              const ansAt: number = Math.max(row.room_at, turnAt(answer));
+              const text: string = (t.display || t.body || '').trim();
+              for (const h of answer.handed) {
+                if (!legacyHandedFromButler.has(h.key)) legacyHandedFromButler.set(h.key, []);
+                legacyHandedFromButler.get(h.key)!.push({ at: row.room_at, ansAt, text, used: false });
+              }
             }
           }
+        } else if (t.job_id) {
+          butlerJobKeys.add(t.job_id.trim());
+          butlerJobKeys.add(`${key}:${t.job_id.trim()}`);
         }
         out.push(row);
       } else if (lead) {
         if (t.role === 'event' && !(wakes && (t.wake || isHandoverReceipt(t)))) return;
         if (t.role === 'owner') {
           if (t.by && t.by !== 'owner') return;
-          const viaButler: boolean = t.via === 'butler' || t.source === 'relay';
+          const viaButler: boolean = Boolean(t.handoff_ref) || t.via === 'butler' || t.source === 'relay';
           if (viaButler) {
-            if (t.merged) return;
-            const lText: string = (t.display || t.body || '').trim();
-            if (matchButlerHanded(handedFromButler.get(key), row.room_at, lText)) return;
+            if (isButlerHandoffDeduped(t, row.room_at, butlerMsgIds, butlerJobKeys, legacyHandedFromButler.get(key))) return;
             row.route = `→ 管家 → ${leadName(lead.title)}`;
             row.targets = [key];
             row.routeView = { via: 'butler', to: [key] };
@@ -311,7 +418,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
           row.answer_key = answerKey(list, i);
         }
         out.push(row);
-      } else if (t.role !== 'owner' && t.relayed_at && topics.has(key)) {
+      } else if (t.role !== 'owner' && (t.relayed_at || (Array.isArray(t.feed_scopes) && t.feed_scopes.length > 0)) && topics.has(key)) {
         out.push(row);
       }
     });
@@ -347,7 +454,18 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
     row.ref = q.topic_key;
     out.push(row);
   }
-  const echoed = new Set<string>(turns.filter((t: TurnView) => t.role === 'owner').map((t: TurnView) => t.body.trim()));
+  // 精确按 source_op / op_id 识别已回显的网页发件；仅对完全缺少 source_op 的旧后端历史轮次按同 topic_key + 正文兜底
+  const echoedOps = new Set<string>();
+  const legacyEchoedByTopic = new Set<string>();
+  for (const t of turns) {
+    if (t.role !== 'owner') continue;
+    const op: string = turnSourceOp(t);
+    if (op) {
+      echoedOps.add(op);
+    } else if (t.topic_key && t.body.trim()) {
+      legacyEchoedByTopic.add(`${t.topic_key}\u0000${t.body.trim()}`);
+    }
+  }
   const who = (k: string): string => {
     if (k === butler) return '管家';
     const p: SnapshotProject | undefined = leads.get(k);
@@ -359,7 +477,7 @@ export function buildRoom({ turns, outbox, snap, butler, wakes = false, hasOlder
     // 交给管家、负责人的话会作为它们的一轮回来；交给普通话题的（引用了它的结论）只在话题里，这里补一行
     if (o.kind !== 'say' || o.state !== 'done' || !o.topic_key || o.topic_key === butler || leads.has(o.topic_key)) continue;
     const text: string = typeof o.payload?.text === 'string' ? o.payload.text : '';
-    if (!text.trim() || echoed.has(text.trim())) continue;
+    if (!text.trim() || echoedOps.has(o.op_id) || legacyEchoedByTopic.has(`${o.topic_key}\u0000${text.trim()}`)) continue;
     const t: SnapshotTopic | undefined = topics.get(o.topic_key);
     const at: number = Date.parse(o.created_at) / 1000 || 0;
     const row: RoomTurn = { ...synth(`ob-${o.op_id}`, o.topic_key, at, 'sent', text), role: 'owner' };
@@ -487,6 +605,13 @@ export interface Speaker {
   number?: number | null;
   /** 话题：标题（T 号在头像上，名字只写标题） */
   title?: string;
+}
+
+/** 全部动态中单条发言的「回这句」轻按钮文案 */
+export function activityReplyLabel(sp: Speaker): string {
+  if (sp.kind === 'butler') return '回管家';
+  if (sp.kind === 'lead') return '回负责人';
+  return sp.number ? `回 T${sp.number}` : '回这句';
 }
 
 /** 一条回答是谁说的：管家、“X 负责人”，或“T12 标题” */

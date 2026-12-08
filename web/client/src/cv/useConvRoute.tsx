@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, SayDelivery, SayFile, SayQuote, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { CollabView, RoomScopeKind, SayDelivery, SayFile, SayQuote, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { afterSend } from '@client/src/lib/idle';
 import { useSendOutbox } from './sendOp';
@@ -9,7 +9,8 @@ import { addPending, getDraft, patchPending, setDraft, type PendingFile } from '
 import { errorText } from './format';
 import { useSay, type ComposerHandle, type ComposerRoute, type KeyLike } from './Composer';
 import { localImage } from './attachments';
-import { quoteText, speaker, type RoomTurn } from './room';
+import { quoteText, speaker, targetRoomForTopic, type RoomTurn } from './room';
+import { ActivityTargetBar } from './ActivityTargetBar';
 import { RouteChip, RouteTop } from './RoomBits';
 import { dropMention, participants, plainMentions, type MentionAttrs } from './mention';
 import { clearMentionEnv, clearMentionListInteraction, onMentionRequest, setMentionEnv } from './mentionEnv';
@@ -41,7 +42,7 @@ import {
  * 交给谁照 route 算；选中回答里的一段浮出“引用这段”。
  */
 export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true }: {
-  room: { lead?: { key: string; project: string } } | undefined;
+  room: { scope?: RoomScopeKind; lead?: { key: string; project: string } } | undefined;
   topicKey: string;
   mode: 'topic' | 'chat';
   butler: boolean;
@@ -63,21 +64,49 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   const paneId: string = usePaneId();
   const send = useSendOutbox();
   const say = useSay(topicKey);
+  const isActivity: boolean = room?.scope === 'activity';
+  const isPureButler: boolean = room?.scope === 'butler';
+  // 全部动态页底栏显式「发给：@对象」当前选中目标（默认管家，支持点击芯片或「回这句」切换）
+  const [activityTargetKey, setActivityTargetKey] = useState<string>('');
+  const effectiveActivityTarget: string = activityTargetKey || butlerKey || '';
+  const activityTargetRef = useRef<string>(effectiveActivityTarget);
+  activityTargetRef.current = effectiveActivityTarget;
+  useEffect(() => {
+    if (isActivity && !activityTargetKey && butlerKey) {
+      setActivityTargetKey(butlerKey);
+    }
+  }, [isActivity, activityTargetKey, butlerKey]);
   // -- 点名、汇总方、引用（大厅和话题页，包 E）：正文里的 @ 胶囊就是参与者（按第一次插入的先后），不从手打的 @ 或 T 号猜；交给谁、谁汇总照 route --------
   // 负责人对话（专项页的对话页签、席位台选中的负责人）交给谁是定的：就是 room.lead 这位，不再去成员栏里找（T1122：做完的专项不在成员栏，
   // 找不到时当成大厅没点人，话交给了管家）
   const fixedLead: string = room?.lead?.key ?? '';
-  /** 点到的人（按第一次插入的先后；刷新后从草稿读回时按正文顺序）、用户选的汇总方、引用 */
+  /** 点到的人（仅记录正文里的真实 @ 胶囊，与全部动态底栏默认目标严格分离）、用户选的汇总方、引用 */
   const [picks, setPicks] = useState<string[]>(() => participants([], getDraft(topicKey)));
   const [chosen, setChosen] = useState<string | null>(null);
   const [quote, setQuote] = useState<QuoteRef | null>(null);
+  const bodyPicksRef = useRef<string[]>(picks);
+  bodyPicksRef.current = picks;
+  const chosenRef = useRef<string | null>(chosen);
+  chosenRef.current = chosen;
   /** 光标前正在打的 @（查询词和位置），不在打是 null */
   const [trigger, setTrigger] = useState<Trigger | null>(null);
   const [active, setActive] = useState<number>(0);
-  /** 能点名：大厅（专项页的负责人对话交给谁是定的）、普通话题的话题页（没在答题） */
+  /** 能点名：全部动态、纯管家（允许 @ 提及与协作）、普通话题的话题页（没在答题）；负责人对话交给谁是定的 */
   const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !answering;
   const here: string | null = room ? null : topicKey;
-  const planInput: PlanInput = boxInput({ room, topicKey, canPick, picks, integrator: chosen }, { quote, snap, butler: butlerKey, collabs });
+  // 全部动态中若正文未手动 @ 成员且未挂引用，则按底栏当前选中的快捷目标对象构造路由计划
+  const buildPlanInput = (
+    bodyPicks: string[],
+    integrator: string | null,
+    q: QuoteRef | null,
+    actTarget: string,
+  ): PlanInput => {
+    const resolvedPicks: string[] = isActivity && !bodyPicks.length && !q && actTarget && actTarget !== butlerKey
+      ? [actTarget]
+      : bodyPicks;
+    return boxInput({ room, topicKey, canPick, picks: resolvedPicks, integrator }, { quote: q, snap, butler: butlerKey, collabs });
+  };
+  const planInput: PlanInput = buildPlanInput(picks, chosen, quote, effectiveActivityTarget);
   const planRef = useRef<PlanInput>(planInput);
   planRef.current = planInput;
   const sayPlan: Plan = planSay(planInput);
@@ -99,13 +128,20 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   }, [trigger]);
   /** 胶囊和头像条上一位的样子（认不得的 key 不给，胶囊用自己存的名字） */
   const infoOf = (k: string): MentionInfo => mentionInfo(k, snap, butlerKey);
-  // 正文变了：名单跟着胶囊走（后加人不偷偷改汇总方，删光就移出）
+  // 正文变了：仅同步正文里的真实 @ 胶囊，绝不把全部动态底栏选中的目标对象误清掉（防 RichText 回车 flush 同帧回落纯管家）
   const onText = (v: string): void => {
     if (!canPick) return;
-    const cur: PlanInput = planRef.current;
-    const next = syncPicks(cur, v);
-    if (next.integrator !== cur.integrator || next.picks.length !== cur.picks.length || next.picks.some((k: string, i: number) => k !== cur.picks[i])) {
-      planRef.current = { ...cur, picks: next.picks, integrator: next.integrator };
+    const prevBodyPicks: string[] = bodyPicksRef.current;
+    const prevChosen: string | null = chosenRef.current;
+    const next = syncPicks({ ...planRef.current, picks: prevBodyPicks, integrator: prevChosen }, v);
+    if (
+      next.integrator !== prevChosen
+      || next.picks.length !== prevBodyPicks.length
+      || next.picks.some((k: string, i: number) => k !== prevBodyPicks[i])
+    ) {
+      bodyPicksRef.current = next.picks;
+      chosenRef.current = next.integrator;
+      planRef.current = buildPlanInput(next.picks, next.integrator, planRef.current.quote, activityTargetRef.current);
       setPicks(next.picks);
       setChosen(next.integrator);
     }
@@ -121,8 +157,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     setSel(null);
     focusInput();
   };
-  // 引用一条：结构化引用带它在自己话题里的 seq；属于一次认得的协作就带上它（话进那次协作）
+  // 引用一条：结构化引用带它在自己话题里的 seq；属于一次认得的协作就带上它（话进那次协作）；全部动态下同时切换底栏发话对象
   const quoteOf = (t: RoomTurn, part?: string): void => {
+    if (isActivity && t.topic_key) {
+      activityTargetRef.current = t.topic_key;
+      setActivityTargetKey(t.topic_key);
+    }
     const c: string = t.collab && collabMap.has(t.collab.key) ? t.collab.key : '';
     putQuote({
       key: t.key, topic_key: t.topic_key, ...(t.orig_seq ? { seq: t.orig_seq } : {}), ...(c ? { collab: c } : {}),
@@ -192,7 +232,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       return false;
     }
     const effectiveDelivery: SayDelivery | undefined = delivery === 'queue' && isDirectHere(curPlan) ? 'queue' : undefined;
-    const directTargetJob: string | undefined = effectiveDelivery !== 'queue' && !butler && isDirectHere(curPlan) ? targetJobId : undefined;
+    const directTargetJob: string | undefined = effectiveDelivery !== 'queue' && !isActivity && isDirectHere(curPlan) ? targetJobId : undefined;
     // 话题页没点人也没引用：和原来一样，就是对这个话题说
     if (!room && !cur.picks.length && !cur.quote) {
       say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages);
@@ -200,8 +240,16 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     }
     const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery, directTargetJob, reuseImages);
     const body: string = typeof payload.text === 'string' ? payload.text : '';
-    const target: string | null = curPlan.topicKey;
+    const target: string | null = curPlan.topicKey || (isActivity ? effectiveActivityTarget : null);
     if (!target || (!body && !files.length && !reuseImages.length)) return false;
+    // v83：全部动态发话显式带上 target_room 与 from_activity，纯管家与负责人对话带上对应 target_room，确保服务端精确归属分房
+    const resolvedTargetRoom: string | undefined = targetRoomForTopic(target, butlerKey, snap);
+    if (resolvedTargetRoom && (isActivity || isPureButler || room?.lead)) {
+      payload.target_room = resolvedTargetRoom;
+    }
+    if (isActivity) {
+      payload.from_activity = true;
+    }
     const id: string = newOpId();
     const files0: PendingFile[] = files.map((f: SayFile) => ({ id: f.id, name: f.name, mime: f.mime, size: f.size, ...(f.mime.startsWith('image/') ? localImage(f.id) ?? {} : {}) }));
     const at: number = Date.now();
@@ -225,6 +273,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
           phase: 'sending',
           targetTopicKey: target,
           room: !!room,
+          ...(resolvedTargetRoom ? { targetRoom: resolvedTargetRoom } : {}),
+          ...(isActivity ? { fromActivity: true } : {}),
           ...(cur.picks.length ? { to: [...cur.picks] } : {}),
           ...(curPlan.integrator ? { integrator: curPlan.integrator } : {}),
           ...(quotePayload ? { quote: quotePayload } : {}),
@@ -267,17 +317,34 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   };
   const route: ComposerRoute | null = room || canPick ? {
     top: (
-      <RouteTop
-        plan={sayPlan}
-        quote={quote}
-        found={found}
-        active={Math.min(active, Math.max(0, (found?.length ?? 1) - 1))}
-        info={infoOf}
-        onPick={pickKey}
-        onClearQuote={() => setQuote(null)}
-        onInvite={!room && canPick ? invite : undefined}
-        hasPicks={picks.length > 0}
-      />
+      <>
+        {isActivity ? (
+          <ActivityTargetBar
+            snap={snap}
+            butlerKey={butlerKey}
+            targetKey={effectiveActivityTarget}
+            onSelect={(k: string) => {
+              activityTargetRef.current = k;
+              const nextQuote: QuoteRef | null = quote && quote.topic_key !== k ? null : quote;
+              planRef.current = buildPlanInput(bodyPicksRef.current, chosenRef.current, nextQuote, k);
+              setActivityTargetKey(k);
+              if (quote && quote.topic_key !== k) setQuote(null);
+              focusInput();
+            }}
+          />
+        ) : null}
+        <RouteTop
+          plan={sayPlan}
+          quote={quote}
+          found={found}
+          active={Math.min(active, Math.max(0, (found?.length ?? 1) - 1))}
+          info={infoOf}
+          onPick={pickKey}
+          onClearQuote={() => setQuote(null)}
+          onInvite={!room && canPick ? invite : undefined}
+          hasPicks={picks.length > 0}
+        />
+      </>
     ),
     chip: fixedLead ? null : <RouteChip plan={sayPlan} info={infoOf} here={here} chosen={!!chosen} onIntegrator={(k: string | null) => setChosen(k)} />,
     title: sayPlan.title,
@@ -352,5 +419,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     focusInput();
   };
 
-  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: isDirectHere(sayPlan), hasMentionTrigger: Boolean(trigger) };
+  const activityTargetLabel: string = isActivity && effectiveActivityTarget
+    ? infoOf(effectiveActivityTarget).label
+    : '';
+  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: isDirectHere(sayPlan) && !isActivity, hasMentionTrigger: Boolean(trigger), activityTargetLabel };
 }

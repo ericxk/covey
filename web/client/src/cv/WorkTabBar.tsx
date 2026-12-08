@@ -2,7 +2,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
+import { Activity, Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
@@ -736,6 +736,59 @@ export const WorkTabBar: React.FC = () => {
             const dragStyle: React.CSSProperties | undefined = isDragging
               ? { transform: `translate3d(${Math.round(drag?.dx ?? 0)}px, 0, 0)` }
               : undefined;
+
+            if (tb.type === 'activity') {
+              const unreadAct: number = snap?.room_unread?.activity ?? 0;
+              const ip = intentProps(to);
+              return (
+                <div
+                  key={id}
+                  data-tab-id={id}
+                  data-preview={isPreview ? '1' : undefined}
+                  role="tab"
+                  aria-selected={isOn}
+                  style={dragStyle}
+                  className={`wt-tab${isOn ? ' on' : ''}${paneBadge ? ' in-pane' : ''}${paneBadge?.focused ? ' in-pane-focus' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, '全部动态', e)}
+                  onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
+                  onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
+                >
+                  <Link
+                    to={to}
+                    className="wt-link"
+                    data-target-pane={paneBadge?.paneId}
+                    title={`全部动态${shortcut}${previewNote}`}
+                    draggable={false}
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
+                    {...ip}
+                    onClick={(e: React.MouseEvent) => {
+                      onTabLinkClick(e);
+                      ip.onClick(e);
+                    }}
+                  >
+                    <span className="wt-lead">
+                      <Activity aria-hidden="true" />
+                    </span>
+                    {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
+                    <span className="wt-lbl">全部动态</span>
+                    {unreadAct > 0 ? <span className="wt-act-num short" aria-label={`${unreadAct} 条未读`}>{unreadAct > 99 ? '99+' : unreadAct}</span> : null}
+                    {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
+                  </Link>
+                  <button
+                    type="button"
+                    className="wt-x"
+                    aria-label="关闭标签 全部动态"
+                    title="关闭标签"
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}
+                    onClick={(e: React.MouseEvent) => onClose(tb, e)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }
 
             if (tb.type === 'butler') {
               const bt: SnapshotTopic | undefined = snap?.butler_key ? topicMap.get(snap.butler_key) : undefined;

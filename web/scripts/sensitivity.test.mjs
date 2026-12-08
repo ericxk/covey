@@ -146,9 +146,9 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(wb, /return withCursor\(merged, res\.cursor \?\? after\);/u, '大厅游标不进缓存的数据');
   assert.equal((wb.match(/structuralSharing: keepCursor/gu) ?? []).length, 3, '话题、大厅、预取都让游标跟着进缓存的对象走');
   assert.doesNotMatch(wb, /turnsCursor|roomCursor/u);
-  // 专项页的负责人对话同一处带上 project，桌面用 ROOM_FIRST、手机保持 ROOM_FIRST_PHONE 轻量
+  // 三路分房请求统一带上 scope/project/role/unreadOnly，桌面用 ROOM_FIRST、手机保持 ROOM_FIRST_PHONE 轻量
   assert.match(wb, /const roomLimit: number = phone \? ROOM_FIRST_PHONE : ROOM_FIRST;/u);
-  assert.match(wb, /\{ limit: roomLimit, intent: 'user', project \}/u, '大厅首屏按端取最近一段（K3）');
+  assert.match(wb, /\{ limit: roomLimit, intent: 'user', \.\.\.baseOpts \}/u, '分房首屏按端取最近一段（K3）');
   assert.match(wb, /limit: o\.limit \?\? TURNS_FIRST/u, '话题首屏只取最近一段（K2）');
   for (const f of ['index.tsx', 'selfhost/main.tsx']) assert.match(read(f), /useTransitions=\{false\}/u, f);
   const shell = shellSrc();
@@ -170,7 +170,7 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(ka, /<FreezeGate open=\{live\}>/u);
   assert.match(ka, /requestAnimationFrame\(\(\) => startTransition\(\(\) => setLive\(true\)\)\)/u, '露出来下一帧才解冻');
   const conv = read('cv/Conversation.tsx');
-  assert.match(conv, /useTurns\(topicKey, !room \|\| !!room\.lead\)/u, '大厅不再另取管家的 200 轮');
+  assert.match(conv, /useTurns\(topicKey, !room \|\| !!room\.lead \|\| isPureButlerRoom\)/u, '全部动态不另拉单话题 200 轮，纯管家与负责人按需拉取自身队列与运行态');
   assert.doesNotMatch(conv, /useState<\{ key: string; text: string \}>/u, '草稿不在对话组件的 state 里');
   assert.match(conv, /<PendingList /u);
   assert.match(conv, /<QuestionSlot /u);

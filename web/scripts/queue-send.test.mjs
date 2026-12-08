@@ -281,7 +281,7 @@ test('停止与补充附带 target_job_id：服务端校验规整、前端按话
 test('排队编辑避让底部浮动胶囊，手机端直接弹全屏编辑层', () => {
   const conv = readFileSync(new URL('../client/src/cv/Conversation.tsx', import.meta.url), 'utf8');
   assert.match(conv, /askSeen \|\| queueEditing \? null/u, '打开排队编辑器时收起回到最新/未读胶囊');
-  assert.match(conv, /!queueEditing && running && topic && !butler/u, '打开排队编辑器时收起底部运行胶囊');
+  assert.match(conv, /!queueEditing && running && topic && !isActivityRoom/u, '打开排队编辑器时收起底部运行胶囊（纯管家已解锁独立运行胶囊）');
   assert.match(conv, /onEditingChange=\{setQueueEditing\}/u, 'QueuedBubbles 向对话页同步编辑开关');
   const qb = readFileSync(new URL('../client/src/cv/QueuedBubbles.tsx', import.meta.url), 'utf8');
   assert.match(qb, /useState<boolean>\(\(\) => !desktop\)/u, '手机端打开排队编辑默认全屏');

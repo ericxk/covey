@@ -99,7 +99,7 @@ export function pollMs(c: Calib, idle: boolean, base = 1000): number {
 /** 现在在哪类页（快照分级节拍用）：conv 话题页、大厅、专项对话（对话自己另取，快照只管侧栏角标）；quiet 设置、记忆、搜索这类；其余 board */
 export type PollPage = 'conv' | 'board' | 'quiet';
 export function pollPage(pathname: string): PollPage {
-  if (/^\/(butler|topics\/[^/]+|projects\/[^/]+(?:$|\/(chat|t\/)))/u.test(pathname)) return 'conv';
+  if (/^\/(butler|activity|topics\/[^/]+|projects\/[^/]+(?:$|\/(chat|t\/)))/u.test(pathname)) return 'conv';
   if (/^\/(settings|memory|search|usage|schedules|new|apps)(\/|$)/u.test(pathname)) return 'quiet';
   return 'board';
 }
@@ -300,8 +300,18 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotW
   const questions: QuestionView[] = res.questions_unchanged
     ? guardListByVer(undefined, rawQuestions, (q: QuestionView) => q.token, delQuestions)
     : guardListByVer(prev?.questions, rawQuestions, (q: QuestionView) => q.token, delQuestions);
+  const roomMeta = (base: SnapshotResponse): SnapshotResponse => {
+    const keepReads: boolean = base.room_reads === undefined && prev?.room_reads !== undefined;
+    const keepUnread: boolean = base.room_unread === undefined && prev?.room_unread !== undefined;
+    if (!keepReads && !keepUnread) return base;
+    return {
+      ...base,
+      ...(keepReads ? { room_reads: prev!.room_reads } : {}),
+      ...(keepUnread ? { room_unread: prev!.room_unread } : {}),
+    };
+  };
   if (!res.partial && !res.projects_partial) {
-    const base: SnapshotResponse = strip(res);
+    const base: SnapshotResponse = roomMeta(strip(res));
     const topics: SnapshotTopic[] = guardListByVer(prev?.topics, base.topics, (t: SnapshotTopic) => t.key, delTopics);
     const projects: SnapshotProject[] = guardListByVer(prev?.projects, base.projects, (p: SnapshotProject) => p.key, delProjects);
     if (!res.questions_unchanged && topics === base.topics && projects === base.projects && questions === base.questions) return base;
@@ -311,7 +321,7 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotW
   const projects: SnapshotProject[] | null = mergeProjects(prev.projects, res, delProjects);
   if (!projects) return null;
   if (!res.partial) {
-    const base: SnapshotResponse = strip(res);
+    const base: SnapshotResponse = roomMeta(strip(res));
     const topics: SnapshotTopic[] = guardListByVer(prev.topics, base.topics, (t: SnapshotTopic) => t.key, delTopics);
     return { ...base, topics, projects, questions };
   }
@@ -353,19 +363,20 @@ export function mergeSnapshot(prev: SnapshotResponse | undefined, res: SnapshotW
   }
   // 没有话题变过、顺序也没变：沿用上一份的数组，别让依赖它的组件白重算
   const same: boolean = topics === prev.topics || (!res.topics.length && !delTopics.size && topics.length === prev.topics.length && topics.every((t: SnapshotTopic, i: number) => t === prev.topics[i]));
-  return { ...strip(res), projects, questions, topics: same ? prev.topics : topics };
+  return { ...roomMeta(strip(res)), projects, questions, topics: same ? prev.topics : topics };
 }
 
-/** 对比前后两份快照中状态或版本发生变化的话题/负责人/管家，供分屏非聚焦空闲窗格按需补拉轮次 */
+/** 对比前后两份快照中状态、版本或房间已读水位发生变化的话题/负责人/管家/全部动态，供分屏非聚焦空闲窗格按需补拉轮次 */
 export function changedTopicSignals(
-  prev: Pick<SnapshotResponse, 'topics'> | undefined,
-  next: Pick<SnapshotResponse, 'topics'>,
-): { topicKeys: string[]; leadProjects: string[]; butlerChanged: boolean } {
-  if (!prev) return { topicKeys: [], leadProjects: [], butlerChanged: false };
+  prev: Pick<SnapshotResponse, 'topics' | 'room_reads' | 'room_unread'> | undefined,
+  next: Pick<SnapshotResponse, 'topics' | 'room_reads' | 'room_unread'>,
+): { topicKeys: string[]; leadProjects: string[]; butlerChanged: boolean; activityChanged: boolean } {
+  if (!prev) return { topicKeys: [], leadProjects: [], butlerChanged: false, activityChanged: false };
   const before = new Map<string, SnapshotTopic>(prev.topics.map((t: SnapshotTopic) => [t.key, t]));
   const topicKeys: string[] = [];
   const leadSet = new Set<string>();
   let butlerChanged = false;
+  let activityChanged = false;
   for (const t of next.topics) {
     const b: SnapshotTopic | undefined = before.get(t.key);
     if (
@@ -379,11 +390,40 @@ export function changedTopicSignals(
       || b.unseen !== t.unseen
     ) {
       topicKeys.push(t.key);
-      if (t.kind === 'lead' && t.project_key) leadSet.add(t.project_key);
-      if (t.kind === 'butler') butlerChanged = true;
+      if (t.kind === 'lead' && t.project_key) {
+        leadSet.add(t.project_key);
+        activityChanged = true;
+      } else if (t.kind === 'butler') {
+        butlerChanged = true;
+        activityChanged = true;
+      } else if (t.kind === 'topic' && !t.chat) {
+        const roomVisibleChanged: boolean = !b
+          || b.state !== t.state
+          || b.tone !== t.tone
+          || b.latest !== t.latest
+          || b.unseen !== t.unseen
+          || b.project_key !== t.project_key;
+        if (roomVisibleChanged) {
+          activityChanged = true;
+          if (t.project_key) leadSet.add(t.project_key);
+          else butlerChanged = true;
+        }
+      }
     }
   }
-  return { topicKeys, leadProjects: [...leadSet], butlerChanged };
+  const prevReads = prev.room_reads ?? {};
+  const nextReads = next.room_reads ?? {};
+  const readKeys = new Set<string>([...Object.keys(prevReads), ...Object.keys(nextReads)]);
+  for (const rk of readKeys) {
+    const pr = prevReads[rk];
+    const nr = nextReads[rk];
+    if (pr?.key === nr?.key && pr?.at === nr?.at) continue;
+    if (rk === 'butler') butlerChanged = true;
+    else if (rk === 'activity') activityChanged = true;
+    else if (rk.startsWith('lead:')) leadSet.add(rk.slice(5));
+    activityChanged = true;
+  }
+  return { topicKeys, leadProjects: [...leadSet], butlerChanged, activityChanged };
 }
 
 /** 非聚焦可见窗格在跑时的降频轮询间隔（毫秒）；安静态停定时轮询，改随全局快照变化按需刷新 */

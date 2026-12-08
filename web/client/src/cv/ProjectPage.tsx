@@ -288,7 +288,7 @@ const ProjectPage: React.FC = () => {
   const leadNow: SnapshotTopic | undefined = snap && rawProj ? leadOf(snap, rawProj) : undefined;
   // 手机对话页：负责人对话还没取到（也没有上次存下的尾巴）时画骨架。和对话自己取的是同一份查询（同一个键，不多取）
   const phoneChat: boolean = !desktop && !!leadNow && (rest === '' || rest.startsWith('/chat') || rest.startsWith('/t/'));
-  const room = useRoomTurns(phoneChat, phoneChat ? key : null, leadNow?.key ?? null);
+  const room = useRoomTurns(phoneChat, phoneChat ? key : null, leadNow?.key ?? null, { scope: 'lead' });
   const closeSheet = useCallback((): void => setSheetOpen(false), []);
 
   useEffect(() => {
@@ -478,7 +478,7 @@ const ProjectPage: React.FC = () => {
               topicKey={lead.key}
               mode="chat"
               who="负责人"
-              room={{ lead: { key: lead.key, project: p.key } }}
+              room={{ scope: 'lead', lead: { key: lead.key, project: p.key } }}
               head={desktop ? undefined : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
               lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
               readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}

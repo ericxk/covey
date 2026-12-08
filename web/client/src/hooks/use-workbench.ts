@@ -3,7 +3,10 @@
  * 快照与小查询 use-snapshot；话题轮次与大厅 use-turns；预取与暖机 use-prefetch；设置类 use-settings-data；专项详情 use-project；
  * 几处共用的查询键、轮询间隔和小工具 query-shared。
  */
-export { POLL_MS, SLOW_POLL_MS, SNAPSHOT_KEY, turnsKey, ROOM_KEY, roomKey, HOVER_INTENT_MS, newOpId, projectKey } from './query-shared';
+export {
+  POLL_MS, SLOW_POLL_MS, SNAPSHOT_KEY, turnsKey, ROOM_KEY, ACTIVITY_ROOM_KEY, roomKey, HOVER_INTENT_MS, newOpId, projectKey,
+  type RoomQuerySpec,
+} from './query-shared';
 export { useMe, useCompactSnap, snapshotFetched, snapshotTier, snapshotTierOf, useSnapshotLive, useSnapshotTier, seedBootMeta, fetchSnapshotMerged, setPollPath, setPollPages, planStaggeredRefetch, FOREGROUND_STAGGER_MS, useSnapshot, useSnapshotOps, useTopicByNumber, useSearchResult, useStats, useUsage, useUsageDetail, useReport } from './use-snapshot';
 export type { SnapshotTier } from './use-snapshot';
 export { afterOf, keepCursor, fetchMerged, useTurns, loadOlderTurns, useRoomTurns, loadOlderRoom, isRoomFetched, panePollInterval, UNFOCUSED_POLL_MS } from './use-turns';

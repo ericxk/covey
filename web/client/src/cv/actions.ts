@@ -152,6 +152,7 @@ export function buildActionHref(appPath: string, basePath: string = process.env.
 export const topicHref = (key: string): string => buildActionHref(`/topics/${encodeURIComponent(key)}`);
 export const projectHref = (key: string): string => buildActionHref(`/projects/${encodeURIComponent(key)}`);
 export const butlerHref = (): string => buildActionHref('/butler');
+export const activityHref = (): string => buildActionHref('/activity');
 
 /** 复制链接并弹出统一提示 */
 export function copyActionLink(href: string): void {

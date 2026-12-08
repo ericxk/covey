@@ -11,9 +11,10 @@ import {
 import { setSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
+import { overlayPendingRoomReads } from '@client/src/cv/unread';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { isCompactSnap, markCompactSnap, subscribeCompactSnap } from '@client/src/lib/compactSnap';
-import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, projectKey, roomKey, turnsKey } from './query-shared';
+import { KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, ROOM_KEY, ACTIVITY_ROOM_KEY, projectKey, roomKey, turnsKey } from './query-shared';
 
 export { FOREGROUND_STAGGER_MS, planStaggeredRefetch };
 
@@ -201,9 +202,11 @@ export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'pol
   if (prev) {
     const diff = changedTopicSignals(prev, out);
     for (const k of diff.topicKeys) void qc.invalidateQueries({ queryKey: turnsKey(k), refetchType: 'active' }, no);
-    for (const pk of diff.leadProjects) void qc.invalidateQueries({ queryKey: roomKey(pk), refetchType: 'active' }, no);
-    if (diff.butlerChanged) void qc.invalidateQueries({ queryKey: roomKey(null), refetchType: 'active' }, no);
+    for (const pk of diff.leadProjects) void qc.invalidateQueries({ queryKey: roomKey({ scope: 'lead', project: pk }), refetchType: 'active' }, no);
+    if (diff.butlerChanged) void qc.invalidateQueries({ queryKey: roomKey({ scope: 'butler' }), refetchType: 'active' }, no);
+    if (diff.activityChanged) void qc.invalidateQueries({ queryKey: ACTIVITY_ROOM_KEY, refetchType: 'active' }, no);
   }
+  out = overlayPendingRoomReads(out);
   const { cursor: _cursor, ...data } = out;
   // 先用原始服务端快照驱动 pendingOps 收敛，再更新编号索引；视图叠加留到 useSnapshot 读取前执行
   pendingOps.reconcileSnapshot(data);

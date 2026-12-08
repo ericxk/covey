@@ -7,7 +7,7 @@
 import React, { useCallback, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { ChevronDown, ChevronRight, CornerUpLeft } from 'lucide-react';
-import type { CollabView, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import type { CollabView, RoomReadMark, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useWebOps } from '@client/src/hooks/use-workbench';
 import { AnswerFoot, TurnAttachments } from './AnswerFoot';
@@ -26,6 +26,7 @@ import { StartedChips } from './turnBits';
 import type { HlTarget } from './useFeedWindow';
 import { ProcessStream } from './Waterfall';
 import { canDo } from './webOps';
+import * as U from './unread';
 import './act.css';
 
 function systemTagAndText(t: RoomTurn): { label: string; summary: string; hasMore: boolean } {
@@ -66,6 +67,10 @@ export interface ActRowProps {
   onAnswerHere?: () => void;
   askingLeadKey?: string | null;
   inCluster?: boolean;
+  /** 全部动态中该条已在原房读过时轻度退让 */
+  homeRead?: boolean;
+  /** 全部动态中展示显式「回这句」轻钮 */
+  showReplyAction?: boolean;
 }
 
 export const ActRow = React.memo(function ActRow({
@@ -84,6 +89,8 @@ export const ActRow = React.memo(function ActRow({
   onAnswerHere,
   askingLeadKey,
   inCluster = false,
+  homeRead = false,
+  showReplyAction = false,
 }: ActRowProps) {
   const desktop: boolean = useIsDesktop();
   const ops = useWebOps();
@@ -257,7 +264,9 @@ export const ActRow = React.memo(function ActRow({
     const goHref: string = isRelay
       ? `/topics/${encodeURIComponent(t.topic_key)}`
       : proj ? `/projects/${encodeURIComponent(proj.key)}` : '';
-    const goLabel: string = isRelay ? '打开话题 ›' : '进专项 ›';
+    const goLabel: string = isRelay
+      ? (topic?.number ? `打开 T${topic.number} 全文 ›` : '打开全文 ›')
+      : '进专项 ›';
     const quoteTurn = onQuote ? () => onQuote(t) : undefined;
     const st = turnStats(t);
     const elapsed: number | null = st?.seconds ?? t.seconds ?? (loadedMeta && loadedMeta.toolSec > 0 ? loadedMeta.toolSec : null);
@@ -282,42 +291,57 @@ export const ActRow = React.memo(function ActRow({
       || '正在推进中，点开查看实时过程';
     return (
       <div
-        className={`act act-turn${open ? ' open' : ''}${running ? ' is-running' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
+        className={`act act-turn${open ? ' open' : ''}${running ? ' is-running' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}${homeRead ? ' is-home-read' : ''}`}
         data-seq={t.seq}
         data-topic-key={t.topic_key || undefined}
         data-room-key={t.key}
+        data-home-read={homeRead ? '1' : undefined}
         data-testid={isRelay ? 'act-relay' : 'act-lead-auto'}
       >
         <div className="act-line">
-          <button
-            type="button"
-            className="act-head"
-            aria-expanded={open}
-            aria-label={isRelay && topic?.number ? `T${topic.number} ${title}` : title}
-            data-testid={running && !isRelay ? 'act-lead-live-toggle' : undefined}
-            onClick={() => {
-              setEverOpen(true);
-              setOpen((v: boolean) => !v);
-            }}
-          >
-            {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
-            <span className="act-av">
-              {isRelay ? <TopicBadge number={topic?.number} /> : <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar }} />}
-            </span>
-            <b className="act-who">{title}</b>
-            <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
-            <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(t.body, 120)}</span>
-            <span className="act-at short">{atText}</span>
-          </button>
-          {desktop ? (
-            <span className="act-acts">
-              {quoteTurn ? (
-                <button type="button" className="act-btn short" onClick={quoteTurn} title="引用并回复">
-                  <CornerUpLeft aria-hidden="true" />引用
-                </button>
-              ) : null}
-              {goHref ? <Link className="act-btn short" to={goHref} title={goLabel}>{isRelay ? '打开 ›' : '进专项 ›'}</Link> : null}
-            </span>
+          <div className="act-head-wrap">
+            <button
+              type="button"
+              className="act-head"
+              aria-expanded={open}
+              aria-label={isRelay && topic?.number ? `T${topic.number} ${title}` : title}
+              data-testid={running && !isRelay ? 'act-lead-live-toggle' : undefined}
+              onClick={() => {
+                setEverOpen(true);
+                setOpen((v: boolean) => !v);
+              }}
+            >
+              {open ? <ChevronDown className="act-chev" aria-hidden="true" /> : <ChevronRight className="act-chev" aria-hidden="true" />}
+              <span className="act-av">
+                {isRelay ? <TopicBadge number={topic?.number} /> : <RoleAvatar who={{ kind: 'lead', avatar: sp.avatar }} />}
+              </span>
+              <b className="act-who">{title}</b>
+              <span className={`act-st${failed ? ' is-bad' : running ? ' is-run' : ''} short`}>{statusWord}</span>
+              <span className="act-first">{open ? '' : running ? livePreview : firstParagraph(t.body, 120)}</span>
+              {homeRead ? <span className="act-home-read-mark short">原房已读</span> : null}
+              <span className="act-at short">{atText}</span>
+            </button>
+            {desktop ? (
+              <span className="act-acts">
+                {quoteTurn && !showReplyAction ? (
+                  <button type="button" className="act-btn short" onClick={quoteTurn} title="引用追问">
+                    <CornerUpLeft aria-hidden="true" />引用追问
+                  </button>
+                ) : null}
+                {goHref ? <Link className="act-btn short" to={goHref} title={goLabel}>{isRelay ? (topic?.number ? `打开 T${topic.number} ›` : '打开全文 ›') : '进专项 ›'}</Link> : null}
+              </span>
+            ) : null}
+          </div>
+          {showReplyAction && quoteTurn ? (
+            <button
+              type="button"
+              className="act-reply-btn short"
+              data-testid="activity-reply-btn"
+              onClick={quoteTurn}
+            >
+              <CornerUpLeft aria-hidden="true" />
+              <span>{isRelay && topic?.number ? `回 T${topic.number}` : '回这句'}</span>
+            </button>
           ) : null}
         </div>
         {open || everOpen ? (
@@ -341,14 +365,14 @@ export const ActRow = React.memo(function ActRow({
               <Md body={t.body} dim={false} />
             )}
             <TurnAttachments turn={t} />
-            {!desktop && (quoteTurn || goHref) ? (
+            {(!desktop || isRelay) && (quoteTurn || goHref) ? (
               <div className="act-body-acts">
+                {goHref ? <Link className="act-btn short" to={goHref}>{goLabel}</Link> : null}
                 {quoteTurn ? (
                   <button type="button" className="act-btn short" onClick={quoteTurn}>
-                    <CornerUpLeft aria-hidden="true" />引用
+                    <CornerUpLeft aria-hidden="true" />引用追问
                   </button>
                 ) : null}
-                {goHref ? <Link className="act-btn short" to={goHref}>{goLabel}</Link> : null}
               </div>
             ) : null}
             {!running ? <AnswerFoot turn={t} process={processEntry} onQuote={quoteTurn} /> : null}
@@ -440,6 +464,9 @@ export interface ActClusterProps {
   onReplyCollab?: (t: RoomTurn, c: CollabView | undefined) => void;
   onAnswerHere?: () => void;
   askingLeadKey?: string | null;
+  isActivityRoom?: boolean;
+  homeReads?: Readonly<Record<string, RoomReadMark>> | null;
+  homeReadCtx?: U.HomeReadContext | null;
 }
 
 /** 动态组：相邻 >=2 条非对话条目自动合并为一行，点击原地展开；深链定位命中时同步展开以便布局后立即滚至子行 */
@@ -459,6 +486,9 @@ export const ActCluster = React.memo(function ActCluster({
   onReplyCollab,
   onAnswerHere,
   askingLeadKey,
+  isActivityRoom = false,
+  homeReads = null,
+  homeReadCtx = null,
 }: ActClusterProps) {
   const matchPending: boolean = Boolean(pendingTarget && rowMatchesTarget(cluster, pendingTarget, null));
   const matchHl: boolean = rowMatchesTarget(cluster, hl, focusCollab);
@@ -514,6 +544,8 @@ export const ActCluster = React.memo(function ActCluster({
               onAnswerHere={onAnswerHere}
               askingLeadKey={askingLeadKey}
               inCluster
+              homeRead={isActivityRoom && U.isHomeRead(item.turn, homeReads, 'activity', homeReadCtx)}
+              showReplyAction={isActivityRoom}
             />
           ))}
         </div>

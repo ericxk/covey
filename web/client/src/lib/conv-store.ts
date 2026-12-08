@@ -212,6 +212,8 @@ export function addPending(key: string, p: Pending, targetTopicKey?: string, roo
       ...(p.delivery ? { delivery: p.delivery } : {}),
       ...(targetJobId ? { targetJobId } : existing?.intent.type === 'say' && existing.intent.targetJobId ? { targetJobId: existing.intent.targetJobId } : {}),
       ...(resolvedRoom ? { room: true } : {}),
+      ...(p.targetRoom ? { targetRoom: p.targetRoom } : {}),
+      ...(p.fromActivity ? { fromActivity: true } : {}),
       targetTopicKey: resolvedTarget,
       ...(p.to?.length ? { to: [...p.to] } : {}),
       ...(p.integrator ? { integrator: p.integrator } : {}),

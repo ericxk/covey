@@ -1,11 +1,15 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import type { QuestionView, TurnView } from '@shared/api.interface';
 import { perFrame } from '@client/src/lib/idle';
 import { usePaneActive } from '@client/src/lib/keepAlive';
 import { usePaneFocused } from './PaneContext';
 import { flushScroll, getScroll, setScroll } from '@client/src/lib/conv-store';
+import { flushRoomReadKeepalive, putRoomRead } from '@client/src/api/workbench';
 import * as F from './scrollFollow';
 import * as U from './unread';
+
+U.registerRoomReadTransport({ send: putRoomRead, sendKeepalive: flushRoomReadKeepalive });
 import type { RoomTurn } from './room';
 import { usePageVisible } from './ConvBits';
 
@@ -17,7 +21,7 @@ const UNREAD_TOP = 48;
  * 对话的滚动区（从 Conversation.tsx 搬出来，T1171）：跟随到底和总览收起（scrollFollow.ts）、打开时的定位、「回到最新」、
  * 大厅的未读位置和分界线（unread.ts），以及哪些滚动算你自己滚的（滚轮、触摸、按键、按下滚动条）。
  */
-export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady = loaded, hasExplicitTarget = false, turns, question, running, queuedCount = 0, room, butler, roomTurns, rq, errorNoData, onUserScroll }: {
+export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady = loaded, hasExplicitTarget = false, turns, question, running, queuedCount = 0, room, butler, roomTurns, rq, errorNoData, onUserScroll, roomReadKey, serverReadMark, homeReads, homeReadCtx, suspendAutoRead = false, latestMarkOverride, markAllReadFloorAt }: {
   topicKey: string;
   mode: 'topic' | 'chat';
   desktop: boolean;
@@ -31,14 +35,29 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   question: QuestionView | null;
   running: boolean;
   queuedCount?: number;
-  room: { lead?: { key: string; project: string } } | undefined;
+  room: { scope?: 'butler' | 'lead' | 'activity'; lead?: { key: string; project: string } } | undefined;
   butler: boolean;
   roomTurns: RoomTurn[];
-  rq: { data?: unknown; isFetchedAfterMount: boolean };
+  rq: { data?: { room_read?: U.ReadMark | null }; isFetchedAfterMount: boolean };
   /** 取数出错、手上又没有数据（这时画的是“重试”，滚动区不在） */
   errorNoData: boolean;
   onUserScroll?: (down: boolean) => void;
+  /** v83 跨端分房已读键（butler | lead:<project> | activity）；传空时按旧逻辑推导 */
+  roomReadKey?: string | null;
+  /** 服务端已读水位（snapshot.room_reads[roomReadKey] 与 GET /api/room.room_read 合并值） */
+  serverReadMark?: U.ReadMark | null;
+  /** 各房间最新已读水位（用于全部动态扣除原房已读） */
+  homeReads?: Readonly<Record<string, U.ReadMark>> | null;
+  /** 原房归属解析上下文（把 topic:* 与无 home_room 旧行映射到 butler / lead:<pid>） */
+  homeReadCtx?: U.HomeReadContext | null;
+  /** 过滤视图（如只看未读或按成员筛选）下暂停滚底自动推进全局已读水位，避免未读列表瞬间被清空 */
+  suspendAutoRead?: boolean;
+  /** 过滤视图点击「全部标已读」时用于推进水位的全量最新标记 */
+  latestMarkOverride?: U.ReadMark | null;
+  /** 显式标全已读时的下界时间戳（秒，防成员筛选或客户端时钟慢导致残余未读） */
+  markAllReadFloorAt?: number;
 }) {
+  const qc = useQueryClient();
   const box = useRef<HTMLDivElement>(null);
   // 跟随到底和总览收起的状态（scrollFollow.ts）；latest：要不要显示「回到最新」
   const fs = useRef<F.Follow>(F.start(true));
@@ -58,13 +77,56 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     pendingTop.current = null;
     userAt.current = 0;
   }
-  // 大厅的未读位置（T992，cv/unread.ts）：只在大厅（不是专项页里的负责人对话）。read 是推到哪儿了，anchor 是分界线认的位置（回到这一页、切回标签页时取 read，之后留着不动）
-  const hall: boolean = !!room && !room.lead && butler;
-  const [read, setRead] = useState<U.ReadMark | null>(() => (hall ? U.loadMark() : null));
+  // 跨端分房未读引擎（v83）：覆盖纯管家（butler）、专项负责人（lead:<pid>）与全部动态（activity）
+  const activeReadKey: string | null = roomReadKey !== undefined
+    ? roomReadKey
+    : room?.scope
+      ? U.roomReadKeyOf(room.scope, room.lead?.project ?? null)
+      : room?.lead?.project
+        ? U.roomReadKeyOf('lead', room.lead.project)
+        : (room && butler ? 'butler' : null);
+  const hall: boolean = Boolean(activeReadKey);
+  const effectiveServerMark: U.ReadMark | null = useMemo(
+    () => U.mergeReadMark(serverReadMark, rq.data?.room_read ?? null),
+    [serverReadMark, rq.data?.room_read],
+  );
+  const unreadOpts: U.UnreadOptions | undefined = useMemo(
+    () => (activeReadKey === 'activity' && homeReads
+      ? { homeReads, currentRoomKey: activeReadKey, homeCtx: homeReadCtx ?? null }
+      : undefined),
+    [activeReadKey, homeReads, homeReadCtx],
+  );
+  const [read, setRead] = useState<U.ReadMark | null>(() => (
+    activeReadKey ? U.mergeReadMark(U.loadRoomMark(activeReadKey), effectiveServerMark) : null
+  ));
   const [anchor, setAnchor] = useState<U.ReadMark | null>(read);
   const [lineBelow, setLineBelow] = useState<boolean>(false);
   const readRef = useRef<U.ReadMark | null>(read);
   readRef.current = read;
+  const readKeyRef = useRef<string | null>(activeReadKey);
+  useEffect(() => {
+    if (readKeyRef.current === activeReadKey) return;
+    readKeyRef.current = activeReadKey;
+    const init: U.ReadMark | null = activeReadKey
+      ? U.mergeReadMark(U.loadRoomMark(activeReadKey), effectiveServerMark)
+      : null;
+    readRef.current = init;
+    setRead(init);
+    setAnchor(init);
+  }, [activeReadKey, effectiveServerMark]);
+  // 跨端水位同步：另一台设备把当前房间读到更前面时，单调推进本地水位（不发回冗余 PUT）
+  useEffect(() => {
+    if (!activeReadKey || !effectiveServerMark) return;
+    const merged: U.ReadMark | null = U.mergeReadMark(readRef.current, effectiveServerMark);
+    if (!merged || U.sameMark(merged, readRef.current)) return;
+    readRef.current = merged;
+    setRead(merged);
+    U.saveRoomMark(activeReadKey, merged);
+    setAnchor((cur: U.ReadMark | null) => {
+      if (!cur) return merged;
+      return merged.at > cur.at ? merged : cur;
+    });
+  }, [activeReadKey, effectiveServerMark]);
   // 保活池里藏起来或分屏非聚焦态都不推进读游标，切回聚焦后按“离开一阵再回来”画分界线
   const paneActive: boolean = usePaneActive();
   const paneActiveRef = useRef<boolean>(paneActive);
@@ -213,23 +275,45 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signal]);
 
-  // -- 大厅的未读位置（cv/unread.ts） ----------------------------------------------------------------------
-  const unread: U.Unread = useMemo(() => (hall ? U.unreadOf(roomTurns, read) : { first: -1, n: 0 }), [hall, roomTurns, read]);
-  const commitRead = (m: U.ReadMark | null): void => {
+  // -- 跨端分房已读水位（cv/unread.ts） -------------------------------------------------------------------
+  const unread: U.Unread = useMemo(
+    () => (hall ? U.unreadOf(roomTurns, read, unreadOpts) : { first: -1, n: 0 }),
+    [hall, roomTurns, read, unreadOpts],
+  );
+  const commitRead = useCallback((m: U.ReadMark | null, immediate = false): void => {
+    if (!activeReadKey || !m) return;
     const next: U.ReadMark | null = U.advance(readRef.current, m);
-    if (!next || U.sameMark(next, readRef.current)) return;
-    readRef.current = next;
-    setRead(next);
-    U.saveMark(next);
-  };
-  // 在看着、滚在底部：读到最新（第一次来：直接记到最新，没有分界线）。停在分界线上、你往上翻着看历史时不推，新来的也不打扰
+    if (!next) return;
+    const changed: boolean = !U.sameMark(next, readRef.current);
+    const serverBehind: boolean = !effectiveServerMark || next.at > effectiveServerMark.at || (next.at === effectiveServerMark.at && !!next.key && !effectiveServerMark.key);
+    if (!changed && !serverBehind && !immediate) return;
+    if (changed) {
+      readRef.current = next;
+      setRead(next);
+      U.saveRoomMark(activeReadKey, next);
+    }
+    const rem: number = U.unreadOf(roomTurns, next, unreadOpts).n;
+    U.applyOptimisticRoomRead(qc, activeReadKey, next, rem);
+    U.scheduleRoomReadSync(activeReadKey, next, { immediate });
+  }, [activeReadKey, effectiveServerMark, qc, roomTurns, unreadOpts]);
+  const markAllRead = useCallback((): void => {
+    if (!activeReadKey) return;
+    const last: U.ReadMark | null = U.mergeReadMark(U.latestMark(roomTurns), latestMarkOverride ?? null);
+    const floorAt: number = typeof markAllReadFloorAt === 'number' && Number.isFinite(markAllReadFloorAt) ? markAllReadFloorAt : 0;
+    const target: U.ReadMark = floorAt > (last?.at ?? 0)
+      ? { key: '', at: floorAt }
+      : (last ?? { key: '', at: Math.floor(Date.now() / 1000) });
+    commitRead(target, true);
+    setAnchor(U.advance(readRef.current, target));
+  }, [activeReadKey, commitRead, latestMarkOverride, markAllReadFloorAt, roomTurns]);
+  // 在看着、滚在底部：读到最新（第一次来无服务端/本地水位时直接记到最新，不画假分界线并建初始水位）；过滤态暂停自动推进
   useEffect(() => {
     const el: HTMLDivElement | null = box.current;
-    if (!hall || !rq.data || !el || !restored.current || !visible) return;
+    if (!hall || suspendAutoRead || !rq.data || !el || !restored.current || !visible) return;
     const last: U.ReadMark | null = U.latestMark(roomTurns);
     if (last && (!readRef.current || !F.showLatest(fs.current, metrics(el)))) commitRead(last);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [hall, rq.data, roomTurns, latest, visible]);
+  }, [hall, suspendAutoRead, rq.data, roomTurns, latest, visible, commitRead]);
   // 离开一阵（切走标签页）再回来：这期间来的第一条未读前画分界线。回来后几秒内数据才取到，所以回来后 15 秒内认
   const wasHidden = useRef<boolean>(false);
   const hiddenMark = useRef<U.ReadMark | null>(null);
@@ -247,11 +331,11 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   useEffect(() => {
     const b = back.current;
     if (!hall || !b || Date.now() - b.at > 15000 || !visible) return;
-    if (U.unreadOf(roomTurns, b.mark).n > 0) {
+    if (U.unreadOf(roomTurns, b.mark, unreadOpts).n > 0) {
       back.current = null;
       setAnchor(b.mark);
     }
-  }, [hall, roomTurns, visible]);
+  }, [hall, roomTurns, visible, unreadOpts]);
   // 你滚在上面看历史、新来了没读的：分界线挪到它们前面（已读位置没动）
   useEffect(() => {
     if (hall && latest && unread.n > 0) setAnchor((cur: U.ReadMark | null) => (U.sameMark(cur, read) ? cur : read));
@@ -263,7 +347,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     activeWas.current = paneActive;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paneActive]);
-  const lineKey: string | null = hall ? (roomTurns[U.lineBefore(roomTurns, anchor)]?.key ?? null) : null;
+  const lineKey: string | null = hall ? (roomTurns[U.lineBefore(roomTurns, anchor, unreadOpts)]?.key ?? null) : null;
   const stage: U.Stage = hall ? U.stageOf(latest, unread.n, lineBelow) : latest ? 'latest' : 'none';
   // 打开时（或刚取回新数据时）攒下的未读比一屏多：数据一到、你还没动，就停到分界线上
   const landed = useRef<boolean>(false);
@@ -383,8 +467,12 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     fs.current = F.home(fs.current);
     setLatest(false);
     setScroll(topicKey, { top: el.scrollHeight, bottom: true }, true);
+    if (hall && !suspendAutoRead) {
+      const last: U.ReadMark | null = U.latestMark(roomTurns);
+      if (last) commitRead(last);
+    }
     const reduce: boolean = typeof window.matchMedia === 'function' && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     el.scrollTo({ top: el.scrollHeight, behavior: reduce ? 'auto' : 'smooth' });
   };
-  return { box, fs, restored, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest };
+  return { box, fs, restored, askSeen, liveCardSeen, userAt, hall, anchor, paneActive, syncLatest, unread, lineKey, stage, onScroll, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead };
 }

@@ -659,6 +659,22 @@
     object-fit: cover;
     display: block;
   }
+  .cv.m .m-av-activity-mark {
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-lg);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+  .cv.m .m-av-activity-mark svg {
+    width: 20px;
+    height: 20px;
+    flex: none;
+  }
   .cv.m .m-av-topic-mark {
     width: 40px;
     height: 40px;
@@ -759,6 +775,11 @@
     align-items: center;
     justify-content: center;
     font-variant-numeric: tabular-nums;
+  }
+  .cv.m .m-unread.is-muted {
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    font-weight: var(--fw-medium);
   }
 
   .cv.m .m-fold-sec {

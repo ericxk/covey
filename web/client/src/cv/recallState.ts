@@ -448,6 +448,8 @@ export function decideQueuedRecallOutcome(phase: StopOutcomePhase, detail = ''):
 export interface ResendPlan {
   targetTopicKey: string;
   room: boolean;
+  targetRoom?: string;
+  fromActivity?: boolean;
   delivery?: SayDelivery;
   mode: 'new' | 'queue' | 'steer';
   payload: SayPayload;
@@ -496,9 +498,13 @@ export function buildResendPlan(
     ? 'queue'
     : (busyHere && isDirectHere && !canQueueThis ? 'steer' : 'new');
 
+  const targetRoom: string | undefined = p.targetRoom?.trim() || undefined;
+  const fromActivity: boolean = p.fromActivity === true;
   const payload: SayPayload = {
     text,
     ...(room ? { room: true } : {}),
+    ...(targetRoom ? { target_room: targetRoom } : {}),
+    ...(fromActivity ? { from_activity: true } : {}),
     ...(files.length ? { files } : {}),
     ...(reuseImages.length ? { reuse_images: reuseImages } : {}),
     ...(to?.length ? { to } : {}),
@@ -510,6 +516,8 @@ export function buildResendPlan(
   return {
     targetTopicKey,
     room,
+    ...(targetRoom ? { targetRoom } : {}),
+    ...(fromActivity ? { fromActivity: true } : {}),
     ...(delivery ? { delivery } : {}),
     mode,
     payload,

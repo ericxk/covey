@@ -108,7 +108,11 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   }
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });
-  if (body.payload?.room === true) own.push({ t: 'room' });
+  if (
+    body.payload?.room === true
+    || body.payload?.from_activity === true
+    || (typeof body.payload?.target_room === 'string' && body.payload.target_room.length > 0)
+  ) own.push({ t: 'room' });
   if (kind === 'settings') {
     if (body.payload?.kind === 'bridge_main_backup_restore') {
       return { all: [{ t: 'settings' }, { t: 'snapshot' }], follow: [] };

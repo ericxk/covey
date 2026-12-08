@@ -836,7 +836,8 @@ class SessionChipTest(unittest.TestCase):
 
     def test_where_it_is(self):
         butler = (self.WEB_CV / "ButlerPage.tsx").read_text(encoding="utf-8")
-        self.assertRegex(butler, r"<SessionChip topic=\{t\} />\s*<MemberMenu />")
+        self.assertIn("<SessionChip topic={t} />", butler)
+        self.assertNotIn("<MemberMenu", butler)
         project = (self.WEB_CV / "ProjectPage.tsx").read_text(encoding="utf-8")
         self.assertNotIn('className="rm-lead-head"', project)
         self.assertIn("<SessionChip topic={lead} />", project)
@@ -1048,7 +1049,7 @@ class AppFeelTest(unittest.TestCase):
         self.assertIn("{!desktop && !hideTabs ? <TabBar /> : null}", shell)
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
-        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|topics|projects|apps|schedules|search|new)(?=\\/|$)/u;", motion)
+        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|activity|topics|projects|apps|schedules|search|new)(?=\\/|$)/u;", motion)
         feel = (self.WEB_CV / "feel.css").read_text(encoding="utf-8")
         self.assertIn(".cv.m.notabs .main{padding-bottom:var(--sa-b)}", feel)
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:8px}", feel)
@@ -1603,7 +1604,7 @@ class ButlerQuickLaunchTest(unittest.TestCase):
         self.assertNotIn('side-butler-all-link', side)
         self.assertNotIn('/topics?scope=butler', side)
         tree = side[side.index("<SideDragCtx.Provider"):]
-        self.assertLess(tree.index("{live.map("), tree.index("<ButlerGroup"))
+        self.assertLess(tree.index("<ButlerGroup"), tree.index("{live.map("))
         butler = self.read("ButlerPage.tsx")
         self.assertIn('title="管家"', butler)
         self.assertNotIn('data-testid="butler-scope-toggle"', butler)

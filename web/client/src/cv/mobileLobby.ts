@@ -113,7 +113,7 @@ export interface LobbyPinnedItem {
 
 export interface LobbyFeedItem {
   key: string;
-  kind: 'butler' | 'project' | 'topic';
+  kind: 'butler' | 'activity' | 'project' | 'topic';
   to: string;
   name: string;
   preview: string;
@@ -121,6 +121,7 @@ export interface LobbyFeedItem {
   word: string;
   at: number;
   unread: number;
+  unreadTone?: 'blue' | 'muted';
   avatar?: string;
   number?: number | null;
   topic?: SnapshotTopic;
@@ -222,15 +223,30 @@ export function buildMobileLobby(
     if (matchesLobbyFilter(item, 'result', opts)) filterCounts.result += 1;
   };
 
-  // 1. 管家（真实头像）
+  // 1. 管家（方案 B：纯管家自身及直管独立话题摘要，不被无关专项负责人污染；未读数优先用跨端 room_unread.butler）
+  const looseTopics: SnapshotTopic[] = plainTopics.filter((t: SnapshotTopic) => !t.project_key && !t.chat);
+  const latestLoose: SnapshotTopic | undefined = [...looseTopics].sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at)[0];
   if (snap.butler_key) {
     const bt: SnapshotTopic | undefined = snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key);
     if (bt) {
       const bv = selectTopicView(bt, { qKeys, now, live });
-      const activeLeads: number = counts.running.filter((t: SnapshotTopic) => t.kind === 'lead').length;
-      const preview: string = plainPreview(bt.latest || '')
-        || (activeLeads > 0 ? `${activeLeads} 位负责人在做` : '发消息交代任务，或输入 @ 提及成员');
-      const unread: number = bv.waiting ? 1 : 0;
+      const looseView = latestLoose ? selectTopicView(latestLoose, topicOpts) : null;
+      const looseEchoable: boolean = Boolean(
+        latestLoose
+        && looseView
+        && (looseView.unreadResult || looseView.waiting || looseView.stopped || looseView.tone === 'done'),
+      );
+      const looseHint: string = latestLoose
+        ? `${latestLoose.number ? `T${latestLoose.number} ` : ''}${plainPreview(latestLoose.latest || latestLoose.title)}`
+        : '';
+      const useLooseAsNewer: boolean = Boolean(looseEchoable && latestLoose && latestLoose.updated_at > bt.updated_at && looseHint);
+      const preview: string = useLooseAsNewer
+        ? looseHint
+        : plainPreview(bt.latest || '')
+          || looseHint
+          || '一对一交代任务或查看直管独立话题';
+      const roomButlerUnread: number = snap.room_unread?.butler ?? 0;
+      const unread: number = Math.max(roomButlerUnread, bv.waiting ? 1 : 0);
       const item: LobbyFeedItem = {
         key: `butler:${bt.key}`,
         kind: 'butler',
@@ -239,14 +255,48 @@ export function buildMobileLobby(
         preview,
         tone: bv.tone,
         word: bv.word,
-        at: bt.updated_at,
+        at: useLooseAsNewer && latestLoose ? latestLoose.updated_at : bt.updated_at,
         unread,
+        unreadTone: 'blue',
         avatar: 'butler',
         topic: bt,
       };
       tally(item);
       if (matchesLobbyFilter(item, filter)) feed.push(item);
     }
+  }
+
+  // 1b. 全部动态（方案 B：固定紧贴「管家」下方；全局最新摘要 + 浅灰中性未读数，绝不叠加到底栏「消息」红点）
+  if (filter === 'all') {
+    const activityUnread: number = snap.room_unread?.activity ?? 0;
+    const latestGlobal: SnapshotTopic | undefined = [...snap.topics]
+      .filter((t: SnapshotTopic) => !t.chat)
+      .sort((a: SnapshotTopic, b: SnapshotTopic) => b.updated_at - a.updated_at)[0];
+    let activityPreview = '查看管家、负责人与话题全部动态';
+    if (latestGlobal) {
+      const snippet: string = plainPreview(latestGlobal.latest || '') || latestGlobal.title;
+      if (latestGlobal.kind === 'butler') {
+        activityPreview = `管家：${snippet}`;
+      } else if (latestGlobal.kind === 'lead') {
+        const projTitle: string = latestGlobal.project_key ? (projectMap.get(latestGlobal.project_key)?.title ?? '') : '';
+        activityPreview = projTitle ? `${projTitle}负责人：${snippet}` : snippet;
+      } else {
+        const code: string = latestGlobal.number ? `T${latestGlobal.number}` : latestGlobal.title;
+        activityPreview = `${code}：${snippet}`;
+      }
+    }
+    feed.push({
+      key: 'activity',
+      kind: 'activity',
+      to: '/activity',
+      name: '全部动态',
+      preview: activityPreview,
+      tone: 'idle',
+      word: '',
+      at: latestGlobal?.updated_at ?? 0,
+      unread: activityUnread,
+      unreadTone: 'muted',
+    });
   }
 
   // 2. 专项（活跃/停住的专项进主流，已结束/已收起进底部折叠区「更早的专项」；排位统一用稳定活跃时刻，屏蔽运行中心跳）
@@ -267,7 +317,8 @@ export function buildMobileLobby(
     const unreadTopics: number = topics.filter((x: SnapshotTopic) => selectTopicView(x, topicOpts).unreadResult).length;
     const waitingTopics: number = topics.filter((x: SnapshotTopic) => selectTopicView(x, topicOpts).waiting).length
       + (leadView && leadView.waiting ? 1 : 0);
-    const unread: number = waitingTopics + unreadTopics + (isHalted(p) ? 1 : 0);
+    const leadRoomUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
+    const unread: number = Math.max(waitingTopics + unreadTopics + (isHalted(p) ? 1 : 0), leadRoomUnread);
     const latestAt: number = Math.max(
       p.updated_at,
       lead?.updated_at ?? 0,

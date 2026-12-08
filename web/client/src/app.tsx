@@ -5,7 +5,7 @@ import Shell from './cv/Shell';
 import Board from './cv/Board';
 // 除外壳和看板（首屏）外，各页按需加载（T1081，cv/pages.tsx：每页自带 Suspense，首屏以后空闲时再先取常去的几页）
 import {
-  ButlerPage, MemoryMoved, MobileLobbyPage, NewTopicPage, ProjectPage, ProjectsPage, SchedulesPage, SearchPage, SettingsPage, TopicPage, TopicsPage, UsageMoved, WorkbenchAppPage,
+  ActivityPage, ButlerPage, MemoryMoved, MobileLobbyPage, NewTopicPage, ProjectPage, ProjectsPage, SchedulesPage, SearchPage, SettingsPage, TopicPage, TopicsPage, UsageMoved, WorkbenchAppPage,
 } from './cv/pages';
 import NotFound from './pages/NotFound/NotFound';
 
@@ -17,6 +17,7 @@ const RoutesComponent = () => {
         <Route path="lobby" element={<MobileLobbyPage />} />
         <Route path="new" element={<NewTopicPage />} />
         <Route path="butler" element={<ButlerPage />} />
+        <Route path="activity" element={<ActivityPage />} />
         <Route path="projects" element={<ProjectsPage />} />
         <Route path="projects/:key/*" element={<ProjectPage />} />
         <Route path="topics" element={<TopicsPage />} />

@@ -1,0 +1,536 @@
+/* 纯「管家」与「全部动态」分房样式（严格进层、零裸 hex、零禁用断点、全量使用 tokens.css 令牌） */
+@layer ui {
+  /* ---------------- 纯管家页头操作钮 & 轻量转交回执小卡 ---------------- */
+  .cv .butler-new-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    text-decoration: none;
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .butler-new-btn svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  .cv .butler-new-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv .butler-ho-card {
+    margin-top: var(--sp-2);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+  }
+
+  .cv .butler-ho-label {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-3);
+  }
+
+  .cv .butler-ho-link {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: 24px;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--bg);
+    border: 1px solid var(--hairline);
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    text-decoration: none;
+  }
+
+  .cv .butler-ho-link:hover {
+    border-color: var(--accent-t);
+    color: var(--accent-t);
+  }
+
+  .cv .butler-ho-go {
+    color: var(--accent-t);
+  }
+
+  /* ---------------- 全部动态页：页头分段、成员筛选与全部标已读 ---------------- */
+  .cv .act-page {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+
+  .cv .act-hd-ico {
+    width: 24px;
+    height: 24px;
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+  }
+
+  .cv .act-hd-ico svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .cv .act-seg {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px;
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    gap: 2px;
+    flex: none;
+  }
+
+  .cv .act-seg-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+
+  .cv .act-seg-btn:hover {
+    color: var(--ink);
+  }
+
+  .cv .act-seg-btn.is-on {
+    background: var(--bg);
+    color: var(--ink);
+    font-weight: var(--fw-semibold);
+    box-shadow: var(--shadow-sm);
+  }
+
+  .cv .act-seg-num {
+    font-family: var(--mono);
+    font-variant-numeric: tabular-nums;
+    font-size: var(--fs-badge);
+    color: var(--accent-t);
+  }
+
+  .cv .act-flt-wrap {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+  }
+
+  .cv .act-flt-btn,
+  .cv .act-read-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 28px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .act-flt-btn svg,
+  .cv .act-read-btn svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+  }
+
+  .cv .act-flt-btn:hover,
+  .cv .act-read-btn:hover:not(:disabled) {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv .act-flt-btn.is-active {
+    border-color: var(--accent-t);
+    color: var(--accent-t);
+    background: color-mix(in srgb, var(--accent-t) 10%, transparent);
+  }
+
+  .cv .act-read-btn:disabled {
+    opacity: 0.48;
+    cursor: default;
+  }
+
+  .cv .act-flt-menu {
+    display: flex;
+    flex-direction: column;
+    padding: var(--sp-1);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--elev-shadow);
+    max-height: 360px;
+    overflow-y: auto;
+  }
+
+  /* 桌面分屏态隐藏了页面 .hd，在页顶下方保留紧凑的筛选与全部标已读工具栏 */
+  .cv .act-split-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-4);
+    border-bottom: 1px solid var(--hairline);
+    background: var(--bg);
+    flex: none;
+  }
+
+  .cv .act-split-toolbar .act-mobile-toolbar-r {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+  }
+
+  .cv .act-flt-sec {
+    padding: var(--sp-1) var(--sp-2);
+    font-size: var(--fs-badge);
+    font-weight: var(--fw-medium);
+    color: var(--ink-3);
+  }
+
+  .cv .act-flt-opt {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+    min-height: 32px;
+    padding: var(--sp-1) var(--sp-2);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .cv .act-flt-opt:hover {
+    background: var(--bg-hover);
+  }
+
+  .cv .act-flt-opt.is-on {
+    background: var(--sel);
+    font-weight: var(--fw-semibold);
+  }
+
+  .cv .act-flt-opt-name {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .act-flt-opt-check {
+    width: 14px;
+    height: 14px;
+    color: var(--accent-t);
+    flex: none;
+  }
+
+  /* ---------------- 全部动态时间线：原房已读视觉退让 & 单条「回这句」轻钮 ---------------- */
+  .cv .msg.is-home-read,
+  .cv .act.is-home-read {
+    opacity: 0.68;
+    transition: opacity 0.15s ease;
+  }
+
+  .cv .msg.is-home-read:hover,
+  .cv .act.is-home-read:hover {
+    opacity: 1;
+  }
+
+  .cv .act-home-read-mark {
+    font-size: var(--fs-badge);
+    color: var(--ink-3);
+    margin-left: var(--sp-1);
+  }
+
+  .cv .act-head-wrap {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .cv .act-reply-btn {
+    margin-left: var(--sp-2);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .msg .who .act-reply-btn {
+    margin-left: auto;
+  }
+
+  .cv .act-reply-btn svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
+  .cv .act-reply-btn:hover {
+    background: var(--bg-hover);
+    color: var(--accent-t);
+    border-color: color-mix(in srgb, var(--accent-t) 40%, var(--hairline));
+  }
+
+  /* ---------------- 全部动态底栏：显式「发给：@对象」快捷切换条 ---------------- */
+  .cv .act-target-bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border-bottom: 1px solid var(--hairline);
+    min-width: 0;
+    container-type: inline-size;
+  }
+
+  .cv .act-target-lead {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+    flex: none;
+  }
+
+  .cv .act-target-pick {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 26px;
+    padding: 0 var(--sp-2);
+    border: 1px solid color-mix(in srgb, var(--accent-t) 36%, var(--hairline));
+    border-radius: var(--r-pill);
+    background: color-mix(in srgb, var(--accent-t) 10%, transparent);
+    color: var(--accent-t);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-semibold);
+    cursor: pointer;
+    flex: none;
+    max-width: 210px;
+  }
+
+  .cv .act-target-pick .rav {
+    flex: none;
+  }
+
+  .cv .act-empty-btn {
+    margin-top: var(--sp-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 32px;
+    padding: 0 var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    color: var(--ink);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+  }
+
+  .cv .act-empty-btn:hover {
+    background: var(--bg-hover);
+  }
+
+  .cv .act-target-pick-name {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .act-target-pick svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+
+  .cv .act-target-chips {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+
+  .cv .act-target-chips::-webkit-scrollbar {
+    display: none;
+  }
+
+  .cv .act-target-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    height: 24px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-pill);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-normal);
+    cursor: pointer;
+    flex: none;
+  }
+
+  .cv .act-target-chip:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv .act-target-chip.is-on {
+    border-color: var(--accent-t);
+    background: color-mix(in srgb, var(--accent-t) 12%, transparent);
+    color: var(--accent-t);
+    font-weight: var(--fw-medium);
+  }
+
+  .cv .act-target-note {
+    margin-left: auto;
+    font-size: var(--fs-badge);
+    color: var(--ink-3);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: none;
+  }
+
+  @container (max-width: 680px) {
+    .cv .act-target-note {
+      display: none;
+    }
+  }
+}
+
+@layer phone {
+  .cv.m .act-mobile-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-1) var(--sp-3);
+    border-bottom: 1px solid var(--hairline);
+    background: var(--bg);
+    flex: none;
+  }
+
+  .cv.m .act-mobile-toolbar-r {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    flex: none;
+  }
+
+  .cv.m .act-seg-btn {
+    position: relative;
+    min-height: 36px;
+    padding: 0 var(--sp-2);
+  }
+
+  .cv.m .act-seg-btn::after,
+  .cv.m .act-flt-btn::after,
+  .cv.m .act-read-btn::after,
+  .cv.m .act-reply-btn::after,
+  .cv.m .act-target-pick::after,
+  .cv.m .act-target-chip::after,
+  .cv.m .butler-ho-link::after {
+    content: '';
+    position: absolute;
+    inset: -5px -2px;
+  }
+
+  .cv.m .act-flt-btn,
+  .cv.m .act-read-btn {
+    position: relative;
+    min-height: 36px;
+    padding: 0 var(--sp-2);
+  }
+
+  .cv.m .act-reply-btn {
+    position: relative;
+    min-height: 34px;
+    padding: 0 var(--sp-2);
+  }
+
+  .cv.m .act-target-bar {
+    padding: var(--sp-2) var(--sp-3);
+    gap: var(--sp-2);
+  }
+
+  .cv.m .act-target-pick {
+    position: relative;
+    min-height: 36px;
+    max-width: 164px;
+  }
+
+  .cv.m .act-target-chip {
+    position: relative;
+    min-height: 36px;
+  }
+
+  .cv.m .act-empty-btn {
+    min-height: 44px;
+    padding: 0 var(--sp-4);
+  }
+
+  .cv.m .act-target-note {
+    display: none;
+  }
+
+  .cv.m .butler-ho-link {
+    position: relative;
+    min-height: 36px;
+    padding: 0 var(--sp-3);
+  }
+}

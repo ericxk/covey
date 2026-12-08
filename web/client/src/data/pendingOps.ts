@@ -71,6 +71,8 @@ export interface Pending {
   delivery?: 'steer' | 'queue';
   targetTopicKey?: string;
   room?: boolean;
+  targetRoom?: string;
+  fromActivity?: boolean;
   to?: string[];
   integrator?: string;
   quote?: SayQuote;
@@ -95,6 +97,8 @@ export type PendingIntent =
       delivery?: 'steer' | 'queue';
       targetJobId?: string;
       room?: boolean;
+      targetRoom?: string;
+      fromActivity?: boolean;
       targetTopicKey?: string;
       to?: string[];
       integrator?: string;
@@ -407,6 +411,8 @@ export function buildIntentFromOutbox(
             ...(typeof rawQuote?.collab === 'string' && rawQuote.collab.trim() ? { collab: rawQuote.collab.trim() } : {}),
           }
         : undefined;
+      const targetRoom: string | undefined = typeof p.target_room === 'string' && p.target_room.trim() ? p.target_room.trim() : undefined;
+      const fromActivity: boolean = p.from_activity === true;
       return {
         type: 'say',
         text,
@@ -414,6 +420,8 @@ export function buildIntentFromOutbox(
         ...(delivery ? { delivery } : {}),
         ...(targetJobId ? { targetJobId } : {}),
         ...(p.room === true ? { room: true } : {}),
+        ...(targetRoom ? { targetRoom } : {}),
+        ...(fromActivity ? { fromActivity: true } : {}),
         ...(body.topic_key ? { targetTopicKey: body.topic_key } : {}),
         ...(to.length ? { to } : {}),
         ...(integrator ? { integrator } : {}),
@@ -506,6 +514,8 @@ export function toOutboxRequest(op: PendingOp): OutboxRequest {
         ...(it.delivery ? { delivery: it.delivery } : {}),
         ...(it.targetJobId ? { target_job_id: it.targetJobId } : {}),
         ...(it.room ? { room: true } : {}),
+        ...(it.targetRoom ? { target_room: it.targetRoom } : {}),
+        ...(it.fromActivity ? { from_activity: true } : {}),
         ...(it.to?.length ? { to: [...it.to] } : {}),
         ...(it.integrator ? { integrator: it.integrator } : {}),
         ...(it.quote ? { quote: { ...it.quote } } : {}),
@@ -826,7 +836,12 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
     const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
     return !p || p.avatar === intent.avatar;
   }
-  if (!op.topicKey) return false;
+  if (!op.topicKey) {
+    if (intent.type === 'say' && intent.targetRoom) {
+      return op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > 20_000;
+    }
+    return false;
+  }
   const t = snap.topics.find((x: SnapshotTopic) => x.key === op.topicKey);
   switch (intent.type) {
     case 'seen':
@@ -964,6 +979,8 @@ export function opToPending(op: PendingOp): Pending {
     ...(intent?.delivery ? { delivery: intent.delivery } : {}),
     ...(intent?.targetTopicKey || op.topicKey ? { targetTopicKey: intent?.targetTopicKey || op.topicKey } : {}),
     ...(intent?.room !== undefined ? { room: intent.room } : {}),
+    ...(intent?.targetRoom ? { targetRoom: intent.targetRoom } : {}),
+    ...(intent?.fromActivity ? { fromActivity: true } : {}),
     ...(intent?.to?.length ? { to: intent.to } : {}),
     ...(intent?.integrator ? { integrator: intent.integrator } : {}),
     ...(intent?.quote ? { quote: intent.quote } : {}),

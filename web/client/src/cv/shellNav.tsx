@@ -1,14 +1,15 @@
 /** 侧栏和手机标签栏共用的导航零件（从 Shell.tsx 搬出来，T1171）：大厅图标、当前在哪一页、设置的待处理数和更新角标。 */
 import { useLocation } from 'react-router-dom';
-import { MessagesSquare } from 'lucide-react';
+import { Activity, MessagesSquare } from 'lucide-react';
 import { useSettings, useMemoryMode, useUpgrade } from '@client/src/hooks/use-workbench';
 import { useNavOn } from '@client/src/lib/navIntent';
 import { upgradeMark } from './upgrade';
 import { canDo } from './webOps';
 import { memoryPending, workspacePending } from './pathsDevices';
 
-/** 大厅的图标：和看板、记忆一样是线条图标（侧栏和手机标签栏同一个）；管家头像只给管家自己，Covey 的鹌鹑只在品牌位 */
+/** 管家入口图标（小尺寸兼容用）；「全部动态」入口统一用 Activity 动态流图标 */
 export const HallIcon = MessagesSquare;
+export const ActivityIcon = Activity;
 
 /** 一级导航项亮不亮（按下就按去向亮，lib/navIntent.ts）：侧栏、底栏的每一项自己订阅（T1081 三期），整块不跟着按下、点击重画 */
 export function useHere(match: (p: string) => boolean): boolean {
@@ -42,3 +43,5 @@ export function useUpgradeMark(): string {
 export const onBoard = (p: string): boolean => p === '/';
 
 export const onHall = (p: string): boolean => p === '/butler';
+
+export const onActivity = (p: string): boolean => p === '/activity';

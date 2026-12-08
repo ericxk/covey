@@ -155,22 +155,22 @@ test('冷启动：专项页本身很轻（对话、简报、记忆按需载入�
   assert.match(page, /<Suspense fallback=\{view === 'chat' \? <ChatSkel \/>/u);
 });
 
-test('专项负责人对话的尾巴：最近打开的几个专项各存最后 25 轮（去掉游标），本页取到的盖过冷启动读到的，最近的在前；读回来时过期、形状不对的丢掉', () => {
+test('分房对话尾巴（含纯管家、全部动态与最近专项）：最多留 8 个、各存最后 25 轮（去掉游标），本页取到的盖过冷启动读到的，最近的在前；读回来时过期、形状不对的丢掉', () => {
   const NOW_MS = 1_800_000_000_000;
   const turns = (n, p) => Array.from({ length: n }, (_, i) => ({ key: `${p}${i}`, seq: i + 1, role: 'agent', body: 'x', started_at: i, ended_at: i, status: 'done', topic_key: 'lead' }));
   const room = (p, n = 40) => ({ butler_key: 'b', turns: turns(n, p), outbox: [], cursor: 'c' });
-  const stored = Object.fromEntries(['p1', 'p2', 'p3', 'p4', 'p5', 'p6'].map((p, i) => [p, { at: NOW_MS - (10 - i) * 1000, data: room(p, 5) }]));
+  const stored = Object.fromEntries(['p1', 'p2', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8'].map((p, i) => [p, { at: NOW_MS - (10 - i) * 1000, data: room(p, 5) }]));
   const seen = new Map([['p1', { at: NOW_MS, data: room('p1') }], ['p9', { at: NOW_MS - 1, data: room('p9') }]]);
   const kept = S.keepRooms(stored, seen);
-  assert.deepEqual(Object.keys(kept), ['p1', 'p9', 'p6', 'p5', 'p4', 'p3'], '最近的 6 个，本页取到的 p1 盖过存着的');
+  assert.deepEqual(Object.keys(kept), ['p1', 'p9', 'p8', 'p7', 'p6', 'p5', 'p4', 'p3'], '最近的 8 个，本页取到的 p1 盖过存着的');
   assert.equal(kept.p1.data.turns.length, 25, '只留最后 25 轮');
   assert.equal('cursor' in kept.p1.data, false, '不带游标：下次一定取一整段再并');
   const back = S.checkRooms({ ...kept, bad: { at: NOW_MS, data: { turns: 'x' } }, old: { at: NOW_MS - 40 * 86400 * 1000, data: room('o', 1) } }, NOW_MS);
-  assert.deepEqual(Object.keys(back).sort(), ['p1', 'p3', 'p4', 'p5', 'p6', 'p9']);
+  assert.deepEqual(Object.keys(back).sort(), ['p1', 'p3', 'p4', 'p5', 'p6', 'p7', 'p8', 'p9']);
   assert.equal(S.bootRoom('p1'), null, '没读过就没有');
   const hook = readFileSync(join(CV, '..', 'hooks', 'use-turns.ts'), 'utf8');
-  assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootRoom\(project\)\?\.data/u, '专项的负责人对话拿它做初始数据');
-  assert.match(hook, /if \(project\) rememberRoom\(project, merged\);/u);
+  assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootRoom\(cacheSlot\)\?\.data/u, '分房对话拿对应槽位做初始数据');
+  assert.match(hook, /if \(cacheSlot\) rememberRoom\(cacheSlot, merged\);/u);
   const cache = readFileSync(join(CV, '..', 'data', 'snapCache.ts'), 'utf8');
-  assert.match(cache, /if \(k !== mine && k !== rooms\) await idbDel\(k, st\);/u, '清别的身份时不删自己的专项尾巴');
+  assert.match(cache, /if \(k !== mine && k !== rooms\) await idbDel\(k, st\);/u, '清别的身份时不删自己的分房尾巴');
 });

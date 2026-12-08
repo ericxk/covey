@@ -92,7 +92,7 @@ import {
 } from './sidePrefs';
 import { isPinned, pinnedTopics, pinsShown } from '@client/src/data/topicPins';
 import { settingsTo } from './pathsDevices';
-import { useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall } from './shellNav';
+import { useHere, usePending, pendingWords, useUpgradeMark, onBoard, onHall, onActivity, ActivityIcon } from './shellNav';
 import {
   activeStoppedKeys,
   countScopeLive,
@@ -307,6 +307,43 @@ const SideHall: React.FC<{ mini: boolean; butlerTopic?: SnapshotTopic; qKeys: Re
         </Link>
       ) : null}
     </div>
+  );
+};
+
+const SideActivity: React.FC<{ mini: boolean; unread: number }> = ({ mini, unread }) => {
+  const on: boolean = useHere(onActivity);
+  const ip = intentProps('/activity');
+  const tab = { type: 'activity' as const, key: 'activity' };
+  const label: string = unread > 99 ? '99+' : unread > 0 ? String(unread) : '';
+  return (
+    <Link
+      to="/activity"
+      className={`row a-nav a-nav-activity${on ? ' on' : ''}`}
+      title={unread > 0 ? `全部动态（${unread} 条未读）` : '全部动态'}
+      data-testid="nav-activity"
+      {...ip}
+      onClick={(e: React.MouseEvent) => {
+        markPendingPreview(tab);
+        ip.onClick(e);
+      }}
+      onDoubleClick={() => {
+        openWorkTabPermanent(tab);
+      }}
+    >
+      <ActivityIcon className="ic" aria-hidden="true" />
+      {mini ? (
+        unread > 0 ? <i className="a-act-mini-dot" aria-label={`${unread} 条未读`} /> : null
+      ) : (
+        <>
+          <span className="t">全部动态</span>
+          {label ? (
+            <span className="a-act-num short" data-testid="nav-activity-unread" aria-label={`${unread} 条未读`}>
+              {label}
+            </span>
+          ) : null}
+        </>
+      )}
+    </Link>
   );
 };
 
@@ -1165,9 +1202,14 @@ const ProjectGroup: React.FC<{
     x.stopped + (halted ? 1 : 0) ? `${x.stopped + (halted ? 1 : 0)} 停住了${halted ? `（专项${haltWords(p)}）` : ''}` : '',
     x.stuck ? `${x.stuck} 可能卡住` : '',
   ].filter(Boolean).join(' · ');
+  const leadUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
   const cnt: React.ReactNode = actCount > 0
     ? <em className={`a-cnt wait${halted ? ' halt' : ''}`} title={actTitle}>{actCount}</em>
-    : x.running ? <em className="a-cnt run" title={`${x.running} 在做`}>{x.running}</em> : null;
+    : x.running
+      ? <em className="a-cnt run" title={`${x.running} 在做`}>{x.running}</em>
+      : leadUnread > 0
+        ? <em className="a-cnt unread" title={`负责人对话 ${leadUnread} 条未读`}>{leadUnread > 99 ? '99+' : leadUnread}</em>
+        : null;
   const toggle = (): void => {
     const next: boolean = !show;
     setPref(`grp.${p.key}`, next ? '1' : '0');
@@ -1326,9 +1368,10 @@ const ProjectGroup: React.FC<{
   );
 };
 
-/** 置顶在专项列表最顶端的「管家」节点：与各专项负责人共享同一套分组展开规则（零双标、无 20 条上限、无游离跳页） */
+/** 置顶在对话树最顶端的「管家」节点（方案 B）：与活跃专项共用同一套树形折叠头，下挂直管独立话题 */
 const ButlerGroup: React.FC<{
   butlerTopic: SnapshotTopic | undefined;
+  butlerUnread: number;
   numbered: SnapshotTopic[];
   hotKeys: ReadonlySet<string>;
   stoppedKeys: ReadonlySet<string>;
@@ -1358,7 +1401,7 @@ const ButlerGroup: React.FC<{
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
 }> = ({
-  butlerTopic, numbered, hotKeys, stoppedKeys, retiredStoppedKeys, qKeys, snapLive, waiting, stopped, stuck, running, now, launchOn,
+  butlerTopic, butlerUnread, numbered, hotKeys, stoppedKeys, retiredStoppedKeys, qKeys, snapLive, waiting, stopped, stuck, running, now, launchOn,
   canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose, extraShown, onExpand,
   topicSort, filtering = false, filteredTopics, activeOnly = false, scoped = false, onToggleScope, foldSignal, onOpenChange,
 }) => {
@@ -1405,11 +1448,14 @@ const ButlerGroup: React.FC<{
     ? <em className="a-cnt wait" title={`${waiting} 等你 · ${stopped} 停住了${stuck ? ` · ${stuck} 可能卡住` : ''}`}>{waitSum}</em>
     : runSum
       ? <em className="a-cnt run" title={`${runSum} 在做`}>{runSum}</em>
-      : null;
+      : butlerUnread > 0
+        ? <em className="a-cnt unread" data-testid="side-butler-unread" title={`管家对话 ${butlerUnread} 条未读`}>{butlerUnread > 99 ? '99+' : butlerUnread}</em>
+        : null;
   const butlerIp = intentProps('/butler');
   return (
     <div
-      className={`a-grp${show ? ' open' : ''}${looseDropOver ? ' drag-into' : ''}`}
+      className={`a-grp a-butler-grp${show ? ' open' : ''}${looseDropOver ? ' drag-into' : ''}`}
+      id="side-topics"
       data-testid="side-butler-group"
     >
       <div
@@ -1426,13 +1472,14 @@ const ButlerGroup: React.FC<{
         } : undefined}
         onContextMenu={(e: React.MouseEvent) => onButlerMenu(e, { scoped, onToggleScope })}
       >
-        <button type="button" className="a-chev" aria-label={show ? '收起普通话题' : '展开普通话题'} aria-expanded={show} onClick={toggle}>
+        <button type="button" className="a-chev" aria-label={show ? '收起管家话题' : '展开管家话题'} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
         </button>
         <Link
           to="/butler"
           className={`a-gname${on ? ' on' : ''}`}
-          title="普通话题（独立话题与管家对话）"
+          title="管家（一对一对话与直管独立话题）"
+          data-testid="nav-butler"
           {...butlerIp}
           onClick={(e: React.MouseEvent) => {
             markPendingPreview({ type: 'butler', key: 'butler' });
@@ -1442,7 +1489,11 @@ const ButlerGroup: React.FC<{
             openWorkTabPermanent({ type: 'butler', key: 'butler' });
           }}
         >
-          <span className="a-gtitle">普通话题（最近）</span>
+          <span className="a-project-avatar" title={butlerBusy ? `管家 · ${toneWord(butlerRole.tone)}` : '管家'}>
+            <RoleAvatar name="butler" />
+            {butlerBusy ? <i className={`tone-${butlerRole.tone}`} /> : null}
+          </span>
+          <span className="a-gtitle">管家</span>
         </Link>
         {showLooseDrop ? (
           <span
@@ -1470,7 +1521,7 @@ const ButlerGroup: React.FC<{
               <button
                 type="button"
                 className="a-moreb"
-                aria-label="普通话题更多操作"
+                aria-label="管家更多操作"
                 title="更多操作"
                 aria-haspopup="menu"
                 aria-expanded={moreOpen}
@@ -2860,35 +2911,19 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         <div>
           <div className="side-primary-nav">
             <SideBoard mini={mini} act={act} running={running} />
+            <SideActivity mini={mini} unread={data.room_unread?.activity ?? 0} />
             <SideApps mini={mini} />
-            <SideHall mini={mini} butlerTopic={butlerTopic} qKeys={qKeys} snapLive={snapLive} launchOn={launchOn} />
+            {mini && data.butler_key ? <SideHall mini={mini} butlerTopic={butlerTopic} qKeys={qKeys} snapLive={snapLive} launchOn={launchOn} /> : null}
             {launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}
           </div>
           {mini ? (
             <MiniTopics hotOnes={topics.filter(hot).sort(byNumberDesc).slice(0, 12)} pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} />
           ) : filtering ? (
             <>
-              {filteredLive?.length || filteredOld?.length ? (
-                <div className="sec" id="side-projects">
-                  <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（含全部历史专项）" data-testid="side-projects-all-link">
-                    <span>专项</span>
-                    <span className="a-secl-go">
-                      全部
-                      <ChevronRight aria-hidden="true" />
-                    </span>
-                  </Link>
-                  <span>{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</span>
-                </div>
-              ) : null}
-              {filteredLive?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={() => toggleScope(x.p.key)} />
-              ))}
-              {filteredOld?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={() => toggleScope(x.p.key)} />
-              ))}
               {allowButler && filteredLoose.length ? (
                 <ButlerGroup
                   butlerTopic={butlerTopic}
+                  butlerUnread={data.room_unread?.butler ?? 0}
                   numbered={numbered}
                   hotKeys={looseHotKeys}
                   stoppedKeys={stoppedKeys}
@@ -2916,6 +2951,24 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   onToggleScope={() => toggleScope('butler')}
                 />
               ) : null}
+              {filteredLive?.length || filteredOld?.length ? (
+                <div className="sec" id="side-projects">
+                  <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（含全部历史专项）" data-testid="side-projects-all-link">
+                    <span>专项</span>
+                    <span className="a-secl-go">
+                      全部
+                      <ChevronRight aria-hidden="true" />
+                    </span>
+                  </Link>
+                  <span>{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</span>
+                </div>
+              ) : null}
+              {filteredLive?.map(({ x, kids }) => (
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={() => toggleScope(x.p.key)} />
+              ))}
+              {filteredOld?.map(({ x, kids }) => (
+                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={() => toggleScope(x.p.key)} />
+              ))}
               {!data.butler_key && filteredLoose.length ? (
                 <>
                   <div className="sec a-sech" id="side-topics">
@@ -2974,7 +3027,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   ) : null}
                 </>
               ) : null}
-              {groups.length || tidyOn || effectiveScope !== 'all' ? (
+              {showButlerInTree || groups.length || tidyOn || effectiveScope !== 'all' ? (
                 <div className="sec" id="side-projects">
                   {effectiveScope !== 'all' ? (
                     <>
@@ -2991,9 +3044,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   ) : (
                     <>
                       <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（查看活跃与历史专项）" data-testid="side-projects-all-link">
-                        <span>活跃专项</span>
+                        <span>对话 · 管家与专项</span>
                         <span className="a-secl-go">
-                          全部
+                          全部专项
                           <ChevronRight aria-hidden="true" />
                         </span>
                       </Link>
@@ -3011,11 +3064,45 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                             {allCollapsed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}
                           </button>
                         ) : null}
-                        {live.length ? <span className="a-sec-cnt">{live.length}</span> : null}
+                        {live.length || showButlerInTree ? (
+                          <span className="a-sec-cnt">{live.length + (showButlerInTree ? 1 : 0)}</span>
+                        ) : null}
                       </span>
                     </>
                   )}
                 </div>
+              ) : null}
+              {showButlerInTree ? (
+                <ButlerGroup
+                  butlerTopic={butlerTopic}
+                  butlerUnread={data.room_unread?.butler ?? 0}
+                  numbered={numbered}
+                  hotKeys={looseHotKeys}
+                  stoppedKeys={stoppedKeys}
+                  retiredStoppedKeys={retiredStoppedKeys}
+                  qKeys={qKeys}
+                  snapLive={snapLive}
+                  waiting={looseWaiting}
+                  stopped={looseStopped}
+                  stuck={looseStuck}
+                  running={looseRunning}
+                  now={now}
+                  launchOn={launchOn}
+                  canPin={canPin}
+                  looseZone={looseZone}
+                  showLooseDrop={showLooseDrop}
+                  looseDropOver={showLooseDrop && zoneDrop.overKind === 'loosezone'}
+                  onHoverLoose={() => dragActions.hover({ kind: 'loosezone', key: 'loose' })}
+                  onDropLoose={dragActions.dropOnLooseZone}
+                  extraShown={butlerExtra}
+                  onExpand={setButlerExtra}
+                  topicSort={topicSort}
+                  activeOnly={activeOnly}
+                  scoped={effectiveScope === 'butler'}
+                  onToggleScope={() => toggleScope('butler')}
+                  foldSignal={foldSignal}
+                  onOpenChange={onGroupOpenChange}
+                />
               ) : null}
               {live.map((x: SideProject) => (showProjectInTree(x) ? (
                 <ProjectGroup
@@ -3097,39 +3184,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                     </div>
                   ) : null}
                 </section>
-              ) : null}
-              {showButlerInTree ? (
-                <div id="side-topics">
-                  <ButlerGroup
-                    butlerTopic={butlerTopic}
-                    numbered={numbered}
-                    hotKeys={looseHotKeys}
-                    stoppedKeys={stoppedKeys}
-                    retiredStoppedKeys={retiredStoppedKeys}
-                    qKeys={qKeys}
-                    snapLive={snapLive}
-                    waiting={looseWaiting}
-                    stopped={looseStopped}
-                    stuck={looseStuck}
-                    running={looseRunning}
-                    now={now}
-                    launchOn={launchOn}
-                    canPin={canPin}
-                    looseZone={looseZone}
-                    showLooseDrop={showLooseDrop}
-                    looseDropOver={showLooseDrop && zoneDrop.overKind === 'loosezone'}
-                    onHoverLoose={() => dragActions.hover({ kind: 'loosezone', key: 'loose' })}
-                    onDropLoose={dragActions.dropOnLooseZone}
-                    extraShown={butlerExtra}
-                    onExpand={setButlerExtra}
-                    topicSort={topicSort}
-                    activeOnly={activeOnly}
-                    scoped={effectiveScope === 'butler'}
-                    onToggleScope={() => toggleScope('butler')}
-                    foldSignal={foldSignal}
-                    onOpenChange={onGroupOpenChange}
-                  />
-                </div>
               ) : null}
               {!data.butler_key && effectiveScope === 'all' && (!activeOnly || visibleLooseNoButler.length > 0) ? (
                 <>

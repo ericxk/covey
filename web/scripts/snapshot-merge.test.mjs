@@ -304,9 +304,10 @@ test('离页中止保护：不监听 beforeunload（取消离页不锁死轮询�
     '@client/src/lib/syncMeta': { setSyncedAt: () => {} },
     '@client/src/lib/topicIndex': { syncTopicIndex: () => {} },
     '@client/src/data/pendingOps': { overlaySnapshot: (d) => d, pendingOps: { reconcileSnapshot: () => {}, subscribeSnapshot: () => () => {}, snapshotOps: () => [] } },
+    '@client/src/cv/unread': { overlayPendingRoomReads: (d) => d },
     '@client/src/lib/keepAlive': { usePaneActive: () => true },
     '@client/src/lib/compactSnap': { isCompactSnap: () => false, markCompactSnap: () => {}, subscribeCompactSnap: () => () => {} },
-    './query-shared': { KEEP_MS: 60000, SNAPSHOT_KEY: ['snapshot'], quietWhenHidden: () => ({}), ROOM_KEY: ['room'], projectKey: (k) => ['project', k] },
+    './query-shared': { KEEP_MS: 60000, SNAPSHOT_KEY: ['snapshot'], quietWhenHidden: () => ({}), ROOM_KEY: ['room'], ACTIVITY_ROOM_KEY: ['room', 'activity'], projectKey: (k) => ['project', k], roomKey: () => ['room'], turnsKey: (k) => ['turns', k] },
   };
 
   const prevDoc = globalThis.document;

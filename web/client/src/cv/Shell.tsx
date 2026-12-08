@@ -17,11 +17,16 @@ import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ButlerPage, MobileLobbyPage, preloadPages, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
+import { ActivityPage, ButlerPage, MobileLobbyPage, preloadPages, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
 import { bootQuietLeft, endBootQuiet } from '@client/src/lib/bootQuiet';
+import { flushRoomReadKeepalive, putRoomRead } from '@client/src/api/workbench';
+import * as U from './unread';
+
+// 尽早注册跨端已读水位上报传输层，避免手机端冷启停在 /lobby 等非对话页时「全部标已读」拿不到传输实现
+U.registerRoomReadTransport({ send: putRoomRead, sendKeepalive: flushRoomReadKeepalive });
 
 import { hidePhoneTabs, isKeyboardOpen, useKeyboardFit, useNoZoom, usePageMotion } from './pageMotion';
 import { showSavedPanes } from './panes';
@@ -52,6 +57,7 @@ import './desktop-v3.css';
 import './split-pane.css';
 import './m/mobile-v3.css';
 import './imChat.css';
+import './room-split.css';
 import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps } from './workbenchApps';
 import { SideArea } from './Sidebar';
@@ -191,11 +197,11 @@ function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: st
   try {
     const u = new URL(a.href, window.location.href);
     if (u.origin !== window.location.origin) return null;
-    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|butler|activity))$/u.exec(u.pathname);
     if (m) return { pathname: m[1], search: u.search, hash: u.hash };
     const raw: string = a.getAttribute('href') ?? '';
     if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search, hash: u.hash };
-    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|butler|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
+    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|butler|activity|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
     if (basePrefix && u.pathname.replace(/\/+$/u, '') === basePrefix) return { pathname: '/', search: u.search, hash: u.hash };
     return { pathname: u.pathname, search: u.search, hash: u.hash };
   } catch {
@@ -218,6 +224,7 @@ const NavProgress: React.FC = () => {
 const KEEP_DESKTOP: readonly KeepSpec[] = [
   { path: '/', match: (p: string) => p === '/', render: () => <Board /> },
   { path: '/butler', match: (p: string) => p === '/butler', render: () => <ButlerPage /> },
+  { path: '/activity', match: (p: string) => p === '/activity', render: () => <ActivityPage /> },
 ];
 const KEEP_PHONE: readonly KeepSpec[] = [
   { path: '/lobby', match: (p: string) => p === '/lobby', render: () => <MobileLobbyPage /> },
@@ -482,12 +489,12 @@ const Shell: React.FC = () => {
     const keepKeys = new Set<string>(workTabs.map((t: WorkTab) => tabId(t)));
     for (const p of splitState.panes) {
       const wt: WorkTab | null = targetToWorkTab(p.target);
-      if (wt && wt.type !== 'butler') keepKeys.add(tabId(wt));
+      if (wt && wt.type !== 'butler' && wt.type !== 'activity') keepKeys.add(tabId(wt));
     }
     return {
       slot: (pathname: string): string | null => {
         const parsed: WorkTab | null = parseWorkRoute(pathname);
-        return parsed && parsed.type !== 'butler' ? tabId(parsed) : null;
+        return parsed && parsed.type !== 'butler' && parsed.type !== 'activity' ? tabId(parsed) : null;
       },
       max: 6,
       keepKeys,

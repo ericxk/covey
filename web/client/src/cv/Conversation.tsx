@@ -1,13 +1,13 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { Link, useLocation } from 'react-router-dom';
 import { scrollPaneToQuestion, usePaneFocused, usePaneNavigate, usePaneRootRef } from './PaneContext';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
-import type { CollabView, OutboxView, QueuedJobView, QuestionView, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
+import type { CollabView, OutboxView, QueuedJobView, QuestionView, RoomRoleFilter, RoomScopeKind, SayFile, SnapshotProject, SnapshotTopic, StopPayload, TurnView } from '@shared/api.interface';
 import { UPLOAD_MAX_FILES } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useQueryClient } from '@tanstack/react-query';
-import { isRoomFetched, newOpId, useRoomTurns, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
+import { isRoomFetched, newOpId, useRoomTurns, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps, type RoomQuerySpec } from '@client/src/hooks/use-workbench';
 import { stableList } from '@client/src/lib/stable';
 import { hasOlder, roomFloorOf, withTurnsConfig } from '../data/feedPage';
 import { isOverlayPhase, type PendingOp } from '../data/pendingOps';
@@ -71,7 +71,7 @@ import './unread.css';
 import './conversation-c.css';
 import './m/conversation.css';
 import { replyRefs, type ReplyRef } from './replyRef';
-import { buildRoom, onlyLead, roomQuestion, speaker, type RoomTurn, type Speaker } from './room';
+import { activityReplyLabel, buildRoom, filterActivityRows, handoverGoes, onlyLead, roomQuestion, speaker, type HandoverGo, type RoomTurn, type Speaker } from './room';
 import { RoleAvatar, RouteWho, toQuestion } from './RoomBits';
 import { SelectionToolbar } from './SelectionToolbar';
 import { NoteExcerptCtx, type NoteExcerptRequest } from './noteExcerptCtx';
@@ -137,8 +137,16 @@ export const Conversation: React.FC<{
   onUserScroll?: (down: boolean) => void;
   /** 大厅：输入框可以切到“开新话题” */
   launch?: LaunchBox | null;
-  /** 管家页与负责人对话：一条时间线，给 lead 时只看和这位负责人有关的部分 */
-  room?: { lead?: { key: string; project: string } };
+  /** 房间视图配置（v83 三路分房：butler 纯管家 / lead 专项负责人 / activity 全部动态） */
+  room?: {
+    scope?: RoomScopeKind;
+    lead?: { key: string; project: string };
+    role?: RoomRoleFilter;
+    memberKey?: string | null;
+    unreadOnly?: boolean;
+    onMarkAllReadRef?: React.MutableRefObject<(() => void) | null>;
+    onUnreadCount?: (n: number) => void;
+  };
   /** 第 0 帧先只画问题卡和输入框：对话和总览先不画，打开时的滚动定位也等它放开再做 */
   hold?: boolean;
   /** 网页上只能看的话题（群里的话题，ops 里没有 say）：不画输入框，画这一块；问题卡照样画，选项点不动 */
@@ -152,20 +160,38 @@ export const Conversation: React.FC<{
   onNoteExcerpt?: (req: NoteExcerptRequest) => void;
   /** 笔记栏「填入输入框」信号：每次递增把 Markdown 追加到当前话题输入框并聚焦（不关笔记栏），带 topicKey 防切话题重放 */
   composerAppendSignal?: { id: number; topicKey?: string; text: string } | null;
-}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
+  /** 房间或过滤态暂无消息时的可操作空态 */
+  empty?: React.ReactNode;
+}> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, empty, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
   const snapLive: boolean = useSnapshotLive();
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
-  // 大厅不读管家自己的轮次（走 /api/room）
-  const tq = useTurns(topicKey, !room || !!room.lead);
-  // 专项页的负责人对话取这个专项自己的那份
   const roomProject: string | null = room?.lead?.project ?? null;
-  const rq = useRoomTurns(!!room, roomProject, room ? (room.lead?.key ?? topicKey) : null);
+  const roomScope: RoomScopeKind | null = room ? (room.scope ?? (room.lead ? 'lead' : 'butler')) : null;
+  const isActivityRoom: boolean = roomScope === 'activity';
+  const isPureButlerRoom: boolean = roomScope === 'butler';
+  const roomSpec: RoomQuerySpec | undefined = useMemo(
+    () => (roomScope ? { scope: roomScope, project: roomProject, role: room?.role, unreadOnly: room?.unreadOnly } : undefined),
+    [roomScope, roomProject, room?.role, room?.unreadOnly],
+  );
+  // 纯管家页同样拉取管家自身轮次（拿到真实排队队列、停止状态与独立运行态）；全部动态为多路聚合不拉单话题 turns
+  const tq = useTurns(topicKey, !room || !!room.lead || isPureButlerRoom);
+  const rq = useRoomTurns(
+    !!room,
+    roomProject,
+    room ? (room.lead?.key ?? (isActivityRoom ? 'activity' : topicKey)) : null,
+    roomScope ? { scope: roomScope, role: room?.role, unreadOnly: room?.unreadOnly } : undefined,
+  );
+  const roomReadKey: string | null = roomScope ? U.roomReadKeyOf(roomScope, roomProject) : null;
+  const serverReadMark: U.ReadMark | null = useMemo(
+    () => (roomReadKey ? U.mergeReadMark(snap?.room_reads?.[roomReadKey], rq.data?.room_read ?? null) : null),
+    [roomReadKey, snap?.room_reads, rq.data?.room_read],
+  );
   const prevRoom = useRef<RoomTurn[] | null>(null);
-  const roomTurns: RoomTurn[] = useMemo(() => {
-    if (!room || !rq.data) return [];
+  const { roomTurns, unfilteredRoomLatest } = useMemo<{ roomTurns: RoomTurn[]; unfilteredRoomLatest: U.ReadMark | null }>(() => {
+    if (!room || !rq.data) return { roomTurns: [], unfilteredRoomLatest: null };
     const butlerId: string | null = rq.data.butler_key ?? snap?.butler_key ?? null;
     const all: RoomTurn[] = roomCollabs(
       buildRoom({
@@ -181,20 +207,48 @@ export const Conversation: React.FC<{
       snap,
       butlerId,
     );
-    const out: RoomTurn[] = room.lead
-      ? onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null)
-      : all;
+    const unfilteredLatest: U.ReadMark | null = U.latestMark(all);
+    let out: RoomTurn[];
+    if (room.lead) {
+      out = onlyLead(all, room.lead.key, room.lead.project, snap, rq.data.butler_key ?? null);
+    } else if (isActivityRoom) {
+      const effectiveActivityMark: U.ReadMark | null = U.mergeReadMark(U.loadRoomMark('activity'), serverReadMark);
+      out = filterActivityRows(all, {
+        role: room.role,
+        memberKey: room.memberKey,
+        butlerKey: butlerId,
+        snap,
+        unreadOnly: room.unreadOnly,
+        activityMark: effectiveActivityMark,
+        homeReads: snap?.room_reads ?? null,
+      });
+    } else {
+      // 纯管家页优先信任后端 v83 写入的 feed_scopes（冻结历史归属不漂移），老数据回退当前独立话题集合
+      const looseKeys = new Set<string>(
+        (snap?.topics ?? []).filter((t: SnapshotTopic) => t.kind === 'topic' && !t.project_key && !t.chat && t.key !== butlerId).map((t: SnapshotTopic) => t.key),
+      );
+      out = all
+        .filter((r: RoomTurn) => {
+          if (r.synth === 'project') return false;
+          if (r.topic_key === butlerId || r.home_room === 'butler') return true;
+          if (r.synth === 'sent') return Boolean(r.ref && (r.ref === butlerId || looseKeys.has(r.ref)));
+          if (r.synth === 'question') return r.topic_key === butlerId || looseKeys.has(r.topic_key);
+          if (Array.isArray(r.feed_scopes)) return r.feed_scopes.includes('butler');
+          return looseKeys.has(r.topic_key);
+        })
+        .map((r: RoomTurn, i: number) => ({ ...r, seq: i + 1 }));
+    }
     const st: RoomTurn[] = stableList(prevRoom.current, out, (t: RoomTurn) => t.key, 3);
     prevRoom.current = st;
-    return st;
-  }, [room, rq.data, snap]);
+    return { roomTurns: st, unfilteredRoomLatest: unfilteredLatest };
+  }, [room, rq.data, snap, isActivityRoom, serverReadMark]);
   const collabs: CollabView[] = (room ? rq.data?.collabs : tq.data?.collabs) ?? NO_COLLABS;
   const collabMap = useMemo(() => new Map<string, CollabView>(collabs.map((c: CollabView) => [c.key, c])), [collabs]);
   const butlerKey: string | null = rq.data?.butler_key ?? snap?.butler_key ?? null;
   const roomAsk = room ? roomQuestion(!!room.lead, tq.data, rq.data?.outbox ?? []) : null;
   const mergedOutbox: OutboxView[] = useMemo(
-    () => (room ? (room.lead ? mergeRoomOutbox(tq.data?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (tq.data?.outbox ?? [])),
-    [room, tq.data?.outbox, rq.data?.outbox],
+    () => (room ? (room.lead || isPureButlerRoom ? mergeRoomOutbox(tq.data?.outbox, rq.data?.outbox) : (rq.data?.outbox ?? [])) : (tq.data?.outbox ?? [])),
+    [room, isPureButlerRoom, tq.data?.outbox, rq.data?.outbox],
   );
   const data = room ? (rq.data ? { ...(tq.data ?? {}), turns: roomTurns as TurnView[], question: roomAsk?.question ?? null, outbox: mergedOutbox } : undefined) : tq.data;
   const isPlaceholderData: boolean = room ? !rq.data : tq.isPlaceholderData;
@@ -263,34 +317,38 @@ export const Conversation: React.FC<{
   const ownOutbox: OutboxView[] = useMemo(() => filterOwnOutbox(outbox, topicKey), [outbox, topicKey]);
   const maxSeq: number = turns.length ? turns[turns.length - 1].seq : 0;
   const roomKind: ConversationRoomKind = !room ? 'topic' : room.lead ? 'lead' : 'butler';
-  // 三类房间统一只认本会话主角自己的真实轮次：普通话题与负责人看 tq.data，管家大厅看已拉回的 rq.data 中 topic_key === topicKey 的轮次
-  const ownTurnsReady: boolean = !room || room.lead
-    ? (!!tq.data && !tq.isPlaceholderData)
-    : (!!rq.data && (rq.isFetchedAfterMount || isRoomFetched(null)));
+  // 三类房间统一只认本会话主角自己的真实轮次：普通话题、负责人与纯管家页优先读 tq.data，全部动态页无单一主角运行态
+  const ownTurnsReady: boolean = isActivityRoom
+    ? false
+    : !room || room.lead
+      ? (!!tq.data && !tq.isPlaceholderData)
+      : ((!!tq.data && !tq.isPlaceholderData) || (!!rq.data && (rq.isFetchedAfterMount || isRoomFetched(roomSpec ?? null))));
   const ownTurns: TurnView[] = useMemo(() => {
+    if (isActivityRoom) return [];
     if (!room) return turns;
-    if (room.lead) {
-      return ownTurnsReady ? (tq.data?.turns ?? []) : filterOwnTurns(roomTurns, topicKey, true);
+    if (room.lead || isPureButlerRoom) {
+      return tq.data && !tq.isPlaceholderData ? tq.data.turns : filterOwnTurns(roomTurns, topicKey, true);
     }
     return filterOwnTurns(roomTurns, topicKey, true);
-  }, [room, turns, ownTurnsReady, tq.data?.turns, roomTurns, topicKey]);
+  }, [isActivityRoom, room, isPureButlerRoom, turns, tq.data, tq.isPlaceholderData, roomTurns, topicKey]);
   const qKeys: Set<string> = useMemo(() => openQuestionKeys(snap), [snap]);
   const topicView = topic ? selectTopicView(topic, { qKeys, live: snapLive }) : null;
   const { running, ownHasRunningTurn, queuedNow, stoppable, liveJobId, stopIdleTitle } = useMemo(
-    () =>
-      resolveRoomRuntimeState({
-        kind: roomKind,
-        topicKey,
-        ownTurnsReady,
-        ownTurns,
-        roomTurns: room ? roomTurns : undefined,
-        topic,
-        qKeys,
-        snapLive,
-        readonly: Boolean(readonly),
-        canStop: topicAllows(topic, 'stop'),
-      }),
-    [roomKind, topicKey, ownTurnsReady, ownTurns, room, roomTurns, topic, qKeys, snapLive, readonly],
+    () => (isActivityRoom
+      ? { running: false, ownHasRunningTurn: false, queuedNow: false, stoppable: false, liveJobId: '', stopIdleTitle: '停止当前任务' }
+      : resolveRoomRuntimeState({
+          kind: roomKind,
+          topicKey,
+          ownTurnsReady,
+          ownTurns,
+          roomTurns: room ? roomTurns : undefined,
+          topic,
+          qKeys,
+          snapLive,
+          readonly: Boolean(readonly),
+          canStop: topicAllows(topic, 'stop'),
+        })),
+    [isActivityRoom, roomKind, topicKey, ownTurnsReady, ownTurns, room, roomTurns, topic, qKeys, snapLive, readonly],
   );
   const snapAsk: QuestionView | null = useMemo(
     () => (mode === 'topic' && !butler ? (snap?.questions.find((q: QuestionView) => q.topic_key === topicKey && isOpenQuestion(q)) ?? null) : null),
@@ -304,18 +362,35 @@ export const Conversation: React.FC<{
     return params.has('seq') || params.has('turn') || params.has('collab');
   }, [location.search]);
   const input = useRef<ComposerHandle>(null);
-  const form = useQuestionForm(topicKey, butler ? null : question, roomAsk ? roomAsk.ops : outbox);
-  const queuedJobs: QueuedJobView[] = tq.data && !tq.isPlaceholderData
+  const form = useQuestionForm(topicKey, butler || isActivityRoom ? null : question, roomAsk ? roomAsk.ops : outbox);
+  const queuedJobs: QueuedJobView[] = !isActivityRoom && tq.data && !tq.isPlaceholderData
     ? (tq.data.topic.queued_jobs ?? NO_QUEUED)
-    : (topic?.queued_jobs ?? NO_QUEUED);
-  const queuedTotal: number | undefined = tq.data && !tq.isPlaceholderData
+    : (!isActivityRoom ? (topic?.queued_jobs ?? NO_QUEUED) : NO_QUEUED);
+  const queuedTotal: number | undefined = !isActivityRoom && tq.data && !tq.isPlaceholderData
     ? tq.data.topic.queued_total
-    : topic?.queued_total;
-  const showQueuedBubbles: boolean = !butler && (!room || !!room.lead);
+    : (!isActivityRoom ? topic?.queued_total : undefined);
+  // 纯管家页解绑历史枷锁，与负责人/普通话题一致展示独立排队气泡；仅全部动态多路聚合页不展示单会话排队
+  const showQueuedBubbles: boolean = !isActivityRoom;
 
-  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest } = useFeedScroll({
-    topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll,
+  const homeReadCtx: U.HomeReadContext = useMemo(
+    () => ({ butlerKey, projects: snap?.projects, topics: snap?.topics }),
+    [butlerKey, snap?.projects, snap?.topics],
+  );
+  const markAllReadFloorAt: number | undefined = isActivityRoom ? U.maxSnapRoomAt(snap) : undefined;
+  const suspendAutoRead: boolean = Boolean(isActivityRoom && (room?.unreadOnly || room?.memberKey));
+  const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
+    topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll, roomReadKey, serverReadMark, homeReads: snap?.room_reads ?? null, homeReadCtx, suspendAutoRead, latestMarkOverride: isActivityRoom ? unfilteredRoomLatest : undefined, markAllReadFloorAt,
   });
+  useEffect(() => {
+    if (!room?.onMarkAllReadRef) return undefined;
+    room.onMarkAllReadRef.current = markAllRead;
+    return () => {
+      if (room.onMarkAllReadRef) room.onMarkAllReadRef.current = null;
+    };
+  }, [room?.onMarkAllReadRef, markAllRead]);
+  useEffect(() => {
+    if (room?.onUnreadCount) room.onUnreadCount(unread.n);
+  }, [room?.onUnreadCount, unread.n]);
   const pageVisible: boolean = usePageVisible();
   const paneFocused: boolean = usePaneFocused();
   const paneFocusedRef = useRef<boolean>(paneFocused);
@@ -345,7 +420,7 @@ export const Conversation: React.FC<{
   );
   const older: boolean = room ? hasOlder(rq.data) : hasOlder(tq.data);
   const { shown, canEarlier, retryOlder, fetchingOlder, olderError, autoCapped, setJump, focusCollab, pendingTarget, onFeedScroll } = useFeedWindow({
-    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
+    topicKey, desktop, groups, hall, anchor, roomTurns, room, roomProject, roomSpec, older, qc, box, fs, restored, hold, loaded, paneActive, turns, location, syncLatest, setHl,
   });
   // 条目三层收拢与动态组自动合并：对话块 / 动作行 / 动态组
   const feedRows: FeedRow[] = useMemo(
@@ -376,11 +451,11 @@ export const Conversation: React.FC<{
   const answering: boolean = !readonly && !butler && !!asking && asking.questions.length > 0 && !form.locked;
   const waiting: boolean = !!asking || Boolean(topicView?.waiting);
   const { stop: rawStop, stopping, stopLabel, stopTitle } = useConvStop({ topicKey, room, turns: ownTurns, running: stoppable, outbox: ownOutbox, topic, targetJobId: liveJobId });
-  // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字
-  const steerTargetJobId: string = !butler && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
+  // 正在停掉当前轮时立即剥离旧 target_job_id，防止随后发出的补充撞上已结束任务报红字；纯管家页同样支持精确补充
+  const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
     : '';
-  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, hasMentionTrigger } = useConvRoute({
+  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, hasMentionTrigger, activityTargetLabel } = useConvRoute({
     room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive,
   });
   const onScroll = (): void => {
@@ -466,7 +541,7 @@ export const Conversation: React.FC<{
     window.requestAnimationFrame(() => input.current?.focus());
   };
   const stopAndRecall = (): void => {
-    if (readonly || butler || answering || !running || stopping) return;
+    if (readonly || isActivityRoom || answering || !running || stopping) return;
     const originTopic: string = topicKey;
     const recalled: RecallDraft | null = extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey));
     void stop().then((res: OpResult | null) => {
@@ -486,7 +561,7 @@ export const Conversation: React.FC<{
   });
   recallRef.current = { isBlocked: isRecallBlocked, stopAndRecall };
   useEffect(() => {
-    if (desktop && paneFocused && paneActive && running && !stopping && !readonly && !butler && !answering) return undefined;
+    if (desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !answering) return undefined;
     escLastRef.current = 0;
     setEscArmed(false);
     if (escTimerRef.current) {
@@ -494,9 +569,9 @@ export const Conversation: React.FC<{
       escTimerRef.current = 0;
     }
     return undefined;
-  }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
+  }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, answering]);
   useEffect(() => {
-    const canDoubleEsc: boolean = desktop && paneFocused && paneActive && running && !stopping && !readonly && !butler && !answering;
+    const canDoubleEsc: boolean = desktop && paneFocused && paneActive && running && !stopping && !readonly && !isActivityRoom && !answering;
     if (!canDoubleEsc) return undefined;
     const onWinKeyDown = (e: KeyboardEvent): void => {
       if (e.key !== 'Escape' || e.repeat || e.metaKey || e.ctrlKey || e.altKey || e.shiftKey || e.defaultPrevented) return;
@@ -532,7 +607,7 @@ export const Conversation: React.FC<{
     return () => {
       window.removeEventListener('keydown', onWinKeyDown);
     };
-  }, [desktop, paneFocused, paneActive, running, stopping, readonly, butler, answering]);
+  }, [desktop, paneFocused, paneActive, running, stopping, readonly, isActivityRoom, answering]);
   const leadBusy: boolean = running || queuedNow;
   const ownConfig: React.ReactNode = mode === 'topic' && !butler && topic?.kind === 'topic'
     ? <ConfigBar topic={topic} workspace={data?.topic.workspace ?? ''} busy={running || queuedNow} onStop={stoppable ? stop : undefined} stopping={stopping} stopLabel={stopLabel} />
@@ -570,12 +645,16 @@ export const Conversation: React.FC<{
       ? (topic?.title || (topic?.number ? `T${topic.number}` : ''))
       : leadProj
         ? leadProj.title
-        : '管家大厅';
+        : isActivityRoom
+          ? '全部动态'
+          : '管家';
     const subtitle: string = mode === 'topic'
       ? [topic?.number ? `T${topic.number}` : '', topicWho].filter(Boolean).join(' · ')
       : leadProj
         ? '专项负责人对话'
-        : 'Covey 大厅';
+        : isActivityRoom
+          ? 'Covey 全部动态'
+          : '管家对话';
     return {
       allRounds,
       title,
@@ -661,15 +740,15 @@ export const Conversation: React.FC<{
     .slice(0, 3);
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
-    && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue;
+    && !isActivityRoom && routeCanQueue;
   const autoQueue: boolean = !readonly && !answering && !(waiting && !isLeadTopic(topic))
-    && !butler && (!room || !!room.lead) && topic?.kind !== 'butler' && routeCanQueue && steerQueues(topic, running);
+    && !isActivityRoom && routeCanQueue && steerQueues(topic, running);
   const canQueueDelivery: boolean = canQueueSend && (running || stopping || queuedNow || queuedJobs.length > 0);
   const canQueueAction: boolean = canQueueSend && running && !stopping && !autoQueue;
-  const steerOnSend: boolean = !readonly && !butler && running && !stopping && !autoQueue && !answering && !(waiting && !isLeadTopic(topic)) && routeCanQueue;
+  const steerOnSend: boolean = !readonly && !isActivityRoom && running && !stopping && !autoQueue && !answering && !(waiting && !isLeadTopic(topic)) && routeCanQueue;
   const queueBubbleOn: boolean = showQueuedBubbles && (canQueueDelivery || autoQueue || queuedNow || queuedJobs.length > 0);
   const canEditQueue: boolean = !readonly && topicAllows(topic, 'say') && canDo(webOps, 'queue_edit');
-  const canStopAndRecall: boolean = running && !stopping && !readonly && !butler && !answering
+  const canStopAndRecall: boolean = running && !stopping && !readonly && !isActivityRoom && !answering
     && Boolean(extractRecallFromRound(ownTurns, topicKey, liveJobId, getPending(topicKey)));
   const copyQueuedToComposer = (text: string): void => {
     if (input.current) input.current.setValue(text);
@@ -692,7 +771,7 @@ export const Conversation: React.FC<{
     {
       viewTopicKey: topicKey,
       inRoom: !!room,
-      roomLead: !!room?.lead,
+      roomLead: !!(room?.lead || isPureButlerRoom),
       running,
       stopping,
       queuedNow,
@@ -742,6 +821,8 @@ export const Conversation: React.FC<{
         phase: 'sending',
         targetTopicKey: plan.targetTopicKey,
         room: plan.room,
+        ...(plan.targetRoom ? { targetRoom: plan.targetRoom } : {}),
+        ...(plan.fromActivity ? { fromActivity: true } : {}),
         ...(plan.to?.length ? { to: plan.to } : {}),
         ...(plan.integrator ? { integrator: plan.integrator } : {}),
         ...(plan.quote ? { quote: plan.quote } : {}),
@@ -755,7 +836,7 @@ export const Conversation: React.FC<{
     ));
   };
   const handleUpArrowRecall = (): boolean => {
-    if (readonly || butler || answering || isRecallBlocked()) return false;
+    if (readonly || isActivityRoom || answering || isRecallBlocked()) return false;
     const canWithdrawQueued: boolean = topicAllows(topic, 'stop');
     const droppingJobIds = new Set<string>(recallingQueueJobsRef.current);
     for (const op of topicOverlayOps) {
@@ -788,7 +869,7 @@ export const Conversation: React.FC<{
           op_id: opId,
           kind: 'stop',
           topic_key: originTopic,
-          payload: { job_id: jobId, ...(room?.lead ? { room: true } : {}) } satisfies StopPayload,
+          payload: { job_id: jobId, ...(room?.lead || isPureButlerRoom ? { room: true } : {}) } satisfies StopPayload,
         },
         qc,
       );
@@ -909,6 +990,7 @@ export const Conversation: React.FC<{
         <div className="col">
           {!hold && (loaded || (mode === 'topic' && !desktop)) ? lead : null}
           {!loaded && !turns.length ? <p className="t3 feed-wait">载入对话…</p> : null}
+          {loaded && !hold && !turns.length && !question && empty ? empty : null}
           {olderBanner === 'loading' ? (
             <div className="feed-older feed-older-loading" role="status" data-testid="feed-older-loading">
               <span>正在载入更早的对话…</span>
@@ -938,6 +1020,7 @@ export const Conversation: React.FC<{
 
             // 分支 1：单条动作行
             if (row.kind === 'act') {
+              const actHomeRead: boolean = isActivityRoom && U.isHomeRead(row.turn, snap?.room_reads ?? null, 'activity', homeReadCtx);
               return (
                 <React.Fragment key={row.key}>
                   {daySep}
@@ -957,6 +1040,8 @@ export const Conversation: React.FC<{
                     onReplyCollab={stableReplyCollab}
                     onAnswerHere={askingLeadKey ? () => scrollPaneToQuestion(paneRoot.current) : undefined}
                     askingLeadKey={askingLeadKey}
+                    homeRead={actHomeRead}
+                    showReplyAction={isActivityRoom}
                   />
                 </React.Fragment>
               );
@@ -984,6 +1069,9 @@ export const Conversation: React.FC<{
                     onReplyCollab={stableReplyCollab}
                     onAnswerHere={askingLeadKey ? () => scrollPaneToQuestion(paneRoot.current) : undefined}
                     askingLeadKey={askingLeadKey}
+                    isActivityRoom={isActivityRoom}
+                    homeReads={snap?.room_reads ?? null}
+                    homeReadCtx={homeReadCtx}
                   />
                 </React.Fragment>
               );
@@ -1045,10 +1133,26 @@ export const Conversation: React.FC<{
                       const failed: boolean = isFailedTurn(ag.status);
                       const actionable: boolean = failed && roomLast.get(rt.topic_key) === rt.key && !busyTopic(rt.topic_key);
                       const sw: string = failed && !room?.lead && isLeadTopic(turnTopic(rt.topic_key)) ? (turnTopic(rt.topic_key)?.project_key ?? '') : '';
-                      const sameRoomTopic: boolean = !rt.topic_key || rt.topic_key === topicKey || (!room.lead && rt.topic_key === butlerKey);
+                      const sameRoomTopic: boolean = !rt.topic_key || rt.topic_key === topicKey || (!room.lead && !isActivityRoom && rt.topic_key === butlerKey);
                       const roomStoppedRecall: RecallDraft | null = !readonly && sameRoomTopic && isManualStoppedTurn(ag.status)
                         ? extractRecallFromOwners(g.owner)
                         : null;
+                      const turnHomeRead: boolean = isActivityRoom && U.isHomeRead(rt, snap?.room_reads ?? null, 'activity', homeReadCtx);
+                      const replyLabel: string = activityReplyLabel(sp);
+                      const butlerLeadGoes: HandoverGo[] = isPureButlerRoom && rt.topic_key === butlerKey && ag.handed?.length
+                        ? handoverGoes(ag, snap).filter((go: HandoverGo) => go.key.startsWith('lead:'))
+                        : [];
+                      const handoverCard: React.ReactNode = butlerLeadGoes.length ? (
+                        <div className="butler-ho-card" data-testid="butler-handover-card">
+                          <span className="butler-ho-label short">已转交</span>
+                          {butlerLeadGoes.map((go: HandoverGo) => (
+                            <Link key={go.key} to={`${go.to}/chat`} className="butler-ho-link">
+                              <span>{go.text} 负责人</span>
+                              <span className="butler-ho-go short">前往专项 ›</span>
+                            </Link>
+                          ))}
+                        </div>
+                      ) : undefined;
                       return (
                         <AgentTurn
                           turn={ag}
@@ -1063,6 +1167,9 @@ export const Conversation: React.FC<{
                           liveTopic={isRunningTurn(ag) ? turnTopic(rt.topic_key) : undefined}
                           autoReport={row.autoReport}
                           hideBody={stopWords(ag)}
+                          homeRead={turnHomeRead}
+                          replyAction={isActivityRoom ? { label: replyLabel, onClick: quoteFn(rt) } : undefined}
+                          handoverCard={handoverCard}
                           fail={failed ? keep(`rf|${oid(ag)}|${rt.topic_key}|${actionable ? 1 : 0}|${sw}`, () => (
                             <FailBox
                               failure={ag.failure}
@@ -1098,7 +1205,7 @@ export const Conversation: React.FC<{
               <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={() => input.current?.clear()} readonly={!!readonly} />
             </div>
           ) : null}
-          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} />
+          <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} />
           {showQueuedBubbles && dataReady ? (
             <QueuedBubbles
               topicKey={topicKey}
@@ -1106,7 +1213,7 @@ export const Conversation: React.FC<{
               total={queuedTotal}
               outbox={outbox}
               queueBubbleOn={queueBubbleOn}
-              roomLead={!!room?.lead}
+              roomLead={!!(room?.lead || isPureButlerRoom)}
               turns={turns}
               canWithdraw={!readonly && topicAllows(topic, 'stop')}
               canEdit={canEditQueue}
@@ -1180,7 +1287,7 @@ export const Conversation: React.FC<{
         </button>
       ) : null}
       </div>
-      {!queueEditing && running && topic && !butler && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }) ? <LivePill topic={topic} /> : null}
+      {!queueEditing && running && topic && !isActivityRoom && shouldShowLivePill({ hasRunningTurn: ownHasRunningTurn, stage, liveCardVisible: liveCardSeen }) ? <LivePill topic={topic} /> : null}
       {topic && byMember(topic) && !readonly ? (
         <div className="g-member-note" role="note" data-testid="group-member-note">
           <span>该群话题由 {starterWords(topic).replace(/发起$/u, '')} 发起，网页发出的回复与操作会同步到群聊</span>
@@ -1192,7 +1299,7 @@ export const Conversation: React.FC<{
         maxSeq={maxSeq}
         onValue={onText}
         inputRef={input}
-        placeholder={waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : placeholder}
+        placeholder={waiting && !butler && !isLeadTopic(topic) ? '写你的回答' : queued ? queued.placeholder : isActivityRoom && activityTargetLabel ? (desktop ? `发消息给 @${activityTargetLabel}，输入 @ 切换对象或发起协作…` : `发消息给 @${activityTargetLabel}…`) : placeholder}
         hint={queued?.hint ?? (canQueueAction && desktop ? queueEnterHint() : undefined)}
         wordsFor={answering ? (t: string) => composerWords(form, t) : undefined}
         onSubmit={answering ? answerFromComposer : undefined}
@@ -1210,7 +1317,7 @@ export const Conversation: React.FC<{
         stopIdleTitle={stopIdleTitle}
         onStopAndRecall={canStopAndRecall ? stopAndRecall : undefined}
         canStopAndRecall={canStopAndRecall}
-        onUpArrowRecall={readonly || butler ? undefined : handleUpArrowRecall}
+        onUpArrowRecall={readonly || isActivityRoom ? undefined : handleUpArrowRecall}
         escArmed={escArmed}
         queueSend={canQueueSend}
         queueDelivery={canQueueDelivery}

@@ -339,7 +339,9 @@ export class RoomReads {
   /** 按 scope 过滤 outbox 待发消息 */
   private outboxWhereSql(scopeKind: RoomScopeKind, butler: string | null, leadScope: LeadScope | null): Frag {
     if (scopeKind === 'butler') {
-      return sql`payload->>'target_room' = 'butler' or (payload->>'target_room' is null and topic_key = ${butler ?? ''})`;
+      return sql`payload->>'target_room' = 'butler'
+        or (payload->>'target_room' is null and topic_key = ${butler ?? ''})
+        or (payload->>'room' = 'true' and coalesce(payload->>'from_activity', '') <> 'true' and topic_key in ${INDEPENDENT_TOPIC_KEYS_SQL})`;
     }
     if (scopeKind === 'lead' && leadScope) {
       const target = `lead:${leadScope.project}`;

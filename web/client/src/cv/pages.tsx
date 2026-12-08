@@ -45,6 +45,7 @@ function page(load: () => Promise<Mod<React.ComponentType>>): Page {
 }
 
 export const ButlerPage = page(() => import('./ButlerPage'));
+export const ActivityPage = page(() => import('./ActivityPage'));
 export const MobileLobbyPage = page(() => import('./MobileLobbyPage'));
 export const TopicPage = page(() => import('./TopicPage'));
 export const TopicsPage = page(() => import('./TopicsPage'));
@@ -59,7 +60,7 @@ export const SchedulesPage = page(() => import('./SchedulesPage'));
 export const WorkbenchAppPage = page(() => import('./WorkbenchAppPage'));
 
 /** 首屏以后空闲时先取的页：常去的在前，一页一页取，不和首屏数据抢 */
-const WARM: readonly Page[] = [MobileLobbyPage, ButlerPage, TopicPage, TopicsPage, ProjectsPage, ProjectPage, SettingsPage, SearchPage];
+const WARM: readonly Page[] = [MobileLobbyPage, ButlerPage, ActivityPage, TopicPage, TopicsPage, ProjectsPage, ProjectPage, SettingsPage, SearchPage];
 let warmed = false;
 export function preloadPages(): void {
   if (warmed) return;

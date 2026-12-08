@@ -189,10 +189,10 @@ test('不存密钥和令牌：存下的里面没有 cookie、csrf、授权头、
   assert.doesNotMatch(src, /document\.cookie|sessionStorage/u);
 });
 
-test('接线：快照和大厅用它做初始数据，Shell 挂写入，自托管退出登录清掉', () => {
+test('接线：快照与三路分房用它做初始数据，Shell 挂写入，自托管退出登录清掉', () => {
   const hook = readFileSync(join(CV, 'hooks', 'use-snapshot.ts'), 'utf8') + readFileSync(join(CV, 'hooks', 'use-turns.ts'), 'utf8');
   assert.match(hook, /initialData: \(\): SnapshotResponse \| undefined => bootEntry\(\)\?\.snapshot/u);
-  assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootEntry\(\)\?\.room/u);
+  assert.match(hook, /initialData: \(\): RoomWire \| undefined => bootRoom\(cacheSlot\)\?\.data/u);
   assert.match(['Shell.tsx', 'Sidebar.tsx', 'TabBar.tsx', 'Head.tsx', 'shellNav.tsx'].map((f) => readFileSync(join(CV, 'cv', f), 'utf8')).join('\n'), /useSnapshotCache\(\);/u);
   assert.match(readFileSync(join(CV, 'selfhost', 'SessionsPanel.tsx'), 'utf8'), /clearStored\(\);/u);
   assert.match(readFileSync(join(CV, 'selfhost', 'AppContainer.tsx'), 'utf8'), /clearStored\(\);/u);

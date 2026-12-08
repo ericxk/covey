@@ -18,6 +18,7 @@ export type DropZone = 'left' | 'right' | 'top' | 'bottom' | 'center';
 export type PaneTarget =
   | { kind: 'board' }
   | { kind: 'butler'; search?: string; hash?: string }
+  | { kind: 'activity'; search?: string; hash?: string }
   | { kind: 'topic'; key: string; search?: string; hash?: string }
   | { kind: 'project'; key: string; sub?: string; search?: string; hash?: string }
   | { kind: 'app'; key: string; search?: string; hash?: string };
@@ -127,6 +128,7 @@ export function parsePaneTarget(pathname: string, search = '', hash = ''): PaneT
   };
   if (cleanPath === '/') return { kind: 'board' };
   if (cleanPath === '/butler') return { kind: 'butler', ...extras };
+  if (cleanPath === '/activity') return { kind: 'activity', ...extras };
   const am = parseAppRoute(cleanPath);
   if (am) return { kind: 'app', key: am.key, ...extras };
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(cleanPath);
@@ -161,6 +163,7 @@ export function paneTargetPathname(target: PaneTarget): string {
   switch (target.kind) {
     case 'board': return '/';
     case 'butler': return '/butler';
+    case 'activity': return '/activity';
     case 'topic': return `/topics/${encodeURIComponent(target.key)}`;
     case 'project': return `/projects/${encodeURIComponent(target.key)}${target.sub ?? ''}`;
     case 'app': {
@@ -211,6 +214,7 @@ export function paneTargetId(target: PaneTarget): string {
   switch (target.kind) {
     case 'board': return 'board';
     case 'butler': return 'butler:butler';
+    case 'activity': return 'activity:activity';
     case 'topic': return `topic:${target.key}`;
     case 'project': return `project:${target.key}`;
     case 'app': return `app:${target.key}`;
@@ -222,6 +226,7 @@ export function paneSlotKey(target: PaneTarget): string {
   switch (target.kind) {
     case 'board': return '/';
     case 'butler': return '/butler';
+    case 'activity': return '/activity';
     case 'topic': return `dyn:topic:${target.key}`;
     case 'project': return `dyn:project:${target.key}`;
     case 'app': return `dyn:app:${target.key}`;
@@ -230,6 +235,7 @@ export function paneSlotKey(target: PaneTarget): string {
 
 export function workTabToTarget(tab: WorkTab): PaneTarget {
   if (tab.type === 'butler') return { kind: 'butler' };
+  if (tab.type === 'activity') return { kind: 'activity' };
   if (tab.type === 'project') return { kind: 'project', key: tab.key };
   if (tab.type === 'app') return { kind: 'app', key: tab.key };
   return { kind: 'topic', key: tab.key };
@@ -238,6 +244,7 @@ export function workTabToTarget(tab: WorkTab): PaneTarget {
 export function targetToWorkTab(target: PaneTarget): WorkTab | null {
   if (target.kind === 'board') return null;
   if (target.kind === 'butler') return { type: 'butler', key: 'butler' };
+  if (target.kind === 'activity') return { type: 'activity', key: 'activity' };
   if (target.kind === 'project') return { type: 'project', key: target.key };
   if (target.kind === 'app') return { type: 'app', key: target.key };
   return { type: 'topic', key: target.key };
@@ -1060,6 +1067,7 @@ export function pruneSplitPanesPure(
   for (const p of state.panes) {
     let valid = true;
     if (p.target.kind === 'butler') valid = hasButler;
+    else if (p.target.kind === 'activity') valid = true;
     else if (p.target.kind === 'app') valid = appKeys ? appKeys.has(p.target.key) : true;
     else if (p.target.kind === 'topic') valid = topicKeys.has(p.target.key) || Boolean(keepTopicKeys?.has(p.target.key));
     else if (p.target.kind === 'project') valid = projectKeys.has(p.target.key);
@@ -1163,6 +1171,7 @@ export function parseTargetObj(raw: unknown): PaneTarget | null {
   };
   if (o.kind === 'board') return { kind: 'board' };
   if (o.kind === 'butler') return { kind: 'butler', ...extras };
+  if (o.kind === 'activity') return { kind: 'activity', ...extras };
   if (o.kind === 'topic' && typeof o.key === 'string' && o.key) {
     return { kind: 'topic', key: o.key, ...extras };
   }
@@ -1598,7 +1607,7 @@ export interface PaneMoreCaps {
 /** 分屏 36px 窗格头「⋯」更多菜单能力判定（纯函数，无 React/Hook 依赖，供组件与单测共用） */
 export function paneMoreCapabilities(input: PaneMoreCapsInput): PaneMoreCaps {
   if (input.kind === 'board') return { showButton: false, items: [] };
-  if (input.kind !== 'butler' && input.hasTarget === false) return { showButton: false, items: [] };
+  if (input.kind !== 'butler' && input.kind !== 'activity' && input.hasTarget === false) return { showButton: false, items: [] };
   const items: string[] = [];
   if (input.kind === 'topic') {
     if (input.hasHeadAction) items.push('headAction');

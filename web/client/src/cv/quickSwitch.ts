@@ -89,7 +89,8 @@ export const archivePath = (key: string): string => `/topics/${encodeURIComponen
 /** 常用页面：名字和能搜到它的词（中英文都认） */
 export const PAGES: ReadonlyArray<{ title: string; to: string; words: string; sub: string }> = [
   { title: '看板', to: '/', words: '看板 首页 board home', sub: '要你处理、在做、最近交付' },
-  { title: '管家', to: '/butler', words: '管家 大厅 butler hall', sub: '全员时间线、和管家说话' },
+  { title: '全部动态', to: '/activity', words: '全部动态 动态 时间线 activity feed', sub: '管家、负责人与话题全员时间线' },
+  { title: '管家', to: '/butler', words: '管家 大厅 butler hall', sub: '与管家一对一对话及直管独立话题' },
   { title: '新话题', to: '/new', words: '新话题 新建 new topic launch', sub: '直接开新话题，可选归属专项' },
   { title: '所有话题', to: '/topics', words: '话题 列表 topics', sub: '按状态筛' },
   { title: '全部专项', to: '/projects', words: '专项 历史专项 专项一览 projects history', sub: '活跃与历史专项' },

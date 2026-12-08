@@ -1110,8 +1110,10 @@ export interface RoomResponse {
   last_seq?: number;
   /** 大厅各关键话题未过滤最大序号表（topic_key -> max_seq），用于过滤事件推进后清退陈旧运行行 */
   last_seqs?: Record<string, number>;
+  /** 翻页时的常规轮次时间下界（秒） */
+  floor?: number;
   /** v83：当前房间服务端已读水位基准，便于独立刷新直接渲染未读分界线 */
-  room_read?: RoomReadMark;
+  room_read?: RoomReadMark | null;
 }
 
 export interface SearchHit {
@@ -1864,6 +1866,10 @@ export interface SayPayload {
   delivery?: SayDelivery;
   /** 向运行中任务发补充时的目标任务号；任务已结束时后端拒绝并入下一轮，旧页面不带时保持兼容 */
   target_job_id?: string;
+  /** v83：显式目标房间键（butler | lead:<project> | topic:<topic_key>），供纯管家与全部动态底栏 @ 路由 */
+  target_room?: string;
+  /** v83：标记消息从「全部动态」发出，供三路分房归属与精确回显 */
+  from_activity?: boolean;
 }
 /** outbox kind=stop 的 payload（v31）：带 collab 时只停这次协作排队和在跑的咨询轮，不停接收方别的工作；
  * v72：带 job_id 时只撤回该任务号对应的未开始排队任务，不停止当前正在运行的一轮 */

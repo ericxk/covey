@@ -137,9 +137,12 @@ function trimSnapshot(s: SnapshotResponse, l: Limits): SnapshotResponse {
   };
 }
 
-/** 大厅最近的一段：时间最近的几轮（按这一轮的时刻，同 data/feedPage.ts turnAt），去掉游标（下次一定取整份） */
+/** 房间最近的一段：时间最近的几轮（优先取 v83 room_at，同 data/feedPage.ts turnAt），去掉游标（下次一定取整份） */
 function trimRoom(r: RoomResponse, l: Limits): RoomResponse {
-  const at = (t: TurnView): number => t.relayed_at || (t.role === 'owner' ? t.started_at ?? t.ended_at ?? 0 : t.ended_at || t.started_at || 0);
+  const at = (t: TurnView): number =>
+    (typeof t.room_at === 'number' && Number.isFinite(t.room_at) && t.room_at > 0 ? t.room_at : 0)
+    || t.relayed_at
+    || (t.role === 'owner' ? t.started_at ?? t.ended_at ?? 0 : t.ended_at || t.started_at || 0);
   const turns: TurnView[] = [...r.turns].sort((a: TurnView, b: TurnView) => at(b) - at(a)).slice(0, l.roomTurns).sort((a: TurnView, b: TurnView) => at(a) - at(b));
   // 往上翻的下界（data/feedPage.ts floor）也去掉：留下的只是最近几轮，按它们自己的最早处往上翻
   const { cursor: _cursor, collabs, floor: _floor, ...rest } = r as RoomResponse & { floor?: number };
@@ -548,7 +551,7 @@ export function dropBoot(): void {
  * 存在同一个 IndexedDB 里、键是快照键加 .rooms（同站点、同身份才认，退出登录时 clearStored 一起清）。
  * 什么时候写：专项页每次从线上取到负责人对话就记一笔，最多每 ROOMS_SAVE_MS 写一次，切到后台、关页面时马上写；身份还没验过（没有 covey.snap.who）不写。
  */
-const ROOMS_KEEP = 6;
+const ROOMS_KEEP = 8;
 const ROOMS_SAVE_MS = 15_000;
 export const roomsKey = (site: string, who: string): string => `${keyOf(site, who)}.rooms`;
 /** 一个专项负责人对话的尾巴：存下的时刻（毫秒）和裁过的那一段 */

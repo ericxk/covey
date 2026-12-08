@@ -356,7 +356,7 @@ test('负责人对话运行态接通 liveTopic 与快轮询，且侧栏/标签�
   assert.match(conv, /roomKey=\{rt\.key\}[\s\S]{0,120}liveTopic=\{isRunningTurn\(ag\) \? turnTopic\(rt\.topic_key\) : undefined\}/u);
   const turnsHook = readFileSync(join(CV, '..', 'hooks', 'use-turns.ts'), 'utf8');
   assert.match(turnsHook, /export function useRoomTurns[\s\S]*refetchInterval:\s*\(q\)/u);
-  assert.match(turnsHook, /t\.kind === 'lead' && t\.project_key === project && t\.state === '在做'/u);
+  assert.match(turnsHook, /t\.project_key === roomProject && \(t\.kind === 'lead' \|\| t\.kind === 'topic'\) && t\.state === '在做'/u);
 
   const css = readCv('scheme1.css');
   // 侧栏与标签栏的 tone-running 必须是旋转加载环，不得把默认态压平为 border: 0 实心点
@@ -520,7 +520,7 @@ test('顶部标签栏 Option/Alt +1..+9 角标、拖拽防误切、?fetch=1 豁�
   const bar = readCv('WorkTabBar.tsx');
   assert.match(bar, /\{\.\.\.ip\}\s*onClick=\{\(e: React\.MouseEvent\) => \{\s*onTabLinkClick\(e\);\s*ip\.onClick\(e\);/u);
   assert.match(bar, /onDoubleClickTab[\s\S]*?cancelPendingGo\(\);[\s\S]*?clearIntent\(\);[\s\S]*?closeTabSynced\(tb\);/u);
-  assert.equal((bar.match(/onDoubleClick=\{\(e: React\.MouseEvent\) => onDoubleClickTab\(tb, e\)\}/gu) ?? []).length, 4, '管家、专项、应用与话题四类工作标签均应绑定双击关闭');
+  assert.equal((bar.match(/onDoubleClick=\{\(e: React\.MouseEvent\) => onDoubleClickTab\(tb, e\)\}/gu) ?? []).length, 5, '全部动态、管家、专项、应用与话题五类工作标签均应绑定双击关闭');
   assert.match(bar, /collectFetchingTopicKeys\(/u);
   assert.match(bar, /window\.addEventListener\('blur', clear\)/u);
   assert.match(bar, /document\.addEventListener\('visibilitychange', onVis\)/u);
@@ -1068,7 +1068,7 @@ test('管家与全部分组统一减法规则（活的全露、最近 3 条微�
   assert.equal(WT.pruneTabs([{ type: 'butler', key: 'butler' }], new Set(), new Set(), undefined, true).length, 1);
   assert.equal(WT.pruneTabs([{ type: 'butler', key: 'butler' }], new Set(), new Set(), undefined, false).length, 0);
   const shell = readCv('Shell.tsx');
-  assert.match(shell, /parsed && parsed\.type !== 'butler' \? tabId\(parsed\) : null/u);
+  assert.match(shell, /parsed && parsed\.type !== 'butler' && parsed\.type !== 'activity' \? tabId\(parsed\) : null/u);
 
   // 9. 关键界面接线：统一分组、去除 /topics?scope=butler 跳转、保留管家页头与新话题草稿、补齐范围筛选与一键折叠
   const side = readCv('Sidebar.tsx');

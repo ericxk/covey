@@ -1,11 +1,16 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Pin, Plus, Search, Settings } from 'lucide-react';
+import { Activity, CheckCheck, ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Link2, Pin, Plus, Search, Settings } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
-import { openPhoneAction, useActionCaps } from './actions';
+import { putRoomRead } from '@client/src/api/workbench';
+import { activityHref, copyActionLink, openPhoneAction, useActionCaps } from './actions';
+import { Sheet } from './m/Sheet';
+import * as U from './unread';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
 import { buildMobileLobby, LOBBY_FILTERS, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
@@ -89,15 +94,17 @@ const PinnedRow: React.FC<{ item: LobbyPinnedItem }> = ({ item }) => {
   );
 };
 
-const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) => {
+const FeedRow: React.FC<{ item: LobbyFeedItem; now: number; onActivityAction?: () => void }> = ({ item, now, onActivityAction }) => {
   const press = useRowLongPress(
     item.kind === 'butler'
       ? () => openPhoneAction({ kind: 'butler' })
-      : item.kind === 'project' && item.project
-        ? () => openPhoneAction({ kind: 'project', project: item.project! })
-        : item.kind === 'topic' && item.topic
-          ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
-          : null,
+      : item.kind === 'activity' && onActivityAction
+        ? onActivityAction
+        : item.kind === 'project' && item.project
+          ? () => openPhoneAction({ kind: 'project', project: item.project! })
+          : item.kind === 'topic' && item.topic
+            ? () => openPhoneAction({ kind: 'topic', topic: item.topic! })
+            : null,
   );
   const timeText: string = item.at ? shortWhen(item.at, now) : '';
   const tc: string | null = item.kind === 'topic' ? topicColor(item.number) : null;
@@ -108,7 +115,11 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
       data-testid={`lobby-row-${item.kind === 'topic' && item.number ? `T${item.number}` : item.key}`}
       {...press}
     >
-      {item.avatar ? (
+      {item.kind === 'activity' ? (
+        <span className="m-av-activity-mark" aria-hidden="true">
+          <Activity strokeWidth={1.8} />
+        </span>
+      ) : item.avatar ? (
         <span className="m-av-wrap">
           <RoleAvatar name={item.avatar} size={40} />
         </span>
@@ -130,9 +141,13 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
         <div className="m-row-sub">
           <span className="m-row-preview">{item.preview}</span>
           <span className="m-row-tail">
-            <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span>
+            {item.word ? <span className={`m-st-word short tone-${item.tone}`}>{item.word}</span> : null}
             {item.unread > 0 ? (
-              <span className="m-unread short" aria-label={`${item.unread} 条待看`}>
+              <span
+                className={`m-unread short${item.unreadTone === 'muted' ? ' is-muted' : ''}`}
+                data-testid={item.kind === 'activity' ? 'lobby-activity-unread' : item.kind === 'butler' ? 'lobby-butler-unread' : undefined}
+                aria-label={`${item.unread} 条待看`}
+              >
                 {item.unread > 99 ? '99+' : item.unread}
               </span>
             ) : null}
@@ -322,6 +337,7 @@ const MobileAppsStrip: React.FC = () => {
 /** 手机一级「消息」大厅（暖石纸感通底 + 发丝细分割线）：顶部状态与新建/搜索/设置、已装应用横条、5 档筛选（含专项直达）、去看板轻条、置顶去重区与全量会话流 */
 const MobileLobbyPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
+  const qc = useQueryClient();
   const { data: snap } = useSnapshot();
   const live: boolean = useSnapshotLive();
   const { data: tidy } = useTidy();
@@ -333,6 +349,7 @@ const MobileLobbyPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
   const [groupsOpen, setGroupsOpen] = useState<boolean>(false);
+  const [activitySheetOpen, setActivitySheetOpen] = useState<boolean>(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const rawFilter: string = params.get('f') ?? 'all';
@@ -503,7 +520,14 @@ const MobileLobbyPage: React.FC = () => {
           </>
         ) : filter === 'all' ? (
           <section className="m-feed" aria-label="会话列表" data-testid="lobby-feed">
-            {headFeed.map((item: LobbyFeedItem) => <FeedRow key={item.key} item={item} now={now} />)}
+            {headFeed.map((item: LobbyFeedItem) => (
+              <FeedRow
+                key={item.key}
+                item={item}
+                now={now}
+                onActivityAction={item.kind === 'activity' ? () => setActivitySheetOpen(true) : undefined}
+              />
+            ))}
             {earlierProjects.length > 0 ? (
               <div className="m-proj-hist" data-testid="lobby-earlier-projects">
                 <div className="m-proj-hist-bar">
@@ -583,6 +607,49 @@ const MobileLobbyPage: React.FC = () => {
           </div>
         ) : null}
       </div>
+      <Sheet open={activitySheetOpen} onClose={() => setActivitySheetOpen(false)} title="全部动态">
+        <div className="tm-list">
+          <Link to="/activity" className="tm-item" onClick={() => setActivitySheetOpen(false)}>
+            <Activity aria-hidden="true" />
+            <span className="tm-item-tx">
+              <span>打开全部动态</span>
+              <span className="tm-item-sub">按时间线查看管家、负责人与话题全部动态</span>
+            </span>
+          </Link>
+          <button
+            type="button"
+            className="tm-item"
+            data-testid="lobby-activity-mark-read"
+            onClick={() => {
+              const mark: U.ReadMark = { key: '', at: U.maxSnapRoomAt(snap) };
+              U.saveRoomMark('activity', mark);
+              U.applyOptimisticRoomRead(qc, 'activity', mark, 0);
+              U.scheduleRoomReadSync('activity', mark, { immediate: true, send: putRoomRead });
+              setActivitySheetOpen(false);
+              toast.success('已将全部动态标为已读');
+            }}
+          >
+            <CheckCheck aria-hidden="true" />
+            <span className="tm-item-tx">
+              <span>全部标已读</span>
+              <span className="tm-item-sub">清空全部动态未读数并跨端同步</span>
+            </span>
+          </button>
+          <button
+            type="button"
+            className="tm-item"
+            onClick={() => {
+              copyActionLink(activityHref());
+              setActivitySheetOpen(false);
+            }}
+          >
+            <Link2 aria-hidden="true" />
+            <span className="tm-item-tx">
+              <span>复制链接</span>
+            </span>
+          </button>
+        </div>
+      </Sheet>
     </div>
   );
 };

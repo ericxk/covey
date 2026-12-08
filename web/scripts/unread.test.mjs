@@ -85,8 +85,10 @@ test('存取：坏数据、满了、没有 localStorage 都当没有', () => {
   assert.equal(U.loadMark(null), null);
 });
 
-test('只在大厅接：专项页的负责人对话和话题页不带未读', () => {
-  assert.match(readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8'), /const hall: boolean = !!room && !room\.lead && butler;/u);
+test('跨端分房未读接入：纯管家、专项负责人与全部动态三类房间共用水位引擎，且不挪用橙色', () => {
+  const scrollSrc = readFileSync(join(CV, 'useFeedScroll.ts'), 'utf8');
+  assert.match(scrollSrc, /const activeReadKey: string \| null =/u);
+  assert.match(scrollSrc, /const hall: boolean = Boolean\(activeReadKey\);/u);
   assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /import '\.\/unread\.css'/u);
   const css = readFileSync(join(CV, 'unread.css'), 'utf8');
   assert.doesNotMatch(css, /--wait|orange|#f5a524|#f5b13d/iu); // 橙色只说等你和可能卡住
