@@ -34,7 +34,7 @@ const ActivityPage: React.FC = () => {
   const [memberId, setMemberId] = useState<string>('all');
   const [memberOpen, setMemberOpen] = useState<boolean>(false);
   const [liveUnread, setLiveUnread] = useState<number | null>(null);
-  const markAllReadRef = useRef<(() => void) | null>(null);
+  const markAllReadRef = useRef<((cb?: Pick<U.RoomReadSyncDeps, 'onSuccess' | 'onError'>) => void) | null>(null);
   const memberBtnRef = useRef<HTMLButtonElement>(null);
   const memberPopRef = useRef<HTMLDivElement>(null);
   const popStyle = useFloatingPop({
@@ -87,17 +87,22 @@ const ActivityPage: React.FC = () => {
   const unreadCount: number = Math.max(snap?.room_unread?.activity ?? 0, liveUnread ?? 0);
 
   const handleMarkAllRead = useCallback((): void => {
+    const syncCallbacks: Pick<U.RoomReadSyncDeps, 'onSuccess' | 'onError'> = {
+      onSuccess: () => toast.success('已将全部动态标为已读'),
+      onError: () => toast.error('同步已读状态失败，稍后将自动重试'),
+    };
     if (markAllReadRef.current) {
-      markAllReadRef.current();
+      markAllReadRef.current(syncCallbacks);
     } else {
       const floorAt: number = U.maxSnapRoomAt(snap);
-      const mark: U.ReadMark = { key: '', at: floorAt };
-      U.saveRoomMark('activity', mark);
-      U.applyOptimisticRoomRead(qc, 'activity', mark, 0);
-      U.scheduleRoomReadSync('activity', mark, { immediate: true, send: putRoomRead });
+      if (floorAt > 0) {
+        const mark: U.ReadMark = { key: '', at: floorAt };
+        U.saveRoomMark('activity', mark);
+        U.applyOptimisticRoomRead(qc, 'activity', mark, 0);
+        U.scheduleRoomReadSync('activity', mark, { immediate: true, send: putRoomRead, ...syncCallbacks });
+      }
     }
     setLiveUnread(0);
-    toast.success('已将全部动态标为已读');
   }, [qc, snap]);
 
   const room = useMemo(() => ({

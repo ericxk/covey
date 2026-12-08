@@ -57,6 +57,8 @@ export interface LocalDraftRecord {
   updatedAt: number;
   dirty: boolean;
   lastSentAt?: number;
+  /** 未载入远端基线前排队等待合入的摘录，拉取失败或关页时持久化到本机防丢失 */
+  pendingExcerpts?: string[];
 }
 
 export interface LocalNoteConflict {
@@ -152,12 +154,16 @@ function defaultPersistence(): NoteDraftPersistence {
       if (!raw) return undefined;
       const parsed = JSON.parse(raw) as Partial<LocalDraftRecord>;
       if (typeof parsed.markdown !== 'string') return undefined;
+      const queuedExcerpts: string[] = Array.isArray(parsed.pendingExcerpts)
+        ? parsed.pendingExcerpts.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0)
+        : [];
       return {
         markdown: parsed.markdown,
         baseRev: typeof parsed.baseRev === 'string' ? parsed.baseRev : '',
         updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
         dirty: parsed.dirty === true,
         ...(typeof parsed.lastSentAt === 'number' ? { lastSentAt: parsed.lastSentAt } : {}),
+        ...(queuedExcerpts.length > 0 ? { pendingExcerpts: queuedExcerpts } : {}),
       };
     } catch {
       return undefined;
@@ -252,7 +258,9 @@ const saveLaneInFlight = new Map<string, Promise<boolean>>();
 const queuedSaveOpts = new Map<string, QueuedSaveOpts>();
 const fetchingInFlight = new Map<string, Promise<NoteEntryState>>();
 const pendingExcerpts = new Map<string, PendingExcerptItem[]>();
+const hydratedExcerptIds = new Set<string>();
 const needsReconcileIds = new Set<string>();
+const inFlightSentMd = new Map<string, string>();
 const uncertainSentMd = new Map<string, string>();
 const feishuInFlight = new Set<string>();
 const lastQueryClientById = new Map<string, QueryClient | null>();
@@ -299,7 +307,9 @@ function clearRuntimeMaps(): void {
   queuedSaveOpts.clear();
   fetchingInFlight.clear();
   pendingExcerpts.clear();
+  hydratedExcerptIds.clear();
   needsReconcileIds.clear();
+  inFlightSentMd.clear();
   uncertainSentMd.clear();
   feishuInFlight.clear();
   lastQueryClientById.clear();
@@ -495,19 +505,30 @@ async function fetchRemoteWithDataRetry(
   return { ok: false, missingData: lastMissingData, message: lastMessage };
 }
 
-/** 将在未载入前排队的摘录按顺序无损合入已载入条目（兼容正常态与已有本地冲突态） */
+/** 将在未载入前排队的摘录按顺序无损合入已载入条目（兼容正常态与已有本地冲突态，编码异常时拦截不覆盖） */
 function drainPendingExcerpts(
   scope: NoteScope,
   key: string,
   qc: QueryClient | null,
   fallbackReadOnly?: boolean,
+  opts?: { keepError?: string },
 ): NoteEntryState {
   const id: string = noteKeyOf(scope, key);
   const queued: PendingExcerptItem[] | undefined = pendingExcerpts.get(id);
   if (!queued || queued.length === 0) return getEntry(scope, key);
-  pendingExcerpts.delete(id);
 
   let cur: NoteEntryState = getEntry(scope, key);
+  if (cur.meta?.encoding_error) {
+    pendingExcerpts.delete(id);
+    hydratedExcerptIds.delete(id);
+    return patchEntry(scope, key, {
+      syncStatus: 'error',
+      syncError: '笔记文件不是 UTF-8 编码，请先重新加载或备份修复后再摘录',
+    });
+  }
+
+  pendingExcerpts.delete(id);
+  hydratedExcerptIds.delete(id);
   let nextMd: string = cur.markdown;
   let allReadOnly = true;
   for (const item of queued) {
@@ -517,12 +538,14 @@ function drainPendingExcerpts(
   const effectiveReadOnly: boolean = Boolean(fallbackReadOnly && allReadOnly);
   const cleaned: string = tidyNoteMarkdown(nextMd);
   const counts = scanNoteBlocks(cleaned);
+  const keepErr: string = opts?.keepError ?? '';
   cur = patchEntry(scope, key, {
     markdown: cleaned,
     loaded: true,
+    loading: false,
     dirty: true,
-    syncStatus: cur.localConflict ? 'conflict' : 'saving',
-    syncError: '',
+    syncStatus: cur.localConflict ? 'conflict' : keepErr ? 'error' : 'saving',
+    syncError: keepErr,
     itemCount: counts.itemCount,
     unsentCount: counts.unsentCount,
     externalRev: cur.externalRev + 1,
@@ -537,6 +560,11 @@ function drainPendingExcerpts(
     scheduleDebouncedSave(scope, key, qc);
   }
   return cur;
+}
+
+/** 当前条目尚未合入的排队摘录条数（供单测与提示文案校验） */
+export function pendingExcerptCountOf(scope: NoteScope, key: string): number {
+  return pendingExcerpts.get(noteKeyOf(scope, key))?.length ?? 0;
 }
 
 export async function fetchNote(
@@ -559,14 +587,62 @@ export async function fetchNote(
       syncError: '',
     });
 
-    // 1. 读取本站点+身份下的本地未同步草稿（未载入远端基线前不标 loaded=true，编辑器保持只读，避免误覆盖）
+    // 1. 读取本站点+身份下的本地未同步草稿与跨刷新暂存摘录（未载入远端基线前不标 loaded=true，编辑器保持只读）
     const storageKey: string = noteDraftKeyOf(scope, key);
     const localDraft: LocalDraftRecord | undefined = await draftStorage.get(storageKey);
+    if (localDraft?.pendingExcerpts?.length && !hydratedExcerptIds.has(id)) {
+      hydratedExcerptIds.add(id);
+      const restored: PendingExcerptItem[] = localDraft.pendingExcerpts.map((excerpt: string) => ({
+        excerpt,
+        readOnly: opts?.readOnly,
+      }));
+      const currentMem: PendingExcerptItem[] = pendingExcerpts.get(id) ?? [];
+      pendingExcerpts.set(id, [...restored, ...currentMem]);
+    }
 
     // 2. 向后端拉取权威版本与本机飞书登录探测状态（补发回执缺 data 时自动重拉一次）
     const remoteRes = await fetchRemoteWithDataRetry(scope, key, qc);
     if (remoteRes.ok === false) {
       const latestBeforeFail: NoteEntryState = getEntry(scope, key);
+      const queued: PendingExcerptItem[] | undefined = pendingExcerpts.get(id);
+      // 若条目本身已载入且本次仅是手动/后台重拉失败，立即排空期间排队的新摘录，避免卡在内存队列里
+      if (latestBeforeFail.loaded && queued && queued.length > 0) {
+        return drainPendingExcerpts(scope, key, qc, opts?.readOnly, { keepError: remoteRes.message });
+      }
+      // 条目未载入但有排队摘录：持久化到本机草稿（不伪标 dirty 引发重连假冲突），并即时预览暂存摘录
+      if (!latestBeforeFail.loaded && queued && queued.length > 0) {
+        const queuedTexts: string[] = queued.map((item: PendingExcerptItem) => item.excerpt);
+        persistLocalDraftNow(
+          scope,
+          key,
+          {
+            markdown: localDraft?.markdown ?? '',
+            baseRev: localDraft?.baseRev ?? '',
+            updatedAt: Date.now(),
+            dirty: Boolean(localDraft?.dirty),
+            ...(localDraft?.lastSentAt !== undefined ? { lastSentAt: localDraft.lastSentAt } : {}),
+            pendingExcerpts: queuedTexts,
+          },
+          true,
+        );
+        let stagedMd: string = localDraft?.dirty ? localDraft.markdown : '';
+        for (const text of queuedTexts) {
+          stagedMd = appendNoteBlock(stagedMd, text);
+        }
+        const counts = scanNoteBlocks(stagedMd);
+        return patchEntry(scope, key, {
+          markdown: stagedMd,
+          serverRev: localDraft?.baseRev ?? '',
+          loaded: false,
+          loading: false,
+          dirty: Boolean(localDraft?.dirty),
+          syncStatus: 'error',
+          syncError: `暂时没读到远端笔记，已暂存 ${queuedTexts.length} 条摘录到本机，请点重试加载后自动合入`,
+          itemCount: counts.itemCount,
+          unsentCount: counts.unsentCount,
+          externalRev: latestBeforeFail.externalRev + 1,
+        });
+      }
       // 拉取失败或回执缺 data 时绝不清空已有正文，也绝不把未载入的空条目误标为 loaded/saved
       if (!latestBeforeFail.loaded && localDraft && localDraft.dirty && !latestBeforeFail.markdown) {
         const counts = scanNoteBlocks(localDraft.markdown);
@@ -595,6 +671,7 @@ export async function fetchNote(
     const remoteMd: string = tidyNoteMarkdown(typeof data.markdown === 'string' ? data.markdown : '');
     const remoteMeta: NoteMeta | null = data.meta ?? null;
     const remoteRev: string = remoteMeta?.rev ?? (remoteMd ? '' : '');
+    const remoteEncodingErr: boolean = Boolean(remoteMeta?.encoding_error);
     const feishuReady: boolean | null = typeof data.feishu_ready === 'boolean' ? data.feishu_ready : getEntry(scope, key).feishuReady;
     const feishuHint: string = typeof data.feishu_hint === 'string' ? data.feishu_hint : getEntry(scope, key).feishuHint;
 
@@ -602,18 +679,28 @@ export async function fetchNote(
     const hasLocalUnsynced: boolean = latest.dirty || Boolean(localDraft?.dirty);
     const candidateLocalMd: string = latest.dirty ? latest.markdown : (localDraft?.markdown ?? '');
     const candidateBaseRev: string = latest.dirty ? latest.serverRev : (localDraft?.baseRev ?? '');
+    const ownInFlight: string | undefined = inFlightSentMd.get(id);
+    const ownUncertain: string | undefined = uncertainSentMd.get(id);
+    const remoteMatchesOwnSave: boolean =
+      (ownInFlight !== undefined && remoteMd === ownInFlight)
+      || (ownUncertain !== undefined && remoteMd === ownUncertain);
 
     if (hasLocalUnsynced && tidyNoteMarkdown(candidateLocalMd) !== remoteMd) {
-      // 远端没变（baseRev 匹配）→ 保留本地未同步草稿并自动补推，零丢字
-      if (candidateBaseRev === remoteRev) {
+      // 远端没变（baseRev 匹配）或远端正是本机刚刚在途/超时发出的保存 → 推进基线不弹假冲突，继续保留并同步本地草稿
+      if (candidateBaseRev === remoteRev || remoteMatchesOwnSave) {
+        if (ownUncertain !== undefined && remoteMd === ownUncertain) {
+          uncertainSentMd.delete(id);
+          needsReconcileIds.delete(id);
+        }
         const counts = scanNoteBlocks(candidateLocalMd);
+        const needExtBump: boolean = !latest.loaded || latest.markdown !== candidateLocalMd;
         patchEntry(scope, key, {
           markdown: candidateLocalMd,
           serverRev: remoteRev,
           loaded: true,
           loading: false,
           dirty: true,
-          syncStatus: 'saving',
+          syncStatus: remoteEncodingErr ? 'idle' : 'saving',
           meta: remoteMeta,
           itemCount: counts.itemCount,
           unsentCount: counts.unsentCount,
@@ -621,10 +708,12 @@ export async function fetchNote(
           feishuHint,
           localConflict: null,
           syncError: '',
-          externalRev: latest.externalRev + 1,
+          ...(needExtBump ? { externalRev: latest.externalRev + 1 } : {}),
         });
         const afterDrain: NoteEntryState = drainPendingExcerpts(scope, key, qc, opts?.readOnly);
-        if (!opts?.readOnly && !afterDrain.localConflict) scheduleDebouncedSave(scope, key, qc);
+        if (!remoteEncodingErr && !opts?.readOnly && !afterDrain.localConflict) {
+          scheduleDebouncedSave(scope, key, qc);
+        }
         return afterDrain;
       }
       // 远端也发生了变化 → 暴露结构化冲突，不静默覆盖任何一方
@@ -655,6 +744,7 @@ export async function fetchNote(
     needsReconcileIds.delete(id);
     uncertainSentMd.delete(id);
     const counts = scanNoteBlocks(remoteMd);
+    const hasInlineSentMark: boolean = /<!--\s*covey-sent\b/u.test(remoteMd);
     persistLocalDraftNow(scope, key, {
       markdown: remoteMd,
       baseRev: remoteRev,
@@ -671,7 +761,7 @@ export async function fetchNote(
       syncError: '',
       meta: remoteMeta,
       itemCount: remoteMeta?.item_count ?? counts.itemCount,
-      unsentCount: remoteMeta?.unsent_count ?? counts.unsentCount,
+      unsentCount: hasInlineSentMark ? counts.unsentCount : (remoteMeta?.unsent_count ?? counts.unsentCount),
       feishuReady,
       feishuHint,
       localConflict: null,
@@ -709,7 +799,7 @@ export function updateNoteMarkdown(
 ): NoteEntryState {
   const id: string = noteKeyOf(scope, key);
   const cur: NoteEntryState = getEntry(scope, key);
-  if (!cur.loaded) {
+  if (!cur.loaded || cur.meta?.encoding_error) {
     return cur;
   }
   lastQueryClientById.set(id, qc);
@@ -755,6 +845,9 @@ export function appendExcerptToNote(
   if (opts?.paneId) setNoteRailOpen(opts.paneId, true);
 
   const cur: NoteEntryState = getEntry(scope, key);
+  if (cur.meta?.encoding_error) {
+    return cur;
+  }
   if (!cur.loaded || cur.loading) {
     const queue: PendingExcerptItem[] = pendingExcerpts.get(id) ?? [];
     queue.push({ excerpt: excerptMarkdown, readOnly: opts?.readOnly });
@@ -808,7 +901,15 @@ async function executeOneSave(
   const id: string = noteKeyOf(scope, key);
   let snap: NoteEntryState = getEntry(scope, key);
   if (!snap.loaded && !opts.force) return false;
-  if (snap.meta?.encoding_error && !opts.force) return false;
+  if (snap.meta?.encoding_error && !opts.force) {
+    if (snap.syncStatus === 'saving') {
+      patchEntry(scope, key, {
+        syncStatus: 'error',
+        syncError: '笔记文件不是 UTF-8 编码，请先重新加载或备份原文件后修复',
+      });
+    }
+    return false;
+  }
   if (!snap.dirty && !opts.force && opts.lastSentAt === undefined) return true;
   if (snap.localConflict && !opts.force) return false;
 
@@ -884,11 +985,19 @@ async function executeOneSave(
     ...(opts.lastSentAt !== undefined ? { last_sent_at: opts.lastSentAt } : {}),
   };
   const req: OutboxRequest = buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload);
-  const res: OpResult = await noteOpRunner(req, qc, NOTE_OP_WAIT_MS);
+  inFlightSentMd.set(id, sentMarkdown);
+  let res: OpResult;
+  try {
+    res = await noteOpRunner(req, qc, NOTE_OP_WAIT_MS);
+    if (res.phase === 'timeout') {
+      needsReconcileIds.add(id);
+      uncertainSentMd.set(id, sentMarkdown);
+    }
+  } finally {
+    if (inFlightSentMd.get(id) === sentMarkdown) inFlightSentMd.delete(id);
+  }
 
   if (res.phase === 'timeout') {
-    needsReconcileIds.add(id);
-    uncertainSentMd.set(id, sentMarkdown);
     patchEntry(scope, key, {
       syncStatus: 'error',
       syncError: '保存等待超时，内容可能已同步，下次保存或重试将先对齐远端版本',
@@ -956,7 +1065,13 @@ async function executeOneSave(
         ...payload,
         base_rev: remoteRev,
       };
-      const retryRes: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, retryPayload), qc, NOTE_OP_WAIT_MS);
+      inFlightSentMd.set(id, sentMarkdown);
+      let retryRes: OpResult;
+      try {
+        retryRes = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, retryPayload), qc, NOTE_OP_WAIT_MS);
+      } finally {
+        if (inFlightSentMd.get(id) === sentMarkdown) inFlightSentMd.delete(id);
+      }
       const retryData: NoteOpResult | undefined = retryRes.phase === 'done' ? asNoteResult(retryRes.data) : undefined;
       if (retryRes.phase === 'done' && retryData && !retryData.conflict && (sentMarkdown === '' || retryData.meta?.rev)) {
         const nextMeta: NoteMeta | null = retryData.meta ?? null;
@@ -1047,12 +1162,14 @@ export async function flushNoteSave(
   }
 }
 
-/** 切后台（visibilitychange hidden）或关页（pagehide）时，将全部未落盘脏草稿同步刷盘并尽力发起保存 */
+/** 切后台（visibilitychange hidden）或关页（pagehide）时，将全部未落盘脏草稿与排队摘录同步刷盘并尽力发起保存 */
 export function flushDirtyNotesOnHide(qc: QueryClient | null = null): number {
   const entries = useNoteStore.getState().entries;
   let flushed = 0;
+  const flushedIds = new Set<string>();
   for (const [id, entry] of Object.entries(entries)) {
     if (!entry.loaded || !entry.dirty) continue;
+    const queuedTexts: string[] = (pendingExcerpts.get(id) ?? []).map((x: PendingExcerptItem) => x.excerpt);
     persistLocalDraftNow(
       entry.scope,
       entry.key,
@@ -1061,16 +1178,39 @@ export function flushDirtyNotesOnHide(qc: QueryClient | null = null): number {
         baseRev: entry.serverRev,
         updatedAt: Date.now(),
         dirty: true,
+        ...(queuedTexts.length > 0 ? { pendingExcerpts: queuedTexts } : {}),
       },
       true,
     );
     flushed += 1;
-    if (!entry.localConflict) {
+    flushedIds.add(id);
+    if (!entry.localConflict && !entry.meta?.encoding_error) {
       const effectiveQc: QueryClient | null = qc ?? lastQueryClientById.get(id) ?? null;
       if (saveTimers.has(id) || !saveLaneInFlight.has(id)) {
         void flushNoteSave(entry.scope, entry.key, effectiveQc);
       }
     }
+  }
+  for (const [id, queued] of pendingExcerpts.entries()) {
+    if (flushedIds.has(id) || queued.length === 0) continue;
+    const sep: number = id.indexOf(':');
+    if (sep <= 0) continue;
+    const scope = id.slice(0, sep) as NoteScope;
+    const key: string = id.slice(sep + 1);
+    const entry: NoteEntryState | undefined = entries[id];
+    persistLocalDraftNow(
+      scope,
+      key,
+      {
+        markdown: entry?.dirty ? entry.markdown : '',
+        baseRev: entry?.serverRev ?? '',
+        updatedAt: Date.now(),
+        dirty: Boolean(entry?.dirty),
+        pendingExcerpts: queued.map((x: PendingExcerptItem) => x.excerpt),
+      },
+      true,
+    );
+    flushed += 1;
   }
   return flushed;
 }

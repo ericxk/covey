@@ -63,11 +63,14 @@ import type { NoteExcerptRequest } from './noteExcerptCtx';
 import { buildExcerptMarkdown, isNotesSupported, type NoteAnchorInfo } from './noteModel';
 import {
   appendExcerptToNote,
+  fetchNote,
+  selectNoteEntry,
   setNoteRailOpen,
   toggleNoteRail,
   useNoteEntry,
   useNoteRailOpen,
   useNoteScopeForTopic,
+  useNoteStore,
 } from './noteStore';
 
 /** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
@@ -632,8 +635,28 @@ const TopicPage: React.FC = () => {
       toast.error('机器人已不在该群，无法修改当前话题笔记');
       return;
     }
+    const before = selectNoteEntry(useNoteStore.getState(), targetScope, targetKey);
+    if (before.meta?.encoding_error) {
+      setNoteRailOpen(paneId, true);
+      toast.error('笔记文件不是 UTF-8 编码，请先修复后再摘录');
+      return;
+    }
+    const okMsg: string = targetScope === 'project' ? '已摘录到专项总记' : '已记入精读笔记';
     appendExcerptToNote(targetScope, targetKey, excerptMd, qc, { paneId, readOnly: false });
-    toast.success(targetScope === 'project' ? '已摘录到专项总记' : '已记入精读笔记');
+    if (before.loaded && !before.loading) {
+      toast.success(okMsg);
+      return;
+    }
+    // 笔记未载入或正在拉取时，等本次在途拉取落定后再据实提示，不提前误报已记入
+    void fetchNote(targetScope, targetKey, qc, { readOnly: false }).then((after) => {
+      if (after.meta?.encoding_error) {
+        toast.error('笔记文件不是 UTF-8 编码，请先修复后再摘录');
+      } else if (!after.loaded || (after.syncStatus === 'error' && !after.dirty)) {
+        toast.warning('暂时没连上服务端，摘录已暂存本机，点击重试加载后将自动合入');
+      } else {
+        toast.success(okMsg);
+      }
+    });
   }, [key, noteScope, topicProject, noteReadOnly, qc, paneId]);
   const onJumpAnchor = useCallback((anchor: NoteAnchorInfo): void => {
     if (anchor.topicKey && anchor.topicKey !== key) {

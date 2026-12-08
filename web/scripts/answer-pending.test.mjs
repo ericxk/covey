@@ -369,3 +369,61 @@ test('接线守卫：答题气泡复用 AnswerTable、问题卡位于 PendingLis
   assert.match(convSrc, /o\.kind === 'answer' && o\.payload\?\.aside !== true && o\.payload\?\.restore !== true/u);
   assert.match(convSrc, /'重新提交'/u);
 });
+
+test('答题待发气泡回显等待放宽至 60 秒（严格从回执完成 doneAt 起算）', () => {
+  assert.equal(PO.ANSWER_ECHO_GRACE_MS, 60_000);
+  let clock = 1_700_000_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const q = makeQuestion();
+  const req = {
+    op_id: 'op-ans-slow',
+    kind: 'answer',
+    topic_key: 't-ans',
+    payload: { token: 'tok-1', answers: { q1: '方案 A（推荐）' }, note: '' },
+  };
+  const intent = PO.buildIntentFromOutbox(req, { question: q, includeAnswerBubble: true, baseSeq: 5 });
+  store.upsert({
+    opId: req.op_id,
+    kind: 'answer',
+    outboxKind: 'answer',
+    topicKey: 't-ans',
+    viewKey: 't-ans',
+    phase: 'waiting',
+    message: '',
+    createdAt: clock,
+    updatedAt: clock,
+    settled: false,
+    intent,
+  });
+
+  // 慢链路：提交 30 秒后才收到 done 回执
+  const doneAt = clock + 30_000;
+  store.patch('op-ans-slow', { phase: 'done', message: '回答已提交', doneAt });
+  const pending = store.pendingSayOf('t-ans')[0];
+  assert.equal(pending.doneAt, doneAt, 'opToPending 必须透传 doneAt 供气泡层按回执完成时刻计宽限期');
+
+  const snapClosed = {
+    synced_at: 's1',
+    butler_key: null,
+    projects: [],
+    topics: [baseTopic('t-ans', { state: '在做', tone: 'running', board: '' })],
+    questions: [],
+  };
+  const turnsNoEcho = {
+    topic: { ...baseTopic('t-ans', { state: '在做', tone: 'running' }), workspace: '', project_title: null },
+    turns: [{ key: 't-ans:5', seq: 5, role: 'agent', status: 'waiting', body: '请确认' }],
+    question: { ...q, state: 'answered' },
+    outbox: [{ seq: 1, op_id: 'op-ans-slow', kind: 'answer', topic_key: 't-ans', project_key: null, payload: req.payload, state: 'done', message: '已提交', created_at: '' }],
+  };
+
+  // doneAt + 59s（距离 createdAt 已 89s）：三处收敛与气泡清理都必须继续保留，不提前消失
+  const at59s = doneAt + 59_000;
+  assert.equal(PO.shouldDropPendingBubble(pending, 'done', at59s), false, 'doneAt 后 59 秒内不得提前收掉答题气泡');
+  assert.deepEqual(store.reconcileSnapshot(snapClosed, at59s), [], 'reconcileSnapshot 在 doneAt+59s 不得提前回收');
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsNoEcho, at59s).removed, [], 'reconcileTurns 在 doneAt+59s 不得提前回收');
+
+  // doneAt + 60.5s：超过 60 秒兜底回收
+  const at60_5s = doneAt + 60_500;
+  assert.equal(PO.shouldDropPendingBubble(pending, 'done', at60_5s), true);
+  assert.deepEqual(store.reconcileTurns('t-ans', turnsNoEcho, at60_5s).removed, ['op-ans-slow']);
+});

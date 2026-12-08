@@ -1,14 +1,67 @@
 /**
  * 旁栏精读笔记专用 TipTap 3 节点扩展：
+ * - NoteParagraph / NoteRichStarterKit：普通段落序列化时保护行首块级语法标记（1. / # / - / + / --- / ===），避免往返二次解析漂移；
  * - NoteAnchor：无损解析并渲染 <!-- anchor seq=... topic=... label=... snippet=... --> 为可点回跳条；
+ * - NoteSentMark：无损解析并渲染 <!-- covey-sent target=... time=... --> 为原位已汇总微签（不重排条目顺序）；
  * - NoteArchive：无损解析并渲染「--- 上次汇总已发给 ... ---」为浅色归档分隔线。
  */
-import { Node } from '@tiptap/core';
+import { Node, type JSONContent, type MarkdownRendererHelpers, type RenderContext } from '@tiptap/core';
 import type { DOMOutputSpec } from '@tiptap/pm/model';
-import { formatAnchorComment, parseAnchorComment } from './noteModel';
+import StarterKit from '@tiptap/starter-kit';
+import {
+  escapeBlockStartMarker,
+  formatAnchorComment,
+  parseAnchorComment,
+  parseSentMarker,
+} from './noteModel';
 
 const ANCHOR_BLOCK_RE = /^<!--\s*anchor\s+([^\r\n]*?)-->[ \t]*(?:\r?\n|$)/u;
+const SENT_MARK_BLOCK_RE = /^<!--\s*covey-sent\s+([^\r\n]*?)-->[ \t]*(?:\r?\n|$)/u;
 const ARCHIVE_BLOCK_RE = /^---\s*(上次汇总已发给[^\r\n]*?)\s*(?:---)?[ \t]*(?:\r?\n|$)/u;
+
+/** 笔记专用 StarterKit：保留行内代码与加粗/斜体共存，并保护普通段落行首块级语法记号，实现摘录零漂移往返 */
+export const NoteRichStarterKit = StarterKit.extend({
+  addExtensions() {
+    return (this.parent?.() ?? []).map((ext) => {
+      if (ext.name === 'code') return ext.extend({ excludes: 'code' });
+      if (ext.name === 'link') {
+        return ext.extend({
+          parseMarkdown(token: Record<string, unknown>, helpers: { applyMark: (name: string, content: JSONContent[], attrs?: Record<string, unknown>) => JSONContent; parseInline: (tokens: unknown[]) => JSONContent[]; createTextNode: (text: string) => JSONContent }) {
+            const raw: string = typeof token.raw === 'string' ? token.raw : '';
+            // 仅把显式 Markdown 链接 [text](url) 与 <url> 转为 link mark；Marked 猜测的裸文本 GFM autolink 保持纯文本，防误吞 HTML 属性与摘录原文
+            if (raw && !raw.startsWith('[') && !raw.startsWith('<')) {
+              const inner = Array.isArray(token.tokens) ? helpers.parseInline(token.tokens) : [];
+              return inner.length ? inner : [helpers.createTextNode(String(token.text ?? raw))];
+            }
+            return helpers.applyMark('link', helpers.parseInline(Array.isArray(token.tokens) ? token.tokens : []), {
+              href: token.href,
+              title: token.title || null,
+            });
+          },
+        });
+      }
+      if (ext.name === 'paragraph') {
+        return ext.extend({
+          renderMarkdown(node: JSONContent, helpers: MarkdownRendererHelpers, ctx: RenderContext): string {
+            if (!node) return '';
+            const content: JSONContent[] = Array.isArray(node.content) ? node.content : [];
+            if (content.length === 0) {
+              const prev = ctx?.previousNode;
+              const prevContent = Array.isArray(prev?.content) ? prev.content : [];
+              return prev?.type === 'paragraph' && prevContent.length === 0 ? '&nbsp;' : '';
+            }
+            const rendered: string = helpers.renderChildren(content);
+            return rendered
+              .split('\n')
+              .map((line: string) => escapeBlockStartMarker(line))
+              .join('\n');
+          },
+        });
+      }
+      return ext;
+    });
+  },
+});
 
 export const NoteAnchor = Node.create({
   name: 'noteAnchor',
@@ -171,4 +224,85 @@ export const NoteArchive = Node.create({
   }),
   renderMarkdown: (node: { attrs?: Record<string, unknown> }) =>
     `--- ${String(node.attrs?.label ?? '上次汇总已发送')} ---`,
+});
+
+export const NoteSentMark = Node.create({
+  name: 'noteSentMark',
+  group: 'block',
+  atom: true,
+  selectable: true,
+  draggable: false,
+  addAttributes() {
+    return {
+      target: { default: '已汇总' },
+      time: { default: '' },
+    };
+  },
+  parseHTML() {
+    return [
+      {
+        tag: 'div[data-note-sent-target]',
+        getAttrs: (el: HTMLElement | string) => {
+          if (typeof el === 'string') return false;
+          return {
+            target: el.getAttribute('data-note-sent-target') ?? '已汇总',
+            time: el.getAttribute('data-note-sent-time') ?? '',
+          };
+        },
+      },
+    ];
+  },
+  renderHTML({ node }): DOMOutputSpec {
+    const target: string = String(node.attrs.target ?? '已汇总');
+    const time: string = String(node.attrs.time ?? '');
+    const text: string = time ? `已发给 ${target} · ${time}` : `已发给 ${target}`;
+    return [
+      'div',
+      {
+        class: 'nr-sent-mark',
+        contenteditable: 'false',
+        'data-note-sent-target': target,
+        'data-note-sent-time': time,
+        'data-testid': 'note-sent-mark',
+      },
+      ['span', { class: 'nr-sent-mark-lbl' }, text],
+    ];
+  },
+  renderText({ node }) {
+    const target: string = String(node.attrs.target ?? '已汇总');
+    const time: string = String(node.attrs.time ?? '');
+    return time ? `已发给 ${target} · ${time}` : `已发给 ${target}`;
+  },
+  markdownTokenName: 'noteSentMark',
+  markdownTokenizer: {
+    name: 'noteSentMark',
+    level: 'block',
+    start: (src: string) => src.indexOf('<!-- covey-sent'),
+    tokenize(src: string) {
+      const m = SENT_MARK_BLOCK_RE.exec(src);
+      if (!m) return undefined;
+      const parsed = parseSentMarker(m[0].trim());
+      if (!parsed) return undefined;
+      return {
+        type: 'noteSentMark',
+        raw: m[0],
+        target: parsed.target,
+        time: parsed.time,
+      };
+    },
+  },
+  parseMarkdown: (token: Record<string, unknown>) => ({
+    type: 'noteSentMark',
+    attrs: {
+      target: String(token.target ?? '已汇总'),
+      time: String(token.time ?? ''),
+    },
+  }),
+  renderMarkdown: (node: { attrs?: Record<string, unknown> }) => {
+    const target: string = String(node.attrs?.target ?? '已汇总').replace(/\s+/gu, ' ').trim() || '当前话题';
+    const time: string = String(node.attrs?.time ?? '').trim();
+    return time
+      ? `<!-- covey-sent target=${encodeURIComponent(target)} time=${time} -->`
+      : `<!-- covey-sent target=${encodeURIComponent(target)} -->`;
+  },
 });

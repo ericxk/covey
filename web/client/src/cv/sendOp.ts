@@ -15,6 +15,7 @@ import {
 import { clearSeenSent, flushDrafts, getDraft, markSeenSent, setDraft } from '@client/src/lib/conv-store';
 import { errorText } from './format';
 import { AWAITING_CONFIRM_WORD, opWords, type OpPhase } from './opWords';
+import { ANSWER_FAILURE_TOAST_OPTIONS } from './toastConfig';
 import { flushDoneQueueDropRecalls } from './recallState';
 import {
   ANY_PROJECT,
@@ -273,7 +274,7 @@ export function trackOp(qc: QueryClient, body: OutboxRequest, o: { gone?: () => 
       clearSeenDedupeIfNeeded(latest);
       pendingOps.patch(body.op_id, { phase: 'failed', message: r.message, error: r.message, settled: true });
       if (!o.quiet && !o.gone?.() && (body.kind === 'stop' || body.kind === 'answer')) {
-        toast.error(opWords('failed', r.message));
+        toast.error(opWords('failed', r.message), body.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
       }
     }
     if (r.phase === 'timeout') {
@@ -407,7 +408,7 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       const msg: string = status.message ?? '';
       pendingOps.patch(op.opId, { phase: 'failed', message: msg, error: msg, settled: true });
       if (op.kind !== 'seen' && op.kind !== 'say') {
-        toast.error(opWords('failed', msg));
+        toast.error(opWords('failed', msg), op.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
       }
       return;
     }
@@ -419,7 +420,9 @@ async function recheckSingleOp(qc: QueryClient, op: PendingOp): Promise<void> {
       clearSeenDedupeIfNeeded(op);
       const msg: string = op.kind === 'say' ? '刷新前未送达，请重试' : '刷新前请求未送达，请重试';
       pendingOps.patch(op.opId, { phase: 'unsent', error: msg, settled: true });
-      if (op.kind !== 'seen' && op.kind !== 'say') toast.error(opWords('unsent', msg));
+      if (op.kind !== 'seen' && op.kind !== 'say') {
+        toast.error(opWords('unsent', msg), op.kind === 'answer' ? ANSWER_FAILURE_TOAST_OPTIONS : undefined);
+      }
       return;
     }
     // 网络暂时不可达：保持在 awaiting_confirm，等联网或切回前台再查

@@ -5,6 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import StarterKit from '@tiptap/starter-kit';
 import { MarkdownManager } from '@tiptap/markdown';
+import { TaskItem, TaskList } from '@tiptap/extension-list';
 
 import {
   NOTES_FROM,
@@ -31,7 +32,9 @@ import {
   maxNoteRailWidth,
   mergeLocalAndRemoteMarkdown,
   parseAnchorComment,
+  parseSentMarker,
   scanNoteBlocks,
+  shouldSyncRichEditor,
   tableRowsToMarkdown,
   tidyNoteMarkdown,
   validateFeishuDocUrl,
@@ -49,6 +52,7 @@ import {
   flushDirtyNotesOnHide,
   flushNoteSave,
   noteDraftKeyOf,
+  pendingExcerptCountOf,
   resetNoteStoreForTest,
   resolveLocalNoteConflict,
   selectNoteEntry,
@@ -60,7 +64,7 @@ import {
   useNoteStore,
 } from '../client/src/cv/noteStore.ts';
 import { extractSelectionText } from '../client/src/cv/noteExcerptCtx.ts';
-import { NoteAnchor, NoteArchive } from '../client/src/cv/noteExtensions.ts';
+import { NoteAnchor, NoteArchive, NoteRichStarterKit, NoteSentMark } from '../client/src/cv/noteExtensions.ts';
 import { matchSnippetIndex } from '../client/src/cv/noteAnchorJump.ts';
 import { pullPlan } from '../client/src/cv/opTrack.ts';
 import { tidyMarkdown } from '../client/src/cv/markdownCjk.ts';
@@ -1213,4 +1217,285 @@ test('旁栏笔记飞书三项契约：overwrite_force 透传 confirm_token（�
   assert.match(noteBodySrc, /data-testid="note-encoding-reload"/u, 'NoteBody 须提供重新加载按钮');
   assert.match(noteBodySrc, /data-testid="note-encoding-repair"/u, 'NoteBody 须提供备份原文件并重置按钮');
   assert.match(noteBodySrc, /encodingError/u);
+});
+
+test('终审回归（重要 8、10）：TipTap 载入→序列化→再载入三轮零漂移 + 部分勾选原位留档不重排 + RTT 二次序列化兜底识别', () => {
+  // 1. 重要 8：真实 NoteRichStarterKit 往返不动点，覆盖 _ & < > HTML 属性 URL、行首 1./#/-/+/---/=== 与嵌套 >
+  const mgr = new MarkdownManager({
+    extensions: [NoteRichStarterKit, TaskList, TaskItem.configure({ nested: true }), NoteAnchor, NoteSentMark, NoteArchive],
+  });
+  const riskySamples = [
+    'snake_case_name & A < B > C',
+    '_leading_ and trailing_ and foo_bar_123',
+    '<div>hello</div>\n<img src=x onerror="x=1">\n<a href="https://example.com/a">link</a>',
+    '1. 不是有序列表\n2) 也不是列表\n# 不是标题\n## 不是二级标题\n- 不是无序列表\n+ 也不是列表\n---\n===',
+    '> 嵌套引用\n  > 缩进嵌套\n>abc 紧贴引用',
+    '2*3*4 **bold** ~~strike~~ `inline_code` [link](https://example.com) C:\\path\\file',
+    '字面实体 &lt; &amp; &gt; 与第一段\n\n第二段',
+  ];
+  for (const text of riskySamples) {
+    const initial = buildExcerptMarkdown({ seq: 5, topicKey: TOPIC_KEY, text, kind: 'selection' });
+    const pass1 = tidyNoteMarkdown(tidyMarkdown(mgr.serialize(mgr.parse(initial))));
+    const pass2 = tidyNoteMarkdown(tidyMarkdown(mgr.serialize(mgr.parse(pass1))));
+    const pass3 = tidyNoteMarkdown(tidyMarkdown(mgr.serialize(mgr.parse(pass2))));
+    assert.equal(pass1, initial, `首轮 TipTap 往返不得改写摘录：${text}`);
+    assert.equal(pass2, pass1, `二轮 TipTap 往返不得漂移：${text}`);
+    assert.equal(pass3, pass2, `三轮 TipTap 往返不得漂移：${text}`);
+  }
+
+  // 2. 重要 10：部分跳跃勾选不重排条目顺序，NoteSentMark 往返无损，补发剩余条目后自动收敛为统一归档分隔线
+  const e0 = buildExcerptMarkdown({ seq: 1, topicKey: TOPIC_KEY, text: '条目零_先发', kind: 'selection' });
+  const e1 = buildExcerptMarkdown({ seq: 2, topicKey: TOPIC_KEY, text: '条目一_暂留', kind: 'selection' });
+  const e2 = '针对条目一补写的精读批注';
+  const note3 = appendNoteBlock(appendNoteBlock(e0, e1), e2);
+
+  // 只勾选第 3 条（条目零、条目一不勾）：顺序必须保持 [e0, e1, e2]，仅在 e2 前打原位 covey-sent 标记
+  const entries0 = extractUnsentEntries(note3).entries;
+  const onlyLast = applySummaryArchive(note3, 'T20', new Set([entries0[2].id]), new Date('2026-12-08T16:10:00+08:00'));
+  assert.equal(onlyLast.sentCount, 1);
+  assert.equal(onlyLast.remainingUnsent, 2);
+  assert.ok(onlyLast.nextMarkdown.indexOf('条目零_先发') < onlyLast.nextMarkdown.indexOf('条目一_暂留'));
+  assert.ok(onlyLast.nextMarkdown.indexOf('条目一_暂留') < onlyLast.nextMarkdown.indexOf('针对条目一补写的精读批注'));
+  assert.ok(onlyLast.nextMarkdown.includes('<!-- covey-sent '), '跳过前序未勾条目时应原位打 covey-sent 标记而非挪动条目');
+  assert.deepEqual(scanNoteBlocks(onlyLast.nextMarkdown), { itemCount: 3, unsentCount: 2 });
+  const sentMarkLine = onlyLast.nextMarkdown.split('\n').find((l) => l.startsWith('<!-- covey-sent '));
+  assert.deepEqual(parseSentMarker(sentMarkLine ?? ''), { target: 'T20', time: '16:10' });
+
+  // 经过 TipTap 完整往返后 covey-sent 标记与条目顺序 100% 保持
+  const rtPartial = tidyNoteMarkdown(tidyMarkdown(mgr.serialize(mgr.parse(onlyLast.nextMarkdown))));
+  assert.equal(rtPartial, onlyLast.nextMarkdown, '含 NoteSentMark 的笔记经过 TipTap 往返不得漂移');
+
+  // 后续把剩下的 [e0, e1] 发完后，3 条全部连续已发，冗余 covey-sent 标记收敛到统一归档分隔线之上
+  const afterAll = applySummaryArchive(rtPartial, 'T20', undefined, new Date('2026-12-08T16:20:00+08:00'));
+  assert.equal(afterAll.sentCount, 2);
+  assert.equal(afterAll.remainingUnsent, 0);
+  assert.equal(afterAll.nextMarkdown.includes('<!-- covey-sent '), false, '连续已发收敛到归档分隔线后须清理冗余原位标记');
+  assert.ok(afterAll.nextMarkdown.indexOf('条目零_先发') < afterAll.nextMarkdown.indexOf('条目一_暂留'));
+  assert.ok(afterAll.nextMarkdown.indexOf('条目一_暂留') < afterAll.nextMarkdown.indexOf('针对条目一补写的精读批注'));
+
+  // 3. 发送 RTT 期间若旧格式摘录被编辑器二次序列化（如 foo\_bar -> foo_bar），applySummaryArchiveToLatest 仍能兜底识别归档
+  const oldEscaped = '<!-- anchor seq=1 label=%E6%91%98%E5%BD%95 -->\n> foo\\_bar &amp; baz';
+  const latestNormalized = '<!-- anchor seq=1 label=%E6%91%98%E5%BD%95 -->\n> foo_bar & baz\n\n> 发送期间新增一条';
+  const archivedLatest = applySummaryArchiveToLatest(latestNormalized, [oldEscaped], 'T20', new Date('2026-12-08T16:25:00+08:00'));
+  assert.equal(archivedLatest.archivedCount, 1, '编辑器二次序列化后的旧摘录须经语义归一化兜底识别并归档');
+  assert.equal(archivedLatest.remainingUnsent, 1);
+  assert.match(extractUnsentEntries(archivedLatest.nextMarkdown).entries[0].rawMarkdown, /发送期间新增一条/u);
+});
+
+test('终审回归（重要 11、12、13 前端、14）：拉取失败持久化排队摘录、识别在途/超时保存不弹假冲突、编码异常不锁死按钮、源码切富文本必重灌', async () => {
+  // 1. 重要 11：首次摘录遇 fetchNote 失败，排队摘录持久化到存储，模拟刷新后再次 fetchNote 自动顺序合入且不弹假冲突
+  resetNoteStoreForTest();
+  const mem11 = makeMemStorage();
+  const sync11 = [];
+  mem11.storage.setSync = (k, v) => {
+    sync11.push({ k, v });
+    mem11.map.set(k, structuredClone(v));
+  };
+  let failFetch = true;
+  const savedMds = [];
+  configureNoteRuntimeForTest({
+    storage: mem11.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      if (req.payload.action === 'fetch') {
+        if (failFetch) return { phase: 'failed', message: '网络暂时断开' };
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'fetch',
+            scope: 'topic',
+            markdown: '> 远端原有第一条',
+            meta: { rev: 'rev-remote-1', updated_at: 10, item_count: 1, unsent_count: 1 },
+          },
+        };
+      }
+      if (req.payload.action === 'save') {
+        savedMds.push(req.payload.markdown);
+        return {
+          phase: 'done',
+          message: '已保存',
+          data: {
+            action: 'save',
+            scope: 'topic',
+            meta: { rev: 'rev-remote-2', updated_at: 20, item_count: 2, unsent_count: 2 },
+          },
+        };
+      }
+      return { phase: 'done', message: 'ok' };
+    },
+  });
+
+  appendExcerptToNote('topic', TOPIC_KEY, '> 离线期间点的摘录', null, { paneId: 'p1' });
+  await waitMs(25);
+  const failedState = selectNoteEntry(useNoteStore.getState(), 'topic', TOPIC_KEY);
+  assert.equal(failedState.loaded, false);
+  assert.equal(failedState.syncStatus, 'error');
+  assert.ok(failedState.markdown.includes('离线期间点的摘录'), '拉取失败后界面应展示已暂存的摘录预览');
+  assert.equal(pendingExcerptCountOf('topic', TOPIC_KEY), 1);
+  assert.ok(sync11.some((x) => x.v.pendingExcerpts?.includes('> 离线期间点的摘录')), '排队摘录必须同步持久化到本机存储');
+  const persistedRecord = [...mem11.map.values()][0];
+  assert.equal(persistedRecord.dirty, false, '原无本地脏稿时不得把草稿伪标 dirty，防止重连触发假冲突');
+
+  // 模拟页面刷新（清内存但保留同一份持久化存储），网络恢复后重新拉取自动把暂存摘录合入远端正文
+  resetNoteStoreForTest();
+  failFetch = false;
+  configureNoteRuntimeForTest({
+    storage: mem11.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      if (req.payload.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'fetch',
+            scope: 'topic',
+            markdown: '> 远端原有第一条',
+            meta: { rev: 'rev-remote-1', updated_at: 10, item_count: 1, unsent_count: 1 },
+          },
+        };
+      }
+      if (req.payload.action === 'save') {
+        savedMds.push(req.payload.markdown);
+        return {
+          phase: 'done',
+          message: '已保存',
+          data: {
+            action: 'save',
+            scope: 'topic',
+            meta: { rev: 'rev-remote-2', updated_at: 20, item_count: 2, unsent_count: 2 },
+          },
+        };
+      }
+      return { phase: 'done', message: 'ok' };
+    },
+  });
+  const recovered = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(recovered.loaded, true);
+  assert.equal(recovered.localConflict, null, '恢复暂存摘录合入远端权威正文时绝不误弹本地冲突');
+  assert.equal(recovered.markdown, '> 远端原有第一条\n\n> 离线期间点的摘录');
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), true);
+  assert.equal(savedMds[0], '> 远端原有第一条\n\n> 离线期间点的摘录');
+
+  // 2. 重要 12：在途 save 尚未回执但远端已落盘期间触发 fetchNote，用户本地又继续改了新字 → 认出是自己刚发的保存，推进 serverRev 不弹假冲突
+  resetNoteStoreForTest();
+  const mem12 = makeMemStorage();
+  let releaseSave;
+  let remoteDoc = '初始';
+  let remoteRev = 'rev-0';
+  configureNoteRuntimeForTest({
+    storage: mem12.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      const p = req.payload;
+      if (p.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'fetch',
+            scope: 'topic',
+            markdown: remoteDoc,
+            meta: { rev: remoteRev, updated_at: 10, item_count: 1, unsent_count: 1 },
+          },
+        };
+      }
+      if (p.action === 'save') {
+        // 服务端已写入新版本，但回执尚在网络途中
+        remoteDoc = p.markdown;
+        remoteRev = 'rev-1';
+        await new Promise((r) => { releaseSave = r; });
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'save',
+            scope: 'topic',
+            meta: { rev: remoteRev, updated_at: 20, item_count: 1, unsent_count: 1 },
+          },
+        };
+      }
+      return { phase: 'done', message: 'ok' };
+    },
+  });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, '初始\n\n第一次编辑', null);
+  const savePromise = flushNoteSave('topic', TOPIC_KEY, null);
+  await waitMs(10);
+  // 保存仍在途时用户继续敲字，同时触发了 fetchNote（读到远端已是“第一次编辑” rev-1）
+  updateNoteMarkdown('topic', TOPIC_KEY, '初始\n\n第一次编辑\n\n继续敲字', null);
+  const midFetch = await fetchNote('topic', TOPIC_KEY, null, { force: true });
+  assert.equal(midFetch.localConflict, null, 'fetchNote 必须认出远端正是本机在途保存的内容，绝不弹假冲突');
+  assert.equal(midFetch.serverRev, 'rev-1', '认出自己刚落盘的在途保存后应推进 serverRev 基线');
+  assert.equal(midFetch.markdown, '初始\n\n第一次编辑\n\n继续敲字', '本地继续敲的新字必须完整保留');
+  releaseSave?.();
+  await savePromise;
+
+  // 3. 重要 13（前端）：meta.encoding_error 时不进入 saving 锁死，摘录/编辑均被安全拦截，按钮禁用条件解绑 syncStatus === 'saving'
+  resetNoteStoreForTest();
+  const mem13 = makeMemStorage();
+  const encDraftKey = noteDraftKeyOf('topic', TOPIC_KEY);
+  await mem13.storage.set(encDraftKey, { markdown: '旧草稿', baseRev: 'badenc-rev', updatedAt: Date.now(), dirty: true });
+  configureNoteRuntimeForTest({
+    storage: mem13.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      if (req.payload.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'fetch',
+            scope: 'topic',
+            markdown: '',
+            meta: { rev: 'badenc-rev', updated_at: 10, item_count: 0, unsent_count: 0, encoding_error: true },
+          },
+        };
+      }
+      return { phase: 'done', message: 'ok' };
+    },
+  });
+  const encWithDraft = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(encWithDraft.meta?.encoding_error, true);
+  assert.notEqual(encWithDraft.syncStatus, 'saving', '编码异常即使带着旧草稿也不得自动进入 saving 态');
+  const blockedAppend = appendExcerptToNote('topic', TOPIC_KEY, '> 编码异常期间摘录', null);
+  assert.equal(blockedAppend.markdown, '旧草稿', '编码异常状态下摘录不得追加正文');
+  assert.notEqual(blockedAppend.syncStatus, 'saving');
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), false);
+  assert.notEqual(selectNoteEntry(useNoteStore.getState(), 'topic', TOPIC_KEY).syncStatus, 'saving');
+
+  const noteBodySrc = readCv('NoteBody.tsx');
+  assert.doesNotMatch(noteBodySrc, /disabled=\{entry\.loading \|\| entry\.syncStatus === 'saving'\}/u, '编码修复与重载按钮不得再受 syncStatus === saving 锁死');
+  const notesCss = readCv('notes.css');
+  assert.match(notesCss, /\.cv:not\(\.m\)\.has-plat-badge\s+\.nr-rail\s+\.nr-foot\s*\{[^}]*padding-bottom:\s*52px/u, '桌面托管态笔记底栏须避让右下角妙搭水印');
+  const topicPageSrc = readCv('TopicPage.tsx');
+  assert.match(topicPageSrc, /摘录已暂存本机/u, 'TopicPage 拉取失败时须据实提示暂存本机而非误报已记入');
+
+  // 4. 重要 14：源码模式切回富文本必须同步最新内容进 TipTap，且点进点出不无端触发序列化
+  assert.equal(
+    shouldSyncRichEditor({
+      value: '源码模式下改过的新正文',
+      externalRev: 1,
+      editorSyncedMd: '切进源码前的旧正文',
+      lastExtRev: 1,
+      returningFromSource: true,
+    }),
+    true,
+    '源码模式编辑后切回富文本（即使 externalRev 没变）必须强制重灌 TipTap',
+  );
+  assert.equal(
+    shouldSyncRichEditor({
+      value: '相同内容',
+      externalRev: 2,
+      editorSyncedMd: '相同内容',
+      lastExtRev: 2,
+      returningFromSource: false,
+    }),
+    false,
+  );
+  const editorSrc = readCv('NoteEditor.tsx');
+  assert.match(editorSrc, /const editorSyncedMd = useRef<string>\(value\)/u, 'NoteEditor 须用独立 editorSyncedMd 区分源码草稿与富文本实例内容');
+  assert.match(editorSrc, /if \(timer\.current \|\| dirtyEdRef\.current\)\s*\{\s*serializeNow\(edRef\.current\);/u, '富文本失焦仅在有未序列化改动时才序列化，点进点出不改写笔记');
+  resetNoteStoreForTest();
 });

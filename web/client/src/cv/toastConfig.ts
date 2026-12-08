@@ -6,6 +6,11 @@ export const MOBILE_TOAST_TOP_OFFSET = 'calc(var(--sa-t) + 56px)';
 
 export const STALE_TOAST_ID = 'covey-web-stale';
 
+/** 答题失败提示条改放顶部居中，避免压住底部问题卡的提交回答按钮 */
+export const ANSWER_FAILURE_TOAST_OPTIONS = {
+  position: 'top-center' as const,
+} as const;
+
 /** 计算桌面/手机默认通知条位置与偏移 */
 export function resolveToasterOffsets(desktop: boolean): {
   position: NonNullable<ToasterProps['position']>;
@@ -14,7 +19,7 @@ export function resolveToasterOffsets(desktop: boolean): {
 } {
   return {
     position: desktop ? 'bottom-center' : 'top-center',
-    offset: desktop ? { bottom: 136 } : { top: MOBILE_TOAST_TOP_OFFSET },
+    offset: desktop ? { top: 64, bottom: 136 } : { top: MOBILE_TOAST_TOP_OFFSET },
     mobileOffset: { top: MOBILE_TOAST_TOP_OFFSET, left: 12, right: 12 },
   };
 }

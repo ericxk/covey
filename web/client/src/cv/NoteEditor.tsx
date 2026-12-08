@@ -15,12 +15,14 @@ import { toast } from 'sonner';
 import { applyTextPaste, htmlLinksToMarkdown } from './composerText';
 import { looksLikeMarkdown, tidyMarkdown } from './markdownCjk';
 import { applyMarkdownPaste, revertMarkdownPasteToPlain } from './richPaste';
-import { CjkMarkdown, CjkMarkdownInput, MarkdownTable, RichStarterKit } from './RichText';
-import { NoteAnchor, NoteArchive } from './noteExtensions';
-import { tidyNoteMarkdown, type NoteAnchorInfo } from './noteModel';
+import { CjkMarkdown, CjkMarkdownInput, MarkdownTable } from './RichText';
+import { NoteAnchor, NoteArchive, NoteRichStarterKit, NoteSentMark } from './noteExtensions';
+import { shouldSyncRichEditor, tidyNoteMarkdown, type NoteAnchorInfo } from './noteModel';
 import './editor-base.css';
 
 const SERIALIZE_MS = 180;
+
+export { shouldSyncRichEditor };
 
 export interface NoteEditorProps {
   value: string;
@@ -44,7 +46,11 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   onJumpAnchor,
 }) => {
   const lastMd = useRef<string>(value);
+  /** 仅追踪最近一次真正同步到或读出于 TipTap 实例的 Markdown，源码模式打字不改它，确保切回富文本必然重灌 */
+  const editorSyncedMd = useRef<string>(value);
   const lastExtRev = useRef<number>(externalRev);
+  const prevSourceMode = useRef<boolean>(sourceMode);
+  const dirtyEdRef = useRef<boolean>(false);
   const edRef = useRef<Editor | null>(null);
   const plainPasteUntil = useRef<number>(0);
   const timer = useRef<number>(0);
@@ -62,8 +68,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const serializeNow = (ed: Editor | null): string => {
     cancelTimer();
+    dirtyEdRef.current = false;
     if (!ed || ed.isDestroyed) return lastMd.current;
     const raw: string = ed.isEmpty ? '' : tidyNoteMarkdown(tidyMarkdown(ed.getMarkdown()));
+    editorSyncedMd.current = raw;
     if (raw !== lastMd.current) {
       lastMd.current = raw;
       cb.current.onChange(raw);
@@ -73,7 +81,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
 
   const editor: Editor | null = useEditor({
     extensions: [
-      RichStarterKit.configure({
+      NoteRichStarterKit.configure({
         link: { openOnClick: true, autolink: true, linkOnPaste: false },
         underline: false,
       }),
@@ -82,6 +90,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       CjkMarkdownInput,
       MarkdownTable,
       NoteAnchor,
+      NoteSentMark,
       NoteArchive,
       CjkMarkdown.configure({ indentation: { style: 'space', size: 2 } }),
       Placeholder.configure({ placeholder: () => hint.current }),
@@ -103,7 +112,10 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
       },
       handleDOMEvents: {
         blur: () => {
-          serializeNow(edRef.current);
+          // 仅在富文本确实发生过未落盘编辑时才序列化，单纯点进点出绝不改写原笔记
+          if (timer.current || dirtyEdRef.current) {
+            serializeNow(edRef.current);
+          }
           cb.current.onBlurFlush?.();
           return false;
         },
@@ -182,6 +194,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     },
     onUpdate: ({ editor: ed }: { editor: Editor }) => {
       if (cb.current.readOnly) return;
+      dirtyEdRef.current = true;
       if (!timer.current) {
         timer.current = window.setTimeout(() => serializeNow(edRef.current), SERIALIZE_MS);
       }
@@ -197,24 +210,33 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
   }, [editor, readOnly]);
 
   useEffect(() => () => {
-    if (timer.current) serializeNow(edRef.current);
+    if (timer.current || dirtyEdRef.current) serializeNow(edRef.current);
   }, []);
 
-  // 切换为源码模式前先把编辑器里还没到防抖节拍的修改序列化出来
-  useEffect(() => {
-    if (sourceMode && timer.current) {
-      serializeNow(edRef.current);
-    }
-  }, [sourceMode]);
-
-  // 外部变化（加载完成、切话题/专项、摘录追加、归档分割线、切回富文本）同步进编辑器
+  // 切换为源码模式前先把编辑器里还没到防抖节拍的修改序列化出来；切回富文本时在下方 useLayoutEffect 重灌 TipTap
   useLayoutEffect(() => {
-    if (!editor || editor.isDestroyed || sourceMode) return;
-    const revChanged: boolean = externalRev !== lastExtRev.current;
-    if (!revChanged && value === lastMd.current) return;
+    const wasSource: boolean = prevSourceMode.current;
+    prevSourceMode.current = sourceMode;
+    if (sourceMode) {
+      if (!wasSource && (timer.current || dirtyEdRef.current)) {
+        serializeNow(edRef.current);
+      }
+      return;
+    }
+    if (!editor || editor.isDestroyed) return;
+    const needSync: boolean = shouldSyncRichEditor({
+      value,
+      externalRev,
+      editorSyncedMd: editorSyncedMd.current,
+      lastExtRev: lastExtRev.current,
+      returningFromSource: wasSource,
+    });
+    if (!needSync) return;
     cancelTimer();
+    dirtyEdRef.current = false;
     lastExtRev.current = externalRev;
     lastMd.current = value;
+    editorSyncedMd.current = value;
     if (value) {
       editor.commands.setContent(value, { contentType: 'markdown', emitUpdate: false });
     } else {

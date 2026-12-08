@@ -114,7 +114,7 @@ export function scanInlineCodeSpan(str: string, start: number): { end: number; c
   return { end: j, closed: false };
 }
 
-const BLOCK_PREFIX_RE = /^(?:[ \t]*(?:>(?:[ \t]+|$)|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))*/u;
+const BLOCK_PREFIX_RE = /^(?:[ \t]*(?:>(?:[ \t]+|$)|(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?))*[ \t]*/u;
 const HTML_ENTITY_AFTER_AMP_RE = /^(?:[A-Za-z][A-Za-z0-9]{1,31}|#\d{1,7}|#x[0-9a-fA-F]{1,6});/u;
 const HTML_OPEN_AFTER_LT_RE = /^[A-Za-z/!?]/u;
 const HTML_TAG_OR_AUTOLINK_RE =

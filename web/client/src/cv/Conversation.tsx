@@ -144,7 +144,7 @@ export const Conversation: React.FC<{
     role?: RoomRoleFilter;
     memberKey?: string | null;
     unreadOnly?: boolean;
-    onMarkAllReadRef?: React.MutableRefObject<(() => void) | null>;
+    onMarkAllReadRef?: React.MutableRefObject<((cb?: Pick<U.RoomReadSyncDeps, 'onSuccess' | 'onError'>) => void) | null>;
     onUnreadCount?: (n: number) => void;
   };
   /** 第 0 帧先只画问题卡和输入框：对话和总览先不画，打开时的滚动定位也等它放开再做 */
@@ -376,7 +376,10 @@ export const Conversation: React.FC<{
     () => ({ butlerKey, projects: snap?.projects, topics: snap?.topics }),
     [butlerKey, snap?.projects, snap?.topics],
   );
-  const markAllReadFloorAt: number | undefined = isActivityRoom ? U.maxSnapRoomAt(snap) : undefined;
+  const markAllReadFloorAt: number | undefined = useMemo(
+    () => (isActivityRoom ? U.maxSnapRoomAt(snap, unfilteredRoomLatest?.at ?? 0) : undefined),
+    [isActivityRoom, snap, unfilteredRoomLatest?.at],
+  );
   const suspendAutoRead: boolean = Boolean(isActivityRoom && (room?.unreadOnly || room?.memberKey));
   const { box, restored, askSeen, liveCardSeen, hall, anchor, paneActive, fs, syncLatest, unread, lineKey, stage, onScroll: scrolled, onWheel, onTouchStart, onTouchMove, onKeyDown, onPointerDown, toUnread, toLatest, markAllRead } = useFeedScroll({
     topicKey, mode, desktop, hold, loaded, dataReady, hasExplicitTarget, turns, question, running, queuedCount: showQueuedBubbles ? queuedJobs.length : 0, room, butler, roomTurns, rq, errorNoData: isError && !data, onUserScroll, roomReadKey, serverReadMark, homeReads: snap?.room_reads ?? null, homeReadCtx, suspendAutoRead, latestMarkOverride: isActivityRoom ? unfilteredRoomLatest : undefined, markAllReadFloorAt,

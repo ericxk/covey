@@ -15,7 +15,7 @@ import {
   type TurnsWire,
 } from '@client/src/api/workbench';
 import { bootRoom, rememberRoom } from '@client/src/data/snapCache';
-import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, roomNeedsFullRefetch } from '@client/src/data/feedPage';
+import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeRoomPollResult, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, resolveRoomPollStrategy, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
 import { usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
 import { panePollInterval, trackFocusedQueryKey, UNFOCUSED_POLL_MS } from '@client/src/data/snapshotMerge';
@@ -233,6 +233,8 @@ const fetchedRooms = new Set<string>();
 export const isRoomFetched = (projectOrSpec: string | null | RoomQuerySpec = null, opts?: RoomTurnsOptions): boolean =>
   fetchedRooms.has(roomIdOf(resolveRoomSpec(projectOrSpec, opts)));
 
+export { mergeRoomPollResult, resolveRoomPollStrategy };
+
 /** 三路分房轮次（v83）：butler 纯管家 / lead 专项负责人 / activity 全部动态，按 cursor 增量取并按 key 合并 */
 export function useRoomTurns(
   enabled = true,
@@ -263,8 +265,8 @@ export function useRoomTurns(
     queryFn: async (): Promise<RoomWire> => {
       const prev: RoomWire | undefined = qc.getQueryData<RoomWire>(key);
       const seeded: boolean = !!prev && !fetchedRooms.has(roomId);
-      // 全部动态只看未读模式下，原房已读条目不会下发删除墓碑，统一拉首屏避免已读项滞留
-      const after: string | null = seeded || (scope === 'activity' && unreadOnly) ? null : cursorOf(prev);
+      // 全部动态只看未读同样走游标增量合并，保留已往上翻出的历史页；原房已读条目由前端 filterActivityRows 实时剔除
+      const { after } = resolveRoomPollStrategy(prev, seeded, cursorOf(prev));
       const baseOpts = { scope, project: roomProject, role, unreadOnly };
       const res: RoomWire = await fetchRoom(after, after ? { intent: 'poll', ...baseOpts } : { limit: roomLimit, intent: 'user', ...baseOpts });
       fetchedRooms.add(roomId);
@@ -278,9 +280,7 @@ export function useRoomTurns(
         if (cacheSlot) rememberRoom(cacheSlot, mergedFull);
         return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
-      const merged: RoomWire = seeded || (scope === 'activity' && unreadOnly)
-        ? mergeRoomInc(undefined, res, { full: true, scopeKey })
-        : mergeRoomInc(cur, res, { full: !after, scopeKey });
+      const merged: RoomWire = mergeRoomPollResult(cur, res, { seeded, after, scopeKey });
       pendingOps.reconcileRoom(merged, roomViewKeys(merged, roomProject, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey, scope));
       if (cacheSlot) rememberRoom(cacheSlot, merged);
       return withCursor(merged, res.cursor ?? after);

@@ -26,6 +26,7 @@ import {
   matchMentionCandidates,
   mentionInfo,
   plan as planSay,
+  resolvePureButlerPlan,
   sayPayload,
   strayed,
   syncPicks,
@@ -109,7 +110,11 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   const planInput: PlanInput = buildPlanInput(picks, chosen, quote, effectiveActivityTarget);
   const planRef = useRef<PlanInput>(planInput);
   planRef.current = planInput;
-  const sayPlan: Plan = planSay(planInput);
+  const rawPlan: Plan = planSay(planInput);
+  const pureButlerResolved = isPureButler
+    ? resolvePureButlerPlan(rawPlan, planInput)
+    : { plan: rawPlan, relayViaButler: false };
+  const sayPlan: Plan = pureButlerResolved.plan;
   const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
   const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger, 40) : null;
   useEffect(() => {
@@ -220,7 +225,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     const value: string = plainMentions(raw);
     // 名单读最新的（planRef）：输入框发之前刚把编辑器里的字交出来（RichText flush → onText），这一帧的 picks 可能还是旧的
     const cur: PlanInput = planRef.current;
-    const curPlan: Plan = cur === planInput ? sayPlan : planSay(cur);
+    const rawCurPlan: Plan = cur === planInput ? rawPlan : planSay(cur);
+    const resolvedCur = isPureButler
+      ? resolvePureButlerPlan(rawCurPlan, cur)
+      : { plan: rawCurPlan, relayViaButler: false };
+    const curPlan: Plan = resolvedCur.plan;
+    const relayViaButler: boolean = resolvedCur.relayViaButler;
     if (curPlan.blocked) {
       toast.error(curPlan.blocked);
       return false;
@@ -238,12 +248,16 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       say(value, maxSeq, files, effectiveDelivery, directTargetJob, reuseImages);
       return true;
     }
-    const payload: Record<string, unknown> = sayPayload(value, files, cur, curPlan, effectiveDelivery, directTargetJob, reuseImages);
+    // 纯管家页 @ 专项负责人/专项子话题走管家转达：正文保留 @对象 文字，但不带 to/integrator，确保后端落盘到纯管家会话并由管家转交
+    const payloadInput: PlanInput = relayViaButler ? { ...cur, picks: [], integrator: null } : cur;
+    const payload: Record<string, unknown> = sayPayload(value, files, payloadInput, curPlan, effectiveDelivery, directTargetJob, reuseImages);
     const body: string = typeof payload.text === 'string' ? payload.text : '';
     const target: string | null = curPlan.topicKey || (isActivity ? effectiveActivityTarget : null);
     if (!target || (!body && !files.length && !reuseImages.length)) return false;
     // v83：全部动态发话显式带上 target_room 与 from_activity，纯管家与负责人对话带上对应 target_room，确保服务端精确归属分房
-    const resolvedTargetRoom: string | undefined = targetRoomForTopic(target, butlerKey, snap);
+    const resolvedTargetRoom: string | undefined = relayViaButler
+      ? 'butler'
+      : targetRoomForTopic(target, butlerKey, snap);
     if (resolvedTargetRoom && (isActivity || isPureButler || room?.lead)) {
       payload.target_room = resolvedTargetRoom;
     }
@@ -275,8 +289,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
           room: !!room,
           ...(resolvedTargetRoom ? { targetRoom: resolvedTargetRoom } : {}),
           ...(isActivity ? { fromActivity: true } : {}),
-          ...(cur.picks.length ? { to: [...cur.picks] } : {}),
-          ...(curPlan.integrator ? { integrator: curPlan.integrator } : {}),
+          ...(!relayViaButler && cur.picks.length ? { to: [...cur.picks] } : {}),
+          ...(!relayViaButler && curPlan.integrator ? { integrator: curPlan.integrator } : {}),
           ...(quotePayload ? { quote: quotePayload } : {}),
           ...(raw !== body ? { rawText: raw } : {}),
           ...(effectiveDelivery === 'queue' ? { delivery: 'queue' } : {}),

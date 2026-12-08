@@ -441,3 +441,19 @@ export function turnAt(t: TurnView): number {
   if (t.role === 'owner') return t.started_at ?? t.ended_at ?? 0;
   return t.ended_at || t.started_at || 0;
 }
+
+/** 计算一次房间轮询应采用的游标与合并方式：冷启缓存首拉整页替换，其余（含全部动态只看未读）均走游标增量合并，保留已翻出的历史页 */
+export function resolveRoomPollStrategy(prev: RoomWire | undefined, seeded: boolean, prevCursor: string | null): { after: string | null; replaceAll: boolean } {
+  if (seeded) return { after: null, replaceAll: true };
+  return { after: prev ? prevCursor : null, replaceAll: false };
+}
+
+/** 合并一次房间轮询结果：冷启首拉整页替换，增量轮询保留已有历史页（含只看未读模式下已往上翻出的更早页） */
+export function mergeRoomPollResult(
+  prev: RoomWire | undefined,
+  res: RoomWire,
+  opts: { seeded: boolean; after: string | null; scopeKey: string | null },
+): RoomWire {
+  if (opts.seeded) return mergeRoomInc(undefined, res, { full: true, scopeKey: opts.scopeKey });
+  return mergeRoomInc(prev, res, { full: !opts.after, scopeKey: opts.scopeKey });
+}

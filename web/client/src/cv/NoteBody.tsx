@@ -106,6 +106,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const [targetMenuOpen, setTargetMenuOpen] = useState<boolean>(false);
   const [targetMenuPos, setTargetMenuPos] = useState<{ bottom: number; left: number } | null>(null);
   const [sending, setSending] = useState<boolean>(false);
+  const [encodingBusy, setEncodingBusy] = useState<boolean>(false);
   const targetBtnRef = useRef<HTMLButtonElement>(null);
   const targetMenuRef = useRef<HTMLDivElement>(null);
 
@@ -272,20 +273,32 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   };
 
   const handleEncodingReload = async (): Promise<void> => {
-    const next = await fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
-    if (next.meta?.encoding_error) {
-      toast.message('磁盘上的笔记文件仍不是 UTF-8 编码，请转存为 UTF-8 后再试');
-    } else if (next.syncStatus !== 'error') {
-      toast.success('已按 UTF-8 重新载入笔记');
+    if (encodingBusy) return;
+    setEncodingBusy(true);
+    try {
+      const next = await fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
+      if (next.meta?.encoding_error) {
+        toast.message('磁盘上的笔记文件仍不是 UTF-8 编码，请转存为 UTF-8 后再试');
+      } else if (next.syncStatus !== 'error') {
+        toast.success('已按 UTF-8 重新载入笔记');
+      }
+    } finally {
+      setEncodingBusy(false);
     }
   };
 
   const handleEncodingRepair = async (): Promise<void> => {
-    const ok: boolean = await flushNoteSave(scope, activeKey, qc, { force: true });
-    if (ok) {
-      toast.success('已备份原文件并修复为 UTF-8 编码');
-    } else {
-      toast.error(selectNoteEntry(useNoteStore.getState(), scope, activeKey).syncError || '修复笔记编码失败，请稍后重试');
+    if (encodingBusy) return;
+    setEncodingBusy(true);
+    try {
+      const ok: boolean = await flushNoteSave(scope, activeKey, qc, { force: true });
+      if (ok) {
+        toast.success('已备份原文件并修复为 UTF-8 编码');
+      } else {
+        toast.error(selectNoteEntry(useNoteStore.getState(), scope, activeKey).syncError || '修复笔记编码失败，请稍后重试');
+      }
+    } finally {
+      setEncodingBusy(false);
     }
   };
 
@@ -444,7 +457,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
               type="button"
               className="btn sm pri"
               data-testid="note-encoding-reload"
-              disabled={entry.loading || entry.syncStatus === 'saving'}
+              disabled={entry.loading || encodingBusy}
               onClick={() => void handleEncodingReload()}
             >
               重新加载
@@ -454,7 +467,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                 type="button"
                 className="btn sm"
                 data-testid="note-encoding-repair"
-                disabled={entry.loading || entry.syncStatus === 'saving'}
+                disabled={entry.loading || encodingBusy}
                 onClick={() => void handleEncodingRepair()}
               >
                 {entry.markdown.trim() ? '备份原文件并覆盖为当前内容' : '备份原文件并重置'}

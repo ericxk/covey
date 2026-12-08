@@ -9,7 +9,7 @@ import { buildMobileLobby, computeMobileBoardCounts, shortModelLabel } from '../
 import { TOPIC_COLORS } from '../client/src/cv/look.gen.ts';
 import { asks } from '../client/src/cv/projectData.ts';
 import { hidePhoneTabs, motionOf } from '../client/src/cv/pageMotion.ts';
-import { buildStaleToastOptions, MOBILE_TOAST_TOP_OFFSET, resolveToasterOffsets } from '../client/src/cv/toastConfig.ts';
+import { ANSWER_FAILURE_TOAST_OPTIONS, buildStaleToastOptions, MOBILE_TOAST_TOP_OFFSET, resolveToasterOffsets } from '../client/src/cv/toastConfig.ts';
 import { resolvePhoneBootRoute } from '../client/src/cv/workTabs.ts';
 import postcss from 'postcss';
 
@@ -237,6 +237,10 @@ test('手机通知条避让顶栏与新版提示可关闭配置', () => {
   const desktopOffsets = resolveToasterOffsets(true);
   assert.equal(desktopOffsets.position, 'bottom-center');
   assert.equal(desktopOffsets.offset.bottom, 136);
+  assert.equal(desktopOffsets.offset.top, 64, '桌面顶部通知条需留出页头高度，供答题失败条顶部居中展示');
+  assert.equal(ANSWER_FAILURE_TOAST_OPTIONS.position, 'top-center', '答题失败提示条改放顶部居中，避免压住底部问题卡提交按钮');
+  const sendOpSrc = readCv('sendOp.ts');
+  assert.match(sendOpSrc, /ANSWER_FAILURE_TOAST_OPTIONS/u, 'sendOp 答题失败提示必须使用顶部居中配置');
 
   let reloaded = 0;
   let dismissed = 0;
@@ -366,4 +370,16 @@ test('手机话题 12 色无框柔底彩字、双端用户气泡与底部输入�
   const bsCss = readCv('m/board-settings.css').replace(/\/\*[\s\S]*?\*\//gu, '');
   assert.match(bsCss, /\.cv\.m\s+\.nb-mrs\s*\{[^}]*flex:\s*1\s+1\s+0%/u, '手机看板「在做」左侧步骤说明应让出空间优先省略');
   assert.match(bsCss, /\.cv\.m\s+\.nb-mrp\s*\{[^}]*flex:\s*0\s+0\s+auto/u, '手机看板「在做」右侧步数与耗时必须 flex: 0 0 auto 防止截断');
+
+  // 6. 手机 /new 居中输入框不吃右下角妙搭水印 108px 右边距
+  assert.match(
+    mConv,
+    /\.cv\.m\.has-plat-badge\s+\.lx-newbox\s+\.mcomp\s+\.mcomp-row2\s*\{[^}]*padding-right:\s*0/u,
+    '手机 /new 中部输入框不与底部水印重叠，须清零 108px 右边距',
+  );
+  assert.match(
+    mConv,
+    /\.cv\.m\.kb-open\s+\.lx-newbox\s+\.mdock\s*\{[^}]*padding:\s*0/u,
+    '手机 /new 键盘态下中部输入底座不套用贴底栏额外 padding',
+  );
 });

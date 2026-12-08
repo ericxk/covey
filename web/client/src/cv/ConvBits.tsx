@@ -4,7 +4,8 @@ import type { OutboxView, QueuedJobView, SnapshotTopic, TurnAnswer, TurnView } f
 import { useSnapshotLive } from '@client/src/hooks/use-workbench';
 import { useTrackedOp } from './sendOp';
 import { bindLocalImagesToTurn, keepLocalImages, localImagesOf, removePending, useDraft, usePending, type LocalImage, type Pending, type PendingFile } from '@client/src/lib/conv-store';
-import { ageMs, fmtWindow, shortWhen } from './format';
+import { fmtWindow, shortWhen } from './format';
+import { shouldDropPendingBubble } from '@client/src/data/pendingOps';
 import { Md } from './Md';
 import { AnswerTable } from './chatTurn';
 import { QuestionPanel, type QuestionForm } from './Question';
@@ -173,7 +174,7 @@ export const PendingList: React.FC<{
       if (back) keepLocalImages(back.key, bindLocalImagesToTurn(localImagesOf(p.files), back.images));
       const inQueue: boolean = !!queuedJobs?.some((j: QueuedJobView) => j.message_id === pendingMessageId(p.id));
       const row: OutboxView | undefined = outbox.find((o: OutboxView) => o.op_id === p.id);
-      if (echoed || inQueue || (row?.state === 'done' && (ageMs(p.at) ?? 0) > 20000)) gone.push(p.id);
+      if (echoed || inQueue || shouldDropPendingBubble(p, row?.state)) gone.push(p.id);
     }
     if (gone.length) removePending(topicKey, gone);
   }, [pending, turns, outbox, loaded, topicKey, room, queuedJobs]);

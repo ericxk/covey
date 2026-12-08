@@ -54,6 +54,9 @@ export const RouteChip: React.FC<{
   if (plan.chip === 'bad') {
     return <span className="rc bad" role="alert" data-testid="room-blocked"><AlertTriangle />{plan.blocked}</span>;
   }
+  if (plan.chip === 'relay') {
+    return <span className="rc" title={plan.title} data-testid="butler-relay-chip">{plan.line || '由管家转达'}</span>;
+  }
   if (plan.chip !== 'collab' && plan.chip !== 'router') return null;
   const router: boolean = plan.chip === 'router';
   const owner: MentionInfo | null = router ? null : info(plan.owner);

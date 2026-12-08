@@ -172,8 +172,8 @@ export interface Plan {
   integrator: string | null;
   /** 发送钮的 title：完整的去向，“由 T586 汇总，请 T505、T601 协助”；单人、没点人时空 */
   title: string;
-  /** 底栏那颗小胶囊：collab 多人协作“由 T586 汇总”、router“由管家归口”、bad 协助方太多、reply 回复这次协作（写在引用条上，底栏不画）；没有就空 */
-  chip: '' | 'collab' | 'router' | 'bad' | 'reply';
+  /** 底栏那颗小胶囊：collab 多人协作“由 T586 汇总”、router“由管家归口”、relay 纯管家页“由管家转达”、bad 协助方太多、reply 回复这次协作（写在引用条上，底栏不画）；没有就空 */
+  chip: '' | 'collab' | 'router' | 'relay' | 'bad' | 'reply';
 }
 
 /** 输入框挂在哪：有 room 是大厅那一路（room.lead 是负责人对话：专项页的对话页签、席位台选中的负责人），没有是话题页 */
@@ -286,6 +286,57 @@ export function plan(input: PlanInput): Plan {
         : '';
   const chip: Plan['chip'] = r.to === COLLAB ? (r.collab ? 'reply' : 'collab') : r.to === ROUTER ? 'router' : '';
   return { route: r, topicKey, owner: r.owner, helpers: r.helpers, collab: r.collab, line, change, choices, blocked: '', integrator, title, chip };
+}
+
+/** 判断一个目标话题是否会在纯管家房间（scope=butler）长期回显：管家自身或直管独立话题返回 true，专项负责人/专项子话题/群聊返回 false */
+export function isPureButlerVisibleTarget(
+  topicKey: string | null | undefined,
+  butlerKey: string | null,
+  snap: SnapshotResponse | undefined,
+): boolean {
+  if (!topicKey) return false;
+  if (butlerKey && topicKey === butlerKey) return true;
+  const topic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === topicKey);
+  if (!topic) return false;
+  if (topic.kind === 'butler') return true;
+  return topic.kind === 'topic' && !topic.project_key && !topic.chat;
+}
+
+/**
+ * 纯管家页（scope=butler）路由收口：
+ * - 对管家自身与直管独立话题（如引用直管话题结论）保留原路由；
+ * - 对专项负责人或专项子话题改由管家接住并转达（落盘在纯管家历史中，跨端/刷新永久可见，不污染纯管家边界也不在 20 秒后消失）。
+ */
+export function resolvePureButlerPlan(
+  p: Plan,
+  input: Pick<PlanInput, 'picks' | 'quote' | 'snap' | 'butler'>,
+): { plan: Plan; relayViaButler: boolean } {
+  if (!input.butler || p.blocked || !p.topicKey) return { plan: p, relayViaButler: false };
+  if (p.topicKey === input.butler) return { plan: p, relayViaButler: false };
+  if (p.route?.to === DIRECT && isPureButlerVisibleTarget(p.topicKey, input.butler, input.snap)) {
+    return { plan: p, relayViaButler: false };
+  }
+  const names: string[] = (input.picks.length ? input.picks : [p.topicKey])
+    .map((k: string) => nameOf(k, input.snap, input.butler))
+    .filter(Boolean);
+  const targetWords: string = names.length ? names.join('、') : nameOf(p.topicKey, input.snap, input.butler);
+  const line = `由管家转达给 ${targetWords}`;
+  return {
+    relayViaButler: true,
+    plan: {
+      ...p,
+      topicKey: input.butler,
+      owner: '',
+      helpers: [],
+      collab: '',
+      line,
+      change: false,
+      choices: [],
+      integrator: null,
+      title: line,
+      chip: 'relay',
+    },
+  };
 }
 
 /**

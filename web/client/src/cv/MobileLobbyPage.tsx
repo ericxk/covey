@@ -621,12 +621,18 @@ const MobileLobbyPage: React.FC = () => {
             className="tm-item"
             data-testid="lobby-activity-mark-read"
             onClick={() => {
-              const mark: U.ReadMark = { key: '', at: U.maxSnapRoomAt(snap) };
+              const floorAt: number = U.maxSnapRoomAt(snap);
+              setActivitySheetOpen(false);
+              if (floorAt <= 0) return;
+              const mark: U.ReadMark = { key: '', at: floorAt };
               U.saveRoomMark('activity', mark);
               U.applyOptimisticRoomRead(qc, 'activity', mark, 0);
-              U.scheduleRoomReadSync('activity', mark, { immediate: true, send: putRoomRead });
-              setActivitySheetOpen(false);
-              toast.success('已将全部动态标为已读');
+              U.scheduleRoomReadSync('activity', mark, {
+                immediate: true,
+                send: putRoomRead,
+                onSuccess: () => toast.success('已将全部动态标为已读'),
+                onError: () => toast.error('同步已读状态失败，稍后将自动重试'),
+              });
             }}
           >
             <CheckCheck aria-hidden="true" />

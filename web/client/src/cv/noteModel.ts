@@ -6,6 +6,7 @@
  * - 桌面宽屏并排 / 分屏窄窗滑层（<780px）布局计算、飞书文档链接校验与富媒体块中文名映射。
  */
 import type { LaunchData, NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { tidyMarkdown } from './markdownCjk';
 
 export const NOTES_FROM = 82;
 export const NOTE_WIDTH_MIN = 320;
@@ -54,6 +55,7 @@ export interface NoteRailLayout {
 
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/u;
 const ANCHOR_LINE_RE = /^\s*<!--\s*anchor\b(.*?)-->\s*$/u;
+const SENT_MARKER_RE = /^\s*<!--\s*covey-sent\b(.*?)-->\s*$/u;
 const ARCHIVE_COMMENT_RE = /^\s*<!--\s*(?:archive|sent)\b.*?-->\s*$/u;
 const ARCHIVE_MARKER_RE = /^\s*---\s*上次汇总已发给[^\r\n]*(?:---)?\s*$/u;
 const LIST_ITEM_RE = /^(?:[-*+]|\d+[.)])\s+\S/u;
@@ -164,19 +166,55 @@ export function parseAnchorComment(line: string): NoteAnchorInfo | null {
   return { seq, ...(topicKey ? { topicKey } : {}), label, snippet };
 }
 
-/** 转义单行原始摘录中的 HTML 标签与 Markdown 语法记号，避免富文本编辑器吃掉标签或误解析为标题/列表/斜体 */
+/** 部分勾选汇总后对不连续已发条目打上的原位标记（不改变条目顺序、不改锚点指纹，飞书增量同步不误判分叉） */
+export interface NoteSentMarkInfo {
+  target: string;
+  time: string;
+}
+
+export function formatSentMarker(targetLabel: string, nowDate: Date = new Date()): string {
+  const hh: string = String(nowDate.getHours()).padStart(2, '0');
+  const mm: string = String(nowDate.getMinutes()).padStart(2, '0');
+  const safeTarget: string = targetLabel.replace(/\s+/gu, ' ').trim() || '当前话题';
+  return `<!-- covey-sent target=${encodeURIComponent(safeTarget)} time=${hh}:${mm} -->`;
+}
+
+export function parseSentMarker(line: string): NoteSentMarkInfo | null {
+  const m = SENT_MARKER_RE.exec(line);
+  if (!m) return null;
+  const attrs: string = m[1];
+  const rawTarget: string = /\btarget=([^\s]+)/u.exec(attrs)?.[1] ?? '';
+  const time: string = /\btime=([^\s]+)/u.exec(attrs)?.[1] ?? '';
+  return {
+    target: rawTarget ? safeDecode(rawTarget) : '已汇总',
+    time,
+  };
+}
+
+/** 转义普通段落行首可能被 Markdown 解析器误判为标题、列表或分隔线的语法记号（供摘录构造与富文本段落序列化共用） */
+export function escapeBlockStartMarker(line: string): string {
+  if (!line) return '';
+  let s: string = line;
+  s = s.replace(/^([ \t]*)(#{1,6})(?=[ \t]|$)/u, '$1\\$2');
+  s = s.replace(/^([ \t]*)(-{3,}|={3,})([ \t]*)$/u, '$1\\$2$3');
+  s = s.replace(/^([ \t]*)([-+])(?=[ \t]|$)/u, '$1\\$2');
+  s = s.replace(/^([ \t]*)(\d{1,9})([.)])(?=[ \t]|$)/u, '$1$2\\$3');
+  return s;
+}
+
+/** 按 TipTap Markdown 序列化与 tidyMarkdown 同款规则转义单行原始摘录，确保生成结果即往返不动点 */
 export function escapeExcerptLine(line: string): string {
   if (!line) return '';
-  let s: string = line
-    .replace(/\\/gu, '\\\\')
+  const encoded: string = line
     .replace(/&/gu, '&amp;')
     .replace(/</gu, '&lt;')
     .replace(/>/gu, '&gt;')
-    .replace(/([*_~`[\]])/gu, '\\$1');
-  s = s.replace(/^(\s*)(#{1,6})(?=\s|$)/u, '$1\\$2');
-  s = s.replace(/^(\s*)([-+])(?=\s)/u, '$1\\$2');
-  s = s.replace(/^(\s*)(\d+)([.)])(?=\s)/u, '$1$2\\$3');
-  return s;
+    .replace(/([\\`*_[\]~])/gu, '\\$1');
+  const blockSafe: string = escapeBlockStartMarker(encoded);
+  const trail: string = /[ \t]+$/u.exec(blockSafe)?.[0] ?? '';
+  const core: string = trail ? blockSafe.slice(0, -trail.length) : blockSafe;
+  const tidied: string = core ? tidyMarkdown(core) : '';
+  return `${tidied}${trail}`;
 }
 
 /** 将摘录中的转义实体与反斜杠还原为人类可读预览（仅用于底栏待发送列表预览） */
@@ -229,7 +267,7 @@ export function buildExcerptMarkdown(opts: {
   return anchorLine ? `${anchorLine}\n${quoted}` : quoted;
 }
 
-/** 清理 TipTap 序列化时在锚点注释与紧随引文/表格之间多出的空行，保证后端与前端条目计数严格一致；
+/** 清理 TipTap 序列化时在已发标记、锚点注释与紧随引文/表格之间多出的空行，保证后端与前端条目计数严格一致；
  *  源码模式打字传 preserveTrailing=true 时只统一换行符，不裁剪文末空格与换行 */
 export function tidyNoteMarkdown(markdown: string, opts?: { preserveTrailing?: boolean }): string {
   if (!markdown) return '';
@@ -240,6 +278,15 @@ export function tidyNoteMarkdown(markdown: string, opts?: { preserveTrailing?: b
   for (let i = 0; i < lines.length; i += 1) {
     const line: string = lines[i];
     out.push(line);
+    if (SENT_MARKER_RE.test(line)) {
+      let j: number = i + 1;
+      while (j < lines.length && !lines[j].trim()) j += 1;
+      const next: string | undefined = lines[j];
+      if (next && !isArchiveDividerLine(next) && !SENT_MARKER_RE.test(next)) {
+        i = j - 1;
+      }
+      continue;
+    }
     if (ANCHOR_LINE_RE.test(line)) {
       let j: number = i + 1;
       while (j < lines.length && !lines[j].trim()) j += 1;
@@ -256,7 +303,7 @@ export function isArchiveDividerLine(line: string): boolean {
   return ARCHIVE_COMMENT_RE.test(line) || ARCHIVE_MARKER_RE.test(line);
 }
 
-/** 与后端 covey/core/notes.py:_scan_note_blocks 完全一致的总条目与未发条目计数 */
+/** 与后端 covey/core/notes.py:_scan_note_blocks 对齐的总条目与未发条目计数，并识别原位已发标记 <!-- covey-sent ... --> */
 export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCount: number } {
   if (!markdown || !markdown.trim()) return { itemCount: 0, unsentCount: 0 };
   let fenceChar = '';
@@ -265,6 +312,7 @@ export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCou
   let unsentCount = 0;
   let inBlock = false;
   let pendingAnchorSent: boolean | null = null;
+  let pendingMarkerSent = false;
 
   const finishBlock = (): void => {
     if (!inBlock) return;
@@ -272,6 +320,7 @@ export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCou
     if (pendingAnchorSent !== true) unsentCount += 1;
     inBlock = false;
     pendingAnchorSent = null;
+    pendingMarkerSent = false;
   };
 
   for (const line of markdown.replace(/\r\n?/gu, '\n').split('\n')) {
@@ -287,12 +336,21 @@ export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCou
     if (fm) {
       fenceChar = fm[1][0];
       fenceLen = fm[1].length;
-      if (!inBlock) inBlock = true;
+      if (!inBlock) {
+        inBlock = true;
+        if (pendingMarkerSent) pendingAnchorSent = true;
+      }
       continue;
     }
     if (isArchiveDividerLine(line)) {
       finishBlock();
+      pendingMarkerSent = false;
       unsentCount = 0;
+      continue;
+    }
+    if (SENT_MARKER_RE.test(line)) {
+      finishBlock();
+      pendingMarkerSent = true;
       continue;
     }
     const am = ANCHOR_LINE_RE.exec(line);
@@ -301,7 +359,8 @@ export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCou
       const attrs: string = am[1];
       if (attrs.includes('sent=true')) pendingAnchorSent = true;
       else if (attrs.includes('sent=false')) pendingAnchorSent = false;
-      else pendingAnchorSent = null;
+      else pendingAnchorSent = pendingMarkerSent ? true : null;
+      pendingMarkerSent = false;
       inBlock = true;
       continue;
     }
@@ -314,10 +373,20 @@ export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCou
     }
     if (LIST_ITEM_RE.test(line)) {
       if (inBlock && pendingAnchorSent === null) finishBlock();
+      if (!inBlock && pendingMarkerSent) {
+        pendingAnchorSent = true;
+        pendingMarkerSent = false;
+      }
       inBlock = true;
       continue;
     }
-    if (!inBlock) inBlock = true;
+    if (!inBlock) {
+      inBlock = true;
+      if (pendingMarkerSent) {
+        pendingAnchorSent = true;
+        pendingMarkerSent = false;
+      }
+    }
   }
   finishBlock();
   return { itemCount, unsentCount };
@@ -326,24 +395,46 @@ export function scanNoteBlocks(markdown: string): { itemCount: number; unsentCou
 function stripAnchorComments(raw: string): string {
   return raw
     .split('\n')
-    .filter((line: string) => !ANCHOR_LINE_RE.test(line))
+    .filter((line: string) => !ANCHOR_LINE_RE.test(line) && !SENT_MARKER_RE.test(line))
     .join('\n')
     .trim();
 }
 
-function previewOfBlock(raw: string, anchor?: NoteAnchorInfo): string {
-  const clean: string = stripAnchorComments(raw);
-  const firstReadable: string = clean
+function stripSentMarkerLines(raw: string): string {
+  return raw
     .split('\n')
-    .map((line: string) => line.replace(/^\s*(?:>+\s*|#{1,6}\s*|[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, '').trim())
-    .find((line: string) => Boolean(line) && !/^\|?[-:\s|]+\|?$/u.test(line)) ?? '';
-  if (firstReadable) return cleanOneLine(unescapeExcerptPreview(firstReadable).replace(/\|/gu, ' '), 52);
-  return anchor?.label ?? '笔记条目';
+    .filter((line: string) => !SENT_MARKER_RE.test(line))
+    .join('\n')
+    .trim();
 }
 
-/** 拆出最后一条归档分隔线之后的全部未发条目（供勾选子集「填入输入框」与「汇总发送」） */
-export function extractUnsentEntries(markdown: string): { prefix: string; entries: UnsentNoteEntry[] } {
-  if (!markdown || !markdown.trim()) return { prefix: '', entries: [] };
+/** 归一化一条笔记块的语义文本，供汇总发送回执期间编辑器二次序列化后的兜底比对 */
+function canonicalBlockKey(raw: string): string {
+  return stripSentMarkerLines(raw)
+    .split('\n')
+    .map((line: string) => {
+      if (ANCHOR_LINE_RE.test(line)) return line.trim();
+      const m = /^(\s*>+\s*)(.*)$/u.exec(line);
+      if (m) {
+        const inner: string = unescapeExcerptPreview(m[2].replace(/[ \t]+$/u, ''));
+        return `> ${inner.trim()}`;
+      }
+      return unescapeExcerptPreview(line.trim());
+    })
+    .filter((line: string) => Boolean(line))
+    .join('\n');
+}
+
+interface TailBlock {
+  rawMarkdown: string;
+  cleanMarkdown: string;
+  anchor?: NoteAnchorInfo;
+  sent: boolean;
+  sentMarker?: string;
+}
+
+function splitTailBlocks(markdown: string): { prefix: string; blocks: TailBlock[] } {
+  if (!markdown || !markdown.trim()) return { prefix: '', blocks: [] };
   const lines: string[] = markdown.replace(/\r\n?/gu, '\n').split('\n');
   let fenceChar = '';
   let fenceLen = 0;
@@ -372,10 +463,12 @@ export function extractUnsentEntries(markdown: string): { prefix: string; entrie
   const prefix: string = lastArchiveIdx >= 0 ? lines.slice(0, lastArchiveIdx + 1).join('\n').trimEnd() : '';
   const tailLines: string[] = lastArchiveIdx >= 0 ? lines.slice(lastArchiveIdx + 1) : lines;
 
-  const entries: UnsentNoteEntry[] = [];
+  const blocks: TailBlock[] = [];
   let buf: string[] = [];
   let curAnchor: NoteAnchorInfo | undefined;
   let curSent = false;
+  let curSentMarker: string | undefined;
+  let pendingSentMarker: string | undefined;
   fenceChar = '';
   fenceLen = 0;
 
@@ -383,20 +476,20 @@ export function extractUnsentEntries(markdown: string): { prefix: string; entrie
     const raw: string = buf.join('\n').trim();
     const anchor: NoteAnchorInfo | undefined = curAnchor;
     const sent: boolean = curSent;
+    const sentMarker: string | undefined = curSentMarker;
     buf = [];
     curAnchor = undefined;
     curSent = false;
-    if (!raw || sent) return;
+    curSentMarker = undefined;
+    if (!raw) return;
     const clean: string = stripAnchorComments(raw);
     if (!clean && !anchor) return;
-    const index: number = entries.length;
-    entries.push({
-      id: `u-${index}`,
-      index,
-      preview: previewOfBlock(raw, anchor),
+    blocks.push({
       rawMarkdown: raw,
       cleanMarkdown: clean || raw,
       ...(anchor ? { anchor } : {}),
+      sent,
+      ...(sentMarker ? { sentMarker } : {}),
     });
   };
 
@@ -414,14 +507,32 @@ export function extractUnsentEntries(markdown: string): { prefix: string; entrie
     if (fm) {
       fenceChar = fm[1][0];
       fenceLen = fm[1].length;
+      if (buf.length === 0 && pendingSentMarker) {
+        curSent = true;
+        curSentMarker = pendingSentMarker;
+        pendingSentMarker = undefined;
+      }
       buf.push(line);
+      continue;
+    }
+    if (SENT_MARKER_RE.test(line)) {
+      flush();
+      pendingSentMarker = stripped;
       continue;
     }
     const am = ANCHOR_LINE_RE.exec(line);
     if (am) {
       flush();
       curAnchor = parseAnchorComment(line) ?? undefined;
-      curSent = am[1].includes('sent=true');
+      if (am[1].includes('sent=true')) {
+        curSent = true;
+      } else if (am[1].includes('sent=false')) {
+        curSent = false;
+      } else if (pendingSentMarker) {
+        curSent = true;
+        curSentMarker = pendingSentMarker;
+      }
+      pendingSentMarker = undefined;
       buf.push(line);
       continue;
     }
@@ -434,12 +545,87 @@ export function extractUnsentEntries(markdown: string): { prefix: string; entrie
     }
     if (LIST_ITEM_RE.test(line)) {
       if (buf.length > 0 && !curAnchor) flush();
+      if (buf.length === 0 && pendingSentMarker) {
+        curSent = true;
+        curSentMarker = pendingSentMarker;
+        pendingSentMarker = undefined;
+      }
       buf.push(line);
       continue;
+    }
+    if (buf.length === 0 && pendingSentMarker) {
+      curSent = true;
+      curSentMarker = pendingSentMarker;
+      pendingSentMarker = undefined;
     }
     buf.push(line);
   }
   flush();
+  return { prefix, blocks };
+}
+
+function composeArchivedNote(
+  prefix: string,
+  blocks: readonly TailBlock[],
+  dividerLabel: string,
+): string {
+  // 保持所有条目的原始相对顺序不变：仅对头部连续已发前缀放置归档分隔线，中间跳选的已发条目用原位 <!-- covey-sent --> 标注
+  let contiguousSentPrefix = 0;
+  while (contiguousSentPrefix < blocks.length && blocks[contiguousSentPrefix].sent) {
+    contiguousSentPrefix += 1;
+  }
+  const parts: string[] = [];
+  if (prefix) parts.push(prefix);
+  if (contiguousSentPrefix > 0) {
+    parts.push(
+      blocks
+        .slice(0, contiguousSentPrefix)
+        .map((b: TailBlock) => stripSentMarkerLines(b.rawMarkdown))
+        .join('\n\n'),
+    );
+    parts.push(dividerLabel);
+  }
+  const tailRest: TailBlock[] = blocks.slice(contiguousSentPrefix);
+  if (tailRest.length > 0) {
+    parts.push(
+      tailRest
+        .map((b: TailBlock) => {
+          const body: string = stripSentMarkerLines(b.rawMarkdown);
+          if (b.sent && b.sentMarker) return `${b.sentMarker}\n${body}`;
+          return body;
+        })
+        .join('\n\n'),
+    );
+  }
+  return tidyNoteMarkdown(parts.join('\n\n'));
+}
+
+function previewOfBlock(raw: string, anchor?: NoteAnchorInfo): string {
+  const clean: string = stripAnchorComments(raw);
+  const firstReadable: string = clean
+    .split('\n')
+    .map((line: string) => line.replace(/^\s*(?:>+\s*|#{1,6}\s*|[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, '').trim())
+    .find((line: string) => Boolean(line) && !/^\|?[-:\s|]+\|?$/u.test(line)) ?? '';
+  if (firstReadable) return cleanOneLine(unescapeExcerptPreview(firstReadable).replace(/\|/gu, ' '), 52);
+  return anchor?.label ?? '笔记条目';
+}
+
+/** 拆出最后一条归档分隔线之后的全部未发条目（跳过已原位标注 covey-sent 的条目，供勾选子集「填入输入框」与「汇总发送」） */
+export function extractUnsentEntries(markdown: string): { prefix: string; entries: UnsentNoteEntry[] } {
+  const { prefix, blocks } = splitTailBlocks(markdown);
+  const entries: UnsentNoteEntry[] = [];
+  for (const block of blocks) {
+    if (block.sent) continue;
+    const index: number = entries.length;
+    entries.push({
+      id: `u-${index}`,
+      index,
+      preview: previewOfBlock(block.rawMarkdown, block.anchor),
+      rawMarkdown: block.rawMarkdown,
+      cleanMarkdown: block.cleanMarkdown,
+      ...(block.anchor ? { anchor: block.anchor } : {}),
+    });
+  }
   return { prefix, entries };
 }
 
@@ -468,8 +654,8 @@ export function formatArchiveDivider(targetLabel: string, count: number, nowDate
 }
 
 /**
- * 汇总发送成功后更新笔记文本：保留历史不清空，在已发送条目后插入浅色归档分隔线；
- * 若用户仅勾选了部分条目，未勾选条目会留在归档分隔线下方继续计为未发。
+ * 汇总发送成功后更新笔记文本：保留历史与条目原始顺序不重排；
+ * 头部连续已发条目后插入浅色归档分隔线，跳过未勾条目之后的已发条目使用原位已发标记，既保留顺序又不触发飞书分叉。
  */
 export function applySummaryArchive(
   markdown: string,
@@ -477,21 +663,42 @@ export function applySummaryArchive(
   selectedIds?: ReadonlySet<string>,
   nowDate: Date = new Date(),
 ): { nextMarkdown: string; sentMarkdown: string; sentCount: number; remainingUnsent: number } {
-  const { prefix, entries } = extractUnsentEntries(markdown);
-  const { markdown: sentMarkdown, count, sentEntries, remainingEntries } = buildSummaryPayload(entries, selectedIds);
+  const { prefix, blocks } = splitTailBlocks(markdown);
+  const unsentBlocks: { blockIdx: number; entry: UnsentNoteEntry }[] = [];
+  for (let i = 0; i < blocks.length; i += 1) {
+    const b: TailBlock = blocks[i];
+    if (b.sent) continue;
+    const index: number = unsentBlocks.length;
+    unsentBlocks.push({
+      blockIdx: i,
+      entry: {
+        id: `u-${index}`,
+        index,
+        preview: previewOfBlock(b.rawMarkdown, b.anchor),
+        rawMarkdown: b.rawMarkdown,
+        cleanMarkdown: b.cleanMarkdown,
+        ...(b.anchor ? { anchor: b.anchor } : {}),
+      },
+    });
+  }
+  const { markdown: sentMarkdown, count, sentEntries, remainingEntries } = buildSummaryPayload(
+    unsentBlocks.map((x) => x.entry),
+    selectedIds,
+  );
   if (count === 0) {
     return { nextMarkdown: markdown, sentMarkdown: '', sentCount: 0, remainingUnsent: remainingEntries.length };
   }
-  const divider: string = formatArchiveDivider(targetLabel, count, nowDate);
-  const parts: string[] = [];
-  if (prefix) parts.push(prefix);
-  parts.push(sentEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
-  parts.push(divider);
-  if (remainingEntries.length > 0) {
-    parts.push(remainingEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+  const sentIdSet = new Set<string>(sentEntries.map((e: UnsentNoteEntry) => e.id));
+  const marker: string = formatSentMarker(targetLabel, nowDate);
+  const nextBlocks: TailBlock[] = blocks.map((b: TailBlock) => ({ ...b }));
+  for (const item of unsentBlocks) {
+    if (sentIdSet.has(item.entry.id)) {
+      nextBlocks[item.blockIdx] = { ...nextBlocks[item.blockIdx], sent: true, sentMarker: marker };
+    }
   }
+  const divider: string = formatArchiveDivider(targetLabel, count, nowDate);
   return {
-    nextMarkdown: tidyNoteMarkdown(parts.join('\n\n')),
+    nextMarkdown: composeArchivedNote(prefix, nextBlocks, divider),
     sentMarkdown,
     sentCount: count,
     remainingUnsent: remainingEntries.length,
@@ -499,8 +706,10 @@ export function applySummaryArchive(
 }
 
 /**
- * 汇总发送收到 done 回执后，对当下最新笔记正文定位本次已发送条目并插入归档分隔线：
- * 发送等待期间新增的摘录与批注不会被旧快照覆盖，而是保留在归档分隔线下方继续计为未发。
+ * 汇总发送收到 done 回执后，对当下最新笔记正文原位标记本次已发送条目并收敛归档分隔线：
+ * - 不重排任何条目顺序，避免打乱“摘录+批注”配对或触发飞书同步分叉；
+ * - 发送等待期间编辑器若重新序列化了条目文本，先精确匹配再按语义归一化兜底识别；
+ * - 发送等待期间新增的摘录与批注保留在末尾继续计为未发。
  */
 export function applySummaryArchiveToLatest(
   latestMarkdown: string,
@@ -515,38 +724,59 @@ export function applySummaryArchiveToLatest(
     const { entries } = extractUnsentEntries(latestMarkdown);
     return { nextMarkdown: latestMarkdown, archivedCount: 0, remainingUnsent: entries.length };
   }
-  const budget = new Map<string, number>();
+  const exactBudget = new Map<string, number>();
   for (const block of normalizedSent) {
-    budget.set(block, (budget.get(block) ?? 0) + 1);
+    exactBudget.set(block, (exactBudget.get(block) ?? 0) + 1);
   }
-  const { prefix, entries } = extractUnsentEntries(latestMarkdown);
-  const archivedEntries: UnsentNoteEntry[] = [];
-  const remainingEntries: UnsentNoteEntry[] = [];
-  for (const entry of entries) {
-    const sig: string = tidyNoteMarkdown(entry.rawMarkdown);
-    const left: number = budget.get(sig) ?? 0;
+  const { prefix, blocks } = splitTailBlocks(latestMarkdown);
+  const nextBlocks: TailBlock[] = blocks.map((b: TailBlock) => ({ ...b }));
+  const marker: string = formatSentMarker(targetLabel, nowDate);
+  let archivedCount = 0;
+
+  // 1. 先按精确规范文本匹配未发条目
+  for (let i = 0; i < nextBlocks.length; i += 1) {
+    const b: TailBlock = nextBlocks[i];
+    if (b.sent) continue;
+    const sig: string = tidyNoteMarkdown(b.rawMarkdown);
+    const left: number = exactBudget.get(sig) ?? 0;
     if (left > 0) {
-      budget.set(sig, left - 1);
-      archivedEntries.push(entry);
-    } else {
-      remainingEntries.push(entry);
+      exactBudget.set(sig, left - 1);
+      nextBlocks[i] = { ...b, sent: true, sentMarker: marker };
+      archivedCount += 1;
     }
   }
-  const countForLabel: number = archivedEntries.length > 0 ? archivedEntries.length : normalizedSent.length;
-  const divider: string = formatArchiveDivider(targetLabel, countForLabel, nowDate);
-  const parts: string[] = [];
-  if (prefix) parts.push(prefix);
-  if (archivedEntries.length > 0) {
-    parts.push(archivedEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+
+  // 2. 若发送 RTT 期间富文本编辑器对历史旧摘录做了重新序列化，用语义归一化键兜底认回剩余已发条目
+  const canonicalBudget = new Map<string, number>();
+  for (const [raw, left] of exactBudget.entries()) {
+    if (left <= 0) continue;
+    const ck: string = canonicalBlockKey(raw);
+    if (!ck) continue;
+    canonicalBudget.set(ck, (canonicalBudget.get(ck) ?? 0) + left);
   }
-  parts.push(divider);
-  if (remainingEntries.length > 0) {
-    parts.push(remainingEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+  if (canonicalBudget.size > 0) {
+    for (let i = 0; i < nextBlocks.length; i += 1) {
+      const b: TailBlock = nextBlocks[i];
+      if (b.sent) continue;
+      const ck: string = canonicalBlockKey(b.rawMarkdown);
+      const left: number = canonicalBudget.get(ck) ?? 0;
+      if (left > 0) {
+        canonicalBudget.set(ck, left - 1);
+        nextBlocks[i] = { ...b, sent: true, sentMarker: marker };
+        archivedCount += 1;
+      }
+    }
   }
+
+  const remainingUnsent: number = nextBlocks.filter((b: TailBlock) => !b.sent).length;
+  if (archivedCount === 0) {
+    return { nextMarkdown: latestMarkdown, archivedCount: 0, remainingUnsent };
+  }
+  const divider: string = formatArchiveDivider(targetLabel, archivedCount, nowDate);
   return {
-    nextMarkdown: tidyNoteMarkdown(parts.join('\n\n')),
-    archivedCount: archivedEntries.length,
-    remainingUnsent: remainingEntries.length,
+    nextMarkdown: composeArchivedNote(prefix, nextBlocks, divider),
+    archivedCount,
+    remainingUnsent,
   };
 }
 
@@ -675,4 +905,17 @@ export function buildSendTargetOptions(opts: {
     list.push({ kind: 'new_topic', label: '新开话题', shortLabel: '新话题' });
   }
   return list;
+}
+
+/** 判定富文本编辑器是否需要把外部最新 value 同步进 TipTap（源码模式改完切回富文本必须强制重灌，防止失焦用旧文档反覆盖） */
+export function shouldSyncRichEditor(params: {
+  value: string;
+  externalRev: number;
+  editorSyncedMd: string;
+  lastExtRev: number;
+  returningFromSource: boolean;
+}): boolean {
+  if (params.externalRev !== params.lastExtRev) return true;
+  if (params.returningFromSource && params.value !== params.editorSyncedMd) return true;
+  return params.value !== params.editorSyncedMd;
 }

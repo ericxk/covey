@@ -280,7 +280,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     () => (hall ? U.unreadOf(roomTurns, read, unreadOpts) : { first: -1, n: 0 }),
     [hall, roomTurns, read, unreadOpts],
   );
-  const commitRead = useCallback((m: U.ReadMark | null, immediate = false): void => {
+  const commitRead = useCallback((m: U.ReadMark | null, immediate = false, syncCallbacks?: Pick<U.RoomReadSyncDeps, 'onSuccess' | 'onError'>): void => {
     if (!activeReadKey || !m) return;
     const next: U.ReadMark | null = U.advance(readRef.current, m);
     if (!next) return;
@@ -294,16 +294,22 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     }
     const rem: number = U.unreadOf(roomTurns, next, unreadOpts).n;
     U.applyOptimisticRoomRead(qc, activeReadKey, next, rem);
-    U.scheduleRoomReadSync(activeReadKey, next, { immediate });
+    U.scheduleRoomReadSync(activeReadKey, next, { immediate, ...syncCallbacks });
   }, [activeReadKey, effectiveServerMark, qc, roomTurns, unreadOpts]);
-  const markAllRead = useCallback((): void => {
+  const markAllRead = useCallback((syncCallbacks?: Pick<U.RoomReadSyncDeps, 'onSuccess' | 'onError'>): void => {
     if (!activeReadKey) return;
     const last: U.ReadMark | null = U.mergeReadMark(U.latestMark(roomTurns), latestMarkOverride ?? null);
-    const floorAt: number = typeof markAllReadFloorAt === 'number' && Number.isFinite(markAllReadFloorAt) ? markAllReadFloorAt : 0;
-    const target: U.ReadMark = floorAt > (last?.at ?? 0)
+    const floorAt: number = typeof markAllReadFloorAt === 'number' && Number.isFinite(markAllReadFloorAt) && markAllReadFloorAt > 0
+      ? markAllReadFloorAt
+      : 0;
+    const target: U.ReadMark | null = floorAt > (last?.at ?? 0)
       ? { key: '', at: floorAt }
-      : (last ?? { key: '', at: Math.floor(Date.now() / 1000) });
-    commitRead(target, true);
+      : last;
+    if (!target) {
+      syncCallbacks?.onSuccess?.();
+      return;
+    }
+    commitRead(target, true, syncCallbacks);
     setAnchor(U.advance(readRef.current, target));
   }, [activeReadKey, commitRead, latestMarkOverride, markAllReadFloorAt, roomTurns]);
   // 在看着、滚在底部：读到最新（第一次来无服务端/本地水位时直接记到最新，不画假分界线并建初始水位）；过滤态暂停自动推进

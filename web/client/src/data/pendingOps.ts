@@ -37,6 +37,8 @@ const OPS_PREFIX = 'covey.ops.';
 export const PENDING_OP_TTL_MS = 24 * 60 * 60 * 1000;
 /** 回执已确认（done）但服务端快照尚未对齐时的最长过渡保护时长 */
 export const DONE_HOLD_MS = 60_000;
+/** 答题即时气泡在收到 done 回执后等待服务端轮次回显的最长宽限期（毫秒） */
+export const ANSWER_ECHO_GRACE_MS = 60_000;
 /** 冷启动最多等待 IndexedDB 恢复的毫秒数，超时先画首屏、读到后补合并 */
 const BOOT_WAIT_MS = 150;
 /** 内存中保留的已完结/非持久跟踪条目上限 */
@@ -82,6 +84,7 @@ export interface Pending {
   awaitingConfirm?: boolean;
   /** 答题/补充回答的即时气泡字段（仅提交回答/补充说明/交给你定携带） */
   kind?: 'say' | 'answer';
+  doneAt?: number;
   answerToken?: string;
   answers?: TurnAnswer[];
   note?: string;
@@ -866,8 +869,8 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
       if (intent.act === 'restore') return open;
       const stillWaiting: boolean = !!t && ((t.view?.tone ?? t.tone) === 'waiting' || t.state === '等你');
       if (isAnswerBubbleOp(op)) {
-        if (op.phase === 'done' && nowMs - (op.doneAt ?? op.updatedAt) > 20_000) return true;
-        return !open && !stillWaiting && nowMs - op.createdAt > 60_000;
+        if (op.phase === 'done') return nowMs - (op.doneAt ?? op.updatedAt) > ANSWER_ECHO_GRACE_MS;
+        return !open && !stillWaiting && nowMs - op.createdAt > ANSWER_ECHO_GRACE_MS;
       }
       return !open && !stillWaiting;
     }
@@ -919,7 +922,12 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
       const p: Pending = opToPending(op);
       if (findEchoedTurn(p, data.turns, !!intent.room)) return true;
       const row: OutboxView | undefined = data.outbox.find((o: OutboxView) => o.op_id === op.opId);
-      if ((row?.state === 'done' || op.phase === 'done') && nowMs - (op.doneAt ?? op.createdAt) > 20_000) return true;
+      if (op.phase === 'done') {
+        return nowMs - (op.doneAt ?? op.updatedAt) > ANSWER_ECHO_GRACE_MS;
+      }
+      if (row?.state === 'done' && nowMs - (op.doneAt ?? op.updatedAt ?? op.createdAt) > ANSWER_ECHO_GRACE_MS) {
+        return true;
+      }
       return false;
     }
     case 'queue_edit': {
@@ -939,6 +947,20 @@ function isConvergedByTurns(op: PendingOp, data: TurnsResponse, nowMs: number): 
   }
 }
 
+/** 判断待发气泡在收到 done 回执但尚未等到真实轮次回显时是否已超过宽限期：答题按 doneAt 起算 60 秒，普通发言 20 秒 */
+export function shouldDropPendingBubble(
+  p: Pick<Pending, 'at' | 'doneAt' | 'kind'>,
+  rowState: OutboxView['state'] | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  if (rowState !== 'done') return false;
+  if (p.kind === 'answer') {
+    const base: number = typeof p.doneAt === 'number' && Number.isFinite(p.doneAt) ? p.doneAt : p.at;
+    return nowMs - base > ANSWER_ECHO_GRACE_MS;
+  }
+  return nowMs - p.at > 20_000;
+}
+
 /** 将一条 say 或带即时气泡的 answer PendingOp 投影为既有 Pending 气泡结构 */
 export function opToPending(op: PendingOp): Pending {
   const phase: Pending['phase'] = op.phase === 'unsent' || op.phase === 'failed'
@@ -947,6 +969,7 @@ export function opToPending(op: PendingOp): Pending {
       ? 'sending'
       : 'sent';
   const errorPart = op.error ? { error: op.error } : op.phase === 'failed' && op.message ? { error: op.message } : {};
+  const doneAtPart = typeof op.doneAt === 'number' && Number.isFinite(op.doneAt) ? { doneAt: op.doneAt } : {};
   if (op.intent.type === 'answer') {
     const it = op.intent;
     return {
@@ -954,6 +977,7 @@ export function opToPending(op: PendingOp): Pending {
       kind: 'answer',
       text: it.text ?? it.note ?? '',
       at: op.createdAt,
+      ...doneAtPart,
       baseSeq: it.baseSeq ?? 0,
       phase,
       ...errorPart,
@@ -973,6 +997,7 @@ export function opToPending(op: PendingOp): Pending {
     kind: 'say',
     text: intent?.text ?? '',
     at: op.createdAt,
+    ...doneAtPart,
     baseSeq: intent?.baseSeq ?? 0,
     phase,
     ...errorPart,

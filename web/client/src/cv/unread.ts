@@ -105,16 +105,16 @@ export function isHomeRead(
   return !!mark && Number.isFinite(mark.at) && row.room_at <= mark.at;
 }
 
-/** 已读位置在 rows 里是第几条（这一条及之前都读过）；-1 是整个窗口都比它新 */
+/** 已读位置在 rows 里是第几条（这一条及之前都读过）；同秒多条并入已读与服务端 room_at > read_at 对齐，-1 是整个窗口都比它新 */
 export function boundary(rows: readonly UnreadRow[], mark: ReadMark): number {
+  let last = -1;
   if (mark.key) {
     const at: number = rows.findIndex((r: UnreadRow) => r.key === mark.key);
-    if (at >= 0) return at;
+    if (at >= 0) last = at;
   }
-  let last = -1;
-  rows.forEach((r: UnreadRow, i: number) => {
-    if (r.room_at <= mark.at) last = i;
-  });
+  for (let i: number = last + 1; i < rows.length; i += 1) {
+    if (rows[i].room_at <= mark.at) last = i;
+  }
   return last;
 }
 
@@ -147,17 +147,14 @@ export const sameMark = (a: ReadMark | null | undefined, b: ReadMark | null | un
   return na === null || nb === null ? na === nb : na.key === nb.key && na.at === nb.at;
 };
 
-/** 已读位置往前推才算数：新的比旧的早（时间线重排、窗口缩了）时不退回去；同秒优先有 key 者 */
+/** 已读位置往前推才算数：新的比旧的早时不退回去；同秒且已有非空 key 时保留原 key（与服务端单调 UPSERT 对齐，避免来回翻转） */
 export const advance = (cur: ReadMark | null | undefined, next: ReadMark | null | undefined): ReadMark | null => {
   const a: ReadMark | null = cur ?? null;
   const b: ReadMark | null = next ?? null;
   if (!b) return a;
   if (!a) return b;
   if (b.at > a.at) return b;
-  if (b.at === a.at) {
-    if (b.key && !a.key) return b;
-    if (b.key && a.key && b.key !== a.key) return b;
-  }
+  if (b.at === a.at && b.key && !a.key) return b;
   return a;
 };
 
@@ -296,14 +293,21 @@ export function saveMark(mark: ReadMark, store: Store | null = browserStore()): 
   saveRoomMark('butler', mark, store);
 }
 
-/** 计算当前快照与本机时间中的最大秒级时间戳，确保筛选态或客户端时钟偏慢时「全部标已读」也能覆盖全员未读 */
-export function maxSnapRoomAt(snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'room_reads'> | undefined, nowSec: number = Math.floor(Date.now() / 1000)): number {
-  let maxAt: number = Number.isFinite(nowSec) ? nowSec : 0;
+/** 计算当前服务端快照与已知轮次中的最大秒级时间戳（不取本机 Date.now()，避免快钟或同步滞后吞掉尚未上屏的新动态） */
+export function maxSnapRoomAt(
+  snap: Pick<SnapshotResponse, 'topics' | 'projects' | 'room_reads' | 'questions'> | undefined,
+  extraTurnMaxAt = 0,
+): number {
+  let maxAt: number = Number.isFinite(extraTurnMaxAt) && extraTurnMaxAt > 0 ? extraTurnMaxAt : 0;
   for (const t of snap?.topics ?? []) {
     if (typeof t.updated_at === 'number' && Number.isFinite(t.updated_at) && t.updated_at > maxAt) maxAt = t.updated_at;
   }
   for (const p of snap?.projects ?? []) {
     if (typeof p.updated_at === 'number' && Number.isFinite(p.updated_at) && p.updated_at > maxAt) maxAt = p.updated_at;
+    if (typeof p.started_at === 'number' && Number.isFinite(p.started_at) && p.started_at > maxAt) maxAt = p.started_at;
+  }
+  for (const q of snap?.questions ?? []) {
+    if (typeof q.asked_at === 'number' && Number.isFinite(q.asked_at) && q.asked_at > maxAt) maxAt = q.asked_at;
   }
   for (const m of Object.values(snap?.room_reads ?? {})) {
     if (m && typeof m.at === 'number' && Number.isFinite(m.at) && m.at > maxAt) maxAt = m.at;
@@ -311,17 +315,22 @@ export function maxSnapRoomAt(snap: Pick<SnapshotResponse, 'topics' | 'projects'
   return maxAt;
 }
 
-/* -- 跨端水位上报调度（1.5s 防抖 + 最长等待上限 + 切后台 / 关页 keepalive 立即落库） -------------------- */
+/* -- 跨端水位上报调度（1.5s 防抖 + 最长等待上限 + 失败指数退避重试 + 切后台/关页 keepalive 立即落库） ------ */
 
 export const ROOM_READ_DEBOUNCE_MS = 1500;
 const ROOM_READ_MAX_WAIT_MS = 3500;
 const ROOM_READ_BATCH_MAX = 20;
 const SENT_DEDUP_MS = 5000;
+export const ROOM_READ_RETRY_BASE_MS = 2000;
+export const ROOM_READ_RETRY_MAX_MS = 30_000;
+export const ROOM_READ_RETRY_MAX = 5;
 
 export interface RoomReadSyncDeps {
   send?: (req: RoomReadRequest) => Promise<unknown>;
   sendKeepalive?: (req: RoomReadRequest) => void;
   debounceMs?: number;
+  onSuccess?: () => void;
+  onError?: (err: unknown) => void;
 }
 
 let defaultSend: ((req: RoomReadRequest) => Promise<unknown>) | null = null;
@@ -336,11 +345,20 @@ export function registerRoomReadTransport(deps: Pick<RoomReadSyncDeps, 'send' | 
 const pendingReadSync = new Map<string, RoomReadUpsertItem>();
 const syncTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const firstQueuedAt = new Map<string, number>();
+const retryCounts = new Map<string, number>();
 const lastSentRead = new Map<string, { at: number; key: string; sentAt: number }>();
-/** 刚发起防抖或尚未被服务端快照追平的乐观已读水位（防 1.5s 防抖窗口内轮询快照把角标弹回旧值） */
-const optimisticRoomReads = new Map<string, { mark: ReadMark; unread: number; expiresAt: number }>();
-const OPTIMISTIC_HOLD_MS = 10_000;
+/** 刚发起防抖或尚未被服务端快照追平的乐观已读水位（常规宽限 10s，硬上限 20s 即使上报失败也无条件释放） */
+const optimisticRoomReads = new Map<string, { mark: ReadMark; unread: number; expiresAt: number; hardExpiresAt: number }>();
+export const OPTIMISTIC_HOLD_MS = 10_000;
+export const OPTIMISTIC_MAX_HOLD_MS = 20_000;
 let unloadHooked = false;
+
+/** 校验 candidate 是否已被 existing 按服务端单调规则覆盖（同秒已有非空 key 时不再覆盖，避免来回翻转与冗余上报） */
+function isMarkCoveredBy(existing: { at: number; key: string }, candidate: { at: number; key: string }): boolean {
+  if (existing.at > candidate.at) return true;
+  if (existing.at < candidate.at) return false;
+  return Boolean(existing.key) || !candidate.key;
+}
 
 function buildReadPayload(items: RoomReadUpsertItem[]): RoomReadRequest {
   return items.length === 1 ? items[0] : { items: items.slice(0, ROOM_READ_BATCH_MAX) };
@@ -358,7 +376,7 @@ function ensureUnloadFlushHook(): void {
   window.addEventListener('pagehide', onLeave);
 }
 
-/** 将一条房间已读水位登记为待上报：默认 1.5s 防抖（含 3.5s 最大等待上限防 1s 轮询饿死），immediate=true 立刻发送 */
+/** 将一条房间已读水位登记为待上报：默认 1.5s 防抖（含 3.5s 最大等待上限），失败按指数退避自动重排，immediate=true 立刻发送 */
 export function scheduleRoomReadSync(
   roomKey: string,
   mark: ReadMark,
@@ -366,16 +384,12 @@ export function scheduleRoomReadSync(
 ): void {
   if (!ROOM_KEY_RE.test(roomKey) || !Number.isFinite(mark.at) || mark.at < 0) return;
   ensureUnloadFlushHook();
-  const prev: RoomReadUpsertItem | undefined = pendingReadSync.get(roomKey);
-  if (prev && prev.read_at > mark.at) return;
   const nextTurnKey: string = mark.key ?? '';
-  const samePending: boolean = Boolean(
-    prev
-    && prev.read_at === mark.at
-    && (prev.turn_key === nextTurnKey || (!nextTurnKey && Boolean(prev.turn_key))),
+  const prev: RoomReadUpsertItem | undefined = pendingReadSync.get(roomKey);
+  const coveredByPrev: boolean = Boolean(
+    prev && isMarkCoveredBy({ at: prev.read_at, key: prev.turn_key ?? '' }, { at: mark.at, key: nextTurnKey }),
   );
-  // 已有同水位定时器在跑时直接复用，绝不因 1s 轮询反复重排导致 PUT /api/room/read 饿死
-  if (samePending && !opts?.immediate && syncTimers.has(roomKey)) return;
+  if (coveredByPrev && !opts?.immediate && syncTimers.has(roomKey)) return;
   // 刚发过同水位或更高水位（服务端快照尚未追平）时跳过重复排程
   const recent = lastSentRead.get(roomKey);
   if (
@@ -383,16 +397,19 @@ export function scheduleRoomReadSync(
     && !prev
     && recent
     && Date.now() - recent.sentAt < SENT_DEDUP_MS
-    && (recent.at > mark.at || (recent.at === mark.at && (recent.key === nextTurnKey || !nextTurnKey)))
+    && isMarkCoveredBy(recent, { at: mark.at, key: nextTurnKey })
   ) {
     return;
   }
-  const item: RoomReadUpsertItem = {
-    room_key: roomKey,
-    turn_key: nextTurnKey || (prev && prev.read_at === mark.at ? prev.turn_key : ''),
-    read_at: mark.at,
-  };
+  const item: RoomReadUpsertItem = coveredByPrev && prev
+    ? prev
+    : {
+        room_key: roomKey,
+        turn_key: nextTurnKey || (prev && prev.read_at === mark.at ? prev.turn_key : ''),
+        read_at: mark.at,
+      };
   pendingReadSync.set(roomKey, item);
+  if (!coveredByPrev) retryCounts.delete(roomKey);
   if (!firstQueuedAt.has(roomKey)) firstQueuedAt.set(roomKey, Date.now());
   const oldTimer = syncTimers.get(roomKey);
   if (oldTimer !== undefined) {
@@ -400,6 +417,9 @@ export function scheduleRoomReadSync(
     syncTimers.delete(roomKey);
   }
   const sendFn = opts?.send ?? defaultSend;
+  const onSuccess = opts?.onSuccess;
+  const onError = opts?.onError;
+  let notifiedResult = false;
   const fire = (): void => {
     syncTimers.delete(roomKey);
     firstQueuedAt.delete(roomKey);
@@ -407,11 +427,38 @@ export function scheduleRoomReadSync(
     if (!cur || !sendFn) return;
     pendingReadSync.delete(roomKey);
     lastSentRead.set(roomKey, { at: cur.read_at, key: cur.turn_key ?? '', sentAt: Date.now() });
-    void Promise.resolve(sendFn(cur)).catch(() => {
-      // 上报失败且暂无更新水位时保留，供下次防抖或切后台再补发
-      lastSentRead.delete(roomKey);
-      if (!pendingReadSync.has(roomKey)) pendingReadSync.set(roomKey, cur);
-    });
+    void Promise.resolve(sendFn(cur)).then(
+      () => {
+        retryCounts.delete(roomKey);
+        if (!notifiedResult) {
+          notifiedResult = true;
+          onSuccess?.();
+        }
+      },
+      (err: unknown) => {
+        lastSentRead.delete(roomKey);
+        const existing: RoomReadUpsertItem | undefined = pendingReadSync.get(roomKey);
+        if (!existing || !isMarkCoveredBy({ at: existing.read_at, key: existing.turn_key ?? '' }, { at: cur.read_at, key: cur.turn_key ?? '' })) {
+          pendingReadSync.set(roomKey, cur);
+        }
+        if (!notifiedResult) {
+          notifiedResult = true;
+          onError?.(err);
+        }
+        const attempt: number = (retryCounts.get(roomKey) ?? 0) + 1;
+        if (attempt <= ROOM_READ_RETRY_MAX) {
+          retryCounts.set(roomKey, attempt);
+          if (!syncTimers.has(roomKey) && pendingReadSync.has(roomKey)) {
+            const backoff: number = Math.min(ROOM_READ_RETRY_MAX_MS, ROOM_READ_RETRY_BASE_MS * (2 ** (attempt - 1)));
+            syncTimers.set(roomKey, setTimeout(fire, backoff));
+          }
+        } else {
+          // 连续退避耗尽：立即解除乐观压制，避免角标长时间停留在假 0（待发项仍留待切后台 keepalive 兜底）
+          retryCounts.delete(roomKey);
+          optimisticRoomReads.delete(roomKey);
+        }
+      },
+    );
   };
   if (opts?.immediate) {
     fire();
@@ -440,6 +487,7 @@ export function flushRoomReadSync(
       syncTimers.delete(k);
     }
     firstQueuedAt.delete(k);
+    retryCounts.delete(k);
     const item = pendingReadSync.get(k);
     if (item) {
       pendingReadSync.delete(k);
@@ -461,11 +509,12 @@ export function resetRoomReadSyncForTest(): void {
   syncTimers.clear();
   pendingReadSync.clear();
   firstQueuedAt.clear();
+  retryCounts.clear();
   lastSentRead.clear();
   optimisticRoomReads.clear();
 }
 
-/** 把本端防抖/在途的乐观已读水位叠加到新拉回的快照上，防止 1.5s 防抖期间轮询回弹旧未读数 */
+/** 把本端防抖/在途的乐观已读水位叠加到新拉回的快照上，防止防抖窗口内轮询回弹旧未读数；超过硬上限无条件释放 */
 export function overlayPendingRoomReads(snap: SnapshotResponse, nowMs: number = Date.now()): SnapshotResponse {
   if (!optimisticRoomReads.size) return snap;
   let nextReads: Record<string, ReadMark> | null = null;
@@ -476,7 +525,7 @@ export function overlayPendingRoomReads(snap: SnapshotResponse, nowMs: number = 
       optimisticRoomReads.delete(rk);
       continue;
     }
-    if (nowMs >= entry.expiresAt && !pendingReadSync.has(rk)) {
+    if (nowMs >= entry.hardExpiresAt || (nowMs >= entry.expiresAt && !pendingReadSync.has(rk))) {
       optimisticRoomReads.delete(rk);
       continue;
     }
@@ -510,7 +559,13 @@ export function applyOptimisticRoomRead(
   const clampedUnread: number = Math.max(0, Math.min(100, remainingUnread));
   const prevOpt = optimisticRoomReads.get(roomKey);
   const nextOptMark: ReadMark = mergeReadMark(prevOpt?.mark, mark) ?? mark;
-  optimisticRoomReads.set(roomKey, { mark: nextOptMark, unread: clampedUnread, expiresAt: Date.now() + OPTIMISTIC_HOLD_MS });
+  const now: number = Date.now();
+  optimisticRoomReads.set(roomKey, {
+    mark: nextOptMark,
+    unread: clampedUnread,
+    expiresAt: now + OPTIMISTIC_HOLD_MS,
+    hardExpiresAt: now + OPTIMISTIC_MAX_HOLD_MS,
+  });
   qc.setQueryData<SnapshotResponse>(SNAPSHOT_KEY, (prev: SnapshotResponse | undefined) => {
     if (!prev) return prev;
     const prevReads: Record<string, ReadMark> = prev.room_reads ?? {};

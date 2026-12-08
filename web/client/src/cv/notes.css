@@ -434,6 +434,24 @@
     white-space: nowrap;
   }
 
+  .cv .nr-sent-mark {
+    display: flex;
+    align-items: center;
+    margin: var(--sp-2) 0 4px;
+    user-select: none;
+  }
+
+  .cv .nr-sent-mark-lbl {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: var(--r-pill);
+    border: 1px solid var(--hairline);
+    background: var(--bg-subtle);
+    color: var(--t3);
+    font: var(--fw-normal) var(--fs-xs)/18px var(--font);
+  }
+
   .cv .nr-src {
     flex: 1;
     width: 100%;
@@ -1055,6 +1073,15 @@
   .cv:not(.m) .sp-note-btn svg {
     width: 13px;
     height: 13px;
+  }
+
+  /* 桌面托管态右侧笔记栏贴视口右下角，底栏「汇总发送」须让出右下角妙搭水印高度避免被拦截点击 */
+  .cv:not(.m).has-plat-badge .nr-rail .nr-foot {
+    padding-bottom: 52px;
+  }
+
+  .cv:not(.m).has-plat-badge .sp-stage.is-split > .kp[data-corner="other"] .nr-rail .nr-foot {
+    padding-bottom: var(--sp-2);
   }
 }
 

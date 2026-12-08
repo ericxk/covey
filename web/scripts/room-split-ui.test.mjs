@@ -11,9 +11,10 @@ import { isWorkPathValid, parseStoredTabs, parseWorkRoute, pruneTabs, tabPath } 
 import { paneMoreCapabilities, paneSlotKey, parsePaneTarget, targetToWorkTab, workTabToTarget } from '../client/src/cv/splitLayout.ts';
 import { hidePhoneTabs } from '../client/src/cv/pageMotion.ts';
 import { roomKey } from '../client/src/hooks/query-shared.ts';
-import { mergeRoomInc, turnAt } from '../client/src/data/feedPage.ts';
+import { mergeRoomInc, mergeRoomPollResult, resolveRoomPollStrategy, turnAt } from '../client/src/data/feedPage.ts';
 import { changedTopicSignals, mergeSnapshot, pollPage } from '../client/src/data/snapshotMerge.ts';
 import { buildResendPlan } from '../client/src/cv/recallState.ts';
+import { isPureButlerVisibleTarget, plan, resolvePureButlerPlan } from '../client/src/cv/collab.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const WEB_ROOT = path.resolve(__dirname, '..');
@@ -433,4 +434,132 @@ test('审校回归：topic:* 原房映射对齐后端、失败重发保留 targe
   assert.match(readSrc('cv/useConvRoute.tsx'), /bodyPicksRef/u, '正文 @ 胶囊同步不得误清底栏选中目标');
   assert.match(readSrc('cv/ActivityPage.tsx'), /act-split-toolbar/u, '桌面分屏打开全部动态须保留筛选与标已读工具栏');
   assert.doesNotMatch(readSrc('cv/room-split.css'), /--line-strong/u, '不得引用未定义的 --line-strong 令牌');
+});
+
+test('终审回归（重要 3-7）：maxSnapRoomAt 不用快钟、失败退避与乐观硬上限、同秒不翻转、只看未读保历史页与纯管家 @ 走管家转达', async (t) => {
+  const snap = makeSnap();
+
+  // 重要 3 前端：maxSnapRoomAt 只取快照/轮次最大服务端时间，绝不用本机 Date.now() 压到未来吞新消息
+  assert.equal(U.maxSnapRoomAt(snap), 1200, '不传 extraTurnMaxAt 时以快照最大服务端时间为准，不得受本机时钟影响');
+  assert.equal(U.maxSnapRoomAt(snap, 1288), 1288, '存在更新轮次时间时取快照与轮次的较大值');
+  assert.equal(U.maxSnapRoomAt({ topics: [], projects: [], questions: [], room_reads: {} }), 0, '空快照返回 0 而不是 Date.now()');
+
+  // 重要 5：同秒双非空 key 不来回翻转，且 boundary/unreadOf 与服务端 room_at > read_at 对齐为 0 未读
+  const mA = { key: 't-a', at: 1500 };
+  const mB = { key: 't-b', at: 1500 };
+  assert.deepEqual(U.advance(mA, mB), mA, '同秒已有非空 key 时保留原 key，不来回翻转');
+  assert.deepEqual(U.advance({ key: '', at: 1500 }, mB), mB, '同秒空 key 允许补齐具体 key');
+  const sameSecRows = [
+    { key: 't-a', role: 'agent', room_at: 1500 },
+    { key: 't-b', role: 'agent', room_at: 1500 },
+  ];
+  assert.deepEqual(U.unreadOf(sameSecRows, mA), { first: -1, n: 0 }, '同秒双条已读前一条时应与服务端一致计 0 未读且不留分界线');
+  assert.equal(U.lineBefore(sameSecRows, mA), -1);
+
+  // 重要 4：PUT /api/room/read 失败后按指数退避自动重排；超过硬上限或耗尽重试后释放乐观压制
+  U.resetRoomReadSyncForTest();
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  try {
+    let cachedSnap = makeSnap();
+    const fakeQc = { setQueryData: (_k, fn) => { cachedSnap = fn(cachedSnap); } };
+    let attempts = 0;
+    let errCalls = 0;
+    let okCalls = 0;
+    U.applyOptimisticRoomRead(fakeQc, 'activity', { key: 'a-1', at: 1400 }, 0);
+    U.scheduleRoomReadSync('activity', { key: 'a-1', at: 1400 }, {
+      immediate: true,
+      send: async () => {
+        attempts += 1;
+        if (attempts < 3) throw new Error('503');
+        return { ok: true };
+      },
+      onError: () => { errCalls += 1; },
+      onSuccess: () => { okCalls += 1; },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(attempts, 1);
+    assert.equal(errCalls, 1);
+
+    // 退避 2000ms -> 第 2 次失败
+    t.mock.timers.tick(U.ROOM_READ_RETRY_BASE_MS);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(attempts, 2);
+
+    // 退避 4000ms -> 第 3 次成功
+    t.mock.timers.tick(U.ROOM_READ_RETRY_BASE_MS * 2);
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(attempts, 3);
+    assert.equal(okCalls, 0, '单次调用首轮失败已通知 onError，后台退避成功后静默收敛');
+
+    // 乐观压制即使仍有待发项，超过 OPTIMISTIC_MAX_HOLD_MS (20s) 也必须硬释放，防止角标永久假 0
+    U.resetRoomReadSyncForTest();
+    U.applyOptimisticRoomRead(fakeQc, 'butler', { key: 'b-9', at: 1600 }, 0);
+    U.scheduleRoomReadSync('butler', { key: 'b-9', at: 1600 }, {
+      immediate: true,
+      send: async () => { throw new Error('offline'); },
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    const stillHeld = U.overlayPendingRoomReads(makeSnap(), Date.now() + 12_000);
+    assert.equal(stillHeld.room_unread.butler, 0, '常规宽限期内（有待发重试）保持乐观压制');
+    const hardReleased = U.overlayPendingRoomReads(makeSnap(), Date.now() + U.OPTIMISTIC_MAX_HOLD_MS + 100);
+    assert.equal(hardReleased.room_unread.butler, 2, '超过 20s 硬上限必须释放乐观压制，恢复服务端真实未读');
+  } finally {
+    t.mock.timers.reset();
+    U.resetRoomReadSyncForTest();
+  }
+
+  // 重要 6：全部动态「只看未读」翻出历史页后，定时轮询沿用游标增量合并，不冲掉已翻出的更早历史页
+  const pagedPrev = {
+    butler_key: 'b-main',
+    turns: [
+      { key: 'old-1', topic_key: 't-18', seq: 1, role: 'agent', status: 'done', body: '更早历史页', job_id: null, started_at: 900, ended_at: 901, room_at: 901, artifacts: [] },
+      { key: 'mid-2', topic_key: 'l-alpha', seq: 2, role: 'agent', status: 'done', body: '当前未读', job_id: null, started_at: 1100, ended_at: 1101, room_at: 1101, artifacts: [] },
+    ],
+    outbox: [],
+    cursor: 'cur-1101',
+    has_more: true,
+  };
+  const strat = resolveRoomPollStrategy(pagedPrev, false, 'cur-1101');
+  assert.deepEqual(strat, { after: 'cur-1101', replaceAll: false });
+  const incResp = {
+    butler_key: 'b-main',
+    turns: [
+      { key: 'new-3', topic_key: 'l-alpha', seq: 3, role: 'agent', status: 'done', body: '新来一条', job_id: null, started_at: 1200, ended_at: 1201, room_at: 1201, artifacts: [] },
+    ],
+    outbox: [],
+    cursor: 'cur-1201',
+    has_more: false,
+  };
+  const mergedPaged = mergeRoomPollResult(pagedPrev, incResp, { seeded: false, after: strat.after, scopeKey: 'b-main' });
+  assert.deepEqual(mergedPaged.turns.map((x) => x.key), ['old-1', 'mid-2', 'new-3'], '只看未读增量轮询必须保留已往上翻出的更早历史页');
+  assert.equal(mergedPaged.has_more, true, '增量合并不得被单次增量响应覆写掉 has_more');
+
+  // 重要 7：纯管家页 /butler 下 @ 专项负责人或专项子话题必须经管家转达，确保发后留在本页不会 20s 后消失；独立话题保持直达
+  assert.equal(isPureButlerVisibleTarget('b-main', 'b-main', snap), true);
+  assert.equal(isPureButlerVisibleTarget('l-alpha', 'b-main', snap), false);
+  assert.equal(isPureButlerVisibleTarget('t-18', 'b-main', snap), true);
+  assert.equal(isPureButlerVisibleTarget('t-19', 'b-main', snap), false);
+
+  const rawLeadPlan = plan({ where: 'room', here: 'b-main', picks: ['l-alpha'], quote: null, snap, butler: 'b-main' });
+  const leadRes = resolvePureButlerPlan(rawLeadPlan, { picks: ['l-alpha'], quote: null, snap, butler: 'b-main' });
+  assert.equal(leadRes.relayViaButler, true, '纯管家页 @ 专项负责人须走管家转达');
+  assert.equal(leadRes.plan.topicKey, 'b-main', '落盘进管家自身话题，刷新/跨端永久留在本页不消失');
+  assert.equal(leadRes.plan.chip, 'relay');
+  assert.equal(leadRes.plan.integrator, null);
+  assert.match(leadRes.plan.line, /由管家转达给/u);
+
+  const rawSubPlan = plan({ where: 'room', here: 'b-main', picks: ['t-19'], quote: null, snap, butler: 'b-main' });
+  const subRes = resolvePureButlerPlan(rawSubPlan, { picks: ['t-19'], quote: null, snap, butler: 'b-main' });
+  assert.equal(subRes.relayViaButler, true, '纯管家页 @ 专项子话题同样走管家转达，避免 20 秒气泡消失');
+  assert.equal(subRes.plan.topicKey, 'b-main');
+  assert.equal(subRes.plan.chip, 'relay');
+
+  const rawIndepPlan = plan({ where: 'room', here: 'b-main', picks: ['t-18'], quote: null, snap, butler: 'b-main' });
+  const indepRes = resolvePureButlerPlan(rawIndepPlan, { picks: ['t-18'], quote: null, snap, butler: 'b-main' });
+  assert.equal(indepRes.relayViaButler, false, '纯管家页 @ 独立话题仍直发原话题（后端 scope=butler 照常展示）');
+  assert.equal(indepRes.plan.topicKey, 't-18');
 });

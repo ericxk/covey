@@ -388,6 +388,10 @@
   .cv.m.has-plat-badge .mcomp .mcomp-row2 {
     padding-right: 108px;
   }
+  /* 新开话题页输入框居中展示而非贴底，不与右下角托管水印重叠，不吃 108px 右边距 */
+  .cv.m.has-plat-badge .lx-newbox .mcomp .mcomp-row2 {
+    padding-right: 0;
+  }
   .cv.m.has-plat-badge .mdock.has-3acts .mcomp .mcomp-row2 .mcfg,
   .cv.m.has-plat-badge .mdock.has-3acts .mcomp .mcomp-row2 .m-model-btn {
     display: none;
@@ -1383,6 +1387,9 @@
   .cv.m.kb-open:not(.notabs) .mdock {
     padding: var(--sp-1) var(--sp-2) var(--sp-1);
     gap: 2px;
+  }
+  .cv.m.kb-open .lx-newbox .mdock {
+    padding: 0;
   }
   .cv.m.kb-open .mcomp {
     margin-bottom: 0;
