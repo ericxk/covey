@@ -21,14 +21,93 @@ export interface SensitiveRule {
 
 const HTTP_URL_PREFIX_RE = /https?:\/\/[^\s"'`<>()]*$/iu;
 const AUTH_HEADER_PREFIX_RE = /authorization[ \t]*:[ \t]*$/iu;
+const CJK_CHAR_RE = /[\u4e00-\u9fff]/u;
+const TRIVIAL_ASSIGN_VALUES = new Set(['true', 'false', 'null', 'none', 'undefined', 'yes', 'no', 'on', 'off']);
+const BEARER_DOC_WORDS = new Set([
+  'authentication', 'authorization', 'token', 'tokens', 'credential', 'credentials',
+  'scheme', 'header', 'headers', 'format', 'prefix', 'string', 'value', 'placeholder',
+]);
+const NON_SECRET_ENV_SUFFIXES = new Set([
+  'ENABLED', 'DISABLED', 'MODE', 'TYPE', 'COUNT', 'LIMIT', 'SIZE', 'LEN', 'LENGTH',
+  'TTL', 'EXPIRES', 'TIMEOUT', 'MAX', 'MIN', 'STRATEGY', 'PROVIDER', 'HEADER', 'FIELD',
+  'NAME', 'ALGO', 'FORMAT', 'LEVEL', 'DEBUG', 'FLAG', 'REQUIRED', 'OPTIONAL', 'STRICT',
+]);
+const SECRET_ENV_SINGLE_WORDS = new Set([
+  'SECRET', 'PASSWD', 'PASSWORD', 'PASS', 'TOKEN', 'COOKIE', 'CREDENTIAL', 'CREDENTIALS',
+  'WEBHOOK', 'APIKEY', 'ACCESSKEY', 'PRIVATEKEY', 'SIGNINGKEY', 'APPKEY',
+  'SESSIONID', 'SESSIONKEY', 'SESSIONSECRET',
+]);
+const DOMAIN_FILE_EXTS = new Set([
+  'json', 'yml', 'yaml', 'toml', 'ini', 'env', 'conf', 'cfg', 'txt', 'md', 'js', 'ts',
+  'jsx', 'tsx', 'mjs', 'cjs', 'py', 'rb', 'go', 'rs', 'java', 'kt', 'class', 'css', 'scss',
+  'html', 'xml', 'sh', 'zsh', 'bash', 'log', 'lock', 'bak', 'sql', 'csv', 'properties',
+  'example', 'sample', 'template', 'key', 'pub', 'crt', 'pem', 'dist',
+]);
+const CODE_DOMAIN_ROOTS = new Set([
+  'this', 'self', 'super', 'window', 'document', 'global', 'globalthis', 'process',
+  'module', 'exports', 'console', 'object', 'array', 'string', 'number', 'math', 'json',
+  'jdk', 'java', 'javax', 'sun', 'kotlin', 'android', 'system', 'std', 'core', 'alloc',
+  'react', 'node', 'vue', 'angular', 'django', 'flask', 'spring',
+]);
+const GIT_PREFIX_WORDS = new Set([
+  'feat', 'fix', 'chore', 'hotfix', 'topic', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'revert',
+]);
+const PHONE_UNIT_AFTER_RE = /^[ \t]*(?:字节|bytes?|kb|mb|gb|tb|ms|ns|us|μs|tokens?\b)/iu;
 const PUBLIC_NON_TABLE_WORDS = new Set([
   'static', 'void', 'class', 'final', 'const', 'function', 'method', 'field',
   'property', 'interface', 'enum', 'struct', 'type', 'default', 'export', 'import',
   'async', 'return', 'new', 'this', 'super', 'prototype', 'length', 'tostring',
   'valueof', 'html', 'css', 'js', 'ts', 'json', 'png', 'svg', 'jpg', 'ico', 'txt', 'md',
+  'key', 'pem', 'crt', 'cer', 'pub', 'cert', 'der', 'p12', 'pfx', 'yml', 'yaml', 'xml',
+  'pdf', 'zip', 'tar', 'gz', 'sh', 'py', 'go', 'rs', 'java', 'map', 'woff', 'woff2', 'ttf',
+  'webp', 'gif', 'mp4', 'mp3', 'lock', 'log', 'env', 'conf', 'cfg', 'ini', 'toml', 'sql',
+  'csv', 'bak', 'tmp', 'dist', 'build', 'assets', 'dir', 'folder', 'path', 'url', 'api',
+  'repo', 'package', 'index', 'main', 'app',
 ]);
 
-/** 内置敏感信息规则：覆盖凭据、私钥、令牌、认证头、口令赋值、个人标识、内网地址/域名与本机路径 */
+function splitIdentWords(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1_$2')
+    .split('_')
+    .filter(Boolean)
+    .map((w: string) => w.toUpperCase());
+}
+
+function isSensitiveEnvName(name: string): boolean {
+  const words: string[] = splitIdentWords(name);
+  if (!words.length) return false;
+  const last: string = words[words.length - 1];
+  if (words.length >= 2 && NON_SECRET_ENV_SUFFIXES.has(last)) return false;
+  for (let i = 0; i < words.length; i += 1) {
+    const w: string = words[i];
+    if (SECRET_ENV_SINGLE_WORDS.has(w)) return true;
+    if (w === 'PWD' && words.length >= 2) return true;
+    const next: string = words[i + 1] ?? '';
+    if ((w === 'API' || w === 'ACCESS' || w === 'PRIVATE' || w === 'SIGNING' || w === 'APP') && next === 'KEY') return true;
+    if (w === 'SESSION' && (next === 'ID' || next === 'KEY' || next === 'SECRET')) return true;
+    if (w === 'AUTH' && (next === 'TOKEN' || next === 'KEY' || next === 'SECRET' || next === 'PASS' || next === 'PASSWD' || next === 'PASSWORD' || next === 'CODE')) return true;
+  }
+  return false;
+}
+
+function stripOuterQuotes(s: string): string {
+  const t: string = s.trim();
+  if ((t.startsWith('"') && t.endsWith('"')) || (t.startsWith("'") && t.endsWith("'"))) {
+    return t.slice(1, -1).trim();
+  }
+  return t;
+}
+
+function isPlausibleSecretValue(rawVal: string, minLen = 3): boolean {
+  const val: string = stripOuterQuotes(rawVal);
+  if (val.length < minLen) return false;
+  if (CJK_CHAR_RE.test(val)) return false;
+  if (TRIVIAL_ASSIGN_VALUES.has(val.toLowerCase())) return false;
+  return true;
+}
+
+/** 内置敏感信息规则：覆盖凭据、私钥、令牌、认证头、口令赋值、命令行密钥参数、个人标识、内网地址/域名与本机路径 */
 export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'pem_key',
@@ -39,6 +118,13 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
     id: 'bearer',
     label: 'Bearer 令牌',
     pattern: /\bBearer(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9._~+/=-]{8,}/gu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const val: string = text.slice(start, end).replace(/^Bearer\s+/u, '');
+      if (BEARER_DOC_WORDS.has(val.toLowerCase())) return false;
+      const before: string = text.slice(Math.max(0, start - 32), start);
+      if (AUTH_HEADER_PREFIX_RE.test(before)) return true;
+      return !/^[a-z]+$/u.test(val);
+    },
   },
   {
     id: 'basic_auth',
@@ -74,12 +160,43 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'secret_kv',
     label: '密钥或口令赋值',
-    pattern: /(?:\b(?:(?:[a-z0-9_-]*_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)[ \t]*[:=][ \t]*(?:\n[ \t]*)?(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&，。；：、（）！？【】《》]{3,})|token[ \t]*[:=][ \t]*(?:\n[ \t]*)?[A-Za-z0-9._~+/=-]{8,})|(?:密码|口令|密钥|私钥|令牌)[ \t]*[：:][ \t]*(?:\n[ \t]*)?(?=[A-Za-z0-9_!@#$%^&*.~+/=-]{4,})[^\s，。；：、（）！？【】《》,;'"`<>()&]+)/giu,
+    pattern: /(?:"(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)"|'(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)'|\b(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd))[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})|(?:"token"|'token'|\btoken)[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[A-Za-z0-9._~+/=-]{8,}"|'[A-Za-z0-9._~+/=-]{8,}'|[A-Za-z0-9._~+/=-]{8,})|(?:密码|口令|密钥|私钥|令牌)[ \t]*[：:][ \t]*(?:\n[ \t]*)?(?=[A-Za-z0-9_!@#$%^&*.~+/=-]{4,})[^\s，。；：、（）！？【】《》,;'"`<>()&{}]+/giu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const raw: string = text.slice(start, end);
+      const sepMatch = /[:：=]/u.exec(raw);
+      if (!sepMatch) return false;
+      const valPart: string = raw.slice(sepMatch.index + 1).trim();
+      return isPlausibleSecretValue(valPart, 3);
+    },
+  },
+  {
+    id: 'cli_secret_flag',
+    label: '命令行密钥参数',
+    pattern: /(?:^|(?<=[\s(]))--(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|session[-_]?token|secret[-_]?key|client[-_]?secret|app[-_]?secret|private[-_]?key|signing[-_]?key|password|passwd|secret|token)(?:[ \t]*=[ \t]*|[ \t]+)(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})/giu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const raw: string = text.slice(start, end);
+      const m = /^(--[a-z0-9_-]+)(?:[ \t]*=[ \t]*|[ \t]+)([\s\S]+)$/iu.exec(raw);
+      if (!m) return false;
+      const flag: string = m[1].toLowerCase();
+      const val: string = stripOuterQuotes(m[2]);
+      if (!val || val.startsWith('-')) return false;
+      if ((flag === '--token' || flag === '--secret') && val.length < 8) return false;
+      return isPlausibleSecretValue(val, 3);
+    },
   },
   {
     id: 'env_assign',
     label: '敏感环境变量赋值',
-    pattern: /\b[A-Za-z][A-Za-z0-9_]*(?:API_?KEY|ACCESS_?KEY|SECRET|TOKEN|PASS(?:WD|WORD)?|PWD|AUTH|COOKIE|PRIVATE_?KEY|CREDENTIAL|WEBHOOK|SESSION_?(?:ID|KEY|SECRET)|APP_?KEY|SIGNING_?KEY)[A-Za-z0-9_]*=[^\s,;'"`<>()&，。；：、（）！？【】《》]+/giu,
+    pattern: /\b[A-Za-z][A-Za-z0-9_]{1,80}=[^\s,;'"`<>()&{}，。；：、（）！？【】《》]+/gu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const raw: string = text.slice(start, end);
+      const eqIdx: number = raw.indexOf('=');
+      if (eqIdx <= 0) return false;
+      const name: string = raw.slice(0, eqIdx);
+      const val: string = raw.slice(eqIdx + 1);
+      if (!isSensitiveEnvName(name)) return false;
+      return isPlausibleSecretValue(val, 1);
+    },
   },
   {
     id: 'feishu_id',
@@ -95,6 +212,13 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
     id: 'cn_phone',
     label: '手机号',
     pattern: /(?<![0-9A-Za-z_-])(?:\+?86[\s-]?)?1[3-9]\d{9}(?![0-9A-Za-z_-])/gu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const raw: string = text.slice(start, end);
+      if (raw.startsWith('+') || raw.startsWith('86') || /[\s-]/u.test(raw)) return true;
+      const after: string = text.slice(end, Math.min(text.length, end + 16));
+      if (PHONE_UNIT_AFTER_RE.test(after)) return false;
+      return true;
+    },
   },
   {
     id: 'private_ip',
@@ -104,15 +228,27 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'internal_domain',
     label: '内网域名',
-    pattern: /(?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:internal|intranet|corp|local|lan|private)(?:\.[a-z0-9-]+)*(?::\d{1,5})?(?:\/[^\s"'`<>()\]），。；：、！？【】《》]*)?/giu,
+    pattern: /(?<![a-z0-9-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:internal|intranet|corp|local|lan|private)(?:\.[a-z0-9-]+)*(?::\d{1,5})?(?:\/[^\s"'`<>()\]），。；：、！？【】《》]*)?/giu,
     accept: (text: string, start: number, end: number): boolean => {
       if (start > 0 && text[start - 1] === '@') return false;
       const raw: string = text.slice(start, end);
       if (/^https?:\/\//iu.test(raw)) return true;
+      const hasPortOrPath: boolean = raw.includes(':') || raw.includes('/');
       const host: string = raw.split(/[/:]/u)[0];
       const parts: string[] = host.split('.').filter(Boolean);
-      // 仅两段且无端口/路径（如 item.private / window.local）容易与代码属性混淆，至少三段或带端口/路径才视作内网域名
-      return parts.length >= 3 || raw.includes(':') || raw.includes('/');
+      const lowerParts: string[] = parts.map((p: string) => p.toLowerCase());
+      if (!hasPortOrPath) {
+        // 仅两段且无端口/路径（如 item.private / window.local）容易与代码属性混淆
+        if (parts.length < 3) return false;
+        const last: string = lowerParts[lowerParts.length - 1];
+        // 本地配置文件（settings.local.json / docker-compose.local.yml / app.env.local）不是内网域名
+        if (DOMAIN_FILE_EXTS.has(last)) return false;
+        if (last === 'local' && lowerParts.includes('env')) return false;
+        // 代码属性链与语言包路径（this.state.private / jdk.internal.misc.Unsafe）不是内网域名
+        if (CODE_DOMAIN_ROOTS.has(lowerParts[0])) return false;
+        if (parts.some((p: string) => /[A-Z]/u.test(p))) return false;
+      }
+      return true;
     },
   },
   {
@@ -157,10 +293,16 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
     id: 'git_branch',
     label: '内部开发分支',
     pattern: /\b(?:feat|fix|chore|hotfix|topic)\/[A-Za-z0-9._/-]+/gu,
-    accept: (text: string, start: number): boolean => {
-      if (start === 0) return true;
-      const before: string = text.slice(Math.max(0, start - 96), start);
-      return !HTTP_URL_PREFIX_RE.test(before);
+    accept: (text: string, start: number, end: number): boolean => {
+      if (start > 0) {
+        const before: string = text.slice(Math.max(0, start - 96), start);
+        if (HTTP_URL_PREFIX_RE.test(before)) return false;
+      }
+      const raw: string = text.slice(start, end);
+      const segments: string[] = raw.toLowerCase().split('/').filter(Boolean);
+      // 提交前缀举例词组（如 fix/feat、feat/fix/chore）不是具体分支名
+      if (segments.length >= 2 && segments.every((seg: string) => GIT_PREFIX_WORDS.has(seg))) return false;
+      return true;
     },
   },
 ];
@@ -335,11 +477,13 @@ function findInlineClose(src: string, from: number, delim: string): number {
   return -1;
 }
 
-/** 将行内 Markdown（**粗体**、`行内代码`、~~删除线~~、*斜体*）剥离成纯文本，同时记录字符映射与包裹边界 */
+/** 将行内 Markdown（**粗体**、__粗体__、`行内代码`、~~删除线~~、*斜体*、_斜体_）剥离成纯文本，同时记录字符映射与包裹边界 */
 function projectInlineMarkdown(src: string): ProjectedMarkdown {
   let plain = '';
   const map: number[] = [];
   const wrappers: InlineWrapper[] = [];
+
+  const isIdentChar = (ch: string | undefined): boolean => Boolean(ch) && /[A-Za-z0-9_]/u.test(ch);
 
   const walk = (start: number, end: number): void => {
     let i: number = start;
@@ -367,10 +511,28 @@ function projectInlineMarkdown(src: string): ProjectedMarkdown {
           continue;
         }
       }
+      if (ch === '_' && src[i + 1] === '_' && !isIdentChar(src[i - 1]) && !/\s/u.test(src[i + 2] ?? '')) {
+        const close: number = findInlineClose(src, i + 2, '__');
+        if (close > i + 2 && close < end && !/\s/u.test(src[close - 1] ?? '') && !isIdentChar(src[close + 2])) {
+          wrappers.push({ delim: '__', openStart: i, openEnd: i + 2, closeStart: close, closeEnd: close + 2 });
+          walk(i + 2, close);
+          i = close + 2;
+          continue;
+        }
+      }
       if (ch === '*' && src[i + 1] !== '*' && !/\s/u.test(src[i + 1] ?? '') && (i === start || src[i - 1] !== '*')) {
         const close: number = findInlineClose(src, i + 1, '*');
         if (close > i + 1 && close < end && src[close + 1] !== '*' && !/\s/u.test(src[close - 1] ?? '')) {
           wrappers.push({ delim: '*', openStart: i, openEnd: i + 1, closeStart: close, closeEnd: close + 1 });
+          walk(i + 1, close);
+          i = close + 1;
+          continue;
+        }
+      }
+      if (ch === '_' && src[i + 1] !== '_' && !isIdentChar(src[i - 1]) && !/\s/u.test(src[i + 1] ?? '')) {
+        const close: number = findInlineClose(src, i + 1, '_');
+        if (close > i + 1 && close < end && src[close + 1] !== '_' && !/\s/u.test(src[close - 1] ?? '') && !isIdentChar(src[close + 1])) {
+          wrappers.push({ delim: '_', openStart: i, openEnd: i + 1, closeStart: close, closeEnd: close + 1 });
           walk(i + 1, close);
           i = close + 1;
           continue;
@@ -722,6 +884,8 @@ export function stripInlineMarks(s: string): string {
   return s
     .replace(/\[([^\]]+)\]\(([^)]+)\)/gu, '$1')
     .replace(/\*\*([^*]+)\*\*/gu, '$1')
+    .replace(/(?<![A-Za-z0-9_])__([^_]+)__(?![A-Za-z0-9_])/gu, '$1')
+    .replace(/(?<![A-Za-z0-9_])_([^_\s][^_]*)_(?![A-Za-z0-9_])/gu, '$1')
     .replace(/`([^`]+)`/gu, '$1')
     .replace(/~~([^~]+)~~/gu, '$1');
 }
@@ -1109,7 +1273,15 @@ export function applyShareRedaction(
           seqCounter,
         });
         allHits.push(...altRes.hits);
-        keptImages.push({ dataUrl: im.dataUrl, alt: altRes.text });
+        const rawAltText: string = altRes.text;
+        let finalAlt: string = rawAltText;
+        if (rawAltText.length > 160) {
+          let cut = 159;
+          const openIdx: number = rawAltText.lastIndexOf('[[', cut);
+          if (openIdx >= 0 && rawAltText.indexOf(']]', openIdx) >= cut) cut = openIdx;
+          finalAlt = `${rawAltText.slice(0, cut).trimEnd()}…`;
+        }
+        keptImages.push({ dataUrl: im.dataUrl, alt: finalAlt });
       } else {
         keptImages.push({ dataUrl: im.dataUrl });
       }

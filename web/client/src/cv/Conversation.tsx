@@ -150,8 +150,8 @@ export const Conversation: React.FC<{
   mobileModelTo?: string;
   /** 旁栏精读笔记摘录回调（划词「记入笔记」/ 段落与表格摘录 / 整轮摘录统一走这里） */
   onNoteExcerpt?: (req: NoteExcerptRequest) => void;
-  /** 笔记栏「填入输入框」信号：每次递增把 Markdown 追加到当前话题输入框并聚焦（不关笔记栏） */
-  composerAppendSignal?: { id: number; text: string } | null;
+  /** 笔记栏「填入输入框」信号：每次递增把 Markdown 追加到当前话题输入框并聚焦（不关笔记栏），带 topicKey 防切话题重放 */
+  composerAppendSignal?: { id: number; topicKey?: string; text: string } | null;
 }> = ({ topicKey, mode, who = '', placeholder, butler = false, head, lead, tail, extra, config, onUserScroll, launch, room, hold = false, readonly, inviteSignal = 0, mobileModelLabel, mobileModelTo, onNoteExcerpt, composerAppendSignal }) => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
@@ -623,6 +623,7 @@ export const Conversation: React.FC<{
   const prevAppendIdRef = useRef<number>(0);
   useEffect(() => {
     if (!composerAppendSignal || composerAppendSignal.id <= prevAppendIdRef.current || readonly) return;
+    if (composerAppendSignal.topicKey && composerAppendSignal.topicKey !== topicKey) return;
     prevAppendIdRef.current = composerAppendSignal.id;
     const curText: string = getDraft(topicKey);
     const merged: string = appendToDraftMarkdown(curText, composerAppendSignal.text);

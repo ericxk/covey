@@ -28,7 +28,7 @@ export interface NoteEditorProps {
   sourceMode: boolean;
   readOnly?: boolean;
   placeholder?: string;
-  onChange: (markdown: string) => void;
+  onChange: (markdown: string, opts?: { preserveTrailing?: boolean }) => void;
   onBlurFlush?: () => void;
   onJumpAnchor: (anchor: NoteAnchorInfo) => void;
 }
@@ -251,7 +251,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
     e.preventDefault();
     const edit = applyTextPaste(ta.value, ta.selectionStart ?? ta.value.length, ta.selectionEnd ?? ta.value.length, linkedMd);
     lastMd.current = edit.value;
-    onChange(edit.value);
+    onChange(edit.value, { preserveTrailing: true });
     window.requestAnimationFrame(() => {
       ta.setSelectionRange(edit.start, edit.end);
     });
@@ -271,7 +271,7 @@ export const NoteEditor: React.FC<NoteEditorProps> = ({
           onPaste={handleSourcePaste}
           onChange={(e: React.ChangeEvent<HTMLTextAreaElement>) => {
             lastMd.current = e.target.value;
-            onChange(e.target.value);
+            onChange(e.target.value, { preserveTrailing: true });
           }}
           onBlur={() => onBlurFlush?.()}
         />

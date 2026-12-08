@@ -117,7 +117,7 @@ const ExcerptBlock: React.FC<{ tag: ExcerptTag; children?: React.ReactNode }> = 
         onClick={handleExcerpt}
       >
         <BookmarkPlus strokeWidth={1.6} aria-hidden="true" />
-        <span>摘录</span>
+        <span className="ex-act-lbl" data-label="摘录" aria-hidden="true" />
       </button>
     </Tag>
   );
@@ -194,9 +194,10 @@ const MdInner: React.FC<{ body: string; dim?: boolean; said?: boolean }> = ({ bo
   const idx: TopicIndex | null = useTopicIndexStore((s: TopicIndex) => (linked ? s : null));
   const blocks: RichBlock[] | null = useMemo(() => (said || !hasRich(body) ? null : richBlocks(body)), [body, said]);
   const render = (text: string): React.ReactNode => renderText(text, !!said, idx);
+  const content: React.ReactNode = blocks ? <RichBody blocks={blocks} render={render} /> : render(body);
   return (
     <div className={said ? 'mdans mdsaid' : 'mdans'} style={dim ? { opacity: 0.75 } : undefined}>
-      {blocks ? <RichBody blocks={blocks} render={render} /> : render(body)}
+      {said ? <NoteExcerptCtx.Provider value={null}>{content}</NoteExcerptCtx.Provider> : content}
     </div>
   );
 };

@@ -750,6 +750,126 @@
     margin-top: 6px;
     font-size: 12px;
   }
+
+  /* 通用划词轻工具条（SelectionToolbar）：随对话首屏加载，保证管家大厅与负责人房间冷启动就有完整样式 */
+  .cv .sel-bar {
+    position: fixed;
+    z-index: var(--z-modal);
+    transform: translate(-50%, -100%);
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: var(--sp-1);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    border: 1px solid var(--hairline-strong);
+    box-shadow: var(--elev-shadow);
+    user-select: none;
+  }
+  .cv .sel-bar-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--t1);
+    font: var(--fw-medium) var(--fs-xs)/1 var(--font);
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease);
+  }
+  .cv .sel-bar-btn:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+  .cv .sel-bar-btn svg {
+    width: 13px;
+    height: 13px;
+    flex: none;
+    color: var(--t2);
+  }
+  .cv .sel-bar-btn:hover svg {
+    color: var(--a1);
+  }
+
+  /* 非悬停段落、标题与表格摘录入口（按钮文案经 ::after 绘制，不进正文 DOM 文本流，跨段划词与复制零混入） */
+  .cv .ex-blk {
+    position: relative;
+  }
+  .cv .ex-act {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 0 8px;
+    margin-left: var(--sp-2);
+    border: 1px solid transparent;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--t3);
+    font: var(--fw-normal) var(--fs-xs)/1 var(--font);
+    vertical-align: middle;
+    cursor: pointer;
+    user-select: none;
+    opacity: 0.72;
+    transition: opacity 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+  }
+  .cv .ex-act-lbl::after {
+    content: attr(data-label);
+  }
+  .cv .ex-act:hover,
+  .cv .ex-act:focus-visible,
+  .cv .ex-blk.is-armed .ex-act {
+    opacity: 1;
+    background: var(--bg-subtle);
+    border-color: var(--hairline);
+    color: var(--t1);
+  }
+  .cv .ex-act svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
+  .cv .ex-blk.is-p .ex-act {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .cv .ex-blk.is-p:hover .ex-act,
+  .cv .ex-blk.is-p:focus-within .ex-act,
+  .cv .ex-blk.is-p.is-armed .ex-act {
+    opacity: 1;
+    pointer-events: auto;
+  }
+  .cv .mdt-excerpt {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    min-height: 24px;
+    padding: 0 8px;
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-sm);
+    background: var(--surface);
+    color: var(--t2);
+    font: var(--fw-normal) var(--fs-xs)/1 var(--font);
+    cursor: pointer;
+    user-select: none;
+    transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
+  }
+  .cv .mdt-excerpt:hover {
+    background: var(--bg-hover);
+    border-color: var(--hairline-strong);
+    color: var(--t1);
+  }
+  .cv .mdt-excerpt svg {
+    width: 12px;
+    height: 12px;
+    flex: none;
+  }
 }
 
 @layer desktop {
@@ -810,5 +930,13 @@
   .cv:not(.m) .ps-tpill-in,
   .cv:not(.m) .to-latest-in {
     display: contents;
+  }
+}
+
+@layer phone {
+  .cv.m .sel-bar-btn {
+    min-height: var(--hit);
+    padding: 0 12px;
+    font-size: var(--fs-sm);
   }
 }

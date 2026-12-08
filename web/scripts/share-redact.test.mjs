@@ -468,3 +468,79 @@ test('网页导出与长图共源去格式脱敏：粗体/行内代码/跨行换
   });
   assert.doesNotMatch(defensiveHtml, /href="[^"]*<span/u, '即使输入已带脱敏标记的 href 也不得渲染破损 <a>');
 });
+
+test('脱敏补齐与新误伤清零：JSON/Python字典/全角冒号/下划线强调/CLI 参数全拦截，max_tokens 等零误伤，80k 病态输入线性耗时，链接文字脱敏不破损', () => {
+  const mustCatch = [
+    ['JSON 引号键（代码块）', '```json\n{"password": "hunter2secret", "api_key": "Qx9fK2mZpL8vT3wR"}\n```', ['hunter2secret', 'Qx9fK2mZpL8vT3wR']],
+    ['JSON 引号键（正文）', '配置是 {"password": "hunter2secret"}', ['hunter2secret']],
+    ['Python 字典', "cfg = {'api_key': 'Qx9fK2mZpL8vT3wR'}", ['Qx9fK2mZpL8vT3wR']],
+    ['下划线粗体键名', '__password__: hunter2secret', ['hunter2secret']],
+    ['下划线斜体键名', '_password_: hunter2secret', ['hunter2secret']],
+    ['全角冒号', 'password：hunter2secret', ['hunter2secret']],
+    ['命令行 --password', 'mysql -u root --password hunter2secret', ['hunter2secret']],
+    ['命令行 --token', 'curl --token Qx9fK2mZpL8vT3wR https://example.feishu.cn/docx/Abcdef12', ['Qx9fK2mZpL8vT3wR']],
+  ];
+  for (const [name, body, secrets] of mustCatch) {
+    const r = applyShareRedaction(
+      { title: 't', turns: [{ role: 'agent', who: 'Covey', body }] },
+      { autoRedact: true, redactedBlockIds: new Set() },
+    );
+    const out = r.doc.turns[0].body;
+    for (const s of secrets) {
+      assert.ok(!out.includes(s), `${name} 不得残留原文 ${s}，实际：${out}`);
+    }
+    assert.ok(out.includes(REDACT_INLINE_TOKEN), `${name} 应替换为脱敏标记`);
+  }
+
+  const mustNotFalsePositive = [
+    ['max_tokens 参数', '把 max_tokens=4096 调到 8192'],
+    ['num_tokens 统计', '日志里 num_tokens=1532'],
+    ['OAUTH 开关', 'OAUTH_ENABLED=true 时走单点登录'],
+    ['bypass 开关', 'bypass=true 只在本地用'],
+    ['author 参数', 'git log --author=alice 看提交'],
+    ['passes 计数', 'test passes=12 fails=0'],
+    ['settings.local.json', '改了 settings.local.json 里的端口'],
+    ['docker-compose.local.yml', '用 docker-compose.local.yml 起服务'],
+    ['app.env.local', '把变量写进 app.env.local 文件'],
+    ['jdk.internal 包名', 'jdk.internal.misc.Unsafe 不能直接用'],
+    ['this.state.private', 'const x = this.state.private;'],
+    ['Bearer authentication 说明', '接口用 Bearer authentication 鉴权'],
+    ['password 中文规则说明', 'password: 至少8位含大写'],
+    ['public.key 文件', '把公钥存为 public.key 再上传'],
+    ['中文令牌说明', '令牌：每个用户一份'],
+    ['11 位字节数', '共处理 15012345678 字节'],
+    ['fix/feat 词组', '提交前缀分 fix/feat 两类'],
+  ];
+  for (const [name, sample] of mustNotFalsePositive) {
+    assert.equal(findSensitiveRanges(sample).length, 0, `${name} 不应误伤：${sample}`);
+    assert.equal(redactText(sample, true), sample);
+  }
+
+  // 病态长输入（8 万字连续 TOKEN）必须在线性毫秒级完成
+  const t0 = performance.now();
+  const pathological = 'TOKEN'.repeat(16_000);
+  assert.equal(findSensitiveRanges(pathological).length, 0);
+  const dt = performance.now() - t0;
+  assert.ok(dt < 200, `80k 病态输入耗时 ${dt.toFixed(1)}ms 超过 200ms 预算`);
+
+  // 链接文字含脱敏项时，导出只读网页仍渲染为合法 <a> 而不碎成裸 Markdown
+  const linkDoc = {
+    title: '链接测试',
+    turns: [{ role: 'agent', who: 'Covey', body: '打开 [文档 alice@corp.example](https://example.feishu.cn/docx/MockDoc12345678)' }],
+  };
+  const linkRed = applyShareRedaction(linkDoc, { autoRedact: true, redactedBlockIds: new Set() });
+  const linkHtml = renderShareDocument(linkRed.doc);
+  assert.ok(!linkHtml.includes('alice@corp.example'));
+  assert.match(linkHtml, /<a href="https:\/\/example\.feishu\.cn\/docx\/MockDoc12345678"[^>]*>文档 <span class="sh-redact"[^>]*>已脱敏<\/span><\/a>/u, '链接文字脱敏后须保留合法 <a> 而不退化为裸 Markdown');
+
+  // 超长附图说明先脱敏再截断，尾部令牌不会因先截断漏检，且截断补省略号
+  const longNote = `${'正常说明'.repeat(42)} 邮箱 secret@corp.example 结尾`;
+  const longTurns = roundsToShareTurns(
+    [{ key: 'r1', seq: 1, who: 'Covey', owner: [{ key: 'o1', seq: 1, role: 'owner', status: 'done', body: '看图', images: [{ id: 'im1', kind: 'sent', w: 100, h: 100, note: longNote }] }], agent: null }],
+    new Map([['im1', 'data:image/png;base64,AAAA']]),
+  );
+  const longRed = applyShareRedaction({ title: '长附图说明', turns: longTurns }, { autoRedact: true, redactedBlockIds: new Set() });
+  assert.equal(longRed.autoHitCount, 1, '超 160 字位置后的附图敏感信息须照常命中脱敏');
+  assert.ok(!longRed.doc.turns[0].images[0].alt.includes('secret@corp.example'));
+  assert.ok(longRed.doc.turns[0].images[0].alt.endsWith('…'), '脱敏后截断须补省略号');
+});

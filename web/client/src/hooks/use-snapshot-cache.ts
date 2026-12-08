@@ -5,6 +5,7 @@ import type { TurnsWire } from '@client/src/api/workbench';
 import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
 import { pendingOps } from '@client/src/data/pendingOps';
 import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
+import { clearNoteDraftScope, flushDirtyNotesOnHide, setNoteDraftScope } from '@client/src/cv/noteStore';
 import { setSyncedAt, getSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { markCompactSnap } from '@client/src/lib/compactSnap';
@@ -63,6 +64,7 @@ export function useSnapshotCache(): void {
     }
     whoRef.current = who;
     kickSaveRef.current?.();
+    setNoteDraftScope(siteOf(window.location), who);
     void pendingOps.setScope(siteOf(window.location), who).then(() => resumePendingOps(qc));
     whenIdle(() => void pruneIdb(siteOf(window.location), who), 5000);
   }, [who, qc]);
@@ -72,6 +74,7 @@ export function useSnapshotCache(): void {
     whoRef.current = null;
     dropBoot();
     clearStored();
+    clearNoteDraftScope();
     void pendingOps.clearStored();
   }, [status]);
 
@@ -135,23 +138,28 @@ export function useSnapshotCache(): void {
     const onHide = (): void => {
       if (document.visibilityState === 'hidden') {
         flush();
+        flushDirtyNotesOnHide(qc);
         void pendingOps.flush();
       } else {
         recheckAwaitingOps(qc);
       }
+    };
+    const onPageHide = (): void => {
+      flush();
+      flushDirtyNotesOnHide(qc);
     };
     const onOnline = (): void => {
       recheckAwaitingOps(qc);
     };
     document.addEventListener('visibilitychange', onHide);
     window.addEventListener('online', onOnline);
-    window.addEventListener('pagehide', flush);
+    window.addEventListener('pagehide', onPageHide);
     return () => {
       kickSaveRef.current = null;
       off();
       document.removeEventListener('visibilitychange', onHide);
       window.removeEventListener('online', onOnline);
-      window.removeEventListener('pagehide', flush);
+      window.removeEventListener('pagehide', onPageHide);
       if (timer !== undefined) window.clearTimeout(timer);
       cancelIdle?.();
     };

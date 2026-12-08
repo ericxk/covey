@@ -6,7 +6,7 @@ import { BookOpen, ExternalLink, FileText, FolderInput, FolderOutput, Link2, Lis
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotTopic, TurnView } from '@shared/api.interface';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
-import { useSettings, useSnapshot, useSnapshotLive, useTurns } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useSnapshotLive, useTurns, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { shortTime } from './format';
 import { Conversation } from './Conversation';
 import { Head } from './Shell';
@@ -60,7 +60,7 @@ import { NoteRail } from './NoteRail';
 import { NoteSheet } from './NoteSheet';
 import { jumpToNoteAnchor } from './noteAnchorJump';
 import type { NoteExcerptRequest } from './noteExcerptCtx';
-import { buildExcerptMarkdown, type NoteAnchorInfo } from './noteModel';
+import { buildExcerptMarkdown, isNotesSupported, type NoteAnchorInfo } from './noteModel';
 import {
   appendExcerptToNote,
   setNoteRailOpen,
@@ -94,12 +94,13 @@ const TopicHead: React.FC<{
   lastStatus?: string;
   drawerCount: string;
   onOpenDrawer: () => void;
+  noteSupported: boolean;
   noteOpen: boolean;
   noteUnsentCount: number;
   noteFeishuLinked: boolean;
   onToggleNote: () => void;
   onInvite: () => void;
-}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite }) => {
+}> = ({ t, qKeys, workspace, turns, turnsReady, running, failed, lastStatus, drawerCount, onOpenDrawer, noteSupported, noteOpen, noteUnsentCount, noteFeishuLinked, onToggleNote, onInvite }) => {
   const desktop: boolean = useIsDesktop();
   const nav = usePaneNavigate();
   const paneRoot = usePaneRootRef();
@@ -234,34 +235,38 @@ const TopicHead: React.FC<{
                 <span>进度与产物</span>
                 {drawerCount ? <span className="tdr-n">{drawerCount}</span> : null}
               </button>
-              <button
-                type="button"
-                className={`btn sm nr-open-btn${noteOpen ? ' is-on' : ''}`}
-                onClick={onToggleNote}
-                aria-pressed={noteOpen}
-                data-testid="topic-note-open"
-                title={noteFeishuLinked ? '旁栏精读笔记（已关联飞书文档）' : '打开旁栏精读笔记'}
-              >
-                <NotebookPen strokeWidth={1.6} aria-hidden="true" />
-                <span>笔记</span>
-                {noteUnsentCount > 0 ? <span className="nr-open-n short">{noteUnsentCount}</span> : null}
-                {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
-              </button>
+              {noteSupported ? (
+                <button
+                  type="button"
+                  className={`btn sm nr-open-btn${noteOpen ? ' is-on' : ''}`}
+                  onClick={onToggleNote}
+                  aria-pressed={noteOpen}
+                  data-testid="topic-note-open"
+                  title={noteFeishuLinked ? '旁栏精读笔记（已关联飞书文档）' : '打开旁栏精读笔记'}
+                >
+                  <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+                  <span>笔记</span>
+                  {noteUnsentCount > 0 ? <span className="nr-open-n short">{noteUnsentCount}</span> : null}
+                  {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
+                </button>
+              ) : null}
               {shown ? <button type="button" className="btn pri sm a-hact" onClick={go}>{shown.label}</button> : null}
             </span>
           ) : (
             <>
-              <button
-                type="button"
-                className={`m-hdr-note-btn${noteOpen ? ' is-on' : ''}`}
-                data-testid="mobile-note-btn"
-                aria-label={noteUnsentCount > 0 ? `精读笔记（${noteUnsentCount} 条待发）` : '精读笔记'}
-                aria-pressed={noteOpen}
-                onClick={onToggleNote}
-              >
-                <NotebookPen strokeWidth={1.6} aria-hidden="true" />
-                <span>{noteUnsentCount > 0 ? `笔记 ${noteUnsentCount}` : '笔记'}</span>
-              </button>
+              {noteSupported ? (
+                <button
+                  type="button"
+                  className={`m-hdr-note-btn${noteOpen ? ' is-on' : ''}`}
+                  data-testid="mobile-note-btn"
+                  aria-label={noteUnsentCount > 0 ? `精读笔记（${noteUnsentCount} 条待发）` : '精读笔记'}
+                  aria-pressed={noteOpen}
+                  onClick={onToggleNote}
+                >
+                  <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+                  <span>{noteUnsentCount > 0 ? `笔记 ${noteUnsentCount}` : '笔记'}</span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="m-hdr-art-btn"
@@ -521,9 +526,11 @@ const TopicPage: React.FC = () => {
   const holdNow: boolean = enterHold(asking, loc.search);
   const [seenKey, setSeenKey] = useState<string>(key);
   const [holdKey, setHoldKey] = useState<string>(holdNow ? key : '');
+  const [composerAppendSignal, setComposerAppendSignal] = useState<{ id: number; topicKey: string; text: string } | null>(null);
   if (seenKey !== key) {
     setSeenKey(key);
     setHoldKey(holdNow ? key : '');
+    if (composerAppendSignal !== null) setComposerAppendSignal(null);
   }
   const hold: boolean = !!key && holdKey === key;
   useEffect(() => {
@@ -535,8 +542,10 @@ const TopicPage: React.FC = () => {
   const hasRailParam: boolean = new URLSearchParams(loc.search).has('rail');
   const [drawerOpen, setDrawerOpen] = useState<boolean>(hasRailParam);
   const [inviteSignal, setInviteSignal] = useState<number>(0);
-  const [composerAppendSignal, setComposerAppendSignal] = useState<{ id: number; text: string } | null>(null);
-  const noteOpen: boolean = useNoteRailOpen(paneId);
+  const webContract: number | undefined = useWebContract();
+  const webOps: readonly string[] | undefined = useWebOps();
+  const noteSupported: boolean = isNotesSupported(webContract, webOps);
+  const noteOpen: boolean = useNoteRailOpen(paneId) && noteSupported;
   useEffect(() => {
     if (hasRailParam) setDrawerOpen(true);
   }, [hasRailParam, key]);
@@ -605,9 +614,9 @@ const TopicPage: React.FC = () => {
     setNoteRailOpen(paneId, false);
   }, [paneId]);
   const onInsertComposer = useCallback((markdown: string): void => {
-    if (!markdown.trim()) return;
-    setComposerAppendSignal((prev) => ({ id: (prev?.id ?? 0) + 1, text: markdown }));
-  }, []);
+    if (!markdown.trim() || !key) return;
+    setComposerAppendSignal((prev) => ({ id: (prev?.id ?? 0) + 1, topicKey: key, text: markdown }));
+  }, [key]);
   const onNoteExcerpt = useCallback((req: NoteExcerptRequest): void => {
     const excerptMd: string = buildExcerptMarkdown({
       seq: req.seq,
@@ -675,11 +684,11 @@ const TopicPage: React.FC = () => {
       onInvite: triggerInvite,
       runHeadAction: splitHeadAction ? runSplitHeadAction : null,
       noteOpen,
-      noteUnsentCount,
-      toggleNote: onToggleNote,
+      noteUnsentCount: noteSupported ? noteUnsentCount : 0,
+      toggleNote: noteSupported ? onToggleNote : undefined,
     });
     return () => setTopicPaneActions(paneId, null);
-  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteOpen, noteUnsentCount, onToggleNote]);
+  }, [inSplit, paneActive, paneId, key, t, drawerCount, splitHeadAction, openDrawer, triggerInvite, runSplitHeadAction, noteSupported, noteOpen, noteUnsentCount, onToggleNote]);
   // 非 /topics/<key> 路径（如分屏切焦或保活冻结过渡帧）直接空渲染，不误跳看板
   if (!key) return null;
   // 超过 30 天、网页上没有的话题（搜索里点了带 ?fetch=1 来）：先取回，有了再画对话；手机保留页头与切换入口
@@ -712,6 +721,7 @@ const TopicPage: React.FC = () => {
           lastStatus={last?.status}
           drawerCount={drawerCount}
           onOpenDrawer={openDrawer}
+          noteSupported={noteSupported}
           noteOpen={noteOpen}
           noteUnsentCount={noteUnsentCount}
           noteFeishuLinked={noteFeishuLinked}
@@ -726,7 +736,7 @@ const TopicPage: React.FC = () => {
           placeholder={placeholder}
           hold={hold}
           inviteSignal={inviteSignal}
-          onNoteExcerpt={noteReadOnly && !topicProject ? undefined : onNoteExcerpt}
+          onNoteExcerpt={!noteSupported || (noteReadOnly && !topicProject) ? undefined : onNoteExcerpt}
           composerAppendSignal={composerAppendSignal}
           readonly={t && !topicAllows(t, 'say') ? <ReadOnlyBar t={t} /> : undefined}
           // 顶部仅在有活跃长命令、到点回来看或代发草稿时露轻巧无框提示带，无则零占位直进对话流

@@ -215,23 +215,15 @@ export function projectGroupCounts(
   };
 }
 
-/** 在侧栏专项分组计数里扣除已静默退场的失败话题，避免已读/已接管失败继续撑起红点数字 */
+/** 对齐侧栏专项分组与看板/手机角标的「停住」计数口径：退场仅让列表项下沉普通区，不再扣除分组停住数 */
 export function retireProjectGroupCounts(
   counts: ProjectGroupCounts,
-  own: readonly SnapshotTopic[],
-  retiredStoppedKeys: ReadonlySet<string>,
-  qKeys: ReadonlySet<string>,
-  live = true,
+  _own: readonly SnapshotTopic[],
+  _retiredStoppedKeys: ReadonlySet<string>,
+  _qKeys: ReadonlySet<string>,
+  _live = true,
 ): ProjectGroupCounts {
-  if (!retiredStoppedKeys.size || counts.stopped <= 0) return counts;
-  let retiredCount = 0;
-  for (const t of own) {
-    if (!retiredStoppedKeys.has(t.key)) continue;
-    const v = selectTopicView(t, { qKeys, live });
-    if (!v.waiting && v.stopped) retiredCount += 1;
-  }
-  if (!retiredCount) return counts;
-  return { ...counts, stopped: Math.max(0, counts.stopped - retiredCount) };
+  return counts;
 }
 
 /** 解析侧栏失败话题的一键快捷重跑参数与按钮文案（严格校验群权限、topicAllows 与 job_id） */

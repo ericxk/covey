@@ -217,4 +217,10 @@ test('尺寸刻度与 avatar-picker.css 契约：全量进 @layer、零裸色值
 
   const scheme1 = fs.readFileSync(path.join(CV_DIR, 'scheme1.css'), 'utf8');
   assert.doesNotMatch(scheme1, /\.cv\s+\.pj-av-pop\b/u, '旧 scheme1.css 中的 .pj-av-pop 须移除，由进层样式表接管');
+
+  const roleAvatarSrc = fs.readFileSync(path.join(CV_DIR, 'RoleAvatar.tsx'), 'utf8');
+  const pickerSrc = fs.readFileSync(path.join(CV_DIR, 'ProjectAvatarPicker.tsx'), 'utf8');
+  assert.match(roleAvatarSrc, /loading=\{lazy \? 'lazy' : undefined\}/u, 'RoleAvatar 须支持 loading="lazy"');
+  assert.match(pickerSrc, /PHONE_PICKER_GRID_SIZE\} zoom=\{false\} lazy/u, '手机头像网格须启用懒加载');
+  assert.match(pickerSrc, /DESKTOP_PICKER_GRID_SIZE\} zoom=\{false\} lazy/u, '桌面头像网格须启用懒加载');
 });

@@ -6,10 +6,10 @@
  */
 import React from 'react';
 import { BookmarkPlus, Copy, MessageSquarePlus } from 'lucide-react';
-import { cleanNodeText, extractTurnContextFromElement } from './noteExcerptCtx';
+import { cleanNodeText, extractSelectionText, extractTurnContextFromElement } from './noteExcerptCtx';
 import { clampSelectionCoords } from './noteModel';
 
-export { clampSelectionCoords };
+export { clampSelectionCoords, extractSelectionText };
 
 export interface SelectionPopoverState {
   x: number;
@@ -28,7 +28,7 @@ export function resolveFeedSelection(
   viewport: { width: number; height: number },
 ): SelectionPopoverState | null {
   if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
-  const text: string = sel.toString().trim();
+  const text: string = extractSelectionText(sel);
   if (!text) return null;
 
   const anchorNode: Node | null = sel.anchorNode;

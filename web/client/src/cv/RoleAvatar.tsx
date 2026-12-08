@@ -21,14 +21,26 @@ export const RoleAvatar: React.FC<{
   zoom?: boolean;
   zoomLabel?: string;
   onChangeAvatar?: () => void;
-}> = ({ name, size = 22, zoom, zoomLabel, onChangeAvatar }) => {
+  lazy?: boolean;
+}> = ({ name, size = 22, zoom, zoomLabel, onChangeAvatar, lazy = false }) => {
   const src: string | undefined = pictureUrl(name);
   if (!src) {
     return <UserRound className="a-avatar a-avatar-empty" aria-hidden="true" width={size} height={size} />;
   }
   const canZoom: boolean = zoom ?? false;
   if (!canZoom) {
-    return <img className="a-avatar" src={src} alt="" aria-hidden="true" width={size} height={size} />;
+    return (
+      <img
+        className="a-avatar"
+        src={src}
+        alt=""
+        aria-hidden="true"
+        width={size}
+        height={size}
+        loading={lazy ? 'lazy' : undefined}
+        decoding={lazy ? 'async' : undefined}
+      />
+    );
   }
   const friendly: string = avatarLabel(name);
   const trigger = (e: React.SyntheticEvent): void => {

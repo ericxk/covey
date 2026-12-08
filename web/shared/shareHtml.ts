@@ -106,7 +106,14 @@ export function normalizeShareInput(
       const im = (rawImg && typeof rawImg === 'object' ? rawImg : {}) as Record<string, unknown>;
       const dataUrl = asStr(im.dataUrl);
       if (isSafeShareImageUrl(dataUrl)) {
-        const alt = asStr(im.alt).slice(0, 80);
+        const rawAlt = asStr(im.alt).trim();
+        let alt = rawAlt;
+        if (rawAlt.length > 80) {
+          let cut = 79;
+          const openIdx = rawAlt.lastIndexOf('[[', cut);
+          if (openIdx >= 0 && rawAlt.indexOf(']]', openIdx) >= cut) cut = openIdx;
+          alt = `${rawAlt.slice(0, cut).trimEnd()}…`;
+        }
         images.push({ dataUrl, ...(alt ? { alt } : {}) });
       }
     }
@@ -151,6 +158,48 @@ export function safeLinkHref(url: string): string | null {
   return trimmed;
 }
 
+/** 扫描替换支持嵌套方括号（如 [[已脱敏]]）的 Markdown 链接，避免链接文字脱敏后退化成裸 Markdown */
+function replaceMarkdownLinks(input: string, onLink: (label: string, hrefRaw: string) => string): string {
+  let out = '';
+  let i = 0;
+  while (i < input.length) {
+    if (input[i] === '[' && input[i + 1] !== '[') {
+      let j = i + 1;
+      let depth = 1;
+      let valid = true;
+      while (j < input.length && depth > 0) {
+        if (input[j] === '\n') {
+          valid = false;
+          break;
+        }
+        if (input[j] === '[') depth += 1;
+        else if (input[j] === ']') depth -= 1;
+        j += 1;
+      }
+      if (valid && depth === 0 && input[j] === '(') {
+        const label = input.slice(i + 1, j - 1);
+        let k = j + 1;
+        let pDepth = 1;
+        while (k < input.length && pDepth > 0) {
+          if (/\s/u.test(input[k])) break;
+          if (input[k] === '(') pDepth += 1;
+          else if (input[k] === ')') pDepth -= 1;
+          k += 1;
+        }
+        if (pDepth === 0 && k > j + 2) {
+          const hrefRaw = input.slice(j + 1, k - 1);
+          out += onLink(label, hrefRaw);
+          i = k;
+          continue;
+        }
+      }
+    }
+    out += input[i];
+    i += 1;
+  }
+  return out;
+}
+
 /** 行内 Markdown 渲染（所有原文先转义，再还原安全格式；受保护的链接标签不向 href 属性注入脱敏 HTML） */
 function renderInline(raw: string): string {
   const codes: string[] = [];
@@ -161,7 +210,7 @@ function renderInline(raw: string): string {
     codes.push(`<code>${renderRedactionTokens(inner)}</code>`);
     return `\u0000CODE${idx}\u0000`;
   });
-  text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, hrefRaw: string) => {
+  text = replaceMarkdownLinks(text, (label: string, hrefRaw: string) => {
     const decoded = hrefRaw.replace(/&amp;/g, '&');
     if (decoded.includes(REDACT_INLINE_LITERAL) || decoded.includes(REDACT_BLOCK_LITERAL)) {
       const renderedLabel = renderRedactionTokens(label).trim();
@@ -176,8 +225,10 @@ function renderInline(raw: string): string {
     return `\u0000LINK${idx}\u0000`;
   });
   text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
+  text = text.replace(/(?<![A-Za-z0-9_])__([^_\n]+)__(?![A-Za-z0-9_])/g, '<strong>$1</strong>');
   text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  text = text.replace(/(^|[^A-Za-z0-9_])_([^_\n]+)_(?![A-Za-z0-9_])/g, '$1<em>$2</em>');
   text = renderRedactionTokens(text);
   text = text.replace(/\u0000LINK(\d+)\u0000/g, (_m, i: string) => links[Number(i)] ?? '');
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? '');

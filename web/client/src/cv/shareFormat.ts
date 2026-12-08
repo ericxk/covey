@@ -53,7 +53,9 @@ export function roundsToShareTurns(rounds: ShareRound[], dataUrls?: ReadonlyMap<
     for (const im of t.images) {
       const u = dataUrls.get(String(im.id || '').toLowerCase());
       if (u) {
-        const alt = String(im.note || '').replace(/\s+/gu, ' ').trim().slice(0, 160);
+        // 脱敏前保留完整附图说明（仅做上限保护），避免截断点劈开敏感令牌导致漏脱敏
+        const cleanNote = String(im.note || '').replace(/\s+/gu, ' ').trim();
+        const alt = cleanNote.length > 1000 ? `${cleanNote.slice(0, 999)}…` : cleanNote;
         imgs.push({ dataUrl: u, ...(alt ? { alt } : {}) });
       }
     }

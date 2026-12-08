@@ -135,4 +135,7 @@ test('底部抽屉正文滚顶接管下拉关闭：scrollTop<=0 接管、1.3 方
   assert.match(sheetSrc, /addEventListener\('animationend',\s*lockSheet\)/u, 'Sheet.tsx 须在首次 animationend 后锁定 is-entered');
   assert.match(sheetSrc, /addEventListener\('animationend',\s*lockScrim\)/u, 'Sheet.tsx 须在遮罩首次 animationend 后锁定 is-entered');
   assert.match(sheetSrc, /sheetEl\.classList\.add\('is-entered',\s*'is-dragging'\)/u, '入场中途开始下拉时须立即锁定 is-entered 防止松手回弹重播入场动画');
+  assert.match(sheetSrc, /useState<boolean>\(false\)/u, 'Sheet.tsx 须用 React 状态维护 entered，防止父组件改 className 冲掉 is-entered');
+  assert.match(sheetSrc, /data-entered=\{entered \? '1' : undefined\}/u, 'Sheet.tsx 须输出 data-entered 锁住入场动画');
+  assert.match(primCss, /\.m-sheet\[data-entered="1"\],\.cv \.m-scrim\[data-entered="1"\]\{animation:none\}/u, 'primitives.css 须按 data-entered="1" 关闭入场动画');
 });

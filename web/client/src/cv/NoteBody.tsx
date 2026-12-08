@@ -32,7 +32,7 @@ import { portalRoot } from './useFloatingPop';
 import { NoteEditor } from './NoteEditor';
 import { NoteFeishuMenu } from './NoteFeishuMenu';
 import {
-  applySummaryArchive,
+  applySummaryArchiveToLatest,
   buildSendTargetOptions,
   buildSummaryPayload,
   extractUnsentEntries,
@@ -47,12 +47,14 @@ import {
   fetchNote,
   flushNoteSave,
   resolveLocalNoteConflict,
+  selectNoteEntry,
   setNoteScopeForTopic,
   setNoteSourceMode,
   updateNoteMarkdown,
   useNoteEntry,
   useNoteScopeForTopic,
   useNoteSourceMode,
+  useNoteStore,
 } from './noteStore';
 
 export interface NoteBodyProps {
@@ -94,6 +96,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const activeKey: string = scope === 'project' && project?.key ? project.key : topicKey;
   const activeReadOnly: boolean = scope === 'topic' ? noteReadOnly : false;
   const entry = useNoteEntry(scope, activeKey);
+  const editorReadOnly: boolean = activeReadOnly || !entry.loaded || entry.loading;
   const sourceMode: boolean = useNoteSourceMode(scope, activeKey);
 
   const [excludedIds, setExcludedIds] = useState<ReadOnlySetState>(() => new Set());
@@ -192,7 +195,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   };
 
   const handleSummarySend = async (): Promise<void> => {
-    if (sending || !activeTarget) return;
+    if (sending || !activeTarget || !entry.loaded) return;
     if (!summaryPreview.markdown || summaryPreview.count === 0) {
       toast.message('当前没有待汇总发送的笔记条目');
       return;
@@ -200,7 +203,9 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     setSending(true);
     try {
       const text: string = summaryPreview.markdown;
-      let ok = false;
+      const sentCount: number = summaryPreview.count;
+      const sentRawBlocks: string[] = summaryPreview.sentEntries.map((item: UnsentNoteEntry) => item.rawMarkdown);
+      let phase: 'done' | 'timeout' | 'failed' | 'unsent' = 'failed';
       let errMsg = '';
 
       if (activeTarget.kind === 'new_topic') {
@@ -211,9 +216,9 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
         const targetProj: string | undefined = project?.key && launchData.supports_project ? project.key : undefined;
         const payload: LaunchPayload = launchPayload(launchData, launchData.preselect, text, [], onDevice(launchData, launchData.preselect), targetProj);
         const res = await sendOp({ op_id: newOpId(), kind: 'launch', payload: { ...payload } }, qc, undefined, undefined, 90_000);
-        ok = res.phase === 'done';
+        phase = res.phase;
         errMsg = res.message;
-        if (ok) {
+        if (phase === 'done') {
           const num: number = Number(/T(\d+)/u.exec(res.message)?.[1] ?? 0);
           const created = num ? snap?.topics.find((x: SnapshotTopic) => x.number === num) : undefined;
           toast.success(res.message || '已按笔记汇总开启新话题', created && onNavigateTopic ? {
@@ -228,20 +233,30 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           { op_id: newOpId(), kind: 'say', topic_key: activeTarget.targetTopicKey, payload },
           qc,
         );
-        ok = res.phase === 'done';
+        phase = res.phase;
         errMsg = res.message;
-        if (ok) {
-          toast.success(`已汇总发送 ${summaryPreview.count} 条给 ${activeTarget.shortLabel}，笔记已留档`);
+        if (phase === 'done') {
+          toast.success(`已汇总发送 ${sentCount} 条给 ${activeTarget.shortLabel}，笔记已留档`);
         }
       }
 
-      if (!ok) {
+      if (phase === 'timeout') {
+        toast.message(
+          activeTarget.kind === 'new_topic'
+            ? '已提交待确认：新开话题仍在处理中，请稍后在侧栏确认，避免重复创建'
+            : `已提交待确认：汇总消息已进入发件箱，请去 ${activeTarget.shortLabel} 确认是否已发出，避免重复发送`,
+        );
+        return;
+      }
+
+      if (phase !== 'done') {
         toast.error(errMsg || '汇总发送失败，笔记内容已原样保留');
         return;
       }
 
-      // 发送成功后在笔记中插入浅色归档分隔线，不清空历史并同步刷新未发计数
-      const archived = applySummaryArchive(entry.markdown, activeTarget.shortLabel, selectedIds, new Date());
+      // 回执确认后再读取此刻最新正文定位已发条目并插入归档分隔线，保留发送等待期间新增的摘录与编辑
+      const latestEntry = selectNoteEntry(useNoteStore.getState(), scope, activeKey);
+      const archived = applySummaryArchiveToLatest(latestEntry.markdown, sentRawBlocks, activeTarget.shortLabel, new Date());
       setExcludedIds(new Set());
       setPickerOpen(false);
       updateNoteMarkdown(scope, activeKey, archived.nextMarkdown, qc, {
@@ -305,8 +320,11 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                 type="button"
                 className="nr-sync is-err short"
                 data-testid="note-sync-retry"
-                title={entry.syncError || '点击重试同步'}
-                onClick={() => void flushNoteSave(scope, activeKey, qc)}
+                title={entry.syncError || (entry.loaded ? '点击重试同步' : '点击重试加载')}
+                onClick={() => {
+                  if (!entry.loaded) void fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
+                  else void flushNoteSave(scope, activeKey, qc);
+                }}
               >
                 <RefreshCw strokeWidth={1.6} aria-hidden="true" />
                 <span>{syncWord}</span>
@@ -375,8 +393,15 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       {entry.syncStatus === 'error' && entry.syncError ? (
         <div className="nr-errbar" role="alert" data-testid="note-sync-error">
           <span>{entry.syncError}</span>
-          <button type="button" className="btn sm" onClick={() => void flushNoteSave(scope, activeKey, qc)}>
-            重试保存
+          <button
+            type="button"
+            className="btn sm"
+            onClick={() => {
+              if (!entry.loaded) void fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
+              else void flushNoteSave(scope, activeKey, qc);
+            }}
+          >
+            {entry.loaded ? '重试保存' : '重试加载'}
           </button>
         </div>
       ) : null}
@@ -423,17 +448,22 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           value={entry.markdown}
           externalRev={entry.externalRev}
           sourceMode={sourceMode}
-          readOnly={activeReadOnly}
+          readOnly={editorReadOnly}
           placeholder={
-            scope === 'project' && project
-              ? `记录「${project.title}」跨话题的精读结论、关键依据与待跟进事项…`
-              : '选中对话文字点「记入笔记」，或直接在此写下精读批注…'
+            !entry.loaded
+              ? '正在载入笔记…'
+              : scope === 'project' && project
+                ? `记录「${project.title}」跨话题的精读结论、关键依据与待跟进事项…`
+                : '选中对话文字点「记入笔记」，或直接在此写下精读批注…'
           }
-          onChange={(nextMd: string) => {
-            updateNoteMarkdown(scope, activeKey, nextMd, qc, { readOnly: activeReadOnly });
+          onChange={(nextMd: string, opts?: { preserveTrailing?: boolean }) => {
+            updateNoteMarkdown(scope, activeKey, nextMd, qc, {
+              readOnly: activeReadOnly,
+              preserveTrailing: opts?.preserveTrailing,
+            });
           }}
           onBlurFlush={() => {
-            if (!activeReadOnly && entry.dirty && !entry.localConflict) {
+            if (!editorReadOnly && entry.dirty && !entry.localConflict) {
               void flushNoteSave(scope, activeKey, qc);
             }
           }}
@@ -480,7 +510,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
             type="button"
             className="btn sm nr-insert-btn"
             data-testid="note-insert-composer"
-            disabled={topicReadOnly || summaryPreview.count === 0}
+            disabled={!entry.loaded || topicReadOnly || summaryPreview.count === 0}
             title={topicReadOnly ? '当前话题不可发言' : '将勾选的未发笔记追加到当前输入框，不关闭笔记栏'}
             onClick={handleInsertComposer}
           >
@@ -521,7 +551,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           type="button"
           className="btn sm pri nr-send-btn short"
           data-testid="note-summary-send"
-          disabled={sending || !activeTarget || summaryPreview.count === 0}
+          disabled={!entry.loaded || sending || !activeTarget || summaryPreview.count === 0}
           onClick={() => void handleSummarySend()}
         >
           <Send strokeWidth={1.6} aria-hidden="true" />

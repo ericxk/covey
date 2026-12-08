@@ -60,3 +60,57 @@ export function cleanNodeText(el: Element): string {
   clone.querySelectorAll('[data-note-ui="1"]').forEach((n: Element) => n.remove());
   return (clone.textContent ?? '').replace(/\s+/gu, ' ').trim();
 }
+
+const SELECTION_BLOCK_TAGS = new Set([
+  'P', 'DIV', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'LI',
+  'BLOCKQUOTE', 'PRE', 'TR', 'SECTION', 'ARTICLE', 'HEADER', 'FOOTER',
+]);
+
+/** 从克隆出的选区片段中抽取干净正文：跳过 data-note-ui 按钮节点并保留跨段换行 */
+function textFromClonedFragment(root: DocumentFragment): string {
+  root.querySelectorAll('[data-note-ui="1"]').forEach((n: Element) => n.remove());
+  const chunks: string[] = [];
+  const walk = (node: Node): void => {
+    if (node.nodeType === 3) {
+      chunks.push(node.nodeValue ?? '');
+      return;
+    }
+    if (node.nodeType !== 1) {
+      node.childNodes.forEach(walk);
+      return;
+    }
+    const el = node as Element;
+    if (el.getAttribute('data-note-ui') === '1') return;
+    if (el.tagName === 'BR') {
+      chunks.push('\n');
+      return;
+    }
+    const isBlock: boolean = SELECTION_BLOCK_TAGS.has(el.tagName);
+    if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n')) {
+      chunks.push('\n');
+    }
+    el.childNodes.forEach(walk);
+    if (isBlock && chunks.length > 0 && !chunks[chunks.length - 1].endsWith('\n')) {
+      chunks.push('\n');
+    }
+  };
+  walk(root);
+  return chunks.join('').replace(/\n{3,}/gu, '\n\n').trim();
+}
+
+/** 从浏览器 Selection 提取不含界面按钮字样（[data-note-ui="1"]）的选区文本 */
+export function extractSelectionText(sel: Selection | null): string {
+  if (!sel || sel.isCollapsed || !sel.rangeCount) return '';
+  try {
+    const range: Range = sel.getRangeAt(0);
+    if (typeof range?.cloneContents === 'function') {
+      const frag: DocumentFragment = range.cloneContents();
+      if (frag && typeof frag.querySelectorAll === 'function') {
+        return textFromClonedFragment(frag);
+      }
+    }
+  } catch {
+    /* 兜底回退原生选区文本 */
+  }
+  return sel.toString().trim();
+}

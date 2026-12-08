@@ -2,136 +2,7 @@
  * 全量归入 @layer ui / desktop / phone / state；零裸十六进制色值、零 env(safe-area-inset-*)、零裸 vh。 */
 
 @layer ui {
-  /* ---- 1. 通用划词轻工具条（SelectionToolbar） ---- */
-  .cv .sel-bar {
-    position: fixed;
-    z-index: var(--z-modal);
-    transform: translate(-50%, -100%);
-    display: inline-flex;
-    align-items: center;
-    gap: 2px;
-    padding: var(--sp-1);
-    border-radius: var(--r-md);
-    background: var(--surface);
-    border: 1px solid var(--hairline-strong);
-    box-shadow: var(--elev-shadow);
-    user-select: none;
-  }
-
-  .cv .sel-bar-btn {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    min-height: 28px;
-    padding: 0 10px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--t1);
-    font: var(--fw-medium) var(--fs-xs)/1 var(--font);
-    cursor: pointer;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    transition: background-color 140ms var(--ease), color 140ms var(--ease);
-  }
-
-  .cv .sel-bar-btn:hover {
-    background: var(--bg-hover);
-    color: var(--ink);
-  }
-
-  .cv .sel-bar-btn svg {
-    width: 13px;
-    height: 13px;
-    flex: none;
-    color: var(--t2);
-  }
-
-  .cv .sel-bar-btn:hover svg {
-    color: var(--a1);
-  }
-
-  /* ---- 2. 非悬停段落、标题与表格摘录入口 ---- */
-  .cv .ex-blk {
-    position: relative;
-  }
-
-  .cv .ex-act {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-height: 24px;
-    padding: 0 8px;
-    margin-left: var(--sp-2);
-    border: 1px solid transparent;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--t3);
-    font: var(--fw-normal) var(--fs-xs)/1 var(--font);
-    vertical-align: middle;
-    cursor: pointer;
-    user-select: none;
-    opacity: 0.72;
-    transition: opacity 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
-  }
-
-  .cv .ex-act:hover,
-  .cv .ex-act:focus-visible,
-  .cv .ex-blk.is-armed .ex-act {
-    opacity: 1;
-    background: var(--bg-subtle);
-    border-color: var(--hairline);
-    color: var(--t1);
-  }
-
-  .cv .ex-act svg {
-    width: 12px;
-    height: 12px;
-    flex: none;
-  }
-
-  .cv .ex-blk.is-p .ex-act {
-    opacity: 0;
-    pointer-events: none;
-  }
-
-  .cv .ex-blk.is-p:hover .ex-act,
-  .cv .ex-blk.is-p:focus-within .ex-act,
-  .cv .ex-blk.is-p.is-armed .ex-act {
-    opacity: 1;
-    pointer-events: auto;
-  }
-
-  .cv .mdt-excerpt {
-    display: inline-flex;
-    align-items: center;
-    gap: 4px;
-    min-height: 24px;
-    padding: 0 8px;
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-sm);
-    background: var(--surface);
-    color: var(--t2);
-    font: var(--fw-normal) var(--fs-xs)/1 var(--font);
-    cursor: pointer;
-    user-select: none;
-    transition: background-color 140ms var(--ease), color 140ms var(--ease), border-color 140ms var(--ease);
-  }
-
-  .cv .mdt-excerpt:hover {
-    background: var(--bg-hover);
-    border-color: var(--hairline-strong);
-    color: var(--t1);
-  }
-
-  .cv .mdt-excerpt svg {
-    width: 12px;
-    height: 12px;
-    flex: none;
-  }
-
-  /* ---- 3. 锚点回跳 1.2s 高亮闪环 ---- */
+  /* ---- 1. 锚点回跳 1.2s 高亮闪环（划词工具条 .sel-bar 与段落/表格摘录按钮已迁至对话首屏样式 conversation-c.css） ---- */
   @keyframes note-jump-flash {
     0% {
       background-color: var(--accent-soft);
@@ -1081,10 +952,25 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    left: -4px;
-    width: 8px;
+    left: -6px;
+    width: 12px;
     cursor: col-resize;
+    touch-action: none;
     z-index: 2;
+  }
+
+  .cv:not(.m) .nr-resize::before {
+    content: "";
+    position: absolute;
+    top: 50%;
+    left: 4px;
+    width: 4px;
+    height: 36px;
+    transform: translateY(-50%);
+    border-radius: var(--r-pill);
+    background: var(--hairline-strong);
+    opacity: 0;
+    transition: opacity 140ms var(--ease), background-color 140ms var(--ease);
   }
 
   .cv:not(.m) .nr-resize::after {
@@ -1092,10 +978,16 @@
     position: absolute;
     top: 0;
     bottom: 0;
-    left: 3px;
+    left: 5px;
     width: 2px;
     background: transparent;
     transition: background-color 140ms var(--ease);
+  }
+
+  .cv:not(.m) .nr-resize:hover::before,
+  .cv:not(.m) .nr-rail.is-dragging .nr-resize::before {
+    opacity: 1;
+    background: var(--a1);
   }
 
   .cv:not(.m) .nr-resize:hover::after,
@@ -1172,13 +1064,13 @@
 
   .cv .note-msheet {
     height: 65dvh;
-    max-height: 92dvh;
+    max-height: calc(var(--app-h, 100dvh) - 48px);
     padding-bottom: 0;
     transition: height 200ms var(--ease);
   }
 
   .cv .note-msheet.is-tall {
-    height: 92dvh;
+    height: min(92dvh, calc(var(--app-h, 100dvh) - 48px));
   }
 
   .cv .note-msheet .m-sheet-body {
@@ -1242,11 +1134,5 @@
   .cv .nf-pop.is-mobile .nf-close,
   .cv .nf-pop.is-mobile .nf-copy-btn {
     min-height: var(--hit);
-  }
-
-  .cv.m .sel-bar-btn {
-    min-height: var(--hit);
-    padding: 0 12px;
-    font-size: var(--fs-sm);
   }
 }

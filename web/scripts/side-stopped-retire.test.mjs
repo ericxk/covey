@@ -129,11 +129,11 @@ test('同专项更新话题接管：仅当旧失败早于接管话题开工时�
   const seenFresh = resolveRetiredStoppedKeys(all, rawStopped, { 'p3-fresh-fail': stoppedFailureSig(freshFail) }, { qKeys: new Set() });
   assert.equal(seenFresh.has('p3-fresh-fail'), true, '用户实际点开看过新失败后仍可正常静默退场');
 
-  // 专项分组计数扣除已退场失败，不再亮红点数字
+  // 专项分组停住计数与看板口径保持一致，不再扣除已退场失败（退场仅影响列表排序下沉与高优红点）
   const baseCounts = projectGroupCounts([oldFail, newerRun], undefined, rawStopped, new Set(), true);
   assert.equal(baseCounts.stopped, 1);
   const retiredCounts = retireProjectGroupCounts(baseCounts, [oldFail, newerRun], retired, new Set(), true);
-  assert.equal(retiredCounts.stopped, 0, '退场后专项分组红点计数归零');
+  assert.equal(retiredCounts.stopped, 1, '侧栏专项分组停住数须与看板口径对齐，不扣除退场话题');
   assert.equal(retiredCounts.running, 1);
 });
 

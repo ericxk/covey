@@ -49,10 +49,17 @@ function normalizeMarks(
   return set;
 }
 
+interface SanitizeState {
+  dropped: boolean;
+}
+
 /** 提取子树中的合法行内节点，防止异常嵌套块节点落进段落或标题内部 */
-function collectInlines(node: PmNode, parentType: NodeType, out: PmNode[]): void {
+function collectInlines(node: PmNode, parentType: NodeType, out: PmNode[], state: SanitizeState): void {
   if (node.isInline) {
-    if (!parentType.contentMatch.matchType(node.type)) return;
+    if (!parentType.contentMatch.matchType(node.type)) {
+      if (node.textContent || node.isLeaf) state.dropped = true;
+      return;
+    }
     let marks: readonly Mark[] = Mark.none;
     for (const m of node.marks) {
       if (parentType.allowsMarkType(m.type)) marks = m.addToSet(marks);
@@ -60,7 +67,7 @@ function collectInlines(node: PmNode, parentType: NodeType, out: PmNode[]): void
     out.push(node.mark(marks));
     return;
   }
-  node.forEach((child: PmNode) => collectInlines(child, parentType, out));
+  node.forEach((child: PmNode) => collectInlines(child, parentType, out, state));
 }
 
 /** 构造已通过 ProseMirror node.check() 校验的节点；attrs 异常时退回默认属性 */
@@ -85,14 +92,14 @@ function createCheckedNode(
 }
 
 /** 将子节点列表按目标容器的 ContentMatch 规则对齐：包裹裸行内节点、补齐必需前导/尾部块（如空引用与空列表项） */
-function fitChildrenToContainer(nodeType: NodeType, children: PmNode[], schema: Schema): PmNode[] {
+function fitChildrenToContainer(nodeType: NodeType, children: PmNode[], schema: Schema, state: SanitizeState): PmNode[] {
   if (nodeType.isTextblock) {
     if (nodeType.spec.code) {
       const text: string = children.map((c: PmNode) => c.textContent).join('');
       return text ? [schema.text(text)] : [];
     }
     const inlines: PmNode[] = [];
-    for (const child of children) collectInlines(child, nodeType, inlines);
+    for (const child of children) collectInlines(child, nodeType, inlines, state);
     return inlines;
   }
 
@@ -103,9 +110,12 @@ function fitChildrenToContainer(nodeType: NodeType, children: PmNode[], schema: 
     if (!inlineRun.length) return;
     if (paraType) {
       const inlines: PmNode[] = [];
-      for (const n of inlineRun) collectInlines(n, paraType, inlines);
+      for (const n of inlineRun) collectInlines(n, paraType, inlines, state);
       const wrapped: PmNode | null = createCheckedNode(paraType, null, Fragment.from(inlines), Mark.none);
       if (wrapped) normalized.push(wrapped);
+      else if (inlines.some((n: PmNode) => Boolean(n.textContent) || n.isLeaf)) state.dropped = true;
+    } else if (inlineRun.some((n: PmNode) => Boolean(n.textContent) || n.isLeaf)) {
+      state.dropped = true;
     }
     inlineRun = [];
   };
@@ -152,7 +162,10 @@ function fitChildrenToContainer(nodeType: NodeType, children: PmNode[], schema: 
     const text: string = child.textContent;
     if (text && paraType) {
       const para: PmNode | null = createCheckedNode(paraType, null, Fragment.from(schema.text(text)), Mark.none);
-      if (para) tryPush(para);
+      if (para && tryPush(para)) continue;
+    }
+    if (text || child.isLeaf) {
+      state.dropped = true;
     }
   }
 
@@ -168,6 +181,7 @@ function sanitizeChildren(
   rawChildren: JSONContent['content'],
   schema: Schema,
   parentType: NodeType,
+  state: SanitizeState,
 ): PmNode[] {
   if (!Array.isArray(rawChildren) || !rawChildren.length) return [];
   const markParent: NodeType = parentType.inlineContent ? parentType : (schema.nodes.paragraph ?? parentType);
@@ -184,7 +198,7 @@ function sanitizeChildren(
     const nodeType: NodeType | undefined = typeof child.type === 'string' ? schema.nodes[child.type] : undefined;
     if (!nodeType) {
       if (Array.isArray(child.content) && child.content.length) {
-        out.push(...sanitizeChildren(child.content, schema, parentType));
+        out.push(...sanitizeChildren(child.content, schema, parentType, state));
       }
       continue;
     }
@@ -193,38 +207,51 @@ function sanitizeChildren(
     if (nodeType.isLeaf) {
       const leaf: PmNode | null = createCheckedNode(nodeType, child.attrs, null, marks);
       if (leaf) out.push(leaf);
+      else state.dropped = true;
       continue;
     }
-    const innerRaw: PmNode[] = sanitizeChildren(child.content, schema, nodeType);
-    const fitted: PmNode[] = fitChildrenToContainer(nodeType, innerRaw, schema);
+    const innerRaw: PmNode[] = sanitizeChildren(child.content, schema, nodeType, state);
+    const fitted: PmNode[] = fitChildrenToContainer(nodeType, innerRaw, schema, state);
     const container: PmNode | null = createCheckedNode(nodeType, child.attrs, Fragment.from(fitted), marks);
-    if (container) out.push(container);
+    if (container) {
+      out.push(container);
+    } else {
+      state.dropped = true;
+    }
   }
   return out;
 }
 
-/** 按当前 Schema 清洗 @tiptap/markdown 解析出的整篇 JSON 文档，保证每个块都能通过 node.check() */
-export function sanitizeTiptapDoc(doc: JSONContent, schema: Schema): JSONContent {
+/** 按当前 Schema 清洗 @tiptap/markdown 解析出的整篇 JSON 文档，同时返回是否因节点校验失败发生静默丢节点 */
+export function sanitizeTiptapDocWithReport(doc: JSONContent, schema: Schema): { doc: JSONContent; dropped: boolean } {
   const rawChildren: JSONContent['content'] = Array.isArray(doc.content) ? doc.content : [];
-  if (!rawChildren.length) return { type: 'doc', content: [] };
+  if (!rawChildren.length) return { doc: { type: 'doc', content: [] }, dropped: false };
+  const state: SanitizeState = { dropped: false };
   const topType: NodeType = schema.topNodeType;
-  const sanitized: PmNode[] = sanitizeChildren(rawChildren, schema, topType);
-  if (!sanitized.length) return { type: 'doc', content: [] };
-  const fitted: PmNode[] = fitChildrenToContainer(topType, sanitized, schema);
-  if (!fitted.length) return { type: 'doc', content: [] };
+  const sanitized: PmNode[] = sanitizeChildren(rawChildren, schema, topType, state);
+  if (!sanitized.length) return { doc: { type: 'doc', content: [] }, dropped: state.dropped };
+  const fitted: PmNode[] = fitChildrenToContainer(topType, sanitized, schema, state);
+  if (!fitted.length) return { doc: { type: 'doc', content: [] }, dropped: state.dropped };
   const checkedDoc: PmNode | null = createCheckedNode(topType, null, Fragment.from(fitted), Mark.none);
-  if (!checkedDoc) return { type: 'doc', content: [] };
-  return checkedDoc.toJSON() as JSONContent;
+  if (!checkedDoc) return { doc: { type: 'doc', content: [] }, dropped: true };
+  return { doc: checkedDoc.toJSON() as JSONContent, dropped: state.dropped };
 }
 
-/** 按 Markdown 解析结果粘贴进编辑器；先按 Schema 清洗并切断历史分组，确认文档实际变化后才返回快照 */
+/** 按当前 Schema 清洗 @tiptap/markdown 解析出的整篇 JSON 文档，保证每个块都能通过 node.check() */
+export function sanitizeTiptapDoc(doc: JSONContent, schema: Schema): JSONContent {
+  return sanitizeTiptapDocWithReport(doc, schema).doc;
+}
+
+/** 按 Markdown 解析结果粘贴进编辑器；先按 Schema 清洗并切断历史分组，若有节点被丢弃或文档未变则返回 null 整体回退纯文本粘贴 */
 export function applyMarkdownPaste(
   ed: PasteEditorLike,
   parsed: JSONContent,
   plain: string,
 ): MarkdownPasteSnapshot | null {
   const schema: Schema | undefined = ed.state.schema ?? ed.state.doc.type.schema;
-  const cleanDoc: JSONContent = schema ? sanitizeTiptapDoc(parsed, schema) : parsed;
+  const sanitized = schema ? sanitizeTiptapDocWithReport(parsed, schema) : { doc: parsed, dropped: false };
+  if (sanitized.dropped) return null;
+  const cleanDoc: JSONContent = sanitized.doc;
   const blocks: JSONContent[] = Array.isArray(cleanDoc.content) ? cleanDoc.content : [];
   if (!blocks.length) return null;
 

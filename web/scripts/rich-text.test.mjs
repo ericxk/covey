@@ -12,7 +12,7 @@ import {
   stripSentinelFromTiptapDoc,
   tidyMarkdown,
 } from '../client/src/cv/markdownCjk.ts';
-import { applyMarkdownPaste, revertMarkdownPasteToPlain, sanitizeTiptapDoc } from '../client/src/cv/richPaste.ts';
+import { applyMarkdownPaste, revertMarkdownPasteToPlain, sanitizeTiptapDoc, sanitizeTiptapDocWithReport } from '../client/src/cv/richPaste.ts';
 
 const src = readFileSync(new URL('../client/src/cv/RichText.tsx', import.meta.url), 'utf8');
 
@@ -741,4 +741,47 @@ test('applyMarkdownPaste 失败或文档未变时返回 null 且 RichText 仅在
   assert.match(src, /const RichStarterKit = StarterKit\.extend\(/u, 'RichText 须通过 RichStarterKit 放开 code mark 互斥');
   assert.match(src, /excludes:\s*'code'/u, 'code mark 须仅排斥自身重复，允许与加粗/链接等共存');
   assert.match(src, /sanitizeTiptapDoc\(/u, 'CjkMarkdown 解析出口须统一按 Schema 清洗');
+});
+
+test('richPaste：createCheckedNode 两次校验均失败丢节点时，整体返回 null 回退纯文本粘贴', async () => {
+  const { Schema } = await import('@tiptap/pm/model');
+  const { EditorState } = await import('@tiptap/pm/state');
+  const strictSchema = new Schema({
+    nodes: {
+      doc: { content: 'block+' },
+      paragraph: { group: 'block', content: 'inline*', toDOM: () => ['p', 0] },
+      // 必填字符串属性且无默认值：若 attrs 缺失，两次 createAndFill + check() 都会校验失败返回 null
+      strictCard: { group: 'block', atom: true, attrs: { reqId: { validate: 'string' } }, toDOM: () => ['div', 0] },
+      text: { group: 'inline' },
+    },
+  });
+  const badParsed = {
+    type: 'doc',
+    content: [
+      { type: 'paragraph', content: [{ type: 'text', text: '正常段落一' }] },
+      { type: 'strictCard', attrs: {} },
+      { type: 'paragraph', content: [{ type: 'text', text: '正常段落二' }] },
+    ],
+  };
+  const rep = sanitizeTiptapDocWithReport(badParsed, strictSchema);
+  assert.equal(rep.dropped, true, '节点两次校验均失败被丢弃时必须上报 dropped=true');
+
+  const initState = EditorState.create({
+    schema: strictSchema,
+    doc: strictSchema.nodeFromJSON({ type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: '已有内容' }] }] }),
+  });
+  let insertCalled = false;
+  const fakeEd = {
+    isEmpty: false,
+    state: initState,
+    view: { dispatch() {} },
+    commands: {
+      setContent: () => true,
+      insertContent: () => { insertCalled = true; return true; },
+      focus: () => true,
+      undo: () => true,
+    },
+  };
+  assert.equal(applyMarkdownPaste(fakeEd, badParsed, '正常段落一\n丢失卡片原文\n正常段落二'), null, '清洗丢节点时必须整体返回 null 回退原生纯文本粘贴');
+  assert.equal(insertCalled, false, '回退纯文本时不得部分写入截断后的富文本');
 });

@@ -74,6 +74,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
   const feishu = entry.meta?.feishu ?? null;
   const conflict: NoteOpConflict | null = entry.feishuConflict;
   const pendingCount: number = feishu?.pending_append ?? 0;
+  const actionsLocked: boolean = entry.feishuBusy || readOnly || !entry.loaded;
 
   useEffect(() => {
     setTitleInput(defaultTitle);
@@ -192,6 +193,8 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
         },
       } : undefined);
       setRebindMode(false);
+    } else if (res.timeout) {
+      toast.message(res.message);
     } else {
       toast.error(res.message);
     }
@@ -209,6 +212,9 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
       toast.success(res.message);
       setDocUrlInput('');
       setRebindMode(false);
+    } else if (res.timeout) {
+      toast.message(res.message);
+      setUrlError(res.message);
     } else {
       setUrlError(res.message);
     }
@@ -218,6 +224,8 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     const res = await syncFeishuNoteDoc(scope, targetKey, 'append', qc);
     if (res.ok) {
       toast.success(res.message);
+    } else if (res.timeout) {
+      toast.message(res.message);
     } else {
       toast.error(res.message);
     }
@@ -227,6 +235,8 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     const res = await syncFeishuNoteDoc(scope, targetKey, 'overwrite_check', qc);
     if (res.ok) {
       toast.success(res.message);
+    } else if (res.timeout) {
+      toast.message(res.message);
     } else if (!res.conflict) {
       toast.error(res.message);
     }
@@ -236,6 +246,8 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     const res = await syncFeishuNoteDoc(scope, targetKey, 'overwrite_force', qc);
     if (res.ok) {
       toast.success(res.message);
+    } else if (res.timeout) {
+      toast.message(res.message);
     } else {
       toast.error(res.message);
     }
@@ -253,7 +265,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
         data-testid="note-feishu-url-input"
         placeholder="https://example.feishu.cn/docx/..."
         value={docUrlInput}
-        disabled={entry.feishuBusy || readOnly}
+        disabled={actionsLocked}
         onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
           setDocUrlInput(e.target.value);
           if (urlError) setUrlError('');
@@ -277,7 +289,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
           type="button"
           className="btn sm pri"
           data-testid="note-feishu-bind-submit"
-          disabled={entry.feishuBusy || readOnly || !docUrlInput.trim()}
+          disabled={actionsLocked || !docUrlInput.trim()}
           onClick={() => void handleBind()}
         >
           <Link2 strokeWidth={1.6} aria-hidden="true" />
@@ -342,6 +354,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                     <span>覆盖前发现改动或评论</span>
                   </div>
                   <p className="nf-guard-msg">{conflict.message}</p>
+                  <p className="nf-hint">覆盖会直接替换飞书文档内容，飞书上的原有内容与评论不会被 Covey 备份（本地笔记不受影响）。</p>
                   <ul className="nf-guard-facts">
                     {conflict.remote_rev !== undefined ? (
                       <li>远端最新修订：v{String(conflict.remote_rev)}</li>
@@ -358,7 +371,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       type="button"
                       className="btn sm pri"
                       data-testid="feishu-conflict-append"
-                      disabled={entry.feishuBusy || readOnly}
+                      disabled={actionsLocked}
                       onClick={() => void handleAppend()}
                     >
                       改用安全追加（推荐）
@@ -367,10 +380,10 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       type="button"
                       className="btn sm nf-danger-btn"
                       data-testid="feishu-conflict-force"
-                      disabled={entry.feishuBusy || readOnly}
+                      disabled={actionsLocked}
                       onClick={() => void handleOverwriteForce()}
                     >
-                      仍要覆盖（已自动备份）
+                      仍要覆盖飞书文档
                     </button>
                     {feishu?.doc_url ? (
                       <a
@@ -429,7 +442,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       type="button"
                       className="btn sm pri"
                       data-testid="note-feishu-append-btn"
-                      disabled={entry.feishuBusy || readOnly}
+                      disabled={actionsLocked}
                       onClick={() => void handleAppend()}
                     >
                       <Upload strokeWidth={1.6} aria-hidden="true" />
@@ -446,7 +459,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                         type="button"
                         className="btn sm"
                         data-testid="note-feishu-overwrite-btn"
-                        disabled={entry.feishuBusy || readOnly}
+                        disabled={actionsLocked}
                         onClick={() => void handleOverwriteCheck()}
                       >
                         全量覆盖同步…
@@ -455,7 +468,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                         type="button"
                         className="btn sm"
                         data-testid="note-feishu-rebind-btn"
-                        disabled={entry.feishuBusy || readOnly}
+                        disabled={actionsLocked}
                         onClick={() => setRebindMode(true)}
                       >
                         更换文档
@@ -501,7 +514,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       type="button"
                       className="btn sm"
                       data-testid="note-feishu-fallback-bot"
-                      disabled={entry.feishuBusy || readOnly || !entry.markdown.trim()}
+                      disabled={actionsLocked || !entry.markdown.trim()}
                       onClick={() => void handleCreate(true)}
                     >
                       <span>单次导出机器人副本</span>
@@ -554,7 +567,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                         data-testid="note-feishu-title-input"
                         maxLength={100}
                         value={titleInput}
-                        disabled={entry.feishuBusy || readOnly}
+                        disabled={actionsLocked}
                         onChange={(e: React.ChangeEvent<HTMLInputElement>) => setTitleInput(e.target.value)}
                       />
                       <button
@@ -570,7 +583,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                           className="nf-input"
                           placeholder="留空默认创建在「我的空间」"
                           value={parentToken}
-                          disabled={entry.feishuBusy || readOnly}
+                          disabled={actionsLocked}
                           onChange={(e: React.ChangeEvent<HTMLInputElement>) => setParentToken(e.target.value)}
                         />
                       ) : null}
@@ -580,7 +593,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                           type="button"
                           className="btn sm pri"
                           data-testid="note-feishu-create-submit"
-                          disabled={entry.feishuBusy || readOnly}
+                          disabled={actionsLocked}
                           onClick={() => void handleCreate(false)}
                         >
                           <FilePlus2 strokeWidth={1.6} aria-hidden="true" />

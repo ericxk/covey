@@ -9,7 +9,7 @@
  *   2. foot：底部一行，主按钮贴左、「取消」紧跟在它右边，右边空着（实测浮标没点掉时两个按钮都 0% 被挡，比通栏矮 52px）。
  *   不给主按钮放在右下角的写法。
  * 挂在 .cv 下面（读得到主题颜色和令牌），不在页面里面（页面切换的动画会带着 fixed 的东西一起动）。样式在 primitives.css 的 Sheet 一节。 */
-import React, { useEffect, useId, useRef } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   beginSheetBodyDrag,
@@ -70,6 +70,7 @@ export const Sheet: React.FC<{
   const scrimRef = useRef<HTMLDivElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const titleId: string = useId();
+  const [entered, setEntered] = useState<boolean>(false);
   // 按下顶部把手的位置和时刻：松手时按拖了多远、多快决定关不关
   const drag = useRef<{ y: number; at: number; id: number } | null>(null);
   const springTimerRef = useRef<number>(0);
@@ -91,12 +92,15 @@ export const Sheet: React.FC<{
     const scrimEl: HTMLDivElement | null = scrimRef.current;
     if (!sheetEl) return;
     clearSpring();
+    sheetEl.setAttribute('data-entered', '1');
     sheetEl.classList.add('is-entered', 'is-dragging');
     sheetEl.style.transform = offsetPx > 0 ? `translate3d(0,${offsetPx}px,0)` : '';
     if (scrimEl) {
+      scrimEl.setAttribute('data-entered', '1');
       scrimEl.classList.add('is-entered', 'is-dragging');
       scrimEl.style.opacity = offsetPx > 0 ? String(sheetScrimOpacity(offsetPx, sheetEl.offsetHeight || 480)) : '';
     }
+    setEntered(true);
   };
 
   const settleDrag = (shouldClose: boolean): void => {
@@ -126,17 +130,24 @@ export const Sheet: React.FC<{
     if (scrimEl) scrimEl.style.opacity = '';
   };
 
-  // 首次入场动画完成后锁定 is-entered（animation:none），防止下拉未达阈值回弹移除 is-spring 后整段重播入场动画
+  // 首次入场动画完成后用 React 状态与 data-entered 双重锁定（animation:none），
+  // 既防止下拉回弹移除 is-spring 后重播动画，也防止父组件（如 NoteSheet 切高度）更新 className 时冲掉入场锁定
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) {
+      setEntered(false);
+      return undefined;
+    }
     const sheetEl: HTMLDivElement | null = ref.current;
     const scrimEl: HTMLDivElement | null = scrimRef.current;
     const lockSheet = (e?: AnimationEvent): void => {
       if (e && e.target !== sheetEl) return;
+      sheetEl?.setAttribute('data-entered', '1');
       sheetEl?.classList.add('is-entered');
+      setEntered(true);
     };
     const lockScrim = (e?: AnimationEvent): void => {
       if (e && e.target !== scrimEl) return;
+      scrimEl?.setAttribute('data-entered', '1');
       scrimEl?.classList.add('is-entered');
     };
     sheetEl?.addEventListener('animationend', lockSheet);
@@ -337,10 +348,17 @@ export const Sheet: React.FC<{
   const grip = { onPointerDown: down, onPointerMove: move, onPointerUp: up, onPointerCancel: up };
   return createPortal(
     <>
-      <div ref={scrimRef} className={`m-scrim${scrimClassName ? ` ${scrimClassName}` : ''}`} aria-hidden="true" onClick={onClose} />
+      <div
+        ref={scrimRef}
+        className={`m-scrim${entered ? ' is-entered' : ''}${scrimClassName ? ` ${scrimClassName}` : ''}`}
+        data-entered={entered ? '1' : undefined}
+        aria-hidden="true"
+        onClick={onClose}
+      />
       <div
         ref={ref}
-        className={`m-sheet${className ? ` ${className}` : ''}`}
+        className={`m-sheet${entered ? ' is-entered' : ''}${className ? ` ${className}` : ''}`}
+        data-entered={entered ? '1' : undefined}
         role="dialog"
         aria-modal="true"
         aria-labelledby={title ? titleId : undefined}

@@ -332,7 +332,7 @@ export const ProjectAvatarPicker: React.FC = () => {
                       onClick={() => setPreviewed(name)}
                     >
                       <span className="pj-av-thumb">
-                        <RoleAvatar name={name} size={PHONE_PICKER_GRID_SIZE} zoom={false} />
+                        <RoleAvatar name={name} size={PHONE_PICKER_GRID_SIZE} zoom={false} lazy />
                       </span>
                       <span className="pj-av-name">{shortName}</span>
                       {isCurrent ? (
@@ -448,7 +448,7 @@ export const ProjectAvatarPicker: React.FC = () => {
                       onClick={() => applyAvatar(name)}
                     >
                       <span className="pj-av-thumb">
-                        <RoleAvatar name={name} size={DESKTOP_PICKER_GRID_SIZE} zoom={false} />
+                        <RoleAvatar name={name} size={DESKTOP_PICKER_GRID_SIZE} zoom={false} lazy />
                       </span>
                       <span className="pj-av-name">{shortName}</span>
                       {isCurrent ? (

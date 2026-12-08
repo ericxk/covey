@@ -7,20 +7,28 @@ import StarterKit from '@tiptap/starter-kit';
 import { MarkdownManager } from '@tiptap/markdown';
 
 import {
+  NOTES_FROM,
+  NOTE_CONVO_MIN_PX,
+  NOTE_WIDTH_BASE_MAX,
   NOTE_WIDTH_MAX,
   NOTE_WIDTH_MIN,
   appendNoteBlock,
   appendToDraftMarkdown,
   applySummaryArchive,
+  applySummaryArchiveToLatest,
   buildExcerptMarkdown,
   buildSendTargetOptions,
   clampNoteWidth,
   clampSelectionCoords,
   computeNoteRailLayout,
+  escapeExcerptLine,
   extractUnsentEntries,
   formatAnchorComment,
   formatArchiveDivider,
   formatRichBlockNames,
+  isArchiveDividerLine,
+  isNotesSupported,
+  maxNoteRailWidth,
   mergeLocalAndRemoteMarkdown,
   parseAnchorComment,
   scanNoteBlocks,
@@ -30,24 +38,33 @@ import {
 } from '../client/src/cv/noteModel.ts';
 import {
   EMPTY_NOTE_REV,
+  FEISHU_OP_WAIT_MS,
   appendExcerptToNote,
   bindFeishuNoteDoc,
   buildNoteOutboxRequest,
+  clearNoteDraftScope,
   configureNoteRuntimeForTest,
   createFeishuNoteDoc,
   fetchNote,
+  flushDirtyNotesOnHide,
   flushNoteSave,
+  noteDraftKeyOf,
   resetNoteStoreForTest,
   resolveLocalNoteConflict,
   selectNoteEntry,
+  setNoteDraftScope,
+  setNoteRailWidth,
   setNoteScopeForTopic,
   syncFeishuNoteDoc,
   updateNoteMarkdown,
   useNoteStore,
 } from '../client/src/cv/noteStore.ts';
+import { extractSelectionText } from '../client/src/cv/noteExcerptCtx.ts';
 import { NoteAnchor, NoteArchive } from '../client/src/cv/noteExtensions.ts';
 import { matchSnippetIndex } from '../client/src/cv/noteAnchorJump.ts';
 import { pullPlan } from '../client/src/cv/opTrack.ts';
+import { tidyMarkdown } from '../client/src/cv/markdownCjk.ts';
+import crypto from 'node:crypto';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const WEB = path.resolve(HERE, '..');
@@ -83,7 +100,7 @@ test('领域模型：锚点编解码、摘录构造与后端计数口径严格�
   assert.equal(parsed.seq, 4);
   assert.equal(parsed.topicKey, TOPIC_KEY);
   assert.match(parsed.label, /^第 4 轮 · §核心结论与风险$/u);
-  assert.equal(lines[1], '> 第一行关键依据');
+  assert.equal(lines[1], '> 第一行关键依据  ');
   assert.equal(lines[2], '> 第二行补充细节');
 
   // TipTap 序列化若在锚点与引用之间插入空行，tidyNoteMarkdown 自动贴合，保证计数为 1 条
@@ -143,22 +160,38 @@ test('领域模型：汇总发送保留历史、插入归档线，并支持仅�
   assert.match(formatArchiveDivider('管家', 2, new Date('2026-12-08T09:08:00+08:00')), /09:08（2 条）/u);
 });
 
-test('领域模型：桌面宽屏并排（保底 520px）与分屏窄窗（<780px）轻滑层退化', () => {
+test('领域模型：桌面宽屏动态放宽上限（最小 320px、大屏约 65% 且对话列保底 360px）与分屏窄窗（<780px）轻滑层退化', () => {
+  assert.equal(NOTE_WIDTH_MIN, 320);
+  assert.equal(NOTE_CONVO_MIN_PX, 360);
+  assert.equal(NOTE_WIDTH_BASE_MAX, 480);
   assert.equal(clampNoteWidth(200), NOTE_WIDTH_MIN);
-  assert.equal(clampNoteWidth(640), NOTE_WIDTH_MAX);
+  assert.equal(clampNoteWidth(760), 760, '持久化和宽屏宽度不能被 480px 死上限截断');
+  assert.equal(clampNoteWidth(9999), NOTE_WIDTH_MAX);
 
-  // 桌面宽屏 1440px：并排且保持偏好宽度 440px
-  const wide = computeNoteRailLayout(1440, 440);
-  assert.deepEqual(wide, { mode: 'docked', width: 440 });
+  // 动态上限公式：Math.max(480, Math.min(Math.floor(containerWidth * 0.65), containerWidth - 360))
+  assert.equal(maxNoteRailWidth(1440), 936);
+  assert.equal(maxNoteRailWidth(1200), 780);
+  assert.equal(maxNoteRailWidth(920), 560);
+  assert.equal(maxNoteRailWidth(800), 480);
 
-  // 920px 窗格：用户偏好 480px 时自动缩至 400px，守住 520px 对话底线
-  const tight = computeNoteRailLayout(920, 480);
-  assert.deepEqual(tight, { mode: 'docked', width: 400 });
+  // 桌面宽屏 1440px：可顺畅拉宽到 760px / 936px
+  assert.deepEqual(computeNoteRailLayout(1440, 760), { mode: 'docked', width: 760, minWidth: 320, maxWidth: 936 });
+  assert.deepEqual(computeNoteRailLayout(1440, 1200), { mode: 'docked', width: 936, minWidth: 320, maxWidth: 936 });
+
+  // 920px 窗格：上限 560px，守住 360px 对话底线
+  assert.deepEqual(computeNoteRailLayout(920, 760), { mode: 'docked', width: 560, minWidth: 320, maxWidth: 560 });
+
+  // setNoteRailWidth 存大屏宽度时不被 480px 死上限截断
+  resetNoteStoreForTest();
+  setNoteRailWidth(760, false);
+  assert.equal(useNoteStore.getState().railWidth, 760);
+  setNoteRailWidth(260, false);
+  assert.equal(useNoteStore.getState().railWidth, 320);
 
   // 分屏窄窗 740px (< 780px)：退化为右侧轻滑层
-  const narrow = computeNoteRailLayout(740, 420);
+  const narrow = computeNoteRailLayout(740, 760);
   assert.equal(narrow.mode, 'overlay');
-  assert.ok(narrow.width <= 380 && narrow.width >= 280);
+  assert.ok(narrow.width <= 420 && narrow.width >= 280);
 });
 
 test('领域模型：飞书链接校验（example.feishu.cn）、富块翻译与草稿拼接合并', () => {
@@ -222,6 +255,13 @@ test('noteStore 状态机：0ms 本地秒存、防抖合并保存、断网恢复
           },
         };
       }
+      if (p.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: { action: 'fetch', scope: 'topic', markdown: '', feishu_ready: true },
+        };
+      }
       if (p.action === 'save') {
         if (!p.force && p.base_rev !== remoteRev) {
           return {
@@ -263,11 +303,12 @@ test('noteStore 状态机：0ms 本地秒存、防抖合并保存、断网恢复
     '缺失条目的 selector 必须返回稳定引用',
   );
 
-  // 1. 连续两次快速编辑：0ms 立即写入存储，防抖合并为 1 次 save
+  // 1. 载入空基线后连续两次快速编辑：0ms 立即写入作用域化存储，防抖合并为 1 次 save
+  await fetchNote('topic', TOPIC_KEY, null);
   updateNoteMarkdown('topic', TOPIC_KEY, '第一句', null);
-  assert.equal(mem.map.get(`covey.note.v1:topic:${TOPIC_KEY}`)?.markdown, '第一句');
+  assert.equal(mem.map.get(noteDraftKeyOf('topic', TOPIC_KEY))?.markdown, '第一句');
   updateNoteMarkdown('topic', TOPIC_KEY, '第一句\n\n第二句', null);
-  assert.equal(mem.map.get(`covey.note.v1:topic:${TOPIC_KEY}`)?.markdown, '第一句\n\n第二句');
+  assert.equal(mem.map.get(noteDraftKeyOf('topic', TOPIC_KEY))?.markdown, '第一句\n\n第二句');
 
   await new Promise((r) => setTimeout(r, 60));
   const saves = calls.filter((c) => c.payload.action === 'save');
@@ -302,15 +343,16 @@ test('noteStore 状态机：0ms 本地秒存、防抖合并保存、断网恢复
   assert.equal(projReq.project_key, PROJECT_KEY);
   assert.equal(projReq.topic_key, undefined);
 
-  // 5. 摘录追加自动打开边栏并写入草稿
+  // 5. 摘录追加自动打开边栏，未载入时先等 fetchNote 完成再写入草稿
   appendExcerptToNote('project', PROJECT_KEY, '> 专项级结论', null, { paneId: 'p1' });
   assert.equal(useNoteStore.getState().openByPane.p1, true);
+  await fetchNote('project', PROJECT_KEY, null);
   assert.match(useNoteStore.getState().entries[`project:${PROJECT_KEY}`].markdown, /专项级结论/u);
 
   // 6. 刷新恢复：存在本地未同步草稿且 base_rev 与远端一致 -> 保留本地不丢字
   resetNoteStoreForTest();
   const mem2 = makeMemStorage();
-  mem2.map.set(`covey.note.v1:topic:${TOPIC_KEY}`, {
+  mem2.map.set(noteDraftKeyOf('topic', TOPIC_KEY), {
     markdown: '刷新前未发完的草稿',
     baseRev: '1111222233334444',
     updatedAt: Date.now(),
@@ -366,6 +408,13 @@ test('noteStore 飞书联动：创建/绑定/安全追加、覆盖冲突拦截�
     runner: async (req) => {
       const p = req.payload;
       actions.push(`${p.action}:${p.sync_mode ?? ''}`);
+      if (p.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: { action: 'fetch', scope: 'topic', markdown: '', feishu_ready: true },
+        };
+      }
       if (p.action === 'save') {
         return {
           phase: 'done',
@@ -449,10 +498,11 @@ test('noteStore 飞书联动：创建/绑定/安全追加、覆盖冲突拦截�
   });
 
   // 有未保存脏草稿时点创建文档，应先自动 flush 保存再调 doc_create
+  await fetchNote('topic', TOPIC_KEY, null);
   updateNoteMarkdown('topic', TOPIC_KEY, '先记一条精读结论', null);
   const created = await createFeishuNoteDoc('topic', TOPIC_KEY, null, { title: '精读测试' });
   assert.equal(created.ok, true);
-  assert.deepEqual(actions.slice(0, 2), ['save:', 'doc_create:']);
+  assert.deepEqual(actions.slice(0, 3), ['fetch:', 'save:', 'doc_create:']);
 
   const bound = await bindFeishuNoteDoc('topic', TOPIC_KEY, 'https://example.feishu.cn/wiki/WikiDoc98765432', null);
   assert.equal(bound.ok, true);
@@ -521,7 +571,399 @@ test('划词坐标夹紧、锚点原文匹配、发送目标表与 opTrack/Conve
   assert.match(sheetSrc, /import \{ Sheet \} from '\.\/m\/Sheet'/u, 'NoteSheet 必须复用 m/Sheet.tsx');
 
   const cssSrc = readCv('notes.css');
+  const convCssSrc = readCv('conversation-c.css');
   assert.match(cssSrc, /height:\s*65dvh;/u, '手机端 NoteSheet 默认 65dvh 半屏高度');
   assert.match(cssSrc, /min-height:\s*var\(--hit\);/u, '手机端触控热区不小于 44px');
   assert.match(cssSrc, /@keyframes note-jump-flash/u, '必须定义 1.2s 锚点回跳闪环动画');
+  assert.match(convCssSrc, /\.cv \.sel-bar\b/u, '划词浮条 .sel-bar 须位于首屏对话样式 conversation-c.css');
+  assert.doesNotMatch(cssSrc, /\.cv \.sel-bar\b/u, 'notes.css 不再重复定义 .sel-bar');
+  assert.match(convCssSrc, /\.cv\.m \.sel-bar-btn\b/u, '手机端 .sel-bar-btn 须随首屏对话样式一起加载');
+});
+
+const revOf = (md) => crypto.createHash('sha256').update(md, 'utf8').digest('hex').slice(0, 16);
+const waitMs = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function makeStrictBackend({ initial = null, latency = 0, timeoutOnce = false, dropDataOn = null } = {}) {
+  const st = {
+    exists: initial !== null,
+    md: initial ?? '',
+    log: [],
+    timeoutUsed: false,
+    dropUsed: 0,
+  };
+  const metaOf = () => (st.md.trim() ? { rev: revOf(st.md), updated_at: 100, item_count: 1, unsent_count: 1 } : undefined);
+  const runner = async (req, _qc, wait) => {
+    const p = req.payload;
+    st.log.push({ action: p.action, base_rev: p.base_rev, force: p.force, md: p.markdown, waitMs: wait });
+    if (latency) await waitMs(latency);
+    if (p.action === 'fetch') {
+      if (dropDataOn === 'fetch_always') return { phase: 'done', message: '已读取笔记' };
+      if (dropDataOn === 'fetch_once' && st.dropUsed === 0) {
+        st.dropUsed += 1;
+        return { phase: 'done', message: '已读取笔记' };
+      }
+      return {
+        phase: 'done',
+        message: 'ok',
+        data: { action: 'fetch', scope: p.scope, markdown: st.md, feishu_ready: true, ...(metaOf() ? { meta: metaOf() } : {}) },
+      };
+    }
+    if (p.action === 'save') {
+      const expected = st.exists ? revOf(st.md) : '';
+      if (p.base_rev !== undefined && p.base_rev !== expected && !p.force) {
+        return {
+          phase: 'done',
+          message: 'conflict',
+          data: {
+            action: 'save',
+            scope: p.scope,
+            markdown: st.md,
+            conflict: { kind: 'local_rev_mismatch', remote_rev: revOf(st.md), message: '这份笔记在别处已更新' },
+            ...(metaOf() ? { meta: metaOf() } : {}),
+          },
+        };
+      }
+      st.exists = true;
+      st.md = p.markdown;
+      if (timeoutOnce && !st.timeoutUsed) {
+        st.timeoutUsed = true;
+        return { phase: 'timeout', message: '' };
+      }
+      if (dropDataOn === 'save_once' && st.dropUsed === 0) {
+        st.dropUsed += 1;
+        return { phase: 'done', message: '已保存笔记' };
+      }
+      return { phase: 'done', message: '已保存笔记', data: { action: 'save', scope: p.scope, ...(metaOf() ? { meta: metaOf() } : {}) } };
+    }
+    if (p.action === 'doc_create' || p.action === 'doc_sync') {
+      if (timeoutOnce && !st.timeoutUsed) {
+        st.timeoutUsed = true;
+        return { phase: 'timeout', message: '' };
+      }
+      return {
+        phase: 'done',
+        message: 'ok',
+        data: {
+          action: p.action,
+          scope: p.scope,
+          doc: { url: 'https://example.feishu.cn/docx/MockDoc12345678', token: 'MockDoc12345678', title: '测试' },
+          ...(metaOf() ? { meta: metaOf() } : {}),
+        },
+      };
+    }
+    return { phase: 'failed', message: 'unknown' };
+  };
+  return { st, runner };
+}
+
+test('阻断 Z2：未载入前拒绝覆盖写稿、首条摘录先等 fetchNote 再追加且不覆盖上一轮未同步草稿', async () => {
+  const OLD = '<!-- anchor seq=1 label=%E7%AC%AC%201%20%E8%BD%AE snippet=old -->\n> 旧摘录一\n\n我写的旧批注';
+
+  // P1：刷新后 store 为空直接记入笔记 -> 先拉远端 OLD 再追加新摘录，零冲突
+  resetNoteStoreForTest();
+  const mem1 = makeMemStorage();
+  const be1 = makeStrictBackend({ initial: OLD, latency: 15 });
+  configureNoteRuntimeForTest({ storage: mem1.storage, runner: be1.runner, debounceMs: 20 });
+  const excerpt = buildExcerptMarkdown({ seq: 5, topicKey: TOPIC_KEY, text: '新选中的一段', kind: 'selection' });
+  appendExcerptToNote('topic', TOPIC_KEY, excerpt, null, { paneId: 'p1' });
+  const loaded1 = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(loaded1.localConflict, null, '首条摘录不得弹假冲突');
+  assert.ok(loaded1.markdown.includes('旧摘录一') && loaded1.markdown.includes('新选中的一段'), '须同时保留旧笔记与新摘录');
+  await flushNoteSave('topic', TOPIC_KEY, null);
+  assert.equal(be1.st.md, loaded1.markdown, '服务端应无损保存合并后的完整笔记');
+
+  // P1b：上一轮 IDB 里有未同步批注，直接点「记入笔记」不覆盖旧 IDB 键，三段全部保留
+  resetNoteStoreForTest();
+  const mem2 = makeMemStorage();
+  const be2 = makeStrictBackend({ initial: OLD, latency: 15 });
+  configureNoteRuntimeForTest({ storage: mem2.storage, runner: be2.runner, debounceMs: 20 });
+  const key2 = noteDraftKeyOf('topic', TOPIC_KEY);
+  await mem2.storage.set(key2, {
+    markdown: `${OLD}\n\n上一轮关页前没同步出去的批注`,
+    baseRev: revOf(OLD),
+    updatedAt: 1,
+    dirty: true,
+  });
+  appendExcerptToNote('topic', TOPIC_KEY, '> 本轮第一条摘录', null, { paneId: 'p1' });
+  const loaded2 = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(loaded2.localConflict, null);
+  assert.ok(loaded2.markdown.includes('旧摘录一'));
+  assert.ok(loaded2.markdown.includes('上一轮关页前没同步出去的批注'), '不得覆盖上一轮未同步草稿');
+  assert.ok(loaded2.markdown.includes('本轮第一条摘录'));
+
+  // P9：fetchNote 在途（未载入）时强行调用 updateNoteMarkdown 被挡住，不写 IDB 也不触发冲突
+  resetNoteStoreForTest();
+  const mem3 = makeMemStorage();
+  const be3 = makeStrictBackend({ initial: '远端已有', latency: 30 });
+  configureNoteRuntimeForTest({ storage: mem3.storage, runner: be3.runner, debounceMs: 20 });
+  const f3 = fetchNote('topic', TOPIC_KEY, null);
+  await waitMs(5);
+  updateNoteMarkdown('topic', TOPIC_KEY, '载入前乱敲的内容', null);
+  assert.equal(mem3.map.size, 0, '未载入前绝不写本地草稿');
+  const loaded3 = await f3;
+  assert.equal(loaded3.localConflict, null);
+  assert.equal(loaded3.markdown, '远端已有');
+  resetNoteStoreForTest();
+});
+
+test('重要 2：单通道串行保存队列、远端一致免冲突、超时先重拉对齐、缺 data 回执不清空正文', async () => {
+  // P2：并发 flushNoteSave 严格串行，绝不发同 base_rev 的两条 save，零误报冲突
+  resetNoteStoreForTest();
+  const mem1 = makeMemStorage();
+  const be1 = makeStrictBackend({ initial: 'A', latency: 40 });
+  configureNoteRuntimeForTest({ storage: mem1.storage, runner: be1.runner, debounceMs: 10_000 });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, 'A1', null);
+  const p1 = flushNoteSave('topic', TOPIC_KEY, null);
+  await waitMs(5);
+  updateNoteMarkdown('topic', TOPIC_KEY, 'A12', null);
+  const p2 = flushNoteSave('topic', TOPIC_KEY, null);
+  const p3 = flushNoteSave('topic', TOPIC_KEY, null);
+  await Promise.all([p1, p2, p3]);
+  const saves1 = be1.st.log.filter((x) => x.action === 'save');
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].localConflict, null, '并发刷存不得误报冲突');
+  assert.equal(be1.st.md, 'A12');
+  const baseRevs = saves1.map((x) => x.base_rev);
+  assert.equal(new Set(baseRevs).size, baseRevs.length, `每次串行保存 base_rev 必须推进，实际：${JSON.stringify(baseRevs)}`);
+
+  // P3：保存超时但服务端其实已写入 -> 下次保存前自动重拉对齐，推进 serverRev 后保存成功、零冲突
+  resetNoteStoreForTest();
+  const mem2 = makeMemStorage();
+  const be2 = makeStrictBackend({ initial: 'A', timeoutOnce: true });
+  configureNoteRuntimeForTest({ storage: mem2.storage, runner: be2.runner, debounceMs: 10_000 });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, 'AB', null);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), false);
+  assert.match(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].syncError, /超时/u);
+  updateNoteMarkdown('topic', TOPIC_KEY, 'ABC', null);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), true, '超时后先重拉对齐并无缝保存成功');
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].localConflict, null);
+  assert.equal(be2.st.md, 'ABC');
+
+  // 远端内容与所发一致即使回包 conflict 也按成功推进
+  resetNoteStoreForTest();
+  const memSame = makeMemStorage();
+  configureNoteRuntimeForTest({
+    storage: memSame.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      if (req.payload.action === 'fetch') {
+        return { phase: 'done', message: 'ok', data: { action: 'fetch', scope: 'topic', markdown: 'A', meta: { rev: 'rev-a', updated_at: 1, item_count: 1, unsent_count: 1 } } };
+      }
+      return {
+        phase: 'done',
+        message: 'conflict',
+        data: {
+          action: 'save',
+          scope: 'topic',
+          markdown: 'A-same',
+          conflict: { kind: 'local_rev_mismatch', remote_rev: 'rev-same', message: '已更新' },
+          meta: { rev: 'rev-same', updated_at: 2, item_count: 1, unsent_count: 1 },
+        },
+      };
+    },
+  });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, 'A-same', null);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), true, '远端内容与所发一致时按成功处理');
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].serverRev, 'rev-same');
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].localConflict, null);
+
+  // 补发回执缺 data（fetch）：首次缺 data 自动重拉恢复；始终缺 data 时不清空正文也不标 saved
+  resetNoteStoreForTest();
+  const mem3 = makeMemStorage();
+  const be3 = makeStrictBackend({ initial: '有内容的笔记', dropDataOn: 'fetch_once' });
+  configureNoteRuntimeForTest({ storage: mem3.storage, runner: be3.runner, debounceMs: 10_000 });
+  const r3 = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(r3.markdown, '有内容的笔记', 'fetch 首次缺 data 自动重拉恢复正文');
+  assert.equal(r3.syncStatus, 'saved');
+
+  resetNoteStoreForTest();
+  const mem4 = makeMemStorage();
+  const be4 = makeStrictBackend({ initial: '远端有内容', dropDataOn: 'fetch_always' });
+  configureNoteRuntimeForTest({ storage: mem4.storage, runner: be4.runner, debounceMs: 10_000 });
+  const r4 = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(r4.syncStatus, 'error', '持续缺 data 不得伪装成已保存空笔记');
+  assert.equal(r4.loaded, false);
+  assert.equal(mem4.map.size, 0, '缺 data 时不得写入空草稿覆盖 IDB');
+
+  // 补发回执缺 data（save）：自动重拉对齐新 serverRev，下一次保存不再撞旧版本冲突
+  resetNoteStoreForTest();
+  const mem5 = makeMemStorage();
+  const be5 = makeStrictBackend({ initial: '- a', dropDataOn: 'save_once' });
+  configureNoteRuntimeForTest({ storage: mem5.storage, runner: be5.runner, debounceMs: 10_000 });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, '- a\n- b', null);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), true);
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].serverRev, revOf('- a\n- b'));
+  updateNoteMarkdown('topic', TOPIC_KEY, '- a\n- b\n- c', null);
+  assert.equal(await flushNoteSave('topic', TOPIC_KEY, null), true);
+  assert.equal(be5.st.md, '- a\n- b\n- c');
+  resetNoteStoreForTest();
+});
+
+test('IDB 键区分站点和身份 + 切后台/关页同步刷存', async () => {
+  resetNoteStoreForTest();
+  setNoteDraftScope('https://site-a.example/app/app1', 'user-1');
+  const kA1 = noteDraftKeyOf('topic', TOPIC_KEY);
+  setNoteDraftScope('https://site-b.example/app/app2', 'user-1');
+  const kB1 = noteDraftKeyOf('topic', TOPIC_KEY);
+  setNoteDraftScope('https://site-a.example/app/app1', 'user-2');
+  const kA2 = noteDraftKeyOf('topic', TOPIC_KEY);
+  assert.notEqual(kA1, kB1, '不同站点的 IDB 键必须隔离');
+  assert.notEqual(kA1, kA2, '不同登录身份的 IDB 键必须隔离');
+
+  const syncWrites = [];
+  const mem = makeMemStorage();
+  mem.storage.setSync = (k, v) => syncWrites.push({ k, v });
+  const be = makeStrictBackend({ initial: '底稿' });
+  configureNoteRuntimeForTest({ storage: mem.storage, runner: be.runner, debounceMs: 60_000 });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, '底稿\n\n关页前刚敲的新批注', null);
+  const flushedCount = flushDirtyNotesOnHide(null);
+  assert.equal(flushedCount, 1);
+  assert.equal(syncWrites.length, 1, '切后台/关页必须触发同步副本落盘');
+  assert.equal(syncWrites[0].v.markdown, '底稿\n\n关页前刚敲的新批注');
+  await waitMs(20);
+  assert.equal(be.st.md, '底稿\n\n关页前刚敲的新批注', '切后台/关页应主动触发挂起草稿的远端保存');
+  clearNoteDraftScope();
+  assert.equal(Object.keys(useNoteStore.getState().entries).length, 0, '退出登录清理作用域须清空内存笔记');
+  resetNoteStoreForTest();
+});
+
+test('重要 1、3、4、8、9、10、11、12、13 与 NOTES_FROM：最新正文归档、归档线识别、飞书防重与超时、源码保尾、划词过滤与转义、切话题清空、旧后端校验', async () => {
+  // 重要 1：等待回执期间新加的摘录在归档时保留在归档线下方
+  const sentRaw = ['> 条目一', '> 条目二'];
+  const latestWithNew = '> 条目一\n\n> 条目二\n\n> 发送期间新摘录';
+  const archived = applySummaryArchiveToLatest(latestWithNew, sentRaw, 'T9', new Date('2026-12-08T14:46:00+08:00'));
+  assert.equal(archived.archivedCount, 2);
+  assert.equal(archived.remainingUnsent, 1);
+  assert.ok(archived.nextMarkdown.includes('发送期间新摘录'), '等待期间新增内容绝不得被覆盖');
+  assert.equal(extractUnsentEntries(archived.nextMarkdown).entries.length, 1);
+  assert.match(extractUnsentEntries(archived.nextMarkdown).entries[0].rawMarkdown, /发送期间新摘录/u);
+
+  // 重要 12：普通 --- / *** / ___ 及普通文字都不被误认作归档线；只有带标记的两种写法算归档线
+  assert.equal(isArchiveDividerLine('---'), false);
+  assert.equal(isArchiveDividerLine('***'), false);
+  assert.equal(isArchiveDividerLine('___'), false);
+  assert.equal(isArchiveDividerLine('正文里提到上次汇总已发给同事'), false);
+  assert.equal(isArchiveDividerLine('--- 上次汇总已发给 T9 · 14:46（2 条） ---'), true);
+  assert.equal(isArchiveDividerLine('<!-- archive at=1700000000 -->'), true);
+  assert.equal(isArchiveDividerLine('<!-- sent target=T9 -->'), true);
+  const withPlainRule = '> 条目一\n\n> 条目二\n\n---\n\n> 条目三';
+  assert.equal(extractUnsentEntries(withPlainRule).entries.length, 4, '普通 --- 不得吞掉上方未发条目');
+
+  // 重要 3：飞书点击即置忙（flush 期间 feishuBusy 已为 true，并发双击仅发 1 次 doc_create）+ 超时 >= 95s 且提示去飞书确认
+  assert.ok(FEISHU_OP_WAIT_MS >= 95_000, `飞书超时须 >= 95s，当前 ${FEISHU_OP_WAIT_MS}`);
+  resetNoteStoreForTest();
+  const memF = makeMemStorage();
+  const beF = makeStrictBackend({ initial: 'A', latency: 40 });
+  configureNoteRuntimeForTest({ storage: memF.storage, runner: beF.runner, debounceMs: 10_000 });
+  await fetchNote('topic', TOPIC_KEY, null);
+  updateNoteMarkdown('topic', TOPIC_KEY, 'AB', null);
+  const c1 = createFeishuNoteDoc('topic', TOPIC_KEY, null, { title: 't' });
+  const busyImmediately = useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].feishuBusy;
+  const c2 = createFeishuNoteDoc('topic', TOPIC_KEY, null, { title: 't' });
+  const [r1, r2] = await Promise.all([c1, c2]);
+  assert.equal(busyImmediately, true, '点击飞书按钮后 flush 期间必须已置忙');
+  assert.equal(r1.ok, true);
+  assert.equal(r2.ok, false, '在途连点第二次必须被防重拦住');
+  const creates = beF.st.log.filter((x) => x.action === 'doc_create');
+  assert.equal(creates.length, 1);
+  assert.ok(creates[0].waitMs >= 95_000);
+
+  // 飞书追加超时提示去飞书确认
+  resetNoteStoreForTest();
+  const memFt = makeMemStorage();
+  const beFt = makeStrictBackend({ initial: 'A', timeoutOnce: true });
+  configureNoteRuntimeForTest({ storage: memFt.storage, runner: beFt.runner, debounceMs: 10_000 });
+  await fetchNote('topic', TOPIC_KEY, null);
+  const syncTimeoutRes = await syncFeishuNoteDoc('topic', TOPIC_KEY, 'append', null);
+  assert.equal(syncTimeoutRes.ok, false);
+  assert.equal(syncTimeoutRes.timeout, true);
+  assert.match(syncTimeoutRes.message, /飞书/u, '飞书操作超时须引导去飞书文档确认');
+
+  // 重要 8：源码模式 preserveTrailing 不吞文末空格和换行
+  assert.equal(tidyNoteMarkdown('hello ', { preserveTrailing: true }), 'hello ');
+  assert.equal(tidyNoteMarkdown('hello\n', { preserveTrailing: true }), 'hello\n');
+  assert.equal(tidyNoteMarkdown('a\n\n\n', { preserveTrailing: true }), 'a\n\n\n');
+  updateNoteMarkdown('topic', TOPIC_KEY, 'hello ', null, { preserveTrailing: true });
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].markdown, 'hello ');
+  updateNoteMarkdown('topic', TOPIC_KEY, 'hello\n', null, { preserveTrailing: true });
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].markdown, 'hello\n');
+  resetNoteStoreForTest();
+
+  // 重要 13：划词原始摘录转义 HTML / Markdown 且在真实 TipTap MarkdownManager 往返中不丢标签不并成一行
+  assert.match(escapeExcerptLine('<div>hello</div>'), /&lt;div&gt;hello&lt;\/div&gt;/u);
+  const rawRisky = '<img src=x onerror="x=1">\n<div>hello</div>\n1. 不是列表\n# 不是标题\n2*3*4';
+  const safeExcerpt = buildExcerptMarkdown({ seq: 3, topicKey: TOPIC_KEY, text: rawRisky, kind: 'selection' });
+  const mgr = new MarkdownManager({ extensions: [StarterKit, NoteAnchor, NoteArchive] });
+  const parsedDoc = mgr.parse(safeExcerpt);
+  const quoteNode = parsedDoc.content.find((n) => n.type === 'blockquote');
+  assert.ok(quoteNode);
+  const para = quoteNode.content[0];
+  assert.equal(para.type, 'paragraph', '转义后整段摘录保持为纯文本段落，不误解析为列表或标题');
+  const texts = (para.content ?? []).filter((c) => c.type === 'text').map((c) => c.text);
+  const hardBreaks = (para.content ?? []).filter((c) => c.type === 'hardBreak');
+  assert.ok(texts.includes('<div>hello</div>'), 'HTML 标签原文必须完整显示不被剥离');
+  assert.ok(texts.includes('<img src=x onerror="x=1">'));
+  assert.ok(texts.includes('2*3*4'));
+  assert.equal(hardBreaks.length, 4, '5 行摘录之间须保留 4 个硬换行，编辑后不并成一行');
+  const serialized = tidyNoteMarkdown(tidyMarkdown(mgr.serialize(parsedDoc)));
+  assert.ok(serialized.includes('&lt;div&gt;hello&lt;/div&gt;'), '编辑序列化后 HTML 标签仍保持转义不丢失');
+
+  // 重要 9：extractSelectionText 从克隆选区片段中过滤 data-note-ui="1" 按钮文字并保留跨段换行
+  const makeFakeEl = (tag, attrs, children) => ({
+    nodeType: 1,
+    tagName: tag,
+    getAttribute: (k) => attrs[k] ?? null,
+    childNodes: children,
+    remove() { this._removed = true; },
+  });
+  const makeFakeText = (v) => ({ nodeType: 3, nodeValue: v, childNodes: [] });
+  const fakeBtn = makeFakeEl('BUTTON', { 'data-note-ui': '1' }, [makeFakeText('摘录')]);
+  const fakeFrag = {
+    querySelectorAll: (sel) => (sel === '[data-note-ui="1"]' ? [fakeBtn] : []),
+    childNodes: [
+      makeFakeEl('P', {}, [makeFakeText('第一段正文'), fakeBtn]),
+      makeFakeEl('P', {}, [makeFakeText('第二段正文')]),
+    ],
+  };
+  const extracted = extractSelectionText({
+    isCollapsed: false,
+    rangeCount: 1,
+    getRangeAt: () => ({ cloneContents: () => fakeFrag }),
+    toString: () => '第一段正文摘录第二段正文',
+  });
+  assert.equal(extracted, '第一段正文\n第二段正文', '跨段选区提取必须剔除 data-note-ui 按钮文字并保留换行');
+
+  // NOTES_FROM 旧后端契约校验
+  assert.equal(NOTES_FROM, 82);
+  assert.equal(isNotesSupported(81, ['say']), false);
+  assert.equal(isNotesSupported(81, ['say', 'note_op']), false);
+  assert.equal(isNotesSupported(undefined, ['say']), false);
+  assert.equal(isNotesSupported(undefined, undefined), false);
+  assert.equal(isNotesSupported(82, ['say']), false);
+  assert.equal(isNotesSupported(82, ['say', 'note_op']), true);
+  assert.equal(isNotesSupported(83, undefined), true);
+
+  // 源码守卫：覆盖文案照实写、超时提示已提交待确认、未载入编辑器只读、Md 按钮文字离 DOM 流、切话题清空信号
+  const feishuMenuSrc = readCv('NoteFeishuMenu.tsx');
+  assert.doesNotMatch(feishuMenuSrc, /仍要覆盖（已自动备份）/u, '飞书覆盖按钮禁止出现不实的“已自动备份”文案');
+  assert.match(feishuMenuSrc, /仍要覆盖飞书文档/u);
+  const noteBodySrc = readCv('NoteBody.tsx');
+  assert.match(noteBodySrc, /已提交待确认/u, '汇总发送超时须提示已提交待确认');
+  assert.match(noteBodySrc, /applySummaryArchiveToLatest/u, '汇总发送回执后须对最新正文插归档线');
+  assert.match(noteBodySrc, /!entry\.loaded/u, '未载入前编辑器须置只读');
+  const mdSrc = readCv('Md.tsx');
+  assert.match(mdSrc, /data-label="摘录"/u, '段落/标题摘录按钮文案须脱离正文文本流');
+  assert.match(mdSrc, /said\s*\?\s*<NoteExcerptCtx\.Provider value=\{null\}>/u, '用户蓝色气泡 <Md said> 必须置空 NoteExcerptCtx 不渲染摘录按钮');
+  const noteRailSrc = readCv('NoteRail.tsx');
+  assert.match(noteRailSrc, /aria-valuemax=\{layout\.maxWidth\}/u, 'NoteRail 拖拽分割线须暴露动态上限');
+  assert.match(noteRailSrc, /onDoubleClick=/u, 'NoteRail 拖拽分割线支持双击恢复默认宽度');
+  const topicPageSrc = readCv('TopicPage.tsx');
+  assert.match(topicPageSrc, /isNotesSupported\(/u, 'TopicPage 须按 NOTES_FROM 校验旧后端');
+  assert.match(topicPageSrc, /setComposerAppendSignal\(null\)/u, '切话题时须清空填入输入框信号');
+  const convSrc = readCv('Conversation.tsx');
+  assert.match(convSrc, /composerAppendSignal\.topicKey !== topicKey/u, 'Conversation 须校验填入信号所属 topicKey');
 });

@@ -1,10 +1,10 @@
 /**
  * 旁栏精读笔记前端状态仓库与同步引擎（Zustand + idb-keyval）：
- * - 按 scope + key（topic:<id> / project:<id>）严格隔离，互不串台；
- * - 0ms 本地秒存（IndexedDB 优先，受限环境自动回落 localStorage），刷新/断网/Bridge 重启零丢字；
- * - 800ms 防抖同步 note_op:save，内置在途写锁与并发合并，避免连续敲字丢尾部改动；
- * - 乐观锁 base_rev 冲突拦截（local_rev_mismatch）与三选一化解（保留本地强盖、采用远端、合并两版）；
- * - 飞书文档探测、一键创建、关联、默认安全追加与覆盖前体检/冲突状态托管；
+ * - 按站点 + 登录身份 + scope + key（topic:<id> / project:<id>）严格隔离，互不串台；
+ * - 未载入远端基线前禁止编辑、不写本地草稿，摘录自动排队等待 fetchNote 完成后再顺序合入，彻底杜绝首条摘录假冲突与草稿覆写；
+ * - 0ms 本地秒存（IndexedDB 优先，受限环境与切后台/关页同步回落 localStorage），刷新/断网/Bridge 重启零丢字；
+ * - 800ms 防抖 + 单通道串行保存队列，远端内容一致按成功处理，超时与缺 data 回执自动重拉对齐版本；
+ * - 飞书文档联动入口即置忙防重、超时延长至 100s 并引导去飞书确认，不误导重复追加或建重复文档；
  * - 桌面端按窗格隔离的开关态、360–480px 拖拽宽度记忆，以及专项话题内默认当前话题、一键切「专项总记」。
  */
 import { create } from 'zustand';
@@ -21,6 +21,7 @@ import {
   type NoteSyncMode,
   type OutboxRequest,
 } from '@shared/api.interface';
+import { bootWho, hash, siteOf } from '@client/src/data/snapCache';
 import type { OpResult } from './sendOp';
 import {
   NOTE_DEBOUNCE_MS,
@@ -43,9 +44,10 @@ function makeNoteOpId(): string {
 export const EMPTY_NOTE_REV = 'e3b0c44298fc1c14';
 
 const RAIL_WIDTH_STORAGE_KEY = 'covey.note.railWidth';
-const DRAFT_KEY_PREFIX = 'covey.note.v1:';
+const DRAFT_KEY_PREFIX = 'covey.note.v2:';
 const NOTE_OP_WAIT_MS = 25_000;
-const FEISHU_OP_WAIT_MS = 45_000;
+/** 服务端飞书文档单次操作超时上限 90s，前端等待放宽到 100s，避免服务端仍在落盘时前端误报超时 */
+export const FEISHU_OP_WAIT_MS = 100_000;
 
 export type NoteSyncStatus = 'idle' | 'loading' | 'saving' | 'saved' | 'conflict' | 'error';
 
@@ -92,6 +94,8 @@ export interface NoteDraftPersistence {
   get: (key: string) => Promise<LocalDraftRecord | undefined>;
   set: (key: string, value: LocalDraftRecord) => Promise<void>;
   del: (key: string) => Promise<void>;
+  /** 可选同步写（供 pagehide / visibilitychange 关页前尽力落盘） */
+  setSync?: (key: string, value: LocalDraftRecord) => void;
 }
 
 export type NoteOpRunner = (
@@ -178,25 +182,35 @@ function defaultPersistence(): NoteDraftPersistence {
 
   return {
     get: async (key: string): Promise<LocalDraftRecord | undefined> => {
+      const syncCopy: LocalDraftRecord | undefined = lsGet(key);
       if (typeof indexedDB !== 'undefined') {
         try {
           const val = await idbGet<LocalDraftRecord>(key);
-          if (val && typeof val.markdown === 'string') return val;
+          if (val && typeof val.markdown === 'string') {
+            // 关页时同步备份到 localStorage 的草稿若更新，则取较新一份，防止异步 IDB 没来得及写完
+            if (syncCopy && syncCopy.updatedAt > val.updatedAt) return syncCopy;
+            return val;
+          }
         } catch {
           /* 受限 WebView 回退 localStorage */
         }
       }
-      return lsGet(key);
+      return syncCopy;
     },
     set: async (key: string, value: LocalDraftRecord): Promise<void> => {
       if (typeof indexedDB !== 'undefined') {
         try {
           await idbSet(key, value);
+          // 已落 IDB 后清掉同步兜底副本，避免占用 localStorage 配额
+          lsDel(key);
           return;
         } catch {
           /* 回退 localStorage */
         }
       }
+      lsSet(key, value);
+    },
+    setSync: (key: string, value: LocalDraftRecord): void => {
       lsSet(key, value);
     },
     del: async (key: string): Promise<void> => {
@@ -218,14 +232,78 @@ const defaultNoteOpRunner: NoteOpRunner = async (req: OutboxRequest, qc: QueryCl
   return sendOp(req, qc, undefined, undefined, waitMs);
 };
 
+interface PendingExcerptItem {
+  excerpt: string;
+  readOnly?: boolean;
+}
+
+interface QueuedSaveOpts {
+  force?: boolean;
+  lastSentAt?: number;
+}
+
 let draftStorage: NoteDraftPersistence = defaultPersistence();
 let noteOpRunner: NoteOpRunner = defaultNoteOpRunner;
 let debounceDelayMs: number = NOTE_DEBOUNCE_MS;
+let explicitScopeTag: string | null = null;
 
 const saveTimers = new Map<string, ReturnType<typeof setTimeout>>();
-const savingInFlight = new Map<string, Promise<boolean>>();
-const pendingFlushAfterSave = new Set<string>();
+const saveLaneInFlight = new Map<string, Promise<boolean>>();
+const queuedSaveOpts = new Map<string, QueuedSaveOpts>();
 const fetchingInFlight = new Map<string, Promise<NoteEntryState>>();
+const pendingExcerpts = new Map<string, PendingExcerptItem[]>();
+const needsReconcileIds = new Set<string>();
+const uncertainSentMd = new Map<string, string>();
+const feishuInFlight = new Set<string>();
+const lastQueryClientById = new Map<string, QueryClient | null>();
+
+function resolveDraftScopeTag(): string {
+  if (explicitScopeTag) return explicitScopeTag;
+  if (typeof window !== 'undefined' && window.location) {
+    const site: string = siteOf(window.location);
+    const who: string = bootWho() ?? 'anon';
+    return hash(`${site}\u0000${who}`);
+  }
+  return 'default';
+}
+
+/** 绑定当前站点与登录身份哈希，保证不同妙搭应用或切换账号后的本地笔记草稿互不串台 */
+export function setNoteDraftScope(site: string, who: string): void {
+  const nextTag: string = hash(`${site}\u0000${who}`);
+  if (explicitScopeTag === nextTag) return;
+  const hadPrevious: boolean = explicitScopeTag !== null;
+  explicitScopeTag = nextTag;
+  if (hadPrevious) {
+    // 切换身份时清空内存中的旧账号笔记缓存，避免跨账号残影
+    clearRuntimeMaps();
+    useNoteStore.setState((s: NoteStoreState) => ({ ...s, entries: {} }));
+  }
+}
+
+/** 退出登录或会话失效（401/403）时清理内存中的笔记缓存与作用域 */
+export function clearNoteDraftScope(): void {
+  explicitScopeTag = null;
+  clearRuntimeMaps();
+  useNoteStore.setState((s: NoteStoreState) => ({ ...s, entries: {} }));
+}
+
+/** 计算指定笔记的本地草稿存储键（区分站点与身份） */
+export function noteDraftKeyOf(scope: NoteScope, key: string): string {
+  return `${DRAFT_KEY_PREFIX}${resolveDraftScopeTag()}:${noteKeyOf(scope, key)}`;
+}
+
+function clearRuntimeMaps(): void {
+  for (const t of saveTimers.values()) clearTimeout(t);
+  saveTimers.clear();
+  saveLaneInFlight.clear();
+  queuedSaveOpts.clear();
+  fetchingInFlight.clear();
+  pendingExcerpts.clear();
+  needsReconcileIds.clear();
+  uncertainSentMd.clear();
+  feishuInFlight.clear();
+  lastQueryClientById.clear();
+}
 
 function emptyEntry(scope: NoteScope, key: string): NoteEntryState {
   return {
@@ -296,9 +374,15 @@ function clearSaveTimer(id: string): void {
   }
 }
 
-function persistLocalDraftNow(scope: NoteScope, key: string, record: LocalDraftRecord): void {
-  const storageKey = `${DRAFT_KEY_PREFIX}${noteKeyOf(scope, key)}`;
-  void draftStorage.set(storageKey, record);
+function persistLocalDraftNow(scope: NoteScope, key: string, record: LocalDraftRecord, syncBackup = false): void {
+  const storageKey: string = noteDraftKeyOf(scope, key);
+  if (syncBackup) {
+    draftStorage.setSync?.(storageKey, record);
+  }
+  void draftStorage.set(storageKey, record).catch(() => {
+    /* 异步写入失败时尽力留存同步副本 */
+    draftStorage.setSync?.(storageKey, record);
+  });
 }
 
 /* ---------- 界面开关、归属切换与宽度控制 ---------- */
@@ -322,8 +406,8 @@ export function setNoteScopeForTopic(topicKey: string, scope: NoteScope): void {
   }));
 }
 
-export function setNoteRailWidth(width: number, persist = true): void {
-  const clamped: number = clampNoteWidth(width);
+export function setNoteRailWidth(width: number, persist = true, maxWidth?: number): void {
+  const clamped: number = clampNoteWidth(width, maxWidth);
   useNoteStore.setState({ railWidth: clamped });
   if (persist) writeStoredWidth(clamped);
 }
@@ -381,7 +465,79 @@ export function useNoteEntry(scope: NoteScope, key: string): NoteEntryState {
   return useNoteStore((s: NoteStoreState) => selectNoteEntry(s, scope, key));
 }
 
-/* ---------- 拉取、0ms 本地秒存与 800ms 防抖保存 ---------- */
+/* ---------- 拉取、排队摘录合入、0ms 本地秒存与单通道串行保存 ---------- */
+
+/** 发一次带“缺 data 自动重拉 1 次”的远端 fetch，杜绝补发回执缺 data 把有内容笔记覆写成空白 */
+async function fetchRemoteWithDataRetry(
+  scope: NoteScope,
+  key: string,
+  qc: QueryClient | null,
+): Promise<{ ok: true; data: NoteOpResult } | { ok: false; missingData: boolean; message: string }> {
+  let lastMissingData = false;
+  let lastMessage = '';
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const req: OutboxRequest = buildNoteOutboxRequest(makeNoteOpId(), scope, key, { action: 'fetch', scope });
+    const res: OpResult = await noteOpRunner(req, qc, NOTE_OP_WAIT_MS);
+    if (res.phase !== 'done') {
+      return {
+        ok: false,
+        missingData: false,
+        message: res.message || '暂时没读到远端笔记，已保留本地草稿',
+      };
+    }
+    const data: NoteOpResult | undefined = asNoteResult(res.data);
+    if (data && typeof data.markdown === 'string') {
+      return { ok: true, data };
+    }
+    lastMissingData = true;
+    lastMessage = '拉取回执缺少笔记正文，已保持原内容不变，请点击重试';
+  }
+  return { ok: false, missingData: lastMissingData, message: lastMessage };
+}
+
+/** 将在未载入前排队的摘录按顺序无损合入已载入条目（兼容正常态与已有本地冲突态） */
+function drainPendingExcerpts(
+  scope: NoteScope,
+  key: string,
+  qc: QueryClient | null,
+  fallbackReadOnly?: boolean,
+): NoteEntryState {
+  const id: string = noteKeyOf(scope, key);
+  const queued: PendingExcerptItem[] | undefined = pendingExcerpts.get(id);
+  if (!queued || queued.length === 0) return getEntry(scope, key);
+  pendingExcerpts.delete(id);
+
+  let cur: NoteEntryState = getEntry(scope, key);
+  let nextMd: string = cur.markdown;
+  let allReadOnly = true;
+  for (const item of queued) {
+    nextMd = appendNoteBlock(nextMd, item.excerpt);
+    if (!item.readOnly) allReadOnly = false;
+  }
+  const effectiveReadOnly: boolean = Boolean(fallbackReadOnly && allReadOnly);
+  const cleaned: string = tidyNoteMarkdown(nextMd);
+  const counts = scanNoteBlocks(cleaned);
+  cur = patchEntry(scope, key, {
+    markdown: cleaned,
+    loaded: true,
+    dirty: true,
+    syncStatus: cur.localConflict ? 'conflict' : 'saving',
+    syncError: '',
+    itemCount: counts.itemCount,
+    unsentCount: counts.unsentCount,
+    externalRev: cur.externalRev + 1,
+  });
+  persistLocalDraftNow(scope, key, {
+    markdown: cleaned,
+    baseRev: cur.serverRev,
+    updatedAt: Date.now(),
+    dirty: true,
+  });
+  if (!effectiveReadOnly && !cur.localConflict) {
+    scheduleDebouncedSave(scope, key, qc);
+  }
+  return cur;
+}
 
 export async function fetchNote(
   scope: NoteScope,
@@ -391,46 +547,56 @@ export async function fetchNote(
 ): Promise<NoteEntryState> {
   if (!key) return emptyEntry(scope, key);
   const id: string = noteKeyOf(scope, key);
+  lastQueryClientById.set(id, qc);
   const running = fetchingInFlight.get(id);
   if (running && !opts?.force) return running;
 
   const task = (async (): Promise<NoteEntryState> => {
     const existing: NoteEntryState = getEntry(scope, key);
-    patchEntry(scope, key, { loading: true, syncStatus: existing.loaded ? existing.syncStatus : 'loading', syncError: '' });
+    patchEntry(scope, key, {
+      loading: true,
+      syncStatus: existing.loaded ? existing.syncStatus : 'loading',
+      syncError: '',
+    });
 
-    // 1. 先立即从本地 IndexedDB 恢复草稿（0ms 呈现，断网/刷页/Bridge 重启零丢字）
-    const storageKey = `${DRAFT_KEY_PREFIX}${id}`;
+    // 1. 读取本站点+身份下的本地未同步草稿（未载入远端基线前不标 loaded=true，编辑器保持只读，避免误覆盖）
+    const storageKey: string = noteDraftKeyOf(scope, key);
     const localDraft: LocalDraftRecord | undefined = await draftStorage.get(storageKey);
-    if (localDraft && localDraft.dirty && !getEntry(scope, key).dirty) {
-      const counts = scanNoteBlocks(localDraft.markdown);
-      patchEntry(scope, key, {
-        markdown: localDraft.markdown,
-        serverRev: localDraft.baseRev,
-        dirty: true,
-        itemCount: counts.itemCount,
-        unsentCount: counts.unsentCount,
-        externalRev: getEntry(scope, key).externalRev + 1,
-      });
-    }
 
-    // 2. 向后端拉取权威版本与本机飞书登录探测状态
-    const req: OutboxRequest = buildNoteOutboxRequest(makeNoteOpId(), scope, key, { action: 'fetch', scope });
-    const res: OpResult = await noteOpRunner(req, qc, NOTE_OP_WAIT_MS);
-    if (res.phase !== 'done') {
+    // 2. 向后端拉取权威版本与本机飞书登录探测状态（补发回执缺 data 时自动重拉一次）
+    const remoteRes = await fetchRemoteWithDataRetry(scope, key, qc);
+    if (remoteRes.ok === false) {
+      const latestBeforeFail: NoteEntryState = getEntry(scope, key);
+      // 拉取失败或回执缺 data 时绝不清空已有正文，也绝不把未载入的空条目误标为 loaded/saved
+      if (!latestBeforeFail.loaded && localDraft && localDraft.dirty && !latestBeforeFail.markdown) {
+        const counts = scanNoteBlocks(localDraft.markdown);
+        return patchEntry(scope, key, {
+          markdown: localDraft.markdown,
+          serverRev: localDraft.baseRev,
+          loaded: false,
+          loading: false,
+          dirty: true,
+          syncStatus: 'error',
+          syncError: remoteRes.message,
+          itemCount: counts.itemCount,
+          unsentCount: counts.unsentCount,
+          externalRev: latestBeforeFail.externalRev + 1,
+        });
+      }
       return patchEntry(scope, key, {
-        loaded: true,
+        loaded: latestBeforeFail.loaded,
         loading: false,
-        syncStatus: getEntry(scope, key).dirty ? 'error' : 'error',
-        syncError: res.message || '暂时没读到远端笔记，已保留本地草稿',
+        syncStatus: 'error',
+        syncError: remoteRes.message,
       });
     }
 
-    const data: NoteOpResult | undefined = asNoteResult(res.data);
-    const remoteMd: string = tidyNoteMarkdown(typeof data?.markdown === 'string' ? data.markdown : '');
-    const remoteMeta: NoteMeta | null = data?.meta ?? null;
+    const data: NoteOpResult = remoteRes.data;
+    const remoteMd: string = tidyNoteMarkdown(typeof data.markdown === 'string' ? data.markdown : '');
+    const remoteMeta: NoteMeta | null = data.meta ?? null;
     const remoteRev: string = remoteMeta?.rev ?? (remoteMd ? '' : '');
-    const feishuReady: boolean | null = typeof data?.feishu_ready === 'boolean' ? data.feishu_ready : getEntry(scope, key).feishuReady;
-    const feishuHint: string = typeof data?.feishu_hint === 'string' ? data.feishu_hint : getEntry(scope, key).feishuHint;
+    const feishuReady: boolean | null = typeof data.feishu_ready === 'boolean' ? data.feishu_ready : getEntry(scope, key).feishuReady;
+    const feishuHint: string = typeof data.feishu_hint === 'string' ? data.feishu_hint : getEntry(scope, key).feishuHint;
 
     const latest: NoteEntryState = getEntry(scope, key);
     const hasLocalUnsynced: boolean = latest.dirty || Boolean(localDraft?.dirty);
@@ -438,15 +604,16 @@ export async function fetchNote(
     const candidateBaseRev: string = latest.dirty ? latest.serverRev : (localDraft?.baseRev ?? '');
 
     if (hasLocalUnsynced && tidyNoteMarkdown(candidateLocalMd) !== remoteMd) {
-      // 远端没变（baseRev 匹配）→ 保留本地草稿并自动补推，零丢字
+      // 远端没变（baseRev 匹配）→ 保留本地未同步草稿并自动补推，零丢字
       if (candidateBaseRev === remoteRev) {
         const counts = scanNoteBlocks(candidateLocalMd);
-        const next = patchEntry(scope, key, {
+        patchEntry(scope, key, {
           markdown: candidateLocalMd,
           serverRev: remoteRev,
           loaded: true,
           loading: false,
           dirty: true,
+          syncStatus: 'saving',
           meta: remoteMeta,
           itemCount: counts.itemCount,
           unsentCount: counts.unsentCount,
@@ -454,13 +621,15 @@ export async function fetchNote(
           feishuHint,
           localConflict: null,
           syncError: '',
+          externalRev: latest.externalRev + 1,
         });
-        if (!opts?.readOnly) scheduleDebouncedSave(scope, key, qc);
-        return next;
+        const afterDrain: NoteEntryState = drainPendingExcerpts(scope, key, qc, opts?.readOnly);
+        if (!opts?.readOnly && !afterDrain.localConflict) scheduleDebouncedSave(scope, key, qc);
+        return afterDrain;
       }
       // 远端也发生了变化 → 暴露结构化冲突，不静默覆盖任何一方
       const counts = scanNoteBlocks(candidateLocalMd);
-      return patchEntry(scope, key, {
+      patchEntry(scope, key, {
         markdown: candidateLocalMd,
         serverRev: candidateBaseRev,
         loaded: true,
@@ -473,14 +642,18 @@ export async function fetchNote(
         unsentCount: counts.unsentCount,
         feishuReady,
         feishuHint,
+        externalRev: latest.externalRev + 1,
         localConflict: {
           remoteMarkdown: remoteMd,
           remoteRev,
           message: '这份笔记在别处已更新，且你本机有尚未同步的草稿，请先选择保留哪一版或合并',
         },
       });
+      return drainPendingExcerpts(scope, key, qc, opts?.readOnly);
     }
 
+    needsReconcileIds.delete(id);
+    uncertainSentMd.delete(id);
     const counts = scanNoteBlocks(remoteMd);
     persistLocalDraftNow(scope, key, {
       markdown: remoteMd,
@@ -488,7 +661,7 @@ export async function fetchNote(
       updatedAt: Date.now(),
       dirty: false,
     });
-    return patchEntry(scope, key, {
+    patchEntry(scope, key, {
       markdown: remoteMd,
       serverRev: remoteRev,
       loaded: true,
@@ -504,6 +677,7 @@ export async function fetchNote(
       localConflict: null,
       externalRev: latest.externalRev + 1,
     });
+    return drainPendingExcerpts(scope, key, qc, opts?.readOnly);
   })();
 
   fetchingInFlight.set(id, task);
@@ -516,6 +690,7 @@ export async function fetchNote(
 
 function scheduleDebouncedSave(scope: NoteScope, key: string, qc: QueryClient | null): void {
   const id: string = noteKeyOf(scope, key);
+  lastQueryClientById.set(id, qc);
   clearSaveTimer(id);
   const timer = setTimeout(() => {
     saveTimers.delete(id);
@@ -524,16 +699,21 @@ function scheduleDebouncedSave(scope: NoteScope, key: string, qc: QueryClient | 
   saveTimers.set(id, timer);
 }
 
-/** 0ms 更新内存与 IndexedDB 本地草稿，并启动 800ms 防抖同步 */
+/** 0ms 更新内存与本地草稿，并启动 800ms 防抖同步；未载入远端基线前拒绝写入，避免空基线覆写远端或本地草稿 */
 export function updateNoteMarkdown(
   scope: NoteScope,
   key: string,
   markdown: string,
   qc: QueryClient | null,
-  opts?: { external?: boolean; readOnly?: boolean; immediate?: boolean; lastSentAt?: number },
+  opts?: { external?: boolean; readOnly?: boolean; immediate?: boolean; lastSentAt?: number; preserveTrailing?: boolean },
 ): NoteEntryState {
-  const cleaned: string = tidyNoteMarkdown(markdown);
+  const id: string = noteKeyOf(scope, key);
   const cur: NoteEntryState = getEntry(scope, key);
+  if (!cur.loaded) {
+    return cur;
+  }
+  lastQueryClientById.set(id, qc);
+  const cleaned: string = tidyNoteMarkdown(markdown, { preserveTrailing: opts?.preserveTrailing });
   const counts = scanNoteBlocks(cleaned);
   const next: NoteEntryState = patchEntry(scope, key, {
     markdown: cleaned,
@@ -561,7 +741,7 @@ export function updateNoteMarkdown(
   return next;
 }
 
-/** 将一条带回跳锚点的摘录追加到指定笔记，自动完成 0ms 本地秒存与 800ms 同步 */
+/** 将一条带回跳锚点的摘录追加到指定笔记：条目未载入时先等 fetchNote 拉回远端与旧草稿再顺序追加，不覆写也不弹假冲突 */
 export function appendExcerptToNote(
   scope: NoteScope,
   key: string,
@@ -569,13 +749,250 @@ export function appendExcerptToNote(
   qc: QueryClient | null,
   opts?: { paneId?: string; readOnly?: boolean },
 ): NoteEntryState {
-  const cur: NoteEntryState = getEntry(scope, key);
-  const nextMd: string = appendNoteBlock(cur.markdown, excerptMarkdown);
+  if (!key || !excerptMarkdown.trim()) return getEntry(scope, key);
+  const id: string = noteKeyOf(scope, key);
+  lastQueryClientById.set(id, qc);
   if (opts?.paneId) setNoteRailOpen(opts.paneId, true);
+
+  const cur: NoteEntryState = getEntry(scope, key);
+  if (!cur.loaded || cur.loading) {
+    const queue: PendingExcerptItem[] = pendingExcerpts.get(id) ?? [];
+    queue.push({ excerpt: excerptMarkdown, readOnly: opts?.readOnly });
+    pendingExcerpts.set(id, queue);
+    void fetchNote(scope, key, qc, { readOnly: opts?.readOnly });
+    return getEntry(scope, key);
+  }
+  const nextMd: string = appendNoteBlock(cur.markdown, excerptMarkdown);
   return updateNoteMarkdown(scope, key, nextMd, qc, { external: true, readOnly: opts?.readOnly });
 }
 
-/** 立即将当前本地草稿刷到后端（支持强制覆盖与记录 last_sent_at） */
+function finalizeSuccessfulSave(
+  scope: NoteScope,
+  key: string,
+  sentMarkdown: string,
+  nextRev: string,
+  nextMeta: NoteMeta | null,
+): void {
+  const id: string = noteKeyOf(scope, key);
+  needsReconcileIds.delete(id);
+  uncertainSentMd.delete(id);
+  const latest: NoteEntryState = getEntry(scope, key);
+  const stillDirty: boolean = tidyNoteMarkdown(latest.markdown) !== sentMarkdown;
+
+  persistLocalDraftNow(scope, key, {
+    markdown: latest.markdown,
+    baseRev: nextRev,
+    updatedAt: Date.now(),
+    dirty: stillDirty,
+  });
+  patchEntry(scope, key, {
+    serverRev: nextRev,
+    meta: nextMeta ?? latest.meta,
+    dirty: stillDirty,
+    syncStatus: stillDirty ? 'saving' : 'saved',
+    syncError: '',
+    localConflict: null,
+    lastSavedAt: Date.now(),
+  });
+}
+
+/** 单次串行保存执行体（仅由 flushNoteSave 的单通道队列调用） */
+async function executeOneSave(
+  scope: NoteScope,
+  key: string,
+  qc: QueryClient | null,
+  opts: QueuedSaveOpts,
+): Promise<boolean> {
+  const id: string = noteKeyOf(scope, key);
+  let snap: NoteEntryState = getEntry(scope, key);
+  if (!snap.loaded && !opts.force) return false;
+  if (!snap.dirty && !opts.force && opts.lastSentAt === undefined) return true;
+  if (snap.localConflict && !opts.force) return false;
+
+  // 若上一次保存发生超时或回执缺 data，下次保存前先重拉远端对齐基线，避免误撞冲突
+  if (needsReconcileIds.has(id) && !opts.force) {
+    const aligned = await fetchRemoteWithDataRetry(scope, key, qc);
+    if (aligned.ok === false) {
+      patchEntry(scope, key, {
+        syncStatus: 'error',
+        syncError: '未能确认远端版本，内容已保存在本机，可稍后重试',
+      });
+      return false;
+    }
+    const remoteMd: string = tidyNoteMarkdown(typeof aligned.data.markdown === 'string' ? aligned.data.markdown : '');
+    const remoteMeta: NoteMeta | null = aligned.data.meta ?? null;
+    const remoteRev: string = remoteMeta?.rev ?? (remoteMd ? '' : '');
+    const latestNow: NoteEntryState = getEntry(scope, key);
+    const localTidied: string = tidyNoteMarkdown(latestNow.markdown);
+    const prevUncertain: string | undefined = uncertainSentMd.get(id);
+
+    needsReconcileIds.delete(id);
+    if (remoteMd === localTidied) {
+      const effectiveRev: string = remoteRev || (localTidied === '' ? EMPTY_NOTE_REV : latestNow.serverRev);
+      finalizeSuccessfulSave(scope, key, localTidied, effectiveRev, remoteMeta);
+      return true;
+    }
+    if (remoteRev === latestNow.serverRev) {
+      // 远端还是原版本，说明上次超时确实未落盘，直接继续发送
+      uncertainSentMd.delete(id);
+    } else if (prevUncertain !== undefined && remoteMd === prevUncertain) {
+      // 上次超时那次其实已写入远端，用户其后又继续编辑了新内容 → 推进 serverRev 基线后无缝继续保存
+      uncertainSentMd.delete(id);
+      snap = patchEntry(scope, key, {
+        serverRev: remoteRev,
+        ...(remoteMeta ? { meta: remoteMeta } : {}),
+      });
+    } else {
+      uncertainSentMd.delete(id);
+      patchEntry(scope, key, {
+        syncStatus: 'conflict',
+        syncError: '',
+        ...(remoteMeta ? { meta: remoteMeta } : {}),
+        localConflict: {
+          remoteMarkdown: remoteMd,
+          remoteRev,
+          message: '这份笔记在别处已更新，请先确认保留哪一版或合并',
+        },
+      });
+      return false;
+    }
+    snap = getEntry(scope, key);
+  }
+
+  const sentMarkdown: string = tidyNoteMarkdown(snap.markdown);
+  if (utf8Bytes(sentMarkdown) > NOTE_MAX_BYTES) {
+    patchEntry(scope, key, {
+      syncStatus: 'error',
+      syncError: '笔记内容超过 200 KB 上限，请精简后再保存',
+    });
+    return false;
+  }
+
+  const sentBaseRev: string = snap.serverRev;
+  patchEntry(scope, key, { syncStatus: 'saving', syncError: '' });
+
+  const payload: NoteOpPayload = {
+    action: 'save',
+    scope,
+    markdown: sentMarkdown,
+    base_rev: sentBaseRev,
+    unsent_count: snap.unsentCount,
+    ...(opts.force ? { force: true } : {}),
+    ...(opts.lastSentAt !== undefined ? { last_sent_at: opts.lastSentAt } : {}),
+  };
+  const req: OutboxRequest = buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload);
+  const res: OpResult = await noteOpRunner(req, qc, NOTE_OP_WAIT_MS);
+
+  if (res.phase === 'timeout') {
+    needsReconcileIds.add(id);
+    uncertainSentMd.set(id, sentMarkdown);
+    patchEntry(scope, key, {
+      syncStatus: 'error',
+      syncError: '保存等待超时，内容可能已同步，下次保存或重试将先对齐远端版本',
+    });
+    return false;
+  }
+
+  if (res.phase !== 'done') {
+    patchEntry(scope, key, {
+      syncStatus: 'error',
+      syncError: res.message || '同步未完成，内容已保存在本机，可稍后重试',
+    });
+    return false;
+  }
+
+  const data: NoteOpResult | undefined = asNoteResult(res.data);
+
+  // 回执为 done 但缺 data（或非空正文保存回执既无 conflict 又缺新版本号）→ 按状态未知自动重拉对齐，绝不滞留旧 base_rev
+  if (!data || (!data.conflict && sentMarkdown !== '' && !data.meta?.rev)) {
+    const aligned = await fetchRemoteWithDataRetry(scope, key, qc);
+    if (aligned.ok) {
+      const remoteMd: string = tidyNoteMarkdown(typeof aligned.data.markdown === 'string' ? aligned.data.markdown : '');
+      const remoteMeta: NoteMeta | null = aligned.data.meta ?? null;
+      const remoteRev: string = remoteMeta?.rev ?? (remoteMd === '' ? EMPTY_NOTE_REV : '');
+      if (remoteMd === sentMarkdown && (remoteRev || sentMarkdown === '')) {
+        finalizeSuccessfulSave(scope, key, sentMarkdown, remoteRev || EMPTY_NOTE_REV, remoteMeta);
+        return true;
+      }
+      if (remoteRev && remoteRev !== sentBaseRev) {
+        patchEntry(scope, key, {
+          syncStatus: 'conflict',
+          syncError: '',
+          ...(remoteMeta ? { meta: remoteMeta } : {}),
+          localConflict: {
+            remoteMarkdown: remoteMd,
+            remoteRev,
+            message: '这份笔记在别处已更新，请先确认保留哪一版或合并',
+          },
+        });
+        return false;
+      }
+    }
+    needsReconcileIds.add(id);
+    uncertainSentMd.set(id, sentMarkdown);
+    patchEntry(scope, key, {
+      syncStatus: 'error',
+      syncError: '保存回执缺少版本信息，下次保存将先对齐远端版本',
+    });
+    return false;
+  }
+
+  if (data.conflict && data.conflict.kind === 'local_rev_mismatch') {
+    const remoteMd: string = tidyNoteMarkdown(typeof data.markdown === 'string' ? data.markdown : '');
+    const remoteRev: string = String(data.conflict.remote_rev ?? data.meta?.rev ?? '');
+    // 远端内容与刚发出的完全一致 → 按成功处理并推进版本号，不弹假冲突
+    if (remoteMd === sentMarkdown) {
+      const alignedRev: string = remoteRev || (sentMarkdown === '' ? EMPTY_NOTE_REV : sentBaseRev);
+      finalizeSuccessfulSave(scope, key, sentMarkdown, alignedRev, data.meta ?? null);
+      return true;
+    }
+    // 远端为空文件且本地以空 base_rev 首次保存时，不弹出误报冲突，自动对齐空版本后重试一次
+    if (!remoteMd && !sentBaseRev && remoteRev && !opts.force) {
+      patchEntry(scope, key, { serverRev: remoteRev });
+      const retryPayload: NoteOpPayload = {
+        ...payload,
+        base_rev: remoteRev,
+      };
+      const retryRes: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, retryPayload), qc, NOTE_OP_WAIT_MS);
+      const retryData: NoteOpResult | undefined = retryRes.phase === 'done' ? asNoteResult(retryRes.data) : undefined;
+      if (retryRes.phase === 'done' && retryData && !retryData.conflict && (sentMarkdown === '' || retryData.meta?.rev)) {
+        const nextMeta: NoteMeta | null = retryData.meta ?? null;
+        const nextRev: string = nextMeta?.rev ?? (sentMarkdown === '' ? EMPTY_NOTE_REV : remoteRev);
+        finalizeSuccessfulSave(scope, key, sentMarkdown, nextRev, nextMeta);
+        return true;
+      }
+    }
+    patchEntry(scope, key, {
+      syncStatus: 'conflict',
+      syncError: '',
+      ...(data.meta ? { meta: data.meta } : {}),
+      localConflict: {
+        remoteMarkdown: remoteMd,
+        remoteRev,
+        message: data.conflict.message || '这份笔记在别处已更新，请先确认保留哪一版或合并',
+      },
+    });
+    return false;
+  }
+
+  const nextMeta: NoteMeta | null = data.meta ?? null;
+  const nextRev: string = nextMeta?.rev ?? (sentMarkdown === '' ? EMPTY_NOTE_REV : sentBaseRev);
+  finalizeSuccessfulSave(scope, key, sentMarkdown, nextRev, nextMeta);
+  return true;
+}
+
+function mergeQueuedSaveOpts(prev: QueuedSaveOpts | undefined, next: QueuedSaveOpts | undefined): QueuedSaveOpts {
+  return {
+    ...(prev?.force || next?.force ? { force: true } : {}),
+    ...(next?.lastSentAt !== undefined
+      ? { lastSentAt: next.lastSentAt }
+      : prev?.lastSentAt !== undefined
+        ? { lastSentAt: prev.lastSentAt }
+        : {}),
+  };
+}
+
+/** 单通道串行保存队列：同一笔记任意并发调用均严格串行排空，绝不同时发同 base_rev 的两份保存 */
 export async function flushNoteSave(
   scope: NoteScope,
   key: string,
@@ -584,137 +1001,75 @@ export async function flushNoteSave(
 ): Promise<boolean> {
   if (!key) return false;
   const id: string = noteKeyOf(scope, key);
+  lastQueryClientById.set(id, qc);
   clearSaveTimer(id);
 
-  const inFlight = savingInFlight.get(id);
-  if (inFlight) {
-    pendingFlushAfterSave.add(id);
-    await inFlight;
-    if (!opts?.force && !opts?.lastSentAt && !getEntry(scope, key).dirty) return true;
+  const merged: QueuedSaveOpts = mergeQueuedSaveOpts(queuedSaveOpts.get(id), opts);
+  queuedSaveOpts.set(id, merged);
+
+  const existingLane = saveLaneInFlight.get(id);
+  if (existingLane) {
+    const laneOk: boolean = await existingLane;
+    // 若上一条通道退出后仍残留后续入队的保存请求，再启一条串行通道接力
+    if (queuedSaveOpts.has(id) && !saveLaneInFlight.has(id)) {
+      return flushNoteSave(scope, key, qc);
+    }
+    return laneOk;
   }
 
-  const run = (async (): Promise<boolean> => {
-    const snap: NoteEntryState = getEntry(scope, key);
-    if (!snap.dirty && !opts?.force && opts?.lastSentAt === undefined) return true;
-    if (snap.localConflict && !opts?.force) return false;
-
-    const sentMarkdown: string = snap.markdown;
-    if (utf8Bytes(sentMarkdown) > NOTE_MAX_BYTES) {
-      patchEntry(scope, key, {
-        syncStatus: 'error',
-        syncError: '笔记内容超过 200 KB 上限，请精简后再保存',
-      });
-      return false;
-    }
-
-    const sentBaseRev: string = snap.serverRev;
-    patchEntry(scope, key, { syncStatus: 'saving', syncError: '' });
-
-    const payload: NoteOpPayload = {
-      action: 'save',
-      scope,
-      markdown: sentMarkdown,
-      base_rev: sentBaseRev,
-      unsent_count: snap.unsentCount,
-      ...(opts?.force ? { force: true } : {}),
-      ...(opts?.lastSentAt !== undefined ? { last_sent_at: opts.lastSentAt } : {}),
-    };
-    const req: OutboxRequest = buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload);
-    const res: OpResult = await noteOpRunner(req, qc, NOTE_OP_WAIT_MS);
-    if (res.phase !== 'done') {
-      patchEntry(scope, key, {
-        syncStatus: 'error',
-        syncError: res.message || '同步未完成，内容已保存在本机，可稍后重试',
-      });
-      return false;
-    }
-
-    const data: NoteOpResult | undefined = asNoteResult(res.data);
-    if (data?.conflict && data.conflict.kind === 'local_rev_mismatch') {
-      const remoteMd: string = tidyNoteMarkdown(typeof data.markdown === 'string' ? data.markdown : '');
-      const remoteRev: string = String(data.conflict.remote_rev ?? data.meta?.rev ?? '');
-      // 远端为空文件且本地以空 base_rev 首次保存时，不弹出误报冲突，自动对齐空版本后重试一次
-      if (!remoteMd && !sentBaseRev && remoteRev && !opts?.force) {
-        patchEntry(scope, key, { serverRev: remoteRev });
-        const retryPayload: NoteOpPayload = {
-          ...payload,
-          base_rev: remoteRev,
-        };
-        const retryRes: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, retryPayload), qc, NOTE_OP_WAIT_MS);
-        const retryData: NoteOpResult | undefined = retryRes.phase === 'done' ? asNoteResult(retryRes.data) : undefined;
-        if (retryRes.phase === 'done' && !retryData?.conflict) {
-          const nextMeta: NoteMeta | null = retryData?.meta ?? null;
-          const nextRev: string = nextMeta?.rev ?? (sentMarkdown.trim() === '' ? EMPTY_NOTE_REV : remoteRev);
-          const latest: NoteEntryState = getEntry(scope, key);
-          const stillDirty: boolean = latest.markdown !== sentMarkdown;
-          persistLocalDraftNow(scope, key, {
-            markdown: latest.markdown,
-            baseRev: nextRev,
-            updatedAt: Date.now(),
-            dirty: stillDirty,
-          });
-          patchEntry(scope, key, {
-            serverRev: nextRev,
-            meta: nextMeta,
-            dirty: stillDirty,
-            syncStatus: stillDirty ? 'saving' : 'saved',
-            syncError: '',
-            localConflict: null,
-            lastSavedAt: Date.now(),
-          });
-          if (stillDirty) scheduleDebouncedSave(scope, key, qc);
-          return true;
-        }
+  const lane = (async (): Promise<boolean> => {
+    let lastOk = true;
+    while (queuedSaveOpts.has(id)) {
+      const curOpts: QueuedSaveOpts = queuedSaveOpts.get(id) ?? {};
+      queuedSaveOpts.delete(id);
+      lastOk = await executeOneSave(scope, key, qc, curOpts);
+      if (!lastOk) {
+        queuedSaveOpts.delete(id);
+        break;
       }
-      patchEntry(scope, key, {
-        syncStatus: 'conflict',
-        syncError: '',
-        ...(data.meta ? { meta: data.meta } : {}),
-        localConflict: {
-          remoteMarkdown: remoteMd,
-          remoteRev,
-          message: data.conflict.message || '这份笔记在别处已更新，请先确认保留哪一版或合并',
-        },
-      });
-      return false;
+      // 本轮保存 RTT 期间若又有新编辑且无防抖定时器，直接串行再刷一轮或交给已有防抖定时器
+      const after: NoteEntryState = getEntry(scope, key);
+      if (after.dirty && !after.localConflict && !queuedSaveOpts.has(id) && !saveTimers.has(id)) {
+        queuedSaveOpts.set(id, {});
+      }
     }
-
-    const nextMeta: NoteMeta | null = data?.meta ?? null;
-    const nextRev: string = nextMeta?.rev ?? (sentMarkdown.trim() === '' ? EMPTY_NOTE_REV : sentBaseRev);
-    const latest: NoteEntryState = getEntry(scope, key);
-    const stillDirty: boolean = latest.markdown !== sentMarkdown;
-
-    persistLocalDraftNow(scope, key, {
-      markdown: latest.markdown,
-      baseRev: nextRev,
-      updatedAt: Date.now(),
-      dirty: stillDirty,
-    });
-    patchEntry(scope, key, {
-      serverRev: nextRev,
-      meta: nextMeta,
-      dirty: stillDirty,
-      syncStatus: stillDirty ? 'saving' : 'saved',
-      syncError: '',
-      localConflict: null,
-      lastSavedAt: Date.now(),
-    });
-    if (stillDirty) {
-      scheduleDebouncedSave(scope, key, qc);
-    }
-    return true;
+    return lastOk;
   })();
 
-  savingInFlight.set(id, run);
+  saveLaneInFlight.set(id, lane);
   try {
-    const ok: boolean = await run;
-    if (pendingFlushAfterSave.delete(id) && getEntry(scope, key).dirty && !getEntry(scope, key).localConflict) {
-      scheduleDebouncedSave(scope, key, qc);
-    }
-    return ok;
+    return await lane;
   } finally {
-    if (savingInFlight.get(id) === run) savingInFlight.delete(id);
+    if (saveLaneInFlight.get(id) === lane) saveLaneInFlight.delete(id);
   }
+}
+
+/** 切后台（visibilitychange hidden）或关页（pagehide）时，将全部未落盘脏草稿同步刷盘并尽力发起保存 */
+export function flushDirtyNotesOnHide(qc: QueryClient | null = null): number {
+  const entries = useNoteStore.getState().entries;
+  let flushed = 0;
+  for (const [id, entry] of Object.entries(entries)) {
+    if (!entry.loaded || !entry.dirty) continue;
+    persistLocalDraftNow(
+      entry.scope,
+      entry.key,
+      {
+        markdown: entry.markdown,
+        baseRev: entry.serverRev,
+        updatedAt: Date.now(),
+        dirty: true,
+      },
+      true,
+    );
+    flushed += 1;
+    if (!entry.localConflict) {
+      const effectiveQc: QueryClient | null = qc ?? lastQueryClientById.get(id) ?? null;
+      if (saveTimers.has(id) || !saveLaneInFlight.has(id)) {
+        void flushNoteSave(entry.scope, entry.key, effectiveQc);
+      }
+    }
+  }
+  return flushed;
 }
 
 /** 解决本地 note.md 的 base_rev 冲突：保留我的草稿覆盖（后端自动留存 .bak）、采用远端或合并两版 */
@@ -724,9 +1079,13 @@ export async function resolveLocalNoteConflict(
   choice: 'keep_mine' | 'use_remote' | 'merge',
   qc: QueryClient | null,
 ): Promise<boolean> {
+  const id: string = noteKeyOf(scope, key);
   const cur: NoteEntryState = getEntry(scope, key);
   const conflict: LocalNoteConflict | null = cur.localConflict;
   if (!conflict) return true;
+
+  needsReconcileIds.delete(id);
+  uncertainSentMd.delete(id);
 
   if (choice === 'use_remote') {
     const remoteMd: string = tidyNoteMarkdown(conflict.remoteMarkdown);
@@ -779,45 +1138,61 @@ export async function resolveLocalNoteConflict(
   return flushNoteSave(scope, key, qc, { force: true });
 }
 
-/* ---------- 飞书文档联动动作（创建 / 关联 / 安全追加 / 覆盖体检与确认） ---------- */
+/* ---------- 飞书文档联动动作（入口即置忙防重、超时延长至 100s 并引导去飞书确认） ---------- */
 
 export async function createFeishuNoteDoc(
   scope: NoteScope,
   key: string,
   qc: QueryClient | null,
   opts?: { title?: string; parentToken?: string; fallbackBot?: boolean },
-): Promise<{ ok: boolean; message: string; doc?: NoteOpDoc }> {
-  const cur: NoteEntryState = getEntry(scope, key);
-  if (cur.dirty && !cur.localConflict) {
-    const saved: boolean = await flushNoteSave(scope, key, qc);
-    if (!saved) {
-      return { ok: false, message: getEntry(scope, key).syncError || '请先解决本地保存冲突再同步到飞书' };
-    }
+): Promise<{ ok: boolean; timeout?: boolean; message: string; doc?: NoteOpDoc }> {
+  const id: string = noteKeyOf(scope, key);
+  if (feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
+    return { ok: false, message: '飞书文档操作正在处理，请稍候' };
   }
+  feishuInFlight.add(id);
   patchEntry(scope, key, { feishuBusy: true, feishuError: '', feishuConflict: null });
-  const payload: NoteOpPayload = {
-    action: 'doc_create',
-    scope,
-    ...(opts?.title?.trim() ? { title: opts.title.trim() } : {}),
-    ...(opts?.parentToken?.trim() ? { parent_token: opts.parentToken.trim() } : {}),
-    ...(opts?.fallbackBot ? { fallback_bot: true } : {}),
-  };
-  const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
-  if (res.phase !== 'done') {
-    const msg: string = res.message || '创建飞书文档失败';
-    patchEntry(scope, key, { feishuBusy: false, feishuError: msg });
-    return { ok: false, message: msg };
+  try {
+    const cur: NoteEntryState = getEntry(scope, key);
+    if (cur.dirty && !cur.localConflict) {
+      const saved: boolean = await flushNoteSave(scope, key, qc);
+      if (!saved) {
+        const msg: string = getEntry(scope, key).syncError || '请先解决本地保存冲突再同步到飞书';
+        patchEntry(scope, key, { feishuError: msg });
+        return { ok: false, message: msg };
+      }
+    }
+    const payload: NoteOpPayload = {
+      action: 'doc_create',
+      scope,
+      ...(opts?.title?.trim() ? { title: opts.title.trim() } : {}),
+      ...(opts?.parentToken?.trim() ? { parent_token: opts.parentToken.trim() } : {}),
+      ...(opts?.fallbackBot ? { fallback_bot: true } : {}),
+    };
+    const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
+    if (res.phase === 'timeout') {
+      const msg = '创建请求已提交但等待超时，文档可能已在飞书生成，请先去飞书云空间确认，避免重复创建';
+      patchEntry(scope, key, { feishuError: msg });
+      return { ok: false, timeout: true, message: msg };
+    }
+    if (res.phase !== 'done') {
+      const msg: string = res.message || '创建飞书文档失败';
+      patchEntry(scope, key, { feishuError: msg });
+      return { ok: false, message: msg };
+    }
+    const data: NoteOpResult | undefined = asNoteResult(res.data);
+    patchEntry(scope, key, {
+      feishuError: '',
+      ...(data?.meta ? { meta: data.meta, serverRev: data.meta.rev } : {}),
+      ...(typeof data?.feishu_ready === 'boolean' ? { feishuReady: data.feishu_ready } : {}),
+      ...(typeof data?.feishu_hint === 'string' ? { feishuHint: data.feishu_hint } : {}),
+      ...(data?.doc?.mode === 'bot_copy' ? { lastExportedCopy: data.doc } : {}),
+    });
+    return { ok: true, message: res.message || '已创建飞书文档', doc: data?.doc };
+  } finally {
+    feishuInFlight.delete(id);
+    patchEntry(scope, key, { feishuBusy: false });
   }
-  const data: NoteOpResult | undefined = asNoteResult(res.data);
-  patchEntry(scope, key, {
-    feishuBusy: false,
-    feishuError: '',
-    ...(data?.meta ? { meta: data.meta, serverRev: data.meta.rev } : {}),
-    ...(typeof data?.feishu_ready === 'boolean' ? { feishuReady: data.feishu_ready } : {}),
-    ...(typeof data?.feishu_hint === 'string' ? { feishuHint: data.feishu_hint } : {}),
-    ...(data?.doc?.mode === 'bot_copy' ? { lastExportedCopy: data.doc } : {}),
-  });
-  return { ok: true, message: res.message || '已创建飞书文档', doc: data?.doc };
 }
 
 export async function bindFeishuNoteDoc(
@@ -825,27 +1200,41 @@ export async function bindFeishuNoteDoc(
   key: string,
   docUrl: string,
   qc: QueryClient | null,
-): Promise<{ ok: boolean; message: string; doc?: NoteOpDoc }> {
-  patchEntry(scope, key, { feishuBusy: true, feishuError: '', feishuConflict: null });
-  const payload: NoteOpPayload = {
-    action: 'doc_bind',
-    scope,
-    doc_url: docUrl.trim(),
-  };
-  const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
-  if (res.phase !== 'done') {
-    const msg: string = res.message || '关联飞书文档失败';
-    patchEntry(scope, key, { feishuBusy: false, feishuError: msg });
-    return { ok: false, message: msg };
+): Promise<{ ok: boolean; timeout?: boolean; message: string; doc?: NoteOpDoc }> {
+  const id: string = noteKeyOf(scope, key);
+  if (feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
+    return { ok: false, message: '飞书文档操作正在处理，请稍候' };
   }
-  const data: NoteOpResult | undefined = asNoteResult(res.data);
-  patchEntry(scope, key, {
-    feishuBusy: false,
-    feishuError: '',
-    ...(data?.meta ? { meta: data.meta, serverRev: data.meta.rev } : {}),
-    ...(typeof data?.feishu_ready === 'boolean' ? { feishuReady: data.feishu_ready } : {}),
-  });
-  return { ok: true, message: res.message || '已关联飞书文档', doc: data?.doc };
+  feishuInFlight.add(id);
+  patchEntry(scope, key, { feishuBusy: true, feishuError: '', feishuConflict: null });
+  try {
+    const payload: NoteOpPayload = {
+      action: 'doc_bind',
+      scope,
+      doc_url: docUrl.trim(),
+    };
+    const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
+    if (res.phase === 'timeout') {
+      const msg = '关联请求已提交但等待超时，请稍后刷新笔记或去飞书确认是否已生效';
+      patchEntry(scope, key, { feishuError: msg });
+      return { ok: false, timeout: true, message: msg };
+    }
+    if (res.phase !== 'done') {
+      const msg: string = res.message || '关联飞书文档失败';
+      patchEntry(scope, key, { feishuError: msg });
+      return { ok: false, message: msg };
+    }
+    const data: NoteOpResult | undefined = asNoteResult(res.data);
+    patchEntry(scope, key, {
+      feishuError: '',
+      ...(data?.meta ? { meta: data.meta, serverRev: data.meta.rev } : {}),
+      ...(typeof data?.feishu_ready === 'boolean' ? { feishuReady: data.feishu_ready } : {}),
+    });
+    return { ok: true, message: res.message || '已关联飞书文档', doc: data?.doc };
+  } finally {
+    feishuInFlight.delete(id);
+    patchEntry(scope, key, { feishuBusy: false });
+  }
 }
 
 export async function syncFeishuNoteDoc(
@@ -854,44 +1243,61 @@ export async function syncFeishuNoteDoc(
   syncMode: NoteSyncMode,
   qc: QueryClient | null,
   appendMarkdown?: string,
-): Promise<{ ok: boolean; message: string; conflict?: NoteOpConflict; doc?: NoteOpDoc }> {
-  const cur: NoteEntryState = getEntry(scope, key);
-  if (cur.dirty && !cur.localConflict) {
-    const saved: boolean = await flushNoteSave(scope, key, qc);
-    if (!saved) {
-      return { ok: false, message: getEntry(scope, key).syncError || '请先完成本地保存后再同步到飞书' };
-    }
+): Promise<{ ok: boolean; timeout?: boolean; message: string; conflict?: NoteOpConflict; doc?: NoteOpDoc }> {
+  const id: string = noteKeyOf(scope, key);
+  if (feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
+    return { ok: false, message: '飞书文档正在同步，请稍候' };
   }
+  feishuInFlight.add(id);
   patchEntry(scope, key, { feishuBusy: true, feishuError: '', feishuConflict: null });
-  const payload: NoteOpPayload = {
-    action: 'doc_sync',
-    scope,
-    sync_mode: syncMode,
-    ...(appendMarkdown?.trim() ? { append_markdown: appendMarkdown.trim() } : {}),
-  };
-  const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
-  if (res.phase !== 'done') {
-    const msg: string = res.message || '同步飞书文档失败';
-    patchEntry(scope, key, { feishuBusy: false, feishuError: msg });
-    return { ok: false, message: msg };
-  }
-  const data: NoteOpResult | undefined = asNoteResult(res.data);
-  if (data?.conflict) {
+  try {
+    const cur: NoteEntryState = getEntry(scope, key);
+    if (cur.dirty && !cur.localConflict) {
+      const saved: boolean = await flushNoteSave(scope, key, qc);
+      if (!saved) {
+        const msg: string = getEntry(scope, key).syncError || '请先完成本地保存后再同步到飞书';
+        patchEntry(scope, key, { feishuError: msg });
+        return { ok: false, message: msg };
+      }
+    }
+    const payload: NoteOpPayload = {
+      action: 'doc_sync',
+      scope,
+      sync_mode: syncMode,
+      ...(appendMarkdown?.trim() ? { append_markdown: appendMarkdown.trim() } : {}),
+    };
+    const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
+    if (res.phase === 'timeout') {
+      const msg = syncMode === 'append'
+        ? '追加请求已提交但等待超时，内容可能已写入飞书文档，请先去飞书文档确认，避免重复追加'
+        : '同步请求已提交但等待超时，请先去飞书文档确认当前内容是否已更新';
+      patchEntry(scope, key, { feishuError: msg });
+      return { ok: false, timeout: true, message: msg };
+    }
+    if (res.phase !== 'done') {
+      const msg: string = res.message || '同步飞书文档失败';
+      patchEntry(scope, key, { feishuError: msg });
+      return { ok: false, message: msg };
+    }
+    const data: NoteOpResult | undefined = asNoteResult(res.data);
+    if (data?.conflict) {
+      patchEntry(scope, key, {
+        feishuError: '',
+        ...(data.meta ? { meta: data.meta } : {}),
+        feishuConflict: data.conflict,
+      });
+      return { ok: false, message: data.conflict.message || res.message, conflict: data.conflict };
+    }
     patchEntry(scope, key, {
-      feishuBusy: false,
       feishuError: '',
-      ...(data.meta ? { meta: data.meta } : {}),
-      feishuConflict: data.conflict,
+      feishuConflict: null,
+      ...(data?.meta ? { meta: data.meta, serverRev: data.meta.rev } : {}),
     });
-    return { ok: false, message: data.conflict.message || res.message, conflict: data.conflict };
+    return { ok: true, message: res.message || '已同步到飞书文档', doc: data?.doc };
+  } finally {
+    feishuInFlight.delete(id);
+    patchEntry(scope, key, { feishuBusy: false });
   }
-  patchEntry(scope, key, {
-    feishuBusy: false,
-    feishuError: '',
-    feishuConflict: null,
-    ...(data?.meta ? { meta: data.meta, serverRev: data.meta.rev } : {}),
-  });
-  return { ok: true, message: res.message || '已同步到飞书文档', doc: data?.doc };
 }
 
 export function clearFeishuNoteConflict(scope: NoteScope, key: string): void {
@@ -904,18 +1310,20 @@ export function configureNoteRuntimeForTest(opts: {
   storage?: NoteDraftPersistence;
   runner?: NoteOpRunner;
   debounceMs?: number;
+  site?: string;
+  who?: string;
 }): void {
   if (opts.storage) draftStorage = opts.storage;
   if (opts.runner) noteOpRunner = opts.runner;
   if (typeof opts.debounceMs === 'number') debounceDelayMs = opts.debounceMs;
+  if (opts.site !== undefined || opts.who !== undefined) {
+    explicitScopeTag = hash(`${opts.site ?? ''}\u0000${opts.who ?? ''}`);
+  }
 }
 
 export function resetNoteStoreForTest(): void {
-  for (const t of saveTimers.values()) clearTimeout(t);
-  saveTimers.clear();
-  savingInFlight.clear();
-  pendingFlushAfterSave.clear();
-  fetchingInFlight.clear();
+  clearRuntimeMaps();
+  explicitScopeTag = null;
   draftStorage = defaultPersistence();
   noteOpRunner = defaultNoteOpRunner;
   debounceDelayMs = NOTE_DEBOUNCE_MS;

@@ -7,12 +7,27 @@
  */
 import type { LaunchData, NoteScope, SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 
-export const NOTE_WIDTH_MIN = 360;
-export const NOTE_WIDTH_MAX = 480;
+export const NOTES_FROM = 82;
+export const NOTE_WIDTH_MIN = 320;
+export const NOTE_WIDTH_BASE_MAX = 480;
+export const NOTE_WIDTH_MAX = 2400;
 export const NOTE_WIDTH_DEFAULT = 400;
 export const NOTE_SPLIT_OVERLAY_PX = 780;
-export const NOTE_CONVO_MIN_PX = 520;
+export const NOTE_CONVO_MIN_PX = 360;
+export const NOTE_WIDTH_MAX_RATIO = 0.65;
 export const NOTE_DEBOUNCE_MS = 800;
+
+/** 校验当前 Covey 后端是否支持旁栏笔记（按 NOTES_FROM 契约版本与 settings.ops 双重判定，拦住旧后端避免无用写请求） */
+export function isNotesSupported(
+  contract: number | undefined,
+  ops: readonly string[] | null | undefined,
+): boolean {
+  if (typeof contract === 'number' && Number.isFinite(contract)) {
+    if (contract < NOTES_FROM) return false;
+    return ops == null ? true : Array.isArray(ops) && ops.includes('note_op');
+  }
+  return Array.isArray(ops) && ops.includes('note_op');
+}
 
 export interface NoteAnchorInfo {
   seq: number;
@@ -33,13 +48,14 @@ export interface UnsentNoteEntry {
 export interface NoteRailLayout {
   mode: 'docked' | 'overlay';
   width: number;
+  minWidth: number;
+  maxWidth: number;
 }
 
 const FENCE_RE = /^\s{0,3}(`{3,}|~{3,})/u;
 const ANCHOR_LINE_RE = /^\s*<!--\s*anchor\b(.*?)-->\s*$/u;
 const ARCHIVE_COMMENT_RE = /^\s*<!--\s*(?:archive|sent)\b.*?-->\s*$/u;
-const ARCHIVE_RULE_RE = /^\s*(?:[-*_]{3,}|---\s*上次汇总已发给.*)\s*$/u;
-const ARCHIVE_LINE_RE = /上次汇总已发给/u;
+const ARCHIVE_MARKER_RE = /^\s*---\s*上次汇总已发给[^\r\n]*(?:---)?\s*$/u;
 const LIST_ITEM_RE = /^(?:[-*+]|\d+[.)])\s+\S/u;
 const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#].*)?$/u;
 
@@ -63,30 +79,43 @@ export function noteKeyOf(scope: NoteScope, key: string): string {
   return `${scope}:${key}`;
 }
 
-export function clampNoteWidth(raw: number): number {
+/** 计算当前桌面容器下笔记边栏允许拉到的最大宽度：至少 480px，大屏放宽到约 65% 宽且保留对话列 360px 底线 */
+export function maxNoteRailWidth(containerWidth: number): number {
+  if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
+    return NOTE_WIDTH_MAX;
+  }
+  return Math.max(
+    NOTE_WIDTH_BASE_MAX,
+    Math.min(
+      Math.floor(containerWidth * NOTE_WIDTH_MAX_RATIO),
+      Math.floor(containerWidth - NOTE_CONVO_MIN_PX),
+    ),
+  );
+}
+
+export function clampNoteWidth(raw: number, maxWidth: number = NOTE_WIDTH_MAX): number {
   if (!Number.isFinite(raw)) return NOTE_WIDTH_DEFAULT;
-  return Math.max(NOTE_WIDTH_MIN, Math.min(NOTE_WIDTH_MAX, Math.round(raw)));
+  const hi: number = Number.isFinite(maxWidth) && maxWidth >= NOTE_WIDTH_MIN ? Math.round(maxWidth) : NOTE_WIDTH_MAX;
+  return Math.max(NOTE_WIDTH_MIN, Math.min(hi, Math.round(raw)));
 }
 
 /**
  * 桌面精读边栏布局计算：
  * - 窗格净宽 < 780px：退化为窗格右侧轻滑层（无遮罩），避免把对话区压窄到无法阅读；
- * - 窗格净宽 >= 780px：右侧并排借位展开，优先保住对话列 520px 底线，拖拽范围 360–480px。
+ * - 窗格净宽 >= 780px：右侧并排展开，最小 320px，上限动态放宽至容器约 65% 宽且对话列保底 360px。
  */
 export function computeNoteRailLayout(containerWidth: number, savedWidth: number): NoteRailLayout {
   const desired: number = clampNoteWidth(savedWidth);
   if (!Number.isFinite(containerWidth) || containerWidth <= 0) {
-    return { mode: 'docked', width: desired };
+    return { mode: 'docked', width: desired, minWidth: NOTE_WIDTH_MIN, maxWidth: NOTE_WIDTH_MAX };
   }
   if (containerWidth < NOTE_SPLIT_OVERLAY_PX) {
-    const overlayW: number = Math.min(380, Math.max(280, Math.round(containerWidth - 24)));
-    return { mode: 'overlay', width: overlayW };
+    const overlayW: number = Math.min(420, Math.max(280, Math.round(containerWidth - 24)));
+    return { mode: 'overlay', width: overlayW, minWidth: 280, maxWidth: 420 };
   }
-  const maxForFloor: number = Math.floor(containerWidth - NOTE_CONVO_MIN_PX);
-  if (maxForFloor >= NOTE_WIDTH_MIN) {
-    return { mode: 'docked', width: Math.min(desired, maxForFloor) };
-  }
-  return { mode: 'docked', width: NOTE_WIDTH_MIN };
+  const maxW: number = maxNoteRailWidth(containerWidth);
+  const width: number = Math.max(NOTE_WIDTH_MIN, Math.min(desired, maxW));
+  return { mode: 'docked', width, minWidth: NOTE_WIDTH_MIN, maxWidth: maxW };
 }
 
 function safeDecode(raw: string): string {
@@ -135,7 +164,31 @@ export function parseAnchorComment(line: string): NoteAnchorInfo | null {
   return { seq, ...(topicKey ? { topicKey } : {}), label, snippet };
 }
 
-/** 构造一条带回跳锚点的摘录 Markdown（选区、段落或表格共用） */
+/** 转义单行原始摘录中的 HTML 标签与 Markdown 语法记号，避免富文本编辑器吃掉标签或误解析为标题/列表/斜体 */
+export function escapeExcerptLine(line: string): string {
+  if (!line) return '';
+  let s: string = line
+    .replace(/\\/gu, '\\\\')
+    .replace(/&/gu, '&amp;')
+    .replace(/</gu, '&lt;')
+    .replace(/>/gu, '&gt;')
+    .replace(/([*_~`[\]])/gu, '\\$1');
+  s = s.replace(/^(\s*)(#{1,6})(?=\s|$)/u, '$1\\$2');
+  s = s.replace(/^(\s*)([-+])(?=\s)/u, '$1\\$2');
+  s = s.replace(/^(\s*)(\d+)([.)])(?=\s)/u, '$1$2\\$3');
+  return s;
+}
+
+/** 将摘录中的转义实体与反斜杠还原为人类可读预览（仅用于底栏待发送列表预览） */
+function unescapeExcerptPreview(text: string): string {
+  return text
+    .replace(/\\([\\*_~`[\]#\-+.()])/gu, '$1')
+    .replace(/&lt;/gu, '<')
+    .replace(/&gt;/gu, '>')
+    .replace(/&amp;/gu, '&');
+}
+
+/** 构造一条带回跳锚点的摘录 Markdown（选区、段落或表格共用）；对原始选区/段落转义 HTML 与 Markdown 并保留多行换行 */
 export function buildExcerptMarkdown(opts: {
   seq?: number;
   topicKey?: string;
@@ -164,17 +217,24 @@ export function buildExcerptMarkdown(opts: {
   if (opts.kind === 'table') {
     return anchorLine ? `${anchorLine}\n${body}` : body;
   }
-  const quoted: string = body
-    .split('\n')
-    .map((line: string) => (line.trim() ? `> ${line}` : '>'))
-    .join('\n');
+  const rawLines: string[] = body.split('\n');
+  const quotedLines: string[] = rawLines.map((line: string, idx: number) => {
+    if (!line.trim()) return '>';
+    const escaped: string = escapeExcerptLine(line);
+    const nextLine: string | undefined = rawLines[idx + 1];
+    const needHardBreak: boolean = nextLine !== undefined && Boolean(nextLine.trim());
+    return needHardBreak ? `> ${escaped}  ` : `> ${escaped}`;
+  });
+  const quoted: string = quotedLines.join('\n');
   return anchorLine ? `${anchorLine}\n${quoted}` : quoted;
 }
 
-/** 清理 TipTap 序列化时在锚点注释与紧随引文/表格之间多出的空行，保证后端与前端条目计数严格一致 */
-export function tidyNoteMarkdown(markdown: string): string {
+/** 清理 TipTap 序列化时在锚点注释与紧随引文/表格之间多出的空行，保证后端与前端条目计数严格一致；
+ *  源码模式打字传 preserveTrailing=true 时只统一换行符，不裁剪文末空格与换行 */
+export function tidyNoteMarkdown(markdown: string, opts?: { preserveTrailing?: boolean }): string {
   if (!markdown) return '';
   const normalized: string = markdown.replace(/\r\n?/gu, '\n');
+  if (opts?.preserveTrailing) return normalized;
   const lines: string[] = normalized.split('\n');
   const out: string[] = [];
   for (let i = 0; i < lines.length; i += 1) {
@@ -193,7 +253,7 @@ export function tidyNoteMarkdown(markdown: string): string {
 }
 
 export function isArchiveDividerLine(line: string): boolean {
-  return ARCHIVE_COMMENT_RE.test(line) || ARCHIVE_RULE_RE.test(line) || ARCHIVE_LINE_RE.test(line);
+  return ARCHIVE_COMMENT_RE.test(line) || ARCHIVE_MARKER_RE.test(line);
 }
 
 /** 与后端 covey/core/notes.py:_scan_note_blocks 完全一致的总条目与未发条目计数 */
@@ -277,7 +337,7 @@ function previewOfBlock(raw: string, anchor?: NoteAnchorInfo): string {
     .split('\n')
     .map((line: string) => line.replace(/^\s*(?:>+\s*|#{1,6}\s*|[-*+]\s+(?:\[[ xX]\]\s*)?|\d+[.)]\s+)/u, '').trim())
     .find((line: string) => Boolean(line) && !/^\|?[-:\s|]+\|?$/u.test(line)) ?? '';
-  if (firstReadable) return cleanOneLine(firstReadable.replace(/\|/gu, ' '), 52);
+  if (firstReadable) return cleanOneLine(unescapeExcerptPreview(firstReadable).replace(/\|/gu, ' '), 52);
   return anchor?.label ?? '笔记条目';
 }
 
@@ -434,6 +494,58 @@ export function applySummaryArchive(
     nextMarkdown: tidyNoteMarkdown(parts.join('\n\n')),
     sentMarkdown,
     sentCount: count,
+    remainingUnsent: remainingEntries.length,
+  };
+}
+
+/**
+ * 汇总发送收到 done 回执后，对当下最新笔记正文定位本次已发送条目并插入归档分隔线：
+ * 发送等待期间新增的摘录与批注不会被旧快照覆盖，而是保留在归档分隔线下方继续计为未发。
+ */
+export function applySummaryArchiveToLatest(
+  latestMarkdown: string,
+  sentRawBlocks: readonly string[],
+  targetLabel: string,
+  nowDate: Date = new Date(),
+): { nextMarkdown: string; archivedCount: number; remainingUnsent: number } {
+  const normalizedSent: string[] = sentRawBlocks
+    .map((s: string) => tidyNoteMarkdown(s))
+    .filter(Boolean);
+  if (normalizedSent.length === 0) {
+    const { entries } = extractUnsentEntries(latestMarkdown);
+    return { nextMarkdown: latestMarkdown, archivedCount: 0, remainingUnsent: entries.length };
+  }
+  const budget = new Map<string, number>();
+  for (const block of normalizedSent) {
+    budget.set(block, (budget.get(block) ?? 0) + 1);
+  }
+  const { prefix, entries } = extractUnsentEntries(latestMarkdown);
+  const archivedEntries: UnsentNoteEntry[] = [];
+  const remainingEntries: UnsentNoteEntry[] = [];
+  for (const entry of entries) {
+    const sig: string = tidyNoteMarkdown(entry.rawMarkdown);
+    const left: number = budget.get(sig) ?? 0;
+    if (left > 0) {
+      budget.set(sig, left - 1);
+      archivedEntries.push(entry);
+    } else {
+      remainingEntries.push(entry);
+    }
+  }
+  const countForLabel: number = archivedEntries.length > 0 ? archivedEntries.length : normalizedSent.length;
+  const divider: string = formatArchiveDivider(targetLabel, countForLabel, nowDate);
+  const parts: string[] = [];
+  if (prefix) parts.push(prefix);
+  if (archivedEntries.length > 0) {
+    parts.push(archivedEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+  }
+  parts.push(divider);
+  if (remainingEntries.length > 0) {
+    parts.push(remainingEntries.map((e: UnsentNoteEntry) => e.rawMarkdown).join('\n\n'));
+  }
+  return {
+    nextMarkdown: tidyNoteMarkdown(parts.join('\n\n')),
+    archivedCount: archivedEntries.length,
     remainingUnsent: remainingEntries.length,
   };
 }
