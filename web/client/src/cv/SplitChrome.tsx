@@ -9,7 +9,12 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
+import { useSettings } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { Dot } from './ui';
+import { pluginsSupported } from './plugins';
+import { findWorkbenchApp, parseAppItemKey, type WorkbenchAppItem } from './workbenchApps';
+import { WorkbenchIcon } from './WorkbenchIcon';
 import { RoleAvatar } from './RoleAvatar';
 import { openQuestionKeys, selectTopicView } from './topicSelectors';
 import { groupTag } from './groups';
@@ -48,10 +53,14 @@ function paneMetaOf(
   target: PaneTarget,
   snap: SnapshotResponse | undefined,
   live: boolean,
+  appItem?: WorkbenchAppItem,
 ): { title: string; code: string; tone: ReturnType<typeof selectTopicView>['tone'] | null; avatar?: string } {
   const qKeys: Set<string> = openQuestionKeys(snap);
   if (target.kind === 'board') {
     return { title: '看板', code: '', tone: null };
+  }
+  if (target.kind === 'app') {
+    return { title: appItem?.title ?? target.key, code: '', tone: null };
   }
   if (target.kind === 'butler') {
     const bt: SnapshotTopic | undefined = snap?.butler_key ? snap.topics.find((t: SnapshotTopic) => t.key === snap.butler_key) : undefined;
@@ -156,7 +165,15 @@ export const SplitPaneHeader: React.FC<{
   onCommitUrl,
 }) => {
   const mac: boolean = useMemo(() => isMacPlatform(), []);
-  const meta = useMemo(() => paneMetaOf(pane.target, snap, live), [pane.target, snap, live]);
+  const ops = useSettings().data?.data?.ops;
+  const pluginsIdx = usePluginsIndex(pluginsSupported(ops) && pane.target.kind === 'app', false);
+  const appItem: WorkbenchAppItem | undefined = useMemo(() => {
+    if (pane.target.kind !== 'app') return undefined;
+    const parsed = parseAppItemKey(pane.target.key);
+    if (!parsed) return undefined;
+    return findWorkbenchApp(pluginsIdx.data?.data, parsed.pluginId, parsed.entryId) ?? undefined;
+  }, [pane.target, pluginsIdx.data?.data]);
+  const meta = useMemo(() => paneMetaOf(pane.target, snap, live, appItem), [pane.target, snap, live, appItem]);
   const projSub: string = pane.target.kind === 'project' ? (pane.target.sub ?? '') : '';
   const activeProjTab: 'chat' | 'brief' | 'memory' = projSub.startsWith('/brief') || projSub.startsWith('/rail')
     ? 'brief'
@@ -265,6 +282,8 @@ export const SplitPaneHeader: React.FC<{
         <span className="sp-kind" aria-hidden="true">
           {pane.target.kind === 'board' ? (
             <LayoutDashboard className="sp-ic" />
+          ) : pane.target.kind === 'app' ? (
+            <WorkbenchIcon name={appItem?.icon ?? 'grid'} className="sp-ic" />
           ) : pane.target.kind === 'butler' ? (
             meta.tone ? <Dot tone={meta.tone} /> : <RoleAvatar name="butler" size={14} />
           ) : pane.target.kind === 'project' ? (

@@ -4,10 +4,14 @@ import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
-import { useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { getFetchingTopicKeys } from './ArchiveFetch';
 import { Dot } from './ui';
+import { pluginsSupported } from './plugins';
+import { collectWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
+import { WorkbenchIcon } from './WorkbenchIcon';
 import { RoleAvatar } from './RoleAvatar';
 import { isQuickSwitchOpen } from './QuickSwitch';
 import { groupTag } from './groups';
@@ -84,6 +88,16 @@ export const WorkTabBar: React.FC = () => {
   const { data: snap } = useSnapshot();
   const tier: SnapshotTier = useSnapshotTier();
   const live: boolean = tier === 'live';
+  const ops = useSettings().data?.data?.ops;
+  const pluginsIdx = usePluginsIndex(pluginsSupported(ops), false);
+  const { appMap, appKeys } = useMemo(() => {
+    const idxData = pluginsIdx.data?.data;
+    if (!idxData) return { appMap: new Map<string, WorkbenchAppItem>(), appKeys: undefined as ReadonlySet<string> | undefined };
+    const list: WorkbenchAppItem[] = collectWorkbenchApps(idxData, { includeInboxSource: true });
+    const m = new Map<string, WorkbenchAppItem>();
+    for (const a of list) m.set(a.key, a);
+    return { appMap: m, appKeys: new Set<string>(m.keys()) };
+  }, [pluginsIdx.data?.data]);
   const [showSyncHint, setShowSyncHint] = useState<boolean>(false);
   useEffect(() => {
     if (live || !snap) {
@@ -216,8 +230,8 @@ export const WorkTabBar: React.FC = () => {
       split.panes,
       getFetchingTopicKeys(),
     );
-    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep, Boolean(snap.butler_key));
-  }, [live, snap, topicMap, projectMap, loc.pathname, loc.search, split.panes]);
+    pruneWorkTabs(new Set(topicMap.keys()), new Set(projectMap.keys()), keep, Boolean(snap.butler_key), appKeys);
+  }, [live, snap, topicMap, projectMap, appKeys, loc.pathname, loc.search, split.panes]);
 
   const mac: boolean = useMemo(() => isMacPlatform(), []);
 
@@ -810,6 +824,59 @@ export const WorkTabBar: React.FC = () => {
                     type="button"
                     className="wt-x"
                     aria-label={`关闭标签 ${title}`}
+                    title="关闭标签"
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}
+                    onClick={(e: React.MouseEvent) => onClose(tb, e)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }
+            if (tb.type === 'app') {
+              const app: WorkbenchAppItem | undefined = appMap.get(tb.key);
+              const title: string = app?.shortTitle || app?.title || tb.key;
+              const fullTitle: string = app?.title || tb.key;
+              const ip = intentProps(to);
+              return (
+                <div
+                  key={id}
+                  data-tab-id={id}
+                  data-preview={isPreview ? '1' : undefined}
+                  role="tab"
+                  aria-selected={isOn}
+                  style={dragStyle}
+                  className={`wt-tab${isOn ? ' on' : ''}${paneBadge ? ' in-pane' : ''}${paneBadge?.focused ? ' in-pane-focus' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, fullTitle, e)}
+                  onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
+                  onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
+                >
+                  <Link
+                    to={to}
+                    className="wt-link"
+                    data-target-pane={paneBadge?.paneId}
+                    title={`${fullTitle}${shortcut}${previewNote}`}
+                    draggable={false}
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
+                    {...ip}
+                    onClick={(e: React.MouseEvent) => {
+                      onTabLinkClick(e);
+                      ip.onClick(e);
+                    }}
+                  >
+                    <span className="wt-lead">
+                      <WorkbenchIcon name={app?.icon ?? 'grid'} className="wt-ic" />
+                    </span>
+                    {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
+                    <span className="wt-lbl">{title}</span>
+                    {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
+                  </Link>
+                  <button
+                    type="button"
+                    className="wt-x"
+                    aria-label={`关闭标签 ${fullTitle}`}
                     title="关闭标签"
                     onMouseDown={keepClick}
                     onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}

@@ -1,17 +1,31 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { Link, Navigate, useSearchParams } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Pin, Plus, Search, Settings } from 'lucide-react';
+import { ChevronDown, ChevronRight, ExternalLink, LayoutGrid, Pin, Plus, Search, Settings } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings, useSnapshot, useSnapshotLive, useTidy } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { openPhoneAction, useActionCaps } from './actions';
 import { shortWhen } from './format';
 import { groupTo } from './groups';
 import { buildMobileLobby, LOBBY_FILTERS, type LobbyFeedItem, type LobbyFilter, type LobbyPinnedItem } from './mobileLobby';
 import { topicColor } from './look.gen';
+import { pluginsSupported } from './plugins';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { Dot, useTick } from './ui';
 import { topicPath } from './topicsList';
+import { portalRoot } from './useFloatingPop';
+import {
+  SIDEBAR_APPS_CAP,
+  collectWorkbenchApps,
+  orderWorkbenchApps,
+  partitionWorkbenchApps,
+  resolveAppBadge,
+  useWorkbenchAppsPrefs,
+  type WorkbenchAppItem,
+} from './workbenchApps';
+import { WorkbenchIcon } from './WorkbenchIcon';
 import './m/lobby-history.css';
 
 const LONG_PRESS_MS = 500;
@@ -129,7 +143,183 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
   );
 };
 
-/** 手机一级「消息」大厅（暖石纸感通底 + 发丝细分割线）：顶部状态与新建/搜索/设置、5 档筛选（含专项直达）、去看板轻条、置顶去重区与全量会话流 */
+/** 手机「消息」大厅顶部横向「已装应用」胶囊条（样张 A：不动 U47 底部两标签；前 3 +「全部 N」贴底抽屉） */
+const MobileAppsStrip: React.FC = () => {
+  const ops = useSettings().data?.data?.ops;
+  const supported: boolean = pluginsSupported(ops);
+  const idx = usePluginsIndex(supported, false);
+  const prefs = useWorkbenchAppsPrefs();
+  const [sheetOpen, setSheetOpen] = useState<boolean>(false);
+
+  const ordered: WorkbenchAppItem[] = useMemo(() => {
+    if (!supported) return [];
+    return orderWorkbenchApps(collectWorkbenchApps(idx.data?.data), prefs.order);
+  }, [supported, idx.data?.data, prefs.order]);
+
+  const part = useMemo(
+    () => partitionWorkbenchApps(ordered, '', false, SIDEBAR_APPS_CAP),
+    [ordered],
+  );
+
+  useEffect(() => {
+    if (!sheetOpen) return undefined;
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key === 'Escape') setSheetOpen(false);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [sheetOpen]);
+
+  if (!ordered.length) return null;
+
+  const renderBadge = (app: WorkbenchAppItem): React.ReactNode => {
+    const resolved = resolveAppBadge(app);
+    if (resolved) {
+      if (resolved.kind === 'count') {
+        return <span className={`m-app-badge tone-${resolved.tone}`}>{resolved.text}</span>;
+      }
+      return <span className={`side-app-dot tone-${resolved.tone}`} aria-hidden="true" />;
+    }
+    if (app.attention) {
+      return <span className="side-app-dot tone-wait" aria-hidden="true" />;
+    }
+    return null;
+  };
+
+  return (
+    <>
+      <div className="m-apps-bar" role="region" aria-label="已装应用" data-testid="mobile-apps-strip">
+        <div className="m-apps-strip" data-hscroll="">
+          {part.top.map((app: WorkbenchAppItem) => {
+            if (app.template === 'external_link' && app.externalUrl) {
+              return (
+                <a
+                  key={app.key}
+                  href={app.externalUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="m-app-chip"
+                  data-testid={`mobile-app-chip-${app.pluginId}-${app.entryId}`}
+                >
+                  <WorkbenchIcon name={app.icon} />
+                  <span>{app.shortTitle}</span>
+                  {renderBadge(app)}
+                  <ExternalLink aria-hidden="true" />
+                </a>
+              );
+            }
+            return (
+              <Link
+                key={app.key}
+                to={app.route}
+                className="m-app-chip"
+                data-testid={`mobile-app-chip-${app.pluginId}-${app.entryId}`}
+              >
+                <WorkbenchIcon name={app.icon} />
+                <span>{app.shortTitle}</span>
+                {renderBadge(app)}
+              </Link>
+            );
+          })}
+        </div>
+        {part.hidden.length > 0 ? (
+          <div className="m-apps-all-wrap">
+            <button
+              type="button"
+              className="m-app-chip m-app-all-chip"
+              aria-haspopup="dialog"
+              aria-expanded={sheetOpen}
+              data-testid="mobile-apps-all-btn"
+              onClick={() => setSheetOpen(true)}
+            >
+              <LayoutGrid aria-hidden="true" />
+              <span>全部 {ordered.length}</span>
+              {part.bubbledBadge ? (
+                <span
+                  className={`side-apps-bubble tone-${part.bubbledBadge.tone}`}
+                  title={part.bubbledBadge.summary}
+                  aria-label={part.bubbledBadge.summary}
+                />
+              ) : null}
+            </button>
+          </div>
+        ) : null}
+      </div>
+
+      {sheetOpen
+        ? createPortal(
+            <div
+              className="m-apps-scrim"
+              role="presentation"
+              onClick={(e: React.MouseEvent<HTMLDivElement>) => {
+                if (e.target === e.currentTarget) setSheetOpen(false);
+              }}
+            >
+              <div
+                className="m-apps-sheet"
+                role="dialog"
+                aria-modal="true"
+                aria-label="全部已装应用"
+                data-testid="mobile-apps-sheet"
+              >
+                <div className="m-apps-sheet-bar" aria-hidden="true" />
+                <div className="m-apps-sheet-hd">
+                  <h3>已装应用（{ordered.length}）</h3>
+                  <Link
+                    to="/settings/plugins"
+                    className="m-apps-sheet-manage"
+                    onClick={() => setSheetOpen(false)}
+                  >
+                    管理插件
+                  </Link>
+                </div>
+                <div className="m-apps-grid">
+                  {ordered.map((app: WorkbenchAppItem) => {
+                    const b = renderBadge(app);
+                    if (app.template === 'external_link' && app.externalUrl) {
+                      return (
+                        <a
+                          key={app.key}
+                          href={app.externalUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="m-app-tile"
+                          onClick={() => setSheetOpen(false)}
+                        >
+                          <span className="m-app-tile-ico">
+                            <WorkbenchIcon name={app.icon} />
+                          </span>
+                          <span className="m-app-tile-lbl">{app.shortTitle}</span>
+                          {b ? <span className="m-app-tile-b">{b}</span> : null}
+                        </a>
+                      );
+                    }
+                    return (
+                      <Link
+                        key={app.key}
+                        to={app.route}
+                        className="m-app-tile"
+                        onClick={() => setSheetOpen(false)}
+                      >
+                        <span className="m-app-tile-ico">
+                          <WorkbenchIcon name={app.icon} />
+                        </span>
+                        <span className="m-app-tile-lbl">{app.shortTitle}</span>
+                        {b ? <span className="m-app-tile-b">{b}</span> : null}
+                      </Link>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>,
+            portalRoot(),
+          )
+        : null}
+    </>
+  );
+};
+
+/** 手机一级「消息」大厅（暖石纸感通底 + 发丝细分割线）：顶部状态与新建/搜索/设置、已装应用横条、5 档筛选（含专项直达）、去看板轻条、置顶去重区与全量会话流 */
 const MobileLobbyPage: React.FC = () => {
   const desktop: boolean = useIsDesktop();
   const { data: snap } = useSnapshot();
@@ -215,6 +405,8 @@ const MobileLobbyPage: React.FC = () => {
           </Link>
         </div>
       </header>
+
+      <MobileAppsStrip />
 
       <div className="m-filter-row" role="tablist" aria-label="消息筛选">
         {LOBBY_FILTERS.map((f) => {

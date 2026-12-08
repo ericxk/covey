@@ -15,12 +15,12 @@ import { useLocation, useNavigationType } from 'react-router-dom';
 
 type Motion = 'push' | 'back' | 'fade' | 'none';
 
-/** 二级页：有返回键的话题页和专项详情（`/projects/<key>` 和它下面的页签） */
-const SECOND = /^\/(topics|projects)\/[^/]+/u;
+/** 二级页：有返回键的话题页、专项详情与应用页（`/apps/<pluginId>/<entryId>`） */
+const SECOND = /^\/(?:(?:topics|projects)\/[^/]+|apps\/[^/]+\/[^/]+)/u;
 
 /** 手机二级全屏页：仅一级「消息」(`/lobby`) 与「看板」(`/`) 展示底部两标签，其余对话（管家、负责人、话题）、
- *  设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
-const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|topics|projects|schedules|search|new)(?=\/|$)/u;
+ *  已装应用、设置、周期任务、搜索、新话题、专项一览与话题列表均为纯净无底栏二级页。 */
+const PHONE_SECOND = /^\/(settings\/[^/]+|settings|butler|topics|projects|apps|schedules|search|new)(?=\/|$)/u;
 
 /** 同一页（不动）的判断用的“哪一页”：二级页按到 key 为止，一级页按第一段 */
 function pageOf(path: string, phone: boolean): string {

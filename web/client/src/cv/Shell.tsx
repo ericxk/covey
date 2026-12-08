@@ -12,11 +12,12 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Toaster } from '@/components/ui/sonner';
 import { useIsDesktop, useIsWide } from '@client/src/hooks/use-breakpoint';
 import { useSnapshotCache } from '@client/src/hooks/use-snapshot-cache';
-import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { abortPrefetch, setPollPages, setPollPath, topicOfPath, useSettings, useSnapshot, useSnapshotTier, useWarmup, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ButlerPage, MobileLobbyPage, preloadPages, ProjectPage, TopicPage } from './pages';
+import { ButlerPage, MobileLobbyPage, preloadPages, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -50,6 +51,9 @@ import './scheme1.css';
 import './desktop-v3.css';
 import './split-pane.css';
 import './m/mobile-v3.css';
+import './imChat.css';
+import { pluginsSupported } from './plugins';
+import { collectWorkbenchApps } from './workbenchApps';
 import { SideArea } from './Sidebar';
 import { TabBar } from './TabBar';
 import { useBadgeOn } from './platformBadge';
@@ -187,11 +191,11 @@ function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: st
   try {
     const u = new URL(a.href, window.location.href);
     if (u.origin !== window.location.origin) return null;
-    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
     if (m) return { pathname: m[1], search: u.search, hash: u.hash };
     const raw: string = a.getAttribute('href') ?? '';
     if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search, hash: u.hash };
-    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|butler|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
+    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|butler|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
     if (basePrefix && u.pathname.replace(/\/+$/u, '') === basePrefix) return { pathname: '/', search: u.search, hash: u.hash };
     return { pathname: u.pathname, search: u.search, hash: u.hash };
   } catch {
@@ -226,6 +230,13 @@ const Shell: React.FC = () => {
   // 首屏骨架的侧栏和成品一样宽（T1253）：收起的、768–1023 的窄电脑外壳是图标宽，不先画 256px 再缩回去（整个主栏左右挪一下）
   const sideMini: boolean = useCollapsed() || !wide;
   const { isLoading, isError, error, refetch, data } = useSnapshot();
+  const ops = useSettings().data?.data?.ops;
+  const pluginsIdx = usePluginsIndex(pluginsSupported(ops), false);
+  const appKeys: ReadonlySet<string> | undefined = useMemo(() => {
+    const idxData = pluginsIdx.data?.data;
+    if (!idxData) return undefined;
+    return new Set<string>(collectWorkbenchApps(idxData, { includeInboxSource: true }).map((a) => a.key));
+  }, [pluginsIdx.data?.data]);
   useSnapshotCache();
   // 发版之前打开、没刷新的旧页面：切走时自动刷新（旧页面按旧规则算话交给谁，修过的串台会再出现）
   useStaleReload();
@@ -329,9 +340,9 @@ const Shell: React.FC = () => {
     const topicKeys = new Set<string>(data.topics.map((t) => t.key));
     const projectKeys = new Set<string>(data.projects.map((p) => p.key));
     const hasButler: boolean = Boolean(data.butler_key);
-    pruneWorkTabs(topicKeys, projectKeys, keep, hasButler);
+    pruneWorkTabs(topicKeys, projectKeys, keep, hasButler, appKeys);
     if (desktop) {
-      const after: SplitLayoutState = pruneSplitPanes(topicKeys, projectKeys, keep, hasButler);
+      const after: SplitLayoutState = pruneSplitPanes(topicKeys, projectKeys, keep, hasButler, appKeys);
       if (after !== before && isSplittableRoute(loc.pathname)) {
         const nextUrl: string = paneTargetPath(focusedPaneOf(after).target);
         if (nextUrl !== `${loc.pathname}${loc.search}`) {
@@ -339,7 +350,7 @@ const Shell: React.FC = () => {
         }
       }
     }
-  }, [desktop, fetched, data, loc.pathname, loc.search, navigate]);
+  }, [desktop, fetched, data, appKeys, loc.pathname, loc.search, navigate]);
   // 手机端同步写入最近打开（workTabs.ts）与上次停留路由；已确认不存在的失效话题不写回，避免下次冷启陷入死循环
   useEffect(() => {
     if (desktop) return;
@@ -480,7 +491,13 @@ const Shell: React.FC = () => {
       },
       max: 6,
       keepKeys,
-      render: (slotKey: string): React.ReactNode => (slotKey.startsWith('project:') ? <ProjectPage /> : <TopicPage />),
+      render: (slotKey: string): React.ReactNode => (
+        slotKey.startsWith('project:')
+          ? <ProjectPage />
+          : slotKey.startsWith('app:')
+            ? <WorkbenchAppPage />
+            : <TopicPage />
+      ),
     };
   }, [desktop, workTabs, splitState.panes]);
 

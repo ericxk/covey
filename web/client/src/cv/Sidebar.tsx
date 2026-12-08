@@ -3,10 +3,11 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, EyeOff, Filter, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { intentProps, useNavOn } from '@client/src/lib/navIntent';
 import { isMacPlatform, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
@@ -19,6 +20,24 @@ import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
 import { openQuickSwitch } from './QuickSwitch';
 import { SideInboxBtn } from './PluginInboxDrawer';
+import { pluginsSupported } from './plugins';
+import {
+  SIDEBAR_APPS_CAP,
+  bubbleHiddenBadge,
+  collectWorkbenchApps,
+  moveWorkbenchAppOrder,
+  orderWorkbenchApps,
+  parseAppRoute,
+  partitionWorkbenchApps,
+  resetWorkbenchAppsOrder,
+  resolveAppBadge,
+  saveWorkbenchAppsOrder,
+  setWorkbenchAppsMoreOpen,
+  setWorkbenchAppsSectionOpen,
+  useWorkbenchAppsPrefs,
+  type WorkbenchAppItem,
+} from './workbenchApps';
+import { WorkbenchIcon } from './WorkbenchIcon';
 import type { QuickScope } from './quickSwitch';
 import { ThemeToggle } from './ThemeToggle';
 import brandMark from './brand/covey.svg';
@@ -306,6 +325,264 @@ const SideBoard: React.FC<{ mini: boolean; act: number; running: number }> = ({ 
         </>
       )}
     </Link>
+  );
+};
+
+/** 桌面侧栏「应用」折叠区（样张 A）：默认最多露前 3 个，第 4 个起折进「更多应用」并冒泡最高级角标，选中隐藏项自动展开 */
+const SideApps: React.FC<{ mini: boolean }> = ({ mini }) => {
+  const loc = useLocation();
+  const ops = useSettings().data?.data?.ops;
+  const supported: boolean = pluginsSupported(ops);
+  const idx = usePluginsIndex(supported, false);
+  const prefs = useWorkbenchAppsPrefs();
+  const [arranging, setArranging] = useState<boolean>(false);
+
+  const rawApps: WorkbenchAppItem[] = useMemo(
+    () => (supported ? collectWorkbenchApps(idx.data?.data) : []),
+    [supported, idx.data?.data],
+  );
+  const ordered: WorkbenchAppItem[] = useMemo(
+    () => orderWorkbenchApps(rawApps, prefs.order),
+    [rawApps, prefs.order],
+  );
+  const activeKey: string = parseAppRoute(loc.pathname)?.key ?? '';
+  const part = useMemo(
+    () => partitionWorkbenchApps(ordered, activeKey, prefs.moreOpen || arranging, SIDEBAR_APPS_CAP),
+    [ordered, activeKey, prefs.moreOpen, arranging],
+  );
+  const sectionBubble = useMemo(() => {
+    if (prefs.sectionOpen) return null;
+    return bubbleHiddenBadge(ordered);
+  }, [ordered, prefs.sectionOpen]);
+
+  useEffect(() => {
+    if (ordered.length <= 1 && arranging) setArranging(false);
+  }, [ordered.length, arranging]);
+
+  if (!ordered.length) return null;
+
+  const orderedKeys: string[] = ordered.map((a: WorkbenchAppItem) => a.key);
+
+  const renderBadge = (app: WorkbenchAppItem): React.ReactNode => {
+    const resolved = resolveAppBadge(app);
+    if (resolved) {
+      if (resolved.kind === 'count') {
+        return (
+          <span className={`side-app-badge tone-${resolved.tone}`} data-testid={`side-app-badge-${app.pluginId}-${app.entryId}`}>
+            {resolved.text}
+          </span>
+        );
+      }
+      return (
+        <span
+          className={`side-app-dot tone-${resolved.tone}`}
+          data-testid={`side-app-dot-${app.pluginId}-${app.entryId}`}
+          aria-hidden="true"
+        />
+      );
+    }
+    if (app.attention) {
+      return (
+        <span
+          className="side-app-dot tone-wait"
+          data-testid={`side-app-dot-${app.pluginId}-${app.entryId}`}
+          aria-hidden="true"
+        />
+      );
+    }
+    return null;
+  };
+
+  if (mini) {
+    return (
+      <div className="side-apps-mini" aria-label="已装应用" data-testid="side-apps-mini">
+        {part.top.map((app: WorkbenchAppItem) => {
+          const isOn: boolean = activeKey === app.key;
+          const hasDot: boolean = Boolean(app.badge?.text || app.badge?.tone || app.attention);
+          const tone = app.badge?.tone ?? (app.attention ? 'wait' : 'neutral');
+          if (app.template === 'external_link' && app.externalUrl) {
+            return (
+              <a
+                key={app.key}
+                href={app.externalUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="row a-nav side-app-row"
+                title={`${app.title}（新标签打开）`}
+                aria-label={app.title}
+                data-testid={`side-app-${app.pluginId}-${app.entryId}`}
+              >
+                <WorkbenchIcon name={app.icon} className="ic" />
+                {hasDot ? <span className={`side-app-dot tone-${tone}`} aria-hidden="true" /> : null}
+              </a>
+            );
+          }
+          const tab = { type: 'app' as const, key: app.key };
+          const ip = intentProps(app.route);
+          return (
+            <Link
+              key={app.key}
+              to={app.route}
+              className={`row a-nav side-app-row${isOn ? ' on' : ''}`}
+              title={app.title}
+              aria-label={app.title}
+              data-testid={`side-app-${app.pluginId}-${app.entryId}`}
+              {...ip}
+              onClick={(e: React.MouseEvent) => {
+                markPendingPreview(tab);
+                ip.onClick(e);
+              }}
+              onDoubleClick={() => openWorkTabPermanent(tab)}
+            >
+              <WorkbenchIcon name={app.icon} className="ic" />
+              {hasDot ? <span className={`side-app-dot tone-${tone}`} aria-hidden="true" /> : null}
+            </Link>
+          );
+        })}
+      </div>
+    );
+  }
+
+  const renderAppRow = (app: WorkbenchAppItem, idxInAll: number): React.ReactNode => {
+    const isOn: boolean = activeKey === app.key;
+    const isExt: boolean = app.template === 'external_link' && Boolean(app.externalUrl);
+    const tab = { type: 'app' as const, key: app.key };
+    const ip = intentProps(app.route);
+    return (
+      <div className="side-app-wrap" key={app.key}>
+        {isExt && app.externalUrl ? (
+          <a
+            href={app.externalUrl}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="row a-nav side-app-row"
+            title={`${app.title}（新标签打开）`}
+            data-testid={`side-app-${app.pluginId}-${app.entryId}`}
+          >
+            <WorkbenchIcon name={app.icon} className="ic" />
+            <span className="t">{app.shortTitle}</span>
+            {renderBadge(app)}
+            <ExternalLink className="side-app-ext" aria-hidden="true" />
+          </a>
+        ) : (
+          <Link
+            to={app.route}
+            className={`row a-nav side-app-row${isOn ? ' on' : ''}`}
+            title={app.title}
+            data-testid={`side-app-${app.pluginId}-${app.entryId}`}
+            {...ip}
+            onClick={(e: React.MouseEvent) => {
+              markPendingPreview(tab);
+              ip.onClick(e);
+            }}
+            onDoubleClick={() => openWorkTabPermanent(tab)}
+          >
+            <WorkbenchIcon name={app.icon} className="ic" />
+            <span className="t">{app.shortTitle}</span>
+            {renderBadge(app)}
+          </Link>
+        )}
+        {arranging ? (
+          <span className="side-app-order-btns" aria-label={`调整 ${app.shortTitle} 顺序`}>
+            <button
+              type="button"
+              className="side-app-ord"
+              disabled={idxInAll <= 0}
+              aria-label={`上移 ${app.shortTitle}`}
+              onClick={() => saveWorkbenchAppsOrder(moveWorkbenchAppOrder(orderedKeys, app.key, 'up'))}
+            >
+              <ArrowUp aria-hidden="true" />
+            </button>
+            <button
+              type="button"
+              className="side-app-ord"
+              disabled={idxInAll >= ordered.length - 1}
+              aria-label={`下移 ${app.shortTitle}`}
+              onClick={() => saveWorkbenchAppsOrder(moveWorkbenchAppOrder(orderedKeys, app.key, 'down'))}
+            >
+              <ArrowDown aria-hidden="true" />
+            </button>
+          </span>
+        ) : null}
+      </div>
+    );
+  };
+
+  return (
+    <section className="side-apps" aria-label="已装应用" data-testid="side-apps">
+      <div className="side-apps-hd">
+        <button
+          type="button"
+          className="side-apps-toggle"
+          aria-expanded={prefs.sectionOpen}
+          data-testid="side-apps-section-toggle"
+          onClick={() => setWorkbenchAppsSectionOpen(!prefs.sectionOpen)}
+        >
+          <ChevronRight className={`side-apps-chev${prefs.sectionOpen ? ' open' : ''}`} aria-hidden="true" />
+          <span>应用 · {ordered.length}</span>
+          {sectionBubble ? (
+            <span
+              className={`side-apps-bubble tone-${sectionBubble.tone}`}
+              title={sectionBubble.summary}
+              aria-label={sectionBubble.summary}
+            />
+          ) : null}
+        </button>
+        {prefs.sectionOpen && ordered.length > 1 ? (
+          <button
+            type="button"
+            className={`side-apps-act${arranging ? ' on' : ''}`}
+            data-testid="side-apps-arrange-btn"
+            onClick={() => setArranging((v: boolean) => !v)}
+          >
+            {arranging ? '好了' : '排序'}
+          </button>
+        ) : null}
+      </div>
+
+      {prefs.sectionOpen ? (
+        <>
+          {part.top.map((app: WorkbenchAppItem, i: number) => renderAppRow(app, i))}
+          {part.hidden.length > 0 ? (
+            <>
+              <button
+                type="button"
+                className="row a-nav side-apps-more"
+                aria-expanded={part.effectiveMoreOpen}
+                data-testid="side-apps-more"
+                onClick={() => setWorkbenchAppsMoreOpen(!part.effectiveMoreOpen)}
+              >
+                <ChevronRight className={`side-apps-chev${part.effectiveMoreOpen ? ' open' : ''}`} aria-hidden="true" />
+                <span className="t">
+                  {part.effectiveMoreOpen ? '收起更多应用' : `更多应用 · ${part.hidden.length}`}
+                </span>
+                {!part.effectiveMoreOpen && part.bubbledBadge ? (
+                  <span
+                    className={`side-apps-bubble tone-${part.bubbledBadge.tone}`}
+                    data-testid="side-apps-bubble"
+                    title={part.bubbledBadge.summary}
+                    aria-label={part.bubbledBadge.summary}
+                  />
+                ) : null}
+              </button>
+              {part.effectiveMoreOpen ? (
+                <div className="side-apps-hidden" data-testid="side-apps-hidden">
+                  {part.hidden.map((app: WorkbenchAppItem, i: number) => renderAppRow(app, part.top.length + i))}
+                </div>
+              ) : null}
+            </>
+          ) : null}
+          {arranging && prefs.order.length > 0 ? (
+            <div className="side-apps-arrange-foot">
+              <span>仅保存在当前浏览器</span>
+              <button type="button" className="side-apps-act" onClick={() => resetWorkbenchAppsOrder()}>
+                恢复默认
+              </button>
+            </div>
+          ) : null}
+        </>
+      ) : null}
+    </section>
   );
 };
 
@@ -2468,7 +2745,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     if (!a) return;
     try {
       const u = new URL(a.href, window.location.href);
-      const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
+      const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|butler))$/u.exec(u.pathname);
       const pathname: string = m ? m[1] : (u.pathname === '/' ? '/' : u.pathname);
       const target = parsePaneTarget(pathname, u.search);
       if (!target) return;
@@ -2583,6 +2860,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
         <div>
           <div className="side-primary-nav">
             <SideBoard mini={mini} act={act} running={running} />
+            <SideApps mini={mini} />
             <SideHall mini={mini} butlerTopic={butlerTopic} qKeys={qKeys} snapLive={snapLive} launchOn={launchOn} />
             {launchOn && !data.butler_key ? <SideNew mini={mini} /> : null}
           </div>

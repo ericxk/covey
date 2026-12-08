@@ -100,7 +100,7 @@ export function pollMs(c: Calib, idle: boolean, base = 1000): number {
 export type PollPage = 'conv' | 'board' | 'quiet';
 export function pollPage(pathname: string): PollPage {
   if (/^\/(butler|topics\/[^/]+|projects\/[^/]+(?:$|\/(chat|t\/)))/u.test(pathname)) return 'conv';
-  if (/^\/(settings|memory|search|usage|schedules|new)(\/|$)/u.test(pathname)) return 'quiet';
+  if (/^\/(settings|memory|search|usage|schedules|new|apps)(\/|$)/u.test(pathname)) return 'quiet';
   return 'board';
 }
 

@@ -50,7 +50,7 @@ import { StopConfirm, useProjectOps, type ProjectKind, type ProjectOpsState } fr
 import { useTopicOverlayOps } from './sendOp';
 import { SessionPanelBody, SessionRing } from './SessionChip';
 import { healthView, type HealthView } from './sessionHealth';
-import { nextMenuFocusIndex, paneMoreCapabilities, type PaneSlot } from './splitLayout';
+import { nextMenuFocusIndex, paneMoreCapabilities, paneTargetPathname, type PaneSlot } from './splitLayout';
 import { ProjectRenameInput, RenameInput } from './TitleEdit';
 import { useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
@@ -171,7 +171,7 @@ export const SplitPaneMoreMenu: React.FC<{
     }
   }, []);
 
-  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' ? pane.target.key : ''}`;
+  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' || pane.target.kind === 'app' ? pane.target.key : ''}`;
   useEffect(() => {
     close();
   }, [targetSig, close]);
@@ -236,7 +236,15 @@ export const SplitPaneMoreMenu: React.FC<{
     hasSession: Boolean(sessionView),
     hasMembers: pane.target.kind === 'butler' && Boolean(snap),
     hasProjectOps: Boolean(project && !isHalted(project)),
-    canCopyLink: Boolean(pane.target.kind === 'topic' ? tFlags?.copyLink : pane.target.kind === 'project' ? pFlags?.copyLink : bFlags.copyLink),
+    canCopyLink: Boolean(
+      pane.target.kind === 'topic'
+        ? tFlags?.copyLink
+        : pane.target.kind === 'project'
+          ? pFlags?.copyLink
+          : pane.target.kind === 'app'
+            ? true
+            : bFlags.copyLink,
+    ),
   });
 
   if (!menuCaps.showButton) return null;
@@ -650,6 +658,20 @@ export const SplitPaneMoreMenu: React.FC<{
                     <span className="sp-more-tx">复制链接</span>
                   </button>
                 </>
+              ) : pane.target.kind === 'app' ? (
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="wt-mi sp-more-item"
+                  data-testid="split-more-copy"
+                  onClick={() => {
+                    copyActionLink(paneTargetPathname(pane.target));
+                    close({ restoreFocus: true });
+                  }}
+                >
+                  <Link2 className="sp-more-ic" aria-hidden="true" />
+                  <span className="sp-more-tx">复制链接</span>
+                </button>
               ) : null}
             </div>,
             portalRoot(),

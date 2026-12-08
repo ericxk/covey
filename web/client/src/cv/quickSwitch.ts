@@ -2,7 +2,7 @@
  * 怎么筛、怎么排、点了去哪，以及 @负责人 / 作用域范围过滤。纯函数，组件在 QuickSwitch.tsx，单测在 scripts/quick-switch.test.mjs。
  * 说法和服务端一样（shared/search.ts）：几个词都要中；T514 只认号；纯数字号和字面都认；只中专项名的话题不一个个列（专项本身列出来）。 */
 import type {
-  SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicKind,
+  PluginWorkbenchIcon, SearchArchiveHit, SearchGroup, SearchResult, SnapshotProject, SnapshotTopic, TopicKind,
 } from '@shared/api.interface';
 import { searchTerms, termsHitTopic, type SearchTerm } from '@shared/search';
 import { byNumberDesc, type ToneKey } from './lib';
@@ -16,8 +16,9 @@ import {
   type SnapshotSearchIndex,
 } from './searchIndex';
 import { isLeadTopic, selectProjectStatus, selectTopicView } from './topicSelectors';
+import { matchWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
 
-export type QuickKind = 'topic' | 'project' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
+export type QuickKind = 'topic' | 'project' | 'app' | 'page' | 'memory' | 'turn' | 'archive' | 'all';
 /** 检索作用域：all 全部负责人，butler 管家名下独立话题，其余为专项 key */
 export type QuickScope = 'all' | 'butler' | string;
 
@@ -34,6 +35,10 @@ export interface QuickItem {
   tone?: ToneKey;
   /** 超过 30 天、网页上没有的话题：打开时先发 topic_fetch 取回 */
   fetch?: boolean;
+  /** 工作台应用图标（仅 kind='app'） */
+  icon?: PluginWorkbenchIcon;
+  /** 安全外链地址（仅 external_link 应用） */
+  externalUrl?: string | null;
 }
 export interface QuickSection {
   key: string;
@@ -64,7 +69,7 @@ export interface ParsedAtScope {
 }
 
 /** 每组最多几条：全局 scope='all' 保持紧凑上限；限定单个专项/管家范围时放开完整翻阅 */
-export const QUICK_MOST = { topics: 8, projects: 8, pages: 4, memory: 4, turns: 6, archive: 4, pinned: 6, live: 6, recent: 5 } as const;
+export const QUICK_MOST = { topics: 8, projects: 8, apps: 6, pages: 4, memory: 4, turns: 6, archive: 4, pinned: 6, live: 6, recent: 5 } as const;
 /** 单组超过此条数时启用分批渐进渲染，避免超大专项首屏卡顿 */
 export const QUICK_SCOPED_RENDER_THRESHOLD = 60;
 /** 超大专项首屏及每次滚底/点行追加渲染条数 */
@@ -262,6 +267,28 @@ export interface QuickInput {
   index?: SnapshotSearchIndex;
   /** 可选：当前 open 问题所属话题集合，确保空态与搜索状态与看板/侧栏一致 */
   qKeys?: ReadonlySet<string>;
+  /** 可选：已启用工作台应用条目（穿透侧栏「更多应用」折叠） */
+  apps?: readonly WorkbenchAppItem[];
+}
+
+function appToQuickItem(a: WorkbenchAppItem): QuickItem {
+  const tone: ToneKey | undefined = a.badge?.tone === 'fail'
+    ? 'stopped'
+    : a.badge?.tone === 'wait' || a.attention
+      ? 'waiting'
+      : undefined;
+  return {
+    id: `app:${a.key}`,
+    kind: 'app',
+    title: a.title,
+    sub: a.description || a.pluginName,
+    meta: a.badge?.text || (a.template === 'external_link' ? '新标签' : '应用'),
+    number: null,
+    to: a.route,
+    icon: a.icon,
+    externalUrl: a.template === 'external_link' ? a.externalUrl : null,
+    ...(tone ? { tone } : {}),
+  };
 }
 
 /** 一屏的分组：有字时 话题 → 专项 → 页面 → 记忆 → 对话里提到 → 更早的话题 → 全部结果（T 号只在历史里时历史排最前）；
@@ -304,10 +331,17 @@ export function quickSections(input: QuickInput): QuickSection[] {
         .sort((a: IndexedTopic, b: IndexedTopic) => (b.activityAt - a.activityAt) || byNumberDesc(a.topic, b.topic));
     }
     const labelWithCount = (base: string, n: number): string => (scoped ? `${base} · ${n}` : base);
+    const appsSection: QuickSection = {
+      key: 'apps',
+      label: '应用',
+      hint: '含已折叠应用',
+      items: scoped ? [] : (input.apps ?? []).slice(0, QUICK_MOST.apps).map(appToQuickItem),
+    };
     return [
       { key: 'pinned', label: labelWithCount('置顶', pinned.length), items: pinned.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
       { key: 'live', label: labelWithCount('等你和在做', live.length), items: live.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
       { key: 'recent', label: labelWithCount('最近', recent.length), items: recent.map((e: IndexedTopic) => indexedTopicItem(e, input.hasButler)) },
+      appsSection,
       pages,
     ].filter((s: QuickSection) => s.items.length);
   }
@@ -339,6 +373,14 @@ export function quickSections(input: QuickInput): QuickSection[] {
             to: `/projects/${encodeURIComponent(p.key)}`,
           };
         }),
+  };
+  const appHits: QuickSection = {
+    key: 'apps',
+    label: '应用',
+    hint: '穿透侧栏折叠',
+    items: scoped || !input.apps?.length
+      ? []
+      : matchWorkbenchApps(input.apps, terms).slice(0, QUICK_MOST.apps).map(appToQuickItem),
   };
   const memory: QuickSection = {
     key: 'memory', label: '记忆',
@@ -385,8 +427,8 @@ export function quickSections(input: QuickInput): QuickSection[] {
   const exactLocal: boolean = local.some((e: IndexedTopic) => terms.some((x: SearchTerm) => x.number !== null && x.number === e.number));
   const exactOld: boolean = archive.items.some((i: QuickItem) => terms.some((x: SearchTerm) => x.number !== null && x.number === i.number));
   const order: QuickSection[] = numbered && !exactLocal && exactOld
-    ? [archive, topics, projectHits, pages, memory, turns]
-    : [topics, projectHits, pages, memory, turns, archive];
+    ? [archive, topics, projectHits, appHits, pages, memory, turns]
+    : [topics, projectHits, appHits, pages, memory, turns, archive];
   return [...order, all].filter((s: QuickSection) => s.items.length);
 }
 

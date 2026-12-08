@@ -145,6 +145,7 @@ function useLongPress(target: PhoneActionTarget | undefined): Partial<LongPressH
 const QS_ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   topic: null,
   project: <FolderKanban aria-hidden="true" />,
+  app: <LayoutGrid aria-hidden="true" />,
   page: <LayoutGrid aria-hidden="true" />,
   memory: <StickyNote aria-hidden="true" />,
   turn: <FileText aria-hidden="true" />,

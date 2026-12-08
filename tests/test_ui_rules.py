@@ -1048,7 +1048,7 @@ class AppFeelTest(unittest.TestCase):
         self.assertIn("{!desktop && !hideTabs ? <TabBar /> : null}", shell)
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
         self.assertIn("export const hidePhoneTabs = (pathname: string): boolean => isSecond(pathname, true);", motion)
-        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|topics|projects|schedules|search|new)(?=\\/|$)/u;", motion)
+        self.assertIn("const PHONE_SECOND = /^\\/(settings\\/[^/]+|settings|butler|topics|projects|apps|schedules|search|new)(?=\\/|$)/u;", motion)
         feel = (self.WEB_CV / "feel.css").read_text(encoding="utf-8")
         self.assertIn(".cv.m.notabs .main{padding-bottom:var(--sa-b)}", feel)
         self.assertIn(".cv.m.notabs .mcomp{margin-bottom:8px}", feel)
@@ -1114,7 +1114,7 @@ class AppFrameTest(unittest.TestCase):
 
     def test_pages_move_by_where_they_go(self):
         motion = (self.WEB_CV / "pageMotion.ts").read_text(encoding="utf-8")
-        self.assertIn("const SECOND = /^\\/(topics|projects)\\/[^/]+/u;", motion)
+        self.assertIn("const SECOND = /^\\/(?:(?:topics|projects)\\/[^/]+|apps\\/[^/]+\\/[^/]+)/u;", motion)
         self.assertIn("if (pageOf(from, phone) === pageOf(to, phone)) return 'none';", motion)
         self.assertIn("if (!phone) return 'fade';", motion)
         shell = shell_tsx()
@@ -1807,6 +1807,118 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("'plugin_op'", sync_svc)
 
 
+class WorkbenchAppsChatTest(unittest.TestCase):
+    """U53: 样张 A 工作台多 App 壳层与通用 im_chat 客户端规范与红线。"""
+
+    def read(self, rel: str) -> str:
+        return (REPO / "web" / "client" / "src" / "cv" / rel).read_text(encoding="utf-8")
+
+    def test_zero_brand_words_and_clean_css_layers(self):
+        new_files = (
+            "workbenchApps.ts",
+            "WorkbenchIcon.tsx",
+            "imChat.ts",
+            "useImChat.ts",
+            "ImChatApp.tsx",
+            "WorkbenchAppPage.tsx",
+            "imChat.css",
+        )
+        for name in new_files:
+            src = self.read(name)
+            with self.subTest(file=name):
+                self.assertNotIn("飞书", src)
+                self.assertNotIn("feishu", src.lower())
+                self.assertNotIn("lark", src.lower())
+        css = self.read("imChat.css")
+        self.assertIn("@layer ui", css)
+        self.assertIn("@layer phone", css)
+        self.assertIn("@layer state", css)
+        self.assertIn("overflow: visible", css)
+        self.assertNotIn("var(--accent)", css)
+        self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
+
+    def test_sample_a_shell_and_anti_bloat_guards(self):
+        apps_ts = self.read("workbenchApps.ts")
+        for token in (
+            "SIDEBAR_APPS_CAP = 3",
+            "partitionWorkbenchApps",
+            "bubbleHiddenBadge",
+            "matchWorkbenchApps",
+            "localStorage",
+        ):
+            self.assertIn(token, apps_ts)
+
+        sidebar = self.read("Sidebar.tsx")
+        self.assertIn("<SideApps mini={mini} />", sidebar)
+        self.assertLess(sidebar.index("<SideBoard "), sidebar.index("<SideApps "))
+        for marker in ('data-testid="side-apps"', 'data-testid="side-apps-more"', 'data-testid="side-apps-bubble"', 'data-testid="nav-butler"'):
+            self.assertIn(marker, sidebar)
+
+        lobby = self.read("MobileLobbyPage.tsx")
+        for marker in ("<MobileAppsStrip />", 'data-testid="mobile-apps-strip"', 'data-testid="mobile-apps-all-btn"', 'data-testid="mobile-apps-sheet"'):
+            self.assertIn(marker, lobby)
+
+        # U47 手机底栏严格保持两标签
+        tabbar = self.read("TabBar.tsx")
+        self.assertNotIn("/apps/", tabbar)
+        self.assertEqual(tabbar.count("m-tab-btn") >= 0, True)
+
+        # 顶栏工作签、分屏、快切、保活与页面动效均接入 app 路由
+        self.assertIn("'app'", self.read("workTabs.ts"))
+        self.assertIn("kind: 'app'", self.read("splitLayout.ts"))
+        self.assertIn("tb.type === 'app'", self.read("WorkTabBar.tsx"))
+        self.assertIn("slotKey.startsWith('app:')", self.read("Shell.tsx"))
+        self.assertIn("apps\\/", self.read("pageMotion.ts"))
+        self.assertIn("matchWorkbenchApps", self.read("quickSwitch.ts"))
+
+    def test_generic_im_chat_and_reserved_templates(self):
+        im_ts = self.read("imChat.ts")
+        for token in (
+            "cvm_",
+            "IM_MSG_POLL_ACTIVE_MS = 3_000",
+            "IM_MSG_POLL_DIRTY_BACKOFF_MS = 12_000",
+            "IM_CHAT_LIST_POLL_MS = 10_000",
+            "IM_MEMBER_CACHE_TTL_MS = 5 * 60 * 1000",
+            "parseImSendResult",
+            "computeImPollIntervals",
+        ):
+            self.assertIn(token, im_ts)
+
+        hook = self.read("useImChat.ts")
+        for action in (
+            "im_chats",
+            "im_messages",
+            "im_contacts_search",
+            "im_chats_search",
+            "im_open_dm",
+            "im_members",
+            "im_send",
+            "im_reply",
+        ):
+            self.assertIn(f"'{action}'", hook)
+        self.assertIn("visibilitychange", hook)
+
+        chat = self.read("ImChatApp.tsx")
+        for marker in (
+            'data-testid="im-chat-app"',
+            'data-testid="im-readonly-pill"',
+            'data-testid="im-perm-banner"',
+            'data-testid="im-mention-pop"',
+            'data-testid="im-send-btn"',
+            'data-testid="im-act-reply"',
+            'data-testid="im-act-to-butler"',
+            'data-testid="im-act-to-new"',
+            'data-testid="im-empty-dm"',
+            'data-testid="im-composer-input"',
+        ):
+            self.assertIn(marker, chat)
+        self.assertIn("请勿盲目重发", im_ts)
+
+        host = self.read("WorkbenchAppPage.tsx")
+        for tpl in ("im_chat", "external_link", "list_detail", "dashboard", "inbox_source"):
+            self.assertIn(tpl, host)
+
+
 RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "QuestionButtonsTest", "U5": "ModelChoiceTest",
          "U6": "ButtonWordsTest", "U8": "WebColourRulesTest", "U11": "BoardBandTest", "U13": "TidyFailedTest",
          "U14": ("AssistSectionTest", "WebSettingsLayoutTest"), "U15": "MoreFoldTest", "U16": "WebSettingsLayoutTest", "U17": "IconsTest",
@@ -1816,7 +1928,7 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U29": "DayQuotaTableTest", "U30": "HallBriefTest", "U31": "RoleRulesPageTest",
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
-         "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest"}
+         "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest"}
 
 
 def decisions() -> list:

@@ -1,7 +1,7 @@
 /** 方案 1 顶部多话题/多专项工作标签栏的状态与纯函数（持久化到 localStorage）。 */
 import { useSyncExternalStore } from 'react';
 
-export type WorkTabKind = 'topic' | 'project' | 'butler';
+export type WorkTabKind = 'topic' | 'project' | 'butler' | 'app';
 
 export interface WorkTab {
   type: WorkTabKind;
@@ -15,16 +15,34 @@ export const MAX_WORK_TABS = 12;
 
 export const tabId = (t: WorkTab): string => `${t.type}:${t.key}`;
 
-export const tabPath = (t: WorkTab): string =>
-  t.type === 'butler'
-    ? '/butler'
-    : t.type === 'project'
-      ? `/projects/${encodeURIComponent(t.key)}`
-      : `/topics/${encodeURIComponent(t.key)}`;
+export const tabPath = (t: WorkTab): string => {
+  if (t.type === 'butler') return '/butler';
+  if (t.type === 'project') return `/projects/${encodeURIComponent(t.key)}`;
+  if (t.type === 'app') {
+    const slash: number = t.key.indexOf('/');
+    if (slash > 0 && slash < t.key.length - 1) {
+      return `/apps/${encodeURIComponent(t.key.slice(0, slash))}/${encodeURIComponent(t.key.slice(slash + 1))}`;
+    }
+    return `/apps/${t.key}`;
+  }
+  return `/topics/${encodeURIComponent(t.key)}`;
+};
 
-/** 把路径解析成可挂进工作标签栏的项（话题页、专项页或管家页）；看板、设置等不是工作标签 */
+/** 把路径解析成可挂进工作标签栏的项（话题页、专项页、管家页或工作台应用页）；看板、设置等不是工作标签 */
 export function parseWorkRoute(pathname: string): WorkTab | null {
   if (pathname === '/butler') return { type: 'butler', key: 'butler' };
+  const am: RegExpMatchArray | null = /^\/apps\/([^/]+)\/([^/]+)(?:\/|$)/u.exec(pathname);
+  if (am) {
+    try {
+      const pluginId: string = decodeURIComponent(am[1]);
+      const entryId: string = decodeURIComponent(am[2]);
+      if (pluginId && entryId && !pluginId.includes('/') && !entryId.includes('/')) {
+        return { type: 'app', key: `${pluginId}/${entryId}` };
+      }
+    } catch {
+      return null;
+    }
+  }
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (tm) {
     try {
@@ -211,29 +229,34 @@ export function isWorkPathValid(
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
+  appKeys?: ReadonlySet<string>,
 ): boolean {
   const pathname: string = path.split(/[?#]/u)[0] || '/';
   const tab: WorkTab | null = parseWorkRoute(pathname);
   if (!tab) return true;
   if (tab.type === 'butler') return hasButler;
+  if (tab.type === 'app') return appKeys ? appKeys.has(tab.key) : true;
   if (tab.type === 'topic') return topicKeys.has(tab.key) || !!keepTopicKeys?.has(tab.key);
   return projectKeys.has(tab.key);
 }
 
-/** 快照加载后清理已不存在的话题、专项或管家标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
+/** 快照加载后清理已不存在的话题、专项、管家或已停用应用标签（正在 ?fetch=1 取回的老话题按 keepTopicKeys 豁免） */
 export function pruneTabs(
   tabs: readonly WorkTab[],
   topicKeys: ReadonlySet<string>,
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
+  appKeys?: ReadonlySet<string>,
 ): WorkTab[] {
   const next: WorkTab[] = tabs.filter((t: WorkTab) => (
     t.type === 'butler'
       ? hasButler
-      : t.type === 'topic'
-        ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
-        : projectKeys.has(t.key)
+      : t.type === 'app'
+        ? (appKeys ? appKeys.has(t.key) : true)
+        : t.type === 'topic'
+          ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
+          : projectKeys.has(t.key)
   ));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
@@ -252,7 +275,7 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
       const rawPreview = (item as { preview?: unknown }).preview;
-      if ((type !== 'topic' && type !== 'project' && type !== 'butler') || typeof key !== 'string' || !key) continue;
+      if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'app') || typeof key !== 'string' || !key) continue;
       const preview: boolean = Boolean(rawPreview) && !hasPreview;
       if (preview) hasPreview = true;
       const t: WorkTab = preview ? { type, key, preview: true } : { type, key };
@@ -427,12 +450,13 @@ export function pruneWorkTabs(
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
+  appKeys?: ReadonlySet<string>,
 ): void {
   if (tabsState.length) {
-    const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys, hasButler);
+    const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys);
     if (next !== tabsState) saveTabs(next);
   }
-  if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler)) {
+  if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys)) {
     saveLastWorkPath('/');
   }
 }

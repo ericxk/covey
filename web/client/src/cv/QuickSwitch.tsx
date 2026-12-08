@@ -9,8 +9,12 @@ import { ArrowRight, Clock, Columns2, FileText, FolderKanban, History, LayoutGri
 import type { SearchResult, SnapshotProject } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { hoverPrefetch, useMemoryIndex, useSearchResult, useSnapshot } from '@client/src/hooks/use-workbench';
+import { hoverPrefetch, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { codeHref, hrefIn, KIND_WORD, kindOf } from './memoryCenter';
+import { pluginsSupported } from './plugins';
+import { collectWorkbenchApps, orderWorkbenchApps, useWorkbenchAppsPrefs, type WorkbenchAppItem } from './workbenchApps';
+import { WorkbenchIcon } from './WorkbenchIcon';
 import {
   flatItems,
   moveIndex,
@@ -62,6 +66,7 @@ const DEBOUNCE_MS = 220;
 const ICONS: Record<QuickItem['kind'], React.ReactNode> = {
   topic: null,
   project: <FolderKanban aria-hidden="true" />,
+  app: <LayoutGrid aria-hidden="true" />,
   page: <LayoutGrid aria-hidden="true" />,
   memory: <StickyNote aria-hidden="true" />,
   turn: <FileText aria-hidden="true" />,
@@ -102,6 +107,13 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   const [q, setQ] = useState<string>('');
   const [asked, setAsked] = useState<string>('');
   const { data: snap } = useSnapshot();
+  const ops = useSettings().data?.data?.ops;
+  const pluginsIdx = usePluginsIndex(enabled && pluginsSupported(ops), false);
+  const appsPrefs = useWorkbenchAppsPrefs();
+  const apps: readonly WorkbenchAppItem[] = useMemo(
+    () => (pluginsSupported(ops) ? orderWorkbenchApps(collectWorkbenchApps(pluginsIdx.data?.data), appsPrefs.order) : []),
+    [ops, pluginsIdx.data?.data, appsPrefs.order],
+  );
   const memIdx = useMemoryIndex().data?.data;
   const now: number = useTick(60000);
 
@@ -169,9 +181,10 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
       now,
       index: searchIndex,
       qKeys,
+      apps,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [enabled, q, effectiveQ, scope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys]);
+  }, [enabled, q, effectiveQ, scope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
   const terms = useMemo(() => searchTerms(effectiveQ), [effectiveQ]);
 
@@ -261,6 +274,10 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const go = (it: QuickItem | undefined): void => {
     if (!it) return;
     onClose(false);
+    if (it.externalUrl) {
+      window.open(it.externalUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
     if (desktop) {
       const target = parsePaneTarget(it.to);
       if (target) {
@@ -463,7 +480,9 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                     data-testid={`qs-${it.kind}`}
                     {...prefetch}
                   >
-                    <span className="qs-ic">{it.number ? <TopicBadge number={it.number} /> : ICONS[it.kind]}</span>
+                    <span className="qs-ic">
+                      {it.number ? <TopicBadge number={it.number} /> : it.kind === 'app' && it.icon ? <WorkbenchIcon name={it.icon} /> : ICONS[it.kind]}
+                    </span>
                     <span className="qs-t">
                       <b><Marked text={it.title} terms={terms} /></b>
                       {it.sub ? <em><Marked text={it.sub} terms={terms} /></em> : null}
@@ -474,7 +493,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
                       {it.fetch ? <span className="qs-fetch">取回</span> : null}
                       {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
                     </span>
-                    {desktop && it.kind !== 'all' && parsePaneTarget(it.to) ? (
+                    {desktop && it.kind !== 'all' && !it.externalUrl && parsePaneTarget(it.to) ? (
                       <button
                         type="button"
                         className="qs-split-btn"

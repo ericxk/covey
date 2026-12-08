@@ -8,6 +8,7 @@ import { useSyncExternalStore } from 'react';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { compareTopicsByRecent, openQuestionKeys, selectTopicView } from './topicSelectors';
 import { isSettingsPath, isShortcutBlockedByIme, parseWorkRoute, tabId, tabPath, type WorkTab } from './workTabs';
+import { appRoutePath, parseAppItemKey, parseAppRoute } from './workbenchApps';
 
 export type SplitMode = 'single' | 'split-2' | 'split-3' | 'split-3-cols' | 'split-4';
 export type Split2Dir = 'row' | 'col';
@@ -18,7 +19,8 @@ export type PaneTarget =
   | { kind: 'board' }
   | { kind: 'butler'; search?: string; hash?: string }
   | { kind: 'topic'; key: string; search?: string; hash?: string }
-  | { kind: 'project'; key: string; sub?: string; search?: string; hash?: string };
+  | { kind: 'project'; key: string; sub?: string; search?: string; hash?: string }
+  | { kind: 'app'; key: string; search?: string; hash?: string };
 
 export interface PaneSlot {
   id: string;
@@ -125,6 +127,8 @@ export function parsePaneTarget(pathname: string, search = '', hash = ''): PaneT
   };
   if (cleanPath === '/') return { kind: 'board' };
   if (cleanPath === '/butler') return { kind: 'butler', ...extras };
+  const am = parseAppRoute(cleanPath);
+  if (am) return { kind: 'app', key: am.key, ...extras };
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(cleanPath);
   if (tm) {
     try {
@@ -159,6 +163,10 @@ export function paneTargetPathname(target: PaneTarget): string {
     case 'butler': return '/butler';
     case 'topic': return `/topics/${encodeURIComponent(target.key)}`;
     case 'project': return `/projects/${encodeURIComponent(target.key)}${target.sub ?? ''}`;
+    case 'app': {
+      const parsed = parseAppItemKey(target.key);
+      return parsed ? appRoutePath(parsed.pluginId, parsed.entryId) : `/apps/${target.key}`;
+    }
   }
 }
 
@@ -205,6 +213,7 @@ export function paneTargetId(target: PaneTarget): string {
     case 'butler': return 'butler:butler';
     case 'topic': return `topic:${target.key}`;
     case 'project': return `project:${target.key}`;
+    case 'app': return `app:${target.key}`;
   }
 }
 
@@ -215,12 +224,14 @@ export function paneSlotKey(target: PaneTarget): string {
     case 'butler': return '/butler';
     case 'topic': return `dyn:topic:${target.key}`;
     case 'project': return `dyn:project:${target.key}`;
+    case 'app': return `dyn:app:${target.key}`;
   }
 }
 
 export function workTabToTarget(tab: WorkTab): PaneTarget {
   if (tab.type === 'butler') return { kind: 'butler' };
   if (tab.type === 'project') return { kind: 'project', key: tab.key };
+  if (tab.type === 'app') return { kind: 'app', key: tab.key };
   return { kind: 'topic', key: tab.key };
 }
 
@@ -228,6 +239,7 @@ export function targetToWorkTab(target: PaneTarget): WorkTab | null {
   if (target.kind === 'board') return null;
   if (target.kind === 'butler') return { type: 'butler', key: 'butler' };
   if (target.kind === 'project') return { type: 'project', key: target.key };
+  if (target.kind === 'app') return { type: 'app', key: target.key };
   return { type: 'topic', key: target.key };
 }
 
@@ -1039,6 +1051,7 @@ export function pruneSplitPanesPure(
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
+  appKeys?: ReadonlySet<string>,
 ): SplitLayoutState {
   let changed = false;
   const seen = new Set<string>();
@@ -1047,6 +1060,7 @@ export function pruneSplitPanesPure(
   for (const p of state.panes) {
     let valid = true;
     if (p.target.kind === 'butler') valid = hasButler;
+    else if (p.target.kind === 'app') valid = appKeys ? appKeys.has(p.target.key) : true;
     else if (p.target.kind === 'topic') valid = topicKeys.has(p.target.key) || Boolean(keepTopicKeys?.has(p.target.key));
     else if (p.target.kind === 'project') valid = projectKeys.has(p.target.key);
     if (!valid) {
@@ -1156,6 +1170,9 @@ export function parseTargetObj(raw: unknown): PaneTarget | null {
     return typeof o.sub === 'string' && o.sub
       ? { kind: 'project', key: o.key, sub: o.sub, ...extras }
       : { kind: 'project', key: o.key, ...extras };
+  }
+  if (o.kind === 'app' && typeof o.key === 'string' && o.key) {
+    return { kind: 'app', key: o.key, ...extras };
   }
   return null;
 }
@@ -1405,8 +1422,9 @@ export function pruneSplitPanes(
   projectKeys: ReadonlySet<string>,
   keepTopicKeys?: ReadonlySet<string>,
   hasButler = true,
+  appKeys?: ReadonlySet<string>,
 ): SplitLayoutState {
-  return commit(pruneSplitPanesPure(splitState, topicKeys, projectKeys, keepTopicKeys, hasButler));
+  return commit(pruneSplitPanesPure(splitState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys));
 }
 
 /** 外部路由（浏览器前进后退、地址栏深链、首次进入）向聚焦格同步，不清空其余分屏格 */
@@ -1598,6 +1616,10 @@ export function paneMoreCapabilities(input: PaneMoreCapsInput): PaneMoreCaps {
     if (input.canAvatar) items.push('avatar');
     if (input.hasSession) items.push('session');
     if (input.hasProjectOps) items.push('projectOps');
+    if (input.canCopyLink) items.push('copyLink');
+    return { showButton: items.length > 0, items };
+  }
+  if (input.kind === 'app') {
     if (input.canCopyLink) items.push('copyLink');
     return { showButton: items.length > 0, items };
   }
