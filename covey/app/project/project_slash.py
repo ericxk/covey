@@ -617,16 +617,31 @@ class ProjectSlash:
         managed = data.get("managed")
         return managed if isinstance(managed, dict) else {}
 
-    def desired_specs(self, state_dir, limit: int | None = None) -> tuple[list, dict[str, dict]]:
-        """``(specs, by_command_record)`` for the owner's private chat Top-N projects (active/paused ahead of
-        recently finished, descending by real activity, with collision-aware ``p<id4>`` short names)."""
+    def desired_specs(self, state_dir, limit: int | None = None,
+                      blocked: dict[str, dict] | None = None) -> tuple[list, dict[str, dict]]:
+        """``(specs, by_command_record)`` for the owner's private chat Top-N projects (active ahead of
+        recently finished, descending by real activity, with collision-aware ``p<id4>`` short names), omitting
+        paused/folded projects and any project currently circuit-broken with an unchanged spec fingerprint."""
         owner_chat = self.runtime.access.owner_chat()
         all_records, activity = _load_projects(Path(state_dir), owner_chat or None)
         if not owner_chat and not all_records:
             return [], {}
-        chosen = core.top_projects(all_records, limit=limit, topic_activity=activity)
-        specs = core.command_specs(chosen)
-        by_id = {str(rec.get("id") or ""): rec for rec in chosen if rec.get("id")}
+        cap = core.top_limit() if limit is None else max(0, min(core.MAX_TOP, int(limit)))
+        if cap <= 0:
+            return [], {}
+        pool = core.top_projects(all_records, limit=core.MAX_TOP, topic_activity=activity)
+        all_specs = core.command_specs(pool)
+        by_id = {str(rec.get("id") or ""): rec for rec in pool if rec.get("id")}
+        active_blocked = blocked if isinstance(blocked, dict) else {}
+        specs = []
+        for spec in all_specs:
+            pid = spec.key.removeprefix("project:")
+            entry = active_blocked.get(pid)
+            if isinstance(entry, dict) and entry.get("fingerprint") == core.spec_fingerprint(spec):
+                continue
+            specs.append(spec)
+            if len(specs) >= cap:
+                break
         by_cmd = {
             spec.command: by_id[spec.key.removeprefix("project:")]
             for spec in specs
@@ -641,7 +656,8 @@ class ProjectSlash:
         path = self.managed_path(state)
         saved = read_for_write(path)
         prev_managed = saved.get("managed") if isinstance(saved.get("managed"), dict) else {}
-        specs, by_cmd = self.desired_specs(state, limit=cap) if cap > 0 else ([], {})
+        prev_blocked = saved.get("blocked") if isinstance(saved.get("blocked"), dict) else {}
+        specs, by_cmd = self.desired_specs(state, limit=cap, blocked=prev_blocked) if cap > 0 else ([], {})
         digest = core.specs_digest(specs)
         content_digest = core.specs_content_digest(specs)
         stamp = time.time() if now is None else float(now)
@@ -672,6 +688,8 @@ class ProjectSlash:
             # so upgrades and crash recovery still clean up stale Covey commands without touching unrelated ones.
             candidate_managed = set(prev_managed.keys())
             all_recs = projects.records(state)
+            live_pids = {str(rec.get("id") or "") for rec in all_recs
+                         if rec.get("id") and projects.state_of(rec) != projects.CANCELLED}
             for rec in all_recs:
                 for cmd in (core.command_name(rec), core.legacy_command_name(rec)):
                     if cmd and cmd not in fixed_names:
@@ -687,8 +705,55 @@ class ProjectSlash:
             ids = result.get("ids") if isinstance(result.get("ids"), dict) else {}
             deleted = set(result.get("deleted") or ())
             reordered = list(result.get("reordered") or ())
+            perm_failed = result.get("permanent_failed") if isinstance(result.get("permanent_failed"), dict) else {}
+            failed_rows = list(result.get("failed") or ())
+            spec_by_cmd = {spec.command: spec for spec in specs}
+            ok_cmds = set(result.get("synced") or ()) | set(result.get("unchanged") or ())
+
+            next_blocked = {
+                pid: dict(entry) for pid, entry in prev_blocked.items()
+                if pid in live_pids and isinstance(entry, dict)
+            }
+            for cmd in ok_cmds:
+                rec = by_cmd.get(cmd)
+                if rec is not None:
+                    next_blocked.pop(str(rec["id"]), None)
+            newly_blocked = []
+            for cmd, info in perm_failed.items():
+                rec = by_cmd.get(cmd)
+                spec = spec_by_cmd.get(cmd)
+                if rec is None or spec is None:
+                    continue
+                pid = str(rec["id"])
+                fp = core.spec_fingerprint(spec)
+                prev_entry = prev_blocked.get(pid) if isinstance(prev_blocked.get(pid), dict) else {}
+                reason = cut(str((info or {}).get("message") or ""), 200)
+                code = (info or {}).get("code")
+                next_blocked[pid] = {
+                    "command": cmd,
+                    "fingerprint": fp,
+                    "description": spec.description,
+                    "code": code,
+                    "reason": reason,
+                    "blocked_at": utc_now_iso(),
+                }
+                if prev_entry.get("fingerprint") != fp:
+                    newly_blocked.append((pid, cmd, code, reason))
+                    self.runtime.log(
+                        f"project slash blocked project={pid[:8]} cmd=/{cmd} code={code} "
+                        f"reason={cut(reason, 120)}; skipped until renamed"
+                    )
+
+            transient_failed = [item for item in failed_rows if item[0] not in perm_failed]
+            top_error = str(result.get("error") or "")
+            hard_error = top_error in ("no_scope", "unsupported") or (bool(top_error) and not failed_rows)
+            converged = not hard_error and not transient_failed
+            synced_specs = [spec for spec in specs if spec.command not in perm_failed]
+            saved_digest = core.specs_digest(synced_specs)
+            saved_content_digest = core.specs_content_digest(synced_specs)
+
             new_managed = {}
-            for spec in specs:
+            for spec in synced_specs:
                 rec = by_cmd.get(spec.command)
                 if rec is None:
                     continue
@@ -705,7 +770,7 @@ class ProjectSlash:
             # Keep stale entries that failed to delete so the next sync retries removal.
             for cmd, entry in prev_managed.items():
                 if cmd not in new_managed and cmd not in deleted and isinstance(entry, dict):
-                    if any(item[0] == cmd for item in (result.get("failed") or ())):
+                    if any(item[0] == cmd for item in transient_failed):
                         new_managed[cmd] = entry
             did_reorder = bool(reordered) or not content_changed
             with resource_lock("project-slash", str(path)):
@@ -714,25 +779,28 @@ class ProjectSlash:
                 next_reorder_at = stamp if did_reorder or not isinstance(prev_reorder_at, (int, float)) else prev_reorder_at
                 write_json(path, {
                     "managed": new_managed,
-                    "last_digest": digest if result.get("ok") else str(existing_doc.get("last_digest") or ""),
+                    "blocked": next_blocked,
+                    "last_digest": saved_digest if converged else str(existing_doc.get("last_digest") or ""),
                     "last_content_digest": (
-                        content_digest if result.get("ok") else str(existing_doc.get("last_content_digest") or "")
+                        saved_content_digest if converged else str(existing_doc.get("last_content_digest") or "")
                     ),
                     "last_sync_at": stamp,
                     "last_reorder_at": next_reorder_at,
                     "updated_at": utc_now_iso(),
-                    "ok": bool(result.get("ok")),
-                    "error": str(result.get("error") or ""),
-                    "detail": str(result.get("detail") or ""),
+                    "ok": converged,
+                    "error": "" if converged else top_error,
+                    "detail": "" if converged else str(result.get("detail") or ""),
                 }, ensure_ascii=False, indent=2)
             synced_n = len(result.get("synced") or ())
             unchanged_n = len(result.get("unchanged") or ())
-            if synced_n or deleted or not result.get("ok"):
+            if synced_n or deleted or not converged:
                 self.runtime.log(
-                    f"project slash sync ok={bool(result.get('ok'))} synced={synced_n} "
+                    f"project slash sync ok={converged} synced={synced_n} "
                     f"reordered={len(reordered)} unchanged={unchanged_n} deleted={len(deleted)} "
-                    f"error={result.get('error') or '-'}"
+                    f"blocked={len(newly_blocked)} error={'' if converged else (top_error or '-')}"
                 )
+            if converged and perm_failed:
+                return {**result, "ok": True, "error": "", "blocked": [cmd for _, cmd, _, _ in newly_blocked]}
             return result
         finally:
             self._sync_lock.release()

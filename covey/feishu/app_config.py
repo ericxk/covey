@@ -42,8 +42,11 @@ def api_get(profile, path, params, *, runner=None):
 
 
 class ApiError(RuntimeError):
-    def __init__(self, code, message):
+    def __init__(self, code, message, status_code=None, error_type="", subtype=""):
         self.code, self.message = code, message
+        self.status_code = status_code
+        self.error_type = str(error_type or "")
+        self.subtype = str(subtype or "")
         super().__init__(f"{code} {message}".strip())
 
     @property

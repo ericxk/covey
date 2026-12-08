@@ -166,6 +166,81 @@ class AttachmentRaceTest(RacesCase):
         self.assertEqual(self.slot_of("om_1"), 0)
         self.judge.assert_not_called()
 
+    def test_concurrent_voice_messages_under_rate_limit_stay_on_slot0_without_splitting_track(self):
+        import threading
+
+        first_enriching = threading.Event()
+        second_enriching = threading.Event()
+        release_first = threading.Event()
+        release_second = threading.Event()
+
+        def fake_enrich(raw, *args, **kwargs):
+            mid = raw["message_id"]
+            if mid == "om_v1":
+                first_enriching.set()
+                release_first.wait(5)
+                return SimpleNamespace(text="第一段语音转写", display_text="第一段语音转写", event=raw)
+            second_enriching.set()
+            release_second.wait(5)
+            return SimpleNamespace(text="第二段语音转写", display_text="第二段语音转写", event=raw)
+
+        ev1 = {"chat_id": CHAT, "chat_type": "p2p", "sender_id": "owner", "message_id": "om_v1",
+               "root_id": "", "message_type": "audio", "content": '{"file_key": "k1"}'}
+        ev2 = {"chat_id": CHAT, "chat_type": "p2p", "sender_id": "owner", "message_id": "om_v2",
+               "root_id": "", "message_type": "audio", "content": '{"file_key": "k2"}'}
+        errors = []
+
+        def run(ev):
+            try:
+                self.app.handle_event(ev, self.ctx)
+            except BaseException as exc:
+                errors.append(exc)
+
+        with mock.patch("covey.app.app.enrich_incoming_event", side_effect=fake_enrich):
+            t1 = threading.Thread(target=run, args=(ev1,))
+            t2 = threading.Thread(target=run, args=(ev2,))
+            t1.start()
+            self.assertTrue(first_enriching.wait(2))
+            t2.start()
+            self.assertTrue(second_enriching.wait(2))
+            # Release both concurrently to simulate rate-limit recovery race.
+            release_first.set()
+            release_second.set()
+            t1.join(5)
+            t2.join(5)
+
+        self.assertEqual(errors, [])
+        # Both voice messages must converge on slot 0 (main_thread) and never split out a second main_thread track.
+        self.assertEqual(self.jobs_in(SLOT1), [])
+        self.assertEqual(len(self.jobs_in(BUTLER)), 1)
+        merged_prompt = self.app.runtime.jobs.topic_jobs(BUTLER, CHAT)[0].prompt_text or ""
+        self.assertIn("第一段语音转写", merged_prompt)
+        self.assertIn("第二段语音转写", merged_prompt)
+
+    def test_concurrent_keep_topic_main_thread_creation_is_atomic_and_idempotent(self):
+        import concurrent.futures
+
+        # Remove any pre-existing main_thread topic.json and hammer keep_topic concurrently.
+        topic_json = self.state / "topics" / BUTLER / "topic.json"
+        topic_json.unlink(missing_ok=True)
+        writes = []
+        orig_write = session.write_json
+
+        def counted_write(path, data, **kw):
+            if str(path) == str(topic_json):
+                writes.append(data)
+            return orig_write(path, data, **kw)
+
+        with mock.patch.object(session, "write_json", side_effect=counted_write):
+            with concurrent.futures.ThreadPoolExecutor(max_workers=6) as pool:
+                results = list(pool.map(lambda _: self.main.keep_topic(self.ctx, self.claude, CHAT), range(6)))
+
+        self.assertEqual(set(results), {"claude"})
+        self.assertEqual(len(writes), 1, f"expected atomic idempotent single create, got {len(writes)} writes")
+        saved = load_topic(self.state, BUTLER)
+        self.assertTrue(saved.get("main_thread"))
+        self.assertEqual(saved.get("topic_id"), BUTLER)
+
 
 class TracksOffTest(RacesCase):
     """多路并行 off: a message while a turn runs is its 补充, as ever, unless that turn is one the Bridge started."""

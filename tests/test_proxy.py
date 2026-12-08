@@ -1244,6 +1244,49 @@ class FlowTests(ProxyCase):
         self.assertEqual(sorted(count for count, _ in self.proxy.intake.failures.values()), [3])
         self.assertEqual(sum('proxy take-in failed' in line for line in self.logs), 1)
 
+    def test_secret_chat_231203_backs_off_2m_to_15m_evicts_hot_slot_and_skips_search(self):
+        secret_group = {**GROUP, 'key': 'group:oc_secret', 'target': 'oc_secret', 'chat_id': 'oc_secret'}
+        normal_group = {**GROUP, 'key': 'group:oc_ok', 'target': 'oc_ok', 'chat_id': 'oc_ok'}
+        records.write_contact(self.state, secret_group)
+        records.write_contact(self.state, normal_group)
+        intake = self.proxy.intake
+        src = intake_module.list_source(secret_group)
+        now = [1000.0]
+        fake_time = SimpleNamespace(time=lambda: now[0], monotonic=lambda: now[0])
+        err_231203 = RuntimeError('lark-cli rc=1 {"code": 231203, "msg": "secret chat not supported"}')
+
+        # Pre-seed hot slot for the secret group.
+        intake.active[secret_group['key']] = now[0]
+        expected_waits = [120, 240, 480, 900, 900]
+        with mock.patch.object(intake_module, 'time', fake_time):
+            for idx, wait in enumerate(expected_waits, 1):
+                got = intake.guarded(src, mock.Mock(side_effect=err_231203), [], contact_key=secret_group['key'])
+                self.assertEqual(got, [])
+                count, until = intake.failures[src]
+                self.assertEqual(count, idx)
+                self.assertAlmostEqual(until - now[0], wait, places=1)
+                self.assertNotIn(secret_group['key'], intake.active)
+                # Hot-slot re-entry is suppressed while cooling down.
+                intake.mark_active(secret_group['key'], now[0])
+                self.assertNotIn(secret_group['key'], intake.active)
+                self.assertFalse(intake.due(secret_group, now[0] + wait - 1))
+                # Search skips the cooling secret group so healthy groups are not dragged down.
+                search_args = []
+                with mock.patch.object(intake, 'messages', side_effect=lambda profile, *args: search_args.append(args) or []):
+                    intake.search(self.settings(), [secret_group, normal_group])
+                group_calls = [args for args in search_args if '--chat-id' in args]
+                self.assertEqual(len(group_calls), 1)
+                self.assertEqual(group_calls[0][group_calls[0].index('--chat-id') + 1], 'oc_ok')
+                now[0] += wait + 1
+
+            # Only logged once on the first failure (no spam across retries).
+            self.assertEqual(sum('231203' in line or 'proxy take-in failed' in line for line in self.logs), 1)
+            # Recovery clears cooldown and allows hot-slot re-entry again.
+            intake.guarded(src, lambda: [], [], contact_key=secret_group['key'])
+            self.assertNotIn(src, intake.failures)
+            intake.mark_active(secret_group['key'], now[0])
+            self.assertIn(secret_group['key'], intake.active)
+
     def test_a_job_of_a_proxy_topic_that_ends_wakes_the_poll_at_once(self):
         # T2 B: check_job ran only on the next poll, 0–30 s after the job ended.
         self.app.runtime.unregister_reply_job(SimpleNamespace(job_id=9, message_id='', chat_id='oc_other'))

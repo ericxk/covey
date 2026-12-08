@@ -131,7 +131,7 @@ class AutoUpgrade:
             return GAVE_UP
         if self.upgrader.running():
             return self.later(record, now, "网页上点的升级正在跑")
-        status = self.upgrader.check()
+        status = self.upgrader.check(wait=True)
         if status.get("error") and not status.get("latest"):
             return self.later(record, now, f"查不到新版本：{status['error']}")
         if not self_upgrade.available(status):

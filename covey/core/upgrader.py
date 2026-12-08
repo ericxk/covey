@@ -27,6 +27,41 @@ FOLDER, STATUS, RUN, AUTO = "upgrade", "status.json", "run.json", "auto.json"
 SPAWN_SECONDS = 30
 TAIL_LINES = 8
 _FULL_SHA = re.compile(r"[0-9a-f]{40}")
+_URL_CREDS = re.compile(r"(https?://)([^/@\s]+)@")
+_SSH_AUTH_HINTS = (
+    "permission denied (publickey)",
+    "host key verification failed",
+    "could not read from remote repository",
+    "sign_and_send_pubkey",
+    "no such identity",
+    "key verification failed",
+)
+_HTTPS_AUTH_HINTS = (
+    "terminal prompts disabled",
+    "could not read username",
+    "could not read password",
+    "authentication failed",
+    "invalid username or token",
+    "invalid username or password",
+    "returned error: 401",
+    "returned error: 403",
+)
+_NETWORK_HINTS = (
+    "timed out",
+    "failed to connect",
+    "could not resolve host",
+    "connection refused",
+    "connection reset",
+    "recv failure",
+    "unable to access",
+    "network is unreachable",
+    "temporary failure in name resolution",
+    "proxy",
+    "ssl",
+    "gnutls",
+    "openssl",
+)
+_PROXY_CMD = "git -C <仓库> config http.https://github.com.proxy http://127.0.0.1:<端口>"
 BLOCKER_JSON_PREFIX = "[拦下JSON] "
 PRECHECK_SAID_ONLY = frozenset({
     "deploy_running", "env_names", "live_release", "extension_env_note", "extension_notes", "extension_disable",
@@ -129,6 +164,55 @@ def write(home, state_dir, record, *, alone, keep=lambda found: False) -> list:
         atomic_write_bytes(path, (json.dumps(record, ensure_ascii=False, indent=2) + "\n").encode("utf-8"), notify=False)
         written.append(path)
     return written
+
+
+def non_interactive_git_env(base=None) -> dict[str, str]:
+    """Environment for background git commands: fails fast instead of waiting on terminal prompts or pagers."""
+    src = os.environ if base is None else base
+    return {
+        "GIT_SSH_COMMAND": "ssh -o BatchMode=yes -o ConnectTimeout=15",
+        **src,
+        "GIT_TERMINAL_PROMPT": "0",
+        "GCM_INTERACTIVE": "never",
+        "GIT_PAGER": "cat",
+    }
+
+
+def sanitize_git_text(text: str, limit: int = 240) -> str:
+    """Collapse git output to one line, redact URL credentials, and mark truncation explicitly."""
+    cleaned = _URL_CREDS.sub(r"\1***@", " ".join(str(text or "").split()))
+    if len(cleaned) <= limit:
+        return cleaned
+    return "…" + cleaned[-(limit - 1):].lstrip()
+
+
+def classify_fetch_error(stderr: str, returncode: int = 1) -> dict[str, str]:
+    """Classify a non-interactive git fetch failure into actionable SSH or repo-scoped proxy guidance."""
+    detail = sanitize_git_text(stderr, 220)
+    low = detail.lower()
+    if any(hint in low for hint in _SSH_AUTH_HINTS):
+        code = "fetch_auth"
+        title = "SSH 非交互鉴权失败，无法拉取远端更新"
+        action = f"请配置免密 SSH 密钥与 known_hosts（可用 ssh -T git@github.com 验证），或改用 HTTPS 并配仓库级局部代理（{_PROXY_CMD}）"
+    elif any(hint in low for hint in _HTTPS_AUTH_HINTS):
+        code = "fetch_auth"
+        title = "HTTPS 非交互鉴权失败（后台无法弹窗输入密码）"
+        action = f"请改用免密 SSH 远端地址，或为仓库配置免交互凭据与仓库级局部代理（{_PROXY_CMD}）"
+    elif "another git process seems to be running" in low or "cannot lock ref" in low or (
+            "unable to create" in low and ".lock" in low):
+        code = "fetch_lock"
+        title = "仓库正被另一个 git 进程拉取（锁冲突）"
+        action = "稍候片刻重试即可，无需手动清理"
+    elif returncode == 124 or any(hint in low for hint in _NETWORK_HINTS):
+        code = "fetch_network"
+        title = "无法连接远端仓库（超时或网络/代理不通）"
+        action = f"请配置免密 SSH，或为该仓库配置仓库级局部代理（{_PROXY_CMD}），无需改全局代理；仅用本地提交可加 --no-fetch"
+    else:
+        code = "fetch_failed"
+        title = "git fetch 拉取远端更新失败"
+        action = f"请检查 SSH 密钥、网络连接或仓库级局部代理（{_PROXY_CMD}）后再试；仅用本地提交可加 --no-fetch"
+    summary = f"{title}（{detail}）" if detail else title
+    return {"code": code, "title": title, "detail": detail, "action": action, "message": f"{summary}；{action}"}
 
 
 def normalize_release(release) -> str:

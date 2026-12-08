@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from unittest import TestCase, mock
 from test_web_sync import WebCase
 from covey.app.panels import self_upgrade
 from covey.app.panels.self_upgrade import SelfUpgrade
+from covey.app.web import web_ops
 from covey.app.web.web_ops import Ops
 from covey.app.web.web_settings import page_ops
 
@@ -606,6 +608,87 @@ class CheckHardeningTest(Case):
                 break
             time.sleep(0.05)
         self.assertFalse(alive, f"grandchild pid {pid} survived status command timeout")
+
+    def test_concurrent_web_check_and_wait_singleflight_dedups_and_keeps_checking_true(self):
+        upgrader_file(self.home)
+        entered = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_run(argv, **kw):
+            calls.append(argv)
+            entered.set()
+            release.wait(5)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**STATUS, "latest": "deadbeef"}), "")
+
+        up = self.up(run=slow_run)
+        self_upgrade.write(up.status_path, {"live": "11111111", "latest": "old00000", "checked_at": 100.0, "error": ""})
+        self.now = 100.0 + self_upgrade.CHECK_SECONDS + 10
+        ops = Ops(SimpleNamespace(runtime=SimpleNamespace(log=lambda text: None), topics=SimpleNamespace(apps={}),
+                                  state_dir=self.state))
+        ops._upgrader = up
+        pushed = threading.Event()
+        ops.checked = pushed.set
+
+        first = ops.upgrade(self.state, "oc_1", {"op_id": "op-1"}, {"action": "check"})
+        self.assertEqual(first, "已开始检查更新")
+        self.assertTrue(entered.wait(2))
+        self.assertTrue(up.checking)
+        self.assertFalse(up.due())  # Must not re-trigger background check while checking is active.
+
+        # Second concurrent web check is deduplicated without clearing checking.
+        second = ops.upgrade(self.state, "oc_1", {"op_id": "op-2"}, {"action": "check"})
+        self.assertEqual(second, "正在检查更新")
+        # Direct concurrent check_upgrade call also must not clear checking while first check runs.
+        web_ops.check_upgrade(up)
+        self.assertTrue(up.checking)
+
+        # Singleflight waiter receives the fresh result from the in-flight check without spawning a second run.
+        waited = []
+        waiter = threading.Thread(target=lambda: waited.append(up.check(wait=True)))
+        waiter.start()
+        time.sleep(0.05)
+        release.set()
+        waiter.join(5)
+        self.assertTrue(pushed.wait(5))
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(waited[0]["latest"], "deadbeef")
+        self.assertFalse(up.checking)
+
+    def test_run_status_command_injects_non_interactive_git_env(self):
+        script = (
+            "import json, os, sys; "
+            "print(json.dumps({k: os.environ.get(k, '') for k in "
+            "('GIT_TERMINAL_PROMPT', 'GCM_INTERACTIVE', 'GIT_SSH_COMMAND', 'GIT_PAGER')}))"
+        )
+        done = self_upgrade.run_status_command([sys.executable, "-c", script], timeout=10)
+        got = json.loads(done.stdout.strip())
+        self.assertEqual(got["GIT_TERMINAL_PROMPT"], "0")
+        self.assertEqual(got["GCM_INTERACTIVE"], "never")
+        self.assertEqual(got["GIT_PAGER"], "cat")
+        self.assertIn("BatchMode=yes", got["GIT_SSH_COMMAND"])
+
+    def test_check_classifies_fetch_auth_and_network_errors_clearly(self):
+        from covey.core import upgrader as upgrader_core
+
+        ssh_info = upgrader_core.classify_fetch_error("git@github.com: Permission denied (publickey).", 128)
+        self.assertEqual(ssh_info["code"], "fetch_auth")
+        self.assertIn("SSH", ssh_info["message"])
+
+        https_info = upgrader_core.classify_fetch_error(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled", 128
+        )
+        self.assertEqual(https_info["code"], "fetch_auth")
+        self.assertIn("SSH", https_info["action"])
+
+        net_info = upgrader_core.classify_fetch_error(
+            "fatal: unable to access 'https://alice:topsecret@example.com/org/repo.git/': Failed to connect to example.com port 443",
+            128,
+        )
+        self.assertEqual(net_info["code"], "fetch_network")
+        self.assertIn("http.https://github.com.proxy", net_info["action"])
+        self.assertNotIn("topsecret", net_info["detail"])
+        self.assertNotIn("topsecret", net_info["message"])
 
 
 class WebUpgradeHardeningTests(Case):

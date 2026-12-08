@@ -12,6 +12,7 @@ writes no record.
 from __future__ import annotations
 
 import concurrent.futures
+import re
 import subprocess
 import threading
 import time
@@ -31,6 +32,9 @@ LISTS = 4  # Chats one round lists at most, the longest waiting first; past that
 SEARCH_SECONDS = 60  # The search, every that many seconds of ``listen``'s rounds.
 BACKOFF_FIRST = 10  # Seconds a read waits after its first failure, doubled for each one in a row...
 BACKOFF_LIMIT = 600  # ...up to this (an error, a rate limit); a chat that waits takes no list of a round.
+SECRET_CHAT_CODE = "231203"  # Feishu secret-chat error: message list/search is unsupported; cool down 2m -> 15m.
+SECRET_CHAT_BACKOFF = (120, 240, 480, 900)
+_SECRET_CHAT_RE = re.compile(r"(?<!\d)231203(?!\d)")
 LOOKBACK = 900  # Seconds each read reaches back: the message search shows a new message within about a minute.
 # After failures a read reaches back to its source's last good one instead, at most this far: a host-wide stall
 # (every call timing out at 30 s) can leave chats' lists reading nothing for longer than LOOKBACK.
@@ -48,6 +52,11 @@ def list_source(contact):
     return "list " + records.digest(contact["key"])[:8]
 
 
+def is_secret_chat_error(exc) -> bool:
+    """Whether ``exc`` carries Feishu secret-chat error code 231203."""
+    return _SECRET_CHAT_RE.search(str(exc or "")) is not None
+
+
 class ProxyIntake:
     """``listen``'s state, in memory only: ``inbox`` {contact key: new messages} found and not yet taken in by
     Proxy.run (under ``inbox_lock``), ``failures`` and ``read_ok`` of each read's source, ``listed_at`` of each
@@ -57,6 +66,7 @@ class ProxyIntake:
         self.proxy = proxy
         self.inbox, self.inbox_lock = {}, threading.Lock()
         self.failures = {}  # A read's source: (failures in a row, monotonic time of its next try); listen's threads.
+        self.secret_cooled = {}  # Contact key -> monotonic cooldown end for secret-chat 231203 errors.
         self.read_ok = {}  # A read's source: epoch seconds its last good read started (``reach``); listen's threads.
         self.listed_at = {}  # Contact key: monotonic time of its chat's last list.
         self.active = {}  # Contact key: epoch seconds of its last message taken in or batch under way.
@@ -109,9 +119,10 @@ class ProxyIntake:
         if new:
             self.proxy.wake.set()
 
-    def guarded(self, source, read, default):
+    def guarded(self, source, read, default, contact_key=None):
         """``read()``, or ``default`` while ``source`` backs off: each failure in a row doubles its wait (up to
-        BACKOFF_LIMIT), logged on the first and once it reads again, not every round."""
+        BACKOFF_LIMIT; 2m -> 15m for Feishu secret-chat 231203 with hot-slot eviction), logged on the first and once
+        it reads again, not every round."""
         count, until = self.failures.get(source, (0, 0.0))
         if time.monotonic() < until:
             return default
@@ -123,13 +134,26 @@ class ProxyIntake:
                 # The Bridge's stop ended it (lark-cli rc=-15, or after it printed): no failure of the source. Every
                 # restart logged "proxy take-in failed … rc=-15" for the lists under way.
                 return default
-            wait = min(BACKOFF_LIMIT, BACKOFF_FIRST * 2 ** count)
-            self.failures[source] = (count + 1, time.monotonic() + wait)
+            secret_err = is_secret_chat_error(exc)
+            if secret_err:
+                wait = SECRET_CHAT_BACKOFF[min(count, len(SECRET_CHAT_BACKOFF) - 1)]
+            else:
+                wait = min(BACKOFF_LIMIT, BACKOFF_FIRST * 2 ** count)
+            next_try = time.monotonic() + wait
+            self.failures[source] = (count + 1, next_try)
+            if secret_err and contact_key:
+                self.active.pop(contact_key, None)
+                self.secret_cooled[contact_key] = next_try
             if not count:
-                self.proxy.runtime.log(f"proxy take-in failed source={source}: {type(exc).__name__}: {str(exc)[:200]}; "
+                extra = " (secret chat 231203 cooled & evicted from hot slot)" if secret_err else ""
+                err_text = str(exc)
+                shown = err_text[:199] + "…" if len(err_text) > 200 else err_text
+                self.proxy.runtime.log(f"proxy take-in failed source={source}{extra}: {type(exc).__name__}: {shown}; "
                                        f"tried again in {wait}s, longer while it fails")
             return default
         self.read_ok[source] = began
+        if contact_key:
+            self.secret_cooled.pop(contact_key, None)
         if self.failures.pop(source, None):
             self.proxy.runtime.log(f"proxy take-in reads again source={source} after {count} failure(s)")
         return value
@@ -152,7 +176,10 @@ class ProxyIntake:
         for contact in known:
             self.listed_at[contact["key"]] = now
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(known), thread_name_prefix="proxy-list") as pool:
-            reads = list(pool.map(lambda c: self.guarded(list_source(c), lambda: self.list_chat(settings, c), []), known))
+            reads = list(pool.map(
+                lambda c: self.guarded(list_source(c), lambda: self.list_chat(settings, c), [], contact_key=c["key"]),
+                known,
+            ))
         return [message for messages in reads for message in messages]
 
     def due(self, contact, now):
@@ -164,6 +191,8 @@ class ProxyIntake:
             and now >= self.failures.get(list_source(contact), (0, 0.0))[1]
 
     def mark_active(self, key, when):
+        if time.monotonic() < self.secret_cooled.get(key, 0.0):
+            return
         self.active[key] = max(self.active.get(key, 0.0), when)
 
     def list_chat(self, settings, contact):
@@ -179,7 +208,9 @@ class ProxyIntake:
         profile = settings["user_profile"]
         start = iso(max(self.reach("search"), min(float(c.get("since") or 0) for c in contacts)))
         found = []
-        groups = [c["target"] for c in contacts if c["kind"] == "group"]
+        now_mono = time.monotonic()
+        groups = [c["target"] for c in contacts
+                  if c["kind"] == "group" and now_mono >= self.secret_cooled.get(c["key"], 0.0)]
         common = ("--start", start, "--page-size", "50", "--page-all", "--page-limit", str(SEARCH_PAGES), "--no-reactions")
         if groups:
             found += self.messages(profile, "--is-at-me", "--chat-id", ",".join(groups), *common)

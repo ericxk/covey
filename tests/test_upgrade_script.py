@@ -551,6 +551,118 @@ class StatusAndWebTests(UpgradeCase):
                          ("cli", "done", 0, self.newer[:8]))
         self.assertTrue(any("[网页] 更新好了" in line for line in done["tail"]))
 
+    def _real_git(self):
+        for folder in os.environ.get("PATH", "").split(os.pathsep):
+            cand = Path(folder) / "git"
+            if cand.is_file() and os.access(cand, os.X_OK):
+                try:
+                    head = cand.read_bytes()[:256]
+                except OSError:
+                    continue
+                if b"Covey" not in head:
+                    return str(cand)
+        self.fail("no real git binary found on PATH")
+
+    def test_concurrent_status_checks_serialize_and_reuse_single_fetch(self):
+        import concurrent.futures
+
+        real_git = self._real_git()
+        with exec_tempdir() as bin_dir:
+            bin_path = Path(bin_dir)
+            log_file = self.tmp / "fetch-calls.jsonl"
+            active_dir = self.tmp / "fetch-active"
+            active_dir.mkdir()
+            wrapper = bin_path / "git"
+            clean_path = os.pathsep.join(
+                p for p in self.base["PATH"].split(os.pathsep)
+                if p and Path(p) != bin_path and not (Path(p) / "covey").is_file()
+            )
+            wrapper.write_text(
+                "#!/bin/sh\n"
+                f"export PATH='{clean_path}'\n"
+                "case \" $* \" in\n"
+                "  *' fetch '*)\n"
+                f"    marker='{active_dir}/'\"$$\"\n"
+                "    : > \"$marker\"\n"
+                f"    conc=$(ls -1 '{active_dir}' | wc -l | tr -d ' ')\n"
+                "    sleep 0.3\n"
+                f"    printf '{{\"conc\": %s, \"pid\": %s}}\\n' \"$conc\" \"$$\" >> '{log_file}'\n"
+                "    rm -f \"$marker\"\n"
+                "    ;;\n"
+                "esac\n"
+                f"exec '{real_git}' \"$@\"\n",
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o755)
+            path_env = f"{bin_path}:{clean_path}"
+
+            with concurrent.futures.ThreadPoolExecutor(max_workers=3) as pool:
+                futs = [pool.submit(self.upgrade, "--status", "--json", PATH=path_env) for _ in range(3)]
+                results = [f.result() for f in futs]
+
+            for code, out in results:
+                self.assertEqual(code, 0, out)
+                parsed = json.loads(out.strip().splitlines()[-1])
+                self.assertEqual(parsed["latest"], self.newer[:8])
+            rows = [json.loads(line) for line in log_file.read_text().splitlines() if line.strip()]
+            self.assertEqual(len(rows), 1, f"expected concurrent fetches deduplicated to 1, got {rows}")
+            self.assertEqual(max(row["conc"] for row in rows), 1)
+
+    def test_non_interactive_fetch_env_and_clear_auth_proxy_blockers(self):
+        real_git = self._real_git()
+        with exec_tempdir() as bin_dir:
+            bin_path = Path(bin_dir)
+            env_log = self.tmp / "git-fetch-env.json"
+            clean_path = os.pathsep.join(
+                p for p in self.base["PATH"].split(os.pathsep)
+                if p and Path(p) != bin_path and not (Path(p) / "covey").is_file()
+            )
+            wrapper = bin_path / "git"
+            wrapper.write_text(
+                f"#!/usr/bin/env python3\n"
+                f"import json, os, subprocess, sys\n"
+                f"args = sys.argv[1:]\n"
+                f"if 'fetch' in args:\n"
+                f"    open({str(env_log)!r}, 'w').write(json.dumps({{\n"
+                f"        'GIT_TERMINAL_PROMPT': os.environ.get('GIT_TERMINAL_PROMPT', ''),\n"
+                f"        'GCM_INTERACTIVE': os.environ.get('GCM_INTERACTIVE', ''),\n"
+                f"        'GIT_SSH_COMMAND': os.environ.get('GIT_SSH_COMMAND', ''),\n"
+                f"        'GIT_PAGER': os.environ.get('GIT_PAGER', ''),\n"
+                f"    }}))\n"
+                f"    err = os.environ.get('FAKE_FETCH_ERR', '')\n"
+                f"    if err:\n"
+                f"        sys.stderr.write(err + '\\n')\n"
+                f"        sys.exit(int(os.environ.get('FAKE_FETCH_RC', '128')))\n"
+                f"env = {{**os.environ, 'PATH': {clean_path!r}}}\n"
+                f"proc = subprocess.run([{real_git!r}, *args], env=env)\n"
+                f"sys.exit(proc.returncode)\n",
+                encoding="utf-8",
+            )
+            wrapper.chmod(0o755)
+            path_env = f"{bin_path}:{clean_path}"
+
+            cases = (
+                ("git@github.com: Permission denied (publickey).", "128", "fetch_auth", "SSH"),
+                ("fatal: could not read Username for 'https://github.com': terminal prompts disabled", "128", "fetch_auth", "SSH"),
+                ("fatal: unable to access 'https://u:secret99@example.com/a/b.git/': Failed to connect to example.com port 443", "128",
+                 "fetch_network", "http.https://github.com.proxy"),
+            )
+            for err_text, rc, want_code, want_hint in cases:
+                with self.subTest(want_code=want_code, err=err_text[:30]):
+                    code, out = self.upgrade("--status", "--json", PATH=path_env,
+                                             FAKE_FETCH_ERR=err_text, FAKE_FETCH_RC=rc)
+                    self.assertEqual(code, 0, out)
+                    captured = json.loads(env_log.read_text())
+                    self.assertEqual(captured["GIT_TERMINAL_PROMPT"], "0")
+                    self.assertEqual(captured["GCM_INTERACTIVE"], "never")
+                    self.assertEqual(captured["GIT_PAGER"], "cat")
+                    self.assertIn("BatchMode=yes", captured["GIT_SSH_COMMAND"])
+                    parsed = json.loads(out.strip().splitlines()[-1])
+                    self.assertTrue(parsed["blocked"])
+                    self.assertEqual(parsed["blockers"][0]["code"], want_code)
+                    self.assertIn(want_hint, parsed["blockers"][0]["action"])
+                    self.assertNotIn("secret99", json.dumps(parsed, ensure_ascii=False))
+
 
 if __name__ == "__main__":
     unittest.main()

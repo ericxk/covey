@@ -678,6 +678,7 @@ for d in $PATH; do
 done
 IFS=$oifs
 [ -n "$git" ] || { echo "git: command not found" >&2; exit 127; }
+export GIT_PAGER=cat
 [ -n "$COVEY_HOME" ] || exec "$git" "$@"
 case "${COVEY_REPO_GUARD:-$LARK_BRIDGE_REPO_GUARD}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) exec "$git" "$@" ;; esac
 case "${COVEY_REPO_GUARD_SKIP:-$LARK_BRIDGE_REPO_GUARD_SKIP}" in ""|0|[Oo][Ff][Ff]|[Ff][Aa][Ll][Ss][Ee]|[Nn][Oo]) ;; *) exec "$git" "$@" ;; esac
@@ -908,7 +909,7 @@ def env(ctx) -> dict:
     first = str(bin_dir())
     rest = [part for part in os.environ.get("PATH", "").split(os.pathsep) if part and part != first]
     return {"COVEY_HOME": str(of(ctx)), "COVEY_TOPIC": str(getattr(ctx, "topic_id", "") or ""),
-            "COVEY_STATE": str(ctx.state_dir), "PATH": os.pathsep.join([first, *rest])}
+            "COVEY_STATE": str(ctx.state_dir), "PATH": os.pathsep.join([first, *rest]), "GIT_PAGER": "cat"}
 
 
 def migrate_v1(state_dir, workdir) -> str:

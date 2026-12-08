@@ -114,7 +114,7 @@ class Repo:
     def run(self, *args) -> str | None:
         try:
             proc = subprocess.run([self.git, *self.options, "-c", "core.quotePath=false", *args], capture_output=True,
-                                  timeout=GIT_SECONDS, check=False)
+                                  timeout=GIT_SECONDS, check=False, env={**os.environ, "GIT_PAGER": "cat"})
         except (OSError, subprocess.SubprocessError):
             return None
         return proc.stdout.decode("utf-8", errors="replace") if proc.returncode == 0 else None

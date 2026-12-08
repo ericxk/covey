@@ -147,9 +147,10 @@ class CoreProjectSlashTests(unittest.TestCase):
             [r["id"] for r in core.usable_projects(recs, now=now)],
             ["be0179bd853b", "ea55a7eddec8", "2837148da5c3", "791b8d521111", "e0d47d6a2222"],
         )
+        # Paused/folded projects are omitted from the dynamic '/' panel while kept in /p usable_projects.
         self.assertEqual(
             [r["id"] for r in core.top_projects(recs, limit=4, now=now)],
-            ["be0179bd853b", "ea55a7eddec8", "2837148da5c3", "791b8d521111"],
+            ["ea55a7eddec8", "2837148da5c3", "791b8d521111", "e0d47d6a2222"],
         )
 
         # Unique substring hit.
@@ -389,6 +390,42 @@ class DynamicSlashApiTests(unittest.TestCase):
         res = slash_commands.delete_command("covey", "cid_gone", runner=not_found)
         self.assertEqual(res["action"], "deleted")
 
+    def test_permanent_rejection_flagged_while_transient_errors_stay_retryable(self):
+        specs = [
+            self._spec("a1", "pa111", "正常专项"),
+            self._spec("b2", "pb222", "含敏感词专项"),
+            self._spec("c3", "pc333", "校验失败专项"),
+            self._spec("d4", "pd444", "限流专项"),
+            self._spec("e5", "pe555", "服务端报错专项"),
+            self._spec("f6", "pf666", "鉴权过期专项"),
+        ]
+        responses = {
+            "pa111": (0, {"ok": True, "data": {"command_id": "cid_a"}}),
+            "pb222": (1, {"ok": False, "error": {"type": "api", "code": 40000030, "message": "sensitive word"}}),
+            "pc333": (1, {"ok": False, "error": {"type": "validation", "status_code": 400, "code": 400, "message": "bad field"}}),
+            "pd444": (1, {"ok": False, "error": {"type": "rate_limit", "status_code": 429, "code": 99991400, "message": "too many requests"}}),
+            "pe555": (1, {"ok": False, "error": {"type": "api", "status_code": 503, "code": 503, "message": "service unavailable"}}),
+            "pf666": (1, {"ok": False, "error": {"type": "auth", "status_code": 401, "code": 99991663, "message": "token expired"}}),
+        }
+
+        def runner(argv, **kw):
+            if "+slash-command-list" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": []}}), "")
+            if "+slash-command-create" in argv:
+                cmd = argv[argv.index("--command") + 1]
+                rc, body = responses[cmd]
+                return subprocess.CompletedProcess(argv, rc, json.dumps(body), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        with mock.patch.object(slash_commands.time, "sleep"):
+            res = slash_commands.sync_dynamic("covey", specs, managed_commands=set(), runner=runner)
+        perm = res.get("permanent_failed") or {}
+        self.assertEqual(set(perm.keys()), {"pb222", "pc333"})
+        self.assertEqual(perm["pb222"]["code"], 40000030)
+        self.assertNotIn("pd444", perm)
+        self.assertNotIn("pe555", perm)
+        self.assertNotIn("pf666", perm)
+
 
 class ProjectSlashEndToEndTests(UnifiedCase):
     def setUp(self):
@@ -573,8 +610,9 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         r1 = self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
         self.assertTrue(r1["ok"])
         self.assertEqual(len(synced_calls), 1)
-        # Compact 5-char short codes in real activity order; legacy names included in candidate managed set for cleanup.
-        self.assertEqual(synced_calls[0][0], ["p2837", "pea55", "pbe01"])
+        # Compact 5-char short codes in real activity order (paused/folded p3 excluded from dynamic sync);
+        # legacy names stay in candidate managed set for cleanup.
+        self.assertEqual(synced_calls[0][0], ["p2837", "pea55"])
         self.assertIn("p_cua_covey_2837", synced_calls[0][1])
         self.assertIn("p_be0179", synced_calls[0][1])
         self.assertIn("p", synced_calls[0][2])
@@ -596,7 +634,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         r_order_due = self.app.project_slash.sync_dynamic(self.ctx, now=1185.0)
         self.assertTrue(r_order_due["ok"])
         self.assertEqual(len(synced_calls), 2)
-        self.assertEqual(synced_calls[1][0], ["pea55", "p2837", "pbe01"])
+        self.assertEqual(synced_calls[1][0], ["pea55", "p2837"])
 
         # Content change (rename) within 30s is throttled; after 30s syncs without waiting 180s.
         projects.set_name(self.ctx.state_dir, self.p1["id"], "产品打磨NewName")
@@ -719,7 +757,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
 
         self.app.project_slash._sync_fn = fake_sync
         self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
-        self.assertEqual(len(self.app.project_slash.managed_map(self.ctx.state_dir)), 3)
+        self.assertEqual(len(self.app.project_slash.managed_map(self.ctx.state_dir)), 2)
 
         with mock.patch.dict(os.environ, {projects.ENV: "0"}):
             # Must still start cleanup thread while stale managed commands remain.
@@ -727,7 +765,7 @@ class ProjectSlashEndToEndTests(UnifiedCase):
             res = self.app.project_slash.sync_dynamic(self.ctx, force=True, now=1100.0)
             self.assertTrue(res["ok"])
             self.assertEqual(synced_calls[-1][0], [])
-            self.assertEqual(len(res["deleted"]), 3)
+            self.assertEqual(len(res["deleted"]), 2)
             self.assertEqual(online, set())
             self.assertEqual(self.app.project_slash.managed_map(self.ctx.state_dir), {})
             # Once cleaned up, no idle thread starts on future boots.
@@ -878,20 +916,29 @@ class ProjectSlashEndToEndTests(UnifiedCase):
     def test_real_member_topic_job_activity_outranks_stale_project_updated_at(self):
         from covey.core.jobs import upsert_job_record
 
-        # Backdate p1/p2/p3 records, then create a fresh job on p3's member topic at current time.
+        # Backdate p1/p2/p3 records, then create a fresh job on p2 (active) and p3 (folded) member topics.
         now = time.time()
-        member_tid = "m" * 32
-        for rec, age, extra in ((self.p1, 300, {}), (self.p2, 600, {}), (self.p3, 3600, {"threads": [member_tid]})):
+        member_tid_p2 = "a" * 32
+        member_tid_p3 = "m" * 32
+        for rec, age, extra in (
+            (self.p1, 300, {}),
+            (self.p2, 600, {"threads": [member_tid_p2]}),
+            (self.p3, 3600, {"threads": [member_tid_p3]}),
+        ):
             write_json(projects.record_path(self.ctx.state_dir, rec["id"]), {
                 **projects.read_record(self.ctx.state_dir, rec["id"]),
                 **extra, "updated_at": now - age, "created_at": now - age - 10,
             })
-        upsert_job_record(self.ctx.state_dir, "k_member_fresh", job_id=777, topic_id=member_tid,
-                          chat_id=CHAT, status="running")
+        upsert_job_record(self.ctx.state_dir, "k_member_p2", job_id=776, topic_id=member_tid_p2,
+                          chat_id=CHAT, status="running", updated_at=now - 5)
+        upsert_job_record(self.ctx.state_dir, "k_member_fresh", job_id=777, topic_id=member_tid_p3,
+                          chat_id=CHAT, status="running", updated_at=now)
 
+        # Dynamic '/' panel excludes folded p3 and orders active projects by member-topic activity (p2 ahead of p1).
         specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=3)
-        self.assertEqual([s.command for s in specs], ["pbe01", "p2837", "pea55"])
+        self.assertEqual([s.command for s in specs], ["pea55", "p2837"])
 
+        # /p picker still includes folded p3 and ranks it first by freshest member activity.
         self.send("/p", mid="m_fresh_order")
         _, _, picker = self.sent_cards[0]
         btns = [b for b in _buttons(picker) if (b.get("behaviors") or [{}])[0].get("value", {}).get("project_id")]
@@ -923,11 +970,13 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual([b["behaviors"][0]["value"]["project_id"] for b in btns],
                          [self.p1["id"], self.p2["id"], self.p3["id"], recent_done["id"]])
 
-        # 2. desired_specs (/) Top-N keeps active/paused first, recent_done after with clean “· 已收尾” (no “· 负责人”).
+        # 2. desired_specs (/) Top-N keeps active first, recent_done after with clean “· 已收尾” (no “· 负责人”),
+        # and excludes paused/folded p3 from dynamic '/' sync.
         specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=10)
-        self.assertEqual([s.command for s in specs], ["p2837", "pea55", "pbe01", "pe0d4"])
+        self.assertEqual([s.command for s in specs], ["p2837", "pea55", "pe0d4"])
         self.assertEqual(specs[0].description, "产品打磨与CUA全面优化Covey")
-        self.assertEqual(specs[3].description, "Seed接入网关与扩缩 · 已收尾")
+        self.assertEqual(specs[2].description, "Seed接入网关与扩缩 · 已收尾")
+        self.assertNotIn("pbe01", [s.command for s in specs])
         self.assertNotIn(core.command_name(old_done), [s.command for s in specs])
         self.assertNotIn(core.command_name(cancelled), [s.command for s in specs])
 
@@ -1017,6 +1066,125 @@ class ProjectSlashEndToEndTests(UnifiedCase):
         self.assertEqual(row_c["fate"], "refused")
         self.assertIn("已结束", row_c["reason"])
         self.assertFalse(inbound_ledger.lost_before(self.ctx.state_dir, "om_cancelled", now=late))
+
+    def test_paused_and_folded_projects_skipped_from_dynamic_sync_but_kept_in_picker(self):
+        # p3 is PAUSED + IDLE (folded); add a guard-paused project too.
+        guard_paused = self._make_project("cafebabe1111", "护栏停住专项", state=projects.PAUSED, reason="stalled",
+                                          updated=time.time() + 10)
+        specs, _ = self.app.project_slash.desired_specs(self.ctx.state_dir, limit=10)
+        cmds = [s.command for s in specs]
+        self.assertEqual(cmds, ["p2837", "pea55"])
+        self.assertNotIn("pbe01", cmds)
+        self.assertNotIn(core.command_name(guard_paused), cmds)
+        # /p picker still lists both paused and folded projects so the owner can wake them up.
+        self.send("/p", mid="om_picker_has_paused")
+        dumped = json.dumps(self.sent_cards[0][2], ensure_ascii=False)
+        self.assertIn("护栏停住专项", dumped)
+        self.assertIn("推理服务快速部署与扩缩容", dumped)
+
+    def test_sensitive_word_40000030_circuits_single_project_saves_rest_and_recovers_on_rename(self):
+        bad = self._make_project("bad400301111", "含敏感词旧标题", state=projects.ACTIVE, updated=time.time() - 900)
+        bad_cmd = core.command_name(bad)
+        online = {}
+        clock = [100]
+        calls = {"list": 0, "create": 0, "delete": 0}
+        logs = []
+        self.app.runtime.log = logs.append
+
+        def fake_runner(argv, **kw):
+            if "+slash-command-list" in argv:
+                calls["list"] += 1
+                ordered = sorted(online.values(), key=lambda x: -int(x["create_time"]))
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": ordered}}), "")
+            if "+slash-command-create" in argv:
+                calls["create"] += 1
+                cmd = argv[argv.index("--command") + 1]
+                desc = argv[argv.index("--description") + 1]
+                if "敏感词" in desc:
+                    return subprocess.CompletedProcess(
+                        argv, 1,
+                        json.dumps({"ok": False, "error": {"type": "api", "code": 40000030, "message": "sensitive word"}}),
+                        "",
+                    )
+                clock[0] += 1
+                cid = f"cid_{cmd}_{clock[0]}"
+                online[cmd] = {
+                    "command_id": cid, "command": cmd, "create_time": str(clock[0]),
+                    "description": {"default_value": desc, "i18n": {"zh_cn": desc, "en_us": desc}},
+                    "icon": {"icon_key": core.ICON_KEY},
+                }
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": cid}}), "")
+            if "+slash-command-delete" in argv:
+                calls["delete"] += 1
+                cid = argv[argv.index("--command-id") + 1]
+                for key, val in list(online.items()):
+                    if val["command_id"] == cid:
+                        online.pop(key, None)
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"action": "deleted"}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        self.app.project_slash._sync_fn = lambda profile, specs, managed, *, fixed_names=(), bottom_anchor="": (
+            slash_commands.sync_dynamic(profile, specs, managed, fixed_names=fixed_names,
+                                        bottom_anchor=bottom_anchor, runner=fake_runner)
+        )
+        with mock.patch.object(slash_commands.time, "sleep"):
+            r1 = self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
+            self.assertTrue(r1["ok"])
+            self.assertEqual(set(online.keys()), {"p2837", "pea55"})
+            saved = read_object(self.app.project_slash.managed_path(self.ctx.state_dir))
+            self.assertTrue(saved.get("ok"))
+            self.assertIn(bad["id"], saved.get("blocked") or {})
+            self.assertEqual(sum("40000030" in line for line in logs), 1)
+            snap_calls = dict(calls)
+
+            # Subsequent ticks (40s, 100s later) must skip unchanged with zero API calls and zero delete/recreate churn.
+            r2 = self.app.project_slash.sync_dynamic(self.ctx, now=1040.0)
+            r3 = self.app.project_slash.sync_dynamic(self.ctx, now=1100.0)
+            self.assertEqual(r2.get("skipped"), "unchanged")
+            self.assertEqual(r3.get("skipped"), "unchanged")
+            self.assertEqual(calls, snap_calls)
+            self.assertEqual(calls["delete"], 0)
+            self.assertEqual(sum("40000030" in line for line in logs), 1)
+
+            # Renaming the blocked project clears the circuit breaker and syncs it automatically.
+            projects.set_name(self.ctx.state_dir, bad["id"], "合规新标题")
+            r4 = self.app.project_slash.sync_dynamic(self.ctx, now=1140.0)
+            self.assertTrue(r4["ok"])
+            self.assertIn(bad_cmd, online)
+            saved_after = read_object(self.app.project_slash.managed_path(self.ctx.state_dir))
+            self.assertNotIn(bad["id"], saved_after.get("blocked") or {})
+
+    def test_transient_500_does_not_block_and_recovers_on_retry(self):
+        fail_once = [True]
+
+        def fake_runner(argv, **kw):
+            if "+slash-command-list" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"items": []}}), "")
+            if "+slash-command-create" in argv:
+                cmd = argv[argv.index("--command") + 1]
+                if cmd == "pea55" and fail_once[0]:
+                    return subprocess.CompletedProcess(
+                        argv, 1,
+                        json.dumps({"ok": False, "error": {"type": "api", "status_code": 500, "code": 500, "message": "boom"}}),
+                        "",
+                    )
+                return subprocess.CompletedProcess(argv, 0, json.dumps({"ok": True, "data": {"command_id": "cid_" + cmd}}), "")
+            raise AssertionError(f"unexpected argv: {argv}")
+
+        self.app.project_slash._sync_fn = lambda profile, specs, managed, *, fixed_names=(), bottom_anchor="": (
+            slash_commands.sync_dynamic(profile, specs, managed, fixed_names=fixed_names,
+                                        bottom_anchor=bottom_anchor, runner=fake_runner)
+        )
+        with mock.patch.object(slash_commands.time, "sleep"):
+            r1 = self.app.project_slash.sync_dynamic(self.ctx, now=1000.0)
+            self.assertFalse(r1["ok"])
+            saved1 = read_object(self.app.project_slash.managed_path(self.ctx.state_dir))
+            self.assertFalse(saved1.get("ok"))
+            self.assertEqual(saved1.get("blocked") or {}, {})
+            fail_once[0] = False
+            r2 = self.app.project_slash.sync_dynamic(self.ctx, now=1040.0)
+            self.assertTrue(r2["ok"])
+            self.assertIn("pea55", r2["synced"])
 
 
 if __name__ == "__main__":

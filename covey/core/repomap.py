@@ -457,7 +457,7 @@ def rules_head(directory, rules=("AGENTS.md",), limit=RULES_BYTES) -> tuple[str,
 def _git(args, cwd, timeout=GIT_SECONDS) -> tuple[int, str, str]:
     """(exit status, stdout, stderr) of one git command, never asking for a password; at ``timeout`` its whole process
     group is stopped (a fetch's ssh holds the pipes after git itself is gone), and it answers 124."""
-    env = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", **os.environ, "GIT_TERMINAL_PROMPT": "0"}  # A deployer's own ssh command wins.
+    env = {"GIT_SSH_COMMAND": "ssh -o BatchMode=yes", **os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_PAGER": "cat"}  # A deployer's own ssh command wins.
     try:
         proc = subprocess.Popen(["git", *args], cwd=str(cwd), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.PIPE, text=True, env=env, start_new_session=True)

@@ -58,7 +58,7 @@ from covey.core.attachments import message_words
 from covey.core.checkpoint import checkpoint_steps
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import job_key, job_path, read_job_record, upsert_job_record
-from covey.core.locks import LOCK
+from covey.core.locks import LOCK, shared_file_lock
 from covey.core.butler import is_butler_topic, butler_topic_id, mcp_config
 from covey.core.state import read_object, write_json
 from covey.core.session_state import capture_session_state, compare_and_set_session
@@ -133,6 +133,7 @@ class Butler:
         self.tracks = Tracks(self)  # 多路并行 (app/butler/butler_tracks.py); idle when COVEY_BUTLER_TRACKS is 0 or the butler is off.
         self._bare_lock = threading.Lock()
         self._pending_bare: dict[str, dict] = {}
+        self._bare_submit: dict[str, threading.Event] = {}
 
     def begin_pending_bare(self, chat: str, event: dict, message: str, topic_id: str) -> dict:
         """Register a bare message entering butler hold before media enrichment finishes so a concurrent /p note
@@ -147,8 +148,18 @@ class Butler:
             "claimed": False,
         }
         with self._bare_lock:
-            self._pending_bare[chat] = entry
+            existing = self._pending_bare.get(chat)
+            if existing is None or not self._is_entry_held(existing, entry["at"]):
+                self._pending_bare[chat] = entry
         return entry
+
+    def _release_bare_submit(self, chat: str, event: threading.Event | None) -> None:
+        if event is None:
+            return
+        with self._bare_lock:
+            if self._bare_submit.get(chat) is event:
+                self._bare_submit.pop(chat, None)
+        event.set()
 
     def finish_pending_bare(self, ctx, chat: str, entry: dict) -> None:
         """Bind the held job to ``entry`` after ``app.handle_event`` returns; if already claimed while enriching,
@@ -378,11 +389,17 @@ class Butler:
                 if self.tracks.enabled() else None)
         hold = self.hold_for(chat, bare)
         pending = self.begin_pending_bare(chat, event, message, target.topic_id) if hold else None
-        app.handle_event(event, target, supplement=functools.partial(
-            self.supplement, app, chat, bare=bare, quoted=tracks_module.quoted_id(event), late=late),
-                         hold=hold, routed=True)
-        if pending is not None:
-            self.finish_pending_bare(ctx, chat, pending)
+        submit_holder: list[threading.Event] = []
+        try:
+            app.handle_event(event, target, supplement=functools.partial(
+                self.supplement, app, chat, bare=bare, quoted=tracks_module.quoted_id(event), late=late,
+                submit_holder=submit_holder if bare else None),
+                             hold=hold, routed=True)
+        finally:
+            if submit_holder:
+                self._release_bare_submit(chat, submit_holder[0])
+            if pending is not None:
+                self.finish_pending_bare(ctx, chat, pending)
         return True
 
     def hold_for(self, chat, bare) -> int:
@@ -405,7 +422,8 @@ class Butler:
         sets the butler's workspace any more, docs/configuration.md 主目录与常用路径). The Harness it is bound to now."""
         settings = butler_settings.load(ctx.state_dir)
         topic_id = butler_topic_id(chat)
-        saved = read_object(topic_file(ctx.state_dir, topic_id))
+        path = topic_file(ctx.state_dir, topic_id)
+        saved = read_object(path)
         if str(saved.get("workdir") or ""):
             name, workdir = str(saved.get("workspace_name") or ""), str(saved["workdir"])
         else:
@@ -413,12 +431,14 @@ class Butler:
         model, effort = butler_harness.model_of(settings, app.spec.name, app=app, state_dir=ctx.state_dir)
 
         def build(saved):
-            data = {**(saved or {
+            if saved and str(saved.get("workdir") or ""):
+                return {**saved, "model": model, "effort": effort}
+            return {
                 "topic_id": topic_id, "chat_id": chat, "root_id": "", "thread_id": "", "main_thread": True,
                 "harness_id": app.spec.name, "binding_revision": 1, "workspace_locked": True, "harness_locked": True,
-                "model_settings_snapshot": True, "workspace_name": name, "workdir": workdir}),
-                    "model": model, "effort": effort}
-            return data
+                "model_settings_snapshot": True, "workspace_name": name, "workdir": workdir,
+                "model": model, "effort": effort,
+            }
         return self.write_topic(ctx, app, topic_id, name, workdir, build)
 
     def keep_track_topic(self, ctx, app, chat, slot) -> str:
@@ -459,7 +479,7 @@ class Butler:
         moved = data.get("workdir") != workdir or data.get("harness_id") != app.spec.name
         if data == saved and not (moved and not self.runtime.jobs.in_topic(topic_id)):
             return str(data.get("harness_id") or app.spec.name)
-        with LOCK:
+        with shared_file_lock(path), LOCK:
             saved = read_object(path)
             data = build(saved or None)
             moved = data.get("workdir") != workdir or data.get("harness_id") != app.spec.name
@@ -476,7 +496,7 @@ class Butler:
             return str(data.get("harness_id") or app.spec.name)
 
     def supplement(self, app, chat, ctx, prompt, message, *, bare=False, content="", sender="", target=None, fresh=None,
-                   quoted="", late=None):
+                   quoted="", late=None, submit_holder=None):
         """True when this turn took ``prompt`` (or may have: rule 6, it is not sent again); False to queue it behind.
         One the turn then certainly never takes (refused, or ended unread) becomes a turn of its own as it would have
         been queued now (``content``, ``sender``; app/steer/steering.py requeue_lost): its ``requeue`` in the record.
@@ -485,17 +505,42 @@ class Butler:
         message_words: not the attachments block, the quoted message or a local path), none of a ``bare`` one.
         Only a turn on the owner's own words takes a message that does not quote it (``quoted``: the message it quotes;
         core/turn_source.py Behavior.joinable): the newest such turn that has not ended; a turn the Bridge started for him
-        (a handover) takes it only when it quotes that turn's message or card (T957). 多路并行 (app/butler/butler_tracks.py): ``target`` is the task
+        (a handover) takes it only when it quotes that turn's message or card. 多路并行 (app/butler/butler_tracks.py): ``target`` is the task
         the router chose (not the topic's newest); the task that has ended, or refuses it, makes ``fresh()`` (the context
         of a track of its own, which the submission queues the message in) the answer instead of False. ``late`` (the
         router saw no live task, the usual path): a turn that is live now came after it, and ``late()``, a track of its
-        own, is the answer. All None: as ever."""
+        own, is the answer, except when concurrent bare messages (such as back-to-back voice notes delayed by media
+        rate limits) meet a held joinable bare job on slot 0, in which case they merge into it instead of splitting.
+        All None: as ever."""
         steering = app.steering
+        # Serialize back-to-back bare messages (e.g. burst voice notes) through slot-0 creation so two concurrent
+        # enrichments never split into a second main_thread track or double-queue on slot 0.
+        if target is None and bare and submit_holder is not None:
+            while True:
+                with self._bare_lock:
+                    live_now = [job for job in self.runtime.jobs.topic_jobs(ctx.topic_id, chat)
+                                if steering.steer_stage(job) != "ended"]
+                    if live_now:
+                        break
+                    inflight = self._bare_submit.get(chat)
+                    if inflight is None:
+                        ev = threading.Event()
+                        self._bare_submit[chat] = ev
+                        submit_holder.append(ev)
+                        return False
+                inflight.wait(timeout=5.0)
         jobs = sorted(self.runtime.jobs.topic_jobs(ctx.topic_id, chat), key=lambda job: int(job.job_id))
         if target is None and late is not None and any(steering.steer_stage(job) != "ended" for job in jobs):
-            self.runtime.log(f"main thread message became a track of its own message={message[-10:]}: "
-                             "a turn came after the route")
-            return late()
+            held_bare = next(
+                (job for job in reversed(jobs)
+                 if steering.steer_stage(job) != "ended" and joins(job, quoted)
+                 and (getattr(job, "start_held_until", 0) or 0) > 0),
+                None,
+            )
+            if not (bare and held_bare is not None):
+                self.runtime.log(f"main thread message became a track of its own message={message[-10:]}: "
+                                 "a turn came after the route")
+                return late()
         if target is not None and not joins(target, quoted):
             self.runtime.log(f"main thread supplement not into job=#{target.job_id}: a turn the Bridge started")
             return fresh() if fresh is not None else False

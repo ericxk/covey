@@ -347,6 +347,39 @@ class GitGuardTest(unittest.TestCase):
         self.assertEqual(git("commit", "-q", "-m", "x", COVEY_REPO_GUARD="").returncode, 0)
         self.assertEqual(run_git(self.repo, "rev-list", "--count", "HEAD").strip(), "2")
 
+    def test_git_shim_always_injects_git_pager_cat_across_all_paths(self):
+        from support import exec_tempdir
+
+        with exec_tempdir() as root_dir:
+            root = Path(root_dir)
+            shim_dir, real_dir = root / "shim", root / "real"
+            shim_dir.mkdir()
+            real_dir.mkdir()
+            shim = shim_dir / "git"
+            shim.write_text(home.git_shim_text(REPO / "bin"), encoding="utf-8")
+            shim.chmod(0o755)
+            fake_real = real_dir / "git"
+            fake_real.write_text("#!/bin/sh\nprintf 'GIT_PAGER=%s\\n' \"$GIT_PAGER\"\n", encoding="utf-8")
+            fake_real.chmod(0o755)
+            path = f"{shim_dir}:{real_dir}:{os.environ.get('PATH', '')}"
+
+            covey_home = self.env["COVEY_HOME"]
+            cases = (
+                ("non_commit", ("status",), {"COVEY_HOME": covey_home, "COVEY_REPO_GUARD": "1", "GIT_PAGER": "less"}),
+                ("no_covey_home", ("status",), {"COVEY_HOME": "", "COVEY_REPO_GUARD": "1", "GIT_PAGER": "less"}),
+                ("guard_off", ("commit", "-m", "x"), {"COVEY_HOME": covey_home, "COVEY_REPO_GUARD": "0", "GIT_PAGER": "less"}),
+                ("guard_skip", ("commit", "-m", "x"), {"COVEY_HOME": covey_home, "COVEY_REPO_GUARD": "1",
+                                                      "COVEY_REPO_GUARD_SKIP": "1", "GIT_PAGER": "less"}),
+                ("commit_pass", ("commit", "--dry-run", "-m", "ok"),
+                 {"COVEY_HOME": covey_home, "COVEY_REPO_GUARD": "1", "GIT_PAGER": ""}),
+            )
+            for label, args, extra in cases:
+                with self.subTest(case=label):
+                    res = subprocess.run(["/bin/sh", str(shim), *args], cwd=self.repo, capture_output=True, text=True,
+                                         env={**os.environ, "PATH": path, **extra})
+                    self.assertEqual(res.returncode, 0, res.stderr)
+                    self.assertEqual(res.stdout.strip(), "GIT_PAGER=cat")
+
 
 class OffTest(unittest.TestCase):
     """The switch off: the delivery reads nothing, the answer card and the prompt are as before."""

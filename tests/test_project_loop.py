@@ -1162,6 +1162,60 @@ class PauseAskTest(Loop):
         projects.update(self.state, PID, lambda record: record.pop("pause_ask"))
         self.assertEqual(project_loop.answer_pause(self.state, PID, "stop"), "none")
 
+    def test_same_stall_sends_only_one_pause_card_until_owner_resumes_or_reopens(self):
+        self.autowake()
+        self.ask_on()
+        self.update(created_at=NOW)
+        self.thread(THREAD, "迁移", 41, status="queued")
+        stall_span = projects.stall_seconds()
+
+        # First stall reminder at +31m, lead reads it without moving work, then first stall pause card at +62m.
+        self.loop.tick(NOW + stall_span + 60)
+        self.assertIsInstance(self.reload().get("stall"), dict)
+        project_lead.take_receipts(self.state, PID, "k-stall-w1")
+        write_job(self.state, "k-stall-w1", topic_id=LEAD, chat_id=CHAT, job_id=1, status="done",
+                  message_id=f"lead-{PID}-1")
+        self.loop.tick(NOW + 2 * stall_span + 120)
+        paused = self.reload()
+        self.assertEqual((paused["state"], paused["state_reason"]), (projects.PAUSED, "stalled"))
+        first_ask = paused["pause_ask"]
+        first_at = first_ask["at"]
+        # Simulate ProjectCards having already sent pause card #1.
+        projects.update(self.state, PID, lambda d: d["pause_ask"].update(
+            card={"card_id": "c_stall_1", "message_id": "om_stall_1", "sequence": 0}
+        ))
+
+        # Even if state is re-entered or stall()/pause("stalled") runs repeatedly over 5 hours before owner resumes,
+        # never overwrite pause_ask or emit a second pause card for the same stall.
+        later = NOW + 2 * stall_span + 120
+        for step in range(1, 7):
+            later = NOW + 2 * stall_span + 120 + step * 2700
+            self.update(state=projects.ACTIVE, state_reason="")
+            self.loop.tick(later)
+            self.loop.pause(self.reload(), "stalled", later, later - NOW)
+            cur = self.reload()
+            self.assertEqual((cur["state"], cur["state_reason"]), (projects.PAUSED, "stalled"))
+            self.assertEqual(cur["pause_ask"]["at"], first_at)
+            self.assertEqual(cur["pause_ask"]["card"]["message_id"], "om_stall_1")
+
+        # Once the owner explicitly resumes/reopens, a future new stall can issue a fresh pause card.
+        self.assertEqual(project_loop.resume(self.state, PID, CHAT), "ok")
+        self.assertEqual(self.reload()["state"], projects.ACTIVE)
+        # Clear owner_choice receipt from resume so stall() can trigger cleanly in the new epoch.
+        project_lead.take_receipts(self.state, PID, "k-stall-w2")
+        write_job(self.state, "k-stall-w2", topic_id=LEAD, chat_id=CHAT, job_id=2, status="done",
+                  message_id=f"lead-{PID}-2")
+        reopen_at = max(later, time.time()) + 60
+        self.loop.tick(reopen_at + stall_span + 60)
+        project_lead.take_receipts(self.state, PID, "k-stall-w3")
+        write_job(self.state, "k-stall-w3", topic_id=LEAD, chat_id=CHAT, job_id=3, status="done",
+                  message_id=f"lead-{PID}-3")
+        self.loop.tick(reopen_at + 2 * stall_span + 120)
+        after_reopen = self.reload()
+        self.assertEqual((after_reopen["state"], after_reopen["state_reason"]), (projects.PAUSED, "stalled"))
+        self.assertGreater(after_reopen["pause_ask"]["at"], first_at)
+        self.assertEqual(after_reopen["pause_ask"]["card"], {})
+
     def test_a_start_or_owner_choice_receipt_wakes_without_the_switch_and_a_thread_end_does_not(self):
         self.assertTrue(project_loop.autowake_due([{"kind": "owner_choice"}]))
         self.assertTrue(project_loop.autowake_due([{"kind": "start"}]))

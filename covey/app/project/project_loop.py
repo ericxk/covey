@@ -854,7 +854,7 @@ def unfinish(record) -> None:
     rows = record["reopened"] = rows if isinstance(rows, list) else []
     rows.append({"at": time.time(), "job": str(record.get("state_job") or ""), "summary": cut(str(record.get("state_reason") or ""), 200)})
     del rows[:-REOPENS_KEPT]
-    for name in ("state_job", "conclusion_message_id"):
+    for name in ("state_job", "conclusion_message_id", "stall_paused"):
         record.pop(name, None)
     record["state"], record["state_reason"] = projects.ACTIVE, ""
     card = record.get("card")
@@ -869,6 +869,7 @@ def reopen(record) -> None:
     the tokens used so far."""
     record["wakes"] = stepped_in(record)
     record.pop("stall", None)
+    record.pop("stall_paused", None)
     if record.get("state") == projects.PAUSED and record.get("state_reason") in projects.RESUMABLE:
         if record.get("state_reason") == "tokens":
             record["token_floor"] = int(record.get("tokens_used") or 0)
@@ -1470,8 +1471,21 @@ class ProjectLoop:
 
         def change(data):
             fresh = data.get("state") == projects.ACTIVE
+            existing_ask = data.get("pause_ask") if isinstance(data.get("pause_ask"), dict) else {}
+            same_stall = (
+                reason == "stalled"
+                and (
+                    isinstance(data.get("stall_paused"), dict)
+                    or (existing_ask.get("reason") == "stalled" and not existing_ask.get("choice"))
+                )
+            )
             data["state"], data["state_reason"] = projects.PAUSED, str(reason)[:200]
-            if ask and fresh:
+            if reason == "stalled":
+                marker = data.get("stall") if isinstance(data.get("stall"), dict) else {}
+                data.pop("stall", None)
+                if not isinstance(data.get("stall_paused"), dict):
+                    data["stall_paused"] = {"at": now, "activity": float(marker.get("activity") or 0)}
+            if ask and fresh and not same_stall:
                 data["pause_ask"] = {"reason": reason, "why": pause_words(data, reason, now, idle), "at": now, "choice": "",
                                      "halted": 0, "card": {},
                                      **({"pending_threads": pending_threads} if pending_threads else {})}
@@ -1635,6 +1649,12 @@ class ProjectLoop:
         if not movable(state, topics, pending, record):
             return self.unstall(record, state)  # Only the owner's answer is awaited now: no stall, and none left over.
         pid = record["id"]
+        if isinstance(record.get("stall_paused"), dict):
+            # Already paused and asked once for this stall: keep paused without emitting another reminder or pause card
+            # until the owner explicitly resumes or reopens the project.
+            if record.get("state") == projects.ACTIVE:
+                self.pause(record, "stalled", now, 0)
+            return
         receipts = self.inbox(state, pid)
         activity = last_activity(state, record, receipts)
         marker = record.get("stall") if isinstance(record.get("stall"), dict) else {}

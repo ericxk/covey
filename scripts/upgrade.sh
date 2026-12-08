@@ -32,7 +32,7 @@
 set -u
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 exec python3 -I - "$ROOT" "$@" <<'PY'
-import argparse, json, os, re, shutil, subprocess, sys, time
+import argparse, fcntl, json, os, re, shutil, signal, subprocess, sys, time
 from pathlib import Path
 
 ROOT = Path(sys.argv[1])
@@ -142,10 +142,74 @@ if home != repo and (home / "scripts" / "upgrade.sh").is_file() and args.repo ==
 
 
 def git(*argv, timeout=120):
+    proc = subprocess.Popen(
+        ["git", *argv], cwd=repo, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, env=upgrader.non_interactive_git_env(), start_new_session=True,
+    )
     try:
-        return subprocess.run(["git", *argv], cwd=repo, capture_output=True, text=True, timeout=timeout)
+        out, err = proc.communicate(timeout=timeout)
+        return subprocess.CompletedProcess(argv, proc.returncode, out, err)
     except subprocess.TimeoutExpired:
-        return subprocess.CompletedProcess(argv, 124, "", f"git {argv[0]} timed out after {timeout} s")
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        try:
+            out, err = proc.communicate(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            out, err = proc.communicate()
+        return subprocess.CompletedProcess(argv, 124, out or "", f"git {argv[0]} timed out after {timeout} s")
+
+
+def locked_fetch(remote, timeout=30, reuse_seconds=0.0):
+    """Serialize concurrent git fetches on the same repository and reuse a fetch completed while waiting
+    (or within ``reuse_seconds`` for read-only status checks)."""
+    common = git("rev-parse", "--git-common-dir").stdout.strip()
+    if not common:
+        return git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=timeout)
+    common_dir = Path(common) if os.path.isabs(common) else (repo / common).resolve()
+    lock_path = common_dir / "covey-upgrade-fetch.lock"
+    remote_key = remote or "__all__"
+    try:
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    except OSError:
+        return git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=timeout)
+    try:
+        waited_since = None
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            waited_since = time.time()
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        try:
+            os.lseek(fd, 0, os.SEEK_SET)
+            stamp = json.loads(os.read(fd, 4096).decode("utf-8", errors="replace") or "{}")
+        except (OSError, ValueError):
+            stamp = {}
+        ok_at = float(stamp.get("ok_at") or 0)
+        if stamp.get("remote") == remote_key and ok_at > 0:
+            if waited_since is not None and ok_at >= waited_since - 2.0:
+                return subprocess.CompletedProcess(("fetch",), 0, "", "")
+            if reuse_seconds > 0 and time.time() - ok_at <= reuse_seconds:
+                return subprocess.CompletedProcess(("fetch",), 0, "", "")
+        fetched = git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=timeout)
+        if fetched.returncode == 0:
+            try:
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.ftruncate(fd, 0)
+                os.write(fd, json.dumps({"remote": remote_key, "ok_at": time.time()}).encode("utf-8"))
+            except OSError:
+                pass
+        return fetched
+    finally:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
 
 
 def short(sha):
@@ -166,7 +230,7 @@ if dirty:  # Each line is "XY path": the leading space of X matters, so the outp
     add_blocker("dirty", why, action="先提交或 git stash 保存本地改动")
 if args.versions:
     if not args.no_fetch:
-        git("fetch", "--quiet", "--tags", "origin")
+        locked_fetch("origin", timeout=30)
     tags = versions.release_tags(repo)
     if not tags:
         say("当前仓库还没有正式版本标签（vX.Y.Z）。")
@@ -194,10 +258,12 @@ if not ref:
 if not args.no_fetch:
     remotes = git("remote").stdout.split()
     remote = ref.split("/", 1)[0] if "/" in ref and ref.split("/", 1)[0] in remotes else None
-    fetched = git("fetch", "--quiet", "--tags", *([remote] if remote else []), timeout=30)
+    fetched = locked_fetch(remote, timeout=30, reuse_seconds=30.0 if args.status else 0.0)
     if fetched.returncode:
-        stop(1, "git fetch 没成功：" + " ".join((fetched.stderr or fetched.stdout).split())[-300:],
-             "检查网络或代理后再试；只用本地已有的提交时加 --no-fetch")
+        info = upgrader.classify_fetch_error(fetched.stderr or fetched.stdout, fetched.returncode)
+        add_blocker(info["code"], info["title"], detail=info["detail"], action=info["action"])
+        why = f"{info['title']}（{info['detail']}）" if info["detail"] else info["title"]
+        stop(1, why, info["action"])
 target = git("rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}").stdout.strip()
 if not target:
     stop(2, f"找不到 {ref}", "用 --ref 指定要升级到的提交或分支（比如 origin/main）")

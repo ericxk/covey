@@ -19,6 +19,47 @@ from covey.feishu.transport import CliFailed, cli_json, lark_argv, last_json
 TIMEOUT = 30
 CREATE_STEP_SECONDS = 1.1  # Space creates across Feishu's 1-second create_time resolution so order stays exact.
 UNSUPPORTED_HINTS = ("unknown command", "unknown flag", "unknown shorthand")
+_TRANSIENT_CODES = frozenset({
+    401, 403, 408, 429,
+    20026, 20037, 20050, 20064, 20073,
+    230020, 230027, 230429,
+    99991400, 99991661, 99991662, 99991663, 99991668, 99991671,
+    99991672, 99991673, 99991676, 99991677, 99991679,
+})
+_TRANSIENT_TYPES = frozenset({"auth", "authentication", "authorization", "permission", "rate_limit", "network"})
+_TRANSIENT_SUBTYPES = frozenset({"app_scope_not_applied", "rate_limit", "rate_limited"})
+_PERMANENT_SUBTYPES = frozenset({"invalid_content", "invalid_param", "message_too_large"})
+
+
+def _as_int(value) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def is_permanent_rejection(exc: ApiError) -> bool:
+    """Whether ``exc`` is a per-item permanent 4xx rejection (such as Feishu sensitive-word 40000030) that retrying
+    the same spec unchanged can never fix. Auth, scope, rate-limit, timeout and 5xx errors stay retryable."""
+    if exc.scope:
+        return False
+    err_type = exc.error_type.strip().lower()
+    subtype = exc.subtype.strip().lower()
+    if err_type in _TRANSIENT_TYPES or subtype in _TRANSIENT_SUBTYPES:
+        return False
+    status = _as_int(exc.status_code)
+    code = _as_int(exc.code)
+    if status in (401, 403, 408, 429) or (status is not None and status >= 500):
+        return False
+    if code in _TRANSIENT_CODES or (code is not None and 500 <= code < 600):
+        return False
+    if code is not None and (40000000 <= code < 40001000 or code == 230028 or 400 <= code < 500):
+        return True
+    if status is not None and 400 <= status < 500:
+        return True
+    return err_type == "validation" or subtype in _PERMANENT_SUBTYPES
 
 
 class UnsupportedError(RuntimeError):
@@ -38,7 +79,19 @@ def _run_json(argv, *, runner=None):
             raise
     if payload.get("ok") is False or payload.get("code") not in (None, 0):
         error = payload.get("error") if isinstance(payload.get("error"), dict) else payload
-        raise ApiError(error.get("code"), str(error.get("message") or error.get("msg") or ""))
+        msg = error.get("message")
+        if not msg:
+            msg = error.get("msg")
+        raw_status = error.get("status_code")
+        if raw_status is None:
+            raw_status = error.get("status")
+        raise ApiError(
+            error.get("code"),
+            str(msg or ""),
+            status_code=raw_status,
+            error_type=str(error.get("type") or ""),
+            subtype=str(error.get("subtype") or ""),
+        )
     data = payload.get("data")
     return data if isinstance(data, dict) else {}
 
@@ -149,6 +202,7 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), bo
 
     synced_set, unchanged_set, reordered_set, deleted, failed = set(), set(), set(), [], []
     ids: dict[str, str] = {}
+    permanent_failed: dict[str, dict] = {}
     scope_missing = False
 
     max_untouched_ts = 0
@@ -207,6 +261,12 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), bo
         except ApiError as exc:
             if exc.scope:
                 scope_missing = True
+            elif is_permanent_rejection(exc):
+                permanent_failed[spec.command] = {
+                    "code": exc.code,
+                    "status_code": exc.status_code,
+                    "message": cut(str(exc), 200),
+                }
             failed.append((spec.command, cut(str(exc), 200)))
         except UnsupportedError as exc:
             reordered = [s.command for s in specs if s.command in reordered_set]
@@ -234,6 +294,12 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), bo
         except ApiError as exc:
             if exc.scope:
                 scope_missing = True
+            elif is_permanent_rejection(exc):
+                permanent_failed[spec.command] = {
+                    "code": exc.code,
+                    "status_code": exc.status_code,
+                    "message": cut(str(exc), 200),
+                }
             failed.append((spec.command, cut(str(exc), 200)))
         except UnsupportedError as exc:
             reordered = [s.command for s in specs if s.command in reordered_set]
@@ -269,12 +335,12 @@ def sync_dynamic(profile, desired_specs, managed_commands, *, fixed_names=(), bo
     detail = cut("; ".join(f"/{cmd}: {msg}" for cmd, msg in failed[:4]), 200)
     return {"ok": not failed, "error": error, "detail": detail, "wanted": [s.command for s in specs],
             "synced": synced, "unchanged": unchanged, "reordered": reordered, "deleted": deleted,
-            "failed": failed, "ids": ids}
+            "failed": failed, "permanent_failed": permanent_failed, "ids": ids}
 
 
 def _error_result(wanted, error, detail):
     return {"ok": False, "error": error, "detail": cut(str(detail), 200), "wanted": [s.command for s in wanted],
-            "synced": [], "unchanged": [], "deleted": [], "failed": []}
+            "synced": [], "unchanged": [], "deleted": [], "failed": [], "permanent_failed": {}}
 
 
 def missing(profile, env=None, *, runner=None):

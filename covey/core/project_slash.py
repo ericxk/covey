@@ -156,12 +156,15 @@ def usable_projects(records: list[dict[str, Any]], now: float | None = None,
 
 def top_projects(records: list[dict[str, Any]], limit: int | None = None, *, now: float | None = None,
                  topic_activity: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """Top-N projects for Feishu's ``/`` command panel: active and paused/folded first, then recently finished
-    within 14 days, strictly ordered by latest real activity descending within each group."""
+    """Top-N projects for Feishu's ``/`` command panel: active first, then recently finished within 14 days,
+    strictly ordered by latest real activity descending within each group. Paused and folded projects are excluded
+    from dynamic slash sync by default while staying reachable via ``/p`` (``usable_projects``)."""
     cap = top_limit() if limit is None else max(0, min(MAX_TOP, int(limit)))
     if cap <= 0:
         return []
-    return usable_projects(records, now=now, topic_activity=topic_activity)[:cap]
+    eligible = [r for r in usable_projects(records, now=now, topic_activity=topic_activity)
+                if projects.state_of(r) != projects.PAUSED]
+    return eligible[:cap]
 
 
 def command_name(record: dict[str, Any], id_len: int = SHORT_ID_MIN) -> str:
@@ -256,6 +259,12 @@ def command_specs(records: list[dict[str, Any]]) -> list[app_manifest.SlashComma
         seen_cmds.add(cmd)
         specs.append(command_spec(record, command=cmd))
     return specs
+
+
+def spec_fingerprint(spec: app_manifest.SlashCommand) -> str:
+    """Content fingerprint of one slash spec so permanent-error blocks auto-clear when the project is renamed."""
+    payload = [spec.command, spec.description, spec.en_description, spec.icon_key]
+    return hashlib.sha256(json.dumps(payload, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:16]
 
 
 def specs_digest(specs: list[app_manifest.SlashCommand]) -> str:

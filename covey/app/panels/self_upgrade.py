@@ -396,12 +396,14 @@ def outcome(run) -> tuple:
 
 
 def run_status_command(argv, *, capture_output=True, text=True, timeout=STATUS_SECONDS,
-                       stdin=subprocess.DEVNULL, cwd=None) -> subprocess.CompletedProcess:
-    """Run the upgrader's status command in its own process group so timeouts terminate child processes too."""
+                       stdin=subprocess.DEVNULL, cwd=None, env=None) -> subprocess.CompletedProcess:
+    """Run the upgrader's status command in its own process group with non-interactive git defaults so auth prompts
+    or pagers never hang and timeouts terminate child processes too."""
     stdout = subprocess.PIPE if capture_output else None
     stderr = subprocess.PIPE if capture_output else None
+    proc_env = upgrader.non_interactive_git_env(env)
     proc = subprocess.Popen(argv, stdin=stdin, stdout=stdout, stderr=stderr, text=text,
-                            cwd=cwd, start_new_session=True)
+                            cwd=cwd, env=proc_env, start_new_session=True)
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -439,6 +441,10 @@ class SelfUpgrade:
         self.home = Path(home) if home else None
         self.log, self.popen, self.run_status, self.clock = log, popen, run, clock
         self.check_lock = threading.Lock()  # One check at a time: the thread's, the page's 检查更新, the one before an upgrade.
+        self._state_lock = threading.Lock()
+        self._inflight: threading.Event | None = None
+        self._inflight_result: dict | None = None
+        self._reserved = False
         self.checking = False
         self.started = clock()
 
@@ -458,38 +464,100 @@ class SelfUpgrade:
 
     # -- checking --------------------------------------------------------------------------------------------------------
 
-    def check(self) -> dict:
-        """Run ``status`` once (or return the cached status immediately if another check is running) and keep its answer;
-        the status kept, with ``error`` when this one failed (the fields of the check before stay). Never raises."""
+    def trigger_check(self, on_done=None) -> bool:
+        """Atomically start one background check thread; returns False if a check is already running or queued."""
+        with self._state_lock:
+            if self.checking or self._reserved or self._inflight is not None:
+                return False
+            self._reserved = True
+            self.checking = True
+
+        def worker():
+            try:
+                self.check(wait=True)
+            except Exception as exc:  # noqa: BLE001 - background web check never crashes
+                self.log(f"web upgrade check failed: {type(exc).__name__}")
+            finally:
+                with self._state_lock:
+                    self._reserved = False
+                    if self._inflight is None:
+                        self.checking = False
+            if on_done is not None:
+                try:
+                    on_done()
+                except Exception as exc:  # noqa: BLE001 - periodic pass pushes it next tick
+                    self.log(f"web upgrade check not pushed: {type(exc).__name__}")
+
+        threading.Thread(target=worker, name="web-upgrade-check", daemon=True).start()
+        return True
+
+    def check(self, wait: bool = False) -> dict:
+        """Run ``status`` once with in-process singleflight deduplication and keep its answer; when another check is
+        already in flight, ``wait=True`` waits for and reuses its fresh result while ``wait=False`` returns the cached
+        status immediately. Never raises."""
         cfg = self.config()
         if cfg is None:
             return {}
-        if not self.check_lock.acquire(blocking=False):
+        with self._state_lock:
+            acquired = self.check_lock.acquire(blocking=False)
+            if acquired:
+                inflight = None
+                self._inflight = threading.Event()
+                self._inflight_result = None
+                self.checking = True
+            else:
+                inflight = self._inflight
+        if not acquired:
+            if wait and inflight is not None:
+                inflight.wait(timeout=STATUS_SECONDS + 5)
+                with self._state_lock:
+                    shared_res = self._inflight_result
+                if isinstance(shared_res, dict):
+                    return dict(shared_res)
             return read(self.status_path)
-        self.checking = True
+        result: dict | None = None
         try:
             if self.running():
-                return read(self.status_path)  # It pulls the checkouts: a check now would read them half way.
+                result = read(self.status_path)  # It pulls the checkouts: a check now would read them half way.
+                return result
             kept = read(self.status_path)
             try:
                 done = self.run_status(cfg["status"], capture_output=True, text=True, timeout=STATUS_SECONDS,
                                        stdin=subprocess.DEVNULL, cwd=str(self.home or data_home()))
                 found = last_json(done.stdout)
-                error = "" if found else (" ".join((done.stderr or done.stdout or "").split())[-300:]
-                                          or f"检查没有结果（退出码 {done.returncode}）")
+                if found:
+                    error = ""
+                else:
+                    raw_out = done.stderr or done.stdout or ""
+                    if raw_out.strip():
+                        classified = upgrader.classify_fetch_error(raw_out, done.returncode)
+                        error = (classified["message"] if classified["code"] != "fetch_failed"
+                                 else upgrader.sanitize_git_text(raw_out, 300))
+                    else:
+                        error = f"检查没有结果（退出码 {done.returncode}）"
             except subprocess.TimeoutExpired:
-                found, error = {}, f"检查超过 {STATUS_SECONDS} 秒没结束（取不到两个库的新提交？）"
+                found = {}
+                error = (f"检查超过 {STATUS_SECONDS} 秒没结束（常见原因：未配免密 SSH 或仓库级局部代理导致拉取卡住）")
             except OSError as exc:
                 found, error = {}, f"检查没能运行：{type(exc).__name__}"
             status = {**kept, **clean_status(found)} if found else dict(kept)
-            status.update(checked_at=self.clock(), error=error[:300])
+            clipped_error = upgrader.sanitize_git_text(error, 300) if error else ""
+            status.update(checked_at=self.clock(), error=clipped_error)
             write(self.status_path, status)
-            if error:
-                self.log(f"self upgrade: check failed: {error[:200]}")
+            if clipped_error:
+                self.log(f"self upgrade: check failed: {upgrader.sanitize_git_text(clipped_error, 200)}")
+            result = status
             return status
         finally:
-            self.checking = False
-            self.check_lock.release()
+            with self._state_lock:
+                self._inflight_result = dict(result) if isinstance(result, dict) else None
+                done_event = self._inflight
+                self._inflight = None
+                if not self._reserved:
+                    self.checking = False
+                self.check_lock.release()
+            if done_event is not None:
+                done_event.set()
 
     def resolve_running_release(self) -> str:
         """The release id under ``<data home>/releases/`` this process runs from, or '' when run from a checkout."""
@@ -509,7 +577,7 @@ class SelfUpgrade:
         run = read(self.run_path)
         if run.get("finished_at") and run["finished_at"] > checked and now - run["finished_at"] >= AFTER_RUN_SECONDS:
             return True
-        if self.running():
+        if self.running() or self.checking:
             return False
         running_rel = self.resolve_running_release()
         status_live = status.get("live")
@@ -541,7 +609,7 @@ class SelfUpgrade:
             raise ValueError("这台 Covey 没配网页上升级（状态目录和数据根里都没有 upgrade.json）：在终端里按安装说明升级")
         if self.running():
             raise ValueError("已经在升级了：等它做完")
-        status = self.check() if status is None else status
+        status = self.check(wait=True) if status is None else status
         if status.get("error") and not status.get("latest"):
             raise ValueError(f"查不到新版本：{no_paths(status['error'])}")
         if status.get("blocked"):

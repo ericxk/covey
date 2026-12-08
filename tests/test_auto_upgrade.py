@@ -232,3 +232,56 @@ class SharedTests(TestCase):
     def test_one_upgrader_a_state_directory(self):
         with tempfile.TemporaryDirectory() as state:
             self.assertIs(self_upgrade.shared(state), self_upgrade.shared(Path(state) / "."))
+
+    def test_auto_upgrade_waits_for_inflight_check_instead_of_reading_stale_cache(self):
+        import sys
+        import threading
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, state = root / "data", root / "data" / "state"
+            state.mkdir(parents=True)
+            (home / "upgrade.json").write_text(json.dumps({
+                "by": "test", "status": [sys.executable, "-c", "pass"], "run": [sys.executable, "-c", "pass"],
+            }))
+            butler_settings.update(state, auto_upgrade="05:00")
+            entered, release = threading.Event(), threading.Event()
+            calls = []
+
+            def slow_status(argv, **kw):
+                calls.append(argv)
+                entered.set()
+                release.wait(5)
+                return SimpleNamespace(returncode=0, stdout=json.dumps({**STATUS, "latest": "9999aaaa"}), stderr="")
+
+            now = [stamp(26, 5, 0)]
+            up = self_upgrade.SelfUpgrade(state, home=home, run=slow_status,
+                                          popen=lambda argv, **kw: SimpleNamespace(pid=999, wait=lambda: 0),
+                                          clock=lambda: now[0])
+            # Write stale failed cache before in-flight check starts.
+            self_upgrade.write(up.status_path, {"live": "11111111", "latest": "", "error": "old error", "checked_at": 1.0})
+            first = threading.Thread(target=up.check)
+            first.start()
+            self.assertTrue(entered.wait(2))
+
+            auto = auto_upgrade.AutoUpgrade(up, busy=lambda: "", notify=lambda text: True,
+                                            log=lambda text: None, state_dir=state, clock=lambda: now[0])
+            wait_entered = threading.Event()
+            inflight = up._inflight
+            self.assertIsNotNone(inflight)
+            orig_wait = inflight.wait
+
+            def traced_wait(*a, **kw):
+                wait_entered.set()
+                return orig_wait(*a, **kw)
+
+            inflight.wait = traced_wait
+            result = []
+            step_thread = threading.Thread(target=lambda: result.append(auto.step()))
+            step_thread.start()
+            self.assertTrue(wait_entered.wait(2))
+            release.set()
+            first.join(5)
+            step_thread.join(5)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(result, [auto_upgrade.STARTED])

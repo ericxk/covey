@@ -163,7 +163,15 @@ class HomeTest(Sandbox):
         self.assertEqual((found["COVEY_HOME"], found["COVEY_TOPIC"], found["COVEY_STATE"]),
                          (str(self.home), TOPIC, str(self.state)))
         self.assertEqual(found["PATH"].split(os.pathsep), [str(self.data / "bin"), "/usr/bin"])
+        self.assertEqual(found["GIT_PAGER"], "cat")
         self.assertEqual(home.env(self.ctx(device="gpu1")), {})  # A device's process gets the device's names only.
+
+    def test_child_process_env_injects_git_pager_cat_locally(self):
+        from covey.core import process_env
+
+        with mock.patch.dict(os.environ, {"GIT_PAGER": "less"}):
+            local_env = process_env.child_process_env(self.home)
+        self.assertEqual(local_env["GIT_PAGER"], "cat")
 
     def test_the_outputs_directory_renders_the_templates(self):
         config = home.HomeConfig(runs_template="{home}/misc/runs/{date}-{slug}-{topic8}/{run}", run_scope="turn")

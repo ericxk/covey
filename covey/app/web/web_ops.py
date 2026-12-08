@@ -182,14 +182,12 @@ RECOVER_DONE = {failure.DIAGNOSE: "已开始只读排查，定位失败原因（
 
 
 def check_upgrade(upgrader, checked=None) -> None:
-    """``upgrade`` check's thread (Ops.upgrade): the check (app/panels/self_upgrade.py check never raises; one already under way is waited
-    for), then ``checked()`` (app/web/web_sync.py pushes what it found). Never raises."""
+    """``upgrade`` check's worker: delegates to ``upgrader.check`` (never clearing another in-flight check's
+    ``checking`` state) and notifies ``checked()`` once done. Never raises."""
     try:
         upgrader.check()
     except Exception as exc:  # noqa: BLE001 - the item says what the last check found
         upgrader.log(f"web upgrade check failed: {type(exc).__name__}")
-    finally:
-        upgrader.checking = False
     try:
         if checked is not None:
             checked()
@@ -1587,13 +1585,9 @@ class Ops:
             raise ValueError("当前环境未配置网页更新，请在终端按文档升级")
         if action == "run":
             return upgrader.start(row.get("op_id") or "")
-        # The check fetches two repositories (5-7 s, up to STATUS_SECONDS): in a thread of its own, the operation done at once; the
-        # page reads ``checking`` with its done and what the check found (or its error) once it ends (``checked``, T1083).
-        if upgrader.checking:
+        # The check fetches repositories in a single deduplicated background thread; concurrent clicks see 正在检查更新.
+        if not upgrader.trigger_check(getattr(self, "checked", None)):
             return "正在检查更新"
-        upgrader.checking = True  # Before the done goes up: its item says a check is under way.
-        threading.Thread(target=check_upgrade, args=(upgrader, getattr(self, "checked", None)), name="web-upgrade-check",
-                         daemon=True).start()
         return "已开始检查更新"
 
     def quota_refresh(self, state, chat, row, payload) -> str:
