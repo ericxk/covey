@@ -140,7 +140,8 @@ def resolve_settings(model, effort, *, default_model=DEFAULT_MODEL, default_effo
             levels = _catalog_levels(catalog[chosen_model])
             if raw_effort:
                 if strict and raw_effort not in levels:
-                    raise ValueError("该 Claude 模型不支持此推理档位")
+                    raise ValueError(f"Claude 模型 {chosen_model} 不支持推理档位 {raw_effort}"
+                                     f"（它可选：{'、'.join(levels) or '无'}），请换模型或档位后再发")
                 return chosen_model, raw_effort
             return chosen_model, _fallback_effort(levels, want_effort)
         if raw_effort:

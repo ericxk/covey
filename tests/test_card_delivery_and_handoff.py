@@ -390,7 +390,7 @@ class StructuredHandoffTest(unittest.TestCase):
         lead_ctx.history_path.parent.mkdir(parents=True, exist_ok=True)
         fake_app = SimpleNamespace(
             runtime=SimpleNamespace(log=lambda _: None, jobs=SimpleNamespace(settling=lambda _: False)),
-            submission=SimpleNamespace(enqueue_chat_job=fake_enqueue),
+            submission=SimpleNamespace(precheck=lambda *a, **k: "", enqueue_chat_job=fake_enqueue),
             steering=SimpleNamespace(steer_stage=lambda job: "running"),
         )
         env = SimpleNamespace(
@@ -438,7 +438,8 @@ class StructuredHandoffTest(unittest.TestCase):
 
         fake_app = SimpleNamespace(
             harness=SimpleNamespace(context=target_ctx),
-            submission=SimpleNamespace(event_context=lambda base, ev: target_ctx, enqueue_chat_job=fake_enqueue),
+            submission=SimpleNamespace(precheck=lambda *a, **k: "", event_context=lambda base, ev: target_ctx,
+                                       enqueue_chat_job=fake_enqueue),
         )
         runtime = SimpleNamespace(
             log=lambda _: None,
@@ -484,7 +485,7 @@ class StructuredHandoffTest(unittest.TestCase):
         fake_app = SimpleNamespace(
             harness=SimpleNamespace(context=ctx),
             runtime=SimpleNamespace(jobs=SimpleNamespace(settling=lambda _: False)),
-            submission=SimpleNamespace(event_context=lambda base, ev: ctx, enqueue_chat_job=fake_enqueue),
+            submission=SimpleNamespace(precheck=lambda *a, **k: "", event_context=lambda base, ev: ctx, enqueue_chat_job=fake_enqueue),
         )
         env = SimpleNamespace(state_dir=self.state, runtime=SimpleNamespace(log=logs.append))
         request = SimpleNamespace(id="req-hf", job_key="k-butler", args={})

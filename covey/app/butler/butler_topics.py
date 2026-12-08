@@ -1221,7 +1221,7 @@ def _open(env, request, path, record, chat, prompt, args):
     label = bind_topic(env, app, request, path, record, args, event, config)
     failed = _enqueue(env, app, request, record, chat, prompt, event, token, label)
     if failed:
-        return reply(False, f"{label or '话题'}已开，但第一轮没有提交：模型配置无法确认（见话题里的说明）。",
+        return reply(False, f"{label or '话题'}已开，但第一轮没有提交：{failed}（话题里也说了）。",
                      topic_id=record["topic_id"], label=label, root_message_id=root, started=False)
     named = f"{label}「{title}」" if label else f"「{title}」"
     where = ("，话题串挂在用户这条提问下面" if record.get("area_root")
@@ -1347,14 +1347,17 @@ def bind_topic(env, app, request, path, record, args, event, config, kind="main"
     return label
 
 
-def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> bool:
+def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> str:
     """The topic's first turn queued once (its message id "main-" + the request's token): the owner's words on its
-    card, the butler's ``prompt`` handed on to its model (app/butler/butler_handoff.py); whether the queue refused it
-    (the model settings could not be told)."""
+    card, the butler's ``prompt`` handed on to its model (app/butler/butler_handoff.py); why the queue refused it (its
+    model settings, checked before its history line is written), "" when it did not."""
     mid = "main-" + token
     if find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid):
-        return False
+        return ""
     ctx = app.submission.event_context(app.harness.context, event)
+    refused = app.submission.precheck(ctx, chat, mid)
+    if refused:
+        return refused
     owner, items = handed(env, request, ctx)
     record["handed"] = handed_summary(owner, items)
     content = butler_handoff.shown(owner, prompt, items)
@@ -1366,9 +1369,10 @@ def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> bo
     queued = app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=record["title"],
                                              **({"source": source} if source else {}),
                                              **({"handoff": handoff} if handoff else {}))
-    if queued is not None:
-        _persist_dispatch_ref(env, request, handoff, topic_id=ctx.topic_id, label=label, title=record["title"], how="start")
-    return queued is None
+    if queued is None:
+        return "模型配置无法确认"
+    _persist_dispatch_ref(env, request, handoff, topic_id=ctx.topic_id, label=label, title=record["title"], how="start")
+    return ""
 
 
 def place(env, request, chat) -> tuple:
@@ -1544,6 +1548,9 @@ def topic_send(env, request):
     handoff = _handoff_record(env, request, butler_handoff.NEXT, owner, items, text, target_topic_id=ctx.topic_id)
 
     if queue_behind:
+        refused = "" if find_job_record(Path(env.state_dir), mid) else app.submission.precheck(ctx, chat, mid)
+        if refused:
+            return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：{refused}", **data))
         hand_line(env, ctx, chat, request, record, butler_handoff.NEXT, owner, text, items, token)
         queued_job = None
         if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
@@ -1605,6 +1612,9 @@ def topic_send(env, request):
                                              **data, steered=False, held=True))
         return end(reply(False, f"{started_prefix}{label} 没有开下一轮：它的结果或问题卡还没送达，话题里有说明。", **data))
     if not (find_job_record(Path(env.state_dir), mid) or app.runtime.jobs.settling(mid)):
+        refused = app.submission.precheck(ctx, chat, mid)
+        if refused:
+            return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：{refused}", **data))
         content = butler_handoff.shown(owner, text, items)
         append_history(ctx.history_path, "user", content, {"message_id": mid})
         sent = butler_handoff.handoff_prompt(butler_handoff.NEXT, label=label, title=title, task=text, owner=owner,
@@ -1731,23 +1741,31 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
     new_label = topic_label(Path(env.state_dir), fork["topic_id"])
     target_app = env.topics.apps[new_topic["harness_id"]]
     mid = "main-" + token
+    refused = ""
     if not (find_job_record(Path(env.state_dir), mid) or target_app.runtime.jobs.settling(mid)):
         target = target_app.submission.event_context(
             target_app.harness.context, {"chat_id": chat, "message_id": fork["root_id"]})
-        owner, items = handed(env, request, target, extra_seen=(ctx,))
-        content = butler_handoff.shown(owner, prompt, items)
-        sent = butler_handoff.handoff_prompt(butler_handoff.FORK, label=new_label, title=title, task=prompt, owner=owner,
-                                           items=items, source=label)
-        stamped = source_of(env, request, owner)  # Not ``source``: that is the turn the fork is made from.
-        handoff = _handoff_record(env, request, butler_handoff.FORK, owner, items, prompt,
-                                  source_topic_id=ctx.topic_id, target_topic_id=fork["topic_id"])
-        append_history(target.history_path, "user", content, {"message_id": mid})
-        if target_app.submission.enqueue_chat_job(target, content, chat, mid, prompt_content=sent, title=title,
-                                                  **({"source": stamped} if stamped else {}),
-                                                  **({"handoff": handoff} if handoff else {})) is not None:
-            _persist_dispatch_ref(env, request, handoff, topic_id=fork["topic_id"], label=new_label, title=title, how="fork")
+        refused = target_app.submission.precheck(target, chat, mid)
+        if not refused:
+            owner, items = handed(env, request, target, extra_seen=(ctx,))
+            content = butler_handoff.shown(owner, prompt, items)
+            sent = butler_handoff.handoff_prompt(butler_handoff.FORK, label=new_label, title=title, task=prompt, owner=owner,
+                                               items=items, source=label)
+            stamped = source_of(env, request, owner)  # Not ``source``: that is the turn the fork is made from.
+            handoff = _handoff_record(env, request, butler_handoff.FORK, owner, items, prompt,
+                                      source_topic_id=ctx.topic_id, target_topic_id=fork["topic_id"])
+            append_history(target.history_path, "user", content, {"message_id": mid})
+            if target_app.submission.enqueue_chat_job(target, content, chat, mid, prompt_content=sent, title=title,
+                                                      **({"source": stamped} if stamped else {}),
+                                                      **({"handoff": handoff} if handoff else {})) is not None:
+                _persist_dispatch_ref(env, request, handoff, topic_id=fork["topic_id"], label=new_label, title=title, how="fork")
+            else:
+                refused = "模型配置无法确认"
     data = {"topic_id": fork["topic_id"], "label": new_label, "root_message_id": fork["root_id"],
             "source_topic_id": ctx.topic_id, "source_job_id": source["job_id"]}
+    if refused:
+        return done(path, record, reply(False, f"已从 {label} 的任务 #{source['job_id']} 分叉出 {new_label}「{title}」，"
+                                        f"但第一轮没有提交：{refused}（话题里也说了）。", **data, started=False))
     return done(path, record, reply(True, f"已从 {label} 的任务 #{source['job_id']} 分叉出 {new_label}「{title}」，"
                                      "第一轮已提交。" + str(record.get("memory_said") or ""), **data))
 

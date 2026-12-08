@@ -22,7 +22,7 @@ import threading
 import time
 from typing import Any
 
-from covey.core import env as cenv, owner_identity, paths, plugin_store
+from covey.core import env as cenv, inbound_ledger, owner_identity, paths, plugin_store
 from covey.app import old_paths
 from covey.app.app import BridgeApp
 from covey.app.channels.plain_presenter import PlainPresenter
@@ -427,12 +427,15 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
     def web_message(self, event) -> str:
         """The owner's words from the web page (app/web/web_ops.py tell_butler) as the message of a Feishu event at the top level of the
         private chat: the same ``handle_event`` (access, the duplicate check on its id, the extensions, the butler). '' when it went in,
-        else why not: the butler cannot take it, so it must not become a topic of its own."""
+        else why not: the butler cannot take it, so it must not become a topic of its own; or the butler's turn was refused
+        before anything of it was written (app/app.py: its model settings, why kept in the message's ledger entry), which the
+        page shows on its op since nothing of it is said in Feishu."""
         ctx = self.topics.apps[self.topics.default].harness.context
         if self.butler.app_for(ctx, event, self.runtime.access.is_owner(str(event.get('sender_id') or ''))) is None:
             return '管家现在没有开（部署关了管家，或管家的 Harness 不可用），话没有发出'
         self.handle_event(event, ctx)
-        return ''
+        fate = inbound_ledger.entry(ctx.state_dir, str(event.get('message_id') or ''))
+        return str(fate.get('why') or '') if fate.get('fate') == 'not_queued' else ''
 
     def main(self, argv=None):
         # Task runners rebuild this Bridge from the same arguments.

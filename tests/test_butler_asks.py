@@ -45,6 +45,7 @@ class Case(unittest.TestCase):
         self.butler_app = SimpleNamespace(
             harness=SimpleNamespace(context=base),
             submission=SimpleNamespace(
+                precheck=lambda *a, **k: "",
                 event_context=lambda context, event: SimpleNamespace(
                     topic_id=root, history_path=self.state / "topics" / root / "history.jsonl"),
                 enqueue_chat_job=self.enqueue))

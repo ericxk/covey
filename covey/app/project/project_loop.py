@@ -1803,6 +1803,8 @@ class ProjectLoop:
             origin_items = attachments_from_dicts((record.get("origin") or {}).get("attachments"))
             if origin_items:
                 prompt = text + "\n\n" + "\n".join(attachment_block(origin_items))
+        if app.submission.precheck(ctx, chat, message):
+            return False  # Refused by the lead's model settings, said naming the project: no history line left behind.
         append_history(ctx.history_path, "user", text, {"message_id": message})
         # The Bridge's wake-up (WAVE12 C1 ``wake``): it answers no question the lead still waits on (C4 ①), its words are
         # not the owner's, and it sends nothing as his (core/turn_source.py BEHAVIOR); his message in its origin makes

@@ -262,6 +262,9 @@ def _send(env, request, chat, state, text, path, token):
                                           f"{butler_topics.steered_words(job, saved)}。{taken}", **data, steered=True,
                                       job_key=job_key(job.message_id, job.job_id)))
     if not (find_job_record(state, mid) or app.runtime.jobs.settling(mid)):
+        refused = app.submission.precheck(ctx, chat, mid)
+        if refused:
+            return done(path, note, reply(False, f"专项「{name}」负责人的下一轮没有提交：{refused}", **data))
         append_history(ctx.history_path, "user", shown, {"message_id": mid})
         if app.submission.enqueue_chat_job(ctx, shown, chat, mid, prompt_content=sent, title=name,
                                            **({"source": source} if source else {}), handoff=handoff,

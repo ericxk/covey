@@ -211,6 +211,8 @@ class QuickAsk:
         source = turn_source.make(turn_source.ASK, asserted_by=turn_source.PARTY_OWNER,
                                   origin={"topic": topic, "chat": chat, "message_id": record["message_id"]},
                                   collab=record["id"], ask=record["id"])
+        if app.submission.precheck(target, chat, message):
+            return None  # Refused by the channel's model settings, said there: no history line left behind.
         append_history(target.history_path, "user", text, {"message_id": message, "chat_id": chat})
         return app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=text,
                                                sender_id=self.runtime.owner_open_id or "", source=source)

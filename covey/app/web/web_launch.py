@@ -332,10 +332,14 @@ def launch(env, op_id, chat, payload, fetch=None) -> str:
         if record.get("files"):  # The first turn lists them as a Feishu message's attachments (app/web/web_files.py with_files).
             from covey.app.web.web_files import with_files
             text = with_files(text, placed_files(record["files"], target.history_path.parent / "incoming_media"))
+        # Words from the page: a refusal is not said in Feishu (app/submission.py refuse), the page's op says why.
+        refused = app.submission.precheck(target, chat, message)
+        if refused:
+            raise ValueError(f"{label or '话题'}已开，但第一轮没有排上：{refused}")
         append_history(target.history_path, "user", text, {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
         if app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=text, title=record["title"],
                                            sender_id=owner) is None:
-            raise ValueError(f"{label or '话题'}已开，但第一轮没有排上：模型配置无法确认（见话题里的说明）")
+            raise ValueError(f"{label or '话题'}已开，但第一轮没有排上：模型配置无法确认")
     named = f"{label}「{record['title']}」" if label else f"「{record['title']}」"
     in_proj = ""
     if record.get("join_note"):

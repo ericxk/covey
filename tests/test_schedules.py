@@ -102,6 +102,7 @@ class Case(unittest.TestCase):
             return SimpleNamespace(
                 spec=SimpleNamespace(name=name), harness=SimpleNamespace(context=base),
                 submission=SimpleNamespace(
+                    precheck=lambda *a, **k: "",
                     event_context=lambda context, event: SimpleNamespace(
                         topic_id=message_topic(self.state, event["chat_id"], event["message_id"]),
                         history_path=self.state / "history.jsonl"),

@@ -718,6 +718,8 @@ def queue_turn(gateway, base, app, chat, message, text, owner, origin, *, prompt
     source = turn_source.make(turn_source.HANDOVER, asserted_by=turn_source.PARTY_OWNER,
                               origin={"topic": topic, "message_id": said, "chat": chat,
                                       **({"question": said.removeprefix(ANSWER)} if said.startswith(ANSWER) else {})})
+    if app.submission.precheck(target, chat, message):
+        return None  # Refused by the butler's model settings, said under the message: no history line left behind.
     append_history(target.history_path, "user", text,
                    {"message_id": message, "chat_id": chat, **({"sender_id": owner} if owner else {})})
     job = app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=prompt or text,

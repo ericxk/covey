@@ -804,7 +804,7 @@ class TopicOnlyTests(LaunchCase):
         self.assertIn(BACKEND_UNAVAILABLE, self.said())
         self.receive('next-2', 'again', root='other-topic')
         self.assertTrue(self.app.runtime.jobs.queue.empty())  # Refused at once, without a second check.
-        self.assertIn('任务未提交：模型配置无法确认。DeepSeek Harness 启动检查超时', self.said())
+        self.assertIn('任务未提交，模型配置有问题：DeepSeek Harness 启动检查超时', self.said())
         self.assertEqual(child.backend.on_startup.call_count, 1)
         at, why = child.harness.startup_failure
         child.harness.startup_failure = (at - STARTUP_RETRY_SECONDS, why)

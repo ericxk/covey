@@ -312,7 +312,8 @@ def check_model(gateway, state_dir, protocol, model, effort):
     models = catalog(gateway, state_dir, protocol)
     if model not in models:
         raise ValueError(f"模型已不在 {gateway.display} 目录中；请在主聊天发送新消息，在启动卡上选择其他模型")
-    supported = {row["effort"] for row in models[model]["supported_reasoning_levels"]}
+    supported = [row["effort"] for row in models[model]["supported_reasoning_levels"]]
     if effort and (supported or gateway.protocol_mode == "field") and effort not in supported:
-        raise ValueError(f"此 {gateway.display} 模型不支持所选推理档位")
+        raise ValueError(f"{gateway.display} 的模型 {model} 不支持推理档位 {effort}"
+                         f"（它可选：{'、'.join(supported) or '无'}），请换模型或档位后再发")
     return models

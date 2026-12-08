@@ -381,6 +381,10 @@ class Proxy:
             # The projects the chat itself brought up: a reply may name those (``decide``, unprompted_projects).
             heard = "\n".join(m["content"] for m in [*recent, *batch["messages"]] if not m.get("by_proxy"))
             named = [n for n in records.project_names(context) if records.mentions(n, heard)]
+            if app.submission.precheck(target, settings["group_chat_id"], mirror):
+                # Refused by the topic's model settings (said in the topic), before its history line: not again every poll.
+                records.move_batch(ctx.state_dir, batch, "skipped", reason="任务未提交")
+                return
             append_history(target.history_path, "user", prompt, {**event, "display_content": shown})
             last = batch["messages"][-1]
             job = app.submission.enqueue_chat_job(target, f"{last['sender_name']}：{last['content'][:200]}",

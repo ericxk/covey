@@ -168,7 +168,7 @@ class ReuseImagesAndLeadArchiveTest(unittest.TestCase):
         fake_app = SimpleNamespace(
             harness=SimpleNamespace(context=SimpleNamespace(state_dir=self.state, topic_id=lead_topic)),
             runtime=SimpleNamespace(jobs=SimpleNamespace(settling=lambda _m: False), log=lambda _m: None),
-            submission=SimpleNamespace(enqueue_chat_job=lambda ctx, text, chat, mid, **kw: enqueued.append(text) or SimpleNamespace(job_id=7)),
+            submission=SimpleNamespace(precheck=lambda *a, **k: "", enqueue_chat_job=lambda ctx, text, chat, mid, **kw: enqueued.append(text) or SimpleNamespace(job_id=7)),
         )
         fake_ctx = SimpleNamespace(state_dir=self.state, topic_id=lead_topic, history_path=self.state / "topics" / lead_topic / "history.jsonl")
         env = SimpleNamespace(

@@ -677,6 +677,8 @@ class Revisits:
             asserted_by=turn_source.PARTY_BRIDGE,
             origin={"chat": chat, "topic": topic},
         )
+        if app.submission.precheck(ctx, chat, message):
+            return False  # Refused by the topic's model settings, said in its thread: no history line left behind.
         append_history(ctx.history_path, "user", text, {"message_id": message})
         return app.submission.enqueue_chat_job(
             ctx, text, chat, message, prompt_content=text, source=source,

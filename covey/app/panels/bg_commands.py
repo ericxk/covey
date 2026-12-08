@@ -1179,6 +1179,8 @@ class BgCommands:
             asserted_by=turn_source.PARTY_BRIDGE,
             origin={"chat": chat_id, "topic": topic_id},
         )
+        if app.submission.precheck(ctx, chat_id, message_id):
+            return False  # Refused by the topic's model settings, said in its thread: no history line left behind.
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return app.submission.enqueue_chat_job(
             ctx, text, chat_id, message_id, prompt_content=text, source=source,

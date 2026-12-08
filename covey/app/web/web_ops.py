@@ -3,7 +3,8 @@ KINDS) as the owner's own and says (state, message) for the ack.
 
 - ``say``: the words are the owner's, in the topic: a running task takes them as a supplement (app/steer/steering.py deliver_steer, as
   app/butler/butler.py supplement does), else they are queued as the topic's next turn (app/project/triage.py ``correct`` does the same: alias the message
-  ``web-<op_id>`` to the topic, event_context, append_history, enqueue_chat_job). To a topic that waits for the owner's answer the words
+  ``web-<op_id>`` to the topic, event_context, append_history, enqueue_chat_job). A turn the topic's model settings refuse
+  (app/submission.py precheck) fails before anything is written or done for it, saying why; nothing of it is said in Feishu. To a topic that waits for the owner's answer the words
   are taken as a message in its thread is in Feishu (app/clicks/interaction.py _interactive_command): with one question waiting they are its
   answer, written (``answer_0``, through the question's own submit path); with several waiting, or one the project's lead holds, they are
   refused, to be answered on the question, and the question is never closed by them (a 补充说明 alone, the page's handiest box,
@@ -453,21 +454,13 @@ class Ops:
             if stage == "paused":
                 raise ValueError(f"那一轮（#{target_job_id}）已暂停等待你的回答，这条补充未并入；请先查看问题再发送")
             target_live = target
-        raw_text = text
-        attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
-        text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
-        if lead and attachments_block:
-            project_context.owner_files(state, topic, chat, attachments_block, state / "topics" / topic / "incoming_media",
-                                        self.runtime.log)
         # A topic's words while its question waits answer it (``answer_with_words``), unless explicitly queued for a
         # later turn (``delivery == "queue"``, which pauses behind the open question until it is answered). A lead's
         # words are always a turn of their own and its question waits on, as in Feishu.
         asking = not lead and self.asking(state, chat, topic)
         if asking and delivery != "queue" and target_live is None:
-            return self.answer_with_words(state, chat, topic, row, raw_text, attachments=attachments_block)
-        if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
-            projects.update(state, lead["id"], project_loop.owner_spoke)
-            avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
+            attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
+            return self.answer_with_words(state, chat, topic, row, text, attachments=attachments_block)
         op_id = str(row.get("op_id") or "").strip()
         message = PREFIX + op_id
         owner = self.runtime.access.owner_id()
@@ -475,16 +468,32 @@ class Ops:
         where = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if where.topic_id != topic:
             raise ValueError("这个话题现在不能收话")
+        steering = app.steering
+        # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
+        live = target_live if target_live is not None else supplement_target_of(
+            self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
+        steers = delivery != "queue" and live is not None and steering.steer_stage(live) != "paused"
+        # Words that will be a turn of their own are checked before anything is done for them: a turn the topic's model
+        # settings refuse fails here with why (the model, the budget, the budgets it has), and leaves no history line, no
+        # project receipt and no attachment in the project's library behind. Not said in Feishu (Submission.refuse).
+        refused = "" if steers else app.submission.precheck(where, chat, message)
+        if refused:
+            raise ValueError(refused)
+        raw_text = text
+        attachments_block = self.attach(state, topic, "", files, reuse_ids=reuse_ids) if (files or reuse_ids) else ""
+        text = "\n\n".join(part for part in (raw_text, attachments_block) if part)
+        if lead and attachments_block:
+            project_context.owner_files(state, topic, chat, attachments_block, state / "topics" / topic / "incoming_media",
+                                        self.runtime.log)
+        if lead and lead.get("state") == projects.DONE:  # His words open a finished project again (a steer reaches no owner_turn).
+            projects.update(state, lead["id"], project_loop.owner_spoke)
+            avatars.reopen_lead(state, str(lead.get("chat_id") or chat), lead["id"])
         from covey.app.web import web_images
 
         project_loop.heard(state, topic, web_images.scrub(text))  # The owner's word in a project's thread: a receipt, as a Feishu message makes.
         # A group's topic (data contract v61): its model is told who speaks, as a message in the group starts (app/app.py).
         prompt = text if chat == self.runtime.access.owner_space() else "发送者：用户\n\n" + text
-        steering = app.steering
-        # When target_job_id is given, only deliver to that running job; otherwise pick the active task for old clients.
-        live = target_live if target_live is not None else supplement_target_of(
-            self.runtime.jobs.topic_jobs(topic, chat), steering.steer_stage)
-        if delivery != "queue" and live is not None and steering.steer_stage(live) != "paused":
+        if steers:
             try:
                 requeue = {
                     "text": text,
@@ -506,6 +515,9 @@ class Ops:
                 if target_live is not None and steering.steer_stage(target_live) == "ended":
                     raise ValueError(f"那一轮（#{target_job_id}）已经结束，这条补充未发送；如需开启新一轮请重新发送") from exc
                 self.runtime.log(f"web say queued instead job=#{live.job_id}: {exc}")
+            refused = app.submission.precheck(where, chat, message)  # Not taken by the task: a turn of its own after all.
+            if refused:
+                raise ValueError(refused)
         append_history(where.history_path, "user", text, {
             "message_id": message,
             "chat_id": chat,

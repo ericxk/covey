@@ -341,10 +341,14 @@ class AntigravityBackend(BackendRuntime):
         """An empty model is agy's own default; a budget agy does not know never reaches it, nor one the saved
         catalog says the model lacks (agy refuses those itself, after starting)."""
         if effort and effort not in EFFORTS:
-            raise ValueError("Antigravity 不支持所选推理档位")
+            raise ValueError(f"Antigravity 没有推理档位 {effort}（可选：{'、'.join(EFFORTS)}），请换档位后再发")
         levels = self.levels(ctx, model)
         if effort and levels and effort not in levels:
-            raise ValueError("此模型不支持所选推理档位")
+            # Its name as the launch card lists it, and the id beside it when they differ (a gateway's row may have no name).
+            name = str((self.model_catalog(ctx).get(model) or {}).get("display_name") or model)
+            shown = name if name == model else f"{name}（{model}）"
+            raise ValueError(f"Antigravity 的模型 {shown} 不支持推理档位 {effort}（它可选：{'、'.join(levels)}），"
+                             "请换模型或档位后再发")
         return model, effort
 
     def levels(self, ctx, model):

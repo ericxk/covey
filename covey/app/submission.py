@@ -19,11 +19,12 @@ from covey.cards.review import recent_user_questions, render_stream_status
 from covey.cards.streaming import steer_label
 from covey.core.scheduler import (ANSWER_PREFIX, is_answer_continuation, keeps_slot, room_for, topic_limit,
                                   topic_waiting_for_question, worker_limit)
-from covey.core.butler import HOLD_STATUS, traits_of
+from covey.core.butler import HOLD_STATUS, is_butler_root_or_track, traits_of
 from covey.core.state import read_object, write_json
 from covey.core.turn_words import BOARD
 from covey.core.history_storage import recent_history
-from covey.core.topics import START_AT_ONCE, bind_topic, proxy_topic, read_topic, rootless_context, topic_label, workspace_locked
+from covey.core.topics import (START_AT_ONCE, bind_topic, label_title, proxy_topic, read_topic, rootless_context, topic_label,
+                               workspace_locked)
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import load_config, resolve_selection, topic_context, touch_workspace
 from covey.app import butler_reactions
@@ -208,6 +209,20 @@ def queue_status(state_dir, ahead, now=None):
 
 class HarnessChanged(ValueError):
     """The topic was bound to another Harness (换配置 or the launch card) after this submission was routed."""
+
+
+def whose_task(state_dir, topic_id, chat_id) -> str:
+    """Whose task a refusal said at the chat's top level was, so it does not stand there unattributed: 管家, 专项「名」负责人,
+    or 话题 T12「标题」; "" for a context of no topic."""
+    if not topic_id:
+        return ""
+    if is_butler_root_or_track(topic_id, chat_id):
+        return "管家"
+    label, title = label_title(state_dir, topic_id)
+    if label == "专项":  # A project's lead (core/topics.py label_title): the project's name.
+        return f"专项「{title}」负责人" if title else "专项负责人"
+    return f"话题 {label}".strip() + (f"「{title}」" if title else "")
+
 
 class Submission:
     """One Harness's submission of a topic's work: the context of a topic's message, a new job
@@ -646,6 +661,37 @@ class Submission:
         """Publish the launch card (model, effort, workspace) for a topic that has none of them yet."""
         return publish_launch_cards(self.topics, self.voice, ctx, chat_id, message_id, new_topic=new_topic)
 
+    def precheck(self, ctx, chat_id, message_id, *, top="") -> str:
+        """Why a new job of ctx's topic would be refused before it is queued (its model settings: the check
+        ``enqueue_chat_job`` makes first), said as ``refuse`` says it; "" when it would be queued. Every caller asks this
+        before the message goes into the topic's history or anything is done for it (a project's receipt, a finished
+        project opened again): a refused message must leave no history line behind, since the web page draws a line
+        carrying its op's ``source_op`` as words that were sent. In a task runner it raises RuntimeError, as
+        ``enqueue_chat_job`` does, before anything is said."""
+        self.runtime.refuse_new_job()
+        try:
+            self.models.prepare_submission_context(ctx)
+        except (ValueError, OSError, RuntimeError) as exc:
+            return self.refuse(ctx, chat_id, message_id, exc, top=top)
+        return ""
+
+    def refuse(self, ctx, chat_id, message_id, exc, *, top="") -> str:
+        """The words of a new job its model settings refuse (``exc``: why, as the backend says it: the model, the budget,
+        the budgets it has), said where its sender reads them and returned. In Feishu: in the topic's thread, or at the
+        chat's top level naming whose task it was (``whose_task``: a lead's or the butler's turn has no thread to answer
+        in). Words from the web page (core/web_sync.py is_web_message) are not said in Feishu: there is no Feishu message
+        of theirs to answer, so they would land at the private chat's top level with nothing to say whose they were; the
+        page's op fails with the returned words instead (app/web/web_ops.py)."""
+        words = f"任务未提交，模型配置有问题：{exc}"
+        self.runtime.log(f"job refused by its model settings message={str(message_id)[-12:]}: {exc}")
+        if web_sync.is_web_message(message_id):
+            return words
+        who = "" if ctx.reply_to_message_id else whose_task(ctx.state_dir, getattr(ctx, "topic_id", ""), chat_id)
+        self.messenger.reply(ctx, chat_id, f"{who}的{words}" if who else words,
+                             self.voice.key("model-config-error", message_id), voice=self.voice)
+        butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)  # Said in its topic's thread.
+        return words
+
     def enqueue_chat_job(
         self, ctx: Any, content: str, chat_id: str, message_id: str,
         *, prompt_content: str | None = None, recovery_context: dict | None = None, received_at=None, title: str = "",
@@ -667,9 +713,7 @@ class Submission:
         try:
             ctx = self.models.prepare_submission_context(ctx)
         except (ValueError, OSError, RuntimeError) as exc:
-            self.messenger.reply(ctx, chat_id, "任务未提交：模型配置无法确认。" + str(exc),
-                                 self.voice.key("model-config-error", message_id), voice=self.voice)
-            butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)  # Said in its topic's thread.
+            self.refuse(ctx, chat_id, message_id, exc, top=top)
             return None
         history_snapshot = recent_history(ctx.history_path)
         timing.mark("prepare")

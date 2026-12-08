@@ -422,7 +422,8 @@ class WebQueueQuestionConsistencyTest(WebCase):
         self._step = 0
         self.app.steering = SimpleNamespace(steer_stage=job_stage, deliver_steer=self.app.deliver)
         self.app.controls = SimpleNamespace(cancel_reply_job_from_card=lambda *a, **k: True)
-        self.app.submission = SimpleNamespace(event_context=self.app.event_context, enqueue_chat_job=self.app.enqueue)
+        self.app.submission = SimpleNamespace(precheck=lambda *a, **k: "", event_context=self.app.event_context,
+                                              enqueue_chat_job=self.app.enqueue)
         self.answered_calls = []
         self.app.questions = SimpleNamespace(
             submit_answer=lambda ctx, chat, token, fields, mid, **kw: self.answered_calls.append((token, fields)),

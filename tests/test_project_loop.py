@@ -50,7 +50,8 @@ def lead_app(case):
         case.sources.append(fields.get("source"))
         return SimpleNamespace(job_id=len(case.queued))
     return SimpleNamespace(harness=SimpleNamespace(context=object()), controls=object(),
-                           submission=SimpleNamespace(event_context=event_context, enqueue_chat_job=enqueue))
+                           submission=SimpleNamespace(precheck=lambda *a, **k: "", event_context=event_context,
+                                                      enqueue_chat_job=enqueue))
 
 
 def butler_topic(case, message):

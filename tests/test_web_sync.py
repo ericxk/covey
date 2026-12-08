@@ -142,7 +142,8 @@ class FakeApp:
         self.case = case
         self.queued, self.steered, self.answers, self.stopped, self.painted = [], [], [], [], []
         self.harness = SimpleNamespace(context=object())
-        self.submission = SimpleNamespace(event_context=self.event_context, enqueue_chat_job=self.enqueue)
+        self.submission = SimpleNamespace(precheck=lambda *a, **k: "", event_context=self.event_context,
+                                          enqueue_chat_job=self.enqueue)
         self.steering = SimpleNamespace(steer_stage=lambda job: "running", deliver_steer=self.deliver)
         self.answered_by = []  # Who each answer of ``answers`` was by (app/questions/questions.py owner_submitted).
         self.questions = SimpleNamespace(submit_answer=lambda ctx, chat, token, fields, event, by=None: (

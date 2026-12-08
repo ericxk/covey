@@ -92,15 +92,18 @@ class Questions:
     - ``cards``: the task card's question element and the record panels redrawn with it.
     - ``enqueue_chat_job``: submits the job that carries an answer on, as a topic message would be
       (late-bound: submitting a job acknowledges the answered question, so it sits above Questions).
+    - ``precheck``: why a new job of a topic would be refused (app/submission.py Submission.precheck, late-bound as
+      ``enqueue_chat_job``), asked before a 先问一句 goes into the topic's history.
     """
 
-    def __init__(self, harness, *, runtime, messenger, cards, enqueue_chat_job, artifacts=None) -> None:
+    def __init__(self, harness, *, runtime, messenger, cards, enqueue_chat_job, precheck, artifacts=None) -> None:
         self.harness = harness
         self.runtime = runtime
         self.messenger = messenger
         self.voice = harness.voice
         self.cards = cards
         self.enqueue_chat_job = enqueue_chat_job
+        self.precheck = precheck
         self.artifacts = artifacts
         # Questions whose saved answer is on its way: delivered to the task that asks, or queued after its click was
         # acknowledged. Another answer of them meanwhile is told one went (WAVE12 §5.4 R2).
@@ -580,7 +583,10 @@ class Questions:
         message of the topic is (app/submission.py enqueue_chat_job with ``steer``): into the task the topic runs, as
         a supplement, when it takes one, else as the topic's next turn. ``message_id`` starts with ASK_PREFIX, so the
         turn does not take the task that waits for an answer for one that went on (app/clicks/task_controls.py). ``prior``: the
-        checkpoint it goes on from. The job, or None when it was not queued (the topic was told why)."""
+        checkpoint it goes on from. The job, or None when it was not queued (the topic was told why, and its history has
+        no line of it)."""
+        if self.precheck(ctx, chat, message_id):
+            return None
         append_history(ctx.history_path, "user", text, {"message_id": message_id})
         return self.enqueue_chat_job(ctx, shown, chat, message_id, prompt_content=text, recovery_context=prior,
                                      title=title, sender_id=sender, steer=True)

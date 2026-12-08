@@ -105,13 +105,16 @@ class BridgeApp:
         def enqueue_chat_job(ctx, content, chat_id, message_id, **fields):
             return self.submission.enqueue_chat_job(ctx, content, chat_id, message_id, **fields)
 
+        def precheck(ctx, chat_id, message_id):
+            return self.submission.precheck(ctx, chat_id, message_id)
+
         self.cards = Cards(harness, runtime=runtime, messenger=messenger, record_job_state=record_job_state,
                            topics=topics)
         self.compaction = Compaction(harness, runtime=runtime)
         self.rewinds = Rewinds(harness, runtime=runtime)
         self.forks = Forks(harness, runtime=runtime, messenger=messenger, cards=self.cards, sessions=self.sessions)
         self.questions = Questions(harness, runtime=runtime, messenger=messenger, cards=self.cards,
-                                   enqueue_chat_job=enqueue_chat_job)
+                                   enqueue_chat_job=enqueue_chat_job, precheck=precheck)
         self.artifacts = Artifacts(harness, runtime=runtime, messenger=messenger, cards=self.cards,
                                    copies=self.questions)
         self.questions.artifacts = self.questions.display.artifacts = self.artifacts
@@ -292,15 +295,8 @@ class BridgeApp:
                 and self.quick_ask(self, ctx, enriched.event, content)):
             timing.outcome("quick_ask")
             return
-        project_loop.heard(ctx.state_dir, ctx.topic_id, content)  # The owner's word in a project's thread: a receipt.
-        project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched.text, ctx.history_path.parent / "incoming_media",
-                                    self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
         prompt = (access.sender_label(event) + "\n\n" + enriched.text) if group else enriched.text
-        # The chat before a group message that starts a topic goes to the model only (not into the history line, nor the
-        # words the memory reads as the owner's); read here, outside every lock (app/panels/group_context.py).
-        sent = prompt + group_context.block(enriched.event, ctx, access, self.runtime.log) \
-            if group and supplement is None and fetch_message_details else prompt
-        if supplement is not None:
+        if supplement is not None:  # The butler's (app/butler/butler.py): a task of its family running may take the words.
             taken = supplement(ctx, prompt, message_id, content=content, sender=sender)
             if isinstance(taken, type(ctx)):
                 ctx = taken  # A supplement the task refused: a track of its own, queued in its topic (app/butler/butler_tracks.py).
@@ -308,6 +304,21 @@ class BridgeApp:
                 timing.outcome("supplement")
                 source_watch.note(self, ctx, event, message_id, chat_id, sender, enriched.text, steered=True)
                 return
+        # A turn of its own: one the topic's model settings refuse is said so (in its thread, or naming the topic at the top
+        # level) before it is written into the history or anything is done for it; its ledger entry keeps why, for the web
+        # page's words to the butler (app/unified.py web_message).
+        refused = self.submission.precheck(ctx, chat_id, message_id, **({"top": top} if top else {}))
+        if refused:
+            timing.outcome("refused")
+            inbound_ledger.note(ctx.state_dir, message_id, "not_queued", topic_id=ctx.topic_id, event=event, why=refused)
+            return
+        project_loop.heard(ctx.state_dir, ctx.topic_id, content)  # The owner's word in a project's thread: a receipt.
+        project_context.owner_files(ctx.state_dir, ctx.topic_id, chat_id, enriched.text, ctx.history_path.parent / "incoming_media",
+                                    self.runtime.log)  # A file to a project's lead: into its library (COVEY_PROJECT_MEMORY=1).
+        # The chat before a group message that starts a topic goes to the model only (not into the history line, nor the
+        # words the memory reads as the owner's); read here, outside every lock (app/panels/group_context.py).
+        sent = prompt + group_context.block(enriched.event, ctx, access, self.runtime.log) \
+            if group and supplement is None and fetch_message_details else prompt
         append_history(ctx.history_path, "user", prompt, {**enriched.event, "display_content": content})
         timing.mark("history")
         # A topic's message while its task runs goes into that task (app/submission.py steers_on_arrival).

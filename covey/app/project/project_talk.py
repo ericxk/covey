@@ -265,6 +265,10 @@ class ProjectTalk:
             self._repaint(ctx, chat, source, project_talk_sent(name, text, steered=True, card_url=url),
                           fallback_text=f"已补充给「{name}」负责人。", event_id=event_id)
             return
+        refused = app.submission.precheck(lead_ctx, chat, mid)
+        if refused:
+            on_retry(f"没有发出：{refused}。内容已保留，改好后可再提交。", False)
+            return
         append_history(lead_ctx.history_path, "user", text, {"message_id": mid})
         if app.submission.enqueue_chat_job(lead_ctx, text, chat, mid, title=name, source=origin,
                                            handoff=handoff) is None:

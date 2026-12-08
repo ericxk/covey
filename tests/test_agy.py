@@ -902,7 +902,9 @@ class AntigravityTests(unittest.TestCase):
         from covey.app.launch_models import refresh_catalog
         os.environ["FAKE_AGY_SCENARIO"] = "ok"
         refresh_catalog(self.app.apps["agy"], self.ctx)
-        with self.assertRaisesRegex(ValueError, "不支持所选推理档位"):
+        # Why, in words the owner acts on: the model, the budget it lacks, the budgets it has, and what to do.
+        with self.assertRaisesRegex(ValueError, r"Gemini 4 Neon（gemini-4-neon） 不支持推理档位 medium（它可选：low、high），"
+                                                r"请换模型或档位后再发"):
             self.backend.run(RunRequest(dataclasses.replace(self.ctx, model="gemini-4-neon", effort="medium"), "x"))
         self.assertFalse((self.root / "record.json").exists())
         _result, *_rest, record = self.run_agy("ok", ctx=dataclasses.replace(

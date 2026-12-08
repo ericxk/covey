@@ -641,6 +641,8 @@ class Collaboration:
                                           .get("message_id")} if (record.get("source") or {}).get("asserted_by")
                                           == turn_source.PARTY_OWNER else {})},
                                   collab=record["id"], ask=ask["id"])
+        if app.submission.precheck(target, chat, message):
+            return None  # Refused by the helper's model settings, said there: no history line left behind.
         append_history(target.history_path, "user", text, {"message_id": message, "chat_id": chat})
         return app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=text, sender_id=owner,
                                                source=source)
@@ -1018,6 +1020,8 @@ class Collaboration:
             return None
         source = turn_source.make(turn_source.REPLY, asserted_by=turn_source.PARTY_BRIDGE,
                                   origin={"topic": integrator, "chat": chat}, collab=record["id"])
+        if app.submission.precheck(target, chat, message):
+            return None  # Refused by the integrator's model settings, said there: no history line left behind.
         append_history(target.history_path, "user", text, {"message_id": message, "chat_id": chat})
         return app.submission.enqueue_chat_job(target, text, chat, message, prompt_content=text,
                                                sender_id=self.runtime.owner_open_id or "", source=source)

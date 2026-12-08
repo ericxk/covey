@@ -75,8 +75,10 @@ def failed_text(gateway):
 def check(ctx, gateway, account):
     model, effort = ctx.model[len(gateway.prefix):], ctx.effort
     if effort == ULTRA:
-        if ULTRA not in efforts(account.get(model)):
-            raise ValueError(f"此 {gateway.display} 模型不支持所选推理档位")
+        levels = efforts(account.get(model))
+        if ULTRA not in levels:
+            raise ValueError(f"{gateway.display} 的模型 {model} 不支持推理档位 {ULTRA}"
+                             f"（它可选：{'、'.join(levels) or '无'}），请换模型或档位后再发")
         effort = ULTRA_WIRE  # What the gateway receives.
     connection.check_model(gateway, ctx.state_dir, connection.RESPONSES, model, effort)
 

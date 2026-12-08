@@ -628,6 +628,9 @@ class Schedules:
         target = app.submission.event_context(app.harness.context, {"chat_id": chat, "message_id": message})
         if target.topic_id != topic:
             return "", "管家的话题对不上"
+        refused = app.submission.precheck(target, chat, message)
+        if refused:
+            return "", refused
         append_history(target.history_path, "user", shown, {"message_id": message, "chat_id": chat})
         job = app.submission.enqueue_chat_job(target, shown, chat, message, prompt_content=text, sender_id=owner, source=source)
         return (str(getattr(job, "message_id", "") or message), "") if job is not None else ("", "管家没有接下这一轮")

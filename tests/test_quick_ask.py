@@ -268,7 +268,7 @@ class QueueTest(Case):
             contexts.append(event)
             return SimpleNamespace(topic_id=channel, history_path=self.state / "topics" / channel / "history.jsonl")
         self.topics.apps["claude"] = SimpleNamespace(harness=SimpleNamespace(context=SimpleNamespace()),
-                                                    submission=SimpleNamespace(event_context=event_context,
+                                                    submission=SimpleNamespace(precheck=lambda *a, **k: "", event_context=event_context,
                                                                                enqueue_chat_job=enqueue))
         with mock.patch.object(qa.stuck_check, "facts", return_value={}), \
                 mock.patch.object(qa.stuck_check, "facts_lines", return_value=["阶段：跑 Bench（3/5 步）"]):

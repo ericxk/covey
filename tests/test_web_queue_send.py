@@ -71,7 +71,8 @@ class WebQueueSendOpsTest(WebCase):
             job.steer_target_job_id = existing[-1].job_id if existing else 0
             return job
 
-        self.app.submission = SimpleNamespace(event_context=self.app.event_context, enqueue_chat_job=enqueue_with_target)
+        self.app.submission = SimpleNamespace(precheck=lambda *a, **k: "", event_context=self.app.event_context,
+                                              enqueue_chat_job=enqueue_with_target)
 
     def test_say_delivery_queue_skips_steer_and_enqueues_behind_running_job(self):
         self.topic(status="running", lines=(("user", "先跑任务一"),))
@@ -786,7 +787,8 @@ class WebQueueCollectAndPairingTest(WebCase):
                       message_id=message, status="queued", user_text=content, model="opus")
             return job
 
-        self.app.submission = SimpleNamespace(event_context=self.app.event_context, enqueue_chat_job=enqueue_and_persist)
+        self.app.submission = SimpleNamespace(precheck=lambda *a, **k: "", event_context=self.app.event_context,
+                                              enqueue_chat_job=enqueue_and_persist)
         self.web.op("say", 2, "op-new-q", TOPIC, text="排到下一轮的新话", delivery="queue")
         self.assertEqual(self.sync.inbox_once(), 1)
         rec_new = read_job_record(job_path(self.state, "web-op-new-q"))
