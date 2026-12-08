@@ -14,6 +14,7 @@ import { LongImagePreview, idsKey, idsOf, longImageKey } from '../client/src/cv/
 
 const CV = new URL('../client/src/cv/', import.meta.url);
 const MODAL = new URL('ShareModal.tsx', CV).href;
+const PICKER = new URL('SharePicker.tsx', CV).href;
 
 // ---- 只认依赖数组的小钩子运行时：一次只挂一个组件 ----
 const hooks = { current: null };
@@ -70,16 +71,21 @@ globalThis.__fakeReact = {
 // ---- 弹窗之外的东西：画长图、blob 地址、Image、window ----
 const box = {
   draws: 0,
+  lastDraw: null,
   hold: false,
   release: null,
   made: [],
   revoked: [],
   keydownAdds: 0,
+  keydownHandlers: new Set(),
+  pick: null,
+  wide: true,
   toasts: [],
 };
 globalThis.__shareBox = box;
 box.draw = (doc, opts) => {
   box.draws += 1;
+  box.lastDraw = { doc, opts };
   const result = {
     blob: new Blob(['png']),
     width: opts.width,
@@ -100,21 +106,27 @@ URL.revokeObjectURL = (url) => {
   box.revoked.push(url);
 };
 globalThis.window = {
-  addEventListener: (type) => {
-    if (type === 'keydown') box.keydownAdds += 1;
+  addEventListener: (type, fn) => {
+    if (type === 'keydown') {
+      box.keydownAdds += 1;
+      box.keydownHandlers.add(fn);
+    }
   },
-  removeEventListener: () => {},
+  removeEventListener: (type, fn) => {
+    if (type === 'keydown') box.keydownHandlers.delete(fn);
+  },
   setTimeout,
   clearTimeout,
   location: { origin: 'http://localhost' },
 };
 
-const lucide = /import\s*\{([^}]*)\}\s*from\s*'lucide-react'/u.exec(readFileSync(new URL(MODAL), 'utf8'))[1]
+const lucideNames = (url) => /import\s*\{([^}]*)\}\s*from\s*'lucide-react'/u.exec(readFileSync(new URL(url), 'utf8'))[1]
   .split(',')
   .map((name) => name.trim().split(/\s+as\s+/u)[0])
   .filter(Boolean);
+const lucide = [...new Set([...lucideNames(MODAL), ...lucideNames(PICKER)])];
 const STUBS = {
-  react: 'const R = globalThis.__fakeReact; export default R; export const { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect } = R;',
+  react: 'const R = globalThis.__fakeReact; export default R; export const { useState, useMemo, useCallback, useRef, useEffect, useLayoutEffect, memo } = R;',
   'react/jsx-runtime': 'export const jsx = (type, props, key) => ({ type, props, key }); export const jsxs = jsx; export const Fragment = "Fragment";',
   'react-dom': 'export const createPortal = (node) => node;',
   'lucide-react': lucide.map((name) => `export const ${name} = () => null;`).join('\n'),
@@ -125,14 +137,14 @@ const STUBS = {
   '@client/src/api/workbench': 'export const createShare = async () => ({}); export const deleteShare = async () => {}; export const fetchShares = async () => [];',
   '@client/src/hooks/use-workbench': 'export const newOpId = () => "op";',
   '@client/src/lib/clipboard': 'export const copyText = async () => true;',
-  '@client/src/hooks/use-breakpoint': 'export const useIsDesktop = () => true; export const useIsWide = () => true;',
+  '@client/src/hooks/use-breakpoint': 'export const useIsDesktop = () => true; export const useIsWide = () => globalThis.__shareBox.wide;',
   './sendOp': 'export const sendOp = async () => ({ phase: "done" });',
   './longImage': 'export const renderLongImageWithLayout = (doc, opts) => globalThis.__shareBox.draw(doc, opts);',
   './bgInert': 'export const useBackgroundInert = () => {};',
   './useFloatingPop': 'export const portalRoot = () => null;',
   './m/Sheet': 'export const Sheet = () => null;',
-  './SharePicker': 'export const SharePicker = () => null;',
-  './RoleAvatar': 'export const pictureUrl = () => undefined;',
+  './SharePicker': 'export const SharePicker = (props) => { globalThis.__shareBox.pick = props.onPick; return null; };',
+  './RoleAvatar': 'export const pictureUrl = () => undefined; export const TopicBadge = () => null;',
   './share.css': 'export {};',
   './m/board-settings.css': 'export {};',
 };
@@ -140,24 +152,26 @@ const REAL = new Set(['./shareRedact', './shareFormat', './sharePreview']);
 
 registerHooks({
   resolve(specifier, context, next) {
-    if (context.parentURL !== MODAL) return next(specifier, context);
+    if (context.parentURL !== MODAL && context.parentURL !== PICKER) return next(specifier, context);
     if (Object.hasOwn(STUBS, specifier)) {
       return { url: `data:text/javascript,${encodeURIComponent(STUBS[specifier])}`, shortCircuit: true };
     }
     if (REAL.has(specifier)) return { url: new URL(`${specifier.slice(2)}.ts`, CV).href, shortCircuit: true };
-    throw new Error(`ShareModal 多了依赖 ${specifier}：在 share-preview.test.mjs 的 STUBS 里给它一个桩`);
+    throw new Error(`ShareModal/SharePicker 多了依赖 ${specifier}：在 share-preview.test.mjs 的 STUBS 里给它一个桩`);
   },
   load(url, context, next) {
-    if (url !== MODAL) return next(url, context);
+    if (url !== MODAL && url !== PICKER) return next(url, context);
     const out = ts.transpileModule(readFileSync(new URL(url), 'utf8'), {
-      fileName: 'ShareModal.tsx',
+      fileName: url === MODAL ? 'ShareModal.tsx' : 'SharePicker.tsx',
       compilerOptions: { jsx: ts.JsxEmit.ReactJSX, module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
     });
     return { format: 'module', source: out.outputText, shortCircuit: true };
   },
 });
 
+globalThis.__fakeReact.memo = (fn) => fn;
 const { ShareModal } = await import(MODAL);
+const { SharePicker } = await import(PICKER);
 
 // ---- 渲染出来的元素树 ----
 function* walk(node) {
@@ -240,7 +254,8 @@ const ROUNDS = [
 // 背景每轮询一次：一份内容一样、引用全新的轮次数组，还有一个新的 onClose
 const poll = () => ({ allRounds: structuredClone(ROUNDS), onClose: () => {} });
 const reset = () => {
-  Object.assign(box, { draws: 0, hold: false, release: null, made: [], revoked: [], keydownAdds: 0, toasts: [], docRenders: 0, webRenders: 0 });
+  box.keydownHandlers.clear();
+  Object.assign(box, { draws: 0, lastDraw: null, hold: false, release: null, made: [], revoked: [], keydownAdds: 0, pick: null, wide: true, toasts: [], docRenders: 0, webRenders: 0 });
 };
 const open = async () => {
   reset();
@@ -381,4 +396,177 @@ test('预览账本：同一指纹不重复要、晚到的旧结果作废、失�
   assert.deepEqual(box.revoked, ['u1', 'u2']);
   preview.close();
   assert.deepEqual(box.revoked, ['u1', 'u2', 'u3']);
+});
+
+test('ShareModal 焦点在标题框或搜索框时按 Esc 先失焦/清词，不直接关闭弹窗；非输入焦点与抽屉照常逐层收起', async () => {
+  reset();
+  let closed = 0;
+  const modal = mount({ topicTitle: '推理档位', subtitle: '专项负责人对话', initialRoundKey: 'r2', allRounds: structuredClone(ROUNDS), onClose: () => { closed += 1; } });
+  await modal.settle();
+
+  const dispatchWinEsc = (extra = {}) => {
+    const ev = {
+      key: 'Escape',
+      isComposing: false,
+      keyCode: 27,
+      defaultPrevented: false,
+      preventDefault() { this.defaultPrevented = true; },
+      stopPropagation() {},
+      ...extra,
+    };
+    for (const fn of [...box.keydownHandlers]) fn(ev);
+    return ev;
+  };
+
+  // 1) 焦点在标题输入框时按 Esc：只失焦并阻断冒泡，不关整个弹窗
+  const titleNode = [...walk(modal.tree)].find((n) => n.type === 'input' && n.props?.id === 'shm-title');
+  assert.ok(titleNode, '应渲染标题输入框 #shm-title');
+  let titleBlurred = 0;
+  const titleEl = { tagName: 'INPUT', type: 'text', blur() { titleBlurred += 1; } };
+  let titleStopped = false;
+  let titlePrevented = false;
+  titleNode.props.onKeyDown?.({
+    key: 'Escape',
+    keyCode: 27,
+    nativeEvent: { isComposing: false },
+    currentTarget: titleEl,
+    preventDefault() { titlePrevented = true; },
+    stopPropagation() { titleStopped = true; },
+  });
+  const winAfterTitle = dispatchWinEsc({ target: titleEl, defaultPrevented: titlePrevented });
+  assert.equal(closed, 0, '标题框内按 Esc 不得关闭整个分享弹窗');
+  assert.equal(titleBlurred, 1, '标题框内按 Esc 应先失焦');
+  assert.equal(winAfterTitle.defaultPrevented, true, '标题框内 Esc 须标记 defaultPrevented 防冒泡关底层的 Sheet/弹窗');
+  assert.equal(titleStopped, true, '标题框内 Esc 须阻断向上传播');
+
+  // 2) 焦点在搜索框（经 window 事件）按 Esc：同样失焦且不关弹窗
+  let searchBlurred = 0;
+  const searchEl = { tagName: 'INPUT', type: 'search', blur() { searchBlurred += 1; } };
+  const evSearch = dispatchWinEsc({ target: searchEl });
+  assert.equal(closed, 0, '搜索框内按 Esc 不得关闭整个分享弹窗');
+  assert.equal(searchBlurred, 1, '搜索框内按 Esc 应失焦');
+  assert.equal(evSearch.defaultPrevented, true);
+
+  // 3) 中文输入法组字中按 Esc：不失焦也不关弹窗
+  let imeBlurred = 0;
+  dispatchWinEsc({ target: { tagName: 'INPUT', type: 'text', blur() { imeBlurred += 1; } }, isComposing: true });
+  dispatchWinEsc({ target: { tagName: 'INPUT', type: 'text', blur() { imeBlurred += 1; } }, keyCode: 229 });
+  assert.equal(imeBlurred, 0);
+  assert.equal(closed, 0);
+
+  // 4) 焦点不在文本输入控件（如普通按钮或复选开关）时按 Esc：正常关闭弹窗
+  dispatchWinEsc({ target: { tagName: 'INPUT', type: 'checkbox' } });
+  assert.equal(closed, 1, '非文本输入控件按 Esc 应照常关闭弹窗');
+  modal.unmount();
+
+  // 5) 窄屏抽屉打开时：焦点在输入框按 Esc 不关抽屉也不关弹窗，焦点离开输入框后再按先关抽屉、再按关弹窗
+  reset();
+  box.wide = false;
+  let narrowClosed = 0;
+  const narrow = mount({ topicTitle: '推理档位', subtitle: '专项负责人对话', initialRoundKey: 'r2', allRounds: structuredClone(ROUNDS), onClose: () => { narrowClosed += 1; } });
+  await narrow.settle();
+  await narrow.click('改');
+  assert.ok([...walk(narrow.tree)].some((n) => n.props?.className === 'shm-drawer'), '点“改”后应打开选轮次抽屉');
+  let drawerSearchBlurred = 0;
+  dispatchWinEsc({ target: { tagName: 'INPUT', type: 'text', blur() { drawerSearchBlurred += 1; } } });
+  assert.equal(drawerSearchBlurred, 1);
+  assert.equal(narrowClosed, 0);
+  assert.ok([...walk(narrow.tree)].some((n) => n.props?.className === 'shm-drawer'), '输入框按 Esc 失焦时抽屉先保持打开');
+  dispatchWinEsc({ target: { tagName: 'DIV' } });
+  await narrow.settle();
+  assert.equal(narrowClosed, 0, '非输入焦点首按 Esc 应仅收起抽屉');
+  assert.equal([...walk(narrow.tree)].some((n) => n.props?.className === 'shm-drawer'), false, '首按 Esc 后抽屉应已关闭');
+  dispatchWinEsc({ target: { tagName: 'DIV' } });
+  assert.equal(narrowClosed, 1, '再按 Esc 应关闭整个弹窗');
+  narrow.unmount();
+});
+
+test('SharePicker 搜索框按 Esc：有词先清空留焦、空框再按失焦，两次均阻断冒泡不关弹窗', () => {
+  const state = { slots: [], effects: [], dirty: false, i: 0 };
+  let tree = null;
+  const renderPicker = () => {
+    hooks.current = state;
+    for (let n = 0; n < 10; n += 1) {
+      state.i = 0;
+      state.dirty = false;
+      tree = SharePicker({ rounds: structuredClone(ROUNDS), selected: ['r2'], initialKey: 'r2', onPick: () => {} });
+      state.effects.splice(0).forEach((run) => run());
+      if (!state.dirty) break;
+    }
+  };
+  renderPicker();
+  const findSearch = () => [...walk(tree)].find((n) => n.type === 'input' && n.props?.['aria-label'] === '搜索轮次里的字');
+  let input = findSearch();
+  assert.ok(input, 'SharePicker 应渲染轮次搜索框');
+
+  // 输入关键词后首次按 Esc：清空关键词、不失焦、阻止冒泡和默认行为
+  input.props.onChange({ target: { value: '第二轮' } });
+  renderPicker();
+  input = findSearch();
+  assert.equal(input.props.value, '第二轮');
+  let blurred = 0;
+  let prevented = false;
+  let stopped = false;
+  assert.equal(typeof input.props.onKeyDown, 'function', '搜索框须绑定 onKeyDown 处理 Esc');
+  input.props.onKeyDown({
+    key: 'Escape',
+    keyCode: 27,
+    nativeEvent: { isComposing: false },
+    currentTarget: { blur() { blurred += 1; } },
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  renderPicker();
+  input = findSearch();
+  assert.equal(input.props.value, '', '有搜索词时按 Esc 应先清空搜索词');
+  assert.equal(blurred, 0, '清空搜索词时保持聚焦便于继续搜');
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+
+  // 搜索框已空时再按 Esc：失焦并阻止冒泡，不误关整窗
+  prevented = false;
+  stopped = false;
+  input.props.onKeyDown({
+    key: 'Escape',
+    keyCode: 27,
+    nativeEvent: { isComposing: false },
+    currentTarget: { blur() { blurred += 1; } },
+    preventDefault() { prevented = true; },
+    stopPropagation() { stopped = true; },
+  });
+  assert.equal(blurred, 1, '空搜索框再按 Esc 应失焦');
+  assert.equal(prevented, true);
+  assert.equal(stopped, true);
+});
+
+test('ShareModal 端到端防漂移与防闪屏共存：涂红第 2 轮后再增勾第 1 轮不漏原文，轮询 20 次仍零重画', async () => {
+  reset();
+  const modal = mount({ topicTitle: '推理档位', subtitle: '专项负责人对话', initialRoundKey: 'r2', allRounds: structuredClone(ROUNDS), onClose: () => {} });
+  await modal.settle();
+  // 切到飞书文档页签展开逐块涂红，涂红第 2 轮的回答块
+  await modal.click('飞书文档');
+  await modal.click('逐块涂红');
+  await modal.click('第二轮的回答');
+  // 切回长图并往前加勾第 1 轮
+  await modal.click('长图');
+  const pickerNode = [...walk(modal.tree)].find((n) => typeof n.props?.onPick === 'function');
+  assert.ok(pickerNode, 'ShareModal 应把 onPick 传给 SharePicker');
+  pickerNode.props.onPick(['r1', 'r2']);
+  await modal.rerender({});
+  await modal.imgLoaded();
+
+  const last = box.lastDraw;
+  assert.ok(last, '增勾第 1 轮后应重画长图');
+  assert.equal(last.doc.turns.length, 4, '选中 r1+r2 应有 4 条记录');
+  const redactedSet = last.opts.redact.redactedBlocks;
+  assert.equal(redactedSet.size, 1, '增勾第 1 轮后手动涂红计数应保持为 1');
+  const [bid] = [...redactedSet];
+  assert.ok(!bid.startsWith('t1:'), `涂红编号不应停留在下标 t1:*，实际为 ${bid}`);
+  assert.ok(bid.includes('a2'), `涂红编号应稳定绑定第 2 轮回答 a2，实际为 ${bid}`);
+
+  // 确认增勾后背景轮询 20 次仍 0 重画（不破坏防闪屏缓存）
+  const drawsAfterPick = box.draws;
+  for (let n = 0; n < 20; n += 1) await modal.rerender(poll());
+  assert.equal(box.draws, drawsAfterPick, '带稳定涂红编号后背景轮询 20 次仍须零重画');
+  modal.unmount();
 });

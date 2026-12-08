@@ -372,7 +372,7 @@ export async function renderLongImageWithLayout(
     }
     const imgs = t.images ?? [];
     for (let ii = 0; ii < imgs.length; ii += 1) {
-      if (redactedBlocks.has(imageBlockId(ti, ii))) continue;
+      if (redactedBlocks.has(imageBlockId(t, ii, ti))) continue;
       const im = imgs[ii];
       if (!imgMap.has(im.dataUrl)) {
         const loaded = await loadHtmlImage(im.dataUrl);
@@ -454,7 +454,7 @@ export async function renderLongImageWithLayout(
 
           if (turn.role === 'owner') {
             // 提问是一块浅灰气泡：不写“我 · 时间”、不描边，字号跟回答一样；引用缩成一行淡字，正文不露 Markdown 记号
-            const ownerBid = ownerBlockId(ti);
+            const ownerBid = ownerBlockId(turn, ti);
             const ownerRedacted = redactedBlocks.has(ownerBid) || turn.body.trim() === REDACT_BLOCK_TOKEN;
             const said = ownerRedacted ? { quote: '', text: '' } : ownerShareText(turn.body);
             const bubbleMaxW = Math.round(contentW * 0.84);
@@ -491,7 +491,7 @@ export async function renderLongImageWithLayout(
               const rawImgs = turn.images ?? [];
               for (let ii = 0; ii < rawImgs.length; ii += 1) {
                 const im = rawImgs[ii];
-                const bid = imageBlockId(ti, ii);
+                const bid = imageBlockId(turn, ii, ti);
                 const imRedacted = redactedBlocks.has(bid);
                 const el = imRedacted ? null : (imgMap.get(im.dataUrl) ?? null);
                 if (!imRedacted && !el) continue;
@@ -634,7 +634,7 @@ export async function renderLongImageWithLayout(
           const blocks = parseShareMarkdownBlocks(turn.body);
           for (let bi = 0; bi < blocks.length; bi += 1) {
             const b = blocks[bi];
-            const bid = agentBlockId(ti, bi);
+            const bid = agentBlockId(turn, bi, ti);
             const isBlockRedacted = redactedBlocks.has(bid) || b.rawLines.join('\n').trim() === REDACT_BLOCK_TOKEN;
             if (y > limitY - 24) {
               truncated = true;
@@ -840,7 +840,7 @@ export async function renderLongImageWithLayout(
           const rawImgs = turn.images ?? [];
           for (let ii = 0; ii < rawImgs.length; ii += 1) {
             const im = rawImgs[ii];
-            const bid = imageBlockId(ti, ii);
+            const bid = imageBlockId(turn, ii, ti);
             const imRedacted = redactedBlocks.has(bid);
             const el = imRedacted ? null : (imgMap.get(im.dataUrl) ?? null);
             if (!imRedacted && !el) continue;

@@ -784,3 +784,43 @@ test('「⋯」开着时主区变宽变窄：跟着重读页头收起了哪几�
     globalThis.ResizeObserver = saved;
   }
 });
+
+test('200px 极窄侧栏顶栏防贴撞：侧栏声明容器查询，窄于约 220px 时收起排序按钮文字只留图标并保留无障碍与悬停提示', () => {
+  const root = postcss.parse(read('cv/desktop-v3.css'));
+  const sideDecls = new Map();
+  root.walkRules((r) => {
+    if (r.parent?.type === 'atrule' && r.parent.name === 'layer') {
+      sideDecls.set(r.selector, Object.fromEntries(r.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value])));
+    }
+  });
+  const sideContainer = sideDecls.get('.cv:not(.m) .side.a-side:not(.mini)') ?? sideDecls.get('.cv:not(.m) .side.a-side');
+  assert.ok(sideContainer, 'desktop-v3.css 应声明侧栏规则');
+  assert.ok(
+    sideContainer.container === 'side / inline-size'
+      || (sideContainer['container-type'] === 'inline-size' && sideContainer['container-name'] === 'side'),
+    '非收起侧栏须启用 side 容器查询以响应拖拽窄宽',
+  );
+
+  let hidesSortText = false;
+  let compactsSortBtn = false;
+  root.walkAtRules('container', (a) => {
+    if (!/^side\s*\(\s*max-width:\s*(\d+)px\s*\)$/u.test(a.params.trim())) return;
+    const maxW = Number(/max-width:\s*(\d+)px/u.exec(a.params)[1]);
+    // 侧栏左右各 8px padding，容器内容宽约 204–216px 对应外宽 220–232px：200px 必收起，240px（内容 224px）不误收
+    assert.ok(maxW >= 196 && maxW <= 216, `side 容器阈值应对应约 220px 外宽（内容宽 196–216px），实际 ${maxW}px`);
+    a.walkRules((r) => {
+      const decls = Object.fromEntries(r.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value]));
+      if (/\.qf-sort\s+\.qf-sort-tx\b/u.test(r.selector) && decls.display === 'none') hidesSortText = true;
+      if (/\.qf-sort\b/u.test(r.selector) && !/\.qf-sort-tx\b/u.test(r.selector) && decls.padding === '0') compactsSortBtn = true;
+    });
+  });
+  assert.equal(hidesSortText, true, '窄侧栏须在 @layer desktop 内收起排序按钮文字 .qf-sort-tx');
+  assert.equal(compactsSortBtn, true, '窄侧栏收起文字后须收紧 .qf-sort 为紧凑图标按钮');
+
+  const sideSrc = read('cv/Sidebar.tsx');
+  const sortMatch = sideSrc.match(/data-testid="side-sort-btn"[\s\S]{0,400}<\/button>/u);
+  assert.ok(sortMatch, 'Sidebar.tsx 应渲染 side-sort-btn');
+  assert.match(sortMatch[0], /<span className="qf-sort-tx">\{cur\.shortLabel\}<\/span>/u, '排序文字须使用 .qf-sort-tx 供极窄侧栏容器查询收起');
+  assert.match(sideSrc, /aria-label=\{`侧边栏排序：\$\{cur\.label\}`\}/u, '收起文字后须保留完整 aria-label');
+  assert.match(sideSrc, /title=\{`话题排序：\$\{cur\.label\}（点此切换）`\}/u, '收起文字后须保留完整 title 悬停提示');
+});

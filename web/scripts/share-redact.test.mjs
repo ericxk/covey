@@ -13,6 +13,7 @@ import {
   extractShareBlocks,
   findSensitiveRanges,
   hitLongImageBlock,
+  imageBlockId,
   redactMarkdownText,
   redactText,
   splitSensitiveSegments,
@@ -20,7 +21,8 @@ import {
   toggleRestoredHit,
 } from '../client/src/cv/shareRedact.ts';
 import { renderLongImageWithLayout } from '../client/src/cv/longImage.ts';
-import { roundsToShareTurns } from '../client/src/cv/shareFormat.ts';
+import { roundsToShareTurns, shareDocMarkdown, shareTurnsOf } from '../client/src/cv/shareFormat.ts';
+import { idsKey, idsOf } from '../client/src/cv/sharePreview.ts';
 import { renderShareDocument } from '../shared/shareHtml.ts';
 
 const readCv = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
@@ -543,4 +545,164 @@ test('脱敏补齐与新误伤清零：JSON/Python字典/全角冒号/下划线�
   assert.equal(longRed.autoHitCount, 1, '超 160 字位置后的附图敏感信息须照常命中脱敏');
   assert.ok(!longRed.doc.turns[0].images[0].alt.includes('secret@corp.example'));
   assert.ok(longRed.doc.turns[0].images[0].alt.endsWith('…'), '脱敏后截断须补省略号');
+});
+
+test('增减勾选轮次后手动涂红与单条还原不漂移：机密正文与附图绝不漏出到长图、飞书文档与只读网页，且兼容无 key 旧调用', async () => {
+  const mk = (key, role, body, extra = {}) => ({
+    key,
+    seq: 1,
+    role,
+    body,
+    status: 'done',
+    started_at: 1_765_000_000,
+    ended_at: 1_765_000_060,
+    ...extra,
+  });
+  const safeImgUrl = 'data:image/png;base64,U0FGRUlNRw==';
+  const secretImgUrl = 'data:image/png;base64,U0VDUkVUSU1H';
+  const imgMap = new Map([
+    ['img1', safeImgUrl],
+    ['img2', secretImgUrl],
+  ]);
+  const ALL = [
+    {
+      key: 'r1',
+      seq: 1,
+      who: '负责人',
+      owner: [mk('o1', 'owner', '上周进度怎样', { images: [{ id: 'img1', kind: 'sent', w: 100, h: 100, note: '公开进度图' }] })],
+      agent: mk('a1', 'agent', '上周按计划推进，没有风险。'),
+    },
+    {
+      key: 'r2',
+      seq: 2,
+      who: '负责人',
+      owner: [mk('o2', 'owner', '预算和联系人呢', { images: [{ id: 'img2', kind: 'sent', w: 100, h: 100, note: '内部预算表' }] })],
+      agent: mk('a2', 'agent', '机密：项目代号 Falcon，预算 300 万，下月裁 4 人。\n\n公开联系人 dev@corp.example 可外发。'),
+    },
+  ];
+  const pick = (keys) => ALL.filter((r) => keys.includes(r.key));
+  const validIdsOf = (rounds) => {
+    const built = shareTurnsOf(rounds);
+    const ids = new Set(extractShareBlocks(built.turns).map((b) => b.id));
+    built.imageCounts.forEach((n, ti) => {
+      const turn = built.turns[ti];
+      for (let ii = 0; ii < n; ii += 1) ids.add(turn?.key ? imageBlockId(turn, ii, ti) : imageBlockId(ti, ii));
+    });
+    return ids;
+  };
+
+  // 1) 仅选第 2 轮时，手动涂红机密正文段与内部预算表附图，同时单条还原第 2 轮里的公开联系人邮箱
+  const onlyR2 = pick(['r2']);
+  const r2Turns = shareTurnsOf(onlyR2, imgMap).turns;
+  const r2Blocks = extractShareBlocks(r2Turns);
+  const secretPara = r2Blocks.find((b) => b.preview.includes('Falcon'));
+  const secretImg = r2Blocks.find((b) => b.kind === 'image');
+  assert.ok(secretPara && secretImg, '应能提取第 2 轮机密段落与附图块');
+
+  const manualState = new Set([secretPara.id, secretImg.id]);
+  const r2InitRed = applyShareRedaction(
+    { title: '分享', subtitle: '', turns: r2Turns, theme: 'light' },
+    { autoRedact: true, redactedBlockIds: manualState },
+  );
+  const mailHit = r2InitRed.hits.find((h) => h.raw === 'dev@corp.example');
+  assert.ok(mailHit, '应检出第 2 轮邮箱命中');
+  const restoredState = new Set([mailHit.id]);
+
+  // 2) 在左栏往前加勾第 1 轮（变成 [r1, r2]），模拟 ShareModal 过滤出当前有效涂红集合
+  const both = pick(['r1', 'r2']);
+  const activeManual = idsOf(idsKey(manualState, validIdsOf(both)));
+  assert.equal(activeManual.size, 2, '前插第 1 轮后，第 2 轮的段落与附图涂红编号须全部保留');
+
+  // 2a) 飞书文档导出：机密原文不漏出、第 1 轮无害内容不被误涂、单条还原的邮箱仍保持放行
+  const docOut = applyShareRedaction(
+    { title: '分享', subtitle: '', turns: roundsToShareTurns(both) },
+    { autoRedact: true, redactedBlockIds: activeManual, restoredHitIds: restoredState },
+  );
+  const md = shareDocMarkdown(docOut.doc);
+  assert.ok(!md.includes('Falcon') && !md.includes('300 万'), `增勾前轮后飞书文档不得泄露已涂红机密：\n${md}`);
+  assert.ok(md.includes('没有风险'), '增勾前轮后第 1 轮无害回答不得被漂移误涂');
+  assert.ok(md.includes('【已隐私涂红】'), '第 2 轮被涂段落应保留涂红占位');
+  assert.ok(md.includes('dev@corp.example'), '增勾前轮后第 2 轮已单条还原的邮箱不应失效');
+
+  // 2b) 只读网页导出：机密正文和被涂附图 dataUrl 均剔除，第 1 轮公开附图完好保留
+  const webOut = applyShareRedaction(
+    { title: '分享', subtitle: '', turns: roundsToShareTurns(both, imgMap), theme: 'light' },
+    { autoRedact: true, redactedBlockIds: activeManual, restoredHitIds: restoredState },
+  );
+  const html = renderShareDocument(webOut.doc);
+  assert.ok(!html.includes('Falcon') && !html.includes('300 万'), '增勾前轮后网页导出不得泄露机密正文');
+  assert.ok(!html.includes(secretImgUrl), '增勾前轮后网页导出不得泄露已涂红附图');
+  assert.ok(html.includes(safeImgUrl), '增勾前轮后第 1 轮无害附图须正常保留');
+  assert.ok(html.includes('没有风险'), '增勾前轮后第 1 轮正文须正常保留');
+  assert.match(html, /class="sh-redact-blk"/u);
+
+  // 2c) 长图 Canvas：机密原文不进 fillText、被涂附图不加载绘制、命中框绑定同一稳定编号
+  const prevDoc = globalThis.document;
+  const prevImage = globalThis.Image;
+  const fillTexts = [];
+  const loadedSrcs = [];
+  const drawnSrcs = [];
+  const makeCtx = (rec) => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'top',
+    scale: () => {}, save: () => {}, restore: () => {}, clip: () => {},
+    beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, arcTo: () => {}, closePath: () => {},
+    fill: () => {}, stroke: () => {}, fillRect: () => {},
+    fillText: (t) => { if (rec) fillTexts.push(String(t)); },
+    drawImage: (im) => { if (rec) drawnSrcs.push(im?.src); },
+    measureText: (s) => ({ width: String(s).length * 8 }),
+  });
+  let cseq = 0;
+  globalThis.document = {
+    createElement: () => {
+      const idx = cseq++;
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => makeCtx(idx > 0),
+        toBlob: (cb) => setTimeout(() => cb(new Blob(['png'], { type: 'image/png' })), 0),
+      };
+    },
+  };
+  globalThis.Image = class MockImage {
+    set src(v) {
+      this._src = v;
+      loadedSrcs.push(v);
+      this.naturalWidth = 100;
+      this.naturalHeight = 100;
+      setTimeout(() => this.onload?.(), 0);
+    }
+    get src() {
+      return this._src;
+    }
+  };
+  try {
+    const imgRes = await renderLongImageWithLayout(
+      { title: '分享', subtitle: '', turns: roundsToShareTurns(both, imgMap), theme: 'light' },
+      { width: 680, theme: 'light', redact: { auto: true, redactedBlocks: activeManual, restoredHitIds: restoredState } },
+    );
+    const painted = fillTexts.join('\n');
+    assert.ok(!painted.includes('Falcon') && !painted.includes('300 万'), `长图 Canvas 不得绘制已涂红机密：\n${painted}`);
+    assert.ok(painted.includes('没有风险'), '长图 Canvas 须正常绘制第 1 轮无害回答');
+    assert.ok(!loadedSrcs.includes(secretImgUrl) && !drawnSrcs.includes(secretImgUrl), '被涂红的附图不得预加载或画上画布');
+    assert.ok(drawnSrcs.includes(safeImgUrl), '第 1 轮公开附图须正常画上画布');
+    assert.equal(imgRes.blocks.find((b) => b.id === secretPara.id)?.redacted, true, '长图命中框须沿用同一稳定段落编号');
+    assert.equal(imgRes.blocks.find((b) => b.id === secretImg.id)?.redacted, true, '长图命中框须沿用同一稳定附图编号');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Image = prevImage;
+  }
+
+  // 3) 临时取消第 2 轮只留第 1 轮，第 1 轮 0 涂红；重新勾回第 2 轮后原涂红自动恢复生效
+  const onlyR1 = pick(['r1']);
+  const activeR1 = idsOf(idsKey(manualState, validIdsOf(onlyR1)));
+  assert.equal(activeR1.size, 0, '取消第 2 轮后第 1 轮不应继承任何涂红');
+  const rechecked = idsOf(idsKey(manualState, validIdsOf(pick(['r1', 'r2']))));
+  assert.deepEqual([...rechecked].sort(), [...activeManual].sort(), '重新勾回第 2 轮后原涂红须自动恢复');
+
+  // 4) 兼容旧调用方：手工构造不带 key 的 ShareTurn 仍按 t{turnIndex} 生成与匹配
+  const legacyTurns = [
+    { role: 'owner', who: '我', body: '旧格式提问' },
+    { role: 'agent', who: 'Covey', body: '旧格式回答' },
+  ];
+  assert.deepEqual(extractShareBlocks(legacyTurns).map((b) => b.id), ['t0:owner', 't1:b0']);
 });

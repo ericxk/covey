@@ -93,15 +93,34 @@ export function shareTurnsOf(
     return imgs.length ? imgs : undefined;
   };
 
-  // 一条记录在不在只看它本身有没有字或图，不看图拉没拉到：手动涂红按记录的下标编号（t3:b0），
-  // 长图、网页（拉了图）和飞书文档（不拉图）用的必须是同一串记录，编号才对得上
+  // 一条记录在不在只看它本身有没有字或图，不看图拉没拉到：每条记录挂稳定身份键（轮次键 + 记录键 + 角色），
+  // 长图、网页（拉了图）和飞书文档（不拉图）共享同一套稳定编号，增减勾选轮次时涂红不会漂移
   const imagesOf = (t: TurnView): number => (t.images ?? []).filter((im) => im?.id && !im.gone).length;
+  const usedTurnKeys = new Set<string>();
+  const allocTurnKey = (raw: string): string | undefined => {
+    if (!raw) return undefined;
+    if (!usedTurnKeys.has(raw)) {
+      usedTurnKeys.add(raw);
+      return raw;
+    }
+    let n = 2;
+    while (usedTurnKeys.has(`${raw}#${n}`)) n += 1;
+    const next = `${raw}#${n}`;
+    usedTurnKeys.add(next);
+    return next;
+  };
   rounds.forEach((r, ri) => {
-    for (const o of r.owner) {
+    const roundKey: string = String(r.key || '').trim();
+    r.owner.forEach((o, oi) => {
       const body = ownerText(o).trim();
       const images = pickImages(o);
-      if (!body && !imagesOf(o)) continue;
+      if (!body && !imagesOf(o)) return;
+      const oId: string = String(o.key || '').trim();
+      const key: string | undefined = allocTurnKey(
+        oId ? `${roundKey ? `${roundKey}/` : ''}${oId}:owner` : roundKey ? `${roundKey}/o${oi}:owner` : '',
+      );
       turns.push({
+        ...(key ? { key } : {}),
         role: 'owner',
         who: '我',
         time: fmtClock(o.started_at || o.ended_at),
@@ -110,12 +129,17 @@ export function shareTurnsOf(
       });
       roundOf.push(ri);
       imageCounts.push(imagesOf(o));
-    }
+    });
     if (r.agent) {
       const body = String(r.agent.body || '').trim();
       const images = pickImages(r.agent);
       if (body || imagesOf(r.agent)) {
+        const aId: string = String(r.agent.key || '').trim();
+        const key: string | undefined = allocTurnKey(
+          aId ? `${roundKey ? `${roundKey}/` : ''}${aId}:agent` : roundKey ? `${roundKey}/a:agent` : '',
+        );
         turns.push({
+          ...(key ? { key } : {}),
           role: 'agent',
           who: r.speaker?.name || r.who || 'Covey',
           time: fmtClock(r.agent.ended_at || r.agent.started_at),

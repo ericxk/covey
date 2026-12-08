@@ -28,7 +28,7 @@ import {
   spanLabel,
   toggleKey,
 } from '../client/src/cv/shareFormat.ts';
-import { applyShareRedaction } from '../client/src/cv/shareRedact.ts';
+import { applyShareRedaction, extractShareBlocks } from '../client/src/cv/shareRedact.ts';
 import { renderLongImageWithLayout } from '../client/src/cv/longImage.ts';
 import { normalizeShareInput, ownerShareText, renderShareDocument } from '../shared/shareHtml.ts';
 
@@ -219,7 +219,9 @@ test('服务端收下的回答头字段：T 号、颜色、头像图都校验过
 test('飞书文档和长图、网页走同一套脱敏：正文从脱敏过的记录拼，记号换成【已脱敏】', () => {
   const mail = ['demo.owner', 'example.com'].join('@');
   const turns = roundsToShareTurns([round(1, { ask: `发到 ${mail}`, answer: `已发给 ${mail}`, speaker: { kind: 'lead', name: '负责人' } })]);
-  const doc = applyShareRedaction({ title: '分享', subtitle: '副标题', turns }, { autoRedact: true, redactedBlockIds: new Set(['t1:b0']) }).doc;
+  const agentBlock = extractShareBlocks(turns).find((b) => b.kind !== 'owner');
+  assert.ok(agentBlock, '应提取出回答区块的稳定涂红编号');
+  const doc = applyShareRedaction({ title: '分享', subtitle: '副标题', turns }, { autoRedact: true, redactedBlockIds: new Set([agentBlock.id]) }).doc;
   const md = shareDocMarkdown(doc);
   assert.doesNotMatch(md, new RegExp(mail.replace('.', '\\.'), 'u'), '飞书文档里不能有原文邮箱');
   assert.doesNotMatch(md, /\[\[/u);

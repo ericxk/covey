@@ -2267,7 +2267,7 @@ const SideSortMenu: React.FC<{
         onClick={() => setOpen((v: boolean) => !v)}
       >
         <ArrowUpDown className="qf-sort-ic" aria-hidden="true" />
-        <span>{cur.shortLabel}</span>
+        <span className="qf-sort-tx">{cur.shortLabel}</span>
       </button>
       {open
         ? createPortal(

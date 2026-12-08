@@ -992,9 +992,18 @@ const BLOCK_LABELS: Record<ShareBlockKind, string> = {
   image: '附图',
 };
 
-export const ownerBlockId = (turnIndex: number): string => `t${turnIndex}:owner`;
-export const agentBlockId = (turnIndex: number, blockIndex: number): string => `t${turnIndex}:b${blockIndex}`;
-export const imageBlockId = (turnIndex: number, imageIndex: number): string => `t${turnIndex}:img${imageIndex}`;
+export type ShareTurnRef = number | Pick<ShareTurn, 'key'>;
+
+/** 轮次区块编号前缀：有稳定 key 时绑定轮次身份，缺省退回选中下标兼容旧调用方 */
+export function shareTurnPrefix(turn: ShareTurnRef, fallbackIndex = 0): string {
+  if (typeof turn === 'number') return `t${turn}`;
+  const key: string = typeof turn.key === 'string' ? turn.key.trim() : '';
+  return key ? `k:${key}` : `t${fallbackIndex}`;
+}
+
+export const ownerBlockId = (turn: ShareTurnRef, fallbackIndex = 0): string => `${shareTurnPrefix(turn, fallbackIndex)}:owner`;
+export const agentBlockId = (turn: ShareTurnRef, blockIndex: number, fallbackIndex = 0): string => `${shareTurnPrefix(turn, fallbackIndex)}:b${blockIndex}`;
+export const imageBlockId = (turn: ShareTurnRef, imageIndex: number, fallbackIndex = 0): string => `${shareTurnPrefix(turn, fallbackIndex)}:img${imageIndex}`;
 
 /** 从待分享的轮次中提取所有可点击涂红的区块摘要（长图与网页共源） */
 export function extractShareBlocks(turns: readonly ShareTurn[]): ShareBlockSummary[] {
@@ -1003,7 +1012,7 @@ export function extractShareBlocks(turns: readonly ShareTurn[]): ShareBlockSumma
     if (turn.role === 'owner') {
       if (turn.body.trim()) {
         out.push({
-          id: ownerBlockId(ti),
+          id: ownerBlockId(turn, ti),
           turnIndex: ti,
           kind: 'owner',
           label: BLOCK_LABELS.owner,
@@ -1014,7 +1023,7 @@ export function extractShareBlocks(turns: readonly ShareTurn[]): ShareBlockSumma
       const blocks = parseShareMarkdownBlocks(turn.body);
       blocks.forEach((b, bi) => {
         out.push({
-          id: agentBlockId(ti, bi),
+          id: agentBlockId(turn, bi, ti),
           turnIndex: ti,
           kind: b.kind,
           label: BLOCK_LABELS[b.kind],
@@ -1024,7 +1033,7 @@ export function extractShareBlocks(turns: readonly ShareTurn[]): ShareBlockSumma
     }
     (turn.images ?? []).forEach((im, ii) => {
       out.push({
-        id: imageBlockId(ti, ii),
+        id: imageBlockId(turn, ii, ti),
         turnIndex: ti,
         kind: 'image',
         label: BLOCK_LABELS.image,
@@ -1195,7 +1204,7 @@ export function applyShareRedaction(
     const turnLabel = `第 ${ti + 1} 条`;
     let nextBody: string;
     if (turn.role === 'owner') {
-      const bid = ownerBlockId(ti);
+      const bid = ownerBlockId(turn, ti);
       if (turn.body.trim() && redactedBlockIds.has(bid)) {
         manualBlockCount += 1;
         nextBody = REDACT_BLOCK_TOKEN;
@@ -1215,7 +1224,7 @@ export function applyShareRedaction(
       const blocks = parseShareMarkdownBlocks(turn.body);
       if (!blocks.length) {
         const res = collectMarkdownRedaction(turn.body, {
-          scope: `t${ti}:body`,
+          scope: `${shareTurnPrefix(turn, ti)}:body`,
           where: `${turnLabel} · 正文`,
           autoRedact,
           restoredHitIds,
@@ -1226,7 +1235,7 @@ export function applyShareRedaction(
         nextBody = res.text;
       } else {
         const rendered: string[] = blocks.map((b, bi) => {
-          const bid = agentBlockId(ti, bi);
+          const bid = agentBlockId(turn, bi, ti);
           if (redactedBlockIds.has(bid)) {
             manualBlockCount += 1;
             return REDACT_BLOCK_TOKEN;
@@ -1253,7 +1262,7 @@ export function applyShareRedaction(
     const keptImages: ShareImage[] = [];
     let removedAnyImg = false;
     (turn.images ?? []).forEach((im, ii) => {
-      const iid = imageBlockId(ti, ii);
+      const iid = imageBlockId(turn, ii, ti);
       if (redactedBlockIds.has(iid)) {
         manualBlockCount += 1;
         if (keepRedactedImages) {

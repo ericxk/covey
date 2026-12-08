@@ -632,6 +632,10 @@
     box-shadow: none;
   }
 
+  .cv:not(.m) .side.a-side:not(.mini) {
+    container: side / inline-size;
+  }
+
   .cv:not(.m) .a-side .qf-bar {
     padding: 0 var(--sp-3) var(--sp-2);
     gap: var(--sp-2);
@@ -656,6 +660,31 @@
     color: var(--ink);
     font-weight: var(--fw-semibold);
     box-shadow: none;
+  }
+
+  /* 侧栏拖到极窄（外宽 <= 228px，扣左右各 8px 内边距后内容宽 <= 212px）时收起排序文字只留图标，
+     按钮仍保留完整 aria-label 与 title，避免两位数活跃计数与右侧排序钮贴撞 */
+  @container side (max-width: 212px) {
+    .cv:not(.m) .a-side .qf-bar {
+      gap: var(--sp-1);
+    }
+
+    .cv:not(.m) .a-side .qf-seg .qf-btn {
+      padding: 2px 6px;
+    }
+
+    .cv:not(.m) .a-side .qf-sort {
+      width: 24px;
+      min-width: 24px;
+      height: 24px;
+      padding: 0;
+      justify-content: center;
+      flex: none;
+    }
+
+    .cv:not(.m) .a-side .qf-sort .qf-sort-tx {
+      display: none;
+    }
   }
 
   .cv:not(.m) .a-side .side-search-row {

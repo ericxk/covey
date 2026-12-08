@@ -11,6 +11,8 @@ export interface ShareImage {
 }
 
 export interface ShareTurn {
+  /** 稳定的轮次身份键（前端手动涂红按它绑定区块编号，避免增减勾选轮次后下标漂移；服务端落库时忽略） */
+  key?: string;
   role: 'owner' | 'agent';
   who: string;
   time?: string;

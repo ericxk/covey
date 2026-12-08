@@ -89,6 +89,21 @@ const TITLE_DEBOUNCE_MS = 280;
 const FETCH_IMAGE_CONCURRENCY = 4;
 /** 头像缩成这么大（回答头画 22px，2 倍图） */
 const AVATAR_PX = 44;
+const NON_TEXT_INPUT_TYPES = new Set(['checkbox', 'radio', 'button', 'submit', 'reset', 'range', 'color', 'file']);
+
+/** 判断当前事件目标或焦点是否在文本输入控件内，按 Esc 时先清空/失焦而非直接关闭整个弹窗 */
+function isEditableTarget(el: unknown): el is { blur?: () => void } {
+  if (!el || typeof el !== 'object') return false;
+  const node = el as { tagName?: unknown; type?: unknown; isContentEditable?: unknown };
+  if (node.isContentEditable === true) return true;
+  const tag: string = typeof node.tagName === 'string' ? node.tagName.toUpperCase() : '';
+  if (tag === 'TEXTAREA') return true;
+  if (tag === 'INPUT') {
+    const type: string = typeof node.type === 'string' ? node.type.toLowerCase() : 'text';
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
+}
 
 export interface ShareModalProps {
   topicKey?: string;
@@ -313,9 +328,21 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   pickingRef.current = pickingRounds;
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.isComposing) return;
-      if (pickingRef.current) setPickingRounds(false);
-      else onCloseRef.current();
+      if (e.key !== 'Escape' || composingRef.current || e.isComposing || e.keyCode === 229 || e.defaultPrevented) return;
+      const active = typeof document !== 'undefined' ? document.activeElement : null;
+      const target = isEditableTarget(e.target) ? e.target : isEditableTarget(active) ? active : null;
+      if (target) {
+        e.preventDefault();
+        target.blur?.();
+        return;
+      }
+      if (pickingRef.current) {
+        e.preventDefault();
+        setPickingRounds(false);
+      } else {
+        e.preventDefault();
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
@@ -324,14 +351,15 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const shownTurns = useMemo(() => shareTurnsOf(shownRounds), [shownRounds]);
   const shareTurns = shownTurns.turns;
   const shareBlocks = useMemo(() => extractShareBlocks(shareTurns), [shareTurns]);
-  // 能涂红的编号：正文各块，加上每条记录的附图（附图只在长图里拉，这里按记录本身带几张图给编号）
+  // 能涂红的编号：正文各块，加上每条记录的附图（按稳定轮次键生成，附图只在长图里拉，这里按记录本身带几张图给编号）
   const validBlockIds = useMemo(() => {
     const ids = new Set(shareBlocks.map((b) => b.id));
     shownTurns.imageCounts.forEach((n, ti) => {
-      for (let ii = 0; ii < n; ii += 1) ids.add(imageBlockId(ti, ii));
+      const turn = shareTurns[ti];
+      for (let ii = 0; ii < n; ii += 1) ids.add(imageBlockId(turn ?? ti, ii, ti));
     });
     return ids;
-  }, [shareBlocks, shownTurns]);
+  }, [shareBlocks, shownTurns, shareTurns]);
   // 背景轮询每次都给新的 allRounds，上面几个都会换新对象；涂红和还原先折成字符串，内容没变时集合对象也不换
   const redactedKey = useMemo(() => idsKey(redactedBlocks, validBlockIds), [redactedBlocks, validBlockIds]);
   const activeRedactedBlocks = useMemo(() => idsOf(redactedKey), [redactedKey]);
@@ -712,6 +740,12 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         const v = e.target.value;
         setTitle(v);
         if (!composingRef.current) scheduleTitleSync(v);
+      }}
+      onKeyDown={(e) => {
+        if (e.key !== 'Escape' || composingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.currentTarget.blur();
       }}
     />
   );

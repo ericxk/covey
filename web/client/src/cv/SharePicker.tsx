@@ -280,7 +280,19 @@ export const SharePicker: React.FC<SharePickerProps> = ({ rounds, selected, init
       <div className="shp-find">
         <label className="shp-search">
           <Search aria-hidden="true" />
-          <input value={query} placeholder="搜索轮次里的字" aria-label="搜索轮次里的字" onChange={(e) => setQuery(e.target.value)} />
+          <input
+            value={query}
+            placeholder="搜索轮次里的字"
+            aria-label="搜索轮次里的字"
+            onChange={(e) => setQuery(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key !== 'Escape' || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              e.preventDefault();
+              e.stopPropagation();
+              if (query) setQuery('');
+              else e.currentTarget.blur();
+            }}
+          />
         </label>
         <label className="shp-only short">
           <input type="checkbox" role="switch" checked={onlyAsked} onChange={(e) => setOnlyAsked(e.target.checked)} />
