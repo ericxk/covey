@@ -143,6 +143,18 @@ class RunningStatusTest(unittest.TestCase):
         self.assertEqual(len(updates), written)
         self.assertNotIn("", updates)
 
+    def test_a_stopping_turn_s_monitor_writes_no_running_over_its_stop(self):
+        # A tick under way, or one a retry note asked for, after the stop wrote the record "running" over its
+        # cancel_requested (refused as an illegal transition) and 执行中 over the card's 正在停.
+        updates, persisted = [], []
+        job = make_job(backend_process=None)
+        monitor = TaskMonitor(job, Path(tempfile.mkdtemp()) / "cp.json", updates.append, lambda **r: persisted.append(r),
+                              lambda *a: True, lambda _: None, lambda: None, clock=lambda: 125.0)
+        monitor.tick()
+        job.cancel_event.set()
+        monitor.tick()
+        self.assertEqual((len(updates), len(persisted)), (1, 1))
+
     def test_status_shows_the_current_step_and_last_progress_not_process_liveness(self):
         import time
         from covey.core.trace import ToolTrace

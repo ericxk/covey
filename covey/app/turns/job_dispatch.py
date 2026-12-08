@@ -58,12 +58,17 @@ class JobDispatch:
             app.runtime.unregister_reply_job(job)
             return
         record_ctx = context_for_job(app.harness.context, job)
-        data = read_topic(record_ctx) if job.topic_id else {}
-        if job.topic_id and (data.get('harness_id') != name or (job.binding_revision and data.get('binding_revision') != job.binding_revision)):
-            app.record_job_state(record_ctx, job, 'failed', '话题绑定与入队快照不一致，未执行任务')
-            app.runtime.unregister_reply_job(job)
-            project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
-            return
+        # A task runner's Bridge made this check just before the handoff, as it did check_or_raise below. In between
+        # the binding cannot change: a topic with a task queued or running refuses 换配置 (app/binding.py busy_reason)
+        # and the butler's rebinding (app/butler/butler.py write_topic). Read again here, topic.json on the network
+        # disk once held a runner's start for 441 s.
+        if job.topic_id and not self.runtime.in_runner:
+            data = read_topic(record_ctx)
+            if data.get('harness_id') != name or (job.binding_revision and data.get('binding_revision') != job.binding_revision):
+                app.record_job_state(record_ctx, job, 'failed', '话题绑定与入队快照不一致，未执行任务')
+                app.runtime.unregister_reply_job(job)
+                project_loop.after_runner(self.runtime.log, ctx.state_dir, job)
+                return
         if self.refuse_source(app, job, record_ctx):
             return
         if not self.runtime.in_runner and job.topic_id:

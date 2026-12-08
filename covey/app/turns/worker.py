@@ -69,7 +69,9 @@ class TurnProgress:
         rendered_event = format_received_progress_event(event, time.time())
         append_private_text(self.ctx.history_path.parent / "job-progress.jsonl", json.dumps(
             {"job_id": self.job.job_id, "message_id": self.job.message_id, "event": rendered_event}, ensure_ascii=False) + "\n")
-        self.record_job_state(self.ctx, self.job, "running", event)
+        if not self.job.cancel_event.is_set():
+            # Stopping, the record keeps the stop's status and words (``keep_stop``), not the backend's last event.
+            self.record_job_state(self.ctx, self.job, "running", event)
         if self.job.progress and not self.job.progress_body_cleared:
             # The queued text leaves the body with the first status line write (Cards.update_card_activity),
             # in one call: the backend starts without waiting for it (S33: 3 s), and 执行中 does not
@@ -179,16 +181,39 @@ def _should_reopen_unresumable(job, session_id, result) -> bool:
 
 
 def _generate_reply(ctx, job, session_id, progress, *, runs, record_job_state):
-    """Run the turn on the backend; its first output is recorded once, every event goes to ``progress``."""
+    """Run the turn on the backend; its first output is recorded once, every event goes to ``progress``. Not once
+    the turn is stopping: then no backend starts and nothing says it does (JobCancelled)."""
+    stop_before_backend(job)
     mark(job, 'backend_requested')
     timing.mark('backend')
     job.tool_trace.started_at = job.timings['backend_requested']
     record_job_state(ctx, job, 'running', '正在启动后端')
     def backend_progress(event, force=False):
-        if mark_first_output(job):
+        if mark_first_output(job) and not job.cancel_event.is_set():
             record_job_state(ctx, job, 'running', '后端已输出首条进展')
         progress(event, force)
     return normalize_run_result(runs.generate_reply_for_worker(ctx, job, session_id, backend_progress))
+
+
+def stop_before_backend(job) -> None:
+    """JobCancelled when ``job`` is stopping (its ``cancel_event``: the stop button, a recall, a SIGTERM, the Bridge's
+    hung or loop stop), checked at each step before its backend starts. A stop clicked during the diff snapshot (git
+    over the topic's repositories, 10 s on the network disk) once still started the backend 5 s later."""
+    if job.cancel_event.is_set():
+        raise JobCancelled("任务已在执行前停止")
+
+
+def keep_stop(record_job_state):
+    """``record_job_state`` for a turn's own writes: once its stop was asked (app/clicks/task_controls.py, which records
+    cancel_requested and sets ``cancel_requested_at``), a "running" write keeps cancel_requested, which nothing goes
+    back from (core/statuses.py JOB_TRANSITIONS), and its other fields still go in (the delivery's 正在发送本轮结果
+    with the stopped turn's text). Written as "running", the record refused it whole and logged an illegal transition.
+    A SIGTERM's or the Bridge's own stop records nothing of its own: their "running" writes stay as they are."""
+    def record(ctx, job, status, *args, **fields):
+        if status == "running" and job.cancel_requested_at and job.cancel_event.is_set():
+            status = "cancel_requested"
+        return record_job_state(ctx, job, status, *args, **fields)
+    return record
 
 
 def finished_before(result) -> bool:
@@ -234,6 +259,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
                                **({"on_card": on_card} if on_card is not None else {}))
 
     ctx = context_for_job(ctx, job)
+    record_job_state = keep_stop(record_job_state)
     if job.kind != "chat":
         record_job_state(ctx, job, "cancelled", "旧的专用任务类型已移除，不再执行")
         return
@@ -407,8 +433,7 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
     watch = None
     settling = False  # The backend finished: a SIGTERM no longer interrupts the turn (``finished_before``).
     try:
-        if job.cancel_event.is_set():
-            raise JobCancelled("任务已在执行前停止")
+        stop_before_backend(job)
         progress(PROGRESS_START, True)
         timing.mark("progress")
         activity = _task_monitor(ctx, job, cards=cards, runtime=runtime, record_job_state=record_job_state,
@@ -421,8 +446,13 @@ def _run_turn(job, ctx, *, harness, runtime, cards, sessions, runs, record_job_s
         timing.mark("monitor")
         # After the monitor starts: 执行中 does not wait for git (0.2-0.35 s, S34); the backend does.
         # A device's directory is not on this machine: git here would answer "no changes" (also skips finalize_job_diff).
-        snapshot = None if getattr(ctx, "device", "") else capture_job_diff_snapshot(ctx.workdir, repos=_write_repos(ctx, job))
+        stop_before_backend(job)
+        taken = None if getattr(ctx, "device", "") else capture_job_diff_snapshot(
+            ctx.workdir, repos=_write_repos(ctx, job), stop=job.cancel_event)
         timing.mark("snapshot")
+        # Stopped meanwhile: the backend never runs, so there is no diff to make (its git calls would only slow the stop).
+        stop_before_backend(job)
+        snapshot = taken
         result = _generate_reply(ctx, job, session_id, progress, runs=runs, record_job_state=record_job_state)
         if _should_reopen_unresumable(job, session_id, result):
             old_sid = session_id

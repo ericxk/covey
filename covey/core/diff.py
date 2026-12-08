@@ -291,12 +291,16 @@ def _status_label(code: str, path: str) -> str:
     return "?"
 
 
-def capture_job_diff_snapshot(workdir: Path, limits: DiffLimits | None = None, *, repos=()) -> JobDiffSnapshot:
+def capture_job_diff_snapshot(workdir: Path, limits: DiffLimits | None = None, *, repos=(), stop=None) -> JobDiffSnapshot:
     """The snapshot of ``workdir``'s repository before a turn, with ``others``: one of each of ``repos`` ((name,
-    directory) of the repositories the topic writes to) that is a git checkout ``workdir``'s is not."""
+    directory) of the repositories the topic writes to) that is a git checkout ``workdir``'s is not. ``stop`` (the
+    job's ``cancel_event``): once set, the repositories not reached yet are left out. Each takes git a few seconds on
+    the network disk, and a turn stopped meanwhile never starts its backend, so the snapshot is not used."""
     snapshot = _capture(Path(workdir), limits)
     seen = {snapshot.git_root} if snapshot.git_root is not None else set()
     for name, directory in repos:
+        if stop is not None and stop.is_set():
+            break
         other = _capture(Path(directory), limits)
         if other.git_root is None or other.git_root in seen:
             continue

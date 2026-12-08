@@ -21,7 +21,7 @@ from covey.app import runner_ipc
 from covey.app.turns import home_turn, live, runner_spawn
 from covey.feishu import sdk
 from covey.app.unified import UnifiedBridgeApp
-from covey.core import timing
+from covey.core import storage_watch, timing
 from covey.core.background import CARD_CLOSE, CARD_UPDATES, RECORDS, RELAY, UPLOAD, WARMUP
 from covey.core.harness import backend_capabilities
 from covey.core.jobs import context_for_job, jobs_dir
@@ -140,6 +140,9 @@ def runner_main(argv=None) -> int:
     if original is not None:
         os.environ["PYTHONPATH"] = original  # See runner_env: the task's commands keep the bridge's.
     directory = args.run_dir.absolute()
+    # A read or lock on the network disk that hangs is logged with its stack in runner.log, as at the Bridge: without it
+    # a runner once waited 441 s on topic.json before its job started, and its log said nothing in between.
+    storage_watch.start(print_log)
     # Inherited by the Harness and every command it starts, wherever they end up (core/task_processes.py).
     cenv.put(os.environ, TASK_DIR_ENV, str(directory))  # Both spellings: tools of an older release read the old one.
     handoff, early = _await(args, directory)

@@ -113,6 +113,11 @@ class TaskMonitor:
         with self.lock:
             if self.stopped.is_set():
                 return  # A progress event or retry note after the run: the line has its last words.
+            if self.job.cancel_event.is_set():
+                # Stopping (``run`` ticks no more either): a tick under way or a retry note's would write the record
+                # "running" over its cancel_requested, which nothing goes back from (core/statuses.py), and 执行中
+                # over the card's 正在停.
+                return
             now = self.clock()
             facts, changed = self.facts(now)
             summary = status_summary(facts)

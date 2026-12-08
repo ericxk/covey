@@ -2,16 +2,19 @@ from __future__ import annotations
 
 import re
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 from support import make_job
 from support.fake_lark import FakeCardKit
 from support.final_delivery import FinalDeliveryHarness, make_reply_job
 from support.git import commit_all, init_git_repo
 from covey.core.harness import RunResult
+from covey.core.jobs import find_job_record, record_bridge_job_state
 from covey.cards.ui import state_pill, state_word
 from covey.cards.review import render_stream_final, render_stream_progress_lines
 from covey.app.clicks.task_card import StreamingCard
@@ -36,7 +39,7 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             root = Path(tmp)
             ctx = SimpleNamespace(history_path=root / "history.jsonl", profile=None, workdir=str(root))
             job = SimpleNamespace(job_id=7, message_id="om_p", progress=None, progress_body_cleared=False,
-                                  body_clear_pending=False)
+                                  body_clear_pending=False, cancel_event=threading.Event())
             recorded: list[tuple] = []
             progress = TurnProgress(job, ctx, record_job_state=lambda *args: recorded.append(args))
             with (mock.patch("covey.feishu.outgoing_images.upload_image", side_effect=AssertionError("must not upload")),
@@ -546,6 +549,83 @@ class ChatFinalDeliveryTest(unittest.TestCase):
             self.assertTrue(harness.card_updates)
             self.assertIn("任务 #1 已停止", harness.card_updates[-1])
             self.assertNotIn("旧答案不应展示", harness.card_updates[-1])
+
+    def recorded(self, harness):
+        """``harness``'s job-state writes into real job records (core/statuses.py checks each transition)."""
+        def record(_ctx, job, status, status_message="", **fields):
+            record_bridge_job_state(state_dir=harness.ctx.state_dir, backend="unit", job=job, status=status,
+                                    status_message=status_message, **fields)
+        harness.app.record_job_state = record
+        return record
+
+    def stop(self, harness, job, record):
+        """The stop button (app/clicks/task_controls.py) while ``job`` runs: its record says cancel_requested."""
+        job.cancel_event.set()
+        job.cancel_requested_at = "2026-12-09T00:00:16+08:00"
+        record(harness.ctx, job, "cancel_requested", "用户点击卡片停止按钮")
+
+    def test_a_stop_during_the_diff_snapshot_starts_no_backend_and_writes_no_running_over_it(self) -> None:
+        # A stop clicked 6 s into a 10 s snapshot of four repositories still started the backend 5 s later, and three
+        # "running" writes after it were refused as cancel_requested->running.
+        from covey.app.turns import worker
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
+            record = self.recorded(harness)
+
+            def generate_reply(*_args):
+                raise AssertionError("a stopped turn starts no backend")
+
+            harness.app.runs.generate_reply_for_worker = generate_reply
+            job = make_reply_job("chat", root=root, with_progress=True)
+            real = worker.capture_job_diff_snapshot
+
+            def snapshot(workdir, **kwargs):
+                self.stop(harness, job, record)  # While git runs over the repositories.
+                return real(workdir, **kwargs)
+
+            with mock.patch.object(worker, "capture_job_diff_snapshot", snapshot), \
+                 mock.patch("covey.app.turns.turn_delivery.finalize_job_diff") as diffed, \
+                 self.assertNoLogs("covey.core.statuses", level="WARNING"):
+                harness.run(job)
+            self.assertNotIn("backend_requested", job.timings)
+            self.assertEqual(diffed.call_count, 0)  # No backend ran: no git again for a diff that cannot be there.
+            self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")
+            self.assertIn("任务 #1 已停止", harness.card_updates[-1])
+
+    def test_a_stop_while_the_backend_runs_writes_no_running_over_it(self) -> None:
+        # Its first output, its progress events and the delivery's 正在发送本轮结果 each wrote "running" after the stop.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            harness = FinalDeliveryHarness(root, card_update_ok=True, overflow=False)
+            record = self.recorded(harness)
+            job = make_reply_job("chat", root=root, with_progress=True)
+
+            def generate_reply(_ctx, job, _session_id, progress):
+                self.stop(harness, job, record)
+                progress("后端停下前的最后一条进展")
+                return RunResult("旧答案不应展示", "sess_new")
+
+            harness.app.runs.generate_reply_for_worker = generate_reply
+            with self.assertNoLogs("covey.core.statuses", level="WARNING"):
+                harness.run(job)
+            self.assertEqual(find_job_record(harness.ctx.state_dir, "om_msg")["status"], "cancelled")
+            self.assertIn("后端停下前的最后一条进展", (root / "job-progress.jsonl").read_text(encoding="utf-8"))
+
+    def test_only_a_stop_asked_for_keeps_cancel_requested_over_running(self) -> None:
+        # A SIGTERM or the Bridge's own stop (a hung model request, a loop) records no cancel_requested: a turn they end
+        # writes "running" as before (app/turns/worker.py leave_interrupted).
+        from covey.app.turns.worker import keep_stop
+        written = []
+        record = keep_stop(lambda _ctx, _job, status, *_args, **_fields: written.append(status))
+        job = make_job()
+        record(None, job, "running")
+        job.cancel_event.set()
+        record(None, job, "running")
+        job.cancel_requested_at = "2026-12-09T00:00:16+08:00"
+        record(None, job, "running", "正在发送本轮结果", final_text="任务 #1 已停止。")
+        record(None, job, "cancelled")
+        self.assertEqual(written, ["running", "running", "cancel_requested", "cancelled"])
 
     def test_chat_final_includes_workspace_diff_summary_without_diff_panels(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

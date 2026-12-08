@@ -191,14 +191,17 @@ class UnifiedTests(UnifiedCase):
         self.assertNotIn(job.job_id, self.app.runtime.jobs.by_id)
         self.assertTrue(any(line.startswith(f'backend startup notice held job=#{job.job_id}') for line in logs))
 
-    def test_a_task_runner_does_not_repeat_its_bridges_backend_check(self):
+    def test_a_task_runner_does_not_repeat_its_bridges_checks(self):
+        # The Bridge checks the backend and the topic's binding; its task runner then runs the job unchecked. A runner
+        # that read topic.json again once waited 441 s on the network disk before its job started.
         _, _, job = self.queued_job('checked')
-        for runner, checks in ((None, 1), (object(), 0)):  # The Bridge checks it; its task runner then runs it unchecked.
+        for runner, checks in ((None, 1), (object(), 0)):
             self.app.runtime.runner = runner
             with mock.patch('covey.app.turns.job_dispatch.check_or_raise') as check, \
+                 mock.patch('covey.app.turns.job_dispatch.read_topic', wraps=read_topic) as topic, \
                  mock.patch.object(BridgeApp, 'process_reply_job', autospec=True) as process:
                 self.app.process_reply_job(job, self.ctx)
-            self.assertEqual((check.call_count, process.call_count), (checks, 1))
+            self.assertEqual((check.call_count, topic.call_count, process.call_count), (checks, checks, 1))
         self.app.runtime.runner = None
 
     def queued_job(self, mid):

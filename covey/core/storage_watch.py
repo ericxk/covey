@@ -5,15 +5,15 @@
   device"). Once the state directory's disk is full every record write fails, and the log said only "OSError" (T784);
 - ``watched``: a lock waited for or held, a record read, a stat, listing or read of a file on the state directory's disk
   (``"<op> <file>"``: 等锁, 持锁, 查目录, 列目录, 查文件, 读文件, 读记录), that has not ended SLOW_SECONDS after it began.
-  A watcher thread (``start``, the Bridge's) looks every LOOK_EVERY seconds at what is in flight; one past SLOW_SECONDS
+  A watcher thread (``start``: Bridge, runner) looks every LOOK_EVERY seconds at what is in flight; one past SLOW_SECONDS
   has its thread's stack logged once ("slow <what>: … s so far, at …") and kept, the newest KEPT, with how long it took
   in the end, which the watcher logs at its next look ("slow <what> ended after … s": the first line says only "2.x s so
   far"). On Linux the line also says where the kernel holds that thread ("; syscall openat; wchan rpc_wait_bit_killable;
   kernel at …", ``kernel_of``): a Python stack ends at the open() or stat() an NFS call hangs in, the kernel's says on
   what. Some kernels say wchan 0 of every sleeping thread (5.4 here: a futex wait and an NFS openat in D state alike,
   2026-12-01); the system call is read all the same. A stack whose innermost FRAMES frames are none of this code's
-  (an HTTPS read under a card's lock) ends with the innermost frame that is. A process without the watcher (a task
-  runner) only keeps the in-flight table, a dict entry a step.
+  (an HTTPS read under a card's lock) ends with the innermost frame that is. A process without the watcher (a test,
+  a command) only keeps the in-flight table, a dict entry a step.
 - ``thread_words``: the same of any thread, now (core/loops.py Worker: a step left behind as stuck).
 
 ``snapshot`` is what the last RECENT seconds kept. Standard library only: core/locks.py and core/loops.py use it.

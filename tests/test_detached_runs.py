@@ -36,7 +36,16 @@ from covey.core.topics import remember_topic_message
 from covey.service.manager import process_identity
 from covey.app.runtime import Runtime
 
-setUpModule, tearDownModule = leftover_check()
+_leftovers, tearDownModule = leftover_check()
+# A task runner's disk watcher (core/storage_watch.py) lives as long as its process: the runner_main of these tests, run in
+# this one, does not start it.
+_watcher = mock.patch.object(task_runner.storage_watch, "start")
+
+
+def setUpModule():
+    _leftovers()
+    _watcher.start()
+    unittest.addModuleCleanup(_watcher.stop)
 
 
 def snapshot(steps, **fields):
@@ -369,6 +378,13 @@ class RunnerEnvTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 task_runner.runner_main(["--run-dir", root])  # No handoff here: it stops right after.
             self.assertEqual(os.environ[TASK_DIR_ENV], str(Path(root).absolute()))
+
+    def test_a_runner_logs_a_read_hung_on_the_disk_from_its_start(self):
+        # A runner once waited 441 s on topic.json before its job started, and its runner.log said nothing in between.
+        with tempfile.TemporaryDirectory() as root, mock.patch.object(task_runner.storage_watch, "start") as start:
+            with self.assertRaises(OSError):
+                task_runner.runner_main(["--run-dir", root])  # No handoff here: it stops right after.
+        start.assert_called_once_with(task_runner.print_log)
 
     def test_a_runner_starts_in_its_run_directory_with_every_bridge_path_absolute(self):
         with tempfile.TemporaryDirectory() as root:
