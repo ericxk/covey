@@ -581,6 +581,39 @@ test('桌面侧栏与专项一览结构守卫（方案 B）：管家置顶于对
   assert.match(projPage, /st\.closed \|\| st\.ownerStopped \|\| now - x\.last > QUIET_DAYS \* 86400/u, '/projects 历史专项分类须覆盖已停止状态');
 });
 
+test('侧栏「对话」标题行：标题加计数在左，全部专项、整理、全部折叠是同一种 24px 图标按钮，不用蓝字链接', () => {
+  const side = read('cv/Sidebar.tsx');
+  const head = side.slice(side.indexOf('<div className="sec" id="side-projects">', side.indexOf('<SideDragCtx.Provider')));
+  const row = head.slice(0, head.indexOf('</div>'));
+  assert.match(row, /<span className="a-sec-t"[^>]*>\s*对话\s*\{[^}]*<b className="a-secn">/u, '标题只写「对话」，计数用小节通用的 a-secn 紧跟标题');
+  assert.match(row, /<b className="a-secn">\{shownGroups\}<\/b>/u);
+  assert.match(side, /const shownGroups: number = live\.filter\(showProjectInTree\)\.length \+ \(showButlerInTree \? 1 : 0\);/u,
+    '计数只数下面真画出来的管家和专项，开了「只看活跃」藏起来的不算');
+  assert.match(row, /<span className="a-sec-r">\s*\{allProjectsLink\}\s*\{tidyOn \? <TidyButton icon \/> : null\}/u, '右边依次是全部专项、整理、全部折叠');
+  assert.match(row, /className="a-sec-act"[\s\S]*?data-testid="side-collapse-all-btn"/u);
+  assert.doesNotMatch(side, /a-secl|a-sec-cnt|a-sec-fold|管家与专项/u, '旧的标题链接、蓝字「全部专项」和贴在折叠钮后的计数都已去掉');
+  assert.match(side, /const allProjectsLink[^=]*=\s*\(\s*<Link to="\/projects" className="a-sec-act" title="[^"]+" aria-label="全部专项" data-testid="side-projects-all-link">/u);
+  assert.match(side, /<span className="a-sec-t">专项<b className="a-secn">[^\n]*\n\s*<span className="a-sec-r">\{allProjectsLink\}<\/span>/u, '搜索时的「专项」小节用同一个入口');
+
+  const tidy = read('cv/Tidy.tsx');
+  const icon = tidy.slice(tidy.indexOf('if (icon) {'), tidy.indexOf('if (compact) {'));
+  assert.match(icon, /className=\{`a-sec-act/u);
+  assert.match(icon, /aria-busy=\{busy \|\| undefined\}/u, '整理中要读屏可知');
+  assert.doesNotMatch(icon, /disabled=\{busy\}/u, '整理中不用 disabled，悬停还能看到「整理中」的提示');
+  assert.match(icon, /<Loader2 className="spin"/u, '整理中换成转圈图标，宽度不变');
+
+  const dcss = read('cv/desktop-v3.css').replace(/\/\*[\s\S]*?\*\//gu, '');
+  assert.match(dcss, /\.a-side\s+\.a-sec-act\s*\{[^}]*width:\s*24px;[^}]*height:\s*24px;[^}]*color:\s*var\(--t4\)/u, '三个按钮和分组行的「+」「⋯」同尺寸，一直露着所以比标题浅一级');
+  assert.match(dcss, /\.a-side\s+\.a-sec-act\s+svg\s*\{[^}]*width:\s*13px;[^}]*height:\s*13px/u);
+  const headCss = dcss.slice(dcss.indexOf('.a-side .a-sec-t {'), dcss.indexOf('}', dcss.indexOf('.a-side .a-sec-reset {')));
+  assert.ok(headCss.length > 0);
+  assert.doesNotMatch(headCss, /color:\s*var\(--(?:accent|a1)/u, '标题行的字和图标不用强调色');
+  assert.match(dcss, /\.a-side\s+\.a-sec-reset\s*\{[^}]*background:\s*color-mix\(in srgb, var\(--ink\) 5%, transparent\)/u, '「恢复全部」常驻浅底，看得出是按钮');
+  for (const legacy of ['cv/sidebar.css', 'cv/scheme1.css', 'cv/tidy.css']) {
+    assert.doesNotMatch(read(legacy), /\.a-secl-go|\.a-sec-fold|\.a-sec-cnt|\.sec > \.a-tidy/u, `${legacy} 不再留旧标题行的样式`);
+  }
+});
+
 test('话题页头按话题主区实际宽度收拢：主区自带容器与横向裁切，次要操作按序分档收进「⋯」，T 号、标题、状态、笔记钮与主按钮一直在', () => {
   const root = postcss.parse(read('cv/desktop-v3.css'));
   const top = new Map();

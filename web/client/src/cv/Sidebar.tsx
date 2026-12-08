@@ -3,7 +3,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, ArrowUpDown, Check, ChevronRight, ChevronsDownUp, ChevronsUpDown, ExternalLink, EyeOff, Filter, FolderKanban, Gauge, LayoutDashboard, MoreHorizontal, PanelLeft, Pin, Plus, RotateCcw, RotateCw, Search, Settings, X } from 'lucide-react';
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnapshotLive, useSnapshotOps, useTidy, useQuota } from '@client/src/hooks/use-workbench';
@@ -2685,6 +2685,12 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const onGroupOpenChange = (): void => {
     setFoldTick((n: number) => n + 1);
   };
+  // 专项一览（含历史专项）的入口：搜索时的「专项」小节和平时的「对话」小节标题行都放这一个
+  const allProjectsLink: React.ReactNode = (
+    <Link to="/projects" className="a-sec-act" title="全部专项（含历史专项）" aria-label="全部专项" data-testid="side-projects-all-link">
+      <FolderKanban aria-hidden="true" />
+    </Link>
+  );
 
   // 当前作用域下的活跃总数（显示在「只看活跃 N」按钮上，纳入有待答或运行中的专项负责人）
   const liveTopicCount: number = countScopeLive({
@@ -2757,6 +2763,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     allowProject(x.p.key)
     && (!activeOnly || effectiveScope === x.p.key || x.topics.some(hot) || x.leadLive || isHalted(x.p) || inProject(x))
   );
+  // 「对话 N」数的是下面真画出来的管家和活跃专项：开了「只看活跃」藏起来的不算，和「普通话题 N」一个口径
+  const shownGroups: number = live.filter(showProjectInTree).length + (showButlerInTree ? 1 : 0);
   const showChatInTree = (g: SideGroup): boolean => (
     allowChats
     && (!activeOnly || g.topics.some(hot) || g.topics.some(isOn))
@@ -2953,14 +2961,8 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
               ) : null}
               {filteredLive?.length || filteredOld?.length ? (
                 <div className="sec" id="side-projects">
-                  <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（含全部历史专项）" data-testid="side-projects-all-link">
-                    <span>专项</span>
-                    <span className="a-secl-go">
-                      全部
-                      <ChevronRight aria-hidden="true" />
-                    </span>
-                  </Link>
-                  <span>{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</span>
+                  <span className="a-sec-t">专项<b className="a-secn">{(filteredLive?.length ?? 0) + (filteredOld?.length ?? 0)}</b></span>
+                  <span className="a-sec-r">{allProjectsLink}</span>
                 </div>
               ) : null}
               {filteredLive?.map(({ x, kids }) => (
@@ -3043,19 +3045,18 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                     </>
                   ) : (
                     <>
-                      <Link to="/projects" className="a-secl a-sec-all" title="打开专项一览（查看活跃与历史专项）" data-testid="side-projects-all-link">
-                        <span>对话 · 管家与专项</span>
-                        <span className="a-secl-go">
-                          全部专项
-                          <ChevronRight aria-hidden="true" />
-                        </span>
-                      </Link>
+                      {/* 标题和计数在左，跟「置顶」「普通话题」同一种写法；右边三个同尺寸的图标按钮，名字和用途写在悬停提示里 */}
+                      <span className="a-sec-t" title="管家和活跃专项">
+                        对话
+                        {shownGroups ? <b className="a-secn">{shownGroups}</b> : null}
+                      </span>
                       <span className="a-sec-r">
-                        {tidyOn ? <TidyButton compact /> : null}
+                        {allProjectsLink}
+                        {tidyOn ? <TidyButton icon /> : null}
                         {data.butler_key || live.length > 0 ? (
                           <button
                             type="button"
-                            className="a-sec-fold"
+                            className="a-sec-act"
                             aria-label={allCollapsed ? '全部展开' : '全部折叠'}
                             title={allCollapsed ? '全部展开' : '全部折叠'}
                             data-testid="side-collapse-all-btn"
@@ -3063,9 +3064,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                           >
                             {allCollapsed ? <ChevronsUpDown aria-hidden="true" /> : <ChevronsDownUp aria-hidden="true" />}
                           </button>
-                        ) : null}
-                        {live.length || showButlerInTree ? (
-                          <span className="a-sec-cnt">{live.length + (showButlerInTree ? 1 : 0)}</span>
                         ) : null}
                       </span>
                     </>

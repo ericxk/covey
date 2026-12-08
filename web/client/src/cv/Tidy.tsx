@@ -1,7 +1,7 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { ChevronDown, ChevronUp, Sparkles } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, Sparkles } from 'lucide-react';
 import type { SnapshotProject, TidyDecidePayload } from '@shared/api.interface';
 import { newOpId, useSnapshot, useTidy } from '@client/src/hooks/use-workbench';
 import { errorText } from './format';
@@ -31,9 +31,9 @@ const TIDY_KEY = 'tidy.op';
 const TIDY_SHOW_MS = 30 * 60 * 1000;
 
 /** 「整理」：发件箱写一条 tidy，按钮旁边原地显示 Covey 回的结果（说法同 opWords：等满一分钟没回音不算失败）。只在开了整理专项时出现，
- * 放在侧栏「专项」小节的标题行和专项一览的页头（原来在看板右栏的专项块上，T973 去掉了那一块）。
+ * 放在侧栏「对话」小节的标题行（只有图标）和专项一览的页头（原来在看板右栏的专项块上，T973 去掉了那一块）。
  * 回执由跟踪器问（cv/sendOp.ts，T765 F1）；刷新过页面还在 30 分钟内的那条，打开时接着问 */
-export const TidyButton: React.FC<{ compact?: boolean }> = ({ compact }) => {
+export const TidyButton: React.FC<{ compact?: boolean; icon?: boolean }> = ({ compact, icon }) => {
   const send = useSendOutbox();
   const qc = useQueryClient();
   const [op, setOp] = useState<{ id: string; at: number } | null>(() => {
@@ -77,7 +77,26 @@ export const TidyButton: React.FC<{ compact?: boolean }> = ({ compact }) => {
   else if (tr?.phase === 'done') note = [opWords('done', tr.message || '已开始整理'), 'a-okt'];
   else if (tr?.phase === 'failed') note = [opWords('failed', tr.message), 'a-errt'];
   const tip = '扫描现有专项与近 7 天话题，生成归类、新建或合并建议';
-  // compact（侧栏「专项」标题行，宽 248px）：只放按钮，回执写进悬停提示，没发出、没办成时按钮字变红；整理的进度和结果在看板的整理面板上
+  // icon（侧栏「对话」标题行）：和旁边的「全部专项」「全部折叠」一样是只有图标的小按钮，名字、回执都写进悬停提示；
+  // 在整理时换成转圈，没发出、没办成时图标变红。整理中不用 disabled，是为了悬停时还能看到「整理中」的提示
+  if (icon) {
+    const bad: boolean = note?.[1] === 'a-errt';
+    return (
+      <button
+        type="button"
+        className={`a-sec-act${bad ? ' bad' : ''}`}
+        onClick={busy ? undefined : go}
+        aria-disabled={busy || undefined}
+        aria-busy={busy || undefined}
+        title={`${busy ? '整理中' : '整理'}：${note ? `${note[0]}\n\n${tip}` : tip}`}
+        aria-label={note ? `整理：${note[0]}` : '整理'}
+        data-testid="side-tidy-btn"
+      >
+        {busy ? <Loader2 className="spin" aria-hidden="true" /> : <Sparkles aria-hidden="true" />}
+      </button>
+    );
+  }
+  // compact（专项一览的页头）：只放按钮，回执写进悬停提示，没发出、没办成时按钮字变红；整理的进度和结果在看板的整理面板上
   if (compact) {
     return (
       <span className="a-tidy compact">

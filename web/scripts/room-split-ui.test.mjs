@@ -278,7 +278,7 @@ test('源码结构守护：纯管家去 MemberMenu、桌面侧栏方案 B 树顶
 
   const sideSrc = readSrc('cv/Sidebar.tsx');
   assert.match(sideSrc, /<SideActivity\b/u);
-  assert.match(sideSrc, /对话 · 管家与专项/u);
+  assert.match(sideSrc, /<span className="a-sec-t" title="管家和活跃专项">\s*对话/u);
   assert.doesNotMatch(sideSrc, /<span className="a-gtitle">普通话题（最近）<\/span>/u, '移除底部重复的普通话题（最近）跳 /butler 入口');
 
   const shellSrc = readSrc('cv/Shell.tsx');

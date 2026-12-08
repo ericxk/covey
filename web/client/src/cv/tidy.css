@@ -585,15 +585,7 @@
     background: var(--run);
   }
 
-  /* ---------- 侧栏「专项」标题行的「整理」按钮 ---------- */
-  .cv .sec > .a-tidy.compact {
-    margin-left: auto;
-    flex: none;
-    align-self: center;
-    font: inherit;
-    letter-spacing: 0;
-  }
-
+  /* ---------- 专项一览页头的「整理」按钮（侧栏标题行那个是图标按钮，样式在 desktop-v3.css） ---------- */
   .cv .a-tidy.compact .btn {
     height: 20px;
     min-width: 0;
