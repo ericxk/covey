@@ -25,14 +25,14 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
 from covey.core import progress as turn_progress
 from covey.core.attachments import split_message_words, strip_topic_root
 from covey.core.history_storage import history_lines
-from covey.core.butler import butler_topic_id
+from covey.core.butler import butler_topic_id, is_butler_root_or_track
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
 from covey.core.jobs import job_key, select_job_records, topic_job_records
@@ -521,6 +521,186 @@ class Shared:
             self.stuck[topic] = alive if len(alive) > 1 else alive[0]
         return alive
 
+
+
+_HANDOFF_REF_KINDS = frozenset({"dispatch", "project_send", "ask_butler", "ask_lead"})
+_NOISE_EVENTS = frozenset({"collab_helper", "member_end", "dispatch"})
+
+
+def clean_handoff_ref(raw) -> dict | None:
+    """Validate and copy a persistent ``handoff_ref`` dict for ``turns.data``; None when missing or malformed."""
+    if not isinstance(raw, dict):
+        return None
+    kind = str(raw.get("kind") or "").strip()
+    from_room = str(raw.get("from_room") or "").strip()
+    to_room = str(raw.get("to_room") or "").strip()
+    if kind not in _HANDOFF_REF_KINDS or not from_room or not to_room or len(from_room) > 160 or len(to_room) > 160:
+        return None
+    out = {"kind": kind, "from_room": from_room, "to_room": to_room}
+    fk = str(raw.get("from_job_key") or "").strip()
+    if fk and len(fk) <= 160:
+        out["from_job_key"] = fk
+    src = str(raw.get("source_message_id") or "").strip()
+    if src and len(src) <= 160:
+        out["source_message_id"] = src
+    return out
+
+
+def extract_handoff_ref(job, row=None) -> dict | None:
+    """Read persistent ``handoff_ref`` from a history row, job record, or embedded ``job['handoff']``."""
+    if isinstance(row, dict):
+        ref = clean_handoff_ref(row.get("handoff_ref"))
+        if ref:
+            return ref
+    if not isinstance(job, dict):
+        return None
+    ref = clean_handoff_ref(job.get("handoff_ref"))
+    if ref:
+        return ref
+    handoff = job.get("handoff")
+    if isinstance(handoff, dict):
+        ref = clean_handoff_ref(handoff.get("handoff_ref"))
+        if ref:
+            return ref
+    handed_refs = job.get("handed_refs")
+    if isinstance(handed_refs, list):
+        for item in handed_refs:
+            if isinstance(item, dict):
+                ref = clean_handoff_ref(item.get("ref"))
+                if ref:
+                    return ref
+    return None
+
+
+def _topic_project_intervals(topic: str, all_projects) -> list[tuple[float, float, str]]:
+    """Historical ``(start_ts, end_ts, project_id)`` membership intervals for ``topic`` across project records."""
+    intervals: list[tuple[float, float, str]] = []
+    for proj in all_projects or ():
+        if not isinstance(proj, dict):
+            continue
+        pid = str(proj.get("id") or "")
+        if not pid:
+            continue
+        state = str(proj.get("state") or "")
+        reason = str(proj.get("state_reason") or "")
+        undo = proj.get("undo") if isinstance(proj.get("undo"), dict) else {}
+        downgraded = state == projects.CANCELLED and reason == projects.DOWNGRADED
+        used_at = float(undo.get("used_at") or 0)
+        down_at = float(undo.get("at") or 0) if (downgraded or used_at > 0) else 0.0
+        threads = [str(t) for t in (proj.get("threads") or ()) if isinstance(t, str)]
+        in_threads = topic in threads
+        undo_topics = {
+            str(item.get("topic") if isinstance(item, dict) else item or "")
+            for item in (undo.get("topics") or ())
+        }
+        in_undo = topic in undo_topics
+
+        def _append_split(start: float, end: float) -> None:
+            if downgraded and down_at > 0 and not used_at:
+                if start < down_at:
+                    intervals.append((start, min(end, down_at), pid))
+            elif down_at > 0 and used_at > down_at and start < down_at < end:
+                intervals.append((start, down_at, pid))
+                if end > used_at:
+                    intervals.append((used_at, end, pid))
+            elif start < end:
+                intervals.append((start, end, pid))
+
+        matched_joins = [item for item in (proj.get("joins") or ())
+                         if isinstance(item, dict) and str(item.get("topic") or "") == topic]
+        if matched_joins:
+            for item in matched_joins:
+                start = float(item.get("at") or 0)
+                raw_left = item.get("left_at")
+                if isinstance(raw_left, (int, float)) and not isinstance(raw_left, bool) and raw_left > 0:
+                    end = float(raw_left)
+                else:
+                    end = math.inf
+                _append_split(start, end)
+            continue
+        joined_ts = projects.joined_at(proj, topic)
+        origin = proj.get("origin") if isinstance(proj.get("origin"), dict) else {}
+        upgraded_from = str(origin.get("topic_id") or "") == topic
+        if joined_ts is None and not in_threads and not in_undo and not upgraded_from:
+            continue
+        start = joined_ts if joined_ts is not None else (
+            float(epoch_seconds(proj.get("created_at")) or 0) if upgraded_from else 0.0
+        )
+        if in_threads or (downgraded and in_undo):
+            _append_split(start, math.inf)
+        elif joined_ts is not None:
+            # Left without a joins.left_at entry: do not claim turns after the project's last update.
+            end = float(epoch_seconds(proj.get("updated_at")) or joined_ts)
+            _append_split(start, max(start, end))
+    return intervals
+
+
+def resolve_turn_project_key(topic: str, turn_at: float, topic_data: dict, all_projects, job=None) -> str:
+    """Resolve ``turn_project_key`` for an ordinary/member topic turn: prefer the frozen snapshot on ``job``,
+    else backfill historically from project ``joins`` / ``joined`` / ``undo`` intervals without drifting on later moves."""
+    if isinstance(job, dict) and "turn_project_key" in job and job["turn_project_key"] is not None:
+        return str(job["turn_project_key"])
+    intervals = _topic_project_intervals(topic, all_projects)
+    if intervals:
+        if turn_at > 0:
+            hits = [(start, pid) for start, end, pid in intervals if start <= turn_at < end]
+            if hits:
+                hits.sort(key=lambda pair: pair[0])
+                return hits[-1][1]
+            return ""
+        zero_hits = [pid for start, _, pid in intervals if start <= 0]
+        if zero_hits:
+            return zero_hits[-1]
+    found = project_of(topic_data)
+    return str(found.id) if found is not None else ""
+
+
+def compute_room_at(turn: dict) -> float | int:
+    """Unified timeline sort timestamp (epoch seconds): owner turns use start time, others prefer end time."""
+    started = turn.get("started_at")
+    ended = turn.get("ended_at")
+    s_val = started if isinstance(started, (int, float)) and not isinstance(started, bool) and started > 0 else 0
+    e_val = ended if isinstance(ended, (int, float)) and not isinstance(ended, bool) and ended > 0 else 0
+    if turn.get("role") == "owner":
+        return s_val or e_val or 0
+    return e_val or s_val or 0
+
+
+def compute_feed_scopes(
+    turn: dict,
+    *,
+    home_room: str,
+    turn_project_key: str,
+    topic_data: dict,
+    is_group: bool,
+    is_answer_only: bool,
+) -> list[str]:
+    """Compute semantic web feed scopes independently of Feishu ``relays/`` delivery."""
+    role = str(turn.get("role") or "")
+    event = str(turn.get("event") or "")
+    source = str(turn.get("source") or "")
+    if turn.get("merged") is True or source == turn_source.ASK:
+        return []
+    if role == "event" and event in _NOISE_EVENTS:
+        return []
+    if home_room == "butler":
+        return ["butler", "activity"]
+    if home_room.startswith("lead:"):
+        if role == "event":
+            return [home_room]
+        return [home_room, "activity"]
+    if home_room.startswith("topic:"):
+        if is_group or is_answer_only or bool((topic_data or {}).get("proxy")):
+            return []
+        if role != "agent":
+            return []
+        status = str(turn.get("status") or "")
+        body = str(turn.get("body") or "").strip()
+        qualifies = (status == "done" and bool(body)) or status in ("stopped", "failed", "waiting")
+        if not qualifies:
+            return []
+        return [f"lead:{turn_project_key}", "activity"] if turn_project_key else ["butler", "activity"]
+    return []
 
 
 def wake_entry(woke, said, at, started) -> dict:
@@ -1429,6 +1609,10 @@ class Collector:
         turns, count = self.turns(state, topic, records, latest, word, project, now, questions, form=form, butler=butler, tracks=tracks)
         turns = [owner_turn(state, chat, turn) for turn in turns]  # Display only: the history keeps the model's words.
         self.put_ran_with(turns, records, data)
+        is_group = chat in self.scope and not (butler or project)
+        is_answer_only = not (butler or project) and agent_command.answer_only(state, topic)
+        self._stamp_room_meta(state, chat, topic, data, turns, records, butler=butler, project=project,
+                              is_group=is_group, is_answer_only=is_answer_only, tracks=tracks)
         number = int(label[1:]) if label[1:].isdigit() else 0
         updated = max((epoch_seconds(record.get("updated_at")) or 0 for record in records), default=0)
         ran = [record for record in records if not board_read.unrun(record)]
@@ -1505,8 +1689,11 @@ class Collector:
                 for turn in turns]
         if not butler:
             topic_live = body["tone"] in ("running", "stuck", "queued", "waiting")
-            out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn)
-                    for cid, turn in self.helper_rows(topic, turns, body["last_seq"], topic_live=topic_live)]
+            helpers = self.helper_rows(topic, turns, body["last_seq"], topic_live=topic_live)
+            if helpers:
+                self._stamp_room_meta(state, chat, topic, data, [turn for _, turn in helpers], records, butler=False,
+                                      project=project, is_group=is_group, is_answer_only=is_answer_only)
+            out += [web_sync.item("turn", f"{topic}:collab-{cid}", turn) for cid, turn in helpers]
         for row in questions:
             made = owner_question(state, chat, web_pairing.question(row, topic, count, body["project_key"], number, records, questions))
             if made:
@@ -1548,6 +1735,56 @@ class Collector:
         if sender and not self.is_owner(sender):
             data["by"] = "member"
             data["by_name"] = str((self.scope[group].get("names") or {}).get(sender) or "")
+
+    def _stamp_room_meta(
+        self, state, chat: str, topic: str, topic_data: dict, turns: list, records: list, *,
+        butler: bool, project: dict | None, is_group: bool, is_answer_only: bool, tracks=(),
+    ) -> None:
+        """Stamp v83 room-routing metadata (``home_room``, ``turn_project_key``, ``feed_scopes``, ``room_at``,
+        ``handoff_ref``) onto every collected turn, decoupling web room visibility from Feishu ``relays/``."""
+        if not turns:
+            return
+        pure_butler = butler or is_butler_root_or_track(topic, chat)
+        lead_pid = str(project.get("id") or "") if (project is not None and not pure_butler) else ""
+        if not pure_butler and not lead_pid and projects.is_lead_topic(state, topic, chat):
+            found_lead = projects.topic_project(state, topic)
+            if found_lead is not None and found_lead.role == projects.LEAD:
+                lead_pid = str(found_lead.id)
+        home_room = "butler" if pure_butler else f"lead:{lead_pid}" if lead_pid else f"topic:{topic}"
+        all_records = list(records)
+        for _, track_id in tracks or ():
+            all_records.extend(topic_job_records(state, track_id))
+        by_job_id = {str(rec.get("job_id") or ""): rec for rec in all_records if rec.get("job_id")}
+        by_mid = {str(rec.get("message_id") or ""): rec for rec in all_records if rec.get("message_id")}
+        all_projects = list(self.projects.values()) if self.projects else (
+            projects.records(state, chat) if (not pure_butler and not lead_pid and projects.enabled()) else []
+        )
+        for turn in turns:
+            job = None
+            jid = str(turn.get("job_id") or "")
+            mid = str(turn.get("message_id") or "")
+            if jid and jid in by_job_id:
+                job = by_job_id[jid]
+            elif mid and mid in by_mid:
+                job = by_mid[mid]
+            room_at = compute_room_at(turn)
+            if pure_butler:
+                tpk = ""
+            elif lead_pid:
+                tpk = lead_pid
+            else:
+                tpk = resolve_turn_project_key(topic, float(room_at or 0), topic_data, all_projects, job=job)
+            turn["home_room"] = home_room
+            turn["turn_project_key"] = tpk
+            turn["room_at"] = room_at
+            turn["feed_scopes"] = compute_feed_scopes(
+                turn, home_room=home_room, turn_project_key=tpk, topic_data=topic_data,
+                is_group=is_group, is_answer_only=is_answer_only,
+            )
+            if not turn.get("handoff_ref"):
+                ref = extract_handoff_ref(job)
+                if ref:
+                    turn["handoff_ref"] = ref
 
     def put_ran_with(self, turns, records, data) -> None:
         """Each answer's ``ran_with`` (data contract v27, web_turns.ran_with) from its task's record: the page writes it under the answer."""
@@ -1959,6 +2196,9 @@ class Collector:
         mid = str(row.get("message_id") or "")
         own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
         self._attach_owner_source_op(data, row, job, own=own)
+        owner_ref = extract_handoff_ref(job if own else None, row)
+        if owner_ref:
+            data["handoff_ref"] = owner_ref
         prompt = str(job.get("prompt_text") or "") if own else ""
         self.said(data, row, asked, prompt=prompt, include_topic_root=include_topic_root, job=job if own else None)
         web_turns.put_source(data, job if own else None, mid)
@@ -2170,6 +2410,9 @@ class Collector:
                     mid = str(row.get("message_id") or "")
                     own = job is not None and bool(mid) and str(job.get("message_id") or "") == mid
                     self._attach_owner_source_op(data, row, job, own=own)
+                    owner_ref = extract_handoff_ref(job if own else None, row)
+                    if owner_ref:
+                        data["handoff_ref"] = owner_ref
                     self.said(data, row, asked, prompt=str(job.get("prompt_text") or "") if own else "",
                               job=job if own else None)
                     # Only the butler's project_send writes main-* rows to a lead, so keep via=butler even after opened records age out.
@@ -2188,7 +2431,8 @@ class Collector:
                     out.append((at, data, None))
                 continue
             key = job_key(job.get("message_id"), job.get("job_id")) if job is not None else ""
-            if waking and (job is None or projects.woken(job) and not reported(key)):
+            has_report, is_deduped = reported(key) if key else (False, False)
+            if waking and (job is None or projects.woken(job) and not has_report):
                 waking = False
                 started = (wakes.get(key) or []) if key else []
                 if key:
@@ -2207,6 +2451,8 @@ class Collector:
             data = {"role": "agent", "body": web_sync.clip(self.ui_words(self.figure_words(row.get("content"), topic, at))), "status": "done",
                     "job_id": "", "started_at": at,
                     "ended_at": at, "artifacts": []}
+            if is_deduped:
+                data["feishu_deduped"] = True
             web_pairing.put_answers(data, answered, job, False)
             if job is not None:
                 self.mark_collab(data, job.get("message_id"))
@@ -2256,15 +2502,14 @@ class Collector:
 
     @staticmethod
     def reported_by(state, topic, project):
-        """project_loop.reported for the turns of the lead topic ``topic``, its project's record read once a build: ``project`` (this look's,
-        read_projects) when the topic says it leads that project, else read as reported reads it. Asked once a wake-up turn, reported read
-        the 120 KB record again each time: 195 reads of it for one build of a busy lead, the build that answering its question waits for
-        (2026-11-28 T959)."""
+        """``project_loop.web_report_info`` for the turns of the lead topic ``topic``, its project's record read once a build:
+        returns ``(has_semantic_report, feishu_deduped)`` so ``report=True`` notes stay ``role='agent'`` on web even when
+        Feishu skipped sending a card due to ``told_already``."""
         found = projects.topic_project(state, str(topic or ""))
         if found is None:
-            return lambda key: False
+            return lambda key: (False, False)
         record = project if str(project.get("id") or "") == found.id else projects.read_record(state, found.id)
-        return lambda key: bool(project_loop.report_rows(state, found.id, record, key))
+        return lambda key: project_loop.web_report_info(state, found.id, record, key)
 
     def member_ends(self, state, project) -> list:
         """[(time, "T34 做完了")] of the project's inbox: only the receipts of a member's end, which the owner reads as they are."""

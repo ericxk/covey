@@ -37,6 +37,8 @@ const PROJECT_ID = /^[0-9a-z]{6,32}$/u;
 /** 话题、协作、记忆条目的 key：Covey 给的 id（十六进制哈希、web-<op_id> 之类），不含空白和斜杠 */
 const ID = /^[A-Za-z0-9_.:-]{1,128}$/u;
 const isId = (v: unknown): v is string => typeof v === 'string' && ID.test(v);
+/** v83：say 的显式落位目标房间（纯管家、方向负责人或具体话题） */
+const SAY_TARGET_ROOM_RE = /^(butler|lead:[A-Za-z0-9_-]{1,128}|topic:[A-Za-z0-9_.:-]{1,128})$/u;
 /** v31：一句话最多点几位（汇总方 + 3 位协助方，再留一位给“在话题里”）；多了由 Covey 按 route 拒，这里只挡离谱的 */
 const SAY_TO_MAX = 8;
 
@@ -44,6 +46,14 @@ const SAY_TO_MAX = 8;
  * 换成新形状或去掉，免得开着旧页面的人发不出去 */
 function sayRouting(payload: Record<string, unknown>, topicKey: string): void {
   if (payload.room !== undefined && typeof payload.room !== 'boolean') throw new BadRequestException('room 要是布尔');
+  if (payload.from_activity !== undefined && typeof payload.from_activity !== 'boolean') {
+    throw new BadRequestException('from_activity 要是布尔');
+  }
+  if (payload.target_room !== undefined) {
+    if (typeof payload.target_room !== 'string' || payload.target_room.length > 160 || !SAY_TARGET_ROOM_RE.test(payload.target_room)) {
+      throw new BadRequestException('target_room 不合法');
+    }
+  }
   if (typeof payload.to === 'string') payload.to = payload.to ? [payload.to] : undefined;
   if (payload.to !== undefined) {
     const to: unknown = payload.to;
@@ -596,7 +606,11 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     payload.job_id = shape.job_id;
     return;
   }
-  if (!str(req.topic_key)) throw new BadRequestException(`${kind} 要 topic_key`);
+  const hasSayTargetRoom: boolean = kind === 'say'
+    && payload.target_room !== undefined
+    && payload.target_room !== null
+    && payload.target_room !== '';
+  if (!str(req.topic_key) && !hasSayTargetRoom) throw new BadRequestException(`${kind} 要 topic_key`);
   if (kind === 'seen') return;
   if (kind === 'stop') {
     // v31：带 collab 时只停这次协作排队和在跑的咨询轮；v72：带 job_id 时只撤回未开始的排队任务

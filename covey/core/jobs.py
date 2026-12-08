@@ -171,6 +171,10 @@ class BridgeReplyJob:
     turn_source: dict = _state(factory=dict)
     # Structured handoff metadata written on butler/lead/handover/talk dispatches (write-only; existing readers stay as-is).
     handoff: dict = _state(factory=dict)
+    # Persistent room-routing handoff reference ({kind, from_room, to_room, from_job_key?, source_message_id?}) synced to turns.data.
+    handoff_ref: dict = _state(factory=dict)
+    # Project id frozen at enqueue time ("" for independent/butler turns; None on legacy records without a snapshot).
+    turn_project_key: str | None = _state(None)
     interrupted: bool = _state(False)  # Its task runner took a SIGTERM (app/turns/runner.py interrupt), not a stop.
     result_backend: str = _state("")
     last_backend_control: Any = _state()
@@ -627,6 +631,10 @@ def record_bridge_job_state(
         payload["turn_source"] = job.turn_source  # So does a record's reader (core/turn_source.py of).
     if getattr(job, "handoff", None):
         payload["handoff"] = dict(job.handoff)
+    if getattr(job, "handoff_ref", None):
+        payload["handoff_ref"] = dict(job.handoff_ref)
+    if getattr(job, "turn_project_key", None) is not None:
+        payload["turn_project_key"] = str(job.turn_project_key)
     if getattr(job, "top_message", ""):
         payload["top_message"] = job.top_message  # A retry and a recovery card react there (app/clicks/task_controls.py).
     if getattr(job, "raw_reply_artifact_path", ""):

@@ -143,7 +143,8 @@
     "test:im-chat": "node --import ./scripts/alias.mjs --test scripts/im-chat.test.mjs",
     "test:notes-ui": "node --import ./scripts/alias.mjs --test scripts/notes-ui.test.mjs",
     "test:api-gzip": "node --import ./scripts/alias.mjs --test scripts/api-gzip.test.mjs",
-    "test:question-delegate": "node --import ./scripts/alias.mjs --test scripts/question-delegate.test.mjs"
+    "test:question-delegate": "node --import ./scripts/alias.mjs --test scripts/question-delegate.test.mjs",
+    "test:room-split-v83": "node --import ./scripts/alias.mjs --test scripts/room-split-v83.test.mjs"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.5.17",

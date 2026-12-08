@@ -51,7 +51,7 @@ SCHEMA = HERE / "schema.sql"
 MIGRATIONS = HERE / "migrations"
 BRANCH = "sprint/default"
 KEY_NAME = "covey-sync"
-TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "images", "uploads", "upload_parts", "collabs", "sync_tombstones")
+TABLES = ("projects", "topics", "turns", "questions", "outbox", "sync_state", "images", "uploads", "upload_parts", "collabs", "sync_tombstones", "room_read_state")
 # 覆盖进应用仓库时不带的：部署脚本自己、依赖和构建产物
 OVERLAY_SKIP = ("deploy", "node_modules", "dist", "README.md", "licenses")
 # 头像和 .env：.gitignore 把它们挡在 git 之外（头像从核心拷来，.env 从 .env.example 生成），但应用仓库里要有，所以强制 add

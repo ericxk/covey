@@ -45,7 +45,7 @@ from pathlib import Path
 
 from covey.app import answers
 from covey.app.questions import provenance
-from covey.app.butler.butler_handoff import asked, build_handoff, carry, model_words, summary
+from covey.app.butler.butler_handoff import asked, build_handoff, carry, make_handoff_ref, model_words, summary
 from covey.core import butler, butler_opened, projects, schedules, triage, turn_source
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.attachments import attachment_block, listed_attachments, message_words
@@ -632,12 +632,17 @@ def hand_on(gateway, job, ctx, record, ask) -> None:
         text = message_text(label, ask["ask"], words)
         prompt = butler_prompt(text, label, full_words, items,
                                ask.get("background", ""), back=want_back, lead_project=proj or None)
+        ask_ref = make_handoff_ref(
+            "ask_butler", from_room=f"lead:{pid}" if (from_lead and pid) else f"topic:{topic}", to_room="butler",
+            from_job_key=key, source_message_id=str(record.get("message_id") or ""),
+        )
         handoff = build_handoff(
             "handover", by="lead" if from_lead else "topic", task_text=ask["ask"], origin_text=full_owner, items=items,
             meta={"from_job_key": key, "source_topic_id": topic,
                   "source_message_id": str(record.get("message_id") or ""), "at": now,
                   **({"project_id": pid} if from_lead and pid else {}),
-                  **({"member_project_id": member_pid} if member_pid else {})},
+                  **({"member_project_id": member_pid} if member_pid else {}),
+                  **({"handoff_ref": ask_ref} if ask_ref else {})},
         )
         group = chat in getattr(getattr(access, "spaces", None), "personal_groups", ())
         mine = {"job_key": key, "job_id": record.get("job_id"), "topic_id": topic, "chat_id": chat, "ask": ask["ask"],

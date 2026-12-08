@@ -274,7 +274,7 @@ class WebSchemaTest(unittest.TestCase):
     def test_the_two_schemas_have_the_same_tables_columns_and_indexes_but_the_known_differences(self):
         mine, mine_idx = sql_tables(selfhost_ddl())
         theirs, theirs_idx = sql_tables(HOSTED_SCHEMA.read_text(encoding="utf-8"))
-        self.assertEqual(len(theirs), 11)
+        self.assertEqual(len(theirs), 12)
         self.assertEqual(set(mine) - set(theirs), SELFHOST_ONLY_TABLES)
         self.assertEqual(set(theirs) - set(mine), set())
         for table, columns in theirs.items():

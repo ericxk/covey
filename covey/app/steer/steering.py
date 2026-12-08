@@ -430,9 +430,12 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
                      **({"shown": shown} if shown else {}), **({"internal": True} if internal else {})}
             save_delivery(path, saved)
         merged = None if internal else self.merge_before_start(ctx, job, text, mid, path, asked=asked)
+        steer_ref = ((requeue.get("handoff") or {}).get("handoff_ref")
+                     if isinstance(requeue, dict) and isinstance(requeue.get("handoff"), dict) else None)
+        history_meta = {"message_id": mid, **({"handoff_ref": dict(steer_ref)} if isinstance(steer_ref, dict) and steer_ref else {})}
         if merged is not None:
             if record_history:
-                append_history(ctx.history_path, "user", shown or text, {"message_id": mid})
+                append_history(ctx.history_path, "user", shown or text, history_meta)
             return merged
         # A task on a device cannot read this machine's incoming_media: its files go there first, the text names the copies
         # (the delivery record and the history keep what was written). A queued task read none of it: its request does.
@@ -464,12 +467,12 @@ class Steering(SteerForms, SteerReceiptFlow, SteerInterrupt):
         if outcome == "held":
             current = self._mark_held(path, reason)
             if record_history:
-                append_history(ctx.history_path, "user", shown or text, {"message_id": mid})
+                append_history(ctx.history_path, "user", shown or text, history_meta)
             return current
         # Claude's replay may already have marked it read.
         current = update_delivery(path, status="sent", error="") or read_delivery(path) or saved
         if record_history:
-            append_history(ctx.history_path, "user", shown or text, {"message_id": mid})
+            append_history(ctx.history_path, "user", shown or text, history_meta)
         if not getattr(control, "remote", False) and not internal:  # A task runner notes it on its own card, and watches it.
             note = functools.partial(self.note_latest_request, ctx, job, text, mid)
             if later is None:

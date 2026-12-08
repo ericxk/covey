@@ -6,6 +6,8 @@ import { NotFoundException } from '@nestjs/common';
 import { sql } from 'drizzle-orm';
 import {
   artifactsOf,
+  HANDOFF_REF_KINDS,
+  ROOM_KEY_RE,
   TURN_EVENTS,
   TURN_SOURCES,
   TURNS_LIMIT_MAX,
@@ -13,6 +15,7 @@ import {
   type ChecklistItem,
   type CollabView,
   type HandedTarget,
+  type HandoffRefKind,
   type LibraryItem,
   type MemoryItem,
   type PlanItem,
@@ -30,6 +33,7 @@ import {
   type SyncTombstone,
   type TopicKind,
   type TopicView,
+  type TurnHandoffRef,
   type TurnImage,
   type TurnEvent,
   type TurnRanWith,
@@ -42,7 +46,14 @@ import { countProjectTopics } from '@shared/topicView';
 import type { Executes } from './workbench.guard';
 import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
-import { REV_SQL, syncedOf } from './workbench.rev';
+import { REV_SQL, REV_SQL_NO_READS, syncedOf } from './workbench.rev';
+import {
+  RoomReadStore,
+  finalizeRoomUnread,
+  parseSnapshotRoomReads,
+  snapshotRoomReadSql,
+  type UnreadTopicInput,
+} from './workbench.room-read';
 import {
   actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
@@ -374,6 +385,28 @@ function turnExtras(d: Record<string, unknown>): Partial<TurnView> {
   const handed: HandedTarget[] = handedOf(d.handed);
   if (handed.length) out.handed = handed;
   if (typeof d.relayed_at === 'number' && d.relayed_at > 0) out.relayed_at = d.relayed_at;
+  // v83：分房归属元数据、轮次冻结专项、网页语义可见域、统一排序时刻与持久化转交引用
+  if (typeof d.home_room === 'string' && d.home_room.length <= 160
+      && /^(butler|lead:[A-Za-z0-9_-]{1,128}|topic:[A-Za-z0-9_.:-]{1,128})$/u.test(d.home_room)) {
+    out.home_room = d.home_room;
+  }
+  if (typeof d.turn_project_key === 'string' && d.turn_project_key.length <= 128) {
+    out.turn_project_key = d.turn_project_key;
+  }
+  if (Array.isArray(d.feed_scopes)) {
+    out.feed_scopes = d.feed_scopes
+      .filter((s: unknown): s is string => typeof s === 'string' && s.length <= 160 && ROOM_KEY_RE.test(s))
+      .slice(0, 8);
+  }
+  if (typeof d.room_at === 'number' && Number.isFinite(d.room_at) && d.room_at >= 0) {
+    out.room_at = d.room_at;
+  }
+  const handoffRef = handoffRefOf(d.handoff_ref);
+  if (handoffRef) out.handoff_ref = handoffRef;
+  if (d.feishu_deduped === true) out.feishu_deduped = true;
+  if (typeof d.source_op === 'string' && d.source_op && d.source_op.length <= 128) {
+    out.source_op = d.source_op;
+  }
   // v78：这一轮是谁起的（source）、是不是 Covey 自己起的（auto），事件行的小类（event）；只放行认得的值
   if (typeof d.source === 'string' && (TURN_SOURCES as readonly string[]).includes(d.source)) out.source = d.source as TurnSource;
   if (d.auto === true) out.auto = true;
@@ -419,6 +452,24 @@ function ranWithOf(v: unknown): TurnRanWith {
     if (typeof o[k] === 'string' && o[k]) out[k] = (o[k] as string).slice(0, 60);
   }
   return out;
+}
+
+/** v83：持久化房间级转交引用白名单清洗 */
+function handoffRefOf(v: unknown): TurnHandoffRef | undefined {
+  const o: Record<string, unknown> = obj(v);
+  const kind: string = str(o.kind);
+  const fromRoom: string = str(o.from_room).slice(0, 160);
+  const toRoom: string = str(o.to_room).slice(0, 160);
+  if (!(HANDOFF_REF_KINDS as readonly string[]).includes(kind) || !fromRoom || !toRoom) return undefined;
+  const fromJobKey: string = str(o.from_job_key).slice(0, 160);
+  const sourceMessageId: string = str(o.source_message_id).slice(0, 160);
+  return {
+    kind: kind as HandoffRefKind,
+    from_room: fromRoom,
+    to_room: toRoom,
+    ...(fromJobKey ? { from_job_key: fromJobKey } : {}),
+    ...(sourceMessageId ? { source_message_id: sourceMessageId } : {}),
+  };
 }
 
 /** v23：管家这一轮交给了谁，只留认得的字段 */
@@ -599,11 +650,13 @@ export function snapTopic(r: SnapTopicRow): SnapshotTopic {
 /** 快照和话题轮次的读：门面类（workbench.query.service.ts）转过来 */
 export class SnapshotReads {
   private readonly db: Executes;
+  private readonly readStore: RoomReadStore;
   private noTombstoneTable = false;
   private noVerColumn = false;
 
-  constructor(db: Executes) {
+  constructor(db: Executes, readStore?: RoomReadStore) {
     this.db = db;
+    this.readStore = readStore ?? new RoomReadStore(db);
   }
 
   /**
@@ -647,7 +700,8 @@ export class SnapshotReads {
     const agg = (body: ReturnType<typeof sql>, order: string): ReturnType<typeof sql> =>
       sql`(select coalesce(json_agg(x order by ${sql.raw(order)}), '[]'::json) from (${body}) x)`;
     const clientRev: string = wantRev ? String(opts.rev) : '';
-    const runSnap = (withTombstones: boolean, withVer: boolean): Promise<unknown> => {
+    const runSnap = (withTombstones: boolean, withVer: boolean, withReads: boolean): Promise<unknown> => {
+      const revExpr = withReads ? REV_SQL : REV_SQL_NO_READS;
       const deletedCol = since && withTombstones && withVer
         ? agg(sql`select entity_type as type, entity_key as key, topic_key, ver from sync_tombstones
             where deleted_at > ${since}::timestamptz and entity_type in ('topic', 'project', 'question') and ${gate}`, 'x.ver desc, x.key')
@@ -660,49 +714,63 @@ export class SnapshotReads {
             from questions where state = 'open' and ${gate}`
         : sql`select key, topic_key, turn_key, state, data, rev, floor(extract(epoch from _updated_at) * 1000)::bigint as touched
             from questions where state = 'open' and ${gate}`;
-      // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks 与删除墓碑。版本对上时其余各段整段跳过
+      const readCols = snapshotRoomReadSql(gate, withReads);
+      // 一条语句：版本和游标、话题、轻量话题（算计数和 keys）、专项、开着的问题、asks、删除墓碑与跨端分房水位/未读。版本对上时其余各段整段跳过
       return this.db.execute(sql`with head as (
-          select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c, ${REV_SQL} as rev,
-            (select value from sync_state where name = 'last_sync') as synced
+          select now() - make_interval(secs => ${CURSOR_OVERLAP_S}) as c, ${revExpr} as rev,
+            (select value from sync_state where name = 'last_sync') as synced,
+            (select key from topics where data->>'kind' = 'butler' order by updated_at desc limit 1) as butler_key
         ), hit as (
           select (${clientRev} <> '' and ${clientRev} = (select rev from head)) as ok
         )
         select (select c from head) as c, (select rev from head) as rev, (select synced from head) as synced, (select ok from hit) as hit,
           ${agg(sql`${snapTopicsSql(compact ? 160 : 600, compact, withVer)} where ${gate}${changed}`, 'x.updated_at desc, x.key')} as topics,
           ${since
-            ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic'), data->>'tone', data->>'board', data->'view') order by updated_at desc, key), '[]'::json)
+            ? sql`(select coalesce(json_agg(json_build_array(key, project_key, state, coalesce(nullif(data->>'kind', ''), 'topic'), data->>'tone', data->>'board', data->'view', coalesce(data->'chat'->>'key', '')) order by updated_at desc, key), '[]'::json)
                 from topics where ${gate})`
             : sql`'[]'::json`} as lights,
           ${agg(projectSql, 'x.updated_at desc, x.key')} as projects,
           ${agg(questionSql, 'x.key')} as questions,
           (select value from sync_state where name = 'asks' and ${gate}) as asks,
-          ${deletedCol} as deleted`);
+          ${deletedCol} as deleted,
+          ${readCols}`);
     };
     let res: unknown;
     for (let attempt = 0; ; attempt += 1) {
       try {
-        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn);
+        res = await runSnap(!this.noTombstoneTable, !this.noVerColumn, !this.readStore.missing);
         break;
       } catch (e: unknown) {
-        if (attempt < 2 && since && !this.noTombstoneTable && missingTable(e)) {
-          this.noTombstoneTable = true;
-          continue;
+        if (attempt < 4 && missingTable(e)) {
+          const msg = `${String((e as { message?: unknown })?.message ?? '')} ${String((e as { cause?: { message?: unknown } })?.cause?.message ?? '')}`;
+          if (!this.readStore.missing && (msg.includes('room_read_state') || !since || this.noTombstoneTable)) {
+            this.readStore.markMissing();
+            continue;
+          }
+          if (since && !this.noTombstoneTable) {
+            this.noTombstoneTable = true;
+            continue;
+          }
+          if (!this.readStore.missing) {
+            this.readStore.markMissing();
+            continue;
+          }
         }
-        if (attempt < 2 && !this.noVerColumn && missingColumn(e)) {
+        if (attempt < 4 && !this.noVerColumn && missingColumn(e)) {
           this.noVerColumn = true;
           continue;
         }
         throw e;
       }
     }
-    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown; deleted: unknown }>(res)[0];
+    const row = asRows<{ c: string | Date; rev: string | null; synced: unknown; hit: boolean; topics: unknown; lights: unknown; projects: unknown; questions: unknown; asks: unknown; deleted: unknown; room_reads: unknown; room_unread_turns: unknown }>(res)[0];
     const rev: string = str(row?.rev) || '0-0';
     const syncedAt: string | null = syncedOf(row?.synced);
     if (row?.hit === true) return { unchanged: true, data_rev: rev, synced_at: syncedAt };
     const cursor: string = new Date(row?.c ?? Date.now()).toISOString();
     const all: SnapshotTopic[] = jsonRows<SnapTopicRow>(row?.topics).map((r: SnapTopicRow) => snapTopic(r));
     // 网页里 kind=butler 的话题只留一个（updated_at 最新，已按它倒序）。增量时变过的只是一部分，最新的那个要从所有话题里找
-    interface Light { key: string; project_key: string | null; state: string; kind: string; tone?: string | null; board?: string | null; view?: TopicView }
+    interface Light { key: string; project_key: string | null; state: string; kind: string; tone?: string | null; board?: string | null; view?: TopicView; isGroup?: boolean }
     // 轻量话题按紧凑数组从库里出来（不带键名，省带宽），附带 view 供服务端直数专项计数
     const lights: Light[] = since
       ? jsonRows<unknown[]>(row?.lights).map((a: unknown[]): Light => {
@@ -715,6 +783,7 @@ export class SnapshotReads {
           tone: typeof a[4] === 'string' ? a[4] : null,
           board: typeof a[5] === 'string' ? a[5] : null,
           ...(view ? { view } : {}),
+          isGroup: Boolean(str(a[7])),
         };
       })
       : [];
@@ -774,15 +843,46 @@ export class SnapshotReads {
     const keysSame: boolean = !!(since && opts.khash && opts.khash === keysHash);
     const questionsSame: boolean = !!(since && opts.qhash && opts.qhash === questionsHash);
     const deleted: SyncTombstone[] = since ? tombstonesOf(row?.deleted) : [];
+    const resolvedButler: string | null = (since ? butlerKey : topics.find((t: SnapshotTopic) => t.kind === 'butler')?.key) ?? null;
+    const readAvailable: boolean = !this.readStore.missing;
+    const roomReads = readAvailable ? parseSnapshotRoomReads(row?.room_reads) : {};
+    let roomUnread: Record<string, number> = {};
+    if (readAvailable) {
+      const topicsByKey = new Map<string, UnreadTopicInput>();
+      if (since) {
+        for (const t of counted) {
+          topicsByKey.set(t.key, { key: t.key, project_key: t.project_key, kind: t.kind, isGroup: Boolean(t.isGroup) });
+        }
+      } else {
+        for (const t of topics) {
+          topicsByKey.set(t.key, { key: t.key, project_key: t.project_key, kind: t.kind, isGroup: Boolean(t.chat?.key) });
+        }
+      }
+      const unreadProjects = projectRows.map((p: ProjectSnapRow) => {
+        const d: Record<string, unknown> = obj(p.data);
+        return { key: p.key, status: p.status, lead_topic_key: str(d.lead_topic_key) || null };
+      });
+      const unreadQuestions = questionRows.map((q: QuestionSnapRow) => {
+        const d: Record<string, unknown> = obj(q.data);
+        return {
+          topic_key: q.topic_key,
+          turn_key: q.turn_key,
+          asked_at: typeof d.asked_at === 'number' ? d.asked_at : null,
+        };
+      });
+      roomUnread = finalizeRoomUnread(roomReads, row?.room_unread_turns, unreadProjects, unreadQuestions, topicsByKey);
+    }
     const out: SnapshotWire = {
       synced_at: syncedAt,
-      butler_key: (since ? butlerKey : topics.find((t: SnapshotTopic) => t.kind === 'butler')?.key) ?? null,
+      butler_key: resolvedButler,
       projects,
       topics,
       ...(questionsSame ? {} : { questions: questionRows.map((q: QuestionSnapRow) => questionView(q)) }),
       // v34：Covey 算好的要你处理，和话题同一步推来；旧 Covey 没推过就不带，网页自己数
       ...(asked ? { asks: asked } : {}),
       ...(deleted.length ? { deleted } : {}),
+      room_reads: roomReads,
+      room_unread: roomUnread,
       cursor,
       ...(since ? { partial: true as const, keys: keysSame ? undefined : counted.map((t: Light) => t.key) } : {}),
       ...(pinc

@@ -9,7 +9,7 @@ const TOPIC = 'a'.repeat(32);
 const PROJECT = 'proj0001';
 
 test('数据契约 v82：版本号、note_op 与笔记枚举常量', () => {
-  assert.equal(API.CONTRACT_VERSION, 82);
+  assert.ok(API.CONTRACT_VERSION >= 82);
   assert.ok(API.OUTBOX_KINDS.includes('note_op'));
   assert.deepEqual([...API.NOTE_OP_ACTIONS], ['fetch', 'save', 'doc_create', 'doc_bind', 'doc_sync']);
   assert.deepEqual([...API.NOTE_SCOPES], ['topic', 'project']);

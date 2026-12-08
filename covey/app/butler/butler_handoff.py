@@ -38,9 +38,12 @@ from __future__ import annotations
 
 import dataclasses
 import hashlib
+import logging
 import re
 import time
 from pathlib import Path
+
+_log = logging.getLogger(__name__)
 
 from covey.core.attachments import (ATTACHMENT_LINE_RE, ATTACHMENTS_HEADER, ATTACHMENTS_HINT, FAILED_HEADER,
                                     MEDIA_DIR, ListedAttachment, attachment_block, attachment_summary,
@@ -807,4 +810,63 @@ def build_handoff(
         value = str(info.get(key) or "").strip()
         if value:
             record[key] = value
+    ref = info.get("handoff_ref")
+    if isinstance(ref, dict) and ref:
+        record["handoff_ref"] = dict(ref)
     return record
+
+
+HANDOFF_REF_KINDS = frozenset({"dispatch", "project_send", "ask_butler", "ask_lead"})
+HANDED_REFS_KEPT = 8
+
+
+def make_handoff_ref(
+    kind: str,
+    *,
+    from_room: str,
+    to_room: str,
+    from_job_key: str = "",
+    source_message_id: str = "",
+) -> dict:
+    """Build a persistent room-level ``handoff_ref`` synced to ``turns.data`` independently of 7-day ``opened/`` retention."""
+    clean_kind = str(kind or "").strip()
+    clean_from = str(from_room or "").strip()
+    clean_to = str(to_room or "").strip()
+    if clean_kind not in HANDOFF_REF_KINDS or not clean_from or not clean_to or len(clean_from) > 160 or len(clean_to) > 160:
+        return {}
+    out: dict = {"kind": clean_kind, "from_room": clean_from, "to_room": clean_to}
+    fk = str(from_job_key or "").strip()
+    if fk and len(fk) <= 160:
+        out["from_job_key"] = fk
+    raw_src = str(source_message_id or "").strip()
+    if raw_src:
+        clean_src = feishu_message_id(raw_src) or unwrap_edit_id(raw_src)
+        if clean_src and len(clean_src) <= 160:
+            out["source_message_id"] = clean_src
+    return out
+
+
+def record_source_handoff(state_dir, from_job_key: str, ref: dict, *, target: dict | None = None) -> None:
+    """Persist ``ref`` (and optional ``handed`` target summary) onto the originating job record without moving ``updated_at``."""
+    key = str(from_job_key or "").strip()
+    if not state_dir or not key or not isinstance(ref, dict) or not ref:
+        return
+    try:
+        from covey.core.jobs import housekeep_job_record
+
+        state = Path(state_dir)
+        existing = find_job_record(state, key)
+        if existing is None:
+            return
+        refs = [item for item in (existing.get("handed_refs") or ()) if isinstance(item, dict)]
+        entry = {"ref": dict(ref), **({"target": dict(target)} if isinstance(target, dict) and target else {})}
+        sig = (ref.get("kind"), ref.get("to_room"), ref.get("source_message_id") or "")
+        refs = [item for item in refs if (
+            (item.get("ref") or {}).get("kind"),
+            (item.get("ref") or {}).get("to_room"),
+            (item.get("ref") or {}).get("source_message_id") or "",
+        ) != sig]
+        refs = [*refs, entry][-HANDED_REFS_KEPT:]
+        housekeep_job_record(state, key, restore=False, handed_refs=refs)
+    except (OSError, ValueError, TypeError) as exc:
+        _log.warning("record_source_handoff skipped key=%s: %s", key[:16], type(exc).__name__)

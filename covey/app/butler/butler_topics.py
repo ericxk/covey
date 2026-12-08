@@ -594,7 +594,8 @@ def handed(env, request, ctx, *, extra_seen=()):
     return owner, carried
 
 
-def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, source_topic_id: str = "") -> dict | None:
+def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, source_topic_id: str = "",
+                    target_topic_id: str = "") -> dict | None:
     """Build the structured ``handoff`` payload persisted on a dispatched job record; logs and returns None on error
     so handoff metadata never aborts an otherwise valid dispatch."""
     try:
@@ -604,6 +605,14 @@ def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, so
             source_mid = next((mid for _, rec in chain if (mid := butler_handoff.owner_message(rec))), "")
         else:
             source_mid = said_message(env, request) or owner.message_id
+        from_room = f"lead:{lead[0]}" if lead is not None else "butler"
+        handoff_ref = (
+            butler_handoff.make_handoff_ref(
+                "dispatch", from_room=from_room, to_room=f"topic:{target_topic_id}",
+                from_job_key=getattr(request, "job_key", ""), source_message_id=source_mid,
+            )
+            if target_topic_id else {}
+        )
         meta = {
             "request_id": getattr(request, "id", ""),
             "from_job_key": getattr(request, "job_key", ""),
@@ -611,6 +620,7 @@ def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, so
             "source_topic_id": source_topic_id,
             "source_message_id": source_mid,
             "reuse": request.args.get("_reuse") if isinstance(getattr(request, "args", None), dict) else "",
+            **({"handoff_ref": handoff_ref} if handoff_ref else {}),
         }
         return butler_handoff.build_handoff(
             kind, by="lead" if lead is not None else "butler", task_text=task_text,
@@ -619,6 +629,19 @@ def _handoff_record(env, request, kind: str, owner, items, task_text: str, *, so
     except Exception as exc:  # noqa: BLE001 - best-effort metadata; never block dispatch
         env.runtime.log(f"handoff record skipped kind={kind}: {type(exc).__name__}")
         return None
+
+
+def _persist_dispatch_ref(env, request, handoff: dict | None, *, topic_id: str, label: str, title: str, how: str) -> None:
+    """Mirror a butler dispatch onto the originating butler job record so pairing survives opened/ cleanup."""
+    ref = handoff.get("handoff_ref") if isinstance(handoff, dict) else None
+    if not isinstance(ref, dict) or not ref or ref.get("from_room") != "butler":
+        return
+    num_text = str(label or "")
+    number = int(num_text[1:]) if num_text.startswith("T") and num_text[1:].isdigit() else 0
+    found = projects.topic_project(Path(env.state_dir), topic_id)
+    target = {"key": topic_id, "kind": "topic", "number": number, "title": str(title or ""),
+              "project_key": found.id if found is not None else "", "how": how}
+    butler_handoff.record_source_handoff(env.state_dir, getattr(request, "job_key", ""), ref, target=target)
 
 
 def handed_summary(owner, items) -> dict:
@@ -1338,11 +1361,14 @@ def _enqueue(env, app, request, record, chat, prompt, event, token, label) -> bo
     sent = butler_handoff.handoff_prompt(butler_handoff.START, label=label, title=record["title"], task=prompt, owner=owner,
                                        items=items)
     source = source_of(env, request, owner)
-    handoff = _handoff_record(env, request, butler_handoff.START, owner, items, prompt)
+    handoff = _handoff_record(env, request, butler_handoff.START, owner, items, prompt, target_topic_id=ctx.topic_id)
     append_history(ctx.history_path, "user", content, {"message_id": mid})
-    return app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=record["title"],
-                                           **({"source": source} if source else {}),
-                                           **({"handoff": handoff} if handoff else {})) is None
+    queued = app.submission.enqueue_chat_job(ctx, content, chat, mid, prompt_content=sent, title=record["title"],
+                                             **({"source": source} if source else {}),
+                                             **({"handoff": handoff} if handoff else {}))
+    if queued is not None:
+        _persist_dispatch_ref(env, request, handoff, topic_id=ctx.topic_id, label=label, title=record["title"], how="start")
+    return queued is None
 
 
 def place(env, request, chat) -> tuple:
@@ -1515,7 +1541,7 @@ def topic_send(env, request):
             answer = {**answer, "text": joined(answer["text"], link_back(env, request, ctx, ctx.topic_id, text=text))}
         return done(path, record, {**answer, "text": answer["text"] + picked} if picked else answer)
 
-    handoff = _handoff_record(env, request, butler_handoff.NEXT, owner, items, text)
+    handoff = _handoff_record(env, request, butler_handoff.NEXT, owner, items, text, target_topic_id=ctx.topic_id)
 
     if queue_behind:
         hand_line(env, ctx, chat, request, record, butler_handoff.NEXT, owner, text, items, token)
@@ -1530,6 +1556,7 @@ def topic_send(env, request):
                                                          **({"handoff": handoff} if handoff else {}))
             if queued_job is None:
                 return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：模型配置无法确认。", **data))
+            _persist_dispatch_ref(env, request, handoff, topic_id=ctx.topic_id, label=label, title=title, how="send")
         dispatch_card(env, request, ctx.topic_id, **project_hint(request))
         extra = {"job_id": queued_job.job_id} if getattr(queued_job, "job_id", None) else {}
         return end(reply(True, f"{started_prefix}已排到 {label} 的下一轮（在 #{job.job_id} 结束后执行，不打断当前任务）。",
@@ -1553,6 +1580,7 @@ def topic_send(env, request):
         except SteerRefused as exc:  # Nothing was sent (rule 6).
             return end(reply(False, f"{started_prefix}没有送进 {label} 正在跑的任务 #{job.job_id}：{exc}。没有发出；"
                                              "等这一轮结束后再转，或者告诉用户。", **data, job_id=job.job_id))
+        _persist_dispatch_ref(env, request, handoff, topic_id=ctx.topic_id, label=label, title=title, how="send")
         hand_line(env, ctx, chat, request, record, butler_handoff.STEER, owner, text, items, token)
         dispatch_card(env, request, ctx.topic_id, mid=job.message_id, **project_hint(request))
         return end(reply(True, f"{started_prefix}已转给 {label}：{steered_words(job, saved)}。",
@@ -1586,6 +1614,7 @@ def topic_send(env, request):
                                            **({"source": source} if source else {}),
                                            **({"handoff": handoff} if handoff else {})) is None:
             return end(reply(False, f"{started_prefix}{label} 的下一轮没有提交：模型配置无法确认。", **data))
+        _persist_dispatch_ref(env, request, handoff, topic_id=ctx.topic_id, label=label, title=title, how="send")
         if not workspace_locked(ctx):
             return end(reply(False, f"{label} 还在等启动卡上的开始，暂时无法自动开工；消息已留在话题里，请先在启动卡上点开始。", **data))
     dispatch_card(env, request, ctx.topic_id, **project_hint(request))
@@ -1711,11 +1740,12 @@ def _fork(env, request, chat, app, ctx, label, path, token, record, title, promp
                                            items=items, source=label)
         stamped = source_of(env, request, owner)  # Not ``source``: that is the turn the fork is made from.
         handoff = _handoff_record(env, request, butler_handoff.FORK, owner, items, prompt,
-                                  source_topic_id=ctx.topic_id)
+                                  source_topic_id=ctx.topic_id, target_topic_id=fork["topic_id"])
         append_history(target.history_path, "user", content, {"message_id": mid})
-        target_app.submission.enqueue_chat_job(target, content, chat, mid, prompt_content=sent, title=title,
-                                               **({"source": stamped} if stamped else {}),
-                                               **({"handoff": handoff} if handoff else {}))
+        if target_app.submission.enqueue_chat_job(target, content, chat, mid, prompt_content=sent, title=title,
+                                                  **({"source": stamped} if stamped else {}),
+                                                  **({"handoff": handoff} if handoff else {})) is not None:
+            _persist_dispatch_ref(env, request, handoff, topic_id=fork["topic_id"], label=new_label, title=title, how="fork")
     data = {"topic_id": fork["topic_id"], "label": new_label, "root_message_id": fork["root_id"],
             "source_topic_id": ctx.topic_id, "source_job_id": source["job_id"]}
     return done(path, record, reply(True, f"已从 {label} 的任务 #{source['job_id']} 分叉出 {new_label}「{title}」，"

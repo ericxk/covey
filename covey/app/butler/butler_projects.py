@@ -226,11 +226,18 @@ def _send(env, request, chat, state, text, path, token):
     # The butler's hand-on: the owner's, with his message, when the butler turn answers one of his.
     source = (turn_source.stamp(turn_source.RELAY, asserted_by=turn_source.PARTY_OWNER, origin={"message_id": owner.message_id},
                                 via="butler") if owner.message_id else turn_source.stamp(turn_source.RELAY, via="butler"))
+    handoff_ref = butler_handoff.make_handoff_ref(
+        "project_send", from_room="butler", to_room=f"lead:{record['id']}",
+        from_job_key=request.job_key, source_message_id=owner.message_id,
+    )
     handoff = butler_handoff.build_handoff(
         "project_send", by="butler", task_text=text, owner=owner, items=items,
         meta={"request_id": request.id, "from_job_key": request.job_key,
-              "project_id": str(record["id"]), "source_message_id": owner.message_id},
+              "project_id": str(record["id"]), "source_message_id": owner.message_id,
+              **({"handoff_ref": handoff_ref} if handoff_ref else {})},
     )
+    handed_target = {"key": lead, "kind": "lead", "number": 0, "title": str(record.get("name") or ""),
+                     "project_key": str(record["id"]), "how": butler_opened.SEND}
     job = butler_topics.live_turn(app, ctx, chat)
     if job is not None and app.steering.steer_stage(job) == "paused":
         return done(path, note, reply(False, butler_topics.waiting_line(f"专项「{name}」负责人", job, None), **data,
@@ -249,6 +256,7 @@ def _send(env, request, chat, state, text, path, token):
             return done(path, note, reply(False, f"没有送进专项「{name}」负责人正在跑的任务 #{job.job_id}：{exc}。没有发出；"
                                         "等这一轮结束后再转。", **data))
         relayed(state, record["id"], owner, mid, steer=True, items=items, log=env.runtime.log)
+        butler_handoff.record_source_handoff(state, request.job_key, handoff_ref, target=handed_target)
         # ``job_key``: the running turn that took them, whose topics opened from here on are what came of it (app/web/web_room.py lead_turns).
         return done(path, note, reply(True, f"已转给专项「{name}」的负责人："
                                           f"{butler_topics.steered_words(job, saved)}。{taken}", **data, steered=True,
@@ -256,7 +264,8 @@ def _send(env, request, chat, state, text, path, token):
     if not (find_job_record(state, mid) or app.runtime.jobs.settling(mid)):
         append_history(ctx.history_path, "user", shown, {"message_id": mid})
         if app.submission.enqueue_chat_job(ctx, shown, chat, mid, prompt_content=sent, title=name,
-                                           **({"source": source} if source else {}), handoff=handoff) is None:
+                                           **({"source": source} if source else {}), handoff=handoff,
+                                           **({"handoff_ref": handoff_ref} if handoff_ref else {})) is None:
             return done(path, note, reply(False, f"专项「{name}」负责人的下一轮没有提交：模型配置无法确认。", **data))
         if source:
             # A turn the butler started for the owner, as a message of his in the lead's topic was (its words are not his:
@@ -265,6 +274,7 @@ def _send(env, request, chat, state, text, path, token):
 
             project_loop.owner_turn(state, lead, chat, mid)
         relayed(state, record["id"], owner, mid, steer=False, items=items, log=env.runtime.log)
+        butler_handoff.record_source_handoff(state, request.job_key, handoff_ref, target=handed_target)
     return done(path, note, reply(True, f"已转给专项「{name}」的负责人：它开了新的一轮，结果会由 Bridge 发给用户。{taken}",
                                 **data, steered=False))
 

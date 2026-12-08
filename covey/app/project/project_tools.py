@@ -734,7 +734,8 @@ def project_note(env, request):
         if bad or fix:
             said = f"正文带有禁用的旧称呼或黑话（{'、'.join(bad)}），请改成平实的日常中文。" if bad else ""
             return reply(False, f"没有记下汇报：{said}{fix}改好再调一次。", refused="tone")
-    item = project_lead.entry(text, limit=None, lines=True, report=report, kind=kind, job=request.job_key)  # Held by text_of.
+    item = project_lead.entry(text, limit=None, lines=True, report=report, kind=kind, job=request.job_key,
+                              **({"feishu_deduped": False} if report else {}))  # Held by text_of.
 
     def change(data):
         # The decision log's copy keeps project_lead.TEXT on one line (cut): every turn's pack carries the latest DECISIONS of them.

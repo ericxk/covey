@@ -96,6 +96,14 @@ def is_butler_root(topic_id, chat_id) -> bool:
     return bool(topic_id) and topic_id == butler_topic_id(str(chat_id or ""))
 
 
+def is_butler_root_or_track(topic_id, chat_id) -> bool:
+    """Whether ``topic_id`` is the pure butler root or any of its parallel tracks (slots 0..SLOTS),
+    strictly excluding project lead topics (unlike ``is_butler_topic``)."""
+    if not topic_id:
+        return False
+    return butler_tracks.slot_of(topic_id, str(chat_id or "")) is not None
+
+
 @dataclass(frozen=True)
 class Traits:
     """What the butler does differently from a topic (docs/butler.md 和话题的不同), one row each. A True

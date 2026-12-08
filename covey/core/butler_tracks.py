@@ -63,6 +63,18 @@ def family_ids(chat_id) -> tuple:
     return ids if enabled() else ids[:1]
 
 
+def slot_of(topic_id, chat_id):
+    """The slot of ``topic_id`` in ``chat_id`` across slots 0..SLOTS regardless of the tracks switch, or None.
+    Used to normalize historical parallel-track topics onto the pure butler room without matching project leads."""
+    if not topic_id or not isinstance(topic_id, str):
+        return None
+    ids = _slots(str(chat_id or ""))
+    try:
+        return ids.index(topic_id)
+    except ValueError:
+        return None
+
+
 def track_of(topic_id, chat_id):
     """The slot of ``topic_id`` in ``chat_id``, 0..SLOTS, or None when it is none of the family's (with the switch off
     only slot 0 is). Slot 0 is the butler's own topic."""

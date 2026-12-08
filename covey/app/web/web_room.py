@@ -134,9 +134,27 @@ class Room:
         """[{key, kind, number, title, project_key, how}] the butler's ``job`` handed the owner's words to: ``kind`` "topic" (``how``
         start, send or fork) or "lead" (a project's lead, ``project_key`` its project; ``how`` send). ``label(topic)``, ``project(pid)``
         (its record) and ``member(topic)`` (its TopicProject) are board_read.topic_label, projects.read_record and
-        projects.topic_project unless a caller keeps them (app/web/web_collect.py: the butler's turns are built every look it runs)."""
-        return self.targets(state, [job_key(str(job.get("message_id") or ""), job.get("job_id") or "")], label=label, project=project,
-                            member=member)
+        projects.topic_project unless a caller keeps them (app/web/web_collect.py: the butler's turns are built every look it runs).
+        Falls back to persistent ``handed_refs`` on ``job`` so pairing survives 7-day cleanup of ``main-thread/opened/``."""
+        out = self.targets(state, [job_key(str(job.get("message_id") or ""), job.get("job_id") or "")], label=label, project=project,
+                           member=member)
+        persisted = job.get("handed_refs") if isinstance(job, dict) else None
+        if not isinstance(persisted, list) or not persisted:
+            return out
+        seen = {(row.get("key"), row.get("kind")) for row in out if isinstance(row, dict)}
+        merged = list(out)
+        for item in persisted:
+            target = item.get("target") if isinstance(item, dict) else None
+            if not isinstance(target, dict):
+                continue
+            key, kind = str(target.get("key") or ""), str(target.get("kind") or "")
+            if not key or kind not in ("topic", "lead") or (key, kind) in seen:
+                continue
+            seen.add((key, kind))
+            merged.append({"key": key, "kind": kind, "number": int(target.get("number") or 0),
+                           "title": str(target.get("title") or ""), "project_key": str(target.get("project_key") or ""),
+                           "how": str(target.get("how") or "")})
+        return merged[:HANDED_KEPT]
 
     def targets(self, state, keys, *, follow=False, label=None, project=None, member=None) -> list:
         """``handed`` of the turns ``keys``; with ``follow``, after each lead they handed the words to, what that lead's turns on them

@@ -1107,24 +1107,23 @@ test('专项页的负责人对话（T1144）：/api/room?project= 只取这个�
   // 大厅最近 3 条一条都不是专项九的（以前专项页就只剩“专项建好了”一行）
   const hall = await (await api('/api/room?limit=3', { cookie })).json();
   assert.deepEqual(hall.turns.map((t) => t.key), ['t81:4', 't81:3', 't81:2']);
-  // 按专项取：管家交给负责人的那一问一答、专项里话题的结论、负责人自己（事件行不带）；别的专项、没发到私聊的、交给别人的都不在
-  const p1 = await (await api('/api/room?project=p9&limit=3', { cookie })).json();
-  assert.deepEqual([p1.turns.map((t) => t.key), p1.has_more], [['bk:12', 'bk:11', 't91:1'], true]);
+  // v83 按专项取：删除 butlerToLeadCte 后只取负责人自己（事件行不带）与专项里话题的结论，不再跨房拉管家行
+  const p1 = await (await api('/api/room?project=p9&limit=2', { cookie })).json();
+  assert.deepEqual([p1.turns.map((t) => t.key), p1.has_more], [['t91:1', 'lead9:2'], true]);
   assert.equal(p1.butler_key, 'bk');
   assert.ok(typeof p1.cursor === 'string');
   assert.deepEqual(p1.outbox.map((o) => o.op_id), ['say-p9']);
   assert.deepEqual(p1.collabs.map((c) => c.key).sort(), ['c91', 'c92']);
-  const p2 = await (await api(`/api/room?project=p9&limit=3&before=${t1 + 30}`, { cookie })).json();
-  assert.deepEqual([p2.turns.map((t) => t.key), p2.has_more, p2.cursor], [['lead9:2', 'lead9:1'], false, null]);
+  const p2 = await (await api(`/api/room?project=p9&limit=2&before=${t1 + 20}`, { cookie })).json();
+  assert.deepEqual([p2.turns.map((t) => t.key), p2.has_more, p2.cursor], [['lead9:1'], false, null]);
   // 不带 limit 也按分页取最新一段（默认 40 条）
   const whole = await (await api('/api/room?project=p9', { cookie })).json();
-  assert.deepEqual([whole.turns.map((t) => t.key), whole.has_more], [['bk:12', 'bk:11', 't91:1', 'lead9:2', 'lead9:1'], false]);
+  assert.deepEqual([whole.turns.map((t) => t.key), whole.has_more], [['t91:1', 'lead9:2', 'lead9:1'], false]);
 
-  // 增量：你刚对管家说的（回答还没交出去）先不带；回答交给负责人以后，回答和你说的那句一起来（你说的那句自己没变）
+  // 增量：管家自身新轮次不混入负责人房；负责人自己的新答复照常返回，别的专项不混入
   await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [turn('bk:15', 'bk', 15, 'owner', t1 + 200)] } });
   const head = await (await api('/api/room?project=p9&limit=40', { cookie })).json();
   assert.ok(!head.turns.some((t) => t.key === 'bk:15'));
-  // 游标取在 bk:15 之后（大厅那份带着它）：bk:15 自己没再变，只能靠它的回答带出来
   const mark = (await (await api('/api/room?limit=40', { cookie })).json()).cursor;
   assert.ok(mark >= head.cursor);
   await sleep(50);
@@ -1135,7 +1134,7 @@ test('专项页的负责人对话（T1144）：/api/room?project= 只取这个�
     turn('t81:5', 't81', 5, 'agent', t1 + 207, { relayed_at: t1 + 208 }),
   ] } });
   const inc = await (await api(`/api/room?project=p9&after=${encodeURIComponent(mark)}`, { cookie })).json();
-  assert.deepEqual(inc.turns.map((t) => t.key).sort(), ['bk:15', 'bk:16', 'lead9:4']);
+  assert.deepEqual(inc.turns.map((t) => t.key).sort(), ['lead9:4']);
   assert.equal('has_more' in inc, false);
   assert.ok(inc.cursor > mark);
   // 大厅照旧：增量里有别的专项的，没有 bk:15（它没变）
@@ -1233,12 +1232,12 @@ test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防�
     { type: 'topic', key: 'tN', rev: 'r', data: { title: '吵的话题', state: '空闲', number: 70, project_key: 'pN', updated_at: t2 } },
     ...quiet, ...noise(1, t2 + 1000), ...desk] } })).json();
   assert.equal(up.upserted, 4 + quiet.length + 100 + desk.length, JSON.stringify(up));
-  const want = ['bk:101', 'bk:102', 'leadQ:1', 'leadQ:2', 'tQ1:1'];
+  const want = ['leadQ:1', 'leadQ:2', 'tQ1:1'];
   // 大厅最近 40 条里一条都没有它的（以前专项页就是在这 40 条里筛）
   const hall = await (await api('/api/room?limit=40', { cookie })).json();
   assert.equal(hall.turns.length, 40);
   assert.ok(!hall.turns.some((t) => want.includes(t.key)), hall.turns.map((t) => t.key).join(','));
-  // 按专项取：一页全在、没有更多，事件行和别处的不带
+  // 按专项取：一页全在、没有更多，事件行、管家行和别处的不带
   const page = await (await api('/api/room?project=pQ&limit=40', { cookie })).json();
   assert.deepEqual([page.turns.map((t) => t.key).sort(), page.has_more], [[...want].sort(), false]);
   // 再刷 100 条别人的，负责人只多一句：增量里只有它，不被挤掉
@@ -1246,7 +1245,7 @@ test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防�
   await open('upsert', { method: 'POST', key: SECOND_KEY, body: { items: [...noise(101, t2 + 3000), turn('leadQ:4', 'leadQ', 4, 'agent', t2 + 3500)] } });
   const inc = await (await api(`/api/room?project=pQ&after=${encodeURIComponent(page.cursor)}`, { cookie })).json();
   assert.deepEqual(inc.turns.map((t) => t.key), ['leadQ:4']);
-  // 页面合成（cv/room.ts 的 buildRoom、onlyLead，专项页用的同一份）：管家交给它的那句、它自己的、专项里话题的结论都在
+  // 页面合成（cv/room.ts 的 buildRoom、onlyLead，专项页用的同一份）：负责人自己的与专项里话题的结论都在
   await import('./alias.mjs');
   const R = await import('../client/src/cv/room.ts');
   const snap = { topics: [{ key: 'leadQ', kind: 'lead', project_key: 'pQ', title: '负责人' }, { key: 'tQ1', kind: 'topic', project_key: 'pQ', number: 71, title: 'Q' },
@@ -1254,7 +1253,7 @@ test('大厅刷爆以后安静专项的负责人对话一条不少（T1144 防�
     projects: [{ key: 'pQ', title: '安静专项', status: '做完', lead_topic_key: 'leadQ' }] };
   const shown = (r) => R.onlyLead(R.buildRoom({ turns: r.turns, outbox: [], snap, butler: 'bk' }), 'leadQ', 'pQ', snap, 'bk')
     .filter((row) => !row.synth).map((row) => row.key);
-  assert.deepEqual(shown({ turns: [...page.turns, ...inc.turns] }).sort(), ['bk:101', 'leadQ:1', 'leadQ:2', 'leadQ:4', 'tQ1:1']);
+  assert.deepEqual(shown({ turns: [...page.turns, ...inc.turns] }).sort(), ['leadQ:1', 'leadQ:2', 'leadQ:4', 'tQ1:1']);
   assert.deepEqual(shown(hall), [], '对照：大厅最近 40 条再筛，一条也剩不下');
 });
 
@@ -2938,4 +2937,117 @@ test('旁栏笔记（v82）：note_meta 快照透传、note_op 发件校验与�
     false,
     'note_op 不得污染常规话题 outbox 列表',
   );
+});
+
+test('分房接口与跨端已读水位（v83）：GET /api/room?scope= 三路隔离、PUT /api/room/read 防回退与 /api/snapshot 未读联动', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+
+  const nowS = Math.floor(Date.now() / 1000) + 100_000;
+  const butlerKey = 'v83_butler_root';
+  const leadKey = 'v83_lead_p';
+  const projKey = 'v83proj1';
+  const indKey = 'e'.repeat(32);
+
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: projKey, rev: 'v83p1', data: { title: '分房专项', status: '在做', lead_topic_key: leadKey, updated_at: nowS } },
+        { type: 'topic', key: butlerKey, rev: 'v83b1', data: { kind: 'butler', title: '管家', state: '空闲', updated_at: nowS + 10 } },
+        { type: 'topic', key: leadKey, rev: 'v83l1', data: { kind: 'lead', project_key: projKey, title: '分房专项', state: '空闲', updated_at: nowS } },
+        { type: 'topic', key: indKey, rev: 'v83i1', data: { kind: 'topic', title: '独立查单', number: 91, state: '做完', updated_at: nowS } },
+        {
+          type: 'turn', key: `${butlerKey}:1`, rev: 'v83u1',
+          data: { topic_key: butlerKey, seq: 1, role: 'agent', status: 'done', body: '纯管家回复', started_at: nowS + 1, ended_at: nowS + 2, home_room: 'butler', turn_project_key: '', feed_scopes: ['butler', 'activity'], room_at: nowS + 2 },
+        },
+        {
+          type: 'turn', key: `${leadKey}:1`, rev: 'v83u2',
+          data: { topic_key: leadKey, seq: 1, role: 'agent', status: 'done', body: '负责人汇报', started_at: nowS + 3, ended_at: nowS + 4, home_room: `lead:${projKey}`, turn_project_key: projKey, feed_scopes: [`lead:${projKey}`, 'activity'], room_at: nowS + 4, feishu_deduped: true },
+        },
+        {
+          type: 'turn', key: `${indKey}:1`, rev: 'v83u3',
+          data: { topic_key: indKey, seq: 1, role: 'agent', status: 'done', body: '独立结论', started_at: nowS + 5, ended_at: nowS + 6, home_room: `topic:${indKey}`, turn_project_key: '', feed_scopes: ['butler', 'activity'], room_at: nowS + 6 },
+        },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+
+  // 1. 非法 scope / role 返回 400
+  assert.equal((await api('/api/room?scope=invalid', { cookie })).status, 400);
+  assert.equal((await api('/api/room?scope=lead', { cookie })).status, 400);
+  assert.equal((await api('/api/room?scope=activity&role=oops', { cookie })).status, 400);
+
+  // 2. 三路分房严格隔离
+  const bRoom = await (await api('/api/room?scope=butler&limit=20', { cookie })).json();
+  const bKeys = new Set(bRoom.turns.map((u) => u.key));
+  assert.equal(bKeys.has(`${butlerKey}:1`), true);
+  assert.equal(bKeys.has(`${indKey}:1`), true);
+  assert.equal(bKeys.has(`${leadKey}:1`), false);
+
+  const lRoom = await (await api(`/api/room?scope=lead&project=${projKey}&limit=20`, { cookie })).json();
+  assert.deepEqual(lRoom.turns.map((u) => u.key), [`${leadKey}:1`]);
+  assert.equal(lRoom.turns[0]?.feishu_deduped, true);
+
+  const actLead = await (await api('/api/room?scope=activity&role=lead&limit=20', { cookie })).json();
+  assert.equal(actLead.turns.some((u) => u.key === `${leadKey}:1`), true);
+  assert.equal(actLead.turns.some((u) => u.key === `${butlerKey}:1`), false);
+
+  // 3. PUT /api/room/read 未登录 401、缺 CSRF 403、非法 room_key 400、合法单条与批量单调防回退
+  assert.equal((await api('/api/room/read', { method: 'PUT', body: { room_key: 'butler', turn_key: '', read_at: nowS } })).status, 401);
+  assert.equal((await fetch(`${base}/api/room/read`, {
+    method: 'PUT',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ room_key: 'butler', turn_key: '', read_at: nowS }),
+  })).status, 403);
+  assert.equal((await api('/api/room/read', { method: 'PUT', cookie, body: { room_key: 'bad', turn_key: '', read_at: nowS } })).status, 400);
+
+  const initRead = await api('/api/room/read', {
+    method: 'PUT',
+    cookie,
+    body: {
+      items: [
+        { room_key: 'butler', turn_key: '', read_at: nowS },
+        { room_key: `lead:${projKey}`, turn_key: '', read_at: nowS },
+        { room_key: 'activity', turn_key: '', read_at: nowS },
+      ],
+    },
+  });
+  assert.equal(initRead.status, 200, await initRead.clone().text());
+
+  const snap1 = await (await api('/api/snapshot?compact=1', { cookie })).json();
+  assert.equal(snap1.room_reads?.butler?.at, nowS);
+  assert.equal(snap1.room_unread?.butler, 2);
+  assert.equal(snap1.room_unread?.[`lead:${projKey}`], 1);
+
+  // 标纯管家已读到 nowS + 10：纯管家归零，全部动态同步扣除这两条；旧水位写回不回退
+  const markButler = await api('/api/room/read', {
+    method: 'PUT',
+    cookie,
+    body: { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 10 },
+  });
+  assert.equal(markButler.status, 200);
+  assert.deepEqual(await markButler.json(), { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 10 });
+
+  const regressed = await api('/api/room/read', {
+    method: 'PUT',
+    cookie,
+    body: { room_key: 'butler', turn_key: `${butlerKey}:1`, read_at: nowS + 1 },
+  });
+  assert.equal(regressed.status, 200);
+  assert.deepEqual(await regressed.json(), { room_key: 'butler', turn_key: `${indKey}:1`, read_at: nowS + 10 });
+
+  const snap2 = await (await api('/api/snapshot?compact=1', { cookie })).json();
+  assert.equal(snap2.room_unread?.butler, 0);
+  assert.equal(snap2.room_unread?.[`lead:${projKey}`], 1);
+  const bRoomAfter = await (await api('/api/room?scope=butler&limit=10', { cookie })).json();
+  assert.deepEqual(bRoomAfter.room_read, { key: `${indKey}:1`, at: nowS + 10 });
 });

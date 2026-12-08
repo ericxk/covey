@@ -114,7 +114,7 @@ from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, spaces, topic_pins
 from covey.core.attachments import message_words, split_message_words
-from covey.core.butler import is_butler_root
+from covey.core.butler import butler_topic_id, is_butler_root, is_butler_root_or_track
 from covey.core.history_storage import append_history, update_history_message
 from covey.core.jobs import JOB_STOP_ACTION_KIND, find_job_record, topic_job_records, upsert_job_record
 from covey.core.scheduler import is_answer_continuation
@@ -349,6 +349,10 @@ class Ops:
         topic, a topic of the chat, or one of a group the page does not show (the operation then refuses it as ever). With no group
         shown its topic.json is not read here."""
         topic = str(row.get("topic_key") or "")
+        if kind == "say" and isinstance(row.get("payload"), dict):
+            target_room = str(row["payload"].get("target_room") or "").strip()
+            if target_room.startswith("topic:"):
+                topic = target_room[len("topic:"):]
         shown = self.shown()
         if not shown or not TOPIC_ID.fullmatch(topic):
             return chat
@@ -382,6 +386,34 @@ class Ops:
 
     # -- say ---------------------------------------------------------------------------------------------------------------
 
+    def _resolve_target_room(self, state, chat: str, payload: dict) -> str | None:
+        """Resolve explicit ``payload.target_room`` ('butler' | 'lead:<pid>' | 'topic:<tid>'); None when omitted."""
+        if "from_activity" in payload and not isinstance(payload.get("from_activity"), bool):
+            raise ValueError("from_activity 要是布尔")
+        raw = payload.get("target_room")
+        if raw is None or raw == "":
+            return None
+        if not isinstance(raw, str) or len(raw) > 160:
+            raise ValueError("目标房间不合法")
+        target = raw.strip()
+        if target == "butler":
+            return butler_topic_id(chat)
+        if target.startswith("lead:"):
+            pid = target[len("lead:"):]
+            if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", pid):
+                raise ValueError("目标负责人不合法")
+            record = projects.read_record(state, pid)
+            lead_id = str(record.get("lead_topic_id") or "")
+            if not record or str(record.get("chat_id") or "") != chat or not lead_id:
+                raise ValueError("找不到对应的专项负责人")
+            return lead_id
+        if target.startswith("topic:"):
+            tid = target[len("topic:"):]
+            if not TOPIC_ID.fullmatch(tid) or is_butler_root_or_track(tid, chat) or projects.is_lead_topic(state, tid, chat):
+                raise ValueError("目标话题不合法")
+            return tid
+        raise ValueError("目标房间不合法")
+
     def say(self, state, chat, row, payload) -> str:
         topic, text = str(row.get("topic_key") or ""), str(payload.get("text") or "").strip()
         delivery = str(payload.get("delivery") or "steer").strip().lower()
@@ -394,11 +426,15 @@ class Ops:
             raise ValueError("话是空的")
         if len(text) > SAY_CHARS:
             raise ValueError(f"话太长（超过 {SAY_CHARS} 字）")
+        resolved_room = self._resolve_target_room(state, chat, payload)
+        if resolved_room is not None:
+            topic = resolved_room
         if self.collaborating(topic, payload):
-            return self.say_collab(state, chat, row, payload)
-        topic = self.aimed(topic, payload)
-        if is_butler_root(topic, chat):
-            return self.tell_butler(chat, row, self.attach(state, topic, text, files, reuse_ids=reuse_ids))
+            return self.say_collab(state, chat, {**row, "topic_key": topic}, payload)
+        if resolved_room is None:
+            topic = self.aimed(topic, payload)
+        if is_butler_root_or_track(topic, chat):
+            return self.tell_butler(chat, row, self.attach(state, butler_topic_id(chat), text, files, reuse_ids=reuse_ids))
         lead = projects.lead_record(state, topic, chat)
         app = self.lead_app(state, lead) if lead else self.topic(state, chat, topic)[0]
         target_live = None
@@ -472,6 +508,7 @@ class Ops:
             "message_id": message,
             "chat_id": chat,
             **({"sender_id": owner} if owner else {}),
+            **({"source_op": op_id} if op_id else {}),
         })
         queued = app.submission.enqueue_chat_job(where, text, chat, message, prompt_content=prompt, sender_id=owner)
         if queued is not None:
@@ -547,7 +584,7 @@ class Ops:
         """The page's say with several picked or a quote of a collaboration: ``route`` (core/collab.py) decides, as it does in Feishu."""
         from covey.app.collab import collab_checks as checks
         topic, text = str(row.get("topic_key") or ""), str(payload.get("text") or "").strip()
-        room = payload.get("room") is True
+        room = payload.get("room") is True or payload.get("from_activity") is True
         picked, quoted = self.picked(payload), self.quoted_collab(payload)
         gateway = self.collab_ready()
 
@@ -575,7 +612,7 @@ class Ops:
 
         def label(key):
             return checks.label(state, chat, who(key))
-        plain = {key: value for key, value in payload.items() if key not in ("to", "integrator", "quote")}
+        plain = {key: value for key, value in payload.items() if key not in ("to", "integrator", "quote", "target_room")}
         if route.to == collab.REFUSED:
             raise ValueError(route.reason)
         if route.to == collab.DESK:
@@ -664,13 +701,17 @@ class Ops:
         owner = self.runtime.access.owner_id()
         if self.hear is None or not owner:
             raise ValueError("管家现在收不了网页上的话")
-        message = PREFIX + str(row.get("op_id"))
+        op_id = str(row.get("op_id") or "").strip()
+        message = PREFIX + op_id
         event = {"message_id": message, "chat_id": chat, "chat_type": "p2p", "sender_id": owner, "sender_type": "user",
                  "message_type": "text", "content": json.dumps({"text": text}, ensure_ascii=False),
-                 REPLY_CONTEXT: True, "create_time": str(int(time.time() * 1000))}
+                 REPLY_CONTEXT: True, "create_time": str(int(time.time() * 1000)),
+                 **({"source_op": op_id} if op_id else {})}
         why = self.hear(event)
         if why:
             raise ValueError(why)
+        if self.env.state_dir and op_id:
+            _stamp_job_source_op(Path(self.env.state_dir), message, op_id)
         return "已交给管家"
 
     def web_by(self, row):

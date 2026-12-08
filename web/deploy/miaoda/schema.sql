@@ -1,9 +1,9 @@
--- 网页工作台的 11 张表（妙搭全栈应用的库）。由 deploy.py 执行，不要手工改了再执行。
+-- 网页工作台的 12 张表（妙搭全栈应用的库）。由 deploy.py 执行，不要手工改了再执行。
 --
 -- 谁能看：
 --   service_role（应用服务端：Covey 经开放接口推数据、取发件箱，网页 /api 背后的系统账号）全权；
 --   登录的人只认用户本人：app.user_id 等于用户的妙搭用户 ID（<OWNER_UID>，部署时由 deploy.py 用
---   lark-cli apps +user-id-convert 换出来填进去）。只有 outbox（网页发出去的话）和附件两张表用户能写，
+--   lark-cli apps +user-id-convert 换出来填进去）。只有 outbox（网页发出去的话）、附件两张表和 room_read_state（分房阅读水位）用户能写，
 --   其余的表用户本人只能读；不给 anon，也不给别的登录账号。
 -- 平台约定：每张表带四个审计列（_created_at、_created_by、_updated_at、_updated_by）；表名不带 schema 前缀；
 --   +db-execute 只在第一句是 BEGIN 时把整段当一个事务，所以 deploy.py 执行前会去掉整行注释，并检查首句是 BEGIN、末句是 COMMIT。
@@ -80,6 +80,9 @@ CREATE INDEX IF NOT EXISTS idx_turns_topic_seq ON turns(topic_key, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_turns_relayed ON turns(((data->>'relayed_at')::double precision) DESC) WHERE jsonb_typeof(data->'relayed_at') = 'number';
 -- 看板「最近交付」按结束时刻倒序查近 24 小时已结束轮次，避免每次整表解压 turns.data
 CREATE INDEX IF NOT EXISTS idx_turns_ended_at ON turns(((data->>'ended_at')::double precision) DESC) WHERE jsonb_typeof(data->'ended_at') = 'number';
+-- 分房查询与统一时间线排序索引（数据约定 v83）
+CREATE INDEX IF NOT EXISTS idx_turns_feed_scopes ON turns USING GIN ((data->'feed_scopes')) WHERE jsonb_typeof(data->'feed_scopes') = 'array';
+CREATE INDEX IF NOT EXISTS idx_turns_room_at ON turns(((data->>'room_at')::double precision) DESC) WHERE jsonb_typeof(data->'room_at') = 'number';
 ALTER TABLE turns ADD COLUMN IF NOT EXISTS ver bigint NOT NULL DEFAULT 0;
 
 CREATE TABLE IF NOT EXISTS questions (
@@ -224,6 +227,18 @@ COMMENT ON TABLE sync_tombstones IS '轻量删除墓碑：记录近期被删的�
 CREATE INDEX IF NOT EXISTS idx_sync_tombstones_deleted_at ON sync_tombstones(deleted_at);
 CREATE INDEX IF NOT EXISTS idx_sync_tombstones_topic ON sync_tombstones(topic_key, deleted_at) WHERE topic_key IS NOT NULL;
 
+CREATE TABLE IF NOT EXISTS room_read_state (
+  room_key varchar(160) PRIMARY KEY,
+  turn_key varchar(160) NOT NULL DEFAULT '',
+  read_at double precision NOT NULL DEFAULT 0,
+  _created_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _created_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END),
+  _updated_at TIMESTAMP(3) WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  _updated_by user_profile DEFAULT (CASE WHEN current_setting('app.user_id', TRUE) = '' THEN NULL ELSE concat('(', current_setting('app.user_id', TRUE), ')')::user_profile END)
+);
+COMMENT ON TABLE room_read_state IS '网页分房阅读水位（纯管家、各方向负责人、全部动态），用于电脑与手机跨端同步未读分界线与计数';
+CREATE INDEX IF NOT EXISTS idx_room_read_state_touched ON room_read_state(_updated_at);
+
 ALTER TABLE projects ENABLE ROW LEVEL SECURITY;
 ALTER TABLE topics ENABLE ROW LEVEL SECURITY;
 ALTER TABLE turns ENABLE ROW LEVEL SECURITY;
@@ -235,6 +250,7 @@ ALTER TABLE uploads ENABLE ROW LEVEL SECURITY;
 ALTER TABLE upload_parts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE collabs ENABLE ROW LEVEL SECURITY;
 ALTER TABLE sync_tombstones ENABLE ROW LEVEL SECURITY;
+ALTER TABLE room_read_state ENABLE ROW LEVEL SECURITY;
 
 DROP POLICY IF EXISTS service_role_bypass_policy ON projects;
 DROP POLICY IF EXISTS service_role_bypass_policy ON topics;
@@ -247,6 +263,7 @@ DROP POLICY IF EXISTS service_role_bypass_policy ON uploads;
 DROP POLICY IF EXISTS service_role_bypass_policy ON upload_parts;
 DROP POLICY IF EXISTS service_role_bypass_policy ON collabs;
 DROP POLICY IF EXISTS service_role_bypass_policy ON sync_tombstones;
+DROP POLICY IF EXISTS service_role_bypass_policy ON room_read_state;
 CREATE POLICY service_role_bypass_policy ON projects TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON topics TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON turns TO service_role USING (true);
@@ -258,6 +275,7 @@ CREATE POLICY service_role_bypass_policy ON uploads TO service_role USING (true)
 CREATE POLICY service_role_bypass_policy ON upload_parts TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON collabs TO service_role USING (true);
 CREATE POLICY service_role_bypass_policy ON sync_tombstones TO service_role USING (true);
+CREATE POLICY service_role_bypass_policy ON room_read_state TO service_role USING (true);
 
 DROP POLICY IF EXISTS "只有主人能看" ON projects;
 DROP POLICY IF EXISTS "只有主人能看" ON topics;
@@ -270,6 +288,7 @@ DROP POLICY IF EXISTS "只有主人能看" ON sync_tombstones;
 DROP POLICY IF EXISTS "只有主人能读写" ON outbox;
 DROP POLICY IF EXISTS "只有主人能读写" ON uploads;
 DROP POLICY IF EXISTS "只有主人能读写" ON upload_parts;
+DROP POLICY IF EXISTS "只有主人能读写" ON room_read_state;
 CREATE POLICY "只有主人能看" ON projects AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON topics AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能看" ON turns AS PERMISSIVE FOR SELECT TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
@@ -284,5 +303,6 @@ CREATE POLICY "只有主人能读写" ON uploads AS PERMISSIVE FOR ALL TO authen
   USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>') WITH CHECK (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 CREATE POLICY "只有主人能读写" ON upload_parts AS PERMISSIVE FOR ALL TO authenticated
   USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>') WITH CHECK (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
+CREATE POLICY "只有主人能读写" ON room_read_state AS PERMISSIVE FOR ALL TO authenticated USING (current_setting('app.user_id', TRUE) = '<OWNER_UID>') WITH CHECK (current_setting('app.user_id', TRUE) = '<OWNER_UID>');
 
 COMMIT;

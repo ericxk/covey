@@ -12,15 +12,14 @@
  */
 import { sql } from 'drizzle-orm';
 import type { Executes } from './workbench.guard';
-import { asRows, obj, str } from './workbench.util';
+import { asRows, missingTable, obj, str } from './workbench.util';
 
 export interface RevNow {
   rev: string;
   syncedAt: string | null;
 }
 
-/** 现在的版本串（一个标量子查询，可以放进别的查询里；整条语句同一个快照，和同一条语句取的数据对得上） */
-export const REV_SQL = sql.raw(`(select
+const REV_HEAD = `(select
     (case when jsonb_typeof(d.v->'n') = 'number' then
       case when (d.v->>'n')::numeric >= 1 then
         (case when coalesce(d.v->>'base', '') ~ '^[0-9a-z]{1,16}$' then (d.v->>'base') || '.' else '' end) || floor((d.v->>'n')::numeric)::bigint::text
@@ -31,8 +30,20 @@ export const REV_SQL = sql.raw(`(select
       (select max(_updated_at) from topics),
       (select max(_updated_at) from turns),
       (select max(_updated_at) from questions),
-      (select _updated_at from sync_state where name = 'asks'))) * 1000)::bigint::text, '0')
-  from (select (select value from sync_state where name = 'data_rev') as v) d)`);
+      (select _updated_at from sync_state where name = 'asks')`;
+
+const REV_TAIL = `)) * 1000)::bigint::text, '0')
+  from (select (select value from sync_state where name = 'data_rev') as v) d)`;
+
+/** 现在的版本串（含 room_read_state，跨端更新已读水位后另一端快照轮询立即感知） */
+export const REV_SQL = sql.raw(`${REV_HEAD},
+      (select max(_updated_at) from room_read_state)${REV_TAIL}`);
+
+/** 未建 room_read_state 表的旧库降级版本串（42P01 优雅降级） */
+export const REV_SQL_NO_READS = sql.raw(`${REV_HEAD}${REV_TAIL}`);
+
+/** 按数据库连接实例记忆缺 room_read_state 表的库，避免多库测试互相污染 */
+const noReadTableDbs = new WeakSet<object>();
 
 /** sync_state 里 last_sync 一行的值 → synced_at（ISO 串）；没有是 null */
 export function syncedOf(v: unknown): string | null {
@@ -47,10 +58,22 @@ export function syncedOf(v: unknown): string | null {
   return str(obj(raw).at) || null;
 }
 
-/** 现在的 data_rev 和 synced_at：一条查询 */
+/** 现在的 data_rev 和 synced_at：一条查询；旧库缺 room_read_state（42P01）自动降级 */
 export async function readRev(db: Executes): Promise<RevNow> {
-  const row = asRows<{ rev: string | null; synced: unknown }>(
-    await db.execute(sql`select ${REV_SQL} as rev, (select value from sync_state where name = 'last_sync') as synced`),
-  )[0];
+  const query = (withReads: boolean): Promise<unknown> =>
+    db.execute(sql`select ${withReads ? REV_SQL : REV_SQL_NO_READS} as rev, (select value from sync_state where name = 'last_sync') as synced`);
+  const useReads = !noReadTableDbs.has(db as object);
+  let res: unknown;
+  try {
+    res = await query(useReads);
+  } catch (e: unknown) {
+    if (useReads && missingTable(e)) {
+      noReadTableDbs.add(db as object);
+      res = await query(false);
+    } else {
+      throw e;
+    }
+  }
+  const row = asRows<{ rev: string | null; synced: unknown }>(res)[0];
   return { rev: str(row?.rev) || '0-0', syncedAt: syncedOf(row?.synced) };
 }

@@ -138,10 +138,16 @@ def append_history(path: Path, role: str, content: str, event: dict[str, Any] | 
             "sender",
             "user_agent",
             "job_id",
+            "source_op",
+            "handoff_ref",
         ):
             value = event.get(key)
             if value not in (None, "", [], {}):
                 record[key] = value
+    if role == "user" and not record.get("source_op"):
+        mid = str(record.get("message_id") or "")
+        if mid.startswith("web-") and len(mid) > 4:
+            record["source_op"] = mid[4:]
     append_private_text(path, json.dumps(record, ensure_ascii=False) + "\n")
     file_cache.drop(path)
 

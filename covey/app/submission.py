@@ -650,7 +650,7 @@ class Submission:
         self, ctx: Any, content: str, chat_id: str, message_id: str,
         *, prompt_content: str | None = None, recovery_context: dict | None = None, received_at=None, title: str = "",
         sender_id: str = "", hold: float = 0, policy_retry: dict | None = None, steer: bool = False,
-        source: dict | None = None, top: str = "", handoff: dict | None = None,
+        source: dict | None = None, top: str = "", handoff: dict | None = None, handoff_ref: dict | None = None,
     ) -> BridgeReplyJob | None:
         """Submit one message of ctx's topic as a new job of this Harness; ``sender_id`` is who sent it.
         ``hold``: seconds it waits before it starts (the butler's, app/butler/butler.py). ``policy_retry``: an
@@ -710,6 +710,17 @@ class Submission:
             job.turn_source = dict(source)
         if handoff:
             job.handoff = dict(handoff)
+        ref = handoff_ref if isinstance(handoff_ref, dict) and handoff_ref else (
+            handoff.get("handoff_ref") if isinstance(handoff, dict) and isinstance(handoff.get("handoff_ref"), dict) else None
+        )
+        if ref:
+            job.handoff_ref = dict(ref)
+        from covey.core import butler as core_butler, projects as core_projects
+        if job.topic_id and not core_butler.is_butler_root_or_track(job.topic_id, chat_id):
+            found_proj = core_projects.topic_project(ctx.state_dir, job.topic_id)
+            job.turn_project_key = str(found_proj.id) if found_proj is not None else ""
+        else:
+            job.turn_project_key = ""
         if top:
             job.top_message = top
         if hold:

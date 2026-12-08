@@ -572,14 +572,20 @@ def room_words(room) -> str:
     return f"为腾位置收起了最久没动静的专项「{room.folded}」，有新的事它会自动展开。" if room.folded else ""
 
 
-def report_rows(state_dir, project_id, record, key) -> list:
-    """The report notes of the lead's turn ``key`` that go to the owner (``report_out``): ``report`` true and of a kind the
-    project's style lets through (project_lead.reportable), the RETOLD ones left out only when they merely retell the
-    topics already relayed or answered in this turn's taken receipts (``told_already``): a note that explicitly reports
-    another member topic is kept."""
-    rows = [row for row in record.get("notes") or ()
+def semantic_report_rows(record, key) -> list:
+    """All ``project_note(report=True)`` rows of the lead's turn ``key`` regardless of Feishu dedup (``told_already``),
+    so the web lead room keeps the lead's report body instead of collapsing it into ``event="wake"``."""
+    return [row for row in (record.get("notes") or ())
             if isinstance(row, dict) and row.get("job") == key and row.get("report") is True
-            and project_lead.reportable(record.get("style"), row.get("kind")) and str(row.get("text") or "").strip()]
+            and str(row.get("text") or "").strip()]
+
+
+def split_report_rows(state_dir, project_id, record, key) -> tuple[list, list]:
+    """Split a lead turn's reportable notes into ``(feishu_rows, deduped_rows)``:
+    ``feishu_rows`` are delivered to Feishu (unchanged ``told_already`` behavior); ``deduped_rows`` are semantically
+    ``report=True`` notes skipped on Feishu because the member topic already relayed to the owner."""
+    rows = [row for row in semantic_report_rows(record, key)
+            if project_lead.reportable(record.get("style"), row.get("kind"))]
     if any(row.get("kind") in RETOLD for row in rows) and told_already(state_dir, project_id, key):
         told_labels = set()
         for item in project_lead.taken_receipts(state_dir, project_id, key):
@@ -590,7 +596,7 @@ def report_rows(state_dir, project_id, record, key) -> list:
                 told_labels.add(label.upper())
             if item.get("kind") == collab.RECEIPT_ANSWERED:
                 told_labels.update(match.upper() for match in TOPIC_REF_RE.findall(str(item.get("text") or "")))
-        kept = []
+        kept, deduped = [], []
         for row in rows:
             if row.get("kind") not in RETOLD:
                 kept.append(row)
@@ -598,8 +604,31 @@ def report_rows(state_dir, project_id, record, key) -> list:
             mentioned = {match.upper() for match in TOPIC_REF_RE.findall(str(row.get("text") or ""))}
             if mentioned and not mentioned.issubset(told_labels):
                 kept.append(row)
-        rows = kept
-    return rows
+            else:
+                deduped.append(row)
+        return kept, deduped
+    return rows, []
+
+
+def report_rows(state_dir, project_id, record, key) -> list:
+    """The report notes of the lead's turn ``key`` that go to the owner (``report_out``): ``report`` true and of a kind the
+    project's style lets through (project_lead.reportable), the RETOLD ones left out only when they merely retell the
+    topics already relayed or answered in this turn's taken receipts (``told_already``): a note that explicitly reports
+    another member topic is kept."""
+    return split_report_rows(state_dir, project_id, record, key)[0]
+
+
+def web_report_info(state_dir, project_id, record, key) -> tuple[bool, bool]:
+    """``(has_semantic_report, feishu_deduped)`` for the lead's turn ``key`` on the web workbench:
+    any ``project_note(report=True)`` keeps the turn as ``role="agent"`` even when Feishu deduped it."""
+    if report_rows(state_dir, project_id, record, key):
+        return True, False
+    sem = semantic_report_rows(record, key)
+    if not sem:
+        return False, False
+    _, deduped_rows = split_report_rows(state_dir, project_id, record, key)
+    deduped = bool(deduped_rows) or any(row.get("feishu_deduped") is True for row in sem)
+    return True, deduped
 
 
 def reported(state_dir, topic_id, key) -> bool:
@@ -787,7 +816,15 @@ def report_out(delivery) -> bool:
             return False
         key = job_key(job.message_id, job.job_id)
         record = projects.read_record(ctx.state_dir, found.id)
-        rows = report_rows(ctx.state_dir, found.id, record, key)
+        rows, deduped = split_report_rows(ctx.state_dir, found.id, record, key)
+        if deduped:
+            deduped_ids = {str(item.get("id") or "") for item in deduped if item.get("id")}
+            if deduped_ids:
+                def mark_deduped(data):
+                    for note in data.get("notes") or ():
+                        if isinstance(note, dict) and str(note.get("id") or "") in deduped_ids:
+                            note["feishu_deduped"] = True
+                projects.update(ctx.state_dir, found.id, mark_deduped, stamp=False)
         if not rows:
             return False
         from covey.core import memory_words, placement
@@ -1717,9 +1754,10 @@ class ProjectLoop:
             mine.append(data["wakes"]["count"])
         projects.update(self.env.state_dir, pid, change)
         message = projects.wake_id(pid, mine[0])
+        ask_ref = _member_ask_handoff_ref(pid, pending)
         error = ""
         try:
-            queued = bool(self.enqueue(record, message, started_by(pending)))
+            queued = bool(self.enqueue(record, message, started_by(pending), handoff_ref=ask_ref))
         except Exception as exc:  # noqa: BLE001 - roll back wake quota and back off on enqueue failure
             queued = False
             error = f" error={type(exc).__name__}"
@@ -1744,7 +1782,7 @@ class ProjectLoop:
             self.enqueue_waits[pid] = (fails, now + wait, now)
             self.runtime.log(f"project wake not queued project={pid[:8]} message={message} backoff={wait}s{error}")
 
-    def enqueue(self, record, message, owner="") -> bool:
+    def enqueue(self, record, message, owner="", *, handoff_ref=None) -> bool:
         """The wake-up turn queued as a message in the lead's topic (an alias makes the message the topic's). ``owner``: the
         owner's message that started or upgraded the project (``started_by``), in the source's origin: the owner is there,
         so the turn is his (core/projects.py woken, WAVE12 C5) and says so (OWNER_START_TEXT)."""
@@ -1771,7 +1809,26 @@ class ProjectLoop:
         # him there all the same (C5), its words still the Bridge's.
         source = turn_source.stamp(turn_source.WAKE, origin={"message_id": owner} if owner else None)
         return app.submission.enqueue_chat_job(ctx, text, chat, message, prompt_content=prompt,
-                                               **({"source": source} if source else {})) is not None
+                                               **({"source": source} if source else {}),
+                                               **({"handoff_ref": handoff_ref} if handoff_ref else {})) is not None
+
+
+def _member_ask_handoff_ref(project_id: str, pending) -> dict:
+    """Build a persistent ``ask_lead`` handoff_ref when pending inbox receipts contain a ``member_ask``."""
+    from covey.app.butler import butler_asks, butler_handoff
+
+    for item in pending or ():
+        if not isinstance(item, dict) or item.get("kind") != butler_asks.MEMBER_ASK_KIND:
+            continue
+        thread = str(item.get("thread") or "").strip()
+        if not thread:
+            continue
+        return butler_handoff.make_handoff_ref(
+            "ask_lead", from_room=f"topic:{thread}", to_room=f"lead:{project_id}",
+            from_job_key=str(item.get("ask_key") or ""),
+            source_message_id=str(item.get("message_id") or ""),
+        )
+    return {}
 
 
 def started_by(pending) -> str:

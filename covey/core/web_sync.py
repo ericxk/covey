@@ -36,7 +36,11 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v82: 旁栏精读笔记与飞书云文档打通，``topic`` / ``project`` 新增可选轻量
+# The data contract this Covey speaks (docs/web.md 数据约定 v83: 纯「管家」与独立「全部动态」拆分及跨端分房已读水位：
+# ``turns.data`` 新增可选 ``home_room``、轮次冻结 ``turn_project_key``、与飞书提醒解耦的 ``feed_scopes``、统一排序时间戳 ``room_at``、
+# 持久化 ``handoff_ref`` 与负责人语义汇报去重标记 ``feishu_deduped``，保留原 ``relayed_at``；发件箱 ``say`` 支持可选 ``target_room`` 与
+# ``from_activity``；服务端 ``GET /api/room`` 按 ``scope=butler|lead|activity`` 拆三路并新增 ``PUT /api/room/read`` 与快照 ``room_reads``/``room_unread``；
+# v82: 旁栏精读笔记与飞书云文档打通，``topic`` / ``project`` 新增可选轻量
 # ``note_meta`` 摘要，发件箱新增单一 ``note_op`` 动作承载 fetch/save/doc_create/doc_bind/doc_sync，经瞬态回执 ``data`` 返回并按 K5 刷新；
 # v81: 工作台通用 App 与聊天插件入驻契约，``plugin:index`` 轻量投影
 # ``workbench[]`` 与内存 ``badge``/``dirty_rev``，新增 7 个读 ``plugin_op``（``im_chats``、``im_contacts_search``、``im_chats_search``、
@@ -67,7 +71,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 82
+CONTRACT_VERSION = 83
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

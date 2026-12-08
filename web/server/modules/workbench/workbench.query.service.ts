@@ -20,6 +20,7 @@ import type {
   ProjectDetailResponse,
   QuotaResponse,
   ReportResponse,
+  RoomReadResponse,
   SchedulesResponse,
   SearchHit,
   SearchResult,
@@ -36,7 +37,8 @@ import type {
 } from '@shared/api.interface';
 import type { Executes } from './workbench.guard';
 import { OutboxStore, outboxOf } from './workbench.outbox';
-import { RoomReads, type ServerRoomResponse } from './workbench.room';
+import { RoomReads, type RoomQueryOptions, type ServerRoomResponse } from './workbench.room';
+import { RoomReadStore } from './workbench.room-read';
 import { SearchReads } from './workbench.search';
 import { SettingsReads } from './workbench.settings-read';
 import {
@@ -70,6 +72,7 @@ const TOPIC_SELECT = sql`select t.key, t.number, t.title, t.project_key, t.state
 
 @Injectable()
 export class WorkbenchQueryService {
+  private readonly roomReadStore: RoomReadStore;
   private readonly snaps: SnapshotReads;
   private readonly rooms: RoomReads;
   private readonly figures: StatsReads;
@@ -78,8 +81,9 @@ export class WorkbenchQueryService {
   private readonly finder: SearchReads;
 
   constructor(@Inject(WB_DB) private readonly db: Executes) {
-    this.snaps = new SnapshotReads(db);
-    this.rooms = new RoomReads(db);
+    this.roomReadStore = new RoomReadStore(db);
+    this.snaps = new SnapshotReads(db, this.roomReadStore);
+    this.rooms = new RoomReads(db, this.roomReadStore);
     this.figures = new StatsReads(db);
     this.outbox = new OutboxStore(db);
     this.entries = new SettingsReads(db);
@@ -190,8 +194,17 @@ export class WorkbenchQueryService {
     return this.snaps.turns(key, after, sinceRaw, page);
   }
 
-  room(after: string | null, page: PageOptions = {}, project: string | null = null): Promise<ServerRoomResponse> {
-    return this.rooms.room(after, page, project);
+  room(
+    after: string | null,
+    page: PageOptions = {},
+    project: string | null = null,
+    opts: RoomQueryOptions = {},
+  ): Promise<ServerRoomResponse> {
+    return this.rooms.room(after, page, project, opts);
+  }
+
+  markRoomRead(body: unknown): Promise<RoomReadResponse> {
+    return this.roomReadStore.upsert(body);
   }
 
   stats(): Promise<StatsResponse> {

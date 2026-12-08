@@ -1,4 +1,4 @@
-import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
+import { BadRequestException, Body, ConflictException, Controller, ForbiddenException, Get, GoneException, NotFoundException, Param, Post, Put, Query, Req, Res, ServiceUnavailableException } from '@nestjs/common';
 import type { Request, Response } from 'express';
 import { NeedLogin } from '@lark-apaas/fullstack-nestjs-core';
 import type {
@@ -10,6 +10,10 @@ import type {
   PluginIndexResponse,
   ProjectDetailResponse,
   ReportResponse,
+  RoomReadRequest,
+  RoomReadResponse,
+  RoomRoleFilter,
+  RoomScopeKind,
   SearchHit,
   SearchResult,
   SettingsResponse,
@@ -28,7 +32,7 @@ import type {
   SchedulesResponse,
   MemoryKeyResponse,
 } from '@shared/api.interface';
-import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, TURNS_LIMIT_MAX } from '@shared/api.interface';
+import { MEMORY_KEY_RE, PLUGIN_ID_RE, ROOM_LIMIT_MAX, ROOM_ROLES, ROOM_SCOPES, TURNS_LIMIT_MAX } from '@shared/api.interface';
 import { memory } from './workbench.guard';
 import { WorkbenchImagesService } from './workbench.images.service';
 import { isPluginHeavyReadAction } from './workbench.plugins';
@@ -186,8 +190,7 @@ export class WorkbenchController {
     return respond(req, res, () => this.svc.turns(key, Number.isFinite(n) ? n : null, since ? String(since) : null, page));
   }
 
-  /** K3（T1082）：不带 after 时 limit（1..200）按一条时间线取最新几条、before（秒）往前翻，响应带 has_more。内容不带“此刻”，给 ETag。
-   * project（T1144）：专项页的负责人对话，只取这个专项的那部分（增量和分页都是） */
+  /** 分房时间线查询（数据约定 v83）：scope=butler|lead|activity，兼容未传 scope 的旧客户端（# compat(v83)） */
   @Get('room')
   room(
     @Req() req: Request,
@@ -196,14 +199,43 @@ export class WorkbenchController {
     @Query('limit') limit?: string,
     @Query('before') before?: string,
     @Query('project') project?: string,
+    @Query('scope') scope?: string,
+    @Query('role') role?: string,
+    @Query('unread_only') unreadOnly?: string,
   ): Promise<void> {
     mustBeOwner(req);
     // before 是秒，限在 0 到 1e11（公元 5000 年）之间，越界当没带
     const b: number | null = numParam(before);
     const page = { limit: intParam(limit, 1, ROOM_LIMIT_MAX), before: b !== null && b >= 0 && b < 1e11 ? b : null };
-    // 专项的 key 同库里 projects.key（varchar 128）；不是一个串（带了两次）或太长是 400，不悄悄退回整个大厅
     if (project !== undefined && (typeof project !== 'string' || !project || project.length > 128)) throw new BadRequestException('project 不对');
-    return respond(req, res, () => this.svc.room(after ? String(after) : null, page, project ?? null), { etag: true });
+    let parsedScope: RoomScopeKind | undefined;
+    if (scope !== undefined && scope !== '') {
+      if (typeof scope !== 'string' || !(ROOM_SCOPES as readonly string[]).includes(scope)) {
+        throw new BadRequestException('scope 只能是 butler、lead 或 activity');
+      }
+      parsedScope = scope as RoomScopeKind;
+    }
+    if (parsedScope === 'lead' && !project) throw new BadRequestException('scope=lead 必须传 project');
+    let parsedRole: RoomRoleFilter | undefined;
+    if (role !== undefined && role !== '') {
+      if (typeof role !== 'string' || !(ROOM_ROLES as readonly string[]).includes(role)) {
+        throw new BadRequestException('role 只能是 all、butler、lead 或 topic');
+      }
+      parsedRole = role as RoomRoleFilter;
+    }
+    const opts = {
+      ...(parsedScope ? { scope: parsedScope } : {}),
+      ...(parsedRole ? { role: parsedRole } : {}),
+      ...(flag(unreadOnly) ? { unreadOnly: true } : {}),
+    };
+    return respond(req, res, () => this.svc.room(after ? String(after) : null, page, project ?? null, opts), { etag: true });
+  }
+
+  /** v83：跨端分房已读水位单调防回退写入（支持单条与最多 20 项批量） */
+  @Put('room/read')
+  roomRead(@Req() req: Request, @Body() body: RoomReadRequest): Promise<RoomReadResponse> {
+    mustBeOwner(req);
+    return this.svc.markRoomRead(body);
   }
 
   @Get('stats')
