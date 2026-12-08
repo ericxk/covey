@@ -890,7 +890,9 @@ def check_available_updates(paths: plugin_store.PluginPaths, include_official: b
                 updates[pid] = {"version": cand_ver, "market_id": origin_mid, "upgrade_state": "skipped"}
                 continue
             old_digest = str(record.get("permissions_digest", ""))
-            new_digest = plugin_manifest.permissions_digest(cand_manifest.get("permissions") or {})
+            cand_contributes = cand_manifest.get("contributes") if isinstance(cand_manifest.get("contributes"), dict) else {}
+            cand_wb = cand_contributes.get("workbench") if isinstance(cand_contributes.get("workbench"), list) else None
+            new_digest = plugin_manifest.permissions_digest(cand_manifest.get("permissions") or {}, workbench=cand_wb)
             cmd_changed = False
             if old_manifest is not None:
                 try:
@@ -1219,7 +1221,12 @@ def preview_install(
             if config_conflicts:
                 raise MarketError("现有配置与新版 Schema 不兼容，已阻止升级：" + "；".join(config_conflicts))
 
-        perm_diff = plugin_manifest.diff_permissions(old_perms, pkg_manifest.permissions.to_dict())
+        perm_diff = plugin_manifest.diff_permissions(
+            old_perms,
+            pkg_manifest.permissions.to_dict(),
+            old_workbench=old_manifest.workbench if old_manifest is not None else None,
+            new_workbench=pkg_manifest.workbench,
+        )
         cmd_diff = diff_manifest_commands(old_manifest, pkg_manifest)
         perm_diff["commands_changed"] = cmd_diff["changed"]
         perm_diff["command_changes"] = cmd_diff["changes"]

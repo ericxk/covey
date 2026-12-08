@@ -4,7 +4,7 @@ import { sql } from 'drizzle-orm';
 import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
-import { isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
+import { isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
 import { shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
@@ -90,6 +90,23 @@ export class OutboxStore {
           and (
             (state = 'new' and _created_at > now() - interval '20 seconds')
             or (state = 'done' and payload->'_data' is not null and acked_at > now() - ${doneCache})
+          )
+        order by seq desc limit 1`))[0];
+      if (reuse) return reuse;
+    }
+    // v81：工作台与 IM 只读 plugin_op 复用 2 秒内同 (plugin_id, action, params) 的在途或刚完成记录，避免高频并发打爆平台频控
+    if (req.kind === 'plugin_op' && isPluginReadDedupeAction(payload.action)) {
+      const action: string = str(payload.action);
+      const pluginId: string = str(payload.plugin_id);
+      const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
+        from outbox
+        where kind = 'plugin_op'
+          and payload->>'action' = ${action}
+          and payload->>'plugin_id' = ${pluginId}
+          and (payload - '_patched' - '_data') = ${JSON.stringify(payload)}::jsonb
+          and (
+            (state = 'new' and _created_at > now() - interval '2 seconds')
+            or (state = 'done' and payload->'_data' is not null and acked_at > now() - interval '2 seconds')
           )
         order by seq desc limit 1`))[0];
       if (reuse) return reuse;

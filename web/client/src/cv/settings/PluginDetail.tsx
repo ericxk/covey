@@ -1,7 +1,7 @@
 /**
  * 插件 5 段式详情页（宿主垄断生命周期：data-plugin-section="enabled|config|info|updates|danger"）：
  * - 第 1 段：运行与启停（持久化 enabled 开关，切换不覆盖第 2 段未保存草稿；熔断态提供恢复启动）；
- * - 第 2 段：配置与登录（单/双轨账号登录卡、飞书只读收件箱快捷入口、渠道边界提示、受限 JSON Schema 表单、写后不回显密钥列表、条件保存栏）；
+ * - 第 2 段：配置与登录（单/双轨账号登录卡、只读收件箱快捷入口、渠道边界提示、受限 JSON Schema 表单、写后不回显密钥列表、条件保存栏）；
  * - 第 3 段：信息与权限（来源/发布者/运行方式/能力槽/安全边界声明/完整权限清单/https 主页）；
  * - 第 4 段：更新与回滚（版本检查/查看升级/无新增权限自动升级开关/单步回滚）；
  * - 第 5 段：危险区（卸载弹窗，内置插件置灰说明原因）。
@@ -678,7 +678,13 @@ export const PluginDetail: React.FC<{
       : '内置模块';
   const versionText: string = formatPluginVersion(detail.meta.version);
   const hasSchemaFields: boolean = schemaSections.flat.length > 0 || schemaSections.groups.length > 0;
-  const hasInboxCard: boolean = Boolean((detail.has_inbox ?? summaryItem?.has_inbox) && detail.enabled);
+  const hasInboxCard: boolean = Boolean(
+    detail.enabled && (
+      detail.has_inbox
+      || summaryItem?.has_inbox
+      || (detail.workbench ?? summaryItem?.workbench ?? []).some((w) => w.template === 'inbox_source')
+    ),
+  );
   const hasConfigSection: boolean = Boolean(
     (detail.auth_tracks?.length ?? 0) > 0
     || hasInboxCard

@@ -36,9 +36,13 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v80: 插件中心同步键 ``plugin:index`` 与 ``plugin:item:<id>``
+# The data contract this Covey speaks (docs/web.md 数据约定 v81: 工作台通用 App 与聊天插件入驻契约，``plugin:index`` 轻量投影
+# ``workbench[]`` 与内存 ``badge``/``dirty_rev``，新增 7 个读 ``plugin_op``（``im_chats``、``im_contacts_search``、``im_chats_search``、
+# ``im_open_dm``、``im_messages``、``im_members``、``workbench_view``）走 ``plugin-read`` 车道且免二次回推，新增 3 个写
+# ``plugin_op``（``im_send``、``im_reply``、``workbench_action``）走 ``plugins`` 车道并带三态出站回执与缺失权限透传，向后兼容 v80 页面；
+# v80: 插件中心同步键 ``plugin:index`` 与 ``plugin:item:<id>``
 # 按 ``PLUGINS_FROM`` 门控，发件箱统一新增 ``plugin_op`` 动作承载市场浏览、两段式安装、热启停、受限表单配置、只写密钥、
-# 扫码与数字 PIN 码登录、脱敏日志与飞书只读收件箱按需拉取；v79: ``owner_send`` drafts carry full web-confirmation fields
+# 扫码与数字 PIN 码登录、脱敏日志与只读收件箱按需拉取；v79: ``owner_send`` drafts carry full web-confirmation fields
 # ``state`` (``drafted``/``choose``/``unsent``/``sending``/``uncertain``), ``to_kind``, ``recipient``, ``why``, ``text``,
 # ``digest``, ``reason``, ``candidates``, ``placeholders`` and ``updated_at`` while keeping ``preview``/``link``, and outbox
 # adds ``owner_send_act`` for web send/drop/pick/ask with bidirectional Feishu card & WebSync updates; v78: an owner line and an answer carry optional ``source`` (what
@@ -61,7 +65,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 80
+CONTRACT_VERSION = 81
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's

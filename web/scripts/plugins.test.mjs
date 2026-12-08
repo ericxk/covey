@@ -9,8 +9,11 @@ import * as N from '../client/src/cv/settingsNav.ts';
 import * as S from '../client/src/cv/settingsSearch.ts';
 import * as OT from '../client/src/cv/opTrack.ts';
 
-test('数据契约 v80：版本号、plugin_op、PLUGIN_ID_RE、PLUGIN_KEY_RE 与 isSettingsKey', () => {
-  assert.equal(API.CONTRACT_VERSION, 80);
+test('数据契约 v81：版本号、plugin_op、工作台模板与 24 图标白名单、PLUGIN_ID_RE 与 isSettingsKey', () => {
+  assert.equal(API.CONTRACT_VERSION, 81);
+  assert.equal(API.PLUGIN_WORKBENCH_TEMPLATES.length, 5);
+  assert.equal(API.PLUGIN_WORKBENCH_ICONS.length, 24);
+  assert.equal(new Set(API.PLUGIN_WORKBENCH_ICONS).size, 24);
   assert.ok(API.OUTBOX_KINDS.includes('plugin_op'));
   assert.equal(API.DEGRADED_HEADER, 'X-Covey-Degraded');
 
@@ -271,4 +274,199 @@ test('版本格式化、预留能力/分类与市场筛选契约', () => {
   assert.deepEqual(P.filterMarketItems(catalogItems, { cat: 'agent' }).map((x) => x.id), ['demo-agent']);
   assert.deepEqual(P.filterMarketItems(catalogItems, { q: '额度数据源' }).map((x) => x.id), ['demo-agent']);
   assert.deepEqual(P.filterMarketItems(catalogItems, { q: '工具与技能' }).map((x) => x.id), ['demo-tool']);
+});
+
+test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分类、opTrack 免回推与多源 inbox_source 泛化', () => {
+  // 重读保护与 2 秒读去重分类
+  for (const act of ['im_chats', 'im_contacts_search', 'im_chats_search', 'im_messages', 'im_members', 'workbench_view']) {
+    assert.equal(SP.isPluginHeavyReadAction(act), true, `${act} 应受 MemoryGuard 重读保护`);
+    assert.equal(SP.isPluginReadDedupeAction(act), true, `${act} 应支持 2 秒读去重`);
+  }
+  assert.equal(SP.isPluginReadDedupeAction('im_open_dm'), true);
+  assert.equal(SP.isPluginReadDedupeAction('im_send'), false);
+  assert.equal(SP.isPluginHeavyReadAction('im_send'), false);
+
+  // 10 个新动作形状校验
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_chats', plugin_id: 'demo-im', limit: 30, filter: 'group' }, '', ''), {
+    action: 'im_chats',
+    plugin_id: 'demo-im',
+    limit: 30,
+    filter: 'group',
+  });
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_chats', plugin_id: 'demo-im', filter: 'invalid' }, '', ''));
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_contacts_search', plugin_id: 'demo-im', query: '林屿', include_bots: true, limit: 10 }, '', ''), {
+    action: 'im_contacts_search',
+    plugin_id: 'demo-im',
+    query: '林屿',
+    include_bots: true,
+    limit: 10,
+  });
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_contacts_search', plugin_id: 'demo-im', query: '  ' }, '', ''));
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_chats_search', plugin_id: 'demo-im', query: '研发' }, '', ''), {
+    action: 'im_chats_search',
+    plugin_id: 'demo-im',
+    query: '研发',
+  });
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_open_dm', plugin_id: 'demo-im', contact_id: 'u_1' }, '', ''), {
+    action: 'im_open_dm',
+    plugin_id: 'demo-im',
+    contact_id: 'u_1',
+  });
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im' }, '', ''));
+  assert.deepEqual(
+    SP.pluginOpShape({ action: 'im_messages', plugin_id: 'demo-im', target: { kind: 'contact', contact_id: 'u_1' }, limit: 20 }, '', ''),
+    { action: 'im_messages', plugin_id: 'demo-im', target: { kind: 'contact', contact_id: 'u_1' }, limit: 20 },
+  );
+  assert.deepEqual(SP.pluginOpShape({ action: 'im_members', plugin_id: 'demo-im', chat_id: 'c_1', limit: 50 }, '', ''), {
+    action: 'im_members',
+    plugin_id: 'demo-im',
+    chat_id: 'c_1',
+    limit: 50,
+  });
+
+  // im_send / im_reply 严格校验 client_msg_id (<=50) 与文本/体积上限
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_send', plugin_id: 'demo-im', client_msg_id: 'x'.repeat(51), chat_id: 'c_1', text: 'hi' }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_send', plugin_id: 'demo-im', client_msg_id: 'cvm_1', chat_id: 'c_1', text: 'a'.repeat(13000) }, '', ''));
+  assert.deepEqual(
+    SP.pluginOpShape({
+      action: 'im_send',
+      plugin_id: 'demo-im',
+      client_msg_id: 'cvm_abcdef123456',
+      chat_id: 'c_1',
+      text: '你好 @林屿',
+      mentions: [{ id: 'u_1', name: '林屿' }],
+    }, '', ''),
+    {
+      action: 'im_send',
+      plugin_id: 'demo-im',
+      client_msg_id: 'cvm_abcdef123456',
+      chat_id: 'c_1',
+      text: '你好 @林屿',
+      mentions: [{ id: 'u_1', name: '林屿' }],
+    },
+  );
+  assert.deepEqual(
+    SP.pluginOpShape({
+      action: 'im_reply',
+      plugin_id: 'demo-im',
+      client_msg_id: 'cvm_r1',
+      chat_id: 'c_1',
+      reply_to_msg_id: 'm_1',
+      in_thread: true,
+      text: '收到',
+    }, '', ''),
+    {
+      action: 'im_reply',
+      plugin_id: 'demo-im',
+      client_msg_id: 'cvm_r1',
+      chat_id: 'c_1',
+      reply_to_msg_id: 'm_1',
+      in_thread: true,
+      text: '收到',
+    },
+  );
+  assert.deepEqual(
+    SP.pluginOpShape({
+      action: 'workbench_view',
+      plugin_id: 'demo-im',
+      entry_id: 'monitor',
+      route: '/home',
+      params: { range: '24h', error: 'none' },
+      state: { cursor: 'c1' },
+    }, '', ''),
+    {
+      action: 'workbench_view',
+      plugin_id: 'demo-im',
+      entry_id: 'monitor',
+      route: '/home',
+      params: { range: '24h', error: 'none' },
+      state: { cursor: 'c1' },
+    },
+  );
+  assert.deepEqual(
+    SP.pluginOpShape({
+      action: 'workbench_action',
+      plugin_id: 'demo-im',
+      entry_id: 'monitor',
+      action_id: 'refresh',
+      client_action_id: 'act_1',
+      payload: { force: true, error: 'ignore' },
+      state: { page: 1 },
+    }, '', ''),
+    {
+      action: 'workbench_action',
+      plugin_id: 'demo-im',
+      entry_id: 'monitor',
+      action_id: 'refresh',
+      client_action_id: 'act_1',
+      payload: { force: true, error: 'ignore' },
+      state: { page: 1 },
+    },
+  );
+
+  // opTrack：10 个工作台运行态动作均不触发二次全量插件索引刷新
+  for (const act of ['im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm', 'im_messages', 'im_members', 'workbench_view', 'im_send', 'im_reply', 'workbench_action']) {
+    assert.deepEqual(OT.pullPlan({ kind: 'plugin_op', payload: { action: act, plugin_id: 'demo-im' } }), { all: [], follow: [] });
+  }
+
+  // 多源 inbox_source 泛化与无硬编码引用文案
+  const multiIdx = {
+    v: 81,
+    attention_count: 0,
+    global_auto_upgrade: true,
+    items: [
+      {
+        id: 'src-a',
+        name: '团队消息',
+        summary: '',
+        version: '1.0.0',
+        source: 'official',
+        capabilities: ['connector', 'workbench'],
+        enabled: true,
+        status: 'running',
+        auth_state: 'signed_in',
+        attention: false,
+        workbench: [{ entry_id: 'inb', title: '团队线索箱', short_title: '团队', icon: 'inbox', template: 'inbox_source', capabilities: { readonly: true }, open_external_label: '去团队应用查看' }],
+        updated_at: 1,
+      },
+      {
+        id: 'src-b',
+        name: '邮件提醒',
+        summary: '',
+        version: '1.0.0',
+        source: 'official',
+        capabilities: ['connector'],
+        enabled: true,
+        status: 'running',
+        auth_state: 'none',
+        attention: false,
+        has_inbox: true,
+        updated_at: 2,
+      },
+      {
+        id: 'src-off',
+        name: '已停用来源',
+        summary: '',
+        version: '1.0.0',
+        source: 'official',
+        capabilities: ['connector'],
+        enabled: false,
+        status: 'disabled',
+        auth_state: 'signed_in',
+        attention: false,
+        has_inbox: true,
+        updated_at: 3,
+      },
+    ],
+    markets: [],
+    active_ops: [],
+    rev: 'r2',
+  };
+  const sources = P.inboxSourcesOf(multiIdx);
+  assert.deepEqual(sources.map((s) => s.id), ['src-a', 'src-b']);
+  assert.equal(P.inboxEntryOf(sources[0])?.open_external_label, '去团队应用查看');
+  const q1 = P.formatInboxQuote({ chat_name: '研发讨论', sender: '林屿', snippet: '请确认发布时间' }, '团队');
+  assert.ok(q1.startsWith('【团队 · 研发讨论】林屿：'));
+  const q2 = P.formatInboxQuote({ chat_name: '研发讨论', sender: '林屿', snippet: '请确认发布时间' });
+  assert.ok(q2.startsWith('【消息线索 · 研发讨论】林屿：'));
 });

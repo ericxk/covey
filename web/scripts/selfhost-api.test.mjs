@@ -2654,7 +2654,7 @@ test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；p
   await pg.waitReady;
   try {
     await pg.exec(
-      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128) NOT NULL DEFAULT '', project_key varchar(128) NOT NULL DEFAULT '', payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
+      "CREATE TABLE outbox (seq bigserial PRIMARY KEY, op_id varchar(64) UNIQUE NOT NULL, kind varchar(16) NOT NULL, topic_key varchar(128), project_key varchar(128), payload jsonb NOT NULL DEFAULT '{}'::jsonb, state varchar(16) NOT NULL DEFAULT 'new', message text NOT NULL DEFAULT '', _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, acked_at timestamptz(3));"
       + "CREATE TABLE sync_state (name varchar(64) PRIMARY KEY, value jsonb NOT NULL DEFAULT '{}'::jsonb, _created_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP, _updated_at timestamptz(3) NOT NULL DEFAULT CURRENT_TIMESTAMP);",
     );
     const dialect = new PgDialect();
@@ -2694,6 +2694,45 @@ test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；p
     await pg.query("UPDATE outbox SET acked_at = now() - interval '65 seconds' WHERE op_id = 'op-qr'");
     const expiredQr = await outboxSvc.outboxStatus('op-qr');
     assert.equal(expiredQr?.data, undefined, '超过 60 秒的 auth_poll _data 必须不再回传');
+
+    // v81：工作台与 IM 只读 plugin_op 2 秒同参在途/已完成去重缓存
+    const r1 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-1',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
+    });
+    const r2 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-2',
+      kind: 'plugin_op',
+      payload: { filter: 'all', limit: 20, plugin_id: 'demo-im', action: 'im_chats' },
+    });
+    assert.equal(r2.op_id, r1.op_id, '2 秒内同参在途读应直接复用 op_id');
+    assert.equal(r2.seq, r1.seq);
+
+    const rDiff = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-diff',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'group' },
+    });
+    assert.notEqual(rDiff.op_id, r1.op_id, '不同参数不得误合并');
+
+    await syncSvc.ack({
+      results: [{ op_id: 'im-dedupe-1', state: 'done', message: 'ok', data: { chats: [], has_more: false, rev: 'r1' } }],
+    });
+    const r3 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-3',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
+    });
+    assert.equal(r3.op_id, r1.op_id, '2 秒内已完成且带 _data 的同参读应直接复用');
+
+    await pg.query("UPDATE outbox SET acked_at = now() - interval '3 seconds' WHERE op_id = 'im-dedupe-1'");
+    const r4 = await outboxSvc.addOutbox({
+      op_id: 'im-dedupe-4',
+      kind: 'plugin_op',
+      payload: { action: 'im_chats', plugin_id: 'demo-im', limit: 20, filter: 'all' },
+    });
+    assert.equal(r4.op_id, 'im-dedupe-4', '超过 2 秒后应新建读请求');
   } finally {
     await pg.close();
   }

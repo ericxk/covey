@@ -4,9 +4,9 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 80;
+export const CONTRACT_VERSION = 81;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80）：插件中心全部只读与管理动作（市场目录、安装预览与提交、热启停、受限配置保存、只写密钥、扫码与数字 PIN 码登录、脱敏日志、只读收件箱），见 PluginOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
@@ -2859,9 +2859,43 @@ export const PLUGIN_AUTH_STATES = [
 export type PluginAuthState = (typeof PLUGIN_AUTH_STATES)[number];
 
 export type PluginSource = 'builtin' | 'official' | 'private' | 'local';
-export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'acp_agent' | 'quota_source';
+export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'acp_agent' | 'quota_source' | 'workbench';
 export type PluginCategory = 'channel' | 'connector' | 'tool' | 'agent';
 export type PluginUpgradeState = 'available' | 'needs_permission' | 'waiting_idle' | 'skipped' | 'failed';
+
+export const PLUGIN_WORKBENCH_TEMPLATES = [
+  'im_chat', 'inbox_source', 'external_link', 'list_detail', 'dashboard',
+] as const;
+export type PluginWorkbenchTemplate = (typeof PLUGIN_WORKBENCH_TEMPLATES)[number];
+
+export const PLUGIN_WORKBENCH_ICONS = [
+  'message-square', 'message-circle', 'mail', 'calendar', 'check-square', 'bell', 'rss', 'inbox',
+  'code', 'git-pull-request', 'activity', 'file-text', 'users', 'wrench', 'compass', 'layout-grid',
+  'globe', 'terminal', 'database', 'folder', 'bookmark', 'search', 'clock', 'external-link',
+] as const;
+export type PluginWorkbenchIcon = (typeof PLUGIN_WORKBENCH_ICONS)[number];
+
+export type PluginWorkbenchBadgeTone = 'neutral' | 'accent' | 'wait' | 'fail';
+
+export interface PluginWorkbenchBadge {
+  text?: string;
+  tone?: PluginWorkbenchBadgeTone;
+}
+
+export interface PluginWorkbenchEntry {
+  entry_id: string;
+  title: string;
+  short_title: string;
+  icon: PluginWorkbenchIcon;
+  template: PluginWorkbenchTemplate;
+  badge_mode?: 'none' | 'dot' | 'count' | 'dot_or_count';
+  capabilities: Record<string, boolean>;
+  open_external_label?: string;
+  external_url?: string;
+  description?: string;
+  badge?: PluginWorkbenchBadge;
+  dirty_rev?: number;
+}
 
 export interface PluginIndexItem {
   id: string;
@@ -2882,6 +2916,7 @@ export interface PluginIndexItem {
   attention: boolean;
   unofficial?: boolean;
   has_inbox?: boolean;
+  workbench?: PluginWorkbenchEntry[];
   updated_at: number;
 }
 
@@ -2917,7 +2952,7 @@ export interface PluginActiveOp {
 }
 
 export interface PluginIndexData {
-  v: 80;
+  v: 80 | 81;
   attention_count: number;
   global_auto_upgrade: boolean;
   items: PluginIndexItem[];
@@ -2991,7 +3026,7 @@ export interface PluginPermissionItem {
 }
 
 export interface PluginDetailData {
-  v: 80;
+  v: 80 | 81;
   id: string;
   name?: string;
   summary?: string;
@@ -3005,6 +3040,7 @@ export interface PluginDetailData {
   pid_alive?: boolean;
   uptime_sec?: number;
   has_inbox?: boolean;
+  workbench?: PluginWorkbenchEntry[];
   auth_tracks?: PluginAuthTrack[];
   channel_notice?: string;
   config_schema?: PluginConfigSchema;
@@ -3052,23 +3088,46 @@ export interface PluginDetailResponse {
 
 export const PLUGIN_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch', 'auth_poll', 'preview_status',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm',
+  'im_messages', 'im_members', 'workbench_view',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
   'toggle', 'restart', 'config_save', 'secret_set', 'secret_clear',
   'auth_start', 'auth_submit', 'auth_logout', 'check_updates', 'market_sync', 'auto_upgrade_set',
+  'im_send', 'im_reply', 'workbench_action',
 ] as const;
 export const PLUGIN_OP_ACTIONS = [...PLUGIN_READ_ACTIONS, ...PLUGIN_WRITE_ACTIONS] as const;
 export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
 
-/** 内存进入 CRITICAL 时需返回 503 让路的只读重拉取动作 */
-export const PLUGIN_HEAVY_READ_ACTIONS = ['catalog_fetch', 'logs_fetch', 'inbox_fetch'] as const;
+/** 内存进入 CRITICAL（>= 85%）时需返回 503 让路的只读重拉取动作 */
+export const PLUGIN_HEAVY_READ_ACTIONS = [
+  'catalog_fetch', 'logs_fetch', 'inbox_fetch',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_messages', 'im_members', 'workbench_view',
+] as const;
+/** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
+export const PLUGIN_READ_DEDUPE_ACTIONS = [
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm',
+  'im_messages', 'im_members', 'workbench_view',
+] as const;
 /** 敏感回执（_data 60 秒强擦）动作 */
 export const PLUGIN_SENSITIVE_DATA_ACTIONS = ['auth_start', 'auth_poll', 'auth_submit', 'secret_set'] as const;
+
+export interface PluginImTarget {
+  kind: 'contact';
+  contact_id: string;
+}
+
+export interface PluginImMention {
+  id: string;
+  name: string;
+  is_all?: boolean;
+}
 
 export interface PluginOpPayload {
   action: PluginOpAction;
   plugin_id?: string;
+  entry_id?: string;
   market_id?: string;
   source?: string;
   cat?: string;
@@ -3092,6 +3151,27 @@ export interface PluginOpPayload {
   fields?: Record<string, string>;
   version?: string;
   scrubbed?: boolean;
+  cursor?: string;
+  filter?: 'all' | 'dm' | 'group';
+  since_rev?: string;
+  query?: string;
+  include_bots?: boolean;
+  only_chatted?: boolean;
+  contact_id?: string;
+  chat_id?: string;
+  target?: PluginImTarget;
+  after_msg_id?: string;
+  client_msg_id?: string;
+  text?: string;
+  mentions?: PluginImMention[];
+  reply_to_msg_id?: string;
+  in_thread?: boolean;
+  route?: string;
+  params?: Record<string, unknown>;
+  state?: Record<string, unknown>;
+  action_id?: string;
+  client_action_id?: string;
+  payload?: Record<string, unknown>;
 }
 
 export interface PluginCatalogItem {
@@ -3222,10 +3302,60 @@ export interface PluginOpAckResult {
   warnings?: string[];
 }
 
+export interface PluginImSendResult {
+  outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';
+  msg_id?: string;
+  chat_id?: string;
+  created_at?: number | string;
+  replayed?: boolean;
+  retryable?: boolean;
+  error_code?: string;
+  error_text?: string;
+  missing_scopes?: string[];
+  reauth_hint?: string;
+  retry_after_seconds?: number;
+}
+
+export interface PluginWorkbenchRpcResult {
+  ok?: boolean;
+  chats?: Record<string, unknown>[];
+  contacts?: Record<string, unknown>[];
+  messages?: Record<string, unknown>[];
+  members?: Record<string, unknown>[];
+  chat_id?: string;
+  draft_target?: PluginImTarget;
+  title?: string;
+  subtitle?: string;
+  has_history?: boolean;
+  open_url?: string;
+  not_modified?: boolean;
+  next_cursor?: string;
+  has_more?: boolean;
+  rev?: string;
+  readonly_notice?: string;
+  readonly_preserved?: boolean;
+  index_delay_notice?: string;
+  latest_msg_id?: string;
+  total?: number;
+  truncated?: boolean;
+  truncated_notice?: string;
+  spec?: Record<string, unknown>;
+  ttl_seconds?: number;
+  toast?: string;
+  prefill_draft?: { target: 'butler' | 'new_topic'; text: string };
+  error_code?: string;
+  error_text?: string;
+  missing_scopes?: string[];
+  reauth_hint?: string;
+  retry_after_seconds?: number;
+}
+
 export type PluginOpResultData =
   | PluginCatalogResult
   | PluginPreviewResult
   | PluginLogsResult
   | PluginInboxResult
   | PluginAuthChallenge
-  | PluginOpAckResult;
+  | PluginOpAckResult
+  | PluginImSendResult
+  | PluginWorkbenchRpcResult;

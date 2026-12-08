@@ -310,13 +310,31 @@ def project_installed_plugins(
 
         contributes = manifest.contributes() if manifest is not None else {}
         conn_slot = contributes.get("connector") if isinstance(contributes.get("connector"), dict) else {}
-        has_inbox = "inbox" in (conn_slot.get("capabilities") or ())
+        wb_specs = manifest.workbench if manifest is not None else ()
+        workbench_rows = [
+            {
+                "entry_id": spec.id,
+                "title": spec.title,
+                "short_title": spec.short_title or spec.title,
+                "icon": spec.icon,
+                "template": spec.template,
+                "badge_mode": spec.badge_mode,
+                "capabilities": spec.capabilities_dict(),
+                **({"open_external_label": spec.open_external_label} if spec.open_external_label else {}),
+                **({"external_url": spec.external_url} if spec.external_url else {}),
+                **({"description": spec.description} if spec.description else {}),
+            }
+            for spec in wb_specs
+        ]
+        has_inbox = ("inbox" in (conn_slot.get("capabilities") or ())) or any(
+            spec.template == "inbox_source" for spec in wb_specs
+        )
         attention = (
             run_status in _ATTENTION_STATUSES
             or auth_state in _ATTENTION_AUTH
             or upgrade_state == "needs_permission"
         )
-        items.append({
+        item_row: dict[str, Any] = {
             "id": plugin_id,
             "name": manifest.name if manifest is not None else str(record.get("name", plugin_id)),
             "summary": manifest.description[:77] + "…" if manifest is not None and len(manifest.description) > 80 else (manifest.description if manifest is not None else ""),
@@ -354,7 +372,10 @@ def project_installed_plugins(
                 "can_uninstall": True,
                 "disabled_reasons": disabled_reasons,
             },
-        })
+        }
+        if workbench_rows:
+            item_row["workbench"] = workbench_rows
+        items.append(item_row)
     return items
 
 

@@ -27,9 +27,11 @@ MAX_DESCRIPTION_CHARS = 200
 MAX_RISK_NOTICE_CHARS = 400
 MAX_SKILL_DESCRIPTION_BYTES = 1024
 MAX_SETTINGS_CHECK_TIMEOUT = 15
+MAX_WORKBENCH_ENTRIES = 3
 
 # Unified across runtime, channel adapters and web plugin center (2-32 chars).
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
+WORKBENCH_ENTRY_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
 HYPHEN_PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,31}$")
 ACP_AGENT_ID_RE = re.compile(r"^[a-z][a-z0-9-]{0,30}$")
 QUOTA_SOURCE_ID_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,40}$")
@@ -61,7 +63,65 @@ AUTH_STATES = (
 )
 RUNTIME_KINDS = ("python_venv", "binary", "node_cli", "core_hook")
 ACTIVATION_MODES = ("on_startup", "on_call")
-CAPABILITY_SLOTS = ("channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source")
+CAPABILITY_SLOTS = ("channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source", "workbench")
+WORKBENCH_TEMPLATES = ("im_chat", "inbox_source", "external_link", "list_detail", "dashboard")
+WORKBENCH_BADGE_MODES = ("none", "dot", "count", "dot_or_count")
+WORKBENCH_ICONS = (
+    "message-square",
+    "message-circle",
+    "mail",
+    "calendar",
+    "check-square",
+    "bell",
+    "rss",
+    "inbox",
+    "code",
+    "git-pull-request",
+    "activity",
+    "file-text",
+    "users",
+    "wrench",
+    "compass",
+    "layout-grid",
+    "globe",
+    "terminal",
+    "database",
+    "folder",
+    "bookmark",
+    "search",
+    "clock",
+    "external-link",
+)
+WORKBENCH_FORBIDDEN_KEYS = frozenset({"order", "pinned", "group", "html", "iframe_url"})
+WORKBENCH_ENTRY_KEYS = frozenset({
+    "id",
+    "title",
+    "short_title",
+    "icon",
+    "template",
+    "badge_mode",
+    "capabilities",
+    "open_external_label",
+    "external_url",
+    "description",
+})
+WORKBENCH_CAPABILITY_KEYS = frozenset({
+    "search_contacts",
+    "search_chats",
+    "open_dm",
+    "group_members",
+    "mentions",
+    "mention_all",
+    "reply",
+    "reply_in_thread",
+    "send_text",
+    "read_never_marks_read",
+    "dirty_hint_realtime",
+    "prefill_draft",
+    "readonly",
+    "external_open",
+    "refresh",
+})
 AUTH_MODES = ("multi_step", "fields", "none")
 AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify")
 RISK_LEVELS = ("low", "medium", "high")
@@ -108,7 +168,15 @@ TOP_KEYS = frozenset({
     "settings_check",
     "permissions",
 })
-KNOWN_CONTRIBUTES_KEYS = frozenset({"channel", "connector", "declarative", "mcp_servers", "acp_agent", "quota_source"})
+KNOWN_CONTRIBUTES_KEYS = frozenset({
+    "channel",
+    "connector",
+    "declarative",
+    "mcp_servers",
+    "acp_agent",
+    "quota_source",
+    "workbench",
+})
 ENGINES_KEYS = frozenset({"covey", "plugin_protocol"})
 RUNTIME_KEYS = frozenset({
     "kind",
@@ -316,6 +384,45 @@ class QuotaSourceSpec:
 
 
 @dataclass(frozen=True)
+class WorkbenchEntrySpec:
+    id: str
+    title: str
+    icon: str
+    template: str
+    short_title: str = ""
+    badge_mode: str = "dot_or_count"
+    capabilities: tuple[tuple[str, bool], ...] = ()
+    open_external_label: str = ""
+    external_url: str = ""
+    description: str = ""
+
+    def capabilities_dict(self) -> dict[str, bool]:
+        return dict(self.capabilities)
+
+    @property
+    def send_text(self) -> bool:
+        return self.capabilities_dict().get("send_text", False)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "title": self.title,
+            "short_title": self.short_title or self.title,
+            "icon": self.icon,
+            "template": self.template,
+            "badge_mode": self.badge_mode,
+            "capabilities": self.capabilities_dict(),
+        }
+        if self.open_external_label:
+            out["open_external_label"] = self.open_external_label
+        if self.external_url:
+            out["external_url"] = self.external_url
+        if self.description:
+            out["description"] = self.description
+        return out
+
+
+@dataclass(frozen=True)
 class Manifest:
     manifest_version: int
     id: str
@@ -340,6 +447,7 @@ class Manifest:
     raw_json: str
     acp_agent: AcpAgentSpec | None = None
     quota_source: QuotaSourceSpec | None = None
+    workbench: tuple[WorkbenchEntrySpec, ...] = ()
 
     @property
     def is_declarative_only(self) -> bool:
@@ -460,9 +568,46 @@ def satisfies_range(version: str, spec: str) -> bool:
     return True
 
 
-def permissions_digest(permissions: dict[str, Any]) -> str:
-    """Compute a stable SHA-256 digest over a normalized plugin ``permissions`` object."""
-    normalized = {
+def _normalize_workbench_perms(
+    workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None,
+) -> list[dict[str, Any]]:
+    if not workbench:
+        return []
+    rows: list[dict[str, Any]] = []
+    for item in workbench:
+        if isinstance(item, WorkbenchEntrySpec):
+            entry_id = item.id
+            template = item.template
+            send_text = item.send_text
+            ext_url = item.external_url
+        elif isinstance(item, dict):
+            entry_id = str(item.get("id") or "").strip()
+            template = str(item.get("template") or "").strip()
+            caps = item.get("capabilities")
+            send_text = bool(caps.get("send_text")) if isinstance(caps, dict) else False
+            ext_url = str(item.get("external_url") or "").strip()
+        else:
+            continue
+        if not entry_id:
+            continue
+        row: dict[str, Any] = {
+            "id": entry_id,
+            "template": template,
+            "send_text": send_text,
+        }
+        if ext_url:
+            row["external_url"] = ext_url
+        rows.append(row)
+    rows.sort(key=lambda r: (r["id"], r["template"]))
+    return rows
+
+
+def permissions_digest(
+    permissions: dict[str, Any],
+    workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None = None,
+) -> str:
+    """Compute a stable SHA-256 digest over a normalized plugin ``permissions`` object and workbench capabilities."""
+    normalized: dict[str, Any] = {
         "network_hosts": sorted(set(permissions.get("network_hosts") or ())),
         "local_data": bool(permissions.get("local_data", False)),
         "connections": sorted(set(permissions.get("connections") or ())),
@@ -470,12 +615,23 @@ def permissions_digest(permissions: dict[str, Any]) -> str:
         "risk_level": str(permissions.get("risk_level", "low")),
         "summary": list(permissions.get("summary") or ()),
     }
+    wb_rows = _normalize_workbench_perms(workbench)
+    if wb_rows:
+        normalized["workbench"] = wb_rows
     encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
 
 
-def diff_permissions(old_perms: dict[str, Any] | None, new_perms: dict[str, Any]) -> dict[str, Any]:
-    """Compare old and new permission blocks and determine whether privileges expanded."""
+def diff_permissions(
+    old_perms: dict[str, Any] | None,
+    new_perms: dict[str, Any],
+    old_workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None = None,
+    new_workbench: tuple[WorkbenchEntrySpec, ...] | list[Any] | None = None,
+) -> dict[str, Any]:
+    """Compare old and new permission blocks (plus workbench entries & send_text) and determine whether privileges expanded."""
+    old_wb = {row["id"]: row for row in _normalize_workbench_perms(old_workbench)}
+    new_wb = {row["id"]: row for row in _normalize_workbench_perms(new_workbench)}
+
     if not old_perms:
         return {
             "expanded": False,
@@ -484,6 +640,8 @@ def diff_permissions(old_perms: dict[str, Any] | None, new_perms: dict[str, Any]
             "local_data_added": bool(new_perms.get("local_data", False)),
             "risk_increased": False,
             "write_confirmation_relaxed": False,
+            "added_workbench": sorted(new_wb),
+            "send_text_added": any(row["send_text"] for row in new_wb.values()),
             "added_summary": list(new_perms.get("summary") or ()),
         }
     old_hosts = set(old_perms.get("network_hosts") or ())
@@ -501,9 +659,51 @@ def diff_permissions(old_perms: dict[str, Any] | None, new_perms: dict[str, Any]
     write_relaxed = WRITE_CONFIRM_RANK.get(str(new_perms.get("write_confirmation", "confirm_always")), 2) < (
         WRITE_CONFIRM_RANK.get(str(old_perms.get("write_confirmation", "confirm_always")), 2)
     )
+    added_workbench = sorted(eid for eid in new_wb if eid not in old_wb)
+    template_changed = sorted(
+        eid for eid, row in new_wb.items() if eid in old_wb and row["template"] != old_wb[eid]["template"]
+    )
+    send_text_added = any(
+        row["send_text"] and not (old_wb.get(eid, {}).get("send_text", False))
+        for eid, row in new_wb.items()
+    )
+    url_changed = sorted(
+        eid
+        for eid, row in new_wb.items()
+        if eid in old_wb and row.get("external_url") and row.get("external_url") != old_wb[eid].get("external_url")
+    )
+
     old_summary = set(old_perms.get("summary") or ())
     added_summary = [line for line in (new_perms.get("summary") or ()) if line not in old_summary]
-    expanded = bool(added_hosts or added_connections or local_data_added or risk_increased or write_relaxed)
+    for eid in added_workbench:
+        tpl = new_wb[eid]["template"]
+        note = f"新增工作台入口 {eid}（模板：{tpl}）"
+        if note not in added_summary:
+            added_summary.append(note)
+    for eid in template_changed:
+        note = f"工作台入口 {eid} 变更模板为 {new_wb[eid]['template']}"
+        if note not in added_summary:
+            added_summary.append(note)
+    if send_text_added:
+        note = "新增工作台直接发消息能力（send_text）"
+        if note not in added_summary:
+            added_summary.append(note)
+    for eid in url_changed:
+        note = f"工作台入口 {eid} 变更外部跳转地址"
+        if note not in added_summary:
+            added_summary.append(note)
+
+    expanded = bool(
+        added_hosts
+        or added_connections
+        or local_data_added
+        or risk_increased
+        or write_relaxed
+        or added_workbench
+        or template_changed
+        or send_text_added
+        or url_changed
+    )
     return {
         "expanded": expanded,
         "added_hosts": added_hosts,
@@ -511,6 +711,8 @@ def diff_permissions(old_perms: dict[str, Any] | None, new_perms: dict[str, Any]
         "local_data_added": local_data_added,
         "risk_increased": risk_increased,
         "write_confirmation_relaxed": write_relaxed,
+        "added_workbench": added_workbench,
+        "send_text_added": send_text_added,
         "added_summary": added_summary,
     }
 
@@ -944,16 +1146,116 @@ def _validate_mcp_server(entry: Any, idx: int) -> None:
         raise ManifestError(f"{path}.env_keys", "env_keys 必须是字符串列表")
 
 
+def _parse_workbench(raw: Any, runtime: RuntimeSpec | None) -> tuple[WorkbenchEntrySpec, ...]:
+    if not isinstance(raw, list):
+        raise ManifestError("contributes.workbench", "workbench 必须是数组")
+    if len(raw) > MAX_WORKBENCH_ENTRIES:
+        raise ManifestError("contributes.workbench", f"单个插件最多声明 {MAX_WORKBENCH_ENTRIES} 个工作台入口")
+    seen_ids: set[str] = set()
+    entries: list[WorkbenchEntrySpec] = []
+    for idx, item in enumerate(raw):
+        path = f"contributes.workbench[{idx}]"
+        if not isinstance(item, dict):
+            raise ManifestError(path, "必须是 JSON 对象")
+        forbidden = sorted(set(item) & WORKBENCH_FORBIDDEN_KEYS)
+        if forbidden:
+            raise ManifestError(
+                f"{path}.{forbidden[0]}",
+                f"禁止声明 {forbidden[0]} 字段（排序与置顶归用户本地控制，且禁止注入 HTML 或 iframe）",
+            )
+        obj = _check_keys(item, WORKBENCH_ENTRY_KEYS, path)
+        entry_id = obj.get("id")
+        if not isinstance(entry_id, str) or not WORKBENCH_ENTRY_ID_RE.fullmatch(entry_id):
+            raise ManifestError(f"{path}.id", f"工作台入口 id 不合法: {entry_id!r}")
+        if entry_id in seen_ids:
+            raise ManifestError(f"{path}.id", f"工作台入口 id 重复: {entry_id!r}")
+        seen_ids.add(entry_id)
+
+        title = obj.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
+            raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        title = title.strip()
+
+        short_raw = obj.get("short_title", "")
+        if not isinstance(short_raw, str) or len(short_raw.strip()) > 10:
+            raise ManifestError(f"{path}.short_title", "short_title 必须是 10 字以内字符串")
+        short_title = short_raw.strip()
+
+        icon = obj.get("icon")
+        if not isinstance(icon, str) or icon not in WORKBENCH_ICONS:
+            raise ManifestError(f"{path}.icon", f"icon 必须在 24 个标准语义图标白名单内: {icon!r}")
+
+        template = obj.get("template")
+        if not isinstance(template, str) or template not in WORKBENCH_TEMPLATES:
+            raise ManifestError(f"{path}.template", f"template 须为 {'/'.join(WORKBENCH_TEMPLATES)}")
+        if template != "external_link" and runtime is None:
+            raise ManifestError(f"{path}.template", f"模板 {template} 需要声明 runtime 以响应工作台 RPC")
+
+        badge_mode = obj.get("badge_mode", "dot_or_count")
+        if not isinstance(badge_mode, str) or badge_mode not in WORKBENCH_BADGE_MODES:
+            raise ManifestError(f"{path}.badge_mode", f"badge_mode 须为 {'/'.join(WORKBENCH_BADGE_MODES)}")
+
+        caps_raw = obj.get("capabilities", {})
+        if not isinstance(caps_raw, dict):
+            raise ManifestError(f"{path}.capabilities", "capabilities 必须是布尔映射对象")
+        unknown_caps = sorted(set(caps_raw) - WORKBENCH_CAPABILITY_KEYS)
+        if unknown_caps:
+            raise ManifestError(f"{path}.capabilities", f"未知能力键: {', '.join(unknown_caps)}")
+        caps_pairs: list[tuple[str, bool]] = []
+        for ck, cv in sorted(caps_raw.items()):
+            if not isinstance(cv, bool):
+                raise ManifestError(f"{path}.capabilities.{ck}", "能力值必须是布尔值")
+            caps_pairs.append((ck, cv))
+
+        label_raw = obj.get("open_external_label", "")
+        if not isinstance(label_raw, str) or len(label_raw.strip()) > 24:
+            raise ManifestError(f"{path}.open_external_label", "open_external_label 必须是 24 字以内字符串")
+        open_external_label = label_raw.strip()
+
+        desc_raw = obj.get("description", "")
+        if not isinstance(desc_raw, str) or len(desc_raw.strip()) > 120:
+            raise ManifestError(f"{path}.description", "description 必须是 120 字以内字符串")
+        description = desc_raw.strip()
+
+        ext_raw = obj.get("external_url", "")
+        if not isinstance(ext_raw, str) or len(ext_raw) > 500:
+            raise ManifestError(f"{path}.external_url", "external_url 必须是 500 字以内字符串")
+        external_url = ext_raw.strip()
+        if template == "external_link" and not external_url:
+            raise ManifestError(f"{path}.external_url", "external_link 模板必须提供 https:// 链接")
+        if external_url:
+            parts = urlsplit(external_url)
+            if parts.scheme != "https" or not parts.netloc or any(ch.isspace() for ch in external_url):
+                raise ManifestError(f"{path}.external_url", "external_url 仅允许不含空白的 https:// 链接")
+
+        entries.append(
+            WorkbenchEntrySpec(
+                id=entry_id,
+                title=title,
+                short_title=short_title,
+                icon=icon,
+                template=template,
+                badge_mode=badge_mode,
+                capabilities=tuple(caps_pairs),
+                open_external_label=open_external_label,
+                external_url=external_url,
+                description=description,
+            )
+        )
+    return tuple(entries)
+
+
 def _parse_contributes(
     raw: Any,
     runtime: RuntimeSpec | None,
     warnings: list[str],
-) -> tuple[tuple[str, ...], AcpAgentSpec | None, QuotaSourceSpec | None]:
+) -> tuple[tuple[str, ...], AcpAgentSpec | None, QuotaSourceSpec | None, tuple[WorkbenchEntrySpec, ...]]:
     if not isinstance(raw, dict):
         raise ManifestError("contributes", "contributes 必须是 JSON 对象")
     slots: list[str] = []
     acp_agent: AcpAgentSpec | None = None
     quota_source: QuotaSourceSpec | None = None
+    workbench: tuple[WorkbenchEntrySpec, ...] = ()
     for key in raw:
         if key not in KNOWN_CONTRIBUTES_KEYS:
             warnings.append(f"忽略未知扩展点 contributes.{key}（可能需要更新 Covey 版本）")
@@ -1025,14 +1327,19 @@ def _parse_contributes(
         quota_source = _parse_quota_source(raw["quota_source"])
         slots.append("quota_source")
 
+    if "workbench" in raw and raw["workbench"] is not None:
+        workbench = _parse_workbench(raw["workbench"], runtime)
+        if workbench:
+            slots.append("workbench")
+
     if runtime is not None and runtime.kind == "core_hook" and "core_hook" not in slots:
         slots.append("core_hook")
     if not slots:
         if runtime is None:
             slots.append("declarative")
         else:
-            raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source）")
-    return tuple(slots), acp_agent, quota_source
+            raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source/workbench）")
+    return tuple(slots), acp_agent, quota_source, workbench
 
 
 def _parse_auth(raw: Any) -> AuthSpec | None:
@@ -1183,7 +1490,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     if isinstance(protocol, bool) or not isinstance(protocol, int):
         raise ManifestError("engines.plugin_protocol", "engines.plugin_protocol 必须是整数")
 
-    slots, acp_agent, quota_source = _parse_contributes(obj.get("contributes"), runtime, warnings)
+    slots, acp_agent, quota_source, workbench = _parse_contributes(obj.get("contributes"), runtime, warnings)
     auth = _parse_auth(obj.get("auth"))
     secrets = _parse_secrets(obj.get("secrets"))
     secret_keys = tuple(item.key for item in secrets)
@@ -1194,7 +1501,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
             raise ManifestError(exc.path, exc.detail) from exc
     settings_check = _parse_settings_check(obj.get("settings_check"))
     permissions = _parse_permissions(obj.get("permissions"))
-    digest = permissions_digest(permissions.to_dict())
+    digest = permissions_digest(permissions.to_dict(), workbench=workbench)
 
     raw_json = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
     return Manifest(
@@ -1221,6 +1528,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         raw_json=raw_json,
         acp_agent=acp_agent,
         quota_source=quota_source,
+        workbench=workbench,
     )
 
 

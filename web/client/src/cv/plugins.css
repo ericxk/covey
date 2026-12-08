@@ -1,4 +1,4 @@
-/* 插件中心（样张 A · 单列钻取版）与飞书只读收件箱抽屉样式：
+/* 插件中心（样张 A · 单列钻取版）与通用只读收件箱抽屉样式：
  * - 全部规则落在 @layer ui / desktop / phone，严守零裸 hex，100% 消费 tokens.css 暖石令牌；
  * - 字号仅用 11 / 12 / 13 / 14 / 15 / 16 / 18 / 20 刻度，间距走 4px 栅格（与 0/1/2/6/10）；
  * - 手机端可点目标 ≥ 44px、输入框 16px 防自动缩放，弹窗与抽屉统一转为贴底面板。 */
@@ -1523,7 +1523,40 @@
     font-weight: var(--fw-semibold);
   }
 
-  /* 飞书只读收件箱抽屉与轻入口按钮 */
+  /* 通用多源只读收件箱抽屉与轻入口按钮 */
+  .cv .plg-inbox-tabs {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    margin-bottom: var(--sp-3);
+  }
+
+  .cv .plg-inbox-tab {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px var(--sp-3);
+    border: 1px solid var(--hairline);
+    border-radius: var(--r-pill);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    cursor: pointer;
+    transition: background-color 0.14s, color 0.14s, border-color 0.14s;
+  }
+
+  .cv .plg-inbox-tab:hover {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv .plg-inbox-tab.active {
+    background: var(--accent-soft);
+    border-color: var(--accent-t);
+    color: var(--accent-t);
+  }
+
   .cv .plg-inbox-list {
     display: flex;
     flex-direction: column;
@@ -1713,6 +1746,7 @@
   }
 
   .cv.m .plg-filter-btn,
+  .cv.m .plg-inbox-tab,
   .cv.m .plg-choice,
   .cv.m .plg-root .btn {
     min-height: var(--hit);

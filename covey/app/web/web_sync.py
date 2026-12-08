@@ -2068,7 +2068,7 @@ class WebSync:
         return 1
 
     def push_plugins(self, full=False, force=False, wait=0.0) -> int:
-        """Plugin Center ``settings`` items (``plugin:index`` and ``plugin:item:<id>``, data contract v80): strictly gated
+        """Plugin Center ``settings`` items (``plugin:index`` and ``plugin:item:<id>``, data contract v80/v81): strictly gated
         by ``self.page_says(web_sync.PLUGINS_FROM)``, built incrementally from file stamps and live runtime snapshots,
         bundled on K5 ``AckBundle`` when possible, and emitting ``SyncDeleted`` for uninstalled ``plugin:item:<id>`` keys."""
         if not self.env.state_dir or not self.page_says(web_sync.PLUGINS_FROM):

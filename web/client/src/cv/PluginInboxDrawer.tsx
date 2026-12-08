@@ -1,22 +1,22 @@
 /**
- * 飞书只读收件箱轻量抽屉与工作台入口按钮：
- * - 永不标记飞书已读，无回复输入框与表情按钮；
- * - 仅按需发 plugin_op: inbox_fetch 将最近 20 条摘要拉进内存，不落库；
- * - 每条只提供「转给管家」「开新话题」（均只预填草稿，不自动发送）与「在飞书打开」。
+ * 通用多源只读收件箱（inbox_source）轻量抽屉与工作台入口按钮：
+ * - 纯只读速览，永不标记原消息已读，无回复输入框与表情按钮；
+ * - 支持多个启用了只读收件箱能力的插件按顶部来源标签切换，仅按需发 plugin_op: inbox_fetch 拉进内存，不落库；
+ * - 每条只提供「转给管家」「开新话题」（均只预填草稿，不自动发送）与原应用外链。
  */
 import React, { useCallback, useEffect, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import { ExternalLink, Inbox, MessageSquarePlus, RefreshCw, Send, ShieldCheck, X } from 'lucide-react';
-import type { PluginInboxItem, PluginInboxResult } from '@shared/api.interface';
+import type { PluginInboxItem, PluginInboxResult, PluginIndexItem } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { setDraft } from '@client/src/lib/conv-store';
 import { toast } from 'sonner';
 import { shortWhen } from './format';
-import { formatInboxQuote, inboxPluginOf, pluginsSupported, safeHttpsUrl } from './plugins';
+import { formatInboxQuote, inboxEntryOf, inboxSourcesOf, pluginsSupported, safeHttpsUrl } from './plugins';
 import { sendOp } from './sendOp';
 import { portalRoot } from './useFloatingPop';
 import './plugins.css';
@@ -49,42 +49,43 @@ function usePluginInboxState(): InboxDrawerState {
   return useSyncExternalStore(subscribe, () => drawerState, () => drawerState);
 }
 
-/** 电脑端侧栏顶部轻入口：仅在支持插件且飞书只读收件箱已启用时出现 */
+/** 电脑端侧栏顶部轻入口：仅在支持插件且存在已启用的只读收件箱来源时出现 */
 export const SideInboxBtn: React.FC<{ mini: boolean }> = ({ mini }) => {
   const ops = useSettings().data?.data?.ops;
   const supported: boolean = pluginsSupported(ops);
   const idx = usePluginsIndex(supported, false);
-  const plugin = supported ? inboxPluginOf(idx.data?.data) : null;
-  if (!plugin || mini) return null;
+  const sources: PluginIndexItem[] = supported ? inboxSourcesOf(idx.data?.data) : [];
+  if (!sources.length || mini) return null;
+  const hasAttention: boolean = sources.some((src: PluginIndexItem) => src.attention);
   return (
     <button
       type="button"
       className="plg-side-inbox"
-      aria-label="打开飞书只读收件箱"
-      title="飞书只读收件箱速览（不会标记已读）"
+      aria-label="打开只读收件箱"
+      title="只读收件箱速览（不会标记原消息已读）"
       data-testid="side-inbox-btn"
-      onClick={() => openPluginInbox(plugin.id)}
+      onClick={() => openPluginInbox(sources[0].id)}
     >
       <Inbox aria-hidden="true" />
-      {plugin.attention ? <i className="plg-side-inbox-dot" aria-hidden="true" /> : null}
+      {hasAttention ? <i className="plg-side-inbox-dot" aria-hidden="true" /> : null}
     </button>
   );
 };
 
-/** 手机端看板页头轻入口：不改底部 2-Tab 栏，只在飞书只读收件箱已启用时显示 */
+/** 手机端看板页头轻入口：不改底部 2-Tab 栏，只在存在已启用的只读收件箱来源时显示 */
 export const BoardInboxBtn: React.FC = () => {
   const ops = useSettings().data?.data?.ops;
   const supported: boolean = pluginsSupported(ops);
   const idx = usePluginsIndex(supported, false);
-  const plugin = supported ? inboxPluginOf(idx.data?.data) : null;
-  if (!plugin) return null;
+  const sources: PluginIndexItem[] = supported ? inboxSourcesOf(idx.data?.data) : [];
+  if (!sources.length) return null;
   return (
     <button
       type="button"
       className="m-ico-btn plg-board-inbox"
-      aria-label="打开飞书只读收件箱"
+      aria-label="打开只读收件箱"
       data-testid="mobile-inbox-btn"
-      onClick={() => openPluginInbox(plugin.id)}
+      onClick={() => openPluginInbox(sources[0].id)}
     >
       <Inbox aria-hidden="true" />
     </button>
@@ -99,10 +100,23 @@ export const PluginInboxDrawer: React.FC = () => {
   const qc = useQueryClient();
   const navigate = useNavigate();
   const { data: snap } = useSnapshot();
+  const ops = useSettings().data?.data?.ops;
+  const supported: boolean = pluginsSupported(ops);
+  const idx = usePluginsIndex(supported && st.open, false);
+  const sources: PluginIndexItem[] = inboxSourcesOf(idx.data?.data);
+
+  const [selectedId, setSelectedId] = useState<string>('');
   const [loading, setLoading] = useState<boolean>(false);
   const [err, setErr] = useState<string>('');
   const [items, setItems] = useState<PluginInboxItem[]>([]);
   const [fetchedAt, setFetchedAt] = useState<number>(0);
+
+  const activeId: string = selectedId || st.pluginId || sources[0]?.id || '';
+  const activeSource: PluginIndexItem | null =
+    sources.find((src: PluginIndexItem) => src.id === activeId) ?? sources[0] ?? null;
+  const activeEntry = inboxEntryOf(activeSource);
+  const drawerTitle: string = activeEntry?.title || (activeSource ? `${activeSource.name} · 只读收件箱` : '只读收件箱');
+  const openExternalLabel: string = activeEntry?.open_external_label || '在原应用打开';
 
   const load = useCallback(async (pid: string): Promise<void> => {
     setLoading(true);
@@ -130,18 +144,25 @@ export const PluginInboxDrawer: React.FC = () => {
 
   useEffect(() => {
     if (!st.open) return undefined;
-    void load(st.pluginId);
+    setSelectedId(st.pluginId);
     const onKey = (e: KeyboardEvent): void => {
       if (e.key === 'Escape') closePluginInbox();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [st.open, st.pluginId, load]);
+  }, [st.open, st.pluginId]);
+
+  useEffect(() => {
+    if (!st.open) return;
+    void load(activeId);
+  }, [st.open, activeId, load]);
 
   if (!st.open) return null;
 
+  const sourceLabel: string | undefined = activeEntry?.short_title || activeSource?.name;
+
   const sendToButler = (item: PluginInboxItem): void => {
-    const quote: string = formatInboxQuote(item);
+    const quote: string = formatInboxQuote(item, sourceLabel);
     const butlerKey: string | null = snap?.butler_key ?? null;
     if (butlerKey) {
       setDraft(butlerKey, quote);
@@ -157,7 +178,7 @@ export const PluginInboxDrawer: React.FC = () => {
   };
 
   const openAsNewTopic = (item: PluginInboxItem): void => {
-    setDraft(NEW_TOPIC_DRAFT_KEY, formatInboxQuote(item));
+    setDraft(NEW_TOPIC_DRAFT_KEY, formatInboxQuote(item, sourceLabel));
     closePluginInbox();
     void navigate('/new');
     toast.success('已带入新话题草稿，补充后即可开始任务');
@@ -175,13 +196,13 @@ export const PluginInboxDrawer: React.FC = () => {
         className={desktop ? 'plg-drawer narrow' : 'st-popx plg-sheet'}
         role="dialog"
         aria-modal="true"
-        aria-label="飞书只读收件箱"
+        aria-label={drawerTitle}
         data-testid="plugin-inbox-drawer"
       >
         <header className="plg-drawer-hd">
           <div className="plg-drawer-hdt">
-            <h3>飞书只读收件箱</h3>
-            <span className="plg-drawer-sub">只读速览 · 不会标记飞书已读</span>
+            <h3>{drawerTitle}</h3>
+            <span className="plg-drawer-sub">只读速览 · 不会标记原消息已读</span>
           </div>
           <div className="plg-drawer-acts">
             <button
@@ -189,7 +210,7 @@ export const PluginInboxDrawer: React.FC = () => {
               className="btn sm"
               disabled={loading}
               aria-label="刷新收件箱"
-              onClick={() => void load(st.pluginId)}
+              onClick={() => void load(activeId)}
             >
               <RefreshCw className={loading ? 'plg-spin' : undefined} aria-hidden="true" />
               <span>刷新</span>
@@ -205,6 +226,27 @@ export const PluginInboxDrawer: React.FC = () => {
           </div>
         </header>
         <div className="plg-drawer-bd">
+          {sources.length > 1 ? (
+            <div className="plg-inbox-tabs" role="tablist" aria-label="切换收件箱来源" data-testid="inbox-source-tabs">
+              {sources.map((src: PluginIndexItem) => {
+                const entry = inboxEntryOf(src);
+                const label: string = entry?.short_title || src.name;
+                const isActive: boolean = src.id === (activeSource?.id ?? activeId);
+                return (
+                  <button
+                    key={src.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    className={`plg-inbox-tab${isActive ? ' active' : ''}`}
+                    onClick={() => setSelectedId(src.id)}
+                  >
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
           <div className="plg-notice info" data-testid="inbox-readonly-banner">
             <ShieldCheck aria-hidden="true" />
             <span>仅按需拉取最近 20 条摘要到当前页面内存，不写入云端库、不改已读状态、也不会自动发给模型。</span>
@@ -218,7 +260,7 @@ export const PluginInboxDrawer: React.FC = () => {
             <div className="plg-empty-box" role="status">正在向本机 Bridge 读取收件箱摘要…</div>
           ) : !items.length ? (
             <div className="plg-empty-box">
-              <p>还没有待跟进的飞书线索</p>
+              <p>还没有待跟进的消息线索</p>
               <span>需要查看新消息时点右上角「刷新」即可。</span>
             </div>
           ) : (
@@ -268,7 +310,7 @@ export const PluginInboxDrawer: React.FC = () => {
                           rel="noopener noreferrer"
                           className="plg-link-btn"
                         >
-                          <span>在飞书打开</span>
+                          <span>{openExternalLabel}</span>
                           <ExternalLink aria-hidden="true" />
                         </a>
                       ) : null}

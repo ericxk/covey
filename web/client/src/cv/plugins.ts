@@ -13,6 +13,7 @@ import type {
   PluginMarketSourceMeta,
   PluginRunStatus,
   PluginSecretMeta,
+  PluginWorkbenchEntry,
   SettingsTab,
 } from '@shared/api.interface';
 import { PLUGIN_ID_RE } from '@shared/api.interface';
@@ -68,6 +69,7 @@ export const PLUGIN_CAP_LABEL: Readonly<Record<string, string>> = {
   core_hook: '核心钩子',
   acp_agent: 'Agent 后端',
   quota_source: '额度数据源',
+  workbench: '工作台应用',
 };
 
 export const PLUGIN_CATEGORY_LABEL: Readonly<Record<string, string>> = {
@@ -148,10 +150,26 @@ export function sortInstalledPlugins(items: readonly PluginIndexItem[]): PluginI
   });
 }
 
-/** 是否存在已启用且提供只读收件箱入口的插件 */
+/** 提取插件声明的只读收件箱（inbox_source）工作台入口元信息 */
+export function inboxEntryOf(item: Pick<PluginIndexItem, 'workbench'> | null | undefined): PluginWorkbenchEntry | null {
+  if (!item?.workbench?.length) return null;
+  return item.workbench.find((w: PluginWorkbenchEntry) => w.template === 'inbox_source') ?? null;
+}
+
+/** 列出全部已启用且提供只读收件箱（inbox_source / has_inbox）能力的插件来源 */
+export function inboxSourcesOf(index: PluginIndexData | null | undefined): PluginIndexItem[] {
+  if (!index?.items?.length) return [];
+  return index.items.filter(
+    (it: PluginIndexItem) =>
+      it.enabled
+      && it.auth_state !== 'signed_out'
+      && (it.has_inbox === true || inboxEntryOf(it) !== null),
+  );
+}
+
+/** 是否存在已启用且提供只读收件箱入口的插件（默认取首个可用来源） */
 export function inboxPluginOf(index: PluginIndexData | null | undefined): PluginIndexItem | null {
-  if (!index?.items?.length) return null;
-  return index.items.find((it: PluginIndexItem) => it.enabled && it.has_inbox === true && it.auth_state !== 'signed_out') ?? null;
+  return inboxSourcesOf(index)[0] ?? null;
 }
 
 /** 市场条目 5 种安装态 */
@@ -243,7 +261,7 @@ export function filterMarketItems(
   });
 }
 
-/** 仅放行 https:// 外链（插件主页、飞书原会话链接） */
+/** 仅放行 https:// 外链（插件主页、原应用会话链接） */
 export function safeHttpsUrl(raw: string | undefined | null): string | null {
   if (!raw || typeof raw !== 'string') return null;
   const trimmed: string = raw.trim();
@@ -537,8 +555,13 @@ export function parsePluginsQuery(sp: URLSearchParams): PluginsQueryState {
 }
 
 /** 构造发往管家 / 新话题草稿框的只读收件箱引用文本（只预填，绝不自动发送） */
-export function formatInboxQuote(item: { chat_name: string; sender: string; snippet: string; open_url?: string }): string {
-  const head: string = `【飞书线索 · ${item.chat_name}】${item.sender}：`;
+export function formatInboxQuote(
+  item: { chat_name: string; sender: string; snippet: string; open_url?: string },
+  sourceName?: string,
+): string {
+  const cleanSource: string = String(sourceName ?? '').trim();
+  const label: string = cleanSource ? `${cleanSource} · ${item.chat_name}` : `消息线索 · ${item.chat_name}`;
+  const head = `【${label}】${item.sender}：`;
   const lines: string[] = [head, item.snippet.trim()];
   const link: string | null = safeHttpsUrl(item.open_url);
   if (link) lines.push(`原会话：${link}`);

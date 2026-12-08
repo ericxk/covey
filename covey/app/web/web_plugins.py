@@ -1,8 +1,9 @@
 """Web workbench Plugin Center controller: compact ``plugin:index`` / ``plugin:item:<id>`` snapshots and ``plugin_op`` actions.
 
-Bridges the web Settings Plugin Center (data contract v80) to ``PluginManager`` (``app/plugins/manager.py``), static
-markets, multi-step authentication, redacted logs, write-only secrets, async heavy lifecycle tasks and read-only
-plugin inbox / sync-state extension points without modifying Bridge main startup.
+Bridges the web Settings Plugin Center and Workbench App host (data contract v80/v81) to ``PluginManager``
+(``app/plugins/manager.py``), static markets, multi-step authentication, redacted logs, write-only secrets, async heavy
+lifecycle tasks, read-only inbox / sync-state extension points, ``workbench.dirty`` notifications and IM / workbench RPC
+pass-through without modifying Bridge main startup.
 """
 from __future__ import annotations
 
@@ -47,12 +48,43 @@ INBOX_MAX_BYTES = 64 * 1024
 PREVIEW_MAX_BYTES = 128 * 1024
 SECRET_MAX_BYTES = 16 * 1024
 CONFIG_MAX_BYTES = 64 * 1024
+IM_CHATS_MAX_BYTES = 64 * 1024
+IM_SEARCH_MAX_BYTES = 32 * 1024
+IM_OPEN_DM_MAX_BYTES = 8 * 1024
+IM_MESSAGES_MAX_BYTES = 96 * 1024
+IM_MEMBERS_MAX_BYTES = 64 * 1024
+IM_SEND_MAX_BYTES = 16 * 1024
+IM_TEXT_MAX_BYTES = 12 * 1024
+WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
+WORKBENCH_ACTION_MAX_BYTES = 32 * 1024
+WORKBENCH_DIRTY_MAX_BYTES = 1024
+WORKBENCH_DIRTY_THROTTLE_SECONDS = 0.5
+IM_MENTIONS_MAX = 50
 FIELDS_MAX = 16
 FIELD_VAL_MAX = 1024
 ACTIVE_OP_KEEP_SECONDS = 300.0
 MAX_ACTIVE_OPS = 4
 
-READ_ACTIONS = ("catalog_fetch", "logs_fetch", "inbox_fetch", "auth_poll", "preview_status")
+IM_READ_ACTIONS = (
+    "im_chats",
+    "im_contacts_search",
+    "im_chats_search",
+    "im_open_dm",
+    "im_messages",
+    "im_members",
+)
+WORKBENCH_READ_ACTIONS = (*IM_READ_ACTIONS, "workbench_view")
+IM_WRITE_ACTIONS = ("im_send", "im_reply")
+WORKBENCH_WRITE_ACTIONS = (*IM_WRITE_ACTIONS, "workbench_action")
+
+READ_ACTIONS = (
+    "catalog_fetch",
+    "logs_fetch",
+    "inbox_fetch",
+    "auth_poll",
+    "preview_status",
+    *WORKBENCH_READ_ACTIONS,
+)
 WRITE_ACTIONS = (
     "preview",
     "preview_cancel",
@@ -71,10 +103,33 @@ WRITE_ACTIONS = (
     "check_updates",
     "market_sync",
     "auto_upgrade_set",
+    *WORKBENCH_WRITE_ACTIONS,
 )
 ALL_ACTIONS = READ_ACTIONS + WRITE_ACTIONS
 HEAVY_ACTIONS = ("install", "upgrade", "rollback", "uninstall")
-NO_PUSH_ACTIONS = frozenset({"catalog_fetch", "logs_fetch", "inbox_fetch", "preview", "preview_status", "preview_cancel"})
+NO_PUSH_ACTIONS = frozenset({
+    "catalog_fetch",
+    "logs_fetch",
+    "inbox_fetch",
+    "preview",
+    "preview_status",
+    "preview_cancel",
+    *WORKBENCH_READ_ACTIONS,
+    *WORKBENCH_WRITE_ACTIONS,
+})
+
+WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
+    "im_chats": ("im.chats", 15.0, IM_CHATS_MAX_BYTES),
+    "im_contacts_search": ("im.contacts_search", 15.0, IM_SEARCH_MAX_BYTES),
+    "im_chats_search": ("im.chats_search", 15.0, IM_SEARCH_MAX_BYTES),
+    "im_open_dm": ("im.open_dm", 10.0, IM_OPEN_DM_MAX_BYTES),
+    "im_messages": ("im.messages", 20.0, IM_MESSAGES_MAX_BYTES),
+    "im_members": ("im.members", 15.0, IM_MEMBERS_MAX_BYTES),
+    "im_send": ("im.send", 20.0, IM_SEND_MAX_BYTES),
+    "im_reply": ("im.reply", 20.0, IM_SEND_MAX_BYTES),
+    "workbench_view": ("workbench.view", 15.0, WORKBENCH_VIEW_MAX_BYTES),
+    "workbench_action": ("workbench.action", 20.0, WORKBENCH_ACTION_MAX_BYTES),
+}
 
 _SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _TRACK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
@@ -84,12 +139,18 @@ _PREVIEW_ID_RE = re.compile(r"^preview-[0-9a-f]{24}$")
 _DIGEST_RE = re.compile(r"^[A-Za-z0-9_.:-]{8,128}$")
 _VERSION_RE = re.compile(r"^[A-Za-z0-9._+-]{1,64}$")
 _PIN_RE = re.compile(r"^\d{4,12}$")
+_CLIENT_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,50}$")
+_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_.:-]{1,64}$")
+_ENTRY_ID_RE = plugin_manifest.WORKBENCH_ENTRY_ID_RE
 
 _VALID_SOURCES = frozenset({"builtin", "official", "private", "local"})
-_VALID_CAPABILITIES = frozenset({"channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source"})
+_VALID_CAPABILITIES = frozenset({"channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source", "workbench"})
 _VALID_CATEGORIES = frozenset({"channel", "connector", "tool", "agent"})
 _VALID_UPGRADE_STATES = frozenset({"available", "needs_permission", "waiting_idle", "skipped", "failed"})
 _VALID_OP_STEP_KEYS = frozenset({"download", "verify", "unpack", "check", "install", "start", "stop", "remove"})
+_VALID_IM_FILTERS = frozenset({"all", "dm", "group"})
+_VALID_BADGE_TONES = frozenset({"neutral", "accent", "wait", "fail"})
+_VALID_SEND_OUTCOMES = frozenset({"SENT", "NOT_SENT", "UNCERTAIN"})
 _STEP_RUNNING = plugin_ops.VALID_STEP_STATES[1]
 _STEP_DONE = plugin_ops.VALID_STEP_STATES[2]
 _STEP_FAILED = plugin_ops.VALID_STEP_STATES[3]
@@ -286,6 +347,11 @@ def _format_added_permissions(diff: dict[str, Any] | None) -> list[dict[str, str
         out.append({"key": "risk_increased", "title": "风险等级提升", "detail": "新版声明的风险等级高于当前已装版本"})
     if diff.get("write_confirmation_relaxed"):
         out.append({"key": "write_confirmation_relaxed", "title": "外部写确认放宽", "detail": "新版放宽了外部写操作的确认要求"})
+    wb_added = [str(w) for w in (diff.get("added_workbench") or ()) if isinstance(w, str) and w]
+    if wb_added:
+        out.append({"key": "added_workbench", "title": "新增工作台入口", "detail": "、".join(wb_added[:3])})
+    if diff.get("send_text_added"):
+        out.append({"key": "send_text_added", "title": "新增工作台发消息能力", "detail": "允许在工作台内直接发出消息（send_text）"})
     for idx, line in enumerate(diff.get("added_summary") or ()):
         text = _clip_chars(line, 120)
         if text:
@@ -468,6 +534,9 @@ def _enforce_index_budget(data: dict[str, Any]) -> dict[str, Any]:
             item["summary"] = _clip_chars(item["summary"], 32)
         if "status_note" in item:
             item["status_note"] = _clip_chars(item["status_note"], 40)
+        for wb in item.get("workbench") or ():
+            if isinstance(wb, dict) and "description" in wb:
+                wb["description"] = _clip_chars(wb["description"], 40)
     for mkt in data.get("markets") or ():
         if "error" in mkt:
             mkt["error"] = _clip_chars(mkt["error"], 60)
@@ -481,6 +550,10 @@ def _enforce_index_budget(data: dict[str, Any]) -> dict[str, Any]:
     for item in data.get("items") or ():
         item.pop("status_note", None)
         item["summary"] = _clip_chars(item.get("summary", ""), 16)
+        for wb in item.get("workbench") or ():
+            if isinstance(wb, dict):
+                wb.pop("description", None)
+                wb.pop("open_external_label", None)
     items = data.get("items") or []
     while items and _json_bytes(data) > INDEX_MAX_BYTES:
         items.pop()
@@ -658,9 +731,253 @@ def _opt_str(payload: dict[str, Any], key: str, pattern: re.Pattern[str] | None,
     if not isinstance(raw, str):
         raise ValueError(f"{label} 不合法")
     val = raw.strip()
-    if len(val) > max_len or (pattern is not None and not pattern.fullmatch(val)):
+    if "\x00" in val or len(val) > max_len or (pattern is not None and not pattern.fullmatch(val)):
         raise ValueError(f"{label} 不合法")
     return val
+
+
+def _opt_int(payload: dict[str, Any], key: str, lo: int, hi: int, default: int) -> int:
+    val = payload.get(key, default)
+    if isinstance(val, bool) or not isinstance(val, int) or not (lo <= val <= hi):
+        raise ValueError(f"{key} 要在 {lo} 到 {hi} 之间")
+    return val
+
+
+def _opt_bool(payload: dict[str, Any], key: str, default: bool = False) -> bool:
+    if key not in payload or payload[key] is None:
+        return default
+    val = payload[key]
+    if not isinstance(val, bool):
+        raise ValueError(f"{key} 要是布尔")
+    return val
+
+
+def _validate_im_target(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict):
+        raise ValueError("target 要是对象")
+    extra = sorted(set(raw) - {"kind", "contact_id"})
+    if extra:
+        raise ValueError(f"target 不认识 {extra[0]}")
+    if raw.get("kind") != "contact":
+        raise ValueError("target.kind 只能是 contact")
+    cid = _opt_str(raw, "contact_id", None, "target.contact_id", 128)
+    if not cid:
+        raise ValueError("target.contact_id 不能为空")
+    return {"kind": "contact", "contact_id": cid}
+
+
+def _validate_mentions(raw: Any) -> list[dict[str, Any]]:
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError("mentions 要是数组")
+    if len(raw) > IM_MENTIONS_MAX:
+        raise ValueError(f"mentions 最多 {IM_MENTIONS_MAX} 项")
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError(f"mentions[{idx}] 要是对象")
+        extra = sorted(set(item) - {"id", "name", "is_all"})
+        if extra:
+            raise ValueError(f"mentions[{idx}] 不认识 {extra[0]}")
+        mid = _opt_str(item, "id", None, f"mentions[{idx}].id", 128)
+        mname = _opt_str(item, "name", None, f"mentions[{idx}].name", 80)
+        is_all = item.get("is_all", False)
+        if not isinstance(is_all, bool):
+            raise ValueError(f"mentions[{idx}].is_all 要是布尔")
+        if not mid or not mname:
+            raise ValueError(f"mentions[{idx}] 缺少 id 或 name")
+        entry: dict[str, Any] = {"id": mid, "name": mname}
+        if is_all:
+            entry["is_all"] = True
+        out.append(entry)
+    return out
+
+
+def _validate_json_obj(raw: Any, label: str, max_bytes: int) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"{label} 要是对象")
+    if _json_bytes(raw) > max_bytes:
+        raise ValueError(f"{label} 超过 {max_bytes} 字节上限")
+    return dict(raw)
+
+
+def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[str, Any]:
+    pid = _validate_plugin_id(payload, action, required=True)
+    if action == "im_chats":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "cursor", "limit", "filter", "since_rev"), action)
+        flt = str(payload.get("filter") or "all").strip()
+        if flt not in _VALID_IM_FILTERS:
+            raise ValueError("filter 只能是 all、dm 或 group")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "cursor": _opt_str(payload, "cursor", None, "cursor", 256),
+            "limit": _opt_int(payload, "limit", 1, 50, 30),
+            "filter": flt,
+            "since_rev": _opt_str(payload, "since_rev", None, "since_rev", 128),
+        }
+
+    if action == "im_contacts_search":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "query", "include_bots", "only_chatted", "limit"), action)
+        query = _opt_str(payload, "query", None, "query", 120)
+        if not query:
+            raise ValueError("im_contacts_search 的 query 不能为空")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "query": query,
+            "include_bots": _opt_bool(payload, "include_bots", False),
+            "only_chatted": _opt_bool(payload, "only_chatted", False),
+            "limit": _opt_int(payload, "limit", 1, 20, 20),
+        }
+
+    if action == "im_chats_search":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "query", "limit", "cursor"), action)
+        query = _opt_str(payload, "query", None, "query", 120)
+        if not query:
+            raise ValueError("im_chats_search 的 query 不能为空")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "query": query,
+            "limit": _opt_int(payload, "limit", 1, 20, 20),
+            "cursor": _opt_str(payload, "cursor", None, "cursor", 256),
+        }
+
+    if action == "im_open_dm":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "contact_id"), action)
+        cid = _opt_str(payload, "contact_id", None, "contact_id", 128)
+        if not cid:
+            raise ValueError("im_open_dm 的 contact_id 不能为空")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "contact_id": cid,
+        }
+
+    if action == "im_messages":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "target", "cursor", "limit", "after_msg_id"), action)
+        chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+        target = _validate_im_target(payload["target"]) if payload.get("target") is not None else None
+        if not chat_id and target is None:
+            raise ValueError("im_messages 需要提供 chat_id 或 target")
+        out: dict[str, Any] = {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "cursor": _opt_str(payload, "cursor", None, "cursor", 256),
+            "limit": _opt_int(payload, "limit", 1, 40, 30),
+            "after_msg_id": _opt_str(payload, "after_msg_id", None, "after_msg_id", 128),
+        }
+        if chat_id:
+            out["chat_id"] = chat_id
+        if target is not None:
+            out["target"] = target
+        return out
+
+    if action == "im_members":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "query", "cursor", "limit"), action)
+        chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+        if not chat_id:
+            raise ValueError("im_members 的 chat_id 不能为空")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "chat_id": chat_id,
+            "query": _opt_str(payload, "query", None, "query", 120),
+            "cursor": _opt_str(payload, "cursor", None, "cursor", 256),
+            "limit": _opt_int(payload, "limit", 1, 100, 100),
+        }
+
+    if action in ("im_send", "im_reply"):
+        allowed = (
+            ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "target", "text", "mentions")
+            if action == "im_send"
+            else ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "reply_to_msg_id", "in_thread", "text", "mentions")
+        )
+        _check_keys(payload, allowed, action)
+        client_msg_id = _opt_str(payload, "client_msg_id", _CLIENT_ID_RE, "client_msg_id", 50)
+        if not client_msg_id:
+            raise ValueError(f"{action} 缺少合法的 client_msg_id（1..50 字）")
+        raw_text = payload.get("text")
+        if not isinstance(raw_text, str) or not raw_text.strip() or "\x00" in raw_text:
+            raise ValueError(f"{action} 的消息正文不能为空")
+        if len(raw_text.encode("utf-8")) > IM_TEXT_MAX_BYTES:
+            raise ValueError("消息正文超过 12 KB 上限")
+        mentions = _validate_mentions(payload.get("mentions"))
+        out = {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "client_msg_id": client_msg_id,
+            "text": raw_text,
+            "mentions": mentions,
+        }
+        if action == "im_send":
+            chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+            target = _validate_im_target(payload["target"]) if payload.get("target") is not None else None
+            if not chat_id and target is None:
+                raise ValueError("im_send 需要提供 chat_id 或 target")
+            if chat_id:
+                out["chat_id"] = chat_id
+            if target is not None:
+                out["target"] = target
+        else:
+            chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
+            reply_to = _opt_str(payload, "reply_to_msg_id", None, "reply_to_msg_id", 128)
+            if not chat_id or not reply_to:
+                raise ValueError("im_reply 需要提供 chat_id 与 reply_to_msg_id")
+            out["chat_id"] = chat_id
+            out["reply_to_msg_id"] = reply_to
+            out["in_thread"] = _opt_bool(payload, "in_thread", False)
+        if _json_bytes(out) > IM_SEND_MAX_BYTES:
+            raise ValueError(f"{action} 请求载荷超过 16 KB 上限")
+        return out
+
+    if action == "workbench_view":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "route", "params", "state"), action)
+        entry_id = _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32)
+        if not entry_id:
+            raise ValueError("workbench_view 缺少合法的 entry_id")
+        out = {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": entry_id,
+            "route": _opt_str(payload, "route", None, "route", 128),
+            "params": _validate_json_obj(payload.get("params"), "params", 8 * 1024),
+            "state": _validate_json_obj(payload.get("state"), "state", 8 * 1024),
+        }
+        if _json_bytes(out) > WORKBENCH_VIEW_MAX_BYTES:
+            raise ValueError("workbench_view 请求载荷超过 32 KB 上限")
+        return out
+
+    # action == "workbench_action"
+    _check_keys(payload, ("action", "plugin_id", "entry_id", "action_id", "client_action_id", "payload", "state"), action)
+    entry_id = _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32)
+    action_id = _opt_str(payload, "action_id", _ACTION_ID_RE, "action_id", 64)
+    client_action_id = _opt_str(payload, "client_action_id", _CLIENT_ID_RE, "client_action_id", 50)
+    if not entry_id or not action_id or not client_action_id:
+        raise ValueError("workbench_action 缺少合法的 entry_id、action_id 或 client_action_id")
+    out = {
+        "action": action,
+        "plugin_id": pid,
+        "entry_id": entry_id,
+        "action_id": action_id,
+        "client_action_id": client_action_id,
+        "payload": _validate_json_obj(payload.get("payload"), "payload", 16 * 1024),
+        "state": _validate_json_obj(payload.get("state"), "state", 8 * 1024),
+    }
+    if _json_bytes(out) > WORKBENCH_ACTION_MAX_BYTES:
+        raise ValueError("workbench_action 请求载荷超过 32 KB 上限")
+    return out
 
 
 def _validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
@@ -668,6 +985,8 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
     action = str(payload.get("action") or "").strip()
     if action not in ALL_ACTIONS:
         raise ValueError("plugin_op 的 action 不合法")
+    if action in WORKBENCH_RPC_SPEC:
+        return _validate_workbench_payload(action, payload)
 
     if action == "catalog_fetch":
         _check_keys(payload, ("action", "source", "cat", "q", "market_id"), action)
@@ -899,7 +1218,7 @@ def _schedule_core_hook_restart(state_dir: Path, log) -> None:
 
 
 class WebPlugins:
-    """Builds compact plugin center snapshots and executes all 22 ``plugin_op`` actions."""
+    """Builds compact plugin center snapshots and executes all 32 ``plugin_op`` actions."""
 
     def __init__(self, env, on_changed=None, upgrade_observe_seconds: float = UPGRADE_OBSERVE_SECONDS) -> None:
         self.env = env
@@ -910,10 +1229,20 @@ class WebPlugins:
         self._running_heavy: set[str] = set()
         self._workers: set[threading.Thread] = set()
         self._market_status: dict[str, dict[str, Any]] = {}
+        self._workbench_state: dict[tuple[str, str], dict[str, Any]] = {}
+        self._dirty_seq = 0
+        self._dirty_last_push = 0.0
+        self._dirty_timer: threading.Timer | None = None
+        self._bound_supervisor_id: int | None = None
         self._bump = 0
 
     def wait_workers(self, timeout: float = 5.0) -> None:
         """Wait for any in-flight background install/upgrade/rollback/uninstall threads to finish."""
+        with self._lock:
+            timer = self._dirty_timer
+            self._dirty_timer = None
+        if timer is not None:
+            timer.cancel()
         deadline = time.monotonic() + max(0.0, float(timeout))
         while True:
             with self._lock:
@@ -940,13 +1269,24 @@ class WebPlugins:
     def runtime(self):
         return self.env.runtime
 
+    def _bind_supervisor(self, supervisor: Any) -> None:
+        sup_id = id(supervisor)
+        with self._lock:
+            if self._bound_supervisor_id == sup_id:
+                return
+            self._bound_supervisor_id = sup_id
+        if hasattr(supervisor, "add_notification_listener"):
+            supervisor.add_notification_listener(self._on_plugin_notification)
+
     def manager(self) -> PluginManager:
         """Resolve the live ``PluginManager`` attached to ``runtime.plugins``, or build a lazy fallback instance."""
         live = getattr(self.runtime, "plugins", None)
         if live is not None and hasattr(live, "supervisor") and hasattr(live, "auth") and hasattr(live, "paths"):
+            self._bind_supervisor(live.supervisor)
             return live
         with self._lock:
             if self._fallback_manager is not None:
+                self._bind_supervisor(self._fallback_manager.supervisor)
                 return self._fallback_manager
             if live is not None and hasattr(live, "paths"):
                 paths = live.paths
@@ -954,7 +1294,80 @@ class WebPlugins:
                 state_dir = Path(self.env.state_dir) if self.env.state_dir else None
                 paths = plugin_store.resolve_paths(state_dir=state_dir)
             self._fallback_manager = PluginManager(paths)
+            self._bind_supervisor(self._fallback_manager.supervisor)
             return self._fallback_manager
+
+    def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
+        if method == "workbench.dirty":
+            self.handle_workbench_dirty(plugin_id, params)
+
+    def handle_workbench_dirty(self, plugin_id: str, params: dict[str, Any]) -> bool:
+        """Accept a plugin's one-way ``workbench.dirty`` hint in memory (<= 1 KiB, zero disk/message-body storage)."""
+        if not web_sync.PLUGIN_ID_RE.fullmatch(str(plugin_id or "").strip()):
+            return False
+        if not isinstance(params, dict) or _json_bytes(params) > WORKBENCH_DIRTY_MAX_BYTES:
+            self.runtime.log(f"ignored oversized or invalid workbench.dirty from {plugin_id}")
+            return False
+        scope = str(params.get("scope") or "").strip()
+        if scope not in ("chats", "chat"):
+            return False
+        raw_entry = str(params.get("entry_id") or "").strip()
+        if raw_entry and not _ENTRY_ID_RE.fullmatch(raw_entry):
+            return False
+        entry_id = raw_entry or "default"
+
+        badge_set = "badge" in params
+        clean_badge: dict[str, str] | None = None
+        if badge_set and isinstance(params.get("badge"), dict):
+            raw_badge = params["badge"]
+            b_text = _clip_chars(raw_badge.get("text") or "", 8)
+            b_tone = str(raw_badge.get("tone") or "").strip()
+            if b_tone not in _VALID_BADGE_TONES:
+                b_tone = ""
+            if b_text or b_tone:
+                clean_badge = {}
+                if b_text:
+                    clean_badge["text"] = b_text
+                if b_tone:
+                    clean_badge["tone"] = b_tone
+
+        with self._lock:
+            self._dirty_seq += 1
+            rev = self._dirty_seq
+            key = (plugin_id, entry_id)
+            cur = dict(self._workbench_state.get(key) or {})
+            cur["dirty_rev"] = rev
+            if badge_set:
+                if clean_badge:
+                    cur["badge"] = clean_badge
+                else:
+                    cur.pop("badge", None)
+            self._workbench_state[key] = cur
+            self._bump += 1
+            now_mono = time.monotonic()
+            elapsed = now_mono - self._dirty_last_push
+            wait = max(0.0, WORKBENCH_DIRTY_THROTTLE_SECONDS - elapsed)
+            if self._dirty_timer is None:
+                if wait <= 0.0:
+                    self._dirty_last_push = now_mono
+                    should_flush_now = True
+                else:
+                    should_flush_now = False
+                    timer = threading.Timer(wait, self._flush_dirty_push)
+                    timer.daemon = True
+                    self._dirty_timer = timer
+                    timer.start()
+            else:
+                should_flush_now = False
+        if should_flush_now:
+            self._spawn_worker(f"wb-dirty-{plugin_id[:16]}", self._notify_changed)
+        return True
+
+    def _flush_dirty_push(self) -> None:
+        with self._lock:
+            self._dirty_timer = None
+            self._dirty_last_push = time.monotonic()
+        self._notify_changed()
 
     def _bump_change(self) -> None:
         with self._lock:
@@ -1308,6 +1721,44 @@ class WebPlugins:
                 idx_row["unofficial"] = True
             if has_inbox:
                 idx_row["has_inbox"] = True
+            raw_wb = entry.get("workbench")
+            if isinstance(raw_wb, list) and raw_wb:
+                wb_projected: list[dict[str, Any]] = []
+                with self._lock:
+                    wb_mem = {k: dict(v) for k, v in self._workbench_state.items() if k[0] == pid}
+                for wb in raw_wb[: plugin_manifest.MAX_WORKBENCH_ENTRIES]:
+                    if not isinstance(wb, dict):
+                        continue
+                    eid = str(wb.get("entry_id") or "")
+                    if not eid:
+                        continue
+                    title = _clip_chars(wb.get("title") or eid, 24)
+                    short_raw = wb.get("short_title")
+                    wb_row: dict[str, Any] = {
+                        "entry_id": eid,
+                        "title": title,
+                        "short_title": _clip_chars(short_raw if short_raw else title, 10),
+                        "icon": str(wb.get("icon") or "layout-grid"),
+                        "template": str(wb.get("template") or "dashboard"),
+                        "badge_mode": str(wb.get("badge_mode") or "dot_or_count"),
+                        "capabilities": dict(wb.get("capabilities") or {}),
+                    }
+                    if wb.get("open_external_label"):
+                        wb_row["open_external_label"] = _clip_chars(wb["open_external_label"], 24)
+                    if wb.get("external_url"):
+                        wb_row["external_url"] = str(wb["external_url"])
+                    if wb.get("description"):
+                        wb_row["description"] = _clip_chars(wb["description"], 120)
+                    if idx_row["enabled"]:
+                        mem = wb_mem.get((pid, eid)) or (wb_mem.get((pid, "default")) if len(raw_wb) == 1 else None)
+                        if mem:
+                            if mem.get("badge"):
+                                wb_row["badge"] = dict(mem["badge"])
+                            if mem.get("dirty_rev"):
+                                wb_row["dirty_rev"] = int(mem["dirty_rev"])
+                    wb_projected.append(wb_row)
+                if wb_projected:
+                    idx_row["workbench"] = wb_projected
             index_items.append(idx_row)
 
             # Build plugin:item:<id> detail payload (5 sections, zero plaintext secrets, zero local absolute paths).
@@ -1451,6 +1902,8 @@ class WebPlugins:
                 detail["uptime_sec"] = int(entry.get("uptime_sec") or 0)
             if has_inbox:
                 detail["has_inbox"] = True
+            if "workbench" in idx_row:
+                detail["workbench"] = idx_row["workbench"]
             auth_tracks = self._build_auth_tracks(mgr, pid, manifest, entry, extra)
             if auth_tracks:
                 detail["auth_tracks"] = auth_tracks
@@ -1484,6 +1937,16 @@ class WebPlugins:
             "catalog_fetch": self._act_catalog_fetch,
             "logs_fetch": self._act_logs_fetch,
             "inbox_fetch": self._act_inbox_fetch,
+            "im_chats": self._act_im_read,
+            "im_contacts_search": self._act_im_read,
+            "im_chats_search": self._act_im_read,
+            "im_open_dm": self._act_im_read,
+            "im_messages": self._act_im_read,
+            "im_members": self._act_im_read,
+            "im_send": self._act_im_write,
+            "im_reply": self._act_im_write,
+            "workbench_view": self._act_workbench_rpc,
+            "workbench_action": self._act_workbench_rpc,
             "preview": self._act_preview,
             "preview_status": self._act_preview_status,
             "preview_cancel": self._act_preview_cancel,
@@ -1538,7 +2001,10 @@ class WebPlugins:
                 seen_pairs.add((mid, pid))
                 raw_mf = entry.get("manifest") if isinstance(entry.get("manifest"), dict) else {}
                 contributes = raw_mf.get("contributes") if isinstance(raw_mf.get("contributes"), dict) else {}
-                caps = [k for k in ("channel", "connector", "declarative", "acp_agent", "quota_source") if k in contributes]
+                caps = [
+                    k for k in ("channel", "connector", "declarative", "acp_agent", "quota_source", "workbench")
+                    if k in contributes
+                ]
                 raw_cat = str(entry.get("category") or "").strip().lower()
                 if raw_cat in _VALID_CATEGORIES:
                     category = raw_cat
@@ -1716,6 +2182,242 @@ class WebPlugins:
         while len(result["items"]) > 1 and _json_bytes(result) > INBOX_MAX_BYTES:
             result["items"].pop()
         return f"已拉取 {len(result['items'])} 条只读消息", result, False
+
+    # -- workbench & IM pass-through RPC actions ---------------------------------------------------------------------------
+
+    def _resolve_workbench_entry(
+        self,
+        mgr: PluginManager,
+        plugin_id: str,
+        *,
+        entry_id: str = "",
+        template: str = "",
+    ) -> tuple[plugin_manifest.Manifest, plugin_manifest.WorkbenchEntrySpec]:
+        record = plugin_store.get_installed(mgr.paths, plugin_id)
+        if record is None or not record.get("enabled"):
+            raise ValueError(f"插件 {plugin_id} 未安装或未启用")
+        version = str(record.get("current_version") or "").strip()
+        manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(plugin_id, version))
+        if not manifest.workbench:
+            raise ValueError(f"插件 {plugin_id} 未声明工作台入口")
+        candidates = [w for w in manifest.workbench if not template or w.template == template]
+        if entry_id:
+            candidates = [w for w in candidates if w.id == entry_id]
+        if not candidates:
+            detail = f"（entry_id={entry_id}）" if entry_id else (f"（template={template}）" if template else "")
+            raise ValueError(f"插件 {plugin_id} 未找到匹配的工作台入口{detail}")
+        entry = candidates[0]
+        if entry.template == "external_link":
+            raise ValueError(f"外链入口 {entry.id} 不支持 RPC 调用")
+        return manifest, entry
+
+    @staticmethod
+    def _clip_scopes(raw: Any, limit: int = 20) -> list[str]:
+        if not isinstance(raw, list):
+            return []
+        cleaned = [_clip_chars(s, 80) for s in raw if isinstance(s, str) and s.strip()]
+        if len(cleaned) <= limit:
+            return cleaned
+        return [*cleaned[:limit], f"…（另有 {len(cleaned) - limit} 项）"]
+
+    @staticmethod
+    def _extract_error_fields(exc: plugin_rpc.PluginRpcError, redactor: plugin_logs.PluginLogRing) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "error_code": str(exc.kind or "rpc_error"),
+            "error_text": _clip_chars(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***"), 240),
+        }
+        clean_scopes = WebPlugins._clip_scopes(exc.data.get("missing_scopes"))
+        if clean_scopes:
+            out["missing_scopes"] = clean_scopes
+        hint = exc.data.get("reauth_hint")
+        if isinstance(hint, str) and hint.strip():
+            out["reauth_hint"] = _clip_chars(redactor.sanitize(hint).replace(plugin_logs.REDACTED, "***"), 240)
+        if exc.retry_after_seconds > 0:
+            out["retry_after_seconds"] = exc.retry_after_seconds
+        return out
+
+    @staticmethod
+    def _sanitize_workbench_tree(value: Any, redactor: plugin_logs.PluginLogRing, depth: int = 0) -> Any:
+        if depth > 12:
+            return None
+        if isinstance(value, str):
+            return redactor.sanitize(value).replace(plugin_logs.REDACTED, "***")
+        if isinstance(value, list):
+            return [WebPlugins._sanitize_workbench_tree(item, redactor, depth + 1) for item in value]
+        if isinstance(value, dict):
+            out: dict[str, Any] = {}
+            for k, v in value.items():
+                key = str(k)
+                if key == "open_url":
+                    safe_url = _safe_https_url(v)
+                    if safe_url:
+                        out[key] = safe_url
+                else:
+                    out[key] = WebPlugins._sanitize_workbench_tree(v, redactor, depth + 1)
+            return out
+        return value
+
+    def _enforce_workbench_result_budget(self, action: str, result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
+        if _json_bytes(result) <= max_bytes:
+            return result
+        list_key = {
+            "im_chats": "chats",
+            "im_contacts_search": "contacts",
+            "im_chats_search": "chats",
+            "im_messages": "messages",
+            "im_members": "members",
+        }.get(action)
+        if list_key and isinstance(result.get(list_key), list):
+            rows = list(result[list_key])
+            while rows and _json_bytes({**result, list_key: rows, "truncated": True, "has_more": True}) > max_bytes:
+                rows.pop()
+            trimmed = {**result, list_key: rows, "truncated": True, "has_more": True}
+            if _json_bytes(trimmed) <= max_bytes:
+                return trimmed
+        raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
+
+    def _act_im_read(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        mgr = self.manager()
+        action = clean["action"]
+        pid = clean["plugin_id"]
+        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC[action]
+        _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
+        rpc_params = {
+            k: v
+            for k, v in clean.items()
+            if k not in ("action", "plugin_id", "entry_id") and v not in ("", None)
+        }
+        if clean.get("entry_id"):
+            rpc_params["entry_id"] = entry.id
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, rpc_params, timeout=timeout, is_write=False)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+        if not isinstance(resp, dict):
+            raise ValueError(f"{rpc_method} 返回格式异常")
+        sanitized = self._sanitize_workbench_tree(resp, redactor)
+        assert isinstance(sanitized, dict)
+        if action == "im_messages":
+            sanitized["readonly_preserved"] = True
+        bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
+        return f"已拉取 {action}", bounded, False
+
+    def _act_im_write(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        mgr = self.manager()
+        action = clean["action"]
+        pid = clean["plugin_id"]
+        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC[action]
+        _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
+        if not entry.send_text:
+            return (
+                "该工作台入口未声明发消息能力（send_text）",
+                {
+                    "outcome": "NOT_SENT",
+                    "retryable": False,
+                    "error_code": "permission_denied",
+                    "error_text": "插件清单未声明 send_text 发消息权限",
+                },
+                False,
+            )
+        rpc_params = {
+            k: v
+            for k, v in clean.items()
+            if k not in ("action", "plugin_id", "entry_id") and v not in ("", None)
+        }
+        if clean.get("entry_id"):
+            rpc_params["entry_id"] = entry.id
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, rpc_params, timeout=timeout, is_write=True)
+        except plugin_rpc.PluginRpcError as exc:
+            err_fields = self._extract_error_fields(exc, redactor)
+            if exc.code == plugin_rpc.ERR_PERMISSION_DENIED:
+                data = {"outcome": "NOT_SENT", "retryable": False, **err_fields, "error_code": "permission_denied"}
+                return data["error_text"], data, False
+            if exc.code == plugin_rpc.ERR_AUTH_EXPIRED:
+                data = {"outcome": "NOT_SENT", "retryable": False, **err_fields, "error_code": "auth_expired"}
+                return data["error_text"], data, False
+            if exc.code == plugin_rpc.ERR_RATE_LIMITED:
+                data = {"outcome": "NOT_SENT", "retryable": True, **err_fields, "error_code": "rate_limited"}
+                return data["error_text"], data, False
+            if exc.code == plugin_rpc.ERR_SEND_NOT_SENT or exc.sent == "no":
+                retryable = bool(exc.data.get("retryable", False))
+                data = {"outcome": "NOT_SENT", "retryable": retryable, **err_fields}
+                return data["error_text"], data, False
+            data = {"outcome": "UNCERTAIN", "retryable": False, **err_fields}
+            return "发送状态不确定，请先核对原会话后再决定是否重发", data, False
+        except Exception as exc:  # noqa: BLE001 - outbound write uncertainty must never claim NOT_SENT
+            text = _clip_chars(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***"), 240)
+            data = {"outcome": "UNCERTAIN", "retryable": False, "error_code": "send_uncertain", "error_text": text}
+            return "发送状态不确定，请先核对原会话后再决定是否重发", data, False
+
+        if not isinstance(resp, dict):
+            data = {
+                "outcome": "UNCERTAIN",
+                "retryable": False,
+                "error_code": "invalid_response",
+                "error_text": f"{rpc_method} 返回格式异常，无法确认是否发出",
+            }
+            return "发送状态不确定，请先核对原会话后再决定是否重发", data, False
+
+        raw_outcome = str(resp.get("outcome") or "").strip().upper()
+        outcome = raw_outcome if raw_outcome in _VALID_SEND_OUTCOMES else "UNCERTAIN"
+        out: dict[str, Any] = {"outcome": outcome}
+        for key in ("msg_id", "chat_id", "error_code"):
+            if isinstance(resp.get(key), str) and resp[key].strip():
+                out[key] = _clip_chars(resp[key], 128)
+        if isinstance(resp.get("created_at"), (int, float)) and not isinstance(resp.get("created_at"), bool):
+            out["created_at"] = resp["created_at"]
+        elif isinstance(resp.get("created_at"), str) and resp["created_at"].strip():
+            out["created_at"] = _clip_chars(resp["created_at"], 64)
+        if isinstance(resp.get("replayed"), bool):
+            out["replayed"] = resp["replayed"]
+        if outcome == "UNCERTAIN":
+            out["retryable"] = False
+        elif isinstance(resp.get("retryable"), bool):
+            out["retryable"] = resp["retryable"]
+        if isinstance(resp.get("error_text"), str) and resp["error_text"].strip():
+            out["error_text"] = _clip_chars(redactor.sanitize(resp["error_text"]).replace(plugin_logs.REDACTED, "***"), 240)
+        scopes = self._clip_scopes(resp.get("missing_scopes"))
+        if scopes:
+            out["missing_scopes"] = scopes
+        if isinstance(resp.get("reauth_hint"), str) and resp["reauth_hint"].strip():
+            out["reauth_hint"] = _clip_chars(redactor.sanitize(resp["reauth_hint"]).replace(plugin_logs.REDACTED, "***"), 240)
+        if _json_bytes(out) > max_bytes:
+            raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
+        msg = "消息已发送" if outcome == "SENT" else ("消息未发出" if outcome == "NOT_SENT" else "发送状态不确定，请先核对原会话")
+        return msg, out, False
+
+    def _act_workbench_rpc(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        mgr = self.manager()
+        action = clean["action"]
+        pid = clean["plugin_id"]
+        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC[action]
+        self._resolve_workbench_entry(mgr, pid, entry_id=clean["entry_id"])
+        is_write = action == "workbench_action"
+        rpc_params = {
+            k: v
+            for k, v in clean.items()
+            if k not in ("action", "plugin_id") and v not in ("", None)
+        }
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, rpc_params, timeout=timeout, is_write=is_write)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+        if not isinstance(resp, dict):
+            raise ValueError(f"{rpc_method} 返回格式异常")
+        sanitized = self._sanitize_workbench_tree(resp, redactor)
+        assert isinstance(sanitized, dict)
+        bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
+        return f"已执行 {action}", bounded, False
 
     # -- preview / install / upgrade / rollback / uninstall ----------------------------------------------------------------
 

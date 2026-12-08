@@ -79,6 +79,16 @@ const PLUGIN_NO_PULL_ACTIONS: ReadonlySet<string> = new Set([
   'preview',
   'preview_status',
   'preview_cancel',
+  'im_chats',
+  'im_contacts_search',
+  'im_chats_search',
+  'im_open_dm',
+  'im_messages',
+  'im_members',
+  'workbench_view',
+  'im_send',
+  'im_reply',
+  'workbench_action',
 ]);
 
 /**

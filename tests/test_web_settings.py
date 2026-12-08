@@ -100,7 +100,7 @@ class WebSettingsTest(SettingsCase):
         self.assertTrue({"project_finish", "project_stop", "memory_undo", "recover", "steps_fetch", "share_doc", "queue_edit", "bg_stop"} <= set(data["ops"]))
         self.assertEqual("owner_send_act" in data["ops"], available())
         # The handshake: the data contract version this Covey speaks (docs/compat.md 弃用预告).
-        self.assertEqual(data["contract"], 80)
+        self.assertEqual(data["contract"], 81)
         self.assertNotIn("nodes", data)
         config = data["config"]
         self.assertEqual([config[part]["title"] for part in ("topic", "main")], ["新话题", "管家"])

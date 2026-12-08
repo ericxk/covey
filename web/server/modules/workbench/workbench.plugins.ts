@@ -1,5 +1,5 @@
 /**
- * 插件中心发件形状校验、敏感载荷擦除与回执整形（数据约定 v80）。
+ * 插件中心与工作台通用 App/聊天插件发件形状校验、敏感载荷擦除与回执整形（数据约定 v80/v81）。
  * 纯函数不碰库、不带 Nest 装饰器，供服务端与 node:test 单测共用。
  */
 import {
@@ -7,7 +7,10 @@ import {
   PLUGIN_ID_RE,
   PLUGIN_OP_ACTIONS,
   PLUGIN_READ_ACTIONS,
+  PLUGIN_READ_DEDUPE_ACTIONS,
   PLUGIN_SENSITIVE_DATA_ACTIONS,
+  type PluginImMention,
+  type PluginImTarget,
   type PluginOpAction,
   type PluginOpPayload,
   type PluginOpResultData,
@@ -21,12 +24,19 @@ const SESSION_ID_RE = /^[A-Za-z0-9_.:-]{1,96}$/u;
 const DIGEST_RE = /^[A-Za-z0-9_.:-]{8,128}$/u;
 const VERSION_RE = /^[A-Za-z0-9._+-]{1,64}$/u;
 const PIN_RE = /^\d{4,12}$/u;
+const ENTRY_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
+const CLIENT_ID_RE = /^[A-Za-z0-9_.:-]{1,50}$/u;
+const ACTION_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/u;
 
 export const PLUGIN_SECRET_MAX_BYTES = 16 * 1024;
 export const PLUGIN_CONFIG_MAX_BYTES = 64 * 1024;
+export const PLUGIN_IM_SEND_MAX_BYTES = 16 * 1024;
+export const PLUGIN_IM_TEXT_MAX_BYTES = 12 * 1024;
+export const PLUGIN_WORKBENCH_MAX_BYTES = 32 * 1024;
 export const PLUGIN_SENSITIVE_DATA_TTL_MS = 60 * 1000;
 const PLUGIN_FIELDS_MAX = 16;
 const PLUGIN_FIELD_VAL_MAX = 1024;
+const PLUGIN_IM_MENTIONS_MAX = 50;
 
 export const isPluginOpAction = (v: unknown): v is PluginOpAction =>
   typeof v === 'string' && (PLUGIN_OP_ACTIONS as readonly string[]).includes(v);
@@ -36,6 +46,9 @@ export const isPluginReadAction = (v: unknown): boolean =>
 
 export const isPluginHeavyReadAction = (v: unknown): boolean =>
   typeof v === 'string' && (PLUGIN_HEAVY_READ_ACTIONS as readonly string[]).includes(v);
+
+export const isPluginReadDedupeAction = (v: unknown): boolean =>
+  typeof v === 'string' && (PLUGIN_READ_DEDUPE_ACTIONS as readonly string[]).includes(v);
 
 export const isPluginSensitiveDataAction = (v: unknown): boolean =>
   typeof v === 'string' && (PLUGIN_SENSITIVE_DATA_ACTIONS as readonly string[]).includes(v);
@@ -57,6 +70,73 @@ const optId = (v: unknown, re: RegExp, label: string): string | undefined | { er
   if (v === undefined || v === '') return undefined;
   if (typeof v !== 'string' || !re.test(v.trim())) return { error: `${label} 不合法` };
   return v.trim();
+};
+
+const optText = (v: unknown, maxLen: number, label: string, required = false): string | undefined | { error: string } => {
+  if (v === undefined || v === '') return required ? { error: `${label} 不能为空` } : undefined;
+  if (typeof v !== 'string' || v.includes('\0')) return { error: `${label} 不合法` };
+  const clean: string = v.trim();
+  if (required && !clean) return { error: `${label} 不能为空` };
+  if (Array.from(clean).length > maxLen) return { error: `${label} 最多 ${maxLen} 字` };
+  return clean || undefined;
+};
+
+const optInt = (v: unknown, lo: number, hi: number, label: string): number | undefined | { error: string } => {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < lo || v > hi) {
+    return { error: `${label} 要在 ${lo} 到 ${hi} 之间` };
+  }
+  return v;
+};
+
+const optBool = (v: unknown, label: string): boolean | undefined | { error: string } => {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'boolean') return { error: `${label} 要是布尔` };
+  return v;
+};
+
+type ParseRes<T> = { ok: boolean; value?: T; error?: string };
+
+const parseImTarget = (raw: unknown): ParseRes<PluginImTarget> => {
+  if (!isObj(raw)) return { ok: false, error: 'target 要是对象' };
+  const rec = raw as Record<string, unknown>;
+  const extra: string | undefined = Object.keys(rec).find((k: string) => k !== 'kind' && k !== 'contact_id');
+  if (extra) return { ok: false, error: `target 不认识 ${extra}` };
+  if (rec.kind !== 'contact') return { ok: false, error: 'target.kind 只能是 contact' };
+  const cid = optText(rec.contact_id, 128, 'target.contact_id', true);
+  if (isErr(cid)) return { ok: false, error: cid.error };
+  return { ok: true, value: { kind: 'contact', contact_id: cid as string } };
+};
+
+const parseImMentions = (raw: unknown): ParseRes<PluginImMention[] | undefined> => {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!Array.isArray(raw)) return { ok: false, error: 'mentions 要是数组' };
+  if (raw.length > PLUGIN_IM_MENTIONS_MAX) return { ok: false, error: `mentions 最多 ${PLUGIN_IM_MENTIONS_MAX} 项` };
+  const out: PluginImMention[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item: unknown = raw[i];
+    if (!isObj(item)) return { ok: false, error: `mentions[${i}] 要是对象` };
+    const rec = item as Record<string, unknown>;
+    const extra: string | undefined = Object.keys(rec).find((k: string) => k !== 'id' && k !== 'name' && k !== 'is_all');
+    if (extra) return { ok: false, error: `mentions[${i}] 不认识 ${extra}` };
+    const mid = optText(rec.id, 128, `mentions[${i}].id`, true);
+    if (isErr(mid)) return { ok: false, error: mid.error };
+    const mname = optText(rec.name, 80, `mentions[${i}].name`, true);
+    if (isErr(mname)) return { ok: false, error: mname.error };
+    const isAll = optBool(rec.is_all, `mentions[${i}].is_all`);
+    if (isErr(isAll)) return { ok: false, error: isAll.error };
+    out.push({ id: mid as string, name: mname as string, ...(isAll ? { is_all: true } : {}) });
+  }
+  return { ok: true, value: out };
+};
+
+const parseJsonObj = (raw: unknown, label: string, maxBytes: number): ParseRes<Record<string, unknown> | undefined> => {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!isObj(raw)) return { ok: false, error: `${label} 要是对象` };
+  if (Buffer.byteLength(JSON.stringify(raw), 'utf8') > maxBytes) {
+    return { ok: false, error: `${label} 超过 ${Math.floor(maxBytes / 1024)} KB 上限` };
+  }
+  return { ok: true, value: raw as Record<string, unknown> };
 };
 
 /** 校验并规整 plugin_op 发件 payload：禁止绑定话题/专项，严守各动作字段白名单与体量上限 */
@@ -346,6 +426,279 @@ export function pluginOpShape(
         out.fields = clean;
       }
       if (!out.pin && !out.fields) return { error: 'auth_submit 要提供 pin 或 fields' };
+      return out;
+    }
+
+    case 'im_chats': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'cursor', 'limit', 'filter', 'since_rev'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      const limit = optInt(payload.limit, 1, 50, 'limit');
+      if (isErr(limit)) return limit;
+      const sinceRev = optText(payload.since_rev, 128, 'since_rev');
+      if (isErr(sinceRev)) return sinceRev;
+      let flt: 'all' | 'dm' | 'group' | undefined;
+      if (payload.filter !== undefined) {
+        if (payload.filter !== 'all' && payload.filter !== 'dm' && payload.filter !== 'group') {
+          return { error: 'filter 只能是 all、dm 或 group' };
+        }
+        flt = payload.filter;
+      }
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(flt ? { filter: flt } : {}),
+        ...(sinceRev ? { since_rev: sinceRev } : {}),
+      };
+    }
+
+    case 'im_contacts_search': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'query', 'include_bots', 'only_chatted', 'limit'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const query = optText(payload.query, 120, 'query', true);
+      if (isErr(query)) return query;
+      const includeBots = optBool(payload.include_bots, 'include_bots');
+      if (isErr(includeBots)) return includeBots;
+      const onlyChatted = optBool(payload.only_chatted, 'only_chatted');
+      if (isErr(onlyChatted)) return onlyChatted;
+      const limit = optInt(payload.limit, 1, 20, 'limit');
+      if (isErr(limit)) return limit;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        query: query as string,
+        ...(includeBots !== undefined ? { include_bots: includeBots } : {}),
+        ...(onlyChatted !== undefined ? { only_chatted: onlyChatted } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      };
+    }
+
+    case 'im_chats_search': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'query', 'limit', 'cursor'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const query = optText(payload.query, 120, 'query', true);
+      if (isErr(query)) return query;
+      const limit = optInt(payload.limit, 1, 20, 'limit');
+      if (isErr(limit)) return limit;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        query: query as string,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(cursor ? { cursor } : {}),
+      };
+    }
+
+    case 'im_open_dm': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'contact_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const cid = optText(payload.contact_id, 128, 'contact_id', true);
+      if (isErr(cid)) return cid;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        contact_id: cid as string,
+      };
+    }
+
+    case 'im_messages': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'target', 'cursor', 'limit', 'after_msg_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id');
+      if (isErr(chatId)) return chatId;
+      let target: PluginImTarget | undefined;
+      if (payload.target !== undefined) {
+        const parsed = parseImTarget(payload.target);
+        if (!parsed.ok) return { error: parsed.error || 'target 不合法' };
+        target = parsed.value;
+      }
+      if (!chatId && !target) return { error: 'im_messages 需要提供 chat_id 或 target' };
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      const limit = optInt(payload.limit, 1, 40, 'limit');
+      if (isErr(limit)) return limit;
+      const afterMsg = optText(payload.after_msg_id, 128, 'after_msg_id');
+      if (isErr(afterMsg)) return afterMsg;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        ...(chatId ? { chat_id: chatId } : {}),
+        ...(target ? { target } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+        ...(afterMsg ? { after_msg_id: afterMsg } : {}),
+      };
+    }
+
+    case 'im_members': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'query', 'cursor', 'limit'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+      if (isErr(chatId)) return chatId;
+      const query = optText(payload.query, 120, 'query');
+      if (isErr(query)) return query;
+      const cursor = optText(payload.cursor, 256, 'cursor');
+      if (isErr(cursor)) return cursor;
+      const limit = optInt(payload.limit, 1, 100, 'limit');
+      if (isErr(limit)) return limit;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId as string,
+        ...(query ? { query } : {}),
+        ...(cursor ? { cursor } : {}),
+        ...(limit !== undefined ? { limit } : {}),
+      };
+    }
+
+    case 'im_send':
+    case 'im_reply': {
+      const allowed = action === 'im_send'
+        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions']
+        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'text', 'mentions'];
+      const bad = checkAllowedKeys(payload, allowed, action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const clientMsgId: string = str(payload.client_msg_id).trim();
+      if (!CLIENT_ID_RE.test(clientMsgId)) return { error: `${action} 缺少合法的 client_msg_id（1..50 字）` };
+      if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.includes('\0')) {
+        return { error: `${action} 的消息正文不能为空` };
+      }
+      if (Buffer.byteLength(payload.text, 'utf8') > PLUGIN_IM_TEXT_MAX_BYTES) {
+        return { error: '消息正文超过 12 KB 上限' };
+      }
+      const mentionsRes = parseImMentions(payload.mentions);
+      if (!mentionsRes.ok) return { error: mentionsRes.error || 'mentions 不合法' };
+      const mentions: PluginImMention[] | undefined = mentionsRes.value;
+      const out: PluginOpPayload = {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        client_msg_id: clientMsgId,
+        text: payload.text,
+        ...(mentions && mentions.length ? { mentions } : {}),
+      };
+      if (action === 'im_send') {
+        const chatId = optText(payload.chat_id, 128, 'chat_id');
+        if (isErr(chatId)) return chatId;
+        let target: PluginImTarget | undefined;
+        if (payload.target !== undefined) {
+          const parsed = parseImTarget(payload.target);
+          if (!parsed.ok) return { error: parsed.error || 'target 不合法' };
+          target = parsed.value;
+        }
+        if (!chatId && !target) return { error: 'im_send 需要提供 chat_id 或 target' };
+        if (chatId) out.chat_id = chatId;
+        if (target) out.target = target;
+      } else {
+        const chatId = optText(payload.chat_id, 128, 'chat_id', true);
+        if (isErr(chatId)) return chatId;
+        const replyTo = optText(payload.reply_to_msg_id, 128, 'reply_to_msg_id', true);
+        if (isErr(replyTo)) return replyTo;
+        const inThread = optBool(payload.in_thread, 'in_thread');
+        if (isErr(inThread)) return inThread;
+        out.chat_id = chatId as string;
+        out.reply_to_msg_id = replyTo as string;
+        if (inThread !== undefined) out.in_thread = inThread;
+      }
+      if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_IM_SEND_MAX_BYTES) {
+        return { error: `${action} 请求载荷超过 16 KB 上限` };
+      }
+      return out;
+    }
+
+    case 'workbench_view': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'route', 'params', 'state'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid: string = str(payload.entry_id).trim();
+      if (!ENTRY_ID_RE.test(eid)) return { error: 'workbench_view 缺少合法的 entry_id' };
+      const route = optText(payload.route, 128, 'route');
+      if (isErr(route)) return route;
+      const paramsRes = parseJsonObj(payload.params, 'params', 8 * 1024);
+      if (!paramsRes.ok) return { error: paramsRes.error || 'params 不合法' };
+      const stateRes = parseJsonObj(payload.state, 'state', 8 * 1024);
+      if (!stateRes.ok) return { error: stateRes.error || 'state 不合法' };
+      const out: PluginOpPayload = {
+        action,
+        plugin_id: id,
+        entry_id: eid,
+        ...(route ? { route } : {}),
+        ...(paramsRes.value ? { params: paramsRes.value } : {}),
+        ...(stateRes.value ? { state: stateRes.value } : {}),
+      };
+      if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_WORKBENCH_MAX_BYTES) {
+        return { error: 'workbench_view 请求载荷超过 32 KB 上限' };
+      }
+      return out;
+    }
+
+    case 'workbench_action': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'action_id', 'client_action_id', 'payload', 'state'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid: string = str(payload.entry_id).trim();
+      if (!ENTRY_ID_RE.test(eid)) return { error: 'workbench_action 缺少合法的 entry_id' };
+      const actId: string = str(payload.action_id).trim();
+      if (!ACTION_ID_RE.test(actId)) return { error: 'workbench_action 缺少合法的 action_id' };
+      const clientActId: string = str(payload.client_action_id).trim();
+      if (!CLIENT_ID_RE.test(clientActId)) return { error: 'workbench_action 缺少合法的 client_action_id（1..50 字）' };
+      const actPayloadRes = parseJsonObj(payload.payload, 'payload', 16 * 1024);
+      if (!actPayloadRes.ok) return { error: actPayloadRes.error || 'payload 不合法' };
+      const stateRes = parseJsonObj(payload.state, 'state', 8 * 1024);
+      if (!stateRes.ok) return { error: stateRes.error || 'state 不合法' };
+      const out: PluginOpPayload = {
+        action,
+        plugin_id: id,
+        entry_id: eid,
+        action_id: actId,
+        client_action_id: clientActId,
+        ...(actPayloadRes.value ? { payload: actPayloadRes.value } : {}),
+        ...(stateRes.value ? { state: stateRes.value } : {}),
+      };
+      if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_WORKBENCH_MAX_BYTES) {
+        return { error: 'workbench_action 请求载荷超过 32 KB 上限' };
+      }
       return out;
     }
   }
