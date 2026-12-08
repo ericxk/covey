@@ -1059,3 +1059,127 @@ test('保活隐藏页与 inert/aria-hidden 内的确认框或抽屉不锁死当�
   assert.equal(isInModalOverlay(confirmBtn, docSplit), true, '焦点在内联确认框内时仍应拦截 Option+W');
   assert.equal(isInModalOverlay(rightInput, docSplit), false, '另一分屏窗格有内联确认框时不得锁死当前窗格快捷键');
 });
+
+test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理快捷键与 CSS/零尺寸隐藏模态框防死锁', async () => {
+  const wt = await import('../client/src/cv/workTabs.ts');
+  const tabs = [
+    { type: 'topic', key: 't1' },
+    { type: 'topic', key: 't2' },
+    { type: 'butler', key: 'butler' },
+  ];
+
+  // 1. macOS Control+W：普通浏览态与输入框聚焦态均关闭当前工作签；非 macOS 放行给浏览器原生 Ctrl+W
+  const ctrlW = { key: 'w', code: 'KeyW', altKey: false, ctrlKey: true, metaKey: false, shiftKey: false };
+  const ctrlWCodeMissing = { key: '\u0017', code: '', altKey: false, ctrlKey: true, metaKey: false, shiftKey: false };
+  assert.deepEqual(wt.matchTabShortcut(ctrlW, tabs, 'topic:t2', true, false, false), { type: 'close', tab: tabs[1] }, 'macOS 浏览态 Control+W 应关闭当前工作签');
+  assert.deepEqual(wt.matchTabShortcut(ctrlW, tabs, 'topic:t2', true, true, false), { type: 'close', tab: tabs[1] }, 'macOS 输入框聚焦态 Control+W 应关闭当前工作签');
+  assert.deepEqual(wt.matchTabShortcut(ctrlWCodeMissing, tabs, 'butler:butler', true, false, false), { type: 'close', tab: tabs[2] }, '缺少 code 但收到 Ctrl+W 控制字符时仍应关闭');
+  assert.equal(wt.matchTabShortcut(ctrlW, tabs, '', true, false, false), null, '停在看板页时 Control+W 不关闭工作签');
+  assert.equal(wt.matchTabShortcut(ctrlW, tabs, 'topic:t2', true, true, true), null, '可见弹层内 Control+W 不误关底层签');
+  assert.equal(wt.matchTabShortcut({ ...ctrlW, shiftKey: true }, tabs, 'topic:t2', true, false, false), null, 'Ctrl+Shift+W 不误触发关签');
+  assert.equal(wt.matchTabShortcut({ ...ctrlW, altKey: true }, tabs, 'topic:t2', true, false, false), null, 'Ctrl+Option+W 不误触发关签');
+  assert.equal(wt.matchTabShortcut(ctrlW, tabs, 'topic:t2', false, false, false), null, '非 macOS（Win/Linux）Ctrl+W 必须放行给浏览器');
+  assert.equal(wt.matchTabShortcut(ctrlW, tabs, 'topic:t2', false, true, false), null, '非 macOS 输入框 Ctrl+W 必须放行给浏览器');
+
+  // 2. 中文输入法空闲态（搜狗/苹果拼音未组字：isComposing=false, key='Process', keyCode=229, code='KeyW'）
+  const imeIdleOptW = { key: 'Process', code: 'KeyW', keyCode: 229, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false };
+  const imeIdleCtrlW = { key: 'Process', code: 'KeyW', keyCode: 229, altKey: false, ctrlKey: true, metaKey: false, shiftKey: false, isComposing: false };
+  const imeIdleOpt2 = { key: 'Process', code: 'Digit2', keyCode: 229, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false };
+  const imeIdleSplit = { key: 'Process', code: 'Backslash', keyCode: 229, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false };
+  const imeIdleAltHint = { key: 'Process', code: 'AltLeft', keyCode: 229, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false };
+  assert.deepEqual(wt.matchTabShortcut(imeIdleOptW, tabs, 'topic:t1', true, false, false), { type: 'close', tab: tabs[0] }, '中文输入法空闲态 Option+W 必须关闭当前工作签');
+  assert.deepEqual(wt.matchTabShortcut(imeIdleOptW, tabs, 'topic:t1', true, true, false), { type: 'close', tab: tabs[0] }, '中文输入法空闲态输入框内 Option+W 必须关闭当前工作签');
+  assert.deepEqual(wt.matchTabShortcut(imeIdleCtrlW, tabs, 'topic:t1', true, true, false), { type: 'close', tab: tabs[0] }, '中文输入法空闲态输入框内 Control+W 必须关闭当前工作签');
+  assert.deepEqual(wt.matchTabShortcut(imeIdleOpt2, tabs, 'topic:t1', true, false, false), { type: 'switch', tab: tabs[1] }, '中文输入法空闲态 Option+2 必须切签');
+  assert.deepEqual(matchSplitShortcut(imeIdleSplit, false, true), { type: 'toggle-split-2' }, '中文输入法空闲态 Option+\\ 必须切换分屏');
+  assert.equal(wt.isTabHintTrigger(imeIdleAltHint, false), true, '中文输入法空闲态按住 Option 应正常显示编号角标');
+
+  // 真正正在组字中（isComposing=true 或无物理键码）一律放行，不打断输入法候选
+  assert.equal(wt.matchTabShortcut({ ...imeIdleOptW, isComposing: true }, tabs, 'topic:t1', true, true, false), null, '真正组字期 Option+W 必须放行');
+  assert.equal(wt.matchTabShortcut({ ...imeIdleCtrlW, isComposing: true }, tabs, 'topic:t1', true, true, false), null, '真正组字期 Control+W 必须放行');
+  assert.equal(wt.matchTabShortcut({ ...imeIdleOptW, code: '' }, tabs, 'topic:t1', true, true, false), null, '缺少物理键码的 Process/229 事件必须放行');
+  assert.equal(matchSplitShortcut({ ...imeIdleSplit, isComposing: true }, false, true), null, '真正组字期分屏快捷键必须放行');
+  assert.equal(wt.isTabHintTrigger({ ...imeIdleAltHint, isComposing: true }, false), false, '真正组字期不显示编号角标');
+
+  // 3. CSS 类隐藏、Radix data-state="closed"、透明禁点与零尺寸/祖先隐藏的 aria-modal 不得锁死快捷键
+  const mkDomEl = ({
+    attrs = {},
+    computed = {},
+    rects = [{ width: 400, height: 300 }],
+    bbox = { width: 400, height: 300 },
+    checkVis,
+    children = [],
+  } = {}) => {
+    const cs = { display: 'block', visibility: 'visible', opacity: '1', pointerEvents: 'auto', overflow: 'visible', ...computed };
+    const view = { getComputedStyle: (target) => target.__cs ?? cs };
+    const el = {
+      nodeType: 1,
+      attrs,
+      __cs: cs,
+      children,
+      childElementCount: children.length,
+      ownerDocument: { defaultView: view },
+      getAttribute(name) {
+        return Object.prototype.hasOwnProperty.call(this.attrs, name) ? this.attrs[name] : null;
+      },
+      closest(sel) {
+        if (sel.includes('[data-state="closed"]') && this.attrs['data-state'] === 'closed') return this;
+        if (sel.includes('[aria-modal="true"]') && this.attrs['aria-modal'] === 'true') return this;
+        return null;
+      },
+      getClientRects: () => rects,
+      getBoundingClientRect: () => bbox,
+      ...(typeof checkVis === 'boolean' ? { checkVisibility: () => checkVis } : {}),
+    };
+    return el;
+  };
+  const activeTarget = { closest: () => null };
+  const docWith = (...modals) => ({
+    querySelector: () => modals[0] ?? null,
+    querySelectorAll: () => modals,
+  });
+
+  // CSS class 设 display:none（无内联 style）
+  const cssDisplayNone = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { display: 'none' }, rects: [], bbox: { width: 0, height: 0 }, checkVis: false });
+  assert.equal(isInModalOverlay(activeTarget, docWith(cssDisplayNone)), false, 'CSS display:none 隐藏的 aria-modal 不得锁死快捷键');
+
+  // CSS class 设 visibility:hidden
+  const cssVisHidden = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { visibility: 'hidden' }, checkVis: false });
+  assert.equal(isInModalOverlay(activeTarget, docWith(cssVisHidden)), false, 'CSS visibility:hidden 的 aria-modal 不得锁死快捷键');
+
+  // 透明且不可交互（opacity:0 + pointer-events:none）
+  const cssFadeOut = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { opacity: '0', pointerEvents: 'none' } });
+  assert.equal(isInModalOverlay(activeTarget, docWith(cssFadeOut)), false, 'opacity:0 且 pointer-events:none 的残留模态框不得锁死快捷键');
+
+  // Radix 闭合态 data-state="closed"
+  const radixClosed = mkDomEl({ attrs: { 'aria-modal': 'true', 'data-state': 'closed' } });
+  assert.equal(isInModalOverlay(activeTarget, docWith(radixClosed)), false, 'data-state="closed" 的残留模态框不得锁死快捷键');
+
+  // 祖先 CSS display:none 导致自身 getClientRects() 为空
+  const ancestorHidden = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { display: 'block' }, rects: [], bbox: { width: 0, height: 0 } });
+  assert.equal(isInModalOverlay(activeTarget, docWith(ancestorHidden)), false, '祖先 CSS display:none 导致的零渲染盒模态框不得锁死快捷键');
+
+  // 零尺寸与零高度空模态壳（0×0 / 1440×0）
+  const zeroBox = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { display: 'block' }, rects: [{ width: 0, height: 0 }], bbox: { width: 0, height: 0 } });
+  assert.equal(isInModalOverlay(activeTarget, docWith(zeroBox)), false, '0×0 无可见内容的空模态壳不得锁死快捷键');
+  const zeroHeightBox = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { display: 'block' }, rects: [{ width: 1440, height: 0 }], bbox: { width: 1440, height: 0 } });
+  assert.equal(isInModalOverlay(activeTarget, docWith(zeroHeightBox)), false, '1440×0 零高度空模态壳不得锁死快捷键');
+
+  // 正例：真实可见模态框（含 0×0 overflow:visible 包装器内带可见子弹窗）仍必须拦截
+  const realVisible = mkDomEl({ attrs: { 'aria-modal': 'true' }, computed: { display: 'flex' }, rects: [{ width: 480, height: 320 }], bbox: { width: 480, height: 320 }, checkVis: true });
+  assert.equal(isInModalOverlay(activeTarget, docWith(realVisible)), true, '真实可见 aria-modal 仍必须拦截快捷键');
+  const zeroWrapperWithChild = mkDomEl({
+    attrs: { 'aria-modal': 'true' },
+    computed: { display: 'block', overflow: 'visible' },
+    rects: [{ width: 0, height: 0 }],
+    bbox: { width: 0, height: 0 },
+    children: [mkDomEl({ computed: { display: 'block' }, rects: [{ width: 320, height: 240 }], bbox: { width: 320, height: 240 } })],
+  });
+  assert.equal(isInModalOverlay(activeTarget, docWith(zeroWrapperWithChild)), true, '0×0 外壳内包含可见子弹窗时仍必须拦截快捷键');
+
+  // 4. WorkTabBar 源码接线守卫：不再用裸 e.keyCode === 229 一刀切拦截，追踪 compositionstart/compositionend，且保留捕获阶段 preventDefault/stopPropagation
+  const bar = read('cv/WorkTabBar.tsx');
+  assert.doesNotMatch(bar, /e\.keyCode\s*===\s*229/u, 'WorkTabBar 不得用 e.keyCode === 229 一刀切拦截中文输入法空闲态快捷键');
+  assert.match(bar, /compositionstart/u, 'WorkTabBar 应追踪真实 compositionstart/compositionend 组字态');
+  assert.match(bar, /isShortcutBlockedByIme/u, 'WorkTabBar 应统一调用 isShortcutBlockedByIme 区分真实组字与中文输入法空闲态');
+});

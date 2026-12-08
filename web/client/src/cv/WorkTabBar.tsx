@@ -24,6 +24,7 @@ import {
   isInModalOverlay,
   isMacPlatform,
   isSettingsPath,
+  isShortcutBlockedByIme,
   isTabHintTrigger,
   matchTabShortcut,
   parseWorkRoute,
@@ -106,6 +107,30 @@ export const WorkTabBar: React.FC = () => {
 
   // 记录拖拽刚结束的瞬间以拦截尾部 click
   const suppressClickRef = useRef<boolean>(false);
+  // 捕获阶段追踪输入法真实组字期（区分正在拼字候选 vs 中文输入法空闲态触发的 keyCode 229）
+  const composingRef = useRef<boolean>(false);
+  // Option+W 关签后极短窗口内拦截残余 '∑' 的 beforeinput 守护（组件级引用，避免随 tabs 重渲染提前撤销）
+  const sigmaGuardCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    const onStart = (): void => { composingRef.current = true; };
+    const onEnd = (): void => { composingRef.current = false; };
+    const onVis = (): void => {
+      if (document.visibilityState !== 'visible') composingRef.current = false;
+    };
+    window.addEventListener('compositionstart', onStart, true);
+    window.addEventListener('compositionend', onEnd, true);
+    window.addEventListener('blur', onEnd);
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      composingRef.current = false;
+      sigmaGuardCleanupRef.current?.();
+      window.removeEventListener('compositionstart', onStart, true);
+      window.removeEventListener('compositionend', onEnd, true);
+      window.removeEventListener('blur', onEnd);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+  }, []);
 
   // 每次路由变化时自动记录非设置工作区地址，并将访问的话题/专项挂进标签栏
   useEffect(() => {
@@ -204,7 +229,7 @@ export const WorkTabBar: React.FC = () => {
     }
     const clear = (): void => setAltHeld(false);
     const onDown = (e: KeyboardEvent): void => {
-      if (e.isComposing || e.keyCode === 229) {
+      if (isShortcutBlockedByIme(e, composingRef.current)) {
         setAltHeld(false);
         return;
       }
@@ -242,10 +267,30 @@ export const WorkTabBar: React.FC = () => {
     setAltHeld(false);
   }, [loc.pathname]);
 
-  // 类浏览器快捷键与分屏快捷键（全部基于物理键码；Option+W 在普通输入框聚焦时关闭当前工作签，但弹层/模态框内一律豁免防误关底层签）
+  // 类浏览器快捷键与分屏快捷键（全部基于物理键码；Option+W 与 macOS Control+W 在普通输入框聚焦时关闭当前工作签，弹层/模态框与真实组字期豁免）
   useEffect(() => {
+    const guardOptionSigma = (target: EventTarget | null): void => {
+      sigmaGuardCleanupRef.current?.();
+      const onBeforeInput = (ev: InputEvent): void => {
+        const hitTarget: boolean = !target
+          || ev.target === target
+          || (target instanceof Node && ev.target instanceof Node && target.contains(ev.target));
+        if (ev.data === '∑' && hitTarget) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          sigmaGuardCleanupRef.current?.();
+        }
+      };
+      const timer: number = window.setTimeout(() => { sigmaGuardCleanupRef.current?.(); }, 80);
+      sigmaGuardCleanupRef.current = () => {
+        window.clearTimeout(timer);
+        window.removeEventListener('beforeinput', onBeforeInput, true);
+        sigmaGuardCleanupRef.current = null;
+      };
+      window.addEventListener('beforeinput', onBeforeInput, true);
+    };
     const onKey = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
+      if (e.defaultPrevented || isShortcutBlockedByIme(e, composingRef.current) || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
       const inOverlay: boolean = isInModalOverlay(e.target, document) || isInModalOverlay(document.activeElement);
       if (inOverlay) return;
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
@@ -305,6 +350,8 @@ export const WorkTabBar: React.FC = () => {
       if (!act) return;
       e.preventDefault();
       if (act.type === 'close' && editing) e.stopPropagation();
+      cancelPendingGo();
+      clearIntent();
       if (act.type === 'switch') {
         const inPane = paneBadgeMap.get(tabId(act.tab));
         if (inPane) {
@@ -313,11 +360,19 @@ export const WorkTabBar: React.FC = () => {
           void nav(tabPath(act.tab));
         }
       } else {
+        if (editing) {
+          if (e.altKey) guardOptionSigma(e.target ?? document.activeElement);
+          if (document.activeElement instanceof HTMLElement && isEditableElement(document.activeElement)) {
+            document.activeElement.blur();
+          }
+        }
         closeTabSynced(act.tab);
       }
     };
     window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('keydown', onKey, true);
+    };
   }, [tabs, loc.pathname, nav, mac, snap, live, split, viewportWidth, inSplitView, visiblePanes, closeTabSynced, paneBadgeMap, focusInScreenPane, syncSplitUrl]);
 
   // 左右溢出微渐隐状态同步

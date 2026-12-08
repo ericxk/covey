@@ -484,7 +484,22 @@ export type TabShortcutAction =
 
 export function isMacPlatform(): boolean {
   if (typeof navigator === 'undefined') return false;
-  return /mac|iphone|ipad|ipod/iu.test(`${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`);
+  const uaDataPlatform: string = (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData?.platform ?? '';
+  return /mac|iphone|ipad|ipod/iu.test(`${uaDataPlatform} ${navigator.platform ?? ''} ${navigator.userAgent ?? ''}`);
+}
+
+/**
+ * 判定键盘事件是否处于中文输入法真实组字期而须避让快捷键：
+ * - 正在组字（e.isComposing 或外层 compositionstart/end 跟踪的 composing）一律放行给输入法；
+ * - 中文输入法开启但处于空闲态时，macOS/Chromium 常将带 Alt/Ctrl/Meta 的快捷键报成 key='Process' + keyCode=229 + 物理 code，
+ *   只要带有明确快捷键修饰键与物理键码 e.code 且未在组字，不得按 keyCode===229 一刀切拦截。
+ */
+export function isShortcutBlockedByIme(e: TabShortcutKeyEvent, composing = false): boolean {
+  if (composing || e.isComposing) return true;
+  if (e.keyCode !== 229) return false;
+  const hasShortcutMod: boolean = Boolean(e.altKey || e.ctrlKey || e.metaKey);
+  const hasPhysicalCode: boolean = typeof e.code === 'string' && e.code.length > 0;
+  return !(hasShortcutMod && hasPhysicalCode);
 }
 
 /** 物理数字键 1–9（优先用 e.code 避开 macOS Option+数字 产出 ¡™£¢ 等字符） */
@@ -515,22 +530,82 @@ export function isEditableElement(target: EventTarget | null): boolean {
 
 const MODAL_OVERLAY_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], [role="menu"], [data-radix-popper-content-wrapper], .sp-more-pop, .lb';
 const ACTIVE_MODAL_SELECTOR = '[aria-modal="true"]';
-const HIDDEN_OVERLAY_SELECTOR = '.kp-off, [inert], [aria-hidden="true"], [hidden]';
+const HIDDEN_OVERLAY_SELECTOR = '.kp-off, [inert], [aria-hidden="true"], [hidden], [data-state="closed"]';
+
+type RectLike = { width: number; height: number };
 
 type OverlayNodeLike = {
+  nodeType?: number;
   closest?: (sel: string) => Element | null;
   hidden?: boolean;
   inert?: boolean;
   getAttribute?: (name: string) => string | null;
   style?: { display?: string; visibility?: string };
+  ownerDocument?: { defaultView?: { getComputedStyle?: (el: Element) => CSSStyleDeclaration } | null } | null;
+  checkVisibility?: (opts?: { checkOpacity?: boolean; checkVisibilityCSS?: boolean }) => boolean;
+  getClientRects?: () => { length: number };
+  getBoundingClientRect?: () => RectLike;
+  children?: ArrayLike<OverlayNodeLike>;
 };
+
+function hasVisibleChildRect(node: OverlayNodeLike): boolean {
+  const kids: ArrayLike<OverlayNodeLike> | undefined = node.children;
+  if (!kids || kids.length === 0) return false;
+  for (let i = 0; i < kids.length; i += 1) {
+    const child: OverlayNodeLike = kids[i];
+    if (typeof child.getBoundingClientRect === 'function') {
+      const r: RectLike = child.getBoundingClientRect();
+      if (r.width > 0 && r.height > 0) return true;
+    }
+    if (hasVisibleChildRect(child)) return true;
+  }
+  return false;
+}
 
 function isHiddenOverlayNode(node: OverlayNodeLike | null | undefined): boolean {
   if (!node || typeof node !== 'object') return false;
   if (node.hidden === true || node.inert === true) return true;
-  if (node.getAttribute?.('aria-hidden') === 'true' || node.getAttribute?.('inert') != null) return true;
-  if (node.style?.display === 'none' || node.style?.visibility === 'hidden') return true;
-  return Boolean(node.closest?.(HIDDEN_OVERLAY_SELECTOR));
+  if (
+    node.getAttribute?.('aria-hidden') === 'true'
+    || node.getAttribute?.('inert') != null
+    || node.getAttribute?.('data-state') === 'closed'
+  ) {
+    return true;
+  }
+  if (
+    node.style?.display === 'none'
+    || node.style?.visibility === 'hidden'
+    || node.style?.visibility === 'collapse'
+  ) {
+    return true;
+  }
+  if (node.closest?.(HIDDEN_OVERLAY_SELECTOR)) return true;
+
+  // 真实 DOM 元素再核对计算样式、祖先隐藏与零尺寸渲染盒，防止 CSS 类隐藏的模态壳永久锁死快捷键
+  if (node.nodeType === 1) {
+    if (typeof node.checkVisibility === 'function' && node.checkVisibility({ checkOpacity: false, checkVisibilityCSS: true }) === false) {
+      return true;
+    }
+    const view = node.ownerDocument?.defaultView ?? (typeof window !== 'undefined' ? window : null);
+    const cs: CSSStyleDeclaration | null = typeof view?.getComputedStyle === 'function'
+      ? view.getComputedStyle(node as unknown as Element)
+      : null;
+    if (cs) {
+      if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return true;
+      if (parseFloat(cs.opacity) === 0 && cs.pointerEvents === 'none') return true;
+      if (cs.display !== 'contents') {
+        if (typeof node.getClientRects === 'function' && node.getClientRects().length === 0) return true;
+        if (typeof node.getBoundingClientRect === 'function') {
+          const rect: RectLike = node.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) {
+            const clipped: boolean = cs.overflow === 'hidden' || cs.overflow === 'clip' || cs.overflowX === 'hidden' || cs.overflowY === 'hidden';
+            if (clipped || !hasVisibleChildRect(node)) return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
 }
 
 /** 判断事件目标或焦点是否位于可见弹层/模态框内，或页面当前正打开可见模态对话框（排除保活隐藏页与 inert/aria-hidden 节点，避免锁死当前页快捷键） */
@@ -563,7 +638,7 @@ export function isInModalOverlay(
 
 /** 仅按住 Option（macOS）/ Alt（Win/Linux）且未在编辑输入、未在中文输入法组字、未叠加 Cmd/Ctrl/Shift 时显示标签编号角标 */
 export function isTabHintTrigger(e: TabShortcutKeyEvent, editing = false): boolean {
-  if (editing || e.isComposing) return false;
+  if (editing || isShortcutBlockedByIme(e)) return false;
   if (e.ctrlKey || e.metaKey || e.shiftKey) return false;
   return e.key === 'Alt' || e.altKey;
 }
@@ -574,8 +649,8 @@ export function isTabHintTrigger(e: TabShortcutKeyEvent, editing = false): boole
  * - Cmd+1..9（macOS）：切第 1..8 个标签，9 跳到最后一个
  * - Option/Alt+1..9（按物理键 e.code）：切第 1..8 个标签，9 跳到最后一个
  * - Option/Alt+[ 与 ]（按物理键 BracketLeft / BracketRight）：切左右相邻标签
- * - Option/Alt+W（按物理键 KeyW）：关闭当前打开的工作标签
- * 输入法组词期间（isComposing）一律放行不拦截。
+ * - Option/Alt+W（全平台）与 Control+W（仅 macOS，按物理键 KeyW）：关闭当前打开的工作标签
+ * 输入法真实组词期间（isComposing）一律放行不拦截，中文输入法空闲态带物理键码的快捷键正常生效。
  */
 export function matchTabShortcut(
   e: TabShortcutKeyEvent,
@@ -585,7 +660,7 @@ export function matchTabShortcut(
   editing = false,
   inOverlay = false,
 ): TabShortcutAction | null {
-  if (inOverlay || e.isComposing || e.keyCode === 229 || !tabs.length) return null;
+  if (inOverlay || isShortcutBlockedByIme(e) || !tabs.length) return null;
   const code: string = e.code ?? '';
   const activeIdx: number = activeId ? tabs.findIndex((t: WorkTab) => tabId(t) === activeId) : -1;
 
@@ -608,9 +683,13 @@ export function matchTabShortcut(
     }
   }
 
-  // 3. Option/Alt+W：非组字态下无论焦点是否在输入框都直接关闭当前工作标签，避免在输入框里敲出 ∑
-  if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-    const isCloseKey: boolean = code === 'KeyW' || (!code && (e.key === 'w' || e.key === 'W' || e.key === '∑'));
+  // 3. Option/Alt+W（全平台）与 Control+W（仅 macOS，非 macOS 放行给浏览器原生关标签）：
+  // 非组字态下无论焦点是否在输入框都直接关闭当前工作标签，避免在输入框里敲出 ∑
+  const isAltCloseMod: boolean = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+  const isMacCtrlCloseMod: boolean = mac && e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey;
+  if (isAltCloseMod || isMacCtrlCloseMod) {
+    const isCloseKey: boolean = code === 'KeyW'
+      || (!code && (e.key === 'w' || e.key === 'W' || (isAltCloseMod && e.key === '∑') || (isMacCtrlCloseMod && e.key === '\u0017')));
     if (isCloseKey) {
       return activeIdx >= 0 ? { type: 'close', tab: tabs[activeIdx] } : null;
     }

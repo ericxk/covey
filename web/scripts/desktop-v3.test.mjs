@@ -182,7 +182,10 @@ test('临时预览标签纯函数与 Option+W 快捷键在输入框和组字态�
   assert.equal(WT.matchTabShortcut({ key: '¡', code: 'Digit1', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, promoted, 'topic:t3', true, true), null, '输入框聚焦时 Option+数字 仍保持豁免');
   assert.equal(WT.matchTabShortcut({ key: '“', code: 'BracketLeft', altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, promoted, 'topic:t3', true, true), null, '输入框聚焦时 Option+[ 仍保持豁免');
   assert.equal(WT.matchTabShortcut({ ...optW, isComposing: true }, promoted, 'topic:t3', true, false), null, '组字态必须豁免');
-  assert.equal(WT.matchTabShortcut({ ...optW, keyCode: 229 }, promoted, 'topic:t3', true, false), null, 'keyCode 229 必须豁免');
+  assert.equal(WT.matchTabShortcut({ key: 'Process', code: '', keyCode: 229, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false }, promoted, 'topic:t3', true, false), null, '无物理键码的 keyCode 229 必须豁免');
+  assert.deepEqual(WT.matchTabShortcut({ key: 'Process', code: 'KeyW', keyCode: 229, altKey: true, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false }, promoted, 'topic:t3', true, true), { type: 'close', tab: { type: 'topic', key: 't3' } }, '中文输入法空闲态 keyCode 229 + 物理 KeyW 应正常关闭当前工作签');
+  assert.deepEqual(WT.matchTabShortcut({ key: 'w', code: 'KeyW', altKey: false, ctrlKey: true, metaKey: false, shiftKey: false }, promoted, 'topic:t3', true, true), { type: 'close', tab: { type: 'topic', key: 't3' } }, 'macOS 输入框聚焦时 Control+W 同样直接关闭当前工作签');
+  assert.equal(WT.matchTabShortcut({ key: 'w', code: 'KeyW', altKey: false, ctrlKey: true, metaKey: false, shiftKey: false }, promoted, 'topic:t3', false, false), null, '非 macOS 的 Ctrl+W 放行给浏览器原生关标签');
   assert.equal(WT.matchTabShortcut(optW, promoted, '', true, false), null, '停在看板页时 Option+W 不关闭任何工作签');
 
   // 顶栏双击预览签和常驻签均直接关闭；删除常驻提示字；Shell 保持监听滚动 >40px / 点击 / 输入自动转正

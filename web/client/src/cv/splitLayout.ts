@@ -7,7 +7,7 @@
 import { useSyncExternalStore } from 'react';
 import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { compareTopicsByRecent, openQuestionKeys, selectTopicView } from './topicSelectors';
-import { isSettingsPath, parseWorkRoute, tabId, tabPath, type WorkTab } from './workTabs';
+import { isSettingsPath, isShortcutBlockedByIme, parseWorkRoute, tabId, tabPath, type WorkTab } from './workTabs';
 
 export type SplitMode = 'single' | 'split-2' | 'split-3' | 'split-3-cols' | 'split-4';
 export type Split2Dir = 'row' | 'col';
@@ -1094,7 +1094,7 @@ export function matchSplitShortcut(
   editing = false,
   mac = true,
 ): SplitShortcutAction | null {
-  if (editing || e.isComposing || e.keyCode === 229) return null;
+  if (editing || isShortcutBlockedByIme(e)) return null;
   if (!e.altKey || e.ctrlKey || e.metaKey) return null;
   const code: string = e.code ?? '';
 
