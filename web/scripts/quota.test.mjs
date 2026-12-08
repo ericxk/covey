@@ -366,6 +366,35 @@ test('来源读不到时组名下一行说清楚：读数停在几点和原因�
   assert.deepEqual(d.sources.map((x) => x.why.length), [60, 0, 0]);
 });
 
+test('v84 来源自己附带的提醒：warning 灰字一行；降级没说什么写“来源暂时降级”；数是上次留下的接“读数停在几点”；和红字重复的不写', () => {
+  assert.equal(Q.sourceNotice(source(), NOW), ''); // 旧 Covey 不推这三项：什么都不写
+  assert.equal(Q.sourceNotice(source({ status: 'ok', warning: '令牌 1 小时后过期' }), NOW), '令牌 1 小时后过期');
+  assert.equal(Q.sourceNotice(source({ status: 'degraded', warning: '' }), NOW), '来源暂时降级');
+  assert.equal(Q.sourceNotice(source({ status: 'degraded', warning: '额度接口 503，去控制台看', stale: true, collected_at: NOW - 400 }), NOW),
+    '额度接口 503，去控制台看 · 读数停在 11月26日 14:25');
+  // 红字已经说了几点、原因的：不再重复
+  assert.equal(Q.sourceNotice(source({ status: 'error', failing: true, why: 'HTTP 401', warning: 'HTTP 401', stale: true }), NOW), '');
+  assert.equal(Q.sourceNotice(source({ status: 'error', failing: true, why: 'HTTP 401', warning: '个人密钥过期，换一个', stale: true }), NOW),
+    '个人密钥过期，换一个');
+  assert.equal(Q.sourceNotice(source({ status: 'degraded', warning: '慢', stale: true, collected_at: NOW - 3000 }), NOW), '慢'); // 太旧：红字写了读数停在几点
+  // 留下来的旧读数和读取失败一样变灰，悬停说是降级
+  const a = acct('A1', [pool([win('5h', 0.6)])]);
+  const c = Q.cellOf(source({ stale: true, status: 'degraded' }), a.pools[0], '5h', NOW, a);
+  assert.equal(c.stale, true);
+  assert.match(c.title, /最近一次读取降级/u);
+  assert.equal(Q.cellOf(source(), a.pools[0], '5h', NOW, a).stale, false);
+  // 服务端：只认三种 status，旧 Covey 不推时按 failing 补；warning 最多 160 字；stale 只认 true
+  const d = S.quotaOf({ sources: [
+    { id: 'a', status: 'degraded', warning: 'w'.repeat(200), stale: true }, { id: 'b', failing: true, status: 'weird' }, { id: 'c', stale: 'yes' }] });
+  assert.deepEqual(d.sources.map((x) => [x.status, x.warning.length, x.stale]), [['degraded', 160, true], ['error', 0, false], ['ok', 0, false]]);
+  // 接线：电脑在组名行、手机在来源卡里各一行灰字，长串任意处折行
+  const panel = read('Quota.tsx');
+  assert.match(panel, /<small className="mq-warn" data-testid="quota-notice">\{notice\}<\/small>/u);
+  assert.match(panel, /<p className="mq-pnote mq-pwarn" data-testid="quota-notice">\{notice\}<\/p>/u);
+  assert.match(read('quota.css'), /small\.mq-warn\{flex-basis:100%;margin-left:20px;color:var\(--t2\);font-size:12px;white-space:normal;overflow-wrap:anywhere\}/u);
+  assert.match(read('m/board-settings.css'), /\.mq-pwarn\{margin:var\(--sp-1\) 0 0;color:var\(--t2\);overflow-wrap:anywhere\}/u);
+});
+
 test('页面接线：格子传号进去（用不了的号才灰）、组名下的原因、表头悬停说口径、取不到时说会再取', () => {
   const panel = read('Quota.tsx');
   assert.match(panel, /cellOf\(s, a\.pools\[0\], kind, now, a\)/u);

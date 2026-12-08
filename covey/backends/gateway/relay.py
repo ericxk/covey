@@ -6,6 +6,12 @@ Retry-After waits, 200 SSE opening capacity-error detection, and 403 ``quota_hol
 ``BusyRelay`` (passthrough forwarding) and protocol bridges (``backends/gateway/bridges.py``) share one
 implementation.
 
+Before the client has a byte, a passing fault (a TRANSIENT 5xx, a stream that ends before its first event, a connection
+dropped before any answer) goes upstream again after a short wait, at most twice (FIRST_BYTE_WAITS); once the client has
+bytes nothing is sent again, and an upstream that breaks off mid-stream ends it with an error event in the client's wire
+format (``StreamGuard``). A content-safety block (PROHIBITED_TEXTS) reaches the client as an invalid request: a 400
+before any byte, an in-stream invalid_request_error after, so the client does not send the same request again.
+
 Optional request helpers (``normalize_anthropic_messages`` for ``sdk-cli -> cli`` alignment and
 ``rewrite_model_in_body`` for upstream model-id translation) run strictly when explicitly opted in by a gateway.
 The relay listens on 127.0.0.1 for the length of one task, never logs headers or bodies, and never follows 3xx
@@ -57,8 +63,21 @@ OPENING_BYTES = 64 * 1024
 CAPACITY_TEXTS = ("throughput limit", "too_many_requests", "too many requests", "rate_limit_exceeded", "资源不足")
 # A spent quota as Codex hears it from the relay: an OpenAI insufficient_quota 429, which ends the turn at once.
 SPENT = "insufficient_quota"
-SPENT_BYTES = 64 * 1024  # Of a 403's body, read to see whether it is a spent quota.
+SPENT_BYTES = 64 * 1024  # Of a 403's or a 5xx's body, read to see whether it is a spent quota or a content block.
 PLAIN_BYTES = 1024 * 1024  # At most this much of it decoded (plain).
+# A gateway's passing faults, sent again while the client has no byte of the answer yet: after these waits (seconds),
+# so at most twice. Codex, Claude Code and agy retry a 5xx too, but each of their tries starts the whole turn's
+# request over from their side; these are a few seconds at the relay.
+TRANSIENT = frozenset({500, 502, 503, 504})
+FIRST_BYTE_WAITS = (1.0, 2.0)
+# An upstream's content-safety block (Gemini's PROHIBITED_CONTENT, "Request blocked due to prohibited content
+# guidelines", often answered as a 500): the same request gets the same answer, so it goes to the client as an
+# invalid request, which no client sends again.
+PROHIBITED_TEXTS = ("prohibited_content", "prohibited content")
+BLOCKED_CHARS = 300  # Of the upstream's words on a block, passed to the client.
+DROPPED = "upstream stream ended early"  # The in-stream error's words when the upstream breaks off mid-answer.
+GUARD_PENDING = 256 * 1024  # A partial event StreamGuard holds at most; past it the bytes go on as they came.
+EVENT_END = re.compile(rb"\r?\n\r?\n")
 
 # Optional standard Anthropic POST /v1/messages protocol normalization constants (disabled by default).
 ANTHROPIC_BETA_TAG = "fallback-credit-2026-06-01"
@@ -234,26 +253,54 @@ def busy_detail(payload):
     return clip_text(EMAIL.sub("<email>", " ".join(text.split())), 300)
 
 
-def stream_error(data):
-    """The capacity error a stream event carries: an error object, ``error`` event or ``response.failed`` event;
-    None for any other event or error."""
+def event_error(data):
+    """The error a stream event carries: an error object, ``error`` event or ``response.failed`` event; None for any
+    other event."""
     error = data.get("error")
     if not isinstance(error, dict):
         error = data if data.get("type") == "error" else (
             (data.get("response") or {}).get("error") if data.get("type") == "response.failed" else None)
-    if not isinstance(error, dict):
+    return error if isinstance(error, dict) else None
+
+
+def stream_error(data):
+    """The capacity error a stream event carries; None for any other event or error."""
+    error = event_error(data)
+    if error is None:
         return None
     text = " ".join(str(error.get(key) or "") for key in ("code", "type", "message")).lower()
     return error if any(marker in text for marker in CAPACITY_TEXTS) else None
 
 
+def blocked_words(text, message="") -> str:
+    """``message`` (else ``text``), one line, emails masked, when ``text`` says the upstream blocked the content; ''
+    when it does not."""
+    text = str(text or "")
+    if not any(marker in text.lower() for marker in PROHIBITED_TEXTS):
+        return ""
+    return clip_text(EMAIL.sub("<email>", " ".join(str(message or text).split())), BLOCKED_CHARS)
+
+
+def event_blocked(data) -> str:
+    """The upstream's words when a stream event is an error that blocked the content; '' otherwise."""
+    error = event_error(data)
+    if error is None:
+        return ""
+    return blocked_words(json.dumps(error, ensure_ascii=False), error.get("message"))
+
+
 def stream_opening(response):
-    """Read an event stream up to its first event past OPENING: ``(bytes_read, capacity_error_or_none)``."""
+    """Read an event stream up to its first event past OPENING: ``(bytes_read, that_event_or_None, ended)``; ``ended``:
+    the stream ended (or its connection dropped) before any such event, an empty stream."""
+    import http.client  # Loaded with urllib.request by the request this reads the answer of.
     held = b""
     while len(held) < OPENING_BYTES:
-        chunk = response.read1(65536)
+        try:
+            chunk = response.read1(65536)
+        except (OSError, http.client.HTTPException):
+            return held, None, True
         if not chunk:
-            break
+            return held, None, True
         held += chunk
         *events, _ = held.replace(b"\r\n", b"\n").split(b"\n\n")
         for event in events:
@@ -263,12 +310,12 @@ def stream_opening(response):
             try:
                 data = json.loads(b"\n".join(lines))
             except ValueError:
-                return held, None
+                return held, None, False
             if not isinstance(data, dict):
-                return held, None
+                return held, None, False
             if data.get("type") not in OPENING:
-                return held, stream_error(data)
-    return held, None
+                return held, data, False
+    return held, None, False
 
 
 def limit_wait(headers):
@@ -336,7 +383,7 @@ def client_gone(handler):
 @dataclasses.dataclass(frozen=True)
 class UpstreamOutcome:
     """Result of ``BusyTransport.open_upstream``: caller owns closing ``response`` when ``kind == 'response'``."""
-    kind: str  # "response" | "quota_held" | "busy_gave_up" | "error" | "aborted"
+    kind: str  # "response" | "quota_held" | "busy_gave_up" | "blocked" | "error" | "aborted"
     status: int = 0
     response: object = None
     held: bytes = b""
@@ -352,6 +399,130 @@ def spent_quota_response(spent_format: str, display: str, said: str) -> tuple[in
     if spent_format == "gemini":
         return 403, {"error": {"code": 403, "message": text, "status": "PERMISSION_DENIED"}}
     return 429, {"error": {"type": SPENT, "code": SPENT, "message": text}}
+
+
+def blocked_error(wire: str, said: str) -> dict:
+    """A content-safety block as an invalid request's error in ``wire`` (``openai``, ``anthropic``, ``gemini``): Codex
+    ends the turn on ``invalid_prompt``, Claude Code and agy on an invalid request."""
+    text = said or "Request blocked due to prohibited content guidelines"
+    if wire == "anthropic":
+        return {"type": "invalid_request_error", "message": text}
+    if wire == "gemini":
+        return {"code": 400, "message": text, "status": "INVALID_ARGUMENT"}
+    return {"type": "invalid_request_error", "code": "invalid_prompt", "message": text}
+
+
+def blocked_response(wire: str, said: str) -> tuple[int, dict]:
+    """A content-safety block answered before any byte: a 400 in ``wire``."""
+    error = blocked_error(wire, said)
+    return 400, ({"type": "error", "error": error} if wire == "anthropic" else {"error": error})
+
+
+def stream_failure(wire: str, said: str, blocked: bool) -> bytes:
+    """The event that ends a stream already going to the client, in ``wire``: an invalid request for a content-safety
+    block (``blocked``), else a server error the client may try again."""
+    if blocked:
+        error = blocked_error(wire, said)
+    elif wire == "anthropic":
+        error = {"type": "api_error", "message": said}
+    elif wire == "gemini":
+        error = {"code": 503, "message": said, "status": "UNAVAILABLE"}
+    else:
+        error = {"type": "server_error", "code": "server_error", "message": said}
+    if wire == "anthropic":
+        return sse_event("error", {"type": "error", "error": error})
+    if wire == "gemini":
+        return sse_event("", {"error": error})
+    return sse_event("response.failed", {"type": "response.failed", "response": {"status": "failed", "error": error}})
+
+
+def sse_event(name: str, data: dict) -> bytes:
+    head = f"event: {name}\n" if name else ""
+    return (head + "data: " + json.dumps(data, ensure_ascii=False) + "\n\n").encode("utf-8")
+
+
+class UpstreamDropped(Exception):
+    """The upstream's connection broke while its answer was being passed on (the client's hanging up is BrokenPipeError)."""
+
+
+class Dropping:
+    """An upstream answer read through ``read1``: a failed read raises UpstreamDropped, so a relay tells it apart from
+    the client hanging up."""
+
+    def __init__(self, response):
+        import http.client  # Loaded with urllib.request by the request this reads the answer of.
+        self.response = response
+        self.failures = (OSError, http.client.HTTPException)
+
+    def read1(self, size):
+        try:
+            return self.response.read1(size)
+        except self.failures as exc:
+            raise UpstreamDropped(type(exc).__name__) from exc
+
+
+class StreamGuard:
+    """``pipe``'s transform for an event stream the client already reads: whole events pass byte for byte, but an
+    upstream error event that is a content-safety block goes on as ``stream_failure``'s invalid request in ``wire``.
+    ``dropped()`` is the event that ends the stream when the upstream breaks off; a partial event is dropped with it."""
+
+    def __init__(self, wire: str):
+        self.wire = wire
+        self.pending = b""
+
+    def feed(self, chunk: bytes) -> bytes:
+        data = self.pending + chunk
+        ends = [match.end() for match in EVENT_END.finditer(data)]
+        if not ends:
+            self.pending = b"" if len(data) > GUARD_PENDING else data
+            return data if len(data) > GUARD_PENDING else b""
+        out, start = [], 0
+        for end in ends:
+            out.append(self.event(data[start:end]))
+            start = end
+        self.pending = data[start:]
+        return b"".join(out)
+
+    def event(self, raw: bytes) -> bytes:
+        if not any(marker.encode() in raw.lower() for marker in PROHIBITED_TEXTS):
+            return raw
+        lines = [line[5:].strip() for line in raw.replace(b"\r\n", b"\n").split(b"\n") if line.startswith(b"data:")]
+        try:
+            data = json.loads(b"\n".join(lines))
+        except ValueError:
+            return raw
+        said = event_blocked(data) if isinstance(data, dict) else ""
+        return stream_failure(self.wire, said, blocked=True) if said else raw
+
+    def close(self) -> bytes:
+        rest, self.pending = self.pending, b""
+        return rest
+
+    def dropped(self) -> bytes:
+        self.pending = b""
+        return stream_failure(self.wire, DROPPED, blocked=False)
+
+
+def pass_stream(handler, status, response, held, wire, log):
+    """``held``, then the rest of ``response`` to the client: an event stream through ``StreamGuard``, which ends one the
+    upstream breaks off with an error event; any other answer as it comes. A client that hangs up closes it quietly."""
+    stream = status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or "") and (
+        response.headers.get("Content-Encoding") or "identity").strip().lower() == "identity"
+    guard = StreamGuard(wire) if stream else None
+    try:
+        pipe(handler, Dropping(response), held=guard.feed(held) if guard else held, transform=guard)
+    except UpstreamDropped as exc:
+        log(f"upstream dropped mid-answer: {exc}")
+        handler.close_connection = True
+        if guard is None:
+            return
+        try:
+            handler.wfile.write(guard.dropped())
+            handler.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+    except (BrokenPipeError, ConnectionResetError):
+        handler.close_connection = True
 
 
 class BusyTransport:
@@ -423,10 +594,19 @@ class BusyTransport:
         except Exception:  # noqa: BLE001 - the card's line never decides the request
             pass
 
+    def fault_wait(self, child, faults, detail, client_check) -> bool:
+        """Wait before sending a passing fault's request again (FIRST_BYTE_WAITS); whether to stop instead (the relay
+        closed, or the client hung up)."""
+        wait = FIRST_BYTE_WAITS[faults - 1]
+        self.log(f"{self.name} passing fault, sent again in {wait:g}s ({faults}/{len(FIRST_BYTE_WAITS)}) {detail}{agent(child)}")
+        return self.closed.wait(wait) or (client_check is not None and client_check())
+
     def open_upstream(self, method, url, body, headers, *, child="", timeout=600, check_stream=True,
                       opener=None, client_check=None) -> UpstreamOutcome:
-        """Send one logical request upstream with 429 retries, SSE opening check, and 403 quota-hold short-circuiting."""
+        """Send one logical request upstream with 429 retries, SSE opening check, 403 quota-hold short-circuiting, a
+        passing fault sent again (FIRST_BYTE_WAITS) and a content-safety block answered as ``blocked``."""
         http_opener = NO_REDIRECT if opener is None else opener
+        faults = 0  # Passing faults of this request sent again so far.
         while True:
             spent = self.hold.claim() if self.hold is not None else None
             if spent is not None:
@@ -436,10 +616,38 @@ class BusyTransport:
             try:
                 status, response = send(http_opener, method, url, body, headers, timeout)
             except OSError as exc:
+                # Dropped before any answer (not refused, not timed out): a passing fault like an empty stream.
+                if isinstance(exc, (ConnectionResetError, ConnectionAbortedError)) and faults < len(FIRST_BYTE_WAITS):
+                    faults += 1
+                    if self.fault_wait(child, faults, type(exc).__name__, client_check):
+                        return UpstreamOutcome("aborted")
+                    continue
                 return UpstreamOutcome("error", status=502, message=type(exc).__name__)
-            held, failed = b"", None
+            held, first, empty = b"", None, False
             if check_stream and status == 200 and "text/event-stream" in (response.headers.get("Content-Type") or ""):
-                held, failed = stream_opening(response)
+                held, first, empty = stream_opening(response)
+            failed = stream_error(first) if first is not None else None
+            blocked = event_blocked(first) if first is not None and failed is None else ""
+            if status >= 500:
+                held = response.read(SPENT_BYTES)
+                said = plain(held, response.headers.get("Content-Encoding"))
+                blocked = blocked_words(said.decode("utf-8", "replace"), error_message(said))
+                detail = f"status={status} {busy_detail(said)}"
+            else:
+                detail = "empty stream"
+            if blocked:
+                response.close()
+                ended_run = self.answered(child, status)
+                if ended_run:
+                    self.tell(ended_run)
+                self.log(f"{self.name} content blocked, answered as an invalid request status={status}{agent(child)}")
+                return UpstreamOutcome("blocked", status=400, message=blocked)
+            if (status in TRANSIENT or empty) and faults < len(FIRST_BYTE_WAITS):
+                response.close()
+                faults += 1
+                if self.fault_wait(child, faults, detail, client_check):
+                    return UpstreamOutcome("aborted")
+                continue
             if status == 403 and self.hold is not None:
                 held = response.read(SPENT_BYTES)
                 said = plain(held, response.headers.get("Content-Encoding"))
@@ -558,6 +766,9 @@ class BusyRelay(BusyTransport):
         if outcome.kind == "quota_held":
             self.send_spent(handler, outcome.message)
             return
+        if outcome.kind == "blocked":
+            self.send_json(handler, *blocked_response(self.spent_format, outcome.message))
+            return
         if outcome.kind == "error":
             handler.send_response(502)
             handler.send_header("Content-Length", "0")
@@ -575,7 +786,10 @@ class BusyRelay(BusyTransport):
 
     def send_spent(self, handler, said):
         """Answer a spent daily quota in the configured wire format so the client ends the turn at once."""
-        status, body_obj = spent_quota_response(self.spent_format, self.display, said)
+        self.send_json(handler, *spent_quota_response(self.spent_format, self.display, said))
+
+    @staticmethod
+    def send_json(handler, status, body_obj):
         payload = json.dumps(body_obj, ensure_ascii=False).encode()
         handler.send_response(status)
         handler.send_header("Content-Type", "application/json")
@@ -608,7 +822,4 @@ class BusyRelay(BusyTransport):
         if handler.command == "HEAD":
             handler.close_connection = True
             return
-        try:
-            pipe(handler, response, held=held)
-        except (BrokenPipeError, ConnectionResetError):
-            handler.close_connection = True
+        pass_stream(handler, status, response, held, self.spent_format, lambda line: self.log(f"{self.name} {line}"))

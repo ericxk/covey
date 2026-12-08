@@ -515,6 +515,8 @@ class Store:
             kept_snapshot = {**prev_snapshot, "stale": True, "status": "degraded"}
             if clean_warn:
                 kept_snapshot["warning"] = clean_warn
+            if isinstance(snapshot, dict) and link_ok(snapshot.get("link")):
+                kept_snapshot["link"] = snapshot["link"]  # The link the source gives now, with its warning.
         elif isinstance(snapshot, dict):
             kept_snapshot = {**snapshot, "status": "degraded", "stale": False}
             if clean_warn:

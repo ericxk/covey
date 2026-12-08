@@ -3,7 +3,10 @@
 (core/quota.py Store) alone; nothing is asked of a source here.
 
 - ``view(state_dir, now)``: one entry a source ``sources[]`` ({id, kind, title, link?, collected_at, ttl, stale_after, read_at, failing,
-  why, usable, total, next_available_at, low, dry, expand, pooled, rotates?, accounts[]}; ``why``: what the last read that failed said, '' when it did not), each account {name, login?, state, available_at, pools[]}, each pool
+  why, status, warning, stale, usable, total, next_available_at, low, dry, expand, pooled, rotates?, accounts[]}; ``why``: what the
+  last read that failed said, '' when it did not; ``status`` ok, degraded or error as the last read ended, ``warning`` what the source
+  added to it (a key that expires soon, a console to look at instead), ``stale`` true when the readings shown are an earlier read's
+  kept through a degraded or failed one; data contract v84), each account {name, login?, state, available_at, pools[]}, each pool
   {key, label, active, state, available_at, windows[{kind, label, left, resets_at, checked_at, ceiling?}]}. ``left`` is what is
   left (1 - used), null when not read. Only whitelisted fields; their texts pass core/quota.py ``scrub``, but ``login`` (agy's
   Google e-mail) does not. The page does the rest of the time-dependent words (a reading too old, a window already reset).
@@ -148,7 +151,7 @@ def agy_source(entries) -> dict | None:
     return {"id": "agy", "kind": "agy", "title": account_pools.title(harness), "collected_at": min(e["snapshot"]["collected_at"] for e in ents),
             "ttl": first.get("ttl") or quota.MIN_TTL, "stale_after": AGY_STALE,
             "read_at": max(float(e.get("read_at") or 0) for e in ents), "failing": False, "why": "",
-            "usable": counted["usable"], "total": counted["total"],
+            "status": "ok", "warning": "", "stale": False, "usable": counted["usable"], "total": counted["total"],
             "next_available_at": min(back) if dry and back else None, "low": low, "dry": dry, "expand": True, "pooled": True,
             "rotates": True, "accounts": accounts}
 
@@ -156,9 +159,13 @@ def agy_source(entries) -> dict | None:
 def plain_source(entry) -> dict:
     snapshot = entry.get("snapshot") if isinstance(entry.get("snapshot"), dict) else None
     title = _scrub(entry.get("title") or (snapshot or {}).get("title") or entry.get("source"), quota.TITLE_CHARS)
+    # An entry written before status, warning and stale were kept says only whether its last read failed.
+    status = entry.get("status") if entry.get("status") in quota.PROBE_STATUSES else "error" if entry.get("error") else "ok"
     shown = {"id": entry["source"], "kind": entry.get("kind") if entry.get("kind") in quota.SOURCE_KINDS else "command",
              "title": title or entry["source"], "read_at": float(entry.get("read_at") or 0),
              "failing": bool(entry.get("error")), "why": _scrub(entry.get("error"), WHY_CHARS) if entry.get("error") else "",
+             "status": status, "warning": _scrub(entry.get("warning"), quota.WARNING_CHARS),
+             "stale": entry.get("stale") is True and snapshot is not None,
              "collected_at": (snapshot or {}).get("collected_at") or 0,
              "ttl": (snapshot or {}).get("ttl") or quota.MIN_TTL}
     shown["stale_after"] = shown["ttl"]

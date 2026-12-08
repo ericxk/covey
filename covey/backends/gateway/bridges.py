@@ -18,17 +18,22 @@ from typing import Any
 
 from covey.backends.gateway.relay import (
     AUTH_HEADERS,
+    DROPPED,
     HOP,
     BusyTransport,
+    blocked_error,
+    blocked_response,
     client_gone,
     clip_text,
+    event_blocked,
     is_loopback,
     normalize_anthropic_messages,
+    pass_stream,
     read_http_body,
     rewrite_model_in_body,
     spent_quota_response,
 )
-from covey.core.http_upstream import copy_headers, opener as build_opener, pipe, send
+from covey.core.http_upstream import copy_headers, opener as build_opener, send
 
 VALID_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 EFFORT_LABELS = {"low": "Low", "medium": "Medium", "high": "High", "xhigh": "XHigh", "max": "Max"}
@@ -165,6 +170,28 @@ class PrefixedStream:
         self._response.close()
 
 
+# The events that end a Responses stream; one that stops before any of them was cut off.
+FINAL_EVENTS = frozenset({"response.completed", "response.incomplete", "response.failed", "error"})
+
+
+def upstream_events(resp):
+    """``iter_sse_events`` of a stream a bridge is already answering from: an upstream that breaks off (its connection
+    drops, or it ends before a FINAL_EVENTS one) ends in an ``error`` event of its own, so the client hears an error,
+    not an answer that stops short and looks whole. Only reading the upstream is caught: the client hanging up is not."""
+    import http.client  # Loaded with urllib.request by the request this reads the answer of.
+    final = False
+    try:
+        for event in iter_sse_events(resp):
+            final = final or event.get("type") in FINAL_EVENTS
+            yield event
+    except (OSError, http.client.HTTPException) as exc:
+        if not final:
+            yield {"type": "error", "error": {"code": "stream_dropped", "message": f"{DROPPED} ({type(exc).__name__})"}}
+        return
+    if not final:
+        yield {"type": "error", "error": {"code": "stream_dropped", "message": DROPPED}}
+
+
 def iter_sse_events(resp):
     """Yield parsed JSON event dicts from an OpenAI Responses SSE stream."""
     data_lines: list[str] = []
@@ -265,6 +292,8 @@ class ResponsesUpstream:
             )
             if outcome.kind == "quota_held":
                 return None, 403, None, outcome.message.encode("utf-8"), True
+            if outcome.kind == "blocked":
+                return None, 400, None, outcome.message.encode("utf-8"), False
             if outcome.kind == "busy_gave_up":
                 return None, 429, None, outcome.held, False
             if outcome.kind == "aborted":
@@ -791,8 +820,9 @@ class GeminiResponsesBridge:
         emitted_text_any = False
         final_resp: dict[str, Any] | None = None
         stream_error: str | None = None
+        blocked = ""  # The upstream's words when its error was a content-safety block.
 
-        for ev in iter_sse_events(up_resp):
+        for ev in upstream_events(up_resp):
             etype = ev.get("type")
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
                 delta = ev.get("delta")
@@ -842,10 +872,11 @@ class GeminiResponsesBridge:
                 if isinstance(ev.get("response"), dict):
                     final_resp = ev["response"]
             elif etype in ("response.failed", "error"):
-                stream_error = _event_error_text(ev)
+                stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
         if stream_error and final_resp is None:
-            self._write_sse(handler, {"error": {"code": 500, "message": f"Upstream stream failed: {stream_error}", "status": "INTERNAL"}})
+            self._write_sse(handler, {"error": blocked_error("gemini", blocked) if blocked else {
+                "code": 500, "message": f"Upstream stream failed: {stream_error}", "status": "INTERNAL"}})
             return
 
         trailing_parts: list[dict[str, Any]] = []
@@ -888,10 +919,11 @@ class GeminiResponsesBridge:
     def _non_stream(self, handler, up_resp, model_name: str, effort: str, started: float) -> None:
         final_resp: dict[str, Any] | None = None
         stream_error: str | None = None
+        blocked = ""  # The upstream's words when its error was a content-safety block.
         thought_chunks: list[str] = []
         text_chunks: list[str] = []
 
-        for ev in iter_sse_events(up_resp):
+        for ev in upstream_events(up_resp):
             etype = ev.get("type")
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta") and isinstance(ev.get("delta"), str):
                 thought_chunks.append(ev["delta"])
@@ -900,10 +932,13 @@ class GeminiResponsesBridge:
             elif etype in ("response.completed", "response.incomplete") and isinstance(ev.get("response"), dict):
                 final_resp = ev["response"]
             elif etype in ("response.failed", "error"):
-                stream_error = _event_error_text(ev)
+                stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
         if stream_error and final_resp is None:
-            _send_gemini_error(handler, 500, f"Upstream failed: {stream_error}")
+            if blocked:
+                _send_gemini_error(handler, 400, blocked)
+            else:
+                _send_gemini_error(handler, 500, f"Upstream failed: {stream_error}")
             return
 
         parts: list[dict[str, Any]] = []
@@ -1347,6 +1382,7 @@ class AnthropicResponsesBridge:
         saw_tool_use = False
         final_resp: dict[str, Any] | None = None
         stream_error: str | None = None
+        blocked = ""  # The upstream's words when its error was a content-safety block.
 
         def close_block() -> None:
             nonlocal open_kind, open_index, open_call_item_id, open_call_has_delta
@@ -1367,7 +1403,7 @@ class AnthropicResponsesBridge:
             self._emit(handler, "content_block_start", {"type": "content_block_start", "index": idx, "content_block": content_block})
             return idx
 
-        for ev in iter_sse_events(up_resp):
+        for ev in upstream_events(up_resp):
             etype = ev.get("type")
 
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
@@ -1463,11 +1499,12 @@ class AnthropicResponsesBridge:
                     final_resp = ev["response"]
 
             elif etype in ("response.failed", "error"):
-                stream_error = _event_error_text(ev)
+                stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
         if stream_error and final_resp is None:
             close_block()
-            self._emit(handler, "error", {"type": "error", "error": {"type": "api_error", "message": f"Upstream stream failed: {stream_error}"}})
+            self._emit(handler, "error", {"type": "error", "error": blocked_error("anthropic", blocked) if blocked else {
+                "type": "api_error", "message": f"Upstream stream failed: {stream_error}"}})
             return
 
         if final_resp:
@@ -1516,10 +1553,11 @@ class AnthropicResponsesBridge:
     def _non_stream(self, handler, up_resp, response_model: str, effort: str, started: float) -> None:
         final_resp: dict[str, Any] | None = None
         stream_error: str | None = None
+        blocked = ""  # The upstream's words when its error was a content-safety block.
         text_chunks: list[str] = []
         thought_chunks: list[str] = []
 
-        for ev in iter_sse_events(up_resp):
+        for ev in upstream_events(up_resp):
             etype = ev.get("type")
             if etype in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta") and isinstance(ev.get("delta"), str):
                 thought_chunks.append(ev["delta"])
@@ -1528,10 +1566,13 @@ class AnthropicResponsesBridge:
             elif etype in ("response.completed", "response.incomplete") and isinstance(ev.get("response"), dict):
                 final_resp = ev["response"]
             elif etype in ("response.failed", "error"):
-                stream_error = _event_error_text(ev)
+                stream_error, blocked = _event_error_text(ev), event_blocked(ev)
 
         if stream_error and final_resp is None:
-            _send_anthropic_error(handler, 500, f"Upstream failed: {stream_error}")
+            if blocked:
+                _send_anthropic_error(handler, 400, blocked)
+            else:
+                _send_anthropic_error(handler, 500, f"Upstream failed: {stream_error}")
             return
 
         content: list[dict[str, Any]] = []
@@ -1665,6 +1706,9 @@ class PassthroughRelay:
                 status, err_obj = spent_quota_response(self.spent_format, self.transport.display, outcome.message)
                 _send_json(handler, status, err_obj)
                 return
+            if outcome.kind == "blocked":
+                _send_json(handler, *blocked_response(self.spent_format, outcome.message))
+                return
             if outcome.kind == "aborted":
                 handler.close_connection = True
                 return
@@ -1702,10 +1746,12 @@ class PassthroughRelay:
                 handler.send_header("Connection", "close")
                 handler.end_headers()
                 handler.close_connection = True
-                if handler.command != "HEAD":
-                    pipe(handler, response, held=held)
             except (BrokenPipeError, ConnectionResetError):
                 handler.close_connection = True
+            else:
+                if handler.command != "HEAD":
+                    pass_stream(handler, status, response, held, self.spent_format,
+                                lambda line: self.log(f"passthrough {handler.command} {path} {line}"))
         self.log(f"passthrough {handler.command} {path} status={status} normalized={int(normalized)} ms={round((time.monotonic() - started) * 1000)}")
 
 

@@ -32,6 +32,8 @@
 .cv .mq-grp small.mq-hint{flex-basis:100%;margin-left:20px;color:var(--t3);font-size:11px;white-space:normal}
 /* 组名下一行：来源读不到时的原因（读数停在几点 · 为什么），占满一行，红字 */
 .cv .mq-grp small.mq-why{flex-basis:100%;margin-left:20px;color:var(--fail);white-space:normal}
+/* v84：来源自己附带的提醒（令牌快到期、去控制台看、来源暂时降级），占满一行，灰字；长串在任意处折行，不撑宽表格 */
+.cv .mq-grp small.mq-warn{flex-basis:100%;margin-left:20px;color:var(--t2);font-size:12px;white-space:normal;overflow-wrap:anywhere}
 /* 第 3 列是时刻：最长的“12月31日 15:02 恢复”一行放得下；表窄到放不下时（下面的 @container 720px）时刻换到条下面一行 */
 .cv .mq-c{display:grid;grid-template-columns:42px minmax(40px,1fr) 118px;align-items:center;gap:0 10px;font-size:13px;min-width:0}
 .cv .mq-c .n{font-variant-numeric:tabular-nums;color:var(--t1);font-weight:500}

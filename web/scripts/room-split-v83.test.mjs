@@ -33,8 +33,8 @@ async function makeDb() {
   return { pg, db, captured };
 }
 
-test('契约版本为 83 且自托管 PGlite SCHEMA 幂等建出 room_read_state 与两张 turns 索引', async () => {
-  assert.equal(CONTRACT_VERSION, 83);
+test('契约版本不低于 83 且自托管 PGlite SCHEMA 幂等建出 room_read_state 与两张 turns 索引', async () => {
+  assert.ok(CONTRACT_VERSION >= 83);
   const { pg } = await makeDb();
   try {
     // 重复执行一次 SCHEMA 确认幂等

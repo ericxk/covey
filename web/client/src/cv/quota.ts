@@ -212,9 +212,11 @@ export function cellOf(source: QuotaSource, pool: QuotaPool, kind: QuotaCol, now
   if (!out && w.resets_at && w.resets_at <= now && checked < w.resets_at) {
     return NONE(`${whenWords(w.resets_at)} 已重置，还没有新读数（重置前剩 ${pctOf(w.left)}%）`, '已重置');
   }
-  const stale: boolean = source.failing || (checked > 0 && now - checked > source.stale_after);
+  // v84 stale：这次读取降级或失败，表里是更早一次的读数
+  const stale: boolean = source.failing || source.stale === true || (checked > 0 && now - checked > source.stale_after);
   const lines: string[] = windowLines(pool, kind);
-  if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${source.failing ? '，上次读取失败' : ''}` : '上次读取失败');
+  const why: string = source.failing ? '，上次读取失败' : source.stale ? '，最近一次读取降级' : '';
+  if (stale) lines.push(checked > 0 ? `${agoWords(checked, now)}的读数（${whenWords(checked)}）${why}` : '上次读取失败');
   if (out || w.left <= SPENT) {
     const at: number = pool.available_at ?? w.resets_at ?? 0;
     const left: string = at ? leftWords(at, now) : '';
@@ -319,6 +321,16 @@ export function sourceAlert(source: QuotaSource, now: number): string {
   }
   if (!source.failing) return '';
   return source.collected_at > 0 ? `上次读取失败${why}，数据停留在 ${whenWords(source.collected_at)}` : `读取失败${why}`;
+}
+
+/** v84：组名下一行灰字，来源自己附带的话（status、warning、stale）：有 warning 写它，降级了又没说什么写“来源暂时降级”；
+ * 数是上次留下的（stale）而红字没说读数停在几点时，后面接一句“读数停在几点”。和红字（sourceAlert）重复的不写；没有是空串 */
+export function sourceNotice(source: QuotaSource, now: number): string {
+  const said: string = (source.warning ?? '').trim();
+  const words: string = said || (source.status === 'degraded' ? '来源暂时降级' : '');
+  if (!words || (source.failing && said === source.why)) return '';
+  const kept: boolean = source.stale === true && source.collected_at > 0 && !source.failing && !isOld(source, now);
+  return kept ? `${words} · 读数停在 ${whenWords(source.collected_at)}` : words;
 }
 
 /** 账号当前不可用的子池列表（单池沿用原语义，多池逐池核对，避免只看 pools[0] 漏掉 3p 等子池） */

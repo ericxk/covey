@@ -277,7 +277,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 83)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 84)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
         self.assertEqual(web_sync.NOTES_FROM, 82)
         self.assertIn("plugin_op", web_sync.KINDS)
@@ -299,13 +299,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v83)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v84)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v83)",
-                                                 "web contract: page reports v59 (this Bridge v83)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v84)",
+                                                 "web contract: page reports v59 (this Bridge v84)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 

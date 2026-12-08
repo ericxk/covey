@@ -1,7 +1,8 @@
 /* 数据约定 v42：账号与额度。Covey 推来的 settings 条目 quota（jsonb）理成页面要的形状，形状不对的字段当没有；
  * 发件 quota_refresh 的 payload 校验。纯函数，单测在 scripts/quota.test.mjs。 */
 import {
-  QUOTA_KINDS, QUOTA_STATES, type QuotaAccount, type QuotaData, type QuotaKind, type QuotaPool, type QuotaRefresh, type QuotaSource, type QuotaState, type QuotaWindow,
+  QUOTA_KINDS, QUOTA_STATES, QUOTA_STATUSES, type QuotaAccount, type QuotaData, type QuotaKind, type QuotaPool, type QuotaRefresh, type QuotaSource, type QuotaState,
+  type QuotaStatus, type QuotaWindow,
 } from '@shared/api.interface';
 import { count, cut, isObj, obj, seconds, str } from './workbench.util';
 
@@ -76,6 +77,10 @@ function sourceOf(v: unknown): QuotaSource | null {
     read_at: seconds(s.read_at),
     failing: s.failing === true,
     why: s.failing === true ? cut(s.why, 60) : '',
+    // v84：旧 Covey 不推 status 时按 failing 补；warning 同 Covey 的上限 160 字
+    status: (QUOTA_STATUSES as readonly string[]).includes(str(s.status)) ? (str(s.status) as QuotaStatus) : s.failing === true ? 'error' : 'ok',
+    warning: cut(s.warning, 160),
+    stale: s.stale === true,
     usable: count(s.usable),
     total: count(s.total),
     next_available_at: when(s.next_available_at),

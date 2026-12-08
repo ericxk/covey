@@ -566,6 +566,18 @@ def demo_quota(state, now):
             {"alias": "flash-model", "state": "ok", "windows": [win("day", "今日", 0.4, midnight, now - 40)]},
             {"alias": "vision-model", "state": "spent", "available_at": midnight,
              "windows": [win("day", "今日", 1.0, midnight, now - 40)]}]}), title="模型额度", now=now - 40)
+    # What sources add of their own (data contract v84): a warning with a good reading, a degraded read that keeps the last
+    # reading (stale), and a source that degraded on its first read with only a console link and a long warning.
+    daily = {"schema": 1, "collected_at": now - 50, "ttl": 600, "pooled": False, "accounts": [
+        {"alias": "每日 Token（500M）", "state": "ok", "windows": [win("day", "每日额度", 0.23, midnight, now - 50)]}]}
+    store.saved("token-probe", "command", quota.parse({**daily, "title": "令牌额度", "status": "ok",
+                                                      "warning": "令牌 1 小时后过期，记得续签"}), title="令牌额度", now=now - 50)
+    store.saved("daily-token", "command", quota.parse({**daily, "title": "每日额度", "collected_at": now - 12 * 60}),
+                title="每日额度", now=now - 12 * 60)
+    store.degraded("daily-token", "command", "额度接口 503，先显示上次的读数", title="每日额度", now=now - 50)
+    store.degraded("console-only", "command", "额度接口暂时不可用（HTTP 503），先去控制台看今天用了多少；接口恢复后这里会自动换成读数",
+                   title="团队额度", snapshot=quota.parse({"schema": 1, "collected_at": now - 50, "ttl": 600, "accounts": [],
+                                                       "link": "https://console.example.com/quota"}), now=now - 50)
     return [web_sync.item("settings", web_sync.QUOTA_KEY, web_quota.view(state, now))]
 
 
@@ -1016,7 +1028,8 @@ def push(state, base, key_file, now, extra=()):
     os.environ[web_sync.CONFIG_ENV] = str(config)
     runtime = SimpleNamespace(log=lambda *words, **_: None, shutdown=threading.Event(), owner_open_id="ou_demo_owner",
                               # 群里的话题 (v61): the demo's group, when demo_groups wrote it; the demo's owner for who started what.
-                              access=SimpleNamespace(owner_chat=lambda: CHAT, is_owner=lambda user: user == "ou_demo_owner",
+                              access=SimpleNamespace(owner_chat=lambda: CHAT, owner_space=lambda: CHAT,
+                                                     is_owner=lambda user: user == "ou_demo_owner",
                                                      web_groups=lambda: {GROUP: "team"} if (state / "spaces").is_dir() else {}),
                               jobs=SimpleNamespace(topic_jobs=lambda topic, chat: []))
     harnesses = {name: SimpleNamespace(spec=SimpleNamespace(title=title)) for name, title in TITLES.items()}

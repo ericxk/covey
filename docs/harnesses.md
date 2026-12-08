@@ -153,6 +153,10 @@ agy 默认一口气调很多工具、中间一句话不说，看执行过程的�
 - `display` 是卡上的名字；`access` 是换配置卡上“登录或密钥在哪”的提示；`harnesses` 是哪些 Harness 用它（`codex`、`dsh` 的子集，默认都用；旧配置里写着的 `pi` 照常解析、忽略）；`quota_pattern` 是 403 响应里表示额度用完的正则；`busy_hint` 是繁忙失败卡的末句。`headers` 是请求时另带的头；可选 `base_url_env`、`key_file_env`、`header_envs`（头名到环境变量）覆盖地址、密钥文件和头的值。
 - 密钥先读 `key_env` 指的环境变量，再读 `key_file`（相对路径在 `$XDG_CONFIG_HOME` 或 `~/.config` 下，默认 `harness-bridge/<名字>-api-key`，必须本人所有、权限 `600`）。
 - 没有网关时 Codex 只剩自己账号的模型，dsh 没有模型；一个网关的密钥没配时只是它的模型不出现。目录缓存在状态目录的 `native-models/<名字>.json`，繁忙日志在 `<名字>/relay.log`。Codex 的网关请求经本地中继，429 时在中继里等一阵再试（`backends/gateway/relay.py`）。
+- **目录读不到时**（`backends/gateway/connection.py` 的 `CatalogError`）：网关不认密钥（401：密钥无效或过期）、拒绝访问（403：密钥没这项权限，或请求头里的租户和密钥对不上）、密钥没配，照常报错，启动卡上不再列这个网关的模型；超时、连不上、5xx、回的不是目录，沿用上次读到的目录（不管多旧），`relay.log` 记一行 `catalog unavailable, the last one read stands in: <原因>`，网络抖一下不会把启动卡上这个网关的模型清空。缓存的时间不变，下一次刷新照常再问网关。扩展的适配器 `discover_models` 想要同样的待遇就抛 `CatalogError`。
+- **目录字段**：模型窗口读 `max_tokens`，没有时读 `context_window`、`max_context_tokens`；行里有倍率（`display_factor`，如 `0.25x`）或实时健康度（`realtime_content.text`）时拼在 `description` 后面（“倍率 0.25x · 99.5% · 192 req/5m”），最多 200 字。
+- **中继的临时故障**（`relay.py` 的 `TRANSIENT`、`FIRST_BYTE_WAITS`）：客户端还没收到任何字节时，上游回 500、502、503、504，或流在第一个事件前就断了（含连接在回答前被重置），中继等 1 秒、2 秒各再发一次，最多两次，`relay.log` 记 `passing fault, sent again in …`；还不行就把最后一次的回答原样交给客户端。客户端一旦收到了字节就不再重发；上游中途断开时，中继按客户端的协议补一个错误事件收尾（Codex 是 `response.failed` 的 `server_error`，Claude Code 是 `error` 的 `api_error`，Gemini 是 503），而不是让流悄悄停在半截；协议桥里上游没说 `response.completed` 就结束的，也按这样收尾，不再当成正常说完。
+- **内容安全拦截**（`relay.py` 的 `PROHIBITED_TEXTS`：`PROHIBITED_CONTENT`、`prohibited content guidelines`）：同一个请求再发也是同样的结果，所以不重试，转成客户端不会重试的无效请求：还没给客户端字节时回 400（Codex 是 `invalid_request_error` 加 `invalid_prompt`，Claude Code 是 `invalid_request_error`，Gemini 是 `INVALID_ARGUMENT`），已经在流里时把那个错误事件换成同样的无效请求事件。`relay.log` 记 `content blocked, answered as an invalid request`。
 - 目录每行用 `protocol` 写这个模型走哪种协议（`anthropic` 这类旧名照认）；同一个模型能走几种协议时，可以另写 `supported_protocols` 列表，和 `protocol` 合起来算，这个模型在每种协议下都列出。两处都没写的行，只在 `protocol_mode` 是 `default` 时按网关声明的 `protocols` 收下。
 - 目录每行可以用 `supported_reasoning_levels`（或 `efforts`）写这个模型的推理档位。有的网关目录不写档位，或只写一部分，上游其实都收：在网关配置里写 `reasoning_levels`（`low`、`medium`、`high`、`xhigh`、`max` 里的几个），每个模型在目录给的之外都补上这几档。启动卡、换配置卡、开工前的档位校验和协议桥都按补过的列，旧话题选过的这几档照常能用。写之前先用真实请求确认上游真的收、而且真的按档位思考。
 - 扩展带的网关可以挂一个适配器模块（`adapter`）处理不标准的地方，能定义的钩子列在 `backends/gateway/connection.py` 开头。其中 `base_url(gateway, env, protocol)` 给出运行时才知道的地址（比如每台机器不一样的路由），返回空字符串就用声明的地址；部署时设了 `base_url_env` 的仍以它为准。
@@ -202,7 +206,7 @@ chmod 600 ~/.config/harness-bridge/mygw-api-key
 python3 -B bin/covey_service.py restart --state-dir "$STATE_DIR"
 ```
 
-重启后启动卡上 Codex 多出 `mygw/<模型>`（卡上写“Codex · MyGW · 模型名”），dsh 出现网关里 `anthropic-messages` 的模型。没出现时看 `bridge.log` 的 `launch catalog unavailable`：“个人密钥未配置”是密钥文件不在或权限不对，“模型目录不可用”是地址、密钥或网络。
+重启后启动卡上 Codex 多出 `mygw/<模型>`（卡上写“Codex · MyGW · 模型名”），dsh 出现网关里 `anthropic-messages` 的模型。没出现时看 `bridge.log` 的 `launch catalog unavailable`：“个人密钥未配置”是密钥文件不在或权限不对，“HTTP 401”“HTTP 403”是密钥本身或它的权限，“请求超时”“连不上模型目录”是网络或代理，“模型目录不可用（HTTP 404）”多半是地址写错了。
 
 ### dsh（DeepSeek Harness）
 

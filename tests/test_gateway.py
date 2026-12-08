@@ -150,6 +150,62 @@ class GatewayTests(AcmeTestCase):
             connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)
         self.assertEqual(seen, [(upstream_server.server_address[1], "/v1/models", "Bearer " + KEY)])  # Never the other address.
 
+    def test_failures_say_which_and_only_a_refused_key_loses_the_last_directory(self):
+        def http(code):
+            return urllib.error.HTTPError("https://acme", code, "x", {}, io.BytesIO(b"PRIVATE_BODY"))
+
+        cases = [
+            (http(401), True, "不认这个个人密钥（HTTP 401）"), (http(403), True, "拒绝访问（HTTP 403）"),
+            (urllib.error.URLError(TimeoutError()), False, "模型目录请求超时"), (TimeoutError(), False, "模型目录请求超时"),
+            (urllib.error.URLError(ConnectionRefusedError()), False, "连不上模型目录（ConnectionRefusedError）"),
+            (http(502), False, "模型目录暂时不可用（HTTP 502）"), (http(404), False, "模型目录不可用（HTTP 404）"),
+        ]
+        for error, auth, words in cases:
+            with mock.patch("covey.backends.gateway.connection.NO_REDIRECT.open", side_effect=error):
+                with self.assertRaises(connection.CatalogError) as caught:  # No directory read yet: nothing stands in.
+                    connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)
+            self.assertEqual(caught.exception.auth, auth, words)
+            self.assertIn(words, str(caught.exception))
+            self.assertNotIn("PRIVATE_BODY", str(caught.exception))
+        with self.fetch():
+            connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)
+        saved = json.loads(connection.cache_path(acme_gateway(), self.state).read_text())
+        saved["updated_at"] -= 7 * 86400  # Long past CACHE_SECONDS.
+        connection.cache_path(acme_gateway(), self.state).write_text(json.dumps(saved))
+        for error, auth, words in cases:
+            with mock.patch("covey.backends.gateway.connection.NO_REDIRECT.open", side_effect=error):
+                if auth:
+                    with self.assertRaises(connection.CatalogError):
+                        connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)
+                    continue
+                catalog = connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)
+            self.assertEqual(set(catalog), {"gpt-6-astra", "gpt-6.1-sol"}, words)  # The last directory read stands in.
+        # The cache keeps its time (the next refresh asks the gateway again) and each stand-in is in the relay log.
+        self.assertEqual(json.loads(connection.cache_path(acme_gateway(), self.state).read_text())["updated_at"],
+                         saved["updated_at"])
+        log = (self.state / "acme" / "relay.log").read_text()
+        self.assertEqual(log.count("acme catalog unavailable, the last one read stands in: "), 5)
+        self.assertIn("模型目录暂时不可用（HTTP 502）", log)
+        del os.environ["ACME_API_KEY"]  # No key is a refused key too.
+        with self.assertRaisesRegex(connection.CatalogError, "个人密钥未配置"):
+            connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)
+
+    def test_the_directory_names_a_window_its_own_way_and_its_notes_join_the_description(self):
+        listed = connection.parse_catalog([
+            {"id": "a", "protocol": "openai-responses", "context_window": 1048576, "max_output_tokens": 65536,
+             "description": "Fast", "display_factor": "0.25x", "realtime_content": {"text": "🟢 99.5%  · 192 req/5m"}},
+            {"id": "b", "protocol": "openai-responses", "max_context_tokens": 272000, "display_factor": 0.1},
+            {"id": "c", "protocol": "openai-responses", "max_tokens": 400000, "context_window": 128000,
+             "realtime_content": "not an object", "max_output_tokens": True},
+            {"id": "d", "protocol": "openai-responses", "context_window": "big", "description": "x" * 300},
+        ], connection.RESPONSES)
+        self.assertEqual({m: (r.get("max_tokens"), r.get("max_output_tokens")) for m, r in listed.items()},
+                         {"a": (1048576, 65536), "b": (272000, None), "c": (400000, None), "d": (None, None)})
+        self.assertEqual(listed["a"]["description"], "Fast · 倍率 0.25x · 🟢 99.5% · 192 req/5m")
+        self.assertEqual(listed["b"]["description"], "倍率 0.1x")
+        self.assertNotIn("description", listed["c"])
+        self.assertEqual((len(listed["d"]["description"]), listed["d"]["description"][-1]), (200, "…"))
+
     def test_key_comes_from_the_environment_or_an_owner_only_file(self):
         self.assertEqual(connection.api_key(acme_gateway()), KEY)
         del os.environ["ACME_API_KEY"]

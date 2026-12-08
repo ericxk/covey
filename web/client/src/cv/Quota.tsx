@@ -21,6 +21,7 @@ import {
   rowNote,
   sourceAlert,
   sourceInlineHints,
+  sourceNotice,
   sourceWarn,
   sumsOf,
   tablesOf,
@@ -34,7 +35,8 @@ import './m/board-settings.css';
 
 /* 设置页「账号与额度」页签（数据约定 v42，样张 F）：账号｜5 小时剩余｜周剩余一张表，格里只有百分比、细条、时刻；只有日窗口的来源
  * （比如每个模型一份每日额度）另起一张表，账号｜日剩余（tablesOf）。agy 展开（一个号一行，只画这个号近 7 天跑过的模型池）；网关和外接来源
- * 折成一行平均值，点开看每个号；各管各的来源（pooled 为 false）展开、不写平均。只有一个操作：右上角「刷新」。 */
+ * 折成一行平均值，点开看每个号；各管各的来源（pooled 为 false）展开、不写平均。只有一个操作：右上角「刷新」。
+ * v84：来源自己附带的提醒（warning、降级、数是上次的）在组名下一行灰字（sourceNotice），读不到的红字照旧在它上面。 */
 
 /** 表头的悬停：一格的数和来源那一行的平均怎么来的 */
 const HEAD_TITLE: string =
@@ -169,6 +171,7 @@ const PhoneSource: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
   const open: boolean = rotates || isOpen(s, picked);
   const note: string = groupNote(s, open);
   const alert: string = sourceAlert(s, now);
+  const notice: string = sourceNotice(s, now);
   const warn: boolean = sourceWarn(s, now);
   const sums: boolean = !rotates && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
   const hints = sourceInlineHints(s, cols, now, sums);
@@ -187,6 +190,7 @@ const PhoneSource: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
       </div>
       {note || hints.note ? <p className="mq-pnote" title={usableTitle(s) || undefined}>{[note, alert ? '' : hints.note].filter(Boolean).join(' · ')}</p> : null}
       {alert ? <p className="mq-pwhy" role="status">{alert}</p> : null}
+      {notice ? <p className="mq-pnote mq-pwarn" data-testid="quota-notice">{notice}</p> : null}
       {sums ? <div className="mq-pp mq-pavg">{cols.map((k: QuotaCol) => <Meter key={k} kind={k} c={avgCell(s, k, now)} />)}</div> : null}
       {open ? s.accounts.map((a: QuotaAccount, i: number) => <PhoneAccount key={`${a.name}:${i}`} s={s} a={a} cols={cols} now={now} />) : null}
     </section>
@@ -201,6 +205,7 @@ const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
   const foldable: boolean = !rotates;
   const note: string = groupNote(s, open);
   const alert: string = sourceAlert(s, now);
+  const notice: string = sourceNotice(s, now);
   const warn: boolean = sourceWarn(s, now);
   const sums: boolean = foldable && sumsOf(s) && (!open || s.kind === 'gateway') && s.accounts.length > 0;
   const hints = sourceInlineHints(s, cols, now, sums);
@@ -221,6 +226,7 @@ const SourceBlock: React.FC<{ s: QuotaSource; cols: QuotaCol[]; now: number }> =
           ) : null}
           {!alert && hints.note ? <small className="mq-hint" title={hints.noteTitle || undefined}>{hints.note}</small> : null}
           {alert ? <small className="mq-why" role="status">{alert}</small> : null}
+          {notice ? <small className="mq-warn" data-testid="quota-notice">{notice}</small> : null}
         </div>
         {cols.map((k: QuotaCol) => (sums ? <CellView key={k} c={avgCell(s, k, now)} lab={LAB[k]} /> : <span key={k} />))}
       </div>

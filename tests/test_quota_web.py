@@ -152,6 +152,41 @@ class ViewTest(Base):
         self.assertEqual([w["kind"] for w in models["accounts"][0]["pools"][0]["windows"]], ["day"])
         self.assertEqual(models["accounts"][0]["pools"][0]["windows"][0]["left"], 0.14)  # The page gets the day window too.
 
+    def test_status_warning_and_stale_reach_the_page_and_a_first_degraded_read_keeps_its_link(self):
+        from covey.core import quota_sources
+        source = quota_sources.Source(id="probe", kind="command", argv=("true",), title="探针", plugin_protocol=True)
+
+        def take(payload=None, error=None):
+            read = (mock.patch.object(quota_sources, "read", side_effect=error) if error else
+                    mock.patch.object(quota_sources, "read", return_value=quota.parse_plugin_payload(payload, "探针", now=NOW)))
+            with read:
+                quota_sources.take(self.store, source, now=NOW)
+            return self.source("probe")
+
+        console = "https://console.example.com/quota"
+        # Degraded on its first read, with nothing but a console link and a warning: both reach the page.
+        first = take({"status": "degraded", "warning": "额度接口暂时不可用，去控制台看", "link": console})
+        self.assertEqual((first["status"], first["warning"], first["stale"], first["link"], first["accounts"], first["failing"]),
+                         ("degraded", "额度接口暂时不可用，去控制台看", False, console, [], False))
+        daily = {"id": "daily", "alias": "每日 Token", "windows": [{"kind": "day", "label": "每日额度", "used": 0.25}]}
+        ok = take({"status": "ok", "warning": "令牌 1 小时后过期", "pools": [daily], "link": console})
+        self.assertEqual((ok["status"], ok["warning"], ok["stale"], len(ok["accounts"])), ("ok", "令牌 1 小时后过期", False, 1))
+        # Degraded again with no reading: the last reading stays, marked stale, with what the source says now.
+        kept = take({"status": "degraded", "warning": "额度接口 503"})
+        self.assertEqual((kept["status"], kept["warning"], kept["stale"], len(kept["accounts"]), kept["link"]),
+                         ("degraded", "额度接口 503", True, 1, console))
+        failed = take(error=quota_sources.SourceError("HTTP 401", warning="个人密钥过期，换一个"))
+        self.assertEqual((failed["status"], failed["failing"], failed["why"], failed["warning"], failed["stale"]),
+                         ("error", True, "HTTP 401", "个人密钥过期，换一个", True))
+        # An entry an older Covey wrote, without status, warning or stale: only whether its last read failed.
+        for error, status in (("boom", "error"), ("", "ok")):
+            entry = self.store.read("probe")
+            for key in ("status", "warning", "stale"):
+                entry.pop(key, None)
+            entry["error"] = error
+            self.store._write("probe", entry)
+            self.assertEqual((self.source("probe")["status"], self.source("probe")["stale"]), (status, False))
+
     def test_texts_pass_the_whitelist_but_the_login_does_not(self):
         self.store.saved("evil", "command", snap(row("A1", login="me@example.com")), title="https://x.example.com/secret", now=NOW)
         entry = self.store.read("evil")

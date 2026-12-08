@@ -433,13 +433,14 @@ def take(store, source, now=None) -> dict:
         LOG.warning("quota source %s raised %s: %s", source.id, type(exc).__name__, exc)
         return store.failed(source.id, source.kind, f"读取出错：{type(exc).__name__}", title=source.title, now=now)
     if snapshot.get("status") == "degraded":
-        has_data = bool(snapshot.get("accounts"))
+        # With no reading in it, the snapshot still carries the source's link and warning: Store.degraded keeps them
+        # when there is no earlier reading to keep instead (a source that degrades on its first read).
         return store.degraded(
             source.id,
             source.kind,
             str(snapshot.get("warning") or ""),
             title=source.title,
-            snapshot=snapshot if has_data else None,
+            snapshot=snapshot,
             now=now,
         )
     return store.saved(source.id, source.kind, snapshot, title=source.title, now=now)

@@ -308,6 +308,64 @@ class ResponsesBridgeCoreTests(unittest.TestCase):
                 finally:
                     transport.close()
 
+    def test_bridges_end_a_cut_off_stream_with_an_error_and_a_content_block_as_an_invalid_request(self):
+        blocked = "Request blocked due to prohibited content guidelines"
+        delta = {"type": "response.output_text.delta", "delta": "Hel"}
+        replies = {
+            # Cut off after its first words, no response.completed: an error, not an answer that looks whole.
+            "cut": (200, "text/event-stream", _sse_bytes([{"type": "response.created"}, delta])[:-len(b"data: [DONE]\n\n")]),
+            # Blocked once the words began: an in-stream invalid request.
+            "late": (200, "text/event-stream", _sse_bytes([delta, {"type": "response.failed", "response": {
+                "error": {"code": "PROHIBITED_CONTENT", "message": blocked}}}])),
+            # Blocked before any byte (a 500 that says so): a 400, sent upstream once.
+            "early": (500, "application/json", json.dumps({"error": {"code": 500, "message": blocked}}).encode()),
+        }
+        calls = []
+
+        def upstream(handler, body):
+            case = json.loads(body)["input"][0]["content"][0]["text"]
+            calls.append(case)
+            _send_bytes(handler, *replies[case])
+
+        def ask(srv, case, stream, gemini=False):
+            if gemini:
+                action = "streamGenerateContent" if stream else "generateContent"
+                return _http_call(f"{srv.base_url}/v1beta/models/m1:{action}", "POST",
+                                  {"contents": [{"role": "user", "parts": [{"text": case}]}]})
+            return _http_call(srv.base_url + "/v1/messages", "POST",
+                              {"model": "m1", "stream": stream, "messages": [{"role": "user", "content": case}]})
+
+        with LoopbackServer(upstream, "cut-resp", read_body=read_http_body, verbs=("POST",)) as up:
+            transport = BusyTransport(name="g", display="G")
+            self.addCleanup(transport.close)
+            spec = [ModelSpec("m1", "M1")]
+            upstream_client = ResponsesUpstream(up.base_url, transport=transport, responses_path="/responses")
+            anthropic = AnthropicResponsesBridge(upstream_client, spec, default_model="m1")
+            gemini = GeminiResponsesBridge(upstream_client, spec, default_model="m1")
+            with LoopbackServer(anthropic.handle, "anth-cut", read_body=read_http_body, verbs=("POST",)) as a_srv, \
+                    LoopbackServer(gemini.handle, "gem-cut", read_body=read_http_body, verbs=("POST",)) as g_srv:
+                status, raw, _ = ask(a_srv, "cut", True)
+                self.assertEqual(status, 200)
+                self.assertIn('"delta": {"type": "text_delta", "text": "Hel"}', raw.decode())
+                self.assertIn('"type": "api_error", "message": "Upstream stream failed:', raw.decode())
+                self.assertNotIn("message_stop", raw.decode())
+                status, raw, _ = ask(a_srv, "late", True)
+                self.assertIn('event: error\ndata: {"type": "error", "error": {"type": "invalid_request_error", '
+                              f'"message": "{blocked}"}}}}', raw.decode())
+                status, raw, _ = ask(a_srv, "late", False)
+                self.assertEqual((status, json.loads(raw)["error"]["type"]), (400, "invalid_request_error"))
+                status, raw, _ = ask(g_srv, "late", True, gemini=True)
+                self.assertIn(f'"error": {{"code": 400, "message": "{blocked}", "status": "INVALID_ARGUMENT"}}', raw.decode())
+                status, raw, _ = ask(g_srv, "cut", False, gemini=True)
+                self.assertEqual((status, json.loads(raw)["error"]["status"]), (500, "INTERNAL"))
+                calls.clear()
+                for srv, gem in ((a_srv, False), (g_srv, True)):
+                    status, raw, _ = ask(srv, "early", False, gemini=gem)
+                    error = json.loads(raw)["error"]
+                    self.assertEqual((status, error["message"]), (400, f"Upstream error (400): {blocked}"))
+                    self.assertEqual(error["status"] if gem else error["type"], "INVALID_ARGUMENT" if gem else "invalid_request_error")
+                self.assertEqual(calls, ["early", "early"])  # Never sent again.
+
     def test_passthrough_relay_optional_anthropic_normalization_and_model_rewrite(self):
         captured: list[tuple[dict, dict]] = []
 
