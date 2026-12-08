@@ -3,6 +3,11 @@
 支持按协议面发现和缓存模型目录（OpenAI Responses / Anthropic Messages / Gemini GenAI），并兼容
 ``env``（密钥进子进程环境变量）和 ``relay_lazy``（由本机回环中继惰性读取密钥、不暴露给子进程）两种鉴权方式。
 密钥从不进 argv、配置文件或日志。
+
+扩展网关的适配器（``Gateway.adapter``）按需定义这些钩子，没定义的走核心默认：``ensure_ready``（每次读目录、每轮转发
+前先调，比如冷启动本机常驻网关）、``base_url``（运行时才知道的地址，见 core/gateways.py ``upstream_url``）、
+``discover_models``（非标准的模型目录）、``token_loader``/``api_key`` 与 ``headers``（惰性读凭据、另带请求头）、
+``is_ready``（不联网判断能不能用）、``resolve_upstream_model``（公开 id 还原成上游 id）。
 """
 from __future__ import annotations
 
@@ -20,6 +25,7 @@ from covey.core.gateways import (  # api_key lives in core/gateways.py where the
     PROTO_RESPONSES,
     adapter_module,
     api_key,
+    upstream_url,
 )
 from covey.core.logs import line_log
 from covey.core.state import read_json, write_json
@@ -118,11 +124,11 @@ def gateway_headers(gateway, env=None) -> dict[str, str]:
     return merged
 
 
-def _models_url(gateway, protocol: str = "") -> str:
+def _models_url(gateway, protocol: str = "", env=None) -> str:
     path = gateway.models_path
     if not path:
         return ""
-    base = gateway.url_for(protocol)
+    base = upstream_url(gateway, protocol, env)
     if base.endswith("/v1") and path.startswith("/v1/"):
         return base + path[3:]
     return base + path
@@ -138,7 +144,7 @@ def fetch_models(gateway, timeout=20, env=None, protocol: str = ""):
             if not isinstance(rows, list):
                 raise ValueError(f"{gateway.display} 模型目录格式无效")
             return [row for row in rows if isinstance(row, dict)]
-    url = _models_url(gateway, protocol)
+    url = _models_url(gateway, protocol, env)
     if not url:
         return []
     key = token_loader(gateway, env)()
@@ -204,10 +210,13 @@ def parse_catalog(rows, protocol, protocol_mode: str = "field", default_protocol
         model = _row_model_id(row)
         if not model or model in DISABLED_MODELS or row.get("status") in {"deprecated", "removed"} or row.get("hidden"):
             continue
-        raw_proto = row.get("protocol")
-        if isinstance(raw_proto, str) and raw_proto.strip():
-            norm_proto = gateways.normalize_protocol(raw_proto)
-            if norm_proto != protocol:
+        # A row names its wire protocol in ``protocol``; a model served over several lists them all in
+        # ``supported_protocols`` too, and is offered on each of them.
+        listed = row.get("supported_protocols")
+        named = [row.get("protocol"), *(listed if isinstance(listed, list) else ())]
+        named = [raw for raw in named if isinstance(raw, str) and raw.strip()]
+        if named:
+            if protocol not in {gateways.normalize_protocol(raw) for raw in named}:
                 continue
         elif protocol_mode == "default":
             if default_protocols and protocol not in default_protocols:

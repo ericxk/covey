@@ -109,7 +109,7 @@ class Gateway:
     protocol_mode: str = "field"  # "field" 按行内 protocol 过滤；"default" 缺省行按声明协议全收。
     allow_bridge: bool = True  # 允许核心用内置协议桥把 openai-responses 翻译给 claude/agy/dsh。
     auth_mode: str = "env"  # "env" 传统环境变量直传；"relay_lazy" 本地回环中继惰性读密钥。
-    adapter: str = ""  # 可选扩展适配器模块路径（承载冷启动、非标发现或 ID 还原）。
+    adapter: str = ""  # 可选扩展适配器模块路径（承载冷启动、运行时才知道的地址、非标发现或 ID 还原）。
     normalize_anthropic: bool = False  # 可选标准 Anthropic 请求协议归一（sdk-cli -> cli）。
 
     @property
@@ -502,6 +502,25 @@ def adapter_module(gateway):
         return importlib.import_module(gateway.adapter)
     except Exception as exc:
         raise ValueError(f"{gateway.display} 适配器模块无法加载（{gateway.adapter}: {type(exc).__name__}）") from exc
+
+
+def upstream_url(gateway, protocol: str = "", env=None) -> str:
+    """Where ``gateway`` serves ``protocol`` right now.
+
+    A deployment's ``base_url_env`` override wins. Otherwise an adapter may define ``base_url(gateway, env, protocol)``
+    for an address the manifest cannot name, only known at run time (say a route id that differs per machine); it gets
+    the canonical protocol name and returns '' to keep the declared address. Last come ``protocol_urls`` and
+    ``base_url`` (``Gateway.url_for``). The hook's errors (ValueError for "not set up") reach the caller as they are.
+    """
+    override = os.environ.get(gateway.base_url_env, "").strip() if gateway.base_url_env else ""
+    hook = None if override else getattr(adapter_module(gateway), "base_url", None)
+    if callable(hook):
+        url = hook(gateway, env, normalize_protocol(protocol))
+        if not isinstance(url, str):
+            raise ValueError(f"{gateway.display} 适配器给出的地址无效")
+        if url.strip():
+            return url.strip().rstrip("/")
+    return gateway.url_for(protocol)
 
 
 def api_key(gateway, environ=None):

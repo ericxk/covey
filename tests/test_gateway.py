@@ -82,6 +82,22 @@ class GatewayTests(AcmeTestCase):
                          ["low", "high", "max"])
         self.assertEqual(messages["ali-deepseek-v4.1-flash"]["default_reasoning_level"], "high")
 
+    def test_a_model_listing_supported_protocols_is_offered_on_each(self):
+        both = [
+            # One row per model, ``protocol`` naming one of them and ``supported_protocols`` all.
+            {"id": "seed-evolving", "protocol": "anthropic",
+             "supported_protocols": ["anthropic-messages", "openai-responses"]},
+            {"id": "responses-only", "supported_protocols": ["responses", "unknown-wire"]},
+            {"id": "nothing-known", "supported_protocols": ["unknown-wire"]},
+            {"id": "not-a-list", "protocol": "anthropic-messages", "supported_protocols": "openai-responses"},
+        ]
+        self.assertEqual(set(connection.parse_catalog(both, connection.RESPONSES)), {"seed-evolving", "responses-only"})
+        self.assertEqual(set(connection.parse_catalog(both, connection.MESSAGES)), {"seed-evolving", "not-a-list"})
+        # A named protocol is what counts even where unnamed rows would be taken by default.
+        default = connection.parse_catalog(both + [{"id": "unnamed"}], connection.GENAI, protocol_mode="default",
+                                           default_protocols=(connection.GENAI,))
+        self.assertEqual(set(default), {"unnamed"})
+
     def test_request_carries_key_and_source_and_the_cache_expires(self):
         with self.fetch() as urlopen:
             connection.refresh_catalog(acme_gateway(), self.state, connection.RESPONSES)

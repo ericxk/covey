@@ -619,6 +619,81 @@ class ConnectionDiscoveryTests(unittest.TestCase):
         }, "")
         self.assertEqual(connection.fetch_models(gw_empty), [])
 
+    def test_adapter_base_url_routes_the_directory_and_turns(self):
+        """An address only the adapter knows (a per-machine route under the port's root) reaches every upstream call."""
+        seen: list[tuple[str, str]] = []
+
+        def fake_up(handler, body):
+            seen.append((handler.command, handler.path))
+            if handler.path == "/route/r1/api/models":
+                _send_bytes(handler, 200, "application/json", json.dumps({
+                    "models": [{"id": "gpt-6-pub", "display_name": "GPT 6 Pub"}],
+                }).encode("utf-8"))
+            elif handler.path == "/route/r1/api/responses":
+                _send_bytes(handler, 200, "text/event-stream", _sample_responses_sse(text="ok"))
+            else:
+                _send_bytes(handler, 404, "application/json", b"{}")
+
+        mod_name = "tests._fake_route_adapter_unit"
+        asked: list[tuple[object, str]] = []
+        fake_mod = types.ModuleType(mod_name)
+        fake_mod.token_loader = lambda gw, env=None: (lambda: "route-tok")
+        sys.modules[mod_name] = fake_mod
+        self.addCleanup(sys.modules.pop, mod_name, None)
+
+        with tempfile.TemporaryDirectory() as td, \
+                LoopbackServer(fake_up, "up-route", read_body=read_http_body, verbs=("GET", "POST")) as up:
+            def base_url(gw, env, protocol):
+                asked.append((env, protocol))
+                return up.base_url + "/route/r1/api/"
+
+            fake_mod.base_url = base_url
+            gw = gateways.parse("routed", {
+                "display": "Routed", "prefix": "rt/", "base_url": up.base_url,
+                "protocols": ["openai-responses"], "models_path": "/models", "protocol_mode": "default",
+                "auth_mode": "relay_lazy", "adapter": mod_name,
+            }, "")
+            self.assertIn("gpt-6-pub", connection.catalog_for_harness(gw, Path(td), "codex", refresh=True))
+            with gateway_relay(None, gw, Path(td), "codex", model="gpt-6-pub", effort="high",
+                               env={"X": "1"}) as (relay, _specs):
+                status, _, _ = _http_call(relay.base_url + "/responses", "POST", {"model": "gpt-6-pub", "input": []})
+            self.assertEqual(status, 200)
+            with gateway_relay(None, gw, Path(td), "claude", model="gpt-6-pub", effort="high") as (server, _specs):
+                status, _, _ = _http_call(server.base_url + "/v1/messages", "POST", {
+                    "model": "gpt-6-pub", "max_tokens": 64, "messages": [{"role": "user", "content": "hi"}]})
+            self.assertEqual(status, 200)
+        self.assertEqual(seen, [("GET", "/route/r1/api/models"), ("POST", "/route/r1/api/responses"),
+                                ("POST", "/route/r1/api/responses")])
+        # The hook gets the canonical protocol name and the turn's environment.
+        self.assertEqual({proto for _env, proto in asked}, {connection.RESPONSES})
+        self.assertIn(({"X": "1"}, connection.RESPONSES), asked)
+
+    def test_upstream_url_keeps_the_override_and_the_declared_address(self):
+        mod_name = "tests._fake_url_adapter_unit"
+        fake_mod = types.ModuleType(mod_name)
+        sys.modules[mod_name] = fake_mod
+        self.addCleanup(sys.modules.pop, mod_name, None)
+        gw = gateways.parse("urlgw", {
+            "display": "UrlGW", "prefix": "ug/", "base_url": "http://127.0.0.1:9/root/",
+            "base_url_env": "UNIT_URLGW_BASE_URL", "auth_mode": "relay_lazy", "adapter": mod_name,
+            "protocols": {"anthropic-messages": "http://127.0.0.1:9/messages", "openai-responses": ""},
+        }, "")
+        with mock.patch.dict(os.environ, {"UNIT_URLGW_BASE_URL": ""}):
+            # No hook: the declared per-protocol endpoint, else base_url.
+            self.assertEqual(gateways.upstream_url(gw, "anthropic"), "http://127.0.0.1:9/messages")
+            self.assertEqual(gateways.upstream_url(gw, connection.RESPONSES), "http://127.0.0.1:9/root")
+            fake_mod.base_url = lambda gw, env, protocol: "" if protocol == connection.MESSAGES else "http://127.0.0.1:9/r/"
+            self.assertEqual(gateways.upstream_url(gw, "anthropic"), "http://127.0.0.1:9/messages")
+            self.assertEqual(gateways.upstream_url(gw, connection.RESPONSES), "http://127.0.0.1:9/r")
+            fake_mod.base_url = lambda gw, env, protocol: None
+            with self.assertRaisesRegex(ValueError, "适配器给出的地址无效"):
+                gateways.upstream_url(gw, connection.RESPONSES)
+        # A deployment's override wins and the hook is not asked.
+        fake_mod.base_url = mock.Mock(side_effect=AssertionError("asked"))
+        with mock.patch.dict(os.environ, {"UNIT_URLGW_BASE_URL": "http://127.0.0.1:9/pinned/"}):
+            self.assertEqual(gateways.upstream_url(gw, connection.RESPONSES), "http://127.0.0.1:9/pinned")
+        fake_mod.base_url.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

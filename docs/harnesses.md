@@ -145,6 +145,8 @@ agy 默认一口气调很多工具、中间一句话不说，看执行过程的�
 - `display` 是卡上的名字；`access` 是换配置卡上“登录或密钥在哪”的提示；`harnesses` 是哪些 Harness 用它（`codex`、`dsh` 的子集，默认都用；旧配置里写着的 `pi` 照常解析、忽略）；`quota_pattern` 是 403 响应里表示额度用完的正则；`busy_hint` 是繁忙失败卡的末句。`headers` 是请求时另带的头；可选 `base_url_env`、`key_file_env`、`header_envs`（头名到环境变量）覆盖地址、密钥文件和头的值。
 - 密钥先读 `key_env` 指的环境变量，再读 `key_file`（相对路径在 `$XDG_CONFIG_HOME` 或 `~/.config` 下，默认 `harness-bridge/<名字>-api-key`，必须本人所有、权限 `600`）。
 - 没有网关时 Codex 只剩自己账号的模型，dsh 没有模型；一个网关的密钥没配时只是它的模型不出现。目录缓存在状态目录的 `native-models/<名字>.json`，繁忙日志在 `<名字>/relay.log`。Codex 的网关请求经本地中继，429 时在中继里等一阵再试（`backends/gateway/relay.py`）。
+- 目录每行用 `protocol` 写这个模型走哪种协议（`anthropic` 这类旧名照认）；同一个模型能走几种协议时，可以另写 `supported_protocols` 列表，和 `protocol` 合起来算，这个模型在每种协议下都列出。两处都没写的行，只在 `protocol_mode` 是 `default` 时按网关声明的 `protocols` 收下。
+- 扩展带的网关可以挂一个适配器模块（`adapter`）处理不标准的地方，能定义的钩子列在 `backends/gateway/connection.py` 开头。其中 `base_url(gateway, env, protocol)` 给出运行时才知道的地址（比如每台机器不一样的路由），返回空字符串就用声明的地址；部署时设了 `base_url_env` 的仍以它为准。
 
 ### 每日额度用完
 

@@ -173,7 +173,7 @@ def gateway_relay(request, gateway, state_dir, harness: str, *, model: str = "",
     hold = quota_hold.Hold(state_dir, gateway) if (state_dir and gateway.quota_pattern) else None
     loader = connection.token_loader(gateway, env)
     headers = connection.gateway_headers(gateway, env)
-    upstream_base = gateway.url_for(proto)
+    upstream_base = connection.upstream_url(gateway, proto, env)
 
     catalog_rows = connection.cached_catalog(gateway, state_dir, proto) if state_dir else {}
     specs = model_specs(gateway, catalog_rows, default_model=model, default_effort=effort or "high")

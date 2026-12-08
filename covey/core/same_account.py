@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import threading
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
+LOG = logging.getLogger(__name__)
 FRESH = 30.0
 _cache: dict = {}
 _lock = threading.Lock()
@@ -92,8 +94,11 @@ def own_login(harness, environ=None):
 def gateway_login(gateway, environ=None, harness=""):
     """(address, key digest) of ``gateway`` (core/gateways.py Gateway): its key from its variable, else its file.
 
-    When ``harness`` is given, compares against the protocol-specific endpoint URL used for that Harness if declared.
+    When ``harness`` is given, compares against the address that Harness's protocol is served at (an adapter's
+    run-time address included, core/gateways.py ``upstream_url``); one the adapter cannot give yet is no login.
     """
+    from covey.core import gateways
+
     environ = os.environ if environ is None else environ
     key = str(environ.get(gateway.key_env) or "").strip() if gateway.key_env else ""
     if not key:
@@ -101,16 +106,16 @@ def gateway_login(gateway, environ=None, harness=""):
             key = gateway.key_path().read_text().strip()
         except OSError:
             key = ""
+    if not key:
+        return None
     env_url = str(environ.get(gateway.base_url_env) or "").strip() if gateway.base_url_env else ""
-    if env_url:
-        raw_url = env_url
-    elif harness:
-        proto, _bridged = gateway.wire_for(harness)
-        raw_url = gateway.url_for(proto) if proto else gateway.base_url
-    else:
-        raw_url = gateway.base_url
+    try:
+        raw_url = env_url or gateways.upstream_url(gateway, gateway.wire_for(harness)[0] if harness else "", environ)
+    except ValueError as exc:
+        LOG.warning("gateway %r has no address to compare with %s's own login: %s", gateway.name, harness, exc)
+        return None
     url = address(raw_url)
-    return (url, digest(key)) if url and key else None
+    return (url, digest(key)) if url else None
 
 
 def folded(harness, environ=None) -> tuple:

@@ -137,6 +137,24 @@ class ConfiguredGatewayTest(unittest.TestCase):
         self.assertTrue(gateways.ready(gw))
         self.assertIsNone(same_account.gateway_login(gw))
 
+    def test_same_account_compares_the_adapters_run_time_address(self):
+        mod_name = "tests._fake_gw_route_unit"
+        fake_mod = types.ModuleType(mod_name)
+        fake_mod.base_url = lambda gw, env, protocol: "https://gw.example/route/" + protocol
+        sys.modules[mod_name] = fake_mod
+        self.addCleanup(sys.modules.pop, mod_name, None)
+        gw = gateways.parse("routed", {**OWN, "adapter": mod_name, "protocols": ["openai-responses"]}, "")
+        with mock.patch.dict(os.environ, {"MYGW_KEY": "secret-routed-key"}, clear=False):
+            self.assertEqual(same_account.gateway_login(gw, harness="codex"),
+                             ("https://gw.example/route/openai-responses", same_account.digest("secret-routed-key")))
+
+            def not_set_up(gw, env, protocol):
+                raise ValueError("路由未配置")
+
+            fake_mod.base_url = not_set_up
+            with self.assertLogs("covey.core.same_account", "WARNING"):
+                self.assertIsNone(same_account.gateway_login(gw, harness="codex"))
+
     def test_forward_compatibility_and_rollback_safe_config(self):
         # strict=False (used by configure()) logs and ignores future fields & future harnesses instead of crashing.
         gateways.configure({"future": {
