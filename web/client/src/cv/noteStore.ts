@@ -785,9 +785,11 @@ function finalizeSuccessfulSave(
     updatedAt: Date.now(),
     dirty: stillDirty,
   });
+  const resolvedMeta: NoteMeta | null = nextMeta
+    ?? (latest.meta?.encoding_error ? null : latest.meta);
   patchEntry(scope, key, {
     serverRev: nextRev,
-    meta: nextMeta ?? latest.meta,
+    meta: resolvedMeta,
     dirty: stillDirty,
     syncStatus: stillDirty ? 'saving' : 'saved',
     syncError: '',
@@ -806,6 +808,7 @@ async function executeOneSave(
   const id: string = noteKeyOf(scope, key);
   let snap: NoteEntryState = getEntry(scope, key);
   if (!snap.loaded && !opts.force) return false;
+  if (snap.meta?.encoding_error && !opts.force) return false;
   if (!snap.dirty && !opts.force && opts.lastSentAt === undefined) return true;
   if (snap.localConflict && !opts.force) return false;
 
@@ -1243,13 +1246,22 @@ export async function syncFeishuNoteDoc(
   syncMode: NoteSyncMode,
   qc: QueryClient | null,
   appendMarkdown?: string,
+  confirmToken?: string,
 ): Promise<{ ok: boolean; timeout?: boolean; message: string; conflict?: NoteOpConflict; doc?: NoteOpDoc }> {
   const id: string = noteKeyOf(scope, key);
-  if (feishuInFlight.has(id) || getEntry(scope, key).feishuBusy) {
+  const beforeEntry: NoteEntryState = getEntry(scope, key);
+  if (feishuInFlight.has(id) || beforeEntry.feishuBusy) {
     return { ok: false, message: '飞书文档正在同步，请稍候' };
   }
+  const resolvedConfirmToken: string = syncMode === 'overwrite_force'
+    ? (confirmToken ?? beforeEntry.feishuConflict?.confirm_token ?? '').trim()
+    : '';
   feishuInFlight.add(id);
-  patchEntry(scope, key, { feishuBusy: true, feishuError: '', feishuConflict: null });
+  patchEntry(scope, key, {
+    feishuBusy: true,
+    feishuError: '',
+    ...(syncMode === 'overwrite_force' ? {} : { feishuConflict: null }),
+  });
   try {
     const cur: NoteEntryState = getEntry(scope, key);
     if (cur.dirty && !cur.localConflict) {
@@ -1265,18 +1277,19 @@ export async function syncFeishuNoteDoc(
       scope,
       sync_mode: syncMode,
       ...(appendMarkdown?.trim() ? { append_markdown: appendMarkdown.trim() } : {}),
+      ...(resolvedConfirmToken ? { confirm_token: resolvedConfirmToken } : {}),
     };
     const res: OpResult = await noteOpRunner(buildNoteOutboxRequest(makeNoteOpId(), scope, key, payload), qc, FEISHU_OP_WAIT_MS);
     if (res.phase === 'timeout') {
       const msg = syncMode === 'append'
         ? '追加请求已提交但等待超时，内容可能已写入飞书文档，请先去飞书文档确认，避免重复追加'
         : '同步请求已提交但等待超时，请先去飞书文档确认当前内容是否已更新';
-      patchEntry(scope, key, { feishuError: msg });
+      patchEntry(scope, key, { feishuError: msg, feishuConflict: null });
       return { ok: false, timeout: true, message: msg };
     }
     if (res.phase !== 'done') {
       const msg: string = res.message || '同步飞书文档失败';
-      patchEntry(scope, key, { feishuError: msg });
+      patchEntry(scope, key, { feishuError: msg, feishuConflict: null });
       return { ok: false, message: msg };
     }
     const data: NoteOpResult | undefined = asNoteResult(res.data);

@@ -73,8 +73,10 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
 
   const feishu = entry.meta?.feishu ?? null;
   const conflict: NoteOpConflict | null = entry.feishuConflict;
-  const pendingCount: number = feishu?.pending_append ?? 0;
-  const actionsLocked: boolean = entry.feishuBusy || readOnly || !entry.loaded;
+  const diverged: boolean = Boolean(feishu?.diverged);
+  const encodingError: boolean = Boolean(entry.meta?.encoding_error);
+  const pendingCount: number = diverged ? 0 : (feishu?.pending_append ?? 0);
+  const actionsLocked: boolean = entry.feishuBusy || readOnly || !entry.loaded || encodingError;
 
   useEffect(() => {
     setTitleInput(defaultTitle);
@@ -136,7 +138,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, mobile]);
 
-  const statusTone: 'linked' | 'warn' | 'off' | 'idle' = conflict
+  const statusTone: 'linked' | 'warn' | 'off' | 'idle' = conflict || diverged
     ? 'warn'
     : feishu
       ? 'linked'
@@ -149,9 +151,11 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
     : conflict
       ? '覆盖待确认'
       : feishu
-        ? pendingCount > 0 || entry.dirty
-          ? `飞书 · 待追加${pendingCount > 0 ? ` ${pendingCount}` : ''}`
-          : '飞书 · 已同步'
+        ? diverged
+          ? '飞书 · 已分叉'
+          : pendingCount > 0 || entry.dirty
+            ? `飞书 · 待追加${pendingCount > 0 ? ` ${pendingCount}` : ''}`
+            : '飞书 · 已同步'
         : entry.feishuReady === false
           ? '飞书未登录'
           : '同步飞书';
@@ -243,7 +247,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
   };
 
   const handleOverwriteForce = async (): Promise<void> => {
-    const res = await syncFeishuNoteDoc(scope, targetKey, 'overwrite_force', qc);
+    const res = await syncFeishuNoteDoc(scope, targetKey, 'overwrite_force', qc, undefined, conflict?.confirm_token);
     if (res.ok) {
       toast.success(res.message);
     } else if (res.timeout) {
@@ -308,13 +312,19 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
         data-testid="note-feishu-trigger"
         aria-haspopup="dialog"
         aria-expanded={open}
-        title={feishu ? `已关联飞书文档：${feishu.doc_title || feishu.doc_token}` : '关联或同步到飞书云文档'}
+        title={
+          feishu
+            ? diverged
+              ? `已关联飞书文档（已分叉，需走全量覆盖校验）：${feishu.doc_title || feishu.doc_token}`
+              : `已关联飞书文档：${feishu.doc_title || feishu.doc_token}`
+            : '关联或同步到飞书云文档'
+        }
         onClick={() => {
           if (open) setOpen(false);
           else openAtTrigger();
         }}
       >
-        {conflict ? (
+        {conflict || diverged ? (
           <AlertTriangle strokeWidth={1.6} aria-hidden="true" />
         ) : entry.feishuReady === false && !feishu ? (
           <CloudOff strokeWidth={1.6} aria-hidden="true" />
@@ -354,7 +364,7 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                     <span>覆盖前发现改动或评论</span>
                   </div>
                   <p className="nf-guard-msg">{conflict.message}</p>
-                  <p className="nf-hint">覆盖会直接替换飞书文档内容，飞书上的原有内容与评论不会被 Covey 备份（本地笔记不受影响）。</p>
+                  <p className="nf-hint">覆盖前会在本机备份飞书远端正文快照与本地笔记，但飞书文档原有的评论与富媒体块不会保留。</p>
                   <ul className="nf-guard-facts">
                     {conflict.remote_rev !== undefined ? (
                       <li>远端最新修订：v{String(conflict.remote_rev)}</li>
@@ -366,15 +376,19 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                       <li>受保护富媒体块：{formatRichBlockNames(conflict.rich_blocks)}</li>
                     ) : null}
                   </ul>
+                  {entry.feishuError ? (
+                    <div className="nf-err" role="alert">{entry.feishuError}</div>
+                  ) : null}
                   <div className="nf-guard-acts">
                     <button
                       type="button"
-                      className="btn sm pri"
+                      className={`btn sm${diverged ? '' : ' pri'}`}
                       data-testid="feishu-conflict-append"
-                      disabled={actionsLocked}
+                      disabled={actionsLocked || diverged}
+                      title={diverged ? '已同步内容发生改动，与飞书文档已分叉，不能安全追加' : undefined}
                       onClick={() => void handleAppend()}
                     >
-                      改用安全追加（推荐）
+                      {diverged ? '安全追加不可用（已分叉）' : '改用安全追加（推荐）'}
                     </button>
                     <button
                       type="button"
@@ -433,50 +447,103 @@ export const NoteFeishuMenu: React.FC<NoteFeishuMenuProps> = ({
                     </a>
                   </div>
 
+                  {diverged ? (
+                    <div className="nf-diverged" role="alert" data-testid="note-feishu-diverged">
+                      <div className="nf-diverged-head">
+                        <AlertTriangle strokeWidth={1.7} aria-hidden="true" />
+                        <span>已同步内容与飞书文档已分叉</span>
+                      </div>
+                      <p className="nf-diverged-tx">
+                        本地已同步条目有修改、删除或上方插入，不能继续安全追加。请改用全量覆盖校验重新对齐。
+                      </p>
+                    </div>
+                  ) : null}
+
                   {entry.feishuError ? (
                     <div className="nf-err" role="alert">{entry.feishuError}</div>
                   ) : null}
 
                   <div className="nf-sync-acts">
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      data-testid="note-feishu-append-btn"
-                      disabled={actionsLocked}
-                      onClick={() => void handleAppend()}
-                    >
-                      <Upload strokeWidth={1.6} aria-hidden="true" />
-                      <span>
-                        {entry.feishuBusy
-                          ? '正在追加…'
-                          : pendingCount > 0
-                            ? `安全追加新条目（${pendingCount}）`
-                            : '安全追加新条目'}
-                      </span>
-                    </button>
-                    <div className="nf-sub-acts">
-                      <button
-                        type="button"
-                        className="btn sm"
-                        data-testid="note-feishu-overwrite-btn"
-                        disabled={actionsLocked}
-                        onClick={() => void handleOverwriteCheck()}
-                      >
-                        全量覆盖同步…
-                      </button>
-                      <button
-                        type="button"
-                        className="btn sm"
-                        data-testid="note-feishu-rebind-btn"
-                        disabled={actionsLocked}
-                        onClick={() => setRebindMode(true)}
-                      >
-                        更换文档
-                      </button>
-                    </div>
-                    <div className="nf-hint">
-                      默认只在文档末尾追加新增条目，不会误伤你在飞书里的批注与排版；全量覆盖前会强制校验版本与评论。
-                    </div>
+                    {diverged ? (
+                      <>
+                        <button
+                          type="button"
+                          className="btn sm pri"
+                          data-testid="note-feishu-overwrite-btn"
+                          disabled={actionsLocked}
+                          onClick={() => void handleOverwriteCheck()}
+                        >
+                          <Upload strokeWidth={1.6} aria-hidden="true" />
+                          <span>{entry.feishuBusy ? '正在校验…' : '全量覆盖校验并同步…'}</span>
+                        </button>
+                        <div className="nf-sub-acts">
+                          <button
+                            type="button"
+                            className="btn sm"
+                            data-testid="note-feishu-append-btn"
+                            disabled
+                            title="已同步条目发生改动，与飞书文档已分叉，请先走全量覆盖校验"
+                            onClick={() => void handleAppend()}
+                          >
+                            安全追加不可用
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            data-testid="note-feishu-rebind-btn"
+                            disabled={actionsLocked}
+                            onClick={() => setRebindMode(true)}
+                          >
+                            更换文档
+                          </button>
+                        </div>
+                        <div className="nf-hint">
+                          全量覆盖前会强制校验远端版本、评论与富媒体块，并在本机备份远端正文快照与本地笔记。
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn sm pri"
+                          data-testid="note-feishu-append-btn"
+                          disabled={actionsLocked}
+                          onClick={() => void handleAppend()}
+                        >
+                          <Upload strokeWidth={1.6} aria-hidden="true" />
+                          <span>
+                            {entry.feishuBusy
+                              ? '正在追加…'
+                              : pendingCount > 0
+                                ? `安全追加新条目（${pendingCount}）`
+                                : '安全追加新条目'}
+                          </span>
+                        </button>
+                        <div className="nf-sub-acts">
+                          <button
+                            type="button"
+                            className="btn sm"
+                            data-testid="note-feishu-overwrite-btn"
+                            disabled={actionsLocked}
+                            onClick={() => void handleOverwriteCheck()}
+                          >
+                            全量覆盖同步…
+                          </button>
+                          <button
+                            type="button"
+                            className="btn sm"
+                            data-testid="note-feishu-rebind-btn"
+                            disabled={actionsLocked}
+                            onClick={() => setRebindMode(true)}
+                          >
+                            更换文档
+                          </button>
+                        </div>
+                        <div className="nf-hint">
+                          默认只在文档末尾追加新增条目，不会误伤你在飞书里的批注与排版；全量覆盖前会强制校验版本与评论，并备份远端正文快照与本地笔记。
+                        </div>
+                      </>
+                    )}
                   </div>
                 </div>
               ) : feishu && rebindMode ? (

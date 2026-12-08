@@ -551,3 +551,75 @@ test('手机两行满宽无字纯图标输入栏、托管水印次行局部避�
   assert.match(shellCss, /\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal\s*\{[^}]*flex:\s*1 999 0px/u, '桌面专项页头副文须优先收缩，不压死 h1');
   assert.match(shellCss, /@container \(max-width:\s*960px\)\s*\{[\s\S]*?\.cv:not\(\.m\) \.hd:has\(\.tabs\) \.goal[\s\S]*?display:\s*none/u, '窄桌面专项页头按容器宽度隐藏次要副文保住标题净宽');
 });
+
+test('手机底部安全区单次计入守卫：.cv.m .main 归零不与贴底栏双倍叠加，各二级页与抽屉各自只算一次 --sa-b', () => {
+  const readCss = (rel) => fs.readFileSync(path.join(CV, rel), 'utf8');
+  const parseDecls = (rel) => {
+    const root = postcss.parse(readCss(rel), { from: `cv/${rel}` });
+    const rows = [];
+    root.walkRules((rule) => {
+      if (inKeyframes(rule)) return;
+      const d = declsOf(rule);
+      const layer = ancestors(rule).find((p) => p.type === 'atrule' && p.name === 'layer')?.params.trim() ?? '';
+      for (const sel of fullSelectors(rule)) rows.push({ layer, sel: sel.trim(), decls: d });
+    });
+    return rows;
+  };
+  const findRule = (rows, layer, sel) => rows.find((r) => r.layer === layer && r.sel === sel);
+
+  const shellRows = parseDecls('m/shell.css');
+  const primRows = parseDecls('m/primitives.css');
+  const convRows = parseDecls('m/conversation.css');
+  const v3Rows = parseDecls('m/mobile-v3.css');
+  const briefRows = parseDecls('m/project-brief.css');
+  const imRows = parseDecls('imChat.css');
+  const noteRows = parseDecls('notes.css');
+
+  // 1. 主区底留白恒为 0：杜绝 .notabs 二级页与 .mdock / .pj-ended-bar / .im-composer-dock 叠加双份 var(--sa-b)
+  const mainRule = findRule(shellRows, 'phone', '.cv.m .main');
+  assert.ok(mainRule, 'm/shell.css 须在 @layer phone 定义 .cv.m .main');
+  assert.equal(mainRule.decls['padding-bottom'], '0', '.cv.m .main 的 padding-bottom 必须为 0，由各页底栏或滚动容器承接单份 var(--sa-b)');
+
+  // 2. 贴底栏（对话输入、只读群底条、已结束专项底条、一级两标签底栏、IM 输入底座）各自计入一次 var(--sa-b)
+  const mdock = findRule(convRows, 'phone', '.cv.m .mdock');
+  assert.match(mdock?.decls.padding ?? '', /var\(--sa-b\)/u, '.cv.m .mdock 须贴底承接一次 var(--sa-b)');
+  const gro = findRule(convRows, 'phone', '.cv.m .g-ro');
+  assert.match(gro?.decls.margin ?? '', /var\(--sa-b\)/u, '.cv.m .g-ro 只读底栏须承接一次 var(--sa-b)');
+  const endedBar = findRule(v3Rows, 'phone', '.cv.m .pj-ended-bar');
+  assert.match(endedBar?.decls.padding ?? '', /var\(--sa-b\)/u, '.cv.m .pj-ended-bar 须贴底承接一次 var(--sa-b)');
+  const tabbar = findRule(v3Rows, 'phone', '.cv.m .m-tabbar');
+  assert.match(tabbar?.decls.padding ?? '', /var\(--sa-b\)/u, '.cv.m .m-tabbar 须承接一次 var(--sa-b)');
+  const imDock = findRule(imRows, 'phone', '.cv.m .im-composer-dock');
+  assert.match(imDock?.decls.padding ?? '', /var\(--sa-b\)/u, '.cv.m .im-composer-dock 须承接一次 var(--sa-b)');
+
+  // 3. 新话题表单内的 .lx-newbox .mdock 不是贴底栏，必须清零内边距与底色；安全区只算在 .lx-page-in 上
+  const lxDock = findRule(shellRows, 'phone', '.cv.m .lx-newbox .mdock');
+  assert.equal(lxDock?.decls.padding, '0', '.lx-newbox .mdock 不得在表单中部保留 --sa-b 留白');
+  assert.equal(lxDock?.decls.background, 'transparent');
+  assert.match(findRule(shellRows, 'phone', '.cv.m .lx-page-in')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+  assert.equal(findRule(shellRows, 'phone', '.cv.m .lx-page')?.decls['padding-bottom'], '0');
+
+  // 4. 二级滚动页各自承接一次 var(--sa-b)，且不在嵌套容器里双份叠加
+  for (const sel of ['.cv.m .tl-page', '.cv.m .pl-page', '.cv.m .pm-scroll', '.cv.m.notabs .scroll']) {
+    const r = findRule(shellRows, 'phone', sel);
+    assert.match(r?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u, `${sel} 须承接一次 var(--sa-b)`);
+  }
+  assert.match(findRule(primRows, 'phone', '.cv.m.notabs .scroll')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(shellRows, 'phone', '.cv.m .st-wrap')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+  for (const inner of ['.cv.m .st-wrap .shome', '.cv.m .st-wrap .st-in', '.cv.m .st-wrap .st-in.st-flat']) {
+    const pb = findRule(shellRows, 'phone', inner)?.decls['padding-bottom'] ?? '';
+    assert.ok(pb && !pb.includes('--sa-b'), `${inner} 不得与外层 .st-wrap 重复叠加 var(--sa-b)`);
+  }
+  // 看板有 .m-tabbar、专项简报/子话题由 project-brief.css 承接，m/shell.css 不再重复设置其底留白
+  for (const skip of ['.cv.m .nb-scroll', '.cv.m .bo-page', '.cv.m .a-prmob']) {
+    assert.equal(findRule(shellRows, 'phone', skip), undefined, `m/shell.css 不应再覆盖 ${skip}`);
+  }
+  assert.match(findRule(briefRows, 'phone', '.cv.m .bo-grid')?.decls.padding ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(briefRows, 'phone', '.cv.m .a-prmob')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(imRows, 'phone', '.cv.m .im-list-scroll')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
+
+  // 5. 抽屉：Sheet 自身带单份 --sa-b；NoteSheet 清零外层 padding-bottom 并由 .nr-foot 承接单份 --sa-b
+  assert.match(findRule(primRows, 'ui', '.cv .m-sheet')?.decls.padding ?? '', /var\(--sa-b\)/u);
+  assert.equal(findRule(noteRows, 'phone', '.cv .note-msheet')?.decls['padding-bottom'], '0');
+  assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-foot')?.decls.padding ?? '', /var\(--sa-b\)/u);
+});

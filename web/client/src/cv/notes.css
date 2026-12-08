@@ -862,6 +862,36 @@
     text-decoration: underline;
   }
 
+  .cv .nf-diverged {
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    border: 1px solid color-mix(in srgb, var(--wait) 34%, transparent);
+    background: var(--wait-bg);
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .cv .nf-diverged-head {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font: var(--fw-semibold) var(--fs-xs)/18px var(--font);
+    color: var(--wait);
+  }
+
+  .cv .nf-diverged-head svg {
+    width: 14px;
+    height: 14px;
+    flex: none;
+  }
+
+  .cv .nf-diverged-tx {
+    margin: 0;
+    font: var(--fw-normal) var(--fs-xs)/18px var(--font);
+    color: var(--t2);
+  }
+
   .cv .nf-guard {
     display: flex;
     flex-direction: column;

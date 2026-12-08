@@ -1823,6 +1823,10 @@
     padding: calc(var(--sp-2) + var(--sa-t)) var(--sp-3) var(--sp-2);
   }
 
+  .cv.m .im-list-scroll {
+    padding-bottom: calc(var(--sp-6) + var(--sa-b));
+  }
+
   .cv.m .im-m-ico {
     min-width: var(--hit);
     min-height: var(--hit);

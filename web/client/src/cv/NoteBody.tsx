@@ -96,7 +96,8 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
   const activeKey: string = scope === 'project' && project?.key ? project.key : topicKey;
   const activeReadOnly: boolean = scope === 'topic' ? noteReadOnly : false;
   const entry = useNoteEntry(scope, activeKey);
-  const editorReadOnly: boolean = activeReadOnly || !entry.loaded || entry.loading;
+  const encodingError: boolean = Boolean(entry.meta?.encoding_error);
+  const editorReadOnly: boolean = activeReadOnly || !entry.loaded || entry.loading || encodingError;
   const sourceMode: boolean = useNoteSourceMode(scope, activeKey);
 
   const [excludedIds, setExcludedIds] = useState<ReadOnlySetState>(() => new Set());
@@ -270,6 +271,24 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     }
   };
 
+  const handleEncodingReload = async (): Promise<void> => {
+    const next = await fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
+    if (next.meta?.encoding_error) {
+      toast.message('磁盘上的笔记文件仍不是 UTF-8 编码，请转存为 UTF-8 后再试');
+    } else if (next.syncStatus !== 'error') {
+      toast.success('已按 UTF-8 重新载入笔记');
+    }
+  };
+
+  const handleEncodingRepair = async (): Promise<void> => {
+    const ok: boolean = await flushNoteSave(scope, activeKey, qc, { force: true });
+    if (ok) {
+      toast.success('已备份原文件并修复为 UTF-8 编码');
+    } else {
+      toast.error(selectNoteEntry(useNoteStore.getState(), scope, activeKey).syncError || '修复笔记编码失败，请稍后重试');
+    }
+  };
+
   const syncWord: string = entry.syncStatus === 'loading'
     ? '载入中…'
     : entry.syncStatus === 'saving'
@@ -278,11 +297,16 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
         ? '有冲突'
         : entry.syncStatus === 'error'
           ? '待重试'
-          : entry.dirty
-            ? '待同步'
-            : entry.loaded
-              ? '已保存'
-              : '';
+          : encodingError
+            ? '编码异常'
+            : entry.dirty
+              ? '待同步'
+              : entry.loaded
+                ? '已保存'
+                : '';
+  const syncStatusTone: string = encodingError && entry.syncStatus !== 'loading' && entry.syncStatus !== 'saving'
+    ? 'conflict'
+    : entry.syncStatus;
 
   return (
     <div className={`nr-body${mobile ? ' is-mobile' : ''}`} data-testid="note-body">
@@ -330,7 +354,7 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
                 <span>{syncWord}</span>
               </button>
             ) : (
-              <span className={`nr-sync is-${entry.syncStatus} short`} data-testid="note-sync-status">
+              <span className={`nr-sync is-${syncStatusTone} short`} data-testid="note-sync-status">
                 {syncWord}
               </span>
             )
@@ -403,6 +427,40 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
           >
             {entry.loaded ? '重试保存' : '重试加载'}
           </button>
+        </div>
+      ) : null}
+
+      {encodingError ? (
+        <div className="nr-conflict" role="alert" data-testid="note-encoding-error">
+          <div className="nr-conflict-h">
+            <AlertTriangle strokeWidth={1.7} aria-hidden="true" />
+            <span>笔记文件不是 UTF-8 编码</span>
+          </div>
+          <p className="nr-conflict-tx">
+            磁盘上的 note.md 无法按 UTF-8 解码，当前已锁定编辑以防直接覆盖。请将原文件转存为 UTF-8 后点击“重新加载”，或点下方按钮在本机备份原文件后重置为 UTF-8。
+          </p>
+          <div className="nr-conflict-acts">
+            <button
+              type="button"
+              className="btn sm pri"
+              data-testid="note-encoding-reload"
+              disabled={entry.loading || entry.syncStatus === 'saving'}
+              onClick={() => void handleEncodingReload()}
+            >
+              重新加载
+            </button>
+            {!activeReadOnly ? (
+              <button
+                type="button"
+                className="btn sm"
+                data-testid="note-encoding-repair"
+                disabled={entry.loading || entry.syncStatus === 'saving'}
+                onClick={() => void handleEncodingRepair()}
+              >
+                {entry.markdown.trim() ? '备份原文件并覆盖为当前内容' : '备份原文件并重置'}
+              </button>
+            ) : null}
+          </div>
         </div>
       ) : null}
 

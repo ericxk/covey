@@ -166,29 +166,38 @@
     font-weight: 500;
   }
 
-  /* 2. 彻底取消常驻 5-Tab 底栏后的全站主区与浏览页滚动区留白：
-     主栏保留 var(--sa-b) 让出 iOS Home 条（键盘弹起时在 @layer state 清零）；
-     非对话浏览页底部滚动区留 76px（连同主栏 var(--sa-b) 等于 76px + var(--sa-b)），防左下 48px 悬浮圆钮压住末行 */
+  /* 2. 全站手机主区底留白统一归零，由各页底部的贴底栏或滚动区各自承接一次 var(--sa-b)，避免双倍叠加：
+     - 一级页（/、/lobby）：由兄弟元素 .m-tabbar 承接 var(--sa-b)；
+     - 二级对话与只读/IM 页：由 .mdock、.pj-ended-bar、.g-ro、.im-composer-dock 贴底承接 var(--sa-b)，底色无缝通底；
+     - 二级滚动浏览页：由各自滚动容器承接一次 var(--sa-b)，键盘弹起时 tokens.css 自动将 --sa-b 归零 */
   .cv.m .main {
-    padding-bottom: var(--sa-b);
+    padding-bottom: 0;
   }
   .cv.m .lx-newbox .mdock {
-    padding-top: 0;
+    padding: 0;
     border-top: 0;
+    background: transparent;
+    box-shadow: none;
   }
-  .cv.m .nb-scroll,
   .cv.m .tl-page,
   .cv.m .pl-page,
-  .cv.m .bo-page,
-  .cv.m .a-prmob,
   .cv.m .pm-scroll,
-  .cv.m .shome,
-  .cv.m .st-wrap,
-  .cv.m .scroll {
-    padding-bottom: 76px;
+  .cv.m.notabs .scroll {
+    padding-bottom: calc(var(--sp-8) + var(--sa-b));
+  }
+  .cv.m .st-wrap {
+    padding-bottom: calc(var(--sp-6) + var(--sa-b));
+  }
+  .cv.m .st-wrap .shome,
+  .cv.m .st-wrap .st-in,
+  .cv.m .st-wrap .st-in.st-flat {
+    padding-bottom: var(--sp-3);
   }
   .cv.m .lx-page {
-    padding-bottom: 16px;
+    padding-bottom: 0;
+  }
+  .cv.m .lx-page-in {
+    padding-bottom: calc(var(--sp-8) + var(--sa-b));
   }
   .cv.m .lx-scope-sel {
     min-height: var(--hit);

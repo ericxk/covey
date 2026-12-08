@@ -967,3 +967,250 @@ test('重要 1、3、4、8、9、10、11、12、13 与 NOTES_FROM：最新正文
   const convSrc = readCv('Conversation.tsx');
   assert.match(convSrc, /composerAppendSignal\.topicKey !== topicKey/u, 'Conversation 须校验填入信号所属 topicKey');
 });
+
+test('旁栏笔记飞书三项契约：overwrite_force 透传 confirm_token（缺省省略兼容旧后端）、feishu.diverged 分叉警示与 meta.encoding_error 修复流程', async () => {
+  // 1. confirm_token 透传（新后端）与缺省省略（旧后端兼容），以及本地保存失败时保留令牌不丢失
+  resetNoteStoreForTest();
+  const mem = makeMemStorage();
+  const dispatched = [];
+  let failSaveOnce = false;
+  let forceShouldFail = false;
+
+  configureNoteRuntimeForTest({
+    storage: mem.storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      const p = req.payload;
+      dispatched.push(p);
+      if (p.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'fetch',
+            scope: 'topic',
+            markdown: '> 已同步条目一\n\n新改写的内容',
+            feishu_ready: true,
+            meta: {
+              rev: 'rev-div-1',
+              updated_at: 100,
+              item_count: 2,
+              unsent_count: 2,
+              feishu: {
+                doc_token: 'DocTokenDiv123',
+                doc_url: 'https://example.feishu.cn/docx/DocTokenDiv123',
+                doc_type: 'docx',
+                doc_title: '分叉测试文档',
+                last_revision_id: 4,
+                synced_at: 90,
+                diverged: true,
+              },
+            },
+          },
+        };
+      }
+      if (p.action === 'save') {
+        if (failSaveOnce) {
+          failSaveOnce = false;
+          return { phase: 'failed', message: '网络暂时断开' };
+        }
+        return {
+          phase: 'done',
+          message: '已保存',
+          data: {
+            action: 'save',
+            scope: 'topic',
+            meta: {
+              rev: 'rev-div-2',
+              updated_at: 101,
+              item_count: 2,
+              unsent_count: 2,
+              feishu: {
+                doc_token: 'DocTokenDiv123',
+                doc_url: 'https://example.feishu.cn/docx/DocTokenDiv123',
+                doc_type: 'docx',
+                doc_title: '分叉测试文档',
+                last_revision_id: 4,
+                synced_at: 90,
+                diverged: true,
+              },
+            },
+          },
+        };
+      }
+      if (p.action === 'doc_sync' && p.sync_mode === 'overwrite_check') {
+        return {
+          phase: 'done',
+          message: '检测到远端存在未解决评论',
+          data: {
+            action: 'doc_sync',
+            scope: 'topic',
+            conflict: {
+              kind: 'feishu_has_comments_or_rich',
+              remote_rev: 7,
+              comment_count: 1,
+              message: '远端有 1 条未解决评论，请确认是否覆盖',
+              confirm_token: 'tok-once-9f8e7d6c5b4a',
+            },
+          },
+        };
+      }
+      if (p.action === 'doc_sync' && p.sync_mode === 'overwrite_force') {
+        if (forceShouldFail) {
+          forceShouldFail = false;
+          return { phase: 'failed', message: '确认令牌已过期，请重新发起覆盖校验' };
+        }
+        return {
+          phase: 'done',
+          message: '已全量覆盖同步到飞书文档',
+          data: {
+            action: 'doc_sync',
+            scope: 'topic',
+            meta: {
+              rev: 'rev-div-2',
+              updated_at: 105,
+              item_count: 2,
+              unsent_count: 2,
+              feishu: {
+                doc_token: 'DocTokenDiv123',
+                doc_url: 'https://example.feishu.cn/docx/DocTokenDiv123',
+                doc_type: 'docx',
+                doc_title: '分叉测试文档',
+                last_revision_id: 8,
+                synced_at: 105,
+              },
+            },
+          },
+        };
+      }
+      return { phase: 'done', message: 'ok' };
+    },
+  });
+
+  const fetched = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(fetched.meta?.feishu?.diverged, true, 'fetchNote 须保留 feishu.diverged 状态');
+
+  const checkRes = await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_check', null);
+  assert.equal(checkRes.ok, false);
+  assert.equal(checkRes.conflict?.confirm_token, 'tok-once-9f8e7d6c5b4a');
+
+  // 若强制覆盖前本地保存失败，未发送 doc_sync，feishuConflict 及其 confirm_token 须原样保留
+  updateNoteMarkdown('topic', TOPIC_KEY, '> 已同步条目一\n\n覆盖前临时补一句', null);
+  failSaveOnce = true;
+  const saveFailRes = await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_force', null);
+  assert.equal(saveFailRes.ok, false);
+  assert.equal(
+    useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].feishuConflict?.confirm_token,
+    'tok-once-9f8e7d6c5b4a',
+    '本地保存失败未发覆盖请求时不得丢失 confirm_token',
+  );
+
+  // 再次点强制覆盖：本地保存成功后透传 confirm_token，覆盖成功后清除分叉态与冲突
+  const forceOk = await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_force', null);
+  assert.equal(forceOk.ok, true);
+  const forceCalls = dispatched.filter((p) => p.action === 'doc_sync' && p.sync_mode === 'overwrite_force');
+  assert.equal(forceCalls.length, 1);
+  assert.equal(forceCalls[0].confirm_token, 'tok-once-9f8e7d6c5b4a', 'overwrite_force 必须透传 conflict.confirm_token');
+  const afterForce = useNoteStore.getState().entries[`topic:${TOPIC_KEY}`];
+  assert.equal(afterForce.feishuConflict, null);
+  assert.equal(afterForce.meta?.feishu?.diverged, undefined, '全量覆盖成功后应清除分叉状态');
+
+  // 若 overwrite_force 后端返回失败（如令牌过期），须清除旧 feishuConflict 并保留错误文案，引导用户重新校验
+  await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_check', null);
+  forceShouldFail = true;
+  const expiredRes = await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_force', null);
+  assert.equal(expiredRes.ok, false);
+  assert.equal(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].feishuConflict, null);
+  assert.match(useNoteStore.getState().entries[`topic:${TOPIC_KEY}`].feishuError, /过期/u);
+
+  // 2. 兼容旧后端：conflict 无 confirm_token 时 payload 中完全省略 confirm_token 键
+  resetNoteStoreForTest();
+  const legacyDispatched = [];
+  configureNoteRuntimeForTest({
+    storage: makeMemStorage().storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      legacyDispatched.push(req.payload);
+      if (req.payload.action === 'fetch') {
+        return { phase: 'done', message: 'ok', data: { action: 'fetch', scope: 'topic', markdown: '旧笔记', feishu_ready: true } };
+      }
+      if (req.payload.action === 'doc_sync' && req.payload.sync_mode === 'overwrite_check') {
+        return {
+          phase: 'done',
+          message: '远端版本已变化',
+          data: {
+            action: 'doc_sync',
+            scope: 'topic',
+            conflict: { kind: 'feishu_rev_changed', remote_rev: 9, message: '远端版本已变化' },
+          },
+        };
+      }
+      return { phase: 'done', message: '已覆盖', data: { action: 'doc_sync', scope: 'topic' } };
+    },
+  });
+  await fetchNote('topic', TOPIC_KEY, null);
+  await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_check', null);
+  const legacyForce = await syncFeishuNoteDoc('topic', TOPIC_KEY, 'overwrite_force', null);
+  assert.equal(legacyForce.ok, true);
+  const legacyForcePayload = legacyDispatched.find((p) => p.action === 'doc_sync' && p.sync_mode === 'overwrite_force');
+  assert.ok(legacyForcePayload);
+  assert.equal('confirm_token' in legacyForcePayload, false, '旧后端无 confirm_token 时必须省略该键保持向后兼容');
+
+  // 3. meta.encoding_error：非 force 保存被拦截防止无备份覆盖，force=true 修复后即使正文为空也清除 encoding_error
+  resetNoteStoreForTest();
+  const encDispatched = [];
+  configureNoteRuntimeForTest({
+    storage: makeMemStorage().storage,
+    debounceMs: 10_000,
+    runner: async (req) => {
+      encDispatched.push(req.payload);
+      if (req.payload.action === 'fetch') {
+        return {
+          phase: 'done',
+          message: 'ok',
+          data: {
+            action: 'fetch',
+            scope: 'topic',
+            markdown: '',
+            feishu_ready: true,
+            meta: { rev: 'badenc1234567890', updated_at: 200, item_count: 0, unsent_count: 0, encoding_error: true },
+          },
+        };
+      }
+      if (req.payload.action === 'save') {
+        return { phase: 'done', message: '已备份原文件并重置', data: { action: 'save', scope: 'topic' } };
+      }
+      return { phase: 'done', message: 'ok' };
+    },
+  });
+  const encEntry = await fetchNote('topic', TOPIC_KEY, null);
+  assert.equal(encEntry.meta?.encoding_error, true);
+  const blockedSave = await flushNoteSave('topic', TOPIC_KEY, null);
+  assert.equal(blockedSave, false, '编码异常状态下普通非 force 保存不得直接覆盖原文件');
+  assert.equal(encDispatched.filter((p) => p.action === 'save').length, 0);
+
+  const repaired = await flushNoteSave('topic', TOPIC_KEY, null, { force: true });
+  assert.equal(repaired, true, 'force=true 应触发后端备份原字节并修复为 UTF-8');
+  const repairSave = encDispatched.find((p) => p.action === 'save');
+  assert.equal(repairSave?.force, true);
+  assert.equal(repairSave?.base_rev, 'badenc1234567890');
+  const afterRepair = useNoteStore.getState().entries[`topic:${TOPIC_KEY}`];
+  assert.equal(afterRepair.meta?.encoding_error, undefined, '修复重置成功后即使正文为空也必须清除旧 encoding_error 标记');
+  assert.equal(afterRepair.syncStatus, 'saved');
+  resetNoteStoreForTest();
+
+  // 4. 组件源码与文案守卫：分叉警示胶囊、禁用安全追加、真实备份说明与非 UTF-8 编码提示
+  const feishuMenuSrc = readCv('NoteFeishuMenu.tsx');
+  assert.match(feishuMenuSrc, /飞书 · 已分叉/u, '分叉态胶囊须显示「飞书 · 已分叉」');
+  assert.match(feishuMenuSrc, /data-testid="note-feishu-diverged"/u, '分叉态面板须渲染分叉提示区');
+  assert.match(feishuMenuSrc, /conflict \|\| diverged\s*\?\s*'warn'/u, '分叉态胶囊须切为 warn 警示色');
+  assert.match(feishuMenuSrc, /备份飞书远端正文快照与本地笔记，但飞书文档原有的评论与富媒体块不会保留/u, '覆盖说明须如实告知后端已备份远端正文与本地笔记，仅评论与富块不保留');
+  assert.match(feishuMenuSrc, /syncFeishuNoteDoc\(scope,\s*targetKey,\s*'overwrite_force',\s*qc,\s*undefined,\s*conflict\?\.confirm_token\)/u, 'NoteFeishuMenu 须向 overwrite_force 透传 conflict?.confirm_token');
+
+  const noteBodySrc = readCv('NoteBody.tsx');
+  assert.match(noteBodySrc, /entry\.meta\?\.encoding_error/u, 'NoteBody 须识别 meta.encoding_error');
+  assert.match(noteBodySrc, /data-testid="note-encoding-error"/u, 'NoteBody 须渲染非 UTF-8 编码修复提示');
+  assert.match(noteBodySrc, /data-testid="note-encoding-reload"/u, 'NoteBody 须提供重新加载按钮');
+  assert.match(noteBodySrc, /data-testid="note-encoding-repair"/u, 'NoteBody 须提供备份原文件并重置按钮');
+  assert.match(noteBodySrc, /encodingError/u);
+});

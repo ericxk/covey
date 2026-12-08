@@ -583,7 +583,7 @@
   }
   /* 只读群话题底栏 */
   .cv.m .g-ro {
-    margin: var(--sp-2);
+    margin: var(--sp-2) var(--sp-2) calc(var(--sp-2) + var(--sa-b));
     padding: var(--sp-2) var(--sp-3);
     gap: var(--sp-2);
   }

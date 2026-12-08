@@ -76,8 +76,8 @@
 
   /* 页面滚动根（看板、话题列表、专项一览、对话、专项简报、专项页各栏与搜索）：横向一律不滚、滚到头不传出 */
   .cv.m :is(.nb-scroll,.tl-page,.pl-page,.feed,.bo-page,.a-prmob,.pm-scroll,.scroll){overflow-x:hidden;overscroll-behavior-y:contain}
-  /* Home 条由 .cv.m .main 的 var(--sa-b) 统一让位；非对话浏览页底部滚动区留 76px 防左下 48px 悬浮切换圆钮压住末行 */
-  .cv.m.notabs .scroll{padding-bottom:76px}
+  /* 非对话二级滚动页各自承接一次 var(--sa-b) 让出 Home 条（.cv.m .main 底留白恒为 0，避免与贴底栏双倍叠加） */
+  .cv.m.notabs .scroll{padding-bottom:calc(var(--sp-8) + var(--sa-b))}
 }
 
 @layer state {
