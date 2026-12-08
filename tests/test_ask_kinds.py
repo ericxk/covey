@@ -255,5 +255,49 @@ class QuestionKindTest(unittest.TestCase):
                 self.assertEqual(ask_kinds.classify(text), "", text)
 
 
+class SpendWordsTest(unittest.TestCase):
+    """花钱's words also name what code is built of (a store subscribed to, an order API, a price in a test, a 充值页面): those
+    must not take a question from the turn or the lead, while paying for a product, a bill or a sum said any way still does."""
+
+    def test_words_of_paying_that_name_code_say_nothing(self):
+        from covey.core import ask_kinds
+
+        for text in (
+            # Subscribing in code: a store, an observable, a context, a repo's issues; a count of subscribers.
+            "要不要订阅 store 的变化？", "要不要用 RxJS 订阅 observable？", "Should the component subscribe to the context?",
+            "要不要让列表页订阅 zustand 里的 filters？", "订阅数下降了怎么办？", "要不要订阅这个仓库的 issue？",
+            "subscribe to updates from the websocket or poll?",
+            # An order or a checkout as the product's: its API, its flow, someone else's or a test's.
+            "用户下单之后要不要记一条埋点？", "下单 API 的字段要不要改？", "要不要在单测里模拟用户下单？", "要不要把 Stripe 结账 SDK 升级到 v3？",
+            # A sum as a value in code or a test.
+            "测试里写 100 美元还是 100 USD？", "mock 数据里的金额写成 $1,000.50 会不会溢出？", "价格展示成 ¥99/月还是 ¥3.3/天？",
+            "二元分类用什么损失？", "要不要一刀切地关掉这些告警？",
+            # A word of paying that names a part of the product being built, or its label.
+            "充值页面的按钮被键盘挡住了，要不要改成吸底？", "续费提醒要不要改成到期前 7 天发？", "要不要在 staging 把计费开关关掉？",
+            "费用字段用 decimal 还是 int？", "要不要把“升级到 Pro”的入口挪到顶部导航？", "要不要把用户升级到付费档的逻辑放到后端？",
+            "Should the 'Upgrade to Pro' button be hidden for admins?", "The purchase funnel loses events, should I check the tracking?",
+        ):
+            with self.subTest(text=text):
+                self.assertNotEqual(ask_kinds.classify(text), "spend", ask_kinds.words_in(text))
+
+    def test_paying_said_any_way_is_spending(self):
+        from covey.core import ask_kinds
+
+        opts = [{"label": "方案 A"}, {"label": "方案 B"}]
+        for text in (
+            "要不要订个 ChatGPT Plus？", "AWS 账单要不要付？", "要不要把这个月的 AWS 账单付了？", "要不要开个 Copilot 会员？",
+            "要我用公司卡把宽带费交了吗？", "要不要订阅 Midjourney？", "Should I subscribe to the Claude Team plan?",
+            "JetBrains 全家桶要不要再续一年？", "Figma 还要加 3 个编辑席位，每个每月 15 美元，要加上吗？",
+            "要不要入手一台 Mac mini 当构建机？", "阿里云余额不多了，要不要先充 500 进去？", "外卖 40 块左右，要帮你点吗？",
+            "要不要把 Claude Max 从 5x 升到 20x 档？", "要不要开 Docker Hub 的 Team 计划？",
+            "Should I sign up for the $20/month plan?", "Should I top up the OpenAI balance?",
+            "Shall I renew the PyCharm Professional license?", "Should I order a monitor? It's about $350.",
+            "Should I set up billing on the GCP project?",
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(ask_kinds.classify(text), "spend", text)
+                self.assertFalse(ask_kinds.delegatable([{"id": "q1", "question": text, "options": opts}]), text)
+
+
 if __name__ == "__main__":
     unittest.main()

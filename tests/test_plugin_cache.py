@@ -16,8 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from covey.app.proxy import owner_send, proxy_send
-from covey.core import acp_agents, plugin_cache, plugin_inject, plugin_manifest, plugin_store, providers
+from covey.app.proxy import owner_send
+from covey.core import acp_agents, app_manifest, plugin_cache, plugin_inject, plugin_manifest, plugin_store, providers
 
 
 def manifest(plugin_id, contributes, **extra) -> dict:
@@ -131,14 +131,31 @@ class KeptWhileTheFilesStay(Base):
         install(paths, SENDER, ["run.py"])
         with mock.patch("covey.core.extensions.hook", return_value=None), \
                 mock.patch.dict(os.environ, {"COVEY_DATA_HOME": ""}):
-            self.assertEqual(proxy_send.find_proxy_plugin(state_dir)[0], "demo-conn")
+            self.assertEqual(app_manifest.find_proxy_plugin(state_dir)[0], "demo-conn")
             seen = self.reads()
             for _ in range(50):  # Every topic a look builds (app/web/web_collect.py later_of).
                 self.assertTrue(owner_send.enabled(state_dir))
             self.assertEqual(seen, [])
             plugin_store.set_enabled(paths, "demo-conn", False)
-            self.assertIsNone(proxy_send.find_proxy_plugin(state_dir))  # At once after this process's write.
+            self.assertIsNone(app_manifest.find_proxy_plugin(state_dir))  # At once after this process's write.
             self.assertFalse(owner_send.enabled(state_dir))
+
+    def test_the_slash_commands_and_app_check_ask_the_same_kept_sender(self):
+        """core/app_manifest.py proxy_sender (the slash commands, the app's menu check) asks for the 代答 sender through the
+        same kept value: no plugin file read again while they stay, a disable seen at once."""
+        state_dir = self.root / "state"
+        paths = plugin_store.resolve_paths(data_home=state_dir.parent, state_dir=state_dir)
+        install(paths, SENDER, ["run.py"])
+        with mock.patch("covey.core.extensions.manifests", return_value=()), \
+                mock.patch.dict(os.environ, {"COVEY_DATA_HOME": ""}):
+            self.assertTrue(app_manifest.proxy_sender(state_dir))
+            seen = self.reads()
+            for _ in range(50):
+                self.assertTrue(app_manifest.proxy_sender(state_dir))
+            self.assertEqual(seen, [])
+            plugin_store.set_enabled(paths, "demo-conn", False)
+            self.assertFalse(app_manifest.proxy_sender(state_dir))
+
 
     def test_a_turns_plugin_entries_are_read_once_and_handed_out_as_copies(self):
         install(self.paths, acp_manifest(), ["bridge.py"])
@@ -153,6 +170,35 @@ class KeptWhileTheFilesStay(Base):
         registry = plugin_store.read_registry(self.paths)
         registry["acme-agent"]["enabled"] = False
         self.assertTrue(plugin_store.read_registry(self.paths)["acme-agent"]["enabled"])
+
+
+class PluginPathsKept(Base):
+    def test_a_state_folders_paths_are_resolved_once_and_never_shared(self):
+        """Every topic a web page look builds asks for its state folder's plugin paths: resolved the first time only, while
+        another state folder or COVEY_DATA_HOME setting (a test's temporary ones) is resolved on its own."""
+        one, two = self.root / "one" / "state", self.root / "two" / "state"
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": ""}):
+            first = app_manifest.plugin_paths_for(one)
+            resolved = []
+            real_resolve = Path.resolve
+
+            def resolve(path, *args, **kwargs):
+                resolved.append(str(path))
+                return real_resolve(path, *args, **kwargs)
+
+            with mock.patch.object(Path, "resolve", resolve):
+                for _ in range(50):
+                    self.assertEqual(app_manifest.plugin_paths_for(one), first)
+                    self.assertEqual(app_manifest.plugin_paths_for(str(one)), first)
+            self.assertEqual(resolved, [])
+            self.assertEqual((first.data_home, first.state_dir), (self.root / "one", one))
+            other = app_manifest.plugin_paths_for(two)
+            self.assertEqual((other.data_home, other.state_dir), (self.root / "two", two))
+        own = self.root / "own-home"
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(own)}):
+            self.assertEqual(app_manifest.plugin_paths_for(one).data_home, own)
+        with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": ""}):
+            self.assertEqual(app_manifest.plugin_paths_for(one).data_home, self.root / "one")
 
 
 class BuiltAgainWhenAFileChanges(Base):

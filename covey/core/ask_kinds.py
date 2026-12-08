@@ -9,7 +9,11 @@ is of one of them, and the kind of a checkpoint question with the rule that a de
   patterns (English stems that match longer words, whole short words, and the Chinese wordings with a gap or a word they
   must not be part of: 通知 but not 通知卡片, 买 but not 买家, 覆盖 of others' work but not 覆盖检查, stable the channel but
   not stable sort). A hit costs the owner one question he would have had anyway, a miss lets a turn or the lead decide what
-  was his, so the lists lean to hits; a negation (不部署) still hits.
+  was his, so the lists lean to hits; a negation (不部署) still hits. 花钱's words also name the parts of a product being
+  built (订阅 a store or a topic, 下单接口, 充值页面, 升级到 Pro 的入口, 100 美元 as a test's value), so each needs what makes it
+  the owner paying rather than a list of what it must not be next to: 订阅 a paid plan or a product's name alone, 下单 at the
+  end of its clause, a bill with its paying; a word of paying not followed by the part of a product it names; a sum of
+  money unless its clause puts it in code or a test.
 - ``classify``: the first of the five a text's words say, '' for none, checked in app/questions/question_dedup.py's order (``ORDER``:
   deleting first). ``words_in``: each word or pattern of the five a text holds, as it is written there, with its kind.
 - ``question_kind``: a question's kind (``QUESTION_KINDS``). Its words go first: when they say one of the five, that is
@@ -30,6 +34,38 @@ _GAP = r"[^，。,;；？?！!\n]"
 # An English word's edges: \b does not hold between a Chinese character and a letter (both are word characters), so 要deploy吗
 # and 推到main need these; excluding underscore avoids matching snake_case identifiers like release_notes or notify_owner.
 _W, _E = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
+
+
+# 花钱's words that also name things in code (订阅, 下单, 升级到 Pro) need what makes them an act of paying; a sum of money counts
+# unless its clause says it is a value in code or a test (测试里写 100 美元).
+_END = r"(?=\s*(?:[吗吧呢么嘛了啊？?。！!，,；;：:）)]|$))"  # The clause ends here: what stands before is its last word.
+_NAME = r"(?-i:[A-Z][A-Za-z0-9.+]*[a-z][A-Za-z0-9.+]*)"  # A product's name: capitalised, not an acronym (RSS) or code (store).
+_NAME_MORE = r"(?-i:[A-Z][A-Za-z0-9.+]*)"  # A further word of it (GitHub Copilot, Notion AI).
+_TIER = r"(?-i:Pro|PRO|Plus|Max|MAX|Team|Premium|Business|Enterprise|Ultra|Paid)"  # A paid tier as products write it.
+_PLAN = (rf"(?:{_W}{_TIER}{_E}|{_W}(?:plan|tier|membership|seats?){_E}|会员|套餐|年卡|月卡|一年|半年|一个月"
+         r"|(?:个人|专业|企业|团队|付费|高级|旗舰|家庭|学生|商业)版)")
+_LABEL = r"""(?!\s*(?:的|之后|以后|后|时)|['"”’」』])"""  # 升级到 Pro 的入口, “升级到 Pro”按钮: a label or what follows the act.
+_SUBSCRIBE = r"(?:订阅|订(?:个|一个|一份|一年|半年|一个月))(?![者数量率号制])"  # Not the noun of a count or a model (订阅数).
+_OTHERS = r"(?<!用户)(?<!客户)(?<!买家)(?<!顾客)(?<!模拟)(?<!测试)"  # Someone else's order, or a test's, is not the owner's.
+_SUM = (r"(?:(?:[0-9][0-9,]*(?:\.[0-9]+)?|[0-9]*[一二两三四五六七八九十百千万几][0-9一二两三四五六七八九十百千万几]*)\s*(?:多|余|来)?\s*"
+        r"(?:块钱|美元|美金|欧元|英镑|日元|人民币)"
+        # 元 and 刀 only after a figure: 二元分类, 一元函数 and 一刀切 are no money.
+        r"|[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:多|余|来)?\s*(?:元(?![素组数])|刀(?![片具切])|bucks|(?-i:USD|RMB|CNY)"
+        # 块 is money when nothing it counts follows (40 块左右), not in 2 块 SSD.
+        r"|块(?=\s*(?:钱|左右|上下|以内|出头|[吗吧呢了？?。！!，,；;]|$)))|[$¥￥€£]\s*[0-9])")
+# What puts a sum in code or a test, anywhere in its clause; the clause ends at a stop or a comma (English ones too).
+_VALUE = (r"(?:测试|单测|用例|样例|示例|例子|假数据|字段|默认值|常量|期望|断言|写死|写成|写|填|格式|展示|显示成|文案|校验|精度|小数|舍入"
+          rf"|参数|阈值|{_W}(?:tests?|mock|stub|fixture|sample|example|format|field|assert|placeholder|default|constant|decimal"
+          rf"|precision|rounding|validat(?:e|ion)|display){_E})")
+_CLAUSE = r"(?:[^，。？！?!;；,.\n]|(?<=[0-9])[,.](?=[0-9]))"  # One clause's character; 1,240 and 3.3 stay one number.
+_CLAUSE_START = r"(?:^|(?<=[，。？！?!;；\n])|(?<=[^0-9][,.])|(?<=[,.])(?![0-9]))"
+# What follows a word of 花钱 when it names a part of the product being built (充值页面, 续费提醒, 计费开关, “立即购买”按钮), or a
+# closing quote (a label).
+_FEATURE = (r"""(?!['"”’」』]|\s*(?:成功|相关)?的?\s*(?:页面|页|按钮|回调|开关|配置|提醒|逻辑|接口|模块|字段|功能|流程|入口|状态"""
+            r"|记录|明细|规则|策略|弹窗|文案|方式|渠道|链路|系统|中心|组件|事件|埋点|单测|测试|用例|数据|金额|数量|率|类型|枚举|函数|方法"
+            r"|定时|对比|列表|详情|档|表(?!格)"
+            rf"|{_W}(?:api|sdk|page|button|flow|module|service|field|callback|webhook|logic|test){_E}))")
+_BILL = r"(?:账单|发票|尾款|欠款|欠费|房租|[\u4e00-\u9fff]{1,3}费(?!用))"
 
 
 @dataclass(frozen=True)
@@ -88,28 +124,44 @@ KINDS = (
              rf"(?:删|清理|移除|丢弃|prune|remove){_GAP}{{0,8}}?(?:worktree|分支|branch|检出)",
              rf"删(?!减)(?!{_GAP}{{0,8}}?(?:注释|空行))")),
     AskKind("spend", "花钱", "花钱",
-            ("花钱", "付费", "付款", "购买", "充值", "充钱", "续费", "套餐", "预算", "费用", "计费", "扣费",
-             "开通", "采购", "转账", "买单", "升配", "包月", "包年", "按量计费", "按量付费"),
-            (r"买(?!家)",
-             # 订阅 a product is paying for it (订阅 Copilot); 订阅 a topic, an event or its messages is pub/sub in code.
-             rf"(?<!事件)(?<!消息)订阅(?!号|者|回调|接口|模式|关系|事件|消息|主题|方式|列表|状态|逻辑|功能|模块)"
-             rf"(?!{_GAP}{{0,16}}?(?:topic|主题|消息|事件|回调|通知|频道|队列|kafka|webhook|rss|推送|变更|更新|日志))",
-             # 下单 / 结账 as an act (要不要下单？帮我下单这台), not the order flow being built (下单接口, 结账页面, 下单后).
-             r"(?:去|直接|帮我|执行|确认)(?:下单|结账)",
-             r"(?:下单|结账)(?!接口|页|按钮|流程|逻辑|功能|模块|服务|系统|请求|事件|回调|测试|字段|状态|时|后|前|的|量|数|率"
-             r"|链路|场景|用例|代码|入口|弹窗)",
-             # A sum of money (充 100 块钱, 提到 1000 美元); not a bare 元, which test values and prices in code use too.
-             r"[0-9一二两三四五六七八九十百千万几]+(?:\.[0-9]+)?\s*(?:块钱|美元|美金|欧元|英镑|日元|人民币)",
-             rf"升级{_GAP}{{0,12}}?(?:{_W}(?:pro|max|plus|team|enterprise|premium){_E}|会员|付费版|高级版|专业版|企业版|旗舰版)",
-             rf"{_W}payments?{_E}", rf"{_W}billing{_E}", rf"{_W}purchas(?:e|ed|es|ing){_E}",
-             rf"{_W}buy(?:s|ing)?{_E}", rf"{_W}spend(?:s|ing)?{_E}", rf"{_W}pay{_E}",
-             rf"{_W}(?:subscrib(?:e|ed|es|ing)|subscriptions?){_E}{_GAP}{{0,16}}?(?:plan|pro|max|plus|tier|paid|billing|membership|service|quota|套餐|会员|付费|版)",
-             rf"{_W}subscrib(?:e|ing)\s+to{_E}(?!{_GAP}{{0,24}}?(?:topic|channel|event|queue|stream|feed|update|notification|message"
-             rf"|kafka|webhook|rss|newsletter|mailing|repo|issue|thread|store|observable|signal))",
+            ("花钱", "充钱"),
+            (# The other words of paying also name a part of the product being built (充值页面, 计费开关): not when they do.
+             r"(?:付费|付款|购买|充值|续费|套餐|预算|费用|计费|扣费|开通|采购|转账|买单|升配|包月|包年|按量计费|按量付费|买(?!家)"
+             rf"|入手|拍下(?!来)|订购|选购|续订){_FEATURE}",
+             rf"续(?:一年|半年|一个月|个?[0-9一两三]+年){_E}",
+             # 订阅 / 订个 / subscribe to: a paid plan in the clause, or a product's name as the whole of what is subscribed to.
+             rf"{_SUBSCRIBE}[^的，。？！,.?!;；\n]{{0,20}}?{_PLAN}",
+             rf"{_SUBSCRIBE}\s*(?:一下\s*)?{_NAME}(?:\s+{_NAME_MORE}){{0,2}}{_END}",
+             rf"{_W}subscrib(?:e|es|ed|ing)\s+to{_E}[^,.?!;\n]{{0,24}}?{_PLAN}",
+             rf"{_W}subscrib(?:e|es|ed|ing)\s+to\s+(?:the\s+)?{_NAME}(?:\s+{_NAME_MORE}){{0,2}}{_END}",
+             rf"{_W}sign(?:ing)?\s+up\s+for{_E}[^,.?!;\n]{{0,24}}?{_PLAN}",
+             rf"(?:开|办|充|续)(?:个|一个|通|一年|半年|年)\s*{_GAP}{{0,16}}?(?:会员|VIP|年卡|月卡)",
+             rf"(?:开|办|买|订|升到|升级到|升至|换成|切到)\s*{_GAP}{{0,16}}?{_W}{_TIER}{_E}\s*(?:计划|版|档|套餐|会员|账号|plan|tier){_LABEL}",
+             # 下单 / 结账: the owner's act, at the end of the clause or with what is bought; not an API, a flow or a test's order.
+             r"(?:去|直接|帮我|帮忙|马上|立即|现在|先)(?:下单|结账)",
+             rf"{_OTHERS}(?:下单|结账){_END}",
+             rf"{_OTHERS}(?:下单|结账)\s*(?:买|购买|这|那|一|两|几)",
+             rf"{_W}place\s+(?:an?|the|this|that)\s+orders?{_E}",
+             # A sum of money (报价 289 美元, $20 per seat, 充 500) unless its clause puts it in code or a test.
+             rf"{_CLAUSE_START}(?:(?!{_VALUE}){_CLAUSE}){{0,80}}?{_SUM}(?=(?:(?!{_VALUE}){_CLAUSE}){{0,120}}(?!{_CLAUSE}))",
+             r"充\s*[0-9一二两三四五六七八九十百千万几]",
+             # A bill paid: the bill and its paying in one clause, the paying at its end (AWS 账单要不要付？宽带费交了吗？).
+             rf"{_BILL}{_GAP}{{0,8}}?(?:付|(?<!提)交|缴|结清|支付)(?:掉|清|上|一下)?{_END}",
+             rf"(?:付|(?<!提)交|缴|结清|支付)(?:掉|清|上|一下)?{_GAP}{{0,10}}?{_BILL}{_END}",
+             # 升级 to a paid tier as an act, not the entry or the logic for it (升级到 Pro 的入口, 用户升级后).
+             rf"{_OTHERS}升(?:级|到|至){_GAP}{{0,12}}?(?:{_W}{_TIER}{_E}|会员|(?:付费|高级|专业|企业|旗舰)(?:版|档)){_LABEL}",
+             rf"{_W}{_TIER}{_E}{_GAP}{{0,12}}?(?:升到|升级到|升至)",
+             rf"{_W}upgrad(?:e|ing){_E}{_GAP}{{0,32}}?(?:{_W}{_TIER}|{_W}(?:plan|tier|paid){_E}){_LABEL}",
+             rf"{_W}renew(?:s|ed|ing|al)?{_E}{_GAP}{{0,32}}?(?:licen[cs]e|subscription|plan|membership|domain|seat)",
+             rf"{_W}top[\s-]?up(?:s|ped|ping)?{_E}", rf"{_W}prepa(?:y|ys|id|ying){_E}",
+             rf"{_W}(?:payments?|billing)\s+(?:is\s+|to\s+be\s+)?enabled{_E}",
+             rf"{_W}(?:enable|set\s*up|turn\s+on|activate|add|attach|link)\s+(?:a\s+|the\s+|our\s+|my\s+)?(?:billing|payment\s+method)",
+             rf"{_W}(?:make|complete|authorize|approve|confirm|proceed\s+with|go\s+ahead\s+with)\s+(?:a\s+|the\s+|this\s+)?payments?{_E}",
+             rf"{_W}(?:purchas(?:e|ed|es|ing)|buy(?:s|ing)?){_E}(?!\s+(?:funnel|flow|event|button|page|api|endpoint|history|record"
+             r"|webhook|form|screen|modal|tracking|rate|count|test)s?\b)", rf"{_W}spend(?:s|ing)?{_E}", rf"{_W}pay{_E}",
              rf"{_W}(?:paid|pro|max|plus|monthly|annual)\s+subscriptions?{_E}",
-             rf"{_W}upgrad(?:e|ing){_E}{_GAP}{{0,12}}?(?:plan|pro|max|tier|billing)",
              rf"{_W}paid\s+(?:plan|tier|version){_E}",
-             rf"{_W}(?:pay|issue|send|create|charge)\s+(?:an?\s+|the\s+)?invoices?{_E}")),
+             rf"{_W}(?:pay|settle|issue|send|create|charge)\s+(?:an?\s+|the\s+)?invoices?{_E}")),
     AskKind("send", "对外发送", "对外发送（以用户本人的身份发消息、发到别人看得到的地方）",
             ("对外", "发消息", "发邮件", "写信", "代发", "群里", "发到群", "发群里", "群公告", "抄送", "@所有人",
              "发飞书", "发私信", "发短信", "发评论", "回评论", "发公告", "公开回复", "对外同步"),

@@ -1803,6 +1803,10 @@ class Ops:
         fallback_bot = payload.get("fallback_bot") is True
 
         doc = notes.read_note(state, scope, target_key)
+        if doc.decode_error:
+            # Refused before Feishu is asked: notes.update_feishu_meta would refuse to bind afterwards, leaving an empty
+            # document behind in Feishu (or, for the bot copy, an "empty note" error that hides the real cause).
+            raise ValueError("笔记文件编码异常，不能创建飞书文档；请先备份原文件并重置")
         probe = self._probe_feishu_docs()
         if doc.feishu is not None and not fallback_bot:
             existing = doc.feishu

@@ -22,7 +22,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from covey.app.proxy.proxy_send import user_cli
-from covey.core import extensions
+from covey.core import app_manifest, extensions
 from covey.core import proxy as records
 from covey.core import timing
 from covey.core.state import read_json, write_json
@@ -401,8 +401,7 @@ class ProxyCommands:
         (WEB_LOGIN, a file of the page's 代答 sources, so each is pushed within a second), not to a chat. Only with a sender whose
         login takes ``on_qr`` and ``on_done`` (its ``WEB_QR``); one login or send at a time (web_lock), as on the card."""
         settings = self.proxy.settings(ctx)
-        from covey.app.proxy.proxy_send import find_proxy_plugin
-        plugin_sender = find_proxy_plugin(ctx.state_dir)
+        plugin_sender = app_manifest.find_proxy_plugin(ctx.state_dir)
         if plugin_sender is not None:
             pid, manifest = plugin_sender
             return f"代答发送已由插件「{manifest.name}」（{pid}）接管，请到网页「设置 → 插件」页面完成扫码登录。"
@@ -439,8 +438,7 @@ class ProxyCommands:
         """Start the send tool's QR login, its messages replying to ``message_id`` (the panel's: under its card);
         ``key`` tells one login's messages from another's under the same message."""
         settings = self.proxy.settings(ctx)
-        from covey.app.proxy.proxy_send import find_proxy_plugin
-        plugin_sender = find_proxy_plugin(ctx.state_dir)
+        plugin_sender = app_manifest.find_proxy_plugin(ctx.state_dir)
         if plugin_sender is not None:
             pid, manifest = plugin_sender
             return f"代答发送已由插件「{manifest.name}」（{pid}）接管，请到网页「设置 → 插件」页面完成扫码登录。"

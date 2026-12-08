@@ -1,6 +1,6 @@
 """What the hot paths build from the plugin files, kept in memory and built again only when those files change.
 
-The ACP agents (core/acp_agents.py ``plugin_agents``, ``agent_dirs``), the 代答 sender (app/proxy/proxy_send.py
+The ACP agents (core/acp_agents.py ``plugin_agents``, ``agent_dirs``), the 代答 sender (core/app_manifest.py
 ``find_proxy_plugin``) and a turn's plugin entries (core/plugin_inject.py ``enabled_entries``) are asked for on every look of
 the web page, for every row of a model menu, for every topic and 产物 the page builds. Each ask read registry.json, every
 enabled plugin's covey-plugin.json and config/<id>.json, and resolved its folders; on the network disk one such open took

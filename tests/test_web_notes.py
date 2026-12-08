@@ -564,6 +564,35 @@ class WebNotesTest(WebCase):
         self.assertEqual(path.read_bytes(), raw_gbk)
         self.assertEqual(list(path.parent.glob("note.bak.*")), [])
 
+    def test_doc_create_over_a_non_utf8_note_creates_nothing_in_feishu(self) -> None:
+        """Binding refuses a note that is not UTF-8, so a document created first would stay behind in Feishu, empty and
+        unbound: doc_create refuses before it creates one, as the user and as the bot's copy."""
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        path = notes.note_path(self.state, "topic", TOPIC)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        raw_gbk = b"---\nscope: topic\n---\n- \xc4\xe3\xba\xc3 GBK\n"
+        path.write_bytes(raw_gbk)
+        created = {"url": "https://example.feishu.cn/docx/doxcnEmpty01", "token": "doxcnEmpty01", "title": "精读笔记",
+                   "revision_id": 1}
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "create_doc", return_value=created) as mk_create:
+            self.web.op("note_op", 42, "op-enc-user", TOPIC, action="doc_create", scope="topic")
+            self.sync.inbox_once()
+        mk_create.assert_not_called()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("编码异常", self.web.acks[-1]["message"])
+
+        bot_copy = {"url": "https://example.feishu.cn/docx/doxcnBotEnc01", "token": "doxcnBotEnc01", "title": "副本"}
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._unready_probe()), \
+                mock.patch.object(reply_docs, "export_markdown_doc", return_value=bot_copy) as mk_export:
+            self.web.op("note_op", 43, "op-enc-bot", TOPIC, action="doc_create", scope="topic", fallback_bot=True)
+            self.sync.inbox_once()
+        mk_export.assert_not_called()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("编码异常", self.web.acks[-1]["message"])
+        self.assertEqual(path.read_bytes(), raw_gbk)
+
 
 if __name__ == "__main__":
     unittest.main()

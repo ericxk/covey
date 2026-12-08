@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import dataclasses
 import base64
+import functools
 import gzip
 import hashlib
 import json
@@ -164,49 +165,70 @@ def slash_key(text):
 
 
 def plugin_paths_for(state_dir=None):
-    """Resolve ``PluginPaths`` scoped to ``state_dir`` without leaking into the host data home during tests."""
-    from pathlib import Path
-    from covey.core import paths as core_paths, plugin_store
+    """Resolve ``PluginPaths`` scoped to ``state_dir`` without leaking into the host data home during tests.
+
+    Asked for on every web page look, once per topic (``find_proxy_plugin``): for a ``state_dir`` what it resolves is kept,
+    since each resolve stats every part of its path on the network disk. The key is all it reads but the disk: the state
+    folder, ``COVEY_DATA_HOME`` and the tool root, so a test's temporary folders or data home are keys of their own."""
+    from covey.core import env as cenv, paths as core_paths, plugin_store
 
     if state_dir is None:
         return plugin_store.resolve_paths()
+    return _scoped_paths(str(state_dir), cenv.get("COVEY_DATA_HOME", ""), core_paths.tool_root())
+
+
+@functools.lru_cache(maxsize=64)
+def _scoped_paths(state_dir, data_home_setting, tool_root):
+    """``plugin_paths_for(state_dir)``. ``data_home_setting`` is in the key only: core/paths.py data_home reads it."""
+    from pathlib import Path
+    from covey.core import paths as core_paths, plugin_store
+
     state_path = Path(state_dir).expanduser().resolve()
-    root = core_paths.tool_root().resolve()
+    root = tool_root.resolve()
     default_home = root.with_name(root.name + "-data")
     configured = core_paths.data_home()
     data_root = configured if configured != default_home else state_path.parent
     return plugin_store.PluginPaths(data_home=data_root, state_dir=state_path)
 
 
-def _has_plugin_proxy_sender(state_dir=None) -> bool:
-    """Whether an enabled v1 plugin declares ``contributes.connector.write_actions`` with ``proxy_send`` (read-only)."""
-    try:
-        from covey.core import plugin_manifest, plugin_store
+def find_proxy_plugin(state_dir=None, action="proxy_send"):
+    """``(plugin_id, manifest)`` of the first enabled v1 plugin (by id) declaring ``connector.write_actions`` with ``action``;
+    None for none. Asked for on every web page look and for each topic it builds (app/proxy/owner_send.py enabled), and by
+    the slash commands (``proxy_sender``): found again only when a plugin file changed (core/plugin_cache.py)."""
+    from covey.core import plugin_cache
 
+    try:
         paths = plugin_paths_for(state_dir)
-        plugins_map = plugin_store.read_registry(paths)
-        if not isinstance(plugins_map, dict):
-            return False
-        for pid, rec in plugins_map.items():
-            if not isinstance(rec, dict) or not rec.get("enabled"):
-                continue
-            ver = str(rec.get("current_version") or "").strip()
-            if not ver:
-                continue
-            try:
-                manifest = plugin_manifest.load_manifest(paths.plugin_version_dir(pid, ver))
-            except Exception:  # noqa: BLE001 - ignore unreadable manifest
-                continue
-            conn = manifest.contributes().get("connector")
-            if not isinstance(conn, dict):
-                continue
-            caps = conn.get("capabilities") or ()
-            writes = conn.get("write_actions") or ()
-            if "write_actions" in caps and "proxy_send" in writes:
-                return True
-        return False
-    except Exception:  # noqa: BLE001 - treat unreadable plugin store as unavailable
-        return False
+    except Exception:  # noqa: BLE001 - treat unreadable store as no plugin sender
+        return None
+    return plugin_cache.kept(("proxy_plugin", paths, action), lambda: _proxy_plugin(paths, action))
+
+
+def _proxy_plugin(paths, action):
+    from covey.core import plugin_store
+
+    plugins_map = plugin_store.read_registry(paths)
+    for pid in sorted(plugins_map):
+        rec = plugins_map.get(pid)
+        if not isinstance(rec, dict) or not rec.get("enabled"):
+            continue
+        ver = str(rec.get("current_version") or "").strip()
+        if not ver:
+            continue
+        try:
+            manifest = plugin_store.installed_manifest(paths.plugin_version_dir(pid, ver))
+        except Exception:  # noqa: BLE001 - skip unreadable manifest
+            continue
+        if manifest is None:
+            continue
+        conn = manifest.contributes().get("connector")
+        if not isinstance(conn, dict):
+            continue
+        caps = conn.get("capabilities") or ()
+        writes = conn.get("write_actions") or ()
+        if "write_actions" in caps and action in writes:
+            return pid, manifest
+    return None
 
 
 def proxy_sender(state_dir=None):
@@ -218,7 +240,7 @@ def proxy_sender(state_dir=None):
             return True
     except Exception:  # noqa: BLE001 - fall through to v1 plugin check
         pass
-    return _has_plugin_proxy_sender(state_dir)
+    return find_proxy_plugin(state_dir) is not None
 
 
 def on_unless_off(env, name):

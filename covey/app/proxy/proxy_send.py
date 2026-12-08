@@ -16,7 +16,7 @@ import re
 import subprocess
 import time
 
-from covey.core import app_manifest, extensions, plugin_cache, plugin_manifest, plugin_rpc, plugin_store
+from covey.core import app_manifest, extensions, plugin_manifest, plugin_rpc, plugin_store
 from covey.core import proxy as records
 from covey.feishu.transport import CliFailed, cli_json, lark_argv
 
@@ -25,45 +25,9 @@ NO_SENDER = "没有代答发送器（没有启用提供它的扩展或插件）"
 PLUGIN_LOGIN_POLL_SECONDS = 300
 
 
-def find_proxy_plugin(state_dir=None, action: str = "proxy_send") -> tuple[str, plugin_manifest.Manifest] | None:
-    """Return ``(plugin_id, manifest)`` of the first enabled v1 plugin declaring ``connector.write_actions`` with ``action``.
-    Asked for on every web page look and for each topic it builds (app/proxy/owner_send.py enabled): found again only when a
-    plugin file changed (core/plugin_cache.py)."""
-    try:
-        paths = app_manifest.plugin_paths_for(state_dir)
-    except Exception:  # noqa: BLE001 - treat unreadable store as no plugin sender
-        return None
-    return plugin_cache.kept(("proxy_plugin", paths, action), lambda: _proxy_plugin(paths, action))
-
-
-def _proxy_plugin(paths, action):
-    plugins_map = plugin_store.read_registry(paths)
-    for pid in sorted(plugins_map):
-        rec = plugins_map.get(pid)
-        if not isinstance(rec, dict) or not rec.get("enabled"):
-            continue
-        ver = str(rec.get("current_version") or "").strip()
-        if not ver:
-            continue
-        try:
-            manifest = plugin_store.installed_manifest(paths.plugin_version_dir(pid, ver))
-        except Exception:  # noqa: BLE001 - skip unreadable manifest
-            continue
-        if manifest is None:
-            continue
-        conn = manifest.contributes().get("connector")
-        if not isinstance(conn, dict):
-            continue
-        caps = conn.get("capabilities") or ()
-        writes = conn.get("write_actions") or ()
-        if "write_actions" in caps and action in writes:
-            return pid, manifest
-    return None
-
-
 def available(state_dir=None) -> bool:
     """Whether this deployment has a legacy ``proxy_sender`` hook or an enabled v1 plugin with ``proxy_send``."""
-    return extensions.hook("proxy_sender") is not None or find_proxy_plugin(state_dir) is not None
+    return extensions.hook("proxy_sender") is not None or app_manifest.find_proxy_plugin(state_dir) is not None
 
 
 # An at tag in any spelling (repo review F1: the tool makes ``<at user_id="all">…</at>`` a real @, as the owner):
@@ -160,7 +124,7 @@ class PluginProxySender:
                         return self.plugin_id, plugin_manifest.load_manifest(paths.plugin_version_dir(self.plugin_id, ver))
             except Exception:  # noqa: BLE001 - fall back to dynamic scan
                 pass
-        return find_proxy_plugin(state_dir)
+        return app_manifest.find_proxy_plugin(state_dir)
 
     def _supervisor(self):
         mgr = getattr(self.proxy.runtime, "plugins", None)
@@ -247,7 +211,7 @@ class PluginProxyLogin:
         self._gone_notified = False
 
     def _inspect_signed_in(self, ctx) -> bool | None:
-        found = find_proxy_plugin(ctx.state_dir)
+        found = app_manifest.find_proxy_plugin(ctx.state_dir)
         if found is None:
             return None
         pid, manifest = found
@@ -315,7 +279,7 @@ class ProxySend:
         self.reads = {}  # Batch id: read-backs left for a sent reply without its om_ (``read_backs``).
 
     def _active_sender(self, state_dir=None):
-        if find_proxy_plugin(state_dir) is not None:
+        if app_manifest.find_proxy_plugin(state_dir) is not None:
             return self._plugin_sender
         if self.sender is not None:
             return self.sender
