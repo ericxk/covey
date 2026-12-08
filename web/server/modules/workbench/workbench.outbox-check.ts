@@ -24,6 +24,7 @@ import {
   checkMemoryEdit, devicesSettingsError, homeSettingsError, launchReposError, reposSettingsError, roleRuleSettingsError,
 } from './workbench.memory-edit';
 import { quotaRefreshShape } from './workbench.quota';
+import { noteOpShape } from './workbench.notes';
 import { pluginOpShape } from './workbench.plugins';
 import { scheduleRemoveShape, scheduleSaveShape } from './workbench.schedules';
 import { upgradeShape } from './workbench.upgrade';
@@ -575,6 +576,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
   if (kind === 'plugin_op') {
     // v80：插件中心只读拉取与管理操作（不绑定话题或专项）
     const shape = pluginOpShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
+    return;
+  }
+  if (kind === 'note_op') {
+    // v82：旁栏精读笔记读写与飞书云文档同步（按 scope 严格绑定 topic_key 或 project_key）
+    const shape = noteOpShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     for (const k of Object.keys(payload)) delete payload[k];
     Object.assign(payload, shape);

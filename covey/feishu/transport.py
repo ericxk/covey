@@ -381,11 +381,16 @@ def cli_json(argv, *, timeout, runner=None, cwd=None, empty=None, expect=None):
     return payload
 
 
-def cli_result(argv, *, timeout, cwd=None, runner=None):
+def cli_result(argv, *, timeout, cwd=None, runner=None, input=None, env=None):
     """An unkeyed lark-cli call's result as ``decode`` reads it, timed like every call (run_cli): (its JSON,
     None), or (the JSON object it printed on stdout, on stderr when stdout is empty, else None; its Failure).
     OSError and TimeoutExpired are the caller's."""
-    proc = run_cli(argv, runner=runner, capture_output=True, text=True, timeout=timeout, check=False, cwd=cwd)
+    extra = {}
+    if input is not None:
+        extra["input"] = input
+    if env is not None:
+        extra["env"] = env
+    proc = run_cli(argv, runner=runner, capture_output=True, text=True, timeout=timeout, check=False, cwd=cwd, **extra)
     payload, failure = decode(proc)
     if failure is None:
         return payload, None

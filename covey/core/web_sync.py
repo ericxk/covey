@@ -36,7 +36,9 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v81: 工作台通用 App 与聊天插件入驻契约，``plugin:index`` 轻量投影
+# The data contract this Covey speaks (docs/web.md 数据约定 v82: 旁栏精读笔记与飞书云文档打通，``topic`` / ``project`` 新增可选轻量
+# ``note_meta`` 摘要，发件箱新增单一 ``note_op`` 动作承载 fetch/save/doc_create/doc_bind/doc_sync，经瞬态回执 ``data`` 返回并按 K5 刷新；
+# v81: 工作台通用 App 与聊天插件入驻契约，``plugin:index`` 轻量投影
 # ``workbench[]`` 与内存 ``badge``/``dirty_rev``，新增 7 个读 ``plugin_op``（``im_chats``、``im_contacts_search``、``im_chats_search``、
 # ``im_open_dm``、``im_messages``、``im_members``、``workbench_view``）走 ``plugin-read`` 车道且免二次回推，新增 3 个写
 # ``plugin_op``（``im_send``、``im_reply``、``workbench_action``）走 ``plugins`` 车道并带三态出站回执与缺失权限透传，向后兼容 v80 页面；
@@ -65,7 +67,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 81
+CONTRACT_VERSION = 82
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
@@ -84,8 +86,10 @@ ARCHIVE_FROM = 68
 # 插件中心 (docs/web.md 数据约定 v80): ``plugin:index`` and ``plugin:item:<id>`` settings items only go to a page that says
 # this contract or newer (``contract_of``), never to an older page (its ``isSettingsKey`` would reject the whole upsert batch).
 PLUGINS_FROM = 80
+# 旁栏精读笔记与飞书文档打通 (docs/web.md 数据约定 v82): ``note_meta`` on topics/projects and ``note_op`` outbox kind.
+NOTES_FROM = 82
 # A group the bot has left (``chat.left``): only local read/organization ops stay allowed on the page.
-LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc")
+LEFT_GROUP_OPS = ("seen", "dismiss", "topic_pin", "topic_rename", "steps_fetch", "share_doc", "note_op")
 CONFIG_ENV = "COVEY_WEB_CONFIG"  # The JSON file of the config.
 FOLDER = "web"
 LEDGER = "inbox.json"
@@ -105,7 +109,7 @@ LEDGER_KEPT = 2000
 KINDS = ("say", "answer", "stop", "reopen", "seen", "forget", "tidy", "settings", "dismiss", "tidy_decide", "launch", "switch",
          "recover", "login", "project_finish", "project_stop", "memory_undo", "revisit_cancel", "bg_stop", "memory_edit", "upgrade",
          "quota_refresh", "schedule_save", "schedule_remove", "topic_pin", "topic_rename", "topic_move", "project_rename",
-         "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op")
+         "project_avatar", "topic_fetch", "steps_fetch", "share_doc", "queue_edit", "owner_send_act", "plugin_op", "note_op")
 TYPES = ("project", "topic", "turn", "question", "settings", "collab")
 SETTINGS_KEY = "settings"  # The one ``settings`` item's key (app/web/web_settings.py).
 USAGE_KEY = "usage"  # The ``settings`` item of 本周用量 as the bot menu's card counts it (app/web/web_settings.py usage).

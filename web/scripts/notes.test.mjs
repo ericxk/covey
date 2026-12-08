@@ -1,0 +1,167 @@
+// 旁栏精读笔记与飞书文档打通（契约 v82）单测：契约常量、服务端 noteOpShape 校验、noteMetaOf 与 noteOpResultOf 整形。
+// 跑：npm run test:notes
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import * as API from '../shared/api.interface.ts';
+import * as SN from '../server/modules/workbench/workbench.notes.ts';
+
+const TOPIC = 'a'.repeat(32);
+const PROJECT = 'proj0001';
+
+test('数据契约 v82：版本号、note_op 与笔记枚举常量', () => {
+  assert.equal(API.CONTRACT_VERSION, 82);
+  assert.ok(API.OUTBOX_KINDS.includes('note_op'));
+  assert.deepEqual([...API.NOTE_OP_ACTIONS], ['fetch', 'save', 'doc_create', 'doc_bind', 'doc_sync']);
+  assert.deepEqual([...API.NOTE_SCOPES], ['topic', 'project']);
+  assert.deepEqual([...API.NOTE_SYNC_MODES], ['append', 'overwrite_check', 'overwrite_force']);
+  assert.equal(API.NOTE_MAX_BYTES, 200_000);
+  assert.equal(API.NOTE_TITLE_MAX, 100);
+});
+
+test('服务端 noteOpShape：作用域绑定、五动作白名单、200 KB 上限与链接校验', () => {
+  // 作用域绑定规则：topic 必带 topic_key 且禁带 project_key；project 反之
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'topic' }, '', ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'topic' }, TOPIC, PROJECT));
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'topic' }, 'bad-topic', ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'project' }, '', ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'project' }, TOPIC, PROJECT));
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'project' }, '', 'BAD_ID'));
+  assert.ok('error' in SN.noteOpShape({ action: 'unknown', scope: 'topic' }, TOPIC, ''));
+
+  // fetch：严格白名单
+  assert.deepEqual(SN.noteOpShape({ action: 'fetch', scope: 'topic' }, TOPIC, ''), {
+    action: 'fetch',
+    scope: 'topic',
+  });
+  assert.ok('error' in SN.noteOpShape({ action: 'fetch', scope: 'topic', extra: 1 }, TOPIC, ''));
+
+  // save：正文、base_rev、force、unsent_count 与 200 KB 上限
+  assert.deepEqual(
+    SN.noteOpShape(
+      { action: 'save', scope: 'topic', markdown: '- 笔记一', base_rev: '', force: false, unsent_count: 1, last_sent_at: 1700000000 },
+      TOPIC,
+      '',
+    ),
+    {
+      action: 'save',
+      scope: 'topic',
+      markdown: '- 笔记一',
+      base_rev: '',
+      force: false,
+      unsent_count: 1,
+      last_sent_at: 1700000000,
+    },
+  );
+  assert.ok('error' in SN.noteOpShape({ action: 'save', scope: 'topic', markdown: 'x'.repeat(200_001) }, TOPIC, ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'save', scope: 'topic', markdown: 'ok', base_rev: 'not-hex!' }, TOPIC, ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'save', scope: 'topic', markdown: 'ok', unsent_count: -1 }, TOPIC, ''));
+
+  // doc_create：标题上限、parent_token 与 fallback_bot
+  assert.deepEqual(
+    SN.noteOpShape(
+      { action: 'doc_create', scope: 'project', title: ' 专项  总记 ', parent_token: 'fldcn12345', fallback_bot: true },
+      '',
+      PROJECT,
+    ),
+    {
+      action: 'doc_create',
+      scope: 'project',
+      title: '专项 总记',
+      parent_token: 'fldcn12345',
+      fallback_bot: true,
+    },
+  );
+  assert.ok('error' in SN.noteOpShape({ action: 'doc_create', scope: 'project', title: '字'.repeat(101) }, '', PROJECT));
+
+  // doc_bind：仅接受合法 HTTPS /docx/ 或 /wiki/ 链接
+  assert.deepEqual(
+    SN.noteOpShape(
+      { action: 'doc_bind', scope: 'topic', doc_url: 'https://example.feishu.cn/wiki/wikcnAbcDef12345' },
+      TOPIC,
+      '',
+    ),
+    {
+      action: 'doc_bind',
+      scope: 'topic',
+      doc_url: 'https://example.feishu.cn/wiki/wikcnAbcDef12345',
+    },
+  );
+  assert.ok('error' in SN.noteOpShape({ action: 'doc_bind', scope: 'topic', doc_url: 'http://example.feishu.cn/docx/doxcn12345678' }, TOPIC, ''));
+  assert.ok('error' in SN.noteOpShape({ action: 'doc_bind', scope: 'topic', doc_url: 'https://example.feishu.cn/sheets/shtcn12345678' }, TOPIC, ''));
+
+  // doc_sync：默认 append、校验 sync_mode 与 append_markdown 上限
+  assert.deepEqual(SN.noteOpShape({ action: 'doc_sync', scope: 'topic' }, TOPIC, ''), {
+    action: 'doc_sync',
+    scope: 'topic',
+    sync_mode: 'append',
+  });
+  assert.deepEqual(
+    SN.noteOpShape({ action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_check' }, TOPIC, ''),
+    { action: 'doc_sync', scope: 'topic', sync_mode: 'overwrite_check' },
+  );
+  assert.ok('error' in SN.noteOpShape({ action: 'doc_sync', scope: 'topic', sync_mode: 'bad' }, TOPIC, ''));
+  assert.ok(
+    'error' in SN.noteOpShape({ action: 'doc_sync', scope: 'topic', append_markdown: 'a'.repeat(200_001) }, TOPIC, ''),
+  );
+});
+
+test('服务端 noteMetaOf 与 noteOpResultOf：合法透传、异常结构安全过滤', () => {
+  const meta = SN.noteMetaOf({
+    rev: 'abcdef0123456789',
+    updated_at: 1700000100,
+    item_count: 3,
+    unsent_count: 2,
+    feishu: {
+      doc_token: 'doxcn12345678',
+      doc_url: 'https://example.feishu.cn/docx/doxcn12345678',
+      doc_type: 'wiki',
+      doc_title: '精读笔记',
+      last_revision_id: 12,
+      synced_at: 1700000090,
+      pending_append: 1,
+    },
+  });
+  assert.deepEqual(meta, {
+    rev: 'abcdef0123456789',
+    updated_at: 1700000100,
+    item_count: 3,
+    unsent_count: 2,
+    feishu: {
+      doc_token: 'doxcn12345678',
+      doc_url: 'https://example.feishu.cn/docx/doxcn12345678',
+      doc_type: 'wiki',
+      doc_title: '精读笔记',
+      last_revision_id: 12,
+      synced_at: 1700000090,
+      pending_append: 1,
+    },
+  });
+  assert.equal(SN.noteMetaOf({ rev: 'BAD!', updated_at: 1, item_count: 0, unsent_count: 0 }), undefined);
+
+  const res = SN.noteOpResultOf({
+    action: 'doc_sync',
+    scope: 'topic',
+    markdown: '- 内容',
+    meta,
+    feishu_ready: true,
+    conflict: {
+      kind: 'feishu_has_comments_or_rich',
+      remote_rev: 18,
+      comment_count: 2,
+      rich_blocks: ['whiteboard', 'callout'],
+      message: '飞书文档存在未解决评论',
+    },
+    doc: {
+      url: 'https://example.feishu.cn/docx/doxcn12345678',
+      token: 'doxcn12345678',
+      title: '精读笔记',
+      revision_id: 18,
+      mode: 'user',
+    },
+  });
+  assert.equal(res?.action, 'doc_sync');
+  assert.equal(res?.conflict?.kind, 'feishu_has_comments_or_rich');
+  assert.deepEqual(res?.conflict?.rich_blocks, ['whiteboard', 'callout']);
+  assert.equal(res?.doc?.mode, 'user');
+  assert.equal(SN.noteOpResultOf({ action: 'bad', scope: 'topic' }), undefined);
+});

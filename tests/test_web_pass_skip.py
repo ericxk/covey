@@ -426,7 +426,7 @@ class GuardTest(SkipCase):
     ``inputs`` reads, or one that does not change once the turn it belongs to has ended."""
 
     INPUTS = ("jobs(/.*)?", "questions(/.*)?",  # The records, as the stores hold them.
-              "topics/{t}/(history\\.jsonl|topic\\.json|gist\\.json)",  # Stats of its own files.
+              "topics/{t}/(history\\.jsonl|topic\\.json|gist\\.json|note\\.md)",  # Stats of its own files.
               "revisits(/{t}\\.json)?", "bg(/{t}\\.json)?", "owner-send(/[^/]+\\.json)?")  # The folders the look reads whole.
     SETTLED = ("", "topics", "topics/{t}",  # The folders on the way.
                "checkpoints(/.*)?",  # A job's own checkpoint, its 产物 beside it: written by its task, which has ended.

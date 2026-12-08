@@ -1,0 +1,347 @@
+"""End-to-end Bridge tests for v82 sidebar notes (note_op, note_meta, lanes, K5 AckBundle, left-group guard)."""
+from __future__ import annotations
+
+import os
+import unittest
+from unittest import mock
+
+from covey.app.turns import reply_docs
+from covey.app.web.web_sync import WebSync
+from covey.core import notes, projects
+from covey.core.butler import butler_topic_id
+from covey.feishu import docs as feishu_docs
+from covey.feishu.drive import DriveError
+from support.records import write_topic
+from test_project_lead import CHAT
+from test_web_sync import T0, TOPIC, WebCase
+
+
+class WebNotesTest(WebCase):
+    def setUp(self) -> None:
+        super().setUp()
+        notes.clear_meta_cache()
+        feishu_docs.clear_probe_cache()
+        self.addCleanup(notes.clear_meta_cache)
+        self.addCleanup(feishu_docs.clear_probe_cache)
+        self.runtime.access.is_owner = lambda open_id: open_id == "ou_owner"
+        self.env.profile = "bot-profile"
+        self.web.writes_acks = True
+
+    def _latest_item(self, kind: str, key: str) -> dict:
+        found = None
+        for batch in self.web.upserts:
+            for item in batch.get("items") or ():
+                if item.get("type") == kind and item.get("key") == key:
+                    found = item
+        self.assertIsNotNone(found, f"missing item {kind}:{key} in upserts")
+        assert found is not None
+        return found
+
+    def _ready_probe(self) -> feishu_docs.UserDocsProfile:
+        return feishu_docs.UserDocsProfile(ready=True, profile="user-prof", app_id="cli_user")
+
+    def _unready_probe(self) -> feishu_docs.UserDocsProfile:
+        return feishu_docs.UserDocsProfile(
+            ready=False,
+            hint=feishu_docs.FEISHU_LOGIN_HINT,
+            reason="本机尚未登录飞书用户态",
+        )
+
+    def test_note_op_lanes_isolate_doc_network_and_local_note_ops_from_say(self) -> None:
+        self.assertEqual(WebSync.lane_of({"kind": "say", "topic_key": TOPIC, "payload": {"text": "hi"}}), f"topic:{TOPIC}")
+        for act in ("doc_create", "doc_bind", "doc_sync"):
+            self.assertEqual(
+                WebSync.lane_of({"kind": "note_op", "topic_key": TOPIC, "payload": {"action": act, "scope": "topic"}}),
+                "note_doc",
+            )
+        self.assertEqual(
+            WebSync.lane_of({"kind": "note_op", "topic_key": TOPIC, "payload": {"action": "save", "scope": "topic"}}),
+            f"note:topic:{TOPIC}",
+        )
+        self.assertEqual(
+            WebSync.lane_of({"kind": "note_op", "project_key": "proj0001", "payload": {"action": "fetch", "scope": "project"}}),
+            "note:project:proj0001",
+        )
+
+    def test_topic_note_fetch_save_conflict_force_and_k5_ack_meta_patch(self) -> None:
+        self.topic(status="done", lines=(("user", "分析根因"), ("assistant", "这是长回答正文")))
+        self.sync.push_once(T0 + 10)
+        topic_item = self._latest_item("topic", TOPIC)
+        self.assertNotIn("note_meta", topic_item["data"])
+
+        # 1. fetch on absent note returns empty markdown + feishu_ready status without extra upserts.
+        upserts_before = len(self.web.upserts)
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._unready_probe()):
+            self.web.op("note_op", 1, "op-nf-1", TOPIC, action="fetch", scope="topic")
+            self.sync.inbox_once()
+        ack1 = self.web.acks[-1]
+        self.assertEqual((ack1["op_id"], ack1["state"]), ("op-nf-1", "done"))
+        self.assertEqual(ack1["data"]["markdown"], "")
+        self.assertEqual(ack1["data"]["feishu_ready"], False)
+        self.assertEqual(ack1["data"]["feishu_hint"], feishu_docs.FEISHU_LOGIN_HINT)
+        self.assertNotIn("meta", ack1["data"])
+        self.assertEqual(len(self.web.upserts), upserts_before)
+
+        # 2. save creates note.md and K5-patches topic.note_meta on /sync/ack.
+        self.web.op(
+            "note_op",
+            2,
+            "op-ns-1",
+            TOPIC,
+            action="save",
+            scope="topic",
+            markdown="- 问题一：检查锁竞争\n- 问题二：确认缓存失效",
+            base_rev="",
+        )
+        self.sync.inbox_once()
+        ack2 = self.web.acks[-1]
+        self.assertEqual(ack2["state"], "done")
+        rev1 = ack2["data"]["meta"]["rev"]
+        self.assertEqual(ack2["data"]["meta"]["item_count"], 2)
+        self.assertEqual(ack2["data"]["meta"]["unsent_count"], 2)
+        patched_topic = self._latest_item("topic", TOPIC)
+        self.assertEqual(patched_topic["data"]["note_meta"]["rev"], rev1)
+        self.assertEqual(patched_topic["data"]["note_meta"]["unsent_count"], 2)
+        self.assertTrue(
+            any(it.get("type") == "topic" and it.get("key") == TOPIC for it in (self.web.ack_items[-1] if self.web.ack_items else ())),
+            "save should ride updated topic.note_meta on K5 AckBundle",
+        )
+
+        # 3. stale base_rev returns state=done + structured local_rev_mismatch conflict (not failed/500).
+        self.web.op(
+            "note_op",
+            3,
+            "op-ns-conflict",
+            TOPIC,
+            action="save",
+            scope="topic",
+            markdown="另一标签页陈旧内容",
+            base_rev="0000000000000000",
+        )
+        self.sync.inbox_once()
+        ack3 = self.web.acks[-1]
+        self.assertEqual(ack3["state"], "done")
+        self.assertEqual(ack3["data"]["conflict"]["kind"], "local_rev_mismatch")
+        self.assertEqual(ack3["data"]["conflict"]["remote_rev"], rev1)
+        self.assertIn("检查锁竞争", ack3["data"]["markdown"])
+
+        # 4. force=True succeeds, writes local backup note.bak.*.md, and refreshes note_meta.
+        self.web.op(
+            "note_op",
+            4,
+            "op-ns-force",
+            TOPIC,
+            action="save",
+            scope="topic",
+            markdown="- 合并后的最终条目",
+            base_rev="0000000000000000",
+            force=True,
+        )
+        self.sync.inbox_once()
+        ack4 = self.web.acks[-1]
+        self.assertEqual(ack4["state"], "done")
+        self.assertNotIn("conflict", ack4["data"])
+        self.assertEqual(ack4["data"]["meta"]["item_count"], 1)
+        backups = list(notes.note_path(self.state, "topic", TOPIC).parent.glob("note.bak.*.md"))
+        self.assertEqual(len(backups), 1)
+        self.assertEqual(self._latest_item("topic", TOPIC)["data"]["note_meta"]["rev"], ack4["data"]["meta"]["rev"])
+
+    def test_project_note_and_butler_note_with_feishu_create_bind_sync_and_bot_fallback(self) -> None:
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            rec = projects.new_record(chat_id=CHAT, name="精读专项", goal="验证专项总记")
+            projects.create(self.state, rec)
+            pid = rec["id"]
+            self.sync.push_once(T0 + 20)
+
+            # Project note save + K5 project patch.
+            self.web.op(
+                "note_op",
+                10,
+                "op-pn-save",
+                project=pid,
+                action="save",
+                scope="project",
+                markdown="- 专项总记第一条\n- 专项总记第二条",
+                base_rev="",
+            )
+            self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            proj_item = self._latest_item("project", pid)
+            self.assertEqual(proj_item["data"]["note_meta"]["item_count"], 2)
+            self.assertTrue(
+                any(it.get("type") == "project" and it.get("key") == pid for it in (self.web.ack_items[-1] if self.web.ack_items else ())),
+                "project note save should ride updated project.note_meta on K5 AckBundle",
+            )
+
+            # doc_create (user mode ready) binds feishu meta and pushes project note_meta.feishu.
+            fake_created = {
+                "url": "https://example.feishu.cn/docx/doxcnProj001",
+                "token": "doxcnProj001",
+                "doc_type": "docx",
+                "title": "专项「精读专项」 · 精读笔记",
+                "revision_id": 3,
+                "mode": "user",
+            }
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "create_doc", return_value=fake_created) as mk_create:
+                self.web.op("note_op", 11, "op-pn-create", project=pid, action="doc_create", scope="project")
+                self.sync.inbox_once()
+
+            mk_create.assert_called_once()
+            ack_c = self.web.acks[-1]
+            self.assertEqual(ack_c["state"], "done")
+            self.assertEqual(ack_c["data"]["doc"]["token"], "doxcnProj001")
+            self.assertEqual(self._latest_item("project", pid)["data"]["note_meta"]["feishu"]["doc_token"], "doxcnProj001")
+
+            # Append new line then doc_sync(append) sends only the delta.
+            cur_rev = notes.read_note(self.state, "project", pid).rev
+            notes.write_note(
+                self.state,
+                "project",
+                pid,
+                "- 专项总记第一条\n- 专项总记第二条\n- 新增第三条",
+                base_rev=cur_rev,
+            )
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "append_doc", return_value={"token": "doxcnProj001", "revision_id": 4}) as mk_append:
+                self.web.op("note_op", 12, "op-pn-append", project=pid, action="doc_sync", scope="project", sync_mode="append")
+                self.sync.inbox_once()
+
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            self.assertEqual(mk_append.call_args.args[2], "- 新增第三条")
+            self.assertEqual(notes.read_note(self.state, "project", pid).feishu.last_revision_id, 4)
+
+            # overwrite_check blocked by comments/rich blocks returns structured conflict (no overwrite call).
+            blocked = feishu_docs.OverwriteSafety(
+                safe=False,
+                revision_id=5,
+                comment_count=1,
+                rich_blocks=("callout", "whiteboard"),
+                conflict_kind="feishu_has_comments_or_rich",
+                message="飞书文档里包含1 条未解决评论和富文本块（callout, whiteboard）",
+            )
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "check_overwrite_safety", return_value=blocked), \
+                    mock.patch.object(feishu_docs, "overwrite_doc") as mk_over:
+                self.web.op("note_op", 13, "op-pn-owc", project=pid, action="doc_sync", scope="project", sync_mode="overwrite_check")
+                self.sync.inbox_once()
+
+            mk_over.assert_not_called()
+            ack_owc = self.web.acks[-1]
+            self.assertEqual(ack_owc["state"], "done")
+            self.assertEqual(ack_owc["data"]["conflict"]["kind"], "feishu_has_comments_or_rich")
+            self.assertEqual(ack_owc["data"]["conflict"]["comment_count"], 1)
+            self.assertEqual(ack_owc["data"]["conflict"]["rich_blocks"], ["callout", "whiteboard"])
+
+            # overwrite_force creates local backup and calls overwrite_doc.
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "overwrite_doc", return_value={"token": "doxcnProj001", "revision_id": 6}) as mk_over2:
+                self.web.op("note_op", 14, "op-pn-owf", project=pid, action="doc_sync", scope="project", sync_mode="overwrite_force")
+                self.sync.inbox_once()
+
+            mk_over2.assert_called_once()
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            self.assertTrue(list(notes.note_path(self.state, "project", pid).parent.glob("note.bak.*.md")))
+
+            # doc_bind unwraps /wiki/ URL cleanly.
+            fake_wiki = {
+                "url": "https://example.feishu.cn/wiki/wikcnBound001",
+                "token": "doxcnUnwrapped01",
+                "doc_type": "wiki",
+                "title": "专项 Wiki 总记",
+                "revision_id": 9,
+                "mode": "user",
+            }
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "inspect_doc", return_value=fake_wiki):
+                self.web.op(
+                    "note_op",
+                    15,
+                    "op-pn-bind",
+                    project=pid,
+                    action="doc_bind",
+                    scope="project",
+                    doc_url="https://example.feishu.cn/wiki/wikcnBound001",
+                )
+                self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            self.assertEqual(notes.read_note(self.state, "project", pid).feishu.doc_token, "doxcnUnwrapped01")
+            self.assertEqual(notes.read_note(self.state, "project", pid).feishu.doc_type, "wiki")
+
+            # fallback_bot=True when user not ready exports bot copy and surfaces docs:document:import hint on scope error.
+            fake_bot_copy = {"url": "https://example.feishu.cn/docx/doxcnBotCopy1", "token": "doxcnBotCopy1", "title": "副本"}
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._unready_probe()), \
+                    mock.patch.object(reply_docs, "export_markdown_doc", return_value=fake_bot_copy):
+                self.web.op(
+                    "note_op",
+                    16,
+                    "op-pn-botcopy",
+                    project=pid,
+                    action="doc_create",
+                    scope="project",
+                    fallback_bot=True,
+                )
+                self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "done")
+            self.assertEqual(self.web.acks[-1]["data"]["doc"]["mode"], "bot_copy")
+
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._unready_probe()), \
+                    mock.patch.object(
+                        reply_docs,
+                        "export_markdown_doc",
+                        side_effect=DriveError("机器人应用缺少云空间权限：docs:document:import"),
+                    ):
+                self.web.op(
+                    "note_op",
+                    17,
+                    "op-pn-botscope",
+                    project=pid,
+                    action="doc_create",
+                    scope="project",
+                    fallback_bot=True,
+                )
+                self.sync.inbox_once()
+            self.assertEqual(self.web.acks[-1]["state"], "failed")
+            self.assertIn("docs:document:import", self.web.acks[-1]["message"])
+            self.assertIn(feishu_docs.FEISHU_LOGIN_HINT, self.web.acks[-1]["message"])
+
+        # Butler topic also supports notes.
+        butler_id = butler_topic_id(CHAT)
+        self.web.op("note_op", 18, "op-butler-save", butler_id, action="save", scope="topic", markdown="管家笔记", base_rev="")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(notes.read_note(self.state, "topic", butler_id).markdown, "管家笔记")
+
+    def test_left_group_allows_only_fetch_and_blocks_writes_and_non_owner(self) -> None:
+        group_chat = "oc_group_left_01"
+        group_topic = "b" * 32
+        write_topic(self.state, topic_id=group_topic, chat_id=group_chat, harness_id="claude")
+        notes.write_note(self.state, "topic", group_topic, "退群前记录的笔记", base_rev="")
+        self.sync.ops.shown = lambda: {group_chat: {"left": True, "name": "已退出的群"}}
+
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._unready_probe()):
+            self.web.op("note_op", 20, "op-lg-fetch", group_topic, action="fetch", scope="topic")
+            self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "done")
+        self.assertEqual(self.web.acks[-1]["data"]["markdown"], "退群前记录的笔记")
+
+        self.web.op("note_op", 21, "op-lg-save", group_topic, action="save", scope="topic", markdown="试图修改", force=True)
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("只能查看", self.web.acks[-1]["message"])
+
+        # Scope mismatch (topic scope with project_key) is refused.
+        self.web.op("note_op", 22, "op-bad-scope", TOPIC, project="proj0001", action="fetch", scope="topic")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+
+        # Non-owner is refused.
+        self.runtime.access.is_owner = lambda _open_id: False
+        self.web.op("note_op", 23, "op-non-owner", group_topic, action="fetch", scope="topic")
+        self.sync.inbox_once()
+        self.assertEqual(self.web.acks[-1]["state"], "failed")
+        self.assertIn("使用者", self.web.acks[-1]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

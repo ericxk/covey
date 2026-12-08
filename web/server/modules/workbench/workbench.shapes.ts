@@ -139,6 +139,8 @@ function stepsWindowOf(
 }
 
 /** v71：share_doc 回执里的飞书云文档链接 {url, title, token?} */
+export { noteMetaOf, noteOpResultOf } from './workbench.notes';
+
 export function shareDocResultOf(v: unknown): ShareDocResult | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);

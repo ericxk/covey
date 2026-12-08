@@ -2828,3 +2828,114 @@ test('/api/* 自动 gzip 压缩（端到端真服务）：大 JSON 压缩、弱 
   assert.equal(imgRes.headers['content-encoding'], undefined);
   assert.deepEqual(imgRes.body, imgBytes);
 });
+
+test('旁栏笔记（v82）：note_meta 快照透传、note_op 发件校验与瞬态 _data 回执及 outboxOf 过滤', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+
+  const topicKey = 'd'.repeat(32);
+  const projectKey = 'noteproj1';
+  const nowSec = 1765000000;
+  const noteMeta = {
+    rev: '1234567890abcdef',
+    updated_at: nowSec,
+    item_count: 2,
+    unsent_count: 1,
+    feishu: {
+      doc_token: 'doxcnNoteApi01',
+      doc_url: 'https://example.feishu.cn/docx/doxcnNoteApi01',
+      doc_type: 'docx',
+      doc_title: '端到端精读笔记',
+      last_revision_id: 7,
+      synced_at: nowSec - 10,
+      pending_append: 1,
+    },
+  };
+
+  // 1. upsert 写入 topic / project 的 note_meta，完整快照、compact 快照与 /turns 均正确透传
+  const up = await open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [
+        { type: 'project', key: projectKey, rev: 'rp1', data: { title: '笔记专项', status: '在做', updated_at: nowSec, note_meta: noteMeta } },
+        { type: 'topic', key: topicKey, rev: 'rt1', data: { title: '笔记话题', state: '做完', number: 88, project_key: projectKey, updated_at: nowSec, note_meta: noteMeta } },
+      ],
+    },
+  });
+  assert.equal(up.status < 300, true, await up.clone().text());
+
+  const snapFull = await (await api('/api/snapshot', { cookie })).json();
+  const snapCompact = await (await api('/api/snapshot?compact=1', { cookie })).json();
+  const turnsRes = await (await api(`/api/topics/${topicKey}/turns`, { cookie })).json();
+  assert.deepEqual(snapFull.topics.find((t) => t.key === topicKey)?.note_meta, noteMeta);
+  assert.deepEqual(snapCompact.topics.find((t) => t.key === topicKey)?.note_meta, noteMeta);
+  assert.deepEqual(snapFull.projects.find((p) => p.key === projectKey)?.note_meta, noteMeta);
+  assert.deepEqual(turnsRes.topic.note_meta, noteMeta);
+
+  // 2. note_op 发件校验：非法作用域/超长正文返回 400，合法发件返回 201
+  assert.equal(
+    (await api('/api/outbox', {
+      method: 'POST',
+      cookie,
+      body: { op_id: 'note-bad-1', kind: 'note_op', topic_key: topicKey, project_key: projectKey, payload: { action: 'fetch', scope: 'topic' } },
+    })).status,
+    400,
+  );
+  assert.equal(
+    (await api('/api/outbox', {
+      method: 'POST',
+      cookie,
+      body: { op_id: 'note-bad-2', kind: 'note_op', topic_key: topicKey, payload: { action: 'save', scope: 'topic', markdown: 'x'.repeat(200_001) } },
+    })).status,
+    400,
+  );
+
+  const okFetch = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: { op_id: 'note-ok-1', kind: 'note_op', topic_key: topicKey, payload: { action: 'fetch', scope: 'topic' } },
+  });
+  assert.equal(okFetch.status, 201, await okFetch.clone().text());
+
+  // 3. ack 携带 _data 与 K5 items，GET /api/outbox/:opId 返回结构化 NoteOpResult，但 /turns.outbox 不暴露 note_op
+  const ackRes = await open('ack', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      results: [{
+        op_id: 'note-ok-1',
+        state: 'done',
+        message: '已读取笔记',
+        data: {
+          action: 'fetch',
+          scope: 'topic',
+          markdown: '- 摘录 1\n- 摘录 2',
+          meta: noteMeta,
+          feishu_ready: true,
+        },
+      }],
+    },
+  });
+  assert.equal(ackRes.status < 300, true, await ackRes.clone().text());
+
+  const st = await (await api('/api/outbox/note-ok-1', { cookie })).json();
+  assert.equal(st.state, 'done');
+  assert.equal(st.data?.action, 'fetch');
+  assert.equal(st.data?.markdown, '- 摘录 1\n- 摘录 2');
+  assert.equal(st.data?.feishu_ready, true);
+  assert.deepEqual(st.data?.meta, noteMeta);
+
+  const turnsAfter = await (await api(`/api/topics/${topicKey}/turns`, { cookie })).json();
+  assert.equal(
+    turnsAfter.outbox.some((o) => o.kind === 'note_op'),
+    false,
+    'note_op 不得污染常规话题 outbox 列表',
+  );
+});

@@ -55,7 +55,7 @@ from covey.app.web import web_files, web_images, web_memory, web_pairing, web_pl
 from covey.app.web.web_collect import Collector, Shared
 from covey.app.web.web_ops import TOKEN, Ops
 from covey.app.web.web_push_client import Client, WebError
-from covey.core import avatars, board_read, file_cache, projects, spaces, store, topic_gist, web_sync
+from covey.core import avatars, board_read, file_cache, notes, projects, spaces, store, topic_gist, web_sync
 from covey.core.butler import butler_topic_id
 from covey.core.topics import topic_file
 from covey.core.loops import Stuck, Worker
@@ -2331,6 +2331,14 @@ class WebSync:
             payload = row.get("payload")
             action = str(payload.get("action") or "").strip() if isinstance(payload, dict) else ""
             return "plugin-read" if action in web_plugins.READ_ACTIONS else "plugins"
+        if row.get("kind") == "note_op":
+            payload = row.get("payload")
+            action = str(payload.get("action") or "").strip() if isinstance(payload, dict) else ""
+            if action in notes.DOC_ACTIONS:
+                return "note_doc"
+            scope = str(payload.get("scope") or "").strip() if isinstance(payload, dict) else ""
+            target = str(row.get("topic_key") or "") if scope == "topic" else str(row.get("project_key") or "")
+            return f"note:{scope}:{target}"
         if row.get("kind") == "steps_fetch":
             return "read:" + str(row.get("topic_key") or "")
         if row.get("topic_key"):
@@ -2362,6 +2370,30 @@ class WebSync:
                     try:
                         with self.client.urgent():
                             self.before_ack(kind, row)
+                    finally:
+                        self.bundle_local.bundle = None
+            elif kind == "note_op":
+                patch_target = self.ops.pop_note_patch(op_id)
+                if patch_target is not None and state == "done":
+                    note_scope, note_key = patch_target
+                    if note_scope == "topic":
+                        touched = [note_key]
+                        self.collector.touch(note_key)
+                        with self.touch_lock:
+                            self.touch_marks[note_key] = (kind, seq, ran)
+                    else:
+                        with self.shared.lock:
+                            self.shared.generation += 1
+                    self.wake.set()
+                    mode = self.ack_mode()
+                    bundle = AckBundle(mode) if mode else None
+                    self.bundle_local.bundle = bundle
+                    try:
+                        with self.client.urgent():
+                            if note_scope == "topic":
+                                self.patch_topic(note_key, kind)
+                            else:
+                                self.patch_projects([note_key], kind)
                     finally:
                         self.bundle_local.bundle = None
             elif kind not in ("steps_fetch", "share_doc"):
@@ -2412,6 +2444,7 @@ class WebSync:
         finally:
             self.ops.pop_op_data(op_id)
             self.ops.pop_plugin_push(op_id)
+            self.ops.pop_note_patch(op_id)
             with self.inflight_lock:
                 self.inflight.pop(op_id, None)
                 self.inflight_seq.pop(op_id, None)

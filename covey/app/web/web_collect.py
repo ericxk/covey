@@ -25,7 +25,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
+from covey.core import bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
@@ -1137,6 +1137,8 @@ class Collector:
         from covey.core import project_proposals, topic_gist
 
         files = [file_stamp(state / "topics" / topic / "history.jsonl"), file_stamp(topic_file(state, topic))]
+        if notes.TOPIC_KEY_RE.fullmatch(topic):
+            files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if project_proposals.enabled():
             files.append(file_stamp(topic_gist.path(state, topic)))
         involved = sorted((cid, web_sync.rev(record)) for cid, record in self.collab_now.items()
@@ -1178,6 +1180,8 @@ class Collector:
         from covey.core.trace_store import trace_path
         questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic)]
         files = [file_stamp(state / "topics" / topic / "history.jsonl"), file_stamp(topic_file(state, topic))]
+        if notes.TOPIC_KEY_RE.fullmatch(topic):
+            files.append(file_stamp(notes.note_path(state, "topic", topic)))
         if project_proposals.enabled():
             files.append(file_stamp(topic_gist.path(state, topic)))
         for record in records:
@@ -1465,6 +1469,9 @@ class Collector:
             body["title_custom"] = True  # v60: the owner named it (core/topics.py set_topic_title); ``title`` is that name.
         if topic in self.pinned and not (butler or project):
             body["pinned_at"] = self.pinned[topic]  # v59: 置顶 on the page's sidebar, when (core/topic_pins.py).
+        note_summary = notes.note_meta(state, "topic", topic)
+        if note_summary is not None:
+            body["note_meta"] = note_summary  # v82: compact note summary (rev, counts, Feishu link).
         group_meta = self.group_fields(state, chat, topic) if (chat in self.scope and not (butler or project)) else {}
         if group_meta:
             body.update(group_meta)  # v61: the group it is in, who started it, what the page may do on it.
@@ -2475,11 +2482,13 @@ class Collector:
                 record, self.inbox_of(state, str(pid)) if turn_source.enabled() else ())})
             goal = progress.pop("goal")
             line = self.progress_of(state, record) if first else {}
+            note_summary = notes.note_meta(state, "project", str(pid))
             item = web_sync.item("project", pid, {
                 "title": str(record.get("name") or ""), "goal": goal, "status": word, "status_reason": why,
                 "lead_topic_key": lead, "topic_keys": members, "memory": memory, "memory_version": version, "library": library,
                 "started_at": web_pairing.moment(record.get("created_at")), "updated_at": web_pairing.moment(record.get("updated_at")),
-                **progress, **({"progress": line} if line else {})})
+                **progress, **({"progress": line} if line else {}),
+                **({"note_meta": note_summary} if note_summary is not None else {})})
             with self.shared.lock:
                 self.shared.project_rows[pid] = (basis, item)
             out.append(item)
@@ -2803,6 +2812,7 @@ def project_stamp(state, pid) -> tuple:
     quick look builds the project again only when one changed (Collector.project_items)."""
     out = []
     for path in (project_memory.memory_path(state, pid), project_memory.meta_path(state, pid), project_library.index_path(state, pid),
+                 *((notes.note_path(state, "project", pid),) if projects.valid_id(pid) else ()),
                  *((project_lead.inbox_dir(state, pid),) if turn_source.enabled() else ())):
         stamp = file_cache.stamp(path)
         out.append(() if stamp is None else stamp)

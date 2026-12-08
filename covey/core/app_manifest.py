@@ -69,6 +69,8 @@ SCOPES = (
     ("drive:file:upload", "产物上传云空间"),
     ("space:folder:create", "产物上传云空间"),
     ("docs:permission.member:create", "产物文件夹给你权限"),
+    # 机器人单次导出云文档副本（全文文档 / 笔记机器人副本兜底）另需应用权限 docs:document:import，
+    # 属于按需能力，不列为必选权限；缺少时由接口报错并提示开通，或优先用本机 lark-cli 用户态建文档。
     ("application:application:self_manage", "检查应用配置"),
     # 私聊顶栏的「工作台」标签（网页的部署脚本 web/deploy 以机器人身份建；docs/web.md）。建和改两个接口
     # （POST .../chat_tabs、.../chat_tabs/update_tabs）只要这一项，不用审核；响应里就带会话当前全部标签。

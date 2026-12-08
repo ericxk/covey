@@ -97,6 +97,7 @@ import re
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs
 from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
@@ -110,7 +111,7 @@ from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
 from covey.app.web import web_files, web_memory, web_plugins, web_quota, web_turns
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
-from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, project_memory, projects, revisits, triage, turn_source, web_sync
+from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
 from covey.core import avatars, spaces, topic_pins
 from covey.core.attachments import message_words, split_message_words
 from covey.core.butler import is_butler_root
@@ -123,6 +124,8 @@ from covey.core.steer import SteerRefused, SteerUncertain
 from covey.core.topics import TITLE_CHARS, remember_topic_message, set_topic_title, topic_file, topic_title
 from covey.core.trace_store import load_trace, trace_path
 from covey.cards.question_cards import SET_ASIDE, SUPPLEMENT
+from covey.feishu import docs as feishu_docs
+from covey.feishu.drive import DriveError
 from covey.feishu.events import REPLY_CONTEXT
 
 DONE, FAILED = "done", "failed"
@@ -219,8 +222,9 @@ class Ops:
         self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
         self._touched_lock = threading.Lock()
         self._touched_projects = {}  # op_id -> list of project ids modified by topic_move / project_rename (for K5 ack push).
-        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op).
+        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op).
         self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
+        self._note_patch = {}  # op_id -> (scope, key) of note_op mutations that should K5-refresh topic/project note_meta.
         self.steps_max_bytes = lambda: web_turns.FULL_STEPS_BYTES
 
     def _note_projects(self, op_id: str, *pids) -> None:
@@ -258,6 +262,18 @@ class Ops:
                 self._plugin_push.remove(op_id)
                 return True
             return False
+
+    def _note_patch_target(self, op_id: str, scope: str, key: str) -> None:
+        if not op_id or not scope or not key:
+            return
+        with self._touched_lock:
+            self._note_patch[op_id] = (scope, key)
+            while len(self._note_patch) > 64:
+                self._note_patch.pop(next(iter(self._note_patch)))
+
+    def pop_note_patch(self, op_id: str) -> tuple[str, str] | None:
+        with self._touched_lock:
+            return self._note_patch.pop(op_id, None)
 
     @property
     def web_plugins(self) -> web_plugins.WebPlugins:
@@ -310,7 +326,7 @@ class Ops:
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
-                       "plugin_op": self.plugin_op}.get(kind)
+                       "plugin_op": self.plugin_op, "note_op": self.note_op}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1466,6 +1482,441 @@ class Ops:
         if should_push:
             self._note_plugin_push(op_id)
         return message
+
+    # -- note_op (data contract v82) ---------------------------------------------------------------------------------------
+
+    def _probe_feishu_docs(self) -> feishu_docs.UserDocsProfile:
+        bridge_profile = str(getattr(self.env, "profile", "") or "")
+        bot_app_id = str(getattr(self.runtime, "app_id", "") or "")
+        owner_open_id = str(self.runtime.access.owner_id() or "")
+        return feishu_docs.probe_user_docs_profile(
+            bridge_profile=bridge_profile,
+            bot_app_id=bot_app_id,
+            owner_open_id=owner_open_id,
+        )
+
+    def _note_target(self, state, chat, row, scope: str, action: str) -> tuple[str, str, str]:
+        """Validate target ownership/scope for ``note_op`` and return ``(key, source_title, source_url)``."""
+        page = web_sync.page_url()
+        can_link = bool(page and "?" not in page and "#" not in page)
+        if scope == "topic":
+            if row.get("project_key"):
+                raise ValueError("话题笔记不能同时带 project_key")
+            topic = str(row.get("topic_key") or "").strip()
+            if not TOPIC_ID.fullmatch(topic):
+                raise ValueError("没有合法的话题编号")
+            shown = self.shown()
+            if shown.get(chat, {}).get("left") and action != "fetch":
+                raise ValueError("机器人已经不在那个群里，这个话题的笔记现在只能查看")
+            if is_butler_root(topic, chat):
+                source_title = "管家对话"
+            else:
+                lead = projects.lead_record(state, topic, chat)
+                if lead and lead.get("chat_id") == chat:
+                    source_title = f"专项「{str(lead.get('name') or lead['id'])}」负责人"
+                else:
+                    data = read_object(topic_file(state, topic))
+                    if not data or data.get("chat_id") != chat:
+                        raise ValueError("这个话题不认识，或不在你的会话里")
+                    if data.get("proxy"):
+                        raise ValueError("代答的话题不在网页工作台上")
+                    label, title = board_read.topic_label(state, topic)
+                    source_title = f"{label} {title}".strip() if label else (title or "话题笔记")
+            source_url = f"{page.rstrip('/')}/topics/{quote(topic, safe='')}" if can_link else ""
+            return topic, source_title, source_url
+
+        if row.get("topic_key"):
+            raise ValueError("专项总记不能同时带 topic_key")
+        pid = str(row.get("project_key") or "").strip()
+        if not projects.valid_id(pid):
+            raise ValueError("没有合法的专项编号")
+        record = projects.read_record(state, pid)
+        if not record or record.get("chat_id") != chat:
+            raise ValueError("这个专项不认识，或不在你的私聊里")
+        source_title = f"专项「{str(record.get('name') or pid)}」"
+        source_url = f"{page.rstrip('/')}/projects/{quote(pid, safe='')}" if can_link else ""
+        return pid, source_title, source_url
+
+    def note_op(self, state, chat, row, payload) -> str:
+        """Sidebar Markdown notes and Feishu cloud document sync (v82, core/notes.py + feishu/docs.py)."""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能查看或编辑笔记")
+        action = str(payload.get("action") or "").strip()
+        if action not in notes.ACTIONS:
+            raise ValueError("不支持的笔记操作类型")
+        scope = str(payload.get("scope") or "").strip()
+        if scope not in notes.SCOPES:
+            raise ValueError("笔记归属范围只能是 topic 或 project")
+        allowed_by_action = {
+            "fetch": {"action", "scope"},
+            "save": {"action", "scope", "markdown", "base_rev", "force", "unsent_count", "last_sent_at"},
+            "doc_create": {"action", "scope", "title", "parent_token", "fallback_bot"},
+            "doc_bind": {"action", "scope", "doc_url"},
+            "doc_sync": {"action", "scope", "sync_mode", "append_markdown"},
+        }
+        extra = set(payload) - allowed_by_action[action]
+        if extra:
+            raise ValueError(f"note_op({action}) 不认识 {sorted(extra)[0]}")
+
+        target_key, source_title, source_url = self._note_target(state, chat, row, scope, action)
+        op_id = str(row.get("op_id") or "")
+
+        if action == "fetch":
+            return self._note_fetch(state, op_id, scope, target_key)
+        if action == "save":
+            return self._note_save(state, op_id, scope, target_key, payload)
+        if action == "doc_create":
+            return self._note_doc_create(state, op_id, scope, target_key, payload, source_title, source_url)
+        if action == "doc_bind":
+            return self._note_doc_bind(state, op_id, scope, target_key, payload)
+        return self._note_doc_sync(state, op_id, scope, target_key, payload)
+
+    def _note_fetch(self, state, op_id: str, scope: str, target_key: str) -> str:
+        doc = notes.read_note(state, scope, target_key)
+        probe = self._probe_feishu_docs()
+        result = {
+            "action": "fetch",
+            "scope": scope,
+            "markdown": doc.markdown,
+            "feishu_ready": probe.ready,
+        }
+        meta = doc.to_meta()
+        if meta is not None:
+            result["meta"] = meta
+        if not probe.ready:
+            result["feishu_hint"] = probe.hint or feishu_docs.FEISHU_LOGIN_HINT
+        self._set_op_data(op_id, result)
+        return "已读取笔记"
+
+    def _note_save(self, state, op_id: str, scope: str, target_key: str, payload: dict) -> str:
+        markdown = payload.get("markdown")
+        if not isinstance(markdown, str):
+            raise ValueError("笔记内容必须是文本")
+        base_rev = payload.get("base_rev")
+        if base_rev is not None and not isinstance(base_rev, str):
+            raise ValueError("base_rev 必须是字符串")
+        force = payload.get("force") is True
+        raw_unsent = payload.get("unsent_count")
+        unsent_count = None
+        if raw_unsent is not None:
+            if isinstance(raw_unsent, bool) or not isinstance(raw_unsent, int) or raw_unsent < 0:
+                raise ValueError("unsent_count 必须是非负整数")
+            unsent_count = raw_unsent
+        raw_sent_at = payload.get("last_sent_at")
+        last_sent_at = None
+        if raw_sent_at is not None:
+            if isinstance(raw_sent_at, bool) or not isinstance(raw_sent_at, int) or raw_sent_at < 0:
+                raise ValueError("last_sent_at 必须是非负整数")
+            last_sent_at = raw_sent_at
+        try:
+            updated, backup_path = notes.write_note(
+                state,
+                scope,
+                target_key,
+                markdown,
+                base_rev=base_rev,
+                force=force,
+                unsent_count=unsent_count,
+                last_sent_at=last_sent_at,
+            )
+        except notes.NoteConflict as exc:
+            current = exc.current
+            result = {
+                "action": "save",
+                "scope": scope,
+                "markdown": current.markdown,
+                "conflict": {
+                    "kind": "local_rev_mismatch",
+                    "remote_rev": current.rev,
+                    "message": str(exc),
+                },
+            }
+            meta = current.to_meta()
+            if meta is not None:
+                result["meta"] = meta
+            self._set_op_data(op_id, result)
+            return str(exc)
+
+        self._note_patch_target(op_id, scope, target_key)
+        result = {"action": "save", "scope": scope}
+        meta = updated.to_meta()
+        if meta is not None:
+            result["meta"] = meta
+        self._set_op_data(op_id, result)
+        return "已强制覆盖保存笔记（已保留本地备份）" if backup_path is not None else "已保存笔记"
+
+    def _note_doc_create(
+        self,
+        state,
+        op_id: str,
+        scope: str,
+        target_key: str,
+        payload: dict,
+        source_title: str,
+        source_url: str,
+    ) -> str:
+        raw_title = payload.get("title")
+        if raw_title is not None and not isinstance(raw_title, str):
+            raise ValueError("文档标题必须是文本")
+        clean_title = " ".join(str(raw_title or "").split())
+        if len(clean_title) > notes.TITLE_MAX_CHARS:
+            raise ValueError(f"文档标题最多 {notes.TITLE_MAX_CHARS} 字")
+        title = clean_title or f"{source_title} · 精读笔记"
+        parent_token = str(payload.get("parent_token") or "").strip()
+        fallback_bot = payload.get("fallback_bot") is True
+
+        doc = notes.read_note(state, scope, target_key)
+        probe = self._probe_feishu_docs()
+        if probe.ready:
+            created = feishu_docs.create_doc(
+                probe.profile,
+                title,
+                doc.markdown,
+                parent_token=parent_token,
+                source_title=source_title,
+                source_url=source_url,
+                log=self.runtime.log,
+            )
+            now_ts = int(time.time())
+            feishu_meta = notes.NoteFeishuMeta(
+                doc_token=created["token"],
+                doc_url=created["url"],
+                doc_type="docx",
+                doc_title=created["title"],
+                last_revision_id=created.get("revision_id"),
+                synced_at=now_ts,
+                synced_cursor_line=len(doc.markdown.splitlines()),
+                last_local_sha256=notes.content_rev(doc.markdown),
+            )
+            updated = notes.update_feishu_meta(state, scope, target_key, feishu_meta, now=now_ts)
+            self._note_patch_target(op_id, scope, target_key)
+            doc_out = {
+                "url": created["url"],
+                "token": created["token"],
+                "title": created["title"],
+                "mode": "user",
+            }
+            if created.get("revision_id") is not None:
+                doc_out["revision_id"] = created["revision_id"]
+            self._set_op_data(
+                op_id,
+                {
+                    "action": "doc_create",
+                    "scope": scope,
+                    "meta": updated.to_meta(),
+                    "feishu_ready": True,
+                    "doc": doc_out,
+                },
+            )
+            return f"已创建并关联飞书文档：{created['title']}"
+
+        if fallback_bot:
+            if not self.runtime.access.channel_enabled("feishu"):
+                raise ValueError("当前未启用飞书通道，无法导出机器人副本")
+            body = doc.markdown.strip()
+            if not body:
+                raise ValueError("笔记内容为空，无法导出机器人副本")
+            header_parts = [p for p in (source_title, f"[在 Covey 工作台打开]({source_url})" if source_url else "") if p]
+            export_md = (f"> 来源：{' · '.join(header_parts)}\n\n" if header_parts else "") + body
+            try:
+                exported = reply_docs.export_markdown_doc(
+                    state,
+                    getattr(self.env, "profile", ""),
+                    export_md,
+                    title=title,
+                    log=self.runtime.log,
+                    folder_name="Covey 精读笔记副本",
+                    owner=(self.runtime.access.owner_id(), self.runtime.access.feishu_owner_chat()),
+                )
+            except DriveError as exc:
+                if "docs:document:import" in str(exc):
+                    raise ValueError(feishu_docs.BOT_IMPORT_SCOPE_HINT) from exc
+                raise
+            self._set_op_data(
+                op_id,
+                {
+                    "action": "doc_create",
+                    "scope": scope,
+                    "feishu_ready": False,
+                    "feishu_hint": probe.hint or feishu_docs.FEISHU_LOGIN_HINT,
+                    "doc": {
+                        "url": exported["url"],
+                        "token": exported["token"],
+                        "title": exported["title"],
+                        "mode": "bot_copy",
+                    },
+                },
+            )
+            return f"已导出机器人共享副本：{exported['title']}"
+
+        hint = probe.hint or feishu_docs.FEISHU_LOGIN_HINT
+        reason = probe.reason or "本机尚未登录飞书用户态"
+        raise ValueError(f"{reason}，请先在本机执行 `{hint}`，或选择单次导出机器人副本")
+
+    def _note_doc_bind(self, state, op_id: str, scope: str, target_key: str, payload: dict) -> str:
+        doc_url = str(payload.get("doc_url") or "").strip()
+        feishu_docs.parse_doc_url(doc_url)
+        probe = self._probe_feishu_docs()
+        if not probe.ready:
+            hint = probe.hint or feishu_docs.FEISHU_LOGIN_HINT
+            reason = probe.reason or "本机尚未登录飞书用户态"
+            raise ValueError(f"{reason}，请先在本机执行 `{hint}`")
+        info = feishu_docs.inspect_doc(probe.profile, doc_url, log=self.runtime.log)
+        now_ts = int(time.time())
+        feishu_meta = notes.NoteFeishuMeta(
+            doc_token=info["token"],
+            doc_url=info["url"],
+            doc_type=info["doc_type"],
+            doc_title=info["title"],
+            last_revision_id=info.get("revision_id"),
+            synced_at=now_ts,
+            synced_cursor_line=0,
+            last_local_sha256="",
+        )
+        updated = notes.update_feishu_meta(state, scope, target_key, feishu_meta, now=now_ts)
+        self._note_patch_target(op_id, scope, target_key)
+        doc_out = {
+            "url": info["url"],
+            "token": info["token"],
+            "title": info["title"],
+            "mode": "user",
+        }
+        if info.get("revision_id") is not None:
+            doc_out["revision_id"] = info["revision_id"]
+        self._set_op_data(
+            op_id,
+            {
+                "action": "doc_bind",
+                "scope": scope,
+                "meta": updated.to_meta(),
+                "feishu_ready": True,
+                "doc": doc_out,
+            },
+        )
+        return f"已关联飞书文档：{info['title']}"
+
+    def _note_doc_sync(self, state, op_id: str, scope: str, target_key: str, payload: dict) -> str:
+        sync_mode = str(payload.get("sync_mode") or "append").strip()
+        if sync_mode not in notes.SYNC_MODES:
+            raise ValueError("sync_mode 只能是 append、overwrite_check 或 overwrite_force")
+        doc = notes.read_note(state, scope, target_key)
+        if doc.feishu is None:
+            raise ValueError("这份笔记还没有关联飞书文档，请先创建或绑定文档")
+        probe = self._probe_feishu_docs()
+        if not probe.ready:
+            hint = probe.hint or feishu_docs.FEISHU_LOGIN_HINT
+            reason = probe.reason or "本机尚未登录飞书用户态"
+            raise ValueError(f"{reason}，请先在本机执行 `{hint}`")
+
+        feishu = doc.feishu
+        if sync_mode == "append":
+            raw_append = payload.get("append_markdown")
+            if raw_append is not None and not isinstance(raw_append, str):
+                raise ValueError("append_markdown 必须是文本")
+            if isinstance(raw_append, str) and raw_append.strip():
+                if len(raw_append.encode("utf-8")) > notes.MAX_BYTES:
+                    raise ValueError("追加内容太长（最多 200 KB）")
+                chunk = raw_append.strip()
+                next_cursor = len(doc.markdown.splitlines())
+            else:
+                chunk, next_cursor = notes.extract_unsent_delta(doc.markdown, feishu.synced_cursor_line)
+            if not chunk:
+                self._set_op_data(
+                    op_id,
+                    {
+                        "action": "doc_sync",
+                        "scope": scope,
+                        "meta": doc.to_meta(),
+                        "doc": {
+                            "url": feishu.doc_url,
+                            "token": feishu.doc_token,
+                            "title": feishu.doc_title,
+                            "mode": "user",
+                            **({"revision_id": feishu.last_revision_id} if feishu.last_revision_id is not None else {}),
+                        },
+                    },
+                )
+                return "没有需要追加的新笔记内容"
+            res = feishu_docs.append_doc(
+                probe.profile,
+                feishu.doc_token,
+                chunk,
+                revision_id=feishu.last_revision_id,
+                log=self.runtime.log,
+            )
+            now_ts = int(time.time())
+            next_rev = res["revision_id"] if res.get("revision_id") is not None else feishu.last_revision_id
+            next_feishu = dataclasses.replace(
+                feishu,
+                last_revision_id=next_rev,
+                synced_at=now_ts,
+                synced_cursor_line=next_cursor,
+                last_local_sha256=doc.rev,
+            )
+            updated = notes.update_feishu_meta(state, scope, target_key, next_feishu, now=now_ts)
+            self._note_patch_target(op_id, scope, target_key)
+            doc_out = {"url": feishu.doc_url, "token": feishu.doc_token, "title": feishu.doc_title, "mode": "user"}
+            if next_rev is not None:
+                doc_out["revision_id"] = next_rev
+            self._set_op_data(op_id, {"action": "doc_sync", "scope": scope, "meta": updated.to_meta(), "doc": doc_out})
+            return "已安全追加新笔记到飞书文档"
+
+        if sync_mode == "overwrite_check":
+            safety = feishu_docs.check_overwrite_safety(
+                probe.profile,
+                feishu.doc_token,
+                expected_revision_id=feishu.last_revision_id,
+                log=self.runtime.log,
+            )
+            if not safety.safe:
+                conflict = {"kind": safety.conflict_kind, "message": safety.message}
+                if safety.revision_id is not None:
+                    conflict["remote_rev"] = safety.revision_id
+                if safety.comment_count > 0:
+                    conflict["comment_count"] = safety.comment_count
+                if safety.rich_blocks:
+                    conflict["rich_blocks"] = list(safety.rich_blocks)
+                self._set_op_data(
+                    op_id,
+                    {
+                        "action": "doc_sync",
+                        "scope": scope,
+                        "markdown": doc.markdown,
+                        "meta": doc.to_meta(),
+                        "conflict": conflict,
+                    },
+                )
+                return safety.message
+            target_rev = safety.revision_id
+        else:
+            target_rev = None
+
+        notes.backup_note(state, scope, target_key)
+        res = feishu_docs.overwrite_doc(
+            probe.profile,
+            feishu.doc_token,
+            doc.markdown,
+            revision_id=target_rev,
+            log=self.runtime.log,
+        )
+        now_ts = int(time.time())
+        next_rev = res["revision_id"] if res.get("revision_id") is not None else target_rev
+        next_feishu = dataclasses.replace(
+            feishu,
+            last_revision_id=next_rev,
+            synced_at=now_ts,
+            synced_cursor_line=len(doc.markdown.splitlines()),
+            last_local_sha256=doc.rev,
+        )
+        updated = notes.update_feishu_meta(state, scope, target_key, next_feishu, now=now_ts)
+        self._note_patch_target(op_id, scope, target_key)
+        doc_out = {"url": feishu.doc_url, "token": feishu.doc_token, "title": feishu.doc_title, "mode": "user"}
+        if next_rev is not None:
+            doc_out["revision_id"] = next_rev
+        self._set_op_data(op_id, {"action": "doc_sync", "scope": scope, "meta": updated.to_meta(), "doc": doc_out})
+        if sync_mode == "overwrite_force":
+            return "已强制覆盖同步到飞书文档（已保留本地备份）"
+        return "校验通过，已将笔记覆盖同步到飞书文档（已保留本地备份）"
 
     # -- reopen ------------------------------------------------------------------------------------------------------------
 

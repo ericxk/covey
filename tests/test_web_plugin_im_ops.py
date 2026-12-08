@@ -468,7 +468,7 @@ class WebPluginImOpsTest(WebCase):
         raise AssertionError("plugin:index not pushed")
 
     def test_contract_v81_lanes_and_v80_compatibility(self):
-        self.assertEqual(web_sync.CONTRACT_VERSION, 81)
+        self.assertGreaterEqual(web_sync.CONTRACT_VERSION, 81)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
 
         for read_act in (

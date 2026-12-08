@@ -475,7 +475,7 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | `COVEY_WEB_SELFHOST_PUBLIC_PORT` | `service/web_selfhost.py`（`public_port_of`） | 18443：公网 HTTPS 端口（1 到 65535） | 否 |
 | `COVEY_WEB_SELFHOST_BIND` | `service/web_selfhost.py`（`bind_of`） | `0.0.0.0`：公网 HTTPS 监听地址 | 否 |
 | `COVEY_WEB_SELFHOST_TLS_CERT`、`COVEY_WEB_SELFHOST_TLS_KEY` | `service/web_selfhost.py`（`own_tls`、`spec`） | 空：用自动生成的自签证书（`<数据根>/web/tls/`）。两个都写绝对路径才用自己的证书，私钥权限要 600 | 否 |
-| `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py` | 空：代答不可用 | 否 |
+| `COVEY_PROXY_PROFILE` | `app/proxy/proxy.py`、`feishu/docs.py` | 空：代答不可用；笔记飞书同步改探默认 profile | 否 |
 | `COVEY_PROXY_GROUP_NAME` | `app/proxy/proxy.py` | `代答`：第一次开启代答时新建的群名 | 否 |
 | `COVEY_LOCK_ROOT` | `core/file_lock.py`、`core/live_channel.py`（配了锁根即自动启用本机实时通道）、`core/lock_root.py`、`service/manager.py`、`service/doctor.py`、`backends/codex/appserver.py` | 不设：不用本机运行锁（见[本机运行锁](runtime-locks.md)）；设了后同机服务共用锁目录并自动启用本机实时通道 | 否 |
 | `COVEY_MANAGED` | `app/unified.py`、`app/launch/home_switch.py`、`core/lock_root.py` | Manager 启动 Bridge 时设成 `1`，不要手设 | 否 |

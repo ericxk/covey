@@ -44,7 +44,7 @@ import { turnMemoryOf } from './workbench.memory-edit';
 import { outboxOf } from './workbench.outbox';
 import { REV_SQL, syncedOf } from './workbench.rev';
 import {
-  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, opsOf, ownerSendOf, progressOf,
+  actionsOf, answersOf, asksOf, backgroundOf, bgCommandsOf, chatOf, checklistOf, configOf, criteriaOf, deliveryOf, failureOf, gapsOf, gistOf, handoverOf, harnessActionsOf, noteMetaOf, opsOf, ownerSendOf, progressOf,
   projectNotesOf, progressNotesOf, queuedJobsOf, quoteOf, reposOf, revisitOf, sessionOf, starterOf, topicViewOf, wakeOf,
 } from './workbench.shapes';
 import { arr, asRows, jsonRows, missingColumn, missingTable, num, obj, oneLine, safeJson, setHash, str, unescapeHtml, verOf } from './workbench.util';
@@ -113,6 +113,8 @@ interface SnapTopicRow {
   /** v72：排在当前运行任务后面的待执行消息列表与总数 */
   queued_jobs?: unknown;
   queued_total?: number | string | null;
+  /** v82：话题精读笔记轻摘要（rev、计数、飞书文档状态） */
+  note_meta?: unknown;
 }
 export interface TurnRow {
   key: string;
@@ -204,7 +206,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
   t.data->>'harness_title' as harness_title, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
-  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, ${session} as session, r.data as rdata
+  t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
   ) l on true
@@ -346,6 +348,9 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   // v47 / v71 会话状态：管家、负责人与普通话题均透传
   const session = sessionOf(r.session);
   if (session) out.session = session;
+  // v82：话题精读笔记轻摘要
+  const noteMeta = noteMetaOf(r.note_meta);
+  if (noteMeta) out.note_meta = noteMeta;
   return out;
 }
 
@@ -733,6 +738,7 @@ export class SnapshotReads {
       const background: string | undefined = backgroundOf(d.background);
       const actions: BriefAction[] | undefined = actionsOf(d.actions);
       const gaps: ProjectGap[] | undefined = gapsOf(d.gaps);
+      const noteMeta = noteMetaOf(d.note_meta);
       const pver: number = verOf(p.ver);
       return {
         key: p.key,
@@ -758,6 +764,7 @@ export class SnapshotReads {
         ...(background ? { background } : {}),
         ...(actions ? { actions } : {}),
         ...(gaps ? { gaps } : {}),
+        ...(noteMeta ? { note_meta: noteMeta } : {}),
       };
     });
     const asked: SettingsAsks | undefined = asksOf(settingsData(row?.asks));

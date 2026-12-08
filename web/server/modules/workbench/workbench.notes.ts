@@ -1,0 +1,280 @@
+/**
+ * 旁栏精读笔记发件形状校验、快照摘要与回执整形（数据约定 v82）。
+ * 纯函数不碰库、不带 Nest 装饰器，供服务端与 node:test 单测共用。
+ */
+import {
+  NOTE_CONFLICT_KINDS,
+  NOTE_MAX_BYTES,
+  NOTE_OP_ACTIONS,
+  NOTE_SCOPES,
+  NOTE_SYNC_MODES,
+  NOTE_TITLE_MAX,
+  type NoteConflictKind,
+  type NoteFeishuMeta,
+  type NoteMeta,
+  type NoteOpAction,
+  type NoteOpConflict,
+  type NoteOpDoc,
+  type NoteOpPayload,
+  type NoteOpResult,
+  type NoteScope,
+  type NoteSyncMode,
+} from '@shared/api.interface';
+import { arr, finite, isObj, obj, str } from './workbench.util';
+
+const TOPIC_ID_RE = /^[0-9a-f]{16,128}$/u;
+const PROJECT_ID_RE = /^[0-9a-z]{6,32}$/u;
+const REV_RE = /^[0-9a-f]{1,64}$/u;
+const PARENT_TOKEN_RE = /^[A-Za-z0-9_-]{4,128}$/u;
+const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#].*)?$/u;
+
+export const isNoteOpAction = (v: unknown): v is NoteOpAction =>
+  typeof v === 'string' && (NOTE_OP_ACTIONS as readonly string[]).includes(v);
+
+export const isNoteScope = (v: unknown): v is NoteScope =>
+  typeof v === 'string' && (NOTE_SCOPES as readonly string[]).includes(v);
+
+export const isNoteSyncMode = (v: unknown): v is NoteSyncMode =>
+  typeof v === 'string' && (NOTE_SYNC_MODES as readonly string[]).includes(v);
+
+const isNoteConflictKind = (v: unknown): v is NoteConflictKind =>
+  typeof v === 'string' && (NOTE_CONFLICT_KINDS as readonly string[]).includes(v);
+
+const checkAllowedKeys = (payload: Record<string, unknown>, allowed: readonly string[], action: string): string | null => {
+  const extra: string | undefined = Object.keys(payload).find((k: string) => !allowed.includes(k));
+  return extra ? `note_op(${action}) 不认识 ${extra}` : null;
+};
+
+/** 校验并规整 note_op 发件 payload：严格约束作用域绑定、动作字段白名单与 200 KB 正文上限 */
+export function noteOpShape(
+  payload: Record<string, unknown>,
+  topicKey: string,
+  projectKey: string,
+): NoteOpPayload | { error: string } {
+  const rawAction: string = str(payload.action).trim();
+  if (!isNoteOpAction(rawAction)) return { error: 'note_op 的 action 不合法' };
+  const rawScope: string = str(payload.scope).trim();
+  if (!isNoteScope(rawScope)) return { error: 'note_op 的 scope 只能是 topic 或 project' };
+  const action: NoteOpAction = rawAction;
+  const scope: NoteScope = rawScope;
+
+  if (scope === 'topic') {
+    if (!topicKey || projectKey) return { error: 'note_op(topic) 要 topic_key、不带 project_key' };
+    if (!TOPIC_ID_RE.test(topicKey)) return { error: 'note_op(topic) 的 topic_key 不合法' };
+  } else {
+    if (!projectKey || topicKey) return { error: 'note_op(project) 要 project_key、不带 topic_key' };
+    if (!PROJECT_ID_RE.test(projectKey)) return { error: 'note_op(project) 的 project_key 不合法' };
+  }
+
+  switch (action) {
+    case 'fetch': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope'], action);
+      if (bad) return { error: bad };
+      return { action, scope };
+    }
+
+    case 'save': {
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'scope', 'markdown', 'base_rev', 'force', 'unsent_count', 'last_sent_at'],
+        action,
+      );
+      if (bad) return { error: bad };
+      if (typeof payload.markdown !== 'string') return { error: 'note_op(save) 要 markdown 文本' };
+      if (Buffer.byteLength(payload.markdown, 'utf8') > NOTE_MAX_BYTES) {
+        return { error: `笔记正文太长（最多 ${NOTE_MAX_BYTES} 字节）` };
+      }
+      const out: NoteOpPayload = { action, scope, markdown: payload.markdown };
+      if (payload.base_rev !== undefined) {
+        if (typeof payload.base_rev !== 'string') return { error: 'base_rev 必须是字符串' };
+        const rev: string = payload.base_rev.trim();
+        if (rev !== '' && !REV_RE.test(rev)) return { error: 'base_rev 格式不合法' };
+        out.base_rev = rev;
+      }
+      if (payload.force !== undefined) {
+        if (typeof payload.force !== 'boolean') return { error: 'force 必须是布尔值' };
+        out.force = payload.force;
+      }
+      if (payload.unsent_count !== undefined) {
+        if (typeof payload.unsent_count !== 'number' || !Number.isInteger(payload.unsent_count) || payload.unsent_count < 0) {
+          return { error: 'unsent_count 必须是非负整数' };
+        }
+        out.unsent_count = payload.unsent_count;
+      }
+      if (payload.last_sent_at !== undefined) {
+        if (typeof payload.last_sent_at !== 'number' || !Number.isInteger(payload.last_sent_at) || payload.last_sent_at < 0) {
+          return { error: 'last_sent_at 必须是非负整数' };
+        }
+        out.last_sent_at = payload.last_sent_at;
+      }
+      return out;
+    }
+
+    case 'doc_create': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope', 'title', 'parent_token', 'fallback_bot'], action);
+      if (bad) return { error: bad };
+      const out: NoteOpPayload = { action, scope };
+      if (payload.title !== undefined) {
+        if (typeof payload.title !== 'string') return { error: 'title 必须是文本' };
+        const cleanTitle: string = payload.title.replace(/\s+/gu, ' ').trim();
+        if (Array.from(cleanTitle).length > NOTE_TITLE_MAX) return { error: `文档标题最多 ${NOTE_TITLE_MAX} 字` };
+        if (cleanTitle) out.title = cleanTitle;
+      }
+      if (payload.parent_token !== undefined && payload.parent_token !== '') {
+        if (typeof payload.parent_token !== 'string' || !PARENT_TOKEN_RE.test(payload.parent_token.trim())) {
+          return { error: 'parent_token 格式不合法' };
+        }
+        out.parent_token = payload.parent_token.trim();
+      }
+      if (payload.fallback_bot !== undefined) {
+        if (typeof payload.fallback_bot !== 'boolean') return { error: 'fallback_bot 必须是布尔值' };
+        out.fallback_bot = payload.fallback_bot;
+      }
+      return out;
+    }
+
+    case 'doc_bind': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope', 'doc_url'], action);
+      if (bad) return { error: bad };
+      if (typeof payload.doc_url !== 'string') return { error: 'doc_bind 要提供飞书文档链接 doc_url' };
+      const cleanUrl: string = payload.doc_url.trim();
+      if (!cleanUrl || cleanUrl.length > 1000 || !FEISHU_DOC_URL_RE.test(cleanUrl)) {
+        return { error: '请输入合法的飞书文档（/docx/）或知识库（/wiki/）链接' };
+      }
+      return { action, scope, doc_url: cleanUrl };
+    }
+
+    case 'doc_sync': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope', 'sync_mode', 'append_markdown'], action);
+      if (bad) return { error: bad };
+      const out: NoteOpPayload = { action, scope };
+      if (payload.sync_mode !== undefined) {
+        const mode: string = str(payload.sync_mode).trim();
+        if (!isNoteSyncMode(mode)) return { error: 'sync_mode 只能是 append、overwrite_check 或 overwrite_force' };
+        out.sync_mode = mode;
+      } else {
+        out.sync_mode = 'append';
+      }
+      if (payload.append_markdown !== undefined) {
+        if (typeof payload.append_markdown !== 'string') return { error: 'append_markdown 必须是文本' };
+        if (Buffer.byteLength(payload.append_markdown, 'utf8') > NOTE_MAX_BYTES) {
+          return { error: `追加内容太长（最多 ${NOTE_MAX_BYTES} 字节）` };
+        }
+        out.append_markdown = payload.append_markdown;
+      }
+      return out;
+    }
+  }
+}
+
+function noteFeishuMetaOf(v: unknown): NoteFeishuMeta | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const docToken: string = str(o.doc_token).trim();
+  const docUrl: string = str(o.doc_url).trim();
+  if (!docToken || !/^https?:\/\//iu.test(docUrl)) return undefined;
+  const docType: 'docx' | 'wiki' = o.doc_type === 'wiki' ? 'wiki' : 'docx';
+  const out: NoteFeishuMeta = {
+    doc_token: docToken.slice(0, 128),
+    doc_url: docUrl.slice(0, 1000),
+    doc_type: docType,
+  };
+  const title: string = str(o.doc_title).trim();
+  if (title) out.doc_title = Array.from(title).slice(0, 120).join('');
+  const revId: number | undefined = finite(o.last_revision_id);
+  if (revId !== undefined && revId >= 0) out.last_revision_id = Math.round(revId);
+  const syncedAt: number | undefined = finite(o.synced_at);
+  if (syncedAt !== undefined && syncedAt >= 0) out.synced_at = Math.round(syncedAt);
+  const pending: number | undefined = finite(o.pending_append);
+  if (pending !== undefined && pending > 0) out.pending_append = Math.round(pending);
+  return out;
+}
+
+/** 整形 topic / project 上的轻量 note_meta 摘要；缺失或形状不对返回 undefined */
+export function noteMetaOf(v: unknown): NoteMeta | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const rev: string = str(o.rev).trim();
+  if (!REV_RE.test(rev)) return undefined;
+  const updatedAt: number | undefined = finite(o.updated_at);
+  const itemCount: number | undefined = finite(o.item_count);
+  const unsentCount: number | undefined = finite(o.unsent_count);
+  if (updatedAt === undefined || updatedAt < 0) return undefined;
+  if (itemCount === undefined || itemCount < 0) return undefined;
+  if (unsentCount === undefined || unsentCount < 0) return undefined;
+  const out: NoteMeta = {
+    rev,
+    updated_at: Math.round(updatedAt),
+    item_count: Math.round(itemCount),
+    unsent_count: Math.round(unsentCount),
+  };
+  const feishu: NoteFeishuMeta | undefined = noteFeishuMetaOf(o.feishu);
+  if (feishu) out.feishu = feishu;
+  return out;
+}
+
+function noteConflictOf(v: unknown): NoteOpConflict | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  if (!isNoteConflictKind(o.kind)) return undefined;
+  const message: string = str(o.message).trim();
+  if (!message) return undefined;
+  const out: NoteOpConflict = {
+    kind: o.kind,
+    message: Array.from(message).slice(0, 300).join(''),
+  };
+  if (typeof o.remote_rev === 'string' && o.remote_rev.trim()) {
+    out.remote_rev = o.remote_rev.trim().slice(0, 64);
+  } else {
+    const revNum: number | undefined = finite(o.remote_rev);
+    if (revNum !== undefined && revNum >= 0) out.remote_rev = Math.round(revNum);
+  }
+  const comments: number | undefined = finite(o.comment_count);
+  if (comments !== undefined && comments > 0) out.comment_count = Math.round(comments);
+  const blocks: string[] = arr<unknown>(o.rich_blocks)
+    .filter((item: unknown): item is string => typeof item === 'string' && !!item.trim())
+    .map((item: string) => item.trim().slice(0, 40))
+    .slice(0, 24);
+  if (blocks.length) out.rich_blocks = blocks;
+  return out;
+}
+
+function noteDocOf(v: unknown): NoteOpDoc | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const url: string = str(o.url).trim();
+  const token: string = str(o.token).trim();
+  if (!/^https?:\/\//iu.test(url) || !token) return undefined;
+  const title: string = Array.from(str(o.title).trim()).slice(0, 120).join('') || '飞书云文档';
+  const out: NoteOpDoc = {
+    url: url.slice(0, 1000),
+    token: token.slice(0, 128),
+    title,
+  };
+  const revId: number | undefined = finite(o.revision_id);
+  if (revId !== undefined && revId >= 0) out.revision_id = Math.round(revId);
+  if (o.mode === 'user' || o.mode === 'bot_copy') out.mode = o.mode;
+  return out;
+}
+
+/** v82：整形 note_op 回执里的瞬态 _data 结果 */
+export function noteOpResultOf(v: unknown): NoteOpResult | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  if (!isNoteOpAction(o.action) || !isNoteScope(o.scope)) return undefined;
+  const out: NoteOpResult = {
+    action: o.action,
+    scope: o.scope,
+  };
+  if (typeof o.markdown === 'string') out.markdown = o.markdown;
+  const meta: NoteMeta | undefined = noteMetaOf(o.meta);
+  if (meta) out.meta = meta;
+  if (typeof o.feishu_ready === 'boolean') out.feishu_ready = o.feishu_ready;
+  const hint: string = str(o.feishu_hint).trim();
+  if (hint) out.feishu_hint = Array.from(hint).slice(0, 240).join('');
+  const conflict: NoteOpConflict | undefined = noteConflictOf(o.conflict);
+  if (conflict) out.conflict = conflict;
+  const doc: NoteOpDoc | undefined = noteDocOf(o.doc);
+  if (doc) out.doc = doc;
+  return out;
+}

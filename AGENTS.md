@@ -592,6 +592,7 @@
 | `core/node_agent.py` | The Node: the program that stays on a device (and on the hub itself) and keeps one connection to its hub |
 | `core/node_rules.py` | The rules that turn a node's samples into alerts, as pure functions |
 | `core/nodes.py` | Nodes (节点): the machines that keep a connection to this hub, the hub itself included, and what they report |
+| `core/notes.py` | Local Markdown note storage for topics and projects (zero network calls) |
 | `core/one_shot.py` | One question to a Harness CLI and nothing else |
 | `core/owner_identity.py` | Logical owner identity and primary space, backwards-compatible with legacy Feishu files |
 | `core/owner_ledger.py` | 等用户的账: what waits for the owner in a chat, one entry a thing with the card it is opened on, and the record of … |
@@ -717,6 +718,7 @@
 | `feishu/cardkit.py` | Shared CardKit API helpers for Feishu bridge scripts |
 | `feishu/connections.py` | Linux event-bus transport watchdog, independent of user message activity |
 | `feishu/delivery.py` | Shared Feishu message delivery helpers for bridge scripts |
+| `feishu/docs.py` | User-mode Feishu cloud document wrapper via `lark-cli --as user` |
 | `feishu/drive.py` | The bot's cloud space (Drive) through lark-cli: one call, one upload, and a file uploaded for a chat message |
 | `feishu/event_spool.py` | Events the SDK connection took in, kept in the state directory until they are handled, so a stop, a restart … |
 | `feishu/events.py` | Shared Lark event consumer helpers for Feishu bridge scripts |

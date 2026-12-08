@@ -4,6 +4,7 @@ import { sql } from 'drizzle-orm';
 import { isOutboxKind, isSyncType, type OutboxRequest, type OutboxResponse, type OutboxStatus, type OutboxView, type SayFile, type SyncRef } from '@shared/api.interface';
 import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
+import { noteOpResultOf } from './workbench.notes';
 import { isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
 import { shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
@@ -30,9 +31,9 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
   const res =
     column === 'topic_key'
       ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op') order by seq desc limit ${n}`)
+          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op') order by seq desc limit ${n}`)
       : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where project_key = ${key} and kind <> 'plugin_op' order by seq desc limit ${n}`);
+          _created_at as created_at from outbox where project_key = ${key} and kind not in ('plugin_op', 'note_op') order by seq desc limit ${n}`);
   return asRows<OutboxView>(res);
 }
 
@@ -55,6 +56,7 @@ export class OutboxStore {
         let d: OutboxStatus['data'] | undefined;
         if (parsedData !== null) {
           if (r.kind === 'share_doc') d = shareDocResultOf(parsedData);
+          else if (r.kind === 'note_op') d = noteOpResultOf(parsedData);
           else if (r.kind === 'plugin_op') {
             d = isSensitivePluginDataExpired(action, acked_at, nowMs) ? undefined : pluginOpResultOf(parsedData);
           } else {

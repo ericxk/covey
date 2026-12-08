@@ -878,6 +878,12 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `origin`：`at`（记下的时刻），知道的另带 `message_id`（那条消息）或 `question`（那道题的记录）和它的 `item`、`index`，`topic` 和它的 `topic_number`，`job`，用户的原话 `quote`。
   - 话题记忆还没有推。
 
+### 数据约定 v82（旁栏精读笔记与飞书文档打通）
+
+- **轻量摘要 `note_meta`**（`topic` 与 `project` 条目可选字段）：本地真源分别落在 `<state>/topics/<topic_id>/note.md` 和 `<state>/projects/<project_id>/note.md`（YAML Frontmatter + 标准 Markdown，走 `core/state.py:atomic_write_bytes` 原子落盘）。仅当 `note.md` 非空或已关联飞书云文档时写入 `note_meta`（`{rev, updated_at, item_count, unsent_count, feishu?: {doc_token, doc_url, doc_type, doc_title?, last_revision_id?, synced_at?, pending_append?}}`），否则省略，不膨胀快照也不新增 `sync_state` 键。
+- **单一发件箱动作 `note_op`**（`OUTBOX_KINDS` 与 `LEFT_GROUP_OPS` 新增 `note_op`）：仅限机器人使用者本人；`scope === 'topic'` 必填 `topic_key`（不带 `project_key`，已退群仅允许 `fetch` 只读），`scope === 'project'` 必填 `project_key`（不带 `topic_key`）。`action` 取 `fetch` / `save` / `doc_create` / `doc_bind` / `doc_sync`，正文单次上限 `200_000` 字节；通过 `ack` 的瞬态 `_data` 一次性回传 `NoteOpResult`（10 分钟清理，不进常规 `outboxOf` 列表），并通过 K5 `AckBundle` 立刻刷新对应 `topic` / `project` 的 `note_meta`。
+- **飞书用户态打通与护栏**（`covey/feishu/docs.py`）：按 `COVEY_PROXY_PROFILE` → 默认 profile → Bridge `ctx.profile` 顺序只读探测 `lark-cli --as user` 登录态（内存 60 秒缓存，不跨 `app_id` 比对 `open_id`）；写入走 `--content -` stdin 并在代码块外转义 `<tag>`；`doc_bind` 经 `drive +inspect` 解包 `/wiki/` 并零写入校验；`doc_sync` 默认 `append` 安全追加，`overwrite_check` 先检远端 `revision_id`、未解决评论与富文本块，冲突时返回结构化 `conflict` 而不覆写，本地强覆盖前自动写 `note.bak.<ts>.md` 快照。未登录用户态时提示执行 `lark-cli auth login --domain docs,drive,wiki`，也可在 `doc_create` 传 `fallback_bot: true` 单次导出机器人共享副本（需机器人具备 `docs:document:import` 权限，零新增环境变量开关）。
+
 ### 版本一览
 
 | 版本 | 加了什么 |
@@ -958,5 +964,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v77 | 本机长命令展示与停掉（[数据约定 v77](#数据约定-v77本机长命令展示与停掉)）：话题条目新增可选 `bg_commands`（含纯 `os.stat` 的日志活跃度与 `can_stop` 标记），发件新增 `bg_stop` 经四项核验停进程组并拒绝停外部 `watch` 进程；前端在看板右栏与话题页「在等什么」区域并列展示长命令与定时回看，均可选并向后兼容 |
 | v78 | 轮次来源与事件小类（[数据约定 v78](#数据约定-v78轮次来源与事件小类)）：你说的那一行和回答多可选 `source`（任务记录里的轮次来源，旧任务按消息 id 推断）和 `auto`（Covey 自己起的），Covey 写的用户行多一行 `display`，事件行多可选 `event`；大厅取负责人那一路时滤掉事件行；前端把 Covey 起的那一行画成一行灰字，大厅按 `answer_key` 配对你说的话和回答 |
 | v79 | 代发草稿网页确认（[数据约定 v79](#数据约定-v79代发草稿网页确认)）：话题 `owner_send` 保留 `preview` / `link` 兼容旧网页并补全可选 `state`（`drafted` / `choose` / `unsent` / `sending` / `uncertain`）、`to_kind`、`recipient`、`why`、`text`、`digest`、`reason`、`candidates`、`placeholders`、`updated_at`；发件新增 `owner_send_act`（`send` / `drop` / `pick` / `ask`）经 `settings.ops` 暴露能力，与飞书原卡共用记录锁并双向刷新飞书卡和网页同步 |
+| v80 | 插件中心：`settings` 新增 `plugin:index` 与 `plugin:item:<id>` 键（`PLUGINS_FROM = 80`），发件新增 `plugin_op`（只读目录/预览/日志/收件箱与安装/配置/密钥/登录控制）及 60 秒敏感回包擦除与 `X-Covey-Degraded` 内存水位响应头 |
+| v81 | 工作台通用插件入驻协议与透传底座：`plugin:index` 轻量投影 `workbench[]` 与内存角标，`plugin_op` 新增 7 个工作台/IM 读动作与 3 个写动作（带三态出站回执、缺失权限透传与 2 秒同参读去重缓存），向后兼容 v80 页面 |
+| v82 | 旁栏精读笔记与飞书文档打通（[数据约定 v82](#数据约定-v82旁栏精读笔记与飞书文档打通)）：`topic` / `project` 新增可选轻量摘要 `note_meta`，发件箱新增单一动作 `note_op`（`fetch` / `save` / `doc_create` / `doc_bind` / `doc_sync`，瞬态 `_data` 10 分钟清理并经 K5 `AckBundle` 刷新），`LEFT_GROUP_OPS` 加入 `note_op`（退群仅允许只读 `fetch`），零新增环境变量开关 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

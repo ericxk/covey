@@ -30,7 +30,7 @@ from covey.app.questions import question_dedup
 from covey.app.prompts import turn_tail
 from covey.backends.claude.bridge import CLAUDE_SPEC
 from covey.backends.claude.sessions import ClaudeSessionStore
-from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, owner_send as owner_send_core, plugin_manifest, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
+from covey.core import (avatars, gates, home, home_files, home_switch, memory_rank, memstore, notes, owner_send as owner_send_core, plugin_manifest, projects, quota, repomap, revisit_checks, role_rules, run_dir, schedules,
                         topic_repos, web_sync)
 from covey.core.jobs import BridgeReplyJob as ReplyJob
 
@@ -194,6 +194,15 @@ class WebSyncContractTest(unittest.TestCase):
         self.assertEqual(list(plugin_manifest.AUTH_STATES), ts_array("PLUGIN_AUTH_STATES"))
         self.assertEqual(web_plugins.SECRET_MAX_BYTES, ts_number("PLUGIN_SECRET_MAX_BYTES", PLUGINS_TS))
         self.assertEqual(web_plugins.CONFIG_MAX_BYTES, ts_number("PLUGIN_CONFIG_MAX_BYTES", PLUGINS_TS))
+        # v82: sidebar notes and Feishu docs integration constants match across Python and TypeScript.
+        self.assertEqual(web_sync.NOTES_FROM, 82)
+        self.assertIn("note_op", web_sync.LEFT_GROUP_OPS)
+        self.assertEqual(list(notes.ACTIONS), ts_array("NOTE_OP_ACTIONS"))
+        self.assertEqual(list(notes.SCOPES), ts_array("NOTE_SCOPES"))
+        self.assertEqual(list(notes.SYNC_MODES), ts_array("NOTE_SYNC_MODES"))
+        self.assertEqual(list(notes.CONFLICT_KINDS), ts_array("NOTE_CONFLICT_KINDS"))
+        self.assertEqual(notes.MAX_BYTES, ts_number("NOTE_MAX_BYTES"))
+        self.assertEqual(notes.TITLE_MAX_CHARS, ts_number("NOTE_TITLE_MAX"))
         # A role's addition: Covey cuts at role_rules.LIMIT after trimming; the page's server only checks the shape with room
         # to spare (blank lines around the text) and says Covey's number when it refuses.
         self.assertGreaterEqual(ts_number("ROLE_RULE_TEXT_MAX", MEMORY_EDIT_TS), role_rules.LIMIT)

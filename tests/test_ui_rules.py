@@ -1795,7 +1795,7 @@ class PluginsPageTest(unittest.TestCase):
 
     def test_contract_v80_and_server_scrubbing_wires(self):
         from covey.core import web_sync
-        self.assertEqual(web_sync.CONTRACT_VERSION, 81)
+        self.assertGreaterEqual(web_sync.CONTRACT_VERSION, 81)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
         ctrl = (REPO / "web" / "server" / "modules" / "workbench" / "workbench.controller.ts").read_text(encoding="utf-8")
         self.assertIn("@Get('plugins/index')", ctrl)

@@ -138,6 +138,7 @@
     "test:mobile-v3": "node --import ./scripts/alias.mjs --test scripts/mobile-v3.test.mjs",
     "test:stable-sort": "node --import ./scripts/alias.mjs --test scripts/stable-sort.test.mjs",
     "test:plugins": "node --import ./scripts/alias.mjs --test scripts/plugins.test.mjs",
+    "test:notes": "node --import ./scripts/alias.mjs --test scripts/notes.test.mjs",
     "test:api-gzip": "node --import ./scripts/alias.mjs --test scripts/api-gzip.test.mjs",
     "test:question-delegate": "node --import ./scripts/alias.mjs --test scripts/question-delegate.test.mjs"
   },
