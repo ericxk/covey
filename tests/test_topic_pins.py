@@ -52,20 +52,19 @@ class StoreTest(unittest.TestCase):
             self.assertEqual(topic_pins.read(self.state, CHAT)[TOPIC], 200.0)
             topic_pins.set_pin(self.state, CHAT, TOPIC, False, now=200.0)
 
-    def test_at_most_limit_a_chat_counting_only_the_live_ones(self):
-        topics = [f"{n:02x}" + "e" * 30 for n in range(topic_pins.LIMIT + 1)]
-        for n, topic in enumerate(topics[:-1]):
+    def test_pins_have_no_count_limit_and_drop_stale_topics_on_write(self):
+        topics = [f"{n:02x}" + "e" * 30 for n in range(15)]
+        for n, topic in enumerate(topics):
             self.topic(topic)
-            topic_pins.set_pin(self.state, CHAT, topic, True, now=100.0 + n)
-        self.topic(topics[-1])
-        with self.assertRaisesRegex(ValueError, "最多置顶"):
-            topic_pins.set_pin(self.state, CHAT, topics[-1], True, now=200.0)
-        self.assertNotIn(topics[-1], topic_pins.read(self.state, CHAT))
-        # One retired and one gone: they make room, and are dropped from the file.
+            self.assertTrue(topic_pins.set_pin(self.state, CHAT, topic, True, now=100.0 + n))
+        self.assertEqual(list(topic_pins.read(self.state, CHAT)), topics)
+        # One retired and one gone: dropped from the file on the next write.
         self.topic(topics[0], retired="desk")
         (self.state / "topics" / topics[1] / "topic.json").unlink()
-        self.assertTrue(topic_pins.set_pin(self.state, CHAT, topics[-1], True, now=300.0))
-        self.assertEqual(list(topic_pins.read(self.state, CHAT)), topics[2:])
+        extra = "ff" + "e" * 30
+        self.topic(extra)
+        self.assertTrue(topic_pins.set_pin(self.state, CHAT, extra, True, now=300.0))
+        self.assertEqual(list(topic_pins.read(self.state, CHAT)), [*topics[2:], extra])
 
     def test_each_chat_has_its_own_and_a_file_that_cannot_be_read_has_none(self):
         self.topic(TOPIC)
@@ -134,13 +133,16 @@ class PinOpTest(WebCase):
         self.assertEqual(self.pin(7), ("failed", "只有机器人的使用者能置顶话题"))
         self.assertEqual(topic_pins.read(self.state, CHAT), {})
 
-    def test_the_eleventh_fails_with_what_to_do(self):
-        topics = [f"{n:02x}" + "f" * 30 for n in range(topic_pins.LIMIT)]
+    def test_pinning_beyond_ten_succeeds_without_limit(self):
+        topics = [f"{n:02x}" + "f" * 30 for n in range(12)]
         for n, topic in enumerate(topics):
             write_topic(self.state, topic_id=topic, chat_id=CHAT, harness_id="claude", topic_number=20 + n)
             topic_pins.set_pin(self.state, CHAT, topic, True, now=100.0 + n)
         self.topic()
-        self.assertEqual(self.pin(1), ("failed", topic_pins.FULL))
+        self.assertEqual(self.pin(1), ("done", "已置顶"))
+        self.assertIn(TOPIC, topic_pins.read(self.state, CHAT))
+        self.assertEqual(len(topic_pins.read(self.state, CHAT)), 13)
+        self.assertEqual(self.last()["pinned_at"], topic_pins.read(self.state, CHAT)[TOPIC])
 
     def test_a_pinned_topic_stays_on_the_page_however_long_it_has_been_quiet(self):
         self.topic()

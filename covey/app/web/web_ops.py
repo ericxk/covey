@@ -952,7 +952,7 @@ class Ops:
     def topic_pin(self, state, chat, row, payload) -> str:
         """置顶 on the page (v59, core/topic_pins.py): ``payload.pinned`` pins or unpins the owner's topic, ``payload.at`` (an unpin's
         撤销) puts it back where it was. Only the owner's own topics of his private chat: not the butler's, a project's lead, a 代答
-        topic or a retired one. Failed when ``chat`` has LIMIT pinned already."""
+        topic or a retired one."""
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能置顶话题")
         topic = str(row.get("topic_key") or "")

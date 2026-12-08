@@ -10,14 +10,13 @@ import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { SNAPSHOT_KEY, newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { isOverlayPhase, overlaySnapshot, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
-import { INTENT_MS, PIN_LIMIT, isPinned, pinToastPlan, pinnedTopics } from '@client/src/data/topicPins';
+import { INTENT_MS, isPinned, pinToastPlan } from '@client/src/data/topicPins';
 import { AWAITING_CONFIRM_WORD } from './opWords';
 import { sendOp, useTopicOverlayOps } from './sendOp';
 import { holdStill } from './flip';
 import { canDo } from './webOps';
 
 const STILL_MS = 1500; // 点了以后这么久里侧栏的挪动不滑动（flip.ts holdStill）：先按点的画，回执、同步随后到，位置不变
-const FULL = `最多置顶 ${PIN_LIMIT} 个话题，先取消一个`;
 const DESKTOP_PINNED_DESC = '在侧栏最上面的「置顶」里';
 const MOBILE_PINNED_DESC = '在列表最上面的「置顶」里';
 
@@ -69,10 +68,6 @@ function pinOp(
 ): void {
   const cached: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
   const effectiveSnap: SnapshotResponse | undefined = overlaySnapshot(cached, pendingOps.snapshotOps());
-  if (pinned && effectiveSnap && pinnedTopics(effectiveSnap.topics).length >= PIN_LIMIT) {
-    toast.error(FULL);
-    return;
-  }
   const curTopic: SnapshotTopic = effectiveSnap?.topics.find((x: SnapshotTopic) => x.key === t.key) ?? t;
   const was: number | undefined = curTopic.pinned_at;
   holdStill(STILL_MS);

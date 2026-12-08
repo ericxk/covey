@@ -6,20 +6,22 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as TP from '../client/src/data/topicPins.ts';
-import { PIN_LIMIT, PIN_SHOWN, isPinned, pinnedTopics, pinsShown } from '../client/src/data/topicPins.ts';
+import { PIN_SHOWN, isPinned, pinnedTopics, pinsShown } from '../client/src/data/topicPins.ts';
 import { applyOptimistic, optimisticTopic, pullPlan, undoOptimistic } from '../client/src/cv/opTrack.ts';
 import { pickTopics } from '../client/src/data/snapCache.ts';
 import { topicsView } from '../client/src/cv/topicsList.ts';
 
 const topic = (key, n, extra = {}) => ({ key, kind: 'topic', number: n, title: `话题${n}`, tone: 'done', state: 'done', unseen: false, latest: '', updated_at: 1000 + n, project_key: null, ...extra });
 
-test('置顶的按置顶先后排，新的在最后；只有普通话题，最多 PIN_LIMIT 个', () => {
+test('置顶的按置顶先后排，新的在最后；只有普通话题，不设数量上限', () => {
   const ts = [topic('a', 1, { pinned_at: 300 }), topic('b', 2, { pinned_at: 100 }), topic('c', 3), topic('d', 4, { pinned_at: 200 }),
     { ...topic('e', 5, { pinned_at: 50 }), kind: 'butler' }];
   assert.deepEqual(pinnedTopics(ts).map((t) => t.key), ['b', 'd', 'a']);
   assert.equal(isPinned(ts[2]), false);
-  const many = Array.from({ length: PIN_LIMIT + 3 }, (_, i) => topic(`k${i}`, i, { pinned_at: 100 + i }));
-  assert.equal(pinnedTopics(many).length, PIN_LIMIT);
+  const many = Array.from({ length: 25 }, (_, i) => topic(`k${i}`, i, { pinned_at: 100 + i }));
+  assert.equal(pinnedTopics(many).length, 25);
+  assert.deepEqual(pinnedTopics(many).map((t) => t.key), many.map((t) => t.key));
+  assert.equal('PIN_LIMIT' in TP, false, '置顶不再保留前端数量上限常量');
 });
 
 test('侧栏置顶区超过 PIN_SHOWN 个才折，只多一个不折；展开了全画', () => {
@@ -141,6 +143,7 @@ test('置顶与取消置顶均给 5 秒即时撤销，手机端副文与提示�
   assert.match(bits, /useIsDesktop\(\)/u, 'PinBits 需按桌面/手机区分置顶副文');
   assert.match(bits, /pinToastPlan\(/u, 'PinBits 需走 pinToastPlan 统一生成置顶与取消置顶撤销提示');
   assert.match(bits, /在侧栏最上面的「置顶」里/u, '桌面端指引保留不变');
+  assert.doesNotMatch(bits, /PIN_LIMIT|最多置顶/u, 'PinBits 不再按固定数量上限拦截置顶');
   const sheet = readFileSync(join(cv, 'm', 'PhoneActionSheet.tsx'), 'utf8');
   assert.match(sheet, /pinnedNow\(t\)/u, 'PhoneActionSheet 需读取 pendingOps 叠加后的即时置顶态');
 });
