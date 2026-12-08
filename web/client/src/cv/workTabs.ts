@@ -526,6 +526,54 @@ export function isShortcutBlockedByIme(e: TabShortcutKeyEvent, composing = false
   return !(hasShortcutMod && hasPhysicalCode);
 }
 
+/**
+ * 自愈残留的输入法组字标记：若输入框在组字中途被卸载而漏发 compositionend/blur，
+ * 后续收到带修饰键且浏览器明确标明未在组字（!e.isComposing && e.keyCode !== 229）的按键时自动清零。
+ */
+export function shouldHealStaleComposing(e: TabShortcutKeyEvent, composing: boolean): boolean {
+  if (!composing) return false;
+  if (!(e.altKey || e.ctrlKey || e.metaKey)) return false;
+  return !e.isComposing && e.keyCode !== 229;
+}
+
+/**
+ * 纯内存快筛当前键盘事件是否可能命中工作标签栏或分屏快捷键：
+ * 日常打字与无关组合键直接跳过 isInModalOverlay 的 DOM 查询与强制同步布局。
+ */
+export function mightBeWorkBarShortcut(e: TabShortcutKeyEvent, mac: boolean): boolean {
+  if (!(e.altKey || e.ctrlKey || e.metaKey)) return false;
+  const code: string = e.code ?? '';
+  if (e.ctrlKey && !e.altKey && !e.metaKey) {
+    if (code === 'Tab' || e.key === 'Tab') return true;
+    if (mac && !e.shiftKey) {
+      return code === 'KeyW' || (!code && (e.key === 'w' || e.key === 'W' || e.key === '\u0017'));
+    }
+    return false;
+  }
+  if (mac && e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey) {
+    return /^Digit[1-9]$/u.test(code) || /^[1-9]$/u.test(e.key);
+  }
+  if (e.altKey && !e.ctrlKey && !e.metaKey) {
+    if (e.shiftKey) {
+      if (/^Digit[1-4]$/u.test(code) || code === 'Enter' || code === 'NumpadEnter' || code === 'KeyW') return true;
+      return !mac && (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown');
+    }
+    if (
+      code === 'KeyW'
+      || (!code && (e.key === 'w' || e.key === 'W' || e.key === '∑'))
+      || /^Digit[1-9]$/u.test(code)
+      || /^[1-9]$/u.test(e.key)
+      || code === 'BracketLeft'
+      || code === 'BracketRight'
+      || code === 'Backslash'
+    ) {
+      return true;
+    }
+    return mac && (code === 'ArrowLeft' || code === 'ArrowRight' || code === 'ArrowUp' || code === 'ArrowDown');
+  }
+  return false;
+}
+
 /** 物理数字键 1–9（优先用 e.code 避开 macOS Option+数字 产出 ¡™£¢ 等字符） */
 function digitFromEvent(e: TabShortcutKeyEvent): number | null {
   const code: string = e.code ?? '';

@@ -128,7 +128,11 @@ test('底部抽屉正文滚顶接管下拉关闭：scrollTop<=0 接管、1.3 方
   assert.match(sheetSrc, /beginSheetBodyDrag/u, 'Sheet.tsx 须接入正文滚顶接管下拉手势');
   assert.match(sheetSrc, /touchmove/u, 'Sheet.tsx 须监听非 passive touchmove 以在 iOS WebKit 接管滚顶下滑');
   assert.match(sheetSrc, /is-spring/u, 'Sheet.tsx 取消下拉时须触发平滑阻尼回弹');
+  assert.match(primCss, /\.m-sheet\.is-entered,\.cv \.m-scrim\.is-entered\{animation:none\}/u, '首次入场后须锁定 is-entered 避免移除 is-spring 时重播入场动画');
   assert.match(primCss, /\.m-sheet\.is-spring/u, 'primitives.css 须在 @layer ui 内定义平滑回弹过渡');
   assert.match(primCss, /\.m-sheet\.is-dragging\{[^}]*animation:none/u, '拖拽态须取消入场动画，防止 forwards/both 锁死 transform');
   assert.doesNotMatch(primCss, /animation:m-sheet-in[^;]*(both|forwards)/u, '.m-sheet 入场动画不得用 both/forwards 锁住 transform');
+  assert.match(sheetSrc, /addEventListener\('animationend',\s*lockSheet\)/u, 'Sheet.tsx 须在首次 animationend 后锁定 is-entered');
+  assert.match(sheetSrc, /addEventListener\('animationend',\s*lockScrim\)/u, 'Sheet.tsx 须在遮罩首次 animationend 后锁定 is-entered');
+  assert.match(sheetSrc, /sheetEl\.classList\.add\('is-entered',\s*'is-dragging'\)/u, '入场中途开始下拉时须立即锁定 is-entered 防止松手回弹重播入场动画');
 });

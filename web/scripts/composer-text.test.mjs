@@ -209,7 +209,17 @@ test('纯文本与手机模式粘贴富链接转 Markdown：有效 http/https/ma
     '请看 [架构设计 & 评审](https://example.feishu.cn/docx/abc123?from=chat&tab=1) 和 [参考 \\[草案\\]](https://example.com/path_%28v2%29)\n联系 [开发组](mailto:dev@example.com)',
   );
 
-  // 2. 拦截脚本与危险协议（javascript / vbscript / data / 控制字符混淆）
+  // 2. 尾反斜杠与内含反斜杠/方括号的链接文字正确转义，避免生成失效的 [文字\](url)
+  assert.equal(
+    C.htmlLinksToMarkdown('<a href="https://example.com/p">文字\\</a>'),
+    '[文字\\\\](https://example.com/p)',
+  );
+  assert.equal(
+    C.htmlLinksToMarkdown('<a href="https://example.com/win">C:\\dir\\[a]\\</a>'),
+    '[C:\\\\dir\\\\\\[a\\]\\\\](https://example.com/win)',
+  );
+
+  // 3. 拦截脚本与危险协议（javascript / vbscript / data / 控制字符混淆）
   assert.equal(C.htmlLinksToMarkdown('<a href="javascript:alert(1)">点我</a>'), null);
   assert.equal(C.htmlLinksToMarkdown('<a href="java\nscript:alert(1)">点我</a>'), null);
   assert.equal(C.htmlLinksToMarkdown('<a href="data:text/html,<script>alert(1)</script>">载荷</a>'), null);

@@ -91,10 +91,10 @@ export const Sheet: React.FC<{
     const scrimEl: HTMLDivElement | null = scrimRef.current;
     if (!sheetEl) return;
     clearSpring();
-    sheetEl.classList.add('is-dragging');
+    sheetEl.classList.add('is-entered', 'is-dragging');
     sheetEl.style.transform = offsetPx > 0 ? `translate3d(0,${offsetPx}px,0)` : '';
     if (scrimEl) {
-      scrimEl.classList.add('is-dragging');
+      scrimEl.classList.add('is-entered', 'is-dragging');
       scrimEl.style.opacity = offsetPx > 0 ? String(sheetScrimOpacity(offsetPx, sheetEl.offsetHeight || 480)) : '';
     }
   };
@@ -125,6 +125,36 @@ export const Sheet: React.FC<{
     if (sheetEl) sheetEl.style.transform = '';
     if (scrimEl) scrimEl.style.opacity = '';
   };
+
+  // 首次入场动画完成后锁定 is-entered（animation:none），防止下拉未达阈值回弹移除 is-spring 后整段重播入场动画
+  useEffect(() => {
+    if (!open) return undefined;
+    const sheetEl: HTMLDivElement | null = ref.current;
+    const scrimEl: HTMLDivElement | null = scrimRef.current;
+    const lockSheet = (e?: AnimationEvent): void => {
+      if (e && e.target !== sheetEl) return;
+      sheetEl?.classList.add('is-entered');
+    };
+    const lockScrim = (e?: AnimationEvent): void => {
+      if (e && e.target !== scrimEl) return;
+      scrimEl?.classList.add('is-entered');
+    };
+    sheetEl?.addEventListener('animationend', lockSheet);
+    sheetEl?.addEventListener('animationcancel', lockSheet);
+    scrimEl?.addEventListener('animationend', lockScrim);
+    scrimEl?.addEventListener('animationcancel', lockScrim);
+    const fallbackTimer: number = window.setTimeout(() => {
+      lockSheet();
+      lockScrim();
+    }, 320);
+    return () => {
+      window.clearTimeout(fallbackTimer);
+      sheetEl?.removeEventListener('animationend', lockSheet);
+      sheetEl?.removeEventListener('animationcancel', lockSheet);
+      scrimEl?.removeEventListener('animationend', lockScrim);
+      scrimEl?.removeEventListener('animationcancel', lockScrim);
+    };
+  }, [open]);
 
   // 关的时候还给打开前聚焦的那个（按钮、输入框）；若抽屉内动作已显式把焦点移到外部目标（如输入框），不再抢回；
   // onClose 走 ref，外层重渲染不重跑聚焦，避免抢走弹层内输入框焦点

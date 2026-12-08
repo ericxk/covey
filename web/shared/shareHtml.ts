@@ -151,26 +151,37 @@ export function safeLinkHref(url: string): string | null {
   return trimmed;
 }
 
-/** 行内 Markdown 渲染（所有原文先转义，再还原安全格式） */
+/** 行内 Markdown 渲染（所有原文先转义，再还原安全格式；受保护的链接标签不向 href 属性注入脱敏 HTML） */
 function renderInline(raw: string): string {
   const codes: string[] = [];
+  const links: string[] = [];
   let text = escapeHtml(raw);
   text = text.replace(/`([^`\n]+)`/g, (_m, inner: string) => {
     const idx = codes.length;
-    codes.push(`<code>${inner}</code>`);
+    codes.push(`<code>${renderRedactionTokens(inner)}</code>`);
     return `\u0000CODE${idx}\u0000`;
   });
   text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (_m, label: string, hrefRaw: string) => {
     const decoded = hrefRaw.replace(/&amp;/g, '&');
+    if (decoded.includes(REDACT_INLINE_LITERAL) || decoded.includes(REDACT_BLOCK_LITERAL)) {
+      const renderedLabel = renderRedactionTokens(label).trim();
+      const idx = links.length;
+      links.push(!renderedLabel || renderedLabel === REDACT_INLINE_HTML ? REDACT_INLINE_HTML : `${renderedLabel} ${REDACT_INLINE_HTML}`);
+      return `\u0000LINK${idx}\u0000`;
+    }
     const safe = safeLinkHref(decoded);
     if (!safe) return `${label} (${hrefRaw})`;
-    return `<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${label}</a>`;
+    const idx = links.length;
+    links.push(`<a href="${escapeHtml(safe)}" target="_blank" rel="noopener noreferrer">${renderRedactionTokens(label)}</a>`);
+    return `\u0000LINK${idx}\u0000`;
   });
   text = text.replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>');
   text = text.replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
   text = text.replace(/(^|[^*])\*([^*\n]+)\*/g, '$1<em>$2</em>');
+  text = renderRedactionTokens(text);
+  text = text.replace(/\u0000LINK(\d+)\u0000/g, (_m, i: string) => links[Number(i)] ?? '');
   text = text.replace(/\u0000CODE(\d+)\u0000/g, (_m, i: string) => codes[Number(i)] ?? '');
-  return renderRedactionTokens(text);
+  return text;
 }
 
 const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/u;
@@ -357,7 +368,12 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
     const when = t.time ? `<span class="sh-time">${escapeHtml(t.time.slice(0, 40))}</span>` : '';
     const safeImgs = (t.images ?? []).filter((img) => isSafeShareImageUrl(img.dataUrl));
     const imgsHtml = safeImgs.length
-      ? `<div class="sh-imgs">${safeImgs.map((img) => `<img src="${img.dataUrl}" alt="${escapeHtml(img.alt || '附图')}" class="sh-img" loading="lazy" />`).join('')}</div>`
+      ? `<div class="sh-imgs">${safeImgs.map((img) => {
+          const cleanAlt = (img.alt || '附图')
+            .split(REDACT_BLOCK_LITERAL).join('已隐私涂红')
+            .split(REDACT_INLINE_LITERAL).join('已脱敏');
+          return `<img src="${img.dataUrl}" alt="${escapeHtml(cleanAlt)}" class="sh-img" loading="lazy" />`;
+        }).join('')}</div>`
       : '';
     if (t.role === 'owner') {
       const bodyTrimmed = t.body.trim();

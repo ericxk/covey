@@ -31,10 +31,12 @@ import {
   isShortcutBlockedByIme,
   isTabHintTrigger,
   matchTabShortcut,
+  mightBeWorkBarShortcut,
   parseWorkRoute,
   pruneWorkTabs,
   reorderWorkTabs,
   replaceWorkTabs,
+  shouldHealStaleComposing,
   syncRouteToWorkTabs,
   tabId,
   tabPath,
@@ -243,18 +245,27 @@ export const WorkTabBar: React.FC = () => {
     }
     const clear = (): void => setAltHeld(false);
     const onDown = (e: KeyboardEvent): void => {
+      if (shouldHealStaleComposing(e, composingRef.current)) composingRef.current = false;
+      if (e.ctrlKey || e.metaKey || e.shiftKey) {
+        setAltHeld(false);
+        return;
+      }
+      if (!e.altKey && e.key !== 'Alt') return;
       if (isShortcutBlockedByIme(e, composingRef.current)) {
         setAltHeld(false);
         return;
       }
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);
+      if (editing) {
+        setAltHeld(false);
+        return;
+      }
       const inOverlay: boolean = isInModalOverlay(e.target, document) || isInModalOverlay(document.activeElement);
-      if (editing || inOverlay) {
+      if (inOverlay) {
         setAltHeld(false);
         return;
       }
       if (isTabHintTrigger(e, editing)) setAltHeld(true);
-      else if (e.ctrlKey || e.metaKey || e.shiftKey) setAltHeld(false);
     };
     const onUp = (e: KeyboardEvent): void => {
       if (e.key === 'Alt' || !e.altKey) setAltHeld(false);
@@ -304,7 +315,10 @@ export const WorkTabBar: React.FC = () => {
       window.addEventListener('beforeinput', onBeforeInput, true);
     };
     const onKey = (e: KeyboardEvent): void => {
-      if (e.defaultPrevented || isShortcutBlockedByIme(e, composingRef.current) || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
+      if (e.defaultPrevented) return;
+      if (shouldHealStaleComposing(e, composingRef.current)) composingRef.current = false;
+      if (!mightBeWorkBarShortcut(e, mac)) return;
+      if (isShortcutBlockedByIme(e, composingRef.current) || isQuickSwitchOpen() || isSettingsPath(loc.pathname)) return;
       const inOverlay: boolean = isInModalOverlay(e.target, document) || isInModalOverlay(document.activeElement);
       if (inOverlay) return;
       const editing: boolean = isEditableElement(e.target) || isEditableElement(document.activeElement);

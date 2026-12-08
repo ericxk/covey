@@ -217,11 +217,16 @@ export function ago(sec: number | null | undefined, now: number): string {
   return `${Math.floor(d / 86400)} 天前`;
 }
 
-/** 预计还要多久：秒 → “约 1 小时 30 分”“约 40 分” */
+/** 预计还要多久：秒 → “约 40 分”“约 1 小时 30 分”“约 1 天 2 小时” */
 export function etaText(sec: number | null | undefined): string {
   if (sec === null || sec === undefined || !Number.isFinite(sec)) return '';
   const m: number = Math.max(1, Math.round(sec / 60));
   if (m < 60) return `约 ${m} 分`;
+  if (m >= 24 * 60) {
+    const d: number = Math.floor(m / 1440);
+    const rh: number = Math.floor((m % 1440) / 60);
+    return rh ? `约 ${d} 天 ${rh} 小时` : `约 ${d} 天`;
+  }
   const h: number = Math.floor(m / 60);
   const r: number = m % 60;
   return r ? `约 ${h} 小时 ${r} 分` : `约 ${h} 小时`;

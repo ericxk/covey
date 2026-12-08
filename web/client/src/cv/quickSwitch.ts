@@ -459,3 +459,71 @@ export function moveIndex(i: number, delta: number, n: number): number {
   if (n <= 0) return 0;
   return (((i + delta) % n) + n) % n;
 }
+
+export interface QuickSwitchStepResult {
+  active: number;
+  renderLimit: number;
+  expanded: boolean;
+}
+
+/**
+ * 渐进展开后的选中项锚定：展开更多隐藏条目时，若先前选中项位于后续分组，保持停留在同一条 ID 上不跳项。
+ */
+export function keepActiveAfterExpand(
+  sections: readonly QuickSection[],
+  prevLimit: number,
+  nextLimit: number,
+  prevPick: number,
+): number {
+  const prevItems: QuickItem[] = flatItems(sliceVisibleSections(sections, prevLimit).sections);
+  const picked: QuickItem | undefined = prevItems[prevPick];
+  if (!picked) return 0;
+  const nextItems: QuickItem[] = flatItems(sliceVisibleSections(sections, nextLimit).sections);
+  const idx: number = nextItems.findIndex((it: QuickItem) => it.id === picked.id);
+  return idx >= 0 ? idx : Math.min(prevPick, Math.max(nextItems.length - 1, 0));
+}
+
+/**
+ * 方向键单步移动（支持超 40 条分批渐进渲染）：
+ * 按 ↓ 走到任意仍有隐藏条目的分组末尾时，立即为该组追加下一批并平滑进入下一条隐藏项，
+ * 避免跳过隐藏项先走到后续分组，再在列表末尾跳回中段。
+ */
+export function stepQuickSwitchIndex(
+  sections: readonly QuickSection[],
+  currentLimit: number,
+  currentPick: number,
+  delta: 1 | -1,
+  batch: number = QUICK_SCOPED_RENDER_BATCH,
+): QuickSwitchStepResult {
+  const sliced: VisibleSectionsSlice = sliceVisibleSections(sections, currentLimit);
+  const items: QuickItem[] = flatItems(sliced.sections);
+  if (!items.length) return { active: 0, renderLimit: currentLimit, expanded: false };
+
+  const pick: number = Math.max(0, Math.min(currentPick, items.length - 1));
+  if (delta > 0) {
+    let offset = 0;
+    for (const sec of sliced.sections) {
+      const endIdx: number = offset + sec.items.length - 1;
+      if (pick >= offset && pick <= endIdx) {
+        if (pick === endIdx && sec.hiddenCount > 0) {
+          const nextLimit: number = currentLimit + Math.max(1, batch);
+          const nextItems: QuickItem[] = flatItems(sliceVisibleSections(sections, nextLimit).sections);
+          const curId: string = items[pick].id;
+          const anchor: number = nextItems.findIndex((it: QuickItem) => it.id === curId);
+          const nextActive: number = anchor >= 0
+            ? Math.min(anchor + 1, nextItems.length - 1)
+            : Math.min(pick + 1, nextItems.length - 1);
+          return { active: nextActive, renderLimit: nextLimit, expanded: true };
+        }
+        break;
+      }
+      offset += sec.items.length;
+    }
+  }
+
+  return {
+    active: moveIndex(pick, delta, items.length),
+    renderLimit: currentLimit,
+    expanded: false,
+  };
+}

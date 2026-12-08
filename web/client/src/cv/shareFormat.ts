@@ -52,7 +52,10 @@ export function roundsToShareTurns(rounds: ShareRound[], dataUrls?: ReadonlyMap<
     const imgs: ShareImage[] = [];
     for (const im of t.images) {
       const u = dataUrls.get(String(im.id || '').toLowerCase());
-      if (u) imgs.push({ dataUrl: u, ...(im.note ? { alt: im.note } : {}) });
+      if (u) {
+        const alt = String(im.note || '').replace(/\s+/gu, ' ').trim().slice(0, 160);
+        imgs.push({ dataUrl: u, ...(alt ? { alt } : {}) });
+      }
     }
     return imgs.length ? imgs : undefined;
   };

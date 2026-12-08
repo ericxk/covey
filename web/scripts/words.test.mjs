@@ -308,6 +308,16 @@ test('运行中实时预估 liveEtaDisplay：仅在实时运行且未慢步/未�
     { short: '约 1 小时 30 分', label: '预计还要约 1 小时 30 分', tip: T.LIVE_ETA_TIP },
   );
   assert.equal(T.liveEtaDisplay({ eta_seconds: 25 }, { live: true, running: true }).label, '预计还要约 1 分');
+  // 超过 24 小时按天换算，避免在 320px 窄屏上拉长截断
+  assert.equal(T.etaText(23 * 3600 + 59 * 60), '约 23 小时 59 分');
+  assert.equal(T.etaText(24 * 3600), '约 1 天');
+  assert.equal(T.etaText(25 * 3600), '约 1 天 1 小时');
+  assert.equal(T.etaText(30 * 3600 + 30 * 60), '约 1 天 6 小时');
+  assert.equal(T.etaText(48 * 3600), '约 2 天');
+  assert.deepEqual(
+    T.liveEtaDisplay({ eta_seconds: 26 * 3600 }, { live: true, running: true }),
+    { short: '约 1 天 2 小时', label: '预计还要约 1 天 2 小时', tip: T.LIVE_ETA_TIP },
+  );
 
   // 慢步、可能卡住、正在停、非实时或非运行、无效秒数均不展示实时预估
   const empty = { short: '', label: '', tip: '' };

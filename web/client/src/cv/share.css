@@ -247,6 +247,12 @@
   border-color: color-mix(in srgb, var(--fail) 45%, transparent);
 }
 
+.shm-privacy-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
 .shm-privacy {
   display: flex;
   align-items: center;
@@ -303,6 +309,49 @@
 .shm-privacy .shm-opt svg {
   width: 12px;
   height: 12px;
+  flex: none;
+}
+
+.shm-hits {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--line);
+  background: var(--s2);
+}
+
+.shm-hits-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.shm-hit-row {
+  cursor: default;
+  padding: 8px 10px;
+}
+
+.shm-hit-row.is-restored {
+  border-color: color-mix(in srgb, var(--wait) 36%, var(--line));
+  background: var(--wait-bg);
+}
+
+.shm-hit-where {
+  margin-left: 8px;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--t3);
+}
+
+.shm-hit-raw {
+  font-family: ui-monospace, "SF Mono", "JetBrains Mono", monospace;
+}
+
+.shm-hit-act {
   flex: none;
 }
 
@@ -499,5 +548,9 @@
     max-height: var(--app-h, 100dvh);
     height: var(--app-h, 100dvh);
     border-radius: 0;
+  }
+  .shm-hit-act {
+    min-height: 36px;
+    padding: 0 12px;
   }
 }

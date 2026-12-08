@@ -75,8 +75,8 @@ test('已读失败话题静默退场：未看保持高优红点，打开看过�
   assert.equal(retiredAfterRefail.has('t-read'), false, '再次失败后签名变化，必须重新提醒');
 });
 
-test('同专项更新话题接管：同专项出现更新的运行中或已完结话题时，旧失败话题自动静默退场；独立话题或已取消话题不误退', () => {
-  const oldFail = mkTopic('p1-old-fail', 1610, { project_key: 'p1', started_at: NOW - 7200 });
+test('同专项更新话题接管：仅当旧失败早于接管话题开工时才静默退场；并行老话题刚发生且未看的新失败绝不静默退场', () => {
+  const oldFail = mkTopic('p1-old-fail', 1610, { project_key: 'p1', started_at: NOW - 7200, updated_at: NOW - 3600 });
   const newerRun = mkTopic('p1-new-run', 1615, {
     project_key: 'p1',
     state: '在做',
@@ -85,18 +85,49 @@ test('同专项更新话题接管：同专项出现更新的运行中或已完�
     started_at: NOW - 1200,
     running: { started_at: NOW - 1200, step_label: '构建', step_kind: 'command', plan_done: 1, plan_total: 3 },
   });
-  const looseFail = mkTopic('loose-fail', 1611, { project_key: null, started_at: NOW - 7000 });
+  const looseFail = mkTopic('loose-fail', 1611, { project_key: null, started_at: NOW - 7000, updated_at: NOW - 3000 });
   const looseNewer = mkTopic('loose-new', 1620, { project_key: null, state: '做完', tone: 'done', board: '', started_at: NOW - 100 });
-  const p2Fail = mkTopic('p2-fail', 1612, { project_key: 'p2', started_at: NOW - 5000 });
+  const p2Fail = mkTopic('p2-fail', 1612, { project_key: 'p2', started_at: NOW - 5000, updated_at: NOW - 3000 });
   const p2Cancelled = mkTopic('p2-cancel', 1618, { project_key: 'p2', state: '已停止', tone: 'cancelled', board: '', started_at: NOW - 200 });
 
-  const all = [oldFail, newerRun, looseFail, looseNewer, p2Fail, p2Cancelled];
-  const rawStopped = new Set(['p1-old-fail', 'loose-fail', 'p2-fail']);
+  // 反例：同专项并行老话题 p3-fresh-fail 在 30 秒前刚失败（晚于 p3-parallel-run 两小时前开工），从未点开看过，绝不能被静默退场
+  const freshFail = mkTopic('p3-fresh-fail', 1610, { project_key: 'p3', started_at: NOW - 86400, updated_at: NOW - 30 });
+  const parallelRun = mkTopic('p3-parallel-run', 1615, {
+    project_key: 'p3',
+    state: '在做',
+    tone: 'running',
+    board: '',
+    started_at: NOW - 7200,
+    updated_at: NOW - 5,
+    running: { started_at: NOW - 7200, step_label: '构建', step_kind: 'command', plan_done: 1, plan_total: 3 },
+  });
+  // 边界：同秒发生（failAt === takeoverStartAt）与缺少 started_at 均保守不退场
+  const sameSecFail = mkTopic('p4-same-sec', 1610, { project_key: 'p4', started_at: NOW - 5000, updated_at: NOW - 1000 });
+  const sameSecTakeover = mkTopic('p4-new', 1615, { project_key: 'p4', state: '做完', tone: 'done', board: '', started_at: NOW - 1000 });
+  const noStartFail = mkTopic('p5-fail', 1610, { project_key: 'p5', started_at: NOW - 5000, updated_at: NOW - 3000 });
+  const noStartTakeover = mkTopic('p5-new', 1615, { project_key: 'p5', state: '做完', tone: 'done', board: '', started_at: null });
+
+  const all = [
+    oldFail, newerRun, looseFail, looseNewer, p2Fail, p2Cancelled,
+    freshFail, parallelRun, sameSecFail, sameSecTakeover, noStartFail, noStartTakeover,
+  ];
+  const rawStopped = new Set(['p1-old-fail', 'loose-fail', 'p2-fail', 'p3-fresh-fail', 'p4-same-sec', 'p5-fail']);
   const retired = resolveRetiredStoppedKeys(all, rawStopped, {}, { qKeys: new Set() });
 
-  assert.equal(retired.has('p1-old-fail'), true, '同专项已有更新运行中话题接管，旧失败话题应自动退场');
+  assert.equal(retired.has('p1-old-fail'), true, '旧失败早于新话题开工时应自动静默退场');
   assert.equal(retired.has('loose-fail'), false, '无专项的独立失败话题不因其他独立话题误退场');
   assert.equal(retired.has('p2-fail'), false, '同专项仅出现手动取消话题不算有效接管');
+  assert.equal(retired.has('p3-fresh-fail'), false, '并行老话题在接管话题开工后才刚发生的新失败，未看前绝不静默退场');
+  assert.equal(retired.has('p4-same-sec'), false, '失败时刻不早于接管开工时刻时保守不退场');
+  assert.equal(retired.has('p5-fail'), false, '接管话题缺少开工时间时不盲目退场');
+
+  // p3-fresh-fail 保留在高优区且专项计数不扣除；待用户点开看过后再按已看签名正常退场
+  const alertStopped = activeStoppedKeys(rawStopped, retired);
+  assert.equal(isLiveTopic(freshFail, alertStopped, new Set(), true, retired), true, '新失败须留在高优区');
+  const p3Base = projectGroupCounts([freshFail, parallelRun], undefined, rawStopped, new Set(), true);
+  assert.equal(retireProjectGroupCounts(p3Base, [freshFail, parallelRun], retired, new Set(), true).stopped, 1);
+  const seenFresh = resolveRetiredStoppedKeys(all, rawStopped, { 'p3-fresh-fail': stoppedFailureSig(freshFail) }, { qKeys: new Set() });
+  assert.equal(seenFresh.has('p3-fresh-fail'), true, '用户实际点开看过新失败后仍可正常静默退场');
 
   // 专项分组计数扣除已退场失败，不再亮红点数字
   const baseCounts = projectGroupCounts([oldFail, newerRun], undefined, rawStopped, new Set(), true);

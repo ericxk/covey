@@ -100,16 +100,21 @@ function isStrictlyNewerTopic(
   return (cand.updated_at || 0) > (base.updated_at || 0);
 }
 
-/** 判断同专项下是否已有更新且处于活跃/完结（非失败、非手动停止、非空闲）的话题接管 */
+/** 判断同专项下是否已有更新且处于活跃/完结（非失败、非手动停止、非空闲）的话题接管；
+ *  须同时满足“失败发生时刻早于接管话题开工时刻”，避免把并行老话题刚发生且用户未看的新失败静默退场。 */
 export function hasNewerProjectTakeover(
   topic: SnapshotTopic,
   allTopics: readonly SnapshotTopic[],
   opts: { qKeys?: ReadonlySet<string>; live?: boolean } = {},
 ): boolean {
   if (!topic.project_key || !isOrdinaryTopic(topic)) return false;
+  const failAt: number = typeof topic.updated_at === 'number' && Number.isFinite(topic.updated_at) ? topic.updated_at : 0;
+  if (failAt <= 0) return false;
   for (const other of allTopics) {
     if (other.key === topic.key || other.project_key !== topic.project_key || !isOrdinaryTopic(other)) continue;
     if (!isStrictlyNewerTopic(other, topic)) continue;
+    const takeoverStartAt: number = typeof other.started_at === 'number' && Number.isFinite(other.started_at) ? other.started_at : 0;
+    if (takeoverStartAt <= 0 || failAt >= takeoverStartAt) continue;
     const v = selectTopicView(other, { qKeys: opts.qKeys, live: opts.live });
     if (v.doing || v.waiting || v.stuck || v.finished || v.unreadResult) return true;
   }

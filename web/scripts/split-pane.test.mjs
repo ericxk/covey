@@ -1182,4 +1182,54 @@ test('macOS Control+W 关签、中文输入法空闲态 keyCode=229 放行物理
   assert.doesNotMatch(bar, /e\.keyCode\s*===\s*229/u, 'WorkTabBar 不得用 e.keyCode === 229 一刀切拦截中文输入法空闲态快捷键');
   assert.match(bar, /compositionstart/u, 'WorkTabBar 应追踪真实 compositionstart/compositionend 组字态');
   assert.match(bar, /isShortcutBlockedByIme/u, 'WorkTabBar 应统一调用 isShortcutBlockedByIme 区分真实组字与中文输入法空闲态');
+
+  // 5. composingRef 残留自愈与非快捷键跳过弹窗重排
+  const mkKey = (extra = {}) => ({
+    key: 'w', code: 'KeyW', keyCode: 87, altKey: false, ctrlKey: false, metaKey: false, shiftKey: false, isComposing: false, ...extra,
+  });
+  // 残留 composing=true 时，带 Alt/Ctrl/Meta 且非组字、非 229 立即自愈；真组字或 229 或无修饰键绝不误清
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ altKey: true }), true), true);
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ ctrlKey: true }), true), true);
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ metaKey: true, key: 'c', code: 'KeyC' }), true), true);
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ altKey: true, isComposing: true }), true), false);
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ altKey: true, keyCode: 229 }), true), false);
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ altKey: false, ctrlKey: false, metaKey: false }), true), false);
+  assert.equal(wt.shouldHealStaleComposing(mkKey({ altKey: true }), false), false);
+
+  // 非快捷键跳过弹窗重排快筛：普通打字与复制粘贴等无关组合键一律 false，全部标签/分屏快捷键一律 true
+  for (const nonShortcut of [
+    mkKey({ key: 'a', code: 'KeyA' }),
+    mkKey({ key: 'Enter', code: 'Enter' }),
+    mkKey({ key: 'Backspace', code: 'Backspace' }),
+    mkKey({ key: 'ArrowDown', code: 'ArrowDown' }),
+    mkKey({ key: 'c', code: 'KeyC', metaKey: true }),
+    mkKey({ key: 'v', code: 'KeyV', ctrlKey: true }),
+    mkKey({ key: 'k', code: 'KeyK', metaKey: true }),
+  ]) {
+    assert.equal(wt.mightBeWorkBarShortcut(nonShortcut, true), false, `非快捷键应跳过重排：${JSON.stringify(nonShortcut)}`);
+    assert.equal(wt.mightBeWorkBarShortcut(nonShortcut, false), false, `非快捷键(非mac)应跳过重排：${JSON.stringify(nonShortcut)}`);
+  }
+  for (const [ev, mac] of [
+    [mkKey({ key: '∑', code: 'KeyW', altKey: true }), true],
+    [mkKey({ key: 'w', code: 'KeyW', ctrlKey: true }), true],
+    [mkKey({ key: 'Tab', code: 'Tab', ctrlKey: true }), false],
+    [mkKey({ key: '1', code: 'Digit1', metaKey: true }), true],
+    [mkKey({ key: '¡', code: 'Digit1', altKey: true }), true],
+    [mkKey({ key: '«', code: 'Backslash', altKey: true }), true],
+    [mkKey({ key: '!', code: 'Digit2', altKey: true, shiftKey: true }), true],
+    [mkKey({ key: 'ArrowLeft', code: 'ArrowLeft', altKey: true }), true],
+    [mkKey({ key: 'ArrowRight', code: 'ArrowRight', altKey: true, shiftKey: true }), false],
+    [mkKey({ key: 'Enter', code: 'Enter', altKey: true, shiftKey: true }), true],
+  ]) {
+    assert.equal(wt.mightBeWorkBarShortcut(ev, mac), true, `有效快捷键必须放行进入匹配：${JSON.stringify(ev)}`);
+  }
+  assert.equal(wt.mightBeWorkBarShortcut(mkKey({ key: 'w', code: 'KeyW', ctrlKey: true }), false), false, '非 macOS Ctrl+W 不应走工作签逻辑');
+
+  // WorkTabBar 接线守卫：onKey 与 onDown 均须在调用 isInModalOverlay 前先做快筛并自愈 composingRef
+  assert.match(bar, /if \(shouldHealStaleComposing\(e, composingRef\.current\)\) composingRef\.current = false;/u);
+  assert.match(bar, /if \(!mightBeWorkBarShortcut\(e, mac\)\) return;/u);
+  const onKeyIdx = bar.indexOf('const onKey = (e: KeyboardEvent)');
+  const fastIdx = bar.indexOf('mightBeWorkBarShortcut(e, mac)', onKeyIdx);
+  const overlayIdx = bar.indexOf('isInModalOverlay(e.target, document)', onKeyIdx);
+  assert.ok(onKeyIdx > 0 && fastIdx > onKeyIdx && overlayIdx > fastIdx, 'onKey 须在调用 isInModalOverlay 之前先用 mightBeWorkBarShortcut 跳过非快捷键');
 });

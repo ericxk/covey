@@ -8,6 +8,7 @@ import type { ShareDocumentInput } from '@shared/shareHtml';
 import {
   REDACT_BLOCK_TOKEN,
   agentBlockId,
+  applyShareRedaction,
   imageBlockId,
   ownerBlockId,
   parseShareMarkdownBlocks,
@@ -19,6 +20,7 @@ import {
 export interface LongImageRedactOptions {
   auto?: boolean;
   redactedBlocks?: ReadonlySet<string>;
+  restoredHitIds?: ReadonlySet<string>;
 }
 
 export interface LongImageOptions {
@@ -338,11 +340,22 @@ export async function renderLongImageWithLayout(
   const reqWidth = Math.max(360, Math.min(960, Math.round(opts.width ?? 740)));
   const autoRedact = Boolean(opts.redact?.auto);
   const redactedBlocks: ReadonlySet<string> = opts.redact?.redactedBlocks ?? new Set<string>();
+  const restoredHitIds: ReadonlySet<string> | undefined = opts.redact?.restoredHitIds;
+
+  // 与只读网页导出共用同一套去格式投影+跨行+单条还原脱敏结果，再交由 Canvas 绘制（手动涂红块保持原高度占位以便点选复原）
+  const viewDoc: ShareDocumentInput = autoRedact
+    ? applyShareRedaction(doc, {
+        autoRedact: true,
+        redactedBlockIds: new Set<string>(),
+        restoredHitIds,
+        keepRedactedImages: true,
+      }).doc
+    : doc;
 
   // 预加载内嵌图片（已手动涂红的图片跳过加载）
   const imgMap = new Map<string, HTMLImageElement>();
-  for (let ti = 0; ti < doc.turns.length; ti += 1) {
-    const t = doc.turns[ti];
+  for (let ti = 0; ti < viewDoc.turns.length; ti += 1) {
+    const t = viewDoc.turns[ti];
     const imgs = t.images ?? [];
     for (let ii = 0; ii < imgs.length; ii += 1) {
       if (redactedBlocks.has(imageBlockId(ti, ii))) continue;
@@ -388,16 +401,16 @@ export async function renderLongImageWithLayout(
         y += 24;
         const titleFont = `600 18px ${SANS}`;
         ctx.font = titleFont;
-        const titleLines = wrapSegmentedText(ctx, doc.title || 'Covey 对话分享', contentW, autoRedact);
+        const titleLines = wrapSegmentedText(ctx, viewDoc.title || 'Covey 对话分享', contentW, false);
         for (const line of titleLines) {
           if (!dryRun) paintSegmentedLine(ctx, line, padX, y, 22, pal.t1, titleFont, pal);
           y += 26;
         }
-        const metaText = [doc.subtitle, `共 ${doc.turns.length} 条记录`, 'Covey 工作台'].filter(Boolean).join(' · ');
+        const metaText = [viewDoc.subtitle, `共 ${viewDoc.turns.length} 条记录`, 'Covey 工作台'].filter(Boolean).join(' · ');
         y += 4;
         const metaFont = `400 12px ${SANS}`;
         ctx.font = metaFont;
-        const metaLines = wrapSegmentedText(ctx, metaText, contentW, autoRedact);
+        const metaLines = wrapSegmentedText(ctx, metaText, contentW, false);
         for (const ml of metaLines) {
           if (!dryRun) paintSegmentedLine(ctx, ml, padX, y, 16, pal.t3, metaFont, pal);
           y += 18;
@@ -411,8 +424,8 @@ export async function renderLongImageWithLayout(
 
         // Turns
         let truncated = false;
-        for (let ti = 0; ti < doc.turns.length; ti += 1) {
-          const turn = doc.turns[ti];
+        for (let ti = 0; ti < viewDoc.turns.length; ti += 1) {
+          const turn = viewDoc.turns[ti];
           if (y > limitY - 40) {
             truncated = true;
             break;
@@ -427,7 +440,7 @@ export async function renderLongImageWithLayout(
             const bodyFont = `400 14px ${SANS}`;
             ctx.font = bodyFont;
             const allBodyLines = turn.body.trim()
-              ? wrapSegmentedText(ctx, turn.body.trim(), bubbleMaxW - innerPadX * 2, autoRedact)
+              ? wrapSegmentedText(ctx, turn.body.trim(), bubbleMaxW - innerPadX * 2, false)
               : [];
             const maxBodyLines = Math.max(0, Math.floor((limitY - y - innerPadY * 2 - 22) / 22));
             let bodyLines = allBodyLines;
@@ -582,7 +595,7 @@ export async function renderLongImageWithLayout(
               const fs = (b.level ?? 2) <= 2 ? 16 : 15;
               const font = `600 ${fs}px ${SANS}`;
               ctx.font = font;
-              const wrapped = wrapSegmentedText(ctx, b.lines.join(' '), contentW, autoRedact);
+              const wrapped = wrapSegmentedText(ctx, b.lines.join(' '), contentW, false);
               y += 4;
               const blockTop = y;
               const shownLines: WrappedSegLine[] = [];
@@ -612,7 +625,7 @@ export async function renderLongImageWithLayout(
             } else if (b.kind === 'code') {
               const font = `400 12px ${MONO}`;
               ctx.font = font;
-              const wrapped = b.lines.flatMap((l) => wrapSegmentedText(ctx, l, contentW - 24, autoRedact));
+              const wrapped = b.lines.flatMap((l) => wrapSegmentedText(ctx, l, contentW - 24, false));
               const maxCodeLines = Math.floor((limitY - y - 20) / 18);
               if (maxCodeLines < 1) {
                 truncated = true;
@@ -649,7 +662,7 @@ export async function renderLongImageWithLayout(
               const rowLayouts = b.rows.map((row, ri) => {
                 const font = ri === 0 ? `500 13px ${SANS}` : `400 13px ${SANS}`;
                 ctx.font = font;
-                const cellLines = Array.from({ length: cols }, (_, ci) => wrapSegmentedText(ctx, row[ci] ?? '', Math.max(40, colW - cellPadX * 2), autoRedact));
+                const cellLines = Array.from({ length: cols }, (_, ci) => wrapSegmentedText(ctx, row[ci] ?? '', Math.max(40, colW - cellPadX * 2), false));
                 const maxLines = Math.max(1, ...cellLines.map((cl) => cl.length));
                 return { cellLines, font, h: maxLines * 19 + cellPadY * 2 };
               });
@@ -707,7 +720,7 @@ export async function renderLongImageWithLayout(
             } else if (b.kind === 'quote') {
               const font = `400 14px ${SANS}`;
               ctx.font = font;
-              const wrapped = b.lines.flatMap((l) => wrapSegmentedText(ctx, l, contentW - 18, autoRedact));
+              const wrapped = b.lines.flatMap((l) => wrapSegmentedText(ctx, l, contentW - 18, false));
               const maxQuoteLines = Math.floor((limitY - y - 4) / 22);
               if (maxQuoteLines < 1) {
                 truncated = true;
@@ -735,7 +748,7 @@ export async function renderLongImageWithLayout(
             } else {
               const font = `400 15px ${SANS}`;
               ctx.font = font;
-              const wrapped = b.lines.flatMap((l) => wrapSegmentedText(ctx, l, contentW, autoRedact));
+              const wrapped = b.lines.flatMap((l) => wrapSegmentedText(ctx, l, contentW, false));
               const shown: WrappedSegLine[] = [];
               for (const l of wrapped) {
                 if (y + 24 > limitY) {

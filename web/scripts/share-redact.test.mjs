@@ -13,11 +13,14 @@ import {
   extractShareBlocks,
   findSensitiveRanges,
   hitLongImageBlock,
+  redactMarkdownText,
   redactText,
   splitSensitiveSegments,
   toggleRedactedBlock,
+  toggleRestoredHit,
 } from '../client/src/cv/shareRedact.ts';
 import { renderLongImageWithLayout } from '../client/src/cv/longImage.ts';
+import { roundsToShareTurns } from '../client/src/cv/shareFormat.ts';
 import { renderShareDocument } from '../shared/shareHtml.ts';
 
 const readCv = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
@@ -250,4 +253,218 @@ test('只读网页 shareHtml 同步按脱敏结果输出且渲染清晰涂红样
   assert.match(shareSrc, /applyShareRedaction/u, 'ShareModal 须将脱敏结果同步接到网页导出');
   assert.match(shareSrc, /renderLongImageWithLayout/u, 'ShareModal 须接入带区块坐标的长图渲染以支持点击涂红');
   assert.match(shareSrc, /hitLongImageBlock/u, 'ShareModal 长图预览须支持点击区块涂红/取消');
+  assert.match(shareSrc, /toggleRestoredHit/u, 'ShareModal 须支持单条误伤还原');
+});
+
+test('脱敏规则补齐与误伤消除：19 类敏感特征全拦截，常见研发字面量零误伤', () => {
+  // 动态拼装测试样本，避免仓库静态字面量触发隐私检查，且不使用任何内部域名词
+  const dyn = {
+    phone: ['138', '1234', '5678'].join(''),
+    idCard: ['110101', '19900307', '1234'].join(''),
+    ou: ['ou', '7d8a6e6d3c3b2a1f0e9d8c7b6a5f4e3d'].join('_'),
+    oc: ['oc', 'a0553eda9014c201e6969b478895c230'].join('_'),
+    jwtFull: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.'),
+    ghPat: ['github', 'pat', '11ABCDEFG0123456789', 'abcdefghijklmnopqrstuvwxyz'].join('_'),
+    glPat: ['glpat', 'AbCdEfGhIjKlMnOpQrSt'].join('-'),
+    basic: ['dXNlcjpw', 'YXNzd29yZA=='].join(''),
+    cookie: 'Cookie: sessionid=' + ['9f8e7d6c5b4a', '3210fedcba98'].join(''),
+    pem: '-----BEGIN OPENSSH PRIVATE KEY-----\n' + ['b3BlbnNzaC1rZXktdjE', 'AAAAABG5vbmUAAAAEbm9uZQ'].join(''),
+    rootPath: ['', 'root', '.ssh', 'id_rsa'].join('/'),
+    wsPath: ['', 'workspace', 'secret', 'config.yaml'].join('/'),
+    internalUrl: 'https://grafana.internal.corp.example/d/abc',
+    queryToken: 'https://api.example.com/x?access_token=Zx81LmQ0aB&page=2',
+    lowerEnv: 'export ' + ['openai', 'api', 'key'].join('_') + '=' + ['sk', 'live', 'abc12345'].join('_'),
+    awsSecret: 'aws_secret_access_key = ' + ['wJalrXUtnFEMI', 'K7MDENG', 'bPxRfiCYEXAMPLEKEY'].join('/'),
+    slackHook: ['https://hooks.slack.com', 'services', 'T000', 'B000', 'XXXXXXXXXXXXXXXX'].join('/'),
+    zhPwd: '密码：Hunter2Secret',
+    appSecret: 'app_secret: Qx9fK2mZpL8vT3wR',
+  };
+
+  const mustRedact = [
+    ['手机号', `联系 ${dyn.phone}`, dyn.phone],
+    ['身份证号', `证件 ${dyn.idCard}`, dyn.idCard],
+    ['飞书 open_id', `用户 ${dyn.ou}`, dyn.ou],
+    ['飞书 chat_id', `群 ${dyn.oc}`, dyn.oc],
+    ['JWT', `令牌 ${dyn.jwtFull}`, 'dozjgNryP4J3jVmNHl0w5N'],
+    ['app_secret', dyn.appSecret, 'Qx9fK2mZpL8vT3wR'],
+    ['GitHub fine-grained', `token ${dyn.ghPat}`, dyn.ghPat],
+    ['GitLab 令牌', `token ${dyn.glPat}`, dyn.glPat],
+    ['Basic 认证头', `Authorization: Basic ${dyn.basic}`, dyn.basic],
+    ['Cookie 会话', dyn.cookie, '9f8e7d6c5b4a'],
+    ['PEM 私钥', dyn.pem, 'OPENSSH PRIVATE KEY'],
+    ['/root 路径', `在 ${dyn.rootPath}`, dyn.rootPath],
+    ['/workspace 路径', `在 ${dyn.wsPath}`, dyn.wsPath],
+    ['内网域名', `打开 ${dyn.internalUrl}`, 'grafana.internal.corp.example'],
+    ['URL 查询 access_token', dyn.queryToken, 'Zx81LmQ0aB'],
+    ['小写 *_api_key=', dyn.lowerEnv, 'sk_live_abc12345'],
+    ['AWS secret', dyn.awsSecret, 'bPxRfiCYEXAMPLEKEY'],
+    ['Slack webhook', `告警发到 ${dyn.slackHook}`, 'XXXXXXXXXXXXXXXX'],
+    ['中文密码', dyn.zhPwd, 'Hunter2Secret'],
+  ];
+
+  for (const [name, sample, secret] of mustRedact) {
+    const out = redactText(sample, true);
+    assert.ok(!out.includes(secret), `${name} 应脱敏且不残留 ${secret}，实际：${out}`);
+    assert.ok(out.includes(REDACT_INLINE_TOKEN), `${name} 应包含脱敏标记`);
+  }
+  // URL 查询里非敏感后续参数保留
+  assert.ok(redactText(dyn.queryToken, true).includes('&page=2'), 'URL 查询脱敏不应误吞后续无害参数');
+  // 中文全角标点断句边界：口令/Cookie/环境变量/内网地址后面紧跟中文逗号或括号不得吞掉后文
+  const zhPunctCases = [
+    ['配置里 password: hunter2secret，同时保留 NODE_ENV=production', 'hunter2secret', '，同时保留 NODE_ENV=production', false],
+    ['配置里 **password**: hunter2secret，同时保留 NODE_ENV=production', 'hunter2secret', '，同时保留 NODE_ENV=production', true],
+    ['Cookie: sid=9f8e7d6c5b4a，请排查', '9f8e7d6c5b4a', '，请排查', false],
+    ['密码：Hunter2Secret（临时）', 'Hunter2Secret', '（临时）', false],
+    ['见 https://grafana.internal.corp.example/d/abc，详情如下', 'grafana.internal.corp.example', '，详情如下', false],
+  ];
+  for (const [sample, secret, tail, isMd] of zhPunctCases) {
+    const out = isMd ? redactMarkdownText(sample, true) : redactText(sample, true);
+    assert.ok(!out.includes(secret), `应脱敏 ${secret}：${out}`);
+    assert.ok(out.includes(tail), `不应误吞中文标点后的正常正文 ${tail}：${out}`);
+  }
+
+  const mustKeep = [
+    ['NODE_ENV', '启动前设 NODE_ENV=production'],
+    ['DEBUG 开关', 'DEBUG=1 npm run dev'],
+    ['git SSH 地址', 'git clone git@github.com:org/repo.git'],
+    ['release 分支名', '切到 release/2.3 再打 tag'],
+    ['Java public.static', 'class A { public.static }'],
+    ['包名@版本', 'npm i lodash@4.17.21'],
+    ['/tmp 一般说明', '临时文件放在 /tmp/build 下'],
+    ['npm scope', '@types/node@20.1.0'],
+    ['Basic 英文词组', '开启 Basic Authentication 说明'],
+    ['普通 token 数量', '本轮消耗 token: 500'],
+    ['代码属性 .local', '读取 window.local 配置'],
+  ];
+
+  for (const [name, sample] of mustKeep) {
+    assert.equal(findSensitiveRanges(sample).length, 0, `${name} 不应误伤：${sample}`);
+    assert.equal(redactText(sample, true), sample, `${name} 应保持原样`);
+  }
+});
+
+test('网页导出与长图共源去格式脱敏：粗体/行内代码/跨行换行/附图 alt 与敏感链接均严格一致，且不破坏 href', async () => {
+  const privIp = ['10', '1', '2', '3'].join('.') + ':8080';
+  const mail = 'alice@corp.example';
+  const body = [
+    '配置里 **password**: hunter2secret',
+    '',
+    '把 `token`: abcdefgh12345678 填进去',
+    '',
+    '请求头 Authorization: Bearer\nabcdefgh1234567890xyz',
+    '',
+    'password =\nhunter2multiline',
+    '',
+    `见 [监控](http://${privIp}/dash) 与 [负责人](mailto:${mail}) 以及 [${mail}](mailto:${mail})`,
+  ].join('\n');
+
+  const round = {
+    key: 'r1',
+    seq: 1,
+    who: 'Covey',
+    owner: [
+      {
+        key: 'o1',
+        seq: 1,
+        role: 'owner',
+        status: 'done',
+        body: '查一下配置',
+        images: [{ id: 'img1', kind: 'sent', w: 100, h: 100, note: `截图来自 ${mail} 的 ${privIp}` }],
+      },
+    ],
+    agent: { key: 'a1', seq: 2, role: 'agent', status: 'done', body },
+  };
+  const turns = roundsToShareTurns([round], new Map([['img1', 'data:image/png;base64,AAAA']]));
+  const rawDoc = { title: '核对脱敏一致性', subtitle: '', theme: 'light', turns };
+
+  // 1. 隐私条命中计数必须把粗体/行内代码/跨行/链接/附图 alt 全部检出
+  const red = applyShareRedaction(rawDoc, { autoRedact: true, redactedBlockIds: new Set() });
+  assert.ok(red.autoHitCount >= 9, `应检出全部敏感项（含格式内与附图 alt），实际 ${red.autoHitCount}`);
+  assert.equal(red.activeAutoHitCount, red.autoHitCount);
+  assert.equal(red.restoredHitCount, 0);
+
+  // 2. 只读 HTML 不残留任何敏感原文，不向 href 属性注入 <span>，且 <img alt> 干净脱敏
+  const html = renderShareDocument(red.doc);
+  for (const leak of ['hunter2secret', 'abcdefgh12345678', 'abcdefgh1234567890xyz', 'hunter2multiline', privIp, mail]) {
+    assert.ok(!html.includes(leak), `导出 HTML 不得泄露 ${leak}`);
+  }
+  assert.doesNotMatch(html, /href="[^"]*<span/u, '敏感链接不得向 href 属性注入脱敏 HTML 导致链接破损');
+  assert.doesNotMatch(html, /alt="[^"]*\[\[已脱敏\]\]/u, '附图 alt 不应裸露内部标记字面量');
+  assert.match(html, /alt="截图来自 已脱敏 的 已脱敏"/u, '附图 alt 须同步脱敏并转为可读文本');
+  assert.match(html, /配置里 <span class="sh-redact"/u, '粗体键名脱敏后不残留孤立星号');
+  assert.match(html, /把 <span class="sh-redact"/u, '行内代码键名脱敏后不残留孤立反引号');
+
+  // 3. 长图 Canvas 共用同一份脱敏结果：跨行 Bearer / password 与粗体 / 行内代码均不进 fillText
+  const prevDoc = globalThis.document;
+  const prevImage = globalThis.Image;
+  const fillTexts = [];
+  const makeCtx = (rec) => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'top',
+    scale: () => {}, save: () => {}, restore: () => {}, clip: () => {},
+    beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, arcTo: () => {}, closePath: () => {},
+    fill: () => {}, stroke: () => {}, fillRect: () => {},
+    fillText: (t) => { if (rec) fillTexts.push(String(t)); },
+    drawImage: () => {},
+    measureText: (s) => ({ width: String(s).length * 8 }),
+  });
+  let seq = 0;
+  globalThis.document = {
+    createElement: () => {
+      const idx = seq++;
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => makeCtx(idx > 0),
+        toBlob: (cb) => setTimeout(() => cb(new Blob(['png'], { type: 'image/png' })), 0),
+      };
+    },
+  };
+  globalThis.Image = class MockImage {
+    set src(_v) {
+      this.naturalWidth = 100;
+      this.naturalHeight = 100;
+      setTimeout(() => this.onload?.(), 0);
+    }
+  };
+  try {
+    await renderLongImageWithLayout(rawDoc, { width: 680, theme: 'light', redact: { auto: true, redactedBlocks: new Set() } });
+    const painted = fillTexts.join('\n');
+    for (const leak of ['hunter2secret', 'abcdefgh12345678', 'abcdefgh1234567890xyz', 'hunter2multiline', privIp, mail]) {
+      assert.ok(!painted.includes(leak), `长图 Canvas 不得泄露 ${leak}，实际绘制：\n${painted}`);
+    }
+    assert.ok(painted.includes('已脱敏'), '长图 Canvas 应绘制脱敏胶囊');
+
+    // 4. 单条还原：只放行某 1 条误伤/指定项，网页与长图同步还原该条，其余继续脱敏
+    const targetHit = red.hits.find((h) => h.raw.includes('hunter2secret'));
+    assert.ok(targetHit, '命中明细中应包含 password 赋值项');
+    const restoredSet = toggleRestoredHit(new Set(), targetHit.id);
+    const partial = applyShareRedaction(rawDoc, { autoRedact: true, redactedBlockIds: new Set(), restoredHitIds: restoredSet });
+    assert.equal(partial.restoredHitCount, 1);
+    assert.equal(partial.activeAutoHitCount, red.autoHitCount - 1);
+    const partialHtml = renderShareDocument(partial.doc);
+    assert.ok(partialHtml.includes('hunter2secret'), '单条还原后网页导出应放行该条原文');
+    assert.ok(!partialHtml.includes('abcdefgh12345678'), '未还原的其余敏感项在网页导出仍须脱敏');
+
+    fillTexts.length = 0;
+    seq = 0;
+    await renderLongImageWithLayout(rawDoc, {
+      width: 680,
+      theme: 'light',
+      redact: { auto: true, redactedBlocks: new Set(), restoredHitIds: restoredSet },
+    });
+    const partialPainted = fillTexts.join('\n');
+    assert.ok(partialPainted.includes('hunter2secret'), '单条还原后长图 Canvas 应同步放行该条原文');
+    assert.ok(!partialPainted.includes('abcdefgh12345678'), '未还原的其余敏感项在长图 Canvas 仍须脱敏');
+  } finally {
+    globalThis.document = prevDoc;
+    globalThis.Image = prevImage;
+  }
+
+  // 直接测试 redactMarkdownText 便捷接口与防御性 renderShareDocument 兜底
+  assert.equal(redactMarkdownText('配置里 **password**: hunter2secret', true), '配置里 [[已脱敏]]');
+  const defensiveHtml = renderShareDocument({
+    title: '防御测试',
+    turns: [{ role: 'agent', who: 'Covey', body: '见 [旧链接](http://[[已脱敏]]/x)' }],
+  });
+  assert.doesNotMatch(defensiveHtml, /href="[^"]*<span/u, '即使输入已带脱敏标记的 href 也不得渲染破损 <a>');
 });

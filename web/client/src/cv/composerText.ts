@@ -249,7 +249,7 @@ function extractHrefAttr(attrText: string): string {
 }
 
 function escapeMdLinkLabel(label: string): string {
-  return label.replace(/\[/gu, '\\[').replace(/\]/gu, '\\]');
+  return label.replace(/([\\[\]])/gu, '\\$1');
 }
 
 /**

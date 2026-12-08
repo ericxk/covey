@@ -17,11 +17,12 @@ import { collectWorkbenchApps, orderWorkbenchApps, useWorkbenchAppsPrefs, type W
 import { WorkbenchIcon } from './WorkbenchIcon';
 import {
   flatItems,
-  moveIndex,
+  keepActiveAfterExpand,
   parseAtScope,
   QUICK_SCOPED_RENDER_BATCH,
   quickSections,
   sliceVisibleSections,
+  stepQuickSwitchIndex,
   type QuickItem,
   type QuickScope,
   type QuickSection,
@@ -254,7 +255,12 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
   const sliced = useMemo(() => sliceVisibleSections(sections, renderLimit), [sections, renderLimit]);
   const visibleSections: readonly VisibleQuickSection[] = sliced.sections;
   const visibleItems: QuickItem[] = useMemo(() => flatItems(visibleSections), [visibleSections]);
-  const loadMore = (): void => setRenderLimit((cur: number) => cur + QUICK_SCOPED_RENDER_BATCH);
+  const pick: number = Math.min(active, Math.max(visibleItems.length - 1, 0));
+  const loadMore = (): void => {
+    const nextLimit: number = renderLimit + QUICK_SCOPED_RENDER_BATCH;
+    setRenderLimit(nextLimit);
+    setActive(keepActiveAfterExpand(sections, renderLimit, nextLimit, pick));
+  };
 
   useEffect(() => {
     navMoved.current = false;
@@ -262,7 +268,6 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     setRenderLimit(QUICK_SCOPED_RENDER_BATCH);
     if (list.current) list.current.scrollTop = 0;
   }, [q, scope]);
-  const pick: number = Math.min(active, Math.max(visibleItems.length - 1, 0));
   useEffect(() => {
     if (!navMoved.current) return;
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
@@ -343,12 +348,9 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
       navMoved.current = true;
-      if (e.key === 'ArrowDown' && sliced.hasMore && pick >= visibleItems.length - 1) {
-        loadMore();
-        setActive(pick + 1);
-        return;
-      }
-      setActive(moveIndex(pick, e.key === 'ArrowDown' ? 1 : -1, visibleItems.length));
+      const step = stepQuickSwitchIndex(sections, renderLimit, pick, e.key === 'ArrowDown' ? 1 : -1);
+      if (step.renderLimit !== renderLimit) setRenderLimit(step.renderLimit);
+      setActive(step.active);
       return;
     }
     if (e.key === 'Escape') {

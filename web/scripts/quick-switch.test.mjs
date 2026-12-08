@@ -9,6 +9,7 @@ import {
   archivePath,
   convPath,
   flatItems,
+  keepActiveAfterExpand,
   matchPages,
   matchProjects,
   matchTopics,
@@ -19,6 +20,7 @@ import {
   QUICK_SCOPED_RENDER_THRESHOLD,
   quickSections,
   sliceVisibleSections,
+  stepQuickSwitchIndex,
 } from '../client/src/cv/quickSwitch.ts';
 import { searchTerms } from '../shared/search.ts';
 
@@ -342,6 +344,54 @@ test('限定范围空输入与筛选解除 8 条截断：43+ 条专项完整倒�
   assert.equal(page3.hasMore, false);
   assert.equal(page3.sections[0].items.length, 120);
   assert.equal(page3.sections[0].hiddenCount, 0);
+
+  // 6. 范围快切超 40 条命中 + 后续分组（turns / all）：连按 ↓ 必须顺着 t1..t100 平滑展开，绝不跳过 t41..t44 或跳回中段
+  const mkItems = (prefix, count, kind = 'topic') =>
+    Array.from({ length: count }, (_, idx) => ({
+      id: `${prefix}${idx + 1}`,
+      kind,
+      title: `${prefix}${idx + 1}`,
+      sub: '',
+      meta: '',
+      number: null,
+      to: `/topics/${prefix}${idx + 1}`,
+    }));
+  const multiSec = [
+    { key: 'topics', label: '话题 · 100', items: mkItems('t', 100, 'topic') },
+    { key: 'turns', label: '对话里提到', items: mkItems('g', 3, 'turn') },
+    { key: 'all', label: '', items: [{ id: 'all', kind: 'all', title: '搜索全部', sub: '', meta: '', number: null, to: '/search?q=x' }] },
+  ];
+  let limit = QUICK_SCOPED_RENDER_BATCH;
+  let active = 0;
+  const visited = [flatItems(sliceVisibleSections(multiSec, limit).sections)[active].id];
+  for (let step = 0; step < 104; step += 1) {
+    const res = stepQuickSwitchIndex(multiSec, limit, active, 1);
+    limit = res.renderLimit;
+    active = res.active;
+    visited.push(flatItems(sliceVisibleSections(multiSec, limit).sections)[active].id);
+  }
+  const expectedOrder = [
+    ...Array.from({ length: 100 }, (_, idx) => `t${idx + 1}`),
+    'g1', 'g2', 'g3', 'all', 't1',
+  ];
+  assert.deepEqual(visited, expectedOrder, '命中超 40 条时连按 ↓ 须严格按顺序平滑展开 t1..t100 → g1..g3 → all → t1');
+
+  // 双超长分组场景（pinned 70 + recent 100）：在第二组第 40 条按 ↓ 展开后须精准落到第二组第 41 条，不跳回第一组
+  const twoHuge = [
+    { key: 'pinned', label: '置顶 · 70', items: mkItems('p', 70, 'topic') },
+    { key: 'recent', label: '最近 · 100', items: mkItems('r', 100, 'topic') },
+  ];
+  const r40Idx = 40 + 39; // p1..p40 后紧跟 r1..r40
+  const stepTwo = stepQuickSwitchIndex(twoHuge, 40, r40Idx, 1);
+  assert.equal(stepTwo.expanded, true);
+  assert.equal(stepTwo.renderLimit, 80);
+  const afterTwo = flatItems(sliceVisibleSections(twoHuge, stepTwo.renderLimit).sections);
+  assert.equal(afterTwo[stepTwo.active].id, 'r41', '多组同时展开时仍须精准前进到当前组下一条 r41');
+
+  // 点击「继续显示更多」或滚底展开时，若先前选中在后续分组 g2，展开后仍锚定在 g2 不漂移
+  const g2Before = 40 + 1;
+  const g2After = keepActiveAfterExpand(multiSec, 40, 80, g2Before);
+  assert.equal(flatItems(sliceVisibleSections(multiSec, 80).sections)[g2After].id, 'g2');
 });
 
 test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切；支持作用域胶囊与 ⌘1–9 直达；搜索页走按会话聚合；负责人调度是折叠的一行；老话题先取回', () => {
@@ -356,6 +406,8 @@ test('接法：外壳挂快切，侧栏不再抢 ⌘K、角标点了打开快切
   assert.match(qs, /data-testid="qs-scopes"/);
   assert.match(qs, /\/\^\[1-9\]\$\/u\.test\(e\.key\)/);
   assert.match(qs, /sliceVisibleSections\(/);
+  assert.match(qs, /stepQuickSwitchIndex\(/);
+  assert.match(qs, /keepActiveAfterExpand\(/);
   assert.match(qs, /data-testid="qs-load-more"/);
   assert.doesNotMatch(qs, /在「\$\{activeScopeOpt\.label\}」下搜话题/);
   const qcss = src('quickswitch.css');

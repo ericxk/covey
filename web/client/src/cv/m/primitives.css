@@ -19,6 +19,7 @@
     max-height:calc(var(--app-h,100dvh) - 48px);padding:0 var(--sa-r) var(--sa-b) var(--sa-l);border-top:1px solid var(--hairline-strong);
     border-radius:var(--r-lg) var(--r-lg) 0 0;background:var(--surface);color:var(--t1);box-shadow:var(--elev-shadow);
     outline:none;animation:m-sheet-in .22s var(--ease) backwards}
+  .cv .m-sheet.is-entered,.cv .m-scrim.is-entered{animation:none}
   .cv .m-sheet.is-dragging{animation:none;transition:none;will-change:transform}
   .cv .m-scrim.is-dragging{animation:none;transition:none;will-change:opacity}
   .cv .m-sheet.is-spring{animation:none;transition:transform .24s var(--ease)}

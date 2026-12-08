@@ -18,11 +18,12 @@ import { sendOp } from './sendOp';
 import { renderLongImageWithLayout } from './longImage';
 import {
   applyShareRedaction,
-  countSensitiveHits,
   extractShareBlocks,
   hitLongImageBlock,
   toggleRedactedBlock,
+  toggleRestoredHit,
   type LongImageBlockRect,
+  type SensitiveHitItem,
 } from './shareRedact';
 import {
   collectRoundImageIds,
@@ -163,6 +164,8 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const [imgBusy, setImgBusy] = useState<boolean>(false);
   const [autoRedact, setAutoRedact] = useState<boolean>(true);
   const [redactedBlocks, setRedactedBlocks] = useState<Set<string>>(() => new Set());
+  const [restoredHits, setRestoredHits] = useState<Set<string>>(() => new Set());
+  const [pickingHits, setPickingHits] = useState<boolean>(false);
   const [pickingRedactBlocks, setPickingRedactBlocks] = useState<boolean>(false);
 
   const imageCacheRef = useRef<Map<string, string>>(new Map());
@@ -216,12 +219,33 @@ export const ShareModal: React.FC<ShareModalProps> = ({
   const redactedTurnsRes = useMemo(
     () => applyShareRedaction(
       { title: '', subtitle, turns: shareTurns, theme },
-      { autoRedact, redactedBlockIds: activeRedactedBlocks },
+      { autoRedact, redactedBlockIds: activeRedactedBlocks, restoredHitIds: restoredHits },
     ),
-    [subtitle, shareTurns, theme, autoRedact, activeRedactedBlocks],
+    [subtitle, shareTurns, theme, autoRedact, activeRedactedBlocks, restoredHits],
   );
-  const titleSensitiveHits = useMemo(() => countSensitiveHits(debouncedTitle), [debouncedTitle]);
-  const autoHitCount = redactedTurnsRes.autoHitCount + titleSensitiveHits;
+  const titleRedactRes = useMemo(
+    () => applyShareRedaction(
+      { title: debouncedTitle, turns: [] },
+      { autoRedact, redactedBlockIds: new Set<string>(), restoredHitIds: restoredHits },
+    ),
+    [debouncedTitle, autoRedact, restoredHits],
+  );
+  const sensitiveHits: SensitiveHitItem[] = useMemo(
+    () => [...titleRedactRes.hits, ...redactedTurnsRes.hits],
+    [titleRedactRes.hits, redactedTurnsRes.hits],
+  );
+  const activeRestoredHits = useMemo(() => {
+    if (!restoredHits.size) return restoredHits;
+    const valid = new Set(sensitiveHits.map((h) => h.id));
+    const next = new Set<string>();
+    restoredHits.forEach((id) => {
+      if (valid.has(id)) next.add(id);
+    });
+    return next;
+  }, [restoredHits, sensitiveHits]);
+  const autoHitCount = sensitiveHits.length;
+  const restoredHitCount = activeRestoredHits.size;
+  const activeAutoHitCount = autoRedact ? Math.max(0, autoHitCount - restoredHitCount) : 0;
   const manualBlockCount = redactedTurnsRes.manualBlockCount;
   const shareTurnsJsonBytes = useMemo(
     () => utf8ByteLength(JSON.stringify(redactedTurnsRes.doc.turns)),
@@ -250,7 +274,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   useEffect(() => {
     setWebPayloadError('');
-  }, [selectedSig, debouncedTitle, theme, expiresDays, autoRedact, activeRedactedBlocks]);
+  }, [selectedSig, debouncedTitle, theme, expiresDays, autoRedact, activeRedactedBlocks, activeRestoredHits]);
 
   // 自动渲染长图预览：按防抖后标题、稳定轮次指纹与递增序号防竞态，复用已拉取的内嵌图片
   const rebuildImage = useCallback(async (): Promise<void> => {
@@ -263,7 +287,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       const turns = roundsToShareTurns(rounds, dataUrls);
       const rendered = await renderLongImageWithLayout(
         { title: debouncedTitle, subtitle, turns, theme },
-        { width: imgWidth, theme, redact: { auto: autoRedact, redactedBlocks: activeRedactedBlocks } },
+        { width: imgWidth, theme, redact: { auto: autoRedact, redactedBlocks: activeRedactedBlocks, restoredHitIds: activeRestoredHits } },
       );
       if (seq !== renderSeqRef.current || !mountedRef.current) return;
       const nextUrl = URL.createObjectURL(rendered.blob);
@@ -282,7 +306,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
         setImgBusy(false);
       }
     }
-  }, [selectedSig, debouncedTitle, subtitle, theme, imgWidth, autoRedact, activeRedactedBlocks]);
+  }, [selectedSig, debouncedTitle, subtitle, theme, imgWidth, autoRedact, activeRedactedBlocks, activeRestoredHits]);
 
   useEffect(() => {
     if (tab === 'image') void rebuildImage();
@@ -377,7 +401,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       const rawTurns = roundsToShareTurns(selectedRounds, dataUrls);
       const redactedDoc = applyShareRedaction(
         { title, subtitle, turns: rawTurns, theme },
-        { autoRedact, redactedBlockIds: activeRedactedBlocks },
+        { autoRedact, redactedBlockIds: activeRedactedBlocks, restoredHitIds: activeRestoredHits },
       ).doc;
       const fullCheck = validateWebShare({
         title: redactedDoc.title,
@@ -414,7 +438,7 @@ export const ShareModal: React.FC<ShareModalProps> = ({
     const rawTurns = roundsToShareTurns(selectedRounds, dataUrls);
     const redactedDoc = applyShareRedaction(
       { title, subtitle, turns: rawTurns, theme },
-      { autoRedact, redactedBlockIds: activeRedactedBlocks },
+      { autoRedact, redactedBlockIds: activeRedactedBlocks, restoredHitIds: activeRestoredHits },
     ).doc;
     const html = renderShareDocument({
       title: redactedDoc.title,
@@ -440,6 +464,10 @@ export const ShareModal: React.FC<ShareModalProps> = ({
 
   const onToggleBlockRedact = (blockId: string): void => {
     setRedactedBlocks((prev) => toggleRedactedBlock(prev, blockId));
+  };
+
+  const onToggleHitRestore = (hitId: string): void => {
+    setRestoredHits((prev) => toggleRestoredHit(prev, hitId));
   };
 
   const onPreviewStageClick = (e: React.MouseEvent<HTMLDivElement>): void => {
@@ -540,36 +568,91 @@ export const ShareModal: React.FC<ShareModalProps> = ({
       </div>
 
       {tab === 'image' || tab === 'web' ? (
-        <div className={`shm-privacy${!autoRedact && autoHitCount > 0 ? ' is-raw' : ''}`} data-testid="share-privacy-bar">
-          <div className="shm-privacy-info">
-            {autoRedact ? <ShieldCheck aria-hidden="true" /> : <ShieldOff aria-hidden="true" />}
-            <span>
-              {autoRedact
-                ? (autoHitCount > 0 ? `已自动脱敏 ${autoHitCount} 处敏感信息` : '已开启本地隐私脱敏（未检出敏感词）')
-                : (autoHitCount > 0 ? `已还原原文（含 ${autoHitCount} 处敏感信息）` : '已关闭自动脱敏')}
-              {manualBlockCount > 0 ? ` · 手动涂红 ${manualBlockCount} 块` : ''}
-            </span>
-          </div>
-          <div className="shm-privacy-acts">
-            <button
-              type="button"
-              className="shm-opt"
-              data-testid="share-redact-toggle"
-              onClick={() => setAutoRedact((v) => !v)}
-            >
-              {autoRedact ? <><RotateCcw aria-hidden="true" /> 还原原文</> : <><ShieldCheck aria-hidden="true" /> 重新脱敏</>}
-            </button>
-            {manualBlockCount > 0 ? (
+        <div className="shm-privacy-wrap">
+          <div className={`shm-privacy${!autoRedact && autoHitCount > 0 ? ' is-raw' : ''}`} data-testid="share-privacy-bar">
+            <div className="shm-privacy-info">
+              {autoRedact ? <ShieldCheck aria-hidden="true" /> : <ShieldOff aria-hidden="true" />}
+              <span>
+                {autoRedact
+                  ? (autoHitCount > 0
+                      ? (restoredHitCount > 0
+                          ? `已自动脱敏 ${activeAutoHitCount} 处（已还原 ${restoredHitCount} 处）`
+                          : `已自动脱敏 ${autoHitCount} 处敏感信息`)
+                      : '已开启本地隐私脱敏（未检出敏感词）')
+                  : (autoHitCount > 0 ? `已还原原文（含 ${autoHitCount} 处敏感信息）` : '已关闭自动脱敏')}
+                {manualBlockCount > 0 ? ` · 手动涂红 ${manualBlockCount} 块` : ''}
+              </span>
+            </div>
+            <div className="shm-privacy-acts">
+              {autoRedact && autoHitCount > 0 ? (
+                <button
+                  type="button"
+                  className="shm-link-btn"
+                  data-testid="share-redact-hits-toggle"
+                  onClick={() => setPickingHits((v) => !v)}
+                >
+                  {pickingHits ? '收起明细' : '单条核对'}
+                </button>
+              ) : null}
               <button
                 type="button"
-                className="shm-link-btn"
-                data-testid="share-redact-clear"
-                onClick={() => setRedactedBlocks(new Set())}
+                className="shm-opt"
+                data-testid="share-redact-toggle"
+                onClick={() => setAutoRedact((v) => !v)}
               >
-                清除涂红
+                {autoRedact ? <><RotateCcw aria-hidden="true" /> 还原原文</> : <><ShieldCheck aria-hidden="true" /> 重新脱敏</>}
               </button>
-            ) : null}
+              {manualBlockCount > 0 ? (
+                <button
+                  type="button"
+                  className="shm-link-btn"
+                  data-testid="share-redact-clear"
+                  onClick={() => setRedactedBlocks(new Set())}
+                >
+                  清除涂红
+                </button>
+              ) : null}
+            </div>
           </div>
+          {autoRedact && autoHitCount > 0 && pickingHits ? (
+            <div className="shm-hits" data-testid="share-redact-hits-list">
+              <div className="shm-hits-head">
+                <span className="shm-note">误伤条目可单条放行还原，其余继续保持脱敏</span>
+                {restoredHitCount > 0 ? (
+                  <button
+                    type="button"
+                    className="shm-link-btn"
+                    data-testid="share-redact-hits-reset"
+                    onClick={() => setRestoredHits(new Set())}
+                  >
+                    全部重新脱敏
+                  </button>
+                ) : null}
+              </div>
+              <div className="shm-list">
+                {sensitiveHits.map((h) => (
+                  <div key={h.id} className={`shm-row shm-hit-row${h.restored ? ' is-restored' : ''}`}>
+                    <div className="shm-row-main">
+                      <div className="shm-row-title">
+                        <span>{h.ruleLabel}</span>
+                        <span className="shm-hit-where">{h.where}</span>
+                      </div>
+                      <div className="shm-row-sub shm-hit-raw">{h.preview}</div>
+                    </div>
+                    <button
+                      type="button"
+                      className={`short shm-opt shm-hit-act${h.restored ? ' on' : ''}`}
+                      data-testid="share-redact-hit-item"
+                      aria-pressed={h.restored}
+                      onClick={() => onToggleHitRestore(h.id)}
+                    >
+                      {h.restored ? '恢复脱敏' : '还原此条'}
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
 

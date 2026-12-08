@@ -333,15 +333,21 @@ const MobileLobbyPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const [earlierOpen, setEarlierOpen] = useState<boolean>(false);
   const [groupsOpen, setGroupsOpen] = useState<boolean>(false);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const rawFilter: string = params.get('f') ?? 'all';
   const filter: LobbyFilter = LOBBY_FILTERS.some((f) => f.key === rawFilter) ? (rawFilter as LobbyFilter) : 'all';
   const setFilter = (next: LobbyFilter): void => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
     const sp = new URLSearchParams(params);
     if (next === 'all') sp.delete('f');
     else sp.set('f', next);
     setParams(sp, { replace: true });
   };
+
+  useEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = 0;
+  }, [filter]);
 
   const view = useMemo(
     () => (snap ? buildMobileLobby(snap, now, live, filter, undefined, tidy) : null),
@@ -429,7 +435,7 @@ const MobileLobbyPage: React.FC = () => {
         })}
       </div>
 
-      <div className="m-scroll m-scroll-with-tabs" data-testid="mobile-lobby-scroll">
+      <div ref={scrollRef} className="m-scroll m-scroll-with-tabs" data-testid="mobile-lobby-scroll">
         {filter === 'all' && counts.actTotal > 0 ? (
           <Link to="/" className="m-lobby-notice" data-testid="lobby-go-board">
             <span className="m-lobby-notice-txt">{noticeParts.join(' · ')}</span>
