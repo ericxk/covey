@@ -12,6 +12,9 @@ import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
 import { answerAct, priorAnswer } from './opTrack';
 import { afterSend } from '@client/src/lib/idle';
 import { isRecommended, withoutRecommended } from './recommended';
+import { canDelegateQuestion } from './questionDelegate';
+
+export { canDelegateQuestion };
 
 // 推荐标的认法只有一份（recommended.ts，来自 core/look.py）：以前这里自写的正则把“不推荐……”也标成推荐，又认不出 (Recommended)
 export const isRec = (o: QuestionOption): boolean => isRecommended(o.label);
@@ -29,6 +32,7 @@ type QuestionAct = 'answer' | 'aside' | 'restore' | 'stop';
 /** 发出一条动作；结果（已发出 → 已执行 / 失败）由对话里的 OpStatus 从 outbox 行读出，这里只管发。发请求本身失败时写进 error。 */
 function useAnswer(topicKey: string): {
   send: (q: QuestionView, answers: Record<string, AnswerValue>, note?: string, skipAll?: boolean) => void;
+  delegate: (q: QuestionView, note?: string) => void;
   aside: (q: QuestionView) => void;
   restore: (q: QuestionView) => void;
   stop: () => void;
@@ -65,6 +69,8 @@ function useAnswer(topicKey: string): {
     act,
     send: (q: QuestionView, answers: Record<string, AnswerValue>, note = '', skipAll = false): void =>
       fire('answer', { token: q.token, ...(skipAll ? { skip: true } : {}), answers, note: note.trim() }),
+    delegate: (q: QuestionView, note = ''): void =>
+      fire('answer', { token: q.token, delegate: true, note: note.trim() }),
     aside: (q: QuestionView): void => fire('aside', { token: q.token, aside: true }),
     restore: (q: QuestionView): void => fire('restore', { token: q.token, restore: true }),
     stop: (): void => fire('stop', {}),
@@ -109,6 +115,8 @@ export interface QuestionForm {
   submit: (text: string) => void;
   /** 跳过全部题目，只发底部补充说明 */
   submitSkipAll: (text: string) => void;
+  /** 常规低风险单题一键「交给你定」 */
+  delegate: (text?: string) => void;
   aside: () => void;
   restore: () => void;
   stop: () => void;
@@ -257,6 +265,10 @@ export function useQuestionForm(topicKey: string, question: QuestionView | null,
       const answers: Record<string, AnswerValue> = {};
       for (const q of items) answers[q.id] = { skip: true };
       fire(() => ans.send(question, answers, note, true));
+    },
+    delegate: (text = ''): void => {
+      if (!question || !canDelegateQuestion(question)) return;
+      fire(() => ans.delegate(question, text.trim()));
     },
     aside: (): void => {
       if (!question) return;
@@ -451,6 +463,18 @@ export const QuestionPanel: React.FC<{ form: QuestionForm; text: string; onWrite
         <button type="button" className="btn pri" disabled={!can} onClick={() => form.submit(text)}>
           提交回答
         </button>
+        {canDelegateQuestion(question) && !readonly ? (
+          <button
+            type="button"
+            className="btn"
+            disabled={locked}
+            data-testid="question-delegate"
+            title="交由模型按推荐或稳妥做法自行决定并继续推进"
+            onClick={() => form.delegate(text)}
+          >
+            交给你定
+          </button>
+        ) : null}
         {!form.single && !readonly ? (
           <button
             type="button"

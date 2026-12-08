@@ -1271,24 +1271,40 @@ class TopLevelPickTest(QuestionFixture, unittest.TestCase):
         form_button(form, "submit")
 
     def test_long_options_stand_one_under_another_as_wide_as_the_card(self):
-        """2026-11-24 T746: three long options and 不回答此题 in one row (flow) were squeezed to "…" on Feishu's desktop client and
-        不回答此题 was pushed past the card's edge. Each option is a row of its own as wide as the card, 不回答此题 under them as
-        wide as its label; nothing lays them side by side, and a label keeps its words up to 100 characters."""
+        """Long options stand one under another at full width, and options wider than 28 display width render full
+        numbered markdown explanations above compact numbered buttons so mobile Feishu never clips meaning."""
         long = ["保留 v2.3 草稿并在 e2e50c 新版组上继续跑完第 1 轮评审再决定", "回退到 v2.2 基线 8b6ce4d9，重新从第 1 轮开始跑随机 50 道",
                 "两组都停下，先人工核对首轮不单列的 12 道题和 DR 措辞再说"]
         record = {**self.record, "questions": [{"id": "a", "question": "接下来怎么跑？", "options": [{"label": label} for label in long]}]}
         form = question_element(record)
+        body = text_of(form)
+        self.assertIn("**选项说明**", body)
+        for index, label in enumerate(long, start=1):
+            self.assertIn(f"{index}. **{label}**", body)
         buttons = pick_buttons(form)
         self.assertEqual([b["name"] for b in buttons], ["pick_0", "pick_1", "pick_2", "pick_skip"])
-        self.assertEqual([b["text"]["content"] for b in buttons[:3]], long)
         self.assertEqual([b["width"] for b in buttons], ["fill", "fill", "fill", "default"])
+        for index, button in enumerate(buttons[:3], start=1):
+            label = button["text"]["content"]
+            self.assertTrue(label.startswith(f"{index}. "))
+            self.assertLessEqual(shown_width(label), 28)
         holder = next(e for e in walk_dicts(form) if e.get("tag") == "column" and buttons[0] in (e.get("elements") or []))
         self.assertEqual(holder["elements"], buttons)  # One column: one under another.
         rows = [e for e in walk_dicts(form) if e.get("tag") == "column_set" and buttons[0] in walk_dicts(e)]
         self.assertTrue(rows and all(row.get("flex_mode") != "flow" and len(row["columns"]) == 1 for row in rows))
-        self.assertEqual(pick_buttons(question_element({**record, "questions": [{**record["questions"][0],
-                                                                                  "options": [{"label": "长" * 150}]}]}))[0]["text"]["content"],
-                         "长" * 99 + "…")  # Cut where it does not fit, and says so.
+        # Mid-width options (25..28 display width) stay full-width with verbatim labels and no extra section.
+        medium = ["一" * 13, "二" * 10]
+        med_form = question_element({**record, "questions": [{**record["questions"][0],
+                                                              "options": [{"label": text} for text in medium]}]})
+        self.assertNotIn("**选项说明**", text_of(med_form))
+        med_buttons = pick_buttons(med_form)
+        self.assertEqual([b["text"]["content"] for b in med_buttons[:2]], medium)
+        self.assertEqual([b["width"] for b in med_buttons], ["fill", "fill", "default"])
+        # Extremely long option stays numbered and bounded within 28 display width on its button.
+        huge_btn = pick_buttons(question_element({**record, "questions": [{**record["questions"][0],
+                                                                           "options": [{"label": "长" * 150}]}]}))[0]["text"]["content"]
+        self.assertTrue(huge_btn.startswith("1. ") and huge_btn.endswith("…"))
+        self.assertLessEqual(shown_width(huge_btn), 28)
 
     def pick_row_sets(self, labels):
         """The rows of buttons a picks() form with options ``labels`` draws: each row's button names, in order."""

@@ -152,3 +152,62 @@ def question_kind(question) -> str:
     ``other``."""
     said = classify("\n".join(_texts(question)))
     return said or declared(question) or OTHER
+
+
+def _has_approval_metadata(question) -> bool:
+    """Whether ``question`` carries structured approval flags (deploy/approval payload or option grants_approval)."""
+    if not isinstance(question, Mapping):
+        return False
+    if isinstance(question.get("deploy"), Mapping) and bool(question["deploy"]):
+        return True
+    if isinstance(question.get("approval"), Mapping) and bool(question["approval"]):
+        return True
+    options = question.get("options")
+    return isinstance(options, (list, tuple)) and any(
+        isinstance(option, Mapping) and option.get("grants_approval") is True for option in options
+    )
+
+
+def is_high_risk(question) -> bool:
+    """Whether ``question`` belongs to any of the five high-risk kinds or carries explicit approval metadata."""
+    return question_kind(question) in HIGH_RISK or _has_approval_metadata(question)
+
+
+def high_risk_kinds(questions, extra_questions=()) -> tuple[str, ...]:
+    """The ordered, deduplicated keys of the five high-risk kinds present in ``questions`` and ``extra_questions``."""
+    found = set()
+    for question in (*(questions or ()), *(extra_questions or ())):
+        kind = question_kind(question)
+        if kind in HIGH_RISK:
+            found.add(kind)
+        if isinstance(question, Mapping) and isinstance(question.get("deploy"), Mapping) and question["deploy"]:
+            found.add("deploy")
+    return tuple(key for key in ORDER if key in found)
+
+
+def delegate_refusal(questions, extra_questions=()) -> str:
+    """Why one-click delegation is refused for ``questions`` ('' when allowed): requires one question with at least two
+    options and zero high-risk items across the whole card."""
+    items = [q for q in (questions or ()) if isinstance(q, Mapping)]
+    extra = [q for q in (extra_questions or ()) if isinstance(q, Mapping)]
+    risks = high_risk_kinds(items, extra)
+    if risks:
+        names = "、".join(BY_KEY[key].short for key in risks)
+        return f"这道题涉及{names}，不能交由模型代定，请本人选择或回复"
+    if any(_has_approval_metadata(q) for q in (*items, *extra)):
+        return "这道题涉及敏感确认，不能交由模型代定，请本人选择或回复"
+    if len(items) != 1:
+        return "当前问题不支持“交给你定”，请直接选择或回复"
+    raw_options = items[0].get("options")
+    options = [
+        o for o in (raw_options if isinstance(raw_options, (list, tuple)) else ())
+        if (isinstance(o, Mapping) and str(o.get("label") or "").strip()) or (isinstance(o, str) and o.strip())
+    ]
+    if len(options) < 2:
+        return "当前问题不支持“交给你定”，请直接选择或回复"
+    return ""
+
+
+def delegatable(questions, extra_questions=()) -> bool:
+    """Whether ``questions`` is a regular single question with >= 2 options and no high-risk items."""
+    return delegate_refusal(questions, extra_questions) == ""

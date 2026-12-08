@@ -12,6 +12,7 @@ import { WorkbenchSyncService } from './workbench.sync.service';
 import { WorkbenchUploadsService } from './workbench.uploads.service';
 import { BlobPlace, PlatformBlobs, type FileServiceLike } from './workbench.blobs';
 import { gated, GateBusy, inRequest, laneOfPath, memory, newCost, requestPrio, type Executes } from './workbench.guard';
+import { apiGzipMiddleware } from './workbench.gzip';
 import { DEGRADED_HEADER, INTENT_HEADER } from '@shared/api.interface';
 import { BLOB_PATH_COLUMNS, IMAGE_BLOBS, UPLOAD_BLOBS, WB_DB } from './workbench.tokens';
 
@@ -76,6 +77,7 @@ function blobsOf(fs: FileService | undefined, columns: boolean | undefined, what
 })
 export class WorkbenchModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
+    consumer.apply(apiGzipMiddleware).forRoutes('/api', '/api/*');
     consumer.apply(laneMiddleware).forRoutes('*');
   }
 }

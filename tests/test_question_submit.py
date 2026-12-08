@@ -32,8 +32,10 @@ def checkpoint_question(**fields):
 
 
 def send_row(form):
-    """The form's buttons that are no option (cards/question_cards.py _send_row): 提交回答, then 不处理 when offered."""
-    return [e for e in walk_dicts(form) if e.get("tag") == "button" and not str(e.get("name") or "").startswith("pick_")]
+    """The form's send-row buttons (cards/question_cards.py _send_row): 提交回答, then 不处理 when offered (excluding option
+    buttons and the optional lightweight 交给你定 button above the answer box)."""
+    return [e for e in walk_dicts(form) if e.get("tag") == "button"
+            and not str(e.get("name") or "").startswith("pick_") and e.get("name") != "delegate"]
 
 
 class SendRowTest(unittest.TestCase):

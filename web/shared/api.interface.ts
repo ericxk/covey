@@ -131,6 +131,8 @@ export interface QuestionView {
   answer: unknown;
   /** “不处理”能不能点（Covey v20，同飞书问题卡；v29 去掉了先问一句） */
   extras?: boolean;
+  /** 常规低风险单题（>= 2 个选项且不含五类高危）是否允许一键「交给你定」 */
+  delegatable?: boolean;
   /** 点了“不处理”、话题下一轮还没带走：还能撤销（这时 state 不是 open） */
   restorable?: boolean;
   closed_at?: number | null;

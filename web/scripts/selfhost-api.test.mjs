@@ -2698,3 +2698,94 @@ test('插件中心（v80）：GET /api/plugins/index 与 :id 支持 ETag/304；p
     await pg.close();
   }
 });
+
+test('/api/* 自动 gzip 压缩（端到端真服务）：大 JSON 压缩、弱 ETag 304、小包与图片跳过', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+
+  const rawGet = (path, headers = {}) =>
+    new Promise((resolveReq, reject) => {
+      const u = new URL(path, base);
+      const req = http.request(
+        {
+          hostname: u.hostname,
+          port: u.port,
+          path: u.pathname + u.search,
+          method: 'GET',
+          headers: { 'user-agent': CHROME_MAC, cookie, ...headers },
+        },
+        (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolveReq({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) }));
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+
+  // 1. /api/snapshot（大 JSON）带 Accept-Encoding: gzip 触发压缩，不带则明文且有 Vary
+  const snapGz = await rawGet('/api/snapshot', { 'accept-encoding': 'gzip' });
+  assert.equal(snapGz.status, 200);
+  assert.equal(snapGz.headers['content-encoding'], 'gzip');
+  assert.match(String(snapGz.headers.vary || ''), /Accept-Encoding/i);
+  const snapPlainFromGz = gunzipSync(snapGz.body).toString('utf8');
+  assert.ok(snapGz.body.length < Buffer.byteLength(snapPlainFromGz, 'utf8'));
+  assert.equal(Array.isArray(JSON.parse(snapPlainFromGz).topics), true);
+
+  const snapRaw = await rawGet('/api/snapshot');
+  assert.equal(snapRaw.status, 200);
+  assert.equal(snapRaw.headers['content-encoding'], undefined);
+  assert.match(String(snapRaw.headers.vary || ''), /Accept-Encoding/i);
+  assert.equal(Array.isArray(JSON.parse(snapRaw.body.toString('utf8')).topics), true);
+
+  // 2. /api/plugins/index（带弱 ETag）首次 200 gzip，携带 If-None-Match 命中 304 且无压缩体
+  const plgGz = await rawGet('/api/plugins/index', { 'accept-encoding': 'gzip' });
+  assert.equal(plgGz.status, 200);
+  assert.equal(plgGz.headers['content-encoding'], 'gzip');
+  assert.match(String(plgGz.headers.etag || ''), /^W\/"/);
+  assert.equal(JSON.parse(gunzipSync(plgGz.body).toString('utf8')).rev, 'plg-idx-1');
+
+  const plg304 = await rawGet('/api/plugins/index', {
+    'accept-encoding': 'gzip',
+    'if-none-match': String(plgGz.headers.etag),
+  });
+  assert.equal(plg304.status, 304);
+  assert.equal(plg304.headers['content-encoding'], undefined);
+  assert.equal(plg304.body.length, 0);
+  assert.match(String(plg304.headers.vary || ''), /Accept-Encoding/i);
+
+  // 3. /api/me（< 256B 小响应）跳过 gzip
+  const me = await rawGet('/api/me', { 'accept-encoding': 'gzip' });
+  assert.equal(me.status, 200);
+  assert.equal(me.headers['content-encoding'], undefined);
+  assert.ok(me.body.length < 256);
+
+  // 4. /api/images/:id（> 256B 二进制图片）跳过 gzip 并原样返回字节
+  const imgBytes = Buffer.alloc(600, 0x42);
+  const imgId = '0123456789abcdef0123';
+  const upImg = await open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      id: imgId,
+      v: 'full',
+      mime: 'image/webp',
+      data: imgBytes.toString('base64'),
+      w: 16,
+      h: 16,
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
+  assert.equal(upImg.status < 300, true, await upImg.clone().text());
+  const imgRes = await rawGet(`/api/images/${imgId}?v=full`, { 'accept-encoding': 'gzip' });
+  assert.equal(imgRes.status, 200);
+  assert.equal(imgRes.headers['content-encoding'], undefined);
+  assert.deepEqual(imgRes.body, imgBytes);
+});

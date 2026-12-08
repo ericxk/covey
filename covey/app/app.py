@@ -35,7 +35,7 @@ from typing import Any
 
 from covey.app.artifacts import Artifacts
 from covey.app.card_actions import ACTIONS, StaleCard, action_label, action_value, tell_stale
-from covey.cards.question_cards import SKIP_ALL_KIND
+from covey.cards.question_cards import DELEGATE_KIND, SKIP_ALL_KIND
 from covey.app.card_lanes import reporting
 from covey.cards.launch_config import SUBMIT_PREFIX
 from covey.cards.relay_card import STOPPED as RELAY_STOPPED
@@ -83,7 +83,7 @@ from covey.app.launch.launch_submit import submit_launch_form
 
 # A message routed to one Harness while the topic was switched to another, twice.
 HARNESS_CHANGED_REPLY = "这条消息没有提交：本话题刚换了配置，请再发一次。"
-ANSWER_KINDS = frozenset({"bridge_question", SKIP_ALL_KIND})  # Clicks that save an answer before sending it.
+ANSWER_KINDS = frozenset({"bridge_question", DELEGATE_KIND, SKIP_ALL_KIND})  # Clicks that save an answer before sending it.
 
 class BridgeApp:
     """One Harness's components (see the module docstring) and the entry points that use them.

@@ -346,6 +346,7 @@
    "bridge_proxy_tier_model",
    "bridge_question",
    "bridge_question_ask",
+   "bridge_question_delegate",
    "bridge_question_restore",
    "bridge_question_resume",
    "bridge_question_set_aside",

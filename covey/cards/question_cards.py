@@ -9,7 +9,7 @@ from covey.cards.elements import (BUTTON_SPACING, button_look, button_row, callb
                                   shown_width, text_button, topic_button)
 from covey.cards.review import compact_text, opening
 from covey.cards.ui import BODY_PADDING, BODY_SPACING, banded, peek, problem_line, receipt, speaker_row, split_ask
-from covey.core import card_limits, look, triage, turn_words, ui_samples
+from covey.core import ask_kinds, card_limits, look, triage, turn_words, ui_samples
 from covey.core.stale import STALE_NOTE
 from covey.core.text import cut, literal
 
@@ -37,6 +37,10 @@ SET_ASIDE_KIND = "bridge_question_set_aside"
 SET_ASIDE_LABEL = "不处理"
 RESTORE_KIND = "bridge_question_restore"
 RESTORE_LABEL = "撤销"
+DELEGATE = "delegate"
+DELEGATE_KIND = "bridge_question_delegate"
+DELEGATE_LABEL = "交给你定"
+_DELEGATE_OPTION_WORDS = frozenset({"交给你定", "你看着办", "由你决定", "由你来定", "your call"})
 SET_ASIDE_SETTLED = "这组问题已处理或关闭，无需撤下"
 SET_ASIDE_HELD = f"任务正在等待此题回复，无法撤下：请直接回答，或填写补充说明后点击「{SUBMIT_LABEL}」"
 SET_ASIDE_ANSWER = f"这组问题已暂不处理并移出待办；如需回答，请先点击卡片上的「{RESTORE_LABEL}」"
@@ -226,7 +230,10 @@ def settled_title(record):
         return title + f" · {answer}已保存，正在发送"
     if status == "uncertain":
         return title + f" · {answer}已保存，送达未确认，请先核查，不会自动重复发送"
-    title += f" · {you}提了反馈" if answer == "反馈" else " · 已回答"
+    if record.get("response_kind") == DELEGATE:
+        title += f" · {you}选了“{DELEGATE_LABEL}”"
+    else:
+        title += f" · {you}提了反馈" if answer == "反馈" else " · 已回答"
     if delivery in FOLLOW_UP:
         follow_up = f"#{record['continuation_job_id']}" if record.get("continuation_job_id") else "后续任务"
         return title + f" → {follow_up} {FOLLOW_UP[delivery]}"
@@ -263,6 +270,11 @@ def settled_summary(record):
         how = {SET_ASIDE: f"从“等你”里撤下了，话题下一轮开始时告诉模型；在那之前点“{RESTORE_LABEL}”，这张卡回到能答的样子。",
                "answered": "已随话题的下一轮告诉模型。"}.get(record["status"], "")
         return f"原问题：\n{asked}\n\n{_you(record)}选了不处理：每题记为不回答（不表示同意或授权）。{how}"
+    if record.get("response_kind") == DELEGATE:
+        parts = ["\n".join(filter(None, [question_lead(i, count, q), q.get("question") or "", f"答：{DELEGATE_LABEL}"]))
+                 for i, q in enumerate(record["questions"])]
+        summary = "\n\n".join(parts)
+        return summary + ("\n\n补充说明：\n" + record["supplement"] if record.get("supplement") else "")
     parts = []
     for i, q in enumerate(record["questions"]):
         answer = "；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", []))
@@ -328,6 +340,23 @@ def aside_offered(record):
             and not record.get("native_paused_question") and traits(record.get("topic_id"), record.get("chat_id")).card_target)
 
 
+def delegate_offered(record) -> bool:
+    """Whether ``record``'s open form offers the lightweight one-click delegation button: one regular question with at least
+    two options, completely free of high-risk kinds and not already offering an explicit delegation option."""
+    if triage.held(record):
+        return False
+    questions = record.get("questions") or ()
+    if not ask_kinds.delegatable(questions, record.get(DEDUP_EXTRA)):
+        return False
+    first = questions[0] if isinstance(questions[0], dict) else {}
+    for option in first.get("options") or ():
+        raw = option.get("label") if isinstance(option, dict) else option
+        cleaned = look.strip_recommended(" ".join(str(raw or "").split())).strip("「」『』\"'()（）[]【】.。!！?？:：;； ")
+        if cleaned.lower() in _DELEGATE_OPTION_WORDS:
+            return False
+    return True
+
+
 def picks(record):
     """Whether ``record``'s form shows its options as buttons: a single_choice question of at most PICK_OPTIONS options,
     on a topic's card as on its top-level copy (``top_level_card``). Several questions, a multiple choice or more options
@@ -379,9 +408,11 @@ def answer_help(record, compact=0):
 
 def how_to_answer(record):
     """The rules of answering, folded under the form's last line (``answer_help``)."""
+    delegate_rule = [f"想让模型自己拿主意，点“{DELEGATE_LABEL}”（可顺手写补充说明）。"] if delegate_offered(record) else []
     if picks(record):
         return "\n".join("- " + rule for rule in [
             f"点一个选项就提交它；不想回答点“{SKIP_LABEL}”。",
+            *delegate_rule,
             f"选项都不合适时写在回答框，再点“{SUBMIT_LABEL}”。",
             f"其他想说的写在“补充说明”，点选项或“{SUBMIT_LABEL}”时一起带上。",
             f"不想答这道题（问题不合适、想改要求或有疑问）：只写“补充说明”，点“{SUBMIT_LABEL}”。这道题记为{SKIP_LABEL}，"
@@ -391,6 +422,7 @@ def how_to_answer(record):
     multiple = len(record["questions"]) > 1
     listed = any(q.get("options") for q in record["questions"])  # A dropdown on the card: its rules.
     rules = [f"不想回答的题选“{SKIP_LABEL}”（没有选项的题勾选它）。" if listed else f"不想回答就勾选“{SKIP_LABEL}”。",
+             *delegate_rule,
              *(["选项都不合适时写在回答框；写了回答就以你写的为准，下拉框里选的不算。"] if listed else []),
              "其他想说的（不回答的原因、问题不合适、新要求或疑问）写在“补充说明”。写了补充说明，没答的题记为"
              f"{SKIP_LABEL}，不表示同意；模型按补充说明重新评估。", *aside_rules(record)]
@@ -517,8 +549,10 @@ def _question_form(record, token, tags="", headed=False, compact=0):
         elements.append(note(f"{page + 1}/{pages} · 共 {count} 题，每页 {PAGE_SIZE} 题"))
     if compact >= BRIEF:
         elements.append(brief_questions(record))
+    can_delegate = compact < BRIEF and count == 1 and delegate_offered(record)
     for i in shown if compact < BRIEF else ():
-        elements.extend(_question_fields(i, record["questions"][i], count, record if buttons else None, draft, compact))
+        elements.extend(_question_fields(i, record["questions"][i], count, record if buttons else None, draft, compact,
+                                         delegate_record=record if can_delegate else None))
     if page == pages - 1:
         # One place for anything beyond the answers, so no answer box doubles as a note.
         elements.append({"tag": "markdown", "content": "**补充说明**（可选）"})
@@ -560,6 +594,93 @@ PICK_ROW = 56  # What one row of buttons may take, PICK_CHROME counted for each:
 # and does not wrap a row, so too long a one goes past its edge; a topic's side panel (272 px) and a phone wrap one.
 PICK_CHROME = 4  # What a small bordered button takes beyond its label: its padding, its border and the gap to the next.
 PICK_LONG = PICK_ROW // 2 - PICK_CHROME  # Wider than this, an option could not share a row with another as wide.
+PICK_MOBILE_WIDE = 28  # Display width above which a button clips on a 302 px mobile Feishu card.
+
+
+def has_long_options(options) -> bool:
+    """Whether any option label exceeds ``PICK_MOBILE_WIDE`` display width and would clip on mobile Feishu."""
+    return any(
+        shown_width(" ".join(str(o.get("label") or "").split())) > PICK_MOBILE_WIDE
+        for o in (options or ()) if isinstance(o, dict)
+    )
+
+
+def strip_option_index(index: int, label: str) -> str:
+    """Drop a leading index prefix matching ``index + 1`` (such as ``1. ``, ``1、``, ``(1) ``) without mangling decimals."""
+    text = " ".join(str(label or "").split())
+    num = str(index + 1)
+    for left, right in (("(", ")"), ("（", "）")):
+        prefix = f"{left}{num}{right}"
+        if text.startswith(prefix):
+            rest = text[len(prefix):].lstrip(" .、:：)）")
+            return rest or text
+    if not text.startswith(num) or len(text) <= len(num):
+        return text
+    sep = text[len(num)]
+    if sep in ".、)）:：":
+        after = text[len(num) + 1:]
+        if sep == "." and after and after[0].isdigit():
+            return text
+        rest = after.lstrip()
+        if rest:
+            return rest
+    return text
+
+
+def clip_display_width(text: str, max_width: int) -> str:
+    """Truncate ``text`` so its CJK-aware ``shown_width`` stays within ``max_width``, adding an ellipsis when clipped."""
+    clean = " ".join(str(text or "").split())
+    if max_width <= 0 or shown_width(clean) <= max_width:
+        return clean
+    if max_width <= 1:
+        return "…"
+    kept, used = [], 0
+    for ch in clean:
+        cw = shown_width(ch)
+        if used + cw > max_width - 1:
+            break
+        kept.append(ch)
+        used += cw
+    trimmed = "".join(kept).rstrip(" \t，、。；：,;:([{（【")
+    return (trimmed or "".join(kept).rstrip()) + "…"
+
+
+def compact_option_button(index: int, label: str, max_width: int = PICK_MOBILE_WIDE) -> str:
+    """Build a numbered short button label that fits within ``max_width`` display width while preserving recommendation."""
+    body = strip_option_index(index, label)
+    recommended = bool(look.RECOMMENDED_MARK.search(body))
+    rec_suffix = "（推荐）" if recommended else ""
+    core = look.strip_recommended(body) if recommended else body
+    prefix = f"{index + 1}. "
+    if shown_width(prefix + core + rec_suffix) <= max_width:
+        return prefix + core + rec_suffix
+    avail = max_width - shown_width(prefix) - shown_width(rec_suffix)
+    if avail >= 4:
+        return prefix + clip_display_width(core, avail) + rec_suffix
+    return prefix + clip_display_width(body, max(4, max_width - shown_width(prefix)))
+
+
+def options_markdown(options, *, numbered: bool, with_descriptions: bool = True, limit: int = 6000) -> str:
+    """Render option details as one Markdown block: numbered full text for long options, bullet list otherwise."""
+    if numbered:
+        lines = ["**选项说明**"]
+        for j, o in enumerate(options):
+            label = strip_option_index(j, str(o.get("label") or ""))
+            desc = " ".join(str(o.get("description") or "").split()) if with_descriptions else ""
+            if desc:
+                head = label.rstrip("：:。，、；;") or label
+                lines.append(f"{j + 1}. **{head}**：{desc}")
+            else:
+                lines.append(f"{j + 1}. **{label}**")
+        text = "\n".join(lines)
+    else:
+        text = "\n".join(
+            f"- **{o.get('label') or ''}**" + (f"：{o['description']}" if with_descriptions and o.get("description") else "")
+            for o in options
+        )
+    if len(text) > limit:
+        return text[:max(1, limit - 1)].rstrip() + "…"
+    return text
 
 
 def pick_rows(labels):
@@ -590,8 +711,13 @@ def _pick_rows(record, options):
                 "form_action_type": "submit", "name": name, "behaviors": [{"type": "callback", "value": {
                     "kind": "bridge_question", "topic_id": record["topic_id"], "token": record["token"], PICK: value}}]}
 
-    labels = [cut(o.get("label"), OPTION_CHARS) for o in options]
-    rows = pick_rows(labels + [SKIP_LABEL])
+    long_options = has_long_options(options)
+    if long_options:
+        labels = [compact_option_button(j, o.get("label") or "") for j, o in enumerate(options)]
+        rows = None
+    else:
+        labels = [cut(o.get("label"), OPTION_CHARS) for o in options]
+        rows = pick_rows(labels + [SKIP_LABEL])
     buttons = [pick(f"pick_{j}", label, j, "" if rows else "fill") for j, label in enumerate(labels)]
     buttons.append(pick("pick_skip", SKIP_LABEL, SKIP_VALUE, "" if rows else "default"))
     if rows:
@@ -648,7 +774,7 @@ def short_question(q) -> bool:
             and not any(mark in text for mark in "*_`~"))
 
 
-def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
+def _question_fields(i, q, count=1, record=None, draft=None, compact=0, *, delegate_record=None):
     """Question ``i`` of ``count``: its number and header in bold, its text whole (one short question with neither in
     bold itself, ``short_question``: the band that said it is gone), its background (``question_context``) in small grey
     print under it, its options as a list, the dropdown (with ``record``, a picks() card's: a button per option), the
@@ -657,7 +783,7 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
     draft = draft or {}
     elements = []
     if compact:
-        return _compact_fields(i, q, count, record, draft, compact)
+        return _compact_fields(i, q, count, record, draft, compact, delegate_record=delegate_record)
     lead = question_lead(i, count, q)
     words = str(q.get("question") or "")
     text = f"**{words.strip()}**" if not lead and short_question(q) else words
@@ -668,12 +794,15 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
     if background:  # Read on a phone, a question alone did not say what it would change (T604 #14).
         elements.append(note("背景：" + literal(background)))
     options = q.get("options") or []
-    # A question with samples says each option's description over its sample (``sample_blocks``), not again here.
+    long_options = has_long_options(options)
+    # A question with samples says each option's description over its sample (``sample_blocks``), not again here,
+    # except numbered labels when long options switch buttons to compact numbered text.
     if options and not ui_samples.has(q):
-        if any(o.get("description") for o in options):
-            listed = "\n".join(f"- **{o.get('label') or ''}**" + (f"：{o['description']}" if o.get("description") else "")
-                               for o in options)
-            elements.append({"tag": "markdown", "content": listed[:6000]})
+        if long_options or any(o.get("description") for o in options):
+            elements.append({"tag": "markdown", "content": options_markdown(options, numbered=long_options, limit=6000)})
+    elif options and long_options:
+        elements.append({"tag": "markdown",
+                         "content": options_markdown(options, numbered=True, with_descriptions=False, limit=6000)})
     if options and record is not None:
         elements.extend(_pick_rows(record, options))
     elif options:
@@ -688,6 +817,19 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
                     for j, o in enumerate(options)
                 ] + [{"text": {"tag": "plain_text", "content": SKIP_LABEL}, "value": SKIP_VALUE}],
                 **_chosen(draft, f"option_{i}", options, bool(q.get("multiple"))),
+            }
+        )
+    if delegate_record is not None:
+        elements.append(
+            {
+                "tag": "button",
+                "name": "delegate",
+                "text": plain(DELEGATE_LABEL),
+                **button_look(),
+                "width": "default",
+                "form_action_type": "submit",
+                "behaviors": callback({"kind": DELEGATE_KIND, "topic_id": delegate_record["topic_id"],
+                                       "token": delegate_record["token"]}),
             }
         )
     elements.append(
@@ -706,7 +848,7 @@ def _question_fields(i, q, count=1, record=None, draft=None, compact=0):
     return elements
 
 
-def _compact_fields(i, q, count, record, draft, compact):
+def _compact_fields(i, q, count, record, draft, compact, *, delegate_record=None):
     """``_question_fields`` drawn ``compact`` (``_question_form``): the question's number and header, its words, its
     background grey and its options listed (each description beside its label, but not where a sample block says it) in
     one Markdown element, then the same dropdown or buttons; the answer box only below 2 or without options, the skip box
@@ -718,11 +860,14 @@ def _compact_fields(i, q, count, record, draft, compact):
     if background:
         parts.append(grey("背景：" + literal(background)))
     options = q.get("options") or []
-    if options and not ui_samples.has(q) and any(o.get("description") for o in options):
-        parts.append("\n".join(f"- **{o.get('label') or ''}**" + (f"：{o['description']}" if o.get("description") else "")
-                               for o in options)[:3000])
+    long_options = has_long_options(options)
+    if options and not ui_samples.has(q) and (long_options or any(o.get("description") for o in options)):
+        parts.append(options_markdown(options, numbered=long_options, limit=3000))
+    elif options and long_options:
+        parts.append(options_markdown(options, numbered=True, with_descriptions=False, limit=3000))
     elements = [{"tag": "markdown", "content": "\n".join(part for part in parts if part)}]
-    full = _question_fields(i, {**q, "context": None, "question": ""}, count, record, draft)
+    full = _question_fields(i, {**q, "context": None, "question": ""}, count, record, draft,
+                            delegate_record=delegate_record)
     # What follows the words in the full fields: the dropdown or buttons, the answer box, the skip box.
     rest = [element for element in full if element.get("tag") != "markdown"]
     if options and compact >= 2:
@@ -935,6 +1080,8 @@ def settled_line(record):
     else:
         if feedback:
             answer = f"{_you(record)}提了反馈，原问题没有回答"
+        elif record.get("response_kind") == DELEGATE:
+            answer = f"{_you(record)}选了「{DELEGATE_LABEL}」"
         else:
             given = [" ".join("；".join((record.get("answers", {}).get(q["id"]) or {}).get("answers", [])).split())
                      for q in record["questions"]]
@@ -963,7 +1110,7 @@ def settled_peek(record):
     head, rest = opening(first.get("question") or "", QUESTION_WIDTH - 2 * len(header) - 2)
     head = head or compact_text(first.get("question") or "", 40)
     plain = (count == 1 and record.get("status") == "answered"
-             and record.get("response_kind") not in ("feedback", SET_ASIDE))
+             and record.get("response_kind") not in ("feedback", SET_ASIDE, DELEGATE))
     body = ""
     if plain:  # The rest goes on from the opening, then the answer as the fold said it.
         answer = "；".join((record.get("answers", {}).get(first["id"]) or {}).get("answers", []))

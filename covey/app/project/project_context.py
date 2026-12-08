@@ -31,6 +31,7 @@ from pathlib import Path
 
 from covey.app.questions import question_dedup
 from covey.app.answers import MESSAGE, SKIPPED
+from covey.cards.question_cards import DELEGATE
 from covey.app.prompts import project_block, project_memory_lines
 from covey.core import board_read, look
 from covey.core import memory as core_memory
@@ -208,7 +209,7 @@ def remember_answer(state_dir, topic_id, record, log=None, *, owners=False, sett
     settles = owners if settles is None else settles
     came = {key: str(value) for key, value in (origin or {}).items() if key in ("question", "message_id", "via") and value}
     try:
-        if record.get("response_kind") == "feedback" or triage.state(record) in {triage.HELD, triage.ANSWERED}:
+        if record.get("response_kind") in ("feedback", DELEGATE) or triage.state(record) in {triage.HELD, triage.ANSWERED}:
             return
         state = Path(state_dir)
         found = projects.topic_project(state, topic_id)

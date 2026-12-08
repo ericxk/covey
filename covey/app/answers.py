@@ -17,9 +17,10 @@ from dataclasses import dataclass
 
 from covey.app.questions.held_notes import note_parts
 from covey.app.questions.question_dedup import EXTRA_ANSWERS, extra_answers
-from covey.cards.question_cards import GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL, SUPPLEMENT, single_choice
+from covey.cards.question_cards import (DELEGATE, DELEGATE_LABEL, GENERIC_HEADER, SKIP_LABEL, SKIP_VALUE, SUBMIT_LABEL,
+                                        SUPPLEMENT, single_choice)
 from covey.cards.review import compact_text
-from covey.core import look
+from covey.core import ask_kinds, look
 
 
 class AnswerIncomplete(ValueError):
@@ -114,6 +115,8 @@ def continuation_source(record):
 
 
 SKIPPED = "用户选择不回答此题（不表示同意或授权）"
+DELEGATE_FIELD = "_question_delegate"
+DELEGATE_ANSWER = "交给你定：请按你的专业判断（优先推荐方案或稳妥做法）直接决定并继续推进。"
 # 补充说明's heading when no question was answered (only a 补充说明 submitted, or each one skipped): the note may say the
 # questions do not fit, as 问题不合适 / 修改要求 did in older releases.
 UNANSWERED_NOTE = "补充说明（没有回答上面的问题，不表示同意或授权；可能是对问题的反馈、疑问或新的要求，请据此重新评估：是疑问就先解释，还要他定的再问）："
@@ -153,6 +156,18 @@ def skip_all_fields(questions, fields):
     skipped = {f"skip_{i}": True for i in range(len(questions))}
     return {**skipped, SUPPLEMENT: supplement,
             **({ATTACHMENTS: fields[ATTACHMENTS]} if fields.get(ATTACHMENTS) else {})}
+
+
+def delegate_fields(record, fields=None) -> dict:
+    """Build submission fields for one-click delegation after validating the record is single, >= 2 options, and low risk."""
+    refusal = ask_kinds.delegate_refusal(record.get("questions"), record.get("extra_questions"))
+    if refusal:
+        raise ValueError(refusal)
+    raw = fields if isinstance(fields, dict) else {}
+    supplement = str(raw.get(SUPPLEMENT) or "").strip()
+    return {DELEGATE_FIELD: True,
+            **({SUPPLEMENT: supplement} if supplement else {}),
+            **({ATTACHMENTS: raw[ATTACHMENTS]} if raw.get(ATTACHMENTS) else {})}
 
 
 def given(fields, i):
@@ -233,6 +248,21 @@ def submitted_answer(record, fields):
     for every answer; an answer resubmitted after reconciliation keeps what was saved."""
     feedback = fields.get("_question_feedback")
     attachments = str(fields.get(ATTACHMENTS) or "").strip()
+    if fields.get(DELEGATE_FIELD) is True:
+        refusal = ask_kinds.delegate_refusal(record.get("questions"), record.get("extra_questions"))
+        if refusal:
+            raise ValueError(refusal)
+        answers = {q["id"]: {"answers": [DELEGATE_ANSWER]} for q in record["questions"]}
+        supplement = str(fields.get(SUPPLEMENT) or "").strip()
+        if record.get("reconcile_saved"):
+            answers, supplement = record["answers"], record.get("supplement", "")
+            attachments = record.get("attachments", "")
+        response = {"response_kind": DELEGATE}
+        if supplement:
+            response["supplement"] = supplement
+        if attachments:
+            response["attachments"] = attachments
+        return answers, response
     if feedback is not None:
         fields = question_feedback_fields(record["questions"], feedback)
     answers = form_answers(record["questions"], fields)
@@ -298,7 +328,8 @@ def answer_title(record, answers, feedback=""):
     supplement = compact_text(record.get("supplement") or "", TITLE_CHARS)
     parts, labelled, answered = [], False, False
     for q in record["questions"]:
-        given = "；".join(a for a in answers[q["id"]]["answers"] if a != SKIPPED)
+        given = DELEGATE_LABEL if record.get("response_kind") == DELEGATE else "；".join(
+            a for a in answers[q["id"]]["answers"] if a != SKIPPED)
         answered = answered or bool(given)
         label = question_label(q)
         labelled = labelled or bool(label)

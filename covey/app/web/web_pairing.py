@@ -10,12 +10,13 @@ from bisect import bisect_left
 from covey.app.web import web_images, web_said
 from covey.app.web.web_said import NOT_ANSWERED  # turn.data answers' choice of a question the owner chose not to answer (data contract v4).
 from covey.app.answers import SKIPPED
-from covey.cards.question_cards import SET_ASIDE, aside_offered, question_context
+from covey.cards.question_cards import DELEGATE, DELEGATE_LABEL, SET_ASIDE, aside_offered, delegate_offered, question_context
 from covey.core import board_read, triage, web_sync
 from covey.core.jobs import job_key, topic_job_records
 from covey.core.metrics import finite, timings_of
 from covey.core.state import epoch_seconds, read_object
 from covey.core.statuses import RUNNING
+from covey.core.text import cut
 from covey.core.topics import topic_file
 
 PAIR_SLACK = 300  # Seconds after a task's record was last written that an answer line with no other task may still be its own (pair).
@@ -376,8 +377,9 @@ def question(row, topic, count, project="", number=0, records=(), rows=()):
 def lesser(row, state, closed_by) -> dict:
     """What the page needs of 不处理 beside 提交回答 (data contract v20, v29; cards/question_cards.py aside_offered): ``extras`` whether
     it can be clicked on an open question, ``restorable`` whether a question set aside (``closed_by`` set_aside) can still be opened
-    again (its topic's next turn has not taken it). v29 took 先问一句 off, and with it ``asked``."""
-    return {"extras": bool(state == "open" and aside_offered(row)), "restorable": closed_by == "set_aside"}
+    again (its topic's next turn has not taken it), and ``delegatable`` whether low-risk one-click delegation is allowed."""
+    return {"extras": bool(state == "open" and aside_offered(row)), "restorable": closed_by == "set_aside",
+            "delegatable": bool(state == "open" and delegate_offered(row))}
 
 
 def closed(row, state, records=(), rows=()) -> tuple:
@@ -420,14 +422,20 @@ def answer_rows(record) -> list:
     written, several joined with "、"; NOT_ANSWERED for a question skipped or one the owner gave feedback on instead."""
     answers = record.get("answers") if isinstance(record.get("answers"), dict) else {}
     feedback = record.get("response_kind") == "feedback"
+    delegated = record.get("response_kind") == DELEGATE
     out = []
     for index, question in enumerate(q for q in record.get("questions") or () if isinstance(q, dict)):
         given = answers.get(question.get("id"), answers.get(str(index)))
         given = given.get("answers") if isinstance(given, dict) else given
         parts = [str(part) for part in (given if isinstance(given, list) else [given] if given else []) if str(part).strip()]
         parts = [part for part in parts if part != SKIPPED]
-        out.append({"question": str(question.get("question") or question.get("header") or "")[:500],
-                    "choice": NOT_ANSWERED if feedback or not parts else web_images.scrub("、".join(parts))[:500]})
+        choice = (NOT_ANSWERED if feedback or not parts
+                  else DELEGATE_LABEL if delegated
+                  else cut(web_images.scrub("、".join(parts)), 500))
+        prompt_text = question.get("question")
+        if not prompt_text:
+            prompt_text = question.get("header")
+        out.append({"question": cut(str(prompt_text or ""), 500), "choice": choice})
     return out
 
 

@@ -101,7 +101,8 @@ from pathlib import Path
 from covey.app.turns import auto_retry, detached, live, policy_retry, reply_docs
 from covey.app.project import project_clicks, project_context, project_lead, project_loop, project_members, project_tools
 from covey.app.memory import memory_collect, memory_proof
-from covey.app.answers import WEB, AnswerBy, AnswerIncomplete, answer_fields, skip_all_fields, submitted_answer
+from covey.app.answers import (WEB, AnswerBy, AnswerIncomplete, answer_fields, delegate_fields, skip_all_fields,
+                               submitted_answer)
 from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
@@ -730,6 +731,16 @@ class Ops:
         app, ctx = self.topic(state, chat, topic)
         note = payload.get("note")
         note = str(note).strip() if isinstance(note, str) else ""
+        if payload.get("delegate") is True:
+            fields = delegate_fields(record, {SUPPLEMENT: note})
+            try:
+                app.questions.submit_answer(ctx, chat, token, fields, PREFIX + str(row.get("op_id")), by=self.web_by(row))
+            except ValueError:
+                latest = read_object(state / "questions" / (token + ".json"))
+                if latest and latest.get("status", "pending") != "pending":
+                    return self.settled(state, latest, payload)
+                raise
+            return "已交给任务自行决定"
         # ``skip``, and ``ask`` from a page before v29 (先问一句 folded into 提交回答): the 补充说明 alone.
         # ``ask``: a page before v29 (old contract R4); retire when every page in use says ``contract`` 29 or newer (core/web_sync.py CONTRACT_VERSION, docs/compat.md 弃用预告).
         if payload.get("skip") is True or payload.get("ask") is True:
@@ -798,6 +809,11 @@ class Ops:
         status = record.get("status", "pending")
         note = str(payload.get("note") or "").strip() if isinstance(payload.get("note"), str) else ""
         if status in ("answered", "submitting") and triage.of(record).get("state") != triage.ANSWERED:
+            if record.get("response_kind") == "delegate" and payload.get("delegate") is True:
+                saved_note = str(record.get("supplement") or "").strip()
+                if note == saved_note:
+                    return ("同样的“交给你定”已提交，正在交给任务，这次没有重复发送" if status == "submitting"
+                            else "这题你已经点了“交给你定”，已经交给任务，这次没有重复发送")
             if record.get("response_kind") == "feedback":
                 saved_note = str(record.get("feedback") or record.get("supplement") or "").strip()
                 feedback_only = payload.get("skip") is True or payload.get("ask") is True or not payload.get("answers")

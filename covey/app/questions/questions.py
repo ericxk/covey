@@ -31,7 +31,7 @@ from covey.core import background, project_checklist, topic_first, triage, turn_
 from covey.core.locks import resource_lock, topic_lock
 from covey.core.run_dir import run_dir, runner_alive
 from covey.cards.elements import md
-from covey.cards.question_cards import (FIELD_PREFIXES, FOLDED, FORM_FIELDS, FORM_PAGE, SET_ASIDE, SET_ASIDE_ANSWER,
+from covey.cards.question_cards import (DELEGATE, FIELD_PREFIXES, FOLDED, FORM_FIELDS, FORM_PAGE, SET_ASIDE, SET_ASIDE_ANSWER,
                                         SET_ASIDE_HELD, SET_ASIDE_SETTLED, SUPPLEMENT, answer_notice_card, aside_offered,
                                         folded, folded_refusal, page_count, with_dedup)
 from covey.app.answers import (ATTACHMENTS, CARD, CHOSE_RECOMMENDED, WEB, answer_by, answer_message, answer_title, by_fields,
@@ -355,7 +355,8 @@ class Questions:
             # Whether he picked what was recommended (T993): his answer's, not a lead's in his place (project_answer).
             # Only with 话题优先 on (core/topic_first.py): off, the record is written as before.
             picks = (chose_recommended(record["questions"], answers)
-                     if topic_first.enabled() and given_by.get("party") != PARTY_LEAD else {})
+                     if topic_first.enabled() and given_by.get("party") != PARTY_LEAD
+                     and response.get("response_kind") != DELEGATE else {})
             record = transition_question(path, {"pending"}, status="submitting", answers=answers, answer_event=event_id,
                                          answered_at=time.time(),  # For the group card's "张三 · 14:05" (core/by_line.py).
                                          **({"answer_by": given_by} if given_by else {}),

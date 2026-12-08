@@ -484,6 +484,7 @@ export function questionView(q: QuestionRow): QuestionView {
     state: q.state,
     answer: d.answer ?? null,
     extras: d.extras === true,
+    delegatable: d.delegatable === true,
     restorable: d.restorable === true,
     closed_at: typeof d.closed_at === 'number' ? d.closed_at : null,
     asked_at: typeof d.asked_at === 'number' ? d.asked_at : null,

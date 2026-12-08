@@ -106,6 +106,7 @@ ACTIONS = {
     # 不处理 and its 撤销 (T604 #15): the question set aside or open again; nothing is sent, no task starts.
     "bridge_question_set_aside": CardAction("不处理", handler=QUESTIONS),
     "bridge_question_restore": CardAction("撤销不处理", handler=QUESTIONS),
+    "bridge_question_delegate": CardAction("交给你定", handler=QUESTIONS),
     "bridge_question_resume": CardAction("核查已保存回答", handler=QUESTIONS),
     "bridge_question_status": CardAction("查看回答状态", handler=QUESTIONS),
     "bridge_trace": CardAction("查看执行过程", handler=QUESTIONS),
