@@ -92,9 +92,9 @@ WEB_SETTLED_REASONS = {
 }
 
 
-def enabled() -> bool:
-    """配置了代答发送器（proxy_sender 扩展）时默认开启代发。"""
-    return available()
+def enabled(state_dir=None) -> bool:
+    """配置了代答发送器（v1 代答插件或传统 proxy_sender 扩展）时默认开启代发。"""
+    return available(state_dir)
 
 
 def allowed(job, ctx, access=None) -> str:
@@ -150,7 +150,7 @@ def turn_note(ctx, job, access=None) -> str:
     (app/turns/runs.py: a history whose last row is them is told apart again). Read only: a task runner calls it."""
     try:
         topic = str(getattr(job, "topic_id", "") or getattr(ctx, "topic_id", "") or "")
-        if not enabled() or not topic or allowed(job, ctx, access):
+        if not enabled(ctx.state_dir) or not topic or allowed(job, ctx, access):
             return ""
         waiting = records.open_lines(ctx.state_dir, topic)
         lines = records.turn_lines(ctx.state_dir, topic)
@@ -274,7 +274,7 @@ class OwnerSend:
             if reason:
                 self.proxy.runtime.log(f"owner send ignored reason={reason} job=#{record.get('job_id')}")
                 return
-            if not enabled():
+            if not enabled(jctx.state_dir):
                 self.proxy.messenger.send_message(jctx.profile, str(record.get("chat_id") or ""), OFF,
                                                   self.proxy.voice.key("owner-send-off", record.get("key") or ""),
                                                   voice=self.proxy.voice, reply_to_message_id=jctx.reply_to_message_id)
@@ -646,7 +646,7 @@ class OwnerSend:
         """
         if not owner:
             return False, "仅机器人的使用者可以操作代发草稿"
-        if not enabled():
+        if not enabled(ctx.state_dir):
             return False, "当前部署未配置代答发送器，不能操作代发草稿"
         if not isinstance(draft_id, str) or not re.fullmatch("[0-9a-f]{32}", draft_id):
             return False, "草稿编号不合法"

@@ -44,7 +44,7 @@ import { TopicTab, WorkspaceTab, GroupsTab } from './settings/LegacyTabs';
 import { ConfigTab, MainTab } from './settings/ConfigTab';
 import { PluginsTab } from './settings/PluginsTab';
 import { SearchResults, SearchBox } from './settings/SearchResults';
-import { PLUGINS_TAB, PLUGINS_TO, pluginsAttentionCount, pluginsHomeSummary, pluginsSupported } from './plugins';
+import { PLUGINS_TAB, PLUGINS_TO, findProxyPluginPage, pluginsAttentionCount, pluginsHomeSummary, pluginsSupported } from './plugins';
 import './settings-paper.css';
 
 const TAB_ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
@@ -99,7 +99,7 @@ const SettingsSkeleton: React.FC = () => (
   </div>
 );
 
-const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: React.ReactNode }> = ({ data, tab, ops, sessions }) => {
+const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: React.ReactNode; proxyTarget?: string }> = ({ data, tab, ops, sessions, proxyTarget }) => {
   const cfg = isConfigPage(data.config) ? data.config : undefined;
   if (tab === GENERAL_TAB.key) {
     return <GeneralTab config={cfg} ops={ops} sessions={sessions} />;
@@ -109,7 +109,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: Rea
   if (isErr(page)) return <ErrorPage error={page.error} />;
   if (!page) return <ErrorPage error="这一页还没同步过来，稍后刷新试试" />;
   switch (tab) {
-    case 'config': return <ConfigTab p={page as SettingsConfigPage} hasProxy={isProxyPage(data.proxy)} ops={ops} />;
+    case 'config': return <ConfigTab p={page as SettingsConfigPage} hasProxy={isProxyPage(data.proxy) || Boolean(proxyTarget)} proxyTarget={proxyTarget} ops={ops} />;
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
     case 'main': return <MainTab p={page as SettingsMainPage} ops={ops} />;
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
@@ -120,7 +120,7 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: Rea
 };
 
 const SettingsPage: React.FC = () => {
-  const { tab, sub } = useParams<{ tab: string; sub?: string }>();
+  const { tab, sub, pageId } = useParams<{ tab: string; sub?: string; pageId?: string }>();
   const loc = useLocation();
   const [sp, setSp] = useSearchParams();
   const q = useSettings();
@@ -169,16 +169,27 @@ const SettingsPage: React.FC = () => {
   const pluginsQ = usePluginsIndex(pluginsOn, tab === PLUGINS_TAB.key);
   const pluginsPending: number = pluginsOn ? pluginsAttentionCount(pluginsQ.data?.data) : 0;
   const about = aboutOf(snap?.data);
+  const proxyPluginPage = useMemo(
+    () => findProxyPluginPage(snap?.data, pluginsOn ? pluginsQ.data?.data : null),
+    [snap?.data, pluginsOn, pluginsQ.data?.data],
+  );
+  const proxyPluginPath: string | undefined = proxyPluginPage
+    ? `${PLUGINS_TO}/${encodeURIComponent(proxyPluginPage.pluginId)}/pages/${encodeURIComponent(proxyPluginPage.pageId)}`
+    : undefined;
+  const visibleBase: { key: string; label: string }[] = useMemo(
+    () => (proxyPluginPage ? base.filter((t) => t.key !== 'proxy') : base),
+    [base, proxyPluginPage],
+  );
 
   const tabs: { key: string; label: string }[] = useMemo(() => (
     snap ? composeSettingsTabs({
-      baseTabs: base,
+      baseTabs: visibleBase,
       pluginsTab: PLUGINS_TAB,
       quotaTab: quotaShown ? QUOTA_TAB : null,
       upgradeTab: upgradeShown ? UPGRADE_TAB : null,
       aboutTab: about ? { key: ABOUT_TAB.key, label: '关于' } : null,
     }) : []
-  ), [snap, base, quotaShown, upgradeShown, about]);
+  ), [snap, visibleBase, quotaShown, upgradeShown, about]);
 
   const groups = useMemo(() => groupSettingsTabs(tabs), [tabs]);
   const qMark: boolean = quotaOn(snap?.data.ops, qt.data) && !!capsuleOf(qt.data?.data);
@@ -220,7 +231,13 @@ const SettingsPage: React.FC = () => {
   // 旧地址一步跳转
   const moved: string | null = movedTo(tab, sub);
   if (moved) return <Navigate to={withSearch(moved, loc.search)} replace />;
+  if (pageId && (tab !== PLUGINS_TAB.key || !sub)) return <Navigate to={withSearch(`/settings/${tab ?? GENERAL_TAB.key}`, loc.search)} replace />;
   if (sub && tab !== MEMORY_TAB.key && tab !== PLUGINS_TAB.key) return <Navigate to={withSearch(`/settings/${tab}`, loc.search)} replace />;
+
+  // 顶层「代答」渐进切换：有启用插件接管代答设置页时，访问 /settings/proxy 自动跳转到该插件子页
+  if (snap && tab === 'proxy' && proxyPluginPath) {
+    return <Navigate to={withSearch(proxyPluginPath, loc.search)} replace />;
+  }
 
   const waiting: boolean = (tab === MEMORY_TAB.key && mem.mode === 'loading')
     || (tab === UPGRADE_TAB.key && upgradable && up.isLoading)
@@ -282,7 +299,11 @@ const SettingsPage: React.FC = () => {
     : tab === ABOUT_TAB.key
       ? '关于本机'
       : pluginSubName || tabs.find((t) => t.key === tab)?.label || '设置';
-  const mobileBack: string = tab === PLUGINS_TAB.key && sub ? PLUGINS_TO : '/settings';
+  const mobileBack: string = tab === PLUGINS_TAB.key && sub && pageId
+    ? `${PLUGINS_TO}/${encodeURIComponent(sub)}`
+    : tab === PLUGINS_TAB.key && sub
+      ? PLUGINS_TO
+      : '/settings';
   const sessionsNode: React.ReactNode = SessionsPanel ? <Suspense fallback={null}><SessionsPanel /></Suspense> : undefined;
 
   const contentNode = q.isLoading ? (showSkel ? <SettingsSkeleton /> : null)
@@ -304,6 +325,7 @@ const SettingsPage: React.FC = () => {
           <PluginsTab
             supported={pluginsOn}
             sub={sub}
+            pageId={pageId}
             index={pluginsQ.data?.data ?? null}
             indexLoading={pluginsQ.isLoading}
             indexError={pluginsQ.isError}
@@ -333,7 +355,7 @@ const SettingsPage: React.FC = () => {
         ) : (
           <>
             <h2 className="st-ph">{pageTitle}</h2>
-            <Body data={snap.data} tab={tab ?? GENERAL_TAB.key} ops={ops} sessions={sessionsNode} />
+            <Body data={snap.data} tab={tab ?? GENERAL_TAB.key} ops={ops} sessions={sessionsNode} proxyTarget={proxyPluginPath} />
           </>
         )}
       </div>

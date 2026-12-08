@@ -526,6 +526,20 @@ def _deliver_turn(job, ctx, turn, snapshot, *, harness, runtime, messenger, card
         delivery.deliver(snapshot)
         if feishu_ok:
             butler_reply.react_end(delivery)  # A quiet butler turn: OnIt on the owner's message becomes its end (D1).
+        else:
+            plain_route = resolve_plain_channel(runtime, job, ctx)
+            if plain_route is not None and getattr(plain_route[0].capabilities, "reactions", False):
+                from covey.core import agent_command
+                if agent_command.answer_only(ctx.state_dir, job.topic_id):
+                    adapter, target = plain_route
+                    msg_id = str(getattr(ctx, "options", {}).get("raw_message_id") or getattr(job, "message_id", "") or "")
+                    unreact_fn = getattr(adapter, "unreact", None)
+                    react_fn = getattr(adapter, "react", None)
+                    if callable(unreact_fn):
+                        unreact_fn(target, msg_id, butler_reactions.ON_IT)
+                    end_emoji = butler_reactions.ending(turn.status, False, refused=delivery.refused())
+                    if end_emoji and callable(react_fn):
+                        react_fn(target, msg_id, end_emoji)
     finally:
         noted_later(later, job, runtime)  # The repo map's file lock after the answer card, not before it.
         job.supplements_listed = delivery.listed  # Those still held at its end too (settle_held_at_end).

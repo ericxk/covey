@@ -406,11 +406,18 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
         return False, ""
     adapter, target = route
     presenter = getattr(runtime, "plain_presenter", None) or PlainPresenter()
+    send_text = text
+    if kind == "answer" and getattr(ctx, "state_dir", None) and getattr(ctx, "topic_id", ""):
+        from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, format_agent_reply
+        from covey.core import agent_command
+        if agent_command.answer_only(ctx.state_dir, ctx.topic_id):
+            prefix = str(getattr(ctx, "options", {}).get("agent_prefix") or DEFAULT_AGENT_PREFIX)
+            send_text = format_agent_reply(text, prefix=prefix, append_signature=True)
     report = presenter.deliver_text(
         adapter,
         target,
         delivery_key=delivery_key,
-        text=text,
+        text=send_text,
         kind=kind,
         web_hint=web_hint,
         artifacts=artifacts,

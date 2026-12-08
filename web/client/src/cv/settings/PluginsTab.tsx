@@ -76,12 +76,13 @@ let catalogCache: { at: number; data: PluginCatalogResult } | null = null;
 export const PluginsTab: React.FC<{
   supported: boolean;
   sub?: string;
+  pageId?: string;
   index: PluginIndexData | null;
   indexLoading: boolean;
   indexError: boolean;
   about: SettingsAbout | null;
   onRetryIndex: () => void;
-}> = ({ supported, sub, index, indexLoading, indexError, about, onRetryIndex }) => {
+}> = ({ supported, sub, pageId, index, indexLoading, indexError, about, onRetryIndex }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
   const isDesktop: boolean = useIsDesktop();
@@ -316,6 +317,7 @@ export const PluginsTab: React.FC<{
     return (
       <PluginDetail
         pluginId={sub}
+        pageId={pageId}
         summaryItem={installedById.get(sub)}
         activeOp={activeOpByPlugin.get(sub)}
         offline={indexError && Boolean(index)}

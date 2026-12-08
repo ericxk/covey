@@ -34,6 +34,77 @@ _AGENT_CMD_RE = re.compile(r"^/agent(?:\s+(.*))?$", re.IGNORECASE | re.DOTALL)
 _HIGH_RISK_APPROVE_WITH_CODE_RE = re.compile(r"^(?:同意|批准|确认|approve|confirm)\s+([A-Za-z0-9_-]+)$", re.IGNORECASE)
 _HIGH_RISK_APPROVE_NUM_RE = re.compile(r"^(?:1|①)\s*(?:同意|批准|确认|approve|confirm)$", re.IGNORECASE)
 
+DEFAULT_AGENT_PREFIX = "/agent"
+AGENT_SIGNATURE = "— 🤖 Covey"
+ZERO_WIDTH_JOIN = "\u2060"
+_INVISIBLE_CHARS = " \t\r\n\u200b\u200c\u200d\ufeff\u00a0"
+_RESERVED_PREFIXES = frozenset({"/stop", "/停止", "/停", "/t", "/p"})
+
+
+def normalize_agent_prefix(raw: Any) -> str:
+    """Normalize a custom direct-answer command prefix; fall back to ``/agent`` if blank or conflicting."""
+    text = str(raw or "").strip(_INVISIBLE_CHARS)
+    if not text or len(text) > 32 or any(ch.isspace() for ch in text):
+        return DEFAULT_AGENT_PREFIX
+    if text.lower() in _RESERVED_PREFIXES:
+        return DEFAULT_AGENT_PREFIX
+    return text
+
+
+def extract_agent_command(text: str, prefix: str = DEFAULT_AGENT_PREFIX) -> str | None:
+    """Return the stripped request body after a leading ``prefix`` word boundary, or ``None`` if not matched."""
+    if not isinstance(text, str):
+        return None
+    norm_prefix = normalize_agent_prefix(prefix)
+    cleaned = text.lstrip(_INVISIBLE_CHARS)
+    if not cleaned:
+        return None
+    pattern = re.compile(r"^" + re.escape(norm_prefix) + r"(?=$|[" + _INVISIBLE_CHARS + r"])", re.IGNORECASE)
+    match = pattern.match(cleaned)
+    if match is None:
+        return None
+    return cleaned[match.end():].strip(_INVISIBLE_CHARS)
+
+
+def parse_model_binding(raw: Any) -> tuple[str, str, str]:
+    """Parse a 4-level model binding dict ``{harness, provider, model, effort}`` or legacy ``harness:model`` string."""
+    if isinstance(raw, Mapping):
+        harness = str(raw.get("harness") or "").strip()
+        provider = str(raw.get("provider") or "").strip()
+        model = str(raw.get("model") or "").strip()
+        effort = str(raw.get("effort") or "").strip()
+        if provider and model and "/" not in model and provider not in ("official", "default", "自带"):
+            model = f"{provider}/{model}"
+        return harness, model, effort
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return "", "", ""
+        if ":" in text:
+            harness, _, rest = text.partition(":")
+            return harness.strip(), rest.strip(), ""
+        return "", text, ""
+    return "", "", ""
+
+
+def format_agent_reply(
+    text: str,
+    *,
+    prefix: str = DEFAULT_AGENT_PREFIX,
+    signature: str = AGENT_SIGNATURE,
+    append_signature: bool = True,
+) -> str:
+    """Guard an outbound ``/agent`` reply against self-trigger recursion and append the attribution footer once."""
+    body = str(text or "").strip()
+    if not body:
+        return ""
+    if extract_agent_command(body, prefix) is not None and not body.startswith(ZERO_WIDTH_JOIN):
+        body = ZERO_WIDTH_JOIN + body
+    sig = str(signature or "").strip()
+    if append_signature and sig and not body.rstrip().endswith(sig):
+        body = f"{body}\n\n{sig}"
+    return body
+
 
 @dataclass(frozen=True)
 class OwnerApprovalToken:
@@ -110,6 +181,8 @@ class RouteDecision:
     option_match: OptionMatch | None = None
     owner_action_token: str = ""
     reply_text: str = ""
+    agent_prefix: str = ""
+    default_model: Any = ""
 
 
 class TextInteractionRouter:
@@ -119,14 +192,49 @@ class TextInteractionRouter:
         self,
         approval_ttl_seconds: float = APPROVAL_TOKEN_TTL_SECONDS,
         late_answer_window_seconds: float = LATE_ANSWER_WINDOW_SECONDS,
+        agent_prefix: str = DEFAULT_AGENT_PREFIX,
     ) -> None:
         self.approval_ttl_seconds = float(approval_ttl_seconds)
         self.late_answer_window_seconds = float(late_answer_window_seconds)
+        self.agent_prefix = normalize_agent_prefix(agent_prefix)
         self._lock = threading.RLock()
         self._tokens: dict[str, OwnerApprovalToken] = {}
         self._pending: dict[tuple[str, str], PendingPrompt] = {}
         self._closed: dict[tuple[str, str], _ClosedPrompt] = {}
         self._non_owner_noticed: dict[tuple[str, str], float] = {}
+        self._channel_config: dict[str, dict[str, Any]] = {}
+
+    def set_channel_config(
+        self,
+        channel: str,
+        agent_prefix: str | None = None,
+        default_model: Any = None,
+    ) -> None:
+        """Register per-channel direct-answer prefix and default model override (e.g. from plugin config)."""
+        slug = str(channel or "").strip()
+        if not slug:
+            return
+        with self._lock:
+            cur = dict(self._channel_config.get(slug) or {})
+            if agent_prefix is not None:
+                cur["agent_prefix"] = normalize_agent_prefix(agent_prefix)
+            if default_model is not None:
+                cur["default_model"] = default_model
+            self._channel_config[slug] = cur
+
+    def channel_agent_prefix(self, channel: str) -> str:
+        """Effective direct-answer command prefix for ``channel``."""
+        slug = str(channel or "").strip()
+        with self._lock:
+            cfg = self._channel_config.get(slug) or {}
+        return normalize_agent_prefix(cfg.get("agent_prefix") or self.agent_prefix)
+
+    def channel_default_model(self, channel: str) -> Any:
+        """Configured default model binding (string or 4-level dict) for ``channel``, or ``''``."""
+        slug = str(channel or "").strip()
+        with self._lock:
+            cfg = self._channel_config.get(slug) or {}
+        return cfg.get("default_model", "")
 
     def _prune_expired(self, now: float) -> None:
         expired_tokens = [tok for tok, item in self._tokens.items() if now > item.expires_at]
@@ -558,9 +666,16 @@ class TextInteractionRouter:
                 text=text,
             )
 
-        # Direct-answer command "/agent <request>".
-        agent_match = _AGENT_CMD_RE.fullmatch(text)
-        if agent_match:
-            return RouteDecision(action="agent_command", text=(agent_match.group(1) or "").strip())
+        # Direct-answer command (default "/agent <request>", customizable per channel).
+        ch_slug = str(event.channel or "").strip()
+        prefix = self.channel_agent_prefix(ch_slug)
+        agent_body = extract_agent_command(text, prefix)
+        if agent_body is not None:
+            return RouteDecision(
+                action="agent_command",
+                text=agent_body,
+                agent_prefix=prefix,
+                default_model=self.channel_default_model(ch_slug),
+            )
 
         return RouteDecision(action="butler", text=text)

@@ -4,6 +4,7 @@
  * 脱敏高亮切分、受限 JSON Schema 表单校验与脏检查、URL 参数编解码。
  */
 import type {
+  ModelCatalogHarness,
   PluginAuthState,
   PluginCatalogItem,
   PluginConfigFieldSchema,
@@ -11,9 +12,12 @@ import type {
   PluginIndexData,
   PluginIndexItem,
   PluginMarketSourceMeta,
+  PluginModelBinding,
   PluginRunStatus,
   PluginSecretMeta,
+  PluginSettingsPageEntry,
   PluginWorkbenchEntry,
+  SettingsData,
   SettingsTab,
 } from '@shared/api.interface';
 import { PLUGIN_ID_RE } from '@shared/api.interface';
@@ -722,7 +726,14 @@ function validateField(
   required: boolean,
   errors: Record<string, string>,
 ): void {
-  const empty: boolean = val === undefined || val === null || val === '' || (Array.isArray(val) && val.length === 0);
+  const empty: boolean = val === undefined
+    || val === null
+    || val === ''
+    || (Array.isArray(val) && val.length === 0)
+    || (field.format === 'model_binding'
+      && typeof val === 'object'
+      && !Array.isArray(val)
+      && Object.values(val as Record<string, unknown>).every((v) => !String(v ?? '').trim()));
   if (empty) {
     if (required) errors[path] = `请填写${field.title || path}`;
     return;
@@ -784,7 +795,7 @@ export function validateConfigSchema(
   if (!schema?.properties) return errors;
   const topReq = new Set<string>(schema.required ?? []);
   for (const [k, field] of Object.entries(schema.properties)) {
-    if (field.type === 'object' && field.properties) {
+    if (field.type === 'object' && field.format !== 'model_binding' && field.properties) {
       const subReq = new Set<string>(field.required ?? []);
       const subVal = draft[k];
       const subObj: Record<string, unknown> = subVal && typeof subVal === 'object' && !Array.isArray(subVal)
@@ -883,4 +894,83 @@ export function compactPluginSourceNote(source: PluginIndexItem['source'], marke
     return `本地开发（${tail}）`;
   }
   return marketName;
+}
+
+export function isValidPageId(id: string | undefined): boolean {
+  return Boolean(id && /^[a-z0-9][a-z0-9_-]{0,31}$/u.test(id));
+}
+
+/** 找出接管顶层「代答」导航的插件设置页（优先读后端下发的 proxy_redirect，其次查已启用插件清单） */
+export function findProxyPluginPage(
+  settings: SettingsData | null | undefined,
+  pluginsIndex: PluginIndexData | null | undefined,
+): { pluginId: string; pageId: string; title: string } | null {
+  const redir = settings?.proxy_redirect;
+  if (redir && isValidPluginId(redir.plugin_id) && isValidPageId(redir.page_id)) {
+    return {
+      pluginId: redir.plugin_id,
+      pageId: redir.page_id,
+      title: redir.title || '代答设置',
+    };
+  }
+  const items: PluginIndexItem[] = pluginsIndex?.items ?? [];
+  for (const item of items) {
+    if (!item.enabled || !item.settings_pages?.length) continue;
+    const hit: PluginSettingsPageEntry | undefined = item.settings_pages.find((p) => p.replaces === 'proxy');
+    if (hit && isValidPageId(hit.id)) {
+      return { pluginId: item.id, pageId: hit.id, title: hit.title || '代答设置' };
+    }
+  }
+  return null;
+}
+
+/** 规范化 4 级模型绑定值（兼容旧字符串 "harness:model" 与新对象 {harness, provider, model, effort}） */
+export function normalizeModelBinding(raw: unknown): PluginModelBinding {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const obj = raw as Record<string, unknown>;
+    const out: PluginModelBinding = {};
+    const h = typeof obj.harness === 'string' ? obj.harness.trim() : '';
+    const p = typeof obj.provider === 'string' ? obj.provider.trim() : '';
+    const m = typeof obj.model === 'string' ? obj.model.trim() : '';
+    const e = typeof obj.effort === 'string' ? obj.effort.trim() : '';
+    if (h) out.harness = h;
+    if (p) out.provider = p;
+    if (m) out.model = m;
+    if (e) out.effort = e;
+    return out;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const text = raw.trim();
+    const idx = text.indexOf(':');
+    if (idx > 0) {
+      return { harness: text.slice(0, idx).trim(), model: text.slice(idx + 1).trim() };
+    }
+    return { model: text };
+  }
+  return {};
+}
+
+/** 将 4 级模型绑定格式化为按钮可读摘要 */
+export function formatModelBindingLabel(raw: unknown, catalog: readonly ModelCatalogHarness[]): string {
+  const binding = normalizeModelBinding(raw);
+  if (!binding.harness && !binding.model) return '跟随默认模型';
+  const hEntry = catalog.find((h) => h.harness === binding.harness);
+  const hLabel = hEntry?.label || binding.harness || '';
+  let mLabel = binding.model || '';
+  let eLabel = binding.effort || '';
+  if (hEntry) {
+    for (const prov of hEntry.providers) {
+      if (binding.provider && prov.id !== binding.provider) continue;
+      const mEntry = prov.models.find((m) => m.id === binding.model);
+      if (mEntry) {
+        mLabel = mEntry.label || mEntry.id;
+        if (binding.effort) {
+          const eEntry = mEntry.efforts.find((ef) => ef.value === binding.effort);
+          eLabel = eEntry?.label || binding.effort;
+        }
+        break;
+      }
+    }
+  }
+  return [hLabel, mLabel, eLabel].filter(Boolean).join(' · ') || '跟随默认模型';
 }

@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
+  ChevronRight,
   ExternalLink,
   FileText,
   Inbox,
@@ -28,6 +29,7 @@ import {
   X,
 } from 'lucide-react';
 import type {
+  ModelCatalogHarness,
   PluginActiveOp,
   PluginAuthTrack,
   PluginConfigFieldSchema,
@@ -35,6 +37,7 @@ import type {
   PluginDetailData,
   PluginIndexItem,
   PluginSecretMeta,
+  PluginSettingsPageEntry,
   SettingsConfigPage,
 } from '@shared/api.interface';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
@@ -60,7 +63,10 @@ import {
   writeConfigPath,
 } from '../plugins';
 import { sendOp } from '../sendOp';
+import { WorkbenchIcon } from '../WorkbenchIcon';
 import { PluginLogsDrawer } from './PluginLogsDrawer';
+import { ConfirmOffSwitch, PluginModelBindingPicker } from './PluginSettingsControls';
+import { PluginSettingsPage } from './PluginSettingsPage';
 import {
   PluginAuthDialog,
   PluginPreviewModal,
@@ -207,14 +213,29 @@ const SchemaFieldRow: React.FC<{
   value: unknown;
   error?: string;
   modelOptions: ReadonlyArray<{ value: string; label: string }>;
+  modelCatalog: readonly ModelCatalogHarness[];
   disabled: boolean;
   onChange: (next: unknown) => void;
-}> = ({ path, field, value, error, modelOptions, disabled, onChange }) => {
+}> = ({ path, field, value, error, modelOptions, modelCatalog, disabled, onChange }) => {
   const locked: boolean = disabled || field.readonly === true;
   const effectiveVal: unknown = value !== undefined ? value : field.default;
 
   if (field.type === 'boolean') {
     const on: boolean = Boolean(effectiveVal);
+    if (field.confirm_off) {
+      return (
+        <ConfirmOffSwitch
+          label={field.title || path}
+          description={field.description}
+          checked={on}
+          confirmOff={field.confirm_off}
+          disabled={locked}
+          error={error}
+          testId={`plugin-field-${path}`}
+          onChange={(next: boolean) => onChange(next)}
+        />
+      );
+    }
     return (
       <div className="st-item plg-item-inline" data-field-path={path}>
         <div className="st-item-t">
@@ -238,7 +259,21 @@ const SchemaFieldRow: React.FC<{
   }
 
   let control: React.ReactNode = null;
-  if (field.type === 'string' && field.format === 'model') {
+  if (field.format === 'model_binding') {
+    control = (
+      <PluginModelBindingPicker
+        title={field.title || path}
+        value={effectiveVal}
+        outputType={field.type === 'string' ? 'string' : 'object'}
+        catalog={modelCatalog}
+        fallbackOptions={modelOptions}
+        disabled={locked}
+        hasErr={Boolean(error)}
+        testId={`plugin-field-mb-${path}`}
+        onChange={(next) => onChange(next)}
+      />
+    );
+  } else if (field.type === 'string' && field.format === 'model') {
     const cur: string = typeof effectiveVal === 'string' ? effectiveVal : '';
     const hasCur: boolean = !cur || modelOptions.some((m) => m.value === cur);
     control = (
@@ -400,6 +435,7 @@ const SchemaFieldRow: React.FC<{
 
 export const PluginDetail: React.FC<{
   pluginId: string;
+  pageId?: string;
   summaryItem?: PluginIndexItem;
   activeOp?: PluginActiveOp;
   offline: boolean;
@@ -408,6 +444,7 @@ export const PluginDetail: React.FC<{
   onConsumeAutoAuth?: () => void;
 }> = ({
   pluginId,
+  pageId,
   summaryItem,
   activeOp,
   offline,
@@ -478,6 +515,7 @@ export const PluginDetail: React.FC<{
   const rawCfg = settingsQ.data?.data?.config;
   const settingsCfg: SettingsConfigPage | undefined = rawCfg && !('error' in rawCfg) ? rawCfg : undefined;
   const modelOptions = useMemo(() => extractModelOptions(settingsCfg), [settingsCfg]);
+  const modelCatalog: readonly ModelCatalogHarness[] = settingsCfg?.model_catalog ?? [];
 
   const pluginName: string = detail?.name || summaryItem?.name || pluginId;
   const pluginSummary: string = detail?.summary || summaryItem?.summary || '';
@@ -630,7 +668,7 @@ export const PluginDetail: React.FC<{
     const flat: Array<[string, PluginConfigFieldSchema]> = [];
     const groups: Array<[string, PluginConfigFieldSchema]> = [];
     for (const [k, f] of Object.entries(schema.properties)) {
-      if (f.type === 'object' && f.properties) groups.push([k, f]);
+      if (f.type === 'object' && f.format !== 'model_binding' && f.properties) groups.push([k, f]);
       else flat.push([k, f]);
     }
     return { flat, groups };
@@ -689,8 +727,43 @@ export const PluginDetail: React.FC<{
       || (detail.workbench ?? summaryItem?.workbench ?? []).some((w) => w.template === 'inbox_source')
     ),
   );
+  const settingsPages: readonly PluginSettingsPageEntry[] = detail.settings_pages ?? summaryItem?.settings_pages ?? [];
+  if (pageId) {
+    const activePage = settingsPages.find((p) => p.id === pageId);
+    if (!activePage) {
+      return (
+        <div className="plg-root" data-testid="plugin-page-not-found">
+          <div className="plg-det-nav">
+            <button type="button" className="plg-back-btn" onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`)}>
+              <ArrowLeft aria-hidden="true" />
+              <span>返回 {pluginName}</span>
+            </button>
+          </div>
+          <div className="st-empty">
+            <p>找不到这个插件设置子页（{pageId}）</p>
+            <button type="button" className="btn sm" onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`)}>
+              返回插件详情
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return (
+      <PluginSettingsPage
+        pluginId={pluginId}
+        pluginName={pluginName}
+        page={activePage}
+        modelCatalog={modelCatalog}
+        fallbackModelOptions={modelOptions}
+        offline={offline}
+      />
+    );
+  }
+
+  const hasSettingsPagesCard: boolean = Boolean(detail.enabled && settingsPages.length > 0);
   const hasConfigSection: boolean = Boolean(
     (detail.auth_tracks?.length ?? 0) > 0
+    || hasSettingsPagesCard
     || hasInboxCard
     || detail.channel_notice
     || hasSchemaFields
@@ -921,6 +994,29 @@ export const PluginDetail: React.FC<{
           </div>
         ) : null}
 
+        {hasSettingsPagesCard ? (
+          <div className="st-list st-card plg-block-gap" data-testid="plugin-settings-pages-card">
+            {settingsPages.map((pg: PluginSettingsPageEntry) => (
+              <button
+                key={pg.id}
+                type="button"
+                className="st-item plg-page-entry"
+                data-testid={`plugin-settings-page-entry-${pg.id}`}
+                onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pg.id)}`)}
+              >
+                <span className="plg-page-entry-ico" aria-hidden="true">
+                  <WorkbenchIcon name={pg.icon} className="plg-inline-ico" />
+                </span>
+                <div className="st-item-t">
+                  <div className="st-item-l">{pg.title}</div>
+                  {pg.description ? <div className="st-item-d">{pg.description}</div> : null}
+                </div>
+                <ChevronRight className="plg-page-entry-arr" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        ) : null}
+
         {hasInboxCard ? (
           <div className="st-list st-card plg-block-gap">
             <div className="st-item plg-item-ctrl">
@@ -958,6 +1054,7 @@ export const PluginDetail: React.FC<{
                 value={readConfigPath(draft, key)}
                 error={fieldErrors[key]}
                 modelOptions={modelOptions}
+                modelCatalog={modelCatalog}
                 disabled={offline}
                 onChange={(nextVal: unknown) => setDraft((prev) => writeConfigPath(prev, key, nextVal))}
               />
@@ -980,6 +1077,7 @@ export const PluginDetail: React.FC<{
                     value={readConfigPath(draft, fullPath)}
                     error={fieldErrors[fullPath]}
                     modelOptions={modelOptions}
+                    modelCatalog={modelCatalog}
                     disabled={offline}
                     onChange={(nextVal: unknown) => setDraft((prev) => writeConfigPath(prev, fullPath, nextVal))}
                   />

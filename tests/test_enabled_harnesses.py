@@ -180,7 +180,18 @@ class EnabledHarnessTests(UnifiedCase):
         with self.assertRaises(ValueError):
             self.configured_bridge(['claude', 'pi', 'pi'])
 
+    def test_disabled_extension_harness_in_enabled_list_warns_and_skips_instead_of_crashing(self):
+        from covey.app.harnesses import unavailable_enabled
+        with self.assertLogs('covey.app.harnesses', level='WARNING') as captured:
+            app, _, _ = self.configured_bridge(['claude', 'ext_engine_removed'])
+        self.assertEqual(set(app.apps), {'claude'})
+        self.assertTrue(any('ext_engine_removed' in msg for msg in captured.output))
+        self.assertEqual(unavailable_enabled({'enabled_harnesses': ['claude', 'ext_engine_removed', 'pi']}), ['ext_engine_removed'])
+        with self.assertLogs('covey.app.harnesses', level='WARNING'):
+            app_all_gone, _, _ = self.configured_bridge(['ext_engine_removed'])
+        self.assertEqual(tuple(app_all_gone.apps), tuple(n for n in NAMES if n != 'acp'))
+
     def test_invalid_enabled_list_is_rejected_before_startup(self):
-        for value in ([], None, 'claude', ['unknown'], ['claude', 'claude'], [1], [{}]):
+        for value in ([], None, 'claude', [''], ['bad name'], ['claude', 'claude'], [1], [{}]):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 self.configured_bridge(value)

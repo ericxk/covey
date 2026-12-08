@@ -285,9 +285,17 @@ class CardRouting:
             return decision
         if action == 'agent_command':
             if not decision.text:
-                self._send_plain_reply(event, AGENT_USAGE, 'agent-usage')
+                prefix = decision.agent_prefix or '/agent'
+                usage = AGENT_USAGE.replace('/agent', prefix) if prefix != '/agent' else AGENT_USAGE
+                self._send_plain_reply(event, usage, 'agent-usage')
             elif getattr(self, 'agent_command', None) is not None:
-                self.agent_command.open_channel(ctx, event, decision.text)
+                self.agent_command.open_channel(
+                    ctx,
+                    event,
+                    decision.text,
+                    default_model=decision.default_model,
+                    prefix=decision.agent_prefix or '/agent',
+                )
             return decision
         self._handle_plain_butler(ctx, event, decision)
         return decision

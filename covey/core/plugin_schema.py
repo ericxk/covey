@@ -44,8 +44,12 @@ ALLOWED_STRING_FORMATS = frozenset({
     "hostname",
     "regex",
     "model_picker",
+    "model_binding",
     "connection",
 })
+MODEL_BINDING_KEYS = frozenset({"harness", "provider", "model", "effort"})
+MODEL_BINDING_VALUE_MAX = 120
+CONFIRM_OFF_KEYS = frozenset({"text", "confirm_label", "cancel_label"})
 ALLOWED_SCALAR_TYPES = frozenset({"string", "number", "integer", "boolean", "array"})
 ALLOWED_ROOT_KEYS = frozenset({"type", "title", "description", "properties", "required", "additionalProperties"})
 ALLOWED_GROUP_KEYS = frozenset({"type", "title", "description", "properties", "required", "additionalProperties"})
@@ -68,6 +72,7 @@ ALLOWED_FIELD_KEYS = frozenset({
     "clears_secrets",
     "connection_provider",
     "placeholder",
+    "confirm_off",
 })
 ALLOWED_ITEMS_KEYS = frozenset({"type", "maxLength", "minLength", "enum"})
 
@@ -121,6 +126,31 @@ def _validate_clears_secrets(raw: Any, path: str, declared_secrets: frozenset[st
     return list(dict.fromkeys(raw))
 
 
+def _is_model_binding_object(spec: Any) -> bool:
+    """Return True when ``spec`` is a leaf ``type: "object", format: "model_binding"`` field (not a UI group)."""
+    return isinstance(spec, dict) and spec.get("type") == "object" and spec.get("format") == "model_binding"
+
+
+def _validate_confirm_off(raw: Any, path: str) -> None:
+    if isinstance(raw, str):
+        if not raw.strip() or len(raw.strip()) > 160:
+            raise SchemaError(path, "confirm_off 文案须为 1..160 字非空字符串")
+        return
+    if not isinstance(raw, dict):
+        raise SchemaError(path, "confirm_off 须为字符串或包含 text 的对象")
+    bad = set(raw) - CONFIRM_OFF_KEYS
+    if bad:
+        raise SchemaError(path, f"confirm_off 包含不支持属性: {', '.join(sorted(bad))}")
+    text = raw.get("text")
+    if not isinstance(text, str) or not text.strip() or len(text.strip()) > 160:
+        raise SchemaError(f"{path}.text", "confirm_off.text 须为 1..160 字非空字符串")
+    for label_key in ("confirm_label", "cancel_label"):
+        if label_key in raw:
+            val = raw[label_key]
+            if not isinstance(val, str) or not val.strip() or len(val.strip()) > 24:
+                raise SchemaError(f"{path}.{label_key}", f"{label_key} 须为 1..24 字非空字符串")
+
+
 def _validate_field_spec(name: str, spec: Any, path: str, declared_secrets: frozenset[str]) -> dict[str, Any]:
     if not _FIELD_KEY_RE.fullmatch(name):
         raise SchemaError(path, f"字段名不合法: {name!r}")
@@ -131,7 +161,8 @@ def _validate_field_spec(name: str, spec: Any, path: str, declared_secrets: froz
     if unknown:
         raise SchemaError(path, f"包含不支持的字段属性: {', '.join(sorted(unknown))}")
     ftype = spec.get("type")
-    if ftype not in ALLOWED_SCALAR_TYPES:
+    is_binding_obj = _is_model_binding_object(spec)
+    if ftype not in ALLOWED_SCALAR_TYPES and not is_binding_obj:
         raise SchemaError(path, f"字段类型不支持: {ftype!r}")
 
     if "title" in spec and (not isinstance(spec["title"], str) or len(spec["title"]) > 80):
@@ -140,6 +171,10 @@ def _validate_field_spec(name: str, spec: Any, path: str, declared_secrets: froz
         raise SchemaError(f"{path}.description", "description 必须是 300 字以内字符串")
     if "clears_secrets" in spec:
         _validate_clears_secrets(spec["clears_secrets"], f"{path}.clears_secrets", declared_secrets)
+    if "confirm_off" in spec:
+        if ftype != "boolean":
+            raise SchemaError(f"{path}.confirm_off", "confirm_off 仅支持 boolean 开关字段")
+        _validate_confirm_off(spec["confirm_off"], f"{path}.confirm_off")
 
     if ftype == "string":
         fmt = spec.get("format")
@@ -233,7 +268,7 @@ def _validate_object_node(node: Any, path: str, max_fields: int, allow_nested: b
         child_path = f"{path}.properties.{key}" if path else f"properties.{key}"
         if not isinstance(key, str) or not _FIELD_KEY_RE.fullmatch(key):
             raise SchemaError(child_path, f"属性名不合法: {key!r}")
-        if isinstance(sub, dict) and sub.get("type") == "object":
+        if isinstance(sub, dict) and sub.get("type") == "object" and not _is_model_binding_object(sub):
             if not allow_nested:
                 raise SchemaError(child_path, "配置表单最多只允许 1 层嵌套对象分组")
             normalized_props[key] = _validate_object_node(sub, child_path, MAX_GROUP_FIELDS, False, declared_secrets)
@@ -269,13 +304,18 @@ def extract_defaults(schema: dict[str, Any] | None) -> dict[str, Any]:
         return {}
     defaults: dict[str, Any] = {}
     for key, spec in schema.get("properties", {}).items():
-        if spec.get("type") == "object":
+        if spec.get("type") == "object" and not _is_model_binding_object(spec):
             nested = extract_defaults(spec)
             if nested:
                 defaults[key] = nested
         elif "default" in spec:
             value = spec["default"]
-            defaults[key] = list(value) if isinstance(value, list) else value
+            if isinstance(value, list):
+                defaults[key] = list(value)
+            elif isinstance(value, dict):
+                defaults[key] = dict(value)
+            else:
+                defaults[key] = value
     return defaults
 
 
@@ -372,6 +412,25 @@ def _validate_value(spec: dict[str, Any], value: Any, path: str) -> tuple[Any, l
                 errs.append(f"{path}[{idx}]: 元素不在允许选项内")
         return list(value), errs
 
+    if _is_model_binding_object(spec):
+        if not isinstance(value, dict):
+            return value, [f"{path}: 模型绑定值必须是对象"]
+        errs: list[str] = []
+        clean_binding: dict[str, str] = {}
+        for bk, bv in value.items():
+            if bk not in MODEL_BINDING_KEYS:
+                errs.append(f"{path}.{bk}: 不支持的模型绑定字段")
+                continue
+            if not isinstance(bv, str):
+                errs.append(f"{path}.{bk}: 模型绑定字段须为字符串")
+                continue
+            if len(bv) > MODEL_BINDING_VALUE_MAX:
+                errs.append(f"{path}.{bk}: 长度超过上限 {MODEL_BINDING_VALUE_MAX}")
+                continue
+            if bv.strip():
+                clean_binding[bk] = bv.strip()
+        return clean_binding, errs
+
     return value, [f"{path}: 未知字段类型 {ftype!r}"]
 
 
@@ -392,10 +451,15 @@ def _validate_object_values(schema: dict[str, Any], values: Any, path: str,
                 errors.append(f"{field_path}: 必填项不能为空")
             elif "default" in spec:
                 default = spec["default"]
-                normalized[key] = list(default) if isinstance(default, list) else default
+                if isinstance(default, list):
+                    normalized[key] = list(default)
+                elif isinstance(default, dict):
+                    normalized[key] = dict(default)
+                else:
+                    normalized[key] = default
             continue
         raw_val = values[key]
-        if spec.get("type") == "object":
+        if spec.get("type") == "object" and not _is_model_binding_object(spec):
             sub_norm, sub_errs = _validate_object_values(spec, raw_val, field_path, require_required)
             normalized[key] = sub_norm
             errors.extend(sub_errs)
@@ -403,8 +467,9 @@ def _validate_object_values(schema: dict[str, Any], values: Any, path: str,
             norm_val, val_errs = _validate_value(spec, raw_val, field_path)
             normalized[key] = norm_val
             errors.extend(val_errs)
-            if require_required and key in schema.get("required", ()) and norm_val == "":
-                errors.append(f"{field_path}: 必填项不能为空")
+            if require_required and key in schema.get("required", ()):
+                if norm_val == "" or (_is_model_binding_object(spec) and not norm_val):
+                    errors.append(f"{field_path}: 必填项不能为空")
     return normalized, errors
 
 
@@ -427,7 +492,7 @@ def clears_secrets_for_change(schema: dict[str, Any] | None, old_config: dict[st
 
     def walk(node: dict[str, Any], old_map: dict[str, Any], new_map: dict[str, Any]) -> None:
         for prop, spec in node.get("properties", {}).items():
-            if spec.get("type") == "object":
+            if spec.get("type") == "object" and not _is_model_binding_object(spec):
                 old_sub = old_map.get(prop) if isinstance(old_map.get(prop), dict) else {}
                 new_sub = new_map.get(prop) if isinstance(new_map.get(prop), dict) else {}
                 walk(spec, old_sub, new_sub)

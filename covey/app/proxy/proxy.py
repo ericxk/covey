@@ -37,7 +37,7 @@ from covey.app.proxy.proxy_intake import ProxyIntake
 from covey.app.proxy.proxy_panel import ProxyPanel
 from covey.app.proxy.owner_send import OwnerSend
 from covey.app.proxy.proxy_resend import ProxyResend
-from covey.app.proxy.proxy_send import (READ_BACKS, NullLogin, ProxySend, available, clock, message_epoch, minute,
+from covey.app.proxy.proxy_send import (READ_BACKS, PluginProxyLogin, ProxySend, available, clock, message_epoch, minute,
                                            plain_mentions)
 from covey.core import extensions, rich_md
 from covey.app.proxy.proxy_topics import ProxyTopics
@@ -95,9 +95,9 @@ class Proxy:
         self.intake = ProxyIntake(self)
         self.contact_topics = ProxyTopics(self)
         self.commands = ProxyCommands(self)
-        hook = extensions.hook("proxy_sender")  # None: no sender, so no 代答 (``available``).
+        hook = extensions.hook("proxy_sender")
         self.web = ProxySend(self, hook.Sender(self) if hook else None)
-        self.web_login = hook.ProxyLogin(self) if hook else NullLogin(self)
+        self.web_login = hook.ProxyLogin(self) if hook else PluginProxyLogin(self)
         self.panel = ProxyPanel(self)
         self.resend = ProxyResend(self)
         self.owner_send = OwnerSend(self)  # 代发 (app/proxy/owner_send.py): a topic's draft, sent as the owner once confirmed.
@@ -113,17 +113,20 @@ class Proxy:
     def threads(self):
         """Its two workers, always when there is a sender: each reads whether 代答 is on every round
         (app/unified.py worker_targets). None without one."""
-        if not available():
+        state_dir = getattr(getattr(self, "runtime", None), "state_dir", None)
+        if not available(state_dir):
             return ()
         return (("proxy", self.run), ("proxy-in", self.intake.listen))
 
     def menu_items(self):
         """The bot menu's 代答 (app/unified.py menu); none without a sender."""
-        return {} if not available() else {"proxy_settings": self.panel.open}
+        state_dir = getattr(getattr(self, "runtime", None), "state_dir", None)
+        return {} if not available(state_dir) else {"proxy_settings": self.panel.open}
 
     def menu_folds(self):
         """A second 代答 on its card, the newest in the chat (app/panels/bot_menu.py)."""
-        return {} if not available() else {"proxy_settings": self.panel.fold}
+        state_dir = getattr(getattr(self, "runtime", None), "state_dir", None)
+        return {} if not available(state_dir) else {"proxy_settings": self.panel.fold}
 
     # The worker ------------------------------------------------------------------------------
 

@@ -162,14 +162,62 @@ def slash_key(text):
     return ""
 
 
-def proxy_sender():
-    """Whether an enabled extension has the proxy_sender hook (read from the manifests, no module imported);
-    False when they cannot be read."""
+def plugin_paths_for(state_dir=None):
+    """Resolve ``PluginPaths`` scoped to ``state_dir`` without leaking into the host data home during tests."""
+    from pathlib import Path
+    from covey.core import paths as core_paths, plugin_store
+
+    if state_dir is None:
+        return plugin_store.resolve_paths()
+    state_path = Path(state_dir).expanduser().resolve()
+    root = core_paths.tool_root().resolve()
+    default_home = root.with_name(root.name + "-data")
+    configured = core_paths.data_home()
+    data_root = configured if configured != default_home else state_path.parent
+    return plugin_store.PluginPaths(data_home=data_root, state_dir=state_path)
+
+
+def _has_plugin_proxy_sender(state_dir=None) -> bool:
+    """Whether an enabled v1 plugin declares ``contributes.connector.write_actions`` with ``proxy_send`` (read-only)."""
+    try:
+        from covey.core import plugin_manifest, plugin_store
+
+        paths = plugin_paths_for(state_dir)
+        plugins_map = plugin_store.read_registry(paths)
+        if not isinstance(plugins_map, dict):
+            return False
+        for pid, rec in plugins_map.items():
+            if not isinstance(rec, dict) or not rec.get("enabled"):
+                continue
+            ver = str(rec.get("current_version") or "").strip()
+            if not ver:
+                continue
+            try:
+                manifest = plugin_manifest.load_manifest(paths.plugin_version_dir(pid, ver))
+            except Exception:  # noqa: BLE001 - ignore unreadable manifest
+                continue
+            conn = manifest.contributes().get("connector")
+            if not isinstance(conn, dict):
+                continue
+            caps = conn.get("capabilities") or ()
+            writes = conn.get("write_actions") or ()
+            if "write_actions" in caps and "proxy_send" in writes:
+                return True
+        return False
+    except Exception:  # noqa: BLE001 - treat unreadable plugin store as unavailable
+        return False
+
+
+def proxy_sender(state_dir=None):
+    """Whether an enabled extension has the proxy_sender hook or an enabled v1 plugin provides ``proxy_send``
+    (read from manifests, no module imported); False when neither is available."""
     try:
         from covey.core import extensions
-        return any("proxy_sender" in extension.hooks for extension in extensions.manifests())
-    except Exception:
-        return False
+        if any("proxy_sender" in extension.hooks for extension in extensions.manifests()):
+            return True
+    except Exception:  # noqa: BLE001 - fall through to v1 plugin check
+        pass
+    return _has_plugin_proxy_sender(state_dir)
 
 
 def on_unless_off(env, name):

@@ -683,3 +683,98 @@ test('插件中心筛选栏区分、双段已安装、副标题优先展示简�
   assert.equal(P.marketEmptyState({ totalCount: 0, hasFilter: false, syncing: false, offline: false }).kind, 'unsynced');
   assert.equal(P.marketEmptyState({ totalCount: 4, hasFilter: true, syncing: false, offline: false }).kind, 'no_match');
 });
+
+test('插件设置子页路由校验、顶层代答渐进切换查找与 4 级模型绑定纯逻辑', () => {
+  assert.equal(P.isValidPageId('proxy-config'), true);
+  assert.equal(P.isValidPageId('../bad'), false);
+  assert.equal(P.isValidPageId(''), false);
+
+  // 1) 优先读后端 proxy_redirect；其次读已启用插件的 replaces: proxy
+  const fromSettings = P.findProxyPluginPage(
+    { tabs: [], feishu: '', proxy_redirect: { plugin_id: 'demo-conn', page_id: 'proxy-page', title: '代答管理' } },
+    null,
+  );
+  assert.deepEqual(fromSettings, { pluginId: 'demo-conn', pageId: 'proxy-page', title: '代答管理' });
+
+  const fromPlugins = P.findProxyPluginPage(
+    { tabs: [], feishu: '' },
+    {
+      v: 81,
+      attention_count: 0,
+      global_auto_upgrade: true,
+      markets: [],
+      active_ops: [],
+      rev: 'r1',
+      items: [
+        {
+          id: 'disabled-conn',
+          name: '已停用',
+          summary: '',
+          version: '1.0.0',
+          source: 'official',
+          capabilities: ['connector'],
+          enabled: false,
+          status: 'disabled',
+          auth_state: 'none',
+          attention: false,
+          updated_at: 1,
+          settings_pages: [{ id: 'proxy-off', title: '停用代答', icon: 'wrench', replaces: 'proxy' }],
+        },
+        {
+          id: 'active-conn',
+          name: '已启用',
+          summary: '',
+          version: '1.0.0',
+          source: 'official',
+          capabilities: ['connector'],
+          enabled: true,
+          status: 'running',
+          auth_state: 'signed_in',
+          attention: false,
+          updated_at: 2,
+          settings_pages: [{ id: 'proxy-on', title: '插件代答设置', icon: 'wrench', replaces: 'proxy' }],
+        },
+      ],
+    },
+  );
+  assert.deepEqual(fromPlugins, { pluginId: 'active-conn', pageId: 'proxy-on', title: '插件代答设置' });
+  assert.equal(P.findProxyPluginPage({ tabs: [], feishu: '' }, null), null);
+
+  // 2) 4 级模型绑定归一化与摘要展示
+  assert.deepEqual(P.normalizeModelBinding('codex:gpt-5'), { harness: 'codex', model: 'gpt-5' });
+  assert.deepEqual(
+    P.normalizeModelBinding({ harness: 'claude', provider: 'official', model: 'opus', effort: 'high' }),
+    { harness: 'claude', provider: 'official', model: 'opus', effort: 'high' },
+  );
+  const catalog = [
+    {
+      harness: 'claude',
+      label: 'Claude Code',
+      providers: [
+        {
+          id: 'official',
+          label: '官方',
+          models: [
+            { id: 'opus', label: 'Claude Opus', default_effort: 'high', efforts: [{ value: 'high', label: 'high' }] },
+          ],
+        },
+      ],
+    },
+  ];
+  assert.equal(
+    P.formatModelBindingLabel({ harness: 'claude', provider: 'official', model: 'opus', effort: 'high' }, catalog),
+    'Claude Code · Claude Opus · high',
+  );
+  assert.equal(P.formatModelBindingLabel({}, catalog), '跟随默认模型');
+
+  // 3) validateConfigSchema 支持顶层 object model_binding 判空与校验
+  const schema = {
+    type: 'object',
+    required: ['default_model'],
+    properties: {
+      default_model: { type: 'object', title: '默认模型', format: 'model_binding' },
+    },
+  };
+  assert.ok(P.validateConfigSchema(schema, { default_model: {} }).default_model);
+  assert.deepEqual(P.validateConfigSchema(schema, { default_model: { harness: 'claude', model: 'opus' } }), {});
+});

@@ -70,8 +70,12 @@ MEMORY_BACKUP = "memory-v2-"  # backups/memory-v2-<time>/: the memory files as t
 DESK_REGISTRY = Path("main-thread") / "desk"  # One empty file per front-desk topic id (older releases).
 RETIRED, RETIRED_DESK = "retired", "desk"  # topic.json's key and value (core/topics.py retired_topic).
 RETIRED_TOPICS = "retired-topics"
+RETIRED_SETTINGS = "retired-settings"
 RETIRED_HARNESS, RETIRED_PROVIDER = "harness", "provider"  # topic.json's ``retired`` values retired-topics writes.
 RETIRED_BACKUP = "retired-topics-"  # backups/retired-topics-<time>/: the files retired-topics changed, as it found them.
+RETIRED_SETTINGS_BACKUP = "retired-settings-"  # backups/retired-settings-<time>/: config files rewritten by retired-settings.
+RETIRED_SETTINGS_NOTICE = "retired-settings-notice.json"
+AGENT_ANYWHERE_SETTINGS = Path("agent-anywhere") / "settings.json"
 # app/launch/launch.py CHAT_DEFAULTS and LATEST_DEFAULTS (a chat's last launch, the latest anywhere), app/launch/model_usage.py USAGE.
 LAUNCH_DEFAULTS, LATEST_DEFAULTS, MODEL_USAGE = "launch-defaults", "launch-defaults.json", "model-usage.json"
 DEFAULTS_DROPPED = ("model_choice", "effort")  # A launch default's model and the budget it had for it.
@@ -272,7 +276,8 @@ def _retire(state_dir: Path, found: dict) -> tuple[int, list[str]]:
 # What maintenance --dry-run says a step not done yet would still do, by its count (``describe``).
 PENDING_WORDS = {DESK_RETIRE: "待冻结的前台话题 {} 个",
                  PROJECT_JOINED: "成员缺加入时间的专项 {} 个", MEMORY_V2: "待导入或补短码的记忆 {} 处",
-                 PREFS_V1: "待迁入网页设置的个人偏好 {} 项"}
+                 PREFS_V1: "待迁入网页设置的个人偏好 {} 项",
+                 RETIRED_SETTINGS: "待迁移或提示的退役引擎配置 {} 处"}
 
 
 def describe(state_dir: Path, name: str, count: int) -> str:
@@ -541,16 +546,272 @@ def prefs_v1(state_dir: Path, environ=None, workdir=None) -> tuple[int, list[str
     return written, failed
 
 
+def _default_fallback_harness(state_dir: Path, main_data: dict) -> str:
+    """Choose a safe active fallback Harness for migrated settings (prefer valid topic/main defaults, else roster default)."""
+    from covey.core.roster import NAMES as ACTIVE_HARNESSES, RETIRED as REMOVED_HARNESSES
+
+    active = [name for name in ACTIVE_HARNESSES if name != "acp"] or list(ACTIVE_HARNESSES)
+    topic_def = main_data.get("topic_defaults") if isinstance(main_data.get("topic_defaults"), dict) else {}
+    for candidate in (topic_def.get("harness"), main_data.get("harness")):
+        text = candidate.strip() if isinstance(candidate, str) else ""
+        if text and text in active and text not in REMOVED_HARNESSES:
+            return text
+    return active[0] if active else ""
+
+
+def read_retired_settings_notice(state_dir: Path) -> dict:
+    """Read the last retired-settings fallback notice written for ``state_dir`` (empty dict when none)."""
+    return read_object(Path(state_dir) / RETIRED_SETTINGS_NOTICE)
+
+
+def plan_retired_settings(state_dir: Path) -> dict:
+    """Read-only plan of retired/unavailable Harness references in proxy, agent-anywhere, and main-thread configs."""
+    from covey.core import butler_settings, proxy as proxy_records
+    from covey.core.roster import NAMES as ACTIVE_HARNESSES, RETIRED as REMOVED_HARNESSES
+
+    state_dir = Path(state_dir)
+    main_path = butler_settings.path(state_dir)
+    main_data = read_object(main_path) if main_path.is_file() else {}
+    fallback = _default_fallback_harness(state_dir, main_data)
+
+    def is_gone(raw) -> str:
+        text = raw.strip() if isinstance(raw, str) else ""
+        if not text:
+            return ""
+        return text if (text in REMOVED_HARNESSES or text not in ACTIVE_HARNESSES) else ""
+
+    found: dict = {"proxy": None, "agent_anywhere": None, "main_thread": [], "notices": []}
+
+    proxy_path = proxy_records.proxy_dir(state_dir) / "settings.json"
+    if proxy_path.is_file():
+        proxy_data = read_object(proxy_path)
+        old = is_gone(proxy_data.get("harness"))
+        if old:
+            found["proxy"] = {"old": old, "fallback": fallback}
+
+    anywhere_path = state_dir / AGENT_ANYWHERE_SETTINGS
+    if anywhere_path.is_file():
+        anywhere_data = read_object(anywhere_path)
+        old = is_gone(anywhere_data.get("harness"))
+        if old:
+            found["agent_anywhere"] = {"old": old, "fallback": fallback}
+
+    if main_path.is_file() and main_data:
+        old_main = is_gone(main_data.get("harness"))
+        if old_main:
+            found["main_thread"].append({"field": "harness", "old": old_main, "action": "clear"})
+        topic_def = main_data.get("topic_defaults")
+        if isinstance(topic_def, dict):
+            old_topic = is_gone(topic_def.get("harness"))
+            if old_topic:
+                found["main_thread"].append({"field": "topic_defaults", "old": old_topic, "action": "clear"})
+        fb = main_data.get("fallback")
+        if isinstance(fb, dict):
+            old_fb = is_gone(fb.get("harness"))
+            if old_fb:
+                found["main_thread"].append({"field": "fallback", "old": old_fb, "action": "disable"})
+        assist = main_data.get("assist")
+        if isinstance(assist, dict) and not assist.get("off"):
+            old_assist = is_gone(assist.get("harness"))
+            if old_assist:
+                found["notices"].append({
+                    "file": "main-thread.json",
+                    "field": "assist",
+                    "old_harness": old_assist,
+                    "new_harness": "",
+                    "action": "notice_only",
+                    "message": f"辅助模型仍指向已停用或退役引擎 {old_assist}，保留原配置不暗改，请到设置 → 模型页重新选择。",
+                })
+    return found
+
+
+def _retired_settings_left(state_dir: Path) -> int:
+    """Count pending config rewrites (or unrecorded assist notices) for ``retired-settings``."""
+    found = plan_retired_settings(state_dir)
+    count = int(found["proxy"] is not None) + int(found["agent_anywhere"] is not None) + len(found["main_thread"])
+    if found["notices"]:
+        existing = read_retired_settings_notice(state_dir)
+        recorded = {
+            (item.get("file"), item.get("field"), item.get("old_harness"))
+            for item in (existing.get("items") or ())
+            if isinstance(item, dict)
+        }
+        count += sum(
+            1 for item in found["notices"]
+            if (item["file"], item["field"], item["old_harness"]) not in recorded
+        )
+    return count
+
+
+def retire_settings(state_dir: Path) -> tuple[int, list[str]]:
+    """Migrate retired/unavailable Harness references in proxy, agent-anywhere, and main-thread configs safely."""
+    state_dir = Path(state_dir)
+    return _apply_retire_settings(state_dir, plan_retired_settings(state_dir))
+
+
+def _apply_retire_settings(state_dir: Path, found: dict) -> tuple[int, list[str]]:
+    """Apply a pre-computed ``plan_retired_settings`` plan with backup-first atomic rewrites."""
+    from covey.core import butler_settings, proxy as proxy_records
+
+    rewrite_files: list[Path] = []
+    if found["proxy"] is not None:
+        rewrite_files.append(Path(proxy_records.PROXY_DIR) / "settings.json")
+    if found["agent_anywhere"] is not None:
+        rewrite_files.append(AGENT_ANYWHERE_SETTINGS)
+    if found["main_thread"]:
+        rewrite_files.append(Path(butler_settings.FILE))
+
+    if not rewrite_files and not found["notices"]:
+        return 0, []
+
+    backup_rel = ""
+    if rewrite_files:
+        target = state_dir / "backups" / (RETIRED_SETTINGS_BACKUP + time.strftime("%Y%m%d-%H%M%S"))
+        try:
+            for rel in rewrite_files:
+                src = state_dir / rel
+                if src.is_file():
+                    (target / rel).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(src, target / rel)
+        except OSError:
+            return 0, ["backup"]
+        backup_rel = str(target.relative_to(state_dir))
+
+    written, failed = 0, []
+    notice_items: list[dict] = list(found["notices"])
+
+    if found["proxy"] is not None:
+        spec = found["proxy"]
+        proxy_path = proxy_records.proxy_dir(state_dir) / "settings.json"
+        try:
+            with proxy_records.LOCK:
+                data = read_for_write(proxy_path)
+                if data.get("harness") == spec["old"]:
+                    updated = {
+                        **data,
+                        "harness": spec["fallback"],
+                        "model": "",
+                        "effort": "",
+                        "model_changed_at": time.time(),
+                    }
+                    proxy_records.write_settings(state_dir, updated)
+                    written += 1
+                    notice_items.append({
+                        "file": "proxy/settings.json",
+                        "field": "harness",
+                        "old_harness": spec["old"],
+                        "new_harness": spec["fallback"],
+                        "action": "fallback",
+                        "message": f"代答模型原指向已停用或退役引擎 {spec['old']}，已自动回退到 {spec['fallback'] or '默认引擎'}（模型重置为默认）。",
+                    })
+        except Exception:  # noqa: BLE001 - retried on next start
+            failed.append("proxy/settings.json")
+
+    if found["agent_anywhere"] is not None:
+        spec = found["agent_anywhere"]
+        anywhere_path = state_dir / AGENT_ANYWHERE_SETTINGS
+        try:
+            with resource_lock("agent-anywhere-settings", str(anywhere_path)):
+                data = read_for_write(anywhere_path)
+                if data.get("harness") == spec["old"]:
+                    updated = {**data, "harness": spec["fallback"], "model": "", "effort": ""}
+                    write_json(anywhere_path, updated, ensure_ascii=False, indent=2)
+                    written += 1
+                    notice_items.append({
+                        "file": str(AGENT_ANYWHERE_SETTINGS),
+                        "field": "harness",
+                        "old_harness": spec["old"],
+                        "new_harness": spec["fallback"],
+                        "action": "fallback",
+                        "message": f"任意会话命令默认模型原指向已停用或退役引擎 {spec['old']}，已自动回退到 {spec['fallback'] or '默认引擎'}。",
+                    })
+        except Exception:  # noqa: BLE001 - retried on next start
+            failed.append(str(AGENT_ANYWHERE_SETTINGS))
+
+    if found["main_thread"]:
+        main_path = butler_settings.path(state_dir)
+        try:
+            with resource_lock("main-thread-settings", str(main_path)):
+                data = read_for_write(main_path)
+                changed_main = False
+                for item in found["main_thread"]:
+                    field, old, action = item["field"], item["old"], item["action"]
+                    if field == "harness" and data.get("harness") == old:
+                        data = {**data, "harness": "", "model": "", "effort": ""}
+                        data.pop("model_harness", None)
+                        changed_main = True
+                        notice_items.append({
+                            "file": "main-thread.json",
+                            "field": "harness",
+                            "old_harness": old,
+                            "new_harness": "",
+                            "action": action,
+                            "message": f"管家默认引擎原指向已停用或退役引擎 {old}，已自动回退为跟随当前可用引擎。",
+                        })
+                    elif field == "topic_defaults" and isinstance(data.get("topic_defaults"), dict) \
+                            and data["topic_defaults"].get("harness") == old:
+                        td = {**data["topic_defaults"], "harness": "", "model": "", "effort": ""}
+                        data = {**data, "topic_defaults": td}
+                        changed_main = True
+                        notice_items.append({
+                            "file": "main-thread.json",
+                            "field": "topic_defaults",
+                            "old_harness": old,
+                            "new_harness": "",
+                            "action": action,
+                            "message": f"新话题默认引擎原指向已停用或退役引擎 {old}，已自动回退为默认引擎。",
+                        })
+                    elif field == "fallback" and isinstance(data.get("fallback"), dict) \
+                            and data["fallback"].get("harness") == old:
+                        data = {k: v for k, v in data.items() if k != "fallback"}
+                        changed_main = True
+                        notice_items.append({
+                            "file": "main-thread.json",
+                            "field": "fallback",
+                            "old_harness": old,
+                            "new_harness": "",
+                            "action": action,
+                            "message": f"备用调度模型原指向已停用或退役引擎 {old}，已自动关闭备用切换，可按需重新配置。",
+                        })
+                if changed_main:
+                    write_json(main_path, data, ensure_ascii=False, indent=1)
+                    written += 1
+        except Exception:  # noqa: BLE001 - retried on next start
+            failed.append("main-thread.json")
+
+    if notice_items and not failed:
+        try:
+            write_json(
+                state_dir / RETIRED_SETTINGS_NOTICE,
+                {"at": int(time.time()), "backup": backup_rel, "items": notice_items, "dismissed": False},
+                ensure_ascii=False,
+                indent=2,
+            )
+            if not rewrite_files:
+                written += 1
+        except OSError:
+            failed.append(RETIRED_SETTINGS_NOTICE)
+
+    return written, failed
+
+
 # The steps in the order they run: name -> (what it does: files written and the keys of the records it could not
 # write; what it would still do: records, reading only). A new step is one more row: of STEPS when it needs the state
 # directory alone, of HOME_STEPS (its ``run`` given ``workdir=``) when it needs the Bridge's startup context (home or manifest env).
 STEPS = {DESK_RETIRE: (retire_desk_topics, _desk_left),
          PROJECT_JOINED: (stamp_joined, _joined_left), MEMORY_V2: (memory_v2, _memory_left),
-         RETIRED_TOPICS: (retire_topics, _retired_left)}
+         RETIRED_TOPICS: (retire_topics, _retired_left),
+         RETIRED_SETTINGS: (retire_settings, _retired_settings_left)}
 HOME_STEPS = {HOME_V1: (home_v1, _home_left), REPOS_V1: (repos_v1, _repos_left),
               PREFS_V1: (prefs_v1, lambda state_dir: sum(len(item) for item in _prefs_wanted(state_dir)))}
 # Steps that run again whenever what they would do is not nothing (``still``), done or not: what an older release wrote
 # after a rollback is taken again.
 RECURRING = frozenset({MEMORY_V2})
+def retired_settings_covers() -> list[str]:
+    """Retired and active Harness names covered by ``retired-settings`` (re-runs when an engine retires or leaves ``NAMES``)."""
+    from covey.core.roster import NAMES as ACTIVE_HARNESSES, RETIRED as REMOVED_HARNESSES
+    return [f"harness:{name}" for name in REMOVED_HARNESSES] + [f"active:{name}" for name in ACTIVE_HARNESSES]
+
+
 # Steps whose mark keeps the names they covered (name -> the names now, ``done``): one covering a name its mark lacks runs again.
-COVERS = {RETIRED_TOPICS: _retired_names}
+COVERS = {RETIRED_TOPICS: _retired_names, RETIRED_SETTINGS: retired_settings_covers}

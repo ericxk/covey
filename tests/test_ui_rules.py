@@ -1188,7 +1188,14 @@ class PhoneNavTest(unittest.TestCase):
         self.assertIn("if (!desktop && !tab) {", tsx)
         self.assertIn("<SettingsHome", tsx)
         self.assertIn("<Head title={pageTitle} back={mobileBack} />", tsx)
-        self.assertIn("const mobileBack: string = tab === PLUGINS_TAB.key && sub ? PLUGINS_TO : '/settings';", tsx)
+        self.assertIn(
+            "const mobileBack: string = tab === PLUGINS_TAB.key && sub && pageId",
+            tsx,
+        )
+        self.assertIn("? `${PLUGINS_TO}/${encodeURIComponent(sub)}`", tsx)
+        self.assertIn(": tab === PLUGINS_TAB.key && sub", tsx)
+        self.assertIn("? PLUGINS_TO", tsx)
+        self.assertIn(": '/settings';", tsx)
         home = self.read("SettingsHome.tsx")
         self.assertIn('data-testid={`settings-home-group-${grp.key}`}', home)
         self.assertIn('data-testid="settings-home-schedules"', home)

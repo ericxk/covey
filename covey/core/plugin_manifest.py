@@ -183,6 +183,22 @@ KNOWN_CONTRIBUTES_KEYS = frozenset({
     "acp_agent",
     "quota_source",
     "workbench",
+    "settings_pages",
+})
+MAX_SETTINGS_PAGES = 4
+SETTINGS_PAGE_KEYS = frozenset({"id", "title", "description", "icon", "replaces", "route"})
+SETTINGS_PAGE_REPLACES = frozenset({"", "proxy"})
+MAX_AUTH_TRACKS = 4
+AUTH_TRACK_KEYS = frozenset({
+    "id",
+    "label",
+    "connection_provider",
+    "optional",
+    "unofficial",
+    "can_login",
+    "can_logout",
+    "hint",
+    "default_state",
 })
 ENGINES_KEYS = frozenset({"covey", "plugin_protocol"})
 RUNTIME_KEYS = frozenset({
@@ -195,7 +211,15 @@ RUNTIME_KEYS = frozenset({
     "ready_timeout_seconds",
     "rpc_timeout_seconds",
 })
-AUTH_KEYS = frozenset({"connection_provider", "mode", "supported_steps", "requires_login_after_install"})
+AUTH_KEYS = frozenset({
+    "connection_provider",
+    "mode",
+    "supported_steps",
+    "requires_login_after_install",
+    "tracks",
+    "status_rpc",
+    "notice",
+})
 SECRET_SPEC_KEYS = frozenset({"key", "title", "description", "managed_by", "required"})
 SETTINGS_CHECK_KEYS = frozenset({"enabled", "timeout_seconds", "command", "args", "env_from_config"})
 PERMISSIONS_KEYS = frozenset({
@@ -314,19 +338,58 @@ class RuntimeSpec:
 
 
 @dataclass(frozen=True)
+class AuthTrackSpec:
+    id: str
+    label: str
+    connection_provider: str = ""
+    optional: bool = False
+    unofficial: bool = False
+    can_login: bool = True
+    can_logout: bool = True
+    hint: str = ""
+    default_state: str = "signed_out"
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "label": self.label,
+            "optional": self.optional,
+            "unofficial": self.unofficial,
+            "can_login": self.can_login,
+            "can_logout": self.can_logout,
+            "default_state": self.default_state,
+        }
+        if self.connection_provider:
+            out["connection_provider"] = self.connection_provider
+        if self.hint:
+            out["hint"] = self.hint
+        return out
+
+
+@dataclass(frozen=True)
 class AuthSpec:
     connection_provider: str
     mode: str
     supported_steps: tuple[str, ...]
     requires_login_after_install: bool
+    tracks: tuple[AuthTrackSpec, ...] = ()
+    status_rpc: bool = False
+    notice: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "connection_provider": self.connection_provider,
             "mode": self.mode,
             "supported_steps": list(self.supported_steps),
             "requires_login_after_install": self.requires_login_after_install,
         }
+        if self.tracks:
+            out["tracks"] = [t.to_dict() for t in self.tracks]
+        if self.status_rpc:
+            out["status_rpc"] = True
+        if self.notice:
+            out["notice"] = self.notice
+        return out
 
 
 @dataclass(frozen=True)
@@ -443,6 +506,30 @@ class WorkbenchEntrySpec:
 
 
 @dataclass(frozen=True)
+class SettingsPageSpec:
+    id: str
+    title: str
+    icon: str = "wrench"
+    description: str = ""
+    replaces: str = ""
+    route: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "id": self.id,
+            "title": self.title,
+            "icon": self.icon,
+        }
+        if self.description:
+            out["description"] = self.description
+        if self.replaces:
+            out["replaces"] = self.replaces
+        if self.route:
+            out["route"] = self.route
+        return out
+
+
+@dataclass(frozen=True)
 class Manifest:
     manifest_version: int
     id: str
@@ -468,6 +555,7 @@ class Manifest:
     acp_agent: AcpAgentSpec | None = None
     quota_source: QuotaSourceSpec | None = None
     workbench: tuple[WorkbenchEntrySpec, ...] = ()
+    settings_pages: tuple[SettingsPageSpec, ...] = ()
 
     @property
     def is_declarative_only(self) -> bool:
@@ -1273,17 +1361,87 @@ def _parse_workbench(raw: Any, runtime: RuntimeSpec | None) -> tuple[WorkbenchEn
     return tuple(entries)
 
 
+def _parse_settings_pages(raw: Any, runtime: RuntimeSpec | None) -> tuple[SettingsPageSpec, ...]:
+    if not isinstance(raw, list):
+        raise ManifestError("contributes.settings_pages", "settings_pages 必须是数组")
+    if len(raw) > MAX_SETTINGS_PAGES:
+        raise ManifestError("contributes.settings_pages", f"单个插件最多声明 {MAX_SETTINGS_PAGES} 个设置子页")
+    if raw and runtime is None:
+        raise ManifestError("contributes.settings_pages", "声明 settings_pages 需要提供 runtime 以响应 workbench RPC")
+    seen_ids: set[str] = set()
+    pages: list[SettingsPageSpec] = []
+    for idx, item in enumerate(raw):
+        path = f"contributes.settings_pages[{idx}]"
+        if not isinstance(item, dict):
+            raise ManifestError(path, "必须是 JSON 对象")
+        forbidden = sorted(set(item) & WORKBENCH_FORBIDDEN_KEYS)
+        if forbidden:
+            raise ManifestError(
+                f"{path}.{forbidden[0]}",
+                f"禁止声明 {forbidden[0]} 字段（排序归宿主控制，且禁止注入 HTML 或 iframe）",
+            )
+        obj = _check_keys(item, SETTINGS_PAGE_KEYS, path)
+        page_id = obj.get("id")
+        if not isinstance(page_id, str) or not WORKBENCH_ENTRY_ID_RE.fullmatch(page_id):
+            raise ManifestError(f"{path}.id", f"设置页 id 不合法: {page_id!r}")
+        if page_id in seen_ids:
+            raise ManifestError(f"{path}.id", f"设置页 id 重复: {page_id!r}")
+        seen_ids.add(page_id)
+
+        title = obj.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
+            raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        title = title.strip()
+
+        icon = obj.get("icon", "wrench")
+        if not isinstance(icon, str) or icon not in WORKBENCH_ICONS:
+            raise ManifestError(f"{path}.icon", f"icon 必须在 24 个标准语义图标白名单内: {icon!r}")
+
+        desc_raw = obj.get("description", "")
+        if not isinstance(desc_raw, str) or len(desc_raw.strip()) > 120:
+            raise ManifestError(f"{path}.description", "description 必须是 120 字以内字符串")
+        description = desc_raw.strip()
+
+        replaces = obj.get("replaces", "")
+        if not isinstance(replaces, str) or replaces not in SETTINGS_PAGE_REPLACES:
+            raise ManifestError(f"{path}.replaces", "replaces 仅支持为空或 'proxy'")
+
+        route_raw = obj.get("route", "")
+        if not isinstance(route_raw, str) or len(route_raw.strip()) > 128:
+            raise ManifestError(f"{path}.route", "route 必须是 128 字以内字符串")
+        route = route_raw.strip()
+
+        pages.append(
+            SettingsPageSpec(
+                id=page_id,
+                title=title,
+                icon=icon,
+                description=description,
+                replaces=replaces,
+                route=route,
+            )
+        )
+    return tuple(pages)
+
+
 def _parse_contributes(
     raw: Any,
     runtime: RuntimeSpec | None,
     warnings: list[str],
-) -> tuple[tuple[str, ...], AcpAgentSpec | None, QuotaSourceSpec | None, tuple[WorkbenchEntrySpec, ...]]:
+) -> tuple[
+    tuple[str, ...],
+    AcpAgentSpec | None,
+    QuotaSourceSpec | None,
+    tuple[WorkbenchEntrySpec, ...],
+    tuple[SettingsPageSpec, ...],
+]:
     if not isinstance(raw, dict):
         raise ManifestError("contributes", "contributes 必须是 JSON 对象")
     slots: list[str] = []
     acp_agent: AcpAgentSpec | None = None
     quota_source: QuotaSourceSpec | None = None
     workbench: tuple[WorkbenchEntrySpec, ...] = ()
+    settings_pages: tuple[SettingsPageSpec, ...] = ()
     for key in raw:
         if key not in KNOWN_CONTRIBUTES_KEYS:
             warnings.append(f"忽略未知扩展点 contributes.{key}（可能需要更新 Covey 版本）")
@@ -1360,6 +1518,9 @@ def _parse_contributes(
         if workbench:
             slots.append("workbench")
 
+    if "settings_pages" in raw and raw["settings_pages"] is not None:
+        settings_pages = _parse_settings_pages(raw["settings_pages"], runtime)
+
     if runtime is not None and runtime.kind == "core_hook" and "core_hook" not in slots:
         slots.append("core_hook")
     if not slots:
@@ -1367,7 +1528,63 @@ def _parse_contributes(
             slots.append("declarative")
         else:
             raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source/workbench）")
-    return tuple(slots), acp_agent, quota_source, workbench
+    return tuple(slots), acp_agent, quota_source, workbench, settings_pages
+
+
+def _parse_auth_tracks(raw: Any, default_provider: str) -> tuple[AuthTrackSpec, ...]:
+    if raw is None:
+        return ()
+    if not isinstance(raw, list):
+        raise ManifestError("auth.tracks", "tracks 必须是数组")
+    if len(raw) > MAX_AUTH_TRACKS:
+        raise ManifestError("auth.tracks", f"最多声明 {MAX_AUTH_TRACKS} 条登录轨")
+    seen_ids: set[str] = set()
+    tracks: list[AuthTrackSpec] = []
+    for idx, item in enumerate(raw):
+        path = f"auth.tracks[{idx}]"
+        obj = _check_keys(item, AUTH_TRACK_KEYS, path)
+        track_id = obj.get("id")
+        if not isinstance(track_id, str) or not WORKBENCH_ENTRY_ID_RE.fullmatch(track_id):
+            raise ManifestError(f"{path}.id", f"登录轨 id 不合法: {track_id!r}")
+        if track_id in seen_ids:
+            raise ManifestError(f"{path}.id", f"登录轨 id 重复: {track_id!r}")
+        seen_ids.add(track_id)
+
+        label = obj.get("label")
+        if not isinstance(label, str) or not label.strip() or len(label.strip()) > 40:
+            raise ManifestError(f"{path}.label", "label 必须是 1..40 字非空字符串")
+
+        provider = obj.get("connection_provider", default_provider)
+        if not isinstance(provider, str) or len(provider.strip()) > 64:
+            raise ManifestError(f"{path}.connection_provider", "connection_provider 必须是 64 字以内字符串")
+        provider = provider.strip()
+
+        for bkey in ("optional", "unofficial", "can_login", "can_logout"):
+            if bkey in obj and not isinstance(obj[bkey], bool):
+                raise ManifestError(f"{path}.{bkey}", f"{bkey} 必须是布尔值")
+
+        hint_raw = obj.get("hint", "")
+        if not isinstance(hint_raw, str) or len(hint_raw.strip()) > 120:
+            raise ManifestError(f"{path}.hint", "hint 必须是 120 字以内字符串")
+
+        default_state = obj.get("default_state", "signed_out")
+        if not isinstance(default_state, str) or default_state not in AUTH_STATES:
+            raise ManifestError(f"{path}.default_state", f"default_state 须为 {'/'.join(AUTH_STATES)}")
+
+        tracks.append(
+            AuthTrackSpec(
+                id=track_id,
+                label=label.strip(),
+                connection_provider=provider,
+                optional=bool(obj.get("optional", False)),
+                unofficial=bool(obj.get("unofficial", False)),
+                can_login=bool(obj.get("can_login", True)),
+                can_logout=bool(obj.get("can_logout", obj.get("can_login", True))),
+                hint=hint_raw.strip(),
+                default_state=default_state,
+            )
+        )
+    return tuple(tracks)
 
 
 def _parse_auth(raw: Any) -> AuthSpec | None:
@@ -1387,11 +1604,21 @@ def _parse_auth(raw: Any) -> AuthSpec | None:
     req_login = obj.get("requires_login_after_install", False)
     if not isinstance(req_login, bool):
         raise ManifestError("auth.requires_login_after_install", "必须是布尔值")
+    tracks = _parse_auth_tracks(obj.get("tracks"), provider)
+    status_rpc = obj.get("status_rpc", False)
+    if not isinstance(status_rpc, bool):
+        raise ManifestError("auth.status_rpc", "status_rpc 必须是布尔值")
+    notice_raw = obj.get("notice", "")
+    if not isinstance(notice_raw, str) or len(notice_raw.strip()) > 200:
+        raise ManifestError("auth.notice", "notice 必须是 200 字以内字符串")
     return AuthSpec(
         connection_provider=provider,
         mode=mode,
         supported_steps=tuple(steps),
         requires_login_after_install=req_login,
+        tracks=tracks,
+        status_rpc=status_rpc,
+        notice=notice_raw.strip(),
     )
 
 
@@ -1532,7 +1759,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     if isinstance(protocol, bool) or not isinstance(protocol, int):
         raise ManifestError("engines.plugin_protocol", "engines.plugin_protocol 必须是整数")
 
-    slots, acp_agent, quota_source, workbench = _parse_contributes(obj.get("contributes"), runtime, warnings)
+    slots, acp_agent, quota_source, workbench, settings_pages = _parse_contributes(obj.get("contributes"), runtime, warnings)
     auth = _parse_auth(obj.get("auth"))
     secrets = _parse_secrets(obj.get("secrets"))
     secret_keys = tuple(item.key for item in secrets)
@@ -1571,6 +1798,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         acp_agent=acp_agent,
         quota_source=quota_source,
         workbench=workbench,
+        settings_pages=settings_pages,
     )
 
 

@@ -1572,6 +1572,29 @@ export interface SettingsConfigPage {
   reminders?: SettingsRow[];
   /** 定时自动升级（每天几点检查并更新）：写入 main-thread.json，由「更新」页签渲染 */
   auto_upgrade?: SettingsRow;
+  /** 本机可用 4 级模型树（Harness → 供应商 → 模型 → 思考预算），供插件 format:"model_binding" 选择器使用 */
+  model_catalog?: ModelCatalogHarness[];
+}
+
+export interface ModelCatalogEffort {
+  value: string;
+  label: string;
+}
+export interface ModelCatalogModel {
+  id: string;
+  label: string;
+  default_effort?: string;
+  efforts: ModelCatalogEffort[];
+}
+export interface ModelCatalogProvider {
+  id: string;
+  label: string;
+  models: ModelCatalogModel[];
+}
+export interface ModelCatalogHarness {
+  harness: string;
+  label: string;
+  providers: ModelCatalogProvider[];
 }
 /** v64：扩展设置的一行。text 是文字框（失焦或回车保存），select 在 options 里选一项（选了就保存） */
 export interface SettingsExtensionRow {
@@ -1956,6 +1979,14 @@ export interface SettingsData {
   home?: SettingsHomePage | SettingsError;
   /** 设置页「能做什么」（只读）：同飞书设置卡这一部分的 view（covey/cards/about_panel.py）；旧 Covey 不推 */
   about?: SettingsAbout;
+  /** 启用插件声明接管顶层「代答」设置页时的重定向目标 */
+  proxy_redirect?: PluginProxyRedirect;
+}
+
+export interface PluginProxyRedirect {
+  plugin_id: string;
+  page_id: string;
+  title: string;
 }
 /** 「能做什么」的一项可选功能 */
 export interface SettingsAboutFeature {
@@ -2972,6 +3003,102 @@ export interface PluginWorkbenchEntry {
   dirty_rev?: number;
 }
 
+export interface PluginSettingsPageEntry {
+  id: string;
+  title: string;
+  icon: PluginWorkbenchIcon;
+  description?: string;
+  replaces?: '' | 'proxy';
+  route?: string;
+}
+
+export interface PluginConfirmOffMeta {
+  text: string;
+  confirm_label?: string;
+  cancel_label?: string;
+}
+
+export interface PluginModelBinding {
+  harness?: string;
+  provider?: string;
+  model?: string;
+  effort?: string;
+}
+
+export interface PluginSettingsFieldItem {
+  key: string;
+  label: string;
+  description?: string;
+  type: 'boolean' | 'model_binding' | 'select' | 'text' | 'status';
+  value?: unknown;
+  action_id?: string;
+  options?: Array<{ value: string; label: string }>;
+  placeholder?: string;
+  confirm_off?: PluginConfirmOffMeta;
+  tone?: 'done' | 'run' | 'wait' | 'fail' | 'stop';
+  status_text?: string;
+  button_label?: string;
+  button_action_id?: string;
+  disabled?: boolean;
+}
+
+export interface PluginRemoteListAddOption {
+  key: string;
+  label: string;
+  default?: boolean;
+}
+
+export interface PluginRemoteListItem {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  paused?: boolean;
+  can_pause?: boolean;
+  can_remove?: boolean;
+  remove_confirm?: string;
+}
+
+export interface PluginRemoteListCandidate {
+  id: string;
+  title: string;
+  subtitle?: string;
+  badge?: string;
+  added?: boolean;
+  payload?: Record<string, unknown>;
+}
+
+export interface PluginSettingsSection {
+  id: string;
+  kind: 'notice' | 'fields' | 'remote_list';
+  title?: string;
+  description?: string;
+  tone?: 'info' | 'warn' | 'fail';
+  text?: string;
+  fields?: PluginSettingsFieldItem[];
+  search_placeholder?: string;
+  empty_text?: string;
+  search_action_id?: string;
+  add_action_id?: string;
+  pause_action_id?: string;
+  resume_action_id?: string;
+  remove_action_id?: string;
+  add_options?: PluginRemoteListAddOption[];
+  items?: PluginRemoteListItem[];
+}
+
+export interface PluginSettingsViewData {
+  ok?: boolean;
+  title?: string;
+  summary?: string;
+  rev?: string;
+  sections?: PluginSettingsSection[];
+  error_code?: string;
+  error_text?: string;
+  reauth_hint?: string;
+  missing_scopes?: string[];
+}
+
 export interface PluginIndexItem {
   id: string;
   name: string;
@@ -2992,6 +3119,7 @@ export interface PluginIndexItem {
   unofficial?: boolean;
   has_inbox?: boolean;
   workbench?: PluginWorkbenchEntry[];
+  settings_pages?: PluginSettingsPageEntry[];
   updated_at: number;
 }
 
@@ -3059,7 +3187,7 @@ export interface PluginConfigFieldSchema {
   title?: string;
   description?: string;
   default?: unknown;
-  format?: 'email' | 'uri' | 'model' | string;
+  format?: 'email' | 'uri' | 'model' | 'model_binding' | string;
   multiline?: boolean;
   min_length?: number;
   max_length?: number;
@@ -3075,6 +3203,7 @@ export interface PluginConfigFieldSchema {
   clears_secrets?: string[];
   readonly?: boolean;
   placeholder?: string;
+  confirm_off?: PluginConfirmOffMeta;
 }
 
 export interface PluginConfigSchema {
@@ -3116,6 +3245,7 @@ export interface PluginDetailData {
   uptime_sec?: number;
   has_inbox?: boolean;
   workbench?: PluginWorkbenchEntry[];
+  settings_pages?: PluginSettingsPageEntry[];
   auth_tracks?: PluginAuthTrack[];
   channel_notice?: string;
   config_schema?: PluginConfigSchema;

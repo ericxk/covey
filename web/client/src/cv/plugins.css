@@ -781,6 +781,258 @@
     flex-wrap: wrap;
   }
 
+  /* 插件独立设置子页与通用控件（4 级模型选择器、confirm_off 确认行、远程搜索白名单） */
+  .cv .plg-page-hd {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    margin-bottom: var(--sp-3);
+  }
+
+  .cv .plg-page-err-body {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-3);
+    flex: 1;
+    flex-wrap: wrap;
+  }
+
+  .cv .plg-page-entry {
+    width: 100%;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
+    color: inherit;
+    transition: background-color 0.14s;
+  }
+
+  .cv .plg-page-entry:hover {
+    background: var(--bg-subtle);
+  }
+
+  .cv .plg-page-entry-ico {
+    width: 32px;
+    height: 32px;
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .cv .plg-page-entry-arr {
+    width: 16px;
+    height: 16px;
+    color: var(--ink-3);
+    flex-shrink: 0;
+  }
+
+  .cv .plg-confirm-wrap {
+    margin-top: var(--sp-2);
+  }
+
+  .cv .plg-mb-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    max-width: 100%;
+  }
+
+  .cv .plg-mb-btn.err {
+    border-color: var(--fail);
+  }
+
+  .cv .plg-mb-ico {
+    width: 14px;
+    height: 14px;
+    color: var(--ink-3);
+    flex-shrink: 0;
+  }
+
+  .cv .plg-mb-pop {
+    position: fixed;
+    z-index: var(--z-modal);
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-lg);
+    background: var(--surface);
+    box-shadow: var(--shadow);
+    overflow: hidden;
+  }
+
+  .cv .plg-mb-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-3) var(--sp-3) var(--sp-2);
+    border-bottom: 1px solid var(--hairline);
+  }
+
+  .cv .plg-mb-t {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ink);
+  }
+
+  .cv .plg-mb-x {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    cursor: pointer;
+    flex-shrink: 0;
+  }
+
+  .cv .plg-mb-x:hover {
+    background: var(--bg-subtle);
+    color: var(--ink);
+  }
+
+  .cv .plg-mb-x > svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .cv .plg-mb-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+    padding: var(--sp-3);
+  }
+
+  .cv .plg-mb-row {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .cv .plg-mb-lbl {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-2);
+  }
+
+  .cv .plg-mb-row .st-sel {
+    width: 100%;
+  }
+
+  .cv .plg-mb-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .plg-rl-search-row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    width: 100%;
+  }
+
+  .cv .plg-rl-input-wrap {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+  }
+
+  .cv .plg-rl-ico {
+    position: absolute;
+    left: 10px;
+    width: 14px;
+    height: 14px;
+    color: var(--ink-3);
+    pointer-events: none;
+  }
+
+  .cv .plg-rl-input {
+    width: 100%;
+    height: 36px;
+    padding: 0 10px 0 32px;
+    border: 1px solid var(--hairline-strong);
+    border-radius: var(--r-md);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: var(--fs-sm);
+    outline: none;
+    transition: border-color 0.14s;
+  }
+
+  .cv .plg-rl-input:focus {
+    border-color: var(--accent-t);
+  }
+
+  .cv .plg-rl-opts {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    flex-wrap: wrap;
+  }
+
+  .cv .plg-rl-chk {
+    margin: 0;
+  }
+
+  .cv .plg-rl-cands {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .plg-rl-cands-hd {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+  }
+
+  .cv .plg-link-btn {
+    border: 0;
+    background: transparent;
+    padding: 0;
+    color: var(--accent-t);
+    font-size: var(--fs-xs);
+    cursor: pointer;
+  }
+
+  .cv .plg-rl-cand-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0;
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .plg-rl-meta {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .cv .plg-rl-name {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-medium);
+    color: var(--ink);
+  }
+
   /* 表单控件 */
   .cv .plg-item-stack {
     flex-direction: column;
@@ -2010,5 +2262,60 @@
 
   .cv.m .plg-log-box {
     max-height: 48dvh;
+  }
+
+  .cv.m .st-item.plg-page-entry {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-3);
+    min-height: 56px;
+  }
+
+  .cv.m .plg-page-hd {
+    flex-direction: row;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  .cv.m .plg-page-hd > .btn {
+    flex: 0 0 auto;
+    width: auto;
+  }
+
+  .cv.m .plg-mb-pop.plg-mb-sheet {
+    position: relative;
+    width: 100%;
+    max-width: 100%;
+    border-radius: var(--r-lg) var(--r-lg) 0 0;
+    border-left: 0;
+    border-right: 0;
+    border-bottom: 0;
+    padding-bottom: var(--sa-b);
+  }
+
+  .cv.m .plg-mb-x {
+    width: var(--hit);
+    height: var(--hit);
+  }
+
+  .cv.m .plg-rl-search-row {
+    flex-wrap: wrap;
+  }
+
+  .cv.m .plg-rl-input {
+    min-height: var(--hit);
+    font-size: var(--fs-input);
+  }
+
+  .cv.m .plg-mb-btn {
+    width: 100%;
+    justify-content: space-between;
+    min-height: var(--hit);
+  }
+
+  .cv.m .plg-mb-row .st-sel {
+    min-height: var(--hit);
+    font-size: var(--fs-input);
   }
 }

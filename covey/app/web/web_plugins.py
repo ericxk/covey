@@ -425,7 +425,16 @@ def _normalize_schema_field(raw: dict[str, Any]) -> dict[str, Any]:
     placeholder = raw["placeholder"] if "placeholder" in raw else raw.get("x-placeholder")
     if isinstance(placeholder, str) and placeholder:
         out["placeholder"] = _clip_chars(placeholder, 80)
-    if out["type"] == "object" and isinstance(raw.get("properties"), dict):
+    raw_confirm_off = raw.get("confirm_off")
+    if isinstance(raw_confirm_off, str) and raw_confirm_off.strip():
+        out["confirm_off"] = {"text": _clip_chars(raw_confirm_off.strip(), 160)}
+    elif isinstance(raw_confirm_off, dict) and isinstance(raw_confirm_off.get("text"), str) and raw_confirm_off["text"].strip():
+        confirm_obj: dict[str, str] = {"text": _clip_chars(raw_confirm_off["text"].strip(), 160)}
+        for lk in ("confirm_label", "cancel_label"):
+            if isinstance(raw_confirm_off.get(lk), str) and raw_confirm_off[lk].strip():
+                confirm_obj[lk] = _clip_chars(raw_confirm_off[lk].strip(), 24)
+        out["confirm_off"] = confirm_obj
+    if out["type"] == "object" and out.get("format") != "model_binding" and isinstance(raw.get("properties"), dict):
         out["properties"] = {
             str(k): _normalize_schema_field(v)
             for k, v in raw["properties"].items()
@@ -539,6 +548,9 @@ def _enforce_index_budget(data: dict[str, Any]) -> dict[str, Any]:
         for wb in item.get("workbench") or ():
             if isinstance(wb, dict) and "description" in wb:
                 wb["description"] = _clip_chars(wb["description"], 40)
+        for sp in item.get("settings_pages") or ():
+            if isinstance(sp, dict) and "description" in sp:
+                sp["description"] = _clip_chars(sp["description"], 40)
     for mkt in data.get("markets") or ():
         if "error" in mkt:
             mkt["error"] = _clip_chars(mkt["error"], 60)
@@ -556,6 +568,9 @@ def _enforce_index_budget(data: dict[str, Any]) -> dict[str, Any]:
             if isinstance(wb, dict):
                 wb.pop("description", None)
                 wb.pop("open_external_label", None)
+        for sp in item.get("settings_pages") or ():
+            if isinstance(sp, dict):
+                sp.pop("description", None)
     items = data.get("items") or []
     while items and _json_bytes(data) > INDEX_MAX_BYTES:
         items.pop()
@@ -1232,6 +1247,7 @@ class WebPlugins:
         self._workers: set[threading.Thread] = set()
         self._market_status: dict[str, dict[str, Any]] = {}
         self._workbench_state: dict[tuple[str, str], dict[str, Any]] = {}
+        self._auth_status_cache: dict[str, dict[str, Any]] = {}
         self._dirty_seq = 0
         self._dirty_last_push = 0.0
         self._dirty_timer: threading.Timer | None = None
@@ -1302,6 +1318,48 @@ class WebPlugins:
     def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
         if method == "workbench.dirty":
             self.handle_workbench_dirty(plugin_id, params)
+        elif method == "auth.status":
+            self.handle_auth_status(plugin_id, params)
+
+    def handle_auth_status(self, plugin_id: str, params: dict[str, Any]) -> bool:
+        """Accept a plugin's one-way ``auth.status`` notification in memory (<= 4 KiB) for multi-track auth cards."""
+        pid = str(plugin_id or "").strip()
+        if not web_sync.PLUGIN_ID_RE.fullmatch(pid):
+            return False
+        if not isinstance(params, dict) or _json_bytes(params) > 4096:
+            self.runtime.log(f"ignored oversized or invalid auth.status from {pid}")
+            return False
+        raw_tracks = params.get("tracks")
+        clean_tracks: list[dict[str, Any]] = []
+        if isinstance(raw_tracks, list):
+            seen: set[str] = set()
+            for item in raw_tracks[: plugin_manifest.MAX_AUTH_TRACKS]:
+                if not isinstance(item, dict):
+                    continue
+                tid = str(item.get("track_id") or "").strip()
+                if not tid or not _TRACK_ID_RE.fullmatch(tid) or tid in seen:
+                    continue
+                seen.add(tid)
+                state = str(item.get("state") or "unknown").strip()
+                if state not in plugin_manifest.AUTH_STATES:
+                    state = "unknown"
+                row: dict[str, Any] = {"track_id": tid, "state": state}
+                if isinstance(item.get("label"), str) and item["label"].strip():
+                    row["label"] = _clip_chars(item["label"].strip(), 40)
+                if isinstance(item.get("account"), str) and item["account"].strip():
+                    row["account"] = _clip_chars(item["account"].strip(), 60)
+                if isinstance(item.get("hint"), str) and item["hint"].strip():
+                    row["hint"] = _clip_chars(item["hint"].strip(), 120)
+                for bkey in ("optional", "unofficial", "can_login", "can_logout"):
+                    if isinstance(item.get(bkey), bool):
+                        row[bkey] = item[bkey]
+                clean_tracks.append(row)
+        notice = _clip_chars(params.get("notice") or "", 200) if isinstance(params.get("notice"), str) else ""
+        with self._lock:
+            self._auth_status_cache[pid] = {"tracks": clean_tracks, "notice": notice}
+        self._bump_change()
+        self._notify_changed()
+        return True
 
     def handle_workbench_dirty(self, plugin_id: str, params: dict[str, Any]) -> bool:
         """Accept a plugin's one-way ``workbench.dirty`` hint in memory (<= 1 KiB, zero disk/message-body storage)."""
@@ -1575,6 +1633,66 @@ class WebPlugins:
         entry: dict[str, Any],
         extra: dict[str, Any],
     ) -> list[dict[str, Any]]:
+        if manifest is not None and manifest.auth is not None and manifest.auth.tracks:
+            owned, shared = plugin_store.connections_for_plugin(mgr.paths, plugin_id)
+            by_cid = {str(c.get("id") or ""): c for c in owned + shared}
+            by_provider: dict[str, list[dict[str, Any]]] = {}
+            for conn in owned + shared:
+                prov = str(conn.get("provider") or "")
+                if prov:
+                    by_provider.setdefault(prov, []).append(conn)
+            with self._lock:
+                cached = dict(self._auth_status_cache.get(plugin_id) or {})
+            live_by_id = {
+                str(t.get("track_id") or ""): t
+                for t in (cached.get("tracks") or ())
+                if isinstance(t, dict)
+            }
+            tracks_out: list[dict[str, Any]] = []
+            for spec in manifest.auth.tracks:
+                prov = spec.connection_provider or manifest.auth.connection_provider
+                conn = by_cid.get(f"{prov}:{spec.id}") if prov else None
+                if conn is None and prov:
+                    matches = by_provider.get(prov) or []
+                    if len(matches) == 1:
+                        conn = matches[0]
+                live = live_by_id.get(spec.id)
+                if live is not None:
+                    state = str(live.get("state") or spec.default_state)
+                elif conn is not None:
+                    state = str(conn.get("auth_state") or "signed_out")
+                else:
+                    state = spec.default_state
+                if state not in plugin_manifest.AUTH_STATES:
+                    state = "unknown"
+                account = ""
+                if live is not None and live.get("account"):
+                    account = str(live["account"])
+                elif conn is not None:
+                    conn_display = str(conn.get("display_name") or "")
+                    account = conn_display if conn_display else str(conn.get("account_id") or "")
+                can_login = bool(live["can_login"]) if (live is not None and isinstance(live.get("can_login"), bool)) else spec.can_login
+                raw_can_logout = (
+                    bool(live["can_logout"])
+                    if (live is not None and isinstance(live.get("can_logout"), bool))
+                    else spec.can_logout
+                )
+                track_row: dict[str, Any] = {
+                    "track_id": spec.id,
+                    "label": str(live["label"]) if (live is not None and live.get("label")) else spec.label,
+                    "optional": bool(live["optional"]) if (live is not None and isinstance(live.get("optional"), bool)) else spec.optional,
+                    "unofficial": bool(live["unofficial"]) if (live is not None and isinstance(live.get("unofficial"), bool)) else spec.unofficial,
+                    "state": state,
+                    "can_login": can_login,
+                    "can_logout": bool(raw_can_logout and state == "signed_in"),
+                }
+                hint = str(live["hint"]) if (live is not None and live.get("hint")) else spec.hint
+                if hint:
+                    track_row["hint"] = hint
+                if account:
+                    track_row["account"] = account
+                tracks_out.append(track_row)
+            return tracks_out
         if isinstance(extra.get("auth_tracks"), list):
             return [dict(track) for track in extra["auth_tracks"] if isinstance(track, dict)]
         if manifest is None or manifest.auth is None:
@@ -1759,6 +1877,13 @@ class WebPlugins:
                     wb_projected.append(wb_row)
                 if wb_projected:
                     idx_row["workbench"] = wb_projected
+            settings_pages_out = (
+                [page.to_dict() for page in manifest.settings_pages]
+                if manifest is not None and manifest.settings_pages
+                else []
+            )
+            if settings_pages_out:
+                idx_row["settings_pages"] = settings_pages_out
             index_items.append(idx_row)
 
             # Build plugin:item:<id> detail payload (5 sections, zero plaintext secrets, zero local absolute paths).
@@ -1904,10 +2029,15 @@ class WebPlugins:
                 detail["has_inbox"] = True
             if "workbench" in idx_row:
                 detail["workbench"] = idx_row["workbench"]
+            if settings_pages_out:
+                detail["settings_pages"] = settings_pages_out
             auth_tracks = self._build_auth_tracks(mgr, pid, manifest, entry, extra)
             if auth_tracks:
                 detail["auth_tracks"] = auth_tracks
-            channel_notice = str(extra.get("channel_notice") or "").strip()
+            with self._lock:
+                cached_auth_notice = str((self._auth_status_cache.get(pid) or {}).get("notice") or "").strip()
+            manifest_auth_notice = manifest.auth.notice if (manifest is not None and manifest.auth is not None) else ""
+            channel_notice = cached_auth_notice or manifest_auth_notice or str(extra.get("channel_notice") or "").strip()
             if channel_notice:
                 detail["channel_notice"] = _clip_chars(channel_notice, 200)
             if config_schema is not None:
@@ -2189,12 +2319,18 @@ class WebPlugins:
         *,
         entry_id: str = "",
         template: str = "",
-    ) -> tuple[plugin_manifest.Manifest, plugin_manifest.WorkbenchEntrySpec]:
+    ) -> tuple[plugin_manifest.Manifest, plugin_manifest.WorkbenchEntrySpec | plugin_manifest.SettingsPageSpec]:
         record = plugin_store.get_installed(mgr.paths, plugin_id)
         if record is None or not record.get("enabled"):
             raise ValueError(f"插件 {plugin_id} 未安装或未启用")
         version = str(record.get("current_version") or "").strip()
         manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(plugin_id, version))
+        if not template and entry_id and manifest.settings_pages:
+            matched_page = next((p for p in manifest.settings_pages if p.id == entry_id), None)
+            if matched_page is not None:
+                if manifest.runtime is None:
+                    raise ValueError(f"设置页入口 {entry_id} 需要声明 runtime 以响应 RPC")
+                return manifest, matched_page
         if not manifest.workbench:
             raise ValueError(f"插件 {plugin_id} 未声明工作台入口")
         candidates = [w for w in manifest.workbench if not template or w.template == template]
@@ -2263,6 +2399,9 @@ class WebPlugins:
             "im_chats_search": "chats",
             "im_messages": "messages",
             "im_members": "members",
+            "workbench_view": "items" if isinstance(result.get("items"), list) else (
+                "candidates" if isinstance(result.get("candidates"), list) else None
+            ),
         }.get(action)
         if list_key and isinstance(result.get(list_key), list):
             rows = list(result[list_key])
@@ -2414,7 +2553,10 @@ class WebPlugins:
         sanitized = self._sanitize_workbench_tree(resp, redactor)
         assert isinstance(sanitized, dict)
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
-        return f"已执行 {action}", bounded, False
+        should_push = bool(is_write and bounded.get("refresh_plugin") is True)
+        if should_push:
+            self._bump_change()
+        return f"已执行 {action}", bounded, should_push
 
     # -- preview / install / upgrade / rollback / uninstall ----------------------------------------------------------------
 
@@ -2842,6 +2984,10 @@ class WebPlugins:
             raise ValueError(f"未安装插件：{plugin_id}")
         manifest = plugin_manifest.load_manifest(mgr.paths.plugin_version_dir(plugin_id, str(record["current_version"])))
         provider = manifest.auth.connection_provider if manifest.auth is not None else plugin_id
+        if track_id and manifest.auth is not None and manifest.auth.tracks:
+            matched = next((t for t in manifest.auth.tracks if t.id == track_id), None)
+            if matched is not None and matched.connection_provider:
+                provider = matched.connection_provider
         suffix = track_id or "default"
         return f"{provider}:{suffix}"
 
@@ -2906,15 +3052,33 @@ class WebPlugins:
             with managed.lock:
                 alive = bool(managed.client is not None and managed.client.is_alive and managed.client.initialized)
             if alive:
+                logout_params: dict[str, Any] = {"connection_id": cid}
+                if track_id:
+                    logout_params["track_id"] = track_id
                 try:
-                    mgr.supervisor.call(pid, "auth.logout", {"connection_id": cid}, timeout=5.0, allow_disabled=True)
+                    mgr.supervisor.call(pid, "auth.logout", logout_params, timeout=5.0, allow_disabled=True)
                 except Exception as exc:  # noqa: BLE001 - best-effort remote logout; local shred always proceeds
                     managed.log_ring.append(f"通知插件退出登录失败（已继续清理本地凭据）: {exc}", source="host", level="warn")
             plugin_secrets.shred_connection_secrets(mgr.paths, cid)
             plugin_store.set_connection_auth_state(mgr.paths, cid, "signed_out")
+        with self._lock:
+            cached = self._auth_status_cache.get(pid)
+            if isinstance(cached, dict) and isinstance(cached.get("tracks"), list):
+                updated_tracks = []
+                for row in cached["tracks"]:
+                    if isinstance(row, dict) and (not track_id or row.get("track_id") == track_id):
+                        updated_tracks.append({**row, "state": "signed_out", "can_logout": False})
+                    else:
+                        updated_tracks.append(row)
+                self._auth_status_cache[pid] = {**cached, "tracks": updated_tracks}
+        remaining_signed_in = any(
+            str(c.get("id") or "") not in target_cids and c.get("auth_state") == "signed_in"
+            for c in owned
+        )
         managed = mgr.supervisor.get_managed(pid)
-        with managed.lock:
-            managed.auth_state = "signed_out"
+        if not remaining_signed_in:
+            with managed.lock:
+                managed.auth_state = "signed_out"
         self._bump_change()
         return "已退出登录并清除凭据", {"ok": True}, True
 

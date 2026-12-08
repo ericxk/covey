@@ -19,8 +19,11 @@ import dataclasses
 import json
 
 from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
-from covey.core import agent_command, inbound_ledger, timing
-from covey.core.topics import message_topic, read_topic, set_answer_only
+from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, normalize_agent_prefix, parse_model_binding
+from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_secrets, plugin_store, timing
+from covey.core.locks import LOCK
+from covey.core.state import read_for_write, write_json
+from covey.core.topics import message_topic, read_topic, set_answer_only, topic_file
 from covey.core.track_route import STOP_MAX, STOP_WORDS, squash
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 
@@ -102,8 +105,51 @@ class AgentCommand:
         self.runtime.log(f"agent topic={target.topic_id[-8:]} message={message[-10:]} marked={fresh}")
         app.handle_event(event, target, routed=True)
 
-    def open_channel(self, ctx, event, request_text: str) -> None:
+    def _channel_plugin_settings(self, state_dir, channel_id: str) -> tuple[str, object]:
+        """Read ``(agent_prefix, default_model)`` from the enabled channel plugin's saved config, if any."""
+        slug = str(channel_id or "").strip()
+        if not slug or not state_dir:
+            return DEFAULT_AGENT_PREFIX, ""
+        try:
+            from covey.core import app_manifest
+            paths = app_manifest.plugin_paths_for(state_dir)
+            plugins_map = plugin_store.read_registry(paths)
+            if not isinstance(plugins_map, dict):
+                return DEFAULT_AGENT_PREFIX, ""
+            for pid, rec in plugins_map.items():
+                if not isinstance(rec, dict) or not rec.get("enabled"):
+                    continue
+                ver = str(rec.get("current_version") or "").strip()
+                if not ver:
+                    continue
+                mf = plugin_manifest.load_manifest(paths.plugin_version_dir(pid, ver))
+                ch = mf.contributes().get("channel")
+                if not isinstance(ch, dict) or str(ch.get("id") or pid).strip() != slug:
+                    continue
+                cfg = plugin_secrets.read_config(paths, pid)
+                group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
+                raw_prefix = cfg["agent_prefix"] if "agent_prefix" in cfg else group.get("agent_prefix", "")
+                raw_model = cfg["default_model"] if "default_model" in cfg else group.get("default_model", "")
+                return normalize_agent_prefix(raw_prefix), raw_model
+        except Exception:  # noqa: BLE001 - best-effort plugin config lookup
+            return DEFAULT_AGENT_PREFIX, ""
+        return DEFAULT_AGENT_PREFIX, ""
+
+    def open_channel(
+        self,
+        ctx,
+        event,
+        request_text: str,
+        *,
+        default_model=None,
+        prefix: str = DEFAULT_AGENT_PREFIX,
+    ) -> None:
         """Open a direct-answer topic for ``/agent <request>`` arriving from an external plain-text channel."""
+        cfg_prefix, cfg_model = self._channel_plugin_settings(ctx.state_dir, event.channel)
+        eff_prefix = normalize_agent_prefix(prefix if prefix != DEFAULT_AGENT_PREFIX else cfg_prefix)
+        eff_model = default_model if default_model else cfg_model
+        wanted_harness, wanted_model, wanted_effort = parse_model_binding(eff_model)
+
         synthetic = {
             "chat_id": event.chat_id,
             "sender_id": event.actor_id,
@@ -117,17 +163,35 @@ class AgentCommand:
             ctx,
             channel=event.channel,
             account_id=event.account_id,
-            options={**ctx.options, "reply_chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id},
+            options={
+                **ctx.options,
+                "reply_chat_id": event.chat_id,
+                "reply_peer_id": event.raw_peer_id,
+                "agent_prefix": eff_prefix,
+            },
         )
         routed = self.topics.route_or_refuse(ch_ctx, synthetic)
         if routed is None:
             return
         app, target = routed
+        if wanted_harness and wanted_harness in self.topics.apps and app.harness.spec.name != wanted_harness:
+            target_app = self.topics.apps[wanted_harness]
+            target = dataclasses.replace(
+                target,
+                options={**target.options, "harness_id": wanted_harness},
+            )
+            app = target_app
         target = dataclasses.replace(
             target,
             channel=event.channel,
             account_id=event.account_id,
-            options={**target.options, "reply_chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id},
+            options={
+                **target.options,
+                "reply_chat_id": event.chat_id,
+                "reply_peer_id": event.raw_peer_id,
+                "agent_prefix": eff_prefix,
+                "raw_message_id": event.raw_message_id or event.message_id,
+            },
         )
         try:
             fresh = str(read_topic(target).get("root_id") or "") == event.message_id
@@ -135,8 +199,30 @@ class AgentCommand:
             fresh = False
         if fresh:
             set_answer_only(target.state_dir, target.topic_id)
+            path = topic_file(target.state_dir, target.topic_id)
+            with LOCK:
+                data = read_for_write(path)
+                if data:
+                    patch = {"agent_prefix": eff_prefix}
+                    if wanted_harness and wanted_harness in self.topics.apps:
+                        patch["harness_id"] = wanted_harness
+                        patch["harness_locked"] = True
+                    if wanted_model:
+                        patch["model"] = wanted_model
+                        patch["model_settings_snapshot"] = True
+                    if wanted_effort:
+                        patch["effort"] = wanted_effort
+                    write_json(path, {**data, **patch}, ensure_ascii=False, indent=2)
+        plain_route = resolve_plain_channel(self.runtime, {"chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id}, target)
+        if plain_route is not None and getattr(plain_route[0].capabilities, "reactions", False):
+            react_fn = getattr(plain_route[0], "react", None)
+            if callable(react_fn):
+                react_fn(plain_route[1], event.raw_message_id or event.message_id, "OnIt")
         timing.outcome("agent")
-        self.runtime.log(f"agent channel={event.channel} topic={target.topic_id[-8:]} message={event.message_id[-10:]} marked={fresh}")
+        self.runtime.log(
+            f"agent channel={event.channel} topic={target.topic_id[-8:]} message={event.message_id[-10:]} "
+            f"marked={fresh} prefix={eff_prefix}"
+        )
         app.handle_event(synthetic, target, fetch_message_details=False, routed=True)
 
     def in_thread(self, ctx, event, chat):
@@ -171,6 +257,11 @@ class AgentCommand:
         reply_text = STOPPED.format(n=stopped) if stopped else NOTHING
         plain_route = resolve_plain_channel(self.runtime, {"chat_id": chat}, where)
         if plain_route is not None:
+            if stopped and getattr(plain_route[0].capabilities, "reactions", False):
+                unreact_fn = getattr(plain_route[0], "unreact", None)
+                if callable(unreact_fn):
+                    root_msg = str(event.get("root_id") or "") or message
+                    unreact_fn(plain_route[1], root_msg, "OnIt")
             presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
             presenter.deliver_text(
                 plain_route[0], plain_route[1],

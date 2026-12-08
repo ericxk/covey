@@ -146,7 +146,7 @@ class ProxyCommands:
         if not me.get("open_id"):
             raise RuntimeError("读不到 profile 里的登录用户")
         found = {"owner_user_id": me["open_id"], "owner_name": me.get("localized_name") or ""}
-        if not settings.get("harness"):
+        if not settings.get("harness") or settings.get("harness") not in self.proxy.topics.apps:
             found.update(self.latest_binding(ctx))
         if not settings.get("workdir"):
             config = load_config(ctx.state_dir, ctx.default_workdir)
@@ -401,8 +401,13 @@ class ProxyCommands:
         (WEB_LOGIN, a file of the page's 代答 sources, so each is pushed within a second), not to a chat. Only with a sender whose
         login takes ``on_qr`` and ``on_done`` (its ``WEB_QR``); one login or send at a time (web_lock), as on the card."""
         settings = self.proxy.settings(ctx)
+        from covey.app.proxy.proxy_send import find_proxy_plugin
+        plugin_sender = find_proxy_plugin(ctx.state_dir)
+        if plugin_sender is not None:
+            pid, manifest = plugin_sender
+            return f"代答发送已由插件「{manifest.name}」（{pid}）接管，请到网页「设置 → 插件」页面完成扫码登录。"
         hook = extensions.hook("proxy_sender")
-        problem = hook.send_problem(settings) if hook else "没有代答发送器（没有启用提供它的扩展）"
+        problem = hook.send_problem(settings) if hook else "没有代答发送器（没有启用提供它的扩展或插件）"
         if problem:
             raise ValueError(problem)
         if not getattr(self.proxy.web_login, "WEB_QR", False):
@@ -434,8 +439,13 @@ class ProxyCommands:
         """Start the send tool's QR login, its messages replying to ``message_id`` (the panel's: under its card);
         ``key`` tells one login's messages from another's under the same message."""
         settings = self.proxy.settings(ctx)
+        from covey.app.proxy.proxy_send import find_proxy_plugin
+        plugin_sender = find_proxy_plugin(ctx.state_dir)
+        if plugin_sender is not None:
+            pid, manifest = plugin_sender
+            return f"代答发送已由插件「{manifest.name}」（{pid}）接管，请到网页「设置 → 插件」页面完成扫码登录。"
         hook = extensions.hook("proxy_sender")
-        problem = hook.send_problem(settings) if hook else "没有代答发送器（没有启用提供它的扩展）"
+        problem = hook.send_problem(settings) if hook else "没有代答发送器（没有启用提供它的扩展或插件）"
         if problem:
             raise ValueError(problem)
         if not settings["user_profile"]:

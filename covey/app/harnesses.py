@@ -8,11 +8,16 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import logging
+import re
 import subprocess
 import threading
 import time
 from pathlib import Path
 from typing import Any
+
+LOG = logging.getLogger(__name__)
+_HARNESS_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
 
 from covey.core import acp_agents, env as cenv, gates, job_archive
 from covey.core.harness import HARNESS_REGISTRY, BridgeContext, HarnessBackend, HarnessSpec, SessionStore
@@ -96,16 +101,19 @@ def title_of(name) -> str:
 
 
 def enabled_names(config, paths=None):
-    """The bot's enabled Harnesses, default first; an omitted list preserves the full roster (but ``acp`` without ACP agents). A retired Harness the
-    list still names (core/roster.py RETIRED: an older install wrote it) is left out (``retired_enabled`` says which);
-    a list of retired ones alone counts as omitted, so the Bridge still starts."""
+    """The bot's enabled Harnesses, default first; an omitted list preserves the full roster (but ``acp`` without ACP agents).
+    Retired Harnesses (``RETIRED``) and disabled/removed extension Harnesses not in ``NAMES`` are skipped with a warning
+    rather than crashing startup; if none remain, falls back to the active roster."""
     if not isinstance(config, dict):
         raise ValueError('Harness config must be a JSON object')
     names = config.get('enabled_harnesses', list(NAMES))
     if (not isinstance(names, list) or not names
-            or any(not isinstance(name, str) or (name not in NAMES and name not in RETIRED) for name in names)
+            or any(not isinstance(name, str) or not _HARNESS_ID_RE.fullmatch(name) for name in names)
             or len(set(names)) != len(names)):
         raise ValueError('enabled_harnesses must be a non-empty list of distinct Harness IDs: ' + ', '.join(NAMES))
+    unavailable = [name for name in names if name not in NAMES and name not in RETIRED]
+    if unavailable:
+        LOG.warning('harness config enables unavailable Harnesses, left out: %s', ', '.join(unavailable))
     found = tuple(name for name in names if name in NAMES) or NAMES
     if acp_agents.plugin_agents(paths=paths):
         if 'acp' in NAMES and 'acp' not in found:
@@ -120,6 +128,18 @@ def retired_enabled(config):
     leaves out."""
     names = config.get('enabled_harnesses') if isinstance(config, dict) else None
     return [name for name in names if isinstance(name, str) and name in RETIRED] if isinstance(names, list) else []
+
+
+def unavailable_enabled(config):
+    """Valid Harness IDs in ``enabled_harnesses`` that are neither active in ``NAMES`` nor listed in ``RETIRED``
+    (for example, engines provided by a disabled or removed extension)."""
+    names = config.get('enabled_harnesses') if isinstance(config, dict) else None
+    if not isinstance(names, list):
+        return []
+    return [
+        name for name in names
+        if isinstance(name, str) and _HARNESS_ID_RE.fullmatch(name) and name not in NAMES and name not in RETIRED
+    ]
 
 
 def models_first(config, name):

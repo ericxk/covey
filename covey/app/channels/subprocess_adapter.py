@@ -314,6 +314,7 @@ class SubprocessChannelAdapter:
         self._sent_refs: OrderedDict[str, SendResult] = OrderedDict()
         self._in_flight: dict[str, _InFlightSend] = {}
         self._peers: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self._messages: OrderedDict[str, str] = OrderedDict()
         self._status = ChannelStatus(
             channel_id=self._channel_id,
             state="stopped",
@@ -403,6 +404,26 @@ class SubprocessChannelAdapter:
             if found is not None:
                 return found
             return "", self._account_id
+
+    def remember_message(self, message_id: str, raw_message_id: str) -> None:
+        """Cache canonical -> raw platform message ID mapping for replies and reactions."""
+        cid = str(message_id or "").strip()
+        raw = str(raw_message_id or "").strip()
+        if not cid or not raw:
+            return
+        with self._lock:
+            self._messages[cid] = raw
+            self._messages.move_to_end(cid)
+            while len(self._messages) > PEER_CACHE_LIMIT:
+                self._messages.popitem(last=False)
+
+    def raw_message_for(self, message_id: str) -> str:
+        """Return cached raw platform message ID for ``message_id``, or ``message_id`` itself."""
+        cid = str(message_id or "").strip()
+        if not cid:
+            return ""
+        with self._lock:
+            return self._messages.get(cid, cid)
 
     def start(self, on_inbound: Callable[[CanonicalInboundEvent], None], start_process: bool = False) -> None:
         """Bind inbound handler and reflect current subprocess readiness."""
@@ -496,6 +517,8 @@ class SubprocessChannelAdapter:
             return
         if event.chat_id and event.raw_peer_id:
             self.remember_peer(event.chat_id, event.raw_peer_id, event.account_id)
+        if event.message_id and event.raw_message_id:
+            self.remember_message(event.message_id, event.raw_message_id)
         try:
             callback(event)
         except Exception as exc:  # noqa: BLE001 - isolate Bridge ingress failure from RPC reader thread
@@ -556,17 +579,18 @@ class SubprocessChannelAdapter:
         cached_peer, cached_acct = self.peer_for(target.chat_id)
         raw_peer = target.raw_peer_id or cached_peer
         account = target.account_id or cached_acct or self._account_id
+        effective_reply = self.raw_message_for(reply_to or target.reply_to_message_id)
         return {
             "channel": target.channel or self._channel_id,
             "account_id": account,
             "chat_id": target.chat_id,
             "raw_peer_id": raw_peer,
-            "reply_to_message_id": reply_to or target.reply_to_message_id,
+            "reply_to_message_id": effective_reply,
             "thread_id": target.thread_id,
         }
 
     def _rpc_send(self, target: ChannelTarget, ref: str, outbound: OutboundMessage) -> SendResult:
-        reply_to = outbound.reply_to or target.reply_to_message_id
+        reply_to = self.raw_message_for(outbound.reply_to or target.reply_to_message_id)
         target_dict = self._target_payload(target, reply_to=reply_to)
         if not target_dict["chat_id"] and not target_dict["raw_peer_id"]:
             return SendResult(
@@ -723,3 +747,39 @@ class SubprocessChannelAdapter:
             "text": str(text or ""),
         }
         return self._call_send_rpc("channel.edit", payload)
+
+    def react(self, target: ChannelTarget, message_id: str, emoji: str) -> bool:
+        """Best-effort ``channel.react`` call for channels declaring ``reactions=True``."""
+        if not self._capabilities.reactions:
+            return False
+        raw_mid = self.raw_message_for(message_id)
+        if not raw_mid or not str(emoji or "").strip():
+            return False
+        with self._lock:
+            if self._stopped:
+                return False
+        payload = {"target": self._target_payload(target), "message_id": raw_mid, "emoji": str(emoji).strip()}
+        try:
+            resp = self._supervisor.call(self.plugin_id, "channel.react", payload, timeout=DEFAULT_TYPING_TIMEOUT, is_write=False)
+            return bool(resp.get("ok", True)) if isinstance(resp, Mapping) else True
+        except Exception as exc:  # noqa: BLE001 - reaction is strictly best-effort
+            _LOG.debug("channel.react failed channel=%s emoji=%s (%s)", self._channel_id, emoji, type(exc).__name__)
+            return False
+
+    def unreact(self, target: ChannelTarget, message_id: str, emoji: str) -> bool:
+        """Best-effort ``channel.unreact`` call for channels declaring ``reactions=True``."""
+        if not self._capabilities.reactions:
+            return False
+        raw_mid = self.raw_message_for(message_id)
+        if not raw_mid or not str(emoji or "").strip():
+            return False
+        with self._lock:
+            if self._stopped:
+                return False
+        payload = {"target": self._target_payload(target), "message_id": raw_mid, "emoji": str(emoji).strip()}
+        try:
+            resp = self._supervisor.call(self.plugin_id, "channel.unreact", payload, timeout=DEFAULT_TYPING_TIMEOUT, is_write=False)
+            return bool(resp.get("ok", True)) if isinstance(resp, Mapping) else True
+        except Exception as exc:  # noqa: BLE001 - reaction cleanup is strictly best-effort
+            _LOG.debug("channel.unreact failed channel=%s emoji=%s (%s)", self._channel_id, emoji, type(exc).__name__)
+            return False

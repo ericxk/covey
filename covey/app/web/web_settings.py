@@ -450,6 +450,69 @@ def prune_worktrees(paths) -> str:
     return receipt
 
 
+def proxy_replacement_page(state_dir) -> dict | None:
+    """Return ``{plugin_id, page_id, title}`` when an enabled v1 plugin declares a settings page replacing top-level proxy."""
+    try:
+        from covey.core import app_manifest, plugin_manifest, plugin_store
+        paths = app_manifest.plugin_paths_for(state_dir)
+        plugins_map = plugin_store.read_registry(paths)
+        if not isinstance(plugins_map, dict):
+            return None
+        for pid in sorted(plugins_map):
+            rec = plugins_map.get(pid)
+            if not isinstance(rec, dict) or not rec.get("enabled"):
+                continue
+            ver = str(rec.get("current_version") or "").strip()
+            if not ver:
+                continue
+            try:
+                mf = plugin_manifest.load_manifest(paths.plugin_version_dir(pid, ver))
+            except Exception:  # noqa: BLE001 - skip unreadable plugin manifest
+                continue
+            for page in mf.settings_pages:
+                if page.replaces == PROXY_TAB:
+                    return {"plugin_id": pid, "page_id": page.id, "title": page.title}
+    except Exception:  # noqa: BLE001 - read-only lookup never breaks settings snapshot
+        return None
+    return None
+
+
+def build_model_catalog(choices: dict) -> list[dict]:
+    """Build a compact 4-level Harness -> provider -> model -> effort tree from ``available_models`` choices (U5: no Default/推荐)."""
+    from covey.core import menu_choice
+
+    named = menu_choice.explicit(choices or {})
+    if not named:
+        return []
+    harnesses, _, _ = menu_choice.tiers(named, next(iter(named)).partition(":")[0])
+    catalog: list[dict] = []
+    for harness_id, harness_label in harnesses.items():
+        _, providers, _ = menu_choice.tiers(named, harness_id)
+        prov_rows: list[dict] = []
+        for prov_id, prov_label in providers.items():
+            _, _, models = menu_choice.tiers(named, harness_id, prov_id)
+            model_rows: list[dict] = []
+            for key, model_label in models.items():
+                entry = named.get(key) or {}
+                model_id = key.partition(":")[2] or key
+                efforts = [
+                    {"value": val, "label": lbl}
+                    for val, lbl in menu_choice.plain_budgets(entry)
+                ]
+                default_effort = menu_choice.plain_budget(entry)
+                model_rows.append({
+                    "id": model_id,
+                    "label": model_label,
+                    "default_effort": default_effort,
+                    "efforts": efforts,
+                })
+            if model_rows:
+                prov_rows.append({"id": prov_id, "label": prov_label, "models": model_rows})
+        if prov_rows:
+            catalog.append({"harness": harness_id, "label": harness_label, "providers": prov_rows})
+    return catalog
+
+
 class WebSettings:
     """The 设置 card's tabs for the page (``snapshot``) and the page's changes (``change``). ``env``: app/butler/butler_env.py ButlerEnv, whose
     ``settings`` is the 设置 card (app/panels/settings_hub.py SettingsHub: its panels draw and write)."""
@@ -503,15 +566,16 @@ class WebSettings:
         fixed paths only: nothing is listed or read here, so ``stamps`` stays a few stats. 设备's per-node files come from the
         registry (read again only when its mtime moved)."""
         from covey.app.web.web_panels import checks_path, joins_path
-        from covey.core import devices, nodes, proxy as proxy_records
+        from covey.core import app_manifest, devices, nodes, proxy as proxy_records
         from covey.core.workspaces import config_path
         state = Path(ctx.state_dir)
+        plugin_registry = app_manifest.plugin_paths_for(state).registry_file
         return {
             # 管家 and 新话题 rows, 辅助模型 (its record), the model choices (the launch card's forms, last launches, the model menu's
             # cache, the recent selections) and what the 工作区 names list reads; this bot's upgrader (``ops``' ``upgrade``, page_ops).
             CONFIG: [butler_settings.path(state), core_failover.path(state), assist_records.path(state), config_path(state), state / "launch-defaults.json",
                      state / "launch-defaults", state / "launch-models", state / "model-settings", state / "model-usage.json",
-                     state / self_upgrade.CONFIG, *self.extension_paths(state)],
+                     state / self_upgrade.CONFIG, plugin_registry, *self.extension_paths(state)],
             REPOS: [repomap.path(state), config_path(state), state / "jobs" / ".index",  # The topics that run in a repository.
                     devices.config_path()],  # The devices a path may be added on.
             NODES: [nodes.nodes_dir(state) / "registry.json", joins_path(state), *self.node_files(state),
@@ -659,12 +723,15 @@ class WebSettings:
         ctx = self.context()
         tabs = web_tabs(ctx.state_dir)
         labels = {**LABELS, **PAGE_LABELS, PROXY_TAB: PROXY_LABEL}
-        tabs = [*tabs, *([PROXY_TAB] if self.proxy_panel() is not None else [])]
+        proxy_redirect = proxy_replacement_page(ctx.state_dir)
+        show_legacy_proxy = proxy_redirect is None and self.proxy_panel() is not None
+        tabs = [*tabs, *([PROXY_TAB] if show_legacy_proxy else [])]
         # ``ops``: the page's operations this Covey does (core/web_sync.py KINDS, data contract v34), so a page shows a button only
         # for what is done (收尾、停止 of a project, 不对 on a memory line) and an older Covey's page stays as it was. ``contract``: the
         # data contract version this Covey speaks (core/web_sync.py CONTRACT_VERSION), so a page knows which Covey it shows.
         data = {"tabs": [{"key": tab, "label": labels[tab]} for tab in tabs], "feishu": self.feishu(), "ops": page_ops(ctx.state_dir),
-                "contract": web_sync.CONTRACT_VERSION}
+                "contract": web_sync.CONTRACT_VERSION,
+                **({"proxy_redirect": proxy_redirect} if proxy_redirect is not None else {})}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
 
         def shared(name, load):
@@ -879,7 +946,8 @@ class WebSettings:
     def proxy_panel(self):
         """The 代答 card's panel (app/proxy/proxy_panel.py) when this deployment has a sender, else None."""
         from covey.app.proxy.proxy_send import available
-        if not available():
+        state_dir = getattr(self.env, "state_dir", None)
+        if not available(state_dir):
             return None
         try:
             return self.hub.panel(PROXY)
@@ -985,9 +1053,11 @@ class WebSettings:
         reminders = rows_of([cards.digest_times_setting(settings), cards.quiet_hours_setting(settings)])
         auto_upgrade = {**row(cards.auto_upgrade_setting(settings), True),
                         "when": panel_rules.takes_effect(cards.AUTO_UPGRADE)}
+        catalog = build_model_catalog(choices)
         return {**found, "more": rows_of([cards.subagent_setting(settings)]) if sub else [],
                 "more_note": cards.SUBAGENT_NOTE if sub else "", "locked": cards.LOCKED if on else "",
                 "reminders": reminders, "auto_upgrade": auto_upgrade,
+                **({"model_catalog": catalog} if catalog else {}),
                 **({"next": ahead} if ahead else {}), **({"extensions": extensions} if extensions else {})}
 
     def harness_next(self, ctx, found, choices, chat) -> dict:

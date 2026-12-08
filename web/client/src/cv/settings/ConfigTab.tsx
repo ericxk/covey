@@ -73,7 +73,7 @@ const assistNow = (a: NonNullable<SettingsConfigPage['assist']>): string => {
 
 const ASSIST_FOR = '后台分流、整理专项和记记忆';
 
-export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; ops: Ops }> = ({ p, hasProxy, ops }) => {
+export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; proxyTarget?: string; ops: Ops }> = ({ p, hasProxy, proxyTarget, ops }) => {
   const now: number = Math.floor(useTick(30000));
   const topicModel: SettingsRow[] = p.topic.rows.filter(isModelRow);
   const topicEff: string = whenLine(topicModel);
@@ -129,7 +129,7 @@ export const ConfigTab: React.FC<{ p: SettingsConfigPage; hasProxy?: boolean; op
       {configExts.map((s: SettingsExtensionSection) => <ExtensionCard key={s.key} s={s} ops={ops} />)}
       {hasProxy || hasProxyExts ? (
         <p className="st-note">
-          代答和任意会话 /agent 的模型在<Link className="st-inline-link" to="/settings/proxy">「代答」</Link>里改。
+          代答和任意会话 /agent 的模型在<Link className="st-inline-link" to={proxyTarget || '/settings/proxy'}>「代答」</Link>里改。
         </p>
       ) : null}
       {p.topic.start_note ? <Note text={p.topic.start_note} /> : null}
