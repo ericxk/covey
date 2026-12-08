@@ -514,11 +514,16 @@ class SubprocessChannelAdapter:
         plugin never sees forwarded, so yielding it would lose it."""
         if not event.is_owner:
             return False
+        cfg = file_cache.read_object_cached(self._supervisor.paths.plugin_config_file(self.plugin_id), copy_result=False)
+        group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
+        mode = str(group.get("mode") or "").strip().lower()
+        if group and mode != "full" and (mode == "dirty_hint_only" or not group.get("enabled")):
+            # feishu-personal forwards nothing unless its web track is in full mode (the old ``enabled`` means full),
+            # while it reports connected in every mode that runs the web track.
+            return False
         text = event.text.strip()
         if text.lower() in SLASH_STOPS:
             return True
-        cfg = file_cache.read_object_cached(self._supervisor.paths.plugin_config_file(self.plugin_id), copy_result=False)
-        group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
         prefix = normalize_agent_prefix(cfg["agent_prefix"] if "agent_prefix" in cfg else group.get("agent_prefix", ""))
         return extract_agent_command(text, prefix) is not None
 

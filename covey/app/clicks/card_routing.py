@@ -14,7 +14,7 @@ from typing import Any
 
 from covey.app import runner_ipc
 from covey.app.channels.plain_presenter import PlainPresenter, render_question_prompt
-from covey.app.clicks.agent_command import USAGE as AGENT_USAGE, first_text
+from covey.app.clicks.agent_command import SLASH_STOPS, USAGE as AGENT_USAGE, first_text
 from covey.app.panels import strangers
 from covey.app.butler import butler_tracks, relay_stops
 from covey.app.project import dispatch_cards
@@ -174,17 +174,17 @@ class CardRouting:
         return app.handle_event(event, target)
 
     def _feishu_yields(self, ctx, event: dict[str, Any], is_owner: bool, bot_mentioned: bool = False) -> str:
-        """The connected channel plugin the official bot leaves this message to, or ''. Only a message Feishu itself
-        delivered (``om_…``; the web page's words ``web-…`` and other ids of the Bridge's own reach no plugin) that the
-        plugin's rule takes (``SubprocessChannelAdapter.takes_over``: the owner's ``/agent`` or a slash stop, the text
-        the plugin also receives and acts on), and not one in the thread of a topic the official bot runs: there
-        ``/agent`` and ``/stop`` mean that topic, which only the official bot knows (app/clicks/agent_command.py
-        in_thread). Its private chat, a reply quoting one of its cards and any other word stay with it."""
+        """The connected channel plugin the official bot leaves this message to, or ''. Only a text message Feishu itself
+        delivered (``om_…``; the web page's words ``web-…`` and other ids of the Bridge's own reach no plugin, and the
+        plugin reads a post as "[富文本] …", never a command) that the plugin's rule takes
+        (``SubprocessChannelAdapter.takes_over``: the owner's ``/agent`` or a slash stop, the text the plugin also
+        receives and acts on). Its private chat, a reply quoting one of its cards and any other word stay with it, and
+        so does a slash stop that has something of its own to stop (below)."""
         channels = getattr(self, 'channels', None)
         if channels is None:
             return ''
         mid = str(event['message_id']) if event.get('message_id') else str(event.get('id') or '')
-        if channel_ids.parse_channel(mid) != channel_ids.FEISHU:
+        if channel_ids.parse_channel(mid) != channel_ids.FEISHU or str(event.get('message_type') or '') not in ('', 'text'):
             return ''
         chat = str(event.get('chat_id') or '')
         thread = str(event.get('thread_id') or '')
@@ -202,10 +202,16 @@ class CardRouting:
             bot_mentioned=bot_mentioned,
         )
         winner = channels.yields('feishu', canonical)
-        if winner and thread and message_topic(ctx.state_dir, chat, str(event.get('root_id') or thread)):
+        if not winner:
             return ''
-        if winner:
-            self.runtime.log(f'feishu yielded message id={mid[-10:]} to channel={winner}')
+        if canonical.text.strip().lower() in SLASH_STOPS and (
+                any(message_topic(ctx.state_dir, chat, str(event.get(key) or '')) for key in ('root_id', 'parent_id'))
+                or (not thread and self.runtime.jobs.family_live(chat))):
+            # It replies in or quotes one of the official bot's topics, or a butler task of its own runs in this chat:
+            # only the official bot can stop those (the plugin's copy finds nothing of them and says so). /agent
+            # always goes, so no request runs twice.
+            return ''
+        self.runtime.log(f'feishu yielded message id={mid[-10:]} to channel={winner}')
         return winner
 
     def _send_plain_reply(self, event: CanonicalInboundEvent, text: str, tag: str) -> None:

@@ -688,12 +688,13 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
 
     def _on_plugin_notification(self, plugin_id: str, method: str, params: dict[str, Any]) -> None:
         """Forward plugin NDJSON notifications to the matching ``SubprocessChannelAdapter``."""
+        at = time.monotonic()
         with self._channel_plugins_lock:
             if method == 'channel.status':
-                self._channel_reports[plugin_id] = (dict(params), time.monotonic())
+                self._channel_reports[plugin_id] = (dict(params), at)
             adapter = self._channel_plugins.get(plugin_id)
         if adapter is not None:
-            adapter.handle_notification(method, params)
+            adapter.handle_notification(method, params, at=at)
 
     def _on_plugin_lifecycle(self, event: str, plugin_id: str) -> None:
         """Hot-register or hot-unload channel adapters and ACP harness when plugins transition."""
@@ -806,18 +807,19 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             access=self.runtime.access,
         )
         adapter.set_auth_expired_handler(self._on_channel_auth_expired)
+        # Started before notifications reach it, so its start cannot set back a report: one that came before is in
+        # ``_channel_reports`` (taken with it under the lock), one after goes to it.
+        adapter.start(lambda ev: self.handle_channel_event(ev, ctx), start_process=False)
         with self._channel_plugins_lock:
             self._channel_plugins[plugin_id] = adapter
+            report = self._channel_reports.get(plugin_id)
+        if report is not None:
+            adapter.handle_notification('channel.status', report[0], at=report[1])
         self.channels.register(adapter, priority=80)
         for loser in adapter.yields_channels:
             if loser != adapter.channel_id:
                 # Only what the plugin also receives and acts on itself; every other message stays with ``loser``.
                 self.channels.set_yield(loser, adapter.channel_id, adapter.takes_over)
-        adapter.start(lambda ev: self.handle_channel_event(ev, ctx), start_process=False)
-        with self._channel_plugins_lock:
-            report = self._channel_reports.get(plugin_id)
-        if report is not None:
-            adapter.handle_notification('channel.status', report[0], at=report[1])
         self.runtime.log(f"channel plugin attached plugin={plugin_id} channel={adapter.channel_id}")
         return True
 

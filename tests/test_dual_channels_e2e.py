@@ -1641,10 +1641,24 @@ class FeishuYieldScopeTest(UnifiedCase):
         self.assertNotEqual(self.feishu("om_dm2", "下游同学睡着了，你尝试用这批数据发压一波，测测tpm",
                                         parent_id="om_lead_card", root_id="om_lead_card"), "yielded")
         self.assertNotEqual(self.feishu("om_dm3", "接着做", thread_id="omt_1", root_id="om_lead_card"), "yielded")
-        # In an official topic's thread /stop and /agent mean that topic, which only the official bot knows.
-        self.assertNotEqual(self.feishu("om_dm4", "/stop", thread_id="omt_1", root_id="om_lead_card"), "yielded")
-        self.assertNotEqual(self.feishu("om_dm5", "/agent 再查一下", thread_id="omt_1", root_id="om_lead_card"), "yielded")
-        self.assertEqual(self.took_ids(), ["om_dm1", "om_dm2", "om_dm3", "om_dm4", "om_dm5"])
+        # The plugin reads a post as "[富文本] …" and forwards no command of it.
+        self.assertNotEqual(self.feishu("om_dm4", "/agent 看看这张图", message_type="post"), "yielded")
+        self.assertEqual(self.took_ids(), ["om_dm1", "om_dm2", "om_dm3"])
+
+    def test_a_slash_stop_with_something_official_to_stop_stays(self):
+        self.connected()
+        remember_topic_message(self.ctx.state_dir, "topic-1", "oc_dm", "om_task_card")
+        # In an official topic's thread, or quoting one of its cards: only the official bot can stop that topic.
+        self.assertNotEqual(self.feishu("om_st1", "/stop", thread_id="omt_1", root_id="om_task_card"), "yielded")
+        self.assertNotEqual(self.feishu("om_st2", "/停止", parent_id="om_task_card", root_id="om_task_card"), "yielded")
+        # At the top level while a butler task of its own runs in this chat.
+        with mock.patch.object(self.app.runtime.jobs, "family_live", return_value=[object()]):
+            self.assertNotEqual(self.feishu("om_st3", "/stop"), "yielded")
+        self.assertEqual(self.took_ids(), ["om_st1", "om_st2", "om_st3"])
+        # Nothing of the official bot's to stop: the plugin's (its 直答话题 there).
+        self.assertEqual(self.feishu("om_st4", "/stop"), "yielded")
+        # /agent goes to the plugin even in an official topic's thread, so no request runs twice.
+        self.assertEqual(self.feishu("om_st5", "/agent 再查一下", thread_id="omt_1", root_id="om_task_card"), "yielded")
 
     def test_web_words_to_the_butler_never_yield(self):
         self.connected()
@@ -1682,11 +1696,19 @@ class FeishuYieldScopeTest(UnifiedCase):
         self.assertEqual(self.app._feishu_yields(
             self.ctx, {**group, "sender_id": "owner", "content": json.dumps({"text": "今天群里聊了啥"})}, is_owner=True), "")
 
-    def test_the_plugins_own_prefix_decides(self):
+    def test_the_plugins_own_prefix_and_mode_decide(self):
         self.connected()
-        write_json(self.plugin_paths.plugin_config_file(self.PLUGIN), {"web_channel": {"agent_prefix": "/ai"}})
+        config = self.plugin_paths.plugin_config_file(self.PLUGIN)
+        write_json(config, {"web_channel": {"mode": "full", "agent_prefix": "/ai"}})
         self.assertEqual(self.feishu("om_p1", "/ai 总结一下"), "yielded")
         self.assertNotEqual(self.feishu("om_p2", "/agent 总结一下"), "yielded")
+        # Connected in reminders-only mode, it forwards nothing.
+        write_json(config, {"web_channel": {"mode": "dirty_hint_only"}})
+        self.assertNotEqual(self.feishu("om_p3", "/agent 总结一下"), "yielded")
+        self.assertNotEqual(self.feishu("om_p4", "/stop"), "yielded")
+        # The old switch with the mode left off means full.
+        write_json(config, {"web_channel": {"mode": "off", "enabled": True}})
+        self.assertEqual(self.feishu("om_p5", "/agent 总结一下"), "yielded")
 
     def test_a_plugin_that_has_not_said_it_is_connected_takes_nothing(self):
         self.assertFalse(self.app.channels.get(self.PLUGIN).status().ready)
@@ -1699,6 +1721,13 @@ class FeishuYieldScopeTest(UnifiedCase):
             pass
         self.connected()
         self.assertEqual(self.feishu("om_s3", "/agent 总结一下"), "yielded")
+
+    def test_a_replayed_report_never_sets_back_a_newer_one(self):
+        adapter = self.app.channels.get(self.PLUGIN)
+        older = time.monotonic()
+        adapter.handle_notification("channel.status", {"state": "disconnected"})
+        adapter.handle_notification("channel.status", {"state": "connected"}, at=older)
+        self.assertEqual(adapter.status().state, "disconnected")
 
     def test_reattaching_keeps_the_plugins_last_report(self):
         # The report an upgrade's health check heard on the adapter it then replaced.
