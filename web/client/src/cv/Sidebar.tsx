@@ -19,7 +19,6 @@ import { Avatar, Dot, useTick } from './ui';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { setCollapsed, useCollapsed } from './store';
 import { openQuickSwitch } from './QuickSwitch';
-import { SideInboxBtn } from './PluginInboxDrawer';
 import { pluginsSupported } from './plugins';
 import {
   SIDEBAR_APPS_CAP,
@@ -2839,7 +2838,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
             <span className="sp" />
           </>
         )}
-        <SideInboxBtn mini={mini} />
         <button type="button" aria-label={mini ? '展开侧栏' : '收起侧栏'} onClick={onToggle} style={{ background: 'none', border: 0, cursor: 'pointer', color: 'var(--t3)' }}>
           <PanelLeft />
         </button>

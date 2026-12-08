@@ -1,7 +1,8 @@
 /**
  * 插件中心统一弹窗组：
  * 1. PluginPreviewModal：两段式安装/升级预检确认（权限、新增权限高亮、改名警告、非官方风险勾选、10 分钟倒计时）+ 6 步进度；
- * 2. PluginAuthDialog：统一扫码（单路径 SVG + 12 倍 PNG 保存 + 复制链接）+ 微信 3.0 六位数字 PIN 步进 + 串行 setTimeout 轮询；
+ * 2. PluginAuthDialog：统一登录（扫码 + 12 倍 PNG 保存、六位数字验证码、设备授权链接二维码、外部校验），几份凭证按顺序一次走完，
+ *    会话逻辑在 ../pluginAuth.ts（父页面重渲染不重新发起、15 秒没回应停下、关弹窗取消后端会话）；
  * 3. PluginSecretModal：写后不回显密钥弹窗（恒空输入 + 两步清除）；
  * 4. PluginRollbackModal / PluginUninstallModal：单步回滚与卸载必清密钥确认弹窗。
  */
@@ -35,7 +36,6 @@ import type {
   PluginPreviewResult,
   PluginSecretMeta,
 } from '@shared/api.interface';
-import { getServerDegraded } from '@client/src/api/workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { toast } from 'sonner';
@@ -47,6 +47,7 @@ import {
   qrPathFromRows,
   safeHttpsUrl,
 } from '../plugins';
+import { PluginAuthSession, type AuthProblem, type AuthSend, type AuthStep, type AuthView } from '../pluginAuth';
 import { sendOp } from '../sendOp';
 import { portalRoot } from '../useFloatingPop';
 
@@ -493,150 +494,69 @@ export const PluginPreviewModal: React.FC<{
   return createPortal(modal, portalRoot());
 };
 
-/* ==================== 2. 统一扫码 + 微信 3.0 数字 PIN 码步进登录弹窗 ==================== */
+/* ==================== 2. 统一登录弹窗：扫码 / 数字验证码 / 设备授权 / 外部校验，几份凭证一次走完 ==================== */
+
+const AUTH_PROBLEM_TESTID = 'auth-problem';
 
 export const PluginAuthDialog: React.FC<{
   open: boolean;
   pluginId: string;
   pluginName: string;
-  trackId?: string;
-  trackLabel?: string;
+  /** 按顺序要走的几步（插件声明的几份凭证）；空数组时走插件唯一的那份 */
+  steps: readonly AuthStep[];
+  /** 清单声明了数字验证码步骤时，扫码页上画“扫码 › 验证码”两步条 */
+  supportsPin?: boolean;
   onClose: () => void;
   onSuccess: (account?: string) => void;
-}> = ({ open, pluginId, pluginName, trackId, trackLabel, onClose, onSuccess }) => {
+  onOpenLogs?: () => void;
+}> = ({ open, pluginId, pluginName, steps, supportsPin = false, onClose, onSuccess, onOpenLogs }) => {
   const desktop: boolean = useIsDesktop();
   const qc = useQueryClient();
-  const [phase, setPhase] = useState<'preparing' | 'active' | 'confirmed' | 'error'>('preparing');
-  const [challenge, setChallenge] = useState<PluginAuthChallenge | null>(null);
-  const [err, setErr] = useState<string>('');
-  const [jitterNote, setJitterNote] = useState<string>('');
-  const [submitting, setSubmitting] = useState<boolean>(false);
+  const [view, setView] = useState<AuthView | null>(null);
   const [pinDigits, setPinDigits] = useState<string[]>(['', '', '', '', '', '']);
   const [fieldVals, setFieldVals] = useState<Record<string, string>>({});
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
-
   const pinRefs = useRef<Array<HTMLInputElement | null>>([]);
-  const aliveRef = useRef<boolean>(false);
-  const pollTimerRef = useRef<number>(0);
+  const sessionRef = useRef<PluginAuthSession | null>(null);
 
-  const stopPoll = (): void => {
-    if (pollTimerRef.current) {
-      window.clearTimeout(pollTimerRef.current);
-      pollTimerRef.current = 0;
-    }
-  };
-
-  const applyChallenge = useCallback((next: PluginAuthChallenge): boolean => {
-    setChallenge(next);
-    setJitterNote('');
-    setNowSec(Math.floor(Date.now() / 1000));
-    if (next.done || next.status === 'confirmed') {
-      setPhase('confirmed');
-      stopPoll();
-      toast.success(next.account ? `已登录：${next.account}` : `${pluginName} 已登录`);
-      onSuccess(next.account);
-      return true;
-    }
-    setPhase('active');
-    return false;
-  }, [pluginName, onSuccess]);
-
-  const schedulePoll = useCallback((sessionId: string, intervalMs: number): void => {
-    stopPoll();
-    if (!aliveRef.current || !sessionId) return;
-    const baseMs: number = Math.max(1500, Math.round(intervalMs || 2500));
-    const waitMs: number = getServerDegraded() === 'ok' ? baseMs : Math.max(baseMs, 4000);
-    pollTimerRef.current = window.setTimeout(async () => {
-      if (!aliveRef.current) return;
-      try {
-        const res = await sendOp(
-          {
-            op_id: newOpId(),
-            kind: 'plugin_op',
-            payload: {
-              action: 'auth_poll',
-              plugin_id: pluginId,
-              session_id: sessionId,
-              ...(trackId ? { track_id: trackId } : {}),
-            },
-          },
-          qc,
-          undefined,
-          () => !aliveRef.current,
-          15_000,
-        );
-        if (!aliveRef.current) return;
-        if (res.phase !== 'done' || !res.data) {
-          setJitterNote('网络波动，正在自动重试…');
-          schedulePoll(sessionId, intervalMs);
-          return;
-        }
-        const next = res.data as PluginAuthChallenge;
-        const finished: boolean = applyChallenge(next);
-        if (!finished && next.status !== 'expired' && next.status !== 'failed' && next.status !== 'blocked') {
-          const isPinMode: boolean = next.kind === 'fields' && next.mode === 'pin';
-          if (!isPinMode) {
-            schedulePoll(next.session_id || sessionId, next.interval_ms ?? intervalMs);
-          }
-        }
-      } catch {
-        if (!aliveRef.current) return;
-        setJitterNote('网络波动，正在自动重试…');
-        schedulePoll(sessionId, intervalMs);
-      }
-    }, waitMs);
-  }, [pluginId, trackId, qc, applyChallenge]);
-
-  const startAuth = useCallback(async (): Promise<void> => {
-    stopPoll();
-    setPhase('preparing');
-    setChallenge(null);
-    setErr('');
-    setJitterNote('');
-    setPinDigits(['', '', '', '', '', '']);
-    setFieldVals({});
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: {
-          action: 'auth_start',
-          plugin_id: pluginId,
-          ...(trackId ? { track_id: trackId } : {}),
-        },
-      },
-      qc,
-      undefined,
-      () => !aliveRef.current,
-      25_000,
-    );
-    if (!aliveRef.current) return;
-    if (res.phase !== 'done' || !res.data) {
-      setErr(res.message || '拉起登录流程没成功，请重试');
-      setPhase('error');
-      return;
-    }
-    const next = res.data as PluginAuthChallenge;
-    const finished: boolean = applyChallenge(next);
-    if (!finished && next.session_id && next.kind !== 'fields') {
-      schedulePoll(next.session_id, next.interval_ms ?? 2500);
-    }
-  }, [pluginId, trackId, qc, applyChallenge, schedulePoll]);
+  // 父页面每次渲染都会传新的回调：只放进 ref，effect 不依赖它们，否则一刷新就作废手上的登录重新发起
+  const latest = useRef({ onClose, onSuccess, pluginName, qc, steps });
+  latest.current = { onClose, onSuccess, pluginName, qc, steps };
+  const stepsKey: string = steps.map((st: AuthStep) => st.trackId ?? '').join(',');
 
   useEffect(() => {
     if (!open) return undefined;
-    aliveRef.current = true;
-    void startAuth();
+    const send: AuthSend = (payload, timeoutMs, aborted) => sendOp(
+      { op_id: newOpId(), kind: 'plugin_op', payload },
+      latest.current.qc,
+      undefined,
+      aborted,
+      timeoutMs,
+    );
+    const session = new PluginAuthSession(pluginId, latest.current.steps.length ? latest.current.steps : [{}], send, {
+      onChange: setView,
+      onDone: (account: string) => {
+        toast.success(account ? `已登录：${account}` : `${latest.current.pluginName} 已登录`);
+        latest.current.onSuccess(account || undefined);
+      },
+    });
+    sessionRef.current = session;
+    setPinDigits(['', '', '', '', '', '']);
+    setFieldVals({});
+    session.start();
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') latest.current.onClose();
     };
     document.addEventListener('keydown', onKey);
     return () => {
-      aliveRef.current = false;
-      stopPoll();
       document.removeEventListener('keydown', onKey);
+      session.close();
+      sessionRef.current = null;
+      setView(null);
     };
-  }, [open, startAuth, onClose]);
+  }, [open, pluginId, stepsKey]);
+
+  const challenge: PluginAuthChallenge | null = view?.challenge ?? null;
 
   useEffect(() => {
     if (!open || !challenge?.expires_at) return undefined;
@@ -654,79 +574,10 @@ export const PluginAuthDialog: React.FC<{
     }
   }, [isPinStep]);
 
-  const submitPin = async (code: string): Promise<void> => {
-    if (!challenge?.session_id || submitting) return;
-    setSubmitting(true);
-    setErr('');
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: {
-          action: 'auth_submit',
-          plugin_id: pluginId,
-          session_id: challenge.session_id,
-          ...(trackId ? { track_id: trackId } : {}),
-          pin: code,
-        },
-      },
-      qc,
-      undefined,
-      () => !aliveRef.current,
-      20_000,
-    );
-    setSubmitting(false);
-    if (!aliveRef.current) return;
-    if (res.phase !== 'done') {
-      setErr(res.message || 'PIN 码校验没通过，请核对手机上的 6 位数字');
-      return;
-    }
-    if (res.data) {
-      const next = res.data as PluginAuthChallenge;
-      const finished: boolean = applyChallenge(next);
-      if (next.error) setErr(next.error);
-      if (!finished && next.status !== 'blocked' && next.kind !== 'fields') {
-        schedulePoll(next.session_id || challenge.session_id, next.interval_ms ?? 2500);
-      }
-    }
-  };
-
-  const submitFields = async (e: React.FormEvent): Promise<void> => {
-    e.preventDefault();
-    if (!challenge?.session_id || submitting) return;
-    setSubmitting(true);
-    setErr('');
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: {
-          action: 'auth_submit',
-          plugin_id: pluginId,
-          session_id: challenge.session_id,
-          ...(trackId ? { track_id: trackId } : {}),
-          fields: fieldVals,
-        },
-      },
-      qc,
-      undefined,
-      () => !aliveRef.current,
-      20_000,
-    );
-    setSubmitting(false);
-    if (!aliveRef.current) return;
-    if (res.phase !== 'done') {
-      setErr(res.message || '提交没通过，请检查填写内容');
-      return;
-    }
-    if (res.data) {
-      const next = res.data as PluginAuthChallenge;
-      const finished: boolean = applyChallenge(next);
-      if (next.error) setErr(next.error);
-      if (!finished && next.kind !== 'fields') {
-        schedulePoll(next.session_id || challenge.session_id, next.interval_ms ?? 2500);
-      }
-    }
+  const restart = (): void => {
+    setPinDigits(['', '', '', '', '', '']);
+    setFieldVals({});
+    sessionRef.current?.start();
   };
 
   const handlePinChange = (index: number, raw: string): void => {
@@ -776,18 +627,286 @@ export const PluginAuthDialog: React.FC<{
     toast.success('已保存二维码 PNG，可从相册识别扫码');
   };
 
+  const copyText = (text: string, done: string): void => {
+    void navigator.clipboard.writeText(text).then(
+      () => toast.success(done),
+      () => toast.error('复制没成功'),
+    );
+  };
+
   const qrSvg = useMemo(() => (challenge?.qr?.rows?.length ? qrPathFromRows(challenge.qr.rows, 2) : null), [challenge?.qr?.rows]);
-  const pinCode: string = pinDigits.join('');
-  const leftSec: number = challenge?.expires_at ? Math.max(0, challenge.expires_at - nowSec) : 0;
-  const verifyHref: string | null = safeHttpsUrl(challenge?.device_code?.verify_url ?? challenge?.verify_url);
 
   if (!open) return null;
 
-  const isBlocked: boolean = challenge?.status === 'blocked' || challenge?.error_code === 'verify_code_blocked';
-  const isErr14: boolean = challenge?.error_code === '-14';
-  const isExpired: boolean = challenge?.status === 'expired';
-  const isQr: boolean = Boolean(challenge && challenge.kind === 'qr' && !isPinStep);
-  const showStepper: boolean = isQr || isPinStep || isBlocked;
+  const phase = view?.phase ?? 'preparing';
+  const problem: AuthProblem | null = view?.problem ?? null;
+  const submitting: boolean = phase === 'submitting';
+  const pinCode: string = pinDigits.join('');
+  const leftSec: number = challenge?.expires_at ? Math.max(0, challenge.expires_at - nowSec) : 0;
+  const deviceHref: string | null = safeHttpsUrl(challenge?.device_code?.verify_url);
+  const verifyHref: string | null = safeHttpsUrl(challenge?.verify_url);
+  const problemHref: string | null = safeHttpsUrl(problem?.actionUrl);
+  const isErr14: boolean = phase === 'failed' && challenge?.error_code === '-14';
+  const isQr: boolean = Boolean(challenge && challenge.kind === 'qr' && !isPinStep && phase !== 'failed');
+  const showPinStepper: boolean = supportsPin && (isQr || isPinStep) && phase !== 'failed';
+  const stepCount: number = view?.stepCount ?? Math.max(1, steps.length);
+  const stepIndex: number = view?.stepIndex ?? 0;
+  const stepTitle: string = challenge?.title || view?.step.label || '';
+  const subtitle: string = stepCount > 1
+    ? `第 ${stepIndex + 1} 步，共 ${stepCount} 步${stepTitle ? ` · ${stepTitle}` : ''}`
+    : (challenge?.title || (challenge?.kind === 'device_code' ? '在浏览器里点一下授权' : '用手机扫码或按步骤登录'));
+  const countdown: React.ReactNode = challenge?.expires_at ? (
+    <div className="plg-auth-hint">
+      有效期剩余 {formatCountdown(leftSec)}
+      {challenge.renew_count ? ` · 已自动续期 ${challenge.renew_count} 次` : ''}
+    </div>
+  ) : null;
+
+  let body: React.ReactNode;
+  if (phase === 'preparing') {
+    body = (
+      <div className="plg-center-box" role="status">
+        <Loader2 className="plg-spin" aria-hidden="true" />
+        <span>{stepCount > 1 && stepIndex > 0 ? '上一步好了，正在接着准备下一步…' : '正在准备登录…'}</span>
+      </div>
+    );
+  } else if (isErr14) {
+    body = (
+      <div className="plg-notice warn" role="alert" data-testid="auth-errcode-14">
+        <AlertTriangle aria-hidden="true" />
+        <span>
+          微信会话已被其他设备重绑或手机端取消授权（errcode: -14）。本机已自动清理失效会话并保留你的配置，点下方重新扫码即可。
+        </span>
+      </div>
+    );
+  } else if (phase === 'failed' && problem) {
+    body = (
+      <div className="plg-auth-problem-wrap">
+        <div className={`plg-notice ${problem.kind === 'locked' ? 'fail' : 'warn'}`} role="alert" data-testid={AUTH_PROBLEM_TESTID} data-kind={problem.kind}>
+          {problem.kind === 'locked' ? <Lock aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
+          <div className="plg-auth-problem">
+            <strong>{problem.title}</strong>
+            {problem.hint ? <span>{problem.hint}</span> : null}
+          </div>
+        </div>
+        {problem.detail ? (
+          <details className="plg-auth-detail" data-testid="auth-problem-detail">
+            <summary>查看详情</summary>
+            <pre className="mono">{problem.detail}</pre>
+          </details>
+        ) : null}
+      </div>
+    );
+  } else if (isPinStep) {
+    body = (
+      <div className="plg-pin-box" data-testid="auth-pin-step">
+        <p className="plg-auth-desc">
+          {challenge?.message || '请输入手机上显示的 6 位数字验证码'}
+        </p>
+        <div className="plg-pin-row" role="group" aria-label="6 位数字验证码">
+          {pinDigits.map((digit: string, idx: number) => (
+            <input
+              key={idx}
+              ref={(el: HTMLInputElement | null) => { pinRefs.current[idx] = el; }}
+              type="text"
+              inputMode="numeric"
+              autoComplete={idx === 0 ? 'one-time-code' : 'off'}
+              maxLength={6}
+              className="plg-pin-cell"
+              aria-label={`验证码第 ${idx + 1} 位`}
+              data-testid={`auth-pin-cell-${idx}`}
+              value={digit}
+              disabled={submitting}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) => handlePinChange(idx, e.target.value)}
+              onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => handlePinKeyDown(idx, e)}
+            />
+          ))}
+        </div>
+        {typeof challenge?.remaining_attempts === 'number' ? (
+          <p className="plg-auth-hint">还可尝试 {challenge.remaining_attempts} 次</p>
+        ) : null}
+        {view?.inlineError ? <div className="plg-notice fail" role="alert"><span>{view.inlineError}</span></div> : null}
+      </div>
+    );
+  } else if ((isQr || challenge?.kind === 'device_code') && qrSvg) {
+    const isDevice: boolean = challenge?.kind === 'device_code';
+    body = (
+      <div className="plg-qr-wrap" data-testid={isDevice ? 'auth-device-step' : 'auth-qr-step'}>
+        <div className="plg-qr-box">
+          <svg
+            viewBox={`0 0 ${qrSvg.viewBox} ${qrSvg.viewBox}`}
+            shapeRendering="crispEdges"
+            role="img"
+            aria-label={isDevice ? '授权链接二维码' : '登录二维码'}
+          >
+            <rect width={qrSvg.viewBox} height={qrSvg.viewBox} fill="#FFFFFF" />
+            <path d={qrSvg.d} fill="#111111" />
+          </svg>
+        </div>
+        {isDevice ? (
+          <>
+            <p className="plg-auth-status">
+              {challenge?.external_hint || challenge?.message || '用手机扫码，或在这台电脑的浏览器里打开授权页，点一下同意'}
+            </p>
+            {challenge?.device_code?.user_code ? (
+              <div className="plg-device-code">
+                <span>授权码</span>
+                <code className="mono">{challenge.device_code.user_code}</code>
+                <button type="button" className="btn sm" onClick={() => copyText(challenge.device_code?.user_code ?? '', '已复制授权码')}>
+                  <Copy aria-hidden="true" />
+                  <span>复制</span>
+                </button>
+              </div>
+            ) : null}
+            {countdown}
+            <div className="plg-qr-actions">
+              {deviceHref ? (
+                <a href={deviceHref} target="_blank" rel="noopener noreferrer" className="btn sm pri" data-testid="auth-device-open">
+                  <ExternalLink aria-hidden="true" />
+                  <span>在浏览器打开</span>
+                </a>
+              ) : null}
+              {deviceHref ? (
+                <button type="button" className="btn sm" onClick={() => copyText(deviceHref, '已复制授权链接')}>
+                  <Copy aria-hidden="true" />
+                  <span>复制链接</span>
+                </button>
+              ) : null}
+            </div>
+          </>
+        ) : (
+          <>
+            <div className={`plg-auth-status${challenge?.status === 'scanned' ? ' ok' : ''}`}>
+              {challenge?.status === 'scanned' ? (
+                <>
+                  <CheckCircle2 aria-hidden="true" />
+                  <span>手机已扫码，请在手机上点确认</span>
+                </>
+              ) : (
+                <span>{challenge?.message || '请用手机扫描上方二维码'}</span>
+              )}
+            </div>
+            {countdown}
+            <div className="plg-qr-actions">
+              <button type="button" className="btn sm" data-testid="auth-save-png" onClick={saveQrPng}>
+                <Download aria-hidden="true" />
+                <span>保存二维码（PNG）</span>
+              </button>
+              <button type="button" className="btn sm" onClick={restart}>
+                <RefreshCw aria-hidden="true" />
+                <span>刷新</span>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  } else if (challenge?.kind === 'external_verify') {
+    body = (
+      <div className="plg-device-box">
+        <p className="plg-auth-desc">{challenge.external_hint || challenge.message || '请在个人设备上完成安全校验后点下方按钮继续'}</p>
+        {verifyHref ? (
+          <a href={verifyHref} target="_blank" rel="noopener noreferrer" className="btn">
+            <span>打开校验页面</span>
+            <ExternalLink aria-hidden="true" />
+          </a>
+        ) : null}
+      </div>
+    );
+  } else if (challenge?.kind === 'fields') {
+    body = (
+      <form
+        id="plg-auth-fields-form"
+        className="plg-fields-form"
+        onSubmit={(e: React.FormEvent) => {
+          e.preventDefault();
+          void sessionRef.current?.submit({ fields: fieldVals });
+        }}
+      >
+        {challenge.message ? <p className="plg-auth-desc">{challenge.message}</p> : null}
+        {(challenge.fields ?? []).map((f: PluginAuthField) => (
+          <label key={f.name} className="plg-field-lbl">
+            <span>{f.label}</span>
+            <input
+              type={f.kind === 'password' ? 'password' : 'text'}
+              className="plg-input full"
+              placeholder={f.placeholder}
+              required={f.required}
+              value={fieldVals[f.name] ?? ''}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                setFieldVals((prev) => ({ ...prev, [f.name]: e.target.value }))
+              }
+            />
+          </label>
+        ))}
+        {view?.inlineError ? <div className="plg-notice fail" role="alert"><span>{view.inlineError}</span></div> : null}
+      </form>
+    );
+  } else {
+    body = (
+      <div className="plg-notice neutral">
+        <span>{challenge?.message || '等待手机端确认…'}</span>
+      </div>
+    );
+  }
+
+  let footer: React.ReactNode;
+  if (phase === 'failed') {
+    footer = (
+      <>
+        <button type="button" className="btn" onClick={onClose}>关闭</button>
+        {problem?.showLogs && onOpenLogs ? (
+          <button type="button" className="btn" data-testid="auth-open-logs" onClick={onOpenLogs}>查看日志</button>
+        ) : null}
+        {problemHref ? (
+          <a href={problemHref} target="_blank" rel="noopener noreferrer" className="btn">
+            <span>打开授权页</span>
+            <ExternalLink aria-hidden="true" />
+          </a>
+        ) : null}
+        <button type="button" className="btn pri" data-testid="auth-retry" onClick={restart}>
+          {isErr14 ? '重新扫码' : (problem?.retryLabel || '重试')}
+        </button>
+      </>
+    );
+  } else if (isPinStep) {
+    footer = (
+      <>
+        <button type="button" className="btn" disabled={submitting} onClick={restart}>
+          重新扫码
+        </button>
+        <button
+          type="button"
+          className="btn pri"
+          disabled={submitting || pinCode.length < 6}
+          data-testid="auth-pin-submit"
+          onClick={() => void sessionRef.current?.submit({ pin: pinCode })}
+        >
+          {submitting ? '核验中…' : '提交验证码'}
+        </button>
+      </>
+    );
+  } else if (challenge?.kind === 'fields') {
+    footer = (
+      <>
+        <button type="button" className="btn" onClick={onClose}>取消</button>
+        <button type="submit" form="plg-auth-fields-form" className="btn pri" disabled={submitting}>
+          {submitting ? '提交中…' : '提交登录'}
+        </button>
+      </>
+    );
+  } else if (challenge?.kind === 'external_verify') {
+    footer = (
+      <>
+        <button type="button" className="btn" onClick={onClose}>取消</button>
+        <button type="button" className="btn pri" onClick={() => sessionRef.current?.checkNow()}>
+          我已做完校验
+        </button>
+      </>
+    );
+  } else {
+    footer = <button type="button" className="btn" onClick={onClose}>取消</button>;
+  }
 
   const modal = (
     <div
@@ -803,11 +922,12 @@ export const PluginAuthDialog: React.FC<{
         aria-modal="true"
         aria-label={`${pluginName} 登录`}
         data-testid="plugin-auth-dialog"
+        data-phase={phase}
       >
         <header className="plg-modal-hd">
           <div>
-            <h3>{trackLabel ? `${pluginName} · ${trackLabel}` : `${pluginName} · 登录`}</h3>
-            <p>{challenge?.title || '扫码或按步骤完成账号绑定'}</p>
+            <h3>{`${pluginName} · 登录`}</h3>
+            <p data-testid="auth-subtitle">{subtitle}</p>
           </div>
           <button type="button" className="plg-ico-close" aria-label="关闭登录弹窗" onClick={onClose}>
             <X aria-hidden="true" />
@@ -815,7 +935,7 @@ export const PluginAuthDialog: React.FC<{
         </header>
 
         <div className="plg-modal-bd">
-          {showStepper ? (
+          {showPinStepper ? (
             <div className="plg-stepper" aria-label="登录步骤">
               <span className={`plg-step-pill short${isPinStep ? ' done' : ' active'}`}>
                 {isPinStep ? <Check aria-hidden="true" /> : <span>1</span>}
@@ -824,236 +944,15 @@ export const PluginAuthDialog: React.FC<{
               <span className="plg-step-sep" aria-hidden="true">›</span>
               <span className={`plg-step-pill short${isPinStep ? ' active' : ''}`}>
                 <span>2</span>
-                <span>安全确认 / PIN 码</span>
+                <span>安全确认</span>
               </span>
             </div>
           ) : null}
-
-          {phase === 'preparing' ? (
-            <div className="plg-center-box" role="status">
-              <Loader2 className="plg-spin" aria-hidden="true" />
-              <span>正在向本机 Bridge 获取登录二维码…</span>
-            </div>
-          ) : phase === 'error' ? (
-            <div className="plg-notice fail" role="alert">
-              <AlertTriangle aria-hidden="true" />
-              <span>{err}</span>
-            </div>
-          ) : isErr14 ? (
-            <div className="plg-notice warn" role="alert" data-testid="auth-errcode-14">
-              <AlertTriangle aria-hidden="true" />
-              <span>
-                微信会话已被其他设备重绑或手机端取消授权（errcode: -14）。本机已自动清理失效会话并保留你的配置，点下方重新扫码即可。
-              </span>
-            </div>
-          ) : isBlocked ? (
-            <div className="plg-notice fail" role="alert" data-testid="auth-pin-blocked">
-              <Lock aria-hidden="true" />
-              <span>
-                {challenge?.error || '连续输错 PIN 码过多，已触发安全锁定。请稍候冷静后再重新扫码获取新验证码。'}
-              </span>
-            </div>
-          ) : isExpired ? (
-            <div className="plg-center-box" data-testid="auth-expired">
-              <AlertTriangle aria-hidden="true" />
-              <p>二维码已过期，点下方按钮重新获取</p>
-            </div>
-          ) : isPinStep ? (
-            <div className="plg-pin-box" data-testid="auth-pin-step">
-              <p className="plg-auth-desc">
-                {challenge?.message || '微信要求二次验证，请输入手机上显示的 6 位数字 PIN 码'}
-              </p>
-              <div className="plg-pin-row" role="group" aria-label="6 位数字 PIN 码">
-                {pinDigits.map((digit: string, idx: number) => (
-                  <input
-                    key={idx}
-                    ref={(el: HTMLInputElement | null) => { pinRefs.current[idx] = el; }}
-                    type="text"
-                    inputMode="numeric"
-                    autoComplete={idx === 0 ? 'one-time-code' : 'off'}
-                    maxLength={6}
-                    className="plg-pin-cell"
-                    aria-label={`PIN 码第 ${idx + 1} 位`}
-                    data-testid={`auth-pin-cell-${idx}`}
-                    value={digit}
-                    disabled={submitting}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) => handlePinChange(idx, e.target.value)}
-                    onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => handlePinKeyDown(idx, e)}
-                  />
-                ))}
-              </div>
-              {typeof challenge?.remaining_attempts === 'number' ? (
-                <p className="plg-auth-hint">还可尝试 {challenge.remaining_attempts} 次</p>
-              ) : null}
-              {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
-            </div>
-          ) : isQr && qrSvg ? (
-            <div className="plg-qr-wrap" data-testid="auth-qr-step">
-              <div className="plg-qr-box">
-                <svg
-                  viewBox={`0 0 ${qrSvg.viewBox} ${qrSvg.viewBox}`}
-                  shapeRendering="crispEdges"
-                  role="img"
-                  aria-label="登录二维码"
-                >
-                  <rect width={qrSvg.viewBox} height={qrSvg.viewBox} fill="#FFFFFF" />
-                  <path d={qrSvg.d} fill="#111111" />
-                </svg>
-              </div>
-              <div className={`plg-auth-status${challenge?.status === 'scanned' ? ' ok' : ''}`}>
-                {challenge?.status === 'scanned' ? (
-                  <>
-                    <CheckCircle2 aria-hidden="true" />
-                    <span>手机已扫码，请在手机上点确认</span>
-                  </>
-                ) : (
-                  <span>{challenge?.message || '请用手机扫描上方二维码'}</span>
-                )}
-              </div>
-              {challenge?.expires_at ? (
-                <div className="plg-auth-hint">
-                  有效期剩余 {formatCountdown(leftSec)}
-                  {challenge.renew_count ? ` · 已自动续期 ${challenge.renew_count} 次` : ''}
-                </div>
-              ) : null}
-              <div className="plg-qr-actions">
-                <button type="button" className="btn sm" data-testid="auth-save-png" onClick={saveQrPng}>
-                  <Download aria-hidden="true" />
-                  <span>保存二维码（PNG）</span>
-                </button>
-                {challenge?.qr?.url ? (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(challenge.qr?.url ?? '').then(
-                        () => toast.success('已复制登录链接'),
-                        () => toast.error('复制没成功'),
-                      );
-                    }}
-                  >
-                    <Copy aria-hidden="true" />
-                    <span>复制链接</span>
-                  </button>
-                ) : null}
-                <button type="button" className="btn sm" onClick={() => void startAuth()}>
-                  <RefreshCw aria-hidden="true" />
-                  <span>刷新</span>
-                </button>
-              </div>
-            </div>
-          ) : challenge?.kind === 'device_code' ? (
-            <div className="plg-device-box">
-              <p className="plg-auth-desc">{challenge.message || '请在浏览器打开授权页并输入下方验证码'}</p>
-              {challenge.device_code?.user_code ? (
-                <div className="plg-device-code">
-                  <code className="mono">{challenge.device_code.user_code}</code>
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(challenge.device_code?.user_code ?? '').then(
-                        () => toast.success('已复制验证码'),
-                        () => toast.error('复制没成功'),
-                      );
-                    }}
-                  >
-                    <Copy aria-hidden="true" />
-                    <span>复制</span>
-                  </button>
-                </div>
-              ) : null}
-              {verifyHref ? (
-                <a href={verifyHref} target="_blank" rel="noopener noreferrer" className="btn pri">
-                  <span>前往浏览器授权</span>
-                  <ExternalLink aria-hidden="true" />
-                </a>
-              ) : null}
-            </div>
-          ) : challenge?.kind === 'external_verify' ? (
-            <div className="plg-device-box">
-              <p className="plg-auth-desc">{challenge.external_hint || challenge.message || '请在个人设备上完成安全校验后点下方按钮继续'}</p>
-              {verifyHref ? (
-                <a href={verifyHref} target="_blank" rel="noopener noreferrer" className="btn">
-                  <span>打开校验页面</span>
-                  <ExternalLink aria-hidden="true" />
-                </a>
-              ) : null}
-            </div>
-          ) : challenge?.kind === 'fields' ? (
-            <form id="plg-auth-fields-form" className="plg-fields-form" onSubmit={(e) => void submitFields(e)}>
-              {challenge.message ? <p className="plg-auth-desc">{challenge.message}</p> : null}
-              {(challenge.fields ?? []).map((f: PluginAuthField) => (
-                <label key={f.name} className="plg-field-lbl">
-                  <span>{f.label}</span>
-                  <input
-                    type={f.kind === 'password' ? 'password' : 'text'}
-                    className="plg-input full"
-                    placeholder={f.placeholder}
-                    required={f.required}
-                    value={fieldVals[f.name] ?? ''}
-                    onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
-                      setFieldVals((prev) => ({ ...prev, [f.name]: e.target.value }))
-                    }
-                  />
-                </label>
-              ))}
-              {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
-            </form>
-          ) : (
-            <div className="plg-notice neutral">
-              <span>{challenge?.message || '等待手机端确认…'}</span>
-            </div>
-          )}
-
-          {jitterNote ? <p className="plg-jitter-note" role="status">{jitterNote}</p> : null}
+          {body}
+          {view?.jitter && phase === 'active' ? <p className="plg-jitter-note" role="status">网络波动，正在自动重试…</p> : null}
         </div>
 
-        <footer className="plg-modal-ft">
-          {isPinStep ? (
-            <>
-              <button type="button" className="btn" disabled={submitting} onClick={() => void startAuth()}>
-                重新扫码
-              </button>
-              <button
-                type="button"
-                className="btn pri"
-                disabled={submitting || pinCode.length < 6}
-                data-testid="auth-pin-submit"
-                onClick={() => void submitPin(pinCode)}
-              >
-                {submitting ? '核验中…' : '提交 PIN 码'}
-              </button>
-            </>
-          ) : challenge?.kind === 'fields' ? (
-            <>
-              <button type="button" className="btn" onClick={onClose}>取消</button>
-              <button type="submit" form="plg-auth-fields-form" className="btn pri" disabled={submitting}>
-                {submitting ? '提交中…' : '提交登录'}
-              </button>
-            </>
-          ) : challenge?.kind === 'external_verify' ? (
-            <>
-              <button type="button" className="btn" onClick={onClose}>取消</button>
-              <button
-                type="button"
-                className="btn pri"
-                onClick={() => {
-                  if (challenge.session_id) schedulePoll(challenge.session_id, 1500);
-                }}
-              >
-                我已做完校验
-              </button>
-            </>
-          ) : isExpired || isBlocked || isErr14 || phase === 'error' ? (
-            <>
-              <button type="button" className="btn" onClick={onClose}>关闭</button>
-              <button type="button" className="btn pri" onClick={() => void startAuth()}>重新获取二维码</button>
-            </>
-          ) : (
-            <button type="button" className="btn" onClick={onClose}>取消</button>
-          )}
-        </footer>
+        <footer className="plg-modal-ft">{footer}</footer>
       </section>
     </div>
   );

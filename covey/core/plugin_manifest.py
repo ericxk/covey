@@ -35,6 +35,9 @@ MAX_RISK_NOTICE_CHARS = 400
 MAX_SKILL_DESCRIPTION_BYTES = 1024
 MAX_SETTINGS_CHECK_TIMEOUT = 15
 MAX_WORKBENCH_ENTRIES = 3
+MAX_HOST_DIRS = 4
+MAX_DETAIL_ROWS = 4
+MAX_DETAIL_ROW_FIELDS = 4
 
 # Unified across runtime, channel adapters and web plugin center (2-32 chars).
 PLUGIN_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{1,31}$")
@@ -130,7 +133,11 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "refresh",
 })
 AUTH_MODES = ("multi_step", "fields", "none")
-AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify")
+AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify", "device_code")
+# Why a login step failed, as a plugin reports it in ``error_kind``; the page words each one and picks the next button.
+AUTH_ERROR_KINDS = ("network", "unavailable", "tool_missing", "cancelled", "expired", "policy_blocked", "not_authorized")
+# Credential directories of the machine itself: no plugin may ask the host to hand these over.
+HOST_DIR_DENIED_ROOTS = frozenset({".ssh", ".gnupg"})
 RISK_LEVELS = ("low", "medium", "high")
 RISK_RANK = {"low": 0, "medium": 1, "high": 2}
 WRITE_CONFIRMATIONS = ("none", "confirm_external", "confirm_always")
@@ -184,8 +191,11 @@ KNOWN_CONTRIBUTES_KEYS = frozenset({
     "quota_source",
     "workbench",
     "settings_pages",
+    "detail_rows",
 })
 MAX_SETTINGS_PAGES = 4
+DETAIL_ROW_KEYS = frozenset({"id", "title", "description", "fields"})
+HOST_DIR_KEYS = frozenset({"path", "env", "title"})
 SETTINGS_PAGE_KEYS = frozenset({"id", "title", "description", "icon", "replaces", "route"})
 SETTINGS_PAGE_REPLACES = frozenset({"", "proxy"})
 MAX_AUTH_TRACKS = 4
@@ -199,6 +209,7 @@ AUTH_TRACK_KEYS = frozenset({
     "can_logout",
     "hint",
     "default_state",
+    "login_label",
 })
 ENGINES_KEYS = frozenset({"covey", "plugin_protocol"})
 RUNTIME_KEYS = frozenset({
@@ -219,6 +230,7 @@ AUTH_KEYS = frozenset({
     "tracks",
     "status_rpc",
     "notice",
+    "title",
 })
 SECRET_SPEC_KEYS = frozenset({"key", "title", "description", "managed_by", "required"})
 SETTINGS_CHECK_KEYS = frozenset({"enabled", "timeout_seconds", "command", "args", "env_from_config"})
@@ -229,6 +241,7 @@ PERMISSIONS_KEYS = frozenset({
     "write_confirmation",
     "risk_level",
     "summary",
+    "host_dirs",
 })
 CHANNEL_KEYS = frozenset({"id", "display_name", "connection_provider", "capabilities", "yields"})
 CONNECTOR_KEYS = frozenset({"id", "capabilities", "connection_provider", "read_tools", "write_actions"})
@@ -348,6 +361,7 @@ class AuthTrackSpec:
     can_logout: bool = True
     hint: str = ""
     default_state: str = "signed_out"
+    login_label: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -363,6 +377,8 @@ class AuthTrackSpec:
             out["connection_provider"] = self.connection_provider
         if self.hint:
             out["hint"] = self.hint
+        if self.login_label:
+            out["login_label"] = self.login_label
         return out
 
 
@@ -375,6 +391,7 @@ class AuthSpec:
     tracks: tuple[AuthTrackSpec, ...] = ()
     status_rpc: bool = False
     notice: str = ""
+    title: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -389,6 +406,8 @@ class AuthSpec:
             out["status_rpc"] = True
         if self.notice:
             out["notice"] = self.notice
+        if self.title:
+            out["title"] = self.title
         return out
 
 
@@ -412,6 +431,19 @@ class SettingsCheckSpec:
 
 
 @dataclass(frozen=True)
+class HostDirSpec:
+    """A directory under the host user's real home a plugin reuses (an external tool's config or data), handed over
+    through one environment variable once the owner accepted it with the plugin's permissions."""
+
+    path: str
+    env: str
+    title: str
+
+    def to_dict(self) -> dict[str, str]:
+        return {"path": self.path, "env": self.env, "title": self.title}
+
+
+@dataclass(frozen=True)
 class PermissionsSpec:
     network_hosts: tuple[str, ...]
     local_data: bool
@@ -419,9 +451,10 @@ class PermissionsSpec:
     write_confirmation: str
     risk_level: str
     summary: tuple[str, ...]
+    host_dirs: tuple[HostDirSpec, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "network_hosts": list(self.network_hosts),
             "local_data": self.local_data,
             "connections": list(self.connections),
@@ -429,6 +462,9 @@ class PermissionsSpec:
             "risk_level": self.risk_level,
             "summary": list(self.summary),
         }
+        if self.host_dirs:
+            out["host_dirs"] = [d.to_dict() for d in self.host_dirs]
+        return out
 
 
 @dataclass(frozen=True)
@@ -530,6 +566,22 @@ class SettingsPageSpec:
 
 
 @dataclass(frozen=True)
+class DetailRowSpec:
+    """A row on the plugin's detail page that shows a few configuration fields in one line and edits them in place."""
+
+    id: str
+    title: str
+    fields: tuple[str, ...]
+    description: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"id": self.id, "title": self.title, "fields": list(self.fields)}
+        if self.description:
+            out["description"] = self.description
+        return out
+
+
+@dataclass(frozen=True)
 class Manifest:
     manifest_version: int
     id: str
@@ -556,6 +608,7 @@ class Manifest:
     quota_source: QuotaSourceSpec | None = None
     workbench: tuple[WorkbenchEntrySpec, ...] = ()
     settings_pages: tuple[SettingsPageSpec, ...] = ()
+    detail_rows: tuple[DetailRowSpec, ...] = ()
 
     @property
     def is_declarative_only(self) -> bool:
@@ -723,11 +776,20 @@ def permissions_digest(
         "risk_level": str(permissions.get("risk_level", "low")),
         "summary": list(permissions.get("summary") or ()),
     }
+    host_dirs = _host_dir_keys(permissions)
+    if host_dirs:
+        normalized["host_dirs"] = sorted(host_dirs)
     wb_rows = _normalize_workbench_perms(workbench)
     if wb_rows:
         normalized["workbench"] = wb_rows
     encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+def _host_dir_keys(permissions: Mapping[str, Any] | None) -> list[str]:
+    """``path=ENV`` for each host directory a permissions block names (title changes alone are not a new grant)."""
+    rows = (permissions or {}).get("host_dirs") or ()
+    return [f"{row.get('path', '')}={row.get('env', '')}" for row in rows if isinstance(row, Mapping)]
 
 
 def diff_permissions(
@@ -740,9 +802,11 @@ def diff_permissions(
     old_wb = {row["id"]: row for row in _normalize_workbench_perms(old_workbench)}
     new_wb = {row["id"]: row for row in _normalize_workbench_perms(new_workbench)}
 
+    new_dirs = [row for row in (new_perms.get("host_dirs") or ()) if isinstance(row, Mapping)]
     if not old_perms:
         return {
             "expanded": False,
+            "added_host_dirs": [dict(row) for row in new_dirs],
             "added_hosts": list(new_perms.get("network_hosts") or ()),
             "added_connections": list(new_perms.get("connections") or ()),
             "local_data_added": bool(new_perms.get("local_data", False)),
@@ -781,6 +845,9 @@ def diff_permissions(
         if eid in old_wb and row.get("external_url") and row.get("external_url") != old_wb[eid].get("external_url")
     )
 
+    old_dir_keys = set(_host_dir_keys(old_perms))
+    added_host_dirs = [dict(row) for row in new_dirs if f"{row.get('path', '')}={row.get('env', '')}" not in old_dir_keys]
+
     old_summary = set(old_perms.get("summary") or ())
     added_summary = [line for line in (new_perms.get("summary") or ()) if line not in old_summary]
     for eid in added_workbench:
@@ -803,6 +870,7 @@ def diff_permissions(
 
     expanded = bool(
         added_hosts
+        or added_host_dirs
         or added_connections
         or local_data_added
         or risk_increased
@@ -814,6 +882,7 @@ def diff_permissions(
     )
     return {
         "expanded": expanded,
+        "added_host_dirs": added_host_dirs,
         "added_hosts": added_hosts,
         "added_connections": added_connections,
         "local_data_added": local_data_added,
@@ -1531,6 +1600,53 @@ def _parse_contributes(
     return tuple(slots), acp_agent, quota_source, workbench, settings_pages
 
 
+def _schema_field(schema: Mapping[str, Any] | None, dotted: str) -> Mapping[str, Any] | None:
+    """The configuration schema's field at ``key`` or ``group.key`` (the detail page nests one level at most)."""
+    node: Any = schema
+    for part in dotted.split(".", 1):
+        props = node.get("properties") if isinstance(node, Mapping) else None
+        node = props.get(part) if isinstance(props, Mapping) else None
+    return node if isinstance(node, Mapping) else None
+
+
+def _parse_detail_rows(raw: Any, schema: Mapping[str, Any] | None) -> tuple[DetailRowSpec, ...]:
+    """``contributes.detail_rows``: a few configuration fields shown on one detail-page row and edited in place."""
+    if not isinstance(raw, list):
+        raise ManifestError("contributes.detail_rows", "detail_rows 必须是数组")
+    if len(raw) > MAX_DETAIL_ROWS:
+        raise ManifestError("contributes.detail_rows", f"最多声明 {MAX_DETAIL_ROWS} 行")
+    seen_ids: set[str] = set()
+    seen_fields: set[str] = set()
+    rows: list[DetailRowSpec] = []
+    for idx, item in enumerate(raw):
+        path = f"contributes.detail_rows[{idx}]"
+        obj = _check_keys(item, DETAIL_ROW_KEYS, path)
+        row_id = obj.get("id")
+        if not isinstance(row_id, str) or not WORKBENCH_ENTRY_ID_RE.fullmatch(row_id) or row_id in seen_ids:
+            raise ManifestError(f"{path}.id", f"行 id 不合法或重复: {row_id!r}")
+        seen_ids.add(row_id)
+        title = obj.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 24:
+            raise ManifestError(f"{path}.title", "title 必须是 1..24 字非空字符串")
+        desc = obj.get("description", "")
+        if not isinstance(desc, str) or len(desc.strip()) > 80:
+            raise ManifestError(f"{path}.description", "description 必须是 80 字以内字符串")
+        fields = obj.get("fields")
+        if not isinstance(fields, list) or not fields or len(fields) > MAX_DETAIL_ROW_FIELDS:
+            raise ManifestError(f"{path}.fields", f"fields 必须是 1..{MAX_DETAIL_ROW_FIELDS} 个配置字段路径")
+        for fpath in fields:
+            field = _schema_field(schema, fpath) if isinstance(fpath, str) else None
+            if field is None:
+                raise ManifestError(f"{path}.fields", f"configuration 里没有这个字段: {fpath!r}")
+            if field.get("type") == "object" and field.get("format") != "model_binding":
+                raise ManifestError(f"{path}.fields", f"只能放单个字段，不能放整组: {fpath!r}")
+            if fpath in seen_fields:
+                raise ManifestError(f"{path}.fields", f"字段只能出现在一行里: {fpath!r}")
+            seen_fields.add(fpath)
+        rows.append(DetailRowSpec(id=row_id, title=title.strip(), fields=tuple(fields), description=desc.strip()))
+    return tuple(rows)
+
+
 def _parse_auth_tracks(raw: Any, default_provider: str) -> tuple[AuthTrackSpec, ...]:
     if raw is None:
         return ()
@@ -1571,6 +1687,10 @@ def _parse_auth_tracks(raw: Any, default_provider: str) -> tuple[AuthTrackSpec, 
         if not isinstance(default_state, str) or default_state not in AUTH_STATES:
             raise ManifestError(f"{path}.default_state", f"default_state 须为 {'/'.join(AUTH_STATES)}")
 
+        login_label = obj.get("login_label", "")
+        if not isinstance(login_label, str) or len(login_label.strip()) > 10:
+            raise ManifestError(f"{path}.login_label", "login_label 必须是 10 字以内字符串")
+
         tracks.append(
             AuthTrackSpec(
                 id=track_id,
@@ -1582,6 +1702,7 @@ def _parse_auth_tracks(raw: Any, default_provider: str) -> tuple[AuthTrackSpec, 
                 can_logout=bool(obj.get("can_logout", obj.get("can_login", True))),
                 hint=hint_raw.strip(),
                 default_state=default_state,
+                login_label=login_label.strip(),
             )
         )
     return tuple(tracks)
@@ -1611,6 +1732,9 @@ def _parse_auth(raw: Any) -> AuthSpec | None:
     notice_raw = obj.get("notice", "")
     if not isinstance(notice_raw, str) or len(notice_raw.strip()) > 200:
         raise ManifestError("auth.notice", "notice 必须是 200 字以内字符串")
+    title_raw = obj.get("title", "")
+    if not isinstance(title_raw, str) or len(title_raw.strip()) > 20:
+        raise ManifestError("auth.title", "title 必须是 20 字以内字符串")
     return AuthSpec(
         connection_provider=provider,
         mode=mode,
@@ -1619,6 +1743,7 @@ def _parse_auth(raw: Any) -> AuthSpec | None:
         tracks=tracks,
         status_rpc=status_rpc,
         notice=notice_raw.strip(),
+        title=title_raw.strip(),
     )
 
 
@@ -1710,7 +1835,70 @@ def _parse_permissions(raw: Any) -> PermissionsSpec:
         write_confirmation=write_conf,
         risk_level=risk_level,
         summary=tuple(summary),
+        host_dirs=_parse_host_dirs(obj.get("host_dirs", [])),
     )
+
+
+def _parse_host_dirs(raw: Any) -> tuple[HostDirSpec, ...]:
+    """``permissions.host_dirs``: relative directories under the host user's home, each handed over in one variable."""
+    if not isinstance(raw, list):
+        raise ManifestError("permissions.host_dirs", "host_dirs 必须是数组")
+    if len(raw) > MAX_HOST_DIRS:
+        raise ManifestError("permissions.host_dirs", f"最多声明 {MAX_HOST_DIRS} 个本机目录")
+    seen_envs: set[str] = set()
+    specs: list[HostDirSpec] = []
+    for idx, item in enumerate(raw):
+        path = f"permissions.host_dirs[{idx}]"
+        obj = _check_keys(item, HOST_DIR_KEYS, path)
+        rel = obj.get("path")
+        if not isinstance(rel, str) or not rel.strip() or len(rel) > 128:
+            raise ManifestError(f"{path}.path", "path 必须是 128 字以内的非空相对路径")
+        parts = rel.split("/")
+        if (rel.startswith(("/", "~")) or "\\" in rel or any(part in ("", ".", "..") for part in parts)
+                or "$" in rel or any(ch.isspace() for ch in rel)):
+            raise ManifestError(f"{path}.path", f"path 只能是家目录下的相对路径（不带 ~、..、$ 和空白）: {rel!r}")
+        if parts[0] in HOST_DIR_DENIED_ROOTS:
+            raise ManifestError(f"{path}.path", f"不允许复用本机凭据目录: {parts[0]}")
+        env = obj.get("env")
+        if not isinstance(env, str) or not ENV_NAME_RE.fullmatch(env):
+            raise ManifestError(f"{path}.env", f"环境变量名不合法: {env!r}")
+        if env in DISALLOWED_PLUGIN_ENV_NAMES or env.startswith(("COVEY_", "LARK_BRIDGE_")):
+            raise ManifestError(f"{path}.env", f"禁止通过 host_dirs 覆盖受保护环境变量: {env!r}")
+        if env in seen_envs:
+            raise ManifestError(f"{path}.env", f"环境变量名重复: {env!r}")
+        seen_envs.add(env)
+        title = obj.get("title")
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 40:
+            raise ManifestError(f"{path}.title", "title 必须是 1..40 字的白话用途说明")
+        specs.append(HostDirSpec(path=rel, env=env, title=title.strip()))
+    return tuple(specs)
+
+
+def resolve_host_dirs(
+    specs: Sequence[HostDirSpec],
+    home: Path,
+    protected: Sequence[Path],
+) -> tuple[list[tuple[str, str]], list[str]]:
+    """Resolve declared host directories into ``(env, absolute path)`` pairs, refusing any that leave ``home``.
+
+    Symlinks are followed before the check, so a link out of the home (or into Covey's own data) is refused rather
+    than handed over. A directory that does not exist yet is still handed over: the tool creates it on first login,
+    in the place every other program on the machine reads. Returns the pairs and one plain sentence per refusal.
+    """
+    real_home = home.resolve()
+    guarded = [p.resolve() for p in protected]
+    pairs: list[tuple[str, str]] = []
+    refused: list[str] = []
+    for spec in specs:
+        target = (real_home / spec.path).resolve()
+        if target == real_home or not target.is_relative_to(real_home):
+            refused.append(f"本机目录 ~/{spec.path} 解析到家目录以外，没有交给插件")
+            continue
+        if any(target.is_relative_to(g) or g.is_relative_to(target) for g in guarded):
+            refused.append(f"本机目录 ~/{spec.path} 和 Covey 自己的数据目录重叠，没有交给插件")
+            continue
+        pairs.append((spec.env, str(target)))
+    return pairs, refused
 
 
 def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
@@ -1768,6 +1956,9 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
             plugin_schema.validate_schema(obj["configuration"], secret_keys=secret_keys)
         except plugin_schema.SchemaError as exc:
             raise ManifestError(exc.path, exc.detail) from exc
+    contributes_raw = obj.get("contributes") if isinstance(obj.get("contributes"), dict) else {}
+    detail_rows_raw = contributes_raw.get("detail_rows")
+    detail_rows = _parse_detail_rows(detail_rows_raw, obj.get("configuration")) if detail_rows_raw is not None else ()
     settings_check = _parse_settings_check(obj.get("settings_check"))
     permissions = _parse_permissions(obj.get("permissions"))
     digest = permissions_digest(permissions.to_dict(), workbench=workbench)
@@ -1799,6 +1990,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         quota_source=quota_source,
         workbench=workbench,
         settings_pages=settings_pages,
+        detail_rows=detail_rows,
     )
 
 

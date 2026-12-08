@@ -786,6 +786,69 @@
     flex-wrap: wrap;
   }
 
+  /* 电脑上控件比标题宽时整块换到下一行靠右，标题不再被挤成一字一行（手机上本来就是竖排） */
+  .cv:not(.m) .plg-item-ctrl {
+    flex-wrap: wrap;
+    row-gap: var(--sp-2);
+  }
+
+  .cv:not(.m) .plg-item-ctrl > .st-item-t {
+    flex: 1 1 220px;
+    min-width: 0;
+  }
+
+  .cv:not(.m) .plg-item-ctrl > .plg-ctrl-slot {
+    margin-left: auto;
+    max-width: 100%;
+  }
+
+  /* 详情页那一行账号：几份凭证合成一句状态，一个登录、一个退出 */
+  .cv .plg-info-btn {
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+  }
+
+  .cv .plg-info-btn:hover,
+  .cv .plg-info-btn[aria-expanded="true"] {
+    background: var(--bg-hover);
+    color: var(--ink);
+  }
+
+  .cv .plg-info-btn > svg {
+    width: 14px;
+    height: 14px;
+  }
+
+  .cv .plg-risk-note {
+    margin-top: 6px;
+    padding: var(--sp-2) var(--sp-3);
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+  }
+
+  /* 详情页行内配置：一行摘要，点「修改」就地展开那几个字段 */
+  .cv .plg-detail-row + .plg-detail-row {
+    border-top: 1px solid var(--line);
+  }
+
+  .cv .plg-detail-row-edit {
+    padding: 0 0 var(--sp-2);
+    background: var(--bg-subtle);
+  }
+
+  .cv .plg-detail-row-edit > .st-item {
+    border-top: 0;
+  }
+
   /* 插件独立设置子页与通用控件（4 级模型选择器、confirm_off 确认行、远程搜索白名单） */
   .cv .plg-page-hd {
     display: flex;
@@ -1809,6 +1872,49 @@
     background: var(--surface);
   }
 
+  /* 登录没成：一句原因、一句下一步，原始错误收在「查看详情」里 */
+  .cv .plg-auth-problem-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+  }
+
+  .cv .plg-auth-problem {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .cv .plg-auth-problem > strong {
+    font-weight: var(--fw-semibold);
+  }
+
+  .cv .plg-auth-detail > summary {
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+    cursor: pointer;
+  }
+
+  .cv .plg-auth-detail > pre {
+    margin: 6px 0 0;
+    padding: var(--sp-2) var(--sp-3);
+    max-height: 160px;
+    overflow: auto;
+    border-radius: var(--r-md);
+    background: var(--bg-subtle);
+    font-size: var(--fs-xs);
+    color: var(--ink-2);
+    white-space: pre-wrap;
+    word-break: break-all;
+  }
+
+  .cv .plg-device-code > span {
+    font-size: var(--fs-xs);
+    font-weight: var(--fw-medium);
+    color: var(--ink-3);
+  }
+
   .cv .plg-device-box {
     display: flex;
     flex-direction: column;
@@ -1967,143 +2073,6 @@
     font-weight: var(--fw-semibold);
   }
 
-  /* 通用多源只读收件箱抽屉与轻入口按钮 */
-  .cv .plg-inbox-tabs {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    flex-wrap: wrap;
-    margin-bottom: var(--sp-3);
-  }
-
-  .cv .plg-inbox-tab {
-    display: inline-flex;
-    align-items: center;
-    padding: 4px var(--sp-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-pill);
-    background: var(--bg-subtle);
-    color: var(--ink-2);
-    font-size: var(--fs-xs);
-    font-weight: var(--fw-medium);
-    cursor: pointer;
-    transition: background-color 0.14s, color 0.14s, border-color 0.14s;
-  }
-
-  .cv .plg-inbox-tab:hover {
-    background: var(--bg-hover);
-    color: var(--ink);
-  }
-
-  .cv .plg-inbox-tab.active {
-    background: var(--accent-soft);
-    border-color: var(--accent-t);
-    color: var(--accent-t);
-  }
-
-  .cv .plg-inbox-list {
-    display: flex;
-    flex-direction: column;
-    align-items: stretch;
-    gap: 10px;
-  }
-
-  .cv .plg-inbox-item {
-    padding: var(--sp-3);
-    border: 1px solid var(--hairline);
-    border-radius: var(--r-md);
-    background: var(--bg-canvas);
-  }
-
-  .cv .plg-inbox-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: var(--sp-2);
-  }
-
-  .cv .plg-inbox-chat {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    font-size: var(--fs-sm);
-    font-weight: var(--fw-semibold);
-    color: var(--ink);
-    min-width: 0;
-  }
-
-  .cv .plg-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    flex-shrink: 0;
-  }
-
-  .cv .plg-dot.wait {
-    background: var(--wait);
-  }
-
-  .cv .plg-inbox-time {
-    font-family: var(--mono);
-    font-size: var(--fs-badge);
-    color: var(--ink-3);
-  }
-
-  .cv .plg-inbox-sender {
-    margin-top: 2px;
-    font-size: var(--fs-xs);
-    color: var(--ink-3);
-  }
-
-  .cv .plg-inbox-msg {
-    margin: 6px 0 10px;
-    font-size: var(--fs-sm);
-    line-height: 1.5;
-    color: var(--ink-2);
-  }
-
-  .cv .plg-inbox-acts {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex-wrap: wrap;
-  }
-
-  .cv .plg-side-inbox {
-    position: relative;
-    width: 28px;
-    height: 28px;
-    border: 0;
-    border-radius: var(--r-sm);
-    background: transparent;
-    color: var(--ink-3);
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    flex-shrink: 0;
-  }
-
-  .cv .plg-side-inbox:hover {
-    background: var(--bg-hover);
-    color: var(--ink);
-  }
-
-  .cv .plg-side-inbox > svg {
-    width: 16px;
-    height: 16px;
-  }
-
-  .cv .plg-side-inbox-dot {
-    position: absolute;
-    top: 4px;
-    right: 4px;
-    width: 6px;
-    height: 6px;
-    border-radius: 50%;
-    background: var(--wait);
-  }
-
   .cv .plg-det-sum {
     margin: 4px 0 0;
     font-size: var(--fs-xs);
@@ -2222,7 +2191,6 @@
     min-height: var(--hit);
   }
 
-  .cv.m .plg-inbox-tab,
   .cv.m .plg-choice,
   .cv.m .plg-root .btn {
     min-height: var(--hit);

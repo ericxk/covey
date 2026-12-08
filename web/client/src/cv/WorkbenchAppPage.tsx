@@ -5,16 +5,15 @@
  *   - `im_chat` → 通用双栏/手机全屏聊天客户端 ImChatApp；
  *   - `external_link` → 安全外链说明页，仅放行 https:// 新标签打开，绝不 iframe；
  *   - `list_detail` / `dashboard` → 预留声明式模板优雅占位（可附原应用链接与插件设置直达）；
- *   - `inbox_source` → 一键打开多源只读收件箱抽屉。
+ *   - `inbox_source` → 只读收件箱已下线，只说一句去聊天应用看。
  */
 import React from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { ArrowLeft, ExternalLink, Inbox, Layers, Settings } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Layers, Settings } from 'lucide-react';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { usePaneActive } from '@client/src/lib/keepAlive';
-import { openPluginInbox } from './PluginInboxDrawer';
 import { pluginsSupported } from './plugins';
 import { ImChatApp } from './ImChatApp';
 import { WorkbenchIcon } from './WorkbenchIcon';
@@ -99,19 +98,9 @@ const ReservedTemplateView: React.FC<{ app: WorkbenchAppItem }> = ({ app }) => {
               </div>
             </div>
           ) : app.template === 'inbox_source' ? (
-            <div className="im-generic-card">
-              <h3>只读收件箱入口</h3>
-              <p>该插件提供只读消息线索速览，点击下方按钮以轻量抽屉打开，不改动原应用已读状态。</p>
-              <div className="im-generic-acts">
-                <button
-                  type="button"
-                  className="im-send-btn"
-                  onClick={() => openPluginInbox(app.pluginId)}
-                >
-                  <Inbox aria-hidden="true" />
-                  <span>打开只读收件箱</span>
-                </button>
-              </div>
+            <div className="im-generic-card" data-testid="workbench-inbox-retired">
+              <h3>只读收件箱已下线</h3>
+              <p>消息请在工作台的聊天应用里看，那里能搜人、看群、直接回复。</p>
             </div>
           ) : (
             <div className="im-generic-card" data-testid="workbench-reserved-card">

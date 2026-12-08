@@ -8,6 +8,7 @@ import * as P from '../client/src/cv/plugins.ts';
 import * as N from '../client/src/cv/settingsNav.ts';
 import * as S from '../client/src/cv/settingsSearch.ts';
 import * as OT from '../client/src/cv/opTrack.ts';
+import * as PA from '../client/src/cv/pluginAuth.ts';
 
 test('数据契约 v81：版本号、plugin_op、工作台模板与 24 图标白名单、PLUGIN_ID_RE 与 isSettingsKey', () => {
   assert.ok(API.CONTRACT_VERSION >= 81);
@@ -281,7 +282,7 @@ test('版本格式化、预留能力/分类与市场筛选契约', () => {
   assert.deepEqual(P.filterMarketItems(catalogItems, { q: 'Covey 官方' }).map((x) => x.id), ['demo-chat']);
 });
 
-test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分类、opTrack 免回推与多源 inbox_source 泛化', () => {
+test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分类、opTrack 免回推', () => {
   // 重读保护与 2 秒读去重分类
   for (const act of ['im_chats', 'im_contacts_search', 'im_chats_search', 'im_messages', 'im_members', 'workbench_view']) {
     assert.equal(SP.isPluginHeavyReadAction(act), true, `${act} 应受 MemoryGuard 重读保护`);
@@ -414,66 +415,6 @@ test('工作台 v81 协议：10 个新 plugin_op 校验、重读降级/去重分
     assert.deepEqual(OT.pullPlan({ kind: 'plugin_op', payload: { action: act, plugin_id: 'demo-im' } }), { all: [], follow: [] });
   }
 
-  // 多源 inbox_source 泛化与无硬编码引用文案
-  const multiIdx = {
-    v: 81,
-    attention_count: 0,
-    global_auto_upgrade: true,
-    items: [
-      {
-        id: 'src-a',
-        name: '团队消息',
-        summary: '',
-        version: '1.0.0',
-        source: 'official',
-        capabilities: ['connector', 'workbench'],
-        enabled: true,
-        status: 'running',
-        auth_state: 'signed_in',
-        attention: false,
-        workbench: [{ entry_id: 'inb', title: '团队线索箱', short_title: '团队', icon: 'inbox', template: 'inbox_source', capabilities: { readonly: true }, open_external_label: '去团队应用查看' }],
-        updated_at: 1,
-      },
-      {
-        id: 'src-b',
-        name: '邮件提醒',
-        summary: '',
-        version: '1.0.0',
-        source: 'official',
-        capabilities: ['connector'],
-        enabled: true,
-        status: 'running',
-        auth_state: 'none',
-        attention: false,
-        has_inbox: true,
-        updated_at: 2,
-      },
-      {
-        id: 'src-off',
-        name: '已停用来源',
-        summary: '',
-        version: '1.0.0',
-        source: 'official',
-        capabilities: ['connector'],
-        enabled: false,
-        status: 'disabled',
-        auth_state: 'signed_in',
-        attention: false,
-        has_inbox: true,
-        updated_at: 3,
-      },
-    ],
-    markets: [],
-    active_ops: [],
-    rev: 'r2',
-  };
-  const sources = P.inboxSourcesOf(multiIdx);
-  assert.deepEqual(sources.map((s) => s.id), ['src-a', 'src-b']);
-  assert.equal(P.inboxEntryOf(sources[0])?.open_external_label, '去团队应用查看');
-  const q1 = P.formatInboxQuote({ chat_name: '研发讨论', sender: '林屿', snippet: '请确认发布时间' }, '团队');
-  assert.ok(q1.startsWith('【团队 · 研发讨论】林屿：'));
-  const q2 = P.formatInboxQuote({ chat_name: '研发讨论', sender: '林屿', snippet: '请确认发布时间' });
-  assert.ok(q2.startsWith('【消息线索 · 研发讨论】林屿：'));
   assert.equal(P.PLUGIN_CAP_LABEL.environment_adapter, '环境守护');
 });
 
@@ -804,4 +745,203 @@ test('类别图标：市场按 category、已装按能力推，运行环境适�
   assert.equal(new Set(hues).size, 5);
   for (const h of hues) assert.match(h, /^#[0-9A-F]{6}$/);
   for (const bad of ['#C2410C', '#4D7C0F', '#15803D']) assert.ok(!hues.includes(bad), `${bad} 容易和状态色混`);
+});
+
+
+// ---------- 登录弹窗会话、单行账号、行内配置与长枚举（插件登录协议） ----------
+
+const flush = async () => {
+  for (let i = 0; i < 6; i += 1) await Promise.resolve();
+};
+
+/** 记下发出的每条 plugin_op，按动作给预设回执；没给的动作回一个永不返回的 Promise（模拟卡住） */
+function fakeSend(script) {
+  const sent = [];
+  const send = (payload, _ms, aborted) => {
+    sent.push({ ...payload, aborted });
+    const fn = script[payload.action];
+    if (!fn) return new Promise(() => {});
+    return Promise.resolve(fn(payload, sent));
+  };
+  return { sent, send };
+}
+
+const qrChallenge = (sid, extra = {}) => ({ session_id: sid, kind: 'qr', status: 'pending', interval_ms: 2000, qr: { size: 1, rows: ['1'] }, ...extra });
+
+test('登录会话：父页面重渲染 3 次（换 3 次回调）只发 1 次 auth_start，旧结果不写进新一轮', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { sent, send } = fakeSend({ auth_start: () => ({ phase: 'done', data: qrChallenge('s1') }) });
+  const views = [];
+  const s = new PA.PluginAuthSession('demo', [{}], send, { onChange: (v) => views.push(v), onDone: () => {} });
+  s.start();
+  for (let i = 0; i < 3; i += 1) s.setListener({ onChange: (v) => views.push(v), onDone: () => {} });
+  await flush();
+  assert.equal(sent.filter((x) => x.action === 'auth_start').length, 1);
+  assert.equal(s.current.phase, 'active');
+  assert.equal(s.current.challenge.session_id, 's1');
+
+  // 重新开始后，上一轮还在路上的结果按序号丢掉
+  let release;
+  const slow = new Promise((r) => { release = r; });
+  let starts = 0;
+  const s2 = new PA.PluginAuthSession('demo', [{}], (p) => {
+    if (p.action !== 'auth_start') return new Promise(() => {});
+    starts += 1;
+    return starts === 1 ? slow : new Promise(() => {});
+  }, { onChange: () => {}, onDone: () => {} });
+  s2.start();
+  s2.start();
+  release({ phase: 'done', data: qrChallenge('old') });
+  await flush();
+  assert.equal(starts, 2);
+  assert.equal(s2.current.phase, 'preparing');
+  assert.notEqual(s2.current.challenge?.session_id, 'old');
+  s.close();
+  s2.close();
+});
+
+test('登录会话：15 秒没回应停下转圈、关弹窗取消后端会话、失败不排轮询', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const hung = fakeSend({ auth_cancel: () => ({ phase: 'done', data: { ok: true } }) });
+  const s = new PA.PluginAuthSession('demo', [{ trackId: 'web' }], hung.send, { onChange: () => {}, onDone: () => {} });
+  s.start();
+  t.mock.timers.tick(PA.AUTH_STALL_MS - 1);
+  assert.equal(s.current.phase, 'preparing');
+  t.mock.timers.tick(1);
+  assert.equal(s.current.phase, 'failed');
+  assert.equal(s.current.problem.kind, 'stalled');
+  assert.equal(s.current.problem.showLogs, true);
+  s.close();
+  await flush();
+  const cancel = hung.sent.find((x) => x.action === 'auth_cancel');
+  assert.deepEqual({ action: cancel.action, plugin_id: cancel.plugin_id, track_id: cancel.track_id }, { action: 'auth_cancel', plugin_id: 'demo', track_id: 'web' });
+
+  // 拿到会话后关弹窗：带 session_id 取消
+  const live = fakeSend({
+    auth_start: () => ({ phase: 'done', data: qrChallenge('s9') }),
+    auth_cancel: () => ({ phase: 'done', data: { ok: true } }),
+  });
+  const s2 = new PA.PluginAuthSession('demo', [{}], live.send, { onChange: () => {}, onDone: () => {} });
+  s2.start();
+  await flush();
+  s2.close();
+  await flush();
+  assert.equal(live.sent.find((x) => x.action === 'auth_cancel').session_id, 's9');
+
+  // 插件说失败：终态，不再轮询，关弹窗也不用再取消
+  const failed = fakeSend({
+    auth_start: () => ({ phase: 'done', data: { session_id: 's3', kind: 'qr', status: 'failed', error: 'AttributeError: str', error_kind: 'tool_missing' } }),
+  });
+  const s3 = new PA.PluginAuthSession('demo', [{}], failed.send, { onChange: () => {}, onDone: () => {} });
+  s3.start();
+  await flush();
+  t.mock.timers.tick(10_000);
+  await flush();
+  assert.equal(s3.current.phase, 'failed');
+  assert.equal(s3.current.problem.title, '登录要用的辅助工具没装好');
+  assert.equal(s3.current.problem.detail, 'AttributeError: str');
+  assert.equal(failed.sent.filter((x) => x.action === 'auth_poll').length, 0);
+  s3.close();
+  assert.equal(failed.sent.filter((x) => x.action === 'auth_cancel').length, 0);
+});
+
+test('登录会话：几份凭证同一个弹窗连续走完，能沿用本机登录的那步自己秒过；设备授权一路轮询到成功', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let polls = 0;
+  const { sent, send } = fakeSend({
+    auth_start: (p) => (p.track_id === 'cli'
+      ? { phase: 'done', data: { session_id: 'a1', kind: 'qr', status: 'confirmed', done: true } }
+      : { phase: 'done', data: { session_id: 'b1', kind: 'device_code', status: 'pending', interval_ms: 1500, device_code: { verify_url: 'https://open.example.com/device', user_code: 'AB-12' } } }),
+    auth_poll: () => {
+      polls += 1;
+      return polls < 2
+        ? { phase: 'done', data: { session_id: 'b1', kind: 'device_code', status: 'pending', interval_ms: 1500, device_code: { verify_url: 'https://open.example.com/device' } } }
+        : { phase: 'done', data: { session_id: 'b1', kind: 'qr', status: 'confirmed', done: true, account: '林屿' } };
+    },
+  });
+  let doneWith = null;
+  const steps = [{ trackId: 'cli', label: '读取消息' }, { trackId: 'web', label: '发消息' }];
+  const s = new PA.PluginAuthSession('demo', steps, send, { onChange: () => {}, onDone: (a) => { doneWith = a; } });
+  s.start();
+  await flush();
+  assert.equal(s.current.stepIndex, 1);
+  assert.equal(s.current.stepCount, 2);
+  assert.equal(s.current.challenge.kind, 'device_code');
+  t.mock.timers.tick(1500);
+  await flush();
+  t.mock.timers.tick(1500);
+  await flush();
+  assert.equal(s.current.phase, 'confirmed');
+  assert.equal(doneWith, '林屿');
+  assert.deepEqual(sent.filter((x) => x.action === 'auth_start').map((x) => x.track_id), ['cli', 'web']);
+});
+
+test('登录失败原因：按 error_kind 说中文，原文只进查看详情；没分类的给通用一句', () => {
+  const net = PA.authProblemOf({ session_id: 's', kind: 'qr', status: 'failed', error: 'ConnectionError: [Errno 111]', error_kind: 'network' });
+  assert.equal(net.title, '本机连不上登录服务');
+  assert.equal(net.detail, 'ConnectionError: [Errno 111]');
+  assert.ok(!/Errno/.test(net.title + net.hint));
+  const blocked = PA.authProblemOf({ session_id: 's', kind: 'qr', status: 'failed', error_kind: 'policy_blocked', verify_url: 'https://open.example.com/approve' });
+  assert.equal(blocked.actionUrl, 'https://open.example.com/approve');
+  assert.equal(PA.authProblemOf({ session_id: 's', kind: 'qr', status: 'expired' }).kind, 'expired');
+  const plain = PA.authProblemOf(null, 'plugin_rpc timeout');
+  assert.equal(plain.kind, 'unknown');
+  assert.equal(plain.title, '登录没成功');
+  assert.equal(plain.detail, 'plugin_rpc timeout');
+  for (const kind of API.PLUGIN_AUTH_ERROR_KINDS) {
+    assert.ok(PA.authProblemOf({ session_id: 's', kind: 'qr', status: 'failed', error_kind: kind }).title);
+  }
+});
+
+test('单行账号：几份凭证合成一句状态，登录只走缺的步骤，都在时重新登录走一遍', () => {
+  const both = [
+    { track_id: 'cli', label: '读取消息', state: 'signed_in', can_login: true, can_logout: false },
+    { track_id: 'web', label: '发消息', state: 'signed_in', account: '林屿', can_login: true, can_logout: true },
+  ];
+  const ok = PA.accountSummaryOf(both);
+  assert.equal(ok.state, '已登录 · 林屿');
+  assert.equal(ok.tone, 'done');
+  assert.equal(ok.loginLabel, '重新登录');
+  assert.deepEqual(ok.steps.map((x) => x.trackId), ['cli', 'web']);
+  assert.equal(ok.canLogout, true);
+
+  const half = PA.accountSummaryOf([{ ...both[0], state: 'signed_out', hint: '本机飞书命令行还没授权' }, both[1]]);
+  assert.equal(half.state, '登录还差一步');
+  assert.equal(half.hint, '本机飞书命令行还没授权');
+  assert.deepEqual(half.steps.map((x) => x.trackId), ['cli']);
+
+  const expired = PA.accountSummaryOf([both[0], { ...both[1], state: 'expired' }]);
+  assert.equal(expired.state, '登录已过期');
+  assert.equal(expired.loginLabel, '重新登录');
+
+  const none = PA.accountSummaryOf([{ track_id: 'default', label: '账号登录', state: 'signed_out', can_login: true, can_logout: true, login_label: '扫码登录' }]);
+  assert.equal(none.state, '未登录');
+  assert.equal(none.loginLabel, '扫码登录');
+  assert.equal(none.canLogout, false);
+});
+
+test('详情页：长文字枚举改下拉、行内配置摘要、列表行写待处理原因、深链指定登录步骤、auth_cancel 校验', () => {
+  assert.equal(P.enumControlKind(['开', '关']), 'seg');
+  assert.equal(P.enumControlKind(['关闭', '仅提醒与发信', '完整开启']), 'select');
+  assert.equal(P.enumControlKind(['a', 'b', 'c', 'd', 'e']), 'select');
+
+  const schema = {
+    properties: {
+      default_model: { type: 'string', title: '默认模型', format: 'model' },
+      web_channel: { type: 'object', title: '网页', properties: { agent_prefix: { type: 'string', title: '前缀', default: '/agent' } } },
+    },
+  };
+  const row = { id: 'agent', title: '/agent', fields: ['web_channel.agent_prefix', 'default_model'] };
+  assert.equal(P.detailRowSummary(row, schema, {}, (id) => id), '前缀 /agent · 默认模型 默认');
+  assert.equal(P.detailRowSummary(row, schema, { default_model: 'm1' }, () => '模型一'), '前缀 /agent · 默认模型 模型一');
+  assert.equal(P.schemaFieldAt(schema, 'web_channel.agent_prefix').title, '前缀');
+
+  const hint = P.pluginRowStateHint({ status: 'running', summary: '', auth_account: '林屿', attention: true, attention_note: '飞书账号登录已过期' });
+  assert.deepEqual(hint, { text: '飞书账号登录已过期', tone: 'wait' });
+  assert.equal(P.parsePluginsQuery(new URLSearchParams('action=login&track=web')).track, 'web');
+
+  assert.ok(API.PLUGIN_WRITE_ACTIONS.includes('auth_cancel'));
+  assert.deepEqual(SP.pluginOpShape({ action: 'auth_cancel', plugin_id: 'demo', session_id: 'auth-1' }, '', ''), { action: 'auth_cancel', plugin_id: 'demo', session_id: 'auth-1' });
+  assert.deepEqual(SP.pluginOpShape({ action: 'auth_cancel', plugin_id: 'demo', track_id: 'web' }, '', ''), { action: 'auth_cancel', plugin_id: 'demo', track_id: 'web' });
+  assert.ok('error' in SP.pluginOpShape({ action: 'auth_cancel', plugin_id: 'demo', session_id: 'bad id' }, '', ''));
 });

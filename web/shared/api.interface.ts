@@ -3116,6 +3116,8 @@ export interface PluginIndexItem {
   upgradable_to?: string;
   upgrade_state?: PluginUpgradeState;
   attention: boolean;
+  /** 待处理时为什么（如“账号登录已过期”），行内直接写出来 */
+  attention_note?: string;
   unofficial?: boolean;
   has_inbox?: boolean;
   workbench?: PluginWorkbenchEntry[];
@@ -3178,8 +3180,19 @@ export interface PluginAuthTrack {
   state: PluginAuthState;
   account?: string;
   hint?: string;
+  /** 这一步登录按钮上的字（如“扫码登录”“去授权”），不填用“登录” */
+  login_label?: string;
   can_login: boolean;
   can_logout: boolean;
+}
+
+/** 详情页上一行：把几个配置项写成一行摘要，点「修改」就地展开改（清单 contributes.detail_rows） */
+export interface PluginDetailRow {
+  id: string;
+  title: string;
+  description?: string;
+  /** 配置字段路径：顶层键或“分组.键” */
+  fields: string[];
 }
 
 export interface PluginConfigFieldSchema {
@@ -3246,7 +3259,12 @@ export interface PluginDetailData {
   has_inbox?: boolean;
   workbench?: PluginWorkbenchEntry[];
   settings_pages?: PluginSettingsPageEntry[];
+  /** 登录分几步（几条凭证）时也只有一行账号；这是那一行的标题，不填叫“账号” */
   auth_tracks?: PluginAuthTrack[];
+  auth_title?: string;
+  /** 清单声明的登录步骤种类（qr、pin、device_code…），弹窗据此决定画不画“扫码 › 验证码”两步条 */
+  auth_steps?: string[];
+  detail_rows?: PluginDetailRow[];
   channel_notice?: string;
   config_schema?: PluginConfigSchema;
   config_values: Record<string, unknown>;
@@ -3299,7 +3317,7 @@ export const PLUGIN_READ_ACTIONS = [
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
   'toggle', 'restart', 'config_save', 'secret_set', 'secret_clear',
-  'auth_start', 'auth_submit', 'auth_logout', 'check_updates', 'market_sync', 'auto_upgrade_set',
+  'auth_start', 'auth_submit', 'auth_cancel', 'auth_logout', 'check_updates', 'market_sync', 'auto_upgrade_set',
   'im_send', 'im_reply', 'workbench_action',
 ] as const;
 export const PLUGIN_OP_ACTIONS = [...PLUGIN_READ_ACTIONS, ...PLUGIN_WRITE_ACTIONS] as const;
@@ -3467,6 +3485,12 @@ export interface PluginAuthField {
   required?: boolean;
 }
 
+/** 登录没成的原因种类：插件在 error_kind 里给，网页按种类说人话、挑下一步按钮 */
+export const PLUGIN_AUTH_ERROR_KINDS = [
+  'network', 'unavailable', 'tool_missing', 'cancelled', 'expired', 'policy_blocked', 'not_authorized',
+] as const;
+export type PluginAuthErrorKind = (typeof PLUGIN_AUTH_ERROR_KINDS)[number];
+
 export interface PluginAuthChallenge {
   session_id: string;
   kind: 'qr' | 'device_code' | 'fields' | 'external_verify';
@@ -3478,12 +3502,13 @@ export interface PluginAuthChallenge {
   renew_count?: number;
   max_renews?: number;
   qr?: { size: number; rows: string[]; url?: string };
-  device_code?: { user_code: string; verify_url: string };
+  device_code?: { user_code?: string; verify_url: string };
   fields?: PluginAuthField[];
   mode?: 'pin' | 'form';
   message?: string;
   error?: string;
   error_code?: string;
+  error_kind?: PluginAuthErrorKind;
   remaining_attempts?: number;
   cooldown_sec?: number;
   account?: string;

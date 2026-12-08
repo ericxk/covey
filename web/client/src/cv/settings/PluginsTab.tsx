@@ -323,10 +323,11 @@ export const PluginsTab: React.FC<{
         activeOp={activeOpByPlugin.get(sub)}
         offline={indexError && Boolean(index)}
         autoOpenAuth={wantAutoAuth}
+        autoAuthTrack={qState.action === 'login' ? qState.track : ''}
         autoOpenLogs={qState.drawer === 'logs'}
         onConsumeAutoAuth={() => {
           pendingAuthIds.delete(sub);
-          if (qState.action === 'login') updateQuery({ action: null });
+          if (qState.action === 'login') updateQuery({ action: null, track: null });
         }}
       />
     );

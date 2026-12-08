@@ -109,7 +109,6 @@ import {
 import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
 import { AvatarLightbox } from './AvatarLightbox';
 import { ProjectAvatarPicker } from './ProjectAvatarPicker';
-import { PluginInboxDrawer } from './PluginInboxDrawer';
 import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
 import { whenIdle } from '@client/src/lib/idle';
@@ -789,7 +788,6 @@ const Shell: React.FC = () => {
       </div>
       <ProjectAvatarPicker />
       <AvatarLightbox />
-      <PluginInboxDrawer />
       <QuickSwitch />
       {desktop ? <SplitDragGhost /> : null}
       {desktop ? null : <PhoneActionSheet />}

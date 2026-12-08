@@ -659,6 +659,14 @@
     gap: 2px;
   }
 
+  /* 应用区排在主导航最后时，下边那根线交给主导航自己画，不再叠成两根 */
+  .cv:not(.m) .a-side .side-primary-nav > .side-apps:last-child,
+  .cv:not(.m) .a-side .side-primary-nav > .side-apps-mini:last-child {
+    margin-bottom: 0;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+
   .cv:not(.m) .a-side .a-nav-wrap {
     position: relative;
     display: flex;

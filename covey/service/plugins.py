@@ -370,6 +370,8 @@ def _format_preview(plan: dict[str, Any]) -> str:
         lines.append(f"  - {item}")
     if perms.get("network_hosts"):
         lines.append(f"  - 外联域名：{', '.join(perms['network_hosts'])}")
+    for row in perms.get("host_dirs") or ():
+        lines.append(f"  - 使用本机目录 ~/{row['path']}：{row['title']}")
     if not plan.get("official_protocol"):
         lines.append(f"警告（非官方协议）：{plan.get('risk_notice', '')}")
     diff = plan.get("permissions_diff") or {}
@@ -406,6 +408,11 @@ def _cli_login(paths: plugin_store.PluginPaths, plugin_id: str, as_json: bool = 
 
     data_dir = paths.plugin_data_dir(plugin_id)
     child_env = plugin_rpc.build_plugin_env(plugin_id, version, vdir, data_dir, data_dir / ".home")
+    protected = [paths.data_home, *([paths.state_dir] if paths.state_dir is not None else [])]
+    host_pairs, refused = plugin_manifest.resolve_host_dirs(manifest.permissions.host_dirs, Path.home(), protected)
+    child_env.update(dict(host_pairs))
+    for line in refused:
+        print(line, file=sys.stderr)
     ring = plugin_logs.PluginLogRing(plugin_id, log_path=paths.plugin_log_file(plugin_id))
     client = plugin_rpc.PluginRpcClient(plugin_id, log_ring=ring, rpc_timeout=float(rt.rpc_timeout_seconds))
     client.start(argv, cwd=vdir, env=child_env)

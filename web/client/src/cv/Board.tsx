@@ -29,7 +29,6 @@ import { ProcessStream } from './Waterfall';
 import { useFlip } from './flip';
 import { computeMobileBoardCounts } from './mobileLobby';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
-import { BoardInboxBtn } from './PluginInboxDrawer';
 import { topicPath } from './topicsList';
 import './m/board-settings.css';
 
@@ -808,7 +807,6 @@ const Board: React.FC = () => {
               <span className={`m-hdr-sub${stale ? ' is-stale' : ''}`}>{mobileSyncText}</span>
             </div>
             <div className="m-hdr-right">
-              <BoardInboxBtn />
               <Link to="/settings" className="m-ico-btn m-settings-btn" aria-label={settingsAria} data-testid="mobile-settings-btn">
                 <Settings aria-hidden="true" />
                 {hasSettingsDot ? (

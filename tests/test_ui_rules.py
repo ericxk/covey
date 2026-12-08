@@ -1816,7 +1816,7 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("shouldAutoSyncEmptyMarket(", tab)
         self.assertIn("marketEmptyState(", tab)
 
-    def test_five_sections_modals_logs_and_readonly_inbox(self):
+    def test_five_sections_modals_and_logs(self):
         detail = self.read("settings/PluginDetail.tsx")
         for sec in ("enabled", "config", "info", "updates", "danger"):
             with self.subTest(section=sec):
@@ -1838,14 +1838,8 @@ class PluginsPageTest(unittest.TestCase):
         logs = self.read("settings/PluginLogsDrawer.tsx")
         self.assertIn('data-testid="plugin-logs-drawer"', logs)
         self.assertIn("敏感凭据入环前已脱敏为 ***", logs)
-        inbox = self.read("PluginInboxDrawer.tsx")
-        self.assertIn('data-testid="plugin-inbox-drawer"', inbox)
-        self.assertIn("不会标记原消息已读", inbox)
-        self.assertNotIn("飞书", inbox)
-        self.assertIn('data-testid="inbox-to-butler"', inbox)
-        self.assertIn('data-testid="inbox-to-new"', inbox)
-        self.assertNotIn("<textarea", inbox)
-        self.assertNotIn("<input", inbox)
+        # U55：只读收件箱抽屉已下线，消息在工作台的聊天应用里看
+        self.assertFalse((self.WEB_CV / "PluginInboxDrawer.tsx").exists())
 
     def test_contract_v80_and_server_scrubbing_wires(self):
         from covey.core import web_sync
@@ -1859,6 +1853,54 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("maybeCleanPluginSensitiveData", sync_svc)
         self.assertIn("interval '60 seconds'", sync_svc)
         self.assertIn("'plugin_op'", sync_svc)
+
+
+class PluginAccountAndLoginTest(unittest.TestCase):
+    """U55: 插件详情页的登录只有一行账号（几份凭证合成一句状态，一个登录或重新登录、一个退出），登录弹窗把缺的几步在同一个弹窗里
+    接着走完；弹窗不随父页面重渲染重新发起，15 秒没回应停下给重试和看日志，失败写中文原因、原文收进「查看详情」，关弹窗取消后端会话；
+    长文字枚举用下拉；行内配置一行摘要就地修改；只读收件箱抽屉和侧栏、看板上的入口都下线。"""
+
+    WEB_CV = REPO / "web" / "client" / "src" / "cv"
+
+    def read(self, rel: str) -> str:
+        return (self.WEB_CV / rel).read_text(encoding="utf-8")
+
+    def test_one_account_row_no_track_rows(self):
+        detail = self.read("settings/PluginDetail.tsx")
+        for marker in ('data-testid="plugin-account"', 'data-testid="plugin-login-btn"', 'data-testid="plugin-logout-btn"',
+                       "accountSummaryOf(authTracks)", 'data-testid="plugin-detail-rows"'):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, detail)
+        for gone in ("plugin-auth-track-", "非官方协议</span>", "openPluginInbox", "只读收件箱"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, detail)
+        self.assertIn("enumControlKind(opts.map((o) => o.label)) === 'seg'", detail)
+
+    def test_dialog_does_not_restart_on_parent_render(self):
+        modals = self.read("settings/PluginModals.tsx")
+        self.assertIn("}, [open, pluginId, stepsKey]);", modals)
+        self.assertIn("latest.current = { onClose, onSuccess, pluginName, qc, steps };", modals)
+        self.assertIn("session.close();", modals)
+        for marker in ('data-testid="auth-problem"', "查看详情", 'data-testid="auth-open-logs"', 'data-testid="auth-device-open"',
+                       "在浏览器打开"):
+            with self.subTest(marker=marker):
+                self.assertIn(marker if marker != 'data-testid="auth-problem"' else "AUTH_PROBLEM_TESTID", modals)
+        auth = self.read("pluginAuth.ts")
+        self.assertIn("export const AUTH_STALL_MS = 15_000;", auth)
+        self.assertIn("'auth_cancel'", auth)
+
+    def test_readonly_inbox_entries_are_gone(self):
+        for rel in ("Sidebar.tsx", "Board.tsx", "Shell.tsx", "WorkbenchAppPage.tsx"):
+            with self.subTest(file=rel):
+                src = self.read(rel)
+                self.assertNotIn("PluginInboxDrawer", src)
+                self.assertNotIn("InboxBtn", src)
+        self.assertNotIn("plg-inbox", self.read("plugins.css"))
+
+    def test_apps_section_does_not_double_the_nav_rule(self):
+        css = self.read("desktop-v3.css")
+        self.assertIn(".cv:not(.m) .a-side .side-primary-nav > .side-apps:last-child", css)
+        self.assertIn(".cv:not(.m) .a-side .side-primary-nav > .side-apps-mini:last-child", css)
 
 
 class PluginKindIconsTest(unittest.TestCase):
@@ -2031,7 +2073,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U32": "QuietLookTest", "U33": "RailTabsTest", "U34": "PinnedSidebarTest", "U35": "RenameTest",
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
          "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
-         "U54": "PluginKindIconsTest"}
+         "U54": "PluginKindIconsTest",
+         "U55": "PluginAccountAndLoginTest"}
 
 
 def decisions() -> list:

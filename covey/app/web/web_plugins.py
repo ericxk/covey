@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 
 from covey.app.card_lanes import after_ack
 from covey.app.launch import home_switch
-from covey.app.plugins.auth_flow import AuthFlowError
+from covey.app.plugins.auth_flow import TERMINAL_STATES, AuthFlowError
 from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
 from covey.core import (
     extensions,
@@ -100,6 +100,7 @@ WRITE_ACTIONS = (
     "secret_clear",
     "auth_start",
     "auth_submit",
+    "auth_cancel",
     "auth_logout",
     "check_updates",
     "market_sync",
@@ -319,6 +320,8 @@ def _format_permissions(perms: dict[str, Any] | None) -> list[dict[str, str]]:
         out.append({"key": "network_hosts", "title": "访问网络域名", "detail": shown})
     if perms.get("local_data"):
         out.append({"key": "local_data", "title": "读写本地数据目录", "detail": "仅限该插件专属数据目录"})
+    for idx, row in enumerate(perms.get("host_dirs") or ()):
+        out.append({"key": f"host_dir_{idx}", "title": "使用本机目录", "detail": _host_dir_line(row)})
     conns = [str(c) for c in (perms.get("connections") or ()) if isinstance(c, str) and c]
     if conns:
         out.append({"key": "connections", "title": "账号连接", "detail": "、".join(conns[:6])})
@@ -334,10 +337,48 @@ def _format_permissions(perms: dict[str, Any] | None) -> list[dict[str, str]]:
     return out[:16]
 
 
+_ATTENTION_STATUS_NOTES = {
+    "needs_setup": "还缺必填设置",
+    "error": "运行出错了",
+    "error_paused": "连续出错，已暂停",
+    "incompatible": "和当前 Covey 版本不兼容",
+}
+
+
+def _overall_auth_state(tracks: list[dict[str, Any]]) -> str:
+    """One state for a plugin whose login is split over several tracks, as its single account row shows it."""
+    states = [str(t.get("state") or "") for t in tracks]
+    for bad in ("expired", "error"):
+        if bad in states:
+            return bad
+    needed = [t for t in tracks if not t.get("optional")] or tracks
+    return "signed_in" if all(t.get("state") == "signed_in" for t in needed) else "signed_out"
+
+
+def _attention_note(status: str, auth_state: str, upgrade_state: str, account_title: str) -> str:
+    """Why a plugin counts as 待处理, in the words its row in the list shows; empty when nothing waits on the owner."""
+    if auth_state == "expired":
+        return f"{account_title}登录已过期"
+    if auth_state == "error":
+        return f"{account_title}登录出错"
+    if status in _ATTENTION_STATUS_NOTES:
+        return _ATTENTION_STATUS_NOTES[status]
+    if upgrade_state == "needs_permission":
+        return "新版本要你确认权限"
+    return ""
+
+
+def _host_dir_line(row: dict[str, Any]) -> str:
+    """One host directory in the permission list: where it is and what the plugin uses it for."""
+    return _clip_chars(f"~/{row.get('path', '')}：{row.get('title', '')}（和本机其他程序共用）", 120)
+
+
 def _format_added_permissions(diff: dict[str, Any] | None) -> list[dict[str, str]]:
     if not isinstance(diff, dict) or not diff.get("expanded"):
         return []
     out: list[dict[str, str]] = []
+    for idx, row in enumerate(diff.get("added_host_dirs") or ()):
+        out.append({"key": f"added_host_dir_{idx}", "title": "新增使用本机目录", "detail": _host_dir_line(row)})
     hosts = [str(h) for h in (diff.get("added_hosts") or ()) if isinstance(h, str) and h]
     if hosts:
         out.append({"key": "added_hosts", "title": "新增外联域名", "detail": ", ".join(hosts[:8])})
@@ -646,6 +687,8 @@ def _project_auth_challenge(view: dict[str, Any]) -> dict[str, Any]:
         kind, status, mode = "fields", "pending", "form"
     elif raw_state == "external_verify":
         kind, status = "external_verify", "pending"
+    elif raw_state == "device_code":
+        kind, status = "device_code", "pending"
     elif raw_state == "verifying":
         kind, status = "fields", "preparing"
     elif raw_state == "succeeded":
@@ -714,10 +757,22 @@ def _project_auth_challenge(view: dict[str, Any]) -> dict[str, Any]:
         instructions = str(view.get("instructions") or "").strip()
         if instructions:
             out["external_hint"] = instructions
+    if raw_state == "device_code":
+        verify_url = _safe_https_url(view.get("action_url"))
+        user_code = str(view.get("user_code") or "").strip()
+        out["device_code"] = {"verify_url": verify_url, **({"user_code": user_code} if user_code else {})}
+        instructions = str(view.get("instructions") or "").strip()
+        if instructions:
+            out["external_hint"] = instructions
+    if raw_state == "cancelled":
+        out["error_kind"] = "cancelled"
     if error_text:
         out["error"] = error_text
     if error_code:
         out["error_code"] = error_code
+    error_kind = str(view.get("error_kind") or "")
+    if error_kind in plugin_manifest.AUTH_ERROR_KINDS:
+        out["error_kind"] = error_kind
     display_name = str(view.get("display_name") or "").strip()
     account = display_name if display_name else str(view.get("account_id") or "").strip()
     if account:
@@ -1168,6 +1223,15 @@ def _validate_payload(payload: dict[str, Any]) -> dict[str, Any]:
             "track_id": _opt_str(payload, "track_id", _TRACK_ID_RE, "track_id", 32),
         }
 
+    if action == "auth_cancel":
+        _check_keys(payload, ("action", "plugin_id", "session_id", "track_id"), action)
+        return {
+            "action": action,
+            "plugin_id": _validate_plugin_id(payload, action, required=True),
+            "session_id": _opt_str(payload, "session_id", _SESSION_ID_RE, "session_id", 96),
+            "track_id": _opt_str(payload, "track_id", _TRACK_ID_RE, "track_id", 32),
+        }
+
     if action == "auth_poll":
         _check_keys(payload, ("action", "plugin_id", "session_id", "track_id"), action)
         sid = _opt_str(payload, "session_id", _SESSION_ID_RE, "session_id", 96)
@@ -1351,6 +1415,8 @@ class WebPlugins:
                     row["account"] = _clip_chars(item["account"].strip(), 60)
                 if isinstance(item.get("hint"), str) and item["hint"].strip():
                     row["hint"] = _clip_chars(item["hint"].strip(), 120)
+                if isinstance(item.get("login_label"), str) and item["login_label"].strip():
+                    row["login_label"] = _clip_chars(item["login_label"].strip(), 10)
                 for bkey in ("optional", "unofficial", "can_login", "can_logout"):
                     if isinstance(item.get(bkey), bool):
                         row[bkey] = item[bkey]
@@ -1690,6 +1756,9 @@ class WebPlugins:
                 hint = str(live["hint"]) if (live is not None and live.get("hint")) else spec.hint
                 if hint:
                     track_row["hint"] = hint
+                login_label = str(live["login_label"]) if (live is not None and live.get("login_label")) else spec.login_label
+                if login_label:
+                    track_row["login_label"] = login_label
                 if account:
                     track_row["account"] = account
                 tracks_out.append(track_row)
@@ -1804,12 +1873,17 @@ class WebPlugins:
                 or _to_unix_sec(rec_map.get("updated_at"))
                 or _to_unix_sec(rec_map.get("installed_at"))
             )
-            attention = bool(
-                extra.get("attention", entry.get("attention", False))
-                or status in ("needs_setup", "error", "error_paused", "incompatible")
-                or auth_state in ("expired", "error")
-                or upgrade_state == "needs_permission"
-            )
+            auth_tracks = self._build_auth_tracks(mgr, pid, manifest, entry, extra)
+            multi_track = manifest is not None and manifest.auth is not None and len(manifest.auth.tracks) > 1
+            if multi_track:
+                # A failed or cancelled attempt on one track is the dialog's business; the row reads the tracks.
+                auth_state = _overall_auth_state(auth_tracks)
+                auth_account = auth_account or next((str(t["account"]) for t in auth_tracks if t.get("account")), "")
+            account_title = (manifest.auth.title if manifest is not None and manifest.auth is not None else "") or "账号"
+            attention_note = _attention_note(status, auth_state, upgrade_state, account_title)
+            if not attention_note and extra.get("attention", entry.get("attention", False)):
+                attention_note = status_note or "需要你处理一下"
+            attention = bool(attention_note)
 
             idx_row: dict[str, Any] = {
                 "id": pid,
@@ -1824,6 +1898,8 @@ class WebPlugins:
                 "attention": attention,
                 "updated_at": updated_at,
             }
+            if attention_note:
+                idx_row["attention_note"] = _clip_chars(attention_note, 60)
             if entry.get("previous_version"):
                 idx_row["previous_version"] = str(entry["previous_version"])
             if entry.get("market_id"):
@@ -1897,6 +1973,8 @@ class WebPlugins:
             if manifest is not None and manifest.secrets:
                 desc_by_key = {str(item.get("key") or ""): item for item in (entry.get("secrets") or ()) if isinstance(item, dict)}
                 for spec in manifest.secrets:
+                    if spec.managed_by == "auth" and manifest.auth is not None:
+                        continue  # filled by the login flow; the account row stands for it
                     meta_row = desc_by_key.get(spec.key) or {}
                     hint = str(meta_row.get("hint") or "").lstrip("…")
                     sec_item: dict[str, Any] = {
@@ -2032,9 +2110,14 @@ class WebPlugins:
                 detail["workbench"] = idx_row["workbench"]
             if settings_pages_out:
                 detail["settings_pages"] = settings_pages_out
-            auth_tracks = self._build_auth_tracks(mgr, pid, manifest, entry, extra)
             if auth_tracks:
                 detail["auth_tracks"] = auth_tracks
+            if manifest is not None and manifest.auth is not None:
+                if manifest.auth.title:
+                    detail["auth_title"] = manifest.auth.title
+                detail["auth_steps"] = list(manifest.auth.supported_steps)
+            if manifest is not None and manifest.detail_rows:
+                detail["detail_rows"] = [row.to_dict() for row in manifest.detail_rows]
             with self._lock:
                 cached_auth_notice = str((self._auth_status_cache.get(pid) or {}).get("notice") or "").strip()
             manifest_auth_notice = manifest.auth.notice if (manifest is not None and manifest.auth is not None) else ""
@@ -2093,6 +2176,7 @@ class WebPlugins:
             "auth_start": self._act_auth_start,
             "auth_poll": self._act_auth_poll,
             "auth_submit": self._act_auth_submit,
+            "auth_cancel": self._act_auth_cancel,
             "auth_logout": self._act_auth_logout,
             "check_updates": self._act_check_updates,
             "market_sync": self._act_market_sync,
@@ -3037,6 +3121,27 @@ class WebPlugins:
         challenge = _project_auth_challenge(view)
         self._bump_change()
         return "已提交验证信息", challenge, True
+
+    def _act_auth_cancel(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """Close a login the page gave up on (dialog closed): the plugin drops its half-done session at once."""
+        mgr = self.manager()
+        pid = clean["plugin_id"]
+        sid = clean["session_id"]
+        if sid:
+            existing = mgr.auth.get_session(sid)
+            if existing is None or existing.get("plugin_id") != pid or existing.get("state") in TERMINAL_STATES:
+                return "登录会话已经结束", {"ok": True, "cancelled": 0}, False
+            try:
+                mgr.auth.cancel(sid)
+            except AuthFlowError as exc:
+                raise ValueError(str(exc)) from exc
+            cancelled = 1
+        else:
+            cid = self._resolve_connection_id(mgr, pid, clean["track_id"]) if clean["track_id"] else ""
+            cancelled = mgr.auth.cancel_open(pid, cid)
+        if cancelled:
+            self._bump_change()
+        return "已取消登录", {"ok": True, "cancelled": cancelled}, bool(cancelled)
 
     def _act_auth_logout(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()

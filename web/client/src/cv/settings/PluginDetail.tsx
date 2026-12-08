@@ -1,12 +1,12 @@
 /**
  * 插件 5 段式详情页（宿主垄断生命周期：data-plugin-section="enabled|config|info|updates|danger"）：
  * - 第 1 段：运行与启停（持久化 enabled 开关，切换不覆盖第 2 段未保存草稿；熔断态提供恢复启动）；
- * - 第 2 段：配置与登录（单/双轨账号登录卡、只读收件箱快捷入口、渠道边界提示、受限 JSON Schema 表单、写后不回显密钥列表、条件保存栏）；
+ * - 第 2 段：配置与登录（一行账号：几份凭证合成一句状态和一个登录入口；行内配置；渠道边界提示、受限 JSON Schema 表单、写后不回显密钥列表、条件保存栏）；
  * - 第 3 段：信息与权限（来源/发布者/运行方式/能力槽/安全边界声明/完整权限清单/https 主页）；
  * - 第 4 段：更新与回滚（版本检查/查看升级/无新增权限自动升级开关/单步回滚）；
  * - 第 5 段：危险区（卸载弹窗，内置插件置灰说明原因）。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
@@ -15,7 +15,6 @@ import {
   ChevronRight,
   ExternalLink,
   FileText,
-  Inbox,
   Info,
   KeyRound,
   LogIn,
@@ -30,10 +29,10 @@ import {
 import type {
   ModelCatalogHarness,
   PluginActiveOp,
-  PluginAuthTrack,
   PluginConfigFieldSchema,
   PluginConfigSchema,
   PluginDetailData,
+  PluginDetailRow,
   PluginIndexItem,
   PluginSecretMeta,
   PluginSettingsPageEntry,
@@ -43,9 +42,8 @@ import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginDetail } from '@client/src/hooks/use-plugins';
 import { toast } from 'sonner';
 import { shortWhen } from '../format';
-import { openPluginInbox } from '../PluginInboxDrawer';
+import { accountSummaryOf, type AuthStep } from '../pluginAuth';
 import {
-  PLUGIN_AUTH_META,
   PLUGIN_CAP_LABEL,
   PLUGIN_STATUS_META,
   PLUGIN_STEP_LABEL,
@@ -53,12 +51,15 @@ import {
   clearedSecretsForChanges,
   cloneConfigValues,
   compactPluginSourceNote,
+  detailRowSummary,
+  enumControlKind,
   formatPluginPublisher,
   formatPluginVersion,
   isConfigDirty,
   pluginKindOf,
   readConfigPath,
   safeHttpsUrl,
+  schemaFieldAt,
   validateConfigSchema,
   writeConfigPath,
   type PluginKind,
@@ -297,7 +298,7 @@ const SchemaFieldRow: React.FC<{
       ? field.oneOf.map((o) => ({ value: o.const, label: o.title || o.const }))
       : (field.enum ?? []).map((v: string) => ({ value: v, label: v }));
     const cur: string = typeof effectiveVal === 'string' ? effectiveVal : '';
-    if (opts.length <= 4) {
+    if (enumControlKind(opts.map((o) => o.label)) === 'seg') {
       control = (
         <div className="st-seg" role="group" aria-label={field.title}>
           {opts.map((o) => (
@@ -442,6 +443,8 @@ export const PluginDetail: React.FC<{
   activeOp?: PluginActiveOp;
   offline: boolean;
   autoOpenAuth?: boolean;
+  /** 深链 ?action=login&track=<id>：只走登录的这一步 */
+  autoAuthTrack?: string;
   autoOpenLogs?: boolean;
   onConsumeAutoAuth?: () => void;
 }> = ({
@@ -451,6 +454,7 @@ export const PluginDetail: React.FC<{
   activeOp,
   offline,
   autoOpenAuth = false,
+  autoAuthTrack = '',
   autoOpenLogs = false,
   onConsumeAutoAuth,
 }) => {
@@ -469,10 +473,12 @@ export const PluginDetail: React.FC<{
   const [restartBusy, setRestartBusy] = useState<boolean>(false);
   const [checkUpBusy, setCheckUpBusy] = useState<boolean>(false);
   const [autoUpBusy, setAutoUpBusy] = useState<boolean>(false);
-  const [logoutBusyTrack, setLogoutBusyTrack] = useState<string>('');
+  const [logoutBusy, setLogoutBusy] = useState<boolean>(false);
+  const [riskOpen, setRiskOpen] = useState<boolean>(false);
+  const [openRow, setOpenRow] = useState<string>('');
 
   const [logsOpen, setLogsOpen] = useState<boolean>(autoOpenLogs);
-  const [authTrack, setAuthTrack] = useState<{ trackId?: string; label?: string } | null>(null);
+  const [authSteps, setAuthSteps] = useState<AuthStep[] | null>(null);
   const [editingSecret, setEditingSecret] = useState<PluginSecretMeta | null>(null);
   const [upgradeModalOpen, setUpgradeModalOpen] = useState<boolean>(false);
   const [rollbackOpen, setRollbackOpen] = useState<boolean>(false);
@@ -508,11 +514,12 @@ export const PluginDetail: React.FC<{
   useEffect(() => {
     if (!autoOpenAuth || authAutoTriggeredRef.current || !detail) return;
     authAutoTriggeredRef.current = true;
-    const firstTrack = detail.auth_tracks?.find((t: PluginAuthTrack) => t.can_login && t.state !== 'signed_in')
-      ?? detail.auth_tracks?.[0];
-    setAuthTrack(firstTrack ? { trackId: firstTrack.track_id, label: firstTrack.label } : {});
+    const tracks = detail.auth_tracks ?? [];
+    const picked = autoAuthTrack ? tracks.find((t) => t.track_id === autoAuthTrack) : undefined;
+    const planned: AuthStep[] = accountSummaryOf(tracks).steps;
+    setAuthSteps(picked ? [{ trackId: picked.track_id, label: picked.label }] : (planned.length ? planned : [{}]));
     onConsumeAutoAuth?.();
-  }, [autoOpenAuth, detail, onConsumeAutoAuth]);
+  }, [autoOpenAuth, autoAuthTrack, detail, onConsumeAutoAuth]);
 
   const rawCfg = settingsQ.data?.data?.config;
   const settingsCfg: SettingsConfigPage | undefined = rawCfg && !('error' in rawCfg) ? rawCfg : undefined;
@@ -609,24 +616,37 @@ export const PluginDetail: React.FC<{
     }
   };
 
-  const onLogoutTrack = async (track: PluginAuthTrack): Promise<void> => {
-    if (logoutBusyTrack || offline) return;
-    setLogoutBusyTrack(track.track_id);
+  // 一个账号一次退出：不带 track_id，宿主把这个插件的每份凭证都清掉
+  const onLogout = async (): Promise<void> => {
+    if (logoutBusy || offline) return;
+    setLogoutBusy(true);
     const res = await sendOp(
       {
         op_id: newOpId(),
         kind: 'plugin_op',
-        payload: { action: 'auth_logout', plugin_id: pluginId, track_id: track.track_id },
+        payload: { action: 'auth_logout', plugin_id: pluginId },
       },
       qc,
     );
-    setLogoutBusyTrack('');
+    setLogoutBusy(false);
     if (res.phase !== 'done') {
       toast.error(res.message || '退出登录没成功');
       return;
     }
-    toast.success(`已退出 ${track.label}`);
+    toast.success('已退出登录');
   };
+
+  // 登录弹窗的回调用 useCallback 定住：弹窗自己也不依赖它们，这里再稳一层
+  const closeAuth = useCallback((): void => setAuthSteps(null), []);
+  const refetchDetail = detailQ.refetch;
+  const authDone = useCallback((): void => {
+    setAuthSteps(null);
+    void refetchDetail();
+  }, [refetchDetail]);
+  const authToLogs = useCallback((): void => {
+    setAuthSteps(null);
+    setLogsOpen(true);
+  }, []);
 
   const onCheckUpdates = async (): Promise<void> => {
     if (checkUpBusy || offline) return;
@@ -667,14 +687,20 @@ export const PluginDetail: React.FC<{
   const schemaSections = useMemo(() => {
     const schema: PluginConfigSchema | undefined = detail?.config_schema;
     if (!schema?.properties) return { flat: [] as Array<[string, PluginConfigFieldSchema]>, groups: [] as Array<[string, PluginConfigFieldSchema]> };
+    // 写进详情页行内配置（detail_rows）的字段只在那一行出现，下面的表单不再重复
+    const inRows: Set<string> = new Set((detail?.detail_rows ?? []).flatMap((r: PluginDetailRow) => r.fields));
     const flat: Array<[string, PluginConfigFieldSchema]> = [];
     const groups: Array<[string, PluginConfigFieldSchema]> = [];
     for (const [k, f] of Object.entries(schema.properties)) {
-      if (f.type === 'object' && f.format !== 'model_binding' && f.properties) groups.push([k, f]);
-      else flat.push([k, f]);
+      if (f.type === 'object' && f.format !== 'model_binding' && f.properties) {
+        const rest = Object.entries(f.properties).filter(([sk]) => !inRows.has(`${k}.${sk}`));
+        if (rest.length) groups.push([k, { ...f, properties: Object.fromEntries(rest) }]);
+      } else if (!inRows.has(k)) {
+        flat.push([k, f]);
+      }
     }
     return { flat, groups };
-  }, [detail?.config_schema]);
+  }, [detail?.config_schema, detail?.detail_rows]);
 
   if (detailQ.isLoading && !detail) {
     return (
@@ -723,13 +749,6 @@ export const PluginDetail: React.FC<{
         : '系统内置扩展';
   const versionText: string = formatPluginVersion(detail.meta.version);
   const hasSchemaFields: boolean = schemaSections.flat.length > 0 || schemaSections.groups.length > 0;
-  const hasInboxCard: boolean = Boolean(
-    detail.enabled && (
-      detail.has_inbox
-      || summaryItem?.has_inbox
-      || (detail.workbench ?? summaryItem?.workbench ?? []).some((w) => w.template === 'inbox_source')
-    ),
-  );
   const settingsPages: readonly PluginSettingsPageEntry[] = detail.settings_pages ?? summaryItem?.settings_pages ?? [];
   if (pageId) {
     const activePage = settingsPages.find((p) => p.id === pageId);
@@ -767,7 +786,7 @@ export const PluginDetail: React.FC<{
   const hasConfigSection: boolean = Boolean(
     (detail.auth_tracks?.length ?? 0) > 0
     || hasSettingsPagesCard
-    || hasInboxCard
+    || (detail.detail_rows?.length ?? 0) > 0
     || detail.channel_notice
     || hasSchemaFields
     || detail.secrets.length > 0
@@ -802,6 +821,12 @@ export const PluginDetail: React.FC<{
           detail.meta.unofficial_protocol && detail.meta.risk_summary ? ` ${detail.meta.risk_summary}` : ''
         }`;
   const providesList = detail.meta.provides ?? [];
+  // 登录不管底下要几份凭证，对外都只是一行账号：一句状态、一个登录或重新登录、一个退出
+  const authTracks = detail.auth_tracks ?? [];
+  const account = accountSummaryOf(authTracks);
+  const accountTitle: string = detail.auth_title || '账号';
+  const accountRisk: string = authTracks.some((t) => t.unofficial) && detail.meta.risk_summary ? detail.meta.risk_summary : '';
+  const modelLabel = (id: string): string => modelOptions.find((m) => m.value === id)?.label ?? id;
 
   return (
     <div className="plg-root" data-testid="plugin-detail">
@@ -944,51 +969,106 @@ export const PluginDetail: React.FC<{
       <section className="st-sec" data-plugin-section="config">
         <h3 className="st-h">配置与登录</h3>
 
-        {detail.auth_tracks?.length ? (
-          <div className="st-list st-card plg-block-gap">
-            {detail.auth_tracks.map((track: PluginAuthTrack) => {
-              const am = PLUGIN_AUTH_META[track.state] ?? PLUGIN_AUTH_META.unknown;
+        {authTracks.length ? (
+          <div className="st-list st-card plg-block-gap" data-testid="plugin-account">
+            <div className="st-item plg-item-ctrl plg-account-row">
+              <div className="st-item-t">
+                <div className="st-item-l plg-title-inline">
+                  <span>{accountTitle}</span>
+                  <span className={`plg-pill short ${account.tone}`} data-testid="plugin-account-state">
+                    <i className="plg-pill-dot" aria-hidden="true" />
+                    <span>{account.state}</span>
+                  </span>
+                  {accountRisk ? (
+                    <button
+                      type="button"
+                      className="plg-info-btn"
+                      aria-label="风险说明"
+                      aria-expanded={riskOpen}
+                      onClick={() => setRiskOpen((v: boolean) => !v)}
+                    >
+                      <Info aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+                {account.hint ? <div className="st-item-d">{account.hint}</div> : null}
+                {riskOpen && accountRisk ? <div className="st-item-d plg-risk-note">{accountRisk}</div> : null}
+              </div>
+              <div className="plg-ctrl-slot">
+                {account.canLogin ? (
+                  <button
+                    type="button"
+                    className={`btn sm${account.tone === 'done' ? '' : ' pri'}`}
+                    disabled={offline}
+                    data-testid="plugin-login-btn"
+                    onClick={() => setAuthSteps(account.steps)}
+                  >
+                    <LogIn aria-hidden="true" />
+                    <span>{account.loginLabel}</span>
+                  </button>
+                ) : null}
+                {account.canLogout ? (
+                  <button
+                    type="button"
+                    className="btn sm"
+                    disabled={offline || logoutBusy}
+                    data-testid="plugin-logout-btn"
+                    onClick={() => void onLogout()}
+                  >
+                    <LogOut aria-hidden="true" />
+                    <span>退出登录</span>
+                  </button>
+                ) : null}
+              </div>
+            </div>
+          </div>
+        ) : null}
+
+        {detail.detail_rows?.length ? (
+          <div className="st-list st-card plg-block-gap" data-testid="plugin-detail-rows">
+            {detail.detail_rows.map((row: PluginDetailRow) => {
+              const editing: boolean = openRow === row.id;
               return (
-                <div key={track.track_id} className="st-item plg-item-ctrl" data-testid={`plugin-auth-track-${track.track_id}`}>
-                  <div className="st-item-t">
-                    <div className="st-item-l plg-title-inline">
-                      <span>{track.label}</span>
-                      <span className={`plg-pill short ${am.tone}`}>
-                        <i className="plg-pill-dot" aria-hidden="true" />
-                        <span>{am.label}</span>
-                      </span>
-                      {track.optional ? <span className="plg-chip short">可选</span> : null}
-                      {track.unofficial ? <span className="plg-chip short risk">非官方协议</span> : null}
+                <div key={row.id} className="plg-detail-row" data-testid={`plugin-detail-row-${row.id}`}>
+                  <div className="st-item plg-item-ctrl">
+                    <div className="st-item-t">
+                      <div className="st-item-l">{row.title}</div>
+                      <div className="st-item-d">
+                        {detailRowSummary(row, detail.config_schema, draft, modelLabel)}
+                        {row.description ? ` · ${row.description}` : ''}
+                      </div>
                     </div>
-                    <div className="st-item-d">
-                      {[track.account ? `账号：${track.account}` : '', track.hint ?? ''].filter(Boolean).join(' · ') || '扫码或验证后自动保存加密凭据'}
+                    <button
+                      type="button"
+                      className="btn sm"
+                      aria-expanded={editing}
+                      disabled={offline}
+                      data-testid={`plugin-detail-row-edit-${row.id}`}
+                      onClick={() => setOpenRow(editing ? '' : row.id)}
+                    >
+                      {editing ? '收起' : '修改'}
+                    </button>
+                  </div>
+                  {editing ? (
+                    <div className="plg-detail-row-edit">
+                      {row.fields.map((path: string) => {
+                        const field: PluginConfigFieldSchema | undefined = schemaFieldAt(detail.config_schema, path);
+                        return field ? (
+                          <SchemaFieldRow
+                            key={path}
+                            path={path}
+                            field={field}
+                            value={readConfigPath(draft, path)}
+                            error={fieldErrors[path]}
+                            modelOptions={modelOptions}
+                            modelCatalog={modelCatalog}
+                            disabled={offline}
+                            onChange={(nextVal: unknown) => setDraft((prev) => writeConfigPath(prev, path, nextVal))}
+                          />
+                        ) : null;
+                      })}
                     </div>
-                  </div>
-                  <div className="plg-ctrl-slot">
-                    {track.can_login ? (
-                      <button
-                        type="button"
-                        className={`btn sm${track.state === 'signed_in' ? '' : ' pri'}`}
-                        disabled={offline}
-                        data-testid={`plugin-login-btn-${track.track_id}`}
-                        onClick={() => setAuthTrack({ trackId: track.track_id, label: track.label })}
-                      >
-                        <LogIn aria-hidden="true" />
-                        <span>{track.state === 'signed_in' ? '重新登录' : '扫码登录'}</span>
-                      </button>
-                    ) : null}
-                    {track.can_logout && track.state === 'signed_in' ? (
-                      <button
-                        type="button"
-                        className="btn sm"
-                        disabled={offline || logoutBusyTrack === track.track_id}
-                        onClick={() => void onLogoutTrack(track)}
-                      >
-                        <LogOut aria-hidden="true" />
-                        <span>退出登录</span>
-                      </button>
-                    ) : null}
-                  </div>
+                  ) : null}
                 </div>
               );
             })}
@@ -1015,26 +1095,6 @@ export const PluginDetail: React.FC<{
                 <ChevronRight className="plg-page-entry-arr" aria-hidden="true" />
               </button>
             ))}
-          </div>
-        ) : null}
-
-        {hasInboxCard ? (
-          <div className="st-list st-card plg-block-gap">
-            <div className="st-item plg-item-ctrl">
-              <div className="st-item-t">
-                <div className="st-item-l">只读收件箱</div>
-                <div className="st-item-d">按需拉取最近 20 条线索，一键转给管家或开新话题，不会标记原消息已读。</div>
-              </div>
-              <button
-                type="button"
-                className="btn sm"
-                data-testid="plugin-detail-open-inbox"
-                onClick={() => openPluginInbox(pluginId)}
-              >
-                <Inbox aria-hidden="true" />
-                <span>打开收件箱速览</span>
-              </button>
-            </div>
           </div>
         ) : null}
 
@@ -1390,16 +1450,14 @@ export const PluginDetail: React.FC<{
       />
 
       <PluginAuthDialog
-        open={authTrack !== null}
+        open={authSteps !== null}
         pluginId={pluginId}
         pluginName={pluginName}
-        trackId={authTrack?.trackId}
-        trackLabel={authTrack?.label}
-        onClose={() => setAuthTrack(null)}
-        onSuccess={() => {
-          setAuthTrack(null);
-          void detailQ.refetch();
-        }}
+        steps={authSteps ?? []}
+        supportsPin={(detail.auth_steps ?? []).includes('pin')}
+        onClose={closeAuth}
+        onSuccess={authDone}
+        onOpenLogs={isBuiltin ? undefined : authToLogs}
       />
 
       <PluginSecretModal
@@ -1422,7 +1480,7 @@ export const PluginDetail: React.FC<{
         onCommittedDone={({ openAuth }) => {
           setUpgradeModalOpen(false);
           void detailQ.refetch();
-          if (openAuth) setAuthTrack({});
+          if (openAuth) setAuthSteps(account.steps.length ? account.steps : [{}]);
         }}
       />
 

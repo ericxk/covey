@@ -407,6 +407,16 @@ class PluginSupervisor:
                         raw_values.append(val)
         managed.log_ring.set_secrets(raw_values)
 
+    def _host_dir_env(self, managed: ManagedPlugin, manifest: plugin_manifest.Manifest) -> dict[str, str]:
+        """The host directories the plugin declared (``permissions.host_dirs``), checked to stay inside the real home."""
+        if not manifest.permissions.host_dirs:
+            return {}
+        protected = [self.paths.data_home, *([self.paths.state_dir] if self.paths.state_dir is not None else [])]
+        pairs, refused = plugin_manifest.resolve_host_dirs(manifest.permissions.host_dirs, Path.home(), protected)
+        for line in refused:
+            managed.log_ring.append(line, source="host", level="warn")
+        return dict(pairs)
+
     def start_plugin(self, plugin_id: str, allow_disabled: bool = False) -> dict[str, Any]:
         """Spawn and handshake one subprocess plugin; updates its 8-state runtime machine."""
         managed = self.get_managed(plugin_id)
@@ -462,6 +472,7 @@ class PluginSupervisor:
                 data_dir,
                 private_home,
             )
+            child_env.update(self._host_dir_env(managed, manifest))
             config = plugin_store.read_config(self.paths, plugin_id)
             secrets_map, connections_payload = self._collect_secrets_and_connections(plugin_id, manifest)
             self._refresh_redactor(managed, secrets_map, connections_payload)

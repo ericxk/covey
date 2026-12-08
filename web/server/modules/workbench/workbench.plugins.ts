@@ -385,6 +385,18 @@ export function pluginOpShape(
       return { action, plugin_id: id, ...(tid ? { track_id: tid } : {}) };
     }
 
+    case 'auth_cancel': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'session_id', 'track_id'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const sid: string = str(payload.session_id).trim();
+      if (sid && !SESSION_ID_RE.test(sid)) return { error: 'auth_cancel 的 session_id 不合法' };
+      const tid = optId(payload.track_id, TRACK_ID_RE, 'track_id');
+      if (isErr(tid)) return tid;
+      return { action, plugin_id: id, ...(sid ? { session_id: sid } : {}), ...(tid ? { track_id: tid } : {}) };
+    }
+
     case 'auth_poll': {
       const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'session_id', 'track_id'], action);
       if (bad) return { error: bad };

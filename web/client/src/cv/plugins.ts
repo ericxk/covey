@@ -10,6 +10,7 @@ import type {
   PluginCategory,
   PluginConfigFieldSchema,
   PluginConfigSchema,
+  PluginDetailRow,
   PluginIndexData,
   PluginIndexItem,
   PluginMarketSourceMeta,
@@ -235,12 +236,17 @@ export function pluginRowSummary(
 
 /** 列表行次要状态提示（如登录账号、异常原因、停用待重启），过滤掉空洞样板句 */
 export function pluginRowStateHint(
-  item: Pick<PluginIndexItem, 'status' | 'status_note' | 'auth_account' | 'summary'>,
+  item: Pick<PluginIndexItem, 'status' | 'status_note' | 'auth_account' | 'summary'> & Partial<Pick<PluginIndexItem, 'attention' | 'attention_note'>>,
 ): { text: string; tone: PluginTone } | null {
   const sum: string = String(item.summary ?? '').trim();
   const rawNote: string = String(item.status_note ?? '').trim();
   const note: string = rawNote && !GENERIC_STATUS_NOTES.has(rawNote) && rawNote !== sum ? rawNote : '';
+  const attention: string = String(item.attention_note ?? '').trim();
 
+  // 待处理的插件行上直接写为什么（索引里的 attention_note），不让人点进去猜
+  if (attention && item.attention) {
+    return { text: attention, tone: item.status === 'error' || item.status === 'error_paused' ? 'fail' : 'wait' };
+  }
   if (item.status === 'error' || item.status === 'error_paused' || item.status === 'incompatible') {
     if (note) return { text: note, tone: 'fail' };
   }
@@ -497,26 +503,62 @@ export function sortInstalledPlugins(items: readonly PluginIndexItem[]): PluginI
   });
 }
 
-/** 提取插件声明的只读收件箱（inbox_source）工作台入口元信息 */
-export function inboxEntryOf(item: Pick<PluginIndexItem, 'workbench'> | null | undefined): PluginWorkbenchEntry | null {
-  if (!item?.workbench?.length) return null;
-  return item.workbench.find((w: PluginWorkbenchEntry) => w.template === 'inbox_source') ?? null;
+/**
+ * 字符串枚举用分段按钮还是下拉：选项少且每个都短时才用分段按钮；
+ * 选项文字一长，分段按钮会把左边的标题挤成一字一行，改用下拉。
+ */
+export function enumControlKind(labels: readonly string[]): 'seg' | 'select' {
+  if (labels.length > 4) return 'select';
+  const total: number = labels.reduce((n: number, l: string) => n + l.length, 0);
+  return labels.every((l: string) => l.length <= 4) && total <= 12 ? 'seg' : 'select';
 }
 
-/** 列出全部已启用且提供只读收件箱（inbox_source / has_inbox）能力的插件来源 */
-export function inboxSourcesOf(index: PluginIndexData | null | undefined): PluginIndexItem[] {
-  if (!index?.items?.length) return [];
-  return index.items.filter(
-    (it: PluginIndexItem) =>
-      it.enabled
-      && it.auth_state !== 'signed_out'
-      && (it.has_inbox === true || inboxEntryOf(it) !== null),
-  );
+/** 配置字段当前值说成一句短话：枚举取它的中文名，开关说开或关，空值说“默认” */
+export function configValueWords(
+  field: Pick<PluginConfigFieldSchema, 'type' | 'format' | 'enum' | 'enum_labels' | 'oneOf' | 'default'>,
+  value: unknown,
+  modelLabel?: (id: string) => string,
+): string {
+  const v: unknown = value !== undefined ? value : field.default;
+  if (field.type === 'boolean') return v ? '开' : '关';
+  if (v === undefined || v === null || v === '') return '默认';
+  if (typeof v === 'string') {
+    const one = field.oneOf?.find((o) => o.const === v);
+    if (one) return one.title || v;
+    if (field.enum_labels?.[v]) return field.enum_labels[v];
+    return modelLabel && (field.format === 'model' || field.format === 'model_binding') ? modelLabel(v) : v;
+  }
+  if (typeof v === 'number') return String(v);
+  if (Array.isArray(v)) return v.length ? `${v.length} 项` : '默认';
+  if (typeof v === 'object') {
+    const model: unknown = (v as Record<string, unknown>).model;
+    return typeof model === 'string' && model ? (modelLabel ? modelLabel(model) : model) : '默认';
+  }
+  return '默认';
 }
 
-/** 是否存在已启用且提供只读收件箱入口的插件（默认取首个可用来源） */
-export function inboxPluginOf(index: PluginIndexData | null | undefined): PluginIndexItem | null {
-  return inboxSourcesOf(index)[0] ?? null;
+/** 详情页一行内联配置的摘要：“前缀 /agent · 默认模型 X” */
+export function detailRowSummary(
+  row: PluginDetailRow,
+  schema: PluginConfigSchema | undefined,
+  values: Record<string, unknown>,
+  modelLabel?: (id: string) => string,
+): string {
+  const parts: string[] = [];
+  for (const path of row.fields) {
+    const field: PluginConfigFieldSchema | undefined = schemaFieldAt(schema, path);
+    if (!field) continue;
+    parts.push(`${field.title || path} ${configValueWords(field, readConfigPath(values, path), modelLabel)}`);
+  }
+  return parts.join(' · ');
+}
+
+/** 配置 Schema 里“键”或“分组.键”处的字段 */
+export function schemaFieldAt(schema: PluginConfigSchema | undefined, path: string): PluginConfigFieldSchema | undefined {
+  const [head, tail] = path.split('.', 2);
+  const top: PluginConfigFieldSchema | undefined = schema?.properties?.[head];
+  if (!tail) return top;
+  return top?.properties?.[tail];
 }
 
 /** 市场条目 5 种安装态 */
@@ -896,6 +938,8 @@ export interface PluginsQueryState {
   cat: string;
   q: string;
   action: string;
+  /** 只走登录的某一步（凭证 id），空则按缺的顺序全走 */
+  track: string;
   drawer: string;
 }
 
@@ -906,23 +950,9 @@ export function parsePluginsQuery(sp: URLSearchParams): PluginsQueryState {
     cat: sp.get('cat') ?? 'all',
     q: sp.get('q') ?? '',
     action: sp.get('action') ?? '',
+    track: sp.get('track') ?? '',
     drawer: sp.get('drawer') ?? '',
   };
-}
-
-/** 构造发往管家 / 新话题草稿框的只读收件箱引用文本（只预填，绝不自动发送） */
-export function formatInboxQuote(
-  item: { chat_name: string; sender: string; snippet: string; open_url?: string },
-  sourceName?: string,
-): string {
-  const cleanSource: string = String(sourceName ?? '').trim();
-  const label: string = cleanSource ? `${cleanSource} · ${item.chat_name}` : `消息线索 · ${item.chat_name}`;
-  const head = `【${label}】${item.sender}：`;
-  const lines: string[] = [head, item.snippet.trim()];
-  const link: string | null = safeHttpsUrl(item.open_url);
-  if (link) lines.push(`原会话：${link}`);
-  lines.push('', '请帮我跟进这件事：');
-  return lines.join('\n');
 }
 
 /** 脱敏本地开发路径，只留末两段，不在界面暴露本机绝对路径 */

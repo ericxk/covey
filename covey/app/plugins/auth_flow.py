@@ -3,8 +3,13 @@
 Drives ``auth.start`` / ``auth.poll`` / ``auth.submit`` / ``auth.cancel`` over the plugin RPC transport and
 normalizes all login steps across web and CLI/chat surfaces: ``qr`` (host renders ``0/1`` matrix and optional PNG
 via pure-stdlib ``core/qr.py`` with up to 3 automatic refreshes), ``scanned``, ``pin`` (unified numeric code step,
-never logged), ``fields`` and ``external_verify`` (host-whitelist checked). Seals returned credentials directly
-into ``credentials/connections/<connection_id>.enc``, bumps ``auth_epoch`` and broadcasts recovery.
+never logged), ``fields``, ``external_verify`` and ``device_code`` (both host-whitelist checked; the device code's
+link is drawn as a QR code too). Seals returned credentials directly into
+``credentials/connections/<connection_id>.enc``, bumps ``auth_epoch`` and broadcasts recovery.
+
+A login attempt is a session of its own: until it succeeds it leaves the login it replaces in place. A plugin with
+several login tracks keeps its overall state untouched by an attempt on one track (the track rows say how each
+stands); a plugin with one track goes back to the state it had before when an attempt fails or is cancelled.
 """
 from __future__ import annotations
 
@@ -18,7 +23,7 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from covey.app.plugins.supervisor import PluginSupervisor
-from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_secrets, plugin_store, qr
+from covey.core import channel_ids, owner_identity, plugin_manifest, plugin_rpc, plugin_secrets, plugin_store, qr
 from covey.core.state import utc_now_iso
 
 LOG = logging.getLogger(__name__)
@@ -31,6 +36,7 @@ MAX_EXPIRES_SECONDS = 300
 DEFAULT_EXPIRES_SECONDS = 180
 
 TERMINAL_STATES = frozenset({"succeeded", "expired", "failed", "cancelled"})
+USER_CODE_MAX = 32
 
 
 class AuthFlowError(RuntimeError):
@@ -60,9 +66,12 @@ class AuthSession:
     attempts_left: int | None = None
     fields: list[dict[str, Any]] = field(default_factory=list)
     error: str = ""
+    error_kind: str = ""
+    user_code: str = ""
     account_id: str = ""
     display_name: str = ""
     updated_at: str = ""
+    prior_auth_state: str = ""
 
     def public_view(self) -> dict[str, Any]:
         """Return a credential-free snapshot safe for web sync_state and CLI rendering."""
@@ -84,6 +93,7 @@ class AuthSession:
             "instructions": self.instructions,
             "action_url": self.action_url,
             "error": self.error,
+            "error_kind": self.error_kind,
             "account_id": self.account_id,
             "display_name": self.display_name,
             "updated_at": self.updated_at,
@@ -98,6 +108,8 @@ class AuthSession:
                 view["attempts_left"] = self.attempts_left
         if self.fields:
             view["fields"] = list(self.fields)
+        if self.user_code:
+            view["user_code"] = self.user_code
         return view
 
 
@@ -113,6 +125,13 @@ def _host_matches_allowed(url: str, allowed_hosts: tuple[str, ...]) -> bool:
         if pat.startswith("*.") and host.endswith(pat[1:]):
             return True
     return False
+
+
+def _rpc_error_kind(exc: BaseException) -> str:
+    """The ``error_kind`` of a host-side failure to reach the plugin (it did not answer, or its process is gone)."""
+    if isinstance(exc, (plugin_rpc.RpcTimeoutError, plugin_rpc.RpcClosedError)):
+        return "unavailable"
+    return ""
 
 
 def render_qr_png(qr_matrix: dict[str, Any]) -> bytes:
@@ -191,10 +210,16 @@ class AuthFlowManager:
         provider = manifest.auth.connection_provider if manifest.auth is not None else plugin_id
         cid = connection_id.strip() or f"{provider}:default"
         session_id = f"auth-{secrets.token_hex(8)}"
+        multi = manifest.auth is not None and len(manifest.auth.tracks) > 1
 
-        # Cancel any prior non-terminal login session for this plugin.
-        self._cancel_existing_for_plugin(plugin_id)
+        # One login at a time per account connection; a single-track plugin has only the one.
+        self.cancel_open(plugin_id, cid if multi else "")
 
+        managed = self.supervisor.get_managed(plugin_id)
+        with managed.lock:
+            prior = managed.auth_state
+            if not multi and prior != "signed_in":
+                managed.auth_state = "pending"
         session = AuthSession(
             session_id=session_id,
             plugin_id=plugin_id,
@@ -202,13 +227,10 @@ class AuthFlowManager:
             provider=provider,
             state="starting",
             updated_at=utc_now_iso(),
+            prior_auth_state="" if multi else prior,
         )
         with self._lock:
             self._sessions[session_id] = session
-
-        managed = self.supervisor.get_managed(plugin_id)
-        with managed.lock:
-            managed.auth_state = "pending"
 
         try:
             resp = self.supervisor.call(
@@ -217,15 +239,9 @@ class AuthFlowManager:
                 {"session_id": session_id, "connection_id": cid, "locale": locale},
                 allow_disabled=True,
             )
-        except Exception as exc:  # noqa: BLE001
-            clean = managed.log_ring.sanitize(str(exc))
-            with self._lock:
-                session.state = "failed"
-                session.error = clean
-                session.updated_at = utc_now_iso()
-            with managed.lock:
-                managed.auth_state = "error"
-            return session.public_view()
+        except Exception as exc:  # noqa: BLE001 - any failure to reach the plugin ends this attempt, never the Bridge
+            managed.log_ring.append(f"发起登录没成功: {managed.log_ring.sanitize(str(exc))}", source="host", level="warn")
+            return self._fail(session, managed.log_ring.sanitize(str(exc)), _rpc_error_kind(exc))
 
         return self._apply_step(session, manifest, resp if isinstance(resp, dict) else {})
 
@@ -311,15 +327,9 @@ class AuthFlowManager:
                 {"session_id": session_id, "step_id": active_step_id, "values": values},
                 allow_disabled=True,
             )
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:  # noqa: BLE001 - any failure to reach the plugin ends this attempt, never the Bridge
             clean = managed.log_ring.sanitize(str(exc), extra_secrets=secret_inputs)
-            with self._lock:
-                session.state = "failed"
-                session.error = clean
-                session.updated_at = utc_now_iso()
-            with managed.lock:
-                managed.auth_state = "error"
-            return session.public_view()
+            return self._fail(session, clean, _rpc_error_kind(exc))
 
         return self._apply_step(session, manifest, resp if isinstance(resp, dict) else {}, extra_secrets=secret_inputs)
 
@@ -329,29 +339,45 @@ class AuthFlowManager:
         if session.state not in TERMINAL_STATES:
             try:
                 self.supervisor.call(session.plugin_id, "auth.cancel", {"session_id": session_id}, timeout=5.0, allow_disabled=True)
-            except Exception as exc:  # noqa: BLE001
+            except Exception as exc:  # noqa: BLE001 - the plugin may be gone; the session ends here either way
                 LOG.debug("auth.cancel rpc ignored for %s: %s", session_id, exc)
             with self._lock:
                 session.state = "cancelled"
                 session.qr_matrix = None
                 session.updated_at = utc_now_iso()
-            managed = self.supervisor.get_managed(session.plugin_id)
-            with managed.lock:
-                if managed.auth_state == "pending":
-                    managed.auth_state = "signed_out"
+            self._restore_prior(session, "signed_out")
         return session.public_view()
 
-    def _cancel_existing_for_plugin(self, plugin_id: str) -> None:
+    def cancel_open(self, plugin_id: str, connection_id: str = "") -> int:
+        """Cancel the plugin's unfinished login sessions (only ``connection_id``'s when given); return how many."""
         with self._lock:
-            existing_ids = [
+            open_ids = [
                 sid for sid, sess in self._sessions.items()
                 if sess.plugin_id == plugin_id and sess.state not in TERMINAL_STATES
+                and (not connection_id or sess.connection_id == connection_id)
             ]
-        for sid in existing_ids:
-            try:
-                self.cancel(sid)
-            except AuthFlowError:
-                pass
+        for sid in open_ids:
+            self.cancel(sid)
+        return len(open_ids)
+
+    def _restore_prior(self, session: AuthSession, fallback: str) -> None:
+        """Put a single-track plugin's state back after an attempt that did not succeed (multi-track: leave it)."""
+        if not session.prior_auth_state:
+            return
+        managed = self.supervisor.get_managed(session.plugin_id)
+        with managed.lock:
+            if managed.auth_state == "pending":
+                managed.auth_state = "signed_in" if session.prior_auth_state == "signed_in" else fallback
+
+    def _fail(self, session: AuthSession, error: str, error_kind: str = "") -> dict[str, Any]:
+        with self._lock:
+            session.state = "failed"
+            session.error = error
+            session.error_kind = error_kind
+            session.qr_matrix = None
+            session.updated_at = utc_now_iso()
+        self._restore_prior(session, "error")
+        return session.public_view()
 
     def _require_session(self, session_id: str) -> tuple[AuthSession, plugin_manifest.Manifest]:
         with self._lock:
@@ -368,6 +394,14 @@ class AuthFlowManager:
 
     def _apply_step(self, session: AuthSession, manifest: plugin_manifest.Manifest,
                     payload: dict[str, Any], *, extra_secrets: list[str] | None = None) -> dict[str, Any]:
+        try:
+            return self._advance(session, manifest, payload, extra_secrets or [])
+        except AuthFlowError as exc:
+            self._fail(session, str(exc))
+            raise
+
+    def _advance(self, session: AuthSession, manifest: plugin_manifest.Manifest,
+                 payload: dict[str, Any], extra_secrets: list[str]) -> dict[str, Any]:
         managed = self.supervisor.get_managed(session.plugin_id)
         step = str(payload.get("step", "")).strip()
         poll_ms = payload.get("poll_interval_ms")
@@ -391,7 +425,9 @@ class AuthFlowManager:
             session.title = str(payload.get("title", ""))
             session.prompt = str(payload.get("prompt", ""))
             session.instructions = str(payload.get("instructions", ""))
-            session.error = managed.log_ring.sanitize(str(payload.get("error", "")), extra_secrets=extra_secrets or ())
+            session.error = managed.log_ring.sanitize(str(payload.get("error", "")), extra_secrets=extra_secrets)
+            kind = str(payload.get("error_kind", ""))
+            session.error_kind = kind if kind in plugin_manifest.AUTH_ERROR_KINDS else ""
             session.updated_at = utc_now_iso()
 
         if step == "qr":
@@ -444,13 +480,34 @@ class AuthFlowManager:
                 session.action_url = action_url
             return session.public_view()
 
+        if step == "device_code":
+            # An external tool's device authorization: the owner opens the link (or scans it) and approves there,
+            # the host keeps polling until the plugin says it went through.
+            verify_url = str(payload.get("verify_url", "")).strip()
+            if not _host_matches_allowed(verify_url, manifest.permissions.network_hosts):
+                raise AuthFlowError(f"授权链接不在插件声明域名白名单内: {verify_url}")
+            user_code = str(payload.get("user_code", "")).strip()
+            if len(user_code) > USER_CODE_MAX or not all(ch.isalnum() or ch == "-" for ch in user_code):
+                raise AuthFlowError("插件返回的授权码格式不对")
+            rows = qr.matrix(verify_url)
+            with self._lock:
+                session.state = "device_code"
+                session.qr_matrix = {"size": len(rows), "rows": rows}
+                session.fields = []
+                session.action_url = verify_url
+                session.user_code = user_code
+            return session.public_view()
+
         if step == "succeeded":
+            # A login kept by an external tool (a device code it saved itself) comes back without credentials:
+            # the host then keeps no secrets of its own and only records who signed in.
             credentials = payload.get("credentials")
-            if not isinstance(credentials, dict):
-                raise AuthFlowError("插件登录成功但未返回结构化 credentials 对象")
+            if credentials is not None and not isinstance(credentials, dict):
+                raise AuthFlowError("插件登录成功但 credentials 不是对象")
             account_id = str(payload.get("account_id", ""))
             display_name = str(payload.get("display_name", ""))
-            plugin_secrets.write_connection_secrets(self.paths, session.connection_id, credentials)
+            if credentials is not None:
+                plugin_secrets.write_connection_secrets(self.paths, session.connection_id, credentials)
             plugin_store.bump_auth_epoch(
                 self.paths,
                 session.connection_id,
@@ -493,8 +550,7 @@ class AuthFlowManager:
             with self._lock:
                 session.state = step
                 session.qr_matrix = None
-            with managed.lock:
-                managed.auth_state = "expired" if step == "expired" else ("error" if step == "failed" else "signed_out")
+            self._restore_prior(session, "expired" if step == "expired" else ("error" if step == "failed" else "signed_out"))
             return session.public_view()
 
         raise AuthFlowError(f"插件返回了未知登录步骤: {step!r}")
