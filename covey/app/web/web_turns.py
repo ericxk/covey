@@ -42,7 +42,7 @@ from pathlib import Path
 from covey.app.turns import auto_retry, policy_retry
 from covey.cards import facts
 from covey.core import criteria, failure
-from covey.core.butler import LEAD, LEAD_OFF, traits_of
+from covey.core.butler import BUTLER, BUTLER_OFF, LEAD, LEAD_OFF, traits_of
 from covey.core.checkpoint import artifact_key, artifact_paths, checkpoint_delivery, checkpoint_steps, read_checkpoint, shows_change, upload_ledger
 from covey.core import projects, revisits, turn_source
 from covey.core.checkpoint import current as current_checkpoint
@@ -442,17 +442,17 @@ def ended_figures(state, record) -> dict:
         return {}
 
 
-# How the page carries out each next step (data contract v33): RECOVER is its ``recover`` operation (app/web/web_ops.py: the task card's
-# own click), SWITCH its own 换配置 (the ``switch`` operation over the topic's ``config``; a project's lead's too since v36), FEISHU
-# what the page does not offer on the turn (换个模型 of the butler: its model is the settings', the page's 设置).
-RECOVER, SWITCH, FEISHU = "recover", "switch", "feishu"
+# How the page carries out each next step: RECOVER is its ``recover`` operation (app/web/web_ops.py: the task card's
+# own click), SWITCH its own 换配置 (the ``switch`` operation over the topic's ``config``; a project's lead's too),
+# SETTINGS its own 设置「模型」page (换个模型 of the butler), FEISHU what only Feishu can do.
+RECOVER, SWITCH, SETTINGS, FEISHU = "recover", "switch", "settings", "feishu"
 STOP_AUTO_RETRY = "stop_auto_retry"  # 停止自动重试, the ``recover`` action that cancels a pending automatic retry.
 
 
 def failure_of(record) -> dict | None:
     """The ``failure`` of the turn the job ``record`` made (core/failure.py failure_view: ``title``, ``detail``, ``actions``), or None
     when it succeeded, waits, runs or the owner stopped it; with ``labels`` (each action's button as the task card says it: continue is
-    检查并继续 or 重新投递结果, retry 现在重试), ``how`` (``RECOVER``, ``SWITCH`` or ``FEISHU`` for each action) and, while an automatic
+    检查并继续 or 重新投递结果, retry 现在重试), ``how`` (``RECOVER``, ``SWITCH``, ``SETTINGS`` or ``FEISHU`` for each action) and, while an automatic
     retry is scheduled, ``auto_retry`` {state, at, attempt, total, kind, now}: ``now`` is the action that runs it at once as the card's
     button does (the scheduled one is then dropped, never both), ``total`` None for a ladder that starts over after progress. No ``now``
     argument: what is pushed does not change by the minute (the page counts down from ``at``)."""
@@ -461,7 +461,12 @@ def failure_of(record) -> dict | None:
         return None
     actions = list(view["actions"])
     seat = traits_of(record)
-    switch = SWITCH if seat.switch_config or seat in (LEAD, LEAD_OFF) else FEISHU
+    if seat.switch_config or seat in (LEAD, LEAD_OFF):
+        switch = SWITCH
+    elif seat in (BUTLER, BUTLER_OFF):
+        switch = SETTINGS
+    else:
+        switch = FEISHU
     how = {name: switch if name == failure.SWITCH_MODEL else RECOVER for name in actions}
     labels = {name: failure.label(record, name) for name in actions}
     out = {**view, "labels": labels, "how": how}

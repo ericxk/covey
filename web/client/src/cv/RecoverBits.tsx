@@ -1,11 +1,12 @@
 import React, { useState, useSyncExternalStore } from 'react';
 import { ChevronDown, RotateCcw } from 'lucide-react';
 import { toast } from 'sonner';
-import type { FailureButton, TurnFailure } from '@shared/api.interface';
+import type { FailureButton, SnapshotTopic, TurnFailure } from '@shared/api.interface';
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
 import { boardOn } from './lib';
+import { usePaneNavigate } from './PaneContext';
 import { useTick } from './ui';
-import { autoRetryWords, foldButtons, recoverPayload, recoverPlan, type RecoverButton, type RecoverPlan } from './recover';
+import { autoRetryWords, foldButtons, recoverPayload, recoverPlan, resolveRecoverAction, type RecoverButton, type RecoverPlan } from './recover';
 import { isOverlayPhase, type PendingOp } from '@client/src/data/pendingOps';
 import { useOutboxOp, useTopicOverlayOps, type OpResult } from './sendOp';
 import { AWAITING_CONFIRM_WORD, opWords } from './opWords';
@@ -41,19 +42,27 @@ export function useRecentSaid(topicKey: string, jobId: string | null | undefined
   return v && Date.now() - v.at < SAID_MS ? v : null;
 }
 
-/** 只有飞书能做的那一颗（管家、负责人的换个模型）：有机器人链接就给链接，没有就说去哪点 */
-function feishuHint(feishu: string): void {
+/** 只有飞书能做的动作：有机器人链接就给链接，没有就说去哪点 */
+function feishuHint(feishu: string, key: FailureButton): void {
+  if (key === 'switch_model') {
+    if (feishu) {
+      toast.message('更换模型需在飞书话题里操作', { action: { label: '去飞书', onClick: () => window.open(feishu, '_blank', 'noopener,noreferrer') } });
+    } else {
+      toast.message('更换模型需在飞书话题里点击「换配置」');
+    }
+    return;
+  }
   if (feishu) {
-    toast.message('更换模型需在飞书端操作', { action: { label: '去飞书', onClick: () => window.open(feishu, '_blank', 'noopener,noreferrer') } });
+    toast.message('这一步需要到飞书里操作', { action: { label: '去飞书', onClick: () => window.open(feishu, '_blank', 'noopener,noreferrer') } });
   } else {
-    toast.message('更换模型需在飞书话题中点击「换配置」');
+    toast.message('这一步需要到飞书里操作');
   }
 }
 
 /**
- * 没成功的一轮的按钮（T647 P0-5，v33）：看板的停住卡、话题页顶上的结论带、对话里那一轮下面共用。
+ * 没成功的一轮的按钮：看板的停住卡、话题页顶上的结论带、对话里那一轮下面共用。
  * - recover：发 recover 操作，和飞书任务卡上点同名按钮是同一个调用；点了以后按钮收起，原地写 Covey 的回执；
- * - switch：展开同页的换配置面板；feishu：说去飞书；
+ * - switch：展开同页的换配置面板；settings：直接跳到网页设置「模型」页（管家模型）；feishu：提示回飞书；
  * - 排着自动重试：写倒计时，只给“现在重试”“停止自动重试”，不做主按钮。
  * topicKey 是这一轮所在的话题（管家、负责人也行）；jobId 是这一轮的任务号，没有（旧数据）时点了走 noJob（看板：进话题）。
  * fold（手机看板的停住卡）：一行只露主按钮（检查并继续；排着自动重试时是现在重试），其余按钮和 extra 收进「更多」，
@@ -63,47 +72,56 @@ export const RecoverActions: React.FC<{
   failure: TurnFailure;
   topicKey: string;
   jobId: string | null | undefined;
-  /** 旧数据（没有 how）时换个模型能不能在网页上换：普通话题能，管家、负责人不能 */
+  /** 旧数据（没有 how）时换个模型能不能走同页换配置面板：普通话题能，管家、负责人不能 */
   canSwitch?: boolean;
+  /** 是否属于管家：管家停住时点「换个模型」直接跳到网页设置「模型」页（兼容旧数据 how='feishu'） */
+  isButler?: boolean;
   /** 跟在按钮后面的（话题页的“先放着”、看板的“不管了”） */
   extra?: React.ReactNode;
   /** 没有任务号时点 recover 按钮做什么；不给就不画这几颗 */
   noJob?: () => void;
-  /** 这一页没有换配置面板时「换个模型」怎么办（看板：进话题页并展开它）；不给就说去飞书 */
+  /** 这一页没有换配置面板时「换个模型」怎么办（看板：进话题页并展开它）；不给就兜底提示 */
   onSwitch?: () => void;
   /** 只露主按钮，其余收进「更多」（手机看板） */
   fold?: boolean;
   className?: string;
-}> = ({ failure, topicKey, jobId, canSwitch, extra, noJob, onSwitch, fold, className }) => {
+}> = ({ failure, topicKey, jobId, canSwitch, isButler, extra, noJob, onSwitch, fold, className }) => {
   // 停住的一轮、右栏总览、看板卡各有一组按钮：点一处，处处锁住（同一个话题同一时刻只有一条恢复操作在等）
   const op = useOutboxOp(`recover:${topicKey}`);
+  const nav = usePaneNavigate();
+  const { data: snap } = useSnapshot();
   const feishu: string = useSettings().data?.data?.feishu ?? '';
   const now: number = useTick(15000);
-  const plan: RecoverPlan = recoverPlan(failure, { canSwitch: canSwitch ?? true });
+  const butlerTopic: boolean = isButler ?? (snap?.topics.find((t: SnapshotTopic) => t.key === topicKey)?.kind === 'butler');
+  const plan: RecoverPlan = recoverPlan(failure, { canSwitch: canSwitch ?? true, isButler: butlerTopic });
   const [pressed, setPressed] = useState<FailureButton | null>(null);
   const [more, setMore] = useState<boolean>(false);
   // 办好了就收起按钮（新的一轮会接着出来）；停止自动重试例外：推回来的这一轮不再排着自动重试时，照新的 failure 再给按钮（检查并继续）
   const done: boolean = op.phase === 'done' && (pressed !== 'stop_auto_retry' || !!plan.auto);
   const press = (b: RecoverButton): void => {
-    if (b.how === 'switch') {
+    const act = resolveRecoverAction(b, { jobId, hasOnSwitch: Boolean(onSwitch) });
+    if (act.kind === 'settings') {
+      nav(act.to);
+      return;
+    }
+    if (act.kind === 'switch') {
       if (!openSwitch(topicKey)) {
-        if (onSwitch) onSwitch();
-        else feishuHint(feishu);
+        if (act.fallback === 'on_switch') onSwitch?.();
+        else feishuHint(feishu, b.key);
       }
       return;
     }
-    if (b.how === 'feishu') {
-      feishuHint(feishu);
+    if (act.kind === 'feishu') {
+      feishuHint(feishu, b.key);
       return;
     }
-    const payload = recoverPayload(jobId, b.key);
-    if (!payload) {
+    if (act.kind === 'no_job') {
       noJob?.();
       return;
     }
     setPressed(b.key);
     // 新的一轮一开，这几颗按钮就收起了（组件卸下）：回执照样等到，记下来写在那一轮下面
-    void op.run({ op_id: newOpId(), kind: 'recover', topic_key: topicKey, payload: { ...payload } }, true).then((r: OpResult) => {
+    void op.run({ op_id: newOpId(), kind: 'recover', topic_key: topicKey, payload: { ...act.payload } }, true).then((r: OpResult) => {
       putSaid(topicKey, jobId, { line: opWords(r.phase, r.message), bad: r.phase === 'failed' || r.phase === 'unsent', at: Date.now() });
     });
   };

@@ -184,6 +184,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
             topicKey={t.key}
             jobId={t.latest_job_id}
             canSwitch={canSwitch}
+            isButler={butler}
             noJob={open}
             onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}
             extra={<>{dismissBtn}<Link to={where} className="nb-ctx-link" data-testid="board-ask-context">看上下文 ›</Link></>}
@@ -259,6 +260,7 @@ const ActCard: React.FC<{ t: SnapshotTopic; tone: ToneKey; snap: SnapshotRespons
           topicKey={t.key}
           jobId={t.latest_job_id}
           canSwitch={canSwitch}
+          isButler={butler}
           noJob={open}
           // 换个模型：进话题页，输入框下沿的换配置面板直接展开（?switch=1）
           onSwitch={() => { void nav(`${topicPath(t)}?switch=1`); }}

@@ -389,9 +389,9 @@ class CardSwitchTest(UpCase):
         record = {"topic_id": self.lead, "chat_id": CHAT, "status": "failed", "execution_status": "failed",
                   "failure_code": "quota_exhausted", "harness_id": "claude", "binding_revision": 1, "job_id": 3}
         self.assertEqual(web_turns.failure_of(record)["how"], {"switch_model": web_turns.SWITCH})
-        # The butler's is still Feishu's: its model is on the 设置 card.
+        # The butler's model is changed on the web settings page.
         butler_turn = {**record, "topic_id": butler.butler_topic_id(CHAT)}
-        self.assertEqual(web_turns.failure_of(butler_turn)["how"], {"switch_model": web_turns.FEISHU})
+        self.assertEqual(web_turns.failure_of(butler_turn)["how"], {"switch_model": web_turns.SETTINGS})
 
 
 class CatalogTest(UpCase):

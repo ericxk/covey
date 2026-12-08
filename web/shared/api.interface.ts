@@ -344,8 +344,8 @@ export type FailureAction = (typeof FAILURE_ACTIONS)[number];
 /** v33：网页发 recover 操作能做的（和任务卡上同名按钮是同一个调用）；stop_auto_retry 只在排着自动重试时有 */
 export const RECOVER_ACTIONS = ['continue', 'retry', 'diagnose', 'split', 'stop_auto_retry'] as const;
 export type RecoverAction = (typeof RECOVER_ACTIONS)[number];
-/** 一颗按钮在网页上怎么做（v33 failure.how）：recover 发 recover 操作、switch 打开同页的换配置、feishu 只有飞书能做 */
-export const FAILURE_HOWS = ['recover', 'switch', 'feishu'] as const;
+/** 一颗按钮在网页上怎么做（failure.how）：recover 发 recover 操作、switch 打开同页的换配置、settings 跳网页设置「模型」页（管家模型）、feishu 只有飞书能做 */
+export const FAILURE_HOWS = ['recover', 'switch', 'settings', 'feishu'] as const;
 export type FailureHow = (typeof FAILURE_HOWS)[number];
 /** 按钮的 key：没成功的一轮能做的，加上排着自动重试时的“停止自动重试” */
 export type FailureButton = FailureAction | 'stop_auto_retry';

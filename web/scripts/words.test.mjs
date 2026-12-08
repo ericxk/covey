@@ -363,3 +363,15 @@ test('话题页与看板实时预估接线：页头、过程卡、运行胶囊�
   assert.match(board, /liveEtaDisplay\(prog,\s*\{ live, running: !v\.waiting && !v\.queued \}\)/u);
   assert.match(board, /data-testid=\{runEta\.short \? 'board-mobile-eta' : undefined\}/u);
 });
+
+test('前端面向用户的文案不再指向已下线的飞书设置卡（覆盖 cv / selfhost / shared）', () => {
+  const hits = [];
+  for (const { label, abs } of walkCopySources()) {
+    for (const s of stringsAt(abs)) {
+      if (/飞书设置卡|飞书里的设置/u.test(s)) {
+        hits.push(`${label}: “${s.slice(0, 60)}”`);
+      }
+    }
+  }
+  assert.deepEqual(hits, []);
+});

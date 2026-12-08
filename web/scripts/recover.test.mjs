@@ -26,9 +26,76 @@ test('v33：字照 labels（结果没发出去时是“重新投递结果”）�
     ['diagnose', '看原因', 'recover', false],
     ['switch_model', '换个模型', 'switch', false],
   ]);
-  // 管家、负责人的换个模型只有飞书能做（how=feishu），网页不硬换
-  const lead = { ...f, how: { ...f.how, switch_model: 'feishu' } };
-  assert.equal(R.recoverPlan(lead, { canSwitch: true }).buttons[2].how, 'feishu');
+  // 非管家话题若被显式标为 how=feishu，网页仍按飞书处理
+  const feishuOnly = { ...f, how: { ...f.how, switch_model: 'feishu' } };
+  assert.equal(R.recoverPlan(feishuOnly, { canSwitch: true }).buttons[2].how, 'feishu');
+});
+
+test('管家停住时的换个模型：新版 how=settings 与旧数据 how=feishu / 无 how 均直跳设置模型页，普通话题、负责人和其它回飞书动作不受影响', () => {
+  const base = {
+    title: '额度用完了',
+    actions: ['continue', 'diagnose', 'switch_model'],
+    labels: { continue: '检查并继续', diagnose: '看原因', switch_model: '换个模型' },
+  };
+  // 新后端直接推 how.switch_model = 'settings'
+  const freshButler = { ...base, how: { continue: 'recover', diagnose: 'recover', switch_model: 'settings' } };
+  const freshBtn = R.recoverPlan(freshButler, { canSwitch: false, isButler: true }).buttons[2];
+  assert.equal(freshBtn.how, 'settings');
+  assert.deepEqual(R.resolveRecoverAction(freshBtn, { jobId: '22', hasOnSwitch: false }), { kind: 'settings', to: '/settings/config' });
+  // 即使调用方漏传 isButler，新版 how='settings' 依然直跳设置模型页
+  assert.equal(R.recoverPlan(freshButler, { canSwitch: false }).buttons[2].how, 'settings');
+
+  // 兼容旧后端与历史库里已有的 how.switch_model = 'feishu'
+  const legacyButler = { ...base, how: { continue: 'recover', diagnose: 'recover', switch_model: 'feishu' } };
+  const legacyBtn = R.recoverPlan(legacyButler, { canSwitch: false, isButler: true }).buttons[2];
+  assert.equal(legacyBtn.how, 'settings');
+  assert.deepEqual(R.resolveRecoverAction(legacyBtn, { jobId: '22', hasOnSwitch: false }), { kind: 'settings', to: '/settings/config' });
+
+  // 兼容更老的无 how 数据
+  const oldestButler = { title: '额度用完了', actions: ['switch_model'] };
+  const oldestBtn = R.recoverPlan(oldestButler, { canSwitch: false, isButler: true }).buttons[0];
+  assert.equal(oldestBtn.how, 'settings');
+  assert.deepEqual(R.resolveRecoverAction(oldestBtn, { jobId: '22', hasOnSwitch: false }), { kind: 'settings', to: '/settings/config' });
+
+  // 其它真正要回飞书的动作（非 switch_model，即使在管家上）不受影响
+  const butlerOtherFeishu = { ...base, how: { continue: 'recover', diagnose: 'feishu', switch_model: 'feishu' } };
+  const otherPlan = R.recoverPlan(butlerOtherFeishu, { canSwitch: false, isButler: true });
+  assert.equal(otherPlan.buttons[1].how, 'feishu');
+  assert.equal(otherPlan.buttons[2].how, 'settings');
+  assert.deepEqual(R.resolveRecoverAction(otherPlan.buttons[1], { jobId: '22', hasOnSwitch: false }), { kind: 'feishu' });
+
+  // 普通话题与负责人仍走 switch（展开同页换配置面板或通过 onSwitch 跳转带 ?switch=1）
+  const topicSwitch = { ...base, how: { continue: 'recover', diagnose: 'recover', switch_model: 'switch' } };
+  const topicBtn = R.recoverPlan(topicSwitch, { canSwitch: true, isButler: false }).buttons[2];
+  assert.equal(topicBtn.how, 'switch');
+  assert.deepEqual(R.resolveRecoverAction(topicBtn, { jobId: '22', hasOnSwitch: true }), { kind: 'switch', fallback: 'on_switch' });
+  const leadBtn = R.recoverPlan(topicSwitch, { canSwitch: false, isButler: false }).buttons[2];
+  assert.equal(leadBtn.how, 'switch');
+  assert.deepEqual(R.resolveRecoverAction(leadBtn, { jobId: '22', hasOnSwitch: true }), { kind: 'switch', fallback: 'on_switch' });
+  assert.deepEqual(R.resolveRecoverAction(leadBtn, { jobId: '22', hasOnSwitch: false }), { kind: 'switch', fallback: 'feishu' });
+
+  // 服务端 shapes 同时放行 settings 与旧数据 feishu
+  const wireSettings = V.failureOf({
+    title: '额度用完了',
+    actions: ['switch_model'],
+    how: { switch_model: 'settings' },
+  });
+  assert.deepEqual(wireSettings.how, { switch_model: 'settings' });
+  const wireLegacy = V.failureOf({
+    title: '额度用完了',
+    actions: ['switch_model'],
+    how: { switch_model: 'feishu' },
+  });
+  assert.deepEqual(wireLegacy.how, { switch_model: 'feishu' });
+
+  // 页面接线：RecoverBits 用 usePaneNavigate 跳设置页、兜底识别管家；Board 与 Conversation 透传 isButler
+  const bitsSrc = readFileSync(join(CV, 'RecoverBits.tsx'), 'utf8');
+  assert.match(bitsSrc, /usePaneNavigate\(/u);
+  assert.match(bitsSrc, /resolveRecoverAction\(/u);
+  assert.match(bitsSrc, /kind === 'settings'/u);
+  assert.match(bitsSrc, /kind === 'butler'/u);
+  assert.match(readFileSync(join(CV, 'Board.tsx'), 'utf8'), /isButler=\{butler\}/u);
+  assert.match(readFileSync(join(CV, 'Conversation.tsx'), 'utf8'), /isButler=\{/u);
 });
 
 test('排着自动重试：只给“现在重试”“停止自动重试”和别的，不再另画检查并继续，也没有主按钮（免得并排再开一轮）', () => {

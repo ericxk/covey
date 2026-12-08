@@ -759,7 +759,7 @@ const Shell: React.FC = () => {
         <div role="alert" style={{ display: 'grid', placeContent: 'center', justifyItems: 'center', height: '100dvh', gap: 10, padding: 24, textAlign: 'center' }}>
           <b style={{ fontSize: 16, color: 'var(--t1)' }}>工作台的数据没读到</b>
           <p style={{ color: 'var(--t2)', maxWidth: 420, margin: 0 }}>{loadErrorText(error)}。看板和话题暂时出不来；飞书里的话题照常，不受影响。</p>
-          <p style={{ color: 'var(--t3)', maxWidth: 420, margin: 0 }}>点“重试”再读一次；一直不行，在飞书设置卡的「诊断」里看服务状态。</p>
+          <p style={{ color: 'var(--t3)', maxWidth: 420, margin: 0 }}>点“重试”再读一次；一直不行，检查一下本机 Covey 服务是否在运行，或稍后刷新重试。</p>
           <Button variant="outline" size="sm" onClick={() => refetch()}>
             重试
           </Button>

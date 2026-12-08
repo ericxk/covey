@@ -1175,8 +1175,9 @@ export const Conversation: React.FC<{
                       const actionable: boolean = ag.seq === lastAgentSeq && !running && !asking && topicAllows(topic, 'recover');
                       const pressing: boolean = !topic || selectStopPressing(topic);
                       const canSwitch: boolean = topic?.kind === 'topic' && topicAllows(topic, 'switch');
-                      return keep(`tf|${oid(ag)}|${topicKey}|${actionable ? 1 : 0}|${pressing ? 1 : 0}|${canSwitch ? 1 : 0}`, () => (
-                        <FailBox failure={ag.failure} turn={ag} topicKey={topicKey} actionable={actionable} pressing={pressing} canSwitch={canSwitch} />
+                      const isButlerTopic: boolean = topic?.kind === 'butler';
+                      return keep(`tf|${oid(ag)}|${topicKey}|${actionable ? 1 : 0}|${pressing ? 1 : 0}|${canSwitch ? 1 : 0}|${isButlerTopic ? 1 : 0}`, () => (
+                        <FailBox failure={ag.failure} turn={ag} topicKey={topicKey} actionable={actionable} pressing={pressing} canSwitch={canSwitch} isButler={isButlerTopic} />
                       ));
                     })() : undefined}
                     hideBody={!!g.agent && stopWords(g.agent)}
@@ -1246,17 +1247,21 @@ export const Conversation: React.FC<{
                           homeRead={turnHomeRead}
                           replyAction={isActivityRoom ? { label: replyLabel, onClick: quoteFn(rt) } : undefined}
                           handoverCard={handoverCard}
-                          fail={failed ? keep(`rf|${oid(ag)}|${rt.topic_key}|${actionable ? 1 : 0}|${sw}`, () => (
-                            <FailBox
-                              failure={ag.failure}
-                              turn={{ key: ag.key, job_id: ag.job_id }}
-                              topicKey={rt.topic_key}
-                              actionable={actionable}
-                              pressing={false}
-                              canSwitch={false}
-                              onSwitch={leadSwitch(rt.topic_key)}
-                            />
-                          )) : undefined}
+                          fail={failed ? (() => {
+                            const isButlerTurn: boolean = rt.topic_key === butlerKey || turnTopic(rt.topic_key)?.kind === 'butler';
+                            return keep(`rf|${oid(ag)}|${rt.topic_key}|${actionable ? 1 : 0}|${sw}|${isButlerTurn ? 1 : 0}`, () => (
+                              <FailBox
+                                failure={ag.failure}
+                                turn={{ key: ag.key, job_id: ag.job_id }}
+                                topicKey={rt.topic_key}
+                                actionable={actionable}
+                                pressing={false}
+                                canSwitch={false}
+                                isButler={isButlerTurn}
+                                onSwitch={leadSwitch(rt.topic_key)}
+                              />
+                            ));
+                          })() : undefined}
                         />
                       );
                     })() : null}

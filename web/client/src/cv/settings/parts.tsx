@@ -83,7 +83,7 @@ const RowView: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: SettingsRow, op
             }}
           />
         ) : (
-          <div className="st-ro"><span className="st-val" title={`${displayRow.text}（网页上只读，在飞书设置卡上改）`}>{displayRow.text}</span></div>
+          <div className="st-ro"><span className="st-val" title={`${displayRow.text}（网页上只读）`}>{displayRow.text}</span></div>
         )}
         <Receipt s={s} cell={cell} />
       </div>
@@ -185,7 +185,7 @@ export const SelectControl: React.FC<{ row: SettingsRow; ops: Ops; mk?: (row: Se
     <div className="st-selc">
       {row.editable ? (
         <Choice compact row={shown} busy={false} onPick={(v: string) => { setWant(v); void ops.run(row.key, mk ? mk(row, v) : { what: 'row', kind: row.kind, option: v }); }} />
-      ) : <span className="st-one" title={`${displayRow.text}（网页上只读，在飞书设置卡上改）`}>{displayRow.text}</span>}
+      ) : <span className="st-one" title={`${displayRow.text}（网页上只读）`}>{displayRow.text}</span>}
       <Receipt s={s} cell />
     </div>
   );

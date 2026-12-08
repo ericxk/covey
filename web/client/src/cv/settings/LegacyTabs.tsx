@@ -147,7 +147,7 @@ export const WorkspaceTab: React.FC<{ p: SettingsWorkspacePage; ops: Ops }> = ({
       </div>
       <WorkspaceAdd p={p} ops={ops} />
       <Note text={p.note} />
-      <Note text="目录浏览请到飞书设置卡上用。" />
+      <Note text="可在上方直接输入目录路径添加；升级 Covey 后可在「工作空间」里统一管理。" />
     </>
   );
 };
@@ -215,6 +215,5 @@ export const GroupsTab: React.FC<{ p: SettingsGroupsPage; ops: Ops }> = ({ p, op
       {p.items.length ? p.items.map((g) => <GroupRow key={g.key} g={g} ops={ops} />) : <div className="st-r st-tr"><span className="st-faint">还没有群</span></div>}
     </div>
     <Eff text={sameWhen(p.items)} />
-    <Note text="免@ 里“你和选中的人”“群里所有人”请到飞书设置卡上改。" />
   </>
 );

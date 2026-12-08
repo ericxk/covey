@@ -62,7 +62,7 @@ const Gated: React.FC<{ children: React.ReactNode }> = ({ children }) => {
       <div className="sh-page">
         <div className="sh-box">
           <h2>连不上网页服务</h2>
-          <p className="sh-faint">网页进程没有回应，可能正在重启或升级；飞书里的话题照常，不受影响。等几秒点“重试”；一直不行，在飞书设置卡的「诊断」里看网页进程。</p>
+          <p className="sh-faint">网页进程没有回应，可能正在重启或升级；飞书里的话题照常，不受影响。等几秒点“重试”；一直连不上，检查一下本机网页服务是否在运行，或稍后刷新重试。</p>
           <button type="button" className="sh-btn" onClick={() => window.location.reload()}>重试</button>
         </div>
       </div>

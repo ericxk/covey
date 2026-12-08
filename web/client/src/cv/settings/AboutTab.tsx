@@ -24,12 +24,12 @@ const FeatureRow: React.FC<{ f: SettingsAboutFeature }> = ({ f }) => {
 };
 
 /**
- * 设置页「能做什么」（只读，/settings/about；飞书设置卡上点进来）：这台机器能用哪些 Harness、哪些现在用不了和原因，
+ * 设置页「能做什么」（只读，/settings/about）：这台机器能用哪些 Harness、哪些现在用不了和原因，
  * 按组列功能（组名后写开着几项，开着的在前），扩展，最后一段写怎么改开关。about 缺了（旧 Covey）写一句还没同步，不报错。
  */
 export const AboutTab: React.FC<{ about: SettingsAbout | null; embedded?: boolean }> = ({ about, embedded }) => {
   if (!about) {
-    return <p className="st-faint" data-testid="about-missing">这一页还没同步过来，升级 Covey 后就能在这里看，飞书设置卡上照旧能看。</p>;
+    return <p className="st-faint" data-testid="about-missing">这一页还没同步过来，稍后刷新，或升级 Covey 后就能在这里看。</p>;
   }
   const groups: AboutGroup[] = aboutGroups(about);
   return (

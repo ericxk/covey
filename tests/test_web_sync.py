@@ -4258,10 +4258,12 @@ class FailureOfTest(unittest.TestCase):
         # A result that did not go out: 检查并继续 is 重新发送 there, and redelivers it (never the model again).
         undelivered = web_turns.failure_of(self.failed(execution_status="done", delivery_ok=False, final_text="回答"))
         self.assertEqual(undelivered["labels"], {"continue": "重新发送"})
-        # 换个模型 is the page's own 换配置 for a topic; the butler's configuration is changed in Feishu only.
+        # 换个模型 is the page's own 换配置 for a topic; the butler's model is changed on the web 设置「模型」page.
         self.assertEqual(web_turns.failure_of(self.failed(failure_code="quota_exhausted"))["how"], {"switch_model": "switch"})
         butler = web_turns.failure_of(self.failed(failure_code="quota_exhausted", topic_id=BUTLER))
-        self.assertEqual(butler["how"], {"switch_model": "feishu"})
+        self.assertEqual(butler["how"], {"switch_model": "settings"})
+        channel = web_turns.failure_of(self.failed(failure_code="quota_exhausted", topic_id="collab-abc"))
+        self.assertEqual(channel["how"], {"switch_model": "feishu"})
         self.assertIsNone(web_turns.failure_of({"status": "done", "topic_id": TOPIC}))
 
     def test_a_pending_automatic_retry_says_when_what_runs_it_now_and_what_stops_it(self):
