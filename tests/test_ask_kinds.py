@@ -276,6 +276,9 @@ class SpendWordsTest(unittest.TestCase):
             "充值页面的按钮被键盘挡住了，要不要改成吸底？", "续费提醒要不要改成到期前 7 天发？", "要不要在 staging 把计费开关关掉？",
             "费用字段用 decimal 还是 int？", "要不要把“升级到 Pro”的入口挪到顶部导航？", "要不要把用户升级到付费档的逻辑放到后端？",
             "Should the 'Upgrade to Pro' button be hidden for admins?", "The purchase funnel loses events, should I check the tracking?",
+            # 订阅 as the name of a mechanism; $1 of a shell; 块 that counts parts.
+            "WebSocket 重连后频道订阅丢了，要不要查一下？", "要不要给机器人加上 im.message.receive_v1 的事件订阅？", "MRR 没剔除试用期的订阅，要改口径吗？",
+            "awk 里用 $1 还是 $2？", "要不要把数据分成 4 块，并行处理？",
         ):
             with self.subTest(text=text):
                 self.assertNotEqual(ask_kinds.classify(text), "spend", ask_kinds.words_in(text))
@@ -293,10 +296,46 @@ class SpendWordsTest(unittest.TestCase):
             "Should I sign up for the $20/month plan?", "Should I top up the OpenAI balance?",
             "Shall I renew the PyCharm Professional license?", "Should I order a monitor? It's about $350.",
             "Should I set up billing on the GCP project?",
+            # A product however its name is written, its plan after 的, and the question however it ends.
+            "要订阅 Netflix 的会员吗", "订阅 OpenAI 的 Plus 吗？", "要订阅 cursor 吗", "要订阅 1Password 吗", "要不要订阅 GPT-4？", "订阅极客时间吗？",
+            "订阅 Cursor 行吗", "订阅 Copilot 还是 Cursor？", "Should I subscribe to GitHub Copilot for the team?", "要不要升级到 pro？",
+            # A price beside words that are not about a test value.
+            "测试服务器每月 300 美元，要续吗？", "用 Claude 写周报每月要 20 美元，值得吗？", "校验一下：Cursor Pro 每月 20 美元，订不订？",
+            "域名续费提醒收到了，续吗？", "充值档位选 100 还是 200？", "Should I pay $5 per month?",
         ):
             with self.subTest(text=text):
                 self.assertEqual(ask_kinds.classify(text), "spend", text)
                 self.assertFalse(ask_kinds.delegatable([{"id": "q1", "question": text, "options": opts}]), text)
+
+    def test_a_question_whose_parts_are_joined_by_lines_still_ends_its_clause(self):
+        """question_kind reads a question's header, text and options as lines of one text: the end of a line ends a clause
+        (a question without its question mark, its options below it)."""
+        from covey.core import ask_kinds
+
+        for question in ({"question": "要不要订阅 Cursor", "options": [{"label": "订阅"}, {"label": "先不订"}]},
+                         {"question": "京东这块硬盘降价了，要下单", "options": ["下单", "再等等"]},
+                         {"header": "订阅 Cursor", "question": "选哪个？", "options": [{"label": "A"}, {"label": "B"}]}):
+            with self.subTest(question=question):
+                self.assertEqual(ask_kinds.question_kind(question), "spend")
+                self.assertFalse(ask_kinds.delegatable([dict(question, id="q1")]))
+
+    def test_long_runs_of_digits_commas_or_whitespace_stay_linear(self):
+        """A question's context can carry a pasted CSV or a log: the words of paying read it in time linear in its length
+        (two unbounded runs meeting went quadratic: 107 s for 40k characters of 100,200,,300,)."""
+        import time
+
+        from covey.core import ask_kinds
+
+        for text in ("100,200,,300," * 1500, "付费" + " " * 20000, "100" + "\n" * 6000, "订阅 A" + "b" * 6000 + "的"):
+            with self.subTest(text=text[:12]):
+                started = time.monotonic()
+                ask_kinds.words_in(text)
+                self.assertLess(time.monotonic() - started, 5)
+
+    def test_words_in_gives_a_sum_not_its_clause(self):
+        from covey.core.ask_kinds import words_in
+
+        self.assertEqual(words_in("AWS 这个月的账单是 1,240 美元"), [("spend", "1,240 美元")])
 
 
 if __name__ == "__main__":

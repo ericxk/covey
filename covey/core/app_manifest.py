@@ -167,14 +167,17 @@ def slash_key(text):
 def plugin_paths_for(state_dir=None):
     """Resolve ``PluginPaths`` scoped to ``state_dir`` without leaking into the host data home during tests.
 
-    Asked for on every web page look, once per topic (``find_proxy_plugin``): for a ``state_dir`` what it resolves is kept,
-    since each resolve stats every part of its path on the network disk. The key is all it reads but the disk: the state
-    folder, ``COVEY_DATA_HOME`` and the tool root, so a test's temporary folders or data home are keys of their own."""
+    Asked for on every web page look, once per topic (``find_proxy_plugin``): for an absolute ``state_dir`` what it resolves
+    is kept, since each resolve stats every part of its path on the network disk. The key is all it reads but the disk: the
+    state folder, ``COVEY_DATA_HOME`` and the tool root, so a test's temporary folders or data home are keys of their own. A
+    relative or ``~`` path also hangs on the working directory or HOME: resolved each time. A symlink on the way moved by hand
+    is seen at the next restart."""
     from covey.core import env as cenv, paths as core_paths, plugin_store
 
     if state_dir is None:
         return plugin_store.resolve_paths()
-    return _scoped_paths(str(state_dir), cenv.get("COVEY_DATA_HOME", ""), core_paths.tool_root())
+    key = (str(state_dir), cenv.get("COVEY_DATA_HOME", ""), core_paths.tool_root())
+    return _scoped_paths(*key) if os.path.isabs(key[0]) else _scoped_paths.__wrapped__(*key)
 
 
 @functools.lru_cache(maxsize=64)

@@ -199,6 +199,9 @@ class PluginPathsKept(Base):
             self.assertEqual(app_manifest.plugin_paths_for(one).data_home, own)
         with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": ""}):
             self.assertEqual(app_manifest.plugin_paths_for(one).data_home, self.root / "one")
+            for folder in (self.root / "one", self.root / "two"):  # A relative state folder follows the working directory.
+                with mock.patch.object(os, "getcwd", return_value=str(folder)):
+                    self.assertEqual(app_manifest.plugin_paths_for("state").state_dir, folder / "state")
 
 
 class BuiltAgainWhenAFileChanges(Base):

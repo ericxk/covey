@@ -10,10 +10,11 @@ is of one of them, and the kind of a checkpoint question with the rule that a de
   must not be part of: 通知 but not 通知卡片, 买 but not 买家, 覆盖 of others' work but not 覆盖检查, stable the channel but
   not stable sort). A hit costs the owner one question he would have had anyway, a miss lets a turn or the lead decide what
   was his, so the lists lean to hits; a negation (不部署) still hits. 花钱's words also name the parts of a product being
-  built (订阅 a store or a topic, 下单接口, 充值页面, 升级到 Pro 的入口, 100 美元 as a test's value), so each needs what makes it
-  the owner paying rather than a list of what it must not be next to: 订阅 a paid plan or a product's name alone, 下单 at the
-  end of its clause, a bill with its paying; a word of paying not followed by the part of a product it names; a sum of
-  money unless its clause puts it in code or a test.
+  built (订阅 a store or a topic, 下单接口, 充值页面, 升级到 Pro 的入口, 100 美元 as a test's value). They still lean to hits:
+  订阅 unless it is a noun (订阅数) or what is subscribed to in its clause is code or data; a word of paying unless the part
+  of a product it names follows it; a sum of money unless its clause puts it in code or a test or it is written right
+  there (写 100 美元). 下单 and 升级到 Pro need the owner's act (下单 at the end of its clause, not 用户下单 or 下单 API),
+  and a bill its paying.
 - ``classify``: the first of the five a text's words say, '' for none, checked in app/questions/question_dedup.py's order (``ORDER``:
   deleting first). ``words_in``: each word or pattern of the five a text holds, as it is written there, with its kind.
 - ``question_kind``: a question's kind (``QUESTION_KINDS``). Its words go first: when they say one of the five, that is
@@ -36,36 +37,51 @@ _GAP = r"[^，。,;；？?！!\n]"
 _W, _E = r"(?<![A-Za-z0-9_])", r"(?![A-Za-z0-9_])"
 
 
-# 花钱's words that also name things in code (订阅, 下单, 升级到 Pro) need what makes them an act of paying; a sum of money counts
-# unless its clause says it is a value in code or a test (测试里写 100 美元).
-_END = r"(?=\s*(?:[吗吧呢么嘛了啊？?。！!，,；;：:）)]|$))"  # The clause ends here: what stands before is its last word.
-_NAME = r"(?-i:[A-Z][A-Za-z0-9.+]*[a-z][A-Za-z0-9.+]*)"  # A product's name: capitalised, not an acronym (RSS) or code (store).
-_NAME_MORE = r"(?-i:[A-Z][A-Za-z0-9.+]*)"  # A further word of it (GitHub Copilot, Notion AI).
-_TIER = r"(?-i:Pro|PRO|Plus|Max|MAX|Team|Premium|Business|Enterprise|Ultra|Paid)"  # A paid tier as products write it.
+# 花钱's words also name things in code (订阅 a store, 下单 API, 充值页面, 100 美元 in a test). Whitespace and digit runs are bounded
+# where two of them could meet ({0,2}, {1,3}): an unbounded pair goes quadratic on a long run of either (a pasted CSV, a log).
+_END = r"(?=\s{0,3}(?:[吗吧呢么嘛了啊呗不？?。！!，,；;：:）)\n]|行|可以|好不|还是|or\b|$))"  # The clause ends here, or asks it.
+_TIER = r"(?:pro|plus|premium|enterprise|(?-i:Max|MAX|Team|Business|Ultra|Paid))"  # A paid tier; max or team in code is lower case.
 _PLAN = (rf"(?:{_W}{_TIER}{_E}|{_W}(?:plan|tier|membership|seats?){_E}|会员|套餐|年卡|月卡|一年|半年|一个月"
          r"|(?:个人|专业|企业|团队|付费|高级|旗舰|家庭|学生|商业)版)")
-_LABEL = r"""(?!\s*(?:的|之后|以后|后|时)|['"”’」』])"""  # 升级到 Pro 的入口, “升级到 Pro”按钮: a label or what follows the act.
-_SUBSCRIBE = r"(?:订阅|订(?:个|一个|一份|一年|半年|一个月))(?![者数量率号制])"  # Not the noun of a count or a model (订阅数).
+_LABEL = r"""(?!\s{0,2}(?:的|之后|以后|后|时)|['"”’」』])"""  # 升级到 Pro 的入口, “升级到 Pro”按钮: a label or what follows the act.
+# 订阅 / 订个 / subscribe to count unless 订阅 is a noun (订阅数, 订阅模式) or what is subscribed to, in its clause, is code or
+# data (a store, a topic, its 变化) or a free thing of the calendar (会议室).
+# A noun before it makes a compound naming a mechanism (事件订阅, 频道订阅, 组件订阅, 客户端订阅, 重复订阅, 取消订阅, 的订阅).
+_SUBSCRIBE = (r"(?<![件端道息题复消退的])(?:订阅|订(?:个|一个|一份|一年|半年|一个月))"
+              r"(?![者数量率号制]|模式|关系|列表|状态|逻辑|功能|模块|接口|回调|方式|事件|消息|主题|源|地址|链接|邮件|表单)")
+_SUBSCRIBED_CODE = (r"(?:消息|事件|变化|变更|更新|通知|主题|频道|队列|回调|推送|日志|状态|仓库|话题|公众号|告警|指标|字段|接口|信号"
+                    r"|流(?!量)|会议室|闹钟|日程|提醒"
+                    rf"|{_W}(?:stores?|states?|observables?|subjects?|signals?|contexts?|events?|topics?|channels?|queues?|streams?"
+                    r"|feeds?|rss|atom|webhooks?|hooks?|messages?|updates?|changes?|notifications?|sockets?|websockets?|graphql"
+                    r"|kafka|redis|mqtt|sns|sqs|pub/?sub|emitters?|listeners?|bus|repos?|repository|issues?|prs?|threads?|tickets?"
+                    rf"|commits?|branch(?:es)?|logs?|metrics?|alerts?|filters?|selectors?|slices?|zustand|redux|mobx|rxjs|vuex|pinia"
+                    rf"|newsletters?|calendars?|status){_E})")
 _OTHERS = r"(?<!用户)(?<!客户)(?<!买家)(?<!顾客)(?<!模拟)(?<!测试)"  # Someone else's order, or a test's, is not the owner's.
-_SUM = (r"(?:(?:[0-9][0-9,]*(?:\.[0-9]+)?|[0-9]*[一二两三四五六七八九十百千万几][0-9一二两三四五六七八九十百千万几]*)\s*(?:多|余|来)?\s*"
+_FIGURE = r"(?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?"  # 1,240 or 1240 or 2.5; never a run of commas.
+_SUM = (rf"(?:(?:{_FIGURE}|[0-9]{{0,6}}[一二两三四五六七八九十百千万几][0-9一二两三四五六七八九十百千万几]{{0,8}})\s{{0,2}}(?:多|余|来)?\s{{0,2}}"
         r"(?:块钱|美元|美金|欧元|英镑|日元|人民币)"
-        # 元 and 刀 only after a figure: 二元分类, 一元函数 and 一刀切 are no money.
-        r"|[0-9][0-9,]*(?:\.[0-9]+)?\s*(?:多|余|来)?\s*(?:元(?![素组数])|刀(?![片具切])|bucks|(?-i:USD|RMB|CNY)"
-        # 块 is money when nothing it counts follows (40 块左右), not in 2 块 SSD.
-        r"|块(?=\s*(?:钱|左右|上下|以内|出头|[吗吧呢了？?。！!，,；;]|$)))|[$¥￥€£]\s*[0-9])")
-# What puts a sum in code or a test, anywhere in its clause; the clause ends at a stop or a comma (English ones too).
-_VALUE = (r"(?:测试|单测|用例|样例|示例|例子|假数据|字段|默认值|常量|期望|断言|写死|写成|写|填|格式|展示|显示成|文案|校验|精度|小数|舍入"
-          rf"|参数|阈值|{_W}(?:tests?|mock|stub|fixture|sample|example|format|field|assert|placeholder|default|constant|decimal"
-          rf"|precision|rounding|validat(?:e|ion)|display){_E})")
-_CLAUSE = r"(?:[^，。？！?!;；,.\n]|(?<=[0-9])[,.](?=[0-9]))"  # One clause's character; 1,240 and 3.3 stay one number.
-_CLAUSE_START = r"(?:^|(?<=[，。？！?!;；\n])|(?<=[^0-9][,.])|(?<=[,.])(?![0-9]))"
+        # 元 and 刀 only after a figure: 二元分类, 一元函数 and 一刀切 are no money; 块 only when no thing counted follows (2 块 SSD,
+        # 分成 4 块).
+        rf"|{_FIGURE}\s{{0,2}}(?:多|余|来)?\s{{0,2}}(?:元(?![素组数])|刀(?![片具切])|bucks|(?-i:USD|RMB|CNY)"
+        r"|块(?=\s{0,2}(?:钱|左右|上下|以内|出头)))"
+        # $1 is a shell or regex variable: a single figure after $ needs a price's sign after it.
+        r"|\$\s?(?:[0-9]{2,}|[0-9](?:\.[0-9]|\s{0,2}(?:/|per\b|a\s(?:month|year)|每|一个?月)))|[¥￥€£]\s?[0-9])")
+# A sum is a value in code or a test when its clause says so (测试里, 用例, mock, 字段), or when it is written, filled or shown
+# right before it (写 100 美元, 展示成 ¥99): a price said beside 写周报 or 测试服务器 is still one.
+_VALUE = (r"(?:单测|单元测试|测试用例|测试数据|测试里|测试中|测试时|用例|样例|示例|例子|假数据|字段|默认值|常量|期望|断言|写死|文案|精度|小数"
+          r"|舍入|展示|阈值"
+          rf"|{_W}(?:unit\s+tests?|test\s+(?:cases?|data|fixtures?)|in\s+(?:the\s+)?tests?|mock|stub|fixtures?|assert\w*"
+          rf"|placeholder|rounding|precision|decimal|display(?:ed)?){_E})")
+_WRITTEN = "".join(f"(?<!{word})(?<!{word} )" for word in ("写", "写成", "填", "填成", "设成", "设为", "显示成", "展示成", "格式化成", "存成"))
+_CLAUSE = r"(?:[^，。？！?!;；：:,.\n]|(?<=[0-9])[,.](?=[0-9]))"  # One clause's character; 1,240 and 3.3 stay one number.
+_CLAUSE_START = r"(?:^|(?<=[，。？！?!;；：:\n])|(?<=[^0-9][,.])|(?<=[,.])(?![0-9]))"
 # What follows a word of 花钱 when it names a part of the product being built (充值页面, 续费提醒, 计费开关, “立即购买”按钮), or a
 # closing quote (a label).
-_FEATURE = (r"""(?!['"”’」』]|\s*(?:成功|相关)?的?\s*(?:页面|页|按钮|回调|开关|配置|提醒|逻辑|接口|模块|字段|功能|流程|入口|状态"""
-            r"|记录|明细|规则|策略|弹窗|文案|方式|渠道|链路|系统|中心|组件|事件|埋点|单测|测试|用例|数据|金额|数量|率|类型|枚举|函数|方法"
-            r"|定时|对比|列表|详情|档|表(?!格)"
+_FEATURE = (r"""(?!['"”’」』]|\s{0,2}(?:成功|相关)?的?\s{0,2}(?:页面|页|按钮|回调|开关|配置|提醒|逻辑|接口|模块|字段|功能|流程|入口"""
+            r"|状态|记录|明细|规则|策略|弹窗|文案|方式|渠道|链路|系统|中心|组件|事件|埋点|单测|测试|用例|数据|金额|率|类型|枚举|函数|方法"
+            r"|定时|对比|列表|详情|档(?!位)|表(?!格)"
             rf"|{_W}(?:api|sdk|page|button|flow|module|service|field|callback|webhook|logic|test){_E}))")
-_BILL = r"(?:账单|发票|尾款|欠款|欠费|房租|[\u4e00-\u9fff]{1,3}费(?!用))"
+_BILL = r"(?:账单|发票|尾款|欠款|欠费|房租|[一-鿿]{1,3}费(?!用))"
 
 
 @dataclass(frozen=True)
@@ -128,23 +144,22 @@ KINDS = (
             (# The other words of paying also name a part of the product being built (充值页面, 计费开关): not when they do.
              r"(?:付费|付款|购买|充值|续费|套餐|预算|费用|计费|扣费|开通|采购|转账|买单|升配|包月|包年|按量计费|按量付费|买(?!家)"
              rf"|入手|拍下(?!来)|订购|选购|续订){_FEATURE}",
-             rf"续(?:一年|半年|一个月|个?[0-9一两三]+年){_E}",
-             # 订阅 / 订个 / subscribe to: a paid plan in the clause, or a product's name as the whole of what is subscribed to.
-             rf"{_SUBSCRIBE}[^的，。？！,.?!;；\n]{{0,20}}?{_PLAN}",
-             rf"{_SUBSCRIBE}\s*(?:一下\s*)?{_NAME}(?:\s+{_NAME_MORE}){{0,2}}{_END}",
-             rf"{_W}subscrib(?:e|es|ed|ing)\s+to{_E}[^,.?!;\n]{{0,24}}?{_PLAN}",
-             rf"{_W}subscrib(?:e|es|ed|ing)\s+to\s+(?:the\s+)?{_NAME}(?:\s+{_NAME_MORE}){{0,2}}{_END}",
+             rf"续(?:一年|半年|一个月|个?[0-9一两三]{{1,2}}年){_E}", rf"(?<![继持连陆后手延存接断])续(?:费|订|上|一下)?{_END}",
+             rf"{_SUBSCRIBE}(?!{_CLAUSE}{{0,24}}?{_SUBSCRIBED_CODE})",
+             rf"{_W}subscrib(?:e|es|ed|ing)\s+to{_E}(?!{_CLAUSE}{{0,32}}?{_SUBSCRIBED_CODE})",
+             rf"{_W}subscrib(?:e|ing){_E}{_END}",
              rf"{_W}sign(?:ing)?\s+up\s+for{_E}[^,.?!;\n]{{0,24}}?{_PLAN}",
-             rf"(?:开|办|充|续)(?:个|一个|通|一年|半年|年)\s*{_GAP}{{0,16}}?(?:会员|VIP|年卡|月卡)",
-             rf"(?:开|办|买|订|升到|升级到|升至|换成|切到)\s*{_GAP}{{0,16}}?{_W}{_TIER}{_E}\s*(?:计划|版|档|套餐|会员|账号|plan|tier){_LABEL}",
+             rf"(?:开|办|充|续)(?:个|一个|通|一年|半年|年)\s{{0,2}}{_GAP}{{0,16}}?(?:会员|VIP|年卡|月卡)",
+             rf"(?:开|办|买|订|升到|升级到|升至|换成|切到)\s{{0,2}}{_GAP}{{0,16}}?{_W}{_TIER}{_E}\s{{0,2}}(?:计划|版|档|套餐|会员|账号|plan|tier){_LABEL}",
              # 下单 / 结账: the owner's act, at the end of the clause or with what is bought; not an API, a flow or a test's order.
              r"(?:去|直接|帮我|帮忙|马上|立即|现在|先)(?:下单|结账)",
              rf"{_OTHERS}(?:下单|结账){_END}",
-             rf"{_OTHERS}(?:下单|结账)\s*(?:买|购买|这|那|一|两|几)",
+             rf"{_OTHERS}(?:下单|结账)\s{{0,2}}(?:买|购买|这|那|一|两|几)",
              rf"{_W}place\s+(?:an?|the|this|that)\s+orders?{_E}",
              # A sum of money (报价 289 美元, $20 per seat, 充 500) unless its clause puts it in code or a test.
-             rf"{_CLAUSE_START}(?:(?!{_VALUE}){_CLAUSE}){{0,80}}?{_SUM}(?=(?:(?!{_VALUE}){_CLAUSE}){{0,120}}(?!{_CLAUSE}))",
-             r"充\s*[0-9一二两三四五六七八九十百千万几]",
+             rf"{_CLAUSE_START}(?:(?!{_VALUE}){_CLAUSE}){{0,200}}?(?<![0-9])(?<![0-9][.,]){_WRITTEN}(?P<sum>{_SUM})"
+             rf"(?=(?:(?!{_VALUE}){_CLAUSE}){{0,200}}(?!{_CLAUSE}))",
+             r"充\s{0,2}[0-9一二两三四五六七八九十百千万几]",
              # A bill paid: the bill and its paying in one clause, the paying at its end (AWS 账单要不要付？宽带费交了吗？).
              rf"{_BILL}{_GAP}{{0,8}}?(?:付|(?<!提)交|缴|结清|支付)(?:掉|清|上|一下)?{_END}",
              rf"(?:付|(?<!提)交|缴|结清|支付)(?:掉|清|上|一下)?{_GAP}{{0,10}}?{_BILL}{_END}",
@@ -251,7 +266,9 @@ def words_in(text: str) -> list:
     for key in ORDER:
         words = [word for word in BY_KEY[key].zh if word in text]
         for pattern in _EACH[key]:
-            words += [match.group(0) for match in pattern.finditer(text) if match.group(0)]
+            # A pattern that reads its clause around the word (a sum of money) names the word ``sum``.
+            group = "sum" if "sum" in pattern.groupindex else 0
+            words += [match.group(group) for match in pattern.finditer(text) if match.group(0)]
         for word in words:
             word = word.lower() if word.isascii() else word
             if (key, word) not in found:
