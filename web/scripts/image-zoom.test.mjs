@@ -331,6 +331,17 @@ test('灯箱专属样式表 lightbox.css 全量进 @layer、零裸色值，锁�
   assert.notEqual(strip['justify-content'], 'center', '多图缩略条禁止用不安全 justify-content: center 导致左端缩略图滑不到');
   assert.equal((rulesByLayer.ui.get('.lbx-strip > button:first-child') || {})['margin-left'], 'auto');
   assert.equal((rulesByLayer.ui.get('.lbx-strip > button:last-child') || {})['margin-right'], 'auto');
+  const lbxAv = rulesByLayer.ui.get('.lbx.lbx-av') || {};
+  assert.equal(lbxAv['padding-bottom'], '0', '头像灯箱底部安全区已由 .lbx-av-bar 承担，外层须清零防双倍安全区');
+  const lbxAvStage = rulesByLayer.ui.get('.lbx.lbx-av .lbx-stage') || {};
+  assert.equal(lbxAvStage['container-type'], 'size', '头像灯箱舞台须启用 container-type: size 供正圆按可用宽高压限');
+  const lbxAvImg = rulesByLayer.ui.get('.lbx.lbx-av .lbx-stage img') || {};
+  assert.equal(lbxAvImg['aspect-ratio'], '1', '头像灯箱图片须锁死 1:1 比例防止矮视口压扁成椭圆');
+  assert.equal(lbxAvImg['object-fit'], 'cover');
+  const lbxAvAct = rulesByLayer.ui.get('.lbx-av-act') || {};
+  assert.equal(lbxAvAct.background, 'var(--btn-bg)', '灯箱更换头像按钮须用 --btn-bg 保证深浅双主题高对比度');
+  const phoneAvAct = rulesByLayer.phone.get('.lbx-av-act') || {};
+  assert.equal(phoneAvAct['min-height'], 'var(--hit)', '手机端灯箱更换头像按钮须达到 44px 触控热区');
 });
 
 test('ZoomStage、TurnImages 与 DraftLightbox 统一接入 lightbox.css、加载后重算边界与缩放控制', () => {
@@ -358,7 +369,7 @@ test('ZoomStage、TurnImages 与 DraftLightbox 统一接入 lightbox.css、加�
   assert.match(draftLightbox, /document\.body\.style\.overflow/u, 'DraftLightbox 打开时须锁定背景滚动');
 });
 
-test('AvatarLightbox 与 47 头像池契约：分组覆盖全部候选、零裸色图层样式、点击拦截防外层行跳转且专项页可顺手换头像', async () => {
+test('AvatarLightbox、默认不拦截导航与头像选择器契约：全员默认不放大、非导航显式开启、灯箱焦点与 Esc 避让 ⌘K', async () => {
   const { PROJECT_AVATARS } = await import('../shared/api.interface.ts');
   assert.equal(PROJECT_AVATARS.length, 47, '候选池应为 8 个几何同事 + 7 个高饱和旧头 + 32 个热梗共 47 个');
   assert.equal(new Set(PROJECT_AVATARS).size, 47, '候选池头像名不得重复');
@@ -377,21 +388,55 @@ test('AvatarLightbox 与 47 头像池契约：分组覆盖全部候选、零裸�
   assert.match(avLightbox, /data-testid="avatar-lightbox"/u);
   assert.match(avLightbox, /data-testid="avatar-lightbox-change"/u);
   assert.match(avLightbox, /<ZoomStage\b/u);
+  assert.match(avLightbox, /tabIndex=\{-1\}/u, 'AvatarLightbox 打开后须能将焦点移入对话容器');
+  assert.match(avLightbox, /nextTrapFocusIndex\(/u, 'AvatarLightbox 须在打开期间启用 Tab 焦点陷阱');
+  assert.match(avLightbox, /prevFocus\.focus\(/u, 'AvatarLightbox 关闭后须将焦点归还触发元素');
+  assert.match(avLightbox, /isDialogCoveredByHigherModal\(/u, 'AvatarLightbox 须避让更高层模态框（如 ⌘K）');
+  assert.match(avLightbox, /window\.addEventListener\('keydown', key\);/u, 'AvatarLightbox 须在冒泡阶段监听按键，不得用捕获阶段截胡 ⌘K 的 Esc');
+  assert.doesNotMatch(avLightbox, /window\.addEventListener\('keydown', key, true\)/u);
   for (const name of ['butler', ...PROJECT_AVATARS]) {
     assert.ok(avLightbox.includes(`'${name}':`) || avLightbox.includes(`${name}:`), `AVATAR_LABELS 缺少中文名：${name}`);
   }
 
   const roleAvatar = fs.readFileSync(path.join(CV_DIR, 'RoleAvatar.tsx'), 'utf8');
-  assert.match(roleAvatar, /e\.preventDefault\(\);\s*e\.stopPropagation\(\);/u, '点击头像放大须阻止默认行为与冒泡，避免触发外层行或链接跳转');
+  assert.match(roleAvatar, /const canZoom:\s*boolean\s*=\s*zoom\s*\?\?\s*false;/u, 'RoleAvatar 默认必须关闭点击放大，防止拦截侧栏与手机大厅整行导航');
+  assert.doesNotMatch(roleAvatar, /size\s*>=\s*18/u, '禁止按尺寸隐式开启点击放大');
+  assert.match(roleAvatar, /e\.preventDefault\(\);\s*e\.stopPropagation\(\);/u, '显式开启放大时点击头像仍须阻止默认行为与冒泡');
   assert.match(roleAvatar, /openAvatarZoom\(/u);
 
+  const roomBits = fs.readFileSync(path.join(CV_DIR, 'RoomBits.tsx'), 'utf8');
+  assert.match(roomBits, /export const Who:[\s\S]*?zoom = false/u, 'Who 胶囊默认不开启头像放大，避免拦截 @ 候选与成员菜单点击');
+  assert.match(roomBits, /export const RoleAvatar:[\s\S]*?zoom = false/u, 'RoomBits.RoleAvatar 默认不开启放大，由非导航发言处显式传 zoom');
+
+  const conv = fs.readFileSync(path.join(CV_DIR, 'Conversation.tsx'), 'utf8');
+  assert.match(conv, /<RoleAvatar who=\{\{ kind: f\.kind, avatar: f\.avatar, number: f\.number \}\} zoom \/>/u, '对话区发言人头像须显式开启放大');
+
+  const butler = fs.readFileSync(path.join(CV_DIR, 'ButlerPage.tsx'), 'utf8');
+  assert.match(butler, /<RoleAvatar name="butler" size=\{desktop \? 24 : 20\} zoom zoomLabel="管家" \/>/u, '管家页头头像须显式开启放大');
+
+  const mobileLobby = fs.readFileSync(path.join(CV_DIR, 'MobileLobbyPage.tsx'), 'utf8');
+  assert.doesNotMatch(mobileLobby, /<RoleAvatar[^>]*\bzoom\b/u, '手机大厅整行链接内的头像不得开启放大');
+  assert.doesNotMatch(mobileLobby, /zoomLabel=/u, '手机大厅导航头像无需挂放大标签');
+
+  const sidebar = fs.readFileSync(path.join(CV_DIR, 'Sidebar.tsx'), 'utf8');
+  assert.doesNotMatch(sidebar, /<RoleAvatar[^>]*\bzoom(?:\s|\/|>|=)/u, '侧栏（含收起态管家与专项行）导航头像不得开启放大');
+
   const picker = fs.readFileSync(path.join(CV_DIR, 'ProjectAvatarPicker.tsx'), 'utf8');
-  assert.match(picker, /AVATAR_GROUPS/u, '选择器须按组呈现 47 个候选头像');
-  assert.match(picker, /<RoleAvatar name=\{name\} size=\{32\} zoom=\{false\}/u, '选择器内部项须关闭放大以便点击即选中');
+  assert.match(picker, /import\s+['"]\.\/avatar-picker\.css['"];/u, '选择器须引入独立分层样式表 avatar-picker.css');
+  assert.match(picker, /AVATAR_GROUPS/u, '选择器须按组呈现全部候选头像');
+  assert.match(picker, /<RoleAvatar name=\{name\} size=\{DESKTOP_PICKER_GRID_SIZE\} zoom=\{false\}/u, '桌面选择器内部项须关闭放大并采用放大后的头像格');
+  assert.match(picker, /<RoleAvatar name=\{name\} size=\{PHONE_PICKER_GRID_SIZE\} zoom=\{false\}/u, '手机选择器内部项须关闭放大并采用宽敞大格');
+  assert.match(picker, /onMouseEnter=\{\(\) => setPreviewed\(name\)\}/u, '桌面选择器须支持鼠标悬停实时放大预览');
+  assert.match(picker, /onFocus=\{\(\) => setPreviewed\(name\)\}/u, '桌面选择器须支持键盘焦点实时放大预览');
+  assert.match(picker, /<Sheet\b[\s\S]*className="pj-av-sheet"/u, '手机端须改用底部面板并先点预览再确认选用');
 
   const proj = fs.readFileSync(path.join(CV_DIR, 'ProjectPage.tsx'), 'utf8');
   assert.match(proj, /openAvatarZoom\(/u, '专项页头点击头像须打开放大浮层');
   assert.match(proj, /onChangeAvatar:/u, '专项页头放大浮层须保留更换头像入口');
+  assert.match(proj, /<RoleAvatar name=\{p\.avatar\} size=\{avSize\} zoom zoomLabel=/u, '不可编辑态专项页头头像也须显式开启放大');
+
+  const sheet = fs.readFileSync(path.join(CV_DIR, 'm', 'Sheet.tsx'), 'utf8');
+  assert.match(sheet, /isDialogCoveredByHigherModal\(ref\.current\)/u, '底层 Sheet 按 Esc 须避让叠在上方的灯箱或 ⌘K');
 
   const shell = fs.readFileSync(path.join(CV_DIR, 'Shell.tsx'), 'utf8');
   assert.match(shell, /<AvatarLightbox \/>/u, 'Shell 必须挂载 AvatarLightbox');

@@ -110,7 +110,7 @@ const FeedRow: React.FC<{ item: LobbyFeedItem; now: number }> = ({ item, now }) 
     >
       {item.avatar ? (
         <span className="m-av-wrap">
-          <RoleAvatar name={item.avatar} size={40} zoomLabel={item.name} />
+          <RoleAvatar name={item.avatar} size={40} />
         </span>
       ) : (
         <span

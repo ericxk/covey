@@ -20,6 +20,7 @@ import {
   sheetScrimOpacity,
   type SheetBodyDragState,
 } from './gesture';
+import { isDialogCoveredByHigherModal } from '../avatarPicker';
 import { useBackgroundInert } from '../bgInert';
 
 interface Act {
@@ -133,7 +134,7 @@ export const Sheet: React.FC<{
     const sheetEl: HTMLDivElement | null = ref.current;
     ref.current?.focus({ preventScroll: true });
     const key = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
+      if (e.key === 'Escape' && !e.defaultPrevented && !isDialogCoveredByHigherModal(ref.current)) {
         e.stopPropagation();
         closeRef.current();
       }

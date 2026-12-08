@@ -195,7 +195,7 @@ export const ActRow = React.memo(function ActRow({
         data-testid="act-question"
       >
         <span className="act-av">
-          {isButler ? <RoleAvatar who={{ kind: 'butler' }} /> : <TopicBadge number={topic?.number} />}
+          {isButler ? <RoleAvatar who={{ kind: 'butler' }} zoom /> : <TopicBadge number={topic?.number} />}
         </span>
         {isButler ? <b className="act-who">管家</b> : topic?.number ? null : <b className="act-who">话题</b>}
         <span className="act-wait short">等你</span>

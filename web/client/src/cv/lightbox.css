@@ -36,9 +36,14 @@
     animation: lbx-in 0.16s var(--ease);
   }
 
-  /* 多图时底部安全区由 .lbx-strip 承担，避免底部留双份安全区且保证舞台上下留白完全对称 */
-  .lbx.has-strip {
+  /* 多图时底部安全区由 .lbx-strip 承担，头像灯箱由 .lbx-av-bar 承担，避免底部叠加双份安全区且保证舞台上下留白对称 */
+  .lbx.has-strip,
+  .lbx.lbx-av {
     padding-bottom: 0;
+  }
+
+  .lbx.lbx-av:focus {
+    outline: none;
   }
 
   .lbx-top {
@@ -285,10 +290,18 @@
     object-fit: cover;
   }
 
-  /* 头像放大预览：正圆 480px 高清原图以清晰大尺寸居中展示，底部提供名称与更换入口 */
+  /* 头像放大预览：正圆 480px 高清原图按舞台可用宽高的最小值锁定 1:1 比例，矮视口或窄屏下不压扁成椭圆 */
+  .lbx.lbx-av .lbx-stage {
+    container-type: size;
+  }
+
   .lbx.lbx-av .lbx-stage img {
-    width: min(320px, 72vmin);
-    height: min(320px, 72vmin);
+    width: min(320px, 72vmin, 100cqi, 100cqb);
+    height: auto;
+    max-width: 100%;
+    max-height: 100%;
+    aspect-ratio: 1;
+    object-fit: cover;
     border-radius: 50%;
     box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
   }
@@ -320,7 +333,7 @@
     padding: 0 var(--sp-4);
     border: 0;
     border-radius: var(--r-pill);
-    background: var(--a1);
+    background: var(--btn-bg);
     color: var(--btn-fg, rgba(255, 255, 255, 1));
     font-size: var(--fs-ui);
     font-weight: 600;
@@ -378,6 +391,11 @@
 
     .lbx-av-bar {
       padding: var(--sp-2) var(--sp-3) calc(var(--sp-4) + var(--sa-b));
+    }
+
+    .lbx-av-act {
+      min-height: var(--hit);
+      height: var(--hit);
     }
   }
 }

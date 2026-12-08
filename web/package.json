@@ -61,6 +61,7 @@
     "test:pagemotion": "node --import ./scripts/alias.mjs --test scripts/page-motion.test.mjs",
     "test:mprims": "node --import ./scripts/alias.mjs --test scripts/m-primitives.test.mjs",
     "test:zoom": "node --import ./scripts/alias.mjs --test scripts/image-zoom.test.mjs",
+    "test:avatar-picker": "node --import ./scripts/alias.mjs --test scripts/avatar-picker.test.mjs",
     "precommit": "node scripts/hooks/run-precommit.js",
     "upgrade": "npx -y @lark-apaas/fullstack-cli sync --disable-gen-openapi",
     "test:room": "node --import ./scripts/alias.mjs --test scripts/room.test.mjs",

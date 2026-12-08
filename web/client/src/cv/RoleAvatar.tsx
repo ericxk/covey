@@ -14,7 +14,7 @@ export const pictureUrl = (name: string | undefined): string | undefined => (nam
 export const hasPicture = (name: string | undefined): boolean => !!pictureUrl(name);
 
 /** 复用飞书卡片的头像；专项名由 Bridge 同步，未知或尚未分配时显示中性图标。
- *  默认在 size >= 18 时支持点击放大观察（不触发外层行或链接跳转）；选择器或微小图标可传 zoom={false} 关闭。 */
+ *  默认不放大，避免拦截侧栏、大厅、列表等整行导航点击；仅在页头、对话发言头像等非导航位置显式传 zoom 开启放大观察。 */
 export const RoleAvatar: React.FC<{
   name?: string;
   size?: number;
@@ -26,7 +26,7 @@ export const RoleAvatar: React.FC<{
   if (!src) {
     return <UserRound className="a-avatar a-avatar-empty" aria-hidden="true" width={size} height={size} />;
   }
-  const canZoom: boolean = zoom ?? size >= 18;
+  const canZoom: boolean = zoom ?? false;
   if (!canZoom) {
     return <img className="a-avatar" src={src} alt="" aria-hidden="true" width={size} height={size} />;
   }

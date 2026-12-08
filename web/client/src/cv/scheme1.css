@@ -2416,7 +2416,7 @@
   vertical-align: bottom;
 }
 
-/* 专项页头可点击头像 & 20 候选头像选择浮层 */
+/* 专项页头可点击头像（选择浮层样式已独立迁至 avatar-picker.css 并全量进 @layer） */
 .cv .pj-av-btn {
   display: inline-flex;
   align-items: center;
@@ -2443,104 +2443,6 @@
   align-items: center;
   justify-content: center;
   flex: none;
-}
-
-.cv .pj-av-pop {
-  border: 1px solid var(--line2);
-  border-radius: 12px;
-  background: var(--bg-canvas);
-  box-shadow: var(--shadow);
-  padding: 10px;
-  overflow-y: auto;
-}
-
-.cv .pj-av-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  margin-bottom: 8px;
-  padding: 0 2px;
-}
-
-.cv .pj-av-head b {
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--t1);
-}
-
-.cv .pj-av-head span {
-  font-size: 11px;
-  color: var(--t3);
-  font-family: var(--mono);
-}
-
-.cv .pj-av-groups {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.cv .pj-av-sec-hd {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 6px;
-  padding: 0 2px;
-  font-size: 11px;
-  font-weight: 600;
-  color: var(--t3);
-}
-
-.cv .pj-av-sec-hd i {
-  font-style: normal;
-  font-family: var(--mono);
-  font-weight: 500;
-}
-
-.cv .pj-av-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(46px, 1fr));
-  gap: 6px;
-}
-
-.cv .pj-av-opt {
-  position: relative;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  height: 44px;
-  padding: 0;
-  border: 1.5px solid transparent;
-  border-radius: 9px;
-  background: var(--bg-subtle);
-  cursor: pointer;
-}
-
-.cv .pj-av-opt:hover,
-.cv .pj-av-opt:focus-visible {
-  border-color: var(--line2);
-  background: var(--hover);
-  outline: none;
-}
-
-.cv .pj-av-opt.on {
-  border-color: var(--a1);
-  background: var(--accent-bg);
-}
-
-.cv .pj-av-used {
-  position: absolute;
-  right: 2px;
-  bottom: 2px;
-  padding: 0 4px;
-  border-radius: 4px;
-  background: var(--bg-canvas);
-  border: 1px solid var(--line);
-  color: var(--t3);
-  font-style: normal;
-  font-size: 11px;
-  line-height: 14px;
 }
 
 /* 统一 Portal 顶层浮层：彻底摆脱旧 absolute right:0、.side contain 和 .feedwrap::before 渐变遮罩影响 */

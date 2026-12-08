@@ -803,7 +803,7 @@ export const Conversation: React.FC<{
     return e;
   };
   const faceEl = (f: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null }): React.ReactElement =>
-    keep(`av|${f.kind}|${f.avatar ?? ''}|${f.number ?? ''}`, () => <RoleAvatar who={{ kind: f.kind, avatar: f.avatar, number: f.number }} />);
+    keep(`av|${f.kind}|${f.avatar ?? ''}|${f.number ?? ''}`, () => <RoleAvatar who={{ kind: f.kind, avatar: f.avatar, number: f.number }} zoom />);
   const quoteFn = (rt: RoomTurn): (() => void) => {
     let f: (() => void) | undefined = quoteFns.current.get(rt);
     if (!f) {

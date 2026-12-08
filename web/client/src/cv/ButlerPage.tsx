@@ -112,7 +112,7 @@ const ButlerPage: React.FC = () => {
       <Head
         title="管家"
         back={desktop ? undefined : '/lobby'}
-        tags={<span className="pj-av-static"><RoleAvatar name="butler" size={desktop ? 24 : 20} /></span>}
+        tags={<span className="pj-av-static"><RoleAvatar name="butler" size={desktop ? 24 : 20} zoom zoomLabel="管家" /></span>}
         sub={desktop && t && engineText(t) ? engineText(t) : undefined}
         mSub={mobileSub}
         badge={desktop && t && showHeadBadge && butlerTone ? <Pill tone={butlerTone} big /> : undefined}

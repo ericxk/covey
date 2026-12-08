@@ -1,9 +1,11 @@
-/** 头像放大预览浮层：点击侧栏、大厅、对话或专项页头的头像即可放大细看，支持双指捏合、双击与滚轮缩放（ZoomStage）；
+/** 头像放大预览浮层：在页头、对话发言头像等非导航位置点击后放大细看，支持双指捏合、双击与滚轮缩放（ZoomStage）；
+ *  打开时移入焦点并启用焦点陷阱、关闭时归还焦点，Esc 监听避让更高层模态弹层（如 ⌘K 快速切换）；
  *  专项页头打开时附带“更换头像”入口，一点直接切入 ProjectAvatarPicker。 */
 import React, { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { Repeat2, X, ZoomIn, ZoomOut } from 'lucide-react';
 import { PROJECT_AVATARS, type ProjectAvatarName } from '@shared/api.interface';
+import { isDialogCoveredByHigherModal, nextTrapFocusIndex } from './avatarPicker';
 import { useBackgroundInert } from './bgInert';
 import { portalRoot } from './useFloatingPop';
 import { ZoomStage, type ZoomHandle } from './ZoomStage';
@@ -101,8 +103,11 @@ export function closeAvatarZoom(): void {
   emit();
 }
 
+const FOCUSABLE_SEL = 'button:not([disabled]), a[href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 export const AvatarLightbox: React.FC = () => {
   const cur: AvatarZoomRequest | null = useSyncExternalStore(subscribe, () => state);
+  const dialogRef = useRef<HTMLDivElement>(null);
   const zoom = useRef<ZoomHandle>(null);
   const [big, setBig] = useState<boolean>(false);
 
@@ -114,9 +119,37 @@ export const AvatarLightbox: React.FC = () => {
 
   useEffect(() => {
     if (!cur) return undefined;
+    const prevFocus: HTMLElement | null = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const dialogEl: HTMLDivElement | null = dialogRef.current;
+    dialogEl?.focus({ preventScroll: true });
+
     const key = (e: KeyboardEvent): void => {
+      if (e.defaultPrevented) return;
+      const root: HTMLDivElement | null = dialogRef.current;
+      if (!root || isDialogCoveredByHigherModal(root)) return;
+      if (e.key === 'Tab') {
+        const focusables: HTMLElement[] = Array.from(root.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)).filter(
+          (el: HTMLElement) => {
+            if (el.hidden) return false;
+            const st: CSSStyleDeclaration = window.getComputedStyle(el);
+            return st.display !== 'none' && st.visibility !== 'hidden';
+          },
+        );
+        if (focusables.length === 0) {
+          e.preventDefault();
+          root.focus({ preventScroll: true });
+          return;
+        }
+        const curIdx: number = document.activeElement instanceof HTMLElement ? focusables.indexOf(document.activeElement) : -1;
+        const nextIdx: number = nextTrapFocusIndex(focusables.length, curIdx, e.shiftKey);
+        if (nextIdx >= 0) {
+          e.preventDefault();
+          focusables[nextIdx].focus({ preventScroll: true });
+        }
+        return;
+      }
       if (e.key === 'Escape') {
-        e.stopPropagation();
+        e.preventDefault();
         closeAvatarZoom();
       } else if ((e.key === '+' || e.key === '=') && !e.ctrlKey && !e.metaKey) {
         zoom.current?.zoomBy(1.5);
@@ -126,12 +159,15 @@ export const AvatarLightbox: React.FC = () => {
         zoom.current?.reset();
       }
     };
-    window.addEventListener('keydown', key, true);
+    window.addEventListener('keydown', key);
     const overflow: string = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      window.removeEventListener('keydown', key, true);
+      window.removeEventListener('keydown', key);
       document.body.style.overflow = overflow;
+      const active: Element | null = document.activeElement;
+      const shouldRestore: boolean = !active || active === document.body || Boolean(dialogEl && dialogEl.contains(active));
+      if (shouldRestore && prevFocus && prevFocus.isConnected) prevFocus.focus({ preventScroll: true });
     };
   }, [cur]);
 
@@ -142,11 +178,13 @@ export const AvatarLightbox: React.FC = () => {
 
   return createPortal(
     <div
+      ref={dialogRef}
       className="lbx lbx-av"
       role="dialog"
       aria-modal="true"
       aria-label="放大查看头像"
       data-testid="avatar-lightbox"
+      tabIndex={-1}
       onClick={() => {
         if (!big) closeAvatarZoom();
       }}

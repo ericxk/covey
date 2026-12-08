@@ -17,7 +17,7 @@ import { scrollBehavior } from './scrollMotion';
 
 /** 一位的头像（管家、负责人的固定头像，话题是它的 T 号）；不是 bare 时管家、负责人后面带名字（话题的 T 号头像自己就写着号码）。
  *  刷新后从草稿读回的胶囊没有号码，从名字“T586”里认 */
-export const Who: React.FC<{ info: MentionInfo; bare?: boolean; zoom?: boolean }> = ({ info, bare = false, zoom = true }) => {
+export const Who: React.FC<{ info: MentionInfo; bare?: boolean; zoom?: boolean }> = ({ info, bare = false, zoom = false }) => {
   const num: number | null = info.number ?? (/^T(\d+)$/u.exec(info.label)?.[1] ? Number(/^T(\d+)$/u.exec(info.label)?.[1]) : null);
   return (
     <span className={`who ${info.kind}`} data-who={info.key}>
@@ -263,7 +263,7 @@ export const SelectionQuote: React.FC<{ at: { x: number; y: number }; onClick: (
 );
 
 /** 说话人的头像：管家是管家那张图，负责人是它专项的固定头像（旧数据没分到时一个“负”字），话题是它的 T 号 */
-export const RoleAvatar: React.FC<{ who: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null }; zoom?: boolean }> = ({ who, zoom = true }) => {
+export const RoleAvatar: React.FC<{ who: { kind: 'butler' | 'lead' | 'topic'; avatar?: string; number?: number | null }; zoom?: boolean }> = ({ who, zoom = false }) => {
   if (who.kind === 'topic') return <TopicBadge number={who.number} />;
   const name: string | undefined = who.kind === 'butler' ? 'butler' : who.avatar;
   if (hasPicture(name)) return <span className="rm-pic"><Picture name={name} size={28} zoom={zoom} /></span>;

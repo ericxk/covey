@@ -240,7 +240,7 @@ const ProjectSheet: React.FC<{
   return (
     <Sheet open={open} onClose={onClose} title={p.title} className="pj-sheet">
       <div className="pj-sh-head">
-        <span className="pj-sh-av"><RoleAvatar name={p.avatar} size={28} /></span>
+        <span className="pj-sh-av"><RoleAvatar name={p.avatar} size={28} zoom zoomLabel={`${p.title} · 负责人`} /></span>
         <span className="pj-sh-st">{pill}{started ? <span className="pj-sh-when">{started}</span> : null}</span>
       </div>
       {goal ? <p className="pj-sh-goal">{p.goal ? <b>目标</b> : null}{goal}</p> : null}
@@ -377,7 +377,7 @@ const ProjectPage: React.FC = () => {
       <RoleAvatar name={p.avatar} size={avSize} zoom={false} />
     </button>
   ) : (
-    <span className="pj-av-static"><RoleAvatar name={p.avatar} size={avSize} zoomLabel={`${p.title} · 负责人`} /></span>
+    <span className="pj-av-static"><RoleAvatar name={p.avatar} size={avSize} zoom zoomLabel={`${p.title} · 负责人`} /></span>
   );
   const pill: React.ReactNode = <Pill tone={pillTone} text={pillText} big />;
   // 带着专项名去找管家说（没有负责人的专项，手机上话题列表上面那个入口）
