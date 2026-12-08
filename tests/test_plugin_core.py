@@ -244,6 +244,85 @@ class SchemaTests(unittest.TestCase):
         conflicts = plugin_schema.check_saved({"endpoint": "https://api.example.com", "retries": 5}, new_schema)
         self.assertTrue(conflicts)
 
+    def test_prune_undeclared_nested_groups_and_restore_round_trip(self):
+        new_schema = plugin_schema.validate_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "retries": {"type": "integer"},
+                    "channel": {"type": "object", "properties": {"port": {"type": "integer"}}},
+                    "safety": {"type": "object", "properties": {"level": {"type": "string"}}},
+                    "empty": {"type": "object", "properties": {"note": {"type": "string"}}},
+                    "binding": {"type": "object", "format": "model_binding"},
+                },
+            }
+        )
+        saved = {
+            "retries": "not-a-number",
+            "channel": {"mode": "full", "port": 8080},
+            "inbox": {"limit": 20, "folder": "all"},
+            "safety": {"strict": True},
+            "empty": {},
+            "binding": {"harness": "codex", "model": "m1"},
+            "legacy_flag": False,
+        }
+        kept, pruned = plugin_schema.prune_undeclared(saved, new_schema)
+        # Declared keys stay as they are (even with the wrong type), the group emptied by pruning goes away,
+        # a group that was already empty stays.
+        self.assertEqual(
+            kept,
+            {
+                "retries": "not-a-number",
+                "channel": {"port": 8080},
+                "empty": {},
+                "binding": {"harness": "codex", "model": "m1"},
+            },
+        )
+        self.assertEqual(
+            pruned,
+            [
+                {"path": ["channel", "mode"], "value": "full"},
+                {"path": ["inbox"], "value": {"limit": 20, "folder": "all"}},
+                {"path": ["safety", "strict"], "value": True},
+                {"path": ["legacy_flag"], "value": False},
+            ],
+        )
+        self.assertEqual(plugin_schema.restore_pruned(kept, pruned), saved)
+        self.assertEqual(kept["channel"], {"port": 8080}, "restore must not edit the config it was given")
+
+        # A schema that dropped every field prunes everything; nothing to prune leaves the config whole.
+        self.assertEqual(plugin_schema.prune_undeclared({"a": 1, "b": {"c": 2}}, None), ({}, [
+            {"path": ["a"], "value": 1},
+            {"path": ["b"], "value": {"c": 2}},
+        ]))
+        self.assertEqual(plugin_schema.prune_undeclared({"retries": 3}, new_schema), ({"retries": 3}, []))
+
+    def test_check_saved_skips_obsolete_keys_but_blocks_type_conflicts(self):
+        new_schema = plugin_schema.validate_schema(
+            {
+                "type": "object",
+                "properties": {
+                    "retries": {"type": "integer", "maximum": 5},
+                    "channel": {"type": "object", "properties": {"port": {"type": "integer"}}},
+                },
+            }
+        )
+        self.assertEqual(
+            plugin_schema.check_saved(
+                {"retries": 3, "channel": {"mode": "full", "port": 1}, "inbox": {"limit": 20}, "web_mode": "full"},
+                new_schema,
+            ),
+            [],
+        )
+        self.assertEqual(plugin_schema.check_saved({"inbox": {"limit": 20}}, None), [])
+
+        conflicts = plugin_schema.check_saved({"retries": "three", "inbox": {"limit": 20}}, new_schema)
+        self.assertEqual(conflicts, ["retries: 需要整数"])
+        nested = plugin_schema.check_saved({"channel": {"port": "8080", "mode": "full"}}, new_schema)
+        self.assertEqual(nested, ["channel.port: 需要整数"])
+        not_a_group = plugin_schema.check_saved({"channel": "full"}, new_schema)
+        self.assertEqual(not_a_group, ["channel: 配置值必须是对象"])
+
 
 class StoreSecretsLogsOpsTests(unittest.TestCase):
     def setUp(self):

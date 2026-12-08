@@ -1406,6 +1406,7 @@ def preview_install(
         old_manifest: plugin_manifest.Manifest | None = None
         old_perms: dict[str, Any] | None = None
         config_conflicts: list[str] = []
+        config_pruned: list[str] = []
         if is_upgrade and previous_version:
             old_dir = paths.plugin_version_dir(pkg_manifest.id, previous_version)
             if (old_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
@@ -1419,6 +1420,8 @@ def preview_install(
             config_conflicts = plugin_schema.check_saved(old_cfg, pkg_manifest.configuration())
             if config_conflicts:
                 raise MarketError("现有配置与新版 Schema 不兼容，已阻止升级：" + "；".join(config_conflicts))
+            _, pruned_entries = plugin_schema.prune_undeclared(old_cfg, pkg_manifest.configuration())
+            config_pruned = [".".join(entry["path"]) for entry in pruned_entries]
 
         perm_diff = plugin_manifest.diff_permissions(
             old_perms,
@@ -1431,6 +1434,12 @@ def preview_install(
         perm_diff["command_changes"] = cmd_diff["changes"]
         perm_diff["command_summary"] = cmd_diff["summary"]
         plan_warnings = list(pkg_manifest.warnings)
+        if config_pruned:
+            shown = "、".join(config_pruned[:4]) + (" 等" if len(config_pruned) > 4 else "")
+            plan_warnings.insert(
+                0,
+                f"新版不再使用 {len(config_pruned)} 个旧配置项（{shown}），升级时会清掉，回滚到 v{previous_version} 时原样恢复",
+            )
         if cmd_diff["changed"]:
             perm_diff["expanded"] = True
             existing_summary = set(perm_diff.get("added_summary") or ())
@@ -1483,6 +1492,7 @@ def preview_install(
             "permissions_diff": perm_diff,
             "command_diff": cmd_diff,
             "config_conflicts": config_conflicts,
+            "config_pruned": config_pruned,
             "requires_restart": False,
             "requires_login_after_install": bool(pkg_manifest.auth and pkg_manifest.auth.requires_login_after_install),
             "runtime_kind": pkg_manifest.runtime.kind if pkg_manifest.runtime is not None else "declarative",
@@ -1657,20 +1667,27 @@ def commit_install(
     prev_venv = ""
     installed_at = utc_now_iso()
     skipped_versions: list[str] = []
+    # Saved settings the new schema no longer declares are dropped at the switch; the removed entries are kept in
+    # the registry record (``pruned_config``) so a one-step rollback can put them back.
+    pruned_now: list[dict[str, Any]] = []
+    pruned_config: list[dict[str, Any]] = []
     if existing is not None:
         installed_at = str(existing.get("installed_at", installed_at))
         skipped_versions = [v for v in (existing.get("skipped_versions") or ()) if v != version]
+        _, pruned_now = plugin_schema.prune_undeclared(plugin_store.read_config(paths, plugin_id), manifest.configuration())
         old_ver = str(existing.get("current_version", ""))
         if old_ver and old_ver != version:
             prev_version = old_ver
             prev_origin = str(existing.get("origin_market_id", ""))
             prev_digest = str(existing.get("permissions_digest", ""))
             prev_venv = str(existing.get("venv_name", ""))
+            pruned_config = pruned_now
         else:
             prev_version = str(existing.get("previous_version", ""))
             prev_origin = str(existing.get("previous_origin_market_id", ""))
             prev_digest = str(existing.get("previous_permissions_digest", ""))
             prev_venv = str(existing.get("previous_venv_name", ""))
+            pruned_config = [*(existing.get("pruned_config") or ()), *pruned_now]
 
     needs_login = bool(manifest.auth and manifest.auth.requires_login_after_install)
     record = {
@@ -1691,8 +1708,13 @@ def commit_install(
         "runtime_kind": manifest.runtime.kind if manifest.runtime is not None else "declarative",
         "activation": manifest.runtime.activation if manifest.runtime is not None else "declarative",
         "official_protocol": manifest.official_protocol,
+        "pruned_config": pruned_config,
     }
+    # The registry keeps the backup before the config loses those keys, so a crash in between never loses them.
     saved = plugin_store.upsert_installed(paths, plugin_id, record)
+    if pruned_now:
+        new_schema = manifest.configuration()
+        plugin_store.update_config(paths, plugin_id, lambda current: plugin_schema.prune_undeclared(current, new_schema)[0])
 
     # Keep only {current_version, previous_version} and their referenced venvs.
     keep_versions = {v for v in (version, prev_version) if v}
@@ -1714,6 +1736,7 @@ def commit_install(
         "previous_version": prev_version,
         "record": saved,
         "next_action": "auth" if needs_login else "",
+        "config_pruned": [".".join(entry["path"]) for entry in pruned_now],
     }
 
 
@@ -1722,7 +1745,8 @@ def commit_install(
 
 def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
                     record_bad_version: bool = False) -> dict[str, Any]:
-    """Roll back ``plugin_id`` one step to ``previous_version``, restoring origin market and permissions digest."""
+    """Roll back ``plugin_id`` one step to ``previous_version``, restoring origin market, permissions digest and the
+    saved settings the upgrade pruned."""
     existing = plugin_store.get_installed(paths, plugin_id)
     if existing is None:
         raise MarketError(f"未安装插件: {plugin_id}")
@@ -1739,7 +1763,14 @@ def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
     if record_bad_version and bad_version and bad_version not in skipped:
         skipped.append(bad_version)
 
+    # Put back the settings the upgrade pruned before the registry forgets them, so a failure here leaves the
+    # backup in place for the next try.
+    pruned_config = list(existing.get("pruned_config") or ())
+    if pruned_config:
+        plugin_store.update_config(paths, plugin_id, lambda current: plugin_schema.restore_pruned(current, pruned_config))
+
     restored = dict(existing)
+    restored["pruned_config"] = []
     restored["current_version"] = prev_version
     restored["previous_version"] = ""
     restored["origin_market_id"] = str(existing.get("previous_origin_market_id", existing.get("origin_market_id", "")))
@@ -1760,6 +1791,7 @@ def rollback_plugin(paths: plugin_store.PluginPaths, plugin_id: str,
         "current_version": prev_version,
         "skipped_versions": skipped,
         "record": saved,
+        "config_restored": [".".join(entry["path"]) for entry in pruned_config],
     }
 
 

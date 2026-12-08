@@ -377,6 +377,9 @@ def _format_preview(plan: dict[str, Any]) -> str:
     diff = plan.get("permissions_diff") or {}
     if diff.get("expanded"):
         lines.append("警告：本次升级扩大了权限范围，请核对后再确认")
+    if plan.get("config_pruned"):
+        lines.append(f"新版不再使用的旧配置项（{len(plan['config_pruned'])} 个，升级时清掉，回滚时恢复）：")
+        lines.extend(f"  - {key}" for key in plan["config_pruned"])
     return "\n".join(lines)
 
 
@@ -984,6 +987,8 @@ def main(argv=None) -> int:
                 return 1
             done = plugin_market.commit_install(paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True)
             msg = f"已装好 {done['plugin_id']} v{done['version']}" + ("（请运行 login 完成账号登录）" if done.get("next_action") == "auth" else "")
+            if done["config_pruned"]:
+                msg += f"，清掉了 {len(done['config_pruned'])} 个新版不再使用的旧配置项（回滚时恢复）"
             print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
             return 0
 
@@ -994,6 +999,8 @@ def main(argv=None) -> int:
                 return 1
             done = plugin_market.rollback_plugin(paths, args.plugin_id)
             msg = f"已将 {done['plugin_id']} 从 v{done['rolled_back_from']} 回滚到 v{done['current_version']}"
+            if done["config_restored"]:
+                msg += f"，恢复了升级时清掉的 {len(done['config_restored'])} 个旧配置项"
             print(json.dumps({**done, "message": msg}, ensure_ascii=False, indent=1) if as_json else msg)
             return 0
 

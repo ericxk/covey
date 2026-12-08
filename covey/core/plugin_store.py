@@ -14,6 +14,7 @@ import os
 import re
 import shutil
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -656,11 +657,17 @@ def read_config_for_write(paths: PluginPaths, plugin_id: str) -> dict[str, Any]:
 
 def write_config(paths: PluginPaths, plugin_id: str, values: dict[str, Any]) -> dict[str, Any]:
     """Write a plugin's validated configuration under lock using ``update_json``."""
+    return update_config(paths, plugin_id, lambda _old: dict(values))
+
+
+def update_config(paths: PluginPaths, plugin_id: str,
+                  change: Callable[[dict[str, Any]], dict[str, Any]]) -> dict[str, Any]:
+    """Rewrite a plugin's configuration from what is on disk now, under the same lock as ``write_config``."""
     cfg_path = paths.plugin_config_file(plugin_id)
     ensure_private_dir(paths.config_dir)
     lock_path = cfg_path.with_name(f"{plugin_id}.lock")
     with plugin_cache.writing(), file_lock(lock_path):
-        return update_json(cfg_path, lambda _old: dict(values), ensure_ascii=False, indent=2)
+        return update_json(cfg_path, change, ensure_ascii=False, indent=2)
 
 
 def delete_config(paths: PluginPaths, plugin_id: str) -> bool:

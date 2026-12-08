@@ -511,11 +511,56 @@ def clears_secrets_for_change(schema: dict[str, Any] | None, old_config: dict[st
     return keys
 
 
+def prune_undeclared(config: dict[str, Any], schema: dict[str, Any] | None) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """Split saved ``config`` into what ``schema`` still declares and the obsolete entries it no longer declares.
+
+    A newer plugin version that deletes a setting would otherwise leave the old value behind as an undeclared key,
+    and the upgrade would refuse it forever. Each obsolete entry is ``{"path": [key, ...], "value": old value}`` so
+    ``restore_pruned`` can put it back on rollback. A group emptied only because all of its keys were obsolete is
+    dropped as well; a declared key keeps its value whatever its type, so type conflicts still reach ``check_saved``.
+    """
+    pruned: list[dict[str, Any]] = []
+
+    def walk(values: dict[str, Any], node: dict[str, Any] | None, prefix: list[str]) -> dict[str, Any]:
+        props = node.get("properties", {}) if node else {}
+        kept: dict[str, Any] = {}
+        for key, value in values.items():
+            spec = props.get(key)
+            if spec is None:
+                pruned.append({"path": [*prefix, key], "value": value})
+                continue
+            is_group = spec.get("type") == "object" and not _is_model_binding_object(spec)
+            if is_group and isinstance(value, dict) and value:
+                value = walk(value, spec, [*prefix, key])
+                if not value:
+                    continue
+            kept[key] = value
+        return kept
+
+    return walk(config, schema, []), pruned
+
+
+def restore_pruned(config: dict[str, Any], entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Put entries removed by ``prune_undeclared`` back into ``config``, recreating the groups they lived in."""
+    out = dict(config)
+    for entry in entries:
+        *parents, leaf = entry["path"]
+        node = out
+        for key in parents:
+            child = node.get(key)
+            node[key] = dict(child) if isinstance(child, dict) else {}
+            node = node[key]
+        node[leaf] = entry["value"]
+    return out
+
+
 def check_saved(old_config: dict[str, Any], new_schema: dict[str, Any] | None) -> list[str]:
-    """Check whether a user's saved configuration stays valid under an upgraded plugin schema."""
-    if not old_config:
+    """Report saved settings whose value no longer fits a key the upgraded plugin schema still declares.
+
+    Keys the new schema no longer declares are not conflicts: the upgrade prunes them (``prune_undeclared``).
+    """
+    kept, _ = prune_undeclared(old_config, new_schema)
+    if not kept:
         return []
-    if not new_schema:
-        return [f"新版移除了所有配置字段，但当前保留了旧配置项: {', '.join(sorted(old_config))}"]
-    _, errors = validate_config(new_schema, old_config, require_required=False)
+    _, errors = validate_config(new_schema, kept, require_required=False)
     return errors

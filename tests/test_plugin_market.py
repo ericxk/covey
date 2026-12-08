@@ -315,6 +315,121 @@ class DualMarketAndLifecycleTests(unittest.TestCase):
         self.assertTrue(data_marker.is_file())
         self.assertIsNone(plugin_store.get_installed(self.paths, "roll-pack"))
 
+    def _local_package(self, manifest: dict) -> Path:
+        pkg_dir = Path(tempfile.mkdtemp(prefix="local-", dir=self.root))
+        (pkg_dir / plugin_manifest.MANIFEST_FILENAME).write_text(json.dumps(manifest), encoding="utf-8")
+        return pkg_dir
+
+    def _install_local(self, manifest: dict) -> tuple[dict, dict]:
+        plan = plugin_market.preview_install(self.paths, str(self._local_package(manifest)))
+        done = plugin_market.commit_install(
+            self.paths, plan["plan_id"], plan["plan_hash"], risk_acknowledged=True, install_deps=False
+        )
+        return plan, done
+
+    def test_upgrade_prunes_obsolete_config_and_rollback_restores_it(self):
+        v1_schema = {
+            "type": "object",
+            "properties": {
+                "retries": {"type": "integer", "default": 2},
+                "channel": {
+                    "type": "object",
+                    "properties": {"mode": {"type": "string", "enum": ["full", "lite"]}, "port": {"type": "integer"}},
+                },
+                "inbox": {"type": "object", "properties": {"limit": {"type": "integer"}, "folder": {"type": "string"}}},
+                "safety": {"type": "object", "properties": {"strict": {"type": "boolean"}}},
+                "legacy_flag": {"type": "boolean"},
+            },
+        }
+        v2_schema = {
+            "type": "object",
+            "additionalProperties": False,
+            "properties": {
+                "retries": {"type": "integer", "default": 2},
+                "channel": {"type": "object", "properties": {"port": {"type": "integer"}}},
+                "safety": {"type": "object", "properties": {"level": {"type": "string"}}},
+            },
+        }
+        self._install_local(make_plugin_manifest("prune-pack", "1.0.0", config_schema=v1_schema))
+        saved = {
+            "retries": 4,
+            "channel": {"mode": "full", "port": 8080},
+            "inbox": {"limit": 20, "folder": "all"},
+            "safety": {"strict": True},
+            "legacy_flag": True,
+        }
+        plugin_store.write_config(self.paths, "prune-pack", saved)
+
+        # A still-declared key with the wrong type keeps blocking, and only that key is named.
+        bad_schema = json.loads(json.dumps(v2_schema))
+        bad_schema["properties"]["retries"] = {"type": "string"}
+        bad_dir = self._local_package(make_plugin_manifest("prune-pack", "2.0.0", config_schema=bad_schema))
+        with self.assertRaisesRegex(plugin_market.MarketError, "不兼容") as blocked:
+            plugin_market.preview_install(self.paths, str(bad_dir))
+        self.assertIn("retries: 需要字符串", str(blocked.exception))
+        self.assertNotIn("未声明", str(blocked.exception))
+        self.assertEqual(plugin_store.read_config(self.paths, "prune-pack"), saved)
+
+        # Keys v2 no longer declares do not block: the plan names them and the upgrade drops them.
+        plan, done = self._install_local(make_plugin_manifest("prune-pack", "2.0.0", config_schema=v2_schema))
+        expected_paths = ["channel.mode", "inbox", "safety.strict", "legacy_flag"]
+        self.assertEqual(plan["config_conflicts"], [])
+        self.assertEqual(plan["config_pruned"], expected_paths)
+        self.assertIn("新版不再使用 4 个旧配置项", plan["warnings"][0])
+        self.assertIn("回滚到 v1.0.0 时原样恢复", plan["warnings"][0])
+        self.assertIn("旧配置项（4 个", plugins_cli._format_preview(plan))
+        self.assertEqual(done["config_pruned"], expected_paths)
+        self.assertEqual(plugin_store.read_config(self.paths, "prune-pack"), {"retries": 4, "channel": {"port": 8080}})
+        record = plugin_store.get_installed(self.paths, "prune-pack")
+        self.assertEqual(
+            record["pruned_config"],
+            [
+                {"path": ["channel", "mode"], "value": "full"},
+                {"path": ["inbox"], "value": {"limit": 20, "folder": "all"}},
+                {"path": ["safety", "strict"], "value": True},
+                {"path": ["legacy_flag"], "value": True},
+            ],
+        )
+
+        # Reinstalling the same version keeps the backup that belongs to the previous version.
+        _, again = self._install_local(make_plugin_manifest("prune-pack", "2.0.0", config_schema=v2_schema))
+        self.assertEqual(again["config_pruned"], [])
+        self.assertEqual(len(plugin_store.get_installed(self.paths, "prune-pack")["pruned_config"]), 4)
+
+        # Settings changed under v2 survive the rollback; the pruned keys come back with their old values.
+        plugin_store.write_config(self.paths, "prune-pack", {"retries": 5, "channel": {"port": 9090}})
+        rb = plugin_market.rollback_plugin(self.paths, "prune-pack")
+        self.assertEqual(rb["current_version"], "1.0.0")
+        self.assertEqual(rb["config_restored"], expected_paths)
+        self.assertEqual(
+            plugin_store.read_config(self.paths, "prune-pack"),
+            {**saved, "retries": 5, "channel": {"mode": "full", "port": 9090}},
+        )
+        self.assertEqual(plugin_store.get_installed(self.paths, "prune-pack")["pruned_config"], [])
+
+    def test_upgrade_without_obsolete_config_leaves_config_alone(self):
+        v1_schema = {"type": "object", "properties": {"retries": {"type": "integer"}, "mode": {"type": "string"}}}
+        v2_schema = {
+            "type": "object",
+            "properties": {"retries": {"type": "integer"}, "mode": {"type": "string"}, "extra": {"type": "boolean"}},
+        }
+        self._install_local(make_plugin_manifest("keep-pack", "1.0.0", config_schema=v1_schema))
+        plugin_store.write_config(self.paths, "keep-pack", {"retries": 3, "mode": "lite"})
+        cfg_file = self.paths.plugin_config_file("keep-pack")
+        before = cfg_file.read_bytes()
+
+        plan, done = self._install_local(make_plugin_manifest("keep-pack", "2.0.0", config_schema=v2_schema))
+        self.assertEqual(plan["config_pruned"], [])
+        self.assertFalse(any("旧配置项" in w for w in plan["warnings"]))
+        self.assertNotIn("旧配置项", plugins_cli._format_preview(plan))
+        self.assertEqual(done["config_pruned"], [])
+        self.assertEqual(cfg_file.read_bytes(), before)
+        self.assertEqual(plugin_store.get_installed(self.paths, "keep-pack")["pruned_config"], [])
+
+        rb = plugin_market.rollback_plugin(self.paths, "keep-pack")
+        self.assertEqual(rb["config_restored"], [])
+        self.assertEqual(cfg_file.read_bytes(), before)
+
     def test_cli_end_to_end_subcommands(self):
         local_dir = self.root / "local_cli_plugin"
         local_dir.mkdir()
