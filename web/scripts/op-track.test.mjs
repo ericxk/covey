@@ -425,3 +425,36 @@ test('seen 不挂长轮询（T1081）：wait=0，隔 1.5 秒、3 秒、再 10 �
   assert.ok(c.calls.length <= 9, `问了 ${c.calls.length} 次`);
   assert.match(read('cv/sendOp.ts'), /void trackOp\(qc, trackedBody, \{ quiet: true \}\);/u);
 });
+
+test('重新打开、停止专项（12-09 17:11 重开后只读底条挂了约一分钟）：回执后取快照、没看到新状态接着取，跟到 15 秒；看到专项换了状态就停', async () => {
+  for (const kind of ['reopen', 'project_stop', 'project_finish']) {
+    const plan = K.pullPlan({ kind, project_key: 'p1', payload: {} });
+    assert.deepEqual(plan.all.map(K.pullId), ['snapshot'], kind);
+    assert.deepEqual(plan.follow.map(K.pullId), ['snapshot'], `${kind}：以前 follow 为空，取一次就停`);
+  }
+  assert.equal(K.settleMs('reopen'), 15000);
+  assert.equal(K.settleMs('project_stop'), 15000);
+  const snap = (status, status_reason = '') => ({ snap: { projects: [{ key: 'p1', status, status_reason }], topics: [], questions: [] } });
+  const reopen = K.expectation({ op_id: 'o', kind: 'reopen', project_key: 'p1', payload: {} }, new Set());
+  assert.equal(reopen(snap('做完', '再说话会重开')), false);
+  assert.equal(reopen(snap('收起', '没有新的事')), false);
+  assert.equal(reopen(snap('停住', 'token 用完了')), false);
+  assert.equal(reopen(snap('停住', '主人停止')), false);
+  assert.equal(reopen(snap('在做')), true);
+  assert.equal(reopen(snap('等你', '有题等你')), true);
+  assert.equal(reopen({}), false, '快照还没取到不算');
+  const stop = K.expectation({ op_id: 'o', kind: 'project_stop', project_key: 'p1', payload: {} }, new Set());
+  assert.equal(stop(snap('在做')), false);
+  assert.equal(stop(snap('等你')), false);
+  assert.equal(stop(snap('停住', '主人停止')), true);
+  assert.equal(K.expectation({ op_id: 'o', kind: 'reopen', payload: {} }, new Set()), null, '不带专项的没有预期');
+  // 旧 Covey 不随回执带专项：快照 4 秒后才换成在做，跟取一直取到那时，不在补取两次（约 1 秒）后就停
+  const c = clock(() => null);
+  let view = snap('做完');
+  const pull = async (p) => { await c.pull(p); if (c.t >= 4000) view = snap('在做'); };
+  const seen = await K.settle({ now: c.now, sleep: c.sleep, pull, view: () => view }, K.pullPlan({ kind: 'reopen', project_key: 'p1', payload: {} }),
+    { phase: 'done', message: '已重新打开，负责人等你的新要求' }, reopen, K.settleMs('reopen'));
+  assert.equal(seen, true);
+  assert.ok(c.pulls.length > 1 + K.SETTLE_BLIND, `取了 ${c.pulls.length} 次`);
+  assert.ok(c.t >= 4000 && c.t < 6000, `${c.t} 毫秒时停`);
+});

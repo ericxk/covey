@@ -49,6 +49,14 @@ function useProjectSaid(key: string): ProjectSaid | null {
 
 const KIND_OP: Record<ProjectKind, OutboxRequest['kind']> = { finish: 'project_finish', stop: 'project_stop', again: 'reopen' };
 
+/** 只读底条的「重新打开专项」、停住条和停住卡上的「继续」（reopen）：一发出去专项就先画成在做（pendingOps 的 project_reopen），
+ * 按钮所在的那一条马上换掉，所以带 keep 照样等回执、跟取快照；那一条已经不在页上，没办成就用 toast 说为什么（专项同时退回原样） */
+export async function reopenProject(op: OutboxOp, key: string): Promise<OpResult> {
+  const r: OpResult = await op.run({ op_id: newOpId(), kind: 'reopen', project_key: key, payload: {} }, true);
+  if (r.phase === 'failed' || r.phase === 'unsent') toast.error(opWords(r.phase, r.message));
+  return r;
+}
+
 /** 专项的「收尾」「停止」「继续」能不能点、点了怎么办、回执写什么：一行按钮（ProjectOps）和标题栏的 ⋯ 菜单（ProjectMenu）共用这一份，
  * 条件、停止前的确认、回执都只有一处 */
 export interface ProjectOpsState {

@@ -23,7 +23,7 @@ import { RoleAvatar, TopicBadge } from './RoleAvatar';
 import { sendQuiet, useOutboxOp } from './sendOp';
 import { OwnerSendBoardPanel } from './OwnerSendCard';
 import { TidyPanel } from './Tidy';
-import { ProjectOps } from './ProjectOps';
+import { ProjectOps, reopenProject } from './ProjectOps';
 import { BoardRail } from './BoardRail';
 import { ProcessStream } from './Waterfall';
 import { useFlip } from './flip';
@@ -315,7 +315,7 @@ const HaltCard: React.FC<{ p: SnapshotProject }> = ({ p }) => {
       <p className="nb-clamp2">原因：{p.status_reason || '已自动暂停'}</p>
       <div className="nb-btns">
         {op.phase === 'done' ? null : (
-          <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}>
+          <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void reopenProject(op, p.key)}>
             <Play /> 继续
           </button>
         )}

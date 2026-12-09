@@ -230,6 +230,16 @@ export interface ResolvedProjectStatus {
   haltText: string;
 }
 
+/** 网页上点了「重新打开专项」「继续」（reopen）、「停止」（project_stop）后，Covey 推回新状态之前专项先画成的样子（pendingOps 的乐观叠加），
+ * 和这一步算不算已经被 Covey 推回的状态盖过（收敛）。字和 Covey web_collect.py project_state 写的一样 */
+export const REOPENED_PROJECT = { status: '在做', status_reason: '' } as const;
+export const OWNER_STOPPED_PROJECT = { status: '停住', status_reason: OWNER_STOP_REASON } as const;
+/** 重开要改的：做完、收起、停住（不管谁停的）；已取消的 Covey 不让重开 */
+export const reopenable = (p: { status: string; status_reason?: string }): boolean => {
+  const st = resolveProjectStatus(p);
+  return st.finished || st.folded || st.halted || st.ownerStopped;
+};
+
 export function resolveProjectStatus(p: { status: string; status_reason?: string }): ResolvedProjectStatus {
   const status: string = p.status || '';
   const reason: string = p.status_reason || '';

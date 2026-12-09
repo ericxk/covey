@@ -24,7 +24,7 @@ import {
   type TurnView,
   type TurnsResponse,
 } from '@shared/api.interface';
-import { isRunningTurnStatus } from '@shared/topicView';
+import { OWNER_STOPPED_PROJECT, REOPENED_PROJECT, isRunningTurnStatus, reopenable, resolveProjectStatus } from '@shared/topicView';
 import { browserStore } from '@client/src/lib/browserStore';
 import { createSubscribers } from '@client/src/lib/subscribers';
 import { SNAP_WHO, hash, siteOf } from './snapCache';
@@ -142,6 +142,10 @@ export type PendingIntent =
   | { type: 'topic_move'; projectKey: string | null }
   | { type: 'project_rename'; title: string }
   | { type: 'project_avatar'; avatar: ProjectAvatarName }
+  /** 重新打开专项、继续（reopen）：回执前先画成在做，只读底条、停住条马上换掉 */
+  | { type: 'project_reopen' }
+  /** 停止专项（project_stop）：回执前先画成你停的停住 */
+  | { type: 'project_stop' }
   | { type: 'other'; kind: string };
 
 export type PendingOpKind = PendingIntent['type'];
@@ -190,6 +194,8 @@ const SNAPSHOT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'topic_move',
   'project_rename',
   'project_avatar',
+  'project_reopen',
+  'project_stop',
   'stop',
   'answer',
   'dismiss',
@@ -210,7 +216,12 @@ const DURABLE_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>([
   'topic_move',
   'project_rename',
   'project_avatar',
+  'project_reopen',
+  'project_stop',
 ]);
+
+/** 专项自己的意图：按 projectKey 叠在快照的专项上 */
+const PROJECT_KINDS: ReadonlySet<PendingOpKind> = new Set<PendingOpKind>(['project_rename', 'project_avatar', 'project_reopen', 'project_stop']);
 
 export const isOverlayPhase = (phase: PendingOpPhase): boolean =>
   phase === 'sending' || phase === 'waiting' || phase === 'awaiting_confirm' || phase === 'done';
@@ -534,6 +545,10 @@ export function buildIntentFromOutbox(
         ? { type: 'project_avatar', avatar: avatar as ProjectAvatarName }
         : { type: 'other', kind: 'project_avatar' };
     }
+    case 'reopen':
+      return body.project_key ? { type: 'project_reopen' } : { type: 'other', kind: 'reopen' };
+    case 'project_stop':
+      return body.project_key ? { type: 'project_stop' } : { type: 'other', kind: 'project_stop' };
     default:
       return { type: 'other', kind: body.kind };
   }
@@ -613,6 +628,10 @@ function overwriteSlot(op: PendingOp): string {
   }
   if (it.type === 'project_rename' || it.type === 'project_avatar') {
     return op.projectKey ? `${it.type}:${op.projectKey}` : '';
+  }
+  // 重开和停止改的是同一个状态：后点的盖过先点的（停了又马上继续）
+  if (it.type === 'project_reopen' || it.type === 'project_stop') {
+    return op.projectKey ? `project_state:${op.projectKey}` : '';
   }
   if (it.type === 'queue_edit') {
     return op.topicKey ? `queue_edit:${op.topicKey}:${it.jobId}` : '';
@@ -770,7 +789,7 @@ export function overlaySnapshot(
       list.push(op);
       byTopic.set(op.topicKey, list);
     }
-    if (op.projectKey && (op.intent.type === 'project_rename' || op.intent.type === 'project_avatar')) {
+    if (op.projectKey && PROJECT_KINDS.has(op.intent.type)) {
       const list: PendingOp[] = byProject.get(op.projectKey) ?? [];
       list.push(op);
       byProject.set(op.projectKey, list);
@@ -800,6 +819,10 @@ export function overlaySnapshot(
             cur = { ...cur, title: op.intent.title };
           } else if (op.intent.type === 'project_avatar' && cur.avatar !== op.intent.avatar) {
             cur = { ...cur, avatar: op.intent.avatar };
+          } else if (op.intent.type === 'project_reopen' && reopenable(cur)) {
+            cur = { ...cur, ...REOPENED_PROJECT };
+          } else if (op.intent.type === 'project_stop' && resolveProjectStatus(cur).canStop) {
+            cur = { ...cur, ...OWNER_STOPPED_PROJECT };
           }
         }
         if (cur !== p) projectsChanged = true;
@@ -871,6 +894,15 @@ function isConvergedBySnapshot(op: PendingOp, snap: SnapshotResponse, nowMs: num
   if (intent.type === 'project_avatar') {
     const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
     return !p || p.avatar === intent.avatar;
+  }
+  // 重开：Covey 推回的已经不是做完、收起、停住；停止：已经不是在做、等你（多半是你停的停住）
+  if (intent.type === 'project_reopen') {
+    const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
+    return !p || !reopenable(p);
+  }
+  if (intent.type === 'project_stop') {
+    const p = snap.projects.find((x: SnapshotProject) => x.key === op.projectKey);
+    return !p || !resolveProjectStatus(p).canStop;
   }
   if (!op.topicKey) {
     if (intent.type === 'say' && intent.targetRoom) {

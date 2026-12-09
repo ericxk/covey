@@ -226,7 +226,9 @@ class Ops:
         self.shown = lambda: {}
         self.groups_changed = lambda: None  # A group's record changed (its 不管了): app/web/web_sync.py reads the groups again.
         self._touched_lock = threading.Lock()
-        self._touched_projects = {}  # op_id -> list of project ids modified by topic_move / project_rename (for K5 ack push).
+        # op_id -> the project ids an operation changed (topic_move, project_rename, project_avatar, launch, reopen, project_stop,
+        # project_finish): their items go up with its ack (K5), so the page does not wait for the next quick look to draw the change.
+        self._touched_projects = {}
         self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op).
         self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
         self._note_patch = {}  # op_id -> (scope, key) of note_op mutations that should K5-refresh topic/project note_meta.
@@ -2232,6 +2234,7 @@ class Ops:
                                                 PREFIX + str(row.get("op_id") or ""), by="project")
         except ValueError:  # No lead topic to stop from (gone): the project is 停住 all the same.
             pass
+        self._note_projects(str(row.get("op_id") or ""), pid)
         return f"已停止专项「{name}」，{stopped} 个任务正在停。要接着做，点「继续」"
 
     def project_finish(self, state, chat, row, payload) -> str:
@@ -2260,6 +2263,7 @@ class Ops:
             projects.update(state, pid, project_loop.owner_spoke)  # His word: on again if it was folded or stopped.
             project_lead.add_receipt(state, pid, "owner_choice",
                                      WEB_FINISH + (project_loop.CHOICE_CHECKLIST if turn_source.enabled() else ""))
+        self._note_projects(str(row.get("op_id") or ""), pid)  # A folded or stopped one is on again (owner_spoke).
         return f"已请负责人收尾专项「{name}」：它会总结做完了什么、还有什么没做完，再结束这个专项"
 
     # -- 记忆的「不对」 (data contract v34) ------------------------------------------------------------------------------------
@@ -2467,6 +2471,9 @@ class Ops:
         return said
 
     def reopen(self, state, chat, row, payload) -> str:
+        """重新打开 of a project that is done, and 继续 of one a guard or the owner stopped (``projects.RESUMABLE``): on again.
+        The project's item goes up with the ack (``_note_projects``): the page swaps its read-only bar for the input box as it
+        sees done, not a full minute later at the next pass."""
         pid = str(row.get("project_key") or "")
         if not projects.valid_id(pid):
             raise ValueError("没有专项编号")
@@ -2480,10 +2487,12 @@ class Ops:
         if record.get("state") == projects.DONE:
             projects.update(state, pid, project_loop.owner_spoke)
             avatars.reopen_lead(state, str(record.get("chat_id") or chat), pid)
+            self._note_projects(str(row.get("op_id") or ""), pid)
             return "已重新打开，负责人等你的新要求"
         if record.get("state_reason") not in projects.RESUMABLE:
             raise ValueError("这个专项现在的停住原因不能由网页重开，请在飞书里处理"
                              if self.runtime.access.feishu_deliverable(chat)
                              else "这个专项现在的停住原因不能直接重开，请先查看停住说明")
         projects.update(state, pid, project_loop.reopen)
+        self._note_projects(str(row.get("op_id") or ""), pid)
         return "已重新展开"

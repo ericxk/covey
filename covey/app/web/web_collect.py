@@ -95,7 +95,8 @@ HOT_REBUILD_SECONDS = 60.0
 FIRST_SECONDS = 600.0
 # Every project built again after a pass started (``projects_due``) took one quick look 5.8 s for the live 17 projects (T1083: their
 # 1,172 receipts and members' records read again): at most PROJECTS_FORCED of them a look now, the rest in the next ones (one that
-# changed is built at once all the same), and a receipt is read again only when its file changed (RECEIPT_FILES_KEPT kept).
+# changed is built at once all the same), and a receipt is read again only when its inode in the inbox's listing moved
+# (RECEIPT_FILES_KEPT kept: enough for several projects of a thousand receipts each).
 PROJECTS_FORCED = 2
 RECEIPT_FILES_KEPT = 8192
 TURNS_KEPT = 100  # The newest turns of a topic that are pushed.
@@ -1862,24 +1863,25 @@ class Collector:
         return found
 
     def inbox_of(self, state, pid) -> list:
-        """app/project/project_lead.py inbox_items of project ``pid`` (every receipt, oldest first), a receipt read again only when its file
-        changed (every writer renames a whole new one in)."""
-        try:
-            paths = file_cache.paths(project_lead.inbox_dir(state, pid))
-        except OSError:
-            return []
+        """app/project/project_lead.py inbox_items of project ``pid`` (every receipt, oldest first), told apart by one listing of the
+        inbox (core/file_cache.py stamps: each receipt's inode as its folder lists it, no stat of its own) and a receipt read again
+        only when its inode moved: every writer renames a whole new one in (a lead's turn taking it, the Bridge settling it). A long
+        project gathers a thousand receipts, and a stat of each on the network disk held its build (and an operation's ack, which
+        builds it before, WebSync.patch_projects) for seconds. A copy of each the caller may change."""
+        folder = project_lead.inbox_dir(state, pid)
         out = []
-        for path in paths:
-            stamp = file_stamp(path)
+        for name, stamp in file_cache.stamps(folder).items():
+            path = folder / name
             kept = self.shared.recall(self.shared.receipt_files, str(path))
-            if kept is not None and stamp is not None and kept[0] == stamp:
+            if kept is not None and kept[0] == stamp:
                 item = kept[1]
             else:
                 item = read_object(path)
-                if stamp is not None and item.get("id"):
+                if item.get("id"):
                     self.shared.keep(self.shared.receipt_files, str(path), (stamp, item), RECEIPT_FILES_KEPT)
             if item.get("id"):
                 out.append(copy.deepcopy(item))
+        out.sort(key=project_lead.receipt_order)
         return out
 
     def project_of(self, state, pid) -> dict:

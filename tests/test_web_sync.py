@@ -812,6 +812,56 @@ class StuckTest(WebCase):
         self.assertGreaterEqual(starts[1] - began, 0.55)
 
 
+    def test_with_an_older_step_still_stuck_the_next_waits_for_one_to_end(self):
+        """2026-12-09 17:25-17:37: on a full host web-push left a step behind and started the next at once, again and again, three
+        stuck threads at a time for minutes, and the page stood still. A second left behind while the first is still stuck: the next
+        step waits for one of them to end (the first, a second later) instead of piling a third thread on, and goes on at once then."""
+        first, second, starts = threading.Event(), threading.Event(), []
+        self.addCleanup(first.set)
+        self.addCleanup(second.set)
+
+        def step():
+            starts.append(time.monotonic())
+            if len(starts) == 1:
+                first.wait(10)
+            elif len(starts) == 2:
+                second.wait(10)
+            else:
+                self.runtime.shutdown.set()
+        for timer in (threading.Timer(1.2, first.set), threading.Timer(8, self.runtime.shutdown.set)):
+            timer.start()
+            self.addCleanup(timer.cancel)
+        with mock.patch.object(app_web, "STUCK_SECONDS", 0.2), mock.patch.object(app_web, "PILE_WAIT", 5.0, create=True), \
+                mock.patch.object(app_web, "PILE_POLL", 0.05, create=True):
+            self.sync.loop("push", step, lambda: 0.01)
+        self.assertEqual(len(starts), 3)
+        self.assertGreaterEqual(starts[2] - starts[0], 1.1)  # Not 0.4 s in, right after the second was left behind.
+        self.assertLess(starts[2] - starts[0], 4.0)  # As soon as the first ended, not the whole wait.
+        self.assertTrue(any("2 left-behind steps still stuck; the next waits up to 5 s" in line for line in self.logs))
+
+    def test_the_wait_on_a_pile_is_bounded_and_grows_while_it_goes_on(self):
+        """None of them ends: the next step goes on after PILE_WAIT all the same, and a pile again before any step ends well waits
+        twice that (an open stuck for good must not stop the push, a full host must not be given ever more threads)."""
+        hang, starts = threading.Event(), []
+        self.addCleanup(hang.set)
+
+        def step():
+            starts.append(time.monotonic())
+            if len(starts) <= 3:
+                hang.wait(10)
+            else:
+                self.runtime.shutdown.set()
+        guard = threading.Timer(8, self.runtime.shutdown.set)
+        guard.start()
+        self.addCleanup(guard.cancel)
+        with mock.patch.object(app_web, "STUCK_SECONDS", 0.1), mock.patch.object(app_web, "PILE_WAIT", 0.4, create=True), \
+                mock.patch.object(app_web, "PILE_POLL", 0.05, create=True), mock.patch.object(app_web, "MAX_LEFT", 4):
+            self.sync.loop("push", step, lambda: 0.01)
+        self.assertEqual(len(starts), 4)
+        self.assertGreaterEqual(starts[2] - starts[1], 0.45)  # Stuck 0.1 s, then waited 0.4 s.
+        self.assertGreaterEqual(starts[3] - starts[2], 0.85)  # Stuck 0.1 s, then waited 0.8 s.
+        self.assertLess(starts[3] - starts[0], 4.0)
+
     def test_at_the_cap_it_goes_on_after_a_while_even_if_none_ends(self):
         """2026-11-19: three opens on the network disk never returned and the push waited for one of them for good, so the page
         kept a topic 在做 an hour after its turn had ended."""

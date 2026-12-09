@@ -204,6 +204,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 看完一个话题、走完一个阶段、网页收下一批都算进展，所以第一次全量推一个大私聊只要一直在动，就不算卡住；取这边按一步开始的时间算。
   - 缓存满了先丢最久没用的四分之一，不整份清空（以前一轮全量要把几百个话题的历史和过程文件反复重读）。
   - 卡在读某个话题上的，在那条旧线程结束前，推送不再读这个话题（网页上保留它原来的样子，不删），旧线程一结束就重新看它一次，日志记一行 `leaves topic`。
+  - 又丢下一步时前一个丢下的还卡着，说明不是某一次读挂住，而是每次读都慢（机器满载、锁被别的线程占着），再开新线程只会多一个人抢：下一步先等其中一个结束，有一个结束就马上换新线程接着推（每秒看一次），最多等 15 秒；在哪一步顺利走完之前又这样，等的时间翻倍（30、60…），最多 300 秒，到时照样换新线程（记一行 `left-behind steps still stuck; the next waits up to N s`）。等的这段时间里变了的话题，下一步照样读到：快看的热话题会带到新收集器里。
   - 还卡着的旧线程到 3 个就先不开新的，最多等 300 秒，到时照样换新线程接着推（记一行 `still stuck`）。
 
 ### 话题条目
@@ -330,7 +331,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 - `background`、`actions`、`gaps` 和检查表条目的几个新字段（v41，都可选，没有就不带键，旧网页照旧）是「简报」的数据：
   - `background`：负责人用 `project_goal` 的 `background` 写的背景（至多 300 字的一段话，不是对象）。
   - `actions`：负责人拆的动作，全部都推，含 `dropped` 的（页面不画它们），每个 `{id, title, note, items, topics, state, at}`：`id` 是 `a1`、`a2`……，`title` 至多 30 字，`note` 是负责人写的一句现状（至多 80 字），`items` 是检查表条目 id，`topics` 是话题的 key，`state` 是 `open` 或 `dropped`，`at` 是最后改动的时刻。动作的状态不推，页面按条目和话题现算。
-  - `gaps`：没处理的协作缺口，每个 `{id, thread, text, at}`：`id` 是 `g` 加六位（负责人 `close_gaps` 用的那个），`thread` 是汇总方续接的话题的 key（可为空串），`text` 至多 200 字。开了协作才有；缺口一来、一关，这个专项条目就重推（Bridge 看收件箱目录的变动）。
+  - `gaps`：没处理的协作缺口，每个 `{id, thread, text, at}`：`id` 是 `g` 加六位（负责人 `close_gaps` 用的那个），`thread` 是汇总方续接的话题的 key（可为空串），`text` 至多 200 字。开了协作才有；缺口一来、一关，这个专项条目就重推（Bridge 看收件箱目录的变动：列一次目录，按每条回执的 inode 认新来的和被整份换掉的，只读这几条，不再逐个查文件信息；大专项的收件箱有四五百到六百多条回执，逐个查在网络盘上要几秒，还压在网页操作的回执前面）。
   - `checklist` 的条目多四个可选键，写过才带：`title`（短标题，至多 24 字）、`waiting_on`（`owner`，或空串：负责人说下一步不在用户手上；没带这个键是没写过，页面照缺口文字推断）、`done_at`（条目转成 done 的时刻，不是 0 才带）、`topics`（也参与这一条的话题的 key，至多 6 个，非空才带；页面把 `topic` 和它去重合起来用）。另有 `waiting_since`（可选，版本不升）：条目的下一步转到用户手上的时刻，不是 0 才带；页面的“已等多久”从它算，没带时用 `at`。
   - 动作、条目、背景或收件箱里的缺口一变，这个专项条目就重推（`web_sync.rev` 随记录变）。
 - `progress`（v49，可选：开着话题优先 `COVEY_TOPIC_FIRST` 才推，做完、收起的专项没有）是专项的进度一行，和专项卡、早晚汇总、管家说的是同一句（`app/project/project_facts.py` 的 `progress_line`，`app/web/web_collect.py` 的 `progress_of`；算法见[专项 · 进度一行](projects.md#进度一行)）：`{state, lead, text, next, revisit_at, revisit, revisit_fired}`。`state` 是画它用的状态（`waiting`、`stopped`、`stuck`、`running`、`cancelled`，`core/look.py` 的 STATES 键）；`lead` 是“要你定”“原因”或“现在”，`text` 是它后面那句（至多 60 字），页面写成“{lead}：{text}”；`next` 是下一步（至多 40 字，没有是空串），写成“下一步：{next}”；`revisit_at` 是成员话题里最早到点的回看（epoch 秒，没有是 0），`revisit` 是 Bridge 按推送那一刻写好的时刻字样（“23:40”，没有是空串），页面写“Covey 将于 {revisit} 自动回看”，`revisit_fired` 为 true 时写“Covey 正在自动回看”；后两段接在下一步后面，用“ ｜ ”隔开，都没有就不画第二行。专项的话题有状态变了这个条目就重建，其余（检查点、回看记录）跟全量对时（约每分钟）。网页前端还没画它（旧网页不读这个键，行为不变）；要画时放在专项页「简报」头部（“球在谁手上”下面）和专项一览每张卡目标那一行下面。
@@ -417,7 +418,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `answer` | 交给问题自己的提交路径（`answer_fields`）：没有选项的题收 `answers` 里写的文字，不是选项原文的文字也当作写的回答（同卡上的回答框），`{"skip": true}` 是这道题“不回答此题”（v20）。带了 `note`（补充说明）时没写进 `answers` 的题算不回答，`answers` 可以为空或不带：同卡上的“提交回答”（v29）；没带 `note` 时每题都要答。`skip` 为 true 是只交补充说明（每题不回答，写了的答案也不算），`note` 必填；v29 前的网页发的 `ask`（“先问一句”）按它处理。`aside` 为 true 是“不处理”，`restore` 为 true 是它的“撤销”，走卡片同一处。管家自己的问题只能在飞书里答。问题已经不在等你时：和已存的回答一样是 `done`（多点了一次，没有再发）；否则 `failed`，消息说清是谁、怎么处理掉的（你在网页或飞书答过、负责人替你答了、后来的问题把它收起、每日维护关掉、话题停了或换了配置）和现在怎么办（`app/web/web_pairing.py` 的 `settled_words`） |
 | `seen` | 把话题最新的结果记为看过，同在飞书里读到它；已经看过的回 done 且不写文件；管家回 done |
 | `stop` | 停这个话题，见下 |
-| `reopen` | 把收起或被停住的专项重新展开；已结束的回 failed |
+| `reopen` | 把做完、收起或被停住的专项重新打开（做完的同飞书里再说话重开，负责人等新要求）；已取消的、停住原因不能由网页重开的回 failed。回执前随 K5 推送更新后的专项条目，网页一看到 done 就把只读底条、停住条换掉 |
 | `forget` | `project_key`、`payload.entry_id`：作废一条专项记忆，同专项卡上的“删”（留墓碑，负责人 30 天内不会再记回去），回 done“已作废：<前 40 字>” |
 | `dismiss`（v15） | `topic_key`：同看板卡的“不管了”，只改看板的记录（`pinned-topics.json` 的 `dismissed`）；飞书 Pin 关着也照样撤下（旧 Covey 这时回 failed） |
 | `topic_pin`（v59） | `topic_key`，`payload` 是 `{pinned, at?}`，只认用户：置顶（`pinned: true`）或取消置顶这个话题；`at` 只在撤销取消置顶时带，放回原来的位置。回执前把话题条目的 `pinned_at` 一起推上去（同 `seen`）。不设数量上限；管家、负责人、代答、已下线的话题回 failed |
@@ -433,8 +434,8 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `switch`（v21） | 换话题的配置，见下 |
 | `settings` | 改一项设置，见下 |
 | `recover`（v33） | 没成功的一轮上的按钮，见下 |
-| `project_finish`（v34） | `project_key`：专项的「收尾」，同停住卡的“收尾”，见下 |
-| `project_stop`（v34） | `project_key`：专项的「停止」，同专项卡的“停止专项”、停住卡的“停”，见下 |
+| `project_finish`（v34） | `project_key`：专项的「收尾」，同停住卡的“收尾”，见下；回执前随 K5 推送专项条目 |
+| `project_stop`（v34） | `project_key`：专项的「停止」，同专项卡的“停止专项”、停住卡的“停”，见下；回执前随 K5 推送专项条目 |
 | `memory_edit`（v43） | 不带 `topic_key`、`project_key`，`payload` 是 `{v: 43, action, …}`：改记忆，见[数据约定 v45](#数据约定-v45记忆一页式)；没有 `v` 的 v37 写法已下线，回 failed |
 | `upgrade`（v39） | 不带 `topic_key`、`project_key`，`payload` 是 `{action}`：`check` 查新版本、`run` 升级，见[版本与更新](#版本与更新)；没配升级器时回 failed |
 | `quota_refresh`（v42） | 不带 `topic_key`、`project_key`，`payload` 空，只认用户：立刻重读所有额度来源、agy 查每个号的 `/usage`，在后台线程里做，回执马上回；Bridge 侧 5 分钟冷却，冷却内只重新推一次现有快照，回执说“刚查过”，见[账号与额度](#账号与额度)；没有可读的来源时回 failed |

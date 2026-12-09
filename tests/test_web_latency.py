@@ -400,6 +400,17 @@ class MonotonicVerTest(WebCase):
         if cached_before is not None:
             self.assertNotEqual(cached_before[1]["data"].get("title"), "新专项名")
 
+    def test_patch_projects_reads_only_the_projects_it_was_given(self):
+        """Before an operation's ack only the projects it changed are read, not every project of the chat."""
+        pid = "p123456789ab"
+        projects.create(self.state, {"id": pid, "chat_id": CHAT, "name": "专项", "goal": "目标", "state": projects.DONE,
+                                     "created_at": T0, "updated_at": T0})
+        with mock.patch.object(projects, "records", side_effect=AssertionError("every project read")):
+            self.assertEqual(self.sync.patch_projects([pid, "nosuchproject"], "reopen"), 1)
+        self.assertEqual([item["data"]["status"] for item in self.web.items("project") if item["key"] == pid], ["做完"])
+        projects.create(self.state, {"id": "p0000000000f", "chat_id": "oc_other", "name": "别人的", "created_at": T0})
+        self.assertEqual(self.sync.patch_projects(["p0000000000f"], "reopen"), 0)  # Not of this chat.
+
     def test_stamp_group_items_passes_aba_same_rev_while_different_rev_is_inflight(self):
         item_a = web_sync.item("topic", TOPIC, {"title": "状态A"}, ver=100)
         item_b = web_sync.item("topic", TOPIC, {"title": "状态B"}, ver=200)
@@ -893,6 +904,25 @@ class ProjectsBuildTest(WebCase):
             self.assertEqual(len(collector.inbox_of(self.state, pid)), 2)
         project_lead.add_receipt(self.state, pid, "owner_said", "主人说好", thread=TOPIC, at=T0 + 2)
         self.assertEqual(collector.inbox_of(self.state, pid), project_lead.inbox_items(self.state, pid))
+
+    def test_a_receipt_is_told_changed_by_the_inboxs_listing_not_a_stat_of_its_own(self):
+        """The largest inboxes hold 400 to 650 receipts (2026-12-09), and a stat of each on the network disk held a project's
+        build, and the ack of an operation on it, for seconds. One listing says which are new and which a writer replaced."""
+        from covey.app.project import project_lead
+        pid = "a1b2c3d4e5f6"
+        for n in range(5):
+            project_lead.add_receipt(self.state, pid, "thread_end", f"T{n} 完成", thread=TOPIC, at=T0 + n)
+        folder = str(project_lead.inbox_dir(self.state, pid))
+        collector = Collector(self.env, None, self.logs.append)
+        with mock.patch.object(app_collect, "file_stamp", wraps=app_collect.file_stamp) as stamped:
+            self.assertEqual(collector.inbox_of(self.state, pid), project_lead.inbox_items(self.state, pid))
+            project_lead.take_receipts(self.state, pid, "k-lead")  # A lead's turn takes them: each file replaced whole.
+            taken = collector.inbox_of(self.state, pid)
+        self.assertEqual([call for call in stamped.call_args_list if str(call.args[0]).startswith(folder)], [])
+        self.assertEqual(taken, project_lead.inbox_items(self.state, pid))
+        self.assertEqual({item["taken_by"] for item in taken}, {"k-lead"})
+        (project_lead.inbox_dir(self.state, pid) / f"{taken[0]['id']}.json").unlink()
+        self.assertEqual([item["id"] for item in collector.inbox_of(self.state, pid)], [item["id"] for item in taken[1:]])
 
 
 class RecordsFolderTest(WebCase):

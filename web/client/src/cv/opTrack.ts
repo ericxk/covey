@@ -10,6 +10,7 @@
  * 单次取数一超过 300 毫秒就永远落不了地，反而慢到 11–14 秒。 */
 import type { OutboxRequest, OutboxStatus, OutboxView, QuestionView, RoomResponse, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnsResponse } from '@shared/api.interface';
 import { turnSourceOp } from '@client/src/data/pendingOps';
+import { reopenable, resolveProjectStatus } from '@shared/topicView';
 import { OP_WAIT_MS } from './opWords';
 import { isRunningTurn } from './lib';
 
@@ -39,8 +40,10 @@ export const SETTLE_BLIND = 2;
  * 点了停止要再多等一两秒才看到停下。看到预期的新状态就停，不会多取。
  * 普通发话（say）也一样：回执只说 Covey 收下了，你那一轮写进记录、推到网页在挂载盘慢的时候要回执后几秒到几十秒。
  * 本地待发气泡另有 60 秒宽限（pendingOps.ts 的 ECHO_GRACE_MS）不会提前收掉，这里多跟一会儿是让那一轮一推来就接上。
+ * 重新打开、停止专项（reopen、project_stop）：新 Covey 回执随带专项条目，取一次就到；旧 Covey 要等下一轮快看重建专项，
+ * 以前回执后只补取两次（约 1 秒）就停，只读底条一直挂到常规取数碰上（12-09 17:11 实测约一分钟）。
  */
-const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000, answer: 15000, say: 15000 };
+const SETTLE_LONG: Readonly<Record<string, number>> = { stop: 15000, answer: 15000, say: 15000, reopen: 15000, project_stop: 15000 };
 /** 这种操作回执后最多跟多久（不处理和撤销不产生新轮次，仍走常规 3 秒窗口） */
 export const settleMs = (kind: string, payload?: Record<string, unknown>): number => {
   if (kind === 'answer' && (payload?.aside === true || payload?.restore === true)) return SETTLE_MS;
@@ -139,6 +142,8 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'tidy' || kind === 'tidy_decide') return { all: [{ t: 'tidy' }, { t: 'snapshot' }], follow: [{ t: 'tidy' }] };
   if (kind === 'forget') return { all: [{ t: 'snapshot' }], follow: [] };
   if (kind === 'launch') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
+  // 专项的状态都在快照里：回执后取快照，没看到新状态就接着取快照（不带话题，own 是空的，以前 follow 为空取一次就停）
+  if (kind === 'reopen' || kind === 'project_stop' || kind === 'project_finish') return { all: [{ t: 'snapshot' }], follow: [{ t: 'snapshot' }] };
   // stop、提交回答：轮次里看到新状态后再补取一次快照，及时更新页头和侧栏状态
   if (
     turnsActive
@@ -169,8 +174,9 @@ const LIVE_TONES: ReadonlySet<string> = new Set(['running', 'stuck', 'queued']);
  * receipt 是 Covey 的回执原文（开新话题要从里面读 T 号）。
  * say：多了一条你的轮次（正文同你说的，带附件的正文后面有附件块，所以按开头比）；大厅里是 ob-<op_id> 或同样的你的轮次。
  * answer：问题收起（不处理同）；撤销不处理：问题又开着。stop：话题不在跑了。recover：开了新一轮或话题在做。dismiss：不在看板上。launch：快照里有这个 T 号。
+ * reopen：快照里这个专项不再是做完、收起、停住。project_stop：不再是在做、等你。
  */
-export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_key' | 'payload'>, before: ReadonlySet<string>, receipt = ''): Expect | null {
+export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_key' | 'payload'> & Partial<Pick<OutboxRequest, 'project_key'>>, before: ReadonlySet<string>, receipt = ''): Expect | null {
   const p: Record<string, unknown> | undefined = body.payload;
   switch (body.kind) {
     case 'say': {
@@ -262,6 +268,18 @@ export function expectation(body: Pick<OutboxRequest, 'op_id' | 'kind' | 'topic_
     case 'launch': {
       const num: number = Number(/T(\d+)/u.exec(receipt)?.[1] ?? 0);
       return num ? (v: View): boolean => !!v.snap?.topics.some((t) => t.number === num && t.kind === 'topic') : null;
+    }
+    case 'reopen':
+    case 'project_stop': {
+      const key: string = body.project_key ?? '';
+      if (!key) return null;
+      const moved = body.kind === 'reopen'
+        ? (p: SnapshotProject): boolean => !reopenable(p)
+        : (p: SnapshotProject): boolean => !resolveProjectStatus(p).canStop;
+      return (v: View): boolean => {
+        const p = v.snap?.projects.find((x: SnapshotProject) => x.key === key);
+        return !!v.snap && (!p || moved(p));
+      };
     }
     case 'bg_stop': {
       const bgId: string = bodyOf(p, 'bg_id');

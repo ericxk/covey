@@ -87,6 +87,13 @@ UPGRADE_PAUSE = 60.0  # Seconds between two looks of the web-upgrade thread whet
 BUSY_EVERY = 60  # A quick look given up for a busy store is logged the first time, then every this many.
 MAX_LEFT = 3  # Left-behind steps still stuck: with this many no new thread is started until one of them ends, or LEFT_WAIT has passed.
 LEFT_WAIT = 300  # Seconds waited at MAX_LEFT; then the next step runs in a new thread anyway (an open stuck for good must not stop the push).
+# A step left behind while an older one is still stuck is not followed by a new thread at once: two stuck at a time says every read
+# is slow (a host at full load, a lock another thread holds), not that one open hung, and a third thread only adds to what they
+# wait for (2026-12-09: from 17:25 to 17:37 web-push piled MAX_LEFT left-behind threads every minute on a full host and the page
+# stood still). The next step waits for one of them to end, PILE_WAIT seconds the first time, doubled each time it happens again
+# before a step ends well, LEFT_WAIT at most, and goes on in a new thread as soon as one ends (looked at every PILE_POLL seconds)
+# or the wait is over: what changed meanwhile is read by that step, the quick looks' hot topics carried over (start_over_hot).
+PILE_WAIT, PILE_POLL = 15.0, 1.0
 IMAGES_WAIT = 300  # Seconds images are held back after the page did not take one (push_images).
 CENTER_WAIT, CENTER_WAIT_MAX = 60.0, 1800.0  # The memory center's keys after a refused post: tried again this long after, doubled each time.
 # After the page's change was pushed (a quick build, before its ack) the pass builds it all again no sooner than this: the page's
@@ -130,6 +137,10 @@ PACED = ("push",)  # The loops whose step times are logged by loop(); a touch lo
 # The operations whose pushes go before their ack (WebSync.before_ack), and those whose topic item is put right with it (patch_topic).
 BEFORE_ACK = ("settings", "launch", "tidy_decide", "memory_edit", "upgrade", "quota_refresh", "schedule_save", "schedule_remove")
 PATCHES = ("seen", "dismiss", "topic_pin", "topic_rename", "topic_move", "bg_stop", "owner_send_act")
+# The operations whose projects (app/web/web_ops.py ``_note_projects``) are put right with the ack (patch_projects). 重新打开 and 停止 used
+# to wait for the next quick look to build the project again: 2026-12-09 17:11, a reopen done in 0.2 s reached the page a minute
+# later, its read-only bar standing all the while.
+PROJECT_PATCHES = ("topic_move", "project_rename", "project_avatar", "launch", "reopen", "project_stop", "project_finish")
 
 
 class PersistentVerClock(web_sync.VerClock):
@@ -464,12 +475,13 @@ class WebSync:
         """``step`` every ``seconds()``, in a Worker; a failure is logged (the first, then every tenth) and waited out 2, 4 ... MAX_BACKOFF
         seconds. A step with no progress in ``stuck`` seconds (STUCK_SECONDS without; ``moved()``: the monotonic time of its last; without
         it, the step's start) is logged and left behind: ``reset()`` drops what it was building and the next step runs in a new Worker
-        (none while MAX_LEFT left-behind ones are still stuck). With ``again``, a step that returned something (the inbox's new operations)
+        (none while MAX_LEFT left-behind ones are still stuck, and with an older one still stuck not before one of them ends or a
+        growing wait is over: PILE_WAIT). With ``again``, a step that returned something (the inbox's new operations)
         is followed by the next at once: the page's next click is waiting. With ``wake`` (an Event), setting it ends the wait between two
         steps that went well early, HOT_GAP after the last at the least. ``where()``: what a step left behind was at, for its log line,
         which also has the stuck thread's stack and, on Linux, its wchan and kernel stack (core/loops.py Stuck ``trace``)."""
         limit = STUCK_SECONDS if stuck is None else stuck
-        worker, left = Worker(f"web-{label}-step"), []
+        worker, left, piles = Worker(f"web-{label}-step"), [], 0
         while not self.runtime.shutdown.is_set():
             backing = False
             try:
@@ -480,18 +492,26 @@ class WebSync:
                 if self.down.pop(label, 0):
                     self.runtime.log(f"web sync {label} recovered")
                 self.note_loop_ok(label)
+                piles = 0
                 wait = 0 if again and got else seconds()
             except Stuck as stuck:
                 left = [each for each in (*left, worker) if each.thread.is_alive()]
                 at = f", at: {where() or 'its end'}" if where is not None else ""
                 thread = f"; thread {stuck.trace}" if stuck.trace else ""  # Its stack, and the kernel's wchan on Linux.
                 self.runtime.log(f"web sync {label} stuck: a step has not moved in {limit} s{at}; left behind ({len(left)} so far){thread}")
+                piles = piles + 1 if len(left) > 1 else 0
+                capped = len(left) >= MAX_LEFT
+                # Wait while this many are still stuck: at the cap, until one of them ends; on a pile, until only one is left.
+                floor, hold = (MAX_LEFT, LEFT_WAIT) if capped else (2, min(LEFT_WAIT, PILE_WAIT * 2 ** (piles - 1)) if piles else 0)
+                if piles and not capped:
+                    self.runtime.log(f"web sync {label}: {len(left)} left-behind steps still stuck; the next waits up to {hold:.0f} s "
+                                     "for one to end before it starts in a new thread")
                 began = time.monotonic()
-                while len(left) >= MAX_LEFT and time.monotonic() - began < LEFT_WAIT and not self.runtime.shutdown.wait(
-                        min(limit, LEFT_WAIT)):
+                while len(left) >= floor and (remaining := hold - (time.monotonic() - began)) > 0 \
+                        and not self.runtime.shutdown.wait(min(PILE_POLL, remaining)):
                     left = [each for each in left if each.thread.is_alive()]
                 if len(left) >= MAX_LEFT:
-                    self.runtime.log(f"web sync {label}: {len(left)} left-behind steps still stuck after {LEFT_WAIT} s; going on in a new thread")
+                    self.runtime.log(f"web sync {label}: {len(left)} left-behind steps still stuck after {hold:.0f} s; going on in a new thread")
                 if reset is not None:
                     reset()
                 worker, wait = Worker(f"web-{label}-step"), 0
@@ -2438,7 +2458,7 @@ class WebSync:
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.
                     touched.append(opened)
-                if row.get("project_key") or kind in ("launch", "project_finish", "project_stop", "say", "stop", "topic_move", "project_rename", "project_avatar"):
+                if row.get("project_key") or kind in ("say", "stop", *PROJECT_PATCHES):
                     with self.shared.lock:  # It may have changed a project or a collaboration: the touch reads them again.
                         self.shared.generation += 1
                 if state == "done" and row.get("topic_key"):
@@ -2464,7 +2484,7 @@ class WebSync:
                             self.push_question(row)  # Closed questions go up on both done and stale-conflict failed acks.
                         if kind in PATCHES and state == "done" and row.get("topic_key"):
                             self.patch_topic(str(row["topic_key"]), kind)  # 看过, 不管了, 移动归属: the topic's item on the page with the ack.
-                        if kind in ("topic_move", "project_rename", "project_avatar", "launch") and state == "done":
+                        if kind in PROJECT_PATCHES and state == "done":
                             self.patch_projects(self.ops.pop_touched_projects(op_id), kind)
                         else:
                             self.ops.pop_touched_projects(op_id)
@@ -2670,9 +2690,9 @@ class WebSync:
             return 0
 
     def patch_projects(self, pids, kind) -> int:
-        """Freshly read affected project records from disk with a read-start ``ver`` and push them with the ack (K5) after
-        ``topic_move``, ``project_rename``, ``project_avatar``, or ``launch``, never mutating shared caches or stamping stale
-        items with a newer ``ver``. Never raises."""
+        """Freshly read affected project records from disk with a read-start ``ver`` and push them with the ack (K5) after one
+        of PROJECT_PATCHES, never mutating shared caches or stamping stale items with a newer ``ver``. Only those records are
+        read, not every project of the chat. Never raises."""
         self.tidy_stamps = None
         if kind == "project_rename":
             self.center_stamps = None
@@ -2689,7 +2709,8 @@ class WebSync:
             with store.bounded(HOT_WAIT):
                 reader = Collector(self.env, None, self.runtime.log, self.images, shared=self.shared)
                 reader.states = states
-                records = [record for record in projects.records(state, chat) if str(record.get("id") or "") in wanted]
+                records = [record for record in (projects.read_record(state, pid) for pid in sorted(wanted))
+                           if record.get("id") and record.get("chat_id") == chat]
                 built = reader.project_items(state, chat, records=records, force=wanted)
         except (store.Busy, Exception) as exc:  # noqa: BLE001 - quick look catches up after the ack
             self.runtime.log(f"web sync project before ack skipped ({kind}): {type(exc).__name__}: {exc}")

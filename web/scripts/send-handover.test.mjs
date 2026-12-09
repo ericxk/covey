@@ -1286,3 +1286,55 @@ test('大厅发话（管家、负责人、纯管家、全部动态）同样从�
   assert.deepEqual(store.reconcileSnapshot({ synced_at: 's', butler_key: null, projects: [], topics: [], questions: [] }, clock + 70_000), []);
   assert.equal(store.get('op-rejected')?.phase, 'failed');
 });
+
+
+test('重新打开、停止专项的乐观叠加：发出去专项就先换状态（只读底条、停住条马上换掉），Covey 推回新状态收敛，拒收退回，后点的盖过先点的', () => {
+  let clock = 1_765_010_000_000;
+  const store = PO.createPendingOpsStore({ storage: () => null, now: () => clock });
+  const project = (key, status, status_reason = '') => ({ key, title: key, status, status_reason, avatar: 'sea-octopus' });
+  const snap = (...projects) => ({ synced_at: 's', butler_key: null, projects, topics: [], questions: [] });
+  const put = (req, phase = 'waiting') => {
+    clock += 10;
+    const intent = PO.buildIntentFromOutbox(req, { nowMs: clock });
+    store.upsert({ opId: req.op_id, kind: intent.type, outboxKind: req.kind, projectKey: req.project_key, phase, message: '',
+      createdAt: clock, updatedAt: clock, settled: false, intent });
+    return intent;
+  };
+  assert.deepEqual(PO.buildIntentFromOutbox({ op_id: 'x', kind: 'reopen', project_key: 'p1', payload: {} }), { type: 'project_reopen' });
+  assert.deepEqual(PO.buildIntentFromOutbox({ op_id: 'x', kind: 'project_stop', project_key: 'p1', payload: {} }), { type: 'project_stop' });
+  assert.deepEqual(PO.toOutboxRequest({ opId: 'x', outboxKind: 'reopen', projectKey: 'p1', intent: { type: 'project_reopen' } }),
+    { op_id: 'x', kind: 'reopen', project_key: 'p1', payload: {} });
+
+  const before = snap(project('done1', '做完', '再说话会重开'), project('halt1', '停住', 'token 用完了'), project('live1', '在做'), project('gone1', '已取消'));
+  put({ op_id: 'op-r1', kind: 'reopen', project_key: 'done1', payload: {} }, 'sending');
+  put({ op_id: 'op-r2', kind: 'reopen', project_key: 'halt1', payload: {} });
+  put({ op_id: 'op-s1', kind: 'project_stop', project_key: 'live1', payload: {} });
+  put({ op_id: 'op-r3', kind: 'reopen', project_key: 'gone1', payload: {} });
+  const out = PO.overlaySnapshot(before, store.snapshotOps(), clock);
+  const st = (key) => TS.selectProjectStatus(out.projects.find((p) => p.key === key));
+  assert.deepEqual([out.projects[0].status, out.projects[0].status_reason], ['在做', '']);
+  assert.equal(st('done1').finished, false, '只读底条（isEnded）马上换回输入框');
+  assert.equal(st('halt1').halted, false, '停住条马上收起');
+  assert.equal(st('live1').ownerStopped, true);
+  assert.equal(out.projects[3].status, '已取消', '已取消的 Covey 不让重开，不叠');
+
+  // 旧快照（还是做完、停住、在做）不收；Covey 推回新状态才收。已取消的没有要叠的，直接收掉
+  assert.deepEqual(store.reconcileSnapshot(before, clock), ['op-r3']);
+  const after = snap(project('done1', '在做'), project('halt1', '等你', '有题等你'), project('live1', '停住', '主人停止'), project('gone1', '已取消'));
+  assert.deepEqual(store.reconcileSnapshot(after, clock).sort(), ['op-r2', 'op-s1']);
+  store.patch('op-r1', { phase: 'waiting' });
+  assert.deepEqual(store.reconcileSnapshot(after, clock), ['op-r1']);
+
+  // 拒收：叠加去掉，专项退回原样
+  put({ op_id: 'op-r4', kind: 'reopen', project_key: 'done1', payload: {} });
+  assert.equal(PO.overlaySnapshot(before, store.snapshotOps(), clock).projects[0].status, '在做');
+  store.patch('op-r4', { phase: 'failed', message: '这个专项已经取消，不能重开', settled: true });
+  assert.equal(PO.overlaySnapshot(before, store.snapshotOps(), clock).projects[0].status, '做完');
+
+  // 停了又马上继续：后点的继续盖过先点的停止，旧快照到了也不让停止复活
+  put({ op_id: 'op-s2', kind: 'project_stop', project_key: 'live1', payload: {} });
+  put({ op_id: 'op-r5', kind: 'reopen', project_key: 'live1', payload: {} });
+  const flip = PO.overlaySnapshot(snap(project('live1', '在做')), store.snapshotOps(), clock);
+  assert.equal(flip.projects[0].status, '在做');
+  assert.equal(store.get('op-s2'), undefined);
+});

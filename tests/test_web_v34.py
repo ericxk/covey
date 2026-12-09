@@ -76,6 +76,54 @@ class ProjectStopTest(V34Case):
         self.assertEqual(self.reload()["state"], projects.ACTIVE)
 
 
+class ProjectAckTest(V34Case):
+    """重新打开, 继续, 停止 and 收尾 of a project: its item rides on the ack (K5), so the page swaps the read-only bar or the red
+    停住了 bar as it sees done (2026-12-09 17:11: a reopen done in 0.2 s reached the page a minute later, at the next quick look)."""
+
+    def setUp(self):
+        super().setUp()
+        self.web.writes_acks = True  # A page that writes what an ack carries, as the live one does.
+
+    def carried(self, before):
+        """The project's items the acks since ``before`` carried."""
+        return [item for batch in self.web.ack_items[before:] for item in batch if item["type"] == "project" and item["key"] == PID]
+
+    def test_reopen_of_a_done_project_rides_on_its_ack(self):
+        projects.update(self.state, PID, lambda r: r.update(state=projects.DONE, state_reason="迁完了"))
+        self.sync.push_once(T0)
+        before = len(self.web.ack_items)
+        ack = self.run_op("reopen", "op-r1", project=PID)
+        self.assertEqual((ack["state"], ack["message"]), ("done", "已重新打开，负责人等你的新要求"))
+        self.assertEqual([item["data"]["status"] for item in self.carried(before)], ["在做"])
+
+    def test_continue_of_a_paused_project_rides_on_its_ack(self):
+        projects.update(self.state, PID, lambda r: r.update(state=projects.PAUSED, state_reason="stalled"))
+        self.sync.push_once(T0)
+        before = len(self.web.ack_items)
+        self.assertEqual(self.run_op("reopen", "op-r2", project=PID)["state"], "done")
+        self.assertEqual([item["data"]["status"] for item in self.carried(before)], ["在做"])
+
+    def test_stop_and_finish_ride_on_their_acks(self):
+        self.sync.push_once(T0)
+        before = len(self.web.ack_items)
+        self.assertEqual(self.run_op("project_stop", "op-s9", project=PID)["state"], "done")
+        stopped = self.carried(before)
+        self.assertEqual([(item["data"]["status"], item["data"]["status_reason"]) for item in stopped],
+                         [("停住", projects.OWNER_STOP)])  # The words the page reads as the owner's own stop.
+        before = len(self.web.ack_items)
+        with mock.patch.object(project_lead, "add_receipt"):
+            self.assertEqual(self.run_op("project_finish", "op-f9", project=PID)["state"], "done")
+        self.assertEqual([item["data"]["status"] for item in self.carried(before)], ["在做"])  # The owner's word: on again.
+
+    def test_a_reopen_refused_carries_nothing(self):
+        projects.update(self.state, PID, lambda r: r.update(state=projects.CANCELLED))
+        self.sync.push_once(T0)
+        before = len(self.web.ack_items)
+        self.assertEqual(self.run_op("reopen", "op-r3", project=PID)["state"], "failed")
+        self.assertEqual(self.carried(before), [])
+        self.assertEqual(self.sync.ops.pop_touched_projects("op-r3"), [])
+
+
 class ProjectFinishTest(V34Case):
     def setUp(self):
         super().setUp()

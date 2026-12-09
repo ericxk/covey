@@ -175,3 +175,18 @@ test('分房对话尾巴（含纯管家、全部动态与最近专项）：最�
   const cache = readFileSync(join(CV, '..', 'data', 'snapCache.ts'), 'utf8');
   assert.match(cache, /if \(k !== mine && k !== rooms\) await idbDel\(k, st\);/u, '清别的身份时不删自己的分房尾巴');
 });
+
+
+test('重新打开专项、停住条和停住卡的继续：专项先画成在做，按钮那一条马上换掉，所以带 keep 等回执，没办成 toast 说原因（12-09 17:11）', () => {
+  const ops = src('ProjectOps.tsx');
+  const fn = ops.slice(ops.indexOf('export async function reopenProject'), ops.indexOf('export async function reopenProject') + 600);
+  assert.match(fn, /op\.run\(\{ op_id: newOpId\(\), kind: 'reopen', project_key: key, payload: \{\} \}, true\)/u);
+  assert.match(fn, /toast\.error\(opWords\(r\.phase, r\.message\)\)/u);
+  const page = src('ProjectPage.tsx');
+  const ended = page.slice(page.indexOf('const EndedReadOnlyBar'), page.indexOf('const HaltBar'));
+  const halt = page.slice(page.indexOf('const HaltBar'), page.indexOf('const ChatSkel'));
+  for (const part of [ended, halt, src('Board.tsx').slice(src('Board.tsx').indexOf('const HaltCard'))]) {
+    assert.match(part, /reopenProject\(op, p\.key\)/u);
+    assert.doesNotMatch(part.slice(0, 1600), /kind: 'reopen'/u, '不再各自发一条不带 keep 的 reopen');
+  }
+});

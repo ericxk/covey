@@ -4,7 +4,7 @@ import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneN
 import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { newOpId, useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
@@ -13,7 +13,7 @@ import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, proj
 import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
 import { openAvatarZoom } from './AvatarLightbox';
 import { SchedulerBackupBar } from './SchedulerBackupBar';
-import { ProjectMenu, ProjectOps } from './ProjectOps';
+import { ProjectMenu, ProjectOps, reopenProject } from './ProjectOps';
 import { useOutboxOp } from './sendOp';
 import { copyActionLink, projectActionFlags, projectHref, useActionCaps } from './actions';
 import { ProjectTitleEdit } from './TitleEdit';
@@ -66,7 +66,8 @@ const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => 
   );
 };
 
-/** 已结束专项只读底条：替换输入框，已做完的专项提供主按钮「重新打开专项」 */
+/** 已结束专项只读底条：替换输入框，已做完的专项提供主按钮「重新打开专项」。点了专项先画成在做（乐观），这一条马上换回输入框，
+ * 不再藏起按钮干等 Covey 推回新状态；没办成退回只读并 toast 原因 */
 const EndedReadOnlyBar: React.FC<{ p: SnapshotProject; finished: boolean }> = ({ p, finished }) => {
   const op = useOutboxOp();
   return (
@@ -88,7 +89,7 @@ const EndedReadOnlyBar: React.FC<{ p: SnapshotProject; finished: boolean }> = ({
               className="btn pri pj-reopen-btn"
               disabled={op.busy}
               data-testid="project-reopen-btn"
-              onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}
+              onClick={() => void reopenProject(op, p.key)}
             >
               <Play aria-hidden="true" />
               <span>重新打开专项</span>
@@ -101,7 +102,7 @@ const EndedReadOnlyBar: React.FC<{ p: SnapshotProject; finished: boolean }> = ({
 };
 
 /** 护栏停住的专项（T647 P0-3，docs/ui.md 2.2）：头部下面一条红色“停住了 · 原因”和「继续」。继续发 reopen，
- * 同飞书停住卡上的继续（Covey 把专项改回在做、唤醒次数重新数，token 用完的从现在重新算），回执原地写 */
+ * 同飞书停住卡上的继续（Covey 把专项改回在做、唤醒次数重新数，token 用完的从现在重新算）；专项先画成在做，这一条马上收起 */
 const HaltBar: React.FC<{ p: SnapshotProject }> = ({ p }) => {
   const op = useOutboxOp();
   return (
@@ -109,7 +110,7 @@ const HaltBar: React.FC<{ p: SnapshotProject }> = ({ p }) => {
       <span className="pj-hw">{haltWords(p)}</span>
       <span className="pj-hn">{op.line || `已暂停，负责人不会继续推进${/token/iu.test(p.status_reason) ? '；继续后 token 重新计数' : ''}`}</span>
       {op.phase === 'done' ? null : (
-        <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void op.run({ op_id: newOpId(), kind: 'reopen', project_key: p.key, payload: {} })}>
+        <button type="button" className="btn sm pri" disabled={op.busy} onClick={() => void reopenProject(op, p.key)}>
           <Play /> 继续
         </button>
       )}
