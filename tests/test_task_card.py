@@ -82,6 +82,28 @@ class CardFailureCountTest(unittest.TestCase):
             self.assertIsNone(job.progress)
             self.assertEqual(record(), 2)
 
+    def test_update_job_waits_for_three_consecutive_failures_before_replacing_card(self):
+        runtime = stream_card()
+        job = BridgeReplyJob(job_id=1, user_text='x', chat_id='c', message_id='m', timeout=0,
+                             progress=StreamingReply('card1', 'm'))
+        with FakeCardKit(side_effect=[None, None, {'ok': True}, None, None, None]), \
+                mock.patch.object(StreamingCard, 'create', return_value=StreamingReply('card2', 'm2')) as created:
+            # First two failures must not replace or disable the card.
+            self.assertFalse(runtime.update_job(None, job, 'A', force=True, idempotency_prefix='test'))
+            self.assertFalse(runtime.update_job(None, job, 'B', force=True, idempotency_prefix='test'))
+            created.assert_not_called()
+            self.assertEqual((job.progress.card_id, job.progress.update_failures, job.progress.disabled), ('card1', 2, False))
+            # A success resets the consecutive failure counter.
+            self.assertTrue(runtime.update_job(None, job, 'C', force=True, idempotency_prefix='test'))
+            self.assertEqual(job.progress.update_failures, 0)
+            # Two more failures still keep the original card; the third consecutive failure triggers replacement.
+            self.assertFalse(runtime.update_job(None, job, 'D', force=True, idempotency_prefix='test'))
+            self.assertFalse(runtime.update_job(None, job, 'E', force=True, idempotency_prefix='test'))
+            created.assert_not_called()
+            self.assertTrue(runtime.update_job(None, job, 'F', force=True, idempotency_prefix='test'))
+            created.assert_called_once()
+            self.assertEqual(job.progress.card_id, 'card2')
+
 
 class ReplacementCardTest(unittest.TestCase):
     """A replacement card is drawn from a copy of the job: the copy keeps what the first card was drawn
@@ -151,6 +173,95 @@ class WritePaceTest(unittest.TestCase):
             self.assertEqual(sleep.call_count, 2)
         self.assertEqual(messenger.write_card.call_count, WRITE_BURST + 3)
         self.assertNotIn('write_pace', StreamingReply('card-p', 'm').__dict__)  # Made at the first write, per card.
+
+    def test_update_and_write_live_release_cross_process_card_lock_while_sleeping(self):
+        import fcntl
+        import os
+        from covey.core.file_lock import open_lock
+        from covey.core.locks import card_lock, configure_card_locks
+
+        def flock_free(lock) -> bool:
+            fd = open_lock(lock.path)
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            else:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+                return True
+            finally:
+                os.close(fd)
+
+        with tempfile.TemporaryDirectory() as root:
+            prev = configure_card_locks(Path(root))
+            self.addCleanup(configure_card_locks, prev)
+
+            # 1. StreamingCard.update paces completely outside card_lock, then re-acquires it for write_card.
+            progress = StreamingReply('card_pace_update', 'm1')
+            progress.write_pace = WritePace(clock=lambda: 100.0)
+            lock = card_lock(progress)
+            sleep_lock_free = []
+            write_lock_free = []
+            messenger = mock.Mock()
+            messenger.write_card.side_effect = lambda *a, **kw: write_lock_free.append(flock_free(lock)) or {'code': 0}
+            stream = StreamingCard('test', 'test', 'answer', StreamingReply, lambda *a: None, lambda x: x,
+                                   mock.Mock(return_value=True), lambda s, n: s, messenger,
+                                   lambda *a, **k: (None, False), card_limit=10000, update_interval=0)
+            with mock.patch('covey.app.clicks.task_card.time.sleep',
+                            side_effect=lambda _s: sleep_lock_free.append(flock_free(lock))):
+                for idx in range(WRITE_BURST + 1):
+                    self.assertTrue(stream.update(None, progress, f'body-{idx}', force=True))
+            self.assertEqual(sleep_lock_free, [True])
+            self.assertTrue(write_lock_free and all(free is False for free in write_lock_free))
+
+            # 2. Outer caller holding SharedFileLock (e.g. Cards._write) still releases cross-process flock during sleep.
+            nested = StreamingReply('card_pace_nested', 'm2')
+            nested.write_pace = WritePace(clock=lambda: 100.0)
+            nested_lock = card_lock(nested)
+            nested_sleep_free = []
+            nested_write_free = []
+            messenger2 = mock.Mock()
+            messenger2.write_card.side_effect = lambda *a, **kw: nested_write_free.append(flock_free(nested_lock)) or {'code': 0}
+            with mock.patch('covey.app.clicks.task_card.time.sleep',
+                            side_effect=lambda _s: nested_sleep_free.append(flock_free(nested_lock))):
+                with nested_lock:
+                    for _ in range(WRITE_BURST + 1):
+                        self.assertTrue(write_live(messenger2, None, nested, 'PATCH', 'elements/answer', {},
+                                                   key=str, log=lambda *_: None))
+            self.assertEqual(nested_sleep_free, [True])
+            self.assertTrue(nested_write_free and all(free is False for free in nested_write_free))
+            self.assertTrue(flock_free(nested_lock))
+
+    def test_write_pace_take_is_thread_safe_under_concurrent_callers(self):
+        import time as _time
+        pace = WritePace(rate=TARGET_WRITES, burst=WRITE_BURST, clock=lambda: 100.0)
+        first_entered = threading.Event()
+        second_started = threading.Event()
+        overlapped = []
+        in_clock = [0]
+
+        def clock():
+            in_clock[0] += 1
+            if in_clock[0] > 1:
+                overlapped.append(True)
+            if not first_entered.is_set():
+                first_entered.set()
+                second_started.wait(timeout=1.0)
+                _time.sleep(0.05)
+            in_clock[0] -= 1
+            return 100.0
+
+        pace.clock = clock
+        t1 = threading.Thread(target=pace.take)
+        t1.start()
+        self.assertTrue(first_entered.wait(timeout=1.0))
+        second_started.set()
+        t2 = threading.Thread(target=pace.take)
+        t2.start()
+        t1.join(timeout=2.0)
+        t2.join(timeout=2.0)
+        self.assertEqual(overlapped, [])
+        self.assertAlmostEqual(pace.tokens, float(WRITE_BURST - 2))
 
 
 class CloseTest(unittest.TestCase):

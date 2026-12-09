@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import dataclasses
 import functools
+import re
+import threading
 import time
 from pathlib import Path
 from typing import Any
@@ -13,9 +15,11 @@ from covey.core import gates
 from covey.core import agent_command, background, devices, failure, home, placement, timing, turn_source, web_sync
 from covey.core.channel_ids import is_owner_direct_message_id
 from covey.core.jobs import BridgeReplyJob, carry_device, find_job_record
+from covey.core.message_ref import is_feishu_message_id
 from covey.core.metrics import mark, run_start, took_text
 from covey.core.model_settings import recorded_model_settings, recorded_work_mode
 from covey.core.deliveries import topic_steer
+from covey.core.providers import provider_of
 from covey.cards.review import recent_user_questions, render_stream_status
 from covey.cards.streaming import steer_label
 from covey.core.scheduler import (ANSWER_PREFIX, is_answer_continuation, keeps_slot, room_for, topic_limit,
@@ -28,7 +32,7 @@ from covey.core.topics import (START_AT_ONCE, bind_topic, label_title, proxy_top
                                workspace_locked)
 from covey.core.locks import LOCK, topic_lock
 from covey.core.workspaces import load_config, resolve_selection, topic_context, touch_workspace
-from covey.app import butler_reactions
+from covey.app import butler_reactions, launch_models
 from covey.app.butler import relay_stops
 from covey.app.card_actions import action_value
 from covey.app.card_lanes import after_ack
@@ -38,6 +42,58 @@ from covey.app.turns.runner_spawn import prestart_runner
 from covey.app.clicks.task_card import card_failure_notice
 from covey.app.launch.launch import WAITING_STATUS, publish_launch_cards
 from covey.app.launch.launch_submit import launch_in_progress, start_at_once
+
+
+_CATALOG_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[Path, tuple[tuple[int, int], dict[str, Any]]] = {}
+
+
+def _cached_model_label(state_dir: Path | None, harness: Any, model: str) -> str:
+    """Format ``model`` from its own Harness's cached catalog without scanning every Harness's menu."""
+    spec = getattr(harness, "spec", None)
+    harness_name = str(getattr(spec, "name", "") or "")
+    title = str(getattr(spec, "title", "") or "")
+    model = str(model or "").strip()
+    if not state_dir or not harness_name or not title or not model:
+        return ""
+    path = Path(state_dir) / "launch-models" / f"{harness_name}.json"
+    try:
+        st = path.stat()
+    except OSError:
+        return ""
+    stamp = (st.st_mtime_ns, st.st_size)
+    with _CATALOG_LOCK:
+        cached = _CATALOG_CACHE.get(path)
+    if cached is not None and cached[0] == stamp:
+        rows = cached[1]
+    else:
+        raw = read_object(path)
+        rows = raw.get("models") if isinstance(raw, dict) and isinstance(raw.get("models"), dict) else {}
+        with _CATALOG_LOCK:
+            if len(_CATALOG_CACHE) > 32:
+                _CATALOG_CACHE.clear()
+            _CATALOG_CACHE[path] = (stamp, rows)
+    bare = re.sub(r"\[[^\]]*\]$", "", model)
+    row = rows[model] if model in rows else rows.get(bare)
+    if not isinstance(row, dict):
+        row = next(
+            (entry for entry in rows.values()
+             if isinstance(entry, dict) and isinstance(entry.get("family"), dict) and model in entry["family"].values()),
+            None,
+        )
+    if not isinstance(row, dict):
+        return ""
+    display = str(row.get("display_name") or "").strip()
+    if not display:
+        return ""
+    display = launch_models.gateway_free(display)
+    provider = provider_of(harness_name, model)
+    if harness_name == "claude":
+        display = display.removeprefix("Claude ")
+    elif harness_name in ("codex", "dsh") or (provider is not None and provider.prefix):
+        display = launch_models.readable_name(bare.rsplit("/", 1)[-1], display)
+    source = {"source": provider.name} if provider and provider.name else {}
+    return launch_models.model_label(title, {"display_name": display, **source})
 
 
 def steers_on_arrival(job, ahead) -> bool:
@@ -487,11 +543,13 @@ class Submission:
                 job.card_deferred = job.card_after > 0
             if job.card_deferred:
                 # What its card would be drawn with, its answer card's 输入 too (the workspace was "—").
+                # Read only this Harness's cached model name rather than synchronously scanning every Harness's catalog;
+                # if the card is revealed later, create_streaming_reply fills full card_facts then.
                 try:
-                    self.cards.card_facts(ctx, job)
+                    self._deferred_card_facts(ctx, job)
                 except Exception as exc:  # noqa: BLE001 - the answer card falls back to the job's own fields
                     self.runtime.log(f"held card facts unavailable job=#{job.job_id}: {type(exc).__name__}")
-                timing.mark("facts")  # The model menu its label is read from (app/launch_models.py available_models).
+                timing.mark("facts")
             # Being sent into the task before it, the card says no more than where it waits: its receipt follows.
             # A message that goes into the task before it gets no card (B7): DONE on it says it went in, the task's card
             # says "已补充"; one that did not go in gets its card then (Steering._card_for_unsent), or when it starts.
@@ -506,6 +564,15 @@ class Submission:
                 # Read the failure now: later calls on this thread replace it.
                 card_notice = card_failure_notice(job)
             answered = self.controls.acknowledge_waiting_answer(ctx, job)
+            # Record whether a QUEUED reaction applies before handoff so the task runner skips listing reactions
+            # on direct-start turns that never received QUEUED.
+            waits = bool(ahead or capacity_full or held or waiting_question)
+            if not web_only and job.card_deferred and placement.marked(ctx.state_dir, job):
+                job.queued_reaction = butler_reactions.is_held(placement.owner_message(job))
+            elif not web_only and job.top_message:
+                job.queued_reaction = bool(waits or steering)
+            else:
+                job.queued_reaction = False
             # Not its history_snapshot: a restart rebuilds a queued job from queued/<key>.json (S41).
             self.record_job_state(ctx, job, "queued", status)
             recorded = True
@@ -554,8 +621,9 @@ class Submission:
             # A message quoted from outside its topic's thread (引用直达): its card is in that thread, so the message says
             # it is queued: OnIt, or 排队中 while tasks of its topic or a full house are before it. One being sent into
             # the task before it says what became of it instead (Steering.steer_queued_job).
-            butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log,
-                                        waits=bool(ahead or capacity_full or held or waiting_question))
+            butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log, waits=waits)
+        elif job.top_message and steering:
+            butler_reactions.cancel_early(self.messenger, getattr(ctx, "profile", None), job.top_message, self.runtime.log)
         if carded:
             return  # The queued card says all of it and changes with the message; no second notice.
         if steering:
@@ -580,6 +648,57 @@ class Submission:
         else:
             self.messenger.reply(
                 ctx, job.chat_id, "收到，轮到就开始，做完在这里回你。", self.voice.key("ack", job.message_id), voice=self.voice)
+
+    def _deferred_card_facts(self, ctx, job) -> None:
+        """Populate card facts for a deferred task card without synchronously scanning all Harness catalogs."""
+        from covey.app.clicks.cards import place_label
+        from covey.app.turns import answer_cards
+
+        harness = (self.harness if getattr(self.harness, "spec", None) is not None
+                   else getattr(self.cards, "harness", self.harness))
+        backend = getattr(harness, "backend", None)
+        if getattr(job, "harness_capabilities", None) is None and hasattr(backend, "capabilities"):
+            job.harness_capabilities = backend.capabilities(ctx)
+        job.topic_label = topic_label(ctx.state_dir, job.topic_id)
+        job.model_label = _cached_model_label(ctx.state_dir, harness, job.model)
+        job.workspace_label = place_label(ctx.state_dir, job.topic_id, ctx.workspace_name)
+        try:
+            job.input_parts = answer_cards.inputs(job, harness, ctx=ctx)
+        except Exception as exc:  # noqa: BLE001 - the answer card falls back to the job's own fields
+            self.runtime.log(f"task card 输入 unavailable: {type(exc).__name__}")
+        self.runtime.jobs.register(job)
+
+    def _early_reaction_target(self, ctx, chat_id, message_id, top="", hold=0) -> str:
+        """Feishu message id that should receive an async OnIt right after admission, else ''."""
+        if not chat_id or not message_id or web_sync.is_web_message(message_id):
+            return ""
+        ctx_ch = str(getattr(ctx, "channel", "") or "").strip()
+        if ctx_ch and ctx_ch not in ("feishu", "web"):
+            return ""
+        access = getattr(self.runtime, "access", None)
+        if access is not None and hasattr(access, "feishu_deliverable") and not access.feishu_deliverable(chat_id):
+            return ""
+        opts = getattr(ctx, "options", None) or {}
+        if opts.get("workspace_selection") and not workspace_locked(ctx):
+            return ""
+        topic_id = str(getattr(ctx, "topic_id", "") or "")
+        probe = {"topic_id": topic_id, "chat_id": chat_id, "message_id": message_id}
+        if placement.marked(ctx.state_dir, probe):
+            return "" if butler_reactions.is_held(message_id) else message_id
+        if top and not hold and is_feishu_message_id(top):
+            jobs = getattr(self.runtime, "jobs", None)
+            if jobs is None or jobs.topic_jobs(topic_id, chat_id):
+                return ""
+            if topic_waiting_for_question(ctx.state_dir, chat_id, topic_id):
+                return ""
+            total = jobs.topic_count()
+            ordinary = jobs.topic_count(lambda each: not keeps_slot(each))
+            if not (isinstance(total, int) and isinstance(ordinary, int)):
+                return ""
+            if not room_for(probe, (total, ordinary), worker_limit()):
+                return ""
+            return top
+        return ""
 
     def _repaint_answered(self, answered):
         try:
@@ -676,6 +795,9 @@ class Submission:
             self.models.prepare_submission_context(ctx)
         except (ValueError, OSError, RuntimeError) as exc:
             return self.refuse(ctx, chat_id, message_id, exc, top=top)
+        target = self._early_reaction_target(ctx, chat_id, message_id, top=top)
+        if target:
+            butler_reactions.start_early(self.messenger, getattr(ctx, "profile", None), target, self.runtime.log)
         return ""
 
     def refuse(self, ctx, chat_id, message_id, exc, *, top="") -> str:
@@ -757,6 +879,9 @@ class Submission:
         except (ValueError, OSError, RuntimeError) as exc:
             self.refuse(ctx, chat_id, message_id, exc, top=top)
             return None
+        early_target = self._early_reaction_target(ctx, chat_id, message_id, top=top, hold=hold)
+        if early_target:
+            butler_reactions.start_early(self.messenger, getattr(ctx, "profile", None), early_target, self.runtime.log)
         history_snapshot = recent_history(ctx.history_path)
         timing.mark("prepare")
         job = BridgeReplyJob(
@@ -832,7 +957,14 @@ class Submission:
         acts = turn_source.behavior(job)
         if acts.owner_words:
             project_loop.owner_turn(ctx.state_dir, job.topic_id, chat_id, message_id)  # The owner's turn in a lead's topic.
-        plan = self.submit_topic_job(ctx, job, steer=steer and acts.steers)
+        try:
+            plan = self.submit_topic_job(ctx, job, steer=steer and acts.steers)
+        except HarnessChanged:
+            raise
+        except BaseException:
+            if early_target:
+                butler_reactions.cancel_early(self.messenger, getattr(ctx, "profile", None), early_target, self.runtime.log)
+            raise
         if plan.get("steer") and not self.steering.steer_on_arrival(ctx, chat_id, job, message_id) and job.top_message:
             # Not taken: it stays queued behind the task it was bound to (or starts, that task having ended).
             butler_reactions.top_queued(self.messenger, ctx.profile, job, self.runtime.log, waits=True)

@@ -541,6 +541,113 @@ class SubmissionTest(Case):
         self.assertEqual(answer_cards.inputs(bare, cards.harness)[-1], "—")
         self.assertEqual(answer_cards.inputs(bare, cards.harness, ctx=self.ctx)[-1], "ws")
 
+    def test_deferred_card_uses_cached_model_label_without_scanning_all_catalogs(self):
+        write_json(self.state / "launch-models" / "claude.json", {
+            "updated_at": time.time(),
+            "models": {"claude-opus-5-5": {"display_name": "Claude Opus 5.5"}},
+        })
+        sub = self.submission()
+        cards = Cards.__new__(Cards)
+        cards.streaming, cards.topics, cards.runtime = True, mock.Mock(), mock.Mock()
+        cards.harness = SimpleNamespace(backend=object(), spec=SimpleNamespace(name="claude", title="Claude Code"))
+        cards.create_streaming_reply = mock.Mock()
+        sub.cards = cards
+        job = self.job(model="claude-opus-5-5")
+        with mock.patch("covey.app.launch_models.available_models",
+                        side_effect=AssertionError("deferred card must not synchronously scan all catalogs")):
+            self.publish(sub, job)
+        self.assertEqual(job.model_label, "Claude Code · Opus 5.5")
+        self.assertEqual(job.workspace_label, "ws")
+        self.assertIn("Opus 5.5", job.input_parts)
+
+    def test_early_onit_fires_before_slow_state_write_without_blocking_or_duplicating(self):
+        import threading
+        from support.world import UnifiedCase
+
+        class _BridgeProbe(UnifiedCase):
+            def runTest(self):
+                pass
+
+        probe = _BridgeProbe()
+        probe.setUp()
+        self.addCleanup(probe.tearDown)
+        butler_reactions.HELD.clear()
+        getattr(butler_reactions, "EARLY", {}).clear()
+        getattr(butler_reactions, "_INFLIGHT", {}).clear()
+
+        # 1. Slow record_job_state must not delay OnIt, and publish_submission must not send a second OnIt.
+        entered_write = threading.Event()
+        release_write = threading.Event()
+        reacted = threading.Event()
+        react_calls = []
+
+        def on_react(profile, message, emoji):
+            react_calls.append((message, emoji))
+            if message == "om_early_1" and emoji == butler_reactions.ON_IT:
+                reacted.set()
+            return "r-early"
+
+        probe.app.messenger.react.side_effect = on_react
+        butler_app = probe.app.apps[probe.app.butler.harness_app(probe.ctx.state_dir)[0]]
+        real_record = butler_app.submission.record_job_state
+
+        def slow_record(*args, **kwargs):
+            entered_write.set()
+            release_write.wait(timeout=3.0)
+            return real_record(*args, **kwargs)
+
+        butler_app.submission.record_job_state = slow_record
+        worker = threading.Thread(target=probe.receive, args=("om_early_1", "帮我看一下状态"), daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered_write.wait(timeout=2.0))
+            self.assertTrue(reacted.wait(timeout=2.0), "OnIt should fire asynchronously before state_write finishes")
+        finally:
+            release_write.set()
+            worker.join(timeout=3.0)
+        wait_inflight = getattr(butler_reactions, "wait_inflight", lambda *_a, **_kw: None)
+        wait_inflight("om_early_1")
+        self.assertEqual([c for c in react_calls if c[0] == "om_early_1"], [("om_early_1", butler_reactions.ON_IT)])
+
+        # 2. Slow Feishu react API must not block enqueueing the job.
+        for queued in list(probe.app.runtime.jobs.by_id.values()):
+            probe.app.runtime.unregister_reply_job(queued)
+        while not probe.app.runtime.jobs.queue.empty():
+            probe.app.runtime.jobs.queue.get_nowait()
+        butler_app.submission.record_job_state = real_record
+        react_started = threading.Event()
+        release_react = threading.Event()
+
+        def slow_react(profile, message, emoji):
+            if message == "om_early_2" and emoji == butler_reactions.ON_IT:
+                react_started.set()
+                release_react.wait(timeout=3.0)
+            react_calls.append((message, emoji))
+            return "r-slow"
+
+        probe.app.messenger.react.side_effect = slow_react
+        try:
+            probe.receive("om_early_2", "帮我查一下今天线上服务的运行日志情况")
+            self.assertTrue(react_started.wait(timeout=2.0))
+            self.assertFalse(release_react.is_set())
+            self.assertTrue(any(j.message_id == "om_early_2" for j in probe.app.runtime.jobs.by_id.values()))
+        finally:
+            release_react.set()
+            wait_inflight("om_early_2")
+
+        # 3. Ignored (non-owner / duplicate) and refused (model config error) messages must never get OnIt.
+        for queued in list(probe.app.runtime.jobs.by_id.values()):
+            probe.app.runtime.unregister_reply_job(queued)
+        while not probe.app.runtime.jobs.queue.empty():
+            probe.app.runtime.jobs.queue.get_nowait()
+        react_calls.clear()
+        probe.app.messenger.react.side_effect = lambda p, m, e: react_calls.append((m, e)) or "r"
+        probe.app.handle_event({"chat_id": "chat", "sender_id": "stranger", "message_id": "om_stranger", "content": "hi"}, probe.ctx)
+        probe.receive("om_early_1", "重复消息")
+        with mock.patch.object(butler_app.models, "prepare_submission_context", side_effect=ValueError("bad model")):
+            probe.receive("om_refused_1", "被模型配置拒收的消息")
+        self.assertEqual(react_calls, [])
+
 
 class AskLinkTest(Case):
     def fetch(self, message_id, profile):

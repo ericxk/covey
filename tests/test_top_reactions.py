@@ -32,6 +32,13 @@ class Reactions:
 
     def reactions(self):
         """(message, emoji) of each reaction put on, in order."""
+        lock = getattr(butler_reactions, "_LOCK", None)
+        inflight_map = getattr(butler_reactions, "_INFLIGHT", None)
+        if lock is not None and inflight_map is not None:
+            with lock:
+                inflight = list(inflight_map.values())
+            for done in inflight:
+                done.wait(timeout=2.0)
         return [call.args[1:] for call in self.app.messenger.react.call_args_list]
 
     def listed(self):
@@ -121,10 +128,40 @@ class QuotedTurnTest(QuotedCase):
         self.assertEqual(find_job_record(self.ctx.state_dir, "om_quote")["top_message"], "om_quote")
         self.app.process_reply_job(job, self.ctx)
         self.assertEqual(find_job_record(self.ctx.state_dir, "om_quote")["status"], "done")
-        # Its start looked for 排队中 (none), its end took OnIt off and said DONE, never Get.
-        self.assertEqual(self.listed(), [("om_quote", QUEUED)])
+        # Direct start never put QUEUED on the message, so begin skips listing reactions; its end turns OnIt into DONE.
+        self.assertEqual(self.listed(), [])
         self.assertEqual(self.reactions(), [("om_quote", ON_IT), ("om_quote", ON_IT), ("om_quote", DONE)])
         self.app.messenger.unreact.assert_called_once_with(self.ctx.profile, "om_quote", "reaction-1")
+
+    def test_quoted_direct_message_reacts_asynchronously_before_state_write(self):
+        import threading
+
+        entered_write = threading.Event()
+        release_write = threading.Event()
+        reacted = threading.Event()
+        real_record = self.app.record_job_state
+
+        def slow_record(*args, **kwargs):
+            entered_write.set()
+            release_write.wait(timeout=3.0)
+            return real_record(*args, **kwargs)
+
+        def on_react(profile, message, emoji):
+            if message == "om_fast" and emoji == ON_IT:
+                reacted.set()
+            return "reaction-fast"
+
+        self.app.messenger.react.side_effect = on_react
+        self.app.submission.record_job_state = slow_record
+        worker = threading.Thread(target=self.quote, args=("om_fast",), daemon=True)
+        worker.start()
+        try:
+            self.assertTrue(entered_write.wait(timeout=2.0))
+            self.assertTrue(reacted.wait(timeout=2.0), "OnIt should fire asynchronously before state_write finishes")
+        finally:
+            release_write.set()
+            worker.join(timeout=3.0)
+        self.assertEqual(self.reactions(), [("om_fast", ON_IT)])
 
     def test_a_message_in_the_thread_and_a_topics_first_message_get_none(self):
         self.receive("om_in", "串里接着说", root="om_root", thread="omt_root")

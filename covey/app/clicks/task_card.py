@@ -4,7 +4,9 @@ failing. What it shows is built by cards/streaming.py."""
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -54,7 +56,7 @@ class StreamingReply:
     sequence: int = 0
     last_content: str = ""
     last_update_at: float = 0.0
-    update_failures: int = 0  # Consecutive: three disable the card, any count allows a replacement.
+    update_failures: int = 0  # Consecutive: UPDATE_FAILURE_THRESHOLD disables the card and allows a replacement.
     failures_total: int = 0  # Every failed write over the job's cards, for its record.
     disabled: bool = False
     # Disabled by failed writes (not closed or replaced): the run's end still tries its last writes once.
@@ -158,29 +160,33 @@ def bind_record(progress, state_dir, key):
 
 
 SEQUENCE_BEHIND = CardErrorCode.SEQUENCE_CONFLICT  # CardKit's "sequence number compare failed": the write was not applied.
+UPDATE_FAILURE_THRESHOLD = 3  # Consecutive body write failures before disabling or replacing a live task card.
+_PACE_LOCK = threading.Lock()
 
 
 class WritePace:
     """A live task card's writes held to TARGET_WRITES a second, WRITE_BURST of them back to back (core/card_limits.py:
     CardKit takes CARD_WRITES a second to one card): a token bucket, one for each card in each process. A write waits
     for its token (``take``), never longer than one token's time; an ``urgent`` one (a run's end, a stop, a question)
-    takes what is there and goes at once. A write held back is not dropped: it waits with the card lock held, and what
-    the task's coalesced updates (core/updates.py) get meanwhile goes into their next write, the newest of each kind."""
+    takes what is there and goes at once. A write held back is not dropped: its sleep runs outside the cross-process
+    card lock so other processes and urgent writes are not held up by pacing."""
 
     def __init__(self, rate=TARGET_WRITES, burst=WRITE_BURST, clock=time.monotonic):
         self.rate, self.burst, self.clock = rate, burst, clock
         self.tokens, self.at = float(burst), clock()
+        self._lock = threading.Lock()
 
     def take(self, urgent=False) -> float:
         """One write's token: the seconds to wait before it goes, 0.0 for at once."""
-        now = self.clock()
-        self.tokens = min(float(self.burst), self.tokens + (now - self.at) * self.rate)
-        self.at = now
-        if urgent:  # Not owed later: an urgent write never makes the next one wait longer than one token's time.
-            self.tokens = self.tokens - 1 if self.tokens >= 1 else min(self.tokens, 0.0)
-            return 0.0
-        self.tokens -= 1
-        return max(0.0, -self.tokens / self.rate)
+        with self._lock:
+            now = self.clock()
+            self.tokens = min(float(self.burst), self.tokens + (now - self.at) * self.rate)
+            self.at = now
+            if urgent:  # Not owed later: an urgent write never makes the next one wait longer than one token's time.
+                self.tokens = self.tokens - 1 if self.tokens >= 1 else min(self.tokens, 0.0)
+                return 0.0
+            self.tokens -= 1
+            return max(0.0, -self.tokens / self.rate)
 
 
 def pace_of(progress: Any) -> WritePace | None:
@@ -189,29 +195,55 @@ def pace_of(progress: Any) -> WritePace | None:
     kept = getattr(progress, "__dict__", None)
     if not isinstance(kept, dict):
         return None
-    pace = kept.get("write_pace")
-    if not isinstance(pace, WritePace):
-        pace = kept["write_pace"] = WritePace()
-    return pace
+    with _PACE_LOCK:
+        pace = kept.get("write_pace")
+        if not isinstance(pace, WritePace):
+            pace = kept["write_pace"] = WritePace()
+        return pace
+
+
+@contextlib.contextmanager
+def _without_file_lock(lock: Any):
+    """Temporarily release a held SharedFileLock's cross-process flock while sleeping in WritePace.
+
+    Keeps the in-process RLock held so outer callers' local invariants remain atomic within this process,
+    while other processes and storage_watch hold timers are not blocked by throttling sleep.
+    """
+    if (getattr(lock, "fd", None) is None or getattr(lock, "depth", 0) <= 0
+            or not hasattr(lock, "_open_locked") or not lock.local._is_owned()):
+        yield
+        return
+    saved_depth = lock.depth
+    lock.local.acquire()
+    lock.depth = 1
+    lock.__exit__(None, None, None)
+    try:
+        yield
+    finally:
+        lock.__enter__()
+        lock.depth = saved_depth
+        lock.local.release()
 
 
 def paced(progress: Any, urgent: bool = False) -> None:
-    """Wait for the next write's turn on ``progress``'s card (``WritePace``). The caller holds the card lock."""
+    """Wait for the next write's turn on ``progress``'s card (``WritePace``) outside the cross-process card lock."""
     pace = pace_of(progress)
     pause = pace.take(urgent) if pace is not None else 0.0
     if pause > 0:
-        time.sleep(pause)
+        with _without_file_lock(card_lock(progress)):
+            time.sleep(pause)
 
 
-def write_live(messenger, profile, progress, method, part, body, *, key, log, urgent=False, **kwargs):
+def write_live(messenger, profile, progress, method, part, body, *, key, log, urgent=False, pace=True, **kwargs):
     """One write to the live task card ``progress`` (Messenger.write_card's response, None when
     unconfirmed), its sequence from reserve and its key ``key(sequence)``, at the card's pace (``paced``; ``urgent``:
-    at once). Refused with 300317, it was
+    at once; ``pace=False`` when the caller already waited outside ``card_lock``). Refused with 300317, it was
     not applied: another process wrote the card with a larger sequence since (the bot redrawing it from
     the job record when the next task starts). It is then written once more, with a fresh
     sequence above the record's card_sequence. Any other failure, a timeout too, may have landed and is
     never written again here. The caller holds the card lock."""
-    paced(progress, urgent)
+    if pace:
+        paced(progress, urgent)
     sequence = reserve(progress)
     res = deliver_card(messenger, CardWriteOp.WRITE, profile, method=method, card_id=progress.card_id,
                        part=part, body=body, sequence=sequence, key=key(sequence), **kwargs)
@@ -569,10 +601,10 @@ class StreamingCard:
         )
 
     def update(self, profile: str | None, progress: Any, content: str, *, force: bool = False) -> bool:
+        full = content
         with card_lock(progress):
             if progress.disabled:
                 return False
-            full = content
             content = truncate_card_content(full, self, reserved_cost(progress))
             now = time.monotonic()
             if content == progress.last_content:
@@ -580,10 +612,22 @@ class StreamingCard:
             if not force and now - progress.last_update_at < self.update_interval:
                 return False
 
-            for _ in range(2):  # A body refused as over the card's size is written again, shorter.
+        paced(progress, urgent=False)
+
+        with card_lock(progress):
+            if progress.disabled:
+                return False
+            content = truncate_card_content(full, self, reserved_cost(progress))
+            now = time.monotonic()
+            if content == progress.last_content:
+                return True
+            if not force and now - progress.last_update_at < self.update_interval:
+                return False
+
+            for attempt in range(2):  # A body refused as over the card's size is written again, shorter.
                 payload = write_live(
                     self.messenger, profile, progress, "PATCH", f"elements/{progress.element_id}",
-                    content_body(content), log=self.log,
+                    content_body(content), log=self.log, pace=attempt > 0,
                     key=lambda seq: self.safe_idempotency_key(f"{self.idempotency_prefix}-stream-{progress.message_id}-{seq}"),
                 )
                 if payload:
@@ -611,7 +655,7 @@ class StreamingCard:
                 return False
 
             count_update_failure(progress)
-            if progress.update_failures >= 3:
+            if progress.update_failures >= UPDATE_FAILURE_THRESHOLD:
                 progress.disabled = progress.failed_off = True
             return False
 
@@ -622,26 +666,35 @@ class StreamingCard:
         else both in one batch. On a card with 已运行 in its 输入/输出 box (``io_card``) what changed of the status,
         the rest of the line and 输出, 输出 alone most of the time: one write either way (DESIGN-cardio §4).
         ``urgent``: a stop's or a run's end, not held back by the card's pace (``write_live``)."""
+        if not urgent:
+            with card_lock(progress):
+                if progress.disabled:
+                    return False
+                if io_card(progress):
+                    top, more = status_rows(content, True)
+                    if top == progress.top_text and more == progress.more_text and running_figures(progress, content) is None:
+                        return True
+            paced(progress, urgent=False)
         with card_lock(progress):
             if progress.disabled:
                 return False
             if io_card(progress):
-                return self._update_io(profile, progress, content, urgent)
+                return self._update_io(profile, progress, content, urgent, pace=urgent)
             top, more = status_rows(content) if getattr(progress, "status_rows", False) else (content, None)
             if more is None or more == progress.more_text:
                 styled = slim_status_markdown(top) if getattr(progress, "slim", False) else status_markdown(top)
                 return bool(write_live(self.messenger, profile, progress, "PATCH", "elements/activity",
-                    content_body(styled), log=self.log, urgent=urgent,
+                    content_body(styled), log=self.log, urgent=urgent, pace=urgent,
                     key=lambda seq: self.safe_idempotency_key(f"activity-{progress.message_id}-{seq}"), timeout=10))
             actions = status_actions(content, True)
             if not write_live(self.messenger, profile, progress, "POST", "batch_update", batch_body(actions), log=self.log,
                               key=lambda seq: self.safe_idempotency_key(f"activity-{progress.message_id}-{seq}"),
-                              urgent=urgent, timeout=10):
+                              urgent=urgent, pace=urgent, timeout=10):
                 return False
             took_status(progress, content)
             return True
 
-    def _update_io(self, profile, progress, content, urgent=False):
+    def _update_io(self, profile, progress, content, urgent=False, *, pace=True):
         """``update_activity`` on an ``io_card``: the status (``activity``), the rest of the line (STATUS_MORE_ID)
         and 输出 with its 已运行, each when it changed, in one write. The caller holds the card lock."""
         top, more = status_rows(content, True)
@@ -655,11 +708,11 @@ class StreamingCard:
             return self.safe_idempotency_key(f"activity-{progress.message_id}-{seq}")
         if elements == [figures]:
             ok = write_live(self.messenger, profile, progress, "PATCH", f"elements/{FIGURES_ELEMENT_ID}",
-                            content_body(figures["content"]), log=self.log, key=key, urgent=urgent, timeout=10)
+                            content_body(figures["content"]), log=self.log, key=key, urgent=urgent, pace=pace, timeout=10)
         else:
             ok = write_live(self.messenger, profile, progress, "POST", "batch_update",
                             batch_body([update(element) for element in elements]), log=self.log, key=key,
-                            urgent=urgent, timeout=10)
+                            urgent=urgent, pace=pace, timeout=10)
         if not ok:
             return False
         progress.top_text, progress.more_text = top, more
@@ -673,8 +726,13 @@ class StreamingCard:
         with card_lock(progress):
             if progress.disabled:
                 return False
+        paced(progress, urgent=False)
+        with card_lock(progress):
+            if progress.disabled:
+                return False
             payload = write_live(
                 self.messenger, profile, progress, "DELETE", f"elements/{STOP_ACTION_ELEMENT_ID}", {}, log=self.log,
+                pace=False,
                 key=lambda seq: self.safe_idempotency_key(
                     f"{self.idempotency_prefix}-stream-delete-stop-{progress.message_id}-{seq}"),
             )
@@ -802,7 +860,7 @@ class StreamingCard:
             return False
         if self.update(profile, progress, content, force=force):
             return True
-        if progress.update_failures <= 0 or not allow_replacement:
+        if progress.update_failures < UPDATE_FAILURE_THRESHOLD or not allow_replacement:
             return False
         return self.replace_card(profile, job, content, "原流式卡片更新失败，已创建替换卡继续展示进度",
                                  idempotency_prefix, record_replacement=record_replacement)

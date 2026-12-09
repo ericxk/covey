@@ -281,7 +281,7 @@ def process_bridge_reply_job(job: Any, ctx: Any, *, harness, runtime, messenger,
     plain_route = resolve_plain_channel(runtime, job, ctx)
     feishu_ok = (not external) and (True if access is None or not hasattr(access, 'feishu_deliverable')
                                     else access.feishu_deliverable(job.chat_id))
-    if feishu_ok:
+    if feishu_ok and butler_reactions.needs_begin(job):
         butler_reactions.begin(messenger, ctx.state_dir, ctx.profile, job, runtime.log)  # 排队中 off, OnIt on (多路并行).
     capabilities = backend_capabilities(getattr(harness, "backend", None), ctx)
     revision, session_id = _start_turn(ctx, job, sessions=sessions, runtime=runtime, record_job_state=record_job_state)

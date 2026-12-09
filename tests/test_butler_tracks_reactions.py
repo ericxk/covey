@@ -56,6 +56,8 @@ class HelpersTest(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         butler_reactions.HELD.clear()
+        getattr(butler_reactions, "EARLY", {}).clear()
+        getattr(butler_reactions, "_INFLIGHT", {}).clear()
 
     def test_begin_takes_queued_off_before_onit_goes_on(self):
         fake = Fake({("om_1", butler_reactions.QUEUED): ["r-q"]})
@@ -121,6 +123,8 @@ class ReactionsCase(TracksCase):
     def setUp(self):
         super().setUp()
         butler_reactions.HELD.clear()
+        getattr(butler_reactions, "EARLY", {}).clear()
+        getattr(butler_reactions, "_INFLIGHT", {}).clear()
         self.fake = Fake()
         self.fake.log = self.app.runtime.log
         for name in ("react", "unreact", "reaction_ids"):
@@ -137,6 +141,9 @@ class ReactionsCase(TracksCase):
         self.replies = []
 
     def marks(self, message=None):
+        wait_inflight = getattr(butler_reactions, "wait_inflight", None)
+        if message is not None and wait_inflight is not None:
+            wait_inflight(message)
         return [done for done in self.fake.done if message in (None, done[1])]
 
 
@@ -178,6 +185,27 @@ class QueuedTest(ReactionsCase):
     def test_a_message_that_starts_at_once_is_onit_alone(self):
         self.send("om_1", LONG)
         self.assertEqual(self.marks("om_1"), [("react", "om_1", "OnIt")])
+
+    def test_direct_start_turn_skips_reaction_listing_while_queued_turn_still_clears_it(self):
+        import json
+        from covey.app.turns.runner_spawn import dump_job, load_job
+
+        with mock.patch.object(butler_tracks, "limit", return_value=2):
+            self.send("om_1", LONG)
+            direct = load_job(json.loads(json.dumps(dump_job(self.job_of("om_1")), ensure_ascii=False)))
+            self.fake.done.clear()
+            self.assertFalse(butler_reactions.begin(self.fake, self.state, "p", direct, self.app.runtime.log))
+            self.assertEqual(self.fake.done, [])
+
+            self.run_job("om_1")
+            self.send("om_2", SECOND)
+            self.run_job("om_2")
+            self.send("om_3", THIRD)  # Both slots busy: receives QUEUED (OneSecond).
+            queued = load_job(json.loads(json.dumps(dump_job(self.job_of("om_3")), ensure_ascii=False)))
+        self.fake.listed[("om_3", "OneSecond")] = ["r-q"]
+        self.fake.done.clear()
+        self.assertTrue(butler_reactions.begin(self.fake, self.state, "p", queued, self.app.runtime.log))
+        self.assertEqual(self.fake.done, [("list", "om_3", "OneSecond"), ("unreact", "om_3", "r-q"), ("react", "om_3", "OnIt")])
 
     def test_a_queued_message_cancelled_before_it_starts_loses_the_mark(self):
         with mock.patch.object(butler_tracks, "limit", return_value=2):

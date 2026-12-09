@@ -220,6 +220,45 @@ class MessageSdkTests(unittest.TestCase):
         self.assertEqual([argv[argv.index("im"):argv.index("im") + 3] for argv in argvs],
                          [["im", "messages", "delete"], ["im", "reactions", "delete"]])
 
+    def test_patch_card_and_reaction_ids_use_in_process_sdk_with_cli_fallback(self):
+        from covey.feishu.messenger import Messenger
+        card = {"body": {"elements": [{"tag": "markdown", "content": "ok"}]}}
+        items = [
+            {"reaction_id": "r_app", "operator": {"operator_type": "app"}},
+            {"reaction_id": "r_user", "operator": {"operator_type": "user"}},
+        ]
+        fake = self.client((200, {"code": 0, "msg": "success", "data": {}}),
+                           (200, {"code": 0, "msg": "success", "data": {"items": items}}))
+        messenger = Messenger(self.logs.append)
+        self.assertTrue(messenger.patch_card("named", "om_card", card))
+        self.assertEqual(messenger.last_outcome(), transport.SENT)
+        self.assertEqual(messenger.reaction_ids("named", "om_1", "OneSecond"), ["r_app"])
+        self.assertEqual([(r.http_method.name, r.uri, r.queries) for r in fake.requests], [
+            ("PATCH", "/open-apis/im/v1/messages/om_card", []),
+            ("GET", "/open-apis/im/v1/messages/om_1/reactions", [("reaction_type", "OneSecond"), ("page_size", "50")]),
+        ])
+        self.assertEqual(fake.bodies()[0], {"content": json.dumps(card, ensure_ascii=False)})
+        self.assertIsNone(fake.bodies()[1])
+        self.cli.assert_not_called()
+        # Feishu refusal (expired >14d card) preserves error code and NOT_SENT outcome.
+        self.client((400, {"code": 230031, "msg": "card expired"}))
+        self.assertFalse(messenger.patch_card("named", "om_card", card))
+        self.assertEqual(messenger.last_outcome(), transport.NOT_SENT)
+        self.assertEqual(transport.last_failure().code, "230031")
+        # Invalid message id, SDK disabled, or client construction failure falls back to lark-cli.
+        self.cli.side_effect = None
+        self.cli.return_value = subprocess.CompletedProcess(
+            [], 0, json.dumps({"ok": True, "data": {"items": [{"reaction_id": "r_cli", "operator": {"operator_type": "app"}}]}}), "")
+        self.assertTrue(messenger.patch_card("named", "not-a-message", card))
+        with mock.patch("covey.feishu.sdk.available", return_value=False):
+            self.assertEqual(messenger.reaction_ids("named", "om_1", "OneSecond"), ["r_cli"])
+        with mock.patch("covey.feishu.sdk.client", side_effect=ValueError("SDK credential unreadable")):
+            self.assertTrue(messenger.patch_card("named", "om_card", card))
+        argvs = [call.args[0] for call in self.cli.call_args_list]
+        self.assertEqual([argv[argv.index("im"):argv.index("im") + 3] for argv in argvs], [
+            ["im", "messages", "patch"], ["im", "reactions", "list"], ["im", "messages", "patch"],
+        ])
+
     def test_text_starting_with_at_or_a_lone_dash_is_sent_as_text(self):
         fake = self.client((200, SENT), (200, SENT))
         for text in ("@张三 看下这个", "-"):
