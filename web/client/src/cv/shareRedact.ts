@@ -53,6 +53,7 @@ const GIT_PREFIX_WORDS = new Set([
   'feat', 'fix', 'chore', 'hotfix', 'topic', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'revert',
 ]);
 const PHONE_UNIT_AFTER_RE = /^[ \t]*(?:字节|bytes?|kb|mb|gb|tb|ms|ns|us|μs|tokens?\b)/iu;
+const API_TOKEN_PREFIX_RE = /^(?:sk-(?:proj-|live-|test-)?|sk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|ASIA|ABIA|ACCA|t-|u-)/u;
 const PUBLIC_NON_TABLE_WORDS = new Set([
   'static', 'void', 'class', 'final', 'const', 'function', 'method', 'field',
   'property', 'interface', 'enum', 'struct', 'type', 'default', 'export', 'import',
@@ -117,7 +118,7 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'bearer',
     label: 'Bearer 令牌',
-    pattern: /\bBearer(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9._~+/=-]{8,}/gu,
+    pattern: /(?<![A-Za-z0-9])Bearer(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9._~+/=-]{8,}/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const val: string = text.slice(start, end).replace(/^Bearer\s+/u, '');
       if (BEARER_DOC_WORDS.has(val.toLowerCase())) return false;
@@ -129,7 +130,7 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'basic_auth',
     label: 'Basic 认证头',
-    pattern: /\bBasic(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])/gu,
+    pattern: /(?<![A-Za-z0-9])Basic(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9+/]{8,}={0,2}(?![A-Za-z0-9+/=])/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const before: string = text.slice(Math.max(0, start - 32), start);
       if (AUTH_HEADER_PREFIX_RE.test(before)) return true;
@@ -140,12 +141,12 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'cookie_header',
     label: 'Cookie 会话',
-    pattern: /\b(?:Set-)?Cookie[ \t]*:[ \t]*[A-Za-z0-9_.-]+=[^\s;'"`<>，。；：、（）！？【】《》]+(?:[ \t]*;[ \t]*[A-Za-z0-9_.-]+(?:=[^\s;'"`<>，。；：、（）！？【】《》]+)?)*/giu,
+    pattern: /(?<![A-Za-z0-9])(?:Set-)?Cookie[ \t]*:[ \t]*[A-Za-z0-9_.-]+=[^\s;'"`<>，。；：、（）！？【】《》]+(?:[ \t]*;[ \t]*[A-Za-z0-9_.-]+(?:=[^\s;'"`<>，。；：、（）！？【】《》]+)?)*/giu,
   },
   {
     id: 'jwt',
     label: 'JWT 令牌',
-    pattern: /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b/gu,
+    pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/gu,
   },
   {
     id: 'slack_webhook',
@@ -155,12 +156,35 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'api_token',
     label: '平台密钥令牌',
-    pattern: /\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{12,})\b/gu,
+    // 前缀型密钥不用 \b（正则把 _ 视为单词字符，会放过紧贴下划线的令牌），改为非字母数字边界并在 accept 挡住普通标识符
+    pattern: /(?<![A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{12,}|t-[A-Za-z0-9]{16,}|u-[A-Za-z0-9]{16,})(?![A-Za-z0-9])/gu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const raw: string = text.slice(start, end);
+      const payload: string = raw.replace(API_TOKEN_PREFIX_RE, '');
+      const prev: string = start > 0 ? text[start - 1] : '';
+      if (raw.startsWith('t-') || raw.startsWith('u-')) {
+        if (prev === '-') return false;
+        return /[A-Za-z]/u.test(payload) && /\d/u.test(payload);
+      }
+      if (prev === '-' && !/[A-Z0-9]/u.test(payload)) return false;
+      if (prev === '_') {
+        let p: number = start - 1;
+        while (p >= 0 && text[p] === '_') p -= 1;
+        const embeddedInIdent: boolean = p >= 0 && /[A-Za-z0-9]/u.test(text[p]);
+        if (/^(?:AKIA|ASIA|ABIA|ACCA)/u.test(raw)) {
+          return !embeddedInIdent || /\d/u.test(payload);
+        }
+        if (embeddedInIdent || /^(?:sk_(?:live|test)_|github_pat_)/u.test(raw)) {
+          return /[A-Z0-9]/u.test(payload);
+        }
+      }
+      return true;
+    },
   },
   {
     id: 'secret_kv',
     label: '密钥或口令赋值',
-    pattern: /(?:"(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)"|'(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)'|\b(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd))[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})|(?:"token"|'token'|\btoken)[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[A-Za-z0-9._~+/=-]{8,}"|'[A-Za-z0-9._~+/=-]{8,}'|[A-Za-z0-9._~+/=-]{8,})|(?:密码|口令|密钥|私钥|令牌)[ \t]*[：:][ \t]*(?:\n[ \t]*)?(?=[A-Za-z0-9_!@#$%^&*.~+/=-]{4,})[^\s，。；：、（）！？【】《》,;'"`<>()&{}]+/giu,
+    pattern: /(?:"(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)"|'(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)'|\b(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd))[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})|(?:"token"|'token'|\b_*token)[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[A-Za-z0-9._~+/=-]{8,}"|'[A-Za-z0-9._~+/=-]{8,}'|[A-Za-z0-9._~+/=-]{8,})|(?:密码|口令|密钥|私钥|令牌)[ \t]*[：:][ \t]*(?:\n[ \t]*)?(?=[A-Za-z0-9_!@#$%^&*.~+/=-]{4,})[^\s，。；：、（）！？【】《》,;'"`<>()&{}]+/giu,
     accept: (text: string, start: number, end: number): boolean => {
       const raw: string = text.slice(start, end);
       const sepMatch = /[:：=]/u.exec(raw);
@@ -187,7 +211,7 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'env_assign',
     label: '敏感环境变量赋值',
-    pattern: /\b[A-Za-z][A-Za-z0-9_]{1,80}=[^\s,;'"`<>()&{}，。；：、（）！？【】《》]+/gu,
+    pattern: /\b_*[A-Za-z][A-Za-z0-9_]{1,80}=[^\s,;'"`<>()&{}，。；：、（）！？【】《》]+/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const raw: string = text.slice(start, end);
       const eqIdx: number = raw.indexOf('=');
@@ -201,7 +225,7 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'feishu_id',
     label: '飞书会话或用户 ID',
-    pattern: /\b(?:ou|oc)_[0-9a-fA-F]{16,}\b/gu,
+    pattern: /(?<![A-Za-z0-9])(?:ou|oc)_[0-9a-fA-F]{16,}(?![A-Za-z0-9])/gu,
   },
   {
     id: 'cn_id_card',
@@ -223,7 +247,7 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'private_ip',
     label: '私网与回环 IP',
-    pattern: /\b(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1)(?::\d{1,5})?\b/gu,
+    pattern: /(?<![A-Za-z0-9]|\d\.)(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|127\.0\.0\.1)(?::\d{1,5})?(?![A-Za-z0-9]|\.\d)/gu,
   },
   {
     id: 'internal_domain',
@@ -254,7 +278,7 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'email',
     label: '邮箱地址',
-    pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/gu,
+    pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const lower: string = text.slice(start, end).toLowerCase();
       if (lower.startsWith('git@') && (text[end] === ':' || /@(?:github\.com|gitlab\.com|bitbucket\.org|gitee\.com)$/u.test(lower))) {

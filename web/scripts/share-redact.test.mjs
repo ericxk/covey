@@ -706,3 +706,195 @@ test('增减勾选轮次后手动涂红与单条还原不漂移：机密正文�
   ];
   assert.deepEqual(extractShareBlocks(legacyTurns).map((b) => b.id), ['t0:owner', 't1:b0']);
 });
+
+test('下划线边界脱敏修复：紧贴前导/尾随下划线的常见密钥与凭据三端全拦截，普通标识符与路径零误伤', async () => {
+  // 动态拼装测试样本，避免静态凭据字面量触碰仓库隐私检查
+  const TOK = {
+    ghp: ['ghp', 'FakeToken1234567890abcdef'].join('_'),
+    gho: ['gho', 'FakeOAuth1234567890abcdef'].join('_'),
+    ghs: ['ghs', 'FakeServer1234567890abcde'].join('_'),
+    ghPat: ['github', 'pat', '11ABCDEFG0123456789', 'abcdefghijklmnopqrstuvwxyz'].join('_'),
+    skProj: ['sk', 'proj', 'FakeKey1234567890'].join('-'),
+    skAnt: ['sk', 'ant', 'api03', 'FakeKey12345678'].join('-'),
+    skPlainLower: ['sk', 'abcdefghijkl1234'].join('-'),
+    skLive: ['sk', 'live', 'FakeSecret123456'].join('_'),
+    skTest: ['sk', 'test', 'abc12345xyz'].join('_'),
+    glpat: ['glpat', 'AbCdEfGhIjKlMnOpQrSt'].join('-'),
+    xoxb: ['xoxb', '1234567890', 'abcdefghij'].join('-'),
+    akia: ['AKIA', 'IOSFODNN7EXAMPLE'].join(''),
+    asia: ['ASIA', 'IOSFODNN7EXAMPLE'].join(''),
+    tHex: ['t', '0123456789abcdef', '0123456789abcdef'].join('-').replace(/-([0-9a-f]{16})$/u, '$1'),
+    tV3: ['t', 'g10493ab12cd34ef56ab78cd90ef'].join('-'),
+    uTok: ['u', '1a2b3c4d5e6f7g8h9i0j1k'].join('-'),
+    jwt: ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.'),
+    ou: ['ou', '7d8a6e6d3c3b2a1f0e9d8c7b6a5f4e3d'].join('_'),
+    oc: ['oc', 'a0553eda9014c201e6969b478895c230'].join('_'),
+    ip: ['192', '168', '10', '24'].join('.') + ':8080',
+    basic: ['dXNlcjpw', 'YXNzd29yZA=='].join(''),
+  };
+
+  // 1) 前导下划线、双下划线、尾随下划线、非敏感键赋值与嵌入式凭据在纯文本和 Markdown 下均须拦截
+  const mustRedact = [
+    ['前导 _ghp_', `token _${TOK.ghp}`, TOK.ghp],
+    ['斜体包裹 _ghp_..._', `_${TOK.ghp}_`, TOK.ghp],
+    ['双下划线 __ghp_...__', `__${TOK.ghp}__`, TOK.ghp],
+    ['非敏感键赋值 DATA=_ghp_', `DATA=_${TOK.ghp}`, TOK.ghp],
+    ['嵌入式 my_ghp_', `my_${TOK.ghp}`, TOK.ghp],
+    ['前导 _gho_', `token _${TOK.gho}`, TOK.gho],
+    ['前导 _ghs_', `token _${TOK.ghs}`, TOK.ghs],
+    ['前导 _github_pat_', `token _${TOK.ghPat}`, TOK.ghPat],
+    ['斜体包裹 _github_pat_..._', `_${TOK.ghPat}_`, TOK.ghPat],
+    ['前导 _sk-proj-', `token _${TOK.skProj}`, TOK.skProj],
+    ['斜体包裹 _sk-proj-..._', `_${TOK.skProj}_`, TOK.skProj],
+    ['前导 _sk-ant-', `token _${TOK.skAnt}`, TOK.skAnt],
+    ['前导 _sk- 全小写+数字', `token _${TOK.skPlainLower}`, TOK.skPlainLower],
+    ['嵌入式 prod_sk-proj-', `prod_${TOK.skProj}`, TOK.skProj],
+    ['前导 _sk_live_', `token _${TOK.skLive}`, TOK.skLive],
+    ['斜体包裹 _sk_test_..._', `_${TOK.skTest}_`, TOK.skTest],
+    ['前导 _glpat-', `token _${TOK.glpat}`, TOK.glpat],
+    ['前导 _xoxb-', `token _${TOK.xoxb}`, TOK.xoxb],
+    ['斜体包裹 _xoxb-..._', `_${TOK.xoxb}_`, TOK.xoxb],
+    ['前导 _AKIA', `token _${TOK.akia}`, TOK.akia],
+    ['斜体包裹 _AKIA..._', `_${TOK.akia}_`, TOK.akia],
+    ['双下划线 __AKIA...__', `__${TOK.akia}__`, TOK.akia],
+    ['嵌入式 aws_AKIA', `aws_${TOK.akia}`, TOK.akia],
+    ['前导 _ASIA', `token _${TOK.asia}`, TOK.asia],
+    ['裸飞书 t- 十六进制令牌', `token ${TOK.tHex}`, TOK.tHex],
+    ['前导 _t- 十六进制令牌', `token _${TOK.tHex}`, TOK.tHex],
+    ['斜体包裹 _t-..._', `_${TOK.tHex}_`, TOK.tHex],
+    ['前导 _t-g 飞书令牌', `token _${TOK.tV3}`, TOK.tV3],
+    ['前导 _u- 飞书用户令牌', `token _${TOK.uTok}`, TOK.uTok],
+    ['前导 _JWT', `token _${TOK.jwt}`, 'dozjgNryP4J3jVmNHl0w5N'],
+    ['斜体包裹含下划线 _JWT_', `_${TOK.jwt}_`, 'dozjgNryP4J3jVmNHl0w5N'],
+    ['前导 _ou_', `用户 _${TOK.ou}`, TOK.ou],
+    ['斜体包裹 _ou_..._', `_${TOK.ou}_`, TOK.ou],
+    ['嵌入式 user_oc_', `user_${TOK.oc}`, TOK.oc],
+    ['前导 _Bearer', 'header _Bearer AbCdEfGh_12345678_', 'AbCdEfGh_12345678'],
+    ['前导 _Basic', `header _Basic ${TOK.basic}_`, TOK.basic],
+    ['前导 _Cookie', 'header _Cookie: sid=9f8e7d6c5b4a_', '9f8e7d6c5b4a'],
+    ['前导 _DB_SECRET=', '_DB_SECRET=fake_val_8899', 'fake_val_8899'],
+    ['前导 _token:', '_token: AbCdEfGh12345678', 'AbCdEfGh12345678'],
+    ['下划线包裹私网 IP', `_${TOK.ip}_`, TOK.ip],
+    ['下划线包裹邮箱', '_alice.wang@internal-corp.example_', 'alice.wang@internal-corp.example'],
+  ];
+
+  for (const [name, sample, secret] of mustRedact) {
+    const plainOut = redactText(sample, true);
+    assert.ok(!plainOut.includes(secret), `纯文本 ${name} 不得残留原文 ${secret}，实际：${plainOut}`);
+    assert.ok(plainOut.includes(REDACT_INLINE_TOKEN), `纯文本 ${name} 应命中脱敏标记，实际：${plainOut}`);
+    const mdOut = redactMarkdownText(sample, true);
+    assert.ok(!mdOut.includes(secret), `Markdown ${name} 不得残留原文 ${secret}，实际：${mdOut}`);
+    assert.ok(mdOut.includes(REDACT_INLINE_TOKEN), `Markdown ${name} 应命中脱敏标记，实际：${mdOut}`);
+  }
+
+  // 2) 三种分享方式（长图 Canvas、飞书文档、只读网页）端到端验证：前导/包裹下划线密钥零泄露
+  const triDoc = {
+    title: `核对 _${TOK.akia}_ 与 _${TOK.ghp}`,
+    subtitle: `令牌 _${TOK.tV3}`,
+    theme: 'light',
+    turns: [
+      { role: 'owner', who: '我', body: `排查 token _${TOK.ghp} 和 _${TOK.skProj}_ 为啥 401` },
+      {
+        role: 'agent',
+        who: 'Covey',
+        body: [
+          `正文出现 _${TOK.gho}、_${TOK.ghPat}_、_${TOK.xoxb}_ 和 _${TOK.tHex}_。`,
+          '',
+          '| 项 | 值 |',
+          '| --- | --- |',
+          `| 密钥 | __${TOK.akia}__ |`,
+          '',
+          '```bash',
+          `echo _${TOK.skProj}_ _${TOK.ghp}_ _${TOK.ou}_`,
+          '```',
+        ].join('\n'),
+      },
+    ],
+  };
+  const allLeaks = [
+    'FakeToken1234567890abcdef',
+    'FakeOAuth1234567890abcdef',
+    '11ABCDEFG0123456789',
+    'FakeKey1234567890',
+    '1234567890-abcdefghij',
+    'IOSFODNN7EXAMPLE',
+    'g10493ab12cd34ef56ab78cd90ef',
+    '0123456789abcdef0123456789abcdef',
+    '7d8a6e6d3c3b2a1f0e9d8c7b6a5f4e3d',
+  ];
+
+  const red = applyShareRedaction(triDoc, { autoRedact: true, redactedBlockIds: new Set() });
+  const feishuMd = shareDocMarkdown(red.doc);
+  const shareHtml = renderShareDocument(red.doc);
+  for (const leak of allLeaks) {
+    assert.ok(!feishuMd.includes(leak), `飞书文档导出不得泄露 ${leak}`);
+    assert.ok(!shareHtml.includes(leak), `分享网页导出不得泄露 ${leak}`);
+  }
+
+  const prevDoc = globalThis.document;
+  const fillTexts = [];
+  const makeCtx = (rec) => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'top',
+    scale: () => {}, save: () => {}, restore: () => {}, clip: () => {},
+    beginPath: () => {}, moveTo: () => {}, lineTo: () => {}, arcTo: () => {}, closePath: () => {},
+    fill: () => {}, stroke: () => {}, fillRect: () => {},
+    fillText: (t) => { if (rec) fillTexts.push(String(t)); },
+    drawImage: () => {},
+    measureText: (s) => ({ width: String(s).length * 8 }),
+  });
+  let cseq = 0;
+  globalThis.document = {
+    createElement: () => {
+      const idx = cseq++;
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => makeCtx(idx > 0),
+        toBlob: (cb) => setTimeout(() => cb(new Blob(['png'], { type: 'image/png' })), 0),
+      };
+    },
+  };
+  try {
+    await renderLongImageWithLayout(triDoc, { width: 680, theme: 'light', redact: { auto: true, redactedBlocks: new Set() } });
+    const painted = fillTexts.join('\n');
+    for (const leak of allLeaks) {
+      assert.ok(!painted.includes(leak), `分享长图 Canvas 不得泄露 ${leak}`);
+    }
+  } finally {
+    globalThis.document = prevDoc;
+  }
+
+  // 3) 正常代码标识符、路径、kebab-case、分页游标、版本号与时间戳不得误伤
+  const mustNotFalsePositive = [
+    ['snake_case 函数 parse_ghp_configuration', 'const res = parse_ghp_configuration(cfg);'],
+    ['snake_case 变量 mock_sk_test_configuration', 'const mock_sk_test_configuration = loadDefaults();'],
+    ['私有函数 _sk_test_helper_fn', 'def _sk_test_helper_fn(): return True'],
+    ['私有常量 _github_pat_validation_helper', 'const _github_pat_validation_helper = true;'],
+    ['嵌入式 my_github_pat_validation_helper', 'call my_github_pat_validation_helper(input)'],
+    ['大写常量 REGION_ASIAPACIFICNORTH', 'const zone = REGION_ASIAPACIFICNORTH;'],
+    ['kebab-case 语言包 locale-sk-messages', '加载 locale-sk-messages 与 my-sk-translation'],
+    ['含前导短横线 foo-t- 十六进制串', `镜像标签 foo-${TOK.tHex} 已推送`],
+    ['纯字母词 t-globalizationprocess', '文章标题 t-globalizationprocess'],
+    ['纯数字时间戳 t-202612100024191234', '批次号 t-202612100024191234 完成'],
+    ['短话题键 t-gone', 'origin topic_key is t-gone'],
+    ['普通词 disk-space-checker / task-manager-v2', '运行 disk-space-checker 与 task-manager-v2'],
+    ['分页游标 next_token / page_token', '请求参数 next_token: cursor12345678 和 page_token: page12345678'],
+    ['私有非敏感环境变量 _MAX_TOKENS / _OAUTH_ENABLED / _PWD', '_MAX_TOKENS=4096 _OAUTH_ENABLED=true _PWD=/tmp'],
+    ['多段版本号/OID 与带字母前缀 IP', `OID 1.${FIX.ipD}.4 与 ${FIX.ipD}.4 以及 v${FIX.ipD}`],
+    ['公网仓库路径 my_github_pat_documentation_guide', '见 https://github.com/org/my_github_pat_documentation_guide'],
+    ['相对代码路径 parse_ghp_configuration.ts', '源码在 src/utils/parse_ghp_configuration.ts'],
+  ];
+
+  for (const [name, sample] of mustNotFalsePositive) {
+    assert.equal(findSensitiveRanges(sample).length, 0, `${name} 不应误伤：${sample}`);
+    assert.equal(redactText(sample, true), sample, `${name} 纯文本应保持原样`);
+    assert.equal(redactMarkdownText(sample, true), sample, `${name} Markdown 应保持原样`);
+  }
+
+  // 4) 80k 病态下划线输入仍在线性毫秒级完成
+  const t0 = performance.now();
+  assert.equal(findSensitiveRanges('_'.repeat(80_000)).length, 0);
+  assert.equal(findSensitiveRanges('_ghp_'.repeat(16_000)).length, 0);
+  const dt = performance.now() - t0;
+  assert.ok(dt < 200, `80k 下划线病态输入耗时 ${dt.toFixed(1)}ms 超过 200ms 预算`);
+});
