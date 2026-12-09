@@ -11,14 +11,19 @@ import {
   PLUGIN_READ_ACTIONS,
   PLUGIN_READ_DEDUPE_ACTIONS,
   PLUGIN_SENSITIVE_DATA_ACTIONS,
+  UPLOAD_MAX_BYTES,
+  UPLOAD_MAX_FILES,
   type PluginImChatFilter,
   type PluginImMention,
   type PluginImTarget,
   type PluginOpAction,
   type PluginOpPayload,
   type PluginOpResultData,
+  type SayFile,
 } from '@shared/api.interface';
 import { isObj, str } from './workbench.util';
+
+const UPLOAD_ID_RE = /^[0-9a-f]{32}$/u;
 
 const SECRET_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/u;
 const TRACK_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/u;
@@ -33,7 +38,7 @@ const ACTION_ID_RE = /^[A-Za-z0-9_.:-]{1,64}$/u;
 
 export const PLUGIN_SECRET_MAX_BYTES = 16 * 1024;
 export const PLUGIN_CONFIG_MAX_BYTES = 64 * 1024;
-export const PLUGIN_IM_SEND_MAX_BYTES = 16 * 1024;
+export const PLUGIN_IM_SEND_MAX_BYTES = 20 * 1024;
 export const PLUGIN_IM_TEXT_MAX_BYTES = 12 * 1024;
 export const PLUGIN_WORKBENCH_MAX_BYTES = 32 * 1024;
 export const PLUGIN_SENSITIVE_DATA_TTL_MS = 60 * 1000;
@@ -611,7 +616,9 @@ export function pluginOpShape(
       if (isErr(resourceKey)) return resourceKey;
       if (!chatId || !msgId || !resourceKey) return { error: 'im_media 需要 chat_id、msg_id 和 resource_key' };
       const kind = payload.kind === undefined ? 'image' : payload.kind;
-      if (kind !== 'image' && kind !== 'sticker') return { error: 'im_media 的 kind 只能是 image 或 sticker' };
+      if (kind !== 'image' && kind !== 'sticker' && kind !== 'file') {
+        return { error: 'im_media 的 kind 只能是 image、sticker 或 file' };
+      }
       return {
         action,
         plugin_id: id,
@@ -651,8 +658,8 @@ export function pluginOpShape(
     case 'im_send':
     case 'im_reply': {
       const allowed = action === 'im_send'
-        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions']
-        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'text', 'mentions'];
+        ? ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'target', 'text', 'mentions', 'files']
+        : ['action', 'plugin_id', 'entry_id', 'client_msg_id', 'chat_id', 'reply_to_msg_id', 'in_thread', 'text', 'mentions', 'files'];
       const bad = checkAllowedKeys(payload, allowed, action);
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
@@ -661,10 +668,17 @@ export function pluginOpShape(
       if (isErr(eid)) return eid;
       const clientMsgId: string = str(payload.client_msg_id).trim();
       if (!CLIENT_ID_RE.test(clientMsgId)) return { error: `${action} 缺少合法的 client_msg_id（1..50 字）` };
-      if (typeof payload.text !== 'string' || !payload.text.trim() || payload.text.includes('\0')) {
-        return { error: `${action} 的消息正文不能为空` };
+      const filesRes = parseImFiles(payload.files);
+      if (!filesRes.ok) return { error: filesRes.error || 'files 不合法' };
+      const files: SayFile[] = filesRes.value ?? [];
+      const rawText = payload.text === undefined || payload.text === null ? '' : payload.text;
+      if (typeof rawText !== 'string' || rawText.includes('\0')) {
+        return { error: `${action} 的消息正文不合法` };
       }
-      if (Buffer.byteLength(payload.text, 'utf8') > PLUGIN_IM_TEXT_MAX_BYTES) {
+      if (!rawText.trim() && files.length === 0) {
+        return { error: `${action} 的消息正文和附件不能同时为空` };
+      }
+      if (Buffer.byteLength(rawText, 'utf8') > PLUGIN_IM_TEXT_MAX_BYTES) {
         return { error: '消息正文超过 12 KB 上限' };
       }
       const mentionsRes = parseImMentions(payload.mentions);
@@ -675,8 +689,9 @@ export function pluginOpShape(
         plugin_id: id,
         ...(eid ? { entry_id: eid } : {}),
         client_msg_id: clientMsgId,
-        text: payload.text,
+        text: rawText,
         ...(mentions && mentions.length ? { mentions } : {}),
+        ...(files.length ? { files } : {}),
       };
       if (action === 'im_send') {
         const chatId = optText(payload.chat_id, 128, 'chat_id');
@@ -702,7 +717,7 @@ export function pluginOpShape(
         if (inThread !== undefined) out.in_thread = inThread;
       }
       if (Buffer.byteLength(JSON.stringify(out), 'utf8') > PLUGIN_IM_SEND_MAX_BYTES) {
-        return { error: `${action} 请求载荷超过 16 KB 上限` };
+        return { error: `${action} 请求载荷超过 ${PLUGIN_IM_SEND_MAX_BYTES / 1024} KB 上限` };
       }
       return out;
     }
@@ -767,6 +782,27 @@ export function pluginOpShape(
 }
 
 /** 消费回执后擦除发件箱里含明文密钥或验证码的请求体，与 SQL UPDATE 保持同一契约 */
+function parseImFiles(raw: unknown): { ok: boolean; value?: SayFile[]; error?: string } {
+  if (raw === undefined || raw === null) return { ok: true };
+  if (!Array.isArray(raw)) return { ok: false, error: 'files 要是数组' };
+  if (raw.length > UPLOAD_MAX_FILES) return { ok: false, error: `一次最多附带 ${UPLOAD_MAX_FILES} 个附件` };
+  const out: SayFile[] = [];
+  for (let i = 0; i < raw.length; i += 1) {
+    const item: unknown = raw[i];
+    if (!isObj(item)) return { ok: false, error: `files[${i}] 要是对象` };
+    const row = item as Record<string, unknown>;
+    const id: string = str(row.id).trim();
+    const name: string = str(row.name).trim().slice(0, 200);
+    const mime: string = str(row.mime).trim().slice(0, 128) || 'application/octet-stream';
+    const size: number = typeof row.size === 'number' && Number.isFinite(row.size) ? Math.floor(row.size) : -1;
+    if (!UPLOAD_ID_RE.test(id)) return { ok: false, error: `files[${i}] 附件编号不对` };
+    if (!name) return { ok: false, error: `files[${i}] 文件名不能为空` };
+    if (size <= 0 || size > UPLOAD_MAX_BYTES) return { ok: false, error: `files[${i}] 大小超出范围` };
+    out.push({ id, name, mime, size });
+  }
+  return { ok: true, value: out };
+}
+
 export function scrubPluginPayload(payload: Record<string, unknown>): Record<string, unknown> {
   const action: string = str(payload.action).trim();
   if (action === 'secret_set') {

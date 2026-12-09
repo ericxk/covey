@@ -894,6 +894,14 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 写飞书关联信息（`update_feishu_meta`，`doc_bind`、`doc_create` 和追加结果不确定时都走它）遇到不是 UTF-8 的 `note.md` 一律拒绝，回“笔记文件编码异常”，原文件一个字节不动：改写 frontmatter 会把读不出来的正文换成空的。`doc_create` 读完笔记就先拒绝，不去飞书建文档，也不导出机器人副本，免得飞书上留下一份没关联的空文档。
   - 强制覆盖飞书文档要带 `overwrite_check` 回给的一次性 `confirm_token`（`NoteOpPayload.confirm_token`、`NoteOpConflict.confirm_token`），用一次即作废。
 
+### 数据约定 v87：聊天结构化卡片、发图发文件与普通文件下载
+
+- **工作台能力位扩展**（`core/plugin_manifest.py`）：`WORKBENCH_CAPABILITY_KEYS` 新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；其中 `send_image` 与 `send_file` 纳入 `permissions_digest`（仅在声明为 `true` 时计入，保持旧插件摘要字节一致）并在升级差量 `diff_permissions` 中触发权限扩大确认。
+- **出站发图与发文件**（`im_send` / `im_reply`）：复用已有 `/api/uploads` 通道，放行最多 9 个 `files`（允许正文为空，正文与附件不能同时为空；请求体上限提到 `20 KiB`）；网页发件箱 `workbench.outbox.ts` 对 `plugin_op` 同样校验上传编号已完结且未过期。Bridge 在 `app/web/web_plugins.py` 中拉取重组文件到 `<plugin_data>/outbound-uploads/op-<uuid>`（目录 `0700`、文件 `0600`），按真实魔数嗅探区分 `image` 与 `file`（SVG 归入 `file`），校验 `send_image` / `send_file` 能力后只把本地路径与元数据（`path`、`name`、`mime`、`size_bytes`、`kind`、`sha256`）传给插件；带文件 RPC 超时放宽到 `90` 秒，调用结束在 `finally` 中立即删除暂存目录并顺手清理超过 1 小时的残留目录。回执可选返回 `msg_ids`、`sent_count`、`failed_count`。
+- **入站普通文件下载**（`im_media`）：`kind` 扩展支持 `file`（受 `media_file_read` 能力位保护，RPC 超时 `60` 秒）。Bridge 通过 `core/plugin_media.py` 的 `read_file` 沿 `O_NOFOLLOW` 核验后，经新增的开放接口 `POST /openapi/sync/upload` → `/part` → `/done` 分片送上既有 `uploads` 表（零新表、复用 7 天清理与 20 MiB 上限），回执只返回 `{file_id, name, mime, size}`；网页经 `GET /api/uploads/:id/download` 流式下载（强附 `Content-Disposition: attachment`、`X-Content-Type-Options: nosniff`、`Content-Security-Policy: default-src 'none'; sandbox`）。
+- **结构化卡片、摘要卡与列表搜索扩展**：`im_messages` 响应预算由 `96 KiB` 提到 `160 KiB`，每条消息放行可选 `card`（支持标题色带、标签、Markdown、短字段、权重多列、可折叠面板、分页表格、图片/文件、外链按钮与禁用提示；单卡硬限 `16 KiB`，超限时显式标记 `truncated: true` 并附提示块；链接仅放行 `http` / `https` / `mailto`）与可选 `summary_card`（链接、文档、名片与合并转发预览）；`im_chats` 放行可选 `pinned_total` 供多行置顶网格折叠汇总；`im_contacts_search` / `im_chats_search` 放行 `avatar_key` 与 `match_source`。
+- **兼容**：全部新字段与能力位均为可选；旧插件与旧版页面不声明对应能力时照常降级为纯文本、附件卡与单行置顶，不破坏已有行为。
+
 ### 数据约定 v86：聊天会话列表对标常见聊天软件
 
 - **会话行新字段**（`im.chats` 回包 `chats[]`，全部可选）：`avatar_key`（插件自己的头像 key，不是网址）、`mention`（`me` 有人 @ 我、`all` @所有人，别的值当没有）、`last_sender_name`（群里最后一条是谁发的）、`member_count`（群人数，会话头第二行写“N 人”）。已有的 `muted`、`unread_count`、`unread_hint`、`last_snippet`、`last_ts` 照旧，页面现在都画出来；`subtitle` 不再当第二行的兜底，没有 `last_snippet` 时第二行空着。
@@ -1012,5 +1020,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v83 | 纯管家与全部动态分房、跨端已读水位（[数据约定 v83](#数据约定-v83纯管家与全部动态分房跨端已读水位)）：轮次多可选 `home_room`、`turn_project_key`、`feed_scopes`、`room_at`、`handoff_ref`、`feishu_deduped`、`source_op`；`/api/room` 按 `scope`（`butler` / `lead` / `activity`）分三路，去掉 `butlerToLeadCte`；新表 `room_read_state` 与 `PUT /api/room/read`，快照带 `room_reads`、`room_unread`；`say` 可带 `target_room`、`from_activity` |
 | v84 | 账号与额度的提醒（[账号与额度](#账号与额度)）：`settings` 的 `quota` 条目每个来源多可选 `status`（`ok` / `degraded` / `error`）、`warning`、`stale`，页面在组名下一行灰字写来源附带的提醒、留下来的旧读数变灰；来源第一次读就降级时也留下控制台链接和提醒；旧 Covey 不推时服务端按 `failing` 补 `status` |
 | v85 | 聊天插件看图（[数据约定 v85](#数据约定-v85聊天插件看图)）：工作台入口能力多可选 `media_read`，消息附件多可选 `resource_key`，`plugin_op` 新增只读动作 `im_media`（单走 `plugin-media` 车道），回执只带网页图片编号和尺寸；聊天页的静默轮询（带 `since_rev` 的 `im_chats`、带 `after_msg_id` 的 `im_messages`）改走 `plugin-poll` 车道，不挡点击类读 |
+| v86 | 聊天会话列表增强（[数据约定 v86](#数据约定-v86聊天会话列表对标常见聊天软件)）：会话行多 `avatar_key`、`mention`、`last_sender_name`、`member_count` 及文件夹行与首页 `pinned`；新增 `im_avatars` 批量换头像（`plugin-avatar` 车道）与 `unread` / `mention` 筛选 |
+| v87 | 聊天卡片、发图发文件与文件下载（[数据约定 v87](#数据约定-v87聊天结构化卡片发图发文件与普通文件下载)）：工作台能力新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；`im_send` / `im_reply` 复用 `/api/uploads` 支持最多 9 个附件与空正文；`im_media` 支持 `kind=file` 经 `POST /openapi/sync/upload` 上传并由 `GET /api/uploads/:id/download` 安全下载；`im_messages` 预算升至 `160 KiB` 并放行 `card` / `summary_card`；`im_chats` 支持 `pinned_total`，搜索放行 `avatar_key` / `match_source` |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

@@ -88,6 +88,16 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                             "open_url": "javascript:alert(1)",
                         },
                     ],
+                    "pinned": [
+                        {
+                            "chat_id": "c_group_1",
+                            "chat_type": "group",
+                            "title": "项目协作群",
+                            "avatar_fallback": "协",
+                            "unread_hint": "dot",
+                        }
+                    ],
+                    "pinned_total": 3,
                     "has_more": False,
                     "rev": "rev-42",
                     "readonly_notice": "浏览不改已读状态",
@@ -106,6 +116,8 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                             "kind": "user",
                             "name": "林屿",
                             "avatar_fallback": "林",
+                            "avatar_key": "av_lin",
+                            "match_source": "remote",
                             "has_chatted": False,
                         }
                     ],
@@ -120,7 +132,15 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {
-                    "chats": [{"chat_id": "c_group_1", "chat_type": "group", "title": "项目协作群", "avatar_fallback": "协", "unread_hint": "none"}],
+                    "chats": [{
+                        "chat_id": "c_group_1",
+                        "chat_type": "group",
+                        "title": "项目协作群",
+                        "avatar_fallback": "协",
+                        "avatar_key": "av_grp",
+                        "match_source": "remote",
+                        "unread_hint": "none",
+                    }],
                     "has_more": False,
                 },
             })
@@ -148,9 +168,68 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                         "text": "超长测试内容 " + ("A" * 2048),
                         "created_at": 1796000000 + i,
                     }
-                    for i in range(60)
+                    for i in range(100)
                 ]
                 send({"jsonrpc": "2.0", "id": rid, "result": {"chat_id": "c_huge", "messages": msgs, "has_more": False}})
+                continue
+            if params.get("chat_id") == "c_card":
+                huge_blocks = [{"type": "markdown", "content": "B" * 2500} for _ in range(12)]
+                msgs = [
+                    {
+                        "msg_id": "m_card_ok",
+                        "sender": {"id": "b_1", "name": "助手", "kind": "bot", "is_self": False},
+                        "msg_type": "interactive",
+                        "text": "发布卡片",
+                        "created_at": 1796000010,
+                        "card": {
+                            "header": {
+                                "title": "构建完成",
+                                "subtitle": "主干检查全绿",
+                                "tone": "green",
+                                "tags": [{"text": "已通过", "tone": "green"}],
+                                "open_url": "mailto:ops@example.com",
+                            },
+                            "blocks": [
+                                {"type": "markdown", "content": "- **通过**：`120` 项"},
+                                {"type": "fields", "items": [{"markdown": "**分支**\\nmain", "short": True}]},
+                                {
+                                    "type": "actions",
+                                    "items": [
+                                        {"kind": "button", "label": "查看详情", "url": "https://chat.example.com/job/1"},
+                                        {"kind": "button", "label": "危险链接", "url": "javascript:alert(1)"},
+                                    ],
+                                },
+                            ],
+                        },
+                    },
+                    {
+                        "msg_id": "m_card_big",
+                        "sender": {"id": "b_1", "name": "助手", "kind": "bot", "is_self": False},
+                        "msg_type": "interactive",
+                        "text": "超大卡片",
+                        "created_at": 1796000011,
+                        "card": {"blocks": huge_blocks},
+                    },
+                    {
+                        "msg_id": "m_summary",
+                        "sender": {"id": "u_lin", "name": "林屿", "kind": "user", "is_self": False},
+                        "msg_type": "merge_forward",
+                        "text": "[聊天记录]",
+                        "created_at": 1796000012,
+                        "summary_card": {
+                            "variant": "forward",
+                            "title": "上线排期讨论",
+                            "subtitle": "3 条消息",
+                            "url": "https://chat.example.com/f/1",
+                            "count": 3,
+                            "previews": [
+                                {"sender": "林屿", "text": "下午发版"},
+                                {"sender": "助手", "text": "已就绪"},
+                            ],
+                        },
+                    },
+                ]
+                send({"jsonrpc": "2.0", "id": rid, "result": {"chat_id": "c_card", "messages": msgs, "has_more": False}})
                 continue
             send({
                 "jsonrpc": "2.0",
@@ -261,6 +340,35 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 continue
             new_mid = f"om_{len(sent_ids) + 1}"
             sent_ids[cid] = new_mid
+            files_param = params.get("files")
+            extra_res = {}
+            if isinstance(files_param, list) and files_param:
+                import os
+                import stat
+                recorded = []
+                for fitem in files_param:
+                    fp = str(fitem.get("path") or "")
+                    st = os.stat(fp)
+                    with open(fp, "rb") as fh:
+                        raw_bytes = fh.read()
+                    recorded.append({
+                        "path": fp,
+                        "name": fitem.get("name"),
+                        "mime": fitem.get("mime"),
+                        "size_bytes": fitem.get("size_bytes"),
+                        "kind": fitem.get("kind"),
+                        "sha256": fitem.get("sha256"),
+                        "mode": stat.S_IMODE(st.st_mode),
+                        "disk_len": len(raw_bytes),
+                    })
+                rec_path = os.path.join(os.environ["COVEY_PLUGIN_DATA_DIR"], "last_send_files.json")
+                with open(rec_path, "w", encoding="utf-8") as out:
+                    json.dump(recorded, out, ensure_ascii=False)
+                extra_res = {
+                    "msg_ids": [f"{new_mid}_{idx}" for idx in range(len(files_param))],
+                    "sent_count": len(files_param),
+                    "failed_count": 0,
+                }
             send({
                 "jsonrpc": "2.0",
                 "id": rid,
@@ -270,6 +378,7 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                     "chat_id": params.get("chat_id") or "c_dm_new",
                     "created_at": 1796000100,
                     "replayed": False,
+                    **extra_res,
                 },
             })
             continue
@@ -308,13 +417,31 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
 
             root = os.environ["COVEY_PLUGIN_DATA_DIR"]
             os.makedirs(os.path.join(root, "media"), exist_ok=True)
+            key = params.get("resource_key")
+            if params.get("kind") == "file":
+                doc = os.path.join(root, "media", "spec.pdf")
+                with open(doc, "wb") as out:
+                    out.write(b"%PDF-1.4\\nhello file\\n")
+                outside_doc = os.path.join(os.path.dirname(root), "outside.pdf")
+                with open(outside_doc, "wb") as out:
+                    out.write(b"%PDF-1.4\\noutside\\n")
+                path, size = doc, os.path.getsize(doc)
+                if key == "outside":
+                    path = outside_doc
+                elif key == "link":
+                    path = os.path.join(root, "media", "link.pdf")
+                    if not os.path.islink(path):
+                        os.symlink(outside_doc, path)
+                elif key == "mismatch":
+                    size += 5
+                send({"jsonrpc": "2.0", "id": rid, "result": {"file_path": path, "name": "spec.pdf", "mime_type": "application/pdf", "size_bytes": size}})
+                continue
             pic = os.path.join(root, "media", "pic.png")
             with open(pic, "wb") as out:
                 out.write(png_bytes())
             outside = os.path.join(os.path.dirname(root), "outside.png")
             with open(outside, "wb") as out:
                 out.write(png_bytes())
-            key = params.get("resource_key")
             path, size = pic, os.path.getsize(pic)
             if key == "outside":
                 path = outside
@@ -359,7 +486,17 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
 )
 
 
-def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True, media_read: bool = True) -> dict:
+def _im_manifest(
+    plugin_id: str = "demo-im",
+    send_text: bool = True,
+    media_read: bool = True,
+    send_image: bool | None = None,
+    send_file: bool | None = None,
+    media_file_read: bool | None = None,
+) -> dict:
+    can_img = send_text if send_image is None else send_image
+    can_file = send_text if send_file is None else send_file
+    can_mfile = media_read if media_file_read is None else media_file_read
     return {
         "manifest_version": 1,
         "id": plugin_id,
@@ -399,9 +536,14 @@ def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True, media_read:
                         "reply": True,
                         "reply_in_thread": True,
                         "send_text": send_text,
+                        "send_image": can_img,
+                        "send_file": can_file,
                         "read_never_marks_read": True,
                         "dirty_hint_realtime": True,
                         "media_read": media_read,
+                        "media_file_read": can_mfile,
+                        "rich_card": True,
+                        "pinned_expand": True,
                         "avatars": media_read,
                         "folders": media_read,
                         "filter_unread": media_read,
@@ -480,8 +622,22 @@ class WebPluginImOpsTest(WebCase):
             self.plugin_tmp.cleanup()
         super().tearDown()
 
-    def _install_plugin(self, plugin_id: str, send_text: bool = True) -> None:
-        mf = _im_manifest(plugin_id, send_text=send_text, media_read=send_text)
+    def _install_plugin(
+        self,
+        plugin_id: str,
+        send_text: bool = True,
+        send_image: bool | None = None,
+        send_file: bool | None = None,
+        media_file_read: bool | None = None,
+    ) -> None:
+        mf = _im_manifest(
+            plugin_id,
+            send_text=send_text,
+            media_read=send_text,
+            send_image=send_image,
+            send_file=send_file,
+            media_file_read=media_file_read,
+        )
         tar_path = self.plugin_root / f"{plugin_id}-1.0.0.tar.gz"
         sha, size = _pack_plugin(tar_path, mf)
         idx_path = self.plugin_root / f"{plugin_id}-market.json"
@@ -557,7 +713,7 @@ class WebPluginImOpsTest(WebCase):
         plain = self._run_op(**{**base, "plugin_id": "readonly-im"}, resource_key="ok")
         self.assertEqual(plain["state"], "done")
         self.assertEqual(plain["data"]["error_code"], "unsupported")
-        bad_kind = self._run_op(**{**base, "kind": "file"}, resource_key="ok")
+        bad_kind = self._run_op(**{**base, "kind": "video"}, resource_key="ok")
         self.assertEqual(bad_kind["state"], "failed")
 
         lane = app_web.WebSync.lane_of
@@ -842,7 +998,12 @@ class WebPluginImOpsTest(WebCase):
             self.assertEqual(r_dirty["data"]["outcome"], "SENT")
             # Wait briefly for worker push triggered by workbench.dirty notification.
             deadline = time.monotonic() + 2.0
-            while len(self.web.upserts) <= upserts_before and time.monotonic() < deadline:
+            while time.monotonic() < deadline:
+                if len(self.web.upserts) > upserts_before:
+                    idx_now = self._latest_index()
+                    row_now = next((item for item in idx_now["items"] if item["id"] == "demo-im"), None)
+                    if row_now and row_now.get("workbench") and "badge" in row_now["workbench"][0]:
+                        break
                 time.sleep(0.02)
             self.assertGreater(len(self.web.upserts), upserts_before)
 
@@ -861,6 +1022,150 @@ class WebPluginImOpsTest(WebCase):
         data_dir = self.paths.plugin_data_dir("demo-im")
         disk_files = [p for p in data_dir.rglob("*") if p.is_file() and p.name != ".home"]
         self.assertEqual(disk_files, [])
+
+    def test_v87_im_media_file_uploads_through_chunked_channel_and_gates_capability(self):
+        self.sync.inbox_once()
+        base = {"action": "im_media", "plugin_id": "demo-im", "chat_id": "c_group_1", "msg_id": "m1", "kind": "file"}
+        ok = self._run_op(**base, resource_key="doc_ok")
+        self.assertEqual(ok["state"], "done")
+        fid = ok["data"]["file_id"]
+        self.assertIn(fid, self.web.uploads)
+        self.assertEqual(ok["data"]["name"], "spec.pdf")
+        self.assertEqual(ok["data"]["mime"], "application/pdf")
+        self.assertEqual(b"".join(self.web.uploads[fid][1]), b"%PDF-1.4\nhello file\n")
+        self.assertNotIn("file_path", ok["data"])
+
+        for key, words in (("outside", "不在插件自己的数据目录里"), ("link", "软链"), ("mismatch", "大小和插件说的不一致")):
+            with self.subTest(key=key):
+                bad = self._run_op(**base, resource_key=key)
+                self.assertEqual(bad["state"], "failed")
+                self.assertIn(words, bad["message"])
+
+        plain = self._run_op(**{**base, "plugin_id": "readonly-im"}, resource_key="doc_ok")
+        self.assertEqual(plain["state"], "done")
+        self.assertEqual(plain["data"]["error_code"], "unsupported")
+
+    def test_v87_im_send_and_reply_with_files_stage_cleanly_and_check_capabilities(self):
+        self.sync.inbox_once()
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 24
+        pdf_bytes = b"%PDF-1.4\nbody"
+        svg_bytes = b"<svg xmlns='http://www.w3.org/2000/svg'/>"
+        self.web.uploads["a" * 24] = ({"name": "shot.png", "mime": "image/png", "size": len(png_bytes), "done": True}, [png_bytes])
+        self.web.uploads["b" * 24] = ({"name": "doc.pdf", "mime": "application/pdf", "size": len(pdf_bytes), "done": True}, [pdf_bytes])
+        self.web.uploads["c" * 24] = ({"name": "vec.svg", "mime": "image/svg+xml", "size": len(svg_bytes), "done": True}, [svg_bytes])
+
+        # Plant an expired leftover temp dir (>1h old) to verify automatic cleanup.
+        data_dir = self.paths.plugin_data_dir("demo-im")
+        stale_dir = data_dir / "outbound-uploads" / "op-stale-001"
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        (stale_dir / "old.bin").write_bytes(b"stale")
+        old_ts = time.time() - 7200
+        os.utime(stale_dir, (old_ts, old_ts))
+
+        files_payload = [
+            {"id": "a" * 24, "name": "shot.png", "mime": "image/png", "size": len(png_bytes)},
+            {"id": "b" * 24, "name": "doc.pdf", "mime": "application/pdf", "size": len(pdf_bytes)},
+            {"id": "c" * 24, "name": "vec.svg", "mime": "image/svg+xml", "size": len(svg_bytes)},
+        ]
+        res = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_files_0000000000000001",
+            chat_id="c_group_1",
+            text="",
+            files=files_payload,
+        )
+        self.assertEqual(res["state"], "done")
+        self.assertEqual(res["data"]["outcome"], "SENT")
+        self.assertEqual(res["data"]["sent_count"], 3)
+        self.assertEqual(res["data"]["failed_count"], 0)
+        self.assertEqual(len(res["data"]["msg_ids"]), 3)
+
+        recorded = json.loads((data_dir / "last_send_files.json").read_text(encoding="utf-8"))
+        self.assertEqual([r["kind"] for r in recorded], ["image", "file", "file"])
+        self.assertTrue(all(r["mode"] == 0o600 for r in recorded))
+        self.assertEqual(recorded[0]["sha256"], hashlib.sha256(png_bytes).hexdigest())
+        self.assertEqual(recorded[1]["disk_len"], len(pdf_bytes))
+        # Both the active staging dir and expired stale dir must be removed after RPC.
+        self.assertFalse(stale_dir.exists())
+        leftover_dirs = list((data_dir / "outbound-uploads").iterdir()) if (data_dir / "outbound-uploads").exists() else []
+        self.assertEqual(leftover_dirs, [])
+
+        # im_reply also allows empty text with files.
+        r_rep = self._run_op(
+            action="im_reply",
+            plugin_id="demo-im",
+            client_msg_id="cvm_files_0000000000000002",
+            chat_id="c_group_1",
+            reply_to_msg_id="m_1",
+            text="",
+            files=[files_payload[0]],
+        )
+        self.assertEqual(r_rep["state"], "done")
+        self.assertEqual(r_rep["data"]["outcome"], "SENT")
+
+        # Capability gating: text-only plugin rejects image/file sends with permission_denied.
+        self._install_plugin("text-only-im", send_text=True, send_image=False, send_file=False)
+        self.sync.push_plugins(full=True, force=True)
+        r_no_img = self._run_op(
+            action="im_send",
+            plugin_id="text-only-im",
+            client_msg_id="cvm_files_0000000000000003",
+            chat_id="c_group_1",
+            text="",
+            files=[files_payload[0]],
+        )
+        self.assertEqual(r_no_img["data"]["outcome"], "NOT_SENT")
+        self.assertEqual(r_no_img["data"]["error_code"], "permission_denied")
+
+        r_no_file = self._run_op(
+            action="im_send",
+            plugin_id="text-only-im",
+            client_msg_id="cvm_files_0000000000000004",
+            chat_id="c_group_1",
+            text="",
+            files=[files_payload[1]],
+        )
+        self.assertEqual(r_no_file["data"]["outcome"], "NOT_SENT")
+        self.assertEqual(r_no_file["data"]["error_code"], "permission_denied")
+
+    def test_v87_im_card_summary_card_pinned_total_and_search_metadata(self):
+        self.sync.inbox_once()
+        r_chats = self._run_op(action="im_chats", plugin_id="demo-im", filter="all", limit=20)
+        self.assertEqual(r_chats["state"], "done")
+        self.assertEqual(r_chats["data"]["pinned_total"], 3)
+        self.assertEqual(len(r_chats["data"]["pinned"]), 1)
+
+        r_contacts = self._run_op(action="im_contacts_search", plugin_id="demo-im", query="林屿")
+        self.assertEqual(r_contacts["data"]["contacts"][0]["avatar_key"], "av_lin")
+        self.assertEqual(r_contacts["data"]["contacts"][0]["match_source"], "remote")
+
+        r_csearch = self._run_op(action="im_chats_search", plugin_id="demo-im", query="项目")
+        self.assertEqual(r_csearch["data"]["chats"][0]["avatar_key"], "av_grp")
+        self.assertEqual(r_csearch["data"]["chats"][0]["match_source"], "remote")
+
+        r_card = self._run_op(action="im_messages", plugin_id="demo-im", chat_id="c_card", limit=20)
+        self.assertEqual(r_card["state"], "done")
+        msgs = r_card["data"]["messages"]
+        self.assertEqual(len(msgs), 3)
+
+        ok_card = msgs[0]["card"]
+        self.assertEqual(ok_card["header"]["tone"], "green")
+        self.assertEqual(ok_card["header"]["open_url"], "mailto:ops@example.com")
+        actions = ok_card["blocks"][2]["items"]
+        self.assertEqual(actions[0]["url"], "https://chat.example.com/job/1")
+        self.assertNotIn("url", actions[1])  # javascript: stripped
+
+        big_card = msgs[1]["card"]
+        self.assertTrue(big_card["truncated"])
+        self.assertLessEqual(web_plugins._json_bytes(big_card), web_plugins.IM_CARD_MAX_BYTES)
+        self.assertEqual(big_card["blocks"][-1]["type"], "note")
+
+        sc = msgs[2]["summary_card"]
+        self.assertEqual(sc["variant"], "forward")
+        self.assertEqual(sc["url"], "https://chat.example.com/f/1")
+        self.assertEqual(sc["count"], 3)
+        self.assertEqual(len(sc["previews"]), 2)
 
 
 if __name__ == "__main__":

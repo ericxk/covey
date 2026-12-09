@@ -271,6 +271,42 @@
     --d-chip-bg: #24221E;
     --d-um-bg: #1D2A40;
     --d-um-line: rgba(104, 162, 255, 0.22);
+
+    /* 通用聊天语义色（暖石深色板，全站唯一色值源，imChat.css 零裸 hex） */
+    --im-unread-red: #D93838;
+    --im-unread-red-fg: #FFFFFF;
+    --im-unread-muted: #52504A;
+    --im-unread-muted-fg: #EFECE6;
+    --im-pin-toggle-bg: #2A2823;
+    --im-card-bg: #1E1D1A;
+    --im-card-line: rgba(245, 240, 230, 0.13);
+    --im-card-code-bg: rgba(245, 240, 230, 0.08);
+    --im-card-panel-bg: rgba(245, 240, 230, 0.035);
+    --im-bullet: #68A2FF;
+    --im-hover-row: rgba(245, 240, 230, 0.04);
+    --im-highlight-flash: rgba(104, 162, 255, 0.22);
+    --im-tone-default-bg: rgba(245, 240, 230, 0.06);
+    --im-tone-default-fg: #DED9CF;
+    --im-tone-blue-bg: rgba(104, 162, 255, 0.16);
+    --im-tone-blue-fg: #7DB0FF;
+    --im-tone-cyan-bg: rgba(45, 212, 191, 0.16);
+    --im-tone-cyan-fg: #4DE0CE;
+    --im-tone-green-bg: rgba(61, 214, 140, 0.16);
+    --im-tone-green-fg: #4DE09B;
+    --im-tone-yellow-bg: rgba(245, 165, 36, 0.16);
+    --im-tone-yellow-fg: #F7B74F;
+    --im-tone-orange-bg: rgba(251, 146, 60, 0.16);
+    --im-tone-orange-fg: #FCA45D;
+    --im-tone-red-bg: rgba(244, 114, 118, 0.16);
+    --im-tone-red-fg: #F78A8E;
+    --im-tone-pink-bg: rgba(244, 114, 182, 0.16);
+    --im-tone-pink-fg: #F78BC4;
+    --im-tone-purple-bg: rgba(167, 139, 250, 0.18);
+    --im-tone-purple-fg: #C4B5FD;
+    --im-tone-indigo-bg: #5B53D6;
+    --im-tone-indigo-fg: #FFFFFF;
+    --im-tone-grey-bg: rgba(245, 240, 230, 0.08);
+    --im-tone-grey-fg: #B8B3A8;
   }
 
   .cv:not(.light) {
@@ -468,6 +504,42 @@
     --d-chip-bg: #F6F4EF;
     --d-um-bg: #E4EEFB;
     --d-um-line: rgba(31, 84, 199, 0.16);
+
+    /* 通用聊天语义色（暖石浅色板） */
+    --im-unread-red: #D93025;
+    --im-unread-red-fg: #FFFFFF;
+    --im-unread-muted: #767B84;
+    --im-unread-muted-fg: #FFFFFF;
+    --im-pin-toggle-bg: #F0EDE6;
+    --im-card-bg: #FFFFFF;
+    --im-card-line: rgba(28, 27, 24, 0.12);
+    --im-card-code-bg: #F2EFE8;
+    --im-card-panel-bg: #FAF9F6;
+    --im-bullet: #1F54C7;
+    --im-hover-row: rgba(28, 27, 24, 0.03);
+    --im-highlight-flash: rgba(31, 84, 199, 0.14);
+    --im-tone-default-bg: #F0EDE6;
+    --im-tone-default-fg: #4A4740;
+    --im-tone-blue-bg: #EBF1FC;
+    --im-tone-blue-fg: #1F54C7;
+    --im-tone-cyan-bg: #E6F6F4;
+    --im-tone-cyan-fg: #0B6B62;
+    --im-tone-green-bg: #E8F6EE;
+    --im-tone-green-fg: #147548;
+    --im-tone-yellow-bg: #FFF4E0;
+    --im-tone-yellow-fg: #8C4A00;
+    --im-tone-orange-bg: #FFF0E3;
+    --im-tone-orange-fg: #9A4100;
+    --im-tone-red-bg: #FDEEEE;
+    --im-tone-red-fg: #B82626;
+    --im-tone-pink-bg: #FCEBF3;
+    --im-tone-pink-fg: #A31D5D;
+    --im-tone-purple-bg: #F1EDFF;
+    --im-tone-purple-fg: #5241B8;
+    --im-tone-indigo-bg: #4F46C8;
+    --im-tone-indigo-fg: #FFFFFF;
+    --im-tone-grey-bg: #ECEAE3;
+    --im-tone-grey-fg: #5B574E;
   }
 }
 

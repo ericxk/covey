@@ -594,6 +594,8 @@ test('开源边界：样张 A 与通用聊天新增文件零品牌词、样式�
     'workbenchApps.ts',
     'WorkbenchIcon.tsx',
     'imChat.ts',
+    'imImagePrep.ts',
+    'ImCardView.tsx',
     'useImChat.ts',
     'ImChatApp.tsx',
     'WorkbenchAppPage.tsx',
@@ -606,4 +608,125 @@ test('开源边界：样张 A 与通用聊天新增文件零品牌词、样式�
   const css = readCv('imChat.css');
   assert.equal(/#[0-9a-fA-F]{3,8}\b/u.test(css), false, 'imChat.css 不得含裸 hex');
   assert.equal(css.includes('var(--accent)'), false, 'imChat.css 不得使用 var(--accent)');
+  assert.ok(css.includes('.cv.has-plat-badge .im-composer-bar'), '浮标避让应走局部 padding-right');
+});
+
+test('imChat v87：卡片与摘要卡归一化、安全链接过滤、0 ms 本地优先秒搜、日期分隔、5 分钟合并与置顶折叠汇总', () => {
+  // 1. ImCard 归一化与不安全链接剥离
+  const parsedMsgs = IM.parseImMessagesResult({
+    messages: [
+      {
+        msg_id: 'm_card',
+        sender: { id: 'b1', name: '助手', kind: 'bot', is_self: false },
+        msg_type: 'interactive',
+        text: '发布卡片',
+        created_at: 1_700_000_000,
+        card: {
+          header: { title: '发布完成', tone: 'green', open_url: 'mailto:ops@example.com', tags: [{ text: '已通过', tone: 'green' }] },
+          blocks: [
+            { type: 'markdown', content: '- **状态**：`OK`' },
+            { type: 'fields', items: [{ markdown: '**分支**\nmain', short: true }] },
+            { type: 'table', table: { columns: ['项', '结果'], rows: [['单测', '通过']], page_size: 10 } },
+            {
+              type: 'actions',
+              items: [
+                { label: '打开', url: 'https://example.com/ok', style: 'primary' },
+                { label: '拦截', url: 'javascript:alert(1)' },
+              ],
+            },
+          ],
+          needs_source_app: true,
+        },
+        summary_card: {
+          variant: 'forward',
+          title: '排期讨论',
+          url: 'https://example.com/f/1',
+          count: 3,
+          previews: [{ sender: '林屿', text: '下午发版' }],
+        },
+      },
+    ],
+  });
+  const card = parsedMsgs.messages[0]?.card;
+  assert.ok(card);
+  assert.equal(card.header?.openUrl, 'mailto:ops@example.com');
+  assert.equal(card.blocks[3].type, 'actions');
+  if (card.blocks[3].type === 'actions') {
+    assert.equal(card.blocks[3].items[0].url, 'https://example.com/ok');
+    assert.equal(card.blocks[3].items[1].url, undefined);
+  }
+  assert.equal(parsedMsgs.messages[0]?.summaryCard?.variant, 'forward');
+  assert.equal(parsedMsgs.messages[0]?.summaryCard?.previews?.length, 1);
+
+  // 2. im_media(kind='file') 回执
+  const mf = IM.parseImMediaFileResult({ file_id: 'ab'.repeat(12), name: 'spec.pdf', mime: 'application/pdf', size: 1024 });
+  assert.equal(mf.file?.fileId, 'ab'.repeat(12));
+  assert.equal(IM.parseImMediaFileResult({ file_id: '../bad' }).file, null);
+
+  // 3. 0 ms 本地优先检索 + 关键词高亮 + 普通消息链接切分
+  const c1 = {
+    chatId: 'c1', chatType: 'group', title: '研发核心群', subtitle: '', avatarFallback: '研', avatarKey: 'av1',
+    mention: 'none', lastSenderName: '林屿', muted: false, external: false, unreadHint: 'count', unreadCount: 3,
+    lastSnippet: '文档发群里了', lastTs: 200, dirty: false, openUrl: null,
+  };
+  const c2 = {
+    chatId: 'c2', chatType: 'dm', title: '林屿', subtitle: '研发团队', avatarFallback: '林', avatarKey: 'av2',
+    mention: 'none', lastSenderName: '', muted: true, external: false, unreadHint: 'count', unreadCount: 5,
+    lastSnippet: '好的', lastTs: 100, dirty: false, openUrl: null,
+  };
+  const localHits = IM.searchLocalSnapshot('研发', { chats: [c2], pinned: [c1] });
+  assert.deepEqual(localHits.map((c) => c.chatId), ['c1', 'c2']);
+  assert.equal(localHits[0].matchSource, 'local');
+
+  const hl = IM.highlightQuerySegments('研发核心群', '核心');
+  assert.deepEqual(hl, [{ text: '研发', hit: false }, { text: '核心', hit: true }, { text: '群', hit: false }]);
+
+  const segs = IM.splitMessageSegments('请 @林屿 看 https://example.com/a?x=1，谢谢', [{ id: 'u1', name: '林屿' }]);
+  assert.equal(segs.some((s) => s.kind === 'mention' && s.text === '@林屿'), true);
+  assert.equal(segs.some((s) => s.kind === 'url' && s.href === 'https://example.com/a?x=1'), true);
+
+  // 4. 日期分隔与 5 分钟同人消息合并
+  const now = Date.UTC(2026, 11, 9, 4, 0, 0) / 1000;
+  assert.equal(IM.dateDividerLabel(now - 60, now), '今天');
+  assert.equal(IM.dateDividerLabel(now - 86400, now), '昨天');
+  const baseMsg = (id, ts, over = {}) => ({
+    msgId: id, sender: { id: 'u1', name: '林屿', kind: 'user', isSelf: false, avatarKey: '' },
+    msgType: 'text', text: id, mentions: [], threadId: '', attachments: [], createdAt: ts, deleted: false, openUrl: null, ...over,
+  });
+  assert.equal(IM.shouldMergeMessages(baseMsg('m1', now - 120), baseMsg('m2', now - 60)), true);
+  assert.equal(IM.shouldMergeMessages(baseMsg('m1', now - 400), baseMsg('m2', now - 60)), false, '超过 5 分钟不合并');
+  assert.equal(IM.shouldMergeMessages(baseMsg('m1', now - 120), baseMsg('m2', now - 60, { replyTo: { msgId: 'm0', senderName: '甲', snippet: 'x' } })), false, '引用回复不合并');
+  assert.equal(IM.shouldMergeMessages(baseMsg('m1', now - 120), baseMsg('m2', now - 60, { card })), false, '卡片消息不合并');
+
+  // 5. 多行置顶网格折叠与折叠项红/灰未读汇总
+  const pins = Array.from({ length: 12 }, (_, i) => ({
+    ...c1,
+    chatId: `p${i}`,
+    title: `置顶${i}`,
+    muted: i < 10 ? false : i === 10,
+    unreadHint: i >= 9 ? 'count' : 'none',
+    unreadCount: i === 9 ? 2 : i === 10 ? 7 : i === 11 ? 4 : 0,
+  }));
+  const collapsed = IM.computePinnedCollapse(pins, 5, { expanded: false, rows: 2, pinnedTotal: 12 });
+  assert.equal(collapsed.visible.length, 9);
+  assert.equal(collapsed.hidden.length, 3);
+  assert.equal(collapsed.showExpand, true);
+  assert.equal(collapsed.hiddenUnread, 6);
+  assert.equal(collapsed.hiddenAllMuted, false);
+
+  const mutedPins = pins.map((p) => ({ ...p, muted: true }));
+  const collapsedMuted = IM.computePinnedCollapse(mutedPins, 5, { expanded: false, rows: 2 });
+  assert.equal(collapsedMuted.hiddenUnread, 13);
+  assert.equal(collapsedMuted.hiddenAllMuted, true);
+
+  const expanded = IM.computePinnedCollapse(pins, 5, { expanded: true, rows: 2 });
+  assert.equal(expanded.visible.length, 12);
+  assert.equal(expanded.showCollapse, true);
+
+  // 6. 聊天页 v87 结构标记核验
+  const chat = readCv('ImChatApp.tsx');
+  for (const marker of ['data-testid="im-pin-toggle"', 'data-testid="im-date-div"', 'data-testid="im-act-copy"',
+    'data-testid="im-tool-image"', 'data-testid="im-tool-file"', 'data-testid="im-drop-overlay"', '<ImCardView']) {
+    assert.ok(chat.includes(marker), `缺少：${marker}`);
+  }
 });

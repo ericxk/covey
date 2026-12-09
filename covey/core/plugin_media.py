@@ -1,9 +1,9 @@
-"""Reading a picture a plugin saved in its own data directory (the im_chat ``im.media`` answer), without trusting its path.
+"""Reading a picture or file a plugin saved in its own data directory (the im_chat ``im.media`` answer), without trusting its path.
 
 The plugin says where it put the file; the Bridge reads it only when the path names a regular file inside that plugin's data
 directory, reached without following any symlink below the directory itself (each level opened with ``O_NOFOLLOW`` from the one
-above, so a link swapped in between the check and the read is refused too), within the size limit, and whose first bytes are one
-of the picture formats the web page shows.
+above, so a link swapped in between the check and the read is refused too) and within the size limit. ``read_picture`` also
+verifies the leading magic bytes are one of the picture formats the web page displays.
 """
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ import os
 import stat
 from pathlib import Path
 
-MAX_BYTES = 20 * 1024 * 1024  # The largest picture read, the same as the web page's images take (app/web/web_images.py MAX_SOURCE).
+MAX_BYTES = 20 * 1024 * 1024  # The largest picture/file read, matching the web upload limit (app/web/web_images.py MAX_SOURCE).
 
 
 class MediaRefused(ValueError):
-    """The plugin's answer names no picture the Bridge will read: the reason in plain words."""
+    """The plugin's answer names no readable file inside its data directory: the reason in plain words."""
 
 
 def sniff(data: bytes) -> str | None:
@@ -32,13 +32,13 @@ def sniff(data: bytes) -> str | None:
     return None
 
 
-def read_picture(root: Path, file_path: object, max_bytes: int) -> tuple[bytes, str]:
-    """The bytes and type of the picture at ``file_path`` inside ``root`` (the plugin's data directory). MediaRefused otherwise."""
+def read_file(root: Path, file_path: object, max_bytes: int, *, label: str = "文件") -> bytes:
+    """Read raw bytes of a regular file at ``file_path`` inside ``root`` without following symlinks below ``root``."""
     if not isinstance(file_path, str) or not file_path or "\x00" in file_path:
-        raise MediaRefused("插件没给出图片路径")
+        raise MediaRefused(f"插件没给出{label}路径")
     path = Path(file_path)
     if not path.is_absolute() or os.path.normpath(file_path) != file_path:
-        raise MediaRefused("插件给的图片路径不是规范的绝对路径")
+        raise MediaRefused(f"插件给的{label}路径不是规范的绝对路径")
     try:
         base = root.resolve(strict=True)  # The data root itself may sit behind a link; nothing below it may.
     except OSError as exc:
@@ -46,36 +46,42 @@ def read_picture(root: Path, file_path: object, max_bytes: int) -> tuple[bytes, 
     try:
         parts = path.relative_to(base).parts
     except ValueError:
-        raise MediaRefused("图片不在插件自己的数据目录里") from None
+        raise MediaRefused(f"{label}不在插件自己的数据目录里") from None
     if not parts:
-        raise MediaRefused("插件给的图片路径是目录")
+        raise MediaRefused(f"插件给的{label}路径是目录")
     fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
     try:
         for name in parts[:-1]:
             try:
                 nxt = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
             except OSError as exc:
-                raise MediaRefused("图片路径中间有软链或目录不存在") from exc
+                raise MediaRefused(f"{label}路径中间有软链或目录不存在") from exc
             os.close(fd)
             fd = nxt
         try:
             leaf = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
         except OSError as exc:
-            raise MediaRefused("图片文件不存在或是软链") from exc
+            raise MediaRefused(f"{label}不存在或是软链" if label == "文件" else f"{label}文件不存在或是软链") from exc
     finally:
         os.close(fd)
     try:
         info = os.fstat(leaf)
         if not stat.S_ISREG(info.st_mode):
-            raise MediaRefused("图片路径不是普通文件")
+            raise MediaRefused(f"{label}路径不是普通文件")
         if not 0 < info.st_size <= max_bytes:
-            raise MediaRefused(f"图片大小 {info.st_size} 字节超出范围（上限 {max_bytes} 字节）")
+            raise MediaRefused(f"{label}大小 {info.st_size} 字节超出范围（上限 {max_bytes} 字节）")
         with os.fdopen(leaf, "rb", closefd=False) as stream:
             data = stream.read(max_bytes + 1)
     finally:
         os.close(leaf)
     if len(data) > max_bytes:
-        raise MediaRefused("图片读取时变大了")
+        raise MediaRefused(f"{label}读取时变大了")
+    return data
+
+
+def read_picture(root: Path, file_path: object, max_bytes: int) -> tuple[bytes, str]:
+    """The bytes and type of the picture at ``file_path`` inside ``root`` (the plugin's data directory). MediaRefused otherwise."""
+    data = read_file(root, file_path, max_bytes, label="图片")
     mime = sniff(data)
     if mime is None:
         raise MediaRefused("文件内容不是能显示的图片格式")

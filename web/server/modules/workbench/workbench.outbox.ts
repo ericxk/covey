@@ -115,8 +115,10 @@ export class OutboxStore {
     }
     // 敏感词脱敏已下线：旧页面还带着的 redaction 直接丢掉，不报错也不往下传
     if (req.kind === 'launch' || req.kind === 'switch') delete payload.redaction;
-    // v25：开新话题也能带附件，同 say
-    if ((req.kind === 'say' || req.kind === 'launch') && payload.files !== undefined) {
+    // v25/v87：say、launch 以及聊天插件发信（im_send / im_reply）共用 /api/uploads 校验与绑定
+    const isImMediaWrite: boolean =
+      req.kind === 'plugin_op' && (payload.action === 'im_send' || payload.action === 'im_reply');
+    if ((req.kind === 'say' || req.kind === 'launch' || isImMediaWrite) && payload.files !== undefined) {
       const files: SayFile[] = sayFiles(payload.files);
       payload.files = files;
       if (files.length) {

@@ -1928,6 +1928,8 @@ class WorkbenchAppsChatTest(unittest.TestCase):
             "workbenchApps.ts",
             "WorkbenchIcon.tsx",
             "imChat.ts",
+            "imImagePrep.ts",
+            "ImCardView.tsx",
             "useImChat.ts",
             "ImChatApp.tsx",
             "WorkbenchAppPage.tsx",

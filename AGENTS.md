@@ -613,7 +613,7 @@
 | `core/plugin_logs.py` | Per-plugin 2000-line memory ring logs with dual-layer redaction and rotating `0o600` disk storage |
 | `core/plugin_manifest.py` | Parse and validate `covey-plugin.json` v1 manifests, capability slots, SemVer ranges and permissions digests |
 | `core/plugin_market.py` | Dual static plugin markets (`covey-plugins.json`), SHA-256 verification, two-step install, rollback and … |
-| `core/plugin_media.py` | Reading a picture a plugin saved in its own data directory (the im_chat `im.media` answer), without trusting … |
+| `core/plugin_media.py` | Reading a picture or file a plugin saved in its own data directory (the im_chat `im.media` answer), without … |
 | `core/plugin_ops.py` | Persisted async operation ledger with startup reconciliation |
 | `core/plugin_presets.py` | Static one-click plugin preset manifests (`covey-preset.json` v1), validation and idempotent planning |
 | `core/plugin_rpc.py` | Bidirectional NDJSON JSON-RPC 2.0 transport for isolated plugin subprocesses |

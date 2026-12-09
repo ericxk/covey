@@ -83,7 +83,7 @@
 | `model_gateways[].adapter` | `args`、`command`、`ready_files`、`supports`、`timeout_seconds` | `supports`：`resolve`、`ensure_ready`、`discover_models` |
 | `contributes.background_monitor` | `description`、`id`、`title` | 须配常驻 `runtime`；发系统告警须同时声明 `permissions.system_alerts` |
 | `contributes.workbench[]` | `badge_mode`、`capabilities`、`description`、`external_url`、`icon`、`id`、`open_external_label`、`short_title`、`template`、`title` | 模板：`im_chat`、`inbox_source`、`external_link`、`list_detail`、`dashboard`；角标：`none`、`dot`、`count`、`dot_or_count` |
-| `contributes.workbench[].capabilities` | `avatars`、`dirty_hint_realtime`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`group_members`、`media_read`、`mention_all`、`mentions`、`open_dm`、`prefill_draft`、`read_never_marks_read`、`readonly`、`refresh`、`reply`、`reply_in_thread`、`search_chats`、`search_contacts`、`send_text` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
+| `contributes.workbench[].capabilities` | `avatars`、`dirty_hint_realtime`、`external_open`、`filter_mention`、`filter_unread`、`folders`、`group_members`、`media_file_read`、`media_read`、`mention_all`、`mentions`、`open_dm`、`pinned_expand`、`prefill_draft`、`read_never_marks_read`、`readonly`、`refresh`、`reply`、`reply_in_thread`、`rich_card`、`search_chats`、`search_contacts`、`send_file`、`send_image`、`send_text` | 禁用键：`group`、`html`、`iframe_url`、`order`、`pinned` |
 | `contributes.settings_pages[]` | `description`、`icon`、`id`、`replaces`、`route`、`title` | `replaces` 允许：`''` / `'proxy'` |
 | `contributes.detail_rows[]` | `description`、`fields`、`id`、`title` | 引用 `configuration` 里的叶子字段路径 |
 | `auth` | `connection_provider`、`mode`、`notice`、`requires_login_after_install`、`status_rpc`、`supported_steps`、`title`、`tracks` | `mode`：`multi_step`、`fields`、`none`；步骤：`qr`、`scanned`、`pin`、`fields`、`external_verify`、`device_code` |
@@ -138,10 +138,10 @@
 | `im.open_dm` | `covey/app/web/web_plugins.py` | 按联系人打开或创建私聊会话 |
 | `im.messages` | `covey/app/web/web_plugins.py` | 拉取会话消息列表（必须按从旧到新排序返回） |
 | `im.members` | `covey/app/web/web_plugins.py` | 拉取群成员列表供 @ 补全与头像展示 |
-| `im.media` | `covey/app/web/web_plugins.py` | 按消息与图片键下载单张图片到缓存并返回本地路径 |
+| `im.media` | `covey/app/web/web_plugins.py` | 按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径 |
 | `im.avatars` | `covey/app/web/web_plugins.py` | 批量拉取联系人与群头像（单次最多 20 个键） |
-| `im.send` | `covey/app/web/web_plugins.py` | 在工作台聊天页向目标会话发送消息 |
-| `im.reply` | `covey/app/web/web_plugins.py` | 在工作台聊天页回复指定消息 |
+| `im.send` | `covey/app/web/web_plugins.py` | 在工作台聊天页向目标会话发送文本、图片或文件消息 |
+| `im.reply` | `covey/app/web/web_plugins.py` | 在工作台聊天页回复指定消息（可附带图片或文件） |
 | `workbench.view` | `covey/app/web/web_plugins.py` | 拉取 list_detail 或 dashboard 工作台页面数据 |
 | `workbench.action` | `covey/app/web/web_plugins.py` | 执行工作台页面触发的动作 |
 

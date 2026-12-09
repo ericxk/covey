@@ -10,11 +10,14 @@
  * - 转给管家 / 开新话题草稿格式化（仅预填草稿，绝不自动发送）。
  */
 import type {
+  ImCardWire,
+  ImSummaryCardWire,
   PluginImChatFilter,
   PluginImMention,
   PluginImSendResult,
   PluginImTarget,
   PluginWorkbenchRpcResult,
+  SayFile,
 } from '@shared/api.interface';
 import { dayKey, shortWhen } from './format';
 import { safeHttpsUrl } from './plugins';
@@ -25,10 +28,109 @@ export const IM_MSG_POLL_ACTIVE_MS = 3_000;
 export const IM_MSG_POLL_DIRTY_BACKOFF_MS = 12_000;
 export const IM_CHAT_LIST_POLL_MS = 10_000;
 export const IM_DIRTY_DEBOUNCE_MS = 250;
-export const IM_SEARCH_DEBOUNCE_MS = 300;
+export const IM_SEARCH_DEBOUNCE_MS = 180;
 export const IM_MEMBER_CACHE_TTL_MS = 5 * 60 * 1000;
+export const IM_MERGE_WINDOW_SEC = 300;
 
 export const CLIENT_MSG_ID_RE = /^cvm_[0-9a-f]{24}$/u;
+
+export type ImCardTone =
+  | 'default'
+  | 'blue'
+  | 'cyan'
+  | 'green'
+  | 'yellow'
+  | 'orange'
+  | 'red'
+  | 'pink'
+  | 'purple'
+  | 'indigo'
+  | 'grey';
+
+const CARD_TONES = new Set<string>([
+  'default',
+  'blue',
+  'cyan',
+  'green',
+  'yellow',
+  'orange',
+  'red',
+  'pink',
+  'purple',
+  'indigo',
+  'grey',
+]);
+
+export interface ImCardTag {
+  text: string;
+  tone?: ImCardTone;
+  solid?: boolean;
+}
+
+export interface ImCardHeader {
+  title: string;
+  subtitle?: string;
+  tone?: ImCardTone;
+  tags?: ImCardTag[];
+  openUrl?: string | null;
+}
+
+export interface ImCardField {
+  markdown: string;
+  short?: boolean;
+}
+
+export interface ImCardColumn {
+  weight?: number;
+  tone?: ImCardTone;
+  blocks: ImCardBlock[];
+}
+
+export interface ImCardTable {
+  columns: string[];
+  rows: string[][];
+  pageSize?: number;
+}
+
+export interface ImCardAction {
+  kind: 'button' | 'select' | 'input' | 'picker';
+  label: string;
+  style?: 'default' | 'primary' | 'danger' | 'text';
+  url?: string | null;
+  disabled?: boolean;
+}
+
+export type ImCardBlock =
+  | { type: 'markdown'; content: string }
+  | { type: 'divider' }
+  | { type: 'fields'; items: ImCardField[] }
+  | { type: 'columns'; columns: ImCardColumn[] }
+  | { type: 'panel'; title: string; expanded?: boolean; blocks: ImCardBlock[] }
+  | { type: 'table'; table: ImCardTable }
+  | { type: 'image'; resourceKey?: string; alt?: string; aspectRatio?: number }
+  | { type: 'file'; resourceKey?: string; name: string; sizeBytes?: number; summary?: string }
+  | { type: 'note'; content: string }
+  | { type: 'tags'; items: ImCardTag[] }
+  | { type: 'actions'; items: ImCardAction[] }
+  | { type: 'container'; tone?: ImCardTone; blocks: ImCardBlock[] }
+  | { type: 'unsupported'; label: string };
+
+export interface ImCard {
+  header?: ImCardHeader;
+  blocks: ImCardBlock[];
+  truncated?: boolean;
+  streaming?: boolean;
+  needsSourceApp?: boolean;
+}
+
+export interface ImSummaryCard {
+  variant: 'link' | 'doc' | 'share_chat' | 'share_user' | 'forward';
+  title: string;
+  subtitle?: string;
+  url?: string | null;
+  count?: number;
+  previews?: Array<{ sender: string; text: string }>;
+}
 
 export interface ImChatSummary {
   chatId: string;
@@ -53,6 +155,7 @@ export interface ImChatSummary {
   lastTs: number | string;
   dirty: boolean;
   openUrl: string | null;
+  matchSource?: 'local' | 'remote';
 }
 
 /** 文件夹行：插件把一批会话收进去（如“折叠的会话”），列表里只占一行，点进去在左栏原地看里面的会话 */
@@ -81,6 +184,7 @@ export interface ImContact {
   hasChatted: boolean;
   isExternal: boolean;
   hint: string;
+  matchSource?: 'local' | 'remote';
 }
 
 export interface ImAttachment {
@@ -88,8 +192,11 @@ export interface ImAttachment {
   name: string;
   sizeBytes?: number;
   durationSec?: number;
+  width?: number;
+  height?: number;
+  mime?: string;
   summary: string;
-  /** 插件给的资源键：插件声明了 media_read 时，拿它调 im_media 换真实图片 */
+  /** 插件给的资源键：插件声明了 media_read / media_file_read 时，拿它调 im_media 换真实图片或文件 */
   resourceKey?: string;
 }
 
@@ -116,6 +223,8 @@ export interface ImMessage {
   replyTo?: ImReplyRef;
   threadId: string;
   attachments: ImAttachment[];
+  card?: ImCard;
+  summaryCard?: ImSummaryCard;
   createdAt: number | string;
   updatedAt?: number | string;
   deleted: boolean;
@@ -126,6 +235,7 @@ export interface ImMessage {
   statusNote?: string;
   replayed?: boolean;
   retryable?: boolean;
+  localFiles?: SayFile[];
 }
 
 export interface ImMember {
@@ -180,6 +290,243 @@ function asTs(v: unknown): number | string {
   if (typeof v === 'number' && Number.isFinite(v)) return v;
   if (typeof v === 'string') return v.trim();
   return '';
+}
+
+/** 卡片与摘要卡允许的外链协议：仅 http / https / mailto */
+export function safeCardUrl(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  const s: string = raw.trim();
+  if (!s || /\s/u.test(s)) return null;
+  try {
+    const parsed = new URL(s);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:' || parsed.protocol === 'mailto:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function asTone(v: unknown): ImCardTone | undefined {
+  const s: string = asStr(v).toLowerCase();
+  return CARD_TONES.has(s) ? (s as ImCardTone) : undefined;
+}
+
+function asMatchSource(v: unknown): 'local' | 'remote' | undefined {
+  const s: string = asStr(v);
+  return s === 'local' || s === 'remote' ? s : undefined;
+}
+
+function normalizeCardTags(raw: unknown): ImCardTag[] {
+  if (!Array.isArray(raw)) return [];
+  const out: ImCardTag[] = [];
+  for (const item of raw) {
+    const o = asObj(item);
+    const text: string = asStr(o.text);
+    if (!text) continue;
+    const tone = asTone(o.tone);
+    out.push({ text, ...(tone ? { tone } : {}), ...(o.solid === true ? { solid: true } : {}) });
+  }
+  return out;
+}
+
+function normalizeCardBlocks(raw: unknown, depth = 0): ImCardBlock[] {
+  if (!Array.isArray(raw) || depth > 4) return [];
+  const out: ImCardBlock[] = [];
+  for (const item of raw) {
+    const o = asObj(item);
+    const kind: string = asStr(o.type);
+    if (!kind) continue;
+    if (kind === 'markdown') {
+      const content: string = typeof o.content === 'string' ? o.content : '';
+      if (content.trim()) out.push({ type: 'markdown', content });
+    } else if (kind === 'divider') {
+      out.push({ type: 'divider' });
+    } else if (kind === 'fields') {
+      const items: ImCardField[] = [];
+      for (const fi of Array.isArray(o.items) ? o.items : []) {
+        const fo = asObj(fi);
+        const markdown: string = typeof fo.markdown === 'string' ? fo.markdown : '';
+        if (!markdown.trim()) continue;
+        items.push({
+          markdown,
+          ...(fo.short === true ? { short: true } : {}),
+        });
+      }
+      if (items.length) out.push({ type: 'fields', items });
+    } else if (kind === 'columns') {
+      const cols: ImCardColumn[] = [];
+      for (const ci of Array.isArray(o.columns) ? o.columns : []) {
+        const co = asObj(ci);
+        const weight = asNum(co.weight);
+        const tone = asTone(co.tone);
+        const blocks = normalizeCardBlocks(co.blocks, depth + 1);
+        cols.push({
+          ...(weight && weight > 0 ? { weight } : {}),
+          ...(tone ? { tone } : {}),
+          blocks,
+        });
+      }
+      if (cols.length) out.push({ type: 'columns', columns: cols });
+    } else if (kind === 'panel') {
+      const title: string = asStr(o.title) || '详情';
+      const blocks = normalizeCardBlocks(o.blocks, depth + 1);
+      out.push({ type: 'panel', title, ...(o.expanded === true ? { expanded: true } : {}), blocks });
+    } else if (kind === 'table') {
+      const tbl = asObj(o.table);
+      const rawCols = Array.isArray(tbl.columns) ? tbl.columns : [];
+      const columns: string[] = rawCols.map((c: unknown) => asStr(c)).filter(Boolean);
+      if (!columns.length) continue;
+      const rows: string[][] = [];
+      for (const ri of Array.isArray(tbl.rows) ? tbl.rows : []) {
+        if (!Array.isArray(ri)) continue;
+        rows.push(
+          columns.map((_, idx: number) => {
+            const cell = ri[idx];
+            return typeof cell === 'string' ? cell : cell === undefined || cell === null ? '' : String(cell);
+          }),
+        );
+      }
+      const pageSize = asNum(tbl.page_size);
+      out.push({
+        type: 'table',
+        table: {
+          columns,
+          rows,
+          ...(pageSize && pageSize > 0 ? { pageSize: Math.min(50, Math.floor(pageSize)) } : {}),
+        },
+      });
+    } else if (kind === 'image') {
+      const resourceKey: string = asStr(o.resource_key);
+      const alt: string = asStr(o.alt);
+      const aspectRatio = asNum(o.aspect_ratio);
+      if (!resourceKey && !alt) continue;
+      out.push({
+        type: 'image',
+        ...(resourceKey ? { resourceKey } : {}),
+        ...(alt ? { alt } : {}),
+        ...(aspectRatio && aspectRatio > 0 ? { aspectRatio } : {}),
+      });
+    } else if (kind === 'file') {
+      const resourceKey: string = asStr(o.resource_key);
+      const name: string = asStr(o.name) || asStr(o.summary) || '文件';
+      const summary: string = asStr(o.summary);
+      const sizeBytes = asNum(o.size_bytes);
+      out.push({
+        type: 'file',
+        ...(resourceKey ? { resourceKey } : {}),
+        name,
+        ...(summary ? { summary } : {}),
+        ...(sizeBytes !== undefined && sizeBytes >= 0 ? { sizeBytes } : {}),
+      });
+    } else if (kind === 'note') {
+      const content: string = typeof o.content === 'string' ? o.content.trim() : '';
+      if (content) out.push({ type: 'note', content });
+    } else if (kind === 'tags') {
+      const items = normalizeCardTags(o.items);
+      if (items.length) out.push({ type: 'tags', items });
+    } else if (kind === 'actions') {
+      const items: ImCardAction[] = [];
+      for (const ai of Array.isArray(o.items) ? o.items : []) {
+        const ao = asObj(ai);
+        const label: string = asStr(ao.label);
+        if (!label) continue;
+        const rawKind: string = asStr(ao.kind);
+        const actionKind: ImCardAction['kind'] =
+          rawKind === 'button' || rawKind === 'select' || rawKind === 'input' || rawKind === 'picker'
+            ? rawKind
+            : 'button';
+        const rawStyle: string = asStr(ao.style);
+        const style: ImCardAction['style'] =
+          rawStyle === 'primary' || rawStyle === 'danger' || rawStyle === 'default' || rawStyle === 'text'
+            ? rawStyle
+            : undefined;
+        const url = safeCardUrl(asStr(ao.url));
+        items.push({
+          kind: actionKind,
+          label,
+          ...(style ? { style } : {}),
+          ...(url ? { url } : {}),
+          ...(ao.disabled === true ? { disabled: true } : {}),
+        });
+      }
+      if (items.length) out.push({ type: 'actions', items });
+    } else if (kind === 'container') {
+      const tone = asTone(o.tone);
+      const blocks = normalizeCardBlocks(o.blocks, depth + 1);
+      if (blocks.length) {
+        out.push({
+          type: 'container',
+          ...(tone ? { tone } : {}),
+          blocks,
+        });
+      }
+    } else if (kind === 'unsupported') {
+      const label: string = asStr(o.label) || '暂不支持在网页中展示该模块';
+      out.push({ type: 'unsupported', label });
+    }
+  }
+  return out;
+}
+
+export function normalizeImCard(raw: ImCardWire | unknown): ImCard | undefined {
+  const o = asObj(raw);
+  if (!Object.keys(o).length) return undefined;
+  const h = asObj(o.header);
+  const title: string = asStr(h.title);
+  const subtitle: string = asStr(h.subtitle);
+  const tone = asTone(h.tone);
+  const tags = normalizeCardTags(h.tags);
+  const openUrl = safeCardUrl(asStr(h.open_url));
+  const header: ImCardHeader | undefined =
+    title || tags.length
+      ? {
+          title,
+          ...(subtitle ? { subtitle } : {}),
+          ...(tone ? { tone } : {}),
+          ...(tags.length ? { tags } : {}),
+          ...(openUrl ? { openUrl } : {}),
+        }
+      : undefined;
+  const blocks = normalizeCardBlocks(o.blocks, 0);
+  if (!header && !blocks.length) return undefined;
+  return {
+    ...(header ? { header } : {}),
+    blocks,
+    ...(o.truncated === true ? { truncated: true } : {}),
+    ...(o.streaming === true ? { streaming: true } : {}),
+    ...(o.needs_source_app === true ? { needsSourceApp: true } : {}),
+  };
+}
+
+export function normalizeSummaryCard(raw: ImSummaryCardWire | unknown): ImSummaryCard | undefined {
+  const o = asObj(raw);
+  const rawVar: string = asStr(o.variant);
+  const variant: ImSummaryCard['variant'] | null =
+    rawVar === 'link' || rawVar === 'doc' || rawVar === 'share_chat' || rawVar === 'share_user' || rawVar === 'forward'
+      ? rawVar
+      : null;
+  const title: string = asStr(o.title);
+  if (!variant || !title) return undefined;
+  const subtitle: string = asStr(o.subtitle);
+  const url = safeCardUrl(asStr(o.url));
+  const count = asNum(o.count);
+  const previews: Array<{ sender: string; text: string }> = [];
+  for (const item of Array.isArray(o.previews) ? o.previews : []) {
+    const po = asObj(item);
+    const sender: string = asStr(po.sender);
+    const text: string = asStr(po.text);
+    if (sender || text) previews.push({ sender, text });
+  }
+  return {
+    variant,
+    title,
+    ...(subtitle ? { subtitle } : {}),
+    ...(url ? { url } : {}),
+    ...(count !== undefined && count >= 0 ? { count: Math.floor(count) } : {}),
+    ...(previews.length ? { previews } : {}),
+  };
 }
 
 function fallbackChar(name: string, fallback = '?'): string {
@@ -276,6 +623,7 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
     lastTs: asTs(o.last_ts),
     dirty: asBool(o.dirty),
     openUrl: safeHttpsUrl(asStr(o.open_url)),
+    ...(asMatchSource(o.match_source) ? { matchSource: asMatchSource(o.match_source) } : {}),
   };
 }
 
@@ -305,6 +653,7 @@ export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
   chats: ImChatSummary[];
   folders: ImFolder[];
   pinned: ImChatSummary[] | null;
+  pinnedTotal?: number;
   nextCursor: string;
   hasMore: boolean;
   rev: string;
@@ -327,6 +676,7 @@ export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
     if (chat) chats.push(chat);
   }
   const rawPinned: unknown = (raw as Record<string, unknown> | undefined)?.pinned;
+  const rawPinnedTotal: number | undefined = asNum((raw as Record<string, unknown> | undefined)?.pinned_total);
   return {
     notModified: raw?.not_modified === true,
     chats,
@@ -334,6 +684,7 @@ export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
     pinned: Array.isArray(rawPinned)
       ? rawPinned.map(normalizeChat).filter((c): c is ImChatSummary => c !== null)
       : null,
+    ...(rawPinnedTotal !== undefined && rawPinnedTotal >= 0 ? { pinnedTotal: Math.floor(rawPinnedTotal) } : {}),
     nextCursor: asStr(raw?.next_cursor),
     hasMore: raw?.has_more === true,
     rev: asStr(raw?.rev),
@@ -367,6 +718,7 @@ export function parseImContactsResult(raw: PluginWorkbenchRpcResult | undefined)
       hasChatted: asBool(o.has_chatted) || Boolean(existingChatId),
       isExternal: asBool(o.is_external),
       hint: asStr(o.hint),
+      ...(asMatchSource(o.match_source) ? { matchSource: asMatchSource(o.match_source) } : {}),
     });
   }
   return {
@@ -448,12 +800,18 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
     const summary: string = asStr(o.summary) || name || `[${kind}]`;
     const sizeBytes: number | undefined = asNum(o.size_bytes);
     const durationSec: number | undefined = asNum(o.duration_sec);
+    const width: number | undefined = asNum(o.width);
+    const height: number | undefined = asNum(o.height);
+    const mime: string = asStr(o.mime) || asStr(o.mime_type);
     const resourceKey: string = asStr(o.resource_key);
     out.push({
       kind,
       name: name || summary,
       ...(sizeBytes !== undefined ? { sizeBytes } : {}),
       ...(durationSec !== undefined ? { durationSec } : {}),
+      ...(width && width > 0 ? { width: Math.floor(width) } : {}),
+      ...(height && height > 0 ? { height: Math.floor(height) } : {}),
+      ...(mime ? { mime } : {}),
       summary,
       ...(resourceKey ? { resourceKey } : {}),
     });
@@ -474,6 +832,8 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     ? { msgId: replyMsgId, senderName: asStr(r.sender_name), snippet: asStr(r.snippet) }
     : undefined;
   const echoedClientId: string = asStr(o.client_msg_id);
+  const card = normalizeImCard(o.card);
+  const summaryCard = normalizeSummaryCard(o.summary_card);
   return {
     msgId,
     sender: {
@@ -489,6 +849,8 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     ...(replyTo ? { replyTo } : {}),
     threadId: asStr(o.thread_id),
     attachments: normalizeAttachments(o.attachments),
+    ...(card ? { card } : {}),
+    ...(summaryCard ? { summaryCard } : {}),
     createdAt: asTs(o.created_at),
     ...(o.updated_at !== undefined ? { updatedAt: asTs(o.updated_at) } : {}),
     deleted: asBool(o.deleted),
@@ -574,6 +936,9 @@ export function parseImSendResult(
 ): {
   outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';
   msgId: string;
+  msgIds?: string[];
+  sentCount?: number;
+  failedCount?: number;
   chatId: string;
   createdAt: number | string;
   replayed: boolean;
@@ -625,9 +990,17 @@ export function parseImSendResult(
     reauthHint: raw.reauth_hint || '',
     isPermissionOrAuth: raw.error_code === 'permission_denied' || raw.error_code === 'auth_expired',
   });
+  const msgIds: string[] = Array.isArray(raw.msg_ids)
+    ? raw.msg_ids.filter((x: unknown): x is string => typeof x === 'string' && x.trim().length > 0).map((s: string) => s.trim())
+    : [];
+  const sentCount = asNum(raw.sent_count);
+  const failedCount = asNum(raw.failed_count);
   return {
     outcome,
-    msgId: asStr(raw.msg_id),
+    msgId: asStr(raw.msg_id) || msgIds[0] || '',
+    ...(msgIds.length ? { msgIds } : {}),
+    ...(sentCount !== undefined ? { sentCount: Math.max(0, Math.floor(sentCount)) } : {}),
+    ...(failedCount !== undefined ? { failedCount: Math.max(0, Math.floor(failedCount)) } : {}),
     chatId: asStr(raw.chat_id),
     createdAt: asTs(raw.created_at),
     replayed: raw.replayed === true,
@@ -776,6 +1149,7 @@ export interface ImListCache {
   chats: ImChatSummary[];
   folders: ImFolder[];
   pinned: ImChatSummary[];
+  pinnedTotal?: number;
   nextCursor: string;
   hasMore: boolean;
   rev: string;
@@ -796,6 +1170,38 @@ export interface ImMediaImage {
   id: string;
   w: number;
   h: number;
+}
+
+/** 聊天普通文件送上网页后的编号与元信息（按 /api/uploads/:id/download 下载） */
+export interface ImMediaFile {
+  fileId: string;
+  name: string;
+  mime: string;
+  size: number;
+}
+
+export function parseImMediaFileResult(raw: PluginWorkbenchRpcResult | undefined): {
+  file: ImMediaFile | null;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) return { file: null, error };
+  const fileId: string = asStr(raw?.file_id);
+  if (!/^[0-9a-f]{16,64}$/u.test(fileId)) {
+    return {
+      file: null,
+      error: { errorCode: 'bad_result', errorText: '文件没取到', missingScopes: [], reauthHint: '', isPermissionOrAuth: false },
+    };
+  }
+  return {
+    file: {
+      fileId,
+      name: asStr(raw?.name) || '文件',
+      mime: asStr(raw?.mime) || 'application/octet-stream',
+      size: Math.max(0, Math.floor(asNum(raw?.size) ?? 0)),
+    },
+    error: null,
+  };
 }
 
 export function mediaKey(appKey: string, chatId: string, msgId: string, resourceKey: string): string {
@@ -1127,4 +1533,236 @@ export function filterChatsLocal(
       || c.subtitle.toLowerCase().includes(kw)
       || c.lastSnippet.toLowerCase().includes(kw);
   });
+}
+
+/** 0 ms 本地优先检索：同时覆盖当前列表、置顶与已知会话（不受当前筛选 tab 限制），按前缀/标题/摘要排序 */
+export function searchLocalSnapshot(
+  query: string,
+  sources: {
+    chats: readonly ImChatSummary[];
+    pinned?: readonly ImChatSummary[];
+    extra?: readonly ImChatSummary[];
+  },
+): ImChatSummary[] {
+  const kw: string = query.trim().toLowerCase();
+  if (!kw) return [];
+  const seen = new Set<string>();
+  const scored: Array<{ chat: ImChatSummary; score: number; ts: number }> = [];
+  const all: ImChatSummary[] = [
+    ...(sources.pinned ?? []),
+    ...sources.chats,
+    ...(sources.extra ?? []),
+  ];
+  for (const c of all) {
+    if (seen.has(c.chatId)) continue;
+    seen.add(c.chatId);
+    const title: string = c.title.toLowerCase();
+    const sub: string = c.subtitle.toLowerCase();
+    const sender: string = c.lastSenderName.toLowerCase();
+    const snip: string = c.lastSnippet.toLowerCase();
+    let score = 0;
+    if (title === kw) score = 5;
+    else if (title.startsWith(kw)) score = 4;
+    else if (title.includes(kw)) score = 3;
+    else if (sub.includes(kw) || sender.includes(kw)) score = 2;
+    else if (snip.includes(kw)) score = 1;
+    if (score > 0) {
+      scored.push({
+        chat: { ...c, matchSource: 'local' },
+        score,
+        ts: tsSeconds(c.lastTs) ?? 0,
+      });
+    }
+  }
+  scored.sort((a, b) => b.score - a.score || b.ts - a.ts);
+  return scored.map((s) => s.chat);
+}
+
+/** 搜索结果关键词安全切分（纯 React 高亮，绝不拼 HTML） */
+export function highlightQuerySegments(text: string, query: string): Array<{ text: string; hit: boolean }> {
+  if (!text) return [];
+  const q: string = query.trim();
+  if (!q) return [{ text, hit: false }];
+  const lowerText: string = text.toLowerCase();
+  const lowerQ: string = q.toLowerCase();
+  const out: Array<{ text: string; hit: boolean }> = [];
+  let pos = 0;
+  let idx: number = lowerText.indexOf(lowerQ, pos);
+  while (idx !== -1) {
+    if (idx > pos) out.push({ text: text.slice(pos, idx), hit: false });
+    out.push({ text: text.slice(idx, idx + lowerQ.length), hit: true });
+    pos = idx + lowerQ.length;
+    idx = lowerText.indexOf(lowerQ, pos);
+  }
+  if (pos < text.length) out.push({ text: text.slice(pos), hit: false });
+  return out;
+}
+
+const URL_IN_TEXT_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gu;
+const TRAILING_PUNCT_RE = /[.,!?;:\])]+$/u;
+
+/** 同时切分 @ 提及与 http(s) 链接，供普通消息气泡渲染（纯 React） */
+export function splitMessageSegments(
+  text: string,
+  mentions?: readonly PluginImMention[],
+): Array<{ kind: 'text' | 'mention' | 'url'; text: string; href?: string }> {
+  const mentionParts = splitMentionSegments(text, mentions);
+  const out: Array<{ kind: 'text' | 'mention' | 'url'; text: string; href?: string }> = [];
+  for (const part of mentionParts) {
+    if (part.isMention) {
+      out.push({ kind: 'mention', text: part.text });
+      continue;
+    }
+    const raw: string = part.text;
+    let last = 0;
+    for (const m of raw.matchAll(URL_IN_TEXT_RE)) {
+      if (m.index === undefined) continue;
+      let token: string = m[0];
+      let trail = '';
+      const pm = TRAILING_PUNCT_RE.exec(token);
+      if (pm) {
+        // 保留成对圆括号（如维基百科 URL），其余末尾标点剥离回纯文本
+        let cut: string = pm[0];
+        let body: string = token.slice(0, token.length - cut.length);
+        while (cut.startsWith(')') && (body.match(/\(/gu)?.length ?? 0) > (body.match(/\)/gu)?.length ?? 0)) {
+          body += ')';
+          cut = cut.slice(1);
+        }
+        token = body;
+        trail = cut;
+      }
+      const safe = safeHttpsUrl(token);
+      if (!safe) continue;
+      if (m.index > last) out.push({ kind: 'text', text: raw.slice(last, m.index) });
+      out.push({ kind: 'url', text: token, href: safe });
+      if (trail) out.push({ kind: 'text', text: trail });
+      last = m.index + m[0].length;
+    }
+    if (last < raw.length) out.push({ kind: 'text', text: raw.slice(last) });
+  }
+  return out;
+}
+
+/** 消息日期键（上海时间 YYYY-MM-DD）；无时间返回空串 */
+export function messageDayKey(ts: number | string): string {
+  const sec = tsSeconds(ts);
+  return sec === null ? '' : dayKey(sec);
+}
+
+/** 消息流日期分隔线文案：今天 / 昨天 / 一周内星期几 / 今年 M月D日 / 跨年 YYYY年M月D日 */
+export function dateDividerLabel(ts: number | string, nowSec: number = Date.now() / 1000): string {
+  const sec = tsSeconds(ts);
+  if (sec === null) return '';
+  const day: string = dayKey(sec);
+  if (day === dayKey(nowSec)) return '今天';
+  if (day === dayKey(nowSec - 86400)) return '昨天';
+  const [y, m, d] = day.split('-').map(Number);
+  const [ny, nm, nd] = dayKey(nowSec).split('-').map(Number);
+  const daysAgo: number = Math.round((Date.UTC(ny, nm - 1, nd) - Date.UTC(y, m - 1, d)) / 86400000);
+  if (daysAgo > 1 && daysAgo < 7) return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return y === ny ? `${m}月${d}日` : `${y}年${m}月${d}日`;
+}
+
+/** 同人 5 分钟内连续普通消息合并：隐藏后续头像与姓名，保留悬停时间 */
+export function shouldMergeMessages(prev: ImMessage | undefined, cur: ImMessage): boolean {
+  if (!prev) return false;
+  if (prev.deleted || cur.deleted) return false;
+  if (prev.card || cur.card || prev.summaryCard || cur.summaryCard) return false;
+  if (cur.replyTo) return false;
+  if (prev.sender.kind === 'system' || cur.sender.kind === 'system') return false;
+  if (prev.sender.isSelf !== cur.sender.isSelf) return false;
+  const sameSender: boolean = prev.sender.id && cur.sender.id
+    ? prev.sender.id === cur.sender.id
+    : prev.sender.name === cur.sender.name;
+  if (!sameSender) return false;
+  const t1 = tsSeconds(prev.createdAt);
+  const t2 = tsSeconds(cur.createdAt);
+  if (t1 === null || t2 === null) return false;
+  if (dayKey(t1) !== dayKey(t2)) return false;
+  const gap: number = t2 - t1;
+  return gap >= 0 && gap <= IM_MERGE_WINDOW_SEC;
+}
+
+/** 置顶网格折叠计算：默认 2 行，超出时末格让给展开圆钮并汇总折叠项未读（未免打扰优先红，全免打扰灰） */
+export function computePinnedCollapse(
+  pinned: readonly ImChatSummary[],
+  cols: number,
+  opts: { expanded?: boolean; rows?: number; pinnedTotal?: number } = {},
+): {
+  visible: ImChatSummary[];
+  hidden: ImChatSummary[];
+  showExpand: boolean;
+  showCollapse: boolean;
+  hiddenUnread: number;
+  hiddenHasDot: boolean;
+  hiddenAllMuted: boolean;
+  totalCount: number;
+} {
+  const safeCols: number = Math.max(3, Math.floor(cols));
+  const rows: number = Math.max(1, Math.floor(opts.rows ?? 2));
+  const cap: number = safeCols * rows;
+  const totalCount: number = Math.max(pinned.length, opts.pinnedTotal ?? 0);
+  if (pinned.length <= cap) {
+    return {
+      visible: [...pinned],
+      hidden: [],
+      showExpand: false,
+      showCollapse: false,
+      hiddenUnread: 0,
+      hiddenHasDot: false,
+      hiddenAllMuted: false,
+      totalCount,
+    };
+  }
+  if (opts.expanded) {
+    return {
+      visible: [...pinned],
+      hidden: [],
+      showExpand: false,
+      showCollapse: true,
+      hiddenUnread: 0,
+      hiddenHasDot: false,
+      hiddenAllMuted: false,
+      totalCount,
+    };
+  }
+  const visible: ImChatSummary[] = pinned.slice(0, Math.max(1, cap - 1));
+  const hidden: ImChatSummary[] = pinned.slice(visible.length);
+  let redCount = 0;
+  let redDot = false;
+  let mutedCount = 0;
+  let mutedDot = false;
+  for (const c of hidden) {
+    const cnt: number = c.unreadHint === 'count' ? c.unreadCount : 0;
+    const dot: boolean = c.dirty || c.unreadHint === 'dot';
+    if (c.muted) {
+      mutedCount += cnt;
+      if (dot) mutedDot = true;
+    } else {
+      redCount += cnt;
+      if (dot) redDot = true;
+    }
+  }
+  const hasRed: boolean = redCount > 0 || redDot;
+  return {
+    visible,
+    hidden,
+    showExpand: true,
+    showCollapse: false,
+    hiddenUnread: hasRed ? redCount : mutedCount,
+    hiddenHasDot: hasRed ? (redCount === 0 && redDot) : (mutedCount === 0 && mutedDot),
+    hiddenAllMuted: !hasRed && (mutedCount > 0 || mutedDot),
+    totalCount,
+  };
+}
+
+/** 附件发送时的本地占位摘要（用于无文字纯附件发送的会话副标题与回执） */
+export function imAttachmentSummaryText(files: readonly SayFile[]): string {
+  if (!files.length) return '';
+  const imgs = files.filter((f: SayFile) => f.mime.startsWith('image/'));
+  if (imgs.length === files.length) {
+    return imgs.length === 1 ? '[图片]' : `[图片] ×${imgs.length}`;
+  }
+  if (files.length === 1) return `[文件] ${files[0].name}`;
+  return `[文件] ${files[0].name} 等 ${files.length} 个附件`;
 }

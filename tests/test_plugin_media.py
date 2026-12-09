@@ -70,6 +70,22 @@ class ReadPictureTest(unittest.TestCase):
         self.assertEqual(plugin_media.sniff(b"RIFF\x00\x00\x00\x00WEBPVP8 "), "image/webp")
         self.assertIsNone(plugin_media.sniff(b"<svg xmlns='http://www.w3.org/2000/svg'/>"))
 
+    def test_read_file_allows_non_image_inside_root_and_still_blocks_escapes(self):
+        doc = self.root / "media" / "report.pdf"
+        doc.write_bytes(b"%PDF-1.4 demo")
+        self.assertEqual(plugin_media.read_file(self.root, str(doc), 1024), b"%PDF-1.4 demo")
+        with self.assertRaises(plugin_media.MediaRefused) as caught:
+            plugin_media.read_file(self.root, str(self.outside), 1024)
+        self.assertIn("不在插件自己的数据目录里", str(caught.exception))
+        link = self.root / "media" / "doc-link.pdf"
+        link.symlink_to(self.outside)
+        with self.assertRaises(plugin_media.MediaRefused) as caught:
+            plugin_media.read_file(self.root, str(link), 1024)
+        self.assertIn("软链", str(caught.exception))
+        with self.assertRaises(plugin_media.MediaRefused) as caught:
+            plugin_media.read_file(self.root, str(doc), 4)
+        self.assertIn("超出范围", str(caught.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -339,6 +339,29 @@ export class WorkbenchController {
     return this.uploads.done(id);
   }
 
+  /** v87：下载聊天插件推送的普通文件（强制 attachment + nosniff + sandbox 防 XSS，逐片写出避免峰值翻倍） */
+  @Get('uploads/:id/download')
+  async uploadDownload(@Req() req: Request, @Res() res: Response, @Param('id') id: string): Promise<void> {
+    mustBeOwner(req);
+    res.setHeader('Cache-Control', 'no-store');
+    const meta = await this.uploads.openDownload(id);
+    const first: Buffer = meta.parts > 0 ? await this.uploads.readPartBuffer(id, 0) : Buffer.alloc(0);
+    const asciiName: string = meta.name.replace(/[^\x20-\x7e]/gu, '_').replace(/["\\]/gu, '_') || 'download';
+    const utf8Name: string = encodeURIComponent(meta.name);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Length', String(meta.size));
+    res.setHeader('Content-Disposition', `attachment; filename="${asciiName}"; filename*=UTF-8''${utf8Name}`);
+    res.setHeader('Cache-Control', 'private, max-age=3600, no-transform');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    if (first.length) res.write(first);
+    for (let n = 1; n < meta.parts; n += 1) {
+      const chunk: Buffer = await this.uploads.readPartBuffer(id, n);
+      res.write(chunk);
+    }
+    res.end();
+  }
+
   /** K5（T1082）：Covey 回执随带了条目时，响应带 patched；v70 steps_fetch 随带最大 2 MiB 步骤 data，走 respond() 流式写出避免平台日志拦截器二次序列化 */
   @Get('outbox/:opId')
   outboxStatus(@Req() req: Request, @Res() res: Response, @Param('opId') opId: string, @Query('wait') wait?: string): Promise<void> {

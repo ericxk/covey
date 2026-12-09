@@ -19,25 +19,42 @@ type Size = 'thumb' | 'full';
 export type DrawnImage = TurnImage & { src?: string };
 const KEPT = 300;
 const MAX_CONCURRENT = 4;
+const AVATAR_KEPT = 800;
+const AVATAR_MAX_CONCURRENT = 6;
+
+const fetchImageBlob = (id: string, v: Size): Promise<ImageFetchResult> =>
+  axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, method: 'GET', params: { v }, responseType: 'blob' })
+    .then((res: { data: unknown }): ImageFetchResult => ({ got: { url: URL.createObjectURL(res.data as Blob) } }))
+    .catch((err: { response?: { status?: number; headers?: Record<string, unknown> } }): ImageFetchResult => {
+      const status = err?.response?.status;
+      const got = gotOf(status);
+      const wait = status === 429 || status === 503 ? retryAfterMs(err?.response?.headers, 0) : 0;
+      return wait > 0 ? { got, retryAfterMs: wait } : { got };
+    });
 
 const pool = createImagePool<[string, Size]>({
   limit: KEPT,
   maxConcurrent: MAX_CONCURRENT,
-  fetchImage: (id: string, v: Size): Promise<ImageFetchResult> =>
-    axiosForBackend({ url: `/api/images/${encodeURIComponent(id)}`, method: 'GET', params: { v }, responseType: 'blob' })
-      .then((res: { data: unknown }): ImageFetchResult => ({ got: { url: URL.createObjectURL(res.data as Blob) } }))
-      .catch((err: { response?: { status?: number; headers?: Record<string, unknown> } }): ImageFetchResult => {
-        const status = err?.response?.status;
-        const got = gotOf(status);
-        const wait = status === 429 || status === 503 ? retryAfterMs(err?.response?.headers, 0) : 0;
-        return wait > 0 ? { got, retryAfterMs: wait } : { got };
-      }),
+  fetchImage: fetchImageBlob,
+  revoke: (url: string): void => URL.revokeObjectURL(url),
+});
+
+/** 聊天头像专用缓存池（800 槽 / 6 并发），与大图池隔离以免首屏列表头像被大图挤出 */
+const avatarPool = createImagePool<[string, Size]>({
+  limit: AVATAR_KEPT,
+  maxConcurrent: AVATAR_MAX_CONCURRENT,
+  fetchImage: fetchImageBlob,
   revoke: (url: string): void => URL.revokeObjectURL(url),
 });
 
 /** 一张图的 blob: 地址、“再试一次”和解码出错时清缓存重拉；`on` 为 false 时先不取（还没滚到眼前）。
  *  挂载期间持有绑定具体缓存条目的租约句柄，绝不被容量上限或同 key 破图失效误伤；卸载后归还对应条目引用。 */
-function useImage(id: string | undefined, v: Size, on = true): [Got | null, () => void, () => void] {
+function useImage(
+  id: string | undefined,
+  v: Size,
+  on = true,
+  targetPool: typeof pool = pool,
+): [Got | null, () => void, () => void] {
   const [got, setGot] = useState<Got | null>(null);
   const [round, setRound] = useState<number>(0);
   const curUrlRef = useRef<string | undefined>(undefined);
@@ -61,7 +78,7 @@ function useImage(id: string | undefined, v: Size, on = true): [Got | null, () =
     setGot(null);
     const go = (): void => {
       drop();
-      const nextLease: ImageLease = pool.acquire(key, id, v);
+      const nextLease: ImageLease = targetPool.acquire(key, id, v);
       lease = nextLease;
       void nextLease.promise.then((res: ImageFetchResult) => {
         if (!live || lease !== nextLease) {
@@ -86,13 +103,13 @@ function useImage(id: string | undefined, v: Size, on = true): [Got | null, () =
       if (timer) clearTimeout(timer);
       drop();
     };
-  }, [id, v, on, round]);
+  }, [id, v, on, round, targetPool]);
   const again = useCallback((): void => setRound((r: number) => r + 1), []);
   const onBroken = useCallback((): void => {
     if (!id) return;
-    pool.invalidate(`${id}:${v}`, curUrlRef.current);
+    targetPool.invalidate(`${id}:${v}`, curUrlRef.current);
     setRound((r: number) => r + 1);
-  }, [id, v]);
+  }, [id, v, targetPool]);
   return [id ? got : 'gone', again, onBroken];
 }
 
@@ -168,9 +185,9 @@ export const ReuseThumbImg: React.FC<{ id: string; className?: string }> = ({ id
   return <span className="cp-ficon" aria-hidden="true"><ImageOff /></span>;
 };
 
-/** 一张受鉴权图片的 blob: 地址（还没取到、取不到时是 null）和破图时清缓存重拉：聊天头像这类自己画回退的小图用 */
+/** 一张受鉴权头像图片的 blob: 地址（走独立 800 槽 / 6 并发头像池，与大图隔离）和破图重拉 */
 export function useShownImageUrl(id: string | undefined): [string | null, () => void] {
-  const [got, , onBroken] = useImage(id, 'thumb', Boolean(id));
+  const [got, , onBroken] = useImage(id, 'thumb', Boolean(id), avatarPool);
   return [got && typeof got === 'object' ? got.url : null, onBroken];
 }
 

@@ -128,6 +128,8 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "reply",
     "reply_in_thread",
     "send_text",
+    "send_image",
+    "send_file",
     "read_never_marks_read",
     "dirty_hint_realtime",
     "prefill_draft",
@@ -135,6 +137,9 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "external_open",
     "refresh",
     "media_read",
+    "media_file_read",
+    "rich_card",
+    "pinned_expand",
     "avatars",
     "folders",
     "filter_unread",
@@ -654,6 +659,14 @@ class WorkbenchEntrySpec:
     def send_text(self) -> bool:
         return self.capabilities_dict().get("send_text", False)
 
+    @property
+    def send_image(self) -> bool:
+        return self.capabilities_dict().get("send_image", False)
+
+    @property
+    def send_file(self) -> bool:
+        return self.capabilities_dict().get("send_file", False)
+
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
             "id": self.id,
@@ -874,12 +887,16 @@ def _normalize_workbench_perms(
             entry_id = item.id
             template = item.template
             send_text = item.send_text
+            send_image = item.send_image
+            send_file = item.send_file
             ext_url = item.external_url
         elif isinstance(item, dict):
             entry_id = str(item.get("id") or "").strip()
             template = str(item.get("template") or "").strip()
             caps = item.get("capabilities")
             send_text = bool(caps.get("send_text")) if isinstance(caps, dict) else False
+            send_image = bool(caps.get("send_image")) if isinstance(caps, dict) else False
+            send_file = bool(caps.get("send_file")) if isinstance(caps, dict) else False
             ext_url = str(item.get("external_url") or "").strip()
         else:
             continue
@@ -890,6 +907,11 @@ def _normalize_workbench_perms(
             "template": template,
             "send_text": send_text,
         }
+        # Only include optional outbound media flags when granted so older manifests keep their exact digest.
+        if send_image:
+            row["send_image"] = True
+        if send_file:
+            row["send_file"] = True
         if ext_url:
             row["external_url"] = ext_url
         rows.append(row)
@@ -959,6 +981,8 @@ def diff_permissions(
             "write_confirmation_relaxed": False,
             "added_workbench": sorted(new_wb),
             "send_text_added": any(row["send_text"] for row in new_wb.values()),
+            "send_image_added": any(row.get("send_image", False) for row in new_wb.values()),
+            "send_file_added": any(row.get("send_file", False) for row in new_wb.values()),
             "added_summary": list(new_perms.get("summary") or ()),
             "added_grants": [grant for grant in GRANT_FLAGS if new_perms.get(grant)],
         }
@@ -985,6 +1009,14 @@ def diff_permissions(
         row["send_text"] and not (old_wb.get(eid, {}).get("send_text", False))
         for eid, row in new_wb.items()
     )
+    send_image_added = any(
+        row.get("send_image", False) and not (old_wb.get(eid, {}).get("send_image", False))
+        for eid, row in new_wb.items()
+    )
+    send_file_added = any(
+        row.get("send_file", False) and not (old_wb.get(eid, {}).get("send_file", False))
+        for eid, row in new_wb.items()
+    )
     url_changed = sorted(
         eid
         for eid, row in new_wb.items()
@@ -1009,6 +1041,14 @@ def diff_permissions(
         note = "新增工作台直接发消息能力（send_text）"
         if note not in added_summary:
             added_summary.append(note)
+    if send_image_added:
+        note = "新增工作台发图片能力（send_image）"
+        if note not in added_summary:
+            added_summary.append(note)
+    if send_file_added:
+        note = "新增工作台发文件能力（send_file）"
+        if note not in added_summary:
+            added_summary.append(note)
     for eid in url_changed:
         note = f"工作台入口 {eid} 变更外部跳转地址"
         if note not in added_summary:
@@ -1031,6 +1071,8 @@ def diff_permissions(
         or added_workbench
         or template_changed
         or send_text_added
+        or send_image_added
+        or send_file_added
         or url_changed
     )
     return {
@@ -1043,6 +1085,8 @@ def diff_permissions(
         "write_confirmation_relaxed": write_relaxed,
         "added_workbench": added_workbench,
         "send_text_added": send_text_added,
+        "send_image_added": send_image_added,
+        "send_file_added": send_file_added,
         "added_summary": added_summary,
         "added_grants": added_grants,
     }

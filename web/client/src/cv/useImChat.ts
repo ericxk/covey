@@ -16,8 +16,9 @@ import type {
   PluginImSendResult,
   PluginOpPayload,
   PluginWorkbenchRpcResult,
+  SayFile,
 } from '@shared/api.interface';
-import { getServerDegraded } from '@client/src/api/workbench';
+import { downloadUploadFile, getServerDegraded } from '@client/src/api/workbench';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { sendOp, type OpResult } from './sendOp';
 import type { WorkbenchAppItem } from './workbenchApps';
@@ -27,6 +28,7 @@ import {
   filterChatsLocal,
   IM_DIRTY_DEBOUNCE_MS,
   IM_SEARCH_DEBOUNCE_MS,
+  imAttachmentSummaryText,
   imChatMemory,
   imListView,
   mediaKey,
@@ -37,12 +39,14 @@ import {
   parseImChatsResult,
   parseImChatsSearchResult,
   parseImContactsResult,
+  parseImMediaFileResult,
   parseImMediaResult,
   parseImMembersResult,
   parseImMessagesResult,
   parseImOpenDmResult,
   parseImSendResult,
   pruneUnusedMentions,
+  searchLocalSnapshot,
   type ImAttachment,
   type ImChatFilter,
   type ImChatSummary,
@@ -71,6 +75,8 @@ export interface UseImChatState {
   folders: ImFolder[];
   /** 置顶的会话（按置顶顺序） */
   pinned: ImChatSummary[];
+  /** 置顶总数（插件给 pinned_total 时以它为准，未给按 pinned.length） */
+  pinnedTotal: number;
   /** 正在看哪个文件夹里面；null 是在主列表 */
   openFolder: ImFolder | null;
   enterFolder: (folder: ImFolder) => void;
@@ -87,6 +93,8 @@ export interface UseImChatState {
   triggerRemoteSearch: () => void;
   clearSearch: () => void;
   searchLoading: boolean;
+  /** 0 ms 本地优先命中的会话（横跨主列表、置顶与已缓存视图） */
+  localSearchChats: ImChatSummary[];
   searchContacts: ImContact[];
   searchChats: ImChatSummary[];
   searchIndexNotice: string;
@@ -115,16 +123,20 @@ export interface UseImChatState {
   replyInThread: boolean;
   setReplyInThread: (v: boolean) => void;
   sending: boolean;
-  sendMessage: (text: string, mentions: readonly PluginImMention[]) => Promise<{
+  sendMessage: (text: string, mentions: readonly PluginImMention[], files?: readonly SayFile[]) => Promise<{
     outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';
     keepDraft: boolean;
   }>;
+  retryFailedMessage: (msgId: string) => Promise<void>;
+  dismissLocalMessage: (msgId: string) => void;
   permError: ImRpcErrorInfo | null;
   dismissPermError: () => void;
   rateLimitNote: string;
   loadMoreChats: () => Promise<void>;
   /** 换一张聊天图片的网页图片编号；拿不到时给一句原因 */
   fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
+  /** 下载聊天里的普通文件（走 im_media kind='file' + /api/uploads/:id/download） */
+  downloadMediaFile: (chatId: string, msgId: string, att: { resourceKey?: string; name?: string }) => Promise<{ ok: boolean; reason?: string }>;
 }
 
 /** 同时最多几张聊天图片在取：Bridge 那边图片单走一条道，多了也是排队 */
@@ -165,11 +177,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [filter, setFilterState] = useState<ImChatFilter>('all');
   const [folders, setFolders] = useState<ImFolder[]>(() => imChatMemory.list(app.key, 'all')?.folders ?? []);
   const [pinned, setPinned] = useState<ImChatSummary[]>(() => imChatMemory.list(app.key, 'all')?.pinned ?? []);
+  const [pinnedTotal, setPinnedTotal] = useState<number>(() => imChatMemory.list(app.key, 'all')?.pinnedTotal ?? 0);
   const [openFolder, setOpenFolder] = useState<ImFolder | null>(null);
   const [avatarRev, setAvatarRev] = useState<number>(0);
 
   const [searchQuery, setSearchQueryState] = useState<string>('');
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
+  const [searchRemoteQuery, setSearchRemoteQuery] = useState<string>('');
   const [searchContacts, setSearchContacts] = useState<ImContact[]>([]);
   const [searchChats, setSearchChats] = useState<ImChatSummary[]>([]);
   const [searchIndexNotice, setSearchIndexNotice] = useState<string>('');
@@ -274,6 +288,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setChats([]);
     setFolders([]);
     setPinned([]);
+    setPinnedTotal(0);
     setOpenFolder(null);
     avatarQueueRef.current.waiting.clear();
     avatarQueueRef.current.missed.clear();
@@ -282,6 +297,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setChatsHasMore(false);
     setChatsError('');
     setSearchQueryState('');
+    setSearchRemoteQuery('');
     setSearchContacts([]);
     setSearchChats([]);
     setSearchIndexNotice('');
@@ -358,10 +374,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       // 文件夹和置顶跟着首页走；翻页只追加会话，不动它们
       const nextFolders: ImFolder[] = opts.cursor ? [...(cachedList?.folders ?? []), ...parsed.folders] : parsed.folders;
       const nextPinned: ImChatSummary[] = opts.cursor || parsed.pinned === null ? (cachedList?.pinned ?? []) : parsed.pinned;
+      const nextPinnedTotal: number =
+        opts.cursor
+          ? (cachedList?.pinnedTotal ?? nextPinned.length)
+          : (parsed.pinnedTotal ?? (parsed.pinned !== null ? parsed.pinned.length : (cachedList?.pinnedTotal ?? nextPinned.length)));
       imChatMemory.putList(keyAtCall, view, {
         chats: nextChats,
         folders: nextFolders,
         pinned: nextPinned,
+        pinnedTotal: nextPinnedTotal,
         nextCursor: parsed.nextCursor,
         hasMore: parsed.hasMore,
         rev: parsed.rev,
@@ -369,6 +390,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setChats(nextChats);
       setFolders(nextFolders);
       setPinned(nextPinned);
+      setPinnedTotal(nextPinnedTotal);
     },
     [entryId, filter, handleRpcError, openFolder, pluginId, runPluginOp, runUserOp],
   );
@@ -381,6 +403,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setChats(cachedList.chats);
       setFolders(cachedList.folders);
       setPinned(cachedList.pinned);
+      setPinnedTotal(cachedList.pinnedTotal ?? cachedList.pinned.length);
       setChatsNextCursor(cachedList.nextCursor);
       setChatsHasMore(cachedList.hasMore);
       chatsRevRef.current = cachedList.rev;
@@ -541,9 +564,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       ...pinned.map((c: ImChatSummary) => c.avatarKey),
       ...chats.map((c: ImChatSummary) => c.avatarKey),
       ...folders.map((f: ImFolder) => f.avatarKey),
-      ...messages.map((m: ImMessage) => m.sender.avatarKey),
       ...searchContacts.map((c: ImContact) => c.avatarKey),
       ...searchChats.map((c: ImChatSummary) => c.avatarKey),
+      ...messages.map((m: ImMessage) => m.sender.avatarKey),
     ];
     for (const key of keys) {
       if (!key || q.missed.has(key) || imChatMemory.avatar(app.key, key)) continue;
@@ -715,12 +738,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       ]);
       if (!aliveRef.current || searchReqSeqRef.current !== seq) return;
       setSearchLoading(false);
+      setSearchRemoteQuery(q);
       const notices: string[] = [];
+      let nextContacts: ImContact[] = [];
+      let nextChats: ImChatSummary[] = [];
       if (cRes && cRes.phase === 'done') {
         const parsedC = parseImContactsResult(cRes.data as PluginWorkbenchRpcResult | undefined);
         if (parsedC.error) handleRpcError(parsedC.error);
         else {
-          setSearchContacts(parsedC.contacts);
+          nextContacts = parsedC.contacts;
           if (parsedC.indexDelayNotice) notices.push(parsedC.indexDelayNotice);
         }
       }
@@ -728,31 +754,36 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         const parsedG = parseImChatsSearchResult(gRes.data as PluginWorkbenchRpcResult | undefined);
         if (parsedG.error) handleRpcError(parsedG.error);
         else {
-          setSearchChats(parsedG.chats);
+          nextChats = parsedG.chats;
           if (parsedG.indexDelayNotice) notices.push(parsedG.indexDelayNotice);
         }
       }
+      setSearchContacts(nextContacts);
+      setSearchChats(nextChats);
       setSearchIndexNotice(notices[0] || '');
     },
     [app.capabilities.search_chats, app.capabilities.search_contacts, entryId, handleRpcError, pluginId, runUserOp],
   );
 
-  // 搜索输入 500ms 防抖
+  // 搜索输入 180ms 防抖：输入非空词立刻进 loading 态，防抖窗口内绝不闪现假空态
   useEffect(() => {
     const q: string = searchQuery.trim();
     if (!q) {
       searchReqSeqRef.current += 1;
       setSearchLoading(false);
+      setSearchRemoteQuery('');
       setSearchContacts([]);
       setSearchChats([]);
       setSearchIndexNotice('');
       return undefined;
     }
+    const canRemote: boolean = app.capabilities.search_contacts !== false || app.capabilities.search_chats !== false;
+    if (canRemote) setSearchLoading(true);
     const timer: number = window.setTimeout(() => {
       void executeRemoteSearch(q);
     }, IM_SEARCH_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [searchQuery, executeRemoteSearch]);
+  }, [app.capabilities.search_chats, app.capabilities.search_contacts, searchQuery, executeRemoteSearch]);
 
   const triggerRemoteSearch = useCallback((): void => {
     if (searchQuery.trim()) void executeRemoteSearch(searchQuery);
@@ -761,6 +792,27 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const clearSearch = useCallback((): void => {
     setSearchQueryState('');
   }, []);
+
+  const localSearchChats: ImChatSummary[] = useMemo(() => {
+    const q: string = searchQuery.trim();
+    if (!q) return [];
+    const allList = imChatMemory.list(app.key, 'all');
+    return searchLocalSnapshot(q, {
+      chats,
+      pinned,
+      extra: allList?.chats,
+    });
+  }, [app.key, chats, pinned, searchQuery]);
+
+  // 仅当在线检索结果对应当前关键词时展示，避免切换关键词瞬间闪旧词结果
+  const currentSearchContacts: ImContact[] = useMemo(
+    () => (searchRemoteQuery === searchQuery.trim() ? searchContacts : []),
+    [searchContacts, searchQuery, searchRemoteQuery],
+  );
+  const currentSearchChats: ImChatSummary[] = useMemo(
+    () => (searchRemoteQuery === searchQuery.trim() ? searchChats : []),
+    [searchChats, searchQuery, searchRemoteQuery],
+  );
 
   const ensureMembersLoaded = useCallback(
     async (chatId: string): Promise<void> => {
@@ -854,12 +906,17 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   }, [app.dirtyRev, fetchChatList, fetchMessages, pageVisible, paneActive]);
 
   const sendMessage = useCallback(
-    async (rawText: string, rawMentions: readonly PluginImMention[]): Promise<{
+    async (
+      rawText: string,
+      rawMentions: readonly PluginImMention[],
+      rawFiles?: readonly SayFile[],
+    ): Promise<{
       outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';
       keepDraft: boolean;
     }> => {
       const text: string = rawText.trim();
-      if (!text || sending) return { outcome: 'NOT_SENT', keepDraft: true };
+      const sendFiles: SayFile[] = Array.isArray(rawFiles) ? rawFiles.filter(Boolean) : [];
+      if ((!text && !sendFiles.length) || sending) return { outcome: 'NOT_SENT', keepDraft: true };
       const targetChatId: string = selectedChatId || draftDm?.chatId || '';
       const draftTarget = !targetChatId ? draftDm?.draftTarget : undefined;
       if (!targetChatId && !draftTarget) return { outcome: 'NOT_SENT', keepDraft: true };
@@ -867,15 +924,23 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       const clientMsgId: string = createClientMsgId();
       const mentions: PluginImMention[] = pruneUnusedMentions(text, rawMentions);
       const optimisticId = `local_${clientMsgId}`;
+      const optimisticAtts: ImAttachment[] = sendFiles.map((f: SayFile) => ({
+        kind: f.mime.startsWith('image/') ? 'image' : 'file',
+        name: f.name,
+        sizeBytes: f.size,
+        mime: f.mime,
+        summary: f.mime.startsWith('image/') ? '[图片]' : f.name,
+      }));
       const optimistic: ImMessage = {
         msgId: optimisticId,
         sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
-        msgType: 'text',
+        msgType: sendFiles.length && !text ? (optimisticAtts.every((a) => a.kind === 'image') ? 'image' : 'file') : 'text',
         text,
         mentions,
         ...(replyTo ? { replyTo } : {}),
         threadId: '',
-        attachments: [],
+        attachments: optimisticAtts,
+        ...(sendFiles.length ? { localFiles: [...sendFiles] } : {}),
         createdAt: Math.floor(Date.now() / 1000),
         deleted: false,
         openUrl: null,
@@ -899,6 +964,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
               in_thread: replyInThread,
               text,
               ...(mentions.length ? { mentions } : {}),
+              ...(sendFiles.length ? { files: sendFiles } : {}),
             }
           : {
               action: 'im_send',
@@ -909,9 +975,10 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
               ...(draftTarget ? { target: draftTarget } : {}),
               text,
               ...(mentions.length ? { mentions } : {}),
+              ...(sendFiles.length ? { files: sendFiles } : {}),
             };
 
-      const res: OpResult = await runPluginOp(payload, 20_000);
+      const res: OpResult = await runPluginOp(payload, sendFiles.length ? 95_000 : 20_000);
       if (!aliveRef.current) return { outcome: 'UNCERTAIN', keepDraft: false };
       setSending(false);
 
@@ -923,7 +990,12 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
 
       if (parsed.outcome === 'SENT') {
         const finalId: string = parsed.msgId || optimisticId;
-        if (parsed.msgId) latestMsgIdRef.current = parsed.msgId;
+        const lastReturnedId: string = parsed.msgIds?.length ? parsed.msgIds[parsed.msgIds.length - 1] : parsed.msgId;
+        if (lastReturnedId) latestMsgIdRef.current = lastReturnedId;
+        const note: string =
+          parsed.failedCount && parsed.failedCount > 0
+            ? `已发出 ${parsed.sentCount ?? 1} 项，${parsed.failedCount} 项未发出`
+            : '已发出';
         setMessages((prev: ImMessage[]) =>
           prev.map((m: ImMessage) =>
             m.msgId === optimisticId
@@ -933,7 +1005,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
                   createdAt: parsed.createdAt || m.createdAt,
                   localStatus: 'sent',
                   replayed: parsed.replayed,
-                  statusNote: '已发出',
+                  statusNote: note,
                 }
               : m,
           ),
@@ -957,7 +1029,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             external: false,
             unreadHint: 'none',
             unreadCount: 0,
-            lastSnippet: text,
+            lastSnippet: text || imAttachmentSummaryText(sendFiles),
             lastTs: Math.floor(Date.now() / 1000),
             dirty: false,
             openUrl: draftDm.openUrl,
@@ -968,6 +1040,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           setChats((prev: ImChatSummary[]) => [createdChat, ...prev.filter((c: ImChatSummary) => c.chatId !== parsed.chatId)]);
         }
         void fetchChatList({ silent: true });
+        if (sendFiles.length && targetChatId) {
+          void fetchMessages(targetChatId, 'refresh');
+        }
         return { outcome: 'SENT', keepDraft: false };
       }
 
@@ -1006,7 +1081,65 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       setReplyInThread(false);
       return { outcome: 'UNCERTAIN', keepDraft: false };
     },
-    [draftDm, entryId, fetchChatList, handleRpcError, pluginId, replyInThread, replyTo, runPluginOp, selectedChatId, sending],
+    [draftDm, entryId, fetchChatList, fetchMessages, handleRpcError, pluginId, replyInThread, replyTo, runPluginOp, selectedChatId, sending],
+  );
+
+  const dismissLocalMessage = useCallback((msgId: string): void => {
+    setMessages((prev: ImMessage[]) => prev.filter((m: ImMessage) => !(m.msgId === msgId && m.localStatus)));
+  }, []);
+
+  const retryFailedMessage = useCallback(
+    async (msgId: string): Promise<void> => {
+      if (sending) return;
+      const target = messages.find((m: ImMessage) => m.msgId === msgId && m.localStatus === 'not_sent');
+      if (!target) return;
+      setMessages((prev: ImMessage[]) => prev.filter((m: ImMessage) => m.msgId !== msgId));
+      await sendMessage(target.text, target.mentions, target.localFiles);
+    },
+    [messages, sendMessage, sending],
+  );
+
+  const downloadMediaFile = useCallback(
+    async (
+      chatId: string,
+      msgId: string,
+      att: { resourceKey?: string; name?: string },
+    ): Promise<{ ok: boolean; reason?: string }> => {
+      if (!att.resourceKey) return { ok: false, reason: '缺少文件标识，请到原应用查看' };
+      const res: OpResult = await runUserOp(
+        {
+          action: 'im_media',
+          plugin_id: pluginId,
+          entry_id: entryId,
+          chat_id: chatId,
+          msg_id: msgId,
+          resource_key: att.resourceKey,
+          kind: 'file',
+        },
+        65_000,
+      );
+      if (res.phase !== 'done') return { ok: false, reason: res.message || '文件下载失败' };
+      const parsed = parseImMediaFileResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (!parsed.file) {
+        if (parsed.error) handleRpcError(parsed.error);
+        return { ok: false, reason: parsed.error?.errorText || '文件下载失败' };
+      }
+      try {
+        const blob: Blob = await downloadUploadFile(parsed.file.fileId);
+        const url: string = URL.createObjectURL(blob);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = parsed.file.name || att.name || 'download';
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 10_000);
+        return { ok: true };
+      } catch {
+        return { ok: false, reason: '浏览器拉取文件失败，请重试' };
+      }
+    },
+    [entryId, handleRpcError, pluginId, runUserOp],
   );
 
   const fetchMedia = useCallback(
@@ -1105,6 +1238,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     visibleChats,
     folders,
     pinned,
+    pinnedTotal,
     openFolder,
     enterFolder,
     leaveFolder,
@@ -1122,8 +1256,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     triggerRemoteSearch,
     clearSearch,
     searchLoading,
-    searchContacts,
-    searchChats,
+    localSearchChats,
+    searchContacts: currentSearchContacts,
+    searchChats: currentSearchChats,
     searchIndexNotice,
     selectedChatId,
     selectedChat,
@@ -1151,10 +1286,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setReplyInThread,
     sending,
     sendMessage,
+    retryFailedMessage,
+    dismissLocalMessage,
     permError,
     dismissPermError: () => setPermError(null),
     rateLimitNote,
     loadMoreChats,
     fetchMedia,
+    downloadMediaFile,
   };
 }

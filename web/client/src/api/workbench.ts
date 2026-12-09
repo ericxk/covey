@@ -335,6 +335,10 @@ export async function uploadDone(id: string, signal?: AbortSignal): Promise<Uplo
   const res = await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/done`, method: 'POST', ...(signal ? { signal } : {}) });
   return res.data as UploadDoneResponse;
 }
+export async function downloadUploadFile(id: string): Promise<Blob> {
+  const res = await axiosForBackend({ url: `/api/uploads/${encodeURIComponent(id)}/download`, method: 'GET', responseType: 'blob' });
+  return res.data as Blob;
+}
 
 /* v71：网页只读分享快照 */
 export async function createShare(body: CreateShareRequest): Promise<CreateShareResponse> {

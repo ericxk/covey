@@ -251,6 +251,40 @@ class WorkbenchManifestTest(unittest.TestCase):
         self.assertTrue(diff_send["send_text_added"])
         self.assertTrue(any("send_text" in line for line in diff_send["added_summary"]))
 
+    def test_v87_capabilities_and_media_send_permission_expansion(self):
+        # All 5 new v87 capability keys are accepted in manifest.
+        v87_base = _base_manifest(version="1.2.0")
+        caps = v87_base["contributes"]["workbench"][0]["capabilities"]
+        for key in ("media_file_read", "rich_card", "pinned_expand"):
+            caps[key] = True
+        mf_read = plugin_manifest.parse_manifest_dict(v87_base)
+        self.assertFalse(mf_read.workbench[0].send_image)
+        self.assertFalse(mf_read.workbench[0].send_file)
+        # Digest matches legacy manifest without send_image / send_file.
+        mf_legacy = plugin_manifest.parse_manifest_dict(_base_manifest(version="1.2.0"))
+        self.assertEqual(mf_read.permissions_digest, mf_legacy.permissions_digest)
+
+        # Turning on send_image & send_file changes permissions_digest and triggers upgrade permission expansion.
+        v87_write = _base_manifest(version="1.3.0")
+        v87_write["contributes"]["workbench"][0]["capabilities"].update(
+            {"send_image": True, "send_file": True, "media_file_read": True, "rich_card": True, "pinned_expand": True}
+        )
+        mf_write = plugin_manifest.parse_manifest_dict(v87_write)
+        self.assertTrue(mf_write.workbench[0].send_image)
+        self.assertTrue(mf_write.workbench[0].send_file)
+        self.assertNotEqual(mf_read.permissions_digest, mf_write.permissions_digest)
+        diff = plugin_manifest.diff_permissions(
+            mf_read.permissions.to_dict(),
+            mf_write.permissions.to_dict(),
+            old_workbench=mf_read.workbench,
+            new_workbench=mf_write.workbench,
+        )
+        self.assertTrue(diff["expanded"])
+        self.assertTrue(diff["send_image_added"])
+        self.assertTrue(diff["send_file_added"])
+        self.assertTrue(any("send_image" in line for line in diff["added_summary"]))
+        self.assertTrue(any("send_file" in line for line in diff["added_summary"]))
+
     def test_market_upgrade_check_and_preview_detect_send_text_expansion(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

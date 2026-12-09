@@ -12,6 +12,10 @@ import type {
   SyncLimits,
   SyncUpsertRequest,
   SyncUpsertResponse,
+  UploadDoneResponse,
+  UploadPartRequest,
+  UploadStartRequest,
+  UploadStartResponse,
 } from '@shared/api.interface';
 import { CONTRACT_VERSION, INBOX_SKIP_MAX } from '@shared/api.interface';
 import type { BlobPlace } from './workbench.blobs';
@@ -88,6 +92,27 @@ export class WorkbenchOpenApiController {
   @Get('upload/part')
   uploadPart(@Req() req: Request, @Res() res: Response, @Query('id') id?: string, @Query('n') n?: string): Promise<void> {
     return respond<OpenUploadPart>(req, res, () => this.uploads.getPart(id ?? '', Number(n ?? -1)));
+  }
+
+  /** v87：Bridge 推送聊天插件下载的普通文件（复用 uploads 分片通道，支持最大 20 MB，免增表） */
+  @Post('upload')
+  uploadStartOpen(@Body() body: UploadStartRequest): Promise<UploadStartResponse> {
+    return this.uploads.start(body);
+  }
+
+  @Post('upload/part')
+  uploadPartOpen(
+    @Req() req: Request,
+    @Query('id') qid?: string,
+    @Body() body?: UploadPartRequest & { id?: string },
+  ): Promise<{ ok: true }> {
+    forgetBody(req);
+    return this.uploads.part(qid || body?.id || '', body as UploadPartRequest);
+  }
+
+  @Post('upload/done')
+  uploadDoneOpen(@Query('id') qid?: string, @Body() body?: { id?: string }): Promise<UploadDoneResponse> {
+    return this.uploads.done(qid || body?.id || '');
   }
 
   /** K6（T1082）：skip=<seq,seq,…>（最多 64 个）是 Covey 已经取走、还没回执的，不再返回；带了 skip 的响应有 skipping: true。

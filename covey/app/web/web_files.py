@@ -125,6 +125,48 @@ def copy_reused(state_dir, media_dir, image_ids) -> list:
     return saved
 
 
+def upload_bytes(request, data: bytes, name: str, mime: str = "application/octet-stream") -> dict:
+    """Push a plugin chat file up to the page's chunked upload store (``POST /sync/upload`` -> ``/part`` -> ``/done``),
+    returning ``{id, name, mime, size}`` so the browser can download it via ``GET /api/uploads/:id/download``."""
+    from covey.app.web.web_push_client import WebError
+
+    size = len(data)
+    if not 0 < size <= MAX_BYTES:
+        raise ValueError(f"文件大小 {size} 字节超出范围（上限 {MAX_BYTES // 1024 // 1024} MB）")
+    clean = safe_name(name or "file", mime)
+    raw_mime = str(mime or "application/octet-stream").strip()
+    clean_mime = raw_mime if len(raw_mime) <= 128 else "application/octet-stream"
+    try:
+        started = request("POST", "/sync/upload", {"name": clean, "mime": clean_mime, "size": size})
+        upload_id = str(started.get("id") or "")
+        parts = int(started.get("parts") or 0)
+        part_bytes = int(started.get("part_bytes") or 0)
+        if not UPLOAD_ID.fullmatch(upload_id) or parts <= 0 or part_bytes <= 0:
+            raise ValueError("网页文件上传握手返回异常")
+        for n in range(parts):
+            chunk = data[n * part_bytes:(n + 1) * part_bytes]
+            if not chunk:
+                raise ValueError("文件分片计算异常")
+            request("POST", f"/sync/upload/part?id={upload_id}", {
+                "id": upload_id,
+                "n": n,
+                "data": base64.b64encode(chunk).decode("ascii"),
+            })
+        done = request("POST", f"/sync/upload/done?id={upload_id}", {"id": upload_id})
+    except WebError as exc:
+        raise ValueError(f"文件送到网页失败：{exc}") from None
+    except (TypeError, ValueError) as exc:
+        if str(exc).startswith("文件") or str(exc).startswith("网页"):
+            raise
+        raise ValueError("文件送到网页失败：响应格式不对") from None
+    return {
+        "id": str(done.get("id") or upload_id),
+        "name": str(done.get("name") or clean),
+        "mime": str(done.get("mime") or clean_mime),
+        "size": int(done.get("size") or size),
+    }
+
+
 def with_files(text, items) -> str:
     """The owner's words followed by the attachments block, as a Feishu message's model text has it."""
     block = "\n".join(attachment_block(items))

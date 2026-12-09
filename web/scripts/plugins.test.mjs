@@ -845,14 +845,62 @@ test('插件弹窗：父页轮询重渲染和点“确认安装”都不重新�
   assert.ok(read('PluginLogsDrawer.tsx').includes('useEscapeClose(open, onClose)'));
 });
 
-test('im_media（v85）：网页服务端只放行 chat_id、msg_id、resource_key 齐全且 kind 为 image/sticker 的请求', () => {
-  assert.ok(API.CONTRACT_VERSION >= 85);
+test('im_media（v85/v87）：网页服务端只放行 chat_id、msg_id、resource_key 齐全且 kind 为 image/sticker/file 的请求', () => {
+  assert.ok(API.CONTRACT_VERSION >= 87);
   assert.ok(API.PLUGIN_READ_ACTIONS.includes('im_media'));
   const ok = SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'img_k1' }, '', '');
   assert.deepEqual(ok, { action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'img_k1', kind: 'image' });
+  const okFile = SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'file_k1', kind: 'file' }, '', '');
+  assert.deepEqual(okFile, { action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'file_k1', kind: 'file' });
   assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1' }, '', ''));
-  assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', kind: 'file' }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', kind: 'video' }, '', ''));
   assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', file_path: '/etc/passwd' }, '', ''));
+});
+
+test('im_send / im_reply（v87）：放行最多 9 个 uploads 附件并允许正文为空，正文和附件不能同时为空', () => {
+  const f1 = { id: 'a'.repeat(32), name: 'shot.png', mime: 'image/png', size: 1234 };
+  const ok = SP.pluginOpShape({
+    action: 'im_send',
+    plugin_id: 'demo',
+    client_msg_id: 'cvm_1234',
+    chat_id: 'c1',
+    text: '',
+    files: [f1],
+  }, '', '');
+  assert.deepEqual(ok.files, [f1]);
+  assert.equal(ok.text, '');
+  const okReply = SP.pluginOpShape({
+    action: 'im_reply',
+    plugin_id: 'demo',
+    client_msg_id: 'cvm_5678',
+    chat_id: 'c1',
+    reply_to_msg_id: 'm1',
+    files: [f1],
+  }, '', '');
+  assert.deepEqual(okReply.files, [f1]);
+  assert.ok('error' in SP.pluginOpShape({
+    action: 'im_send',
+    plugin_id: 'demo',
+    client_msg_id: 'cvm_1234',
+    chat_id: 'c1',
+    text: '   ',
+  }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({
+    action: 'im_send',
+    plugin_id: 'demo',
+    client_msg_id: 'cvm_1234',
+    chat_id: 'c1',
+    text: '',
+    files: Array.from({ length: 10 }, (_, i) => ({ id: String(i).repeat(32).slice(0, 32), name: `f${i}.png`, mime: 'image/png', size: 10 })),
+  }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({
+    action: 'im_send',
+    plugin_id: 'demo',
+    client_msg_id: 'cvm_1234',
+    chat_id: 'c1',
+    text: '',
+    files: [{ id: 'bad-id', name: 'x.png', mime: 'image/png', size: 10 }],
+  }, '', ''));
 });
 
 test('子页状态行的链接：https 都能点，本机地址只在网页也从本机打开时能点', () => {

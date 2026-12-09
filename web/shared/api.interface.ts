@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 86;
+export const CONTRACT_VERSION = 87;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op'] as const;
@@ -3377,6 +3377,81 @@ export interface PluginImMention {
   is_all?: boolean;
 }
 
+export type ImCardTone =
+  | 'default' | 'blue' | 'cyan' | 'green' | 'yellow' | 'orange'
+  | 'red' | 'pink' | 'purple' | 'indigo' | 'grey';
+
+export interface ImCardTagWire {
+  text: string;
+  tone?: ImCardTone;
+  solid?: boolean;
+}
+
+export interface ImCardHeaderWire {
+  title: string;
+  subtitle?: string;
+  tone?: ImCardTone;
+  tags?: ImCardTagWire[];
+  open_url?: string;
+}
+
+export interface ImCardActionWire {
+  label: string;
+  kind?: 'button' | 'select' | 'input' | 'picker';
+  style?: 'default' | 'primary' | 'danger' | 'text';
+  url?: string;
+  disabled?: boolean;
+}
+
+export interface ImCardFieldWire {
+  markdown: string;
+  short?: boolean;
+}
+
+export interface ImCardColumnWire {
+  weight?: number;
+  tone?: ImCardTone;
+  blocks: ImCardBlockWire[];
+}
+
+export interface ImCardTableWire {
+  columns: string[];
+  rows: string[][];
+  page_size?: number;
+}
+
+export type ImCardBlockWire =
+  | { type: 'markdown'; content: string }
+  | { type: 'fields'; items: ImCardFieldWire[] }
+  | { type: 'columns'; columns: ImCardColumnWire[] }
+  | { type: 'panel'; title: string; expanded?: boolean; blocks: ImCardBlockWire[] }
+  | { type: 'table'; table: ImCardTableWire }
+  | { type: 'divider' }
+  | { type: 'note'; content: string }
+  | { type: 'image'; resource_key?: string; alt?: string; aspect_ratio?: number }
+  | { type: 'file'; name: string; size_bytes?: number; summary?: string; resource_key?: string }
+  | { type: 'actions'; items: ImCardActionWire[] }
+  | { type: 'tags'; items: ImCardTagWire[] }
+  | { type: 'container'; tone?: ImCardTone; blocks: ImCardBlockWire[] }
+  | { type: 'unsupported'; label: string };
+
+export interface ImCardWire {
+  header?: ImCardHeaderWire;
+  blocks: ImCardBlockWire[];
+  needs_source_app?: boolean;
+  streaming?: boolean;
+  truncated?: boolean;
+}
+
+export interface ImSummaryCardWire {
+  variant: 'link' | 'doc' | 'share_chat' | 'share_user' | 'forward';
+  title: string;
+  subtitle?: string;
+  url?: string;
+  count?: number;
+  previews?: { sender: string; text: string }[];
+}
+
 export interface PluginOpPayload {
   action: PluginOpAction;
   plugin_id?: string;
@@ -3418,13 +3493,15 @@ export interface PluginOpPayload {
   chat_id?: string;
   target?: PluginImTarget;
   after_msg_id?: string;
-  /** v85 im_media：哪条消息的哪张图（附件的 resource_key），image 或 sticker */
+  /** v85/v87 im_media：哪条消息的哪项资源（附件的 resource_key），image、sticker 或 file */
   msg_id?: string;
   resource_key?: string;
-  kind?: 'image' | 'sticker';
+  kind?: 'image' | 'sticker' | 'file';
   client_msg_id?: string;
   text?: string;
   mentions?: PluginImMention[];
+  /** v87 im_send / im_reply：复用 /api/uploads 传好的附件编号（最多 9 个，允许正文为空） */
+  files?: SayFile[];
   reply_to_msg_id?: string;
   in_thread?: boolean;
   route?: string;
@@ -3573,6 +3650,9 @@ export interface PluginOpAckResult {
 export interface PluginImSendResult {
   outcome: 'SENT' | 'NOT_SENT' | 'UNCERTAIN';
   msg_id?: string;
+  msg_ids?: string[];
+  sent_count?: number;
+  failed_count?: number;
   chat_id?: string;
   created_at?: number | string;
   replayed?: boolean;
@@ -3587,6 +3667,8 @@ export interface PluginImSendResult {
 export interface PluginWorkbenchRpcResult {
   ok?: boolean;
   chats?: Record<string, unknown>[];
+  pinned?: Record<string, unknown>[];
+  pinned_total?: number;
   contacts?: Record<string, unknown>[];
   messages?: Record<string, unknown>[];
   members?: Record<string, unknown>[];
@@ -3621,6 +3703,10 @@ export interface PluginWorkbenchRpcResult {
   w?: number;
   h?: number;
   mime?: string;
+  /** v87 im_media(kind='file')：普通文件送上网页后的上传编号，按 /api/uploads/:id/download 取 */
+  file_id?: string;
+  name?: string;
+  size?: number;
   /** v86 im_avatars：换到的头像（key → 网页图片编号）和没换到的 key */
   avatars?: { key: string; image_id: string }[];
   missing?: string[];

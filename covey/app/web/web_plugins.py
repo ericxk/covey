@@ -7,11 +7,14 @@ pass-through without modifying Bridge main startup.
 """
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 import shutil
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -20,6 +23,7 @@ from covey.app.card_lanes import after_ack
 from covey.app.launch import home_switch
 from covey.app.plugins.auth_flow import TERMINAL_STATES, AuthFlowError
 from covey.app.plugins.manager import PluginManager, UPGRADE_OBSERVE_SECONDS
+from covey.app.web import web_files
 from covey.core import (
     extensions,
     paths as cpaths,
@@ -53,12 +57,27 @@ CONFIG_MAX_BYTES = 64 * 1024
 IM_CHATS_MAX_BYTES = 64 * 1024
 IM_SEARCH_MAX_BYTES = 32 * 1024
 IM_OPEN_DM_MAX_BYTES = 8 * 1024
-IM_MESSAGES_MAX_BYTES = 96 * 1024
+IM_MESSAGES_MAX_BYTES = 160 * 1024
+IM_CARD_MAX_BYTES = 16 * 1024
+IM_CARD_MAX_BLOCKS = 60
+IM_CARD_MAX_DEPTH = 4
+IM_CARD_MAX_MD_CHARS = 4000
+IM_CARD_TRUNCATED_NOTE = "卡片内容较长，已折叠剩余部分，可前往原应用查看完整内容"
 IM_MEMBERS_MAX_BYTES = 64 * 1024
-IM_SEND_MAX_BYTES = 16 * 1024
+IM_SEND_MAX_BYTES = 20 * 1024
 IM_TEXT_MAX_BYTES = 12 * 1024
+IM_SEND_WITH_FILES_TIMEOUT = 90.0
 IM_MEDIA_MAX_BYTES = 2 * 1024
-IM_MEDIA_KINDS = ("image", "sticker")
+IM_MEDIA_FILE_TIMEOUT = 60.0
+IM_MEDIA_KINDS = ("image", "sticker", "file")
+OUTBOUND_UPLOAD_DIR = "outbound-uploads"
+OUTBOUND_UPLOAD_TTL_SECONDS = 3600.0
+IM_CARD_TONES = frozenset({
+    "default", "blue", "cyan", "green", "yellow", "orange", "red", "pink", "purple", "indigo", "grey",
+})
+IM_CARD_ACTION_KINDS = frozenset({"button", "select", "input", "picker"})
+IM_CARD_ACTION_STYLES = frozenset({"default", "primary", "danger", "text"})
+IM_SUMMARY_VARIANTS = frozenset({"link", "doc", "share_chat", "share_user", "forward"})
 IM_AVATARS_MAX_BYTES = 16 * 1024
 IM_AVATAR_KEYS_MAX = 20
 WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
@@ -149,10 +168,10 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.open_dm": "按联系人打开或创建私聊会话",
     "im.messages": "拉取会话消息列表（必须按从旧到新排序返回）",
     "im.members": "拉取群成员列表供 @ 补全与头像展示",
-    "im.media": "按消息与图片键下载单张图片到缓存并返回本地路径",
+    "im.media": "按消息与资源键下载图片或普通文件到插件数据目录并返回本地路径",
     "im.avatars": "批量拉取联系人与群头像（单次最多 20 个键）",
-    "im.send": "在工作台聊天页向目标会话发送消息",
-    "im.reply": "在工作台聊天页回复指定消息",
+    "im.send": "在工作台聊天页向目标会话发送文本、图片或文件消息",
+    "im.reply": "在工作台聊天页回复指定消息（可附带图片或文件）",
     "workbench.view": "拉取 list_detail 或 dashboard 工作台页面数据",
     "workbench.action": "执行工作台页面触发的动作",
 }
@@ -262,6 +281,361 @@ def _safe_link_url(raw: Any) -> str:
     if parts.scheme == "https" and parts.netloc:
         return url
     return url if parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS else ""
+
+
+def _safe_card_url(raw: Any) -> str:
+    """Validate an external URL inside a structured IM card or summary card: allow http(s) and mailto only."""
+    if not isinstance(raw, str):
+        return ""
+    url = raw.strip()
+    if not url or len(url) > 2048 or any(ch.isspace() or ord(ch) < 32 for ch in url):
+        return ""
+    parts = urlsplit(url)
+    scheme = parts.scheme.lower()
+    if scheme in ("https", "http") and parts.netloc:
+        return url
+    if scheme == "mailto" and parts.path:
+        return url
+    return ""
+
+
+def _clean_card_text(raw: Any, redactor: plugin_logs.PluginLogRing, limit: int) -> tuple[str, bool]:
+    if not isinstance(raw, str):
+        return "", False
+    cleaned = redactor.sanitize(raw).replace(plugin_logs.REDACTED, "***")
+    if len(cleaned) <= limit:
+        return cleaned, False
+    return cleaned[: max(0, limit - 1)] + "…", True
+
+
+def _normalize_card_tags(raw: Any, redactor: plugin_logs.PluginLogRing, limit: int = 6) -> list[dict[str, Any]]:
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw[:limit]:
+        if not isinstance(item, dict):
+            continue
+        text, _ = _clean_card_text(item.get("text"), redactor, 40)
+        text = text.strip()
+        if not text:
+            continue
+        entry: dict[str, Any] = {"text": text}
+        tone = str(item.get("tone") or "").strip().lower()
+        if tone in IM_CARD_TONES:
+            entry["tone"] = tone
+        if item.get("solid") is True:
+            entry["solid"] = True
+        out.append(entry)
+    return out
+
+
+def _normalize_card_blocks(
+    raw_blocks: Any,
+    redactor: plugin_logs.PluginLogRing,
+    depth: int,
+    state: dict[str, Any],
+) -> list[dict[str, Any]]:
+    if not isinstance(raw_blocks, list) or depth > IM_CARD_MAX_DEPTH:
+        if isinstance(raw_blocks, list) and raw_blocks:
+            state["truncated"] = True
+        return []
+    out: list[dict[str, Any]] = []
+    for item in raw_blocks:
+        if state["count"] >= IM_CARD_MAX_BLOCKS:
+            state["truncated"] = True
+            break
+        if not isinstance(item, dict):
+            continue
+        btype = str(item.get("type") or "").strip()
+        if not btype:
+            continue
+        block = _normalize_one_card_block(btype, item, redactor, depth, state)
+        if block is not None:
+            out.append(block)
+    return out
+
+
+def _normalize_one_card_block(
+    btype: str,
+    item: dict[str, Any],
+    redactor: plugin_logs.PluginLogRing,
+    depth: int,
+    state: dict[str, Any],
+) -> dict[str, Any] | None:
+    if btype == "markdown":
+        content, cut = _clean_card_text(item.get("content"), redactor, IM_CARD_MAX_MD_CHARS)
+        if not content.strip():
+            return None
+        if cut:
+            state["truncated"] = True
+        state["count"] += 1
+        return {"type": "markdown", "content": content}
+
+    if btype == "note":
+        content, cut = _clean_card_text(item.get("content"), redactor, 600)
+        if not content.strip():
+            return None
+        if cut:
+            state["truncated"] = True
+        state["count"] += 1
+        return {"type": "note", "content": content}
+
+    if btype == "divider":
+        state["count"] += 1
+        return {"type": "divider"}
+
+    if btype == "tags":
+        tags = _normalize_card_tags(item.get("items"), redactor, 12)
+        if not tags:
+            return None
+        state["count"] += 1
+        return {"type": "tags", "items": tags}
+
+    if btype == "fields":
+        raw_items = item.get("items")
+        if not isinstance(raw_items, list):
+            return None
+        fields: list[dict[str, Any]] = []
+        for idx, entry in enumerate(raw_items):
+            if idx >= 24:
+                state["truncated"] = True
+                break
+            if not isinstance(entry, dict):
+                continue
+            md, cut = _clean_card_text(entry.get("markdown"), redactor, 1200)
+            if not md.strip():
+                continue
+            if cut:
+                state["truncated"] = True
+            field: dict[str, Any] = {"markdown": md}
+            if entry.get("short") is True:
+                field["short"] = True
+            fields.append(field)
+        if not fields:
+            return None
+        state["count"] += 1
+        return {"type": "fields", "items": fields}
+
+    if btype == "columns":
+        raw_cols = item.get("columns")
+        if not isinstance(raw_cols, list):
+            return None
+        state["count"] += 1
+        cols: list[dict[str, Any]] = []
+        for col in raw_cols[:6]:
+            if not isinstance(col, dict):
+                continue
+            sub_blocks = _normalize_card_blocks(col.get("blocks"), redactor, depth + 1, state)
+            col_out: dict[str, Any] = {"blocks": sub_blocks}
+            weight = col.get("weight")
+            if isinstance(weight, (int, float)) and not isinstance(weight, bool) and 1 <= weight <= 12:
+                col_out["weight"] = int(weight) if float(weight).is_integer() else round(float(weight), 2)
+            tone = str(col.get("tone") or "").strip().lower()
+            if tone in IM_CARD_TONES:
+                col_out["tone"] = tone
+            cols.append(col_out)
+        if not cols:
+            return None
+        return {"type": "columns", "columns": cols}
+
+    if btype == "panel":
+        title, _ = _clean_card_text(item.get("title"), redactor, 200)
+        state["count"] += 1
+        sub_blocks = _normalize_card_blocks(item.get("blocks"), redactor, depth + 1, state)
+        out: dict[str, Any] = {"type": "panel", "title": title.strip() or "详情", "blocks": sub_blocks}
+        if item.get("expanded") is True:
+            out["expanded"] = True
+        return out
+
+    if btype == "container":
+        state["count"] += 1
+        sub_blocks = _normalize_card_blocks(item.get("blocks"), redactor, depth + 1, state)
+        if not sub_blocks:
+            return None
+        out = {"type": "container", "blocks": sub_blocks}
+        tone = str(item.get("tone") or "").strip().lower()
+        if tone in IM_CARD_TONES:
+            out["tone"] = tone
+        return out
+
+    if btype == "table":
+        tbl = item.get("table")
+        if not isinstance(tbl, dict):
+            return None
+        raw_cols = tbl.get("columns")
+        raw_rows = tbl.get("rows")
+        if not isinstance(raw_cols, list) or not raw_cols:
+            return None
+        cols = [_clean_card_text(c, redactor, 80)[0].strip() for c in raw_cols[:12]]
+        rows: list[list[str]] = []
+        if isinstance(raw_rows, list):
+            for idx, row in enumerate(raw_rows):
+                if idx >= 50:
+                    state["truncated"] = True
+                    break
+                if not isinstance(row, list):
+                    continue
+                rows.append([_clean_card_text(str(cell), redactor, 240)[0] for cell in row[: len(cols)]])
+        table_out: dict[str, Any] = {"columns": cols, "rows": rows}
+        ps = tbl.get("page_size")
+        if isinstance(ps, int) and not isinstance(ps, bool) and 1 <= ps <= 50:
+            table_out["page_size"] = ps
+        state["count"] += 1
+        return {"type": "table", "table": table_out}
+
+    if btype == "image":
+        raw_rkey = str(item.get("resource_key") or "").strip()
+        rkey = raw_rkey if len(raw_rkey) <= 256 else ""
+        alt, _ = _clean_card_text(item.get("alt"), redactor, 160)
+        if not rkey and not alt.strip():
+            return None
+        out = {"type": "image"}
+        if rkey:
+            out["resource_key"] = rkey
+        if alt.strip():
+            out["alt"] = alt.strip()
+        ar = item.get("aspect_ratio")
+        if isinstance(ar, (int, float)) and not isinstance(ar, bool) and 0.1 <= float(ar) <= 10.0:
+            out["aspect_ratio"] = round(float(ar), 3)
+        state["count"] += 1
+        return out
+
+    if btype == "file":
+        name, _ = _clean_card_text(item.get("name"), redactor, 200)
+        summary, _ = _clean_card_text(item.get("summary"), redactor, 200)
+        if not name.strip() and not summary.strip():
+            return None
+        out = {"type": "file", "name": name.strip() or summary.strip()}
+        if summary.strip():
+            out["summary"] = summary.strip()
+        sb = item.get("size_bytes")
+        if isinstance(sb, int) and not isinstance(sb, bool) and sb >= 0:
+            out["size_bytes"] = sb
+        raw_rkey = str(item.get("resource_key") or "").strip()
+        rkey = raw_rkey if len(raw_rkey) <= 256 else ""
+        if rkey:
+            out["resource_key"] = rkey
+        state["count"] += 1
+        return out
+
+    if btype == "actions":
+        raw_items = item.get("items")
+        if not isinstance(raw_items, list):
+            return None
+        actions: list[dict[str, Any]] = []
+        for entry in raw_items[:12]:
+            if not isinstance(entry, dict):
+                continue
+            label, _ = _clean_card_text(entry.get("label"), redactor, 80)
+            if not label.strip():
+                continue
+            act: dict[str, Any] = {"label": label.strip()}
+            kind = str(entry.get("kind") or "").strip()
+            if kind in IM_CARD_ACTION_KINDS:
+                act["kind"] = kind
+            style = str(entry.get("style") or "").strip()
+            if style in IM_CARD_ACTION_STYLES:
+                act["style"] = style
+            url = _safe_card_url(entry.get("url"))
+            if url:
+                act["url"] = url
+            if entry.get("disabled") is True:
+                act["disabled"] = True
+            actions.append(act)
+        if not actions:
+            return None
+        state["count"] += 1
+        return {"type": "actions", "items": actions}
+
+    if btype == "unsupported":
+        label, _ = _clean_card_text(item.get("label"), redactor, 120)
+        state["count"] += 1
+        return {"type": "unsupported", "label": label.strip() or "暂不支持在网页中展示该模块"}
+
+    return None
+
+
+def _normalize_im_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[str, Any] | None:
+    """Validate, redact and enforce the 16 KiB per-card budget on a structured IM card."""
+    if not isinstance(raw, dict):
+        return None
+    out: dict[str, Any] = {}
+    raw_hdr = raw.get("header")
+    if isinstance(raw_hdr, dict):
+        title, _ = _clean_card_text(raw_hdr.get("title"), redactor, 200)
+        subtitle, _ = _clean_card_text(raw_hdr.get("subtitle"), redactor, 240)
+        hdr: dict[str, Any] = {"title": title.strip()}
+        if subtitle.strip():
+            hdr["subtitle"] = subtitle.strip()
+        tone = str(raw_hdr.get("tone") or "").strip().lower()
+        if tone in IM_CARD_TONES:
+            hdr["tone"] = tone
+        tags = _normalize_card_tags(raw_hdr.get("tags"), redactor, 6)
+        if tags:
+            hdr["tags"] = tags
+        open_url = _safe_card_url(raw_hdr.get("open_url"))
+        if open_url:
+            hdr["open_url"] = open_url
+        if hdr["title"] or hdr.get("tags"):
+            out["header"] = hdr
+
+    state: dict[str, Any] = {"count": 0, "truncated": bool(raw.get("truncated") is True)}
+    blocks = _normalize_card_blocks(raw.get("blocks"), redactor, 0, state)
+    out["blocks"] = blocks
+    if raw.get("needs_source_app") is True:
+        out["needs_source_app"] = True
+    if raw.get("streaming") is True:
+        out["streaming"] = True
+    if state["truncated"]:
+        out["truncated"] = True
+
+    if not out.get("header") and not blocks:
+        return None
+
+    # Enforce per-card 16 KiB budget without silent truncation.
+    if _json_bytes(out) > IM_CARD_MAX_BYTES:
+        trimmed = list(blocks)
+        note_block = {"type": "note", "content": IM_CARD_TRUNCATED_NOTE}
+        while trimmed and _json_bytes({**out, "blocks": [*trimmed, note_block], "truncated": True}) > IM_CARD_MAX_BYTES:
+            trimmed.pop()
+        out["blocks"] = [*trimmed, note_block] if _json_bytes({**out, "blocks": [*trimmed, note_block], "truncated": True}) <= IM_CARD_MAX_BYTES else [note_block]
+        out["truncated"] = True
+    return out
+
+
+def _normalize_summary_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> dict[str, Any] | None:
+    """Validate and redact an optional summary_card (link/doc/share_chat/share_user/forward)."""
+    if not isinstance(raw, dict):
+        return None
+    variant = str(raw.get("variant") or "").strip()
+    if variant not in IM_SUMMARY_VARIANTS:
+        return None
+    title, _ = _clean_card_text(raw.get("title"), redactor, 200)
+    if not title.strip():
+        return None
+    out: dict[str, Any] = {"variant": variant, "title": title.strip()}
+    subtitle, _ = _clean_card_text(raw.get("subtitle"), redactor, 300)
+    if subtitle.strip():
+        out["subtitle"] = subtitle.strip()
+    url = _safe_card_url(raw.get("url"))
+    if url:
+        out["url"] = url
+    cnt = raw.get("count")
+    if isinstance(cnt, int) and not isinstance(cnt, bool) and cnt >= 0:
+        out["count"] = cnt
+    raw_previews = raw.get("previews")
+    if isinstance(raw_previews, list):
+        previews: list[dict[str, str]] = []
+        for entry in raw_previews[:6]:
+            if not isinstance(entry, dict):
+                continue
+            sender, _ = _clean_card_text(entry.get("sender"), redactor, 80)
+            text, _ = _clean_card_text(entry.get("text"), redactor, 240)
+            if sender.strip() or text.strip():
+                previews.append({"sender": sender.strip(), "text": text.strip()})
+        if previews:
+            out["previews"] = previews
+    return out
 
 
 def _stat_sig(path: Path) -> tuple[int, int] | None:
@@ -1014,7 +1388,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             raise ValueError(f"im_media 缺少 {'、'.join(missing)}")
         kind = str(payload.get("kind") or "image").strip()
         if kind not in IM_MEDIA_KINDS:
-            raise ValueError("im_media 的 kind 只能是 image 或 sticker")
+            raise ValueError("im_media 的 kind 只能是 image、sticker 或 file")
         return {
             "action": action,
             "plugin_id": pid,
@@ -1060,17 +1434,22 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
 
     if action in ("im_send", "im_reply"):
         allowed = (
-            ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "target", "text", "mentions")
+            ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "target", "text", "mentions", "files")
             if action == "im_send"
-            else ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "reply_to_msg_id", "in_thread", "text", "mentions")
+            else ("action", "plugin_id", "entry_id", "client_msg_id", "chat_id", "reply_to_msg_id", "in_thread", "text", "mentions", "files")
         )
         _check_keys(payload, allowed, action)
         client_msg_id = _opt_str(payload, "client_msg_id", _CLIENT_ID_RE, "client_msg_id", 50)
         if not client_msg_id:
             raise ValueError(f"{action} 缺少合法的 client_msg_id（1..50 字）")
+        files = web_files.listed(payload.get("files"))
         raw_text = payload.get("text")
-        if not isinstance(raw_text, str) or not raw_text.strip() or "\x00" in raw_text:
-            raise ValueError(f"{action} 的消息正文不能为空")
+        if raw_text is None:
+            raw_text = ""
+        if not isinstance(raw_text, str) or "\x00" in raw_text:
+            raise ValueError(f"{action} 的消息正文不合法")
+        if not raw_text.strip() and not files:
+            raise ValueError(f"{action} 的消息正文和附件不能同时为空")
         if len(raw_text.encode("utf-8")) > IM_TEXT_MAX_BYTES:
             raise ValueError("消息正文超过 12 KB 上限")
         mentions = _validate_mentions(payload.get("mentions"))
@@ -1082,6 +1461,8 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "text": raw_text,
             "mentions": mentions,
         }
+        if files:
+            out["files"] = files
         if action == "im_send":
             chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
             target = _validate_im_target(payload["target"]) if payload.get("target") is not None else None
@@ -1100,7 +1481,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             out["reply_to_msg_id"] = reply_to
             out["in_thread"] = _opt_bool(payload, "in_thread", False)
         if _json_bytes(out) > IM_SEND_MAX_BYTES:
-            raise ValueError(f"{action} 请求载荷超过 16 KB 上限")
+            raise ValueError(f"{action} 请求载荷超过 {IM_SEND_MAX_BYTES // 1024} KB 上限")
         return out
 
     if action == "workbench_view":
@@ -1390,13 +1771,23 @@ def _schedule_core_hook_restart(state_dir: Path, log) -> None:
 class WebPlugins:
     """Builds compact plugin center snapshots and executes all 32 ``plugin_op`` actions."""
 
-    def __init__(self, env, on_changed=None, upgrade_observe_seconds: float = UPGRADE_OBSERVE_SECONDS, put_image=None) -> None:
+    def __init__(
+        self,
+        env,
+        on_changed=None,
+        upgrade_observe_seconds: float = UPGRADE_OBSERVE_SECONDS,
+        put_image=None,
+        fetch_upload=None,
+        put_file=None,
+    ) -> None:
         self.env = env
         self.on_changed = on_changed
         # Puts a picture's bytes and type on the web page and says {"id", "w", "h", "mime"} (app/web/web_images.py put_bytes, filled by
         # app/web/web_sync.py once its images are ready); TimeoutError while another upload holds the images, ValueError for a
         # picture the page will not take.
         self.put_image = put_image
+        self.fetch_upload = fetch_upload
+        self.put_file = put_file
         self.upgrade_observe_seconds = float(upgrade_observe_seconds)
         self._lock = threading.RLock()
         self._fallback_manager: PluginManager | None = None
@@ -2593,6 +2984,13 @@ class WebPlugins:
             trimmed = {**result, list_key: rows, "truncated": True, "has_more": True}
             if _json_bytes(trimmed) <= max_bytes:
                 return trimmed
+            if action == "im_chats" and isinstance(trimmed.get("pinned"), list):
+                pinned_rows = list(trimmed["pinned"])
+                while pinned_rows and _json_bytes({**trimmed, "pinned": pinned_rows}) > max_bytes:
+                    pinned_rows.pop()
+                trimmed["pinned"] = pinned_rows
+                if _json_bytes(trimmed) <= max_bytes:
+                    return trimmed
         raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
 
     def _act_im_read(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
@@ -2618,26 +3016,69 @@ class WebPlugins:
             raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
         if not isinstance(resp, dict):
             raise ValueError(f"{rpc_method} 返回格式异常")
+        # Extract raw card / summary_card before generic sanitization so card URLs use _safe_card_url (http/https/mailto)
+        # while the rest of the message tree keeps strict _sanitize_workbench_tree rules.
+        raw_cards: dict[int, tuple[Any, Any]] = {}
+        if action == "im_messages" and isinstance(resp.get("messages"), list):
+            for idx, msg in enumerate(resp["messages"]):
+                if isinstance(msg, dict) and ("card" in msg or "summary_card" in msg):
+                    raw_cards[idx] = (msg.get("card"), msg.get("summary_card"))
         sanitized = self._sanitize_workbench_tree(resp, redactor)
         assert isinstance(sanitized, dict)
         if action == "im_messages":
             sanitized["readonly_preserved"] = True
+            msgs = sanitized.get("messages")
+            if isinstance(msgs, list):
+                for idx, msg in enumerate(msgs):
+                    if not isinstance(msg, dict):
+                        continue
+                    msg.pop("card", None)
+                    msg.pop("summary_card", None)
+                    raw_pair = raw_cards.get(idx)
+                    if raw_pair is None:
+                        continue
+                    raw_card, raw_summary = raw_pair
+                    if raw_card is not None:
+                        norm_card = _normalize_im_card(raw_card, redactor)
+                        if norm_card is not None:
+                            msg["card"] = norm_card
+                    if raw_summary is not None:
+                        norm_summary = _normalize_summary_card(raw_summary, redactor)
+                        if norm_summary is not None:
+                            msg["summary_card"] = norm_summary
+        elif action == "im_chats":
+            raw_pt = sanitized.get("pinned_total")
+            if raw_pt is not None:
+                if isinstance(raw_pt, int) and not isinstance(raw_pt, bool) and raw_pt >= 0:
+                    sanitized["pinned_total"] = raw_pt
+                else:
+                    sanitized.pop("pinned_total", None)
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
         return f"已拉取 {action}", bounded, False
 
     def _act_im_media(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
-        """A chat picture on the web page: the plugin saves it in its own data directory (``im.media``), the Bridge reads it there
-        without trusting the path (core/plugin_media.py) and puts it through the page's image channel; the receipt carries only
-        the image's id and size, never the plugin's path."""
+        """A chat picture or file on the web page: the plugin saves it in its own data directory (``im.media``), the Bridge
+        reads it there without trusting the path (core/plugin_media.py) and pushes it to the page's image or chunked-upload
+        channel; the receipt carries only the web id and metadata, never the plugin's local path."""
         mgr = self.manager()
         pid = clean["plugin_id"]
+        kind = clean["kind"]
         rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_media"]
         _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
-        if not entry.capabilities_dict().get("media_read"):
-            data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里看图"}
-            return data["error_text"], data, False
-        if self.put_image is None:
-            raise ValueError("网页图片通道还没准备好，稍后再试")
+        caps = entry.capabilities_dict()
+        if kind == "file":
+            if not caps.get("media_file_read"):
+                data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里下载文件"}
+                return data["error_text"], data, False
+            if self.put_file is None:
+                raise ValueError("网页文件通道还没准备好，稍后再试")
+            timeout = IM_MEDIA_FILE_TIMEOUT
+        else:
+            if not caps.get("media_read"):
+                data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里看图"}
+                return data["error_text"], data, False
+            if self.put_image is None:
+                raise ValueError("网页图片通道还没准备好，稍后再试")
         params = {name: clean[name] for name in ("chat_id", "msg_id", "resource_key", "kind")}
         redactor = mgr.supervisor.log_ring(pid)
         try:
@@ -2649,6 +3090,27 @@ class WebPlugins:
             raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
         if not isinstance(resp, dict) or _json_bytes(resp) > max_bytes:
             raise ValueError(f"{rpc_method} 返回格式异常")
+        if kind == "file":
+            try:
+                raw_bytes = plugin_media.read_file(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
+            except plugin_media.MediaRefused as exc:
+                self.runtime.log(f"plugin {pid} im.media file refused: {exc}")
+                raise ValueError(f"文件没取到：{exc}") from None
+            claimed = resp.get("size_bytes")
+            if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != len(raw_bytes):
+                raise ValueError("文件大小和插件说的不一致")
+            raw_name = resp.get("file_name") if isinstance(resp.get("file_name"), str) else ""
+            if not raw_name.strip():
+                raw_name = Path(str(resp.get("file_path") or "file")).name
+            raw_mime_str = str(resp.get("mime_type") or "application/octet-stream").strip()
+            raw_mime = raw_mime_str if raw_mime_str and len(raw_mime_str) <= 128 else "application/octet-stream"
+            uploaded = self.put_file(raw_bytes, web_files.safe_name(raw_name, raw_mime), raw_mime)
+            return "已取到文件", {
+                "file_id": uploaded["id"],
+                "name": uploaded["name"],
+                "mime": uploaded["mime"],
+                "size": uploaded["size"],
+            }, False
         try:
             picture, mime = plugin_media.read_picture(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
         except plugin_media.MediaRefused as exc:
@@ -2717,13 +3179,32 @@ class WebPlugins:
         missing = [key for key in wanted if key not in done]
         return f"已取到 {len(shown)} 个头像", {"avatars": shown, "missing": missing}, False
 
+    def _sweep_expired_outbound_uploads(self, upload_root: Path) -> None:
+        """Remove stale plugin outbound-upload temp folders older than OUTBOUND_UPLOAD_TTL_SECONDS."""
+        if not upload_root.is_dir():
+            return
+        cutoff = time.time() - OUTBOUND_UPLOAD_TTL_SECONDS
+        try:
+            entries = list(upload_root.iterdir())
+        except OSError as exc:
+            self.runtime.log(f"plugin outbound-uploads scan failed: {exc}")
+            return
+        for child in entries:
+            try:
+                if child.is_dir() and child.stat().st_mtime < cutoff:
+                    shutil.rmtree(child, ignore_errors=True)
+            except OSError as exc:
+                self.runtime.log(f"plugin outbound-uploads sweep failed for {child.name}: {exc}")
+
     def _act_im_write(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()
         action = clean["action"]
         pid = clean["plugin_id"]
         rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC[action]
         _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
-        if not entry.send_text:
+        files_req: list[dict[str, Any]] = list(clean.get("files") or ())
+        has_text = bool(str(clean.get("text") or "").strip())
+        if has_text and not entry.send_text:
             return (
                 "该工作台入口未声明发消息能力（send_text）",
                 {
@@ -2734,13 +3215,106 @@ class WebPlugins:
                 },
                 False,
             )
+        if files_req and not (entry.send_image or entry.send_file):
+            return (
+                "该工作台入口未声明发图或发文件能力",
+                {
+                    "outcome": "NOT_SENT",
+                    "retryable": False,
+                    "error_code": "permission_denied",
+                    "error_text": "插件清单未声明 send_image 或 send_file 权限",
+                },
+                False,
+            )
         rpc_params = {
             k: v
             for k, v in clean.items()
-            if k not in ("action", "plugin_id", "entry_id") and v not in ("", None)
+            if k not in ("action", "plugin_id", "entry_id", "files") and v not in ("", None)
         }
+        if not has_text:
+            rpc_params["text"] = ""
         if clean.get("entry_id"):
             rpc_params["entry_id"] = entry.id
+
+        stage_dir: Path | None = None
+        if files_req:
+            if self.fetch_upload is None:
+                return (
+                    "网页附件拉取通道还没准备好",
+                    {
+                        "outcome": "NOT_SENT",
+                        "retryable": True,
+                        "error_code": "upload_channel_unavailable",
+                        "error_text": "网页附件拉取通道还没准备好，请稍后重试",
+                    },
+                    False,
+                )
+            upload_root = mgr.paths.plugin_data_dir(pid) / OUTBOUND_UPLOAD_DIR
+            self._sweep_expired_outbound_uploads(upload_root)
+            stage_dir = upload_root / f"op-{uuid.uuid4().hex}"
+            try:
+                upload_root.mkdir(parents=True, exist_ok=True)
+                os.chmod(upload_root, 0o700)
+                stage_dir.mkdir(parents=True, exist_ok=True)
+                os.chmod(stage_dir, 0o700)
+                fetched = web_files.fetch(self.fetch_upload, stage_dir, files_req)
+                staged_meta: list[dict[str, Any]] = []
+                for req_item, item in zip(files_req, fetched):
+                    fpath = Path(item.path)
+                    os.chmod(fpath, 0o600)
+                    raw_bytes = fpath.read_bytes()
+                    sniffed = plugin_media.sniff(raw_bytes)
+                    kind = "image" if sniffed is not None else "file"
+                    if kind == "image" and not entry.send_image:
+                        shutil.rmtree(stage_dir, ignore_errors=True)
+                        return (
+                            "该工作台入口未声明发图片能力（send_image）",
+                            {
+                                "outcome": "NOT_SENT",
+                                "retryable": False,
+                                "error_code": "permission_denied",
+                                "error_text": "插件清单未声明 send_image 发图片权限",
+                            },
+                            False,
+                        )
+                    if kind == "file" and not entry.send_file:
+                        shutil.rmtree(stage_dir, ignore_errors=True)
+                        return (
+                            "该工作台入口未声明发文件能力（send_file）",
+                            {
+                                "outcome": "NOT_SENT",
+                                "retryable": False,
+                                "error_code": "permission_denied",
+                                "error_text": "插件清单未声明 send_file 发文件权限",
+                            },
+                            False,
+                        )
+                    req_mime = str(req_item.get("mime") or "application/octet-stream").strip()
+                    mime = sniffed or (req_mime if req_mime and len(req_mime) <= 128 else "application/octet-stream")
+                    display_name = _clip_chars(req_item.get("name") or fpath.name, 200)
+                    staged_meta.append({
+                        "path": str(fpath),
+                        "name": display_name,
+                        "mime": mime,
+                        "size_bytes": len(raw_bytes),
+                        "kind": kind,
+                        "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                    })
+                rpc_params["files"] = staged_meta
+                timeout = IM_SEND_WITH_FILES_TIMEOUT
+            except (ValueError, OSError) as exc:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                return (
+                    f"附件准备失败：{exc}",
+                    {
+                        "outcome": "NOT_SENT",
+                        "retryable": False,
+                        "error_code": "upload_fetch_failed",
+                        "error_text": _clip_chars(str(exc), 240),
+                    },
+                    False,
+                )
+
         redactor = mgr.supervisor.log_ring(pid)
         try:
             resp = mgr.supervisor.call(pid, rpc_method, rpc_params, timeout=timeout, is_write=True)
@@ -2765,6 +3339,9 @@ class WebPlugins:
             text = _clip_chars(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***"), 240)
             data = {"outcome": "UNCERTAIN", "retryable": False, "error_code": "send_uncertain", "error_text": text}
             return "发送状态不确定，请先核对原会话后再决定是否重发", data, False
+        finally:
+            if stage_dir is not None:
+                shutil.rmtree(stage_dir, ignore_errors=True)
 
         if not isinstance(resp, dict):
             data = {
@@ -2781,6 +3358,15 @@ class WebPlugins:
         for key in ("msg_id", "chat_id", "error_code"):
             if isinstance(resp.get(key), str) and resp[key].strip():
                 out[key] = _clip_chars(resp[key], 128)
+        raw_msg_ids = resp.get("msg_ids")
+        if isinstance(raw_msg_ids, list):
+            clean_ids = [_clip_chars(mid, 128) for mid in raw_msg_ids[:10] if isinstance(mid, str) and mid.strip()]
+            if clean_ids:
+                out["msg_ids"] = clean_ids
+        for count_key in ("sent_count", "failed_count"):
+            val = resp.get(count_key)
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                out[count_key] = val
         if isinstance(resp.get("created_at"), (int, float)) and not isinstance(resp.get("created_at"), bool):
             out["created_at"] = resp["created_at"]
         elif isinstance(resp.get("created_at"), str) and resp["created_at"].strip():

@@ -3117,3 +3117,91 @@ test('分房接口与跨端已读水位（v83）：GET /api/room?scope= 三路�
   const bRoomAfter = await (await api('/api/room?scope=butler&limit=10', { cookie })).json();
   assert.deepEqual(bRoomAfter.room_read, { key: `${indKey}:1`, at: nowS + 10 });
 });
+
+test('数据约定 v87：OpenAPI 分片传文件、/api/uploads/:id/download 安全下载头与 plugin_op im_send 校验附件存在', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+  const payloadBytes = Buffer.from('%PDF-1.4\nv87 chat attachment sample\n', 'utf8');
+
+  // 1. Bridge 侧走 POST /openapi/sync/upload -> /part -> /done 写入既有 uploads 表
+  const startedRes = await open('upload', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { name: '架构说明.pdf', mime: 'application/pdf', size: payloadBytes.length },
+  });
+  assert.equal(startedRes.status < 300, true, await startedRes.clone().text());
+  const started = await startedRes.json();
+  assert.match(started.id, /^[0-9a-f]{16,64}$/u);
+  assert.equal(started.parts, 1);
+
+  const partRes = await open(`upload/part?id=${started.id}`, {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { id: started.id, n: 0, data: payloadBytes.toString('base64') },
+  });
+  assert.equal(partRes.status < 300, true, await partRes.clone().text());
+
+  const doneRes = await open(`upload/done?id=${started.id}`, {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { id: started.id },
+  });
+  assert.equal(doneRes.status < 300, true, await doneRes.clone().text());
+  const done = await doneRes.json();
+  assert.equal(done.id, started.id);
+  assert.equal(done.size, payloadBytes.length);
+
+  // 2. 浏览器安全下载：未登录 401，登录后返回原字节并强制附带 attachment / nosniff / sandbox CSP
+  assert.equal((await api(`/api/uploads/${started.id}/download`)).status, 401);
+  const dlRes = await api(`/api/uploads/${started.id}/download`, { cookie });
+  assert.equal(dlRes.status, 200);
+  assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.match(dlRes.headers.get('content-disposition') ?? '', /^attachment;/u);
+  assert.match(dlRes.headers.get('content-security-policy') ?? '', /sandbox/u);
+  assert.equal(dlRes.headers.get('content-type'), 'application/octet-stream');
+  const gotBuf = Buffer.from(await dlRes.arrayBuffer());
+  assert.deepEqual(gotBuf, payloadBytes);
+
+  // 3. 发件箱 plugin_op im_send 带合法已完结 uploads 文件且正文为空放行；带不存在编号被拒 400
+  const okSend = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: {
+      op_id: 'v87-im-send-ok',
+      kind: 'plugin_op',
+      payload: {
+        action: 'im_send',
+        plugin_id: 'demo-im',
+        client_msg_id: 'cvm_0123456789abcdef01234567',
+        chat_id: 'c_1',
+        text: '',
+        files: [{ id: started.id, name: '架构说明.pdf', mime: 'application/pdf', size: payloadBytes.length }],
+      },
+    },
+  });
+  assert.equal(okSend.status < 300, true, await okSend.clone().text());
+
+  const badSend = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: {
+      op_id: 'v87-im-send-missing-file',
+      kind: 'plugin_op',
+      payload: {
+        action: 'im_send',
+        plugin_id: 'demo-im',
+        client_msg_id: 'cvm_0123456789abcdef01234568',
+        chat_id: 'c_1',
+        text: '',
+        files: [{ id: 'f'.repeat(24), name: 'ghost.pdf', mime: 'application/pdf', size: 12 }],
+      },
+    },
+  });
+  assert.equal(badSend.status, 400);
+});

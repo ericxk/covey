@@ -289,6 +289,7 @@ class WebSync:
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.ops.plugins_changed = lambda: self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)  # Async plugin op update.
         self.ops.image_put = self.put_plugin_image
+        self.ops.file_put = self.put_plugin_file
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
         self.ops.steps_max_bytes = lambda: min(web_turns.FULL_STEPS_BYTES, max(400_000, self.client.batch_bytes() - 100_000))
@@ -1405,6 +1406,10 @@ class WebSync:
         if self.images is None:
             raise ValueError("网页图片通道还没准备好")
         return self.images.put_bytes(self.client, data, mime)
+
+    def put_plugin_file(self, data: bytes, name: str, mime: str) -> dict:
+        """A chat plugin's file (app/web/web_plugins.py im_media kind='file') on the page through chunked uploads."""
+        return web_files.upload_bytes(self.client.request, data, name, mime)
 
     def expect_images(self, row, topics) -> None:
         """The images a say or a launch of the page (``row``) brought, now in the incoming_media of ``topics`` (app/web/web_files.py fetch:

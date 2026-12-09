@@ -133,6 +133,19 @@ export class WorkbenchUploadsService {
   }
 
   async getPart(id: string, n: number): Promise<OpenUploadPart> {
+    const data: Buffer = await this.readPartBuffer(id, n);
+    return { n, data: data.toString('base64') };
+  }
+
+  /** v87：校验已传完的附件元信息，供浏览器经 GET /api/uploads/:id/download 流式下载 */
+  async openDownload(id: string): Promise<{ name: string; mime: string; size: number; parts: number }> {
+    const up: UploadRow = await this.row(id);
+    if (!up.done) throw new NotFoundException('附件还没传完');
+    return { name: up.name, mime: up.mime, size: Number(up.size), parts: up.parts };
+  }
+
+  /** 读取已传完附件的第 n 段原始字节（优先对象存储，否则回退 bytea） */
+  async readPartBuffer(id: string, n: number): Promise<Buffer> {
     const up: UploadRow = await this.row(id);
     if (!up.done) throw new NotFoundException('附件还没传完');
     if (!Number.isInteger(n) || n < 0 || n >= up.parts) throw new NotFoundException('没有这一段');
@@ -148,11 +161,11 @@ export class WorkbenchUploadsService {
         this.blobs.failed('取附件', e);
         throw new ServiceUnavailableException('附件暂时取不到，稍后再试');
       }
-      if (got) return { n, data: got.toString('base64') };
+      if (got) return got;
       throw new NotFoundException('没有这一段');
     }
     if (!row?.data) throw new NotFoundException('没有这一段');
-    return { n, data: row.data.replace(/\s+/gu, '') }; // encode() 每 76 个字符换一行
+    return Buffer.from(row.data.replace(/\s+/gu, ''), 'base64'); // encode() 每 76 个字符换一行
   }
 
   /** 没有、过期了都是 404 */

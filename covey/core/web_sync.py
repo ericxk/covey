@@ -36,7 +36,10 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v86: 聊天会话行对标常见聊天软件，会话行可选 ``avatar_key``、``pinned``、``mention``、
+# The data contract this Covey speaks (docs/web.md 数据约定 v87: 聊天插件能力扩展 send_image/send_file/media_file_read/rich_card/pinned_expand，
+# im_send/im_reply 复用 /api/uploads 放行最多 9 个 files 并允许空正文（Bridge 重组落盘至插件临时目录仅传本地路径、超时 90s、用完清理），
+# im_media 扩展 kind="file" 经 uploads 分片通道下载普通文件，im_messages 预算提至 160 KiB 并放行平台中立结构化 card（单卡 16 KiB）与 summary_card，
+# im_chats 放行 pinned_total，搜索放行 avatar_key 与 match_source；v86: 聊天会话行对标常见聊天软件，会话行可选 ``avatar_key``、``pinned``、``mention``、
 # ``last_sender_name``、``member_count``，列表可带文件夹行（``row_kind: folder``）和 ``folder`` 参数，筛选多 ``unread``、``mention``，只读动作
 # ``im_avatars`` 批量换头像走 ``plugin-avatar`` 车道；v85: 聊天插件看图，入口能力 ``media_read``、附件 ``resource_key``、只读动作
 # ``im_media`` 走 ``plugin-media`` 车道、聊天页静默轮询走 ``plugin-poll`` 车道；v84: 「账号与额度」每个来源多可选 ``status``、``warning``、``stale``，
@@ -75,7 +78,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 86
+CONTRACT_VERSION = 87
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
