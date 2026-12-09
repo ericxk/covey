@@ -22,14 +22,14 @@
 
 <p align="center"><sub>演示数据实拍。同一道问题：电脑上的看板里排着，手机上点一下就答。</sub></p>
 
-同时开好几个编程 Agent 以后，最忙的反而是你：切终端、抄上下文、隔一会儿看它停没停。Covey 跑在你自己的开发机上，你在网页工作台或飞书里说一句话，管家接住，派给各自独立的话题去做。只有部署、删除、花钱这类事，它才停下来问你。
+同时开好几个编程 Agent 以后，最忙的反而是你：切终端、抄上下文、隔一会儿看它停没停。Covey 跑在你自己的开发机上，你在网页工作台，或可选接入的飞书、微信里说一句话，管家接住，派给各自独立的话题去做。只有部署、删除、花钱这类事，它才停下来问你。
 
 ## 怎么运转
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/workflow-zh-dark.svg">
-    <img src="docs/media/brand/workflow-zh-light.svg" width="100%" alt="Covey 的三层：入口是网页工作台和飞书；中间是管家、专项负责人和话题，旁边是记忆和回看；底下是各家引擎、本机和远端设备">
+    <img src="docs/media/brand/workflow-zh-light.svg" width="100%" alt="Covey 的三层：入口是网页工作台和可选的消息渠道（飞书、微信等）；中间是管家、专项负责人和话题，旁边是记忆和回看；底下是各家引擎、本机、远端设备和插件扩展">
   </picture>
 </p>
 
@@ -71,24 +71,34 @@
   <img src="docs/media/showcase/schedules-light.png" width="100%" alt="网页周期任务页：用中文写的定时规则，以及一条在条件满足时才触发的任务">
 </picture>
 
+### 插件中心与多端渠道
+
+在网页设置的「插件」页（插件中心），可以直接浏览插件目录、一键安装、升级、回滚和卸载，按表单填写配置并原地扫码登录，无需手改配置文件。
+
+- **多端消息渠道**：可以免飞书纯网页独立运行，也可以按需接飞书，或在插件中心一键安装官方[微信 1v1 插件](plugins/wechat-ilink/)并扫码使用（默认与网页共用同一个管家、话题和记忆）。
+- **标准能力槽与工作台应用**：同一套进程隔离的插件协议覆盖消息渠道、模型网关与额度源、ACP Agent、技能与 stdio MCP 工具、后台监控告警，以及直接嵌入工作台侧栏的原生聊天、列表、看板和外链应用。详见[插件开发](docs/plugins.md)与[插件协议](docs/plugin-protocol.md)。
+
 引擎不绑一家。Claude Code、Codex、Antigravity 和 DeepSeek Harness 都能当管家和负责人，其他 Agent 可以经 ACP 接进来。话题做到一半也能换引擎，上下文接着用。每一轮都在独立进程里跑，Covey 自己重启升级也不会打断它。
 
 ## 快速开始
 
-需要 Linux 或 macOS、Python 3.10+、Node.js 22+，本机已登录 Claude Code、Codex 或 Antigravity 中的一个，再加一个飞书账号。
+需要 Linux 或 macOS、Python 3.10+、Node.js 22+，以及本机已登录 Claude Code、Codex 或 Antigravity 中的任意一个。不强制要求飞书账号：可以直接跑纯网页工作台，后续随时再接飞书或微信。
 
 ```bash
 git clone https://github.com/ericxk/covey.git && cd covey
-./install --web
+./install --no-feishu    # 纯网页模式：免飞书启动，自动构建并托管网页工作台
+# ./install --web        # 同时接入飞书渠道与自托管网页工作台
 ```
 
-安装器全程只要你用飞书手机端扫一次码。它建好飞书应用、主目录和后台服务，等你在飞书私聊里发出第一句话并收到回答才结束。没装 Claude Code 也行，管家和负责人会改用本机调通的 Codex 或 Antigravity。
+- **免飞书纯网页启动**：`./install --no-feishu` 跳过飞书应用和 `lark-cli`，自动构建并启动本机网页工作台；装完会在终端打印 24 小时一次性登录链接，也可以打开网页后在终端执行 `covey web approve <8位对照码>` 放行。要开公网 HTTPS 直连加 `--web-public <IP或域名|auto>`。
+- **接入飞书或微信**：用 `./install --web`（或日后重跑 `./install`）可经手机飞书扫码建应用并接通飞书渠道；要接微信，直接在网页设置的「插件」页安装官方微信 1v1 插件并扫码即可。
+- 没装 Claude Code 也行，管家和负责人会自动改用本机调通的 Codex 或 Antigravity。
 
-装好以后先看[五分钟上手](docs/quickstart.md)，其他选项见[安装](docs/install.md)。
+装好以后先看[五分钟上手](docs/quickstart.md)，全部选项见[安装](docs/install.md)。
 
 ## 飞书里的样子
 
-不想装也能先点一遍：打开[在线演示](https://ericxk.github.io/covey/)，或在克隆下来的仓库里打开[本地演示页](docs/demo/index.html)。
+如果接入了飞书渠道，下面是在飞书里的交互样子。不想装也能先点一遍：打开[在线演示](https://ericxk.github.io/covey/)，或在克隆下来的仓库里打开[本地演示页](docs/demo/index.html)。
 
 <details>
 <summary>展开看飞书里的动图和六张卡片</summary>
@@ -120,11 +130,11 @@ git clone https://github.com/ericxk/covey.git && cd covey
 
 ## 安全边界
 
-私聊里，机器人只服务部署它的人。拉进群以后，群里的人也能让它干活，用的是你的机器、凭据和额度，所以只拉进信得过的群。部署、删除、花钱、对外发送、占用机器这五类事，一律发问题卡等你本人确认，没有默认同意。凭据和个人路径只留在本机。官方安全拒绝不会被绕过：这一轮直接停下，个别类别会按 Anthropic 的建议换旧模型重试一次。详见 [SECURITY.md](SECURITY.md)。
+私聊里，机器人只服务部署它的人。拉进群以后，群里的人也能让它干活，用的是你的机器、凭据和额度，所以只拉进信得过的群。部署、删除、花钱、对外发送、占用机器这五类事，一律发问题卡等你本人确认，没有默认同意。凭据和个人路径只留在本机。插件安装前校验 SHA-256 并展示声明的外联域名、本机目录与权限变化，独立子进程剥离宿主密钥环境变量，插件凭据加密保存在本机。官方安全拒绝不会被绕过：这一轮直接停下，个别类别会按 Anthropic 的建议换旧模型重试一次。详见 [SECURITY.md](SECURITY.md)。
 
 ## 文档
 
-[五分钟上手](docs/quickstart.md) · [安装](docs/install.md) · [使用指南](docs/usage.md) · [管家](docs/butler.md) · [专项](docs/projects.md) · [网页工作台](docs/web.md) · [排障](docs/troubleshooting.md) · [名词表](docs/glossary.md) · [架构](docs/architecture.md) · [全部文档](docs/)
+[五分钟上手](docs/quickstart.md) · [安装](docs/install.md) · [使用指南](docs/usage.md) · [管家](docs/butler.md) · [专项](docs/projects.md) · [网页工作台](docs/web.md) · [插件开发](docs/plugins.md) · [插件协议](docs/plugin-protocol.md) · [排障](docs/troubleshooting.md) · [名词表](docs/glossary.md) · [架构](docs/architecture.md) · [全部文档](docs/)
 
 ## 参与
 

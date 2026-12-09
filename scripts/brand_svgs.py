@@ -162,9 +162,9 @@ def hero(lang: str, th: str) -> str:
     W, H = 1200, 320
     tag = "一个人，带一支编程 Agent 队伍" if zh else "One person, a whole team of coding agents"
     sub = (
-        "网页工作台与飞书双入口 · 管家与专项负责人 · 分层记忆 · 统一主目录 · 定时与条件回看 · 多设备"
+        "网页工作台与多端渠道 · 管家与专项负责人 · 分层记忆 · 统一主目录 · 定时回看 · 插件生态"
         if zh
-        else "Web workbench & Feishu · Butler & project leads · Scoped memory · Unified home · Revisits & schedules · Multi-device"
+        else "Web workbench & channels · Butler & leads · Scoped memory · Unified home · Revisits · Plugins & devices"
     )
     chips = (
         ["Claude Code", "Codex", "Antigravity", "dsh", "ACP"]
@@ -274,11 +274,11 @@ def workflow(lang: str, th: str) -> str:
         ds = ' stroke-dasharray="3.5 3.5"' if dash else ""
         s.append(f'<path d="{d}" fill="none" stroke="{col}" stroke-width="1.25"{ds} marker-end="url(#{mk})"/>')
 
-    # Tier 1: Entry (shared bidirectional zone wrapping Web + Feishu)
+    # Tier 1: Entry (shared bidirectional zone wrapping Web + optional messaging channels)
     tier_label(70, L("入口", "ENTRY"))
     s.append(rect(96, 26, 768, 80, 12, pal["zone"], pal["stroke"], 1.0))
-    card(112, 36, 356, 60, L("网页工作台", "Web workbench"), L("电脑上看全局", "The full picture at your desk"))
-    card(492, 36, 356, 60, L("飞书", "Feishu"), L("手机上提醒、拍板", "Nudges and decisions on your phone"))
+    card(112, 36, 356, 60, L("网页工作台", "Web workbench"), L("看全局、管设置，免飞书即可独立启动", "Desk board & settings, works stand-alone"))
+    card(492, 36, 356, 60, L("消息渠道", "Messaging channels"), L("可选接入飞书、微信 1v1，手机上提醒、拍板", "Optional Feishu & WeChat 1:1 on your phone"))
 
     # Centered side-by-side bidirectional arrows between Entry and Team
     arrow("M460,108 V148", accent=True)
@@ -316,7 +316,7 @@ def workflow(lang: str, th: str) -> str:
     s.append(
         txt(480, 413, "Claude Code · Codex · Antigravity · DeepSeek Harness · ACP", 14 if zh else 13.5, pal["text"], 600, anchor="middle")
     )
-    s.append(txt(480, 434, L("本机 · 远端设备", "This machine · remote devices"), 12, pal["muted"], anchor="middle"))
+    s.append(txt(480, 434, L("本机 · 远端设备 · 标准插件扩展", "This machine · remote devices · plugins"), 12, pal["muted"], anchor="middle"))
 
     s.append("</svg>\n")
     return "\n".join(s)

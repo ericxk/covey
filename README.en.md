@@ -22,14 +22,14 @@
 
 <p align="center"><sub>Demo data. One question, twice: queued on the desk board, answered with one tap on the phone. The interface is in Chinese.</sub></p>
 
-Run a few coding agents at once and the busiest one turns out to be you: switching terminals, copying context between sessions, checking back to see whether anything stopped. Covey runs on your own dev machine. Say one line in the web workbench or in Feishu, and the butler picks it up and hands it to topics that each work on their own. It only stops to ask you about things like deploying, deleting or spending money.
+Run a few coding agents at once and the busiest one turns out to be you: switching terminals, copying context between sessions, checking back to see whether anything stopped. Covey runs on your own dev machine. Say one line in the web workbench—or from optional channels like Feishu or WeChat—and the butler picks it up and hands it to topics that each work on their own. It only stops to ask you about things like deploying, deleting or spending money.
 
 ## How it works
 
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/media/brand/workflow-en-dark.svg">
-    <img src="docs/media/brand/workflow-en-light.svg" width="100%" alt="Three layers: the web workbench and Feishu on top; the butler, project leads and topics in the middle, with memory and revisits beside them; engines, this machine and remote devices underneath">
+    <img src="docs/media/brand/workflow-en-light.svg" width="100%" alt="Three layers: the web workbench and optional messaging channels (Feishu, WeChat, etc.) on top; the butler, project leads and topics in the middle, with memory and revisits beside them; engines, this machine, remote devices and plugins underneath">
   </picture>
 </p>
 
@@ -71,24 +71,34 @@ Waiting on CI or a training run? The topic sets a time to come back and stays qu
   <img src="docs/media/showcase/schedules-light.png" width="100%" alt="Schedules page: plain-language rules and one task that fires only when its condition holds">
 </picture>
 
+### Plugin center and messaging channels
+
+In the web workbench's plugin center, you can browse catalogs, install, upgrade, roll back or uninstall plugins in one click, edit schema-driven config forms, and complete QR sign-in directly on the page.
+
+- **Multiple channels, no Feishu lock-in**: run stand-alone in the web workbench, connect Feishu when you want it, or install the official [WeChat 1:1 plugin](plugins/wechat-ilink/) from the plugin center and scan to sign in (sharing the same butler, topics and memory by default).
+- **Standard capability slots and workbench apps**: the process-isolated v1 plugin protocol covers messaging channels, model gateways and quota sources, ACP agents, declarative skills and stdio MCP tools, background monitors with system alerts, and native workbench apps (chat, list/detail, dashboard or external links) mounted in the sidebar. See [Plugins](docs/plugins.md) and [Plugin protocol](docs/plugin-protocol.md).
+
 Covey isn't tied to one vendor. Claude Code, Codex, Antigravity and DeepSeek Harness can each act as butler or lead, and other agents plug in over ACP. A topic can switch engines halfway and keep its context. Every turn runs in its own process, so restarting or upgrading Covey doesn't cut it off.
 
 ## Quick start
 
-You need Linux or macOS, Python 3.10+, Node.js 22+, one of Claude Code, Codex or Antigravity signed in on this machine, and a Feishu account.
+You need Linux or macOS, Python 3.10+, Node.js 22+, and one of Claude Code, Codex or Antigravity signed in on this machine. No Feishu account is required—you can start with the self-hosted web workbench alone and add Feishu or WeChat later.
 
 ```bash
 git clone https://github.com/ericxk/covey.git && cd covey
-./install --web
+./install --no-feishu    # web-only mode: skips Feishu and self-hosts the web workbench
+# ./install --web        # connect Feishu alongside the self-hosted web workbench
 ```
 
-The installer needs one scan from the Feishu mobile app. It sets up the Feishu app, the home directory and the background services, and finishes once you've sent your first message in Feishu and got an answer. No Claude Code? The butler and leads use whichever of Codex or Antigravity works on this machine.
+- **Web-only (no Feishu)**: `./install --no-feishu` skips Feishu and `lark-cli`, builds and starts the self-hosted web workbench, and prints a 24-hour one-time login link (or approve a browser sign-in from your terminal with `covey web approve <code>`). Add `--web-public <ip-or-domain|auto>` for direct public HTTPS access.
+- **With Feishu or WeChat**: run `./install --web` (or run `./install` again later) to set up Feishu with a phone QR scan. For WeChat, install the official WeChat 1:1 plugin from the web plugin center and scan to link.
+- No Claude Code? The butler and leads automatically use whichever of Codex or Antigravity works on this machine.
 
-Next, read the [five-minute guide](docs/quickstart.md). Other options are in [Install](docs/install.md).
+Next, read the [five-minute guide](docs/quickstart.md). All options are in [Install](docs/install.md).
 
 ## In Feishu
 
-Try it before installing: open the [live demo](https://ericxk.github.io/covey/), or the [local demo page](docs/demo/index.html) in a clone.
+If you also connect Feishu, here is how it looks in chat. Try it before installing: open the [live demo](https://ericxk.github.io/covey/), or the [local demo page](docs/demo/index.html) in a clone.
 
 <details>
 <summary>Show the Feishu walkthrough and six cards</summary>
@@ -120,11 +130,11 @@ Try it before installing: open the [live demo](https://ericxk.github.io/covey/),
 
 ## Safety
 
-In a private chat the bot serves only the person who deployed it. Add it to a group and anyone there can put it to work, using your machine, credentials and quota, so only add it to groups you trust. Deploying, deleting, spending money, sending anything outward and tying up a machine always wait on a question card for you to confirm; nothing is approved by default. Credentials and personal paths stay on your machine. Covey never works around an official safety refusal: the turn stops, and for a couple of categories it retries once on an older model, as Anthropic recommends. See [SECURITY.md](SECURITY.md).
+In a private chat the bot serves only the person who deployed it. Add it to a group and anyone there can put it to work, using your machine, credentials and quota, so only add it to groups you trust. Deploying, deleting, spending money, sending anything outward and tying up a machine always wait on a question card for you to confirm; nothing is approved by default. Credentials and personal paths stay on your machine. Plugins are verified by SHA-256 and preview declared hosts, paths and permissions before install; isolated plugin subprocesses never inherit host secret environment variables, and plugin credentials stay encrypted locally. Covey never works around an official safety refusal: the turn stops, and for a couple of categories it retries once on an older model, as Anthropic recommends. See [SECURITY.md](SECURITY.md).
 
 ## Docs
 
-The docs are in Chinese. [Five-minute guide](docs/quickstart.md) · [Install](docs/install.md) · [Usage](docs/usage.md) · [Butler](docs/butler.md) · [Projects](docs/projects.md) · [Web workbench](docs/web.md) · [Troubleshooting](docs/troubleshooting.md) · [Glossary](docs/glossary.md) · [Architecture](docs/architecture.md) · [All docs](docs/)
+The docs are in Chinese. [Five-minute guide](docs/quickstart.md) · [Install](docs/install.md) · [Usage](docs/usage.md) · [Butler](docs/butler.md) · [Projects](docs/projects.md) · [Web workbench](docs/web.md) · [Plugins](docs/plugins.md) · [Plugin protocol](docs/plugin-protocol.md) · [Troubleshooting](docs/troubleshooting.md) · [Glossary](docs/glossary.md) · [Architecture](docs/architecture.md) · [All docs](docs/)
 
 ## Contributing
 
