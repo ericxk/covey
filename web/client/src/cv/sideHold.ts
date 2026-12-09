@@ -22,19 +22,63 @@ interface Held<T> {
   };
 }
 
+export interface HoldController<T> {
+  /** 返回本次渲染应展示的快照，并同步记录最新 live 引用 */
+  read: (live: T) => T;
+  /** 指针悬停/移动/滚轮/拖过：进入或保持冻结态，不触发 setState */
+  touch: () => void;
+  /** 指针移出或静止超时：解除冻结；仅在冻结期间快照真变化时回调 onFlush */
+  release: () => void;
+}
+
+/** 侧栏悬停冻结状态机：将冻结态留在 ref 中，仅当冻结期间快照确实变化并在释放时才触发一次重渲染 */
+export function createHoldController<T>(onFlush: () => void): HoldController<T> {
+  let holding = false;
+  let frozen: { v: T } | null = null;
+  let latest: T | undefined;
+  let hasLatest = false;
+
+  return {
+    read(live: T): T {
+      latest = live;
+      hasLatest = true;
+      if (!holding) return live;
+      if (frozen === null && live != null) frozen = { v: live };
+      return frozen ? frozen.v : live;
+    },
+    touch(): void {
+      if (!holding) {
+        holding = true;
+        frozen = hasLatest && latest != null ? { v: latest as T } : null;
+      }
+    },
+    release(): void {
+      if (!holding) return;
+      const prev: { v: T } | null = frozen;
+      holding = false;
+      frozen = null;
+      if (prev !== null && hasLatest && !Object.is(prev.v, latest)) {
+        onFlush();
+      }
+    },
+  };
+}
+
 export function useHeld<T>(live: T): Held<T> {
-  // 存成 { v } 再拿：live 本身可能是 undefined（快照还没到），不能拿 null/undefined 当“没拿着”
-  const [held, setHeld] = useState<{ v: T } | null>(null);
-  const latest = useRef<T>(live);
-  latest.current = live;
+  const [, setRev] = useState<number>(0);
+  const ctrlRef = useRef<HoldController<T> | null>(null);
+  if (!ctrlRef.current) {
+    ctrlRef.current = createHoldController<T>(() => setRev((n: number) => n + 1));
+  }
+  const view: T = ctrlRef.current.read(live);
   const timer = useRef<number>(0);
   const release = useCallback((): void => {
     window.clearTimeout(timer.current);
     timer.current = 0;
-    setHeld(null);
+    ctrlRef.current?.release();
   }, []);
   const touch = useCallback((): void => {
-    setHeld((h: { v: T } | null) => h ?? (latest.current == null ? null : { v: latest.current }));
+    ctrlRef.current?.touch();
     window.clearTimeout(timer.current);
     timer.current = window.setTimeout(release, IDLE_MS);
   }, [release]);
@@ -45,5 +89,5 @@ export function useHeld<T>(live: T): Held<T> {
     if (pointing(e)) release();
   }, [release]);
   useEffect(() => () => window.clearTimeout(timer.current), []);
-  return { view: held ? held.v : live, bind: { onPointerEnter: onPointer, onPointerMove: onPointer, onPointerLeave: onLeave, onWheel: touch, onDragOver: touch } };
+  return { view, bind: { onPointerEnter: onPointer, onPointerMove: onPointer, onPointerLeave: onLeave, onWheel: touch, onDragOver: touch } };
 }

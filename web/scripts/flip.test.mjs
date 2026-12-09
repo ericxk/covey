@@ -52,3 +52,49 @@ test('冷启静默期（T1089 补）：线上快照到了再等 600 毫秒；离
   assert.equal(bootQuietLeft(true, 1000, 1200), 600, '取到了：再等 600 毫秒');
   assert.equal(bootQuietLeft(true, 1000, 3700), 300, '取到时已快满 3 秒：不超过 3 秒');
 });
+
+test('useFlip 去掉 characterData 监听且仅测量视口内元素，不击穿 content-visibility: auto', async () => {
+  const { readFileSync } = await import('node:fs');
+  const flipMod = await import('../client/src/cv/flip.ts');
+  const src = readFileSync(new URL('../client/src/cv/flip.ts', import.meta.url), 'utf8');
+
+  assert.doesNotMatch(src, /characterData\s*:\s*true/u, 'useFlip 的 MutationObserver 不得监听 characterData');
+  assert.equal(typeof flipMod.collectVisibleOffsets, 'function', 'flip.ts 须导出视口内测量纯函数 collectVisibleOffsets');
+
+  const measured = [];
+  const mkEl = (id, top, height = 30) => ({
+    id,
+    getBoundingClientRect() {
+      measured.push(id);
+      return { top, bottom: top + height, height };
+    },
+  });
+  const box = {
+    scrollTop: 100,
+    clientHeight: 300,
+    getBoundingClientRect: () => ({ top: 100, bottom: 400, height: 300 }),
+  };
+  const eAbove = mkEl('above', -40);
+  const eIn1 = mkEl('in1', 120);
+  const eIn2 = mkEl('in2', 360);
+  const eBelow1 = mkEl('below1', 520);
+  const eBelow2 = mkEl('below2', 900);
+  const all = [eAbove, eIn1, eIn2, eBelow1, eBelow2];
+
+  // 1. 有 IntersectionObserver 维护的 visibleSet 时：完全不调用视口外元素的 getBoundingClientRect
+  measured.length = 0;
+  const withVis = flipMod.collectVisibleOffsets(box, all, {
+    visible: new Set([eIn1, eIn2]),
+    viewportHeight: 900,
+  });
+  assert.deepEqual(measured, ['in1', 'in2'], '已由 visibleSet 过滤时绝不测量视口外元素');
+  assert.deepEqual([...withVis.keys()], [eIn1, eIn2]);
+  assert.equal(withVis.get(eIn1), 120);
+  assert.equal(withVis.get(eIn2), 360);
+
+  // 2. 无 visibleSet 兜底路径：仅收录视口内条目并在跌出视口底部后提前中止扫描
+  measured.length = 0;
+  const fallback = flipMod.collectVisibleOffsets(box, all, { viewportHeight: 900, margin: 0 });
+  assert.deepEqual([...fallback.keys()], [eIn1, eIn2], '兜底路径只收录视口内元素');
+  assert.equal(measured.includes('below2'), false, '越过视口底部后应提前终止后续元素测量');
+});

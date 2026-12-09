@@ -821,3 +821,237 @@ test('200px 极窄侧栏顶栏防贴撞：侧栏声明容器查询，窄于约 2
   assert.match(sideSrc, /aria-label=\{`侧边栏排序：\$\{cur\.label\}`\}/u, '收起文字后须保留完整 aria-label');
   assert.match(sideSrc, /title=\{`话题排序：\$\{cur\.label\}（点此切换）`\}/u, '收起文字后须保留完整 title 悬停提示');
 });
+
+test('pref() 内存缓存与 setPref 同步更新：避免侧栏重复同步读取 localStorage', async () => {
+  const { pref, setPref } = await import('../client/src/cv/lib.ts');
+  const prevWin = globalThis.window;
+  const mkStorage = (init = {}) => {
+    const map = new Map(Object.entries(init));
+    let reads = 0;
+    let writes = 0;
+    return {
+      get reads() { return reads; },
+      get writes() { return writes; },
+      getItem(k) { reads += 1; return map.has(k) ? map.get(k) : null; },
+      setItem(k, v) { writes += 1; map.set(k, String(v)); },
+      removeItem(k) { map.delete(k); },
+    };
+  };
+  try {
+    const s1 = mkStorage({ 'covey.grp.p1': '1' });
+    globalThis.window = { localStorage: s1 };
+    assert.equal(pref('grp.p1', '0'), '1');
+    assert.equal(pref('grp.p1', '0'), '1');
+    assert.equal(pref('grp.p1', '0'), '1');
+    assert.equal(s1.reads, 1, '命中内存缓存后不得重复调用 localStorage.getItem');
+
+    // 缺失键也应缓存 null，避免反复 miss 读盘
+    assert.equal(pref('grp.missing', 'fallback'), 'fallback');
+    assert.equal(pref('grp.missing', 'other'), 'other');
+    assert.equal(s1.reads, 2, '缺失键缓存后二次读取不应再次查 localStorage');
+
+    // setPref 同步刷新缓存，后续 pref 零读盘返回新值
+    setPref('grp.p1', '0');
+    assert.equal(s1.writes, 1);
+    assert.equal(pref('grp.p1', '1'), '0');
+    assert.equal(s1.reads, 2, 'setPref 后读回直接命中内存缓存');
+
+    // 切换 Storage 实例后自动隔离不串味
+    const s2 = mkStorage({ 'covey.grp.p1': '1' });
+    globalThis.window = { localStorage: s2 };
+    assert.equal(pref('grp.p1', '0'), '1');
+    assert.equal(s2.reads, 1);
+  } finally {
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+  }
+});
+
+test('useHeld 冻结控制器仅在快照真变化时触发刷新，无变化零 setState', async () => {
+  const holdMod = await import('../client/src/cv/sideHold.ts');
+  assert.equal(typeof holdMod.createHoldController, 'function', 'sideHold.ts 须导出纯状态机 createHoldController');
+
+  let flushes = 0;
+  const ctrl = holdMod.createHoldController(() => { flushes += 1; });
+  const snap1 = { rev: 1 };
+  const snap2 = { rev: 2 };
+
+  // 1. 鼠标移入、移动、移出期间快照未变：全程零 flush
+  assert.equal(ctrl.read(snap1), snap1);
+  ctrl.touch();
+  assert.equal(ctrl.read(snap1), snap1);
+  ctrl.touch();
+  ctrl.release();
+  assert.equal(flushes, 0, '冻结期间快照未变时不得触发 setState');
+
+  // 2. 冻结期间快照由 snap1 变为 snap2：视图保持 snap1，释放时仅 flush 1 次并切到 snap2
+  ctrl.touch();
+  assert.equal(ctrl.read(snap2), snap1, '悬停冻结期应保持旧快照不跳动');
+  assert.equal(flushes, 0, '收到新快照但尚未释放时不主动 flush');
+  ctrl.release();
+  assert.equal(flushes, 1, '冻结期间快照真变化时释放才触发一次 flush');
+  assert.equal(ctrl.read(snap2), snap2, '释放后立即切到最新快照');
+
+  // 3. 重复 release 无副作用
+  ctrl.release();
+  assert.equal(flushes, 1);
+
+  // 4. 初始未加载快照时移入，首份快照到达后锁住且未变化释放零 flush
+  const ctrl2 = holdMod.createHoldController(() => { flushes += 1; });
+  assert.equal(ctrl2.read(undefined), undefined);
+  ctrl2.touch();
+  assert.equal(ctrl2.read(snap1), snap1);
+  ctrl2.release();
+  assert.equal(flushes, 1, '首份到达后未再变化，释放零 flush');
+});
+
+test('侧栏渲染减负与悬停防回流守卫（单遍分桶、分组 memo、去内部 useLocation、折叠跳过排序、RelTime 拆分、遮罩不改盒模型）', () => {
+  const side = read('cv/Sidebar.tsx');
+
+  // 1. sideView 单遍 O(T) 分桶，不再对每个专项全表 filter
+  const svStart = side.indexOf('function sideView(');
+  const svEnd = side.indexOf('function applySideStoppedRetire(');
+  assert.ok(svStart > 0 && svEnd > svStart);
+  const svBody = side.slice(svStart, svEnd);
+  assert.match(svBody, /new Map<string,\s*SnapshotTopic\[\]>\(\)/u, 'sideView 须按 project_key 单遍建桶 Map');
+  assert.doesNotMatch(svBody, /topics\s*\.\s*filter\(\(t: SnapshotTopic\) => t\.project_key === p\.key\)/u, 'sideView 不得按专项 O(P×T) 重复过滤 topics');
+
+  // 2. 分组组件均包 React.memo，且内部不再调用 useLocation()
+  for (const name of ['PinnedGroup', 'GroupTopicList', 'ProjectGroup', 'ButlerGroup', 'ChatGroup']) {
+    assert.match(side, new RegExp(`const ${name} = React\\.memo\\(`, 'u'), `${name} 须使用 React.memo 包裹`);
+  }
+  const pgBody = side.slice(side.indexOf('const ProjectGroup = React.memo('), side.indexOf('const ButlerGroup = React.memo('));
+  const bgBody = side.slice(side.indexOf('const ButlerGroup = React.memo('), side.indexOf('const ChatGroup = React.memo('));
+  const cgBody = side.slice(side.indexOf('const ChatGroup = React.memo('), side.indexOf('const QUIET_DAYS'));
+  for (const [label, body] of [['ProjectGroup', pgBody], ['ButlerGroup', bgBody], ['ChatGroup', cgBody]]) {
+    assert.ok(body.length > 0, `应能截取 ${label} 定义体`);
+    assert.doesNotMatch(body, /\buseLocation\s*\(/u, `${label} 内部不得调用 useLocation()`);
+  }
+
+  // 3. ProjectGroup 与 ChatGroup 折叠态跳过 sortSideTopics
+  assert.match(pgBody, /if \(!show\) return /u, 'ProjectGroup 折叠态须跳过排序与分桶计算');
+  assert.match(cgBody, /if \(!show\) return /u, 'ChatGroup 折叠态须跳过排序计算');
+
+  // 4. 拆出 <RelTime /> 仅 <1 小时条目订阅分钟时钟，Sidebar 顶层不再每分钟 useTick(60000) 击穿全部 TopicRow
+  assert.match(side, /const RelTime\b/u, '须拆出独立 <RelTime /> 组件');
+  assert.match(side, /<RelTime\s+at=\{t\.updated_at\}/u, 'TopicRow 须改用 <RelTime /> 显示时间');
+  const sbStart = side.indexOf('const Sidebar: React.FC');
+  const sbBody = side.slice(sbStart);
+  assert.doesNotMatch(sbBody, /\buseTick\(60000\)/u, 'Sidebar 顶层不得用 useTick(60000) 每分钟全量重渲染');
+
+  // 5. desktop-v3.css 侧栏悬停改绝对定位渐变遮罩：仅切 opacity/pointer-events，不改 padding-right / width / display
+  const dRoot = postcss.parse(read('cv/desktop-v3.css'));
+  let foundTopicMask = false;
+  let foundGroupMask = false;
+  let foundGroupHoverOpacity = false;
+  dRoot.walkRules((rule) => {
+    const inHoverNone = (() => {
+      for (let p = rule.parent; p; p = p.parent) {
+        if (p.type === 'atrule' && p.name === 'media' && /hover:\s*none/u.test(p.params)) return true;
+      }
+      return false;
+    })();
+    if (inHoverNone) return;
+    const sel = rule.selector;
+    const decls = Object.fromEntries(rule.nodes.filter((n) => n.type === 'decl').map((d) => [d.prop, d.value.trim()]));
+
+    if (/\.a-tpw\s+\.a-tacts$/u.test(sel.trim())) {
+      assert.equal(decls.position, 'absolute');
+      assert.match(decls.background ?? '', /linear-gradient\(/u, '.a-tacts 须带渐变遮罩防图标压字');
+      foundTopicMask = true;
+    }
+    if (/\.a-grph\s+\.a-gacts$/u.test(sel.trim()) && !/drag-into/u.test(sel)) {
+      assert.equal(decls.position, 'absolute', '.a-gacts 须改为绝对定位不占文档流');
+      assert.notEqual(decls.display, 'none', '.a-gacts 常态不得为 display: none 导致悬停切 display 重排');
+      assert.match(decls.background ?? '', /linear-gradient\(/u, '.a-gacts 须带渐变遮罩');
+      foundGroupMask = true;
+    }
+    if (/\.a-grph:is\(:hover.+\)\s+\.a-gacts$/u.test(sel.trim())) {
+      assert.equal(decls.opacity, '1');
+      assert.equal(decls['pointer-events'], 'auto');
+      assert.equal(decls.display, undefined, '.a-grph:hover .a-gacts 不得切换 display');
+      foundGroupHoverOpacity = true;
+    }
+    if (/\.a-tpw[^,]*:hover[^,]*\.a-tp\b/u.test(sel)) {
+      assert.doesNotMatch(decls['padding-right'] ?? '', /^(84|56|32)px$/u, '话题行悬停不得改大 .a-tp padding-right 引发回流');
+    }
+    if (/\.a-tpw[^,]*:hover[^,]*\.a-tmeta\b/u.test(sel)) {
+      assert.notEqual(decls.width, '0', '话题行悬停不得把 .a-tmeta width 压为 0 引发回流');
+    }
+  });
+  assert.equal(foundTopicMask, true, 'desktop-v3.css 须为 .a-tpw .a-tacts 配置渐变遮罩');
+  assert.equal(foundGroupMask, true, 'desktop-v3.css 须为 .a-grph .a-gacts 配置绝对定位渐变遮罩');
+  assert.equal(foundGroupHoverOpacity, true, 'desktop-v3.css 须通过 opacity 显露 .a-gacts');
+});
+
+test('列表头像 96x96 WebP 瘦身、Inter 字体 preload 与手机端 lobby 并行预加载', async () => {
+  const { existsSync, readdirSync, statSync } = await import('node:fs');
+  const avatarsDir = join(ROOT, '..', '..', '..', 'covey', 'assets', 'avatars');
+  const pngFiles = readdirSync(avatarsDir).filter((f) => f.endsWith('.png')).sort();
+  assert.equal(pngFiles.length, 80, '核心目录应有 80 张 480x480 PNG 原图');
+
+  const webpSizeOf = (buf) => {
+    assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF');
+    assert.equal(buf.subarray(8, 12).toString('ascii'), 'WEBP');
+    const chunk = buf.subarray(12, 16).toString('ascii');
+    if (chunk === 'VP8X') {
+      const w = 1 + buf.readUIntLE(24, 3);
+      const h = 1 + buf.readUIntLE(27, 3);
+      return [w, h];
+    }
+    if (chunk === 'VP8L') {
+      const b0 = buf[21];
+      const b1 = buf[22];
+      const b2 = buf[23];
+      const b3 = buf[24];
+      const w = 1 + (((b1 & 0x3f) << 8) | b0);
+      const h = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+      return [w, h];
+    }
+    if (chunk === 'VP8 ') {
+      const w = buf.readUInt16LE(26) & 0x3fff;
+      const h = buf.readUInt16LE(28) & 0x3fff;
+      return [w, h];
+    }
+    throw new Error(`未知 WebP chunk: ${chunk}`);
+  };
+
+  let totalPng = 0;
+  let totalWebp = 0;
+  for (const f of pngFiles) {
+    const pngPath = join(avatarsDir, f);
+    const webpPath = join(avatarsDir, f.replace(/\.png$/u, '.webp'));
+    assert.equal(existsSync(webpPath), true, `缺少对应 96x96 WebP 缩略图：${f}`);
+    totalPng += statSync(pngPath).size;
+    totalWebp += statSync(webpPath).size;
+    const [w, h] = webpSizeOf(readFileSync(webpPath));
+    assert.deepEqual([w, h], [96, 96], `${f} 的 WebP 尺寸应为 96x96`);
+  }
+  const reduction = 1 - totalWebp / totalPng;
+  assert.ok(reduction >= 0.8, `80 张头像 WebP 体积降幅应 >= 80%，实际 ${(reduction * 100).toFixed(1)}%`);
+  const butlerPng = statSync(join(avatarsDir, 'butler.png')).size;
+  const butlerWebp = statSync(join(avatarsDir, 'butler.webp')).size;
+  assert.ok(1 - butlerWebp / butlerPng >= 0.8, `管家头像 WebP 体积降幅应 >= 80%（${butlerPng} -> ${butlerWebp}）`);
+
+  // sync-avatars.mjs 同步 .webp；RoleAvatar.tsx 列表小图用 WebP（带 no-inline）、放大查看按需用原图 PNG
+  const syncSrc = readFileSync(join(ROOT, '..', '..', 'scripts', 'sync-avatars.mjs'), 'utf8');
+  assert.match(syncSrc, /\.webp/u, 'sync-avatars.mjs 须同步 .webp 缩略图');
+
+  const roleSrc = read('cv/RoleAvatar.tsx');
+  assert.match(roleSrc, /import\.meta\.glob<string>\('\.\/avatars\/\*\.webp'[\s\S]*no-inline/u, 'RoleAvatar 须引入 96x96 WebP 且禁用内联防撑大首屏 JS');
+  assert.match(roleSrc, /import\.meta\.glob<string>\('\.\/avatars\/\*\.png'/u, 'RoleAvatar 须保留原图 PNG 映射供放大查看与大预览使用');
+  assert.match(roleSrc, /openAvatarZoom\(\{[^}]*src:\s*fullSrc/u, '点击放大查看须向灯箱传高清原图 fullSrc');
+
+  // index.html 补 Inter woff2 preload
+  const html = readFileSync(join(ROOT, '..', 'index.html'), 'utf8');
+  assert.match(
+    html,
+    /<link\s+[^>]*rel="preload"[^>]*inter-latin-wght-normal\.woff2[^>]*as="font"[^>]*type="font\/woff2"[^>]*crossorigin/u,
+    'web/client/index.html 须为 Inter woff2 补 <link rel="preload">',
+  );
+
+  // app.tsx 在手机屏宽下并行预加载 /lobby
+  const appSrc = read('app.tsx');
+  assert.match(appSrc, /\(min-width:\s*768px\)/u, 'app.tsx 须按 768px 桌面断点判定手机屏宽');
+  assert.match(appSrc, /MobileLobbyPage\.preload\(\)/u, 'app.tsx 须在手机屏宽下并行预加载 MobileLobbyPage');
+});

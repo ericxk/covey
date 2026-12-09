@@ -9,6 +9,18 @@ import {
 } from './cv/pages';
 import NotFound from './pages/NotFound/NotFound';
 
+const DESKTOP_MEDIA = '(min-width: 768px)';
+
+/** 手机屏宽（< 768px）下在入口模块加载阶段即并行预加载 /lobby，与首屏数据请求和冷启重定向重叠 */
+function preloadMobileLobbyIfNeeded(): void {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return;
+  if (!window.matchMedia(DESKTOP_MEDIA).matches) {
+    void MobileLobbyPage.preload().catch(() => undefined);
+  }
+}
+
+preloadMobileLobbyIfNeeded();
+
 const RoutesComponent = () => {
   return (
     <Routes>

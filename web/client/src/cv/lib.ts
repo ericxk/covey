@@ -213,17 +213,55 @@ export function dropLegacy(storage: Pick<Storage, 'getItem' | 'removeItem'> | nu
 /** 开着看板（Covey 推话题的 board，v6）：只有这时「不管了」才有用（Covey 把话题从看板拿掉，要你处理跟着少一件） */
 export const boardOn = (topics: readonly { board?: string }[]): boolean => topics.some((t: { board?: string }) => typeof t.board === 'string');
 
-/** 本地偏好 */
+const prefCaches = new WeakMap<Storage, Map<string, string | null>>();
+let prefStorageBound = false;
+
+function prefMapFor(storage: Storage): Map<string, string | null> {
+  let cache: Map<string, string | null> | undefined = prefCaches.get(storage);
+  if (!cache) {
+    cache = new Map<string, string | null>();
+    prefCaches.set(storage, cache);
+  }
+  if (!prefStorageBound && typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+    prefStorageBound = true;
+    window.addEventListener('storage', (e: StorageEvent) => {
+      try {
+        const cur: Storage | undefined = window.localStorage;
+        if (!cur) return;
+        const m: Map<string, string | null> | undefined = prefCaches.get(cur);
+        if (!m) return;
+        if (e.key === null) m.clear();
+        else if (e.key.startsWith('covey.')) m.set(e.key, e.newValue);
+      } catch {
+        /* 隐私模式 */
+      }
+    });
+  }
+  return cache;
+}
+
+/** 本地偏好（按 Storage 实例建内存缓存，避免列表与分组渲染重复同步读 localStorage） */
 export function pref(name: string, fallback: string): string {
   try {
-    return window.localStorage.getItem(`covey.${name}`) ?? fallback;
+    if (typeof window === 'undefined' || !window.localStorage) return fallback;
+    const storage: Storage = window.localStorage;
+    const k = `covey.${name}`;
+    const cache: Map<string, string | null> = prefMapFor(storage);
+    if (cache.has(k)) return cache.get(k) ?? fallback;
+    const raw: string | null = storage.getItem(k);
+    cache.set(k, raw);
+    return raw ?? fallback;
   } catch {
     return fallback;
   }
 }
 export function setPref(name: string, v: string): void {
   try {
-    window.localStorage.setItem(`covey.${name}`, v);
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const storage: Storage = window.localStorage;
+    const k = `covey.${name}`;
+    prefMapFor(storage).set(k, v);
+    storage.setItem(k, v);
   } catch {
     /* 隐私模式 */
   }

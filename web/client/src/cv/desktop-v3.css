@@ -827,14 +827,34 @@
     opacity: 0.78;
   }
 
+  .cv:not(.m) .a-side .a-tpw {
+    --side-act-bg: var(--d-shell-bg);
+  }
+
+  .cv:not(.m) .a-side .a-tpw:hover {
+    --side-act-bg: var(--bg-hover);
+  }
+
+  .cv:not(.m) .a-side .a-tpw:hover .a-tp:not(.on) {
+    background: var(--bg-hover);
+  }
+
+  .cv:not(.m) .a-side .a-tpw.is-on,
+  .cv:not(.m) .a-side .a-tpw.is-on:hover {
+    --side-act-bg: var(--sel);
+  }
+
   .cv:not(.m) .a-side .a-tpw .a-tacts {
     position: absolute;
     right: var(--sp-1);
-    top: 50%;
-    transform: translateY(-50%);
+    top: 0;
+    bottom: 0;
     display: inline-flex;
     align-items: center;
     gap: 2px;
+    padding-left: var(--sp-5);
+    border-radius: 0 var(--r-md) var(--r-md) 0;
+    background: linear-gradient(90deg, transparent 0%, var(--side-act-bg, var(--bg-hover)) 20px);
     opacity: 0;
     pointer-events: none;
     z-index: 2;
@@ -899,28 +919,41 @@
     pointer-events: none;
   }
 
-  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-pin-mark,
-  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tmeta,
-  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tby,
-  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-blue {
+  /* 悬停动作区采用绝对定位渐变遮罩：仅切 opacity/pointer-events，显式覆写底层 width/margin/padding-right 规则杜绝逐行回流 */
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-pin-mark {
     opacity: 0;
-    visibility: hidden;
-    width: 0;
-    overflow: hidden;
-    margin: 0;
     pointer-events: none;
   }
 
-  .cv:not(.m) .a-side .a-tpw.has-three-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
-    padding-right: 84px;
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tmeta,
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tby {
+    opacity: 0;
+    visibility: visible;
+    width: auto;
+    overflow: visible;
+    pointer-events: none;
   }
 
-  .cv:not(.m) .a-side .a-tpw.has-two-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
-    padding-right: 56px;
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tby {
+    margin-left: auto;
   }
 
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-blue {
+    opacity: 0;
+    visibility: visible;
+    width: 6px;
+    overflow: visible;
+    pointer-events: none;
+  }
+
+  .cv:not(.m) .a-side .a-tpw:is(:hover, :has(:focus-visible), .menu-open) .a-tby + .a-blue {
+    margin-left: 6px;
+  }
+
+  .cv:not(.m) .a-side .a-tpw.has-three-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp,
+  .cv:not(.m) .a-side .a-tpw.has-two-acts:is(:hover, :has(:focus-visible), .menu-open) .a-tp,
   .cv:not(.m) .a-side .a-tpw.has-one-act:is(:hover, :has(:focus-visible), .menu-open) .a-tp {
-    padding-right: 32px;
+    padding-right: var(--sp-2);
   }
 
   .cv:not(.m) .a-side .a-tpw .a-rerunb:hover,
@@ -963,15 +996,39 @@
     color: var(--accent-t);
   }
 
+  .cv:not(.m) .a-side .a-grph {
+    position: relative;
+    --side-act-bg: var(--d-shell-bg);
+  }
+
+  .cv:not(.m) .a-side .a-grph:hover {
+    --side-act-bg: var(--bg-hover);
+  }
+
+  .cv:not(.m) .a-side .a-grph.on,
+  .cv:not(.m) .a-side .a-grph.on:hover {
+    --side-act-bg: var(--sel);
+  }
+
   .cv:not(.m) .a-side .a-grph .a-gacts {
-    display: none;
+    position: absolute;
+    right: var(--sp-1);
+    top: 0;
+    bottom: 0;
+    display: inline-flex;
     align-items: center;
     gap: 2px;
-    flex: none;
+    padding-left: var(--sp-5);
+    border-radius: 0 var(--r-md) var(--r-md) 0;
+    background: linear-gradient(90deg, transparent 0%, var(--side-act-bg, var(--bg-hover)) 20px);
+    opacity: 0;
+    pointer-events: none;
+    z-index: 2;
   }
 
   .cv:not(.m) .a-side .a-grph:is(:hover, :has(:focus-visible), .menu-open) .a-gacts {
-    display: inline-flex;
+    opacity: 1;
+    pointer-events: auto;
   }
 
   .cv:not(.m) .a-side .a-grp {
@@ -1021,7 +1078,8 @@
   }
 
   .cv:not(.m) .a-side .a-grp.drag-into > .a-grph .a-gacts {
-    display: none;
+    opacity: 0;
+    pointer-events: none;
   }
 
   .cv:not(.m) .a-side .a-grph .a-addb,
@@ -1299,6 +1357,8 @@
     .cv:not(.m) .a-side .a-tpw .a-tacts {
       opacity: 1;
       pointer-events: auto;
+      padding-left: 0;
+      background: none;
     }
 
     .cv:not(.m) .a-side .a-tpw .a-tacts .a-pinb {
@@ -1315,7 +1375,11 @@
     }
 
     .cv:not(.m) .a-side .a-grph .a-gacts {
-      display: inline-flex;
+      position: static;
+      padding-left: 0;
+      background: none;
+      opacity: 1;
+      pointer-events: auto;
     }
 
     .cv:not(.m) .a-side .a-grph .a-gacts .a-addb {

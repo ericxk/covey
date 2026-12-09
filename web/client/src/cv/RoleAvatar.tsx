@@ -5,15 +5,20 @@ import { avatarLabel, openAvatarZoom } from './AvatarLightbox';
 import { topicColor } from './look.gen';
 import './badge.css';
 
-const pictures: Record<string, string> = import.meta.glob<string>('./avatars/*.png', { eager: true, query: '?url', import: 'default' });
+const thumbs: Record<string, string> = import.meta.glob<string>('./avatars/*.webp', { eager: true, query: '?url&no-inline', import: 'default' });
+const pictures: Record<string, string> = import.meta.glob<string>('./avatars/*.png', { eager: true, query: '?url&no-inline', import: 'default' });
+const FULL_AVATAR_MIN_SIZE = 65;
 
-/** 取出头像资源地址（管家 butler 或候选池头像名）；未知时 undefined */
+/** 取出高清原图头像地址（放大预览、大图选择器与分享导出按需使用）；未知时 undefined */
 export const pictureUrl = (name: string | undefined): string | undefined => (name ? pictures[`./avatars/${name}.png`] : undefined);
 
-/** 这个头像名有没有图（管家 butler，专项的固定头像名） */
-export const hasPicture = (name: string | undefined): boolean => !!pictureUrl(name);
+/** 取出列表小图 96x96 WebP 地址（缺省回退原图 PNG） */
+export const thumbUrl = (name: string | undefined): string | undefined => (name ? thumbs[`./avatars/${name}.webp`] ?? pictures[`./avatars/${name}.png`] : undefined);
 
-/** 复用飞书卡片的头像；专项名由 Bridge 同步，未知或尚未分配时显示中性图标。
+/** 这个头像名有没有图（管家 butler，专项的固定头像名） */
+export const hasPicture = (name: string | undefined): boolean => Boolean(thumbUrl(name) || pictureUrl(name));
+
+/** 复用飞书卡片的头像；列表小图用 96x96 WebP，大预览或点击放大按需加载 480x480 原图 PNG。
  *  默认不放大，避免拦截侧栏、大厅、列表等整行导航点击；仅在页头、对话发言头像等非导航位置显式传 zoom 开启放大观察。 */
 export const RoleAvatar: React.FC<{
   name?: string;
@@ -23,7 +28,8 @@ export const RoleAvatar: React.FC<{
   onChangeAvatar?: () => void;
   lazy?: boolean;
 }> = ({ name, size = 22, zoom, zoomLabel, onChangeAvatar, lazy = false }) => {
-  const src: string | undefined = pictureUrl(name);
+  const fullSrc: string | undefined = pictureUrl(name);
+  const src: string | undefined = size >= FULL_AVATAR_MIN_SIZE ? (fullSrc ?? thumbUrl(name)) : (thumbUrl(name) ?? fullSrc);
   if (!src) {
     return <UserRound className="a-avatar a-avatar-empty" aria-hidden="true" width={size} height={size} />;
   }
@@ -47,7 +53,7 @@ export const RoleAvatar: React.FC<{
   const trigger = (e: React.SyntheticEvent): void => {
     e.preventDefault();
     e.stopPropagation();
-    openAvatarZoom({ name: name ?? '', src, label: zoomLabel, onChangeAvatar });
+    openAvatarZoom({ name: name ?? '', src: fullSrc ?? src, label: zoomLabel, onChangeAvatar });
   };
   return (
     <img
@@ -57,6 +63,9 @@ export const RoleAvatar: React.FC<{
       title={`点击放大查看${friendly ? `（${friendly}）` : '头像'}`}
       width={size}
       height={size}
+      draggable={false}
+      loading={lazy ? 'lazy' : undefined}
+      decoding={lazy ? 'async' : undefined}
       role="button"
       tabIndex={0}
       data-avatar-zoom={name ?? ''}

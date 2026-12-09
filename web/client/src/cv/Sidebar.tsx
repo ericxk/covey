@@ -42,7 +42,7 @@ import { WorkbenchIcon } from './WorkbenchIcon';
 import type { QuickScope } from './quickSwitch';
 import { ThemeToggle } from './ThemeToggle';
 import brandMark from './brand/covey.svg';
-import { askCounts, asks, askSum, haltWords, isHalted, leadOf, stoppedSet, type Asks } from './projectData';
+import { askCounts, asks, askSum, haltWords, isHalted, stoppedSet, type Asks } from './projectData';
 import { PaneHandle } from './PaneHandle';
 import { TidyButton } from './Tidy';
 import { useHeld } from './sideHold';
@@ -52,6 +52,8 @@ import { SIDE_PANE } from './panes';
 import { selectQuotaCapsule } from './quotaSelectors';
 import {
   compareTopicsByRecent,
+  isLeadTopic,
+  isOrdinaryTopic,
   openQuestionKeys,
   selectProjectStatus,
   selectProjectSteadyAt,
@@ -642,9 +644,52 @@ const SideSettings: React.FC<{ mini: boolean; href: string; pending: number; wor
 };
 
 /** 侧栏里一个话题：一行一条。最近话题能有几百行、快照两秒一刷：没变的话题（快照里同一个对象）不重画 */
+/** 1 小时内的条目独立订阅分钟时钟，避免外层每分钟刷新击穿全部 TopicRow 的 React.memo */
+const RECENT_TIME_WINDOW_SEC = 3600;
+const EMPTY_TOPICS: readonly SnapshotTopic[] = [];
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set<string>();
+const NOOP = (): void => undefined;
+
+function activeTopicKeyOf(pathname: string): string {
+  const m: RegExpExecArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+function activeProjectKeyOf(pathname: string): string {
+  const m: RegExpExecArray | null = /^\/projects\/([^/]+)(?:\/|$)/u.exec(pathname);
+  if (!m) return '';
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+function activeGroupKeyOf(pathname: string, search: string): string {
+  if (pathname !== '/topics' || !search) return '';
+  return new URLSearchParams(search).get('group') ?? '';
+}
+
+const RecentRelTime = React.memo(function RecentRelTime({ at }: { at: number }) {
+  const now: number = useTick(60000);
+  return <span className="a-tmeta">{shortWhen(at, now)}</span>;
+});
+
+const RelTime = React.memo(function RelTime({ at }: { at: number }) {
+  if (Math.abs(Date.now() / 1000 - at) < RECENT_TIME_WINDOW_SEC) {
+    return <RecentRelTime at={at} />;
+  }
+  return <span className="a-tmeta">{shortWhen(at)}</span>;
+});
+
 /** pin：行尾悬停（或键盘停到）露出图钉，置顶、取消置顶（v59，PinBits.tsx）；bright：置顶区里的行，静着、做完的也不发灰（长期话题静着是常态）；calm：已读完结话题微弱退让 */
-const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retiredStopped, mini, pin, bright, calm, now }: {
-  t: SnapshotTopic; active: boolean; stopped?: boolean; retiredStopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; calm?: boolean; now?: number;
+const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retiredStopped, mini, pin, bright, calm }: {
+  t: SnapshotTopic; active: boolean; stopped?: boolean; retiredStopped?: boolean; mini?: boolean; pin?: boolean; bright?: boolean; calm?: boolean;
 }) {
   const qc = useQueryClient();
   const [rerunning, setRerunning] = useState<boolean>(false);
@@ -698,7 +743,6 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       </Link>
     );
   }
-  const when: string = t.updated_at ? shortWhen(t.updated_at, now) : '';
   const canDrag: boolean = !!zoneInfo?.draggable && !!drag && t.kind === 'topic';
   const dropMode = (): 'reorder' | 'reparent' | 'none' => {
     if (!canDrag || !drag || !zoneInfo) return 'none';
@@ -744,7 +788,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
       <span className="a-tt">{t.title}</span>
       {pinned ? <Pin className="a-pin-mark" aria-label="已置顶" data-testid="side-pin-mark" /> : null}
       {/* 群里同事开的话题，行尾写是谁（用户自己开的不写） */}
-      {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : when ? <span className="a-tmeta">{when}</span> : null}
+      {byMember(t) ? <span className="a-tby">{starterWords(t).replace(/发起$/u, '')}</span> : t.updated_at ? <RelTime at={t.updated_at} /> : null}
       {unread ? <i className="a-blue" aria-label="做完还没看" /> : null}
     </Link>
   );
@@ -772,7 +816,7 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   };
   return (
     <div
-      className={`a-tpw${pinned ? ' pinned' : ''}${actCls}${moreOpen ? ' menu-open' : ''}${dragCls}`}
+      className={`a-tpw${active ? ' is-on' : ''}${pinned ? ' pinned' : ''}${actCls}${moreOpen ? ' menu-open' : ''}${dragCls}`}
       data-topic-key={t.key}
       draggable={canDrag}
       onDragStart={canDrag && zoneInfo && drag ? (e: React.DragEvent) => {
@@ -840,9 +884,11 @@ const TopicRow = React.memo(function TopicRow({ t, active: here, stopped, retire
   );
 });
 
-/** 侧栏最上面的「置顶」（v59，T1173；用户定的：在要你处理上面，一行一条）：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
+/** 侧栏最上面的「置顶」：按置顶先后，超过 PIN_SHOWN 个时其余折成“其余 N 个置顶”，
  *  展开与否记在这台浏览器上（同“在做”的展开）。没有置顶的话题时整块不画 */
-const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string>; dragEnabled: boolean }> = ({ pins, isOn, stoppedKeys, dragEnabled }) => {
+const PinnedGroup = React.memo(function PinnedGroup({ pins, activeTopicKey, stoppedKeys, dragEnabled }: {
+  pins: SnapshotTopic[]; activeTopicKey: string; stoppedKeys: ReadonlySet<string>; dragEnabled: boolean;
+}) {
   const [open, setOpen] = useState<boolean>(() => pref('grp.pinned', '0') === '1');
   const drag: SideDragActions | null = useContext(SideDragCtx);
   const zoneDrag = useZoneDropState();
@@ -858,6 +904,7 @@ const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) =>
   const pinZoneOver: boolean = zoneDrag.overKind === 'pinzone';
   const curItem: SideDragItem | null = drag?.getItem() ?? null;
   const canDropPin: boolean = dragEnabled && zoneDrag.kind === 'topic' && curItem?.kind === 'topic' && curItem.zone !== 'pinned';
+  const isOn = (t: SnapshotTopic): boolean => t.key === activeTopicKey;
   return (
     <div
       className={`a-pins${pinZoneOver ? ' drag-over' : ''}`}
@@ -892,7 +939,7 @@ const PinnedGroup: React.FC<{ pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) =>
       ) : null}
     </div>
   );
-};
+});
 
 /** 收起的窄条侧栏：先是等你、在做这些（最多 12 个），一条细线，再是其余置顶的话题（已在上面的不重画） */
 const MiniTopics: React.FC<{ hotOnes: SnapshotTopic[]; pins: SnapshotTopic[]; isOn: (t: SnapshotTopic) => boolean; stoppedKeys: ReadonlySet<string> }> = ({ hotOnes, pins, isOn, stoppedKeys }) => {
@@ -925,14 +972,16 @@ interface SideProject {
 
 /** 管家、全部专项与群聊共用的分组话题列表与单行轻折叠组尾：
  *  活的全露、默认留最近 3 条已读完结微退让、绝不折 1 条、原地按 +25 无上限展开、只看活跃时附「已隐藏 N 个已完结 · 显示」。 */
-const GroupTopicList: React.FC<{
+const GroupTopicList = React.memo(function GroupTopicList({
+  ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopicKey, canPin, filtering, activeOnly, ascending = false,
+  extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
+}: {
   ordered: readonly SnapshotTopic[];
   hotKeys: ReadonlySet<string>;
   stoppedKeys: ReadonlySet<string>;
   retiredStoppedKeys?: ReadonlySet<string>;
-  activeTopic: SnapshotTopic | undefined;
+  activeTopicKey: string;
   canPin: boolean;
-  now: number;
   filtering: boolean;
   activeOnly: boolean;
   ascending?: boolean;
@@ -942,10 +991,7 @@ const GroupTopicList: React.FC<{
   revealCalm: boolean;
   onRevealCalm: () => void;
   onHideCalm: () => void;
-}> = ({
-  ordered, hotKeys, stoppedKeys, retiredStoppedKeys, activeTopic, canPin, now, filtering, activeOnly, ascending = false,
-  extraShown, onExpand, onOpenHistory, revealCalm, onRevealCalm, onHideCalm,
-}) => {
+}) {
   if (filtering) {
     return (
       <>
@@ -953,12 +999,11 @@ const GroupTopicList: React.FC<{
           <TopicRow
             key={t.key}
             t={t}
-            active={t === activeTopic}
+            active={t.key === activeTopicKey}
             stopped={stoppedKeys.has(t.key)}
             retiredStopped={Boolean(retiredStoppedKeys?.has(t.key))}
             pin={canPin}
             calm={!hotKeys.has(t.key)}
-            now={now}
           />
         ))}
       </>
@@ -967,7 +1012,7 @@ const GroupTopicList: React.FC<{
   const sel = selectGroupTopics({
     ordered,
     hotKeys,
-    activeKey: activeTopic?.key ?? '',
+    activeKey: activeTopicKey,
     extraShown,
     activeOnly: activeOnly && !revealCalm,
   });
@@ -988,12 +1033,11 @@ const GroupTopicList: React.FC<{
           ) : null}
           <TopicRow
             t={t}
-            active={t === activeTopic}
+            active={t.key === activeTopicKey}
             stopped={stoppedKeys.has(t.key)}
             retiredStopped={Boolean(retiredStoppedKeys?.has(t.key))}
             pin={canPin}
             calm={!hotKeys.has(t.key)}
-            now={now}
           />
         </React.Fragment>
       ))}
@@ -1108,16 +1152,21 @@ const GroupTopicList: React.FC<{
       ) : null}
     </>
   );
-};
+});
 
-const ProjectGroup: React.FC<{
+const ProjectGroup = React.memo(function ProjectGroup({
+  x, leadUnread, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onProject = false, activeTopicKey = '',
+  filtering = false, filteredTopics, topicOrder, draggableProject = false, dragEnabled = false,
+  canNew = false, activeOnly = false, scoped = false, onToggleScope: onToggleProjectScope, foldSignal, onOpenChange,
+}: {
   x: SideProject;
-  snap: SnapshotResponse;
+  leadUnread: number;
   stoppedKeys: ReadonlySet<string>;
   retiredStoppedKeys?: ReadonlySet<string>;
   qKeys: ReadonlySet<string>;
   topicSort: SideTopicSort;
-  now: number;
+  onProject?: boolean;
+  activeTopicKey?: string;
   filtering?: boolean;
   filteredTopics?: SnapshotTopic[];
   topicOrder?: readonly string[];
@@ -1126,15 +1175,10 @@ const ProjectGroup: React.FC<{
   canNew?: boolean;
   activeOnly?: boolean;
   scoped?: boolean;
-  onToggleScope?: () => void;
+  onToggleScope?: (target: QuickScope) => void;
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
-}> = ({
-  x, snap, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, now, filtering = false, filteredTopics, topicOrder,
-  draggableProject = false, dragEnabled = false, canNew = false, activeOnly = false,
-  scoped = false, onToggleScope, foldSignal, onOpenChange,
-}) => {
-  const loc = useLocation();
+}) {
   const qc = useQueryClient();
   const drag: SideDragActions | null = useContext(SideDragCtx);
   const headerRef = useRef<HTMLDivElement>(null);
@@ -1151,8 +1195,6 @@ const ProjectGroup: React.FC<{
   const projDragCls: string = useProjectDragCls(p.key);
   const isDropInto: boolean = projDragCls.includes('drag-into');
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? x.topics;
-  const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
-  const onProject: boolean = loc.pathname === base || loc.pathname.startsWith(`${base}/`);
   // 有等你、停住、可能卡住、在做或专项自己被护栏停住时默认展开；手动收起过的照手动的
   const attention: boolean = x.waiting > 0 || x.stopped > 0 || x.stuck > 0 || x.running > 0 || isHalted(p);
   const [open, setOpen] = useState<boolean>(() => {
@@ -1178,28 +1220,36 @@ const ProjectGroup: React.FC<{
     setWasActiveOnly(activeOnly);
     if (revealCalm) setRevealCalm(false);
   }
-  const here: string = onProject ? base : activeTopic ? activeTopic.key : '';
+  const here: string = onProject ? base : activeTopicKey;
   const [was, setWas] = useState<string>('');
   if (here !== was) {
     setWas(here);
     if (here && !open) setOpen(true);
   }
   const show: boolean = filtering || scoped ? true : open;
-  const alertStopped = useMemo(() => activeStoppedKeys(stoppedKeys, retiredStoppedKeys), [stoppedKeys, retiredStoppedKeys]);
-  const hot = (t: SnapshotTopic): boolean => isLiveTopic(t, alertStopped, qKeys, true, retiredStoppedKeys);
-  const hotKeys = useMemo(
-    () => new Set<string>(sourceTopics.filter((t: SnapshotTopic) => isLiveTopic(t, alertStopped, qKeys, true, retiredStoppedKeys)).map((t: SnapshotTopic) => t.key)),
-    [sourceTopics, alertStopped, qKeys, retiredStoppedKeys],
+  const alertStopped = useMemo<ReadonlySet<string>>(
+    () => (show ? activeStoppedKeys(stoppedKeys, retiredStoppedKeys) : EMPTY_STRING_SET),
+    [show, stoppedKeys, retiredStoppedKeys],
   );
-  const sortCtx = { stoppedKeys: alertStopped, retiredStoppedKeys, qKeys };
-  const hotTopics: SnapshotTopic[] = sortSideTopics(sourceTopics.filter(hot), 'status', sortCtx);
-  const calmTopics: SnapshotTopic[] = sortSideTopics(sourceTopics.filter((t: SnapshotTopic) => !hot(t)), 'status', sortCtx);
-  const ordered: SnapshotTopic[] = topicSort !== 'status'
-    ? sortSideTopics(sourceTopics, topicSort, sortCtx)
-    : filtering
+  const hotKeys = useMemo<ReadonlySet<string>>(() => {
+    if (!show) return EMPTY_STRING_SET;
+    const keys = new Set<string>();
+    for (const t of sourceTopics) {
+      if (isLiveTopic(t, alertStopped, qKeys, true, retiredStoppedKeys)) keys.add(t.key);
+    }
+    return keys;
+  }, [show, sourceTopics, alertStopped, qKeys, retiredStoppedKeys]);
+  const ordered = useMemo<readonly SnapshotTopic[]>(() => {
+    if (!show) return EMPTY_TOPICS;
+    const sortCtx = { stoppedKeys: alertStopped, retiredStoppedKeys, qKeys };
+    if (topicSort !== 'status') return sortSideTopics(sourceTopics, topicSort, sortCtx);
+    const hotTopics: SnapshotTopic[] = sortSideTopics(sourceTopics.filter((t: SnapshotTopic) => hotKeys.has(t.key)), 'status', sortCtx);
+    const calmTopics: SnapshotTopic[] = sortSideTopics(sourceTopics.filter((t: SnapshotTopic) => !hotKeys.has(t.key)), 'status', sortCtx);
+    return filtering
       ? [...hotTopics, ...calmTopics]
       : [...hotTopics, ...applySavedOrder(calmTopics, (t: SnapshotTopic) => t.key, topicOrder, { newFirst: true })];
-  const lead: SnapshotTopic | undefined = x.lead ?? leadOf(snap, p);
+  }, [show, sourceTopics, hotKeys, alertStopped, retiredStoppedKeys, qKeys, topicSort, filtering, topicOrder]);
+  const lead: SnapshotTopic | undefined = x.lead;
   const halted: boolean = isHalted(p);
   const actCount: number = x.waiting + x.stopped + x.stuck + (halted ? 1 : 0);
   const actTitle: string = [
@@ -1207,7 +1257,6 @@ const ProjectGroup: React.FC<{
     x.stopped + (halted ? 1 : 0) ? `${x.stopped + (halted ? 1 : 0)} 停住了${halted ? `（专项${haltWords(p)}）` : ''}` : '',
     x.stuck ? `${x.stuck} 可能卡住` : '',
   ].filter(Boolean).join(' · ');
-  const leadUnread: number = snap.room_unread?.[`lead:${p.key}`] ?? 0;
   const cnt: React.ReactNode = actCount > 0
     ? <em className={`a-cnt wait${halted ? ' halt' : ''}`} title={actTitle}>{actCount}</em>
     : x.running
@@ -1233,6 +1282,10 @@ const ProjectGroup: React.FC<{
   const canDragProj: boolean = dragEnabled && draggableProject && !filtering && !!drag && !editingProj;
   const canAcceptDrop: boolean = dragEnabled && !filtering && !!drag && !editingProj;
   const canNewHere: boolean = canNew && pFlags.newTopic;
+  const onToggleScope = useMemo(
+    () => (onToggleProjectScope ? () => onToggleProjectScope(p.key) : undefined),
+    [onToggleProjectScope, p.key],
+  );
   const projectMenuOn: boolean = canProjectRename || canProjectAvatar || canNewHere || Boolean(onToggleScope);
   const newTo: string = `/new?project=${encodeURIComponent(p.key)}`;
   const onProjectDragOver = canAcceptDrop && drag ? (e: React.DragEvent): void => {
@@ -1377,9 +1430,8 @@ const ProjectGroup: React.FC<{
               hotKeys={hotKeys}
               stoppedKeys={stoppedKeys}
               retiredStoppedKeys={retiredStoppedKeys}
-              activeTopic={activeTopic}
+              activeTopicKey={activeTopicKey}
               canPin={canPin}
-              now={now}
               filtering={filtering}
               activeOnly={activeOnly}
               ascending={topicSort === 'number_asc'}
@@ -1395,10 +1447,14 @@ const ProjectGroup: React.FC<{
       ) : null}
     </div>
   );
-};
+});
 
 /** 置顶在对话树最顶端的「管家」节点（方案 B）：与活跃专项共用同一套树形折叠头，下挂直管独立话题 */
-const ButlerGroup: React.FC<{
+const ButlerGroup = React.memo(function ButlerGroup({
+  butlerTopic, butlerUnread, numbered, hotKeys, stoppedKeys, retiredStoppedKeys, qKeys, snapLive, waiting, stopped, stuck, running,
+  onButler = false, activeTopicKey = '', launchOn, canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose,
+  extraShown, onExpand, topicSort, filtering = false, filteredTopics, activeOnly = false, scoped = false, onToggleScope, foldSignal, onOpenChange,
+}: {
   butlerTopic: SnapshotTopic | undefined;
   butlerUnread: number;
   numbered: SnapshotTopic[];
@@ -1411,7 +1467,8 @@ const ButlerGroup: React.FC<{
   stopped: number;
   stuck: number;
   running: number;
-  now: number;
+  onButler?: boolean;
+  activeTopicKey?: string;
   launchOn: boolean;
   canPin: boolean;
   looseZone: TopicZoneInfo;
@@ -1426,20 +1483,14 @@ const ButlerGroup: React.FC<{
   filteredTopics?: SnapshotTopic[];
   activeOnly?: boolean;
   scoped?: boolean;
-  onToggleScope?: () => void;
+  onToggleScope?: (target: QuickScope) => void;
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
-}> = ({
-  butlerTopic, butlerUnread, numbered, hotKeys, stoppedKeys, retiredStoppedKeys, qKeys, snapLive, waiting, stopped, stuck, running, now, launchOn,
-  canPin, looseZone, showLooseDrop, looseDropOver, onHoverLoose, onDropLoose, extraShown, onExpand,
-  topicSort, filtering = false, filteredTopics, activeOnly = false, scoped = false, onToggleScope, foldSignal, onOpenChange,
-}) => {
-  const on: boolean = useHere(onHall);
-  const loc = useLocation();
+}) {
+  const on: boolean = useNavOn(onHall, onButler ? '/butler' : '');
   const rid: string = React.useId();
   const moreOpen: boolean = useSideMenuOpen(rid);
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? numbered;
-  const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
   const [open, setOpen] = useState<boolean>(() => {
     const saved: string = pref('grp.__butler__', '');
     return saved ? saved === '1' : true;
@@ -1456,7 +1507,7 @@ const ButlerGroup: React.FC<{
     setWasActiveOnly(activeOnly);
     if (revealCalm) setRevealCalm(false);
   }
-  const here: string = on ? '/butler' : activeTopic ? activeTopic.key : '';
+  const here: string = onButler ? '/butler' : activeTopicKey;
   const [was, setWas] = useState<string>('');
   if (here !== was) {
     setWas(here);
@@ -1499,7 +1550,7 @@ const ButlerGroup: React.FC<{
           e.stopPropagation();
           onDropLoose();
         } : undefined}
-        onContextMenu={(e: React.MouseEvent) => onButlerMenu(e, { scoped, onToggleScope })}
+        onContextMenu={(e: React.MouseEvent) => onButlerMenu(e, { scoped, onToggleScope: onToggleScope ? () => onToggleScope('butler') : undefined })}
       >
         <button type="button" className="a-chev" aria-label={show ? '收起管家话题' : '展开管家话题'} aria-expanded={show} onClick={toggle}>
           <ChevronRight />
@@ -1556,7 +1607,7 @@ const ButlerGroup: React.FC<{
                 aria-expanded={moreOpen}
                 data-testid="side-butler-more-btn"
                 onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
-                  onButlerMenu(e, { scoped, onToggleScope, anchor: e.currentTarget, triggerId: rid });
+                  onButlerMenu(e, { scoped, onToggleScope: onToggleScope ? () => onToggleScope('butler') : undefined, anchor: e.currentTarget, triggerId: rid });
                 }}
               >
                 <MoreHorizontal aria-hidden="true" />
@@ -1573,9 +1624,8 @@ const ButlerGroup: React.FC<{
               hotKeys={hotKeys}
               stoppedKeys={stoppedKeys}
               retiredStoppedKeys={retiredStoppedKeys}
-              activeTopic={activeTopic}
+              activeTopicKey={activeTopicKey}
               canPin={canPin}
-              now={now}
               filtering={filtering}
               activeOnly={activeOnly}
               ascending={topicSort === 'number_asc'}
@@ -1591,28 +1641,29 @@ const ButlerGroup: React.FC<{
       ) : null}
     </div>
   );
-};
+});
 
 /** 「群聊」一节的一个群：与管家和专项共用同一套分组展开规则 */
-const ChatGroup: React.FC<{
+const ChatGroup = React.memo(function ChatGroup({
+  g, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, onGroup = false, activeTopicKey = '',
+  filtering = false, filteredTopics, activeOnly = false, foldSignal, onOpenChange,
+}: {
   g: SideGroup;
   stoppedKeys: ReadonlySet<string>;
   retiredStoppedKeys?: ReadonlySet<string>;
   qKeys: ReadonlySet<string>;
   topicSort: SideTopicSort;
-  now: number;
+  onGroup?: boolean;
+  activeTopicKey?: string;
   filtering?: boolean;
   filteredTopics?: SnapshotTopic[];
   activeOnly?: boolean;
   foldSignal?: FoldSignal;
   onOpenChange?: (open: boolean) => void;
-}> = ({ g, stoppedKeys, retiredStoppedKeys, qKeys, topicSort, now, filtering = false, filteredTopics, activeOnly = false, foldSignal, onOpenChange }) => {
-  const loc = useLocation();
+}) {
   const canPin: boolean = useCanPin();
   const to: string = groupTo(g.key);
   const sourceTopics: SnapshotTopic[] = filteredTopics ?? g.topics;
-  const activeTopic: SnapshotTopic | undefined = sourceTopics.find((t: SnapshotTopic) => loc.pathname === `/topics/${encodeURIComponent(t.key)}`);
-  const onGroup: boolean = loc.pathname === '/topics' && new URLSearchParams(loc.search).get('group') === g.key;
   const attention: boolean = g.waiting > 0 || g.stopped > 0 || g.running > 0;
   const [open, setOpen] = useState<boolean>(() => {
     const saved: string = pref(`grp.c.${g.key}`, '');
@@ -1637,19 +1688,29 @@ const ChatGroup: React.FC<{
     setWasActiveOnly(activeOnly);
     if (revealCalm) setRevealCalm(false);
   }
-  const here: string = onGroup ? to : activeTopic ? activeTopic.key : '';
+  const here: string = onGroup ? to : activeTopicKey;
   const [was, setWas] = useState<string>('');
   if (here !== was) {
     setWas(here);
     if (here && !open) setOpen(true);
   }
   const show: boolean = filtering ? true : open;
-  const alertStopped = useMemo(() => activeStoppedKeys(stoppedKeys, retiredStoppedKeys), [stoppedKeys, retiredStoppedKeys]);
-  const hotKeys = useMemo(
-    () => new Set<string>(sourceTopics.filter((t: SnapshotTopic) => isLiveTopic(t, alertStopped, qKeys, true, retiredStoppedKeys)).map((t: SnapshotTopic) => t.key)),
-    [sourceTopics, alertStopped, qKeys, retiredStoppedKeys],
+  const alertStopped = useMemo<ReadonlySet<string>>(
+    () => (show ? activeStoppedKeys(stoppedKeys, retiredStoppedKeys) : EMPTY_STRING_SET),
+    [show, stoppedKeys, retiredStoppedKeys],
   );
-  const ordered: SnapshotTopic[] = sortSideTopics(sourceTopics, topicSort, { stoppedKeys: alertStopped, retiredStoppedKeys, qKeys });
+  const hotKeys = useMemo<ReadonlySet<string>>(() => {
+    if (!show) return EMPTY_STRING_SET;
+    const keys = new Set<string>();
+    for (const t of sourceTopics) {
+      if (isLiveTopic(t, alertStopped, qKeys, true, retiredStoppedKeys)) keys.add(t.key);
+    }
+    return keys;
+  }, [show, sourceTopics, alertStopped, qKeys, retiredStoppedKeys]);
+  const ordered = useMemo<readonly SnapshotTopic[]>(() => {
+    if (!show) return EMPTY_TOPICS;
+    return sortSideTopics(sourceTopics, topicSort, { stoppedKeys: alertStopped, retiredStoppedKeys, qKeys });
+  }, [show, sourceTopics, topicSort, alertStopped, retiredStoppedKeys, qKeys]);
   const c = groupCount(g);
   const toggle = (): void => {
     const next: boolean = !show;
@@ -1676,9 +1737,8 @@ const ChatGroup: React.FC<{
             hotKeys={hotKeys}
             stoppedKeys={stoppedKeys}
             retiredStoppedKeys={retiredStoppedKeys}
-            activeTopic={activeTopic}
+            activeTopicKey={activeTopicKey}
             canPin={canPin}
-            now={now}
             filtering={filtering}
             activeOnly={activeOnly}
             ascending={topicSort === 'number_asc'}
@@ -1692,7 +1752,7 @@ const ChatGroup: React.FC<{
       ) : null}
     </div>
   );
-};
+});
 
 /** 安静的专项：没有等你、停住、在做的话题，且三天没动静（或已经做完、收起） */
 const QUIET_DAYS = 3;
@@ -2093,41 +2153,71 @@ function splitSideProjects(groups: SideProject[], now: number): { live: SideProj
   return { live, old };
 }
 
-/** 侧栏要画的全部分组和计数（纯计算，Sidebar 里按快照 useMemo）：话题、要你处理、专项分组（在做的、更早的）、不属于专项的话题 */
+/** 侧栏要画的全部分组和计数（纯计算，Sidebar 里按快照 useMemo）：单遍 O(T) 分桶，消除按专项重复扫全表 */
 function sideView(data: SnapshotResponse, now: number, tidy: Parameters<typeof asks>[2], snapLive = true) {
-  const topics: SnapshotTopic[] = data.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
+  const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
+  const byProject = new Map<string, SnapshotTopic[]>();
+  const leadByKey = new Map<string, SnapshotTopic>();
+  const leadByProject = new Map<string, SnapshotTopic>();
+  const topicByKey = new Map<string, SnapshotTopic>();
+  const topics: SnapshotTopic[] = [];
+  const looseRaw: SnapshotTopic[] = [];
   // 话题头像一样宽（按最长的号码，至少 T 加三位）：一列标题对成一条线，T7 和 T645 不会让标题错开
-  const logoChars: number = topics.reduce((most: number, t: SnapshotTopic) => Math.max(most, t.number ? String(t.number).length + 1 : 0), 4);
+  let logoChars = 4;
+  for (const t of data.topics) {
+    if (isLeadTopic(t)) {
+      leadByKey.set(t.key, t);
+      if (t.project_key && !leadByProject.has(t.project_key)) leadByProject.set(t.project_key, t);
+      continue;
+    }
+    if (!isOrdinaryTopic(t)) continue;
+    topics.push(t);
+    topicByKey.set(t.key, t);
+    if (t.number) {
+      const chars: number = String(t.number).length + 1;
+      if (chars > logoChars) logoChars = chars;
+    }
+    if (t.project_key && ids.has(t.project_key)) {
+      let bucket: SnapshotTopic[] | undefined = byProject.get(t.project_key);
+      if (!bucket) {
+        bucket = [];
+        byProject.set(t.project_key, bucket);
+      }
+      bucket.push(t);
+    }
+    if ((!t.project_key || !ids.has(t.project_key)) && !t.chat) {
+      looseRaw.push(t);
+    }
+  }
   const qKeys: Set<string> = openQuestionKeys(data);
   const found: Asks = asks(data, now, tidy);
   const a: Asks = snapLive ? found : { ...found, stuck: [] };
   const act: number = askSum(askCounts(a));
   const stoppedKeys: Set<string> = stoppedSet(a);
   const running: number = selectRunningTopics(data, { qKeys, now, live: snapLive }).length;
-  const ids = new Set<string>(data.projects.map((p: SnapshotProject) => p.key));
   const viewOpts = { qKeys, stoppedKeys, now, live: snapLive };
   const groups: SideProject[] = data.projects.map((p: SnapshotProject): SideProject => {
-    const own: SnapshotTopic[] = topics
-      .filter((t: SnapshotTopic) => t.project_key === p.key)
+    const own: SnapshotTopic[] = (byProject.get(p.key) ?? [])
       .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
-    const lead: SnapshotTopic | undefined = leadOf(data, p);
+    const lead: SnapshotTopic | undefined = (p.lead_topic_key ? leadByKey.get(p.lead_topic_key) : undefined) ?? leadByProject.get(p.key);
     const counts = projectGroupCounts(own, lead, stoppedKeys, qKeys, snapLive);
+    let last: number = Math.max(p.updated_at, lead ? lead.updated_at : 0);
+    for (const t of own) if (t.updated_at > last) last = t.updated_at;
     return {
       p,
       topics: own,
       lead,
       ...counts,
-      last: Math.max(p.updated_at, lead ? lead.updated_at : 0, ...own.map((t: SnapshotTopic) => t.updated_at)),
+      last,
       steady: selectProjectSteadyAt(p, lead, own, viewOpts),
     };
   });
   const { live, old } = splitSideProjects(groups, now);
-  const loose: SnapshotTopic[] = topics
-    .filter((t: SnapshotTopic) => (!t.project_key || !ids.has(t.project_key)) && !t.chat)
+  const loose: SnapshotTopic[] = looseRaw
     .sort((a: SnapshotTopic, b: SnapshotTopic) => compareTopicsByRecent(a, b, viewOpts));
   const pins: SnapshotTopic[] = pinnedTopics(topics);
   return {
-    topics, qKeys, logoChars, a, act, stoppedKeys, running, groups, live, old, loose, pins,
+    topics, topicByKey, qKeys, logoChars, a, act, stoppedKeys, running, groups, live, old, loose, pins,
   };
 }
 
@@ -2391,7 +2481,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   );
   const flip = useFlip<HTMLDivElement>('.ss-h, .ss-more, .a-tp, .sec');
   const loc = useLocation();
-  const now: number = useTick(60000);
   const [shown, setShown] = useState<number>(LOOSE_PAGE);
   const [treeQuery, setTreeQuery] = useState<string>('');
   const [activeOnly, setActiveOnly] = useState<boolean>(false);
@@ -2411,6 +2500,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   const { capsule, held } = useQuotaCapsule();
   const { data: tidy } = useTidy();
   const tidyOn: boolean = !!tidy;
+  const now: number = useMemo(() => Date.now() / 1000, [data, tidy, snapLive]);
   const [unOpen, setUnOpen] = useState<boolean>(false);
   const [unShown, setUnShown] = useState<number>(LOOSE_PAGE);
   const [unWas, setUnWas] = useState<string>('');
@@ -2428,16 +2518,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   // 打开某个失败话题时自动登记其当前失败签名，使其在侧栏静默退入普通区并保留重跑入口
   useEffect(() => {
     if (!view) return;
-    const m = /^\/topics\/([^/]+)$/u.exec(loc.pathname);
-    if (!m) return;
-    let key: string = m[1];
-    try {
-      key = decodeURIComponent(m[1]);
-    } catch {
-      /* 保留原始路由段 */
-    }
-    if (!view.stoppedKeys.has(key)) return;
-    const hit = view.topics.find((t: SnapshotTopic) => t.key === key);
+    const key: string = activeTopicKeyOf(loc.pathname);
+    if (!key || !view.stoppedKeys.has(key)) return;
+    const hit = view.topicByKey.get(key);
     if (hit) markStoppedTopicSeen(hit.key, stoppedFailureSig(hit));
   }, [loc.pathname, view]);
   const live = useMemo(
@@ -2452,6 +2535,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     () => (side ? applySavedOrder(side.pins, (t: SnapshotTopic) => t.key, sideOrder.pins) : []),
     [side, sideOrder.pins],
   );
+  const pinnedKeySet = useMemo<ReadonlySet<string>>(
+    () => new Set<string>(pins.map((t: SnapshotTopic) => t.key)),
+    [pins],
+  );
   const numbered = useMemo(
     () => (side
       ? sortSideTopics(side.looseMain, topicSort, {
@@ -2465,7 +2552,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     [side, topicSort, now, snapLive],
   );
   const unnumbered = useMemo(
-    () => (side
+    () => (side && (unOpen || treeQuery.trim().length > 0)
       ? sortSideTopics(side.looseUnnumbered, topicSort, {
           stoppedKeys: side.alertStoppedKeys,
           retiredStoppedKeys: side.retiredStoppedKeys,
@@ -2473,9 +2560,15 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
           now,
           live: snapLive,
         })
-      : []),
-    [side, topicSort, now, snapLive],
+      : (side?.looseUnnumbered ?? [])),
+    [side, unOpen, treeQuery, topicSort, now, snapLive],
   );
+  const toggleScope = useCallback((target: QuickScope): void => {
+    setScope((cur: QuickScope) => (cur === target ? 'all' : target));
+  }, []);
+  const onGroupOpenChange = useCallback((): void => {
+    setFoldTick((n: number) => n + 1);
+  }, []);
   const pickSort = (next: SideTopicSort): void => {
     if (next === topicSort) return;
     holdStill(300);
@@ -2641,6 +2734,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   }, []);
 
   const looseZone = useMemo<TopicZoneInfo>(() => ({ zone: 'loose', draggable: dragEnabled }), [dragEnabled]);
+  const onHoverLoose = useCallback((): void => {
+    dragActions.hover({ kind: 'loosezone', key: 'loose' });
+  }, [dragActions]);
 
   // 侧栏收起/禁拖或卸载时立即清零拖拽态（覆盖 880–1199px 拖入分屏自动收起侧栏导致拖拽源脱离文档树、漏发冒泡 dragend）
   useEffect(() => {
@@ -2669,20 +2765,25 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   }, [dragActions]);
 
   if (!data || !side) return null;
-  const { topics, qKeys, logoChars, act, stoppedKeys, retiredStoppedKeys, alertStoppedKeys, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, chats } = side;
+  const { topics, topicByKey, qKeys, logoChars, act, stoppedKeys, retiredStoppedKeys, alertStoppedKeys, running, groups, old, hot, looseHot, looseHotKeys, looseWaiting, looseStopped, looseStuck, looseRunning, chats } = side;
   const butlerTopic: SnapshotTopic | undefined = data.butler_key ? data.topics.find((t: SnapshotTopic) => t.key === data.butler_key) : undefined;
   const showLooseDrop: boolean = dragEnabled && canMoveTopic && zoneDrop.kind === 'topic' && !!zoneDrop.topic?.project_key && !zoneDrop.topic.chat;
   const shownN: number = topicSort === 'status' ? Math.max(shown, looseHot.length) : shown;
-  const isOn = (t: SnapshotTopic): boolean => loc.pathname === `/topics/${encodeURIComponent(t.key)}`;
-  const unActive: string = unnumbered.find(isOn)?.key ?? '';
+  const activeTopicKey: string = activeTopicKeyOf(loc.pathname);
+  const activeProjectKey: string = activeProjectKeyOf(loc.pathname);
+  const activeGroupKey: string = activeGroupKeyOf(loc.pathname, loc.search);
+  const onButlerRoute: boolean = loc.pathname === '/butler';
+  const activeTopicObj: SnapshotTopic | undefined = activeTopicKey ? topicByKey.get(activeTopicKey) : undefined;
+  const activeTopicProjectKey: string = activeTopicObj?.project_key ?? '';
+  const activeTopicChatKey: string = activeTopicObj?.chat?.key ?? '';
+  const activeTopicInButler: boolean = Boolean(activeTopicObj) && !activeTopicProjectKey && !activeTopicChatKey;
+  const isOn = (t: SnapshotTopic): boolean => t.key === activeTopicKey;
+  const unActive: string = activeTopicKey && side.looseUnnumbered.some((t: SnapshotTopic) => t.key === activeTopicKey) ? activeTopicKey : '';
   if (unActive !== unWas) {
     setUnWas(unActive);
     if (unActive && !unOpen) setUnOpen(true);
   }
-  const inProject = (x: SideProject): boolean => {
-    const base: string = `/projects/${encodeURIComponent(x.p.key)}`;
-    return loc.pathname === base || loc.pathname.startsWith(`${base}/`) || x.topics.some(isOn);
-  };
+  const inProject = (x: SideProject): boolean => activeProjectKey === x.p.key || activeTopicProjectKey === x.p.key;
   const oldHere: string = old.find(inProject)?.p.key ?? '';
   if (oldHere !== oldWas) {
     setOldWas(oldHere);
@@ -2692,7 +2793,9 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     setPref('grp.old', oldOpen ? '0' : '1');
     setOldOpen(!oldOpen);
   };
-  const chatHere: string = chats.find((g: SideGroup) => g.topics.some(isOn))?.key ?? '';
+  const chatHere: string = activeTopicChatKey
+    ? (chats.find((g: SideGroup) => g.key === activeTopicChatKey)?.key ?? '')
+    : '';
   if (chatHere !== groupsWas) {
     setGroupsWas(chatHere);
     if (chatHere && !groupsOpen) setGroupsOpen(true);
@@ -2716,9 +2819,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
     : scopedProject
       ? { scope: scopedProject.p.key, label: scopedProject.p.title, avatar: scopedProject.p.avatar }
       : null;
-  const toggleScope = (target: QuickScope): void => {
-    setScope((cur: QuickScope) => (cur === target ? 'all' : target));
-  };
   const butlerPrefOpen: boolean = pref('grp.__butler__', '') !== '0';
   const livePrefOpen: boolean = live.some((x: SideProject) => {
     const saved: string = pref(`grp.${x.p.key}`, '');
@@ -2744,9 +2844,6 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
       setButlerExtra(0);
     }
     setFoldSignal((s: FoldSignal) => ({ seq: s.seq + 1, open: nextOpen }));
-    setFoldTick((n: number) => n + 1);
-  };
-  const onGroupOpenChange = (): void => {
     setFoldTick((n: number) => n + 1);
   };
   // 专项一览（含历史专项）的入口：搜索时的「专项」小节和平时的「对话」小节标题行都放这一个
@@ -3025,21 +3122,22 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   stopped={looseStopped}
                   stuck={looseStuck}
                   running={looseRunning}
-                  now={now}
+                  onButler={onButlerRoute}
+                  activeTopicKey={activeTopicInButler ? activeTopicKey : ''}
                   launchOn={launchOn}
                   canPin={canPin}
                   looseZone={looseZone}
                   showLooseDrop={false}
                   looseDropOver={false}
-                  onHoverLoose={() => undefined}
-                  onDropLoose={() => undefined}
+                  onHoverLoose={NOOP}
+                  onDropLoose={NOOP}
                   extraShown={butlerExtra}
                   onExpand={setButlerExtra}
                   topicSort={topicSort}
                   filtering
                   filteredTopics={filteredLoose}
                   scoped={effectiveScope === 'butler'}
-                  onToggleScope={() => toggleScope('butler')}
+                  onToggleScope={toggleScope}
                 />
               ) : null}
               {filteredLive?.length || filteredOld?.length ? (
@@ -3049,10 +3147,10 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 </div>
               ) : null}
               {filteredLive?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={() => toggleScope(x.p.key)} />
+                <ProjectGroup key={x.p.key} x={x} leadUnread={data.room_unread?.[`lead:${x.p.key}`] ?? 0} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onProject={activeProjectKey === x.p.key} activeTopicKey={activeTopicProjectKey === x.p.key ? activeTopicKey : ''} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={toggleScope} />
               ))}
               {filteredOld?.map(({ x, kids }) => (
-                <ProjectGroup key={x.p.key} x={x} snap={data} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={() => toggleScope(x.p.key)} />
+                <ProjectGroup key={x.p.key} x={x} leadUnread={data.room_unread?.[`lead:${x.p.key}`] ?? 0} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onProject={activeProjectKey === x.p.key} activeTopicKey={activeTopicProjectKey === x.p.key ? activeTopicKey : ''} filtering filteredTopics={kids} canNew={canProjectNew} scoped={effectiveScope === x.p.key} onToggleScope={toggleScope} />
               ))}
               {!data.butler_key && filteredLoose.length ? (
                 <>
@@ -3060,7 +3158,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                     <span>普通话题 <b className="a-secn">{filteredLoose.length}</b></span>
                   </div>
                   {filteredLoose.map((t: SnapshotTopic) => (
-                    <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} now={now} />
+                    <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} />
                   ))}
                 </>
               ) : null}
@@ -3071,7 +3169,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 </div>
               ) : null}
               {filteredChats?.map(({ g, kids }) => (
-                <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} filtering filteredTopics={kids} />
+                <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onGroup={activeGroupKey === g.key} activeTopicKey={activeTopicChatKey === g.key ? activeTopicKey : ''} filtering filteredTopics={kids} />
               ))}
               {filteredEmpty ? (
                 <div className="s1-tree-empty">
@@ -3090,7 +3188,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
             <SideDragCtx.Provider value={dragActions}>
               {effectiveScope === 'all' ? (
                 <>
-                  {pins.length ? <PinnedGroup pins={pins} isOn={isOn} stoppedKeys={stoppedKeys} dragEnabled={dragEnabled} /> : dragEnabled && zoneDrop.kind === 'topic' && canPin ? (
+                  {pins.length ? <PinnedGroup pins={pins} activeTopicKey={pinnedKeySet.has(activeTopicKey) ? activeTopicKey : ''} stoppedKeys={stoppedKeys} dragEnabled={dragEnabled} /> : dragEnabled && zoneDrop.kind === 'topic' && canPin ? (
                     <div className="a-pin-drop-float">
                       <div
                         className={`a-pin-drop${zoneDrop.overKind === 'pinzone' ? ' drag-over' : ''}`}
@@ -3167,20 +3265,21 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   stopped={looseStopped}
                   stuck={looseStuck}
                   running={looseRunning}
-                  now={now}
+                  onButler={onButlerRoute}
+                  activeTopicKey={activeTopicInButler ? activeTopicKey : ''}
                   launchOn={launchOn}
                   canPin={canPin}
                   looseZone={looseZone}
                   showLooseDrop={showLooseDrop}
                   looseDropOver={showLooseDrop && zoneDrop.overKind === 'loosezone'}
-                  onHoverLoose={() => dragActions.hover({ kind: 'loosezone', key: 'loose' })}
+                  onHoverLoose={onHoverLoose}
                   onDropLoose={dragActions.dropOnLooseZone}
                   extraShown={butlerExtra}
                   onExpand={setButlerExtra}
                   topicSort={topicSort}
                   activeOnly={activeOnly}
                   scoped={effectiveScope === 'butler'}
-                  onToggleScope={() => toggleScope('butler')}
+                  onToggleScope={toggleScope}
                   foldSignal={foldSignal}
                   onOpenChange={onGroupOpenChange}
                 />
@@ -3189,19 +3288,20 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 <ProjectGroup
                   key={x.p.key}
                   x={x}
-                  snap={data}
+                  leadUnread={data.room_unread?.[`lead:${x.p.key}`] ?? 0}
                   stoppedKeys={stoppedKeys}
                   retiredStoppedKeys={retiredStoppedKeys}
                   qKeys={qKeys}
                   topicSort={topicSort}
-                  now={now}
+                  onProject={activeProjectKey === x.p.key}
+                  activeTopicKey={activeTopicProjectKey === x.p.key ? activeTopicKey : ''}
                   topicOrder={sideOrder.topics[x.p.key]}
                   draggableProject={effectiveScope === 'all'}
                   dragEnabled={dragEnabled}
                   canNew={canProjectNew}
                   activeOnly={activeOnly}
                   scoped={effectiveScope === x.p.key}
-                  onToggleScope={() => toggleScope(x.p.key)}
+                  onToggleScope={toggleScope}
                   foldSignal={foldSignal}
                   onOpenChange={onGroupOpenChange}
                 />
@@ -3210,18 +3310,19 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                 <ProjectGroup
                   key={scopedOldProject.p.key}
                   x={scopedOldProject}
-                  snap={data}
+                  leadUnread={data.room_unread?.[`lead:${scopedOldProject.p.key}`] ?? 0}
                   stoppedKeys={stoppedKeys}
                   retiredStoppedKeys={retiredStoppedKeys}
                   qKeys={qKeys}
                   topicSort={topicSort}
-                  now={now}
+                  onProject={activeProjectKey === scopedOldProject.p.key}
+                  activeTopicKey={activeTopicProjectKey === scopedOldProject.p.key ? activeTopicKey : ''}
                   topicOrder={sideOrder.topics[scopedOldProject.p.key]}
                   dragEnabled={dragEnabled}
                   canNew={canProjectNew}
                   activeOnly={activeOnly}
                   scoped
-                  onToggleScope={() => toggleScope(scopedOldProject.p.key)}
+                  onToggleScope={toggleScope}
                   foldSignal={foldSignal}
                   onOpenChange={onGroupOpenChange}
                 />
@@ -3246,18 +3347,19 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                         <ProjectGroup
                           key={x.p.key}
                           x={x}
-                          snap={data}
+                          leadUnread={data.room_unread?.[`lead:${x.p.key}`] ?? 0}
                           stoppedKeys={stoppedKeys}
                           retiredStoppedKeys={retiredStoppedKeys}
                           qKeys={qKeys}
                           topicSort={topicSort}
-                          now={now}
+                          onProject={activeProjectKey === x.p.key}
+                          activeTopicKey={activeTopicProjectKey === x.p.key ? activeTopicKey : ''}
                           topicOrder={sideOrder.topics[x.p.key]}
                           dragEnabled={dragEnabled}
                           canNew={canProjectNew}
                           activeOnly={false}
                           scoped={effectiveScope === x.p.key}
-                          onToggleScope={() => toggleScope(x.p.key)}
+                          onToggleScope={toggleScope}
                           foldSignal={foldSignal}
                           onOpenChange={onGroupOpenChange}
                         />
@@ -3295,7 +3397,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   </div>
                   <TopicZoneCtx.Provider value={looseZone}>
                     {visibleLooseNoButler.slice(0, shownN).map((t: SnapshotTopic) => (
-                      <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} calm={!looseHotKeys.has(t.key)} now={now} />
+                      <TopicRow key={t.key} t={t} active={isOn(t)} stopped={stoppedKeys.has(t.key)} retiredStopped={retiredStoppedKeys.has(t.key)} pin={canPin} calm={!looseHotKeys.has(t.key)} />
                     ))}
                   </TopicZoneCtx.Provider>
                   {visibleLooseNoButler.length > shownN ? (
@@ -3320,7 +3422,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                   {groupsOpen ? (
                     <div className="a-archive-list" id="side-groups-list">
                       {chats.map((g: SideGroup) => (showChatInTree(g) ? (
-                        <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} now={now} activeOnly={activeOnly} foldSignal={foldSignal} onOpenChange={onGroupOpenChange} />
+                        <ChatGroup key={g.key} g={g} stoppedKeys={stoppedKeys} retiredStoppedKeys={retiredStoppedKeys} qKeys={qKeys} topicSort={topicSort} onGroup={activeGroupKey === g.key} activeTopicKey={activeTopicChatKey === g.key ? activeTopicKey : ''} activeOnly={activeOnly} foldSignal={foldSignal} onOpenChange={onGroupOpenChange} />
                       ) : null))}
                     </div>
                   ) : null}
@@ -3338,7 +3440,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
                     </div>
                     {unOpen ? (
                       <div className="a-grpb">
-                        {unnumbered.slice(0, unShown).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} pin={canPin} calm now={now} />)}
+                        {unnumbered.slice(0, unShown).map((t: SnapshotTopic) => <TopicRow key={t.key} t={t} active={isOn(t)} pin={canPin} calm />)}
                         {unnumbered.length > unShown ? (
                           <LoadMore root={scroller} at={unShown} left={unnumbered.length - unShown} onMore={() => setUnShown(unShown + LOOSE_PAGE)} />
                         ) : null}
