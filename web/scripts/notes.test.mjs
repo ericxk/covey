@@ -289,3 +289,37 @@ test('飞书真源回执：精读正文与评论列表按形状透传，坏条�
     truncated: true,
   });
 });
+
+test('飞书文档链接按浏览器打开它的样子校验：只认飞书和 Lark 域名的子域，doc_bind 与读回的 note_meta 同一套', () => {
+  const good = [
+    'https://example.feishu.cn/docx/doxcn12345678',
+    'https://a.b.larksuite.com/wiki/wikcnAbcDef12345?from=x#h',
+    'https://example.larkoffice.com:443/docx/doxcn12345678/',
+  ];
+  for (const url of good) assert.equal(SN.feishuDocUrlOf(url), url, url);
+  const bad = [
+    'https://evil.example/docx/doxcn12345678',
+    'https://example.feishu.cn@evil.example/docx/doxcn12345678',
+    'https://user:@example.feishu.cn/docx/doxcn12345678',
+    'https://example.feishu.cn.evil.example/wiki/wikcnAbcDef12345',
+    'https://xfeishu.cn/docx/doxcn12345678',
+    'https://127.0.0.1/docx/doxcn12345678',
+    'https://0x7f.1/docx/doxcn12345678',
+    'https://[::1]/docx/doxcn12345678',
+    'https://example.feishu.cn:8443/docx/doxcn12345678',
+    'https://example.feishu.cn/docx/doxcn12345678/../../app/other/index.html',
+    'https://example.feishu.cn/docx/doxcn12345678/%2e%2e/%2E%2E/app/x',
+    'https://example.feishu.cn\\evil.example/docx/doxcn12345678',
+    'https://example.ｆeishu.cn/docx/doxcn12345678',
+    'javascript:alert(1)//docx/doxcn12345678',
+  ];
+  for (const url of bad) {
+    assert.equal(SN.feishuDocUrlOf(url), undefined, url);
+    assert.ok('error' in SN.noteOpShape({ action: 'doc_bind', scope: 'topic', doc_url: url }, TOPIC, ''), url);
+    const meta = SN.noteMetaOf({
+      rev: 'abcdef0123456789', updated_at: 1, item_count: 0, unsent_count: 0,
+      feishu: { doc_token: 'doxcn12345678', doc_url: url, doc_type: 'docx' },
+    });
+    assert.equal(meta?.feishu, undefined, `note.md 里被改过的链接不进页面：${url}`);
+  }
+});

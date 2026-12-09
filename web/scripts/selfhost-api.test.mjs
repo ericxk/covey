@@ -1029,6 +1029,34 @@ test('数据约定 v88（artifact_fetch）：按需打开产物经回执 data �
   assert.doesNotMatch(JSON.stringify(turnsRes.outbox), /末尾一行/u);
 });
 
+test('数据约定 v88（artifact_fetch）：产物文本按 UTF-8 字节超过上限或形状不对时回执改成 failed 并说明，不给没内容的 done', async () => {
+  const cookie = approved.session;
+  const key = 'cd'.repeat(12);
+  const inbox = async (opId) => (await (await open('inbox?after=0&limit=200', { key: SECOND_KEY })).json()).items.find((x) => x.op_id === opId);
+  for (const [opId, mode] of [['af-big', 'preview'], ['af-odd', 'head']]) {
+    const post = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: opId, kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '8', key, mode } } });
+    assert.equal(post.status, 201);
+  }
+  const big = await inbox('af-big');
+  const odd = await inbox('af-odd');
+  // 30 万个 U+FFFD：Covey 那头只读了 300 KB 原始字节，发出来的 UTF-8 是 900 KB
+  const text = '\ufffd'.repeat(300 * 1024);
+  const base = { key, name: 'mixed.txt', ext: '.txt', size: 400000, encoding: 'utf-8', truncated: false, slice: 'full', shown_bytes: 307200 };
+  const ack = await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [
+    { seq: big.seq, op_id: 'af-big', state: 'done', message: '已取回', data: { ...base, kind: 'text', text } },
+    { seq: odd.seq, op_id: 'af-odd', state: 'done', message: '已取回', data: { ...base, kind: 'picture' } },
+  ] } });
+  assert.equal(ack.status, 201);
+  const bigSt = await (await api('/api/outbox/af-big', { cookie })).json();
+  assert.equal(bigSt.state, 'failed');
+  assert.equal(bigSt.data, undefined);
+  assert.match(bigSt.message, /512 KB/u);
+  const oddSt = await (await api('/api/outbox/af-odd', { cookie })).json();
+  assert.equal(oddSt.state, 'failed');
+  assert.equal(oddSt.data, undefined);
+  assert.match(oddSt.message, /格式不对/u);
+});
+
 test('网页只读分享、飞书文档导出（share_doc）与历史图片复用（reuse_images）（v71）', async () => {
   const cookie = approved.session;
   // 1. 创建网页分享：未登录被拒，登录后成功

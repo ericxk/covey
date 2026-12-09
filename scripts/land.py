@@ -100,6 +100,11 @@ WEB_BUILD_TEST_FILES = frozenset({
     "scripts/selfhost-api.test.mjs",
     "scripts/selfhost-tls.test.mjs",
 })
+# A batch that touches the web server (or the contract it shares with the page) also runs its API test against a fresh
+# self-hosted build (``npm run test:selfhost-api``): two branches can each pass alone and still break a query together.
+WEB_SELFHOST_API_PATHS = ("web/server", "web/shared", "web/scripts/selfhost-api.test.mjs")
+WEB_SELFHOST_API_SCRIPT = "test:selfhost-api"
+WEB_SELFHOST_API_SECONDS = 900  # The build is most of it: about 3 minutes on a shared disk.
 WEB_TEST_FILE_RE = re.compile(r"(scripts/[A-Za-z0-9._-]+\.test\.mjs)")
 GATE_SECONDS = 300
 EXT_SMOKE_SECONDS = 60
@@ -487,38 +492,46 @@ def discover_web_tests(web_dir: Path, pkg: dict | None) -> list[str]:
     return found
 
 
-def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool]:
-    """Return ``(web_changed, bridge_guard_changed)`` for ``base...HEAD``."""
+def web_trigger_scope(root: Path, base: str) -> tuple[bool, bool, bool]:
+    """Return ``(web_changed, bridge_guard_changed, server_changed)`` for ``base...HEAD``."""
     web_changed = bool(git("diff", "--name-only", f"{base}...HEAD", "--", "web", cwd=root, check=False).strip())
     bridge_changed = bool(
         git("diff", "--name-only", f"{base}...HEAD", "--", *WEB_BRIDGE_GUARD_PATHS, cwd=root, check=False).strip()
     )
-    return web_changed, bridge_changed
+    server_changed = web_changed and bool(
+        git("diff", "--name-only", f"{base}...HEAD", "--", *WEB_SELFHOST_API_PATHS, cwd=root, check=False).strip()
+    )
+    return web_changed, bridge_changed, server_changed
 
 
 def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple[list[str], dict[str, str], dict[str, str], str, str]:
-    """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint) using local or shared node_modules."""
+    """Run conditional web/ gate checks (gen-look, web tests, view guards, npm run lint, and the self-hosted API test when the
+    server changed) using local or shared node_modules."""
     web_dir = root / "web"
     if not (web_dir / "scripts").is_dir():
         return [], {}, {}, "", ""
 
     web_changed = False
     bridge_guard_changed = False
+    server_changed = False
     if only is None:
-        web_changed, bridge_guard_changed = web_trigger_scope(root, base)
+        web_changed, bridge_guard_changed, server_changed = web_trigger_scope(root, base)
         if not web_changed and not bridge_guard_changed:
             return [], {}, {}, "", ""
 
     gen_look = web_dir / "scripts" / "gen-look.mjs"
     pkg: dict | None = None
     has_lint = False
+    has_selfhost_api = False
     pkg_file = web_dir / "package.json"
     if pkg_file.is_file():
         try:
             parsed = json.loads(pkg_file.read_text(encoding="utf-8"))
             if isinstance(parsed, dict):
                 pkg = parsed
-                has_lint = isinstance(pkg.get("scripts"), dict) and "lint" in pkg["scripts"]
+                scripts = pkg.get("scripts")
+                has_lint = isinstance(scripts, dict) and "lint" in scripts
+                has_selfhost_api = isinstance(scripts, dict) and WEB_SELFHOST_API_SCRIPT in scripts
         except (OSError, ValueError):
             pkg = None
             has_lint = False
@@ -531,21 +544,23 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
         want_tests = bool(web_tests) and web_changed
         want_view_guards = bool(view_guard_tests) and not web_changed and bridge_guard_changed
         want_lint = has_lint and web_changed
+        want_selfhost_api = has_selfhost_api and server_changed
     else:
         want_look = gen_look.is_file() and "web_gen_look" in only
         want_tests = bool(web_tests) and "web_core_tests" in only
         want_view_guards = bool(view_guard_tests) and "web_view_guards" in only and not want_tests
         want_lint = has_lint and "web_lint" in only
-    if not (want_look or want_tests or want_view_guards or want_lint):
+        want_selfhost_api = has_selfhost_api and "web_selfhost_api" in only
+    if not (want_look or want_tests or want_view_guards or want_lint or want_selfhost_api):
         return [], {}, {}, "", ""
 
     if not shutil.which("node"):
         return [], {}, {}, "node is not on PATH; install Node 22+ before landing web/ changes", ""
-    if want_lint and not shutil.which("npm"):
+    if (want_lint or want_selfhost_api) and not shutil.which("npm"):
         return [], {}, {}, "npm is not on PATH; install Node 22+/npm before landing web/ changes", ""
 
     shared: Path | None = None
-    if want_tests or want_view_guards or want_lint:
+    if want_tests or want_view_guards or want_lint or want_selfhost_api:
         shared, checked, main_clone = find_web_node_modules(root)
         if shared is None:
             hint = f"cd {main_clone / 'web'} && npm ci --no-audit --no-fund"
@@ -592,18 +607,24 @@ def run_web_checks(root: Path, base: str, only: set[str] | None = None) -> tuple
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
                     failed[check_name] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
-        if want_lint:
-            ran.append("web_lint")
-            repro["web_lint"] = "(cd web && npm run lint)"
+        for check_name, script, wanted, seconds in (("web_lint", "lint", want_lint, GATE_SECONDS),
+                                                    ("web_selfhost_api", WEB_SELFHOST_API_SCRIPT, want_selfhost_api,
+                                                     WEB_SELFHOST_API_SECONDS)):
+            if not wanted:
+                continue
+            ran.append(check_name)
+            repro[check_name] = f"(cd web && npm run {script})"
             try:
-                res = subprocess.run(["npm", "run", "lint"], cwd=web_dir, stdin=subprocess.DEVNULL,
-                                     capture_output=True, text=True, timeout=GATE_SECONDS)
+                res = subprocess.run(["npm", "run", script], cwd=web_dir, stdin=subprocess.DEVNULL,
+                                     capture_output=True, text=True, timeout=seconds)
             except subprocess.TimeoutExpired:
-                failed["web_lint"] = f"no result in {GATE_SECONDS} s"
+                failed[check_name] = f"no result in {seconds} s"
             else:
                 if res.returncode != 0:
                     lines = [line for line in (res.stdout + res.stderr).splitlines() if line.strip()]
-                    failed["web_lint"] = "; ".join(lines[:5]) or f"exit code {res.returncode}"
+                    # node --test lists the failing tests last; the first lines are the build's.
+                    failing = [line for line in lines if line.lstrip().startswith("✖")]
+                    failed[check_name] = "; ".join((failing or lines)[:5]) or f"exit code {res.returncode}"
                     tails.extend(lines[-20:])
     return ran, failed, repro, "", "\n".join(tails[-30:])
 
@@ -1040,7 +1061,7 @@ def gate(cwd=None) -> None:
     taste_script = root / "scripts" / "code_taste_check.py"
     web_dir = root / "web"
     base_ref = f"{REMOTE}/{MAIN}"
-    web_changed, bridge_guard_changed = web_trigger_scope(root, base_ref)
+    web_changed, bridge_guard_changed, _ = web_trigger_scope(root, base_ref)
     if not names and not taste_script.is_file() and not ((web_changed or bridge_guard_changed) and (web_dir / "scripts").is_dir()):
         return
     env = _core_only_env({"PYTHONPATH": os.pathsep.join(filter(None, [str(root), os.environ.get("PYTHONPATH")]))})

@@ -1,6 +1,11 @@
-"""What of a task's artifacts may be published: the denylist of configuration and credential names, resolving a recorded path, packing a directory.
+"""What of a task's artifacts may be published: the denylist of configuration and credential names, where on this machine an
+artifact may be, resolving a recorded path, packing a directory.
 
-Judged on the hub, and for a device's artifacts through the device program (app/nodes/device_files.py).
+Judged on the hub, and for a device's artifacts through the device program (app/nodes/device_files.py). Names are compared
+case-folded: a case-insensitive volume (macOS) opens ``.SSH/config`` as ``.ssh/config``. Nothing under /proc, /sys or /dev is
+ever an artifact (``/proc/self/environ`` is a "regular file" of size 0). The page opens a file of this machine only from below one
+of ``local_roots`` (the task's working directory, its topic's home, the data root, agents' worktrees), as a device's only from its
+working directory; the cloud-space upload still takes a file the task recorded anywhere else (``resolve_artifact``).
 """
 
 from __future__ import annotations
@@ -11,23 +16,33 @@ import os
 import re
 import stat
 import zipfile
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from covey.app.nodes import device_files
-from covey.core import acp_agents, extensions
+from covey.core import acp_agents, extensions, home
 from covey.core.checkpoint import artifact_key, artifact_paths
+from covey.core.paths import data_home_for
 from covey.core.state import read_json
 
 MAX_ARTIFACT_BYTES = 20 * 1024 * 1024
 MAX_DRIVE_ARTIFACT_BYTES = 200 * 1024 * 1024
 MAX_DIRECTORY_FILES = 5000
 AGENT_DIRS = {".claude", *extensions.agent_dirs()}  # Where an agent keeps its worktrees (an extension adds its own).
-SENSITIVE_NAMES = {".git", ".ssh", ".codex", "credentials.json", "auth.json", *AGENT_DIRS}
+# Directories (and files) never published from, by any part of a path: the tools' own login and key stores.
+SENSITIVE_NAMES = {".git", ".ssh", ".codex", ".aws", ".kube", ".docker", ".gnupg", ".azure", ".lark-cli", "credentials.json",
+                   "auth.json", *AGENT_DIRS}
+# The same, for a store that is a directory of ``~/.config`` (judged as two parts in a row).
+SENSITIVE_PAIRS = ((".config", "gh"), (".config", "gcloud"), (".config", "lark-cli"))
 # Key and login files by their own name wherever they are (a model may list ``deploy/server.key`` or ``~/.netrc``):
-# ``*.pem`` and ``*.key`` (the page's ``web-openapi.key`` too), SSH private keys and ``.netrc``.
-SECRET_FILES = {".netrc"}
-SECRET_SUFFIXES = (".pem", ".key")
-SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
+# ``*.pem`` and ``*.key`` (the page's ``web-openapi.key`` too), keystores, SSH private keys, the package managers' and
+# databases' login files, a shell's history, a Terraform state and ``.env`` files.
+SECRET_FILES = {".netrc", ".npmrc", ".pypirc", ".git-credentials", ".pgpass", ".htpasswd", ".vault-token", ".dockercfg",
+                ".s3cfg", ".boto", "kubeconfig", ".envrc", ".env"}
+SECRET_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".jks", ".keystore", ".tfstate", ".tfstate.backup")
+SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", ".env.", ".env-", ".env_")
+# Kernel and device files: never an artifact, whatever their name. /dev/shm holds plain files of memory (tests, caches).
+PSEUDO_ROOTS = (PurePosixPath("/proc"), PurePosixPath("/sys"), PurePosixPath("/dev"))
+PSEUDO_KEPT = (PurePosixPath("/dev/shm"),)
 DIFF_PRUNED = "差异报告已过期清理"
 # A 代答 contact's notes (core/proxy.py session_dir_name) and the run data the model keeps beside them:
 # every 代答 turn recorded its README.md, and the card uploaded it again each time (UI review P8).
@@ -61,9 +76,23 @@ def _entry_name(name):
 
 def _secret_name(name, sensitive_names=None):
     denied = SENSITIVE_NAMES | acp_agents.agent_dirs() if sensitive_names is None else sensitive_names
-    lower = name.lower()
-    return (name in denied or name == ".env" or name.startswith(".env.") or lower in SECRET_FILES
-            or lower.endswith(SECRET_SUFFIXES) or lower.startswith(SECRET_PREFIXES))
+    folded = name.casefold()
+    return (folded in {item.casefold() for item in denied} or folded in SECRET_FILES or folded.endswith(SECRET_SUFFIXES)
+            or folded.startswith(SECRET_PREFIXES) or (folded.startswith(".") and folded.endswith("_history")))
+
+
+def _denied_parts(parts, sensitive_names):
+    """Whether a path of ``parts`` (``_judged_parts``) runs through a store of keys or logins: one of ``sensitive_names``,
+    ``.local-state`` or a SENSITIVE_PAIRS directory, all case-folded."""
+    folded = [part.casefold() for part in parts]
+    names = {name.casefold() for name in sensitive_names} | {".local-state"}
+    return any(part in names for part in folded) or any(pair in zip(folded, folded[1:]) for pair in SENSITIVE_PAIRS)
+
+
+def _pseudo(path):
+    """Whether ``path`` (resolved) is below /proc, /sys or /dev (other than /dev/shm)."""
+    pure = PurePosixPath(path)
+    return any(pure.is_relative_to(root) for root in PSEUDO_ROOTS) and not any(pure.is_relative_to(kept) for kept in PSEUDO_KEPT)
 
 
 def _judged_parts(path, agent_dirs=None):
@@ -86,31 +115,33 @@ def device_policy():
     sensitive_names = SENSITIVE_NAMES | extra_dirs
 
     def denied(path):
-        parts = _judged_parts(path, agent_dirs)
-        return ".local-state" in parts or any(part in sensitive_names for part in parts) or _secret_name(path.name, sensitive_names)
+        return _pseudo(path) or _denied_parts(_judged_parts(path, agent_dirs), sensitive_names) or _secret_name(path.name, sensitive_names)
 
-    patterns = {*SECRET_FILES, *("*" + suffix for suffix in SECRET_SUFFIXES), *(prefix + "*" for prefix in SECRET_PREFIXES)}
-    return device_files.Policy(tuple(sorted({*sensitive_names, *patterns, ".env", ".env.*", ".local-state"})),
-                               tuple(sorted("~/" + name for name in {".ssh", ".codex", *agent_dirs})), denied)
+    patterns = {*SECRET_FILES, *("*" + suffix for suffix in SECRET_SUFFIXES), *(prefix + "*" for prefix in SECRET_PREFIXES), ".*_history"}
+    homes = {".ssh", ".codex", ".aws", ".kube", ".docker", ".gnupg", ".azure", *agent_dirs, *("/".join(pair) for pair in SENSITIVE_PAIRS)}
+    return device_files.Policy(tuple(sorted({*sensitive_names, *patterns, ".local-state"})),
+                               tuple(sorted("~/" + name for name in homes)), denied)
 
 
 def config_path(record, raw):
     """A configuration or credential path: never published, and left off the card."""
-    if raw in {record.get("diff_artifact_path"), record.get("result_file_path"), record.get("raw_reply_artifact_path")}:
+    if _own_file(record, raw):
         return False
     try:
         path = _local_path(record, raw)  # Resolved first, so ../ and links are judged where they lead.
     except ValueError:
         return False  # Not judged here: resolve_artifact reports it on the card.
+    if _pseudo(path):
+        return True
     extra_dirs = acp_agents.agent_dirs()
     agent_dirs = AGENT_DIRS | extra_dirs
     sensitive_names = SENSITIVE_NAMES | extra_dirs
     parts = _judged_parts(path, agent_dirs)
     # A device's paths are not the hub's: its artifacts never live in the checkpoint's artifacts/ here.
-    state_artifact = (bool(record.get("checkpoint_path")) and not device_files.is_remote(record, raw)
-                      and path.is_relative_to(Path(record["checkpoint_path"]).resolve().parent / "artifacts"))
-    return ((".local-state" in parts and not state_artifact) or
-            any(part in sensitive_names for part in parts) or _secret_name(path.name, sensitive_names))
+    if (record.get("checkpoint_path") and not device_files.is_remote(record, raw)
+            and path.is_relative_to(Path(record["checkpoint_path"]).resolve().parent / "artifacts")):
+        parts = tuple(part for part in parts if part.casefold() != ".local-state")
+    return _denied_parts(parts, sensitive_names) or _secret_name(path.name, sensitive_names)
 
 
 def proxy_task(record):
@@ -150,6 +181,90 @@ def local_size(record, raw):
     return info.st_size if stat.S_ISREG(info.st_mode) else None
 
 
+def _own_file(record, raw):
+    """Whether ``raw`` is a file the Bridge itself wrote for the job (its long reply, its diff, the reply before polishing)."""
+    return raw in {record.get("diff_artifact_path"), record.get("result_file_path"), record.get("raw_reply_artifact_path")}
+
+
+def local_roots(record, state_dir=None):
+    """Where on this machine an artifact of the job ``record`` may be, each resolved: its working directory; its topic's working
+    directory and home (topic.json beside its history; the home's runs and sessions are below it) and the root of the home's runs
+    (``home.json``'s ``runs_template`` may put them elsewhere); the state directory and the data root (the checkpoint's artifacts/,
+    a worktree ``covey repo use`` made); an agent's worktrees in the user's home (``~/.codex/worktrees/…``). As a device's artifact
+    must be in its working directory (app/nodes/device_files.py ``escapes``): a path a model lists is never read from anywhere else."""
+    try:
+        topic = read_json(Path(record["history_path"]).parent / "topic.json")
+    except (OSError, ValueError, KeyError, TypeError):
+        topic = {}  # No topic.json (a job of no topic, one removed): its working directory and the data root are left.
+    topic = topic if isinstance(topic, dict) else {}
+    topic_home = home.started_in(topic) or home.pinned(topic)
+    found = [record.get("workdir"), topic.get("workdir"), topic_home]
+    if state_dir:
+        found += [state_dir, data_home_for(Path(state_dir))]
+        if topic_home:
+            runs = home.render(home.for_topic(home.read(state_dir), topic).runs_template, home=topic_home)
+            head = runs[:runs.index("{")] if "{" in runs else runs
+            found.append(head if head.endswith("/") else os.path.dirname(head))
+    found += [Path.home() / name / "worktrees" for name in sorted(AGENT_DIRS | acp_agents.agent_dirs())]
+    roots = []
+    for item in found:
+        if not item or not os.path.isabs(str(item)):
+            continue  # A device topic's ``alias:/path``, a value never set.
+        try:
+            root = Path(item).expanduser().resolve()
+        except (OSError, RuntimeError):
+            continue
+        if root != Path(root.anchor) and root not in roots:  # A working directory of / would let anything through.
+            roots.append(root)
+    return tuple(roots)
+
+
+def local_root(record, raw, path, state_dir=None):
+    """The deepest of ``local_roots`` the resolved ``path`` of ``raw`` is below; a file the Bridge wrote, its own directory. None
+    when it is below none of them."""
+    if _own_file(record, raw):
+        return path.parent
+    below = [root for root in local_roots(record, state_dir) if path.is_relative_to(root)]
+    return max(below, key=lambda root: len(root.parts)) if below else None
+
+
+def _open_below(root, path, missing):
+    """A read-only descriptor of ``path``, opened from ``root`` one directory at a time without following a link (``openat`` with
+    ``O_NOFOLLOW``): a directory on the way swapped for a link after the path was judged is refused, not followed; the last part
+    is opened without waiting on a pipe (``O_NONBLOCK``). ``missing`` is what a file that is not there says."""
+    parts = path.relative_to(root).parts
+    if not parts:
+        raise Unavailable("is_dir", IS_DIR_WORDS)
+    try:
+        folder = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
+    except FileNotFoundError:
+        raise Unavailable("not_found", missing) from None
+    except OSError:
+        raise Unavailable("unreadable", "产物文件读不了") from None
+    try:
+        for name in parts[:-1]:
+            try:
+                inner = os.open(name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=folder)
+            except FileNotFoundError:
+                raise Unavailable("not_found", missing) from None
+            except OSError as exc:
+                if exc.errno in (errno.ELOOP, errno.ENOTDIR):
+                    raise Unavailable("denied", "产物路径中间有软链，不能在网页上打开") from None
+                raise Unavailable("unreadable", "产物文件读不了") from None
+            os.close(folder)
+            folder = inner
+        try:
+            return os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+        except FileNotFoundError:
+            raise Unavailable("not_found", missing) from None
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                raise Unavailable("denied", "产物是软链，不能在网页上打开") from None
+            raise Unavailable("unreadable", "产物文件读不了") from None
+    finally:
+        os.close(folder)
+
+
 class Unavailable(ValueError):
     """Why an artifact cannot be opened for the page (app/web/web_artifacts.py): ``reason`` is one of FETCH_REASONS, the
     message the words it shows."""
@@ -164,6 +279,8 @@ FETCH_REASONS = ("too_large", "is_dir", "not_found", "denied", "unreadable")
 # answer) is ``unreadable``.
 DEVICE_REASONS = (("该文件属于配置或凭据目录", "denied"), ("该文件在设备", "denied"), ("产物文件不存在", "not_found"),
                   ("设备上的目录", "is_dir"), ("仅支持非空", "too_large"))
+IS_DIR_WORDS = "这是目录，网页上打不开，请在飞书云空间打开它的打包文件"
+OUTSIDE_WORDS = "该文件不在话题的工作区、主目录或数据目录里，不能在网页上打开"
 
 
 def find_artifact(record, key="", name=""):
@@ -181,36 +298,34 @@ def open_artifact(record, raw, state_dir):
     """(a read-only descriptor, its ``os.stat_result``) of the artifact ``raw`` of ``record`` (one ``find_artifact`` gave), judged
     once more: a configuration or credential path is refused; a device's file is copied here through the device program first
     (``device_files.fetch_artifact``, its own denylist and working directory, at most MAX_ARTIFACT_BYTES), never opened by its path
-    on this machine; the file is opened without following a link in its last part (``O_NOFOLLOW``: one swapped in after the path was
-    resolved) and without waiting on a pipe (``O_NONBLOCK``), and only a regular file is handed back. Unavailable otherwise. The caller
-    closes the descriptor."""
+    on this machine; a file of this machine must be below one of ``local_roots`` and is opened from there without following any
+    link on the way (``_open_below``: one swapped in after the path was resolved is refused) and without waiting on a pipe; only a
+    regular file is handed back. Unavailable otherwise. The caller closes the descriptor."""
     if config_path(record, raw):
         raise Unavailable("denied", "该文件属于配置或凭据目录，不能在网页上打开")
+    missing = DIFF_PRUNED if raw == record.get("diff_artifact_path") else "产物文件不存在，可能已被清理"
     if device_files.is_remote(record, raw):
         try:
-            path = device_files.fetch_artifact(state_dir, record, raw, MAX_ARTIFACT_BYTES, device_policy())
+            path = Path(device_files.fetch_artifact(state_dir, record, raw, MAX_ARTIFACT_BYTES, device_policy()))
         except ValueError as exc:
             words = str(exc)
             raise Unavailable(next((why for start, why in DEVICE_REASONS if words.startswith(start)), "unreadable"), words) from None
+        fd = _open_below(path.parent, path, missing)  # The hub's own copy, in the job's run directory.
     else:
         try:
             path = _local_path(record, raw)
         except ValueError as exc:
             raise Unavailable("unreadable", str(exc)) from None
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-    except FileNotFoundError:
-        raise Unavailable("not_found", DIFF_PRUNED if raw == record.get("diff_artifact_path") else "产物文件不存在，可能已被清理") from None
-    except OSError as exc:
-        if exc.errno == errno.ELOOP:
-            raise Unavailable("denied", "产物是软链，不能在网页上打开") from None
-        raise Unavailable("unreadable", "产物文件读不了") from None
+        root = local_root(record, raw, path, state_dir)
+        if root is None:
+            raise Unavailable("denied", OUTSIDE_WORDS)
+        fd = _open_below(root, path, missing)
     info = os.fstat(fd)
     if stat.S_ISREG(info.st_mode):
         return fd, info
     os.close(fd)
     if stat.S_ISDIR(info.st_mode):
-        raise Unavailable("is_dir", "这是目录，网页上打不开，请在飞书云空间打开它的打包文件")
+        raise Unavailable("is_dir", IS_DIR_WORDS)
     raise Unavailable("unreadable", "该产物不是普通文件，网页上打不开")
 
 
@@ -257,7 +372,8 @@ def zip_directory(source, dest, max_bytes=MAX_DRIVE_ARTIFACT_BYTES, max_files=MA
             folder, prefix = pending.pop()
             with os.scandir(folder) as listing:
                 for entry in listing:
-                    if _secret_name(entry.name, sensitive_names) or entry.name == ".local-state" or entry.is_symlink():
+                    if (_secret_name(entry.name, sensitive_names) or _denied_parts((Path(folder).name, entry.name), sensitive_names)
+                            or entry.is_symlink()):
                         continue
                     name = f"{prefix}/{_entry_name(entry.name)}"
                     if entry.is_dir(follow_symlinks=False):

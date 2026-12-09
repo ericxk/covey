@@ -4,6 +4,7 @@ import { WB_DB } from './workbench.tokens';
 import { sql } from 'drizzle-orm';
 import {
   ACK_DATA_MAX_BYTES,
+  ARTIFACT_TEXT_MAX_BYTES,
   ACK_ITEMS_MAX,
   ACK_ITEMS_MAX_BYTES,
   isSettingsKey,
@@ -22,7 +23,7 @@ import {
 import { arr, asRows, clipBody, lastOfEach, missingColumn, missingTable, num, obj, str, touchesSnapshot, verOf } from './workbench.util';
 import { backfillTurnsRoomAt, turnRoomAtOf } from './workbench.room-read';
 import { backfillTopicsLatestSummary } from './workbench.snapshot';
-import { stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
+import { artifactFetchResultOf, stepsFetchResultOf, windowStepsPayload } from './workbench.shapes';
 import { ON_DEMAND_KINDS_SQL } from './workbench.outbox';
 import { readRev } from './workbench.rev';
 import { wake, waitForResult } from './workbench.wake';
@@ -1376,6 +1377,12 @@ export class WorkbenchSyncService {
     let updated = 0;
     let hasData = false;
     if (results.length) {
+      // v88：产物内容按页面收的样子先过一遍（文本按 UTF-8 字节限 ARTIFACT_TEXT_MAX_BYTES）；过不了的回执改成 failed 并说明，不给页面一个没内容的 done
+      const withData: string[] = results.filter((r: AckResult) => r.data !== undefined && r.data !== null).map((r: AckResult) => str(r.op_id));
+      const artifactOps = new Set<string>(withData.length
+        ? asRows<{ op_id: string }>(await this.db.execute(sql`select op_id from outbox where kind = 'artifact_fetch'
+            and op_id in (${sql.join(withData.map((x: string) => sql`${x}`), sql`, `)})`)).map((x: { op_id: string }) => x.op_id)
+        : []);
       const prepared = results.map((r: AckResult) => {
         let data: Record<string, unknown> | null = null;
         let state: 'done' | 'failed' = r.state;
@@ -1384,7 +1391,15 @@ export class WorkbenchSyncService {
           if (typeof r.data === 'object' && !Array.isArray(r.data)) {
             const rawObj = r.data as Record<string, unknown>;
             const bytes: number = Buffer.byteLength(JSON.stringify(rawObj), 'utf8');
-            if (bytes <= ACK_DATA_MAX_BYTES) {
+            if (bytes <= ACK_DATA_MAX_BYTES && artifactOps.has(str(r.op_id)) && !artifactFetchResultOf(rawObj)) {
+              const kind: string = str(rawObj.kind);
+              const textBytes: number = kind === 'text' ? Buffer.byteLength(str(rawObj.text), 'utf8') : 0;
+              this.logger.warn(`回执 ${str(r.op_id)} 的产物内容不合约定（kind=${kind.slice(0, 16)}，文本 ${textBytes} 字节），置为 failed`);
+              state = 'failed';
+              message = textBytes > ARTIFACT_TEXT_MAX_BYTES
+                ? `这个文件的文本超过网页一次能显示的 ${ARTIFACT_TEXT_MAX_BYTES / 1024} KB，请在飞书云空间打开`
+                : '产物内容格式不对，没能显示，请在飞书云空间打开';
+            } else if (bytes <= ACK_DATA_MAX_BYTES) {
               if (Array.isArray(rawObj.steps) && rawObj.steps.length > STEPS_FETCH_MAX_ACK) {
                 const clipped = stepsFetchResultOf(rawObj);
                 data = (clipped ?? rawObj) as unknown as Record<string, unknown>;

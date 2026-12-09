@@ -1,9 +1,11 @@
 """网页按需打开一轮的产物 (data contract v88 ``artifact_fetch``, docs/web.md): the page names one file of a turn's 产物 by its ``key``
 and gets, with the operation's ack, what to show of it in one of four forms (``kind``):
 
-- ``text``: a UTF-8 file as text, at most TEXT_BYTES of it: all of a small one; of a larger one its start, or for a ``.log`` its
-  end (``mode`` ``head`` or ``tail`` asks for either); ``truncated``, ``slice`` and ``shown_bytes`` say which part it is, never cut
-  quietly. An SVG is always its source here, never a picture the page would draw (it can carry script).
+- ``text``: a UTF-8 file as text, at most TEXT_BYTES of it as the page gets it (the text's own UTF-8, each byte that is not UTF-8
+  a three-byte U+FFFD: the web server's limit, ARTIFACT_TEXT_MAX_BYTES, counts the same): all of a small one; of a larger one its
+  start, or for a ``.log`` its end (``mode`` ``head`` or ``tail`` asks for either); ``truncated``, ``slice`` and ``shown_bytes`` (the
+  file's bytes shown) say which part it is, never cut quietly. An SVG is always its source here, never a picture the page would draw
+  (it can carry script). A file of size 0 is empty text, never read: /proc's files say 0 and hold anything.
 - ``image``: a PNG, JPEG, GIF or WebP picture of at most MAX_BYTES, on the page through the turns' image channel
   (app/web/web_images.py put_bytes): its ``image_id``.
 - ``file``: any other file of at most MAX_BYTES, or any file the page asked to download (``mode`` ``download``), on the page through
@@ -63,10 +65,12 @@ def fallback(reason, message) -> dict:
 
 def content(fd, size, name, ext, mode, put_image, put_file) -> dict:
     """The form of the open file ``fd`` of ``size`` bytes (see the module's docstring)."""
+    if size == 0:
+        return {"kind": "text", "text": "", "encoding": "utf-8", "truncated": False, "slice": "full", "shown_bytes": 0}
     sample = read(fd, SNIFF_BYTES)
     picture = None if ext in SOURCE_ONLY else sniff(sample)
     textual = ext in SOURCE_ONLY or (picture is None and is_text(sample))
-    if size == 0 or (textual and mode != "download"):
+    if textual and mode != "download":
         return text(fd, size, ext, mode)
     if size > MAX_BYTES:
         return fallback("too_large", f"文件超过 {MAX_BYTES // (1024 * 1024)} MB，网页上打不开，请在飞书云空间打开")
@@ -89,8 +93,9 @@ def content(fd, size, name, ext, mode, put_image, put_file) -> dict:
 
 def text(fd, size, ext, mode) -> dict:
     """The text form: all of a file of at most TEXT_BYTES, else the part ``mode`` asks for (``head``, ``tail``; ``preview`` takes the
-    end of a TAIL_FIRST file and the start of any other), cut on a character's edge. A text whose JSON would not fit one ack
-    (web_turns.ACK_DATA_SAFE_BYTES: escaped control characters can take six bytes each) is shown in a half as large part."""
+    end of a TAIL_FIRST file and the start of any other), cut on a character's edge. A text over TEXT_BYTES once decoded (bytes that
+    are not UTF-8 after the sniffed start: each a three-byte U+FFFD) or whose JSON would not fit one ack (web_turns.ACK_DATA_SAFE_BYTES:
+    escaped control characters can take six bytes each) is shown in a half as large part."""
     budget = TEXT_BYTES
     while True:
         part = "full" if size <= budget else mode if mode in ("head", "tail") else "tail" if ext in TAIL_FIRST else "head"
@@ -103,9 +108,11 @@ def text(fd, size, ext, mode) -> dict:
                 part, data = "head", data[:budget]
             if part == "head":
                 data = data[:utf8_end(data)]
-        out = {"kind": "text", "text": data.decode("utf-8", "replace"), "encoding": "utf-8", "truncated": part != "full",
-               "slice": part, "shown_bytes": len(data)}
-        if budget <= SNIFF_BYTES or len(json.dumps(out, ensure_ascii=False).encode("utf-8")) <= web_turns.ACK_DATA_SAFE_BYTES:
+        words = data.decode("utf-8", "replace")
+        out = {"kind": "text", "text": words, "encoding": "utf-8", "truncated": part != "full", "slice": part, "shown_bytes": len(data)}
+        fits = (len(words.encode("utf-8")) <= TEXT_BYTES
+                and len(json.dumps(out, ensure_ascii=False).encode("utf-8")) <= web_turns.ACK_DATA_SAFE_BYTES)
+        if fits or budget <= SNIFF_BYTES:  # SNIFF_BYTES of anything decode to at most three times as many: always under both.
             return out
         budget //= 2
 

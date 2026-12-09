@@ -159,8 +159,8 @@ export function shareDocResultOf(v: unknown): ShareDocResult | undefined {
 /** v88：Covey 送上来的图片、文件编号（web_images 内容哈希、web_files 上传编号） */
 const FETCHED_ID_RE = /^[0-9a-f]{16,64}$/u;
 
-/** v88：artifact_fetch 回执里的产物内容，只留认得的四种（text / image / file / fallback）和各自的字段；文本超过 ARTIFACT_TEXT_MAX_BYTES 的、
- * 编号不对的、形状不对的当没有（页面按失败处理）。fallback 的原因不认识就当 unreadable，给人看的话照留 */
+/** v88：artifact_fetch 回执里的产物内容，只留认得的四种（text / image / file / fallback）和各自的字段；文本按 UTF-8 字节超过
+ * ARTIFACT_TEXT_MAX_BYTES 的、编号不对的、形状不对的返回 undefined，收回执时（workbench.sync.service.ts ack）据此把这条改成 failed 并说明。fallback 的原因不认识就当 unreadable，给人看的话照留 */
 export function artifactFetchResultOf(v: unknown): ArtifactFetchResult | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);

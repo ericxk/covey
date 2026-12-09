@@ -34,8 +34,39 @@ const CONFIRM_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/u;
 const DOC_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/u;
 /** 一次 doc_comments 回执里最多带几张评论卡片（Covey 最多读 5 页、每页 100 张） */
 const COMMENTS_MAX = 500;
+/** 飞书文档链接只认飞书和 Lark 自己域名的子域。租户自有域名只有 Covey 经 lark-cli 认得出（covey/feishu/docs.py inspect_doc），
+ * 网页服务端拿不到 lark-cli，只放这三个：页面会把这个链接嵌进 iframe */
+export const FEISHU_DOC_HOSTS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'] as const;
 // eslint-disable-next-line no-control-regex
-const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s\x00-\x1f\x7f\u0085\u2028\u2029]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#][^\x00-\x1f\x7f\u0085\u2028\u2029]*)?$/u;
+const URL_NOISE_RE = /[\s\x00-\x1f\x7f\u0085\u2028\u2029\\]/u;
+/** 主机部分只许 ASCII 域名字符和端口：挡掉 userinfo（a.feishu.cn@evil）、IPv6、全角字符（解析器会把它们规整成别的域名） */
+const URL_AUTHORITY_RE = /^https:\/\/[A-Za-z0-9.-]+(?::\d{1,5})?(?=[/?#]|$)/iu;
+const HOST_RE = /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+$/u;
+/** 最后一段是数字或 0x 开头时浏览器按 IPv4 解析 */
+const IP_LABEL_RE = /^(?:0x[0-9a-f]*|[0-9]+)$/u;
+/** 点段（含 %2e）：URL 解析器会把 /docx/<token>/../../x 规整成 /x，所以在原串的路径上先拦 */
+const DOT_SEGMENT_RE = /(?:^|\/)(?:\.|%2e){1,2}(?:[/?#]|$)/iu;
+const DOC_PATH_RE = /^\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:\/.*)?$/u;
+
+/** 飞书文档（/docx/）或知识库（/wiki/）链接按浏览器打开它的样子校验：https、默认端口、没有 userinfo、是域名不是 IP、没有点段、
+ * host 是 FEISHU_DOC_HOSTS 的子域。合格时返回去掉首尾空白的原串，不合格返回 undefined。和 covey/feishu/docs.py doc_url_shape、
+ * parse_doc_url 是同一套规则 */
+export function feishuDocUrlOf(raw: string): string | undefined {
+  const clean: string = raw.trim();
+  const authority: RegExpExecArray | null = URL_AUTHORITY_RE.exec(clean);
+  if (!clean || clean.length > 1000 || URL_NOISE_RE.test(clean) || !authority) return undefined;
+  if (DOT_SEGMENT_RE.test(clean.slice(authority[0].length).split(/[?#]/u)[0] ?? '')) return undefined;
+  let url: URL;
+  try {
+    url = new URL(clean);
+  } catch {
+    return undefined;
+  }
+  const host: string = url.hostname;
+  if (url.protocol !== 'https:' || url.username || url.password || url.port !== '' || !HOST_RE.test(host)) return undefined;
+  if (IP_LABEL_RE.test(host.slice(host.lastIndexOf('.') + 1)) || !DOC_PATH_RE.test(url.pathname)) return undefined;
+  return FEISHU_DOC_HOSTS.some((base: string) => host.endsWith(`.${base}`)) ? clean : undefined;
+}
 
 const clipText = (text: string, max: number): string => {
   const chars: string[] = Array.from(text);
@@ -151,10 +182,8 @@ export function noteOpShape(
       const bad = checkAllowedKeys(payload, ['action', 'scope', 'doc_url'], action);
       if (bad) return { error: bad };
       if (typeof payload.doc_url !== 'string') return { error: 'doc_bind 要提供飞书文档链接 doc_url' };
-      const cleanUrl: string = payload.doc_url.trim();
-      if (!cleanUrl || cleanUrl.length > 1000 || !FEISHU_DOC_URL_RE.test(cleanUrl)) {
-        return { error: '请输入合法的飞书文档（/docx/）或知识库（/wiki/）链接' };
-      }
+      const cleanUrl: string | undefined = feishuDocUrlOf(payload.doc_url);
+      if (!cleanUrl) return { error: '请输入飞书（feishu.cn、larksuite.com、larkoffice.com）上的文档（/docx/）或知识库（/wiki/）链接' };
       return { action, scope, doc_url: cleanUrl };
     }
 
@@ -231,8 +260,9 @@ function noteFeishuMetaOf(v: unknown): NoteFeishuMeta | undefined {
   if (!isObj(v)) return undefined;
   const o: Record<string, unknown> = obj(v);
   const docToken: string = str(o.doc_token).trim();
-  const docUrl: string = str(o.doc_url).trim();
-  if (!docToken || !/^https?:\/\//iu.test(docUrl)) return undefined;
+  // 页面拿这个链接嵌 iframe：Covey 读回的 note.md 被改过时，这里是进页面前最后一道
+  const docUrl: string | undefined = feishuDocUrlOf(str(o.doc_url));
+  if (!docToken || !docUrl) return undefined;
   const docType: 'docx' | 'wiki' = o.doc_type === 'wiki' ? 'wiki' : 'docx';
   const out: NoteFeishuMeta = {
     doc_token: docToken.slice(0, 128),

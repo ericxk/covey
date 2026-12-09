@@ -311,6 +311,62 @@ class FeishuDocsOperationsTest(unittest.TestCase):
                     docs.parse_doc_url(bad_url)
 
 
+class FeishuDocLinkTest(unittest.TestCase):
+    """A doc's link is judged as a browser would open it, the page embeds it in a frame: Feishu's and Lark's own domains, or the
+    tenant's own host lark-cli gives back for the same document; the link kept is built from what lark-cli says."""
+
+    def test_only_a_feishu_host_reached_as_a_browser_would_is_a_doc_link(self) -> None:
+        for good in ("https://example.feishu.cn/docx/doxcn12345678", "https://a.b.larksuite.com/wiki/wikcnAbcDef12345?from=x#h",
+                     "https://example.larkoffice.com:443/docx/doxcn12345678/", "HTTPS://Example.Feishu.cn/docx/doxcn12345678"):
+            with self.subTest(good=good):
+                self.assertIn(docs.parse_doc_url(good)[0], ("docx", "wiki"))
+        for bad in ("https://evil.example/docx/doxcn12345678",
+                    "https://example.feishu.cn@evil.example/docx/doxcn12345678",
+                    "https://user:@example.feishu.cn/docx/doxcn12345678",
+                    "https://example.feishu.cn.evil.example/wiki/wikcnAbcDef12345",
+                    "https://feishu.cn.evil.example/docx/doxcn12345678",
+                    "https://xfeishu.cn/docx/doxcn12345678",
+                    "https://127.0.0.1/docx/doxcn12345678",
+                    "https://0x7f.1/docx/doxcn12345678",
+                    "https://[::1]/docx/doxcn12345678",
+                    "https://example.feishu.cn:8443/docx/doxcn12345678",
+                    "https://example.feishu.cn/docx/doxcn12345678/../../app/other/index.html",
+                    "https://example.feishu.cn/docx/doxcn12345678/%2e%2e/%2E%2E/app/x",
+                    "https://example.feishu.cn\\evil.example/docx/doxcn12345678",
+                    "https://example.ｆeishu.cn/docx/doxcn12345678",
+                    "http://example.feishu.cn/docx/doxcn12345678",
+                    "javascript:alert(1)//docx/doxcn12345678"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    docs.parse_doc_url(bad)
+        self.assertEqual(docs.parse_doc_url("https://docs.tenant.example/docx/doxcn12345678", ("docs.tenant.example",)),
+                         ("docx", "doxcn12345678"))
+
+    def test_inspect_keeps_the_link_lark_cli_gives_back_never_the_pasted_one(self) -> None:
+        def answer(url):
+            def run(argv, **kwargs):
+                if "+inspect" in argv:
+                    return _proc({"data": {"obj_type": "docx", "obj_token": "doxcnReal0001", "title": "t", "url": url}})
+                return _proc({"data": {"document": {"title": "精读", "revision_id": 3}}})
+            return run
+
+        pasted = "https://example.feishu.cn/docx/doxcnReal0001?from=from_copylink#part"
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=answer("https://tenant.larkoffice.com/docx/doxcnReal0001?x=1")):
+            self.assertEqual(docs.inspect_doc("", pasted)["url"], "https://tenant.larkoffice.com/docx/doxcnReal0001")
+        # A tenant's own host is taken when lark-cli names it for the same document; any other host is refused.
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=answer("https://docs.tenant.example/docx/doxcnReal0001")):
+            self.assertEqual(docs.inspect_doc("", "https://docs.tenant.example/docx/doxcnReal0001")["url"],
+                             "https://docs.tenant.example/docx/doxcnReal0001")
+            with self.assertRaises(ValueError):
+                docs.inspect_doc("", "https://evil.example/docx/doxcnReal0001")
+        # Without a link from lark-cli the pasted Feishu host is kept with the type and token alone.
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=answer("")):
+            self.assertEqual(docs.inspect_doc("", "https://example.feishu.cn/wiki/wikcnAbcDef12345?x#y")["url"],
+                             "https://example.feishu.cn/wiki/wikcnAbcDef12345")
+            with self.assertRaises(ValueError):
+                docs.inspect_doc("", "https://evil.example/docx/doxcnReal0001")
+
+
 class FeishuDocsReadTest(unittest.TestCase):
     """The page's 精读 view and comment list read a bound doc through ``lark-cli --as user`` and never write to it."""
 

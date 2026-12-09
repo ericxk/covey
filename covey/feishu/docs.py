@@ -19,6 +19,7 @@ import threading
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from covey.core import env as cenv, notes
 from covey.core.text import safe_text
@@ -41,7 +42,18 @@ VIEW_MAX_BYTES = 1_000_000
 VIEW_CUT_NOTE = "\n\n……（文档太长，这里只显示前一部分，完整内容请在飞书里看）"
 COMMENT_PAGES = 5  # drive +list-comments pages read for one list, 100 cards a page; more than that is said (``truncated``).
 COMMENT_TEXT_MAX = 2000  # Characters of one comment or reply kept, an ellipsis after a cut.
-DOC_URL_RE = re.compile(r"^https://[^/\s\x00-\x1f\x7f\u0085\u2028\u2029]+/(docx|wiki)/([A-Za-z0-9_-]{8,128})(?:[/?#][^\x00-\x1f\x7f\u0085\u2028\u2029]*)?$")
+# A doc's link is on a subdomain of Feishu's or Lark's own domains; a tenant's own domain counts only when lark-cli gives it back
+# for the same document (inspect_doc). The web server (web/server/modules/workbench/workbench.notes.ts feishuDocUrlOf) keeps the
+# same rule with these domains alone: the page embeds the link in a frame.
+FEISHU_DOC_HOSTS = ("feishu.cn", "larksuite.com", "larkoffice.com")
+BAD_DOC_URL = "请输入合法的飞书文档（/docx/）或知识库（/wiki/）链接"
+OTHER_HOST = "只能绑定飞书（feishu.cn、larksuite.com、larkoffice.com）上的文档链接"
+_URL_NOISE_RE = re.compile(r"[\s\x00-\x1f\x7f\u0085\u2028\u2029\\]")
+_AUTHORITY_RE = re.compile(r"https://([A-Za-z0-9.-]+)(?::(\d{1,5}))?(?=[/?#]|$)", re.IGNORECASE)
+_HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
+_IP_LABEL_RE = re.compile(r"0x[0-9a-f]*|[0-9]+")  # A last label a browser reads as an IPv4 address.
+_DOT_SEGMENT_RE = re.compile(r"(?:^|/)(?:\.|%2e){1,2}(?:/|$)", re.IGNORECASE)
+_DOC_PATH_RE = re.compile(r"/(docx|wiki)/([A-Za-z0-9_-]{8,128})(?:/.*)?")
 
 _CODE_XML_RE = re.compile(r"<(?:codeblock|code|pre)\b[^>]*>.*?</(?:codeblock|code|pre)>", re.IGNORECASE | re.DOTALL)
 _COMMENT_XML_RE = re.compile(r"<!--.*?-->", re.DOTALL)
@@ -374,6 +386,10 @@ def create_doc(
     url = _pick_str(top, ("url", "doc_url")) or _pick_str(doc_obj, ("url", "doc_url"))
     if not token or not url:
         raise DocsError("飞书文档创建成功但未返回文档链接或编号，请稍后重试")
+    try:
+        doc_url_shape(url)  # The tenant's own host is taken here: lark-cli made the doc there.
+    except ValueError:
+        raise DocsError("飞书文档创建成功但返回的链接不像文档链接，请在飞书里打开后用“关联已有文档”绑定") from None
     returned_title = _pick_str(top, ("title",)) or _pick_str(doc_obj, ("title",)) or clean_title
     revision_id = _pick_int(top, ("revision_id",))
     if revision_id is None:
@@ -390,13 +406,38 @@ def create_doc(
     return out
 
 
-def parse_doc_url(doc_url: str) -> tuple[str, str]:
-    """Validate a Feishu ``/docx/`` or ``/wiki/`` HTTPS URL and return ``(doc_type, raw_token)``."""
+def doc_url_shape(doc_url: str) -> tuple[str, str, str]:
+    """``(doc_type, token, host)`` of a ``/docx/`` or ``/wiki/`` link as a browser would open it, whatever its host: https on its
+    own port, no user part (``a.feishu.cn@evil``), a domain name and never an IP, no ``.``/``..`` segment (``%2e`` too: a browser
+    folds ``/docx/<token>/../../x`` to ``/x``), no control character or backslash. ValueError otherwise."""
     clean = str(doc_url or "").strip()
-    matched = DOC_URL_RE.fullmatch(clean)
-    if not matched:
-        raise ValueError("请输入合法的飞书文档（/docx/）或知识库（/wiki/）链接")
-    return matched.group(1), matched.group(2)
+    authority = _AUTHORITY_RE.match(clean)
+    if not clean or len(clean) > 1000 or _URL_NOISE_RE.search(clean) or not authority:
+        raise ValueError(BAD_DOC_URL)
+    try:
+        parts = urlsplit(clean)
+        port = parts.port
+    except ValueError:
+        raise ValueError(BAD_DOC_URL) from None
+    host = parts.hostname or ""
+    matched = _DOC_PATH_RE.fullmatch(parts.path)
+    if (parts.scheme != "https" or port not in (None, 443) or not _HOST_RE.fullmatch(host)
+            or _IP_LABEL_RE.fullmatch(host.rsplit(".", 1)[-1]) or _DOT_SEGMENT_RE.search(parts.path) or not matched):
+        raise ValueError(BAD_DOC_URL)
+    return matched.group(1), matched.group(2), host
+
+
+def feishu_host(host: str, tenant_hosts=()) -> bool:
+    """Whether ``host`` (lower case) is a subdomain of FEISHU_DOC_HOSTS or one of ``tenant_hosts``."""
+    return host in tenant_hosts or any(host.endswith("." + base) for base in FEISHU_DOC_HOSTS)
+
+
+def parse_doc_url(doc_url: str, tenant_hosts=()) -> tuple[str, str]:
+    """``(doc_type, raw_token)`` of a Feishu ``/docx/`` or ``/wiki/`` link (``doc_url_shape``) on a Feishu host (``feishu_host``)."""
+    doc_type, token, host = doc_url_shape(doc_url)
+    if not feishu_host(host, tenant_hosts):
+        raise ValueError(OTHER_HOST)
+    return doc_type, token
 
 
 def inspect_doc(
@@ -407,8 +448,10 @@ def inspect_doc(
     log: Any = None,
     env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
-    """Inspect a ``/docx/`` or ``/wiki/`` URL, unwrap wiki nodes, and verify read access via outline fetch."""
-    url_type, raw_token = parse_doc_url(doc_url)
+    """Inspect a ``/docx/`` or ``/wiki/`` URL, unwrap wiki nodes, and verify read access via outline fetch. The link kept is built
+    from what lark-cli gave back (its ``url``: the tenant's own host), never the string pasted: a host other than Feishu's own
+    domains is taken only when it is that one."""
+    url_type, raw_token, pasted_host = doc_url_shape(doc_url)  # lark-cli reads the token alone, never opens the link's host.
     clean_url = str(doc_url).strip()
 
     inspected = _run_user_cli(
@@ -418,6 +461,19 @@ def inspect_doc(
         log=log,
         env=env,
     )
+    returned = _pick_str(inspected, ("url",))
+    try:
+        canonical = doc_url_shape(returned) if returned else None
+    except ValueError:
+        canonical = None
+        if log is not None:
+            log(f"feishu docs inspect gave back a link that is not a doc's ({len(returned)} chars); the pasted host is judged alone")
+    host = canonical[2] if canonical else ""
+    parse_doc_url(clean_url, (host,) if host else ())
+    if canonical and canonical[0] == url_type:
+        kept_url = f"https://{host}/{canonical[0]}/{canonical[1]}"
+    else:  # A wiki node lark-cli unwrapped to its docx: the wiki link stays, on the host lark-cli named.
+        kept_url = f"https://{host or pasted_host}/{url_type}/{raw_token}"
     resolved_type = _pick_str(inspected, ("obj_type", "type", "doc_type")).lower()
     if resolved_type and resolved_type != "docx":
         raise DocsError(f"这个链接对应的内容类型是 {resolved_type}，目前仅支持绑定飞书新版文档（docx）")
@@ -444,7 +500,7 @@ def inspect_doc(
         revision_id = _pick_int(doc_obj, ("revision_id",))
 
     out: dict[str, Any] = {
-        "url": clean_url,
+        "url": kept_url,
         "token": docx_token,
         "doc_type": url_type,
         "title": title,

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
+from pathlib import Path, PurePosixPath
 from unittest import mock
 
 from support.records import write_job, write_topic
@@ -133,6 +135,25 @@ class TextTest(FetchCase):
         self.turn(empty)
         self.assertEqual(self.opened(empty, mode="download")["text"], "")
 
+    def test_a_file_that_says_it_is_empty_is_never_read(self):
+        """/proc's files say size 0 and are "regular": reading one anyway showed the Bridge's own environment."""
+        empty = self.write("empty.md")
+        self.turn(empty)
+        with mock.patch.object(web_artifacts, "read", wraps=web_artifacts.read) as reads:
+            data = self.opened(empty)
+        self.assertEqual((data["kind"], data["text"], data["slice"], data["shown_bytes"]), ("text", "", "full", 0))
+        reads.assert_not_called()
+
+    def test_text_is_bounded_by_its_utf8_bytes_as_the_page_gets_them(self):
+        """Bytes that are not UTF-8 after the sniffed start become three-byte U+FFFD: the web server counts those."""
+        mixed = self.write("mixed.txt", b"a" * web_artifacts.SNIFF_BYTES + b"\xff" * (300 * 1024))
+        self.turn(mixed)
+        data = self.opened(mixed)
+        self.assertLessEqual(len(data["text"].encode("utf-8")), web_artifacts.TEXT_BYTES)
+        self.assertEqual((data["kind"], data["truncated"], data["slice"]), ("text", True, "head"))
+        self.assertLess(data["shown_bytes"], data["size"])
+        self.assertTrue(data["text"].startswith("a" * web_artifacts.SNIFF_BYTES))
+
 
 class BinaryTest(FetchCase):
     def test_a_picture_goes_through_the_image_channel(self):
@@ -206,6 +227,65 @@ class FallbackTest(FetchCase):
                 artifact_policy.open_artifact(record, raw, self.state)
             self.assertEqual(caught.exception.reason, "denied")
         self.assertIn("*.key", artifact_policy.device_policy().names)  # A device's own stat refuses them too.
+
+    def test_credential_stores_are_judged_whatever_their_case(self):
+        """The tools' own login stores and key files, by any case (a case-insensitive volume opens ``.SSH`` as ``.ssh``); the
+        answer card, the cloud-space upload and the page share this one rule."""
+        secrets = [self.write(rel, b"FAKE-CREDENTIAL") for rel in (
+            ".aws/credentials", ".kube/config", ".docker/config.json", ".config/gh/hosts.yml", ".gnupg/pubring.kbx", ".npmrc",
+            ".git-credentials", ".pgpass", ".vault-token", "kubeconfig", "certs/client.p12", "keystore.JKS", "prod.tfstate",
+            ".bash_history", ".env-prod", ".ENV", ".Env.local", "AUTH.JSON", "Credentials.json", ".SSH/config", ".Git/config",
+            ".Local-State/notes.md", "ID_RSA")]
+        kept = [self.write(rel, b"ok") for rel in ("hosts.yml", "config.json", "notes_history.md", "envelope.md", "deploy/README.md")]
+        record = self.turn(*secrets, *kept)
+        self.assertEqual(artifact_policy.drive_paths(record), kept)
+        policy = artifact_policy.device_policy()
+        for raw in secrets:
+            with self.subTest(raw=raw):
+                with self.assertRaises(artifact_policy.Unavailable) as caught:
+                    artifact_policy.open_artifact(record, raw, self.state)
+                self.assertEqual(caught.exception.reason, "denied")
+                self.assertTrue(policy.denied(PurePosixPath(raw)))
+        self.assertTrue({".aws", ".kube", ".npmrc", ".git-credentials"} <= set(policy.names))
+
+    def test_kernel_and_device_files_are_never_artifacts(self):
+        record = self.turn("/proc/self/environ", "/sys/kernel/hostname", "/dev/zero", self.write("ok.md", b"ok"))
+        self.assertEqual([item["name"] for item in web_turns.artifacts_of(self.state, record)], ["ok.md"])
+        for n, raw in enumerate(("/proc/self/environ", "/sys/kernel/hostname", "/dev/zero")):
+            self.assertTrue(artifact_policy.config_path(record, raw))
+            self.assertEqual(self.fetch(f"op-pseudo-{n}", key=artifact_key(raw))["data"]["reason"], "not_found")
+        self.assertTrue(artifact_policy.device_policy().denied(PurePosixPath("/proc/1/environ")))
+
+    def test_a_file_outside_the_topics_directories_is_not_opened(self):
+        """As a device's artifact must stay in its working directory: an absolute path, ``../`` and a link out are all refused."""
+        with tempfile.TemporaryDirectory() as elsewhere:
+            outside = Path(elsewhere) / "report.md"
+            outside.write_text("FAKE-OUTSIDE")
+            link = self.work / "via-link.md"
+            link.symlink_to(outside)
+            climb = os.path.relpath(outside, self.work)
+            record = self.turn(str(outside), climb, str(link))
+            for n, raw in enumerate((str(outside), climb, str(link))):
+                with self.subTest(raw=raw):
+                    data = self.opened(raw, f"op-out-{n}")
+                    self.assertEqual((data["kind"], data["reason"]), ("fallback", "denied"))
+                    self.assertNotIn("FAKE-OUTSIDE", json.dumps(data, ensure_ascii=False))
+            self.assertIsNone(artifact_policy.local_root(record, str(outside), outside.resolve(), self.state))
+
+    def test_a_directory_swapped_for_a_link_after_the_path_was_judged_is_refused(self):
+        """O_NOFOLLOW alone only guards the last part: the file is opened from its root one directory at a time instead."""
+        (self.work / "real").mkdir()
+        report = self.write("out/report.md", b"judged")
+        record = self.turn(report)
+        judged = Path(report).resolve()
+        (self.work / "real" / "report.md").write_text("FAKE-SWAPPED-IN")
+        (self.work / "out" / "report.md").unlink()
+        (self.work / "out").rmdir()
+        (self.work / "out").symlink_to(self.work / "real")
+        with mock.patch.object(artifact_policy, "_local_path", return_value=judged):
+            with self.assertRaises(artifact_policy.Unavailable) as caught:
+                artifact_policy.open_artifact(record, report, self.state)
+        self.assertEqual(caught.exception.reason, "denied")
 
     def test_a_link_swapped_in_after_the_path_was_resolved_is_refused(self):
         report = self.write("report.md", b"ok")

@@ -465,6 +465,43 @@ class LandTest(unittest.TestCase):
         self.assertEqual(bad_res["state"], "kicked")
         self.assertEqual(bad_res["reason"], "extension")
 
+    def test_a_batch_that_touches_the_web_server_also_runs_the_self_hosted_api_test(self):
+        """Two branches can each pass alone and still break a server query together: a batch that touches web/server or
+        web/shared runs ``npm run test:selfhost-api`` (a fresh self-hosted build) as well; one that only touches the page does not."""
+        self.commit(
+            self.clone, "add web skeleton with a self-hosted api test",
+            **{
+                "web__package.json": (
+                    '{"name":"w","type":"module","scripts":{'
+                    '"lint":"node -e \\"process.exit(0)\\"",'
+                    '"test:selfhost-api":"node -e \\"process.exit(require(\'fs\').existsSync(\'../BREAK_SELFHOST\')?1:0)\\""'
+                    '}}\n'
+                ),
+                "web__scripts__gen-look.mjs": "process.exit(0);\n",
+                "web__server__main.ts": "export const ok = 1;\n",
+            },
+        )
+        run("push", "-q", "origin", "main", cwd=self.clone)
+        (self.clone / "web" / "node_modules" / "fake-dep").mkdir(parents=True)
+        page_only = self.topic("page-only", **{"web__client__page.ts": "export const page = 1;\n"})
+        server_ok = self.topic("server-ok", **{"web__server__main.ts": "export const ok = 2;\n"})
+        shared_bad = self.topic("shared-bad", **{"web__shared__api.ts": "export const v = 1;\n", "BREAK_SELFHOST": "1\n"})
+        with mock.patch.dict(land.os.environ, {"COVEY_WEB_NODE_MODULES": "", "COVEY_WEB_SELFHOST_DIR": ""}):
+            ran, failed, _, env_err, _ = land.run_web_checks(page_only, "origin/main")
+            self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint"], {}, ""))
+            ran, failed, repro, env_err, _ = land.run_web_checks(server_ok, "origin/main")
+            self.assertEqual((ran, failed, env_err), (["web_gen_look", "web_lint", "web_selfhost_api"], {}, ""))
+            self.assertEqual(repro["web_selfhost_api"], "(cd web && npm run test:selfhost-api)")
+            with self.assertRaises(land.LandError) as caught:
+                land.gate(cwd=shared_bad)
+            self.assertIn("web_selfhost_api", str(caught.exception))
+            self.hand_in(server_ok)
+            with mock.patch.object(land, "gate"):
+                self.hand_in(shared_bad)
+            self.assertEqual(land.drive(cwd=self.clone), 0)
+        self.assertEqual(self.result("server-ok")["state"], "merged")
+        self.assertEqual((self.result("shared-bad")["state"], self.result("shared-bad")["failed"]), ("kicked", ["web_selfhost_api"]))
+
     def test_web_gate_discovers_non_build_package_tests_and_triggers_view_guards_on_backend_view_edits(self):
         for expected in (
             "covey/app/web/web_collect.py",
