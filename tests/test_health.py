@@ -497,6 +497,104 @@ class HealthTests(unittest.TestCase):
             self.assertNotIn('agy_tools_left_out', bridge_snapshot(runtime, {}, state_dir=state))
             self.assertIsNone(doctor.agy_tools_row(state))
 
+    def test_bridge_snapshot_survives_early_startup_with_plugin_static_view(self):
+        from covey.app.health import bridge_snapshot
+        from covey.app.unified import UnifiedBridgeApp
+        from covey.core.plugin_inject import PluginStaticView
+
+        repo_root = Path(__file__).resolve().parents[1]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            state = root / 'state'
+            work = root / 'work'
+            state.mkdir()
+            work.mkdir()
+            app = UnifiedBridgeApp(script_path=repo_root / 'bin' / 'covey_bridge.py')
+            args = app.build_parser().parse_args(['--workdir', str(work), '--state-dir', str(state), '--profile', 'demo'])
+            ctx = app.build_context(args)
+            self.assertIsInstance(app.runtime.plugins, PluginStaticView)
+            self.assertEqual(app.runtime.plugins.health_snapshot(), {})
+
+            # Immediately after build_context (before _start_plugins and workers start), bridge_snapshot succeeds.
+            snap = bridge_snapshot(app.runtime, {}, state_dir=ctx.state_dir)
+            self.assertEqual(snap['schema_version'], 1)
+            self.assertEqual(snap['workers'], {})
+            self.assertNotIn('plugins', snap)
+            self.assertEqual(snap['status'], 'degraded')
+            json.dumps(snap)
+
+            # Defensive guards: missing health_snapshot or a raising plugin snapshot never crashes bridge_snapshot.
+            app.runtime.plugins = object()
+            self.assertNotIn('plugins', bridge_snapshot(app.runtime, {}, state_dir=ctx.state_dir))
+
+            logs = []
+            app.runtime.log_sink = logs.append
+
+            class _BrokenPlugins:
+                def health_snapshot(self):
+                    raise RuntimeError('supervisor busy')
+
+            app.runtime.plugins = _BrokenPlugins()
+            snap_after_err = bridge_snapshot(app.runtime, {}, state_dir=ctx.state_dir)
+            self.assertNotIn('plugins', snap_after_err)
+            self.assertTrue(any('plugin health snapshot failed: RuntimeError: supervisor busy' in line for line in logs))
+
+    def test_health_serve_isolates_snapshot_error_and_stays_alive(self):
+        name = 'test-health-isolate-' + str(os.getpid())
+        sock = instance_lock(name)
+        stop = threading.Event()
+        calls = 0
+
+        def flaky_snapshot():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise AttributeError("'PluginStaticView' object has no attribute 'health_snapshot'")
+            if calls == 2:
+                return {'bad': object()}  # Triggers json.dumps TypeError
+            return {'status': 'ready', 'calls': calls}
+
+        err_buf = io.StringIO()
+        with mock.patch('sys.stderr', err_buf):
+            thread = threading.Thread(target=serve, args=(sock, flaky_snapshot, stop))
+            thread.start()
+            try:
+                # Wait until serve() is listening by issuing probes until the failing ones run and recovery answers.
+                self.assertEqual(self.wait_for(lambda: query(name, timeout=.5)), {'status': 'ready', 'calls': 3})
+                self.assertTrue(thread.is_alive())
+            finally:
+                stop.set()
+                thread.join(2)
+                sock.close()
+        stderr_out = err_buf.getvalue()
+        self.assertIn('health snapshot failed: AttributeError:', stderr_out)
+        self.assertIn('health snapshot failed: TypeError:', stderr_out)
+
+    def test_health_serve_uses_explicit_log_callback_on_snapshot_error(self):
+        name = 'test-health-log-' + str(os.getpid())
+        sock = instance_lock(name)
+        stop = threading.Event()
+        logs = []
+        calls = 0
+
+        def flaky_snapshot():
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise RuntimeError('transient glitch')
+            return {'status': 'ready', 'calls': calls}
+
+        thread = threading.Thread(target=serve, args=(sock, flaky_snapshot, stop), kwargs={'log': logs.append})
+        thread.start()
+        try:
+            self.assertEqual(self.wait_for(lambda: query(name, timeout=.5)), {'status': 'ready', 'calls': 2})
+            self.assertTrue(thread.is_alive())
+        finally:
+            stop.set()
+            thread.join(2)
+            sock.close()
+        self.assertTrue(any('health snapshot failed: RuntimeError: transient glitch' in line for line in logs))
+
 
 if __name__ == '__main__':
     unittest.main()

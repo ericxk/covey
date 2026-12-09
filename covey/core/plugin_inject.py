@@ -109,6 +109,10 @@ class PluginStaticView:
     def active_skills_dir(self) -> Path:
         return self.paths.active_skills_dir
 
+    def health_snapshot(self) -> dict[str, dict[str, Any]]:
+        """Read-only empty health snapshot before ``PluginManager`` starts (or inside ``task_runner=True``)."""
+        return {}
+
 
 @dataclass(frozen=True)
 class PluginSkillEntry:

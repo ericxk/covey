@@ -1,6 +1,7 @@
 """Read-only, bounded local health snapshots; silence is not a connection failure."""
 from __future__ import annotations
 
+import logging
 import os
 
 from covey.app.turns import live
@@ -9,11 +10,13 @@ from covey.feishu.events import consumers_snapshot
 from covey.core import agy_tools, storage_watch
 from covey.core.process import process_identity
 
+LOG = logging.getLogger(__name__)
+
 
 def bridge_snapshot(runtime, workers, state_dir=None):
 
     consumers = consumers_snapshot()
-    threads = {name: thread.is_alive() for name, thread in tuple(workers.items())}
+    threads = {name: thread.is_alive() for name, thread in dict(workers).items()}
     feishu_enabled = bool(getattr(runtime, 'feishu_enabled', True))
     channels_reg = getattr(runtime, 'channels', None)
     channel_rows = {}
@@ -27,7 +30,8 @@ def bridge_snapshot(runtime, workers, state_dir=None):
                     **({'detail': st.detail} if st.detail else {}),
                     **({'error_code': st.error_code} if st.error_code else {}),
                 }
-    connection = runtime.connection_health
+    raw_connection = getattr(runtime, 'connection_health', None)
+    connection = raw_connection if isinstance(raw_connection, dict) else {}
     web_sync = getattr(runtime, 'web_sync_health', None)
     if feishu_enabled:
         required = ('im.message.receive_v1', 'card.action.trigger')
@@ -45,14 +49,28 @@ def bridge_snapshot(runtime, workers, state_dir=None):
             healthy = False
         transport = {'event_transport': 'none'}
         remote_connection = connection or {'status': 'none'}
-    availability = runtime.availability_health
+    availability = getattr(runtime, 'availability_health', None)
     # The state directory's disk (core/storage_watch.py): a refused write, slow locks and reads, only when there are.
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
     agy_dropped = agy_tools.active_left_out(state_dir) if state_dir else []
     # The plugins' processes (app/plugins/supervisor.py), only when there are: a plugin never makes the Bridge degraded.
     manager = getattr(runtime, 'plugins', None)
-    plugins = manager.health_snapshot() if manager is not None else {}
+    plugins = {}
+    snapshot_fn = getattr(manager, 'health_snapshot', None)
+    if callable(snapshot_fn):
+        try:
+            raw_plugins = snapshot_fn()
+        except Exception as exc:  # noqa: BLE001 - a plugin snapshot failure never degrades Bridge health
+            log_fn = getattr(runtime, 'log', None)
+            msg = f'plugin health snapshot failed: {type(exc).__name__}: {exc}'
+            if callable(log_fn):
+                log_fn(msg)
+            else:
+                LOG.warning('%s', msg)
+        else:
+            if isinstance(raw_plugins, dict):
+                plugins = raw_plugins
     return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}),
             **({'agy_tools_left_out': agy_dropped} if agy_dropped else {}),
             **({'plugins': plugins} if plugins else {}),

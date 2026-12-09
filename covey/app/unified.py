@@ -472,7 +472,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         workers = {}
         threading.Thread(target=serve, args=(instance, lambda: bridge_snapshot(self.runtime, workers, state_dir=ctx.state_dir),
                                              self.runtime.shutdown),
-                         name='bridge-health', daemon=True).start()
+                         kwargs={'log': self.runtime.log}, name='bridge-health', daemon=True).start()
         previous_receipts = configure_receipts(ctx.state_dir)
         # Its task runners lock the same cards (repo review E4).
         previous_card_locks = configure_card_locks(ctx.state_dir)

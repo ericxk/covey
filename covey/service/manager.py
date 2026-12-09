@@ -298,7 +298,7 @@ class Manager:
 
     def health_server(self, sock):
         serve(sock, lambda: {"process": process_identity(os.getpid()), "lag": time.monotonic() - self.last_tick},
-              self.stop)
+              self.stop, log=say)
 
     def reconcile_all(self):
         for path in sorted((self.root / "services").glob("*.json")):

@@ -229,7 +229,7 @@ def init_identity():
         return None
 
 
-def serve(sock, snapshot, stop):
+def serve(sock, snapshot, stop, log=None):
     """Answer each connection on a listening health socket with ``snapshot()`` as JSON until ``stop``,
     to this user's processes only. The Bridge's and the Manager's health servers use it too."""
     sock.listen(4)
@@ -245,9 +245,27 @@ def serve(sock, snapshot, stop):
             conn.settimeout(1)
             try:
                 _, uid, _ = struct.unpack('3i', conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
-                if uid == os.getuid():
-                    conn.sendall(json.dumps(snapshot()).encode())
             except (OSError, ValueError):
+                continue
+            if uid != os.getuid():
+                continue
+            try:
+                payload = json.dumps(snapshot()).encode()
+            except Exception as exc:  # noqa: BLE001 - isolate snapshot errors so the health thread stays alive
+                msg = f'health snapshot failed: {type(exc).__name__}: {exc}'
+                if len(msg) > 240:
+                    msg = msg[:237] + '...'
+                try:
+                    if log is not None:
+                        log(msg)
+                    else:
+                        print(msg, file=sys.stderr, flush=True)
+                except (OSError, ValueError):
+                    pass
+                continue
+            try:
+                conn.sendall(payload)
+            except OSError:
                 pass
 
 
