@@ -460,7 +460,10 @@ Bridge 的 maintenance 后台线程每小时检查一次（`core/maintenance.py`
 | 检查点 | 不在活跃状态、30 天未更新的压缩为 `.json.gz`，仍可用于“检查并继续” |
 | 执行过程 `traces/<任务键>.jsonl` | 任务已结束、30 天未更新、任务进程也不在的压缩为 `.jsonl.gz`，不删除；先写好并落盘 `.gz` 再删原文件 |
 | 任务记录 | 已结束的删掉没有代码再读的字段，其他字段和 `updated_at` 不变（`records_slimmed=`）；`jobs/`、`questions/`、`held-notes/` 的 `.journal` 超过 1 MiB 时删掉重来 |
-| `tmp/`、`artifact-upload/`、`inbound-messages/`、`stranger-replies/`、`event-spool/`、`turn-ends/`、`proxy/shots/`、`main-thread/opened/`、`main-thread/relays/`、`main-thread/dispatch/`、`main-thread/tracks/`、`fold-cards/` | 7 天内没有改动、也没有进程用着的整个删除 |
+| `tmp/`、`artifact-upload/`、`inbound-messages/`、`stranger-replies/`、`event-spool/`、`turn-ends/`、`proxy/shots/`、`main-thread/opened/`、`main-thread/relays/`、`main-thread/dispatch/`、`main-thread/tracks/`、`fold-cards/`（及外迁的专属 `COVEY_TMPDIR`） | 7 天内没有改动、也没有进程用着的整个删除 |
+| 话题 worktree（`<数据根>/worktrees/` 或 `COVEY_WORKTREE_ROOT`） | 话题全部任务已结束超过 1 天、无活任务进程/运行中长命令/待执行回看、无进程占用、工作区干净未加锁且提交已合入主干时删除（不加 `--force`，保留分支，跳过 `_read/` 只读镜像） |
+| 历史版本 `<数据根>/releases/` | 保护当前在用版、`install.json`、服务清单、`boot.json`/开机配置、`deploy.lock`、活进程引用及最近 1 小时内新建的版本，其余未引用旧版本保留最新 2 个回滚版后删除 |
+| 部署日志 `<数据根>/deploy-runs/` | 超过 14 天未改动、未被 `deploy.lock` 或活进程占用的旧部署目录删除 |
 | 同时做几件事里这些事用过的 Claude 会话文件 | 按 `main-thread/tracks/` 账本里的 `session_id`，那一轮结束满 3 天、文件 3 天没改没读的删（`remove_track_sessions`）；不在账本里的不动 |
 | `runs/` 运行目录 | 任务进程已不在、最新文件早于 7 天的删除；任务记录和执行过程保留 |
 | 代答批次 `proxy/batches/` | 只删已结束且 30 天没改动的 |

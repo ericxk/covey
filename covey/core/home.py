@@ -902,15 +902,27 @@ TURN_ENV = ("COVEY_HOME", "COVEY_TOPIC", "COVEY_STATE")  # What ``env`` adds for
 
 def env(ctx) -> dict:
     """What the Harness process of ``ctx``'s turn gets on top of the Bridge's environment: ``COVEY_HOME`` (the home its
-    topic works from, ``of``), ``COVEY_TOPIC`` (the topic, '' for none), ``COVEY_STATE`` (the state directory) and
-    ``PATH`` with ``<数据根>/bin`` first. Nothing for a device's turn: its process has the device's environment, never
+    topic works from, ``of``), ``COVEY_TOPIC`` (the topic, '' for none), ``COVEY_STATE`` (the state directory),
+    ``PATH`` with ``<数据根>/bin`` first, ``GIT_PAGER=cat``, and ``TMPDIR``/``TMP``/``TEMP`` when ``COVEY_TMPDIR`` is
+    configured and writable. Nothing for a device's turn: its process has the device's environment, never
     the hub's names."""
     if getattr(ctx, "device", ""):
         return {}
     first = str(bin_dir())
     rest = [part for part in os.environ.get("PATH", "").split(os.pathsep) if part and part != first]
-    return {"COVEY_HOME": str(of(ctx)), "COVEY_TOPIC": str(getattr(ctx, "topic_id", "") or ""),
-            "COVEY_STATE": str(ctx.state_dir), "PATH": os.pathsep.join([first, *rest]), "GIT_PAGER": "cat"}
+    result = {"COVEY_HOME": str(of(ctx)), "COVEY_TOPIC": str(getattr(ctx, "topic_id", "") or ""),
+              "COVEY_STATE": str(ctx.state_dir), "PATH": os.pathsep.join([first, *rest]), "GIT_PAGER": "cat"}
+    from covey.core.paths import tmpdir_override
+    tmp = tmpdir_override()
+    if tmp is not None:
+        try:
+            tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError:
+            # Leave the process's existing TMPDIR untouched when the configured path cannot be created.
+            pass
+        else:
+            result.update(TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
+    return result
 
 
 def migrate_v1(state_dir, workdir) -> str:

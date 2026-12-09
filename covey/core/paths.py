@@ -44,13 +44,40 @@ def entry_script(name: str) -> Path:
     return path
 
 
+def configured_data_home(environ=None) -> Path | None:
+    """Explicit COVEY_DATA_HOME path, or None when unset or invalid."""
+    override = cenv.get("COVEY_DATA_HOME", "", environ).strip()
+    if not override:
+        return None
+    expanded = expand_user(override)
+    return expanded.resolve() if expanded is not None else None
+
+
 def data_home(repo_root: Path | None = None) -> Path:
+    configured = configured_data_home()
+    if configured is not None:
+        return configured
     root = (repo_root or tool_root()).resolve()
-    override = cenv.get("COVEY_DATA_HOME", "").strip()
-    if override:
-        return Path(override).expanduser().resolve()
     # Stay on the same storage volume as the tool checkout, outside its source.
     return root.with_name(root.name + "-data")
+
+
+def data_home_for(state_dir: Path, repo_root: Path | None = None) -> Path | None:
+    """The data home ``state_dir`` belongs to: COVEY_DATA_HOME when set, the default sibling data home when
+    ``state_dir`` lives under it, or an ancestor within two levels holding a data-home marker (install.json,
+    harnesses.json or bridge-services/). None for an isolated temporary directory outside any data home."""
+    configured = configured_data_home()
+    if configured is not None:
+        return configured
+    resolved = Path(state_dir).expanduser().resolve()
+    default_home = data_home(repo_root=repo_root)
+    if resolved.is_relative_to(default_home):
+        return default_home
+    for ancestor in resolved.parents[:2]:
+        if ((ancestor / "install.json").is_file() or (ancestor / "harnesses.json").is_file()
+                or (ancestor / "bridge-services").is_dir()):
+            return ancestor
+    return None
 
 
 def main_checkout(path) -> Path:
@@ -78,6 +105,38 @@ def service_root(repo_root: Path | None = None) -> Path:
     <data-home>/bridge-services."""
     override = cenv.get("COVEY_SERVICE_ROOT")
     return Path(override) if override else component_dir("bridge-services", repo_root=repo_root)
+
+
+def worktree_root_override(environ=None) -> Path | None:
+    """Explicit COVEY_WORKTREE_ROOT path, or None when unset or invalid."""
+    override = cenv.get("COVEY_WORKTREE_ROOT", "", environ).strip()
+    if not override:
+        return None
+    expanded = expand_user(override)
+    return expanded.resolve() if expanded is not None else None
+
+
+def worktree_root(repo_root: Path | None = None) -> Path:
+    """Topic worktrees root: COVEY_WORKTREE_ROOT, else <data-home>/worktrees."""
+    override = worktree_root_override()
+    if override is not None:
+        return override
+    return component_dir("worktrees", repo_root=repo_root)
+
+
+def tmpdir_override(environ=None) -> Path | None:
+    """Explicit COVEY_TMPDIR path, or None when unset or invalid."""
+    override = cenv.get("COVEY_TMPDIR", "", environ).strip()
+    if not override:
+        return None
+    expanded = expand_user(override)
+    return expanded.resolve() if expanded is not None else None
+
+
+def tmpdir(state_dir: Path, environ=None) -> Path:
+    """Service and task scratch root: COVEY_TMPDIR, else <state-dir>/tmp."""
+    override = tmpdir_override(environ)
+    return override if override is not None else Path(state_dir) / "tmp"
 
 
 def main() -> None:

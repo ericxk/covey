@@ -440,7 +440,9 @@ covey device job stop gpu1 job-0123456789                      # 停整个进程
 | 环境变量 | 谁读 | 默认 | 弃用 |
 | --- | --- | --- | --- |
 | `COVEY_DATA_HOME` | `core/paths.py`、`app/unified.py`（插件数据根）、`core/app_manifest.py`（`plugin_paths_for`：留下的插件目录按它分开记）、`service/doctor.py`（体检里自托管网页的数据根）、`service/web_selfhost.py`（`wanted`：自托管网页的数据放它下面的 `web/`）、`core/devices.py`（找 `devices.json`）、`core/extensions.py`（找本部署启用、停用的扩展 `extensions/enabled`）、`service/manager.py`（`install_record`：换主目录时一起改的 `install.json` 在哪个数据根，读服务清单里的值） | 按 [数据目录](operations.md#数据目录) 推算 | 否 |
-| `COVEY_SERVICE_ROOT` | `core/paths.py` | `<数据根>/bridge-services` | 否 |
+| `COVEY_WORKTREE_ROOT` | `core/paths.py`（`worktree_root`、`worktree_root_override`）、`core/workspaces.py`、`core/topic_repos.py`、`core/maintenance_rules.py` | `<数据根>/worktrees`；设了后话题 worktree 与只读镜像落到该目录（如大容量数据卷） | 否 |
+| `COVEY_TMPDIR` | `core/paths.py`（`tmpdir`、`tmpdir_override`）、`service/manager.py`、`core/home.py`、`core/maintenance_rules.py` | `<状态目录>/tmp`；设了后服务与任务进程的 `TMPDIR`/`TMP`/`TEMP` 落到该本地目录并纳入维护清理 | 否 |
+| `COVEY_SERVICE_ROOT` | `core/paths.py`、`core/maintenance_rules.py` | `<数据根>/bridge-services` | 否 |
 | `COVEY_STATE_DIR`；`LARK_CLAUDE_BRIDGE_STATE_DIR`、`LARK_DSH_BRIDGE_STATE_DIR`、`COVEY_AGY_STATE_DIR`、`COVEY_ACP_STATE_DIR` | `app/harnesses.py`（只有默认 Harness 读，其余总用 Bridge 的 `--state-dir`） | `<数据根>/<Harness 的目录名>` | 否 |
 | `COVEY_PROFILE` | `backends/codex/bridge.py`、`backends/dsh/bridge.py`、`backends/agy/bridge.py`、`backends/acp/bridge.py`（Bridge 的 `--profile`） | 空：lark-cli 的默认 profile | 否 |
 | `COVEY_FEISHU_DIRECT` | `feishu/sdk.py` | 开：直连飞书，`0` 走代理 | 否 |

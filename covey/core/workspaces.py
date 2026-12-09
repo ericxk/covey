@@ -20,7 +20,7 @@ from typing import Any
 from covey.core import devices
 from covey.core.locks import LOCK, topic_lock
 from covey.core.state import read_json, write_json
-from covey.core.paths import component_dir, expand_user
+from covey.core.paths import expand_user, worktree_root as _worktree_root
 from covey.core.topics import bind_topic, context_for_topic, proxy_topic, read_topic, workspace_locked
 
 __all__ = ["LOCK", "RUN_MODES", "add_topic_worktree", "add_workspace", "bind_topic", "config_path", "default_context",
@@ -31,7 +31,7 @@ RUN_MODES = {"direct": "原目录", "worktree": "独立 worktree"}
 
 
 def worktree_root() -> Path:
-    return component_dir("worktrees")
+    return _worktree_root()
 
 
 def _git(*args, cwd, timeout=300):

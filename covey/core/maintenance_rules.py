@@ -5,36 +5,54 @@ from __future__ import annotations
 
 import gzip
 import hashlib
+import json
 import os
 import re
 import shutil
 import stat
+import subprocess
 import time
 from functools import cached_property
 from pathlib import Path
 
+from covey.core import env as cenv
 from covey.core.backup import backup_paths, backup_sets, old_backups
 from covey.core.checkpoint import artifact_key, upload_ledger
 from covey.core.history_storage import HISTORY_LOCK
 from covey.core.jobs import (FINISHED_UNREAD_FIELDS, job_file, read_job_record, repoint_job_checkpoint,
-                             slim_finished_job_record)
+                             slim_finished_job_record, topic_job_records)
 from covey.core.file_lock import remove_stale_runtime_lock, runtime_locks_enabled, stale_runtime_locks
 from covey.core.locks import LOCK, remove_unused_lock
 from covey.core.maintenance_report import mib, stale_lines, tree_bytes
-from covey.core.process import paths_in_use
+from covey.core.paths import data_home_for, service_root, tmpdir_override, worktree_root_override
+from covey.core.process import paths_in_commands, paths_in_use
 from covey.core import bg, job_archive, memstore, project_library, project_memory
 from covey.core.projects import CANCELLED, DONE, valid_id
 from covey.core.proxy import BATCH_TRANSITIONS
 from covey.core.run_dir import RUNS, runner_alive, runner_info
 from covey.core.stale import STALE_DAYS, stale_records
-from covey.core.state import DAY, read_object
-from covey.core.statuses import NOT_ENDED
+from covey.core.state import DAY, epoch_seconds, read_object
+from covey.core.statuses import ENDED, NOT_ENDED
 from covey.core.store import JOURNAL, JOURNALED, directory_store
 from covey.core.trace_store import compress_trace, trace_path
 
 
 # tmp/ and artifact-upload/ entries, runs/ of ended runners and record lock files, by last change.
 TEMPORARY_DAYS = 7
+
+# Idle clean merged topic worktrees, unreferenced historic releases and deploy-runs logs.
+WORKTREE_DAYS = 1
+KEEP_RELEASES = 2
+DEPLOY_RUN_DAYS = 14
+RELEASE_GRACE_SECONDS = 3600
+_WORKTREE_SCAN_LIMIT = 200
+_WORKTREE_NEW_LAYOUT = re.compile(r"T(\d+)-([0-9a-f]{8})")
+_WORKTREE_OLD_LAYOUT = re.compile(r"(?:.*-)?([0-9a-f]{8})")
+_TRUNK_REFS = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
+_BOOT_CONFIG_RELS = (
+    Path(".config") / "lark-bridge-service" / "boot.json",
+    Path(".config") / "covey-service" / "boot.json",
+)
 
 
 JOURNAL_BYTES = 1024 * 1024  # About five days of record writes (core/store.py).
@@ -392,8 +410,14 @@ class Temporary(Rule):
 
     def select(self, run):
         found, cutoff = [], run.cutoff(self.days)
-        for name in self.folders:
-            folder = run.state / name
+        dirs = [run.state / name for name in self.folders]
+        extra = tmpdir_override()
+        if extra is not None:
+            shared = {Path("/"), Path("/tmp").resolve(), Path("/var/tmp").resolve(),
+                      Path("/dev/shm").resolve(), Path.home().resolve()}
+            if extra != (run.state / "tmp").resolve() and extra not in shared:
+                dirs.append(extra)
+        for folder in dirs:
             old = [p for p in sorted(folder.iterdir()) if not p.is_symlink() and _untouched_since(p, cutoff)] \
                 if folder.is_dir() else []
             used = paths_in_use(folder) if old else set()  # A process's cwd or open file: still in use.
@@ -822,18 +846,657 @@ class ArchiveJobs(Rule):
         return lines
 
 
+def _worktree_gitdir(path: Path) -> Path | None:
+    """Resolve the linked worktree's gitdir under ``<main>/.git/worktrees/<name>``; None if not a valid linked worktree."""
+    try:
+        if not (path.is_dir() and not path.is_symlink()):
+            return None
+        dot_git = path / ".git"
+        if not (dot_git.is_file() and not dot_git.is_symlink()):
+            return None
+        with dot_git.open("r", encoding="utf-8", errors="replace") as handle:
+            text = handle.read(1024).strip()
+    except OSError:
+        return None
+    if not text.startswith("gitdir:"):
+        return None
+    raw = text.splitlines()[0][len("gitdir:"):].strip()
+    if not raw:
+        return None
+    target = Path(raw)
+    if not target.is_absolute():
+        target = path / target
+    try:
+        resolved = target.resolve()
+    except OSError:
+        return None
+    if resolved.parent.name != "worktrees" or resolved.parent.parent.name != ".git":
+        return None
+    main_repo = resolved.parent.parent.parent
+    if not (resolved.is_dir() and main_repo.is_dir() and main_repo != path.resolve()):
+        return None
+    return resolved
+
+
+def _git_env() -> dict[str, str]:
+    return {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _worktree_clean_and_merged(path: Path) -> bool:
+    """True only when ``path`` is an unlocked linked worktree with no uncommitted changes and HEAD merged into trunk."""
+    gitdir = _worktree_gitdir(path)
+    if gitdir is None or (gitdir / "locked").exists():
+        return False
+    env = _git_env()
+    try:
+        status = subprocess.run(["git", "-C", str(path), "status", "--porcelain"],
+                                capture_output=True, text=True, timeout=5, check=False, env=env)
+        if status.returncode != 0 or any(line.strip() for line in status.stdout.splitlines()):
+            return False
+        head = subprocess.run(["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"],
+                              capture_output=True, text=True, timeout=5, check=False, env=env)
+        if head.returncode != 0:
+            return False
+        branch = head.stdout.strip()
+        refs = list(_TRUNK_REFS)
+        found_ref = False
+        for ref in refs:
+            if ref == branch:
+                continue
+            verify = subprocess.run(["git", "-C", str(path), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
+                                    capture_output=True, text=True, timeout=5, check=False, env=env)
+            if verify.returncode != 0:
+                continue
+            found_ref = True
+            merged = subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", "HEAD", ref],
+                                    capture_output=True, text=True, timeout=5, check=False, env=env)
+            if merged.returncode == 0:
+                return True
+        if not found_ref:
+            main_repo = gitdir.parent.parent.parent
+            main_head = subprocess.run(["git", "-C", str(main_repo), "symbolic-ref", "--short", "HEAD"],
+                                       capture_output=True, text=True, timeout=5, check=False, env=env)
+            target = main_head.stdout.strip() if main_head.returncode == 0 else ""
+            if target and target != branch and not target.startswith(("topic/", "bridge/")):
+                merged = subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", "HEAD", target],
+                                        capture_output=True, text=True, timeout=5, check=False, env=env)
+                return merged.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return False
+
+
+def _busy_bg_topics(state: Path) -> set[str]:
+    """Topics with at least one active, unseen background command."""
+    topics: set[str] = set()
+    for record in bg.all_topic_records(state):
+        if any(item.state == bg.STATE_RUNNING and not item.seen and not item.stopped for item in record.items):
+            topics.add(record.topic_id)
+    return topics
+
+
+def _pending_revisit_topics(state: Path) -> set[str]:
+    """Topics with a pending scheduled revisit."""
+    folder = state / "revisits"
+    if not folder.is_dir():
+        return set()
+    topics: set[str] = set()
+    try:
+        entries = list(folder.glob("*.json"))
+    except OSError:
+        return topics
+    for entry in entries:
+        data = read_object(entry)
+        if data.get("state") == "pending" and isinstance(data.get("topic_id"), str) and data["topic_id"]:
+            topics.add(data["topic_id"])
+    return topics
+
+
+def _archived_topic_records(state: Path) -> dict[str, list[dict]]:
+    """Archived job metadata grouped by topic_id from ``jobs/archive/<YYYY-MM>/.manifest.jsonl``."""
+    root = job_archive.folder(state)
+    if not root.is_dir():
+        return {}
+    by_name: dict[str, tuple[str, dict]] = {}
+    try:
+        months = sorted(entry.name for entry in os.scandir(root)
+                        if job_archive.MONTH.fullmatch(entry.name) and entry.is_dir())
+    except OSError:
+        return {}
+    for month in months:
+        manifest = root / month / job_archive.MANIFEST
+        try:
+            lines = manifest.read_text(encoding="utf-8").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(row, dict):
+                continue
+            name = row.get("name")
+            if not isinstance(name, str):
+                continue
+            op = row.get("op")
+            if op == "in" and isinstance(row.get("fields"), dict):
+                by_name[name] = (month, row["fields"])
+            elif op == "out" and by_name.get(name, ("",))[0] == month:
+                by_name.pop(name, None)
+    by_topic: dict[str, list[dict]] = {}
+    for name, (_, fields) in by_name.items():
+        tid = fields.get("topic_id")
+        if isinstance(tid, str) and tid:
+            by_topic.setdefault(tid, []).append({**fields, "key": name.removesuffix(".json")})
+    return by_topic
+
+
+def _topic_ended_for_worktree(state: Path, topics: list[str], id8: str, now: float,
+                              live_keys: set, busy_bg: set[str], pending_revisits: set[str],
+                              archived_by_topic: dict[str, list[dict]]) -> bool:
+    ids = [name for name in topics if name.startswith(id8)] if id8 else []
+    if len(ids) != 1:
+        return False
+    tid = ids[0]
+    if tid in busy_bg or tid in pending_revisits:
+        return False
+    try:
+        records = list(topic_job_records(state, tid))
+    except (OSError, ValueError):
+        return False
+    records.extend(archived_by_topic.get(tid, ()))
+    if not records:
+        return False
+    newest = None
+    for record in records:
+        if str(record.get("status") or "") not in ENDED or record.get("key") in live_keys:
+            return False
+        raw_stamp = record.get("updated_at")
+        if not raw_stamp:
+            raw_stamp = record.get("created_at")
+        stamp = epoch_seconds(raw_stamp)
+        if stamp is None:
+            return False
+        if newest is None or stamp > newest:
+            newest = stamp
+    return newest is not None and now - newest > WORKTREE_DAYS * DAY
+
+
+def _worktrees_dir_for(state: Path) -> Path | None:
+    override = worktree_root_override()
+    if override is not None:
+        return override
+    data_dir = data_home_for(state)
+    return (data_dir / "worktrees") if data_dir is not None else None
+
+
+def _worktree_id8_under(root: Path, target: Path) -> str:
+    """Return the 8-hex topic id if ``target`` is a direct or T<no>-<id8>/<repo> non-symlink entry under ``root``."""
+    try:
+        rel = target.relative_to(root)
+    except ValueError:
+        return ""
+    if len(rel.parts) == 1:
+        name = rel.parts[0]
+        if name.startswith(".") or name == "_read" or (root / name).is_symlink():
+            return ""
+        match = _WORKTREE_OLD_LAYOUT.fullmatch(name)
+        return match[1] if match else ""
+    if len(rel.parts) == 2:
+        parent_name, child_name = rel.parts
+        if parent_name.startswith(".") or parent_name == "_read":
+            return ""
+        if (root / parent_name).is_symlink() or (root / parent_name / child_name).is_symlink():
+            return ""
+        match = _WORKTREE_NEW_LAYOUT.fullmatch(parent_name)
+        return match[2] if match else ""
+    return ""
+
+
+class Worktrees(Rule):
+    """Clean topic worktrees under ``worktree_root()`` whose topic ended over WORKTREE_DAYS ago, with no active
+    runner, bg command, pending revisit, open process, uncommitted changes, lock or unmerged commits."""
+    keys = ("remove_worktrees",)
+    days = WORKTREE_DAYS
+    title = "清理已结束话题且干净已合入的历史 worktree"
+
+    def select(self, run):
+        root = _worktrees_dir_for(run.state)
+        topics_dir = run.state / "topics"
+        if root is None or not root.is_dir() or not topics_dir.is_dir():
+            return []
+        root = root.resolve()
+        try:
+            topics = os.listdir(topics_dir)
+            top = sorted(os.scandir(root), key=lambda entry: entry.name)
+        except OSError:
+            return []
+        candidates: list[tuple[Path, str]] = []
+        for first in top:
+            if len(candidates) >= _WORKTREE_SCAN_LIMIT:
+                break
+            if first.name.startswith(".") or first.name == "_read":
+                continue
+            try:
+                if not first.is_dir(follow_symlinks=False):
+                    continue
+            except OSError:
+                continue
+            path = Path(first.path)
+            if _worktree_gitdir(path) is not None:
+                match = _WORKTREE_OLD_LAYOUT.fullmatch(first.name)
+                if match:
+                    candidates.append((path, match[1]))
+                continue
+            match = _WORKTREE_NEW_LAYOUT.fullmatch(first.name)
+            if not match:
+                continue
+            try:
+                second = sorted(os.scandir(path), key=lambda entry: entry.name)
+            except OSError:
+                continue
+            for entry in second:
+                if len(candidates) >= _WORKTREE_SCAN_LIMIT:
+                    break
+                ep = Path(entry.path)
+                if _worktree_gitdir(ep) is not None:
+                    candidates.append((ep, match[2]))
+        if not candidates:
+            return []
+        used = paths_in_use(root)
+        busy_bg = _busy_bg_topics(run.state)
+        pending_revisits = _pending_revisit_topics(run.state)
+        archived_by_topic = _archived_topic_records(run.state)
+        found = []
+        for wt, id8 in candidates:
+            if wt in used or wt.parent in used:
+                continue
+            if (_topic_ended_for_worktree(run.state, topics, id8, run.now, run.live, busy_bg, pending_revisits,
+                                          archived_by_topic)
+                    and _worktree_clean_and_merged(wt)):
+                found.append(str(wt))
+        return found
+
+    def apply(self, run, plan):
+        items = plan.get(self.keys[0]) or []
+        if not items:
+            return
+        root = _worktrees_dir_for(run.state)
+        topics_dir = run.state / "topics"
+        if root is None or not root.is_dir() or not topics_dir.is_dir():
+            plan[self.keys[0]] = []
+            return
+        root = root.resolve()
+        try:
+            topics = os.listdir(topics_dir)
+        except OSError:
+            plan[self.keys[0]] = []
+            return
+        used = paths_in_use(root)
+        busy_bg = _busy_bg_topics(run.state)
+        pending_revisits = _pending_revisit_topics(run.state)
+        archived_by_topic = _archived_topic_records(run.state)
+        env = _git_env()
+        pruned_mains: set[Path] = set()
+        removed: list[str] = []
+        for raw in items:
+            wt = Path(raw)
+            id8 = _worktree_id8_under(root, wt)
+            if not id8 or wt in used or wt.parent in used:
+                continue
+            if not _topic_ended_for_worktree(run.state, topics, id8, run.now, run.live, busy_bg, pending_revisits,
+                                             archived_by_topic):
+                continue
+            gitdir = _worktree_gitdir(wt)
+            if gitdir is None or not _worktree_clean_and_merged(wt):
+                continue
+            main_repo = gitdir.parent.parent.parent
+            try:
+                res = subprocess.run(["git", "-C", str(main_repo), "worktree", "remove", str(wt)],
+                                     capture_output=True, text=True, timeout=20, check=False, env=env)
+            except (OSError, subprocess.TimeoutExpired):
+                continue
+            if res.returncode == 0:
+                removed.append(str(wt))
+                pruned_mains.add(main_repo)
+                parent = wt.parent
+                if parent != root and parent.is_dir():
+                    try:
+                        if not any(parent.iterdir()):
+                            parent.rmdir()
+                    except OSError:
+                        pass
+        for main_repo in pruned_mains:
+            try:
+                subprocess.run(["git", "-C", str(main_repo), "worktree", "prune"],
+                               capture_output=True, timeout=20, check=False, env=env)
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        plan[self.keys[0]] = removed
+
+
+def _service_roots_for(data_dir: Path) -> list[Path]:
+    roots = [data_dir / "bridge-services"]
+    if cenv.has("COVEY_SERVICE_ROOT"):
+        configured = service_root().expanduser().resolve()
+        if configured not in {r.resolve() for r in roots}:
+            roots.append(configured)
+    return roots
+
+
+def _extract_release_names(text: str, releases_dir: Path, allow_generic: bool = True) -> set[str]:
+    """Extract release directory names referenced under ``releases_dir`` (or generic ``/releases/`` when allowed)."""
+    found: set[str] = set()
+    if not text:
+        return found
+    resolved_dir = releases_dir.resolve()
+    needles = [str(resolved_dir).rstrip("/") + "/"]
+    raw_marker = str(releases_dir).rstrip("/") + "/"
+    if raw_marker not in needles:
+        needles.append(raw_marker)
+    if allow_generic:
+        needles.append("/releases/")
+    for needle in needles:
+        if needle not in text:
+            continue
+        for tail in text.split(needle)[1:]:
+            head = tail.split("/", 1)[0].split()[0].strip("'\",;)]}")
+            if head and head not in {".", ".."}:
+                found.add(head)
+    # Handle symlinked paths pointing into releases_dir when text is a single path token.
+    stripped = text.strip().strip("'\"")
+    if stripped.startswith("/") and "\n" not in stripped and " " not in stripped:
+        try:
+            resolved = Path(stripped).resolve()
+            if resolved.is_relative_to(resolved_dir) and resolved != resolved_dir:
+                found.add(resolved.relative_to(resolved_dir).parts[0])
+        except (OSError, ValueError):
+            pass
+    return found
+
+
+def _boot_release_names(releases_dir: Path, data_dir: Path, svc_roots: list[Path]) -> set[str]:
+    """Release names referenced by boot-installation.json, boot.json, systemd units, launchd plists or cron lines."""
+    protected: set[str] = set()
+    data_resolved = data_dir.resolve()
+    svc_resolved = {r.resolve() for r in svc_roots}
+    boot_configs: list[tuple[Path, bool]] = []
+    for svc in svc_roots:
+        receipt = read_object(svc / "boot-installation.json")
+        if not receipt:
+            continue
+        for key in ("line", "hook"):
+            value = receipt.get(key)
+            if isinstance(value, str):
+                protected.update(_extract_release_names(value, releases_dir, allow_generic=True))
+        cfg_path = receipt.get("config")
+        if isinstance(cfg_path, str) and cfg_path.strip():
+            boot_configs.append((Path(cfg_path).expanduser(), True))
+        for file_key in ("unit", "plist"):
+            unit_path = receipt.get(file_key)
+            if isinstance(unit_path, str) and unit_path.strip():
+                try:
+                    content = Path(unit_path).expanduser().read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                protected.update(_extract_release_names(content, releases_dir, allow_generic=True))
+    home = Path.home()
+    for rel in _BOOT_CONFIG_RELS:
+        boot_configs.append((home / rel, False))
+    seen_configs: set[Path] = set()
+    for cfg_path, from_receipt in boot_configs:
+        try:
+            resolved_cfg = cfg_path.resolve()
+        except OSError:
+            continue
+        if resolved_cfg in seen_configs or not resolved_cfg.is_file():
+            continue
+        seen_configs.add(resolved_cfg)
+        cfg = read_object(resolved_cfg)
+        if not cfg:
+            continue
+        allow_generic = from_receipt
+        root_value = cfg.get("root")
+        if not allow_generic and isinstance(root_value, str) and root_value.strip():
+            try:
+                cfg_root = Path(root_value).expanduser().resolve()
+                allow_generic = cfg_root in svc_resolved or cfg_root.is_relative_to(data_resolved)
+            except (OSError, ValueError):
+                allow_generic = False
+        cmd = cfg.get("command")
+        if isinstance(cmd, list):
+            for arg in cmd:
+                if isinstance(arg, str):
+                    protected.update(_extract_release_names(arg, releases_dir, allow_generic=allow_generic))
+        elif isinstance(cmd, str):
+            protected.update(_extract_release_names(cmd, releases_dir, allow_generic=allow_generic))
+        hook = cfg.get("hook")
+        if isinstance(hook, str):
+            protected.update(_extract_release_names(hook, releases_dir, allow_generic=allow_generic))
+    return protected
+
+
+def _live_release_names(releases_dir: Path, data_dir: Path) -> set[str]:
+    """Every release directory name currently referenced by code, install.json, service manifests, deploy.lock,
+    boot configuration or live processes of this user."""
+    protected: set[str] = set()
+    svc_roots = _service_roots_for(data_dir)
+    install_file = data_dir / "install.json"
+    if install_file.is_file():
+        install_data = read_object(install_file)
+        for value in install_data.values():
+            if isinstance(value, str):
+                protected.update(_extract_release_names(value, releases_dir, allow_generic=True))
+    for svc in svc_roots:
+        services_dir = svc / "services"
+        if services_dir.is_dir():
+            try:
+                manifest_files = sorted(services_dir.glob("*.json"))
+            except OSError:
+                manifest_files = []
+            for mf in manifest_files:
+                manifest = read_object(mf)
+                cmd = manifest.get("command")
+                if isinstance(cmd, list):
+                    for arg in cmd:
+                        if isinstance(arg, str):
+                            protected.update(_extract_release_names(arg, releases_dir, allow_generic=True))
+        lock_file = svc / "deploy.lock"
+        if lock_file.is_file():
+            lock_data = read_object(lock_file)
+            rel_id = str(lock_data.get("release_id") or "").strip()
+            if rel_id and "/" not in rel_id and rel_id not in {".", ".."}:
+                protected.add(rel_id)
+    protected.update(_boot_release_names(releases_dir, data_dir, svc_roots))
+    protected.update(_extract_release_names(str(Path(__file__).resolve()), releases_dir, allow_generic=False))
+    for used_path in paths_in_use(releases_dir):
+        protected.add(used_path.name)
+    if Path("/proc").is_dir():
+        uid = os.getuid()
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            proc = Path("/proc") / entry
+            try:
+                if proc.stat().st_uid != uid:
+                    continue
+            except OSError:
+                continue
+            try:
+                cwd = os.readlink(proc / "cwd")
+                protected.update(_extract_release_names(cwd, releases_dir, allow_generic=False))
+            except OSError:
+                pass
+            try:
+                raw_args = (proc / "cmdline").read_bytes().split(b"\x00")
+            except OSError:
+                continue
+            for raw_arg in raw_args:
+                if not raw_arg:
+                    continue
+                arg = raw_arg.decode("utf-8", "ignore")
+                protected.update(_extract_release_names(arg, releases_dir, allow_generic=False))
+                _, sep, rhs = arg.partition("=")
+                if sep and rhs:
+                    protected.update(_extract_release_names(rhs, releases_dir, allow_generic=False))
+    return protected
+
+
+def _release_mtime(folder: Path) -> float:
+    try:
+        stamp = folder.stat().st_mtime
+    except OSError:
+        return 0.0
+    manifest = folder / "RELEASE_MANIFEST"
+    try:
+        if manifest.is_file() and not manifest.is_symlink():
+            stamp = max(stamp, manifest.stat().st_mtime)
+    except OSError:
+        pass
+    return stamp
+
+
+class Releases(Rule):
+    """Unreferenced historic releases under ``<data_home>/releases/`` past the newest KEEP_RELEASES rollback copies.
+    Never removes any release referenced by running processes, install.json, service manifests, boot.json or
+    deploy.lock, nor releases modified within RELEASE_GRACE_SECONDS."""
+    keys = ("remove_releases",)
+    title = f"清理未引用且超出最近 {KEEP_RELEASES} 个回滚版的旧 releases/"
+
+    def select(self, run):
+        data_dir = data_home_for(run.state)
+        if data_dir is None:
+            return []
+        folder = data_dir / "releases"
+        if not folder.is_dir():
+            return []
+        entries = [p for p in folder.iterdir()
+                   if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")]
+        protected = _live_release_names(folder, data_dir)
+        if not (protected & {p.name for p in entries}):
+            return []
+        grace_cutoff = run.now - RELEASE_GRACE_SECONDS
+        unused = sorted(
+            (p for p in entries if p.name not in protected and _release_mtime(p) <= grace_cutoff),
+            key=_release_mtime,
+            reverse=True,
+        )
+        return [str(p) for p in unused[KEEP_RELEASES:]]
+
+    def apply(self, run, plan):
+        items = plan.get(self.keys[0]) or []
+        if not items:
+            return
+        data_dir = data_home_for(run.state)
+        if data_dir is None:
+            plan[self.keys[0]] = []
+            return
+        folder = data_dir / "releases"
+        if not folder.is_dir():
+            plan[self.keys[0]] = []
+            return
+        entries = [p for p in folder.iterdir()
+                   if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")]
+        protected = _live_release_names(folder, data_dir)
+        if not (protected & {p.name for p in entries}):
+            plan[self.keys[0]] = []
+            return
+        grace_cutoff = run.now - RELEASE_GRACE_SECONDS
+        unused = sorted(
+            (p for p in entries if p.name not in protected and _release_mtime(p) <= grace_cutoff),
+            key=_release_mtime,
+            reverse=True,
+        )
+        keep_rollback = {p.name for p in unused[:KEEP_RELEASES]}
+        folder_resolved = folder.resolve()
+        removed: list[str] = []
+        for raw in items:
+            target = Path(raw)
+            if (target.is_dir() and not target.is_symlink() and target.parent.resolve() == folder_resolved
+                    and target.name not in protected and target.name not in keep_rollback
+                    and _release_mtime(target) <= grace_cutoff):
+                _remove_tree(target)
+                removed.append(str(target))
+        plan[self.keys[0]] = removed
+
+
+def _locked_deploy_dirs(data_dir: Path) -> set[Path]:
+    locked: set[Path] = set()
+    for svc in _service_roots_for(data_dir):
+        lock_file = svc / "deploy.lock"
+        if not lock_file.is_file():
+            continue
+        raw = str(read_object(lock_file).get("run_dir") or "").strip()
+        if raw:
+            try:
+                locked.add(Path(raw).expanduser().resolve())
+            except OSError:
+                pass
+    return locked
+
+
+class DeployRuns(Rule):
+    """Old deployment log directories under ``<data_home>/deploy-runs/`` past DEPLOY_RUN_DAYS."""
+    keys = ("remove_deploy_runs",)
+    days = DEPLOY_RUN_DAYS
+    title = f"清理超过 {DEPLOY_RUN_DAYS} 天的旧 deploy-runs/ 日志"
+
+    def select(self, run):
+        data_dir = data_home_for(run.state)
+        if data_dir is None:
+            return []
+        folder = data_dir / "deploy-runs"
+        if not folder.is_dir():
+            return []
+        folder = folder.resolve()
+        cutoff = run.cutoff(self.days)
+        locked = _locked_deploy_dirs(data_dir)
+        old = [p for p in sorted(folder.iterdir())
+               if p.is_dir() and not p.is_symlink() and not p.name.startswith(".")
+               and p.resolve() not in locked and _untouched_since(p, cutoff)]
+        used = (paths_in_use(folder) | paths_in_commands(old)) if old else set()
+        return [str(p) for p in old if p not in used]
+
+    def apply(self, run, plan):
+        items = plan.get(self.keys[0]) or []
+        if not items:
+            return
+        data_dir = data_home_for(run.state)
+        if data_dir is None:
+            plan[self.keys[0]] = []
+            return
+        folder = data_dir / "deploy-runs"
+        if not folder.is_dir():
+            plan[self.keys[0]] = []
+            return
+        folder = folder.resolve()
+        locked = _locked_deploy_dirs(data_dir)
+        targets = [Path(raw) for raw in items]
+        used = paths_in_use(folder) | paths_in_commands(targets)
+        cutoff = run.cutoff(self.days)
+        removed: list[str] = []
+        for target in targets:
+            if (target.is_dir() and not target.is_symlink() and target.parent.resolve() == folder
+                    and target.resolve() not in locked and target not in used and _untouched_since(target, cutoff)):
+                _remove_tree(target)
+                removed.append(str(target))
+        plan[self.keys[0]] = removed
+
+
 HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS = History(), Checkpoints(), Traces(), SlimRecords()
 TEMPORARY, RUNS_DIRS, PROXY_BATCHES, JOURNALS = Temporary(), Runs(), ProxyBatches(), Journals()
 LOCKS, RUNTIME_LOCKS, DIFFS, BACKUPS, STALE = Locks(), RuntimeLocks(), Diffs(), Backups(), Stale()
 TRACK_SESSIONS, PROJECT_RECORDS = TrackSessions(), ProjectRecords()
 PROJECT_LIBRARIES, PROJECT_MEMORIES, MEMORY_FILES = ProjectLibraries(), ProjectMemories(), MemoryFiles()
 ARCHIVE_JOBS = ArchiveJobs()
+WORKTREES, RELEASES, DEPLOY_RUNS = Worktrees(), Releases(), DeployRuns()
 
 
 # Every rule, in the order of the plan's keys (then "backup", the run's own, named by maintain).
 RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, LOCKS, RUNTIME_LOCKS,
          DIFFS, BACKUPS, STALE, JOURNALS, TRACK_SESSIONS, PROJECT_RECORDS, PROJECT_LIBRARIES, PROJECT_MEMORIES,
-         MEMORY_FILES, ARCHIVE_JOBS)
+         MEMORY_FILES, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS)
 
 
 # The order the cleanup carries them out in. LOCKED first: each step under LOCK, only while no job is registered.
@@ -843,7 +1506,7 @@ RULES = (HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, RUNS_DIRS, PROXY
 # directories (T1138). Old backups go in maintain, stale records in close_stale.
 LOCKED = (HISTORY, CHECKPOINTS)
 FREE = (TRACK_SESSIONS, TEMPORARY, RUNS_DIRS, PROXY_BATCHES, PROJECT_LIBRARIES, PROJECT_MEMORIES, PROJECT_RECORDS, TRACES,
-        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, RUNTIME_LOCKS, DIFFS, ARCHIVE_JOBS)
+        SLIM_RECORDS, JOURNALS, MEMORY_FILES, LOCKS, RUNTIME_LOCKS, DIFFS, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS)
 CLEANUP = LOCKED + FREE
 
 
@@ -852,4 +1515,4 @@ REMOVALS = tuple(key for rule in RULES for key in rule.keys if key.startswith("r
 # The order --dry-run lists them in.
 DRY_RUN = (BACKUPS, HISTORY, CHECKPOINTS, TRACES, SLIM_RECORDS, TEMPORARY, TRACK_SESSIONS, PROXY_BATCHES, PROJECT_LIBRARIES,
            PROJECT_MEMORIES, PROJECT_RECORDS,
-           RUNS_DIRS, LOCKS, RUNTIME_LOCKS, DIFFS, STALE, ARCHIVE_JOBS)
+           RUNS_DIRS, LOCKS, RUNTIME_LOCKS, DIFFS, STALE, ARCHIVE_JOBS, WORKTREES, RELEASES, DEPLOY_RUNS)

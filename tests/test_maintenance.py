@@ -957,3 +957,387 @@ class BackupListTest(unittest.TestCase):
             archive = backup.create_backup(state)
             restore_backup(archive, state / "restored")
             self.assertEqual((state / "restored" / "principles.json").read_text(encoding="utf-8"), "{}")
+
+
+class StorageGuardAndExtendedMaintenanceTest(unittest.TestCase):
+    """COVEY_WORKTREE_ROOT, COVEY_TMPDIR and automatic cleanup of idle worktrees, releases and deploy-runs."""
+
+    def _init_repo(self, repo: Path) -> None:
+        import subprocess
+        repo.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(repo), "init", "-q"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.email", "test@example.com"], check=True)
+        subprocess.run(["git", "-C", str(repo), "config", "user.name", "Test"], check=True)
+        (repo / "a.txt").write_text("hello\n", encoding="utf-8")
+        subprocess.run(["git", "-C", str(repo), "add", "a.txt"], check=True)
+        subprocess.run(["git", "-C", str(repo), "commit", "-q", "-m", "init"], check=True)
+        subprocess.run(["git", "-C", str(repo), "branch", "-M", "main"], check=True)
+
+    def _stamp_job(self, state: Path, key: str, tid: str, *, status: str = "done",
+                   updated_at: str = "2026-10-01T00:00:00Z") -> None:
+        (state / "topics" / tid).mkdir(parents=True, exist_ok=True)
+        write_job(state, key, job_id=1, topic_id=tid, status=status)
+        jf = state / "jobs" / f"{key}.json"
+        data = json.loads(jf.read_text(encoding="utf-8"))
+        data["updated_at"] = updated_at
+        jf.write_text(json.dumps(data), encoding="utf-8")
+
+    def test_worktree_root_and_tmpdir_default_and_override_behavior(self):
+        import contextlib
+        import io
+        from types import SimpleNamespace
+        from covey.core import env as cenv, home, paths, topic_repos, workspaces
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data = root / "data"
+            state = data / "state"
+            home_dir = root / "home"
+            home_dir.mkdir(parents=True)
+            ctx = SimpleNamespace(device="", default_workdir=str(home_dir), workdir=str(home_dir),
+                                  topic_id="abcdef01", state_dir=state)
+            # Unset: identical to default data_home/worktrees, state/tmp, and home.env leaves TMPDIR unset.
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data)}, clear=True):
+                self.assertEqual(paths.worktree_root(), data / "worktrees")
+                self.assertEqual(workspaces.worktree_root(), data / "worktrees")
+                self.assertEqual(topic_repos.topic_worktrees(954, "abcdef012345"),
+                                 data / "worktrees" / "T954-abcdef01")
+                self.assertEqual(topic_repos.read_worktrees(), data / "worktrees" / "_read")
+                self.assertEqual(paths.tmpdir(state), state / "tmp")
+                default_env = home.env(ctx)
+                self.assertEqual(default_env["GIT_PAGER"], "cat")
+                for var in ("TMPDIR", "TMP", "TEMP"):
+                    self.assertNotIn(var, default_env)
+
+            # Set via COVEY_* overrides all worktree and tmpdir callers, including home.env().
+            wt_override = root / "ext-worktrees"
+            tmp_override = root / "ext-tmp"
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data),
+                                              "COVEY_WORKTREE_ROOT": str(wt_override),
+                                              "COVEY_TMPDIR": str(tmp_override)}, clear=True):
+                self.assertEqual(paths.worktree_root(), wt_override)
+                self.assertEqual(workspaces.worktree_root(), wt_override)
+                self.assertEqual(topic_repos.topic_worktrees(954, "abcdef012345"), wt_override / "T954-abcdef01")
+                self.assertEqual(topic_repos.read_worktrees(), wt_override / "_read")
+                self.assertEqual(paths.tmpdir(state), tmp_override)
+                env_out = home.env(ctx)
+                self.assertEqual(env_out["GIT_PAGER"], "cat")
+                self.assertEqual(env_out["TMPDIR"], str(tmp_override))
+                self.assertEqual(env_out["TMP"], str(tmp_override))
+                self.assertEqual(env_out["TEMP"], str(tmp_override))
+                self.assertTrue(tmp_override.is_dir())
+                # Device turns never receive hub paths or TMPDIR.
+                device_ctx = SimpleNamespace(device="gpu1", default_workdir=str(home_dir), workdir=str(home_dir),
+                                             topic_id="abcdef01", state_dir=state)
+                self.assertEqual(home.env(device_ctx), {})
+
+            # Canonical LARK_BRIDGE_* spelling works without deprecation warning (BORN_NEW).
+            stderr = io.StringIO()
+            with mock.patch.dict(os.environ, {"LARK_BRIDGE_WORKTREE_ROOT": str(wt_override),
+                                              "LARK_BRIDGE_TMPDIR": str(tmp_override)}, clear=True), \
+                    contextlib.redirect_stderr(stderr):
+                self.assertEqual(paths.worktree_root(), wt_override)
+                self.assertEqual(paths.tmpdir(state), tmp_override)
+            self.assertEqual(stderr.getvalue(), "")
+            self.assertIn("WORKTREE_ROOT", cenv.BORN_NEW)
+            self.assertIn("TMPDIR", cenv.BORN_NEW)
+
+            # Uncreatable COVEY_TMPDIR leaves home.env() usable without setting TMPDIR.
+            blocking_file = root / "not-a-dir"
+            blocking_file.write_text("x", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"COVEY_TMPDIR": str(blocking_file / "sub")}, clear=True):
+                fallback_env = home.env(ctx)
+                for var in ("TMPDIR", "TMP", "TEMP"):
+                    self.assertNotIn(var, fallback_env)
+
+    def test_manager_start_uses_covey_tmpdir_from_manifest(self):
+        from covey.service.manager import Manager, persistable, runtime_environment
+
+        self.assertTrue(persistable("COVEY_WORKTREE_ROOT"))
+        self.assertTrue(persistable("COVEY_TMPDIR"))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            svc_root = root / "bridge-services"
+            state = root / "state"
+            custom_tmp = root / "local-cache" / "covey-tmp"
+            persisted = runtime_environment({"COVEY_TMPDIR": str(custom_tmp),
+                                             "COVEY_WORKTREE_ROOT": str(root / "wt")})
+            self.assertEqual(persisted["LARK_BRIDGE_TMPDIR"], str(custom_tmp))
+            self.assertEqual(persisted["LARK_BRIDGE_WORKTREE_ROOT"], str(root / "wt"))
+
+            seen_env = {}
+
+            class FakeChild:
+                pid = os.getpid()
+
+            def fake_popen(cmd, **kwargs):
+                seen_env.update(kwargs["env"])
+                return FakeChild()
+
+            mgr = Manager(svc_root)
+            manifest = {
+                "id": "svc-1",
+                "generation": 1,
+                "state_dir": str(state),
+                "workdir": str(root),
+                "log": str(state / "bridge-console.log"),
+                "command": ["python3", "-B", "/rel/bin/covey_bridge.py"],
+                "environment": persisted,
+            }
+            with mock.patch("covey.service.manager.subprocess.Popen", side_effect=fake_popen), \
+                    mock.patch("covey.service.manager.process_identity", return_value={"pid": 1, "start_ticks": "1", "boot_id": "b"}):
+                mgr._start(manifest, "svc-1", svc_root / "status" / "svc-1.json", {}, 100.0)
+            self.assertEqual(seen_env["TMPDIR"], str(custom_tmp))
+            self.assertEqual(seen_env["TMP"], str(custom_tmp))
+            self.assertEqual(seen_env["TEMP"], str(custom_tmp))
+            self.assertTrue(custom_tmp.is_dir())
+
+    def test_releases_protects_live_boot_manifest_lock_and_recent_rollbacks(self):
+        import time
+        from covey.core import maintenance_rules
+        from covey.core.state import DAY
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            data = root / "covey-data"
+            # Nested state layout (e.g. <data>/claude-console/state) must still find <data>/releases.
+            state = data / "claude-console" / "state"
+            (state / "jobs").mkdir(parents=True)
+            svc = data / "bridge-services"
+            (svc / "services").mkdir(parents=True)
+            fake_home = root / "home"
+            boot_cfg = fake_home / ".config" / "lark-bridge-service" / "boot.json"
+            boot_cfg.parent.mkdir(parents=True)
+            boot_cfg.write_text(json.dumps({
+                "enabled": True,
+                "root": str(svc),
+                "command": ["/usr/bin/python3", "-B", str(data / "releases" / "rel-boot" / "bin" / "covey_service.py")],
+            }), encoding="utf-8")
+            alt_boot = root / "custom-boot.json"
+            alt_boot.write_text(json.dumps({
+                "enabled": True,
+                "command": ["/usr/bin/python3", "-B", str(data / "releases" / "rel-receipt" / "bin" / "covey_service.py")],
+            }), encoding="utf-8")
+            (svc / "boot-installation.json").write_text(json.dumps({"config": str(alt_boot)}), encoding="utf-8")
+            (svc / "services" / "bot.json").write_text(json.dumps({
+                "command": ["/usr/bin/python3", "-B", str(data / "releases" / "rel-manifest" / "bin" / "covey_bridge.py")],
+            }), encoding="utf-8")
+            (svc / "deploy.lock").write_text(json.dumps({"release_id": "rel-deploying"}), encoding="utf-8")
+            (data / "install.json").write_text(json.dumps({"repo": str(data / "releases" / "rel-live")}), encoding="utf-8")
+
+            releases = data / "releases"
+            releases.mkdir()
+            names = ("rel-old-1", "rel-old-2", "rel-boot", "rel-receipt", "rel-manifest", "rel-deploying",
+                     "rel-keep-1", "rel-keep-2", "rel-live")
+            for idx, name in enumerate(names):
+                d = releases / name
+                d.mkdir()
+                (d / "marker.txt").write_text(name, encoding="utf-8")
+                os.utime(d, (1000 + idx * 100, 1000 + idx * 100))
+            later = time.time() + 15 * DAY
+            fresh_rel = releases / "rel-just-built"
+            fresh_rel.mkdir()
+            os.utime(fresh_rel, (later - 60, later - 60))
+
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data)}), \
+                    mock.patch("pathlib.Path.home", return_value=fake_home):
+                plan = maintain(state, apply=True, backup=False, now=later)
+
+            self.assertEqual(sorted(Path(p).name for p in plan["remove_releases"]), ["rel-old-1", "rel-old-2"])
+            self.assertFalse((releases / "rel-old-1").exists())
+            self.assertFalse((releases / "rel-old-2").exists())
+            for kept in ("rel-live", "rel-boot", "rel-receipt", "rel-manifest", "rel-deploying",
+                         "rel-keep-1", "rel-keep-2", "rel-just-built"):
+                self.assertTrue((releases / kept).is_dir(), f"{kept} must be protected")
+
+            # Apply re-checks boot.json even if an older plan listed a release that boot.json now references.
+            rel_extra = releases / "rel-switch-boot"
+            rel_extra.mkdir()
+            os.utime(rel_extra, (500, 500))
+            boot_cfg.write_text(json.dumps({
+                "enabled": True,
+                "root": str(svc),
+                "command": ["/usr/bin/python3", "-B", str(rel_extra / "bin" / "covey_service.py")],
+            }), encoding="utf-8")
+            stale_plan = {"remove_releases": [str(rel_extra)]}
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data)}), \
+                    mock.patch("pathlib.Path.home", return_value=fake_home):
+                maintenance_rules.RELEASES.apply(maintenance_rules.Run(state, later, 30), stale_plan)
+            self.assertTrue(rel_extra.is_dir())
+            self.assertEqual(stale_plan["remove_releases"], [])
+
+            # Without any anchored live release in releases/, Releases refuses to delete anything.
+            unanchored = root / "unanchored-data"
+            unanchored_state = unanchored / "state"
+            (unanchored_state / "jobs").mkdir(parents=True)
+            unanchored_releases = unanchored / "releases"
+            unanchored_releases.mkdir()
+            for idx, name in enumerate(("r1", "r2", "r3", "r4")):
+                d = unanchored_releases / name
+                d.mkdir()
+                os.utime(d, (1000 + idx * 100, 1000 + idx * 100))
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(unanchored)}), \
+                    mock.patch("pathlib.Path.home", return_value=fake_home):
+                safe_plan = maintain(unanchored_state, apply=True, backup=False, now=later)
+            self.assertEqual(safe_plan["remove_releases"], [])
+            for name in ("r1", "r2", "r3", "r4"):
+                self.assertTrue((unanchored_releases / name).is_dir())
+
+    def test_deploy_runs_and_extra_tmpdir_maintenance(self):
+        import time
+        from covey.core import maintenance_rules
+        from covey.core.state import DAY
+
+        with tempfile.TemporaryDirectory() as tmp:
+            data = Path(tmp).resolve()
+            state = data / "state"
+            (state / "jobs").mkdir(parents=True)
+            svc = data / "bridge-services"
+            svc.mkdir()
+            deploy_runs = data / "deploy-runs"
+            deploy_runs.mkdir()
+
+            old_deploy = deploy_runs / "20261101-old"
+            locked_deploy = deploy_runs / "20261102-locked"
+            open_deploy = deploy_runs / "20261103-open"
+            fresh_deploy = deploy_runs / "20261207-fresh"
+            for folder in (old_deploy, locked_deploy, open_deploy, fresh_deploy):
+                folder.mkdir()
+                (folder / "log.txt").write_text(folder.name, encoding="utf-8")
+                os.utime(folder / "log.txt", (1, 1))
+                os.utime(folder, (1, 1))
+
+            later = time.time() + 15 * DAY
+            os.utime(fresh_deploy / "log.txt", (later, later))
+            os.utime(fresh_deploy, (later, later))
+            (svc / "deploy.lock").write_text(json.dumps({"run_dir": str(locked_deploy)}), encoding="utf-8")
+
+            extra_tmp = data / "local-tmp"
+            extra_tmp.mkdir()
+            stale_cache = extra_tmp / "node-compile-cache"
+            stale_cache.mkdir()
+            (stale_cache / "a").write_text("x", encoding="utf-8")
+
+            with (open_deploy / "log.txt").open("r", encoding="utf-8"), \
+                    mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data), "COVEY_TMPDIR": str(extra_tmp)}):
+                plan = maintain(state, apply=True, backup=False, now=later)
+
+            self.assertEqual([Path(p).name for p in plan["remove_deploy_runs"]], ["20261101-old"])
+            self.assertFalse(old_deploy.exists())
+            self.assertTrue(locked_deploy.is_dir())
+            self.assertTrue(open_deploy.is_dir())
+            self.assertTrue(fresh_deploy.is_dir())
+            self.assertFalse(stale_cache.exists())
+
+            # apply() also re-checks deploy.lock even when a stale plan listed the locked run dir.
+            stale_plan = {"remove_deploy_runs": [str(locked_deploy)]}
+            with mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(data)}):
+                maintenance_rules.DEPLOY_RUNS.apply(maintenance_rules.Run(state, later, 30), stale_plan)
+            self.assertTrue(locked_deploy.is_dir())
+            self.assertEqual(stale_plan["remove_deploy_runs"], [])
+
+            # Shared system roots (like /tmp) are never scanned by Temporary even if misconfigured.
+            with mock.patch.dict(os.environ, {"COVEY_TMPDIR": "/tmp"}):
+                tmp_plan = maintain(state, apply=False, backup=False, now=later)
+            self.assertFalse(any(Path(p).parent == Path("/tmp").resolve() for p in tmp_plan["remove_temporary"]))
+
+    def test_worktrees_maintenance_guards_active_dirty_unmerged_locked_and_revisit(self):
+        import subprocess
+        import time
+        from covey.core import bg, maintenance_rules
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            state = root / "state"
+            wt_root = root / "worktrees"
+            repo = root / "repo"
+            self._init_repo(repo)
+
+            clean_id = "11111111aaaa"
+            old_layout_id = "22222222bbbb"
+            dirty_id = "33333333cccc"
+            unmerged_id = "44444444dddd"
+            running_id = "55555555eeee"
+            recent_id = "66666666ffff"
+            locked_id = "777777770000"
+            revisit_id = "888888881111"
+            bg_id = "999999992222"
+
+            # clean_id uses a 3-day-old hot record; old_layout_id uses a >30-day record that ArchiveJobs archives
+            # before Worktrees.apply() runs, verifying both hot and archived ended topics are reclaimed cleanly.
+            three_days_ago = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - 3 * 86400))
+            self._stamp_job(state, f"job-{clean_id}", clean_id, status="done", updated_at=three_days_ago)
+            for tid in (old_layout_id, dirty_id, unmerged_id, locked_id, revisit_id, bg_id):
+                self._stamp_job(state, f"job-{tid}", tid, status="done", updated_at="2026-10-01T00:00:00Z")
+            self._stamp_job(state, f"job-{running_id}", running_id, status="running", updated_at="2026-10-01T00:00:00Z")
+            now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            self._stamp_job(state, f"job-{recent_id}", recent_id, status="done", updated_at=now_iso)
+
+            # Pending revisit and active bg command keep otherwise ended topics' worktrees.
+            (state / "revisits").mkdir(parents=True)
+            (state / "revisits" / f"{revisit_id}.json").write_text(
+                json.dumps({"topic_id": revisit_id, "state": "pending"}), encoding="utf-8")
+            bg.change_topic_record(
+                state, bg_id,
+                lambda _cur: bg.TopicBgRecord(
+                    topic_id=bg_id, chat_id="oc_owner",
+                    items=(bg.BgCommand(
+                        id="bg-dead01", kind=bg.KIND_MANAGED, label="eval", command=("python3", "eval.py"),
+                        command_text="python3 eval.py", cwd=str(root), log_path=str(root / "out.log"),
+                        task_dir=str(state / "runs" / "r1"), pid=99991, start_ticks="1", boot_id="b",
+                        pgid=99991, started_at=1.0, state=bg.STATE_RUNNING,
+                    ),),
+                ),
+            )
+
+            clean_wt = wt_root / f"T101-{clean_id[:8]}" / "repo"
+            old_wt = wt_root / f"repo-20261001-{old_layout_id[:8]}"
+            dirty_wt = wt_root / f"T103-{dirty_id[:8]}" / "repo"
+            unmerged_wt = wt_root / f"T104-{unmerged_id[:8]}" / "repo"
+            running_wt = wt_root / f"T105-{running_id[:8]}" / "repo"
+            recent_wt = wt_root / f"T106-{recent_id[:8]}" / "repo"
+            locked_wt = wt_root / f"T107-{locked_id[:8]}" / "repo"
+            revisit_wt = wt_root / f"T108-{revisit_id[:8]}" / "repo"
+            bg_wt = wt_root / f"T109-{bg_id[:8]}" / "repo"
+            read_wt = wt_root / "_read" / "repo" / "abcdef123456"
+
+            for idx, wt in enumerate((clean_wt, old_wt, dirty_wt, unmerged_wt, running_wt, recent_wt,
+                                      locked_wt, revisit_wt, bg_wt), start=1):
+                wt.parent.mkdir(parents=True, exist_ok=True)
+                subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "-b", f"topic/t{idx}", str(wt)],
+                               check=True)
+            read_wt.parent.mkdir(parents=True, exist_ok=True)
+            subprocess.run(["git", "-C", str(repo), "worktree", "add", "-q", "--detach", str(read_wt), "HEAD"],
+                           check=True)
+
+            # Dirty uncommitted file.
+            (dirty_wt / "uncommitted.txt").write_text("keep me", encoding="utf-8")
+            # Clean working tree but unmerged commit ahead of main.
+            (unmerged_wt / "feature.txt").write_text("not merged yet\n", encoding="utf-8")
+            subprocess.run(["git", "-C", str(unmerged_wt), "add", "feature.txt"], check=True)
+            subprocess.run(["git", "-C", str(unmerged_wt), "commit", "-q", "-m", "unmerged work"], check=True)
+            # Locked worktree.
+            subprocess.run(["git", "-C", str(repo), "worktree", "lock", str(locked_wt)], check=True)
+
+            with mock.patch.dict(os.environ, {"COVEY_WORKTREE_ROOT": str(wt_root)}):
+                plan = maintain(state, apply=True, backup=False)
+
+            self.assertEqual(sorted(Path(p).resolve() for p in plan["remove_worktrees"]),
+                             sorted([clean_wt.resolve(), old_wt.resolve()]))
+            self.assertFalse(clean_wt.exists())
+            self.assertFalse(clean_wt.parent.exists())
+            self.assertFalse(old_wt.exists())
+            for kept in (dirty_wt, unmerged_wt, running_wt, recent_wt, locked_wt, revisit_wt, bg_wt, read_wt):
+                self.assertTrue(kept.is_dir(), f"{kept.name} must not be removed")
+
+            # Once unmerged commit IS merged into main, apply() removes it; if topic restarts first, apply() skips it.
+            subprocess.run(["git", "-C", str(repo), "merge", "-q", "--ff-only", "topic/t4"], check=True)
+            with mock.patch.dict(os.environ, {"COVEY_WORKTREE_ROOT": str(wt_root)}):
+                preview = maintain(state, apply=False, backup=False)
+            self.assertEqual([Path(p).resolve() for p in preview["remove_worktrees"]], [unmerged_wt.resolve()])
+            # Topic gets a new running job before apply(): apply() must abort removal.
+            self._stamp_job(state, f"job-{unmerged_id}-2", unmerged_id, status="running", updated_at=now_iso)
+            with mock.patch.dict(os.environ, {"COVEY_WORKTREE_ROOT": str(wt_root)}):
+                maintenance_rules.WORKTREES.apply(maintenance_rules.Run(state, time.time(), 30), preview)
+            self.assertTrue(unmerged_wt.is_dir())
+            self.assertEqual(preview["remove_worktrees"], [])

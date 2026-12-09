@@ -24,7 +24,7 @@ from urllib.parse import urlsplit
 
 from covey.core import env as cenv
 from covey.core import home
-from covey.core.paths import entry_script, service_root
+from covey.core.paths import entry_script, service_root, tmpdir
 from covey.core.file_lock import LOCK_ROOT_ENV, file_lock, open_lock
 from covey.core.lock_root import adopt_lock_root
 from covey.service import memguard, web_selfhost
@@ -474,8 +474,9 @@ class Manager:
         log.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         rotate_live(log, int(manifest.get('log_max_bytes', LOG_BYTES)), LOG_KEEP)  # By size, not at each start.
         env = service_environment(os.environ, manifest["environment"])
-        env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(state / "tmp"), TMP=str(state / "tmp"), TEMP=str(state / "tmp"))
-        (state / "tmp").mkdir(exist_ok=True, mode=0o700)
+        tmp = tmpdir(state, env)
+        tmp.mkdir(parents=True, exist_ok=True, mode=0o700)
+        env.update(PYTHONDONTWRITEBYTECODE="1", TMPDIR=str(tmp), TMP=str(tmp), TEMP=str(tmp))
         fd = os.open(log, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         try:
             child = subprocess.Popen(manifest["command"], cwd=manifest["workdir"], env=env,
