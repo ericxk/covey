@@ -18,7 +18,7 @@ from unittest import mock
 
 from covey.app.plugins.manager import PluginManager
 from covey.app.web import web_plugins, web_sync as app_web
-from covey.core import plugin_market, plugin_store
+from covey.core import plugin_market, plugin_ops, plugin_store
 from covey.core.state import read_object
 from test_web_sync import WebCase
 
@@ -1006,6 +1006,311 @@ class WebPluginsEndToEndTest(WebCase):
         with mock.patch.object(self.runtime.access, "is_owner", return_value=False):
             ack_non_owner = self._run_plugin_op(action="catalog_fetch")
             self.assertEqual(ack_non_owner["state"], "failed")
+
+    def _publish_plugin_pkg(
+        self,
+        plugin_id: str,
+        version: str,
+        *,
+        requires_login: bool = False,
+        script_body: str = FAKE_WEB_PLUGIN_SCRIPT,
+    ) -> None:
+        manifest = _make_manifest(plugin_id, version, requires_login=requires_login)
+        tar_path = self.market_dir / f"{plugin_id}-{version}.tar.gz"
+        sha, size = _build_tarball(tar_path, manifest, script_body=script_body)
+        _write_market_index(
+            self.official_index,
+            plugin_market.OFFICIAL_MARKET_ID,
+            "官方测试源",
+            "official",
+            [{
+                "id": plugin_id,
+                "category": "connector",
+                "manifest": manifest,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": tar_path.as_uri(),
+                    "sha256": sha,
+                    "size_bytes": size,
+                }],
+            }],
+        )
+        plugin_market.refresh_all_markets(self.paths, market_id=plugin_market.OFFICIAL_MARKET_ID, include_official=False)
+
+    def test_heavy_op_releases_lock_and_lifecycle_before_terminal_state_on_all_transitions(self):
+        """Heavy ops release their exclusivity lock and finish lifecycle hooks before ops.json becomes terminal."""
+        wp = self.sync.ops.web_plugins
+        pid = "race-plug"
+        self._publish_plugin_pkg(pid, "1.0.0", requires_login=False)
+
+        lifecycle_events: list[tuple[str, str]] = []
+        self.pm.add_lifecycle_listener(lambda ev, p: lifecycle_events.append((ev, p)))
+
+        orig_finish = plugin_ops.finish_op
+        finish_snapshots: dict[str, dict] = {}
+        active_gate: list[tuple[threading.Event, threading.Event] | None] = [None]
+        lock = threading.Lock()
+
+        def arm_next_pause() -> tuple[threading.Event, threading.Event]:
+            reached = threading.Event()
+            release = threading.Event()
+            self.addCleanup(release.set)
+            with lock:
+                active_gate[0] = (reached, release)
+            return reached, release
+
+        def intercepted_finish(paths, op_run_id, final_state, **kwargs):
+            with wp._lock:
+                heavy_held = pid in wp._running_heavy
+            with self.pm.supervisor._lock:
+                reconcile_held = pid in self.pm.supervisor._in_progress_ops
+            finish_snapshots[op_run_id] = {
+                "state": final_state,
+                "heavy_held": heavy_held,
+                "reconcile_held": reconcile_held,
+                "lifecycle": list(lifecycle_events),
+            }
+            res = orig_finish(paths, op_run_id, final_state, **kwargs)
+            with lock:
+                gate = active_gate[0]
+                active_gate[0] = None
+            if gate is not None:
+                gate[0].set()
+                gate[1].wait(5.0)
+            return res
+
+        # Also hold a barrier inside commit_install for the upgrade op so we can verify token ownership:
+        # releasing the paused install worker's finally block must not drop the upgrade worker's lock.
+        orig_commit = self.pm.commit_install
+        upgrade_entered = threading.Event()
+        upgrade_continue = threading.Event()
+        self.addCleanup(upgrade_continue.set)
+        hold_next_commit = [False]
+
+        def wrapped_commit(*args, **kwargs):
+            if hold_next_commit[0]:
+                hold_next_commit[0] = False
+                upgrade_entered.set()
+                upgrade_continue.wait(5.0)
+            return orig_commit(*args, **kwargs)
+
+        with mock.patch.object(plugin_ops, "finish_op", side_effect=intercepted_finish), \
+                mock.patch.object(self.pm, "commit_install", side_effect=wrapped_commit):
+            # 1) install v1.0.0 -> pause right after finish_op, immediately fire upgrade v1.1.0.
+            _, prev_inst, _ = wp.execute({"action": "preview", "plugin_id": pid, "market_id": plugin_market.OFFICIAL_MARKET_ID})
+            inst_reached, inst_release = arm_next_pause()
+            _, inst_res, _ = wp.execute({
+                "action": "install",
+                "plugin_id": pid,
+                "preview_id": prev_inst["preview_id"],
+                "permissions_digest": prev_inst["permissions_digest"],
+            })
+            inst_op = inst_res["op_run_id"]
+            self.assertTrue(inst_reached.wait(8.0))
+            self.assertEqual(plugin_ops.get_op(self.paths, inst_op)["state"], "succeeded")
+
+            self._publish_plugin_pkg(pid, "1.1.0", requires_login=False)
+            _, prev_up, _ = wp.execute({"action": "preview", "plugin_id": pid})
+            hold_next_commit[0] = True
+            up_reached, up_release = arm_next_pause()
+            _, up_res, _ = wp.execute({
+                "action": "upgrade",
+                "plugin_id": pid,
+                "preview_id": prev_up["preview_id"],
+                "permissions_digest": prev_up["permissions_digest"],
+            })
+            up_op = up_res["op_run_id"]
+            self.assertTrue(upgrade_entered.wait(5.0))
+
+            # Release the old install worker while upgrade is active; its finally block must NOT clobber upgrade's lock.
+            inst_release.set()
+            time.sleep(0.05)
+            with wp._lock:
+                self.assertIn(pid, wp._running_heavy)
+            with self.assertRaisesRegex(ValueError, "已有安装或卸载操作正在进行"):
+                wp.execute({"action": "uninstall", "plugin_id": pid, "keep_data": False})
+
+            # 2) Let upgrade finish -> pause right after finish_op, immediately fire rollback -> v1.0.0.
+            upgrade_continue.set()
+            self.assertTrue(up_reached.wait(8.0))
+            self.assertEqual(plugin_ops.get_op(self.paths, up_op)["state"], "succeeded")
+
+            rb_reached, rb_release = arm_next_pause()
+            _, rb_res, _ = wp.execute({"action": "rollback", "plugin_id": pid, "version": "1.0.0"})
+            rb_op = rb_res["op_run_id"]
+            up_release.set()
+            self.assertTrue(rb_reached.wait(8.0))
+            self.assertEqual(plugin_ops.get_op(self.paths, rb_op)["state"], "succeeded")
+
+            # 3) While rollback worker is paused right after finish_op, immediately fire uninstall.
+            un_reached, un_release = arm_next_pause()
+            _, un_res, _ = wp.execute({"action": "uninstall", "plugin_id": pid, "keep_data": False})
+            un_op = un_res["op_run_id"]
+            rb_release.set()
+            self.assertTrue(un_reached.wait(8.0))
+            self.assertEqual(plugin_ops.get_op(self.paths, un_op)["state"], "succeeded")
+
+            # 4) While uninstall worker is paused right after finish_op, immediately fire reinstall (requires_login=True
+            #    so we also exercise the not-should-start branch in commit_install).
+            self._publish_plugin_pkg(pid, "1.0.0", requires_login=True)
+            _, prev_re, _ = wp.execute({"action": "preview", "plugin_id": pid, "market_id": plugin_market.OFFICIAL_MARKET_ID})
+            _, re_res, _ = wp.execute({
+                "action": "install",
+                "plugin_id": pid,
+                "preview_id": prev_re["preview_id"],
+                "permissions_digest": prev_re["permissions_digest"],
+            })
+            re_op = re_res["op_run_id"]
+            un_release.set()
+            self.assertEqual(self._wait_op_settled(re_op)["state"], "succeeded")
+            wp.wait_workers(5.0)
+
+        for op_id, expected_event in (
+            (inst_op, ("enabled", pid)),
+            (up_op, ("enabled", pid)),
+            (rb_op, ("rolled_back", pid)),
+            (un_op, ("uninstalled", pid)),
+            (re_op, ("enabled", pid)),
+        ):
+            snap = finish_snapshots[op_id]
+            self.assertEqual(snap["state"], "succeeded", op_id)
+            self.assertFalse(snap["heavy_held"], f"heavy lock still held when finish_op ran for {op_id}")
+            self.assertFalse(snap["reconcile_held"], f"suspend_reconcile still held when finish_op ran for {op_id}")
+            self.assertIn(expected_event, snap["lifecycle"], f"lifecycle event missing before finish_op for {op_id}")
+
+    def test_failed_heavy_ops_release_lock_before_marking_failed_for_immediate_retry(self):
+        """Failed heavy ops (in manager and in worker fallback except) release the lock before ops.json becomes failed."""
+        wp = self.sync.ops.web_plugins
+        pid = "fail-race-plug"
+        self._publish_plugin_pkg(pid, "1.0.0", requires_login=False)
+
+        orig_finish = plugin_ops.finish_op
+        finish_snapshots: dict[str, dict] = {}
+        pause_all_failed = threading.Event()
+        release_failed = threading.Event()
+        failed_reached = threading.Event()
+        self.addCleanup(release_failed.set)
+
+        def intercepted_finish(paths, op_run_id, final_state, **kwargs):
+            with wp._lock:
+                heavy_held = pid in wp._running_heavy
+            with self.pm.supervisor._lock:
+                reconcile_held = pid in self.pm.supervisor._in_progress_ops
+            finish_snapshots[op_run_id] = {
+                "state": final_state,
+                "heavy_held": heavy_held,
+                "reconcile_held": reconcile_held,
+            }
+            res = orig_finish(paths, op_run_id, final_state, **kwargs)
+            if final_state == "failed" and pause_all_failed.is_set():
+                failed_reached.set()
+                release_failed.wait(5.0)
+            return res
+
+        with mock.patch.object(plugin_ops, "finish_op", side_effect=intercepted_finish):
+            # Path A: plugin_market.commit_install fails inside PluginManager -> immediate retry install must not hit lock.
+            _, prev1, _ = wp.execute({"action": "preview", "plugin_id": pid, "market_id": plugin_market.OFFICIAL_MARKET_ID})
+            pause_all_failed.set()
+            with mock.patch.object(plugin_market, "commit_install", side_effect=RuntimeError("simulated commit error")):
+                _, fail_inst, _ = wp.execute({
+                    "action": "install",
+                    "plugin_id": pid,
+                    "preview_id": prev1["preview_id"],
+                    "permissions_digest": prev1["permissions_digest"],
+                })
+                self.assertTrue(failed_reached.wait(8.0))
+            self.assertEqual(plugin_ops.get_op(self.paths, fail_inst["op_run_id"])["state"], "failed")
+            self.assertFalse(finish_snapshots[fail_inst["op_run_id"]]["heavy_held"])
+            self.assertFalse(finish_snapshots[fail_inst["op_run_id"]]["reconcile_held"])
+
+            # Immediately install while failed worker is still paused after finish_op.
+            _, prev2, _ = wp.execute({"action": "preview", "plugin_id": pid, "market_id": plugin_market.OFFICIAL_MARKET_ID})
+            _, ok_inst, _ = wp.execute({
+                "action": "install",
+                "plugin_id": pid,
+                "preview_id": prev2["preview_id"],
+                "permissions_digest": prev2["permissions_digest"],
+            })
+            release_failed.set()
+            self.assertEqual(self._wait_op_settled(ok_inst["op_run_id"])["state"], "succeeded")
+            wp.wait_workers(5.0)
+
+            # Path B: upgrade crashes on startup -> auto-rollback marks op failed -> immediate uninstall must not hit lock.
+            crashing_script = "import sys\nsys.exit(2)\n"
+            self._publish_plugin_pkg(pid, "1.1.0", requires_login=False, script_body=crashing_script)
+            _, prev_bad_up, _ = wp.execute({"action": "preview", "plugin_id": pid})
+            failed_reached.clear()
+            release_failed.clear()
+            _, bad_up, _ = wp.execute({
+                "action": "upgrade",
+                "plugin_id": pid,
+                "preview_id": prev_bad_up["preview_id"],
+                "permissions_digest": prev_bad_up["permissions_digest"],
+            })
+            self.assertTrue(failed_reached.wait(8.0))
+            bad_rec = plugin_ops.get_op(self.paths, bad_up["op_run_id"])
+            self.assertEqual(bad_rec["state"], "failed")
+            self.assertIn("已自动回滚", bad_rec["error"])
+            self.assertFalse(finish_snapshots[bad_up["op_run_id"]]["heavy_held"])
+            self.assertFalse(finish_snapshots[bad_up["op_run_id"]]["reconcile_held"])
+
+            # While auto-rollback upgrade worker is STILL paused after finish_op, immediately start upgrade to v1.2.0.
+            self._publish_plugin_pkg(pid, "1.2.0", requires_login=False)
+            _, prev_good_up, _ = wp.execute({"action": "preview", "plugin_id": pid})
+            pause_all_failed.clear()
+            _, good_up, _ = wp.execute({
+                "action": "upgrade",
+                "plugin_id": pid,
+                "preview_id": prev_good_up["preview_id"],
+                "permissions_digest": prev_good_up["permissions_digest"],
+            })
+            release_failed.set()
+            self.assertEqual(self._wait_op_settled(good_up["op_run_id"])["state"], "succeeded")
+            wp.wait_workers(5.0)
+
+            pause_all_failed.set()
+            failed_reached.clear()
+            release_failed.clear()
+            with mock.patch.object(self.pm, "rollback_plugin", side_effect=RuntimeError("unexpected rollback crash")):
+                _, bad_rb, _ = wp.execute({"action": "rollback", "plugin_id": pid, "version": "1.0.0"})
+                self.assertTrue(failed_reached.wait(8.0))
+            self.assertEqual(plugin_ops.get_op(self.paths, bad_rb["op_run_id"])["state"], "failed")
+            self.assertFalse(finish_snapshots[bad_rb["op_run_id"]]["heavy_held"])
+
+            # Immediately fire uninstall while failed rollback worker is still paused after finish_op,
+            # and also test uninstall fallback except -> immediate retry uninstall.
+            release_failed_rb = release_failed
+            failed_reached_un = threading.Event()
+            release_failed_un = threading.Event()
+            self.addCleanup(release_failed_un.set)
+            # Swap to a dedicated gate for uninstall fallback failure while keeping rollback worker paused.
+            orig_intercept = intercepted_finish
+
+            def intercepted_un_finish(paths, op_run_id, final_state, **kwargs):
+                if op_run_id == bad_rb["op_run_id"]:
+                    return orig_intercept(paths, op_run_id, final_state, **kwargs)
+                with wp._lock:
+                    heavy_held = pid in wp._running_heavy
+                finish_snapshots[op_run_id] = {"state": final_state, "heavy_held": heavy_held, "reconcile_held": False}
+                res = orig_finish(paths, op_run_id, final_state, **kwargs)
+                if final_state == "failed":
+                    failed_reached_un.set()
+                    release_failed_un.wait(5.0)
+                return res
+
+            with mock.patch.object(plugin_ops, "finish_op", side_effect=intercepted_un_finish):
+                with mock.patch.object(self.pm, "uninstall_plugin", side_effect=RuntimeError("unexpected uninstall crash")):
+                    _, bad_un, _ = wp.execute({"action": "uninstall", "plugin_id": pid, "keep_data": False})
+                    self.assertTrue(failed_reached_un.wait(8.0))
+                self.assertEqual(plugin_ops.get_op(self.paths, bad_un["op_run_id"])["state"], "failed")
+                self.assertFalse(finish_snapshots[bad_un["op_run_id"]]["heavy_held"])
+
+                # While BOTH failed rollback and failed uninstall workers are still paused after finish_op, retry uninstall!
+                _, ok_un, _ = wp.execute({"action": "uninstall", "plugin_id": pid, "keep_data": False})
+                release_failed_rb.set()
+                release_failed_un.set()
+                self.assertEqual(self._wait_op_settled(ok_un["op_run_id"])["state"], "succeeded")
+                wp.wait_workers(5.0)
 
 
 if __name__ == "__main__":

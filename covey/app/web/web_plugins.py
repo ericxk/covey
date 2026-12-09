@@ -1400,7 +1400,7 @@ class WebPlugins:
         self.upgrade_observe_seconds = float(upgrade_observe_seconds)
         self._lock = threading.RLock()
         self._fallback_manager: PluginManager | None = None
-        self._running_heavy: set[str] = set()
+        self._running_heavy: dict[str, object] = {}
         self._workers: set[threading.Thread] = set()
         self._market_status: dict[str, dict[str, Any]] = {}
         self._workbench_state: dict[tuple[str, str], dict[str, Any]] = {}
@@ -2938,15 +2938,53 @@ class WebPlugins:
                 shutil.rmtree(stage_dir, ignore_errors=True)
         return "已取消安装预览", {"ok": True}, False
 
-    def _claim_heavy(self, plugin_id: str) -> None:
+    def _claim_heavy(self, plugin_id: str) -> object:
+        token = object()
         with self._lock:
             if plugin_id in self._running_heavy:
                 raise ValueError(f"插件 {plugin_id} 已有安装或卸载操作正在进行，请稍候")
-            self._running_heavy.add(plugin_id)
+            self._running_heavy[plugin_id] = token
+        return token
 
-    def _release_heavy(self, plugin_id: str) -> None:
+    def _release_heavy(self, plugin_id: str, token: object | None = None) -> None:
         with self._lock:
-            self._running_heavy.discard(plugin_id)
+            if token is None or self._running_heavy.get(plugin_id) is token:
+                self._running_heavy.pop(plugin_id, None)
+
+    def _spawn_heavy_worker(
+        self,
+        paths: plugin_store.PluginPaths,
+        pid: str,
+        op_kind: str,
+        op_run_id: str,
+        claim_token: object,
+        run_op,
+    ) -> None:
+        mgr = self.manager()
+
+        def release() -> None:
+            self._release_heavy(pid, claim_token)
+
+        def worker() -> None:
+            try:
+                run_op(release)
+            except Exception as exc:  # noqa: BLE001 - guarantee op settles and log failure
+                release()
+                op_rec = plugin_ops.get_op(paths, op_run_id)
+                if op_rec is not None and op_rec.get("state") == "running":
+                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
+                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
+                self.runtime.log(f"web plugin {op_kind} {pid} failed: {type(exc).__name__}")
+            finally:
+                release()
+                self._notify_changed()
+
+        try:
+            self._spawn_worker(f"plugin-{op_kind}-{pid[:16]}", worker)
+        except Exception:
+            release()
+            plugin_ops.finish_op(paths, op_run_id, "failed", error="启动后台任务失败", retryable=True)
+            raise
 
     def _act_install_or_upgrade(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()
@@ -2970,44 +3008,43 @@ class WebPlugins:
         preview_id = clean["preview_id"]
         risk_ack = bool(clean["accept_unofficial_risk"] or not plan.get("requires_risk_ack"))
 
-        self._claim_heavy(pid)
+        claim_token = self._claim_heavy(pid)
         steps = (
             ("download", "verify", "unpack", "check", "stop", "install", "start")
             if op_kind == "upgrade"
             else ("download", "verify", "unpack", "check", "install", "start")
         )
+        op_run_id = ""
         try:
             op = plugin_ops.start_op(paths, pid, op_kind, steps)
             op_run_id = str(op["op_run_id"])
             for done_step in ("download", "verify", "unpack", "check"):
                 plugin_ops.update_step(paths, op_run_id, done_step, _STEP_DONE)
-        except Exception:
-            self._release_heavy(pid)
+        except Exception as exc:
+            self._release_heavy(pid, claim_token)
+            if op_run_id:
+                err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
+                plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
             raise
 
-        def worker() -> None:
-            try:
-                mgr.commit_install(
-                    preview_id,
-                    plan_hash,
-                    risk_acknowledged=risk_ack,
-                    enable_after=True,
-                    install_deps=True,
-                    observe_seconds=self.upgrade_observe_seconds,
-                    op_run_id=op_run_id,
-                    on_step=self._bump_change,
-                )
-            except Exception as exc:  # noqa: BLE001 - guarantee op settles and log failure
-                op_rec = plugin_ops.get_op(paths, op_run_id)
-                if op_rec is None or op_rec.get("state") == "running":
-                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                self.runtime.log(f"web plugin {op_kind} {pid} failed: {type(exc).__name__}")
-            finally:
-                self._release_heavy(pid)
-                self._notify_changed()
-
-        self._spawn_worker(f"plugin-{op_kind}-{pid[:16]}", worker)
+        self._spawn_heavy_worker(
+            paths,
+            pid,
+            op_kind,
+            op_run_id,
+            claim_token,
+            lambda before_finish: mgr.commit_install(
+                preview_id,
+                plan_hash,
+                risk_acknowledged=risk_ack,
+                enable_after=True,
+                install_deps=True,
+                observe_seconds=self.upgrade_observe_seconds,
+                op_run_id=op_run_id,
+                on_step=self._bump_change,
+                before_finish=before_finish,
+            ),
+        )
         label = "升级" if op_kind == "upgrade" else "安装"
         return f"已开始{label} {pid}", {"ok": True, "op_run_id": op_run_id}, True
 
@@ -3024,33 +3061,28 @@ class WebPlugins:
         if clean["version"] and clean["version"] != prev_ver:
             raise ValueError(f"可回滚版本为 {prev_ver}，与请求的 {clean['version']} 不一致")
 
-        self._claim_heavy(pid)
+        claim_token = self._claim_heavy(pid)
         try:
             op = plugin_ops.start_op(paths, pid, "rollback", ("stop", "install", "start"))
             op_run_id = str(op["op_run_id"])
         except Exception:
-            self._release_heavy(pid)
+            self._release_heavy(pid, claim_token)
             raise
 
-        def worker() -> None:
-            try:
-                mgr.rollback_plugin(
-                    pid,
-                    record_bad_version=True,
-                    op_run_id=op_run_id,
-                    on_step=self._bump_change,
-                )
-            except Exception as exc:  # noqa: BLE001
-                op_rec = plugin_ops.get_op(paths, op_run_id)
-                if op_rec is None or op_rec.get("state") == "running":
-                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                self.runtime.log(f"web plugin rollback {pid} failed: {type(exc).__name__}")
-            finally:
-                self._release_heavy(pid)
-                self._notify_changed()
-
-        self._spawn_worker(f"plugin-rollback-{pid[:16]}", worker)
+        self._spawn_heavy_worker(
+            paths,
+            pid,
+            "rollback",
+            op_run_id,
+            claim_token,
+            lambda before_finish: mgr.rollback_plugin(
+                pid,
+                record_bad_version=True,
+                op_run_id=op_run_id,
+                on_step=self._bump_change,
+                before_finish=before_finish,
+            ),
+        )
         return f"已开始将 {pid} 回滚到 {prev_ver}", {"ok": True, "op_run_id": op_run_id}, True
 
     def _act_uninstall(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
@@ -3065,33 +3097,28 @@ class WebPlugins:
         if blockers:
             raise ValueError("；".join(blockers))
 
-        self._claim_heavy(pid)
+        claim_token = self._claim_heavy(pid)
         try:
             op = plugin_ops.start_op(paths, pid, "uninstall", ("stop", "remove"))
             op_run_id = str(op["op_run_id"])
         except Exception:
-            self._release_heavy(pid)
+            self._release_heavy(pid, claim_token)
             raise
 
-        def worker() -> None:
-            try:
-                mgr.uninstall_plugin(
-                    pid,
-                    keep_data=keep_data,
-                    op_run_id=op_run_id,
-                    on_step=self._bump_change,
-                )
-            except Exception as exc:  # noqa: BLE001
-                op_rec = plugin_ops.get_op(paths, op_run_id)
-                if op_rec is None or op_rec.get("state") == "running":
-                    err_text = mgr.supervisor.log_ring(pid).sanitize(str(exc))
-                    plugin_ops.finish_op(paths, op_run_id, "failed", error=err_text, retryable=True)
-                self.runtime.log(f"web plugin uninstall {pid} failed: {type(exc).__name__}")
-            finally:
-                self._release_heavy(pid)
-                self._notify_changed()
-
-        self._spawn_worker(f"plugin-uninstall-{pid[:16]}", worker)
+        self._spawn_heavy_worker(
+            paths,
+            pid,
+            "uninstall",
+            op_run_id,
+            claim_token,
+            lambda before_finish: mgr.uninstall_plugin(
+                pid,
+                keep_data=keep_data,
+                op_run_id=op_run_id,
+                on_step=self._bump_change,
+                before_finish=before_finish,
+            ),
+        )
         return f"已开始卸载 {pid}", {"ok": True, "op_run_id": op_run_id}, True
 
     # -- light management actions ------------------------------------------------------------------------------------------

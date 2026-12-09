@@ -114,6 +114,26 @@ class PluginManager:
             include_official=include_official,
         )
 
+    def _settle_op(
+        self,
+        op_id: str,
+        outcome: tuple[str, str, str, bool] | None,
+        before_finish: Callable[[], None] | None,
+    ) -> None:
+        """Release caller-side exclusivity before marking ``op_id`` terminal in ``ops.json``."""
+        if before_finish is not None:
+            before_finish()
+        if outcome is not None:
+            state, error, next_action, retryable = outcome
+            plugin_ops.finish_op(
+                self.paths,
+                op_id,
+                state,
+                error=error,
+                next_action=next_action,
+                retryable=retryable,
+            )
+
     def commit_install(
         self,
         plan_id: str,
@@ -125,6 +145,7 @@ class PluginManager:
         observe_seconds: float = UPGRADE_OBSERVE_SECONDS,
         op_run_id: str | None = None,
         on_step: Callable[[], None] | None = None,
+        before_finish: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Step 2: commit a previewed install or upgrade with health verification and auto-rollback on upgrade."""
         stage_root = self.paths.staging_dir / plan_id
@@ -141,100 +162,108 @@ class PluginManager:
             op_id = op_run_id
             own_op = False
 
-        with self.supervisor.suspend_reconcile(plugin_id):
-            was_enabled = False
-            if is_upgrade:
-                prev_rec = plugin_store.get_installed(self.paths, plugin_id)
-                was_enabled = bool(prev_rec and prev_rec.get("enabled"))
-                plugin_ops.update_step(self.paths, op_id, "stop", "running")
-                self.supervisor.stop_plugin(plugin_id)
-                plugin_ops.update_step(self.paths, op_id, "stop", "done")
-            elif own_op:
-                plugin_ops.update_step(self.paths, op_id, "stop", "skipped")
+        outcome: tuple[str, str, str, bool] | None = None
+        try:
+            with self.supervisor.suspend_reconcile(plugin_id):
+                was_enabled = False
+                if is_upgrade:
+                    prev_rec = plugin_store.get_installed(self.paths, plugin_id)
+                    was_enabled = bool(prev_rec and prev_rec.get("enabled"))
+                    plugin_ops.update_step(self.paths, op_id, "stop", "running")
+                    self.supervisor.stop_plugin(plugin_id)
+                    plugin_ops.update_step(self.paths, op_id, "stop", "done")
+                elif own_op:
+                    plugin_ops.update_step(self.paths, op_id, "stop", "skipped")
 
-            plugin_ops.update_step(self.paths, op_id, "install", "running")
-            if on_step is not None:
-                on_step()
-            try:
-                result = plugin_market.commit_install(
-                    self.paths,
-                    plan_id,
-                    plan_hash,
-                    risk_acknowledged=risk_acknowledged,
-                    enable_after=was_enabled if is_upgrade else enable_after,
-                    install_deps=install_deps,
+                plugin_ops.update_step(self.paths, op_id, "install", "running")
+                if on_step is not None:
+                    on_step()
+                try:
+                    result = plugin_market.commit_install(
+                        self.paths,
+                        plan_id,
+                        plan_hash,
+                        risk_acknowledged=risk_acknowledged,
+                        enable_after=was_enabled if is_upgrade else enable_after,
+                        install_deps=install_deps,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                    plugin_ops.update_step(self.paths, op_id, "install", "failed", error=err_text)
+                    self.supervisor.record_registry_state(plugin_id)
+                    outcome = ("failed", err_text, "", True)
+                    raise
+                plugin_ops.update_step(self.paths, op_id, "install", "done")
+
+                record = result["record"]
+                needs_login = result.get("next_action") == "auth"
+                activation = str(record.get("activation", "on_call"))
+                should_start = (
+                    bool(record.get("enabled"))
+                    and not needs_login
+                    and record.get("runtime_kind") != "declarative"
+                    and (is_upgrade or activation == "on_startup")
                 )
-            except Exception as exc:  # noqa: BLE001
-                err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
-                plugin_ops.update_step(self.paths, op_id, "install", "failed", error=err_text)
-                plugin_ops.finish_op(self.paths, op_id, "failed", error=err_text, retryable=True)
-                self.supervisor.record_registry_state(plugin_id)
-                raise
-            plugin_ops.update_step(self.paths, op_id, "install", "done")
 
-            record = result["record"]
-            needs_login = result.get("next_action") == "auth"
-            activation = str(record.get("activation", "on_call"))
-            should_start = (
-                bool(record.get("enabled"))
-                and not needs_login
-                and record.get("runtime_kind") != "declarative"
-                and (is_upgrade or activation == "on_startup")
-            )
+                if not should_start:
+                    if record.get("enabled") and record.get("runtime_kind") == "declarative":
+                        managed = self.supervisor.get_managed(plugin_id)
+                        with managed.lock:
+                            managed.status = "running"
+                            managed.auth_state = "none"
+                            managed.last_error = ""
+                    plugin_ops.update_step(self.paths, op_id, "start", "skipped")
+                    self.supervisor.record_registry_state(plugin_id)
+                    if record.get("enabled"):
+                        self._emit_lifecycle("enabled", plugin_id)
+                    outcome = ("succeeded", "", result.get("next_action", ""), False)
+                    return {**result, "op_run_id": op_id, "rolled_back": False}
 
-            if not should_start:
-                if record.get("enabled") and record.get("runtime_kind") == "declarative":
-                    managed = self.supervisor.get_managed(plugin_id)
-                    with managed.lock:
-                        managed.status = "running"
-                        managed.auth_state = "none"
-                        managed.last_error = ""
-                plugin_ops.update_step(self.paths, op_id, "start", "skipped")
-                plugin_ops.finish_op(self.paths, op_id, "succeeded", next_action=result.get("next_action", ""))
+                plugin_ops.update_step(self.paths, op_id, "start", "running")
+                if on_step is not None:
+                    on_step()
+                try:
+                    if is_upgrade:
+                        self._verify_upgraded_plugin(plugin_id, activation, observe_seconds=observe_seconds)
+                    else:
+                        self.supervisor.start_plugin(plugin_id)
+                except Exception as exc:  # noqa: BLE001
+                    err_msg = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                    plugin_ops.update_step(self.paths, op_id, "start", "failed", error=err_msg)
+                    if is_upgrade and record.get("previous_version"):
+                        rb = self._auto_rollback_upgrade(plugin_id, was_enabled=was_enabled)
+                        outcome = (
+                            "failed",
+                            f"新版本健康检查失败，已自动回滚至 {rb['current_version']}：{err_msg}",
+                            "",
+                            False,
+                        )
+                        return {
+                            "ok": False,
+                            "plugin_id": plugin_id,
+                            "rolled_back": True,
+                            "current_version": rb["current_version"],
+                            "skipped_versions": rb["skipped_versions"],
+                            "error": err_msg,
+                            "op_run_id": op_id,
+                        }
+                    self.supervisor.record_registry_state(plugin_id)
+                    outcome = ("failed", err_msg, "", True)
+                    raise
+
+                plugin_ops.update_step(self.paths, op_id, "start", "done")
                 self.supervisor.record_registry_state(plugin_id)
                 if record.get("enabled"):
                     self._emit_lifecycle("enabled", plugin_id)
+                outcome = ("succeeded", "", result.get("next_action", ""), False)
                 return {**result, "op_run_id": op_id, "rolled_back": False}
-
-            plugin_ops.update_step(self.paths, op_id, "start", "running")
-            if on_step is not None:
-                on_step()
-            try:
-                if is_upgrade:
-                    self._verify_upgraded_plugin(plugin_id, activation, observe_seconds=observe_seconds)
-                else:
-                    self.supervisor.start_plugin(plugin_id)
-            except Exception as exc:  # noqa: BLE001
-                err_msg = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
-                plugin_ops.update_step(self.paths, op_id, "start", "failed", error=err_msg)
-                if is_upgrade and record.get("previous_version"):
-                    rb = self._auto_rollback_upgrade(plugin_id, was_enabled=was_enabled)
-                    plugin_ops.finish_op(
-                        self.paths,
-                        op_id,
-                        "failed",
-                        error=f"新版本健康检查失败，已自动回滚至 {rb['current_version']}：{err_msg}",
-                        retryable=False,
-                    )
-                    return {
-                        "ok": False,
-                        "plugin_id": plugin_id,
-                        "rolled_back": True,
-                        "current_version": rb["current_version"],
-                        "skipped_versions": rb["skipped_versions"],
-                        "error": err_msg,
-                        "op_run_id": op_id,
-                    }
-                plugin_ops.finish_op(self.paths, op_id, "failed", error=err_msg, retryable=True)
-                self.supervisor.record_registry_state(plugin_id)
-                raise
-
-            plugin_ops.update_step(self.paths, op_id, "start", "done")
-            plugin_ops.finish_op(self.paths, op_id, "succeeded", next_action=result.get("next_action", ""))
-            self.supervisor.record_registry_state(plugin_id)
-            if record.get("enabled"):
-                self._emit_lifecycle("enabled", plugin_id)
-            return {**result, "op_run_id": op_id, "rolled_back": False}
+        except Exception as exc:  # noqa: BLE001 - ensure op records failure if an unexpected step raises
+            if outcome is None:
+                err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                outcome = ("failed", err_text, "", True)
+            raise
+        finally:
+            self._settle_op(op_id, outcome, before_finish)
 
     def _verify_upgraded_plugin(self, plugin_id: str, activation: str, observe_seconds: float) -> None:
         if activation == "on_call":
@@ -278,6 +307,7 @@ class PluginManager:
         record_bad_version: bool = False,
         op_run_id: str | None = None,
         on_step: Callable[[], None] | None = None,
+        before_finish: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Manual single-step rollback to ``previous_version``."""
         if op_run_id is None:
@@ -286,51 +316,60 @@ class PluginManager:
         else:
             op_id = op_run_id
 
-        with self.supervisor.suspend_reconcile(plugin_id):
-            plugin_ops.update_step(self.paths, op_id, "stop", "running")
-            self.supervisor.stop_plugin(plugin_id)
-            self.supervisor.reset_circuit(plugin_id)
-            plugin_ops.update_step(self.paths, op_id, "stop", "done")
-            plugin_ops.update_step(self.paths, op_id, "install", "running")
-            if on_step is not None:
-                on_step()
-            try:
-                rb = plugin_market.rollback_plugin(
-                    self.paths,
-                    plugin_id,
-                    record_bad_version=record_bad_version,
-                )
-            except Exception as exc:  # noqa: BLE001
-                err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
-                plugin_ops.update_step(self.paths, op_id, "install", "failed", error=err_text)
-                plugin_ops.finish_op(self.paths, op_id, "failed", error=err_text, retryable=True)
-                self.supervisor.record_registry_state(plugin_id)
-                raise
-            plugin_ops.update_step(self.paths, op_id, "install", "done")
-            record = rb["record"]
-            if (
-                record.get("enabled")
-                and record.get("activation") == "on_startup"
-                and record.get("runtime_kind") != "declarative"
-            ):
-                plugin_ops.update_step(self.paths, op_id, "start", "running")
+        outcome: tuple[str, str, str, bool] | None = None
+        try:
+            with self.supervisor.suspend_reconcile(plugin_id):
+                plugin_ops.update_step(self.paths, op_id, "stop", "running")
+                self.supervisor.stop_plugin(plugin_id)
+                self.supervisor.reset_circuit(plugin_id)
+                plugin_ops.update_step(self.paths, op_id, "stop", "done")
+                plugin_ops.update_step(self.paths, op_id, "install", "running")
                 if on_step is not None:
                     on_step()
                 try:
-                    self.supervisor.start_plugin(plugin_id)
+                    rb = plugin_market.rollback_plugin(
+                        self.paths,
+                        plugin_id,
+                        record_bad_version=record_bad_version,
+                    )
                 except Exception as exc:  # noqa: BLE001
                     err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
-                    plugin_ops.update_step(self.paths, op_id, "start", "failed", error=err_text)
-                    plugin_ops.finish_op(self.paths, op_id, "failed", error=err_text, retryable=True)
+                    plugin_ops.update_step(self.paths, op_id, "install", "failed", error=err_text)
                     self.supervisor.record_registry_state(plugin_id)
+                    outcome = ("failed", err_text, "", True)
                     raise
-                plugin_ops.update_step(self.paths, op_id, "start", "done")
-            else:
-                plugin_ops.update_step(self.paths, op_id, "start", "skipped")
-            plugin_ops.finish_op(self.paths, op_id, "succeeded")
-            self.supervisor.record_registry_state(plugin_id)
-            self._emit_lifecycle("rolled_back", plugin_id)
-            return {**rb, "op_run_id": op_id}
+                plugin_ops.update_step(self.paths, op_id, "install", "done")
+                record = rb["record"]
+                if (
+                    record.get("enabled")
+                    and record.get("activation") == "on_startup"
+                    and record.get("runtime_kind") != "declarative"
+                ):
+                    plugin_ops.update_step(self.paths, op_id, "start", "running")
+                    if on_step is not None:
+                        on_step()
+                    try:
+                        self.supervisor.start_plugin(plugin_id)
+                    except Exception as exc:  # noqa: BLE001
+                        err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                        plugin_ops.update_step(self.paths, op_id, "start", "failed", error=err_text)
+                        self.supervisor.record_registry_state(plugin_id)
+                        outcome = ("failed", err_text, "", True)
+                        raise
+                    plugin_ops.update_step(self.paths, op_id, "start", "done")
+                else:
+                    plugin_ops.update_step(self.paths, op_id, "start", "skipped")
+                self.supervisor.record_registry_state(plugin_id)
+                self._emit_lifecycle("rolled_back", plugin_id)
+                outcome = ("succeeded", "", "", False)
+                return {**rb, "op_run_id": op_id}
+        except Exception as exc:  # noqa: BLE001 - ensure op records failure if an unexpected step raises
+            if outcome is None:
+                err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                outcome = ("failed", err_text, "", True)
+            raise
+        finally:
+            self._settle_op(op_id, outcome, before_finish)
 
     def uninstall_plugin(
         self,
@@ -338,6 +377,7 @@ class PluginManager:
         keep_data: bool = True,
         op_run_id: str | None = None,
         on_step: Callable[[], None] | None = None,
+        before_finish: Callable[[], None] | None = None,
     ) -> dict[str, Any]:
         """Stop subprocess, wipe secret redactor state and execute two-phase uninstall with mandatory secret shred."""
         if op_run_id is None:
@@ -346,33 +386,42 @@ class PluginManager:
         else:
             op_id = op_run_id
 
-        with self.supervisor.suspend_reconcile(plugin_id):
-            blockers = plugin_market.check_uninstall_blockers(self.paths, plugin_id)
-            if blockers:
-                err_text = "；".join(blockers)
-                plugin_ops.update_step(self.paths, op_id, "stop", "failed", error=err_text)
-                plugin_ops.finish_op(self.paths, op_id, "failed", error=err_text, retryable=False)
-                raise plugin_market.MarketError(err_text)
+        outcome: tuple[str, str, str, bool] | None = None
+        try:
+            with self.supervisor.suspend_reconcile(plugin_id):
+                blockers = plugin_market.check_uninstall_blockers(self.paths, plugin_id)
+                if blockers:
+                    err_text = "；".join(blockers)
+                    plugin_ops.update_step(self.paths, op_id, "stop", "failed", error=err_text)
+                    outcome = ("failed", err_text, "", False)
+                    raise plugin_market.MarketError(err_text)
 
-            plugin_ops.update_step(self.paths, op_id, "stop", "running")
-            self.supervisor.clear_plugin(plugin_id)
-            plugin_ops.update_step(self.paths, op_id, "stop", "done")
-            plugin_ops.update_step(self.paths, op_id, "remove", "running")
-            if on_step is not None:
-                on_step()
-            try:
-                result = plugin_market.uninstall_plugin(self.paths, plugin_id, keep_data=keep_data)
-            except Exception as exc:  # noqa: BLE001
-                err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
-                plugin_ops.update_step(self.paths, op_id, "remove", "failed", error=err_text)
-                plugin_ops.finish_op(self.paths, op_id, "failed", error=err_text, retryable=True)
+                plugin_ops.update_step(self.paths, op_id, "stop", "running")
+                self.supervisor.clear_plugin(plugin_id)
+                plugin_ops.update_step(self.paths, op_id, "stop", "done")
+                plugin_ops.update_step(self.paths, op_id, "remove", "running")
+                if on_step is not None:
+                    on_step()
+                try:
+                    result = plugin_market.uninstall_plugin(self.paths, plugin_id, keep_data=keep_data)
+                except Exception as exc:  # noqa: BLE001
+                    err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                    plugin_ops.update_step(self.paths, op_id, "remove", "failed", error=err_text)
+                    self.supervisor.record_registry_state(plugin_id)
+                    outcome = ("failed", err_text, "", True)
+                    raise
+                plugin_ops.update_step(self.paths, op_id, "remove", "done")
                 self.supervisor.record_registry_state(plugin_id)
-                raise
-            plugin_ops.update_step(self.paths, op_id, "remove", "done")
-            plugin_ops.finish_op(self.paths, op_id, "succeeded")
-            self.supervisor.record_registry_state(plugin_id)
-            self._emit_lifecycle("uninstalled", plugin_id)
-            return {**result, "op_run_id": op_id}
+                self._emit_lifecycle("uninstalled", plugin_id)
+                outcome = ("succeeded", "", "", False)
+                return {**result, "op_run_id": op_id}
+        except Exception as exc:  # noqa: BLE001 - ensure op records failure if an unexpected step raises
+            if outcome is None:
+                err_text = self.supervisor.log_ring(plugin_id).sanitize(str(exc))
+                outcome = ("failed", err_text, "", True)
+            raise
+        finally:
+            self._settle_op(op_id, outcome, before_finish)
 
     def enable_plugin(self, plugin_id: str) -> dict[str, Any]:
         """Hot-enable an installed v1 plugin (clearing any crash circuit breaker) and start if ``on_startup``."""
