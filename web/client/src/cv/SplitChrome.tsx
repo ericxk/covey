@@ -7,9 +7,9 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Activity, ChevronDown, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
+import { Activity, ChevronDown, FileText, Folder, GripVertical, LayoutDashboard, Maximize2, Minimize2, NotebookPen, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
-import { useSettings } from '@client/src/hooks/use-workbench';
+import { useSettings, useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { Dot } from './ui';
 import { pluginsSupported } from './plugins';
@@ -49,12 +49,16 @@ import {
 
 import { SplitPaneMoreMenu } from './SplitPaneMoreMenu';
 import { useTopicPaneActions } from './PaneContext';
+import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
+import { isNotesSupported } from './noteModel';
+import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
 
 function paneMetaOf(
   target: PaneTarget,
   snap: SnapshotResponse | undefined,
   live: boolean,
   appItem?: WorkbenchAppItem,
+  docTitleOverride?: string,
 ): { title: string; code: string; tone: ReturnType<typeof selectTopicView>['tone'] | null; avatar?: string } {
   const qKeys: Set<string> = openQuestionKeys(snap);
   if (target.kind === 'board') {
@@ -62,6 +66,10 @@ function paneMetaOf(
   }
   if (target.kind === 'app') {
     return { title: appItem?.title ?? target.key, code: '', tone: null };
+  }
+  if (target.kind === 'doc') {
+    const docMeta = resolveDocDisplayMeta(target.key, snap, { docTitleOverride });
+    return { title: docMeta.title, code: docMeta.code, tone: null };
   }
   if (target.kind === 'activity') {
     return { title: '全部动态', code: '', tone: null };
@@ -170,6 +178,16 @@ export const SplitPaneHeader: React.FC<{
 }) => {
   const mac: boolean = useMemo(() => isMacPlatform(), []);
   const ops = useSettings().data?.data?.ops;
+  const webContract: number | undefined = useWebContract();
+  const webOps: readonly string[] | undefined = useWebOps();
+  const noteSupported: boolean = isNotesSupported(webContract, webOps);
+  const globalNote = useGlobalNoteRailState();
+  const parsedDoc = pane.target.kind === 'doc' ? parseDocKey(pane.target.key) : null;
+  const docLiveTitle: string | undefined = useNoteStore((s) => (
+    parsedDoc?.docKind === 'note'
+      ? s.entries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
+      : undefined
+  ));
   const pluginsIdx = usePluginsIndex(pluginsSupported(ops) && pane.target.kind === 'app', false);
   const appItem: WorkbenchAppItem | undefined = useMemo(() => {
     if (pane.target.kind !== 'app') return undefined;
@@ -181,7 +199,14 @@ export const SplitPaneHeader: React.FC<{
   const activeTopicNote = pane.target.kind === 'topic' && topicActions && topicActions.topicKey === pane.target.key && topicActions.toggleNote
     ? topicActions
     : null;
-  const meta = useMemo(() => paneMetaOf(pane.target, snap, live, appItem), [pane.target, snap, live, appItem]);
+  const projPaneKey: string = pane.target.kind === 'project' ? pane.target.key : '';
+  const activeProjectNote = projPaneKey && noteSupported
+    ? {
+        noteOpen: globalNote.open && globalNote.activeTarget?.scope === 'project' && globalNote.activeTarget.key === projPaneKey,
+        toggleNote: () => toggleGlobalNoteRail({ scope: 'project', key: projPaneKey, projectKey: projPaneKey }),
+      }
+    : null;
+  const meta = useMemo(() => paneMetaOf(pane.target, snap, live, appItem, docLiveTitle), [pane.target, snap, live, appItem, docLiveTitle]);
   const projSub: string = pane.target.kind === 'project' ? (pane.target.sub ?? '') : '';
   const activeProjTab: 'chat' | 'brief' | 'memory' = projSub.startsWith('/brief') || projSub.startsWith('/rail')
     ? 'brief'
@@ -298,6 +323,8 @@ export const SplitPaneHeader: React.FC<{
             meta.tone ? <Dot tone={meta.tone} /> : <RoleAvatar name="butler" size={14} />
           ) : pane.target.kind === 'project' ? (
             meta.tone ? <Dot tone={meta.tone} /> : <Folder className="sp-ic" />
+          ) : pane.target.kind === 'doc' ? (
+            <FileText className="sp-ic" />
           ) : (
             <Dot tone={meta.tone ?? 'idle'} />
           )}
@@ -406,6 +433,22 @@ export const SplitPaneHeader: React.FC<{
             <NotebookPen strokeWidth={1.6} aria-hidden="true" />
             <span>笔记</span>
             {activeTopicNote.noteUnsentCount ? <span className="nr-open-n short">{activeTopicNote.noteUnsentCount}</span> : null}
+          </button>
+        ) : activeProjectNote ? (
+          <button
+            type="button"
+            className={`sp-note-btn short${activeProjectNote.noteOpen ? ' is-on' : ''}`}
+            data-testid={`split-pane-note-${pane.id}`}
+            aria-pressed={activeProjectNote.noteOpen}
+            aria-label={activeProjectNote.noteOpen ? '收起专项总记' : '打开专项总记'}
+            title="专项总记"
+            onClick={(e: React.MouseEvent) => {
+              e.stopPropagation();
+              activeProjectNote.toggleNote();
+            }}
+          >
+            <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+            <span>笔记</span>
           </button>
         ) : null}
         <SplitPaneMoreMenu pane={pane} snap={snap} />

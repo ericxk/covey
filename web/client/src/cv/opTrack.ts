@@ -115,7 +115,12 @@ export function pullPlan(body: Pick<OutboxRequest, 'kind' | 'topic_key' | 'paylo
   if (kind === 'seen' || kind === 'topic_pin' || kind === 'topic_rename' || kind === 'topic_move' || kind === 'project_rename' || kind === 'project_avatar' || kind === 'steps_fetch' || kind === 'share_doc') return { all: [], follow: [] };
   if (kind === 'note_op') {
     const action: string = typeof body.payload?.action === 'string' ? body.payload.action : '';
-    return action === 'fetch' ? { all: [], follow: [] } : { all: [{ t: 'snapshot' }], follow: [] };
+    return (
+      action === 'fetch'
+      || action === 'doc_fetch_view'
+      || action === 'doc_comments'
+      || action === 'doc_append_excerpt'
+    ) ? { all: [], follow: [] } : { all: [{ t: 'snapshot' }], follow: [] };
   }
   const own: Pull[] = [];
   if (body.topic_key) own.push({ t: 'turns', key: body.topic_key });

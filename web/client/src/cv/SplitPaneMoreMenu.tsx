@@ -27,6 +27,7 @@ import {
 import { toast } from 'sonner';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useNavigate } from 'react-router-dom';
+import { useWebContract, useWebOps } from '@client/src/hooks/use-workbench';
 import {
   activityHref,
   butlerActionFlags,
@@ -56,6 +57,9 @@ import { nextMenuFocusIndex, paneMoreCapabilities, paneTargetPathname, type Pane
 import { ProjectRenameInput, RenameInput } from './TitleEdit';
 import { useTick } from './ui';
 import { portalRoot } from './useFloatingPop';
+import { parseDocKey } from './docRoute';
+import { isNotesSupported } from './noteModel';
+import { toggleGlobalNoteRail, useGlobalNoteRailState, useNoteStore } from './noteStore';
 
 type PopView = 'menu' | 'rename' | 'members' | 'session';
 
@@ -121,6 +125,16 @@ export const SplitPaneMoreMenu: React.FC<{
   const caps: ActionCaps = useActionCaps();
   const pinTopic = usePinTopic();
   const topicActions = useTopicPaneActions(paneId);
+  const webContract: number | undefined = useWebContract();
+  const webOps: readonly string[] | undefined = useWebOps();
+  const noteSupported: boolean = isNotesSupported(webContract, webOps);
+  const globalNote = useGlobalNoteRailState();
+  const parsedDoc = pane.target.kind === 'doc' ? parseDocKey(pane.target.key) : null;
+  const docLiveUrl: string | undefined = useNoteStore((s) => (
+    parsedDoc?.docKind === 'note'
+      ? s.entries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_url
+      : undefined
+  ));
   const now: number = useTick(60_000);
 
   const [triggerRect, setTriggerRect] = useState<RectBox | null>(null);
@@ -173,7 +187,7 @@ export const SplitPaneMoreMenu: React.FC<{
     }
   }, []);
 
-  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' || pane.target.kind === 'app' ? pane.target.key : ''}`;
+  const targetSig: string = `${pane.target.kind}:${pane.target.kind === 'topic' || pane.target.kind === 'project' || pane.target.kind === 'app' || pane.target.kind === 'doc' ? pane.target.key : ''}`;
   useEffect(() => {
     close();
   }, [targetSig, close]);
@@ -223,17 +237,26 @@ export const SplitPaneMoreMenu: React.FC<{
   const tFlags = topic ? topicActionFlags(topic, caps, snap?.projects ?? []) : null;
   const pFlags = project ? projectActionFlags(project, caps) : null;
   const bFlags = butlerActionFlags(caps);
+  const projectNoteOpen: boolean = Boolean(
+    project && globalNote.open && globalNote.activeTarget?.scope === 'project' && globalNote.activeTarget.key === project.key,
+  );
+  const docSnapUrl: string | undefined = parsedDoc?.docKind === 'note'
+    ? (parsedDoc.scope === 'project'
+        ? snap?.projects.find((p: SnapshotProject) => p.key === parsedDoc.targetKey)?.note_meta?.feishu?.doc_url
+        : snap?.topics.find((t: SnapshotTopic) => t.key === parsedDoc.targetKey)?.note_meta?.feishu?.doc_url)
+    : undefined;
+  const docFeishuUrl: string | undefined = docLiveUrl || docSnapUrl;
 
   const menuCaps = paneMoreCapabilities({
     kind: pane.target.kind,
     hasTarget: pane.target.kind === 'topic' ? Boolean(topic) : pane.target.kind === 'project' ? Boolean(project) : true,
     hasDrawer: Boolean(activeTopicActions),
-    hasNote: Boolean(activeTopicActions?.toggleNote),
+    hasNote: Boolean(activeTopicActions?.toggleNote) || (pane.target.kind === 'project' && Boolean(project) && noteSupported),
     hasHeadAction: Boolean(activeTopicActions?.headActionLabel && activeTopicActions.runHeadAction),
     canPin: Boolean(tFlags?.pin),
     canRename: Boolean(pane.target.kind === 'topic' ? tFlags?.rename : pFlags?.rename),
     canOpenProject: Boolean(tFlags?.openProject),
-    hasFeishuUrl: Boolean(topic?.chat?.open_url),
+    hasFeishuUrl: Boolean(topic?.chat?.open_url) || Boolean(docFeishuUrl),
     canNewTopic: Boolean(pane.target.kind === 'project' ? pFlags?.newTopic : pane.target.kind === 'butler' ? bFlags.newTopic : false),
     canAvatar: Boolean(pFlags?.avatar),
     hasSession: Boolean(sessionView),
@@ -244,7 +267,7 @@ export const SplitPaneMoreMenu: React.FC<{
         ? tFlags?.copyLink
         : pane.target.kind === 'project'
           ? pFlags?.copyLink
-          : pane.target.kind === 'app' || pane.target.kind === 'activity'
+          : pane.target.kind === 'app' || pane.target.kind === 'activity' || pane.target.kind === 'doc'
             ? true
             : bFlags.copyLink,
     ),
@@ -544,6 +567,21 @@ export const SplitPaneMoreMenu: React.FC<{
                 </>
               ) : pane.target.kind === 'project' && project && pFlags ? (
                 <>
+                  {noteSupported ? (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      data-testid="split-more-note"
+                      onClick={() => {
+                        close();
+                        toggleGlobalNoteRail({ scope: 'project', key: project.key, projectKey: project.key });
+                      }}
+                    >
+                      <NotebookPen className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">{projectNoteOpen ? '收起专项总记' : '打开专项总记'}</span>
+                    </button>
+                  ) : null}
                   {pFlags.newTopic ? (
                     <button
                       type="button"
@@ -708,6 +746,36 @@ export const SplitPaneMoreMenu: React.FC<{
                   <Link2 className="sp-more-ic" aria-hidden="true" />
                   <span className="sp-more-tx">复制链接</span>
                 </button>
+              ) : pane.target.kind === 'doc' ? (
+                <>
+                  {docFeishuUrl ? (
+                    <a
+                      role="menuitem"
+                      className="wt-mi sp-more-item"
+                      href={docFeishuUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      data-testid="split-more-feishu"
+                      onClick={() => close()}
+                    >
+                      <ExternalLink className="sp-more-ic" aria-hidden="true" />
+                      <span className="sp-more-tx">在飞书打开</span>
+                    </a>
+                  ) : null}
+                  <button
+                    type="button"
+                    role="menuitem"
+                    className="wt-mi sp-more-item"
+                    data-testid="split-more-copy"
+                    onClick={() => {
+                      copyActionLink(paneTargetPathname(pane.target));
+                      close({ restoreFocus: true });
+                    }}
+                  >
+                    <Link2 className="sp-more-ic" aria-hidden="true" />
+                    <span className="sp-more-tx">复制链接</span>
+                  </button>
+                </>
               ) : null}
             </div>,
             portalRoot(),

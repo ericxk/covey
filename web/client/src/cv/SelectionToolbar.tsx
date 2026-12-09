@@ -16,6 +16,7 @@ export interface SelectionPopoverState {
   y: number;
   text: string;
   seq?: number;
+  origSeq?: number;
   topicKey?: string;
   roomKey?: string;
   heading?: string;
@@ -59,6 +60,7 @@ export function resolveFeedSelection(
     y: coords.y,
     text,
     ...(ctx.seq ? { seq: ctx.seq } : {}),
+    ...(ctx.origSeq ? { origSeq: ctx.origSeq } : {}),
     ...(ctx.topicKey ? { topicKey: ctx.topicKey } : {}),
     ...(roomKey ? { roomKey } : {}),
     ...(heading ? { heading } : {}),

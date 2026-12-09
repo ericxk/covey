@@ -77,7 +77,7 @@ export const OwnerBubble = React.memo(function OwnerBubble({ o, answers, hl, rou
     ? local.length === o.images.length ? o.images.map((img: TurnImage, i: number): DrawnImage => (img.gone ? img : { ...img, src: local[i].src })) : o.images
     : local.length ? local : undefined;
   return (
-    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}${fail ? ' is-failed' : ''}`} data-seq={o.seq} data-topic-key={o.topic_key || undefined} data-testid={fail ? 'owner-failed-bubble' : undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
+    <div className={`um${imgs?.length ? ' has-img' : ''}${qa ? ' has-qa' : ''}${quote ? ' has-quote' : ''}${fail ? ' is-failed' : ''}`} data-seq={o.seq} data-orig-seq={(o as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={o.topic_key || undefined} data-testid={fail ? 'owner-failed-bubble' : undefined} style={hl ? { boxShadow: JUMP_RING } : undefined}>
       <div className="um-tx">
         {label ? (
           <span className="a-who">
@@ -281,6 +281,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
       <div
         className="msg msg-stopped-slim"
         data-seq={turn.seq}
+        data-orig-seq={(turn as TurnView & { orig_seq?: number }).orig_seq || undefined}
         data-topic-key={turn.topic_key || topicKey || undefined}
         data-room-key={roomKey}
         data-testid="stopped-slim-turn"
@@ -337,7 +338,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   }
 
   return (
-    <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-home-read={homeRead ? '1' : undefined} style={ring}>
+    <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-orig-seq={(turn as TurnView & { orig_seq?: number }).orig_seq || undefined} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-home-read={homeRead ? '1' : undefined} style={ring}>
       {/* 第 1 块：头行 + 承接锚点 */}
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}

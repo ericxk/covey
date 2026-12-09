@@ -16,6 +16,16 @@
 }
 
 @layer ui {
+  /* 工作区主内容行容器（桌面端并排承载 .sp-stage 与 .gnr-rail，移动端保持纵向透传） */
+  .cv .ws-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    min-width: 0;
+    position: relative;
+  }
+
   /* 保活窗格内容承载层：单屏与手机端与 .kp 保持一致的纵向弹性盒，切分屏不换父节点 */
   .cv .kp-body {
     display: flex;
@@ -206,6 +216,17 @@
   }
 
   /* 2. 极简通纸 12px 圆角主舞台（单屏/分屏共享同一张纯白/暖炭大通纸，嵌在 L0 暖石外槽内） */
+  .cv:not(.m) .ws-body {
+    flex-direction: row;
+    gap: var(--sp-2);
+    padding: 0 var(--sp-2) var(--sp-2) 0;
+  }
+
+  .cv:not(.m) .ws-body.is-settings {
+    gap: 0;
+    padding: 0;
+  }
+
   .cv:not(.m) .sp-stage {
     --bg: var(--d-paper-bg);
     position: relative;
@@ -220,6 +241,10 @@
     background: var(--d-paper-bg);
     box-shadow: var(--d-paper-shadow);
     overflow: hidden;
+  }
+
+  .cv:not(.m) .ws-body > .sp-stage {
+    margin: 0;
   }
 
   .cv:not(.m) .sp-stage.is-split {

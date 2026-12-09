@@ -6,7 +6,10 @@ import React from 'react';
 
 export interface NoteExcerptRequest {
   text: string;
+  /** DOM 展示轮次号（负责人房间为重编后的 displaySeq） */
   seq?: number;
+  /** 原话题真实轮次号（优先取 data-orig-seq，避免负责人房间重编导致回跳错位） */
+  origSeq?: number;
   topicKey?: string;
   heading?: string;
   kind: 'selection' | 'paragraph' | 'table';
@@ -18,9 +21,10 @@ export interface NoteExcerptContextValue {
 
 export const NoteExcerptCtx = React.createContext<NoteExcerptContextValue | null>(null);
 
-/** 从正文内任意元素向上读取所属轮次的 seq 与 topicKey，并尽量找同段前方的最近标题作为 §锚点名 */
+/** 从正文内任意元素向上读取所属轮次的 seq、origSeq 与 topicKey，并尽量找同段前方的最近标题作为 §锚点名 */
 export function extractTurnContextFromElement(el: Element | null): {
   seq?: number;
+  origSeq?: number;
   topicKey?: string;
   heading?: string;
 } {
@@ -29,6 +33,9 @@ export function extractTurnContextFromElement(el: Element | null): {
   const rawSeq: string = turnHost?.getAttribute('data-seq') ?? '';
   const seqNum: number = Number(rawSeq);
   const seq: number | undefined = Number.isFinite(seqNum) && seqNum > 0 ? seqNum : undefined;
+  const rawOrigSeq: string = turnHost?.getAttribute('data-orig-seq') ?? '';
+  const origSeqNum: number = Number(rawOrigSeq);
+  const origSeq: number | undefined = Number.isFinite(origSeqNum) && origSeqNum > 0 ? origSeqNum : seq;
   const topicKey: string | undefined = turnHost?.getAttribute('data-topic-key') || undefined;
 
   let heading: string | undefined;
@@ -51,7 +58,7 @@ export function extractTurnContextFromElement(el: Element | null): {
       }
     }
   }
-  return { ...(seq ? { seq } : {}), ...(topicKey ? { topicKey } : {}), ...(heading ? { heading } : {}) };
+  return { ...(seq ? { seq } : {}), ...(origSeq ? { origSeq } : {}), ...(topicKey ? { topicKey } : {}), ...(heading ? { heading } : {}) };
 }
 
 /** 提取元素纯文本，跳过摘录按钮自身（data-note-ui="1"） */

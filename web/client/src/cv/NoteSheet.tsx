@@ -1,26 +1,26 @@
 /**
- * 手机端（390px）精读笔记半屏抽屉：
+ * 手机端（390px）飞书直连笔记半屏抽屉：
  * - 复用 cv/m/Sheet.tsx，默认 65dvh 半屏高度露出上方对话原文；按 Esc 不关（closeOnEscape={false}），点遮罩或往下拉才关；
- * - 支持一键展开至 92dvh 与滚顶下拉手势关闭，全部交互触控区 >= 44px、输入框字号 16px 防缩放。
+ * - 默认打开暖石「精读」视图，支持一键展开至 92dvh 与滚顶下拉手势关闭，全部交互触控区 >= 44px。
  */
 import React, { useEffect, useState } from 'react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { Sheet } from './m/Sheet';
 import { NoteBody } from './NoteBody';
-import type { NoteAnchorInfo } from './noteModel';
 import './notes.css';
 
 export interface NoteSheetProps {
   open: boolean;
   onClose: () => void;
-  topic: SnapshotTopic | undefined;
-  topicKey: string;
-  topicTitle: string;
+  topic?: SnapshotTopic;
+  topicKey?: string;
+  topicTitle?: string;
   project?: SnapshotProject;
+  projectKey?: string;
+  fixedScope?: 'project';
   topicReadOnly?: boolean;
   noteReadOnly?: boolean;
-  onInsertComposer: (markdown: string) => void;
-  onJumpAnchor: (anchor: NoteAnchorInfo) => void;
+  onInsertComposer?: (markdown: string) => void;
   onNavigateTopic?: (topicKey: string) => void;
 }
 
@@ -28,20 +28,21 @@ export const NoteSheet: React.FC<NoteSheetProps> = ({
   open,
   onClose,
   topic,
-  topicKey,
-  topicTitle,
+  topicKey = '',
+  topicTitle = '',
   project,
+  projectKey = '',
+  fixedScope,
   topicReadOnly = false,
   noteReadOnly = false,
   onInsertComposer,
-  onJumpAnchor,
   onNavigateTopic,
 }) => {
   const [expanded, setExpanded] = useState<boolean>(false);
 
   useEffect(() => {
     if (!open) setExpanded(false);
-  }, [open, topicKey]);
+  }, [open, topicKey, projectKey]);
 
   return (
     <Sheet
@@ -56,6 +57,8 @@ export const NoteSheet: React.FC<NoteSheetProps> = ({
         topicKey={topicKey}
         topicTitle={topicTitle}
         project={project}
+        projectKey={projectKey}
+        fixedScope={fixedScope}
         topicReadOnly={topicReadOnly}
         noteReadOnly={noteReadOnly}
         mobile
@@ -63,10 +66,6 @@ export const NoteSheet: React.FC<NoteSheetProps> = ({
         onToggleExpand={() => setExpanded((v: boolean) => !v)}
         onClose={onClose}
         onInsertComposer={onInsertComposer}
-        onJumpAnchor={(anchor: NoteAnchorInfo) => {
-          onClose();
-          window.requestAnimationFrame(() => onJumpAnchor(anchor));
-        }}
         onNavigateTopic={onNavigateTopic}
       />
     </Sheet>

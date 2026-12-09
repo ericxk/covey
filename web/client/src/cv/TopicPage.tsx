@@ -56,22 +56,22 @@ import { MemoryList, useV43TopicEntries } from './MemoryList';
 import { OwnerSendTopicBanner } from './OwnerSendCard';
 import { briefOf } from './memoryCenter';
 import { useTopicOverlayOps } from './sendOp';
-import { NoteRail } from './NoteRail';
 import { TopicHeadMore } from './TopicHeadMore';
 import { NoteSheet } from './NoteSheet';
-import { jumpToNoteAnchor } from './noteAnchorJump';
 import type { NoteExcerptRequest } from './noteExcerptCtx';
-import { buildExcerptMarkdown, isNotesSupported, type NoteAnchorInfo } from './noteModel';
+import { buildFeishuExcerptMarkdown, isNotesSupported, isProjectNoteEnded } from './noteModel';
 import {
   appendExcerptToNote,
-  fetchNote,
-  selectNoteEntry,
-  setNoteRailOpen,
-  toggleNoteRail,
+  dispatchNoteComposerInsert,
+  setMobileNoteOpen,
+  toggleGlobalNoteRail,
+  toggleMobileNoteOpen,
+  useGlobalNoteRailState,
+  useMobileNoteOpen,
+  useNoteComposerAppendSignal,
   useNoteEntry,
-  useNoteRailOpen,
   useNoteScopeForTopic,
-  useNoteStore,
+  useStashedExcerpts,
 } from './noteStore';
 
 /** 网页上只能看的话题（如机器人已不在该群）：说明原因，仍支持置顶、改名与记为看过 */
@@ -548,11 +548,10 @@ const TopicPage: React.FC = () => {
   const holdNow: boolean = enterHold(asking, loc.search);
   const [seenKey, setSeenKey] = useState<string>(key);
   const [holdKey, setHoldKey] = useState<string>(holdNow ? key : '');
-  const [composerAppendSignal, setComposerAppendSignal] = useState<{ id: number; topicKey: string; text: string } | null>(null);
+  const composerAppendSignal = useNoteComposerAppendSignal(key);
   if (seenKey !== key) {
     setSeenKey(key);
     setHoldKey(holdNow ? key : '');
-    if (composerAppendSignal !== null) setComposerAppendSignal(null);
   }
   const hold: boolean = !!key && holdKey === key;
   useEffect(() => {
@@ -567,7 +566,19 @@ const TopicPage: React.FC = () => {
   const webContract: number | undefined = useWebContract();
   const webOps: readonly string[] | undefined = useWebOps();
   const noteSupported: boolean = isNotesSupported(webContract, webOps);
-  const noteOpen: boolean = useNoteRailOpen(paneId) && noteSupported;
+  const globalNote = useGlobalNoteRailState();
+  const mobileNoteOpen: boolean = useMobileNoteOpen('topic', key);
+  const noteOpen: boolean = noteSupported && (
+    desktop
+      ? Boolean(
+          globalNote.open
+          && (
+            globalNote.activeTarget?.topicKey === key
+            || (globalNote.activeTarget?.scope === 'topic' && globalNote.activeTarget.key === key)
+          ),
+        )
+      : mobileNoteOpen
+  );
   useEffect(() => {
     if (hasRailParam) setDrawerOpen(true);
   }, [hasRailParam, key]);
@@ -588,10 +599,8 @@ const TopicPage: React.FC = () => {
   const noteScope = useNoteScopeForTopic(key, Boolean(topicProject));
   const activeNoteKey: string = noteScope === 'project' && topicProject ? topicProject.key : key;
   const activeNoteEntry = useNoteEntry(noteScope, activeNoteKey);
-  const topicNoteEntry = useNoteEntry('topic', key);
-  const noteUnsentCount: number = topicNoteEntry.loaded
-    ? topicNoteEntry.unsentCount
-    : (t?.note_meta?.unsent_count ?? 0);
+  const stashedExcerpts = useStashedExcerpts(noteScope, activeNoteKey);
+  const noteUnsentCount: number = stashedExcerpts.length;
   const noteFeishuLinked: boolean = Boolean(
     (activeNoteEntry.loaded ? activeNoteEntry.meta?.feishu : undefined)
     ?? (noteScope === 'project' ? topicProject?.note_meta?.feishu : t?.note_meta?.feishu),
@@ -630,19 +639,26 @@ const TopicPage: React.FC = () => {
     : '';
   const openDrawer = useCallback((): void => setDrawerOpen(true), []);
   const onToggleNote = useCallback((): void => {
-    toggleNoteRail(paneId);
-  }, [paneId]);
-  const onCloseNote = useCallback((): void => {
-    setNoteRailOpen(paneId, false);
-  }, [paneId]);
+    if (desktop) {
+      toggleGlobalNoteRail({
+        scope: 'topic',
+        key,
+        topicKey: key,
+        projectKey: topicProject?.key,
+      });
+    } else {
+      toggleMobileNoteOpen('topic', key);
+    }
+  }, [desktop, key, topicProject?.key]);
+  const onCloseMobileNote = useCallback((): void => {
+    setMobileNoteOpen('topic', key, false);
+  }, [key]);
   const onInsertComposer = useCallback((markdown: string): void => {
     if (!markdown.trim() || !key) return;
-    setComposerAppendSignal((prev) => ({ id: (prev?.id ?? 0) + 1, topicKey: key, text: markdown }));
+    dispatchNoteComposerInsert(key, markdown);
   }, [key]);
   const onNoteExcerpt = useCallback((req: NoteExcerptRequest): void => {
-    const excerptMd: string = buildExcerptMarkdown({
-      seq: req.seq,
-      topicKey: req.topicKey || key,
+    const excerptMd: string = buildFeishuExcerptMarkdown({
       heading: req.heading,
       text: req.text,
       kind: req.kind,
@@ -654,42 +670,36 @@ const TopicPage: React.FC = () => {
       toast.error('机器人已不在该群，无法修改当前话题笔记');
       return;
     }
-    const before = selectNoteEntry(useNoteStore.getState(), targetScope, targetKey);
-    if (before.meta?.encoding_error) {
-      setNoteRailOpen(paneId, true);
-      toast.error('笔记文件不是 UTF-8 编码，请先修复后再摘录');
+    if (targetScope === 'project' && isProjectNoteEnded(topicProject)) {
+      toast.error('本专项已结束，无法修改专项总记');
       return;
     }
-    const okMsg: string = targetScope === 'project' ? '已摘录到专项总记' : '已记入精读笔记';
-    appendExcerptToNote(targetScope, targetKey, excerptMd, qc, { paneId, readOnly: false });
-    if (before.loaded && !before.loading) {
-      toast.success(okMsg);
-      return;
-    }
-    // 笔记未载入或正在拉取时，等本次在途拉取落定后再据实提示，不提前误报已记入
-    void fetchNote(targetScope, targetKey, qc, { readOnly: false }).then((after) => {
-      if (after.meta?.encoding_error) {
-        toast.error('笔记文件不是 UTF-8 编码，请先修复后再摘录');
-      } else if (!after.loaded || (after.syncStatus === 'error' && !after.dirty)) {
-        toast.warning('暂时没连上服务端，摘录已暂存本机，点击重试加载后将自动合入');
+    void appendExcerptToNote(
+      targetScope,
+      targetKey,
+      {
+        excerpt: excerptMd,
+        sourceTopicKey: req.topicKey || key,
+        sourceSeq: req.origSeq ?? req.seq,
+        heading: req.heading,
+        openRailTarget: desktop
+          ? { scope: 'topic', key, topicKey: key, projectKey: topicProject?.key }
+          : undefined,
+        openMobile: !desktop,
+      },
+      qc,
+    ).then((res) => {
+      if (res.mode === 'feishu') {
+        toast.success(targetScope === 'project' ? '已追加到专项总记飞书文档' : '已追加到话题飞书笔记');
+      } else if (res.mode === 'stashed') {
+        toast.message('已暂存摘录，请在右侧创建或关联飞书文档后自动带入');
+      } else if (res.timeout) {
+        toast.message(res.message);
       } else {
-        toast.success(okMsg);
+        toast.error(res.message);
       }
     });
-  }, [key, noteScope, topicProject, noteReadOnly, qc, paneId]);
-  const onJumpAnchor = useCallback((anchor: NoteAnchorInfo): void => {
-    if (anchor.topicKey && anchor.topicKey !== key) {
-      void nav(`/topics/${encodeURIComponent(anchor.topicKey)}${anchor.seq ? `?seq=${anchor.seq}` : ''}`);
-      return;
-    }
-    const status = jumpToNoteAnchor(paneRoot.current ?? topicBoxRef.current, anchor);
-    if (status === 'not_found') {
-      if (anchor.seq > 0) {
-        void nav(`?seq=${anchor.seq}`, { replace: true });
-      }
-      toast.message(`未在当前可见对话中找到第 ${anchor.seq} 轮，可先展开更早的对话`);
-    }
-  }, [key, nav, paneRoot]);
+  }, [key, noteScope, topicProject, noteReadOnly, desktop, qc]);
   const triggerInvite = useCallback((): void => setInviteSignal((n: number) => n + 1), []);
   const splitHeadAction: HeadAction | null = useMemo(() => {
     if (!t) return null;
@@ -795,25 +805,10 @@ const TopicPage: React.FC = () => {
           tail={desktop && !wide ? <MobileTopicMemory topicKey={key} /> : undefined}
         />
       </div>
-      {desktop ? (
-        <NoteRail
-          open={noteOpen}
-          containerRef={topicBoxRef}
-          topic={t}
-          topicKey={key}
-          topicTitle={noteDisplayTitle}
-          project={topicProject}
-          topicReadOnly={topicReadOnly}
-          noteReadOnly={noteReadOnly}
-          onClose={onCloseNote}
-          onInsertComposer={onInsertComposer}
-          onJumpAnchor={onJumpAnchor}
-          onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
-        />
-      ) : (
+      {!desktop && noteSupported ? (
         <NoteSheet
           open={noteOpen}
-          onClose={onCloseNote}
+          onClose={onCloseMobileNote}
           topic={t}
           topicKey={key}
           topicTitle={noteDisplayTitle}
@@ -821,10 +816,9 @@ const TopicPage: React.FC = () => {
           topicReadOnly={topicReadOnly}
           noteReadOnly={noteReadOnly}
           onInsertComposer={onInsertComposer}
-          onJumpAnchor={onJumpAnchor}
           onNavigateTopic={(targetKey: string) => void nav(`/topics/${encodeURIComponent(targetKey)}`)}
         />
-      )}
+      ) : null}
       {desktop && drawerOpen
         ? createPortal(
             <div className="tdr-mask" role="presentation" onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) setDrawerOpen(false); }}>

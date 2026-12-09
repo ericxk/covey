@@ -1,169 +1,284 @@
 /**
- * 旁栏精读笔记通用内容体（桌面 NoteRail 与手机 NoteSheet 共用一套状态与交互）：
- * - 顶栏：专项话题提供「本话题 | 专项总记」一键切换（独立话题隐藏）、同步状态、飞书文档胶囊、</> 源码切换与关闭；
- * - 冲突护栏：本地 base_rev 冲突三选一（保留本地覆盖并自动备份 / 采用远端 / 合并两版）；
- * - 主编辑区：TipTap 3 所见即所得与 </> 源码无损互切，支持锚点点击回跳原回答；
- * - 底栏：可选未发条目勾选、左配「填入输入框」（不关笔记栏）与「发给 ▾」（当前话题 / 专项负责人 / 管家 / 新开话题），
- *   右配唯一主按钮「汇总发送 (N)」，发后插浅色归档分隔线保留历史。
+ * 飞书直连笔记通用内容体（GlobalNoteRail、独立文档签 DocTabPage 与手机 NoteSheet 共用）：
+ * - 空态防误点：显式选择「创建飞书文档」或「关联已有文档」，绝不点开即静默创建；保留旧 note.md 只读预览与一键迁入，以及未绑定态暂存摘录自动带入；
+ * - 双视图：飞书原生「编辑」（裸 iframe + Safari/超时降级提示）与暖石「精读」（doc_fetch_view 12 篇 LRU 缓存 + h1–h6 目录 + 划词「加为上下文 / 让 AI 改这段 / 复制」）；
+ * - 评论叠层：盖在内容区上方并给底层容器挂 inert，滚动位置零丢失；
+ * - 严格遵守已结束专项与已退群话题只读策略。
  */
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronUp,
-  Code2,
+  BookOpen,
+  Check,
+  CloudOff,
+  Copy,
   CornerDownLeft,
-  ListChecks,
+  ExternalLink,
+  FileEdit,
+  FilePlus2,
+  Link2,
+  ListTree,
   Maximize2,
+  MessageSquareText,
   Minimize2,
   RefreshCw,
   Send,
+  Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
 import { toast } from 'sonner';
-import type { LaunchData, LaunchPayload, NoteScope, SnapshotProject, SnapshotTopic } from '@shared/api.interface';
+import type {
+  LaunchData,
+  LaunchPayload,
+  NoteScope,
+  SnapshotProject,
+  SnapshotTopic,
+} from '@shared/api.interface';
+import { copyText } from '@client/src/lib/clipboard';
 import { newOpId, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { shortTime } from './format';
 import { onDevice } from './launch';
 import { launchPayload } from './launchRepos';
+import { Md } from './Md';
+import { NoteExcerptCtx } from './noteExcerptCtx';
+import { scrollBehavior } from './scrollMotion';
 import { sendOp } from './sendOp';
 import { portalRoot } from './useFloatingPop';
-import { NoteEditor } from './NoteEditor';
-import { NoteFeishuMenu } from './NoteFeishuMenu';
 import {
-  applySummaryArchiveToLatest,
+  getCachedNoteDoc,
+  markNoteDocViewStale,
+  setCachedNoteDocScroll,
+  useCachedNoteDoc,
+} from './docCache';
+import {
+  buildAiEditPrompt,
+  buildNoteContextSnippet,
   buildSendTargetOptions,
-  buildSummaryPayload,
-  extractUnsentEntries,
-  type NoteAnchorInfo,
+  clampSelectionCoords,
+  extractMarkdownHeadings,
+  isProjectNoteEnded,
+  isSafariBrowser,
+  resolveDefaultNoteView,
+  validateFeishuDocUrl,
+  type MarkdownHeading,
   type NoteSendTargetKind,
   type NoteSendTargetOption,
-  type UnsentNoteEntry,
+  type NoteViewMode,
 } from './noteModel';
-
-export { buildSendTargetOptions, type NoteSendTargetKind, type NoteSendTargetOption };
 import {
+  bindFeishuNoteDoc,
+  createFeishuNoteDoc,
+  dispatchNoteComposerInsert,
+  fetchFeishuDocComments,
+  fetchFeishuDocView,
   fetchNote,
-  flushNoteSave,
-  resolveLocalNoteConflict,
-  selectNoteEntry,
+  removeStashedExcerpt,
   setNoteScopeForTopic,
-  setNoteSourceMode,
-  updateNoteMarkdown,
+  setNoteViewMode,
   useNoteEntry,
   useNoteScopeForTopic,
-  useNoteSourceMode,
-  useNoteStore,
+  useNoteViewMode,
+  useStashedExcerpts,
+  type StashedFeishuExcerpt,
 } from './noteStore';
+import { DEFAULT_FEISHU_LOGIN_CMD, NoteFeishuMenu } from './NoteFeishuMenu';
+import { NoteCommentsOverlay } from './NoteCommentsOverlay';
+import './notes.css';
+
+export { buildSendTargetOptions, type NoteSendTargetKind, type NoteSendTargetOption };
+
+const IFRAME_SLOW_MS = 6000;
 
 export interface NoteBodyProps {
-  topic: SnapshotTopic | undefined;
-  topicKey: string;
-  topicTitle: string;
+  topic?: SnapshotTopic;
+  topicKey?: string;
+  topicTitle?: string;
   project?: SnapshotProject;
+  projectKey?: string;
+  /** 固定只看专项总记（专项页与 /docs/note/project/:key 使用） */
+  fixedScope?: 'project';
+  /** 独立文档签模式（/docs/note/...） */
+  standalone?: boolean;
   topicReadOnly?: boolean;
   noteReadOnly?: boolean;
   mobile?: boolean;
   expanded?: boolean;
+  containerWidth?: number;
+  headerControls?: React.ReactNode;
   onToggleExpand?: () => void;
   onClose?: () => void;
-  onInsertComposer: (markdown: string) => void;
-  onJumpAnchor: (anchor: NoteAnchorInfo) => void;
+  onInsertComposer?: (markdown: string) => void;
   onNavigateTopic?: (topicKey: string) => void;
+}
+
+function looksLikeFeishuAuthErr(msg: string): boolean {
+  return /401|登录|授权|token|auth|过期|未登录/iu.test(msg);
 }
 
 export const NoteBody: React.FC<NoteBodyProps> = ({
   topic,
-  topicKey,
-  topicTitle,
+  topicKey = '',
+  topicTitle = '',
   project,
+  projectKey = '',
+  fixedScope,
+  standalone = false,
   topicReadOnly = false,
   noteReadOnly = false,
   mobile = false,
   expanded = false,
+  containerWidth,
+  headerControls,
   onToggleExpand,
   onClose,
   onInsertComposer,
-  onJumpAnchor,
   onNavigateTopic,
 }) => {
   const qc = useQueryClient();
   const { data: snap } = useSnapshot();
   const { data: settings } = useSettings();
-  const hasProject: boolean = Boolean(project?.key);
-  const scope: NoteScope = useNoteScopeForTopic(topicKey, hasProject);
-  const activeKey: string = scope === 'project' && project?.key ? project.key : topicKey;
-  const activeReadOnly: boolean = scope === 'topic' ? noteReadOnly : false;
+
+  const resolvedProjectKey: string = project?.key || projectKey;
+  const hasProject: boolean = Boolean(resolvedProjectKey);
+  const topicScope: NoteScope = useNoteScopeForTopic(topicKey, hasProject && fixedScope !== 'project');
+  const scope: NoteScope = fixedScope === 'project' ? 'project' : topicScope;
+  const activeKey: string = scope === 'project' ? resolvedProjectKey : topicKey;
+
+  const projectEnded: boolean = isProjectNoteEnded(project);
+  const activeReadOnly: boolean = scope === 'project'
+    ? (projectEnded || noteReadOnly)
+    : Boolean(noteReadOnly);
+  const effectiveTopicReadOnly: boolean = scope === 'project'
+    ? (projectEnded || topicReadOnly)
+    : topicReadOnly;
+
   const entry = useNoteEntry(scope, activeKey);
-  const encodingError: boolean = Boolean(entry.meta?.encoding_error);
-  const editorReadOnly: boolean = activeReadOnly || !entry.loaded || entry.loading || encodingError;
-  const sourceMode: boolean = useNoteSourceMode(scope, activeKey);
+  const feishu = entry.meta?.feishu ?? null;
+  const docToken: string = feishu?.doc_token ?? '';
+  const cachedDoc = useCachedNoteDoc(scope, activeKey, docToken);
+  const stashed: readonly StashedFeishuExcerpt[] = useStashedExcerpts(scope, activeKey);
 
-  const [excludedIds, setExcludedIds] = useState<ReadOnlySetState>(() => new Set());
-  const [pickerOpen, setPickerOpen] = useState<boolean>(false);
-  const [targetKind, setTargetKind] = useState<NoteSendTargetKind>('current_topic');
-  const [targetMenuOpen, setTargetMenuOpen] = useState<boolean>(false);
-  const [targetMenuPos, setTargetMenuPos] = useState<{ bottom: number; left: number } | null>(null);
-  const [sending, setSending] = useState<boolean>(false);
-  const [encodingBusy, setEncodingBusy] = useState<boolean>(false);
-  const targetBtnRef = useRef<HTMLButtonElement>(null);
-  const targetMenuRef = useRef<HTMLDivElement>(null);
+  const storedView: NoteViewMode | undefined = useNoteViewMode(scope, activeKey);
+  const safariNow: boolean = useMemo(() => isSafariBrowser(), []);
+  const defaultView: NoteViewMode = useMemo(
+    () => resolveDefaultNoteView({ mobile, containerWidth }),
+    [mobile, containerWidth],
+  );
+  const viewMode: NoteViewMode = storedView ?? defaultView;
 
-  // 进入或切换本话题 / 专项总记时拉取权威正文与飞书探测状态
+  const defaultDocTitle: string = scope === 'project'
+    ? `专项「${project?.title || activeKey}」· 精读总记`
+    : `${topic?.number ? `T${topic.number} ` : ''}${topicTitle || topic?.title || '话题'} · 精读笔记`;
+
+  const docDisplayTitle: string = feishu?.doc_title || cachedDoc?.view?.title || defaultDocTitle;
+
+  const [emptyTitle, setEmptyTitle] = useState<string>(defaultDocTitle);
+  const [emptyParentToken, setEmptyParentToken] = useState<string>('');
+  const [showParentOpt, setShowParentOpt] = useState<boolean>(false);
+  const [emptyUrl, setEmptyUrl] = useState<string>('');
+  const [emptyUrlErr, setEmptyUrlErr] = useState<string>('');
+  const [copiedCmd, setCopiedCmd] = useState<boolean>(false);
+
+  const [iframeLoaded, setIframeLoaded] = useState<boolean>(false);
+  const [iframeSlow, setIframeSlow] = useState<boolean>(false);
+  const [commentsOpen, setCommentsOpen] = useState<boolean>(false);
+  const [tocOpen, setTocOpen] = useState<boolean>(false);
+
+  const [readSel, setReadSel] = useState<{ text: string; x: number; y: number } | null>(null);
+  const [aiEditText, setAiEditText] = useState<string>('');
+  const [aiEditInst, setAiEditInst] = useState<string>('');
+  const [aiEditTargetKind, setAiEditTargetKind] = useState<NoteSendTargetKind>('current_topic');
+  const [aiEditSending, setAiEditSending] = useState<boolean>(false);
+
+  const underlyingRef = useRef<HTMLDivElement>(null);
+  const readScrollRef = useRef<HTMLDivElement>(null);
+  const tocBtnRef = useRef<HTMLButtonElement>(null);
+  const tocPopRef = useRef<HTMLDivElement>(null);
+  const aiInputRef = useRef<HTMLInputElement>(null);
+
   useEffect(() => {
-    if (!activeKey) return;
-    void fetchNote(scope, activeKey, qc, { readOnly: activeReadOnly });
-  }, [scope, activeKey, qc, activeReadOnly]);
+    setEmptyTitle(defaultDocTitle);
+  }, [defaultDocTitle, scope, activeKey]);
 
-  // 切换笔记对象时重置临时勾选与弹窗
   useEffect(() => {
-    setExcludedIds(new Set());
-    setPickerOpen(false);
-    setTargetMenuOpen(false);
+    setCommentsOpen(false);
+    setTocOpen(false);
+    setReadSel(null);
+    setAiEditText('');
+    setAiEditInst('');
+    setEmptyUrl('');
+    setEmptyUrlErr('');
   }, [scope, activeKey]);
 
-  const { entries: unsentEntries } = useMemo(
-    () => extractUnsentEntries(entry.markdown),
-    [entry.markdown],
-  );
-
-  const selectedIds: Set<string> = useMemo(() => {
-    const ids = new Set<string>();
-    for (const item of unsentEntries) {
-      if (!excludedIds.has(item.id)) ids.add(item.id);
-    }
-    return ids;
-  }, [unsentEntries, excludedIds]);
-
-  const summaryPreview = useMemo(
-    () => buildSummaryPayload(unsentEntries, selectedIds),
-    [unsentEntries, selectedIds],
-  );
-
-  const launchData: LaunchData | undefined = settings?.data?.launch;
-  const targetOptions: NoteSendTargetOption[] = useMemo(
-    () => buildSendTargetOptions({ topic, topicKey, topicReadOnly, project, snap, launchData }),
-    [topic, topicKey, topicReadOnly, project, snap, launchData],
-  );
-
-  const activeTarget: NoteSendTargetOption | undefined = useMemo(
-    () => targetOptions.find((o: NoteSendTargetOption) => o.kind === targetKind) ?? targetOptions[0],
-    [targetOptions, targetKind],
-  );
-
+  // 载入权威笔记元信息与飞书登录态
   useEffect(() => {
-    if (!targetMenuOpen) return undefined;
+    if (!activeKey) return;
+    void fetchNote(scope, activeKey, qc);
+  }, [scope, activeKey, qc]);
+
+  // 精读视图按需拉取（命中 12 篇 LRU 缓存时零重复网络请求）
+  useEffect(() => {
+    if (!activeKey || !docToken || viewMode !== 'read') return;
+    void fetchFeishuDocView(scope, activeKey, qc, { docToken });
+  }, [scope, activeKey, docToken, viewMode, qc]);
+
+  // 评论叠层打开时按需拉取评论
+  useEffect(() => {
+    if (!activeKey || !docToken || !commentsOpen) return;
+    void fetchFeishuDocComments(scope, activeKey, qc, { docToken });
+  }, [scope, activeKey, docToken, commentsOpen, qc]);
+
+  // 评论叠层开启时给底层容器设 inert，保持滚动位置同时阻断穿透聚焦
+  useEffect(() => {
+    const el = underlyingRef.current as (HTMLDivElement & { inert: boolean }) | null;
+    if (!el) return;
+    el.inert = commentsOpen;
+  }, [commentsOpen]);
+
+  // iframe 加载超时检测（6 秒无 onLoad 给温和降级条，不阻断渲染）
+  useEffect(() => {
+    if (!feishu?.doc_url || viewMode !== 'edit') {
+      setIframeLoaded(false);
+      setIframeSlow(false);
+      return undefined;
+    }
+    setIframeLoaded(false);
+    setIframeSlow(false);
+    const timer: number = window.setTimeout(() => {
+      setIframeSlow(true);
+    }, IFRAME_SLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [feishu?.doc_url, viewMode]);
+
+  // 精读视图恢复与持久化滚动位置（绑定到 LRU 缓存）
+  useEffect(() => {
+    const el = readScrollRef.current;
+    if (!el || !docToken || viewMode !== 'read') return undefined;
+    const saved = getCachedNoteDoc(scope, activeKey, docToken)?.scrollTop;
+    if (typeof saved === 'number' && saved > 0) {
+      el.scrollTop = saved;
+    }
+    return () => {
+      setCachedNoteDocScroll(scope, activeKey, docToken, el.scrollTop);
+    };
+  }, [scope, activeKey, docToken, viewMode, cachedDoc?.view?.markdown]);
+
+  // 目录弹层关闭（外部点击 / Esc 优先拦截）
+  useEffect(() => {
+    if (!tocOpen) return undefined;
     const onOutside = (e: PointerEvent): void => {
-      const t = e.target as Element | null;
-      if (!t) return;
-      if (targetMenuRef.current?.contains(t) || targetBtnRef.current?.contains(t)) return;
-      setTargetMenuOpen(false);
+      const t = e.target as Node | null;
+      if (tocPopRef.current?.contains(t) || tocBtnRef.current?.contains(t)) return;
+      setTocOpen(false);
     };
     const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) return;
       if (e.key === 'Escape') {
+        e.preventDefault();
         e.stopPropagation();
-        setTargetMenuOpen(false);
+        setTocOpen(false);
       }
     };
     document.addEventListener('pointerdown', onOutside, true);
@@ -172,45 +287,240 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
       document.removeEventListener('pointerdown', onOutside, true);
       window.removeEventListener('keydown', onKey, true);
     };
-  }, [targetMenuOpen]);
+  }, [tocOpen]);
 
-  const defaultDocTitle: string = scope === 'project' && project
-    ? `专项「${project.title}」· 精读总记`
-    : `${topic?.number ? `T${topic.number} ` : ''}${topicTitle || '话题'} · 精读笔记`;
+  // 「让 AI 改这段」弹层 Esc 优先关闭
+  useEffect(() => {
+    if (!aiEditText) return undefined;
+    const raf: number = window.requestAnimationFrame(() => aiInputRef.current?.focus());
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        setAiEditText('');
+        setAiEditInst('');
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [aiEditText]);
 
-  const handleToggleEntry = (id: string): void => {
-    setExcludedIds((prev: Set<string>) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  // 精读视图划词监听
+  useEffect(() => {
+    if (viewMode !== 'read' || commentsOpen || !cachedDoc?.view?.markdown) {
+      setReadSel(null);
+      return undefined;
+    }
+    const updateSel = (): void => {
+      const root: HTMLDivElement | null = readScrollRef.current;
+      if (!root) return;
+      const sel: Selection | null = window.getSelection();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) {
+        setReadSel(null);
+        return;
+      }
+      const range: Range = sel.getRangeAt(0);
+      const ancestor: Node = range.commonAncestorContainer;
+      if (!root.contains(ancestor)) {
+        setReadSel(null);
+        return;
+      }
+      const text: string = sel.toString().trim();
+      if (!text) {
+        setReadSel(null);
+        return;
+      }
+      const rect: DOMRect = range.getBoundingClientRect();
+      if (rect.width === 0 && rect.height === 0) {
+        setReadSel(null);
+        return;
+      }
+      const pt = clampSelectionCoords(
+        rect,
+        { width: window.innerWidth, height: window.innerHeight },
+        280,
+      );
+      setReadSel({ text, x: pt.x, y: pt.y });
+    };
+    const onClear = (e: PointerEvent): void => {
+      const target = e.target as Element | null;
+      if (target?.closest('[data-testid="note-read-selbar"]')) return;
+      if (readScrollRef.current?.contains(target)) return;
+      setReadSel(null);
+    };
+    document.addEventListener('mouseup', updateSel);
+    document.addEventListener('touchend', updateSel);
+    document.addEventListener('keyup', updateSel);
+    document.addEventListener('pointerdown', onClear, true);
+    return () => {
+      document.removeEventListener('mouseup', updateSel);
+      document.removeEventListener('touchend', updateSel);
+      document.removeEventListener('keyup', updateSel);
+      document.removeEventListener('pointerdown', onClear, true);
+    };
+  }, [viewMode, commentsOpen, cachedDoc?.view?.markdown]);
+
+  const headings: MarkdownHeading[] = useMemo(
+    () => extractMarkdownHeadings(cachedDoc?.view?.markdown ?? ''),
+    [cachedDoc?.view?.markdown],
+  );
+
+  const launchData: LaunchData | undefined = settings?.data?.launch;
+  const effectiveTopicKeyForTarget: string = scope === 'project'
+    ? (project?.lead_topic_key || '')
+    : topicKey;
+  const targetOptions: NoteSendTargetOption[] = useMemo(
+    () => buildSendTargetOptions({
+      topic,
+      topicKey: effectiveTopicKeyForTarget,
+      topicReadOnly: effectiveTopicReadOnly,
+      project,
+      projectReadOnly: projectEnded,
+      snap,
+      launchData,
+    }),
+    [topic, effectiveTopicKeyForTarget, effectiveTopicReadOnly, project, projectEnded, snap, launchData],
+  );
+
+  const activeAiTarget: NoteSendTargetOption | undefined = useMemo(
+    () => targetOptions.find((o: NoteSendTargetOption) => o.kind === aiEditTargetKind) ?? targetOptions[0],
+    [targetOptions, aiEditTargetKind],
+  );
+
+  const composerTargetKey: string = scope === 'project'
+    ? (project?.lead_topic_key || '')
+    : topicKey;
+  const canInsertComposer: boolean = Boolean(
+    !effectiveTopicReadOnly && (onInsertComposer || composerTargetKey),
+  );
+
+  const insertIntoComposer = useCallback((markdown: string): void => {
+    if (!markdown.trim()) return;
+    if (onInsertComposer) {
+      onInsertComposer(markdown);
+      return;
+    }
+    if (composerTargetKey) {
+      dispatchNoteComposerInsert(composerTargetKey, markdown);
+    }
+  }, [onInsertComposer, composerTargetKey]);
+
+  const handleSwitchView = (next: NoteViewMode): void => {
+    const prev: NoteViewMode = viewMode;
+    setNoteViewMode(scope, activeKey, next);
+    setTocOpen(false);
+    setReadSel(null);
+    if (next === 'read' && docToken && prev === 'edit') {
+      void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken });
+    }
+  };
+
+  const handleJumpHeading = (h: MarkdownHeading): void => {
+    const root: HTMLDivElement | null = readScrollRef.current;
+    setTocOpen(false);
+    if (!root) return;
+    const nodes: NodeListOf<HTMLElement> = root.querySelectorAll<HTMLElement>('h1, h2, h3, h4, h5, h6');
+    const el: HTMLElement | undefined = nodes[h.index];
+    if (!el) return;
+    el.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+  };
+
+  const handleCopyLoginCmd = (): void => {
+    const cmd: string = entry.feishuHint || DEFAULT_FEISHU_LOGIN_CMD;
+    void copyText(cmd, { readonly: true }).then((ok: boolean) => {
+      if (!ok) {
+        toast.error('未能复制命令，请手动复制');
+        return;
+      }
+      setCopiedCmd(true);
+      toast.success('已复制登录命令');
+      window.setTimeout(() => setCopiedCmd(false), 1800);
     });
   };
 
-  const handleInsertComposer = (): void => {
-    if (!summaryPreview.markdown) {
-      toast.message('当前没有可填入的未发笔记条目');
-      return;
+  const handleEmptyCreate = async (): Promise<void> => {
+    const res = await createFeishuNoteDoc(scope, activeKey, qc, {
+      title: emptyTitle.trim() || defaultDocTitle,
+      parentToken: emptyParentToken.trim() || undefined,
+    });
+    if (res.ok) {
+      toast.success(res.message);
+    } else if (res.timeout) {
+      toast.message(res.message);
+    } else {
+      toast.error(res.message);
     }
-    onInsertComposer(summaryPreview.markdown);
-    toast.success(`已填入 ${summaryPreview.count} 条笔记到输入框`);
   };
 
-  const handleSummarySend = async (): Promise<void> => {
-    if (sending || !activeTarget || !entry.loaded) return;
-    if (!summaryPreview.markdown || summaryPreview.count === 0) {
-      toast.message('当前没有待汇总发送的笔记条目');
+  const handleEmptyBind = async (): Promise<void> => {
+    const check = validateFeishuDocUrl(emptyUrl);
+    if (check.ok === false) {
+      setEmptyUrlErr(check.error);
       return;
     }
-    setSending(true);
+    setEmptyUrlErr('');
+    const res = await bindFeishuNoteDoc(scope, activeKey, check.url, qc);
+    if (res.ok) {
+      toast.success(res.message);
+      setEmptyUrl('');
+    } else if (res.timeout) {
+      toast.message(res.message);
+      setEmptyUrlErr(res.message);
+    } else {
+      setEmptyUrlErr(res.message);
+    }
+  };
+
+  const handleReadAddCtx = (): void => {
+    if (!readSel || !canInsertComposer) return;
+    const snippet: string = buildNoteContextSnippet({
+      docTitle: docDisplayTitle,
+      docUrl: feishu?.doc_url,
+      text: readSel.text,
+    });
+    if (!snippet) return;
+    insertIntoComposer(snippet);
+    window.getSelection()?.removeAllRanges();
+    setReadSel(null);
+    toast.success('已加为上下文填入输入框');
+  };
+
+  const handleReadOpenAiEdit = (): void => {
+    if (!readSel) return;
+    setAiEditText(readSel.text);
+    setAiEditInst('');
+    window.getSelection()?.removeAllRanges();
+    setReadSel(null);
+  };
+
+  const handleReadCopy = (): void => {
+    if (!readSel) return;
+    void copyText(readSel.text, { readonly: true }).then((ok: boolean) => {
+      if (ok) toast.success('已复制选中文字');
+      else toast.error('复制失败，请使用键盘复制');
+    });
+    window.getSelection()?.removeAllRanges();
+    setReadSel(null);
+  };
+
+  const handleSubmitAiEdit = async (): Promise<void> => {
+    if (aiEditSending || !activeAiTarget || !aiEditText.trim() || !aiEditInst.trim()) return;
+    const text: string = buildAiEditPrompt({
+      docTitle: docDisplayTitle,
+      docUrl: feishu?.doc_url,
+      docToken: feishu?.doc_token,
+      selectedText: aiEditText,
+      instruction: aiEditInst,
+    });
+    setAiEditSending(true);
     try {
-      const text: string = summaryPreview.markdown;
-      const sentCount: number = summaryPreview.count;
-      const sentRawBlocks: string[] = summaryPreview.sentEntries.map((item: UnsentNoteEntry) => item.rawMarkdown);
       let phase: 'done' | 'timeout' | 'failed' | 'unsent' = 'failed';
       let errMsg = '';
-
-      if (activeTarget.kind === 'new_topic') {
+      if (activeAiTarget.kind === 'new_topic') {
         if (!launchData) {
           toast.error('当前无法读取新建话题配置，请稍后重试');
           return;
@@ -223,109 +533,59 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
         if (phase === 'done') {
           const num: number = Number(/T(\d+)/u.exec(res.message)?.[1] ?? 0);
           const created = num ? snap?.topics.find((x: SnapshotTopic) => x.number === num) : undefined;
-          toast.success(res.message || '已按笔记汇总开启新话题', created && onNavigateTopic ? {
+          toast.success(res.message || '已新开话题修改文档片段', created && onNavigateTopic ? {
             action: { label: '去查看', onClick: () => onNavigateTopic(created.key) },
           } : undefined);
         }
-      } else if (activeTarget.targetTopicKey) {
-        const payload: Record<string, unknown> = activeTarget.kind === 'butler'
+      } else if (activeAiTarget.targetTopicKey) {
+        const payload: Record<string, unknown> = activeAiTarget.kind === 'butler'
           ? { text, room: true }
           : { text };
         const res = await sendOp(
-          { op_id: newOpId(), kind: 'say', topic_key: activeTarget.targetTopicKey, payload },
+          { op_id: newOpId(), kind: 'say', topic_key: activeAiTarget.targetTopicKey, payload },
           qc,
         );
         phase = res.phase;
         errMsg = res.message;
         if (phase === 'done') {
-          toast.success(`已汇总发送 ${sentCount} 条给 ${activeTarget.shortLabel}，笔记已留档`);
+          toast.success(`已发给 ${activeAiTarget.shortLabel} 修改这段内容，改完点刷新即可查看`);
         }
       }
 
       if (phase === 'timeout') {
-        toast.message(
-          activeTarget.kind === 'new_topic'
-            ? '已提交待确认：新开话题仍在处理中，请稍后在侧栏确认，避免重复创建'
-            : `已提交待确认：汇总消息已进入发件箱，请去 ${activeTarget.shortLabel} 确认是否已发出，避免重复发送`,
-        );
+        toast.message(`已提交待确认：请去 ${activeAiTarget.shortLabel} 确认是否已发出`);
         return;
       }
-
       if (phase !== 'done') {
-        toast.error(errMsg || '汇总发送失败，笔记内容已原样保留');
+        toast.error(errMsg || '发送修改指令失败，请稍后重试');
         return;
       }
-
-      // 回执确认后再读取此刻最新正文定位已发条目并插入归档分隔线，保留发送等待期间新增的摘录与编辑
-      const latestEntry = selectNoteEntry(useNoteStore.getState(), scope, activeKey);
-      const archived = applySummaryArchiveToLatest(latestEntry.markdown, sentRawBlocks, activeTarget.shortLabel, new Date());
-      setExcludedIds(new Set());
-      setPickerOpen(false);
-      updateNoteMarkdown(scope, activeKey, archived.nextMarkdown, qc, {
-        external: true,
-        readOnly: activeReadOnly,
-        immediate: true,
-        lastSentAt: Math.floor(Date.now() / 1000),
-      });
+      if (docToken) markNoteDocViewStale(scope, activeKey, docToken);
+      setAiEditText('');
+      setAiEditInst('');
     } finally {
-      setSending(false);
+      setAiEditSending(false);
     }
   };
 
-  const handleEncodingReload = async (): Promise<void> => {
-    if (encodingBusy) return;
-    setEncodingBusy(true);
-    try {
-      const next = await fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
-      if (next.meta?.encoding_error) {
-        toast.message('磁盘上的笔记文件仍不是 UTF-8 编码，请转存为 UTF-8 后再试');
-      } else if (next.syncStatus !== 'error') {
-        toast.success('已按 UTF-8 重新载入笔记');
-      }
-    } finally {
-      setEncodingBusy(false);
-    }
-  };
-
-  const handleEncodingRepair = async (): Promise<void> => {
-    if (encodingBusy) return;
-    setEncodingBusy(true);
-    try {
-      const ok: boolean = await flushNoteSave(scope, activeKey, qc, { force: true });
-      if (ok) {
-        toast.success('已备份原文件并修复为 UTF-8 编码');
-      } else {
-        toast.error(selectNoteEntry(useNoteStore.getState(), scope, activeKey).syncError || '修复笔记编码失败，请稍后重试');
-      }
-    } finally {
-      setEncodingBusy(false);
-    }
-  };
-
-  const syncWord: string = entry.syncStatus === 'loading'
-    ? '载入中…'
-    : entry.syncStatus === 'saving'
-      ? '保存中…'
-      : entry.syncStatus === 'conflict'
-        ? '有冲突'
-        : entry.syncStatus === 'error'
-          ? '待重试'
-          : encodingError
-            ? '编码异常'
-            : entry.dirty
-              ? '待同步'
-              : entry.loaded
-                ? '已保存'
-                : '';
-  const syncStatusTone: string = encodingError && entry.syncStatus !== 'loading' && entry.syncStatus !== 'saving'
-    ? 'conflict'
-    : entry.syncStatus;
+  const hasLegacyMarkdown: boolean = Boolean(entry.legacyMarkdown.trim());
+  const unresolvedCount: number = cachedDoc?.comments?.unresolved.length ?? 0;
+  const loginCmd: string = entry.feishuHint || DEFAULT_FEISHU_LOGIN_CMD;
 
   return (
-    <div className={`nr-body${mobile ? ' is-mobile' : ''}`} data-testid="note-body">
+    <div
+      className={`nr-body${mobile ? ' is-mobile' : ''}${standalone ? ' is-standalone' : ''}`}
+      data-testid="note-body"
+      data-note-scope={scope}
+      data-note-view={feishu ? viewMode : 'empty'}
+    >
       <div className="nr-head">
         <div className="nr-head-l">
-          {hasProject ? (
+          {fixedScope === 'project' ? (
+            <span className="nr-head-ttl" data-testid="note-head-project-label">
+              {standalone && project?.title ? `${project.title} · 专项总记` : '专项总记'}
+            </span>
+          ) : hasProject ? (
             <div className="nr-seg" role="tablist" aria-label="笔记归属范围">
               <button
                 type="button"
@@ -349,32 +609,55 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
               </button>
             </div>
           ) : (
-            <span className="nr-head-ttl">精读笔记</span>
+            <span className="nr-head-ttl">
+              {standalone ? docDisplayTitle : '精读笔记'}
+            </span>
           )}
-          {syncWord ? (
-            entry.syncStatus === 'error' ? (
+
+          {feishu ? (
+            <div className="nr-seg" role="tablist" aria-label="笔记视图模式">
               <button
                 type="button"
-                className="nr-sync is-err short"
-                data-testid="note-sync-retry"
-                title={entry.syncError || (entry.loaded ? '点击重试同步' : '点击重试加载')}
-                onClick={() => {
-                  if (!entry.loaded) void fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
-                  else void flushNoteSave(scope, activeKey, qc);
-                }}
+                role="tab"
+                aria-selected={viewMode === 'edit'}
+                className={`nr-seg-btn short${viewMode === 'edit' ? ' is-on' : ''}`}
+                data-testid="note-view-edit"
+                onClick={() => handleSwitchView('edit')}
               >
-                <RefreshCw strokeWidth={1.6} aria-hidden="true" />
-                <span>{syncWord}</span>
+                <FileEdit strokeWidth={1.6} aria-hidden="true" />
+                <span>编辑</span>
               </button>
-            ) : (
-              <span className={`nr-sync is-${syncStatusTone} short`} data-testid="note-sync-status">
-                {syncWord}
-              </span>
-            )
+              <button
+                type="button"
+                role="tab"
+                aria-selected={viewMode === 'read'}
+                className={`nr-seg-btn short${viewMode === 'read' ? ' is-on' : ''}`}
+                data-testid="note-view-read"
+                onClick={() => handleSwitchView('read')}
+              >
+                <BookOpen strokeWidth={1.6} aria-hidden="true" />
+                <span>精读</span>
+              </button>
+            </div>
           ) : null}
         </div>
 
         <div className="nr-head-r">
+          {feishu ? (
+            <button
+              type="button"
+              className={`nr-ic-btn${commentsOpen ? ' is-on' : ''}`}
+              data-testid="note-comments-toggle"
+              aria-pressed={commentsOpen}
+              aria-label={unresolvedCount > 0 ? `飞书评论（${unresolvedCount} 条未解决）` : '飞书评论'}
+              title="查看飞书评论"
+              onClick={() => setCommentsOpen((v: boolean) => !v)}
+            >
+              <MessageSquareText strokeWidth={1.6} aria-hidden="true" />
+              {unresolvedCount > 0 ? <span className="nr-cmt-dot short">{unresolvedCount}</span> : null}
+            </button>
+          ) : null}
+
           <NoteFeishuMenu
             scope={scope}
             targetKey={activeKey}
@@ -383,17 +666,9 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
             readOnly={activeReadOnly}
             mobile={mobile}
           />
-          <button
-            type="button"
-            className={`nr-ic-btn${sourceMode ? ' is-on' : ''}`}
-            data-testid="note-source-toggle"
-            aria-pressed={sourceMode}
-            aria-label={sourceMode ? '切回富文本编辑' : '切换 Markdown 源码'}
-            title={sourceMode ? '切回富文本编辑' : '切换 Markdown 源码'}
-            onClick={() => setNoteSourceMode(scope, activeKey, !sourceMode)}
-          >
-            <Code2 strokeWidth={1.6} aria-hidden="true" />
-          </button>
+
+          {headerControls}
+
           {mobile && onToggleExpand ? (
             <button
               type="button"
@@ -406,12 +681,13 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
               {expanded ? <Minimize2 strokeWidth={1.6} aria-hidden="true" /> : <Maximize2 strokeWidth={1.6} aria-hidden="true" />}
             </button>
           ) : null}
+
           {!mobile && onClose ? (
             <button
               type="button"
               className="nr-ic-btn"
               data-testid="note-rail-close"
-              aria-label="关闭笔记边栏"
+              aria-label="关闭笔记栏"
               title="关闭笔记"
               onClick={onClose}
             >
@@ -423,246 +699,528 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
 
       {activeReadOnly ? (
         <div className="nr-notice" role="note" data-testid="note-readonly-notice">
-          机器人已不在该群，当前话题笔记仅支持查看与复制。
+          {scope === 'project'
+            ? '本专项已结束，专项总记当前为只读状态，支持继续查阅与复制。'
+            : '机器人已不在该群，当前话题笔记仅支持查阅与复制。'}
         </div>
       ) : null}
 
-      {entry.syncStatus === 'error' && entry.syncError ? (
-        <div className="nr-errbar" role="alert" data-testid="note-sync-error">
-          <span>{entry.syncError}</span>
-          <button
-            type="button"
-            className="btn sm"
-            onClick={() => {
-              if (!entry.loaded) void fetchNote(scope, activeKey, qc, { force: true, readOnly: activeReadOnly });
-              else void flushNoteSave(scope, activeKey, qc);
-            }}
-          >
-            {entry.loaded ? '重试保存' : '重试加载'}
-          </button>
-        </div>
-      ) : null}
-
-      {encodingError ? (
-        <div className="nr-conflict" role="alert" data-testid="note-encoding-error">
-          <div className="nr-conflict-h">
-            <AlertTriangle strokeWidth={1.7} aria-hidden="true" />
-            <span>笔记文件不是 UTF-8 编码</span>
-          </div>
-          <p className="nr-conflict-tx">
-            磁盘上的 note.md 无法按 UTF-8 解码，当前已锁定编辑以防直接覆盖。请将原文件转存为 UTF-8 后点击“重新加载”，或点下方按钮在本机备份原文件后重置为 UTF-8。
-          </p>
-          <div className="nr-conflict-acts">
-            <button
-              type="button"
-              className="btn sm pri"
-              data-testid="note-encoding-reload"
-              disabled={entry.loading || encodingBusy}
-              onClick={() => void handleEncodingReload()}
-            >
-              重新加载
-            </button>
-            {!activeReadOnly ? (
-              <button
-                type="button"
-                className="btn sm"
-                data-testid="note-encoding-repair"
-                disabled={entry.loading || encodingBusy}
-                onClick={() => void handleEncodingRepair()}
-              >
-                {entry.markdown.trim() ? '备份原文件并覆盖为当前内容' : '备份原文件并重置'}
-              </button>
-            ) : null}
-          </div>
-        </div>
-      ) : null}
-
-      {entry.localConflict ? (
-        <div className="nr-conflict" role="alert" data-testid="note-local-conflict">
-          <div className="nr-conflict-h">
-            <AlertTriangle strokeWidth={1.7} aria-hidden="true" />
-            <span>笔记在别处已更新</span>
-          </div>
-          <p className="nr-conflict-tx">{entry.localConflict.message}</p>
-          <div className="nr-conflict-acts">
-            <button
-              type="button"
-              className="btn sm pri"
-              data-testid="note-conflict-merge"
-              onClick={() => void resolveLocalNoteConflict(scope, activeKey, 'merge', qc)}
-            >
-              合并两版
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="note-conflict-mine"
-              onClick={() => void resolveLocalNoteConflict(scope, activeKey, 'keep_mine', qc)}
-            >
-              保留我的草稿（自动备份远端）
-            </button>
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="note-conflict-remote"
-              onClick={() => void resolveLocalNoteConflict(scope, activeKey, 'use_remote', qc)}
-            >
-              采用远端最新
-            </button>
-          </div>
-        </div>
-      ) : null}
-
-      <div className="nr-editor-area">
-        <NoteEditor
-          key={`${scope}:${activeKey}`}
-          value={entry.markdown}
-          externalRev={entry.externalRev}
-          sourceMode={sourceMode}
-          readOnly={editorReadOnly}
-          placeholder={
-            !entry.loaded
-              ? '正在载入笔记…'
-              : scope === 'project' && project
-                ? `记录「${project.title}」跨话题的精读结论、关键依据与待跟进事项…`
-                : '选中对话文字点「记入笔记」，或直接在此写下精读批注…'
-          }
-          onChange={(nextMd: string, opts?: { preserveTrailing?: boolean }) => {
-            updateNoteMarkdown(scope, activeKey, nextMd, qc, {
-              readOnly: activeReadOnly,
-              preserveTrailing: opts?.preserveTrailing,
-            });
-          }}
-          onBlurFlush={() => {
-            if (!editorReadOnly && entry.dirty && !entry.localConflict) {
-              void flushNoteSave(scope, activeKey, qc);
-            }
-          }}
-          onJumpAnchor={onJumpAnchor}
-        />
-      </div>
-
-      {unsentEntries.length >= 2 ? (
-        <div className="nr-pick">
-          <button
-            type="button"
-            className="nr-pick-bar"
-            data-testid="note-pick-toggle"
-            aria-expanded={pickerOpen}
-            onClick={() => setPickerOpen((v: boolean) => !v)}
-          >
-            <ListChecks strokeWidth={1.6} aria-hidden="true" />
-            <span>待发送条目（已选 {summaryPreview.count}/{unsentEntries.length}）</span>
-            {pickerOpen ? <ChevronDown strokeWidth={1.6} aria-hidden="true" /> : <ChevronUp strokeWidth={1.6} aria-hidden="true" />}
-          </button>
-          {pickerOpen ? (
-            <div className="nr-pick-list" data-testid="note-pick-list">
-              {unsentEntries.map((item: UnsentNoteEntry) => {
-                const checked: boolean = selectedIds.has(item.id);
-                return (
-                  <label key={item.id} className="nr-pick-row">
-                    <input
-                      type="checkbox"
-                      checked={checked}
-                      onChange={() => handleToggleEntry(item.id)}
-                    />
-                    <span className="nr-pick-tx">{item.preview}</span>
-                  </label>
-                );
-              })}
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-
-      <div className="nr-foot">
-        <div className="nr-foot-l">
-          <button
-            type="button"
-            className="btn sm nr-insert-btn"
-            data-testid="note-insert-composer"
-            disabled={!entry.loaded || topicReadOnly || summaryPreview.count === 0}
-            title={topicReadOnly ? '当前话题不可发言' : '将勾选的未发笔记追加到当前输入框，不关闭笔记栏'}
-            onClick={handleInsertComposer}
-          >
-            <CornerDownLeft strokeWidth={1.6} aria-hidden="true" />
-            <span>填入输入框</span>
-          </button>
-
-          {targetOptions.length > 0 && activeTarget ? (
-            <button
-              ref={targetBtnRef}
-              type="button"
-              className="btn sm nr-target-btn"
-              data-testid="note-target-btn"
-              aria-haspopup="menu"
-              aria-expanded={targetMenuOpen}
-              onClick={() => {
-                if (targetMenuOpen) {
-                  setTargetMenuOpen(false);
-                  return;
-                }
-                const r = targetBtnRef.current?.getBoundingClientRect();
-                if (r) {
-                  setTargetMenuPos({
-                    bottom: Math.max(12, window.innerHeight - r.top + 6),
-                    left: Math.max(12, Math.min(r.left, window.innerWidth - 220)),
-                  });
-                }
-                setTargetMenuOpen(true);
-              }}
-            >
-              <span className="nr-target-tx">发给 {activeTarget.shortLabel}</span>
-              <ChevronDown strokeWidth={1.6} aria-hidden="true" />
-            </button>
-          ) : null}
-        </div>
-
-        <button
-          type="button"
-          className="btn sm pri nr-send-btn short"
-          data-testid="note-summary-send"
-          disabled={!entry.loaded || sending || !activeTarget || summaryPreview.count === 0}
-          onClick={() => void handleSummarySend()}
+      <div className="nr-stage">
+        <div
+          ref={underlyingRef}
+          className="nr-under"
+          aria-hidden={commentsOpen || undefined}
         >
-          <Send strokeWidth={1.6} aria-hidden="true" />
-          <span>
-            {sending
-              ? '发送中…'
-              : summaryPreview.count > 0
-                ? `汇总发送 (${summaryPreview.count})`
-                : '汇总发送'}
-          </span>
-        </button>
+          {!entry.loaded && entry.loading ? (
+            <div className="nr-empty-wrap" data-testid="note-loading">
+              <div className="nr-state-card" role="status">正在载入笔记关联状态…</div>
+            </div>
+          ) : !entry.loaded && entry.loadError ? (
+            <div className="nr-empty-wrap" data-testid="note-load-error">
+              <div className="nr-state-card is-err" role="alert">
+                <p className="nr-state-tx">{entry.loadError || '读取笔记状态失败，请稍后重试'}</p>
+                <div className="nr-state-acts">
+                  <button
+                    type="button"
+                    className="btn sm pri"
+                    onClick={() => void fetchNote(scope, activeKey, qc, { force: true })}
+                  >
+                    <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+                    <span>重新加载</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ) : !feishu ? (
+            <div className="nr-empty-wrap" data-testid="note-empty-setup">
+              {entry.feishuReady === false ? (
+                <div className="nr-setup-card" data-testid="note-empty-unauth">
+                  <div className="nr-setup-head">
+                    <CloudOff strokeWidth={1.6} aria-hidden="true" />
+                    <span>先在本机登录飞书用户态</span>
+                  </div>
+                  <p className="nr-setup-desc">
+                    笔记直接保存在你的飞书云文档中，支持在 Covey 内嵌编辑与暖石精读。请在终端运行下方命令完成授权后点击重新检测。
+                  </p>
+                  <div className="nf-cmd-box">
+                    <code className="nf-cmd">{loginCmd}</code>
+                    <button
+                      type="button"
+                      className="nf-copy-btn"
+                      data-testid="note-empty-copy-cmd"
+                      onClick={handleCopyLoginCmd}
+                    >
+                      {copiedCmd ? <Check strokeWidth={1.7} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
+                      <span>{copiedCmd ? '已复制' : '复制'}</span>
+                    </button>
+                  </div>
+                  <div className="nr-state-acts">
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      data-testid="note-empty-recheck"
+                      disabled={entry.loading}
+                      onClick={() => void fetchNote(scope, activeKey, qc, { force: true })}
+                    >
+                      <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+                      <span>重新检测</span>
+                    </button>
+                  </div>
+                </div>
+              ) : activeReadOnly ? (
+                <div className="nr-setup-card" data-testid="note-empty-readonly">
+                  <p className="nr-setup-desc">
+                    {scope === 'project'
+                      ? '本专项尚未关联飞书总记文档，当前已结束且为只读状态。'
+                      : '该话题尚未关联飞书笔记文档，当前为只读状态。'}
+                  </p>
+                </div>
+              ) : (
+                <div className="nr-setup-grid">
+                  <div className="nr-setup-card">
+                    <div className="nr-setup-head">
+                      <FilePlus2 strokeWidth={1.6} aria-hidden="true" />
+                      <span>{hasLegacyMarkdown ? '一键迁入并创建飞书文档' : '创建飞书文档'}</span>
+                    </div>
+                    <p className="nr-setup-desc">
+                      {hasLegacyMarkdown
+                        ? '检测到旧版本地笔记，创建后会自动将原有内容迁入新飞书文档，不丢历史。'
+                        : '确认后才会在你的飞书云空间新建空白笔记文档，不会自动静默创建。'}
+                    </p>
+                    <div className="nf-form">
+                      <label className="nf-lbl" htmlFor={`nr-create-ttl-${scope}-${activeKey}`}>文档标题</label>
+                      <input
+                        id={`nr-create-ttl-${scope}-${activeKey}`}
+                        type="text"
+                        className="nf-input"
+                        data-testid="note-empty-title-input"
+                        maxLength={100}
+                        value={emptyTitle}
+                        disabled={entry.feishuBusy}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEmptyTitle(e.target.value)}
+                      />
+                      <button
+                        type="button"
+                        className="nf-opt-toggle"
+                        onClick={() => setShowParentOpt((v: boolean) => !v)}
+                      >
+                        {showParentOpt ? '收起目标目录选项' : '指定文件夹或知识库节点（可选）'}
+                      </button>
+                      {showParentOpt ? (
+                        <input
+                          type="text"
+                          className="nf-input"
+                          placeholder="留空默认创建在「我的空间」"
+                          value={emptyParentToken}
+                          disabled={entry.feishuBusy}
+                          onChange={(e: React.ChangeEvent<HTMLInputElement>) => setEmptyParentToken(e.target.value)}
+                        />
+                      ) : null}
+                      <div className="nf-row-end">
+                        <button
+                          type="button"
+                          className="btn sm pri"
+                          data-testid="note-empty-create-btn"
+                          disabled={entry.feishuBusy}
+                          onClick={() => void handleEmptyCreate()}
+                        >
+                          <FilePlus2 strokeWidth={1.6} aria-hidden="true" />
+                          <span>
+                            {entry.feishuBusy
+                              ? '创建中…'
+                              : hasLegacyMarkdown
+                                ? '一键迁入并创建飞书文档'
+                                : '创建飞书文档'}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="nr-setup-card">
+                    <div className="nr-setup-head">
+                      <Link2 strokeWidth={1.6} aria-hidden="true" />
+                      <span>关联已有飞书文档</span>
+                    </div>
+                    <p className="nr-setup-desc">粘贴已有 /docx/ 或 /wiki/ 链接，只做校验绑定，不改动原文档。</p>
+                    <div className="nf-form">
+                      <input
+                        type="url"
+                        className="nf-input"
+                        data-testid="note-empty-url-input"
+                        placeholder="https://example.feishu.cn/docx/..."
+                        value={emptyUrl}
+                        disabled={entry.feishuBusy}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) => {
+                          setEmptyUrl(e.target.value);
+                          if (emptyUrlErr) setEmptyUrlErr('');
+                        }}
+                        onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                            e.preventDefault();
+                            void handleEmptyBind();
+                          }
+                        }}
+                      />
+                      {emptyUrlErr ? <div className="nf-err" role="alert">{emptyUrlErr}</div> : null}
+                      <div className="nf-row-end">
+                        <button
+                          type="button"
+                          className="btn sm"
+                          data-testid="note-empty-bind-btn"
+                          disabled={entry.feishuBusy || !emptyUrl.trim()}
+                          onClick={() => void handleEmptyBind()}
+                        >
+                          <Link2 strokeWidth={1.6} aria-hidden="true" />
+                          <span>{entry.feishuBusy ? '关联中…' : '关联已有文档'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {entry.feishuError ? (
+                <div className="nf-err" role="alert">{entry.feishuError}</div>
+              ) : null}
+
+              {stashed.length > 0 ? (
+                <div className="nr-stash-box" data-testid="note-stashed-list">
+                  <div className="nr-stash-head">
+                    <span>已暂存 {stashed.length} 条摘录（创建或关联文档后自动带入）</span>
+                  </div>
+                  <ul className="nr-stash-ul">
+                    {stashed.map((item: StashedFeishuExcerpt) => (
+                      <li key={item.id} className="nr-stash-item">
+                        <span className="nr-stash-tx">{item.heading ? `${item.heading} · ` : ''}{item.excerpt}</span>
+                        <button
+                          type="button"
+                          className="nr-ic-btn"
+                          aria-label="移除这条暂存摘录"
+                          onClick={() => removeStashedExcerpt(scope, activeKey, item.id)}
+                        >
+                          <Trash2 strokeWidth={1.6} aria-hidden="true" />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
+
+              {hasLegacyMarkdown ? (
+                <div className="nr-legacy-box" data-testid="note-legacy-preview">
+                  <div className="nr-legacy-head">旧版本地笔记（只读预览）</div>
+                  <div className="nr-legacy-md">
+                    <NoteExcerptCtx.Provider value={null}>
+                      <Md body={entry.legacyMarkdown} />
+                    </NoteExcerptCtx.Provider>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+          ) : viewMode === 'edit' ? (
+            <div className="nr-edit-wrap" data-testid="note-edit-view">
+              <div className="nr-subbar">
+                <span className="nr-subbar-ttl" title={docDisplayTitle}>{docDisplayTitle}</span>
+                <div className="nr-subbar-r">
+                  <a
+                    className="nr-subbar-link short"
+                    href={feishu.doc_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    data-testid="note-edit-open-external"
+                  >
+                    <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                    <span>去飞书打开</span>
+                  </a>
+                </div>
+              </div>
+              {safariNow || (iframeSlow && !iframeLoaded) ? (
+                <div className="nr-fallback-bar" role="note" data-testid="note-iframe-fallback">
+                  <span>
+                    {safariNow
+                      ? 'Safari 可能拦截内嵌飞书登录态，建议切至精读视图或去飞书新标签编辑。'
+                      : '飞书文档加载较慢或受浏览器 Cookie 限制，可切至精读视图或去飞书打开。'}
+                  </span>
+                  <div className="nr-fallback-acts">
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      data-testid="note-switch-to-read"
+                      onClick={() => handleSwitchView('read')}
+                    >
+                      切至精读视图
+                    </button>
+                    <a className="btn sm" href={feishu.doc_url} target="_blank" rel="noreferrer">
+                      去飞书打开
+                    </a>
+                  </div>
+                </div>
+              ) : null}
+              <iframe
+                key={feishu.doc_url}
+                src={feishu.doc_url}
+                title={docDisplayTitle}
+                className="nr-iframe"
+                data-testid="note-feishu-iframe"
+                allow="clipboard-read; clipboard-write"
+                onLoad={() => {
+                  setIframeLoaded(true);
+                  setIframeSlow(false);
+                }}
+              />
+            </div>
+          ) : (
+            <div className="nr-read-wrap" data-testid="note-read-view">
+              <div className="nr-subbar" data-testid="note-read-toolbar">
+                <div className="nr-subbar-l">
+                  {headings.length > 0 ? (
+                    <div className="nr-toc-wrap">
+                      <button
+                        ref={tocBtnRef}
+                        type="button"
+                        className={`nr-subbar-btn short${tocOpen ? ' is-on' : ''}`}
+                        data-testid="note-toc-toggle"
+                        aria-expanded={tocOpen}
+                        aria-haspopup="menu"
+                        onClick={() => setTocOpen((v: boolean) => !v)}
+                      >
+                        <ListTree strokeWidth={1.6} aria-hidden="true" />
+                        <span>目录 ({headings.length})</span>
+                      </button>
+                      {tocOpen ? (
+                        <div
+                          ref={tocPopRef}
+                          className="nr-toc-pop"
+                          role="menu"
+                          aria-label="文档目录"
+                          data-testid="note-toc-popover"
+                        >
+                          {headings.map((h: MarkdownHeading) => (
+                            <button
+                              key={`${h.index}:${h.text}`}
+                              type="button"
+                              role="menuitem"
+                              className={`nr-toc-item lv-${h.level}`}
+                              data-testid="note-toc-item"
+                              onClick={() => handleJumpHeading(h)}
+                            >
+                              {h.text}
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
+                  <span className="nr-subbar-meta">
+                    {cachedDoc?.view?.fetched_at
+                      ? `读取于 ${shortTime(cachedDoc.view.fetched_at)}`
+                      : cachedDoc?.view?.revision_id !== undefined
+                        ? `v${cachedDoc.view.revision_id}`
+                        : docDisplayTitle}
+                  </span>
+                </div>
+                <div className="nr-subbar-r">
+                  <button
+                    type="button"
+                    className="nr-subbar-btn short"
+                    data-testid="note-read-refresh"
+                    disabled={entry.viewLoading}
+                    onClick={() => void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken })}
+                  >
+                    <RefreshCw strokeWidth={1.6} aria-hidden="true" />
+                    <span>{entry.viewLoading ? '刷新中…' : '刷新'}</span>
+                  </button>
+                  <a
+                    className="nr-subbar-link short"
+                    href={feishu.doc_url}
+                    target="_blank"
+                    rel="noreferrer"
+                    data-testid="note-read-open-external"
+                  >
+                    <ExternalLink strokeWidth={1.6} aria-hidden="true" />
+                    <span>飞书打开</span>
+                  </a>
+                </div>
+              </div>
+
+              {cachedDoc?.view?.truncated ? (
+                <div className="nr-notice" role="note" data-testid="note-read-truncated">
+                  文档内容较长，精读视图展示前段内容；查看全文请切至「编辑」或去飞书打开。
+                </div>
+              ) : null}
+
+              {aiEditText ? (
+                <div className="nr-aiedit-bar" role="dialog" aria-label="让 AI 修改选中片段" data-testid="note-ai-edit-dialog" data-note-ui="1">
+                  <div className="nr-aiedit-head">
+                    <Sparkles strokeWidth={1.6} aria-hidden="true" />
+                    <span>让 AI 改这段</span>
+                    <button
+                      type="button"
+                      className="nr-ic-btn"
+                      aria-label="取消改写"
+                      onClick={() => {
+                        setAiEditText('');
+                        setAiEditInst('');
+                      }}
+                    >
+                      <X strokeWidth={1.6} aria-hidden="true" />
+                    </button>
+                  </div>
+                  <blockquote className="nr-aiedit-quote">{aiEditText}</blockquote>
+                  <div className="nr-aiedit-row">
+                    <input
+                      ref={aiInputRef}
+                      type="text"
+                      className="nf-input"
+                      data-testid="note-ai-edit-input"
+                      placeholder="输入修改要求，例如：精简成三条结论…"
+                      value={aiEditInst}
+                      disabled={aiEditSending}
+                      onChange={(e: React.ChangeEvent<HTMLInputElement>) => setAiEditInst(e.target.value)}
+                      onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>) => {
+                        if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                          e.preventDefault();
+                          void handleSubmitAiEdit();
+                        }
+                      }}
+                    />
+                    {targetOptions.length > 1 && activeAiTarget ? (
+                      <select
+                        className="nr-target-sel"
+                        aria-label="选择执行修改的对象"
+                        data-testid="note-ai-edit-target"
+                        value={activeAiTarget.kind}
+                        onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setAiEditTargetKind(e.target.value as NoteSendTargetKind)}
+                      >
+                        {targetOptions.map((opt: NoteSendTargetOption) => (
+                          <option key={opt.kind} value={opt.kind}>{opt.shortLabel}</option>
+                        ))}
+                      </select>
+                    ) : null}
+                    <button
+                      type="button"
+                      className="btn sm pri"
+                      data-testid="note-ai-edit-submit"
+                      disabled={aiEditSending || !aiEditInst.trim() || !activeAiTarget}
+                      onClick={() => void handleSubmitAiEdit()}
+                    >
+                      <Send strokeWidth={1.6} aria-hidden="true" />
+                      <span>{aiEditSending ? '发送中…' : '发送'}</span>
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div
+                ref={readScrollRef}
+                className="nr-read-scroll"
+                data-testid="note-read-body"
+              >
+                {entry.viewLoading && !cachedDoc?.view ? (
+                  <div className="nr-state-card" role="status">正在拉取飞书精读正文…</div>
+                ) : entry.viewError && !cachedDoc?.view ? (
+                  <div className="nr-state-card is-err" role="alert" data-testid="note-read-error">
+                    <p className="nr-state-tx">{entry.viewError}</p>
+                    {looksLikeFeishuAuthErr(entry.viewError) ? (
+                      <div className="nf-cmd-box">
+                        <code className="nf-cmd">{loginCmd}</code>
+                        <button type="button" className="nf-copy-btn" onClick={handleCopyLoginCmd}>
+                          {copiedCmd ? <Check strokeWidth={1.7} aria-hidden="true" /> : <Copy strokeWidth={1.6} aria-hidden="true" />}
+                          <span>{copiedCmd ? '已复制' : '复制'}</span>
+                        </button>
+                      </div>
+                    ) : null}
+                    <div className="nr-state-acts">
+                      <button
+                        type="button"
+                        className="btn sm pri"
+                        onClick={() => void fetchFeishuDocView(scope, activeKey, qc, { force: true, docToken })}
+                      >
+                        重新读取
+                      </button>
+                      <a className="btn sm" href={feishu.doc_url} target="_blank" rel="noreferrer">
+                        去飞书打开
+                      </a>
+                    </div>
+                  </div>
+                ) : cachedDoc?.view ? (
+                  <article className="nr-read-article">
+                    <NoteExcerptCtx.Provider value={null}>
+                      <Md body={cachedDoc.view.markdown} />
+                    </NoteExcerptCtx.Provider>
+                  </article>
+                ) : (
+                  <div className="nr-state-card">文档正文为空，可切至「编辑」视图开始记录。</div>
+                )}
+              </div>
+            </div>
+          )}
+        </div>
+
+        {feishu ? (
+          <NoteCommentsOverlay
+            open={commentsOpen}
+            onClose={() => setCommentsOpen(false)}
+            docTitle={docDisplayTitle}
+            docUrl={feishu.doc_url}
+            comments={cachedDoc?.comments}
+            loading={entry.commentsLoading}
+            error={entry.commentsError}
+            loginHint={entry.feishuHint}
+            composerReadOnly={!canInsertComposer}
+            targetOptions={targetOptions}
+            project={project}
+            launchData={launchData}
+            onRefresh={() => void fetchFeishuDocComments(scope, activeKey, qc, { force: true, docToken })}
+            onInsertComposer={canInsertComposer ? insertIntoComposer : undefined}
+            onNavigateTopic={onNavigateTopic}
+          />
+        ) : null}
       </div>
 
-      {targetMenuOpen && targetMenuPos
+      {readSel && viewMode === 'read' && !commentsOpen
         ? createPortal(
             <div
-              ref={targetMenuRef}
-              className="nr-target-menu"
-              role="menu"
-              aria-label="选择汇总发送对象"
-              data-testid="note-target-menu"
+              className="sel-bar nr-read-selbar"
+              role="toolbar"
+              aria-label="精读划词操作"
+              data-testid="note-read-selbar"
               data-note-ui="1"
-              style={{ bottom: targetMenuPos.bottom, left: targetMenuPos.left }}
+              style={{ left: readSel.x, top: readSel.y }}
+              onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
             >
-              {targetOptions.map((opt: NoteSendTargetOption) => (
+              {canInsertComposer ? (
                 <button
-                  key={opt.kind}
                   type="button"
-                  role="menuitemradio"
-                  aria-checked={activeTarget?.kind === opt.kind}
-                  className={`nr-target-opt${activeTarget?.kind === opt.kind ? ' is-on' : ''}`}
-                  data-testid={`note-target-opt-${opt.kind}`}
-                  onClick={() => {
-                    setTargetKind(opt.kind);
-                    setTargetMenuOpen(false);
-                  }}
+                  className="sel-btn is-pri"
+                  data-testid="note-read-add-ctx"
+                  onClick={handleReadAddCtx}
                 >
-                  <span>{opt.label}</span>
+                  <CornerDownLeft strokeWidth={1.7} aria-hidden="true" />
+                  <span>加为上下文</span>
                 </button>
-              ))}
+              ) : null}
+              {!activeReadOnly && targetOptions.length > 0 ? (
+                <button
+                  type="button"
+                  className="sel-btn"
+                  data-testid="note-read-ai-edit"
+                  onClick={handleReadOpenAiEdit}
+                >
+                  <Sparkles strokeWidth={1.7} aria-hidden="true" />
+                  <span>让 AI 改这段</span>
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="sel-btn"
+                data-testid="note-read-copy"
+                onClick={handleReadCopy}
+              >
+                <Copy strokeWidth={1.7} aria-hidden="true" />
+                <span>复制</span>
+              </button>
             </div>,
             portalRoot(),
           )
@@ -670,5 +1228,3 @@ export const NoteBody: React.FC<NoteBodyProps> = ({
     </div>
   );
 };
-
-type ReadOnlySetState = Set<string>;

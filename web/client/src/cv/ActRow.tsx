@@ -158,6 +158,7 @@ export const ActRow = React.memo(function ActRow({
       <div
         className={`act act-ho act-ho-${info.tone}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
         data-seq={t.seq}
+        data-orig-seq={t.orig_seq || undefined}
         data-topic-key={t.topic_key || undefined}
         data-testid="handover-receipt"
         data-phase={info.phase}
@@ -197,6 +198,7 @@ export const ActRow = React.memo(function ActRow({
       <div
         className={`act act-ask${hl ? ' hl' : ''}`}
         data-seq={t.seq}
+        data-orig-seq={t.orig_seq || undefined}
         data-topic-key={t.topic_key || undefined}
         data-room-key={t.key}
         data-testid="act-question"
@@ -227,6 +229,7 @@ export const ActRow = React.memo(function ActRow({
       <div
         className={`act act-wake${open ? ' open' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
         data-seq={t.seq}
+        data-orig-seq={t.orig_seq || undefined}
         data-topic-key={t.topic_key || undefined}
         data-testid="lead-wake"
       >
@@ -295,6 +298,7 @@ export const ActRow = React.memo(function ActRow({
       <div
         className={`act act-turn${open ? ' open' : ''}${running ? ' is-running' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}${homeRead ? ' is-home-read' : ''}`}
         data-seq={t.seq}
+        data-orig-seq={t.orig_seq || undefined}
         data-topic-key={t.topic_key || undefined}
         data-room-key={t.key}
         data-home-read={homeRead ? '1' : undefined}
@@ -410,6 +414,7 @@ export const ActRow = React.memo(function ActRow({
       <div
         className={`act act-sys${open ? ' open' : ''}${hl ? ' hl' : ''}${inCluster ? ' in-cl' : ''}`}
         data-seq={t.seq}
+        data-orig-seq={t.orig_seq || undefined}
         data-topic-key={t.topic_key || undefined}
         data-testid="act-system"
       >

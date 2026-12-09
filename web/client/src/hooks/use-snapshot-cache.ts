@@ -6,7 +6,7 @@ import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, p
 import { pendingOps } from '@client/src/data/pendingOps';
 import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
 import { clearImChatCache } from '@client/src/cv/imChat';
-import { clearNoteDraftScope, flushDirtyNotesOnHide, setNoteDraftScope } from '@client/src/cv/noteStore';
+import { clearNoteDraftScope, setNoteDraftScope } from '@client/src/cv/noteStore';
 import { setSyncedAt, getSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
 import { markCompactSnap } from '@client/src/lib/compactSnap';
@@ -142,7 +142,6 @@ export function useSnapshotCache(): void {
     const onHide = (): void => {
       if (document.visibilityState === 'hidden') {
         flush();
-        flushDirtyNotesOnHide(qc);
         void pendingOps.flush();
       } else {
         recheckAwaitingOps(qc);
@@ -150,7 +149,6 @@ export function useSnapshotCache(): void {
     };
     const onPageHide = (): void => {
       flush();
-      flushDirtyNotesOnHide(qc);
     };
     const onOnline = (): void => {
       recheckAwaitingOps(qc);

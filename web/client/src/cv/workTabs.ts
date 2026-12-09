@@ -1,7 +1,8 @@
 /** 方案 1 顶部多话题/多专项工作标签栏的状态与纯函数（持久化到 localStorage）。 */
 import { useSyncExternalStore } from 'react';
+import { docRoutePath, isDocKeyValid, parseDocKey, parseDocRoute } from './docRoute';
 
-export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app';
+export type WorkTabKind = 'topic' | 'project' | 'butler' | 'activity' | 'app' | 'doc';
 
 export interface WorkTab {
   type: WorkTabKind;
@@ -26,6 +27,7 @@ export const tabPath = (t: WorkTab): string => {
     }
     return `/apps/${t.key}`;
   }
+  if (t.type === 'doc') return docRoutePath(t.key);
   return `/topics/${encodeURIComponent(t.key)}`;
 };
 
@@ -45,6 +47,8 @@ export function parseWorkRoute(pathname: string): WorkTab | null {
       return null;
     }
   }
+  const dm = parseDocRoute(pathname);
+  if (dm) return { type: 'doc', key: dm.key };
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(pathname);
   if (tm) {
     try {
@@ -242,6 +246,7 @@ export function isWorkPathValid(
   if (tab.type === 'butler') return hasButler;
   if (tab.type === 'activity') return true;
   if (tab.type === 'app') return appKeys ? appKeys.has(tab.key) : true;
+  if (tab.type === 'doc') return isDocKeyValid(tab.key, topicKeys, projectKeys, keepTopicKeys);
   if (tab.type === 'topic') return topicKeys.has(tab.key) || !!keepTopicKeys?.has(tab.key);
   return projectKeys.has(tab.key);
 }
@@ -262,9 +267,11 @@ export function pruneTabs(
         ? true
         : t.type === 'app'
           ? (appKeys ? appKeys.has(t.key) : true)
-          : t.type === 'topic'
-            ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
-            : projectKeys.has(t.key)
+          : t.type === 'doc'
+            ? isDocKeyValid(t.key, topicKeys, projectKeys, keepTopicKeys)
+            : t.type === 'topic'
+              ? topicKeys.has(t.key) || !!keepTopicKeys?.has(t.key)
+              : projectKeys.has(t.key)
   ));
   return next.length === tabs.length ? (tabs as WorkTab[]) : next;
 }
@@ -283,7 +290,8 @@ export function parseStoredTabs(raw: string | null): WorkTab[] {
       const type = (item as { type?: unknown }).type;
       const key = (item as { key?: unknown }).key;
       const rawPreview = (item as { preview?: unknown }).preview;
-      if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'activity' && type !== 'app') || typeof key !== 'string' || !key) continue;
+      if ((type !== 'topic' && type !== 'project' && type !== 'butler' && type !== 'activity' && type !== 'app' && type !== 'doc') || typeof key !== 'string' || !key) continue;
+      if (type === 'doc' && !parseDocKey(key)) continue;
       const preview: boolean = Boolean(rawPreview) && !hasPreview;
       if (preview) hasPreview = true;
       const t: WorkTab = preview ? { type, key, preview: true } : { type, key };

@@ -17,7 +17,7 @@ import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ActivityPage, ButlerPage, MobileLobbyPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
+import { ActivityPage, ButlerPage, DocTabPage, MobileLobbyPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -107,6 +107,7 @@ import {
   type SplitMode,
 } from './splitLayout';
 import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
+import { GlobalNoteRail } from './GlobalNoteRail';
 // 插件中心、详情页和登录弹窗的样式（原来跟着只读收件箱抽屉一起进来，抽屉下线后在这里引入，载入顺序不变）
 import './plugins.css';
 import { usePhoneActionTarget } from './actions';
@@ -144,7 +145,9 @@ const renderDynamicSlot = (slotKey: string): React.ReactNode => (
     ? <ProjectPage />
     : slotKey.startsWith('app:')
       ? <WorkbenchAppPage />
-      : <TopicPage />
+      : slotKey.startsWith('doc:')
+        ? <DocTabPage />
+        : <TopicPage />
 );
 
 const ConnectedSplitPaneHeader: React.FC<Omit<React.ComponentProps<typeof SplitPaneHeader>, 'snap' | 'live'>> = (props) => {
@@ -237,11 +240,11 @@ function appPathFromAnchor(a: HTMLAnchorElement): { pathname: string; search: st
   try {
     const u = new URL(a.href, window.location.href);
     if (u.origin !== window.location.origin) return null;
-    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|butler|activity))$/u.exec(u.pathname);
+    const m = /(\/(?:topics\/[^/]+|projects\/[^/]+(?:\/.*)?|apps\/[^/]+\/[^/]+(?:\/.*)?|docs\/(?:note\/(?:topic|project)\/[^/]+|artifact\/[^/]+\/[^/]+\/[^/]+)|butler|activity))$/u.exec(u.pathname);
     if (m) return { pathname: m[1], search: u.search, hash: u.hash };
     const raw: string = a.getAttribute('href') ?? '';
     if (raw === '/' || raw === './' || u.pathname === '/') return { pathname: '/', search: u.search, hash: u.hash };
-    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|butler|activity|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
+    const basePrefix: string = (window.location.pathname.split(/\/(?:topics|projects|apps|docs|butler|activity|settings|search|memory|schedules|usage|new)\b/u)[0] || '').replace(/\/+$/u, '');
     if (basePrefix && u.pathname.replace(/\/+$/u, '') === basePrefix) return { pathname: '/', search: u.search, hash: u.hash };
     return { pathname: u.pathname, search: u.search, hash: u.hash };
   } catch {
@@ -445,7 +448,7 @@ const Shell: React.FC = () => {
     if (!mainEl) return undefined;
     const tracker = createPreviewScrollTracker(40, 800);
     const inTabBar = (target: EventTarget | null): boolean =>
-      target instanceof Element && Boolean(target.closest('.wt-bar, .sp-hd, .sp-div, .sp-div-cross'));
+      target instanceof Element && Boolean(target.closest('.wt-bar, .sp-hd, .sp-div, .sp-div-cross, .gnr-rail'));
     const inUnfocusedPane = (target: EventTarget | null): boolean => {
       if (!(target instanceof Element)) return false;
       const paneEl: HTMLElement | null = target.closest<HTMLElement>('.sp-stage.is-split > .kp[data-pane-id]');
@@ -813,15 +816,18 @@ const Shell: React.FC = () => {
           {showSide ? <WorkTabBar /> : null}
           <NavProgress />
           <OfflineBar />
-          <KeepAlivePool
-            specs={desktop ? KEEP_DESKTOP : KEEP_PHONE}
-            dynamic={dynamicKeep}
-            location={loc}
-            how={how}
-            fallback={<Outlet />}
-            visibleSlots={splitStageBundle.visibleSlots}
-            stage={splitStageBundle.stage}
-          />
+          <div className={`ws-body${inSettings ? ' is-settings' : ''}`} data-testid="workspace-body">
+            <KeepAlivePool
+              specs={desktop ? KEEP_DESKTOP : KEEP_PHONE}
+              dynamic={dynamicKeep}
+              location={loc}
+              how={how}
+              fallback={<Outlet />}
+              visibleSlots={splitStageBundle.visibleSlots}
+              stage={splitStageBundle.stage}
+            />
+            {desktop ? <GlobalNoteRail hidden={inSettings} /> : null}
+          </div>
         </main>
         {!desktop && !hideTabs ? <TabBar /> : null}
       </div>

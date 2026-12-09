@@ -1429,6 +1429,7 @@ export const Conversation: React.FC<{
             onNoteExcerpt({
               text: sel.text,
               seq: sel.seq,
+              origSeq: sel.origSeq ?? sel.seq,
               topicKey: sel.topicKey || topicKey,
               heading: sel.heading,
               kind: 'selection',

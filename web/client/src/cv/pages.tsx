@@ -60,6 +60,7 @@ export const UsageMoved = page(() => import('./UsagePage'));
 export const MemoryMoved = page(() => import('./MemoryCenter'));
 export const SchedulesPage = page(() => import('./SchedulesPage'));
 export const WorkbenchAppPage = page(() => import('./WorkbenchAppPage'));
+export const DocTabPage = page(() => import('./DocTabPage'));
 
 /** 按当前路由立即并行预加载对应分包（用于冷启深链与快切回车，不等首屏快照到达） */
 export function preloadRoute(pathname: string): void {
@@ -79,6 +80,7 @@ export function preloadRoute(pathname: string): void {
   else if (clean === '/memory' || clean.startsWith('/memory/')) target = MemoryMoved;
   else if (clean === '/schedules') target = SchedulesPage;
   else if (clean.startsWith('/apps/')) target = WorkbenchAppPage;
+  else if (clean.startsWith('/docs/')) target = DocTabPage;
   if (target) void target.preload().catch(() => undefined);
 }
 

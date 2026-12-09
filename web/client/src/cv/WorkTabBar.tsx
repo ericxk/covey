@@ -2,13 +2,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
-import { Activity, Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
+import { Activity, FileText, Folder, LayoutDashboard, MoreHorizontal, X } from 'lucide-react';
 import type { SnapshotProject, SnapshotTopic } from '@shared/api.interface';
 import { useSettings, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, intentProps } from '@client/src/lib/navIntent';
 import { getFetchingTopicKeys } from './ArchiveFetch';
 import { Dot } from './ui';
+import { parseDocKey, resolveDocDisplayMeta } from './docRoute';
+import { useNoteStore } from './noteStore';
 import { pluginsSupported } from './plugins';
 import { collectWorkbenchApps, type WorkbenchAppItem } from './workbenchApps';
 import { WorkbenchIcon } from './WorkbenchIcon';
@@ -109,6 +111,7 @@ export const WorkTabBar: React.FC = () => {
     return () => window.clearTimeout(id);
   }, [live, snap]);
   const tabs: readonly WorkTab[] = useWorkTabs();
+  const noteEntries = useNoteStore((s) => s.entries);
   const split: SplitLayoutState = useSplitLayout();
   const { viewportWidth, stageWidth } = useSplitViewport();
   const stripRef = useRef<HTMLDivElement>(null);
@@ -929,6 +932,63 @@ export const WorkTabBar: React.FC = () => {
                   >
                     <span className="wt-lead">
                       <WorkbenchIcon name={app?.icon ?? 'grid'} className="wt-ic" />
+                    </span>
+                    {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
+                    <span className="wt-lbl">{title}</span>
+                    {paneBadge ? <span className="wt-pidx" data-testid={`wt-pane-badge-${id}`}>{paneBadge.index}</span> : null}
+                  </Link>
+                  <button
+                    type="button"
+                    className="wt-x"
+                    aria-label={`关闭标签 ${fullTitle}`}
+                    title="关闭标签"
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => { e.preventDefault(); e.stopPropagation(); }}
+                    onClick={(e: React.MouseEvent) => onClose(tb, e)}
+                  >
+                    <X aria-hidden="true" />
+                  </button>
+                </div>
+              );
+            }
+            if (tb.type === 'doc') {
+              const parsedDoc = parseDocKey(tb.key);
+              const liveTitle: string | undefined = parsedDoc?.docKind === 'note'
+                ? noteEntries[`${parsedDoc.scope}:${parsedDoc.targetKey}`]?.meta?.feishu?.doc_title
+                : undefined;
+              const metaDoc = resolveDocDisplayMeta(tb.key, snap, { docTitleOverride: liveTitle });
+              const title: string = metaDoc.shortTitle || metaDoc.title || tb.key;
+              const fullTitle: string = metaDoc.title || tb.key;
+              const ip = intentProps(to);
+              return (
+                <div
+                  key={id}
+                  data-tab-id={id}
+                  data-preview={isPreview ? '1' : undefined}
+                  role="tab"
+                  aria-selected={isOn}
+                  style={dragStyle}
+                  className={`wt-tab${isOn ? ' on' : ''}${paneBadge ? ' in-pane' : ''}${paneBadge?.focused ? ' in-pane-focus' : ''}${isPreview ? ' is-preview' : ''}${isDragging ? ' dragging' : ''}${badge ? ' has-hint' : ''}`}
+                  onPointerDown={(e: React.PointerEvent<HTMLDivElement>) => onTabPointerDown(tb, fullTitle, e)}
+                  onContextMenu={(e: React.MouseEvent) => onTabContextMenu(tb, e)}
+                  onAuxClick={(e: React.MouseEvent) => { if (e.button === 1) onClose(tb, e); }}
+                >
+                  <Link
+                    to={to}
+                    className="wt-link"
+                    data-target-pane={paneBadge?.paneId}
+                    title={`${fullTitle}${shortcut}${previewNote}`}
+                    draggable={false}
+                    onMouseDown={keepClick}
+                    onDoubleClick={(e: React.MouseEvent) => onDoubleClickTab(tb, e)}
+                    {...ip}
+                    onClick={(e: React.MouseEvent) => {
+                      onTabLinkClick(e);
+                      ip.onClick(e);
+                    }}
+                  >
+                    <span className="wt-lead">
+                      <FileText className="wt-ic" aria-hidden="true" />
                     </span>
                     {badge ? <kbd className="wt-sbadge" data-testid="wt-shortcut-badge" aria-hidden="true">{badge}</kbd> : null}
                     <span className="wt-lbl">{title}</span>

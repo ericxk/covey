@@ -618,8 +618,9 @@ test('手机底部安全区单次计入守卫：.cv.m .main 归零不与贴底�
   assert.match(findRule(briefRows, 'phone', '.cv.m .a-prmob')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
   assert.match(findRule(imRows, 'phone', '.cv.m .im-list-scroll')?.decls['padding-bottom'] ?? '', /var\(--sa-b\)/u);
 
-  // 5. 抽屉：Sheet 自身带单份 --sa-b；NoteSheet 清零外层 padding-bottom 并由 .nr-foot 承接单份 --sa-b
+  // 5. 抽屉：Sheet 自身带单份 --sa-b；NoteSheet 清零外层 padding-bottom 并由内部滚动区与评论底栏承接单份 --sa-b
   assert.match(findRule(primRows, 'ui', '.cv .m-sheet')?.decls.padding ?? '', /var\(--sa-b\)/u);
   assert.equal(findRule(noteRows, 'phone', '.cv .note-msheet')?.decls['padding-bottom'], '0');
-  assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-foot')?.decls.padding ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-read-scroll')?.decls.padding ?? '', /var\(--sa-b\)/u);
+  assert.match(findRule(noteRows, 'phone', '.cv .nr-body.is-mobile .nr-cmt-foot')?.decls.padding ?? '', /var\(--sa-b\)/u);
 });

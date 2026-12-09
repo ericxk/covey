@@ -9,6 +9,7 @@ import type { SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { compareTopicsByRecent, openQuestionKeys, selectTopicView } from './topicSelectors';
 import { isSettingsPath, isShortcutBlockedByIme, parseWorkRoute, tabId, tabPath, type WorkTab } from './workTabs';
 import { appRoutePath, parseAppItemKey, parseAppRoute } from './workbenchApps';
+import { docRoutePath, isDocKeyValid, parseDocKey, parseDocRoute } from './docRoute';
 
 export type SplitMode = 'single' | 'split-2' | 'split-3' | 'split-3-cols' | 'split-4';
 export type Split2Dir = 'row' | 'col';
@@ -21,7 +22,8 @@ export type PaneTarget =
   | { kind: 'activity'; search?: string; hash?: string }
   | { kind: 'topic'; key: string; search?: string; hash?: string }
   | { kind: 'project'; key: string; sub?: string; search?: string; hash?: string }
-  | { kind: 'app'; key: string; search?: string; hash?: string };
+  | { kind: 'app'; key: string; search?: string; hash?: string }
+  | { kind: 'doc'; key: string; search?: string; hash?: string };
 
 export interface PaneSlot {
   id: string;
@@ -131,6 +133,8 @@ export function parsePaneTarget(pathname: string, search = '', hash = ''): PaneT
   if (cleanPath === '/activity') return { kind: 'activity', ...extras };
   const am = parseAppRoute(cleanPath);
   if (am) return { kind: 'app', key: am.key, ...extras };
+  const dm = parseDocRoute(cleanPath);
+  if (dm) return { kind: 'doc', key: dm.key, ...extras };
   const tm: RegExpMatchArray | null = /^\/topics\/([^/]+)$/u.exec(cleanPath);
   if (tm) {
     try {
@@ -170,6 +174,7 @@ export function paneTargetPathname(target: PaneTarget): string {
       const parsed = parseAppItemKey(target.key);
       return parsed ? appRoutePath(parsed.pluginId, parsed.entryId) : `/apps/${target.key}`;
     }
+    case 'doc': return docRoutePath(target.key);
   }
 }
 
@@ -218,6 +223,7 @@ export function paneTargetId(target: PaneTarget): string {
     case 'topic': return `topic:${target.key}`;
     case 'project': return `project:${target.key}`;
     case 'app': return `app:${target.key}`;
+    case 'doc': return `doc:${target.key}`;
   }
 }
 
@@ -230,6 +236,7 @@ export function paneSlotKey(target: PaneTarget): string {
     case 'topic': return `dyn:topic:${target.key}`;
     case 'project': return `dyn:project:${target.key}`;
     case 'app': return `dyn:app:${target.key}`;
+    case 'doc': return `dyn:doc:${target.key}`;
   }
 }
 
@@ -238,6 +245,7 @@ export function workTabToTarget(tab: WorkTab): PaneTarget {
   if (tab.type === 'activity') return { kind: 'activity' };
   if (tab.type === 'project') return { kind: 'project', key: tab.key };
   if (tab.type === 'app') return { kind: 'app', key: tab.key };
+  if (tab.type === 'doc') return { kind: 'doc', key: tab.key };
   return { kind: 'topic', key: tab.key };
 }
 
@@ -247,6 +255,7 @@ export function targetToWorkTab(target: PaneTarget): WorkTab | null {
   if (target.kind === 'activity') return { type: 'activity', key: 'activity' };
   if (target.kind === 'project') return { type: 'project', key: target.key };
   if (target.kind === 'app') return { type: 'app', key: target.key };
+  if (target.kind === 'doc') return { type: 'doc', key: target.key };
   return { type: 'topic', key: target.key };
 }
 
@@ -1069,6 +1078,7 @@ export function pruneSplitPanesPure(
     if (p.target.kind === 'butler') valid = hasButler;
     else if (p.target.kind === 'activity') valid = true;
     else if (p.target.kind === 'app') valid = appKeys ? appKeys.has(p.target.key) : true;
+    else if (p.target.kind === 'doc') valid = isDocKeyValid(p.target.key, topicKeys, projectKeys, keepTopicKeys);
     else if (p.target.kind === 'topic') valid = topicKeys.has(p.target.key) || Boolean(keepTopicKeys?.has(p.target.key));
     else if (p.target.kind === 'project') valid = projectKeys.has(p.target.key);
     if (!valid) {
@@ -1182,6 +1192,9 @@ export function parseTargetObj(raw: unknown): PaneTarget | null {
   }
   if (o.kind === 'app' && typeof o.key === 'string' && o.key) {
     return { kind: 'app', key: o.key, ...extras };
+  }
+  if (o.kind === 'doc' && typeof o.key === 'string' && parseDocKey(o.key)) {
+    return { kind: 'doc', key: o.key, ...extras };
   }
   return null;
 }
@@ -1659,6 +1672,7 @@ export function paneMoreCapabilities(input: PaneMoreCapsInput): PaneMoreCaps {
     return { showButton: items.length > 0, items };
   }
   if (input.kind === 'project') {
+    if (input.hasNote) items.push('note');
     if (input.canNewTopic) items.push('newTopic');
     if (input.canRename) items.push('rename');
     if (input.canAvatar) items.push('avatar');
@@ -1668,6 +1682,11 @@ export function paneMoreCapabilities(input: PaneMoreCapsInput): PaneMoreCaps {
     return { showButton: items.length > 0, items };
   }
   if (input.kind === 'app') {
+    if (input.canCopyLink) items.push('copyLink');
+    return { showButton: items.length > 0, items };
+  }
+  if (input.kind === 'doc') {
+    if (input.hasFeishuUrl) items.push('openFeishu');
     if (input.canCopyLink) items.push('copyLink');
     return { showButton: items.length > 0, items };
   }

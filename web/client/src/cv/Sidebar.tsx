@@ -10,8 +10,10 @@ import { hoverPrefetch, hoverProject, newOpId, useSettings, useSnapshot, useSnap
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { overlaySnapshot } from '@client/src/data/pendingOps';
 import { intentProps, useNavOn } from '@client/src/lib/navIntent';
-import { isMacPlatform, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
-import { getSplitState, paneTargetId, parsePaneTarget, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, useSplitLayout, useSplitViewport } from './splitLayout';
+import { isMacPlatform, isSettingsPath, markPendingPreview, openWorkTabPermanent, promoteOtherVisiblePreviews } from './workTabs';
+import { getSplitState, paneTargetId, parsePaneTarget, setPendingHtmlDrag, setSplitDrag, shouldAutoMiniSideForSplit, useSplitLayout, useSplitViewport, visiblePanesOf } from './splitLayout';
+import { computeGlobalNoteRailLayout } from './noteModel';
+import { useGlobalNoteRailState } from './noteStore';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { ageMs, shortWhen } from './format';
 import { byNumberDesc, pref, setPref, toneWord, topicNumberOf, type ToneKey } from './lib';
@@ -2367,7 +2369,7 @@ const SideSortMenu: React.FC<{
   );
 };
 
-const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boolean; onToggle: () => void }> = ({ mini, narrowOpen = false, splitMini = false, onToggle }) => {
+const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boolean; noteAutoMini?: boolean; onToggle: () => void }> = ({ mini, narrowOpen = false, splitMini = false, noteAutoMini = false, onToggle }) => {
   const qc = useQueryClient();
   const pend = usePending();
   const pending: number = pend.total;
@@ -2903,6 +2905,7 @@ const Sidebar: React.FC<{ mini: boolean; narrowOpen?: boolean; splitMini?: boole
   return (
     <aside
       className={`side a-side${mini ? ' mini' : ''}${splitMini ? ' split-mini' : ''}${narrowOpen ? ' narrow-open' : ''}`}
+      data-note-auto-mini={noteAutoMini ? '1' : undefined}
       {...hold.bind}
       style={{ '--tw': logoChars } as React.CSSProperties}
       onClickCapture={onAsideClickCapture}
@@ -3375,13 +3378,27 @@ export const SideArea: React.FC = () => {
   const loc = useLocation();
   const split = useSplitLayout();
   const { viewportWidth } = useSplitViewport();
+  const noteRail = useGlobalNoteRailState();
+  const inSettings: boolean = isSettingsPath(loc.pathname);
   const [narrowOpen, setNarrowOpen] = useState<boolean>(false);
   const [splitExpandOverride, setSplitExpandOverride] = useState<boolean>(false);
   const collapsed: boolean = userCollapsed || !wide;
   const splitAutoMini: boolean = wide && shouldAutoMiniSideForSplit(split, viewportWidth);
+  const noteAutoMini: boolean = useMemo(() => {
+    if (!wide || inSettings || !noteRail.open) return false;
+    const visCount: number = visiblePanesOf(split, viewportWidth).length;
+    return computeGlobalNoteRailLayout({
+      viewportWidth,
+      visiblePaneCount: visCount,
+      split2Dir: split.split2Dir,
+      widthPreset: noteRail.widthPreset,
+      userSideCollapsed: userCollapsed,
+    }).autoCollapseSide;
+  }, [wide, inSettings, noteRail.open, noteRail.widthPreset, split, viewportWidth, userCollapsed]);
+  const autoMiniWanted: boolean = splitAutoMini || noteAutoMini;
   useEffect(() => {
-    if (!splitAutoMini) setSplitExpandOverride(false);
-  }, [splitAutoMini]);
+    if (!autoMiniWanted) setSplitExpandOverride(false);
+  }, [autoMiniWanted]);
   useEffect(() => {
     if (wide) setNarrowOpen(false);
   }, [wide]);
@@ -3396,18 +3413,24 @@ export const SideArea: React.FC = () => {
     window.addEventListener('keydown', onEsc);
     return () => window.removeEventListener('keydown', onEsc);
   }, [narrowOpen]);
-  const effectiveAutoMini: boolean = splitAutoMini && !splitExpandOverride;
+  const effectiveAutoMini: boolean = autoMiniWanted && !splitExpandOverride;
   const mini: boolean = wide ? (userCollapsed || effectiveAutoMini) : !narrowOpen;
   const onToggle = (): void => {
     if (!wide) setNarrowOpen((v: boolean) => !v);
     else if (effectiveAutoMini) setSplitExpandOverride(true);
-    else if (splitAutoMini && splitExpandOverride && !userCollapsed) setSplitExpandOverride(false);
+    else if (autoMiniWanted && splitExpandOverride && !userCollapsed) setSplitExpandOverride(false);
     else setCollapsed(!userCollapsed);
   };
   return (
     <>
       {!wide && narrowOpen ? <div className="side-narrow-scrim" aria-hidden="true" onClick={() => setNarrowOpen(false)} /> : null}
-      <Sidebar mini={mini} narrowOpen={!wide && narrowOpen} splitMini={mini && effectiveAutoMini} onToggle={onToggle} />
+      <Sidebar
+        mini={mini}
+        narrowOpen={!wide && narrowOpen}
+        splitMini={mini && effectiveAutoMini}
+        noteAutoMini={mini && noteAutoMini && !splitExpandOverride}
+        onToggle={onToggle}
+      />
       {collapsed || effectiveAutoMini ? null : <PaneHandle spec={SIDE_PANE} />}
     </>
   );

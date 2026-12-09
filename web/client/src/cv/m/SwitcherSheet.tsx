@@ -62,6 +62,7 @@ import { applySavedOrder, sortSideTopics, useSideOrder, useSideTopicSort } from 
 import { openQuestionKeys, selectProjectSteadyAt, selectTopicSteadyAt, selectTopicView } from '../topicSelectors';
 import { useTick } from '../ui';
 import { parseWorkRoute, tabId, tabPath, useWorkTabs, type WorkTab } from '../workTabs';
+import { parseDocKey, resolveDocDisplayMeta } from '../docRoute';
 import { HScroll } from './HScroll';
 import { Sheet } from './Sheet';
 import {
@@ -518,7 +519,7 @@ const SwitcherBody: React.FC = () => {
   // 区 1：最近打开（最新在左）
   const recentItems = useMemo(() => {
     if (!snap) return [];
-    const out: { tab: WorkTab; id: string; to: string; label: string; number?: number; avatar?: string; isActivity?: boolean }[] = [];
+    const out: { tab: WorkTab; id: string; to: string; label: string; number?: number; avatar?: string; isActivity?: boolean; isDoc?: boolean }[] = [];
     for (const tab of [...workTabs].reverse()) {
       const id = tabId(tab);
       if (tab.type === 'activity') {
@@ -530,6 +531,13 @@ const SwitcherBody: React.FC = () => {
         const p = projectMap.get(tab.key);
         if (!p) continue;
         out.push({ tab, id, to: tabPath(tab), label: p.title, avatar: p.avatar });
+      } else if (tab.type === 'doc') {
+        const parsed = parseDocKey(tab.key);
+        if (!parsed) continue;
+        const dm = resolveDocDisplayMeta(tab.key, snap);
+        out.push({ tab, id, to: tabPath(tab), label: dm.shortTitle || dm.title, isDoc: true });
+      } else if (tab.type === 'app') {
+        continue;
       } else {
         const t = topicMap.get(tab.key);
         if (!t) continue;
@@ -797,6 +805,7 @@ const SwitcherBody: React.FC = () => {
                         >
                           <span className="sw-chip-in">
                             {item.isActivity ? <Activity size={15} aria-hidden="true" /> : null}
+                            {item.isDoc ? <FileText size={15} aria-hidden="true" /> : null}
                             {item.avatar ? <RoleAvatar name={item.avatar} size={18} /> : null}
                             {item.number ? <TopicBadge number={item.number} /> : null}
                             <span className="sw-chip-t">{item.label}</span>

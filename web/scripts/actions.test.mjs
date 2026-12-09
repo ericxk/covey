@@ -24,8 +24,10 @@ function loadTsModule(filePath, stubs = {}) {
   return mod.exports;
 }
 
+const docRoute = loadTsModule(path.join(CV, 'docRoute.ts'));
 const workTabs = loadTsModule(path.join(CV, 'workTabs.ts'), {
   react: { useSyncExternalStore: () => [] },
+  './docRoute': docRoute,
 });
 
 const actionsMod = loadTsModule(path.join(CV, 'actions.ts'), {

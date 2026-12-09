@@ -1,10 +1,12 @@
 import React, { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, Navigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
 import { PaneRedirect, usePaneFocused, usePaneInSplit, usePaneLocation, usePaneNavigate } from './PaneContext';
-import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookText, Pencil, Play, Plus } from 'lucide-react';
+import { Brain, ChevronRight, FileText, Home, ImageIcon, Link2, Lock, MessageSquare, MoreHorizontal, NotebookPen, NotebookText, Pencil, Play, Plus } from 'lucide-react';
 import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
+import { useReport, useRoomTurns, useSnapshot, useSnapshotTier, useWebContract, useWebOps, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { whenIdle } from '@client/src/lib/idle';
 import { dayKey, shortWhen } from './format';
@@ -27,6 +29,21 @@ import { RESOURCES_ID, oneBrief, stripWords, type OneBrief } from './briefOne';
 import { withQuote } from './progressData';
 import { TIMELINE_ID } from './reportView';
 import { Sheet } from './m/Sheet';
+import { NoteSheet } from './NoteSheet';
+import type { NoteExcerptRequest } from './noteExcerptCtx';
+import { buildFeishuExcerptMarkdown, isNotesSupported } from './noteModel';
+import {
+  appendExcerptToNote,
+  dispatchNoteComposerInsert,
+  setMobileNoteOpen,
+  toggleGlobalNoteRail,
+  toggleMobileNoteOpen,
+  useGlobalNoteRailState,
+  useMobileNoteOpen,
+  useNoteComposerAppendSignal,
+  useNoteEntry,
+  useStashedExcerpts,
+} from './noteStore';
 import './recover.css';
 import './mproj.css';
 import { compareTopicsByRecent, openQuestionKeys, selectProjectStatus, selectTopicView } from './topicSelectors';
@@ -248,8 +265,9 @@ const ProjectSheet: React.FC<{
   newTo: string | null;
   onRename: (() => void) | undefined;
   onAvatar: (() => void) | undefined;
+  onOpenNote?: () => void;
   halted: boolean;
-}> = ({ open, onClose, p, lead, view, base, pill, started, newTo, onRename, onAvatar, halted }) => {
+}> = ({ open, onClose, p, lead, view, base, pill, started, newTo, onRename, onAvatar, onOpenNote, halted }) => {
   const goal: string = projectNote(p);
   const later = (fn: () => void) => (): void => {
     onClose();
@@ -266,6 +284,7 @@ const ProjectSheet: React.FC<{
         <SheetRow icon={<MessageSquare />} label="和负责人对话" to={base} on={view === 'chat'} onClick={onClose} testid="project-sheet-chat" />
         <SheetRow icon={<NotebookText />} label="简报" to={`${base}/brief`} on={view === 'brief'} onClick={onClose} testid="project-sheet-brief" />
         <SheetRow icon={<Brain />} label="记忆" to={`${base}/memory`} on={view === 'memory'} onClick={onClose} testid="project-sheet-memory" />
+        {onOpenNote ? <SheetRow icon={<NotebookPen />} label="专项总记" onClick={later(onOpenNote)} testid="project-sheet-note" /> : null}
       </nav>
       <div className="pj-sh-list">
         {lead ? (
@@ -289,6 +308,7 @@ const ProjectSheet: React.FC<{
 const ProjectPage: React.FC = () => {
   const loc = usePaneLocation();
   const nav = usePaneNavigate();
+  const qc = useQueryClient();
   const inSplit: boolean = usePaneInSplit();
   const paneFocused: boolean = usePaneFocused();
   const key: string = projectKeyOfPath(loc.pathname);
@@ -299,11 +319,70 @@ const ProjectPage: React.FC = () => {
   const tier: SnapshotTier = useSnapshotTier();
   const live: boolean = tier === 'live';
   const caps = useActionCaps();
+  const webContract: number | undefined = useWebContract();
+  const webOps: readonly string[] | undefined = useWebOps();
+  const noteSupported: boolean = isNotesSupported(webContract, webOps);
+  const globalNote = useGlobalNoteRailState();
+  const mobileNoteOpen: boolean = useMobileNoteOpen('project', key);
+  const projectNoteEntry = useNoteEntry('project', key);
+  const projectStashed = useStashedExcerpts('project', key);
   const rest: string = key ? loc.pathname.slice(`/projects/${encodeURIComponent(key)}`.length) : '';
   const needReport: boolean = Boolean(key) && rest.startsWith('/brief');
   const { data: rep } = useReport(key, needReport);
   const rawProj: SnapshotProject | undefined = snap?.projects.find((x: SnapshotProject) => x.key === key);
   const leadNow: SnapshotTopic | undefined = snap && rawProj ? leadOf(snap, rawProj) : undefined;
+  const leadComposerSignal = useNoteComposerAppendSignal(leadNow?.key ?? '');
+  const noteOpen: boolean = noteSupported && (
+    desktop
+      ? Boolean(globalNote.open && globalNote.activeTarget?.scope === 'project' && globalNote.activeTarget.key === key)
+      : mobileNoteOpen
+  );
+  const noteFeishuLinked: boolean = Boolean(
+    (projectNoteEntry.loaded ? projectNoteEntry.meta?.feishu : undefined)
+    ?? rawProj?.note_meta?.feishu,
+  );
+  const onToggleProjectNote = useCallback((): void => {
+    if (!key) return;
+    if (desktop) {
+      toggleGlobalNoteRail({ scope: 'project', key, projectKey: key });
+    } else {
+      toggleMobileNoteOpen('project', key);
+    }
+  }, [desktop, key]);
+  const onProjectNoteExcerpt = useCallback((req: NoteExcerptRequest): void => {
+    if (!key) return;
+    const excerptMd: string = buildFeishuExcerptMarkdown({
+      heading: req.heading,
+      text: req.text,
+      kind: req.kind,
+    });
+    if (!excerptMd) return;
+    const srcTopicKey: string | undefined = req.topicKey || leadNow?.key || undefined;
+    const srcSeq: number | undefined = req.origSeq ?? req.seq;
+    void appendExcerptToNote(
+      'project',
+      key,
+      {
+        excerpt: excerptMd,
+        sourceTopicKey: srcTopicKey,
+        sourceSeq: srcSeq,
+        heading: req.heading,
+        openRailTarget: desktop ? { scope: 'project', key, projectKey: key } : undefined,
+        openMobile: !desktop,
+      },
+      qc,
+    ).then((res) => {
+      if (res.mode === 'feishu') {
+        toast.success('已追加到专项总记飞书文档');
+      } else if (res.mode === 'stashed') {
+        toast.message('已暂存摘录，请在右侧创建或关联飞书文档后自动带入');
+      } else if (res.timeout) {
+        toast.message(res.message);
+      } else {
+        toast.error(res.message);
+      }
+    });
+  }, [key, leadNow?.key, desktop, qc]);
   // 手机对话页：负责人对话还没取到（也没有上次存下的尾巴）时画骨架。和对话自己取的是同一份查询（同一个键，不多取）
   const phoneChat: boolean = !desktop && !!leadNow && (rest === '' || rest.startsWith('/chat') || rest.startsWith('/t/'));
   const room = useRoomTurns(phoneChat, phoneChat ? key : null, leadNow?.key ?? null, { scope: 'lead' });
@@ -418,6 +497,19 @@ const ProjectPage: React.FC = () => {
       : <ProjectTitleEdit p={p} editing={renaming} onEditingChange={setRenaming} tapToEdit={false} />;
   const phoneRight: React.ReactNode = (
     <>
+      {noteSupported ? (
+        <button
+          type="button"
+          className={`m-hdr-note-btn${noteOpen ? ' is-on' : ''}`}
+          data-testid="project-mobile-note-btn"
+          aria-label="专项总记"
+          aria-pressed={noteOpen}
+          onClick={onToggleProjectNote}
+        >
+          <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+          <span>{projectStashed.length > 0 ? `笔记 ${projectStashed.length}` : '笔记'}</span>
+        </button>
+      ) : null}
       {view === 'chat' || view === 'brief' ? <SwitchCap to={view === 'brief' ? base : `${base}/brief`} brief={view === 'brief'} /> : null}
       <button
         type="button"
@@ -461,6 +553,22 @@ const ProjectPage: React.FC = () => {
           desktop ? (
             <>
               <ProjectTabs base={base} view={view} />
+              {noteSupported ? (
+                <button
+                  type="button"
+                  className={`btn sm nr-open-btn${noteOpen ? ' is-on' : ''}`}
+                  data-testid="project-note-open"
+                  aria-pressed={noteOpen}
+                  aria-label="专项总记"
+                  title={noteFeishuLinked ? '专项总记（已关联飞书文档）' : '打开专项总记'}
+                  onClick={onToggleProjectNote}
+                >
+                  <NotebookPen strokeWidth={1.6} aria-hidden="true" />
+                  <span className="nr-open-tx">笔记</span>
+                  {projectStashed.length > 0 ? <span className="nr-open-n short">{projectStashed.length}</span> : null}
+                  {noteFeishuLinked ? <span className="nr-open-dot" aria-label="已关联飞书文档" /> : null}
+                </button>
+              ) : null}
               {lead ? <SessionChip topic={lead} /> : null}
               {canNewHere ? (
                 <Link to={newTo} className="btn sm" title={`在「${p.title}」下直接开新话题`} data-testid="project-new-topic-btn">
@@ -476,20 +584,39 @@ const ProjectPage: React.FC = () => {
       {halted ? <HaltBar key={p.key} p={p} /> : null}
       {lead && !isEnded ? <SchedulerBackupBar role="lead" /> : null}
       {desktop ? null : (
-        <ProjectSheet
-          open={sheetOpen}
-          onClose={closeSheet}
-          p={p}
-          lead={lead}
-          view={view}
-          base={base}
-          pill={pill}
-          started={started}
-          newTo={canNewHere ? newTo : null}
-          onRename={startRename}
-          onAvatar={canEditAvatar ? () => pickAvatar(document.querySelector('.cv .mtop')?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 46), true) : undefined}
-          halted={halted}
-        />
+        <>
+          <ProjectSheet
+            open={sheetOpen}
+            onClose={closeSheet}
+            p={p}
+            lead={lead}
+            view={view}
+            base={base}
+            pill={pill}
+            started={started}
+            newTo={canNewHere ? newTo : null}
+            onRename={startRename}
+            onAvatar={canEditAvatar ? () => pickAvatar(document.querySelector('.cv .mtop')?.getBoundingClientRect() ?? new DOMRect(0, 0, 0, 46), true) : undefined}
+            onOpenNote={noteSupported ? () => setMobileNoteOpen('project', p.key, true) : undefined}
+            halted={halted}
+          />
+          {noteSupported ? (
+            <NoteSheet
+              open={mobileNoteOpen}
+              onClose={() => setMobileNoteOpen('project', p.key, false)}
+              topic={lead}
+              topicKey={lead?.key ?? ''}
+              topicTitle={p.title}
+              project={p}
+              projectKey={p.key}
+              fixedScope="project"
+              topicReadOnly={isEnded}
+              noteReadOnly={isEnded}
+              onInsertComposer={lead && !isEnded ? (md: string) => dispatchNoteComposerInsert(lead.key, md) : undefined}
+              onNavigateTopic={(tk: string) => nav(`/topics/${encodeURIComponent(tk)}`)}
+            />
+          ) : null}
+        </>
       )}
       <div className={desktop ? undefined : `pj-body v-${view}`} style={{ display: 'flex', flex: 1, minHeight: 0 }}>
         <Suspense fallback={view === 'chat' ? <ChatSkel /> : <div className="pj-wait" aria-busy="true" />}>
@@ -504,6 +631,8 @@ const ProjectPage: React.FC = () => {
               mode="chat"
               who="负责人"
               room={leadRoom}
+              onNoteExcerpt={!noteSupported || isEnded ? undefined : onProjectNoteExcerpt}
+              composerAppendSignal={leadComposerSignal}
               head={desktop ? undefined : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
               lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
               readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}
