@@ -223,6 +223,7 @@ def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
                 env=env_pairs,
                 plugin_protocol=True,
                 pooled=spec.pooled,
+                claude=spec.claude_pool,
             )
         )
     return found, problems
@@ -263,7 +264,8 @@ def plugin_sources(environ=None, paths=None) -> tuple:
 
 
 def claude_source(environ=None):
-    """The source of the pool behind Claude Code's own login (an extension's, ``claude``), None without one."""
+    """The source of the pool behind Claude Code's own login (an extension's ``claude`` or a plugin's ``claude_pool``),
+    None without one."""
     if not enabled(environ):
         return None
     return next((s for s in plugin_sources(environ)[0] if s.claude), None)
@@ -301,6 +303,10 @@ def _decode(raw, source=None, now=None) -> dict:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
         raise SourceError("输出不是 JSON") from None
+    if isinstance(data, dict) and data.get("status") == "absent":
+        # The probe says there is nothing to show (no key set up yet): the page draws no row for it and it is asked
+        # again after ABSENT_SECONDS, or at once when its plugin's settings change (app/panels/quota_watch.py wake).
+        raise SourceError("未配置或暂不可用", absent=True)
     use_plugin = bool(
         (source is not None and source.plugin_protocol)
         or (isinstance(data, dict) and "schema" not in data and ("pools" in data or "status" in data))
@@ -419,7 +425,8 @@ def take(store, source, now=None) -> dict:
     try:
         snapshot = read(source, now=now)
     except SourceError as exc:
-        absent = exc.absent and not store.read(source.id).get("ok_at")
+        # A gateway's 404 is "absent" only before it ever gave a snapshot; a plugin's probe says so itself ("absent").
+        absent = exc.absent and (source.plugin_protocol or not store.read(source.id).get("ok_at"))
         return store.failed(
             source.id,
             source.kind,

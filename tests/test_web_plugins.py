@@ -851,7 +851,7 @@ class WebPluginsEndToEndTest(WebCase):
         self.assertEqual(
             plugin_market.check_available_updates(self.paths)["demo-conn"]["upgrade_state"], "needs_permission")
 
-    def test_extension_sync_state_and_inbox_hooks_and_core_hook_after_ack_restart(self):
+    def test_extension_off_the_list_still_answers_inbox_and_a_toggle_restarts_after_ack(self):
         class DemoFeature:
             plugin_id = "demo-ext"
 
@@ -914,13 +914,11 @@ class WebPluginsEndToEndTest(WebCase):
         self.sync.inbox_once()
         with mock.patch("covey.core.plugin_catalog.project_core_hooks", return_value=[fake_hook_entry]):
             self.sync.push_plugins(force=True)
-            detail = self._latest_setting("plugin:item:demo_hook")
-            self.assertIsNotNone(detail)
-            self.assertNotIn("/secret/local/abs/path", json.dumps(detail))
-            self.assertEqual(detail["channel_notice"], "双轨连接正常")
-            self.assertEqual(detail["auth_tracks"][0]["track_id"], "official_ro")
-            self.assertTrue(detail["has_inbox"])
+            # An extension is no longer on the page's plugin list (it lives in its team's market as a plugin) ...
+            self.assertIsNone(self._latest_setting("plugin:item:demo_hook"))
+            self.assertNotIn("/secret/local/abs/path", json.dumps(self.web.upserts))
 
+            # ... but what a page still sends for one is handled as before: its inbox, a stale toggle.
             ack_inbox = self._run_plugin_op(action="inbox_fetch", plugin_id="demo_hook", limit=10)
             self.assertEqual(ack_inbox["state"], "done")
             self.assertEqual(ack_inbox["data"]["items"][0]["id"], "ext-1")

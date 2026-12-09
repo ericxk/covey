@@ -133,6 +133,35 @@ def paths_in_use(root: Path) -> set[Path]:
     return used
 
 
+def paths_in_commands(candidates) -> set[Path]:
+    """The ``candidates`` (absolute paths) a running process of this user names on its command line, the path itself or one
+    under it (``--flag=/path`` too; a relative one against the process's working directory). ``paths_in_use`` misses a
+    script whose interpreter read it and closed it, and a wrapper that ``exec``ed its interpreter: a copy still running
+    would look unused and be moved away."""
+    wanted = {Path(os.path.normpath(str(c))) for c in candidates}
+    found: set[Path] = set()
+    if not wanted:
+        return found
+    for proc in Path("/proc").iterdir():
+        if not proc.name.isdigit():
+            continue
+        try:
+            if proc.stat().st_uid != os.getuid():
+                continue
+            raw = (proc / "cmdline").read_bytes()
+            cwd = os.readlink(proc / "cwd")
+        except OSError:
+            continue  # Exited, or not ours to read.
+        for arg in raw.split(b"\0"):
+            text = arg.decode("utf-8", "surrogateescape")
+            for part in (text, text.partition("=")[2]):
+                if "/" not in part:
+                    continue
+                named = Path(os.path.normpath(os.path.join(cwd, os.path.expanduser(part))))
+                found.update(c for c in wanted if named == c or named.is_relative_to(c))
+    return found
+
+
 def device_of(ctx):
     """The alias of the device ``ctx`` works on, or ``""``: a context without the field (devices are off) or with
     something that is not a string there is local."""

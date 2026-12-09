@@ -409,7 +409,8 @@ class PluginManager:
         secret_updates: Mapping[str, str | None] | None = None,
         run_check: bool = True,
     ) -> dict[str, Any]:
-        """Validate, probe via ``settings.check``, run Fail-Closed ``SetConfigClearing`` and notify live plugin."""
+        """Validate, probe via ``settings.check``, run Fail-Closed ``SetConfigClearing`` and notify live plugin. A check
+        that passed with a reminder returns it as ``check_warning``; listeners hear ``configured``."""
         record = plugin_store.get_installed(self.paths, plugin_id)
         if record is None:
             raise KeyError(f"未安装插件: {plugin_id}")
@@ -419,11 +420,13 @@ class PluginManager:
         managed = self.supervisor.get_managed(plugin_id)
         current_status = managed.snapshot()["status"]
 
+        check_warning = ""
         if run_check and record.get("enabled") and manifest.settings_check.enabled and new_config is not None and current_status != "needs_setup":
             candidate_secrets = {k: v for k, v in (secret_updates or {}).items() if isinstance(v, str) and v}
             probe = self.supervisor.check_settings(plugin_id, new_config, candidate_secrets=candidate_secrets)
             if not probe["ok"]:
                 return {"ok": False, "message": probe["message"], "cleared_secrets": []}
+            check_warning = str(probe.get("warning") or "")
 
         saved, cleared = plugin_secrets.save_config_with_clearing(
             self.paths,
@@ -442,11 +445,14 @@ class PluginManager:
                 client.notify("config.update", {"config": saved, "secrets": updated_secrets})
             except plugin_rpc.PluginRpcError as exc:
                 managed.log_ring.append(f"推送配置更新失败: {exc}", source="host", level="warn")
+        # What reads the plugin's settings outside its process (a gateway's address, a quota source) hears it now.
+        self._emit_lifecycle("configured", plugin_id)
         return {
             "ok": True,
             "config": saved,
             "cleared_secrets": cleared,
             "secrets": plugin_secrets.describe_secrets(manifest.secrets, updated_secrets),
+            "check_warning": check_warning,
         }
 
     def list_plugins(
@@ -455,7 +461,8 @@ class PluginManager:
         include_official: bool = True,
         include_internal: bool = False,
     ) -> dict[str, Any]:
-        """Return the unified plugin catalog combining v1 plugins, ``core_hook`` projections and runtime states."""
+        """Return the installed v1 plugins with their runtime states, for the web page (no ``core_hook`` projections:
+        an extension is not managed there)."""
         updates = plugin_market.check_available_updates(self.paths, include_official=include_official)
         return plugin_catalog.unified_catalog(
             self.paths,

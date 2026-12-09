@@ -257,9 +257,10 @@ class Sources(unittest.TestCase):
         self.write([{"id": "web", "kind": "url", "url": "https://q.example.com/s", "token_file": "/absolute/token"}])
         self.assertEqual(quota_sources.configured()[0].token_file, "/absolute/token")
 
-    def test_the_thread_starts_only_with_something_to_read(self):
+    def test_the_thread_always_runs_and_wanted_says_whether_there_is_anything_to_read(self):
+        # Always: a plugin with a quota source installed while the Bridge runs is read at once (``wake``), no restart.
         self.assertFalse(quota_watch.wanted())
-        self.assertEqual(quota_watch.QuotaWatch(SimpleNamespace(log=print)).threads(), ())
+        self.assertEqual([name for name, _run in quota_watch.QuotaWatch(SimpleNamespace(log=print)).threads()], ["quota"])
         gateway = quota_sources.Source("gateway-acme", "gateway", url="https://gw.example.com/covey/quota", key="fake")
         with self.plugin(gateway):
             self.assertTrue(quota_watch.wanted())
@@ -279,6 +280,19 @@ class Sources(unittest.TestCase):
         # ... and a source no longer there goes from the page once it was not read for FORGET_SECONDS.
         quota_sources.forget_gone(ctx.state_dir, [], now=time.time() + quota_sources.FORGET_SECONDS)
         self.assertEqual(quota.Store(ctx.state_dir).entries(), [])
+
+    def test_wake_reads_a_source_again_at_once_whatever_its_time(self):
+        self.write([{"id": "vps", "kind": "command", "argv": self.script(
+            f"print(json.dumps({json.dumps(snapshot(account('V1')))}))")}])
+        watch = quota_watch.QuotaWatch(SimpleNamespace(log=lambda line: None))
+        ctx = SimpleNamespace(state_dir=self.root / "state")
+        self.assertEqual(watch.tick(ctx), ["vps"])
+        self.assertEqual(watch.tick(ctx), [])  # Not due again yet.
+        watch.wake(["vps", "gone"])  # A plugin's settings changed: its source is read now; an id no source has is let go.
+        self.assertTrue(watch.woken.is_set())
+        self.assertEqual(watch.tick(ctx), ["vps"])
+        self.assertEqual(watch.forced, set())
+        self.assertEqual(watch.tick(ctx), [])
 
     def test_a_gateway_that_answered_once_and_then_404s_keeps_its_snapshot_and_says_why(self):
         """T974: the gateway's address answers 404 while its own readings are out of date; that hid the source from the page

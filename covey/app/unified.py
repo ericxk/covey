@@ -187,6 +187,7 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self._base_ctx = None
         self._acp_allowed_by_config = True
         self._catalog_refresh_active = False
+        self._gateway_plugins: set = set()  # Plugins whose model gateways the Bridge last saw (_sync_plugin_gateways).
         self._acp_lock = threading.RLock()
         self._channel_plugins: dict[str, Any] = {}
         # Each plugin's last ``channel.status`` and when (time.monotonic) it came, for an adapter attached after it: at
@@ -677,6 +678,12 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         self.runtime.plugins = self.plugin_manager
         self.plugin_manager.supervisor.add_notification_listener(self._on_plugin_notification)
         self.plugin_manager.add_lifecycle_listener(self._on_plugin_lifecycle)
+        from covey.app.plugins.plugin_alerts import PluginAlerts
+        # A background plugin's alerts to the owner (host.alert.*), and the supervisor's own about a plugin.
+        alerts = PluginAlerts(self.runtime, self.messenger, self.voice, self.plugin_manager.paths, ctx)
+        self.plugin_manager.supervisor.set_request_handler(alerts.handle)
+        self.plugin_manager.supervisor.set_alert_handler(alerts.host_alert)
+        self._gateway_plugins = self._plugins_with_gateways()
         try:
             self.plugin_manager.start(background=True)
             self._sync_channel_plugins(ctx)
@@ -695,7 +702,8 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
             adapter.handle_notification(method, params, at=at)
 
     def _on_plugin_lifecycle(self, event: str, plugin_id: str) -> None:
-        """Hot-register or hot-unload channel adapters and ACP harness when plugins transition."""
+        """Hot-register or hot-unload channel adapters and ACP harness when plugins transition; a plugin's model gateways
+        and quota source are seen at once too (also when only its settings changed: ``configured``)."""
         ctx = self._plugin_ctx
         if ctx is None:
             return
@@ -704,7 +712,40 @@ class UnifiedBridgeApp(CardRouting, JobDispatch):
         elif event in ('enabled', 'rolled_back'):
             self._detach_channel_plugin(plugin_id)
             self._attach_channel_plugin(plugin_id, ctx)
-        self._sync_acp_harness(ctx)
+        if event != 'configured':
+            self._sync_acp_harness(ctx)
+        self._sync_plugin_gateways(plugin_id)
+        quota = self.__dict__.get('quota_watch')
+        if quota is not None:
+            quota.wake(self._plugin_quota_ids(plugin_id))
+
+    def _plugins_with_gateways(self) -> set:
+        return {g.plugin.plugin_id for g in gateways.all_gateways() if g.plugin is not None}
+
+    def _sync_plugin_gateways(self, plugin_id: str) -> None:
+        """A plugin whose gateways came, went or changed: the gateway Harnesses read their model menus again now."""
+        before, self._gateway_plugins = self._gateway_plugins, self._plugins_with_gateways()
+        if plugin_id not in before | self._gateway_plugins or not self._catalog_refresh_active or self.task_runner:
+            return
+        from covey.app.launch_models import ensure_catalog_refresh
+        for name in gateways.GATEWAY_HARNESSES:
+            app = self.apps.get(name)
+            if app is not None:
+                ensure_catalog_refresh(self.topics, name, app, trigger_now=True)
+
+    def _plugin_quota_ids(self, plugin_id: str) -> tuple:
+        """The id of ``plugin_id``'s quota source, () when it has none (or is gone: its entry goes at the next look)."""
+        from covey.core import plugin_manifest
+        record = plugin_store.get_installed(self.plugin_manager.paths, plugin_id) if self.plugin_manager else None
+        if not record:
+            return ()
+        try:
+            manifest = plugin_manifest.load_manifest(
+                self.plugin_manager.paths.plugin_version_dir(plugin_id, str(record.get('current_version', ''))))
+        except (plugin_manifest.ManifestError, OSError) as exc:
+            self.runtime.log(f"plugin {plugin_id} manifest unreadable for its quota source: {type(exc).__name__}")
+            return ()
+        return (manifest.quota_source.id,) if manifest.quota_source is not None else ()
 
     def _sync_acp_harness(self, ctx) -> bool:
         """Hot-attach or detach the ``acp`` Harness as plugin-contributed ACP agents appear or disappear."""

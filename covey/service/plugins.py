@@ -146,7 +146,8 @@ def listing(environ=None, root: Path = extensions.ROOT) -> dict:
     chose_on, chose_off = extensions.choices(effective, root)
     present = found(effective, root)
     paths = _plugin_paths(effective, root)
-    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root, include_internal=True)
+    catalog = plugin_catalog.unified_catalog(paths, env_map=dict(effective), repo_root=root, include_internal=True,
+                                             include_core_hooks=True)
     by_id = {item["id"]: item for item in catalog["items"] if item.get("runtime_kind") == "core_hook"}
     rows = []
     for package in list(present) + [name for name in on if name not in present]:
@@ -1025,7 +1026,7 @@ def main(argv=None) -> int:
             return 0
 
         if args.command == "status":
-            catalog = plugin_catalog.unified_catalog(paths, include_internal=True)
+            catalog = plugin_catalog.unified_catalog(paths, include_internal=True, include_core_hooks=True)
             match = next((item for item in catalog["items"] if item["id"] == args.plugin_id), None)
             if match is None:
                 msg = f"找不到插件或扩展: {args.plugin_id}"

@@ -321,7 +321,7 @@ class WebPluginsDisplayContractTest(WebCase):
         for key, label in web_plugins.HOOK_LABELS.items():
             self.assertTrue(label and label != key, key)
 
-    def test_provides_vs_permissions_and_internal_blocking_on_web(self):
+    def test_extensions_stay_off_the_web_list_and_a_stale_toggle_is_still_refused(self):
         internal_entry = {
             "id": "demo_base",
             "name": "部署底座",
@@ -374,26 +374,13 @@ class WebPluginsDisplayContractTest(WebCase):
 
         with mock.patch("covey.core.plugin_catalog.project_core_hooks", side_effect=fake_hooks):
             snaps = self.sync.ops.web_plugins.build_all()
-            index_ids = [it["id"] for it in snaps[web_plugins.INDEX_KEY]["items"]]
-            self.assertEqual(index_ids, ["demo_ext"])
+            # The page lists plugins alone: an extension (user or internal) is neither on the list nor has a detail item.
+            self.assertEqual(snaps[web_plugins.INDEX_KEY]["items"], [])
+            self.assertNotIn(web_plugins.ITEM_PREFIX + "demo_ext", snaps)
             self.assertNotIn(web_plugins.ITEM_PREFIX + "demo_base", snaps)
-
-            detail = snaps[web_plugins.ITEM_PREFIX + "demo_ext"]
-            meta = detail["meta"]
-            # Built-in extensions separate capability declarations (provides) from security permissions.
-            self.assertEqual(meta["permissions"], [])
-            provides_by_key = {row["key"]: row for row in meta["provides"]}
-            self.assertEqual(provides_by_key["harnesses"], {"key": "harnesses", "title": "Agent 后端", "detail": "Spark 引擎"})
-            self.assertEqual(provides_by_key["gateways"], {"key": "gateways", "title": "模型网关", "detail": "Nebula 网关"})
-            self.assertEqual(provides_by_key["providers"], {"key": "providers", "title": "模型提供方", "detail": "Acme（agy、claude）"})
-            self.assertEqual(
-                provides_by_key["hooks"],
-                {
-                    "key": "hooks",
-                    "title": "接入的系统能力",
-                    "detail": "Claude Code 请求中继与网关接入、账号与额度数据源、future_custom_hook",
-                },
-            )
+            # The command line still lists both, for the operators.
+            listed = plugin_catalog.unified_catalog(self.paths, include_internal=True, include_core_hooks=True)
+            self.assertEqual([it["id"] for it in listed["items"]], ["demo_base", "demo_ext"])
 
             # Web toggle & restart explicitly reject internal base packages.
             with self.assertRaisesRegex(ValueError, "系统部署底座不可在网页停用"):
@@ -401,7 +388,7 @@ class WebPluginsDisplayContractTest(WebCase):
             with self.assertRaisesRegex(ValueError, "系统部署底座不可在网页重启"):
                 self.sync.ops.web_plugins.execute({"action": "restart", "plugin_id": "demo_base"})
 
-    def test_environment_adapter_projected_on_web_and_blocks_web_toggle(self):
+    def test_environment_adapter_stays_off_the_web_list_and_a_stale_toggle_is_refused(self):
         env_entry = {
             "id": "demo_env_host",
             "name": "容器运行环境适配",
@@ -444,14 +431,9 @@ class WebPluginsDisplayContractTest(WebCase):
         }
         with mock.patch("covey.core.plugin_catalog.project_core_hooks", return_value=[env_entry]):
             snaps = self.sync.ops.web_plugins.build_all()
-            index_items = snaps[web_plugins.INDEX_KEY]["items"]
-            self.assertEqual([it["id"] for it in index_items], ["demo_env_host"])
-            self.assertIn("environment_adapter", index_items[0]["capabilities"])
-
-            detail = snaps[web_plugins.ITEM_PREFIX + "demo_env_host"]
-            self.assertFalse(detail["can_toggle"])
-            self.assertIn("不可在网页在线停用", detail["toggle_disabled_reason"])
-            self.assertIn("environment_adapter", detail["meta"]["capabilities"])
+            # Not on the page's list: its hosting shows as one line under 更新 and 能做什么 (app/panels/about_panel.py).
+            self.assertEqual(snaps[web_plugins.INDEX_KEY]["items"], [])
+            self.assertNotIn(web_plugins.ITEM_PREFIX + "demo_env_host", snaps)
 
             with self.assertRaisesRegex(ValueError, "运行环境适配插件随当前运行环境托管，不可在网页在线停用"):
                 self.sync.ops.web_plugins.execute({"action": "toggle", "plugin_id": "demo_env_host", "enabled": False})

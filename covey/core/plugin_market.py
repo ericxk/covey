@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
-from covey.core import extensions, paths as core_paths, plugin_manifest, plugin_schema, plugin_secrets, plugin_store
+from covey.core import extensions, gateways, paths as core_paths, plugin_manifest, plugin_schema, plugin_secrets, plugin_store
 from covey.core.file_lock import file_lock
 from covey.core.state import (
     atomic_write_bytes,
@@ -1391,7 +1391,8 @@ def preview_install(
             if mismatches:
                 raise MarketError("包内 covey-plugin.json 与市场索引不一致：" + "；".join(mismatches))
 
-        compat_issues = plugin_manifest.check_compatibility(pkg_manifest, covey_version=covey_version)
+        compat_issues = [*plugin_manifest.check_compatibility(pkg_manifest, covey_version=covey_version),
+                         *gateways.manifest_problems(pkg_manifest)]
         if compat_issues:
             raise MarketError("；".join(compat_issues))
 

@@ -72,7 +72,7 @@ class WebSettingsTest(SettingsCase):
 
     def test_the_item_carries_about_the_cards_facts_with_the_state_dir_as_its_tail(self):
         about = self.snap()["about"]
-        self.assertEqual(set(about), {"host", "harnesses", "down", "groups", "features", "extensions", "state_dir"})
+        self.assertEqual(set(about), {"host", "harnesses", "down", "groups", "features", "extensions", "state_dir", "hosting"})
         self.assertEqual({tuple(group) for group in about["groups"]}, {("work", "交给它办事"), ("safe", "不断、不丢"), ("see", "看得全、记得住")})
         self.assertTrue(about["features"])
         for feature in about["features"]:

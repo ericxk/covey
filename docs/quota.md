@@ -69,6 +69,12 @@
 - 来源这一次没给出来（钩子出错、它读的配置文件一时读不了），已有的快照照留，页面照画；一小时没读过才删（`quota_sources.forget_gone`）。
 - 一个来源开始读不到时 `bridge.log` 记一行 `quota source <来源>: read failed: <原因>`，再读到时记 `read again`，各一次（`app/panels/quota_watch.py`）。
 
+标准插件用 `contributes.quota_source` 声明一条命令来源（插件目录里的命令，输出 [插件探针格式](#快照格式第-1-版) 或第 1 版快照）：
+
+- `claude_pool: true` 等于上面的 `claude=True`。
+- 命令输出 `{"status": "absent"}` 表示现在没有可显示的（比如密钥还没配）：页面不画这一行，6 小时后再问；插件装上、启用或改了设置时立刻再读一次（`app/panels/quota_watch.py` 的 `wake`），不用等也不用重启。
+- 额度线程一直在跑，没有来源时每一分钟看一眼就过，Bridge 运行中装上带额度来源的插件也能马上读到。
+
 ## `quota-sources.json`
 
 放在数据根，Bridge 每分钟看一次（不用重启）。它写的是要执行的命令，所以只在**属主是你、别人不能写**（文件和它所在的目录都没有组、其他人的写权限）时才用；不满足时 `bridge.log` 记一行原因。

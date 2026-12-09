@@ -88,3 +88,13 @@ test('搜索结果里跳转的那一下：「能做什么」写“看详情”�
   assert.equal(g.go, '看详情');
   assert.notEqual(g.title, g.tabLabel);
 });
+
+test('运行环境托管一行：有就带上，形状不对或没写就不画（旧服务端）', () => {
+  const base = { features: [], host: 'h' };
+  assert.equal(A.aboutOf({ about: base }).hosting, undefined);
+  assert.equal(A.aboutOf({ about: { ...base, hosting: { status: 'ok' } } }).hosting, undefined);
+  assert.deepEqual(A.aboutOf({ about: { ...base, hosting: { status: 'ok', summary: '开机会自动拉起（systemd 用户服务）', next: '' } } }).hosting,
+    { status: 'ok', summary: '开机会自动拉起（systemd 用户服务）', next: '' });
+  assert.equal(A.aboutOf({ about: { ...base, hosting: { status: 'weird', summary: '没核实' } } }).hosting.status, 'unknown');
+  assert.equal(A.HOSTING_WORD.fail.word, '没装好');
+});

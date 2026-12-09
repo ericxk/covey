@@ -43,6 +43,15 @@ export const AboutTab: React.FC<{ about: SettingsAbout | null; embedded?: boolea
               <div className="st-item-d st-now">{about.harnesses.length ? about.harnesses.join('、') : '一个都没启用'}</div>
             </div>
           </div>
+          {about.hosting ? (
+            <div className="st-item" data-testid="about-hosting">
+              <div className="st-item-t">
+                <div className="st-item-l">运行环境托管</div>
+                <div className="st-item-d st-now">{about.hosting.summary}</div>
+                {about.hosting.next ? <div className="st-item-d ab-sub"><Line text={about.hosting.next} /></div> : null}
+              </div>
+            </div>
+          ) : null}
           {about.down.map(([name, why]) => (
             <div className="st-item ab-f off" key={name} data-testid="about-down">
               <div className="st-item-t">

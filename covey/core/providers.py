@@ -131,6 +131,22 @@ def retired_provider_notice(name):
     return f"本话题的模型来自已下线的供应商「{name}」，不能再用它；请点任务卡上的“🔁 换配置”选择其他模型。"
 
 
+def missing_gateway(harness, model, native=()) -> str:
+    """What a job is told instead of running when ``model`` carries a gateway's prefix (``name/``) that no provider of
+    ``harness`` has any more and that is not one of the Harness's own model ids (``native``): the plugin or extension that
+    brought the gateway was removed or disabled. '' when the model is fine. Without it the id would go to the Harness's
+    own account (OpenAI's, Google's) with the owner's prompt in it."""
+    text = str(model or "")
+    head, slash, _rest = text.partition("/")
+    if not slash or not gateways.NAME.fullmatch(head) or text in native or retired_provider(text):
+        return ""
+    provider = provider_of(harness, text)
+    if provider is not None and provider.prefix:
+        return ""
+    return (f"本话题的模型（{text}）所属的模型网关插件没有安装或已停用，没有发出去：请到网页「设置 → 插件」装上或启用它，"
+            "或点任务卡上的“换配置”换一个模型")
+
+
 def provider_of(harness, model):
     """The provider of ``harness``'s model ``model``: the one whose prefix it carries, else the Harness's own;
     None for a Harness the table does not know."""

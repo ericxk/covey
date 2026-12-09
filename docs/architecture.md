@@ -354,6 +354,22 @@ CardKit 只接受比同一张卡已有写入（含结果不确定的）都大的
 - **核心不按名字引用扩展**：核心代码里不出现扩展的包名、Harness 名或供应商；要区别对待靠 manifest 的字段、`HarnessSpec` 上的能力字段（`refuses_questions`：原生问题能否被拒绝；`native_default_model`：任务记录里的空模型是否表示后端自己的默认）或后端对象上的方法（模型目录菜单的 `catalog_hidden`、`catalog_live(models, state_dir)`、`catalog_view(models)`，由 `app/launch_models.py` 的 `catalog_filter` 读）。
 - **扩展的测试**：放在 `extensions/<包>/tests/`（`tests/support/` 并进核心的 `support` 包），扩展启用时 `scripts/test_map.py` 与核心测试一起收集；核心测试在 `COVEY_EXTENSIONS=''` 下也要全过。扩展的脚本放 `extensions/<包>/scripts/`。后端仍遵守“后端不导入 `app/`、`feishu/`、`cards/`”的规则。
 
+### 插件能给核心的几样
+
+标准插件（`covey-plugin.json`，`core/plugin_manifest.py`）除了渠道、连接器、技能、ACP agent、额度来源和工作台应用，还能声明下面几样，都不用改核心、也不用重启 Bridge：装上、启用、停用、改设置后下一次用到时就生效（`core/plugin_cache.py` 按文件变化重建）。
+
+- **模型网关**（`contributes.model_gateways`，最多 8 项，能力标签“模型网关”）：每项是 `core/gateways.py` 的一个网关，和扩展的 `GATEWAYS`、`harnesses.json` 的 `gateways` 同一套字段，排在它们后面，名字或前缀撞了就跳过、记一行日志；多租户就是声明几项、各带自己的请求头和前缀。写法和插件独有的几项（`secret_key`、`env_from_config`、适配器命令、`retry_429`、`turn_relay`）见 [harnesses.md 插件声明的网关](harnesses.md#插件声明的网关)。网关地址的主机要写进 `permissions.network_hosts`（本机回环除外），升级时换了上游就会再问一次权限。
+- **服务巡检**（`contributes.background_monitor`，能力标签“服务巡检”，要有常驻 `runtime`）：插件进程自己按时探活，出事时请宿主告诉用户。要声明 `permissions.system_alerts: true`，`initialize` 的参数里会带 `host_capabilities.alerts`。插件向宿主发两个请求（`app/plugins/plugin_alerts.py`）：
+  - `host.alert.send`（`alert_id`、`idempotency_key`、`level` 为 `error`/`warning`/`info`、`title`、`summary`、`detail`、`since`）：有飞书时在用户私聊发一张红（黄、蓝）卡，没有飞书时走系统通知能到的渠道；回 `delivery_id`、`supports_update`。同一个 `idempotency_key` 只发一次，插件重启了也一样；一个插件每分钟最多 6 条新告警。
+  - `host.alert.update`（`delivery_id`、`level`，恢复时是 `resolved`）：飞书卡原地改成绿色“已恢复 · 断了多久”，不发新消息；不能原地改的渠道回 `{"ok": false, "reason": "unsupported"}`，由插件决定要不要另发。
+  - 插件也可以发通知 `plugin.status`（`state` 为 `ok`/`degraded`/`error`、`summary`、`attention`）：插件列表那一行的说明和红点照它画。
+  - 插件登录过期、反复崩溃被暂停时，宿主自己也会发一句系统通知（以前只记在日志里）。
+- **读本机数据**：声明了 `permissions.local_data` 的插件，`initialize` 参数里另有 `data_home`（数据根）和 `state_dir`（状态目录），可以读 Covey 自己的记录（比如统计话题用量）；`host_dirs` 照旧不能交出这两个目录。声明 `permissions.home_read: true` 的插件进程多一个环境变量 `COVEY_USER_HOME`（真实家目录，`HOME` 仍是插件自己的），给要读好几个工具各自会话记录的插件用；安装和更新确认里写“可以读你家目录下各个工具自己的文件，只读不改”。这两项和 `system_alerts` 只在声明为真时才进权限摘要，旧插件的摘要不变；升级时新加了会再问一次。
+- **设置子页的状态行**（`contributes.settings_pages` 的 `status` 行）可以带 `link_url`：https 地址都能点；本机回环地址（插件自己在本机起的页面）只在网页也从本机打开时能点，否则只写地址（`app/web/web_plugins.py` 的 `_safe_link_url`，`web/client/src/cv/plugins.ts` 的 `statusLinkHref`）；别的协议直接丢掉。
+- **保存设置时的检查**：`settings.check` 通过但带了 `warning` 的，设置照存，页面提示“已保存，检查有提醒：…”，不再只显示“已保存”。
+
+打包（`scripts/pack_plugin.py`、`covey plugins validate` 的打包回环）不收插件根目录下的 `tests/` 和 `market-meta.json`：前者是插件仓库自己的隔离测试，后者是生成市场索引用的资料，装到用户机器上都用不着。
+
 ### 设备端小程序
 
 多设备功能（默认关）的设备端部分：`core/device_shim.py`，hub 把它的字节经 ssh 推到设备上运行，hub 不导入它，它也不导入 `covey` 里的任何东西。

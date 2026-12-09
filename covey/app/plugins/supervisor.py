@@ -135,6 +135,8 @@ class ManagedPlugin:
         self.client: plugin_rpc.PluginRpcClient | None = None
         self.manifest: plugin_manifest.Manifest | None = None
         self.record: dict[str, Any] = {}
+        # What the plugin last said of itself (``plugin.status``): {"state", "summary", "attention"}, {} until it says.
+        self.report: dict[str, Any] = {}
 
     def prune_crashes(self, now: float) -> int:
         cutoff = now - CRASH_WINDOW_SECONDS
@@ -160,6 +162,7 @@ class ManagedPlugin:
                 "uptime_sec": uptime,
                 "in_flight": self.in_flight,
                 "rate_limited": ts < self.rate_limit_until,
+                "report": dict(self.report),
                 "updated_at": utc_now_iso(),
             }
 
@@ -473,6 +476,10 @@ class PluginSupervisor:
                 private_home,
             )
             child_env.update(self._host_dir_env(managed, manifest))
+            if manifest.permissions.home_read:
+                # The owner granted it at install (core/plugin_manifest.py GRANT_NOTES): HOME stays the plugin's own,
+                # the real one is named beside it.
+                child_env["COVEY_USER_HOME"] = str(Path.home())
             config = plugin_store.read_config(self.paths, plugin_id)
             secrets_map, connections_payload = self._collect_secrets_and_connections(plugin_id, manifest)
             self._refresh_redactor(managed, secrets_map, connections_payload)
@@ -498,7 +505,14 @@ class PluginSupervisor:
                 "config": config,
                 "secrets": secrets_map,
                 "connections": connections_payload,
+                "host_capabilities": {"alerts": manifest.permissions.system_alerts},
             }
+            if manifest.permissions.local_data:
+                # A plugin that keeps local data may read Covey's own records beside it (the tasks it counts, say):
+                # where they are, read-only by agreement; host_dirs can never name these folders.
+                init_params["data_home"] = str(Path(self.paths.data_home).resolve())
+                if self.paths.state_dir is not None:
+                    init_params["state_dir"] = str(Path(self.paths.state_dir).resolve())
             init_resp = client.initialize(init_params, timeout=float(rt.ready_timeout_seconds))
         except BaseException as exc:
             try:
@@ -733,6 +747,18 @@ class PluginSupervisor:
                     managed.rate_limit_until = 0.0
                     managed.last_error = ""
                 self._persist_runtime()
+        elif method == "plugin.status":
+            # What a background plugin says of what it watches: shown on its row (status line, red dot) until it says again.
+            state = str(params.get("state", ""))
+            if state in ("ok", "degraded", "error"):
+                summary = managed.log_ring.sanitize(str(params.get("summary") or ""))
+                with managed.lock:
+                    managed.report = {
+                        "state": state,
+                        "summary": summary if len(summary) <= 120 else summary[:119] + "…",
+                        "attention": params.get("attention") is True or state == "error",
+                    }
+                self._persist_runtime()
         handler = self._notification_handler
         if handler is not None:
             handler(plugin_id, method, params)
@@ -866,6 +892,7 @@ class PluginSupervisor:
                 "ok": ok,
                 "skipped": False,
                 "message": managed.log_ring.sanitize(msg, extra_secrets=extra_secrets),
+                "warning": managed.log_ring.sanitize(warning, extra_secrets=extra_secrets) if warning else "",
             }
 
         if proc.returncode == 0:
@@ -930,7 +957,14 @@ class PluginSupervisor:
             return {"ok": False, "skipped": False, "message": clean}
 
         if isinstance(resp, dict) and resp.get("ok") is True:
-            return {"ok": True, "skipped": False, "message": managed.log_ring.sanitize(str(resp.get("message", "")), extra_secrets=extra_secrets)}
+            # A check that passed with a reminder (``warning``): the owner reads it beside 已保存, it is not dropped.
+            warning = str(resp.get("warning") or "").strip()
+            return {
+                "ok": True,
+                "skipped": False,
+                "message": managed.log_ring.sanitize(str(resp.get("message", "")), extra_secrets=extra_secrets),
+                "warning": managed.log_ring.sanitize(warning, extra_secrets=extra_secrets) if warning else "",
+            }
         raw_msg = str(resp.get("message", "配置校验未通过")) if isinstance(resp, dict) else "配置校验返回格式错误"
         return {"ok": False, "skipped": False, "message": managed.log_ring.sanitize(raw_msg, extra_secrets=extra_secrets)}
 

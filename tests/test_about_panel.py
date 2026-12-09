@@ -68,7 +68,7 @@ class AboutFactsTests(UnifiedCase):
 
     def test_the_facts_name_the_machine_the_harnesses_the_groups_and_the_state_directory(self):
         found = about_panel.facts(self.state, self.app.topics.apps, self.app.runtime)
-        self.assertEqual(set(found), {'host', 'harnesses', 'down', 'groups', 'features', 'extensions', 'state_dir'})
+        self.assertEqual(set(found), {'host', 'harnesses', 'down', 'groups', 'features', 'extensions', 'state_dir', 'hosting'})
         self.assertEqual([key for key, _ in found['groups']], [about_panel.WORK, about_panel.SAFE, about_panel.SEE])
         self.assertEqual(found['state_dir'], str(self.state))
         memory = next(row for row in found['features'] if row['name'] == '记忆')

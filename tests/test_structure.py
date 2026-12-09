@@ -533,6 +533,8 @@ DYNAMIC_ENV = {
     ("covey/core/gateways.py", "self.key_file_env"),
     ("covey/core/gateways.py", "gateway.key_env"),  # api_key, which backends/gateway/connection.py imports.
     ("covey/core/gateways.py", "gateway.base_url_env"),  # upstream_url: the override wins over an adapter's address.
+    ("covey/core/gateways.py", "name"),  # Gateway.env_value: the variable a gateway's configuration names.
+    ("covey/core/plugin_gateways.py", "answer.token_env"),  # The variable a plugin gateway's adapter names for its key.
     ("covey/core/same_account.py", "gateway.key_env"), ("covey/core/same_account.py", "gateway.base_url_env"),
     ("covey/core/same_account.py", "variable"),  # Codex's config.toml names its key's variable (env_key).
     ("covey/core/dropped_config.py", "name"),  # dropped: IGNORED_ENV's, read only to name them.

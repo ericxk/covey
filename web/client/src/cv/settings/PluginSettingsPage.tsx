@@ -18,7 +18,7 @@ import type {
   PluginSettingsViewData,
 } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
-import { PLUGINS_TO, enumControlKind } from '../plugins';
+import { PLUGINS_TO, enumControlKind, statusLinkHref } from '../plugins';
 import { sendOp } from '../sendOp';
 import { ConfirmOffSwitch, PluginModelBindingPicker, PluginRemoteList } from './PluginSettingsControls';
 
@@ -367,8 +367,9 @@ export const PluginSettingsPage: React.FC<{
                       );
                     }
 
-                    // status 只读状态行
+                    // status 只读状态行；带 link_url 时能点的给链接，点不了的（本机地址、网页不在本机打开）只写地址
                     const tone = TONE_CLASS[field.tone || 'stop'] || 'stop';
+                    const linkHref: string = statusLinkHref(field.link_url, window.location.hostname);
                     return (
                       <div key={field.key} className="st-item plg-item-ctrl" data-testid={`plugin-page-field-${field.key}`}>
                         <div className="st-item-t">
@@ -379,6 +380,15 @@ export const PluginSettingsPage: React.FC<{
                             ) : null}
                           </div>
                           {field.description ? <div className="st-item-d">{field.description}</div> : null}
+                          {linkHref ? (
+                            <div className="st-item-d">
+                              <a href={linkHref} target="_blank" rel="noopener noreferrer" data-testid={`plugin-page-link-${field.key}`}>
+                                {field.link_url}
+                              </a>
+                            </div>
+                          ) : field.link_url ? (
+                            <div className="st-item-d">在这台机器上打开：{field.link_url}</div>
+                          ) : null}
                         </div>
                         {field.button_label && field.button_action_id ? (
                           <div className="plg-ctrl-slot">

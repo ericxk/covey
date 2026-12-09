@@ -6,6 +6,7 @@ import { newOpId, useUpgrade } from '@client/src/hooks/use-workbench';
 import { clock, shortTime } from './format';
 import { useOutboxOp, type OutboxOp } from './sendOp';
 import { AboutTab } from './settings/AboutTab';
+import { HOSTING_WORD } from './about';
 import { useTick } from './ui';
 import {
   blockedLine,
@@ -254,6 +255,15 @@ export const UpgradePanel: React.FC<{ about?: SettingsAbout | null; aboutOpenDef
           <div className="up-comp-s">{webStatusText}</div>
         </div>
       </div>
+      {about?.hosting ? (
+        <div className="up-host" data-testid="upgrade-hosting-row">
+          <span className="up-host-l">运行环境托管</span>
+          <span className={`pill ${HOSTING_WORD[about.hosting.status]?.tone ?? 'tone-waiting'}`}>
+            {HOSTING_WORD[about.hosting.status]?.word ?? '没核实'}
+          </span>
+          <span className="up-host-s">{about.hosting.summary}{about.hosting.next ? `；${about.hosting.next}` : ''}</span>
+        </div>
+      ) : null}
 
       {releases.length ? (
         <div className="up-rels" data-testid="upgrade-releases">

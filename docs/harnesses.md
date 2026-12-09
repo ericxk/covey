@@ -161,6 +161,25 @@ agy 默认一口气调很多工具、中间一句话不说，看执行过程的�
 - 目录每行可以用 `supported_reasoning_levels`（或 `efforts`）写这个模型的推理档位。有的网关目录不写档位，或只写一部分，上游其实都收：在网关配置里写 `reasoning_levels`（`low`、`medium`、`high`、`xhigh`、`max` 里的几个），每个模型在目录给的之外都补上这几档。启动卡、换配置卡、开工前的档位校验和协议桥都按补过的列，旧话题选过的这几档照常能用。写之前先用真实请求确认上游真的收、而且真的按档位思考。
 - 扩展带的网关可以挂一个适配器模块（`adapter`）处理不标准的地方，能定义的钩子列在 `backends/gateway/connection.py` 开头。其中 `base_url(gateway, env, protocol)` 给出运行时才知道的地址（比如每台机器不一样的路由），返回空字符串就用声明的地址；部署时设了 `base_url_env` 的仍以它为准。
 
+### 插件声明的网关
+
+装一个插件也能带来网关（`contributes.model_gateways`，`core/plugin_gateways.py`）：装上、启用就出现在启动卡和换配置卡上，停用、卸载就消失，改设置后下一次用到就按新的来，都不用重启。每项除了上面那些字段，还能写：
+
+- `id`（网关名）、`mode`：`gateway`（默认，就是上面这种网关）或 `turn_relay`（见下）。
+- `secret_key`：插件 `secrets` 里的一项，在网页插件详情页填，加密存放。密钥按 `key_env` → 这个密钥 → `key_file` 的顺序找；老机器上的密钥文件和环境变量照旧能用。
+- `env_from_config`：把插件设置里的值当成环境变量名用（`{"ACME_BASE_URL": "base_url"}`），网关读 `base_url_env`、`header_envs`、`key_file_env` 时先看 Bridge 自己的环境变量，没有再看这里。
+- `retry_429`：默认 `true`；写 `false` 时上游的 429 原样交回，不在本机重试（有的网关明令禁止重试）。
+- `adapter`：插件目录里的一条命令（`command`、`args`，只能指向插件自己的目录或 venv），代替扩展的 Python 适配器模块，任务进程里也能用。`supports` 写它答哪几样，每次带一个子命令跑一次，标准输出一个 JSON 对象：
+  - `resolve --protocol <协议>`：`ready`、`base_url`、`protocol_urls`、`headers`、`token_file`、`token_env`、`token`、`error`，都可选；30 秒内复用。密钥最好给 `token_file` 或 `token_env`，由 Bridge 每次请求自己读，不经命令输出。
+  - `ensure-ready`：`{"ok": true}` 或带 `error`；读目录前和每一轮开始前跑一次（比如冷启动本机常驻服务）。
+  - `discover`：`{"rows": [...]}`，模型目录的行，和网关的 `/v1/models` 一样读，`upstream_id` 把公开 id 还原成上游的。
+  - `ready_files`：写了就先看这几个文件（`${data_home}/<文件名>` 或 `${plugin_config}`）在不在，一个都没有时直接当没准备好，不跑命令。
+- 网关地址的主机要写进插件的 `permissions.network_hosts`（本机回环除外）。
+
+`mode: "turn_relay"` 不是一个新网关：它只给 Claude Code 的一轮在本机加一层中继，请求照原来要去的地方发（这一轮环境里的 `ANTHROPIC_BASE_URL`、本机 `claude` 包装命令 `--gateway-status` 报的地址、Claude Code 设置里的地址，都没有才用它自己的 `base_url`），认证用 Claude Code 自己的，回答原样交回、429 也不重试（`backends/claude/turn_relay.py`）。只在 `activate_when` 的一条命中时才接手：`config_files` 里有一个在（本人所有、别人不能写、不是 `"enabled": false`，文件里的 `url` 也能当上游地址）、`wrapper_gateway_status` 为真且包装命令报了地址、或话题的模型带它的 `prefix`（交给 Claude Code 前去掉前缀）。都不命中、或者模型是别的网关或供应商的，这一轮原样不动。`normalize_anthropic: true` 时把 `claude -p` 的请求对齐成交互式 CLI 的样子（`normalize_anthropic_messages`）；`turn_env` 给这一轮的 Claude Code 加几个环境变量（不能是 `ANTHROPIC_`、`COVEY_` 开头或受保护的名字）。
+
+话题的模型带着某个网关的前缀（`名字/模型`），而这个网关已经没有了（插件或扩展被停用、卸载），也不是 Harness 自己目录里的模型：这一轮不发，直接说“所属的模型网关插件没有安装或已停用”，请去插件页装上或换模型（`core/providers.py` 的 `missing_gateway`）。以前 Codex 和 Antigravity 会把这个模型名连同用户的话发给自己的官方账号。
+
 ### 每日额度用完
 
 有 `quota_pattern` 的网关回 403、原文对得上、又写了 `Resets at <UTC 时间>` 时，Covey 把这份额度记成用完，到那个时间为止（`core/quota_hold.py`，记录在状态目录的 `<名字>/quota-hold.json`）：

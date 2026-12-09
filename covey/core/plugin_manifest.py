@@ -73,7 +73,10 @@ AUTH_STATES = (
 )
 RUNTIME_KINDS = ("python_venv", "binary", "node_cli", "core_hook")
 ACTIVATION_MODES = ("on_startup", "on_call")
-CAPABILITY_SLOTS = ("channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source", "workbench")
+CAPABILITY_SLOTS = (
+    "channel", "connector", "declarative", "core_hook", "acp_agent", "quota_source", "workbench", "model_gateway",
+    "background_monitor",
+)
 WORKBENCH_TEMPLATES = ("im_chat", "inbox_source", "external_link", "list_detail", "dashboard")
 WORKBENCH_BADGE_MODES = ("none", "dot", "count", "dot_or_count")
 WORKBENCH_ICONS = (
@@ -197,6 +200,8 @@ KNOWN_CONTRIBUTES_KEYS = frozenset({
     "workbench",
     "settings_pages",
     "detail_rows",
+    "model_gateways",
+    "background_monitor",
 })
 MAX_SETTINGS_PAGES = 4
 DETAIL_ROW_KEYS = frozenset({"id", "title", "description", "fields"})
@@ -247,6 +252,8 @@ PERMISSIONS_KEYS = frozenset({
     "risk_level",
     "summary",
     "host_dirs",
+    "system_alerts",
+    "home_read",
 })
 CHANNEL_KEYS = frozenset({"id", "display_name", "connection_provider", "capabilities", "yields"})
 CONNECTOR_KEYS = frozenset({"id", "capabilities", "connection_provider", "read_tools", "write_actions"})
@@ -283,7 +290,32 @@ QUOTA_SOURCE_KEYS = frozenset({
     "timeout",
     "pooled",
     "env_from_config",
+    "claude_pool",
 })
+MAX_MODEL_GATEWAYS = 8
+MODEL_GATEWAY_MODES = ("gateway", "turn_relay")
+# What a plugin's gateway entry may name beside core/gateways.py's fields (its ``adapter`` there is an extension's Python
+# module; a plugin's is a command of its own folder, so the key means that here).
+MODEL_GATEWAY_PLUGIN_KEYS = frozenset({"id", "mode", "secret_key", "retry_429", "env_from_config", "adapter", "turn_env",
+                                       "activate_when"})
+# core/gateways.py's FIELDS but ``adapter``, named here so a manifest is read without importing the gateways (which read the
+# plugins); core/gateways.py ``manifest_problems`` checks the values when the plugin is installed, tests keep the two equal.
+MODEL_GATEWAY_FIELDS = frozenset({
+    "display", "prefix", "base_url", "base_url_env", "key_env", "key_file", "key_file_env", "headers", "header_envs",
+    "harnesses", "quota_pattern", "busy_hint", "access", "protocols", "models_path", "protocol_mode", "allow_bridge",
+    "auth_mode", "normalize_anthropic", "reasoning_levels",
+})
+TURN_RELAY_KEYS = frozenset({"id", "mode", "display", "base_url", "harnesses", "auth_mode", "normalize_anthropic",
+                             "retry_429", "turn_env", "activate_when"})
+GATEWAY_ADAPTER_KEYS = frozenset({"command", "args", "supports", "ready_files", "timeout_seconds"})
+GATEWAY_ADAPTER_CALLS = ("resolve", "ensure_ready", "discover_models")
+MAX_GATEWAY_ADAPTER_TIMEOUT = 60
+ACTIVATE_WHEN_KEYS = frozenset({"config_files", "wrapper_gateway_status", "prefix"})
+# Placeholders a gateway's ``ready_files`` and ``activate_when.config_files`` may start with: the data root and the
+# plugin's own configuration file. Nothing else: the Bridge stats these paths on hot paths and never follows ``..``.
+GATEWAY_PATH_PLACEHOLDERS = ("${data_home}/", "${plugin_config}")
+MAX_TURN_ENV = 8
+BACKGROUND_MONITOR_KEYS = frozenset({"id", "title", "description"})
 INDEX_MATCH_FIELDS = (
     "id",
     "version",
@@ -457,6 +489,11 @@ class PermissionsSpec:
     risk_level: str
     summary: tuple[str, ...]
     host_dirs: tuple[HostDirSpec, ...] = ()
+    # May ask the host to send the owner an alert and update it in place once resolved (``host.alert.*``).
+    system_alerts: bool = False
+    # Reads the host user's real home (COVEY_USER_HOME): for a plugin that reads many tools' own folders there, more
+    # than ``host_dirs`` can name. Read-only is what the owner is told; the host cannot enforce it beyond the env.
+    home_read: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         out: dict[str, Any] = {
@@ -469,6 +506,11 @@ class PermissionsSpec:
         }
         if self.host_dirs:
             out["host_dirs"] = [d.to_dict() for d in self.host_dirs]
+        # Only when granted: a manifest without them keeps the digest it had before these keys existed.
+        if self.system_alerts:
+            out["system_alerts"] = True
+        if self.home_read:
+            out["home_read"] = True
         return out
 
 
@@ -505,6 +547,57 @@ class QuotaSourceSpec:
     timeout: int = DEFAULT_QUOTA_TIMEOUT
     pooled: bool = True
     env_from_config: tuple[tuple[str, str], ...] = ()
+    claude_pool: bool = False  # The pool behind Claude Code's own login (core/quota_sources.py ``Source.claude``).
+
+
+@dataclass(frozen=True)
+class GatewayAdapterSpec:
+    """A plugin gateway's adapter: one command of the plugin's own folder, run with a sub-command (``resolve``,
+    ``ensure-ready``, ``discover``) whenever the gateway needs what its manifest cannot name (core/plugin_gateways.py)."""
+
+    command: str
+    args: tuple[str, ...] = ()
+    supports: tuple[str, ...] = ()
+    ready_files: tuple[str, ...] = ()
+    timeout_seconds: int = 10
+
+
+@dataclass(frozen=True)
+class ActivateWhenSpec:
+    """When a ``turn_relay`` gateway takes a Claude Code turn: any one signal; with none of them it leaves the turn alone."""
+
+    config_files: tuple[str, ...] = ()
+    wrapper_gateway_status: bool = False
+    prefix: str = ""
+
+
+@dataclass(frozen=True)
+class ModelGatewaySpec:
+    """One entry of ``contributes.model_gateways``. ``fields_json`` holds core/gateways.py's fields as declared (``mode``
+    ``gateway``), or the turn relay's few (``turn_relay``), kept as JSON so the spec stays hashable."""
+
+    id: str
+    mode: str
+    fields_json: str
+    secret_key: str = ""
+    retry_429: bool = True
+    env_from_config: tuple[tuple[str, str], ...] = ()
+    adapter: GatewayAdapterSpec | None = None
+    turn_env: tuple[tuple[str, str], ...] = ()
+    activate_when: ActivateWhenSpec | None = None
+
+    def fields(self) -> dict[str, Any]:
+        return json.loads(self.fields_json)
+
+
+@dataclass(frozen=True)
+class BackgroundMonitorSpec:
+    """``contributes.background_monitor``: the plugin's runtime watches something outside and tells the owner when it
+    breaks (``host.alert.send``) and when it is back (``host.alert.update``)."""
+
+    id: str
+    title: str
+    description: str = ""
 
 
 @dataclass(frozen=True)
@@ -614,6 +707,8 @@ class Manifest:
     workbench: tuple[WorkbenchEntrySpec, ...] = ()
     settings_pages: tuple[SettingsPageSpec, ...] = ()
     detail_rows: tuple[DetailRowSpec, ...] = ()
+    model_gateways: tuple[ModelGatewaySpec, ...] = ()
+    background_monitor: BackgroundMonitorSpec | None = None
 
     @property
     def is_declarative_only(self) -> bool:
@@ -784,11 +879,22 @@ def permissions_digest(
     host_dirs = _host_dir_keys(permissions)
     if host_dirs:
         normalized["host_dirs"] = sorted(host_dirs)
+    for grant in GRANT_FLAGS:  # Only when granted: older manifests keep their digest.
+        if permissions.get(grant):
+            normalized[grant] = True
     wb_rows = _normalize_workbench_perms(workbench)
     if wb_rows:
         normalized["workbench"] = wb_rows
     encoded = json.dumps(normalized, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return hashlib.sha256(encoded).hexdigest()
+
+
+GRANT_FLAGS = ("system_alerts", "home_read")  # Yes/no grants of ``permissions`` beyond the original six keys.
+# What the install and update prompts say of each grant, in the owner's words.
+GRANT_NOTES = {
+    "system_alerts": "可以给你发系统告警，恢复后在原消息上改成已恢复",
+    "home_read": "可以读你家目录下各个工具自己的文件（比如各 Agent 的会话记录），只读不改",
+}
 
 
 def _host_dir_keys(permissions: Mapping[str, Any] | None) -> list[str]:
@@ -820,6 +926,7 @@ def diff_permissions(
             "added_workbench": sorted(new_wb),
             "send_text_added": any(row["send_text"] for row in new_wb.values()),
             "added_summary": list(new_perms.get("summary") or ()),
+            "added_grants": [grant for grant in GRANT_FLAGS if new_perms.get(grant)],
         }
     old_hosts = set(old_perms.get("network_hosts") or ())
     new_hosts = set(new_perms.get("network_hosts") or ())
@@ -873,8 +980,15 @@ def diff_permissions(
         if note not in added_summary:
             added_summary.append(note)
 
+    added_grants = [grant for grant in GRANT_FLAGS if new_perms.get(grant) and not old_perms.get(grant)]
+    for grant in added_grants:
+        note = GRANT_NOTES[grant]
+        if note not in added_summary:
+            added_summary.append(note)
+
     expanded = bool(
-        added_hosts
+        added_grants
+        or added_hosts
         or added_host_dirs
         or added_connections
         or local_data_added
@@ -896,6 +1010,7 @@ def diff_permissions(
         "added_workbench": added_workbench,
         "send_text_added": send_text_added,
         "added_summary": added_summary,
+        "added_grants": added_grants,
     }
 
 
@@ -1181,6 +1296,9 @@ def _parse_quota_source(raw: Any) -> QuotaSourceSpec:
     if not isinstance(pooled, bool):
         raise ManifestError(f"{path}.pooled", "pooled 必须是布尔值")
     env_from_config = _parse_env_from_config(obj.get("env_from_config"), f"{path}.env_from_config")
+    claude_pool = obj.get("claude_pool", False)
+    if not isinstance(claude_pool, bool):
+        raise ManifestError(f"{path}.claude_pool", "claude_pool 必须是布尔值")
     return QuotaSourceSpec(
         id=source_id,
         command=command,
@@ -1190,7 +1308,172 @@ def _parse_quota_source(raw: Any) -> QuotaSourceSpec:
         timeout=timeout,
         pooled=pooled,
         env_from_config=env_from_config,
+        claude_pool=claude_pool,
     )
+
+
+def _check_gateway_path(raw: Any, field: str) -> str:
+    """A path a gateway stats on hot paths: ``${data_home}/<name>`` or ``${plugin_config}``, never anything else."""
+    if raw == "${plugin_config}":
+        return raw
+    prefix = GATEWAY_PATH_PLACEHOLDERS[0]
+    rest = raw[len(prefix):] if isinstance(raw, str) and raw.startswith(prefix) else ""
+    if not rest or "/" in rest or "\\" in rest or rest in (".", "..") or "\x00" in rest or len(rest) > 64:
+        raise ManifestError(field, f"只能是 ${{data_home}}/<文件名> 或 ${{plugin_config}}: {raw!r}")
+    return raw
+
+
+def _parse_gateway_adapter(raw: Any, field: str) -> GatewayAdapterSpec:
+    obj = _check_keys(raw, GATEWAY_ADAPTER_KEYS, field)
+    command = _check_scoped_command(obj.get("command"), f"{field}.command")
+    args = _check_command_args(obj.get("args", []), f"{field}.args")
+    supports = obj.get("supports", list(GATEWAY_ADAPTER_CALLS))
+    if (not isinstance(supports, list) or not supports or len(set(supports)) != len(supports)
+            or any(call not in GATEWAY_ADAPTER_CALLS for call in supports)):
+        raise ManifestError(f"{field}.supports", f"supports 只能是 {list(GATEWAY_ADAPTER_CALLS)} 里的不重复项")
+    ready_files = obj.get("ready_files", [])
+    if not isinstance(ready_files, list) or len(ready_files) > 4:
+        raise ManifestError(f"{field}.ready_files", "ready_files 最多 4 项")
+    timeout = obj.get("timeout_seconds", 10)
+    if isinstance(timeout, bool) or not isinstance(timeout, int) or not (1 <= timeout <= MAX_GATEWAY_ADAPTER_TIMEOUT):
+        raise ManifestError(f"{field}.timeout_seconds", f"timeout_seconds 须为 1..{MAX_GATEWAY_ADAPTER_TIMEOUT} 的整数")
+    return GatewayAdapterSpec(
+        command=command,
+        args=args,
+        supports=tuple(supports),
+        ready_files=tuple(_check_gateway_path(item, f"{field}.ready_files[{idx}]") for idx, item in enumerate(ready_files)),
+        timeout_seconds=timeout,
+    )
+
+
+def _parse_turn_env(raw: Any, field: str) -> tuple[tuple[str, str], ...]:
+    """Variables a turn relay adds to its Claude Code turn: never one the host guards, a Covey one or an Anthropic one
+    (the relay owns where Claude Code sends its requests)."""
+    if not isinstance(raw, dict) or len(raw) > MAX_TURN_ENV:
+        raise ManifestError(field, f"turn_env 必须是最多 {MAX_TURN_ENV} 项的对象")
+    pairs = []
+    for name, value in sorted(raw.items()):
+        if (not isinstance(name, str) or not ENV_NAME_RE.fullmatch(name) or name in DISALLOWED_PLUGIN_ENV_NAMES
+                or name.startswith(("COVEY_", "LARK_BRIDGE_", "ANTHROPIC_"))):
+            raise ManifestError(field, f"turn_env 不能设这个变量: {name!r}")
+        if not isinstance(value, str) or len(value) > 200 or "\x00" in value:
+            raise ManifestError(field, f"turn_env.{name} 必须是 200 字以内字符串")
+        pairs.append((name, value))
+    return tuple(pairs)
+
+
+def _parse_activate_when(raw: Any, field: str) -> ActivateWhenSpec:
+    obj = _check_keys(raw, ACTIVATE_WHEN_KEYS, field)
+    files = obj.get("config_files", [])
+    if not isinstance(files, list) or len(files) > 4:
+        raise ManifestError(f"{field}.config_files", "config_files 最多 4 项")
+    wrapper = obj.get("wrapper_gateway_status", False)
+    if not isinstance(wrapper, bool):
+        raise ManifestError(f"{field}.wrapper_gateway_status", "wrapper_gateway_status 必须是布尔值")
+    prefix = obj.get("prefix", "")
+    if not isinstance(prefix, str) or (prefix and not re.fullmatch(r"[a-z][a-z0-9-]{0,30}/", prefix)):
+        raise ManifestError(f"{field}.prefix", f"prefix 要像 'name/': {prefix!r}")
+    spec = ActivateWhenSpec(
+        config_files=tuple(_check_gateway_path(item, f"{field}.config_files[{idx}]") for idx, item in enumerate(files)),
+        wrapper_gateway_status=wrapper,
+        prefix=prefix,
+    )
+    if not (spec.config_files or spec.wrapper_gateway_status or spec.prefix):
+        raise ManifestError(field, "activate_when 至少要有一个条件（config_files、wrapper_gateway_status 或 prefix）")
+    return spec
+
+
+def _parse_model_gateway(raw: Any, field: str, plugin_id: str) -> ModelGatewaySpec:
+    if not isinstance(raw, dict):
+        raise ManifestError(field, "必须是 JSON 对象")
+    gateway_id = raw.get("id")
+    if not isinstance(gateway_id, str) or not re.fullmatch(r"[a-z][a-z0-9-]{0,30}", gateway_id):
+        raise ManifestError(f"{field}.id", f"网关 id 只能是小写字母、数字和连字符: {gateway_id!r}")
+    mode = raw.get("mode", "gateway")
+    if mode not in MODEL_GATEWAY_MODES:
+        raise ManifestError(f"{field}.mode", f"mode 须为 {'/'.join(MODEL_GATEWAY_MODES)}")
+    retry_429 = raw.get("retry_429", True)
+    if not isinstance(retry_429, bool):
+        raise ManifestError(f"{field}.retry_429", "retry_429 必须是布尔值")
+    if mode == "turn_relay":
+        obj = _check_keys(raw, TURN_RELAY_KEYS, field)
+        if obj.get("harnesses", ["claude"]) != ["claude"]:
+            raise ManifestError(f"{field}.harnesses", "turn_relay 只接 Claude Code（harnesses 只能是 [\"claude\"]）")
+        if obj.get("auth_mode", "passthrough") != "passthrough":
+            raise ManifestError(f"{field}.auth_mode", "turn_relay 沿用 Claude Code 自己的认证（auth_mode 只能是 passthrough）")
+        base_url = obj.get("base_url", "")
+        if not isinstance(base_url, str) or (base_url and not base_url.startswith(("http://", "https://"))):
+            raise ManifestError(f"{field}.base_url", "base_url 要么不写，要么是 http/https 地址")
+        display = obj.get("display", "")
+        normalize = obj.get("normalize_anthropic", False)
+        if not isinstance(display, str) or len(display) > 40 or not isinstance(normalize, bool):
+            raise ManifestError(field, "display 要是 40 字以内字符串，normalize_anthropic 要是布尔值")
+        if "activate_when" not in obj:
+            raise ManifestError(f"{field}.activate_when", "turn_relay 必须写 activate_when，没命中时完全不碰这一轮")
+        return ModelGatewaySpec(
+            id=gateway_id,
+            mode=mode,
+            fields_json=json.dumps({"display": display or gateway_id, "base_url": base_url.rstrip("/"),
+                                    "normalize_anthropic": normalize}, ensure_ascii=False, sort_keys=True),
+            retry_429=retry_429,
+            turn_env=_parse_turn_env(obj.get("turn_env", {}), f"{field}.turn_env"),
+            activate_when=_parse_activate_when(obj["activate_when"], f"{field}.activate_when"),
+        )
+    for key in ("turn_env", "activate_when"):
+        if key in raw:
+            raise ManifestError(f"{field}.{key}", f"{key} 只用于 mode=turn_relay")
+    fields = {k: v for k, v in raw.items() if k not in MODEL_GATEWAY_PLUGIN_KEYS}
+    unknown = sorted(set(fields) - MODEL_GATEWAY_FIELDS)
+    if unknown:
+        raise ManifestError(field, f"不认识的网关字段: {', '.join(unknown)}")
+    base_url = fields.get("base_url")
+    if not isinstance(base_url, str) or not base_url.startswith(("http://", "https://")):
+        raise ManifestError(f"{field}.base_url", "base_url 要是 http/https 地址")
+    if fields.get("harnesses") != ["dsh"] and not (isinstance(fields.get("prefix"), str) and fields["prefix"].strip()):
+        raise ManifestError(f"{field}.prefix", "给 Codex、Claude Code、Antigravity 用的网关要有模型前缀（如 'name/'）")
+    secret_key = raw.get("secret_key", "")
+    if not isinstance(secret_key, str) or (secret_key and not SECRET_KEY_RE.fullmatch(secret_key)):
+        raise ManifestError(f"{field}.secret_key", f"secret_key 不合法: {secret_key!r}")
+    adapter = _parse_gateway_adapter(raw["adapter"], f"{field}.adapter") if raw.get("adapter") is not None else None
+    env_from_config = _parse_env_from_config(raw.get("env_from_config"), f"{field}.env_from_config")
+    return ModelGatewaySpec(
+        id=gateway_id,
+        mode=mode,
+        fields_json=json.dumps(fields, ensure_ascii=False, sort_keys=True),
+        secret_key=secret_key,
+        retry_429=retry_429,
+        env_from_config=env_from_config,
+        adapter=adapter,
+    )
+
+
+def _parse_model_gateways(raw: Any, plugin_id: str) -> tuple[ModelGatewaySpec, ...]:
+    if not isinstance(raw, list) or not raw or len(raw) > MAX_MODEL_GATEWAYS:
+        raise ManifestError("contributes.model_gateways", f"model_gateways 必须是 1..{MAX_MODEL_GATEWAYS} 项的数组")
+    specs = tuple(_parse_model_gateway(item, f"contributes.model_gateways[{idx}]", plugin_id) for idx, item in enumerate(raw))
+    ids = [spec.id for spec in specs]
+    if len(set(ids)) != len(ids):
+        raise ManifestError("contributes.model_gateways", "网关 id 重复")
+    if sum(spec.mode == "turn_relay" for spec in specs) > 1:
+        raise ManifestError("contributes.model_gateways", "一个插件最多声明一个 turn_relay")
+    return specs
+
+
+def _parse_background_monitor(raw: Any, runtime: RuntimeSpec | None) -> BackgroundMonitorSpec:
+    path = "contributes.background_monitor"
+    obj = _check_keys(raw, BACKGROUND_MONITOR_KEYS, path)
+    if runtime is None or runtime.kind == "core_hook":
+        raise ManifestError(path, "声明 background_monitor 必须提供常驻 runtime（巡检跑在插件自己的进程里）")
+    monitor_id = obj.get("id")
+    if not isinstance(monitor_id, str) or not WORKBENCH_ENTRY_ID_RE.fullmatch(monitor_id):
+        raise ManifestError(f"{path}.id", f"id 不合法: {monitor_id!r}")
+    title = obj.get("title")
+    description = obj.get("description", "")
+    if not isinstance(title, str) or not title.strip() or len(title) > 40:
+        raise ManifestError(f"{path}.title", "title 必须是 1..40 字")
+    if not isinstance(description, str) or len(description) > MAX_DESCRIPTION_CHARS:
+        raise ManifestError(f"{path}.description", f"description 最多 {MAX_DESCRIPTION_CHARS} 字")
+    return BackgroundMonitorSpec(id=monitor_id, title=title.strip(), description=description.strip())
 
 
 def _expand_in_bounds(template: str, prefix: str, base_dir: Path, preserve_symlink: bool) -> Path:
@@ -1498,17 +1781,20 @@ def _parse_settings_pages(raw: Any, runtime: RuntimeSpec | None) -> tuple[Settin
     return tuple(pages)
 
 
-def _parse_contributes(
-    raw: Any,
-    runtime: RuntimeSpec | None,
-    warnings: list[str],
-) -> tuple[
-    tuple[str, ...],
-    AcpAgentSpec | None,
-    QuotaSourceSpec | None,
-    tuple[WorkbenchEntrySpec, ...],
-    tuple[SettingsPageSpec, ...],
-]:
+@dataclass(frozen=True)
+class _Contributed:
+    """What ``contributes`` declares beyond its raw JSON, parsed once."""
+
+    slots: tuple[str, ...]
+    acp_agent: AcpAgentSpec | None = None
+    quota_source: QuotaSourceSpec | None = None
+    workbench: tuple[WorkbenchEntrySpec, ...] = ()
+    settings_pages: tuple[SettingsPageSpec, ...] = ()
+    model_gateways: tuple[ModelGatewaySpec, ...] = ()
+    background_monitor: BackgroundMonitorSpec | None = None
+
+
+def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str], plugin_id: str) -> _Contributed:
     if not isinstance(raw, dict):
         raise ManifestError("contributes", "contributes 必须是 JSON 对象")
     slots: list[str] = []
@@ -1516,6 +1802,8 @@ def _parse_contributes(
     quota_source: QuotaSourceSpec | None = None
     workbench: tuple[WorkbenchEntrySpec, ...] = ()
     settings_pages: tuple[SettingsPageSpec, ...] = ()
+    model_gateways: tuple[ModelGatewaySpec, ...] = ()
+    background_monitor: BackgroundMonitorSpec | None = None
     for key in raw:
         if key not in KNOWN_CONTRIBUTES_KEYS:
             warnings.append(f"忽略未知扩展点 contributes.{key}（可能需要更新 Covey 版本）")
@@ -1595,14 +1883,31 @@ def _parse_contributes(
     if "settings_pages" in raw and raw["settings_pages"] is not None:
         settings_pages = _parse_settings_pages(raw["settings_pages"], runtime)
 
+    if raw.get("model_gateways") is not None:
+        model_gateways = _parse_model_gateways(raw["model_gateways"], plugin_id)
+        slots.append("model_gateway")
+
+    if raw.get("background_monitor") is not None:
+        background_monitor = _parse_background_monitor(raw["background_monitor"], runtime)
+        slots.append("background_monitor")
+
     if runtime is not None and runtime.kind == "core_hook" and "core_hook" not in slots:
         slots.append("core_hook")
     if not slots:
         if runtime is None:
             slots.append("declarative")
         else:
-            raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source/workbench）")
-    return tuple(slots), acp_agent, quota_source, workbench, settings_pages
+            raise ManifestError("contributes", "至少需要声明一个能力槽（channel/connector/declarative/acp_agent/quota_source/"
+                                               "workbench/model_gateways/background_monitor）")
+    return _Contributed(
+        slots=tuple(slots),
+        acp_agent=acp_agent,
+        quota_source=quota_source,
+        workbench=workbench,
+        settings_pages=settings_pages,
+        model_gateways=model_gateways,
+        background_monitor=background_monitor,
+    )
 
 
 def _schema_field(schema: Mapping[str, Any] | None, dotted: str) -> Mapping[str, Any] | None:
@@ -1833,6 +2138,10 @@ def _parse_permissions(raw: Any) -> PermissionsSpec:
     summary = obj.get("summary")
     if not isinstance(summary, list) or not summary or not all(isinstance(s, str) and s.strip() for s in summary):
         raise ManifestError("permissions.summary", "summary 必须是非空白话说明列表")
+    grants = {grant: obj.get(grant, False) for grant in GRANT_FLAGS}
+    for grant, value in grants.items():
+        if not isinstance(value, bool):
+            raise ManifestError(f"permissions.{grant}", f"{grant} 必须是布尔值")
     return PermissionsSpec(
         network_hosts=tuple(hosts),
         local_data=local_data,
@@ -1841,6 +2150,7 @@ def _parse_permissions(raw: Any) -> PermissionsSpec:
         risk_level=risk_level,
         summary=tuple(summary),
         host_dirs=_parse_host_dirs(obj.get("host_dirs", [])),
+        **grants,
     )
 
 
@@ -1952,10 +2262,14 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     if isinstance(protocol, bool) or not isinstance(protocol, int):
         raise ManifestError("engines.plugin_protocol", "engines.plugin_protocol 必须是整数")
 
-    slots, acp_agent, quota_source, workbench, settings_pages = _parse_contributes(obj.get("contributes"), runtime, warnings)
+    contributed = _parse_contributes(obj.get("contributes"), runtime, warnings, plugin_id)
     auth = _parse_auth(obj.get("auth"))
     secrets = _parse_secrets(obj.get("secrets"))
     secret_keys = tuple(item.key for item in secrets)
+    for idx, gateway in enumerate(contributed.model_gateways):
+        if gateway.secret_key and gateway.secret_key not in secret_keys:
+            raise ManifestError(f"contributes.model_gateways[{idx}].secret_key",
+                                f"secret_key {gateway.secret_key!r} 没有在 secrets 里声明")
     if obj.get("configuration") is not None:
         try:
             plugin_schema.validate_schema(obj["configuration"], secret_keys=secret_keys)
@@ -1966,6 +2280,8 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     detail_rows = _parse_detail_rows(detail_rows_raw, obj.get("configuration")) if detail_rows_raw is not None else ()
     settings_check = _parse_settings_check(obj.get("settings_check"))
     permissions = _parse_permissions(obj.get("permissions"))
+    _check_gateway_hosts(contributed.model_gateways, permissions)
+    workbench = contributed.workbench
     digest = permissions_digest(permissions.to_dict(), workbench=workbench)
 
     raw_json = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
@@ -1983,7 +2299,7 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         covey_engine=covey_engine,
         plugin_protocol=protocol,
         runtime=runtime,
-        slots=slots,
+        slots=contributed.slots,
         auth=auth,
         secrets=secrets,
         settings_check=settings_check,
@@ -1991,12 +2307,50 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
         permissions_digest=digest,
         warnings=tuple(warnings),
         raw_json=raw_json,
-        acp_agent=acp_agent,
-        quota_source=quota_source,
+        acp_agent=contributed.acp_agent,
+        quota_source=contributed.quota_source,
         workbench=workbench,
-        settings_pages=settings_pages,
+        settings_pages=contributed.settings_pages,
         detail_rows=detail_rows,
+        model_gateways=contributed.model_gateways,
+        background_monitor=contributed.background_monitor,
     )
+
+
+def _check_gateway_hosts(specs: tuple[ModelGatewaySpec, ...], permissions: PermissionsSpec) -> None:
+    """A gateway's upstream host must be one of ``permissions.network_hosts`` (loopback aside): an update that sends the
+    owner's prompts somewhere new then asks again, as every other new host does (``diff_permissions``)."""
+    for idx, spec in enumerate(specs):
+        fields = spec.fields()
+        urls = [fields.get("base_url", "")]
+        protocols = fields.get("protocols")
+        if isinstance(protocols, dict):
+            urls.extend(url for url in protocols.values() if isinstance(url, str))
+        for url in urls:
+            host = (urlsplit(url).hostname or "") if url else ""
+            if not host or host == "localhost" or _loopback(host):
+                continue
+            if not _host_allowed(host, permissions.network_hosts):
+                raise ManifestError(f"contributes.model_gateways[{idx}]",
+                                    f"网关地址的主机 {host} 要写进 permissions.network_hosts")
+
+
+def _loopback(host: str) -> bool:
+    import ipaddress
+
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def _host_allowed(host: str, allowed: Sequence[str]) -> bool:
+    host = host.lower()
+    for item in allowed:
+        item = item.lower()
+        if host == item or (item.startswith("*.") and host.endswith(item[1:])):
+            return True
+    return False
 
 
 def parse_manifest_bytes(raw: bytes, allow_core_hook: bool = False) -> Manifest:
@@ -2077,6 +2431,9 @@ def display_capabilities(
         raw_slots = [
             key
             for key in ("channel", "connector", "declarative", "acp_agent", "quota_source", "workbench")
+            if contributes.get(key) is not None
+        ] + [
+            slot for key, slot in (("model_gateways", "model_gateway"), ("background_monitor", "background_monitor"))
             if contributes.get(key) is not None
         ]
     else:

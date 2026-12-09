@@ -38,7 +38,7 @@ from covey.backends.claude.models import (
 from covey.backends.claude import rewind, upstream
 from covey.backends.claude.argv import TURN_HOOKS, merge_hooks
 from covey.backends.gateway.catalog import PLACEHOLDER_KEY, gateway_relay, with_loopback_no_proxy
-from covey.core.providers import provider_of, retired_provider, retired_provider_notice
+from covey.core.providers import missing_gateway, provider_of, retired_provider, retired_provider_notice
 
 LOG = logging.getLogger(__name__)
 HIDDEN_MODEL_PREFIXES = ("claude-sonnet-", "claude-haiku-", "claude-opus-4-")
@@ -375,7 +375,8 @@ class ClaudeBackend(BackendRuntime):
         if removed:
             raise ValueError(retired_provider_notice(removed))
         if self.retired_gateway(request.context):
-            raise ValueError("本话题的模型所在网关已下线，不能再用它；请点任务卡上的“换配置”选择其他模型")
+            raise ValueError(missing_gateway("claude", request.context.model)
+                             or "本话题的模型所在网关已下线，不能再用它；请点任务卡上的“换配置”选择其他模型")
         return extension_stream(self, request, self.child_env(request.context))
 
     def compact_session(self, request: RunRequest) -> bool:
@@ -501,13 +502,17 @@ def _gateway_turn(ctx, env, request=None):
 
 @contextlib.contextmanager
 def _extension_turn(ctx, env, *, run_id="", request=None):
-    """Unified gateway routing plus optional extension hooks around a Claude Code turn (core/extensions.py
-    ``claude_turn``): unified gateway runs outermost so ``claude_provider_handled`` lets relay hooks skip wrapping it,
-    then every enabled package's hook nests in enable order. The Claude Code hooks each puts under argv.TURN_HOOKS are
+    """Unified gateway routing, an enabled plugin's turn relay (backends/claude/turn_relay.py) and optional extension
+    hooks around a Claude Code turn (core/extensions.py ``claude_turn``): unified gateway runs outermost so
+    ``claude_provider_handled`` lets relay hooks skip wrapping it, then every enabled package's hook nests in enable order. The Claude Code hooks each puts under argv.TURN_HOOKS are
     merged by event in the same order, so no package's replace another's."""
+    from covey.backends.claude.turn_relay import plugin_turn
+
     given = [ctx.options.get(TURN_HOOKS)]
     with contextlib.ExitStack() as stack:
         ctx, env = stack.enter_context(_gateway_turn(ctx, env, request=request))
+        # A plugin's turn relay (core/plugin_gateways.py) next: it leaves a gateway's turn alone (claude_provider_handled).
+        ctx, env = stack.enter_context(plugin_turn(ctx, env))
         for package, hook in extensions.hooks("claude_turn"):
             if TURN_HOOKS in ctx.options:
                 ctx = dataclasses.replace(ctx, options={k: v for k, v in ctx.options.items() if k != TURN_HOOKS})

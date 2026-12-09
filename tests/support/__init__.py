@@ -37,6 +37,9 @@ SLOW = os.environ.get("BRIDGE_TESTS_SLOW") == "1"
 # package before any test module, so this runs before covey reads them.
 # The extension switches stay: a run with LARK_BRIDGE_EXTENSIONS='' checks the core without extensions.
 _KEPT = {"LARK_BRIDGE_EXTENSIONS", "LARK_BRIDGE_EXTENSION_PATH", "COVEY_EXTENSIONS", "COVEY_EXTENSION_PATH"}
+# The machine's data root as the shell had it, for the real-model smoke alone: it reads the machine's plugin gateways from
+# there, read-only (tests/test_harness_smoke.py plugin_view). No other test reads it.
+INHERITED_DATA_HOME = os.environ.get("COVEY_DATA_HOME", "")
 for _name in [name for name in os.environ
               if ((name.startswith("COVEY_") or name.startswith("LARK_") and "BRIDGE" in name)
                   and name not in _KEPT) or name.startswith("AGY_LLM_GATEWAY_")]:

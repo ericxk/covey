@@ -308,7 +308,8 @@ def project_installed_plugins(
         rt_auth = str(rt.get("auth_state", ""))
         auth_state = rt_auth if rt_auth in plugin_manifest.AUTH_STATES and rt_auth != "none" else conn_auth
 
-        status_note = str(rt.get("last_error", "") or manifest_err)
+        report = rt.get("report") if isinstance(rt.get("report"), dict) else {}
+        status_note = str(rt.get("last_error", "") or manifest_err or (report.get("summary") if enabled else "") or "")
         if manifest_err:
             run_status = "error"
         elif compat_issues:
@@ -364,6 +365,7 @@ def project_installed_plugins(
             run_status in _ATTENTION_STATUSES
             or auth_state in _ATTENTION_AUTH
             or upgrade_state == "needs_permission"
+            or (enabled and report.get("attention") is True)
         )
         item_row: dict[str, Any] = {
             "id": plugin_id,
@@ -419,15 +421,19 @@ def unified_catalog(
     market_updates: dict[str, dict[str, Any]] | None = None,
     covey_version: str = plugin_manifest.DEFAULT_COVEY_VERSION,
     include_internal: bool = False,
+    include_core_hooks: bool = False,
 ) -> dict[str, Any]:
-    """Return the combined view of installed v1 plugins and projected ``core_hook`` extensions."""
+    """Return the installed v1 plugins, with the projected ``core_hook`` extensions only when ``include_core_hooks``: the
+    web page's plugin list shows plugins alone (what a team adds lives in its market), the command line's ``list`` and
+    ``status`` ask for both."""
     installed = project_installed_plugins(
         paths,
         runtime_states=runtime_states,
         market_updates=market_updates,
         covey_version=covey_version,
     )
-    hooks = project_core_hooks(env_map=env_map, root=repo_root, include_internal=include_internal)
+    hooks = (project_core_hooks(env_map=env_map, root=repo_root, include_internal=include_internal)
+             if include_core_hooks else [])
     installed_ids = {item["id"] for item in installed}
     merged = installed + [item for item in hooks if item["id"] not in installed_ids]
     attention_count = sum(1 for item in merged if item.get("attention"))

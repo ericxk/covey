@@ -5,13 +5,16 @@ accounts are written from the accounts' state (app/account_pools.py: Antigravity
 failure cards read the files; the one thing sent from here is the owner's notice when a source has no account left to use or an
 account needs a sign-in again (app/panels/quota_notice.py), after each look. The page's 刷新 reads at once (app/web/web_quota.py Refresher).
 
-A Bridge with nothing to read (no extension's source, no quota-sources.json, fewer than two agy accounts) starts no thread
-(``wanted``, asked when the threads are listed: a source added later is read after the next restart). A
-quota-sources.json that may not be used (another user's, or others may write it) is written to the log once a change.
+The thread always runs: with nothing to read (no extension's or plugin's source, no quota-sources.json, fewer than two agy
+accounts) a look reads nothing. A plugin with a quota source installed, enabled or set up while the Bridge runs is read at
+once (``wake``, app/unified.py's plugin lifecycle), not at the next restart. ``wanted`` still tells the page whether there
+is anything to refresh. A quota-sources.json that may not be used (another user's, or others may write it) is written to
+the log once a change.
 """
 from __future__ import annotations
 
 import hashlib
+import threading
 import time
 
 from covey.app import account_pools
@@ -32,7 +35,7 @@ def wanted(environ=None) -> bool:
 
 
 class QuotaWatch:
-    """The feature object (app/unified.py): its thread, none when ``wanted`` says there is nothing to read."""
+    """The feature object (app/unified.py): its thread, and ``wake`` for a source that should be read now."""
     name = "quota"
 
     def __init__(self, runtime, messenger=None, voice=None) -> None:
@@ -40,21 +43,41 @@ class QuotaWatch:
         self.problem = ""
         self.notice = None
         self.failing = {}  # Source id -> why its last read failed, for the log line when that changes.
+        self.woken = threading.Event()
+        self.lock = threading.Lock()
+        self.forced: set[str] = set()  # Source ids to read at the next look whatever their time.
 
     def threads(self):
-        return ((self.name, self.run),) if wanted() else ()
+        return ((self.name, self.run),)
+
+    def wake(self, source_ids=()) -> None:
+        """Look now (a plugin with a quota source came, went or changed its settings), reading ``source_ids`` whatever
+        their time: a source that said "absent" an hour ago is read again once its key is set up."""
+        with self.lock:
+            self.forced.update(source_ids)
+        self.woken.set()
 
     def run(self, ctx) -> None:
-        from covey.core.loops import every
-
         if self.runtime.shutdown.wait(START_WAIT):
             return
-        every(self.runtime, TICK, self.tick, args=(ctx,), isolate=self.name)
+        while not self.runtime.shutdown.is_set():
+            self.woken.clear()
+            try:
+                self.tick(ctx)
+            except Exception as exc:  # noqa: BLE001 - one look's failure is logged; the next look tries again
+                self.runtime.log(f"{self.name} look failed: {type(exc).__name__}: {exc}")
+            # The next look in TICK seconds, sooner when ``wake`` asks; a second's slices so a shutdown is seen at once.
+            for _ in range(TICK):
+                if self.woken.wait(1) or self.runtime.shutdown.is_set():
+                    break
 
     def tick(self, ctx) -> list:
-        """One look: the due sources read and the agy snapshots written; the source ids written."""
+        """One look: the due sources read (and the ones ``wake`` asked for) and the agy snapshots written; the source ids
+        written."""
         if not quota_sources.enabled():
             return []
+        with self.lock:
+            forced, self.forced = self.forced, set()
         found, problem = quota_sources.sources()
         if problem != self.problem:
             self.problem = problem
@@ -62,6 +85,10 @@ class QuotaWatch:
                 self.runtime.log(f"quota: {quota_sources.CONFIG_FILE} not used: {problem}")
         quota_sources.forget_gone(ctx.state_dir, found)
         done = quota_sources.refresh(ctx.state_dir, found)
+        known = {source.id for source in found}
+        if forced & known:
+            done += [sid for sid in quota_sources.refresh(ctx.state_dir, found, only=tuple(forced & known), force=True)
+                     if sid not in done]
         self.note(ctx.state_dir, done)
         for _, pool in account_pools.pools():
             done += pool.snapshots(ctx.state_dir)

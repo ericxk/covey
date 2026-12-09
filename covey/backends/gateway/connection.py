@@ -4,7 +4,7 @@
 ``env``（密钥进子进程环境变量）和 ``relay_lazy``（由本机回环中继惰性读取密钥、不暴露给子进程）两种鉴权方式。
 密钥从不进 argv、配置文件或日志。
 
-扩展网关的适配器（``Gateway.adapter``）按需定义这些钩子，没定义的走核心默认：``ensure_ready``（每次读目录、每轮转发
+扩展网关的适配器（``Gateway.adapter``，插件网关是它目录里的一条命令，见 core/plugin_gateways.py）按需定义这些钩子，没定义的走核心默认：``ensure_ready``（每次读目录、每轮转发
 前先调，比如冷启动本机常驻网关）、``base_url``（运行时才知道的地址，见 core/gateways.py ``upstream_url``）、
 ``discover_models``（非标准的模型目录）、``token_loader``/``api_key`` 与 ``headers``（惰性读凭据、另带请求头）、
 ``is_ready``（不联网判断能不能用）、``resolve_upstream_model``（公开 id 还原成上游 id）。
@@ -185,7 +185,7 @@ def fetch_models(gateway, timeout=20, env=None, protocol: str = ""):
     if not url:
         return []
     key = token_loader(gateway, env)()
-    if not key and not gateway.adapter:
+    if not key and not gateway.has_adapter:
         raise CatalogError(gateway.missing_key, auth=True)
     import urllib.error
     import urllib.request  # Here: the Bridge's startup and a model-catalog read use it, a task runner's start does not.

@@ -271,6 +271,7 @@
 | --- | --- |
 | `app/plugins/auth_flow.py` | Host-driven unified multi-step login state machine for plugins |
 | `app/plugins/manager.py` | High-level PluginManager coordinating store, secrets, markets, supervisor, auth flow and startup … |
+| `app/plugins/plugin_alerts.py` | Alerts a plugin sends the owner through the host |
 | `app/plugins/supervisor.py` | Subprocess supervisor for isolated Covey plugins: lifecycle, idle reclaim, heartbeat and crash circuit breaker |
 
 ### app/project
@@ -452,6 +453,7 @@
 | `cards/steer_receipts.py` | The receipt card of a supplement sent into a running task |
 | `cards/streaming.py` | The streaming task card: the whole card built from a job (build_stream_card), its title row, buttons and body |
 | `cards/switch_form.py` | The 🔁 换配置 card |
+| `cards/system_alert.py` | The alert a plugin's background monitor sends the owner |
 | `cards/task_figures.py` | The task card's figures: the tiles (开始 or 用时, token, 速度, 上下文 |
 | `cards/task_status.py` | The task card's status line |
 | `cards/topic_actions.py` | Buttons that act on a whole topic: 换配置 and 回退 |
@@ -598,6 +600,7 @@
 | `core/placement.py` | Where a turn's words go in the private chat: one table, the layout by the role |
 | `core/plugin_cache.py` | What the hot paths build from the plugin files, kept in memory and built again only when those files change |
 | `core/plugin_catalog.py` | Unified read-only plugin catalog projecting new plugins and legacy `core_hook` extensions |
+| `core/plugin_gateways.py` | Model gateways that enabled plugins contribute (`contributes.model_gateways`), read from the plugin files |
 | `core/plugin_inject.py` | Pure-stdlib per-turn static plugin skill and stdio MCP injector with multi-Harness budget guards |
 | `core/plugin_logs.py` | Per-plugin 2000-line memory ring logs with dual-layer redaction and rotating `0o600` disk storage |
 | `core/plugin_manifest.py` | Parse and validate `covey-plugin.json` v1 manifests, capability slots, SemVer ranges and permissions digests |
@@ -820,6 +823,7 @@
 | `backends/claude/subagents.py` | Claude Code's subagents on lighter models than the turn's (main-thread.json `subagents`, under 更多 on the web … |
 | `backends/claude/tool_guard.py` | Claude Code's PreToolUse hooks that Covey writes into a turn's --settings (`hooks`), run as … |
 | `backends/claude/transcript.py` | One row of a Claude Code session transcript (a JSONL file), read the way every reader of it does |
+| `backends/claude/turn_relay.py` | A plugin's turn relay around a Claude Code turn on this machine |
 | `backends/claude/upstream.py` | Where a Claude Code turn's requests go, and the parts a loopback relay in front of it is made of |
 | `backends/claude/usage.py` | Current-invocation root and subagent usage and arrival-time latency, without model text |
 

@@ -529,9 +529,12 @@ class BusyTransport:
     """Shared gateway retry & quota-hold engine used by ``BusyRelay``, ``ResponsesUpstream`` and ``PassthroughRelay``."""
 
     def __init__(self, *, window=None, note_every=NOTE_EVERY, show_after=SHOW_AFTER, notify=None,
-                 log=None, name="gateway", display=DISPLAY, hold=None):
+                 log=None, name="gateway", display=DISPLAY, hold=None, retry_429=True):
         self.name, self.display = name, display
         self.hold = hold
+        # False: a 429 (or an error in the stream's opening) goes back to the client as the upstream said it, at once.
+        # For a gateway that forbids retries (core/gateways.py ``Gateway.retry_429``).
+        self.retry_429 = retry_429
         self.window, self.note_every, self.show_after = window, note_every, show_after
         self.notify = notify or (lambda busy: None)
         self.log = log or (lambda line: None)
@@ -662,7 +665,7 @@ class BusyTransport:
                              else "not held (no reset said)")
                     self.log(f"{self.name} quota spent, {until} {busy_detail(said)}{agent(child)}")
                     return UpstreamOutcome("quota_held", status=403, message=message)
-            if status != 429 and failed is None:
+            if (status != 429 and failed is None) or not self.retry_429:
                 ended = self.answered(child, status)
                 if ended:
                     self.tell(ended)
@@ -697,9 +700,9 @@ class BusyRelay(BusyTransport):
     def __init__(self, upstream, *, window=None, note_every=NOTE_EVERY, show_after=SHOW_AFTER, notify=None,
                  log=None, name="gateway", display=DISPLAY, hold=None, token_loader=None, extra_headers=None,
                  auth_header="Authorization", auth_prefix="Bearer ", normalize_anthropic=False,
-                 model_rewrite=None, spent_format="openai", direct=False):
+                 model_rewrite=None, spent_format="openai", direct=False, retry_429=True):
         super().__init__(window=window, note_every=note_every, show_after=show_after, notify=notify,
-                         log=log, name=name, display=display, hold=hold)
+                         log=log, name=name, display=display, hold=hold, retry_429=retry_429)
         self.upstream = upstream.rstrip("/")
         self.token_loader = token_loader
         self.extra_headers = dict(extra_headers or {})

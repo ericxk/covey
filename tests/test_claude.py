@@ -696,7 +696,7 @@ class ClaudeAlignmentTests(unittest.TestCase):
         with mock.patch("covey.backends.claude.bridge.model_catalog",
                         return_value={"opus": {}, "claude/claude-opus-5": {}}), \
                 mock.patch("covey.backends.claude.bridge.extension_stream", return_value="ran") as stream:
-            with self.assertRaisesRegex(ValueError, "模型所在网关已下线.*换配置"):
+            with self.assertRaisesRegex(ValueError, "模型网关插件没有安装或已停用.*换配置"):
                 ClaudeBackend().run(RunRequest(gone, "hi"))
             stream.assert_not_called()
             self.assertEqual(ClaudeBackend().run(RunRequest(listed, "hi")), "ran")

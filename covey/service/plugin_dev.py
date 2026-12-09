@@ -18,11 +18,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, plugin_manifest, plugin_market, plugin_store
+from covey.core import extensions, gateways, plugin_manifest, plugin_market, plugin_store
 
 TEMPLATES = ("tool", "channel", "acp-agent", "connector")
 SKIP_DIR_NAMES = frozenset({".git", "__pycache__", ".venv", "venv", "node_modules", ".pytest_cache", ".mypy_cache"})
 SKIP_FILE_SUFFIXES = frozenset({".pyc", ".pyo"})
+# What a plugin's own folder keeps for its repository and never ships: its isolated tests and the market's listing data
+# (the market index is built from it). Only at the plugin's top level: a ``tests`` folder deeper down is the plugin's own.
+SKIP_ROOT_DIRS = frozenset({"tests"})
+SKIP_ROOT_FILES = frozenset({"market-meta.json"})
 FORBIDDEN_IMPORT_ROOTS = frozenset({"covey", "extensions"})
 _FRONTMATTER_RE = re.compile(r"\A---\s*\n(.*?)\n---\s*(?:\n|\Z)", re.S)
 
@@ -650,13 +654,15 @@ def _collect_pack_files(root: Path) -> list[tuple[Path, Path]]:
     collected: list[tuple[Path, Path]] = []
     total_bytes = 0
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES and not d.startswith("."))
         current = Path(dirpath)
+        at_top = current == root
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIR_NAMES and not d.startswith(".")
+                             and not (at_top and d in SKIP_ROOT_DIRS))
         for dname in dirnames:
             if (current / dname).is_symlink():
                 raise ValueError(f"插件目录禁止包含符号链接目录: {(current / dname).relative_to(root).as_posix()}")
         for fname in sorted(filenames):
-            if fname.startswith(".") or Path(fname).suffix.lower() in SKIP_FILE_SUFFIXES:
+            if fname.startswith(".") or Path(fname).suffix.lower() in SKIP_FILE_SUFFIXES or (at_top and fname in SKIP_ROOT_FILES):
                 continue
             fpath = current / fname
             if fpath.is_symlink():
@@ -898,7 +904,8 @@ def validate_plugin(plugin_dir: Path, covey_version: str = plugin_manifest.DEFAU
     manifest: plugin_manifest.Manifest | None = None
     try:
         manifest = plugin_manifest.load_manifest(root, allow_core_hook=False)
-        compat_issues = plugin_manifest.check_compatibility(manifest, covey_version=covey_version)
+        compat_issues = [*plugin_manifest.check_compatibility(manifest, covey_version=covey_version),
+                         *gateways.manifest_problems(manifest)]
         warnings.extend(manifest.warnings)
         if compat_issues:
             errors.extend(compat_issues)

@@ -2015,6 +2015,15 @@ export interface SettingsAbout {
   features: SettingsAboutFeature[];
   extensions: string[];
   state_dir: string;
+  /** 运行环境托管：重启机器后能不能自己起来，和 covey doctor 说的一样；旧服务端没有 */
+  hosting?: SettingsHostingStatus;
+}
+/** 运行环境托管一行（app/panels/about_panel.py hosting）：ok 正常，warn 要留意，fail 没装好，unknown 没核实 */
+export interface SettingsHostingStatus {
+  status: 'ok' | 'warn' | 'fail' | 'unknown';
+  summary: string;
+  /** 下一步怎么办；正常时为空 */
+  next: string;
 }
 /** GET /api/settings：sync_state 里 name='settings' 的那一行；没收到过是 null */
 export interface SettingsResponse {
@@ -2978,7 +2987,7 @@ export const PLUGIN_AUTH_STATES = [
 export type PluginAuthState = (typeof PLUGIN_AUTH_STATES)[number];
 
 export type PluginSource = 'builtin' | 'official' | 'private' | 'local';
-export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'environment_adapter' | 'acp_agent' | 'quota_source' | 'workbench';
+export type PluginCapability = 'channel' | 'connector' | 'declarative' | 'core_hook' | 'environment_adapter' | 'acp_agent' | 'quota_source' | 'workbench' | 'model_gateway' | 'background_monitor';
 export type PluginCategory = 'channel' | 'connector' | 'tool' | 'agent';
 export type PluginUpgradeState = 'available' | 'needs_permission' | 'waiting_idle' | 'skipped' | 'failed';
 
@@ -3050,6 +3059,8 @@ export interface PluginSettingsFieldItem {
   confirm_off?: PluginConfirmOffMeta;
   tone?: 'done' | 'run' | 'wait' | 'fail' | 'stop';
   status_text?: string;
+  /** status 行可带的链接：https，或本机回环地址（只在网页也从本机打开时能点，见 plugins.ts statusLinkHref） */
+  link_url?: string;
   button_label?: string;
   button_action_id?: string;
   disabled?: boolean;

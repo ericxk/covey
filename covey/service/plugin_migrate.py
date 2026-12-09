@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from covey.core import extensions, plugin_manifest, plugin_store
-from covey.core.process import paths_in_use
+from covey.core.process import paths_in_commands, paths_in_use
 from covey.core.state import ensure_private_dir, utc_now_iso, write_json
 
 LOG = logging.getLogger(__name__)
@@ -281,6 +281,8 @@ def plan_legacy_migration(
         process_hints.extend(decl["process_hints"])
 
     in_use_cache: dict[Path, set[Path]] = {}
+    # A running copy may hold none of its files open (an interpreter closes the script it read): its command line names it.
+    named = paths_in_commands(Path(key) for key in candidates)
     items: list[dict[str, Any]] = []
     for key in sorted(candidates):
         row = dict(candidates[key])
@@ -288,7 +290,7 @@ def plan_legacy_migration(
         parent = target.parent
         if parent not in in_use_cache:
             in_use_cache[parent] = paths_in_use(parent) if parent.is_dir() else set()
-        row["in_use"] = (not row["is_symlink"]) and (target in in_use_cache[parent])
+        row["in_use"] = (not row["is_symlink"]) and (target in in_use_cache[parent] or target in named)
         if row["in_use"]:
             warnings.append(f"路径正被进程占用，执行迁移时将跳过: {key}")
         items.append(row)

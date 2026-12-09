@@ -386,7 +386,8 @@ class WorkerTargetsTest(unittest.TestCase):
         # The Feishu app's check (app/panels/app_setup.py), on unless COVEY_APP_CHECK=0; the owner's recalled or edited messages
         # (app/steer/source_watch.py), on unless COVEY_SOURCE_WATCH=0; 等用户的账's 对账 (app/panels/owner_ledger.py Reconcile), on
         # unless COVEY_LEDGER_RECONCILE=0.
-        app_setup = ["digest", "app-setup", "source-watch", "bg-commands", "owner-ledger", "auto-upgrade"]
+        # 账号与额度's thread (app/panels/quota_watch.py) always: a plugin's quota source installed later is read at once.
+        app_setup = ["digest", "app-setup", "source-watch", "bg-commands", "owner-ledger", "quota", "auto-upgrade"]
         # The old keys of 工作区, 脱敏 and 群聊 are off the app's menu (core/app_manifest.py STALE_MENU_KEYS), and the Feishu 设置
         # card's went with it (app/panels/bot_menu.py RETIRED_KEYS): each answered by one line of where it went, last.
         menu = ["weekly_usage", *(["proxy_settings"] if proxy else [])]

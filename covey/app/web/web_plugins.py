@@ -157,6 +157,7 @@ _ENTRY_ID_RE = plugin_manifest.WORKBENCH_ENTRY_ID_RE
 _VALID_SOURCES = frozenset({"builtin", "official", "private", "local"})
 _VALID_CAPABILITIES = frozenset({
     "channel", "connector", "declarative", "core_hook", "environment_adapter", "acp_agent", "quota_source", "workbench",
+    "model_gateway", "background_monitor",
 })
 _VALID_CATEGORIES = frozenset({"channel", "connector", "tool", "agent"})
 _VALID_UPGRADE_STATES = frozenset({"available", "needs_permission", "waiting_idle", "skipped", "failed"})
@@ -225,6 +226,21 @@ def _safe_https_url(raw: Any) -> str:
         return ""
     parts = urlsplit(url)
     return url if parts.scheme == "https" and parts.netloc else ""
+
+
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
+
+def _safe_link_url(raw: Any) -> str:
+    """A settings page's status link: any https address, or http(s) on this machine's loopback (a plugin's local page,
+    which the page only makes clickable when it is opened on this machine too); '' for anything else."""
+    url = str(raw or "").strip()
+    if not url or any(ch.isspace() for ch in url) or len(url) > 300:
+        return ""
+    parts = urlsplit(url)
+    if parts.scheme == "https" and parts.netloc:
+        return url
+    return url if parts.scheme == "http" and (parts.hostname or "") in _LOOPBACK_HOSTS else ""
 
 
 def _stat_sig(path: Path) -> tuple[int, int] | None:
@@ -331,6 +347,9 @@ def _format_permissions(perms: dict[str, Any] | None) -> list[dict[str, str]]:
         out.append({"key": "local_data", "title": "读写本地数据目录", "detail": "仅限该插件专属数据目录"})
     for idx, row in enumerate(perms.get("host_dirs") or ()):
         out.append({"key": f"host_dir_{idx}", "title": "使用本机目录", "detail": _host_dir_line(row)})
+    for grant in plugin_manifest.GRANT_FLAGS:
+        if perms.get(grant) is True:
+            out.append({"key": f"grant_{grant}", "title": "额外权限", "detail": plugin_manifest.GRANT_NOTES[grant]})
     conns = [str(c) for c in (perms.get("connections") or ()) if isinstance(c, str) and c]
     if conns:
         out.append({"key": "connections", "title": "账号连接", "detail": "、".join(conns[:6])})
@@ -2276,7 +2295,7 @@ class WebPlugins:
                     category = raw_cat
                 elif "channel" in contributes:
                     category = "channel"
-                elif "acp_agent" in contributes:
+                elif "acp_agent" in contributes or "model_gateways" in contributes:
                     category = "agent"
                 elif plugin_manifest.has_user_connector(contributes):
                     category = "connector"
@@ -2524,6 +2543,10 @@ class WebPlugins:
                     safe_url = _safe_https_url(v)
                     if safe_url:
                         out[key] = safe_url
+                elif key == "link_url":
+                    safe_link = _safe_link_url(v)
+                    if safe_link:
+                        out[key] = safe_link
                 else:
                     out[key] = WebPlugins._sanitize_workbench_tree(v, redactor, depth + 1)
             return out
@@ -3152,6 +3175,9 @@ class WebPlugins:
             return msg, {"ok": False, "check_error": msg}, False
         self._bump_change()
         cleared = list(res.get("cleared_secrets") or ())
+        warning = str(res.get("check_warning") or "")
+        if warning:
+            return f"配置已保存，检查有提醒：{warning}", {"ok": True, "cleared_secrets": cleared, "check_warning": warning}, True
         return "配置已保存", {"ok": True, "cleared_secrets": cleared}, True
 
     def _notify_secret_update(self, mgr: PluginManager, plugin_id: str, manifest: plugin_manifest.Manifest) -> None:

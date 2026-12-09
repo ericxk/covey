@@ -579,13 +579,18 @@ export const PluginDetail: React.FC<{
       25_000,
     );
     setSaving(false);
-    const body = res.data as { ok?: boolean; field_errors?: Record<string, string>; check_error?: string; cleared_secrets?: string[] } | undefined;
+    const body = res.data as { ok?: boolean; field_errors?: Record<string, string>; check_error?: string; check_warning?: string; cleared_secrets?: string[] } | undefined;
     if (res.phase !== 'done' || body?.ok === false) {
       if (body?.field_errors) setFieldErrors(body.field_errors);
       setSaveError(`没存上：${body?.check_error || res.message || '插件没通过检查'}。改动还留在页面上，改好会再存`);
       return;
     }
     savedConfigRef.current = cloneConfigValues(values);
+    if (body?.check_warning) {
+      // 检查过了但插件有话要说（比如版本旧了缺功能）：存上了，提醒照样给人看。
+      toast.warning(`已保存，检查有提醒：${body.check_warning}`);
+      return;
+    }
     toast.success(body?.cleared_secrets?.length ? `已保存；地址换了，旧密钥已清掉：${body.cleared_secrets.join('、')}` : '已保存');
   }, [detail, offline, pluginId, qc]);
 

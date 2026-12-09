@@ -50,8 +50,12 @@ def bridge_snapshot(runtime, workers, state_dir=None):
     storage = storage_watch.snapshot()
     channel = live.snapshot()  # The 本机实时通道 (app/turns/live.py), only when it is on: the default snapshot is unchanged.
     agy_dropped = agy_tools.active_left_out(state_dir) if state_dir else []
+    # The plugins' processes (app/plugins/supervisor.py), only when there are: a plugin never makes the Bridge degraded.
+    manager = getattr(runtime, 'plugins', None)
+    plugins = manager.health_snapshot() if manager is not None else {}
     return {**transport, **({'storage': storage} if storage else {}), **({'live': channel} if channel else {}),
             **({'agy_tools_left_out': agy_dropped} if agy_dropped else {}),
+            **({'plugins': plugins} if plugins else {}),
             **({'web_sync': dict(web_sync)} if isinstance(web_sync, dict) and web_sync else {}),
             **({'channels': channel_rows} if channel_rows else {}), 'schema_version': 1,
             'process': process_identity(os.getpid()),

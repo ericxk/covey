@@ -254,6 +254,8 @@ test('版本格式化、预留能力/分类与市场筛选契约', () => {
   assert.equal(P.PLUGIN_CAP_LABEL.environment_adapter, '环境守护');
   assert.equal(P.PLUGIN_CAP_LABEL.acp_agent, '模型后端');
   assert.equal(P.PLUGIN_CAP_LABEL.quota_source, '额度查看');
+  assert.equal(P.PLUGIN_CAP_LABEL.model_gateway, '模型网关');
+  assert.equal(P.PLUGIN_CAP_LABEL.background_monitor, '服务巡检');
 
   const catalogItems = [
     {
@@ -573,6 +575,8 @@ test('类别图标：市场按 category、已装按能力推，运行环境适�
   // 已装列表和详情页没有 category：按能力推，顺序同市场构建的缺省推断（渠道 > 模型 > 连接器 > 工具）
   assert.equal(P.pluginKindOf(inst(['connector', 'channel', 'workbench', 'declarative'])), 'channel');
   assert.equal(P.pluginKindOf(inst(['acp_agent', 'quota_source'])), 'agent');
+  assert.equal(P.pluginKindOf(inst(['model_gateway', 'quota_source'])), 'agent');
+  assert.equal(P.pluginKindOf(inst(['background_monitor'])), 'tool');
   assert.equal(P.pluginKindOf(inst(['connector'])), 'connector');
   assert.equal(P.pluginKindOf(inst(['declarative'])), 'tool');
   assert.equal(P.pluginKindOf(inst(['quota_source'])), 'tool');
@@ -849,4 +853,23 @@ test('im_media（v85）：网页服务端只放行 chat_id、msg_id、resource_k
   assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1' }, '', ''));
   assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', kind: 'file' }, '', ''));
   assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', file_path: '/etc/passwd' }, '', ''));
+});
+
+test('子页状态行的链接：https 都能点，本机地址只在网页也从本机打开时能点', () => {
+  assert.equal(P.statusLinkHref('https://board.example/me', 'covey.example'), 'https://board.example/me');
+  assert.equal(P.statusLinkHref('http://127.0.0.1:7796/', '127.0.0.1'), 'http://127.0.0.1:7796/');
+  assert.equal(P.statusLinkHref('http://localhost:7796/', 'localhost'), 'http://localhost:7796/');
+  assert.equal(P.statusLinkHref('http://127.0.0.1:7796/', 'covey.example'), '');
+  for (const bad of ['http://board.example/', 'javascript:alert(1)', 'file:///etc/passwd', 'not a url', '', undefined]) {
+    assert.equal(P.statusLinkHref(bad, '127.0.0.1'), '', String(bad));
+  }
+});
+
+test('权限清单把读家目录、发告警这类额外权限逐条说出来', () => {
+  const out = P.plainPermissionLines([
+    { key: 'network_hosts', title: '访问网络域名', detail: 'api.example.com' },
+    { key: 'grant_home_read', title: '额外权限', detail: '可以读你家目录下各个工具自己的文件（比如各 Agent 的会话记录），只读不改' },
+    { key: 'local_data', title: '读写本地数据目录', detail: '仅限该插件专属数据目录' },
+  ]);
+  assert.deepEqual(out.lines, ['可以读你家目录下各个工具自己的文件（比如各 Agent 的会话记录），只读不改']);
 });

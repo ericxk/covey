@@ -1,6 +1,6 @@
 /* 设置页「能做什么」（只读）：飞书设置卡瘦身以后，卡上点「能做什么」直达这一页（/settings/about）。
  * 数据是设置条目里的 about（同 covey/cards/about_panel.py 的 view），旧 Covey 不推：目录里不列这一类，直接打开写一句还没同步。纯函数，单测在 scripts/about.test.mjs。 */
-import type { SettingsAbout, SettingsAboutFeature, SettingsData } from '@shared/api.interface';
+import type { SettingsAbout, SettingsAboutFeature, SettingsData, SettingsHostingStatus } from '@shared/api.interface';
 
 /** 设置页里的页签：排在最后（「更新」后面） */
 export const ABOUT_TAB = { key: 'about', label: '能做什么' } as const;
@@ -17,7 +17,17 @@ export function aboutOf(data: Pick<SettingsData, 'about'> | null | undefined): S
   const features: SettingsAboutFeature[] = a.features
     .filter((f): f is SettingsAboutFeature => !!f && typeof f === 'object' && typeof f.name === 'string')
     .map((f) => ({ name: f.name, group: String(f.group ?? ''), good: String(f.good ?? ''), on: f.on === true, line: String(f.line ?? ''), switch: String(f.switch ?? '') }));
-  return { host: String(a.host ?? ''), harnesses: strs(a.harnesses), down: pairs(a.down), groups: pairs(a.groups), features, extensions: strs(a.extensions), state_dir: String(a.state_dir ?? '') };
+  const out: SettingsAbout = { host: String(a.host ?? ''), harnesses: strs(a.harnesses), down: pairs(a.down), groups: pairs(a.groups), features, extensions: strs(a.extensions), state_dir: String(a.state_dir ?? '') };
+  const hosting = hostingOf(a.hosting);
+  return hosting ? { ...out, hosting } : out;
+}
+
+/** 运行环境托管那一行：形状不对或没写的不画（旧服务端没有这一项） */
+export function hostingOf(raw: unknown): SettingsHostingStatus | null {
+  const h = raw as Partial<SettingsHostingStatus> | undefined;
+  if (!h || typeof h !== 'object' || typeof h.summary !== 'string' || !h.summary.trim()) return null;
+  const status: SettingsHostingStatus['status'] = h.status && h.status in HOSTING_WORD ? h.status : 'unknown';
+  return { status, summary: h.summary, next: String(h.next ?? '') };
 }
 
 export interface AboutGroup {
@@ -58,3 +68,11 @@ export function codeParts(text: string): { code: boolean; text: string }[] {
   if (at < text.length) out.push({ code: false, text: text.slice(at) });
   return out;
 }
+
+/** 运行环境托管那一行的小标签：正常不写字，只在要人管时写 */
+export const HOSTING_WORD: Readonly<Record<'ok' | 'warn' | 'fail' | 'unknown', { word: string; tone: string }>> = {
+  ok: { word: '正常', tone: 'tone-result' },
+  warn: { word: '要留意', tone: 'tone-waiting' },
+  fail: { word: '没装好', tone: 'tone-stopped' },
+  unknown: { word: '没核实', tone: 'tone-waiting' },
+};

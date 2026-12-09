@@ -1804,6 +1804,27 @@
   color: var(--t3);
 }
 
+/* 更新页「运行环境托管」一行：重启机器后能不能自己起来，长句自动换行 */
+.cv .up-host {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+  margin: -4px 0 12px;
+  font-size: 12px;
+}
+
+.cv .up-host-l {
+  font-weight: 600;
+  color: var(--t1);
+}
+
+.cv .up-host-s {
+  color: var(--t3);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .cv .up-warn {
   margin-top: 8px;
   padding: 8px 12px;

@@ -78,10 +78,11 @@ from covey.core.harness import (BackendConfig, BackendRuntime, HARNESS_REGISTRY,
 from covey.core import env as cenv, gates, gateways, topic_wake
 from covey.core import home as covey_home
 from covey.core import extensions
+from covey.core.state import read_object
 from covey.core.agy_home import ScratchHome
 from covey.core.process import device_of
 from covey.core.process_env import child_process_env, process_device
-from covey.core.providers import provider_of, retired_provider, retired_provider_notice
+from covey.core.providers import missing_gateway, provider_of, retired_provider, retired_provider_notice
 from covey.core.tool_limits_map import limit as tool_limit
 
 # The names other modules and the tests import from here: this module's own, and those that moved out of it into the
@@ -497,6 +498,12 @@ def _turn_context(ctx, env, *, run_id="", session_id="", request=None):
                     next_env["AGY_CLI_AUTO_COMPACT_OVERRIDE"] = compact_override
             yield dataclasses.replace(ctx, model=bare_model), next_env, None
         return
+    if "/" in str(ctx.model or "") and not _external_provider(ctx.model):
+        state_dir = getattr(ctx, "state_dir", None)
+        saved = read_object(Path(state_dir) / "launch-models" / "agy.json").get("models") if state_dir else None
+        missing = missing_gateway("agy", ctx.model, saved if isinstance(saved, dict) else ())
+        if missing:
+            raise ValueError(missing)
     if _external_provider(ctx.model):
         switch = None
         with contextlib.ExitStack() as stack:

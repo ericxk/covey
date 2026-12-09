@@ -198,6 +198,7 @@ def gateway_relay(request, gateway, state_dir, harness: str, *, model: str = "",
             model_rewrite=model_map or None,
             spent_format="openai",
             direct=connection.is_loopback(upstream_base),
+            retry_429=gateway.retry_429,
         ) as relay:
             yield relay, specs
         return
@@ -209,6 +210,7 @@ def gateway_relay(request, gateway, state_dir, harness: str, *, model: str = "",
         name=gateway.name,
         display=gateway.display,
         hold=hold,
+        retry_429=gateway.retry_429,
     )
     from covey.backends.gateway.bridges import (
         AnthropicResponsesBridge,

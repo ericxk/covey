@@ -392,7 +392,8 @@ def boot_row(boot, root_arg) -> tuple:
     if status == "ready" and linger:
         return NOTE, "开机自启注册好了，但退出登录后用户服务会停、开机也不起", f"运行 {linger}"
     if status == "ready":
-        return OK, "开机会自动拉起（" + BOOT_MODES.get(mode, "扩展提供的托管") + "）", ""
+        shown = BOOT_MODES.get(mode) or (boot.get("display") if isinstance(boot.get("display"), str) else "") or "扩展提供的托管"
+        return OK, f"开机会自动拉起（{shown}）", ""
     if status == "degraded":
         more = f"；还要运行 {linger}" if linger else ""
         return FAULT, "开机自启没装好", f"重新运行 ./install 装好它{more}（docs/operations.md「服务托管」）"

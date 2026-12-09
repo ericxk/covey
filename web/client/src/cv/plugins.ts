@@ -76,6 +76,8 @@ export const PLUGIN_CAP_LABEL: Readonly<Record<string, string>> = {
   acp_agent: '模型后端',
   quota_source: '额度查看',
   workbench: '工作台应用',
+  model_gateway: '模型网关',
+  background_monitor: '服务巡检',
 };
 
 /** 插件中心的图标类别：市场索引的四类，加上不走 category 的环境守护（运行环境适配）和系统内置扩展 */
@@ -114,7 +116,7 @@ export function pluginKindOf(
   if (isBuiltinExtension(item)) return 'extension';
   if (item.category && PLUGIN_CATEGORIES.has(item.category)) return item.category;
   if (caps.includes('channel')) return 'channel';
-  if (caps.includes('acp_agent')) return 'agent';
+  if (caps.includes('acp_agent') || caps.includes('model_gateway')) return 'agent';
   if (caps.includes('connector')) return 'connector';
   return 'tool';
 }
@@ -133,6 +135,26 @@ export function formatPluginPublisher(
   if (source === 'private') return '公司内部';
   if (source === 'builtin') return '系统内置';
   if (source === 'local') return '本地开发';
+  return '';
+}
+
+const LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+
+/**
+ * 设置子页状态行的链接能不能点，能点就给出地址：https 都能点；本机回环地址（插件自己在本机开的页面）只在网页也是从
+ * 本机打开时能点，别处打开时指不到那台机器，只写成文字。其他协议一律不给。
+ */
+export function statusLinkHref(raw: string | undefined, pageHost: string): string {
+  const text: string = String(raw ?? '').trim();
+  if (!text) return '';
+  let url: URL;
+  try {
+    url = new URL(text);
+  } catch {
+    return '';
+  }
+  if (url.protocol === 'https:') return url.href;
+  if (url.protocol === 'http:' && LOOPBACK_HOSTS.has(url.hostname) && LOOPBACK_HOSTS.has(pageHost)) return url.href;
   return '';
 }
 
@@ -159,7 +181,7 @@ export function pluginRowWord(
   return null;
 }
 
-/** 权限清单说成人话：能力说明逐条列，联网和本机目录各一行；数据目录、账号连接 id、外部写确认这类每个插件都一样的模板行不列 */
+/** 权限清单说成人话：能力说明和额外权限（读家目录、发告警）逐条列，联网和本机目录各一行；数据目录、账号连接 id、外部写确认这类每个插件都一样的模板行不列 */
 export function plainPermissionLines(perms: readonly PluginPermissionItem[] | undefined): {
   lines: string[];
   network: string;
@@ -173,7 +195,7 @@ export function plainPermissionLines(perms: readonly PluginPermissionItem[] | un
     if (!detail) continue;
     if (p.key === 'network_hosts') network = detail;
     else if (p.key.startsWith('host_dir_')) dirs.push(detail);
-    else if (p.key.startsWith('summary_')) lines.push(detail);
+    else if (p.key.startsWith('summary_') || p.key.startsWith('grant_')) lines.push(detail);
   }
   return { lines, network, dirs };
 }

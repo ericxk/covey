@@ -21,6 +21,11 @@ case and the tokens its turns took as the backends counted them (token_usage). B
 separated) runs only those; BRIDGE_REAL_MODEL_SMOKE_MODELS (name=model,...) names the model; BRIDGE_REAL_MODEL_SMOKE_ROOT
 is where its work directories go (removed after). What a turn left in a CLI's own session store (Claude Code's project
 folder of the work directory, Codex's rollouts of its threads, agy's conversations) is removed after the Harness's cases.
+
+Each Harness runs on a data root of its own, but the model gateways and ACP agents the machine's enabled plugins contribute
+come along (``plugin_view``): their installed folders, settings and sealed keys are linked from the machine's data root, a
+registry of only those plugins is written beside them, and the data-root files they name (``${data_home}/<name>``) are
+linked too. Nothing is written to the machine's data root.
 """
 from __future__ import annotations
 
@@ -39,11 +44,11 @@ import uuid
 from pathlib import Path
 from unittest import mock
 
-from support import REPO  # The repository on the path, a shell's Bridge settings left out.
+from support import INHERITED_DATA_HOME, REPO  # The repository on the path, a shell's Bridge settings left out.
 
 from covey.app import availability
 from covey.app.harnesses import Harness, components
-from covey.core import acp_agents, agy_home, gateways, roster
+from covey.core import acp_agents, agy_home, gateways, paths as core_paths, plugin_manifest, plugin_store, roster
 from covey.core.harness import (LEAD, READ, TOOL_LIMIT, RunCallbacks, RunInputs, RunRequest, RunResult,
                                 backend_capabilities)
 from covey.core.roster import CORE_HARNESSES
@@ -417,6 +422,42 @@ class VerdictTest(unittest.TestCase):
         self.assertFalse(stop_held(self.result(status="cancelled"), [alive])[0])  # Its process is still there.
 
 
+def plugin_view(original: Path, data: Path) -> list:
+    """Under ``data`` (a run's own data root), the machine's enabled plugins that contribute a model gateway or an ACP agent,
+    read-only: ``plugins/installed``, ``plugins/config`` and ``plugins/credentials`` linked from ``original``, a
+    ``registry.json`` of just those plugins, and the data-root files their gateways name linked; the plugin ids."""
+    source = plugin_store.PluginPaths(original)
+    if not source.registry_file.is_file():
+        return []
+    kept, names = {}, set()
+    for plugin_id, record in plugin_store.read_registry(source).items():
+        if not isinstance(record, dict) or not record.get("enabled") or not record.get("current_version"):
+            continue
+        try:
+            manifest = plugin_store.installed_manifest(source.plugin_version_dir(plugin_id, str(record["current_version"])))
+        except plugin_manifest.ManifestError:
+            continue
+        if manifest is None or not (manifest.model_gateways or manifest.acp_agent):
+            continue
+        kept[plugin_id] = record
+        for spec in manifest.model_gateways:
+            named = [*(spec.adapter.ready_files if spec.adapter else ()),
+                     *(spec.activate_when.config_files if spec.activate_when else ())]
+            names.update(item[len("${data_home}/"):] for item in named if item.startswith("${data_home}/"))
+    if not kept:
+        return []
+    target = plugin_store.PluginPaths(data)
+    target.root.mkdir(parents=True, exist_ok=True)
+    for folder in ("installed", "config", "credentials"):
+        if (source.root / folder).is_dir():
+            (target.root / folder).symlink_to(source.root / folder, target_is_directory=True)
+    target.registry_file.write_text(json.dumps({"schema_version": plugin_store.SCHEMA_VERSION, "plugins": kept}))
+    for name in sorted(names):
+        if (original / name).is_file():
+            (data / name).symlink_to(original / name)
+    return sorted(kept)
+
+
 @unittest.skipUnless(ON, "opt-in: BRIDGE_REAL_MODEL_SMOKE=1 (spends a little model quota)")
 class HarnessSmoke(unittest.TestCase):
     @classmethod
@@ -437,6 +478,8 @@ class HarnessSmoke(unittest.TestCase):
         base = os.environ.get("BRIDGE_REAL_MODEL_SMOKE_ROOT") or None
         root = Path(tempfile.mkdtemp(prefix=f"covey-smoke-{name}-", dir=base))
         self.addCleanup(shutil.rmtree, root, True)
+        # The machine's plugin gateways and ACP agents come along, read-only (plugin_view): read before the data root moves.
+        plugin_view(Path(INHERITED_DATA_HOME).expanduser() if INHERITED_DATA_HOME else core_paths.data_home(), root / "data")
         # The Bridge's data root and dsh's home for this run only; the sign-ins (HOME, CODEX_HOME) stay the machine's.
         self.enterContext(mock.patch.dict(os.environ, {"COVEY_DATA_HOME": str(root / "data"),
                                                        "DSH_HOME": str(root / "dsh-home")}))

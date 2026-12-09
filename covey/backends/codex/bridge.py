@@ -18,7 +18,7 @@ from covey.core.harness import BackendRuntime, HarnessCapabilities, HARNESS_REGI
 from covey.core.process_env import child_process_env, process_device
 from covey.core.process import device_of
 from covey.core.harness import BackendConfig, BridgeContext, HarnessSpec, RunRequest, RunResult, UUID_RE
-from covey.core.providers import retired_provider, retired_provider_notice
+from covey.core.providers import missing_gateway, retired_provider, retired_provider_notice
 from covey.core.state import ensure_private_dir
 from covey.backends.codex import gateway as gateway_models
 from covey.backends.codex.appserver import QUESTION_TOOL, topic_data, run_appserver, sandbox_mode
@@ -217,6 +217,10 @@ class CodexBackend(BackendRuntime):
 
     def _run(self, request, ctx, env):
         gateway = gateways.for_model("codex", ctx.model)
+        if gateway is None and "/" in str(ctx.model or ""):
+            missing = missing_gateway("codex", ctx.model, self.account_models(ctx))
+            if missing:
+                raise ValueError(missing)
         if gateway is not None:
             gateway_models.check(ctx, gateway, self.account_models(ctx))
             bare = ctx.model[len(gateway.prefix):]

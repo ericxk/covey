@@ -1,7 +1,9 @@
 """模型网关的配置：一个网关是按协议面描述的 HTTP 模型上游（OpenAI Responses / Anthropic Messages / Gemini GenAI），可以有多个。
 
-来源两处，核心不写任何一家的地址：扩展 manifest 的 ``GATEWAYS``（core/extensions.py）和 harnesses.json 顶层的
-``gateways``（Bridge 启动时 ``configure``，给自己部署的人配自己的网关）。名字相同时 harnesses.json 的不能覆盖扩展的。
+来源三处，核心不写任何一家的地址：扩展 manifest 的 ``GATEWAYS``（core/extensions.py）、harnesses.json 顶层的
+``gateways``（Bridge 启动时 ``configure``，给自己部署的人配自己的网关）和已启用插件的 ``contributes.model_gateways``
+（core/plugin_gateways.py，装上、停用、改配置不用重启）。名字或前缀撞了，前面的优先：harnesses.json 的不能覆盖扩展的，
+插件的撞了就跳过并记一行日志，不拦 Bridge 启动。
 多供应商 Harness（codex、claude、agy）的模型 id 带网关前缀（``acme/gpt-6-astra``）；dsh 首选网关模型不带前缀。
 留空 ``harnesses`` 时按声明的 ``protocols`` 与 ``allow_bridge`` 自动推导兼容的 Harness。
 这里只存配置、不联网（联网、协议桥与目录缓存在 backends/gateway/）；只用标准库。
@@ -16,7 +18,9 @@ import stat
 from dataclasses import dataclass
 from pathlib import Path
 
+from covey.core import plugin_gateways
 from covey.core.extensions import ExtensionError, manifests
+from covey.core.plugin_gateways import PluginLink
 
 LOG = logging.getLogger(__name__)
 
@@ -116,21 +120,39 @@ class Gateway:
     normalize_anthropic: bool = False  # 可选标准 Anthropic 请求协议归一（sdk-cli -> cli）。
     # 每个模型都接受的推理档位。有的网关目录不写档位或只写一部分，上游其实都收；声明了就和目录给的合起来列。
     reasoning_levels: tuple = ()
+    plugin: PluginLink | None = None  # 插件声明的网关才有（core/plugin_gateways.py）。
+    retry_429: bool = True  # False：上游的 429 原样交回，不在本机重试（有的网关明令禁止重试）。
 
     @property
     def missing_key(self):
+        if self.plugin is not None and self.plugin.secret_key:
+            return f"{self.display} 个人密钥未配置：到网页「设置 → 插件」打开它的详情页填上"
         relative = self.key_file or f"harness-bridge/{self.name}-api-key"
         shown = relative if relative.startswith(("/", "~")) else "~/.config/" + relative
         if self.key_env:
             return f"{self.display} 个人密钥未配置：写入 {shown}（权限 600）或设置 {self.key_env}"
         return f"{self.display} 个人密钥未配置：写入 {shown}（权限 600）"
 
+    @property
+    def has_adapter(self) -> bool:
+        """An extension's adapter module or a plugin's adapter command."""
+        return bool(self.adapter or (self.plugin is not None and self.plugin.adapter))
+
+    def env_value(self, name: str) -> str:
+        """Variable ``name`` for this gateway: the Bridge's environment, else its plugin's configuration under that name."""
+        if not name:
+            return ""
+        value = os.environ.get(name, "").strip()
+        if value or self.plugin is None:
+            return value
+        return dict(self.plugin.env).get(name, "").strip()
+
     def url(self):
-        return ((os.environ.get(self.base_url_env, "").strip() if self.base_url_env else "") or self.base_url).rstrip("/")
+        return (self.env_value(self.base_url_env) or self.base_url).rstrip("/")
 
     def url_for(self, protocol: str = "") -> str:
         """Base URL for ``protocol``: env override wins, then per-protocol endpoint if declared, else ``base_url``."""
-        env_url = os.environ.get(self.base_url_env, "").strip() if self.base_url_env else ""
+        env_url = self.env_value(self.base_url_env)
         if env_url:
             return env_url.rstrip("/")
         norm = normalize_protocol(protocol) if protocol else ""
@@ -147,11 +169,11 @@ class Gateway:
     def header_dict(self):
         merged = dict(self.headers)
         for header, variable in self.header_envs:
-            merged[header] = os.environ.get(variable, "").strip() or merged.get(header, "")
+            merged[header] = self.env_value(variable) or merged.get(header, "")
         return merged
 
     def key_path(self):
-        configured = os.environ.get(self.key_file_env, "").strip() if self.key_file_env else ""
+        configured = self.env_value(self.key_file_env)
         if configured:
             return Path(configured).expanduser()
         relative = self.key_file or f"harness-bridge/{self.name}-api-key"
@@ -226,11 +248,12 @@ def _parse_harnesses(raw, protocols: tuple[str, ...], allow_bridge: bool, strict
     return active
 
 
-def parse(name, fields, where, strict=True):
+def parse(name, fields, where, strict=True, plugin=None, retry_429=True):
     """A Gateway from its manifest or harnesses.json entry, checked for shape; ``where`` names it in errors.
 
     When ``strict`` is False (forward-compatible config loading), unknown extra fields or future Harness names
-    are logged and ignored so rolling back from a newer config schema does not break Bridge startup.
+    are logged and ignored so rolling back from a newer config schema does not break Bridge startup. ``plugin``: the
+    PluginLink of a plugin's gateway, whose sealed secret or adapter command counts as where its key comes from.
     """
     def bad(why):
         return ExtensionError(where, f"gateway {name!r}: {why}") if where else ValueError(f"gateway {name!r}: {why}")
@@ -275,15 +298,17 @@ def parse(name, fields, where, strict=True):
     if not isinstance(reasoning_levels, list) or not all(level in REASONING_LEVELS for level in reasoning_levels):
         raise bad(f"reasoning_levels must be a list of {list(REASONING_LEVELS)}")
 
-    default_auth = "env" if texts["key_env"] or not (texts["key_file"] or texts["key_file_env"] or texts["adapter"]) else "relay_lazy"
+    lazy_sources = texts["key_file"] or texts["key_file_env"] or texts["adapter"] or (
+        plugin is not None and (plugin.secret_key or plugin.adapter))
+    default_auth = "env" if texts["key_env"] or not lazy_sources else "relay_lazy"
     auth_mode = fields.get("auth_mode", default_auth)
     if not isinstance(auth_mode, str) or auth_mode not in AUTH_MODES:
         raise bad(f"auth_mode must be one of {list(AUTH_MODES)}")
 
     if auth_mode == "env" and not texts["key_env"]:
         raise bad("needs base_url (http or https) and key_env")
-    if auth_mode == "relay_lazy" and not (texts["key_env"] or texts["key_file"] or texts["key_file_env"] or texts["adapter"]):
-        raise bad("relay_lazy auth_mode needs key_env, key_file, key_file_env, or adapter")
+    if auth_mode == "relay_lazy" and not (texts["key_env"] or lazy_sources):
+        raise bad("relay_lazy auth_mode needs key_env, key_file, key_file_env, secret_key or adapter")
 
     if texts["adapter"] and not ADAPTER_REF.fullmatch(texts["adapter"]):
         raise bad("adapter must be a dotted Python module path")
@@ -321,6 +346,8 @@ def parse(name, fields, where, strict=True):
         auth_mode=auth_mode,
         normalize_anthropic=normalize_anthropic,
         reasoning_levels=tuple(level for level in REASONING_LEVELS if level in reasoning_levels),
+        plugin=plugin,
+        retry_429=retry_429,
         **texts,
     )
 
@@ -398,7 +425,7 @@ def _merge(found):
     return gateways
 
 
-_cached: list = []
+_cached: list = []  # [(the plugins' gateways it was built with, every gateway)].
 
 
 def forget() -> None:
@@ -407,17 +434,57 @@ def forget() -> None:
 
 
 def all_gateways() -> tuple:
-    """Every gateway, in order: the enabled extensions', then harnesses.json's."""
-    if not _cached:
-        _cached.append(_load())
-    return _cached[0]
+    """Every gateway, in order: the enabled extensions', then harnesses.json's, then the enabled plugins'. Built again
+    when the plugins' change (core/plugin_gateways.py keeps theirs until a plugin file changes: the same tuple till then)."""
+    contributed = plugin_gateways.contributed()
+    if not _cached or _cached[0][0] is not contributed:
+        _cached[:] = [(contributed, _load(_parsed(contributed)))]
+    return _cached[0][1]
 
 
-def _load() -> tuple:
+def _parsed(contributed) -> tuple:
+    """The plugins' gateway entries as Gateways; one that does not parse is left out and logged (its plugin's fault, not
+    the Bridge's)."""
+    found = []
+    for entry in contributed:
+        try:
+            found.append(parse(entry.name, entry.fields(), "", strict=False, plugin=entry.link, retry_429=entry.retry_429))
+        except ValueError as exc:
+            LOG.warning("gateway %r of plugin %s left out: %s", entry.name, entry.link.plugin_id, exc)
+    return tuple(found)
+
+
+def manifest_problems(manifest) -> list:
+    """What would keep a plugin manifest's gateways (``contributes.model_gateways``) out of the table, checked as the
+    table will parse them: one line each, [] when none. Asked when a plugin is installed or validated."""
+    problems = []
+    for spec in manifest.model_gateways:
+        if spec.mode != "gateway":
+            continue
+        link = PluginLink(plugin_id=manifest.id, secret_key=spec.secret_key, adapter=("adapter",) if spec.adapter else ())
+        try:
+            parse(spec.id, spec.fields(), "", strict=True, plugin=link, retry_429=spec.retry_429)
+        except ValueError as exc:
+            problems.append(f"模型网关 {spec.id} 的声明不对：{exc}")
+    return problems
+
+
+def _load(contributed=()) -> tuple:
     found = [(extension.package, [(n, parse(n, f, extension.package, strict=False)) for n, f in extension.gateways.items()])
              for extension in manifests()]
     found.append(("", list(_configured.items())))
-    return tuple(_merge(found).values())
+    merged = _merge(found)
+    for gateway in contributed:
+        # A plugin never stops the Bridge: one whose name or prefix another source already has is left out, said once.
+        clash = gateway.name in merged or any(
+            gateway.prefix and gateway.prefix == other.prefix and (set(gateway.harnesses) & set(other.harnesses)) - {"dsh"}
+            for other in merged.values())
+        if clash:
+            LOG.warning("gateway %r of plugin %s left out: its name or prefix is already taken", gateway.name,
+                        gateway.plugin.plugin_id if gateway.plugin else "?")
+            continue
+        merged[gateway.name] = gateway
+    return tuple(merged.values())
 
 
 def named(name):
@@ -505,7 +572,11 @@ def is_busy_note(title) -> bool:
 
 
 def adapter_module(gateway):
-    """Import and return ``gateway.adapter`` if configured, else None; raises ValueError on import failure."""
+    """The hooks of ``gateway``'s adapter: an extension's module (``gateway.adapter``, imported), a plugin's adapter
+    command (core/plugin_gateways.py ``command_adapter``: the same hooks, each one run of the command), else None;
+    raises ValueError on import failure."""
+    if gateway.plugin is not None and gateway.plugin.adapter:
+        return plugin_gateways.command_adapter(gateway, api_key)
     if not gateway.adapter:
         return None
     try:
@@ -522,7 +593,7 @@ def upstream_url(gateway, protocol: str = "", env=None) -> str:
     the canonical protocol name and returns '' to keep the declared address. Last come ``protocol_urls`` and
     ``base_url`` (``Gateway.url_for``). The hook's errors (ValueError for "not set up") reach the caller as they are.
     """
-    override = os.environ.get(gateway.base_url_env, "").strip() if gateway.base_url_env else ""
+    override = gateway.env_value(gateway.base_url_env)
     hook = None if override else getattr(adapter_module(gateway), "base_url", None)
     if callable(hook):
         url = hook(gateway, env, normalize_protocol(protocol))
@@ -534,10 +605,15 @@ def upstream_url(gateway, protocol: str = "", env=None) -> str:
 
 
 def api_key(gateway, environ=None):
-    """The SK from the gateway's key variable, else from its owner-only key file; "" when neither exists."""
+    """The SK from the gateway's key variable, else its plugin's sealed secret, else its owner-only key file; "" when
+    none of them has one."""
     value = (os.environ if environ is None else environ).get(gateway.key_env, "").strip() if gateway.key_env else ""
     if value:
         return value
+    if gateway.plugin is not None and gateway.plugin.secret_key:
+        value = plugin_gateways.plugin_secret(gateway)
+        if value:
+            return value
     path = gateway.key_path()
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
@@ -552,7 +628,7 @@ def api_key(gateway, environ=None):
 
 def ready(gateway, environ=None) -> bool:
     """Whether ``gateway`` has usable credentials (or an adapter that reports ready) without probing upstream."""
-    if gateway.adapter:
+    if gateway.has_adapter:
         try:
             mod = adapter_module(gateway)
         except ValueError as exc:

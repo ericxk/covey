@@ -69,7 +69,19 @@ def hosting_report(receipt, run=subprocess.run, root=None):
 
 
 def boot_report(root):
+    """How this deployment comes back after a reboot, from the hosting receipt ``boot-installation.json`` (service/install.py
+    or an extension's hosting writes it). A receipt's ``display`` (its own short name for a mode the core does not know)
+    rides along for service/doctor_words.py ``boot_row``."""
     receipt = read_json(root / 'boot-installation.json', {})
+    report = _boot_report(root, receipt)
+    display = receipt.get('display')
+    if isinstance(display, str) and display.strip():
+        display = display.strip()
+        report['display'] = display if len(display) <= 40 else display[:39] + '…'
+    return report
+
+
+def _boot_report(root, receipt):
     path = receipt.get('config')
     if not path:
         hosted = hosting_report(receipt, root=root)
