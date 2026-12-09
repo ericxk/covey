@@ -16,7 +16,9 @@ from test_project_lead import CHAT
 from test_web_sync import T0, TOPIC, WebCase
 
 
-class WebNotesTest(WebCase):
+class NotesCase(WebCase):
+    """The note_op tests' common setup: the owner, a Bridge profile, acks recorded; no tests of its own."""
+
     def setUp(self) -> None:
         super().setUp()
         notes.clear_meta_cache()
@@ -47,6 +49,8 @@ class WebNotesTest(WebCase):
             reason="本机尚未登录飞书用户态",
         )
 
+
+class WebNotesTest(NotesCase):
     def test_note_op_lanes_isolate_doc_network_and_local_note_ops_from_say(self) -> None:
         self.assertEqual(WebSync.lane_of({"kind": "say", "topic_key": TOPIC, "payload": {"text": "hi"}}), f"topic:{TOPIC}")
         for act in ("doc_create", "doc_bind", "doc_sync"):
@@ -592,6 +596,262 @@ class WebNotesTest(WebCase):
         self.assertEqual(self.web.acks[-1]["state"], "failed")
         self.assertIn("编码异常", self.web.acks[-1]["message"])
         self.assertEqual(path.read_bytes(), raw_gbk)
+
+
+class FeishuNoteOpsTest(NotesCase):
+    """The Feishu doc is the note (方案 1): unbind without touching the doc, the 精读 view, its comments and an excerpt
+    appended to it, for a topic and for a project, and read-only once the project has ended."""
+
+    DOC = "doxcnBound0001"
+    PAGE = "https://example.invalid/app/x"
+
+    def _bind(self, scope: str, key: str, title: str = "精读笔记") -> None:
+        notes.update_feishu_meta(self.state, scope, key, notes.NoteFeishuMeta(
+            doc_token=self.DOC, doc_url=f"https://example.feishu.cn/wiki/wikcn{key[:8]}", doc_type="wiki",
+            doc_title=title, last_revision_id=7, synced_at=100))
+
+    def _ack(self, op_id: str) -> dict:
+        ack = self.web.acks[-1]
+        self.assertEqual(ack["op_id"], op_id)
+        return ack
+
+    def _project(self, name: str = "精读专项") -> str:
+        rec = projects.new_record(chat_id=CHAT, name=name, goal="验证专项总记")
+        projects.create(self.state, rec)
+        return rec["id"]
+
+    def test_new_actions_take_the_right_lanes(self) -> None:
+        for act in ("doc_unbind", "doc_append_excerpt"):  # In order with doc_bind / doc_create: 解绑再换 never races.
+            self.assertEqual(WebSync.lane_of({"kind": "note_op", "topic_key": TOPIC,
+                                              "payload": {"action": act, "scope": "topic"}}), "note_doc")
+        for act in ("doc_fetch_view", "doc_comments"):  # A slow read never holds up a write.
+            self.assertEqual(WebSync.lane_of({"kind": "note_op", "project_key": "proj0001",
+                                              "payload": {"action": act, "scope": "project"}}), "note_view")
+
+    def test_doc_unbind_keeps_the_old_body_and_the_feishu_doc_and_refreshes_note_meta(self) -> None:
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        path = notes.note_path(self.state, "topic", TOPIC)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("- 改版前写的本地笔记\n", encoding="utf-8")  # Plain Markdown, no frontmatter: a note from before.
+
+        # The old body reads back as it was (the page offers 一键迁入 from it).
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()):
+            self.web.op("note_op", 50, "op-legacy", TOPIC, action="fetch", scope="topic")
+            self.sync.inbox_once()
+        self.assertEqual(self._ack("op-legacy")["data"]["markdown"], "- 改版前写的本地笔记\n")
+
+        self._bind("topic", TOPIC)
+        with mock.patch("covey.feishu.docs.subprocess.run") as run:
+            self.web.op("note_op", 51, "op-unbind-stale", TOPIC, action="doc_unbind", scope="topic", doc_token="doxcnOther0001")
+            self.sync.inbox_once()
+            self.assertEqual(self._ack("op-unbind-stale")["state"], "failed")
+            self.assertEqual(notes.read_note(self.state, "topic", TOPIC).feishu.doc_token, self.DOC)
+
+            self.web.op("note_op", 52, "op-unbind", TOPIC, action="doc_unbind", scope="topic", doc_token=self.DOC)
+            self.sync.inbox_once()
+            ack = self._ack("op-unbind")
+            self.assertEqual(ack["state"], "done")
+            self.assertIn("飞书里的文档没动", ack["message"])
+            self.assertEqual(ack["data"]["doc"]["token"], self.DOC)
+            self.assertNotIn("feishu", ack["data"]["meta"])
+            self.assertNotIn("feishu", self._latest_item("topic", TOPIC)["data"]["note_meta"])
+
+            self.web.op("note_op", 53, "op-unbind-again", TOPIC, action="doc_unbind", scope="topic")
+            self.sync.inbox_once()
+            self.assertEqual(self._ack("op-unbind-again")["state"], "done")
+            self.assertIn("没有关联", self._ack("op-unbind-again")["message"])
+        run.assert_not_called()  # Feishu is never asked: unbinding deletes nothing there.
+        after = notes.read_note(self.state, "topic", TOPIC)
+        self.assertEqual((after.markdown, after.feishu), ("- 改版前写的本地笔记\n", None))
+
+        self.web.op("note_op", 54, "op-unbind-extra", TOPIC, action="doc_unbind", scope="topic", delete_remote=True)
+        self.sync.inbox_once()
+        self.assertEqual(self._ack("op-unbind-extra")["state"], "failed")
+
+    def test_doc_fetch_view_and_doc_comments_read_the_bound_doc_for_a_topic_and_a_project(self) -> None:
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            pid = self._project()
+
+            # Nothing bound yet: refused before lark-cli is asked.
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "fetch_view") as mk_view:
+                self.web.op("note_op", 60, "op-view-unbound", TOPIC, action="doc_fetch_view", scope="topic")
+                self.sync.inbox_once()
+            mk_view.assert_not_called()
+            self.assertEqual(self._ack("op-view-unbound")["state"], "failed")
+            self.assertIn("还没有关联飞书文档", self._ack("op-view-unbound")["message"])
+
+            self._bind("topic", TOPIC)
+            self._bind("project", pid, title="专项总记")
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._unready_probe()):
+                self.web.op("note_op", 61, "op-view-login", TOPIC, action="doc_fetch_view", scope="topic")
+                self.sync.inbox_once()
+            self.assertEqual(self._ack("op-view-login")["state"], "failed")
+            self.assertIn(feishu_docs.FEISHU_LOGIN_HINT, self._ack("op-view-login")["message"])
+
+            view = {"markdown": "# 远端新标题\n\n正文", "title": "远端新标题", "revision_id": 12, "truncated": False}
+            listed = {"unresolved": [{"comment_id": "c1", "quote": "原句", "text": "改一下", "replies": [], "created_at": 1,
+                                      "updated_at": 2, "whole": False}],
+                      "resolved": [], "truncated": False}
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "fetch_view", return_value=view) as mk_view, \
+                    mock.patch.object(feishu_docs, "list_comments", return_value=listed) as mk_list:
+                self.web.op("note_op", 62, "op-view", TOPIC, action="doc_fetch_view", scope="topic")
+                self.sync.inbox_once()
+                topic_view = self._ack("op-view")
+                self.web.op("note_op", 63, "op-cmt", project=pid, action="doc_comments", scope="project")
+                self.sync.inbox_once()
+                project_comments = self._ack("op-cmt")
+            self.assertEqual(mk_view.call_args.args[:2], ("user-prof", self.DOC))
+            self.assertEqual(topic_view["state"], "done")
+            self.assertEqual(topic_view["data"]["view"]["markdown"], "# 远端新标题\n\n正文")
+            self.assertEqual(topic_view["data"]["view"]["title"], "远端新标题")
+            self.assertEqual(topic_view["data"]["view"]["revision_id"], 12)
+            self.assertNotIn("truncated", topic_view["data"]["view"])
+            self.assertEqual(topic_view["data"]["doc"]["token"], self.DOC)
+            # Reading moves no sync cursor: the revision the old overwrite check compares against stays.
+            self.assertEqual(notes.read_note(self.state, "topic", TOPIC).feishu.last_revision_id, 7)
+
+            self.assertEqual(mk_list.call_args.args[:2], ("user-prof", self.DOC))
+            self.assertEqual(project_comments["state"], "done")
+            self.assertEqual(project_comments["data"]["comments"]["unresolved"][0]["text"], "改一下")
+            self.assertEqual(project_comments["data"]["comments"]["resolved"], [])
+            self.assertIn("未解决 1 条", project_comments["message"])
+
+    def test_doc_append_excerpt_adds_the_words_and_a_link_back_and_leaves_the_local_note_alone(self) -> None:
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        self._bind("topic", TOPIC)
+        before = notes.note_path(self.state, "topic", TOPIC).read_bytes()
+
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch("covey.core.web_sync.page_url", return_value=self.PAGE), \
+                mock.patch.object(feishu_docs, "append_doc", return_value={"token": self.DOC, "revision_id": 9}) as mk_append:
+            self.web.op("note_op", 70, "op-ex", TOPIC, action="doc_append_excerpt", scope="topic",
+                        excerpt="> 锁竞争是根因\n> 先查缓存", source_seq=3)
+            self.sync.inbox_once()
+        ack = self._ack("op-ex")
+        self.assertEqual(ack["state"], "done")
+        self.assertEqual(mk_append.call_args.args[:2], ("user-prof", self.DOC))
+        self.assertEqual(mk_append.call_args.args[2],
+                         f"> 锁竞争是根因\n> 先查缓存\n\n来源：[T7 第 3 轮]({self.PAGE}/topics/{TOPIC}?seq=3)")
+        self.assertIsNone(mk_append.call_args.kwargs.get("revision_id"))  # Onto the latest: the doc is edited in place.
+        self.assertEqual(ack["data"]["doc"]["revision_id"], 9)
+        self.assertEqual(notes.note_path(self.state, "topic", TOPIC).read_bytes(), before)
+
+        # Without a page address the source is still named, with no link.
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch("covey.core.web_sync.page_url", return_value=""), \
+                mock.patch.object(feishu_docs, "append_doc", return_value={"token": self.DOC}) as mk_plain:
+            self.web.op("note_op", 71, "op-ex-plain", TOPIC, action="doc_append_excerpt", scope="topic", excerpt="一句话")
+            self.sync.inbox_once()
+        self.assertEqual(self._ack("op-ex-plain")["state"], "done")
+        self.assertEqual(mk_plain.call_args.args[2], "一句话\n\n来源：T7")
+
+        # A timeout may have written it: said so, and the local note keeps no mark that would block the next excerpt.
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "append_doc",
+                                  side_effect=feishu_docs.DocsError("飞书文档写入超时，远端可能已生效（结果不确定）", uncertain=True)):
+            self.web.op("note_op", 72, "op-ex-timeout", TOPIC, action="doc_append_excerpt", scope="topic", excerpt="再一句")
+            self.sync.inbox_once()
+        self.assertEqual(self._ack("op-ex-timeout")["state"], "failed")
+        self.assertIn("不确定", self._ack("op-ex-timeout")["message"])
+        self.assertFalse(notes.read_note(self.state, "topic", TOPIC).feishu.append_uncertain)
+
+        bad = ({"excerpt": "  "}, {"excerpt": "x", "source_seq": 0}, {"excerpt": "x", "source_seq": True},
+               {"excerpt": "x", "source_topic_key": "f" * 32}, {"excerpt": "长" * notes.MAX_BYTES})
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "append_doc") as mk_never:
+            for n, extra in enumerate(bad):
+                with self.subTest(extra=str(extra)[:40]):
+                    self.web.op("note_op", 73 + n, f"op-ex-bad-{n}", TOPIC, action="doc_append_excerpt", scope="topic", **extra)
+                    self.sync.inbox_once()
+                    self.assertEqual(self._ack(f"op-ex-bad-{n}")["state"], "failed")
+        mk_never.assert_not_called()
+
+    def test_project_excerpt_names_the_member_topic_it_came_from(self) -> None:
+        self.topic(status="done")
+        self.sync.push_once(T0 + 10)
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            pid = self._project()
+            self._bind("project", pid, title="专项总记")
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch("covey.core.web_sync.page_url", return_value=self.PAGE), \
+                    mock.patch.object(feishu_docs, "append_doc", return_value={"token": self.DOC}) as mk_append:
+                self.web.op("note_op", 80, "op-pex", project=pid, action="doc_append_excerpt", scope="project",
+                            excerpt="负责人房间里划的一句", source_topic_key=TOPIC, source_seq=5)
+                self.sync.inbox_once()
+                self.web.op("note_op", 81, "op-pex-nosrc", project=pid, action="doc_append_excerpt", scope="project",
+                            excerpt="没说出处", source_seq=5)
+                self.sync.inbox_once()
+        self.assertEqual(self._ack("op-pex-nosrc")["state"], "failed")  # A turn number means nothing without its topic.
+        self.assertEqual(mk_append.call_count, 1)
+        self.assertEqual(mk_append.call_args.args[2], f"负责人房间里划的一句\n\n来源：[T7 第 5 轮]({self.PAGE}/topics/{TOPIC}?seq=5)")
+
+    def test_an_ended_project_reads_its_notes_but_writes_none(self) -> None:
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            pid = self._project("收尾了的专项")
+            lead = projects.lead_topic_id(CHAT, pid)
+            write_topic(self.state, topic_id=lead, chat_id=CHAT, harness_id="claude",
+                        project=projects.project_field(pid, projects.LEAD))
+            for scope, key in (("project", pid), ("topic", lead)):
+                notes.write_note(self.state, scope, key, "- 收尾前的记录", base_rev="")
+                self._bind(scope, key)
+            projects.set_state(self.state, pid, projects.DONE)
+
+            view = {"markdown": "正文", "title": "专项总记", "truncated": False}
+            listed = {"unresolved": [], "resolved": [], "truncated": False}
+            writes = (("save", {"markdown": "改", "force": True}), ("doc_unbind", {}), ("doc_append_excerpt", {"excerpt": "x"}),
+                      ("doc_bind", {"doc_url": "https://example.feishu.cn/docx/doxcnNew00001"}), ("doc_create", {}),
+                      ("doc_sync", {"sync_mode": "append"}))
+            seq = 90
+            with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                    mock.patch.object(feishu_docs, "fetch_view", return_value=view), \
+                    mock.patch.object(feishu_docs, "list_comments", return_value=listed), \
+                    mock.patch.object(feishu_docs, "append_doc") as mk_append, \
+                    mock.patch.object(feishu_docs, "create_doc") as mk_create, \
+                    mock.patch.object(feishu_docs, "inspect_doc") as mk_inspect:
+                for scope, key in (("project", pid), ("topic", lead)):
+                    target = {"project": key} if scope == "project" else {"topic": key}
+                    for action in ("fetch", "doc_fetch_view", "doc_comments"):
+                        seq += 1
+                        self.web.op("note_op", seq, f"op-end-{seq}", action=action, scope=scope, **target)
+                        self.sync.inbox_once()
+                        self.assertEqual(self._ack(f"op-end-{seq}")["state"], "done", (scope, action))
+                    for action, extra in writes:
+                        seq += 1
+                        self.web.op("note_op", seq, f"op-end-{seq}", action=action, scope=scope, **target, **extra)
+                        self.sync.inbox_once()
+                        ack = self._ack(f"op-end-{seq}")
+                        self.assertEqual(ack["state"], "failed", (scope, action))
+                        self.assertIn("已经结束", ack["message"])
+            for mk in (mk_append, mk_create, mk_inspect):
+                mk.assert_not_called()
+            for scope, key in (("project", pid), ("topic", lead)):
+                kept = notes.read_note(self.state, scope, key)
+                self.assertEqual((kept.markdown, kept.feishu.doc_token), ("- 收尾前的记录", self.DOC))
+
+    def test_a_left_group_still_reads_the_doc_but_appends_nothing(self) -> None:
+        group_chat = "oc_group_left_02"
+        group_topic = "c" * 32
+        write_topic(self.state, topic_id=group_topic, chat_id=group_chat, harness_id="claude")
+        self._bind("topic", group_topic)
+        self.sync.ops.shown = lambda: {group_chat: {"left": True, "name": "已退出的群"}}
+        view = {"markdown": "正文", "title": "群里的笔记", "truncated": False}
+        with mock.patch.object(feishu_docs, "probe_user_docs_profile", return_value=self._ready_probe()), \
+                mock.patch.object(feishu_docs, "fetch_view", return_value=view), \
+                mock.patch.object(feishu_docs, "append_doc") as mk_append:
+            self.web.op("note_op", 120, "op-lg-view", group_topic, action="doc_fetch_view", scope="topic")
+            self.sync.inbox_once()
+            self.assertEqual(self._ack("op-lg-view")["state"], "done")
+            self.web.op("note_op", 121, "op-lg-ex", group_topic, action="doc_append_excerpt", scope="topic", excerpt="x")
+            self.sync.inbox_once()
+            self.assertEqual(self._ack("op-lg-ex")["state"], "failed")
+            self.assertIn("只能查看", self._ack("op-lg-ex")["message"])
+        mk_append.assert_not_called()
 
 
 if __name__ == "__main__":

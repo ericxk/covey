@@ -416,5 +416,42 @@ class NotesStorageTest(unittest.TestCase):
         self.assertEqual(path.read_bytes(), raw_gbk)
         self.assertEqual(list(path.parent.glob("note.bak.*")), [])
 
+    def test_clear_feishu_meta_drops_only_the_binding_guards_the_token_and_repeats_quietly(self) -> None:
+        """Unbinding a Feishu doc (doc_unbind) takes the ``feishu`` block out of the frontmatter and nothing else: an old note's
+        body and its own keys stay for 一键迁入, and the doc in Feishu is not this module's to touch."""
+        path = notes.note_path(self.state, "project", PROJECT_A)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("- 旧笔记第一条\n- 旧笔记第二条\n", encoding="utf-8")  # A note from before frontmatter, plain Markdown.
+        meta = notes.NoteFeishuMeta(doc_token="doxcnBound01", doc_url="https://example.feishu.cn/docx/doxcnBound01",
+                                    doc_title="专项总记", last_revision_id=7, synced_at=1_700_000_100)
+        bound = notes.update_feishu_meta(self.state, "project", PROJECT_A, meta, now=1_700_000_100)
+        self.assertEqual(bound.feishu.doc_token, "doxcnBound01")
+
+        with self.assertRaises(ValueError) as caught:
+            notes.clear_feishu_meta(self.state, "project", PROJECT_A, expected_doc_token="doxcnOther99", now=1_700_000_200)
+        self.assertIn("换", str(caught.exception))
+        self.assertEqual(notes.read_note(self.state, "project", PROJECT_A).feishu.doc_token, "doxcnBound01")
+
+        cleared, removed = notes.clear_feishu_meta(self.state, "project", PROJECT_A, expected_doc_token="doxcnBound01",
+                                                   now=1_700_000_300)
+        self.assertEqual(removed, bound.feishu)
+        self.assertIsNone(cleared.feishu)
+        self.assertEqual(cleared.markdown, "- 旧笔记第一条\n- 旧笔记第二条\n")
+        self.assertEqual(cleared.updated_at, 1_700_000_300)
+        again = notes.read_note(self.state, "project", PROJECT_A)
+        self.assertIsNone(again.feishu)
+        self.assertEqual((again.markdown, again.rev), (cleared.markdown, bound.rev))
+        self.assertNotIn("doxcnBound01", path.read_text(encoding="utf-8"))
+        self.assertNotIn("feishu", notes.note_meta(self.state, "project", PROJECT_A))
+
+        before = path.read_bytes()
+        same, none = notes.clear_feishu_meta(self.state, "project", PROJECT_A)  # Nothing bound: nothing written.
+        self.assertIsNone(none)
+        self.assertEqual((same.markdown, path.read_bytes()), (cleared.markdown, before))
+        absent, nothing = notes.clear_feishu_meta(self.state, "topic", TOPIC_A)
+        self.assertEqual((absent.exists, nothing), (False, None))
+        self.assertFalse(notes.note_path(self.state, "topic", TOPIC_A).exists())
+
+
 if __name__ == "__main__":
     unittest.main()

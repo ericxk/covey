@@ -35,6 +35,12 @@ REQUIRED_USER_SCOPES = (
     "docx:document:write_only",
 )
 PROBE_TTL_SECONDS = 60.0
+# The 精读 body one ack carries at most (the page takes 2 MiB of JSON a result, web ACK_DATA_MAX_BYTES; Chinese escapes
+# grow in JSON): a longer doc is cut there, with VIEW_CUT_NOTE at its end.
+VIEW_MAX_BYTES = 1_000_000
+VIEW_CUT_NOTE = "\n\n……（文档太长，这里只显示前一部分，完整内容请在飞书里看）"
+COMMENT_PAGES = 5  # drive +list-comments pages read for one list, 100 cards a page; more than that is said (``truncated``).
+COMMENT_TEXT_MAX = 2000  # Characters of one comment or reply kept, an ellipsis after a cut.
 DOC_URL_RE = re.compile(r"^https://[^/\s\x00-\x1f\x7f\u0085\u2028\u2029]+/(docx|wiki)/([A-Za-z0-9_-]{8,128})(?:[/?#][^\x00-\x1f\x7f\u0085\u2028\u2029]*)?$")
 
 _CODE_XML_RE = re.compile(r"<(?:codeblock|code|pre)\b[^>]*>.*?</(?:codeblock|code|pre)>", re.IGNORECASE | re.DOTALL)
@@ -645,3 +651,130 @@ def overwrite_doc(
     if next_rev is not None:
         out["revision_id"] = next_rev
     return out
+
+
+def fetch_view(
+    profile: str,
+    doc_token: str,
+    *,
+    timeout: int = 90,
+    log: Any = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """The latest body of a doc for the page's 精读 view: ``docs +fetch --doc-format im-markdown``, plain Markdown with the
+    DocxXML fragments a Markdown renderer cannot draw (callouts, the ``<title>``) turned into Markdown. Reads only.
+
+    Returns ``{markdown, title, revision_id?, truncated}``. im-markdown writes the doc's title as the body's first ``# ``
+    line, so that line is the title ('' when the first line is something else); the body keeps it, nothing is dropped.
+    A body over ``VIEW_MAX_BYTES`` is cut on a character boundary and ends with ``VIEW_CUT_NOTE``.
+    """
+    clean_token = str(doc_token or "").strip()
+    if not clean_token:
+        raise ValueError("缺少飞书文档编号")
+    data = _run_user_cli(
+        profile,
+        ("docs", "+fetch", "--as", "user", "--doc", clean_token, "--doc-format", "im-markdown"),
+        timeout=timeout,
+        log=log,
+        env=env,
+    )
+    top, doc_obj = _doc_envelope(data)
+    markdown = _pick_str(top, ("content",)) or _pick_str(doc_obj, ("content",))
+    first = markdown.split("\n", 1)[0]
+    title = first[2:].strip() if first.startswith("# ") else ""
+    raw = markdown.encode("utf-8")
+    truncated = len(raw) > VIEW_MAX_BYTES
+    if truncated:
+        markdown = raw[:VIEW_MAX_BYTES].decode("utf-8", "ignore").rstrip() + VIEW_CUT_NOTE
+    out: dict[str, Any] = {"markdown": markdown, "title": title}
+    revision_id = _pick_int(top, ("revision_id",))
+    if revision_id is None:
+        revision_id = _pick_int(doc_obj, ("revision_id",))
+    if revision_id is not None:
+        out["revision_id"] = revision_id
+    out["truncated"] = truncated
+    return out
+
+
+def _comment_text(reply: dict[str, Any]) -> str:
+    """A reply's words from its content elements: text as written, a doc link as its URL, an @ as 「@某人」 (the user's
+    open_id belongs to lark-cli's app, so the page could not name it either). Cut to ``COMMENT_TEXT_MAX``."""
+    content = reply.get("content")
+    elements = content.get("elements") if isinstance(content, dict) else None
+    parts: list[str] = []
+    for element in elements if isinstance(elements, list) else ():
+        kind = element.get("type") if isinstance(element, dict) else ""
+        if kind == "text_run":
+            parts.append(str((element.get("text_run") or {}).get("text") or ""))
+        elif kind == "docs_link":
+            parts.append(str((element.get("docs_link") or {}).get("url") or ""))
+        elif kind == "person":
+            parts.append("@某人")
+    text = "".join(parts).strip()
+    return text if len(text) <= COMMENT_TEXT_MAX else text[: COMMENT_TEXT_MAX - 1] + "…"
+
+
+def _comment_card(item: dict[str, Any]) -> dict[str, Any] | None:
+    """One comment card as the page lists it; None for one without an id. ``text`` is the first reply (the comment itself,
+    as Feishu shows it), ``replies`` the ones after it; ``more_replies`` when Feishu has more than it sent."""
+    comment_id = _pick_str(item, ("comment_id",))
+    if not comment_id:
+        return None
+    reply_list = item.get("reply_list")
+    raw_replies = reply_list.get("replies") if isinstance(reply_list, dict) else None
+    replies = [reply for reply in raw_replies or () if isinstance(reply, dict)]
+    card: dict[str, Any] = {
+        "comment_id": comment_id,
+        "quote": str(item.get("quote") or "").strip(),
+        "text": _comment_text(replies[0]) if replies else "",
+        "replies": [
+            {"reply_id": _pick_str(reply, ("reply_id",)), "text": _comment_text(reply),
+             "created_at": _pick_int(reply, ("create_time",)) or 0}
+            for reply in replies[1:]
+            if _pick_str(reply, ("reply_id",))
+        ],
+        "created_at": _pick_int(item, ("create_time",)) or 0,
+        "updated_at": _pick_int(item, ("update_time",)) or 0,
+        "whole": item.get("is_whole") is True,
+    }
+    if item.get("has_more") is True:
+        card["more_replies"] = True
+    return card
+
+
+def list_comments(
+    profile: str,
+    doc_token: str,
+    *,
+    timeout: int = 60,
+    log: Any = None,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    """Every comment card of a docx, unresolved and resolved: ``drive +list-comments --solved-status all``, 100 a page, at
+    most ``COMMENT_PAGES`` pages. Reads only. Returns ``{unresolved, resolved, truncated}`` (cards as ``_comment_card``,
+    in Feishu's order); ``truncated`` when Feishu still had more after the last page read."""
+    clean_token = str(doc_token or "").strip()
+    if not clean_token:
+        raise ValueError("缺少飞书文档编号")
+    cards: list[tuple[bool, dict[str, Any]]] = []  # (resolved, card)
+    page_token = ""
+    more = False
+    for _ in range(COMMENT_PAGES):
+        args = ["drive", "+list-comments", "--as", "user", "--token", clean_token, "--type", "docx",
+                "--solved-status", "all", "--page-size", "100", "--format", "json"]
+        if page_token:
+            args.extend(["--page-token", page_token])
+        data = _run_user_cli(profile, tuple(args), timeout=timeout, log=log, env=env)
+        for item in data.get("items") or ():
+            card = _comment_card(item) if isinstance(item, dict) else None
+            if card is not None:
+                cards.append((item.get("is_solved") is True, card))
+        page_token = _pick_str(data, ("page_token",))
+        more = data.get("has_more") is True and bool(page_token)
+        if not more:
+            break
+    return {
+        "unresolved": [card for solved, card in cards if not solved],
+        "resolved": [card for solved, card in cards if solved],
+        "truncated": more,
+    }

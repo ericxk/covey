@@ -2445,6 +2445,8 @@ class WebSync:
             action = str(payload.get("action") or "").strip() if isinstance(payload, dict) else ""
             if action in notes.DOC_ACTIONS:
                 return "note_doc"
+            if action in notes.DOC_READ_ACTIONS:
+                return "note_view"
             scope = str(payload.get("scope") or "").strip() if isinstance(payload, dict) else ""
             target = str(row.get("topic_key") or "") if scope == "topic" else str(row.get("project_key") or "")
             return f"note:{scope}:{target}"

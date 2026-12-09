@@ -2968,19 +2968,22 @@ test('旁栏笔记（v82）：note_meta 快照透传、note_op 发件校验与�
       ['note-save-stale', topicKey, JSON.stringify({ action: 'save', scope: 'topic', bytes: 12, compacted: true })],
     );
     await pg.query(
-      "INSERT INTO outbox(op_id, kind, topic_key, payload) VALUES ($1, 'note_op', $2, $3::jsonb), ($4, 'note_op', $2, $5::jsonb)",
+      "INSERT INTO outbox(op_id, kind, topic_key, payload) VALUES ($1, 'note_op', $2, $3::jsonb), ($4, 'note_op', $2, $5::jsonb), ($6, 'note_op', $2, $7::jsonb)",
       [
         'note-save-compact',
         topicKey,
         JSON.stringify({ action: 'save', scope: 'topic', markdown: bodyText, base_rev: 'abcdef0123456789', force: false }),
         'note-sync-compact',
         JSON.stringify({ action: 'doc_sync', scope: 'topic', sync_mode: 'append', append_markdown: appendText }),
+        'note-excerpt-compact',
+        JSON.stringify({ action: 'doc_append_excerpt', scope: 'topic', excerpt: appendText, source_seq: 3 }),
       ],
     );
     await syncSvc.ack({
       results: [
         { op_id: 'note-save-compact', state: 'done', message: '已保存笔记', data: { action: 'save', scope: 'topic', meta: noteMeta } },
         { op_id: 'note-sync-compact', state: 'done', message: '已追加', data: { action: 'doc_sync', scope: 'topic', meta: noteMeta } },
+        { op_id: 'note-excerpt-compact', state: 'done', message: '已追加到飞书文档', data: { action: 'doc_append_excerpt', scope: 'topic' } },
       ],
     });
     // 等待异步清理微任务完成
@@ -2995,6 +2998,9 @@ test('旁栏笔记（v82）：note_meta 快照透传、note_op 发件校验与�
     assert.equal(byId['note-sync-compact'].append_markdown, undefined, '回执后 outbox 不得保留 append_markdown 原文');
     assert.equal(byId['note-sync-compact'].compacted, true);
     assert.equal(byId['note-sync-compact'].append_bytes, Buffer.byteLength(appendText, 'utf8'));
+    assert.equal(byId['note-excerpt-compact'].excerpt, undefined, '回执后 outbox 不得保留划词摘录原文');
+    assert.equal(byId['note-excerpt-compact'].compacted, true);
+    assert.equal(byId['note-excerpt-compact'].excerpt_bytes, Buffer.byteLength(appendText, 'utf8'));
 
     // GET /api/outbox/:opId 仍完整拿到 _data
     const stSave = await outboxSvc.outboxStatus('note-save-compact', 0);

@@ -3747,7 +3747,9 @@ export type PluginOpResultData =
   | PluginWorkbenchRpcResult;
 
 /* ---- v82：旁栏精读笔记与飞书云文档打通（core/notes.py、feishu/docs.py、app/web/web_ops.py note_op） ---- */
-export const NOTE_OP_ACTIONS = ['fetch', 'save', 'doc_create', 'doc_bind', 'doc_sync'] as const;
+/** 后四个是飞书文档就是笔记本身之后的动作：doc_unbind 只解绑不删飞书里的文档；doc_fetch_view 拉精读正文；doc_comments 拉评论；
+ * doc_append_excerpt 把对话里划的一段追加到文档末尾并带回跳链接。save、doc_sync 留给还在编辑本地 note.md 正文的页面 */
+export const NOTE_OP_ACTIONS = ['fetch', 'save', 'doc_create', 'doc_bind', 'doc_sync', 'doc_unbind', 'doc_fetch_view', 'doc_comments', 'doc_append_excerpt'] as const;
 export type NoteOpAction = (typeof NOTE_OP_ACTIONS)[number];
 export const NOTE_SCOPES = ['topic', 'project'] as const;
 export type NoteScope = (typeof NOTE_SCOPES)[number];
@@ -3793,6 +3795,14 @@ export interface NoteOpPayload {
   sync_mode?: NoteSyncMode;
   append_markdown?: string;
   confirm_token?: string;
+  /** doc_unbind：页面看到的那份文档，笔记已换绑别的文档时拒绝解绑 */
+  doc_token?: string;
+  /** doc_append_excerpt：要追加的摘录（Markdown，必填，最多 NOTE_MAX_BYTES 字节） */
+  excerpt?: string;
+  /** doc_append_excerpt：摘录出自哪个话题（负责人房间里重编了轮次，这里给原话题）；话题笔记不给时就是它自己 */
+  source_topic_key?: string;
+  /** doc_append_excerpt：摘录出自原话题的第几轮（正整数），回跳链接带上 ?seq= */
+  source_seq?: number;
 }
 
 export interface NoteOpConflict {
@@ -3812,6 +3822,40 @@ export interface NoteOpDoc {
   mode?: 'user' | 'bot_copy';
 }
 
+/** doc_fetch_view 的精读正文：飞书 im-markdown（文档标题是首行 `# `），太长时截到前一部分并在末尾写明，truncated 为 true */
+export interface NoteDocView {
+  markdown: string;
+  title: string;
+  revision_id?: number;
+  fetched_at?: number;
+  truncated?: boolean;
+}
+
+export interface NoteDocReply {
+  reply_id: string;
+  text: string;
+  created_at: number;
+}
+
+/** 一张评论卡片：text 是评论本身（第一条回复），replies 是后面的回复；more_replies 表示飞书那边还有没带回来的回复 */
+export interface NoteDocComment {
+  comment_id: string;
+  quote: string;
+  text: string;
+  replies: NoteDocReply[];
+  created_at: number;
+  updated_at: number;
+  whole: boolean;
+  more_replies?: boolean;
+}
+
+/** doc_comments 的结果：未解决和已解决分开，按飞书的顺序；评论太多只读了前几页时 truncated 为 true */
+export interface NoteDocComments {
+  unresolved: NoteDocComment[];
+  resolved: NoteDocComment[];
+  truncated?: boolean;
+}
+
 export interface NoteOpResult {
   action: NoteOpAction;
   scope: NoteScope;
@@ -3821,4 +3865,6 @@ export interface NoteOpResult {
   feishu_hint?: string;
   conflict?: NoteOpConflict;
   doc?: NoteOpDoc;
+  view?: NoteDocView;
+  comments?: NoteDocComments;
 }

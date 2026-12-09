@@ -134,6 +134,9 @@ from covey.feishu.events import REPLY_CONTEXT
 DONE, FAILED = "done", "failed"
 SAY_CHARS = 20000
 WEB_STOP_NOTE = "你在网页上停了这个话题"
+# A note_op that writes to the note of a project that has ended (``_note_target``): its doc is still the owner's in
+# Feishu, so the page can open it there.
+ENDED_NOTE = "这个专项已经结束，它的笔记现在只能查看；要改请直接到飞书文档里改"
 GROUP_STOP_NOTE = "在网页上停了这个话题"  # The same in a group's topic (data contract v61): the group reads the cards, not the owner; who and when follow it (``stop_note``).
 
 
@@ -1664,10 +1667,39 @@ class Ops:
             owner_open_id=owner_open_id,
         )
 
-    def _note_target(self, state, chat, row, scope: str, action: str) -> tuple[str, str, str]:
-        """Validate target ownership/scope for ``note_op`` and return ``(key, source_title, source_url)``."""
+    @staticmethod
+    def _page_base() -> str:
+        """The page's address to link a topic or a project under, '' when there is none or it carries a query or a
+        fragment (a path appended to it would land inside them)."""
         page = web_sync.page_url()
-        can_link = bool(page and "?" not in page and "#" not in page)
+        return page.rstrip("/") if page and "?" not in page and "#" not in page else ""
+
+    def _topic_names(self, state, chat, topic: str) -> tuple[str, str, dict]:
+        """How a note or an excerpt names ``topic`` of ``chat``: ``(full, short, its project's record when it is a lead
+        topic else {})``, short being its T number where it has one. ValueError for a topic not in ``chat`` or a 代答 one."""
+        if is_butler_root(topic, chat):
+            return "管家对话", "管家对话", {}
+        lead = projects.lead_record(state, topic, chat)
+        if lead and lead.get("chat_id") == chat:
+            name = f"专项「{str(lead.get('name') or lead['id'])}」负责人"
+            return name, name, lead
+        data = read_object(topic_file(state, topic))
+        if not data or data.get("chat_id") != chat:
+            raise ValueError("这个话题不认识，或不在你的会话里")
+        if data.get("proxy"):
+            raise ValueError("代答的话题不在网页工作台上")
+        label, title = board_read.topic_label(state, topic)
+        return (f"{label} {title}".strip() if label else (title or "话题笔记")), label or title or "话题", {}
+
+    def _note_target(self, state, chat, row, scope: str, action: str) -> tuple[str, str, str]:
+        """Validate target ownership/scope for ``note_op`` and return ``(key, source_title, source_url)``.
+
+        A note that may only be looked at takes ``notes.READ_ACTIONS`` alone: a topic of a group the bot has left, and the
+        专项总记 and the lead's note of a project that has ended (done or cancelled; one paused is still the owner's to
+        work on). Its doc stays the owner's in Feishu, editable there; Covey only stops writing to it.
+        """
+        base = self._page_base()
+        writes = action not in notes.READ_ACTIONS
         if scope == "topic":
             if row.get("project_key"):
                 raise ValueError("话题笔记不能同时带 project_key")
@@ -1675,23 +1707,12 @@ class Ops:
             if not TOPIC_ID.fullmatch(topic):
                 raise ValueError("没有合法的话题编号")
             shown = self.shown()
-            if shown.get(chat, {}).get("left") and action != "fetch":
+            if shown.get(chat, {}).get("left") and writes:
                 raise ValueError("机器人已经不在那个群里，这个话题的笔记现在只能查看")
-            if is_butler_root(topic, chat):
-                source_title = "管家对话"
-            else:
-                lead = projects.lead_record(state, topic, chat)
-                if lead and lead.get("chat_id") == chat:
-                    source_title = f"专项「{str(lead.get('name') or lead['id'])}」负责人"
-                else:
-                    data = read_object(topic_file(state, topic))
-                    if not data or data.get("chat_id") != chat:
-                        raise ValueError("这个话题不认识，或不在你的会话里")
-                    if data.get("proxy"):
-                        raise ValueError("代答的话题不在网页工作台上")
-                    label, title = board_read.topic_label(state, topic)
-                    source_title = f"{label} {title}".strip() if label else (title or "话题笔记")
-            source_url = f"{page.rstrip('/')}/topics/{quote(topic, safe='')}" if can_link else ""
+            source_title, _, lead = self._topic_names(state, chat, topic)
+            if writes and lead and projects.state_of(lead) not in (projects.ACTIVE, projects.PAUSED):
+                raise ValueError(ENDED_NOTE)
+            source_url = f"{base}/topics/{quote(topic, safe='')}" if base else ""
             return topic, source_title, source_url
 
         if row.get("topic_key"):
@@ -1702,12 +1723,16 @@ class Ops:
         record = projects.read_record(state, pid)
         if not record or record.get("chat_id") != chat:
             raise ValueError("这个专项不认识，或不在你的私聊里")
+        if writes and projects.state_of(record) not in (projects.ACTIVE, projects.PAUSED):
+            raise ValueError(ENDED_NOTE)
         source_title = f"专项「{str(record.get('name') or pid)}」"
-        source_url = f"{page.rstrip('/')}/projects/{quote(pid, safe='')}" if can_link else ""
+        source_url = f"{base}/projects/{quote(pid, safe='')}" if base else ""
         return pid, source_title, source_url
 
     def note_op(self, state, chat, row, payload) -> str:
-        """Sidebar Markdown notes and Feishu cloud document sync (v82, core/notes.py + feishu/docs.py)."""
+        """Sidebar notes (v82, core/notes.py + feishu/docs.py). The Feishu doc a note is bound to is the note: the page
+        unbinds it (the doc stays in Feishu), reads its body for the 精读 view and its comments, and appends an excerpt to
+        it with a link back. ``save`` and ``doc_sync`` keep serving pages that still edit note.md's own body."""
         if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
             raise ValueError("只有机器人的使用者能查看或编辑笔记")
         action = str(payload.get("action") or "").strip()
@@ -1722,6 +1747,10 @@ class Ops:
             "doc_create": {"action", "scope", "title", "parent_token", "fallback_bot"},
             "doc_bind": {"action", "scope", "doc_url"},
             "doc_sync": {"action", "scope", "sync_mode", "append_markdown", "confirm_token"},
+            "doc_unbind": {"action", "scope", "doc_token"},
+            "doc_fetch_view": {"action", "scope"},
+            "doc_comments": {"action", "scope"},
+            "doc_append_excerpt": {"action", "scope", "excerpt", "source_topic_key", "source_seq"},
         }
         extra = set(payload) - allowed_by_action[action]
         if extra:
@@ -1738,7 +1767,117 @@ class Ops:
             return self._note_doc_create(state, op_id, scope, target_key, payload, source_title, source_url)
         if action == "doc_bind":
             return self._note_doc_bind(state, op_id, scope, target_key, payload)
+        if action == "doc_unbind":
+            return self._note_doc_unbind(state, op_id, scope, target_key, payload)
+        if action == "doc_fetch_view":
+            return self._note_doc_view(state, op_id, scope, target_key)
+        if action == "doc_comments":
+            return self._note_doc_comments(state, op_id, scope, target_key)
+        if action == "doc_append_excerpt":
+            return self._note_doc_excerpt(state, chat, op_id, scope, target_key, payload)
         return self._note_doc_sync(state, op_id, scope, target_key, payload)
+
+    def _bound_doc(self, state, scope: str, target_key: str
+                   ) -> tuple[notes.NoteFeishuMeta, feishu_docs.UserDocsProfile]:
+        """The Feishu doc the note is bound to and the lark-cli user profile that reaches it; ValueError when none is bound
+        or the user is not logged in (saying the command to log in with)."""
+        feishu = notes.read_note(state, scope, target_key).feishu
+        if feishu is None:
+            raise ValueError("这份笔记还没有关联飞书文档，请先创建或绑定文档")
+        probe = self._probe_feishu_docs()
+        if not probe.ready:
+            hint = probe.hint or feishu_docs.FEISHU_LOGIN_HINT
+            raise ValueError(f"{probe.reason or '本机尚未登录飞书用户态'}，请先在本机执行 `{hint}`")
+        return feishu, probe
+
+    @staticmethod
+    def _doc_wire(feishu: notes.NoteFeishuMeta, revision_id: int | None = None) -> dict:
+        """The ``doc`` of a result: the bound doc as the page links it."""
+        out = {"url": feishu.doc_url, "token": feishu.doc_token, "title": feishu.doc_title, "mode": "user"}
+        if revision_id is not None:
+            out["revision_id"] = revision_id
+        return out
+
+    def _note_doc_unbind(self, state, op_id: str, scope: str, target_key: str, payload: dict) -> str:
+        expected = payload.get("doc_token")
+        if expected is not None and not isinstance(expected, str):
+            raise ValueError("doc_token 必须是字符串")
+        updated, removed = notes.clear_feishu_meta(state, scope, target_key,
+                                                   expected_doc_token=(expected or "").strip())
+        result = {"action": "doc_unbind", "scope": scope}
+        meta = updated.to_meta()
+        if meta is not None:
+            result["meta"] = meta
+        if removed is None:
+            self._set_op_data(op_id, result)
+            return "这份笔记没有关联飞书文档，不用解绑"
+        self._note_patch_target(op_id, scope, target_key)
+        self._set_op_data(op_id, {**result, "doc": self._doc_wire(removed)})
+        return f"已解除关联：{removed.doc_title or '飞书文档'}（飞书里的文档没动）"
+
+    def _note_doc_view(self, state, op_id: str, scope: str, target_key: str) -> str:
+        feishu, probe = self._bound_doc(state, scope, target_key)
+        got = feishu_docs.fetch_view(probe.profile, feishu.doc_token, log=self.runtime.log)
+        view = {"markdown": got["markdown"], "title": got["title"] or feishu.doc_title or "未命名飞书文档",
+                "fetched_at": int(time.time())}
+        if "revision_id" in got:
+            view["revision_id"] = got["revision_id"]
+        if got["truncated"]:
+            view["truncated"] = True
+        self._set_op_data(op_id, {"action": "doc_fetch_view", "scope": scope, "feishu_ready": True,
+                                  "doc": self._doc_wire(feishu), "view": view})
+        return f"已读取飞书文档：{view['title']}" + ("（文档太长，只取了前一部分）" if got["truncated"] else "")
+
+    def _note_doc_comments(self, state, op_id: str, scope: str, target_key: str) -> str:
+        feishu, probe = self._bound_doc(state, scope, target_key)
+        listed = feishu_docs.list_comments(probe.profile, feishu.doc_token, log=self.runtime.log)
+        comments = {"unresolved": listed["unresolved"], "resolved": listed["resolved"]}
+        if listed["truncated"]:
+            comments["truncated"] = True
+        self._set_op_data(op_id, {"action": "doc_comments", "scope": scope, "feishu_ready": True,
+                                  "doc": self._doc_wire(feishu), "comments": comments})
+        said = f"已读取飞书评论：未解决 {len(listed['unresolved'])} 条，已解决 {len(listed['resolved'])} 条"
+        return said + (f"（评论太多，只读了前 {feishu_docs.COMMENT_PAGES * 100} 条）" if listed["truncated"] else "")
+
+    def _excerpt_source(self, state, chat, scope: str, target_key: str, payload: dict) -> str:
+        """The line under an excerpt naming where it came from: ``[<T 号> 第 3 轮](<page>/topics/<key>?seq=3)``, the same words
+        unlinked without a page address. The topic is ``source_topic_key`` (the turn's own topic, which a lead's room
+        renumbers), else the note's own topic; '' for a 专项总记 given none."""
+        topic = payload.get("source_topic_key")
+        seq = payload.get("source_seq")
+        if topic is not None and (not isinstance(topic, str) or not TOPIC_ID.fullmatch(topic)):
+            raise ValueError("source_topic_key 不是合法的话题编号")
+        if seq is not None and (isinstance(seq, bool) or not isinstance(seq, int) or seq < 1):
+            raise ValueError("source_seq 必须是正整数")
+        topic = topic or (target_key if scope == "topic" else "")
+        if not topic:
+            if seq is not None:
+                raise ValueError("带了 source_seq 就要带 source_topic_key")
+            return ""
+        _, short, _ = self._topic_names(state, chat, topic)
+        words = f"{short} 第 {seq} 轮" if seq else short
+        base = self._page_base()
+        if not base:
+            return words
+        link = f"{base}/topics/{quote(topic, safe='')}" + (f"?seq={seq}" if seq else "")
+        return "[" + words.replace("[", "\\[").replace("]", "\\]") + f"]({link})"
+
+    def _note_doc_excerpt(self, state, chat, op_id: str, scope: str, target_key: str, payload: dict) -> str:
+        """Append an excerpt to the end of the bound doc (``docs +update --command append`` onto its latest revision, as it
+        is edited in place) with where it came from. note.md is not touched: the doc is the note. A timeout leaves no mark
+        on the note (the error says to look in Feishu before trying again); the next excerpt is not held up by it."""
+        excerpt = payload.get("excerpt")
+        if not isinstance(excerpt, str) or not excerpt.strip():
+            raise ValueError("摘录内容不能为空")
+        if len(excerpt.encode("utf-8")) > notes.MAX_BYTES:
+            raise ValueError("摘录太长（最多 200 KB）")
+        source = self._excerpt_source(state, chat, scope, target_key, payload)
+        feishu, probe = self._bound_doc(state, scope, target_key)
+        chunk = excerpt.strip() + (f"\n\n来源：{source}" if source else "")
+        res = feishu_docs.append_doc(probe.profile, feishu.doc_token, chunk, log=self.runtime.log)
+        self._set_op_data(op_id, {"action": "doc_append_excerpt", "scope": scope, "feishu_ready": True,
+                                  "doc": self._doc_wire(feishu, res.get("revision_id"))})
+        return f"已追加到飞书文档：{feishu.doc_title or '笔记'}"
 
     def _note_fetch(self, state, op_id: str, scope: str, target_key: str) -> str:
         doc = notes.read_note(state, scope, target_key)

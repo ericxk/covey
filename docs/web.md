@@ -896,6 +896,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 写飞书关联信息（`update_feishu_meta`，`doc_bind`、`doc_create` 和追加结果不确定时都走它）遇到不是 UTF-8 的 `note.md` 一律拒绝，回“笔记文件编码异常”，原文件一个字节不动：改写 frontmatter 会把读不出来的正文换成空的。`doc_create` 读完笔记就先拒绝，不去飞书建文档，也不导出机器人副本，免得飞书上留下一份没关联的空文档。
   - 强制覆盖飞书文档要带 `overwrite_check` 回给的一次性 `confirm_token`（`NoteOpPayload.confirm_token`、`NoteOpConflict.confirm_token`），用一次即作废。
 
+- **飞书文档就是笔记**（仍是 v82，只加动作不改旧的）：笔记改成以绑定的飞书文档为准，`note_op` 多四个动作；`save`、`doc_sync` 留给还在编辑本地 `note.md` 正文的页面，老话题的本地正文照旧用 `fetch` 读出来，`doc_create` 建档时一并迁进新文档。
+  - `doc_unbind`：只去掉 `note.md` 头部的 `feishu` 绑定，正文和飞书里的文档都不动（`core/notes.py` 的 `clear_feishu_meta`）。带上页面看到的 `doc_token` 时，笔记已经换绑了别的文档就拒绝，免得解掉刚换上的那份；本来就没绑也回成功。
+  - `doc_fetch_view`：用 `lark-cli docs +fetch --as user --doc-format im-markdown` 拉最新正文给精读视图，结果放在 `view`（`markdown`、`title`、`revision_id`、`fetched_at`）。im-markdown 把文档标题写成正文第一行的 `# `，`title` 就取这一行，正文不删。超过 1 MB 的截到前一部分、末尾写明，并带 `truncated: true`。只读，不动同步游标。
+  - `doc_comments`：用 `lark-cli drive +list-comments --as user --solved-status all` 一次拉未解决和已解决的评论，结果放在 `comments.unresolved`、`comments.resolved`（每张卡片 `comment_id`、`quote`、`text` 是评论本身、`replies` 是后面的回复、`created_at`、`updated_at`、`whole`，飞书那边还有没带回的回复时 `more_replies`）。一次最多读 5 页共 500 张，还有更多时 `truncated: true`。评论里 @ 的人写成“@某人”：lark-cli 用户态的 open_id 属于它自己的应用，对不上名字。
+  - `doc_append_excerpt`：把对话里划的一段（`excerpt`，最多 200 KB）追加到文档末尾，下面一行写“来源：T 号 第 n 轮”，链回网页上的那一轮（`<网页地址>/topics/<话题>?seq=n`）。`source_topic_key` 给这段话所在的原话题（负责人房间里的轮次是重新编号的），话题笔记不给就是它自己；`source_seq` 是原话题里的轮次；没配网页地址时只写字不带链接。追加到文档的最新版本上，本地 `note.md` 不动。超时、结果不确定时直接报错，让去飞书里确认，不给笔记打“追加不确定”的标记，下一次摘录照常能追加。回执之后发件行只留字节数（`excerpt_bytes`），不留摘录原文。
+  - 车道：`doc_unbind`、`doc_append_excerpt` 和建档、绑定走同一条（`note_doc`），解绑后马上换绑也按发出的顺序执行；`doc_fetch_view`、`doc_comments` 单走 `note_view`，读得慢也不挡写入。
+  - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
+  - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
+
 ### 数据约定 v87：聊天结构化卡片、发图发文件与普通文件下载
 
 - **工作台能力位扩展**（`core/plugin_manifest.py`）：`WORKBENCH_CAPABILITY_KEYS` 新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；其中 `send_image` 与 `send_file` 纳入 `permissions_digest`（仅在声明为 `true` 时计入，保持旧插件摘要字节一致）并在升级差量 `diff_permissions` 中触发权限扩大确认。
@@ -1018,7 +1027,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v79 | 代发草稿网页确认（[数据约定 v79](#数据约定-v79代发草稿网页确认)）：话题 `owner_send` 保留 `preview` / `link` 兼容旧网页并补全可选 `state`（`drafted` / `choose` / `unsent` / `sending` / `uncertain`）、`to_kind`、`recipient`、`why`、`text`、`digest`、`reason`、`candidates`、`placeholders`、`updated_at`；发件新增 `owner_send_act`（`send` / `drop` / `pick` / `ask`）经 `settings.ops` 暴露能力，与飞书原卡共用记录锁并双向刷新飞书卡和网页同步 |
 | v80 | 插件中心：`settings` 新增 `plugin:index` 与 `plugin:item:<id>` 键（`PLUGINS_FROM = 80`），发件新增 `plugin_op`（只读目录/预览/日志/收件箱与安装/配置/密钥/登录控制）及 60 秒敏感回包擦除与 `X-Covey-Degraded` 内存水位响应头 |
 | v81 | 工作台通用插件入驻协议与透传底座：`plugin:index` 轻量投影 `workbench[]` 与内存角标，`plugin_op` 新增 7 个工作台/IM 读动作与 3 个写动作（带三态出站回执、缺失权限透传与 2 秒同参读去重缓存），向后兼容 v80 页面 |
-| v82 | 旁栏精读笔记与飞书文档打通（[数据约定 v82](#数据约定-v82旁栏精读笔记与飞书文档打通)）：`topic` / `project` 新增可选轻量摘要 `note_meta`，发件箱新增单一动作 `note_op`（`fetch` / `save` / `doc_create` / `doc_bind` / `doc_sync`，瞬态 `_data` 10 分钟清理并经 K5 `AckBundle` 刷新），`LEFT_GROUP_OPS` 加入 `note_op`（退群仅允许只读 `fetch`），零新增环境变量开关 |
+| v82 | 旁栏精读笔记与飞书文档打通（[数据约定 v82](#数据约定-v82旁栏精读笔记与飞书文档打通)）：`topic` / `project` 新增可选轻量摘要 `note_meta`，发件箱新增单一动作 `note_op`（`fetch` / `save` / `doc_create` / `doc_bind` / `doc_sync`，瞬态 `_data` 10 分钟清理并经 K5 `AckBundle` 刷新），`LEFT_GROUP_OPS` 加入 `note_op`（退群仅允许只读动作），零新增环境变量开关；之后补了飞书文档就是笔记的四个动作 `doc_unbind` / `doc_fetch_view` / `doc_comments` / `doc_append_excerpt`，已结束专项的笔记只读 |
 | v83 | 纯管家与全部动态分房、跨端已读水位（[数据约定 v83](#数据约定-v83纯管家与全部动态分房跨端已读水位)）：轮次多可选 `home_room`、`turn_project_key`、`feed_scopes`、`room_at`、`handoff_ref`、`feishu_deduped`、`source_op`；`/api/room` 按 `scope`（`butler` / `lead` / `activity`）分三路，去掉 `butlerToLeadCte`；新表 `room_read_state` 与 `PUT /api/room/read`，快照带 `room_reads`、`room_unread`；`say` 可带 `target_room`、`from_activity` |
 | v84 | 账号与额度的提醒（[账号与额度](#账号与额度)）：`settings` 的 `quota` 条目每个来源多可选 `status`（`ok` / `degraded` / `error`）、`warning`、`stale`，页面在组名下一行灰字写来源附带的提醒、留下来的旧读数变灰；来源第一次读就降级时也留下控制台链接和提醒；旧 Covey 不推时服务端按 `failing` 补 `status` |
 | v85 | 聊天插件看图（[数据约定 v85](#数据约定-v85聊天插件看图)）：工作台入口能力多可选 `media_read`，消息附件多可选 `resource_key`，`plugin_op` 新增只读动作 `im_media`（单走 `plugin-media` 车道），回执只带网页图片编号和尺寸；聊天页的静默轮询（带 `since_rev` 的 `im_chats`、带 `after_msg_id` 的 `im_messages`）改走 `plugin-poll` 车道，不挡点击类读 |

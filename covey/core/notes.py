@@ -35,8 +35,15 @@ BACKUP_KEEP = 10
 META_CACHE_MAX = 4096
 
 SCOPES = ("topic", "project")
-ACTIONS = ("fetch", "save", "doc_create", "doc_bind", "doc_sync")
-DOC_ACTIONS = ("doc_create", "doc_bind", "doc_sync")
+ACTIONS = ("fetch", "save", "doc_create", "doc_bind", "doc_sync", "doc_unbind", "doc_fetch_view", "doc_comments",
+           "doc_append_excerpt")
+# What changes a note's Feishu binding or writes to its doc: one lane (app/web/web_sync.py lane_of), so an unbind and
+# the bind after it (解绑再换一份) run in the order the page sent them.
+DOC_ACTIONS = ("doc_create", "doc_bind", "doc_sync", "doc_unbind", "doc_append_excerpt")
+# Reads of the bound doc for the page's 精读 view and comment list: a lane of their own, a slow read holds up no write.
+DOC_READ_ACTIONS = ("doc_fetch_view", "doc_comments")
+# What a note that may only be looked at (a group the bot left, a project that has ended) still allows.
+READ_ACTIONS = ("fetch", "doc_fetch_view", "doc_comments")
 SYNC_MODES = ("append", "overwrite_check", "overwrite_force")
 CONFLICT_KINDS = ("local_rev_mismatch", "feishu_rev_changed", "feishu_has_comments_or_rich")
 DOC_TYPES = ("docx", "wiki")
@@ -1012,6 +1019,35 @@ def update_feishu_meta(
         atomic_write_bytes(path, rendered.encode("utf-8"), remake=lambda: ensure_private_dir(path.parent))
         _evict_meta_cache(path)
         return updated
+
+
+def clear_feishu_meta(
+    state_dir: Path | str,
+    scope: str,
+    key: str,
+    *,
+    expected_doc_token: str = "",
+    now: int | None = None,
+) -> tuple[NoteDocument, NoteFeishuMeta | None]:
+    """Take the ``feishu`` binding out of the frontmatter (doc_unbind): ``(the note now, the binding removed)``.
+
+    The body and the other frontmatter keys stay, so an old note can still be moved into a new doc; the doc itself is
+    not touched (it is the owner's, in Feishu). Nothing is written when nothing is bound (the binding removed is None),
+    which also covers a note.md that is not UTF-8: its binding cannot be read. ``expected_doc_token``: the doc the page
+    showed; when the note is bound to another one by now (rebound in another tab) the unbind is refused, ValueError.
+    """
+    clean_scope, clean_key = validate_scope_key(scope, key)
+    path = note_path(state_dir, clean_scope, clean_key)
+    with resource_lock("note", str(path)):
+        current = read_note(state_dir, clean_scope, clean_key)
+        if current.feishu is None:
+            return current, None
+        if expected_doc_token and current.feishu.doc_token != expected_doc_token:
+            raise ValueError("笔记关联的飞书文档已经换过了，请刷新后再解绑")
+        updated = dataclasses.replace(current, feishu=None, updated_at=int(time.time() if now is None else now))
+        atomic_write_bytes(path, render_note(updated).encode("utf-8"), remake=lambda: ensure_private_dir(path.parent))
+        _evict_meta_cache(path)
+        return updated, current.feishu
 
 
 def commit_feishu_sync(

@@ -9,6 +9,7 @@ that are meant named below; and the self-hosted page's tables (web/server/selfho
 deploy's (web/deploy/<platform>/schema.sql, docs/web.md), the known differences named too."""
 from __future__ import annotations
 
+import dataclasses
 import inspect
 import json
 import os
@@ -379,6 +380,44 @@ class HookTest(unittest.TestCase):
         with mock.patch.object(repos_turn, "tail", return_value="仓库块"), \
                 mock.patch.object(memory_turn, "tail", return_value="记忆块"):
             self.assertEqual(self.runs._turn_tail(self.ctx, self.job), "\n\n记忆块\n\n仓库块")
+
+    def test_a_bound_feishu_note_is_named_at_the_tail_and_the_rules_stay_the_same(self):
+        """A topic's 笔记 and its project's 专项总记 bound to Feishu docs are named in the turn's dynamic tail (title, link,
+        doc_token, how to read them when asked); binding one changes the tail only, so the cached rules prefix stays."""
+        topic = "d" * 32
+        ctx = dataclasses.replace(self.ctx, topic_id=topic)
+        with mock.patch.dict(os.environ, {projects.ENV: "1"}):
+            rec = projects.new_record(chat_id="oc_dm", name="笔记专项")
+            projects.create(ctx.state_dir, rec)
+            topics_dir = Path(ctx.state_dir) / "topics" / topic
+            topics_dir.mkdir(parents=True, exist_ok=True)
+            (topics_dir / "topic.json").write_text(json.dumps({"chat_id": "oc_dm", "project": projects.project_field(
+                rec["id"], projects.MEMBER)}), encoding="utf-8")
+            rules_before = self.runs.bridge_rules(ctx, self.job)
+            self.assertEqual(self.runs._turn_tail(ctx, self.job), "")  # Nothing bound: nothing said.
+
+            notes.write_note(ctx.state_dir, "topic", topic, "- 只有本地正文，没关联飞书", base_rev="")
+            self.assertEqual(self.runs._turn_tail(ctx, self.job), "")
+            notes.update_feishu_meta(ctx.state_dir, "topic", topic, notes.NoteFeishuMeta(
+                doc_token="doxcnTopic001", doc_url="https://example.feishu.cn/docx/doxcnTopic001", doc_title="话题精读笔记"))
+            notes.update_feishu_meta(ctx.state_dir, "project", rec["id"], notes.NoteFeishuMeta(
+                doc_token="doxcnProj0001", doc_url="https://example.feishu.cn/wiki/wikcnProj0001", doc_type="wiki",
+                doc_title="专项总记"))
+            tail = self.runs._turn_tail(ctx, self.job)
+            self.assertEqual(self.runs.bridge_rules(ctx, self.job), rules_before)
+            for words in ("《话题精读笔记》", "https://example.feishu.cn/docx/doxcnTopic001", "doxcnTopic001",
+                          "专项「笔记专项」", "《专项总记》", "https://example.feishu.cn/wiki/wikcnProj0001", "doxcnProj0001",
+                          "lark-cli docs +fetch --as user", "lark-cli drive +list-comments --as user"):
+                self.assertIn(words, tail)
+            self.assertTrue(tail.startswith("\n\n"))
+            self.assertNotIn("\n\n", tail[2:])  # One block, beside the memory's and the repositories'.
+
+            projects.set_state(ctx.state_dir, rec["id"], projects.CANCELLED)  # A cancelled project's members are on their own.
+            tail = self.runs._turn_tail(ctx, self.job)
+            self.assertIn("doxcnTopic001", tail)
+            self.assertNotIn("doxcnProj0001", tail)
+            with mock.patch("covey.app.turns.runs.proxy_topic", return_value=True):
+                self.assertEqual(self.runs._turn_tail(ctx, self.job), "")  # A 代答 topic's tail stays empty, as before.
 
     def test_a_resumed_session_with_the_rules_at_system_level_records_the_memory_it_carries(self):
         with mock.patch.object(memory_turn, "record") as record:

@@ -10,6 +10,10 @@ import {
   NOTE_SYNC_MODES,
   NOTE_TITLE_MAX,
   type NoteConflictKind,
+  type NoteDocComment,
+  type NoteDocComments,
+  type NoteDocReply,
+  type NoteDocView,
   type NoteFeishuMeta,
   type NoteMeta,
   type NoteOpAction,
@@ -27,6 +31,9 @@ const PROJECT_ID_RE = /^[0-9a-z]{6,32}$/u;
 const REV_RE = /^[0-9a-f]{1,64}$/u;
 const PARENT_TOKEN_RE = /^[A-Za-z0-9_-]{4,128}$/u;
 const CONFIRM_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/u;
+const DOC_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/u;
+/** 一次 doc_comments 回执里最多带几张评论卡片（Covey 最多读 5 页、每页 100 张） */
+const COMMENTS_MAX = 500;
 // eslint-disable-next-line no-control-regex
 const FEISHU_DOC_URL_RE = /^https:\/\/[^/\s\x00-\x1f\x7f\u0085\u2028\u2029]+\/(docx|wiki)\/[A-Za-z0-9_-]{8,128}(?:[/?#][^\x00-\x1f\x7f\u0085\u2028\u2029]*)?$/u;
 
@@ -177,6 +184,46 @@ export function noteOpShape(
       }
       return out;
     }
+
+    case 'doc_unbind': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope', 'doc_token'], action);
+      if (bad) return { error: bad };
+      if (payload.doc_token === undefined || payload.doc_token === '') return { action, scope };
+      if (typeof payload.doc_token !== 'string' || !DOC_TOKEN_RE.test(payload.doc_token.trim())) {
+        return { error: 'doc_token 格式不合法' };
+      }
+      return { action, scope, doc_token: payload.doc_token.trim() };
+    }
+
+    case 'doc_fetch_view':
+    case 'doc_comments': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope'], action);
+      if (bad) return { error: bad };
+      return { action, scope };
+    }
+
+    case 'doc_append_excerpt': {
+      const bad = checkAllowedKeys(payload, ['action', 'scope', 'excerpt', 'source_topic_key', 'source_seq'], action);
+      if (bad) return { error: bad };
+      if (typeof payload.excerpt !== 'string' || !payload.excerpt.trim()) return { error: 'doc_append_excerpt 要摘录文本 excerpt' };
+      if (Buffer.byteLength(payload.excerpt, 'utf8') > NOTE_MAX_BYTES) {
+        return { error: `摘录太长（最多 ${NOTE_MAX_BYTES} 字节）` };
+      }
+      const out: NoteOpPayload = { action, scope, excerpt: payload.excerpt };
+      if (payload.source_topic_key !== undefined) {
+        if (typeof payload.source_topic_key !== 'string' || !TOPIC_ID_RE.test(payload.source_topic_key)) {
+          return { error: 'source_topic_key 不是合法的话题编号' };
+        }
+        out.source_topic_key = payload.source_topic_key;
+      }
+      if (payload.source_seq !== undefined) {
+        if (typeof payload.source_seq !== 'number' || !Number.isInteger(payload.source_seq) || payload.source_seq < 1) {
+          return { error: 'source_seq 必须是正整数' };
+        }
+        out.source_seq = payload.source_seq;
+      }
+      return out;
+    }
   }
 }
 
@@ -274,6 +321,65 @@ function noteDocOf(v: unknown): NoteOpDoc | undefined {
   return out;
 }
 
+function noteDocViewOf(v: unknown): NoteDocView | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  if (typeof o.markdown !== 'string') return undefined;
+  const out: NoteDocView = { markdown: o.markdown, title: clipText(str(o.title).trim(), 120) };
+  const revId: number | undefined = finite(o.revision_id);
+  if (revId !== undefined && revId >= 0) out.revision_id = Math.round(revId);
+  const fetchedAt: number | undefined = finite(o.fetched_at);
+  if (fetchedAt !== undefined && fetchedAt >= 0) out.fetched_at = Math.round(fetchedAt);
+  if (o.truncated === true) out.truncated = true;
+  return out;
+}
+
+const timeOf = (v: unknown): number => Math.max(0, Math.round(finite(v) ?? 0));
+
+function noteDocReplyOf(v: unknown): NoteDocReply | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const replyId: string = str(o.reply_id).trim();
+  if (!replyId) return undefined;
+  return { reply_id: replyId.slice(0, 64), text: str(o.text), created_at: timeOf(o.created_at) };
+}
+
+function noteDocCommentOf(v: unknown): NoteDocComment | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const commentId: string = str(o.comment_id).trim();
+  if (!commentId) return undefined;
+  const out: NoteDocComment = {
+    comment_id: commentId.slice(0, 64),
+    quote: str(o.quote),
+    text: str(o.text),
+    replies: arr<unknown>(o.replies)
+      .map(noteDocReplyOf)
+      .filter((r: NoteDocReply | undefined): r is NoteDocReply => r !== undefined),
+    created_at: timeOf(o.created_at),
+    updated_at: timeOf(o.updated_at),
+    whole: o.whole === true,
+  };
+  if (o.more_replies === true) out.more_replies = true;
+  return out;
+}
+
+function noteDocCommentsOf(v: unknown): NoteDocComments | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const unresolved: unknown[] = arr<unknown>(o.unresolved);
+  const resolved: unknown[] = arr<unknown>(o.resolved);
+  const cards = (list: unknown[]): NoteDocComment[] =>
+    list
+      .slice(0, COMMENTS_MAX)
+      .map(noteDocCommentOf)
+      .filter((c: NoteDocComment | undefined): c is NoteDocComment => c !== undefined);
+  const out: NoteDocComments = { unresolved: cards(unresolved), resolved: cards(resolved) };
+  // 超过上限被截掉的也算没读全，和 Covey 只读了前几页一样标出来，不悄悄少几条
+  if (o.truncated === true || unresolved.length > COMMENTS_MAX || resolved.length > COMMENTS_MAX) out.truncated = true;
+  return out;
+}
+
 /** v82：整形 note_op 回执里的瞬态 _data 结果 */
 export function noteOpResultOf(v: unknown): NoteOpResult | undefined {
   if (!isObj(v)) return undefined;
@@ -293,5 +399,9 @@ export function noteOpResultOf(v: unknown): NoteOpResult | undefined {
   if (conflict) out.conflict = conflict;
   const doc: NoteOpDoc | undefined = noteDocOf(o.doc);
   if (doc) out.doc = doc;
+  const view: NoteDocView | undefined = noteDocViewOf(o.view);
+  if (view) out.view = view;
+  const comments: NoteDocComments | undefined = noteDocCommentsOf(o.comments);
+  if (comments) out.comments = comments;
   return out;
 }

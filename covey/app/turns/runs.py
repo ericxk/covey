@@ -29,7 +29,7 @@ from covey.app.turns.leftovers import stop_task_leftovers
 from covey.app.butler.butler import butler_turn, family_rules
 from covey.app.prompts import (MEMORY_FIX_RULE, REMEMBER_RULE, bridge_rules, earlier_history, first_turn_message,
                                         home_section, principles_block, context_high, resume_message, resume_reminders,
-                                        turn_tail)
+                                        note_docs_block, turn_tail)
 from covey.app.turns.sessions import mark_system_rules, started_with_system_rules
 from covey.app.turns.recovery_cards import paint_answered
 from covey.app.launch.switch_handoff import capped, relay_handoff
@@ -897,11 +897,14 @@ class Runs:
                 + self._criteria_note(ctx, job) + self._images_note(ctx, job, resumed=resumed))
 
     def _turn_tail(self, ctx: BridgeContext, job: ReplyJob) -> str:
-        """The turn's dynamic block (app/prompts.py turn_tail): the memory's (app/memory/memory_turn.py tail) and the repositories'
-        (app/turns/repos_turn.py tail); none in a 代答 topic. '' while both are empty, as before the overhaul."""
+        """The turn's dynamic block (app/prompts.py turn_tail): the memory's (app/memory/memory_turn.py tail), the repositories'
+        (app/turns/repos_turn.py tail) and the Feishu docs bound as its notes (app/prompts.py note_docs_block); none in a
+        代答 topic. '' while all are empty, as before the overhaul."""
         if proxy_topic(ctx):
             return ""
-        return turn_tail(memory_turn.tail(ctx, job, lambda: self.owner_turn(ctx, job)), repos_turn.tail(ctx, job))
+        topic = str(getattr(job, "topic_id", "") or ctx.topic_id or "")
+        return turn_tail(memory_turn.tail(ctx, job, lambda: self.owner_turn(ctx, job)), repos_turn.tail(ctx, job),
+                         note_docs_block(ctx.state_dir, topic))
 
     def _dead_subagents(self, ctx: BridgeContext, job: ReplyJob) -> dict | None:
         """What the subagents of the topic's last ended task delivered (app/turns/subagent_recovery.py), when that task failed

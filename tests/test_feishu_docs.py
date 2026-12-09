@@ -311,5 +311,88 @@ class FeishuDocsOperationsTest(unittest.TestCase):
                     docs.parse_doc_url(bad_url)
 
 
+class FeishuDocsReadTest(unittest.TestCase):
+    """The page's 精读 view and comment list read a bound doc through ``lark-cli --as user`` and never write to it."""
+
+    def test_fetch_view_reads_im_markdown_title_revision_and_marks_a_cut_body(self) -> None:
+        seen: list[list[str]] = []
+        body = "# 验收方案\n\n---\n📌 - **四维验收**：先看单题质量\n\n## 第一节\n正文"
+
+        def fake_run(argv, **kwargs):
+            seen.append(list(argv))
+            return _proc({"ok": True, "data": {"document": {"document_id": "doxcnView01", "revision_id": 19, "content": body}}})
+
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=fake_run):
+            view = docs.fetch_view("user-prof", "doxcnView01")
+        self.assertEqual(seen[0], ["lark-cli", "--profile", "user-prof", "docs", "+fetch", "--as", "user", "--doc", "doxcnView01",
+                                   "--doc-format", "im-markdown"])
+        self.assertEqual(view, {"markdown": body, "title": "验收方案", "revision_id": 19, "truncated": False})
+
+        # A body whose first line is not the title (an untitled doc) keeps the title empty and the body whole.
+        with mock.patch("covey.feishu.docs.subprocess.run",
+                        return_value=_proc({"data": {"document": {"content": "正文第一行\n# 不是标题"}}})):
+            untitled = docs.fetch_view("", "doxcnView01")
+        self.assertEqual((untitled["title"], untitled["markdown"], untitled["truncated"]), ("", "正文第一行\n# 不是标题", False))
+        self.assertNotIn("revision_id", untitled)
+
+        # Over VIEW_MAX_BYTES: cut on a character boundary and said so at the end, never silently.
+        huge = "# 大文档\n" + "长" * docs.VIEW_MAX_BYTES
+        with mock.patch("covey.feishu.docs.subprocess.run", return_value=_proc({"data": {"document": {"content": huge}}})):
+            cut = docs.fetch_view("", "doxcnView01")
+        self.assertTrue(cut["truncated"])
+        self.assertLessEqual(len(cut["markdown"].encode("utf-8")), docs.VIEW_MAX_BYTES + 200)
+        self.assertTrue(cut["markdown"].endswith(docs.VIEW_CUT_NOTE))
+        with self.assertRaises(ValueError):
+            docs.fetch_view("", " ")
+
+    def test_list_comments_splits_solved_reads_pages_and_marks_more_than_it_read(self) -> None:
+        def card(cid, solved, *texts, more=False):
+            replies = [{"reply_id": f"{cid}-r{i}", "create_time": 1_796_190_400 + i, "content": {"elements": elements}}
+                       for i, elements in enumerate(texts)]
+            return {"comment_id": cid, "is_solved": solved, "is_whole": False, "quote": f"引用{cid}", "create_time": 1_796_190_400,
+                    "update_time": 1_796_190_415, "has_more": more, "reply_list": {"replies": replies}}
+
+        text = lambda words: {"type": "text_run", "text_run": {"text": words}}  # noqa: E731
+        pages = {
+            "": {"items": [card("c1", False, [text("这段要改 "), {"type": "person", "person": {"user_id": "ou_x"}}],
+                                [text("回复一句")]),
+                           card("c2", True, [text("看 "), {"type": "docs_link", "docs_link": {"url": "https://example.feishu.cn/docx/x"}}])],
+                 "has_more": True, "page_token": "p2"},
+            "p2": {"items": [card("c3", False, [text("第二页的评论")], more=True)], "has_more": False, "page_token": ""},
+        }
+        seen: list[list[str]] = []
+
+        def fake_run(argv, **kwargs):
+            seen.append(list(argv))
+            token = argv[argv.index("--page-token") + 1] if "--page-token" in argv else ""
+            return _proc({"ok": True, "data": {"file_type": "docx", **pages[token]}})
+
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=fake_run):
+            listed = docs.list_comments("", "doxcnCmt01")
+        self.assertEqual(len(seen), 2)
+        self.assertEqual(seen[0][1:], ["drive", "+list-comments", "--as", "user", "--token", "doxcnCmt01", "--type", "docx",
+                                       "--solved-status", "all", "--page-size", "100", "--format", "json"])
+        self.assertEqual(seen[1][-2:], ["--page-token", "p2"])
+        self.assertFalse(listed["truncated"])
+        self.assertEqual([c["comment_id"] for c in listed["unresolved"]], ["c1", "c3"])
+        self.assertEqual([c["comment_id"] for c in listed["resolved"]], ["c2"])
+        first = listed["unresolved"][0]
+        self.assertEqual(first["text"], "这段要改 @某人")
+        self.assertEqual(first["quote"], "引用c1")
+        self.assertEqual(first["replies"], [{"reply_id": "c1-r1", "text": "回复一句", "created_at": 1_796_190_401}])
+        self.assertEqual((first["created_at"], first["updated_at"], first["whole"]), (1_796_190_400, 1_796_190_415, False))
+        self.assertNotIn("more_replies", first)
+        self.assertTrue(listed["unresolved"][1]["more_replies"])
+        self.assertEqual(listed["resolved"][0]["text"], "看 https://example.feishu.cn/docx/x")
+
+        # Still more after COMMENT_PAGES pages: stop there and say the list is cut.
+        endless = {"items": [card("cx", False, [text("又一条")])], "has_more": True, "page_token": "next"}
+        with mock.patch("covey.feishu.docs.subprocess.run", return_value=_proc({"data": endless})) as run:
+            capped = docs.list_comments("", "doxcnCmt01")
+        self.assertEqual(run.call_count, docs.COMMENT_PAGES)
+        self.assertTrue(capped["truncated"])
+        self.assertEqual(len(capped["unresolved"]), docs.COMMENT_PAGES)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1313,6 +1313,13 @@ export class WorkbenchSyncService {
             'force', (coalesce(outbox.payload->>'force', 'false') = 'true'),
             'compacted', true
           )
+        when outbox.kind = 'note_op' and outbox.payload->>'action' = 'doc_append_excerpt'
+          then jsonb_build_object(
+            'action', 'doc_append_excerpt',
+            'scope', coalesce(outbox.payload->>'scope', ''),
+            'excerpt_bytes', octet_length(coalesce(outbox.payload->>'excerpt', '')),
+            'compacted', true
+          )
         when outbox.kind = 'note_op' and outbox.payload->>'action' = 'doc_sync' and outbox.payload ? 'append_markdown'
           then jsonb_build_object(
             'action', 'doc_sync',
