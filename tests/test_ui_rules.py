@@ -1761,6 +1761,11 @@ class PluginsPageTest(unittest.TestCase):
         css = self.read("plugins.css")
         self.assertNotIn("min-height: var(--hit)", css.split("@layer phone", 1)[1])
         self.assertIn(".cv.m .plg-li {", css)
+        # 带控件的配置行在电脑和手机都是放不下就整块换行，标题不被挤成一字一行（U55）
+        self.assertIn(".cv .plg-item-ctrl {\n    flex-wrap: wrap;", css)
+        self.assertIn(".cv .plg-item-ctrl > .st-item-t {", css)
+        page = self.read("settings/PluginSettingsPage.tsx")
+        self.assertIn("enumControlKind(opts.map((o) => o.label)) === 'seg'", page)
 
     def test_detail_header_settings_in_place_and_one_line_footer(self):
         detail = self.read("settings/PluginDetail.tsx")

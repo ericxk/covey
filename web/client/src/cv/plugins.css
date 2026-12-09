@@ -835,18 +835,18 @@
     flex-wrap: wrap;
   }
 
-  /* 电脑上控件比标题宽时整块换到下一行靠右，标题不再被挤成一字一行（手机上本来就是竖排） */
-  .cv:not(.m) .plg-item-ctrl {
+  /* 控件比标题宽时整块换到下一行靠右，标题不再被挤成一字一行（电脑和手机一样，手机标题列起步窄一些） */
+  .cv .plg-item-ctrl {
     flex-wrap: wrap;
     row-gap: var(--sp-2);
   }
 
-  .cv:not(.m) .plg-item-ctrl > .st-item-t {
+  .cv .plg-item-ctrl > .st-item-t {
     flex: 1 1 220px;
     min-width: 0;
   }
 
-  .cv:not(.m) .plg-item-ctrl > .plg-ctrl-slot {
+  .cv .plg-item-ctrl > .plg-ctrl-slot {
     margin-left: auto;
     max-width: 100%;
   }
@@ -2714,7 +2714,11 @@
   .cv.m .plg-item-ctrl {
     flex-direction: row;
     align-items: center;
-    gap: var(--sp-3);
+    gap: var(--sp-2) var(--sp-3);
+  }
+
+  .cv.m .plg-item-ctrl > .st-item-t {
+    flex-basis: 140px;
   }
 
   .cv.m .plg-item-stack {

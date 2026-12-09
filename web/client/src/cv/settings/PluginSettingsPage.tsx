@@ -18,7 +18,7 @@ import type {
   PluginSettingsViewData,
 } from '@shared/api.interface';
 import { newOpId } from '@client/src/hooks/use-workbench';
-import { PLUGINS_TO } from '../plugins';
+import { PLUGINS_TO, enumControlKind } from '../plugins';
 import { sendOp } from '../sendOp';
 import { ConfirmOffSwitch, PluginModelBindingPicker, PluginRemoteList } from './PluginSettingsControls';
 
@@ -315,7 +315,7 @@ export const PluginSettingsPage: React.FC<{
                             {field.description ? <div className="st-item-d">{field.description}</div> : null}
                           </div>
                           <div className="plg-ctrl-slot">
-                            {opts.length <= 4 ? (
+                            {enumControlKind(opts.map((o) => o.label)) === 'seg' ? (
                               <div className="st-seg" role="group" aria-label={field.label}>
                                 {opts.map((o) => (
                                   <button
