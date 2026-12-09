@@ -160,7 +160,8 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   // 手机话题页滚下去顶上一大片空白。挂上后要在 passive effect 里再量，每次提交后也量（上面的组随数据变高变矮）
   const vr = read('lib/virtual.tsx');
   assert.match(vr, /useEffect\(watch, \[\]\)/u, '挂上后父元素 ref 已就位时再量列表位置');
-  assert.match(vr, /useLayoutEffect\(watch\)/u, '每次提交后量列表位置');
+  assert.doesNotMatch(vr, /useLayoutEffect\(watch\);/u, '不得用无依赖 useLayoutEffect(watch) 在每次滚动重绘强测布局');
+  assert.match(vr, /MutationObserver/u, '滚动区顶层增删组由直接子元素 MutationObserver 接管重测');
   assert.doesNotMatch(vr, /\}, \[scroller\]\);/u, '只按 scroller 这个 ref 对象重跑的 effect 第一次拿到的是 null');
   // 保活页隐藏态用 display:none + inert 彻底退出布局流与无障碍命中树，保留冻结挡板与两帧解冻
   const ka = read('lib/keepAlive.tsx');
@@ -170,7 +171,8 @@ test('接线：Markdown 不订阅快照；同步时刻、游标不进快照缓�
   assert.match(ka, /<FreezeGate open=\{live\}>/u);
   assert.match(ka, /requestAnimationFrame\(\(\) => startTransition\(\(\) => setLive\(true\)\)\)/u, '露出来下一帧才解冻');
   const conv = read('cv/Conversation.tsx');
-  assert.match(conv, /useTurns\(topicKey, !room \|\| !!room\.lead \|\| isPureButlerRoom\)/u, '全部动态不另拉单话题 200 轮，纯管家与负责人按需拉取自身队列与运行态');
+  assert.match(conv, /const needOwnTurns: boolean = !room \|\| leadHasQuestion;/u, '纯管家与全部动态不双发单话题 turns，专项负责人仅存在待答问题卡时按需拉取');
+  assert.match(conv, /useTurns\(topicKey, needOwnTurns\)/u, 'Conversation 按 needOwnTurns 门控单话题 turns 拉取');
   assert.doesNotMatch(conv, /useState<\{ key: string; text: string \}>/u, '草稿不在对话组件的 state 里');
   assert.match(conv, /<PendingList /u);
   assert.match(conv, /<QuestionSlot /u);

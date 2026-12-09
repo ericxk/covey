@@ -95,7 +95,8 @@ import { groupKey, isHlMatch, useFeedWindow, type HlTarget } from './useFeedWind
 import { useConvRoute } from './useConvRoute';
 import { useConvStop } from './useConvStop';
 import { scrollBehavior } from './scrollMotion';
-import { TurnActionsCtx } from './AnswerFoot';
+import { TurnActionsCtx, syncTopicStatusIndex } from './AnswerFoot';
+import { ExcerptFloat } from './Md';
 import type { ShareRound, ShareSpeaker } from './shareFormat';
 
 const ShareModalLazy = React.lazy(() => import('./ShareModal').then((m) => ({ default: m.ShareModal })));
@@ -182,8 +183,21 @@ export const Conversation: React.FC<{
     () => (roomScope ? { scope: roomScope, project: roomProject, role: room?.role, unreadOnly: room?.unreadOnly } : undefined),
     [roomScope, roomProject, room?.role, room?.unreadOnly],
   );
-  // 纯管家页同样拉取管家自身轮次（拿到真实排队队列、停止状态与独立运行态）；全部动态为多路聚合不拉单话题 turns
-  const tq = useTurns(topicKey, !room || !!room.lead || isPureButlerRoom);
+  // 首帧无通知预填轻量话题状态索引，effect 统一派发给已挂载的附带条 chip（TurnAttachments 零快照订阅）
+  syncTopicStatusIndex(snap?.topics, false);
+  useEffect(() => {
+    syncTopicStatusIndex(snap?.topics, true);
+  }, [snap?.topics]);
+  const topicOverlayOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
+  // 纯管家与全部动态不双发 /turns；专项负责人仅存在待答/可恢复问题卡或进行中答题操作时按需拉取自身 turns
+  const leadHasQuestion: boolean = Boolean(
+    room?.lead && (
+      topicOverlayOps.some((op: PendingOp) => op.intent.type === 'answer')
+      || Boolean(snap?.questions.some((q: QuestionView) => q.topic_key === topicKey && (isOpenQuestion(q) || q.restorable)))
+    ),
+  );
+  const needOwnTurns: boolean = !room || leadHasQuestion;
+  const tq = useTurns(topicKey, needOwnTurns);
   const rq = useRoomTurns(
     !!room,
     roomProject,
@@ -274,7 +288,6 @@ export const Conversation: React.FC<{
   const topicKeyRef = useRef<string>(topicKey);
   topicKeyRef.current = topicKey;
   const recallingQueueJobsRef = useRef<Set<string>>(new Set());
-  const topicOverlayOps: readonly PendingOp[] = useTopicOverlayOps(topicKey);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -300,24 +313,28 @@ export const Conversation: React.FC<{
   const sendOutbox = useSendOutbox();
   const elCache = useRef<Map<string, React.ReactElement>>(new Map());
   const quoteFns = useRef<WeakMap<RoomTurn, () => void>>(new WeakMap());
+  const replyActions = useRef<WeakMap<RoomTurn, { label: string; onClick: () => void }>>(new WeakMap());
+  const editResendFns = useRef<Map<string, { recall: RecallDraft; fn: () => void }>>(new Map());
   const actRef = useRef<{
     quoteOf: (t: RoomTurn) => void;
     putQuote: (q: QuoteRef) => void;
     replyCollab: (t: RoomTurn, c: CollabView | undefined) => void;
+    fillRecall: (draft: RecallDraft) => void;
   }>({
     quoteOf: () => undefined,
     putQuote: () => undefined,
     replyCollab: () => undefined,
+    fillRecall: () => undefined,
   });
 
-  // 精简快照里归档话题没有 config：退回轮次接口回的
-  const snapTopic: SnapshotTopic | undefined = snap?.topics.find((t: SnapshotTopic) => t.key === topicKey);
+  // 精简快照里归档话题没有 config：退回轮次接口回的；复用 topicMap O(1) 查找避免线性扫描全量话题
+  const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
+  const snapTopic: SnapshotTopic | undefined = topicMap.get(topicKey);
   const fullTopic = tq.data?.topic;
   const topic: SnapshotTopic | undefined = useMemo(
     () => withTurnsConfig(snapTopic, fullTopic) ?? (fullTopic as SnapshotTopic | undefined),
     [snapTopic, fullTopic],
   );
-  const topicMap: Map<string, SnapshotTopic> = useMemo(() => new Map<string, SnapshotTopic>((snap?.topics ?? []).map((t: SnapshotTopic) => [t.key, t])), [snap?.topics]);
   const turns: TurnView[] = useMemo(() => (isPlaceholderData ? [] : (data?.turns ?? [])), [data, isPlaceholderData]);
   const outbox: OutboxView[] = data?.outbox ?? [];
   const ownOutbox: OutboxView[] = useMemo(() => filterOwnOutbox(outbox, topicKey), [outbox, topicKey]);
@@ -327,10 +344,10 @@ export const Conversation: React.FC<{
   const failIdx: ReadonlyMap<string, FailedSay> = useMemo(() => failedSayIndex(outbox, failedLocal), [outbox, failedLocal]);
   const failedTurns: ReadonlyMap<string, FailedSay> = useMemo(() => failedTurnsOf(turns, failIdx), [turns, failIdx]);
   const roomKind: ConversationRoomKind = !room ? 'topic' : room.lead ? 'lead' : 'butler';
-  // 三类房间统一只认本会话主角自己的真实轮次：普通话题、负责人与纯管家页优先读 tq.data，全部动态页无单一主角运行态
+  // 三类房间统一只认本会话主角自己的真实轮次：普通话题读 tq.data，纯管家与负责人优先读已有 tq.data 或已落地的房间轮次，全部动态页无单一主角运行态
   const ownTurnsReady: boolean = isActivityRoom
     ? false
-    : !room || room.lead
+    : !room
       ? (!!tq.data && !tq.isPlaceholderData)
       : ((!!tq.data && !tq.isPlaceholderData) || (!!rq.data && (rq.isFetchedAfterMount || isRoomFetched(roomSpec ?? null))));
   const ownTurns: TurnView[] = useMemo(() => {
@@ -482,7 +499,7 @@ export const Conversation: React.FC<{
   const steerTargetJobId: string = !isActivityRoom && !answering && !stopping && !(waiting && !isLeadTopic(topic)) && !steerQueues(topic, running)
     ? liveJobId
     : '';
-  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, hasMentionTrigger, activityTargetLabel } = useConvRoute({
+  const { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: routeCanQueue, isMentionOpen, activityTargetLabel } = useConvRoute({
     room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId: steerTargetJobId, paneActive,
   });
   const onScroll = (): void => {
@@ -491,7 +508,7 @@ export const Conversation: React.FC<{
     scrolled();
     onFeedScroll();
   };
-  const turnTopic = (key: string): SnapshotTopic | undefined => snap?.topics.find((x: SnapshotTopic) => x.key === key);
+  const turnTopic = (key: string): SnapshotTopic | undefined => topicMap.get(key);
   /** 失败的这句往哪儿修：发给谁就修谁的配置（管家去设置 → 模型，负责人和话题就地换配置） */
   const failFixOf = (p: Pending, reason: string): FailFix | null => {
     const target: string = (p.targetTopicKey || topicKey).trim();
@@ -548,7 +565,7 @@ export const Conversation: React.FC<{
     return res;
   };
   const isRecallBlocked = (eventTarget?: EventTarget | null): boolean => {
-    if (hasMentionTrigger || queueEditing || Boolean(shareKey) || Boolean(forwardKey) || Boolean(sel)) return true;
+    if (isMentionOpen() || queueEditing || Boolean(shareKey) || Boolean(forwardKey) || Boolean(sel)) return true;
     if (typeof document === 'undefined') return false;
     if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-radix-popper-content-wrapper], [data-testid="mention-list"], .lb, .composer.big')) {
       return true;
@@ -796,6 +813,31 @@ export const Conversation: React.FC<{
   const stableQuote = useCallback((t: RoomTurn): void => actRef.current.quoteOf(t), []);
   const stablePutQuote = useCallback((q: QuoteRef): void => actRef.current.putQuote(q), []);
   const stableReplyCollab = useCallback((t: RoomTurn, c: CollabView | undefined): void => actRef.current.replyCollab(t, c), []);
+  const stableAnswerHere = useCallback((): void => { scrollPaneToQuestion(paneRoot.current); }, [paneRoot]);
+  const stableClearComposer = useCallback((): void => input.current?.clear(), []);
+  const locationKeyRef = useRef<string>(location.key);
+  locationKeyRef.current = location.key;
+  const stableJump = useCallback((seq: number, tk?: string): void => {
+    setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: locationKeyRef.current }));
+  }, [setJump]);
+  const prevRecentOpsRef = useRef<OutboxView[]>([]);
+  const recentOps: OutboxView[] = useMemo(() => {
+    const next: OutboxView[] = ownOutbox
+      .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op')
+      .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true))
+      .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
+      .slice(0, 3);
+    const prev: OutboxView[] = prevRecentOpsRef.current;
+    if (
+      prev.length === next.length
+      && prev.every((o: OutboxView, i: number) => o.op_id === next[i].op_id && o.state === next[i].state && o.message === next[i].message)
+    ) {
+      return prev;
+    }
+    prevRecentOpsRef.current = next;
+    return next;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ownOutbox, now]);
 
   if (isError && !data) {
     return (
@@ -808,11 +850,6 @@ export const Conversation: React.FC<{
       </div>
     );
   }
-  const recentOps: OutboxView[] = ownOutbox
-    .filter((o: OutboxView) => o.kind !== 'say' && o.kind !== 'seen' && o.kind !== 'steps_fetch' && o.kind !== 'share_doc' && o.kind !== 'queue_edit' && o.kind !== 'note_op')
-    .filter((o: OutboxView) => !(o.kind === 'answer' && o.payload?.aside !== true && o.payload?.restore !== true))
-    .filter((o: OutboxView) => (isOutboxDone(o) ? (ageMs(o.created_at) ?? 0) < 60000 : isOutboxFailed(o) ? (ageMs(o.created_at) ?? 0) < 30 * 60000 : true))
-    .slice(0, 3);
   const queued: { placeholder: string; hint: string } | null = !waiting && steerQueues(topic, running) ? queuedWords(topicWho, desktop) : null;
   const canQueueSend: boolean = ((webContract ?? 0) >= 72 || queuedJobs.length > 0) && !readonly && !answering && !(waiting && !isLeadTopic(topic))
     && !isActivityRoom && routeCanQueue;
@@ -1027,7 +1064,36 @@ export const Conversation: React.FC<{
     }
     return f;
   };
-  actRef.current = { quoteOf, putQuote, replyCollab };
+  const replyActionOf = (rt: RoomTurn, label: string): { label: string; onClick: () => void } => {
+    const prev = replyActions.current.get(rt);
+    if (prev && prev.label === label) return prev;
+    const next = { label, onClick: quoteFn(rt) };
+    replyActions.current.set(rt, next);
+    return next;
+  };
+  const editResendFn = (key: string, recall: RecallDraft | null): (() => void) | undefined => {
+    if (!recall) return undefined;
+    const hit = editResendFns.current.get(key);
+    if (hit) {
+      hit.recall = recall;
+      return hit.fn;
+    }
+    if (editResendFns.current.size > 1000) editResendFns.current.clear();
+    const entry = {
+      recall,
+      fn: () => actRef.current.fillRecall(entry.recall),
+    };
+    editResendFns.current.set(key, entry);
+    return entry.fn;
+  };
+  actRef.current = {
+    quoteOf,
+    putQuote,
+    replyCollab,
+    fillRecall: (draft: RecallDraft) => {
+      fillRecallToComposer(draft, { warnFiles: true });
+    },
+  };
   const routeEl = (o: RoomTurn): React.ReactNode => {
     if (!o.route) return undefined;
     const v = o.routeView;
@@ -1129,7 +1195,7 @@ export const Conversation: React.FC<{
                     onQuote={room ? stableQuote : undefined}
                     onPutQuote={stablePutQuote}
                     onReplyCollab={stableReplyCollab}
-                    onAnswerHere={askingLeadKey ? () => scrollPaneToQuestion(paneRoot.current) : undefined}
+                    onAnswerHere={askingLeadKey ? stableAnswerHere : undefined}
                     askingLeadKey={askingLeadKey}
                     homeRead={actHomeRead}
                     showReplyAction={isActivityRoom}
@@ -1158,7 +1224,7 @@ export const Conversation: React.FC<{
                     onQuote={room ? stableQuote : undefined}
                     onPutQuote={stablePutQuote}
                     onReplyCollab={stableReplyCollab}
-                    onAnswerHere={askingLeadKey ? () => scrollPaneToQuestion(paneRoot.current) : undefined}
+                    onAnswerHere={askingLeadKey ? stableAnswerHere : undefined}
                     askingLeadKey={askingLeadKey}
                     isActivityRoom={isActivityRoom}
                     homeReads={snap?.room_reads ?? null}
@@ -1198,7 +1264,7 @@ export const Conversation: React.FC<{
                       ));
                     })() : undefined}
                     hideBody={!!g.agent && stopWords(g.agent)}
-                    onEditResend={topicStoppedRecall ? () => fillRecallToComposer(topicStoppedRecall, { warnFiles: true }) : undefined}
+                    onEditResend={editResendFn(row.key, topicStoppedRecall)}
                     topicKey={topicKey}
                     liveTopic={g.agent && isRunningTurn(g.agent) ? topic : undefined}
                     replyRef={g.agent ? replyMap.get(g.agent.key) : undefined}
@@ -1236,17 +1302,22 @@ export const Conversation: React.FC<{
                       const butlerLeadGoes: HandoverGo[] = isPureButlerRoom && rt.topic_key === butlerKey && ag.handed?.length
                         ? handoverGoes(ag, snap).filter((go: HandoverGo) => go.key.startsWith('lead:'))
                         : [];
-                      const handoverCard: React.ReactNode = butlerLeadGoes.length ? (
-                        <div className="butler-ho-card" data-testid="butler-handover-card">
-                          <span className="butler-ho-label short">已转交</span>
-                          {butlerLeadGoes.map((go: HandoverGo) => (
-                            <Link key={go.key} to={`${go.to}/chat`} className="butler-ho-link">
-                              <span>{go.text} 负责人</span>
-                              <span className="butler-ho-go short">前往专项 ›</span>
-                            </Link>
-                          ))}
-                        </div>
-                      ) : undefined;
+                      const handoverCard: React.ReactNode = butlerLeadGoes.length
+                        ? keep(
+                            `ho|${oid(ag)}|${butlerLeadGoes.map((go: HandoverGo) => `${go.key}:${go.to}:${go.text}`).join(',')}`,
+                            () => (
+                              <div className="butler-ho-card" data-testid="butler-handover-card">
+                                <span className="butler-ho-label short">已转交</span>
+                                {butlerLeadGoes.map((go: HandoverGo) => (
+                                  <Link key={go.key} to={`${go.to}/chat`} className="butler-ho-link">
+                                    <span>{go.text} 负责人</span>
+                                    <span className="butler-ho-go short">前往专项 ›</span>
+                                  </Link>
+                                ))}
+                              </div>
+                            ),
+                          )
+                        : undefined;
                       return (
                         <AgentTurn
                           turn={ag}
@@ -1254,7 +1325,7 @@ export const Conversation: React.FC<{
                           who={sp.name}
                           avatar={faceEl(sp)}
                           onQuote={quoteFn(rt)}
-                          onEditResend={roomStoppedRecall ? () => fillRecallToComposer(roomStoppedRecall, { warnFiles: true }) : undefined}
+                          onEditResend={editResendFn(rt.key, roomStoppedRecall)}
                           roomKey={rt.key}
                           brief
                           replyRef={replyMap.get(ag.key)}
@@ -1262,7 +1333,7 @@ export const Conversation: React.FC<{
                           autoReport={row.autoReport}
                           hideBody={stopWords(ag)}
                           homeRead={turnHomeRead}
-                          replyAction={isActivityRoom ? { label: replyLabel, onClick: quoteFn(rt) } : undefined}
+                          replyAction={isActivityRoom ? replyActionOf(rt, replyLabel) : undefined}
                           handoverCard={handoverCard}
                           fail={failed ? (() => {
                             const isButlerTurn: boolean = rt.topic_key === butlerKey || turnTopic(rt.topic_key)?.kind === 'butler';
@@ -1289,7 +1360,7 @@ export const Conversation: React.FC<{
                     agent={g.agent}
                     hl={hl?.seq ?? null}
                     who={who}
-                    onEditResend={plainStoppedRecall ? () => fillRecallToComposer(plainStoppedRecall, { warnFiles: true }) : undefined}
+                    onEditResend={editResendFn(row.key, plainStoppedRecall)}
                     autoReport={row.autoReport}
                     opNotes={recentOps.length ? recentOps : undefined}
                     lastOwnerKey={lastOwnerKey}
@@ -1300,7 +1371,7 @@ export const Conversation: React.FC<{
           })}
           {question && (hold || (!!data && !isPlaceholderData)) ? (
             <div data-question-anchor="1" ref={askEl} className={readonly ? 'q-ro' : undefined} aria-disabled={readonly ? true : undefined} style={hold ? { visibility: 'hidden' } : undefined}>
-              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={() => input.current?.clear()} readonly={!!readonly} />
+              <QuestionSlot topicKey={topicKey} form={form} onWrite={focusComposer} onSubmitted={stableClearComposer} readonly={!!readonly} />
             </div>
           ) : null}
           <PendingList topicKey={topicKey} turns={turns} outbox={outbox} loaded={loaded} room={!!room} hasCustomEmpty={Boolean(empty)} queueBubbleOn={queueBubbleOn} queuedJobs={queuedJobs} onResend={readonly ? undefined : resendPendingAsNew} canResendFor={readonly ? undefined : canResendPending} resendLabelFor={readonly ? undefined : resendLabelFor} onRestore={readonly ? undefined : restorePendingToComposer} canRestoreFor={readonly ? undefined : canRestorePending} fixFor={failFixOf} onFix={runFailFix} />
@@ -1344,8 +1415,9 @@ export const Conversation: React.FC<{
         </div>
       ) : null}
       {marks.length > 1 ? (
-        <JumpRail marks={marks} feed={box} onJump={(seq: number, tk?: string) => setJump((j) => ({ seq, topicKey: tk, id: (j?.id ?? 0) + 1, at: location.key }))} />
+        <JumpRail marks={marks} feed={box} onJump={stableJump} />
       ) : null}
+      <ExcerptFloat containerRef={box} />
       {sel ? (
         <SelectionToolbar
           selection={sel}

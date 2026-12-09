@@ -1,4 +1,4 @@
-import React, { useContext, useState } from 'react';
+import React, { useCallback, useContext, useState, useSyncExternalStore } from 'react';
 import {
   BookmarkPlus,
   Check,
@@ -18,7 +18,7 @@ import { Link } from 'react-router-dom';
 import { toast } from 'sonner';
 import type { ArtifactItem, SnapshotTopic, StartedTopic, TurnRanWith, TurnView } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
-import { useMemoryIndex, useSnapshot } from '@client/src/hooks/use-workbench';
+import { useMemoryIndex } from '@client/src/hooks/use-workbench';
 import { Sheet } from './m/Sheet';
 import { NoteExcerptCtx } from './noteExcerptCtx';
 import { artifactFold, fileSize, type ArtifactFold as Fold } from './artifactList';
@@ -52,9 +52,87 @@ function outputBits(t: TurnView): string[] {
   return out;
 }
 
+export interface TopicChipStatus {
+  cls: ' wait' | ' run' | '';
+  harnessTitle?: string;
+}
+
+const topicStatusMap = new Map<string, TopicChipStatus>();
+const topicStatusListeners = new Map<string, Set<() => void>>();
+const pendingStatusNotify = new Set<string>();
+let lastSyncedTopics: readonly SnapshotTopic[] | null = null;
+
+/** 按话题 key 读取附带条所需的轻量运行/等待状态与 Harness 显示名 */
+export function getTopicChipStatus(key: string): TopicChipStatus | undefined {
+  return topicStatusMap.get(key);
+}
+
+/** 按单个话题 key 订阅状态变化：仅当该话题的 wait/run 或 harness_title 真变化时才触发通知 */
+export function subscribeTopicChipStatus(key: string, listener: () => void): () => void {
+  let set: Set<() => void> | undefined = topicStatusListeners.get(key);
+  if (!set) {
+    set = new Set<() => void>();
+    topicStatusListeners.set(key, set);
+  }
+  set.add(listener);
+  return () => {
+    const cur: Set<() => void> | undefined = topicStatusListeners.get(key);
+    if (!cur) return;
+    cur.delete(listener);
+    if (cur.size === 0) topicStatusListeners.delete(key);
+  };
+}
+
+/** 将最新快照话题同步进轻量状态索引；notify=false 可用于首帧预填，随后由 effect 统一派发通知 */
+export function syncTopicStatusIndex(topics: readonly SnapshotTopic[] | undefined, notify = true): void {
+  if (topics && topics !== lastSyncedTopics) {
+    lastSyncedTopics = topics;
+    const present = new Set<string>();
+    for (const t of topics) {
+      present.add(t.key);
+      const cls: TopicChipStatus['cls'] = isWaiting(t) ? ' wait' : isRunning(t) ? ' run' : '';
+      const harnessTitle: string | undefined = t.harness_title;
+      const prev: TopicChipStatus | undefined = topicStatusMap.get(t.key);
+      if (!prev || prev.cls !== cls || prev.harnessTitle !== harnessTitle) {
+        topicStatusMap.set(t.key, { cls, harnessTitle });
+        if (topicStatusListeners.has(t.key)) pendingStatusNotify.add(t.key);
+      }
+    }
+    for (const key of topicStatusMap.keys()) {
+      if (!present.has(key)) {
+        topicStatusMap.delete(key);
+        if (topicStatusListeners.has(key)) pendingStatusNotify.add(key);
+      }
+    }
+  }
+  if (!notify || !pendingStatusNotify.size) return;
+  const keys: string[] = Array.from(pendingStatusNotify);
+  pendingStatusNotify.clear();
+  for (const key of keys) {
+    const set: Set<() => void> | undefined = topicStatusListeners.get(key);
+    if (set) for (const cb of set) cb();
+  }
+}
+
+const StartedTopicChip = React.memo(function StartedTopicChip({ s }: { s: StartedTopic }) {
+  const subscribe = useCallback((cb: () => void) => subscribeTopicChipStatus(s.key, cb), [s.key]);
+  const getSnap = useCallback(() => getTopicChipStatus(s.key), [s.key]);
+  const status: TopicChipStatus | undefined = useSyncExternalStore(subscribe, getSnap, getSnap);
+  const cls: string = status?.cls ?? '';
+  return (
+    <Link to={`/topics/${encodeURIComponent(s.key)}`} className={`att-chip${cls}`}>
+      <span className="att-chip-in">
+        <span className="att-chip-t">
+          → <b>T{s.number}</b> {s.title}
+          {s.harness ? ` · ${harnessName(s.harness, status?.harnessTitle)}` : ''}
+        </span>
+      </span>
+    </Link>
+  );
+});
+
 /** 回答第 3 块：附带条，把开的话题、产物、改动与完成标准收成一排小块，点开看明细 */
-export const TurnAttachments: React.FC<{ turn: TurnView }> = ({ turn }) => {
-  const { data: snap } = useSnapshot();
+export const TurnAttachments: React.FC<{ turn: TurnView }> = React.memo(function TurnAttachments({ turn }) {
   const started: StartedTopic[] = turn.started_topics ?? [];
   const artFold: Fold | null = artifactFold(turn.artifacts);
   const delivBits: string[] = deliveryBits(turn.delivery);
@@ -72,20 +150,9 @@ export const TurnAttachments: React.FC<{ turn: TurnView }> = ({ turn }) => {
   return (
     <div className="turn-atts" data-testid="turn-attachments">
       <div className="turn-atts-row">
-        {started.map((s: StartedTopic) => {
-          const t: SnapshotTopic | undefined = snap?.topics.find((x: SnapshotTopic) => x.key === s.key);
-          const cls: string = t && isWaiting(t) ? ' wait' : t && isRunning(t) ? ' run' : '';
-          return (
-            <Link key={s.key} to={`/topics/${encodeURIComponent(s.key)}`} className={`att-chip${cls}`}>
-              <span className="att-chip-in">
-                <span className="att-chip-t">
-                  → <b>T{s.number}</b> {s.title}
-                  {s.harness ? ` · ${harnessName(s.harness, t?.harness_title)}` : ''}
-                </span>
-              </span>
-            </Link>
-          );
-        })}
+        {started.map((s: StartedTopic) => (
+          <StartedTopicChip key={s.key} s={s} />
+        ))}
 
         {artFold ? (
           <button
@@ -199,7 +266,7 @@ export const TurnAttachments: React.FC<{ turn: TurnView }> = ({ turn }) => {
       ) : null}
     </div>
   );
-};
+});
 
 /** 回答页脚上的「分享 / 转负责人」动作上下文：由 Conversation 稳定提供，避免打断 React.memo */
 export interface TurnActions {
@@ -218,7 +285,7 @@ export const AnswerFoot: React.FC<{
   process?: { label: string; open: boolean; onToggle: () => void };
   /** 移入尾行的引用入口 */
   onQuote?: () => void;
-}> = ({ turn, copy: what, process, onQuote }) => {
+}> = React.memo(function AnswerFoot({ turn, copy: what, process, onQuote }) {
   const desktop: boolean = useIsDesktop();
   const actions = useContext(TurnActionsCtx);
   const excerptCtx = useContext(NoteExcerptCtx);
@@ -526,4 +593,4 @@ export const AnswerFoot: React.FC<{
       ) : null}
     </div>
   );
-};
+});

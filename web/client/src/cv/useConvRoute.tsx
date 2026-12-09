@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { ArrowDown } from 'lucide-react';
 import { toast } from 'sonner';
 import type { CollabView, RoomScopeKind, SayDelivery, SayFile, SayQuote, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
@@ -38,9 +38,112 @@ import {
 } from './collab';
 
 
+interface MentionLocalState {
+  trigger: Trigger | null;
+  active: number;
+}
+
+interface MentionLocalStore {
+  getState: () => MentionLocalState;
+  setTrigger: (t: Trigger | null, resetActive?: boolean) => void;
+  setActive: (next: number | ((cur: number) => number)) => void;
+  subscribe: (fn: () => void) => () => void;
+}
+
+function createMentionLocalStore(): MentionLocalStore {
+  let state: MentionLocalState = { trigger: null, active: 0 };
+  const listeners = new Set<() => void>();
+  const emit = (): void => {
+    for (const fn of listeners) fn();
+  };
+  return {
+    getState: () => state,
+    setTrigger: (t: Trigger | null, resetActive = false) => {
+      const nextActive: number = resetActive ? 0 : state.active;
+      const sameTrig: boolean = state.trigger === t
+        || (Boolean(state.trigger) && Boolean(t)
+          && state.trigger!.query === t!.query
+          && state.trigger!.from === t!.from
+          && state.trigger!.to === t!.to
+          && Boolean(state.trigger!.composing) === Boolean(t!.composing));
+      if (sameTrig && nextActive === state.active) return;
+      state = { trigger: t, active: nextActive };
+      emit();
+    },
+    setActive: (next: number | ((cur: number) => number)) => {
+      const val: number = typeof next === 'function' ? next(state.active) : next;
+      if (val === state.active) return;
+      state = { ...state, active: val };
+      emit();
+    },
+    subscribe: (fn: () => void) => {
+      listeners.add(fn);
+      return () => {
+        listeners.delete(fn);
+      };
+    },
+  };
+}
+
+/** 下沉的 @ 联想顶条：仅自己订阅局部联想状态，输入 @ 筛选或上下键切选项时不触发外层 Conversation 重渲染 */
+const MentionRouteTop = React.memo(function MentionRouteTop({
+  store,
+  canPick,
+  cands,
+  plan,
+  quote,
+  info,
+  onPick,
+  onClearQuote,
+  onInvite,
+  hasPicks,
+}: {
+  store: MentionLocalStore;
+  canPick: boolean;
+  cands: Candidate[];
+  plan: Plan;
+  quote: QuoteRef | null;
+  info: (key: string) => MentionInfo;
+  onPick: (key: string) => void;
+  onClearQuote: () => void;
+  onInvite?: () => void;
+  hasPicks: boolean;
+}) {
+  const local: MentionLocalState = useSyncExternalStore(store.subscribe, store.getState, store.getState);
+  const found: Candidate[] | null = useMemo(
+    () => (canPick ? matchMentionCandidates(cands, local.trigger, 40) : null),
+    [canPick, cands, local.trigger],
+  );
+  useEffect(() => {
+    if (!canPick || !local.trigger) return undefined;
+    const onOutside = (e: PointerEvent): void => {
+      const target: EventTarget | null = e.target;
+      if (target instanceof Element && target.closest('[data-testid="mention-list"], .cp-lite, .cp-rich, .cp-richbox')) return;
+      clearMentionListInteraction();
+      store.setTrigger(null);
+    };
+    document.addEventListener('pointerdown', onOutside, true);
+    return () => document.removeEventListener('pointerdown', onOutside, true);
+  }, [canPick, local.trigger, store]);
+
+  return (
+    <RouteTop
+      plan={plan}
+      quote={quote}
+      found={found}
+      active={Math.min(local.active, Math.max(0, (found?.length ?? 1) - 1))}
+      info={info}
+      onPick={onPick}
+      onClearQuote={onClearQuote}
+      onInvite={onInvite}
+      hasPicks={hasPicks}
+    />
+  );
+});
+
 /**
- * 对话底部输入框的点名、汇总方和引用（从 Conversation.tsx 搬出来，T1171）：大厅和话题页能点名的那一套（包 E），
- * 交给谁照 route 算；选中回答里的一段浮出“引用这段”。
+ * 对话底部输入框的点名、汇总方和引用：大厅和话题页能点名的那一套，
+ * 交给谁照 route 算；选中回答里的一段浮出“引用这段”；@ 联想态下沉到 MentionRouteTop，打字选人不重绘外层对话。
  */
 export function useConvRoute({ room, topicKey, mode, butler, topic, answering, snap, butlerKey, collabs, collabMap, maxSeq, input, roomTurns, targetJobId, paneActive = true }: {
   room: { scope?: RoomScopeKind; lead?: { key: string; project: string } } | undefined;
@@ -89,9 +192,10 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   bodyPicksRef.current = picks;
   const chosenRef = useRef<string | null>(chosen);
   chosenRef.current = chosen;
-  /** 光标前正在打的 @（查询词和位置），不在打是 null */
-  const [trigger, setTrigger] = useState<Trigger | null>(null);
-  const [active, setActive] = useState<number>(0);
+  /** 局部 @ 联想状态仓（trigger / active 下沉，不触发外层 Conversation 重渲染） */
+  const mentionStoreRef = useRef<MentionLocalStore | null>(null);
+  if (!mentionStoreRef.current) mentionStoreRef.current = createMentionLocalStore();
+  const mentionStore: MentionLocalStore = mentionStoreRef.current;
   /** 能点名：全部动态、纯管家（允许 @ 提及与协作）、普通话题的话题页（没在答题）；负责人对话交给谁是定的 */
   const canPick: boolean = room ? !fixedLead : mode === 'topic' && !butler && topic?.kind === 'topic' && !answering;
   const here: string | null = room ? null : topicKey;
@@ -116,21 +220,11 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     : { plan: rawPlan, relayViaButler: false };
   const sayPlan: Plan = pureButlerResolved.plan;
   const cands: Candidate[] = useMemo(() => (canPick ? candidates(snap, here ? [here] : []) : []), [canPick, snap, here]);
-  const found: Candidate[] | null = canPick ? matchMentionCandidates(cands, trigger, 40) : null;
+  const candsRef = useRef<Candidate[]>(cands);
+  candsRef.current = cands;
   useEffect(() => {
-    if (!canPick || !paneActive) setTrigger(null);
-  }, [canPick, paneActive, topicKey]);
-  useEffect(() => {
-    if (!canPick || !trigger) return undefined;
-    const onOutside = (e: PointerEvent): void => {
-      const target: EventTarget | null = e.target;
-      if (target instanceof Element && target.closest('[data-testid="mention-list"], .cp-lite, .cp-rich, .cp-richbox')) return;
-      clearMentionListInteraction();
-      setTrigger(null);
-    };
-    document.addEventListener('pointerdown', onOutside, true);
-    return () => document.removeEventListener('pointerdown', onOutside, true);
-  }, [trigger]);
+    if (!canPick || !paneActive) mentionStore.setTrigger(null);
+  }, [canPick, paneActive, topicKey, mentionStore]);
   /** 胶囊和头像条上一位的样子（认不得的 key 不给，胶囊用自己存的名字） */
   const infoOf = (k: string): MentionInfo => mentionInfo(k, snap, butlerKey);
   // 正文变了：仅同步正文里的真实 @ 胶囊，绝不把全部动态底栏选中的目标对象误清掉（防 RichText 回车 flush 同帧回落纯管家）
@@ -180,9 +274,8 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     return { key: k, kind: i.kind, label: i.label, ...(i.avatar ? { avatar: i.avatar } : {}), number: i.number ?? null };
   };
   const pickKey = (key: string): void => {
-    input.current?.mention(attrsOf(key), trigger ?? undefined);
-    setTrigger(null);
-    setActive(0);
+    input.current?.mention(attrsOf(key), mentionStore.getState().trigger ?? undefined);
+    mentionStore.setTrigger(null, true);
     focusInput();
   };
   // 移出一位：删掉正文里它的所有 @，走输入框命令通道同步编辑器（名单、汇总方由 onText 重算）
@@ -192,9 +285,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     else setDraft(topicKey, v);
     onText(v);
   };
+  const dropKeyRef = useRef<(key: string) => void>(dropKey);
+  dropKeyRef.current = dropKey;
+  const stableDropKey = useCallback((key: string): void => dropKeyRef.current(key), []);
   // 话题页“请人一起看”：在输入框末尾打一个 @（和自己打的一样），下面列出能请的
   const invite = (): void => {
-    setActive(0);
+    mentionStore.setActive(0);
     const text: string = getDraft(topicKey);
     input.current?.insert(text && !/\s$/u.test(text) ? ' @' : '@');
   };
@@ -212,12 +308,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   );
   const summarizer: string | null = sayPlan.chip === 'collab' ? sayPlan.owner : null;
   const canSet: boolean = sayPlan.chip === 'collab' || sayPlan.chip === 'router';
-  const setIntegrator = (k: string): void => setChosen(k);
+  const setIntegrator = useCallback((k: string): void => setChosen(k), []);
   useEffect(() => {
     if (!canPick || !paneActive) return undefined;
-    setMentionEnv({ info: infoMap, summarizer, canSet, setIntegrator, remove: dropKey }, paneId);
+    setMentionEnv({ info: infoMap, summarizer, canSet, setIntegrator, remove: stableDropKey }, paneId);
     return undefined;
-  });
+  }, [canPick, paneActive, infoMap, summarizer, canSet, setIntegrator, stableDropKey, paneId]);
   useEffect(() => () => clearMentionEnv(paneId), [paneId]);
   const isDirectHere = (p: Plan): boolean => p.chip === '' && (!p.topicKey || p.topicKey === topicKey);
   const routeSend = (raw: string, files: SayFile[], delivery?: SayDelivery, reuseImages: string[] = []): boolean => {
@@ -305,26 +401,28 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
       setQuote(null);
       setPicks([]);
       setChosen(null);
-      setTrigger(null);
+      mentionStore.setTrigger(null, true);
     });
     return true;
   };
   const pickerKeys = (e: KeyLike): boolean => {
+    const local: MentionLocalState = mentionStore.getState();
+    const found: Candidate[] | null = canPick ? matchMentionCandidates(candsRef.current, local.trigger, 40) : null;
     if (!found) return false;
     if (e.key === 'Escape') {
       e.preventDefault();
-      setTrigger(null);
+      mentionStore.setTrigger(null);
       return true;
     }
     if (!found.length) return false;
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      setActive((i: number) => (i + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length);
+      mentionStore.setActive((i: number) => (i + (e.key === 'ArrowDown' ? 1 : found.length - 1)) % found.length);
       return true;
     }
     if ((e.key === 'Enter' && !e.shiftKey && !e.altKey) || e.key === 'Tab') {
       e.preventDefault();
-      pickKey(found[Math.min(active, found.length - 1)].key);
+      pickKey(found[Math.min(local.active, found.length - 1)].key);
       return true;
     }
     return false;
@@ -347,11 +445,12 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
             }}
           />
         ) : null}
-        <RouteTop
+        <MentionRouteTop
+          store={mentionStore}
+          canPick={canPick}
+          cands={cands}
           plan={sayPlan}
           quote={quote}
-          found={found}
-          active={Math.min(active, Math.max(0, (found?.length ?? 1) - 1))}
           info={infoOf}
           onPick={pickKey}
           onClearQuote={() => setQuote(null)}
@@ -366,8 +465,7 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
     send: routeSend,
     onTrigger: canPick
       ? (t: Trigger | null) => {
-          setTrigger(t);
-          if (t) setActive(0);
+          mentionStore.setTrigger(t, Boolean(t));
         }
       : undefined,
     ...(sayPlan.blocked ? { blocked: sayPlan.blocked } : {}),
@@ -436,5 +534,6 @@ export function useConvRoute({ room, topicKey, mode, butler, topic, answering, s
   const activityTargetLabel: string = isActivity && effectiveActivityTarget
     ? infoOf(effectiveActivityTarget).label
     : '';
-  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: isDirectHere(sayPlan) && !isActivity, hasMentionTrigger: Boolean(trigger), activityTargetLabel };
+  const isMentionOpen = useCallback((): boolean => Boolean(mentionStore.getState().trigger), [mentionStore]);
+  return { route, onText, putQuote, quoteOf, sel, setSel, focusComposer, replyCollab, onMouseUp, askSelection, canQueue: isDirectHere(sayPlan) && !isActivity, isMentionOpen, activityTargetLabel };
 }

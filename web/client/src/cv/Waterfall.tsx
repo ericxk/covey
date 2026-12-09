@@ -29,8 +29,51 @@ import {
   slicePlainSteps,
   stepParts,
   type ProcessChapter,
+  type ProcessModel,
   type ProcessStepItem,
 } from './processStream';
+
+/** 运行中每秒刷新过程模型时，复用已完成步骤的旧 ProcessStepItem 引用，避免几十个历史 StepRow 每秒全量重建 */
+export function stabilizeProcessModel(
+  next: ProcessModel,
+  cache: Map<string, ProcessStepItem>,
+): ProcessModel {
+  const reusedByKey = new Map<string, ProcessStepItem>();
+  const nextKeys = new Set<string>();
+  const stableSteps: ProcessStepItem[] = next.steps.map((item: ProcessStepItem) => {
+    nextKeys.add(item.key);
+    const prev: ProcessStepItem | undefined = cache.get(item.key);
+    if (
+      prev
+      && !item.running
+      && !prev.running
+      && prev.step === item.step
+      && prev.index === item.index
+      && prev.dur === item.dur
+      && prev.slow === item.slow
+      && prev.failed === item.failed
+    ) {
+      reusedByKey.set(item.key, prev);
+      return prev;
+    }
+    cache.set(item.key, item);
+    reusedByKey.set(item.key, item);
+    return item;
+  });
+  for (const key of cache.keys()) {
+    if (!nextKeys.has(key)) cache.delete(key);
+  }
+  const stableChapters: ProcessChapter[] = next.chapters.map((ch: ProcessChapter) => {
+    let changed = false;
+    const chSteps: ProcessStepItem[] = ch.steps.map((item: ProcessStepItem) => {
+      const stable: ProcessStepItem = reusedByKey.get(item.key) ?? item;
+      if (stable !== item) changed = true;
+      return stable;
+    });
+    return changed ? { ...ch, steps: chSteps } : ch;
+  });
+  return { ...next, steps: stableSteps, chapters: stableChapters };
+}
 
 export { stepParts } from './processStream';
 
@@ -223,8 +266,9 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
   const qc = useQueryClient();
   const desktop: boolean = useIsDesktop();
   const ops = useWebOps();
-  const now: number = useTick(live ? 1000 : 3600000);
+  const now: number = useTick(live ? 1000 : 0);
   const cacheKey: string = topicKey && jobId ? `${topicKey}:${jobId}` : '';
+  const prevStepItemsRef = useRef<Map<string, ProcessStepItem>>(new Map());
 
   const [fetched, setFetched] = useState<StepsFetchResult | null>(() => readCachedSteps(cacheKey, live));
   const [fetchState, setFetchState] = useState<FetchState>(() => {
@@ -312,17 +356,20 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
 
   const model = useMemo(
     () =>
-      buildProcessModel({
-        steps: merged.steps,
-        totalSteps: merged.totalSteps,
-        startIndex: merged.startIndex,
-        progressNotes: merged.progressNotes,
-        liveBody,
-        live,
-        startedAt,
-        elapsed,
-        now,
-      }),
+      stabilizeProcessModel(
+        buildProcessModel({
+          steps: merged.steps,
+          totalSteps: merged.totalSteps,
+          startIndex: merged.startIndex,
+          progressNotes: merged.progressNotes,
+          liveBody,
+          live,
+          startedAt,
+          elapsed,
+          now,
+        }),
+        prevStepItemsRef.current,
+      ),
     [merged.steps, merged.totalSteps, merged.startIndex, merged.progressNotes, liveBody, live, startedAt, elapsed, now],
   );
 
@@ -884,7 +931,7 @@ export const ProcessStream: React.FC<ProcessStreamProps> = ({
                           <div className="ps-ch-content">
                             {timeStr ? <span className="ps-clock">{timeStr}</span> : null}
                             <div className="ps-ch-md">
-                              <Md body={ch.text} dim={false} />
+                              <Md body={ch.text} dim={false} streaming={isLiveChapter} />
                             </div>
                           </div>
                         ) : null}

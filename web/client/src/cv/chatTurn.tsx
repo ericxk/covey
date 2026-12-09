@@ -197,7 +197,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   const ops = useWebOps();
   const snapLive: boolean = useSnapshotLive();
   const live: boolean = turn.status === 'running';
-  const now: number = useTick(live ? 1000 : 3600000);
+  const now: number = useTick(live ? 1000 : 0);
   const [open, setOpen] = useState<boolean>(false);
   const [whole, setWhole] = useState<boolean>(false);
   const [loadedMeta, setLoadedMeta] = useState<{ totalSteps: number; toolSec: number } | null>(null);
@@ -247,9 +247,18 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
         : canLoadOlderSteps
           ? `查看执行过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`
           : `过程${chipElapsed ? ` · ${fmtDur(chipElapsed)}` : ''}`;
-  const processEntry = chip
-    ? { label: processLabel, open, onToggle: () => setOpen((v: boolean) => !v) }
-    : undefined;
+  const toggleProcess = useCallback((): void => setOpen((v: boolean) => !v), []);
+  const processEntry = useMemo(
+    () => (chip ? { label: processLabel, open, onToggle: toggleProcess } : undefined),
+    [chip, processLabel, open, toggleProcess],
+  );
+  const failedCopy = useMemo(
+    () => ({
+      text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'),
+      label: '复制停住的原因',
+    }),
+    [turn.failure?.title, turn.failure?.detail, turn.body],
+  );
 
   const showNormalFoot: boolean = !live && ((Boolean(turn.body) && !hideBody) || Boolean(processEntry));
   const showFailedFoot: boolean = !live && Boolean(hideBody) && isFailedTurn(turn.status);
@@ -324,7 +333,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
   }
 
   return (
-    <div className={`msg${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-home-read={homeRead ? '1' : undefined} style={ring}>
+    <div className={`msg${live ? ' is-live' : ''}${homeRead ? ' is-home-read' : ''}`} data-seq={turn.seq} data-topic-key={turn.topic_key || topicKey || undefined} data-room-key={roomKey} data-home-read={homeRead ? '1' : undefined} style={ring}>
       {/* 第 1 块：头行 + 承接锚点 */}
       <div className="who">
         {avatar ?? <span className="avc">{who.slice(0, 1)}</span>}
@@ -415,7 +424,7 @@ export const AgentTurn = React.memo(function AgentTurn({ turn, hl, who, avatar, 
           turn={turn}
           process={processEntry}
           onQuote={onQuote}
-          copy={{ text: [turn.failure?.title ?? '', turn.failure?.detail ?? turn.body].filter(Boolean).join('\n'), label: '复制停住的原因' }}
+          copy={failedCopy}
         />
       ) : showNormalFoot ? (
         <AnswerFoot turn={turn} process={processEntry} onQuote={onQuote} />

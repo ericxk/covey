@@ -236,10 +236,12 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
     fs.current = F.pulled(fs.current, before, el.scrollTop);
   };
   const metrics = (el: HTMLElement): F.Metrics => ({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
+  const hasIO: boolean = typeof IntersectionObserver !== 'undefined';
   const syncLatest = (): void => {
     const el: HTMLDivElement | null = box.current;
     if (!el) return;
     setLatest(F.showLatest(fs.current, metrics(el)));
+    if (hasIO) return;
     const panel: HTMLElement | null = el.querySelector<HTMLElement>('[data-question-anchor="1"]');
     setAskSeen(F.questionInView(panel ? panel.getBoundingClientRect() : null, el.getBoundingClientRect()));
     const liveCard: HTMLElement | null = el.querySelector<HTMLElement>('[data-testid="live-process-card"]');
@@ -250,7 +252,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
       setLineBelow(!!ln && ln.getBoundingClientRect().top > el.getBoundingClientRect().bottom - 8);
     }
   };
-  // 滚动、触摸移动时按帧合并（T1081）：以前每个 scroll、touchmove 事件都 querySelector 加几次 getBoundingClientRect 再 setState
+  // 滚动、触摸移动时按帧合并：浏览器支持 IntersectionObserver 时这里只算 showLatest，零 DOM 强测
   const syncRef = useRef<() => void>(syncLatest);
   syncRef.current = syncLatest;
   const syncLater = useMemo(() => perFrame(() => syncRef.current()), []);
@@ -271,7 +273,7 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   };
   useLayoutEffect(() => {
     pull();
-    syncLatest();
+    syncLater();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signal]);
 
@@ -355,6 +357,42 @@ export function useFeedScroll({ topicKey, mode, desktop, hold, loaded, dataReady
   }, [paneActive]);
   const lineKey: string | null = hall ? (roomTurns[U.lineBefore(roomTurns, anchor, unreadOpts)]?.key ?? null) : null;
   const stage: U.Stage = hall ? U.stageOf(latest, unread.n, lineBelow) : latest ? 'latest' : 'none';
+  const hasLiveCardHint: boolean = Boolean(
+    running && lastTurn && (lastTurn.steps?.length || lastTurn.progress_notes?.length || lastTurn.body?.trim()),
+  );
+  // 用浏览器原生 IntersectionObserver 异步监测问题卡、运行中过程卡与未读分界线可视状态，彻底消除滚动与流式期的同步布局强测
+  useEffect(() => {
+    const el: HTMLDivElement | null = box.current;
+    if (!el || !hasIO || !paneActive) return undefined;
+    const panel: HTMLElement | null = el.querySelector<HTMLElement>('[data-question-anchor="1"]');
+    const liveCard: HTMLElement | null = el.querySelector<HTMLElement>('[data-testid="live-process-card"]');
+    const unreadLine: Element | null = hall ? el.querySelector('[data-unread-line]') : null;
+    if (!panel) setAskSeen(false);
+    if (!liveCard) setLiveCardSeen(false);
+    if (!unreadLine) setLineBelow(false);
+    if (!panel && !liveCard && !unreadLine) return undefined;
+
+    const io = new IntersectionObserver(
+      (entries: IntersectionObserverEntry[]) => {
+        if (!isLayoutReady(el)) return;
+        for (const entry of entries) {
+          if (entry.target === panel) {
+            setAskSeen(entry.isIntersecting);
+          } else if (entry.target === liveCard) {
+            setLiveCardSeen(entry.isIntersecting);
+          } else if (entry.target === unreadLine) {
+            const rootBottom: number = entry.rootBounds?.bottom ?? 0;
+            setLineBelow(!entry.isIntersecting && entry.boundingClientRect.top > rootBottom - 8);
+          }
+        }
+      },
+      { root: el, threshold: 0 },
+    );
+    if (panel) io.observe(panel);
+    if (liveCard) io.observe(liveCard);
+    if (unreadLine) io.observe(unreadLine);
+    return () => io.disconnect();
+  }, [hasIO, paneActive, loaded, dataReady, hold, errorNoData, hall, lineKey, question?.token, question?.state, running, hasLiveCardHint, turns.length]);
   // 打开时（或刚取回新数据时）攒下的未读比一屏多：数据一到、你还没动，就停到分界线上
   const landed = useRef<boolean>(false);
   useLayoutEffect(() => {

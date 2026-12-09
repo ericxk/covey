@@ -36,6 +36,38 @@ const FEED_WINDOW_PHONE_FIRST = 4;
 const FEED_WINDOW_FIRST = 8;
 const FEED_STEP = 100;
 const FEED_STEP_PHONE = 40;
+/** 回到最底部并稳定停留超过该时长（ms）后，将扩大的滑窗收回到基线大小，释放视口外历史 DOM */
+const TRIM_IDLE_MS = 1500;
+const TRIM_MARGIN_DESKTOP = 16;
+const TRIM_MARGIN_PHONE = 8;
+
+export interface TrimWindowInput {
+  paneActive: boolean;
+  hold: boolean;
+  loaded: boolean;
+  restored: boolean;
+  fetchingOlder: boolean;
+  hasPendingJump: boolean;
+  follow: boolean;
+  homing: boolean;
+  distanceToBottom: number;
+  groupsLen: number;
+  start: number;
+  baseWin: number;
+  trimAbove: number;
+  lineIdx: number;
+}
+
+/** 判断滑窗是否应当回底裁剪：仅当用户稳定停在最底部、无在途拉取/跳转、挂起组数显著高于基线且不裁掉未读分界线时返回 true */
+export function shouldTrimFeedWindow(p: TrimWindowInput): boolean {
+  if (!p.paneActive || p.hold || !p.loaded || !p.restored) return false;
+  if (p.fetchingOlder || p.hasPendingJump) return false;
+  if (!p.follow || p.homing || p.distanceToBottom >= F.NEAR_BOTTOM) return false;
+  if (p.groupsLen <= p.baseWin) return false;
+  if (p.groupsLen - p.start <= p.trimAbove) return false;
+  const nextStart: number = computeFeedStart(p.groupsLen, p.baseWin, p.lineIdx);
+  return nextStart > p.start;
+}
 export { AUTO_CHAIN_MAX, AUTO_LOAD_TOP_PX, shouldAutoLoadOlder };
 /** 一组的稳定 key（分组每次重算都是新对象，按它找回上一次的同一组） */
 export const groupKey = (g: Group): string => (g.agent ? g.agent.key : `o:${g.owner[0]?.key ?? ''}`);
@@ -120,6 +152,17 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const fetchingOlderRef = useRef<boolean>(false);
   const olderErrorRef = useRef<boolean>(false);
   const autoChainRef = useRef<number>(0);
+  const trimTimerRef = useRef<number>(0);
+  const trimStickRef = useRef<boolean>(false);
+  const baseWin: number = desktop ? FEED_WINDOW : FEED_WINDOW_PHONE;
+  const trimAbove: number = baseWin + (desktop ? TRIM_MARGIN_DESKTOP : TRIM_MARGIN_PHONE);
+
+  const cancelTrim = useCallback((): void => {
+    if (trimTimerRef.current) {
+      window.clearTimeout(trimTimerRef.current);
+      trimTimerRef.current = 0;
+    }
+  }, []);
 
   const clearGrow = useCallback((): void => {
     grow.current = null;
@@ -143,7 +186,10 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
   }, []);
 
-  useEffect(() => clearGrow, [clearGrow]);
+  useEffect(() => () => {
+    clearGrow();
+    cancelTrim();
+  }, [clearGrow, cancelTrim]);
 
   useEffect(() => {
     setOlderError(false);
@@ -151,7 +197,8 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     setAutoCapped(false);
     autoChainRef.current = 0;
     clearGrow();
-  }, [topicKey, clearGrow]);
+    cancelTrim();
+  }, [topicKey, clearGrow, cancelTrim]);
 
   // 第一帧轻绘，画完下一帧桌面扩到 24 组、手机扩到 8 组（记过窗口的话题照记下的画）；
   // 只有扩窗后起始下标真会往前推才记录离底距离，避免未读分界线钉住 start 时残留用不掉的 grow 锁死自动续载
@@ -235,7 +282,14 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
   const firstShown: string = shown[0] ? groupKey(shown[0]) : '';
   useLayoutEffect(() => {
     const el: HTMLDivElement | null = box.current;
-    if (!el || grow.current === null) return;
+    if (!el) return;
+    if (trimStickRef.current) {
+      trimStickRef.current = false;
+      el.scrollTop = el.scrollHeight;
+      fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
+      return;
+    }
+    if (grow.current === null) return;
     el.scrollTop = Math.max(0, el.scrollHeight - grow.current);
     fs.current = { ...fs.current, ownTop: el.scrollTop, lastTop: el.scrollTop };
     clearGrow();
@@ -314,11 +368,64 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
     }
   };
 
+  const scheduleTrimCheckRef = useRef<() => void>(() => undefined);
+  scheduleTrimCheckRef.current = (): void => {
+    const el: HTMLDivElement | null = box.current;
+    if (!el) return;
+    const dist: number = F.distance({ top: el.scrollTop, height: el.scrollHeight, client: el.clientHeight });
+    const canTrim: boolean = shouldTrimFeedWindow({
+      paneActive: paneActiveRef.current,
+      hold,
+      loaded,
+      restored: restored.current,
+      fetchingOlder: fetchingOlderRef.current,
+      hasPendingJump: hasPendingJumpRef.current,
+      follow: fs.current.follow,
+      homing: fs.current.homing,
+      distanceToBottom: dist,
+      groupsLen: groupsLenRef.current,
+      start: startRef.current,
+      baseWin,
+      trimAbove,
+      lineIdx: lineIdxRef.current,
+    });
+    if (!canTrim) {
+      cancelTrim();
+      return;
+    }
+    if (trimTimerRef.current) return;
+    trimTimerRef.current = window.setTimeout(() => {
+      trimTimerRef.current = 0;
+      const curEl: HTMLDivElement | null = box.current;
+      if (!curEl || !paneActiveRef.current || curEl.closest('.kp-off')) return;
+      const curDist: number = F.distance({ top: curEl.scrollTop, height: curEl.scrollHeight, client: curEl.clientHeight });
+      if (!shouldTrimFeedWindow({
+        paneActive: paneActiveRef.current,
+        hold,
+        loaded,
+        restored: restored.current,
+        fetchingOlder: fetchingOlderRef.current,
+        hasPendingJump: hasPendingJumpRef.current,
+        follow: fs.current.follow,
+        homing: fs.current.homing,
+        distanceToBottom: curDist,
+        groupsLen: groupsLenRef.current,
+        start: startRef.current,
+        baseWin,
+        trimAbove,
+        lineIdx: lineIdxRef.current,
+      })) return;
+      trimStickRef.current = true;
+      setWin(baseWin);
+    }, TRIM_IDLE_MS);
+  };
+
   // 由 .feed 的 JSX onScroll 直接触发：首次取数失败点重试重挂 .feed 时自动跟随新节点，绝不丢滚动监听
   const onFeedScroll = useCallback((): void => {
     const root: HTMLDivElement | null = box.current;
     if (!root || !paneActiveRef.current || root.closest('.kp-off')) return;
     if (fetchingOlderRef.current) {
+      cancelTrim();
       grow.current = root.scrollHeight - root.scrollTop;
       return;
     }
@@ -327,10 +434,12 @@ export function useFeedWindow({ topicKey, desktop, groups, hall, anchor, roomTur
         autoChainRef.current = 0;
         setAutoCapped(false);
       }
+      scheduleTrimCheckRef.current();
       return;
     }
+    cancelTrim();
     checkAutoLoadRef.current();
-  }, [box]);
+  }, [box, cancelTrim]);
 
   // 内容撑不满一屏或一页回填后仍处于顶部触发区时，下一帧自动补续（受 AUTO_CHAIN_MAX 护栏保护）
   useEffect(() => {

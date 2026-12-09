@@ -73,13 +73,22 @@ function Virtual<T>({
     measureElement: measureShown,
     observeElementRect: observeRectShown,
   });
-  // 列表在滚动区里的位置（scrollMargin）。T1222：以前只在挂上时的 layout effect 里量一次，可滚动区的 ref 挂在父元素上，
-  // React 先跑子组件的 layout effect、后挂父元素的 ref，那时 scroller.current 还是 null，于是一直是 0、也没挂 ResizeObserver：
-  // 虚拟器以为列表从滚动区顶上开始，滚下去后把行画在实际位置下方“列表上面那些东西的高度”处，顶上一大片空白（手机话题页，
-  // 群聊一节上线后上面的组变高，超出 overscan 盖得住的范围）。现在：每次提交后量一次（上面的组随数据变高变矮也跟上），
-  // 挂上后的 passive effect（那时父元素的 ref 已挂好）再量一次；滚动区本身和它里面的每一块（顶栏、上面各组）变大小都重量
+  // 列表在滚动区里的位置（scrollMargin）：挂上后父元素的 ref 就位时在 passive effect 里量一次并挂 ResizeObserver + 直接子元素 MutationObserver，
+  // 列表项数变化时再复核；滚动重渲染不再跑无依赖 useLayoutEffect 反复强测布局。
   const ro = useRef<ResizeObserver | null>(null);
+  const mo = useRef<MutationObserver | null>(null);
   const roRaf = useRef<number>(0);
+  const scheduleMeasure = (): void => {
+    if (roRaf.current) return;
+    roRaf.current = window.requestAnimationFrame(() => {
+      roRaf.current = 0;
+      const b: HTMLDivElement | null = box.current;
+      const s: HTMLElement | null = scroller.current;
+      if (!b || !s || !shown(s)) return;
+      const n: number = Math.round(offsetIn(b, s));
+      setMargin((cur: number) => (Math.abs(cur - n) < 1 ? cur : n));
+    });
+  };
   const watch = (): void => {
     const el: HTMLDivElement | null = box.current;
     const sc: HTMLElement | null = scroller.current;
@@ -87,25 +96,28 @@ function Virtual<T>({
     if (!el || !sc || !shown(sc)) return;
     const m: number = Math.round(offsetIn(el, sc));
     setMargin((cur: number) => (Math.abs(cur - m) < 1 ? cur : m));
-    if (typeof ResizeObserver === 'undefined') return;
-    if (!ro.current) {
-      ro.current = new ResizeObserver(() => {
-        if (roRaf.current) return;
-        roRaf.current = window.requestAnimationFrame(() => {
-          roRaf.current = 0;
-          const b: HTMLDivElement | null = box.current;
-          const s: HTMLElement | null = scroller.current;
-          if (!b || !s || !shown(s)) return;
-          const n: number = Math.round(offsetIn(b, s));
-          setMargin((cur: number) => (Math.abs(cur - n) < 1 ? cur : n));
-        });
-      });
-      ro.current.observe(sc);
+    if (typeof ResizeObserver !== 'undefined') {
+      if (!ro.current) {
+        ro.current = new ResizeObserver(scheduleMeasure);
+        ro.current.observe(sc);
+      }
+      // 已经在看的元素再 observe 不重复；新出现的一组（如群聊一节）也挂上
+      for (const c of Array.from(sc.children)) ro.current.observe(c);
     }
-    // 已经在看的元素再 observe 不重复；新出现的一组（如群聊一节）也挂上
-    for (const c of Array.from(sc.children)) ro.current.observe(c);
+    if (typeof MutationObserver !== 'undefined' && !mo.current) {
+      mo.current = new MutationObserver(() => {
+        if (ro.current && scroller.current) {
+          for (const c of Array.from(scroller.current.children)) ro.current.observe(c);
+        }
+        scheduleMeasure();
+      });
+      mo.current.observe(sc, { childList: true });
+    }
   };
-  useLayoutEffect(watch);
+  useLayoutEffect(() => {
+    watch();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items.length]);
   useEffect(watch, []);
   useEffect(() => () => {
     if (roRaf.current) {
@@ -114,6 +126,8 @@ function Virtual<T>({
     }
     ro.current?.disconnect();
     ro.current = null;
+    mo.current?.disconnect();
+    mo.current = null;
   }, []);
   useLayoutEffect(() => {
     onVirtualizer?.(v);

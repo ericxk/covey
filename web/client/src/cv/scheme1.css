@@ -3147,6 +3147,19 @@
   contain-intrinsic-size: auto 34px;
 }
 
+.cv .feed .msg:not(.is-live),
+.cv .feed .um,
+.cv .feed .act-row {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
+}
+
+.cv .feed .act:not(.is-running),
+.cv .feed .act-cl {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 48px;
+}
+
 .cv .ps-fold-row {
   display: flex;
   flex-wrap: wrap;

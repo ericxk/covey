@@ -5,16 +5,65 @@ import { useMe } from '@client/src/hooks/use-workbench';
 import { STATES, type ToneKey } from './look.gen';
 import './look.gen.css';
 
-/** 每秒重算一次“现在”（秒）；reduced-motion 也照走，只是数字 */
+interface TickBucket {
+  timer: number;
+  now: number;
+  listeners: Set<(now: number) => void>;
+}
+
+const tickBuckets = new Map<number, TickBucket>();
+
+/** 当前活跃的共享时钟分桶数（按间隔去重） */
+export function activeTickBucketCount(): number {
+  return tickBuckets.size;
+}
+
+/** 订阅指定毫秒间隔的全局共享时钟桶：同间隔组件共用同一 timer，全部退订后自动释放 */
+export function subscribeTickBucket(ms: number, listener: (now: number) => void): () => void {
+  if (!Number.isFinite(ms) || ms <= 0 || typeof window === 'undefined') {
+    return () => undefined;
+  }
+  let bucket: TickBucket | undefined = tickBuckets.get(ms);
+  if (!bucket) {
+    const listeners = new Set<(now: number) => void>();
+    const created: TickBucket = {
+      timer: 0,
+      now: Date.now() / 1000,
+      listeners,
+    };
+    created.timer = window.setInterval(() => {
+      const now: number = Date.now() / 1000;
+      created.now = now;
+      for (const fn of created.listeners) fn(now);
+    }, ms);
+    tickBuckets.set(ms, created);
+    bucket = created;
+  }
+  bucket.listeners.add(listener);
+  return () => {
+    const cur: TickBucket | undefined = tickBuckets.get(ms);
+    if (!cur) return;
+    cur.listeners.delete(listener);
+    if (cur.listeners.size === 0) {
+      window.clearInterval(cur.timer);
+      tickBuckets.delete(ms);
+    }
+  };
+}
+
+/** 按间隔订阅全局共享时钟返回“现在”（秒）；ms<=0 停用定时；保活隐藏时不跑，切回可见再补一次当前时刻 */
 export function useTick(ms = 1000): number {
   const [n, setN] = useState<number>(() => Date.now() / 1000);
-  // 保活池里藏着的页不跑计时（lib/keepAlive.tsx）；露出来时先补一下现在的时刻
+  // 保活池里藏着的页不跑计时（lib/keepAlive.tsx）；仅从隐藏切回可见时补一下现在的时刻，首次挂载不触发二次渲染
   const live: boolean = usePaneActive();
+  const wasLiveRef = useRef<boolean>(live);
   useEffect(() => {
+    const wasLive: boolean = wasLiveRef.current;
+    wasLiveRef.current = live;
     if (!live) return undefined;
-    setN(Date.now() / 1000);
-    const id: number = window.setInterval(() => setN(Date.now() / 1000), ms);
-    return () => window.clearInterval(id);
+    if (!Number.isFinite(ms) || ms <= 0) return undefined;
+    if (!wasLive) setN(Date.now() / 1000);
+    return subscribeTickBucket(ms, setN);
   }, [ms, live]);
   return n;
 }

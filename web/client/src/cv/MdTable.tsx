@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { BookmarkPlus, Maximize2, X } from 'lucide-react';
 import { HScroll } from './m/HScroll';
@@ -31,10 +31,11 @@ function tableMarkdown(table: HTMLTableElement | null | undefined): string {
 
 /** 回答里的 Markdown 表格：双端统一使用 HScroll 透明遮罩渐隐，避免盖住表头或在浅/深卡片底色上露接缝；
  *  顶部轻工具条提供复制、摘录到笔记与全屏放大看完整表格。 */
-export const MdTable: React.FC<{ children?: React.ReactNode }> = ({ children }) => {
+export const MdTable: React.FC<{ children?: React.ReactNode }> = React.memo(function MdTable({ children }) {
   const excerptCtx = useContext(NoteExcerptCtx);
   const tableRef = useRef<HTMLTableElement>(null);
   const [open, setOpen] = useState<boolean>(false);
+  const closeModal = useCallback((): void => setOpen(false), []);
 
   const handleExcerptTable = (e: React.MouseEvent<HTMLButtonElement>): void => {
     e.stopPropagation();
@@ -81,10 +82,10 @@ export const MdTable: React.FC<{ children?: React.ReactNode }> = ({ children }) 
       <HScroll className="mdt-scroll" label="表格">
         <table ref={tableRef}>{children}</table>
       </HScroll>
-      {open ? <TableModal onClose={() => setOpen(false)}>{children}</TableModal> : null}
+      {open ? <TableModal onClose={closeModal}>{children}</TableModal> : null}
     </div>
   );
-};
+});
 
 /** 放大：全屏弹层，表格可以横向、纵向滚；Esc、关闭按钮、点遮罩都能关。挂在 .cv 里并冻结背后主容器 */
 const TableModal: React.FC<{ children?: React.ReactNode; onClose: () => void }> = ({ children, onClose }) => {

@@ -18,6 +18,33 @@ import './jumprail.css';
 /** 刻度区上下留的空：底下躲开「回到最新」 */
 const PAD_TOP = 16;
 const PAD_BOTTOM = 56;
+/** 流式撑高时位置表重建节流间隔（ms），避免每帧全量扫 DOM */
+const REBUILD_THROTTLE_MS = 240;
+
+export interface MarkPosition {
+  index: number;
+  top: number;
+}
+
+/** 按缓存的升序位置表用 scrollTop 二分查找当前“眼前这条”刻度索引（滚动期零 DOM 布局强测） */
+export function activeIndexFromPositions(
+  positions: readonly MarkPosition[],
+  totalMarks: number,
+  view: { top: number; client: number; height: number },
+): number {
+  if (!positions.length) return Math.max(0, totalMarks - 1);
+  if (view.height - view.top - view.client < 4) return positions[positions.length - 1].index;
+  const line: number = view.top + view.client * 0.5;
+  if (positions[0].top > line) return positions[0].index;
+  let lo = 0;
+  let hi: number = positions.length - 1;
+  while (lo < hi) {
+    const mid: number = (lo + hi + 1) >> 1;
+    if (positions[mid].top <= line) lo = mid;
+    else hi = mid - 1;
+  }
+  return positions[lo].index;
+}
 
 /**
  * 对话区左边的刻度导航：一句你说的话（话题页是一轮）一条刻度，眼前这条最长；
@@ -28,7 +55,7 @@ export const JumpRail: React.FC<{
   marks: Mark[];
   feed: React.RefObject<HTMLDivElement | null>;
   onJump: (seq: number, topicKey?: string) => void;
-}> = ({ marks, feed, onJump }) => {
+}> = React.memo(function JumpRail({ marks, feed, onJump }) {
   const paneActive: boolean = usePaneActive();
   const paneFocused: boolean = usePaneFocused();
   const [boxH, setBoxH] = useState<number>(0);
@@ -44,6 +71,13 @@ export const JumpRail: React.FC<{
   const btns = useRef<(HTMLButtonElement | null)[]>([]);
   const hoverTimerRef = useRef<number>(0);
   const pendingHoverRef = useRef<{ index: number; held: { top: number; g: number } } | null>(null);
+  const activeRef = useRef<number>(active);
+  activeRef.current = active;
+  const hasPreviewRef = useRef<boolean>(false);
+  hasPreviewRef.current = hover !== null || focus !== null || held !== null || hoverTimerRef.current !== 0 || pendingHoverRef.current !== null;
+  const positionsRef = useRef<MarkPosition[]>([]);
+  const fallbackTopsRef = useRef<(number | null)[]>([]);
+  const monotonicRef = useRef<boolean>(true);
   const seqKey: string = marks.map((m: Mark) => `${m.topicKey ?? ''}:${m.seq}`).join(',');
 
   const cancelHoverTimer = useCallback((): void => {
@@ -61,43 +95,83 @@ export const JumpRail: React.FC<{
     setHeld(null);
   }, [cancelHoverTimer]);
 
-  // 眼前这条：滚动时（每帧最多一次）和内容变了时重算；对话一滚动立即收起悬停预览避免压字或残留
+  // 拆分为两路：仅挂载/列表变化/容器尺寸变化时重建位置表缓存，滚动期每帧只读 scrollTop 做二分查找，零 getBoundingClientRect
   useEffect(() => {
     const el: HTMLDivElement | null = feed.current;
-    if (!el) return;
-    let raf = 0;
-    const measure = (): void => {
-      raf = 0;
+    if (!el || !paneActive) return undefined;
+    let scrollRaf = 0;
+    let rebuildTimer = 0;
+    let lastRebuildAt = 0;
+
+    const syncActiveFromCache = (): void => {
+      scrollRaf = 0;
+      const view = { top: el.scrollTop, client: el.clientHeight, height: el.scrollHeight };
+      const next: number = monotonicRef.current
+        ? activeIndexFromPositions(positionsRef.current, marks.length, view)
+        : activeIndex(fallbackTopsRef.current, view);
+      if (next !== activeRef.current) setActive(next);
+    };
+
+    const rebuildPositions = (): void => {
+      lastRebuildAt = Date.now();
       const base: number = el.getBoundingClientRect().top - el.scrollTop;
       const nodes: { seq: number; topicKey?: string; top: number }[] = [];
       el.querySelectorAll<HTMLElement>('[data-seq]').forEach((x: HTMLElement) => {
         nodes.push({ seq: Number(x.dataset.seq), topicKey: x.dataset.topicKey, top: x.getBoundingClientRect().top - base });
       });
       const tops: (number | null)[] = resolveMarkTops(marks, nodes);
-      setActive(activeIndex(tops, { top: el.scrollTop, client: el.clientHeight, height: el.scrollHeight }));
-      setBoxH(el.clientHeight);
-      setCanShow(shouldShowJumpRail(marks.length, { scrollHeight: el.scrollHeight, clientHeight: el.clientHeight, clientWidth: el.clientWidth }));
+      fallbackTopsRef.current = tops;
+      const pos: MarkPosition[] = [];
+      let mono = true;
+      let prevTop = -Infinity;
+      for (let i = 0; i < tops.length; i += 1) {
+        const t: number | null = tops[i];
+        if (t === null) continue;
+        if (t < prevTop) mono = false;
+        prevTop = t;
+        pos.push({ index: i, top: t });
+      }
+      positionsRef.current = pos;
+      monotonicRef.current = mono;
+      const clientH: number = el.clientHeight;
+      const scrollH: number = el.scrollHeight;
+      setBoxH((cur: number) => (cur === clientH ? cur : clientH));
+      const show: boolean = shouldShowJumpRail(marks.length, { scrollHeight: scrollH, clientHeight: clientH, clientWidth: el.clientWidth });
+      setCanShow((cur: boolean) => (cur === show ? cur : show));
+      syncActiveFromCache();
     };
-    const later = (): void => {
-      if (!raf) raf = window.requestAnimationFrame(measure);
+
+    const scheduleRebuild = (): void => {
+      if (rebuildTimer) return;
+      const wait: number = Math.max(0, REBUILD_THROTTLE_MS - (Date.now() - lastRebuildAt));
+      rebuildTimer = window.setTimeout(() => {
+        rebuildTimer = 0;
+        rebuildPositions();
+      }, wait);
     };
+
     const onFeedScroll = (): void => {
-      clearPreview();
-      later();
+      if (hasPreviewRef.current) clearPreview();
+      if (!scrollRaf) scrollRaf = window.requestAnimationFrame(syncActiveFromCache);
     };
-    measure();
+    const onFeedWheel = (): void => {
+      if (hasPreviewRef.current) clearPreview();
+    };
+
+    rebuildPositions();
     el.addEventListener('scroll', onFeedScroll, { passive: true });
-    el.addEventListener('wheel', clearPreview, { passive: true });
-    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(later);
+    el.addEventListener('wheel', onFeedWheel, { passive: true });
+    const ro: ResizeObserver | null = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(scheduleRebuild);
     ro?.observe(el);
     if (el.firstElementChild) ro?.observe(el.firstElementChild);
     return () => {
       el.removeEventListener('scroll', onFeedScroll);
-      el.removeEventListener('wheel', clearPreview);
+      el.removeEventListener('wheel', onFeedWheel);
       ro?.disconnect();
-      if (raf) window.cancelAnimationFrame(raf);
+      if (scrollRaf) window.cancelAnimationFrame(scrollRaf);
+      if (rebuildTimer) window.clearTimeout(rebuildTimer);
     };
-  }, [feed, seqKey, marks, clearPreview]);
+  }, [feed, seqKey, marks, paneActive, clearPreview]);
 
   useEffect(() => () => cancelHoverTimer(), [cancelHoverTimer]);
 
@@ -251,4 +325,4 @@ export const JumpRail: React.FC<{
       ) : null}
     </>
   );
-};
+});

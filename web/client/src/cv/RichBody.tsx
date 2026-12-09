@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useContext, useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Info, Lightbulb, MessageSquareWarning, OctagonAlert, TriangleAlert } from 'lucide-react';
 import { DETAILS_WORD, TONE_WORDS, hasRich, richBlocks, type RichBlock, type Tone } from './richBlocks';
 import './rich.css';
@@ -139,14 +139,18 @@ function toReact(node: HastNode, key: React.Key): React.ReactNode {
 // 这些不高亮（diff 自己按行着色，纯文本没什么可亮的），也不为它们去加载高亮器
 const PLAIN = new Set(['', 'diff', 'patch', 'text', 'txt', 'plaintext', 'plain']);
 
-/** 高亮结果和它那份代码绑在一起：同一位置换了代码（换语言、换成纯文本）时旧结果不会画到新代码上 */
-function useLit(lang: string, code: string): HastNode | null {
+/** 流式末块渲染上下文：为 true 时暂缓代码块语法高亮，避免流式中间态反复跑 lowlight 并污染全局高亮缓存 */
+export const MdStreamingCtx = React.createContext<boolean>(false);
+
+/** 高亮结果和它那份代码绑在一起：同一位置换了代码（换语言、换成纯文本）时旧结果不会画到新代码上；流式末块暂缓高亮 */
+function useLit(lang: string, code: string, defer: boolean): HastNode | null {
   const key = `${lang}\u0000${code}`;
+  const skip: boolean = defer || PLAIN.has(lang) || code.length > 60_000;
   const [made, setMade] = useState<{ key: string; tree: HastNode } | null>(() => {
+    if (skip) return null;
     const known: HastNode | undefined = lit.get(key);
     return known ? { key, tree: known } : null;
   });
-  const skip: boolean = PLAIN.has(lang) || code.length > 60_000;
   useEffect(() => {
     if (skip) return undefined;
     const known: HastNode | undefined = lit.get(key);
@@ -168,7 +172,7 @@ function useLit(lang: string, code: string): HastNode | null {
       live = false;
     };
   }, [key, lang, code, skip]);
-  return made && made.key === key && !skip ? made.tree : lit.get(key) ?? null;
+  return made && made.key === key && !skip ? made.tree : skip ? null : (lit.get(key) ?? null);
 }
 
 /** 复制按钮：点了说“已复制”两秒 */
@@ -206,8 +210,10 @@ function diffClass(line: string): string | undefined {
   return undefined;
 }
 
-const CodeBody: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
-  const tree: HastNode | null = useLit(lang, code);
+const CodeBody: React.FC<{ lang: string; code: string }> = React.memo(function CodeBody({ lang, code }) {
+  const streaming: boolean = useContext(MdStreamingCtx);
+  const tree: HastNode | null = useLit(lang, code, streaming);
+  const rendered: React.ReactNode = useMemo(() => (tree ? toReact(tree, 'root') : null), [tree]);
   if (DIFF.has(lang)) {
     return (
       <code>
@@ -220,8 +226,8 @@ const CodeBody: React.FC<{ lang: string; code: string }> = ({ lang, code }) => {
       </code>
     );
   }
-  return <code className={tree ? 'hljs' : undefined}>{tree ? toReact(tree, 'root') : code}</code>;
-};
+  return <code className={tree ? 'hljs' : undefined}>{rendered ?? code}</code>;
+});
 
 function textOf(node: HastNode | undefined): string {
   if (!node) return '';
