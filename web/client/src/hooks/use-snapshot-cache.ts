@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useQueryClient, type Query, type QueryClient } from '@tanstack/react-query';
 import type { SnapshotResponse } from '@shared/api.interface';
 import type { TurnsWire } from '@client/src/api/workbench';
-import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveBootSync, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
+import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
 import { pendingOps } from '@client/src/data/pendingOps';
 import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
 import { clearImChatCache } from '@client/src/cv/imChat';
@@ -107,10 +107,10 @@ export function useSnapshotCache(): void {
       const next: unknown[] = [snap.topics, snap.projects, snap.questions, sync?.cursor ?? null, sync?.dataRev ?? null, ...topics.map((t) => t.data.turns)];
       if (same(next)) return;
       sig = next;
-      // 同步时刻不在快照缓存里（lib/syncMeta.ts），存的时候放回去，冷启时“最后同步”照旧；不重复写入无人读取的旧 IdbEntry.room
+      // 同步时刻不在快照缓存里（lib/syncMeta.ts），存的时候放回去，冷启时“最后同步”照旧；不重复写入无人读取的旧 IdbEntry.room；
+      // localStorage 轻游标由 saveIdb 在 IndexedDB 事务完成后再同步写入，保证轻游标绝不跑在 IndexedDB 底稿前面
       const site: string = siteOf(window.location);
       const e = buildIdbEntry(site, w, { ...snap, synced_at: getSyncedAt() }, null, sq.state.dataUpdatedAt, 0, topics, sync);
-      if (e.sync) saveBootSync(storeNow(), site, w, e.sync, e.at);
       void saveIdb(e);
     };
     const idleFlush = (): void => {

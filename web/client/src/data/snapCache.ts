@@ -512,12 +512,20 @@ export async function pruneIdb(site: string, who: string): Promise<void> {
 let boot: IdbEntry | Entry | null | undefined;
 /** IndexedDB 那份来晚了（超过 BOOT_WAIT_MS 才读到）：先画了骨架，读到了再交给订阅的人补进查询缓存（慢设备上最需要它） */
 let late: IdbEntry | null = null;
+let latePromise: Promise<IdbEntry | null> | null = null;
 const lateSubs = new Set<(e: IdbEntry) => void>();
 /** 订阅来晚了的那份（读到时还没订阅的，订阅时马上给） */
 export function onLateBoot(cb: (e: IdbEntry) => void): () => void {
   if (late) cb(late);
   lateSubs.add(cb);
   return () => lateSubs.delete(cb);
+}
+/** 若 primeBoot 超时后 IndexedDB 仍在读盘，短等其读完（最多 maxMs），供首包并行增量预取复用底稿不误杀回退全量 */
+export function waitLateBoot(maxMs = 600): Promise<IdbEntry | null> {
+  if (late) return Promise.resolve(late);
+  if (!latePromise) return Promise.resolve(null);
+  if (typeof window === 'undefined' || maxMs <= 0) return latePromise;
+  return Promise.race([latePromise, new Promise<null>((r) => window.setTimeout(() => r(null), maxMs))]);
 }
 
 /**
@@ -550,13 +558,14 @@ export async function primeBoot(waitMs: number = BOOT_WAIT_MS): Promise<void> {
       const got: unknown = await Promise.race([reading, new Promise<'late'>((r) => window.setTimeout(() => r('late'), waitMs))]);
       if (boot !== undefined) return;
       if (got === 'late') {
-        // 先不等它：读到了再交给 onLateBoot 的订阅者（use-snapshot-cache.ts 补进还空着的查询）
-        void reading.then((v: unknown) => {
+        // 先不等它：读到了再交给 onLateBoot 的订阅者（use-snapshot-cache.ts 补进还空着的查询）并供 waitLateBoot 复用
+        latePromise = reading.then((v: unknown) => {
           const e: IdbEntry | null = checkIdb(v, site, who, Date.now());
-          if (!e || (boot === null && dropped)) return;
+          if (!e || (boot === null && dropped)) return null;
           late = e;
           lateSubs.forEach((cb) => cb(e));
-        }, () => undefined);
+          return e;
+        }, () => null);
       } else {
         const e: IdbEntry | null = checkIdb(got, site, who, Date.now());
         if (e) {
@@ -589,6 +598,7 @@ let dropped = false;
 export function dropBoot(): void {
   boot = null;
   late = null;
+  latePromise = null;
   bootRooms = {};
   seenRooms.clear();
   dropped = true;

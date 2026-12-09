@@ -417,12 +417,15 @@ test('6. 自托管静态 .br/.gz 压缩中间件、AuthService 30 秒会话缓�
   const cacheHook = readWeb('client/src/hooks/use-snapshot-cache.ts');
   assert.match(cacheHook, /snapshotFetched\(\)/u, 'use-snapshot-cache 必须用 snapshotFetched() 守卫 flush 防抹掉 sync 游标');
   assert.doesNotMatch(cacheHook, /roomKey\(\{ scope: 'butler' \}\)/u, '不再读取并重复写入无用的 IdbEntry.room');
-  assert.match(cacheHook, /saveBootSync\(/u, '持久化同步游标到 localStorage 供下次首行起跑');
+  assert.doesNotMatch(cacheHook, /saveBootSync\(/u, 'localStorage 轻游标只能在 saveIdb 落盘后写入，防止游标跑在 IndexedDB 前面');
+  assert.equal(typeof SnapCache.waitLateBoot, 'function', 'snapCache 应导出 waitLateBoot 供延迟读盘复用预取');
+  assert.equal(await SnapCache.waitLateBoot(10), null, '无在途延迟读盘时 waitLateBoot 应立刻返回 null');
 
   const mountSrc = readWeb('client/src/mountApp.tsx');
   assert.match(mountSrc, /prefetchBootSnapshot\(\)/u, 'mountApp 首行必须与 primeBoot 并行发起快照');
   const snapHook = readWeb('client/src/hooks/use-snapshot.ts');
   assert.match(snapHook, /export function prefetchBootSnapshot\(/u);
+  assert.match(snapHook, /waitLateBoot\(/u, 'fetchSnapshotMerged 遇延迟读盘必须先等 waitLateBoot 再决定是否复用预取，避免误杀回退全量');
 
   const butlerSrc = readWeb('client/src/cv/ButlerPage.tsx');
   assert.doesNotMatch(butlerSrc, /useRoomTurns\(Boolean\(key\)/u, 'ButlerPage 不得再等 butler_key 才请求 /api/room');

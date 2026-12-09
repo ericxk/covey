@@ -3,7 +3,7 @@ import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { ReportResponse, SearchResult, StatsResponse, UsageDetailResponse, UsageResponse, SnapshotResponse, SnapshotTopic } from '@shared/api.interface';
 import { fetchMe, fetchReport, fetchSearchResult, fetchStats, fetchSnapshot, fetchUsage, fetchUsageDetail, type Intent } from '@client/src/api/workbench';
 import { isSnapshotUnchanged, type SnapshotReply, type SnapshotWire } from '@shared/api.interface';
-import { bootEntry, loadBootSync, siteOf, SNAP_WHO, storeNow, validBootSync, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
+import { bootEntry, loadBootSync, siteOf, SNAP_WHO, storeNow, validBootSync, waitLateBoot, type IdbEntry, type IdbSyncMeta } from '@client/src/data/snapCache';
 import {
   FOREGROUND_STAGGER_MS, calibFailed, calibGotFull, calibHidden, calibOffline, calibOk, calibOnline, calibStart, calibVisible, changedProjects, changedTopicSignals, isFocusedQueryKey, isSnapshot, mergeSnapshot, pagePollMs, pickPollPage, planSnapshot, planStaggeredRefetch, revEpochConflict,
   type Calib, type PollPage,
@@ -176,6 +176,18 @@ function isAbortError(e: unknown): boolean {
 /** 取快照：能带 since 就取增量并进上一份，并不进去（缓存和响应对不上或库版本代际切换）就再取一份整份；要不要整份照 planSnapshot。
  * 取失败了记下来（calibFailed：按次数退避，连着失败满 10 分钟后的那次成功取整份）。数据没变（unchanged）沿用上一份 */
 export async function fetchSnapshotMerged(qc: QueryClient, intent: Intent = 'poll', signal?: AbortSignal): Promise<SnapshotResponse> {
+  // 入口已凭 localStorage 轻游标并行抢跑增量快照，但 IndexedDB 读盘超过 primeBoot 150ms 门限尚未落地：
+  // 在不中止在途增量请求的前提下短等 IndexedDB 读完并补种本地底稿，避免误杀预取回退全量快照
+  if (bootPrefetch?.since && !qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)) {
+    const lateEntry: IdbEntry | null = await waitLateBoot(600);
+    if (lateEntry && !qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY)) {
+      if (lateEntry.snapshot.compact === true) markCompactSnap();
+      seedBootSync(lateEntry);
+      qc.setQueryData(SNAPSHOT_KEY, lateEntry.snapshot, { updatedAt: lateEntry.at });
+      setSyncedAt(lateEntry.snapshot.synced_at);
+      syncTopicIndex(lateEntry.snapshot.topics);
+    }
+  }
   const prevRev: string | null = dataRev;
   const plan = planSnapshot(snapCursor, !!qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), calib, Date.now());
   calib = plan.next;
