@@ -118,6 +118,7 @@ AUTO_RETRY_TRANSITIONS = {
     "pending": ("submitting", "cancelled"),
     "submitting": ("queued", "uncertain", "cancelled"),
 }
+ACTIVE_RETRY_STATES = frozenset({"submitting", "pending"})
 
 
 class Planned(NamedTuple):
@@ -480,16 +481,27 @@ def tick(gateway, ctx, *, now=None):
     """Settle every scheduled retry: resolve one a stopped Bridge left mid-submit, cancel one whose
     topic moved on, fire one that is due. Runs every few seconds in the Bridge's outbox loop."""
     now = time.time() if now is None else now
-    retries = select_job_records(ctx.state_dir, lambda r: r.get("auto_retry_state") in ("submitting", "pending"),
-                                 log=gateway.runtime.log)
+    retries = select_job_records(ctx.state_dir, None, log=gateway.runtime.log, auto_retry_state=ACTIVE_RETRY_STATES)
+    if not retries:
+        return
     # What the checks read of the other records: the jobs that name a retry (retry_of) and the jobs in a pending retry's
     # topic. Not every record (~0.3 s each tick), and read, not copied: ``blocker`` only compares them, and a pending
     # retry of a project's lead would otherwise copy its thousand jobs every tick until it fires.
-    keys = [r["key"] for r in retries if r.get("auto_retry_state") == "submitting"]
+    keys = [r["key"] for r in retries if r.get("auto_retry_state") == "submitting" and not r.get("retried_by")]
     topics = [(r.get("topic_id"), r.get("chat_id")) for r in retries if pending(r)]
-    records = select_job_records(ctx.state_dir, lambda r: any(r.get("retry_of") == key for key in keys) or any(
-        r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics),
-        log=gateway.runtime.log, readonly=True) if retries else []
+    if not keys and topics and all(isinstance(topic, str) and topic for topic, _ in topics):
+        records = select_job_records(
+            ctx.state_dir,
+            lambda r: any(r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics),
+            log=gateway.runtime.log, readonly=True,
+            topic_id=frozenset(topic for topic, _ in topics),
+        )
+    elif keys or topics:
+        records = select_job_records(ctx.state_dir, lambda r: any(r.get("retry_of") == key for key in keys) or any(
+            r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics),
+            log=gateway.runtime.log, readonly=True)
+    else:
+        records = []
     for record in retries:
         if record.get("auto_retry_state") == "submitting":
             # Never fired twice: a job that names this one went out, or it is uncertain.

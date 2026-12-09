@@ -105,3 +105,13 @@ def install() -> None:
 
     read_object_cached.unchecked = read
     file_cache.read_object_cached = read_object_cached
+
+    from covey.core import memstore
+
+    review = memstore.review_items
+
+    def review_items(state_dir, *, states=("open",)):
+        return [frozen(item) for item in review(state_dir, states=states)]
+
+    review_items.unchecked = review
+    memstore.review_items = review_items

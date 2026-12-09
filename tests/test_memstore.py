@@ -419,6 +419,64 @@ class QueueTest(Case):
         self.assertNotEqual(again, old)
         self.assertEqual({row["key"] for row in memstore.review_items(self.state)}, {again, kept})
 
+    def test_review_items_caches_by_file_stamp_invalidates_on_change_and_guards_readonly(self):
+        from support.readonly_records import Frozen, RecordChanged
+        from covey.core import file_cache, memory_review
+
+        item = {"type": "learn", "text": "回复先给结论", "suggest": {"kind": "rule", "scope": "global"},
+                "origin": {"topic_key": TID}, "items": [f"project:{PID}:abc123"]}
+        key, _ = memstore.review_put(self.state, item, now=NOW)
+        first = memstore.review_items(self.state)
+        self.assertEqual(len(first), 1)
+        self.assertIsInstance(first[0], Frozen)
+        for change in (
+            lambda: first[0].update(title="改"),
+            lambda: first[0]["suggest"].update(scope="topic"),
+            lambda: first[0]["origin"].update(topic_key="other"),
+            lambda: first[0]["items"].append("project:other:1"),
+        ):
+            with self.assertRaises(RecordChanged):
+                change()
+        [view] = memory_review.items(self.state)
+        with self.assertRaises(RecordChanged):
+            view.suggest["scope"] = "topic"
+        with self.assertRaises(RecordChanged):
+            view.origin["topic_key"] = "other"
+
+        # Caller's list is its own; clearing it does not corrupt subsequent reads.
+        first.clear()
+        with mock.patch("covey.core.file_cache._read_with_stamp", wraps=file_cache._read_with_stamp) as disk_read, \
+                mock.patch("covey.core.file_cache.json.loads", wraps=json.loads) as cache_loads, \
+                mock.patch("covey.core.state.json.loads", wraps=json.loads) as state_loads:
+            second = memstore.review_items(self.state)
+            all_rows = memstore.review_items(self.state, states=None)
+        self.assertEqual(len(second), 1)
+        self.assertEqual(len(all_rows), 1)
+        self.assertEqual((disk_read.call_count, cache_loads.call_count, state_loads.call_count), (0, 0, 0))
+
+        # Unchecked production path shares cached normalized item objects across repeated reads.
+        unchecked = getattr(memstore.review_items, "unchecked", memstore.review_items)
+        raw_read = getattr(file_cache.read_object_cached, "unchecked", file_cache.read_object_cached)
+        with mock.patch.object(file_cache, "read_object_cached", raw_read):
+            memstore._cache.clear()
+            a = unchecked(self.state)
+            b = unchecked(self.state)
+        self.assertIs(a[0], b[0])
+        self.assertIsNot(a, b)
+
+        # In-process writes and external file updates/removals are visible immediately.
+        memstore.review_set(self.state, key, "accepted", by="owner", now=NOW + 1)
+        self.assertEqual(memstore.review_items(self.state), [])
+        self.assertEqual([r["key"] for r in memstore.review_items(self.state, states=("accepted",))], [key])
+        path = memstore.review_path(self.state)
+        raw = json.loads(path.read_text())
+        raw["items"][0]["state"] = "open"
+        raw["items"][0]["title"] = "外部修改后的标题"
+        path.write_text(json.dumps(raw, ensure_ascii=False))
+        self.assertEqual(memstore.review_items(self.state)[0]["title"], "外部修改后的标题")
+        path.unlink()
+        self.assertEqual(memstore.review_items(self.state), [])
+
 
 
 class UpkeepTest(Case):

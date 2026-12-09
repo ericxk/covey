@@ -635,6 +635,64 @@ class AutoRetryTest(UnifiedCase):
         self.tick(record)
         self.assertEqual(self.queued(), [])
 
+    def test_tick_uses_auto_retry_index_without_scanning_unrelated_jobs(self):
+        from covey.core import store as store_module
+        from covey.core.jobs import records_dir
+
+        for number in range(1, 31):
+            upsert_job_record(self.ctx.state_dir, f'done-{number}', job_id=number, topic_id=f'topic-{number}',
+                              chat_id='chat-other', status='done')
+        job_store = store_module.directory_store(records_dir(self.ctx.state_dir))
+        job_store.query()  # Warm the store as a live Bridge has it.
+
+        class UntouchedFields(dict):
+            def __iter__(self):
+                raise AssertionError('auto_retry.tick scanned every job record')
+
+        with job_store.lock:
+            real_fields = job_store.fields
+            job_store.fields = UntouchedFields(real_fields)
+        try:
+            auto_retry.tick(self.app, self.ctx, now=time.time())  # Zero pending retries: O(1) index lookup.
+        finally:
+            with job_store.lock:
+                job_store.fields = real_fields
+
+        # Even with a pending retry, secondary blocker lookup stays scoped to that topic alone.
+        pending_rec = self.failed_job('indexed-pending')
+        job_store.query()
+        with job_store.lock:
+            real_fields = job_store.fields
+            job_store.fields = UntouchedFields(real_fields)
+        try:
+            auto_retry.tick(self.app, self.ctx, now=pending_rec['auto_retry_at'] - 1)
+        finally:
+            with job_store.lock:
+                job_store.fields = real_fields
+        self.assertEqual(find_job_record(self.ctx.state_dir, pending_rec['key'])['auto_retry_state'], 'pending')
+
+    def test_tick_finds_pending_retry_after_upgrading_from_legacy_index(self):
+        from covey.core import store as store_module
+        from covey.core.jobs import records_dir
+
+        record = self.failed_job('legacy-pending')
+        jobs_folder = records_dir(self.ctx.state_dir)
+        bridge_store = store_module.JsonDirectoryStore(jobs_folder)
+        bridge_store.query()
+        self.assertTrue(bridge_store.save_index(every=0))
+        # Simulate an older release's .index without "indexed" metadata or auto_retry_state in entries.
+        idx_path = jobs_folder / store_module.INDEX
+        saved = json.loads(idx_path.read_text())
+        saved.pop('indexed', None)
+        for _, fields in saved['entries'].values():
+            fields.pop('auto_retry_state', None)
+        idx_path.write_text(json.dumps(saved))
+
+        with mock.patch.dict(store_module._stores, clear=True):
+            auto_retry.tick(self.app, self.ctx, now=record['auto_retry_at'] + 1)
+        after = find_job_record(self.ctx.state_dir, record['key'])
+        self.assertEqual(after['auto_retry_state'], 'queued')
+
 
 class AutoRetryCardTest(unittest.TestCase):
     def test_a_pending_retry_shows_its_time_and_a_stop_button(self):

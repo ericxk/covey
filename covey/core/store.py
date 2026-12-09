@@ -35,7 +35,8 @@ RELIST = "!"
 MARK_MISSES = True
 _missed = set()  # The folders (str) where a note of this process failed and no RELIST was written since.
 INDEX = ".index"  # JsonDirectoryStore.save_index; not *.json either.
-INDEXED = ('topic_id', 'chat_id', 'job_id', 'status', 'request_id')  # The fields a query can filter on.
+LEGACY_INDEXED = ('topic_id', 'chat_id', 'job_id', 'status', 'request_id')  # Fields older .index files carried before ``indexed`` was saved.
+INDEXED = (*LEGACY_INDEXED, 'auto_retry_state')  # The fields a query can filter on.
 # Fields kept beside INDEXED (in .index too) for ``narrow``, a query's cheap test on them before any record is read;
 # no index entry is made of them. An .index of a release before them has none: ``narrow`` is then told so (None).
 CARRIED = ('updated_at',)
@@ -187,6 +188,8 @@ class JsonDirectoryStore:
         self.journal = None  # (inode, offset) of the journal read up to; None: list instead.
         self.listed_at = 0.0
         self.seeded = False  # .index tried (_seed).
+        self.indexed_fields = frozenset(INDEXED)  # Which INDEXED fields every entry in ``fields`` reflects.
+        self.seeded_missing = set()  # Names seeded from an older .index lacking a new INDEXED field, not yet read from disk.
         self.version, self.saved, self.saved_at = 0, -1, 0.0
         self.index = {}  # (field, value) -> the names whose INDEXED ``field`` is ``value``; kept as ``fields`` move (_index_one).
         self.changes = 0  # Counts the changes of the records in memory, for ``touched``.
@@ -256,7 +259,9 @@ class JsonDirectoryStore:
         record written since the last one), none it names is there any more, or the store follows the disk (``follow``:
         ``query`` reads none then)."""
         with self._held():
-            names = sorted(self._selected(filters)) if filters and self.known and not self.following else []
+            names = (sorted(self._selected(filters))
+                     if filters and self.known and not self.following
+                     and (not self.seeded_missing or all(key in self.indexed_fields for key in filters)) else [])
         if names:
             self._fetch([self.directory / name for name in names], again=True)
             rows, _ = self._rows(filters, None)
@@ -275,9 +280,25 @@ class JsonDirectoryStore:
         return ([(name, records[name]) for name in names if name in records],
                 [self.directory / name for name in names if name not in records])
 
+    def _hydrate_unindexed(self, keys, filters=None):
+        """Read records seeded from an older .index that lacked any field in ``keys``, narrowed by already-indexed ``filters``."""
+        with self._held():
+            if not self.seeded_missing or all(key in self.indexed_fields for key in keys):
+                return
+            known = {k: v for k, v in (filters or {}).items() if k in self.indexed_fields}
+            need = self.seeded_missing & self._selected(known) if known else set(self.seeded_missing)
+            paths = [self.directory / name for name in sorted(need) if name not in self.records and name in self.fields]
+        if paths:
+            with self._leading(wait=True):
+                with self._held():
+                    records = self.records
+                    paths = [path for path in paths if path.name not in records and path.name in self.fields]
+                self._fetch(paths)
+
     def count(self, **filters):
         """How many records the indexed ``filters`` (as query's) select, from the fields alone: none is read or copied."""
         self._look(time.monotonic())
+        self._hydrate_unindexed(filters, filters)
         with self._held():
             return len(self._selected(filters))
 
@@ -288,6 +309,7 @@ class JsonDirectoryStore:
         A record that enters the selection has changed (its fields did), so it brings a newer change; one that leaves it
         lowers the count unless one enters."""
         self._look(time.monotonic())
+        self._hydrate_unindexed(filters, filters)
         with self._held():
             names = self._selected(filters)
             return len(names), max((self.touched.get(name, 0) for name in names), default=0)
@@ -295,6 +317,7 @@ class JsonDirectoryStore:
     def field_values(self, field, **filters) -> set:
         """Distinct values of indexed/carried ``field`` among records matching ``filters``, without copying records."""
         self._look(time.monotonic())
+        self._hydrate_unindexed((field, *filters), filters)
         with self._held():
             return {
                 val for name in self._selected(filters)
@@ -346,9 +369,13 @@ class JsonDirectoryStore:
         found = []
         for key, value in filters.items():
             if isinstance(value, (set, frozenset)):
+                if not value:
+                    return set()
                 names = set().union(*(self.index.get((key, one), ()) for one in value))
             else:
                 names = self.index.get((key, value), ())
+            if self.seeded_missing and key not in self.indexed_fields:
+                names = set(names) | self.seeded_missing
             if not names:
                 return set()
             found.append(names)
@@ -367,6 +394,7 @@ class JsonDirectoryStore:
         """The largest whole number in indexed ``field`` (one of INDEXED) over the records, 0 when none:
         from the fields alone, no record is read (the Bridge's first job number at start, repo review R4)."""
         self._look(time.monotonic())
+        self._hydrate_unindexed((field,))
         with self._held():
             return max((int(value) for fields in self.fields.values() if (value := fields.get(field)) is not None
                         and (isinstance(value, int) or value.isdigit())), default=0)
@@ -546,6 +574,9 @@ class JsonDirectoryStore:
                        if _record_name(name)}
             age = max(0.0, time.time() - float(saved["saved_at"]))
             position = (int(position[0]), int(position[1]))
+            raw_indexed = saved.get("indexed")
+            seeded_indexed = (frozenset(field for field in raw_indexed if field in INDEXED)
+                              if isinstance(raw_indexed, list) else frozenset(LEGACY_INDEXED))
         except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError):
             return
         with self.lock:
@@ -555,6 +586,12 @@ class JsonDirectoryStore:
             self.inodes = {name: inode for name, (inode, _) in entries.items()}
             self.journal, self.listed_at = position, now - age
             self.index = _built(self.fields)
+            if seeded_indexed >= frozenset(INDEXED) or not self.fields:
+                self.indexed_fields = frozenset(INDEXED)
+                self.seeded_missing = set()
+            else:
+                self.indexed_fields = seeded_indexed
+                self.seeded_missing = set(self.fields)
             self.version += 1
 
     def save_index(self, every=None):
@@ -569,6 +606,7 @@ class JsonDirectoryStore:
             # The fields as of self.journal, plus this process's writes not yet read back: those are in
             # the journal after it, read again by whoever starts from this.
             saved = {"saved_at": time.time(), "journal": list(self.journal),
+                     "indexed": sorted(self.indexed_fields),
                      "entries": {name: [self.inodes[name], fields] for name, fields in self.fields.items()
                                  if name in self.inodes}}
             version = self.version
@@ -728,6 +766,7 @@ class JsonDirectoryStore:
                 continue
             self.ahead.pop(name, None)
             self.seen[name] = (first, last)
+            self.seeded_missing.discard(name)
             before, old = self.fields.get(name), records.get(name)
             if there and fingerprint is not None:
                 fingerprints[name] = fingerprint
@@ -752,6 +791,9 @@ class JsonDirectoryStore:
             if records.get(name) is not old:
                 self._touch(name, there)
         self.cache = (fingerprints, records)
+        if not self.seeded_missing and self.indexed_fields != frozenset(INDEXED):
+            self.indexed_fields = frozenset(INDEXED)
+            self.version += 1
         if self.written:
             for name in [name for name, mark in self.written.items() if self.seen.get(name, (0, 0))[0] > mark]:
                 del self.written[name]
@@ -818,6 +860,10 @@ class JsonDirectoryStore:
         before, after = self.fields.get(name), _fields_of(record)
         self.fields[name] = after
         self.invalid.discard(name)
+        self.seeded_missing.discard(name)
+        if not self.seeded_missing and self.indexed_fields != frozenset(INDEXED):
+            self.indexed_fields = frozenset(INDEXED)
+            self.version += 1
         self.seen[name] = (mark, mark)
         self.ahead[name] = (rev, mono, time.monotonic())
         self._touch(name)

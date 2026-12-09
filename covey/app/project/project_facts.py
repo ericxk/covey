@@ -11,8 +11,10 @@ projects_list, and the web page's project item say it. Off, it is {} and none of
 
 from __future__ import annotations
 
+import json
 import os
 import re
+import time
 from pathlib import Path
 
 from covey.cards import answer_card
@@ -20,14 +22,14 @@ from covey.cards.facts import tile_count
 from covey.cards.project_card import (CANCELLED, CORRECTED, DONE, IDLE, RUNNING, STOPPED, STUCK, WAITING, Member,
                                       Project, progress_lines)
 from covey.app.card_publish import clock, words
-from covey.core import board_read, file_cache, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects
+from covey.core import board_read, file_cache, look, memory, memory_usage, memory_words, memstore, project_library, project_memory, projects, web_sync
 from covey.core import project_actions, project_checklist, quiet_hours, topic_first, turn_words
 from covey.core import progress as turn_progress
 from covey.core import revisits as revisit_records
 from covey.core.checkpoint import current as current_checkpoint
 from covey.core.jobs import records_dir, topic_job_records
 from covey.core.metrics import run_seconds, timings_of
-from covey.core.state import epoch_seconds, read_object
+from covey.core.state import epoch_seconds
 from covey.core.store import directory_store
 from covey.core.topics import topic_file, topic_label, topic_title
 
@@ -46,7 +48,14 @@ NOTHING_RUNS = "没有话题在跑"
 WAITS_OUTSIDE = "在等外部结果"  # Nothing runs, a member's 到点回来看 is pending (its ``look`` after it).
 MEMBER_SECONDS = 10.0  # An ended member's fold (``member_view``) is drawn again at least this often: a 停住了 line may say when it retries.
 MEMBERS_KEPT = 4096  # Ended members' folds kept (``_members``); past it they all go and are drawn again as they are asked for.
+FACTS_CACHE_SECONDS = 60.0  # Per-project file-stamped card facts (memory listing, library rows) are rebuilt at least this often.
+FACTS_CACHE_KEPT = 512  # Bounded entry cap for per-project card fact caches; cleared once reached.
+MEMORY_URL_SECONDS = 60.0  # Cached web memory URL TTL when the web page is configured; refreshed once expired.
+MEMORY_URLS_KEPT = 256  # Bounded entry cap for cached memory URLs.
 _members: dict = {}  # (state dir, topic id, url) -> (what its fold was drawn from, when, the Member)
+_memory_listings: dict = {}  # (state dir, project id) -> (stamp key, mono, (rows, total))
+_library_rows_cache: dict = {}  # (state dir, project id) -> (stamp key, mono, rows)
+_memory_urls: dict = {}  # project id -> (mono, url)
 
 
 def newest_job(state_dir, topic_id):
@@ -82,7 +91,7 @@ def harness_of(state_dir, topic_id, job=None) -> str:
     for value in ((job or {}).get("harness_id"), (job or {}).get("backend")):
         if isinstance(value, str) and value:
             return value
-    value = read_object(topic_file(Path(state_dir), str(topic_id))).get("harness_id")
+    value = file_cache.read_object_cached(topic_file(Path(state_dir), str(topic_id)), copy_result=False).get("harness_id")
     return value if isinstance(value, str) else ""
 
 
@@ -232,14 +241,33 @@ def memory_listing(state_dir, record) -> tuple:
     away in the history is not carried and not listed), the newest first by when a turn last used it (core/memory_usage.py,
     with COVEY_MEMORY_LEARN on) as a turn's own choice orders them; at most LIST_CAP rows, the count is of them all.
     projects/<id>/memory.json and what an older release kept in the record; a deleted entry and the style line are not rows."""
+    pid = str(record.get("id") or "") if isinstance(record, dict) else ""
+    learning = memory.learning()
+    legacy = (json.dumps(record.get("memory"), ensure_ascii=False, sort_keys=True, default=str)
+              if isinstance(record, dict) and record.get("memory") else "")
+    slot = (str(Path(state_dir)), pid) if projects.valid_id(pid) else None
+    key = None
+    clock = time.monotonic()
+    if slot is not None:
+        key = (legacy, learning, file_cache.stamp(project_memory.memory_path(state_dir, pid)),
+               file_cache.stamp(project_memory.meta_path(state_dir, pid)),
+               file_cache.stamp(memory_usage.path(state_dir)) if learning else None)
+        kept = _memory_listings.get(slot)
+        if kept is not None and kept[0] == key and 0 <= clock - kept[1] < FACTS_CACHE_SECONDS:
+            return kept[2]
     live = project_memory.live(state_dir, record, style=False)
-    used = memory_usage.last_used(state_dir) if memory.learning() else None
-    found = [item for item in memory.items(project=live, project_id=str(record.get("id") or ""), used=used)
+    used = memory_usage.last_used(state_dir) if learning else None
+    found = [item for item in memory.items(project=live, project_id=pid, used=used)
              if item.get("layer") != memory.HISTORY]
     texts = {row["id"]: row["text"] for row in live}
     found.sort(key=lambda item: (-memory.seen(item), item["ref"]))
     rows = [(item["ref"].rpartition(":")[2], words(texts.get(item["ref"].rpartition(":")[2], item["text"]), 120)) for item in found]
-    return tuple(rows[:LIST_CAP]), len(rows)
+    result = (tuple(rows[:LIST_CAP]), len(rows))
+    if slot is not None:
+        if len(_memory_listings) >= FACTS_CACHE_KEPT:
+            _memory_listings.clear()
+        _memory_listings[slot] = (key, clock, result)
+    return result
 
 
 def memory_counts(state_dir, project_id) -> tuple:
@@ -259,20 +287,41 @@ def memory_url(project_id="") -> str:
     """The web page's 记忆, at the project's group (``scope`` p:<id>); '' without the web page or when it cannot be read."""
     from covey.app.web import web_memory
 
+    if not web_sync.enabled():
+        try:
+            return web_memory.center_url(scope=f"p:{project_id}" if project_id else "")
+        except (OSError, ValueError, TypeError):
+            return ""
+    key, clock = str(project_id or ""), time.monotonic()
+    kept = _memory_urls.get(key)
+    if kept is not None and 0 <= clock - kept[0] < MEMORY_URL_SECONDS:
+        return kept[1]
     try:
-        return web_memory.center_url(scope=f"p:{project_id}" if project_id else "")
+        url = web_memory.center_url(scope=f"p:{project_id}" if project_id else "")
     except (OSError, ValueError, TypeError):
         return ""
+    if len(_memory_urls) >= MEMORY_URLS_KEPT:
+        _memory_urls.clear()
+    _memory_urls[key] = (clock, url)
+    return url
 
 
 def library_rows(state_dir, project_id) -> tuple:
     """(label, entry id) of the project's library index (core/project_library.py), the newest first, then (file name,) of the
     files in projects/<id>/library/ the index does not name (one level, no links), by name."""
+    folder = projects.folder(state_dir) / project_id / "library"
+    idx_stamp = file_cache.stamp(project_library.index_path(state_dir, project_id))
+    dir_stamp = file_cache.stamp(folder)
+    slot = (str(Path(state_dir)), str(project_id))
+    key = (idx_stamp, dir_stamp)
+    clock = time.monotonic()
+    kept = _library_rows_cache.get(slot)
+    if kept is not None and kept[0] == key and 0 <= clock - kept[1] < FACTS_CACHE_SECONDS:
+        return kept[2]
     indexed = project_library.entries(state_dir, project_id)
-    # A member turn's whole reply (``source`` result, W1-C C7) is for the lead and the topics to read, one a turn: not listed on
+    # A member turn's whole reply (``source`` result) is for the lead and the topics to read, one a turn: not listed on
     # the card, where it would push the owner's files out (its path is in the lead's receipt).
     rows = [(words(project_library.row_label(row), 100), row["id"]) for row in reversed(indexed) if row.get("source") != "result"]
-    folder = projects.folder(state_dir) / project_id / "library"
     named = {row["ref"] for row in indexed if row["kind"] == "file"}
     names = []
     try:
@@ -285,7 +334,13 @@ def library_rows(state_dir, project_id) -> tuple:
                     break
     except OSError:
         pass
-    return (*rows, *((name,) for name in sorted(names)))[:LIST_CAP]
+    result = (*rows, *((name,) for name in sorted(names)))[:LIST_CAP]
+    settled = dir_stamp is None or (time.time() - dir_stamp[1] / 1e9) >= file_cache.DIR_SETTLE_SECONDS
+    if settled:
+        if len(_library_rows_cache) >= FACTS_CACHE_KEPT:
+            _library_rows_cache.clear()
+        _library_rows_cache[slot] = (key, clock, result)
+    return result
 
 
 def standing(record, members, lead_now) -> tuple:
@@ -497,7 +552,7 @@ def facts(state_dir, record, now, titles=None, links=None, avatar="") -> Project
     tokens = tile_count(used) if type(used) is int and used > 0 else ""
     # The box is the lead's own: its newest job, else (no job yet, or 换配置 bound it anew since) what its topic.json binds it
     # to (not a member's, which has its own Harness: the card lists it in its fold).
-    job, bound = lead_job, read_object(topic_file(Path(state_dir), lead))
+    job, bound = lead_job, file_cache.read_object_cached(topic_file(Path(state_dir), lead), copy_result=False)
     if job is None or rebound(bound, job):
         job = bound
     harness = harness_of(state_dir, lead, job)

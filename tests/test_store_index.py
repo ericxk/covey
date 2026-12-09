@@ -1055,3 +1055,81 @@ class IndexKeptTest(unittest.TestCase):
             found = board_read.read(self.root, 'chat-1', time.time()).jobs
         self.assertEqual(len(found), 12)
         self.assertEqual(sorted(asked), ['t0', 't1', 't2'])
+
+    def test_auto_retry_state_is_indexed_saved_and_compatible_with_legacy_index(self):
+        # Fresh cold start (no .index): auto_retry_state is indexed and updates across transitions and live apply.
+        for number in range(1, 11):
+            rec = {'topic_id': f't{number % 3}', 'chat_id': 'c1', 'job_id': number, 'status': 'done'}
+            if number == 3:
+                rec.update(status='failed', auto_retry_state='pending')
+            elif number == 7:
+                rec.update(status='interrupted', auto_retry_state='submitting')
+            self.write(f'{number}.json', rec)
+        store = directory_store(self.path)
+        active = frozenset({'pending', 'submitting'})
+        self.assertEqual(sorted(p.name for p, _ in store.query(auto_retry_state=active)), ['3.json', '7.json'])
+        self.same_as_rebuilt(store)
+        self.assertTrue(store.save_index(every=0))
+        saved = json.loads((self.path / store_module.INDEX).read_text())
+        self.assertIn('auto_retry_state', saved['indexed'])
+        self.assertEqual(saved['entries']['3.json'][1]['auto_retry_state'], 'pending')
+        self.assertNotIn('auto_retry_state', saved['entries']['1.json'][1])
+
+        # New process seeding from upgraded .index reads ONLY the matching auto_retry_state records.
+        read, real = [], store_module.JsonDirectoryStore._read
+        with mock.patch.object(store_module.JsonDirectoryStore, '_read',
+                               lambda self, file: read.append(file.name) or real(self, file)):
+            fresh = store_module.JsonDirectoryStore(self.path)
+            self.assertEqual(fresh.count(auto_retry_state=active), 2)
+            self.assertEqual(read, [])
+            self.assertEqual(sorted(p.name for p, _ in fresh.query(auto_retry_state=active)), ['3.json', '7.json'])
+            self.assertEqual(sorted(read), ['3.json', '7.json'])
+        # Transitioning out via write and via live apply removes from index cleanly.
+        self.write('3.json', {'topic_id': 't0', 'chat_id': 'c1', 'job_id': 3, 'status': 'failed',
+                              'auto_retry_state': 'queued'})
+        self.later()
+        self.assertEqual([p.name for p, _ in fresh.query(auto_retry_state=active)], ['7.json'])
+        fresh.apply('7.json', {'topic_id': 't1', 'chat_id': 'c1', 'job_id': 7, 'status': 'interrupted',
+                               'auto_retry_state': 'uncertain'}, origin='local')
+        self.assertEqual(fresh.query(auto_retry_state=active), [])
+        self.same_as_rebuilt(fresh)
+
+        # Legacy .index (no "indexed" key, no auto_retry_state in entries): legacy-indexed queries read only matching
+        # files, while auto_retry_state query / count / field_values hydrate without missing records and upgrade .index.
+        self.write('3.json', {'topic_id': 't0', 'chat_id': 'c1', 'job_id': 3, 'status': 'failed',
+                              'auto_retry_state': 'pending'})
+        self.write('7.json', {'topic_id': 't1', 'chat_id': 'c1', 'job_id': 7, 'status': 'interrupted',
+                              'auto_retry_state': 'uncertain'})
+        self.later()
+        fresh.query()
+        self.assertTrue(fresh.save_index(every=0))
+        legacy = json.loads((self.path / store_module.INDEX).read_text())
+        legacy.pop('indexed', None)
+        for _, fields in legacy['entries'].values():
+            fields.pop('auto_retry_state', None)
+        (self.path / store_module.INDEX).write_text(json.dumps(legacy))
+
+        read.clear()
+        with mock.patch.object(store_module.JsonDirectoryStore, '_read',
+                               lambda self, file: read.append(file.name) or real(self, file)):
+            upgraded = store_module.JsonDirectoryStore(self.path)
+            # Legacy-indexed field query stays selective without reading unrelated records.
+            self.assertEqual(upgraded.count(topic_id='t2'), 3)
+            self.assertEqual(read, [])
+            self.assertEqual(upgraded.query(auto_retry_state=set()), [])
+            self.assertEqual(read, [])
+            # Querying the new field hydrates seeded entries and finds 3.json without losing it.
+            self.assertEqual([p.name for p, _ in upgraded.query(auto_retry_state=active)], ['3.json'])
+            self.assertEqual(len(read), 10)
+            self.assertEqual(upgraded.indexed_fields, frozenset(store_module.INDEXED))
+            self.assertTrue(upgraded.save_index(every=0))
+        rewritten = json.loads((self.path / store_module.INDEX).read_text())
+        self.assertIn('auto_retry_state', rewritten['indexed'])
+        self.assertEqual(rewritten['entries']['3.json'][1]['auto_retry_state'], 'pending')
+
+        # Legacy .index count/stamp/field_values on auto_retry_state also hydrate accurately.
+        (self.path / store_module.INDEX).write_text(json.dumps(legacy))
+        counted = store_module.JsonDirectoryStore(self.path)
+        self.assertEqual(counted.count(auto_retry_state='pending'), 1)
+        self.assertEqual(counted.field_values('auto_retry_state', topic_id='t0'), {'pending'})
+        self.assertEqual(counted.stamp(auto_retry_state='pending')[0], 1)

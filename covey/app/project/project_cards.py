@@ -37,7 +37,7 @@ from covey.app.project.project_facts import facts, pending_question
 from covey.app.project import project_end
 from covey.cards.project_card import (ask_card, asked_card, idle_card, moved_card, project_card, settled_card,
                                       undo_value)
-from covey.core import projects
+from covey.core import file_cache, projects
 from covey.core.card_sequence import CardHandle, reserve
 from covey.core.jobs import job_path, read_job_record, records_dir
 from covey.core.statuses import ENDED
@@ -56,6 +56,7 @@ REDRAW = 10.0
 MIN_GAP = 2.5  # Seconds between two writes of one card (CardKit allows 10 a second).
 BACKOFF = 60.0  # The longest wait after a failed write (2, 4, 8 ... seconds).
 LINK_RETRY = 30.0  # Seconds before a link that could not be read is tried again (one read of Feishu per tick at most).
+AVATAR_RECHECK = 60.0  # Seconds before a cached lead avatar re-checks avatars.json for cross-project rebalance when the file stayed unchanged.
 FLIP_AFTER = 12 * 86400  # A card this old is sent again: CardKit stops taking writes at 14 days.
 MOVE_TRIES = 3  # Writes of "已移到新卡" tried on the old card before it is recalled.
 CONCLUSION_GRACE = 600.0  # A project done this long without a conclusion message is shrunk without its link.
@@ -339,8 +340,15 @@ class ProjectCards:
         from covey.core import avatars
         chat_id = str(record.get("chat_id") or "")
         pid = str(record.get("id") or "")
+        avatars_file = Path(ctx.state_dir) / avatars.FILE if chat_id and pid else None
+        stamp = file_cache.stamp(avatars_file) if avatars_file is not None else None
+        if (seen.get("avatar") and stamp is not None and seen.get("avatar_stamp") == stamp
+                and 0 <= now - seen.get("avatar_checked_at", -1e18) < AVATAR_RECHECK):
+            return str(seen["avatar"])
         current_name = avatars.lead_name(ctx.state_dir, chat_id, pid) if chat_id and pid else ""
         if seen.get("avatar") and seen.get("avatar_name") == current_name:
+            seen["avatar_stamp"] = file_cache.stamp(avatars_file) if avatars_file is not None else None
+            seen["avatar_checked_at"] = now
             return str(seen.get("avatar") or "")
         if seen.get("avatar_name") == current_name and now < seen.get("avatar_at", 0.0):
             return str(seen.get("avatar") or "")
@@ -348,6 +356,9 @@ class ProjectCards:
         seen["avatar_name"] = current_name
         seen["avatar"] = avatar_of(ctx.state_dir, str(record.get("lead_topic_id") or ""), chat_id,
                                    getattr(ctx, "profile", None), self.runtime.log)
+        if seen["avatar"]:
+            seen["avatar_stamp"] = file_cache.stamp(avatars_file) if avatars_file is not None else None
+            seen["avatar_checked_at"] = now
         return seen["avatar"]
 
     def put(self, ctx, project_id, card_id, sequence, save, built, label) -> bool:

@@ -10,6 +10,7 @@ import itertools
 import json
 import os
 import re
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -1373,3 +1374,72 @@ class MemberKeptTest(CardCase):
         shown, read = self.drawn(1101.0)
         self.assertIn(T1, read)
         self.assertEqual(next(m.status for m in shown.members if m.topic_id == T1), project_facts.WAITING)
+
+
+class FactsCacheTest(CardCase):
+    """Repeated project-card reads of memory_url, memory_listing, library_rows, lead topic.json and avatar reuse
+    file-stamped caches while files stay unchanged, and refresh immediately once a file changes."""
+
+    def test_memory_url_caches_web_config_until_ttl_expires(self):
+        from covey.core import web_sync
+
+        cfg = self.state / "web-config.json"
+        write_json(cfg, {"base_url": "http://127.0.0.1:8080", "page_url": "https://covey.example.com"})
+        if hasattr(project_facts, "_memory_urls"):
+            project_facts._memory_urls.clear()
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: str(cfg)}):
+            first = project_facts.memory_url(PID)
+            self.assertEqual(first, f"https://covey.example.com/projects/{PID}/memory")
+            with mock.patch.object(web_sync, "page_url", side_effect=AssertionError("re-read web config")):
+                self.assertEqual(project_facts.memory_url(PID), first)
+            write_json(cfg, {"base_url": "http://127.0.0.1:8080", "page_url": "https://new.example.com"})
+            with mock.patch.object(project_facts, "MEMORY_URL_SECONDS", 0.0):
+                self.assertEqual(project_facts.memory_url(PID), f"https://new.example.com/projects/{PID}/memory")
+        with mock.patch.dict(os.environ, {web_sync.CONFIG_ENV: ""}):
+            self.assertEqual(project_facts.memory_url(PID), "")
+
+    def test_memory_listing_and_library_rows_cache_by_file_stamp(self):
+        from covey.core import project_library, project_memory
+
+        project_memory.add(self.state, PID, "提交前跑测试", "constraint", "owner", now=1000.0)
+        project_library.add_ref(self.state, PID, "link", "https://example.com/doc", name="设计文档", now=1000.0)
+        lib_dir = projects.folder(self.state) / PID / "library"
+        lib_dir.mkdir(parents=True, exist_ok=True)
+        (lib_dir / "note.txt").write_text("hello")
+        old_time = time.time() - 10.0
+        os.utime(lib_dir, (old_time, old_time))
+        if hasattr(project_facts, "_memory_listings"):
+            project_facts._memory_listings.clear()
+        if hasattr(project_facts, "_library_rows_cache"):
+            project_facts._library_rows_cache.clear()
+        rec = self.record()
+        first_mem = project_facts.memory_listing(self.state, rec)
+        first_lib = project_facts.library_rows(self.state, PID)
+        with mock.patch.object(project_memory, "live", side_effect=AssertionError("re-read project memory")), \
+                mock.patch.object(project_library, "entries", side_effect=AssertionError("re-read library index")):
+            self.assertEqual(project_facts.memory_listing(self.state, rec), first_mem)
+            self.assertEqual(project_facts.library_rows(self.state, PID), first_lib)
+        project_memory.add(self.state, PID, "第二条规矩", "constraint", "owner", now=1001.0)
+        self.assertEqual(project_facts.memory_listing(self.state, rec)[1], first_mem[1] + 1)
+        project_library.add_ref(self.state, PID, "link", "https://example.com/doc2", name="文档二", now=1001.0)
+        self.assertEqual(len(project_facts.library_rows(self.state, PID)), len(first_lib) + 1)
+
+    def test_project_cards_avatar_skips_lead_name_while_avatars_file_stays_unchanged(self):
+        from covey.core import avatars
+
+        cards = project_cards.ProjectCards(SimpleNamespace(log=lambda *a, **k: None), None, None)
+        ctx = SimpleNamespace(state_dir=self.state, profile=None)
+        seen = {"digest": "", "wrote": 0.0, "next": 0.0, "failures": 0, "links": {}, "link_at": 0.0,
+                "done_seen": 0.0, "old_next": 0.0, "looked_at": 0.0}
+        rec = self.record()
+        with mock.patch.object(project_cards, "avatar_of", return_value="img_v3_first"):
+            first = cards.avatar(ctx, rec, seen, 1000.0)
+        self.assertEqual(first, "img_v3_first")
+        with mock.patch.object(avatars, "lead_name", side_effect=AssertionError("re-read avatars.json")):
+            self.assertEqual(cards.avatar(ctx, rec, seen, 1010.0), "img_v3_first")
+        # Updating avatars.json invalidates immediately even within AVATAR_RECHECK.
+        new_pic = next(name for name in avatars.POOL if name != seen["avatar_name"])
+        avatars.set_lead_name(self.state, CHAT, PID, new_pic)
+        with mock.patch.object(project_cards, "avatar_of", return_value="img_v3_second"):
+            self.assertEqual(cards.avatar(ctx, rec, seen, 1011.0), "img_v3_second")
+        self.assertEqual(seen["avatar_name"], new_pic)

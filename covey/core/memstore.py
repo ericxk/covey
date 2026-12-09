@@ -1432,13 +1432,37 @@ def review_state(item: dict) -> str:
 
 def review_items(state_dir, *, states=("open",)) -> list:
     """The items of 待审核 (memory/review.json) in ``states`` (None: all), oldest first: the fields of core/memory_review.py
-    ReviewItem with ``state`` (``review_state``), ``fp`` and, once decided, ``decided_at``, ``decided_by``."""
-    out = []
-    for item in _review_data(state_dir)["items"]:
-        state = review_state(item)
-        if states is None or state in states:
-            out.append({**item, "state": state} if state != item.get("state", "open") else item)
-    return out
+    ReviewItem with ``state`` (``review_state``), ``fp`` and, once decided, ``decided_at``, ``decided_by``.
+
+    The parsed file and normalized rows are cached by file stamp (core/file_cache.py ``read_object_cached``) and shared
+    read-only across callers; callers must not mutate the returned item dicts or their nested fields (the returned list is
+    always the caller's own)."""
+    path = review_path(state_dir)
+    slot = f"review:{path}"
+    data = file_cache.read_object_cached(path, copy_result=False)
+    if not data:
+        _cache.pop(slot, None)
+        return []
+    hit = _cache.get(slot)
+    if hit is None or hit[0] is not data:
+        raw_items = data.get("items") if isinstance(data.get("items"), list) else ()
+        pairs = []
+        for item in raw_items:
+            if not isinstance(item, dict) or not item.get("key"):
+                continue
+            state = review_state(item)
+            row = {**item, "state": state} if state != item.get("state", "open") else item
+            pairs.append((state, row))
+        all_pairs = tuple(pairs)
+        open_rows = tuple(row for state, row in all_pairs if state == "open")
+        _cache[slot] = (data, all_pairs, open_rows)
+    else:
+        _, all_pairs, open_rows = hit
+    if states == ("open",):
+        return list(open_rows)
+    if states is None:
+        return [row for _, row in all_pairs]
+    return [row for state, row in all_pairs if state in states]
 
 
 def review_fp(item: dict) -> str:
@@ -1499,6 +1523,7 @@ def review_put_many(state_dir, items, *, now: float | None = None) -> list[tuple
             out.append((item["key"], True))
         if any(new for _, new in out):
             write_json(review_path(state_dir), data, ensure_ascii=False, indent=1)
+            _cache.pop(f"review:{review_path(state_dir)}", None)
     if any(new for _, new in out):
         touch_rev(state_dir, stamp)
     return out
@@ -1517,6 +1542,7 @@ def review_expire(state_dir, *, days: float = REVIEW_DAYS, now: float | None = N
             item.update(state="expired", decided_at=stamp, decided_by="bridge")
         if old:
             write_json(review_path(state_dir), data, ensure_ascii=False, indent=1)
+            _cache.pop(f"review:{review_path(state_dir)}", None)
     for item in old:
         _review_logged(state_dir, item, "open", by="bridge", now=stamp)
     if old:
@@ -1553,6 +1579,7 @@ def review_set(state_dir, key: str, state: str, *, by: str = "owner", now: float
         before = review_state(item)
         item.update(extra, state=state, decided_at=stamp if state != "open" else None, decided_by=by if state != "open" else None)
         write_json(review_path(state_dir), data, ensure_ascii=False, indent=1)
+        _cache.pop(f"review:{review_path(state_dir)}", None)
     _review_logged(state_dir, item, before, by=by, token=str(extra.get("token") or ""), now=stamp)
     touch_rev(state_dir, stamp)
     return dict(item)
