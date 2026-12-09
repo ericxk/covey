@@ -8,10 +8,11 @@ Standard library only.
 from __future__ import annotations
 
 import os
+import threading
 from pathlib import Path
 from typing import Any
 
-from covey.core import extensions, gateways, plugin_manifest, plugin_secrets, plugin_store
+from covey.core import extensions, gateways, plugin_cache, plugin_manifest, plugin_secrets, plugin_store
 from covey.core.state import read_object
 
 _ATTENTION_STATUSES = frozenset({"needs_setup", "error", "error_paused", "incompatible"})
@@ -21,6 +22,64 @@ _STATUS_DISABLED = "disabled"
 _STATUS_STOPPED = "stopped"
 _STATUS_NEEDS_SETUP = "needs_setup"
 _STATUS_INCOMPATIBLE = "incompatible"
+
+_SECRET_CACHE_LOCK = threading.Lock()
+_SECRET_CACHE_MAX = 512
+_SECRET_UNREAD = object()
+# (enc_path, master_path) -> (enc_sig, master_sig, configured_keys, hint_by_key); never stores plaintext.
+_SECRET_CACHE: dict[tuple[str, str], tuple[Any, Any, frozenset[str], dict[str, str]]] = {}
+
+
+def cached_manifest(version_dir: Path) -> plugin_manifest.Manifest | None:
+    """Return the parsed manifest for ``version_dir``, cached via ``core/plugin_cache.py`` on its file stamp."""
+    target = Path(version_dir)
+    return plugin_cache.kept(("installed_manifest", str(target)), lambda: plugin_store.installed_manifest(target))
+
+
+def _secret_lstat(path: Path) -> Any:
+    try:
+        st = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return _SECRET_UNREAD
+    return (st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_mode, st.st_uid, st.st_nlink)
+
+
+def invalidate_secret_cache(paths: plugin_store.PluginPaths, plugin_id: str) -> None:
+    """Drop the non-plaintext secret key/hint cache entry for ``plugin_id``."""
+    cache_key = (str(paths.plugin_secret_file(plugin_id)), str(paths.master_key_file))
+    with _SECRET_CACHE_LOCK:
+        _SECRET_CACHE.pop(cache_key, None)
+
+
+def _cached_secret_summary(paths: plugin_store.PluginPaths, plugin_id: str) -> tuple[frozenset[str], dict[str, str]]:
+    """Return ``(configured_keys, hints)`` for ``plugin_id``, re-decrypting only when file/key lstat moves."""
+    enc_path = paths.plugin_secret_file(plugin_id)
+    master_path = paths.master_key_file
+    cache_key = (str(enc_path), str(master_path))
+    enc_sig = _secret_lstat(enc_path)
+    master_sig = _secret_lstat(master_path)
+    if enc_sig is not _SECRET_UNREAD and master_sig is not _SECRET_UNREAD:
+        with _SECRET_CACHE_LOCK:
+            hit = _SECRET_CACHE.get(cache_key)
+            if hit is not None and hit[0] == enc_sig and hit[1] == master_sig:
+                return hit[2], hit[3]
+    try:
+        stored = plugin_secrets.read_plugin_secrets(paths, plugin_id)
+    except plugin_secrets.CredentialError:
+        with _SECRET_CACHE_LOCK:
+            _SECRET_CACHE.pop(cache_key, None)
+        raise
+    keys = frozenset(k for k, v in stored.items() if isinstance(v, str) and v)
+    hints = {k: plugin_secrets.secret_hint(v) for k, v in stored.items() if isinstance(v, str) and v}
+    if enc_sig is not _SECRET_UNREAD and master_sig is not _SECRET_UNREAD:
+        with _SECRET_CACHE_LOCK:
+            _SECRET_CACHE.pop(cache_key, None)
+            _SECRET_CACHE[cache_key] = (enc_sig, master_sig, keys, hints)
+            while len(_SECRET_CACHE) > _SECRET_CACHE_MAX:
+                _SECRET_CACHE.pop(next(iter(_SECRET_CACHE)))
+    return keys, hints
 
 
 def _discover_legacy_packages(env_map: dict[str, str], root: Path) -> dict[str, Path]:
@@ -244,12 +303,16 @@ def _compute_needs_setup(manifest: plugin_manifest.Manifest, config: dict[str, A
     return False, ""
 
 
-def _resolve_connection_auth(paths: plugin_store.PluginPaths, plugin_id: str,
-                             manifest: plugin_manifest.Manifest) -> tuple[str, str]:
+def _resolve_connection_auth(
+    paths: plugin_store.PluginPaths,
+    plugin_id: str,
+    manifest: plugin_manifest.Manifest,
+    connections: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, str]:
     if manifest.auth is None:
         return "none", ""
     provider = manifest.auth.connection_provider
-    conns = plugin_store.read_connections(paths)
+    conns = plugin_store.read_connections(paths) if connections is None else connections
     for entry in conns.values():
         if entry.get("provider") != provider:
             continue
@@ -267,26 +330,32 @@ def project_installed_plugins(
     runtime_states: dict[str, dict[str, Any]] | None = None,
     market_updates: dict[str, dict[str, Any]] | None = None,
     covey_version: str = plugin_manifest.DEFAULT_COVEY_VERSION,
+    registry: dict[str, dict[str, Any]] | None = None,
+    connections: dict[str, dict[str, Any]] | None = None,
 ) -> list[dict[str, Any]]:
     """Project installed v1 plugins from ``registry.json`` merged with runtime, auth and update metadata."""
-    registry = plugin_store.read_registry(paths)
+    reg = plugin_store.read_registry(paths) if registry is None else registry
     persisted_rt = read_object(paths.runtime_file).get("plugins") if runtime_states is None else runtime_states
     rt_map = persisted_rt if isinstance(persisted_rt, dict) else {}
     updates = market_updates or {}
+    conns = connections
     items: list[dict[str, Any]] = []
 
-    for plugin_id, record in sorted(registry.items()):
+    for plugin_id, record in sorted(reg.items()):
         version = str(record.get("current_version", "")).strip()
         version_dir = paths.plugin_version_dir(plugin_id, version) if version else None
         manifest = None
         compat_issues: list[str] = []
         manifest_err = ""
-        if version_dir is not None and (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
+        if version_dir is not None:
             try:
-                manifest = plugin_manifest.load_manifest(version_dir)
-                compat_issues = plugin_manifest.check_compatibility(manifest, covey_version=covey_version)
+                manifest = cached_manifest(version_dir)
             except plugin_manifest.ManifestError as exc:
                 manifest_err = str(exc)
+            if manifest is not None:
+                compat_issues = plugin_manifest.check_compatibility(manifest, covey_version=covey_version)
+            elif not manifest_err:
+                manifest_err = "缺少已安装版本的 covey-plugin.json"
         else:
             manifest_err = "缺少已安装版本的 covey-plugin.json"
 
@@ -298,13 +367,28 @@ def project_installed_plugins(
         secret_keys_set: set[str] = set()
         if manifest is not None and manifest.secrets:
             try:
-                stored_secrets = plugin_secrets.read_plugin_secrets(paths, plugin_id)
-                secret_meta = plugin_secrets.describe_secrets(manifest.secrets, stored_secrets)
-                secret_keys_set = {k for k, v in stored_secrets.items() if v}
+                cached_keys, cached_hints = _cached_secret_summary(paths, plugin_id)
+                secret_keys_set = set(cached_keys)
+                secret_meta = [
+                    {
+                        "key": spec.key,
+                        "title": spec.title,
+                        "managed_by": spec.managed_by,
+                        "required": spec.required,
+                        "set": spec.key in cached_keys,
+                        "hint": cached_hints.get(spec.key, ""),
+                    }
+                    for spec in manifest.secrets
+                ]
             except plugin_secrets.CredentialError as exc:
                 manifest_err = manifest_err or str(exc)
 
-        conn_auth, auth_account = _resolve_connection_auth(paths, plugin_id, manifest) if manifest is not None else ("none", "")
+        if manifest is not None and manifest.auth is not None:
+            if conns is None:
+                conns = plugin_store.read_connections(paths)
+            conn_auth, auth_account = _resolve_connection_auth(paths, plugin_id, manifest, connections=conns)
+        else:
+            conn_auth, auth_account = "none", ""
         rt_auth = str(rt.get("auth_state", ""))
         auth_state = rt_auth if rt_auth in plugin_manifest.AUTH_STATES and rt_auth != "none" else conn_auth
 
@@ -395,6 +479,7 @@ def project_installed_plugins(
             "has_inbox": has_inbox,
             "crash_count_10m": int(rt.get("crash_count_10m", 0)),
             "pid_alive": bool(rt.get("pid_alive", False)),
+            "started_at": int(rt.get("started_at", 0)),
             "uptime_sec": int(rt.get("uptime_sec", 0)),
             "secrets": secret_meta,
             "config": config,
@@ -422,6 +507,8 @@ def unified_catalog(
     covey_version: str = plugin_manifest.DEFAULT_COVEY_VERSION,
     include_internal: bool = False,
     include_core_hooks: bool = False,
+    registry: dict[str, dict[str, Any]] | None = None,
+    connections: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return the installed v1 plugins, with the projected ``core_hook`` extensions only when ``include_core_hooks``: the
     web page's plugin list shows plugins alone (what a team adds lives in its market), the command line's ``list`` and
@@ -431,6 +518,8 @@ def unified_catalog(
         runtime_states=runtime_states,
         market_updates=market_updates,
         covey_version=covey_version,
+        registry=registry,
+        connections=connections,
     )
     hooks = (project_core_hooks(env_map=env_map, root=repo_root, include_internal=include_internal)
              if include_core_hooks else [])

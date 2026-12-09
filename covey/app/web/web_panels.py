@@ -39,24 +39,29 @@ DOTS = {"🟢": "ok", "🟠": "tight", "🔴": "down", "⚪": "never"}
 SSH_SECONDS = 90  # The most an ssh join (``ssh_join``) runs.
 
 
-def node_facts(state_dir, now=None) -> list:
-    """The nodes and their state now, the hub's own node first, then the others by name: {alias, title, line, grey, local,
-    gauges} each (``line`` and ``grey`` as cards/node_cards.py machine_lines says them; ``gauges`` the newest sample's numbers,
-    core/nodes.py ``gauges``, for the page's charts)."""
+def _read_node_facts(state_dir, now) -> tuple[list, dict]:
     from covey.cards.node_cards import machine_lines
     from covey.core import nodes
-    now = time.time() if now is None else now
-    rows = []
+    rows, links = [], {}
     active = nodes.active(state_dir)
     for alias in sorted(active, key=lambda a: (a != nodes.LOCAL, a)):
         entry = active[alias]
         link, latest = nodes.read_link(state_dir, alias), nodes.read_latest(state_dir, alias)
+        links[alias] = link
         title = '本机' if alias == nodes.LOCAL else (entry.get('title') or alias)
         if alias != nodes.LOCAL and title != alias:
             title = f'{title}（{alias}）'
         line, grey = machine_lines(title, link, latest, online=nodes.online(link, now), now=now)
         rows.append({'alias': alias, 'title': title, 'line': line, 'grey': grey, 'local': alias == nodes.LOCAL,
                      'gauges': nodes.gauges(latest)})
+    return rows, links
+
+
+def node_facts(state_dir, now=None) -> list:
+    """The nodes and their state now, the hub's own node first, then the others by name: {alias, title, line, grey, local,
+    gauges} each (``line`` and ``grey`` as cards/node_cards.py machine_lines says them; ``gauges`` the newest sample's numbers,
+    core/nodes.py ``gauges``, for the page's charts)."""
+    rows, _ = _read_node_facts(state_dir, time.time() if now is None else now)
     return rows
 
 
@@ -176,19 +181,20 @@ def check_state(state_dir, alias) -> dict | None:
             **({"steps": check["steps"]} if isinstance(check.get("steps"), int) else {})}
 
 
-def monitor(state_dir, alias, node, now) -> dict:
+def monitor(state_dir, alias, node, now, link=None) -> dict:
     """The charts of a node's row (data contract v50): ``now``, its newest sample's numbers (core/nodes.py ``gauges``, None before
     the first), and ``trend``, the last hour and the last day (``nodes.trend``, on the hub's clock however far the node's is;
     {} when the minute rows cannot be read)."""
     from covey.core import nodes
     try:
-        trend = nodes.trend(state_dir, alias, now, skew=nodes.read_link(state_dir, alias).get("skew") or 0)
+        link_data = nodes.read_link(state_dir, alias) if link is None else link
+        trend = nodes.trend(state_dir, alias, now, skew=link_data.get("skew") or 0)
     except (OSError, ValueError):
         trend = {}
     return {"now": node.get("gauges"), "trend": trend}
 
 
-def device_rows(state_dir, now=None) -> tuple[list, str]:
+def device_rows(state_dir, now=None, *, facts=None, links=None, checks=None) -> tuple[list, str]:
     """(the 设备 page's rows, why devices.json cannot be read or ''): the hub's own node first, then every machine of devices.json
     (its ssh entries and the watched ones) and of the node registry, joined by alias, by alias. A row: {alias, title, note, access,
     listed, ssh, runs, link, node, check, checking, local}; ``node`` is {dot, line, grey, now, trend} (``monitor``)."""
@@ -201,8 +207,13 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
         error = ""
     except devices.DeviceConfigError as exc:
         listed, error = {}, " ".join(str(exc).split())[:300]
-    watched = {row["alias"]: row for row in node_facts(state_dir, now)}
-    checks = read_checks(state_dir, now)
+    if facts is None:
+        facts, read_links = _read_node_facts(state_dir, now)
+        if links is None:
+            links = read_links
+    watched = {row["alias"]: row for row in facts}
+    link_map = links or {}
+    checks = read_checks(state_dir, now) if checks is None else checks
     rows = []
     for alias in sorted(set(listed) | set(watched), key=lambda a: (a != nodes.LOCAL, a)):
         device, runs = listed.get(alias, (None, False))
@@ -217,7 +228,8 @@ def device_rows(state_dir, now=None) -> tuple[list, str]:
                      "access": device.access if device is not None else "", "listed": device is not None,
                      "ssh": devices.ssh_text(device) if device is not None else "", "runs": runs,
                      "link": link_state(state_dir, alias, now) if runs else None,
-                     "node": {**{key: shown[key] for key in ("dot", "line", "grey")}, **monitor(state_dir, alias, node, now)}
+                     "node": {**{key: shown[key] for key in ("dot", "line", "grey")},
+                              **monitor(state_dir, alias, node, now, link=link_map.get(alias))}
                      if shown else None,
                      "check": check_state(state_dir, alias) if device is not None else None,
                      "checking": {"state": check.get("state"), "message": check.get("message") or ""}
@@ -231,14 +243,15 @@ def nodes_tab(state_dir, gateway, now=None) -> dict:
     here (``can_add_device``: devices on) and a node (``can_add``: the hub's ``gateway`` listens)."""
     from covey.core import devices
     now = time.time() if now is None else now
-    rows = node_facts(state_dir, now)
+    rows, links = _read_node_facts(state_dir, now)
     known = {r["alias"] for r in rows}
     joins = [{"alias": alias, "state": row.get("state"), "message": row.get("message") or ""}
              for alias, row in sorted(read_joins(state_dir).items()) if not (row.get("state") == "done" and alias in known)]
-    merged, error = device_rows(state_dir, now)
+    checks = read_checks(state_dir, now)
+    merged, error = device_rows(state_dir, now, facts=rows, links=links, checks=checks)
     listed = {row["alias"] for row in merged if row["listed"]}
     adding = [{"alias": alias, "state": row.get("state"), "message": row.get("message") or ""}
-              for alias, row in sorted(read_checks(state_dir, now).items())
+              for alias, row in sorted(checks.items())
               if row.get("adding") and not (row.get("state") == "done" and alias in listed)]
     machines = [row for row in merged if not row["local"]]
     writable = sum(1 for row in machines if row["listed"] and row["access"] == "write")

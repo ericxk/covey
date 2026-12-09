@@ -658,27 +658,35 @@ def _normalize_summary_card(raw: Any, redactor: plugin_logs.PluginLogRing) -> di
     return out
 
 
-def _stat_sig(path: Path) -> tuple[int, int] | None:
+def _stat_sig(path: Path) -> tuple[int, int, int] | None:
     try:
         st = path.stat()
     except OSError:
         return None
-    return (st.st_mtime_ns, st.st_size)
+    return (st.st_mtime_ns, st.st_size, st.st_ino)
 
 
-def _dir_sig(folder: Path, suffix: str) -> tuple[tuple[str, int, int], ...]:
+def _dir_sig(folder: Path, suffix: str) -> tuple[tuple[str, int, int, int], ...]:
     try:
         entries = sorted(folder.iterdir(), key=lambda p: p.name)
     except OSError:
         return ()
-    out: list[tuple[str, int, int]] = []
+    out: list[tuple[str, int, int, int]] = []
     for child in entries:
         if suffix and not child.name.endswith(suffix):
             continue
         sig = _stat_sig(child)
         if sig is not None:
-            out.append((child.name, sig[0], sig[1]))
+            out.append((child.name, sig[0], sig[1], sig[2]))
     return tuple(out)
+
+
+def _op_done_ts(op: dict[str, Any]) -> int:
+    for field in ("finished_at", "updated_at", "started_at"):
+        ts = _to_unix_sec(op.get(field))
+        if ts:
+            return ts
+    return 0
 
 
 def _format_joined_list(values: list[str], limit: int = 8) -> str:
@@ -1917,6 +1925,9 @@ class WebPlugins:
         self._dirty_timer: threading.Timer | None = None
         self._bound_supervisor_id: int | None = None
         self._bump = 0
+        self._ops_cache: tuple[str, Any, list[dict[str, Any]]] | None = None
+        self._updates_cache: tuple[Any, dict[str, dict[str, Any]]] | None = None
+        self._data_hint_cache: dict[str, tuple[Any, Any, tuple[bool, str]]] = {}
 
     def wait_workers(self, timeout: float = 5.0) -> None:
         """Wait for any in-flight background install/upgrade/rollback/uninstall threads to finish."""
@@ -2144,6 +2155,62 @@ class WebPlugins:
 
     # -- snapshots ---------------------------------------------------------------------------------------------------------
 
+    def _cached_ops(self, paths: plugin_store.PluginPaths) -> list[dict[str, Any]]:
+        ops_path = paths.ops_file
+        sig = _stat_sig(ops_path)
+        if sig is None:
+            with self._lock:
+                self._ops_cache = (str(ops_path), None, [])
+            return []
+        with self._lock:
+            cached = self._ops_cache
+            if cached is not None and cached[0] == str(ops_path) and cached[1] == sig:
+                return cached[2]
+        loaded = plugin_ops.list_ops(paths)
+        with self._lock:
+            self._ops_cache = (str(ops_path), sig, loaded)
+        return loaded
+
+    def _cached_updates(self, mgr: PluginManager, registry: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        paths = mgr.paths
+        manifest_sigs = tuple(
+            (
+                pid,
+                str(rec.get("current_version") or ""),
+                _stat_sig(paths.plugin_version_dir(pid, str(rec.get("current_version") or "")) / plugin_manifest.MANIFEST_FILENAME),
+            )
+            for pid, rec in sorted(registry.items())
+            if isinstance(rec, dict) and rec.get("origin_market_id") and rec.get("current_version")
+        )
+        key = (
+            str(paths.root),
+            _stat_sig(paths.registry_file),
+            _stat_sig(paths.markets_file),
+            _dir_sig(paths.market_cache_dir, ".json"),
+            _stat_sig(extensions.choice_path(None, mgr.repo_root)),
+            manifest_sigs,
+        )
+        with self._lock:
+            cached = self._updates_cache
+            if cached is not None and cached[0] == key:
+                return cached[1]
+        updates = plugin_market.check_available_updates(paths)
+        with self._lock:
+            self._updates_cache = (key, updates)
+        return updates
+
+    def _cached_data_dir_hint(self, pid: str, data_dir: Path, config_file: Path) -> tuple[bool, str]:
+        cfg_sig = _stat_sig(config_file)
+        dir_sig = _stat_sig(data_dir)
+        with self._lock:
+            cached = self._data_hint_cache.get(pid)
+            if cached is not None and cached[0] == cfg_sig and cached[1] == dir_sig:
+                return cached[2]
+        hint = _data_dir_hint(data_dir, config_file)
+        with self._lock:
+            self._data_hint_cache[pid] = (cfg_sig, dir_sig, hint)
+        return hint
+
     def stamps(self, now: float | None = None) -> tuple[Any, ...]:
         """Lightweight stat + live runtime signature so unchanged passes skip rebuilding snapshots."""
         mgr = self.manager()
@@ -2159,15 +2226,19 @@ class WebPlugins:
             )
             for pid, snap in sorted(mgr.supervisor.all_snapshots().items())
         )
-        ops = plugin_ops.list_ops(paths)
-        has_recent_done = any(op.get("state") not in ("running", "needs_consent") for op in ops)
+        ops = self._cached_ops(paths)
         ts_now = time.time() if now is None else float(now)
-        expiry_bucket = int(ts_now // 30) if has_recent_done else 0
+        visible_done_ops = tuple(
+            str(op.get("op_run_id") or "")
+            for op in ops
+            if op.get("state") not in ("running", "needs_consent")
+            and not ((fin := _op_done_ts(op)) and ts_now - fin > ACTIVE_OP_KEEP_SECONDS)
+        )
         with self._lock:
             bump = self._bump
         return (
             bump,
-            expiry_bucket,
+            visible_done_ops,
             _stat_sig(paths.registry_file),
             _stat_sig(paths.markets_file),
             _stat_sig(paths.connections_file),
@@ -2224,17 +2295,22 @@ class WebPlugins:
             out.append(row)
         return out
 
-    def _build_active_ops(self, mgr: PluginManager, now: float) -> list[dict[str, Any]]:
-        raw_ops = plugin_ops.list_ops(mgr.paths)
+    def _build_active_ops(
+        self,
+        mgr: PluginManager,
+        now: float,
+        raw_ops: list[dict[str, Any]] | None = None,
+    ) -> list[dict[str, Any]]:
+        ops = self._cached_ops(mgr.paths) if raw_ops is None else raw_ops
         picked: list[tuple[int, int, dict[str, Any]]] = []
-        for op in raw_ops:
+        for op in ops:
             state = str(op.get("state") or "")
             if state not in plugin_ops.VALID_OP_STATES:
                 continue
             updated_at = _to_unix_sec(op.get("updated_at")) or _to_unix_sec(op.get("started_at"))
             is_live = state in ("running", "needs_consent")
             if not is_live:
-                finished_at = _to_unix_sec(op.get("finished_at")) or updated_at
+                finished_at = _op_done_ts(op)
                 if finished_at and now - finished_at > ACTIVE_OP_KEEP_SECONDS:
                     continue
             steps_out: list[dict[str, Any]] = []
@@ -2271,15 +2347,21 @@ class WebPlugins:
         picked.sort(key=lambda item: (item[0], item[1]))
         return [item[2] for item in picked[:MAX_ACTIVE_OPS]]
 
-    def _last_update_note(self, mgr: PluginManager, plugin_id: str) -> dict[str, Any] | None:
-        for op in reversed(plugin_ops.list_ops(mgr.paths)):
+    def _last_update_note(
+        self,
+        mgr: PluginManager,
+        plugin_id: str,
+        raw_ops: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any] | None:
+        ops = self._cached_ops(mgr.paths) if raw_ops is None else raw_ops
+        for op in reversed(ops):
             if op.get("plugin_id") != plugin_id:
                 continue
             kind = str(op.get("kind") or "")
             state = str(op.get("state") or "")
             if kind not in ("upgrade", "rollback") or state not in ("succeeded", "failed", "needs_consent"):
                 continue
-            at = _to_unix_sec(op.get("finished_at")) or _to_unix_sec(op.get("updated_at"))
+            at = _op_done_ts(op)
             if kind == "rollback" and state == "succeeded":
                 return {"kind": "rolled_back", "text": "已回滚到上一版本", "at": at}
             if kind == "upgrade" and state == "succeeded":
@@ -2298,9 +2380,14 @@ class WebPlugins:
         manifest: plugin_manifest.Manifest | None,
         entry: dict[str, Any],
         extra: dict[str, Any],
+        plugin_conns: tuple[list[dict[str, Any]], list[dict[str, Any]]] | None = None,
     ) -> list[dict[str, Any]]:
         if manifest is not None and manifest.auth is not None and manifest.auth.tracks:
-            owned, shared = plugin_store.connections_for_plugin(mgr.paths, plugin_id)
+            owned, shared = (
+                plugin_store.connections_for_plugin(mgr.paths, plugin_id)
+                if plugin_conns is None
+                else plugin_conns
+            )
             by_cid = {str(c.get("id") or ""): c for c in owned + shared}
             by_provider: dict[str, list[dict[str, Any]]] = {}
             for conn in owned + shared:
@@ -2367,7 +2454,11 @@ class WebPlugins:
         if manifest is None or manifest.auth is None:
             return []
         provider = manifest.auth.connection_provider
-        owned, shared = plugin_store.connections_for_plugin(mgr.paths, plugin_id)
+        owned, shared = (
+            plugin_store.connections_for_plugin(mgr.paths, plugin_id)
+            if plugin_conns is None
+            else plugin_conns
+        )
         matching = [c for c in owned + shared if c.get("provider") == provider]
         unofficial = not manifest.official_protocol
         tracks: list[dict[str, Any]] = []
@@ -2418,13 +2509,36 @@ class WebPlugins:
         ts_now = time.time() if now is None else float(now)
         mgr = self.manager()
         paths = mgr.paths
-        catalog = mgr.list_plugins()
         registry = plugin_store.read_registry(paths)
         runtime_snaps = mgr.supervisor.all_snapshots()
+        all_conns = plugin_store.read_connections(paths)
+        raw_ops = self._cached_ops(paths)
+        updates = self._cached_updates(mgr, registry)
+        catalog = plugin_catalog.unified_catalog(
+            paths,
+            repo_root=mgr.repo_root,
+            runtime_states=runtime_snaps,
+            market_updates=updates,
+            covey_version=mgr.covey_version,
+            registry=registry,
+            connections=all_conns,
+        )
+        owned_conns_by_pid: dict[str, list[dict[str, Any]]] = {}
+        shared_conns_by_pid: dict[str, list[dict[str, Any]]] = {}
+        for cid, conn_entry in sorted(all_conns.items()):
+            if not isinstance(conn_entry, dict):
+                continue
+            conn_row = {"id": cid, **conn_entry}
+            owner_pid = str(conn_entry.get("owner_plugin_id") or "")
+            if owner_pid:
+                owned_conns_by_pid.setdefault(owner_pid, []).append(conn_row)
+            for peer_pid in conn_entry.get("shared_with") or ():
+                shared_conns_by_pid.setdefault(str(peer_pid), []).append(conn_row)
+        installed_ids = set(registry)
         markets = self._build_markets_meta(mgr)
         market_names = {m["id"]: m["name"] for m in markets}
         active_market_ids = set(market_names)
-        active_ops = self._build_active_ops(mgr, ts_now)
+        active_ops = self._build_active_ops(mgr, ts_now, raw_ops=raw_ops)
         global_auto_upgrade = True
 
         index_items: list[dict[str, Any]] = []
@@ -2444,9 +2558,9 @@ class WebPlugins:
             if record is not None:
                 ver = str(record.get("current_version") or "").strip()
                 vdir = paths.plugin_version_dir(pid, ver) if ver else None
-                if vdir is not None and (vdir / plugin_manifest.MANIFEST_FILENAME).is_file():
+                if vdir is not None:
                     try:
-                        manifest = plugin_manifest.load_manifest(vdir)
+                        manifest = plugin_catalog.cached_manifest(vdir)
                     except plugin_manifest.ManifestError:
                         manifest = None
 
@@ -2467,12 +2581,16 @@ class WebPlugins:
             if upgrade_state not in _VALID_UPGRADE_STATES:
                 upgrade_state = ""
             rec_map = record or {}
-            updated_at = (
-                _to_unix_sec(rt.get("updated_at"))
-                or _to_unix_sec(rec_map.get("updated_at"))
-                or _to_unix_sec(rec_map.get("installed_at"))
+            rec_ts = _to_unix_sec(rec_map.get("updated_at"))
+            if not rec_ts:
+                rec_ts = _to_unix_sec(rec_map.get("installed_at"))
+            started_at = int(entry.get("started_at") or 0)
+            updated_at = max(rec_ts, started_at)
+            pid_owned = owned_conns_by_pid.get(pid, [])
+            pid_shared = shared_conns_by_pid.get(pid, [])
+            auth_tracks = self._build_auth_tracks(
+                mgr, pid, manifest, entry, extra, plugin_conns=(pid_owned, pid_shared),
             )
-            auth_tracks = self._build_auth_tracks(mgr, pid, manifest, entry, extra)
             multi_track = manifest is not None and manifest.auth is not None and len(manifest.auth.tracks) > 1
             if multi_track:
                 # A failed or cancelled attempt on one track is the dialog's business; the row reads the tracks.
@@ -2653,19 +2771,23 @@ class WebPlugins:
                 updates_block["upgrade_state"] = upgrade_state
             if entry.get("previous_version"):
                 updates_block["previous_version"] = str(entry["previous_version"])
-            last_note = self._last_update_note(mgr, pid)
+            last_note = self._last_update_note(mgr, pid, raw_ops=raw_ops)
             if last_note is not None:
                 updates_block["last_note"] = last_note
 
             can_uninstall = bool(caps_ui.get("can_uninstall", False))
             uninstall_reason = str(disabled_reasons.get("uninstall") or "")
             if can_uninstall and record is not None:
-                blockers = plugin_market.check_uninstall_blockers(paths, pid)
-                if blockers:
-                    can_uninstall = False
-                    uninstall_reason = blockers[0]
+                for conn in pid_owned:
+                    dependents = [p for p in (conn.get("shared_with") or ()) if p in installed_ids and p != pid]
+                    if dependents:
+                        can_uninstall = False
+                        uninstall_reason = (
+                            f"账号连接 {conn['id']} 仍被已装插件 {', '.join(dependents)} 共享，请先卸载或解绑依赖插件"
+                        )
+                        break
             has_data_dir, size_hint = (
-                _data_dir_hint(paths.plugin_data_dir(pid), paths.plugin_config_file(pid))
+                self._cached_data_dir_hint(pid, paths.plugin_data_dir(pid), paths.plugin_config_file(pid))
                 if record is not None
                 else (False, "")
             )
@@ -2702,7 +2824,7 @@ class WebPlugins:
             if record is not None:
                 detail["crash_count_10m"] = int(entry.get("crash_count_10m") or 0)
                 detail["pid_alive"] = bool(entry.get("pid_alive", False))
-                detail["uptime_sec"] = int(entry.get("uptime_sec") or 0)
+                detail["started_at"] = started_at
             if has_inbox:
                 detail["has_inbox"] = True
             if "workbench" in idx_row:
@@ -4207,6 +4329,7 @@ class WebPlugins:
             plugin_secrets.write_plugin_secrets(mgr.paths, pid, {name: value})
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
+        plugin_catalog.invalidate_secret_cache(mgr.paths, pid)
         self._notify_secret_update(mgr, pid, manifest)
         self._bump_change()
         hint = plugin_secrets.secret_hint(value).lstrip("…")
@@ -4227,6 +4350,7 @@ class WebPlugins:
             plugin_secrets.clear_plugin_secret_keys(mgr.paths, pid, [name])
         except (ValueError, plugin_secrets.CredentialError) as exc:
             raise ValueError(str(exc)) from exc
+        plugin_catalog.invalidate_secret_cache(mgr.paths, pid)
         self._notify_secret_update(mgr, pid, manifest)
         self._bump_change()
         return f"已清除密钥 {name}", {"ok": True, "set": False}, True

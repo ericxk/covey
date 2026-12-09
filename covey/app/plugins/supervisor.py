@@ -151,6 +151,8 @@ class ManagedPlugin:
         self.last_activity_mono: float = 0.0
         self.last_ping_mono: float = 0.0
         self.started_mono: float = 0.0
+        self.started_at: float = 0.0
+        self.updated_at: str = ""
         self.in_flight: int = 0
         self.strikes: int = 0
         self.backoff_index: int = 0
@@ -169,12 +171,16 @@ class ManagedPlugin:
             self.crash_times.popleft()
         return len(self.crash_times)
 
+    def _touch(self) -> None:
+        self.updated_at = utc_now_iso()
+
     def snapshot(self, now: float | None = None) -> dict[str, Any]:
         ts = time.monotonic() if now is None else now
         with self.lock:
             crashes = self.prune_crashes(ts)
             pid_alive = bool(self.client is not None and self.client.is_alive)
             uptime = int(max(0.0, ts - self.started_mono)) if (pid_alive and self.started_mono > 0) else 0
+            started_at = int(self.started_at) if (pid_alive and self.started_at > 0) else 0
             return {
                 "plugin_id": self.plugin_id,
                 "status": self.status,
@@ -184,11 +190,12 @@ class ManagedPlugin:
                 "crash_count_10m": crashes,
                 "last_error": self.last_error,
                 "pid_alive": pid_alive,
+                "started_at": started_at,
                 "uptime_sec": uptime,
                 "in_flight": self.in_flight,
                 "rate_limited": ts < self.rate_limit_until,
                 "report": dict(self.report),
-                "updated_at": utc_now_iso(),
+                "updated_at": self.updated_at,
             }
 
 
@@ -381,6 +388,7 @@ class PluginSupervisor:
                 if copy.get("status") in ("running", "starting"):
                     copy["status"] = "stopped"
                     copy["pid_alive"] = False
+                    copy["started_at"] = 0
                     copy["uptime_sec"] = 0
                     copy["in_flight"] = 0
                     reset_count[0] += 1
@@ -548,6 +556,7 @@ class PluginSupervisor:
             sanitized = managed.log_ring.sanitize(str(exc))
             with managed.lock:
                 managed.client = None
+                managed.started_at = 0.0
                 managed.last_error = sanitized
                 self._record_crash_locked(managed, sanitized)
             self._persist_runtime()
@@ -558,6 +567,7 @@ class PluginSupervisor:
         with managed.lock:
             managed.client = client
             managed.started_mono = now
+            managed.started_at = time.time()
             managed.last_activity_mono = now
             managed.last_ping_mono = now
             managed.strikes = 0
@@ -565,6 +575,7 @@ class PluginSupervisor:
             managed.auth_state = auth_state
             managed.status = "running"
             managed.last_error = ""
+            managed._touch()
             snap = managed.snapshot(now)
         with self._lock:
             self._recent_clients.append(client)
@@ -582,9 +593,11 @@ class PluginSupervisor:
             managed.stopping_intentionally = True
             client = managed.client
             managed.client = None
+            managed.started_at = 0.0
             managed.next_restart_at = 0.0
             managed.strikes = 0
             managed.status = "disabled" if mark_disabled else "stopped"
+            managed._touch()
         if client is not None:
             client.close(shutdown_grace=shutdown_grace, term_grace=term_grace)
         self._persist_runtime()
@@ -644,6 +657,7 @@ class PluginSupervisor:
                 managed.degraded = True
                 managed.rate_limit_until = time.monotonic() + cooldown
                 managed.last_error = managed.log_ring.sanitize(str(exc))
+                managed._touch()
             managed.log_ring.append(f"触发限流/风控冷却 {int(cooldown)}s，暂停写动作", source="host", level="warn")
             self._persist_runtime()
 
@@ -658,6 +672,7 @@ class PluginSupervisor:
             if managed.status == "running":
                 managed.status = "needs_setup"
             managed.auth_state = "expired"
+            managed._touch()
         self._persist_runtime()
 
     def _mark_connections_expired_and_alert(self, plugin_id: str, reason: str) -> None:
@@ -706,11 +721,13 @@ class PluginSupervisor:
 
     def _record_crash_locked(self, managed: ManagedPlugin, reason: str) -> None:
         now = time.monotonic()
+        managed.started_at = 0.0
         managed.crash_times.append(now)
         cutoff = now - self.crash_window_seconds
         while managed.crash_times and managed.crash_times[0] < cutoff:
             managed.crash_times.popleft()
         managed.last_error = managed.log_ring.sanitize(reason)
+        managed._touch()
         if len(managed.crash_times) >= self.circuit_break_crashes:
             managed.circuit_open = True
             managed.status = "error_paused"
@@ -738,8 +755,10 @@ class PluginSupervisor:
             if managed.client is not client:
                 return
             managed.client = None
+            managed.started_at = 0.0
             intentional = managed.stopping_intentionally
             managed.stopping_intentionally = False
+            managed._touch()
         if intentional:
             self._persist_runtime()
             return
@@ -765,12 +784,14 @@ class PluginSupervisor:
                     managed.degraded = True
                     managed.rate_limit_until = time.monotonic() + retry_after
                     managed.last_error = managed.log_ring.sanitize(detail)
+                    managed._touch()
                 self._persist_runtime()
             elif state == "connected":
                 with managed.lock:
                     managed.degraded = False
                     managed.rate_limit_until = 0.0
                     managed.last_error = ""
+                    managed._touch()
                 self._persist_runtime()
         elif method == "plugin.status":
             # What a background plugin says of what it watches: shown on its row (status line, red dot) until it says again.
@@ -783,6 +804,7 @@ class PluginSupervisor:
                         "summary": summary if len(summary) <= 120 else summary[:119] + "…",
                         "attention": params.get("attention") is True or state == "error",
                     }
+                    managed._touch()
                 self._persist_runtime()
         handler = self._notification_handler
         if handler is not None:
@@ -815,6 +837,7 @@ class PluginSupervisor:
             managed.next_restart_at = 0.0
             if managed.status == "error_paused":
                 managed.status = "stopped"
+            managed._touch()
         self._persist_runtime()
         return managed.snapshot()
 
@@ -1008,6 +1031,7 @@ class PluginSupervisor:
                 managed.backoff_index = 0
                 managed.crash_times.clear()
                 managed.circuit_open = False
+                managed._touch()
                 client = managed.client
                 manifest = managed.manifest
             if manifest is not None:
@@ -1115,6 +1139,7 @@ class PluginSupervisor:
                 managed = self.get_managed(pid)
                 with managed.lock:
                     managed.status = "disabled"
+                    managed._touch()
                 known[pid] = new
                 changed_runtime = True
                 continue
@@ -1129,6 +1154,7 @@ class PluginSupervisor:
                     managed.status = "running"
                     managed.auth_state = "none"
                     managed.last_error = ""
+                    managed._touch()
             elif new_activation == "on_startup":
                 try:
                     self.start_plugin(pid)
@@ -1138,6 +1164,7 @@ class PluginSupervisor:
                 managed = self.get_managed(pid)
                 with managed.lock:
                     managed.status = "stopped"
+                    managed._touch()
             known[pid] = new
             events.append(("enabled", pid))
             changed_runtime = True
@@ -1245,6 +1272,7 @@ class PluginSupervisor:
                     managed = self.get_managed(plugin_id)
                     with managed.lock:
                         managed.status = "disabled"
+                        managed._touch()
                     continue
                 if record.get("activation") == "on_startup":
                     try:
@@ -1255,6 +1283,7 @@ class PluginSupervisor:
                     managed = self.get_managed(plugin_id)
                     with managed.lock:
                         managed.status = "running" if record.get("runtime_kind") == "declarative" else "stopped"
+                        managed._touch()
             self._persist_runtime()
 
         if background:

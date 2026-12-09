@@ -599,7 +599,7 @@ class QuickLookReadsTest(WebCase):
         with mock.patch.object(store, "query", side_effect=query):
             live, marks = Collector.family_live(self.state, CHAT, [butler, lead, "f" * 32])
         self.assertEqual(live, {butler, lead})  # The other topic's question is not the family's.
-        self.assertEqual(calls, [{"chat_id": CHAT, "status": "pending"}])
+        self.assertEqual(calls, [{"chat_id": CHAT, "status": "pending", "readonly": True}])
 
     def test_topic_json_is_read_again_only_when_it_changed_and_its_project_as_topic_project_says(self):
         from covey.core.topics import topic_file

@@ -1972,6 +1972,8 @@ class StampCoverageTest(SettingsCase):
     def test_a_change_of_a_tab_the_stamps_did_not_cover_moves_them(self):
         from covey.core import nodes, proxy as proxy_records
         state = self.state
+        link = nodes.node_dir(state, "box") / "link.json"
+        os.utime(link, ns=(60 * 10 ** 9 * 1000,) * 2)  # Coarse 1-min stamp: age before rewriting so the write crosses a minute.
         steps = {
             "设备 (a node's link)": lambda: nodes.write_link(state, "box", connected=False),
             "设备 (the registry)": lambda: write_json(nodes.nodes_dir(state) / "registry.json", {"schema": 1, "nodes": {"local": {}}}),
@@ -1991,13 +1993,14 @@ class StampCoverageTest(SettingsCase):
 
     def test_what_changes_all_the_time_moves_the_stamps_once_a_minute(self):
         from covey.core import nodes
-        latest = nodes.node_dir(self.state, "box") / "latest.json"
-        os.utime(latest, ns=(60 * 10 ** 9 * 1000, 60 * 10 ** 9 * 1000))
-        before = self.web.stamps()
-        os.utime(latest, ns=(60 * 10 ** 9 * 1000 + 5 * 10 ** 9,) * 2)
-        self.assertEqual(self.web.stamps(), before)
-        os.utime(latest, ns=(60 * 10 ** 9 * 1001,) * 2)
-        self.assertNotEqual(self.web.stamps(), before)
+        for name in ("latest.json", "link.json"):
+            target = nodes.node_dir(self.state, "box") / name
+            os.utime(target, ns=(60 * 10 ** 9 * 1000, 60 * 10 ** 9 * 1000))
+            before = self.web.stamps()
+            os.utime(target, ns=(60 * 10 ** 9 * 1000 + 5 * 10 ** 9,) * 2)
+            self.assertEqual(self.web.stamps(), before, name)
+            os.utime(target, ns=(60 * 10 ** 9 * 1001,) * 2)
+            self.assertNotEqual(self.web.stamps(), before, name)
 
     def test_every_file_of_the_home_the_home_block_reads_is_a_home_source(self):
         """v52: the home block reads the home's AGENTS.md, CLAUDE.md, .ignore, the mark and the skills; each is ``home_sources``

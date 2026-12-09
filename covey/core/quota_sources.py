@@ -36,7 +36,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from covey.core import plugin_manifest, plugin_store, quota
+from covey.core import plugin_cache, plugin_manifest, plugin_store, quota
 from covey.core.file_lock import file_lock
 from covey.core.process import kill_group
 from covey.core.paths import data_home
@@ -174,59 +174,66 @@ def address_ok(url) -> bool:
 def _v1_plugin_sources(environ=None, paths=None) -> tuple[list, list]:
     """Collect quota sources declared via ``contributes.quota_source`` in enabled v1 plugins."""
     resolved_paths = paths if paths is not None else plugin_store.resolve_paths(environ=environ)
-    if not resolved_paths.registry_file.is_file():
-        return [], []
-    found, problems, ids = [], [], set()
-    for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
-        if not isinstance(record, dict) or not record.get("enabled"):
-            continue
-        version = str(record.get("current_version", "")).strip()
-        if not version:
-            continue
-        version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
-        if not (version_dir / plugin_manifest.MANIFEST_FILENAME).is_file():
-            continue
-        try:
-            manifest = plugin_manifest.load_manifest(version_dir)
-        except (plugin_manifest.ManifestError, OSError) as exc:
-            problems.append(f"{plugin_id}: 清单读不了（{exc}）")
-            continue
-        spec = manifest.quota_source
-        if spec is None:
-            continue
-        if spec.id in ids or not quota.SOURCE_ID.fullmatch(spec.id) or spec.id.startswith(("agy", "gateway")):
-            problems.append(f"{plugin_id}: 额度来源 {spec.id!r} 重复或不合法")
-            continue
-        venv_name = str(record.get("venv_name", "")).strip()
-        venv_dir = None
-        if venv_name and "/" not in venv_name and "\\" not in venv_name and ".." not in Path(venv_name).parts:
-            install_root = resolved_paths.plugin_install_root(plugin_id).resolve()
-            candidate = (install_root / venv_name).resolve()
-            if candidate.is_relative_to(install_root) and candidate.is_dir():
-                venv_dir = candidate
-        try:
-            argv = plugin_manifest.resolve_plugin_command(spec.command, spec.args, version_dir, venv_dir)
-        except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
-            problems.append(f"{plugin_id}: 额度命令不可用（{exc}）")
-            continue
-        config = plugin_store.read_config(resolved_paths, plugin_id)
-        env_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
-        ids.add(spec.id)
-        found.append(
-            Source(
-                id=spec.id,
-                kind="command",
-                argv=argv,
-                interval=spec.interval,
-                timeout=spec.timeout,
-                title=spec.title or manifest.name,
-                env=env_pairs,
-                plugin_protocol=True,
-                pooled=spec.pooled,
-                claude=spec.claude_pool,
+
+    def build() -> tuple[tuple[Source, ...], tuple[str, ...]]:
+        if not plugin_cache.present(resolved_paths.registry_file):
+            return (), ()
+        found: list[Source] = []
+        problems: list[str] = []
+        ids: set[str] = set()
+        for plugin_id, record in sorted(plugin_store.read_registry(resolved_paths).items()):
+            if not isinstance(record, dict) or not record.get("enabled"):
+                continue
+            version = str(record.get("current_version", "")).strip()
+            if not version:
+                continue
+            version_dir = resolved_paths.plugin_version_dir(plugin_id, version).resolve()
+            try:
+                manifest = plugin_store.installed_manifest(version_dir)
+            except (plugin_manifest.ManifestError, OSError) as exc:
+                problems.append(f"{plugin_id}: 清单读不了（{exc}）")
+                continue
+            if manifest is None:
+                continue
+            spec = manifest.quota_source
+            if spec is None:
+                continue
+            if spec.id in ids or not quota.SOURCE_ID.fullmatch(spec.id) or spec.id.startswith(("agy", "gateway")):
+                problems.append(f"{plugin_id}: 额度来源 {spec.id!r} 重复或不合法")
+                continue
+            venv_name = str(record.get("venv_name", "")).strip()
+            venv_dir = None
+            if venv_name and "/" not in venv_name and "\\" not in venv_name and ".." not in Path(venv_name).parts:
+                install_root = resolved_paths.plugin_install_root(plugin_id).resolve()
+                candidate = (install_root / venv_name).resolve()
+                if candidate.is_relative_to(install_root) and candidate.is_dir():
+                    venv_dir = candidate
+            try:
+                argv = plugin_manifest.resolve_plugin_command(spec.command, spec.args, version_dir, venv_dir)
+            except (ValueError, plugin_manifest.ManifestError, OSError) as exc:
+                problems.append(f"{plugin_id}: 额度命令不可用（{exc}）")
+                continue
+            config = plugin_store.read_config(resolved_paths, plugin_id)
+            env_pairs = plugin_manifest.resolve_plugin_env(spec.env_from_config, config, manifest.configuration())
+            ids.add(spec.id)
+            found.append(
+                Source(
+                    id=spec.id,
+                    kind="command",
+                    argv=argv,
+                    interval=spec.interval,
+                    timeout=spec.timeout,
+                    title=spec.title or manifest.name,
+                    env=env_pairs,
+                    plugin_protocol=True,
+                    pooled=spec.pooled,
+                    claude=spec.claude_pool,
+                )
             )
-        )
-    return found, problems
+        return tuple(found), tuple(problems)
+
+    found_rows, problem_rows = plugin_cache.kept(("v1_quota_sources", str(resolved_paths.root)), build)
+    return list(found_rows), list(problem_rows)
 
 
 def plugin_sources(environ=None, paths=None) -> tuple:

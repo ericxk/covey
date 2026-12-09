@@ -4,6 +4,7 @@ the page is sent; a topic of a group the page shows (``scope``, data contract v6
 from __future__ import annotations
 
 import bisect
+import collections
 import copy
 import dataclasses
 import hashlib
@@ -26,7 +27,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, turn_words, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, project_proposals, projects, revisits, store, topic_first, topic_gist, turn_source, turn_words, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory, memstore
@@ -36,7 +37,7 @@ from covey.core.history_storage import history_lines
 from covey.core.butler import butler_topic_id, is_butler_root_or_track
 from covey.core.butler import enabled as butler_on
 from covey.core.checkpoint import current as current_checkpoint, upload_ledger
-from covey.core.jobs import job_key, select_job_records, topic_job_records
+from covey.core.jobs import job_key, records_dir, select_job_records, topic_job_records
 from covey.core.scheduler import is_answer_continuation, question_blocks_queue
 from covey.core.metrics import run_start, timings_of
 from covey.core.model_names import model_name
@@ -136,7 +137,7 @@ FIGURES_KEPT = 8192  # Ended turns whose figures are remembered (a few numbers e
 # The caches go oldest first, a quarter at a time, never all at once (``Shared.keep``): a cleared cache read every topic's
 # history and trace files again in the next steps (2026-11-23 T673: 512 ended turns' extras were cleared every 26 topics).
 HISTORY_KEPT = 512  # Topics whose history lines are kept (Collector.rows).
-EXTRA_KEPT = 1024  # Ended turns whose process and plan are kept (Collector.ended_extras): up to 80 steps each, so not every one a pass reads.
+EXTRA_KEPT = 4096  # Ended turns whose process and plan are kept (Collector.ended_extras): single-item LRU avoids quarter-evict thrash.
 LEAD_PREFIX_KEPT = 64  # Lead topics whose settled history prefix is kept for incremental pairing (Shared.lead_prefix).
 SETTLED_TURNS_KEPT = 128  # Hot/running topics whose dressed settled turn items are kept (Shared.settled_turns).
 LEAD_STARTS_KEPT = 64  # Lead projects whose member-to-turn mapping is kept (Shared.lead_starts_cache).
@@ -337,7 +338,7 @@ class Shared:
         self.lock = threading.Lock()
         self.seq = itertools.count(1)  # Each topic's read takes the next (``next_seq``): the newer read of a topic has the higher.
         self.history = {}  # topic id -> ((mtime_ns, size), rows)
-        self.extra = {}  # (job key, updated_at) -> the optional fields of an ended turn (web_turns.extras).
+        self.extra = collections.OrderedDict()  # (job key, updated_at) -> optional fields of an ended turn (single-item LRU).
         self.figures = {}  # (job key, updated_at) -> the figures of an ended turn (web_turns.ended_figures).
         self.files = {}  # (job key, updated_at) -> (when read, the turn's 产物) (``artifacts``, data contract v32).
         self.receipts = {}  # project id -> {receipt file name: its row} (thread_end only).
@@ -423,6 +424,22 @@ class Shared:
             if len(cache) > limit:
                 for old in list(itertools.islice(cache, max(1, len(cache) // 4))):
                     cache.pop(old, None)
+
+    def recall_lru(self, cache, key):
+        """Return ``cache[key]`` and mark it most recently used, or None."""
+        with self.lock:
+            value = cache.get(key)
+            if value is not None:
+                cache.move_to_end(key)
+            return value
+
+    def keep_lru(self, cache, key, value, limit) -> None:
+        """Store ``cache[key] = value`` as most recently used, evicting single oldest entries past ``limit``."""
+        with self.lock:
+            cache[key] = value
+            cache.move_to_end(key)
+            while len(cache) > limit:
+                cache.popitem(last=False)
 
     def project_records(self, state, chat=None) -> list:
         """projects.records(state, chat) as last read when nothing changed: the folder listed again when its stamp moved or
@@ -1056,7 +1073,15 @@ class Collector:
         # What this look of the pass read for every topic's inputs (``look_inputs``): its share of them (a hash), the 到点回来看 by topic
         # and the 代发 drafts by topic (``folder``: path -> (the folder's stamp, when listed, what was made of it)).
         self.look_rev, self.later, self.drafts, self.butler_answers, self.folders = "", {}, {}, None, {}
+        self._menu_rev_ref, self._menu_rev_val, self._look_rev_key = None, "", None
         self._handover_revs = None
+        self._handover_rows, self._handover_answers_ref = {}, None
+        self._handover_topic_revs = {}  # topic id -> (rows ref, rev) for pass/build reuse.
+        self._collab_item_cache = {}  # cid -> (record ref, reply_refs, seqs, built item).
+        self._scope_revs = {}  # chat id -> (scope dict ref, rev).
+        self._closed_q_stamps = {}  # (state, chat, topic) -> q_stamp once verified no open questions.
+        self._state_stores = None  # (str(state), jobs_store, q_store) cached to skip per-topic Path/resolve lookups.
+        self._proposals_on = None  # Cached project_proposals.enabled() for the current look.
         self.done_handover_jobs = set()  # Start jobs of handovers whose chain ended done (butler_asks.live_receipt done_jobs).
         self.ask_receipt_cache = {}  # Folder-stamp and settled-record cache for build_ask_receipts.
         self._looked_projects = ([], [])  # (records, family) loaded by look_begins before look_inputs.
@@ -1385,12 +1410,29 @@ class Collector:
                 touched |= set(bg_files)
         else:
             self.bg_stat_bucket = -1
-        handover_revs = {tid: web_sync.rev(rows) for tid, rows in (self.butler_answers or {}).items()}
-        if self._handover_revs is not None:
-            for tid in set(handover_revs) | set(self._handover_revs):
-                if handover_revs.get(tid) != self._handover_revs.get(tid):
+        answers = self.butler_answers or {}
+        if self._handover_revs is None:
+            self._handover_rows = dict(answers)
+            self._handover_revs = {tid: web_sync.rev(rows) for tid, rows in answers.items()}
+            self._handover_answers_ref = answers
+        elif answers is not self._handover_answers_ref:
+            prev_rows = self._handover_rows
+            prev_revs = self._handover_revs
+            new_rows = {}
+            new_revs = {}
+            for tid, rows in answers.items():
+                new_rows[tid] = rows
+                old_r = prev_rows.get(tid)
+                if old_r is rows or (old_r is not None and len(old_r) == len(rows) and all(a is b for a, b in zip(old_r, rows))):
+                    new_revs[tid] = prev_revs[tid]
+                else:
+                    new_revs[tid] = web_sync.rev(rows)
+            for tid in set(new_revs) | set(prev_revs):
+                if new_revs.get(tid) != prev_revs.get(tid):
                     touched.add(tid)
-        self._handover_revs = handover_revs
+            self._handover_rows = new_rows
+            self._handover_revs = new_revs
+            self._handover_answers_ref = answers
         # Not only when topics come and go: one that runs, asks and runs on (answered on its card) stays hot all along (``board_marks``).
         if (self.board_due or hot != self.hot or marks != self.marks or touched
                 or now - self.shared.board_at >= BOARD_SECONDS):
@@ -1554,14 +1596,23 @@ class Collector:
             for group in self.scope:  # A group's topic is pinned under its group (Ops.run gives the op that chat).
                 self.pinned.update(topic_pins.read(state, group))
             self.fetched = web_sync.fetched(state, time.time())
-        from covey.core import project_proposals
-
         revisits_on = revisits.enabled()
         owner_send_on = owner_send.enabled()
+        proposals_on = project_proposals.enabled()
         self._owner_send_on = owner_send_on
-        self.look_rev = web_sync.rev([projects.enabled(), project_proposals.enabled(), revisits_on, owner_send_on,
-                                      turn_source.enabled(), pins.laid(), self.images is not None, self.menu(), self.shared.page_figures,
-                                      self.shared.page_ui])
+        self._proposals_on = proposals_on
+        menu = self.menu()
+        if menu is not self._menu_rev_ref:
+            self._menu_rev_ref = menu
+            self._menu_rev_val = web_sync.rev(menu)
+        look_key = (
+            projects.enabled(), proposals_on, revisits_on, owner_send_on,
+            turn_source.enabled(), pins.laid(), self.images is not None, self._menu_rev_val,
+            self.shared.page_figures, self.shared.page_ui,
+        )
+        if look_key != self._look_rev_key:
+            self._look_rev_key = look_key
+            self.look_rev = web_sync.rev(list(look_key))
         self.later = self.folder(Path(state) / revisits.FOLDER, stamps_by_name) if revisits_on else {}
         self.bg_files = self.folder(Path(state) / bg.FOLDER, stamps_by_name)
         self.drafts = self.folder(owner_send_records.folder(state), drafts_by_topic) if owner_send_on else {}
@@ -1635,28 +1686,80 @@ class Collector:
         self.shared.keep(self.shared.record_revs, cache_key, (record, rec_rev), RECORD_REVS_KEPT)
         return rec_rev
 
+    def _handover_rev(self, topic: str, rows=None) -> str:
+        if rows is None:
+            answers = self.butler_answers
+            rows = answers.get(topic) if answers else None
+        if not rows:
+            return ""
+        if self._handover_revs is not None and self._handover_rows.get(topic) is rows:
+            return self._handover_revs[topic]
+        held = self._handover_topic_revs.get(topic)
+        if held is not None:
+            old_r, old_rev = held
+            if old_r is rows or (len(old_r) == len(rows) and all(a is b for a, b in zip(old_r, rows))):
+                return old_rev
+        rev = web_sync.rev(rows)
+        if len(self._handover_topic_revs) > 4096:
+            self._handover_topic_revs.clear()
+        self._handover_topic_revs[topic] = (rows, rev)
+        return rev
+
+    def _scope_rev(self, chat) -> str | None:
+        if chat not in self.scope:
+            return None
+        entry = self.scope[chat]
+        held = self._scope_revs.get(chat)
+        if held is not None and held[0] is entry:
+            return held[1]
+        rev = web_sync.rev(entry)
+        self._scope_revs[chat] = (entry, rev)
+        return rev
+
+    def _stores_for(self, state):
+        key = str(state)
+        held = self._state_stores
+        if held is not None and held[0] == key:
+            return held[1], held[2]
+        jobs_store = directory_store(records_dir(state))
+        q_store = directory_store(state / "questions")
+        self._state_stores = (key, jobs_store, q_store)
+        return jobs_store, q_store
+
     def inputs(self, state, chat, topic, records):
-        """What ``topic``'s items are built from (``topic_items``), as cheaply as it can be read: its job and question records as the
-        stores hold them (no file read), a stat of each file of its own the build reads (history.jsonl, topic.json, gist.json), and what
-        this look read already: its board group and whether its result is unseen, the projects it joined and when, the collaborations it
-        is in, the relays of its turns, its 到点回来看 and 代发 drafts, the look's share (``look_inputs``). A hash; None while its items
-        change by themselves (a task not ended: queued, running, waiting for an answer or for 开始; a question still open): such a topic
-        is built every time. Read before anything the build reads, so a change in between is a change at the next look."""
+        """What ``topic``'s items are built from (``topic_items``), as cheaply as it can be read: its job and question
+        store stamps (no record copy or JSON rev), a stat of each file of its own the build reads (history.jsonl,
+        topic.json, gist.json), and what this look read already: its board group and whether its result is unseen, the
+        projects it joined and when, the collaborations it is in, the relays of its turns, its 到点回来看 and 代发 drafts,
+        the look's share (``look_inputs``). A hashable tuple; None while its items change by themselves (a task not
+        ended: queued, running, waiting for an answer or for 开始; a question still open): such a topic is built every
+        time. Read before anything the build reads, so a change in between is a change at the next look."""
         if any(record.get("status") not in ENDED for record in records):
             return None
-        questions = [row for _, row in directory_store(state / "questions").query(chat_id=chat, topic_id=topic, readonly=True)]
-        if any(row.get("status", "pending") in OPEN_QUESTIONS for row in questions):
-            return None
-        from covey.core import project_proposals, topic_gist
+        jobs_store, q_store = self._stores_for(state)
+        jobs_stamp = jobs_store.stamp(chat_id=chat, topic_id=topic)
+        q_stamp = q_store.stamp(chat_id=chat, topic_id=topic)
+        q_key = (str(state), chat, topic)
+        if q_stamp[0] > 0:
+            if self._closed_q_stamps.get(q_key) != q_stamp:
+                questions = q_store.query(chat_id=chat, topic_id=topic, readonly=True)
+                if any(row.get("status", "pending") in OPEN_QUESTIONS for _, row in questions):
+                    self._closed_q_stamps.pop(q_key, None)
+                    return None
+                if len(self._closed_q_stamps) > 4096:
+                    self._closed_q_stamps.clear()
+                self._closed_q_stamps[q_key] = q_stamp
+        else:
+            self._closed_q_stamps.pop(q_key, None)
 
         files = [file_stamp(state / "topics" / topic / "history.jsonl"), file_stamp(topic_file(state, topic))]
         if notes.TOPIC_KEY_RE.fullmatch(topic):
             files.append(file_stamp(notes.note_path(state, "topic", topic)))
-        if project_proposals.enabled():
+        if self._proposals_on if self._proposals_on is not None else project_proposals.enabled():
             files.append(file_stamp(topic_gist.path(state, topic)))
-        involved = sorted((cid, self._record_rev("collab", "id", record)) for cid, record in self.collab_now.items()
-                          if topic in parties(record)) if topic in self.collab_topics else []
-        joined = sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic))
+        involved = tuple(sorted((cid, self._record_rev("collab", "id", record)) for cid, record in self.collab_now.items()
+                                if topic in parties(record))) if topic in self.collab_topics else ()
+        joined = tuple(sorted((pid, projects.joined_at(record, topic)) for pid, record in self.projects.items() if projects.joined_at(record, topic)))
         lead_project = self.leads.get(topic)
         lead_mark = None
         if lead_project is not None:
@@ -1667,17 +1770,26 @@ class Collector:
                 file_stamp(project_lead.inbox_dir(state, pid)) if pid else None,
                 tuple(self.states.get(t) for t in members),
             )
-        return web_sync.rev([[self._record_rev("job", "key", record) for record in records],
-                             [self._record_rev("q", "token", row) for row in questions],
-                             files, involved, joined, lead_mark,
-                             [self.room.relayed_at(record) for record in records],
-                             self.board.get(topic, "") if self.board is not None else None, topic in self.unseen,
-                             self.later.get(topic),
-                             (self.bg_files.get(topic), int(self.now // BG_STAT_SECONDS)) if self.bg_files.get(topic) else None,
-                             self.drafts.get(topic),
-                             self.butler_answers.get(topic) if self.butler_answers is not None else None,
-                             self.pinned.get(topic), self.look_rev,
-                             self.scope.get(chat) if chat in self.scope else None])
+        bg_stamp = self.bg_files.get(topic)
+        return (
+            jobs_stamp,
+            len(records),
+            q_stamp,
+            tuple(files),
+            involved,
+            joined,
+            lead_mark,
+            tuple(self.room.relayed_at(record) for record in records),
+            self.board.get(topic, "") if self.board is not None else None,
+            topic in self.unseen,
+            self.later.get(topic),
+            (bg_stamp, int(self.now // BG_STAT_SECONDS)) if bg_stamp else None,
+            self.drafts.get(topic),
+            self._handover_rev(topic),
+            self.pinned.get(topic),
+            self.look_rev,
+            self._scope_rev(chat),
+        )
 
     def hot_inputs(self, state, chat, topic, records):
         """What a hot topic that only waits is built from (``inputs``'s reading, and the stamps of its waiting turns' traces and
@@ -1727,9 +1839,9 @@ class Collector:
                              self.later.get(topic),
                              (self.bg_files.get(topic), int(self.now // BG_STAT_SECONDS)) if self.bg_files.get(topic) else None,
                              self.drafts.get(topic),
-                             self.butler_answers.get(topic) if self.butler_answers is not None else None,
+                             self._handover_rev(topic),
                              self.pinned.get(topic), self.look_rev,
-                             self.scope.get(chat) if chat in self.scope else None])
+                             self._scope_rev(chat)])
 
     def unchanged(self, topic, inputs, now, sent) -> bool:
         """Whether the pass leaves ``topic`` unbuilt: its ``inputs`` (not None) are those of its last build, that build is not due again
@@ -1809,7 +1921,25 @@ class Collector:
 
     def collab_items(self) -> list:
         """One ``collab`` item (docs/web.md 协作与三层记忆) for each collaboration of the chat, the oldest first; none without COVEY_COLLAB."""
-        return [web_sync.item("collab", cid, self.collab_data(record)) for cid, record in self.collab_now.items()]
+        live_ids = set(self.collab_now)
+        for stale in [cid for cid in self._collab_item_cache if cid not in live_ids]:
+            del self._collab_item_cache[stale]
+        out = []
+        for cid, record in self.collab_now.items():
+            cached = self._collab_item_cache.get(cid)
+            if cached is not None and cached[0] is record:
+                refs = cached[1]
+                seqs = tuple((self.job_seqs.get(helper) or {}).get(job) for helper, job in refs)
+                if seqs == cached[2]:
+                    out.append(cached[3])
+                    continue
+            else:
+                refs = _collab_reply_refs(record)
+                seqs = tuple((self.job_seqs.get(helper) or {}).get(job) for helper, job in refs)
+            item = web_sync.item("collab", cid, self.collab_data(record))
+            self._collab_item_cache[cid] = (record, refs, seqs, item)
+            out.append(item)
+        return out
 
     def collab_data(self, record) -> dict:
         """A collaboration as the page reads it: ``collab_records.view`` with the owner's words and the job of its root, each ask's ``from``
@@ -1899,9 +2029,9 @@ class Collector:
         """(which of ``topics`` has a task running or a question waiting, the ``board_marks`` of those tasks and questions): one index
         query of the running tasks, one of the chat's pending questions (not one a topic: 16 of them each look, T1083)."""
         wanted = set(topics)
-        running = select_job_records(state, lambda record: record.get("topic_id") in wanted, chat_id=chat, status=frozenset(RUNNING))
+        running = select_job_records(state, lambda record: record.get("topic_id") in wanted, chat_id=chat, status=frozenset(RUNNING), readonly=True)
         asking = [row for _, row in directory_store(state / "questions").query(
-            lambda record: record.get("topic_id") in wanted, chat_id=chat, status="pending")]
+            lambda record: record.get("topic_id") in wanted, chat_id=chat, status="pending", readonly=True)]
         return {row.get("topic_id") for row in (*running, *asking)} & wanted, board_marks(running, asking)
 
     @staticmethod
@@ -2253,7 +2383,7 @@ class Collector:
     def project_of(self, state, pid) -> dict:
         """The record of project ``pid`` as this look read it (Collector.read_projects), else from its file."""
         found = self.projects.get(str(pid))
-        return found if found is not None else projects.read_record(state, pid)
+        return found if found is not None else projects.read_record(state, pid, readonly=True)
 
     def kept_json(self, path, readonly=False) -> tuple:
         """(read_object(path), its stamp), the file read again only when its stamp moved (Shared.meta, META_KEPT kept): a copy
@@ -2652,7 +2782,7 @@ class Collector:
             pid = str(ctx.project.get("id") or "")
             lead_sig = (pid, ctx.project.get("style"), _lead_report_notes_sig(ctx.project), tuple(self.member_ends(ctx.state, ctx.project)))
         receipts = self.butler_ask_receipts(ctx.state, ctx.topic)
-        handover_sig = web_sync.rev(receipts) if receipts else ""
+        handover_sig = self._handover_rev(ctx.topic, receipts) if receipts else ""
         scope_sig = tuple(sorted((self.scope[ctx.chat].get("names") or {}).items())) if ctx.is_group else None
         basis = (
             ctx.chat, ctx.butler, ctx.is_group, ctx.is_answer_only, ctx.topic_stamp,
@@ -3673,19 +3803,19 @@ class Collector:
     def ended_extras(self, state, job, include_steps=True, checkpoint=None) -> dict:
         """The process, plan and figures of an ended turn, read once (they do not change once it has ended)."""
         key = (job_key(job.get("message_id"), job.get("job_id")), str(job.get("updated_at")))
-        found = self.shared.recall(self.extra, key)
+        found = self.shared.recall_lru(self.extra, key)
         if found is not None:
             return found
         if not include_steps:
             short_key = (*key, "nosteps")
-            found = self.shared.recall(self.extra, short_key)
+            found = self.shared.recall_lru(self.extra, short_key)
             if found is not None:
                 return found
             found = web_turns.extras(state, job, False, include_steps=False, checkpoint=checkpoint)
-            self.shared.keep(self.extra, short_key, found, EXTRA_KEPT)
+            self.shared.keep_lru(self.extra, short_key, found, EXTRA_KEPT)
             return found
         found = web_turns.extras(state, job, False, checkpoint=checkpoint) if checkpoint is not None else web_turns.extras(state, job, False)
-        self.shared.keep(self.extra, key, found, EXTRA_KEPT)
+        self.shared.keep_lru(self.extra, key, found, EXTRA_KEPT)
         return found
 
     def room_fields(self, state, turn, job, *, butler=False, lead=False) -> None:
@@ -3766,7 +3896,7 @@ class Collector:
         out = []
         clock = time.monotonic()
         first = topic_first.enabled()
-        for record in projects.records(state, chat) if records is None else records:
+        for record in projects.records(state, chat, readonly=True) if records is None else records:
             pid = record["id"]
             members = [topic for topic in record.get("threads") or () if isinstance(topic, str)]
             lead = str(record.get("lead_topic_id") or "")
@@ -3951,6 +4081,26 @@ def ledger_rev(state, job):
         return web_sync.rev(upload_ledger(state, job["key"]))
     except (OSError, ValueError, KeyError, TypeError):
         return None
+
+
+def _collab_reply_refs(record) -> tuple[tuple[str, str], ...]:
+    refs: list[tuple[str, str]] = []
+    for ask in record.get("asks") or ():
+        if not isinstance(ask, dict):
+            continue
+        reply = ask.get("reply")
+        if not isinstance(reply, dict) or not reply.get("text"):
+            continue
+        to = str(ask.get("to") or "")
+        grounds = reply.get("evidence") if isinstance(reply.get("evidence"), dict) and reply.get("evidence") else ask.get("evidence")
+        grounds = grounds if isinstance(grounds, dict) else {}
+        job = str(grounds.get("job_id") or "")
+        if not job and isinstance(ask.get("base"), dict):
+            job = str(ask["base"].get("job_id") or "")
+        if not job:
+            job = str(reply.get("job_id") or "")
+        refs.append((to, job))
+    return tuple(refs)
 
 
 def stamps_by_name(files) -> dict:

@@ -56,6 +56,9 @@ showed the same tabs was taken out: the page is the one place the owner changes 
 """
 from __future__ import annotations
 
+import bisect
+import collections
+import contextlib
 import dataclasses
 import re
 import threading
@@ -73,7 +76,7 @@ from covey.app.web import web_launch, web_panels
 from covey.app.card_actions import GROUPS_RETIRED, REVIEW_KINDS, REVIEW_RETIRED, WORKSPACE_KINDS, WORKSPACE_RETIRED
 from covey.app.launch.workspace_manager import derived_repos, repo_entries
 from covey.core import assist as assist_records
-from covey.core import budgets, butler, butler_settings, home as homes, home_files, projects, repomap, web_sync
+from covey.core import budgets, butler, butler_settings, file_cache, home as homes, home_files, projects, repomap, web_sync
 from covey.core.defaults import EFFORT_ORDER
 from covey.core import home_switch as switch_records
 from covey.core import memstore, role_rules
@@ -464,28 +467,37 @@ def prune_worktrees(paths) -> str:
 def proxy_replacement_page(state_dir) -> dict | None:
     """Return ``{plugin_id, page_id, title}`` when an enabled v1 plugin declares a settings page replacing top-level proxy."""
     try:
-        from covey.core import app_manifest, plugin_manifest, plugin_store
+        from covey.core import app_manifest, plugin_cache, plugin_store
         paths = app_manifest.plugin_paths_for(state_dir)
-        plugins_map = plugin_store.read_registry(paths)
-        if not isinstance(plugins_map, dict):
+
+        def build() -> dict | None:
+            if not plugin_cache.present(paths.registry_file):
+                return None
+            plugins_map = plugin_store.read_registry(paths)
+            if not isinstance(plugins_map, dict):
+                return None
+            for pid in sorted(plugins_map):
+                rec = plugins_map.get(pid)
+                if not isinstance(rec, dict) or not rec.get("enabled"):
+                    continue
+                ver = str(rec.get("current_version") or "").strip()
+                if not ver:
+                    continue
+                try:
+                    mf = plugin_store.installed_manifest(paths.plugin_version_dir(pid, ver))
+                except Exception:  # noqa: BLE001 - skip unreadable plugin manifest
+                    continue
+                if mf is None:
+                    continue
+                for page in mf.settings_pages:
+                    if page.replaces == PROXY_TAB:
+                        return {"plugin_id": pid, "page_id": page.id, "title": page.title}
             return None
-        for pid in sorted(plugins_map):
-            rec = plugins_map.get(pid)
-            if not isinstance(rec, dict) or not rec.get("enabled"):
-                continue
-            ver = str(rec.get("current_version") or "").strip()
-            if not ver:
-                continue
-            try:
-                mf = plugin_manifest.load_manifest(paths.plugin_version_dir(pid, ver))
-            except Exception:  # noqa: BLE001 - skip unreadable plugin manifest
-                continue
-            for page in mf.settings_pages:
-                if page.replaces == PROXY_TAB:
-                    return {"plugin_id": pid, "page_id": page.id, "title": page.title}
+
+        hit = plugin_cache.kept(("proxy_replacement_page", str(paths.root)), build)
+        return dict(hit) if isinstance(hit, dict) else None
     except Exception:  # noqa: BLE001 - read-only lookup never breaks settings snapshot
         return None
-    return None
 
 
 def build_model_catalog(choices: dict) -> list[dict]:
@@ -551,6 +563,7 @@ class WebSettings:
         self.reader = home_files.Reader()
         self.home_lock, self.home_seen, self.home_looking, self.home_gen = threading.Lock(), None, False, 0
         self.peeks, self.home_result, self.shots = {}, None, {}
+        self.usage_lock, self.usage_cache = threading.Lock(), None
 
     @property
     def parts(self):
@@ -707,7 +720,7 @@ class WebSettings:
 
     @staticmethod
     def coarse(path) -> bool:
-        return path.name == "latest.json" or path.parts[-2:] == ("jobs", ".index")
+        return path.name in ("latest.json", "link.json") or path.parts[-2:] == ("jobs", ".index")
 
     def part_sources(self, ctx) -> dict:
         """{part: [path]}: the files each part of ``snapshot`` reads (``tab_sources``): 代答 also the model choices (配置's), the
@@ -716,12 +729,15 @@ class WebSettings:
         both = [*tabs[CONFIG], *tabs[REPOS]]
         return {**tabs, PROXY_TAB: [*tabs[PROXY_TAB], *tabs[CONFIG]], "launch": both, WORKSPACE: both}
 
-    def part_key(self, ctx, part, chat, sources) -> tuple:
+    def part_key(self, ctx, part, chat, sources, path_stamps=None, home_stamp=None) -> tuple:
         """What a part was built from: the state directory, the chat, its sources' stamps (``sources``: part_sources) and, for
         常用路径, the worktrees' scan (``worktree_gen``)."""
-        stamps = tuple(self.stamp(path) for path in sources.get(part, ()))
-        return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0,
-                self.home_stamps(ctx) if part == HOME else 0)
+        if path_stamps is None:
+            stamps = tuple(self.stamp(path) for path in sources.get(part, ()))
+        else:
+            stamps = tuple(path_stamps[path] for path in sources.get(part, ()))
+        home_part = (self.home_stamps(ctx) if home_stamp is None else home_stamp) if part == HOME else 0
+        return (str(ctx.state_dir), chat, stamps, self.worktree_gen if part == REPOS else 0, home_part)
 
     # -- the snapshot ------------------------------------------------------------------------------------------------------------
 
@@ -751,9 +767,10 @@ class WebSettings:
                 "ops": page_ops(ctx.state_dir), "contract": web_sync.CONTRACT_VERSION,
                 **({"proxy_redirect": proxy_redirect} if proxy_redirect is not None else {})}
         read = {}  # What the parts built now share: the butler's settings and the model choices, read once.
+        shared_lock = threading.Lock()
 
         def shared(name, load):
-            with self.read_lock:
+            with shared_lock:
                 if name not in read:
                     read[name] = load()
                 return read[name]
@@ -763,7 +780,7 @@ class WebSettings:
 
         def choices():
             return shared("choices", lambda: self.choices(ctx))
-        build = {"launch": lambda: web_launch.catalog(self.env, ctx, chat),  # 开新话题's choices for the page's chat box (v17), not a tab.
+        build = {"launch": lambda: web_launch.catalog(self.env, ctx, chat, choices=choices()),  # 开新话题's choices for the page's chat box (v17), not a tab.
                  CONFIG: lambda: self.config(ctx, settings(), choices(), chat),
                  REPOS: lambda: self.repos(ctx, now, background),
                  NODES: lambda: self.nodes(ctx),
@@ -773,28 +790,33 @@ class WebSettings:
                  WORKSPACE: lambda: self.workspaces(ctx, settings()),
                  HOME: lambda: self.home(ctx),  # The home block (v52), no tab.
                  ABOUT_PART: lambda: self.about(ctx)}  # 能做什么 (optional), no tab.
+        all_parts = ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART)
         sources = self.part_sources(ctx)
+        path_stamps = {}
+        for part in all_parts:
+            for path in sources.get(part, ()):
+                if path not in path_stamps:
+                    path_stamps[path] = self.stamp(path)
+        cache_active = file_cache.active() is not None
+        cache_keep = file_cache._keeping() if cache_active else False
         done = threading.Event()  # Set once this build has gone on: a part that ends after it is late.
         found, took = {}, {}
 
-        def one(part):
+        def one(part, key):
             start = time.monotonic()
+            scope = file_cache.reading(keep=cache_keep) if cache_active else contextlib.nullcontext()
             try:
-                key = self.part_key(ctx, part, chat, sources)
-                kept = self.built.get(part)
-                if not fresh and kept is not None and kept[0] == key:
-                    found[part] = kept[1]
-                    return
-                try:
-                    made = build[part]()
-                except Exception as exc:  # noqa: BLE001 - one part that cannot be read leaves the others
-                    self.env.runtime.log(f"web settings tab {part} unreadable: {type(exc).__name__}")
-                    self.built.pop(part, None)  # Built again next time.
-                    found[part] = None
-                    return
-                self.built[part] = (key, made)
-                found[part] = made
-                took[part] = f"{part}={(time.monotonic() - start) * 1000:.0f}ms"
+                with scope:
+                    try:
+                        made = build[part]()
+                    except Exception as exc:  # noqa: BLE001 - one part that cannot be read leaves the others
+                        self.env.runtime.log(f"web settings tab {part} unreadable: {type(exc).__name__}")
+                        self.built.pop(part, None)  # Built again next time.
+                        found[part] = None
+                        return
+                    self.built[part] = (key, made)
+                    found[part] = made
+                    took[part] = f"{part}={(time.monotonic() - start) * 1000:.0f}ms"
             finally:
                 with self.read_lock:
                     if self.running.get(part) is threading.current_thread():
@@ -803,12 +825,18 @@ class WebSettings:
                         self.late_gen += 1
                         self.env.runtime.log(f"web settings tab {part} came back after {time.monotonic() - start:.0f} s")
         started = []
-        for part in ("launch", *tabs, WORKSPACE, HOME, ABOUT_PART):
+        for part in all_parts:
             with self.read_lock:
                 busy = self.running.get(part)
             if busy is not None and busy.is_alive():
                 continue  # Still reading from an earlier build: shown as it was.
-            worker = threading.Thread(target=one, args=(part,), name=f"web-settings-{part}", daemon=True)
+            home_stamp = self.home_stamps(ctx) if part == HOME else None
+            key = self.part_key(ctx, part, chat, sources, path_stamps=path_stamps, home_stamp=home_stamp)
+            kept = self.built.get(part)
+            if not fresh and kept is not None and kept[0] == key:
+                found[part] = kept[1]
+                continue
+            worker = threading.Thread(target=one, args=(part, key), name=f"web-settings-{part}", daemon=True)
             with self.read_lock:
                 self.running[part] = worker
             worker.start()
@@ -969,19 +997,107 @@ class WebSettings:
             return None
         return self.parts.proxy
 
+    def _usage_scan(self, now: float) -> dict:
+        from covey.app.panels import weekly_usage
+        from covey.cards.weekly_usage import total_tokens
+        from covey.core.jobs import jobs_dir
+        from covey.core.model_names import model_name
+        from covey.core.state import epoch_seconds
+        from covey.core.store import directory_store
+
+        state = Path(self.env.state_dir)
+        titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
+        store = directory_store(jobs_dir(state))
+        cache_key = (str(state), store.stamp(), tuple(sorted(titles.items())), float(now))
+        with self.usage_lock:
+            cached = self.usage_cache
+            if cached is not None and cached[0] == cache_key:
+                return cached[1]
+
+        week_since = now - weekly_usage.WINDOW_DAYS * 86400
+        labels, starts = zip(*weekly_usage.local_days(now, weekly_usage.HISTORY_DAYS))
+        start = starts[0]
+        days = [weekly_usage.figures(date=label, topics=set()) for label in labels]
+        spans = [weekly_usage.figures(days=n, since=labels[-n], topics=set(), harnesses={}) for n in weekly_usage.SPANS]
+        oldest = {"at": None, "before": False}
+        by_topic = [collections.defaultdict(lambda: [0, 0]) for _ in labels]
+        by_model = [collections.defaultdict(lambda: [0, 0, 0, 0]) for _ in labels]
+        chats = {}
+        week_records = []
+
+        def recent(fields):
+            if (at := epoch_seconds(fields.get("updated_at"))) is not None and at < start:
+                oldest["before"] = True
+                return False
+            return True
+
+        def take(record):
+            at = weekly_usage.created_at(record)
+            if at is None:
+                return False
+            oldest["at"] = at if oldest["at"] is None else min(oldest["at"], at)
+            oldest["before"] = oldest["before"] or at < start
+            if at >= week_since:
+                week_records.append(record)
+            if not weekly_usage.counted(record, start, now, titles):
+                return False
+            day = bisect.bisect_right(starts, at) - 1
+            counts = weekly_usage.job_tokens(record)
+            topic = record.get("topic_id") if isinstance(record.get("topic_id"), str) else None
+            weekly_usage.add(days[day], counts, topic)
+            for span in spans:
+                if day >= weekly_usage.HISTORY_DAYS - span["days"]:
+                    weekly_usage.add(span, counts, topic)
+                    weekly_usage.add(span["harnesses"].setdefault(weekly_usage.harness_of(record), weekly_usage.figures()), counts)
+            tokens = total_tokens(counts) if counts else 0
+            t_row = by_topic[day][topic or ""]
+            t_row[0], t_row[1] = t_row[0] + 1, t_row[1] + tokens
+            chats.setdefault(topic or "", str(record.get("chat_id") or ""))
+            m_row = by_model[day][(weekly_usage.harness_of(record), model_name(record.get("model")))]
+            m_row[0], m_row[1] = m_row[0] + 1, m_row[1] + tokens
+            if counts:
+                m_row[2], m_row[3] = m_row[2] + counts["input_tokens"], m_row[3] + counts["cache_read_tokens"]
+            return False
+
+        store.query(take, narrow=recent, readonly=True)
+        for row in days + spans:
+            row["topics"] = len(row["topics"])
+        for span in spans:
+            span["harnesses"] = sorted(
+                ({"title": titles.get(name, name), **row} for name, row in span["harnesses"].items()),
+                key=lambda row: (-row["tasks"], -row["tokens"], row["title"]),
+            )
+        first = None if oldest["before"] or oldest["at"] is None else time.strftime("%Y-%m-%d", time.localtime(oldest["at"]))
+        bundle = {
+            "state": state,
+            "titles": titles,
+            "week_records": week_records,
+            "days": days,
+            "spans": spans,
+            "first": first,
+            "by_topic": by_topic,
+            "by_model": by_model,
+            "chats": chats,
+            "detail": None,
+        }
+        with self.usage_lock:
+            self.usage_cache = (cache_key, bundle)
+        return bundle
+
     def usage(self, now=None) -> dict:
         """本周用量 as the bot menu's card counts it (app/panels/weekly_usage.py ``summarize`` over the job records of the window), for the
         page's own 本周用量 (the page summed its pushed turns, 8.41B against the card's 9.43B); ``history`` (v26): the same count by
         local day and the page's ranges, for its 用量 page (weekly_usage.py ``history``)."""
         from covey.app.panels import weekly_usage
-        from covey.core.jobs import select_job_records
         now = time.time() if now is None else now
-        since = now - weekly_usage.WINDOW_DAYS * 86400
-        titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
-        records = select_job_records(Path(self.env.state_dir), lambda r: (weekly_usage.created_at(r) or 0) >= since)
-        found = weekly_usage.summarize(records, now, titles)
-        return {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now,
-                "history": weekly_usage.history(Path(self.env.state_dir), now, titles)}
+        bundle = self._usage_scan(now)
+        found = weekly_usage.summarize(bundle["week_records"], now, bundle["titles"])
+        history = {
+            "days": [dict(d) for d in bundle["days"]],
+            "spans": [dict(s) for s in bundle["spans"]],
+            "first": bundle["first"],
+        }
+        return {**found, "outcomes": dict(found["outcomes"]), "ended": dict(found["ended"]), "at": now, "history": history}
 
     def usage_detail(self, now=None) -> dict:
         """用量明细 (data contract v51) for the 用量 page: the same days as ``usage``'s ``history`` (weekly_usage.py ``history`` with
@@ -989,9 +1105,23 @@ class WebSettings:
         the page sums whichever days it shows. ``at``: when it was counted."""
         from covey.app.panels import weekly_usage
         now = time.time() if now is None else now
-        titles = {name: harness.spec.title for name, harness in (getattr(self.env.topics, "harnesses", {}) or {}).items()}
-        found = weekly_usage.history(Path(self.env.state_dir), now, titles, detail=True)
-        return {"at": now, **{key: found[key] for key in ("days", "first", "topics", "models", "projects")}}
+        bundle = self._usage_scan(now)
+        with self.usage_lock:
+            detail = bundle["detail"]
+        if detail is None:
+            detail_days = [dict(d) for d in bundle["days"]]
+            extra = weekly_usage.detail_of(
+                bundle["state"],
+                detail_days,
+                bundle["by_topic"],
+                bundle["by_model"],
+                bundle["chats"],
+                bundle["titles"],
+            )
+            detail = {"days": detail_days, "first": bundle["first"], **extra}
+            with self.usage_lock:
+                bundle["detail"] = detail
+        return {"at": now, **detail}
 
     # -- the extensions' sections of 配置 (data contract v64) ---------------------------------------------------------------------
 

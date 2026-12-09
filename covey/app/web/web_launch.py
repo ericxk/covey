@@ -80,21 +80,26 @@ def _selection(env, choices, reads, draft=None):
                             topic_model=(defaults.harness.lower(), defaults.model))
 
 
-def catalog(env, ctx, chat) -> dict:
+def catalog(env, ctx, chat, choices=None) -> dict:
     """The data contract v17 ``launch`` block (see the module's docstring)."""
     from covey.app.launch_models import available_models
     from covey.core.menu_choice import budget_options, harness_of, offered_models, plain_budget, plain_budgets, tiers
     from covey.core.defaults import WORK_MODES
-    choices = available_models(env.topics, ctx)
+    if choices is None:
+        choices = available_models(env.topics, ctx)
     reads = _reads(env, ctx, chat)
     found = _selection(env, choices, reads)
     # The models the launch card lists (docs/ui.md 13 U5): Claude Code's "Default (recommended)" names none, so it is not
     # one of them; 开始任务's check (model_choice) still takes the whole menu.
     ranked = offered_models(found.choices, found.model)
     models = []
+    tier_cache = {}
     for key, entry in ranked.items():
         harness = harness_of(key, entry)
-        names, providers, _ = tiers(ranked, harness)
+        tier = tier_cache.get(harness)
+        if tier is None:
+            tier = tier_cache[harness] = tiers(ranked, harness)
+        names, providers, _ = tier
         # The budgets by name, as the settings' rows list them: no 推荐 or 模型原生默认, which do not say what they run;
         # the preselected and default ones are replaced by the level they name. 开始任务's check (model_choice) still
         # takes the card's whole list, a superset.
