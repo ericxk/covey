@@ -27,6 +27,33 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from covey.core.privacy_rules import (  # noqa: E402
+    ALLOW,
+    ALLOW_FILE,
+    EMAIL,
+    HOME,
+    PLACEHOLDER_HOME,
+    PLACEHOLDER_MAIL_DOMAINS,
+    RULES,
+    SSH_USERS,
+    scan_text,
+)
+
+__all__ = [
+    "ALLOW",
+    "ALLOW_FILE",
+    "EMAIL",
+    "HOME",
+    "PLACEHOLDER_HOME",
+    "PLACEHOLDER_MAIL_DOMAINS",
+    "RULES",
+    "SSH_USERS",
+    "scan_text",
+]
+
 CORE = ("covey", "bin", "scripts", "plugins", "docs", "tests", "skills", "integrations", ".github", "install", "web",
         "README.md", "README.en.md", "CONTRIBUTING.md", "LICENSE", "AGENTS.md", "pyproject.toml", "SECURITY.md",
         "CODE_OF_CONDUCT.md", "CHANGELOG.md", "THIRD_PARTY_NOTICES.md", ".gitignore")
@@ -36,27 +63,6 @@ EXCLUDED = ("docs/history/", "tests/test_map.json", "scripts/privacy_check.py",
 SKIP_DIRS = {".git", "__pycache__", "node_modules", ".venv"}
 SKIP_SUFFIX = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".mp4", ".ico", ".pyc", ".xz", ".gz", ".zip", ".woff", ".woff2"}
 DENYLIST_ENV = "COVEY_PRIVACY_DENYLIST"
-
-ALLOW = re.compile(r"privacy:\s*allow\s+(\S.*)")
-ALLOW_FILE = re.compile(r"^[ \t]*(?:#|<!--|//)[ \t]*privacy:\s*allow-file\s+(\S.*)", re.M)  # A comment line of its own.
-PLACEHOLDER_MAIL_DOMAINS = {"example.com", "example.org", "example.net", "users.noreply.github.com", "noreply.github.com", "anthropic.com", "localhost"}
-PLACEHOLDER_HOME = {"user", "me", "tiger", "name", "you", "username", "your-name", "xxx", "<user>", "$user", "home", "runner"}
-
-RULES = (
-    ("飞书 open_id", re.compile(r"\bou_[0-9a-f]{16,}\b")),
-    ("飞书 union_id", re.compile(r"\bon_[0-9a-f]{16,}\b")),
-    ("飞书 chat_id", re.compile(r"\boc_[0-9a-f]{16,}\b")),
-    ("飞书消息 id", re.compile(r"\bom_[0-9a-f]{16,}\b")),
-    ("飞书 App ID", re.compile(r"\bcli_[0-9a-f]{12,}\b")),
-    ("内网 IPv6", re.compile(r"(?<![0-9A-Za-z:.])f[cd][0-9a-f]{2}:[0-9a-f:]*:[0-9a-f:]*(?![0-9A-Za-z:])", re.I)),
-    ("私网 IP", re.compile(r"(?<![\d.])(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}|100\.(?:6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.\d{1,3}\.\d{1,3})(?![\d.])")),
-    ("令牌形状", re.compile(r"\b(?:sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|xox[abpr]-[A-Za-z0-9-]{10,}|AKIA[0-9A-Z]{16}|eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}|t-[0-9a-f]{20,}|u-[A-Za-z0-9]{20,})\b")),
-    ("个人或公司路径 /mnt/bn", re.compile(r"/mnt/bn\b")),
-    ("个人或公司路径 /opt/tiger", re.compile(r"/opt/tiger\b")),
-)
-EMAIL = re.compile(r"(?<![\w.+-])([\w.+-]+)@([A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,})(?![\w-])")
-SSH_USERS = {"git", "hg"}  # git@host:path 是 SSH 地址，不是邮箱。
-HOME = re.compile(r"/home/([A-Za-z0-9._-]+)")
 
 
 def load_denylist(path: str | None) -> list[tuple[str, re.Pattern, tuple]]:
@@ -75,28 +81,6 @@ def load_denylist(path: str | None) -> list[tuple[str, re.Pattern, tuple]]:
         pattern = re.compile(r"(?<![A-Za-z0-9])" + re.escape(term) + r"(?![A-Za-z0-9])", re.IGNORECASE)
         terms.append((f"内部名词 {term}", pattern, skip))
     return terms
-
-
-def scan_text(text: str, denylist=(), rel: str = "") -> list[tuple[int, str]]:
-    """返回 [(行号, 规则)]；有 `privacy: allow 原因` 的行跳过，没写原因的豁免不算。"""
-    found = []
-    denylist = [] if ALLOW_FILE.search(text) else [(n, p) for n, p, skip in denylist if not rel.startswith(skip)]
-    for number, line in enumerate(text.splitlines(), 1):
-        if ALLOW.search(line) and not ALLOW_FILE.search(line):
-            continue
-        hits = [name for name, pat in RULES if pat.search(line)]
-        for match in EMAIL.finditer(line):
-            domain = match.group(2).lower()
-            if match.group(1) in SSH_USERS:
-                continue
-            if domain not in PLACEHOLDER_MAIL_DOMAINS and not domain.endswith(".example"):
-                hits.append("真实邮箱")
-        for match in HOME.finditer(line):
-            if match.group(1).lower() not in PLACEHOLDER_HOME:
-                hits.append("个人路径 /home/<人名>")
-        hits += [name for name, pat in denylist if pat.search(line)]
-        found += [(number, name) for name in dict.fromkeys(hits)]
-    return found
 
 
 def files(paths, root: Path = ROOT, explicit: bool = False):

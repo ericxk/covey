@@ -256,10 +256,44 @@ PERMISSIONS_KEYS = frozenset({
     "home_read",
 })
 CHANNEL_KEYS = frozenset({"id", "display_name", "connection_provider", "capabilities", "yields"})
+CHANNEL_FORMATS = ("markdown", "plain")
+CHANNEL_ASK_MODES = ("buttons", "text", "none")
+CHANNEL_CAPABILITY_BOOL_KEYS = frozenset({
+    "rich_cards",
+    "cardkit_stream",
+    "threads",
+    "reactions",
+    "pins",
+    "menus",
+    "typing",
+    "edit_message",
+    "recall",
+    "images_in",
+    "files_in",
+    "voice_in",
+    "images_out",
+    "files_out",
+    "supports_group",
+})
+CHANNEL_CAPABILITY_KEYS = frozenset({
+    "format",
+    "max_text",
+    "asks",
+    "reply_window_hours",
+    *CHANNEL_CAPABILITY_BOOL_KEYS,
+})
 CONNECTOR_KEYS = frozenset({"id", "capabilities", "connection_provider", "read_tools", "write_actions"})
+CONNECTOR_CAPABILITY_KEYS = frozenset({"status", "auth", "inbox", "read_tools", "write_actions"})
 DECLARATIVE_KEYS = frozenset({"skills", "prompts"})
 SKILL_SPEC_KEYS = frozenset({"name", "path", "scopes", "description_bytes_max"})
 MCP_SERVER_KEYS = frozenset({"id", "transport", "command", "args", "scopes", "eager_hint", "timeout_seconds", "env_keys"})
+MCP_ENV_KEYS = (
+    "COVEY_PLUGIN_ID",
+    "COVEY_PLUGIN_VERSION",
+    "COVEY_PLUGIN_DIR",
+    "COVEY_PLUGIN_DATA_DIR",
+    "COVEY_PLUGIN_PROTOCOL",
+)
 ACP_AGENT_KEYS = frozenset({
     "id",
     "display",
@@ -1794,6 +1828,31 @@ class _Contributed:
     background_monitor: BackgroundMonitorSpec | None = None
 
 
+def _validate_channel_capabilities(raw: Any) -> None:
+    caps = _check_keys(raw, CHANNEL_CAPABILITY_KEYS, "contributes.channel.capabilities")
+    if "format" in caps and (not isinstance(caps["format"], str) or caps["format"] not in CHANNEL_FORMATS):
+        raise ManifestError(
+            "contributes.channel.capabilities.format",
+            f"format 须为 {'/'.join(CHANNEL_FORMATS)}",
+        )
+    if "asks" in caps and (not isinstance(caps["asks"], str) or caps["asks"] not in CHANNEL_ASK_MODES):
+        raise ManifestError(
+            "contributes.channel.capabilities.asks",
+            f"asks 须为 {'/'.join(CHANNEL_ASK_MODES)}",
+        )
+    if "max_text" in caps:
+        max_text = caps["max_text"]
+        if isinstance(max_text, bool) or not isinstance(max_text, int) or max_text < 1:
+            raise ManifestError("contributes.channel.capabilities.max_text", "max_text 须为正整数")
+    if "reply_window_hours" in caps:
+        hours = caps["reply_window_hours"]
+        if isinstance(hours, bool) or not isinstance(hours, int) or hours < 0:
+            raise ManifestError("contributes.channel.capabilities.reply_window_hours", "reply_window_hours 须为非负整数")
+    for bkey in sorted(CHANNEL_CAPABILITY_BOOL_KEYS):
+        if bkey in caps and not isinstance(caps[bkey], bool):
+            raise ManifestError(f"contributes.channel.capabilities.{bkey}", f"{bkey} 必须是布尔值")
+
+
 def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str], plugin_id: str) -> _Contributed:
     if not isinstance(raw, dict):
         raise ManifestError("contributes", "contributes 必须是 JSON 对象")
@@ -1816,8 +1875,8 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
             raise ManifestError("contributes.channel.id", "channel.id 不合法")
         if not isinstance(ch.get("display_name"), str) or not ch["display_name"].strip():
             raise ManifestError("contributes.channel.display_name", "channel.display_name 不能为空")
-        if "capabilities" in ch and not isinstance(ch["capabilities"], dict):
-            raise ManifestError("contributes.channel.capabilities", "capabilities 必须是对象")
+        if "capabilities" in ch and ch["capabilities"] is not None:
+            _validate_channel_capabilities(ch["capabilities"])
         if "yields" in ch and (not isinstance(ch["yields"], list) or not all(isinstance(y, str) for y in ch["yields"])):
             raise ManifestError("contributes.channel.yields", "yields 必须是字符串列表")
         slots.append("channel")
@@ -1831,8 +1890,7 @@ def _parse_contributes(raw: Any, runtime: RuntimeSpec | None, warnings: list[str
         caps = conn.get("capabilities")
         if not isinstance(caps, list) or not caps or not all(isinstance(c, str) for c in caps):
             raise ManifestError("contributes.connector.capabilities", "connector.capabilities 必须是非空字符串数组")
-        allowed_caps = {"status", "auth", "inbox", "read_tools", "write_actions"}
-        bad_caps = set(caps) - allowed_caps
+        bad_caps = set(caps) - CONNECTOR_CAPABILITY_KEYS
         if bad_caps:
             raise ManifestError("contributes.connector.capabilities", f"未知 connector 子能力: {', '.join(sorted(bad_caps))}")
         slots.append("connector")
@@ -2284,7 +2342,8 @@ def parse_manifest_dict(data: Any, allow_core_hook: bool = False) -> Manifest:
     workbench = contributed.workbench
     digest = permissions_digest(permissions.to_dict(), workbench=workbench)
 
-    raw_json = json.dumps(obj, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    # Keep the manifest's declared field order so configuration.properties renders in the author's order.
+    raw_json = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     return Manifest(
         manifest_version=MANIFEST_VERSION,
         id=plugin_id,

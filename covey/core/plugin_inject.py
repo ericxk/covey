@@ -335,13 +335,14 @@ def build_mcp_env(
     env_keys: list[str],
 ) -> tuple[tuple[str, str], ...]:
     """Build the minimal non-secret environment mapping requested by ``mcp_servers[].env_keys``."""
-    allowed = {
+    values = {
         "COVEY_PLUGIN_ID": plugin_id,
         "COVEY_PLUGIN_VERSION": manifest.version,
         "COVEY_PLUGIN_DIR": str(version_dir),
         "COVEY_PLUGIN_DATA_DIR": str(paths.plugin_data_dir(plugin_id).resolve()),
         "COVEY_PLUGIN_PROTOCOL": str(plugin_manifest.PLUGIN_PROTOCOL_VERSION),
     }
+    allowed = {key: values[key] for key in plugin_manifest.MCP_ENV_KEYS}
     pairs: list[tuple[str, str]] = []
     seen: set[str] = set()
     for key in env_keys:

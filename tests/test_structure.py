@@ -701,8 +701,16 @@ class InventoryTest(unittest.TestCase):
                     found.append(f"{name}:{number}: {line.strip()}")
         self.assertEqual(found, [], "read it with core/env.py get (cenv.get(NAME, default, environ))")
 
-# What the docs name in backticks (AGENTS.md, README.md, docs/*.md; not docs/history/, which records the past).
-DOC_FILES = ["AGENTS.md", "README.md", *sorted(str(p.relative_to(REPO)) for p in (REPO / "docs").glob("*.md"))]
+# What the docs name in backticks (AGENTS.md, README.md, docs/**/*.md; not docs/history/, which records the past).
+DOC_FILES = [
+    "AGENTS.md",
+    "README.md",
+    *sorted(
+        str(p.relative_to(REPO))
+        for p in (REPO / "docs").rglob("*.md")
+        if "history" not in p.relative_to(REPO).parts
+    ),
+]
 # A backticked path whose first part is one of these is the repo's; others (`proxy/web/profile`, `jobs/`,
 # `harnesses.json`) are under a deployer's data root.
 DOC_ROOTS = {"covey", "bin", "docs", "scripts", "tests", "integrations", "skills"}
@@ -2393,3 +2401,113 @@ class CardLimitsAndDirectWriteTest(unittest.TestCase):
         )
         self.assertEqual(new, {"covey/app/new_panel.py::paint::put_card": 1})
         self.assertEqual(stale_items, {"covey/app/old_panel.py::gone::put_card": 1})
+
+
+class PluginSpecSyncTest(unittest.TestCase):
+    """Four-way plugin spec sync: auto-generated protocol doc, 11-slot spec map, all 6 templates and scripts/README."""
+
+    @staticmethod
+    def _load_script(name: str):
+        spec = importlib.util.spec_from_file_location(name, REPO / "scripts" / f"{name}.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_plugin_protocol_doc_matches_code(self):
+        schema_doc = self._load_script("plugin_schema_doc")
+        current = read(REPO / "docs" / "plugin-protocol.md")
+        self.assertIn(schema_doc.BEGIN, current)
+        self.assertIn(schema_doc.END, current)
+        self.assertEqual(
+            current,
+            schema_doc.update_text(current),
+            "docs/plugin-protocol.md 已过期，请运行：python3 -B scripts/plugin_schema_doc.py --write",
+        )
+
+    def test_plugin_spec_map_covers_all_slots_docs_guides_templates_and_validators(self):
+        import dataclasses
+        import json
+        from covey.app.web import web_plugins
+        from covey.core import channels, plugin_manifest
+        from covey.service import plugin_dev
+
+        self.assertEqual(
+            plugin_manifest.CHANNEL_CAPABILITY_KEYS,
+            {field.name for field in dataclasses.fields(channels.ChannelCapabilities)},
+            "CHANNEL_CAPABILITY_KEYS 必须与 ChannelCapabilities 字段一一对应",
+        )
+        self.assertLessEqual(
+            {spec[0] for spec in web_plugins.WORKBENCH_RPC_SPEC.values()},
+            set(web_plugins.HOST_TO_PLUGIN_RPCS),
+            "web_plugins.HOST_TO_PLUGIN_RPCS 必须覆盖全部 WORKBENCH_RPC_SPEC 方法",
+        )
+
+        spec_map = json.loads(read(REPO / "tests" / "golden" / "plugin_spec_map.json"))
+        slots = spec_map.get("slots")
+        self.assertIsInstance(slots, dict)
+        self.assertEqual(
+            set(slots),
+            set(plugin_manifest.KNOWN_CONTRIBUTES_KEYS),
+            "新增或删减 contributes 能力槽时必须同步更新 tests/golden/plugin_spec_map.json、docs/plugins.md 与指南",
+        )
+
+        check_links = self._load_script("check_doc_links")
+        anchor_cache: dict = {}
+        plugins_doc_text = read(REPO / "docs" / "plugins.md")
+        for slot_name, row in sorted(slots.items()):
+            with self.subTest(slot=slot_name):
+                self.assertEqual(row["decision_doc"], "docs/plugins.md")
+                self.assertIn(row["decision_token"], plugins_doc_text)
+                guide_path_str, _, fragment = row["guide"].partition("#")
+                guide_file = REPO / guide_path_str
+                self.assertTrue(guide_file.is_file(), f"缺少指南文件: {guide_path_str}")
+                self.assertTrue(fragment, f"{slot_name} 的指南路径必须带 #锚点")
+                self.assertIn(fragment.lower(), check_links.anchors(guide_file, anchor_cache), row["guide"])
+
+                tpl = row.get("template")
+                if tpl is None:
+                    self.assertTrue(str(row.get("no_template_reason") or "").strip(), f"{slot_name} 无模板时必须写明原因")
+                else:
+                    self.assertIn(tpl, plugin_dev.TEMPLATES)
+
+                mod_name, _, attr_name = str(row.get("validator") or "").partition(":")
+                self.assertTrue(mod_name and attr_name, f"{slot_name} 缺少 validator 入口")
+                mod = importlib.import_module(mod_name)
+                self.assertTrue(callable(getattr(mod, attr_name, None)), row["validator"])
+
+    def test_all_scaffold_templates_pass_validate_isolated_tests_and_conformance(self):
+        from covey.service import plugin_dev
+
+        with tempfile.TemporaryDirectory(prefix="covey-spec-tpl-") as tmp:
+            root = Path(tmp)
+            for template in plugin_dev.TEMPLATES:
+                pid = f"spec-{template}"
+                with self.subTest(template=template):
+                    created = plugin_dev.scaffold_plugin(pid, template=template, target_parent=root)
+                    plugin_dir = Path(created["path"])
+
+                    validated = plugin_dev.validate_plugin(plugin_dir)
+                    self.assertTrue(validated["ok"], validated["message"])
+                    self.assertEqual(validated["errors"], [], validated["message"])
+                    self.assertEqual(validated["warnings"], [], validated["message"])
+
+                    tested = plugin_dev.run_plugin_tests(plugin_dir)
+                    self.assertTrue(tested["ok"], tested["message"])
+
+                    conformance = plugin_dev.run_conformance_checks(plugin_dir)
+                    self.assertTrue(conformance["ok"], conformance["message"])
+
+    def test_scripts_readme_lists_every_script_and_no_stale_entries(self):
+        readme = read(REPO / "scripts" / "README.md")
+        documented = set(re.findall(r"^\|\s*`([^`]+\.(?:py|sh))`\s*\|", readme, re.M))
+        actual = {p.name for p in (REPO / "scripts").iterdir() if p.is_file() and p.suffix in (".py", ".sh")}
+        self.assertEqual(
+            sorted(actual - documented),
+            [],
+            "新增脚本未登记进 scripts/README.md",
+        )
+        self.assertEqual(
+            sorted(documented - actual),
+            [],
+            "scripts/README.md 存在已删除脚本的残留记录",
+        )

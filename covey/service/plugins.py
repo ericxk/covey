@@ -14,9 +14,9 @@
     python3 -B bin/covey_plugins.py status <id> [--json]
     python3 -B bin/covey_plugins.py logs <id> [--limit N] [--json]
     python3 -B bin/covey_plugins.py login <id> [--json]
-    python3 -B bin/covey_plugins.py new <id> [--template tool|channel|acp-agent|connector] [--dir DIR] [--name NAME] [--force] [--json]
+    python3 -B bin/covey_plugins.py new <id> [--template tool|channel|acp-agent|connector|model-gateway|background-monitor] [--dir DIR] [--name NAME] [--with-market-meta] [--force] [--json]
     python3 -B bin/covey_plugins.py validate <plugin_dir> [--json]
-    python3 -B bin/covey_plugins.py test <plugin_dir> [--json]
+    python3 -B bin/covey_plugins.py test <plugin_dir> [--conformance] [--json]
     python3 -B bin/covey_plugins.py dev-install <plugin_dir> [--dry-run] [--json]
     python3 -B bin/covey_plugins.py migrate-legacy [--dry-run|--apply] [--home DIR] [--backup-dir DIR] [--manifest FILE] [--json]
 
@@ -873,18 +873,25 @@ def _build_parser() -> argparse.ArgumentParser:
 
     new_cmd = commands.add_parser("new", help="按模板新建独立自包含的 v1 插件脚手架目录")
     new_cmd.add_argument("plugin_id", help="插件 ID（2–32 位小写字母、数字和连字符）")
-    new_cmd.add_argument("--template", choices=plugin_dev.TEMPLATES, default="tool", help="模板类型（tool/channel/acp-agent/connector）")
+    new_cmd.add_argument(
+        "--template",
+        choices=plugin_dev.TEMPLATES,
+        default="tool",
+        help="模板类型（tool/channel/acp-agent/connector/model-gateway/background-monitor）",
+    )
     new_cmd.add_argument("--dir", type=Path, default=None, help="父目录（默认当前目录下的 plugins/）")
     new_cmd.add_argument("--name", default="", help="插件显示名称")
+    new_cmd.add_argument("--with-market-meta", action="store_true", help="同时生成 market-meta.json 市场元数据文件")
     new_cmd.add_argument("--force", action="store_true", help="允许覆盖已有非空目录")
     new_cmd.add_argument("--json", action="store_true")
 
-    val_cmd = commands.add_parser("validate", help="校验插件清单、Python AST 零核心导入隔离与打包回环")
+    val_cmd = commands.add_parser("validate", help="校验插件清单、python -I 隔离、通用隐私与打包回环")
     val_cmd.add_argument("plugin_dir", type=Path, help="插件源码目录")
     val_cmd.add_argument("--json", action="store_true")
 
-    tst_cmd = commands.add_parser("test", help="在隔离 Python 环境下运行插件自带 tests/test_*.py 单测")
+    tst_cmd = commands.add_parser("test", help="在隔离 Python 环境下运行插件单测或黑盒协议一致性校验")
     tst_cmd.add_argument("plugin_dir", type=Path, help="插件源码目录")
+    tst_cmd.add_argument("--conformance", action="store_true", help="运行黑盒协议一致性校验（握手、错码、三态、并发与优雅退出）")
     tst_cmd.add_argument("--json", action="store_true")
 
     dinst = commands.add_parser("dev-install", help="先校验再将本地插件目录安装到本机数据根试跑（不改动源码仓）")
@@ -1067,6 +1074,7 @@ def main(argv=None) -> int:
                 target_parent=args.dir,
                 name=args.name,
                 force=bool(args.force),
+                with_market_meta=bool(args.with_market_meta),
             )
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0
@@ -1077,7 +1085,11 @@ def main(argv=None) -> int:
             return 0 if result["ok"] else 1
 
         if args.command == "test":
-            result = plugin_dev.run_plugin_tests(args.plugin_dir)
+            result = (
+                plugin_dev.run_conformance_checks(args.plugin_dir)
+                if args.conformance
+                else plugin_dev.run_plugin_tests(args.plugin_dir)
+            )
             print(json.dumps(result, ensure_ascii=False, indent=1) if as_json else result["message"])
             return 0 if result["ok"] else 1
 

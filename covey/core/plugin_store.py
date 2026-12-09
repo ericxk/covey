@@ -686,7 +686,71 @@ def delete_config(paths: PluginPaths, plugin_id: str) -> bool:
 # --- Active skills symlink projection (active-skills/) ---
 
 
-def _skill_description_bytes(skill_md: Path) -> int:
+_DESC_KEY_RE = re.compile(r"^description\s*:\s*(.*)$", re.IGNORECASE)
+_BLOCK_SCALAR_RE = re.compile(r"^([|>])([+-]?\d*|\d*[+-]?)(?:\s+#.*)?$")
+
+
+def extract_skill_description(frontmatter: str) -> str | None:
+    """Parse ``description`` from YAML frontmatter, supporting single-line and multi-line ``|``/``>`` scalars."""
+    lines = frontmatter.splitlines()
+    for idx, line in enumerate(lines):
+        if line.startswith((" ", "\t")):
+            continue
+        match = _DESC_KEY_RE.match(line)
+        if not match:
+            continue
+        rest = match.group(1).strip()
+        block_match = _BLOCK_SCALAR_RE.match(rest)
+        if block_match or rest == "":
+            style = block_match.group(1) if block_match else ">"
+            chomp = block_match.group(2) if block_match else ""
+            raw_block: list[str] = []
+            for follower in lines[idx + 1:]:
+                if follower.strip() == "":
+                    raw_block.append("")
+                elif follower[0] in (" ", "\t"):
+                    raw_block.append(follower)
+                else:
+                    break
+            non_empty = [ln for ln in raw_block if ln.strip()]
+            if not non_empty:
+                return ""
+            indent = min(len(ln) - len(ln.lstrip(" \t")) for ln in non_empty)
+            dedented = [ln[indent:] if ln.strip() else "" for ln in raw_block]
+            while dedented and dedented[-1] == "" and "+" not in chomp:
+                dedented.pop()
+            if style == "|":
+                text = "\n".join(dedented)
+            else:
+                parts: list[str] = []
+                buf: list[str] = []
+                for item in dedented:
+                    if item == "":
+                        if buf:
+                            parts.append(" ".join(buf))
+                            buf = []
+                        parts.append("")
+                    else:
+                        buf.append(item.strip())
+                if buf:
+                    parts.append(" ".join(buf))
+                text = "\n".join(parts)
+            return text.strip() if "-" in chomp or not block_match else text
+        chunks = [rest]
+        if not (len(rest) >= 2 and rest[0] == rest[-1] and rest[0] in ("'", '"')):
+            for follower in lines[idx + 1:]:
+                if follower.strip() == "" or follower[0] not in (" ", "\t"):
+                    break
+                chunks.append(follower.strip())
+        joined = " ".join(chunks).strip()
+        if len(joined) >= 2 and joined[0] == joined[-1] and joined[0] in ("'", '"'):
+            return joined[1:-1]
+        return joined
+    return None
+
+
+def skill_description_bytes(skill_md: Path) -> int:
+    """Return UTF-8 byte length of a ``SKILL.md`` frontmatter description (supports multi-line YAML)."""
     try:
         text = skill_md.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -694,10 +758,11 @@ def _skill_description_bytes(skill_md: Path) -> int:
     match = _FRONTMATTER_RE.match(text)
     if not match:
         return 0
-    for line in match.group(1).splitlines():
-        if line.strip().lower().startswith("description:"):
-            return len(line.split(":", 1)[1].strip().encode("utf-8"))
-    return 0
+    desc = extract_skill_description(match.group(1))
+    return len(desc.encode("utf-8")) if desc else 0
+
+
+_skill_description_bytes = skill_description_bytes
 
 
 def rebuild_active_skills(paths: PluginPaths) -> dict[str, Any]:

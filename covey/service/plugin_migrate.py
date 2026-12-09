@@ -99,6 +99,18 @@ def _load_json_declarations(path: Path, source: str) -> list[dict[str, Any]]:
     return _parse_declaration_payload(data, source)
 
 
+def validate_migration_file(path: Path) -> list[dict[str, Any]]:
+    """Validate a plugin ``legacy-migration.json`` schema and check every declared path stays within boundaries."""
+    declarations = _load_json_declarations(path, path.name)
+    dummy_home = Path("/home/user")
+    dummy_data = dummy_home / ".covey"
+    for item in declarations:
+        source = str(item.get("source") or path.name)
+        for entry in item.get("paths") or ():
+            _resolve_declared_path(entry["path"], dummy_home, dummy_data, source)
+    return declarations
+
+
 def _gather_declarations(
     paths: plugin_store.PluginPaths,
     manifests: tuple[Path, ...] | list[Path],

@@ -28,7 +28,14 @@
 | `check_shim_compat.py` | 检查 `covey/core/device_shim.py` 只用标准库、能在 Python 3.9 上跑 |
 | `check_doc_links.py` | 检查 Markdown 里的相对链接和锚点是否有效 |
 | `code_map.py` | 从各模块的 docstring 生成 `AGENTS.md` 的模块表；`--check` 只检查 |
+| `code_taste_check.py` | 增量代码品味静态检查（支持 `--base`、`--staged`、`--strict` 与指定路径），被 `land.py` 与 `test_structure` 复用 |
+| `move_modules.py` | 搬移 `covey/app/` 下模块到子包并同步改写引用；`check` 检查旧路径残留 |
+| `pack_plugin.py` | 将 Covey v1 插件目录打包为可复现 `.tar.gz`（排除根 `tests/` 与 `market-meta.json`）、生成并回环校验 `covey-plugins.json` 静态市场索引（[插件开发](../docs/plugins.md)） |
+| `plugin_schema_doc.py` | 从核心源码常量与 RPC 方法表自动生成 `docs/plugin-protocol.md` 协议参考区；`--check` 校验零漂移（[协议速查](../docs/plugin-protocol.md)） |
 | `privacy_check.py` | 隐私检查：扫要公开的文件里的个人、公司信息，有命中就退出码 1 |
+| `release.py` | 切正式语义化版本（更新 `pyproject.toml`、`CHANGELOG.md` 并打注释 tag；支持 `--dry-run` / `--apply`） |
+| `reply_taste_stats.py` | 只读统计回复文案风格基线与趋势（按时间窗扫描状态目录，支持 `--json`） |
+| `scan_invariants.py` | 对 Covey 状态目录做只读架构不变量巡检，不持写锁、不改文件、不打印凭据与正文 |
 | `cardkit_check.py` | 把卡片 JSON 用机器人身份在 CardKit 建一遍（不发到任何聊天），检查它能不能被接受 |
 | `card_sketches.py` | 用当前代码的卡片重画 README 和文档里的卡片示意图 |
 | `ui_samples.py` | 改外观前的样张：从卡片金样取现在的样子，照 Bridge 的读法查几版样张、画出用户会收到的问题卡（[UI 规范 · 改外观先选样张](../docs/ui.md#12-改外观先选样张)） |

@@ -261,7 +261,7 @@ def install_fake_plugin(
             "rpc_timeout_seconds": 10,
         },
         "contributes": {
-            "channel": {"id": "demo", "display_name": "示例", "connection_provider": "demo_proto", "capabilities": {"direct_chat": True}, "yields": []},
+            "channel": {"id": "demo", "display_name": "示例", "connection_provider": "demo_proto", "capabilities": {"format": "plain"}, "yields": []},
             "connector": {"id": "demo-auth", "capabilities": ["status", "auth"], "connection_provider": "demo_proto"},
             "declarative": {"skills": [], "prompts": []},
             "mcp_servers": [],

@@ -23,6 +23,13 @@
 - **加或去掉一个**：`python3 -B scripts/concepts.py --write` 把清单对齐代码，和改动一起提交。
 - **以后要再定收敛期**：在清单里写回 `freeze`（`since`、`until`、`by`、`why`），期间 `--write` 不收 `approved` 里没登记的新概念（见 `scripts/concepts.py`）。
 
+## 插件协议与规范同步（遇缺先升槽补规）
+
+1. **新能力先查决策树**：写新插件前先读 [docs/plugins.md](docs/plugins.md) 的选型决策树与 [docs/plugin-protocol.md](docs/plugin-protocol.md)；现有能力槽能覆盖的，直接用 `python3 -B bin/covey_plugins.py new <id> --template <模板>` 起步。
+2. **遇规范缺口先升槽补规，不塞变通补丁**：若现有能力槽、协议字段或模板装不下新需求，满足 [docs/plugin-guides/ecosystem-and-slots.md](docs/plugin-guides/ecosystem-and-slots.md) 的扩槽四门槛时，先改开源核心扩槽；否则用 `declarative` 技能、`mcp_servers` 或 `connector` 落地，不往核心塞单点特判。
+3. **改协议必须四件套同批提交**：凡改动 `core/plugin_manifest.py`、`core/plugin_schema.py`、`core/plugin_rpc.py`、`service/plugin_dev.py` 或宿主 RPC 方法，必须在同一批完成：① 代码与测试；② 运行 `python3 -B scripts/plugin_schema_doc.py --write` 刷新 `docs/plugin-protocol.md`；③ 更新 `docs/plugins.md` 选型表、对应 `docs/plugin-guides/` 实战节与 `tests/golden/plugin_spec_map.json`；④ 补齐脚手架模板或 `validate` / `--conformance` 校验规则。缺任意一项 `test_structure` 的 `PluginSpecSyncTest` 会直接拦截。
+4. **共性坑必须升级进机检**：审查或排查发现跨插件共性问题时，优先改脚手架模板或往 `covey/service/plugin_dev.py` 加一条 `validate` / `--conformance` 规则，不要只在文档里补一句口头提醒。
+
 # 代码地图
 
 先在这里找文件，再 `grep -n` 定位、按行号范围读。路径相对 `covey/`，`bin/` 只是入口壳。结构、数据流和不变量见 [架构与开发说明](docs/architecture.md)（先读[分层与包职责](docs/architecture.md#分层与包职责)、[一条消息的数据流](docs/architecture.md#一条消息的数据流)、[卡片点击的数据流](docs/architecture.md#卡片点击的数据流)），跨模块的分工见它的[代码位置](docs/architecture.md#代码位置)。
@@ -74,6 +81,7 @@
 | Harness 与后端；同一账号的供应商只列一次 | `core/harness.py`、`core/roster.py`、`core/providers.py`、`backends/<名字>/bridge.py`；`core/same_account.py`、`app/launch_models.py` 的 `fold_same_account` | [Harness 接口](docs/architecture.md#harness-接口)、[harnesses.md](docs/harnesses.md) |
 | Skills（`./scripts/install_skills.sh` 把 `skills/*` 同步给 Codex 和 Claude Code；每个一个目录：`SKILL.md` 加 `agents/openai.yaml`） | `skills/harness-bridge-onboarding/`（带新人装机器人）、`skills/change-walkthrough/`（大改动的一页走读） | [deploy.md](docs/deploy.md) |
 | 扩展（`COVEY_EXTENSIONS` 或 `extensions/enabled` 启用的包，核心不按名字引用；扩展自带 README） | `core/extensions.py`（manifest 并进 `core/roster.py`、`core/providers.py` 的表，`features(app)` 并进 `app/unified.py` 的 `self.features`） | [扩展](docs/architecture.md#扩展) |
+| v1 插件体系：静态清单与权限摘要、受限配置表单、双向 NDJSON RPC 与 8 态监管、模型网关与后台告警槽、6 套脚手架与 V01–V10 校验、协议自动文档 | `core/plugin_manifest.py`、`core/plugin_schema.py`、`core/plugin_rpc.py`、`core/plugin_store.py`、`core/plugin_market.py`、`core/plugin_inject.py`、`core/plugin_gateways.py`、`app/plugins/supervisor.py`、`app/plugins/auth_flow.py`、`app/plugins/manager.py`、`app/plugins/plugin_alerts.py`、`app/channels/subprocess_adapter.py`、`app/web/web_plugins.py`、`service/plugin_dev.py`、`service/plugins.py`、`scripts/plugin_schema_doc.py`、`scripts/pack_plugin.py` | [plugins.md](docs/plugins.md)、[plugin-protocol.md](docs/plugin-protocol.md) |
 | 设备通道：话题从主目录经 `covey device` 用别的设备，护栏、审计、收割都在底座里 | `core/device_access.py`（底座与护栏 G1–G7，G4 危险命令硬拦与 `--approved` 核对）、`core/device_cli.py`（`covey device`，`bin/covey_device.py`）、只读轮的设备工具 `core/device_tools.py`（`bridge_workspace` 服务 `backends/codex/workspace_reader.py` 里，Antigravity、Claude Code 不带 `--root`）、`app/turns/repos_turn.py` 的 `start_devices`/`settle_devices`、设备端 `core/device_shim.py` 的 `exec` 标记与 `reap`；Codex 原生快路（可写设备挂成 Codex 的执行环境）`core/device_native.py`、`backends/codex/device_home.py`、`backends/codex/bridge.py` 的 `native`/`keep_devices`；开到设备上的旧入口已下线，旧话题续接要的底层 `core/device_link.py`、`core/device_shim.py` 的 `spawn`/`attach`/`reap` 留着 | [设备通道](docs/architecture.md#设备通道)、[Codex 原生快路](docs/architecture.md#codex-原生快路) |
 | 节点与机器状况（`COVEY_NODE_LISTEN`） | `core/node_agent.py`（设备和本机上常驻的节点）、`core/nodes.py`（名单、口令、记录）、`core/node_rules.py`（告警规则）、`app/nodes/node_gateway.py`（TLS 服务）、`app/nodes/node_alerts.py`、`app/nodes/nodes.py`、`cards/node_cards.py` | [节点](docs/architecture.md#节点默认关)、[配置](docs/configuration.md#节点与机器状况) |
 | 维护与备份 | `core/maintenance.py`（规则表在 `core/maintenance_rules.py`，备份在 `core/backup.py`）、`app/stale.py`、`core/migrate.py` | [备份、归档与维护](docs/operations.md#备份归档与维护) |
@@ -615,6 +623,7 @@
 | `core/policy_feed.py` | Validate metadata-only policy observations and bind them to a single task interval |
 | `core/policy_process.py` | Stop one identity-checked task tree, including children with their own sessions |
 | `core/principles.py` | The owner's principles |
+| `core/privacy_rules.py` | Generic privacy scanning rules shared by `scripts/privacy_check.py` and `covey plugins validate` |
 | `core/private_home.py` | A HOME of its own for a CLI's run (a whole HOME, or a Harness's directory like CODEX_HOME) |
 | `core/process.py` | Which processes belong to whom |
 | `core/process_env.py` | Environment for backend child processes, and on/off switches read from the environment |

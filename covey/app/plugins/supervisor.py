@@ -46,6 +46,31 @@ STOP_TOTAL_TIMEOUT = 12.0
 MAX_SETTINGS_CHECK_BYTES = 64 * 1024
 _REGISTRY_ENTRY_FIELDS = tuple[bool, str, str, str]
 
+# Canonical host <-> plugin RPC and notification catalogs owned by the supervisor / auth / alert layers.
+HOST_TO_PLUGIN_RPCS: dict[str, str] = {
+    "initialize": "强制握手，下发协议版本、数据目录、配置、密钥与连接凭据",
+    "ping": "宿主每 30 秒心跳探活（超时 5 秒，连续 3 次无响应重拉）",
+    "settings.check": "校验候选配置与密钥连通性（每分钟上限 6 次，超时上限 15 秒）",
+    "connector.status": "查询连接器状态与多轨登录态",
+    "auth.start": "启动多步登录（返回 qr/pin/fields/external_verify/device_code）",
+    "auth.poll": "轮询当前登录步骤进度",
+    "auth.submit": "提交验证码或表单字段",
+    "auth.cancel": "取消当前未结束的登录会话",
+    "auth.logout": "退出指定连接或登录轨并清理本机会话缓存",
+}
+HOST_TO_PLUGIN_NOTIFICATIONS: dict[str, str] = {
+    "config.update": "用户在网页或命令行保存配置后推送最新配置与密钥",
+    "connection.resumed": "共享连接重登后下发新代际号与新凭据",
+    "shutdown": "请求插件优雅收尾并退出（随后关闭 stdin，5 秒宽限）",
+}
+PLUGIN_TO_HOST_RPCS: dict[str, str] = {
+    "host.alert.send": "后台监控插件向使用者发告警（需 permissions.system_alerts，每分钟上限 6 条）",
+    "host.alert.update": "原地更新已发送告警状态（如恢复为 resolved）",
+}
+PLUGIN_TO_HOST_NOTIFICATIONS: dict[str, str] = {
+    "plugin.status": "上报插件自检状态（ok/degraded/error）、摘要与关注标记",
+}
+
 
 def _registry_entry_state(record: dict[str, Any]) -> _REGISTRY_ENTRY_FIELDS:
     return (

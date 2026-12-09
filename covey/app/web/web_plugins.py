@@ -141,6 +141,27 @@ WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
     "workbench_view": ("workbench.view", 15.0, WORKBENCH_VIEW_MAX_BYTES),
     "workbench_action": ("workbench.action", 20.0, WORKBENCH_ACTION_MAX_BYTES),
 }
+HOST_TO_PLUGIN_RPCS: dict[str, str] = {
+    "connector.inbox": "拉取连接器只读收件箱摘要列表",
+    "im.chats": "工作台聊天页拉取会话列表与未读计数",
+    "im.contacts_search": "工作台聊天页按关键词搜索联系人",
+    "im.chats_search": "工作台聊天页按关键词搜索群聊或会话",
+    "im.open_dm": "按联系人打开或创建私聊会话",
+    "im.messages": "拉取会话消息列表（必须按从旧到新排序返回）",
+    "im.members": "拉取群成员列表供 @ 补全与头像展示",
+    "im.media": "按消息与图片键下载单张图片到缓存并返回本地路径",
+    "im.avatars": "批量拉取联系人与群头像（单次最多 20 个键）",
+    "im.send": "在工作台聊天页向目标会话发送消息",
+    "im.reply": "在工作台聊天页回复指定消息",
+    "workbench.view": "拉取 list_detail 或 dashboard 工作台页面数据",
+    "workbench.action": "执行工作台页面触发的动作",
+}
+HOST_TO_PLUGIN_NOTIFICATIONS: dict[str, str] = {}
+PLUGIN_TO_HOST_RPCS: dict[str, str] = {}
+PLUGIN_TO_HOST_NOTIFICATIONS: dict[str, str] = {
+    "workbench.dirty": "通知工作台对应插件页面或会话有新数据可静默刷新（0.5 秒节流）",
+    "auth.status": "上报多轨登录态变化（单帧上限 4 KiB），刷新设置页账号卡片",
+}
 
 _SECRET_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 _TRACK_ID_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")

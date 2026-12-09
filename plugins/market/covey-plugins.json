@@ -3,7 +3,7 @@
   "market_id": "covey-official",
   "name": "Covey 官方插件目录",
   "trust_tier": "official",
-  "updated_at": "2026-12-08T09:49:36Z",
+  "updated_at": "2026-12-09T06:57:32Z",
   "plugins": [
     {
       "id": "wechat-ilink",
@@ -17,9 +17,9 @@
       "manifest": {
         "manifest_version": 1,
         "id": "wechat-ilink",
-        "name": "微信 1v1 机器人",
+        "name": "微信",
         "version": "1.0.0",
-        "description": "在个人微信里直接和 Covey 聊天，支持扫码绑定和收发文字、图片与文件。",
+        "description": "在微信里和 Covey 聊天",
         "publisher": "Covey 官方",
         "homepage": "https://github.com/ericxk/covey",
         "license": "MIT",
@@ -59,10 +59,8 @@
             "display_name": "微信 1v1",
             "connection_provider": "wechat_ilink",
             "capabilities": {
-              "direct_chat": true,
               "format": "plain",
               "max_text": 3500,
-              "max_text_chars": 3500,
               "asks": "text",
               "rich_cards": false,
               "cardkit_stream": false,
@@ -79,8 +77,7 @@
               "images_out": true,
               "files_out": true,
               "supports_group": false,
-              "reply_window_hours": 24,
-              "24h_window": true
+              "reply_window_hours": 24
             },
             "yields": []
           }
@@ -168,8 +165,8 @@
             "any"
           ],
           "url": "packages/wechat-ilink-1.0.0.tar.gz",
-          "sha256": "72120f2ba35167e7c634314eccad21cea95a8093f4e5392bcfd5659feda10de8",
-          "size_bytes": 31808
+          "sha256": "17351ad2cca82003fde70e392d225b97c02e23027014905d363d6fd246a3c702",
+          "size_bytes": 31762
         }
       ]
     }

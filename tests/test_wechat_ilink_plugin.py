@@ -359,7 +359,8 @@ class ManifestAndPackagingTests(unittest.TestCase):
 
         compat_reasons = plugin_manifest.check_compatibility(manifest)
         self.assertEqual(compat_reasons, [])
-        self.assertEqual(manifest.name, "微信 1v1 机器人")
+        self.assertEqual(manifest.name, "微信")
+        self.assertEqual(manifest.description, "在微信里和 Covey 聊天")
         self.assertEqual(manifest.publisher, "Covey 官方")
         self.assertEqual(manifest.covey_engine, ">=0.3.0")
         self.assertEqual(plugin_manifest.display_capabilities(manifest.contributes(), manifest.slots), ["channel"])

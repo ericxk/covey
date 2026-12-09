@@ -3,7 +3,7 @@
 
 Standard library only. Validates every plugin's ``covey-plugin.json`` against ``covey.core.plugin_manifest``,
 builds reproducible symlink-free ``.tar.gz`` archives, computes SHA-256 digests and byte sizes, verifies
-round-trip extraction plus 10-field index-to-package manifest equality, and writes or updates a v1 static
+round-trip extraction plus 11-field index-to-package manifest equality, and writes or updates a v1 static
 market index ready for official publication or local ``file://`` one-click installation tests.
 """
 from __future__ import annotations
@@ -128,13 +128,13 @@ def pack_plugin_dir(plugin_dir: Path, out_dir: Path) -> PackedPlugin:
     archive_path = Path(out_dir).resolve() / f"{top_folder}.tar.gz"
     sha256, size_bytes = _write_reproducible_tar_gz(archive_path, top_folder, files)
 
-    # Round-trip verification via plugin_market.safe_extract_archive and 10-field index equality check.
+    # Round-trip verification via plugin_market.safe_extract_archive and 11-field index equality check.
     with tempfile.TemporaryDirectory(prefix="covey-pack-verify-") as tmp:
         unpacked_dir = plugin_market.safe_extract_archive(archive_path, Path(tmp) / "unpacked")
         unpacked_manifest = plugin_manifest.load_manifest(unpacked_dir, allow_core_hook=False)
         mismatches = plugin_manifest.manifest_matches_index(unpacked_manifest, parsed)
         if mismatches:
-            raise ValueError("打包自检发现 10 字段清单不一致: " + "；".join(mismatches))
+            raise ValueError("打包自检发现 11 字段清单不一致: " + "；".join(mismatches))
 
     return PackedPlugin(
         plugin_id=parsed.id,
@@ -219,7 +219,7 @@ def build_market_index(
 
 
 def verify_index_against_packages(index_path: Path, package_dir: Path | None = None) -> list[str]:
-    """Verify a ``covey-plugins.json`` file's schema, SHA-256 digests, and 10-field manifest match."""
+    """Verify a ``covey-plugins.json`` file's schema, SHA-256 digests, and 11-field manifest match."""
     idx_resolved = Path(index_path).resolve()
     raw = idx_resolved.read_bytes()
     parsed = plugin_market.parse_market_index(raw)
@@ -258,7 +258,7 @@ def verify_index_against_packages(index_path: Path, package_dir: Path | None = N
                 pkg_manifest = plugin_manifest.load_manifest(unpacked, allow_core_hook=False)
                 mismatches = plugin_manifest.manifest_matches_index(pkg_manifest, idx_manifest)
                 if mismatches:
-                    raise ValueError(f"插件 {pid} 10 字段校验失败: " + "；".join(mismatches))
+                    raise ValueError(f"插件 {pid} 11 字段校验未通过: " + "；".join(mismatches))
             verified.append(f"{pid}@{idx_manifest.version} ({actual_sha[:12]}…)")
     return verified
 

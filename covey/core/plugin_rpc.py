@@ -57,17 +57,31 @@ ERROR_KINDS = {
     ERR_INVALID_CONFIG: "invalid_config",
     ERR_PERMISSION_DENIED: "permission_denied",
 }
+RPC_ERROR_CODES = (
+    (ERR_PARSE, "ERR_PARSE", "parse_error", "请求不是合法 JSON"),
+    (ERR_INVALID_REQUEST, "ERR_INVALID_REQUEST", "invalid_request", "请求结构非法、缺少必填参数或尚未握手"),
+    (ERR_METHOD_NOT_FOUND, "ERR_METHOD_NOT_FOUND", "method_not_found", "插件未实现该 RPC 方法"),
+    (ERR_INTERNAL, "ERR_INTERNAL", "internal_error", "插件内部异常或子进程连接已关闭"),
+    (ERR_AUTH_EXPIRED, "ERR_AUTH_EXPIRED", "auth_expired", "账号登录态失效，需要重新登录"),
+    (ERR_RATE_LIMITED, "ERR_RATE_LIMITED", "rate_limited", "触发上游限流或宿主频控（可携带 retry_after_seconds）"),
+    (ERR_SEND_UNCERTAIN, "ERR_SEND_UNCERTAIN", "send_uncertain", "外发结果不确定（不可盲目重试，防重复发送）"),
+    (ERR_SEND_NOT_SENT, "ERR_SEND_NOT_SENT", "send_not_sent", "明确未发出（按 retryable 决定是否重试）"),
+    (ERR_INVALID_CONFIG, "ERR_INVALID_CONFIG", "invalid_config", "插件配置校验未通过或参数不合法"),
+    (ERR_PERMISSION_DENIED, "ERR_PERMISSION_DENIED", "permission_denied", "缺少清单声明的权限或越权操作"),
+    (ERR_WRITE_TIMEOUT, "ERR_WRITE_TIMEOUT", "write_timeout", "宿主写插件 stdin 队列满或管道阻塞超时"),
+    (ERR_RPC_TIMEOUT, "ERR_RPC_TIMEOUT", "rpc_timeout", "等待插件 RPC 回包超时"),
+)
 
-_STRIPPED_EXACT = frozenset({
+STRIPPED_EXACT = frozenset({
     "COVEY_TASK_DIR",
     "LARK_BRIDGE_TASK_DIR",
     "COVEY_WEB_CONFIG",
     "COVEY_EXTENSIONS",
     "COVEY_EXTENSION_PATH",
 })
-_STRIPPED_PREFIXES = ("LARK_BRIDGE_",)
-_SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
-_SAFE_PASSTHROUGH = frozenset({
+STRIPPED_PREFIXES = ("LARK_BRIDGE_",)
+SECRET_SUFFIXES = ("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")
+SAFE_PASSTHROUGH = frozenset({
     "PATH",
     "LANG",
     "LANGUAGE",
@@ -82,6 +96,18 @@ _SAFE_PASSTHROUGH = frozenset({
     "https_proxy",
     "no_proxy",
 })
+INJECTED_ENV_KEYS = (
+    "COVEY_PLUGIN_ID",
+    "COVEY_PLUGIN_VERSION",
+    "COVEY_PLUGIN_PROTOCOL",
+    "COVEY_PLUGIN_DIR",
+    "COVEY_PLUGIN_DATA_DIR",
+    "HOME",
+)
+_STRIPPED_EXACT = STRIPPED_EXACT
+_STRIPPED_PREFIXES = STRIPPED_PREFIXES
+_SECRET_SUFFIXES = SECRET_SUFFIXES
+_SAFE_PASSTHROUGH = SAFE_PASSTHROUGH
 
 
 class PluginRpcError(RuntimeError):

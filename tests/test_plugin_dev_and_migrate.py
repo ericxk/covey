@@ -39,12 +39,16 @@ class PluginDevWorkflowTests(unittest.TestCase):
                 validated = plugin_dev.validate_plugin(plugin_dir)
                 self.assertTrue(validated["ok"], validated)
                 self.assertEqual(validated["errors"], [])
+                self.assertEqual(validated["warnings"], [], validated["warnings"])
                 self.assertIsNotNone(validated["package"])
                 self.assertGreater(validated["package"]["size_bytes"], 0)
 
                 tested = plugin_dev.run_plugin_tests(plugin_dir)
                 self.assertTrue(tested["ok"], tested["output"])
                 self.assertEqual(tested["returncode"], 0)
+
+                conformance = plugin_dev.run_conformance_checks(plugin_dir)
+                self.assertTrue(conformance["ok"], conformance["message"])
 
     def test_scaffold_rejects_bad_id_and_refuses_overwrite_without_force(self) -> None:
         with self.assertRaisesRegex(ValueError, "插件 ID 不合法"):
@@ -107,6 +111,181 @@ class PluginDevWorkflowTests(unittest.TestCase):
         self.assertTrue(res["ok"], res)
         self.assertEqual(res["plugin_id"], "wechat-ilink")
         self.assertIsNotNone(res["package"])
+        conformance = plugin_dev.run_conformance_checks(REPO / "plugins" / "wechat-ilink")
+        self.assertTrue(conformance["ok"], conformance["message"])
+
+    def test_validation_rules_v01_through_v09_and_market_meta_pack_exclusion(self) -> None:
+        import tarfile
+
+        # --with-market-meta creates market-meta.json, and neither root tests/ nor market-meta.json is packed.
+        meta_dir = Path(
+            plugin_dev.scaffold_plugin("demo-meta", template="tool", target_parent=self.root, with_market_meta=True)["path"]
+        )
+        self.assertTrue((meta_dir / "market-meta.json").is_file())
+        packed_rels = {rel.as_posix() for _, rel in plugin_dev._collect_pack_files(meta_dir)}
+        self.assertNotIn("market-meta.json", packed_rels)
+        self.assertFalse(any(rel.startswith("tests/") for rel in packed_rels))
+
+        # Verify pack_plugin.py archive also excludes root tests/ and market-meta.json.
+        import importlib.util
+
+        pack_spec = importlib.util.spec_from_file_location("pack_plugin_test", REPO / "scripts" / "pack_plugin.py")
+        pack_mod = importlib.util.module_from_spec(pack_spec)
+        sys.modules[pack_spec.name] = pack_mod
+        try:
+            pack_spec.loader.exec_module(pack_mod)
+        finally:
+            sys.modules.pop(pack_spec.name, None)
+        packed = pack_mod.pack_plugin_dir(meta_dir, self.root / "dist")
+        with tarfile.open(packed.archive_path, "r:gz") as tf:
+            names = tf.getnames()
+        self.assertFalse(any(name.endswith("/market-meta.json") or "/tests/" in name for name in names), names)
+
+        # V01: bare sibling import in python_venv plugin fails, while sys.path.insert before import is allowed.
+        ch_dir = Path(plugin_dev.scaffold_plugin("demo-v01", template="channel", target_parent=self.root)["path"])
+        (ch_dir / "src" / "bare_bad.py").write_text("import channel_helper\n", encoding="utf-8")
+        res_v01 = plugin_dev.validate_plugin(ch_dir)
+        self.assertFalse(res_v01["ok"])
+        self.assertTrue(any("[V01]" in e for e in res_v01["errors"]), res_v01["errors"])
+        (ch_dir / "src" / "bare_bad.py").write_text(
+            "import sys\nfrom pathlib import Path\nsys.path.insert(0, str(Path(__file__).resolve().parent))\nimport channel_helper\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(plugin_dev.validate_plugin(ch_dir)["ok"])
+
+        # V02: multi-line YAML description > 1024 B fails; total across skills > 8192 B warns.
+        v02_dir = Path(plugin_dev.scaffold_plugin("demo-v02", template="tool", target_parent=self.root)["path"])
+        long_block = "\n".join(f"  {'一' * 120}" for _ in range(4))
+        (v02_dir / "skills" / "demo-v02" / "SKILL.md").write_text(
+            f"---\nname: demo-v02\ndescription: >-\n{long_block}\n---\n# body\n",
+            encoding="utf-8",
+        )
+        res_v02 = plugin_dev.validate_plugin(v02_dir)
+        self.assertFalse(res_v02["ok"])
+        self.assertTrue(any("[V02]" in e for e in res_v02["errors"]), res_v02["errors"])
+
+        mf_v02 = json.loads((v02_dir / "covey-plugin.json").read_text(encoding="utf-8"))
+        mf_v02["contributes"]["declarative"]["skills"] = []
+        for idx in range(9):
+            sname = f"sk-{idx}"
+            sdir = v02_dir / "skills" / sname
+            sdir.mkdir(parents=True, exist_ok=True)
+            (sdir / "SKILL.md").write_text(
+                f"---\nname: {sname}\ndescription: |\n  {'a' * 980}\n---\n# body\n",
+                encoding="utf-8",
+            )
+            mf_v02["contributes"]["declarative"]["skills"].append(
+                {"name": sname, "path": f"skills/{sname}", "scopes": ["topic"], "description_bytes_max": 1024}
+            )
+        (v02_dir / "covey-plugin.json").write_text(json.dumps(mf_v02, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_v02_warn = plugin_dev.validate_plugin(v02_dir)
+        self.assertTrue(res_v02_warn["ok"], res_v02_warn["errors"])
+        self.assertTrue(any("[V02]" in w for w in res_v02_warn["warnings"]), res_v02_warn["warnings"])
+
+        # V04: external_verify requires network_hosts, and connection_provider must be in permissions.connections.
+        v04_dir = Path(plugin_dev.scaffold_plugin("demo-v04", template="channel", target_parent=self.root)["path"])
+        mf_v04 = json.loads((v04_dir / "covey-plugin.json").read_text(encoding="utf-8"))
+        mf_v04["auth"]["supported_steps"] = ["external_verify"]
+        mf_v04["permissions"]["connections"] = []
+        (v04_dir / "covey-plugin.json").write_text(json.dumps(mf_v04, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_v04 = plugin_dev.validate_plugin(v04_dir)
+        self.assertFalse(res_v04["ok"])
+        self.assertTrue(any("network_hosts" in e for e in res_v04["errors"]), res_v04["errors"])
+        self.assertTrue(any("permissions.connections" in e for e in res_v04["errors"]), res_v04["errors"])
+
+        # V05: binary entry missing +x, mcp_servers args missing file, and invalid env_keys.
+        v05_dir = Path(plugin_dev.scaffold_plugin("demo-v05", template="tool", target_parent=self.root)["path"])
+        bin_file = v05_dir / "bin_entry"
+        bin_file.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+        os.chmod(bin_file, 0o644)
+        mf_v05 = json.loads((v05_dir / "covey-plugin.json").read_text(encoding="utf-8"))
+        mf_v05["runtime"] = {"kind": "binary", "entry": ["bin_entry"], "activation": "on_call"}
+        mf_v05["contributes"]["mcp_servers"] = [
+            {
+                "id": "demo-mcp",
+                "transport": "stdio",
+                "command": "${plugin_dir}/src/tool_cli.py",
+                "args": ["${plugin_dir}/src/missing.py"],
+                "env_keys": ["NOT_ALLOWED_ENV"],
+            }
+        ]
+        (v05_dir / "covey-plugin.json").write_text(json.dumps(mf_v05, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_v05 = plugin_dev.validate_plugin(v05_dir)
+        self.assertFalse(res_v05["ok"])
+        joined_v05 = "\n".join(res_v05["errors"])
+        self.assertIn("缺少执行权限", joined_v05)
+        self.assertIn("missing.py", joined_v05)
+        self.assertIn("NOT_ALLOWED_ENV", joined_v05)
+
+        # V06: invalid legacy-migration.json fails validate.
+        v06_dir = Path(plugin_dev.scaffold_plugin("demo-v06", template="tool", target_parent=self.root)["path"])
+        (v06_dir / plugin_migrate.PLUGIN_MIGRATION_FILE).write_text(
+            json.dumps({"paths": ["/etc/passwd"]}),
+            encoding="utf-8",
+        )
+        res_v06 = plugin_dev.validate_plugin(v06_dir)
+        self.assertFalse(res_v06["ok"])
+        self.assertTrue(any("[V06]" in e for e in res_v06["errors"]), res_v06["errors"])
+
+        # V07: copy taste produces warnings only (does not fail ok).
+        v07_dir = Path(plugin_dev.scaffold_plugin("demo-v07", template="tool", target_parent=self.root)["path"])
+        mf_v07 = json.loads((v07_dir / "covey-plugin.json").read_text(encoding="utf-8"))
+        mf_v07["name"] = "这是一个超过十二个汉字而且很长的插件名"
+        mf_v07["description"] = "测试工具（默认关闭，未配置时不运行）"
+        mf_v07["permissions"]["summary"] = ["纯声明式脚本，不常驻后台进程"]
+        (v07_dir / "covey-plugin.json").write_text(json.dumps(mf_v07, ensure_ascii=False, indent=2), encoding="utf-8")
+        res_v07 = plugin_dev.validate_plugin(v07_dir)
+        self.assertTrue(res_v07["ok"], res_v07["errors"])
+        v07_warns = [w for w in res_v07["warnings"] if "[V07]" in w]
+        self.assertGreaterEqual(len(v07_warns), 3, res_v07["warnings"])
+
+        # V08: privacy leak caught, inline privacy allow exempts line.
+        v08_dir = Path(plugin_dev.scaffold_plugin("demo-v08", template="tool", target_parent=self.root)["path"])
+        fake_token = "sk-" + "a" * 24
+        (v08_dir / "src" / "leak.py").write_text(f"TOKEN = '{fake_token}'\n", encoding="utf-8")
+        res_v08 = plugin_dev.validate_plugin(v08_dir)
+        self.assertFalse(res_v08["ok"])
+        self.assertTrue(any("[V08]" in e for e in res_v08["errors"]), res_v08["errors"])
+        (v08_dir / "src" / "leak.py").write_text(f"TOKEN = '{fake_token}'  # privacy: allow 单测样例\n", encoding="utf-8")
+        self.assertTrue(plugin_dev.validate_plugin(v08_dir)["ok"])
+
+        # V09: top-level VERSION mismatch caught.
+        v09_dir = Path(plugin_dev.scaffold_plugin("demo-v09", template="tool", target_parent=self.root)["path"])
+        (v09_dir / "src" / "tool_cli.py").write_text(
+            "VERSION = '9.9.9'\n" + (v09_dir / "src" / "tool_cli.py").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        res_v09 = plugin_dev.validate_plugin(v09_dir)
+        self.assertFalse(res_v09["ok"])
+        self.assertTrue(any("[V09]" in e for e in res_v09["errors"]), res_v09["errors"])
+
+    def test_v10_conformance_catches_bare_ok_channel_send_and_missing_pre_init_guard(self) -> None:
+        bad_ch = Path(plugin_dev.scaffold_plugin("bad-conformance", template="channel", target_parent=self.root)["path"])
+        (bad_ch / "src" / "plugin_main.py").write_text(
+            "import json, sys\n"
+            "for line in sys.stdin:\n"
+            "    try:\n"
+            "        req = json.loads(line)\n"
+            "    except ValueError:\n"
+            "        continue\n"
+            "    if req.get('method') == 'shutdown':\n"
+            "        break\n"
+            "    rid = req.get('id')\n"
+            "    if rid is None:\n"
+            "        continue\n"
+            "    if req.get('method') == 'channel.send':\n"
+            "        res = {'ok': True, 'message_id': 'bare'}\n"
+            "    else:\n"
+            "        res = {'ok': True}\n"
+            "    sys.stdout.write(json.dumps({'jsonrpc': '2.0', 'id': rid, 'result': res}) + '\\n')\n"
+            "    sys.stdout.flush()\n",
+            encoding="utf-8",
+        )
+        res = plugin_dev.run_conformance_checks(bad_ch, timeout=3.0)
+        self.assertFalse(res["ok"])
+        failed = {c["name"] for c in res["checks"] if not c["ok"]}
+        self.assertIn("pre_init_guard", failed)
+        self.assertIn("channel_send_tristate", failed)
 
     def test_run_plugin_tests_fails_cleanly_when_missing_or_failing(self) -> None:
         created = plugin_dev.scaffold_plugin("demo-missing-tests", template="tool", target_parent=self.root)
@@ -325,15 +504,22 @@ class LegacyMigrationTests(unittest.TestCase):
                 code = plugins.main(list(argv))
             return code, buf.getvalue()
 
-        code, out = run_cli("new", "cli-tool", "--template", "tool", "--dir", str(self.root / "p"), "--json")
+        code, out = run_cli(
+            "new", "cli-tool", "--template", "tool", "--with-market-meta", "--dir", str(self.root / "p"), "--json"
+        )
         self.assertEqual(code, 0, out)
         plugin_dir = Path(json.loads(out)["path"])
+        self.assertTrue((plugin_dir / "market-meta.json").is_file())
 
         code, out = run_cli("validate", str(plugin_dir), "--json")
         self.assertEqual(code, 0, out)
         self.assertTrue(json.loads(out)["ok"])
 
         code, out = run_cli("test", str(plugin_dir), "--json")
+        self.assertEqual(code, 0, out)
+        self.assertTrue(json.loads(out)["ok"])
+
+        code, out = run_cli("test", str(plugin_dir), "--conformance", "--json")
         self.assertEqual(code, 0, out)
         self.assertTrue(json.loads(out)["ok"])
 

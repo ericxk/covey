@@ -21,6 +21,7 @@ import threading
 import time
 from typing import Any
 
+from covey.app.plugins.supervisor import PLUGIN_TO_HOST_RPCS
 from covey.cards import system_alert
 from covey.core import plugin_manifest, plugin_rpc, plugin_store
 from covey.core.file_lock import file_lock
@@ -52,7 +53,7 @@ class PluginAlerts:
         return self.paths.instance_dir / "alerts.json"
 
     def handle(self, plugin_id: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
-        if method not in ("host.alert.send", "host.alert.update"):
+        if method not in PLUGIN_TO_HOST_RPCS:
             raise plugin_rpc.PluginRpcError(plugin_rpc.ERR_METHOD_NOT_FOUND, f"host method not supported: {method}")
         if not self._allowed(plugin_id):
             raise plugin_rpc.PluginRpcError(plugin_rpc.ERR_PERMISSION_DENIED,

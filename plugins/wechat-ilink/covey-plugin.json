@@ -1,9 +1,9 @@
 {
   "manifest_version": 1,
   "id": "wechat-ilink",
-  "name": "微信 1v1 机器人",
+  "name": "微信",
   "version": "1.0.0",
-  "description": "在个人微信里直接和 Covey 聊天，支持扫码绑定和收发文字、图片与文件。",
+  "description": "在微信里和 Covey 聊天",
   "publisher": "Covey 官方",
   "homepage": "https://github.com/ericxk/covey",
   "license": "MIT",
@@ -36,10 +36,8 @@
       "display_name": "微信 1v1",
       "connection_provider": "wechat_ilink",
       "capabilities": {
-        "direct_chat": true,
         "format": "plain",
         "max_text": 3500,
-        "max_text_chars": 3500,
         "asks": "text",
         "rich_cards": false,
         "cardkit_stream": false,
@@ -56,8 +54,7 @@
         "images_out": true,
         "files_out": true,
         "supports_group": false,
-        "reply_window_hours": 24,
-        "24h_window": true
+        "reply_window_hours": 24
       },
       "yields": []
     }

@@ -49,7 +49,7 @@ def sample_manifest_dict(**overrides) -> dict:
                 "id": "demo",
                 "display_name": "示例",
                 "connection_provider": "demo_proto",
-                "capabilities": {"direct_chat": True, "max_text_chars": 3500},
+                "capabilities": {"format": "plain", "max_text": 3500},
                 "yields": [],
             },
             "connector": {
@@ -183,6 +183,42 @@ class ManifestTests(unittest.TestCase):
         mismatches = plugin_manifest.manifest_matches_index(old_mf, new_mf)
         self.assertTrue(any("version" in m for m in mismatches))
         self.assertTrue(any("permissions" in m for m in mismatches))
+
+    def test_configuration_preserves_declared_property_order_and_channel_caps_allowlist(self):
+        ordered = sample_manifest_dict()
+        ordered["configuration"] = {
+            "type": "object",
+            "properties": {
+                "zeta_first": {"type": "string", "default": "1"},
+                "alpha_second": {"type": "boolean", "default": True},
+                "middle_third": {
+                    "type": "object",
+                    "properties": {
+                        "z_inner": {"type": "string", "default": "z"},
+                        "a_inner": {"type": "string", "default": "a"},
+                    },
+                },
+            },
+        }
+        mf = plugin_manifest.parse_manifest_dict(ordered)
+        cfg = mf.configuration()
+        self.assertEqual(list(cfg["properties"].keys()), ["zeta_first", "alpha_second", "middle_third"])
+        self.assertEqual(list(cfg["properties"]["middle_third"]["properties"].keys()), ["z_inner", "a_inner"])
+
+        for bad_caps in (
+            {"direct_chat": True},
+            {"max_text_chars": 3500},
+            {"24h_window": True},
+            {"format": "html"},
+            {"asks": "popup"},
+            {"max_text": 0},
+            {"typing": "yes"},
+        ):
+            bad = sample_manifest_dict()
+            bad["contributes"]["channel"]["capabilities"] = bad_caps
+            with self.subTest(bad_caps=bad_caps):
+                with self.assertRaises(plugin_manifest.ManifestError):
+                    plugin_manifest.parse_manifest_dict(bad)
 
 
 class SchemaTests(unittest.TestCase):
