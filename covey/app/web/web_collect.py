@@ -43,7 +43,7 @@ from covey.core.model_names import model_name
 from covey.core.state import epoch_seconds, read_object
 from covey.core import rich_md
 from covey.core.figure import made as figure_made
-from covey.core.text import local_links
+from covey.core.text import local_links, no_paths
 from covey.core.statuses import ENDED, NOT_ENDED, OPEN_QUESTIONS, RUNNING
 from covey.core.store import directory_store
 from covey.core.topics import topic_file
@@ -3878,8 +3878,15 @@ class Collector:
 
     @staticmethod
     def library_row(state, row, number=None) -> dict:
-        """One entry of a project's library as the page shows it; ``number``: a topic's T number (read from its topic.json without)."""
-        out = {"name": row["name"], "link": row["ref"], "at": row["at"], "kind": web_turns.library_kind(row)}
+        """One entry of a project's library as the page shows it, with its own ``id`` (core/project_library.py): ``link`` only for
+        a web address, a delivery's words with any local path cut to its last part; where a file of this machine is never goes
+        to the page. ``number``: a topic's T number (read from its topic.json without)."""
+        ref = str(row["ref"])
+        out = {"id": row["id"], "name": no_paths(row["name"]), "at": row["at"], "kind": web_turns.library_kind(row)}
+        if ref.startswith(("http://", "https://")):
+            out["link"] = ref
+        elif row["kind"] == "delivery":
+            out["link"] = no_paths(ref)
         if row.get("size"):
             out["size"] = row["size"]
         if row.get("topic_id"):

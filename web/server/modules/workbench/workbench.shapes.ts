@@ -4,6 +4,9 @@
  * 发件 payload 的形状校验不在这里，在 workbench.outbox-check.ts。 */
 import {
   ACTION_STATES,
+  ARTIFACT_FALLBACK_REASONS,
+  ARTIFACT_KEY_RE,
+  ARTIFACT_TEXT_MAX_BYTES,
   CHECKLIST_STATES,
   FAILURE_ACTIONS,
   FAILURE_HOWS,
@@ -12,6 +15,8 @@ import {
   OWNER_SEND_STATES,
   OWNER_SEND_TEXT_MAX,
   type ActionStoredState,
+  type ArtifactFallbackReason,
+  type ArtifactFetchResult,
   type BgCommandKind,
   type BgCommandState,
   type BgLogActivity,
@@ -149,6 +154,51 @@ export function shareDocResultOf(v: unknown): ShareDocResult | undefined {
   const title: string = clip(o.title, 120) || '飞书云文档';
   const token: string = clip(o.token, 128);
   return { url: url.slice(0, 1000), title, ...(token ? { token } : {}) };
+}
+
+/** v88：Covey 送上来的图片、文件编号（web_images 内容哈希、web_files 上传编号） */
+const FETCHED_ID_RE = /^[0-9a-f]{16,64}$/u;
+
+/** v88：artifact_fetch 回执里的产物内容，只留认得的四种（text / image / file / fallback）和各自的字段；文本超过 ARTIFACT_TEXT_MAX_BYTES 的、
+ * 编号不对的、形状不对的当没有（页面按失败处理）。fallback 的原因不认识就当 unreadable，给人看的话照留 */
+export function artifactFetchResultOf(v: unknown): ArtifactFetchResult | undefined {
+  if (!isObj(v)) return undefined;
+  const o: Record<string, unknown> = obj(v);
+  const key: string = str(o.key);
+  const size: number | undefined = finite(o.size);
+  const base = {
+    key: ARTIFACT_KEY_RE.test(key) ? key : '',
+    name: str(o.name).trim().slice(0, 200),
+    ext: str(o.ext).toLowerCase().slice(0, 32),
+    ...(size !== undefined && size >= 0 ? { size: Math.round(size) } : {}),
+  };
+  const kind: string = str(o.kind);
+  if (kind === 'text') {
+    const text: string = str(o.text);
+    const slice: string = str(o.slice);
+    if (Buffer.byteLength(text, 'utf8') > ARTIFACT_TEXT_MAX_BYTES || !['full', 'head', 'tail'].includes(slice)) return undefined;
+    const shown: number | undefined = finite(o.shown_bytes);
+    return {
+      ...base, kind, text, encoding: 'utf-8', truncated: o.truncated === true, slice: slice as 'full' | 'head' | 'tail',
+      shown_bytes: shown !== undefined && shown >= 0 ? Math.round(shown) : Buffer.byteLength(text, 'utf8'),
+    };
+  }
+  if (kind === 'image') {
+    const id: string = str(o.image_id);
+    if (!FETCHED_ID_RE.test(id)) return undefined;
+    return { ...base, kind, image_id: id, w: Math.max(0, Math.round(finite(o.w) ?? 0)), h: Math.max(0, Math.round(finite(o.h) ?? 0)), mime: str(o.mime).slice(0, 128) };
+  }
+  if (kind === 'file') {
+    const id: string = str(o.file_id);
+    if (!FETCHED_ID_RE.test(id)) return undefined;
+    return { ...base, kind, file_id: id, mime: str(o.mime).slice(0, 128) || 'application/octet-stream' };
+  }
+  if (kind === 'fallback') {
+    const reason: string = str(o.reason);
+    const known: ArtifactFallbackReason = (ARTIFACT_FALLBACK_REASONS as readonly string[]).includes(reason) ? (reason as ArtifactFallbackReason) : 'unreadable';
+    return { ...base, kind, reason: known, message: str(o.message).trim().slice(0, 300) || '这个产物在网页上打不开，请在飞书云空间打开' };
+  }
+  return undefined;
 }
 
 /** v70：steps_fetch 回执里的完整执行过程 {steps, total_steps, progress_notes?, complete?, window?, notice?}；形状不对返回 undefined */

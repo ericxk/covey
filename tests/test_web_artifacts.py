@@ -17,6 +17,7 @@ from covey.core.state import epoch_seconds, write_json
 from test_web_sync import T0, TOPIC, WebCase
 
 REPORT, PATCH, SECRET = "/abs/work/out/REPORT.md", "out/diff.patch", "/abs/work/.ssh/id_rsa"
+KEY = artifact_key(REPORT)  # What the page's artifact_fetch names it by (data contract v88).
 LINK = "https://example.feishu.cn/file/boxcnREPORT"
 
 
@@ -42,8 +43,8 @@ class ArtifactsTest(WebCase):
                     files={artifact_key(REPORT): {"name": "REPORT.md", "size": 3400, "sha256": "0" * 64, "token": "t", "url": LINK}},
                     errors={artifact_key(PATCH): "产物文件不存在"})
         turns = self.pushed()
-        self.assertEqual(turns[f"{TOPIC}:2"]["artifacts"], [{"name": "REPORT.md", "link": LINK, "size": 3400},
-                                                            {"name": "diff.patch", "error": "产物文件不存在"}])
+        self.assertEqual(turns[f"{TOPIC}:2"]["artifacts"], [{"name": "REPORT.md", "key": artifact_key(REPORT), "link": LINK, "size": 3400},
+                                                            {"name": "diff.patch", "key": artifact_key(PATCH), "error": "产物文件不存在"}])
         self.assertEqual(turns[f"{TOPIC}:1"]["artifacts"], [])  # The owner's words have none.
         # Names only: the page never sees where a file is, nor the credential the checkpoint listed.
         sent = str(turns[f"{TOPIC}:2"])
@@ -53,12 +54,13 @@ class ArtifactsTest(WebCase):
     def test_while_the_upload_runs_they_read_uploading_and_a_finished_upload_goes_again(self):
         record = self.answered(artifacts=(REPORT,))
         self.ledger(record, status="uploading", files={}, errors={})
-        self.assertEqual(self.pushed()[f"{TOPIC}:2"]["artifacts"], [{"name": "REPORT.md", "uploading": True}])
+        self.assertEqual(self.pushed()[f"{TOPIC}:2"]["artifacts"], [{"name": "REPORT.md", "key": KEY, "uploading": True}])
         self.ledger(record, status="done", files={artifact_key(REPORT): {"name": "REPORT.md", "size": 3400, "url": LINK}}, errors={})
         # The upload ends after the turn: its record does not change, the next full look (FULL_SECONDS, longer than FILES_GOING) reads
         # the ledger again and the page gets the link.
         self.assertGreater(web_sync.FULL_SECONDS, app_collect.FILES_GOING)
-        self.assertEqual(self.pushed(T0 + web_sync.FULL_SECONDS + 1)[f"{TOPIC}:2"]["artifacts"], [{"name": "REPORT.md", "link": LINK, "size": 3400}])
+        self.assertEqual(self.pushed(T0 + web_sync.FULL_SECONDS + 1)[f"{TOPIC}:2"]["artifacts"],
+                         [{"name": "REPORT.md", "key": KEY, "link": LINK, "size": 3400}])
 
     def test_a_settled_upload_is_read_again_only_after_a_while_and_only_when_its_ledger_changed(self):
         record = self.answered(artifacts=(REPORT,))
@@ -78,14 +80,14 @@ class ArtifactsTest(WebCase):
             again = LINK + "-again"
             self.ledger(record, status="done", files={artifact_key(REPORT): {"name": "REPORT.md", "size": 3400, "url": again}}, errors={})
             collector.now = T0 + 2 * app_collect.FILES_SETTLED + 2  # 重新上传 on a card rewrites the ledger alone: it is read again.
-            self.assertEqual(collector.artifacts(self.state, record), [{"name": "REPORT.md", "link": again, "size": 3400}])
+            self.assertEqual(collector.artifacts(self.state, record), [{"name": "REPORT.md", "key": KEY, "link": again, "size": 3400}])
             self.assertEqual(read.call_count, 2)
 
     def test_without_a_ledger_a_file_is_uploading_only_just_after_its_turn(self):
         record = self.answered(artifacts=(REPORT,))
         at = epoch_seconds(record["updated_at"])
-        self.assertEqual(web_turns.artifacts_of(self.state, record, at + 5), [{"name": "REPORT.md", "uploading": True}])
-        self.assertEqual(web_turns.artifacts_of(self.state, record, at + web_turns.UPLOAD_WAIT + 1), [{"name": "REPORT.md"}])
+        self.assertEqual(web_turns.artifacts_of(self.state, record, at + 5), [{"name": "REPORT.md", "key": KEY, "uploading": True}])
+        self.assertEqual(web_turns.artifacts_of(self.state, record, at + web_turns.UPLOAD_WAIT + 1), [{"name": "REPORT.md", "key": KEY}])
 
     def test_failed_or_undelivered_turn_without_ledger_does_not_show_uploading(self):
         for fields in ({"delivery_ok": False, "status": "failed"}, {"status": "failed"},
@@ -93,10 +95,10 @@ class ArtifactsTest(WebCase):
             with self.subTest(fields=fields):
                 record = self.answered(artifacts=(REPORT,), **fields)
                 at = epoch_seconds(record["updated_at"])
-                self.assertEqual(web_turns.artifacts_of(self.state, record, at + 5), [{"name": "REPORT.md"}])
+                self.assertEqual(web_turns.artifacts_of(self.state, record, at + 5), [{"name": "REPORT.md", "key": KEY}])
         delivered = self.answered(artifacts=(REPORT,), delivery_ok=True, status="done")
         at = epoch_seconds(delivered["updated_at"])
-        self.assertEqual(web_turns.artifacts_of(self.state, delivered, at + 5), [{"name": "REPORT.md", "uploading": True}])
+        self.assertEqual(web_turns.artifacts_of(self.state, delivered, at + 5), [{"name": "REPORT.md", "key": KEY, "uploading": True}])
 
     def test_a_turn_without_artifacts_has_none_and_is_read_once(self):
         record = self.answered(artifacts=())
@@ -111,15 +113,15 @@ class ArtifactsTest(WebCase):
         folder = "https://example.feishu.cn/drive/folder/x"
         self.ledger(record, status="done", folder_url=folder,
                     files={artifact_key(REPORT): {"name": "REPORT.md", "size": 3400, "token": "t", "url": ""}}, errors={})
-        self.assertEqual(web_turns.artifacts_of(self.state, record, T0), [{"name": "REPORT.md", "link": folder, "size": 3400}])
+        self.assertEqual(web_turns.artifacts_of(self.state, record, T0), [{"name": "REPORT.md", "key": KEY, "link": folder, "size": 3400}])
         # A file not up stays without one.
         self.ledger(record, status="done", folder_url=folder, files={}, errors={})
-        self.assertEqual(web_turns.artifacts_of(self.state, record, T0 + web_turns.UPLOAD_WAIT * 10), [{"name": "REPORT.md"}])
+        self.assertEqual(web_turns.artifacts_of(self.state, record, T0 + web_turns.UPLOAD_WAIT * 10), [{"name": "REPORT.md", "key": KEY}])
 
     def test_a_link_that_is_not_https_is_not_sent(self):
         record = self.answered(artifacts=(REPORT,))
         self.ledger(record, status="done", files={artifact_key(REPORT): {"name": "REPORT.md", "size": 1, "url": "javascript:alert(1)"}})
-        self.assertEqual(web_turns.artifacts_of(self.state, record, T0 + web_turns.UPLOAD_WAIT * 10), [{"name": "REPORT.md"}])
+        self.assertEqual(web_turns.artifacts_of(self.state, record, T0 + web_turns.UPLOAD_WAIT * 10), [{"name": "REPORT.md", "key": KEY}])
 
 
 class UploadLedgerTest(WebCase):

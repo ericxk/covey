@@ -4,6 +4,8 @@
  */
 import { BadRequestException } from '@nestjs/common';
 import {
+  ARTIFACT_FETCH_MODES,
+  ARTIFACT_KEY_RE,
   LAUNCH_RUN_MODES,
   OWNER_SEND_ACTIONS,
   OWNER_SEND_PICKS_MAX,
@@ -16,6 +18,8 @@ import {
   TOPIC_TITLE_MAX,
   UPLOAD_MAX_BYTES,
   UPLOAD_MAX_FILES,
+  type ArtifactFetchMode,
+  type ArtifactFetchPayload,
   type OutboxRequest,
   type OwnerSendActPayload,
   type SayFile,
@@ -131,6 +135,25 @@ export function stepsFetchShape(payload: Record<string, unknown>, topicKey: stri
   const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
   if (!/^\d{1,12}$/u.test(job)) return { error: 'steps_fetch 要任务号 job_id' };
   return { job_id: job };
+}
+
+/** v88：按需打开一轮的某个产物：要 topic_key（≤128 字节）、不带 project_key；payload 是任务号 job_id、产物编号 key（24 位十六进制）
+ * 或旧轮次的文件名 name（二选一，200 字内）、打开方式 mode（不带就是 preview） */
+export function artifactFetchShape(payload: Record<string, unknown>, topicKey: string, projectKey: string): ArtifactFetchPayload | { error: string } {
+  if (!topicKey || projectKey) return { error: 'artifact_fetch 要 topic_key、不带 project_key' };
+  if (Buffer.byteLength(topicKey, 'utf8') > 128) return { error: 'artifact_fetch 的 topic_key 太长（最多 128 字节）' };
+  const extra = Object.keys(payload).filter((k: string) => !['job_id', 'key', 'name', 'mode'].includes(k));
+  if (extra.length) return { error: `artifact_fetch 不认识 ${extra[0]}` };
+  const job: string = typeof payload.job_id === 'number' && Number.isInteger(payload.job_id) ? String(payload.job_id) : str(payload.job_id).trim();
+  if (!/^\d{1,12}$/u.test(job)) return { error: 'artifact_fetch 要任务号 job_id' };
+  const key: string = str(payload.key).trim();
+  const name: string = str(payload.name).trim();
+  if (Boolean(key) === Boolean(name)) return { error: 'artifact_fetch 要 key 和 name 其中一个' };
+  if (key && !ARTIFACT_KEY_RE.test(key)) return { error: 'artifact_fetch 的 key 不合法' };
+  if (name.length > 200) return { error: 'artifact_fetch 的 name 太长（最多 200 字）' };
+  const mode: string = payload.mode === undefined ? 'preview' : str(payload.mode);
+  if (!(ARTIFACT_FETCH_MODES as readonly string[]).includes(mode)) return { error: 'artifact_fetch 的 mode 不合法' };
+  return { job_id: job, ...(key ? { key } : { name }), mode: mode as ArtifactFetchMode };
 }
 
 /** v33：recover 操作的形状（没成功的一轮上的按钮：检查并继续、现在重试、看原因、拆小再试、停止自动重试）：
@@ -517,6 +540,14 @@ export function checkOutbox(kind: string, payload: Record<string, unknown>, req:
     const shape = stepsFetchShape(payload, str(req.topic_key), str(req.project_key));
     if ('error' in shape) throw new BadRequestException(shape.error);
     payload.job_id = shape.job_id;
+    return;
+  }
+  if (kind === 'artifact_fetch') {
+    // v88：按需打开一轮的某个产物（只读）；文件由 Covey 按任务自己的产物清单反查，这里只挡形状不对的
+    const shape = artifactFetchShape(payload, str(req.topic_key), str(req.project_key));
+    if ('error' in shape) throw new BadRequestException(shape.error);
+    for (const k of Object.keys(payload)) delete payload[k];
+    Object.assign(payload, shape);
     return;
   }
   if (kind === 'share_doc') {

@@ -6,13 +6,13 @@ import { Batcher, type Executes } from './workbench.guard';
 import { checkOutbox, sayFiles } from './workbench.outbox-check';
 import { noteOpResultOf } from './workbench.notes';
 import { isPluginReadDedupeAction, isSensitivePluginDataExpired, pluginOpResultOf } from './workbench.plugins';
-import { shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
+import { artifactFetchResultOf, shareDocResultOf, stepsFetchResultOf } from './workbench.shapes';
 import { arr, asRows, num, obj, safeJson, str } from './workbench.util';
 import { wake, waitFor } from './workbench.wake';
 
 /** 挂着等回执时多久查一次库（毫秒） */
 const OUTBOX_STEP_MS = 250;
-/** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包），只给 GET /api/outbox/:opId 用 */
+/** 发件的 payload 给页面时去掉内部字段 _patched（K5）和 _data（v70 按需步骤回包、v88 产物内容等），只给 GET /api/outbox/:opId 用 */
 export const OUT_PAYLOAD = sql.raw(`payload - '_patched' - '_data' as payload`);
 
 /** K5：发件 payload 里记的 _patched（{items: [{type, key}], data_rev}）→ OutboxStatus.patched；没有、形状不对是 undefined */
@@ -31,7 +31,7 @@ export async function outboxOf(db: Executes, column: 'topic_key' | 'project_key'
   const res =
     column === 'topic_key'
       ? await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
-          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op') order by seq desc limit ${n}`)
+          _created_at as created_at from outbox where topic_key = ${key} and kind not in ('steps_fetch', 'share_doc', 'plugin_op', 'note_op', 'artifact_fetch') order by seq desc limit ${n}`)
       : await db.execute(sql`select seq::int as seq, op_id, kind, topic_key, project_key, ${OUT_PAYLOAD}, state, message,
           _created_at as created_at from outbox where project_key = ${key} and kind not in ('plugin_op', 'note_op') order by seq desc limit ${n}`);
   return asRows<OutboxView>(res);
@@ -56,6 +56,7 @@ export class OutboxStore {
         let d: OutboxStatus['data'] | undefined;
         if (parsedData !== null) {
           if (r.kind === 'share_doc') d = shareDocResultOf(parsedData);
+          else if (r.kind === 'artifact_fetch') d = artifactFetchResultOf(parsedData);
           else if (r.kind === 'note_op') d = noteOpResultOf(parsedData);
           else if (r.kind === 'plugin_op') {
             d = isSensitivePluginDataExpired(action, acked_at, nowMs) ? undefined : pluginOpResultOf(parsedData);
@@ -92,6 +93,19 @@ export class OutboxStore {
           and (
             (state = 'new' and _created_at > now() - interval '20 seconds')
             or (state = 'done' and payload->'_data' is not null and acked_at > now() - ${doneCache})
+          )
+        order by seq desc limit 1`))[0];
+      if (reuse) return reuse;
+    }
+    // v88：同一轮同一个产物同一种打开方式：在途的 20 秒内、已回执带结果的 15 秒内直接复用，不重复读文件、不重复往网页传
+    if (req.kind === 'artifact_fetch') {
+      const reuse = asRows<OutboxResponse>(await this.db.execute(sql`select seq::int as seq, op_id, state
+        from outbox
+        where kind = 'artifact_fetch' and topic_key = ${topicKey} and payload->>'job_id' = ${str(payload.job_id)}
+          and (payload - '_patched' - '_data') = ${JSON.stringify(payload)}::jsonb
+          and (
+            (state = 'new' and _created_at > now() - interval '20 seconds')
+            or (state = 'done' and payload->'_data' is not null and acked_at > now() - interval '15 seconds')
           )
         order by seq desc limit 1`))[0];
       if (reuse) return reuse;

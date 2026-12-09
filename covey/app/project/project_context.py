@@ -29,6 +29,7 @@ import re
 import time
 from pathlib import Path
 
+from covey.app.artifact_policy import config_path
 from covey.app.questions import question_dedup
 from covey.app.answers import MESSAGE, SKIPPED
 from covey.cards.question_cards import DELEGATE
@@ -342,7 +343,8 @@ def result_to_library(state_dir, project_id, topic_id, job_record, path, log=Non
 
 def turn_to_library(state_dir, project_id, topic_id, job_record, log=None) -> None:
     """The artifacts and the delivery of a topic's turn that ended well (``job_record``, its job record) noted in the library of
-    ``project_id``: where they are, not copies."""
+    ``project_id``: where they are, not copies. A configuration or credential path is left out, as from the answer card
+    (app/artifact_policy.py config_path)."""
     try:
         if not projects.memory_enabled() or job_record.get("status") != "done":
             return
@@ -350,8 +352,10 @@ def turn_to_library(state_dir, project_id, topic_id, job_record, log=None) -> No
         checkpoint = read_checkpoint(Path(path)) if path else {}
         artifacts = checkpoint.get("artifacts")
         for ref in [str(item) for item in artifacts if item][:ARTIFACTS_PER_TURN] if isinstance(artifacts, list) else ():
-            project_library.add_ref(state_dir, project_id, "link" if ref.startswith(("http://", "https://")) else "path", ref,
-                                    source="artifact", topic_id=topic_id)
+            link = ref.startswith(("http://", "https://"))
+            if not link and config_path(job_record, ref):
+                continue
+            project_library.add_ref(state_dir, project_id, "link" if link else "path", ref, source="artifact", topic_id=topic_id)
         delivery = checkpoint_delivery(checkpoint)
         if delivery:
             line = "；".join(f"{label} {delivery[name]}" for name, label in DELIVERY_LABELS if delivery.get(name))  # As line_of reads it.

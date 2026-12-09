@@ -110,7 +110,8 @@ from covey.app.binding import stale_job_card
 from covey.app.card_lanes import after_ack
 from covey.app.runtime import job_stage, supplement_target_of
 from covey.app.panels import bg_commands, quota_watch, schedules, self_upgrade
-from covey.app.web import web_files, web_memory, web_plugins, web_quota, web_turns
+from covey.app import artifact_policy
+from covey.app.web import web_artifacts, web_files, web_memory, web_plugins, web_quota, web_turns
 from covey.app.web.web_settings import WebSettings
 from covey.app.web.web_turns import STOP_AUTO_RETRY
 from covey.core import bg, board_read, by_line, inbound_ledger, collab, collab_records, failure, home_files, memstore, notes, project_memory, projects, revisits, triage, turn_source, web_sync
@@ -178,6 +179,7 @@ def _target_job_id(payload) -> int | None:
 PREFIX = web_sync.PREFIX  # The message id of the owner's words from the page: ``web-<op_id>``.
 TOPIC_ID = re.compile(r"[0-9a-f]{16,128}")
 TOKEN = re.compile(r"[0-9A-Za-z_-]{6,128}")
+ARTIFACT_KEY = re.compile(r"[0-9a-f]{24}")  # core/checkpoint.py artifact_key.
 # ``recover``'s actions (data contract v33): core/failure.py's continue, retry, diagnose and split, and 停止自动重试.
 RECOVER_ACTIONS = (failure.CONTINUE, failure.RETRY, failure.DIAGNOSE, failure.SPLIT, STOP_AUTO_RETRY)
 # The message id of the turn a ``recover`` starts: ``recover-<op_id>``, as a card click's is its event id. Not ``web-``: those are the
@@ -233,7 +235,7 @@ class Ops:
         # op_id -> the project ids an operation changed (topic_move, project_rename, project_avatar, launch, reopen, project_stop,
         # project_finish): their items go up with its ack (K5), so the page does not wait for the next quick look to draw the change.
         self._touched_projects = {}
-        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op).
+        self._op_data = {}  # op_id -> ephemeral read-only payload carried on /sync/ack (steps_fetch, share_doc, plugin_op, note_op, artifact_fetch).
         self._plugin_push = set()  # op_ids of plugin_op actions that changed state and should K5-refresh plugin:* before ack.
         self._note_patch = {}  # op_id -> (scope, key) of note_op mutations that should K5-refresh topic/project note_meta.
         self.steps_max_bytes = lambda: web_turns.FULL_STEPS_BYTES
@@ -364,7 +366,8 @@ class Ops:
                        "project_avatar": self.project_avatar, "topic_fetch": self.topic_fetch,
                        "steps_fetch": self.steps_fetch, "share_doc": self.share_doc,
                        "queue_edit": self.queue_edit, "owner_send_act": self.owner_send_act,
-                       "plugin_op": self.plugin_op, "note_op": self.note_op}.get(kind)
+                       "plugin_op": self.plugin_op, "note_op": self.note_op,
+                       "artifact_fetch": self.artifact_fetch}.get(kind)
             if handler is None:
                 raise ValueError(f"不认识的操作：{kind[:20]}")
             chat = self.runtime.access.owner_space()
@@ -1045,10 +1048,10 @@ class Ops:
 
     # -- steps_fetch -------------------------------------------------------------------------------------------------------
 
-    def steps_fetch(self, state, chat, row, payload) -> str:
-        """Full steps and progress notes of one turn (data contract v70 ``steps_fetch``): read-only on-demand lookup."""
-        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
-            raise ValueError("只有机器人的使用者能查看完整步骤")
+    def turn_record(self, state, chat, row, payload):
+        """The job record of the turn ``payload.job_id`` of the topic ``row.topic_key`` (the butler's, a project's lead or one of
+        ``chat``'s, never a 代答 one) the read-only fetches (``steps_fetch``, ``artifact_fetch``) read; None when this machine keeps
+        none. ValueError for a topic or a job id that is not one."""
         topic = str(row.get("topic_key") or "")
         job_id = str(payload.get("job_id") or "").strip()
         if not TOPIC_ID.fullmatch(topic):
@@ -1070,6 +1073,13 @@ class Ops:
             found = find_job_record(state, job_id)
             if found and str(found.get("topic_id") or "") == topic and str(found.get("chat_id") or "") == chat:
                 record = found
+        return record
+
+    def steps_fetch(self, state, chat, row, payload) -> str:
+        """Full steps and progress notes of one turn (data contract v70 ``steps_fetch``): read-only on-demand lookup."""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能查看完整步骤")
+        record = self.turn_record(state, chat, row, payload)
         if record is None:
             raise ValueError("找不到这一轮的本地记录，暂时只能查看已同步步骤")
         snapshot = None
@@ -1092,6 +1102,39 @@ class Ops:
         if result["complete"]:
             return f"已加载全部 {result['total_steps']} 步"
         return str(result.get("notice") or f"已加载最近 {len(result['steps'])} 步（共 {result['total_steps']} 步）")
+
+    # -- artifact_fetch ----------------------------------------------------------------------------------------------------
+
+    def artifact_fetch(self, state, chat, row, payload) -> str:
+        """What the page shows of one file of a turn's 产物 (data contract v88 ``artifact_fetch``, app/web/web_artifacts.py), read-only:
+        the file is the job's own by its ``key`` (or, for a turn the page got before keys, its only file of that ``name``), never a
+        path the page says. A file that is not shown is a ``fallback`` with its reason, still a done operation."""
+        if self.runtime.access.is_owner(self.runtime.access.owner_id()) is not True:
+            raise ValueError("只有机器人的使用者能打开产物")
+        key = str(payload.get("key") or "").strip()
+        name = str(payload.get("name") or "").strip()
+        mode = str(payload.get("mode") or "preview")
+        if key and not ARTIFACT_KEY.fullmatch(key):
+            raise ValueError("产物编号不对")
+        if not key and not 0 < len(name) <= web_turns.NAME_CHARS:
+            raise ValueError("缺少产物编号")
+        if mode not in web_artifacts.MODES:
+            raise ValueError("不认识的打开方式")
+        record = self.turn_record(state, chat, row, payload)
+        if record is None:
+            raise ValueError("找不到这一轮的本地记录，请在飞书云空间打开产物")
+        raw = artifact_policy.find_artifact(record, key=key, name=name)
+        if raw is None:
+            data = {"key": key, "name": name, "ext": Path(name).suffix.lower(), "kind": "fallback", "reason": "not_found",
+                    "message": "这一轮的产物里找不到这个文件（记录变了，或同名的不止一个），请在飞书云空间打开"}
+        else:
+            data = web_artifacts.fetch(state, record, raw, mode, self.put_image, self.put_file)
+        self._set_op_data(str(row.get("op_id") or ""), data)
+        if data["kind"] == "fallback":
+            return data["message"]
+        if data["kind"] == "text" and data["truncated"]:
+            return f"文件有 {data['size'] // 1024} KB，只取了{'末尾' if data['slice'] == 'tail' else '开头'} {data['shown_bytes'] // 1024} KB"
+        return {"text": "已取回", "image": "图片已送到网页", "file": "文件已送到网页，可以下载"}[data["kind"]]
 
     # -- share_doc ---------------------------------------------------------------------------------------------------------
 

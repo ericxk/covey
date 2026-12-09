@@ -2349,6 +2349,11 @@ class WebSync:
                     entry["state"] = "failed"
                     entry["message"] = re_msg if re_state == "failed" else "刚才发送完整步骤时网络波动，请重试"
                     ledger.finish(op_id, entry["state"], entry["message"])
+            elif row.get("kind") == "artifact_fetch" and saved["state"] == "done":
+                # What it read went with the ack that did not arrive and is not kept: the page is told to open it again.
+                entry["state"] = "failed"
+                entry["message"] = "刚才送产物内容时网络断了一下，请再点一次"
+                ledger.finish(op_id, entry["state"], entry["message"])
             elif row.get("kind") == "note_op" and saved["state"] == "done":
                 saved_data = saved.get("data") if isinstance(saved.get("data"), dict) else None
                 if saved_data is None:
@@ -2459,6 +2464,8 @@ class WebSync:
             return f"note:{scope}:{target}"
         if row.get("kind") == "steps_fetch":
             return "read:" + str(row.get("topic_key") or "")
+        if row.get("kind") == "artifact_fetch":  # Reads and uploads up to 20 MB: one at a time, behind no chat's operation.
+            return "artifact-read"
         if row.get("topic_key"):
             return "topic:" + str(row["topic_key"])
         if row.get("project_key"):
@@ -2518,7 +2525,7 @@ class WebSync:
                                 self.patch_projects([note_key], kind)
                     finally:
                         self.bundle_local.bundle = None
-            elif kind not in ("steps_fetch", "share_doc"):
+            elif kind not in ("steps_fetch", "share_doc", "artifact_fetch"):
                 touched = [str(row["topic_key"])] if row.get("topic_key") else []
                 opened = self.ops.opened_topic(row)
                 if opened:  # Else the page waits a minute for the topic it has just opened.

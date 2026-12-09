@@ -281,7 +281,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 被 Bridge 重启打断、由自动重试接着做完的任务，它的 token 算进重试那一轮的 `usage`。
 - **发到了私聊**（v23）：普通话题的回答那一轮，结论发到了私聊顶层（[结论回到顶层](butler.md#结论回到顶层)，`main-thread/relays/` 里这个任务的记录是 `sent`；合成一条发的也算）时带 `relayed_at`（发出的时刻，秒）。网页的大厅把这些轮收成一行放进时间线；负责人、管家的轮不带。
 - **用的什么配置**（v27，`app/web/web_turns.py` 的 `ran_with`）：回答那一轮带 `ran_with`：`{harness, provider, model, effort, workspace}`，用启动卡上的叫法（Claude Code、自带、Opus 5.5），从这一轮的任务记录取；菜单读不到时 `model` 是模型自己的名字、不带 `provider`。网页写在回答下面一行。
-- **产物**（v32，`app/web/web_turns.py` 的 `artifacts_of`）：回答那一轮带 `artifacts`，就是它答案卡上「产物」里列的文件（`app/artifact_policy.py` 的 `drive_paths`：配置和凭据路径不列），每个 `{name}` 只有文件名，不带本机路径。传到云空间以后加 `link`（https）和 `size`（字节）——上传接口未返回 `url` 时按同空间已有链接的域名拼出文件链接，仍缺文件链接时 `link` 回落到本次任务的云空间文件夹链接；传不上的加 `error`（原因）；还在传的（上传账本 `status` 是 uploading，或者账本还没写、这一轮的任务记录 10 分钟内动过）加 `uploading: true`。上传在这一轮结束以后才做完，任务记录不跟着变：推送按任务记住读过的结果，有在传的 15 秒后整份再读，链接随下一次全量（每分钟）推上去；传完的，话题再建时离上次读满 5 分钟才看一眼上传账本，账本变了（卡片上点了重新上传）才整份再读。卡片上的重新上传不改任务记录，话题别的输入也没变时，新链接最迟随它 15–30 分钟一次的兜底重建推上去。网页在回答正文下面画一颗能点开的“产物 N 个 · 第一个 等”，顺序同答案卡：正文 → 产物 → 输入/输出。没有产物的一轮仍是空数组。
+- **产物**（v32，`app/web/web_turns.py` 的 `artifacts_of`）：回答那一轮带 `artifacts`，就是它答案卡上「产物」里列的文件（`app/artifact_policy.py` 的 `drive_paths`：配置和凭据路径不列），每个 `{name}` 只有文件名，不带本机路径；v88 起每个都带 `key`（`core/checkpoint.py` 的 `artifact_key`，记录里路径的摘要，[按需打开产物](#数据约定-v88按需打开产物)按它找文件），本机还没传上去的普通文件另带 `size`（看一眼文件大小），`error` 里的本机路径只留最后一段。传到云空间以后加 `link`（https）和 `size`（字节）——上传接口未返回 `url` 时按同空间已有链接的域名拼出文件链接，仍缺文件链接时 `link` 回落到本次任务的云空间文件夹链接；传不上的加 `error`（原因）；还在传的（上传账本 `status` 是 uploading，或者账本还没写、这一轮的任务记录 10 分钟内动过）加 `uploading: true`。上传在这一轮结束以后才做完，任务记录不跟着变：推送按任务记住读过的结果，有在传的 15 秒后整份再读，链接随下一次全量（每分钟）推上去；传完的，话题再建时离上次读满 5 分钟才看一眼上传账本，账本变了（卡片上点了重新上传）才整份再读。卡片上的重新上传不改任务记录，话题别的输入也没变时，新链接最迟随它 15–30 分钟一次的兜底重建推上去。网页在回答正文下面画一颗能点开的“产物 N 个 · 第一个 等”，顺序同答案卡：正文 → 产物 → 输入/输出。没有产物的一轮仍是空数组。
 - **预计用时**：`estimate_seconds` 是这一轮第一次估出来的总用时（秒），写进任务记录后不改；专项报告的“预计 vs 实际用时”拿它比。没估出来过的轮次不带。
 - **完成标准和改动**（v34，`app/web/web_turns.py` 的 `checked`）：结束了的回答那一轮（不在跑、不在等你）从它的检查点读，和它答案卡上“完成标准”“改动”两段同一个读法：
   - `criteria`：`[{item, state, evidence?}]`。话题有完成标准（`core/criteria.py`，管家开话题时写的那几条）时每条标准一行，`state` 是检查点标的“满足”“没满足”，没标的是“没查”；话题没定标准、检查点自己写了 `criteria` 时照检查点列。`evidence` 是检查点写的证据（最多 120 字），没写不带。
@@ -428,6 +428,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | `project_rename`（v66） | `project_key`，`payload` 是 `{title}`（非空、60 字内），只认用户且开启专项：给专项就地改名，同时写入 `name_by: "owner"` 避免被整理专项覆盖且不改 `updated_at`。回执前随 K5 推送更新后的专项条目并刷新记忆中心与整理面板标题缓存；已取消专项或空名称回 failed |
 | `topic_fetch`（v68） | `topic_key`，`payload` 空：把超过 30 天、网页上已经没有的话题（[历史话题目录](#数据约定-v68搜索历史话题目录与负责人调度)里的）取回网页，记进 `<state>/web/fetched.json`，之后 7 天（`FETCH_DAYS`）全量一遍不删它，像置顶的一样；操作的 touch 马上构建并推上去。只认用户、你私聊里的话题，代答的话题回 failed |
 | `steps_fetch`（v70） | `topic_key`，`payload` 为 `{job_id}`，只认用户（含已退群的只读查看）：按需拉取某一轮的完整执行步骤与进展说明（覆盖运行中、已结束、gzip 归档及本地仍保留轨迹的较早轮次），通过回执 `data` 一次性返回给 `GET /api/outbox/:opId`，不改写 `turns` 表也不触发常规同步重推 |
+| `artifact_fetch`（v88） | `topic_key`，`payload` 为 `{job_id, key, mode?}`（没有 `key` 的旧轮次给 `name`），只认用户（含已退群的只读查看），单走 `artifact-read` 车道：按任务自己的产物清单找到文件，经回执 `data` 一次性返回文本、图片、下载文件或打不开的原因，见[数据约定 v88](#数据约定-v88按需打开产物) |
 | `project_avatar`（v66） | `project_key`，`payload` 是 `{avatar}`（须来自 `PROJECT_AVATARS` / `avatars.POOL`），只认用户且开启专项：为专项负责人更换头像并写入 `<state>/avatars.json`，网页与飞书卡片共享同一份映射；回执前随 K5 推送更新后的专项条目；已取消专项或非法头像名回 failed |
 | `tidy` | `{scope}`：开始一次整理专项，回 done“已开始整理，进度和结果显示在整理面板上”；正在整理时写进度；整理专项没开时回 failed |
 | `tidy_decide`（v16） | `proposal` 是提议 id，`choice` 是 `ok` 或 `decline`：走那张卡自己的点击，卡原地重画成一样的结果；已经定过的回 failed |
@@ -905,6 +906,23 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 只能看的笔记：退群的话题，以及已结束（完成或取消）的专项的专项总记和负责人笔记，只认 `fetch`、`doc_fetch_view`、`doc_comments`，其余的回“这个专项已经结束……”；暂停的专项照常能写。文档本身在飞书里仍是用户的，照样可以去飞书改。这条规则所有部署一样，不设开关。
   - 每轮提示：话题的笔记或它所属专项的专项总记绑了飞书文档时，每轮消息末尾（检查点说明之后，`app/prompts.py` 的 `note_docs_block`）写一段：文档标题、链接、`doc_token`，以及用户提到笔记、按笔记改或问评论时再用 `lark-cli docs +fetch`、`drive +list-comments` 去读。它不在系统规则里，绑定、解绑只改这一段，规则前缀的缓存不受影响；取消了的专项不列它的专项总记。
 
+### 数据约定 v88：按需打开产物
+
+网页上点一轮的产物，可以不跳飞书云空间、直接在页面里看。Covey 一侧在 `app/web/web_artifacts.py`，找文件和打开文件的安全规则在 `app/artifact_policy.py`。
+
+- **产物列表**：每个产物多 `key`（24 位十六进制）；本机还没传上去的普通文件多 `size`。设备上的文件不在这台机器上，不带 `size`。
+- **发件**：`{kind: "artifact_fetch", topic_key, payload: {job_id, key, mode}}`。`mode` 是 `preview`（不带时的默认）、`head`、`tail` 或 `download`。v88 以前同步的轮次没有 `key`，可以改给 `name`：这一轮的产物里只有一个叫这个名字的才算找到，重名或没有都回找不到。网页服务端只挡形状不对的（多余字段、`key` 不是 24 位十六进制、`key` 和 `name` 同时给或都不给、带 `project_key`），同一话题、同一任务号、同一份 `payload` 在途的 20 秒内、已回执带结果的 15 秒内直接复用那一条，不重复读文件也不重复上传。
+- **怎么找文件**：只在这个任务自己能发出去的产物清单里按 `key` 反查（`drive_paths`：配置和凭据路径本来就不在里面），从不认网页给的路径。只认用户本人，代答的话题不认；已退群的群话题照样能打开（`LEFT_GROUP_OPS`）。
+- **怎么打开**：再按凭据规则判一次（`config_path`，v88 起 `*.pem`、`*.key`、`id_rsa*` 等 SSH 私钥、`.netrc` 也算凭据，答案卡、云空间上传和资料库一样不收）；设备上的文件先经设备程序取回（`device_files.fetch_artifact`，设备那边也按同一份名单判），不在这台机器上按路径打开；本机文件用 `O_NOFOLLOW | O_NONBLOCK` 打开（最后一段被换成软链的拒绝，管道不会卡住），`fstat` 不是普通文件的不读，读的字节数都有上限。
+- **回执 `data`**（都带 `key`、`name`、`ext`，打开了的带 `size`）：
+  - `text`：前 8 KiB 没有 NUL、读不成 UTF-8 的字不超过 2% 就当文本。512 KiB 以内全给（`slice: "full"`）；更大的 `.log` 默认给末尾 512 KiB，别的给开头，`mode` 也可以点名要 `head` 或 `tail`；截了的写 `truncated: true` 和 `shown_bytes`，切在字的边界上。转成 JSON 超过一次回执能带的（控制字符多的文本），再减半给。`.svg` 一律按源码文本给，不当图片画。
+  - `image`：PNG、JPEG、GIF、WebP，20 MB 以内，走一轮回复里图片的同一条通道（`web_images.put_bytes`），给 `image_id`、`w`、`h`、`mime`；网页不收的图片改按文件给；图片通道被占满 5 秒以上时这次操作失败，再点一次。
+  - `file`：别的二进制 20 MB 以内，或 `mode: "download"` 的任何文件，走 v87 的分片上传（`web_files.upload_bytes`，网页留 7 天），给 `file_id`、`mime`，网页按 `/api/uploads/:id/download` 下载。
+  - `fallback`：`reason` 是 `too_large`（超过 20 MB）、`is_dir`（目录）、`not_found`（文件不在了，或这一轮的产物里找不到）、`denied`（凭据或软链）、`unreadable`（设备没回应、不是普通文件）之一，`message` 是给人看的一句话；网页退回云空间链接。
+- **回执丢了**：回执没送到时读出来的内容不留在 Covey 这边，网页再来取这一条时回 failed（“请再点一次”），不重新读文件。
+- **网页服务端**：`data` 只留上面认得的字段（`workbench.shapes.ts` 的 `artifactFetchResultOf`），编号不对、文本超过 512 KiB 的当没有；话题的常规发件列表不带这类行，`payload._data` 10 分钟后清掉。
+- **专项资料库**：话题产物记进资料库时同样跳过凭据路径；网页上的资料库条目多 `id`（资料库自己的编号，不变），`link` 只给网址，交付那一行给文字（本机路径只留最后一段），本机文件的路径不再给页面。
+
 ### 数据约定 v87：聊天结构化卡片、发图发文件与普通文件下载
 
 - **工作台能力位扩展**（`core/plugin_manifest.py`）：`WORKBENCH_CAPABILITY_KEYS` 新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；其中 `send_image` 与 `send_file` 纳入 `permissions_digest`（仅在声明为 `true` 时计入，保持旧插件摘要字节一致）并在升级差量 `diff_permissions` 中触发权限扩大确认。
@@ -1033,5 +1051,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v85 | 聊天插件看图（[数据约定 v85](#数据约定-v85聊天插件看图)）：工作台入口能力多可选 `media_read`，消息附件多可选 `resource_key`，`plugin_op` 新增只读动作 `im_media`（单走 `plugin-media` 车道），回执只带网页图片编号和尺寸；聊天页的静默轮询（带 `since_rev` 的 `im_chats`、带 `after_msg_id` 的 `im_messages`）改走 `plugin-poll` 车道，不挡点击类读 |
 | v86 | 聊天会话列表增强（[数据约定 v86](#数据约定-v86聊天会话列表对标常见聊天软件)）：会话行多 `avatar_key`、`mention`、`last_sender_name`、`member_count` 及文件夹行与首页 `pinned`；新增 `im_avatars` 批量换头像（`plugin-avatar` 车道）与 `unread` / `mention` 筛选 |
 | v87 | 聊天卡片、发图发文件与文件下载（[数据约定 v87](#数据约定-v87聊天结构化卡片发图发文件与普通文件下载)）：工作台能力新增 `send_image`、`send_file`、`media_file_read`、`rich_card`、`pinned_expand`；`im_send` / `im_reply` 复用 `/api/uploads` 支持最多 9 个附件与空正文；`im_media` 支持 `kind=file` 经 `POST /openapi/sync/upload` 上传并由 `GET /api/uploads/:id/download` 安全下载；`im_messages` 预算升至 `160 KiB` 并放行 `card` / `summary_card`；`im_chats` 支持 `pinned_total`，搜索放行 `avatar_key` / `match_source` |
+| v88 | 按需打开产物（[数据约定 v88](#数据约定-v88按需打开产物)）：一轮的产物多 `key` 和本机还没传上的文件的 `size`，发件新增只读 `artifact_fetch`（进 `LEFT_GROUP_OPS`，单走 `artifact-read` 车道），回执 `data` 是 `text` / `image` / `file` / `fallback` 之一；专项资料库的条目多 `id`，`link` 只给网址和交付那一行，不给本机路径 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

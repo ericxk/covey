@@ -32,6 +32,7 @@ import time
 from pathlib import Path
 
 from covey.core import upgrader, versions
+from covey.core.text import no_paths
 from covey.core.paths import data_home
 from covey.core.state import write_json
 
@@ -105,9 +106,6 @@ state = ("partial" if web_failed else "done") if code == 0 else ("partial" if co
 update(state=state, code=code, finished_at=time.time(), tail=tail)
 """ % TAIL
 
-
-# An absolute path of two parts or more in what an installer said: the page (maybe hosted on another machine) gets its last part.
-LOCAL_PATH = re.compile(r"(?<![\w.~/])/(?:[\w.@+-]+/)+([\w.@+-]+)/?")
 
 _shared: dict = {}
 _shared_lock = threading.Lock()
@@ -322,11 +320,6 @@ def clean_status(found) -> dict:
     if blockers:
         cleaned["blockers"] = blockers
     return cleaned
-
-
-def no_paths(text) -> str:
-    """``text`` with each absolute local path as its last part ("…/worktrees/T1/covey-internal 不在…" -> "covey-internal 不在…")."""
-    return LOCAL_PATH.sub(r"\1", str(text or ""))
 
 
 def log_name(log, home) -> str:

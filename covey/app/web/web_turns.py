@@ -51,7 +51,7 @@ from covey.core.look import WAITS
 from covey.core.metrics import run_seconds, timings_of
 from covey.core.state import epoch_seconds
 from covey.core.statuses import NOT_ENDED
-from covey.core.text import COMMAND_TITLES, command_core, command_purpose
+from covey.core.text import COMMAND_TITLES, command_core, command_purpose, no_paths
 from covey.core.trace_store import load_trace
 from covey.core.turn_words import BRIDGE_DEFAULTS, bridge_title
 
@@ -426,10 +426,12 @@ def ran_with(record, menu=None, topic=None, tiers_cache=None) -> dict:
 def artifacts_of(state, record, now=None, checkpoint=None) -> list:
     """The 产物 of the turn the job ``record`` made (data contract v32 ``artifacts``), the files its answer card lists
     (app/artifact_policy.py ``drive_paths``: configuration and credential paths left off) with what their cloud-space upload says
-    (core/checkpoint.py ``upload_ledger``): {name} each, plus ``link`` and ``size`` once up, ``error`` when it could not go up,
-    ``uploading`` while the upload is under way or, without a ledger, within UPLOAD_WAIT of the record's last change. A file's own name
-    only: no local path goes to the page. [] without artifacts or when they cannot be read."""
-    from covey.app.artifact_policy import drive_paths
+    (core/checkpoint.py ``upload_ledger``): {name, key} each, plus ``link`` and ``size`` once up, ``error`` when it could not go up,
+    ``uploading`` while the upload is under way or, without a ledger, within UPLOAD_WAIT of the record's last change. ``key``
+    (data contract v88) is core/checkpoint.py ``artifact_key``, what the page's ``artifact_fetch`` names the file by; a regular file of
+    this machine not up (yet) has its ``size`` from one ``stat``. A file's own name only: no local path goes to the page, an upload's
+    error has its paths cut to their last part. [] without artifacts or when they cannot be read."""
+    from covey.app.artifact_policy import drive_paths, local_size
     try:
         has_record_artifacts = (
             (bool(record.get("result_file_path")) and not record.get("result_file_kept"))
@@ -460,15 +462,19 @@ def artifacts_of(state, record, now=None, checkpoint=None) -> list:
         up = files.get(key) if isinstance(files.get(key), dict) else {}
         # A file up without its own link (lark-cli found none, app/artifacts.py) opens the task's folder it is in.
         link = str(up.get("url") or (up and ledger.get("folder_url")) or "")
-        item = {"name": str(up.get("name") or Path(raw).name or raw)[:NAME_CHARS]}
+        item = {"name": no_paths(str(up.get("name") or Path(raw).name or raw))[:NAME_CHARS], "key": key}
         if link.startswith("https://"):
             item["link"] = link
             if type(up.get("size")) is int:
                 item["size"] = up["size"]
-        elif str(errors.get(key) or "").strip():
-            item["error"] = " ".join(str(errors[key]).split())[:ERROR_CHARS]
-        elif going:
-            item["uploading"] = True
+        else:
+            size = local_size(record, raw)
+            if size is not None:
+                item["size"] = size
+            if str(errors.get(key) or "").strip():
+                item["error"] = " ".join(no_paths(errors[key]).split())[:ERROR_CHARS]
+            elif going:
+                item["uploading"] = True
         out.append(item)
     return out
 

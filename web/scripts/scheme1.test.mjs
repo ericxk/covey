@@ -1589,3 +1589,54 @@ test('侧栏专项拖拽调序：紧邻去死区、展开组体接落点、分�
   assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grp\.drag-into\s*>\s*\.a-grph\s*\{[^}]*box-shadow:\s*inset 0 0 0 1\.5px var\(--a1\)/u);
   assert.match(desktopCss, /\.cv:not\(\.m\)\s+\.a-side\s+\.a-grph:not\(\.a-proj-editing\)\s*\{[^}]*user-select:\s*none/u);
 });
+
+test('数据约定 v88（artifact_fetch）：产物只留合法编号、发件形状严格、回执结果只留认得的四种、回执后不刷新列表', async () => {
+  const { artifactsOf, ARTIFACT_TEXT_MAX_BYTES } = await import('../shared/api.interface.ts');
+  const { artifactFetchResultOf } = await import('../server/modules/workbench/workbench.shapes.ts');
+  const { artifactFetchShape } = await import('../server/modules/workbench/workbench.outbox-check.ts');
+  const key = 'ab'.repeat(12);
+
+  // 1. 产物列表：合法 key 留下，不合法的丢掉；本机路径字段一律不认
+  assert.deepEqual(artifactsOf([{ name: 'a.md', key, size: 12, path: '/abs/a.md' }, { name: 'b.md', key: '../b' }]), [
+    { name: 'a.md', key, size: 12 },
+    { name: 'b.md' },
+  ]);
+
+  // 2. 发件形状：key 和 name 二选一、mode 默认 preview、多余字段和 project_key 拒收
+  assert.deepEqual(artifactFetchShape({ job_id: 7, key }, 't9', ''), { job_id: '7', key, mode: 'preview' });
+  assert.deepEqual(artifactFetchShape({ job_id: '7', name: 'run.log', mode: 'tail' }, 't9', ''), { job_id: '7', name: 'run.log', mode: 'tail' });
+  for (const [payload, topicKey, projectKey] of [
+    [{ job_id: '7' }, 't9', ''],
+    [{ job_id: '7', key, name: 'a.md' }, 't9', ''],
+    [{ job_id: '7', key: '/etc/passwd' }, 't9', ''],
+    [{ job_id: '7', key, mode: 'exec' }, 't9', ''],
+    [{ job_id: '7', key, path: '/etc/passwd' }, 't9', ''],
+    [{ job_id: 'x', key }, 't9', ''],
+    [{ job_id: '7', key }, '', ''],
+    [{ job_id: '7', key }, 't9', 'p1'],
+    [{ job_id: '7', name: 'n'.repeat(201) }, 't9', ''],
+  ]) {
+    assert.ok('error' in artifactFetchShape(payload, topicKey, projectKey), JSON.stringify(payload));
+  }
+
+  // 3. 回执结果：四种各留各的字段，多余字段丢掉，编号不对、文本超限、形状不对当没有
+  const base = { key, name: 'run.log', ext: '.log', size: 600000 };
+  assert.deepEqual(
+    artifactFetchResultOf({ ...base, kind: 'text', text: '末尾\n', encoding: 'utf-8', truncated: true, slice: 'tail', shown_bytes: 7, path: '/abs' }),
+    { ...base, kind: 'text', text: '末尾\n', encoding: 'utf-8', truncated: true, slice: 'tail', shown_bytes: 7 },
+  );
+  assert.equal(artifactFetchResultOf({ ...base, kind: 'text', text: 'x'.repeat(ARTIFACT_TEXT_MAX_BYTES + 1), slice: 'head' }), undefined);
+  assert.equal(artifactFetchResultOf({ ...base, kind: 'text', text: 'x', slice: 'middle' }), undefined);
+  assert.deepEqual(artifactFetchResultOf({ ...base, kind: 'image', image_id: 'c'.repeat(32), w: 4, h: 3, mime: 'image/png' }),
+    { ...base, kind: 'image', image_id: 'c'.repeat(32), w: 4, h: 3, mime: 'image/png' });
+  assert.equal(artifactFetchResultOf({ ...base, kind: 'image', image_id: '../x' }), undefined);
+  assert.deepEqual(artifactFetchResultOf({ ...base, kind: 'file', file_id: 'd'.repeat(24), mime: 'text/plain' }),
+    { ...base, kind: 'file', file_id: 'd'.repeat(24), mime: 'text/plain' });
+  assert.equal(artifactFetchResultOf({ ...base, kind: 'file', file_id: 'nope' }), undefined);
+  assert.equal(artifactFetchResultOf({ ...base, kind: 'fallback', reason: 'weird', message: '设备不在线' }).reason, 'unreadable');
+  assert.equal(artifactFetchResultOf({ ...base, kind: 'html', text: '<script>' }), undefined);
+  assert.equal(artifactFetchResultOf({ ...base, key: 'bad', kind: 'fallback', reason: 'too_large', message: '太大' }).key, '');
+
+  // 4. opTrack：只读拉取不触发常规快照、轮次轮询
+  assert.deepEqual(K.pullPlan({ kind: 'artifact_fetch', topic_key: 't1', payload: { job_id: '1', key } }, true), { all: [], follow: [] });
+});

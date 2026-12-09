@@ -5,9 +5,11 @@ Judged on the hub, and for a device's artifacts through the device program (app/
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import os
 import re
+import stat
 import zipfile
 from pathlib import Path
 
@@ -21,6 +23,11 @@ MAX_DRIVE_ARTIFACT_BYTES = 200 * 1024 * 1024
 MAX_DIRECTORY_FILES = 5000
 AGENT_DIRS = {".claude", *extensions.agent_dirs()}  # Where an agent keeps its worktrees (an extension adds its own).
 SENSITIVE_NAMES = {".git", ".ssh", ".codex", "credentials.json", "auth.json", *AGENT_DIRS}
+# Key and login files by their own name wherever they are (a model may list ``deploy/server.key`` or ``~/.netrc``):
+# ``*.pem`` and ``*.key`` (the page's ``web-openapi.key`` too), SSH private keys and ``.netrc``.
+SECRET_FILES = {".netrc"}
+SECRET_SUFFIXES = (".pem", ".key")
+SECRET_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 DIFF_PRUNED = "差异报告已过期清理"
 # A 代答 contact's notes (core/proxy.py session_dir_name) and the run data the model keeps beside them:
 # every 代答 turn recorded its README.md, and the card uploaded it again each time (UI review P8).
@@ -54,7 +61,9 @@ def _entry_name(name):
 
 def _secret_name(name, sensitive_names=None):
     denied = SENSITIVE_NAMES | acp_agents.agent_dirs() if sensitive_names is None else sensitive_names
-    return name in denied or name == ".env" or name.startswith(".env.")
+    lower = name.lower()
+    return (name in denied or name == ".env" or name.startswith(".env.") or lower in SECRET_FILES
+            or lower.endswith(SECRET_SUFFIXES) or lower.startswith(SECRET_PREFIXES))
 
 
 def _judged_parts(path, agent_dirs=None):
@@ -80,7 +89,8 @@ def device_policy():
         parts = _judged_parts(path, agent_dirs)
         return ".local-state" in parts or any(part in sensitive_names for part in parts) or _secret_name(path.name, sensitive_names)
 
-    return device_files.Policy(tuple(sorted({*sensitive_names, ".env", ".env.*", ".local-state"})),
+    patterns = {*SECRET_FILES, *("*" + suffix for suffix in SECRET_SUFFIXES), *(prefix + "*" for prefix in SECRET_PREFIXES)}
+    return device_files.Policy(tuple(sorted({*sensitive_names, *patterns, ".env", ".env.*", ".local-state"})),
                                tuple(sorted("~/" + name for name in {".ssh", ".codex", *agent_dirs})), denied)
 
 
@@ -126,6 +136,82 @@ def drive_paths(record):
     notes = proxy_task(record)
     return [raw for raw in artifact_paths(record)
             if not config_path(record, raw) and not (notes and contact_notes(record, raw))]
+
+
+def local_size(record, raw):
+    """The size of the artifact ``raw`` when it is a regular file of this machine (the page's list of a turn's 产物 before they are
+    up, app/web/web_turns.py artifacts_of); None for a device's file, a directory, or one that is gone or cannot be read."""
+    if device_files.is_remote(record, raw):
+        return None
+    try:
+        info = _local_path(record, raw).stat()
+    except (OSError, ValueError, KeyError):
+        return None
+    return info.st_size if stat.S_ISREG(info.st_mode) else None
+
+
+class Unavailable(ValueError):
+    """Why an artifact cannot be opened for the page (app/web/web_artifacts.py): ``reason`` is one of FETCH_REASONS, the
+    message the words it shows."""
+
+    def __init__(self, reason, words):
+        super().__init__(words)
+        self.reason = reason
+
+
+FETCH_REASONS = ("too_large", "is_dir", "not_found", "denied", "unreadable")
+# What device_files.fetch_artifact says, by the start of its words, as the reason the page is told; any other (the device did not
+# answer) is ``unreadable``.
+DEVICE_REASONS = (("该文件属于配置或凭据目录", "denied"), ("该文件在设备", "denied"), ("产物文件不存在", "not_found"),
+                  ("设备上的目录", "is_dir"), ("仅支持非空", "too_large"))
+
+
+def find_artifact(record, key="", name=""):
+    """The recorded path of the artifact ``key`` (core/checkpoint.py artifact_key) among those ``record`` may publish (``drive_paths``),
+    never a path the asker says. Without a key, the only one whose file name is ``name`` (a turn the page got before keys); None when
+    there is none, or two of that name."""
+    paths = drive_paths(record)
+    if key:
+        return next((raw for raw in paths if artifact_key(raw) == key), None)
+    named = [raw for raw in paths if Path(raw).name == name]
+    return named[0] if len(named) == 1 else None
+
+
+def open_artifact(record, raw, state_dir):
+    """(a read-only descriptor, its ``os.stat_result``) of the artifact ``raw`` of ``record`` (one ``find_artifact`` gave), judged
+    once more: a configuration or credential path is refused; a device's file is copied here through the device program first
+    (``device_files.fetch_artifact``, its own denylist and working directory, at most MAX_ARTIFACT_BYTES), never opened by its path
+    on this machine; the file is opened without following a link in its last part (``O_NOFOLLOW``: one swapped in after the path was
+    resolved) and without waiting on a pipe (``O_NONBLOCK``), and only a regular file is handed back. Unavailable otherwise. The caller
+    closes the descriptor."""
+    if config_path(record, raw):
+        raise Unavailable("denied", "该文件属于配置或凭据目录，不能在网页上打开")
+    if device_files.is_remote(record, raw):
+        try:
+            path = device_files.fetch_artifact(state_dir, record, raw, MAX_ARTIFACT_BYTES, device_policy())
+        except ValueError as exc:
+            words = str(exc)
+            raise Unavailable(next((why for start, why in DEVICE_REASONS if words.startswith(start)), "unreadable"), words) from None
+    else:
+        try:
+            path = _local_path(record, raw)
+        except ValueError as exc:
+            raise Unavailable("unreadable", str(exc)) from None
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        raise Unavailable("not_found", DIFF_PRUNED if raw == record.get("diff_artifact_path") else "产物文件不存在，可能已被清理") from None
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise Unavailable("denied", "产物是软链，不能在网页上打开") from None
+        raise Unavailable("unreadable", "产物文件读不了") from None
+    info = os.fstat(fd)
+    if stat.S_ISREG(info.st_mode):
+        return fd, info
+    os.close(fd)
+    if stat.S_ISDIR(info.st_mode):
+        raise Unavailable("is_dir", "这是目录，网页上打不开，请在飞书云空间打开它的打包文件")
+    raise Unavailable("unreadable", "该产物不是普通文件，网页上打不开")
 
 
 def resolve_artifact(record, key, max_bytes=MAX_ARTIFACT_BYTES, directories=False, state_dir=None):

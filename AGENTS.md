@@ -396,6 +396,7 @@
 
 | 文件 | 管什么 |
 | --- | --- |
+| `app/web/web_artifacts.py` | 网页按需打开一轮的产物: the page names one file of a turn's 产物 by its `key` and gets, with the operation's ack, what to … |
 | `app/web/web_collect.py` | 网页工作台同步的收集: `Collector` reads the records of the owner's chat and makes the items (topics, turns, questions … |
 | `app/web/web_files.py` | 网页上传的附件 (docs/web.md |
 | `app/web/web_images.py` | The images of a turn on the web page |

@@ -993,6 +993,42 @@ test('数据约定 v70（steps_fetch）：按需拉取 664 步经回执 data 返
   assert.equal(nonObjSt.data, undefined);
 });
 
+test('数据约定 v88（artifact_fetch）：按需打开产物经回执 data 返回，15 秒内同键复用，常规列表不带也不留 _data', async () => {
+  const cookie = approved.session;
+  const key = 'ab'.repeat(12);
+  const bad = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-bad', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key, path: '/etc/passwd' } } });
+  assert.equal(bad.status, 400, '不认识的字段拒收');
+
+  const post = await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-ok', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: 7, key } } });
+  assert.equal(post.status, 201);
+  const inbox = await (await open('inbox?after=0&limit=100', { key: SECOND_KEY })).json();
+  const row = inbox.items.find((x) => x.op_id === 'af-ok');
+  assert.ok(row, 'inbox 取到 artifact_fetch 发件');
+  assert.deepEqual(row.payload, { job_id: '7', key, mode: 'preview' });
+
+  // 在途的同一请求直接复用；换一种打开方式是另一条
+  assert.equal((await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-dup', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key } } })).json()).op_id, 'af-ok');
+  assert.equal((await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-tail', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key, mode: 'tail' } } })).json()).op_id, 'af-tail');
+
+  const data = { key, name: 'run.log', ext: '.log', size: 600000, kind: 'text', text: '末尾一行\n', encoding: 'utf-8', truncated: true, slice: 'tail', shown_bytes: 13 };
+  const ack = await open('ack', { method: 'POST', key: SECOND_KEY, body: { results: [{ seq: row.seq, op_id: 'af-ok', state: 'done', message: '文件有 585 KB，只取了末尾 512 KB', data: { ...data, path: '/abs/run.log' } }] } });
+  assert.equal(ack.status, 201);
+  const st = await (await api('/api/outbox/af-ok', { cookie })).json();
+  assert.equal(st.state, 'done');
+  assert.deepEqual(st.data, data, '只留认得的字段');
+
+  // 已回执带结果的 15 秒内复用，不再进 inbox
+  const reused = await (await api('/api/outbox', { method: 'POST', cookie, body: { op_id: 'af-reuse', kind: 'artifact_fetch', topic_key: 't9', payload: { job_id: '7', key } } })).json();
+  assert.equal(reused.op_id, 'af-ok');
+  const after = await (await open('inbox?after=0&limit=100', { key: SECOND_KEY })).json();
+  assert.equal(after.items.some((x) => x.op_id === 'af-reuse' || x.op_id === 'af-dup'), false);
+
+  // 常规话题轮次接口不带 artifact_fetch 行和 _data
+  const turnsRes = await (await api('/api/topics/t9/turns', { cookie })).json();
+  assert.equal(turnsRes.outbox.some((o) => o.kind === 'artifact_fetch'), false);
+  assert.doesNotMatch(JSON.stringify(turnsRes.outbox), /末尾一行/u);
+});
+
 test('网页只读分享、飞书文档导出（share_doc）与历史图片复用（reuse_images）（v71）', async () => {
   const cookie = approved.session;
   // 1. 创建网页分享：未登录被拒，登录后成功

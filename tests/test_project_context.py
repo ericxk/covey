@@ -414,7 +414,13 @@ class TurnTest(Case):
     def finished(self, **checkpoint):
         cp = self.state / "cp.json"
         write_json(cp, checkpoint)
-        return {"status": "done", "checkpoint_path": str(cp), "job_id": 3}
+        return {"status": "done", "checkpoint_path": str(cp), "job_id": 3, "workdir": str(self.state)}
+
+    def test_a_credential_the_checkpoint_lists_is_not_noted(self):
+        record = self.finished(artifacts=["/data/out/bill.csv", "/data/deploy/server.key", "/data/.ssh/config", "/data/id_rsa.bak",
+                                          "/data/.env"])
+        project_context.turn_to_library(self.state, PID, MEMBER, record)
+        self.assertEqual([row["ref"] for row in library.entries(self.state, PID)], ["/data/out/bill.csv"])
 
     def test_artifacts_and_a_delivery_are_noted_as_paths_links_and_a_line(self):
         record = self.finished(artifacts=["/data/out/bill.csv", "https://example.com/doc", ""],
@@ -438,7 +444,8 @@ class TurnTest(Case):
         cp = self.state / "cp.json"
         write_json(cp, {"artifacts": ["/data/out/bill.csv"]})
         for topic, key in ((MEMBER, "m-1"), (LEAD, "m-2")):
-            write_job(self.state, key, topic_id=topic, chat_id=CHAT, status="done", message_id="m", checkpoint_path=str(cp), job_id=1)
+            write_job(self.state, key, topic_id=topic, chat_id=CHAT, status="done", message_id="m", checkpoint_path=str(cp), job_id=1,
+                      workdir=str(self.state))
         for topic, key in ((MEMBER, "m-1"), (LEAD, "m-2")):
             job = SimpleNamespace(topic_id=topic, chat_id=CHAT, message_id=key.split("-")[0], job_id=int(key.split("-")[1]))
             with mock.patch.object(project_loop, "job_key", return_value=key):

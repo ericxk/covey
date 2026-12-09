@@ -591,6 +591,15 @@ def clip(text, limit):
     return text if len(text) <= limit else re.sub(r"\\+$|&[#\w]*$", "", text[:limit]) + "…"
 
 
+# An absolute path of two parts or more: a page that may be hosted on another machine gets its last part only.
+_LOCAL_PATH = re.compile(r"(?<![\w.~/])/(?:[\w.@+-]+/)+([\w.@+-]+)/?")
+
+
+def no_paths(text) -> str:
+    """``text`` with each absolute local path as its last part ("…/worktrees/T1/covey-internal 不在…" -> "covey-internal 不在…")."""
+    return _LOCAL_PATH.sub(r"\1", str(text or ""))
+
+
 _SEGMENTS = re.compile(r"&&|\|\||[;|\n]")
 _PREFIX = re.compile(r"^(?:(?:[A-Za-z_]\w*=\S*|timeout(?:\s+-\S+)*\s+\S+|env|nice|time)\s+)*")
 _SETUP = re.compile(r"^(?:cd|export|source|set|echo|printf|true|\.)(?:\s|$)")

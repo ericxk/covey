@@ -4,10 +4,10 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 87;
+export const CONTRACT_VERSION = 88;
 
-/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
-export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op'] as const;
+/** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；artifact_fetch（v88）：按需打开一轮的某个产物（payload 是 job_id、key 或旧轮次的 name、mode），Covey 按任务自己的产物清单反查文件、经回执 data 返回 ArtifactFetchResult，见 ArtifactFetchPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
+export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op', 'artifact_fetch'] as const;
 export type OutboxKind = (typeof OUTBOX_KINDS)[number];
 export const isOutboxKind = (v: string): v is OutboxKind =>
   (OUTBOX_KINDS as readonly string[]).includes(v);
@@ -71,6 +71,8 @@ export interface MemoryItem {
   carried?: boolean;
 }
 export interface LibraryItem {
+  /** v88：资料库里这一条自己的编号（core/project_library.py），稳定不变；旧 Covey 不推 */
+  id?: string;
   topic_number?: number;
   kind?: string;
   size?: number;
@@ -81,17 +83,22 @@ export interface LibraryItem {
 /** 一轮的一个产物（Covey 数据约定 v32，和飞书答案卡的「产物」同一份）：只有文件名，没有本机路径 */
 export interface ArtifactItem {
   name: string;
+  /** v88：产物编号（24 位十六进制，Covey 按记录的路径算的摘要），artifact_fetch 按它找文件；旧 Covey 推的、v88 以前同步的轮次没有，只能按 name 找 */
+  key?: string;
   /** 传到云空间后的链接（https） */
   link?: string;
-  /** v32：传上去的字节数 */
+  /** v32：传上去的字节数；v88：本机还没传上去的普通文件也带（Covey 看一眼文件大小） */
   size?: number;
-  /** v32：没传上的原因 */
+  /** v32：没传上的原因（本机路径只留最后一段） */
   error?: string;
   /** v32：还在往云空间传 */
   uploading?: boolean;
 }
 
-/** v32：服务端收下一轮的产物时只留认得的字段：文件名（必有，200 字内）、云空间链接（只认 https）、大小、没传上的原因、在传；最多 50 个 */
+/** v88：产物编号的样子（core/checkpoint.py artifact_key） */
+export const ARTIFACT_KEY_RE = /^[0-9a-f]{24}$/u;
+
+/** v32：服务端收下一轮的产物时只留认得的字段：文件名（必有，200 字内）、产物编号（v88，24 位十六进制）、云空间链接（只认 https）、大小、没传上的原因、在传；最多 50 个 */
 export function artifactsOf(v: unknown): ArtifactItem[] {
   const out: ArtifactItem[] = [];
   for (const x of Array.isArray(v) ? v.slice(0, 50) : []) {
@@ -99,6 +106,7 @@ export function artifactsOf(v: unknown): ArtifactItem[] {
     const name: string = typeof o.name === 'string' ? o.name.trim().slice(0, 200) : '';
     if (!name) continue;
     const item: ArtifactItem = { name };
+    if (typeof o.key === 'string' && ARTIFACT_KEY_RE.test(o.key)) item.key = o.key;
     if (typeof o.link === 'string' && /^https:\/\/[^\s]+$/u.test(o.link) && o.link.length <= 2000) item.link = o.link;
     if (typeof o.size === 'number' && Number.isFinite(o.size) && o.size >= 0) item.size = Math.round(o.size);
     if (typeof o.error === 'string' && o.error.trim()) item.error = o.error.trim().slice(0, 300);
@@ -247,6 +255,64 @@ export interface StepsFetchResult {
   /** 为 false 时表示受单次传输上限保护仅返回最新部分 */
   complete?: boolean;
 }
+/* ---- v88：按需打开一轮的产物（app/web/web_artifacts.py、app/web/web_ops.py artifact_fetch） ---- */
+/** preview：按文件内容自动挑（小文本全文、大 .log 取末尾、别的大文本取开头、图片看图、别的二进制给下载）；head / tail：大文本要开头或末尾；download：整个文件给下载 */
+export const ARTIFACT_FETCH_MODES = ['preview', 'head', 'tail', 'download'] as const;
+export type ArtifactFetchMode = (typeof ARTIFACT_FETCH_MODES)[number];
+/** 打不开时的原因：too_large 超过 20 MB、is_dir 是目录、not_found 文件不在了或这一轮的产物里找不到、denied 配置或凭据文件和软链、unreadable 读不了（设备不在线、不是普通文件） */
+export const ARTIFACT_FALLBACK_REASONS = ['too_large', 'is_dir', 'not_found', 'denied', 'unreadable'] as const;
+export type ArtifactFallbackReason = (typeof ARTIFACT_FALLBACK_REASONS)[number];
+/** 文本最多返回多少字节（超过的标 truncated，slice 说是开头还是末尾） */
+export const ARTIFACT_TEXT_MAX_BYTES = 512 * 1024;
+/** 图片、下载最大多少字节（和上传附件同一个上限） */
+export const ARTIFACT_FILE_MAX_BYTES = 20 * 1024 * 1024;
+/** artifact_fetch 的 payload：要 topic_key、不带 project_key；key 和 name 二选一（name 只给没有 key 的旧轮次用，同名不止一个时 Covey 回找不到） */
+export interface ArtifactFetchPayload {
+  job_id: string;
+  key?: string;
+  name?: string;
+  mode?: ArtifactFetchMode;
+}
+interface ArtifactFetchBase {
+  /** 产物编号；按 name 找到的也带上，页面以后按它找 */
+  key: string;
+  name: string;
+  /** 小写扩展名，带点（.md、.log），没有是空串 */
+  ext: string;
+  /** 文件的字节数；找不到、打不开时可能没有 */
+  size?: number;
+}
+/** 文本：UTF-8，最多 ARTIFACT_TEXT_MAX_BYTES；truncated 时 slice 说是开头（head）还是末尾（tail），shown_bytes 是这段的字节数。.svg 一律按源码文本给 */
+export interface ArtifactFetchText extends ArtifactFetchBase {
+  kind: 'text';
+  text: string;
+  encoding: 'utf-8';
+  truncated: boolean;
+  slice: 'full' | 'head' | 'tail';
+  shown_bytes: number;
+}
+/** 图片：已经送到网页，按 /api/images/:id 取 */
+export interface ArtifactFetchImage extends ArtifactFetchBase {
+  kind: 'image';
+  image_id: string;
+  w: number;
+  h: number;
+  mime: string;
+}
+/** 文件：已经送到网页的上传区（留 7 天），按 /api/uploads/:id/download 下载 */
+export interface ArtifactFetchFile extends ArtifactFetchBase {
+  kind: 'file';
+  file_id: string;
+  mime: string;
+}
+/** 打不开：原因和一句给人看的话，页面退回云空间链接 */
+export interface ArtifactFetchFallback extends ArtifactFetchBase {
+  kind: 'fallback';
+  reason: ArtifactFallbackReason;
+  message: string;
+}
+export type ArtifactFetchResult = ArtifactFetchText | ArtifactFetchImage | ArtifactFetchFile | ArtifactFetchFallback;
+
 /** v71：把选中对话导出为飞书云文档的结果（经 share_doc 回执 data 返回） */
 export interface ShareDocResult {
   url: string;
@@ -648,8 +714,8 @@ export interface OutboxStatus {
   /** K5（T1082）：Covey 回执时随带写进库的条目（POST /openapi/sync/ack 的 items）。有它就说明这条操作改到的数据回执前已经在库里：
    *  页面按 items 取一次增量（快照 ?since=、那个话题的轮次），不用再等 Covey 下一次推送；旧服务端、回执没带条目时没有这个键 */
   patched?: OutboxPatched;
-  /** v70/v71/v80/v82：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op）随回执一次性返回的结果数据，常规列表接口不带此字段 */
-  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult;
+  /** v70/v71/v80/v82/v88：按需拉取或导出操作（steps_fetch、share_doc、plugin_op、note_op、artifact_fetch）随回执一次性返回的结果数据，常规列表接口不带此字段 */
+  data?: StepsFetchResult | ShareDocResult | PluginOpResultData | NoteOpResult | ArtifactFetchResult;
 }
 /** K5：回执随带的条目只给 type 和 key（正文已经落库，页面按它取增量）；data_rev 是写完这些条目之后的快照版本（见 SnapshotResponse.data_rev） */
 export interface OutboxPatched {

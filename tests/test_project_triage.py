@@ -1102,7 +1102,8 @@ class PauseInterplayTest(Held):
         mock.patch.dict(os.environ, {projects.MEMORY_ENV: "1"}).start()
         checkpoint = self.state / "cp.json"
         write_json(checkpoint, {"artifacts": ["/data/out/bill.csv"]})
-        write_job(self.state, "m-1", topic_id=THREAD, chat_id=CHAT, status="done", message_id="m", checkpoint_path=str(checkpoint), job_id=1)
+        write_job(self.state, "m-1", topic_id=THREAD, chat_id=CHAT, status="done", message_id="m", checkpoint_path=str(checkpoint), job_id=1,
+                  workdir=str(self.state))
         job = SimpleNamespace(topic_id=THREAD, chat_id=CHAT, message_id="m", job_id=1)
         with mock.patch.object(project_loop, "job_key", return_value="m-1"):
             project_loop.after_runner(self.logs.append, self.state, job)
