@@ -22,13 +22,14 @@ the outbox's retries): one send key, one card, only the saved words (rule 5: the
   text once a question form failed and the shown text left the question out."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 import dataclasses
 import hashlib
 import json
 from pathlib import Path
 
 from covey.core.rich_md import card_markdown, rich
-from covey.app import kept_cards
+from covey.app import butler_reactions, kept_cards
 from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
 from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
@@ -39,9 +40,10 @@ from covey.cards.elements import md
 from covey.cards.pages import fits
 from covey.cards.rich_body import has_inputs
 from covey.cards.ui import banded
-from covey.core import memory_words, placement
+from covey.core import agent_command, memory_words, placement
 from covey.core.channels import SEND_NOT_SENT, SEND_SENT
-from covey.core.jobs import job_key
+from covey.core.jobs import find_job_record, housekeep_job_record, job_key
+from covey.core.topics import read_topic
 from covey.core.locks import resource_lock
 from covey.core.saved_results import FILE_BYTES
 from covey.core.state import read_object, write_json
@@ -409,10 +411,14 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
     send_text = text
     if kind == "answer" and getattr(ctx, "state_dir", None) and getattr(ctx, "topic_id", ""):
         from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, format_agent_reply
-        from covey.core import agent_command
         if agent_command.answer_only(ctx.state_dir, ctx.topic_id):
-            prefix = str(getattr(ctx, "options", {}).get("agent_prefix") or DEFAULT_AGENT_PREFIX)
-            send_text = format_agent_reply(text, prefix=prefix, append_signature=True)
+            prefix = str(getattr(ctx, "options", {}).get("agent_prefix") or "").strip()
+            if not prefix:
+                try:
+                    prefix = str(read_topic(ctx).get("agent_prefix") or "").strip()
+                except (OSError, ValueError):
+                    prefix = ""
+            send_text = format_agent_reply(text, prefix=prefix or DEFAULT_AGENT_PREFIX, append_signature=True)
     report = presenter.deliver_text(
         adapter,
         target,
@@ -444,3 +450,52 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
         return False, ""
     set_failure(Failure(code or "delivery_uncertain", retryable=False, ambiguous=True))
     return False, ""
+
+
+def settle_plain_reaction(runtime, ctx, job_or_record, *, status="", refused=False) -> bool:
+    """Replace ``OnIt`` with ``DONE`` / ``CrossMark`` (or remove ``OnIt``) once for an external-channel ``/agent`` turn."""
+    plain_route = resolve_plain_channel(runtime, job_or_record, ctx)
+    if plain_route is None or not getattr(plain_route[0].capabilities, "reactions", False):
+        return False
+    state_dir = getattr(ctx, "state_dir", None)
+    is_map = isinstance(job_or_record, Mapping)
+    topic_id = str(
+        (job_or_record.get("topic_id") if is_map else getattr(job_or_record, "topic_id", ""))
+        or getattr(ctx, "topic_id", "")
+        or ""
+    )
+    if not state_dir or not topic_id or not agent_command.answer_only(state_dir, topic_id):
+        return False
+    key = (
+        str(job_or_record.get("key") or "")
+        if is_map
+        else job_key(getattr(job_or_record, "message_id", ""), getattr(job_or_record, "job_id", 0))
+    )
+    current = find_job_record(state_dir, key) if key else None
+    if (is_map and job_or_record.get("plain_reaction_settled") is True) or (
+        isinstance(current, dict) and current.get("plain_reaction_settled") is True
+    ):
+        return True
+    adapter, target = plain_route
+    msg_id = str(
+        getattr(ctx, "options", {}).get("raw_message_id")
+        or (job_or_record.get("message_id") if is_map else getattr(job_or_record, "message_id", ""))
+        or ""
+    )
+    if not msg_id:
+        return False
+    unreact_fn = getattr(adapter, "unreact", None)
+    react_fn = getattr(adapter, "react", None)
+    if callable(unreact_fn):
+        unreact_fn(target, msg_id, butler_reactions.ON_IT)
+    eff_status = str(status or "")
+    if not eff_status and is_map:
+        eff_status = str(job_or_record.get("execution_status") or "")
+        if not eff_status:
+            eff_status = str(job_or_record.get("status") or "")
+    end_emoji = butler_reactions.ending(eff_status, False, refused=refused)
+    if end_emoji and callable(react_fn):
+        react_fn(target, msg_id, end_emoji)
+    if key and isinstance(current, dict):
+        housekeep_job_record(state_dir, key, restore=False, plain_reaction_settled=True)
+    return True

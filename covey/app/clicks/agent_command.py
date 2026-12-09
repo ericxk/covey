@@ -17,13 +17,16 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import time
 
 from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
 from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, normalize_agent_prefix, parse_model_binding
-from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_secrets, plugin_store, timing
+from covey.app.launch.launch_submit import home_binding
+from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_store, timing
 from covey.core.locks import LOCK
 from covey.core.state import read_for_write, write_json
-from covey.core.topics import message_topic, read_topic, set_answer_only, topic_file
+from covey.core.topics import (mark_home, message_topic, read_topic, set_answer_only, start_marks, topic_file,
+                               topic_title)
 from covey.core.track_route import STOP_MAX, STOP_WORDS, squash
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 
@@ -105,17 +108,17 @@ class AgentCommand:
         self.runtime.log(f"agent topic={target.topic_id[-8:]} message={message[-10:]} marked={fresh}")
         app.handle_event(event, target, routed=True)
 
-    def _channel_plugin_settings(self, state_dir, channel_id: str) -> tuple[str, object]:
-        """Read ``(agent_prefix, default_model)`` from the enabled channel plugin's saved config, if any."""
+    def channel_plugin_settings(self, state_dir, channel_id: str) -> tuple[str, object] | None:
+        """Read ``(agent_prefix, default_model)`` from the enabled channel plugin's saved config, or None when absent."""
         slug = str(channel_id or "").strip()
         if not slug or not state_dir:
-            return DEFAULT_AGENT_PREFIX, ""
+            return None
         try:
             from covey.core import app_manifest
             paths = app_manifest.plugin_paths_for(state_dir)
             plugins_map = plugin_store.read_registry(paths)
             if not isinstance(plugins_map, dict):
-                return DEFAULT_AGENT_PREFIX, ""
+                return None
             for pid, rec in plugins_map.items():
                 if not isinstance(rec, dict) or not rec.get("enabled"):
                     continue
@@ -126,14 +129,18 @@ class AgentCommand:
                 ch = mf.contributes().get("channel")
                 if not isinstance(ch, dict) or str(ch.get("id") or pid).strip() != slug:
                     continue
-                cfg = plugin_secrets.read_config(paths, pid)
+                cfg = plugin_store.read_config(paths, pid)
                 group = cfg.get("web_channel") if isinstance(cfg.get("web_channel"), dict) else {}
                 raw_prefix = cfg["agent_prefix"] if "agent_prefix" in cfg else group.get("agent_prefix", "")
                 raw_model = cfg["default_model"] if "default_model" in cfg else group.get("default_model", "")
                 return normalize_agent_prefix(raw_prefix), raw_model
         except Exception:  # noqa: BLE001 - best-effort plugin config lookup
-            return DEFAULT_AGENT_PREFIX, ""
-        return DEFAULT_AGENT_PREFIX, ""
+            return None
+        return None
+
+    def _channel_plugin_settings(self, state_dir, channel_id: str) -> tuple[str, object]:
+        found = self.channel_plugin_settings(state_dir, channel_id)
+        return found if found is not None else (DEFAULT_AGENT_PREFIX, "")
 
     def open_channel(
         self,
@@ -149,6 +156,7 @@ class AgentCommand:
         eff_prefix = normalize_agent_prefix(prefix if prefix != DEFAULT_AGENT_PREFIX else cfg_prefix)
         eff_model = default_model if default_model else cfg_model
         wanted_harness, wanted_model, wanted_effort = parse_model_binding(eff_model)
+        has_model = bool(wanted_model) and (not wanted_harness or wanted_harness in self.topics.apps)
 
         synthetic = {
             "chat_id": event.chat_id,
@@ -174,13 +182,12 @@ class AgentCommand:
         if routed is None:
             return
         app, target = routed
-        if wanted_harness and wanted_harness in self.topics.apps and app.harness.spec.name != wanted_harness:
-            target_app = self.topics.apps[wanted_harness]
+        if has_model and wanted_harness and app.harness.spec.name != wanted_harness:
+            app = self.topics.apps[wanted_harness]
             target = dataclasses.replace(
                 target,
                 options={**target.options, "harness_id": wanted_harness},
             )
-            app = target_app
         target = dataclasses.replace(
             target,
             channel=event.channel,
@@ -200,19 +207,46 @@ class AgentCommand:
         if fresh:
             set_answer_only(target.state_dir, target.topic_id)
             path = topic_file(target.state_dir, target.topic_id)
-            with LOCK:
-                data = read_for_write(path)
-                if data:
-                    patch = {"agent_prefix": eff_prefix}
-                    if wanted_harness and wanted_harness in self.topics.apps:
-                        patch["harness_id"] = wanted_harness
-                        patch["harness_locked"] = True
-                    if wanted_model:
-                        patch["model"] = wanted_model
-                        patch["model_settings_snapshot"] = True
-                    if wanted_effort:
-                        patch["effort"] = wanted_effort
-                    write_json(path, {**data, **patch}, ensure_ascii=False, indent=2)
+            if has_model:
+                workspace, binding = home_binding(target)
+                title = topic_title(target.state_dir, target.topic_id)
+                marks = start_marks(target.state_dir, binding.workdir)
+                with LOCK:
+                    data = read_for_write(path)
+                    if data:
+                        updated = {
+                            **data,
+                            "agent_prefix": eff_prefix,
+                            "harness_id": app.harness.spec.name,
+                            "harness_locked": True,
+                            "model": wanted_model,
+                            "effort": wanted_effort,
+                            "model_settings_snapshot": True,
+                            "workspace_name": workspace,
+                            "workdir": str(binding.workdir),
+                            "workspace_locked": True,
+                            "binding_revision": int(data.get("binding_revision", 1)) + 1,
+                        }
+                        mark_home(updated, title=title, now=time.time(), **marks)
+                        write_json(path, updated, ensure_ascii=False, indent=2)
+                rebuilt = app.submission.event_context(app.harness.context, synthetic)
+                target = dataclasses.replace(
+                    rebuilt,
+                    channel=event.channel,
+                    account_id=event.account_id,
+                    options={
+                        **rebuilt.options,
+                        "reply_chat_id": event.chat_id,
+                        "reply_peer_id": event.raw_peer_id,
+                        "agent_prefix": eff_prefix,
+                        "raw_message_id": event.raw_message_id or event.message_id,
+                    },
+                )
+            else:
+                with LOCK:
+                    data = read_for_write(path)
+                    if data:
+                        write_json(path, {**data, "agent_prefix": eff_prefix}, ensure_ascii=False, indent=2)
         plain_route = resolve_plain_channel(self.runtime, {"chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id}, target)
         if plain_route is not None and getattr(plain_route[0].capabilities, "reactions", False):
             react_fn = getattr(plain_route[0], "react", None)

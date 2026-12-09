@@ -440,12 +440,18 @@ class SubprocessChannelAdapter:
                 self._messages.popitem(last=False)
 
     def raw_message_for(self, message_id: str) -> str:
-        """Return cached raw platform message ID for ``message_id``, or ``message_id`` itself."""
+        """Return cached raw platform message ID for ``message_id``, or unwrap a canonical ID for this channel."""
         cid = str(message_id or "").strip()
         if not cid:
             return ""
         with self._lock:
-            return self._messages.get(cid, cid)
+            found = self._messages.get(cid)
+        if found:
+            return found
+        parsed = channel_ids.EXTERNAL_MESSAGE_ID.fullmatch(cid)
+        if parsed and parsed.group(1) == self._channel_id:
+            return parsed.group(3)
+        return cid
 
     def start(self, on_inbound: Callable[[CanonicalInboundEvent], None], start_process: bool = False) -> None:
         """Bind inbound handler and reflect current subprocess readiness."""

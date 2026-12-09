@@ -82,8 +82,12 @@ class Redelivery:
         state = record_attempt(ctx.state_dir, key, failure, delivered=delivered)
         if state == "delivered":
             self.delivered_relay(ctx, key, text)
-        elif state == "paused" and send_outcome(False, failure) == NOT_SENT:
-            self.settle_relay(ctx, {**(find_job_record(ctx.state_dir, key) or {}), "key": key}, STOPPED, PAUSED_REASON)
+        elif state == "paused":
+            paused_rec = find_job_record(ctx.state_dir, key) or {}
+            if send_outcome(False, failure) == NOT_SENT:
+                self.settle_relay(ctx, {**paused_rec, "key": key}, STOPPED, PAUSED_REASON)
+            if is_external_channel(paused_rec, ctx):
+                saved_send.settle_plain_reaction(self.runtime, ctx, paused_rec, status="failed")
         return state
 
     def saved_outgoing(self, ctx, record, saved_job, reply, outcome, text):
@@ -175,6 +179,11 @@ class Redelivery:
                     upsert_job_record(ctx.state_dir, record['key'], question_delivery_ok=True, status='waiting_user')
                 self._start_missing_artifacts(ctx, saved_job, record)
                 self.attempted(ctx, record['key'], None, delivered=True, text=text)
+                if is_external_channel(record, delivery_ctx):
+                    saved_send.settle_plain_reaction(
+                        self.runtime, delivery_ctx, record,
+                        status="waiting_user" if needs_question(record) else outcome.job_status,
+                    )
                 return "保存的结果已重新投递；没有调用模型或恢复原生会话。"
         except Exception as exc:
             self.runtime.log("saved result redelivery refused: " + type(exc).__name__)
@@ -220,6 +229,8 @@ class Redelivery:
                 upsert_job_record(ctx.state_dir, current["key"], status="waiting_user", delivery_ok=True,
                                   question_delivery_ok=True, status_message="原生问答已重新投递")
                 self.attempted(ctx, current['key'], None, delivered=True)
+                if is_external_channel(current, delivery_ctx):
+                    saved_send.settle_plain_reaction(self.runtime, delivery_ctx, current, status="waiting_user")
                 return "原生问答已重新投递；没有重新执行任务。"
         except Exception as exc:
             self.runtime.log("native question redelivery refused: " + type(exc).__name__)
@@ -342,4 +353,6 @@ class Redelivery:
                           **({"reply_to_message_id": reply_to} if reply_to != (record.get("reply_to_message_id") or "") else {}))
         self._start_missing_artifacts(ctx, saved_job, record)
         self.delivered_relay(ctx, record["key"], text)  # The top level's 做完了 or 等你, which the first send never sent.
+        if is_external_channel(record, delivery_ctx):
+            saved_send.settle_plain_reaction(self.runtime, delivery_ctx, record, status=execution_status)
         return REDELIVERED_STATUS + "。"

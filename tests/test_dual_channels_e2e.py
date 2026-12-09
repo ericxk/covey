@@ -35,12 +35,12 @@ from covey.app.channels.subprocess_adapter import (
 from covey.app.channels.text_router import AGENT_SIGNATURE
 from covey.app.plugins import manager as plugin_manager_mod
 from covey.app.project import project_approvals
-from covey.app.turns import outbox, recovery_cards, saved_send
+from covey.app.turns import detached, outbox, recovery_cards, saved_send
 from covey.app.turns.turn_delivery import TurnDelivery
 from covey.app.unified import UnifiedBridgeApp
 from covey.core import channel_ids, inbound_ledger, owner_identity, plugin_manifest, plugin_store, projects
 from covey.core import owner_send as owner_send_core
-from covey.core.topics import remember_topic_message, topic_label
+from covey.core.topics import load_topic, remember_topic_message, set_answer_only, topic_label
 from covey.core.channels import (
     CanonicalInboundEvent,
     ChannelCapabilities,
@@ -1799,6 +1799,257 @@ class FeishuYieldScopeTest(UnifiedCase):
         self.assertTrue(self.app._attach_channel_plugin(self.PLUGIN, self.ctx))
         self.assertTrue(self.app.channels.get(self.PLUGIN).status().ready)
         self.assertEqual(self.feishu("om_r1", "/agent 总结一下"), "yielded")
+
+
+class DetachedExternalAgentSettlementTest(UnifiedCase):
+    """Detached task runners have no plugin channels attached: Bridge settles delivery, reactions and restart IDs."""
+
+    def setUp(self):
+        super().setUp()
+        self.adapter = _RecordingPlainAdapter("demo")
+        self.adapter._caps = dataclasses.replace(self.adapter.capabilities, reactions=True)
+        self.reactions: list[tuple[str, str, str]] = []
+        self.adapter.react = lambda _t, mid, emoji: self.reactions.append(("+", mid, emoji)) or True
+        self.adapter.unreact = lambda _t, mid, emoji: self.reactions.append(("-", mid, emoji)) or True
+        self.app.channels.register(self.adapter, priority=80)
+        self.app.plain_presenter = PlainPresenter(retry_delays=())
+        self.app.runtime.plain_presenter = self.app.plain_presenter
+        owner_identity.ensure_local_identity(self.ctx.state_dir)
+        self.demo_chat = channel_ids.make_chat_id("demo", "acct-demo", "owner@im.example")
+        owner_identity.bind_channel_actor(
+            self.ctx.state_dir,
+            "demo",
+            actor_id="owner@im.example",
+            chat_id=self.demo_chat,
+        )
+        self.app.runtime.access.files.pop(owner_identity.FILE_NAME, None)
+        self.adapter.remember_peer(self.demo_chat, "owner@im.example", "acct-demo")
+
+    def _prepare_answer_topic(self, tid: str, raw_msg: str, *, prefix: str = "/agent") -> str:
+        canonical_mid = channel_ids.make_message_id("demo", "acct-demo", raw_msg)
+        write_topic(
+            self.ctx.state_dir,
+            {"topic_id": tid},
+            topic_id=tid,
+            chat_id=self.demo_chat,
+            harness_id="claude",
+            workdir=str(self.work),
+            workspace_name="project",
+            root_id=canonical_mid,
+            root_message_id=canonical_mid,
+            answer_only=True,
+            agent_prefix=prefix,
+        )
+        set_answer_only(self.ctx.state_dir, tid)
+        return canonical_mid
+
+    def test_detached_external_agent_authorized_delivery_and_end_reaction_in_after_job(self):
+        tid = "444444444444444444444444"
+        mid = self._prepare_answer_topic(tid, "7717214866091609105", prefix="/ai")
+        child = self.app.apps["claude"]
+        job = make_job(
+            job_id=201,
+            topic_id=tid,
+            chat_id=self.demo_chat,
+            message_id=mid,
+            reply_to_message_id=mid,
+            workdir=self.work,
+            history_path=self.ctx.state_dir / "topics" / tid / "history.jsonl",
+            session_path=self.ctx.state_dir / "topics" / tid / "session_id",
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        key = job_key(mid, 201)
+        _save_job(
+            self.ctx.state_dir,
+            job,
+            backend="claude",
+            harness_id="claude",
+            workdir=str(self.work),
+            history_path=str(job.history_path),
+            session_path=str(job.session_path),
+            reply_to_message_id=mid,
+            status="failed",
+            execution_status="done",
+            delivery_ok=False,
+            delivery_error="channel_unavailable",
+            final_text="/ai 这是总结好的认知提炼",
+            outbox_version=1,
+            outbox_state="pending",
+            outbox_attempts=1,
+            outbox_next_at=time.time() + 120,
+        )
+        run_id = str(uuid.uuid4())
+        job.bridge_run_id = run_id
+        reply_obj = VerifiedRootReply(
+            backend="claude",
+            run_id=run_id,
+            session_id="sess-201",
+            boundary=("b1",),
+            message_ids=("m1",),
+            text="/ai 这是总结好的认知提炼",
+            generation=1,
+        )
+        outcome = ExecutionOutcome(
+            status="completed",
+            identity_confirmed=True,
+            cleanup_confirmed=True,
+            protection_confirmed=True,
+            resume_allowed=True,
+            reply_fingerprint=reply_obj.fingerprint,
+        )
+        job_ctx = dataclasses.replace(child.harness.context, topic_id=tid, reply_to_message_id=mid)
+        observe_verified_reply(job_ctx, job, "claude", reply_obj)
+        self.assertTrue(authorize_verified_reply(job_ctx, job, "claude", reply_obj, outcome))
+
+        detached.after_job(self.app, child, job, child.harness.context)
+
+        self.assertEqual(len(self.adapter.sent), 1)
+        sent_text = self.adapter.sent[0][2].text
+        self.assertIn("这是总结好的认知提炼", sent_text)
+        self.assertIn(AGENT_SIGNATURE, sent_text)
+        self.assertTrue(sent_text.startswith("\u2060/ai"))
+        saved = find_job_record(self.ctx.state_dir, key)
+        self.assertEqual(saved["status"], "done")
+        self.assertTrue(saved["delivery_ok"])
+        self.assertEqual(saved["outbox_state"], "delivered")
+        self.assertTrue(saved["plain_reaction_settled"])
+        self.assertEqual(self.reactions, [("-", mid, "OnIt"), ("+", mid, "DONE")])
+
+        # Idempotent: running after_job again must not send or react a second time.
+        detached.after_job(self.app, child, job, child.harness.context)
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertEqual(len(self.reactions), 2)
+
+    def test_detached_external_agent_failure_and_cancel_deliver_and_settle_reactions(self):
+        child = self.app.apps["claude"]
+        # Case 1: non-authorized failed turn (e.g. model error/timeout) in detached runner.
+        tid_fail = "555555555555555555555555"
+        mid_fail = self._prepare_answer_topic(tid_fail, "7717214866091609201")
+        job_fail = make_job(
+            job_id=202,
+            topic_id=tid_fail,
+            chat_id=self.demo_chat,
+            message_id=mid_fail,
+            reply_to_message_id=mid_fail,
+            workdir=self.work,
+            history_path=self.ctx.state_dir / "topics" / tid_fail / "history.jsonl",
+            session_path=self.ctx.state_dir / "topics" / tid_fail / "session_id",
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(
+            self.ctx.state_dir,
+            job_fail,
+            backend="claude",
+            harness_id="claude",
+            workdir=str(self.work),
+            history_path=str(job_fail.history_path),
+            session_path=str(job_fail.session_path),
+            reply_to_message_id=mid_fail,
+            status="failed",
+            execution_status="failed",
+            delivery_ok=False,
+            delivery_error="channel_unavailable",
+            final_text="模型网关超时了，请稍后重试",
+        )
+        detached.after_job(self.app, child, job_fail, child.harness.context)
+        self.assertEqual(len(self.adapter.sent), 1)
+        self.assertIn("模型网关超时了", self.adapter.sent[0][2].text)
+        self.assertTrue(find_job_record(self.ctx.state_dir, job_key(mid_fail, 202))["delivery_ok"])
+        self.assertEqual(self.reactions, [("-", mid_fail, "OnIt"), ("+", mid_fail, "CrossMark")])
+
+        # Case 2: owner-cancelled turn removes OnIt without sending error text or CrossMark.
+        self.reactions.clear()
+        sends_before = len(self.adapter.sent)
+        tid_stop = "666666666666666666666666"
+        mid_stop = self._prepare_answer_topic(tid_stop, "7717214866091609202")
+        job_stop = make_job(
+            job_id=203,
+            topic_id=tid_stop,
+            chat_id=self.demo_chat,
+            message_id=mid_stop,
+            reply_to_message_id=mid_stop,
+            workdir=self.work,
+            history_path=self.ctx.state_dir / "topics" / tid_stop / "history.jsonl",
+            session_path=self.ctx.state_dir / "topics" / tid_stop / "session_id",
+            reply_channel="demo",
+            reply_account="acct-demo",
+            reply_chat_id=self.demo_chat,
+            reply_peer_id="owner@im.example",
+        )
+        _save_job(
+            self.ctx.state_dir,
+            job_stop,
+            backend="claude",
+            harness_id="claude",
+            workdir=str(self.work),
+            history_path=str(job_stop.history_path),
+            session_path=str(job_stop.session_path),
+            reply_to_message_id=mid_stop,
+            status="cancelled",
+            execution_status="cancelled",
+            delivery_ok=False,
+            delivery_error="channel_unavailable",
+            final_text="",
+            cancel_requested_by="owner",
+        )
+        detached.after_job(self.app, child, job_stop, child.harness.context)
+        self.assertEqual(len(self.adapter.sent), sends_before)
+        self.assertEqual(self.reactions, [("-", mid_stop, "OnIt")])
+
+    def test_subprocess_adapter_raw_message_for_unwraps_after_restart(self):
+        adapter = SubprocessChannelAdapter(
+            plugin_id="feishu-personal",
+            channel_id="feishu-personal",
+            supervisor=SimpleNamespace(),
+            capabilities=ChannelCapabilities(reactions=True),
+        )
+        cid = channel_ids.make_message_id("feishu-personal", "7000000001", "7717214866091609105")
+        self.assertEqual(adapter.raw_message_for(cid), "7717214866091609105")
+        other = channel_ids.make_message_id("other", "1", "999")
+        self.assertEqual(adapter.raw_message_for(other), other)
+
+    def test_open_channel_reads_plugin_config_default_model_and_starts_without_launch_card(self):
+        paths = plugin_store.PluginPaths(self.root / "data", self.ctx.state_dir)
+        plugin_store.ensure_layout(paths)
+        _install_channel_plugin(paths, plugin_id="demo-channel", channel_id="demo")
+        target_harness = next((name for name in self.app.apps if name != self.app.topics.default), self.app.topics.default)
+        plugin_store.write_config(
+            paths,
+            "demo-channel",
+            {
+                "web_channel": {"agent_prefix": "/ai"},
+                "default_model": {"harness": target_harness, "model": f"{target_harness}-model", "effort": "max"},
+            },
+        )
+        with mock.patch("covey.core.app_manifest.plugin_paths_for", return_value=paths):
+            prefix, raw_model = self.app.agent_command._channel_plugin_settings(self.ctx.state_dir, "demo")
+            self.assertEqual(prefix, "/ai")
+            self.assertEqual(raw_model, {"harness": target_harness, "model": f"{target_harness}-model", "effort": "max"})
+
+            self.app.handle_channel_event(_demo_event("/ai 帮我总结一下", raw_msg="m-cfg-1"), self.ctx)
+
+        for app in self.app.apps.values():
+            self.assertEqual(app.submission.selection_card.call_count, 0)
+        queued = []
+        while not self.app.runtime.jobs.queue.empty():
+            queued.append(self.app.runtime.jobs.queue.get_nowait())
+        self.assertEqual(len(queued), 1)
+        job = queued[0]
+        self.assertEqual(job.harness_id, target_harness)
+        self.assertEqual(job.model, f"{target_harness}-model")
+        self.assertEqual(job.effort, "max")
+        topic_data = load_topic(self.ctx.state_dir, job.topic_id)
+        self.assertTrue(topic_data.get("answer_only"))
+        self.assertTrue(topic_data.get("workspace_locked"))
+        self.assertTrue(topic_data.get("harness_locked"))
+        self.assertEqual(topic_data.get("agent_prefix"), "/ai")
+        self.assertEqual(self.reactions, [("+", "m-cfg-1", "OnIt")])
 
 
 if __name__ == "__main__":

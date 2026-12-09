@@ -284,6 +284,12 @@ class CardRouting:
                 'offline-catchup',
             )
 
+        agent_cmd = getattr(self, 'agent_command', None)
+        if agent_cmd is not None and event.channel:
+            plugin_cfg = agent_cmd.channel_plugin_settings(ctx.state_dir, event.channel)
+            if plugin_cfg is not None:
+                router.set_channel_config(event.channel, agent_prefix=plugin_cfg[0], default_model=plugin_cfg[1])
+
         decision = router.route(event)
         action = decision.action
         if action == 'ignored':

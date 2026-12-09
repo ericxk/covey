@@ -28,6 +28,7 @@ or a restart's gap) still has its end run, once.
 """
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import threading
 import time
@@ -36,7 +37,8 @@ from pathlib import Path
 from covey.core import agy_tools, file_cache, timing
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store, invalidate_directory
-from covey.app.turns import live, scheduler_failover
+from covey.app.channels.plain_presenter import is_external_channel
+from covey.app.turns import live, saved_send, scheduler_failover
 from covey.app.butler import butler_asks, idle_compaction, butler_relay
 from covey.app.launch import path_notes
 from covey.app.memory import knowledge_collect, memory_collect, memory_learn
@@ -47,8 +49,10 @@ from covey.core.turn_words import interrupted_notice, retry_hint
 from covey.app.clicks.task_card import bind_record
 from covey.core.card_sequence import adopt
 from covey.app.nodes import devices as device_turns
-from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job, find_job_record,
-                                      interrupted_fields, job_file, job_key, settle_ended_job_questions, upsert_job_record)
+from covey.core.jobs import (DEVICE_LOST_STATUS, SIGTERM_STATUS, context_for_job, context_for_record,
+                               find_job_record, interrupted_fields, job_file, job_key, saved_job as rebuilt_job,
+                               settle_ended_job_questions, upsert_job_record)
+from covey.core.topics import resolve_reply_target
 from covey.core.deliveries import lost
 from covey.core.statuses import RUNNING
 from covey.core.run_dir import (DONE, EXIT, HANDOFF, INBOX, QUEUED, READ_PAUSES, ack, live_dirs,
@@ -465,6 +469,7 @@ def after_job(gateway, app, job, ctx) -> None:
     Bridge does all of it again once the runner has exited."""
     if getattr(gateway.runtime, "in_runner", False):
         return
+    settle_plain_turn(gateway, app, job, ctx)  # External channel delivery & end reactions (runners have no plugins).
     knowledge_collect.collect(gateway.runtime, job, ctx)  # The owner's 记一下 in a topic's turn (off without COVEY_KNOWLEDGE).
     memory_collect.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # The owner's 以后 / 别再 … (off without COVEY_MEMORY).
     path_notes.collect(gateway.runtime, getattr(app, "messenger", None), job, ctx)  # 常用路径: covey repo add, the hint of an empty map.
@@ -482,6 +487,74 @@ def after_job(gateway, app, job, ctx) -> None:
     dropped = record.get("tools_left_out") if isinstance(record, dict) else None
     if isinstance(dropped, dict) and dropped.get("missing"):
         gateway.runtime.log(agy_tools.log_line(dropped, job_id=job.job_id))
+
+
+def settle_plain_turn(gateway, app, job, ctx) -> None:
+    """Deliver an external-channel turn and settle its ``OnIt`` reaction on the Bridge once its task runner ends."""
+    record = find_job_record(ctx.state_dir, job.message_id)
+    if not isinstance(record, dict) or not is_external_channel(record, ctx):
+        return
+    if record.get("plain_reaction_settled") is True and record.get("delivery_ok") is True:
+        return
+    try:
+        target_ctx = context_for_record(app.harness.context, record)
+    except KeyError:
+        target_ctx = context_for_job(ctx, job)
+    was_undelivered = record.get("delivery_ok") is not True
+    if was_undelivered and record.get("delivery_error") == "channel_unavailable":
+        if record.get("paused_question_delivery"):
+            app.controls.redeliver_paused_question(target_ctx, record["chat_id"], record)
+            record = find_job_record(ctx.state_dir, job.message_id) or record
+        elif (record.get("verified_reply_authorized") is True
+                and record.get("verified_reply_state") == "authorized"):
+            app.controls.redeliver_verified_result(target_ctx, record["chat_id"], record)
+            record = find_job_record(ctx.state_dir, job.message_id) or record
+        else:
+            text = str(record.get("final_text") or "").strip()
+            exec_status = str(record.get("execution_status") or "")
+            if not exec_status:
+                exec_status = str(record.get("status") or "failed")
+            if text:
+                reply_to = resolve_reply_target(
+                    ctx.state_dir, target_ctx.topic_id,
+                    record.get("reply_to_message_id"), target_ctx.reply_to_message_id,
+                )
+                saved = rebuilt_job(record, record["chat_id"], target_ctx.topic_id, reply_to)
+                delivery_key = f"{app.harness.spec.idempotency_prefix}-plain-{record['key']}"
+                sent, answer_mid = saved_send.send_plain_saved(
+                    gateway.runtime,
+                    dataclasses.replace(target_ctx, reply_to_message_id=reply_to),
+                    saved,
+                    text,
+                    delivery_key,
+                    kind="answer",
+                )
+                if sent:
+                    record = upsert_job_record(
+                        ctx.state_dir, record["key"],
+                        delivery_ok=True, delivery_error="", status=exec_status,
+                        **({"answer_message_id": answer_mid} if answer_mid else {}),
+                    )
+            elif exec_status == "cancelled":
+                record = upsert_job_record(
+                    ctx.state_dir, record["key"], delivery_error="", status="cancelled",
+                )
+    if was_undelivered and record.get("delivery_ok") is True:
+        tell_page(gateway, job, ctx)
+    if record.get("outbox_state") == "pending" and record.get("delivery_ok") is not True:
+        return
+    policy_stop = bool(record.get("policy_stop"))
+    guard_stop = bool(record.get("policy_guard_requested"))
+    end_status = str(record.get("execution_status") or "")
+    if not end_status:
+        end_status = str(record.get("status") or "")
+    saved_send.settle_plain_reaction(
+        gateway.runtime,
+        target_ctx,
+        record,
+        status=end_status,
+        refused=policy_stop or guard_stop,
+    )
 
 
 def end_stranded(gateway, ctx) -> None:
