@@ -168,6 +168,12 @@ export const ReuseThumbImg: React.FC<{ id: string; className?: string }> = ({ id
   return <span className="cp-ficon" aria-hidden="true"><ImageOff /></span>;
 };
 
+/** 一张受鉴权图片的 blob: 地址（还没取到、取不到时是 null）和破图时清缓存重拉：聊天头像这类自己画回退的小图用 */
+export function useShownImageUrl(id: string | undefined): [string | null, () => void] {
+  const [got, , onBroken] = useImage(id, 'thumb', Boolean(id));
+  return [got && typeof got === 'object' ? got.url : null, onBroken];
+}
+
 /** 用户消息里的图（sent），用户 11-20 选的方案 A：一张按原比例（常规横图最宽 360、竖图最宽 200；超宽横图最宽 420 且完整 contain 展示防裁白）；2、4 张两列方块；
  *  其余三列方块，超过 6 张第 6 格写 +N，点开都能翻到 */
 export const SentImages: React.FC<{ images: DrawnImage[] }> = ({ images }) => {

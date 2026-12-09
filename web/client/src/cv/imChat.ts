@@ -3,20 +3,23 @@
  * - 外边界一次校验并归一化 8 个 im_* RPC 回包与三态发信回执；
  * - 幂等 client_msg_id 生成（cvm_ + 24 位随机十六进制）；
  * - 5 分钟按群成员缓存判断、@ 触发解析/插词/高亮切分与未使用 mention 清理；
- * - 消息流去重合并与本地发送态对账（本页刚发的临时气泡在服务端真消息回来时合并掉）；
+ * - 会话行（头像、未读、免打扰、@ 我、最后一条和发送人）、置顶和文件夹行（数据约定 v86）；
+ * - 消息流去重合并、按发出时间从旧到新稳定排序与本地发送态对账（本页刚发的临时气泡在服务端真消息回来时合并掉）；
  * - 按会话的内存缓存：切回会话先显示上次内容，后台静默拉最新一页再合并；
  * - 活跃 3 秒 / 脏提示 12 秒 / 列表 10 秒 / 切走或后台 0 QPS 轮询策略；
  * - 转给管家 / 开新话题草稿格式化（仅预填草稿，绝不自动发送）。
  */
 import type {
+  PluginImChatFilter,
   PluginImMention,
   PluginImSendResult,
   PluginImTarget,
   PluginWorkbenchRpcResult,
 } from '@shared/api.interface';
+import { dayKey, shortWhen } from './format';
 import { safeHttpsUrl } from './plugins';
 
-export type ImChatFilter = 'all' | 'dm' | 'group';
+export type ImChatFilter = PluginImChatFilter;
 
 export const IM_MSG_POLL_ACTIVE_MS = 3_000;
 export const IM_MSG_POLL_DIRTY_BACKOFF_MS = 12_000;
@@ -33,6 +36,13 @@ export interface ImChatSummary {
   title: string;
   subtitle: string;
   avatarFallback: string;
+  /** 插件给的头像 key：插件声明 avatars 时经 im_avatars 换成网页图片，没有就画首字 */
+  avatarKey: string;
+  /** 有没有人 @ 我：me 是点名，all 是 @所有人 */
+  mention: 'none' | 'me' | 'all';
+  /** 群里最后一条是谁发的，副标题写成“某某：摘要” */
+  lastSenderName: string;
+  memberCount?: number;
   peerId: string;
   peerKind: string;
   muted: boolean;
@@ -45,12 +55,28 @@ export interface ImChatSummary {
   openUrl: string | null;
 }
 
+/** 文件夹行：插件把一批会话收进去（如“折叠的会话”），列表里只占一行，点进去在左栏原地看里面的会话 */
+export interface ImFolder {
+  folderId: string;
+  title: string;
+  avatarKey: string;
+  unreadHint: 'none' | 'dot' | 'count';
+  unreadCount: number;
+  /** 里面有几个会话 @ 了我、几个会话有新消息 */
+  mentionChats: number;
+  unreadChats: number;
+  lastTs: number | string;
+  /** 排在哪个会话后面（列表里它前面那一行的 chatId；空串是排第一） */
+  afterChatId: string;
+}
+
 export interface ImContact {
   contactId: string;
   kind: 'user' | 'bot';
   name: string;
   subtitle: string;
   avatarFallback: string;
+  avatarKey: string;
   existingChatId: string;
   hasChatted: boolean;
   isExternal: boolean;
@@ -82,6 +108,7 @@ export interface ImMessage {
     name: string;
     kind: 'user' | 'bot' | 'system';
     isSelf: boolean;
+    avatarKey: string;
   };
   msgType: string;
   text: string;
@@ -106,6 +133,7 @@ export interface ImMember {
   name: string;
   kind: 'user' | 'bot';
   subtitle: string;
+  avatarKey: string;
   isAll?: boolean;
 }
 
@@ -213,26 +241,36 @@ export function extractRpcError(raw: PluginWorkbenchRpcResult | PluginImSendResu
   };
 }
 
+function unreadHintOf(v: unknown): ImChatSummary['unreadHint'] {
+  const raw: string = asStr(v);
+  return raw === 'dot' || raw === 'count' ? raw : 'none';
+}
+
 function normalizeChat(raw: unknown): ImChatSummary | null {
   const o = asObj(raw);
+  if (asStr(o.row_kind) === 'folder') return null;
   const chatId: string = asStr(o.chat_id);
   if (!chatId) return null;
   const rawType: string = asStr(o.chat_type);
   const chatType: ImChatSummary['chatType'] = rawType === 'dm' || rawType === 'topic' ? rawType : 'group';
   const title: string = asStr(o.title) || chatId;
-  const rawHint: string = asStr(o.unread_hint);
-  const unreadHint: ImChatSummary['unreadHint'] = rawHint === 'dot' || rawHint === 'count' ? rawHint : 'none';
+  const rawMention: string = asStr(o.mention);
+  const memberCount: number | undefined = asNum(o.member_count);
   return {
     chatId,
     chatType,
     title,
     subtitle: asStr(o.subtitle),
     avatarFallback: asStr(o.avatar_fallback) || fallbackChar(title),
+    avatarKey: asStr(o.avatar_key),
+    mention: rawMention === 'me' || rawMention === 'all' ? rawMention : 'none',
+    lastSenderName: asStr(o.last_sender_name),
+    ...(memberCount !== undefined && memberCount > 0 ? { memberCount: Math.floor(memberCount) } : {}),
     peerId: asStr(o.peer_id),
     peerKind: asStr(o.peer_kind),
     muted: asBool(o.muted),
     external: asBool(o.external),
-    unreadHint,
+    unreadHint: unreadHintOf(o.unread_hint),
     unreadCount: Math.max(0, Math.floor(asNum(o.unread_count) ?? 0)),
     lastSnippet: asStr(o.last_snippet),
     lastTs: asTs(o.last_ts),
@@ -241,29 +279,64 @@ function normalizeChat(raw: unknown): ImChatSummary | null {
   };
 }
 
+function normalizeFolder(o: Record<string, unknown>, afterChatId: string): ImFolder | null {
+  const folderId: string = asStr(o.folder_id);
+  if (!folderId) return null;
+  const count = (v: unknown): number => Math.max(0, Math.floor(asNum(v) ?? 0));
+  return {
+    folderId,
+    title: asStr(o.title) || '其他会话',
+    avatarKey: asStr(o.avatar_key),
+    unreadHint: unreadHintOf(o.unread_hint),
+    unreadCount: count(o.unread_count),
+    mentionChats: count(o.mention_chats),
+    unreadChats: count(o.unread_chats),
+    lastTs: asTs(o.last_ts),
+    afterChatId,
+  };
+}
+
+/**
+ * 会话列表回包：`chats` 里按插件给的顺序混着会话行和文件夹行（`row_kind: "folder"`），文件夹记下它排在哪个会话后面；
+ * 首页可带 `pinned`（置顶的会话行，按置顶顺序）。旧页面不认文件夹行（没有 chat_id）会自然跳过。
+ */
 export function parseImChatsResult(raw: PluginWorkbenchRpcResult | undefined): {
   notModified: boolean;
   chats: ImChatSummary[];
+  folders: ImFolder[];
+  pinned: ImChatSummary[] | null;
   nextCursor: string;
   hasMore: boolean;
   rev: string;
-  readonlyNotice: string;
   error: ImRpcErrorInfo | null;
 } {
   const error = extractRpcError(raw);
   if (error) {
-    return { notModified: false, chats: [], nextCursor: '', hasMore: false, rev: '', readonlyNotice: '', error };
+    return { notModified: false, chats: [], folders: [], pinned: null, nextCursor: '', hasMore: false, rev: '', error };
   }
-  const chats: ImChatSummary[] = (Array.isArray(raw?.chats) ? raw.chats : [])
-    .map(normalizeChat)
-    .filter((c): c is ImChatSummary => c !== null);
+  const chats: ImChatSummary[] = [];
+  const folders: ImFolder[] = [];
+  for (const item of Array.isArray(raw?.chats) ? raw.chats : []) {
+    const o = asObj(item);
+    if (asStr(o.row_kind) === 'folder') {
+      const folder: ImFolder | null = normalizeFolder(o, chats.length ? chats[chats.length - 1].chatId : '');
+      if (folder) folders.push(folder);
+      continue;
+    }
+    const chat: ImChatSummary | null = normalizeChat(o);
+    if (chat) chats.push(chat);
+  }
+  const rawPinned: unknown = (raw as Record<string, unknown> | undefined)?.pinned;
   return {
     notModified: raw?.not_modified === true,
     chats,
+    folders,
+    pinned: Array.isArray(rawPinned)
+      ? rawPinned.map(normalizeChat).filter((c): c is ImChatSummary => c !== null)
+      : null,
     nextCursor: asStr(raw?.next_cursor),
     hasMore: raw?.has_more === true,
     rev: asStr(raw?.rev),
-    readonlyNotice: asStr(raw?.readonly_notice),
     error: null,
   };
 }
@@ -289,6 +362,7 @@ export function parseImContactsResult(raw: PluginWorkbenchRpcResult | undefined)
       name,
       subtitle: asStr(o.subtitle),
       avatarFallback: asStr(o.avatar_fallback) || fallbackChar(name),
+      avatarKey: asStr(o.avatar_key),
       existingChatId,
       hasChatted: asBool(o.has_chatted) || Boolean(existingChatId),
       isExternal: asBool(o.is_external),
@@ -407,6 +481,7 @@ function normalizeMessage(raw: unknown): ImMessage | null {
       name: asStr(s.name) || (asBool(s.is_self) ? '我' : '成员'),
       kind: senderKind,
       isSelf: asBool(s.is_self),
+      avatarKey: asStr(s.avatar_key),
     },
     msgType: asStr(o.msg_type) || 'text',
     text: typeof o.text === 'string' ? o.text : '',
@@ -435,9 +510,11 @@ export function parseImMessagesResult(raw: PluginWorkbenchRpcResult | undefined)
   if (error) {
     return { chatId: '', messages: [], nextCursor: '', hasMore: false, latestMsgId: '', readonlyPreserved: true, error };
   }
-  const messages: ImMessage[] = (Array.isArray(raw?.messages) ? raw.messages : [])
-    .map(normalizeMessage)
-    .filter((m): m is ImMessage => m !== null);
+  const messages: ImMessage[] = orderMessages(
+    (Array.isArray(raw?.messages) ? raw.messages : [])
+      .map(normalizeMessage)
+      .filter((m): m is ImMessage => m !== null),
+  );
   const latestMsgId: string = asStr(raw?.latest_msg_id) || (messages.length ? messages[messages.length - 1].msgId : '');
   return {
     chatId: asStr(raw?.chat_id),
@@ -474,6 +551,7 @@ export function parseImMembersResult(raw: PluginWorkbenchRpcResult | undefined):
       name,
       kind: asStr(o.kind) === 'bot' ? 'bot' : 'user',
       subtitle: asStr(o.subtitle),
+      avatarKey: asStr(o.avatar_key),
     });
   }
   const total: number | undefined = asNum(raw?.total);
@@ -622,14 +700,14 @@ export function mergeMessages(
   if (mode === 'prepend') {
     const existingIds = new Set<string>(existing.map((m: ImMessage) => m.msgId));
     const older: ImMessage[] = incoming.filter((m: ImMessage) => !existingIds.has(m.msgId));
-    return [...older, ...existing];
+    return orderMessages([...older, ...existing]);
   }
   const claimed: Set<string> = claimedLocals(existing, incoming);
   const kept: ImMessage[] = existing.filter((m: ImMessage) => !claimed.has(m.msgId));
   if (mode === 'replace') {
     const incomingIds = new Set<string>(incoming.map((m: ImMessage) => m.msgId));
     const localKeep: ImMessage[] = kept.filter((m: ImMessage) => m.localStatus && !incomingIds.has(m.msgId));
-    return dedupeOrdered([...incoming, ...localKeep]);
+    return orderMessages(dedupeOrdered([...incoming, ...localKeep]));
   }
   if (!incoming.length) return kept;
   const incomingById = new Map<string, ImMessage>(incoming.map((m: ImMessage) => [m.msgId, m]));
@@ -637,9 +715,7 @@ export function mergeMessages(
   const seen = new Set<string>(updated.map((m: ImMessage) => m.msgId));
   const fresh: ImMessage[] = incoming.filter((m: ImMessage) => !seen.has(m.msgId));
   // 新消息插到本地临时气泡前面：没认领的临时气泡始终贴在最下面
-  const firstLocal: number = updated.findIndex((m: ImMessage) => Boolean(m.localStatus));
-  if (firstLocal === -1) return [...updated, ...fresh];
-  return [...updated.slice(0, firstLocal), ...fresh, ...updated.slice(firstLocal)];
+  return orderMessages([...updated, ...fresh]);
 }
 
 /**
@@ -657,8 +733,25 @@ export function mergeRefresh(
   const server: ImMessage[] = kept.filter((m: ImMessage) => !m.localStatus);
   const latestIds = new Set<string>(latest.map((m: ImMessage) => m.msgId));
   const overlapAt: number = server.findIndex((m: ImMessage) => latestIds.has(m.msgId));
-  if (overlapAt === -1) return { messages: dedupeOrdered([...latest, ...locals]), keptOlder: false };
-  return { messages: dedupeOrdered([...server.slice(0, overlapAt), ...latest, ...locals]), keptOlder: true };
+  if (overlapAt === -1) return { messages: orderMessages(dedupeOrdered([...latest, ...locals])), keptOlder: false };
+  return { messages: orderMessages(dedupeOrdered([...server.slice(0, overlapAt), ...latest, ...locals])), keptOlder: true };
+}
+
+/**
+ * 消息按发出时间从旧到新稳定排序：同一时刻保持原来的先后，没有时间的跟在它前一条后面；本页刚发的临时气泡始终在最后。
+ * 插件一页给的是从新到旧还是从旧到新都一样画对。
+ */
+export function orderMessages(list: readonly ImMessage[]): ImMessage[] {
+  const server: ImMessage[] = list.filter((m: ImMessage) => !m.localStatus);
+  const locals: ImMessage[] = list.filter((m: ImMessage) => Boolean(m.localStatus));
+  let carry: number = Number.NEGATIVE_INFINITY;
+  const keyed = server.map((m: ImMessage, i: number) => {
+    const ts: number | null = tsSeconds(m.createdAt);
+    if (ts !== null) carry = ts;
+    return { m, i, ts: ts ?? carry };
+  });
+  keyed.sort((a, b) => a.ts - b.ts || a.i - b.i);
+  return [...keyed.map((k) => k.m), ...locals];
 }
 
 function dedupeOrdered(list: readonly ImMessage[]): ImMessage[] {
@@ -681,9 +774,16 @@ export interface ImThreadCache {
 
 export interface ImListCache {
   chats: ImChatSummary[];
+  folders: ImFolder[];
+  pinned: ImChatSummary[];
   nextCursor: string;
   hasMore: boolean;
   rev: string;
+}
+
+/** 列表缓存按“哪个视图”记：一种筛选，或者某个文件夹里面 */
+export function imListView(filter: ImChatFilter, folderId = ''): string {
+  return folderId ? `folder:${folderId}` : filter;
 }
 
 /** 每个聊天应用最多记住多少个会话的消息 */
@@ -719,6 +819,56 @@ export function parseImMediaResult(raw: PluginWorkbenchRpcResult | undefined): {
   return { image: { id, w: Math.max(0, asNum(raw?.w) ?? 0), h: Math.max(0, asNum(raw?.h) ?? 0) }, error: null };
 }
 
+/** im_avatars 回执：换到的头像（key → 网页图片编号）和这次没换到的 key */
+export function parseImAvatarsResult(raw: PluginWorkbenchRpcResult | undefined): {
+  avatars: Map<string, string>;
+  missing: string[];
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  const avatars = new Map<string, string>();
+  if (error) return { avatars, missing: [], error };
+  const o = asObj(raw);
+  for (const item of Array.isArray(o.avatars) ? o.avatars : []) {
+    const row = asObj(item);
+    const key: string = asStr(row.key);
+    const id: string = asStr(row.image_id);
+    if (key && /^[0-9a-f]{16,64}$/u.test(id)) avatars.set(key, id);
+  }
+  const missing: string[] = (Array.isArray(o.missing) ? o.missing : [])
+    .filter((k: unknown): k is string => typeof k === 'string' && k.trim().length > 0);
+  return { avatars, missing, error: null };
+}
+
+const WEEKDAYS: readonly string[] = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
+
+/** 会话列表右上角的时间：今天写时分，昨天写“昨天”，一周内写星期几，今年写几月几日，更早写年/月/日（上海时间） */
+export function listWhen(ts: number | string, nowSec: number = Date.now() / 1000): string {
+  const sec: number | null = tsSeconds(ts);
+  if (sec === null) return '';
+  const day: string = dayKey(sec);
+  if (day === dayKey(nowSec)) return shortWhen(sec, nowSec);
+  if (day === dayKey(nowSec - 86400)) return '昨天';
+  const [y, m, d] = day.split('-').map(Number);
+  const [ny, nm, nd] = dayKey(nowSec).split('-').map(Number);
+  const daysAgo: number = Math.round((Date.UTC(ny, nm - 1, nd) - Date.UTC(y, m - 1, d)) / 86400000);
+  if (daysAgo > 1 && daysAgo < 7) return WEEKDAYS[new Date(Date.UTC(y, m - 1, d)).getUTCDay()];
+  return y === ny ? `${m}月${d}日` : `${y}/${m}/${d}`;
+}
+
+/** 会话行第二行：群里写“发送人：摘要”，私聊只写摘要；没有最后一条时空着，不拿群简介凑 */
+export function chatPreview(c: ImChatSummary): string {
+  if (!c.lastSnippet) return '';
+  return c.chatType !== 'dm' && c.lastSenderName ? `${c.lastSenderName}：${c.lastSnippet}` : c.lastSnippet;
+}
+
+/** 文件夹行第二行：几个会话 @ 了你（红字）和几个会话有新消息 */
+export function folderPreview(f: ImFolder): { mention: string; rest: string } {
+  const mention: string = f.mentionChats > 0 ? `[${f.mentionChats}个会话有人@你]` : '';
+  const rest: string = f.unreadChats > 0 ? `${f.unreadChats}个会话有新消息` : mention ? '' : '没有新消息';
+  return { mention, rest };
+}
+
 /** 消息正文只是附件占位（如“[图片]”）时，图片或附件卡已经说明了，正文不再重复画 */
 export function isAttachmentPlaceholder(text: string, attachments: readonly ImAttachment[]): boolean {
   return attachments.length > 0 && /^\[[^\]\n]{1,12}\]$/u.test(text.trim());
@@ -732,13 +882,14 @@ export class ImChatMemory {
   private readonly lists = new Map<string, ImListCache>();
   private readonly threads = new Map<string, Map<string, ImThreadCache>>();
   private readonly media = new Map<string, ImMediaImage>();
+  private readonly avatars = new Map<string, string>();
 
-  list(appKey: string, filter: ImChatFilter): ImListCache | undefined {
-    return this.lists.get(`${appKey}\n${filter}`);
+  list(appKey: string, view: string): ImListCache | undefined {
+    return this.lists.get(`${appKey}\n${view}`);
   }
 
-  putList(appKey: string, filter: ImChatFilter, entry: ImListCache): void {
-    this.lists.set(`${appKey}\n${filter}`, entry);
+  putList(appKey: string, view: string, entry: ImListCache): void {
+    this.lists.set(`${appKey}\n${view}`, entry);
   }
 
   thread(appKey: string, chatId: string): ImThreadCache | undefined {
@@ -762,6 +913,22 @@ export class ImChatMemory {
 
   image(key: string): ImMediaImage | undefined {
     return this.media.get(key);
+  }
+
+  /** 头像 key 换到的网页图片编号（按应用分开记） */
+  avatar(appKey: string, avatarKey: string): string | undefined {
+    return this.avatars.get(`${appKey}\n${avatarKey}`);
+  }
+
+  putAvatar(appKey: string, avatarKey: string, imageId: string): void {
+    const key: string = `${appKey}\n${avatarKey}`;
+    this.avatars.delete(key);
+    this.avatars.set(key, imageId);
+    while (this.avatars.size > IM_MEDIA_CACHE_MAX) {
+      const oldest: string | undefined = this.avatars.keys().next().value;
+      if (oldest === undefined) break;
+      this.avatars.delete(oldest);
+    }
   }
 
   putImage(key: string, image: ImMediaImage): void {
@@ -813,6 +980,7 @@ export function filterMembersLocal(
       name: '所有人',
       kind: 'user',
       subtitle: opts.totalCount ? `通知群内全部 ${opts.totalCount} 位成员` : '通知群内全部成员',
+      avatarKey: '',
       isAll: true,
     });
   }
@@ -952,6 +1120,8 @@ export function filterChatsLocal(
   return chats.filter((c: ImChatSummary) => {
     if (filter === 'dm' && c.chatType !== 'dm') return false;
     if (filter === 'group' && c.chatType === 'dm') return false;
+    if (filter === 'unread' && !(c.unreadCount > 0 || c.unreadHint !== 'none' || c.dirty)) return false;
+    if (filter === 'mention' && c.mention === 'none') return false;
     if (!kw) return true;
     return c.title.toLowerCase().includes(kw)
       || c.subtitle.toLowerCase().includes(kw)

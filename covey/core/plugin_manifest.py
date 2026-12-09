@@ -132,6 +132,10 @@ WORKBENCH_CAPABILITY_KEYS = frozenset({
     "external_open",
     "refresh",
     "media_read",
+    "avatars",
+    "folders",
+    "filter_unread",
+    "filter_mention",
 })
 AUTH_MODES = ("multi_step", "fields", "none")
 AUTH_STEP_KINDS = ("qr", "scanned", "pin", "fields", "external_verify", "device_code")

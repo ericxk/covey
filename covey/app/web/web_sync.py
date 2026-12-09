@@ -2358,6 +2358,8 @@ class WebSync:
             action = str(payload.get("action") or "").strip()
             if action == "im_media":  # A picture takes seconds to fetch and send up: not in front of the chat's reads.
                 return "plugin-media"
+            if action == "im_avatars":  # A batch of avatars: neither in front of the chat's reads nor of its pictures.
+                return "plugin-avatar"
             if (action == "im_chats" and payload.get("since_rev")) or (action == "im_messages" and payload.get("after_msg_id")):
                 return "plugin-poll"  # The chat page's quiet refreshes: what the owner just clicked does not wait behind them.
             return "plugin-read" if action in web_plugins.READ_ACTIONS else "plugins"

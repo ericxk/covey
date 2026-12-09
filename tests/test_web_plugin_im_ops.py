@@ -69,6 +69,7 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                 "jsonrpc": "2.0",
                 "id": rid,
                 "result": {
+                    "echo": {"folder": params.get("folder", ""), "filter": params.get("filter", "")},
                     "chats": [
                         {
                             "chat_id": "c_group_1",
@@ -331,6 +332,28 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
             send({"jsonrpc": "2.0", "id": rid, "result": {"file_path": path, "mime_type": "image/png", "size_bytes": size}})
             continue
 
+        if method == "im.avatars":
+            import base64
+            import os
+
+            root = os.environ["COVEY_PLUGIN_DATA_DIR"]
+            os.makedirs(os.path.join(root, "avatars"), exist_ok=True)
+            # 1x1 PNG
+            png = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC")
+            rows = []
+            for key in params.get("keys") or []:
+                if key == "av_none":
+                    continue
+                path = os.path.join(root, "avatars", key + ".png")
+                if key == "av_out":
+                    path = os.path.join(os.path.dirname(root), "av_out.png")
+                with open(path, "wb") as out:
+                    out.write(png if key != "av_fake" else b"<svg/>")
+                rows.append({"key": key, "file_path": path, "size_bytes": os.path.getsize(path)})
+            rows.append({"key": "not_asked", "file_path": os.path.join(root, "avatars", "av_ok.png")})
+            send({"jsonrpc": "2.0", "id": rid, "result": {"avatars": rows}})
+            continue
+
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"unknown method {method}"}})
     """
 )
@@ -379,6 +402,10 @@ def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True, media_read:
                         "read_never_marks_read": True,
                         "dirty_hint_realtime": True,
                         "media_read": media_read,
+                        "avatars": media_read,
+                        "folders": media_read,
+                        "filter_unread": media_read,
+                        "filter_mention": media_read,
                     },
                     "open_external_label": "在原应用打开",
                 },
@@ -538,6 +565,39 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_messages", "after_msg_id": "m9"}}), "plugin-poll")
         self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_chats", "since_rev": "r1"}}), "plugin-poll")
         self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_messages", "chat_id": "c1"}}), "plugin-read")
+
+    def test_im_avatars_batch_reads_inside_the_plugin_data_dir_and_maps_keys_to_page_images(self):
+        self.sync.inbox_once()
+        base = {"action": "im_avatars", "plugin_id": "demo-im"}
+        got = self._run_op(**base, keys=["av_ok", "av_ok", "av_out", "av_fake", "av_none"])
+        self.assertEqual(got["state"], "done")
+        shown = {row["key"]: row["image_id"] for row in got["data"]["avatars"]}
+        self.assertEqual(set(shown), {"av_ok"})  # 重复的 key 只换一次，插件多给的不认
+        self.assertRegex(shown["av_ok"], r"^[0-9a-f]{32}$")
+        self.assertEqual(got["data"]["missing"], ["av_out", "av_fake", "av_none"])
+        self.assertNotIn("file_path", json.dumps(got["data"]))
+
+        plain = self._run_op(**{**base, "plugin_id": "readonly-im"}, keys=["av_ok"])
+        self.assertEqual(plain["data"]["error_code"], "unsupported")
+        for bad in ([], ["x"] * (web_plugins.IM_AVATAR_KEYS_MAX + 1), [""], [7], "av_ok"):
+            with self.subTest(keys=bad):
+                self.assertEqual(self._run_op(**base, keys=bad)["state"], "failed")
+
+        lane = app_web.WebSync.lane_of
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_avatars", "keys": ["a"]}}), "plugin-avatar")
+
+    def test_im_chats_passes_folder_and_the_unread_and_mention_filters(self):
+        self.sync.inbox_once()
+        base = {"action": "im_chats", "plugin_id": "demo-im"}
+        for flt in ("unread", "mention", "dm"):
+            with self.subTest(filter=flt):
+                got = self._run_op(**base, filter=flt)
+                self.assertEqual(got["state"], "done")
+                self.assertEqual(got["data"]["echo"]["filter"], flt)
+        inside = self._run_op(**base, folder="f_box")
+        self.assertEqual(inside["data"]["echo"]["folder"], "f_box")
+        self.assertEqual(self._run_op(**base, filter="pinned")["state"], "failed")
+        self.assertEqual(self._run_op(**base, folder="x" * 129)["state"], "failed")
 
     def test_contract_v81_lanes_and_v80_compatibility(self):
         self.assertGreaterEqual(web_sync.CONTRACT_VERSION, 81)

@@ -1,10 +1,11 @@
 /**
  * 通用 im_chat 工作台聊天客户端（零平台硬编码、全内存态、遵守 tokens.css 与 12 条手机红线）：
  * - 桌面端双栏融合（292px 会话/搜索栏 + 消息流与输入卡），分屏窄格与手机端自动切单栏钻取全屏（无底栏）；
- * - 支持全部/私聊/群聊筛选、脏圆点、只读浏览不标已读轻标识；
+ * - 会话行照常见聊天软件排：图片头像（取不到画首字）、角上未读数（免打扰变灰）、@ 我红字、最后一条“发送人：摘要”和时间、免打扰小铃铛；
+ * - 全部/未读/@我/私聊/群聊筛选（未读、@我 要插件声明）、置顶头像架、文件夹行（点进去在左栏原地看里面的会话）；
  * - 搜联系人（区分已聊/未聊，点未聊走 im_open_dm 进空白草稿绝不发空消息）与搜群（500ms 防抖/回车 + 索引延迟轻提示）；
  * - 消息流支持上拉翻页、引用块、图片缩略图（插件声明 media_read 时经 im_media 换成网页图片，点开放大）与附件卡、@ 高亮、
- *   以及「引用回复」「转给管家」「开新话题」（仅预填草稿不自动发）；
+ *   以及悬停（手机点一下消息）才出现的「引用回复」「转给管家」「开新话题」（仅预填草稿不自动发）；
  * - 输入框向上浮出 @ 群成员选择器（5 分钟缓存、大群截断提示、↑↓ Enter、附带结构化 mentions[]）；
  * - 四层幂等三态发信（发送中 / ✓ 已发出 / 发送状态不确定请勿盲目重发）与 -32008 缺权限/登录引导横幅。
  */
@@ -14,18 +15,19 @@ import {
   AlertTriangle,
   ArrowLeft,
   AtSign,
+  BellOff,
   Check,
   CornerUpLeft,
   ExternalLink,
   FileText,
   Image as ImageIcon,
+  Inbox,
   MessageSquarePlus,
   Paperclip,
   RefreshCw,
   Search,
   Send,
   ShieldAlert,
-  ShieldCheck,
   Users,
   X,
 } from 'lucide-react';
@@ -36,22 +38,26 @@ import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { shortWhen } from './format';
 import { withQuote } from './progressData';
-import { SentImages } from './TurnImages';
+import { SentImages, useShownImageUrl } from './TurnImages';
 import type { WorkbenchAppItem } from './workbenchApps';
 import {
   applyMentionPick,
   avatarToneIndex,
+  chatPreview,
   detectAtTrigger,
   filterMembersLocal,
+  folderPreview,
   formatAttachmentSize,
   formatDuration,
   formatImMessageDraft,
   isAttachmentPlaceholder,
+  listWhen,
   splitMentionSegments,
   type ImAttachment,
   type ImChatFilter,
   type ImChatSummary,
   type ImContact,
+  type ImFolder,
   type ImMediaImage,
   type ImMember,
   type ImMessage,
@@ -61,11 +67,45 @@ import './imChat.css';
 
 const NEW_TOPIC_DRAFT_KEY = '__new_topic__';
 
-const FILTER_TABS: readonly { key: ImChatFilter; label: string }[] = [
+/** 筛选页签：未读、@我 只在插件声明了对应能力时出现 */
+const FILTER_TABS: readonly { key: ImChatFilter; label: string; cap?: string }[] = [
   { key: 'all', label: '全部' },
+  { key: 'unread', label: '未读', cap: 'filter_unread' },
+  { key: 'mention', label: '@我', cap: 'filter_mention' },
   { key: 'dm', label: '私聊' },
   { key: 'group', label: '群聊' },
 ];
+
+/** 头像：有网页图片编号就画图，没有或取不到画首字；角上可以挂未读数或小圆点 */
+const ImAvatar: React.FC<{
+  imageId?: string;
+  fallback: React.ReactNode;
+  tone: number;
+  size?: 'sm' | 'lg';
+  extra?: string;
+  children?: React.ReactNode;
+}> = ({ imageId, fallback, tone, size, extra, children }) => {
+  const [url, onBroken] = useShownImageUrl(imageId);
+  const cls: string = ['im-av', 'round', `tone-${tone}`, size, url ? 'has-img' : '', extra].filter(Boolean).join(' ');
+  return (
+    <span className={cls} aria-hidden="true">
+      {url ? <img src={url} alt="" className="im-av-img" decoding="async" draggable={false} onError={onBroken} /> : <span>{fallback}</span>}
+      {children}
+    </span>
+  );
+};
+
+/** 头像角上的未读：有数写数（免打扰变灰），只有“有新消息”时一个小圆点 */
+const UnreadMark: React.FC<{ count: number; dot: boolean; muted: boolean }> = ({ count, dot, muted }) => {
+  if (count > 0) {
+    return (
+      <span className={`im-av-num${muted ? ' is-muted' : ''}`} aria-label={`${count} 条未读`}>
+        {count > 99 ? '99+' : count}
+      </span>
+    );
+  }
+  return dot ? <i className={`im-av-dirty${muted ? ' is-muted' : ''}`} /> : null;
+};
 
 function formatImClock(ts: number | string): string {
   if (typeof ts === 'number' && ts > 0) {
@@ -186,6 +226,8 @@ export const ImChatApp: React.FC<{
   const [mentionTrigger, setMentionTrigger] = useState<{ start: number; end: number; query: string } | null>(null);
   const [mentionForceOpen, setMentionForceOpen] = useState<boolean>(false);
   const [mentionIdx, setMentionIdx] = useState<number>(0);
+  // 手机上点一下哪条消息就露出它的操作条（桌面靠悬停）
+  const [actsMsgId, setActsMsgId] = useState<string>('');
 
   const composerRef = useRef<HTMLTextAreaElement>(null);
   const feedRef = useRef<HTMLDivElement>(null);
@@ -385,15 +427,11 @@ export const ImChatApp: React.FC<{
   };
 
   const activeChatTitle: string = im.draftDm?.title || im.selectedChat?.title || app.title;
+  // 会话头第二行只写人数（群）；私聊不写，草稿写“新私聊”
   const activeChatSubtitle: string = im.draftDm
     ? [im.draftDm.subtitle, '新私聊'].filter(Boolean).join(' · ')
-    : im.selectedChat
-      ? [
-          im.selectedChat.chatType === 'dm' ? '私聊' : im.selectedChat.chatType === 'topic' ? '话题群' : '群聊',
-          im.selectedChat.subtitle,
-        ]
-          .filter(Boolean)
-          .join(' · ')
+    : im.selectedChat?.memberCount && im.selectedChat.chatType !== 'dm'
+      ? `${im.selectedChat.memberCount} 人`
       : '';
   const activeOpenUrl: string | null = im.draftDm?.openUrl || im.selectedChat?.openUrl || app.externalUrl;
 
@@ -450,10 +488,8 @@ export const ImChatApp: React.FC<{
 
   const renderChatRow = (c: ImChatSummary): React.ReactNode => {
     const isOn: boolean = !im.draftDm && im.selectedChatId === c.chatId;
-    const toneIdx: number = avatarToneIndex(c.chatId);
-    const timeText: string = formatImClock(c.lastTs);
-    const hasDot: boolean = c.dirty || c.unreadHint === 'dot';
-    const hasCount: boolean = c.unreadHint === 'count' && c.unreadCount > 0;
+    const timeText: string = listWhen(c.lastTs);
+    const count: number = c.unreadHint === 'count' ? c.unreadCount : 0;
     return (
       <button
         key={c.chatId}
@@ -462,28 +498,67 @@ export const ImChatApp: React.FC<{
         data-testid={`im-chat-row-${c.chatId}`}
         onClick={() => im.selectChat(c.chatId, c)}
       >
-        <span className={`im-av tone-${toneIdx}${c.chatType === 'dm' ? ' round' : ''}`} aria-hidden="true">
-          <span>{c.avatarFallback}</span>
-          {hasDot ? <i className="im-av-dirty" title="有新动态（不标已读）" /> : null}
-        </span>
+        <ImAvatar imageId={im.avatarImageId(c.avatarKey)} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
+          <UnreadMark count={count} dot={c.dirty || c.unreadHint === 'dot'} muted={c.muted} />
+        </ImAvatar>
         <div className="im-chat-meta">
           <div className="im-chat-top">
             <span className="im-chat-name">{c.title}</span>
+            {c.external ? <span className="im-mini-tag short">外部</span> : null}
+            {c.peerKind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
             {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
           </div>
           <div className="im-chat-sub">
-            <span className="im-chat-snip">{c.lastSnippet || c.subtitle || (c.chatType === 'dm' ? '私聊' : '群聊')}</span>
-            {c.chatType !== 'dm' ? <span className="im-mini-tag short">群</span> : null}
-            {hasCount ? (
-              <span className="im-unread-cnt short" aria-label={`${c.unreadCount} 条未读`}>
-                {c.unreadCount > 99 ? '99+' : c.unreadCount}
-              </span>
-            ) : null}
+            <span className="im-chat-snip">
+              {c.mention !== 'none' ? <span className="im-at-mark">{c.mention === 'all' ? '[@所有人]' : '[有人@我]'}</span> : null}
+              {chatPreview(c)}
+            </span>
+            {c.muted ? <BellOff className="im-mute-ic" aria-label="消息免打扰" /> : null}
           </div>
         </div>
       </button>
     );
   };
+
+  const renderFolderRow = (f: ImFolder): React.ReactNode => {
+    const words = folderPreview(f);
+    const timeText: string = listWhen(f.lastTs);
+    return (
+      <button
+        key={`folder:${f.folderId}`}
+        type="button"
+        className="im-chat-row is-folder"
+        data-testid={`im-folder-row-${f.folderId}`}
+        onClick={() => im.enterFolder(f)}
+      >
+        <ImAvatar imageId={im.avatarImageId(f.avatarKey)} fallback={<Inbox />} tone={0} extra="is-folder">
+          <UnreadMark count={f.unreadHint === 'count' ? f.unreadCount : 0} dot={f.unreadHint === 'dot'} muted />
+        </ImAvatar>
+        <div className="im-chat-meta">
+          <div className="im-chat-top">
+            <span className="im-chat-name">{f.title}</span>
+            {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
+          </div>
+          <div className="im-chat-sub">
+            <span className="im-chat-snip">
+              {words.mention ? <span className="im-at-mark">{words.mention}</span> : null}
+              {words.rest}
+            </span>
+          </div>
+        </div>
+      </button>
+    );
+  };
+
+  // 文件夹行按“排在哪个会话后面”插进列表；只在主列表的“全部”里出现
+  const showFolders: boolean = !im.openFolder && im.filter === 'all';
+  const foldersAt: Map<string, ImFolder[]> = useMemo(() => {
+    const at = new Map<string, ImFolder[]>();
+    for (const f of im.folders) at.set(f.afterChatId, [...(at.get(f.afterChatId) ?? []), f]);
+    return at;
+  }, [im.folders]);
+  const showPinned: boolean = !im.openFolder && im.filter === 'all' && im.pinned.length > 0;
+  const filterTabs = FILTER_TABS.filter((tb) => !tb.cap || app.capabilities[tb.cap]);
 
   return (
     <div
@@ -510,14 +585,7 @@ export const ImChatApp: React.FC<{
               ) : null}
               <div className="im-app-title-wrap">
                 <h1 className="im-app-title">{app.title}</h1>
-                {!desktop ? <span className="im-app-sub">{im.readonlyNotice}</span> : null}
               </div>
-              {desktop ? (
-                <span className="im-ro-pill short" title={im.readonlyNotice} data-testid="im-readonly-pill">
-                  <ShieldCheck aria-hidden="true" />
-                  <span>看消息不标已读</span>
-                </span>
-              ) : null}
               <button
                 type="button"
                 className={desktop ? 'im-ico-btn' : 'im-m-ico'}
@@ -536,7 +604,7 @@ export const ImChatApp: React.FC<{
                 type="search"
                 className="im-search-input"
                 value={im.searchQuery}
-                placeholder="搜联系人发起私聊、搜群聊…"
+                placeholder="搜索联系人和群"
                 aria-label="搜联系人或群聊"
                 data-testid="im-search-input"
                 onCompositionStart={() => { searchComposingRef.current = true; }}
@@ -565,9 +633,16 @@ export const ImChatApp: React.FC<{
               ) : null}
             </div>
 
-            {!isSearching ? (
+            {!isSearching && im.openFolder ? (
+              <div className="im-folder-hd" data-testid="im-folder-hd">
+                <button type="button" className="im-ico-btn" aria-label="回到会话列表" data-testid="im-folder-back" onClick={im.leaveFolder}>
+                  <ArrowLeft aria-hidden="true" />
+                </button>
+                <span className="im-folder-title">{im.openFolder.title}</span>
+              </div>
+            ) : !isSearching ? (
               <div className="im-seg-tabs" role="tablist" aria-label="会话筛选" data-testid="im-filter-tabs">
-                {FILTER_TABS.map((tb) => {
+                {filterTabs.map((tb) => {
                   const on: boolean = im.filter === tb.key;
                   return (
                     <button
@@ -615,9 +690,7 @@ export const ImChatApp: React.FC<{
                       data-testid={`im-contact-row-${ct.contactId}`}
                       onClick={() => void im.openContactDm(ct)}
                     >
-                      <span className={`im-av round tone-${avatarToneIndex(ct.contactId)}`} aria-hidden="true">
-                        {ct.avatarFallback}
-                      </span>
+                      <ImAvatar imageId={im.avatarImageId(ct.avatarKey)} fallback={ct.avatarFallback} tone={avatarToneIndex(ct.contactId)} />
                       <div className="im-chat-meta">
                         <div className="im-chat-top">
                           <span className="im-chat-name">{ct.name}</span>
@@ -661,14 +734,40 @@ export const ImChatApp: React.FC<{
               </div>
             ) : im.chatsLoading && !im.chats.length ? (
               <div className="im-empty-box" role="status">正在加载会话列表…</div>
-            ) : im.visibleChats.length === 0 ? (
+            ) : im.visibleChats.length === 0 && !(showFolders && im.folders.length) ? (
               <div className="im-empty-box">
-                <p>当前筛选下还没有会话</p>
-                <span>可在上方搜索联系人发起私聊，或搜索群聊名称。</span>
+                <p>{im.openFolder ? '这里面还没有会话' : '这里还没有会话'}</p>
+                <span>可以在上方搜联系人发起私聊，或者搜群名。</span>
               </div>
             ) : (
               <>
-                {im.visibleChats.map(renderChatRow)}
+                {showPinned ? (
+                  <div className="im-pin-shelf" role="list" aria-label="置顶" data-testid="im-pin-shelf">
+                    {im.pinned.map((c: ImChatSummary) => (
+                      <button
+                        key={`pin:${c.chatId}`}
+                        type="button"
+                        role="listitem"
+                        className={`im-pin-item${!im.draftDm && im.selectedChatId === c.chatId ? ' on' : ''}`}
+                        title={c.title}
+                        data-testid={`im-pin-${c.chatId}`}
+                        onClick={() => im.selectChat(c.chatId, c)}
+                      >
+                        <ImAvatar imageId={im.avatarImageId(c.avatarKey)} fallback={c.avatarFallback} tone={avatarToneIndex(c.chatId)}>
+                          <UnreadMark count={c.unreadHint === 'count' ? c.unreadCount : 0} dot={c.dirty || c.unreadHint === 'dot'} muted={c.muted} />
+                        </ImAvatar>
+                        <span className="im-pin-name">{c.title}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+                {showFolders ? (foldersAt.get('') ?? []).map(renderFolderRow) : null}
+                {im.visibleChats.map((c: ImChatSummary) => (
+                  <React.Fragment key={c.chatId}>
+                    {renderChatRow(c)}
+                    {showFolders ? (foldersAt.get(c.chatId) ?? []).map(renderFolderRow) : null}
+                  </React.Fragment>
+                ))}
                 {im.chatsHasMore ? (
                   <button
                     type="button"
@@ -690,8 +789,7 @@ export const ImChatApp: React.FC<{
         <section className="im-chat-pane" aria-label="聊天内容" data-testid="im-chat-pane">
           {!hasActivePane ? (
             <div className="im-empty-pane">
-              <p className="im-empty-pane-title">选择一个会话开始浏览</p>
-              <p className="im-empty-pane-sub">{im.readonlyNotice}</p>
+              <p className="im-empty-pane-title">选一个会话看消息</p>
             </div>
           ) : (
             <>
@@ -708,12 +806,11 @@ export const ImChatApp: React.FC<{
                       <ArrowLeft aria-hidden="true" />
                     </button>
                   ) : null}
-                  <span
-                    className={`im-av tone-${avatarToneIndex(im.selectedChatId || im.draftDm?.title || 'dm')}${!isGroupChat ? ' round' : ''}`}
-                    aria-hidden="true"
-                  >
-                    {im.selectedChat?.avatarFallback || (activeChatTitle ? Array.from(activeChatTitle)[0] : '?')}
-                  </span>
+                  <ImAvatar
+                    imageId={im.avatarImageId(im.selectedChat?.avatarKey ?? '')}
+                    fallback={im.selectedChat?.avatarFallback || (activeChatTitle ? Array.from(activeChatTitle)[0] : '?')}
+                    tone={avatarToneIndex(im.selectedChatId || im.draftDm?.title || 'dm')}
+                  />
                   <div className="im-chat-hdr-txt">
                     <h2 className="im-chat-hdr-title" data-testid="im-chat-title">{activeChatTitle}</h2>
                     <span className="im-chat-hdr-sub">{activeChatSubtitle}</span>
@@ -757,7 +854,7 @@ export const ImChatApp: React.FC<{
                       <span>{im.permError.reauthHint || im.permError.errorText}</span>
                       {im.permError.missingScopes.length > 0 ? (
                         <span className="im-perm-scopes">
-                          缺失权限：{im.permError.missingScopes.join('、')}
+                          还缺这些权限：{im.permError.missingScopes.join('、')}
                         </span>
                       ) : null}
                     </div>
@@ -836,7 +933,7 @@ export const ImChatApp: React.FC<{
                     {im.messages.length === 0 ? (
                       <div className="im-empty-box">
                         <p>这个会话里还没有消息</p>
-                        <span>{canSend ? '在下方输入框写一句即可发出。' : '当前会话为只读浏览模式。'}</span>
+                        <span>{canSend ? '在下面写一句就能发出去。' : '这里只能看消息。'}</span>
                       </div>
                     ) : (
                       im.messages.map((m: ImMessage) => {
@@ -845,20 +942,21 @@ export const ImChatApp: React.FC<{
                         return (
                           <article
                             key={m.msgId}
-                            className={`im-msg-item${m.sender.isSelf ? ' is-self' : ''}`}
+                            className={`im-msg-item${m.sender.isSelf ? ' is-self' : ''}${actsMsgId === m.msgId ? ' acts-on' : ''}`}
                             data-testid="im-msg-item"
                             data-local-status={m.localStatus || undefined}
+                            onClick={desktop ? undefined : () => setActsMsgId((cur: string) => (cur === m.msgId ? '' : m.msgId))}
                           >
-                            <span
-                              className={`im-av sm round tone-${avatarToneIndex(m.sender.id || m.sender.name)}`}
-                              aria-hidden="true"
-                            >
-                              {Array.from(m.sender.name)[0] ?? '?'}
-                            </span>
+                            <ImAvatar
+                              imageId={im.avatarImageId(m.sender.avatarKey)}
+                              fallback={Array.from(m.sender.name)[0] ?? '?'}
+                              tone={avatarToneIndex(m.sender.id || m.sender.name)}
+                              size="sm"
+                            />
                             <div className="im-msg-body-wrap">
                               <div className="im-msg-who">
                                 <span className="im-msg-sender">{m.sender.name}</span>
-                                {m.sender.kind === 'bot' ? <span className="im-mini-tag short">应用</span> : null}
+                                {m.sender.kind === 'bot' ? <span className="im-mini-tag short">机器人</span> : null}
                                 {when ? <span className="im-time-tag short">{when}</span> : null}
                               </div>
 
@@ -1002,7 +1100,7 @@ export const ImChatApp: React.FC<{
                     data-testid="im-mention-pop"
                   >
                     <div className="im-mention-hd">
-                      <span>选择提及成员（已按群缓存 5 分钟）</span>
+                      <span>选择要 @ 的人</span>
                       {desktop ? <span className="im-mention-kbd">↑↓ Enter</span> : null}
                     </div>
                     {im.membersLoading && !filteredMembers.length ? (
@@ -1044,7 +1142,7 @@ export const ImChatApp: React.FC<{
 
                 {!canSend ? (
                   <div className="im-readonly-dock" data-testid="im-readonly-dock">
-                    <span>当前应用仅声明只读浏览权限，不提供发信输入框。</span>
+                    <span>这里只能看消息</span>
                     {activeOpenUrl ? (
                       <a href={activeOpenUrl} target="_blank" rel="noopener noreferrer" className="im-perm-btn">
                         {app.openExternalLabel}

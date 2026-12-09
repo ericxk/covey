@@ -495,12 +495,98 @@ test('imChat：图片附件带 resource_key、im_media 回执只认图片编号�
 
   const chat = readCv('ImChatApp.tsx');
   const hook = readCv('useImChat.ts');
-  for (const gone of ['摘要占位', '脏提示加速', '已连脏提示', '幂等键', '四层幂等防重', '远端搜索', 'im-day-div']) {
+  for (const gone of [
+    '摘要占位', '脏提示加速', '已连脏提示', '幂等键', '四层幂等防重', '远端搜索', 'im-day-div',
+    '看消息不标已读', '不会标成已读', '不标已读）', '已按群缓存', '仅声明只读浏览权限', '只读浏览模式', 'im-readonly-pill',
+  ]) {
     assert.equal(chat.includes(gone) || hook.includes(gone), false, `不该再有：${gone}`);
   }
   assert.equal(hook.includes('shortKey'), false, '发出后不再显示 cvm_ 内部编号');
   assert.ok(chat.includes('<SentImages images='));
   assert.ok(hook.includes("action: 'im_media'"));
+});
+
+test('imChat v86：会话行带头像 key、@我、最后发送人和人数；文件夹行记住排在谁后面，旧页面跳过它；首页带置顶', () => {
+  const parsed = IM.parseImChatsResult({
+    chats: [
+      { row_kind: 'folder', folder_id: 'f_top', title: '收起来的', unread_hint: 'dot', mention_chats: 0, unread_chats: 0 },
+      { chat_id: 'c1', chat_type: 'group', title: '工具链讨论', avatar_key: 'av1', mention: 'me', last_sender_name: '林可',
+        last_snippet: '卡片能直接看吗', unread_hint: 'count', unread_count: 5, muted: true, member_count: 86 },
+      { row_kind: 'folder', folder_id: 'f1', title: '折叠的会话', unread_hint: 'dot', mention_chats: 8, unread_chats: 45 },
+      { chat_id: 'd1', chat_type: 'dm', title: '周远', last_snippet: '好', mention: 'oops' },
+    ],
+    pinned: [{ chat_id: 'p1', title: '评测周会', avatar_key: 'av_p1' }],
+    has_more: false,
+  });
+  assert.deepEqual(parsed.chats.map((c) => c.chatId), ['c1', 'd1']);
+  const c1 = parsed.chats[0];
+  assert.equal(c1.avatarKey, 'av1');
+  assert.equal(c1.mention, 'me');
+  assert.equal(c1.memberCount, 86);
+  assert.equal(c1.muted, true);
+  assert.equal(parsed.chats[1].mention, 'none', '不认识的 mention 当没有');
+  assert.deepEqual(parsed.folders.map((f) => [f.folderId, f.afterChatId]), [['f_top', ''], ['f1', 'c1']]);
+  assert.deepEqual(parsed.pinned.map((c) => c.chatId), ['p1']);
+  assert.equal(IM.parseImChatsResult({ chats: [] }).pinned, null, '没带 pinned 时不清掉已有的置顶');
+
+  assert.equal(IM.chatPreview(c1), '林可：卡片能直接看吗');
+  assert.equal(IM.chatPreview(parsed.chats[1]), '好', '私聊不写发送人');
+  assert.equal(IM.chatPreview({ ...c1, lastSnippet: '', subtitle: '群简介' }), '', '没有最后一条时不拿群简介凑');
+  assert.deepEqual(IM.folderPreview(parsed.folders[1]), { mention: '[8个会话有人@你]', rest: '45个会话有新消息' });
+
+  assert.deepEqual(IM.filterChatsLocal(parsed.chats, 'unread').map((c) => c.chatId), ['c1']);
+  assert.deepEqual(IM.filterChatsLocal(parsed.chats, 'mention').map((c) => c.chatId), ['c1']);
+  assert.equal(IM.imListView('all', 'f1'), 'folder:f1');
+  assert.equal(IM.imListView('unread'), 'unread');
+
+  const av = IM.parseImAvatarsResult({ avatars: [{ key: 'av1', image_id: 'abcdef0123456789' }, { key: 'bad', image_id: '../x' }], missing: ['av2'] });
+  assert.deepEqual([...av.avatars.entries()], [['av1', 'abcdef0123456789']]);
+  assert.deepEqual(av.missing, ['av2']);
+  const mem = new IM.ImChatMemory();
+  mem.putAvatar('app', 'av1', 'abcdef0123456789');
+  assert.equal(mem.avatar('app', 'av1'), 'abcdef0123456789');
+  assert.equal(mem.avatar('other', 'av1'), undefined, '头像编号按应用分开记');
+});
+
+test('imChat v86：消息不管插件给的是新到旧还是旧到新，都按发出时间从旧到新画，同一时刻保持原顺序，本页临时气泡在最后', () => {
+  const msg = (id, ts, extra = {}) => ({ msg_id: id, sender: { id: 'u', name: '甲' }, text: id, created_at: ts, ...extra });
+  const desc = IM.parseImMessagesResult({ messages: [msg('m3', 300), msg('m2', 200), msg('m1', 100)] });
+  assert.deepEqual(desc.messages.map((m) => m.msgId), ['m1', 'm2', 'm3']);
+  assert.equal(desc.latestMsgId, 'm3', '没给 latest_msg_id 时取最新的一条');
+  const tie = IM.orderMessages(IM.parseImMessagesResult({ messages: [msg('a', 100), msg('b', 100), msg('c', '')] }).messages);
+  assert.deepEqual(tie.map((m) => m.msgId), ['a', 'b', 'c'], '同一时刻和没时间的都不乱跳');
+  const local = { ...desc.messages[0], msgId: 'local_x', localStatus: 'sending', createdAt: 50 };
+  assert.deepEqual(IM.orderMessages([local, ...desc.messages]).map((m) => m.msgId), ['m1', 'm2', 'm3', 'local_x']);
+  const older = IM.parseImMessagesResult({ messages: [msg('m0', 50), msg('m-1', 10)] }).messages;
+  assert.deepEqual(IM.mergeMessages(desc.messages, older, 'prepend').map((m) => m.msgId), ['m-1', 'm0', 'm1', 'm2', 'm3']);
+  const fresh = IM.parseImMessagesResult({ messages: [msg('m5', 500), msg('m4', 400)] }).messages;
+  assert.deepEqual(IM.mergeMessages(desc.messages, fresh, 'append').map((m) => m.msgId), ['m1', 'm2', 'm3', 'm4', 'm5']);
+});
+
+test('imChat v86：列表时间今天写时分、昨天写昨天、一周内写星期几、今年写几月几日、更早写年/月/日', () => {
+  const now = Date.UTC(2026, 11, 9, 4, 0, 0) / 1000; // 上海 12-09 12:00（星期三）
+  assert.equal(IM.listWhen(now - 3600, now), '11:00');
+  assert.equal(IM.listWhen(now - 86400, now), '昨天');
+  assert.equal(IM.listWhen(now - 3 * 86400, now), '星期日');
+  assert.equal(IM.listWhen(now - 30 * 86400, now), '11月9日');
+  assert.equal(IM.listWhen(Date.UTC(2025, 0, 2, 4) / 1000, now), '2025/1/2');
+  assert.equal(IM.listWhen('', now), '');
+  assert.equal(IM.listWhen((now - 3600) * 1000, now), '11:00', '毫秒时间戳也认');
+});
+
+test('聊天页 v86：会话行照常见聊天软件排，置顶架、文件夹原地进入、头像走网页图片、操作条悬停才出现', () => {
+  const chat = readCv('ImChatApp.tsx');
+  for (const marker of ['data-testid="im-pin-shelf"', 'data-testid={`im-folder-row-', 'data-testid="im-folder-back"', 'useShownImageUrl',
+    'im-av-num', 'im-at-mark', 'BellOff', "cap: 'filter_unread'", "cap: 'filter_mention'", 'acts-on']) {
+    assert.ok(chat.includes(marker), `缺少：${marker}`);
+  }
+  assert.equal(chat.includes("c.chatType !== 'dm' ? <span className=\"im-mini-tag short\">群</span>"), false, '不再给群挂“群”字标签');
+  const hook = readCv('useImChat.ts');
+  assert.ok(hook.includes("action: 'im_avatars'"));
+  assert.ok(hook.includes("...(folderId ? { folder: folderId } : {})"));
+  const css = readCv('imChat.css');
+  assert.ok(css.includes('.cv .im-msg-item:hover .im-msg-acts'));
+  assert.ok(css.includes('.cv.m .im-msg-item.acts-on .im-msg-acts'));
 });
 
 test('开源边界：样张 A 与通用聊天新增文件零品牌词、样式零裸 hex 与 var(--accent)', () => {

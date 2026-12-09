@@ -59,6 +59,8 @@ IM_SEND_MAX_BYTES = 16 * 1024
 IM_TEXT_MAX_BYTES = 12 * 1024
 IM_MEDIA_MAX_BYTES = 2 * 1024
 IM_MEDIA_KINDS = ("image", "sticker")
+IM_AVATARS_MAX_BYTES = 16 * 1024
+IM_AVATAR_KEYS_MAX = 20
 WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
 WORKBENCH_ACTION_MAX_BYTES = 32 * 1024
 WORKBENCH_DIRTY_MAX_BYTES = 1024
@@ -77,6 +79,7 @@ IM_READ_ACTIONS = (
     "im_messages",
     "im_members",
     "im_media",
+    "im_avatars",
 )
 WORKBENCH_READ_ACTIONS = (*IM_READ_ACTIONS, "workbench_view")
 IM_WRITE_ACTIONS = ("im_send", "im_reply")
@@ -132,6 +135,7 @@ WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
     "im_messages": ("im.messages", 20.0, IM_MESSAGES_MAX_BYTES),
     "im_members": ("im.members", 15.0, IM_MEMBERS_MAX_BYTES),
     "im_media": ("im.media", 30.0, IM_MEDIA_MAX_BYTES),
+    "im_avatars": ("im.avatars", 30.0, IM_AVATARS_MAX_BYTES),
     "im_send": ("im.send", 20.0, IM_SEND_MAX_BYTES),
     "im_reply": ("im.reply", 20.0, IM_SEND_MAX_BYTES),
     "workbench_view": ("workbench.view", 15.0, WORKBENCH_VIEW_MAX_BYTES),
@@ -157,7 +161,7 @@ _VALID_CAPABILITIES = frozenset({
 _VALID_CATEGORIES = frozenset({"channel", "connector", "tool", "agent"})
 _VALID_UPGRADE_STATES = frozenset({"available", "needs_permission", "waiting_idle", "skipped", "failed"})
 _VALID_OP_STEP_KEYS = frozenset({"download", "verify", "unpack", "check", "install", "start", "stop", "remove"})
-_VALID_IM_FILTERS = frozenset({"all", "dm", "group"})
+_VALID_IM_FILTERS = frozenset({"all", "dm", "group", "unread", "mention"})
 _VALID_BADGE_TONES = frozenset({"neutral", "accent", "wait", "fail"})
 _VALID_SEND_OUTCOMES = frozenset({"SENT", "NOT_SENT", "UNCERTAIN"})
 _STEP_RUNNING = plugin_ops.VALID_STEP_STATES[1]
@@ -885,10 +889,10 @@ def _validate_json_obj(raw: Any, label: str, max_bytes: int) -> dict[str, Any]:
 def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[str, Any]:
     pid = _validate_plugin_id(payload, action, required=True)
     if action == "im_chats":
-        _check_keys(payload, ("action", "plugin_id", "entry_id", "cursor", "limit", "filter", "since_rev"), action)
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "cursor", "limit", "filter", "since_rev", "folder"), action)
         flt = str(payload.get("filter") or "all").strip()
         if flt not in _VALID_IM_FILTERS:
-            raise ValueError("filter 只能是 all、dm 或 group")
+            raise ValueError("filter 只能是 all、dm、group、unread 或 mention")
         return {
             "action": action,
             "plugin_id": pid,
@@ -897,6 +901,7 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "limit": _opt_int(payload, "limit", 1, 50, 30),
             "filter": flt,
             "since_rev": _opt_str(payload, "since_rev", None, "since_rev", 128),
+            "folder": _opt_str(payload, "folder", None, "folder", 128),
         }
 
     if action == "im_contacts_search":
@@ -976,6 +981,26 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
             **fields,
             "kind": kind,
+        }
+
+    if action == "im_avatars":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "keys"), action)
+        raw_keys = payload.get("keys")
+        if not isinstance(raw_keys, list) or not raw_keys:
+            raise ValueError("im_avatars 的 keys 要是非空列表")
+        if len(raw_keys) > IM_AVATAR_KEYS_MAX:
+            raise ValueError(f"im_avatars 一次最多 {IM_AVATAR_KEYS_MAX} 个头像")
+        keys: list[str] = []
+        for raw in raw_keys:
+            if not isinstance(raw, str) or not raw.strip() or len(raw.strip()) > 256:
+                raise ValueError("im_avatars 的头像 key 不合法")
+            if raw.strip() not in keys:
+                keys.append(raw.strip())
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "keys": keys,
         }
 
     if action == "im_members":
@@ -2185,6 +2210,7 @@ class WebPlugins:
             "im_messages": self._act_im_read,
             "im_members": self._act_im_read,
             "im_media": self._act_im_media,
+            "im_avatars": self._act_im_avatars,
             "im_send": self._act_im_write,
             "im_reply": self._act_im_write,
             "workbench_view": self._act_workbench_rpc,
@@ -2596,6 +2622,56 @@ class WebPlugins:
             self.runtime.log(f"plugin {pid} im.media picture not shown: {exc}")
             raise ValueError("这张图网页上显示不了，到原应用里看") from None
         return "已取到图片", {"image_id": shown["id"], "w": shown["w"], "h": shown["h"], "mime": shown["mime"] or mime}, False
+
+    def _act_im_avatars(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """Avatars on the chat page, a batch at a time: the plugin saves each picture in its own data directory (``im.avatars``
+        answers ``{avatars: [{key, file_path, size_bytes?}]}``), the Bridge reads them there the way ``im.media`` pictures are read
+        and puts them through the page's image channel. The receipt maps each key to an image id; keys without a picture come back
+        in ``missing`` so the page keeps the letter avatar."""
+        mgr = self.manager()
+        pid = clean["plugin_id"]
+        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_avatars"]
+        _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
+        if not entry.capabilities_dict().get("avatars"):
+            data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不提供头像"}
+            return data["error_text"], data, False
+        if self.put_image is None:
+            raise ValueError("网页图片通道还没准备好，稍后再试")
+        wanted: list[str] = list(clean["keys"])
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, {"keys": wanted}, timeout=timeout, is_write=False)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+        rows = resp.get("avatars") if isinstance(resp, dict) and _json_bytes(resp) <= max_bytes else None
+        if not isinstance(rows, list):
+            raise ValueError(f"{rpc_method} 返回格式异常")
+        data_dir = mgr.paths.plugin_data_dir(pid)
+        shown: list[dict[str, str]] = []
+        done: set[str] = set()
+        for row in rows:
+            key = row.get("key") if isinstance(row, dict) else None
+            if not isinstance(key, str) or key not in wanted or key in done:
+                continue
+            try:
+                picture, mime = plugin_media.read_picture(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
+            except plugin_media.MediaRefused as exc:
+                self.runtime.log(f"plugin {pid} im.avatars refused one: {exc}")
+                continue
+            try:
+                image = self.put_image(picture, mime)
+            except TimeoutError:
+                break  # The image channel is busy: the rest come back as missing and the page asks again later.
+            except ValueError as exc:
+                self.runtime.log(f"plugin {pid} im.avatars picture not shown: {exc}")
+                continue
+            done.add(key)
+            shown.append({"key": key, "image_id": image["id"]})
+        missing = [key for key in wanted if key not in done]
+        return f"已取到 {len(shown)} 个头像", {"avatars": shown, "missing": missing}, False
 
     def _act_im_write(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()

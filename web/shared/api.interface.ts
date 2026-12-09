@@ -4,7 +4,7 @@
 /** 这份网页（服务端和页面同一个构建）实现到的数据约定版本，同 docs/web.md「数据约定的版本」表的最新一行。
  * 服务端在 /openapi/sync/upsert、/openapi/sync/inbox 的响应里带上 contract（T1165，版本握手的第一步）：Covey 读到就记下对面是哪一版，
  * 退役旧约定的兼容分支前先看在用的网页都到了哪一版；旧服务端没有这个键，Covey 当它是不知道版本的旧网页。数据约定升版本时这里一起改 */
-export const CONTRACT_VERSION = 85;
+export const CONTRACT_VERSION = 86;
 
 /** memory_fix（v31）已下线：Covey 早就不认，网页也不再发，服务端按不认识的 kind 拒收；upgrade（v39）：检查更新、全部更新，见 UpgradePayload；quota_refresh（v42）：账号与额度的「刷新」，不带 topic_key、project_key，payload 空；topic_pin（v59）：网页侧栏的「置顶」，见 TopicPinPayload；topic_rename（v60）：给话题改名，见 TopicRenamePayload；topic_move（v66）：跨专项调整话题归属或移出专项，见 TopicMovePayload；project_rename（v66）：给专项改名，见 ProjectRenamePayload；project_avatar（v66）：更换专项负责人头像，见 ProjectAvatarPayload；topic_fetch（v68）：把超过 30 天、网页上已经没有的话题取回网页，要 topic_key、payload 空；steps_fetch（v70）：按需拉取某一轮的完整执行步骤与进展说明（通过回执 data 一次性返回，不膨胀常规同步库）；share_doc（v73）：把勾选的对话正文导出为飞书云文档并通过回执 data 返回文档链接；queue_edit（v75）：原地修改未开始排队任务的正文并保留排序与附件；bg_stop（v77）：停掉话题的受管本机长命令（payload 只有 bg_id），拒绝停外部 watch 进程；owner_send_act（v79）：在网页上直接确认代发草稿（发送/改后发送、不发送、选收件人、先问一句），见 OwnerSendActPayload；plugin_op（v80/v81）：插件中心管理与工作台通用 App/聊天插件读写透传动作，见 PluginOpPayload；note_op（v82）：旁栏精读笔记读写与飞书云文档创建/绑定/追加/覆盖校验，见 NoteOpPayload；v43：记忆中心与仓库（`memory:*` 键、MemoryEditPayloadV43、repos_* 设置操作、启动与换配置的 repos），全是可选字段，旧 Covey 不推新键时与 v42 行为相同 */
 export const OUTBOX_KINDS = ['say', 'answer', 'stop', 'reopen', 'seen', 'forget', 'tidy', 'tidy_decide', 'settings', 'dismiss', 'launch', 'switch', 'recover', 'project_finish', 'project_stop', 'memory_undo', 'revisit_cancel', 'bg_stop', 'memory_edit', 'upgrade', 'quota_refresh', 'schedule_save', 'schedule_remove', 'topic_pin', 'topic_rename', 'topic_move', 'project_rename', 'project_avatar', 'topic_fetch', 'steps_fetch', 'share_doc', 'queue_edit', 'owner_send_act', 'plugin_op', 'note_op'] as const;
@@ -3325,7 +3325,7 @@ export interface PluginDetailResponse {
 export const PLUGIN_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch', 'auth_poll', 'preview_status',
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm',
-  'im_messages', 'im_members', 'im_media', 'workbench_view',
+  'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
   'preview', 'preview_cancel', 'install', 'upgrade', 'rollback', 'uninstall',
@@ -3339,15 +3339,21 @@ export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
 /** 内存进入 CRITICAL（>= 85%）时需返回 503 让路的只读重拉取动作 */
 export const PLUGIN_HEAVY_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch',
-  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_messages', 'im_members', 'im_media', 'workbench_view',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 /** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
 export const PLUGIN_READ_DEDUPE_ACTIONS = [
   'im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm',
-  'im_messages', 'im_members', 'im_media', 'workbench_view',
+  'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 /** 敏感回执（_data 60 秒强擦）动作 */
 export const PLUGIN_SENSITIVE_DATA_ACTIONS = ['auth_start', 'auth_poll', 'auth_submit', 'secret_set'] as const;
+
+/** v86 会话列表筛选：未读、@我 要插件在能力里声明 filter_unread、filter_mention 才会出现 */
+export const PLUGIN_IM_CHAT_FILTERS = ['all', 'dm', 'group', 'unread', 'mention'] as const;
+export type PluginImChatFilter = (typeof PLUGIN_IM_CHAT_FILTERS)[number];
+/** v86 im_avatars 一次最多换几个头像 */
+export const PLUGIN_IM_AVATAR_KEYS_MAX = 20;
 
 export interface PluginImTarget {
   kind: 'contact';
@@ -3388,8 +3394,12 @@ export interface PluginOpPayload {
   version?: string;
   scrubbed?: boolean;
   cursor?: string;
-  filter?: 'all' | 'dm' | 'group';
+  filter?: PluginImChatFilter;
   since_rev?: string;
+  /** v86 im_chats：只拉这个文件夹里的会话（文件夹行的 folder_id） */
+  folder?: string;
+  /** v86 im_avatars：要换成网页图片的头像 key */
+  keys?: string[];
   query?: string;
   include_bots?: boolean;
   only_chatted?: boolean;
@@ -3600,6 +3610,9 @@ export interface PluginWorkbenchRpcResult {
   w?: number;
   h?: number;
   mime?: string;
+  /** v86 im_avatars：换到的头像（key → 网页图片编号）和没换到的 key */
+  avatars?: { key: string; image_id: string }[];
+  missing?: string[];
 }
 
 export type PluginOpResultData =

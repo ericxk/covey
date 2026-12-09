@@ -1,6 +1,7 @@
 /**
  * 通用 im_chat 聊天客户端状态与轮询 Hook（全内存态，绝不落库、不入全局记忆）：
- * - 会话列表加载、全部/私聊/群聊筛选、10 秒带 since_rev 轻刷、分页加载；切回应用先摆出上次的列表；
+ * - 会话列表加载、全部/未读/@我/私聊/群聊筛选、10 秒带 since_rev 轻刷、分页加载；切回应用先摆出上次的列表；
+ * - 置顶会话、文件夹行（点进去在左栏原地看里面的会话）；头像按批经 im_avatars 换成网页图片，换不到的画首字；
  * - 300ms 防抖或回车触发远端搜联系人（im_contacts_search）与搜群（im_chats_search）；
  * - 点击未聊联系人调 im_open_dm 进空白私聊草稿，绝不静默发空消息；
  * - 切到会话先显示内存里上次的消息再后台拉最新一页合并，没缓存才显示加载中；
@@ -27,10 +28,12 @@ import {
   IM_DIRTY_DEBOUNCE_MS,
   IM_SEARCH_DEBOUNCE_MS,
   imChatMemory,
+  imListView,
   mediaKey,
   isMemberCacheFresh,
   mergeMessages,
   mergeRefresh,
+  parseImAvatarsResult,
   parseImChatsResult,
   parseImChatsSearchResult,
   parseImContactsResult,
@@ -44,6 +47,7 @@ import {
   type ImChatFilter,
   type ImChatSummary,
   type ImContact,
+  type ImFolder,
   type ImMediaImage,
   type ImMember,
   type ImMessage,
@@ -63,10 +67,19 @@ interface CachedMembers {
 export interface UseImChatState {
   chats: ImChatSummary[];
   visibleChats: ImChatSummary[];
+  /** 列表里的文件夹行（只在“全部”里出现），各自记着排在哪个会话后面 */
+  folders: ImFolder[];
+  /** 置顶的会话（按置顶顺序） */
+  pinned: ImChatSummary[];
+  /** 正在看哪个文件夹里面；null 是在主列表 */
+  openFolder: ImFolder | null;
+  enterFolder: (folder: ImFolder) => void;
+  leaveFolder: () => void;
+  /** 头像 key 换到的网页图片编号；还没换到或换不到时 undefined，画首字 */
+  avatarImageId: (avatarKey: string) => string | undefined;
   chatsLoading: boolean;
   chatsHasMore: boolean;
   chatsError: string;
-  readonlyNotice: string;
   filter: ImChatFilter;
   setFilter: (next: ImChatFilter) => void;
   searchQuery: string;
@@ -116,14 +129,16 @@ export interface UseImChatState {
 
 /** 同时最多几张聊天图片在取：Bridge 那边图片单走一条道，多了也是排队 */
 const MEDIA_CONCURRENCY = 2;
-
-const DEFAULT_READONLY_NOTICE = '在这里看消息不会标成已读';
+/** 一批最多换几个头像（和 Bridge 的 IM_AVATAR_KEYS_MAX 一致），攒多久发一批 */
+const AVATAR_BATCH = 20;
+const AVATAR_GATHER_MS = 120;
 
 export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChatState {
   const qc = useQueryClient();
   const pluginId: string = app.pluginId;
   const entryId: string = app.entryId;
   const dirtyHintRealtime: boolean = Boolean(app.capabilities.dirty_hint_realtime);
+  const canAvatars: boolean = Boolean(app.capabilities.avatars);
 
   const [pageVisible, setPageVisible] = useState<boolean>(
     () => typeof document === 'undefined' || document.visibilityState === 'visible',
@@ -147,8 +162,11 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const [chatsNextCursor, setChatsNextCursor] = useState<string>(() => imChatMemory.list(app.key, 'all')?.nextCursor ?? '');
   const [chatsHasMore, setChatsHasMore] = useState<boolean>(() => imChatMemory.list(app.key, 'all')?.hasMore ?? false);
   const [chatsError, setChatsError] = useState<string>('');
-  const [readonlyNotice, setReadonlyNotice] = useState<string>(DEFAULT_READONLY_NOTICE);
   const [filter, setFilterState] = useState<ImChatFilter>('all');
+  const [folders, setFolders] = useState<ImFolder[]>(() => imChatMemory.list(app.key, 'all')?.folders ?? []);
+  const [pinned, setPinned] = useState<ImChatSummary[]>(() => imChatMemory.list(app.key, 'all')?.pinned ?? []);
+  const [openFolder, setOpenFolder] = useState<ImFolder | null>(null);
+  const [avatarRev, setAvatarRev] = useState<number>(0);
 
   const [searchQuery, setSearchQueryState] = useState<string>('');
   const [searchLoading, setSearchLoading] = useState<boolean>(false);
@@ -196,6 +214,13 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   const searchReqSeqRef = useRef<number>(0);
   const memberCacheRef = useRef<Map<string, CachedMembers>>(new Map());
   const prevDirtyRevRef = useRef<number>(app.dirtyRev);
+  const avatarQueueRef = useRef<{ waiting: Set<string>; missed: Set<string>; timer: number | null; running: boolean; off: boolean }>({
+    waiting: new Set(),
+    missed: new Set(),
+    timer: null,
+    running: false,
+    off: false,
+  });
 
   const runPluginOp = useCallback(
     async (payload: PluginOpPayload, timeoutMs = 20_000): Promise<OpResult> => {
@@ -247,6 +272,12 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     prevDirtyRevRef.current = app.dirtyRev;
     memberCacheRef.current.clear();
     setChats([]);
+    setFolders([]);
+    setPinned([]);
+    setOpenFolder(null);
+    avatarQueueRef.current.waiting.clear();
+    avatarQueueRef.current.missed.clear();
+    avatarQueueRef.current.off = false;
     setChatsNextCursor('');
     setChatsHasMore(false);
     setChatsError('');
@@ -271,29 +302,37 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     setRateLimitNote('');
   }, [app.key, app.dirtyRev]);
 
+  // 列表现在看的是哪个视图：一种筛选，或者某个文件夹里面；回包回来时视图已经换了就不要
+  const listView: string = imListView(filter, openFolder?.folderId ?? '');
+  const viewRef = useRef<string>(listView);
+  viewRef.current = listView;
+
   const fetchChatList = useCallback(
     async (opts: { silent?: boolean; cursor?: string; filterOverride?: ImChatFilter } = {}): Promise<void> => {
       if (opts.silent && listInFlightRef.current) return;
       if (opts.silent) listInFlightRef.current = true;
       const keyAtCall: string = activeKeyRef.current;
       const targetFilter: ImChatFilter = opts.filterOverride ?? filter;
+      const folderId: string = openFolder?.folderId ?? '';
+      const view: string = imListView(targetFilter, folderId);
       if (!opts.silent) {
         setChatsLoading(true);
         setChatsError('');
       }
-      const cachedList = imChatMemory.list(keyAtCall, targetFilter);
+      const cachedList = imChatMemory.list(keyAtCall, view);
       const payload: PluginOpPayload = {
         action: 'im_chats',
         plugin_id: pluginId,
         entry_id: entryId,
-        filter: targetFilter,
+        filter: folderId ? 'all' : targetFilter,
         limit: 40,
+        ...(folderId ? { folder: folderId } : {}),
         ...(opts.cursor ? { cursor: opts.cursor } : {}),
         ...(opts.silent && !opts.cursor && chatsRevRef.current ? { since_rev: chatsRevRef.current } : {}),
       };
       const res: OpResult = opts.silent ? await runPluginOp(payload, 15_000) : await runUserOp(payload, 15_000);
       if (opts.silent) listInFlightRef.current = false;
-      if (!aliveRef.current || activeKeyRef.current !== keyAtCall) return;
+      if (!aliveRef.current || activeKeyRef.current !== keyAtCall || viewRef.current !== view) return;
       if (!opts.silent) setChatsLoading(false);
       if (res.phase !== 'done') {
         if (!opts.silent) setChatsError(res.message || '暂时拉不到会话列表，稍后再试');
@@ -306,7 +345,6 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
         return;
       }
       setRateLimitNote('');
-      if (parsed.readonlyNotice) setReadonlyNotice(parsed.readonlyNotice);
       if (parsed.rev) chatsRevRef.current = parsed.rev;
       if (parsed.notModified) return;
       setChatsNextCursor(parsed.nextCursor);
@@ -317,29 +355,81 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             ...parsed.chats.filter((c: ImChatSummary) => !cachedList?.chats.some((p: ImChatSummary) => p.chatId === c.chatId)),
           ]
         : parsed.chats;
-      imChatMemory.putList(keyAtCall, targetFilter, {
+      // 文件夹和置顶跟着首页走；翻页只追加会话，不动它们
+      const nextFolders: ImFolder[] = opts.cursor ? [...(cachedList?.folders ?? []), ...parsed.folders] : parsed.folders;
+      const nextPinned: ImChatSummary[] = opts.cursor || parsed.pinned === null ? (cachedList?.pinned ?? []) : parsed.pinned;
+      imChatMemory.putList(keyAtCall, view, {
         chats: nextChats,
+        folders: nextFolders,
+        pinned: nextPinned,
         nextCursor: parsed.nextCursor,
         hasMore: parsed.hasMore,
         rev: parsed.rev,
       });
       setChats(nextChats);
+      setFolders(nextFolders);
+      setPinned(nextPinned);
     },
-    [entryId, filter, handleRpcError, pluginId, runPluginOp, runUserOp],
+    [entryId, filter, handleRpcError, openFolder, pluginId, runPluginOp, runUserOp],
   );
 
-  // 首屏自动拉取会话列表：内存里有这个筛选的列表就先摆出来，后台静默刷新
+  // 首屏自动拉取会话列表：内存里有这个视图（筛选或文件夹）的列表就先摆出来，后台静默刷新
   useEffect(() => {
     if (!paneActive) return;
-    const cachedList = imChatMemory.list(app.key, filter);
+    const cachedList = imChatMemory.list(app.key, listView);
     if (cachedList) {
       setChats(cachedList.chats);
+      setFolders(cachedList.folders);
+      setPinned(cachedList.pinned);
       setChatsNextCursor(cachedList.nextCursor);
       setChatsHasMore(cachedList.hasMore);
       chatsRevRef.current = cachedList.rev;
+    } else {
+      chatsRevRef.current = '';
     }
     void fetchChatList({ silent: Boolean(cachedList) });
-  }, [paneActive, app.key, filter, fetchChatList]);
+  }, [paneActive, app.key, listView, fetchChatList]);
+
+  const enterFolder = useCallback((folder: ImFolder): void => {
+    setOpenFolder(folder);
+    setChats(imChatMemory.list(activeKeyRef.current, imListView('all', folder.folderId))?.chats ?? []);
+    setFolders([]);
+    setChatsNextCursor('');
+    setChatsHasMore(false);
+  }, []);
+
+  const leaveFolder = useCallback((): void => setOpenFolder(null), []);
+
+  // 头像：把列表、置顶、文件夹、消息、搜索结果里还没换到的头像 key 攒一小会儿，按批换成网页图片
+  const flushAvatars = useCallback(async (): Promise<void> => {
+    const q = avatarQueueRef.current;
+    q.timer = null;
+    if (q.running || q.off || !q.waiting.size) return;
+    const keyAtCall: string = activeKeyRef.current;
+    const batch: string[] = Array.from(q.waiting).slice(0, AVATAR_BATCH);
+    batch.forEach((k: string) => q.waiting.delete(k));
+    q.running = true;
+    try {
+      const res: OpResult = await runPluginOp({ action: 'im_avatars', plugin_id: pluginId, entry_id: entryId, keys: batch }, 40_000);
+      if (!aliveRef.current || activeKeyRef.current !== keyAtCall) return;
+      if (res.phase !== 'done') {
+        batch.forEach((k: string) => q.missed.add(k));
+        return;
+      }
+      const parsed = parseImAvatarsResult(res.data as PluginWorkbenchRpcResult | undefined);
+      if (parsed.error) {
+        if (parsed.error.errorCode === 'unsupported') q.off = true;
+        batch.forEach((k: string) => q.missed.add(k));
+        return;
+      }
+      parsed.avatars.forEach((id: string, key: string) => imChatMemory.putAvatar(keyAtCall, key, id));
+      batch.filter((k: string) => !parsed.avatars.has(k)).forEach((k: string) => q.missed.add(k));
+      if (parsed.avatars.size) setAvatarRev((n: number) => n + 1);
+    } finally {
+      q.running = false;
+      if (q.waiting.size && !q.off) q.timer = window.setTimeout(() => void flushAvatars(), AVATAR_GATHER_MS);
+    }
+  }, [entryId, pluginId, runPluginOp]);
 
   const fetchMessages = useCallback(
     async (chatId: string, mode: 'replace' | 'refresh' | 'prepend' | 'append', cursor = ''): Promise<void> => {
@@ -443,6 +533,39 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
     });
   }, [messages, messagesHasMore, messagesNextCursor]);
 
+  useEffect(() => {
+    if (!canAvatars || !paneActive) return;
+    const q = avatarQueueRef.current;
+    if (q.off) return;
+    const keys: string[] = [
+      ...pinned.map((c: ImChatSummary) => c.avatarKey),
+      ...chats.map((c: ImChatSummary) => c.avatarKey),
+      ...folders.map((f: ImFolder) => f.avatarKey),
+      ...messages.map((m: ImMessage) => m.sender.avatarKey),
+      ...searchContacts.map((c: ImContact) => c.avatarKey),
+      ...searchChats.map((c: ImChatSummary) => c.avatarKey),
+    ];
+    for (const key of keys) {
+      if (!key || q.missed.has(key) || imChatMemory.avatar(app.key, key)) continue;
+      q.waiting.add(key);
+    }
+    if (q.waiting.size && q.timer === null && !q.running) {
+      q.timer = window.setTimeout(() => void flushAvatars(), AVATAR_GATHER_MS);
+    }
+  }, [app.key, canAvatars, chats, flushAvatars, folders, messages, paneActive, pinned, searchChats, searchContacts]);
+
+  useEffect(() => () => {
+    const q = avatarQueueRef.current;
+    if (q.timer !== null) window.clearTimeout(q.timer);
+    q.timer = null;
+  }, []);
+
+  // avatarRev 变了（换到新头像）就换一个新函数，让用到头像的地方重画
+  const avatarImageId = useMemo(
+    () => (avatarKey: string): string | undefined => (avatarRev >= 0 && avatarKey ? imChatMemory.avatar(app.key, avatarKey) : undefined),
+    [app.key, avatarRev],
+  );
+
   const selectChat = useCallback((chatId: string, chatHint?: ImChatSummary): void => {
     setDraftDm(null);
     setSelectedChatId(chatId);
@@ -470,6 +593,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           title: contact.name,
           subtitle: contact.subtitle,
           avatarFallback: contact.avatarFallback,
+          avatarKey: contact.avatarKey,
+          mention: 'none',
+          lastSenderName: '',
           peerId: contact.contactId,
           peerKind: contact.kind,
           muted: false,
@@ -522,6 +648,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
           title: parsed.draft.title,
           subtitle: parsed.draft.subtitle,
           avatarFallback: contact.avatarFallback,
+          avatarKey: contact.avatarKey,
+          mention: 'none',
+          lastSenderName: '',
           peerId: contact.contactId,
           peerKind: contact.kind,
           muted: false,
@@ -740,7 +869,7 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
       const optimisticId = `local_${clientMsgId}`;
       const optimistic: ImMessage = {
         msgId: optimisticId,
-        sender: { id: 'self', name: '我', kind: 'user', isSelf: true },
+        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
         msgType: 'text',
         text,
         mentions,
@@ -819,6 +948,9 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
             title: draftDm.title,
             subtitle: draftDm.subtitle,
             avatarFallback: draftDm.title ? Array.from(draftDm.title)[0] ?? '?' : '?',
+            avatarKey: '',
+            mention: 'none',
+            lastSenderName: '',
             peerId: draftDm.draftTarget?.contact_id ?? '',
             peerKind: 'user',
             muted: false,
@@ -971,10 +1103,15 @@ export function useImChat(app: WorkbenchAppItem, paneActive: boolean): UseImChat
   return {
     chats,
     visibleChats,
+    folders,
+    pinned,
+    openFolder,
+    enterFolder,
+    leaveFolder,
+    avatarImageId,
     chatsLoading,
     chatsHasMore,
     chatsError,
-    readonlyNotice,
     filter,
     setFilter: (next: ImChatFilter) => {
       chatsRevRef.current = '';

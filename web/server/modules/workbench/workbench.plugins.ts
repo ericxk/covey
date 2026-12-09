@@ -5,10 +5,13 @@
 import {
   PLUGIN_HEAVY_READ_ACTIONS,
   PLUGIN_ID_RE,
+  PLUGIN_IM_AVATAR_KEYS_MAX,
+  PLUGIN_IM_CHAT_FILTERS,
   PLUGIN_OP_ACTIONS,
   PLUGIN_READ_ACTIONS,
   PLUGIN_READ_DEDUPE_ACTIONS,
   PLUGIN_SENSITIVE_DATA_ACTIONS,
+  type PluginImChatFilter,
   type PluginImMention,
   type PluginImTarget,
   type PluginOpAction,
@@ -442,7 +445,7 @@ export function pluginOpShape(
     }
 
     case 'im_chats': {
-      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'cursor', 'limit', 'filter', 'since_rev'], action);
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'cursor', 'limit', 'filter', 'since_rev', 'folder'], action);
       if (bad) return { error: bad };
       const id = reqPluginId(payload, action);
       if (typeof id === 'object') return id;
@@ -454,12 +457,14 @@ export function pluginOpShape(
       if (isErr(limit)) return limit;
       const sinceRev = optText(payload.since_rev, 128, 'since_rev');
       if (isErr(sinceRev)) return sinceRev;
-      let flt: 'all' | 'dm' | 'group' | undefined;
+      const folder = optText(payload.folder, 128, 'folder');
+      if (isErr(folder)) return folder;
+      let flt: PluginImChatFilter | undefined;
       if (payload.filter !== undefined) {
-        if (payload.filter !== 'all' && payload.filter !== 'dm' && payload.filter !== 'group') {
-          return { error: 'filter 只能是 all、dm 或 group' };
+        if (!(PLUGIN_IM_CHAT_FILTERS as readonly unknown[]).includes(payload.filter)) {
+          return { error: 'filter 只能是 all、dm、group、unread 或 mention' };
         }
-        flt = payload.filter;
+        flt = payload.filter as PluginImChatFilter;
       }
       return {
         action,
@@ -469,6 +474,7 @@ export function pluginOpShape(
         ...(limit !== undefined ? { limit } : {}),
         ...(flt ? { filter: flt } : {}),
         ...(sinceRev ? { since_rev: sinceRev } : {}),
+        ...(folder ? { folder } : {}),
       };
     }
 
@@ -570,6 +576,24 @@ export function pluginOpShape(
         ...(limit !== undefined ? { limit } : {}),
         ...(afterMsg ? { after_msg_id: afterMsg } : {}),
       };
+    }
+
+    case 'im_avatars': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'keys'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const raw: unknown = payload.keys;
+      if (!Array.isArray(raw) || raw.length === 0) return { error: 'im_avatars 的 keys 要是非空列表' };
+      if (raw.length > PLUGIN_IM_AVATAR_KEYS_MAX) return { error: `im_avatars 一次最多 ${PLUGIN_IM_AVATAR_KEYS_MAX} 个头像` };
+      const keys: string[] = [];
+      for (const k of raw) {
+        if (typeof k !== 'string' || !k.trim() || k.trim().length > 256) return { error: 'im_avatars 的头像 key 不合法' };
+        if (!keys.includes(k.trim())) keys.push(k.trim());
+      }
+      return { action, plugin_id: id, ...(eid ? { entry_id: eid } : {}), keys };
     }
 
     case 'im_media': {

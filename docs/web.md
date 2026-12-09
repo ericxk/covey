@@ -894,6 +894,17 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 写飞书关联信息（`update_feishu_meta`，`doc_bind`、`doc_create` 和追加结果不确定时都走它）遇到不是 UTF-8 的 `note.md` 一律拒绝，回“笔记文件编码异常”，原文件一个字节不动：改写 frontmatter 会把读不出来的正文换成空的。`doc_create` 读完笔记就先拒绝，不去飞书建文档，也不导出机器人副本，免得飞书上留下一份没关联的空文档。
   - 强制覆盖飞书文档要带 `overwrite_check` 回给的一次性 `confirm_token`（`NoteOpPayload.confirm_token`、`NoteOpConflict.confirm_token`），用一次即作废。
 
+### 数据约定 v86：聊天会话列表对标常见聊天软件
+
+- **会话行新字段**（`im.chats` 回包 `chats[]`，全部可选）：`avatar_key`（插件自己的头像 key，不是网址）、`mention`（`me` 有人 @ 我、`all` @所有人，别的值当没有）、`last_sender_name`（群里最后一条是谁发的）、`member_count`（群人数，会话头第二行写“N 人”）。已有的 `muted`、`unread_count`、`unread_hint`、`last_snippet`、`last_ts` 照旧，页面现在都画出来；`subtitle` 不再当第二行的兜底，没有 `last_snippet` 时第二行空着。
+- **文件夹行**：`chats[]` 里可以夹 `{row_kind: "folder", folder_id, title, avatar_key?, unread_hint?, unread_count?, mention_chats?, unread_chats?, last_ts?}`，页面把它插在它前面那个会话后面（排第一就放最上面），只在“全部”里出现；点进去发 `im_chats` 带 `folder: <folder_id>`，插件回这个文件夹里的会话。文件夹行没有 `chat_id`，旧页面会跳过它。插件在入口能力里声明 `folders: true`。
+- **置顶**：首页（不带 `cursor` 的那次）回包可带 `pinned: [会话行…]`，按置顶顺序画成列表顶上的头像架；没带 `pinned` 时页面保留上次的置顶。
+- **筛选**：`filter` 多 `unread`、`mention` 两个值，插件声明 `filter_unread`、`filter_mention` 时页面才出这两个页签；网页服务端和 Bridge 都按 `all`、`dm`、`group`、`unread`、`mention` 五个值校验。
+- **`im_avatars`**：网页发 `plugin_op` `{action: "im_avatars", plugin_id, entry_id?, keys: [头像 key…]}`（1 到 20 个，去重）。Bridge 调插件 RPC `im.avatars`（参数 `{keys}`），插件把头像存到自己的数据目录，回 `{avatars: [{key, file_path, size_bytes?}]}`；Bridge 逐个按 v85 的路径核验读出来，走同一条图片通道送上网页，回执 `data` 只有 `{avatars: [{key, image_id}], missing: [没换到的 key]}`，不带路径。插件给了没问的 key 不认；图片通道忙时剩下的归进 `missing`，页面过一会再要。没声明 `avatars` 的插件回 `unsupported`，页面不再要、一直画首字。头像也挂在消息的 `sender.avatar_key`、联系人和群成员的 `avatar_key` 上。
+- **车道**：`im_avatars` 单走 `plugin-avatar`，不挡点击类读，也不挡聊天图片。
+- **消息顺序**：页面把每一页消息按 `created_at` 从旧到新稳定排序（同一时刻保持插件给的先后，没有时间的跟着前一条），插件一页给新到旧还是旧到新都能画对。
+- **兼容**：新字段都是可选的，旧插件照旧显示首字头像、没有置顶和文件夹；声明了新能力键的插件装到旧 Covey 上会因为不认识的能力键装不上，插件用 `engines.covey` 卡最低版本。
+
 ### 数据约定 v85：聊天插件看图
 
 - **能力和附件**：`im_chat` 入口在 `capabilities` 里声明 `media_read: true`，消息附件（图片、表情）带上插件自己的 `resource_key`，网页才去换真实图片；没声明或没带的照旧画附件卡。

@@ -1913,7 +1913,7 @@ class PluginKindIconsTest(unittest.TestCase):
 
 
 class WorkbenchAppsChatTest(unittest.TestCase):
-    """U53: 样张 A 工作台多 App 壳层与通用 im_chat 客户端规范与红线。"""
+    """U53、U57: 样张 A 工作台多 App 壳层与通用 im_chat 客户端规范与红线；会话列表照常见聊天软件排，不写开发说明。"""
 
     def read(self, rel: str) -> str:
         return (REPO / "web" / "client" / "src" / "cv" / rel).read_text(encoding="utf-8")
@@ -2006,7 +2006,7 @@ class WorkbenchAppsChatTest(unittest.TestCase):
         chat = self.read("ImChatApp.tsx")
         for marker in (
             'data-testid="im-chat-app"',
-            'data-testid="im-readonly-pill"',
+            'data-testid="im-pin-shelf"',
             'data-testid="im-perm-banner"',
             'data-testid="im-mention-pop"',
             'data-testid="im-send-btn"',
@@ -2018,6 +2018,11 @@ class WorkbenchAppsChatTest(unittest.TestCase):
         ):
             self.assertIn(marker, chat)
         self.assertIn("请勿盲目重发", im_ts)
+        # U57：会话行照常见聊天软件排，页面上不再写“看消息不标已读”这类说明
+        for marker in ("im-av-num", "im-at-mark", "BellOff", "renderFolderRow", "useShownImageUrl"):
+            self.assertIn(marker, chat)
+        for gone in ("im-readonly-pill", "看消息不标已读", "不会标成已读"):
+            self.assertNotIn(gone, chat + hook)
 
         host = self.read("WorkbenchAppPage.tsx")
         for tpl in ("im_chat", "external_link", "list_detail", "dashboard", "inbox_source"):
@@ -2096,7 +2101,8 @@ RULES = {"U1": "BandTest", "U2": "HeaderTest", "U3": "SpeakerRowTest", "U4": "Qu
          "U36": "GroupTopicsTest", "U46": "ButlerQuickLaunchTest", "U47": "PhoneNavTest", "U48": "FeedTiersTest",
          "U49": "ProjectBriefSchemeATest", "U52": "PluginsPageTest", "U53": "WorkbenchAppsChatTest",
          "U54": "PluginKindIconsTest",
-         "U55": "PluginAccountAndLoginTest", "U56": "ShareDialogTest"}
+         "U55": "PluginAccountAndLoginTest", "U56": "ShareDialogTest",
+         "U57": "WorkbenchAppsChatTest"}
 
 
 def decisions() -> list:
