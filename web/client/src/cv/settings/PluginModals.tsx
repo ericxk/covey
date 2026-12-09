@@ -1,10 +1,9 @@
 /**
  * 插件中心统一弹窗组：
- * 1. PluginPreviewModal：两段式安装/升级预检确认（权限、新增权限高亮、改名警告、非官方风险勾选、10 分钟倒计时）+ 6 步进度；
+ * 1. PluginPreviewModal：安装或更新前先预检，确认时只写几句人话（能力、联网、新增权限、非官方风险要勾“我知道了”），哈希照校验不显示，进度只写在一行里；
  * 2. PluginAuthDialog：统一登录（扫码 + 12 倍 PNG 保存、六位数字验证码、设备授权链接二维码、外部校验），几份凭证按顺序一次走完，
  *    会话逻辑在 ../pluginAuth.ts（父页面重渲染不重新发起、15 秒没回应停下、关弹窗取消后端会话）；
- * 3. PluginSecretModal：写后不回显密钥弹窗（恒空输入 + 两步清除）；
- * 4. PluginRollbackModal / PluginUninstallModal：单步回滚与卸载必清密钥确认弹窗。
+ * 3. PluginSecretModal：写后不回显密钥弹窗（恒空输入 + 两步清除）。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
@@ -22,10 +21,6 @@ import {
   Loader2,
   Lock,
   RefreshCw,
-  RotateCcw,
-  ShieldAlert,
-  ShieldCheck,
-  Trash2,
   X,
 } from 'lucide-react';
 import type {
@@ -40,9 +35,9 @@ import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { toast } from 'sonner';
 import {
-  PLUGIN_STEP_LABEL,
   formatPluginPublisher,
   formatPluginVersion,
+  plainPermissionLines,
   qrPngBytes,
   qrPngDataUrl,
   savePngFile,
@@ -59,11 +54,6 @@ function formatCountdown(sec: number): string {
   return `${m}:${String(r).padStart(2, '0')}`;
 }
 
-function formatBytes(n: number): string {
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / (1024 * 1024)).toFixed(1)} MB`;
-}
 
 /* ==================== 1. 安装 / 升级两段式预检 + 6 步进度弹窗 ==================== */
 
@@ -235,7 +225,6 @@ export const PluginPreviewModal: React.FC<{
   const expired: boolean = Boolean(preview?.expires_at && leftSec <= 0);
   const needsRiskAck: boolean = Boolean(preview?.unofficial_risk);
   const hasAddedPerms: boolean = Boolean(preview?.added_permissions?.length);
-  const shortSha: string = preview?.sha256 ? preview.sha256.slice(0, 12) : '';
   const versionLine: string = mode === 'upgrade' && currentVersion && preview?.version
     ? `${formatPluginVersion(currentVersion)} → ${formatPluginVersion(preview.version)}`
     : preview?.version
@@ -273,12 +262,10 @@ export const PluginPreviewModal: React.FC<{
       >
         <header className="plg-modal-hd">
           <div>
-            <h3>{mode === 'upgrade' ? `确认升级 · ${pluginName}` : `确认安装 · ${pluginName}`}</h3>
-            <p>
-              {[versionLine, preview?.source_name, preview?.publisher ? formatPluginPublisher(preview.publisher) : ''].filter(Boolean).join(' · ') || '安装前先核对哈希与权限'}
-            </p>
+            <h3>{mode === 'upgrade' ? `更新${pluginName}` : `安装${pluginName}`}</h3>
+            <p>{[preview?.publisher ? formatPluginPublisher(preview.publisher) : preview?.source_name, versionLine].filter(Boolean).join(' · ')}</p>
           </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭弹窗" onClick={cancelAndClose}>
+          <button type="button" className="plg-ico-close" aria-label="关闭" onClick={cancelAndClose}>
             <X aria-hidden="true" />
           </button>
         </header>
@@ -287,7 +274,7 @@ export const PluginPreviewModal: React.FC<{
           {stage === 'loading' ? (
             <div className="plg-center-box" role="status">
               <Loader2 className="plg-spin" aria-hidden="true" />
-              <span>正在下载预检信息并校验包哈希…</span>
+              <span>正在准备…</span>
             </div>
           ) : stage === 'error' ? (
             <div className="plg-notice fail" role="alert">
@@ -296,61 +283,38 @@ export const PluginPreviewModal: React.FC<{
             </div>
           ) : stage === 'confirm' && preview ? (
             <>
-              <div className="plg-sha-row">
-                <span className="plg-sha-lbl">SHA-256 指纹</span>
-                <code className="mono plg-sha-code">{shortSha || '未提供'}</code>
-                {preview.sha256 ? (
-                  <button
-                    type="button"
-                    className="plg-link-btn"
-                    onClick={() => {
-                      void navigator.clipboard.writeText(preview.sha256).then(
-                        () => toast.success('已复制完整 SHA-256 指纹'),
-                        () => toast.error('复制没成功'),
-                      );
-                    }}
-                  >
-                    <Copy aria-hidden="true" />
-                    <span>复制</span>
-                  </button>
-                ) : null}
-                <span className={`plg-countdown short${expired ? ' bad' : ''}`}>
-                  {expired ? '预检已过期' : `有效 ${formatCountdown(leftSec)}`}
-                </span>
-              </div>
-
               {preview.rename_from ? (
                 <div className="plg-notice warn" data-testid="preview-rename-warn">
                   <AlertTriangle aria-hidden="true" />
-                  <span>
-                    插件标识变更：<code className="mono">{preview.rename_from}</code> → <code className="mono">{pluginId}</code>，确认来源可信后再继续。
-                  </span>
+                  <span>插件改了标识：<code className="mono">{preview.rename_from}</code> → <code className="mono">{pluginId}</code>，确认来源可信再装。</span>
                 </div>
               ) : null}
 
               {hasAddedPerms ? (
                 <div className="plg-warn-card" data-testid="preview-added-perms">
-                  <div className="plg-warn-card-h">本次升级新增权限</div>
-                  <div className="plg-perm-list">
-                    {(preview.added_permissions ?? []).map((p) => (
-                      <div key={p.key} className="plg-perm-row">
-                        <ShieldAlert aria-hidden="true" />
-                        <div>
-                          <div className="plg-perm-t">{p.title}</div>
-                          <div className="plg-perm-d">{p.detail}</div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
+                  <div className="plg-warn-card-h">新版本要多给这些权限</div>
+                  <ul className="plg-plain-list">
+                    {(preview.added_permissions ?? []).map((p) => <li key={p.key}>{p.title}：{p.detail}</li>)}
+                  </ul>
                 </div>
               ) : null}
 
+              {(() => {
+                const plain = plainPermissionLines(preview.permissions);
+                return (
+                  <div data-testid="preview-permissions">
+                    {plain.lines.length ? (
+                      <ul className="plg-plain-list">{plain.lines.map((t: string) => <li key={t}>{t}</li>)}</ul>
+                    ) : (
+                      <p className="plg-plain-note">{preview.manifest_summary || '不用额外的网络或系统权限'}</p>
+                    )}
+                    {plain.network ? <p className="plg-plain-note">联网：{plain.network}</p> : null}
+                  </div>
+                );
+              })()}
+
               {preview.unofficial_risk ? (
                 <div className="plg-risk-card" data-testid="preview-unofficial-risk">
-                  <div className="plg-risk-h">
-                    <AlertTriangle aria-hidden="true" />
-                    <span>非官方协议与安全边界提醒</span>
-                  </div>
                   <p>{preview.unofficial_risk}</p>
                   <label className="plg-check-row">
                     <input
@@ -358,35 +322,16 @@ export const PluginPreviewModal: React.FC<{
                       checked={riskChecked}
                       onChange={(e: React.ChangeEvent<HTMLInputElement>) => setRiskChecked(e.target.checked)}
                     />
-                    <span>我已了解上述风险，继续{mode === 'upgrade' ? '升级' : '安装'}</span>
+                    <span>我知道了</span>
                   </label>
                 </div>
               ) : null}
 
-              {preview.permissions.length ? (
-                // 权限多时默认收起，只露一行“需要的权限（N 项）”；少的直接摊开
-                <details className="plg-sec-mini plg-perm-fold" open={preview.permissions.length <= 4} data-testid="preview-permissions">
-                  <summary className="plg-sec-mini-h">需要的权限（{preview.permissions.length} 项）</summary>
-                  <div className="plg-card-box">
-                    {preview.permissions.map((p) => (
-                      <div key={p.key} className="plg-perm-row">
-                        <ShieldCheck aria-hidden="true" />
-                        <div>
-                          <div className="plg-perm-t">{p.title}</div>
-                          <div className="plg-perm-d">{p.detail}</div>
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </details>
-              ) : (
-                <div className="plg-sec-mini-h" data-testid="preview-permissions">不需要额外的网络或系统权限</div>
-              )}
+              {preview.warnings?.length ? <p className="plg-plain-note">{preview.warnings.join('；')}</p> : null}
 
-              {preview.warnings?.length ? (
-                <div className="plg-notice neutral">
-                  <AlertTriangle aria-hidden="true" />
-                  <span>{preview.warnings.join('；')}</span>
+              {expired ? (
+                <div className="plg-notice neutral" role="status">
+                  <span>等得有点久，重新检查一下再装</span>
                 </div>
               ) : null}
 
@@ -397,52 +342,32 @@ export const PluginPreviewModal: React.FC<{
               ) : null}
             </>
           ) : (
-            <div data-testid="plugin-install-progress">
-              <div className="plg-op-head">
-                <span>
-                  {liveOp?.state === 'failed'
-                    ? '安装过程出错，可点下方重试'
-                    : liveOp?.state === 'canceled'
-                      ? '已取消安装'
-                      : '正在按步骤落位安装…'}
-                </span>
-                <span className="mono">{pct}%</span>
-              </div>
-              <div className="plg-op-bar">
-                <i style={{ width: `${pct}%` }} />
-              </div>
-              <div className="plg-op-steps">
-                {progressSteps.map((st) => (
-                  <div key={st.key} className={`plg-op-step ${st.state}`}>
-                    <span className="plg-op-ico" aria-hidden="true">
-                      {st.state === 'done' ? <Check /> : st.state === 'running' ? <Loader2 className="plg-spin" /> : st.state === 'failed' ? <X /> : <i />}
-                    </span>
-                    <span className="plg-op-name">{PLUGIN_STEP_LABEL[st.key] ?? st.key}</span>
-                    <span className="plg-op-meta">
-                      {st.cached
-                        ? '命中缓存'
-                        : st.done_bytes !== undefined && st.total_bytes
-                          ? `${formatBytes(st.done_bytes)} / ${formatBytes(st.total_bytes)}`
-                          : st.error || ''}
-                    </span>
-                  </div>
-                ))}
-              </div>
+            <div data-testid="plugin-install-progress" className="plg-op-line">
+              {liveOp?.state === 'failed' ? (
+                <span className="plg-op-fail">没装上：{progressSteps.find((st) => st.state === 'failed')?.error || '中途出错了'}。什么都没改，可以重试</span>
+              ) : liveOp?.state === 'canceled' ? (
+                <span>已取消</span>
+              ) : (
+                <>
+                  <Loader2 className="plg-spin" aria-hidden="true" />
+                  <span>{mode === 'upgrade' ? '更新中…' : '安装中…'}</span>
+                  <span className="plg-op-bar"><i style={{ width: `${pct}%` }} /></span>
+                </>
+              )}
             </div>
           )}
         </div>
 
-        <footer className="plg-modal-ft">
+        <footer className="plg-modal-ft pri-first">
           {stage === 'error' ? (
             <>
+              <button type="button" className="btn pri" onClick={() => void runPreview()}>重试</button>
               <button type="button" className="btn" onClick={onClose}>关闭</button>
-              <button type="button" className="btn pri" onClick={() => void runPreview()}>重新预检</button>
             </>
           ) : stage === 'confirm' ? (
             <>
-              <button type="button" className="btn" disabled={submitting} onClick={cancelAndClose}>取消</button>
               {expired ? (
-                <button type="button" className="btn pri" onClick={() => void runPreview()}>重新预检</button>
+                <button type="button" className="btn pri" onClick={() => void runPreview()}>重新检查</button>
               ) : (
                 <button
                   type="button"
@@ -452,26 +377,25 @@ export const PluginPreviewModal: React.FC<{
                   onClick={() => void commitInstall()}
                 >
                   {submitting
-                    ? '提交中…'
+                    ? (mode === 'upgrade' ? '更新中…' : '安装中…')
                     : mode === 'upgrade' && hasAddedPerms
-                      ? '同意新权限并升级'
+                      ? '同意并更新'
                       : mode === 'upgrade'
-                        ? '确认升级'
-                        : '确认安装'}
+                        ? '更新'
+                        : '安装'}
                 </button>
               )}
+              <button type="button" className="btn" disabled={submitting} onClick={cancelAndClose}>取消</button>
             </>
           ) : stage === 'progress' ? (
-            <>
-              {liveOp?.state === 'failed' ? (
-                <>
-                  <button type="button" className="btn" onClick={onClose}>关闭</button>
-                  <button type="button" className="btn pri" onClick={() => void runPreview()}>重试预检</button>
-                </>
-              ) : (
-                <button type="button" className="btn" onClick={onClose}>放到后台继续</button>
-              )}
-            </>
+            liveOp?.state === 'failed' ? (
+              <>
+                <button type="button" className="btn pri" onClick={() => void runPreview()}>重试</button>
+                <button type="button" className="btn" onClick={onClose}>关闭</button>
+              </>
+            ) : (
+              <button type="button" className="btn" onClick={onClose}>后台继续</button>
+            )
           ) : (
             <button type="button" className="btn" onClick={onClose}>取消</button>
           )}
@@ -639,7 +563,6 @@ export const PluginAuthDialog: React.FC<{
   const countdown: React.ReactNode = challenge?.expires_at ? (
     <div className="plg-auth-hint">
       有效期剩余 {formatCountdown(leftSec)}
-      {challenge.renew_count ? ` · 已自动续期 ${challenge.renew_count} 次` : ''}
     </div>
   ) : null;
 
@@ -653,10 +576,10 @@ export const PluginAuthDialog: React.FC<{
     );
   } else if (isErr14) {
     body = (
-      <div className="plg-notice warn" role="alert" data-testid="auth-errcode-14">
+      <div className="plg-notice warn" role="alert" data-testid="auth-session-replaced">
         <AlertTriangle aria-hidden="true" />
         <span>
-          微信会话已被其他设备重绑或手机端取消授权（errcode: -14）。本机已自动清理失效会话并保留你的配置，点下方重新扫码即可。
+          登录被别的设备顶掉了，或在手机上取消了授权。设置都还在，重新扫码就好。
         </span>
       </div>
     );
@@ -1099,207 +1022,6 @@ export const PluginSecretModal: React.FC<{
             </div>
           </footer>
         </form>
-      </section>
-    </div>
-  );
-
-  return createPortal(modal, portalRoot());
-};
-
-/* ==================== 4. 单步回滚确认弹窗 ==================== */
-
-export const PluginRollbackModal: React.FC<{
-  open: boolean;
-  pluginId: string;
-  pluginName: string;
-  currentVersion: string;
-  previousVersion: string;
-  onClose: () => void;
-}> = ({ open, pluginId, pluginName, currentVersion, previousVersion, onClose }) => {
-  const desktop: boolean = useIsDesktop();
-  const qc = useQueryClient();
-  const [busy, setBusy] = useState<boolean>(false);
-  const [err, setErr] = useState<string>('');
-
-  useEffect(() => {
-    if (open) setErr('');
-  }, [open]);
-  useEscapeClose(open, onClose, busy);
-
-  if (!open) return null;
-
-  const confirmRollback = async (): Promise<void> => {
-    setBusy(true);
-    setErr('');
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: { action: 'rollback', plugin_id: pluginId, version: previousVersion },
-      },
-      qc,
-    );
-    setBusy(false);
-    if (res.phase !== 'done') {
-      setErr(res.message || '回滚没成功，请稍后再试');
-      return;
-    }
-    toast.success(`已开始回滚到 ${formatPluginVersion(previousVersion)}`);
-    onClose();
-  };
-
-  const modal = (
-    <div
-      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
-    >
-      <section
-        className={desktop ? 'plg-modal sm' : 'st-popx plg-sheet'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`回滚 ${pluginName}`}
-        data-testid="plugin-rollback-modal"
-      >
-        <header className="plg-modal-hd">
-          <div>
-            <h3>回滚到上一版本</h3>
-            <p className="mono">{formatPluginVersion(currentVersion)} → {formatPluginVersion(previousVersion)}</p>
-          </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭弹窗" onClick={onClose}>
-            <X aria-hidden="true" />
-          </button>
-        </header>
-        <div className="plg-modal-bd">
-          <div className="plg-notice neutral">
-            <RotateCcw aria-hidden="true" />
-            <span>
-              已保存的配置和密钥会保留。回滚后会自动跳过故障版本 {formatPluginVersion(currentVersion)}，不会立刻又被自动升级升回去。
-            </span>
-          </div>
-          {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
-        </div>
-        <footer className="plg-modal-ft">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-          <button type="button" className="btn pri" disabled={busy} onClick={() => void confirmRollback()}>
-            {busy ? '回滚中…' : `确认回滚到 ${formatPluginVersion(previousVersion)}`}
-          </button>
-        </footer>
-      </section>
-    </div>
-  );
-
-  return createPortal(modal, portalRoot());
-};
-
-/* ==================== 5. 卸载插件确认弹窗（强制清除密钥，可选留数据） ==================== */
-
-export const PluginUninstallModal: React.FC<{
-  open: boolean;
-  pluginId: string;
-  pluginName: string;
-  hasDataDir: boolean;
-  dataSizeHint?: string;
-  onClose: () => void;
-  onUninstalled: () => void;
-}> = ({ open, pluginId, pluginName, hasDataDir, dataSizeHint, onClose, onUninstalled }) => {
-  const desktop: boolean = useIsDesktop();
-  const qc = useQueryClient();
-  const [keepData, setKeepData] = useState<boolean>(true);
-  const [busy, setBusy] = useState<boolean>(false);
-  const [err, setErr] = useState<string>('');
-
-  // 打开时恢复默认“保留数据”；卸载中和父页重渲染都不改用户的选择
-  useEffect(() => {
-    if (!open) return;
-    setKeepData(true);
-    setErr('');
-  }, [open]);
-  useEscapeClose(open, onClose, busy);
-
-  if (!open) return null;
-
-  const confirmUninstall = async (): Promise<void> => {
-    setBusy(true);
-    setErr('');
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: { action: 'uninstall', plugin_id: pluginId, keep_data: keepData },
-      },
-      qc,
-    );
-    setBusy(false);
-    if (res.phase !== 'done') {
-      setErr(res.message || '卸载没成功，请稍后再试');
-      return;
-    }
-    toast.success(`已卸载 ${pluginName}`);
-    onUninstalled();
-  };
-
-  const modal = (
-    <div
-      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
-      role="presentation"
-      onClick={(e: React.MouseEvent) => {
-        if (e.target === e.currentTarget && !busy) onClose();
-      }}
-    >
-      <section
-        className={desktop ? 'plg-modal sm' : 'st-popx plg-sheet'}
-        role="dialog"
-        aria-modal="true"
-        aria-label={`卸载 ${pluginName}`}
-        data-testid="plugin-uninstall-modal"
-      >
-        <header className="plg-modal-hd">
-          <div>
-            <h3>卸载「{pluginName}」</h3>
-            <p>卸载后会立即停止插件进程并移除安装包</p>
-          </div>
-          <button type="button" className="plg-ico-close" aria-label="关闭弹窗" onClick={onClose}>
-            <X aria-hidden="true" />
-          </button>
-        </header>
-        <div className="plg-modal-bd">
-          <div className="plg-notice warn" data-testid="uninstall-secret-wipe-notice">
-            <AlertTriangle aria-hidden="true" />
-            <span>已保存的密钥与登录凭证将被彻底删除，无法保留。</span>
-          </div>
-          {hasDataDir ? (
-            <label className="plg-check-block">
-              <input
-                type="checkbox"
-                checked={keepData}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => setKeepData(e.target.checked)}
-              />
-              <div>
-                <div className="plg-check-title">
-                  保留本地插件数据目录{dataSizeHint ? `（${dataSizeHint}，不含密钥）` : '（不含密钥）'}
-                </div>
-                <div className="plg-check-desc">重装同名插件不会自动继承旧数据，需要时可手动恢复</div>
-              </div>
-            </label>
-          ) : null}
-          {err ? <div className="plg-notice fail" role="alert"><span>{err}</span></div> : null}
-        </div>
-        <footer className="plg-modal-ft">
-          <button type="button" className="btn" disabled={busy} onClick={onClose}>取消</button>
-          <button
-            type="button"
-            className="btn plg-btn-danger"
-            disabled={busy}
-            data-testid="plugin-uninstall-confirm"
-            onClick={() => void confirmUninstall()}
-          >
-            <Trash2 aria-hidden="true" />
-            <span>{busy ? '卸载中…' : '确认卸载'}</span>
-          </button>
-        </footer>
       </section>
     </div>
   );

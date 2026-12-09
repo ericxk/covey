@@ -1,29 +1,21 @@
 /**
- * 插件 5 段式详情页（宿主垄断生命周期：data-plugin-section="enabled|config|info|updates|danger"）：
- * - 第 1 段：运行与启停（持久化 enabled 开关，切换不覆盖第 2 段未保存草稿；熔断态提供恢复启动）；
- * - 第 2 段：配置与登录（一行账号：几份凭证合成一句状态和一个登录入口；行内配置；渠道边界提示、受限 JSON Schema 表单、写后不回显密钥列表、条件保存栏）；
- * - 第 3–5 段默认收进一条「权限与详细信息」折叠栏，主画面只留开关、账号和设置：
- *   信息与权限（插件 ID/来源/运行方式/能力/安全边界/权限清单/主页，加脱敏日志和重启）、更新与回滚、卸载；
- *   有新版本时主画面另留一条提醒带「查看并升级」。
+ * 插件详情页（样张 A：单列点进去）：
+ * - 页头：类别图标、名字、一句话、启停开关、⋯（查看日志、重启只给有常驻进程的、卸载在菜单里原地二次确认）；
+ * - 出问题时页头下一条提示：说影响和下一步，只给一个按钮（出错、版本不兼容、要登录、要配置、有新版本要多给权限）；
+ * - 下面直接是这个插件的全部配置：一行账号、行内配置各成一组、插件设置页就地展开、清单字段、密钥；改一项存一项；
+ * - 页脚一行：版本 · 发布方 · 权限与说明（点开几句人话）。回滚、自动升级开关、检查更新、插件 ID 和运行方式不上页面。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
-  ArrowLeft,
-  ChevronDown,
-  ChevronRight,
-  ExternalLink,
+  ChevronLeft,
   FileText,
   Info,
-  KeyRound,
-  LogIn,
-  LogOut,
-  Plug,
+  MoreHorizontal,
   RefreshCw,
-  RotateCcw,
-  ShieldCheck,
   Trash2,
   X,
 } from 'lucide-react';
@@ -39,24 +31,20 @@ import type {
   PluginSettingsPageEntry,
   SettingsConfigPage,
 } from '@shared/api.interface';
+import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginDetail } from '@client/src/hooks/use-plugins';
 import { toast } from 'sonner';
-import { shortWhen } from '../format';
 import { accountSummaryOf, type AuthStep } from '../pluginAuth';
 import {
-  PLUGIN_CAP_LABEL,
-  PLUGIN_STATUS_META,
-  PLUGIN_STEP_LABEL,
   PLUGINS_TO,
-  clearedSecretsForChanges,
   cloneConfigValues,
-  compactPluginSourceNote,
-  detailRowSummary,
   enumControlKind,
   formatPluginPublisher,
   formatPluginVersion,
   isConfigDirty,
+  plainPermissionLines,
   pluginKindOf,
   readConfigPath,
   safeHttpsUrl,
@@ -66,18 +54,12 @@ import {
   type PluginKind,
 } from '../plugins';
 import { sendOp } from '../sendOp';
-import { WorkbenchIcon } from '../WorkbenchIcon';
+import { portalRoot } from '../useFloatingPop';
 import { PluginKindIcon } from './PluginKindIcon';
 import { PluginLogsDrawer } from './PluginLogsDrawer';
 import { ConfirmOffSwitch, PluginModelBindingPicker } from './PluginSettingsControls';
 import { PluginSettingsPage } from './PluginSettingsPage';
-import {
-  PluginAuthDialog,
-  PluginPreviewModal,
-  PluginRollbackModal,
-  PluginSecretModal,
-  PluginUninstallModal,
-} from './PluginModals';
+import { PluginAuthDialog, PluginPreviewModal, PluginSecretModal } from './PluginModals';
 
 /** 从现有设置页 config 提取本机可用模型选项（供 format: "model" 字段选择，不硬编码模型名） */
 function extractModelOptions(cfg: SettingsConfigPage | undefined): Array<{ value: string; label: string }> {
@@ -437,6 +419,54 @@ const SchemaFieldRow: React.FC<{
   );
 };
 
+/** 文本、数字、标签输入改完停一会儿再存；开关、选项、模型一改就存 */
+const SAVE_DEBOUNCE_MS = 800;
+function savesLater(field: PluginConfigFieldSchema | undefined): boolean {
+  if (!field) return false;
+  if (field.format === 'model' || field.format === 'model_binding') return false;
+  if (field.type === 'string') return !(field.enum?.length || field.oneOf?.length);
+  return field.type === 'number' || field.type === 'integer' || (field.type === 'array' && !field.items?.enum?.length);
+}
+
+/** 权限与说明：几句人话、联网、本机目录、插件 ID 和说明主页；从页脚点开 */
+const PluginPermsDialog: React.FC<{ detail: PluginDetailData; name: string; onClose: () => void }> = ({ detail, name, onClose }) => {
+  const desktop: boolean = useIsDesktop();
+  useEscapeClose(true, onClose);
+  const plain = plainPermissionLines(detail.meta.permissions);
+  const home: string | null = safeHttpsUrl(detail.meta.homepage);
+  const risk: string = detail.meta.unofficial_protocol && detail.meta.risk_summary ? detail.meta.risk_summary : '';
+  return createPortal(
+    <div
+      className={desktop ? 'plg-modal-scrim' : 'st-scrim plg-sheet-scrim'}
+      role="presentation"
+      onClick={(e: React.MouseEvent) => { if (e.target === e.currentTarget) onClose(); }}
+    >
+      <section className={desktop ? 'plg-modal sm' : 'st-popx plg-sheet'} role="dialog" aria-modal="true" aria-label="权限与说明" data-testid="plugin-perms-dialog">
+        <header className="plg-modal-hd">
+          <div>
+            <h3>权限与说明</h3>
+            <p>{[name, formatPluginVersion(detail.meta.version), formatPluginPublisher(detail.meta.publisher, detail.meta.source)].filter(Boolean).join(' · ')}</p>
+          </div>
+          <button type="button" className="plg-ico-close" aria-label="关闭" onClick={onClose}>
+            <X aria-hidden="true" />
+          </button>
+        </header>
+        <div className="plg-modal-bd">
+          {plain.lines.length ? <ul className="plg-plain-list">{plain.lines.map((t: string) => <li key={t}>{t}</li>)}</ul> : null}
+          {risk ? <div className="plg-risk-card"><p>{risk}</p></div> : null}
+          {plain.network ? <p className="plg-plain-note">联网：{plain.network}</p> : null}
+          {plain.dirs.map((d: string) => <p key={d} className="plg-plain-note">用到本机目录：{d}</p>)}
+          <p className="plg-plain-note">
+            插件 ID：<span className="mono">{detail.id}</span>
+            {home ? <> · <a className="st-inline-link" href={home} target="_blank" rel="noopener noreferrer">说明主页</a></> : null}
+          </p>
+        </div>
+      </section>
+    </div>,
+    portalRoot(),
+  );
+};
+
 export const PluginDetail: React.FC<{
   pluginId: string;
   pageId?: string;
@@ -467,48 +497,40 @@ export const PluginDetail: React.FC<{
 
   const [draft, setDraft] = useState<Record<string, unknown>>({});
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
-  const [checkError, setCheckError] = useState<string>('');
-  const [savingConfig, setSavingConfig] = useState<boolean>(false);
-  const [dirtyGuardOpen, setDirtyGuardOpen] = useState<boolean>(false);
+  const [saveError, setSaveError] = useState<string>('');
+  const [saving, setSaving] = useState<boolean>(false);
   const [toggleBusy, setToggleBusy] = useState<boolean>(false);
-  const [restartBusy, setRestartBusy] = useState<boolean>(false);
-  const [checkUpBusy, setCheckUpBusy] = useState<boolean>(false);
-  const [autoUpBusy, setAutoUpBusy] = useState<boolean>(false);
-  const [logoutBusy, setLogoutBusy] = useState<boolean>(false);
-  const [riskOpen, setRiskOpen] = useState<boolean>(false);
-  const [openRow, setOpenRow] = useState<string>('');
-
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [askUninstall, setAskUninstall] = useState<boolean>(false);
+  const [uninstallBusy, setUninstallBusy] = useState<boolean>(false);
+  const [permsOpen, setPermsOpen] = useState<boolean>(false);
   const [logsOpen, setLogsOpen] = useState<boolean>(autoOpenLogs);
   const [authSteps, setAuthSteps] = useState<AuthStep[] | null>(null);
   const [editingSecret, setEditingSecret] = useState<PluginSecretMeta | null>(null);
   const [upgradeModalOpen, setUpgradeModalOpen] = useState<boolean>(false);
-  const [rollbackOpen, setRollbackOpen] = useState<boolean>(false);
-  const [uninstallOpen, setUninstallOpen] = useState<boolean>(false);
 
-  // 用 rev 同步草稿：只有服务端 config_values 真正换版本且当前没未保存草稿时才刷新，切换启停绝不冲掉第 2 段草稿
+  // 服务端配置换了版本、而本页没有正在等着存的改动时，才用服务端的值刷新
   const savedConfigRef = useRef<Record<string, unknown>>({});
+  const draftRef = useRef<Record<string, unknown>>({});
   const loadedPluginRef = useRef<string>('');
-  const dirty: boolean = isConfigDirty(savedConfigRef.current, draft);
+  const saveTimerRef = useRef<number>(0);
+  draftRef.current = draft;
 
   useEffect(() => {
     if (!detail) return;
-    if (loadedPluginRef.current !== detail.id) {
+    if (loadedPluginRef.current !== detail.id || !isConfigDirty(savedConfigRef.current, draftRef.current)) {
       loadedPluginRef.current = detail.id;
       const cloned = cloneConfigValues(detail.config_values ?? {});
       savedConfigRef.current = cloned;
       setDraft(cloneConfigValues(cloned));
       setFieldErrors({});
-      setCheckError('');
-      setDirtyGuardOpen(false);
-      return;
+      setSaveError('');
     }
-    if (!isConfigDirty(savedConfigRef.current, draft)) {
-      const cloned = cloneConfigValues(detail.config_values ?? {});
-      savedConfigRef.current = cloned;
-      setDraft(cloneConfigValues(cloned));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [detail?.id, detail?.rev]);
+
+  useEffect(() => () => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+  }, []);
 
   // 深链 ?action=login 或安装完 op.next === 'auth' 时自动拉起登录弹窗（只触发一次）
   const authAutoTriggeredRef = useRef<boolean>(false);
@@ -522,6 +544,16 @@ export const PluginDetail: React.FC<{
     onConsumeAutoAuth?.();
   }, [autoOpenAuth, autoAuthTrack, detail, onConsumeAutoAuth]);
 
+  // 旧链接 /settings/plugins/<id>/pages/<页> 落到本页时，滚到那一组设置
+  useEffect(() => {
+    if (!pageId || !detail) return;
+    window.requestAnimationFrame(() => {
+      document.querySelector(`[data-plugin-page="${CSS.escape(pageId)}"]`)?.scrollIntoView({ block: 'start' });
+    });
+  }, [pageId, detail?.id]);
+
+  useEscapeClose(menuOpen, () => { setMenuOpen(false); setAskUninstall(false); }, uninstallBusy);
+
   const rawCfg = settingsQ.data?.data?.config;
   const settingsCfg: SettingsConfigPage | undefined = rawCfg && !('error' in rawCfg) ? rawCfg : undefined;
   const modelOptions = useMemo(() => extractModelOptions(settingsCfg), [settingsCfg]);
@@ -529,26 +561,43 @@ export const PluginDetail: React.FC<{
 
   const pluginName: string = detail?.name || summaryItem?.name || pluginId;
   const pluginSummary: string = detail?.summary || summaryItem?.summary || '';
-  const status = detail?.status ?? summaryItem?.status ?? 'stopped';
-  const statusMeta = PLUGIN_STATUS_META[status] ?? PLUGIN_STATUS_META.stopped;
-  const isChannel: boolean = (detail?.meta.capabilities ?? summaryItem?.capabilities ?? []).includes('channel');
 
-  const clearedSecrets: PluginSecretMeta[] = useMemo(
-    () => (detail ? clearedSecretsForChanges(detail.secrets, savedConfigRef.current, draft, detail.config_schema) : []),
-    [detail, draft],
-  );
-
-  const goBack = (): void => {
-    if (dirty) {
-      setDirtyGuardOpen(true);
+  const saveNow = useCallback(async (): Promise<void> => {
+    if (!detail || offline) return;
+    const values: Record<string, unknown> = draftRef.current;
+    if (!isConfigDirty(savedConfigRef.current, values)) return;
+    const localErrors = validateConfigSchema(detail.config_schema, values);
+    setFieldErrors(localErrors);
+    if (Object.keys(localErrors).length) return;
+    setSaving(true);
+    setSaveError('');
+    const res = await sendOp(
+      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'config_save', plugin_id: pluginId, config: values, check: true } },
+      qc,
+      undefined,
+      undefined,
+      25_000,
+    );
+    setSaving(false);
+    const body = res.data as { ok?: boolean; field_errors?: Record<string, string>; check_error?: string; cleared_secrets?: string[] } | undefined;
+    if (res.phase !== 'done' || body?.ok === false) {
+      if (body?.field_errors) setFieldErrors(body.field_errors);
+      setSaveError(`没存上：${body?.check_error || res.message || '插件没通过检查'}。改动还留在页面上，改好会再存`);
       return;
     }
-    void navigate(PLUGINS_TO);
+    savedConfigRef.current = cloneConfigValues(values);
+    toast.success(body?.cleared_secrets?.length ? `已保存；地址换了，旧密钥已清掉：${body.cleared_secrets.join('、')}` : '已保存');
+  }, [detail, offline, pluginId, qc]);
+
+  const onField = (path: string, field: PluginConfigFieldSchema | undefined, nextVal: unknown): void => {
+    setDraft((prev) => writeConfigPath(prev, path, nextVal));
+    draftRef.current = writeConfigPath(draftRef.current, path, nextVal);
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => void saveNow(), savesLater(field) ? SAVE_DEBOUNCE_MS : 0);
   };
 
-  const onToggleEnabled = async (): Promise<void> => {
-    if (!detail || toggleBusy || offline || !detail.can_toggle) return;
-    const next: boolean = !detail.enabled;
+  const setEnabled = async (next: boolean): Promise<void> => {
+    if (toggleBusy || offline) return;
     setToggleBusy(true);
     const res = await sendOp(
       { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'toggle', plugin_id: pluginId, enabled: next } },
@@ -556,82 +605,47 @@ export const PluginDetail: React.FC<{
     );
     setToggleBusy(false);
     if (res.phase !== 'done') {
-      toast.error(res.message || '切换启停没成功');
+      toast.error(`没办成：${res.message || '开关没切过去'}`);
       return;
     }
-    toast.success(next ? `已启用 ${pluginName}` : `已停用 ${pluginName}`);
+    if (next) toast.success(`已开启${pluginName}`);
+    else toast.success(`已停用${pluginName}`, { action: { label: '撤销', onClick: () => void setEnabled(true) } });
   };
 
   const onRestart = async (): Promise<void> => {
-    if (restartBusy || offline) return;
-    setRestartBusy(true);
-    const res = await sendOp(
-      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'restart', plugin_id: pluginId } },
-      qc,
-    );
-    setRestartBusy(false);
+    setMenuOpen(false);
+    if (offline) return;
+    const res = await sendOp({ op_id: newOpId(), kind: 'plugin_op', payload: { action: 'restart', plugin_id: pluginId } }, qc);
     if (res.phase !== 'done') {
-      toast.error(res.message || '重启没成功');
+      toast.error(`没办成：${res.message || '重启没成功'}`);
       return;
     }
-    toast.success(status === 'error_paused' ? `正在恢复启动 ${pluginName}` : `已重启 ${pluginName}`);
+    toast.success(`${pluginName}重启好了`);
   };
 
-  const onSaveConfig = async (): Promise<void> => {
-    if (!detail || savingConfig || offline) return;
-    const localErrors = validateConfigSchema(detail.config_schema, draft);
-    if (Object.keys(localErrors).length) {
-      setFieldErrors(localErrors);
-      setCheckError('有几项填写不符合要求，请按标红提示修改后再保存');
-      return;
-    }
-    setSavingConfig(true);
-    setFieldErrors({});
-    setCheckError('');
+  const onUninstall = async (): Promise<void> => {
+    if (uninstallBusy || offline) return;
+    setUninstallBusy(true);
     const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: { action: 'config_save', plugin_id: pluginId, config: draft, check: true },
-      },
+      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'uninstall', plugin_id: pluginId, keep_data: true } },
       qc,
-      undefined,
-      undefined,
-      25_000,
     );
-    setSavingConfig(false);
-    const body = res.data as { ok?: boolean; field_errors?: Record<string, string>; check_error?: string; cleared_secrets?: string[] } | undefined;
-    if (res.phase !== 'done' || body?.ok === false) {
-      if (body?.field_errors) setFieldErrors(body.field_errors);
-      setCheckError(body?.check_error || res.message || '校验没通过，配置草稿已为你保留');
+    setUninstallBusy(false);
+    if (res.phase !== 'done') {
+      toast.error(`没办成：${res.message || '卸载没成功'}`);
       return;
     }
-    const saved = cloneConfigValues(draft);
-    savedConfigRef.current = saved;
-    setDraft(cloneConfigValues(saved));
-    setDirtyGuardOpen(false);
-    if (body?.cleared_secrets?.length) {
-      toast.success(`已保存配置；因上游地址变更，已自动清空旧密钥：${body.cleared_secrets.join('、')}`);
-    } else {
-      toast.success('已检查并保存配置');
-    }
+    setMenuOpen(false);
+    toast.success(`已卸载${pluginName}`);
+    void navigate(PLUGINS_TO);
   };
 
   // 一个账号一次退出：不带 track_id，宿主把这个插件的每份凭证都清掉
   const onLogout = async (): Promise<void> => {
-    if (logoutBusy || offline) return;
-    setLogoutBusy(true);
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: { action: 'auth_logout', plugin_id: pluginId },
-      },
-      qc,
-    );
-    setLogoutBusy(false);
+    if (offline) return;
+    const res = await sendOp({ op_id: newOpId(), kind: 'plugin_op', payload: { action: 'auth_logout', plugin_id: pluginId } }, qc);
     if (res.phase !== 'done') {
-      toast.error(res.message || '退出登录没成功');
+      toast.error(`没办成：${res.message || '退出没成功'}`);
       return;
     }
     toast.success('已退出登录');
@@ -649,46 +663,10 @@ export const PluginDetail: React.FC<{
     setLogsOpen(true);
   }, []);
 
-  const onCheckUpdates = async (): Promise<void> => {
-    if (checkUpBusy || offline) return;
-    setCheckUpBusy(true);
-    const res = await sendOp(
-      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'check_updates', plugin_id: pluginId } },
-      qc,
-    );
-    setCheckUpBusy(false);
-    if (res.phase !== 'done') {
-      toast.error(res.message || '检查更新没成功');
-      return;
-    }
-    toast.success(res.message || '已检查更新');
-  };
-
-  const onToggleAutoUpgrade = async (): Promise<void> => {
-    if (!detail || autoUpBusy || offline || !detail.updates.can_update) return;
-    const next: boolean = !detail.updates.auto_upgrade;
-    setAutoUpBusy(true);
-    const res = await sendOp(
-      {
-        op_id: newOpId(),
-        kind: 'plugin_op',
-        payload: { action: 'auto_upgrade_set', plugin_id: pluginId, auto_upgrade: next },
-      },
-      qc,
-    );
-    setAutoUpBusy(false);
-    if (res.phase !== 'done') {
-      toast.error(res.message || '修改自动升级开关没成功');
-      return;
-    }
-    toast.success(next ? '已开启无新增权限自动升级' : '已关闭该插件自动升级');
-  };
-
-  // 把 schema 分成顶层直接字段和 1 层 object 分组
+  // 配置分组：行内配置（detail_rows）各成一组，剩下的顶层字段一组，1 层 object 各成一组
   const schemaSections = useMemo(() => {
     const schema: PluginConfigSchema | undefined = detail?.config_schema;
     if (!schema?.properties) return { flat: [] as Array<[string, PluginConfigFieldSchema]>, groups: [] as Array<[string, PluginConfigFieldSchema]> };
-    // 写进详情页行内配置（detail_rows）的字段只在那一行出现，下面的表单不再重复
     const inRows: Set<string> = new Set((detail?.detail_rows ?? []).flatMap((r: PluginDetailRow) => r.fields));
     const flat: Array<[string, PluginConfigFieldSchema]> = [];
     const groups: Array<[string, PluginConfigFieldSchema]> = [];
@@ -705,15 +683,10 @@ export const PluginDetail: React.FC<{
 
   if (detailQ.isLoading && !detail) {
     return (
-      <div className="plg-root">
-        <button type="button" className="plg-back-btn" onClick={() => void navigate(PLUGINS_TO)}>
-          <ArrowLeft aria-hidden="true" />
-          <span>返回插件列表</span>
-        </button>
-        <div className="st-skel" aria-busy="true">
+      <div className="plg-root plg-det" aria-busy="true">
+        <div className="st-skel">
           <div className="st-skel-bar short" />
           <div className="st-skel-card">
-            <div className="st-skel-row" />
             <div className="st-skel-row" />
             <div className="st-skel-row" />
           </div>
@@ -724,737 +697,273 @@ export const PluginDetail: React.FC<{
 
   if (!detail) {
     return (
-      <div className="plg-root">
-        <button type="button" className="plg-back-btn" onClick={() => void navigate(PLUGINS_TO)}>
-          <ArrowLeft aria-hidden="true" />
-          <span>返回插件列表</span>
-        </button>
+      <div className="plg-root plg-det">
         <div className="st-empty">
-          <p>找不到插件「{pluginId}」的详情，可能已卸载或还没同步过来。</p>
-          <button type="button" className="btn sm" onClick={() => void detailQ.refetch()}>重新加载</button>
+          <p>没找到这个插件，可能刚卸载，或者还没同步过来。</p>
+          <button type="button" className="btn sm" onClick={() => void detailQ.refetch()}>再读一次</button>
+          <button type="button" className="btn sm" onClick={() => void navigate(PLUGINS_TO)}>回插件列表</button>
         </div>
       </div>
     );
   }
 
-  const homepageHref: string | null = safeHttpsUrl(detail.meta.homepage);
   const isBuiltin: boolean = detail.meta.runtime_kind === 'builtin';
-  const isEnvAdapter: boolean = (detail.meta.capabilities ?? []).includes('environment_adapter');
+  const hasProcess: boolean = detail.meta.runtime_kind === 'process';
   const pluginKind: PluginKind = pluginKindOf(detail.meta);
-  const runtimeWord: string = detail.meta.runtime_kind === 'process'
-    ? '独立进程'
-    : detail.meta.runtime_kind === 'declarative'
-      ? '对话工具'
-      : isEnvAdapter
-        ? '环境守护'
-        : '系统内置扩展';
-  const versionText: string = formatPluginVersion(detail.meta.version);
-  const hasSchemaFields: boolean = schemaSections.flat.length > 0 || schemaSections.groups.length > 0;
   const settingsPages: readonly PluginSettingsPageEntry[] = detail.settings_pages ?? summaryItem?.settings_pages ?? [];
-  if (pageId) {
-    const activePage = settingsPages.find((p) => p.id === pageId);
-    if (!activePage) {
-      return (
-        <div className="plg-root" data-testid="plugin-page-not-found">
-          <div className="plg-det-nav">
-            <button type="button" className="plg-back-btn" onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`)}>
-              <ArrowLeft aria-hidden="true" />
-              <span>返回 {pluginName}</span>
-            </button>
-          </div>
-          <div className="st-empty">
-            <p>找不到这个插件设置子页（{pageId}）</p>
-            <button type="button" className="btn sm" onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`)}>
-              返回插件详情
-            </button>
-          </div>
-        </div>
-      );
-    }
-    return (
-      <PluginSettingsPage
-        pluginId={pluginId}
-        pluginName={pluginName}
-        page={activePage}
-        modelCatalog={modelCatalog}
-        fallbackModelOptions={modelOptions}
-        offline={offline}
-      />
-    );
-  }
-
-  const hasSettingsPagesCard: boolean = Boolean(detail.enabled && settingsPages.length > 0);
-  const hasConfigSection: boolean = Boolean(
-    (detail.auth_tracks?.length ?? 0) > 0
-    || hasSettingsPagesCard
-    || (detail.detail_rows?.length ?? 0) > 0
-    || detail.channel_notice
-    || hasSchemaFields
-    || detail.secrets.length > 0
-    || checkError
-    || dirty,
-  );
-  const isManagedBySystem: boolean = isBuiltin
-    && !detail.updates.can_update
-    && !detail.updates.can_rollback
-    && !detail.updates.available_version
-    && !detail.updates.previous_version;
-  const showUpdatesSection: boolean = !isManagedBySystem;
-  const showDangerSection: boolean = !(isBuiltin && !detail.danger.can_uninstall);
-  const toggleSubText: string = !detail.can_toggle && detail.toggle_disabled_reason
-    ? detail.toggle_disabled_reason
-    : detail.enabled
-      ? (isBuiltin ? '切换后平滑重启生效' : statusMeta.sub || '停用后配置和登录都会保留')
-      : isBuiltin
-        ? '已停用，开启后平滑重启生效'
-        : '已停用，配置和登录还在';
-  const boundaryNote: string = isEnvAdapter
-    ? '运行边界：该环境守护模块随当前运行环境托管与加载，负责服务自启与保活；为避免误关导致服务断连，不支持在网页在线停用。'
-    : detail.meta.runtime_kind === 'builtin'
-      ? '运行边界：该扩展随 Covey 主服务一起加载，配置与凭据沿用本机部署环境或数据目录，升级与回滚跟随系统版本。'
-      : detail.meta.runtime_kind === 'declarative'
-        ? '运行边界：按需生效的轻量对话工具，不常驻后台进程；仅在对话需要时提供工具说明或受限本地能力。'
-        : `安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。${
-          detail.meta.unofficial_protocol && detail.meta.risk_summary ? ` ${detail.meta.risk_summary}` : ''
-        }`;
-  const providesList = detail.meta.provides ?? [];
-  const upgradeWaiting: boolean = Boolean(detail.updates.available_version && detail.updates.can_update);
-  const moreHint: string = [
-    detail.meta.permissions.length ? `${detail.meta.permissions.length} 项权限` : '',
-    showUpdatesSection ? '更新' : '',
-    showDangerSection ? '卸载' : '',
-    !isBuiltin ? '日志' : '',
-  ].filter(Boolean).join(' · ');
   // 登录不管底下要几份凭证，对外都只是一行账号：一句状态、一个登录或重新登录、一个退出
   const authTracks = detail.auth_tracks ?? [];
   const account = accountSummaryOf(authTracks);
   const accountTitle: string = detail.auth_title || '账号';
-  const accountRisk: string = authTracks.some((t) => t.unofficial) && detail.meta.risk_summary ? detail.meta.risk_summary : '';
-  const modelLabel = (id: string): string => modelOptions.find((m) => m.value === id)?.label ?? id;
+  const status = detail.status;
+  const needsLogin: boolean = detail.enabled && authTracks.length > 0 && account.canLogin && account.tone !== 'done';
+  const upgradeAsk: boolean = Boolean(detail.updates.available_version && detail.updates.upgrade_state === 'needs_permission');
 
-  return (
-    <div className="plg-root" data-testid="plugin-detail">
-      <div className="plg-det-nav">
-        <button type="button" className="plg-back-btn" data-testid="plugin-back-btn" onClick={goBack}>
-          <ArrowLeft aria-hidden="true" />
-          <span>插件</span>
+  // 出问题时页头下一条提示：说影响和下一步，只给一个按钮
+  let banner: React.ReactNode = null;
+  if (detail.enabled && (status === 'error' || status === 'error_paused')) {
+    banner = (
+      <div className="plg-banner fail" role="alert" data-testid="plugin-banner">
+        <AlertTriangle aria-hidden="true" />
+        <span>{detail.error || detail.status_note || '出错了，先停着'}</span>
+        {hasProcess ? <button type="button" className="btn sm" disabled={offline} onClick={() => void onRestart()}>重新启动</button>
+          : !isBuiltin ? <button type="button" className="btn sm" onClick={() => setLogsOpen(true)}>查看日志</button> : null}
+      </div>
+    );
+  } else if (status === 'incompatible') {
+    banner = (
+      <div className="plg-banner fail" role="alert" data-testid="plugin-banner">
+        <AlertTriangle aria-hidden="true" />
+        <span>{detail.status_note || '这个版本和现在的 Covey 对不上，先更新 Covey'}</span>
+      </div>
+    );
+  } else if (needsLogin) {
+    banner = (
+      <div className="plg-banner wait" role="status" data-testid="plugin-banner">
+        <Info aria-hidden="true" />
+        <span>{account.hint || '还没登录，登录后才能用'}</span>
+        <button type="button" className="btn sm pri" disabled={offline} data-testid="plugin-login-btn" onClick={() => setAuthSteps(account.steps)}>
+          {account.loginLabel}
         </button>
       </div>
+    );
+  } else if (detail.enabled && status === 'needs_setup') {
+    banner = (
+      <div className="plg-banner wait" role="status" data-testid="plugin-banner">
+        <Info aria-hidden="true" />
+        <span>{detail.status_note || '还差一项设置，填好就能用'}</span>
+      </div>
+    );
+  } else if (upgradeAsk) {
+    banner = (
+      <div className="plg-banner" role="status" data-testid="plugin-banner">
+        <Info aria-hidden="true" />
+        <span>有新版本 {formatPluginVersion(detail.updates.available_version ?? '')}，要多给它一些权限</span>
+        <button type="button" className="btn sm" disabled={offline} onClick={() => setUpgradeModalOpen(true)}>看看</button>
+      </div>
+    );
+  }
 
-      {dirtyGuardOpen && dirty ? (
-        <div className="plg-dirty-guard" role="alert" data-testid="plugin-dirty-guard">
-          <span>设置改了还没保存，离开会丢掉当前草稿</span>
-          <div className="plg-dirty-acts">
-            <button type="button" className="btn sm" onClick={() => setDirtyGuardOpen(false)}>继续编辑</button>
-            <button
-              type="button"
-              className="btn sm plg-btn-danger-ghost"
-              onClick={() => {
-                setDirtyGuardOpen(false);
-                void navigate(PLUGINS_TO);
-              }}
-            >
-              放弃改动
-            </button>
+  const fieldRow = (path: string, field: PluginConfigFieldSchema): React.ReactNode => (
+    <SchemaFieldRow
+      key={path}
+      path={path}
+      field={field}
+      value={readConfigPath(draft, path)}
+      error={fieldErrors[path]}
+      modelOptions={modelOptions}
+      modelCatalog={modelCatalog}
+      disabled={offline}
+      onChange={(nextVal: unknown) => onField(path, field, nextVal)}
+    />
+  );
+
+  const blocks: React.ReactNode[] = [];
+  if (authTracks.length) {
+    blocks.push(
+      <div key="account" className="plg-cfg" data-testid="plugin-account">
+        <div className="plg-fr">
+          <div className="plg-fl"><div className="plg-fl-l">{accountTitle}</div></div>
+          <div className="plg-fv">
+            <span className={`plg-dot ${account.tone}`} aria-hidden="true" />
+            <span data-testid="plugin-account-state">{account.account || account.state}</span>
+            {account.canLogout && !needsLogin ? (
+              <button type="button" className="btn sm ghost" disabled={offline} data-testid="plugin-logout-btn" onClick={() => void onLogout()}>退出</button>
+            ) : null}
           </div>
         </div>
-      ) : null}
-
-      <header className="plg-det-top">
-        <div className="plg-det-top-l">
-          <PluginKindIcon kind={pluginKind} />
-          <div className="plg-det-hdt">
-            <div className="plg-det-title-row">
-              <h3 className="plg-det-title">{pluginName}</h3>
-              <span className={`plg-pill short ${statusMeta.tone}`} data-testid="plugin-status-pill">
-                <i className="plg-pill-dot" aria-hidden="true" />
-                <span>{statusMeta.label}</span>
-              </span>
+      </div>,
+    );
+  }
+  for (const row of detail.detail_rows ?? []) {
+    const fields = row.fields
+      .map((path: string) => [path, schemaFieldAt(detail.config_schema, path)] as const)
+      .filter((pair): pair is readonly [string, PluginConfigFieldSchema] => Boolean(pair[1]));
+    if (!fields.length) continue;
+    blocks.push(
+      <div key={`row:${row.id}`} data-testid="plugin-detail-rows">
+        <h3 className="plg-sec-t">{row.title}</h3>
+        <div className="plg-cfg" data-testid={`plugin-detail-row-${row.id}`}>{fields.map(([path, f]) => fieldRow(path, f))}</div>
+      </div>,
+    );
+  }
+  if (detail.enabled) {
+    for (const pg of settingsPages) {
+      blocks.push(
+        <div key={`page:${pg.id}`} data-plugin-page={pg.id}>
+          <PluginSettingsPage
+            inline
+            pluginId={pluginId}
+            pluginName={pluginName}
+            page={pg}
+            modelCatalog={modelCatalog}
+            fallbackModelOptions={modelOptions}
+            offline={offline}
+          />
+        </div>,
+      );
+    }
+  }
+  if (schemaSections.flat.length) {
+    blocks.push(<div key="flat" className="plg-cfg">{schemaSections.flat.map(([key, f]) => fieldRow(key, f))}</div>);
+  }
+  for (const [gKey, group] of schemaSections.groups) {
+    blocks.push(
+      <div key={`grp:${gKey}`}>
+        <h3 className="plg-sec-t">{group.title}</h3>
+        <div className="plg-cfg">{Object.entries(group.properties ?? {}).map(([sk, sf]) => fieldRow(`${gKey}.${sk}`, sf))}</div>
+      </div>,
+    );
+  }
+  if (detail.secrets.length) {
+    blocks.push(
+      <div key="secrets" className="plg-cfg">
+        {detail.secrets.map((sec: PluginSecretMeta) => (
+          <div key={sec.name} className="plg-fr" data-testid={`plugin-secret-row-${sec.name}`}>
+            <div className="plg-fl">
+              <div className="plg-fl-l">{sec.title}</div>
+              {sec.description ? <div className="plg-fl-h">{sec.description}</div> : null}
             </div>
-            <div className="plg-det-meta">
-              <span className="mono">{versionText}</span>
-              <span>·</span>
-              <span>{compactPluginSourceNote(detail.meta.source, detail.meta.market_name)}</span>
+            <div className="plg-fv">
+              <span className={`plg-dot ${sec.set ? 'done' : 'wait'}`} aria-hidden="true" />
+              <span>{sec.set ? `已填${sec.hint ? ` · 末 4 位 ${sec.hint}` : ''}` : '没填'}</span>
+              <button
+                type="button"
+                className={`btn sm${sec.set ? ' ghost' : ' pri'}`}
+                disabled={offline}
+                data-testid={`plugin-secret-edit-${sec.name}`}
+                onClick={() => setEditingSecret(sec)}
+              >
+                {sec.set ? '更换' : '填写'}
+              </button>
             </div>
-            {pluginSummary ? <p className="plg-det-sum">{pluginSummary}</p> : null}
           </div>
-        </div>
-      </header>
+        ))}
+      </div>,
+    );
+  }
 
-      {activeOp && activeOp.state === 'running' ? (
-        <div className="plg-notice info" data-testid="plugin-active-op">
-          <RefreshCw className="plg-spin" aria-hidden="true" />
-          <span>
-            正在执行操作：{activeOp.steps.find((s) => s.state === 'running')?.key
-              ? PLUGIN_STEP_LABEL[activeOp.steps.find((s) => s.state === 'running')!.key] ?? '处理中'
-              : '处理中'}
-          </span>
-        </div>
+  const menuItems: React.ReactNode = askUninstall ? (
+    <div className="plg-menu-ask">
+      <p>卸载{pluginName}？登录和密钥会一起删掉，以后要用再装。</p>
+      <div className="plg-menu-ask-bar">
+        <button type="button" className="btn sm danger" disabled={uninstallBusy} data-testid="plugin-uninstall-confirm" onClick={() => void onUninstall()}>
+          {uninstallBusy ? '卸载中…' : '确认卸载'}
+        </button>
+        <button type="button" className="btn sm" disabled={uninstallBusy} onClick={() => setAskUninstall(false)}>取消</button>
+      </div>
+    </div>
+  ) : (
+    <>
+      {!isBuiltin ? (
+        <button type="button" className="plg-mi" data-testid="plugin-open-logs" onClick={() => { setMenuOpen(false); setLogsOpen(true); }}>
+          <FileText aria-hidden="true" />查看日志
+        </button>
       ) : null}
+      {hasProcess && detail.enabled ? (
+        <button type="button" className="plg-mi" data-testid="plugin-restart-btn" onClick={() => void onRestart()}>
+          <RefreshCw aria-hidden="true" />重启
+        </button>
+      ) : null}
+      {detail.danger.can_uninstall ? (
+        <button type="button" className="plg-mi danger" data-testid="plugin-uninstall-btn" onClick={() => setAskUninstall(true)}>
+          <Trash2 aria-hidden="true" />卸载
+        </button>
+      ) : null}
+    </>
+  );
+  const hasMenu: boolean = !isBuiltin || detail.danger.can_uninstall;
 
-      {/* 第 1 段 · 运行与启停 */}
-      <section className="st-sec" data-plugin-section="enabled">
-        <h3 className="st-h">启用</h3>
-        <div className="st-list st-card">
-          <div className="st-item plg-item-inline">
-            <div className="st-item-t">
-              <div className="st-item-l">启用插件</div>
-              <div className="st-item-d" data-testid="plugin-toggle-desc">{toggleSubText}</div>
-            </div>
+  return (
+    <div className="plg-root plg-det" data-testid="plugin-detail">
+      <button type="button" className="plg-back-btn" data-testid="plugin-back-btn" onClick={() => void navigate(PLUGINS_TO)}>
+        <ChevronLeft aria-hidden="true" />
+        <span>插件</span>
+      </button>
+
+      <header className="plg-dh">
+        <PluginKindIcon kind={pluginKind} />
+        <div className="plg-dh-t">
+          <h2>{pluginName}</h2>
+          {pluginSummary ? <p>{pluginSummary}</p> : null}
+        </div>
+        <div className="plg-dh-acts">
+          {detail.can_toggle ? (
             <button
               type="button"
               role="switch"
               aria-checked={detail.enabled}
-              aria-label="启用插件"
-              data-testid="plugin-enable-switch"
+              aria-label={detail.enabled ? `停用${pluginName}` : `开启${pluginName}`}
               className={`st-switch${detail.enabled ? ' on' : ''}`}
-              disabled={toggleBusy || offline || !detail.can_toggle}
-              onClick={() => void onToggleEnabled()}
+              disabled={offline || toggleBusy}
+              data-testid="plugin-enable-switch"
+              onClick={() => void setEnabled(!detail.enabled)}
             >
               <i />
             </button>
-          </div>
-          {status === 'error_paused' ? (
-            <div className="st-item plg-item-ctrl">
-              <div className="st-item-t">
-                <div className="st-item-l plg-text-fail">
-                  连续异常已熔断暂停{detail.crash_count_10m ? `（10 分钟内崩溃 ${detail.crash_count_10m} 次）` : ''}
-                </div>
-                <div className="st-item-d">{detail.error || '请先查看脱敏日志排查原因，再尝试恢复启动。'}</div>
-              </div>
+          ) : null}
+          {hasMenu ? (
+            <div className="plg-menu-wrap">
               <button
                 type="button"
-                className="btn sm pri"
-                disabled={restartBusy || offline}
-                onClick={() => void onRestart()}
+                className="plg-more-btn"
+                aria-label="更多"
+                aria-expanded={menuOpen}
+                data-testid="plugin-more-btn"
+                onClick={() => { setMenuOpen((v: boolean) => !v); setAskUninstall(false); }}
               >
-                尝试恢复启动
+                <MoreHorizontal aria-hidden="true" />
               </button>
-            </div>
-          ) : detail.error ? (
-            <div className="st-item plg-item-ctrl">
-              <div className="st-item-t">
-                <div className="st-item-l plg-text-fail">最近一次报错</div>
-                <div className="st-item-d">{detail.error}</div>
-              </div>
-              {!isBuiltin ? (
-                <button type="button" className="btn sm" onClick={() => setLogsOpen(true)}>查看日志</button>
+              {menuOpen ? (
+                <>
+                  <div className="plg-menu-scrim" role="presentation" onClick={() => { if (!uninstallBusy) { setMenuOpen(false); setAskUninstall(false); } }} />
+                  <div className="plg-menu" role="menu" data-testid="plugin-more-menu">{menuItems}</div>
+                </>
               ) : null}
             </div>
           ) : null}
         </div>
-      </section>
+      </header>
 
-      {/* 第 2 段 · 配置与登录（无配置、无登录、无密钥时隐藏空分段） */}
-      {hasConfigSection ? (
-      <section className="st-sec" data-plugin-section="config">
-        <h3 className="st-h">配置与登录</h3>
+      {banner}
 
-        {authTracks.length ? (
-          <div className="st-list st-card plg-block-gap" data-testid="plugin-account">
-            <div className="st-item plg-item-ctrl plg-account-row">
-              <div className="st-item-t">
-                <div className="st-item-l plg-title-inline">
-                  <span>{accountTitle}</span>
-                  <span className={`plg-pill short ${account.tone}`} data-testid="plugin-account-state">
-                    <i className="plg-pill-dot" aria-hidden="true" />
-                    <span>{account.state}</span>
-                  </span>
-                  {accountRisk ? (
-                    <button
-                      type="button"
-                      className="plg-info-btn"
-                      aria-label="风险说明"
-                      aria-expanded={riskOpen}
-                      onClick={() => setRiskOpen((v: boolean) => !v)}
-                    >
-                      <Info aria-hidden="true" />
-                    </button>
-                  ) : null}
-                </div>
-                {account.hint ? <div className="st-item-d">{account.hint}</div> : null}
-                {riskOpen && accountRisk ? <div className="st-item-d plg-risk-note">{accountRisk}</div> : null}
-              </div>
-              <div className="plg-ctrl-slot">
-                {account.canLogin ? (
-                  <button
-                    type="button"
-                    className={`btn sm${account.tone === 'done' ? '' : ' pri'}`}
-                    disabled={offline}
-                    data-testid="plugin-login-btn"
-                    onClick={() => setAuthSteps(account.steps)}
-                  >
-                    <LogIn aria-hidden="true" />
-                    <span>{account.loginLabel}</span>
-                  </button>
-                ) : null}
-                {account.canLogout ? (
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={offline || logoutBusy}
-                    data-testid="plugin-logout-btn"
-                    onClick={() => void onLogout()}
-                  >
-                    <LogOut aria-hidden="true" />
-                    <span>退出登录</span>
-                  </button>
-                ) : null}
-              </div>
-            </div>
-          </div>
+      {blocks.length ? blocks : (
+        <div className="plg-cfg"><div className="plg-fr"><div className="plg-fl"><div className="plg-fl-h">不用设置，开着就能用</div></div></div></div>
+      )}
+
+      {saving ? <p className="plg-save-line" role="status">保存中…</p> : null}
+      {saveError ? <div className="plg-banner fail" role="alert">{saveError}</div> : null}
+
+      <footer className="plg-foot">
+        <span>{formatPluginVersion(detail.meta.version)}</span>
+        {formatPluginPublisher(detail.meta.publisher, detail.meta.source) ? (
+          <><span aria-hidden="true">·</span><span>{formatPluginPublisher(detail.meta.publisher, detail.meta.source)}</span></>
         ) : null}
+        <span aria-hidden="true">·</span>
+        <button type="button" className="plg-foot-link" data-testid="plugin-perms-link" onClick={() => setPermsOpen(true)}>权限与说明</button>
+      </footer>
 
-        {detail.detail_rows?.length ? (
-          <div className="st-list st-card plg-block-gap" data-testid="plugin-detail-rows">
-            {detail.detail_rows.map((row: PluginDetailRow) => {
-              const editing: boolean = openRow === row.id;
-              return (
-                <div key={row.id} className="plg-detail-row" data-testid={`plugin-detail-row-${row.id}`}>
-                  <div className="st-item plg-item-ctrl">
-                    <div className="st-item-t">
-                      <div className="st-item-l">{row.title}</div>
-                      <div className="st-item-d">
-                        {detailRowSummary(row, detail.config_schema, draft, modelLabel)}
-                        {row.description ? ` · ${row.description}` : ''}
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn sm"
-                      aria-expanded={editing}
-                      disabled={offline}
-                      data-testid={`plugin-detail-row-edit-${row.id}`}
-                      onClick={() => setOpenRow(editing ? '' : row.id)}
-                    >
-                      {editing ? '收起' : '修改'}
-                    </button>
-                  </div>
-                  {editing ? (
-                    <div className="plg-detail-row-edit">
-                      {row.fields.map((path: string) => {
-                        const field: PluginConfigFieldSchema | undefined = schemaFieldAt(detail.config_schema, path);
-                        return field ? (
-                          <SchemaFieldRow
-                            key={path}
-                            path={path}
-                            field={field}
-                            value={readConfigPath(draft, path)}
-                            error={fieldErrors[path]}
-                            modelOptions={modelOptions}
-                            modelCatalog={modelCatalog}
-                            disabled={offline}
-                            onChange={(nextVal: unknown) => setDraft((prev) => writeConfigPath(prev, path, nextVal))}
-                          />
-                        ) : null;
-                      })}
-                    </div>
-                  ) : null}
-                </div>
-              );
-            })}
-          </div>
-        ) : null}
-
-        {hasSettingsPagesCard ? (
-          <div className="st-list st-card plg-block-gap" data-testid="plugin-settings-pages-card">
-            {settingsPages.map((pg: PluginSettingsPageEntry) => (
-              <button
-                key={pg.id}
-                type="button"
-                className="st-item plg-page-entry"
-                data-testid={`plugin-settings-page-entry-${pg.id}`}
-                onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}/pages/${encodeURIComponent(pg.id)}`)}
-              >
-                <span className="plg-page-entry-ico" aria-hidden="true">
-                  <WorkbenchIcon name={pg.icon} className="plg-inline-ico" />
-                </span>
-                <div className="st-item-t">
-                  <div className="st-item-l">{pg.title}</div>
-                  {pg.description ? <div className="st-item-d">{pg.description}</div> : null}
-                </div>
-                <ChevronRight className="plg-page-entry-arr" aria-hidden="true" />
-              </button>
-            ))}
-          </div>
-        ) : null}
-
-        {detail.channel_notice ? (
-          <div className="plg-notice info plg-block-gap">
-            <Info aria-hidden="true" />
-            <span>{detail.channel_notice}</span>
-          </div>
-        ) : null}
-
-        {schemaSections.flat.length ? (
-          <div className="st-list st-card plg-block-gap">
-            {schemaSections.flat.map(([key, field]) => (
-              <SchemaFieldRow
-                key={key}
-                path={key}
-                field={field}
-                value={readConfigPath(draft, key)}
-                error={fieldErrors[key]}
-                modelOptions={modelOptions}
-                modelCatalog={modelCatalog}
-                disabled={offline}
-                onChange={(nextVal: unknown) => setDraft((prev) => writeConfigPath(prev, key, nextVal))}
-              />
-            ))}
-          </div>
-        ) : null}
-
-        {schemaSections.groups.map(([gKey, group]) => (
-          <div key={gKey} className="plg-block-gap">
-            <h4 className="plg-subh">{group.title}</h4>
-            {group.description ? <p className="st-lead">{group.description}</p> : null}
-            <div className="st-list st-card">
-              {Object.entries(group.properties ?? {}).map(([sk, sf]) => {
-                const fullPath: string = `${gKey}.${sk}`;
-                return (
-                  <SchemaFieldRow
-                    key={fullPath}
-                    path={fullPath}
-                    field={sf}
-                    value={readConfigPath(draft, fullPath)}
-                    error={fieldErrors[fullPath]}
-                    modelOptions={modelOptions}
-                    modelCatalog={modelCatalog}
-                    disabled={offline}
-                    onChange={(nextVal: unknown) => setDraft((prev) => writeConfigPath(prev, fullPath, nextVal))}
-                  />
-                );
-              })}
-            </div>
-          </div>
-        ))}
-
-        {detail.secrets.length ? (
-          <div className="plg-block-gap">
-            <h4 className="plg-subh">密钥（写后不回显）</h4>
-            <div className="st-list st-card">
-              {detail.secrets.map((sec: PluginSecretMeta) => (
-                <div key={sec.name} className="st-item plg-item-ctrl" data-testid={`plugin-secret-row-${sec.name}`}>
-                  <div className="st-item-t">
-                    <div className="st-item-l plg-title-inline">
-                      <KeyRound className="plg-inline-ico" aria-hidden="true" />
-                      <span>{sec.title}</span>
-                      {sec.required && !sec.set ? <span className="plg-chip short risk">必填</span> : null}
-                    </div>
-                    <div className="st-item-d">
-                      {sec.set
-                        ? `已设置${sec.hint ? `（末 4 位 ${sec.hint}）` : ''}${sec.description ? ` · ${sec.description}` : ''}`
-                        : `未设置${sec.description ? ` · ${sec.description}` : ''}`}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    className={`btn sm${sec.set ? '' : ' pri'}`}
-                    disabled={offline}
-                    data-testid={`plugin-secret-edit-${sec.name}`}
-                    onClick={() => setEditingSecret(sec)}
-                  >
-                    {sec.set ? '修改' : '设置'}
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-
-        {checkError ? (
-          <div className="plg-notice fail plg-block-gap" role="alert">
-            <AlertTriangle aria-hidden="true" />
-            <span>{checkError}</span>
-          </div>
-        ) : null}
-
-        {dirty ? (
-          <div className="plg-save-bar" data-testid="plugin-save-bar">
-            <div className="plg-save-msg">
-              <span>设置改了还没保存</span>
-              {clearedSecrets.length ? (
-                <span className="plg-save-warn">
-                  保存新地址前会先清空旧密钥：{clearedSecrets.map((s) => s.title).join('、')}
-                </span>
-              ) : null}
-            </div>
-            <div className="plg-save-acts">
-              <button
-                type="button"
-                className="btn sm"
-                disabled={savingConfig}
-                onClick={() => {
-                  setDraft(cloneConfigValues(savedConfigRef.current));
-                  setFieldErrors({});
-                  setCheckError('');
-                  setDirtyGuardOpen(false);
-                }}
-              >
-                还原
-              </button>
-              <button
-                type="button"
-                className="btn sm pri"
-                disabled={savingConfig || offline}
-                data-testid="plugin-config-save"
-                onClick={() => void onSaveConfig()}
-              >
-                {savingConfig ? '检查并保存中…' : '检查并保存'}
-              </button>
-            </div>
-          </div>
-        ) : null}
-      </section>
-      ) : null}
-
-      {upgradeWaiting ? (
-        <div className="plg-notice info plg-upgrade-strip" data-testid="plugin-upgrade-strip">
-          <span>
-            {detail.updates.upgrade_state === 'needs_permission'
-              ? `新版本 ${formatPluginVersion(detail.updates.available_version ?? '')} 多要了权限，核对后再升级`
-              : `有新版本 ${formatPluginVersion(detail.updates.available_version ?? '')}`}
-          </span>
-          <button type="button" className="btn sm pri" disabled={offline} onClick={() => setUpgradeModalOpen(true)}>
-            查看并升级
-          </button>
-        </div>
-      ) : null}
-
-      {/* 第 3–5 段 · 权限、技术信息、更新和卸载：平时用不上，默认收起 */}
-      <details className="plg-more" data-testid="plugin-more">
-        <summary className="plg-more-sum">
-          <span className="plg-more-t">权限与详细信息</span>
-          <span className="plg-more-d">{moreHint}</span>
-          <ChevronDown className="plg-more-chev" aria-hidden="true" />
-        </summary>
-      <section className="st-sec" data-plugin-section="info">
-        <div className="st-list st-card plg-block-gap">
-          <div className="plg-info-grid">
-            <div className="plg-info-row">
-              <span className="plg-info-k">插件 ID</span>
-              <span className="plg-info-v mono">{detail.id}</span>
-            </div>
-            <div className="plg-info-row">
-              <span className="plg-info-k">来源与发布者</span>
-              <span className="plg-info-v">
-                {compactPluginSourceNote(detail.meta.source, detail.meta.market_name)} · {formatPluginPublisher(detail.meta.publisher, detail.meta.source)}
-              </span>
-            </div>
-            <div className="plg-info-row">
-              <span className="plg-info-k">运行方式</span>
-              <span className="plg-info-v">{runtimeWord}</span>
-            </div>
-            <div className="plg-info-row">
-              <span className="plg-info-k">能力</span>
-              <span className="plg-info-v plg-caps-inline">
-                {detail.meta.capabilities.map((c) => (
-                  <span key={c} className="plg-chip short">{PLUGIN_CAP_LABEL[c] ?? c}</span>
-                ))}
-              </span>
-            </div>
-            {isManagedBySystem && !showDangerSection ? (
-              <div className="plg-info-row">
-                <span className="plg-info-k">更新与卸载</span>
-                <span className="plg-info-v">随系统版本同步更新，不支持单独卸载</span>
-              </div>
-            ) : null}
-            {homepageHref ? (
-              <div className="plg-info-row">
-                <span className="plg-info-k">说明主页</span>
-                <span className="plg-info-v">
-                  <a href={homepageHref} target="_blank" rel="noopener noreferrer" className="plg-link-btn">
-                    <span>{homepageHref}</span>
-                    <ExternalLink aria-hidden="true" />
-                  </a>
-                </span>
-              </div>
-            ) : null}
-          </div>
-        </div>
-        <div className="plg-notice neutral plg-block-gap" data-testid="plugin-boundary-note">
-          {detail.meta.runtime_kind === 'process' ? <ShieldCheck aria-hidden="true" /> : <Info aria-hidden="true" />}
-          <span>{boundaryNote}</span>
-        </div>
-        {providesList.length ? (
-          <div className="plg-block-gap" data-testid="plugin-provides-list">
-            <h4 className="plg-subh">提供的能力</h4>
-            <div className="st-list st-card">
-              {providesList.map((item) => (
-                <div key={item.key} className="plg-perm-row">
-                  <Plug aria-hidden="true" />
-                  <div>
-                    <div className="plg-perm-t">{item.title}</div>
-                    <div className="plg-perm-d">{item.detail}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        {detail.meta.permissions.length ? (
-          <div data-testid="plugin-permissions-list">
-            {providesList.length ? <h4 className="plg-subh">申请的权限</h4> : null}
-            <div className="st-list st-card">
-              {detail.meta.permissions.map((perm) => (
-                <div key={perm.key} className="plg-perm-row">
-                  <ShieldCheck aria-hidden="true" />
-                  <div>
-                    <div className="plg-perm-t">{perm.title}</div>
-                    <div className="plg-perm-d">{perm.detail}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        ) : null}
-        <div className="plg-more-acts">
-          {!isBuiltin ? (
-            <button type="button" className="btn sm" data-testid="plugin-open-logs" onClick={() => setLogsOpen(true)}>
-              <FileText aria-hidden="true" />
-              <span>脱敏日志</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn sm"
-            disabled={restartBusy || offline || !detail.enabled}
-            data-testid="plugin-restart-btn"
-            onClick={() => void onRestart()}
-          >
-            <RefreshCw className={restartBusy ? 'plg-spin' : undefined} aria-hidden="true" />
-            <span>重启插件</span>
-          </button>
-        </div>
-      </section>
-
-      {/* 第 4 段 · 更新与回滚（内置不可单独更新/回滚模块隐藏空灰大段） */}
-      {showUpdatesSection ? (
-      <section className="st-sec" data-plugin-section="updates">
-        <h4 className="plg-subh">更新与回滚</h4>
-        <div className="st-list st-card">
-          <div className="st-item plg-item-ctrl">
-            <div className="st-item-t">
-              <div className="st-item-l">
-                {detail.updates.available_version
-                  ? `发现新版本 ${formatPluginVersion(detail.updates.available_version)}`
-                  : detail.meta.version === 'bundled'
-                    ? '随系统版本同步'
-                    : `当前 ${versionText}`}
-              </div>
-              <div className="st-item-d">
-                {!detail.updates.can_update && detail.updates.update_disabled_reason
-                  ? detail.updates.update_disabled_reason
-                  : detail.updates.upgrade_state === 'needs_permission'
-                    ? '新版本申请了额外权限，需你核对后手动升级。'
-                    : detail.updates.last_note
-                      ? `${detail.updates.last_note.text}（${shortWhen(detail.updates.last_note.at)}）`
-                      : '已是最新版本'}
-              </div>
-            </div>
-            <div className="plg-ctrl-slot">
-              {detail.updates.available_version && detail.updates.can_update ? (
-                <button
-                  type="button"
-                  className="btn sm pri"
-                  disabled={offline}
-                  data-testid="plugin-upgrade-btn"
-                  onClick={() => setUpgradeModalOpen(true)}
-                >
-                  查看并升级到 {formatPluginVersion(detail.updates.available_version)}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn sm"
-                  disabled={checkUpBusy || offline || !detail.updates.can_update}
-                  onClick={() => void onCheckUpdates()}
-                >
-                  {checkUpBusy ? '检查中…' : '检查更新'}
-                </button>
-              )}
-            </div>
-          </div>
-
-          <div className="st-item plg-item-inline">
-            <div className="st-item-t">
-              <div className="st-item-l">允许无新增权限时自动升级</div>
-              <div className="st-item-d">
-                {!detail.updates.can_update
-                  ? detail.updates.update_disabled_reason || '内置插件随 Covey 主程序一起更新'
-                  : detail.updates.auto_upgrade_paused === 'global_off'
-                    ? '全局自动升级已关，此项暂不触发'
-                    : '一旦新版申请更多权限或改名，会自动停住等你确认。'}
-              </div>
-            </div>
-            <button
-              type="button"
-              role="switch"
-              aria-checked={detail.updates.auto_upgrade}
-              aria-label="允许无新增权限时自动升级"
-              className={`st-switch${detail.updates.auto_upgrade ? ' on' : ''}`}
-              disabled={autoUpBusy || offline || !detail.updates.can_update}
-              onClick={() => void onToggleAutoUpgrade()}
-            >
-              <i />
-            </button>
-          </div>
-
-          <div className="st-item plg-item-ctrl">
-            <div className="st-item-t">
-              <div className="st-item-l">
-                {detail.updates.previous_version ? `上一版本 ${formatPluginVersion(detail.updates.previous_version)}` : '单步回滚'}
-              </div>
-              <div className="st-item-d">
-                {detail.updates.can_rollback && detail.updates.previous_version
-                  ? '升级后如不顺手，可一键退回上一版并跳过当前问题版本。'
-                  : detail.updates.rollback_disabled_reason || '还没有可回滚的上一版本备份。'}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn sm"
-              disabled={offline || !detail.updates.can_rollback || !detail.updates.previous_version}
-              data-testid="plugin-rollback-btn"
-              onClick={() => setRollbackOpen(true)}
-            >
-              <RotateCcw aria-hidden="true" />
-              <span>{detail.updates.previous_version ? `回滚到 ${formatPluginVersion(detail.updates.previous_version)}` : '回滚'}</span>
-            </button>
-          </div>
-        </div>
-      </section>
-      ) : null}
-
-      {/* 第 5 段 · 危险区（内置不可卸载模块隐藏） */}
-      {showDangerSection ? (
-      <section className="st-sec" data-plugin-section="danger">
-        <h4 className="plg-subh">卸载</h4>
-        <div className="st-list st-card">
-          <div className="st-item plg-item-ctrl">
-            <div className="st-item-t">
-              <div className="st-item-l">卸载此插件</div>
-              <div className="st-item-d">
-                {detail.danger.can_uninstall
-                  ? '会删掉保存的密钥和登录，本地数据可以在确认时选择保留'
-                  : detail.danger.uninstall_disabled_reason || '内置插件不能卸载，不需要时请在上方停用。'}
-              </div>
-            </div>
-            <button
-              type="button"
-              className="btn sm plg-btn-danger-ghost"
-              disabled={offline || !detail.danger.can_uninstall}
-              data-testid="plugin-uninstall-btn"
-              onClick={() => setUninstallOpen(true)}
-            >
-              <Trash2 aria-hidden="true" />
-              <span>卸载插件</span>
-            </button>
-          </div>
-        </div>
-      </section>
-      ) : null}
-      </details>
+      {permsOpen ? <PluginPermsDialog detail={detail} name={pluginName} onClose={() => setPermsOpen(false)} /> : null}
 
       <PluginLogsDrawer
         open={logsOpen}
@@ -1495,30 +1004,6 @@ export const PluginDetail: React.FC<{
           setUpgradeModalOpen(false);
           void detailQ.refetch();
           if (openAuth) setAuthSteps(account.steps.length ? account.steps : [{}]);
-        }}
-      />
-
-      {detail.updates.previous_version ? (
-        <PluginRollbackModal
-          open={rollbackOpen}
-          pluginId={pluginId}
-          pluginName={pluginName}
-          currentVersion={detail.meta.version}
-          previousVersion={detail.updates.previous_version}
-          onClose={() => setRollbackOpen(false)}
-        />
-      ) : null}
-
-      <PluginUninstallModal
-        open={uninstallOpen}
-        pluginId={pluginId}
-        pluginName={pluginName}
-        hasDataDir={detail.danger.has_data_dir}
-        dataSizeHint={detail.danger.data_size_hint}
-        onClose={() => setUninstallOpen(false)}
-        onUninstalled={() => {
-          setUninstallOpen(false);
-          void navigate(PLUGINS_TO);
         }}
       />
     </div>

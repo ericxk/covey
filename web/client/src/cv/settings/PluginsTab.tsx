@@ -1,26 +1,14 @@
 /**
- * 网页设置「插件中心」（样张 A：760px 单列钻取版）：
- * - 默认首屏展示已装插件列表（需介入置顶），顶部支持「已安装 / 插件市场」分段切换；
- * - 双源静态市场（官方开源 + 公司私有），5 分钟前端内存缓存、250ms 防抖搜索、官方源验签失败红条锁死；
- * - 点击已装插件原地钻取到 /settings/plugins/:id 5 段式详情页，安装回执含 op.next === 'auth' 自动衔接登录弹窗（一次性内存集合）；
- * - 兼容未升级的旧 Bridge（settings.ops 不含 plugin_op）：零 /api/plugins/* 与 plugin_op 请求，温和展示升级提示和旧版只读扩展清单。
+ * 网页设置「插件」（样张 A：单列点进去）：
+ * - 一张列表：上面「已安装」、下面「可安装」（市场里还没装的），一个搜索框；系统内置扩展不在这里露面；
+ * - 每行：类别图标、名字、一句话，出问题时名字后面一个词（要登录、要配置、出错了…），右侧开关或“安装”；
+ * - 点一行进 /settings/plugins/:id，顶上是开关、下面直接是全部配置；安装回执带 op.next === 'auth' 时进页就拉起登录（一次性内存集合）；
+ * - 市场目录 5 分钟前端缓存、250ms 防抖搜索；市场目录没校验过的不让装；旧 Bridge（settings.ops 不含 plugin_op）零插件请求、只读展示。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import {
-  AlertTriangle,
-  ChevronDown,
-  ChevronRight,
-  Download,
-  Lock,
-  Plug,
-  RefreshCw,
-  Search,
-  ShieldCheck,
-  Store,
-  X,
-} from 'lucide-react';
+import { AlertTriangle, Plug, Search, X } from 'lucide-react';
 import type {
   PluginActiveOp,
   PluginCatalogItem,
@@ -30,37 +18,21 @@ import type {
   PluginMarketSourceMeta,
   SettingsAbout,
 } from '@shared/api.interface';
-import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { toast } from 'sonner';
-import { shortWhen } from '../format';
-import { HScroll } from '../m/HScroll';
 import {
-  PLUGIN_CATEGORY_LABEL,
-  PLUGIN_SOURCE_LABEL,
-  PLUGIN_STATUS_META,
   PLUGINS_TAB,
   PLUGINS_TO,
-  buildMarketSourceOptions,
-  builtinRowBadge,
   filterMarketItems,
-  formatPluginPublisher,
-  formatPluginVersion,
+  isBuiltinExtension,
   isValidPluginId,
   marketCardState,
-  marketEmptyState,
   marketSourceBanner,
-  marketSourceTrustInfo,
   parsePluginsQuery,
-  pickPluginCardCaps,
   pluginKindOf,
-  pluginNeedsAttention,
-  pluginRowStateHint,
-  pluginRowSummary,
-  resolveMarketSourceValue,
+  pluginRowWord,
   shouldAutoSyncEmptyMarket,
-  shouldUseSourceSelect,
-  splitInstalledPlugins,
+  sortInstalledPlugins,
 } from '../plugins';
 import { sendOp } from '../sendOp';
 import { PluginDetail } from './PluginDetail';
@@ -86,7 +58,6 @@ export const PluginsTab: React.FC<{
 }> = ({ supported, sub, pageId, index, indexLoading, indexError, about, onRetryIndex }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
-  const isDesktop: boolean = useIsDesktop();
   const [sp, setSp] = useSearchParams();
   const qState = useMemo(() => parsePluginsQuery(sp), [sp]);
 
@@ -96,9 +67,9 @@ export const PluginsTab: React.FC<{
   );
   const [catalogLoading, setCatalogLoading] = useState<boolean>(false);
   const [catalogErr, setCatalogErr] = useState<string>('');
-  const [searchInput, setSearchInput] = useState<string>(qState.q);
-  const [debouncedQ, setDebouncedQ] = useState<string>(qState.q);
-  const [checkUpBusy, setCheckUpBusy] = useState<boolean>(false);
+  const [searchInput, setSearchInput] = useState<string>('');
+  const [debouncedQ, setDebouncedQ] = useState<string>('');
+  const [toggleBusy, setToggleBusy] = useState<ReadonlySet<string>>(() => new Set());
   const [syncMarketBusy, setSyncMarketBusy] = useState<boolean>(false);
   const [previewReq, setPreviewReq] = useState<{
     mode: 'install' | 'upgrade';
@@ -112,22 +83,11 @@ export const PluginsTab: React.FC<{
   const searchTimerRef = useRef<number>(0);
   const autoSyncAttemptedRef = useRef<boolean>(false);
 
-  // 搜索词 250ms 防抖同步到 URL
-  useEffect(() => {
-    setSearchInput(qState.q);
-    setDebouncedQ(qState.q);
-  }, [qState.q]);
-
+  // 搜索词只留在这一页：250ms 防抖后再过滤。不写进地址栏的 q，设置页把 ?q= 当成全设置搜索
   const onSearchChange = (next: string): void => {
     setSearchInput(next);
     if (searchTimerRef.current) window.clearTimeout(searchTimerRef.current);
-    searchTimerRef.current = window.setTimeout(() => {
-      setDebouncedQ(next);
-      const updated = new URLSearchParams(sp);
-      if (next.trim()) updated.set('q', next.trim());
-      else updated.delete('q');
-      setSp(updated, { replace: true });
-    }, 250);
+    searchTimerRef.current = window.setTimeout(() => setDebouncedQ(next), 250);
   };
 
   useEffect(() => () => {
@@ -169,17 +129,15 @@ export const PluginsTab: React.FC<{
   }, [supported, qc]);
 
   useEffect(() => {
-    if (!supported || sub || qState.view !== 'market') return;
+    if (!supported || sub) return;
     void fetchCatalog(false);
-  }, [supported, sub, qState.view, fetchCatalog]);
+  }, [supported, sub, fetchCatalog]);
 
-  const { installed: installedPlugins, builtin: builtinExtensions } = useMemo(
-    () => splitInstalledPlugins(index?.items ?? []),
-    [index?.items],
-  );
-  const allInstalledItems: PluginIndexItem[] = useMemo(
-    () => [...installedPlugins, ...builtinExtensions],
-    [installedPlugins, builtinExtensions],
+  const allInstalledItems: PluginIndexItem[] = useMemo(() => sortInstalledPlugins(index?.items ?? []), [index?.items]);
+  // 系统内置扩展不在插件中心露面：要在这里管的做成市场插件
+  const installedPlugins: PluginIndexItem[] = useMemo(
+    () => allInstalledItems.filter((it: PluginIndexItem) => !isBuiltinExtension(it)),
+    [allInstalledItems],
   );
   const installedById = useMemo(
     () => new Map<string, PluginIndexItem>(allInstalledItems.map((it: PluginIndexItem) => [it.id, it])),
@@ -195,14 +153,7 @@ export const PluginsTab: React.FC<{
     () => (catalog?.markets?.length ? catalog.markets : index?.markets ?? []),
     [catalog?.markets, index?.markets],
   );
-  const sourceOptions = useMemo(() => buildMarketSourceOptions(markets), [markets]);
-  const useSourceSelect: boolean = shouldUseSourceSelect(markets, isDesktop);
-  const activeSource: string = useMemo(
-    () => resolveMarketSourceValue(qState.source, markets, sourceOptions),
-    [qState.source, markets, sourceOptions],
-  );
-  const effectiveSource: string = sourceOptions.length > 0 ? activeSource : 'all';
-  const hasMarketFilter: boolean = effectiveSource !== 'all' || qState.cat !== 'all' || Boolean(debouncedQ.trim());
+  const hasMarketFilter: boolean = Boolean(debouncedQ.trim());
 
   const quarantinedMarketIds = useMemo(
     () => new Set<string>(
@@ -213,8 +164,8 @@ export const PluginsTab: React.FC<{
     [markets],
   );
   const filteredMarket: PluginCatalogItem[] = useMemo(
-    () => filterMarketItems(catalog?.items ?? [], { source: effectiveSource, cat: qState.cat, q: debouncedQ }),
-    [catalog?.items, effectiveSource, qState.cat, debouncedQ],
+    () => filterMarketItems(catalog?.items ?? [], { source: 'all', cat: 'all', q: debouncedQ }),
+    [catalog?.items, debouncedQ],
   );
 
   const offline: boolean = indexError && Boolean(index);
@@ -248,7 +199,7 @@ export const PluginsTab: React.FC<{
       !shouldAutoSyncEmptyMarket({
         supported: supported && !sub,
         offline,
-        view: qState.view,
+        view: 'market',
         catalogLoaded: catalog !== null && !catalogLoading && !catalogErr,
         catalogItemCount: catalog?.items?.length ?? 0,
         hasFilter: hasMarketFilter,
@@ -260,7 +211,7 @@ export const PluginsTab: React.FC<{
     }
     autoSyncAttemptedRef.current = true;
     void onSyncMarket(undefined, { silent: true });
-  }, [supported, sub, offline, qState.view, catalog, catalogLoading, catalogErr, hasMarketFilter, syncMarketBusy, onSyncMarket]);
+  }, [supported, sub, offline, catalog, catalogLoading, catalogErr, hasMarketFilter, syncMarketBusy, onSyncMarket]);
 
   // 旧 Bridge 兼容态：不发任何 plugin_op / /api/plugins/* 请求，零红字报错
   if (!supported) {
@@ -333,21 +284,6 @@ export const PluginsTab: React.FC<{
     );
   }
 
-  const installedAttnCount: number = installedPlugins.filter(pluginNeedsAttention).length;
-  const builtinAttnCount: number = builtinExtensions.filter(pluginNeedsAttention).length;
-
-  const onCheckAllUpdates = async (): Promise<void> => {
-    if (checkUpBusy || offline) return;
-    setCheckUpBusy(true);
-    const res = await sendOp({ op_id: newOpId(), kind: 'plugin_op', payload: { action: 'check_updates' } }, qc);
-    setCheckUpBusy(false);
-    if (res.phase !== 'done') {
-      toast.error(res.message || '检查更新没成功');
-      return;
-    }
-    toast.success(res.message || '已检查全部插件更新');
-  };
-
   const onInstallCommittedDone = ({ pluginId, openAuth }: { pluginId: string; openAuth: boolean }): void => {
     setPreviewReq(null);
     catalogCache = null;
@@ -355,484 +291,195 @@ export const PluginsTab: React.FC<{
     void navigate(`${PLUGINS_TO}/${encodeURIComponent(pluginId)}`);
   };
 
-  const renderPluginRow = (item: PluginIndexItem, isBuiltin: boolean): React.ReactNode => {
-    const st = PLUGIN_STATUS_META[item.status] ?? PLUGIN_STATUS_META.stopped;
-    const summaryText: string = pluginRowSummary(item);
-    const stateHint = pluginRowStateHint(item);
-    const specialBadge = isBuiltin ? builtinRowBadge(item) : null;
-    const cardCaps: string[] = isBuiltin ? [] : pickPluginCardCaps(item, 2);
-
-    return (
-      <button
-        key={item.id}
-        type="button"
-        className="plg-row"
-        data-testid={`plugin-row-${item.id}`}
-        onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`)}
-      >
-        <PluginKindIcon kind={pluginKindOf(item)} />
-        <span className="plg-row-body">
-          <span className="plg-row-top">
-            <span className="plg-row-name">{item.name}</span>
-            {!isBuiltin ? (
-              <>
-                <span className="plg-row-ver mono">{formatPluginVersion(item.version)}</span>
-                <span className="plg-chip short">{PLUGIN_SOURCE_LABEL[item.source] ?? item.source}</span>
-                {cardCaps.map((capLabel: string) => (
-                  <span key={capLabel} className="plg-chip short">{capLabel}</span>
-                ))}
-                {item.unofficial ? <span className="plg-chip short risk">非官方协议</span> : null}
-              </>
-            ) : specialBadge ? (
-              <span className={`plg-chip short${specialBadge.tone === 'wait' ? ' risk' : ''}`}>
-                {specialBadge.label}
-              </span>
-            ) : null}
-          </span>
-          {summaryText ? <span className="plg-row-desc">{summaryText}</span> : null}
-          {stateHint ? (
-            <span className={`plg-row-hint ${stateHint.tone}`} data-testid={`plugin-row-hint-${item.id}`}>
-              {stateHint.text}
-            </span>
-          ) : null}
-        </span>
-        <span className="plg-row-right">
-          {item.upgradable_to ? (
-            <span className="plg-chip short accent">有新版 {formatPluginVersion(item.upgradable_to)}</span>
-          ) : null}
-          <span className={`plg-pill short ${st.tone}`}>
-            <i className="plg-pill-dot" aria-hidden="true" />
-            <span>{st.label}</span>
-          </span>
-          <ChevronRight className="plg-row-go" aria-hidden="true" />
-        </span>
-      </button>
+  const setEnabled = async (item: PluginIndexItem, next: boolean): Promise<void> => {
+    if (toggleBusy.has(item.id) || offline) return;
+    setToggleBusy((prev) => new Set(prev).add(item.id));
+    const res = await sendOp(
+      { op_id: newOpId(), kind: 'plugin_op', payload: { action: 'toggle', plugin_id: item.id, enabled: next } },
+      qc,
     );
+    setToggleBusy((prev) => {
+      const out = new Set(prev);
+      out.delete(item.id);
+      return out;
+    });
+    if (res.phase !== 'done') {
+      toast.error(`没办成：${res.message || '开关没切过去'}`);
+      return;
+    }
+    if (next) toast.success(`已开启${item.name}`);
+    else toast.success(`已停用${item.name}`, { action: { label: '撤销', onClick: () => void setEnabled({ ...item, enabled: false }, true) } });
   };
+
+  const q: string = debouncedQ.trim().toLowerCase();
+  const shownInstalled: PluginIndexItem[] = q
+    ? installedPlugins.filter((it: PluginIndexItem) => `${it.name} ${it.summary} ${it.id}`.toLowerCase().includes(q))
+    : installedPlugins;
+  // 可安装：市场里还没装的；装过的在上面一组，不在这里再列一遍
+  const available: PluginCatalogItem[] = filteredMarket.filter(
+    (item: PluginCatalogItem) => !installedById.has(item.id) && !item.managed_elsewhere,
+  );
 
   const pendingAutoSync: boolean = shouldAutoSyncEmptyMarket({
     supported: supported && !sub,
     offline,
-    view: qState.view,
+    view: 'market',
     catalogLoaded: catalog !== null && !catalogLoading && !catalogErr,
     catalogItemCount: catalog?.items?.length ?? 0,
     hasFilter: hasMarketFilter,
     alreadyAttempted: autoSyncAttemptedRef.current,
     busy: syncMarketBusy,
   });
+  const marketBusy: boolean = syncMarketBusy || pendingAutoSync || catalogLoading;
 
-  const emptyInfo = marketEmptyState({
-    totalCount: catalog?.items?.length ?? 0,
-    hasFilter: hasMarketFilter,
-    syncing: syncMarketBusy || pendingAutoSync || catalogLoading,
-    offline,
-  });
+  const renderInstalledRow = (item: PluginIndexItem): React.ReactNode => {
+    const word = pluginRowWord(item);
+    return (
+      <div
+        key={item.id}
+        role="button"
+        tabIndex={0}
+        className="plg-li"
+        data-testid={`plugin-row-${item.id}`}
+        onClick={() => void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`)}
+        onKeyDown={(e: React.KeyboardEvent) => {
+          if (e.key === 'Enter' && e.target === e.currentTarget) void navigate(`${PLUGINS_TO}/${encodeURIComponent(item.id)}`);
+        }}
+      >
+        <PluginKindIcon kind={pluginKindOf(item)} />
+        <span className="plg-li-body">
+          <span className="plg-li-top">
+            <span className="plg-li-name">{item.name}</span>
+            {word ? <span className={`plg-li-word ${word.tone}`} data-testid={`plugin-row-word-${item.id}`}>{word.word}</span> : null}
+          </span>
+          {item.summary ? <span className="plg-li-desc">{item.summary}</span> : null}
+        </span>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={item.enabled}
+          aria-label={item.enabled ? `停用${item.name}` : `开启${item.name}`}
+          className={`st-switch plg-li-sw${item.enabled ? ' on' : ''}`}
+          disabled={offline || toggleBusy.has(item.id)}
+          data-testid={`plugin-row-switch-${item.id}`}
+          onClick={(e: React.MouseEvent) => {
+            e.stopPropagation();
+            void setEnabled(item, !item.enabled);
+          }}
+        >
+          <i />
+        </button>
+      </div>
+    );
+  };
+
+  const renderMarketRow = (item: PluginCatalogItem): React.ReactNode => {
+    const locked: boolean = quarantinedMarketIds.has(item.market_id);
+    const cardSt = marketCardState(item, undefined);
+    return (
+      <div key={`${item.market_id}:${item.id}`} className="plg-li" data-testid={`market-item-${item.id}`}>
+        <PluginKindIcon kind={pluginKindOf(item)} />
+        <span className="plg-li-body">
+          <span className="plg-li-top">
+            <span className="plg-li-name">{item.name}</span>
+            {cardSt.state === 'problem' ? <span className="plg-li-word stop">{cardSt.reason || '暂不兼容'}</span> : null}
+          </span>
+          {item.summary ? <span className="plg-li-desc">{item.summary}</span> : null}
+        </span>
+        {cardSt.state === 'install' ? (
+          <button
+            type="button"
+            className="btn sm"
+            disabled={offline || locked}
+            title={locked ? '这个市场的目录没通过校验，先不装' : undefined}
+            data-testid={`market-install-${item.id}`}
+            onClick={() => setPreviewReq({
+              mode: 'install',
+              pluginId: item.id,
+              pluginName: item.name,
+              targetVersion: item.version,
+              marketId: item.market_id,
+            })}
+          >
+            {locked ? '先不装' : '安装'}
+          </button>
+        ) : null}
+      </div>
+    );
+  };
 
   return (
-    <div className="plg-root" data-testid="plugins-page">
+    <div className="plg-root plg-list" data-testid="plugins-page">
       <div className="plg-head-row">
         <h2 className="st-ph">{PLUGINS_TAB.label}</h2>
-        <div className="st-seg" role="tablist" aria-label="插件视图切换" data-testid="plugins-view-switch">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={qState.view === 'installed'}
-            className={qState.view === 'installed' ? 'on' : ''}
-            data-testid="plugins-tab-installed"
-            onClick={() => updateQuery({ view: null, source: null, cat: null, q: null })}
-          >
-            已安装{installedPlugins.length ? ` (${installedPlugins.length})` : ''}
-          </button>
-          <button
-            type="button"
-            role="tab"
-            aria-selected={qState.view === 'market'}
-            className={qState.view === 'market' ? 'on' : ''}
-            data-testid="plugins-tab-market"
-            onClick={() => updateQuery({ view: 'market' })}
-          >
-            插件市场
-          </button>
-        </div>
+        <label className="plg-find">
+          <Search aria-hidden="true" />
+          <input
+            type="search"
+            value={searchInput}
+            placeholder="搜索插件"
+            aria-label="搜索插件"
+            data-testid="plugins-search-input"
+            onChange={(e: React.ChangeEvent<HTMLInputElement>) => onSearchChange(e.target.value)}
+          />
+          {searchInput ? (
+            <button type="button" className="plg-find-x" aria-label="清空搜索" onClick={() => onSearchChange('')}>
+              <X aria-hidden="true" />
+            </button>
+          ) : null}
+        </label>
       </div>
 
       {offline ? (
-        <div className="plg-notice warn" role="status" data-testid="plugins-offline-banner">
+        <div className="plg-banner wait" role="status" data-testid="plugins-offline-banner">
           <AlertTriangle aria-hidden="true" />
-          <span>当前连不上本机 Bridge，暂展示上次同步状态，安装与配置改动暂时置灰。</span>
-          <button type="button" className="plg-link-btn" onClick={onRetryIndex}>重试</button>
+          <span>和本机的 Covey 断开了，下面是断开前的样子；连上后能接着改</span>
         </div>
       ) : null}
 
-      {qState.view === 'installed' ? (
-        <div data-testid="plugins-installed-view">
-          {indexLoading && !index ? (
-            <div className="st-skel" aria-busy="true">
-              <div className="st-skel-card">
-                <div className="st-skel-row" />
-                <div className="st-skel-row" />
-                <div className="st-skel-row" />
-              </div>
-            </div>
-          ) : !installedPlugins.length && !builtinExtensions.length ? (
-            <div className="plg-empty-card" data-testid="plugins-empty-state">
-              <span className="plg-ico" aria-hidden="true"><Store /></span>
-              <h3>还没有安装插件</h3>
-              <p>装一个消息渠道或外部工具就能直接用，配置与登录都在这一页搞定。</p>
-              <button
-                type="button"
-                className="btn pri"
-                onClick={() => updateQuery({ view: 'market' })}
-              >
-                去插件市场逛逛
-              </button>
-            </div>
-          ) : (
-            <>
-              <section className="plg-sec" data-testid="plugins-installed-section">
-                <div className="plg-sec-head">
-                  <div className="plg-sec-title-wrap">
-                    <h3 className="plg-sec-title">
-                      已安装插件{installedPlugins.length ? ` (${installedPlugins.length})` : ''}
-                    </h3>
-                    {installedAttnCount > 0 ? (
-                      <span className="plg-summary-txt">{installedAttnCount} 个待处理</span>
-                    ) : null}
-                  </div>
-                  {installedPlugins.length ? (
-                    <button
-                      type="button"
-                      className="btn sm"
-                      disabled={checkUpBusy || offline}
-                      onClick={() => void onCheckAllUpdates()}
-                    >
-                      <RefreshCw className={checkUpBusy ? 'plg-spin' : undefined} aria-hidden="true" />
-                      <span>{checkUpBusy ? '检查中…' : '检查更新'}</span>
-                    </button>
-                  ) : null}
-                </div>
-
-                {installedPlugins.length ? (
-                  <div className="st-list st-card" data-testid="plugins-installed-list">
-                    {installedPlugins.map((item: PluginIndexItem) => renderPluginRow(item, false))}
-                  </div>
-                ) : (
-                  <div className="plg-installed-empty" data-testid="plugins-installed-empty">
-                    <span className="plg-ico" aria-hidden="true"><Store /></span>
-                    <div className="plg-installed-empty-body">
-                      <div className="plg-installed-empty-title">还没有从插件市场安装插件</div>
-                      <div className="plg-installed-empty-desc">
-                        消息渠道、外部工具和更多模型入口可以在插件市场一键安装与升级。
-                      </div>
-                    </div>
-                    <button
-                      type="button"
-                      className="btn sm pri"
-                      data-testid="plugins-go-market-btn"
-                      onClick={() => updateQuery({ view: 'market' })}
-                    >
-                      去插件市场逛逛
-                    </button>
-                  </div>
-                )}
-              </section>
-
-              {builtinExtensions.length ? (
-                <section className="plg-sec" data-testid="plugins-builtin-section">
-                  <div className="plg-sec-head">
-                    <div className="plg-sec-title-wrap">
-                      <h3 className="plg-sec-title">系统内置扩展 ({builtinExtensions.length})</h3>
-                      {builtinAttnCount > 0 ? (
-                        <span className="plg-summary-txt">{builtinAttnCount} 个待处理</span>
-                      ) : null}
-                    </div>
-                  </div>
-                  <div className="st-list st-card" data-testid="plugins-builtin-list">
-                    {builtinExtensions.map((item: PluginIndexItem) => renderPluginRow(item, true))}
-                  </div>
-                </section>
-              ) : null}
-            </>
-          )}
+      {indexLoading && !index ? (
+        <div className="st-skel" aria-busy="true">
+          <div className="st-skel-row" />
+          <div className="st-skel-row" />
+          <div className="st-skel-row" />
+        </div>
+      ) : indexError && !index ? (
+        <div className="plg-banner fail" role="alert">
+          <span>插件列表没读出来</span>
+          <button type="button" className="btn sm" onClick={onRetryIndex}>再读一次</button>
         </div>
       ) : (
-        <div data-testid="plugins-market-view">
-          {markets.length ? (
-            <div className="plg-source-strip" data-testid="plugins-market-sources">
-              <div className="plg-source-items">
-                {markets.map((m: PluginMarketSourceMeta) => {
-                  const trust = marketSourceTrustInfo(m);
-                  return (
-                    <span key={m.id} className="plg-source-item">
-                      {trust.icon === 'shield' ? (
-                        <ShieldCheck className="plg-src-ok" aria-hidden="true" />
-                      ) : trust.icon === 'lock' ? (
-                        <Lock className="plg-src-bad" aria-hidden="true" />
-                      ) : (
-                        <Store aria-hidden="true" />
-                      )}
-                      <span>
-                        {m.name} · {trust.label}
-                        {m.synced_at ? ` · ${shortWhen(m.synced_at)}` : ''}
-                      </span>
-                    </span>
-                  );
-                })}
-              </div>
-              <button
-                type="button"
-                className="btn sm"
-                disabled={syncMarketBusy || catalogLoading || offline}
-                onClick={() => void onSyncMarket()}
-              >
-                <RefreshCw className={syncMarketBusy || catalogLoading ? 'plg-spin' : undefined} aria-hidden="true" />
-                <span>刷新目录</span>
-              </button>
+        <>
+          {shownInstalled.length ? (
+            <section data-testid="plugins-installed-section">
+              <h3 className="plg-gl">已安装 · {shownInstalled.length}</h3>
+              <div className="plg-rows" data-testid="plugins-installed-list">{shownInstalled.map(renderInstalledRow)}</div>
+            </section>
+          ) : !q ? (
+            <p className="plg-empty" data-testid="plugins-empty-state">还没装插件，下面挑一个装上</p>
+          ) : null}
+
+          {available.length ? (
+            <section data-testid="plugins-market-list">
+              <h3 className="plg-gl">可安装 · {available.length}</h3>
+              <div className="plg-rows">{available.map(renderMarketRow)}</div>
+            </section>
+          ) : marketBusy && !q ? (
+            <p className="plg-empty" role="status">正在看市场里有什么新插件…</p>
+          ) : catalogErr && !q ? (
+            <div className="plg-banner wait" role="status">
+              <span>市场目录没读到：{catalogErr}</span>
+              <button type="button" className="btn sm" onClick={() => void onSyncMarket()}>再试一次</button>
             </div>
           ) : null}
 
-          {markets.map((m: PluginMarketSourceMeta) => {
-            const banner = marketSourceBanner(m);
-            if (!banner) return null;
-            return (
-              <div
-                key={m.id}
-                className={`plg-notice ${banner.tone}`}
-                role={banner.locked ? 'alert' : 'status'}
-                data-testid={banner.locked ? `market-quarantined-${m.id}` : `market-warn-${m.id}`}
-              >
-                {banner.locked ? <Lock aria-hidden="true" /> : <AlertTriangle aria-hidden="true" />}
-                <span>{banner.text}</span>
-                {banner.retryable && !offline ? (
-                  <button type="button" className="plg-link-btn" onClick={() => void onSyncMarket(m.id)}>重试</button>
-                ) : null}
-              </div>
-            );
-          })}
-
-          <div className="plg-mkt-bar">
-            <label className="plg-mkt-search">
-              <Search aria-hidden="true" />
-              <input
-                type="search"
-                value={searchInput}
-                placeholder="搜插件名、渠道或能力…"
-                aria-label="搜索市场插件"
-                data-testid="market-search-input"
-                onChange={(e: React.ChangeEvent<HTMLInputElement>) => onSearchChange(e.target.value)}
-              />
-              {catalogLoading ? <RefreshCw className="plg-mkt-spin plg-spin" aria-hidden="true" /> : null}
-              {searchInput ? (
-                <button
-                  type="button"
-                  className="plg-mkt-clear"
-                  aria-label="清空市场搜索"
-                  onClick={() => onSearchChange('')}
-                >
-                  <X aria-hidden="true" />
-                </button>
-              ) : null}
-            </label>
-          </div>
-
-          <div className="plg-filter-row" data-testid="plugins-market-filters">
-            {sourceOptions.length > 0 ? (
-              <>
-                {useSourceSelect ? (
-                  <div className="plg-src-select-wrap" data-testid="market-source-select-wrap">
-                    <select
-                      className="plg-src-select"
-                      aria-label="按来源筛选"
-                      data-testid="market-source-select"
-                      value={activeSource}
-                      onChange={(e: React.ChangeEvent<HTMLSelectElement>) =>
-                        updateQuery({ source: e.target.value === 'all' ? null : e.target.value })}
-                    >
-                      {sourceOptions.map((opt) => (
-                        <option key={opt.value} value={opt.value}>{opt.compactLabel}</option>
-                      ))}
-                    </select>
-                    <ChevronDown className="plg-src-caret" aria-hidden="true" />
-                  </div>
-                ) : (
-                  <div className="plg-seg" role="group" aria-label="按来源筛选" data-testid="market-source-seg">
-                    {sourceOptions.map((opt) => (
-                      <button
-                        key={opt.value}
-                        type="button"
-                        className={`plg-seg-btn${activeSource === opt.value ? ' on' : ''}`}
-                        aria-pressed={activeSource === opt.value}
-                        onClick={() => updateQuery({ source: opt.value === 'all' ? null : opt.value })}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
-                <span className="plg-filter-sep" aria-hidden="true" />
-              </>
-            ) : null}
-            <HScroll className="plg-cat-scroll">
-              <div className="plg-cat-group" role="group" aria-label="按分类筛选" data-testid="market-cat-group">
-                {([
-                  ['all', '全部'],
-                  ['channel', PLUGIN_CATEGORY_LABEL.channel],
-                  ['connector', PLUGIN_CATEGORY_LABEL.connector],
-                  ['tool', PLUGIN_CATEGORY_LABEL.tool],
-                  ['agent', PLUGIN_CATEGORY_LABEL.agent],
-                ] as const).map(([k, label]) => (
-                  <button
-                    key={k}
-                    type="button"
-                    className={`plg-filter-btn${qState.cat === k ? ' on' : ''}`}
-                    aria-pressed={qState.cat === k}
-                    onClick={() => updateQuery({ cat: k === 'all' ? null : k })}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </HScroll>
-          </div>
-
-          {catalogErr ? (
-            <div className="plg-notice fail" role="alert">
-              <AlertTriangle aria-hidden="true" />
-              <span>{catalogErr}</span>
-              <button type="button" className="plg-link-btn" onClick={() => void fetchCatalog(true)}>重试</button>
-            </div>
+          {q && !shownInstalled.length && !available.length ? (
+            <p className="plg-empty" data-testid="plugins-search-empty">
+              没有叫“{debouncedQ.trim()}”的插件，换个词试试
+              <button type="button" className="plg-foot-link" onClick={() => onSearchChange('')}>清空搜索</button>
+            </p>
           ) : null}
-
-          {catalog === null && !catalogErr ? (
-            <div className="st-skel" aria-busy="true">
-              <div className="st-skel-card">
-                <div className="st-skel-row" />
-                <div className="st-skel-row" />
-                <div className="st-skel-row" />
-              </div>
-            </div>
-          ) : (syncMarketBusy || pendingAutoSync || catalogLoading) && !(catalog?.items?.length) ? (
-            <div className="plg-empty-box" data-testid="plugins-market-syncing">
-              <p>{emptyInfo.title}</p>
-              <span>{emptyInfo.detail}</span>
-            </div>
-          ) : !filteredMarket.length ? (
-            <div className="plg-empty-box" data-testid={`plugins-market-empty-${emptyInfo.kind}`}>
-              <p>{emptyInfo.title}</p>
-              <span>{emptyInfo.detail}</span>
-              {emptyInfo.kind === 'unsynced' ? (
-                <div className="plg-empty-act">
-                  <button
-                    type="button"
-                    className="btn sm"
-                    disabled={syncMarketBusy || offline}
-                    onClick={() => void onSyncMarket()}
-                  >
-                    <RefreshCw className={syncMarketBusy ? 'plg-spin' : undefined} aria-hidden="true" />
-                    <span>{emptyInfo.actionLabel}</span>
-                  </button>
-                </div>
-              ) : emptyInfo.actionLabel ? (
-                <div className="plg-empty-act">
-                  <button
-                    type="button"
-                    className="btn sm"
-                    onClick={() => {
-                      setSearchInput('');
-                      setDebouncedQ('');
-                      updateQuery({ source: null, cat: null, q: null });
-                    }}
-                  >
-                    {emptyInfo.actionLabel}
-                  </button>
-                </div>
-              ) : null}
-            </div>
-          ) : (
-            <div className="st-list st-card" data-testid="plugins-market-list">
-              {filteredMarket.map((item: PluginCatalogItem) => {
-                const inst = installedById.get(item.id);
-                const cardSt = marketCardState(item, inst);
-                const locked: boolean = quarantinedMarketIds.has(item.market_id);
-                const cardCaps: string[] = pickPluginCardCaps(item, 2);
-                const publisherLabel: string = formatPluginPublisher(item.publisher, item.source);
-                return (
-                  <div key={`${item.market_id}:${item.id}`} className="plg-mkt-row" data-testid={`market-item-${item.id}`}>
-                    <PluginKindIcon kind={pluginKindOf(item)} />
-                    <div className="plg-mkt-body">
-                      <div className="plg-row-top">
-                        <span className="plg-row-name">{item.name}</span>
-                        <span className="plg-row-ver mono">{formatPluginVersion(item.version)}</span>
-                        <span className="plg-chip short">{PLUGIN_SOURCE_LABEL[item.source] ?? item.source}</span>
-                        {item.unofficial ? <span className="plg-chip short risk">非官方协议</span> : null}
-                      </div>
-                      <p className="plg-mkt-desc">{item.summary}</p>
-                      <div className="plg-mkt-meta">
-                        {publisherLabel ? <span>{publisherLabel}</span> : null}
-                        {cardCaps.map((capLabel: string) => (
-                          <span key={capLabel} className="plg-chip short">{capLabel}</span>
-                        ))}
-                        {cardSt.state === 'problem' && cardSt.reason ? (
-                          <span className="plg-mkt-problem">{cardSt.reason}</span>
-                        ) : null}
-                      </div>
-                    </div>
-                    <div className="plg-mkt-actions">
-                      {cardSt.state === 'install' ? (
-                        <button
-                          type="button"
-                          className="btn sm pri"
-                          disabled={offline || locked}
-                          title={locked ? '该市场源签名校验未通过，已禁止安装' : undefined}
-                          data-testid={`market-install-${item.id}`}
-                          onClick={() => setPreviewReq({
-                            mode: 'install',
-                            pluginId: item.id,
-                            pluginName: item.name,
-                            targetVersion: item.version,
-                            marketId: item.market_id,
-                          })}
-                        >
-                          <Download aria-hidden="true" />
-                          <span>{locked ? '已锁定' : '安装'}</span>
-                        </button>
-                      ) : cardSt.state === 'upgrade' ? (
-                        <button
-                          type="button"
-                          className="btn sm pri"
-                          disabled={offline || locked}
-                          data-testid={`market-upgrade-${item.id}`}
-                          onClick={() => setPreviewReq({
-                            mode: 'upgrade',
-                            pluginId: item.id,
-                            pluginName: item.name,
-                            currentVersion: inst?.version,
-                            targetVersion: item.version,
-                            marketId: item.market_id,
-                          })}
-                        >
-                          升级到 {formatPluginVersion(item.version)}
-                        </button>
-                      ) : cardSt.state === 'installed' ? (
-                        <div className="plg-mkt-done">
-                          <span className="plg-pill short done">已安装</span>
-                          <Link className="btn sm" to={`${PLUGINS_TO}/${encodeURIComponent(item.id)}`}>去管理</Link>
-                        </div>
-                      ) : cardSt.state === 'elsewhere' ? (
-                        <div className="plg-mkt-done">
-                          <span className="plg-pill short stop">内置 / 外部管理</span>
-                          <Link className="btn sm" to={`${PLUGINS_TO}/${encodeURIComponent(item.id)}`}>查看</Link>
-                        </div>
-                      ) : (
-                        <span className="plg-pill short wait">暂不兼容</span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        </>
       )}
 
       {previewReq ? (

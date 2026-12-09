@@ -80,6 +80,8 @@ export const PluginSettingsPage: React.FC<{
   modelCatalog: readonly ModelCatalogHarness[];
   fallbackModelOptions: ReadonlyArray<{ value: string; label: string }>;
   offline: boolean;
+  /** 在插件详情页里就地展开：不画返回键、标题栏和刷新键，只留一行小标题 */
+  inline?: boolean;
 }> = ({
   pluginId,
   pluginName,
@@ -87,6 +89,7 @@ export const PluginSettingsPage: React.FC<{
   modelCatalog,
   fallbackModelOptions,
   offline,
+  inline = false,
 }) => {
   const navigate = useNavigate();
   const qc = useQueryClient();
@@ -176,7 +179,8 @@ export const PluginSettingsPage: React.FC<{
   const backUrl = `${PLUGINS_TO}/${encodeURIComponent(pluginId)}`;
 
   return (
-    <div className="plg-root" data-testid={`plugin-settings-page-${page.id}`}>
+    <div className={inline ? 'plg-page-inline' : 'plg-root'} data-testid={`plugin-settings-page-${page.id}`}>
+      {inline ? <h3 className="plg-sec-t">{pageTitle}</h3> : (<>
       <div className="plg-det-nav">
         <button
           type="button"
@@ -207,10 +211,11 @@ export const PluginSettingsPage: React.FC<{
           <span>刷新</span>
         </button>
       </div>
+      </>)}
 
       {loading && !view ? (
         <div className="st-list st-card plg-block-gap" aria-busy="true">
-          <div className="st-item"><div className="st-item-d">正在读取插件设置页…</div></div>
+          <div className="st-item"><div className="st-item-d">正在读…</div></div>
         </div>
       ) : errMsg ? (
         <div className="plg-notice fail plg-block-gap" role="alert" data-testid="plugin-page-error">

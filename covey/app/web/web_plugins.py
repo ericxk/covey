@@ -3285,6 +3285,7 @@ class WebPlugins:
         self._record_market_results(results)
         updates = plugin_market.check_available_updates(mgr.paths)
         upgradable = sum(1 for u in updates.values() if u.get("upgrade_state") in ("available", "needs_permission"))
+        self._auto_upgrade(mgr, updates)
         self._bump_change()
         ok_count = sum(1 for r in results if r.get("ok"))
         return (
@@ -3304,12 +3305,52 @@ class WebPlugins:
             upgradable = 1 if entry.get("upgrade_state") in ("available", "needs_permission") else 0
         else:
             upgradable = sum(1 for u in updates.values() if u.get("upgrade_state") in ("available", "needs_permission"))
+        self._auto_upgrade(mgr, updates)
         self._bump_change()
         return (
             f"检查完成，发现 {upgradable} 个可更新插件",
             {"ok": True, "checked_at": int(time.time()), "upgradable_count": upgradable},
             True,
         )
+
+    def _auto_upgrade(self, mgr: PluginManager, updates: dict[str, dict[str, Any]]) -> list[str]:
+        """没有新增权限、执行命令也没变的新版本直接在后台装上，不再给每个插件一个自动升级开关。
+
+        要多给权限或换了命令的（``needs_permission``）、用户跳过的版本、停用的插件、自定义或本地来源的都不动，
+        等用户在插件页点“看看”。非官方协议的插件装的时候已经确认过风险，同一个插件只是换版本，不再问一次。
+        """
+        started: list[str] = []
+        registry = plugin_store.read_registry(mgr.paths)
+        for pid, entry in sorted(updates.items()):
+            if entry.get("upgrade_state") != "available" or not (registry.get(pid) or {}).get("enabled"):
+                continue
+            with self._lock:
+                if pid in self._running_heavy:
+                    continue
+            try:
+                plan = mgr.preview_install(pid, market_id=entry["market_id"])
+            except (plugin_market.MarketError, plugin_manifest.ManifestError) as exc:
+                self.runtime.log(f"web plugin auto upgrade {pid}: preview failed: {exc}")
+                continue
+            if plan["trust_tier"] in ("custom", "local") or plan["command_diff"]["changed"] \
+                    or plan["permissions_diff"]["expanded"]:
+                shutil.rmtree(mgr.paths.staging_dir / plan["plan_id"], ignore_errors=True)
+                continue
+            try:
+                self._act_install_or_upgrade({
+                    "action": "upgrade",
+                    "plugin_id": pid,
+                    "preview_id": plan["plan_id"],
+                    "permissions_digest": plan["permissions_digest"],
+                    "accept_unofficial_risk": True,
+                })
+            except ValueError as exc:
+                self.runtime.log(f"web plugin auto upgrade {pid}: not started: {exc}")
+                continue
+            started.append(pid)
+        if started:
+            self.runtime.log(f"web plugin auto upgrade started: {', '.join(started)}")
+        return started
 
     def _act_auto_upgrade_set(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()

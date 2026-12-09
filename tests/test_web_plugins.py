@@ -800,6 +800,57 @@ class WebPluginsEndToEndTest(WebCase):
         deleted_keys = [d["key"] for batch in self.web.upserts for d in (batch.get("deleted") or ())]
         self.assertIn("plugin:item:demo-conn", deleted_keys)
 
+    def _publish_demo_conn(self, version: str, extra_hosts: tuple[str, ...] = ()) -> None:
+        manifest = _make_manifest("demo-conn", version, requires_login=True, extra_hosts=extra_hosts)
+        sha, size = _build_tarball(self.market_dir / f"demo-conn-{version}.tar.gz", manifest)
+        _write_market_index(
+            self.official_index,
+            plugin_market.OFFICIAL_MARKET_ID,
+            "官方测试源",
+            "official",
+            [{
+                "id": "demo-conn",
+                "category": "connector",
+                "manifest": manifest,
+                "packages": [{
+                    "platforms": ["any"],
+                    "url": (self.market_dir / f"demo-conn-{version}.tar.gz").as_uri(),
+                    "sha256": sha,
+                    "size_bytes": size,
+                }],
+            }],
+        )
+
+    def test_new_version_without_new_permissions_installs_itself_and_the_rest_wait(self):
+        """没有新增权限的新版本，检查更新时直接在后台装上；要多给权限的只标“有新版本”，等用户点。"""
+        self.sync.inbox_once()  # Handshake v80.
+        self.assertEqual(self._run_plugin_op(action="market_sync")["state"], "done")
+        prev = self._run_plugin_op(action="preview", plugin_id="demo-conn", market_id=plugin_market.OFFICIAL_MARKET_ID)["data"]
+        inst = self._run_plugin_op(action="install", plugin_id="demo-conn", preview_id=prev["preview_id"],
+                                   permissions_digest=prev["permissions_digest"])
+        self.assertEqual(self._wait_op_settled(inst["data"]["op_run_id"])["state"], "succeeded")
+
+        self._publish_demo_conn("1.0.1")
+        self.assertEqual(self._run_plugin_op(action="check_updates", plugin_id="demo-conn")["state"], "done")
+        deadline = time.monotonic() + 8.0
+        while time.monotonic() < deadline:
+            if plugin_store.get_installed(self.paths, "demo-conn")["current_version"] == "1.0.1":
+                break
+            time.sleep(0.05)
+        self.assertEqual(plugin_store.get_installed(self.paths, "demo-conn")["current_version"], "1.0.1")
+        for _ in range(160):
+            if not self.sync.ops.web_plugins._running_heavy:
+                break
+            time.sleep(0.05)
+
+        self._publish_demo_conn("1.1.0", extra_hosts=("cdn.example.com",))
+        with mock.patch.object(self.sync.ops.web_plugins, "_act_install_or_upgrade", wraps=self.sync.ops.web_plugins._act_install_or_upgrade) as started:
+            self.assertEqual(self._run_plugin_op(action="check_updates", plugin_id="demo-conn")["state"], "done")
+        started.assert_not_called()
+        self.assertEqual(plugin_store.get_installed(self.paths, "demo-conn")["current_version"], "1.0.1")
+        self.assertEqual(
+            plugin_market.check_available_updates(self.paths)["demo-conn"]["upgrade_state"], "needs_permission")
+
     def test_extension_sync_state_and_inbox_hooks_and_core_hook_after_ack_restart(self):
         class DemoFeature:
             plugin_id = "demo-ext"

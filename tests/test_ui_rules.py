@@ -1713,10 +1713,11 @@ class ProjectBriefSchemeATest(unittest.TestCase):
 
 
 class PluginsPageTest(unittest.TestCase):
-    """U52: web settings 插件中心 uses Sample A single-column drill-down (max 760px, zero .st-in.wide), placed as 3rd item
-    under 环境与记忆 with badge & cross-settings search; dual-source market with 2-step preview->commit and quarantine lock;
-    5-section host-managed detail page; write-only secret modal; unified QR+PNG+6-digit PIN login dialog; redacted logs
-    drawer; Feishu read-only inbox lightweight drawer (never marks read, zero reply box); v80 contract & old Bridge compat."""
+    """U52: web settings 插件 uses Sample A (one list, click in for the switch and every setting): placed as 3rd item
+    under 环境与记忆 with badge & cross-settings search; one list of installed and installable plugins, one word after the
+    name only when something needs the owner; detail page = header switch + ⋯, one banner, all settings in place with
+    per-field save, a one-line footer; no rollback, no per-plugin auto-upgrade switch (new versions without new
+    permissions install themselves); old Bridge compat."""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 
@@ -1728,7 +1729,7 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("keys: ['workspace', 'memory', 'plugins']", nav)
         tsx = settings_tsx()
         self.assertIn('data-testid="settings-plugins-pending"', tsx)
-        self.assertIn('data-testid="plugins-view-switch"', tsx)
+        self.assertIn('data-testid="plugins-search-input"', tsx)
         self.assertIn('data-testid="plugins-legacy-compat"', tsx)
         self.assertNotIn("' wide'", tsx)
         css = self.read("plugins.css")
@@ -1737,57 +1738,41 @@ class PluginsPageTest(unittest.TestCase):
         self.assertIn("max-width: 760px", css)
         self.assertIsNone(re.search(r"#[0-9a-fA-F]{3,8}\b", css))
 
-    def test_filters_dual_sections_plain_words_and_auto_sync(self):
+    def test_one_list_plain_rows_and_no_builtin_section(self):
         tab = self.read("settings/PluginsTab.tsx")
+        for marker in ('data-testid="plugins-installed-section"', 'data-testid="plugins-market-list"', "已安装 · ",
+                       "可安装 · ", "pluginRowWord(item)", "!isBuiltinExtension(it)", 'role="switch"',
+                       "shouldAutoSyncEmptyMarket("):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, tab)
+        for gone in ("plugins-view-switch", "plugins-builtin-section", "plugins-market-filters", "plg-pill",
+                     "检查更新", "刷新目录", "去管理"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, tab)
         logic = self.read("plugins.ts")
-        css = self.read("plugins.css")
-        tags = self.read("tags.css")
-
-        # 单行筛选栏：来源分段/紧凑下拉 + 1px×16px 竖分隔线 + HScroll 单行分类胶囊（唯一蓝色焦点）
-        for marker in (
-            'data-testid="plugins-market-filters"',
-            'data-testid="market-source-seg"',
-            'data-testid="market-source-select"',
-            'className="plg-filter-sep"',
-            '<HScroll className="plg-cat-scroll"',
-        ):
-            self.assertIn(marker, tab)
-        self.assertIn("height: 16px", css)
-        self.assertIn(".plg-seg-btn", tags)
-        self.assertIn(".plg-filter-btn", tags)
-        self.assertIn("MARKET_SOURCE_SEG_MAX_MARKETS = 3", logic)
-        self.assertIn("agent: '模型与 Agent'", logic)
-        self.assertNotIn("Agent 后端", logic)
-
-        # 「已安装」拆两段、副标题优先展示 summary、删掉重复三连标
-        for marker in (
-            'data-testid="plugins-installed-section"',
-            'data-testid="plugins-builtin-section"',
-            "已安装插件",
-            "系统内置扩展",
-            "pluginRowSummary(",
-            "builtinRowBadge(",
-        ):
-            self.assertIn(marker, tab)
-        self.assertNotIn("item.status_note\n                    ||", tab)
-
-        # 商店卡片去黑话、单卡最多 2 个核心标签、发布方中文映射、不写死虚假已验签、空缓存自动同步
         cap_block = logic.split("export const PLUGIN_CAP_LABEL", 1)[1].split("};", 1)[0]
-        for word in ("对话工具", "系统扩展", "环境守护", "额度查看", "模型后端"):
-            self.assertIn(word, cap_block)
         for jargon in ("声明式能力", "核心钩子", "运行环境适配", "额度数据源"):
             self.assertNotIn(jargon, cap_block)
-        self.assertIn("pickPluginCardCaps(item, 2)", tab)
-        self.assertIn("formatPluginPublisher(", tab)
-        self.assertNotIn("· 已验签", tab)
-        self.assertIn("shouldAutoSyncEmptyMarket(", tab)
-        self.assertIn("marketEmptyState(", tab)
+        word_fn = logic.split("export function pluginRowWord", 1)[1].split("\n}\n", 1)[0]
+        for word in ("已停用", "出错了", "版本不兼容", "要登录", "要配置", "有新版本"):
+            self.assertIn(f"'{word}'", word_fn)
+        self.assertNotIn("运行中", word_fn)
+        # 手机：不再一刀切把插件页的按钮拉到 44px，热区靠透明外边扩
+        css = self.read("plugins.css")
+        self.assertNotIn("min-height: var(--hit)", css.split("@layer phone", 1)[1])
+        self.assertIn(".cv.m .plg-li {", css)
 
-    def test_five_sections_modals_and_logs(self):
+    def test_detail_header_settings_in_place_and_one_line_footer(self):
         detail = self.read("settings/PluginDetail.tsx")
-        for sec in ("enabled", "config", "info", "updates", "danger"):
-            with self.subTest(section=sec):
-                self.assertIn(f'data-plugin-section="{sec}"', detail)
+        for marker in ('data-testid="plugin-enable-switch"', 'data-testid="plugin-more-btn"', 'data-testid="plugin-uninstall-confirm"',
+                       'data-testid="plugin-banner"', 'data-testid="plugin-perms-link"', 'data-testid="plugin-perms-dialog"',
+                       "<PluginSettingsPage\n            inline", "hasProcess && detail.enabled", "savesLater(field)"):
+            with self.subTest(marker=marker):
+                self.assertIn(marker, detail)
+        for gone in ("data-plugin-section=", "plugin-rollback", "auto_upgrade_set", "check_updates", "能力槽", "安全边界",
+                     "停用后不再", "plugin-save-bar", "plugin-dirty-guard", "plugin-settings-page-entry"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, detail)
         modals = self.read("settings/PluginModals.tsx")
         for marker in (
             'data-testid="plugin-preview-modal"',
@@ -1796,17 +1781,24 @@ class PluginsPageTest(unittest.TestCase):
             'data-testid="auth-save-png"',
             'data-testid={`auth-pin-cell-${idx}`}',
             'data-testid="plugin-secret-modal"',
-            'data-testid="plugin-rollback-modal"',
-            'data-testid="plugin-uninstall-modal"',
-            '已保存的密钥与登录凭证将被彻底删除，无法保留。',
+            "plainPermissionLines(preview.permissions)",
         ):
             with self.subTest(marker=marker):
                 self.assertIn(marker, modals)
+        for gone in ("SHA-256 指纹", "已自动续期", "errcode", "PluginRollbackModal", "PluginUninstallModal"):
+            with self.subTest(gone=gone):
+                self.assertNotIn(gone, modals)
         logs = self.read("settings/PluginLogsDrawer.tsx")
         self.assertIn('data-testid="plugin-logs-drawer"', logs)
-        self.assertIn("敏感凭据入环前已脱敏为 ***", logs)
         # U55：只读收件箱抽屉已下线，消息在工作台的聊天应用里看
         self.assertFalse((self.WEB_CV / "PluginInboxDrawer.tsx").exists())
+
+    def test_new_versions_without_new_permissions_install_themselves(self):
+        src = (REPO / "covey" / "app" / "web" / "web_plugins.py").read_text(encoding="utf-8")
+        self.assertIn("def _auto_upgrade(self, mgr: PluginManager", src)
+        self.assertEqual(src.count("self._auto_upgrade(mgr, updates)"), 2)  # 同步市场、检查更新各一次
+        body = src.split("def _auto_upgrade(", 1)[1].split("\n    def ", 1)[0]
+        self.assertIn('!= "available"', body)
 
     def test_contract_v80_and_server_scrubbing_wires(self):
         from covey.core import web_sync
@@ -1825,7 +1817,7 @@ class PluginsPageTest(unittest.TestCase):
 class PluginAccountAndLoginTest(unittest.TestCase):
     """U55: 插件详情页的登录只有一行账号（几份凭证合成一句状态，一个登录或重新登录、一个退出），登录弹窗把缺的几步在同一个弹窗里
     接着走完；弹窗不随父页面重渲染重新发起，15 秒没回应停下给重试和看日志，失败写中文原因、原文收进「查看详情」，关弹窗取消后端会话；
-    长文字枚举用下拉；行内配置一行摘要就地修改；只读收件箱抽屉和侧栏、看板上的入口都下线。"""
+    长文字枚举用下拉；行内配置各成一组直接配；只读收件箱抽屉和侧栏、看板上的入口都下线。"""
 
     WEB_CV = REPO / "web" / "client" / "src" / "cv"
 

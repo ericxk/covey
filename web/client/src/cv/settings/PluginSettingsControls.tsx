@@ -6,7 +6,7 @@
  */
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { ChevronDown, Pause, Play, Plus, Search, Trash2, X } from 'lucide-react';
+import { ChevronDown, Plus, Search, X } from 'lucide-react';
 import type {
   ModelCatalogHarness,
   ModelCatalogModel,
@@ -644,11 +644,7 @@ export const PluginRemoteList: React.FC<{
                 <div className="st-item-l plg-title-inline">
                   <span>{item.title}</span>
                   {item.badge ? <span className="plg-chip short">{item.badge}</span> : null}
-                  {item.paused ? (
-                    <span className="plg-pill short wait">已暂停</span>
-                  ) : (
-                    <span className="plg-pill short done">运行中</span>
-                  )}
+                  {item.paused ? <span className="plg-li-word stop">已暂停</span> : null}
                 </div>
                 {item.subtitle ? <div className="st-item-d">{item.subtitle}</div> : null}
                 {confirmRemoveId === item.id ? (
@@ -667,25 +663,23 @@ export const PluginRemoteList: React.FC<{
                 {item.can_pause !== false && onTogglePause ? (
                   <button
                     type="button"
-                    className="btn sm"
+                    className="btn sm ghost"
                     disabled={Boolean(disabled || busyId === `pause:${item.id}`)}
                     data-testid={`remote-list-pause-${item.id}`}
                     onClick={() => void handleToggle(item)}
                   >
-                    {item.paused ? <Play aria-hidden="true" /> : <Pause aria-hidden="true" />}
-                    <span>{item.paused ? '恢复' : '暂停'}</span>
+                    {item.paused ? '恢复' : '暂停'}
                   </button>
                 ) : null}
                 {item.can_remove !== false && onRemove ? (
                   <button
                     type="button"
-                    className="btn sm"
+                    className="btn sm ghost"
                     disabled={Boolean(disabled || busyId === `rm:${item.id}`)}
                     data-testid={`remote-list-remove-${item.id}`}
                     onClick={() => setConfirmRemoveId(item.id)}
                   >
-                    <Trash2 aria-hidden="true" />
-                    <span>移除</span>
+                    移除
                   </button>
                 ) : null}
               </div>
