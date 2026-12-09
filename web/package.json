@@ -120,6 +120,7 @@
     "test:selfhost-api": "npm run build:selfhost:server && node --test scripts/selfhost-api.test.mjs",
     "test:groups": "node --import ./scripts/alias.mjs --test scripts/groups.test.mjs",
     "test:harness": "node --import ./scripts/alias.mjs --test scripts/harness-actions.test.mjs",
+    "test:provider-name": "node --import ./scripts/alias.mjs --test scripts/provider-name.test.mjs",
     "test:about": "node --import ./scripts/alias.mjs --test scripts/about.test.mjs",
     "test:actions": "node --test scripts/actions.test.mjs",
     "test:settings-nav": "node --import ./scripts/alias.mjs --test scripts/settings-nav.test.mjs",

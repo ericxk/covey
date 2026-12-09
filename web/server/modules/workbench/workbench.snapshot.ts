@@ -121,6 +121,8 @@ interface SnapTopicRow {
   /** v62：Harness 声明的名字、它在下一轮的配置下能做什么（门控表）；旧 Covey 推的是 null */
   harness_title?: string | null;
   harness_actions?: unknown;
+  /** 模型不在 Harness 自带账号上时的供应商名（Flux）；自带的和旧 Covey 推的是 null */
+  provider_name?: string | null;
   /** v72：排在当前运行任务后面的待执行消息列表与总数 */
   queued_jobs?: unknown;
   queued_total?: number | string | null;
@@ -216,7 +218,7 @@ function snapTopicsSql(preview: number, compact: boolean, withVer = true): Retur
   (t.data->>'title_custom') = 'true' as title_custom,
   ${repos} as repos,
   t.data->'chat' as chat, t.data->'started_by' as started_by, t.data->'ops' as ops,
-  t.data->>'harness_title' as harness_title, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
+  t.data->>'harness_title' as harness_title, t.data->>'provider_name' as provider_name, ${actions} as harness_actions, ${queuedJobs} as queued_jobs, ${queuedTotal} as queued_total,
   t.data->'revisit' as revisit, t.data->'bg_commands' as bg_commands, t.data->'owner_send' as owner_send, t.data->'note_meta' as note_meta, ${session} as session, r.data as rdata
   from topics t left join lateral (
     ${LATEST_OWN(`(coalesce(nullif(u.data->>'display', ''), u.body) || '') as body, u.role, u.status, u.key as lkey, u.data->>'job_id' as ljob, u.data->'failure' as failure`)}
@@ -336,6 +338,8 @@ function topicExtras(r: SnapTopicRow): Partial<SnapshotTopic> {
   }
   // v62：Harness 声明的名字、能做什么（门控表的键）；管家、负责人也带
   if (r.harness_title) out.harness_title = Array.from(r.harness_title).slice(0, 60).join('');
+  // 跑在模型网关上的话题，供应商名（Antigravity · Flux · …的 Flux）：页头、输入框下那行和上下文浮层写出来，别看着像自带账号
+  if (r.provider_name) out.provider_name = Array.from(r.provider_name).slice(0, 60).join('');
   const can = harnessActionsOf(r.harness_actions);
   if (can) out.actions = can;
   // v72：排在运行中任务后面的待执行消息（及超限时总条数）

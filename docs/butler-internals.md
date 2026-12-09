@@ -242,7 +242,7 @@
 
 设置只在网页工作台的设置页改（`app/web/web_settings.py`），飞书设置卡已下线（旧卡和旧菜单键的去向见 `app/card_actions.py` 的 `SETTINGS_KINDS`、`app/panels/bot_menu.py` 的 `RETIRED_KEYS`）。
 
-- 每一行的选项和启动卡同源（`cards/settings_rows.py`，`cards/launch_config.py` 的 `tiers`、`budget_options`）；留空的项（“跟上次一样”）写实际会用什么（`app/web/web_rules.py` 的 `follows`）。选了存什么、什么时候生效、回执怎么写都在 `app/web/web_rules.py`（`changes`、`takes_effect`、`saved_notice`）。
+- 每一行的选项和启动卡同源（`cards/settings_rows.py`，`cards/launch_config.py` 的 `tiers`、`budget_options`）；留空的项（“不固定（跟上次：…）”）写实际会用什么（`app/web/web_rules.py` 的 `follows`）。选了存什么、什么时候生效、回执怎么写都在 `app/web/web_rules.py`（`changes`、`takes_effect`、`saved_notice`）。
 - **已下线的行**：私聊顶层的消息（`bridge_main_mode`、`bridge_main_enable`）、直接开工（`bridge_main_start`、`bridge_main_start_row`）、专项负责人自己的几行：旧网页还发来时不改设置，回一句已下线。
 - **专项负责人的模型**就是管家的（`app/butler_harness.py` 的 `current`）：新建的负责人照管家的 `topic.json`（`app/project/lead_harness.py` 的 `binding`），专项巡检每次先把在做、暂停的专项的负责人对到管家的设置（`app/project/project_loop.py` 的 `follow` → `app/project/lead_harness.py` 的 `follow`）：模型、预算不同就直接写进负责人的 `topic.json`，下一轮生效；Harness 不同时等负责人没有排队、在跑的轮，也没有没答的问题，再走换配置的重绑（`app/binding.py` 的 `switch_topic`，`following=True`），新会话接上交接。用户在专项卡或网页上单独换过的负责人，`topic.json` 记 `lead_own`（`core/projects.py` 的 `LEAD_OWN`：换的那一刻管家的 Harness、模型、预算），管家的设置没变之前不跟，变了就跟上并去掉这一项；管家开专项时点名的同样记。`main-thread.json` 里旧的 `lead` 不再读，保存时原样留着（`KEPT`），回滚到旧版本还按它走。
 - **子 Agent** 在「模型」页的“更多”里，但对整个机器人生效：Bridge 起的每一轮 Claude Code（话题和管家，连同轮前压缩）都照它。

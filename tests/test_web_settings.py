@@ -974,6 +974,24 @@ class WebSettingsTest(SettingsCase):
         self.assertNotIn("workspace", data["preselect"])
         self.assertNotIn("run_modes", data)
 
+    def test_the_launch_catalog_names_a_gateways_provider_as_the_model_selects_do(self):
+        """``provider_name``: the provider as a model's name says it (Codex · Acme · …), '' for the Harness's own, so the page's
+        new-topic tags and the settings' model button name a gateway's model the way the selects do."""
+        from covey.app import launch_models
+        real = launch_models.available_models
+
+        def with_gateway(topics, ctx):
+            found = real(topics, ctx)
+            own = found["codex:codex-model"]
+            found["codex:acme/codex-model"] = {**own, "model": "acme/codex-model", "provider": "acme", "provider_title": "Acme",
+                                               "source": "Acme", "label": "Codex · Acme · Codex Model"}
+            return found
+        with mock.patch.object(launch_models, "available_models", with_gateway):
+            models = {m["key"]: m for m in self.snap()["launch"]["models"]}
+        self.assertEqual((models["codex:acme/codex-model"]["provider_title"], models["codex:acme/codex-model"]["provider_name"]),
+                         ("Acme", "Acme"))
+        self.assertEqual(models["codex:codex-model"]["provider_name"], "")
+
     def launch(self, op_id="op-l1", **payload):
         access = self.app.runtime.access
         with mock.patch.object(access, "owner_chat", return_value="oc_dm"):

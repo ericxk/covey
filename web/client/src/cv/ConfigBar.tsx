@@ -169,7 +169,10 @@ export const ConfigBar: React.FC<{
   const where: string = configWhere(all, topic?.repos, config?.workspace ?? workspace, lead);
   const rawModel: string = topic?.model_name || model?.label || '';
   const shownModel: string = formatModelName(rawModel) || rawModel;
-  const engine: string = model ? [model.harness_title, shownModel].filter(Boolean).join(' · ') : engineText(topic);
+  // 不在 Harness 自带账号上的模型，中间写供应商（Antigravity · Flux · Gemini 4 Neon）；目录没推这个字段的旧 Covey 看话题自己的
+  const engine: string = model
+    ? [model.harness_title, model.provider_name ?? topic?.provider_name ?? '', shownModel].filter(Boolean).join(' · ')
+    : engineText(topic);
   const shortLabel: string = shortModelLabel(shownModel || engine);
   const label: string = [where, engine].filter(Boolean).join(' · ');
   if (!all || !data || !config || !base || (topic && !topicAllows(topic, 'switch'))) {

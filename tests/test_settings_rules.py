@@ -63,12 +63,36 @@ class SettingsRulesTests(UnifiedCase):
         choices = available_models(self.app.topics, self.ctx)
         follows = self.rules.follows(self.ctx, self.settings().topic_defaults, choices, 'dm')
         self.assertNotEqual(base.effort, 'xhigh')  # Not the Bridge's own --reasoning-effort.
-        self.assertEqual(follows['t_harness'], f"系统默认：{default.spec.title} · {base.model or 'Codex Model'} · xhigh")
+        self.assertEqual(follows['t_harness'], f"不固定（系统默认：{default.spec.title} · {base.model or 'Codex Model'} · xhigh）")
         write_json(chat_defaults_path(self.ctx.state_dir, 'dm'), {'chat_id': 'dm', 'model_choice': 'codex:codex-model',
                                                                    'effort': 'xhigh'})
         follows = self.rules.follows(self.ctx, self.settings().topic_defaults, choices, 'dm')
-        self.assertEqual(follows['t_harness'], '跟上次一样：Codex · Codex Model · xhigh')
-        self.assertEqual(follows['t_effort'], '跟上次一样：xhigh')
+        self.assertEqual(follows['t_harness'], '不固定（跟上次：Codex · Codex Model · xhigh）')
+        self.assertEqual(follows['t_effort'], '不固定（跟上次：xhigh）')
+
+    def test_an_empty_row_on_a_gateways_model_says_it_pins_nothing_and_names_the_provider(self):
+        """The 供应商 select's empty option sat right above the pinned Flux as '跟上次一样：Flux · Gemini 4 Neon 261118', read as a
+        second Flux: it says it pins nothing (不固定), and the Harness row's names the provider as the selects name a model
+        (Codex · Acme · …: core/providers.py, the Harness's own left out)."""
+        from covey.app.launch.launch import chat_defaults_path
+        from covey.app.launch_models import available_models
+        from covey.core.state import write_json
+        self.app.runtime.access.remember_owner_chat('dm')
+        choices = available_models(self.app.topics, self.ctx)
+        own = choices['codex:codex-model']
+        choices['codex:acme/codex-model'] = {**own, 'model': 'acme/codex-model', 'provider': 'acme', 'provider_title': 'Acme',
+                                             'source': 'Acme', 'label': 'Codex · Acme · Codex Model'}
+        write_json(chat_defaults_path(self.ctx.state_dir, 'dm'), {'chat_id': 'dm', 'model_choice': 'codex:acme/codex-model',
+                                                                   'effort': 'xhigh'})
+        follows = self.rules.follows(self.ctx, self.settings().topic_defaults, choices, 'dm')
+        self.assertEqual(follows['t_harness'], '不固定（跟上次：Codex · Acme · Codex Model · xhigh）')
+        self.assertEqual(follows['t_provider'], '不固定（跟上次：Acme · Codex Model）')
+        self.assertEqual(follows['t_model'], '不固定（跟上次：Codex Model）')
+        # The Harness's own model: no provider in its name, as before.
+        write_json(chat_defaults_path(self.ctx.state_dir, 'dm'), {'chat_id': 'dm', 'model_choice': 'codex:codex-model',
+                                                                   'effort': 'xhigh'})
+        follows = self.rules.follows(self.ctx, self.settings().topic_defaults, choices, 'dm')
+        self.assertEqual(follows['t_harness'], '不固定（跟上次：Codex · Codex Model · xhigh）')
 
     def test_an_option_no_longer_offered_is_none_and_saves_nothing(self):
         before = self.settings()

@@ -775,6 +775,9 @@ export interface SnapshotTopic {
   model: string;
   /** v7：Covey 给的可读模型名（Opus 5.5） */
   model_name?: string;
+  /** 模型不是 Harness 自带账号的时，它的供应商在模型名里的写法（Antigravity · Flux · Gemini 4 Neon 的 Flux），和设置、启动卡一个叫法；
+   * 自带的不带。model_name 去掉了 flux/ 这样的路由前缀，没有它网页会把跑在 Flux 上的话题写成自带的。旧 Covey 不推 */
+  provider_name?: string;
   /** 最新一轮一句话，≤120 字 */
   latest: string;
   latest_role: string;
@@ -1787,6 +1790,8 @@ export interface LaunchModel {
   harness_title: string;
   provider: string;
   provider_title: string;
+  /** 供应商在模型名里的写法（Antigravity · Flux · Gemini 4 Neon 的 Flux）；Harness 自带的是空串（provider_title 写“Antigravity 自带”，模型名里不写）。旧 Covey 不推 */
+  provider_name?: string;
   label: string;
   budgets: SettingsOption[];
   start_budget: string;

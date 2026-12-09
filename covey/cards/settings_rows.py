@@ -72,7 +72,10 @@ ROLES, LEAD_ONLY = '管家和负责人', '负责人'
 CLAUDE = 'claude'  # Claude Code: the 子 Agent row is its alone (its subagents' model, app/web/web_rules.py claude_used).
 COMPACT_CHOICES = (0, 100_000, 200_000, 300_000)
 SUBAGENT_LABELS = {'light': '轻量（Sonnet，搜索用 Haiku）', 'same': '跟主模型'}  # core/butler_settings.py SUBAGENTS.
-FOLLOW = {'last': '跟上次一样', 'bridge': '系统默认'}  # app/butler/butler_topics.py LAST, BRIDGE.
+FOLLOW = {'last': '跟上次', 'bridge': '系统默认'}  # app/butler/butler_topics.py LAST, BRIDGE.
+# An empty 新话题 option pins nothing and says so, what it runs now in brackets: written as the model it runs, it read as one
+# more choice beside the pinned ones under it (跟上次一样：Flux · Gemini 4 Neon above Flux, the same Flux twice).
+UNPINNED = '不固定（{}）'
 # The 模型 row's: no 默认 beside the catalog's own "Default (recommended)" (ACCEPT-325 问题 2).
 MODEL_FOLLOW = FOLLOW
 NOTE_LENGTH = 100  # Characters of a workspace's line.
@@ -106,14 +109,14 @@ def compact_text(tokens):
 
 def follow_text(parts, names=FOLLOW):
     """What an empty 新话题默认 row resolves to: ``parts`` (text, source) as app/butler/butler_topics.py resolve found them
-    with the row and the rows under it empty, each run of one source after its name (``names``), '跟随上次：opus ·
-    max' or 'Bridge 默认：sonnet · medium'."""
+    with the row and the rows under it empty, each run of one source after its name (``names``), in UNPINNED:
+    '不固定（跟上次：opus · max）' or '不固定（跟上次：opus · 系统默认：medium）'."""
     shown, head = [], ''
     for text, source in parts:
         name = names.get(source, '')
         shown.append(f'{name}：{text}' if name and name != head else text)
         head = name or head
-    return ' · '.join(shown)
+    return UNPINNED.format(' · '.join(shown))
 
 
 def butler_setting_list(settings, choices, limit, workspaces=()):
@@ -263,7 +266,7 @@ def config_subtitle(settings, choices, butler_on, lead_on=False):
             return models_of(choices, harness).get(model, model)
         return tiers(choices, harness)[0].get(harness) or harness if harness else empty
     defaults = settings.topic_defaults
-    parts = [f"新话题 {named(defaults.harness, defaults.model, FOLLOW['last'])}"]
+    parts = [f"新话题 {named(defaults.harness, defaults.model, '跟上次一样')}"]
     if butler_on or lead_on:
         parts.append(f"{section_title(BUTLER_PART, butler_on, lead_on)} {named(settings.butler_harness, settings.model, '')}".strip())
     return ' · '.join(parts)

@@ -24,7 +24,7 @@ from covey.app.form_cards import save_record
 from covey.app.launch.launch import build_launch_card, card_token, chat_defaults_path, topic_budget
 from covey.app.launch.launch_submit import submit_launch_form
 from covey.cards.launch_config import SUBMIT_PREFIX
-from covey.app.launch_models import available_models, harness_rank
+from covey.app.launch_models import available_models, harness_rank, provider_name
 from test_launch import InChat
 from covey.cards.launch_config import MODEL_ACTION
 from covey.core.menu_choice import model_tiers, parse_budget, tier_pick
@@ -344,3 +344,19 @@ class ModelSettingsTest(TopicFixture, unittest.TestCase):
         self.assertEqual(saved["model"], "model-a")
         restored = self.app.submission.job_from_record(self.topic("om_a"), saved)
         self.assertEqual(restored.effort, "xhigh")
+
+
+class ProviderNameTest(unittest.TestCase):
+    """How the web page names a model's provider between the Harness and the model (Codex · Acme · GPT-6 Astra): its menu entry's
+    ``source``, else the provider its prefix names; '' for the Harness's own."""
+
+    def test_the_menu_entry_says_it_else_the_prefix(self):
+        from covey.core.providers import Provider
+        menu = {"codex:acme/gpt-6-astra": {"source": "Acme"}, "codex:gpt-6-astra": {}}
+        self.assertEqual(provider_name(menu, "codex", "acme/gpt-6-astra"), "Acme")
+        self.assertEqual(provider_name(menu, "codex", "gpt-6-astra"), "")
+        gateway = Provider("acme", "codex", "Acme", "acme/", "gateway")
+        with mock.patch("covey.app.launch_models.provider_of", return_value=gateway):
+            self.assertEqual(provider_name({}, "codex", "acme/gpt-6-astra_reasoning_high"), "Acme")  # Not on the menu (a preset id).
+        with mock.patch("covey.app.launch_models.provider_of", return_value=None):
+            self.assertEqual(provider_name({}, "nope", "x"), "")

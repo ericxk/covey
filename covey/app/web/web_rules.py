@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Callable, NamedTuple
 
 from covey.app import butler_harness
-from covey.app.launch_models import available_models
+from covey.app.launch_models import available_models, provider_name
 from covey.core.menu_choice import (budget_effort, butler_harnesses, default_entry, entry_of, explicit,
                                     model_provider, models_of, plain_budget, tiers)
 from covey.app.butler.butler_model_choice import resolve
@@ -316,8 +316,9 @@ class SettingsRules:
 
     def follows(self, ctx, defaults, choices, chat=''):
         """{row key: text} of what each 新话题 row's empty option sets (ACCEPT-325 问题 2): ``defaults`` with the
-        row and those under it empty (a click on it empties them: changes), resolved now: '跟上次一样：opus · max',
-        '系统默认：high'. A row whose text cannot be said is left out (默认)."""
+        row and those under it empty (a click on it empties them: changes), resolved now: '不固定（跟上次：opus · max）',
+        '不固定（系统默认：high）'; a model of a provider not its Harness's own with that provider, as the selects name it
+        (不固定（跟上次：Antigravity · Flux · Gemini 4 Neon · max）). A row whose text cannot be said is left out (默认)."""
         empty = {'t_harness': dict(harness='', model='', effort=''), 't_model': dict(model='', effort=''),
                  't_effort': dict(effort='')}
         found = {key: self.resolved(ctx, dataclasses.replace(defaults, **fields), choices, chat)
@@ -327,8 +328,9 @@ class SettingsRules:
             whole = found['t_harness']
             sources = whole['sources']
             title = tiers(choices, whole['harness'])[0].get(whole['harness']) or whole['app'].spec.title
-            texts['t_harness'] = follow_text([(title, sources['harness']), (whole['label'], sources['model']),
-                                              (whole['effort'] or '模型默认', sources['effort'])])
+            named = provider_name(choices, whole['harness'], whole['model'])
+            texts['t_harness'] = follow_text([(title, sources['harness']), *([(named, sources['model'])] if named else []),
+                                              (whole['label'], sources['model']), (whole['effort'] or '模型默认', sources['effort'])])
         if found['t_model']:
             model = (found['t_model']['label'], found['t_model']['sources']['model'])
             provider = choices.get(found['t_model']['model_key'], {}).get('provider_title') or ''

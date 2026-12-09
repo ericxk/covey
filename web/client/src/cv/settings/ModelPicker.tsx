@@ -2,13 +2,14 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { SettingsRow } from '@shared/api.interface';
+import { useSettings } from '@client/src/hooks/use-workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { Receipt, type Ops, type Phase } from '../settingsOps';
 import { portalRoot, useFloatingPop } from '../useFloatingPop';
-import { formatModelRow } from '../modelName';
+import { formatFollowRow, formatModelRow, pickerLine, providerNameOf } from '../modelName';
 import { role, Grid, Eff } from './parts';
 
-/** 选模型：按钮上写 Harness · 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
+/** 选模型：按钮上写 Harness ·（不是自带的供应商）· 模型 · 思考预算，点开弹层里是原来的联动格子（Harness → 供应商 → 模型 → 思考预算），点外面或 Esc 收起 */
 export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout: string[][]; ops: Ops; eff?: string; mk?: (row: SettingsRow, option: string) => Record<string, unknown>; next?: Record<string, SettingsRow[]> }> = ({ title, rows: pushed, layout, ops, eff, mk, next }) => {
   const [open, setOpen] = useState<boolean>(false);
   // 换 Harness（T1001）：Covey 推来的 next 里有这个 Harness 选了以后的整组行，点了马上换上，不等保存和推送；
@@ -20,7 +21,8 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
     if (ahead && !aheadOn) setAhead(null);
   }, [ahead, aheadOn]);
   const rawRows: SettingsRow[] = aheadOn && ahead ? ahead.rows : pushed;
-  const rows: SettingsRow[] = rawRows.map((r: SettingsRow) => (role(r.key) === 'model' ? formatModelRow(r) : r));
+  // 模型名统一整理（去路由前缀和日期尾巴），新话题各行的空项“不固定（跟上次：…）”里的模型名也一样
+  const rows: SettingsRow[] = rawRows.map((r: SettingsRow) => (role(r.key) === 'model' ? formatModelRow(r) : role(r.key) ? formatFollowRow(r) : r));
   const picked = (row: SettingsRow, option: string): void => {
     const found: SettingsRow[] | undefined = role(row.key) === 'harness' ? next?.[option] : undefined;
     setAhead(found ? { key: row.key, option, rows: found } : null);
@@ -48,14 +50,15 @@ export const ModelPicker: React.FC<{ title: string; rows: SettingsRow[]; layout:
     return () => document.removeEventListener('keydown', esc);
   }, [open, desktop]);
   const of = (r: string): SettingsRow | undefined => rows.find((x: SettingsRow) => role(x.key) === r);
-  const head: string = of('harness')?.text ?? rows[0]?.text ?? '';
+  const harnessRow: SettingsRow | undefined = of('harness') ?? rows[0];
+  const providerRow: SettingsRow | undefined = of('provider');
+  // 供应商固定时写它在模型名里的叫法（Flux；Harness 自带的不写），和开新话题、话题页头一个叫法
+  const models = useSettings().data?.data?.launch?.models;
+  const providerName: string = providerRow?.current ? providerNameOf(models, harnessRow?.current ?? '', providerRow.current) : '';
+  const { head, rest: line } = pickerLine({ harness: harnessRow, provider: providerRow, model: of('model'), effort: of('effort') }, providerName);
   // 管家和负责人的压缩阈值收在它的弹层里（T1001），按钮上写一段“压缩 30 万”
   const compact: SettingsRow | undefined = rows.find((x: SettingsRow) => x.key === 'compact');
-  const modelText: string = of('model')?.text ?? '';
-  const rawEffort: string = of('effort')?.text ?? '';
-  // 模型与思考预算同为“跟上次一样: …”时，按钮上只保留一次前缀，避免重复
-  const effortText: string = /^跟上次一样[:：]\s*/u.test(modelText) ? rawEffort.replace(/^跟上次一样[:：]\s*/u, '') : rawEffort;
-  const rest: string[] = [modelText, effortText, compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
+  const rest: string[] = [...line, compact ? `压缩 ${compact.text}` : ''].filter((t: string) => t.length > 0);
   const saving: boolean = rows.some((r: SettingsRow) => ops.st[r.key]?.phase === 'saving');
   const bad: Phase | undefined = rows.map((r: SettingsRow) => ops.st[r.key]).find((x: Phase | undefined) => x?.phase === 'failed' || x?.phase === 'late');
   return (

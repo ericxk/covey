@@ -247,6 +247,17 @@ def model_label(title, row):
     return ' · '.join([title, *([str(row['source'])] if row.get('source') else []), str(row['display_name'])])
 
 
+def provider_name(choices, harness, model):
+    """The provider as ``model_label`` names it between the Harness and the model (Codex · Acme · GPT-6 Astra's Acme), so the
+    web page names a topic's model the way the selects do: its menu entry's ``source``, else, for a model the menu does not
+    list (a catalog not read yet, a budget preset's id), the provider its prefix names. '' for the Harness's own provider."""
+    entry = choices.get(f'{harness}:{model}')
+    if entry is not None:
+        return str(entry.get('source') or '')
+    provider = provider_of(harness, model)
+    return provider.name if provider else ''
+
+
 def gateway_free(name):
     """``name`` without a gateway's " (display name)" suffix."""
     return next((name.removesuffix(f' ({g.display})') for g in gateways.all_gateways() if name.endswith(f' ({g.display})')),

@@ -1635,6 +1635,12 @@ class Collector:
             "model": choice["model"], "model_name": choice["model_name"], "updated_at": updated, "unseen": unseen,
             "kind": kind, "round": len(ran)}
         body.update(self.harness_of(choice["harness"], choice["model"], data))  # v62: harness_title and actions.
+        from covey.app.launch_models import provider_name
+        named = provider_name(self.menu(), choice["harness"], choice["model"])
+        if named:
+            # A provider not the Harness's own, named as the selects name it (Antigravity · Flux · Gemini 4 Neon): ``model_name``
+            # leaves the route out, so without it a topic on a gateway reads as if on the Harness's own login.
+            body["provider_name"] = named
         if ran:
             body["started_at"] = board_read.started_at(ran[0])
         body.update(web_turns.topic_fields(data))  # v43: the repositories it uses and whether it started in the home.

@@ -4148,6 +4148,24 @@ class SpeakerTest(WebCase):
         topic = self.by()[("topic", TOPIC)]
         self.assertEqual((topic["model"], topic["model_name"]), ("router/claude-opus-5-5", "Opus 5.5"))
 
+    def test_a_model_off_the_harnesss_own_login_names_its_provider(self):
+        """A topic on a gateway's model says its provider as the selects do (Antigravity · Flux · Gemini 4 Neon): ``model_name``
+        drops the route (flux/), so without ``provider_name`` the page's head wrote it as on the Harness's own login."""
+        menu = {"claude:gw/opus": {"harness": "claude", "model": "gw/opus", "provider": "gw", "source": "网关", "display_name": "Opus 5.5"},
+                "claude:opus": {"harness": "claude", "model": "opus", "provider": "anthropic", "display_name": "Opus 5.5"}}
+        self.topic()
+        write_job(self.state, f"k-{TOPIC[:4]}", model="gw/opus")
+        with mock.patch.object(app_collect.Collector, "menu", return_value=menu):
+            self.sync.push_once(T0)
+            topic = self.by()[("topic", TOPIC)]
+            self.assertEqual((topic["model_name"], topic["provider_name"]), ("Opus", "网关"))
+            write_job(self.state, f"k-{TOPIC[:4]}", model="opus")
+            self.sync.collector.touch(TOPIC)
+            self.sync.push_once(T0 + 5)
+        topic = [item for item in self.web.items("topic") if item["key"] == TOPIC][-1]["data"]
+        self.assertEqual(topic["model"], "opus")
+        self.assertNotIn("provider_name", topic)  # The Harness's own: no provider in its name.
+
     def test_a_projects_goal_is_the_one_its_lead_wrote_and_none_before(self):
         self.sync.push_once(T0)
         self.assertEqual(self.by()[("project", PID)]["goal"], "")  # Not the words it was opened with.

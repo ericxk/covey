@@ -1,7 +1,12 @@
 /** 将裸露的模型内部代号（含路由前缀、推理后缀与尾部日期戳）统一格式化为人类可读名称，底层配置键值保持不变。 */
-import type { SettingsOption, SettingsRow } from '@shared/api.interface';
+import type { LaunchModel, SettingsOption, SettingsRow } from '@shared/api.interface';
 
-const MODEL_PREFIX_RE = /^(跟上次一样|系统默认|默认|自动（[^）]*）)([:：]\s*)(.+)$/u;
+const MODEL_PREFIX_RE = /^(跟上次一样|跟上次|系统默认|默认|自动（[^）]*）)([:：]\s*)(.+)$/u;
+/** 新话题空项（没固定）里每一段的来源：Covey 写“跟上次：”“系统默认：”，旧 Covey 写“跟上次一样：” */
+const FOLLOW_HEAD_RE = /^(跟上次一样|跟上次|系统默认)([:：]\s*)(.*)$/u;
+const FOLLOW_HEADS_RE = /(跟上次一样|跟上次|系统默认)[:：]/gu;
+/** 新话题空项的整句：不固定（跟上次：Flux · Gemini 4 Neon） */
+const UNPINNED_RE = /^不固定（(.*)）$/u;
 const CONTEXT_BRACKET_RE = /\[[^\]]*\]$/u;
 const REASONING_SUFFIX_RE = /[-_]reasoning(?:[-_](?:none|minimal|low|medium|high|xhigh|max|ultra|ultracode))?$/iu;
 const TRAILING_DATE_RE = /(?:[\s_-]+)(20\d{2}-?(?:0[1-9]|1[0-2])-?(?:0[1-9]|[12]\d|3[01])|[2-3]\d(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01]))$/u;
@@ -100,6 +105,79 @@ export function formatModelName(raw: string | null | undefined): string {
   return formatBareModel(s);
 }
 
+/** 空项里“A · B · C”的每一段：来源前缀照留，模型代号去路由前缀和日期尾巴，思考预算词和中文原样 */
+function formatFollowParts(inner: string): string {
+  return inner.split(' · ').map((seg: string) => {
+    const m = FOLLOW_HEAD_RE.exec(seg);
+    const head: string = m ? `${m[1]}${m[2]}` : '';
+    const body: string = m ? m[3] : seg;
+    return head + (EFFORT_WORD_RE.test(body.trim()) ? body : formatModelName(body) || body);
+  }).join(' · ');
+}
+
+/** 是不是新话题行的空项文案（不固定（…），或旧 Covey 的“跟上次一样：…”“系统默认：…”） */
+export const isFollowText = (text: string): boolean => UNPINNED_RE.test(text.trim()) || FOLLOW_HEAD_RE.test(text.trim());
+
+/** 新话题行空项的文案，把里面的模型名整理成和固定选项一样的叫法：
+ * 不固定（跟上次：Flux · Gemini 4 Neon 261118）→ 不固定（跟上次：Flux · Gemini 4 Neon）；旧 Covey 的“跟上次一样：…”同样整理；别的原样 */
+export function formatFollow(text: string): string {
+  const s: string = text.trim();
+  const m = UNPINNED_RE.exec(s);
+  if (m) return `不固定（${formatFollowParts(m[1])}）`;
+  return FOLLOW_HEAD_RE.test(s) ? formatFollowParts(s) : text;
+}
+
+/** 按钮上那一段：拆掉“不固定（）”只留里面（跟上次：Flux · Gemini 4 Neon），别的原样 */
+export const followBrief = (text: string): string => UNPINNED_RE.exec(text.trim())?.[1] ?? text;
+
+/** 按钮上几段连着写时，和前一段结尾同一个来源的前缀只写一次：
+ * [跟上次：Flux · Gemini 4 Neon, 跟上次：max] → [跟上次：Flux · Gemini 4 Neon, max]；中间隔着固定的值就照写 */
+export function joinFollows(parts: readonly string[]): string[] {
+  const out: string[] = [];
+  let last: string = '';
+  for (const part of parts) {
+    if (!part) continue;
+    const m = FOLLOW_HEAD_RE.exec(part);
+    out.push(m && m[1] === last ? m[3] : part);
+    const heads: RegExpMatchArray[] = [...part.matchAll(FOLLOW_HEADS_RE)];
+    last = heads.length ? heads[heads.length - 1][1] : '';
+  }
+  return out;
+}
+
+/** 供应商在模型名里的写法（Antigravity · Flux · … 的 Flux）：开新话题目录里这个 Harness、这个供应商的模型带的 provider_name；
+ * Harness 自带的、目录里没有的、旧 Covey 没推的都是空串，就不写供应商 */
+export const providerNameOf = (models: readonly LaunchModel[] | undefined, harness: string, provider: string): string =>
+  models?.find((m: LaunchModel) => m.harness === harness && m.provider === provider)?.provider_name ?? '';
+
+/** 设置页模型按钮上那一行：head 是 Harness（加粗），rest 依次是供应商、模型、思考预算。
+ * 供应商固定时写 providerName（不是自带的才有）；没固定时它底下没有模型行，写它现在跟着的（跟上次：Flux · Gemini 4 Neon）。
+ * 没固定的几行拆掉“不固定（）”，连着同一个来源的前缀只写一次：Antigravity · 跟上次：Flux · Gemini 4 Neon · max */
+export function pickerLine(
+  rows: { harness?: SettingsRow; provider?: SettingsRow; model?: SettingsRow; effort?: SettingsRow },
+  providerName: string,
+): { head: string; rest: string[] } {
+  const { harness, provider, model, effort } = rows;
+  const providerText: string = !provider
+    ? ''
+    : provider.current
+      ? providerName
+      : isFollowText(provider.text) ? followBrief(provider.text) : '';
+  return {
+    head: followBrief(harness?.text ?? ''),
+    rest: joinFollows([providerText, followBrief(model?.text ?? ''), followBrief(effort?.text ?? '')]),
+  };
+}
+
+/** 设置页 Harness、供应商、思考预算这几行：空项文案里的模型名整理好（formatFollow），current、每个 value 不变 */
+export function formatFollowRow(row: SettingsRow): SettingsRow {
+  const options: SettingsOption[] = row.options.map((o: SettingsOption) => {
+    const text: string = formatFollow(o.text);
+    return text === o.text ? o : { ...o, text };
+  });
+  return { ...row, text: formatFollow(row.text), options };
+}
+
 /** 格式化设置页辅助模型状态句（支持单句与多子句中文状态句）中的裸露模型代号段，保留思考预算词与其余文案原样 */
 export function formatModelSentence(text: string | null | undefined): string {
   const s: string = String(text ?? '');
@@ -119,7 +197,7 @@ export function formatModelSentence(text: string | null | undefined): string {
 export function formatModelOptions(options: readonly SettingsOption[]): SettingsOption[] {
   const mapped = options.map((opt) => ({
     opt,
-    base: formatModelName(opt.text) || opt.text,
+    base: isFollowText(opt.text) ? formatFollow(opt.text) : formatModelName(opt.text) || opt.text,
     date: trailingDateOf(opt.text) || trailingDateOf(opt.value),
   }));
   const baseCounts = new Map<string, number>();
@@ -143,6 +221,6 @@ export function formatModelOptions(options: readonly SettingsOption[]): Settings
 export function formatModelRow(row: SettingsRow): SettingsRow {
   const options: SettingsOption[] = formatModelOptions(row.options);
   const matched: SettingsOption | undefined = options.find((o) => o.value === row.current);
-  const text: string = matched?.text ?? (formatModelName(row.text) || row.text);
+  const text: string = matched?.text ?? (isFollowText(row.text) ? formatFollow(row.text) : formatModelName(row.text) || row.text);
   return { ...row, text, options };
 }

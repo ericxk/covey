@@ -76,10 +76,12 @@ export function pickWorkspace(d: LaunchData, sel: Sel, name: string): Sel {
 }
 export const onDevice = (d: LaunchData, sel: Sel): boolean => !!workspaceOf(d, sel.workspace)?.device;
 
-/** 一行标签：Harness · 模型 · 思考 <预算>（有工作模式加一个；旧 Covey 再加工作区 · 运行方式） */
+/** 一行标签：Harness ·（不是自带的供应商）· 模型 · 思考 <预算>（有工作模式加一个；旧 Covey 再加工作区 · 运行方式） */
 export function summaryTags(d: LaunchData, sel: Sel): string[] {
   const m: LaunchModel | undefined = modelOf(d, sel.model);
-  const out: string[] = [m?.harness_title ?? sel.model, formatModelName(m?.label ?? sel.model) || (m?.label ?? sel.model)];
+  const out: string[] = [m?.harness_title ?? sel.model];
+  if (m?.provider_name) out.push(m.provider_name);
+  out.push(formatModelName(m?.label ?? sel.model) || (m?.label ?? sel.model));
   out.push(`思考 ${m?.budgets.find((b: SettingsOption) => b.value === sel.effort)?.text ?? sel.effort}`);
   // 卡上的叫法去掉括号里的说明（“自适应（按任务自己定）”→“自适应”）
   if (sel.work_mode) out.push((m?.work_mode_texts?.[sel.work_mode] ?? sel.work_mode).split('（')[0]);

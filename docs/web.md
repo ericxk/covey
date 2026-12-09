@@ -224,6 +224,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `command`：只在最新一步是还在跑的命令时才有这个键，`{since, seconds, long}`（开始的时刻、已跑的秒数到分钟、是否已跑满卡住的分钟数），网页可写“在等一条命令跑完 · 已 38 分钟”；旧网页不认识这个键，不受影响。
   - `next_step`、`waiting`（v41，都可选）：从这一轮的检查点读，网页的简报写“下一步”“在等你什么”。`next_step` 是检查点的下一步（至多 120 字，Bridge 垫的“检查任务要求与已有状态”和“无”不推）；`waiting` 是检查点 `requires_user` 为真时的 `question`（至多 160 字）。没有就不带键；任务卡、看板读的 `core/progress.py` 输出不变（`app/web/web_collect.py` 的 `checkpoint_fields` 加的）。
 - **模型名**（v11）：`model_name` 是读得懂的名字（`core/model_names.py`：`router/claude-opus-5-5` → Opus 5.5，去掉路由前缀、预算后缀和 `[1m]`，`default` 为空串）；`model` 照旧是原值。
+  - 模型不在 Harness 自带账号上（经模型网关，如 `flux/gemini-4-neon-261118`）时另带 `provider_name`：供应商在模型名里的写法（Flux），和设置、启动卡的“Antigravity · Flux · Gemini 4 Neon”同一个叫法（`app/launch_models.py` 的 `provider_name`）；自带的不带。`model_name` 去掉了路由前缀，网页话题页头、输入框下那行和上下文浮层靠它写出供应商，不然跑在网关上的话题看着像跑在自带账号上。
   - 话题的 `harness`、`workspace`、`model` 都是它现在绑的（topic.json，和 `config` 同一个来源），下一句话就用它们；网页输入框下沿那行“工作区 · Harness · 模型”和话题页页头照它写。绑定里没写模型的老话题，取最近一轮跑过的任务的模型；换配置以后还没跑过的，不取换配置前那个任务的（`app/web/web_collect.py` 的 `bound_model`）。每一轮实际用的配置看那一轮的 `ran_with`。
 - **最后一轮的编号**（v12）：`last_seq` 是这次推的各轮里最大的 `seq`（没有轮次为 0）。网页收到后删掉这个话题 `seq` 比它大的轮次：在跑的一轮按“已有轮数 + 1”推，回答进来后编号可能落在更前面，原来那条“在跑”就再也不会被覆盖。收尾中的任务（回答已写进历史、记录还是“在跑”）不判“没发出去”，也不再画一条“在跑”的轮。
 - **什么时候进的专项**（v13）：专项的成员话题带 `joined_at`（秒）。专项报告只算这个话题加入以后结束的轮次，和专项卡的 token 同一个口径。
@@ -349,7 +350,7 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - `ops`（v34）：这个 Covey 收的网页操作（`core/web_sync.py` 的 `KINDS`，就是下面操作表里的那些）。网页只在列着某个操作时才画它的按钮（专项的「收尾」「停止」、记忆的「不对」、定时回看的「取消」）；旧 Covey 不推 `ops`，这些按钮就不画，不会点了才回“不认识的操作”。
   - `home`（v52，不是页签）：主目录块，只有元数据，AGENTS.md 全文在 `home_files` 条目。见[数据约定 v52](#数据约定-v52主目录块与主目录的文件)。
 - **`launch`**（v17）：`settings` 条目另带的启动卡选项，用启动卡同一套函数读（`app/web/web_launch.py` 的 `catalog`）。
-  - `models[]` 按启动卡的菜单顺序（和启动卡一样不列 Claude Code 的“Default (recommended)”，`core/menu_choice.py` 的 `offered_models`），每个带 `key`、`harness`、`harness_title`、`provider`、`provider_title`、`label`、`budgets[]`（各档按名字，和设置的「模型」一样没有“推荐”“模型原生默认”，`app/web/web_launch.py` 用 `plain_budgets`；`default_budget`、`start_budget`、`preselect.effort` 是其中说得出名字的一档，开始任务和换配置的检查仍认启动卡的整张表，是它的超集）、`default_budget`、`start_budget`（选到这个模型时卡上预选哪一档）、`bridge_tools`（v36：能不能当专项负责人，即它的 Harness 能接 Bridge 工具）、`compaction`（v62：Covey 会压缩这个模型上管家的会话，设置里的压缩阈值只对它有意义）、`work_modes` 和 `work_mode_texts`。
+  - `models[]` 按启动卡的菜单顺序（和启动卡一样不列 Claude Code 的“Default (recommended)”，`core/menu_choice.py` 的 `offered_models`），每个带 `key`、`harness`、`harness_title`、`provider`、`provider_title`、`provider_name`（供应商在模型名里的写法，Harness 自带的是空串；`provider_title` 是供应商那一栏的叫法，自带的写“Antigravity 自带”）、`label`、`budgets[]`（各档按名字，和设置的「模型」一样没有“推荐”“模型原生默认”，`app/web/web_launch.py` 用 `plain_budgets`；`default_budget`、`start_budget`、`preselect.effort` 是其中说得出名字的一档，开始任务和换配置的检查仍认启动卡的整张表，是它的超集）、`default_budget`、`start_budget`（选到这个模型时卡上预选哪一档）、`bridge_tools`（v36：能不能当专项负责人，即它的 Harness 能接 Bridge 工具）、`compaction`（v62：Covey 会压缩这个模型上管家的会话，设置里的压缩阈值只对它有意义）、`work_modes` 和 `work_mode_texts`。
   - `workspaces[]`（最近用过的在前，设备上的带 `device` 和那台设备声明的 `harnesses`）、`run_modes[]`、`preselect`（现在开一张启动卡会预选的）。
   - 网页照卡的两条规则联动：换 Harness 或供应商时，当前模型在新范围里就不动，否则取这个顺序里的第一个；换模型时取它的 `start_budget`。
 - **key `tidy`**（v16，开了整理专项时）：网页的“整理专项 · 要你定 N 条”面板读它。

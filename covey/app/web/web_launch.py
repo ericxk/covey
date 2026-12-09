@@ -103,6 +103,8 @@ def catalog(env, ctx, chat) -> dict:
         default = plain_budget(entry, budget_options(entry)[1])
         models.append({"key": key, "harness": harness, "harness_title": names.get(harness, harness),
                        "provider": entry.get("provider", ""), "provider_title": providers.get(entry.get("provider", ""), "自带"),
+                       # How the model's name says its provider (Antigravity · Flux · …): '' for the Harness's own.
+                       "provider_name": str(entry.get("source") or ""),
                        "label": str(entry.get("display_name") or entry.get("label") or key.partition(":")[2]),
                        "budgets": [{"value": value, "text": text} for value, text in options], "default_budget": default,
                        "start_budget": start,
