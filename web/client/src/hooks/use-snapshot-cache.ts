@@ -5,6 +5,7 @@ import type { TurnsWire } from '@client/src/api/workbench';
 import { bootTurns, bootWho, buildIdbEntry, dropBoot, clearStored, onLateBoot, pruneIdb, saveIdb, SAVE_EVERY_MS, settle, siteOf, storeNow, whoOf, type IdbEntry } from '@client/src/data/snapCache';
 import { pendingOps } from '@client/src/data/pendingOps';
 import { recheckAwaitingOps, resumePendingOps } from '@client/src/cv/sendOp';
+import { clearImChatCache } from '@client/src/cv/imChat';
 import { clearNoteDraftScope, flushDirtyNotesOnHide, setNoteDraftScope } from '@client/src/cv/noteStore';
 import { setSyncedAt, getSyncedAt } from '@client/src/lib/syncMeta';
 import { syncTopicIndex } from '@client/src/lib/topicIndex';
@@ -58,6 +59,7 @@ export function useSnapshotCache(): void {
       // 画出来的是别的身份留下的：整份清掉、整页重来（查询的初始数据是建它时拿的，reset 会把它还原回来）
       dropBoot();
       clearStored();
+      void clearImChatCache({ all: true });
       void pendingOps.clearStored();
       window.location.reload();
       return;
@@ -75,6 +77,7 @@ export function useSnapshotCache(): void {
     dropBoot();
     clearStored();
     clearNoteDraftScope();
+    void clearImChatCache({ all: true });
     void pendingOps.clearStored();
   }, [status]);
 

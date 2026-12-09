@@ -20,12 +20,14 @@ words and the ones a task showed him (its checkpoint's ``show_images``), sent up
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import hashlib
 import io
 import re
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from covey.app.turns.turn_images import wanted
@@ -50,6 +52,7 @@ UPLOADS_PER_STEP = 8  # Images sent in one push step, and at most UPLOAD_SECONDS
 UPLOAD_SECONDS = 20.0
 TOUCH_UPLOAD_SECONDS = 8.0  # The touch's upload of what the page just sent (web_sync.WebSync.touch_once): its step is stuck after 15 s.
 PUT_WAIT = 5.0  # Seconds a plugin's chat picture waits for another upload to let go of the images (WebImages.put_bytes).
+PUT_BATCH_WORKERS = 4  # Parallel image encode/upload workers for avatar batches.
 PLUGIN_KEEP_DAYS = 7  # A plugin's chat picture is asked for again after this: the plugin still has it.
 FILES_KEPT = 20000
 BAD_KEPT = 2000
@@ -209,18 +212,18 @@ def encode(path, max_part=MAX_PART) -> tuple:
     return _encoded(path, max_part)
 
 
-def encode_bytes(data: bytes, mime: str, max_part=MAX_PART) -> tuple:
+def encode_bytes(data: bytes, mime: str, max_part=MAX_PART, *, thumb_only: bool = False) -> tuple:
     """``encode`` for a picture already read into memory (a plugin's chat picture), of the type ``mime`` its bytes say."""
     if not 0 < len(data) <= MAX_SOURCE:
         raise BadImage("size")
     if Image is None:
         if mime not in RAW_TYPES.values() or len(data) > max_part:
             raise BadImage("no Pillow")
-        return 0, 0, data, data, mime
-    return _encoded(io.BytesIO(data), max_part)
+        return 0, 0, data, (None if thumb_only else data), mime
+    return _encoded(io.BytesIO(data), max_part, thumb_only=thumb_only)
 
 
-def _encoded(source_file, max_part) -> tuple:
+def _encoded(source_file, max_part, thumb_only: bool = False) -> tuple:
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     try:
         with Image.open(source_file) as source:
@@ -232,7 +235,9 @@ def _encoded(source_file, max_part) -> tuple:
     if image.mode not in ("RGB", "RGBA"):
         image = image.convert("RGBA" if "A" in image.mode or "transparency" in image.info else "RGB")
     width, height = image.size
-    return width, height, _webp(image, THUMB_SIDE, 80, max_part), _webp(image, FULL_SIDE, 85, max_part), "image/webp"
+    thumb = _webp(image, THUMB_SIDE, 80, max_part)
+    full = None if thumb_only else _webp(image, FULL_SIDE, 85, max_part)
+    return width, height, thumb, full, "image/webp"
 
 
 def _webp(image, side, quality, max_part=MAX_PART) -> bytes:
@@ -249,6 +254,22 @@ def _webp(image, side, quality, max_part=MAX_PART) -> bytes:
             quality -= 10
         else:
             side = int(side * 0.8)
+
+
+def _upload_parts(client, ident: str, expires: float, encoded: tuple, moved=None, *, thumb_only: bool = False) -> tuple[int, int]:
+    width, height, thumb, full, mime = encoded
+    parts = (("thumb", thumb),) if thumb_only else (("thumb", thumb), ("full", full))
+    for part, data in parts:
+        try:
+            client.request("POST", "/sync/image", {"id": ident, "v": part, "mime": mime, "w": width, "h": height,
+                                                   "expires_at": int(expires), "data": base64.b64encode(data).decode()})
+        except Exception as exc:
+            if getattr(exc, "status", 0) in (400, 413):
+                raise BadImage(f"refused {exc.status}") from None
+            raise
+        if moved is not None:
+            moved()
+    return width, height
 
 
 def file_id(path) -> str:
@@ -307,6 +328,7 @@ class WebImages:
         self.bad = {}  # id -> why it is not sent (not an image, too large, refused)
         self.pending = {}  # str(path) -> (topic, expires_at), in the order the turns asked; the latest expiry a turn asked for
         self.unextended = set()  # ids on the page the page refused to take again (a later expiry): not asked again in this process
+        self.thumb_only_ids = set()  # ids uploaded with thumb_only=True in this process (upgraded if full is requested later)
         self.checkpoints = {}  # (checkpoint path, mtime_ns) -> [(path, note)]
         self.named = {}  # an owner line's words -> media_paths of them (a hot topic is built every second: no path resolved again)
         self.backfilled = 0.0  # When every topic's turns were built once with their images (the first pass after this came).
@@ -463,35 +485,54 @@ class WebImages:
 
     # -- sending --------------------------------------------------------------------------------------------------------
 
-    def send(self, client, raw, ident, expires, moved, encoded=None) -> None:
-        """Both sizes of the image at ``raw`` to the page, as large as it takes (``client.image_bytes``; MAX_PART for a client without
-        it), or of ``encoded`` (``encode``'s answer) when the caller encoded it already. BadImage: not an image to send, or one the
-        page refused (400, 413)."""
+    def _has_fresh(self, ident: str, expires: float, now: float, *, thumb_only: bool) -> bool:
+        if not self.lasts(ident, expires, now):
+            return False
+        if not thumb_only and ident in self.thumb_only_ids:
+            return False
+        return True
+
+    def _record_uploaded(self, ident: str, width: int, height: int, expires: float, *, thumb_only: bool) -> None:
+        before = self.ids.get(ident)
+        prev_w = before[0] if before else 0
+        prev_h = before[1] if before else 0
+        prev_exp = before[2] if before else 0
+        self.ids[ident] = [width or prev_w, height or prev_h, int(max(expires, prev_exp))]
+        if thumb_only and (before is None or ident in self.thumb_only_ids):
+            self.thumb_only_ids.add(ident)
+        elif not thumb_only:
+            self.thumb_only_ids.discard(ident)
+        self.changed = True
+
+    def send(self, client, raw, ident, expires, moved, encoded=None, *, thumb_only: bool = False) -> None:
+        """Both sizes (or thumb alone when ``thumb_only``) of the image at ``raw`` to the page, as large as it takes
+        (``client.image_bytes``; MAX_PART for a client without it), or of ``encoded`` (``encode``'s answer) when the caller
+        encoded it already. BadImage: not an image to send, or one the page refused (400, 413)."""
         if encoded is None:
             most = getattr(client, "image_bytes", None)
             try:
                 encoded = encode(raw, most() if callable(most) else MAX_PART)
             except OSError as exc:
                 raise BadImage(type(exc).__name__) from None
-        width, height, thumb, full, mime = encoded
-        for part, data in (("thumb", thumb), ("full", full)):
-            try:
-                client.request("POST", "/sync/image", {"id": ident, "v": part, "mime": mime, "w": width, "h": height,
-                                                       "expires_at": int(expires), "data": base64.b64encode(data).decode()})
-            except Exception as exc:
-                if getattr(exc, "status", 0) in (400, 413):
-                    raise BadImage(f"refused {exc.status}") from None
-                raise
-            if moved is not None:
-                moved()
+        width, height = _upload_parts(client, ident, expires, encoded, moved, thumb_only=thumb_only)
         before = self.ids.get(ident)
-        self.ids[ident] = [width, height, int(max(expires, before[2] if before else 0))]  # The page keeps the later expiry too.
+        prev_w = before[0] if before else 0
+        prev_h = before[1] if before else 0
+        prev_exp = before[2] if before else 0
+        self.ids[ident] = [width or prev_w, height or prev_h, int(max(expires, prev_exp))]
+        thumb_only_ids = getattr(self, "thumb_only_ids", None)
+        if isinstance(thumb_only_ids, set):
+            if thumb_only and (before is None or ident in thumb_only_ids):
+                thumb_only_ids.add(ident)
+            elif not thumb_only:
+                thumb_only_ids.discard(ident)
         self.changed = True
 
-    def put_bytes(self, client, data: bytes, mime: str, now=None) -> dict:
+    def put_bytes(self, client, data: bytes, mime: str, now=None, *, thumb_only: bool = False) -> dict:
         """A picture held in memory (a plugin's chat picture, app/web/web_plugins.py im_media) on the page now, kept there
-        PLUGIN_KEEP_DAYS: {"id", "w", "h", "mime"}. Its id is its bytes' digest, so the same picture goes up once. TimeoutError when
-        another upload holds the images longer than PUT_WAIT; BadImage for one the page will not take."""
+        PLUGIN_KEEP_DAYS: {"id", "w", "h", "mime"}. Its id is its bytes' digest, so the same picture goes up once. Network I/O
+        and WebP encoding run outside ``self.lock`` so interactive uploads do not block on background pushes; TimeoutError if
+        metadata lock acquisition exceeds PUT_WAIT; BadImage for one the page will not take."""
         ident = hashlib.sha256(data).hexdigest()[:ID_CHARS]
         now = time.time() if now is None else now
         expires = now + PLUGIN_KEEP_DAYS * 86400
@@ -500,24 +541,152 @@ class WebImages:
         try:
             if ident in self.bad:
                 raise BadImage(self.bad[ident])
-            if not self.lasts(ident, expires, now):
-                answer = client.request("POST", "/sync/images/have", {"ids": [ident]})
-                if ident in {str(each) for each in answer.get("have") or []} and ident not in self.ids:
-                    self.ids[ident] = [0, 0, int(expires)]
-                    self.changed = True
-                if not self.lasts(ident, expires, now):
-                    most = getattr(client, "image_bytes", None)
+            if self._has_fresh(ident, expires, now, thumb_only=thumb_only):
+                width, height, _ = self.ids[ident]
+                return {"id": ident, "w": width, "h": height, "mime": mime}
+        finally:
+            self.lock.release()
+
+        have_body = {"ids": [ident], **({"v": "thumb"} if thumb_only else {})}
+        answer = client.request("POST", "/sync/images/have", have_body)
+        server_has = ident in {str(each) for each in answer.get("have") or []}
+        uploaded_dims: tuple[int, int] | None = None
+        if not server_has:
+            most = getattr(client, "image_bytes", None)
+            max_part = most() if callable(most) else MAX_PART
+            try:
+                encoded = encode_bytes(data, mime, max_part, thumb_only=thumb_only)
+                uploaded_dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=thumb_only)
+            except BadImage as exc:
+                if self.lock.acquire(timeout=PUT_WAIT):
                     try:
-                        self.send(client, None, ident, expires, None, encode_bytes(data, mime, most() if callable(most) else MAX_PART))
-                    except BadImage as exc:
-                        self.bad[ident] = str(exc)  # BadImage says a short reason ("size", "refused 413")
+                        self.bad[ident] = str(exc)
                         self.changed = True
-                        raise
+                        self.save(now)
+                    finally:
+                        self.lock.release()
+                raise
+
+        if not self.lock.acquire(timeout=PUT_WAIT):
+            raise TimeoutError("images busy")
+        try:
+            if uploaded_dims is not None:
+                self._record_uploaded(ident, uploaded_dims[0], uploaded_dims[1], expires, thumb_only=thumb_only)
+            elif server_has and not self._has_fresh(ident, expires, now, thumb_only=thumb_only):
+                self._record_uploaded(ident, 0, 0, expires, thumb_only=thumb_only)
             self.save(now)
             width, height, _ = self.ids[ident]
             return {"id": ident, "w": width, "h": height, "mime": mime}
         finally:
             self.lock.release()
+
+    def put_batch(
+        self,
+        client,
+        items: list[tuple[bytes, str]],
+        *,
+        thumb_only: bool = False,
+        now=None,
+        workers: int = PUT_BATCH_WORKERS,
+    ) -> list[dict | None]:
+        """Batch-upload pictures (e.g. avatar batches): one bulk ``/sync/images/have``, parallel off-lock encode/upload
+        (up to ``workers`` threads), and a single ``images.json`` write at the end. Failed items become ``None`` without
+        discarding the rest of the batch."""
+        if not items:
+            return []
+        now = time.time() if now is None else now
+        expires = now + PLUGIN_KEEP_DAYS * 86400
+        item_idents: list[str] = []
+        unique: dict[str, tuple[bytes, str]] = {}
+        for data, mime in items:
+            ident = hashlib.sha256(data).hexdigest()[:ID_CHARS]
+            item_idents.append(ident)
+            unique.setdefault(ident, (data, mime))
+
+        resolved: dict[str, tuple[int, int]] = {}
+        need_ids: list[str] = []
+        if not self.lock.acquire(timeout=PUT_WAIT):
+            raise TimeoutError("images busy")
+        try:
+            for ident in unique:
+                if ident in self.bad:
+                    continue
+                if self._has_fresh(ident, expires, now, thumb_only=thumb_only):
+                    w, h, _ = self.ids[ident]
+                    resolved[ident] = (w, h)
+                else:
+                    need_ids.append(ident)
+        finally:
+            self.lock.release()
+
+        have_hits: set[str] = set()
+        if need_ids:
+            have_body = {"ids": need_ids, **({"v": "thumb"} if thumb_only else {})}
+            answer = client.request("POST", "/sync/images/have", have_body)
+            have_hits = {str(each) for each in answer.get("have") or []} & set(need_ids)
+
+        to_upload = [ident for ident in need_ids if ident not in have_hits]
+        uploaded: dict[str, tuple[int, int]] = {}
+        bad_updates: dict[str, str] = {}
+
+        if to_upload:
+            most = getattr(client, "image_bytes", None)
+            max_part = most() if callable(most) else MAX_PART
+            # Propagate caller thread's urgent flag into pool workers because Client.urgent() is thread-local.
+            caller_urgent = bool(getattr(getattr(client, "local", None), "urgent", False))
+            urgent_fn = getattr(client, "urgent", None) if caller_urgent else None
+
+            def _upload_one(ident: str) -> tuple[str, tuple[int, int] | None, str | None]:
+                raw_bytes, raw_mime = unique[ident]
+                ctx = urgent_fn() if callable(urgent_fn) else contextlib.nullcontext()
+                with ctx:
+                    try:
+                        encoded = encode_bytes(raw_bytes, raw_mime, max_part, thumb_only=thumb_only)
+                        dims = _upload_parts(client, ident, expires, encoded, None, thumb_only=thumb_only)
+                        return ident, dims, None
+                    except BadImage as exc:
+                        return ident, None, str(exc)
+                    except Exception as exc:  # noqa: BLE001 - isolate single-item failure from the rest of the batch
+                        if self.log:
+                            self.log(f"web image batch item {ident[:8]} failed: {type(exc).__name__}: {exc}")
+                        return ident, None, None
+
+            pool_workers = max(1, min(int(workers), len(to_upload)))
+            if pool_workers == 1:
+                results = [_upload_one(ident) for ident in to_upload]
+            else:
+                with ThreadPoolExecutor(max_workers=pool_workers, thread_name_prefix="web-img") as pool:
+                    results = list(pool.map(_upload_one, to_upload))
+            for ident, dims, bad_reason in results:
+                if dims is not None:
+                    uploaded[ident] = dims
+                elif bad_reason is not None:
+                    bad_updates[ident] = bad_reason
+
+        if have_hits or uploaded or bad_updates:
+            if not self.lock.acquire(timeout=PUT_WAIT):
+                raise TimeoutError("images busy")
+            try:
+                for ident in have_hits:
+                    if not self._has_fresh(ident, expires, now, thumb_only=thumb_only):
+                        self._record_uploaded(ident, 0, 0, expires, thumb_only=thumb_only)
+                    w, h, _ = self.ids[ident]
+                    resolved[ident] = (w, h)
+                for ident, (w, h) in uploaded.items():
+                    self._record_uploaded(ident, w, h, expires, thumb_only=thumb_only)
+                    resolved[ident] = (w, h)
+                for ident, reason in bad_updates.items():
+                    self.bad[ident] = reason
+                    self.changed = True
+                self.save(now)
+            finally:
+                self.lock.release()
+
+        out: list[dict | None] = []
+        for ident, (_, mime) in zip(item_idents, items):
+            dims = resolved.get(ident)
+            out.append({"id": ident, "w": dims[0], "h": dims[1], "mime": mime} if dims is not None else None)
+        return out
 
     def upload(self, client, now=None, moved=None, only=None) -> set:
         """Send up to UPLOADS_PER_STEP pending images (UPLOAD_SECONDS at most); the topics whose turns now have more of their

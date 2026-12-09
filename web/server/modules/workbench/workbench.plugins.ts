@@ -532,6 +532,39 @@ export function pluginOpShape(
       };
     }
 
+    case 'im_search': {
+      const bad = checkAllowedKeys(
+        payload,
+        ['action', 'plugin_id', 'entry_id', 'query', 'limit', 'include_bots', 'include_remote', 'chat_id'],
+        action,
+      );
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const query = optText(payload.query, 120, 'query', true);
+      if (isErr(query)) return query;
+      const limit = optInt(payload.limit, 1, 30, 'limit');
+      if (isErr(limit)) return limit;
+      const includeBots = optBool(payload.include_bots, 'include_bots');
+      if (isErr(includeBots)) return includeBots;
+      const includeRemote = optBool(payload.include_remote, 'include_remote');
+      if (isErr(includeRemote)) return includeRemote;
+      const chatId = optText(payload.chat_id, 128, 'chat_id');
+      if (isErr(chatId)) return chatId;
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        query: query as string,
+        ...(limit !== undefined ? { limit } : {}),
+        ...(includeBots !== undefined ? { include_bots: includeBots } : {}),
+        ...(includeRemote !== undefined ? { include_remote: includeRemote } : {}),
+        ...(chatId ? { chat_id: chatId } : {}),
+      };
+    }
+
     case 'im_open_dm': {
       const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'contact_id'], action);
       if (bad) return { error: bad };

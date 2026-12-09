@@ -8,6 +8,7 @@ import type {
   MemoryKeyResponse,
   PluginDetailData,
   PluginDetailResponse,
+  PluginDirtyResponse,
   PluginIndexData,
   PluginIndexResponse,
   QuotaData,
@@ -27,10 +28,52 @@ import { quotaOf } from './workbench.quota';
 import { schedulesOf } from './workbench.schedules';
 import { upgradeOf } from './workbench.upgrade';
 import { asRows, obj, str } from './workbench.util';
+import { canHold, pressureNow, waitFor } from './workbench.wake';
+
+/** 跨实例场景下 /api/plugins/dirty 长轮询的数据库兜底检查间隔（同实例由 wake('plugin_dirty') 毫秒唤醒） */
+const PLUGIN_DIRTY_STEP_MS = 500;
+
+export interface PluginDirtySnapshot {
+  rev: string;
+  index_rev: string;
+  dirty_revs: Record<string, number>;
+  at: string;
+}
+
+/** 从 plugin:index 快照提取全部工作台入口的 dirty_rev 映射与稳定签名 */
+export function extractPluginDirty(idx: PluginIndexResponse | null): PluginDirtySnapshot {
+  const dirtyRevs: Record<string, number> = {};
+  const items = Array.isArray(idx?.data?.items) ? idx.data.items : [];
+  for (const item of items) {
+    if (!item || typeof item !== 'object') continue;
+    const pid = str((item as { id?: unknown }).id);
+    if (!pid) continue;
+    const entries = (item as { workbench?: unknown }).workbench;
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries) {
+      if (!entry || typeof entry !== 'object') continue;
+      const rec = entry as { entry_id?: unknown; id?: unknown; dirty_rev?: unknown };
+      const eid = str(rec.entry_id ?? rec.id);
+      const rawRev = rec.dirty_rev;
+      if (eid && typeof rawRev === 'number' && Number.isFinite(rawRev) && rawRev > 0) {
+        dirtyRevs[`${pid}/${eid}`] = Math.floor(rawRev);
+      }
+    }
+  }
+  const indexRev = idx?.rev ?? '';
+  const keys = Object.keys(dirtyRevs).sort();
+  const dirtySig = keys.map((k) => `${k}=${dirtyRevs[k]}`).join(';');
+  const rev = dirtySig ? `d:${dirtySig}` : indexRev ? `i:${indexRev}` : '';
+  return { rev, index_rev: indexRev, dirty_revs: dirtyRevs, at: idx?.at ?? '' };
+}
 
 /** 设置类条目的读：门面类（workbench.query.service.ts）转过来 */
 export class SettingsReads {
-  constructor(private readonly db: Executes) {}
+  private readonly db: Executes;
+
+  constructor(db: Executes) {
+    this.db = db;
+  }
 
   /** v15：本周用量快照（sync_state name='usage'）的 data；没有是 null */
   private usageSnapshot(): Promise<Record<string, unknown> | null> {
@@ -119,6 +162,45 @@ export class SettingsReads {
     const o: Record<string, unknown> = obj(typeof v === 'string' ? JSON.parse(v) : v);
     if (!o.data || typeof o.data !== 'object' || Array.isArray(o.data)) return null;
     return { rev: str(o.rev), data: o.data as PluginIndexData, at: str(o.at) };
+  }
+
+  /** 长轮询插件工作台脏版本（复用 wake('plugin_dirty')，内存吃紧或挂起满额自动降级短回） */
+  async pluginsDirty(
+    since = '',
+    waitMs = 0,
+    aborted: () => boolean = () => false,
+  ): Promise<PluginDirtyResponse> {
+    let latest = extractPluginDirty(await this.pluginsIndex());
+    if (!since || latest.rev !== since) {
+      return {
+        ...latest,
+        changed: Boolean(since && latest.rev !== since),
+        waited: false,
+        degraded: pressureNow() !== 'ok',
+      };
+    }
+    if (waitMs <= 0 || !canHold('plugin_dirty')) {
+      return {
+        ...latest,
+        changed: false,
+        waited: false,
+        degraded: waitMs > 0 ? !canHold('plugin_dirty') : pressureNow() !== 'ok',
+      };
+    }
+    return waitFor<PluginDirtyResponse>(
+      'plugin_dirty',
+      waitMs,
+      PLUGIN_DIRTY_STEP_MS,
+      async () => {
+        latest = extractPluginDirty(await this.pluginsIndex());
+        if (latest.rev !== since) {
+          return { ...latest, changed: true, waited: true, degraded: false };
+        }
+        return null;
+      },
+      () => ({ ...latest, changed: false, waited: true, degraded: pressureNow() !== 'ok' }),
+      aborted,
+    );
   }
 
   /** v80：单插件 5 段式详情（sync_state name='plugin:item:<id>'，id 已由调用方经 PLUGIN_ID_RE 校验） */

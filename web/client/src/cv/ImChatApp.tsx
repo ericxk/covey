@@ -76,6 +76,7 @@ import {
   type ImMember,
   type ImMessage,
   type ImReplyRef,
+  type ImSearchMessageHit,
 } from './imChat';
 import { useImChat } from './useImChat';
 import './imChat.css';
@@ -100,7 +101,8 @@ interface SavedChatDraft {
 
 type SearchNavItem =
   | { kind: 'chat'; key: string; chat: ImChatSummary }
-  | { kind: 'contact'; key: string; contact: ImContact };
+  | { kind: 'contact'; key: string; contact: ImContact }
+  | { kind: 'message'; key: string; hit: ImSearchMessageHit };
 
 /** 头像：有网页图片编号就画图，没有或取不到画首字；角上可以挂未读数或小圆点 */
 const ImAvatar: React.FC<{
@@ -681,24 +683,24 @@ export const ImChatApp: React.FC<{
   const hasReadyFiles: boolean = atts.files.length > 0;
   const canSubmitNow: boolean =
     canSend
-    && !im.sending
     && atts.ready
     && ((canSendText && Boolean(composerText.trim())) || hasReadyFiles);
 
-  const handleSend = useCallback(async (): Promise<void> => {
+  const handleSend = useCallback((): void => {
     if (!canSubmitNow) return;
     const text: string = canSendText ? composerText.trim() : '';
-    const files: SayFile[] = atts.files;
+    const files: SayFile[] = [...atts.files];
+    const mentions: PluginImMention[] = [...selectedMentions];
     if (!text && !files.length) return;
     closeMentionPopup();
-    const res = await im.sendMessage(text, selectedMentions, files);
-    if (!res.keepDraft) {
-      setComposerText('');
-      setSelectedMentions([]);
-      atts.clear();
-      if (draftKey !== 'none') draftsRef.current.delete(draftKey);
-    }
-  }, [atts, canSendText, canSubmitNow, closeMentionPopup, composerText, draftKey, im, selectedMentions]);
+    // 立刻清空输入与附件并交由按会话队列发送，允许用户连续输入发送下一条
+    setComposerText('');
+    setSelectedMentions([]);
+    atts.clear();
+    if (draftKey !== 'none') draftsRef.current.delete(draftKey);
+    void im.sendMessage(text, mentions, files);
+    if (desktop) composerRef.current?.focus();
+  }, [atts, canSendText, canSubmitNow, closeMentionPopup, composerText, desktop, draftKey, im, selectedMentions]);
 
   const onComposerKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>): void => {
     if (e.nativeEvent.isComposing || composingRef.current || e.keyCode === 229) return;
@@ -896,8 +898,9 @@ export const ImChatApp: React.FC<{
     for (const c of im.localSearchChats) items.push({ kind: 'chat', key: `local:${c.chatId}`, chat: c });
     for (const ct of im.searchContacts) items.push({ kind: 'contact', key: `contact:${ct.contactId}`, contact: ct });
     for (const c of extraSearchChats) items.push({ kind: 'chat', key: `chat:${c.chatId}`, chat: c });
+    for (const hit of im.searchMessages) items.push({ kind: 'message', key: `msg:${hit.chatId}:${hit.msgId}`, hit });
     return items;
-  }, [extraSearchChats, im.localSearchChats, im.searchContacts, isSearching]);
+  }, [extraSearchChats, im.localSearchChats, im.searchContacts, im.searchMessages, isSearching]);
 
   // 每次关键词变化重置选中行，确保回车不会误打开上一个词的旧条目
   useEffect(() => {
@@ -908,6 +911,32 @@ export const ImChatApp: React.FC<{
     (item: SearchNavItem): void => {
       if (item.kind === 'chat') {
         im.selectChat(item.chat.chatId, item.chat);
+      } else if (item.kind === 'message') {
+        const hit = item.hit;
+        const existing =
+          im.chats.find((c: ImChatSummary) => c.chatId === hit.chatId)
+          || im.pinned.find((c: ImChatSummary) => c.chatId === hit.chatId);
+        const hint: ImChatSummary = existing ?? {
+          chatId: hit.chatId,
+          chatType: hit.chatType,
+          title: hit.chatTitle,
+          subtitle: '',
+          avatarFallback: hit.chatAvatarFallback,
+          avatarKey: hit.chatAvatarKey,
+          mention: 'none',
+          lastSenderName: hit.senderName,
+          peerId: '',
+          peerKind: '',
+          muted: false,
+          external: false,
+          unreadHint: 'none',
+          unreadCount: 0,
+          lastSnippet: hit.snippet,
+          lastTs: hit.createdAt,
+          dirty: false,
+          openUrl: hit.openUrl,
+        };
+        im.selectChat(hit.chatId, hint);
       } else {
         void im.openContactDm(item.contact);
       }
@@ -1006,6 +1035,7 @@ export const ImChatApp: React.FC<{
   const localNavBase = 0;
   const contactNavBase: number = im.localSearchChats.length;
   const extraChatNavBase: number = contactNavBase + im.searchContacts.length;
+  const messageNavBase: number = extraChatNavBase + extraSearchChats.length;
 
   return (
     <div
@@ -1052,8 +1082,8 @@ export const ImChatApp: React.FC<{
                 type="search"
                 className="im-search-input"
                 value={im.searchQuery}
-                placeholder="搜索联系人和群"
-                aria-label="搜联系人或群聊"
+                placeholder="搜索人、群或消息"
+                aria-label="搜索人、群或消息"
                 data-testid="im-search-input"
                 onCompositionStart={() => { searchComposingRef.current = true; }}
                 onCompositionEnd={() => { searchComposingRef.current = false; }}
@@ -1222,6 +1252,55 @@ export const ImChatApp: React.FC<{
                       : im.localSearchChats.length > 0
                         ? '没有更多匹配结果'
                         : '没有找到匹配的群聊，换个关键词或按回车再试'}
+                  </p>
+                )}
+
+                <div className="im-sec-label">
+                  <span>聊天记录</span>
+                  <span className="im-sec-cnt short">{im.searchLoading ? '搜索中…' : im.searchMessages.length}</span>
+                </div>
+                {im.searchMessages.length > 0 ? (
+                  im.searchMessages.map((hit: ImSearchMessageHit, idx: number) => {
+                    const navIdx: number = messageNavBase + idx;
+                    const timeText: string = listWhen(hit.createdAt);
+                    const preview: string = hit.senderName ? `${hit.senderName}：${hit.snippet}` : hit.snippet;
+                    const knownChat =
+                      im.chats.find((c: ImChatSummary) => c.chatId === hit.chatId)
+                      || im.pinned.find((c: ImChatSummary) => c.chatId === hit.chatId);
+                    return (
+                      <button
+                        key={`msg:${hit.chatId}:${hit.msgId}`}
+                        type="button"
+                        className={`im-chat-row${searchActiveIdx === navIdx ? ' is-nav-active' : ''}`}
+                        data-testid={`im-search-msg-row-${hit.msgId}`}
+                        data-search-idx={navIdx}
+                        onMouseEnter={() => setSearchActiveIdx(navIdx)}
+                        onClick={() => openSearchNavItem({ kind: 'message', key: `msg:${hit.chatId}:${hit.msgId}`, hit })}
+                      >
+                        <ImAvatar
+                          imageId={im.avatarImageId(knownChat?.avatarKey || hit.chatAvatarKey)}
+                          fallback={knownChat?.avatarFallback || hit.chatAvatarFallback}
+                          tone={avatarToneIndex(hit.chatId)}
+                        />
+                        <div className="im-chat-meta">
+                          <div className="im-chat-top">
+                            <span className="im-chat-name">
+                              <HighlightText text={hit.chatTitle} query={im.searchQuery} />
+                            </span>
+                            {timeText ? <span className="im-time-tag short">{timeText}</span> : null}
+                          </div>
+                          <div className="im-chat-sub">
+                            <span className="im-chat-snip">
+                              <HighlightText text={preview} query={im.searchQuery} />
+                            </span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })
+                ) : (
+                  <p className="im-list-hint">
+                    {im.searchLoading ? '正在检索聊天记录…' : '没有匹配的消息正文'}
                   </p>
                 )}
 
@@ -1948,7 +2027,7 @@ export const ImChatApp: React.FC<{
                       className="im-composer-ta"
                       rows={desktop ? 2 : 1}
                       value={composerText}
-                      disabled={im.sending || !canSendText}
+                      disabled={!canSendText}
                       placeholder={
                         !canSendText
                           ? '可添加图片或文件发送…'
@@ -2038,12 +2117,12 @@ export const ImChatApp: React.FC<{
                         type="button"
                         className="im-send-btn"
                         disabled={!canSubmitNow}
-                        aria-label={im.sending ? '发送中' : '发送消息'}
+                        aria-label="发送消息"
                         data-testid="im-send-btn"
-                        onClick={() => void handleSend()}
+                        onClick={() => handleSend()}
                       >
                         <Send aria-hidden="true" />
-                        <span>{im.sending ? '发送中…' : !atts.ready ? '上传中…' : '发送'}</span>
+                        <span>{!atts.ready ? '上传中…' : '发送'}</span>
                       </button>
                     </div>
                   </div>

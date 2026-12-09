@@ -7,6 +7,7 @@ import type {
   OutboxResponse,
   OutboxStatus,
   PluginDetailResponse,
+  PluginDirtyResponse,
   PluginIndexResponse,
   ProjectDetailResponse,
   ReportResponse,
@@ -46,6 +47,8 @@ import { intParam, numParam, str } from './workbench.util';
 
 /** 页面问回执最多挂多久（秒） */
 const OUTBOX_WAIT_MAX = 8;
+/** 插件工作台脏通知长轮询最多挂多久（秒） */
+const PLUGIN_DIRTY_WAIT_MAX = 15;
 
 /** 用户的妙搭 user_id 放环境变量 COVEY_OWNER_USER_ID；没配就谁都不放行 */
 function mustBeOwner(req: Request): void {
@@ -134,6 +137,22 @@ export class WorkbenchController {
   pluginsIndex(@Req() req: Request, @Res() res: Response): Promise<void> {
     mustBeOwner(req);
     return respond<PluginIndexResponse | null>(req, res, () => this.svc.pluginsIndex(), { etag: true });
+  }
+
+  /** 插件工作台脏通知长轮询（GET /api/plugins/dirty?wait=15&since=<rev>）：内存吃紧时自动降级短回 */
+  @Get('plugins/dirty')
+  pluginsDirty(
+    @Req() req: Request,
+    @Res({ passthrough: true }) res: Response,
+    @Query('wait') wait?: string,
+    @Query('since') since?: string,
+  ): Promise<PluginDirtyResponse> {
+    mustBeOwner(req);
+    res.setHeader('Cache-Control', 'no-store');
+    let closed = false;
+    res.once('close', () => { closed = true; });
+    const sinceStr: string = typeof since === 'string' ? since.slice(0, 512) : '';
+    return this.svc.pluginsDirty(sinceStr, waitSeconds(wait, PLUGIN_DIRTY_WAIT_MAX) * 1000, () => closed);
   }
 
   /** v80：单插件 5 段式详情（sync_state plugin:item:<id>），经 PLUGIN_ID_RE 校验并带弱 ETag/304 */

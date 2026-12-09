@@ -213,13 +213,16 @@ export class WorkbenchSyncService {
       n += got;
       if (got > 0 && touchesSnapshot(type, '')) snap = true;
     }
+    let pluginIndexWrote = false;
     for (const type of ['settings', 'login'] as SyncType[]) {
       for (const it of groups.get(type) ?? []) {
         const got: number = await this.upsertOne(it);
         n += got;
         if (got > 0 && touchesSnapshot(it.type, it.key)) snap = true;
+        if (got > 0 && it.type === 'settings' && it.key === 'plugin:index') pluginIndexWrote = true;
       }
     }
+    if (pluginIndexWrote) wake('plugin_dirty');
     return { n, snap };
   }
 

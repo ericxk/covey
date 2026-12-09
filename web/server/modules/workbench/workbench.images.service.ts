@@ -119,16 +119,27 @@ export class WorkbenchImagesService {
     }
   }
 
-  /** 哪些 id 两份都有了（Covey 传之前问一次，有的不再传） */
+  /** 哪些 id 已有（默认两份都有；v='thumb' 时仅检查缩略图，供头像极速通道使用） */
   async have(body: ImageHaveRequest): Promise<ImageHaveResponse> {
     const ids: string[] = arr<unknown>(body?.ids).map((x: unknown) => str(x)).filter((x: string) => ID.test(x)).slice(0, HAVE_MAX);
     if (!ids.length) return { have: [] };
+    const thumbOnly = body?.v === 'thumb';
     const list = sql.join(ids.map((x: string) => sql`${x}`), sql`, `);
     const res = await this.withColumns(
-      () => this.db.execute(sql`select id from images where id in (${list})
-        and (thumb_data is not null or thumb_path is not null) and (full_data is not null or full_path is not null) and expires_at > now()`),
-      () => this.db.execute(sql`select id from images where id in (${list})
-        and thumb_data is not null and full_data is not null and expires_at > now()`),
+      () => this.db.execute(
+        thumbOnly
+          ? sql`select id from images where id in (${list})
+              and (thumb_data is not null or thumb_path is not null) and expires_at > now()`
+          : sql`select id from images where id in (${list})
+              and (thumb_data is not null or thumb_path is not null) and (full_data is not null or full_path is not null) and expires_at > now()`,
+      ),
+      () => this.db.execute(
+        thumbOnly
+          ? sql`select id from images where id in (${list})
+              and thumb_data is not null and expires_at > now()`
+          : sql`select id from images where id in (${list})
+              and thumb_data is not null and full_data is not null and expires_at > now()`,
+      ),
     );
     return { have: asRows<{ id: string }>(res).map((r: { id: string }) => r.id) };
   }

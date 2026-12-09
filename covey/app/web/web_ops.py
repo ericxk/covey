@@ -220,6 +220,7 @@ class Ops:
         self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web/web_sync.py sets it).
         self.plugins_changed = None  # Async plugin op finished: app/web/web_sync.py pushes updated plugin:* snapshots.
         self.image_put = None  # A plugin's chat picture to the page (bytes, mime) -> {"id", "w", "h", "mime"}: app/web/web_sync.py.
+        self.image_put_batch = None  # Batch picture upload (items, thumb_only=...) -> list[dict | None]: app/web/web_sync.py.
         self.file_put = None  # A plugin's chat file to the page (bytes, name, mime) -> {"id", "name", "mime", "size"}: app/web/web_sync.py.
         # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
         # and an operation reads nothing more than it did before.
@@ -250,7 +251,7 @@ class Ops:
             return
         with self._touched_lock:
             self._op_data[op_id] = data
-            while len(self._op_data) > 32:
+            while len(self._op_data) > 128:
                 self._op_data.pop(next(iter(self._op_data)))
 
     def pop_op_data(self, op_id: str):
@@ -290,6 +291,7 @@ class Ops:
                 self.env,
                 on_changed=lambda: (self.plugins_changed or (lambda: 0))(),
                 put_image=self.put_image,
+                put_images_batch=self.put_images_batch,
                 fetch_upload=self.fetch,
                 put_file=self.put_file,
             )
@@ -299,6 +301,19 @@ class Ops:
         if self.image_put is None:
             raise ValueError("网页图片通道还没准备好")
         return self.image_put(data, mime)
+
+    def put_images_batch(self, items: list[tuple[bytes, str]], thumb_only: bool = False) -> list[dict | None]:
+        if self.image_put_batch is not None:
+            return self.image_put_batch(items, thumb_only=thumb_only)
+        if self.image_put is None:
+            raise ValueError("网页图片通道还没准备好")
+        out: list[dict | None] = []
+        for data, mime in items:
+            try:
+                out.append(self.image_put(data, mime))
+            except ValueError:
+                out.append(None)
+        return out
 
     def put_file(self, data: bytes, name: str, mime: str) -> dict:
         if self.file_put is None:

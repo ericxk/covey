@@ -146,6 +146,50 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
             })
             continue
 
+        if method == "im.search":
+            if params.get("chat_id") == "c_legacy":
+                send({
+                    "jsonrpc": "2.0",
+                    "id": rid,
+                    "error": {"code": -32601, "message": "Method not found: im.search"},
+                })
+                continue
+            send({
+                "jsonrpc": "2.0",
+                "id": rid,
+                "result": {
+                    "contacts": [{
+                        "contact_id": "u_lin",
+                        "kind": "user",
+                        "name": "林屿",
+                        "avatar_fallback": "林",
+                        "avatar_key": "av_lin",
+                        "has_chatted": True,
+                    }],
+                    "chats": [{
+                        "chat_id": "c_group_1",
+                        "chat_type": "group",
+                        "title": "项目协作群",
+                        "avatar_fallback": "协",
+                        "avatar_key": "av_grp",
+                        "unread_hint": "none",
+                    }],
+                    "messages": [{
+                        "msg_id": "m_hit_1",
+                        "chat_id": "c_group_1",
+                        "chat_title": "项目协作群",
+                        "chat_type": "group",
+                        "sender_name": "林屿",
+                        "snippet": "上线排期确认 token=top-secret-token-value-123456",
+                        "created_at": 1796000200,
+                        "open_url": "javascript:alert(1)",
+                    }],
+                    "source": "merged",
+                    "has_more": False,
+                },
+            })
+            continue
+
         if method == "im.open_dm":
             send({
                 "jsonrpc": "2.0",
@@ -368,6 +412,43 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
                     "msg_ids": [f"{new_mid}_{idx}" for idx in range(len(files_param))],
                     "sent_count": len(files_param),
                     "failed_count": 0,
+                }
+            if text == "TRIGGER_ECHO":
+                extra_res["message"] = {
+                    "msg_id": new_mid,
+                    "sender": {"id": "u_self", "name": "我", "kind": "user", "is_self": True},
+                    "msg_type": "text",
+                    "text": "回执直带正文",
+                    "created_at": 1796000100,
+                    "open_url": "https://chat.example.com/m/echo",
+                    "card": {
+                        "header": {"title": "确认卡", "tone": "green"},
+                        "blocks": [{"type": "actions", "items": [
+                            {"kind": "button", "label": "合法", "url": "https://chat.example.com/ok"},
+                            {"kind": "button", "label": "拦截", "url": "javascript:alert(1)"},
+                        ]}],
+                    },
+                }
+                extra_res["chat_summary"] = {
+                    "chat_id": params.get("chat_id") or "c_group_1",
+                    "chat_type": "group",
+                    "title": "项目协作群",
+                    "last_snippet": "回执直带正文",
+                    "last_ts": 1796000100,
+                    "open_url": "javascript:alert(1)",
+                }
+            elif text == "TRIGGER_HUGE_ECHO":
+                extra_res["message"] = {
+                    "msg_id": new_mid,
+                    "sender": {"id": "u_self", "name": "我", "kind": "user", "is_self": True},
+                    "msg_type": "text",
+                    "text": "H" * 24000,
+                    "created_at": 1796000100,
+                }
+                extra_res["chat_summary"] = {
+                    "chat_id": params.get("chat_id") or "c_group_1",
+                    "title": "项目协作群",
+                    "last_snippet": "S" * 4000,
                 }
             send({
                 "jsonrpc": "2.0",
@@ -1166,6 +1247,185 @@ class WebPluginImOpsTest(WebCase):
         self.assertEqual(sc["url"], "https://chat.example.com/f/1")
         self.assertEqual(sc["count"], 3)
         self.assertEqual(len(sc["previews"]), 2)
+
+    def test_im_search_aggregated_and_legacy_fallback(self):
+        self.sync.inbox_once()
+        # 1) Single-roundtrip aggregated search with contacts, chats and sanitized message snippets.
+        r_agg = self._run_op(
+            action="im_search",
+            plugin_id="demo-im",
+            query="排期",
+            limit=10,
+            include_bots=True,
+            include_remote=True,
+        )
+        self.assertEqual(r_agg["state"], "done")
+        data = r_agg["data"]
+        self.assertEqual(data["contacts"][0]["contact_id"], "u_lin")
+        self.assertEqual(data["chats"][0]["chat_id"], "c_group_1")
+        self.assertEqual(len(data["messages"]), 1)
+        hit = data["messages"][0]
+        self.assertEqual(hit["msg_id"], "m_hit_1")
+        self.assertNotIn("top-secret-token-value-123456", hit["snippet"])
+        self.assertNotIn("open_url", hit)
+
+        # 2) Legacy plugin returning ERR_METHOD_NOT_FOUND automatically falls back to dual search RPCs.
+        r_fb = self._run_op(
+            action="im_search",
+            plugin_id="demo-im",
+            query="项目",
+            chat_id="c_legacy",
+        )
+        self.assertEqual(r_fb["state"], "done")
+        fb_data = r_fb["data"]
+        self.assertTrue(fb_data["fallback"])
+        self.assertEqual(fb_data["contacts"][0]["contact_id"], "u_lin")
+        self.assertEqual(fb_data["chats"][0]["chat_id"], "c_group_1")
+        self.assertEqual(fb_data["messages"], [])
+
+    def test_im_send_echoes_message_and_chat_summary_with_budget_guard(self):
+        self.sync.inbox_once()
+        r_echo = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_echo_00000000000000001",
+            chat_id="c_group_1",
+            text="TRIGGER_ECHO",
+        )
+        self.assertEqual(r_echo["state"], "done")
+        d = r_echo["data"]
+        self.assertEqual(d["outcome"], "SENT")
+        self.assertEqual(d["message"]["text"], "回执直带正文")
+        self.assertEqual(d["message"]["open_url"], "https://chat.example.com/m/echo")
+        card_actions = d["message"]["card"]["blocks"][0]["items"]
+        self.assertEqual(card_actions[0]["url"], "https://chat.example.com/ok")
+        self.assertNotIn("url", card_actions[1])
+        self.assertEqual(d["chat_summary"]["chat_id"], "c_group_1")
+        self.assertNotIn("open_url", d["chat_summary"])
+
+        # Oversized echoed message/summary must be dropped gracefully rather than failing a SENT receipt.
+        r_huge = self._run_op(
+            action="im_send",
+            plugin_id="demo-im",
+            client_msg_id="cvm_echo_00000000000000002",
+            chat_id="c_group_1",
+            text="TRIGGER_HUGE_ECHO",
+        )
+        self.assertEqual(r_huge["state"], "done")
+        self.assertEqual(r_huge["data"]["outcome"], "SENT")
+        self.assertNotIn("message", r_huge["data"])
+        self.assertNotIn("chat_summary", r_huge["data"])
+
+    def test_im_avatars_batch_thumb_only_off_lock_and_urgent(self):
+        import struct
+        import zlib
+        from covey.app.web import web_images
+
+        def make_png(rgb):
+            def chunk(kind, data):
+                return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+            raw = zlib.compress(b"\x00" + bytes(rgb))
+            return (
+                b"\x89PNG\r\n\x1a\n"
+                + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", raw)
+                + chunk(b"IEND", b"")
+            )
+
+        self.sync.images_ready()
+        images = self.sync.images
+        assert images is not None
+        seen_calls = []
+        urgent_flags = []
+        lock_free_during_upload = []
+
+        orig_request = self.sync.client.request
+
+        def traced_request(method, path, body=None):
+            seen_calls.append((method, path, body))
+            urgent_flags.append(bool(getattr(self.sync.client.local, "urgent", False)))
+            if path == "/sync/image":
+                got_lock = images.lock.acquire(blocking=False)
+                lock_free_during_upload.append(got_lock)
+                if got_lock:
+                    images.lock.release()
+            return orig_request(method, path, body)
+
+        items = [(make_png((i * 40, 20, 30)), "image/png") for i in range(4)]
+        with mock.patch.object(self.sync.client, "request", side_effect=traced_request), \
+                mock.patch.object(web_images, "write_json", wraps=web_images.write_json) as mock_write:
+            uploaded = self.sync.put_plugin_images(items, thumb_only=True)
+
+        self.assertEqual(len(uploaded), 4)
+        self.assertTrue(all(u and u["id"] for u in uploaded))
+        have_calls = [body for _, path, body in seen_calls if path == "/sync/images/have"]
+        img_calls = [body for _, path, body in seen_calls if path == "/sync/image"]
+        self.assertEqual(len(have_calls), 1, "batch should issue a single /sync/images/have request")
+        self.assertEqual(have_calls[0].get("v"), "thumb")
+        self.assertEqual(len(img_calls), 4, "thumb_only should upload only thumb, never full")
+        self.assertTrue(all(body["v"] == "thumb" for body in img_calls))
+        self.assertTrue(all(urgent_flags), "all batch image calls including worker threads must run under urgent()")
+        self.assertTrue(all(lock_free_during_upload), "network image upload must not hold WebImages.lock")
+        self.assertEqual(mock_write.call_count, 1, "batch should flush images.json only once at the end")
+
+        # Subsequent full upload for the same bytes upgrades from thumb_only to full.
+        seen_calls.clear()
+        with mock.patch.object(self.sync.client, "request", side_effect=traced_request):
+            full_res = self.sync.put_plugin_image(items[0][0], "image/png", thumb_only=False)
+        self.assertEqual(full_res["id"], uploaded[0]["id"])
+        full_parts = [body["v"] for _, path, body in seen_calls if path == "/sync/image"]
+        self.assertIn("full", full_parts)
+
+    def test_readonly_plugin_op_skips_ledger_and_op_lanes_parallel(self):
+        import threading
+
+        # 1) Read-only plugin_op must not write inbox.json ledger at all; write plugin_op still persists.
+        self.sync.inbox_once()
+        with mock.patch.object(self.sync.ledger, "_save", wraps=self.sync.ledger._save) as spy_save:
+            r_read = self._run_op(action="im_chats", plugin_id="demo-im", filter="all", limit=10)
+            self.assertEqual(r_read["state"], "done")
+            self.assertEqual(spy_save.call_count, 0, "read-only plugin_op must skip inbox ledger disk writes")
+
+            r_write = self._run_op(
+                action="im_send",
+                plugin_id="demo-im",
+                client_msg_id="cvm_ledger_000000000000001",
+                chat_id="c_group_1",
+                text="写盘校验",
+            )
+            self.assertEqual(r_write["state"], "done")
+            self.assertGreaterEqual(spy_save.call_count, 2, "write plugin_op must still persist ledger take/finish/acked")
+
+        # 2) OpLanes runs plugin-read up to 4 in parallel while keeping plugins write lane strictly serial.
+        lanes = app_web.OpLanes(lambda _msg: None, app_web.PLUGIN_LANE_CONCURRENCY)
+        barrier = threading.Barrier(4, timeout=3.0)
+        read_reached = []
+
+        def read_work(idx):
+            barrier.wait()
+            read_reached.append(idx)
+
+        events = [lanes.put("plugin-read", lambda i=i: read_work(i)) for i in range(4)]
+        self.assertTrue(all(ev.wait(3.0) for ev in events), "4 plugin-read ops should run concurrently")
+        self.assertEqual(sorted(read_reached), [0, 1, 2, 3])
+
+        write_order = []
+        write_active = {"n": 0, "max": 0}
+        wlock = threading.Lock()
+
+        def write_work(idx):
+            with wlock:
+                write_active["n"] += 1
+                write_active["max"] = max(write_active["max"], write_active["n"])
+            time.sleep(0.03)
+            with wlock:
+                write_order.append(idx)
+                write_active["n"] -= 1
+
+        wevents = [lanes.put("plugins", lambda i=i: write_work(i)) for i in range(3)]
+        self.assertTrue(all(ev.wait(3.0) for ev in wevents))
+        self.assertEqual(write_order, [0, 1, 2], "plugins write lane must stay FIFO ordered")
+        self.assertEqual(write_active["max"], 1, "plugins write lane must never exceed concurrency 1")
 
 
 if __name__ == "__main__":

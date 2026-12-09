@@ -10,6 +10,7 @@ import json
 import os
 import re
 import sys
+import threading
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -2470,16 +2471,35 @@ def parse_manifest_bytes(raw: bytes, allow_core_hook: bool = False) -> Manifest:
     return parse_manifest_dict(data, allow_core_hook=allow_core_hook)
 
 
+_MANIFEST_CACHE_LOCK = threading.Lock()
+_MANIFEST_CACHE: dict[tuple[str, int, int, bool], Manifest] = {}
+_MANIFEST_CACHE_MAX = 256
+
+
 def load_manifest(path: Path, allow_core_hook: bool = False) -> Manifest:
     """Read and validate ``covey-plugin.json`` from a file path or plugin root directory."""
     target = Path(path)
     if target.is_dir():
         target = target / MANIFEST_FILENAME
     try:
+        st = target.stat()
+    except OSError as exc:
+        raise ManifestError("manifest", f"读取清单失败（{target.name}）: {exc}") from exc
+    cache_key = (os.path.abspath(target), st.st_mtime_ns, st.st_size, bool(allow_core_hook))
+    with _MANIFEST_CACHE_LOCK:
+        cached = _MANIFEST_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    try:
         raw = target.read_bytes()
     except OSError as exc:
         raise ManifestError("manifest", f"读取清单失败（{target.name}）: {exc}") from exc
-    return parse_manifest_bytes(raw, allow_core_hook=allow_core_hook)
+    parsed = parse_manifest_bytes(raw, allow_core_hook=allow_core_hook)
+    with _MANIFEST_CACHE_LOCK:
+        if len(_MANIFEST_CACHE) >= _MANIFEST_CACHE_MAX:
+            _MANIFEST_CACHE.pop(next(iter(_MANIFEST_CACHE)))
+        _MANIFEST_CACHE[cache_key] = parsed
+    return parsed
 
 
 def host_covey_version(root: Path | None = None) -> str:

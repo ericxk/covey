@@ -8,6 +8,7 @@ import type {
   OutboxResponse,
   OutboxStatus,
   PluginDetailResponse,
+  PluginDirtyResponse,
   PluginIndexResponse,
   ProjectDetailResponse,
   ReportResponse,
@@ -306,6 +307,29 @@ export async function fetchPluginsIndex(): Promise<PluginIndexResponse | null> {
   noteDegraded(res.headers);
   const d = res.data as PluginIndexResponse | '' | null;
   return d && typeof d === 'object' && d.data && typeof d.data === 'object' ? d : null;
+}
+
+/** 插件工作台脏通知长轮询（GET /api/plugins/dirty?wait=15&since=<rev>）；支持 AbortSignal 及时断开 */
+export async function fetchPluginsDirty(
+  since: string,
+  wait = 15,
+  signal?: AbortSignal,
+): Promise<PluginDirtyResponse | null> {
+  const params: Record<string, string | number> = {};
+  if (wait > 0) params.wait = wait;
+  if (since) params.since = since;
+  const res = await axiosForBackend({
+    url: '/api/plugins/dirty',
+    method: 'GET',
+    params,
+    headers: { [INTENT_HEADER]: 'poll' },
+    ...(signal ? { signal } : {}),
+  });
+  noteDegraded(res.headers);
+  const d = res.data as PluginDirtyResponse | '' | null;
+  return d && typeof d === 'object' && typeof d.rev === 'string' && d.dirty_revs && typeof d.dirty_revs === 'object'
+    ? d
+    : null;
 }
 
 /** v80：单个插件 5 段式详情（plugin:item:<id>）；未推过或已卸载返回 null */

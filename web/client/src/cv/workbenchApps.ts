@@ -53,6 +53,7 @@ export interface WorkbenchAppItem {
   badge?: PluginWorkbenchBadge;
   dirtyRev: number;
   authState: PluginAuthState;
+  authAccount: string;
   status: PluginRunStatus;
   attention: boolean;
   /** 站内路由：/apps/<pluginId>/<entryId> */
@@ -168,6 +169,7 @@ function buildAppItem(plugin: PluginIndexItem, entry: PluginWorkbenchEntry, key:
     ...(badge ? { badge } : {}),
     dirtyRev: typeof entry.dirty_rev === 'number' && Number.isFinite(entry.dirty_rev) ? entry.dirty_rev : 0,
     authState: plugin.auth_state,
+    authAccount: typeof plugin.auth_account === 'string' ? plugin.auth_account.trim() : '',
     status: plugin.status,
     attention: Boolean(plugin.attention),
     route: appRoutePath(plugin.id, entry.entry_id),

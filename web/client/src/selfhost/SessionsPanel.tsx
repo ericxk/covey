@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
+import { clearImChatCache } from '@client/src/cv/imChat';
 import { clearStored, dropBoot } from '@client/src/data/snapCache';
 import { Confirm } from '@client/src/cv/settingsOps';
 import { useSettings } from '@client/src/hooks/use-workbench';
@@ -47,6 +48,7 @@ const SessionsPanel: React.FC = () => {
       await axiosForBackend.post('/api/auth/logout');
       dropBoot();
       clearStored();
+      await clearImChatCache({ all: true });
       window.location.assign('/');
     } catch {
       setErr('退出当前设备失败，请稍后重试');
@@ -61,6 +63,7 @@ const SessionsPanel: React.FC = () => {
       await axiosForBackend.post('/api/auth/logout-all');
       dropBoot();
       clearStored();
+      await clearImChatCache({ all: true });
       window.location.assign('/');
     } catch {
       setErr('全部登出失败，请稍后重试');

@@ -1379,9 +1379,10 @@ export interface ImageUploadRequest {
   expires_at: number;
   data: string;
 }
-/** v19：POST /openapi/sync/images/have，哪些图两份都有了 */
+/** v19：POST /openapi/sync/images/have，哪些图已有（v='thumb' 时仅检查缩略图，默认两份都有） */
 export interface ImageHaveRequest {
   ids: string[];
+  v?: 'thumb' | 'both';
 }
 export interface ImageHaveResponse {
   have: string[];
@@ -3340,9 +3341,19 @@ export interface PluginDetailResponse {
   at: string;
 }
 
+export interface PluginDirtyResponse {
+  rev: string;
+  index_rev: string;
+  dirty_revs: Record<string, number>;
+  changed: boolean;
+  waited: boolean;
+  degraded?: boolean;
+  at: string;
+}
+
 export const PLUGIN_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch', 'auth_poll', 'preview_status',
-  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
   'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 export const PLUGIN_WRITE_ACTIONS = [
@@ -3357,11 +3368,11 @@ export type PluginOpAction = (typeof PLUGIN_OP_ACTIONS)[number];
 /** 内存进入 CRITICAL（>= 85%）时需返回 503 让路的只读重拉取动作 */
 export const PLUGIN_HEAVY_READ_ACTIONS = [
   'catalog_fetch', 'logs_fetch', 'inbox_fetch',
-  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 /** 支持 2 秒同参在途与短时完成读去重缓存的动作 */
 export const PLUGIN_READ_DEDUPE_ACTIONS = [
-  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_open_dm',
+  'im_chats', 'im_contacts_search', 'im_chats_search', 'im_search', 'im_open_dm',
   'im_messages', 'im_members', 'im_media', 'im_avatars', 'workbench_view',
 ] as const;
 /** 敏感回执（_data 60 秒强擦）动作 */
@@ -3495,6 +3506,7 @@ export interface PluginOpPayload {
   keys?: string[];
   query?: string;
   include_bots?: boolean;
+  include_remote?: boolean;
   only_chatted?: boolean;
   contact_id?: string;
   chat_id?: string;
@@ -3669,6 +3681,8 @@ export interface PluginImSendResult {
   missing_scopes?: string[];
   reauth_hint?: string;
   retry_after_seconds?: number;
+  message?: Record<string, unknown>;
+  chat_summary?: Record<string, unknown>;
 }
 
 export interface PluginWorkbenchRpcResult {
@@ -3717,6 +3731,9 @@ export interface PluginWorkbenchRpcResult {
   /** v86 im_avatars：换到的头像（key → 网页图片编号）和没换到的 key */
   avatars?: { key: string; image_id: string }[];
   missing?: string[];
+  /** 聚合搜索回落或来源标识 */
+  fallback?: boolean;
+  source?: 'local' | 'remote' | 'merged';
 }
 
 export type PluginOpResultData =

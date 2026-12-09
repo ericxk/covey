@@ -41,6 +41,7 @@ Rule 1 (AGENTS.md): no lock is held across a request; records are read, not lock
 from __future__ import annotations
 
 import collections
+import contextlib
 import functools
 import hashlib
 import itertools
@@ -194,24 +195,38 @@ class Pace:
             self.log(f"web sync {label} steps={len(got)} p50={at(0.5):.0f}ms p90={at(0.9):.0f}ms max={got[-1] * 1000:.0f}ms")
 
 
-class OpLanes:
-    """The page's operations in order within a lane (a topic, a project, the chat) and side by side across lanes: a thread for each
-    lane that has work, gone once it has none (one stuck on the network disk holds its lane, not the others). ``put`` gives the
-    Event set once that work has run."""
+PLUGIN_LANE_CONCURRENCY = {
+    "plugin-read": 4,
+    "plugin-media": 2,
+    "plugin-avatar": 2,
+}
 
-    def __init__(self, log) -> None:
+
+class OpLanes:
+    """The page's operations in order within a single-worker lane (a topic, a project, the chat, plugin writes) and side by
+    side across lanes; read-only plugin lanes may allow bounded parallel workers via ``concurrency``. Threads exit once a
+    lane's queue drains. ``put`` gives the Event set once that work has run."""
+
+    def __init__(self, log, concurrency=None) -> None:
         self.log = log
         self.lock = threading.Lock()
-        self.lanes = {}  # lane -> deque of (work, done); present while its thread runs
+        self.lanes = {}  # lane -> deque of (work, done)
+        self.active = {}  # lane -> number of running worker threads
+        self.concurrency = dict(concurrency or {})
         self.count = itertools.count(1)
 
     def put(self, lane, work) -> threading.Event:
         done = threading.Event()
         with self.lock:
-            start = lane not in self.lanes
+            items = self.lanes.get(lane)
+            if items is None:
+                items = self.lanes[lane] = collections.deque()
+            items.append((work, done))
+            limit = max(1, int(self.concurrency.get(lane, 1)))
+            running = self.active.get(lane, 0)
+            start = running < limit
             if start:
-                self.lanes[lane] = collections.deque()
-            self.lanes[lane].append((work, done))
+                self.active[lane] = running + 1
         if start:
             threading.Thread(target=self.drain, args=(lane,), name=f"web-op-{next(self.count)}", daemon=True).start()
         return done
@@ -219,19 +234,22 @@ class OpLanes:
     def drain(self, lane) -> None:
         while True:
             with self.lock:
-                items = self.lanes[lane]
+                items = self.lanes.get(lane)
                 if not items:
-                    del self.lanes[lane]
+                    left = self.active.get(lane, 1) - 1
+                    if left <= 0:
+                        self.active.pop(lane, None)
+                        self.lanes.pop(lane, None)
+                    else:
+                        self.active[lane] = left
                     return
-                work, done = items[0]
+                work, done = items.popleft()
             try:
                 work()
             except Exception as exc:  # noqa: BLE001 - one operation must not end its lane
                 self.log(f"web op lane error: {type(exc).__name__}")
             finally:
                 done.set()
-                with self.lock:
-                    items.popleft()
 
 
 class AckBundle:
@@ -294,12 +312,13 @@ class WebSync:
         self.rereads, self.reread_hung, self.reread_capped, self.reread_busy = {}, {}, False, 0
         self.stuck_since, self.stuck_lock = {}, threading.Lock()
         self.images_ready()
-        self.ops = Ops(env, hear, fetch=self.client.request, login=login)
+        self.ops = Ops(env, hear, fetch=self.fetch_plugin_upload, login=login)
         # A check the page asked for ended: what it found goes up now.
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.ops.plugins_changed = lambda: self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)  # Async plugin op update.
         self.ops.image_put = self.put_plugin_image
+        self.ops.image_put_batch = self.put_plugin_images
         self.ops.file_put = self.put_plugin_file
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
@@ -346,7 +365,7 @@ class WebSync:
         self.home_files_running, self.home_warmed = False, False
         self.asks_failed, self.asks_tried, self.asks_full = 0, None, False  # The 要你处理 item (push_asks): failures in a row, the rev tried last, a pass began.
         self.ledger = None
-        self.op_lanes = OpLanes(runtime.log)  # The page's operations (inbox_once, do_op).
+        self.op_lanes = OpLanes(runtime.log, PLUGIN_LANE_CONCURRENCY)  # The page's operations (inbox_once, do_op).
         self.inflight, self.inflight_lock = {}, threading.Lock()  # op_id -> monotonic time it was handed to its lane, until it is acknowledged.
         self.inflight_seq = {}  # op_id -> its seq while it is in ``inflight``: named in the next /sync/inbox's ``skip`` (K6).
         self.inbox_waited = False  # The page held the last /sync/inbox (it knows ``wait``): the next one goes at once.
@@ -1420,16 +1439,31 @@ class WebSync:
         self.collector.images = self.passer.images = self.toucher.images = self.rereader.images = self.images
         self.passer.backfill = not self.images.backfilled
 
-    def put_plugin_image(self, data: bytes, mime: str) -> dict:
-        """A chat plugin's picture (app/web/web_plugins.py im_media) on the page now, through the turns' image channel."""
+    def put_plugin_image(self, data: bytes, mime: str, thumb_only: bool = False) -> dict:
+        """A chat plugin's picture (app/web/web_plugins.py im_media) on the page now, through the urgent image channel."""
         self.images_ready()
         if self.images is None:
             raise ValueError("网页图片通道还没准备好")
-        return self.images.put_bytes(self.client, data, mime)
+        with self.client.urgent():
+            return self.images.put_bytes(self.client, data, mime, thumb_only=thumb_only)
+
+    def put_plugin_images(self, items: list[tuple[bytes, str]], thumb_only: bool = False) -> list[dict | None]:
+        """Batch upload of a chat plugin's pictures (e.g. avatar batches) through the urgent image channel."""
+        self.images_ready()
+        if self.images is None:
+            raise ValueError("网页图片通道还没准备好")
+        with self.client.urgent():
+            return self.images.put_batch(self.client, items, thumb_only=thumb_only)
 
     def put_plugin_file(self, data: bytes, name: str, mime: str) -> dict:
-        """A chat plugin's file (app/web/web_plugins.py im_media kind='file') on the page through chunked uploads."""
-        return web_files.upload_bytes(self.client.request, data, name, mime)
+        """A chat plugin's file (app/web/web_plugins.py im_media kind='file') on the page through urgent chunked uploads."""
+        with self.client.urgent():
+            return web_files.upload_bytes(self.client.request, data, name, mime)
+
+    def fetch_plugin_upload(self, method: str, path: str, body=None) -> dict:
+        """Fetch interactive web uploads (chat send/reply attachments, say/launch files) bypassing background throttling."""
+        with self.client.urgent():
+            return self.client.request(method, path, body)
 
     def expect_images(self, row, topics) -> None:
         """The images a say or a launch of the page (``row``) brought, now in the incoming_media of ``topics`` (app/web/web_files.py fetch:
@@ -2142,13 +2176,15 @@ class WebSync:
                         self.mark_sent(detail_items + index_items)
                     self.sent_changed = True
                 else:
-                    for batch in web_sync.batches(detail_items, self.client.batch_bytes()):
-                        self.upsert({"items": batch, "deleted": []}, carry=False)
-                        with self.backlog_lock:
-                            self.mark_sent(batch)
-                        self.sent_changed = True
-                    if index_items or gone:
-                        self.upsert({"items": index_items, "deleted": gone}, carry=False)
+                    push_ctx = self.client.urgent() if force else contextlib.nullcontext()
+                    with push_ctx:
+                        for batch in web_sync.batches(detail_items, self.client.batch_bytes()):
+                            self.upsert({"items": batch, "deleted": []}, carry=False)
+                            with self.backlog_lock:
+                                self.mark_sent(batch)
+                            self.sent_changed = True
+                        if index_items or gone:
+                            self.upsert({"items": index_items, "deleted": gone}, carry=False)
                     if not gone and bundle is not None and bundle.mode == "probe":
                         self.carry(detail_items + index_items)
                     with self.backlog_lock:
@@ -2270,15 +2306,22 @@ class WebSync:
             op_id, seq = str(row.get("op_id") or ""), row.get("seq")
             if not op_id or not isinstance(seq, int) or isinstance(seq, bool):
                 continue
+            readonly_op = self.is_readonly_plugin_op(row)
             with self.inflight_lock:
                 if op_id in self.inflight:
                     busy = True
                     continue  # Being done (a lane, or a step left behind): it is acknowledged when it ends.
-                known = ledger.get(op_id)
-                if known is None:
-                    ledger.take(op_id, seq)
+                if readonly_op:
+                    # Idempotent read-only plugin queries stay in memory-only inflight tracking to avoid disk ledger writes.
+                    known = None
                     self.inflight[op_id] = time.monotonic()
                     self.inflight_seq[op_id] = seq
+                else:
+                    known = ledger.get(op_id)
+                    if known is None:
+                        ledger.take(op_id, seq)
+                        self.inflight[op_id] = time.monotonic()
+                        self.inflight_seq[op_id] = seq
             if known is None:
                 fresh += 1
                 handed.append(self.op_lanes.put(self.lane_of(row), functools.partial(self.do_op, row, fetched)))
@@ -2371,6 +2414,15 @@ class WebSync:
         return fresh
 
     @staticmethod
+    def is_readonly_plugin_op(row) -> bool:
+        """Whether ``row`` is an idempotent read-only ``plugin_op`` that can bypass persistent inbox ledger disk writes."""
+        if row.get("kind") != "plugin_op":
+            return False
+        payload = row.get("payload")
+        action = str(payload.get("action") or "").strip() if isinstance(payload, dict) else ""
+        return action in web_plugins.READ_ACTIONS
+
+    @staticmethod
     def lane_of(row) -> str:
         """The lane of an operation: its topic's, its project's, ``upgrade``'s own (its check takes a minute: no setting waits for it),
         else the one of the chat-wide ones (settings, launch, tidy, memory)."""
@@ -2408,6 +2460,7 @@ class WebSync:
         """One operation in its lane: done, written down, acknowledged, then its follow-ups and the push of what it touched.
         A content-free line says where its seconds went (``wait``: from the page's row to this fetch, by the two clocks)."""
         ledger, op_id, seq, kind = self.ledger, str(row["op_id"]), row["seq"], str(row.get("kind") or "")
+        readonly_op = self.is_readonly_plugin_op(row)
         began = time.monotonic()
         queued = (began - self.inflight.get(op_id, began)) * 1000
         bundle = None
@@ -2417,7 +2470,10 @@ class WebSync:
             with card_lanes.collecting() as later:
                 state, message = self.ops.run(row)
             op_data = self.ops.pop_op_data(op_id)
-            ledger.finish(op_id, state, message, data=op_data if kind == "note_op" and isinstance(op_data, dict) else None)
+            raw_msg = str(message)
+            clipped_msg = raw_msg[:499] + "…" if len(raw_msg) > 500 else raw_msg
+            if not readonly_op:
+                ledger.finish(op_id, state, message, data=op_data if kind == "note_op" and isinstance(op_data, dict) else None)
             ran = time.monotonic()
             if kind == "plugin_op":
                 if self.ops.pop_plugin_push(op_id):
@@ -2491,7 +2547,7 @@ class WebSync:
                 finally:
                     self.bundle_local.bundle = None
             pushed = time.monotonic()
-            self.ack(kind, seq, op_id, state, ledger, bundle, data=op_data)
+            self.ack(kind, seq, op_id, state, ledger, bundle, data=op_data, message=clipped_msg, skip_ledger=readonly_op)
             acked = time.monotonic()
             written = epoch_seconds(row.get("created_at")) if row.get("created_at") else None
             wait = f"wait={max(0.0, fetched - written) * 1000:.0f}ms " if written else ""
@@ -2532,7 +2588,7 @@ class WebSync:
             return "probe"
         return None
 
-    def ack(self, kind, seq, op_id, state, ledger, bundle, data=None, *, log_fail=True) -> bool:
+    def ack(self, kind, seq, op_id, state, ledger, bundle, data=None, *, log_fail=True, message=None, skip_ledger=False) -> bool:
         """POST /sync/ack of one operation, with the items its pushes left for it (``bundle``, K5). Whether the page wrote them is
         learned from its answer (core/web_sync.py ack_took); items that rode on the ack alone and were not written go by /sync/upsert
         right after, or are taken back (``unbundle``) when that fails too. Returns True once acknowledged in the ledger, or False on
@@ -2543,7 +2599,8 @@ class WebSync:
                 items = [each for each in bundle.items
                          if self.sent.get((each["type"], each["key"])) == each["rev"]
                          and (not each.get("ver") or each["ver"] >= self.sent_ver.get((each["type"], each["key"]), 0))]
-        entry = {"seq": seq, "op_id": op_id, "state": state, "message": ledger.get(op_id)["message"]}
+        ack_message = message if skip_ledger else ledger.get(op_id)["message"]
+        entry = {"seq": seq, "op_id": op_id, "state": state, "message": ack_message}
         if data is not None:
             entry["data"] = data
         body = {"results": [entry], **({"items": items} if items else {})}
@@ -2573,7 +2630,8 @@ class WebSync:
             return False
         if items:
             self.ack_learned(answer, items if alone else [])
-        ledger.acked([op_id])
+        if not skip_ledger:
+            ledger.acked([op_id])
         return True
 
     def _retry_steps_ack_413(self, op_id, state, ledger, entry, body):

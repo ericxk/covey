@@ -730,3 +730,255 @@ test('imChat v87：卡片与摘要卡归一化、安全链接过滤、0 ms 本�
     assert.ok(chat.includes(marker), `缺少：${marker}`);
   }
 });
+
+test('聚合搜索 im_search、发信回执直带 message/chat_summary 与按气泡队列连发不锁输入框', () => {
+  // 1) im_search 聚合解析（联系人 + 群 + 消息正文片段去重与截断）
+  const parsed = IM.parseImSearchResult({
+    contacts: [{ contact_id: 'u_1', name: '林屿', kind: 'user', has_chatted: true }],
+    chats: [{ chat_id: 'c_1', chat_type: 'group', title: '架构群' }],
+    messages: [
+      { msg_id: 'm1', chat_id: 'c_1', chat_title: '架构群', chat_type: 'group', sender_name: '林屿', snippet: '排期已定', created_at: 1796000001 },
+      { msg_id: 'm1', chat_id: 'c_1', chat_title: '架构群', sender_name: '林屿', snippet: '重复跳过', created_at: 1796000001 },
+      { msg_id: 'm2', chat_id: 'c_2', chat_name: '测试私聊', chat_type: 'dm', sender: { name: '我' }, text: 'A'.repeat(300), created_at: 1796000002 },
+    ],
+    source: 'merged',
+    has_more: false,
+  });
+  assert.equal(parsed.error, null);
+  assert.equal(parsed.contacts.length, 1);
+  assert.equal(parsed.chats.length, 1);
+  assert.equal(parsed.messages.length, 2);
+  assert.equal(parsed.messages[0].snippet, '排期已定');
+  assert.equal(parsed.messages[1].chatTitle, '测试私聊');
+  assert.ok(parsed.messages[1].snippet.endsWith('…'));
+
+  // 2) im_send 回执直带标准化 message 与 chat_summary，支持原地认领与列表置顶
+  const sent = IM.parseImSendResult(
+    {
+      outcome: 'SENT',
+      msg_id: 'om_99',
+      chat_id: 'c_2',
+      created_at: 1796000050,
+      message: {
+        msg_id: 'om_99',
+        sender: { id: 'u_me', name: '我', kind: 'user', is_self: true },
+        msg_type: 'text',
+        text: '连发第一句',
+        created_at: 1796000050,
+      },
+      chat_summary: {
+        chat_id: 'c_2',
+        chat_type: 'dm',
+        title: '林屿',
+        last_snippet: '连发第一句',
+        last_ts: 1796000050,
+      },
+    },
+    'done',
+  );
+  assert.equal(sent.outcome, 'SENT');
+  assert.equal(sent.message?.msgId, 'om_99');
+  assert.equal(sent.message?.text, '连发第一句');
+  assert.equal(sent.chatSummary?.lastSnippet, '连发第一句');
+  const existingChats = IM.parseImChatsResult({
+    chats: [
+      { chat_id: 'c_1', chat_type: 'group', title: '架构群', last_snippet: '旧消息', last_ts: 1796000010 },
+      { chat_id: 'c_2', chat_type: 'dm', title: '林屿', avatar_key: 'av_lin', last_snippet: '更早', last_ts: 1796000005 },
+    ],
+  }).chats;
+  const reordered = IM.applySentChatSummary(existingChats, sent.chatSummary);
+  assert.deepEqual(reordered.map((c) => c.chatId), ['c_2', 'c_1']);
+  assert.equal(reordered[0].avatarKey, 'av_lin', '原地合并应保留既有头像 key');
+  assert.equal(reordered[0].lastSnippet, '连发第一句');
+
+  // 3) 聊天页解锁发送中禁用输入框、接入聊天记录搜索分组与 /api/plugins/dirty 长轮询
+  const chat = readCv('ImChatApp.tsx');
+  assert.equal(chat.includes('disabled={im.sending || !canSendText}'), false, '发送中不得全局锁死输入框');
+  assert.ok(chat.includes('disabled={!canSendText}'));
+  assert.ok(chat.includes('data-testid={`im-search-msg-row-${hit.msgId}`}'));
+  assert.ok(chat.includes('<span>聊天记录</span>'));
+  const hook = readCv('useImChat.ts');
+  assert.ok(hook.includes("action: 'im_search'"));
+  assert.ok(hook.includes('fetchPluginsDirty'));
+  assert.ok(hook.includes('applySentChatSummary'));
+});
+
+test('imChat 轻量 IndexedDB 热缓存：按 (account, appKey) 隔离、Top 20 线程上限、脱敏、登出清空与禁存静默降级', async () => {
+  // 1) 无 indexedDB 环境（Node 默认）下静默降级不抛错
+  assert.equal(await IM.hydrateImListFromIdb('acct_1', 'demo-im/messages', 'all'), null);
+  assert.equal(await IM.persistImListToIdb('acct_1', 'demo-im/messages', 'all', {
+    chats: [], folders: [], pinned: [], nextCursor: '', hasMore: false, rev: 'r1',
+  }), false);
+
+  // 2) 账号隔离、本地线程正文检索与按插件清理
+  const s1 = IM.imCacheScope('acct_A', 'demo-im/messages');
+  const s2 = IM.imCacheScope('acct_B', 'demo-im/messages');
+  assert.notEqual(s1, s2);
+  IM.imChatMemory.putThread(s1, 'c_1', {
+    messages: [
+      {
+        msgId: 'm_loc_1',
+        sender: { id: 'u1', name: '林屿', kind: 'user', isSelf: false, avatarKey: '' },
+        msgType: 'text',
+        text: '明早十点评审提速方案',
+        mentions: [],
+        threadId: '',
+        attachments: [],
+        createdAt: 1796000300,
+        deleted: false,
+        openUrl: null,
+      },
+      {
+        msgId: 'local_cvm_1',
+        sender: { id: 'self', name: '我', kind: 'user', isSelf: true, avatarKey: '' },
+        msgType: 'text',
+        text: '发送中未落定',
+        mentions: [],
+        threadId: '',
+        attachments: [],
+        localFiles: [{ id: 'f1', name: 'a.png', mime: 'image/png', size: 12 }],
+        createdAt: 1796000310,
+        deleted: false,
+        openUrl: null,
+        localStatus: 'sending',
+      },
+    ],
+    nextCursor: '',
+    hasMore: false,
+    latestMsgId: 'm_loc_1',
+  });
+  const localHits = IM.searchLocalCachedMessages('提速方案', s1, []);
+  assert.equal(localHits.length, 1);
+  assert.equal(localHits[0].msgId, 'm_loc_1');
+  assert.equal(IM.searchLocalCachedMessages('提速方案', s2, []).length, 0, '跨账号不得串出缓存消息');
+
+  // 3) 脱敏裁剪：剥离未落定本地气泡与本地文件，截断超长正文
+  const cleanThread = IM.sanitizeImThreadForCache(IM.imChatMemory.thread(s1, 'c_1'));
+  assert.equal(cleanThread.messages.length, 1);
+  assert.equal(cleanThread.messages[0].msgId, 'm_loc_1');
+  assert.equal(cleanThread.messages[0].localStatus, undefined);
+  assert.equal(cleanThread.messages[0].localFiles, undefined);
+
+  // 4) 登出清理：只清指定插件，不影响其他插件；all=true 全清
+  IM.imChatMemory.putAvatar(s1, 'av1', 'a'.repeat(32));
+  IM.imChatMemory.putAvatar(IM.imCacheScope('acct_A', 'other-im/messages'), 'av2', 'b'.repeat(32));
+  await IM.clearImChatCache({ pluginId: 'demo-im' });
+  assert.equal(IM.imChatMemory.thread(s1, 'c_1'), undefined);
+  assert.equal(IM.imChatMemory.avatar(s1, 'av1'), undefined);
+  assert.equal(IM.imChatMemory.avatar(IM.imCacheScope('acct_A', 'other-im/messages'), 'av2'), 'b'.repeat(32));
+  await IM.clearImChatCache({ all: true });
+  assert.equal(IM.imChatMemory.avatar(IM.imCacheScope('acct_A', 'other-im/messages'), 'av2'), undefined);
+
+  // 5) 真实 IndexedDB 事务路径：Top 20 线程淘汰、字节硬上限淘汰、按插件与全量清空、隐私模式抛错退回内存
+  const rows = new Map();
+  const makeFakeIdb = (failOpen = false) => ({
+    open() {
+      const req = { result: null, onupgradeneeded: null, onsuccess: null, onerror: null };
+      queueMicrotask(() => {
+        if (failOpen) {
+          req.onerror?.();
+          return;
+        }
+        const db = {
+          objectStoreNames: { contains: () => true },
+          createObjectStore() {},
+          transaction() {
+            const tx = {
+              oncomplete: null,
+              onerror: null,
+              onabort: null,
+              objectStore() {
+                return {
+                  get(k) {
+                    const r = { result: rows.get(k), onsuccess: null, onerror: null };
+                    queueMicrotask(() => r.onsuccess?.());
+                    return r;
+                  },
+                  put(rec) {
+                    rows.set(rec.key, rec);
+                  },
+                  delete(k) {
+                    rows.delete(k);
+                  },
+                  clear() {
+                    rows.clear();
+                  },
+                  getAll() {
+                    const r = { result: [...rows.values()], onsuccess: null, onerror: null };
+                    queueMicrotask(() => {
+                      r.onsuccess?.();
+                      queueMicrotask(() => tx.oncomplete?.());
+                    });
+                    return r;
+                  },
+                };
+              },
+            };
+            queueMicrotask(() => {
+              // clear() 不走 getAll() 时单独触发 oncomplete
+              if (!rows.size) tx.oncomplete?.();
+            });
+            return tx;
+          },
+        };
+        req.result = db;
+        req.onupgradeneeded?.();
+        req.onsuccess?.();
+      });
+      return req;
+    },
+  });
+  const origIdb = globalThis.indexedDB;
+  try {
+    globalThis.indexedDB = makeFakeIdb(false);
+    const cache = new IM.ImHotIdbCache(4 * 1024 * 1024);
+    const scope = IM.imCacheScope('acct_idb', 'demo-im/messages');
+    for (let i = 1; i <= 23; i += 1) {
+      await cache.put({
+        key: `thread\n${scope}\nc_${i}`,
+        kind: 'thread',
+        scope,
+        pluginId: 'demo-im',
+        payload: { messages: [], nextCursor: '', hasMore: false, latestMsgId: `m_${i}` },
+      });
+      // 让 updatedAt 严格递增以验证淘汰最旧线程
+      const stored = rows.get(`thread\n${scope}\nc_${i}`);
+      if (stored) stored.updatedAt = 1000 + i;
+    }
+    const keptThreads = [...rows.values()].filter((r) => r.kind === 'thread');
+    assert.equal(keptThreads.length, 20, '每个 (account, appKey) 仅保留最近 Top 20 会话线程');
+    assert.equal(rows.has(`thread\n${scope}\nc_1`), false);
+    assert.equal(rows.has(`thread\n${scope}\nc_23`), true);
+
+    // 字节预算上限测试（1 KiB 预算下写入大线程自动淘汰旧线程）
+    const tight = new IM.ImHotIdbCache(1024);
+    rows.clear();
+    for (let i = 1; i <= 5; i += 1) {
+      await tight.put({
+        key: `thread\n${scope}\nbig_${i}`,
+        kind: 'thread',
+        scope,
+        pluginId: 'demo-im',
+        payload: { messages: [], nextCursor: 'x'.repeat(350), hasMore: false, latestMsgId: `m_${i}` },
+      });
+      const stored = rows.get(`thread\n${scope}\nbig_${i}`);
+      if (stored) stored.updatedAt = 2000 + i;
+    }
+    const totalBytes = [...rows.values()].reduce((acc, r) => acc + r.bytes, 0);
+    assert.ok(totalBytes <= 1024, `总字节 ${totalBytes} 不得超过预算 1024`);
+
+    // 禁用/隐私模式下静默降级不抛错
+    globalThis.indexedDB = makeFakeIdb(true);
+    const broken = new IM.ImHotIdbCache();
+    assert.equal(await broken.get('any'), null);
+    assert.equal(await broken.put({
+      key: 'k',
+      kind: 'list',
+      scope,
+      pluginId: 'demo-im',
+      payload: { chats: [], folders: [], pinned: [], nextCursor: '', hasMore: false, rev: 'r' },
+    }), false);
+  } finally {
+    globalThis.indexedDB = origIdb;
+  }
+});

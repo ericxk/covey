@@ -187,6 +187,20 @@ export interface ImContact {
   matchSource?: 'local' | 'remote';
 }
 
+export interface ImSearchMessageHit {
+  msgId: string;
+  chatId: string;
+  chatTitle: string;
+  chatType: 'dm' | 'group' | 'topic';
+  chatAvatarKey: string;
+  chatAvatarFallback: string;
+  senderName: string;
+  snippet: string;
+  createdAt: number | string;
+  openUrl: string | null;
+  matchSource?: 'local' | 'remote';
+}
+
 export interface ImAttachment {
   kind: string;
   name: string;
@@ -928,6 +942,79 @@ export function parseImMembersResult(raw: PluginWorkbenchRpcResult | undefined):
   };
 }
 
+export function parseImSearchResult(raw: PluginWorkbenchRpcResult | undefined): {
+  contacts: ImContact[];
+  chats: ImChatSummary[];
+  messages: ImSearchMessageHit[];
+  hasMore: boolean;
+  truncated: boolean;
+  fallback: boolean;
+  source?: 'local' | 'remote' | 'merged';
+  indexDelayNotice: string;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) {
+    return {
+      contacts: [],
+      chats: [],
+      messages: [],
+      hasMore: false,
+      truncated: false,
+      fallback: false,
+      indexDelayNotice: '',
+      error,
+    };
+  }
+  const contactsParsed = parseImContactsResult(raw);
+  const chatsParsed = parseImChatsSearchResult(raw);
+  const messages: ImSearchMessageHit[] = [];
+  const seenMsgs = new Set<string>();
+  for (const item of Array.isArray(raw?.messages) ? raw.messages : []) {
+    const o = asObj(item);
+    const chatId: string = asStr(o.chat_id);
+    const msgId: string = asStr(o.msg_id);
+    const snippet: string = asStr(o.snippet) || asStr(o.text);
+    if (!chatId || !snippet) continue;
+    const dedupeKey = msgId ? `${chatId}\n${msgId}` : `${chatId}\n${snippet.slice(0, 64)}`;
+    if (seenMsgs.has(dedupeKey)) continue;
+    seenMsgs.add(dedupeKey);
+    const senderObj = asObj(o.sender);
+    const rawChatType = asStr(o.chat_type);
+    const chatType: ImSearchMessageHit['chatType'] =
+      rawChatType === 'dm' || rawChatType === 'topic' ? rawChatType : 'group';
+    const chatTitle: string = asStr(o.chat_title) || asStr(o.chat_name) || chatId;
+    const rawMatch = asStr(o.match_source);
+    messages.push({
+      msgId: msgId || dedupeKey,
+      chatId,
+      chatTitle,
+      chatType,
+      chatAvatarKey: asStr(o.chat_avatar_key) || asStr(o.avatar_key),
+      chatAvatarFallback: asStr(o.chat_avatar_fallback) || fallbackChar(chatTitle),
+      senderName: asStr(o.sender_name) || asStr(senderObj.name),
+      snippet: snippet.length > 220 ? `${snippet.slice(0, 219)}…` : snippet,
+      createdAt: asTs(o.created_at),
+      openUrl: safeHttpsUrl(asStr(o.open_url)),
+      ...(rawMatch === 'local' || rawMatch === 'remote' ? { matchSource: rawMatch } : {}),
+    });
+  }
+  const rawSource = raw?.source;
+  const source: 'local' | 'remote' | 'merged' | undefined =
+    rawSource === 'local' || rawSource === 'remote' || rawSource === 'merged' ? rawSource : undefined;
+  return {
+    contacts: contactsParsed.contacts,
+    chats: chatsParsed.chats,
+    messages,
+    hasMore: raw?.has_more === true,
+    truncated: raw?.truncated === true,
+    fallback: raw?.fallback === true,
+    ...(source ? { source } : {}),
+    indexDelayNotice: asStr(raw?.index_delay_notice) || contactsParsed.indexDelayNotice || chatsParsed.indexDelayNotice,
+    error: null,
+  };
+}
+
 /** 归一化三态发信回执：超时或非结构化异常一律归为 UNCERTAIN 且禁止自动重发 */
 export function parseImSendResult(
   raw: PluginImSendResult | undefined,
@@ -943,6 +1030,8 @@ export function parseImSendResult(
   createdAt: number | string;
   replayed: boolean;
   retryable: boolean;
+  message?: ImMessage;
+  chatSummary?: ImChatSummary;
   error: ImRpcErrorInfo | null;
 } {
   if (phase === 'unsent') {
@@ -995,18 +1084,47 @@ export function parseImSendResult(
     : [];
   const sentCount = asNum(raw.sent_count);
   const failedCount = asNum(raw.failed_count);
+  const echoedMessage: ImMessage | null = outcome === 'SENT' && raw.message ? normalizeMessage(raw.message) : null;
+  const echoedChatSummary: ImChatSummary | null = outcome === 'SENT' && raw.chat_summary ? normalizeChat(raw.chat_summary) : null;
   return {
     outcome,
-    msgId: asStr(raw.msg_id) || msgIds[0] || '',
+    msgId: asStr(raw.msg_id) || msgIds[0] || echoedMessage?.msgId || '',
     ...(msgIds.length ? { msgIds } : {}),
     ...(sentCount !== undefined ? { sentCount: Math.max(0, Math.floor(sentCount)) } : {}),
     ...(failedCount !== undefined ? { failedCount: Math.max(0, Math.floor(failedCount)) } : {}),
-    chatId: asStr(raw.chat_id),
-    createdAt: asTs(raw.created_at),
+    chatId: asStr(raw.chat_id) || echoedChatSummary?.chatId || '',
+    createdAt: asTs(raw.created_at) || echoedMessage?.createdAt || '',
     replayed: raw.replayed === true,
     retryable: outcome === 'NOT_SENT' ? raw.retryable === true : false,
+    ...(echoedMessage ? { message: echoedMessage } : {}),
+    ...(echoedChatSummary ? { chatSummary: echoedChatSummary } : {}),
     error: err,
   };
+}
+
+/** 将发信回执携带的会话摘要原地合入列表顶部，避免发后补拉完整会话列表 */
+export function applySentChatSummary(
+  chats: readonly ImChatSummary[],
+  summary: ImChatSummary,
+): ImChatSummary[] {
+  const existing = chats.find((c: ImChatSummary) => c.chatId === summary.chatId);
+  const merged: ImChatSummary = existing
+    ? {
+        ...existing,
+        ...summary,
+        title: summary.title && summary.title !== summary.chatId ? summary.title : existing.title,
+        subtitle: summary.subtitle || existing.subtitle,
+        avatarKey: summary.avatarKey || existing.avatarKey,
+        avatarFallback: existing.avatarFallback || summary.avatarFallback,
+        memberCount: summary.memberCount ?? existing.memberCount,
+        peerId: summary.peerId || existing.peerId,
+        peerKind: summary.peerKind || existing.peerKind,
+        muted: existing.muted,
+        external: existing.external,
+        openUrl: summary.openUrl || existing.openUrl,
+      }
+    : summary;
+  return [merged, ...chats.filter((c: ImChatSummary) => c.chatId !== summary.chatId)];
 }
 
 function tsSeconds(v: number | string | undefined): number | null {
@@ -1280,9 +1398,33 @@ export function isAttachmentPlaceholder(text: string, attachments: readonly ImAt
   return attachments.length > 0 && /^\[[^\]\n]{1,12}\]$/u.test(text.trim());
 }
 
+/** 按 (account_id, appKey) 构造聊天缓存隔离键 */
+export function imCacheScope(accountId: string | undefined, appKey: string): string {
+  const acct = (accountId ?? '').trim() || 'default';
+  return `${acct}\n${appKey}`;
+}
+
+/** 轻量 IndexedDB 热缓存硬上限：8 MiB、仅最近 Top 20 会话、每会话最近 30 条脱敏文本 */
+export const IM_IDB_MAX_BYTES = 8 * 1024 * 1024;
+export const IM_IDB_TOP_THREADS = 20;
+export const IM_IDB_MSGS_PER_THREAD = 30;
+const IM_IDB_ENTRY_MAX_BYTES = 512 * 1024;
+const IM_IDB_NAME = 'covey_im_hot_cache_v1';
+const IM_IDB_STORE = 'entries';
+
+interface ImIdbRecord {
+  key: string;
+  kind: 'list' | 'thread';
+  scope: string;
+  pluginId: string;
+  updatedAt: number;
+  bytes: number;
+  payload: ImListCache | ImThreadCache;
+}
+
 /**
- * 页面内存里的聊天缓存（不落库、刷新页面就没了）：按应用记会话列表和最近看过的会话消息，
- * 切走再切回、离开应用再回来时先把上次的内容摆出来，再在后台拉最新的。
+ * 页面内存里的聊天缓存：按隔离键（兼容裸 appKey 或 (account_id, appKey)）记会话列表、最近会话消息、图片与头像，
+ * 切走再切回时先把上次内容摆出来，再在后台静默拉最新。登出或切号时可按 pluginId 或全量清空。
  */
 export class ImChatMemory {
   private readonly lists = new Map<string, ImListCache>();
@@ -1290,23 +1432,27 @@ export class ImChatMemory {
   private readonly media = new Map<string, ImMediaImage>();
   private readonly avatars = new Map<string, string>();
 
-  list(appKey: string, view: string): ImListCache | undefined {
-    return this.lists.get(`${appKey}\n${view}`);
+  list(scopeKey: string, view: string): ImListCache | undefined {
+    return this.lists.get(`${scopeKey}\n${view}`);
   }
 
-  putList(appKey: string, view: string, entry: ImListCache): void {
-    this.lists.set(`${appKey}\n${view}`, entry);
+  putList(scopeKey: string, view: string, entry: ImListCache): void {
+    this.lists.set(`${scopeKey}\n${view}`, entry);
   }
 
-  thread(appKey: string, chatId: string): ImThreadCache | undefined {
-    return this.threads.get(appKey)?.get(chatId);
+  thread(scopeKey: string, chatId: string): ImThreadCache | undefined {
+    return this.threads.get(scopeKey)?.get(chatId);
   }
 
-  putThread(appKey: string, chatId: string, entry: ImThreadCache): void {
-    let byChat: Map<string, ImThreadCache> | undefined = this.threads.get(appKey);
+  allThreads(scopeKey: string): ReadonlyMap<string, ImThreadCache> | undefined {
+    return this.threads.get(scopeKey);
+  }
+
+  putThread(scopeKey: string, chatId: string, entry: ImThreadCache): void {
+    let byChat: Map<string, ImThreadCache> | undefined = this.threads.get(scopeKey);
     if (!byChat) {
       byChat = new Map();
-      this.threads.set(appKey, byChat);
+      this.threads.set(scopeKey, byChat);
     }
     byChat.delete(chatId);
     byChat.set(chatId, entry);
@@ -1321,13 +1467,13 @@ export class ImChatMemory {
     return this.media.get(key);
   }
 
-  /** 头像 key 换到的网页图片编号（按应用分开记） */
-  avatar(appKey: string, avatarKey: string): string | undefined {
-    return this.avatars.get(`${appKey}\n${avatarKey}`);
+  /** 头像 key 换到的网页图片编号（按应用隔离键分开记） */
+  avatar(scopeKey: string, avatarKey: string): string | undefined {
+    return this.avatars.get(`${scopeKey}\n${avatarKey}`);
   }
 
-  putAvatar(appKey: string, avatarKey: string, imageId: string): void {
-    const key: string = `${appKey}\n${avatarKey}`;
+  putAvatar(scopeKey: string, avatarKey: string, imageId: string): void {
+    const key = `${scopeKey}\n${avatarKey}`;
     this.avatars.delete(key);
     this.avatars.set(key, imageId);
     while (this.avatars.size > IM_MEDIA_CACHE_MAX) {
@@ -1346,9 +1492,364 @@ export class ImChatMemory {
       this.media.delete(oldest);
     }
   }
+
+  /** 按插件 ID 或全量清空内存缓存，用于登出、切号或鉴权失效 */
+  clear(opts: { pluginId?: string; all?: boolean } = {}): void {
+    if (opts.all || !opts.pluginId) {
+      this.lists.clear();
+      this.threads.clear();
+      this.media.clear();
+      this.avatars.clear();
+      return;
+    }
+    const marker = `${opts.pluginId}/`;
+    const matchKey = (k: string): boolean => k.startsWith(marker) || k.includes(`\n${marker}`);
+    for (const k of Array.from(this.lists.keys())) {
+      if (matchKey(k)) this.lists.delete(k);
+    }
+    for (const k of Array.from(this.threads.keys())) {
+      if (matchKey(k)) this.threads.delete(k);
+    }
+    for (const k of Array.from(this.media.keys())) {
+      if (matchKey(k)) this.media.delete(k);
+    }
+    for (const k of Array.from(this.avatars.keys())) {
+      if (matchKey(k)) this.avatars.delete(k);
+    }
+  }
 }
 
 export const imChatMemory = new ImChatMemory();
+
+function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder === 'function') return new TextEncoder().encode(text).length;
+  return text.length * 2;
+}
+
+function pluginIdFromAppKey(appKey: string): string {
+  const idx = appKey.indexOf('/');
+  return idx > 0 ? appKey.slice(0, idx) : appKey;
+}
+
+/** 仅保留列表首页脱敏文本摘要供 IndexedDB 持久化，裁去过长字段 */
+export function sanitizeImListForCache(entry: ImListCache): ImListCache {
+  const trimChat = (c: ImChatSummary): ImChatSummary => ({
+    ...c,
+    title: c.title.slice(0, 120),
+    subtitle: c.subtitle.slice(0, 120),
+    lastSnippet: c.lastSnippet.slice(0, 240),
+  });
+  return {
+    chats: entry.chats.slice(0, 60).map(trimChat),
+    folders: entry.folders.slice(0, 20),
+    pinned: entry.pinned.slice(0, 40).map(trimChat),
+    ...(entry.pinnedTotal !== undefined ? { pinnedTotal: entry.pinnedTotal } : {}),
+    nextCursor: entry.nextCursor,
+    hasMore: entry.hasMore,
+    rev: entry.rev,
+  };
+}
+
+/** 仅保留最近 30 条已落定脱敏文本消息供 IndexedDB 持久化（不存未落定本地气泡、本地文件与超大富卡片） */
+export function sanitizeImThreadForCache(entry: ImThreadCache): ImThreadCache {
+  const settled = entry.messages
+    .filter((m: ImMessage) => !m.localStatus)
+    .slice(-IM_IDB_MSGS_PER_THREAD)
+    .map((m: ImMessage): ImMessage => ({
+      msgId: m.msgId,
+      sender: { ...m.sender, name: m.sender.name.slice(0, 80) },
+      msgType: m.msgType,
+      text: m.text.length > 2000 ? `${m.text.slice(0, 1999)}…` : m.text,
+      mentions: m.mentions.slice(0, 20),
+      ...(m.replyTo
+        ? {
+            replyTo: {
+              msgId: m.replyTo.msgId,
+              senderName: m.replyTo.senderName.slice(0, 80),
+              snippet: m.replyTo.snippet.slice(0, 200),
+            },
+          }
+        : {}),
+      threadId: m.threadId,
+      attachments: m.attachments.slice(0, 9).map((a: ImAttachment) => ({
+        kind: a.kind,
+        name: a.name.slice(0, 120),
+        summary: a.summary.slice(0, 160),
+        ...(a.sizeBytes !== undefined ? { sizeBytes: a.sizeBytes } : {}),
+        ...(a.durationSec !== undefined ? { durationSec: a.durationSec } : {}),
+        ...(a.width !== undefined ? { width: a.width } : {}),
+        ...(a.height !== undefined ? { height: a.height } : {}),
+        ...(a.mime ? { mime: a.mime.slice(0, 80) } : {}),
+        ...(a.resourceKey ? { resourceKey: a.resourceKey } : {}),
+      })),
+      ...(m.summaryCard ? { summaryCard: m.summaryCard } : {}),
+      createdAt: m.createdAt,
+      ...(m.updatedAt !== undefined ? { updatedAt: m.updatedAt } : {}),
+      deleted: m.deleted,
+      openUrl: m.openUrl,
+    }));
+  return {
+    messages: settled,
+    nextCursor: entry.nextCursor,
+    hasMore: entry.hasMore,
+    latestMsgId: entry.latestMsgId,
+  };
+}
+
+export class ImHotIdbCache {
+  private disabled = false;
+  private dbPromise: Promise<IDBDatabase | null> | null = null;
+  private readonly maxBytes: number;
+
+  constructor(maxBytes = IM_IDB_MAX_BYTES) {
+    this.maxBytes = maxBytes;
+  }
+
+  private open(): Promise<IDBDatabase | null> {
+    if (this.disabled) return Promise.resolve(null);
+    if (typeof globalThis.indexedDB === 'undefined') {
+      return Promise.resolve(null);
+    }
+    if (this.dbPromise) return this.dbPromise;
+    this.dbPromise = new Promise<IDBDatabase | null>((resolve) => {
+      try {
+        const req = globalThis.indexedDB.open(IM_IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IM_IDB_STORE)) {
+            db.createObjectStore(IM_IDB_STORE, { keyPath: 'key' });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => {
+          this.disabled = true;
+          this.dbPromise = null;
+          resolve(null);
+        };
+      } catch {
+        this.disabled = true;
+        this.dbPromise = null;
+        resolve(null);
+      }
+    });
+    return this.dbPromise;
+  }
+
+  async get<T extends ImListCache | ImThreadCache>(key: string): Promise<T | null> {
+    const db = await this.open();
+    if (!db) return null;
+    return new Promise<T | null>((resolve) => {
+      try {
+        const tx = db.transaction(IM_IDB_STORE, 'readonly');
+        const req = tx.objectStore(IM_IDB_STORE).get(key);
+        req.onsuccess = () => {
+          const rec = req.result as ImIdbRecord | undefined;
+          resolve(rec && rec.payload ? (rec.payload as T) : null);
+        };
+        req.onerror = () => resolve(null);
+      } catch {
+        this.disabled = true;
+        resolve(null);
+      }
+    });
+  }
+
+  async put(record: Omit<ImIdbRecord, 'bytes' | 'updatedAt'>): Promise<boolean> {
+    const db = await this.open();
+    if (!db) return false;
+    let bytes = 0;
+    try {
+      bytes = utf8ByteLength(JSON.stringify(record.payload));
+    } catch {
+      return false;
+    }
+    if (bytes <= 0 || bytes > IM_IDB_ENTRY_MAX_BYTES || bytes > this.maxBytes) return false;
+    const fullRec: ImIdbRecord = { ...record, bytes, updatedAt: Date.now() };
+    return new Promise<boolean>((resolve) => {
+      try {
+        const tx = db.transaction(IM_IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IM_IDB_STORE);
+        store.put(fullRec);
+        const allReq = store.getAll();
+        allReq.onsuccess = () => {
+          const rows = (Array.isArray(allReq.result) ? allReq.result : []) as ImIdbRecord[];
+          // 1) 每个 (account, appKey) 仅保留最近 Top 20 会话线程
+          const sameScopeThreads = rows
+            .filter((r) => r.kind === 'thread' && r.scope === fullRec.scope)
+            .sort((a, b) => a.updatedAt - b.updatedAt);
+          const toDelete = new Set<string>();
+          if (sameScopeThreads.length > IM_IDB_TOP_THREADS) {
+            for (const old of sameScopeThreads.slice(0, sameScopeThreads.length - IM_IDB_TOP_THREADS)) {
+              toDelete.add(old.key);
+            }
+          }
+          // 2) 全库总字节硬上限 8 MiB，超限时按最久未访问淘汰（优先删线程，必要时删旧列表）
+          let totalBytes = 0;
+          const surviving: ImIdbRecord[] = [];
+          for (const r of rows) {
+            if (toDelete.has(r.key)) continue;
+            totalBytes += r.bytes || 0;
+            surviving.push(r);
+          }
+          if (totalBytes > this.maxBytes) {
+            surviving.sort((a, b) => {
+              if (a.kind !== b.kind) return a.kind === 'thread' ? -1 : 1;
+              return a.updatedAt - b.updatedAt;
+            });
+            for (const victim of surviving) {
+              if (totalBytes <= this.maxBytes) break;
+              if (victim.key === fullRec.key) continue;
+              toDelete.add(victim.key);
+              totalBytes -= victim.bytes || 0;
+            }
+          }
+          for (const k of toDelete) store.delete(k);
+        };
+        tx.oncomplete = () => resolve(true);
+        tx.onerror = () => {
+          this.disabled = true;
+          resolve(false);
+        };
+        tx.onabort = () => {
+          this.disabled = true;
+          resolve(false);
+        };
+      } catch {
+        this.disabled = true;
+        resolve(false);
+      }
+    });
+  }
+
+  async clear(opts: { pluginId?: string; all?: boolean } = {}): Promise<void> {
+    const db = await this.open();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(IM_IDB_STORE, 'readwrite');
+        const store = tx.objectStore(IM_IDB_STORE);
+        if (opts.all || !opts.pluginId) {
+          store.clear();
+        } else {
+          const req = store.getAll();
+          req.onsuccess = () => {
+            const rows = (Array.isArray(req.result) ? req.result : []) as ImIdbRecord[];
+            for (const r of rows) {
+              if (r.pluginId === opts.pluginId) store.delete(r.key);
+            }
+          };
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        this.disabled = true;
+        resolve();
+      }
+    });
+  }
+}
+
+const imHotIdb = new ImHotIdbCache();
+
+export async function hydrateImListFromIdb(
+  accountId: string | undefined,
+  appKey: string,
+  view: string,
+): Promise<ImListCache | null> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.get<ImListCache>(`list\n${scope}\n${view}`);
+}
+
+export async function persistImListToIdb(
+  accountId: string | undefined,
+  appKey: string,
+  view: string,
+  entry: ImListCache,
+): Promise<boolean> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.put({
+    key: `list\n${scope}\n${view}`,
+    kind: 'list',
+    scope,
+    pluginId: pluginIdFromAppKey(appKey),
+    payload: sanitizeImListForCache(entry),
+  });
+}
+
+export async function hydrateImThreadFromIdb(
+  accountId: string | undefined,
+  appKey: string,
+  chatId: string,
+): Promise<ImThreadCache | null> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.get<ImThreadCache>(`thread\n${scope}\n${chatId}`);
+}
+
+export async function persistImThreadToIdb(
+  accountId: string | undefined,
+  appKey: string,
+  chatId: string,
+  entry: ImThreadCache,
+): Promise<boolean> {
+  const scope = imCacheScope(accountId, appKey);
+  return imHotIdb.put({
+    key: `thread\n${scope}\n${chatId}`,
+    kind: 'thread',
+    scope,
+    pluginId: pluginIdFromAppKey(appKey),
+    payload: sanitizeImThreadForCache(entry),
+  });
+}
+
+/** 统一清理聊天内存与 IndexedDB 热缓存（登出、切号、鉴权失效时调用） */
+export async function clearImChatCache(opts: { pluginId?: string; all?: boolean } = {}): Promise<void> {
+  imChatMemory.clear(opts);
+  await imHotIdb.clear(opts);
+}
+
+/** 本地 0 ms 扫描已缓存会话线程中的消息正文（与远端 im_search 正文结果互补） */
+export function searchLocalCachedMessages(
+  query: string,
+  scopeKey: string,
+  knownChats: readonly ImChatSummary[],
+  limit = 12,
+): ImSearchMessageHit[] {
+  const kw = query.trim().toLowerCase();
+  if (!kw) return [];
+  const threads = imChatMemory.allThreads(scopeKey);
+  if (!threads || !threads.size) return [];
+  const chatMap = new Map<string, ImChatSummary>(knownChats.map((c) => [c.chatId, c]));
+  const hits: Array<{ hit: ImSearchMessageHit; ts: number }> = [];
+  for (const [chatId, thread] of threads.entries()) {
+    const chat = chatMap.get(chatId);
+    for (let i = thread.messages.length - 1; i >= 0; i -= 1) {
+      const m = thread.messages[i];
+      if (m.deleted || !m.text) continue;
+      if (!m.text.toLowerCase().includes(kw)) continue;
+      const chatTitle = chat?.title || chatId;
+      hits.push({
+        ts: tsSeconds(m.createdAt) ?? 0,
+        hit: {
+          msgId: m.msgId,
+          chatId,
+          chatTitle,
+          chatType: chat?.chatType ?? 'group',
+          chatAvatarKey: chat?.avatarKey ?? '',
+          chatAvatarFallback: chat?.avatarFallback || fallbackChar(chatTitle),
+          senderName: m.sender.name,
+          snippet: m.text.length > 220 ? `${m.text.slice(0, 219)}…` : m.text,
+          createdAt: m.createdAt,
+          openUrl: m.openUrl || chat?.openUrl || null,
+          matchSource: 'local',
+        },
+      });
+      if (hits.length >= limit * 2) break;
+    }
+  }
+  hits.sort((a, b) => b.ts - a.ts);
+  return hits.slice(0, limit).map((x) => x.hit);
+}
 
 /** 计算活跃轮询周期：切走或切后台立即停定时器（0 QPS）；开启脏提示静默退让至 12 秒 */
 export function computeImPollIntervals(opts: {

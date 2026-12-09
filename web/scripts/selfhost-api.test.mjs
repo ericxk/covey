@@ -3306,3 +3306,106 @@ test('免飞书模式暴露 GET /api/auth/mode 与一次性 GET /pair?token=... 
   const mOn = await fetch(`${base}/api/auth/mode`);
   assert.deepEqual(await mOn.json(), { feishu_enabled: true });
 });
+
+test('插件提速接口：/openapi/sync/images/have 支持 v=thumb 查重，/api/plugins/dirty 实时唤醒且不被 :id 路由吞掉', async () => {
+  const lr = await startLogin();
+  assert.equal(lr.status, 200);
+  const { id: lid } = await lr.json();
+  const loginCookie = cookiePair(cookieOf(lr, 'covey_login'));
+  assert.equal((await decide(lid, 'approved')).status < 300, true);
+  const polled = await api(`/api/auth/login-requests/${lid}`, { cookie: loginCookie });
+  assert.equal(polled.status, 200);
+  const cookie = cookiePair(cookieOf(polled, 'covey_session'));
+
+  // 1) 单传 thumb 头像图：v=thumb 查重命中、默认查重不命中、/api/images/:id?v=full 自动回退到 thumb
+  const avatarId = 'e1e2e3e4e5e6e7e8e9eaebecedeeef01';
+  const tinyWebp = Buffer.from('RIFF\x1a\x00\x00\x00WEBPVP8L\x0d\x00\x00\x00\x2f\x00\x00\x00\x10\x07\x10\x11\x11\x88\x88\xfe\x07\x00', 'binary');
+  const upThumb = await open('image', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      id: avatarId,
+      v: 'thumb',
+      mime: 'image/webp',
+      w: 96,
+      h: 96,
+      data: tinyWebp.toString('base64'),
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    },
+  });
+  assert.equal(upThumb.status < 300, true, await upThumb.clone().text());
+
+  const haveThumb = await open('images/have', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { ids: [avatarId], v: 'thumb' },
+  });
+  assert.equal(haveThumb.status < 300, true);
+  assert.deepEqual((await haveThumb.json()).have, [avatarId]);
+
+  const haveBoth = await open('images/have', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: { ids: [avatarId] },
+  });
+  assert.equal(haveBoth.status < 300, true);
+  assert.deepEqual((await haveBoth.json()).have, []);
+
+  const imgRes = await api(`/api/images/${avatarId}?v=full`, { cookie });
+  assert.equal(imgRes.status, 200);
+  assert.deepEqual(Buffer.from(await imgRes.arrayBuffer()), tinyWebp);
+
+  // 2) /api/plugins/dirty 未登录 401，登录后不带 since 立刻回，带 since 挂等并在 plugin:index 更新时毫秒唤醒
+  assert.equal((await api('/api/plugins/dirty')).status, 401);
+  const pushIndex = (dirtyRev, ver) => open('upsert', {
+    method: 'POST',
+    key: SECOND_KEY,
+    body: {
+      items: [{
+        type: 'settings',
+        key: 'plugin:index',
+        rev: `dirty-test-${dirtyRev}`,
+        ver,
+        data: {
+          schema_version: 1,
+          items: [{
+            id: 'demo-im',
+            name: '消息示例',
+            workbench: [{ entry_id: 'messages', kind: 'im_chat', dirty_rev: dirtyRev }],
+          }],
+        },
+      }],
+    },
+  });
+  assert.equal((await pushIndex(11, 910001)).status < 300, true);
+  const firstDirty = await api('/api/plugins/dirty', { cookie });
+  assert.equal(firstDirty.status, 200);
+  assert.equal(firstDirty.headers.get('cache-control'), 'no-store');
+  const d1 = await firstDirty.json();
+  assert.equal(d1.rev, 'd:demo-im/messages=11');
+  assert.equal(d1.dirty_revs['demo-im/messages'], 11);
+
+  const t0 = Date.now();
+  const waitReq = api(`/api/plugins/dirty?wait=10&since=${encodeURIComponent(d1.rev)}`, { cookie });
+  await new Promise((r) => setTimeout(r, 150));
+  assert.equal((await pushIndex(12, 910002)).status < 300, true);
+  const wokeRes = await waitReq;
+  assert.equal(wokeRes.status, 200);
+  const d2 = await wokeRes.json();
+  assert.ok(Date.now() - t0 < 3000, '应由 plugin:index 写入触发唤醒而非等满 10 秒');
+  assert.equal(d2.changed, true);
+  assert.equal(d2.waited, true);
+  assert.equal(d2.rev, 'd:demo-im/messages=12');
+
+  // 3) im_search 动作能经 /api/outbox 校验放行
+  const okSearch = await api('/api/outbox', {
+    method: 'POST',
+    cookie,
+    body: {
+      op_id: 'im-search-e2e-1',
+      kind: 'plugin_op',
+      payload: { action: 'im_search', plugin_id: 'demo-im', query: '联调', limit: 20, include_remote: true },
+    },
+  });
+  assert.equal(okSearch.status < 300, true, await okSearch.clone().text());
+});

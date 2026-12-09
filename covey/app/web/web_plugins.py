@@ -15,6 +15,7 @@ import shutil
 import threading
 import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
@@ -56,6 +57,7 @@ SECRET_MAX_BYTES = 16 * 1024
 CONFIG_MAX_BYTES = 64 * 1024
 IM_CHATS_MAX_BYTES = 64 * 1024
 IM_SEARCH_MAX_BYTES = 32 * 1024
+IM_SEARCH_ALL_MAX_BYTES = 96 * 1024
 IM_OPEN_DM_MAX_BYTES = 8 * 1024
 IM_MESSAGES_MAX_BYTES = 160 * 1024
 IM_CARD_MAX_BYTES = 16 * 1024
@@ -94,6 +96,7 @@ IM_READ_ACTIONS = (
     "im_chats",
     "im_contacts_search",
     "im_chats_search",
+    "im_search",
     "im_open_dm",
     "im_messages",
     "im_members",
@@ -150,6 +153,7 @@ WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
     "im_chats": ("im.chats", 15.0, IM_CHATS_MAX_BYTES),
     "im_contacts_search": ("im.contacts_search", 15.0, IM_SEARCH_MAX_BYTES),
     "im_chats_search": ("im.chats_search", 15.0, IM_SEARCH_MAX_BYTES),
+    "im_search": ("im.search", 15.0, IM_SEARCH_ALL_MAX_BYTES),
     "im_open_dm": ("im.open_dm", 10.0, IM_OPEN_DM_MAX_BYTES),
     "im_messages": ("im.messages", 20.0, IM_MESSAGES_MAX_BYTES),
     "im_members": ("im.members", 15.0, IM_MEMBERS_MAX_BYTES),
@@ -165,6 +169,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
     "im.chats": "工作台聊天页拉取会话列表与未读计数",
     "im.contacts_search": "工作台聊天页按关键词搜索联系人",
     "im.chats_search": "工作台聊天页按关键词搜索群聊或会话",
+    "im.search": "工作台聊天页单次聚合搜索联系人、群聊与消息正文",
     "im.open_dm": "按联系人打开或创建私聊会话",
     "im.messages": "拉取会话消息列表（必须按从旧到新排序返回）",
     "im.members": "拉取群成员列表供 @ 补全与头像展示",
@@ -1347,6 +1352,26 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             "cursor": _opt_str(payload, "cursor", None, "cursor", 256),
         }
 
+    if action == "im_search":
+        _check_keys(
+            payload,
+            ("action", "plugin_id", "entry_id", "query", "limit", "include_bots", "include_remote", "chat_id"),
+            action,
+        )
+        query = _opt_str(payload, "query", None, "query", 120)
+        if not query:
+            raise ValueError("im_search 的 query 不能为空")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            "query": query,
+            "limit": _opt_int(payload, "limit", 1, 30, 20),
+            "include_bots": _opt_bool(payload, "include_bots", True),
+            "include_remote": _opt_bool(payload, "include_remote", True),
+            "chat_id": _opt_str(payload, "chat_id", None, "chat_id", 128),
+        }
+
     if action == "im_open_dm":
         _check_keys(payload, ("action", "plugin_id", "entry_id", "contact_id"), action)
         cid = _opt_str(payload, "contact_id", None, "contact_id", 128)
@@ -1769,7 +1794,7 @@ def _schedule_core_hook_restart(state_dir: Path, log) -> None:
 
 
 class WebPlugins:
-    """Builds compact plugin center snapshots and executes all 32 ``plugin_op`` actions."""
+    """Builds compact plugin center snapshots and executes all ``plugin_op`` actions."""
 
     def __init__(
         self,
@@ -1779,6 +1804,7 @@ class WebPlugins:
         put_image=None,
         fetch_upload=None,
         put_file=None,
+        put_images_batch=None,
     ) -> None:
         self.env = env
         self.on_changed = on_changed
@@ -1786,6 +1812,7 @@ class WebPlugins:
         # app/web/web_sync.py once its images are ready); TimeoutError while another upload holds the images, ValueError for a
         # picture the page will not take.
         self.put_image = put_image
+        self.put_images_batch = put_images_batch
         self.fetch_upload = fetch_upload
         self.put_file = put_file
         self.upgrade_observe_seconds = float(upgrade_observe_seconds)
@@ -2637,6 +2664,7 @@ class WebPlugins:
             "im_chats": self._act_im_read,
             "im_contacts_search": self._act_im_read,
             "im_chats_search": self._act_im_read,
+            "im_search": self._act_im_search,
             "im_open_dm": self._act_im_read,
             "im_messages": self._act_im_read,
             "im_members": self._act_im_read,
@@ -2964,9 +2992,40 @@ class WebPlugins:
             return out
         return value
 
+    @staticmethod
+    def _sanitize_im_message_item(raw_msg: dict[str, Any], redactor: plugin_logs.PluginLogRing) -> dict[str, Any]:
+        """Sanitize one IM message dict while normalizing ``card`` and ``summary_card`` with card-safe URL rules."""
+        raw_card = raw_msg.get("card")
+        raw_summary = raw_msg.get("summary_card")
+        sanitized = WebPlugins._sanitize_workbench_tree(raw_msg, redactor)
+        assert isinstance(sanitized, dict)
+        sanitized.pop("card", None)
+        sanitized.pop("summary_card", None)
+        if raw_card is not None:
+            norm_card = _normalize_im_card(raw_card, redactor)
+            if norm_card is not None:
+                sanitized["card"] = norm_card
+        if raw_summary is not None:
+            norm_summary = _normalize_summary_card(raw_summary, redactor)
+            if norm_summary is not None:
+                sanitized["summary_card"] = norm_summary
+        return sanitized
+
     def _enforce_workbench_result_budget(self, action: str, result: dict[str, Any], max_bytes: int) -> dict[str, Any]:
         if _json_bytes(result) <= max_bytes:
             return result
+        if action == "im_search":
+            trimmed = {**result, "truncated": True, "has_more": True}
+            for key in ("messages", "chats", "contacts"):
+                if not isinstance(trimmed.get(key), list):
+                    continue
+                rows = list(trimmed[key])
+                while rows and _json_bytes({**trimmed, key: rows}) > max_bytes:
+                    rows.pop()
+                trimmed[key] = rows
+                if _json_bytes(trimmed) <= max_bytes:
+                    return trimmed
+            raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
         list_key = {
             "im_chats": "chats",
             "im_contacts_search": "contacts",
@@ -2993,6 +3052,100 @@ class WebPlugins:
                     return trimmed
         raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
 
+    def _fallback_im_search(
+        self,
+        mgr: PluginManager,
+        pid: str,
+        entry_id: str,
+        clean: dict[str, Any],
+        redactor: plugin_logs.PluginLogRing,
+    ) -> tuple[str, dict[str, Any], bool]:
+        """Compatibility fallback for plugins that do not yet implement ``im.search``: query contacts and chats in parallel."""
+        query = clean["query"]
+        limit = min(int(clean.get("limit") or 20), 20)
+        contacts_params: dict[str, Any] = {
+            "query": query,
+            "include_bots": bool(clean.get("include_bots", True)),
+            "only_chatted": False,
+            "limit": limit,
+        }
+        chats_params: dict[str, Any] = {"query": query, "limit": limit}
+        if entry_id:
+            contacts_params["entry_id"] = entry_id
+            chats_params["entry_id"] = entry_id
+
+        def _call_one(method: str, params: dict[str, Any]) -> tuple[dict[str, Any] | None, plugin_rpc.PluginRpcError | None]:
+            try:
+                res = mgr.supervisor.call(pid, method, params, timeout=15.0, is_write=False)
+                return (res if isinstance(res, dict) else {}), None
+            except plugin_rpc.PluginRpcError as exc:
+                return None, exc
+
+        with ThreadPoolExecutor(max_workers=2, thread_name_prefix="im-search-fb") as pool:
+            f_contacts = pool.submit(_call_one, "im.contacts_search", contacts_params)
+            f_chats = pool.submit(_call_one, "im.chats_search", chats_params)
+            c_res, c_err = f_contacts.result()
+            g_res, g_err = f_chats.result()
+
+        soft_codes = (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED)
+        if c_res is None and g_res is None:
+            first_err = c_err or g_err
+            assert first_err is not None
+            if first_err.code in soft_codes:
+                err_data = {"ok": False, **self._extract_error_fields(first_err, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(first_err)).replace(plugin_logs.REDACTED, "***")) from first_err
+
+        c_dict = c_res if isinstance(c_res, dict) else {}
+        g_dict = g_res if isinstance(g_res, dict) else {}
+        c_more = bool(c_dict.get("has_more"))
+        g_more = bool(g_dict.get("has_more"))
+        merged: dict[str, Any] = {
+            "contacts": list(c_dict["contacts"]) if isinstance(c_dict.get("contacts"), list) else [],
+            "chats": list(g_dict["chats"]) if isinstance(g_dict.get("chats"), list) else [],
+            "messages": [],
+            "fallback": True,
+            "has_more": c_more or g_more,
+        }
+        c_notice = c_dict.get("index_delay_notice")
+        g_notice = g_dict.get("index_delay_notice")
+        notice = c_notice if isinstance(c_notice, str) and c_notice.strip() else g_notice
+        if isinstance(notice, str) and notice.strip():
+            merged["index_delay_notice"] = notice
+        sanitized = self._sanitize_workbench_tree(merged, redactor)
+        assert isinstance(sanitized, dict)
+        bounded = self._enforce_workbench_result_budget("im_search", sanitized, IM_SEARCH_ALL_MAX_BYTES)
+        return "已拉取 im_search", bounded, False
+
+    def _act_im_search(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        mgr = self.manager()
+        pid = clean["plugin_id"]
+        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_search"]
+        _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
+        rpc_params = {
+            k: v
+            for k, v in clean.items()
+            if k not in ("action", "plugin_id", "entry_id") and v not in ("", None)
+        }
+        if clean.get("entry_id"):
+            rpc_params["entry_id"] = entry.id
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, rpc_params, timeout=timeout, is_write=False)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code == plugin_rpc.ERR_METHOD_NOT_FOUND:
+                return self._fallback_im_search(mgr, pid, entry.id if clean.get("entry_id") else "", clean, redactor)
+            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+        if not isinstance(resp, dict):
+            raise ValueError(f"{rpc_method} 返回格式异常")
+        sanitized = self._sanitize_workbench_tree(resp, redactor)
+        assert isinstance(sanitized, dict)
+        bounded = self._enforce_workbench_result_budget("im_search", sanitized, max_bytes)
+        return "已拉取 im_search", bounded, False
+
     def _act_im_read(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()
         action = clean["action"]
@@ -3016,36 +3169,16 @@ class WebPlugins:
             raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
         if not isinstance(resp, dict):
             raise ValueError(f"{rpc_method} 返回格式异常")
-        # Extract raw card / summary_card before generic sanitization so card URLs use _safe_card_url (http/https/mailto)
-        # while the rest of the message tree keeps strict _sanitize_workbench_tree rules.
-        raw_cards: dict[int, tuple[Any, Any]] = {}
-        if action == "im_messages" and isinstance(resp.get("messages"), list):
-            for idx, msg in enumerate(resp["messages"]):
-                if isinstance(msg, dict) and ("card" in msg or "summary_card" in msg):
-                    raw_cards[idx] = (msg.get("card"), msg.get("summary_card"))
+        raw_msgs = resp.get("messages") if action == "im_messages" and isinstance(resp.get("messages"), list) else None
         sanitized = self._sanitize_workbench_tree(resp, redactor)
         assert isinstance(sanitized, dict)
         if action == "im_messages":
             sanitized["readonly_preserved"] = True
-            msgs = sanitized.get("messages")
-            if isinstance(msgs, list):
-                for idx, msg in enumerate(msgs):
-                    if not isinstance(msg, dict):
-                        continue
-                    msg.pop("card", None)
-                    msg.pop("summary_card", None)
-                    raw_pair = raw_cards.get(idx)
-                    if raw_pair is None:
-                        continue
-                    raw_card, raw_summary = raw_pair
-                    if raw_card is not None:
-                        norm_card = _normalize_im_card(raw_card, redactor)
-                        if norm_card is not None:
-                            msg["card"] = norm_card
-                    if raw_summary is not None:
-                        norm_summary = _normalize_summary_card(raw_summary, redactor)
-                        if norm_summary is not None:
-                            msg["summary_card"] = norm_summary
+            if raw_msgs is not None:
+                sanitized["messages"] = [
+                    self._sanitize_im_message_item(msg, redactor) if isinstance(msg, dict) else msg
+                    for msg in raw_msgs
+                ]
         elif action == "im_chats":
             raw_pt = sanitized.get("pinned_total")
             if raw_pt is not None:
@@ -3156,26 +3289,42 @@ class WebPlugins:
         if not isinstance(rows, list):
             raise ValueError(f"{rpc_method} 返回格式异常")
         data_dir = mgr.paths.plugin_data_dir(pid)
-        shown: list[dict[str, str]] = []
-        done: set[str] = set()
+        loaded: list[tuple[str, bytes, str]] = []
+        seen_keys: set[str] = set()
         for row in rows:
             key = row.get("key") if isinstance(row, dict) else None
-            if not isinstance(key, str) or key not in wanted or key in done:
+            if not isinstance(key, str) or key not in wanted or key in seen_keys:
                 continue
+            seen_keys.add(key)
             try:
                 picture, mime = plugin_media.read_picture(data_dir, row.get("file_path"), plugin_media.MAX_BYTES)
             except plugin_media.MediaRefused as exc:
                 self.runtime.log(f"plugin {pid} im.avatars refused one: {exc}")
                 continue
+            loaded.append((key, picture, mime))
+
+        shown: list[dict[str, str]] = []
+        done: set[str] = set()
+        if loaded and self.put_images_batch is not None:
             try:
-                image = self.put_image(picture, mime)
+                uploaded = self.put_images_batch([(pic, mime) for _, pic, mime in loaded], thumb_only=True)
             except TimeoutError:
-                break  # The image channel is busy: the rest come back as missing and the page asks again later.
-            except ValueError as exc:
-                self.runtime.log(f"plugin {pid} im.avatars picture not shown: {exc}")
-                continue
-            done.add(key)
-            shown.append({"key": key, "image_id": image["id"]})
+                uploaded = []
+            for (key, _, _), image in zip(loaded, uploaded):
+                if isinstance(image, dict) and image.get("id"):
+                    done.add(key)
+                    shown.append({"key": key, "image_id": str(image["id"])})
+        else:
+            for key, picture, mime in loaded:
+                try:
+                    image = self.put_image(picture, mime)
+                except TimeoutError:
+                    break  # The image channel is busy: the rest come back as missing and the page asks again later.
+                except ValueError as exc:
+                    self.runtime.log(f"plugin {pid} im.avatars picture not shown: {exc}")
+                    continue
+                done.add(key)
+                shown.append({"key": key, "image_id": image["id"]})
         missing = [key for key in wanted if key not in done]
         return f"已取到 {len(shown)} 个头像", {"avatars": shown, "missing": missing}, False
 
@@ -3384,6 +3533,23 @@ class WebPlugins:
             out["missing_scopes"] = scopes
         if isinstance(resp.get("reauth_hint"), str) and resp["reauth_hint"].strip():
             out["reauth_hint"] = _clip_chars(redactor.sanitize(resp["reauth_hint"]).replace(plugin_logs.REDACTED, "***"), 240)
+        if outcome == "SENT":
+            raw_msg = resp.get("message")
+            if isinstance(raw_msg, dict):
+                norm_msg = self._sanitize_im_message_item(raw_msg, redactor)
+                if out.get("msg_id") and not norm_msg.get("msg_id"):
+                    norm_msg["msg_id"] = out["msg_id"]
+                out["message"] = norm_msg
+            raw_summary = resp.get("chat_summary")
+            if isinstance(raw_summary, dict):
+                norm_summary = self._sanitize_workbench_tree(raw_summary, redactor)
+                if isinstance(norm_summary, dict):
+                    out["chat_summary"] = norm_summary
+        if _json_bytes(out) > max_bytes:
+            # Drop optional echoed objects before failing a SENT receipt so the browser still learns the message went out.
+            out.pop("chat_summary", None)
+            if _json_bytes(out) > max_bytes:
+                out.pop("message", None)
         if _json_bytes(out) > max_bytes:
             raise ValueError(f"{action} 响应超过 {max_bytes // 1024} KB 上限")
         msg = "消息已发送" if outcome == "SENT" else ("消息未发出" if outcome == "NOT_SENT" else "发送状态不确定，请先核对原会话")

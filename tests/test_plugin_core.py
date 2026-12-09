@@ -530,6 +530,32 @@ class StoreSecretsLogsOpsTests(unittest.TestCase):
         self.assertEqual(len(proj["skills"]), 1)
         self.assertTrue((self.paths.active_skills_dir / "demo-skill-review" / "SKILL.md").is_file())
 
+    def test_load_manifest_caches_by_path_and_mtime(self):
+        from unittest import mock
+
+        pdir = self.root / "cached-plugin"
+        pdir.mkdir(parents=True)
+        mpath = pdir / plugin_manifest.MANIFEST_FILENAME
+        mf1 = sample_manifest_dict(id="cached-plugin", version="1.0.0")
+        mpath.write_text(json.dumps(mf1), encoding="utf-8")
+
+        with mock.patch.object(
+            plugin_manifest, "parse_manifest_bytes", wraps=plugin_manifest.parse_manifest_bytes
+        ) as spy_parse:
+            first = plugin_manifest.load_manifest(pdir)
+            second = plugin_manifest.load_manifest(mpath)
+            self.assertIs(first, second)
+            self.assertEqual(spy_parse.call_count, 1)
+
+            # Updating file content & mtime invalidates cache automatically.
+            mf2 = sample_manifest_dict(id="cached-plugin", version="1.0.1")
+            mpath.write_text(json.dumps(mf2), encoding="utf-8")
+            st = mpath.stat()
+            os.utime(mpath, ns=(st.st_atime_ns, st.st_mtime_ns + 10_000_000))
+            third = plugin_manifest.load_manifest(pdir)
+            self.assertEqual(third.version, "1.0.1")
+            self.assertEqual(spy_parse.call_count, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

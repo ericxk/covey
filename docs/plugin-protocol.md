@@ -135,6 +135,7 @@
 | `im.chats` | `covey/app/web/web_plugins.py` | 工作台聊天页拉取会话列表与未读计数 |
 | `im.contacts_search` | `covey/app/web/web_plugins.py` | 工作台聊天页按关键词搜索联系人 |
 | `im.chats_search` | `covey/app/web/web_plugins.py` | 工作台聊天页按关键词搜索群聊或会话 |
+| `im.search` | `covey/app/web/web_plugins.py` | 工作台聊天页单次聚合搜索联系人、群聊与消息正文 |
 | `im.open_dm` | `covey/app/web/web_plugins.py` | 按联系人打开或创建私聊会话 |
 | `im.messages` | `covey/app/web/web_plugins.py` | 拉取会话消息列表（必须按从旧到新排序返回） |
 | `im.members` | `covey/app/web/web_plugins.py` | 拉取群成员列表供 @ 补全与头像展示 |

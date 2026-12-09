@@ -6,7 +6,8 @@ import { bodyBytes, bodyLimit, imageBytes, partBytes, parseBytes, memLimitMb, LE
 import { Batcher, Gate, GateBusy, MemoryGuard, gated, inLane, laneOfPath, currentLane, currentPrio, inRequest, newCost, requestPrio, AGE_MS, BULK_UPSERT_BYTES } from '../server/modules/workbench/workbench.guard.ts';
 import { etagMatches, forgetBody, sendJson, serverTiming, weakEtag } from '../server/modules/workbench/workbench.respond.ts';
 import { intParam, lastOfEach, numParam, parseSkip, setHash, touchesSnapshot } from '../server/modules/workbench/workbench.util.ts';
-import { MAX_HELD, heldNow, setPressureForTest, wake, waitFor } from '../server/modules/workbench/workbench.wake.ts';
+import { MAX_HELD, canHold, heldNow, setPressureForTest, wake, waitFor } from '../server/modules/workbench/workbench.wake.ts';
+import { SettingsReads, extractPluginDirty } from '../server/modules/workbench/workbench.settings-read.ts';
 import { BlobPlace, BlobUnavailable, FAIL_OFF, PlatformBlobs, SIGN_REUSE_SECONDS, imagePath, missingColumn, partPath } from '../server/modules/workbench/workbench.blobs.ts';
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -500,4 +501,74 @@ test('K7 集合哈希（T1082 二期）：和顺序无关（两个在跑的话�
   assert.notEqual(setHash(['q1:r1:100']), setHash(['q1:r1:101']), '问题改动时刻变了就变');
   assert.notEqual(setHash(['ab', 'c']), setHash(['a', 'bc']), '分隔符防拼接撞车');
   assert.equal(setHash([]), setHash([]));
+});
+
+test('/api/plugins/dirty 长轮询：复用 wake(plugin_dirty) 毫秒唤醒，内存高压自动降级短回', async () => {
+  let dirtyRev = 5;
+  const db = {
+    async execute() {
+      return {
+        rows: [
+          {
+            value: {
+              rev: `idx-${dirtyRev}`,
+              at: '2026-12-09T14:00:00Z',
+              data: {
+                items: [
+                  {
+                    id: 'demo-im',
+                    workbench: [{ entry_id: 'messages', dirty_rev: dirtyRev }],
+                  },
+                ],
+              },
+            },
+          },
+        ],
+      };
+    },
+  };
+  const reads = new SettingsReads(db);
+
+  // 1) 无 since 时立刻返回当前签名与 dirty_revs
+  setPressureForTest(() => 'ok');
+  const initial = await reads.pluginsDirty('', 15_000);
+  assert.equal(initial.rev, 'd:demo-im/messages=5');
+  assert.deepEqual(initial.dirty_revs, { 'demo-im/messages': 5 });
+  assert.equal(initial.changed, false);
+  assert.equal(initial.waited, false);
+  assert.equal(initial.degraded, false);
+
+  // 2) 带相同 since 时挂起等待，被 wake('plugin_dirty') 立刻唤醒
+  const t0 = Date.now();
+  const pending = reads.pluginsDirty(initial.rev, 5_000);
+  await sleep(30);
+  assert.equal(heldNow('plugin_dirty'), 1);
+  assert.equal(canHold('plugin_dirty'), true);
+  dirtyRev = 6;
+  wake('plugin_dirty');
+  const woke = await pending;
+  assert.ok(Date.now() - t0 < 1500, '应由 wake(plugin_dirty) 立即唤醒而非等满超时');
+  assert.equal(woke.changed, true);
+  assert.equal(woke.waited, true);
+  assert.equal(woke.rev, 'd:demo-im/messages=6');
+  assert.equal(heldNow('plugin_dirty'), 0);
+
+  // 3) 内存高压时绝不挂起，立刻返回 degraded=true, waited=false 让前端回退 10 秒轮询
+  setPressureForTest(() => 'high');
+  try {
+    const t1 = Date.now();
+    const deg = await reads.pluginsDirty(woke.rev, 15_000);
+    assert.ok(Date.now() - t1 < 200);
+    assert.equal(deg.changed, false);
+    assert.equal(deg.waited, false);
+    assert.equal(deg.degraded, true);
+    assert.equal(heldNow('plugin_dirty'), 0);
+  } finally {
+    setPressureForTest(() => 'ok');
+  }
+
+  // 4) extractPluginDirty 空/无 dirty_rev 时退回 index rev
+  const onlyIdx = extractPluginDirty({ rev: 'r99', at: '', data: { items: [{ id: 'p', workbench: [{ entry_id: 'e' }] }] } });
+  assert.equal(onlyIdx.rev, 'i:r99');
+  assert.deepEqual(onlyIdx.dirty_revs, {});
 });

@@ -963,3 +963,41 @@ test('详情页启停乐观态、纯网页代答柔和说明与手机端分段�
   assert.match(phoneLayer, /\.cv\.m \.plg-sheet \.st-seg button/u);
   assert.match(phoneLayer, /\.cv\.m \.plg-seg-btn\s*\{[^}]*height:\s*32px/u);
 });
+
+test('聚合搜索 im_search 校验契约与 opTrack 忽略拉图及搜索盲刷', () => {
+  assert.equal(SP.isPluginHeavyReadAction('im_search'), true);
+  assert.equal(SP.isPluginReadDedupeAction('im_search'), true);
+  assert.deepEqual(
+    SP.pluginOpShape(
+      {
+        action: 'im_search',
+        plugin_id: 'demo-im',
+        query: '排期',
+        limit: 25,
+        include_bots: true,
+        include_remote: false,
+        chat_id: 'c_1',
+      },
+      '',
+      '',
+    ),
+    {
+      action: 'im_search',
+      plugin_id: 'demo-im',
+      query: '排期',
+      limit: 25,
+      include_bots: true,
+      include_remote: false,
+      chat_id: 'c_1',
+    },
+  );
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_search', plugin_id: 'demo-im', query: '   ' }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_search', plugin_id: 'demo-im', query: 'a', limit: 31 }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_search', plugin_id: 'demo-im', query: 'a', extra: 1 }, '', ''));
+
+  // opTrack：拉图片、拉头像与聚合搜索均不得触发 /api/plugins/index 盲刷
+  for (const act of ['im_media', 'im_avatars', 'im_search']) {
+    const plan = OT.pullPlan({ kind: 'plugin_op', payload: { action: act, plugin_id: 'demo-im' } });
+    assert.deepEqual(plan, { all: [], follow: [] }, `${act} 不应触发插件索引回推`);
+  }
+});

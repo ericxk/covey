@@ -36,6 +36,7 @@ import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId, useSettings } from '@client/src/hooks/use-workbench';
 import { usePluginDetail } from '@client/src/hooks/use-plugins';
 import { toast } from 'sonner';
+import { clearImChatCache } from '../imChat';
 import { accountSummaryOf, type AuthStep } from '../pluginAuth';
 import {
   PLUGINS_TO,
@@ -670,7 +671,7 @@ export const PluginDetail: React.FC<{
     void navigate(PLUGINS_TO);
   };
 
-  // 一个账号一次退出：不带 track_id，宿主把这个插件的每份凭证都清掉
+  // 一个账号一次退出：不带 track_id，宿主把这个插件的每份凭证都清掉，并清空该插件的本地聊天缓存
   const onLogout = async (): Promise<void> => {
     if (offline) return;
     const res = await sendOp({ op_id: newOpId(), kind: 'plugin_op', payload: { action: 'auth_logout', plugin_id: pluginId } }, qc);
@@ -678,6 +679,7 @@ export const PluginDetail: React.FC<{
       toast.error(`没办成：${res.message || '退出没成功'}`);
       return;
     }
+    void clearImChatCache({ pluginId });
     toast.success('已退出登录');
   };
 
