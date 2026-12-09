@@ -247,8 +247,10 @@ def tick(gateway, ctx):
         return
     keys = [r["key"] for r in retries if r.get("policy_retry_state") == "submitting"]
     topics = [(r.get("topic_id"), r.get("chat_id")) for r in retries if r.get("policy_retry_state") == "pending"]
+    # Read, not copied, as auto_retry.tick's: only compared (checked_target).
     records = select_job_records(ctx.state_dir, lambda r: any(r.get("retry_of") == key for key in keys) or any(
-        r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics), log=gateway.runtime.log)
+        r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics), log=gateway.runtime.log,
+        readonly=True)
     for record in retries:
         if record.get("policy_retry_state") == "submitting":
             queued = bool(record.get("retried_by")) or any(r.get("retry_of") == record["key"] for r in records)

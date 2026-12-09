@@ -188,7 +188,9 @@ class JsonDirectoryStore:
         self.listed_at = 0.0
         self.seeded = False  # .index tried (_seed).
         self.version, self.saved, self.saved_at = 0, -1, 0.0
-        self.index = {}
+        self.index = {}  # (field, value) -> the names whose INDEXED ``field`` is ``value``; kept as ``fields`` move (_index_one).
+        self.changes = 0  # Counts the changes of the records in memory, for ``touched``.
+        self.touched = {}  # name -> ``changes`` when its record in memory last changed, came or became invalid (``stamp``).
         self.invalid = set()
         self.refused = set()  # (name, fingerprint) of the records a ``where`` raised on, already logged.
         self.written = {}  # name -> mark of this process's write of it not yet read back; None: unknown, list again.
@@ -216,7 +218,7 @@ class JsonDirectoryStore:
     def fingerprints(self):
         return self.cache[0]
 
-    def query(self, where=None, *, log=None, narrow=None, **filters):
+    def query(self, where=None, *, log=None, narrow=None, readonly=False, **filters):
         """(path, a copy of the record) per record matching the indexed ``filters`` and, when given,
         ``where(record)``. A filter's value is one value, or a set (frozenset) of them: any of those
         (status=RUNNING). ``where`` sees the cached record (it must not change it), so only the
@@ -227,7 +229,13 @@ class JsonDirectoryStore:
         INDEXED and CARRIED fields (a dict of those it has and the store knows: one from an .index before CARRIED
         has none of them) and must be true for every record ``where`` would accept; a record it is false for is not
         read at all. It must say True when a field it needs is missing. ``narrow``, ``where``, ``log`` and the copies
-        run with no lock of the store held."""
+        run with no lock of the store held.
+
+        ``readonly``: the cached records themselves instead of copies, for a reader that only reads them, as ``where``
+        does: the board's read every few seconds copied the last three days' 1600 job records (17 MB) in 0.3 s of the
+        one interpreter lock. The caller and whatever it hands them to must change nothing in them, nested lists and
+        dicts included. What is in memory is never changed in place either (``_merge`` and ``_put`` put a record in
+        whole), so a record so read stays as it was read while other threads write."""
         self._look(time.monotonic())
         rows, missing = self._rows(filters, narrow)
         if missing:  # Known only by their fields (from .index): read by one thread at a time.
@@ -237,7 +245,7 @@ class JsonDirectoryStore:
                     missing = [path for path in missing if path.name not in records and path.name in self.fields]
                 self._fetch(missing)
             rows, _ = self._rows(filters, narrow)
-        return [(self.directory / name, copy.deepcopy(record)) for name, record in rows
+        return [(self.directory / name, record if readonly else copy.deepcopy(record)) for name, record in rows
                 if where is None or self._accepts(where, name, record, log)]
 
     def lookup(self, **filters):
@@ -272,6 +280,17 @@ class JsonDirectoryStore:
         self._look(time.monotonic())
         with self._held():
             return len(self._selected(filters))
+
+    def stamp(self, **filters) -> tuple:
+        """What changes whenever a record the indexed ``filters`` select is changed, comes or goes: (how many they select,
+        the latest of their ``touched`` marks), from what is in memory: none is read or copied. A reader that would
+        draw the same thing again from the same records (app/project/project_cards.py, every second) skips while it stays.
+        A record that enters the selection has changed (its fields did), so it brings a newer change; one that leaves it
+        lowers the count unless one enters."""
+        self._look(time.monotonic())
+        with self._held():
+            names = self._selected(filters)
+            return len(names), max((self.touched.get(name, 0) for name in names), default=0)
 
     def field_values(self, field, **filters) -> set:
         """Distinct values of indexed/carried ``field`` among records matching ``filters``, without copying records."""
@@ -318,13 +337,25 @@ class JsonDirectoryStore:
             self.refreshing.release()
 
     def _selected(self, filters):
-        """The names of the records whose indexed fields match ``filters``."""
-        names = set(self.fields)
+        """The names of the records whose indexed fields match ``filters``, a set of the caller's own. Taken from the
+        smallest of the index's sets the filters name and narrowed by the others, none at all once one is empty: a
+        query of one topic then costs that topic's records, not a copy of every name first (12000 job records: 0.3 ms a
+        query, made hundreds of times a second by the background loops). The index holds only names in ``fields``."""
+        if not filters:
+            return set(self.fields)
+        found = []
         for key, value in filters.items():
             if isinstance(value, (set, frozenset)):
-                names &= set().union(*(self.index.get((key, one), set()) for one in value))
+                names = set().union(*(self.index.get((key, one), ()) for one in value))
             else:
-                names &= self.index.get((key, value), set())
+                names = self.index.get((key, value), ())
+            if not names:
+                return set()
+            found.append(names)
+        found.sort(key=len)
+        names = set(found[0])
+        for other in found[1:]:
+            names &= other
         return names
 
     def _missing(self, names):
@@ -523,7 +554,8 @@ class JsonDirectoryStore:
             self.fields = {name: fields for name, (_, fields) in entries.items()}
             self.inodes = {name: inode for name, (inode, _) in entries.items()}
             self.journal, self.listed_at = position, now - age
-            self._reindex()
+            self.index = _built(self.fields)
+            self.version += 1
 
     def save_index(self, every=None):
         """Write .index when something changed since the last one, at most every ``every`` seconds (INDEX_SECONDS
@@ -614,7 +646,8 @@ class JsonDirectoryStore:
         listing found gone), then ``settle()`` in the same hold; the index is redone when ``always`` or a record's
         fields changed. A file another thread read at about the same time with another result is read once more,
         so that the later read stays: ROUNDS times at most, then the next look reads it (_doubt) and ``settle`` is left
-        undone, so the catch-up counts as not done (the journal is not taken as read past it)."""
+        undone, so the catch-up counts as not done (the journal is not taken as read past it). The index moves with the
+        records whose fields changed alone (``_reindex``)."""
         with self._held():
             self.flying += 1
         try:
@@ -622,17 +655,17 @@ class JsonDirectoryStore:
             for left in reversed(range(ROUNDS)):
                 seen += self._observe(paths, again)
                 with self.lock:  # What was read goes in: not given up for a ``bounded`` wait.
-                    changed, doubts = self._merge(seen)
+                    moved, doubts = self._merge(seen)
                     if not doubts or not left:
                         for name in doubts:
                             self._doubt(name)
                         if settle is not None and not doubts:  # Unsettled: the next catch-up reads the same again.
                             settle()
-                        if always or changed:
-                            self._reindex()
+                        if always or moved:
+                            self._reindex(moved)
                         return
-                    if changed:
-                        self._reindex()
+                    if moved:
+                        self._reindex(moved)
                 paths, again, seen = [self.directory / name for name in doubts], True, []
         finally:
             with self.lock:
@@ -672,14 +705,15 @@ class JsonDirectoryStore:
             return path.exists()
 
     def _merge(self, seen):
-        """Put ``seen`` (_observe) in, under ``lock``: (whether a record's fields changed, the names to read again). A
+        """Put ``seen`` (_observe) in, under ``lock``: (``moved``, the names to read again). A
         read begun after the one an entry comes from replaces it; one that ended before that one began is dropped (the
         file was read later); one at about the same time that found the file otherwise is read again. A write of this
-        process counts as read back once a read begun after it is in (``written``)."""
+        process counts as read back once a read begun after it is in (``written``). ``moved``: name -> its INDEXED fields
+        before (None: not known) of each record whose fields changed, for ``_reindex``."""
         if not seen:
-            return False, []
+            return {}, []
         fingerprints, records = dict(self.fingerprints), dict(self.records)
-        changed, doubts = False, []
+        moved, doubts = {}, []
         for name, first, last, fingerprint, record, there in seen:
             was = self.seen.get(name)
             if was is not None and first <= was[1]:  # Not begun after the read the entry comes from.
@@ -694,7 +728,7 @@ class JsonDirectoryStore:
                 continue
             self.ahead.pop(name, None)
             self.seen[name] = (first, last)
-            before = self.fields.get(name)
+            before, old = self.fields.get(name), records.get(name)
             if there and fingerprint is not None:
                 fingerprints[name] = fingerprint
                 self.inodes[name] = fingerprint[0]
@@ -713,12 +747,24 @@ class JsonDirectoryStore:
                 records[name] = record
                 self.fields[name] = _fields_of(record)
                 self.invalid.discard(name)
-            changed = changed or self.fields.get(name) != before
+            if self.fields.get(name) != before:
+                moved.setdefault(name, before)  # The first ``before``: the index holds it until _reindex.
+            if records.get(name) is not old:
+                self._touch(name, there)
         self.cache = (fingerprints, records)
         if self.written:
             for name in [name for name, mark in self.written.items() if self.seen.get(name, (0, 0))[0] > mark]:
                 del self.written[name]
-        return changed, doubts
+        return moved, doubts
+
+    def _touch(self, name, there=True):
+        """``name``'s record in memory changed (``stamp``); one gone is forgotten, its count of the selection says it.
+        The caller holds ``lock``."""
+        self.changes += 1
+        if there:
+            self.touched[name] = self.changes
+        else:
+            self.touched.pop(name, None)
 
     # The 本机实时通道 (core/live_channel.py, app/turns/live.py): records put in as written, and the disk followed behind ----------
 
@@ -774,8 +820,10 @@ class JsonDirectoryStore:
         self.invalid.discard(name)
         self.seen[name] = (mark, mark)
         self.ahead[name] = (rev, mono, time.monotonic())
+        self._touch(name)
         if before != after:
             self._index_one(name, before, after)
+            self.version += 1
         self.applied += 1
         return True
 
@@ -794,8 +842,8 @@ class JsonDirectoryStore:
         return time.monotonic() - at > PIN_SECONDS
 
     def _index_one(self, name, before, after):
-        """The index with ``name``'s INDEXED fields moved from ``before`` to ``after``, not redone for every record: the
-        channel brings a running task's record every few seconds. The caller holds ``lock``."""
+        """The index with ``name``'s INDEXED fields moved from ``before`` to ``after`` (None: not known), not redone for
+        every record: the channel brings a running task's record every few seconds. The caller holds ``lock``."""
         for field, value in (before or {}).items():
             if field in CARRIED:
                 continue
@@ -804,10 +852,9 @@ class JsonDirectoryStore:
                 names.discard(name)
                 if not names:
                     del self.index[(field, value)]
-        for field, value in after.items():
+        for field, value in (after or {}).items():
             if field not in CARRIED:
                 self.index.setdefault((field, value), set()).add(name)
-        self.version += 1
 
     def follow(self, every=FOLLOW_SECONDS):
         """From now on queries read no disk once the first catch-up is over, and a thread of its own catches up every
@@ -885,14 +932,12 @@ class JsonDirectoryStore:
             return path.name, fingerprint, None
         return path.name, fingerprint, value if isinstance(value, dict) else None
 
-    def _reindex(self):
-        index = {}
-        for name, fields in self.fields.items():
-            for field, value in fields.items():
-                if field in CARRIED:
-                    continue
-                index.setdefault((field, value), set()).add(name)
-        self.index = index
+    def _reindex(self, moved):
+        """The index brought up to the fields of the records in ``moved`` (_merge's), only those: rebuilt whole it took
+        20 ms for 12000 job records, under ``lock``, on every catch-up that read one. It stays what ``_built`` makes of
+        ``fields``. A new ``version`` (save_index) either way. The caller holds ``lock``."""
+        for name, before in moved.items():
+            self._index_one(name, before, self.fields.get(name))
         self.version += 1
         self.refused = {seen for seen in self.refused if self.fingerprints.get(seen[0]) == seen[1]}
 
@@ -918,6 +963,16 @@ class JsonDirectoryStore:
 
 _stores = {}
 _guard = threading.Lock()
+
+
+def _built(fields):
+    """The whole index of ``fields`` (name -> INDEXED and CARRIED fields): (field, value) -> names, CARRIED left out."""
+    index = {}
+    for name, each in fields.items():
+        for field, value in each.items():
+            if field not in CARRIED:
+                index.setdefault((field, value), set()).add(name)
+    return index
 
 
 def _whole(value):

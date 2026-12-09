@@ -39,15 +39,20 @@ from covey.cards.project_card import (ask_card, asked_card, idle_card, moved_car
                                       undo_value)
 from covey.core import projects
 from covey.core.card_sequence import CardHandle, reserve
-from covey.core.jobs import job_path, read_job_record
+from covey.core.jobs import job_path, read_job_record, records_dir
 from covey.core.statuses import ENDED
 from covey.core.loops import every
 from covey.core.message_ref import is_feishu_message_id
+from covey.core.store import directory_store
 from covey.core.topics import remember_topic_message, route_message
 from covey.feishu.messenger import CardWriteOp, deliver_card
 
 
 TICK = 1.0  # Seconds between two looks at the live records.
+# Seconds a card is taken as drawn while what its look reads in memory stays the same (``ProjectCards.inputs``): a look reads
+# every thread's records and files, about 0.1 s of the interpreter lock a project. The time the card says moves by 10 seconds
+# at the finest (app/project/dispatch_cards.py quantize), and a change of the files it reads beside them shows within it.
+REDRAW = 10.0
 MIN_GAP = 2.5  # Seconds between two writes of one card (CardKit allows 10 a second).
 BACKOFF = 60.0  # The longest wait after a failed write (2, 4, 8 ... seconds).
 LINK_RETRY = 30.0  # Seconds before a link that could not be read is tried again (one read of Feishu per tick at most).
@@ -163,7 +168,7 @@ class ProjectCards:
     def __init__(self, runtime, messenger, voice, titles=None) -> None:
         self.runtime, self.messenger, self.voice = runtime, messenger, voice
         self.titles = titles or {}
-        self.sched: dict = {}  # project id -> {digest, wrote, next, failures, links, link_at, done_seen, old_next}
+        self.sched: dict = {}  # project id -> {digest, wrote, next, failures, links, link_at, done_seen, old_next, inputs, drawn, looked_at}
 
     def threads(self):
         return ((self.name, self.run),) if projects.enabled() else ()
@@ -194,7 +199,7 @@ class ProjectCards:
         pid = str(record["id"])
         seen = self.sched.setdefault(pid, {"digest": str(card.get("digest") or ""), "wrote": float(card.get("wrote_at") or 0),
                                            "next": 0.0, "failures": 0, "links": {}, "link_at": 0.0, "done_seen": 0.0,
-                                           "old_next": 0.0})
+                                           "old_next": 0.0, "looked_at": 0.0})
         if card.get("old"):
             self.retire_old(ctx, record, card, seen, now)
         if card.get("closed") or now < seen["next"]:
@@ -211,14 +216,30 @@ class ProjectCards:
             return self.fold(ctx, record, card, seen, now)
         if now - float(card.get("created_at") or record.get("created_at") or now) > FLIP_AFTER:
             return self.flip(ctx, record, card, seen, now)
+        looked = self.inputs(ctx, record)
+        if looked == seen.get("inputs") and seen.get("drawn") == seen["digest"] and 0 <= now - seen["looked_at"] < REDRAW:
+            return  # The card says what these say: nothing to draw again yet.
         view = facts(ctx.state_dir, record, now, self.titles, self.links(ctx, record, seen, now), self.avatar(ctx, record, seen, now))
         built = project_card(view)
         digest = digest_of(built)
+        seen.update(inputs=looked, drawn=digest, looked_at=now)
         if digest == seen["digest"] or now - seen["wrote"] < MIN_GAP:
             return
         if self.write(ctx, record, card, seen, built, now):
             projects.update_card(ctx.state_dir, pid, digest=digest, wrote_at=now)
             seen["digest"] = digest
+
+    def inputs(self, ctx, record) -> tuple:
+        """What a look of the card reads that is in memory, compared before ``facts`` reads it all again: the project's record
+        (not its card's bookkeeping), the stamps (core/store.py ``stamp``) of the job records and questions of its lead and
+        threads, and the Harness titles. A change of any shows at the next tick; the files the look reads beside them
+        (topic.json, the memory, the library, revisits) and the time it says, within REDRAW."""
+        state = Path(ctx.state_dir)
+        topics = frozenset([str(record.get("lead_topic_id") or ""),
+                            *(topic for topic in record.get("threads") or () if isinstance(topic, str))])
+        return ({key: value for key, value in record.items() if key != "card"},
+                directory_store(records_dir(state)).stamp(topic_id=topics),
+                directory_store(state / "questions").stamp(topic_id=topics), tuple(sorted(self.titles.items())))
 
     def fold(self, ctx, record, card, seen, now) -> None:
         """A project folded away for being idle (``projects.folded``): its card is one line, written once (a card that is not changed

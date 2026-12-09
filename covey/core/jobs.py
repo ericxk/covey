@@ -700,15 +700,17 @@ def list_job_records(state_dir: Path, limit: int = 20) -> list[dict[str, Any]]:
     return records[:limit] if limit > 0 else records
 
 
-def select_job_records(state_dir: Path, where, *, log=None, narrow=None, **filters) -> list[dict[str, Any]]:
+def select_job_records(state_dir: Path, where, *, log=None, narrow=None, readonly=False,
+                       **filters) -> list[dict[str, Any]]:
     """The job records ``where(record)`` accepts (None: all), newest first as list_job_records orders
     them. ``where`` sees the cached record and must not change it; only the accepted ones are copied,
     so a loop that runs every few seconds does not copy all of them (live 774: ~0.3 s).
     A record ``where`` raises on is left out; ``log`` hears of it once (JsonDirectoryStore.query).
     ``filters`` narrow by indexed fields first (status=RUNNING): only those records are read. ``narrow`` also, by a
-    test of the indexed and carried fields (core/store.py CARRIED: ``updated_at``) that ``where`` implies."""
+    test of the indexed and carried fields (core/store.py CARRIED: ``updated_at``) that ``where`` implies.
+    ``readonly``: the cached records, not copies, for a caller that changes nothing in them (JsonDirectoryStore.query)."""
     records = [record for _, record in directory_store(records_dir(state_dir)).query(where, log=log, narrow=narrow,
-                                                                                    **filters)]
+                                                                                    readonly=readonly, **filters)]
     records.sort(key=lambda item: (str(item.get("updated_at") or item.get("created_at") or ""),
                                   int(item.get("job_id") or 0)), reverse=True)
     return records
@@ -727,10 +729,12 @@ def max_job_id(state_dir: Path) -> int:
     return max(directory_store(records_dir(state_dir)).max_field("job_id"), job_archive.max_job_id(state_dir))
 
 
-def topic_job_records(state_dir: Path, topic_id: str, **filters) -> list[dict[str, Any]]:
+def topic_job_records(state_dir: Path, topic_id: str, readonly=False, **filters) -> list[dict[str, Any]]:
     """One topic's job records, narrowed by indexed fields (chat_id, job_id, status). Copies only
-    those: a full list copies every record, about 0.3 s for the live 774."""
-    return [record for _, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, **filters)]
+    those: a full list copies every record, about 0.3 s for the live 774. ``readonly``: the cached records, not
+    copies, for a caller that changes nothing in them (JsonDirectoryStore.query)."""
+    return [record for _, record in directory_store(records_dir(state_dir)).query(topic_id=topic_id, readonly=readonly,
+                                                                                  **filters)]
 
 
 def find_job_record(state_dir: Path, ref: str) -> dict[str, Any] | None:

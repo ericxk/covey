@@ -482,13 +482,14 @@ def tick(gateway, ctx, *, now=None):
     now = time.time() if now is None else now
     retries = select_job_records(ctx.state_dir, lambda r: r.get("auto_retry_state") in ("submitting", "pending"),
                                  log=gateway.runtime.log)
-    # What the checks read of the other records, copied once before any change: the jobs that name a
-    # retry (retry_of) and the jobs in a pending retry's topic. Not every record (~0.3 s each tick).
+    # What the checks read of the other records: the jobs that name a retry (retry_of) and the jobs in a pending retry's
+    # topic. Not every record (~0.3 s each tick), and read, not copied: ``blocker`` only compares them, and a pending
+    # retry of a project's lead would otherwise copy its thousand jobs every tick until it fires.
     keys = [r["key"] for r in retries if r.get("auto_retry_state") == "submitting"]
     topics = [(r.get("topic_id"), r.get("chat_id")) for r in retries if pending(r)]
     records = select_job_records(ctx.state_dir, lambda r: any(r.get("retry_of") == key for key in keys) or any(
         r.get("topic_id") == topic and r.get("chat_id") == chat for topic, chat in topics),
-        log=gateway.runtime.log) if retries else []
+        log=gateway.runtime.log, readonly=True) if retries else []
     for record in retries:
         if record.get("auto_retry_state") == "submitting":
             # Never fired twice: a job that names this one went out, or it is uncertain.

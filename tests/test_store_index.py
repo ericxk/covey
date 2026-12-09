@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import random
 import shutil
 import stat
 import tempfile
@@ -877,3 +878,180 @@ class StuckDiskTest(unittest.TestCase):
             waiting.join(5)
             warm.join(5)
         self.assertEqual(sorted(r['job_id'] for _, r in found[0]), [1, 2, 3, 4])
+
+
+class IndexKeptTest(unittest.TestCase):
+    """The index moves with the records that changed (JsonDirectoryStore._reindex) and stays what a rebuild makes; a
+    selection starts from the smallest of its sets (_selected); a readonly query copies nothing and hands out records
+    no one may change (support/readonly_records.py checks that in every test); a selection's stamp moves with its records."""
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.root / 'jobs'
+        self.clock = [100.0]
+        self.enterContext(mock.patch('covey.core.store.time.monotonic', lambda: self.clock[0]))
+        self.enterContext(mock.patch.dict(store_module._stores, clear=True))
+
+    def write(self, name, record):
+        write_private_text(self.path / name, record if isinstance(record, str) else json.dumps(record))
+
+    def later(self):
+        self.clock[0] += 2  # Past FRESH_SECONDS: the next query catches up.
+
+    def same_as_rebuilt(self, store):
+        with store.lock:
+            self.assertEqual(store.index, store_module._built(store.fields))
+
+    def test_a_change_moves_its_record_in_the_index_and_leaves_the_others_entries_as_they_were(self):
+        # The whole index was rebuilt on each catch-up that read a record: 20 ms for 12000 job records, under the lock.
+        self.write('1.json', {'topic_id': 'a', 'job_id': 1, 'status': 'running'})
+        self.write('2.json', {'topic_id': 'b', 'job_id': 2, 'status': 'done'})
+        store = directory_store(self.path)
+        store.query()
+        other = store.index[('topic_id', 'b')]
+        self.write('1.json', {'topic_id': 'a', 'job_id': 1, 'status': 'done'})
+        self.later()
+        self.assertEqual(statuses(store.query(topic_id='a')), {'1.json': 'done'})
+        self.assertIs(store.index[('topic_id', 'b')], other)  # Not made again: only 1.json's entries moved.
+        self.assertEqual(store.index[('status', 'done')], {'1.json', '2.json'})
+        self.assertNotIn(('status', 'running'), store.index)
+        self.same_as_rebuilt(store)
+
+    def test_the_index_stays_what_a_rebuild_makes_through_writes_moves_removals_bad_files_and_the_channel(self):
+        rng = random.Random(1785)
+        store = directory_store(self.path)
+        store.query()
+        for step in range(240):
+            name = f'{rng.randrange(14)}.json'
+            draw = rng.random()
+            if draw < 0.12:  # Gone: another process removed it.
+                (self.path / name).unlink(missing_ok=True)
+                store_module.note_change(self.path, name)
+            elif draw < 0.2:
+                self.write(name, '{broken')
+            else:
+                record = {key: rng.choice(values) for key, values in (
+                    ('topic_id', 'abc'), ('chat_id', ('c1', 'c2')), ('status', ('running', 'done', 'failed', 3)),
+                    ('job_id', (1, 2, '3', None)), ('updated_at', ('2026-12-09T10:00:00', '2026-12-09T11:00:00')))
+                    if rng.random() < 0.9}
+                if draw < 0.35 and store.known:  # By the 本机实时通道: put in before the disk says it.
+                    store.apply(name, record, origin='local')
+                else:
+                    self.write(name, record)
+            if rng.random() < 0.6:  # Else several changes pile up for one catch-up.
+                self.later()
+            if step == 120:  # A new process from the .index the Bridge saves, going on from there.
+                store.save_index(every=0)
+                store_module._stores.clear()
+                store = directory_store(self.path)
+            filters = rng.choice(({'topic_id': 'a'}, {'chat_id': 'c1', 'status': frozenset({'done', 3})},
+                                  {'topic_id': frozenset('bc'), 'job_id': 1}, {'status': 'running', 'job_id': 'nope'}, {}))
+            found = {path.name for path, _ in store.query(**filters)}
+            self.same_as_rebuilt(store)
+            with store.lock:
+                matching = {each for each, fields in store.fields.items() if all(
+                    fields.get(key) in (value if isinstance(value, frozenset) else {value}) for key, value in filters.items())}
+                self.assertEqual(store._selected(filters), matching)
+            self.assertLessEqual(found, matching)  # Those known by their fields alone are read by the query.
+
+    def test_a_selection_starts_from_its_smallest_set_and_copies_no_other_name(self):
+        for number in range(42):
+            self.write(f'{number}.json', {'topic_id': 'big' if number < 40 else 'small', 'chat_id': 'c', 'job_id': number,
+                                          'status': 'done'})
+        store = directory_store(self.path)
+        store.query()
+
+        class Untouched(dict):
+            def __iter__(self):
+                raise AssertionError('every name was copied')
+
+        class Large(set):
+            def __iter__(self):
+                raise AssertionError('a larger set was copied first')
+        with store.lock:
+            store.fields = Untouched(store.fields)
+            for key in (('chat_id', 'c'), ('topic_id', 'big'), ('status', 'done')):
+                store.index[key] = Large(store.index[key])
+        selected = store._selected({'chat_id': 'c', 'topic_id': 'small', 'status': frozenset({'done', 'failed'})})
+        self.assertEqual(selected, {'40.json', '41.json'})
+        selected.add('mine.json')  # The caller's own set: the index is not changed by it.
+        self.assertEqual(set.__len__(store.index[('topic_id', 'small')]), 2)
+        self.assertEqual(store._selected({'topic_id': 'small', 'status': 'running'}), set())  # One empty: none at all.
+        self.assertEqual(store._selected({'topic_id': 'gone', 'chat_id': 'c'}), set())
+
+    def copies(self):
+        copied, real = [], copy.deepcopy
+        fake = SimpleNamespace(deepcopy=lambda value: copied.append(value.get('job_id')) or real(value))
+        return copied, mock.patch('covey.core.store.copy', fake)
+
+    def test_a_readonly_query_copies_nothing_and_no_one_may_change_what_it_hands_out(self):
+        from support.readonly_records import RecordChanged
+        self.write('1.json', {'topic_id': 't', 'job_id': 1, 'steps': [{'n': 1}], 'timings': {'received': 1.0}})
+        store = directory_store(self.path)
+        copied, patched = self.copies()
+        with patched:
+            (_, record), = store.query(topic_id='t', readonly=True)
+        self.assertEqual(copied, [])
+        self.assertEqual(record, {'topic_id': 't', 'job_id': 1, 'steps': [{'n': 1}], 'timings': {'received': 1.0}})
+        for change in (lambda: record.update(status='done'), lambda: record['steps'][0].update(n=2),
+                       lambda: record['steps'].append({'n': 2}), lambda: record['timings'].setdefault('ended', 2.0)):
+            with self.assertRaises(RecordChanged):
+                change()
+        (_, mine), = store.query(topic_id='t')  # A copy, the caller's own.
+        mine['steps'].append({'n': 2})
+        mine['timings']['ended'] = 2.0
+        self.assertEqual(store.records['1.json'], {'topic_id': 't', 'job_id': 1, 'steps': [{'n': 1}],
+                                                   'timings': {'received': 1.0}})
+
+    def test_a_record_handed_out_readonly_stays_as_it_was_read_when_the_disk_or_the_channel_brings_a_new_one(self):
+        query = store_module.JsonDirectoryStore.query.unchecked  # The store's own, without the tests' view.
+        self.write('1.json', {'topic_id': 't', 'job_id': 1, 'status': 'running', 'steps': [{'n': 1}]})
+        store = directory_store(self.path)
+        (_, first), = query(store, topic_id='t', readonly=True)
+        self.assertIs(first, store.records['1.json'])
+        self.write('1.json', {'topic_id': 't', 'job_id': 1, 'status': 'done', 'steps': [{'n': 1}, {'n': 2}]})
+        self.later()
+        (_, second), = query(store, topic_id='t', readonly=True)
+        store.apply('1.json', {'topic_id': 't', 'job_id': 1, 'status': 'failed'}, origin='local')
+        (_, third), = query(store, topic_id='t', readonly=True)
+        self.assertEqual([first['status'], second['status'], third['status']], ['running', 'done', 'failed'])
+        self.assertEqual(first['steps'], [{'n': 1}])  # Replaced whole each time, never changed in place.
+
+    def test_the_stamp_of_a_selection_moves_with_its_own_records_alone(self):
+        self.write('1.json', {'topic_id': 'a', 'job_id': 1, 'status': 'running'})
+        self.write('2.json', {'topic_id': 'b', 'job_id': 2, 'status': 'running'})
+        store = directory_store(self.path)
+        both = frozenset('ab')
+        stamps = [(store.stamp(topic_id='a'), store.stamp(topic_id=both))]
+
+        def step(change):
+            change()
+            self.later()
+            stamps.append((store.stamp(topic_id='a'), store.stamp(topic_id=both)))
+            return stamps[-2], stamps[-1]
+        (a0, ab0), (a1, ab1) = step(lambda: None)
+        self.assertEqual((a1, ab1), (a0, ab0))  # Nothing changed.
+        (a0, ab0), (a1, ab1) = step(lambda: self.write('2.json', {'topic_id': 'b', 'job_id': 2, 'status': 'done'}))
+        self.assertEqual(a1, a0)  # Another topic's record.
+        self.assertNotEqual(ab1, ab0)
+        for change in (lambda: self.write('1.json', {'topic_id': 'a', 'job_id': 1, 'status': 'done'}),
+                       lambda: self.write('3.json', {'topic_id': 'a', 'job_id': 3}),
+                       lambda: ((self.path / '1.json').unlink(), store_module.note_change(self.path, '1.json')),
+                       lambda: store.apply('3.json', {'topic_id': 'a', 'job_id': 3, 'status': 'done'}, origin='local'),
+                       lambda: self.write('2.json', {'topic_id': 'a', 'job_id': 2})):  # Moved into the selection.
+            (a0, _), (a1, _) = step(change)
+            self.assertNotEqual(a1, a0)
+        self.assertEqual(store.stamp(topic_id='none'), (0, 0))
+
+    def test_the_boards_read_asks_whether_a_topic_is_listed_once_a_topic_not_twice_a_record(self):
+        # Each ``listed`` looks at the topic's topic.json (a stamp under the file cache's lock): three days of a busy chat
+        # are 1600 records of 300 topics, asked twice a record by the narrow and the where of each read of the board.
+        from covey.core import board_read
+        for number in range(12):
+            upsert_job_record(self.root, f'k{number}', job_id=number, status='done', topic_id=f't{number % 3}',
+                              chat_id='chat-1')
+        asked, real = [], board_read.listed
+        with mock.patch.object(board_read, 'listed', side_effect=lambda topic, chat: asked.append(topic) or real(topic, chat)):
+            found = board_read.read(self.root, 'chat-1', time.time()).jobs
+        self.assertEqual(len(found), 12)
+        self.assertEqual(sorted(asked), ['t0', 't1', 't2'])

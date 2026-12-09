@@ -45,7 +45,9 @@ before), never for what is unseen.
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
+import functools
 import re
 from pathlib import Path
 
@@ -77,7 +79,8 @@ START = "waiting_workspace"  # A job waiting for the owner to press 开始 on it
 class Read:
     """One ``read`` of a chat: ``questions`` its pending questions shown (not display_pending), in the index's
     order; ``jobs`` its jobs running, written within RESULT_AGE or of a topic in ``keep``, newest first
-    (core/jobs.py select_job_records); both without the butler's topic (Traits.listed). ``seen``
+    (core/jobs.py select_job_records), the store's own records (``readonly``: every reader only reads them); both
+    without the butler's topic (Traits.listed). ``seen``
     topic-seen.json, ``priority`` board-priority.json. ``cells``: a project's thread topic -> its lead's topic id
     (core/projects.py cells), {} without COVEY_PROJECTS; ``groups`` takes it, so a project is one cell. ``starts``:
     topic -> its Wait for 开始 on a launch card (``starts``), which ``groups`` puts under waiting."""
@@ -101,17 +104,17 @@ def fresh(record, now) -> bool:
     return record.get("status") in RUNNING or (epoch_seconds(record.get("updated_at")) or now) >= now - RESULT_AGE
 
 
-def may_be_read(fields, now, keep, chat) -> bool:
+def may_be_read(fields, now, keep, shown) -> bool:
     """Whether a job record with these indexed and carried ``fields`` (core/store.py) can be one ``read`` takes: false
-    only when they show it is not (``fresh``, or its topic in ``keep``, and ``listed``), so ``read`` leaves such a
-    record unread. True when a field it needs is not there: it is not indexed, or the .index is from a release
-    before ``updated_at`` was carried; the record then decides."""
+    only when they show it is not (``fresh``, or its topic in ``keep``, and ``shown(topic)``: ``listed`` in the chat), so
+    ``read`` leaves such a record unread. True when a field it needs is not there: it is not indexed, or the .index is
+    from a release before ``updated_at`` was carried; the record then decides."""
     status, updated, topic = fields.get("status"), fields.get("updated_at"), fields.get("topic_id")
     if topic is None:
         return True
     if status is not None and updated is not None and not (fresh(fields, now) or topic in keep):
         return False
-    return listed(topic, chat)
+    return shown(topic)
 
 
 def question_state(state, row) -> waiting.QuestionState:
@@ -157,8 +160,9 @@ def avatar_of(state, topic_id, chat) -> str:
 
 
 def running_jobs(state, chat) -> list:
-    """``chat``'s jobs in RUNNING of the topics ``listed``, newest first; only those records are read."""
-    return [record for record in select_job_records(state, None, chat_id=chat, status=frozenset(RUNNING))
+    """``chat``'s jobs in RUNNING of the topics ``listed``, newest first; only those records are read. The store's own
+    records, not copies (core/store.py JsonDirectoryStore.query ``readonly``): the caller changes nothing in them."""
+    return [record for record in select_job_records(state, None, chat_id=chat, status=frozenset(RUNNING), readonly=True)
             if listed(record.get("topic_id"), chat)]
 
 
@@ -166,15 +170,19 @@ def read(state, chat, now, keep=frozenset()) -> Read:
     """``chat`` now, one query of each index: ``Read``. ``keep``: topics whose older jobs are wanted too (the board
     record's ``results``: one on the board may have ended before RESULT_AGE). A job record whose indexed and carried
     fields (core/store.py) show it is none of those is not read (``may_be_read``): in a new process, a few hundred
-    of the thousands."""
+    of the thousands. Nor copied: three days of a chat's jobs, 1600 records copied each look of the web page and 手上的事,
+    took 0.3 s of the interpreter lock a time, and no reader changes them (``Read``)."""
     keep = frozenset(keep)
     cells = projects.cells(state, chat)
     # A project's cell is its lead's id (``groups``): the board record keeps results by cell, the older jobs wanted are its threads'.
     wanted = keep | frozenset(topic for topic, lead in cells.items() if lead in keep) if cells else keep
     questions = pending_questions(state, chat)
-    jobs = select_job_records(state, lambda record: listed(record.get("topic_id"), chat) and (
+    # ``listed`` once a topic, not twice a record: it looks at the topic's topic.json (a stamp under the file cache's lock),
+    # and three days of a chat's jobs are 1600 records of 300 topics.
+    shown = functools.cache(lambda topic: listed(topic, chat))
+    jobs = select_job_records(state, lambda record: shown(record.get("topic_id")) and (
         fresh(record, now) or record.get("topic_id") in wanted), chat_id=chat,
-        narrow=lambda fields: may_be_read(fields, now, wanted, chat))
+        narrow=lambda fields: may_be_read(fields, now, wanted, shown), readonly=True)
     return Read(questions, jobs, read_seen(state), times(Path(state) / PRIORITY), keep, cells, starts(state, chat))
 
 
@@ -258,12 +266,13 @@ def waits(state, chat, now, off=()) -> Waits:
         if topic not in found and topic not in off:
             found[topic] = wait
     waiting_topics: set[str] = set()
-    for record in select_job_records(state, None, chat_id=chat, status=frozenset({"waiting_user"})):
+    for record in select_job_records(state, None, chat_id=chat, status=frozenset({"waiting_user"}), readonly=True):
         topic = str(record.get("topic_id") or "")
         if topic and topic not in found and topic not in off and not is_channel(topic):
             waiting_topics.add(topic)
     for topic in waiting_topics:
-        records = sorted(topic_job_records(state, topic, chat_id=chat), key=job_number)
+        # Read, not copied: a project's lead has a thousand jobs, and the one that waits is copied once it is the Wait's.
+        records = sorted(topic_job_records(state, topic, readonly=True, chat_id=chat), key=job_number)
         if any(r.get("status") in RUNNING for r in records):
             continue
         latest = next((r for r in reversed(records) if not unrun(r)), None)
@@ -273,7 +282,7 @@ def waits(state, chat, now, off=()) -> Waits:
         res = waiting.waiting_on((latest,), topic_qs)
         if res.kind == waiting.KIND_PLAIN_WAIT:
             since = res.since or started_at(latest) or now
-            found[topic] = Wait(topic, waiting.KIND_PLAIN_WAIT, latest, since, res.card)
+            found[topic] = Wait(topic, waiting.KIND_PLAIN_WAIT, copy.deepcopy(latest), since, res.card)
     rows = sorted(found.values(), key=lambda wait: wait.since, reverse=True)
     return Waits([wait for wait in rows if now - wait.since <= QUESTION_AGE],
                  [wait for wait in rows if now - wait.since > QUESTION_AGE])
@@ -301,9 +310,10 @@ def starts(state, chat) -> dict:
 
 def topic_jobs(state, chat) -> dict:
     """Every job record of ``chat``'s topics by topic id, each topic's oldest first; not the butler's, no 咨询通道's
-    (core/collab.py is_channel: no topic of the owner's)."""
+    (core/collab.py is_channel: no topic of the owner's). The store's own records, not copies: every one of the chat's
+    (11000 on a busy machine) at each start of the web page's full pass, which only reads them; nor must its caller change them."""
     topics = {}
-    for _, record in directory_store(records_dir(state)).query(chat_id=chat):
+    for _, record in directory_store(records_dir(state)).query(chat_id=chat, readonly=True):
         topic_id = record.get("topic_id")
         if isinstance(topic_id, str) and topic_id and not is_butler_topic(topic_id, chat) and not is_channel(topic_id):
             topics.setdefault(topic_id, []).append(record)
@@ -386,7 +396,7 @@ def ended_at(record):
 def mark_seen(state, chat, topic, now) -> bool:
     """记为看过: ``topic``'s results in ``chat`` read as seen at ``now`` (or its last end, if later), as a read receipt
     would (core/topic_seen.py); False when they were seen already. The 看板's button and the web page's."""
-    ended = max((ended_at(record) for record in topic_job_records(state, topic, chat_id=chat)
+    ended = max((ended_at(record) for record in topic_job_records(state, topic, readonly=True, chat_id=chat)
                  if record.get("status") not in RUNNING and not unrun(record)), default=0.0)
     read = read_seen(state)
     if topic in read and read[topic] >= ended:
@@ -425,7 +435,7 @@ def previous_start(state, topic_id, job_id):
     except (TypeError, ValueError):
         return None
     try:
-        records = topic_job_records(Path(state), str(topic_id)) if topic_id and current else []
+        records = topic_job_records(Path(state), str(topic_id), readonly=True) if topic_id and current else []
     except (OSError, ValueError):  # The records cannot be read: no previous turn to say changes since.
         return None
     starts = []

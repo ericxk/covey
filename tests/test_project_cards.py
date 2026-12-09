@@ -25,7 +25,7 @@ from covey.cards import project_card as view
 from covey.cards.elements import CARD_BYTES, CARD_NODES, element_count, find_element, json_size
 from covey.core import board_read, look, projects
 from covey.core.jobs import upsert_job_record
-from covey.core.state import write_json
+from covey.core.state import write_json, write_private_text
 from covey.core.topics import label_title, routed_topic, topic_file
 
 CHAT = "oc_owner_dm"
@@ -427,6 +427,59 @@ class RefreshTest(CardCase):
         self.tick(1020.0)
         self.assertEqual([call.kwargs["sequence"] for call in self.put.call_args_list], [41, 42, 43])
         self.assertEqual(self.record()["card"]["sequence"], 43)
+
+    def looks(self):
+        """The times ``facts`` was asked for the card at, from now on."""
+        seen, real = [], project_cards.facts
+        patch = mock.patch.object(project_cards, "facts", side_effect=lambda *a, **k: seen.append(a[2]) or real(*a, **k))
+        patch.start()
+        self.addCleanup(patch.stop)
+        return seen
+
+    def question(self, topic, token="q1"):
+        write_private_text(self.state / "questions" / f"{token}.json", json.dumps({
+            "token": token, "topic_id": topic, "chat_id": CHAT, "job_id": 1, "status": "pending", "created_at": 1000.0,
+            "questions": [{"id": "q", "header": "分区", "question": "按日期还是按租户分区？"}],
+            "question_message_id": f"om_{token}"}))
+
+    def test_a_card_whose_records_did_not_change_is_not_looked_at_again_until_redraw(self):
+        # Each second every card read its lead's and threads' records and files again: about 0.1 s of the interpreter lock
+        # a project, the whole second's worth with a few of them on a busy machine.
+        self.tick(1010.0)
+        looks = self.looks()
+        for now in (1011.0, 1012.0, 1015.0):
+            self.tick(now)
+        upsert_job_record(self.state, "elsewhere", topic_id=T3, chat_id=CHAT, job_id=7, status="running")  # Not its topic.
+        self.tick(1016.0)
+        self.assertEqual(looks, [])
+        self.tick(1010.0 + project_cards.REDRAW)  # The time it says, and the files it reads, are looked at again by then.
+        self.assertEqual(looks, [1010.0 + project_cards.REDRAW])
+        self.assertEqual(self.put.call_count, 2)  # Its 已运行 went from 10 to 20 seconds, as it would have then.
+
+    def test_a_change_of_a_thread_s_job_its_question_the_lead_s_job_or_the_record_is_drawn_at_the_next_tick(self):
+        self.tick(1010.0)
+        looks = self.looks()
+        self.job(T1, 1, "running")
+        self.tick(1013.0)
+        self.question(T1)
+        self.tick(1016.0)
+        self.job(LEAD, 2, "running")
+        self.tick(1019.0)
+        projects.update(self.state, PID, lambda record: record.update(lead_note={"text": "先迁小表"}))
+        self.tick(1022.0)
+        self.assertEqual(looks, [1013.0, 1016.0, 1019.0, 1022.0])
+        self.assertEqual(self.put.call_count, 5)
+        self.assertIn("先迁小表", find_element(self.put.call_args.args[2], "pj_lead")["content"])
+
+    def test_a_change_drawn_inside_the_gap_is_written_once_it_is_over_with_nothing_else_changed(self):
+        self.tick(1010.0)
+        self.job(T1, 1, "running")
+        self.tick(1011.0)  # Drawn, not written: inside MIN_GAP.
+        self.assertEqual(self.put.call_count, 1)
+        self.tick(1013.0)
+        self.assertEqual(self.put.call_count, 2)
+        self.tick(1014.0)
+        self.assertEqual(self.put.call_count, 2)
 
     def test_the_digest_is_kept_so_a_restart_does_not_write_the_same_card_again(self):
         self.tick(1010.0)
@@ -1226,9 +1279,9 @@ class IndexReadTest(CardCase):
 
         real, seen = JsonDirectoryStore.query, []
 
-        def query(store, *args, **filters):
-            rows = real(store, *args, **filters)
-            if store.directory.name == "jobs":
+        def query(store, *args, readonly=False, **filters):
+            rows = real(store, *args, readonly=readonly, **filters)
+            if store.directory.name == "jobs" and not readonly:  # The copies it made, by the filters it took.
                 seen.append((filters, len(rows)))
             return rows
         return mock.patch.object(JsonDirectoryStore, "query", query), seen

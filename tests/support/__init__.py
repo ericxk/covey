@@ -103,6 +103,12 @@ from . import form_transitions  # noqa: E402
 
 form_transitions.install()
 
+# Nothing changes a record a readonly query of the store handed out: the Bridge shares it between threads
+# (support/readonly_records.py).
+from . import readonly_records  # noqa: E402
+
+readonly_records.install()
+
 
 # The gateway the tests run on is this stand-in, configured the way a deployment would in harnesses.json
 # (core/gateways.py). An enabled extension's own gateways are left out of the tests' view, so the core's tests
