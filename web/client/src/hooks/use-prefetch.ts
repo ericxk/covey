@@ -26,7 +26,32 @@ export function topicOfPath(path: string): string | undefined {
     return m[1];
   }
 }
-onIntent((to: string) => prefetchQueue.abort(topicOfPath(to)));
+
+/** 路径打开的是哪个专项页（不含专项内单话题子路由）；用于预取队列保活当前目标专项 */
+export function projectOfPath(path: string): string | undefined {
+  if (/^\/projects\/[^/]+\/t\//u.test(path)) return undefined;
+  const m: RegExpExecArray | null = /^\/projects\/([^/?#]+)/u.exec(path);
+  if (!m) return undefined;
+  try {
+    return decodeURIComponent(m[1]);
+  } catch {
+    return m[1];
+  }
+}
+
+function prefetchKeyOfPath(path: string): string | undefined {
+  const topic: string | undefined = topicOfPath(path);
+  if (topic) return topic;
+  const project: string | undefined = projectOfPath(path);
+  return project ? `project:${project}` : undefined;
+}
+
+onIntent((to: string) => prefetchQueue.abort(prefetchKeyOfPath(to)));
+
+/** 将其他低优先级预取任务（如专项详情）并入统一并发上限队列，导航意图到达时自动取消 */
+export function enqueuePrefetch(item: { key: string; run: (signal: AbortSignal) => Promise<unknown> }): void {
+  prefetchQueue.add(item);
+}
 
 /** 预取一个话题最近的几轮：缓存里 5 秒内取过、或正在取，就不取 */
 export function prefetchTurns(qc: QueryClient, key: string): void {

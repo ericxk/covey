@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { usePaneNavigate } from './PaneContext';
 import { useQueryClient } from '@tanstack/react-query';
@@ -6,6 +6,7 @@ import { ChevronDown, ChevronRight, Play, Settings } from 'lucide-react';
 import type { QuestionView, SnapshotProject, SnapshotResponse, SnapshotTopic, StatsResponse } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, newOpId, useSettings, useSnapshot, useSnapshotLive, useStats, useTidy, useTurns } from '@client/src/hooks/use-workbench';
+import { usePaneActive } from '@client/src/lib/keepAlive';
 import { useSyncedAt } from '@client/src/lib/syncMeta';
 import { intentButton } from '@client/src/lib/navIntent';
 import { oneLineText, shortWhen, staleWords, waitText } from './format';
@@ -25,12 +26,13 @@ import { OwnerSendBoardPanel } from './OwnerSendCard';
 import { TidyPanel } from './Tidy';
 import { ProjectOps, reopenProject } from './ProjectOps';
 import { BoardRail } from './BoardRail';
-import { ProcessStream } from './Waterfall';
 import { useFlip } from './flip';
 import { computeMobileBoardCounts } from './mobileLobby';
 import { pendingWords, usePending, useUpgradeMark } from './shellNav';
 import { topicPath } from './topicsList';
 import './m/board-settings.css';
+
+const LazyProcessStream = React.lazy(() => import('./Waterfall').then((m) => ({ default: m.ProcessStream })));
 
 /** 看板 300 ms 切换门闸：首帧即出；运行中若分组结构抖动，在门闸窗口内吸收瞬态翻转，满 300 ms 稳定后一次性落定 */
 function useBoardSwitchGate<T>(value: T, sig: string, gateMs: number = BOARD_SWITCH_GATE_MS): T {
@@ -345,21 +347,23 @@ const BoardLeadLivePanel: React.FC<{ topic: SnapshotTopic; open: boolean }> = ({
       data-topic-key={topic.key}
       onClick={(e: React.MouseEvent) => e.stopPropagation()}
     >
-      <ProcessStream
-        topicKey={topic.key}
-        jobId={runningTurn?.job_id ?? topic.latest_job_id}
-        steps={runningTurn?.steps}
-        totalSteps={runningTurn?.total_steps}
-        progressNotes={runningTurn?.progress_notes}
-        liveBody={runningTurn?.body}
-        live
-        brief
-        startedAt={runningTurn?.started_at ?? topic.running?.started_at}
-        elapsed={runningTurn?.seconds ?? null}
-        liveEta={leadEta.label || undefined}
-        liveEtaTip={leadEta.tip || undefined}
-        collapsible={false}
-      />
+      <Suspense fallback={<div className="wf-wait" aria-busy="true">正在载入实时过程…</div>}>
+        <LazyProcessStream
+          topicKey={topic.key}
+          jobId={runningTurn?.job_id ?? topic.latest_job_id}
+          steps={runningTurn?.steps}
+          totalSteps={runningTurn?.total_steps}
+          progressNotes={runningTurn?.progress_notes}
+          liveBody={runningTurn?.body}
+          live
+          brief
+          startedAt={runningTurn?.started_at ?? topic.running?.started_at}
+          elapsed={runningTurn?.seconds ?? null}
+          liveEta={leadEta.label || undefined}
+          liveEtaTip={leadEta.tip || undefined}
+          collapsible={false}
+        />
+      </Suspense>
     </div>
   );
 };
@@ -543,14 +547,120 @@ const SYNCING = '正在同步最新状态…';
 /** 有结果没看最多列几条，多出来的写明还有几条、去话题页的「有结果」看全 */
 const UNREAD_SHOWN = 12;
 
-/** 最后同步的时刻；超过 3 分钟后面跟一句灰字“N 分钟没同步”；线上快照到达前电脑上写正在同步，
- * 手机上不写（quiet）：外壳顶上那条同步提示（OfflineBar.tsx）是唯一一处，页头和底部不再各说一遍 */
-const Updated: React.FC<{ at: string | null | undefined; live: boolean; quiet: boolean }> = ({ at, live, quiet }) => {
+/** 最后同步的时刻；仅保活页可见时订阅同步时刻与时钟，藏在保活池里完全停订 */
+const UpdatedLive: React.FC<{ live: boolean; quiet: boolean }> = ({ live, quiet }) => {
+  const at: string | null = useSyncedAt();
   const now: number = useTick(15000);
   if (!live) return quiet ? null : <p className="nb-updated" role="status">{SYNCING}</p>;
   const stale: string = staleWords(at, now * 1000);
   const t: string = at ? shortWhen(Date.parse(at) / 1000, now) : '';
   return <p className={`nb-updated${stale && at ? ' stale' : ''}`}>{t ? `更新于 ${t}${stale ? ` · ${stale}` : ''}` : '还没同步'}</p>;
+};
+
+const BoardUpdated: React.FC<{ live: boolean; quiet: boolean }> = ({ live, quiet }) => {
+  const paneActive: boolean = usePaneActive();
+  return paneActive ? <UpdatedLive live={live} quiet={quiet} /> : null;
+};
+
+/** 桌面页头同步徽章：独立订阅同步时刻，看板主体不随每秒推送整页重绘；保活隐藏时卸载停订 */
+const BoardDesktopSyncLive: React.FC<{ live: boolean; desktop: boolean }> = ({ live, desktop }) => {
+  const syncedAtIso: string | null = useSyncedAt();
+  const now: number = useTick(30000);
+  const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
+  return live
+    ? <span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>
+    : <span className="nb-synced" role="status">{SYNCING}</span>;
+};
+
+const BoardDesktopSync: React.FC<{ live: boolean; desktop: boolean }> = ({ live, desktop }) => {
+  const paneActive: boolean = usePaneActive();
+  return paneActive ? <BoardDesktopSyncLive live={live} desktop={desktop} /> : <span className="nb-synced" aria-hidden="true" />;
+};
+
+/** 手机页头同步副文案：独立订阅同步时刻，保活隐藏时卸载停订 */
+const BoardMobileSyncLive: React.FC<{ live: boolean }> = ({ live }) => {
+  const syncedAtIso: string | null = useSyncedAt();
+  const now: number = useTick(30000);
+  const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
+  const syncedAt: number | null = syncedAtIso ? Date.parse(syncedAtIso) / 1000 : null;
+  const text: string = live
+    ? stale || (syncedAt ? `已同步 ${shortWhen(syncedAt, now)}` : '已同步')
+    : SYNCING;
+  return <span className={`m-hdr-sub${stale ? ' is-stale' : ''}`}>{text}</span>;
+};
+
+const BoardMobileSync: React.FC<{ live: boolean }> = ({ live }) => {
+  const paneActive: boolean = usePaneActive();
+  return paneActive ? <BoardMobileSyncLive live={live} /> : <span className="m-hdr-sub" aria-hidden="true" />;
+};
+
+interface BoardConclusionProps {
+  live: boolean;
+  desktop: boolean;
+  n: number | null;
+  baseWords: string;
+  wordsNode: React.ReactNode;
+  breathe: ToneKey | null;
+  baseSub: readonly string[];
+  counts: [ToneKey, number][];
+  act: number;
+  firstLine: string;
+  stateParts: [ToneKey, number][];
+}
+
+const BoardConclusionRender: React.FC<BoardConclusionProps & { syncedAtIso: string | null; now: number }> = ({
+  live,
+  desktop,
+  n,
+  baseWords,
+  wordsNode,
+  breathe,
+  baseSub,
+  counts,
+  act,
+  firstLine,
+  stateParts,
+  syncedAtIso,
+  now,
+}) => {
+  // Covey 停推超过 3 分钟时在结论带如实提示；缓存态不按旧时间戳报停推
+  const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
+  const syncedAt: number | null = syncedAtIso ? Date.parse(syncedAtIso) / 1000 : null;
+  let words: string = baseWords;
+  const sub: string[] = [...baseSub];
+  if (!n) {
+    if (stale) words = syncedAt ? `${shortWhen(syncedAt)} 时没有事要你处理` : '还没同步';
+    else if (live) sub.push('现在没有在等你的事');
+    else if (desktop) sub.push(SYNCING);
+  }
+  const staleLine: string = stale && syncedAt ? `Covey ${stale}，数据停留在 ${shortWhen(syncedAt)}` : '';
+  return (
+    <ConclusionBand
+      label={<span className="nb-l1t">{stale && syncedAt ? `${shortWhen(syncedAt)} 时` : '现在'}</span>}
+      n={n}
+      words={wordsNode ?? words}
+      breathe={breathe}
+      sub={staleLine ? <><span className="nb-stale">{staleLine}</span>{sub.length ? <><br />{sub.join('，')}</> : null}</> : sub.join('，')}
+      counts={counts}
+    >
+      {/* 只有 1 件时下面的卡就是它，结论带不再重复 */}
+      {act > 1 && firstLine ? <TodoBar>{oneLineText(firstLine, 60)}</TodoBar> : null}
+      <StateBar legend={false} parts={stateParts} />
+    </ConclusionBand>
+  );
+};
+
+const BoardConclusionLive: React.FC<BoardConclusionProps> = (props) => {
+  const syncedAtIso: string | null = useSyncedAt();
+  const now: number = useTick(30000);
+  return <BoardConclusionRender {...props} syncedAtIso={syncedAtIso} now={now} />;
+};
+
+const BoardConclusionBand: React.FC<BoardConclusionProps> = (props) => {
+  const paneActive: boolean = usePaneActive();
+  return paneActive
+    ? <BoardConclusionLive {...props} />
+    : <BoardConclusionRender {...props} syncedAtIso={null} now={0} />;
 };
 
 /** 结论带下面那条“要你做”：最急的那一件是谁、什么事 */
@@ -567,20 +677,19 @@ function firstAsk(a: Asks, qBy: Map<string, QuestionView>, snap: SnapshotRespons
 
 const Board: React.FC = () => {
   const desktop: boolean = useIsDesktop();
+  const paneActive: boolean = usePaneActive();
   const { data: snap } = useSnapshot();
   // 线上快照到达前画的是本地缓存：正常渲染卡片和列表，但不按时间触发“多久没同步”“可能卡住”类告警
   const live: boolean = useSnapshotLive();
-  // 同步时刻单独订阅（lib/syncMeta.ts）：Covey 每推一批它就变，不再带着整份快照换新
-  const syncedAtIso: string | null = useSyncedAt();
   const { data: st } = useStats();
   const { data: tidy } = useTidy();
   const pend = usePending();
   const upMark: string = useUpgradeMark();
   const now: number = useTick(30000);
   // 新来一件事、一个话题做完时，卡和行滑到新位置，不是一下跳过去（flip.ts）
-  // 手机不做 FLIP（点去回答时不等动画，且手机看板一屏装不下几张卡）
-  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow', desktop);
-  const flipRail = useFlip<HTMLElement>('.br-card, .br-drow', desktop);
+  // 手机与保活隐藏态不做 FLIP，避免后台切走后仍全量测量布局
+  const flipMain = useFlip<HTMLDivElement>('.nb-act, .nb-rows > *, .nb-sh, .br-card, .br-drow', desktop && paneActive);
+  const flipRail = useFlip<HTMLElement>('.br-card, .br-drow', desktop && paneActive);
   const computed = useMemo(() => {
     if (!snap) return null;
     const topics: SnapshotTopic[] = snap.topics.filter((t: SnapshotTopic) => t.kind === 'topic');
@@ -624,9 +733,6 @@ const Board: React.FC = () => {
   const { waiting, stopped, stuck, projects: halted } = a;
   const c = askCounts(a);
   const act: number = askSum(c);
-  // Covey 停推了（超过 3 分钟没同步）：右上和结论带都照实说；缓存态不按旧时间戳报停推
-  const stale: string = live ? staleWords(syncedAtIso, now * 1000) : '';
-  const syncedAt: number | null = syncedAtIso ? Date.parse(syncedAtIso) / 1000 : null;
   // 结论带：按 PRESSING 说最急的；等你、停住了时数字旁的点慢慢呼吸
   const breathe: ToneKey | null = c.waiting ? 'waiting' : c.stopped ? 'stopped' : null;
   const sub: string[] = [];
@@ -648,23 +754,18 @@ const Board: React.FC = () => {
   }
   if (running.length && words !== '件在做') sub.push(`${running.length} 件在做`);
   if (unread.length && words !== '个结果没看') sub.push(`${unread.length} 个结果没看`);
-  if (!n) {
-    if (stale) words = syncedAt ? `${shortWhen(syncedAt)} 时没有事要你处理` : '还没同步';
-    else if (live) sub.push('现在没有在等你的事');
-    else if (desktop) sub.push(SYNCING);
-  }
   if (!act && n) sub.unshift('暂无待处理');
-  // 停推的那句单独一行在最前（灰字），不和件数挤在一句里折行
-  const staleLine: string = stale && syncedAt ? `Covey ${stale}，数据停留在 ${shortWhen(syncedAt)}` : '';
   const firstLine: string = firstAsk(a, qBy, viewSnap);
   const runningOnlyCount: number = Math.max(0, running.length - queuedCount);
   const band = (
-    <ConclusionBand
-      label={<span className="nb-l1t">{stale && syncedAt ? `${shortWhen(syncedAt)} 时` : '现在'}</span>}
+    <BoardConclusionBand
+      live={live}
+      desktop={desktop}
       n={n}
-      words={wordsNode ?? words}
+      baseWords={words}
+      wordsNode={wordsNode}
       breathe={breathe}
-      sub={staleLine ? <><span className="nb-stale">{staleLine}</span>{sub.length ? <><br />{sub.join('，')}</> : null}</> : sub.join('，')}
+      baseSub={sub}
       counts={[
         ['waiting', c.waiting],
         ['stopped', c.stopped],
@@ -676,11 +777,10 @@ const Board: React.FC = () => {
         ...(cancelledCount ? [['cancelled', cancelledCount] as [ToneKey, number]] : []),
         ...(idleCount ? [['idle', idleCount] as [ToneKey, number]] : []),
       ]}
-    >
-      {/* 只有 1 件时下面的卡就是它，结论带不再重复 */}
-      {act > 1 && firstLine ? <TodoBar>{oneLineText(firstLine, 60)}</TodoBar> : null}
-      <StateBar legend={false} parts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unread.length], ['running', runningOnlyCount], ['queued', queuedCount]]} />
-    </ConclusionBand>
+      act={act}
+      firstLine={firstLine}
+      stateParts={[['waiting', c.waiting], ['stopped', c.stopped], ['stuck', c.stuck], ['result', unread.length], ['running', runningOnlyCount], ['queued', queuedCount]]}
+    />
   );
   // 右栏顺序：最近交付 → 本机长命令 → 定时回看 → 机器 → 用量一行 → 额度；块的内容和样式在 BoardRail.tsx
   const rail = <BoardRail st={st} topics={topics} />;
@@ -691,9 +791,6 @@ const Board: React.FC = () => {
   const settingsAria: string = hasSettingsDot
     ? `设置（${[pendingWords(pend), upMark].filter(Boolean).join('，')}）`
     : '设置';
-  const mobileSyncText: string = live
-    ? stale || (syncedAt ? `已同步 ${shortWhen(syncedAt, now)}` : '已同步')
-    : SYNCING;
   const mobileBody = (
     <div className="m-board-body" data-testid="mobile-board-body">
       <div className="m-kpi-strip" aria-label="状态总览" data-testid="mobile-board-kpi">
@@ -754,7 +851,7 @@ const Board: React.FC = () => {
           <span>在飞书发一条任务，或点消息大厅右上角「+」新建话题。</span>
         </div>
       ) : null}
-      <Updated at={syncedAtIso} live={live} quiet />
+      <BoardUpdated live={live} quiet />
     </div>
   );
   const mainBody = (
@@ -789,7 +886,7 @@ const Board: React.FC = () => {
           <span>在飞书发一条任务，或点左侧新建话题。</span>
         </div>
       ) : null}
-      <Updated at={syncedAtIso} live={live} quiet={false} />
+      <BoardUpdated live={live} quiet={false} />
     </>
   );
   return (
@@ -798,15 +895,13 @@ const Board: React.FC = () => {
         {desktop ? (
           <Head
             title="看板"
-            right={live
-              ? <span className={`nb-synced${stale ? ' stale' : ''}`}><SyncDot at={syncedAtIso} />{stale || (desktop ? '已同步' : '')}</span>
-              : <span className="nb-synced" role="status">{SYNCING}</span>}
+            right={<BoardDesktopSync live={live} desktop={desktop} />}
           />
         ) : (
           <header className="m-hdr" data-testid="mobile-board-header">
             <div className="m-hdr-left">
               <h1 className="m-hdr-title">看板</h1>
-              <span className={`m-hdr-sub${stale ? ' is-stale' : ''}`}>{mobileSyncText}</span>
+              <BoardMobileSync live={live} />
             </div>
             <div className="m-hdr-right">
               <Link to="/settings" className="m-ico-btn m-settings-btn" aria-label={settingsAria} data-testid="mobile-settings-btn">

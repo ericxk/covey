@@ -794,3 +794,144 @@ test('?seq= 定位补拉失败、空结果或未推进最早序号时只拉一�
   const olderCalls = conv.match(/\bolderBannerState\(/gu) ?? [];
   assert.equal(olderCalls.length, 1, 'Conversation.tsx 只保留一处有效的 olderBannerState 调用');
 });
+
+test('保活解耦与防抖落盘：预览签原地替换不发淘汰事件，显式关签才淘汰；切页不阻塞同步写存储', async () => {
+  const WT = await import('../client/src/cv/workTabs.ts');
+  const SL = await import('../client/src/cv/splitLayout.ts');
+  const BI = await import('../client/src/cv/bgInert.ts');
+
+  assert.equal(typeof WT.getClosedWorkTabs, 'function', 'workTabs 需导出 getClosedWorkTabs');
+  assert.equal(typeof WT.flushWorkTabsStorage, 'function', 'workTabs 需导出 flushWorkTabsStorage');
+  assert.equal(typeof SL.flushSplitStorage, 'function', 'splitLayout 需导出 flushSplitStorage');
+
+  // 模拟 localStorage / sessionStorage，验证切页时不立刻同步写盘，显式 flush 后落盘
+  const localMap = new Map();
+  const sessionMap = new Map();
+  let localWrites = 0;
+  let sessionWrites = 0;
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    localStorage: {
+      getItem: (k) => (localMap.has(k) ? localMap.get(k) : null),
+      setItem: (k, v) => { localWrites += 1; localMap.set(k, String(v)); },
+      removeItem: (k) => { localMap.delete(k); },
+    },
+    sessionStorage: {
+      getItem: (k) => (sessionMap.has(k) ? sessionMap.get(k) : null),
+      setItem: (k, v) => { sessionWrites += 1; sessionMap.set(k, String(v)); },
+      removeItem: (k) => { sessionMap.delete(k); },
+    },
+    setTimeout: (fn) => setTimeout(fn, 5000),
+    clearTimeout: (id) => clearTimeout(id),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  };
+  try {
+    const seq0 = WT.getClosedWorkTabs().seq;
+    WT.markPendingPreview({ type: 'topic', key: 't-prev-1' });
+    WT.syncRouteToWorkTabs('/topics/t-prev-1');
+    WT.markPendingPreview({ type: 'topic', key: 't-prev-2' });
+    WT.syncRouteToWorkTabs('/topics/t-prev-2');
+    assert.equal(WT.getClosedWorkTabs().seq, seq0, '预览签原地替换不得把旧话题记为显式关闭淘汰');
+    assert.equal(localWrites, 0, '切页热路径不触发同步 localStorage.setItem');
+    WT.flushWorkTabsStorage();
+    assert.ok(localWrites > 0, 'flushWorkTabsStorage 立即将挂起变更写入 localStorage');
+
+    WT.closeWorkTab({ type: 'topic', key: 't-prev-2' }, '/topics/t-prev-2');
+    assert.equal(WT.getClosedWorkTabs().seq, seq0 + 1, '显式关闭标签必须发出淘汰批次');
+    assert.deepEqual(WT.getClosedWorkTabs().ids, ['topic:t-prev-2']);
+
+    SL.syncExternalUrlToSplit('/topics/t-split-a');
+    assert.equal(sessionWrites, 0, '分屏状态变更热路径不触发同步 sessionStorage.setItem');
+    SL.flushSplitStorage();
+    assert.ok(sessionWrites > 0, 'flushSplitStorage 立即将分屏状态写入 sessionStorage');
+  } finally {
+    WT.flushWorkTabsStorage();
+    SL.flushSplitStorage();
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+  }
+
+  // bgInert：桌面快切可用 skipInert 仅挂 aria-hidden，避免切 1 万节点 .app.inert 触发长任务
+  const attrs = new Map();
+  const fakeEl = {
+    inert: false,
+    setAttribute: (k, v) => attrs.set(k, v),
+    removeAttribute: (k) => attrs.delete(k),
+  };
+  const lock = BI.createBackgroundInertLock(() => fakeEl);
+  const releaseAria = lock.acquire({ skipInert: true });
+  assert.equal(fakeEl.inert, false, 'skipInert 模式不切换整树 inert');
+  assert.equal(attrs.get('aria-hidden'), 'true');
+  releaseAria();
+  assert.equal(attrs.has('aria-hidden'), false);
+});
+
+test('保活真冻结、隐藏停轮询、活动房退避与切页首屏拆包接线守卫', () => {
+  // 1. keepAlive.tsx：去匿名 render、PaneContext 移入 FreezeGate 内、隐藏同步关闸、支持 evict 与 useFrozenExternalStore
+  const ka = read('lib/keepAlive.tsx');
+  assert.doesNotMatch(ka, /render=\{\(\) => dynamic\.render\(slotKey\)\}/u, '动态槽不再传匿名箭头 render 击穿 React.memo(Pane)');
+  assert.match(ka, /export function useFrozenExternalStore\b/u, 'keepAlive.tsx 需导出 useFrozenExternalStore');
+  assert.match(ka, /evict\?:/u, 'KeepDynamicSpec 需支持显式淘汰批次 evict');
+  const gateIdx = ka.indexOf('<FreezeGate open={live}>');
+  const bodyPaneCtxIdx = ka.indexOf('<PaneContext.Provider value={paneCtx}>', gateIdx);
+  assert.ok(gateIdx > 0 && bodyPaneCtxIdx > gateIdx, 'PaneContext.Provider 须放进 FreezeGate 内部，防止隐藏页穿透重渲染');
+  assert.match(ka, /const live: boolean = active && /u, 'active 变 false 当帧同步关闸');
+
+  // 2. Shell.tsx & WorkTabBar.tsx：解耦 keepKeys、剥离 splitStageBundle 对 data 依赖、合并切页同步、滚轮首行短路、冷启深链预加载与弹层懒加载
+  const shell = shellSrc();
+  assert.match(shell, /useClosedWorkTabs\(\)/u, 'Shell 用显式关闭批次驱动动态槽淘汰，不随预览签替换驱逐');
+  assert.doesNotMatch(shell, /keepKeys,/u, 'Shell 不再按 workTabs 构造 keepKeys 逐出替换掉的预览签');
+  const bundleDeps = shell.match(/\}, \[([^\]]*viewportWidth[^\]]*)\]\);/u);
+  assert.ok(bundleDeps, 'splitStageBundle 依赖数组存在');
+  assert.doesNotMatch(bundleDeps[1], /\bdata\b|\bfetched\b/u, 'splitStageBundle 不依赖 data/fetched，避免快照刷新重建全部槽位');
+  assert.match(shell, /syncExternalUrlToSplit\(loc\.pathname, loc\.search, loc\.hash\);\s*syncRouteToWorkTabs\(loc\.pathname, loc\.search\);/u, 'Shell 在同一 layoutEffect 合并分屏与工作签同步');
+  assert.match(shell, /isWorkTabPreview\(/u, '滚轮预览监听在非预览态首行短路');
+  assert.match(shell, /preloadRoute\(loc\.pathname\)/u, '冷启深链与快照并行预加载目标页分包');
+  assert.match(shell, /React\.lazy\(\(\) => import\('\.\/QuickSwitch'\)/u, 'Shell 懒加载隐藏弹层 QuickSwitch');
+  assert.match(shell, /React\.lazy\(\(\) => import\('\.\/AvatarLightbox'\)/u, 'Shell 懒加载隐藏弹层 AvatarLightbox');
+  assert.match(shell, /React\.lazy\(\(\) => import\('\.\/ProjectAvatarPicker'\)/u, 'Shell 懒加载隐藏弹层 ProjectAvatarPicker');
+  const tabBar = read('cv/WorkTabBar.tsx');
+  assert.doesNotMatch(tabBar, /syncRouteToWorkTabs\(/u, 'WorkTabBar 删除重复的路由同步，交由 Shell 合并为单次渲染');
+
+  // 3. Board.tsx & BoardRail.tsx：懒加载 ProcessStream、拆分同步时钟并按 paneActive 控 useFlip、取消 BoardRail 整块等待
+  const board = read('cv/Board.tsx');
+  assert.doesNotMatch(board, /^import\s+\{[^}]*ProcessStream[^}]*\}\s+from\s+'\.\/Waterfall';/mu, 'Board 不静态引入 Waterfall/ProcessStream，斩断 vendor-markdown 首屏依赖');
+  assert.match(board, /React\.lazy\(\(\) => import\('\.\/Waterfall'\)/u, 'Board 按需懒加载 ProcessStream');
+  const boardBody = board.slice(board.indexOf('const Board: React.FC'));
+  assert.doesNotMatch(boardBody, /useSyncedAt\(\)/u, 'Board 主体不再直接订阅 useSyncedAt，避免每秒整页重绘');
+  assert.match(boardBody, /useFlip<HTMLDivElement>\([^)]*desktop && paneActive\)/u, 'Board 主区 useFlip 绑定 paneActive');
+  assert.match(boardBody, /useFlip<HTMLElement>\([^)]*desktop && paneActive\)/u, 'Board 右栏 useFlip 绑定 paneActive');
+  const rail = read('cv/BoardRail.tsx');
+  assert.doesNotMatch(rail, /\bextraReady\b/u, 'BoardRail 取消三接口整块捆绑等待');
+
+  // 4. hooks：隐藏停轮询、补齐 quietWhenHidden、活动房同游标退避、hoverProject 接入预取队列
+  const auxHook = read('hooks/use-settings-data.ts');
+  assert.match(auxHook, /refetchInterval:\s*false\b/u, 'useAux 隐藏时显式关闭 refetchInterval');
+  const turnsHook = read('hooks/use-turns.ts');
+  assert.match(turnsHook, /useFrozenExternalStore\(/u, 'useTurns 使用 useFrozenExternalStore 冻结隐藏页待确认叠加订阅');
+  assert.equal((turnsHook.match(/\.\.\.quietWhenHidden\(live\)/gu) ?? []).length, 2, 'useTurns 与 useRoomTurns 均补齐 quietWhenHidden(live)');
+  assert.match(turnsHook, /roomSameCursorStreak/u, '活动房同游标无变化轮询需退避降频');
+  const projHook = read('hooks/use-project.ts');
+  assert.match(projHook, /\.\.\.quietWhenHidden\(live\)/u, 'useProjectDetail 补齐 quietWhenHidden(live)');
+  assert.match(projHook, /enqueuePrefetch\(/u, 'hoverProject / prefetchProject 接入统一预取队列');
+
+  // 5. QuickSwitch.tsx、pages.tsx、Settings.tsx：快切性能与首屏拆包
+  const qs = read('cv/QuickSwitch.tsx');
+  assert.match(qs, /skipInert:\s*desktop/u, '桌面 ⌘K 跳过全树 inert 切换');
+  assert.match(qs, /useDeferredValue\(/u, '⌘K 过滤使用 useDeferredValue 保持打字流畅');
+  assert.match(qs, /React\.memo(?:<[^>]+>)?\(/u, '⌘K 列表行使用 React.memo 避免上下键整表重绘');
+  assert.match(qs, /prefetchProject\(/u, '⌘K 支持预取选中专项详情');
+  const pages = read('cv/pages.tsx');
+  assert.match(pages, /export function lazyPage\b/u, 'pages.tsx 导出 lazyPage 供子页复用');
+  assert.match(pages, /export function preloadRoute\b/u, 'pages.tsx 导出 preloadRoute 供冷启深链预加载');
+  const warmLine = pages.match(/const WARM:[^\n]+/u)?.[0] ?? '';
+  assert.ok(warmLine.length > 0 && !warmLine.includes('SettingsPage'), 'WARM 空闲预加载移出 SettingsPage');
+  const settings = read('cv/Settings.tsx');
+  assert.doesNotMatch(settings, /^import\s+\{[^}]*MemoryPane[^}]*\}\s+from\s+'\.\/MemoryCenter';/mu, 'Settings 不静态引入 MemoryCenter');
+  assert.match(settings, /lazyPage\(\(\) => import\('\.\/MemoryCenter'\)/u, 'Settings 按子标签懒加载 MemoryCenter');
+  assert.match(settings, /lazyPage\(\(\) => import\('\.\/Workspace'\)/u, 'Settings 按子标签懒加载 Workspace');
+  assert.match(settings, /lazyPage\(\(\) => import\('\.\/UsagePage'\)/u, 'Settings 按子标签懒加载 UsagePage');
+  assert.match(settings, /lazyPage\(\(\) => import\('\.\/Upgrade'\)/u, 'Settings 按子标签懒加载 Upgrade');
+  assert.match(settings, /lazyPage\(\(\) => import\('\.\/Quota'\)/u, 'Settings 按子标签懒加载 Quota');
+});

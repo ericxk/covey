@@ -18,34 +18,59 @@ import { useMemoryMode, useQuota, useSchedules, useSettings, useSnapshot, useUpg
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { SettingsHome } from './SettingsHome';
+import { lazyPage } from './pages';
 import { parseWorkRoute, useLastWorkPath } from './workTabs';
 import { schedulesOn } from './schedules';
-import { MainMemory } from './MainMemory';
-import { UsagePanel } from './UsagePage';
-import { UpgradePanel } from './Upgrade';
-import { QuotaPanel } from './Quota';
 import { QUOTA_TAB, capsuleOf, quotaOn, quotaSummary } from './quota';
 import { UPGRADE_TAB, upgradeMark, upgradeOn } from './upgrade';
 import { ABOUT_TAB, aboutOf } from './about';
-import { AboutTab } from './settings/AboutTab';
 import { canDo } from './webOps';
 import { Head } from './Shell';
 import * as RP from './reposPage';
 import { MEMORY_TAB, WORKSPACE_TAB, memoryPending, movedTo, settingsTabs, settingsTabsLeft, withSearch, workspaceOn, workspacePending } from './pathsDevices';
 import { GENERAL_TAB, USAGE_TAB, aboutTargetPath, composeSettingsTabs, groupSettingsTabs, resolveStaticNavFlags } from './settingsNav';
 import { useSettingsOps, type Ops } from './settingsOps';
-import { MemoryPane } from './MemoryCenter';
-import { WorkspacePane } from './Workspace';
 import { countByTab, filterGroups, searchGroups, type SearchGroup } from './settingsSearch';
 import './settings.css';
-import { GeneralTab } from './settings/GeneralTab';
-import { ProxyTab } from './settings/ProxyTab';
-import { TopicTab, WorkspaceTab, GroupsTab } from './settings/LegacyTabs';
-import { ConfigTab, MainTab } from './settings/ConfigTab';
-import { PluginsTab } from './settings/PluginsTab';
 import { SearchResults, SearchBox } from './settings/SearchResults';
 import { PLUGINS_TAB, PLUGINS_TO, findProxyPluginPage, pluginsAttentionCount, pluginsHomeSummary, pluginsSupported } from './plugins';
 import './settings-paper.css';
+
+const MainMemory = lazyPage(() => import('./MainMemory').then((m) => ({ default: m.MainMemory })));
+const UsagePanel = lazyPage(() => import('./UsagePage').then((m) => ({ default: m.UsagePanel })));
+const UpgradePanel = lazyPage(() => import('./Upgrade').then((m) => ({ default: m.UpgradePanel })));
+const QuotaPanel = lazyPage(() => import('./Quota').then((m) => ({ default: m.QuotaPanel })));
+const AboutTab = lazyPage(() => import('./settings/AboutTab').then((m) => ({ default: m.AboutTab })));
+const MemoryPane = lazyPage(() => import('./MemoryCenter').then((m) => ({ default: m.MemoryPane })));
+const WorkspacePane = lazyPage(() => import('./Workspace').then((m) => ({ default: m.WorkspacePane })));
+const GeneralTab = lazyPage(() => import('./settings/GeneralTab').then((m) => ({ default: m.GeneralTab })));
+const ProxyTab = lazyPage(() => import('./settings/ProxyTab').then((m) => ({ default: m.ProxyTab })));
+const TopicTab = lazyPage(() => import('./settings/LegacyTabs').then((m) => ({ default: m.TopicTab })));
+const WorkspaceTab = lazyPage(() => import('./settings/LegacyTabs').then((m) => ({ default: m.WorkspaceTab })));
+const GroupsTab = lazyPage(() => import('./settings/LegacyTabs').then((m) => ({ default: m.GroupsTab })));
+const LazyConfigTab = lazyPage(() => import('./settings/ConfigTab').then((m) => ({ default: m.ConfigTab })));
+const LazyMainTab = lazyPage(() => import('./settings/ConfigTab').then((m) => ({ default: m.MainTab })));
+const PluginsTab = lazyPage(() => import('./settings/PluginsTab').then((m) => ({ default: m.PluginsTab })));
+
+function preloadSettingsTab(key: string): void {
+  const loaders: Record<string, { preload: () => Promise<unknown> }> = {
+    general: GeneralTab,
+    config: LazyConfigTab,
+    main: LazyMainTab,
+    proxy: ProxyTab,
+    topic: TopicTab,
+    groups: GroupsTab,
+    workspace: WorkspacePane,
+    memory: MemoryPane,
+    plugins: PluginsTab,
+    usage: UsagePanel,
+    quota: QuotaPanel,
+    upgrade: UpgradePanel,
+    about: AboutTab,
+  };
+  const hit = loaders[key];
+  if (hit) void hit.preload().catch(() => undefined);
+}
 
 const TAB_ICONS: Record<string, React.FC<{ 'aria-hidden'?: boolean }>> = {
   general: SlidersHorizontal,
@@ -109,9 +134,9 @@ const Body: React.FC<{ data: SettingsData; tab: string; ops: Ops; sessions?: Rea
   if (isErr(page)) return <ErrorPage error={page.error} />;
   if (!page) return <ErrorPage error="这一页还没同步过来，稍后刷新试试" />;
   switch (tab) {
-    case 'config': return <ConfigTab p={page as SettingsConfigPage} hasProxy={isProxyPage(data.proxy) || Boolean(proxyTarget)} proxyTarget={proxyTarget} ops={ops} />;
+    case 'config': return <LazyConfigTab p={page as SettingsConfigPage} hasProxy={isProxyPage(data.proxy) || Boolean(proxyTarget)} proxyTarget={proxyTarget} ops={ops} />;
     case 'topic': return <TopicTab p={page as SettingsTopicPage} ops={ops} />;
-    case 'main': return <MainTab p={page as SettingsMainPage} ops={ops} />;
+    case 'main': return <LazyMainTab p={page as SettingsMainPage} ops={ops} />;
     case 'workspace': return <WorkspaceTab p={page as SettingsWorkspacePage} ops={ops} />;
     case 'groups': return <GroupsTab p={page as SettingsGroupsPage} ops={ops} />;
     case 'proxy': return <ProxyTab p={page as SettingsProxyPage} extensions={cfg?.extensions} ops={ops} feishu={f} />;
@@ -309,55 +334,57 @@ const SettingsPage: React.FC = () => {
   const contentNode = q.isLoading ? (showSkel ? <SettingsSkeleton /> : null)
     : snap ? (
       <div className="st-body">
-        {searching ? (
-          <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} nextCtx={nextCtx} onNavigate={clearSearch} />
-        ) : tab === WORKSPACE_TAB.key && !oldWorkspace ? (
-          <>
-            <h2 className="st-ph">{WORKSPACE_TAB.label}</h2>
-            <WorkspacePane />
-          </>
-        ) : tab === MEMORY_TAB.key ? (
-          <>
-            <h2 className="st-ph">{MEMORY_TAB.label}</h2>
-            {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
-          </>
-        ) : tab === PLUGINS_TAB.key ? (
-          <PluginsTab
-            supported={pluginsOn}
-            sub={sub}
-            pageId={pageId}
-            index={pluginsQ.data?.data ?? null}
-            indexLoading={pluginsQ.isLoading}
-            indexError={pluginsQ.isError}
-            about={about}
-            onRetryIndex={() => void pluginsQ.refetch()}
-          />
-        ) : tab === USAGE_TAB.key ? (
-          <>
-            <h2 className="st-ph">{USAGE_TAB.label}</h2>
-            <UsagePanel />
-          </>
-        ) : tab === ABOUT_TAB.key ? (
-          <>
-            <h2 className="st-ph">关于本机</h2>
-            <AboutTab about={about} />
-          </>
-        ) : tab === UPGRADE_TAB.key ? (
-          <>
-            <h2 className="st-ph">更新与关于</h2>
-            <UpgradePanel about={about} aboutOpenDefault={sp.get('at') === 'about'} />
-          </>
-        ) : tab === QUOTA_TAB.key ? (
-          <>
-            <h2 className="st-ph">{QUOTA_TAB.label}</h2>
-            <QuotaPanel />
-          </>
-        ) : (
-          <>
-            <h2 className="st-ph">{pageTitle}</h2>
-            <Body data={snap.data} tab={tab ?? GENERAL_TAB.key} ops={ops} sessions={sessionsNode} proxyTarget={proxyPluginPath} />
-          </>
-        )}
+        <Suspense fallback={<SettingsSkeleton />}>
+          {searching ? (
+            <SearchResults found={found} q={query} ops={ops} moreNote={moreNote} nextCtx={nextCtx} onNavigate={clearSearch} />
+          ) : tab === WORKSPACE_TAB.key && !oldWorkspace ? (
+            <>
+              <h2 className="st-ph">{WORKSPACE_TAB.label}</h2>
+              <WorkspacePane />
+            </>
+          ) : tab === MEMORY_TAB.key ? (
+            <>
+              <h2 className="st-ph">{MEMORY_TAB.label}</h2>
+              {mem.mode === 'v37' ? <MainMemory /> : <MemoryPane sub={sub} />}
+            </>
+          ) : tab === PLUGINS_TAB.key ? (
+            <PluginsTab
+              supported={pluginsOn}
+              sub={sub}
+              pageId={pageId}
+              index={pluginsQ.data?.data ?? null}
+              indexLoading={pluginsQ.isLoading}
+              indexError={pluginsQ.isError}
+              about={about}
+              onRetryIndex={() => void pluginsQ.refetch()}
+            />
+          ) : tab === USAGE_TAB.key ? (
+            <>
+              <h2 className="st-ph">{USAGE_TAB.label}</h2>
+              <UsagePanel />
+            </>
+          ) : tab === ABOUT_TAB.key ? (
+            <>
+              <h2 className="st-ph">关于本机</h2>
+              <AboutTab about={about} />
+            </>
+          ) : tab === UPGRADE_TAB.key ? (
+            <>
+              <h2 className="st-ph">更新与关于</h2>
+              <UpgradePanel about={about} aboutOpenDefault={sp.get('at') === 'about'} />
+            </>
+          ) : tab === QUOTA_TAB.key ? (
+            <>
+              <h2 className="st-ph">{QUOTA_TAB.label}</h2>
+              <QuotaPanel />
+            </>
+          ) : (
+            <>
+              <h2 className="st-ph">{pageTitle}</h2>
+              <Body data={snap.data} tab={tab ?? GENERAL_TAB.key} ops={ops} sessions={sessionsNode} proxyTarget={proxyPluginPath} />
+            </>
+          )}
+        </Suspense>
       </div>
     ) : q.isError ? (
       <ErrorPage error="设置没读出来，检查网络后再试试" onRetry={() => void q.refetch()} />
@@ -390,6 +417,8 @@ const SettingsPage: React.FC = () => {
                       key={t.key}
                       to={`/settings/${t.key}`}
                       onClick={clearSearch}
+                      onMouseEnter={() => preloadSettingsTab(t.key)}
+                      onFocus={() => preloadSettingsTab(t.key)}
                       data-testid={`settings-nav-${t.key}`}
                       className={({ isActive }) => ['st-gitem', isActive && !searching ? 'on' : '', searching && !counts[t.key] ? 'dim' : ''].filter(Boolean).join(' ')}
                     >

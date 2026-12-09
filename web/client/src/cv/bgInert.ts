@@ -10,21 +10,29 @@ export interface InertTarget {
   removeAttribute(name: string): void;
 }
 
+export interface InertAcquireOptions {
+  /** 桌面模态框自带焦点围栏时跳过整树 inert 切换，仅挂 aria-hidden，避免万级节点样式与无障碍树重算 */
+  skipInert?: boolean;
+}
+
 export interface InertLockController {
-  acquire(): () => void;
+  acquire(opts?: InertAcquireOptions): () => void;
   depth(): number;
 }
 
 /** 创建可单测的背景 inert 引用计数锁 */
 export function createBackgroundInertLock(resolveTarget: () => InertTarget | null): InertLockController {
   let count = 0;
+  let inertCount = 0;
   let lockedEl: InertTarget | null = null;
 
-  const apply = (on: boolean): void => {
-    const el: InertTarget | null = on ? resolveTarget() : (lockedEl ?? resolveTarget());
+  const sync = (): void => {
+    const wantAria: boolean = count > 0;
+    const wantInert: boolean = inertCount > 0;
+    const el: InertTarget | null = wantAria ? (lockedEl ?? resolveTarget()) : (lockedEl ?? resolveTarget());
     if (!el) return;
-    el.inert = on;
-    if (on) {
+    if (el.inert !== wantInert) el.inert = wantInert;
+    if (wantAria) {
       el.setAttribute('aria-hidden', 'true');
       lockedEl = el;
     } else {
@@ -34,15 +42,18 @@ export function createBackgroundInertLock(resolveTarget: () => InertTarget | nul
   };
 
   return {
-    acquire(): () => void {
+    acquire(opts?: InertAcquireOptions): () => void {
       let released = false;
+      const useInert: boolean = !opts?.skipInert;
       count += 1;
-      if (count === 1) apply(true);
+      if (useInert) inertCount += 1;
+      sync();
       return (): void => {
         if (released) return;
         released = true;
         count = Math.max(0, count - 1);
-        if (count === 0) apply(false);
+        if (useInert) inertCount = Math.max(0, inertCount - 1);
+        sync();
       };
     },
     depth: (): number => count,
@@ -55,9 +66,10 @@ const defaultLock: InertLockController = createBackgroundInertLock(() => {
 });
 
 /** 模态弹层打开期间锁定背景主容器，关闭或卸载时自动释放 */
-export function useBackgroundInert(active: boolean): void {
+export function useBackgroundInert(active: boolean, opts?: InertAcquireOptions): void {
+  const skipInert: boolean = Boolean(opts?.skipInert);
   useEffect(() => {
     if (!active) return undefined;
-    return defaultLock.acquire();
-  }, [active]);
+    return defaultLock.acquire(skipInert ? { skipInert: true } : undefined);
+  }, [active, skipInert]);
 }

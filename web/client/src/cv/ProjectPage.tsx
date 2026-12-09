@@ -6,8 +6,12 @@ import type { SnapshotProject, SnapshotResponse, SnapshotTopic } from '@shared/a
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { useReport, useRoomTurns, useSnapshot, useSnapshotTier, type SnapshotTier } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
+import { whenIdle } from '@client/src/lib/idle';
 import { dayKey, shortWhen } from './format';
 import { Head } from './Shell';
+import { Conversation } from './Conversation';
+import { SessionChip } from './SessionChip';
+import { lazyPage } from './pages';
 import { Pill, useTick } from './ui';
 import { haltWords, isHalted, leadOf, metrics, ownTopics, projectKeyOfPath, projectNote, projectPill, type ProjectMetrics } from './projectData';
 import { pictureUrl, RoleAvatar, TopicBadge } from './RoleAvatar';
@@ -44,10 +48,8 @@ import './m/project-brief.css';
  * 不等对话、编辑器那几大块一起下载解析完。 */
 type View = 'chat' | 'brief' | 'memory';
 
-const Conversation = React.lazy(() => import('./Conversation').then((m) => ({ default: m.Conversation })));
-const SessionChip = React.lazy(() => import('./SessionChip').then((m) => ({ default: m.SessionChip })));
-const ProjectBriefOne = React.lazy(() => import('./ProjectBriefOne'));
-const ProjectMemory = React.lazy(() => import('./ProjectMemory'));
+const ProjectBriefOne = lazyPage(() => import('./ProjectBriefOne'));
+const ProjectMemory = lazyPage(() => import('./ProjectMemory'));
 
 /** 电脑单层 44px 页头内联三分段页签：对话 | 简报 | 记忆 */
 const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => {
@@ -57,10 +59,25 @@ const ProjectTabs: React.FC<{ base: string; view: View }> = ({ base, view }) => 
     ['memory', '/memory', '记忆'],
   ];
   const on = (v: View): string => (view === v ? 'on' : '');
+  const warm = (v: View): void => {
+    if (v === 'brief') void ProjectBriefOne.preload().catch(() => undefined);
+    else if (v === 'memory') void ProjectMemory.preload().catch(() => undefined);
+  };
   return (
     <div className="tabs" role="tablist" aria-label="专项视图">
       {items.map(([v, path, label]) => (
-        <Link key={v} to={`${base}${path}`} className={on(v)} role="tab" aria-selected={view === v} data-testid={`project-tab-${v}`}>{label}</Link>
+        <Link
+          key={v}
+          to={`${base}${path}`}
+          className={on(v)}
+          role="tab"
+          aria-selected={view === v}
+          data-testid={`project-tab-${v}`}
+          onMouseEnter={() => warm(v)}
+          onFocus={() => warm(v)}
+        >
+          {label}
+        </Link>
       ))}
     </div>
   );
@@ -291,6 +308,10 @@ const ProjectPage: React.FC = () => {
   const phoneChat: boolean = !desktop && !!leadNow && (rest === '' || rest.startsWith('/chat') || rest.startsWith('/t/'));
   const room = useRoomTurns(phoneChat, phoneChat ? key : null, leadNow?.key ?? null, { scope: 'lead' });
   const closeSheet = useCallback((): void => setSheetOpen(false), []);
+  const leadRoom = useMemo(
+    () => (leadNow && key ? { scope: 'lead' as const, lead: { key: leadNow.key, project: key } } : undefined),
+    [leadNow?.key, key],
+  );
 
   useEffect(() => {
     setSheetOpen(false);
@@ -299,6 +320,9 @@ const ProjectPage: React.FC = () => {
   useEffect(() => {
     setSheetOpen(false);
   }, [loc.pathname]);
+  useEffect(() => whenIdle(() => {
+    void ProjectBriefOne.preload().catch(() => undefined);
+  }, 1500), []);
 
   if (!snap) return desktop ? null : (
     <>
@@ -437,7 +461,7 @@ const ProjectPage: React.FC = () => {
           desktop ? (
             <>
               <ProjectTabs base={base} view={view} />
-              {lead ? <Suspense fallback={null}><SessionChip topic={lead} /></Suspense> : null}
+              {lead ? <SessionChip topic={lead} /> : null}
               {canNewHere ? (
                 <Link to={newTo} className="btn sm" title={`在「${p.title}」下直接开新话题`} data-testid="project-new-topic-btn">
                   <Plus aria-hidden="true" />
@@ -479,7 +503,7 @@ const ProjectPage: React.FC = () => {
               topicKey={lead.key}
               mode="chat"
               who="负责人"
-              room={{ scope: 'lead', lead: { key: lead.key, project: p.key } }}
+              room={leadRoom}
               head={desktop ? undefined : room.data ? null : <div className="pj-skelbox"><ChatSkel /></div>}
               lead={desktop ? undefined : <BriefStrip p={p} snap={snap} base={base} />}
               readonly={isEnded ? <EndedReadOnlyBar p={p} finished={projStatus.finished} /> : undefined}

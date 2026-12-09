@@ -5,14 +5,16 @@ import React, { Suspense } from 'react';
 import { whenIdle } from '@client/src/lib/idle';
 
 type Mod<T> = { default: T };
-type LazyPage<T extends React.ComponentType> = React.LazyExoticComponent<T> & { preload: () => Promise<Mod<T>> };
+export type LazyPage<T extends React.ComponentType<never>> = React.LazyExoticComponent<T> & { preload: () => Promise<Mod<T>> };
 
 /** React.lazy 加一个 preload；模块已经加载过时同步交出去（React 读到同步完成的 then 就不挂起） */
-function lazyPage<T extends React.ComponentType>(load: () => Promise<Mod<T>>): LazyPage<T> {
-  let mod: Mod<T> | null = null;
-  let p: Promise<Mod<T>> | null = null;
-  const get = (): Promise<Mod<T>> => {
-    p ??= load().then((m: Mod<T>) => {
+export function lazyPage<P extends object = Record<string, never>>(
+  load: () => Promise<Mod<React.ComponentType<P>>>,
+): React.LazyExoticComponent<React.ComponentType<P>> & { preload: () => Promise<Mod<React.ComponentType<P>>> } {
+  let mod: Mod<React.ComponentType<P>> | null = null;
+  let p: Promise<Mod<React.ComponentType<P>>> | null = null;
+  const get = (): Promise<Mod<React.ComponentType<P>>> => {
+    p ??= load().then((m: Mod<React.ComponentType<P>>) => {
       mod = m;
       return m;
     }, (e: unknown) => {
@@ -21,11 +23,11 @@ function lazyPage<T extends React.ComponentType>(load: () => Promise<Mod<T>>): L
     });
     return p;
   };
-  const C = React.lazy((): Promise<Mod<T>> => {
+  const C = React.lazy((): Promise<Mod<React.ComponentType<P>>> => {
     if (mod) {
-      const done: Mod<T> = mod;
+      const done: Mod<React.ComponentType<P>> = mod;
       // 已经有了：then 同步回调，React.lazy 当场拿到，不挂起
-      return { then: (ok: (m: Mod<T>) => unknown) => ok(done) } as unknown as Promise<Mod<T>>;
+      return { then: (ok: (m: Mod<React.ComponentType<P>>) => unknown) => ok(done) } as unknown as Promise<Mod<React.ComponentType<P>>>;
     }
     return get();
   });
@@ -59,8 +61,29 @@ export const MemoryMoved = page(() => import('./MemoryCenter'));
 export const SchedulesPage = page(() => import('./SchedulesPage'));
 export const WorkbenchAppPage = page(() => import('./WorkbenchAppPage'));
 
-/** 首屏以后空闲时先取的页：常去的在前，一页一页取，不和首屏数据抢 */
-const WARM: readonly Page[] = [MobileLobbyPage, ButlerPage, ActivityPage, TopicPage, TopicsPage, ProjectsPage, ProjectPage, SettingsPage, SearchPage];
+/** 按当前路由立即并行预加载对应分包（用于冷启深链与快切回车，不等首屏快照到达） */
+export function preloadRoute(pathname: string): void {
+  const clean: string = pathname.split(/[?#]/u)[0] || '/';
+  let target: Page | null = null;
+  if (clean === '/lobby') target = MobileLobbyPage;
+  else if (clean === '/butler') target = ButlerPage;
+  else if (clean === '/activity') target = ActivityPage;
+  else if (clean === '/topics') target = TopicsPage;
+  else if (clean.startsWith('/topics/')) target = TopicPage;
+  else if (clean === '/projects') target = ProjectsPage;
+  else if (clean.startsWith('/projects/')) target = ProjectPage;
+  else if (clean === '/new') target = NewTopicPage;
+  else if (clean === '/settings' || clean.startsWith('/settings/')) target = SettingsPage;
+  else if (clean === '/search') target = SearchPage;
+  else if (clean === '/usage') target = UsageMoved;
+  else if (clean === '/memory' || clean.startsWith('/memory/')) target = MemoryMoved;
+  else if (clean === '/schedules') target = SchedulesPage;
+  else if (clean.startsWith('/apps/')) target = WorkbenchAppPage;
+  if (target) void target.preload().catch(() => undefined);
+}
+
+/** 首屏以后空闲时先取的页：常去的在前，一页一页取，不和首屏数据抢（移出设置大包避免看板首屏提前拉取 Settings/MemoryCenter） */
+const WARM: readonly Page[] = [MobileLobbyPage, ButlerPage, ActivityPage, TopicPage, TopicsPage, ProjectsPage, ProjectPage, SearchPage];
 let warmed = false;
 export function preloadPages(): void {
   if (warmed) return;

@@ -142,24 +142,14 @@ const Usage: React.FC = () => {
   );
 };
 
-/** 右栏几块的数据（统计、设置、用量）各取各的：活跃长命令与定时回看只依赖快照里的 topics，立即展示不被慢接口挡住；
- *  最近交付、机器与用量等三份次级接口返回后一起展示，额度放最下面往下长不推上面的块 */
-export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => {
-  const settings = useSettings();
-  const usage = useUsage();
-  const extraReady: boolean = Boolean(st) && !settings.isLoading && !usage.isLoading;
-  return (
-    <>
-      {extraReady ? <Deliveries st={st} /> : null}
-      <BgCommandPanel topics={topics} />
-      <RevisitPanel topics={topics} />
-      {extraReady ? (
-        <>
-          <Machines />
-          <Usage />
-          <Quota />
-        </>
-      ) : null}
-    </>
-  );
-};
+/** 右栏各块数据彼此独立：每个子面板自带空值守卫，数据到达立即各自呈现，不再互相阻塞等待 */
+export const BoardRail: React.FC<{ st: StatsResponse | undefined; topics: SnapshotTopic[] }> = ({ st, topics }) => (
+  <>
+    <Deliveries st={st} />
+    <BgCommandPanel topics={topics} />
+    <RevisitPanel topics={topics} />
+    <Machines />
+    <Usage />
+    <Quota />
+  </>
+);

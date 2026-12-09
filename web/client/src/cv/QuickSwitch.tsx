@@ -1,15 +1,17 @@
 /* ⌘K 快速切换（数据约定 v68）：居中一个框，支持 @负责人 / 作用域范围胶囊即时过滤，打字秒出本地话题（含已折叠更早）、专项、页面和记忆，
  * 停笔约 0.2 秒再问服务端补对话正文和超过 30 天的归档话题。↑↓ 选、回车打开、⌘1–9 直达前 9 项、⌘回车去搜索页、Esc 关。
  * 怎么筛怎么排在 quickSwitch.ts，这里只管画和键盘。 */
-import React, { useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import React, { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
+import { useQueryClient, type QueryClient } from '@tanstack/react-query';
 import { ArrowRight, Clock, Columns2, FileText, FolderKanban, History, LayoutGrid, Search, StickyNote, X } from 'lucide-react';
 import type { SearchResult, SnapshotProject } from '@shared/api.interface';
 import { searchTerms } from '@shared/search';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
 import { hoverPrefetch, useMemoryIndex, useSearchResult, useSettings, useSnapshot } from '@client/src/hooks/use-workbench';
+import { prefetchTurns } from '@client/src/hooks/use-prefetch';
+import { hoverProject, prefetchProject } from '@client/src/hooks/use-project';
 import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { codeHref, hrefIn, KIND_WORD, kindOf } from './memoryCenter';
 import { pluginsSupported } from './plugins';
@@ -32,7 +34,8 @@ import { getSearchIndex, searchMemoryIndexed, type IndexedProject, type Snapshot
 import { openQuestionKeys } from './topicSelectors';
 import { Marked } from './Marked';
 import { RoleAvatar, TopicBadge } from './RoleAvatar';
-import { Dot, useTick } from './ui';
+import { Dot } from './ui';
+import { preloadRoute } from './pages';
 import { portalRoot } from './useFloatingPop';
 import { useBackgroundInert } from './bgInert';
 import { isMacPlatform, openWorkTabPermanent } from './workTabs';
@@ -116,7 +119,9 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
     [ops, pluginsIdx.data?.data, appsPrefs.order],
   );
   const memIdx = useMemoryIndex().data?.data;
-  const now: number = useTick(60000);
+  const [now] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const deferredQ: string = useDeferredValue(q);
+  const deferredScope: QuickScope = useDeferredValue(scope);
 
   const projects: readonly SnapshotProject[] = useMemo(() => snap?.projects ?? [], [snap?.projects]);
   const topics = useMemo(() => snap?.topics ?? [], [snap?.topics]);
@@ -131,6 +136,11 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
     [scope, q, projects, hasButler, searchIndex.projects],
   );
   const effectiveQ: string = (scope === 'all' ? parsed.rest : q).trim();
+  const deferredParsed = useMemo(
+    () => (deferredScope === 'all' ? parseAtScope(deferredQ, projects, hasButler, searchIndex.projects) : { scope: null, rest: deferredQ, prefix: null }),
+    [deferredScope, deferredQ, projects, hasButler, searchIndex.projects],
+  );
+  const deferredEffectiveQ: string = (deferredScope === 'all' ? deferredParsed.rest : deferredQ).trim();
 
   const scopeOptions: ScopeChipOption[] = useMemo(() => {
     const out: ScopeChipOption[] = [{ scope: 'all', label: '全部负责人' }];
@@ -169,12 +179,12 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   const server: SearchResult | null = enabled && asked && asked === effectiveQ ? found ?? null : null;
   const sections: QuickSection[] = useMemo(() => {
     if (!enabled) return [];
-    const mem = memIdx?.on && effectiveQ && scope === 'all'
-      ? searchMemoryIndexed(memIdx.titles, effectiveQ, 4, searchIndex.projectIds)
+    const mem = memIdx?.on && deferredEffectiveQ && deferredScope === 'all'
+      ? searchMemoryIndexed(memIdx.titles, deferredEffectiveQ, 4, searchIndex.projectIds)
       : [];
     return quickSections({
-      q: scope === 'all' ? q : effectiveQ,
-      scope,
+      q: deferredScope === 'all' ? deferredQ : deferredEffectiveQ,
+      scope: deferredScope,
       topics,
       projects,
       hasButler,
@@ -185,9 +195,9 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
       apps,
       memory: mem.map((m) => ({ code: m.code, title: m.title, kind: KIND_WORD[kindOf(m)], to: m.scope ? hrefIn(m.scope, m.code) : codeHref(m.code) })),
     });
-  }, [enabled, q, effectiveQ, scope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps]);
+  }, [enabled, deferredQ, deferredEffectiveQ, deferredScope, topics, projects, hasButler, memIdx, server, now, searchIndex, qKeys, apps]);
   const items: QuickItem[] = useMemo(() => flatItems(sections), [sections]);
-  const terms = useMemo(() => searchTerms(effectiveQ), [effectiveQ]);
+  const terms = useMemo(() => searchTerms(deferredEffectiveQ), [deferredEffectiveQ]);
 
   const pickScope = (next: QuickScope, focusEl?: HTMLInputElement | null): void => {
     setScope(next);
@@ -236,6 +246,89 @@ export function useQuickSwitchSearch(startScope: QuickScope = 'all', enabled = t
   };
 }
 
+const FOCUSABLE_SEL = 'input:not([disabled]), button:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+interface QuickRowProps {
+  it: QuickItem;
+  n: number;
+  selected: boolean;
+  terms: ReturnType<typeof searchTerms>;
+  mac: boolean;
+  desktop: boolean;
+  qc: QueryClient;
+  onHoverIndex: (idx: number) => void;
+  onGo: (it: QuickItem) => void;
+  onGoSplit: (it: QuickItem) => void;
+}
+
+const QuickRow = React.memo<QuickRowProps>(function QuickRow({
+  it,
+  n,
+  selected,
+  terms,
+  mac,
+  desktop,
+  qc,
+  onHoverIndex,
+  onGo,
+  onGoSplit,
+}) {
+  const prefetch = useMemo(() => {
+    if (it.kind === 'topic' && it.to.startsWith('/topics/')) return hoverPrefetch(qc, it.id.slice(2));
+    if (it.kind === 'project' && it.to.startsWith('/projects/')) return hoverProject(qc, it.id.slice(2));
+    return {};
+  }, [qc, it.kind, it.to, it.id]);
+  const canSplit: boolean = useMemo(
+    () => Boolean(desktop && it.kind !== 'all' && !it.externalUrl && parsePaneTarget(it.to)),
+    [desktop, it.kind, it.externalUrl, it.to],
+  );
+  return (
+    <div
+      id={`qs-${n}`}
+      data-i={n}
+      role="option"
+      aria-selected={selected}
+      className={`qs-row${selected ? ' on' : ''}${it.kind === 'all' ? ' all' : ''}`}
+      onMouseMove={() => { if (!selected) onHoverIndex(n); }}
+      onClick={() => onGo(it)}
+      data-testid={`qs-${it.kind}`}
+      {...prefetch}
+    >
+      <span className="qs-ic">
+        {it.number ? <TopicBadge number={it.number} /> : it.kind === 'app' && it.icon ? <WorkbenchIcon name={it.icon} /> : ICONS[it.kind]}
+      </span>
+      <span className="qs-t">
+        <b><Marked text={it.title} terms={terms} /></b>
+        {it.sub ? <em><Marked text={it.sub} terms={terms} /></em> : null}
+      </span>
+      <span className="qs-m">
+        {it.tone ? <Dot tone={it.tone} /> : null}
+        {it.meta}
+        {it.fetch ? <span className="qs-fetch">取回</span> : null}
+        {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
+      </span>
+      {canSplit ? (
+        <button
+          type="button"
+          className="qs-split-btn"
+          data-testid="qs-split-btn"
+          aria-label={`分屏打开 ${it.title}`}
+          title={`在分屏中打开（${mac ? '⌥回车' : 'Alt+回车'}）`}
+          onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
+          onClick={(e: React.MouseEvent) => {
+            e.preventDefault();
+            e.stopPropagation();
+            onGoSplit(it);
+          }}
+        >
+          <Columns2 aria-hidden="true" />
+        </button>
+      ) : null}
+      {selected ? <ArrowRight className="qs-go" aria-hidden="true" /> : null}
+    </div>
+  );
+});
+
 /** onClose(false)：去了别的页，焦点不回原处（原处多半在藏起来的页里） */
 const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => void }> = ({ startScope, onClose }) => {
   const nav = useNavigate();
@@ -273,16 +366,31 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
     list.current?.querySelector<HTMLElement>(`[data-i="${pick}"]`)?.scrollIntoView({ block: 'nearest' });
   }, [pick, visibleItems.length]);
 
+  // 键盘上下选中停顿 120ms 后接入统一预取队列，按回车时首屏数据与目标分包均已热好
+  const pickedItem: QuickItem | undefined = visibleItems[pick];
+  useEffect(() => {
+    if (!pickedItem) return undefined;
+    const id: number = window.setTimeout(() => {
+      if (pickedItem.kind === 'topic' && pickedItem.to.startsWith('/topics/')) {
+        prefetchTurns(qc, pickedItem.id.slice(2));
+      } else if (pickedItem.kind === 'project' && pickedItem.to.startsWith('/projects/')) {
+        prefetchProject(qc, pickedItem.id.slice(2));
+      }
+    }, 120);
+    return () => window.clearTimeout(id);
+  }, [pickedItem, qc]);
+
   const pickScope = (next: QuickScope): void => qs.pickScope(next, input.current);
   const handleInputChange = (val: string): void => qs.handleInputChange(val, composing.current);
 
-  const go = (it: QuickItem | undefined): void => {
+  const go = useCallback((it: QuickItem | undefined): void => {
     if (!it) return;
     onClose(false);
     if (it.externalUrl) {
       window.open(it.externalUrl, '_blank', 'noopener,noreferrer');
       return;
     }
+    preloadRoute(it.to);
     if (desktop) {
       const target = parsePaneTarget(it.to);
       if (target) {
@@ -294,9 +402,9 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       }
     }
     nav(it.to);
-  };
+  }, [desktop, nav, onClose]);
 
-  const goSplit = (it: QuickItem | undefined): void => {
+  const goSplit = useCallback((it: QuickItem | undefined): void => {
     if (!it || !desktop) return;
     if (viewportWidth > 0 && viewportWidth < MIN_SPLIT_VIEWPORT_W) {
       go(it);
@@ -308,11 +416,12 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       return;
     }
     onClose(false);
+    preloadRoute(it.to);
     const wt = targetToWorkTab(target);
     if (wt) openWorkTabPermanent(wt);
     const nextState = openTargetInNewSplit(target);
     void nav(paneTargetPath(focusedPaneOf(nextState).target));
-  };
+  }, [desktop, viewportWidth, go, nav, onClose]);
 
   const onDialogKey = (e: React.KeyboardEvent<HTMLDivElement>): void => {
     if (e.nativeEvent.isComposing || composing.current || e.keyCode === 229) return;
@@ -321,6 +430,20 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
       e.stopPropagation();
       onClose();
       return;
+    }
+    if (desktop && e.key === 'Tab') {
+      const nodes: HTMLElement[] = [...e.currentTarget.querySelectorAll<HTMLElement>(FOCUSABLE_SEL)].filter(
+        (el: HTMLElement) => el.offsetParent !== null,
+      );
+      if (nodes.length > 0) {
+        const idx: number = nodes.indexOf(document.activeElement as HTMLElement);
+        const nextIdx: number = e.shiftKey
+          ? (idx <= 0 ? nodes.length - 1 : idx - 1)
+          : (idx < 0 || idx >= nodes.length - 1 ? 0 : idx + 1);
+        e.preventDefault();
+        nodes[nextIdx].focus();
+        return;
+      }
     }
     if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && /^[1-9]$/u.test(e.key)) {
       e.preventDefault();
@@ -468,52 +591,20 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
               {s.items.map((it: QuickItem) => {
                 i += 1;
                 const n: number = i;
-                const prefetch = it.kind === 'topic' && it.to.startsWith('/topics/') ? hoverPrefetch(qc, it.id.slice(2)) : {};
                 return (
-                  <div
+                  <QuickRow
                     key={it.id}
-                    id={`qs-${n}`}
-                    data-i={n}
-                    role="option"
-                    aria-selected={n === pick}
-                    className={`qs-row${n === pick ? ' on' : ''}${it.kind === 'all' ? ' all' : ''}`}
-                    onMouseMove={() => { if (n !== pick) setActive(n); }}
-                    onClick={() => go(it)}
-                    data-testid={`qs-${it.kind}`}
-                    {...prefetch}
-                  >
-                    <span className="qs-ic">
-                      {it.number ? <TopicBadge number={it.number} /> : it.kind === 'app' && it.icon ? <WorkbenchIcon name={it.icon} /> : ICONS[it.kind]}
-                    </span>
-                    <span className="qs-t">
-                      <b><Marked text={it.title} terms={terms} /></b>
-                      {it.sub ? <em><Marked text={it.sub} terms={terms} /></em> : null}
-                    </span>
-                    <span className="qs-m">
-                      {it.tone ? <Dot tone={it.tone} /> : null}
-                      {it.meta}
-                      {it.fetch ? <span className="qs-fetch">取回</span> : null}
-                      {n < 9 && it.kind !== 'all' ? <kbd className="qs-num">{mac ? `⌘${n + 1}` : `Ctrl+${n + 1}`}</kbd> : null}
-                    </span>
-                    {desktop && it.kind !== 'all' && !it.externalUrl && parsePaneTarget(it.to) ? (
-                      <button
-                        type="button"
-                        className="qs-split-btn"
-                        data-testid="qs-split-btn"
-                        aria-label={`分屏打开 ${it.title}`}
-                        title={`在分屏中打开（${mac ? '⌥回车' : 'Alt+回车'}）`}
-                        onMouseDown={(e: React.MouseEvent) => e.preventDefault()}
-                        onClick={(e: React.MouseEvent) => {
-                          e.preventDefault();
-                          e.stopPropagation();
-                          goSplit(it);
-                        }}
-                      >
-                        <Columns2 aria-hidden="true" />
-                      </button>
-                    ) : null}
-                    {n === pick ? <ArrowRight className="qs-go" aria-hidden="true" /> : null}
-                  </div>
+                    it={it}
+                    n={n}
+                    selected={n === pick}
+                    terms={terms}
+                    mac={mac}
+                    desktop={desktop}
+                    qc={qc}
+                    onHoverIndex={setActive}
+                    onGo={go}
+                    onGoSplit={goSplit}
+                  />
                 );
               })}
               {s.hiddenCount > 0 ? (
@@ -551,6 +642,7 @@ const Panel: React.FC<{ startScope: QuickScope; onClose: (restore?: boolean) => 
 /** 挂在外壳上：⌘K / Ctrl+K 开关；开着时盖在整页上面，关了焦点回到原处 */
 export const QuickSwitch: React.FC = () => {
   const open: boolean = useOpened();
+  const desktop: boolean = useIsDesktop();
   const back = useRef<HTMLElement | null>(null);
   const restore = useRef<boolean>(true);
   useEffect(() => {
@@ -583,11 +675,11 @@ export const QuickSwitch: React.FC = () => {
     restore.current = true;
     return undefined;
   }, [open]);
-  useBackgroundInert(open);
-  if (!open) return null;
-  const close = (again: boolean = true): void => {
+  useBackgroundInert(open, { skipInert: desktop });
+  const close = useCallback((again: boolean = true): void => {
     restore.current = again;
     setOpened(false);
-  };
+  }, []);
+  if (!open) return null;
   return createPortal(<Panel startScope={initialScope} onClose={close} />, portalRoot());
 };

@@ -14,19 +14,29 @@ import { usePaneActive } from '@client/src/lib/keepAlive';
 import { KEEP_MS, quietWhenHidden } from './query-shared';
 
 /** 辅助查询（设置、整理建议、记忆索引、额度、版本、周期任务）：30 秒内算新鲜、切回窗口不重取（写操作回执后由 opTrack 主动取），
- *  藏在保活池里的页不收通知（T1081 二期：以前切回看板一下连发三四个） */
+ *  藏在保活池里的页既不收通知也显式关闭定时轮询 */
 const AUX = { staleTime: 30_000, refetchOnWindowFocus: false } as const;
 
-const useAux = (): { staleTime: number; refetchOnWindowFocus: false; notifyOnChangeProps?: [] } => ({ ...AUX, ...quietWhenHidden(usePaneActive()) });
+const useAux = (): { staleTime: number; refetchOnWindowFocus: false; notifyOnChangeProps?: []; refetchInterval?: false } => {
+  const active: boolean = usePaneActive();
+  return {
+    ...AUX,
+    ...quietWhenHidden(active),
+    ...(active ? {} : { refetchInterval: false as const }),
+  };
+};
+
+const routeMatches = (pred: (pathname: string) => boolean): boolean =>
+  typeof window !== 'undefined' && pred(window.location.pathname);
 
 export const SETTINGS_KEY = ['settings'] as const;
 
-/** v7 设置页：打开时每 10 秒拉一次；改完另外隔 1.5 秒、4 秒各拉一次（见 Settings.tsx） */
+/** v7 设置页：在设置页时每 10 秒拉一次，留在会话/看板等非设置页降频至每分钟（写操作由 opTrack 主动重取） */
 export const useSettings = () =>
   useQuery<SettingsResponse | null>({
     queryKey: SETTINGS_KEY,
     queryFn: fetchSettings,
-    refetchInterval: 10000,
+    refetchInterval: (): number => (routeMatches((p: string) => p === '/settings' || p.startsWith('/settings/')) ? 10000 : 60000),
     gcTime: KEEP_MS,
     ...useAux(),
   });
@@ -35,9 +45,15 @@ export const TIDY_KEY = ['tidy'] as const;
 
 export const MEMORY_KEY = ['memory'] as const;
 
-/** v16 整理专项的建议：看板上每 10 秒拉一次；点完按钮另外隔 1.5 秒、4 秒各拉一次（见 Tidy.tsx） */
+/** v16 整理专项的建议：在看板/列表页每 10 秒拉一次，切进具体话题或动态页后降频至每分钟 */
 export const useTidy = () =>
-  useQuery<TidyResponse>({ queryKey: TIDY_KEY, queryFn: fetchTidy, refetchInterval: 10000, gcTime: KEEP_MS, ...useAux() });
+  useQuery<TidyResponse>({
+    queryKey: TIDY_KEY,
+    queryFn: fetchTidy,
+    refetchInterval: (): number => (routeMatches((p: string) => p === '/' || p === '/topics' || p === '/projects') ? 10000 : 60000),
+    gcTime: KEEP_MS,
+    ...useAux(),
+  });
 
 // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /** v37：主记忆（设置页「记忆」）；改了以后 Covey 回执之前就推，页面收到 done 再取一次。
@@ -57,7 +73,19 @@ const indexOf = async (): Promise<MemoryKeyResponse<MemoryIndex> | null> => {
 };
 
 export const useMemoryIndex = (enabled = true) =>
-  useQuery<MemoryKeyResponse<MemoryIndex> | null>({ queryKey: MEMORY_INDEX_KEY, queryFn: indexOf, enabled, refetchInterval: 15000, gcTime: KEEP_MS, retry: 1, ...useAux() });
+  useQuery<MemoryKeyResponse<MemoryIndex> | null>({
+    queryKey: MEMORY_INDEX_KEY,
+    queryFn: indexOf,
+    enabled,
+    refetchInterval: (): number => (
+      routeMatches((p: string) => p === '/memory' || p.startsWith('/memory/') || p.startsWith('/settings/memory') || p.startsWith('/settings/workspace'))
+        ? 15000
+        : 60000
+    ),
+    gcTime: KEEP_MS,
+    retry: 1,
+    ...useAux(),
+  });
 
 // compat(v37 旧记忆页，L1)：Covey 没推 memory:index 时退回旧键 memory、画旧的设置页「记忆」MainMemory；retire when 在用的 Covey 都报到数据约定 ≥ v43（docs/compat.md 版本握手），再预告一个版本后删
 /** v43 还是 v37：先取 memory:index，取到了（version 43 或更新，v45 是一页式）就是记忆页；取过了没有才退回取旧键 memory（v37 的设置页「记忆」）。
@@ -111,7 +139,13 @@ export const useQuota = (enabled = true) =>
     queryKey: QUOTA_KEY,
     queryFn: fetchQuota,
     enabled,
-    refetchInterval: (q): number => (q.state.data?.data.refresh.busy ? 3000 : 30000),
+    refetchInterval: (q): number => (
+      q.state.data?.data.refresh.busy
+        ? 3000
+        : routeMatches((p: string) => p === '/' || p.startsWith('/settings/quota'))
+          ? 30000
+          : 60000
+    ),
     ...useAux(),
     gcTime: KEEP_MS,
     retry: 1,

@@ -37,7 +37,6 @@ import {
   reorderWorkTabs,
   replaceWorkTabs,
   shouldHealStaleComposing,
-  syncRouteToWorkTabs,
   tabId,
   tabPath,
   tabShortcutBadge,
@@ -147,11 +146,6 @@ export const WorkTabBar: React.FC = () => {
       document.removeEventListener('visibilitychange', onVis);
     };
   }, []);
-
-  // 每次路由变化时自动记录非设置工作区地址，并将访问的话题/专项挂进标签栏
-  useEffect(() => {
-    syncRouteToWorkTabs(loc.pathname, loc.search);
-  }, [loc.pathname, loc.search]);
 
   // 快照就绪后，清理已经不存在的话题或专项标签（useSnapshot 已叠加 pendingOps 中的改名等意图）
   const topicMap = useMemo(() => {

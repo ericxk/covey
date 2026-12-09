@@ -1282,8 +1282,25 @@ let splitState: SplitLayoutState = loadInitialState();
 const listeners = new Set<() => void>();
 let flashTimer = 0;
 
-function persist(next: SplitLayoutState): void {
+const SPLIT_STORAGE_FLUSH_MS = 120;
+let splitDirty = false;
+let splitFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let splitFlushUnloadBound = false;
+
+/** 立即将挂起的分屏状态与偏好写入 WebStorage（页面隐藏/卸载与单测调用） */
+export function flushSplitStorage(): void {
+  if (splitFlushTimer !== null) {
+    if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(splitFlushTimer as unknown as number);
+    } else {
+      clearTimeout(splitFlushTimer);
+    }
+    splitFlushTimer = null;
+  }
+  if (!splitDirty) return;
+  splitDirty = false;
   if (typeof window === 'undefined') return;
+  const next: SplitLayoutState = splitState;
   try {
     const payload = {
       mode: next.mode,
@@ -1305,6 +1322,26 @@ function persist(next: SplitLayoutState): void {
   } catch {
     /* 存储受限时静默降级 */
   }
+}
+
+function scheduleSplitFlush(): void {
+  if (typeof window === 'undefined') return;
+  if (!splitFlushUnloadBound && typeof window.addEventListener === 'function') {
+    splitFlushUnloadBound = true;
+    window.addEventListener('pagehide', flushSplitStorage);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushSplitStorage();
+      });
+    }
+  }
+  if (splitFlushTimer !== null) return;
+  splitFlushTimer = window.setTimeout(flushSplitStorage, SPLIT_STORAGE_FLUSH_MS) as unknown as ReturnType<typeof setTimeout>;
+}
+
+function persist(_next: SplitLayoutState): void {
+  splitDirty = true;
+  scheduleSplitFlush();
 }
 
 function commit(next: SplitLayoutState): SplitLayoutState {

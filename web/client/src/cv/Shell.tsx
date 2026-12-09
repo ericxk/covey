@@ -17,7 +17,7 @@ import { usePluginsIndex } from '@client/src/hooks/use-plugins';
 import { cancelPendingGo, clearIntent, setNavigator, settleIntent, useNavIntentStore, type NavIntent, type NavOpts } from '@client/src/lib/navIntent';
 import { KeepAlivePool, type KeepDynamicSpec, type KeepSpec, type KeepStageProps, type VisiblePaneSlot } from '@client/src/lib/keepAlive';
 import Board from './Board';
-import { ActivityPage, ButlerPage, MobileLobbyPage, preloadPages, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
+import { ActivityPage, ButlerPage, MobileLobbyPage, preloadPages, preloadRoute, ProjectPage, TopicPage, WorkbenchAppPage } from './pages';
 import { loadErrorText } from './format';
 import { OfflineBar } from './OfflineBar';
 import { applyChrome, getUi, useCollapsed } from './store';
@@ -66,7 +66,7 @@ import { useBadgeOn } from './platformBadge';
 import { WorkTabBar } from './WorkTabBar';
 import { fetchWanted, getFetchingTopicKeys } from './ArchiveFetch';
 import { keyDir } from './scrollFollow';
-import { createPreviewScrollTracker, isEditableElement, isSettingsPath, openWorkTabPermanent, parseWorkRoute, promoteActivePreview, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useWorkTabs, type WorkTab } from './workTabs';
+import { createPreviewScrollTracker, isEditableElement, isSettingsPath, isWorkTabPreview, openWorkTabPermanent, parseWorkRoute, promoteActivePreview, pruneWorkTabs, readSavedWorkPath, resolvePhoneBootRoute, syncRouteToWorkTabs, tabId, useClosedWorkTabs, useWorkTabs, type WorkTab } from './workTabs';
 import {
   closeSplitPane,
   collectFetchingTopicKeys,
@@ -107,13 +107,52 @@ import {
   type SplitMode,
 } from './splitLayout';
 import { SplitDividers, SplitDragGhost, SplitDropOverlay, SplitPaneHeader } from './SplitChrome';
-import { AvatarLightbox } from './AvatarLightbox';
-import { ProjectAvatarPicker } from './ProjectAvatarPicker';
 // 插件中心、详情页和登录弹窗的样式（原来跟着只读收件箱抽屉一起进来，抽屉下线后在这里引入，载入顺序不变）
 import './plugins.css';
-import { QuickSwitch } from './QuickSwitch';
 import { usePhoneActionTarget } from './actions';
 import { whenIdle } from '@client/src/lib/idle';
+
+const LazyProjectAvatarPicker = React.lazy(() => import('./ProjectAvatarPicker').then((m) => ({ default: m.ProjectAvatarPicker })));
+const LazyAvatarLightbox = React.lazy(() => import('./AvatarLightbox').then((m) => ({ default: m.AvatarLightbox })));
+const LazyQuickSwitch = React.lazy(() => import('./QuickSwitch').then((m) => ({ default: m.QuickSwitch })));
+
+const ProjectAvatarPicker: React.FC = () => (
+  <Suspense fallback={null}>
+    <LazyProjectAvatarPicker />
+  </Suspense>
+);
+
+const AvatarLightbox: React.FC = () => (
+  <Suspense fallback={null}>
+    <LazyAvatarLightbox />
+  </Suspense>
+);
+
+const QuickSwitch: React.FC = () => (
+  <Suspense fallback={null}>
+    <LazyQuickSwitch />
+  </Suspense>
+);
+
+const dynamicSlotOf = (pathname: string): string | null => {
+  const parsed: WorkTab | null = parseWorkRoute(pathname);
+  return parsed && parsed.type !== 'butler' && parsed.type !== 'activity' ? tabId(parsed) : null;
+};
+
+const renderDynamicSlot = (slotKey: string): React.ReactNode => (
+  slotKey.startsWith('project:')
+    ? <ProjectPage />
+    : slotKey.startsWith('app:')
+      ? <WorkbenchAppPage />
+      : <TopicPage />
+);
+
+const ConnectedSplitPaneHeader: React.FC<Omit<React.ComponentProps<typeof SplitPaneHeader>, 'snap' | 'live'>> = (props) => {
+  const { data: snap } = useSnapshot();
+  const snapTier: SnapshotTier = useSnapshotTier();
+  const live: boolean = !!snap && snapTier === 'live';
+  return <SplitPaneHeader {...props} snap={snap} live={live} />;
+};
 
 const loadPhoneAction = () => import('./m/PhoneActionSheet').then((m) => ({ default: m.PhoneActionSheet }));
 const LazyPhoneActionSheet = React.lazy(loadPhoneAction);
@@ -260,10 +299,15 @@ const Shell: React.FC = () => {
     setNavigator((to: string, o?: NavOpts) => navigate(to, o));
     return () => setNavigator(null);
   }, [navigate]);
-  // 外部路由、深链或浏览器前进后退同步到当前聚焦窗格（不清空其余分屏格）
+  // 冷启深链与导航瞬间即刻并行预加载目标路由分包，不再干等首屏快照落地
+  useEffect(() => {
+    preloadRoute(loc.pathname);
+  }, [loc.pathname]);
+  // 外部路由、深链或浏览器前进后退在同一 layout 阶段合并同步分屏聚焦格与工作标签栏，避免多轮级联重渲染
   useLayoutEffect(() => {
     if (!desktop || isSettingsPath(loc.pathname)) return;
     syncExternalUrlToSplit(loc.pathname, loc.search, loc.hash);
+    syncRouteToWorkTabs(loc.pathname, loc.search);
   }, [desktop, loc.pathname, loc.search, loc.hash]);
   // 外层不滚、不回弹、不缩放（feel.css）只在工作台在时生效：给 <html> 挂 cv-on，卸下时摘掉（登录页没有它，照常能滚）。
   useLayoutEffect(() => {
@@ -389,9 +433,14 @@ const Shell: React.FC = () => {
       ro?.disconnect();
     };
   }, [desktop, pageRef]);
-  // 电脑临时预览标签自动转正：仅在聚焦窗格内由用户主动滚动 >40px、点击或打字才转正；程序自动贴底与续载滚动只刷基准不误转正
+  const workTabs: readonly WorkTab[] = useWorkTabs();
+  const closedWorkTabs = useClosedWorkTabs();
+  const activeWorkTab: WorkTab | null = parseWorkRoute(loc.pathname);
+  const activeTabId: string = activeWorkTab ? tabId(activeWorkTab) : '';
+  const isCurrentPreview: boolean = desktop && Boolean(activeTabId) && workTabs.some((t: WorkTab) => tabId(t) === activeTabId && Boolean(t.preview));
+  // 电脑临时预览标签自动转正：仅在当前页确为预览签时挂监听，且每类事件首行按实时预览态短路，日常滚动零 DOM 遍历
   useEffect(() => {
-    if (!desktop) return undefined;
+    if (!desktop || !isCurrentPreview) return undefined;
     const mainEl: HTMLElement | null = pageRef.current;
     if (!mainEl) return undefined;
     const tracker = createPreviewScrollTracker(40, 800);
@@ -411,6 +460,7 @@ const Shell: React.FC = () => {
       return null;
     };
     const markScrollInput = (target: EventTarget | null): void => {
+      if (!isWorkTabPreview(activeTabId)) return;
       if (inTabBar(target) || inUnfocusedPane(target)) return;
       const host: HTMLElement | null = findScrollHost(target);
       tracker.markUserInput(Date.now(), host, host?.scrollTop);
@@ -418,6 +468,7 @@ const Shell: React.FC = () => {
     const onWheel = (e: Event): void => markScrollInput(e.target);
     const onTouch = (e: Event): void => markScrollInput(e.target);
     const onScroll = (e: Event): void => {
+      if (!isWorkTabPreview(activeTabId)) return;
       const t: EventTarget | null = e.target;
       if (!(t instanceof HTMLElement) || inTabBar(t) || inUnfocusedPane(t)) return;
       if (tracker.onScroll(t, t.scrollTop, Date.now())) {
@@ -425,14 +476,17 @@ const Shell: React.FC = () => {
       }
     };
     const onPointerDown = (e: Event): void => {
+      if (!isWorkTabPreview(activeTabId)) return;
       if (inTabBar(e.target) || inUnfocusedPane(e.target)) return;
       promoteActivePreview(loc.pathname);
     };
     const onInput = (e: Event): void => {
+      if (!isWorkTabPreview(activeTabId)) return;
       if (inTabBar(e.target) || inUnfocusedPane(e.target)) return;
       promoteActivePreview(loc.pathname);
     };
     const onKeyDown = (e: KeyboardEvent): void => {
+      if (!isWorkTabPreview(activeTabId)) return;
       if (inTabBar(e.target) || inUnfocusedPane(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
       if (isEditableElement(e.target)) {
         if (e.key.length === 1) promoteActivePreview(loc.pathname);
@@ -456,7 +510,7 @@ const Shell: React.FC = () => {
       mainEl.removeEventListener('input', onInput, true);
       mainEl.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [desktop, pageRef, loc.pathname]);
+  }, [desktop, isCurrentPreview, activeTabId, pageRef, loc.pathname]);
   useKeyboardFit(!desktop);
   // 不让整页捏合、双击放大（pageMotion.ts）
   useNoZoom();
@@ -474,7 +528,6 @@ const Shell: React.FC = () => {
   // 平台浮标在页面右下角时挂 has-plat-badge（platformBadge.ts）：贴在右下角的按钮在自己那一行里往左让，不为它抬高任何东西
   const badgeOn: boolean = useBadgeOn();
   const cls: string = `cv${getUi().light ? ' light' : ''}${desktop ? '' : ' m'}${desktop && !wide ? ' narrow' : ''}${hideTabs ? ' notabs' : ''}${badgeOn ? ' has-plat-badge' : ''}${booting ? ' cv-boot' : ''}${bg ? ' bg' : ''}${isKeyboardOpen() ? ' kb-open' : ''}`;
-  const workTabs: readonly WorkTab[] = useWorkTabs();
   // 分屏智能填充进来的话题/专项/管家同步挂入共享顶签池，便于显示 1/2/3/4 微标与保活
   useEffect(() => {
     if (!desktop || splitState.mode === 'single') return;
@@ -487,27 +540,13 @@ const Shell: React.FC = () => {
   }, [desktop, splitState.mode, splitState.panes, workTabs]);
   const dynamicKeep = useMemo<KeepDynamicSpec | undefined>(() => {
     if (!desktop) return undefined;
-    const keepKeys = new Set<string>(workTabs.map((t: WorkTab) => tabId(t)));
-    for (const p of splitState.panes) {
-      const wt: WorkTab | null = targetToWorkTab(p.target);
-      if (wt && wt.type !== 'butler' && wt.type !== 'activity') keepKeys.add(tabId(wt));
-    }
     return {
-      slot: (pathname: string): string | null => {
-        const parsed: WorkTab | null = parseWorkRoute(pathname);
-        return parsed && parsed.type !== 'butler' && parsed.type !== 'activity' ? tabId(parsed) : null;
-      },
+      slot: dynamicSlotOf,
       max: 6,
-      keepKeys,
-      render: (slotKey: string): React.ReactNode => (
-        slotKey.startsWith('project:')
-          ? <ProjectPage />
-          : slotKey.startsWith('app:')
-            ? <WorkbenchAppPage />
-            : <TopicPage />
-      ),
+      evict: closedWorkTabs,
+      render: renderDynamicSlot,
     };
-  }, [desktop, workTabs, splitState.panes]);
+  }, [desktop, closedWorkTabs]);
 
   const syncUrlFromSplit = useCallback((next: SplitLayoutState, replace = false): void => {
     const focusedTarget: PaneTarget = focusedPaneOf(next).target;
@@ -618,13 +657,11 @@ const Shell: React.FC = () => {
             navigateInPane: makePaneNav(pane),
             openInSplit: onOpenInSplit,
             header: inSplitVisual ? (
-              <SplitPaneHeader
+              <ConnectedSplitPaneHeader
                 pane={pane}
                 paneIndex={idx + 1}
                 focused={isFocused}
                 maximized={isMaximizedView}
-                snap={data}
-                live={fetched}
                 onFocus={onFocusPane}
                 onToggleMaximize={() => {
                   const next: SplitLayoutState = toggleMaximizeSplitPane(pane.id);
@@ -723,7 +760,7 @@ const Shell: React.FC = () => {
         onDrop: onStageDrop,
       },
     };
-  }, [desktop, inSettings, loc, how, splitState, viewportWidth, data, fetched, navigate, syncUrlFromSplit, onOpenInSplit]);
+  }, [desktop, inSettings, loc, how, splitState, viewportWidth, navigate, syncUrlFromSplit, onOpenInSplit]);
   if (isLoading) {
     // 首屏骨架按设备与页面结构画（设置页不画侧栏、工作区留出 40px 标签栏占位），避免加载完后主区跳动
     return (

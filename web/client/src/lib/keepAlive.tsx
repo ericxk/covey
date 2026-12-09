@@ -4,7 +4,7 @@
  * - 冻结挡板（FreezeGate）：藏着时外面怎么重画都不往里传；里面的取数和计时看 usePaneActive() / usePaneTier()，藏着时停，非聚焦可见时降频；
  * - 两帧解冻：露出来那一帧只换 class，下一帧（rAF + startTransition）才放开数据；
  * - 多窗格模式（visibleSlots）：所有可见静态/动态槽位保持为同一平铺容器的直接子节点，单/双/三/四开与临时最大化切换零卸载、不丢滚动位与草稿。 */
-import React, { createContext, startTransition, useContext, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { createContext, startTransition, useCallback, useContext, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { UNSAFE_LocationContext, type Location, type NavigateOptions, type NavigationType, type To } from 'react-router-dom';
 import { PaneContext, type PaneContextValue } from '@client/src/cv/PaneContext';
 import type { PaneCorner, PaneTarget } from '@client/src/cv/splitLayout';
@@ -14,12 +14,36 @@ export type PaneTier = 'focused' | 'visible' | 'hidden';
 
 const PaneActiveContext = createContext<boolean>(true);
 const PaneTierContext = createContext<PaneTier>('focused');
+const NOOP_UNSUB = (): void => undefined;
 
 /** 这一页的数据现在是不是放开着（保活池里藏着、或刚露出来还没解冻的是 false）：取数、计时据它停 */
 export const usePaneActive = (): boolean => useContext(PaneActiveContext);
 
 /** 窗格三级活跃状态（focused / visible / hidden）：用于分屏轮询控量与静默策略 */
 export const usePaneTier = (): PaneTier => useContext(PaneTierContext);
+
+/** 冻结外部 store 订阅：保活页隐藏时退订并沿用最后一次可见快照，重新可见时恢复订阅并读取最新值 */
+export function useFrozenExternalStore<T>(
+  subscribe: (onStoreChange: () => void) => () => void,
+  getSnapshot: () => T,
+  getServerSnapshot?: () => T,
+): T {
+  const active: boolean = usePaneActive();
+  const frozenRef = useRef<{ ready: boolean; value: T }>({ ready: false, value: undefined as unknown as T });
+  const gatedSubscribe = useCallback(
+    (cb: () => void) => (active ? subscribe(cb) : NOOP_UNSUB),
+    [active, subscribe],
+  );
+  const gatedSnapshot = useCallback((): T => {
+    if (active || !frozenRef.current.ready) {
+      const next: T = getSnapshot();
+      frozenRef.current = { ready: true, value: next };
+      return next;
+    }
+    return frozenRef.current.value;
+  }, [active, getSnapshot]);
+  return useSyncExternalStore(gatedSubscribe, gatedSnapshot, getServerSnapshot ?? gatedSnapshot);
+}
 
 export interface KeepSpec {
   /** 池里的名字（路径） */
@@ -55,11 +79,12 @@ const FreezeGate = React.memo(function FreezeGate({ children }: { open: boolean;
   return <>{children}</>;
 }, frozen);
 
-/** 池里的一页：active 时露出来（第 0 帧只换 class），下一帧放开数据；藏起来时马上停 */
+/** 池里的一页：active 时露出来（第 0 帧只换 class），下一帧放开数据；藏起来当帧同步关闸 */
 const Pane = React.memo(function Pane({
   active,
   focused,
   slot,
+  slotKey,
   location,
   how,
   render,
@@ -67,18 +92,20 @@ const Pane = React.memo(function Pane({
   active: boolean;
   focused: boolean;
   slot?: VisiblePaneSlot;
+  slotKey: string;
   location: Location;
   how: NavigationType;
-  render: () => React.ReactNode;
+  render: (slotKey: string) => React.ReactNode;
 }) {
-  const [live, setLive] = useState<boolean>(active);
+  const [liveState, setLive] = useState<boolean>(active);
+  const live: boolean = active && liveState;
   const paneRootRef = useRef<HTMLDivElement | null>(null);
   useLayoutEffect(() => {
     if (!active) {
       setLive(false);
       return undefined;
     }
-    if (live) return undefined;
+    if (liveState) return undefined;
     const id: number = window.requestAnimationFrame(() => startTransition(() => setLive(true)));
     return () => window.cancelAnimationFrame(id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -123,19 +150,19 @@ const Pane = React.memo(function Pane({
       inert={!active || undefined}
       onPointerDownCapture={slot?.onFocus}
     >
-      <PaneContext.Provider value={paneCtx}>
-        {active ? (slot?.header ?? null) : null}
-        <div className="kp-body">
-          <PaneTierContext.Provider value={tier}>
-            <PaneActiveContext.Provider value={live}>
-              <FreezeGate open={live}>
-                <UNSAFE_LocationContext.Provider value={ctx}>{render()}</UNSAFE_LocationContext.Provider>
-              </FreezeGate>
-            </PaneActiveContext.Provider>
-          </PaneTierContext.Provider>
-        </div>
-        {active ? (slot?.overlay ?? null) : null}
-      </PaneContext.Provider>
+      {active && slot?.header ? <PaneContext.Provider value={paneCtx}>{slot.header}</PaneContext.Provider> : null}
+      <div className="kp-body">
+        <PaneTierContext.Provider value={tier}>
+          <PaneActiveContext.Provider value={live}>
+            <FreezeGate open={live}>
+              <PaneContext.Provider value={paneCtx}>
+                <UNSAFE_LocationContext.Provider value={ctx}>{render(slotKey)}</UNSAFE_LocationContext.Provider>
+              </PaneContext.Provider>
+            </FreezeGate>
+          </PaneActiveContext.Provider>
+        </PaneTierContext.Provider>
+      </div>
+      {active && slot?.overlay ? <PaneContext.Provider value={paneCtx}>{slot.overlay}</PaneContext.Provider> : null}
     </div>
   );
 });
@@ -145,8 +172,10 @@ export interface KeepDynamicSpec {
   slot: (pathname: string) => string | null;
   /** 最多保活几个动态标签（LRU） */
   max: number;
-  /** 仍打开的标签集合（提供时，已关闭的标签立刻释放内存） */
+  /** 仍打开的标签集合（兼容旧调用方：提供时剔除集合外的非活跃槽） */
   keepKeys?: ReadonlySet<string>;
+  /** 显式关闭或失效清理的淘汰批次（只逐出主动关闭的槽位，预览签替换交由 LRU 自然保留） */
+  evict?: { seq: number; ids: readonly string[] };
   render: (slotKey: string) => React.ReactNode;
 }
 
@@ -185,6 +214,7 @@ export function KeepAlivePool({
   // 每一页最后一次露着时的位置：池里有它就是去过。藏着的页拿到的位置对象不变，memo 挡住重画
   const [seen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
   const [dynSeen] = useState<Map<string, { location: Location; how: NavigationType }>>(() => new Map());
+  const lastEvictSeqRef = useRef<number>(0);
 
   const visMap = new Map<string, VisiblePaneSlot>();
   if (visibleSlots) {
@@ -211,6 +241,12 @@ export function KeepAlivePool({
         const was = dynSeen.get(dynKey);
         if (was) dynSeen.delete(dynKey);
         dynSeen.set(dynKey, was && was.location === v.location && was.how === v.how ? was : { location: v.location, how: v.how });
+      }
+      if (dynamic.evict && dynamic.evict.seq !== lastEvictSeqRef.current) {
+        lastEvictSeqRef.current = dynamic.evict.seq;
+        for (const id of dynamic.evict.ids) {
+          if (!activeDynKeys.has(id)) dynSeen.delete(id);
+        }
       }
       if (dynamic.keepKeys) {
         for (const k of [...dynSeen.keys()]) {
@@ -243,6 +279,12 @@ export function KeepAlivePool({
       });
     }
     if (dynamic) {
+      if (dynamic.evict && dynamic.evict.seq !== lastEvictSeqRef.current) {
+        lastEvictSeqRef.current = dynamic.evict.seq;
+        for (const id of dynamic.evict.ids) {
+          if (id !== activeDyn) dynSeen.delete(id);
+        }
+      }
       if (dynamic.keepKeys) {
         for (const k of [...dynSeen.keys()]) {
           if (k !== activeDyn && !dynamic.keepKeys.has(k)) dynSeen.delete(k);
@@ -283,6 +325,7 @@ export function KeepAlivePool({
             active={Boolean(slot)}
             focused={slot?.focused ?? false}
             slot={slot}
+            slotKey={s.path}
             location={at.location}
             how={at.how}
             render={s.render}
@@ -298,9 +341,10 @@ export function KeepAlivePool({
                 active={Boolean(slot)}
                 focused={slot?.focused ?? false}
                 slot={slot}
+                slotKey={slotKey}
                 location={at.location}
                 how={at.how}
-                render={() => dynamic.render(slotKey)}
+                render={dynamic.render}
               />
             );
           })

@@ -89,6 +89,9 @@ export function resolvePhoneBootRoute(pathname: string, search: string, hash: st
 
 /** 读取本设备持久化保存的上次停留工作路径；首次打开返回 null */
 export function readSavedWorkPath(): string | null {
+  if (lastWorkDirty) {
+    return isRestorableWorkPath(lastWorkPathState) ? lastWorkPathState : '/';
+  }
   try {
     if (typeof window === 'undefined') return null;
     const raw: string | null = window.localStorage.getItem(LAST_WORK_KEY);
@@ -327,17 +330,92 @@ const tabListeners = new Set<() => void>();
 const workPathListeners = new Set<() => void>();
 let pendingPreview: { id: string; at: number } | null = null;
 
+/** 显式关闭或快照清理产出的淘汰批次：只由主动关签/清理触发，预览签原地替换不发出，避免误把旧话题踢出 6 槽保活池 */
+export interface TabEvictionBatch {
+  seq: number;
+  ids: readonly string[];
+}
+
+let closedBatch: TabEvictionBatch = { seq: 0, ids: [] };
+const closedListeners = new Set<() => void>();
+
+function emitClosedTabs(prev: readonly WorkTab[], next: readonly WorkTab[]): void {
+  const keep = new Set<string>(next.map(tabId));
+  const removed: string[] = [];
+  for (const t of prev) {
+    const id: string = tabId(t);
+    if (!keep.has(id)) removed.push(id);
+  }
+  if (!removed.length) return;
+  closedBatch = { seq: closedBatch.seq + 1, ids: removed };
+  closedListeners.forEach((fn: () => void) => fn());
+}
+
+export const getClosedWorkTabs = (): TabEvictionBatch => closedBatch;
+
+export function useClosedWorkTabs(): TabEvictionBatch {
+  return useSyncExternalStore(
+    (cb: () => void) => {
+      closedListeners.add(cb);
+      return () => closedListeners.delete(cb);
+    },
+    () => closedBatch,
+  );
+}
+
+const STORAGE_FLUSH_MS = 120;
+let tabsDirty = false;
+let lastWorkDirty = false;
+let storageFlushTimer: ReturnType<typeof setTimeout> | null = null;
+let storageFlushUnloadBound = false;
+
+/** 立即将挂起的工作签与上次停留路径写入 localStorage（页面隐藏/卸载与单测调用） */
+export function flushWorkTabsStorage(): void {
+  if (storageFlushTimer !== null) {
+    if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+      window.clearTimeout(storageFlushTimer as unknown as number);
+    } else {
+      clearTimeout(storageFlushTimer);
+    }
+    storageFlushTimer = null;
+  }
+  if (!tabsDirty && !lastWorkDirty) return;
+  const writeTabs: boolean = tabsDirty;
+  const writeLastWork: boolean = lastWorkDirty;
+  tabsDirty = false;
+  lastWorkDirty = false;
+  if (typeof window === 'undefined') return;
+  try {
+    if (writeTabs) window.localStorage.setItem(WORK_TABS_KEY, JSON.stringify(tabsState));
+    if (writeLastWork) window.localStorage.setItem(LAST_WORK_KEY, lastWorkPathState);
+  } catch {
+    /* 静默降级 */
+  }
+}
+
+function scheduleWorkTabsFlush(): void {
+  if (typeof window === 'undefined') return;
+  if (!storageFlushUnloadBound && typeof window.addEventListener === 'function') {
+    storageFlushUnloadBound = true;
+    window.addEventListener('pagehide', flushWorkTabsStorage);
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flushWorkTabsStorage();
+      });
+    }
+  }
+  if (storageFlushTimer !== null) return;
+  storageFlushTimer = window.setTimeout(flushWorkTabsStorage, STORAGE_FLUSH_MS) as unknown as ReturnType<typeof setTimeout>;
+}
+
 function saveTabs(next: WorkTab[]): void {
   if (
     next.length === tabsState.length
     && next.every((t: WorkTab, i: number) => tabId(t) === tabId(tabsState[i]) && Boolean(t.preview) === Boolean(tabsState[i].preview))
   ) return;
   tabsState = next;
-  try {
-    window.localStorage.setItem(WORK_TABS_KEY, JSON.stringify(tabsState));
-  } catch {
-    /* 静默降级 */
-  }
+  tabsDirty = true;
+  scheduleWorkTabsFlush();
   tabListeners.forEach((fn: () => void) => fn());
 }
 
@@ -346,17 +424,16 @@ function saveLastWorkPath(path: string): void {
   if (path === lastWorkPathState && lastWorkPersisted) return;
   lastWorkPathState = path;
   lastWorkPersisted = true;
-  try {
-    window.localStorage.setItem(LAST_WORK_KEY, path);
-  } catch {
-    /* 静默降级 */
-  }
+  lastWorkDirty = true;
+  scheduleWorkTabsFlush();
   workPathListeners.forEach((fn: () => void) => fn());
 }
 
 /** 直接写入更新后的工作标签数组（供分屏关闭标签并顺补相邻签时原子同步） */
 export function replaceWorkTabs(next: WorkTab[]): void {
+  const prev: WorkTab[] = tabsState;
   saveTabs(next);
+  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
 }
 
 /** 将非聚焦可见窗格中正展示的预览签原地转正，避免聚焦格打开新预览签时把别格正在看的标签替换掉 */
@@ -421,27 +498,35 @@ export function syncRouteToWorkTabs(pathname: string, search = ''): void {
 }
 
 export function closeWorkTab(target: WorkTab, currentPath: string): string | null {
-  const res = removeTab(tabsState, target, currentPath);
+  const prev: WorkTab[] = tabsState;
+  const res = removeTab(prev, target, currentPath);
   saveTabs(res.tabs);
+  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
   return res.nextPath;
 }
 
 export function closeOtherWorkTabs(currentPath: string, keep?: WorkTab | null): string | null {
+  const prev: WorkTab[] = tabsState;
   const anchor: WorkTab | null = keep !== undefined ? keep : parseWorkRoute(currentPath);
-  const res = removeOtherTabs(tabsState, anchor, currentPath);
+  const res = removeOtherTabs(prev, anchor, currentPath);
   saveTabs(res.tabs);
+  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
   return res.nextPath;
 }
 
 export function closeRightWorkTabs(target: WorkTab, currentPath: string): string | null {
-  const res = removeRightTabs(tabsState, target, currentPath);
+  const prev: WorkTab[] = tabsState;
+  const res = removeRightTabs(prev, target, currentPath);
   saveTabs(res.tabs);
+  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
   return res.nextPath;
 }
 
 export function closeAllWorkTabs(currentPath: string): string | null {
-  const res = removeAllTabs(tabsState, currentPath);
+  const prev: WorkTab[] = tabsState;
+  const res = removeAllTabs(prev, currentPath);
   saveTabs(res.tabs);
+  if (tabsState !== prev) emitClosedTabs(prev, tabsState);
   return res.nextPath;
 }
 
@@ -458,8 +543,12 @@ export function pruneWorkTabs(
   appKeys?: ReadonlySet<string>,
 ): void {
   if (tabsState.length) {
-    const next: WorkTab[] = pruneTabs(tabsState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys);
-    if (next !== tabsState) saveTabs(next);
+    const prev: WorkTab[] = tabsState;
+    const next: WorkTab[] = pruneTabs(prev, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys);
+    if (next !== prev) {
+      saveTabs(next);
+      emitClosedTabs(prev, next);
+    }
   }
   if (lastWorkPersisted && !isWorkPathValid(lastWorkPathState, topicKeys, projectKeys, keepTopicKeys, hasButler, appKeys)) {
     saveLastWorkPath('/');

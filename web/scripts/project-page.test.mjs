@@ -144,12 +144,17 @@ test('手机专项页：一行页头（返回 · 专项名 · 简报/对话胶�
   assert.doesNotMatch(css.replace(/\/\*[\s\S]*?\*\//gu, ''), /(?<![\w-])\d+vh\b|env\(safe-area/u);
 });
 
-test('冷启动：专项页本身很轻（对话、简报、记忆按需载入），对话没到时画骨架（类名带 skel），不再空白干挂「载入对话…」', () => {
+test('冷启动：专项页默认直出对话与会话胶囊（免骨架屏闪烁），简报与记忆用 lazyPage 按需预热，room 传参稳定 memo', () => {
   const page = src('ProjectPage.tsx');
-  for (const m of ['Conversation', 'ProjectBriefOne', 'ProjectMemory', 'SessionChip']) {
-    assert.match(page, new RegExp(`const ${m} = React\\.lazy\\(`, 'u'), `${m} 按需载入`);
+  for (const m of ['Conversation', 'SessionChip']) {
+    assert.match(page, new RegExp(`^import [^;]*\\b${m}\\b[^;]*from '\\./${m}';`, 'mu'), `${m} 静态引入，首进专项不闪骨架屏`);
+    assert.doesNotMatch(page, new RegExp(`const ${m} = React\\.lazy\\(`, 'u'), `${m} 不再裸 React.lazy`);
+  }
+  for (const m of ['ProjectBriefOne', 'ProjectMemory']) {
+    assert.match(page, new RegExp(`const ${m} = lazyPage\\(`, 'u'), `${m} 改用 lazyPage 支持预热免挂起`);
     assert.doesNotMatch(page, new RegExp(`^import [^;]*\\b${m}\\b[^;]*from '\\./${m}';`, 'mu'), `${m} 不静态引入`);
   }
+  assert.match(page, /useMemo\([\s\S]{0,160}scope:\s*'lead'/u, 'Conversation 的 room 对象使用 useMemo 保持引用稳定');
   assert.doesNotMatch(page, /ProjectRail/u, '不再引入已合并的 ProjectRail');
   assert.doesNotMatch(page, /from '\.\/ProjectReport'/u, '时间轴的锚点常量从 reportView.ts 拿，不为它载入整个时间轴');
   assert.match(page, /className="pj-skel"/u);

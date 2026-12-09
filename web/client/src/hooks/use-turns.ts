@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo } from 'react';
 import { replaceEqualDeep, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query';
 import type { RoomResponse, RoomRoleFilter, RoomScopeKind, SnapshotProject, SnapshotResponse, SnapshotTopic, TurnView, TurnsResponse } from '@shared/api.interface';
 import {
@@ -17,11 +17,11 @@ import {
 import { bootRoom, rememberRoom } from '@client/src/data/snapCache';
 import { hasOlder, mergeRoomInc, mergeRoomOlder, mergeRoomPollResult, mergeTurnsInc, mergeTurnsOlder, olderRoomBefore, olderTurnsBefore, resolveRoomPollStrategy, roomNeedsFullRefetch } from '@client/src/data/feedPage';
 import { overlayTurns, pendingOps, type PendingOp } from '@client/src/data/pendingOps';
-import { usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
+import { useFrozenExternalStore, usePaneActive, usePaneTier, type PaneTier } from '@client/src/lib/keepAlive';
 import { panePollInterval, trackFocusedQueryKey, UNFOCUSED_POLL_MS } from '@client/src/data/snapshotMerge';
 import { isRunningTurn } from '@client/src/cv/lib';
 import { useIsDesktop } from './use-breakpoint';
-import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, turnsKey, roomKey, type RoomQuerySpec } from './query-shared';
+import { POLL_MS, SLOW_POLL_MS, KEEP_MS, SNAPSHOT_KEY, quietWhenHidden, turnsKey, roomKey, type RoomQuerySpec } from './query-shared';
 
 export { panePollInterval, UNFOCUSED_POLL_MS };
 
@@ -104,7 +104,7 @@ export function useTurns(key: string, enabled = true) {
     (cb: () => void) => (key ? pendingOps.subscribeTopicOverlay(key, cb) : NOOP_UNSUB),
     [key],
   );
-  const topicOps: readonly PendingOp[] = useSyncExternalStore(
+  const topicOps: readonly PendingOp[] = useFrozenExternalStore(
     subscribe,
     () => (key ? pendingOps.topicOverlayOps(key) : NO_OPS),
     () => (key ? pendingOps.topicOverlayOps(key) : NO_OPS),
@@ -115,8 +115,9 @@ export function useTurns(key: string, enabled = true) {
     queryFn: () => fetchMerged(qc, key, { limit: firstLimit }),
     structuralSharing: keepCursor,
     enabled: enabled && !!key && live,
+    ...quietWhenHidden(live),
     refetchInterval: (query): number | false => panePollInterval(tier, Boolean(query.state.data?.turns.some(isRunningTurn)), phone, POLL_MS, SLOW_POLL_MS),
-    staleTime: 500,
+    staleTime: (query): number => (query.state.data?.turns.some(isRunningTurn) ? 500 : 15_000),
     gcTime: KEEP_MS,
     placeholderData: (prev: TurnsWire | undefined): TurnsWire | undefined => {
       if (prev && prev.topic.key === key) return prev;
@@ -229,6 +230,14 @@ export function roomViewKeys(
 /** 页面打开后从服务端拉取过房间首屏的标识，首次线上到达时整份替换冷启动 IDB 缓存，避免残留陈旧在跑行 */
 const fetchedRooms = new Set<string>();
 
+/** 连续同游标且合并结果无实质变化的次数：用于给活动房等返回重复运行行时的轮询做指数退避，一旦出现任何变化立刻清零恢复全速 */
+const roomSameCursorStreak = new Map<string, number>();
+
+function roomBackoffInterval(base: number | false, streak: number): number | false {
+  if (base === false || streak <= 0) return base;
+  return Math.min(Math.max(base, 1500) * Math.pow(2, Math.min(streak - 1, 2)), 6000);
+}
+
 /** 该房间（纯管家、全部动态或专项负责人对话）在本会话中是否已从服务端拉回过真实轮次（区分冷启 IDB 缓存） */
 export const isRoomFetched = (projectOrSpec: string | null | RoomQuerySpec = null, opts?: RoomTurnsOptions): boolean =>
   fetchedRooms.has(roomIdOf(resolveRoomSpec(projectOrSpec, opts)));
@@ -277,18 +286,36 @@ export function useRoomTurns(
         const latest: RoomWire | undefined = qc.getQueryData<RoomWire>(key) ?? cur;
         const mergedFull: RoomWire = mergeRoomInc(latest, full, { full: true, scopeKey: full.butler_key });
         pendingOps.reconcileRoom(mergedFull, roomViewKeys(mergedFull, roomProject, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey, scope));
+        roomSameCursorStreak.delete(roomId);
         if (cacheSlot) rememberRoom(cacheSlot, mergedFull);
         return withCursor(mergedFull, full.cursor ?? res.cursor ?? null);
       }
       const merged: RoomWire = mergeRoomPollResult(cur, res, { seeded, after, scopeKey });
+      const nextCursor: string | null = res.cursor ?? after;
+      const unchangedSameCursor: boolean = Boolean(
+        after
+        && nextCursor
+        && nextCursor === after
+        && cur
+        && replaceEqualDeep(cur, merged) === cur,
+      );
+      if (unchangedSameCursor) {
+        roomSameCursorStreak.set(roomId, (roomSameCursorStreak.get(roomId) ?? 0) + 1);
+      } else {
+        roomSameCursorStreak.delete(roomId);
+      }
       pendingOps.reconcileRoom(merged, roomViewKeys(merged, roomProject, qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY), viewKey, scope));
       if (cacheSlot) rememberRoom(cacheSlot, merged);
       return withCursor(merged, res.cursor ?? after);
     },
     structuralSharing: keepCursor,
     enabled: enabled && live,
+    ...quietWhenHidden(live),
     refetchInterval: (q): number | false => {
-      if (q.state.data?.turns.some(isRunningTurn)) return panePollInterval(tier, true, phone, POLL_MS, SLOW_POLL_MS);
+      const streak: number = roomSameCursorStreak.get(roomId) ?? 0;
+      if (q.state.data?.turns.some(isRunningTurn)) {
+        return roomBackoffInterval(panePollInterval(tier, true, phone, POLL_MS, SLOW_POLL_MS), streak);
+      }
       const snap: SnapshotResponse | undefined = qc.getQueryData<SnapshotResponse>(SNAPSHOT_KEY);
       let busy = false;
       if (scope === 'lead' && roomProject) {
@@ -297,11 +324,12 @@ export function useRoomTurns(
         // 纯管家页只由管家自身和直管独立话题驱动高频轮询，不受无关专项负责人拖累
         busy = !!snap?.topics.some((t: SnapshotTopic) => (t.kind === 'butler' || (t.kind === 'topic' && !t.project_key && !t.chat)) && t.state === '在做');
       } else {
-        busy = !!snap?.topics.some((t: SnapshotTopic) => !t.chat && t.state === '在做');
+        // 全部动态只由会流式写入该房间的管家/负责人运行态驱动快轮询，普通子话题交回由快照变更按需失效刷新
+        busy = !!snap?.topics.some((t: SnapshotTopic) => (t.kind === 'butler' || t.kind === 'lead') && t.state === '在做');
       }
-      return panePollInterval(tier, busy, phone, POLL_MS, SLOW_POLL_MS);
+      return roomBackoffInterval(panePollInterval(tier, busy, phone, POLL_MS, SLOW_POLL_MS), streak);
     },
-    staleTime: 1000,
+    staleTime: (q): number => (q.state.data?.turns.some(isRunningTurn) ? 1000 : 15_000),
     gcTime: KEEP_MS,
     ...boot,
   });
