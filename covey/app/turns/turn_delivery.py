@@ -5,6 +5,7 @@ app/turns/answer_delivery.py AnswerParts, a quiet butler turn's top-level notice
 from __future__ import annotations
 
 import dataclasses
+import hashlib
 import time
 from pathlib import Path
 from typing import Any
@@ -25,13 +26,19 @@ from covey.core.topics import proxy_topic
 from covey.cards.review import answer_lead, outcome_line
 from covey.core.proxy import NO_REPLY_MARK, SKIP_MARK
 from covey.core.history_storage import append_history
-from covey.core.text import safe_text
+from covey.core.text import cut, safe_text
 from covey.core.butler import traits_of, worded
 from covey.core.paths import tool_root
-from covey.feishu.transport import last_failure, set_failure
+from covey.feishu.transport import Failure, last_failure, set_failure
 from covey.app.turns.outbox import AUDIT_REFUSED_NOTE, record_attempt
 from covey.app import topic_links
-from covey.app.channels.plain_presenter import is_external_channel
+from covey.app.channels.plain_presenter import (
+    external_source_heading,
+    is_external_channel,
+    is_isolated_external,
+    private_owner_chat,
+    resolve_plain_channel,
+)
 from covey.app.panels import bg_commands, revisits
 from covey.app.turns import auto_retry, reply_polish, saved_send
 from covey.app.butler import butler_reply
@@ -109,6 +116,8 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.capped = 0 if retry is not None else capped
         self.relay, self.react, self.retry_promised, self.ledger = relay, react, retry_promised, ledger
         self.polished_text: str | None = None  # Outbound plain-language polished reply when applied; None otherwise.
+        self.polished_fingerprint: str = ""
+        self.deferred_plain_delivery = False
         self.reacted = False  # A quiet butler turn's end reaction is on the owner's message (butler_reply.handed_quietly).
         self.cut = False  # The card took the result cut short (send): the full text went elsewhere.
         self.in_place = False  # A butler turn's verified reply is on its task card, no answer card (butler_reply).
@@ -126,6 +135,7 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         self.audit_file = False  # Feishu's audit refused the saved reply: it went as a file (AnswerParts.refused_as_file).
         access = getattr(runtime, "access", None)
         self.external_channel = is_external_channel(job, ctx)
+        self.isolated_external = bool(self.external_channel and is_isolated_external(runtime, job, ctx))
         feishu_ok = True if access is None or not hasattr(access, "feishu_deliverable") else access.feishu_deliverable(getattr(job, "chat_id", ""))
         self.web_only = (not self.external_channel) and (not feishu_ok)
 
@@ -151,7 +161,10 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                 upsert_job_record(ctx.state_dir, job_key(job.message_id, job.job_id),
                                   **({"raw_reply_artifact_path": job.raw_reply_artifact_path}
                                      if getattr(job, "raw_reply_artifact_path", "") else {}),
-                                  polished_reply=True)
+                                  polished_reply=True,
+                                  polished_final_text=self.polished_text,
+                                  **({"polished_source_fingerprint": self.polished_fingerprint}
+                                     if self.polished_fingerprint else {}))
             except (OSError, ValueError) as exc:
                 self.runtime.log(f"polish artifact record update failed job=#{job.job_id}: {type(exc).__name__}")
         # Above a 话题区's question copied to the top level (butler_relay.after_turn); none for a question alone.
@@ -194,10 +207,15 @@ class TurnDelivery(AnswerParts, QuietDelivery):
         if delivered and execution_status != 'waiting_user':
             mark(job, 'delivered')
         if not delivered:
-            refused = delivery_failure is not None and delivery_failure.category == 'audit_rejected'
-            turn.status, turn.status_message = "failed", (AUDIT_REFUSED_NOTE if refused else
-                                                          f"结果发送失败；{retry_hint()} 可重新投递")
-            self.retry = None  # An undelivered failure is redelivered, not retried.
+            if self.deferred_plain_delivery:
+                turn.status = execution_status
+                turn.status_message = "等待主进程通过外置渠道发送"
+                self.retry = None
+            else:
+                refused = delivery_failure is not None and delivery_failure.category == 'audit_rejected'
+                turn.status, turn.status_message = "failed", (AUDIT_REFUSED_NOTE if refused else
+                                                              f"结果发送失败；{retry_hint()} 可重新投递")
+                self.retry = None  # An undelivered failure is redelivered, not retried.
         elif self.retry is not None:
             turn.status_message = auto_retry.status_line(*self.retry)
         awaiting_form = delivered and execution_status == "waiting_user" and job.checkpoint_question_deferred
@@ -209,10 +227,11 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                              **({"answer_message_id": self.answer_message} if self.answer_message else {}),
                              **({"policy_retry_card": final_card} if self.retry_promised and updated else {}),
                              **auto_retry.schedule_fields(self.retry), **auto_retry.capped_fields(self.capped))
-        if standalone_verified and (execution_status != 'waiting_user' or not delivered):
-            record_attempt(ctx.state_dir, job_key(job.message_id, job.job_id), delivery_failure, delivered=bool(delivered))
-        elif standalone_question and not delivered:
-            record_attempt(ctx.state_dir, job_key(job.message_id, job.job_id), delivery_failure)
+        if not self.deferred_plain_delivery:
+            if standalone_verified and (execution_status != 'waiting_user' or not delivered):
+                record_attempt(ctx.state_dir, job_key(job.message_id, job.job_id), delivery_failure, delivered=bool(delivered))
+            elif standalone_question and not delivered:
+                record_attempt(ctx.state_dir, job_key(job.message_id, job.job_id), delivery_failure)
         delivered = self.deliver_questions(delivered, updated, execution_status, final_card, delivery_text,
                                       question_omitted, standalone_verified, standalone_question)
         self.finish_card(delivered, execution_status, final_card, standalone_verified, standalone_question)
@@ -268,6 +287,13 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             display_text = polished.text
             delivery_text = polished.text
             job.polished_reply = True
+            job.polished_final_text = polished.text
+            fp = (
+                str(getattr(turn.verified_delivery, "fingerprint", "") or "").strip()
+                or hashlib.sha256(str(turn.final_text or "").encode("utf-8")).hexdigest()
+            )
+            self.polished_fingerprint = fp
+            job.polished_source_fingerprint = fp
             if polished.raw_artifact_path:
                 job.raw_reply_artifact_path = polished.raw_artifact_path
         display_text = self.owner_words(display_text)  # Display only: delivery_text, the saved reply, stays as it was.
@@ -379,19 +405,47 @@ class TurnDelivery(AnswerParts, QuietDelivery):
             self.runtime.log(f"final delivery failed: {exc}")
         return sent.delivered, sent.updated
 
+    def _notify_isolated_owner(self, text: str, key: str) -> bool:
+        """Send a concise private notice to the owner's official Feishu DM for an isolated external session."""
+        owner_chat = private_owner_chat(self.runtime)
+        if not owner_chat:
+            return False
+        heading = external_source_heading(self.ctx.state_dir, self.job.topic_id)
+        body = f"【{heading}】\n{str(text or '').strip()}"
+        try:
+            return bool(self.send_text(dataclasses.replace(self.ctx, reply_to_message_id=""), owner_chat, body, key))
+        except Exception as exc:  # noqa: BLE001 - private owner notice is best-effort
+            self.runtime.log(f"isolated external owner notice failed job=#{self.job.job_id}: {type(exc).__name__}")
+            return False
+
     def _send_plain(self, sent, display_text, delivery_text, standalone_verified, standalone_question):
         """Deliver this turn's result to an external plain-text channel via ``PlainPresenter``."""
         job, ctx, turn = self.job, self.ctx, self.turn
         key = job_key(job.message_id, job.job_id)
+        if self.isolated_external and turn.status != "done":
+            # Isolated external conversations never leak intermediate drafts, questions, stops, or errors back.
+            if turn.status == "failed":
+                reason = str(getattr(turn, "failure_detail", "") or "").strip()
+                if not reason:
+                    reason = str(turn.status_message or "").strip() or str(turn.final_text or "").strip() or "任务失败"
+                self._notify_isolated_owner(f"任务 #{job.job_id} 未能完成：{cut(reason, 400)}", f"{self.prefix}-ext-fail-{key}")
+            sent.delivered = True
+            return True, False
+        if getattr(self.runtime, "in_runner", False) and resolve_plain_channel(self.runtime, job, ctx) is None:
+            # Detached task runners hold no plugin channel adapters; hand off cleanly to the Bridge process.
+            self.deferred_plain_delivery = True
+            set_failure(Failure("channel_unavailable", retryable=True, ambiguous=False))
+            self.runtime.log(f"deferring external plain delivery to bridge job=#{job.job_id} channel={self.external_channel}")
+            return False, False
         if standalone_verified and turn.verified_delivery is not None:
             delivery_key = saved_delivery_key(self.prefix, key, turn.verified_delivery)
             text = delivery_text
         elif standalone_question and job.paused_question_delivery is not None:
             delivery_key = paused_question_delivery_key(self.prefix, key, job.paused_question_delivery)
-            text = turn.final_text
+            text = self.polished_text or turn.final_text
         else:
             delivery_key = f"{self.prefix}-plain-{key}"
-            text = display_text
+            text = delivery_text if self.isolated_external else display_text
         url = web_sync.page_url()
         web_hint = f"完整内容请到网页查看：{url}" if url else ""
         try:
@@ -471,7 +525,9 @@ class TurnDelivery(AnswerParts, QuietDelivery):
                         send=send_text, artifacts=artifacts, log=runtime.log, paint=paint)
                 try:
                     failed_line = worded(f"任务 #{job.job_id} 的问题卡未能发送；原始回复已保留，请{retry_hint()} 重新投递。", job)
-                    if self.external_channel:
+                    if self.isolated_external:
+                        self._notify_isolated_owner(failed_line, f"{prefix}-question-delivery-failed-{job.message_id}")
+                    elif self.external_channel:
                         saved_send.send_plain_saved(
                             self.runtime, ctx, job, failed_line,
                             f"{prefix}-question-delivery-failed-{job.message_id}", kind="note",

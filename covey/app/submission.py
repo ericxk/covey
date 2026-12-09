@@ -3,6 +3,7 @@ once with what the card would preselect (app/launch/launch_submit.py start_at_on
 
 from __future__ import annotations
 
+import dataclasses
 import functools
 import time
 from pathlib import Path
@@ -427,6 +428,7 @@ class Submission:
         from covey.app.channels.plain_presenter import (
             PlainPresenter,
             is_external_channel,
+            is_isolated_external,
             render_queue_notice,
             resolve_plain_channel,
         )
@@ -519,7 +521,7 @@ class Submission:
                 self.controls.not_queued(ctx, job, exc)  # Nor may its record stay queued with nothing to run it.
             raise
         if web_only:
-            if external_channel and ahead:
+            if external_channel and ahead and not is_isolated_external(self.runtime, job, ctx):
                 route = resolve_plain_channel(self.runtime, job, ctx)
                 if route is not None:
                     ahead_jobs = plan.get("jobs_ahead") or ()
@@ -619,7 +621,7 @@ class Submission:
         job.top_message = str(r.get("top_message") or "")  # Its reactions too, once it is queued (publish_submission).
         job.harness_id = r.get('harness_id') or r.get('backend') or self.harness.spec.name
         job.binding_revision = int(r.get('binding_revision') or ctx.options.get('binding_revision', 1))
-        for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+        for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
             if r.get(ch_field):
                 setattr(job, ch_field, str(r[ch_field]))
         return job
@@ -685,7 +687,13 @@ class Submission:
         page's op fails with the returned words instead (app/web/web_ops.py). Words a channel plugin handed over (its
         ``/agent``) are answered through that channel, as its turns are, and lose the OnIt app/clicks/agent_command.py put
         on them for CrossMark (app/turns/worker.py does so at a turn's end): its chat id is no Feishu chat."""
-        from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
+        from covey.app.channels.plain_presenter import (
+            PlainPresenter,
+            external_source_heading,
+            is_isolated_external,
+            private_owner_chat,
+            resolve_plain_channel,
+        )
 
         words = f"任务未提交，模型配置有问题：{exc}"
         self.runtime.log(f"job refused by its model settings message={str(message_id)[-12:]}: {exc}")
@@ -693,18 +701,34 @@ class Submission:
             return words
         who = "" if ctx.reply_to_message_id else whose_task(ctx.state_dir, getattr(ctx, "topic_id", ""), chat_id)
         said = f"{who}的{words}" if who else words
-        plain_route = resolve_plain_channel(self.runtime, {"chat_id": chat_id}, ctx)
-        if plain_route is not None:
-            adapter, target = plain_route
-            presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
-            report = presenter.deliver_text(adapter, target, delivery_key=f"model-config-error:{message_id}", text=said,
-                                            kind="note")
-            if not report.ok:
-                self.runtime.log(f"refusal not said channel={adapter.channel_id} outcome={report.outcome}")
-            if adapter.capabilities.reactions:
-                raw = str(ctx.options.get("raw_message_id") or message_id)
-                adapter.unreact(target, raw, butler_reactions.ON_IT)
-                adapter.react(target, raw, butler_reactions.FAILED)
+        target_hint = {"chat_id": chat_id, "topic_id": getattr(ctx, "topic_id", "")}
+        plain_route = resolve_plain_channel(self.runtime, target_hint, ctx)
+        if plain_route is not None or is_isolated_external(self.runtime, target_hint, ctx):
+            if plain_route is not None:
+                adapter, target = plain_route
+                if adapter.capabilities.reactions:
+                    raw = str(ctx.options.get("raw_message_id") or message_id)
+                    adapter.unreact(target, raw, butler_reactions.ON_IT)
+                    adapter.react(target, raw, butler_reactions.FAILED)
+            if is_isolated_external(self.runtime, target_hint, ctx):
+                owner_chat = private_owner_chat(self.runtime)
+                if owner_chat:
+                    heading = external_source_heading(ctx.state_dir, getattr(ctx, "topic_id", ""))
+                    self.messenger.reply(
+                        dataclasses.replace(ctx, reply_to_message_id=""),
+                        owner_chat,
+                        f"【{heading}】\n{said}",
+                        self.voice.key("model-config-error", message_id),
+                        voice=self.voice,
+                    )
+                return words
+            if plain_route is not None:
+                adapter, target = plain_route
+                presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+                report = presenter.deliver_text(adapter, target, delivery_key=f"model-config-error:{message_id}", text=said,
+                                                kind="note")
+                if not report.ok:
+                    self.runtime.log(f"refusal not said channel={adapter.channel_id} outcome={report.outcome}")
             return words
         self.messenger.reply(ctx, chat_id, said, self.voice.key("model-config-error", message_id), voice=self.voice)
         butler_reactions.top_refused(self.messenger, ctx.profile, top, self.runtime.log)  # Said in its topic's thread.
@@ -756,15 +780,31 @@ class Submission:
         )
         carry_device(job, ctx)
         ctx_ch = str(getattr(ctx, "channel", "") or "").strip()
+        opts = getattr(ctx, "options", None) or {}
         if ctx_ch and ctx_ch not in ("feishu", "web"):
             job.reply_channel = ctx_ch
             if getattr(ctx, "account_id", ""):
                 job.reply_account = str(ctx.account_id)
-            opts = getattr(ctx, "options", None) or {}
             if opts.get("reply_chat_id"):
                 job.reply_chat_id = str(opts["reply_chat_id"])
             if opts.get("reply_peer_id"):
                 job.reply_peer_id = str(opts["reply_peer_id"])
+            if opts.get("raw_message_id"):
+                job.raw_message_id = str(opts["raw_message_id"])
+        from covey.app.channels.plain_presenter import external_session_meta
+        # Inherit persisted external session routing on answer-* continuations and follow-ups triggered from Feishu/web.
+        ext_meta = external_session_meta(ctx.state_dir, job, ctx, self.runtime)
+        if ext_meta:
+            if not job.reply_channel and ext_meta.get("channel"):
+                job.reply_channel = str(ext_meta["channel"])
+            if not job.reply_account and ext_meta.get("account_id"):
+                job.reply_account = str(ext_meta["account_id"])
+            if not job.reply_chat_id and ext_meta.get("chat_id"):
+                job.reply_chat_id = str(ext_meta["chat_id"])
+            if not job.reply_peer_id and ext_meta.get("raw_peer_id"):
+                job.reply_peer_id = str(ext_meta["raw_peer_id"])
+            if not job.raw_message_id and ext_meta.get("source_raw_message_id"):
+                job.raw_message_id = str(ext_meta["source_raw_message_id"])
         mark(job, 'received', received_at)
         if policy_retry:
             job.policy_retry = dict(policy_retry)

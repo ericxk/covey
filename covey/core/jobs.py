@@ -123,6 +123,10 @@ class BridgeReplyJob:
     reply_account: str = _state("")
     reply_chat_id: str = _state("")
     reply_peer_id: str = _state("")
+    raw_message_id: str = _state("")
+    # Persisted polished reply text and source fingerprint so out-of-process redelivery preserves polish.
+    polished_final_text: str = _state("")
+    polished_source_fingerprint: str = _state("")
     # The device the job runs on and the directory on it (core/devices.py; BridgeContext has the same two): '' on this
     # machine. Saved, and in a record, only when set, so a record without them reads as before and an old release
     # reading one that has them fails on the stand-in ``workdir`` (which never exists) rather than running here.
@@ -297,6 +301,8 @@ def context_for_job(ctx, job):
         history_path=job.history_path or ctx.history_path,
         session_path=job.session_path or ctx.session_path,
         sessions_dir=job.sessions_dir or ctx.sessions_dir,
+        **({"channel": job.reply_channel} if getattr(job, "reply_channel", "") else {}),
+        **({"account_id": job.reply_account} if getattr(job, "reply_account", "") else {}),
         options=_job_options(ctx, job),
     )
 
@@ -311,6 +317,8 @@ def _job_options(ctx, job):
     if model:
         # A retry after a safety refusal: its subagents run on its older model, not CLAUDE_CODE_SUBAGENT_MODEL's.
         options = {**options, "subagent_model": model}
+    if getattr(job, "raw_message_id", ""):
+        options = {**options, "raw_message_id": job.raw_message_id}
     return options
 
 
@@ -318,7 +326,7 @@ def saved_job(record, chat_id, topic_id, reply_to_message_id, **fields):
     """The finished job of `record`, rebuilt only to redeliver what it saved; it never runs."""
     job = BridgeReplyJob(job_id=record["job_id"], user_text="", chat_id=chat_id, message_id=record["key"], timeout=0,
                          topic_id=topic_id, reply_to_message_id=reply_to_message_id)
-    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
         if record.get(ch_field):
             setattr(job, ch_field, str(record[ch_field]))
     for name, value in fields.items():
@@ -641,7 +649,11 @@ def record_bridge_job_state(
         payload["raw_reply_artifact_path"] = str(job.raw_reply_artifact_path)
     if getattr(job, "polished_reply", False):
         payload["polished_reply"] = True
-    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+    if getattr(job, "polished_final_text", ""):
+        payload["polished_final_text"] = str(job.polished_final_text)
+    if getattr(job, "polished_source_fingerprint", ""):
+        payload["polished_source_fingerprint"] = str(job.polished_source_fingerprint)
+    for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
         val = str(getattr(job, ch_field, "") or "").strip()
         if val:
             payload[ch_field] = val
@@ -851,12 +863,18 @@ def context_for_record(base: Any, record: dict[str, Any], reply_to: str | None =
     """``base`` (a Harness's context) for the topic of the job record ``record``: its topic, working directory,
     history and session paths. ``reply_to``: the message replies go under, else the record's
     ``reply_to_message_id`` (a KeyError when it has none). Raises KeyError for a record without those fields."""
+    opts = dict(getattr(base, "options", None) or {})
+    if record.get("raw_message_id"):
+        opts["raw_message_id"] = str(record["raw_message_id"])
     return dataclasses.replace(
         base, topic_id=record["topic_id"],
         reply_to_message_id=record["reply_to_message_id"] if reply_to is None else reply_to,
         workdir=Path(record["workdir"]), history_path=Path(record["history_path"]),
         session_path=Path(record["session_path"]),
-        device=str(record.get("device") or ""), remote_workdir=str(record.get("remote_workdir") or ""))
+        device=str(record.get("device") or ""), remote_workdir=str(record.get("remote_workdir") or ""),
+        **({"channel": str(record["reply_channel"])} if record.get("reply_channel") else {}),
+        **({"account_id": str(record["reply_account"])} if record.get("reply_account") else {}),
+        options=opts)
 
 
 def harness_of(job_or_record: Any, fallback: str = "") -> str:

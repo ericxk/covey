@@ -30,6 +30,7 @@ import time
 from pathlib import Path
 
 from covey.app.panels import pins
+from covey.app.channels.plain_presenter import external_source_heading, is_external_channel
 from covey.app.butler import butler_topics, config_basis
 from covey.app.project import project_tools
 from covey.core import board_read
@@ -237,9 +238,29 @@ def _lead_resolve(env, chat, ref):
     return None
 
 
-def resolve(env, chat, ref, records=None, *, allow_lead=False):
-    """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, or a project id / lead topic
-    id when ``allow_lead`` is True for read-only butler inspection); ValueError otherwise."""
+def _external_resolve(env, ref, wanted_number: int | None = None):
+    """(topic_id, its records) for an external-channel topic during read-only butler lookup, or None."""
+    if wanted_number is not None:
+        meta = topics.find_topic_by_number(env.state_dir, wanted_number)
+        if not isinstance(meta, dict):
+            return None
+        tid = str(meta.get("topic_id") or "")
+        tchat = str(meta.get("chat_id") or "")
+        if tid and is_external_channel(meta) and not butler.is_butler_topic(tid, tchat):
+            return tid, sorted(topic_job_records(env.state_dir, tid), key=job_number)
+        return None
+    if re.fullmatch("[0-9a-f]{16,128}", ref):
+        meta = topic_data(env, ref)
+        tchat = str(meta.get("chat_id") or "")
+        if meta and is_external_channel(meta) and not butler.is_butler_topic(ref, tchat):
+            return ref, sorted(topic_job_records(env.state_dir, ref), key=job_number)
+    return None
+
+
+def resolve(env, chat, ref, records=None, *, allow_lead=False, allow_external=False):
+    """(topic_id, its records) of the owner's topic ``ref`` names (T12, 412, a topic id, a project id / lead topic
+    id when ``allow_lead`` is True, or an external-channel topic when ``allow_external`` is True for read-only
+    butler inspection); ValueError otherwise."""
     ref = str(ref or "").strip()
     records = topic_jobs(env.state_dir, chat) if records is None else records
     match = re.fullmatch(r"[Tt]?(\d+)", ref)
@@ -248,6 +269,10 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False):
         for topic_id in records:
             if number(env, topic_id) == wanted:
                 return topic_id, records[topic_id]
+        if allow_external:
+            ext = _external_resolve(env, ref, wanted_number=wanted)
+            if ext is not None:
+                return ext
         raise ValueError(f"用户的私聊里没有话题 T{wanted}")
     if ref in records:
         return ref, records[ref]
@@ -255,6 +280,10 @@ def resolve(env, chat, ref, records=None, *, allow_lead=False):
         lead = _lead_resolve(env, chat, ref)
         if lead is not None:
             return lead
+    if allow_external:
+        ext = _external_resolve(env, ref)
+        if ext is not None:
+            return ext
     if re.fullmatch("[0-9a-f]{16,128}", ref) and topic_data(env, ref).get("chat_id") == chat \
             and not butler.is_butler_topic(ref, chat):
         return ref, []
@@ -447,6 +476,7 @@ def topic_read(env, request):
     chat = env.chat()
     if not chat:
         return reply(False, "还不知道用户的私聊。")
+    question_chat = chat
     if str(request.args.get("topic") or "").strip() == BUTLER_REF:
         if butler_topics.lead_of(env, request):
             return reply(False, "负责人读不了管家自己的轮次：要管家那边的事，用 project_ask 问用户。")
@@ -457,16 +487,19 @@ def topic_read(env, request):
         lines = [f"管家（同时做几件事的各路合在一起，按编号） · {topic_id}"]
     else:
         topic_id, records = resolve(env, chat, request.args.get("topic"),
-                                    allow_lead=not butler_topics.lead_of(env, request))
+                                    allow_lead=not butler_topics.lead_of(env, request),
+                                    allow_external=True)
         shown, result_chars, text_chars = turns_asked(records, request.args)
         data = topic_data(env, topic_id)
+        question_chat = str(data.get("chat_id") or chat)
         found_project = projects.topic_project(env.state_dir, topic_id)
         if found_project is not None and found_project.role == projects.LEAD:
             proj = projects.read_record(env.state_dir, found_project.id) or {}
             lines = [f"专项「{proj.get('name') or '专项'}」负责人（{found_project.id}） · "
                      f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
         else:
-            lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)} · 工作区 {data.get('workspace_name') or '—'} · "
+            ext_tag = f" · {external_source_heading(env.state_dir, '', meta=data.get('external_session'))}" if is_external_channel(data) else ""
+            lines = [f"{label(env, topic_id, data)} · {title(env, topic_id)}{ext_tag} · 工作区 {data.get('workspace_name') or '—'} · "
                      f"{harness_title(env, str(data.get('harness_id') or ''))} · {topic_id}"]
     if not shown:
         lines.append("还没有任务。")
@@ -481,7 +514,16 @@ def topic_read(env, request):
         if record.get("result_file_path"):  # The whole reply (C7: a member turn's, an over-long one sent as a file).
             lines.append(f"  结果全文：{record['result_file_path']}")
         lines += checkpoint_lines(record)
-    asked = topic_questions(env.state_dir, chat, include_held=True).get(topic_id, [])
+    asked = topic_questions(env.state_dir, question_chat, include_held=True).get(topic_id, [])
+    if not asked and question_chat != chat:
+        # Pure-web / plain-text external questions have no Feishu question_message_id yet remain pending for the owner.
+        rows = directory_store(Path(env.state_dir) / "questions").query(
+            topic_id=topic_id, chat_id=question_chat, status="pending",
+        )
+        asked = [
+            row for _, row in sorted(rows, key=lambda item: item[1].get("created_at") or 0)
+            if not row.get("display_pending")
+        ]
     for question in asked:
         lines += ["", *question_lines(question)]
     return reply(True, "\n".join(lines), topic_id=topic_id, pending_questions=len(asked))

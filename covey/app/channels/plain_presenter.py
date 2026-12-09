@@ -4,6 +4,8 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import logging
+from pathlib import Path
+import shutil
 import threading
 import time
 from typing import Any, Literal
@@ -19,9 +21,12 @@ from covey.core.channels import (
     SEND_UNCERTAIN,
     SendResult,
     clean_markdown_for_plain,
+    is_isolated_external_session,
     split_text_safe,
 )
+from covey.core.state import read_object
 from covey.core.text import cut
+from covey.core.topics import topic_file, topic_label
 
 DEFAULT_MAX_SEGMENTS = 5
 RETRY_BACKOFF_SECONDS = (1.0, 2.0, 4.0)
@@ -50,8 +55,15 @@ def render_answer_segments(
     max_segments: int = DEFAULT_MAX_SEGMENTS,
     web_hint: str = "",
     artifacts: Sequence[str] = (),
+    leading_guard: str = "",
+    tail_signature: str = "",
 ) -> list[str]:
-    """Format an outbound reply for ``capabilities`` and split it safely across code fences."""
+    """Format an outbound reply for ``capabilities`` and split it safely across code fences.
+
+    When ``leading_guard`` is set (e.g. zero-width joiner to prevent self-trigger recursion), it is
+    prepended once to the first segment. When ``tail_signature`` is set, it is appended once to the
+    final segment without exceeding ``capabilities.max_text``.
+    """
     body = clean_markdown_for_plain(text) if capabilities.format == "plain" else str(text or "").strip()
     artifact_lines = [str(item).strip() for item in artifacts if str(item or "").strip()]
     if artifact_lines:
@@ -59,12 +71,40 @@ def render_answer_segments(
         body = f"{body}\n\n{block}" if body else block
     if not body:
         return []
-    return split_text_safe(
+    guard = str(leading_guard or "")
+    sig = str(tail_signature or "").strip()
+    if guard and not body.startswith(guard):
+        body = guard + body
+    segments = split_text_safe(
         body,
         max_chars=capabilities.max_text,
         max_segments=max_segments,
         overflow_note=web_hint,
     )
+    if not segments or not sig or segments[-1].rstrip().endswith(sig):
+        return segments
+    suffix = f"\n\n{sig}"
+    if len(segments[-1]) + len(suffix) <= capabilities.max_text:
+        segments[-1] = segments[-1].rstrip() + suffix
+        return segments
+    # Re-split with room reserved for the footer when the last segment sits right at max_text.
+    reserved = max(40, capabilities.max_text - len(suffix))
+    if reserved < capabilities.max_text:
+        resplit = split_text_safe(
+            body,
+            max_chars=reserved,
+            max_segments=max_segments,
+            overflow_note=web_hint,
+        )
+        if resplit and len(resplit[-1]) + len(suffix) <= capabilities.max_text:
+            resplit[-1] = resplit[-1].rstrip() + suffix
+            return resplit
+    if len(segments) < max_segments:
+        segments.append(sig)
+    else:
+        room = max(0, capabilities.max_text - len(suffix) - 1)
+        segments[-1] = (segments[-1][:room].rstrip() + "…" + suffix) if room else sig[:capabilities.max_text]
+    return segments
 
 
 def render_question_prompt(
@@ -306,6 +346,8 @@ class PlainPresenter:
         web_hint: str = "",
         artifacts: Sequence[str] = (),
         max_segments: int = DEFAULT_MAX_SEGMENTS,
+        leading_guard: str = "",
+        tail_signature: str = "",
     ) -> DeliveryReport:
         """Render ``text`` for ``adapter.capabilities`` and deliver all resulting segments idempotently."""
         segments = render_answer_segments(
@@ -314,6 +356,8 @@ class PlainPresenter:
             max_segments=max_segments,
             web_hint=web_hint,
             artifacts=artifacts,
+            leading_guard=leading_guard,
+            tail_signature=tail_signature if kind == "answer" else "",
         )
         return self.deliver_segments(
             adapter,
@@ -400,14 +444,211 @@ def is_external_channel(target_obj: Any, ctx: Any = None) -> str:
     return ""
 
 
+def _topic_external_session(state_dir: Any, target_obj: Any = None, ctx: Any = None) -> dict[str, Any]:
+    """Read the persisted ``external_session`` block from ``topic.json``, or {} when unavailable."""
+    base = state_dir or (getattr(ctx, "state_dir", None) if ctx is not None else None)
+    topic_id = _read_attr(target_obj, "topic_id") or _read_attr(ctx, "topic_id")
+    if not base or not topic_id:
+        return {}
+    data = read_object(topic_file(Path(base), topic_id))
+    ext = data.get("external_session")
+    return dict(ext) if isinstance(ext, Mapping) else {}
+
+
+def external_session_meta(
+    state_dir: Any,
+    target_obj: Any = None,
+    ctx: Any = None,
+    runtime: Any = None,
+) -> dict[str, Any]:
+    """Resolve persisted + live external session metadata and isolation status for ``target_obj``/``ctx``.
+
+    Returns {} for Feishu official bot and pure-web topics. For external channels, returns a normalized
+    dict containing ``channel``, ``account_id``, ``chat_id``, ``raw_peer_id``, ``chat_type``, ``audience``,
+    ``chat_title``, ``impersonates_owner``, ``isolated``, and ``source_raw_message_id``.
+    """
+    saved = _topic_external_session(state_dir, target_obj, ctx)
+    channel_id = (
+        str(saved.get("channel") or "").strip()
+        or is_external_channel(target_obj, ctx)
+        or _read_attr(target_obj, "channel")
+    )
+    if not channel_id or channel_id in (channel_ids.FEISHU, channel_ids.WEB):
+        return {}
+    opts = getattr(ctx, "options", None) if ctx is not None else None
+    opts_map = opts if isinstance(opts, Mapping) else {}
+    chat_type = (
+        _read_attr(target_obj, "chat_type")
+        or str(opts_map.get("external_chat_type") or "").strip()
+        or str(saved.get("chat_type") or "").strip()
+        or "p2p"
+    ).lower()
+    chat_type = "group" if chat_type == "group" else "p2p"
+    raw_audience = (
+        _read_attr(target_obj, "audience")
+        or str(opts_map.get("external_audience") or "").strip()
+        or str(saved.get("audience") or "").strip()
+    ).lower()
+    audience = raw_audience if raw_audience in ("self", "external") else ""
+    chat_title = (
+        _read_attr(target_obj, "chat_title")
+        or str(opts_map.get("external_chat_title") or "").strip()
+        or str(saved.get("chat_title") or "").strip()
+    )
+    impersonates_owner = bool(saved.get("impersonates_owner", False))
+    if not impersonates_owner and runtime is not None:
+        channels = getattr(runtime, "channels", None)
+        adapter = channels.get(channel_id) if channels is not None else None
+        if adapter is not None:
+            impersonates_owner = bool(getattr(getattr(adapter, "capabilities", None), "impersonates_owner", False))
+    isolated = bool(saved.get("isolated", False)) or is_isolated_external_session(
+        chat_type=chat_type,
+        audience=audience,
+        impersonates_owner=impersonates_owner,
+    )
+    if audience == "self":
+        isolated = False
+    return {
+        "channel": channel_id,
+        "account_id": (
+            _read_attr(target_obj, "reply_account")
+            or _read_attr(target_obj, "account_id")
+            or str(saved.get("account_id") or "").strip()
+            or _read_attr(ctx, "account_id")
+        ),
+        "chat_id": (
+            _read_attr(target_obj, "reply_chat_id")
+            or _read_attr(target_obj, "chat_id")
+            or str(saved.get("chat_id") or "").strip()
+        ),
+        "raw_peer_id": (
+            _read_attr(target_obj, "reply_peer_id")
+            or _read_attr(target_obj, "raw_peer_id")
+            or str(saved.get("raw_peer_id") or "").strip()
+        ),
+        "chat_type": chat_type,
+        "audience": audience,
+        "chat_title": chat_title,
+        "impersonates_owner": impersonates_owner,
+        "isolated": isolated,
+        "source_raw_message_id": (
+            str(opts_map.get("raw_message_id") or "").strip()
+            or _read_attr(target_obj, "raw_message_id")
+            or str(saved.get("source_raw_message_id") or "").strip()
+        ),
+    }
+
+
+def is_isolated_external(runtime: Any, target_obj: Any = None, ctx: Any = None) -> bool:
+    """Return True when ``target_obj``/``ctx`` belongs to an isolated external channel conversation."""
+    meta = external_session_meta(getattr(ctx, "state_dir", None), target_obj, ctx, runtime)
+    return bool(meta.get("isolated"))
+
+
+def private_owner_chat(runtime: Any) -> str:
+    """Return the owner's official Feishu private chat ID when deliverable, else '' (pure-web fallback)."""
+    if runtime is None:
+        return ""
+    if getattr(runtime, "feishu_enabled", True) is False:
+        return ""
+    access = getattr(runtime, "access", None)
+    if access is None:
+        return ""
+    if hasattr(access, "channel_enabled") and not access.channel_enabled(channel_ids.FEISHU):
+        return ""
+    chat = ""
+    if hasattr(access, "notify_chat"):
+        chat = str(access.notify_chat() or "").strip()
+    if not chat and hasattr(access, "feishu_owner_chat"):
+        chat = str(access.feishu_owner_chat() or "").strip()
+    if not chat:
+        return ""
+    if hasattr(access, "feishu_deliverable") and not access.feishu_deliverable(chat):
+        return ""
+    return chat
+
+
+def external_source_heading(state_dir: Any, topic_id: str, meta: Mapping[str, Any] | None = None) -> str:
+    """Format a concise human-readable source badge for private owner cards and notices."""
+    info = dict(meta) if isinstance(meta, Mapping) else {}
+    if not info and state_dir and topic_id:
+        info = _topic_external_session(state_dir, {"topic_id": topic_id})
+    kind = "外部群聊" if info.get("chat_type") == "group" else "外部私聊"
+    title = str(info.get("chat_title") or "").strip()
+    channel = str(info.get("channel") or "").strip()
+    if title:
+        where = f"{kind}「{title}」"
+    elif channel:
+        where = f"{kind}（{channel}）"
+    else:
+        where = kind
+    label = topic_label(Path(state_dir), topic_id) if state_dir and topic_id else ""
+    return f"{where} · {label}" if label else where
+
+
+def enrich_plain_event_text(
+    state_dir: Any,
+    event: Any,
+    base_text: str,
+    *,
+    include_quote: bool = True,
+    log: Any = None,
+) -> str:
+    """Merge quoted text, staged attachments, and unsupported-media notes into an external channel message."""
+    parts: list[str] = []
+    quoted = str(getattr(event, "quoted_text", "") or "").strip()
+    if include_quote and quoted:
+        parts.append(f"[引用消息]\n{quoted}")
+    if str(base_text or "").strip():
+        parts.append(str(base_text).strip())
+    unsupported = tuple(getattr(event, "unsupported_media", ()) or ())
+    if unsupported:
+        parts.append("未完整支持的媒体：" + "、".join(unsupported))
+    body = "\n\n".join(parts)
+    attachments = tuple(getattr(event, "attachments", ()) or ())
+    if not attachments or state_dir is None:
+        return body
+    from covey.core import attachments as core_attachments
+    from covey.core.state import ensure_private_dir
+
+    media_dir = Path(state_dir) / "incoming_media"
+    ensure_private_dir(media_dir)
+    staged: list[Any] = []
+    for idx, item in enumerate(attachments, 1):
+        src = Path(item.path) if getattr(item, "path", "") else None
+        if src is None or src.is_symlink() or not src.is_file():
+            continue
+        safe_name = Path(getattr(item, "name", "") or src.name).name.replace("/", "_")
+        dst = media_dir / f"{event.channel}_{event.message_id}_{idx}_{safe_name}"
+        try:
+            shutil.copy2(src, dst)
+            dst.chmod(0o600)
+        except OSError as exc:
+            if callable(log):
+                log(f"plain attachment stage failed channel={event.channel}: {type(exc).__name__}")
+            continue
+        staged.append(
+            core_attachments.ListedAttachment(
+                "image" if getattr(item, "kind", "") == "image" else "file",
+                safe_name,
+                str(dst.resolve()),
+            )
+        )
+    if not staged:
+        return body
+    block = "\n".join(core_attachments.attachment_block(staged))
+    return f"{body}\n\n{block}" if body else block
+
+
 def resolve_plain_channel(
     runtime: Any,
     target_obj: Any,
     ctx: Any = None,
 ) -> tuple[ChannelAdapter, ChannelTarget] | None:
     """Resolve ``(adapter, target)`` when ``target_obj``/``ctx`` targets a registered plain-text channel."""
-    channel_id = is_external_channel(target_obj, ctx)
-    if not channel_id:
+    saved = _topic_external_session(getattr(ctx, "state_dir", None), target_obj, ctx)
+    channel_id = is_external_channel(target_obj, ctx) or str(saved.get("channel") or "").strip()
+    if not channel_id or channel_id in (channel_ids.FEISHU, channel_ids.WEB):
         return None
     channels = getattr(runtime, "channels", None) if runtime is not None else None
     if channels is None:
@@ -415,13 +656,21 @@ def resolve_plain_channel(
     adapter = channels.get(channel_id)
     if adapter is None or getattr(adapter.capabilities, "rich_cards", False) is True:
         return None
-    chat_id = _read_attr(target_obj, "reply_chat_id") or _read_attr(target_obj, "chat_id")
+    chat_id = _read_attr(target_obj, "reply_chat_id") or _read_attr(target_obj, "chat_id") or str(saved.get("chat_id") or "").strip()
     if not chat_id:
         access = getattr(runtime, "access", None)
         if access is not None and hasattr(access, "channel_owner_chat"):
             chat_id = str(access.channel_owner_chat(channel_id) or "").strip()
-    raw_peer = _read_attr(target_obj, "reply_peer_id") or _read_attr(target_obj, "raw_peer_id")
-    account = _read_attr(target_obj, "reply_account") or _read_attr(ctx, "account_id")
+    raw_peer = (
+        _read_attr(target_obj, "reply_peer_id")
+        or _read_attr(target_obj, "raw_peer_id")
+        or str(saved.get("raw_peer_id") or "").strip()
+    )
+    account = (
+        _read_attr(target_obj, "reply_account")
+        or _read_attr(ctx, "account_id")
+        or str(saved.get("account_id") or "").strip()
+    )
     peer_lookup = getattr(adapter, "peer_for", None)
     if callable(peer_lookup) and chat_id and (not raw_peer or not account):
         cached_peer, cached_acct = peer_lookup(chat_id)

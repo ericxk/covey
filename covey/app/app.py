@@ -224,8 +224,24 @@ class BridgeApp:
                          and (placement.cardless(target.state_dir, job)
                               or not is_feishu_message_id(getattr(job, "card_message_id", "")))
                          else target)
-            self.messenger.reply(reply_ctx, job.chat_id, message,
-                                 self.key("unexpected", job.message_id), voice=self.voice)
+            from covey.app.channels.plain_presenter import (
+                external_source_heading,
+                is_external_channel,
+                is_isolated_external,
+                private_owner_chat,
+            )
+            if is_isolated_external(self.runtime, job, target):
+                owner_chat = private_owner_chat(self.runtime)
+                if owner_chat:
+                    heading = external_source_heading(target.state_dir, job.topic_id)
+                    self.messenger.reply(dataclasses.replace(target, reply_to_message_id=""), owner_chat,
+                                         f"【{heading}】\n{message}",
+                                         self.key("unexpected", job.message_id), voice=self.voice)
+                from covey.app.turns import saved_send
+                saved_send.settle_plain_reaction(self.runtime, target, job, status="failed")
+            elif not is_external_channel(job, target):
+                self.messenger.reply(reply_ctx, job.chat_id, message,
+                                     self.key("unexpected", job.message_id), voice=self.voice)
             self.controls.settle_relay(target, find_job_record(target.state_dir, job_key(job.message_id, job.job_id)) or {},
                                        RELAY_STOPPED, message)
         finally:
@@ -427,12 +443,16 @@ class BridgeApp:
         if isinstance(exc, StaleCard):  # The record is not of the current shape: 已失效 alone (app/card_actions.py).
             tell_stale(self.messenger, ctx.profile, event, self.voice)
             return
+        reply_ctx = ctx
+        if getattr(ctx, "reply_to_message_id", "") and not is_feishu_message_id(ctx.reply_to_message_id):
+            card_mid = str(event.get("message_id") or "")
+            reply_ctx = dataclasses.replace(ctx, reply_to_message_id=card_mid if is_feishu_message_id(card_mid) else "")
         if isinstance(exc, ValueError):
-            self.messenger.reply(ctx, chat_id, f"{label}没办成：{exc}", self.key("action-invalid", source), voice=self.voice)
+            self.messenger.reply(reply_ctx, chat_id, f"{label}没办成：{exc}", self.key("action-invalid", source), voice=self.voice)
             return
         storage_watch.note_failure(exc, "card action " + str(raw.get("kind") or ""))
         self.runtime.log(f"card action failed: {exc}")
-        self.messenger.reply(ctx, chat_id, f"{label}还没办成，稍后再点一次。" + ("回答已经保存了，先点“查提交状态”，免得重复发送。" if raw.get("kind") in ANSWER_KINDS else "已经做完的结果还在。"),
+        self.messenger.reply(reply_ctx, chat_id, f"{label}还没办成，稍后再点一次。" + ("回答已经保存了，先点“查提交状态”，免得重复发送。" if raw.get("kind") in ANSWER_KINDS else "已经做完的结果还在。"),
                              self.key("action-failure", source), voice=self.voice)
 
     def notify_stale_jobs(self, ctx: BridgeContext) -> None:

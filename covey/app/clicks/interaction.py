@@ -36,6 +36,7 @@ from covey.app.questions.questions import (QuestionFolded, fold_older_questions,
 from covey.cards.held_note import NOTE_KIND
 from covey.app.steer.steering import STEER_KINDS
 from covey.core.store import directory_store, transition_question, update_question
+from covey.core.state import read_object
 from covey.app.card_actions import StaleCard, action_value, form_fields
 from covey.cards.trace_view import BRIDGE_NOTE
 from covey.core.metrics import mark_first_output
@@ -502,15 +503,26 @@ class Interaction:
         kind = raw.get("kind")
         if raw.get("topic_id") != ctx.topic_id:
             raise ValueError("操作不属于当前话题")
-        chat = event.get("chat_id", "")
+        event_chat = event.get("chat_id", "")
+        chat = event_chat
         mid = event.get("event_id") or event.get("message_id", "")
         fields = form_fields(event)
         if fields is None:
             raise ValueError("表单数据无效，请重新提交")  # card_action_failed shows a ValueError's text.
-        if kind == 'bridge_question_resume':
-            self.questions.resume_saved_answer(ctx, chat, str(raw.get('token', '')), mid)
-            return True
         token = str(raw.get("token", ""))
+        if token and kind not in STEER_KINDS and kind != NOTE_KIND and kind != "bridge_trace":
+            try:
+                saved_q = read_object(question_path(ctx, token))
+            except ValueError:
+                saved_q = {}
+            if (saved_q and saved_q.get("delivery_chat_id") == event_chat
+                    and saved_q.get("chat_id") and saved_q.get("chat_id") != event_chat):
+                # Private Feishu DM card delivered for an isolated external-channel topic.
+                chat = str(saved_q["chat_id"])
+        ui_chat = event_chat
+        if kind == 'bridge_question_resume':
+            self.questions.resume_saved_answer(ctx, chat, token, mid)
+            return True
         if kind == "bridge_question_status":
             # Read under the card lock: a just-acknowledged answer's follow-up may be painting this card.
             with question_card_lock(question_path(ctx, token)):
@@ -518,7 +530,7 @@ class Interaction:
                 next_job = self.harness.topic_record(ctx, chat, record.get("continuation_job_id"))
                 if next_job and next_job["status"] in {"running","done","failed"}:
                     record["delivery_state"] = next_job["status"]
-                self.messenger.publish_card(ctx, chat, mid, clicked_card(event, ctx, record, self.questions.copy_card),
+                self.messenger.publish_card(ctx, ui_chat, mid, clicked_card(event, ctx, record, self.questions.copy_card),
                                             source_message=event.get("message_id", ""), voice=self.voice)
         elif kind == "bridge_trace":
             raise StaleCard()  # A page control of a task card sent before one page (app/card_actions.py STALE_TEXT).
@@ -533,7 +545,7 @@ class Interaction:
             if raw.get("mode") == "feedback":
                 if record.get("status") != "pending":
                     raise ValueError("该组问题已处理，请在本话题继续说明新要求")
-                self.messenger.publish_card(ctx, chat, mid, question_feedback_card(record), voice=self.voice)
+                self.messenger.publish_card(ctx, ui_chat, mid, question_feedback_card(record), voice=self.voice)
                 return True
             if raw.get("mode") == "feedback_submit":
                 try:
@@ -544,7 +556,7 @@ class Interaction:
                     return True
                 if event.get("message_id"):
                     # After the answer's own follow-up: the feedback card shows where it ended.
-                    after_ack(lambda: self.cards.repaint_browse_card(ctx, chat, mid, event["message_id"], clicked_card(
+                    after_ack(lambda: self.cards.repaint_browse_card(ctx, ui_chat, mid, event["message_id"], clicked_card(
                         event, ctx, scoped_question(ctx, chat, raw["token"]), self.questions.copy_card)))
                 return True
             if "page" in raw and type(raw["page"]) is int:  # 下一页 / 上一页 of a group on several pages.
@@ -567,7 +579,7 @@ class Interaction:
                 # copy at the top level (T631, 2026-11-22). A form on a task card still gets the notice.
                 reason = str(exc)
                 self.refuse_on_card(ctx, chat, event, token, f"回答还没提交：{reason}", mid, draft=submitted,
-                                    elsewhere=lambda _: self.questions.show_answer_notice(ctx, chat, token, reason, mid))
+                                    elsewhere=lambda _: self.questions.show_answer_notice(ctx, ui_chat, token, reason, mid))
             except QuestionFolded:
                 self.show_folded(ctx, chat, event, token, mid)
         elif kind == DELEGATE_KIND:
@@ -634,16 +646,18 @@ class Interaction:
         (cards/question_cards.py DRAFT), so nothing typed is lost. A form on a task card is not redrawn alone:
         ``elsewhere(text)`` then, by default the small notice card in the topic (show_answer_notice)."""
         source = event.get("message_id", "")
+        ui_chat = event.get("chat_id", "") or chat
         with question_card_lock(question_path(ctx, token)):
             current = scoped_question(ctx, chat, token)
+            ui_chat = str(current.get("delivery_chat_id") or "") or ui_chat
             build = (standalone_card if source == current.get("question_message_id")
                      else self.questions.copy_card if source == current.get("mirror_message_id") else None)
             if (current.get("status") == "pending" and source and build is not None
-                    and self.cards.repaint_browse_card(ctx, chat, mid, source, build(ctx, {
+                    and self.cards.repaint_browse_card(ctx, ui_chat, mid, source, build(ctx, {
                         **current, "refusal": text, **({DRAFT: draft} if isinstance(draft, dict) else {})}))):
                 return
         if elsewhere is None:
-            self.questions.show_answer_notice(ctx, chat, token, text, mid)
+            self.questions.show_answer_notice(ctx, ui_chat, token, text, mid)
         else:
             elsewhere(text)
 
@@ -672,7 +686,8 @@ class Interaction:
             record = scoped_question(ctx, chat, token)
             refusal = folded_refusal(record)
             source = event.get("message_id", "")
-            if source and self.cards.repaint_browse_card(ctx, chat, mid, source,
+            ui_chat = str(record.get("delivery_chat_id") or "") or chat
+            if source and self.cards.repaint_browse_card(ctx, ui_chat, mid, source,
                                                          clicked_card(event, ctx, {**record, "refusal": refusal},
                                                                       self.questions.copy_card)):
                 return

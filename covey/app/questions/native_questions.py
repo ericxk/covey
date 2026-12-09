@@ -22,7 +22,7 @@ from covey.core.harness import backend_capabilities
 from covey.core.roster import LIVE_QUESTIONS
 from covey.cards.question_cards import question_element
 from covey.app.butler import butler_relay
-from covey.app.channels.plain_presenter import is_external_channel
+from covey.app.channels.plain_presenter import is_external_channel, is_isolated_external
 from covey.app.questions import question_dedup
 from covey.app.project.triage import LEAD
 from covey.core import triage as triage_state
@@ -237,7 +237,9 @@ class NativeQuestions:
                     with rpc.control_lock:
                         self.live_control(ctx, job, record)
                 visible = question_dedup.drawn({**record, "display_pending": False})
-                if is_external_channel(job, ctx) or is_external_channel(record, ctx):
+                if is_isolated_external(self.runtime, job, ctx) or is_isolated_external(self.runtime, record, ctx):
+                    shown = bool(self.questions.display.publish_private_external(ctx, record, visible=visible, job=job))
+                elif is_external_channel(job, ctx) or is_external_channel(record, ctx):
                     shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
                 elif self.runtime.access.feishu_deliverable(job.chat_id):
                     # Feishu can clear unsent form values when any sibling
@@ -252,7 +254,10 @@ class NativeQuestions:
         if pause_question:
             rpc.wait_for_answer("\n".join(q["question"] for q in record["questions"]))
             return
-        if is_external_channel(job, ctx) or is_external_channel(record, ctx):
+        if is_isolated_external(self.runtime, job, ctx) or is_isolated_external(self.runtime, record, ctx):
+            drawn = question_dedup.drawn(record)
+            self.questions.display.publish_private_external(ctx, record, visible=drawn, job=job)
+        elif is_external_channel(job, ctx) or is_external_channel(record, ctx):
             drawn = question_dedup.drawn(record)
             self.questions.display.publish_plain(ctx, record, visible=drawn)
         elif self.runtime.access.feishu_deliverable(job.chat_id):
@@ -308,7 +313,9 @@ class NativeQuestions:
                     if not record.get("display_pending"):
                         continue
                     visible = question_dedup.drawn({**record, "display_pending": False})
-                    if is_external_channel(job, ctx) or is_external_channel(record, ctx):
+                    if is_isolated_external(self.runtime, job, ctx) or is_isolated_external(self.runtime, record, ctx):
+                        shown = bool(self.questions.display.publish_private_external(ctx, record, visible=visible, job=job))
+                    elif is_external_channel(job, ctx) or is_external_channel(record, ctx):
                         shown = bool(self.questions.display.publish_plain(ctx, record, visible=visible))
                     else:
                         shown = bool(self.questions.publish_question_card(ctx, record, visible=visible))

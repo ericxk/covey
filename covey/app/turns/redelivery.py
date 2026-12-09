@@ -9,7 +9,12 @@ import hashlib
 from pathlib import Path
 
 from covey.app.artifact_policy import drive_paths
-from covey.app.channels.plain_presenter import is_external_channel
+from covey.app.channels.plain_presenter import (
+    external_source_heading,
+    is_external_channel,
+    is_isolated_external,
+    private_owner_chat,
+)
 from covey.app.turns import answer_cards, saved_send
 from covey.app.turns.outbox import PAUSED_REASON, needs_question, record_attempt
 from covey.cards.relay_card import STOPPED
@@ -139,13 +144,30 @@ class Redelivery:
                 delivery_ctx = delivery_context(ctx, record, saved_job)
                 text = display_saved_reply(reply, outcome)
                 answer_message = ""
+                isolated = is_isolated_external(self.runtime, record, delivery_ctx)
+                waiting = needs_question(record)
                 if record.get('delivery_ok') is True:
                     sent = True
                 elif is_external_channel(record, delivery_ctx):
-                    plain_key = saved_delivery_key(self.harness.spec.idempotency_prefix, record["key"], reply)
-                    sent, answer_message = saved_send.send_plain_saved(
-                        self.runtime, delivery_ctx, saved_job, text, plain_key, kind="answer",
-                    )
+                    if isolated and (waiting or outcome.job_status != "done"):
+                        # Isolated external sessions never send intermediate drafts, questions, or failure text back.
+                        sent = True
+                        if not waiting and outcome.job_status == "failed":
+                            owner_chat = private_owner_chat(self.runtime)
+                            if owner_chat:
+                                heading = external_source_heading(ctx.state_dir, ctx.topic_id)
+                                self.send_message(
+                                    dataclasses.replace(delivery_ctx, reply_to_message_id=""),
+                                    owner_chat,
+                                    f"【{heading}】\n任务 #{record.get('job_id')} 未能完成，未向原会话发信。",
+                                    self.voice.key("ext-fail-redeliver", record["key"]),
+                                )
+                    else:
+                        plain_text = saved_send.preferred_plain_text(record, text, reply=reply, outcome=outcome)
+                        plain_key = saved_delivery_key(self.harness.spec.idempotency_prefix, record["key"], reply)
+                        sent, answer_message = saved_send.send_plain_saved(
+                            self.runtime, delivery_ctx, saved_job, plain_text, plain_key, kind="answer",
+                        )
                 else:
                     # The card its first send sent, under the same key (app/turns/saved_send.py).
                     outgoing = self.saved_outgoing(ctx, record, saved_job, reply, outcome, text)
@@ -166,8 +188,8 @@ class Redelivery:
                 if not sent:
                     self.attempted(ctx, record['key'], last_failure())
                     return "保存的结果仍未能发送，请稍后重试；不会重新执行任务。"
-                upsert_job_record(ctx.state_dir, record["key"], delivery_ok=True,
-                    status='waiting_user' if needs_question(record) else outcome.job_status,
+                upsert_job_record(ctx.state_dir, record["key"], delivery_ok=True, delivery_error="",
+                    status='waiting_user' if waiting else outcome.job_status,
                     status_message="保存的结果已重新投递；执行事实与续接限制不变",
                     **({"reply_to_message_id": reply_to} if reply_to != (record.get("reply_to_message_id") or "") else {}),
                     **({"answer_message_id": answer_message} if answer_message else {}))
@@ -206,9 +228,13 @@ class Redelivery:
                         self.harness.spec.idempotency_prefix, current["key"], current["paused_question_delivery"]
                     )
                     if is_external_channel(current, delivery_ctx):
-                        sent, _ = saved_send.send_plain_saved(
-                            self.runtime, delivery_ctx, saved_job, text, paused_key, kind="answer",
-                        )
+                        if is_isolated_external(self.runtime, current, delivery_ctx):
+                            sent = True
+                        else:
+                            plain_text = saved_send.preferred_plain_text(current, text)
+                            sent, _ = saved_send.send_plain_saved(
+                                self.runtime, delivery_ctx, saved_job, plain_text, paused_key, kind="answer",
+                            )
                     else:
                         # Where its first send puts it (app/turns/turn_delivery.py TurnDelivery._question_apart): at the top level
                         # only for a quiet butler turn that sent no card (core/placement.py ``aside``), a long one as a file where
@@ -259,7 +285,15 @@ class Redelivery:
             except OSError as error:  # The record says it stopped: nothing reads the checkpoint's wait after that.
                 self.runtime.log(f"checkpoint wait not released job={record['key'][-10:]}: {type(error).__name__}")
         self.runtime.log(f"checkpoint question stopped job={record['key'][-10:]} tries={tries}: {type(exc).__name__}")
-        said = self.messenger.reply(delivery_ctx, chat_id, QUESTION_STOPPED.format(question=asked or QUESTION_UNREAD),
+        target_chat = chat_id
+        target_ctx = delivery_ctx
+        if is_isolated_external(self.runtime, record, delivery_ctx):
+            owner_chat = private_owner_chat(self.runtime)
+            if not owner_chat:
+                return QUESTION_STOPPED_UNSAID
+            target_chat = owner_chat
+            target_ctx = dataclasses.replace(delivery_ctx, reply_to_message_id="")
+        said = self.messenger.reply(target_ctx, target_chat, QUESTION_STOPPED.format(question=asked or QUESTION_UNREAD),
                                     key, voice=self.voice)
         return QUESTION_STOPPED_REPLY if said else QUESTION_STOPPED_UNSAID
 
@@ -287,11 +321,16 @@ class Redelivery:
         key = functools.partial(redelivery_key, self.voice, record["key"])
         set_failure(None)
         if not sent:
+            execution_hint = record.get("execution_status") or "done"
             if is_external_channel(record, delivery_ctx):
-                sent, _ = saved_send.send_plain_saved(
-                    self.runtime, delivery_ctx, saved_job, visible, key("redeliver", visible), kind="answer",
-                )
-                display_only_sent = bool(sent and visible != text)
+                if is_isolated_external(self.runtime, record, delivery_ctx) and execution_hint != "done":
+                    sent = True
+                else:
+                    plain_text = saved_send.preferred_plain_text(record, visible)
+                    sent, _ = saved_send.send_plain_saved(
+                        self.runtime, delivery_ctx, saved_job, plain_text, key("redeliver", plain_text), kind="answer",
+                    )
+                    display_only_sent = bool(sent and visible != text)
             else:
                 if self.cards.exceeds_stream_card_limit(visible):
                     sent = self.artifacts.send_result_file(delivery_ctx, saved_job, text)

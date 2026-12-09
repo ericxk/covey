@@ -377,8 +377,9 @@ def maybe_polish_delivery(delivery: Any, text: str, silent: bool = False) -> Pol
     except OSError as exc:
         runtime.log(f"reply polish raw archive failed job=#{job.job_id}: {type(exc).__name__}")
 
+    suppress_raw_note = getattr(delivery, "isolated_external", False) and turn.status == "done"
     final_text = (
-        outcome.text if (not raw_path or _HAS_RAW_POINTER_RE.search(outcome.text))
+        outcome.text if (not raw_path or suppress_raw_note or _HAS_RAW_POINTER_RE.search(outcome.text))
         else outcome.text.rstrip() + "\n\n" + RAW_REPLY_NOTE
     )
     signals = ",".join(sig.kind for sig in (outcome.triage.signals if outcome.triage else ()))

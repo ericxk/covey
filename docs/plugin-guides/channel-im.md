@@ -37,6 +37,7 @@ python3 -B bin/covey_plugins.py new acme-chat --template channel --name "Acme �
 3. **入站去重与防回声**：入站维护 200 到 300 条滑动窗口去重；过滤机器人或非人类系统发言；使用者自己从手机或桌面端发出的消息只触发工作台静默刷新，绝不增加未读红点或唤醒管家。
 4. **媒体超限诚实告知**：遇到超大图、不支持的文件类型或未转写的语音时，在入站事件的 `unsupported_media` 或正文中明确说明，绝不静默丢弃。
 5. **纯文本降级**：在 `contributes.channel.capabilities` 中如实声明全部支持项（键名须严格属于 `ChannelCapabilities` 允许集合，由校验规则 `V03` 强制核对）。将 `format: "plain"`、`max_text`、`asks: "text"`、`rich_cards: false` 交给核心 `covey/app/channels/plain_presenter.py` 统一处理围栏安全切分与文本审批，插件只在平台有特有渲染缺陷时做最小清洗。
+6. **冒名账号渠道与外部会话隔离**：若插件以用户本人账号发信（而不是独立机器人 1v1 私聊），应在 `contributes.channel.capabilities` 声明 `"impersonates_owner": true`，并在 `channel.receive` 上报 `audience`（`"self"` 表示与自己对话的自聊会话，`"external"` 表示与他人私聊或群聊）和 `chat_title`（来源会话标题）。宿主据此在外部会话里自动隔离等待确认、高危提问、代发草稿、停止和报错等中间态（私密落官方机器人私聊或网页工作台），只在任务彻底完成后把最终答复发回原会话，且仅对 `kind="answer"` 的最后一段附一次尾标，插件不要重复追加尾标。
 
 ## 工作台原生聊天与页面模板
 

@@ -119,6 +119,11 @@ RESUME_HEAD_LEAD = (
     "叫醒轮回复不发给用户，只写几行调度记录，要定用 project_ask，要报用 project_note 标 report；"
     "用日常口语，通用英文词保留英文，不逐词硬译、不拼生造压缩词，也不照搬旧文档里的简称。",
 )
+RESUME_HEAD_EXTERNAL_AGENT = (
+    "接着处理这个外部会话触发的 /agent 任务：任务彻底完成后的最终回复会直接发回外部会话给对方看。",
+    "最终回复只写给外部对方看的正式内容，不写内部过程、本机路径、`<details>` 折叠块或工作汇报；严禁自行调用外发工具直接发消息。",
+    "需要用户本人确认或遇高危操作时，照常在检查点写 requires_user=true 和 questions，平台会私密发提问卡给用户确认，不会发到外部会话。",
+)
 RESUME_REMINDERS = "\n".join((*RESUME_HEAD, STYLE_RULE, SEARCH_RULE, LANGUAGE_RULE))
 
 
@@ -145,10 +150,22 @@ def context_high(record: dict | None) -> str:
     return ""
 
 
-def resume_reminders(notes: tuple[str, ...] = (), lead: bool = False, butler: bool = False) -> str:
+def resume_reminders(
+    notes: tuple[str, ...] = (),
+    lead: bool = False,
+    butler: bool = False,
+    external_agent: bool = False,
+) -> str:
     """Role-tailored resumed-turn reminders with ``STYLE_RULE``, an enabled extension's ``search_reminder`` in place of
     SEARCH_RULE, ``LANGUAGE_RULE``, then the backend's own constraints (``notes``: its ``prompt_notes`` this turn)."""
-    head = RESUME_HEAD_LEAD if lead else RESUME_HEAD_BUTLER if butler else RESUME_HEAD
+    if external_agent:
+        head = RESUME_HEAD_EXTERNAL_AGENT
+    elif lead:
+        head = RESUME_HEAD_LEAD
+    elif butler:
+        head = RESUME_HEAD_BUTLER
+    else:
+        head = RESUME_HEAD
     return "\n".join((*head, STYLE_RULE, extensions.setting(SEARCH_REMINDER_SETTING, "").strip() or SEARCH_RULE,
                       LANGUAGE_RULE, *notes))
 
@@ -188,8 +205,23 @@ CODES_RULE = ("- 记忆短码、检查表条目编号和内部消息/问题 id �
               "写给用户的话直接说那条规矩或决定是什么（如“按你说的改完就部署”），不带短码和内部编号。")
 
 
+def external_agent_note(chat_title: str = "", chat_type: str = "p2p", impersonates_owner: bool = True) -> str:
+    """Audience and isolation constraints for an external shared-chat ``/agent`` turn."""
+    kind = "外部群聊" if str(chat_type or "").lower() == "group" else "外部私聊"
+    title = str(chat_title or "").strip()
+    where = f"{kind}「{title}」" if title else kind
+    as_whom = "以用户本人的名义直接发回" if impersonates_owner else "直接发回"
+    return "\n".join((
+        f"- 外部会话受众约束：本任务由用户在{where}通过 /agent 触发，任务彻底完成后的最终回复会{as_whom}该外部会话给对方看。",
+        "- 最终回复只写给外部聊天对方看的正式答复，保持自然简洁；不要写内部排查过程、本地文件路径、记忆短码、`<details>` 折叠块，也不要写“已查清、拟回复如下”这类对用户本人汇报的话。",
+        "- 严禁自己调用 lark-cli 或其他工具直接向外部聊天发消息，最终回复由桥接器统一发出。",
+        f"- 需要用户本人确认、补充信息或涉及高危操作（如{ASK_SHORT}）时，照常在检查点写 requires_user=true 与 questions：平台会把这一轮说明和提问卡私密发给用户本人确认，不会发到外部会话；等用户确认后再生成发回外部会话的最终答复。",
+    ))
+
+
 def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...] = (), waits: str = "", *,
-                lead: bool = False, butler: bool = False) -> str:
+                lead: bool = False, butler: bool = False,
+                external_agent: bool = False, external_note: str = "") -> str:
     """The bridge's constraints of a turn, tailored to the turn's role: ``lead`` (read-only project lead) and
     ``butler`` (quick-answer and dispatch front desk) drop topic-only rules (code edits, rich blocks, polling loops,
     local diff delivery) so they do not carry noise that never applies to them."""
@@ -200,6 +232,24 @@ def constraints(backend_name: str, runtime_note: str = "", notes: tuple[str, ...
         f"用每次最多 30 秒的短命令轮询，不要长时间阻塞。{long_wait(waits)}"
         "本机 10 分钟内会跑完的测试和构建前台一次跑完，不放后台轮询。"
     )
+    if external_agent:
+        ext_block = external_note.strip() or external_agent_note()
+        return "\n".join((
+            f"你是 {backend_name}，正在处理用户从外部聊天触发的 /agent 任务。",
+            "",
+            "这个桥接器的约束：",
+            ext_block,
+            "- 结论和数字只写查到的、跑出来的，推算的标明是推算；提交成功、排队中、进程还在、HTTP 200 都不算做完。",
+            "- " + STYLE_RULE,
+            f"- 你在桥接器里运行，{runtime_note}。",
+            WORK_RULE,
+            "- 不做破坏性操作、不碰密钥、不大范围改文件系统、不启动长期运行的服务，除非用户最新一条消息明确要求且风险低。",
+            *search_rules(),
+            wait_line,
+            *((CODES_RULE,) if core_memory.enabled() else ()),
+            "- " + LANGUAGE_RULE,
+            *("- " + note for note in notes),
+        ))
     return "\n".join((
         f"你是 {backend_name}，通过飞书回复用户。",
         "",
@@ -605,6 +655,30 @@ def workspace_gists_block(workspace_name: str, lines) -> str:
     """The gists of the workspace's recent topics, a line each (app/launch/workspace_gists.py lines); '' with none."""
     lines = list(lines)
     return "\n".join([WORKSPACE_GISTS_HEAD.format(name=workspace_name), *lines]) if lines else ""
+
+
+def external_agent_rules(
+    backend_name: str,
+    where: str,
+    external_note: str,
+    *,
+    runtime_note: str = "",
+    notes: tuple[str, ...] = (),
+    waits: str = "",
+    sections: tuple[str, ...] = (),
+    checkpoint: str | None = None,
+) -> str:
+    """Assemble bridge rules for an isolated external-chat ``/agent`` turn."""
+    head = constraints(
+        backend_name,
+        runtime_note,
+        notes,
+        waits,
+        external_agent=True,
+        external_note=external_note,
+    )
+    body = checkpoint_rules() if checkpoint is None else checkpoint
+    return "\n\n".join((head, where, *(part for part in sections if part), body))
 
 
 def bridge_rules(

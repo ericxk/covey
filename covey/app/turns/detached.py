@@ -37,7 +37,12 @@ from pathlib import Path
 from covey.core import agy_tools, file_cache, timing
 from covey.core.state import read_json, write_json
 from covey.core.store import directory_store, invalidate_directory
-from covey.app.channels.plain_presenter import is_external_channel
+from covey.app.channels.plain_presenter import (
+    external_source_heading,
+    is_external_channel,
+    is_isolated_external,
+    private_owner_chat,
+)
 from covey.app.turns import live, saved_send, scheduler_failover
 from covey.app.butler import butler_asks, idle_compaction, butler_relay
 from covey.app.launch import path_notes
@@ -45,6 +50,7 @@ from covey.app.memory import knowledge_collect, memory_collect, memory_learn
 from covey.app.project import member_asks
 from covey.app.proxy import owner_send
 from covey.core import turn_words
+from covey.core.text import cut
 from covey.core.turn_words import interrupted_notice, retry_hint
 from covey.app.clicks.task_card import bind_record
 from covey.core.card_sequence import adopt
@@ -510,11 +516,34 @@ def settle_plain_turn(gateway, app, job, ctx) -> None:
             app.controls.redeliver_verified_result(target_ctx, record["chat_id"], record)
             record = find_job_record(ctx.state_dir, job.message_id) or record
         else:
-            text = str(record.get("final_text") or "").strip()
+            raw_text = str(record.get("final_text") or "").strip()
+            text = saved_send.preferred_plain_text(record, raw_text)
             exec_status = str(record.get("execution_status") or "")
             if not exec_status:
                 exec_status = str(record.get("status") or "failed")
-            if text:
+            isolated = is_isolated_external(gateway.runtime, record, target_ctx)
+            if isolated and exec_status != "done":
+                if exec_status == "failed":
+                    owner_chat = private_owner_chat(gateway.runtime)
+                    if owner_chat:
+                        heading = external_source_heading(ctx.state_dir, target_ctx.topic_id)
+                        reason = str(record.get("failure_detail") or "").strip()
+                        if not reason:
+                            reason = str(record.get("status_message") or "").strip()
+                        if not reason:
+                            reason = text or "任务失败"
+                        app.messenger.reply(
+                            dataclasses.replace(target_ctx, reply_to_message_id=""),
+                            owner_chat,
+                            f"【{heading}】\n任务 #{record.get('job_id')} 未能完成：{cut(reason, 400)}",
+                            app.key("ext-fail-settle", record["key"]),
+                            voice=app.voice,
+                        )
+                record = upsert_job_record(
+                    ctx.state_dir, record["key"],
+                    delivery_ok=True, delivery_error="", status=exec_status,
+                )
+            elif text:
                 reply_to = resolve_reply_target(
                     ctx.state_dir, target_ctx.topic_id,
                     record.get("reply_to_message_id"), target_ctx.reply_to_message_id,

@@ -30,7 +30,7 @@ from pathlib import Path
 
 from covey.core.rich_md import card_markdown, rich
 from covey.app import butler_reactions, kept_cards
-from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
+from covey.app.channels.plain_presenter import PlainPresenter, external_session_meta, resolve_plain_channel
 from covey.app.turns import answer_cards, reply_docs
 from covey.app.access import Access
 from covey.app.artifacts import TOPIC_FILE_LEAD, answer_files, over_page_fallback
@@ -395,6 +395,27 @@ def restore_original(ctx, job, text, file_text, *, key, send, artifacts, log, pa
         return False
 
 
+def preferred_plain_text(record, fallback_text, *, reply=None, outcome=None) -> str:
+    """Return the persisted polished text when it matches ``record``/``reply``, else ``fallback_text``."""
+    if not isinstance(record, Mapping):
+        return str(fallback_text or "")
+    polished = str(record.get("polished_final_text") or "").strip()
+    if not polished:
+        return str(fallback_text or "")
+    saved_fp = str(record.get("polished_source_fingerprint") or "").strip()
+    if reply is not None and saved_fp:
+        reply_fp = str(getattr(reply, "fingerprint", "") or "").strip()
+        if reply_fp and saved_fp != reply_fp:
+            return str(fallback_text or "")
+    elif not record.get("polished_reply"):
+        return str(fallback_text or "")
+    if outcome is not None and getattr(outcome, "status", "completed") != "completed":
+        notice = str(outcome.notice() or "").strip() if hasattr(outcome, "notice") else ""
+        if notice and notice not in polished:
+            return f"{notice}\n\n{polished}"
+    return polished
+
+
 def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", web_hint="", artifacts=()):
     """Deliver ``text`` to an external plain-text channel via ``PlainPresenter`` with explicit tri-state handling.
 
@@ -408,9 +429,15 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
         return False, ""
     adapter, target = route
     presenter = getattr(runtime, "plain_presenter", None) or PlainPresenter()
-    send_text = text
+    leading_guard = ""
+    tail_signature = ""
     if kind == "answer" and getattr(ctx, "state_dir", None) and getattr(ctx, "topic_id", ""):
-        from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, format_agent_reply
+        from covey.app.channels.text_router import (
+            AGENT_SIGNATURE,
+            DEFAULT_AGENT_PREFIX,
+            ZERO_WIDTH_JOIN,
+            extract_agent_command,
+        )
         if agent_command.answer_only(ctx.state_dir, ctx.topic_id):
             prefix = str(getattr(ctx, "options", {}).get("agent_prefix") or "").strip()
             if not prefix:
@@ -418,15 +445,19 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
                     prefix = str(read_topic(ctx).get("agent_prefix") or "").strip()
                 except (OSError, ValueError):
                     prefix = ""
-            send_text = format_agent_reply(text, prefix=prefix or DEFAULT_AGENT_PREFIX, append_signature=True)
+            if extract_agent_command(str(text or "").strip(), prefix or DEFAULT_AGENT_PREFIX) is not None:
+                leading_guard = ZERO_WIDTH_JOIN
+            tail_signature = AGENT_SIGNATURE
     report = presenter.deliver_text(
         adapter,
         target,
         delivery_key=delivery_key,
-        text=send_text,
+        text=text,
         kind=kind,
         web_hint=web_hint,
         artifacts=artifacts,
+        leading_guard=leading_guard,
+        tail_signature=tail_signature,
     )
     if report.outcome == SEND_SENT:
         set_failure(None)
@@ -452,8 +483,34 @@ def send_plain_saved(runtime, ctx, job, text, delivery_key, *, kind="answer", we
     return False, ""
 
 
+def _reaction_message_id(state_dir, topic_id: str, job_or_record, ctx) -> str:
+    """Resolve the originating external message ID whose ``OnIt`` reaction should be settled."""
+    is_map = isinstance(job_or_record, Mapping)
+    opts = getattr(ctx, "options", None) if ctx is not None else None
+    candidates = [
+        str(opts.get("raw_message_id") or "").strip() if isinstance(opts, Mapping) else "",
+        str((job_or_record.get("raw_message_id") if is_map else getattr(job_or_record, "raw_message_id", "")) or "").strip(),
+    ]
+    own_mid = str((job_or_record.get("message_id") if is_map else getattr(job_or_record, "message_id", "")) or "").strip()
+    synthetic = own_mid.startswith(("answer-", "retry-", "resume-", "ask-"))
+    if state_dir and topic_id:
+        ext = external_session_meta(state_dir, job_or_record, ctx)
+        if ext.get("source_raw_message_id"):
+            if synthetic:
+                candidates.insert(0, str(ext["source_raw_message_id"]))
+            else:
+                candidates.append(str(ext["source_raw_message_id"]))
+    if own_mid and not synthetic:
+        candidates.append(own_mid)
+    return next((mid for mid in candidates if mid), "")
+
+
 def settle_plain_reaction(runtime, ctx, job_or_record, *, status="", refused=False) -> bool:
-    """Replace ``OnIt`` with ``DONE`` / ``CrossMark`` (or remove ``OnIt``) once for an external-channel ``/agent`` turn."""
+    """Replace ``OnIt`` with ``DONE`` / ``CrossMark`` (or remove ``OnIt``) once for an external-channel ``/agent`` turn.
+
+    Keeps ``OnIt`` intact while waiting for user input (``waiting_user``), and refuses to mark settled
+    when ``adapter.unreact`` reports failure so a later retry or continuation can still clear it.
+    """
     plain_route = resolve_plain_channel(runtime, job_or_record, ctx)
     if plain_route is None or not getattr(plain_route[0].capabilities, "reactions", False):
         return False
@@ -466,6 +523,11 @@ def settle_plain_reaction(runtime, ctx, job_or_record, *, status="", refused=Fal
     )
     if not state_dir or not topic_id or not agent_command.answer_only(state_dir, topic_id):
         return False
+    eff_status = str(status or "")
+    if not eff_status and is_map:
+        eff_status = str(job_or_record.get("execution_status") or "") or str(job_or_record.get("status") or "")
+    if eff_status == "waiting_user":
+        return False
     key = (
         str(job_or_record.get("key") or "")
         if is_map
@@ -477,22 +539,18 @@ def settle_plain_reaction(runtime, ctx, job_or_record, *, status="", refused=Fal
     ):
         return True
     adapter, target = plain_route
-    msg_id = str(
-        getattr(ctx, "options", {}).get("raw_message_id")
-        or (job_or_record.get("message_id") if is_map else getattr(job_or_record, "message_id", ""))
-        or ""
-    )
+    msg_id = _reaction_message_id(state_dir, topic_id, job_or_record, ctx)
     if not msg_id:
         return False
     unreact_fn = getattr(adapter, "unreact", None)
     react_fn = getattr(adapter, "react", None)
     if callable(unreact_fn):
-        unreact_fn(target, msg_id, butler_reactions.ON_IT)
-    eff_status = str(status or "")
-    if not eff_status and is_map:
-        eff_status = str(job_or_record.get("execution_status") or "")
-        if not eff_status:
-            eff_status = str(job_or_record.get("status") or "")
+        unreacted = unreact_fn(target, msg_id, butler_reactions.ON_IT)
+        if unreacted is False:
+            log = getattr(runtime, "log", None)
+            if callable(log):
+                log(f"plain unreact failed channel={adapter.channel_id} msg={msg_id[-12:]}; keeping unsettled for retry")
+            return False
     end_emoji = butler_reactions.ending(eff_status, False, refused=refused)
     if end_emoji and callable(react_fn):
         react_fn(target, msg_id, end_emoji)

@@ -67,7 +67,7 @@ _ATTACHMENT_KINDS = frozenset({"image", "file", "voice", "audio", "video"})
 SLASH_STOPS = frozenset({"/stop", "/停止", "/停"})
 
 HOST_TO_PLUGIN_RPCS: dict[str, str] = {
-    "channel.send": "发送消息（必须返回三态 outcome：SENT / NOT_SENT / UNCERTAIN）",
+    "channel.send": "发送消息（透传 kind：answer/note/ask/push；必须返回三态 outcome：SENT / NOT_SENT / UNCERTAIN）",
     "channel.edit": "按消息 ID 原地编辑已发消息（需声明 edit_message 能力）",
     "channel.typing": "推送输入中状态提示（需声明 typing 能力，超时 5 秒）",
     "channel.react": "给消息添加表情回应（需声明 reactions 能力）",
@@ -76,7 +76,7 @@ HOST_TO_PLUGIN_RPCS: dict[str, str] = {
 HOST_TO_PLUGIN_NOTIFICATIONS: dict[str, str] = {}
 PLUGIN_TO_HOST_RPCS: dict[str, str] = {}
 PLUGIN_TO_HOST_NOTIFICATIONS: dict[str, str] = {
-    "channel.receive": "上报入站消息事件（文字、附件、引用、群与发送者信息）",
+    "channel.receive": "上报入站消息事件（文字、附件、引用、群与发送者、audience 与 chat_title 等信息）",
     "channel.status": "上报渠道连接状态变化（connected / needs_auth / rate_limited / error 等）",
 }
 
@@ -129,6 +129,7 @@ def capabilities_from_manifest(channel_meta: Mapping[str, Any] | None) -> Channe
         images_out=flag("images_out", base.images_out),
         files_out=flag("files_out", base.files_out),
         supports_group=flag("supports_group", base.supports_group),
+        impersonates_owner=flag("impersonates_owner", base.impersonates_owner),
         reply_window_hours=reply_window,
     )
 
@@ -230,6 +231,9 @@ def parse_inbound_event(
     timestamp = float(ts_raw) if isinstance(ts_raw, (int, float)) and not isinstance(ts_raw, bool) else 0.0
     raw_space_mode = str(params.get("space_mode", "shared") or "shared").strip().lower()
     space_mode = "isolated" if raw_space_mode == "isolated" else "shared"
+    raw_audience = str(params.get("audience", "") or "").strip().lower()
+    audience = raw_audience if raw_audience in ("self", "external") else ""
+    chat_title = cut(" ".join(str(params.get("chat_title", "") or "").split()), 120)
 
     return CanonicalInboundEvent(
         channel=slug,
@@ -252,6 +256,8 @@ def parse_inbound_event(
         unsupported_media=unsupported,
         timestamp=timestamp,
         space_mode=space_mode,  # type: ignore[arg-type]
+        audience=audience,  # type: ignore[arg-type]
+        chat_title=chat_title,
     )
 
 

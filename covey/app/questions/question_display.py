@@ -26,12 +26,15 @@ from covey.app.artifacts import over_page_fallback
 from covey.app.card_lanes import clicked_message
 from covey.app.channels.plain_presenter import (
     PlainPresenter,
+    external_source_heading,
     is_external_channel,
+    private_owner_chat,
     render_question_prompt,
     resolve_plain_channel,
 )
 from covey.core import ask_kinds, card_limits
 from covey.core.card_sequence import file_card, reserve
+from covey.core.checkpoint import QUESTION_ONLY_REPLY, checkpoint_reply_display, read_checkpoint
 from covey.core.locks import resource_lock
 from covey.cards.pages import fits
 from covey.cards.question_cards import (BY_LINE, OTHERS, SET_ASIDE, WEB_URL, answer_notice_card, mirror_fit, output_pages,
@@ -42,7 +45,7 @@ from covey.core.jobs import find_job_record, job_field, job_key
 from covey.core.state import read_object, write_private_text
 from covey.core.store import update_question
 from covey.core.message_ref import is_feishu_message_id, is_owner_direct_message_id
-from covey.core.topics import route_message, topic_label, topic_title
+from covey.core.topics import remember_topic_message, route_message, topic_label, topic_title
 from covey.feishu.messenger import CardAbout, CardWriteOp, deliver_card
 
 MIRROR_OUTPUT_BYTES = 12000  # A longer output goes on cards of its own before the top-level question card.
@@ -205,7 +208,7 @@ class QuestionDisplay:
             tok = str(record.get("token") or "")
             if router is not None and tok:
                 router.mark_question_closed_everywhere(tok)
-        if is_external_channel(record, ctx):
+        if is_external_channel(record, ctx) and not record.get("delivery_chat_id"):
             return
         record = self.with_others(ctx, record)
         if record.get("display_pending") or (record.get("body_delivery_required")
@@ -340,7 +343,7 @@ class QuestionDisplay:
         ``output_apart``."""
         from covey.app.butler.relay_targets import area_target, ask_for
 
-        if is_external_channel(record, ctx):
+        if is_external_channel(record, ctx) and not record.get("delivery_chat_id"):
             return ""
         chat, token = record.get("chat_id") or "", record.get("token") or ""
         place = placement.plan(ctx.state_dir, {"topic_id": record.get("topic_id"), "chat_id": chat})
@@ -609,6 +612,78 @@ class QuestionDisplay:
                                            standalone_card(ctx, visible or record), on_sent=remember, voice=self.voice,
                                            about=CardAbout(QUESTION_CARD, where=answer_where(ctx, record)))
 
+    def _private_draft_text(self, ctx, record, job=None) -> str:
+        """Read the best available draft text (preferring persisted polished text) for a private owner card."""
+        job_rec = find_job_record(ctx.state_dir, str(record.get("job_key") or "")) or {}
+        raw_draft = (
+            str(getattr(job, "polished_final_text", "") or "").strip()
+            or str(job_rec.get("polished_final_text") or "").strip()
+            or str(job_rec.get("final_text") or "").strip()
+        )
+        if not raw_draft or raw_draft == QUESTION_ONLY_REPLY:
+            return ""
+        cp_path = str(getattr(job, "checkpoint_path", "") or job_rec.get("checkpoint_path") or "").strip()
+        q_summary = str(read_checkpoint(Path(cp_path)).get("question") or "") if cp_path else ""
+        cleaned = checkpoint_reply_display(raw_draft, q_summary, True).strip()
+        return "" if cleaned == QUESTION_ONLY_REPLY else cleaned
+
+    def publish_private_external(self, ctx, record, *, visible=None, job=None) -> bool:
+        """Deliver an isolated external session's question privately to the owner's Feishu DM (or web workbench).
+
+        Never posts anything back to the originating external conversation. In pure-web mode (no deliverable
+        official Feishu DM), returns True so the question stays available in the web workbench.
+        """
+        owner_chat = private_owner_chat(self.runtime)
+        if not owner_chat:
+            return True
+        heading = external_source_heading(ctx.state_dir, str(record.get("topic_id") or ""))
+        lead = f"来源：{heading}（仅私密发给你本人确认，不会发到原外部会话）"
+        draft = self._private_draft_text(ctx, record, job=job)
+        full_output = f"{lead}\n\n{draft}" if draft else lead
+        top_ctx = dataclasses.replace(ctx, reply_to_message_id="")
+        label = topic_label(ctx.state_dir, str(record.get("topic_id") or "")) or "话题"
+        card_output = full_output
+        probe = {**(visible or record), "at_top": True, "delivery_chat_id": owner_chat,
+                 "mirror_state": "at_top", "mirror_output": full_output}
+        if draft and (len(full_output.encode("utf-8")) > MIRROR_OUTPUT_BYTES or not top_fit(top_ctx, probe).whole):
+            paged = output_pages(full_output, label)
+            for idx, page in enumerate(paged.cards):
+                self.messenger.publish_card(
+                    top_ctx, owner_chat, f"ext-question-out-{record['token']}-{idx}", page,
+                    voice=self.voice, about=CardAbout("外部话题草稿", quiet=True),
+                )
+            card_output = lead
+        moved = {
+            "at_top": True,
+            "delivery_chat_id": owner_chat,
+            "mirror_state": "at_top",
+            "mirror_output": card_output,
+        }
+        record.update(moved)
+        drawn = {**(visible or record), **moved}
+
+        def remember(mid):
+            mapping = ctx.state_dir / 'browse-cards' / (self.voice.safe_key(mid) + '.json')
+            saved = json.loads(mapping.read_text())
+            saved['question_token'] = record['token']
+            saved['delivery_chat_id'] = owner_chat
+            write_private_text(mapping, json.dumps(saved))
+            remember_topic_message(ctx.state_dir, record['topic_id'], owner_chat, mid)
+            address = {'question_message_id': mid, 'card_id': saved['card_id'], **moved}
+            record.update(address)
+            path = ctx.state_dir / 'questions' / (record['token'] + '.json')
+            with resource_lock('question', path):
+                if path.exists():
+                    update_question(path, lambda current: {**current, **address})
+                else:
+                    write_private_text(path, json.dumps(record, ensure_ascii=False))
+
+        return bool(self.messenger.publish_card(
+            top_ctx, owner_chat, 'question-' + record['token'],
+            standalone_card(top_ctx, drawn), on_sent=remember, voice=self.voice,
+            about=CardAbout(QUESTION_CARD, where=answer_where(top_ctx, record)),
+        ))
+
     def publish_plain(self, ctx, record, visible=None) -> bool:
         """Deliver question 1 of N as numbered plain text and register it with ``TextInteractionRouter``."""
         source = record
@@ -670,10 +745,13 @@ class QuestionDisplay:
     def paint_standalone(self, ctx, record):
         mid = record['question_message_id']
         path = ctx.state_dir / 'browse-cards' / (self.voice.safe_key(mid) + '.json')
+        allowed_chats = {record['chat_id']}
+        if record.get('delivery_chat_id'):
+            allowed_chats.add(record['delivery_chat_id'])
         with resource_lock('card', record['card_id']):
             saved = json.loads(path.read_text())
             if (saved.get('card_id') != record['card_id'] or saved.get('topic_id') != ctx.topic_id
-                    or saved.get('chat_id') != record['chat_id'] or saved.get('question_token') != record['token']):
+                    or saved.get('chat_id') not in allowed_chats or saved.get('question_token') != record['token']):
                 raise ValueError('问题卡片归属不一致')
             # Reserve even a failed update's sequence: its network outcome may be unknown.
             sequence = reserve(file_card(path, saved))

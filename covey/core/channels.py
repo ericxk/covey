@@ -52,6 +52,7 @@ class ChannelCapabilities:
     images_out: bool = False
     files_out: bool = False
     supports_group: bool = False
+    impersonates_owner: bool = False
     reply_window_hours: int = 0
 
 
@@ -139,6 +140,8 @@ class CanonicalInboundEvent:
     unsupported_media: tuple[str, ...] = ()
     timestamp: float = 0.0
     space_mode: Literal["shared", "isolated"] = "shared"
+    audience: Literal["", "self", "external"] = ""
+    chat_title: str = ""
 
     @property
     def reply_target(self) -> ChannelTarget:
@@ -155,6 +158,29 @@ class CanonicalInboundEvent:
     def inferred_channel(self) -> str:
         """Return declared channel or fall back to ID namespace inference."""
         return self.channel or channel_ids.parse_channel(self.message_id) or channel_ids.parse_channel(self.chat_id)
+
+
+def is_isolated_external_session(
+    chat_type: str = "p2p",
+    audience: str = "",
+    impersonates_owner: bool = False,
+) -> bool:
+    """Return True when an external channel session must keep intermediate states private.
+
+    Any conversation explicitly marked ``audience="external"``, any group chat not marked
+    ``audience="self"``, or any channel that posts as the owner (``impersonates_owner=True``)
+    unless explicitly marked ``audience="self"`` is treated as an isolated external session:
+    only the final completed answer may go back to the source chat.
+    """
+    norm_audience = str(audience or "").strip().lower()
+    if norm_audience == "external":
+        return True
+    if norm_audience == "self":
+        return False
+    norm_chat_type = str(chat_type or "p2p").strip().lower()
+    if norm_chat_type == "group":
+        return True
+    return bool(impersonates_owner)
 
 
 @dataclass(frozen=True)

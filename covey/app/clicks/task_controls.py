@@ -21,13 +21,14 @@ from covey.core.jobs import (MEMBER, RECALLED, STOP_SOURCES, carry_device, conte
 from covey.core.model_settings import recorded_work_mode, strict_recorded_model_settings
 from covey.core.model_policy import retried_line
 from covey.core.process import signal_group
-from covey.core.state import utc_now_iso
+from covey.core.state import read_object, utc_now_iso
 from covey.core.history_storage import recent_history
-from covey.core.topics import remember_topic_message, resolve_reply_target, retired_text, retired_topic
+from covey.core.topics import remember_topic_message, resolve_reply_target, retired_text, retired_topic, topic_file
 from covey.core.turn_words import retry_hint
 from covey.app.answers import ASK_PREFIX
 from covey.app.card_actions import RETIRED_TEXT, action_value
 from covey.app.card_lanes import after_ack
+from covey.cards.elements import md
 from covey.cards.review import recent_user_questions
 from covey.core.saved_results import has_saved_reply, load_authorized_reply
 from covey.core.locks import LOCK, topic_lock
@@ -37,11 +38,19 @@ from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.core.store import directory_store
 from covey.app import butler_reactions
 from covey.app.panels import bg_commands
-from covey.app.turns import auto_retry, policy_retry, subagent_recovery
+from covey.app.turns import auto_retry, policy_retry, saved_send, subagent_recovery
 from covey.app.project import project_loop
 from covey.app.butler import relay_stops
 from covey.app.turns.recovery_cards import paint_answered, recovery_card, render_recovery_text
-from covey.app.channels.plain_presenter import PlainPresenter, is_external_channel, resolve_plain_channel
+from covey.app.channels.plain_presenter import (
+    PlainPresenter,
+    external_session_meta,
+    external_source_heading,
+    is_external_channel,
+    is_isolated_external,
+    private_owner_chat,
+    resolve_plain_channel,
+)
 from covey.app.clicks.task_card import card_failure_notice
 from covey.app.turns.redelivery import Redelivery
 
@@ -224,6 +233,34 @@ class TaskControls(Redelivery):
         if not turn_source.behavior(record).own_delivery:
             self.runtime.log(f"no recovery card for the 协作 ask job=#{record.get('job_id')}")
             return True
+        if is_external_channel(record, ctx):
+            saved_send.settle_plain_reaction(self.runtime, ctx, record, status=str(record.get("status") or "failed"))
+        if is_isolated_external(self.runtime, record, ctx):
+            owner_chat = private_owner_chat(self.runtime)
+            if not owner_chat:
+                return True
+            heading = external_source_heading(ctx.state_dir, str(record.get("topic_id") or ""))
+            card = recovery_card(record, state_dir=ctx.state_dir)
+            card["body"]["elements"].insert(
+                0,
+                md(f"**来自 {heading}**（以下恢复卡仅私密发给你，不会发到原外部会话）"),
+            )
+            sent = deliver_card(
+                self.messenger,
+                CardWriteOp.CREATE_AND_SEND,
+                ctx.profile,
+                chat_id=owner_chat,
+                card=card,
+                key=self.voice.key("recover-card", record["key"]),
+                reply_to_message_id="",
+                in_thread=False,
+                voice=self.voice,
+            )
+            if sent.message_id:
+                remember_topic_message(ctx.state_dir, record["topic_id"], owner_chat, sent.message_id)
+                upsert_job_record(ctx.state_dir, record["key"], card_id=sent.card_id, card_message_id=sent.message_id,
+                                  **{TOP_CARD: True})
+            return bool(sent.message_id)
         plain_route = resolve_plain_channel(self.runtime, record, ctx)
         if plain_route is not None:
             presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
@@ -303,6 +340,13 @@ class TaskControls(Redelivery):
             self.runtime.log(f"wake-up stop not told job=#{record.get('job_id')}: its receipts go back to the lead")
             return
         if not self.show_recovery_card(ctx, record):
+            if is_isolated_external(self.runtime, record, ctx):
+                owner_chat = private_owner_chat(self.runtime)
+                if owner_chat:
+                    heading = external_source_heading(ctx.state_dir, str(record.get("topic_id") or ""))
+                    self.messenger.send_message(ctx.profile, owner_chat, f"【{heading}】\n{notice}", key,
+                                                reply_to_message_id="", voice=self.voice)
+                return
             reply_to = resolve_reply_target(ctx.state_dir, str(record.get("topic_id") or ""),
                                             record.get("reply_to_message_id"))
             self.messenger.send_message(ctx.profile, str(record.get("chat_id") or ""), notice, key,
@@ -365,7 +409,11 @@ class TaskControls(Redelivery):
         raw = action_value(event)
         if not ctx.topic_id or raw.get("topic_id") != ctx.topic_id:
             return True
-        chat_id = str(event.get("chat_id") or "")
+        event_chat = str(event.get("chat_id") or "")
+        topic_chat = ""
+        if getattr(ctx, "state_dir", None) and getattr(ctx, "topic_id", ""):
+            topic_chat = str(read_object(topic_file(Path(ctx.state_dir), str(ctx.topic_id))).get("chat_id") or "")
+        chat_id = topic_chat if (topic_chat and topic_chat != event_chat and is_external_channel({"chat_id": topic_chat}, ctx)) else event_chat
         event_id = str(event.get("event_id") or event.get("message_id") or "")
         operator_id = str(event.get("operator_id") or "")
         try:
@@ -374,7 +422,8 @@ class TaskControls(Redelivery):
             return True
 
         def reply(text):
-            self.messenger.reply(ctx, chat_id, text, self.voice.key("retry-action", event_id), voice=self.voice)
+            reply_ctx = dataclasses.replace(ctx, reply_to_message_id="") if event_chat != chat_id else ctx
+            self.messenger.reply(reply_ctx, event_chat, text, self.voice.key("retry-action", event_id), voice=self.voice)
         if raw["kind"] == auto_retry.CANCEL_KIND:
             text = self.stop_auto_retry(ctx, chat_id, job_id, operator_id=operator_id)
             after_ack(lambda: reply(text))
@@ -791,9 +840,21 @@ class TaskControls(Redelivery):
         for name in set(counts) - set(auto_retry.INIT_COUNTS):
             setattr(job, name, counts[name])
         carry_device(job, ctx)
-        for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id"):
+        for ch_field in ("reply_channel", "reply_account", "reply_chat_id", "reply_peer_id", "raw_message_id"):
             if record.get(ch_field):
                 setattr(job, ch_field, str(record[ch_field]))
+        ext_meta = external_session_meta(ctx.state_dir, job, ctx, self.runtime)
+        if ext_meta:
+            if not job.reply_channel and ext_meta.get("channel"):
+                job.reply_channel = str(ext_meta["channel"])
+            if not job.reply_account and ext_meta.get("account_id"):
+                job.reply_account = str(ext_meta["account_id"])
+            if not job.reply_chat_id and ext_meta.get("chat_id"):
+                job.reply_chat_id = str(ext_meta["chat_id"])
+            if not job.reply_peer_id and ext_meta.get("raw_peer_id"):
+                job.reply_peer_id = str(ext_meta["raw_peer_id"])
+            if not job.raw_message_id and ext_meta.get("source_raw_message_id"):
+                job.raw_message_id = str(ext_meta["source_raw_message_id"])
         if record.get(turn_source.FIELD):
             # The same turn again keeps where it came from (a 协作 continuation stays one: its words are not the owner's).
             job.turn_source = dict(record[turn_source.FIELD])

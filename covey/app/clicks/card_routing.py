@@ -13,7 +13,14 @@ import time
 from typing import Any
 
 from covey.app import runner_ipc
-from covey.app.channels.plain_presenter import PlainPresenter, render_question_prompt
+from covey.app.channels.plain_presenter import (
+    PlainPresenter,
+    enrich_plain_event_text,
+    external_source_heading,
+    is_isolated_external,
+    private_owner_chat,
+    render_question_prompt,
+)
 from covey.app.channels.text_router import AGENT_SIGNATURE
 from covey.app.clicks.agent_command import SLASH_STOPS, USAGE as AGENT_USAGE, first_text
 from covey.app.panels import strangers
@@ -33,7 +40,7 @@ from covey.core.locks import LOCK
 from covey.core.roster import RETIRED
 from covey.core.state import read_json, read_object, write_durable_json
 from covey.core.store import directory_store, one_scan
-from covey.core.topics import find_topic_by_number, has_topic_message, message_topic, read_topic
+from covey.core.topics import find_topic_by_number, has_topic_message, message_topic, read_topic, topic_file
 from covey.feishu.events import with_parent
 from covey.feishu.message_parts import collect_message_parts, text_message_texts
 
@@ -272,11 +279,11 @@ class CardRouting:
         if router is None:
             return None
         if not event.is_owner:
-            if router.allow_non_owner_notice(event.channel, event.actor_id):
+            if not is_isolated_external(self.runtime, event, ctx) and router.allow_non_owner_notice(event.channel, event.actor_id):
                 self._send_plain_reply(event, '这个机器人只为绑定它的人服务。', 'non-owner')
             return router.route(event)
 
-        missed = channels.drain_offline_summaries(event.channel, event.chat_id)
+        missed = [] if is_isolated_external(self.runtime, event, ctx) else channels.drain_offline_summaries(event.channel, event.chat_id)
         if missed:
             self._send_plain_reply(
                 event,
@@ -322,10 +329,22 @@ class CardRouting:
             self._handle_plain_topic_message(ctx, event, decision)
             return decision
         if action == 'agent_command':
-            if not decision.text:
+            has_extra = bool(event.quoted_text.strip() or event.attachments or event.unsupported_media)
+            if not decision.text and not has_extra:
                 prefix = decision.agent_prefix or '/agent'
                 usage = AGENT_USAGE.replace('/agent', prefix) if prefix != '/agent' else AGENT_USAGE
-                self._send_plain_reply(event, usage, 'agent-usage')
+                if not is_isolated_external(self.runtime, event, ctx):
+                    self._send_plain_reply(event, usage, 'agent-usage')
+                else:
+                    owner_chat = private_owner_chat(self.runtime)
+                    if owner_chat:
+                        self.messenger.reply(
+                            dataclasses.replace(ctx, reply_to_message_id=''),
+                            owner_chat,
+                            usage,
+                            self.voice.key('agent-usage', event.message_id),
+                            voice=self.voice,
+                        )
             elif getattr(self, 'agent_command', None) is not None:
                 self.agent_command.open_channel(
                     ctx,
@@ -340,33 +359,67 @@ class CardRouting:
 
     def _handle_plain_stop(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
         from covey.app.project.project_clicks import stop_tasks
+        from covey.app.turns import saved_send
 
         stopped = 0
+        stopped_targets: list[tuple[Any, Any]] = []
+        isolated = is_isolated_external(self.runtime, event, ctx)
         if decision.topic_label:
             resolved = self._resolve_topic_target(ctx, decision.topic_label)
             if resolved is None:
-                self._send_plain_reply(event, f'找不到话题 {decision.topic_label}。', 'stop-missing')
+                if not isolated:
+                    self._send_plain_reply(event, f'找不到话题 {decision.topic_label}。', 'stop-missing')
                 return
             app, target_ctx, meta = resolved
+            isolated = isolated or is_isolated_external(self.runtime, meta, target_ctx)
+            open_jobs = list(self.runtime.jobs.open_in_topic(str(meta['topic_id']), str(meta.get('chat_id') or '')))
             stopped = stop_tasks(
                 app.controls, target_ctx, [str(meta['topic_id'])], str(meta.get('chat_id') or ''),
                 f'plain-stop-{event.message_id}', by='word',
             )
+            if stopped:
+                stopped_targets.extend((target_ctx, j) for j in open_jobs)
         else:
-            targets: dict[tuple[str, str], str] = {}
+            targets: dict[tuple[str, str], list[Any]] = {}
             with self.runtime.jobs.lock:
                 for job in self.runtime.jobs.by_id.values():
                     if job.chat_id == event.chat_id or getattr(job, 'reply_chat_id', '') == event.chat_id:
-                        targets[(job.topic_id, job.chat_id)] = harness_of(job)
-            for (topic_id, chat_id), _backend in targets.items():
+                        targets.setdefault((job.topic_id, job.chat_id), []).append(job)
+            for (topic_id, chat_id), open_jobs in targets.items():
                 found = self.topics.target(ctx.state_dir, topic_id, chat_id)
                 if found is not None:
                     app, target_ctx, _ = found
-                    stopped += stop_tasks(
+                else:
+                    app = self.apps.get(harness_of(open_jobs[0], self.topics.default))
+                    target_ctx = dataclasses.replace(app.harness.context, topic_id=topic_id) if app is not None else None
+                if app is not None and target_ctx is not None:
+                    isolated = isolated or is_isolated_external(self.runtime, {'topic_id': topic_id, 'chat_id': chat_id}, target_ctx)
+                    count = stop_tasks(
                         app.controls, target_ctx, [topic_id], chat_id,
                         f'plain-stop-{event.message_id}', by='word',
                     )
+                    stopped += count
+                    if count:
+                        stopped_targets.extend((target_ctx, j) for j in open_jobs)
+        for target_ctx, job in stopped_targets:
+            saved_send.settle_plain_reaction(self.runtime, target_ctx, job, status='cancelled')
         reply_text = f'已停下 {stopped} 个任务。' if stopped else '当前没有在做的事。'
+        if isolated:
+            owner_chat = private_owner_chat(self.runtime)
+            if owner_chat and stopped:
+                heading = external_source_heading(
+                    ctx.state_dir,
+                    stopped_targets[0][0].topic_id if stopped_targets else '',
+                    {'chat_type': event.chat_type, 'chat_title': event.chat_title, 'channel': event.channel},
+                )
+                self.messenger.reply(
+                    dataclasses.replace(ctx, reply_to_message_id=''),
+                    owner_chat,
+                    f'【{heading}】\n{reply_text}',
+                    self.voice.key('plain-stop', event.message_id),
+                    voice=self.voice,
+                )
+            return
         self._send_plain_reply(event, reply_text, 'plain-stop')
 
     def _resolve_question_target(self, ctx: BridgeContext, topic_id: str, chat_scope: str):
@@ -535,47 +588,9 @@ class CardRouting:
 
     def _enrich_plain_text(self, state_dir, event: CanonicalInboundEvent, base_text: str, include_quote: bool) -> str:
         """Merge non-topic quoted text, staged attachments, and unsupported-media notes into inbound text."""
-        parts: list[str] = []
-        if include_quote and event.quoted_text.strip():
-            parts.append(f"[引用消息]\n{event.quoted_text.strip()}")
-        if base_text.strip():
-            parts.append(base_text.strip())
-        if event.unsupported_media:
-            parts.append("未完整支持的媒体：" + "、".join(event.unsupported_media))
-        body = "\n\n".join(parts)
-        if not event.attachments or state_dir is None:
-            return body
-        from pathlib import Path
-        import shutil
-        from covey.core import attachments as core_attachments
-        from covey.core.state import ensure_private_dir
-
-        media_dir = Path(state_dir) / "incoming_media"
-        ensure_private_dir(media_dir)
-        staged: list[Any] = []
-        for idx, item in enumerate(event.attachments, 1):
-            src = Path(item.path) if item.path else None
-            if src is None or src.is_symlink() or not src.is_file():
-                continue
-            safe_name = Path(item.name or src.name).name.replace("/", "_")
-            dst = media_dir / f"{event.channel}_{event.message_id}_{idx}_{safe_name}"
-            try:
-                shutil.copy2(src, dst)
-                dst.chmod(0o600)
-            except OSError as exc:
-                self.runtime.log(f"plain attachment stage failed channel={event.channel}: {type(exc).__name__}")
-                continue
-            staged.append(
-                core_attachments.ListedAttachment(
-                    "image" if item.kind == "image" else "file",
-                    safe_name,
-                    str(dst.resolve()),
-                )
-            )
-        if not staged:
-            return body
-        block = "\n".join(core_attachments.attachment_block(staged))
-        return f"{body}\n\n{block}" if body else block
+        return enrich_plain_event_text(
+            state_dir, event, base_text, include_quote=include_quote, log=self.runtime.log,
+        )
 
     def _handle_plain_topic_message(self, ctx: BridgeContext, event: CanonicalInboundEvent, decision) -> None:
         resolved = self._resolve_topic_target(ctx, decision.topic_label)
@@ -832,13 +847,24 @@ class CardRouting:
         try:
             # The job's record read by its name when the records' index in memory has it (JsonDirectoryStore.lookup): not
             # the listing of jobs/ a query does once a minute, 4-6 s on the network disk, inside the click.
-            record = next((r for _, r in directory_store(target.state_dir / 'jobs').lookup(
+            jobs_store = directory_store(target.state_dir / 'jobs')
+            record = next((r for _, r in jobs_store.lookup(
                 topic_id=target.topic_id, chat_id=event.get('chat_id'), job_id=int(job_id))), None)
+            if record is None and getattr(target, 'state_dir', None):
+                topic_chat = str(read_object(topic_file(target.state_dir, target.topic_id)).get('chat_id') or '')
+                if topic_chat and topic_chat != event.get('chat_id'):
+                    record = next((r for _, r in jobs_store.lookup(
+                        topic_id=target.topic_id, chat_id=topic_chat, job_id=int(job_id))), None)
         except (TypeError, ValueError):
             return app, target
         if record is None:  # An old card's job archived (core/job_archive.py): still refused to start one, as before.
             record = job_archive.find_by_number(target.state_dir, job_id, topic_id=target.topic_id,
                                                 chat_id=event.get('chat_id'))
+            if record is None and getattr(target, 'state_dir', None):
+                topic_chat = str(read_object(topic_file(target.state_dir, target.topic_id)).get('chat_id') or '')
+                if topic_chat and topic_chat != event.get('chat_id'):
+                    record = job_archive.find_by_number(target.state_dir, job_id, topic_id=target.topic_id,
+                                                        chat_id=topic_chat)
         if record is None:
             return app, target
         if record.get('backend') in RETIRED:

@@ -19,10 +19,18 @@ import dataclasses
 import json
 import time
 
-from covey.app.channels.plain_presenter import PlainPresenter, resolve_plain_channel
+from covey.app.channels.plain_presenter import (
+    PlainPresenter,
+    enrich_plain_event_text,
+    external_source_heading,
+    is_isolated_external,
+    private_owner_chat,
+    resolve_plain_channel,
+)
 from covey.app.channels.text_router import DEFAULT_AGENT_PREFIX, normalize_agent_prefix, parse_model_binding
 from covey.app.launch.launch_submit import home_binding
 from covey.core import agent_command, inbound_ledger, plugin_manifest, plugin_store, timing
+from covey.core.channels import is_isolated_external_session
 from covey.core.locks import LOCK
 from covey.core.state import read_for_write, write_json
 from covey.core.topics import (mark_home, message_topic, read_topic, set_answer_only, start_marks, topic_file,
@@ -158,6 +166,13 @@ class AgentCommand:
         wanted_harness, wanted_model, wanted_effort = parse_model_binding(eff_model)
         has_model = bool(wanted_model) and (not wanted_harness or wanted_harness in self.topics.apps)
 
+        enriched_text = enrich_plain_event_text(
+            ctx.state_dir,
+            event,
+            request_text,
+            include_quote=True,
+            log=self.runtime.log,
+        )
         synthetic = {
             "chat_id": event.chat_id,
             "sender_id": event.actor_id,
@@ -165,17 +180,62 @@ class AgentCommand:
             "event_id": event.event_id,
             "chat_type": event.chat_type,
             "message_type": "text",
-            "content": json.dumps({"text": request_text}, ensure_ascii=False),
+            "content": json.dumps({"text": enriched_text}, ensure_ascii=False),
         }
+        thread_id = str(getattr(event, "thread_id", "") or "").strip()
+        reply_to_mid = str(getattr(event, "reply_to_message_id", "") or "").strip()
+        if thread_id:
+            synthetic["thread_id"] = thread_id
+        # Continue the existing topic when replying inside a known topic thread; keep top-level quotes as new topics.
+        thread_hit = bool(thread_id and message_topic(ctx.state_dir, event.chat_id, thread_id))
+        reply_hit = bool(reply_to_mid and message_topic(ctx.state_dir, event.chat_id, reply_to_mid))
+        if reply_hit:
+            synthetic["parent_id"] = reply_to_mid
+            synthetic["root_id"] = thread_id or reply_to_mid
+        elif thread_hit:
+            synthetic["root_id"] = thread_id
+
+        channels = getattr(self.runtime, "channels", None)
+        adapter = channels.get(event.channel) if channels is not None else None
+        impersonates_owner = bool(getattr(getattr(adapter, "capabilities", None), "impersonates_owner", False))
+        audience = str(getattr(event, "audience", "") or "").strip().lower()
+        audience = audience if audience in ("self", "external") else ""
+        chat_title = str(getattr(event, "chat_title", "") or "").strip()
+        isolated = is_isolated_external_session(
+            chat_type=event.chat_type,
+            audience=audience,
+            impersonates_owner=impersonates_owner,
+        )
+        source_raw_mid = str(event.raw_message_id or event.message_id)
+        ext_session = {
+            "channel": event.channel,
+            "account_id": event.account_id,
+            "chat_id": event.chat_id,
+            "raw_peer_id": event.raw_peer_id,
+            "chat_type": event.chat_type,
+            "audience": audience,
+            "chat_title": chat_title,
+            "impersonates_owner": impersonates_owner,
+            "isolated": isolated,
+            "source_raw_message_id": source_raw_mid,
+        }
+        ext_options = {
+            "reply_chat_id": event.chat_id,
+            "reply_peer_id": event.raw_peer_id,
+            "agent_prefix": eff_prefix,
+            "raw_message_id": source_raw_mid,
+            "external_audience": audience,
+            "external_chat_title": chat_title,
+            "external_chat_type": event.chat_type,
+        }
+
         ch_ctx = dataclasses.replace(
             ctx,
             channel=event.channel,
             account_id=event.account_id,
             options={
                 **ctx.options,
-                "reply_chat_id": event.chat_id,
-                "reply_peer_id": event.raw_peer_id,
-                "agent_prefix": eff_prefix,
+                **ext_options,
             },
         )
         routed = self.topics.route_or_refuse(ch_ctx, synthetic)
@@ -194,19 +254,16 @@ class AgentCommand:
             account_id=event.account_id,
             options={
                 **target.options,
-                "reply_chat_id": event.chat_id,
-                "reply_peer_id": event.raw_peer_id,
-                "agent_prefix": eff_prefix,
-                "raw_message_id": event.raw_message_id or event.message_id,
+                **ext_options,
             },
         )
         try:
             fresh = str(read_topic(target).get("root_id") or "") == event.message_id
         except (OSError, ValueError):
             fresh = False
+        path = topic_file(target.state_dir, target.topic_id)
         if fresh:
             set_answer_only(target.state_dir, target.topic_id)
-            path = topic_file(target.state_dir, target.topic_id)
             if has_model:
                 workspace, binding = home_binding(target)
                 title = topic_title(target.state_dir, target.topic_id)
@@ -217,6 +274,7 @@ class AgentCommand:
                         updated = {
                             **data,
                             "agent_prefix": eff_prefix,
+                            "external_session": ext_session,
                             "harness_id": app.harness.spec.name,
                             "harness_locked": True,
                             "model": wanted_model,
@@ -236,22 +294,41 @@ class AgentCommand:
                     account_id=event.account_id,
                     options={
                         **rebuilt.options,
-                        "reply_chat_id": event.chat_id,
-                        "reply_peer_id": event.raw_peer_id,
-                        "agent_prefix": eff_prefix,
-                        "raw_message_id": event.raw_message_id or event.message_id,
+                        **ext_options,
                     },
                 )
             else:
                 with LOCK:
                     data = read_for_write(path)
                     if data:
-                        write_json(path, {**data, "agent_prefix": eff_prefix}, ensure_ascii=False, indent=2)
+                        write_json(
+                            path,
+                            {**data, "agent_prefix": eff_prefix, "external_session": ext_session},
+                            ensure_ascii=False,
+                            indent=2,
+                        )
+        else:
+            with LOCK:
+                data = read_for_write(path)
+                if data:
+                    prev_ext = data.get("external_session") if isinstance(data.get("external_session"), dict) else {}
+                    merged_ext = {
+                        **prev_ext,
+                        **{k: v for k, v in ext_session.items() if v != "" or k not in prev_ext},
+                        "isolated": isolated or bool(prev_ext.get("isolated", False)) if audience != "self" else False,
+                        "source_raw_message_id": source_raw_mid,
+                    }
+                    write_json(
+                        path,
+                        {**data, "agent_prefix": eff_prefix, "external_session": merged_ext},
+                        ensure_ascii=False,
+                        indent=2,
+                    )
         plain_route = resolve_plain_channel(self.runtime, {"chat_id": event.chat_id, "reply_peer_id": event.raw_peer_id}, target)
         if plain_route is not None and getattr(plain_route[0].capabilities, "reactions", False):
             react_fn = getattr(plain_route[0], "react", None)
             if callable(react_fn):
-                react_fn(plain_route[1], event.raw_message_id or event.message_id, "OnIt")
+                react_fn(plain_route[1], source_raw_mid, "OnIt")
         timing.outcome("agent")
         self.runtime.log(
             f"agent channel={event.channel} topic={target.topic_id[-8:]} message={event.message_id[-10:]} "
@@ -288,19 +365,40 @@ class AgentCommand:
         inbound_ledger.note(ctx.state_dir, message, "stop_word", topic_id=topic)
         timing.outcome("agent:stop")
         self.runtime.log(f"agent topic={topic[-8:]} stop message={message[-10:]} stopped={stopped}")
+        from covey.app.turns import saved_send
+
         reply_text = STOPPED.format(n=stopped) if stopped else NOTHING
-        plain_route = resolve_plain_channel(self.runtime, {"chat_id": chat}, where)
-        if plain_route is not None:
-            if stopped and getattr(plain_route[0].capabilities, "reactions", False):
-                unreact_fn = getattr(plain_route[0], "unreact", None)
-                if callable(unreact_fn):
-                    root_msg = str(event.get("root_id") or "") or message
-                    unreact_fn(plain_route[1], root_msg, "OnIt")
-            presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
-            presenter.deliver_text(
-                plain_route[0], plain_route[1],
-                delivery_key=f"agent-stop:{message}", text=reply_text, kind="note",
-            )
+        topic_hint = {"topic_id": topic, "chat_id": chat}
+        plain_route = resolve_plain_channel(self.runtime, topic_hint, where)
+        if plain_route is not None or is_isolated_external(self.runtime, topic_hint, where):
+            if stopped:
+                settled_any = False
+                for open_job in jobs:
+                    if saved_send.settle_plain_reaction(self.runtime, where, open_job, status="cancelled"):
+                        settled_any = True
+                if not settled_any and plain_route is not None and getattr(plain_route[0].capabilities, "reactions", False):
+                    unreact_fn = getattr(plain_route[0], "unreact", None)
+                    if callable(unreact_fn):
+                        root_msg = str(event.get("root_id") or "") or message
+                        unreact_fn(plain_route[1], root_msg, "OnIt")
+            if is_isolated_external(self.runtime, topic_hint, where):
+                owner_chat = private_owner_chat(self.runtime)
+                if owner_chat and stopped:
+                    heading = external_source_heading(ctx.state_dir, topic)
+                    self.messenger.reply(
+                        dataclasses.replace(where, reply_to_message_id=""),
+                        owner_chat,
+                        f"【{heading}】\n{reply_text}",
+                        self.voice.key("agent-stop", message),
+                        voice=self.voice,
+                    )
+                return None
+            if plain_route is not None:
+                presenter = getattr(self.runtime, "plain_presenter", None) or PlainPresenter()
+                presenter.deliver_text(
+                    plain_route[0], plain_route[1],
+                    delivery_key=f"agent-stop:{message}", text=reply_text, kind="note",
+                )
             return None
         self.messenger.reply(dataclasses.replace(where, reply_to_message_id=message), chat,
                              reply_text, self.voice.key("agent-stop", message), voice=self.voice)

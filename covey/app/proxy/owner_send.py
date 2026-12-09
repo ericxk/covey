@@ -43,7 +43,10 @@ from covey.app.card_actions import form_fields
 from covey.app.card_lanes import after_ack
 from covey.app.channels.plain_presenter import (
     PlainPresenter,
+    external_source_heading,
     is_external_channel,
+    is_isolated_external,
+    private_owner_chat,
     render_owner_send_draft,
     resolve_plain_channel,
 )
@@ -59,7 +62,7 @@ from covey.core.checkpoint import read_checkpoint
 from covey.core.jobs import context_for_job, find_job_record
 from covey.core.locks import resource_lock
 from covey.core.message_ref import is_feishu_message_id
-from covey.core.topics import proxy_topic, topic_label
+from covey.core.topics import proxy_topic, remember_topic_message, topic_label
 from covey.feishu.messenger import CardWriteOp, deliver_card
 from covey.feishu.transport import last_failure
 
@@ -275,9 +278,15 @@ class OwnerSend:
                 self.proxy.runtime.log(f"owner send ignored reason={reason} job=#{record.get('job_id')}")
                 return
             if not enabled(jctx.state_dir):
-                self.proxy.messenger.send_message(jctx.profile, str(record.get("chat_id") or ""), OFF,
-                                                  self.proxy.voice.key("owner-send-off", record.get("key") or ""),
-                                                  voice=self.proxy.voice, reply_to_message_id=jctx.reply_to_message_id)
+                target_chat = str(record.get("chat_id") or "")
+                reply_to = jctx.reply_to_message_id
+                if is_isolated_external(self.proxy.runtime, record, jctx):
+                    target_chat = private_owner_chat(self.proxy.runtime)
+                    reply_to = ""
+                if target_chat:
+                    self.proxy.messenger.send_message(jctx.profile, target_chat, OFF,
+                                                      self.proxy.voice.key("owner-send-off", record.get("key") or ""),
+                                                      voice=self.proxy.voice, reply_to_message_id=reply_to)
                 return
             for ref in withdrawn:
                 self.withdraw(jctx, record, ref)
@@ -374,22 +383,32 @@ class OwnerSend:
         else:
             recipient, candidates, reason = resolve(self.proxy.settings(ctx).get("user_profile", ""), draft["to"])
         state = "drafted" if recipient else "choose" if candidates else "unresolved"
-        plain_route = resolve_plain_channel(self.proxy.runtime, job_record, ctx)
-        use_plain = plain_route is not None or bool(is_external_channel(job_record, ctx))
+        isolated = is_isolated_external(self.proxy.runtime, job_record, ctx)
+        owner_chat = private_owner_chat(self.proxy.runtime) if isolated else ""
+        plain_route = None if isolated else resolve_plain_channel(self.proxy.runtime, job_record, ctx)
+        use_plain = (not isolated) and (plain_route is not None or bool(is_external_channel(job_record, ctx)))
+        private_web_only = isolated and not owner_chat
         with self.lock(ctx, draft_id):
             record = {**records.read(state_dir, draft_id), "recipient": recipient, "candidates": candidates,
                       "reason": reason, "to_label": recipient.get("name") or draft["to"].get("name") or ""}
+            if isolated:
+                record["topic_label"] = external_source_heading(state_dir, topic)
+                if owner_chat:
+                    record["delivery_chat_id"] = owner_chat
+                    record["reply_to"] = ""
             if state == "unresolved":
                 record = records.move(state_dir, record, "declined", reason=reason, recipient={}, candidates=[],
                                       to_label=record["to_label"]) or record
             else:
                 records.write(state_dir, record)
             view = {"state": state}
-            if use_plain:
+            if use_plain or private_web_only:
                 records.write(state_dir, {**record, "view": view})
                 card_id = ""
                 message_id = ""
             else:
+                send_chat = owner_chat or record["chat_id"]
+                send_reply_to = "" if owner_chat else record["reply_to"]
                 card_id = deliver_card(self.proxy.messenger, CardWriteOp.CREATE, ctx.profile,
                                        card=owner_send_card(record, view)).card_id
                 if not card_id:
@@ -407,11 +426,17 @@ class OwnerSend:
                     records.write(state_dir, record)
                     message_id = deliver_card(
                         self.proxy.messenger, CardWriteOp.SEND, ctx.profile,
-                        chat_id=record["chat_id"], card_id=card_id,
+                        chat_id=send_chat, card_id=card_id,
                         key=self.proxy.voice.key("owner-send", draft_id), voice=self.proxy.voice,
-                        reply_to_message_id=record["reply_to"]).message_id
+                        reply_to_message_id=send_reply_to).message_id
                     if message_id:
                         records.write(state_dir, {**record, "message_id": message_id})
+                        if owner_chat:
+                            remember_topic_message(state_dir, topic, owner_chat, message_id)
+        if private_web_only:
+            if state in ("drafted", "choose"):
+                self._notify_change(topic)
+            return
         if use_plain:
             if plain_route is not None:
                 adapter, target = plain_route
@@ -440,7 +465,7 @@ class OwnerSend:
                 if (older.get("status") in records.OPEN and older.get("job_key") != record.get("job_key")
                         and older.get("ref") not in kept and mine & records.recipient_keys(older)):
                     self.supersede(ctx, record, older, f"话题给{record.get('to_label') or '对方'}写了新的草稿")
-        if message_id:
+        if message_id and not owner_chat:
             self.top_line(ctx, record, state=state)
         if state in ("drafted", "choose"):
             self._notify_change(topic)
@@ -512,10 +537,11 @@ class OwnerSend:
         if failed is None or not record.get("message_id"):
             return
         failure, how = failed
+        target_chat = str(record["delivery_chat_id"]) if record.get("delivery_chat_id") else str(record.get("chat_id") or "")
         work = functools.partial(
             self.proxy.messenger.tell_not_updated,
             ctx.profile, record["message_id"], failure, how,
-            voice=self.proxy.voice, chat_id=str(record.get("chat_id") or ""),
+            voice=self.proxy.voice, chat_id=target_chat,
             what="代发草稿卡", where=where,
         )
         if defer:
@@ -833,6 +859,14 @@ class OwnerSend:
     def tell(self, ctx, record, words, key) -> None:
         """``words`` as a line in the draft's topic thread. Never raises."""
         try:
+            if is_isolated_external(self.proxy.runtime, record, ctx):
+                target_chat = str(record.get("delivery_chat_id") or "") or private_owner_chat(self.proxy.runtime)
+                if not target_chat:
+                    return
+                self.proxy.messenger.send_message(ctx.profile, target_chat, words,
+                                                  self.proxy.voice.key("owner-send-tell", f"{record['id']}-{key}"),
+                                                  voice=self.proxy.voice, reply_to_message_id="")
+                return
             plain_route = resolve_plain_channel(self.proxy.runtime, record, ctx)
             if plain_route is not None:
                 presenter = getattr(self.proxy.runtime, "plain_presenter", None) or PlainPresenter()
@@ -911,6 +945,14 @@ class OwnerSend:
             "uncertain": f"⚠️ 代发给{who}的消息可能已发出但没能确认，不会自动重发，请到会话里看一眼。",
         }[record["status"]]
         try:
+            if is_isolated_external(self.proxy.runtime, record, ctx):
+                target_chat = str(record.get("delivery_chat_id") or "") or private_owner_chat(self.proxy.runtime)
+                if not target_chat:
+                    return
+                self.proxy.messenger.send_message(ctx.profile, target_chat, words,
+                                                  self.proxy.voice.key("owner-send-said", f"{record['id']}-{len(record['history'])}"),
+                                                  voice=self.proxy.voice, reply_to_message_id="")
+                return
             plain_route = resolve_plain_channel(self.proxy.runtime, record, ctx)
             if plain_route is not None:
                 presenter = getattr(self.proxy.runtime, "plain_presenter", None) or PlainPresenter()

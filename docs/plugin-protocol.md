@@ -72,7 +72,7 @@
 | `engines` | `covey`、`plugin_protocol` | `plugin_protocol = 1` |
 | `runtime` | `activation`、`entry`、`idle_timeout_seconds`、`kind`、`python_requires`、`ready_timeout_seconds`、`requirements`、`rpc_timeout_seconds` | 载体：`python_venv`、`binary`、`node_cli`、`core_hook`；激活：`on_startup`、`on_call` |
 | `contributes.channel` | `capabilities`、`connection_provider`、`display_name`、`id`、`yields` | `format`：`markdown`、`plain`；`asks`：`buttons`、`text`、`none` |
-| `contributes.channel.capabilities` | `asks`、`cardkit_stream`、`edit_message`、`files_in`、`files_out`、`format`、`images_in`、`images_out`、`max_text`、`menus`、`pins`、`reactions`、`recall`、`reply_window_hours`、`rich_cards`、`supports_group`、`threads`、`typing`、`voice_in` | 共 19 个允许键（与 `ChannelCapabilities` 一一对应） |
+| `contributes.channel.capabilities` | `asks`、`cardkit_stream`、`edit_message`、`files_in`、`files_out`、`format`、`images_in`、`images_out`、`impersonates_owner`、`max_text`、`menus`、`pins`、`reactions`、`recall`、`reply_window_hours`、`rich_cards`、`supports_group`、`threads`、`typing`、`voice_in` | 共 20 个允许键（与 `ChannelCapabilities` 一一对应） |
 | `contributes.connector` | `capabilities`、`connection_provider`、`id`、`read_tools`、`write_actions` | 子能力：`auth`、`inbox`、`read_tools`、`status`、`write_actions` |
 | `contributes.declarative` | `prompts`、`skills` | 技能键：`description_bytes_max`、`name`、`path`、`scopes`；作用域：`butler`、`lead`、`topic` |
 | `contributes.mcp_servers[]` | `args`、`command`、`eager_hint`、`env_keys`、`id`、`scopes`、`timeout_seconds`、`transport` | `env_keys` 白名单：`COVEY_PLUGIN_ID`、`COVEY_PLUGIN_VERSION`、`COVEY_PLUGIN_DIR`、`COVEY_PLUGIN_DATA_DIR`、`COVEY_PLUGIN_PROTOCOL` |
@@ -126,7 +126,7 @@
 | `auth.submit` | `covey/app/plugins/supervisor.py` | 提交验证码或表单字段 |
 | `auth.cancel` | `covey/app/plugins/supervisor.py` | 取消当前未结束的登录会话 |
 | `auth.logout` | `covey/app/plugins/supervisor.py` | 退出指定连接或登录轨并清理本机会话缓存 |
-| `channel.send` | `covey/app/channels/subprocess_adapter.py` | 发送消息（必须返回三态 outcome：SENT / NOT_SENT / UNCERTAIN） |
+| `channel.send` | `covey/app/channels/subprocess_adapter.py` | 发送消息（透传 kind：answer/note/ask/push；必须返回三态 outcome：SENT / NOT_SENT / UNCERTAIN） |
 | `channel.edit` | `covey/app/channels/subprocess_adapter.py` | 按消息 ID 原地编辑已发消息（需声明 edit_message 能力） |
 | `channel.typing` | `covey/app/channels/subprocess_adapter.py` | 推送输入中状态提示（需声明 typing 能力，超时 5 秒） |
 | `channel.react` | `covey/app/channels/subprocess_adapter.py` | 给消息添加表情回应（需声明 reactions 能力） |
@@ -165,7 +165,7 @@
 | 通知名 | 归属模块 | 职责 |
 | --- | --- | --- |
 | `plugin.status` | `covey/app/plugins/supervisor.py` | 上报插件自检状态（ok/degraded/error）、摘要与关注标记 |
-| `channel.receive` | `covey/app/channels/subprocess_adapter.py` | 上报入站消息事件（文字、附件、引用、群与发送者信息） |
+| `channel.receive` | `covey/app/channels/subprocess_adapter.py` | 上报入站消息事件（文字、附件、引用、群与发送者、audience 与 chat_title 等信息） |
 | `channel.status` | `covey/app/channels/subprocess_adapter.py` | 上报渠道连接状态变化（connected / needs_auth / rate_limited / error 等） |
 | `workbench.dirty` | `covey/app/web/web_plugins.py` | 通知工作台对应插件页面或会话有新数据可静默刷新（0.5 秒节流） |
 | `auth.status` | `covey/app/web/web_plugins.py` | 上报多轨登录态变化（单帧上限 4 KiB），刷新设置页账号卡片 |

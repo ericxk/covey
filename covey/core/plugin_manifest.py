@@ -279,6 +279,7 @@ CHANNEL_CAPABILITY_BOOL_KEYS = frozenset({
     "images_out",
     "files_out",
     "supports_group",
+    "impersonates_owner",
 })
 CHANNEL_CAPABILITY_KEYS = frozenset({
     "format",

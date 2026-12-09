@@ -192,28 +192,74 @@ class Runs:
         return "\n\n".join(part for part in parts if part)
 
     def _rules_text(self, ctx: BridgeContext, job: ReplyJob | None, *, fresh: bool, library: bool) -> str:
+        from covey.app.channels.plain_presenter import external_session_meta
+        from covey.app.prompts import external_agent_note, external_agent_rules, memory_sections
         from covey.core import role_rules
 
         is_lead = self.lead_turn(ctx, job)
         is_butler = self.slim(ctx, job) and not is_lead
+        ext_meta = external_session_meta(ctx.state_dir, job, ctx, getattr(self, "runtime", None))
+        is_external_agent = bool(ext_meta.get("isolated")) and not is_lead and not is_butler and not proxy_topic(ctx)
+        owner = lambda: self.owner_turn(ctx, job)  # noqa: E731
+        principles = self.principles(ctx, job)
+        project = project_context.block(ctx, job, resumed=not library)
+        knowledge_text = knowledge_turn.block(ctx, job, owner_turn=owner, resumed=False)
+        remember = knowledge_turn.remembers(ctx, job, owner_turn=owner)
+        memory_text = memory_turn.block(ctx, job, owner_turn=owner)
+        memory_fix = memory_turn.fix_rule(ctx, job, owner)
+        gists = (
+            workspace_gists.block(ctx, job, owner_turn=owner)
+            if fresh and not home_turn.light_topic(ctx)
+            else ""
+        )
+        checkpoint = self.checkpoint_rules(ctx, job)
+        home_block = home_turn.static_block(ctx)
+        waits = self.waits_of(ctx, job)
+        if is_external_agent:
+            ext_note = external_agent_note(
+                chat_title=str(ext_meta.get("chat_title") or ""),
+                chat_type=str(ext_meta.get("chat_type") or "p2p"),
+                impersonates_owner=bool(ext_meta.get("impersonates_owner", True)),
+            )
+            where = home_section(ctx.workspace_name, ctx.workdir, ctx.device, ctx.remote_workdir, home=home_block)
+            sections = (
+                *memory_sections(
+                    memory_text=memory_text,
+                    principles=principles,
+                    project=project,
+                    knowledge_text=knowledge_text,
+                ),
+                *((gists,) if gists else ()),
+                *((REMEMBER_RULE,) if remember else ()),
+                *((MEMORY_FIX_RULE,) if memory_fix else ()),
+            )
+            return external_agent_rules(
+                self.harness.spec.prompt_agent_name,
+                where,
+                ext_note,
+                runtime_note=self.harness.backend.prompt_runtime_note(ctx),
+                notes=self.backend_notes(ctx),
+                waits=waits,
+                sections=sections,
+                checkpoint=checkpoint,
+            )
         text = bridge_rules(
             backend_name=self.harness.spec.prompt_agent_name,
             workspace_name=ctx.workspace_name,
             workdir=ctx.workdir, device=ctx.device, remote_workdir=ctx.remote_workdir,
             runtime_note=self.harness.backend.prompt_runtime_note(ctx),
             notes=self.backend_notes(ctx),
-            principles=self.principles(ctx, job),
-            project=project_context.block(ctx, job, resumed=not library),
-            knowledge_text=knowledge_turn.block(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job), resumed=False),
-            remember=knowledge_turn.remembers(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job)),
-            memory_text=memory_turn.block(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job)),
-            memory_fix=memory_turn.fix_rule(ctx, job, lambda: self.owner_turn(ctx, job)),
+            principles=principles,
+            project=project,
+            knowledge_text=knowledge_text,
+            remember=remember,
+            memory_text=memory_text,
+            memory_fix=memory_fix,
             proxy=proxy_topic(ctx),
-            gists=workspace_gists.block(ctx, job, owner_turn=lambda: self.owner_turn(ctx, job))
-            if fresh and not home_turn.light_topic(ctx) else "",
-            checkpoint=self.checkpoint_rules(ctx, job),
-            home=home_turn.static_block(ctx),
-            waits=self.waits_of(ctx, job),
+            gists=gists,
+            checkpoint=checkpoint,
+            home=home_block,
+            waits=waits,
             lead=is_lead,
             butler=is_butler,
         )
@@ -766,9 +812,13 @@ class Runs:
             # the rules have it: a topic from the home keeps its repo map and the rules of working from it (T900 W0-4).
             where = home_section(ctx.workspace_name, ctx.workdir, ctx.device, ctx.remote_workdir,
                                  home=home_turn.static_block(ctx))
+            from covey.app.channels.plain_presenter import is_isolated_external
             is_lead = self.lead_turn(ctx, job)
             is_butler = self.slim(ctx, job) and not is_lead
-            prompt += "\n\n" + resume_reminders(self.backend_notes(ctx), lead=is_lead, butler=is_butler) + (
+            is_external_agent = bool(is_isolated_external(getattr(self, "runtime", None), job, ctx)) and not is_lead and not is_butler
+            prompt += "\n\n" + resume_reminders(
+                self.backend_notes(ctx), lead=is_lead, butler=is_butler, external_agent=is_external_agent,
+            ) + (
                 "\n\n" + where + ("\n\n" + memory_text if memory_text else "")
                 + ("\n\n" + principles if principles else "")
                 + ("\n\n" + project if project else "")
