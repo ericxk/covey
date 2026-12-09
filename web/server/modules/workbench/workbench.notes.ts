@@ -36,7 +36,7 @@ const DOC_TOKEN_RE = /^[A-Za-z0-9_-]{8,128}$/u;
 const COMMENTS_MAX = 500;
 /** 飞书文档链接只认飞书和 Lark 自己域名的子域。租户自有域名只有 Covey 经 lark-cli 认得出（covey/feishu/docs.py inspect_doc），
  * 网页服务端拿不到 lark-cli，只放这三个：页面会把这个链接嵌进 iframe */
-export const FEISHU_DOC_HOSTS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'] as const;
+export const FEISHU_DOC_HOSTS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'] as const; // privacy: allow 飞书公开的文档域名，不是内部名
 // eslint-disable-next-line no-control-regex
 const URL_NOISE_RE = /[\s\x00-\x1f\x7f\u0085\u2028\u2029\\]/u;
 /** 主机部分只许 ASCII 域名字符和端口：挡掉 userinfo（a.feishu.cn@evil）、IPv6、全角字符（解析器会把它们规整成别的域名） */
@@ -183,7 +183,7 @@ export function noteOpShape(
       if (bad) return { error: bad };
       if (typeof payload.doc_url !== 'string') return { error: 'doc_bind 要提供飞书文档链接 doc_url' };
       const cleanUrl: string | undefined = feishuDocUrlOf(payload.doc_url);
-      if (!cleanUrl) return { error: '请输入飞书（feishu.cn、larksuite.com、larkoffice.com）上的文档（/docx/）或知识库（/wiki/）链接' };
+      if (!cleanUrl) return { error: '请输入飞书（feishu.cn、larksuite.com、larkoffice.com）上的文档（/docx/）或知识库（/wiki/）链接' }; // privacy: allow 飞书公开的文档域名，不是内部名
       return { action, scope, doc_url: cleanUrl };
     }
 

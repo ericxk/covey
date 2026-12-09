@@ -1241,6 +1241,9 @@ class StorageGuardAndExtendedMaintenanceTest(unittest.TestCase):
                 tmp_plan = maintain(state, apply=False, backup=False, now=later)
             self.assertFalse(any(Path(p).parent == Path("/tmp").resolve() for p in tmp_plan["remove_temporary"]))
 
+    # The guards are what this checks, not git's speed: under a full parallel run on a loaded machine one git check
+    # took over the rule's 5 seconds, its worktree was kept as the rule intends, and the test failed.
+    @mock.patch("covey.core.maintenance_rules._WORKTREE_GIT_TIMEOUT", 120)
     def test_worktrees_maintenance_guards_active_dirty_unmerged_locked_and_revisit(self):
         import subprocess
         import time

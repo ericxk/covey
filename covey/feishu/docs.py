@@ -45,9 +45,9 @@ COMMENT_TEXT_MAX = 2000  # Characters of one comment or reply kept, an ellipsis 
 # A doc's link is on a subdomain of Feishu's or Lark's own domains; a tenant's own domain counts only when lark-cli gives it back
 # for the same document (inspect_doc). The web server (web/server/modules/workbench/workbench.notes.ts feishuDocUrlOf) keeps the
 # same rule with these domains alone: the page embeds the link in a frame.
-FEISHU_DOC_HOSTS = ("feishu.cn", "larksuite.com", "larkoffice.com")
+FEISHU_DOC_HOSTS = ("feishu.cn", "larksuite.com", "larkoffice.com")  # privacy: allow 飞书公开的文档域名，不是内部名
 BAD_DOC_URL = "请输入合法的飞书文档（/docx/）或知识库（/wiki/）链接"
-OTHER_HOST = "只能绑定飞书（feishu.cn、larksuite.com、larkoffice.com）上的文档链接"
+OTHER_HOST = "只能绑定飞书（feishu.cn、larksuite.com、larkoffice.com）上的文档链接"  # privacy: allow 飞书公开的文档域名，不是内部名
 _URL_NOISE_RE = re.compile(r"[\s\x00-\x1f\x7f\u0085\u2028\u2029\\]")
 _AUTHORITY_RE = re.compile(r"https://([A-Za-z0-9.-]+)(?::(\d{1,5}))?(?=[/?#]|$)", re.IGNORECASE)
 _HOST_RE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")

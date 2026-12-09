@@ -49,6 +49,9 @@ _WORKTREE_SCAN_LIMIT = 200
 _WORKTREE_NEW_LAYOUT = re.compile(r"T(\d+)-([0-9a-f]{8})")
 _WORKTREE_OLD_LAYOUT = re.compile(r"(?:.*-)?([0-9a-f]{8})")
 _TRUNK_REFS = ("origin/HEAD", "origin/main", "origin/master", "main", "master")
+# Seconds each git check of a worktree may take: a hung git or file system must not stall the cleanup, and a
+# check that runs out keeps the worktree for the next run.
+_WORKTREE_GIT_TIMEOUT = 5
 _BOOT_CONFIG_RELS = (
     Path(".config") / "lark-bridge-service" / "boot.json",
     Path(".config") / "covey-service" / "boot.json",
@@ -890,11 +893,11 @@ def _worktree_clean_and_merged(path: Path) -> bool:
     env = _git_env()
     try:
         status = subprocess.run(["git", "-C", str(path), "status", "--porcelain"],
-                                capture_output=True, text=True, timeout=5, check=False, env=env)
+                                capture_output=True, text=True, timeout=_WORKTREE_GIT_TIMEOUT, check=False, env=env)
         if status.returncode != 0 or any(line.strip() for line in status.stdout.splitlines()):
             return False
         head = subprocess.run(["git", "-C", str(path), "rev-parse", "--abbrev-ref", "HEAD"],
-                              capture_output=True, text=True, timeout=5, check=False, env=env)
+                              capture_output=True, text=True, timeout=_WORKTREE_GIT_TIMEOUT, check=False, env=env)
         if head.returncode != 0:
             return False
         branch = head.stdout.strip()
@@ -904,22 +907,24 @@ def _worktree_clean_and_merged(path: Path) -> bool:
             if ref == branch:
                 continue
             verify = subprocess.run(["git", "-C", str(path), "rev-parse", "--verify", "--quiet", f"{ref}^{{commit}}"],
-                                    capture_output=True, text=True, timeout=5, check=False, env=env)
+                                    capture_output=True, text=True, timeout=_WORKTREE_GIT_TIMEOUT, check=False, env=env)
             if verify.returncode != 0:
                 continue
             found_ref = True
             merged = subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", "HEAD", ref],
-                                    capture_output=True, text=True, timeout=5, check=False, env=env)
+                                    capture_output=True, text=True, timeout=_WORKTREE_GIT_TIMEOUT, check=False, env=env)
             if merged.returncode == 0:
                 return True
         if not found_ref:
             main_repo = gitdir.parent.parent.parent
             main_head = subprocess.run(["git", "-C", str(main_repo), "symbolic-ref", "--short", "HEAD"],
-                                       capture_output=True, text=True, timeout=5, check=False, env=env)
+                                       capture_output=True, text=True, timeout=_WORKTREE_GIT_TIMEOUT, check=False,
+                                       env=env)
             target = main_head.stdout.strip() if main_head.returncode == 0 else ""
             if target and target != branch and not target.startswith(("topic/", "bridge/")):
                 merged = subprocess.run(["git", "-C", str(path), "merge-base", "--is-ancestor", "HEAD", target],
-                                        capture_output=True, text=True, timeout=5, check=False, env=env)
+                                        capture_output=True, text=True, timeout=_WORKTREE_GIT_TIMEOUT, check=False,
+                                        env=env)
                 return merged.returncode == 0
     except (OSError, subprocess.TimeoutExpired):
         return False

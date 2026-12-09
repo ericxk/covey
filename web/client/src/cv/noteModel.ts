@@ -58,7 +58,7 @@ export interface GlobalNoteRailLayout {
   closeOnEscape: boolean;
 }
 
-export const FEISHU_ALLOWED_ROOT_DOMAINS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'] as const;
+export const FEISHU_ALLOWED_ROOT_DOMAINS = ['feishu.cn', 'larksuite.com', 'larkoffice.com'] as const; // privacy: allow 飞书公开的文档域名，不是内部名
 export const FEISHU_IFRAME_SANDBOX = 'allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox allow-downloads';
 const FEISHU_DOC_PATH_RE = /^\/(docx|wiki)\/([A-Za-z0-9_-]{8,128})(?:\/|$)/u;
 const IPV4_RE = /^\d{1,3}(?:\.\d{1,3}){3}$/u;
@@ -330,7 +330,7 @@ export function validateFeishuDocUrl(
     return { ok: false, error: '不支持 IP 地址链接，请使用飞书文档域名' };
   }
   if (!isAllowedFeishuDocHost(host, opts)) {
-    return { ok: false, error: '仅支持 feishu.cn、larksuite.com、larkoffice.com 子域或当前租户域的飞书链接' };
+    return { ok: false, error: '仅支持 feishu.cn、larksuite.com、larkoffice.com 子域或当前租户域的飞书链接' }; // privacy: allow 飞书公开的文档域名，不是内部名
   }
   const pathMatch = FEISHU_DOC_PATH_RE.exec(parsed.pathname);
   if (!pathMatch) {

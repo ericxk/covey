@@ -294,7 +294,7 @@ test('飞书文档链接按浏览器打开它的样子校验：只认飞书和 L
   const good = [
     'https://example.feishu.cn/docx/doxcn12345678',
     'https://a.b.larksuite.com/wiki/wikcnAbcDef12345?from=x#h',
-    'https://example.larkoffice.com:443/docx/doxcn12345678/',
+    'https://example.larkoffice.com:443/docx/doxcn12345678/', // privacy: allow 飞书公开的文档域名，不是内部名
   ];
   for (const url of good) assert.equal(SN.feishuDocUrlOf(url), url, url);
   const bad = [

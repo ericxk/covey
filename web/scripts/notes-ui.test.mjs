@@ -331,7 +331,7 @@ test('领域模型：目录大纲、飞书链接校验、摘录/反哺文案与�
   // 飞书链接校验（严格 URL 解析 + 域名白名单 + 拒收 userinfo / IP / 非 443 端口 / 点段）
   assert.equal(validateFeishuDocUrl('https://example.feishu.cn/docx/AbCdEfGh123456').ok, true);
   assert.equal(validateFeishuDocUrl('https://example.feishu.cn:443/docx/AbCdEfGh123456').ok, true);
-  assert.equal(validateFeishuDocUrl('https://team.larkoffice.com/wiki/WkToken98765432?from=note').ok, true);
+  assert.equal(validateFeishuDocUrl('https://team.larkoffice.com/wiki/WkToken98765432?from=note').ok, true); // privacy: allow 飞书公开的文档域名，不是内部名
   assert.equal(validateFeishuDocUrl('https://corp.larksuite.com/docx/AbCdEfGh123456#h1').ok, true);
   assert.equal(
     validateFeishuDocUrl('https://docs.private-lark.corp/docx/AbCdEfGh123456', { tenantHost: 'docs.private-lark.corp' }).ok,

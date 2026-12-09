@@ -317,7 +317,7 @@ class FeishuDocLinkTest(unittest.TestCase):
 
     def test_only_a_feishu_host_reached_as_a_browser_would_is_a_doc_link(self) -> None:
         for good in ("https://example.feishu.cn/docx/doxcn12345678", "https://a.b.larksuite.com/wiki/wikcnAbcDef12345?from=x#h",
-                     "https://example.larkoffice.com:443/docx/doxcn12345678/", "HTTPS://Example.Feishu.cn/docx/doxcn12345678"):
+                     "https://example.larkoffice.com:443/docx/doxcn12345678/", "HTTPS://Example.Feishu.cn/docx/doxcn12345678"):  # privacy: allow 飞书公开的文档域名，不是内部名
             with self.subTest(good=good):
                 self.assertIn(docs.parse_doc_url(good)[0], ("docx", "wiki"))
         for bad in ("https://evil.example/docx/doxcn12345678",
@@ -351,8 +351,8 @@ class FeishuDocLinkTest(unittest.TestCase):
             return run
 
         pasted = "https://example.feishu.cn/docx/doxcnReal0001?from=from_copylink#part"
-        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=answer("https://tenant.larkoffice.com/docx/doxcnReal0001?x=1")):
-            self.assertEqual(docs.inspect_doc("", pasted)["url"], "https://tenant.larkoffice.com/docx/doxcnReal0001")
+        with mock.patch("covey.feishu.docs.subprocess.run", side_effect=answer("https://tenant.larkoffice.com/docx/doxcnReal0001?x=1")):  # privacy: allow 飞书公开的文档域名，不是内部名
+            self.assertEqual(docs.inspect_doc("", pasted)["url"], "https://tenant.larkoffice.com/docx/doxcnReal0001")  # privacy: allow 飞书公开的文档域名，不是内部名
         # A tenant's own host is taken when lark-cli names it for the same document; any other host is refused.
         with mock.patch("covey.feishu.docs.subprocess.run", side_effect=answer("https://docs.tenant.example/docx/doxcnReal0001")):
             self.assertEqual(docs.inspect_doc("", "https://docs.tenant.example/docx/doxcnReal0001")["url"],
