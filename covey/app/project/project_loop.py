@@ -360,12 +360,14 @@ def remembered():
 
 
 def jobs_of(state_dir, topic) -> list:
-    """``topic``'s job records, once per ``remembered`` block."""
+    """``topic``'s job records, once per ``remembered`` block: the store's own (``readonly``), not copies, as every reader
+    of them here only reads them; copying them was most of a look (12-09: 75% of the loop's samples, a project of 200 topics
+    copying all their records at each look). Change nothing in them."""
     cache = getattr(_memo, "jobs", None)
     if cache is None:
-        return topic_job_records(state_dir, topic)
+        return topic_job_records(state_dir, topic, readonly=True)
     if topic not in cache:
-        cache[topic] = topic_job_records(state_dir, topic)
+        cache[topic] = topic_job_records(state_dir, topic, readonly=True)
     return cache[topic]
 
 
@@ -1489,9 +1491,7 @@ class ProjectLoop:
                 triage_flow.sweep(self.env, now, going=lambda: self.going("sweep"))
             if not self.going("projects"):
                 return
-            for record in projects.records(Path(self.env.state_dir)):
-                if record.get("state") not in (projects.ACTIVE, projects.PAUSED):
-                    continue
+            for record in projects.records(Path(self.env.state_dir), states=(projects.ACTIVE, projects.PAUSED)):
                 pid = str(record.get("id"))
                 if pid in self.stuck and self.stuck[pid].is_alive():
                     continue  # A left-behind look is stuck on it: this one does not get stuck there too.

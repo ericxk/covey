@@ -7,11 +7,12 @@ anywhere else, and with the channel off, every function here reads the disk as i
 what they read (the quick look, the touch, the re-read, 手上的事: ``reading(keep=True)``); the full pass, which reads every
 topic's files once a minute, takes what they kept and keeps nothing new (``keep=False``), and a task's trace and checkpoint are
 never kept. A file read for the first time is read there and then (as before); from then on the thread looks at it again every
-HOT_EVERY seconds while it is read (COLD_EVERY otherwise), reads it again only when its inode, time or size moved (a file of a
-folder kept listed: when the listing's inode moved), and lets it go EVICT seconds after its last use, or sooner, the one used
-longest ago first, past MAX_TOTAL bytes or MAX_ENTRIES (the web page's config never). This process's own writes
-(core/state.py atomic_write_bytes) go in at once. A look stuck on the disk holds up that thread only: the pages read what it
-had. Nothing is written; the disk stays the record. Standard library and core/storage_watch.py only (core/state.py imports
+HOT_EVERY seconds while it is read (COLD_EVERY otherwise, up to WHOLE_EVERY late), reads it again only when its inode, time or
+size moved (a file of a folder kept listed: when the listing's inode moved), and lets it go EVICT seconds after its last use, or
+sooner, the one used longest ago first, past MAX_TOTAL bytes or MAX_ENTRIES (the web page's config never). This process's own
+writes (core/state.py atomic_write_bytes) go in at once. A look stuck on the disk holds up that thread only: the pages read what
+it had, and the thread holds the lock the readers take only for a step on one entry or to take the list, never to go over all of
+them. Nothing is written; the disk stays the record. Standard library and core/storage_watch.py only (core/state.py imports
 this)."""
 from __future__ import annotations
 
@@ -65,7 +66,8 @@ DIR_CACHE_MAX = 512
 JSON_CACHE_MAX = 4096
 JSON_CACHE_BYTES = 32 << 20
 EVICT = 600.0  # Forgotten this long after its last use (a pinned one never).
-TICK = 0.5  # The thread's rounds.
+TICK = 0.5  # The thread's rounds: each goes over the hot ones (``Cache.hot_keys``) for what came due.
+WHOLE_EVERY = 5.0  # And this often over every entry: a file looked at every COLD_EVERY is looked at this much late at most.
 MAX_BYTES = 2 << 20  # A larger file's content is not kept: it is read where it is used, when its stamp moved, as before.
 MAX_TOTAL = 64 << 20  # Contents kept at most, and files and folders known at most: past either, those used longest ago go,
 MAX_ENTRIES = 6000  # whole (12-02 T1190: the full pass had filled 128 MiB with 16,822 files in 28 minutes, 3.2 s a round).
@@ -86,9 +88,11 @@ _json_bytes = 0
 
 
 class _Entry:
-    __slots__ = ("stamp", "data", "has_data", "want_data", "names", "listed_at", "checked_at", "used_at", "gap", "pinned")
+    __slots__ = ("parent", "name", "stamp", "data", "has_data", "want_data", "names", "listed_at", "checked_at", "used_at", "gap",
+                 "pinned")
 
-    def __init__(self, now):
+    def __init__(self, key, now):
+        self.parent, self.name = os.path.split(key)  # Its folder's key and its name there, worked out once.
         self.stamp = None  # (inode, mtime_ns, size) as last seen; None: not there; a negative inode: this process wrote it since.
         self.data = None  # Its bytes, when kept (has_data).
         self.has_data = False
@@ -194,6 +198,12 @@ class Cache:
         self.clock = clock
         self.lock = threading.Lock()
         self.entries = collections.OrderedDict()  # str(path) -> _Entry, the one used longest ago first
+        # The kept entries of each folder (its key -> {child key: None}, in the order they came): a relisted folder goes over its
+        # own (``_reload``), not over every entry under the lock (12-09: up to 6,000 a relist, the web push's readers waiting).
+        self.children: dict[str, dict[str, None]] = {}
+        # Those read look after look lately (``_use``): every round goes over them, the others only every WHOLE_EVERY seconds. A
+        # superset of the hot ones: an entry turns hot only in ``_use``, and a round lets go of those that cooled.
+        self.hot_keys: set[str] = set()
         self.total = 0
         self.stopped = threading.Event()
         self.thread = None
@@ -216,6 +226,8 @@ class Cache:
         now = self.clock()
         if now - entry.used_at > SAME_LOOK:
             entry.gap, entry.used_at = now - entry.used_at, now
+            if entry.gap < HOT_FOR:
+                self.hot_keys.add(key)
         self.entries.move_to_end(key)
 
     def _listed(self, key):
@@ -230,7 +242,24 @@ class Cache:
         return folder, row
 
     def _add(self, key):
-        entry = self.entries[key] = _Entry(self.clock())
+        entry = self.entries[key] = _Entry(key, self.clock())
+        self.children.setdefault(entry.parent, {})[key] = None
+        return entry
+
+    def _pop(self, key):
+        """``key``'s entry taken out of ``entries`` and the indexes, None when it has none; the caller holds ``lock``."""
+        entry = self.entries.pop(key, None)
+        if entry is None:
+            return None
+        siblings = self.children.get(entry.parent)
+        if siblings is not None:
+            siblings.pop(key, None)
+            if not siblings:
+                del self.children[entry.parent]
+        self.hot_keys.discard(key)
+        self._inplace_cursor.pop(key, None)
+        if entry.has_data and entry.data is not None:
+            self.total -= len(entry.data)
         return entry
 
     def stamp(self, path, keep=True):
@@ -325,9 +354,7 @@ class Cache:
 
     def _drop(self, key, evicted=True):
         """Let ``key`` go: ``evicted`` (past a limit, or idle), else its file is gone (``_reload``: counted as ``gone``)."""
-        entry = self.entries.pop(key)
-        if entry.has_data and entry.data is not None:
-            self.total -= len(entry.data)
+        self._pop(key)
         if evicted:
             self.evicted += 1
         else:
@@ -347,11 +374,8 @@ class Cache:
 
     def drop(self, path) -> None:
         """Forget a cached file entry so the next read fetches fresh data from disk."""
-        key = str(path)
         with self.lock:
-            entry = self.entries.pop(key, None)
-            if entry is not None and entry.has_data and entry.data is not None:
-                self.total -= len(entry.data)
+            self._pop(str(path))
 
     # This process's writes -------------------------------------------------------------------------------------------
 
@@ -386,20 +410,28 @@ class Cache:
             self.thread.join(timeout=2)
 
     def run(self):
+        whole_at = None
         while not self.stopped.wait(TICK):
+            now = self.clock()
+            whole = whole_at is None or now - whole_at >= WHOLE_EVERY
+            if whole:
+                whole_at = now
             try:
-                self.round()
+                self.round(whole)
             except Exception as exc:  # noqa: BLE001 - the next round tries again; the readers keep what they had
                 now = self.clock()
                 if now - self._error_logged_at >= ERROR_LOG_INTERVAL:
                     self._error_logged_at = now
                     LOG.warning("file cache refresh failed: %s: %s", type(exc).__name__, _short_err(exc))
 
-    def round(self):
+    def round(self, whole=True):
         """One look at each one due: a folder's stat, then its listing when it moved (and its kept files read again when theirs
-        moved); a file's stat, then a read when it moved. A file of a folder kept listed is not looked at on its own."""
+        moved); a file's stat, then a read when it moved. A file of a folder kept listed is not looked at on its own.
+        ``whole``: every entry is gone over for what came due; else only the hot ones (``hot_keys``), as the thread's rounds
+        between two whole ones (WHOLE_EVERY) do. The lock is held to let the idle ones go and to take the list, not while it
+        is gone over: with thousands kept and every core busy, going over them under it kept the page's readers waiting
+        (12-09, 268 of a day's stuck web pushes were waiting for it)."""
         begun = self.clock()
-        due = []
         with self.lock:
             while self.entries:  # The idle ones are first.
                 key, entry = next(iter(self.entries.items()))
@@ -409,12 +441,28 @@ class Cache:
                 if begun - entry.used_at <= EVICT:
                     break
                 self._drop(key)
-            for key, entry in self.entries.items():
-                if entry.names is None and self._listed(key)[0] is not None:
-                    continue
-                every = HOT_EVERY if entry.hot(begun) else COLD_EVERY
-                if begun - entry.checked_at >= every:
-                    due.append((key, entry))
+            hot = [(key, self.entries[key]) for key in self.hot_keys]
+            rows = list(self.entries.items()) if whole else hot
+        # Outside the lock: an entry read here may change or go meanwhile; ``_look`` takes only what is still in ``entries``,
+        # and a change seen a round late is looked at the next one.
+        due, cooled = [], [key for key, entry in hot if not entry.hot(begun)]
+        for key, entry in rows:
+            if entry.names is None:
+                folder = self.entries.get(entry.parent)
+                if folder is not None and folder.names is not None:
+                    row = folder.names.get(entry.name)
+                    if row is None or not row[2]:  # Its folder's listing tells of it (a folder in it is looked at itself).
+                        continue
+            every = HOT_EVERY if entry.hot(begun) else COLD_EVERY
+            if begun - entry.checked_at >= every:
+                due.append((key, entry))
+        if cooled:
+            with self.lock:
+                now = self.clock()
+                for key in cooled:
+                    entry = self.entries.get(key)
+                    if entry is None or not entry.hot(now):  # Not one ``_use`` made hot again meanwhile.
+                        self.hot_keys.discard(key)
         self.rounds += 1
         try:
             for key, entry in due:
@@ -466,12 +514,12 @@ class Cache:
         """After a listing of ``folder``: its kept files that changed read again (RELOAD_MOST a round), those gone let go.
         For kept files whose inode did not move, a bounded rotating slice is stat-checked to detect same-inode in-place
         writes without stat-storming large directories. The caller holds ``lock``; disk I/O runs unlocked."""
-        prefix = folder + os.sep
         stale, gone, same_ino = [], [], []
-        for key, entry in self.entries.items():
-            if not key.startswith(prefix) or os.sep in key[len(prefix):] or not entry.has_data:
+        for key in self.children.get(folder, ()):
+            entry = self.entries[key]
+            if not entry.has_data:
                 continue
-            row = names.get(key[len(prefix):])
+            row = names.get(entry.name)
             if row is None:
                 gone.append(key)
             elif not _same_file(row[0], entry.stamp):
@@ -511,11 +559,12 @@ class Cache:
 
     def state(self):
         with self.lock:
-            busy = self.busy_since
-            return {"files": len(self.entries), "bytes": self.total, "rounds": self.rounds,
-                    "busy": 0.0 if busy is None else round(self.clock() - busy, 1),
-                    "round_ms": self.round_ms, "evicted": self.evicted, "gone": self.gone,
-                    "pinned": sum(1 for entry in self.entries.values() if entry.pinned)}
+            busy, kept = self.busy_since, list(self.entries.values())
+            found = {"files": len(kept), "bytes": self.total, "rounds": self.rounds,
+                     "busy": 0.0 if busy is None else round(self.clock() - busy, 1),
+                     "round_ms": self.round_ms, "evicted": self.evicted, "gone": self.gone}
+        found["pinned"] = sum(1 for entry in kept if entry.pinned)  # Counted with the lock let go, as ``round`` goes over them.
+        return found
 
 
 # The switch and the scope ----------------------------------------------------------------------------------------------

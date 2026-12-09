@@ -3611,6 +3611,15 @@ class LeadTest(WebCase):
         self.assertEqual([row["number"] for row in agent["started_topics"]], [831])
         self.assertFalse([item for item in self.web.items("turn") if item["data"]["role"] == "event" and "派出" in item["data"]["body"]])
 
+    def test_a_wake_up_with_nothing_after_its_head_says_why_in_the_cards_words(self):
+        """A wake-up row with no words after ``[Bridge 唤醒]`` (or none at all) reads as its card's title does (core/turn_words.py
+        BRIDGE_DEFAULTS), not as the head the Agent's orders begin with."""
+        from covey.core import turn_words
+        for woke in ("", app_collect.WAKE_HEAD, app_collect.WAKE_HEAD + "  "):
+            entry = app_collect.wake_entry(woke, "调度记录：已派出 T831", 1.0, [])
+            self.assertEqual(entry["wake"]["why"], turn_words.BRIDGE_DEFAULTS["唤醒"], woke)
+            self.assertNotIn("Bridge", entry["wake"]["why"])
+
     def test_a_quiet_wake_up_turn_is_one_folded_line_with_its_record(self):
         """Data contract v68: the lead's wake-up turns that told the owner nothing are no longer left out (the page looked as if the lead
         had stopped): each is one event line, 负责人调度 and the first words of its 调度记录, cut to WAKE_LINE_CHARS; ``wake`` carries why it

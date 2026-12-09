@@ -4,6 +4,7 @@ and when the owner speaks in a thread, the tokens counted once, the wake-up turn
 COVEY_PROJECTS off none of it changes anything."""
 from __future__ import annotations
 
+import copy
 import dataclasses
 import json
 import os
@@ -12,7 +13,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from support import make_job
+from support import make_job, readonly_records
 from support.records import write_job, write_topic
 from support.world import UnifiedCase
 
@@ -2299,6 +2300,73 @@ class CardWordsTest(Loop):
                          ("cancelled", ""))  # 已停止: the owner's own stop.
         self.update(state=projects.ACTIVE, state_reason="tokens")
         self.assertEqual(projects.reason_words(self.reload()), "")
+
+
+class ReadOnlyLookTest(Loop):
+    """A look reads the lead's and the members' job records as the store keeps them (``jobs_of``), not copies: copying them was
+    most of a look at a project of 200 topics. The tests' guard (support/readonly_records.py) fails any reader that changes one;
+    the look catches what a project's look raises and logs it, so the log is what says none did. And only the projects that are on
+    are copied for the look, not the dozens done."""
+
+    def setUp(self):
+        super().setUp()
+        self.thread(THREAD, "迁移", 41, status="running", message_id="om_41")
+        self.lead_job("lead-1", job_id=1, status="failed", failure_code="rate_limited", auto_retry_state="pending",
+                      auto_retry_at=NOW + 60, message_id=projects.wake_id(PID, 1), backend="claude")
+
+    def test_the_job_records_a_look_reads_are_the_stores_own(self):
+        with project_loop.remembered():
+            jobs = project_loop.jobs_of(self.state, THREAD)
+            self.assertEqual([job["status"] for job in jobs], ["running"])
+            self.assertIsInstance(jobs[0], readonly_records.Frozen)  # A copy would be a plain dict.
+            with self.assertRaises(readonly_records.RecordChanged):
+                jobs[0]["status"] = "done"
+            self.assertIs(project_loop.jobs_of(self.state, THREAD), jobs)  # Read once a look.
+        self.assertIsInstance(project_loop.jobs_of(self.state, LEAD)[0], readonly_records.Frozen)
+
+    def test_every_reader_of_them_changes_none(self):
+        record = self.reload()
+        topics = [LEAD, THREAD]
+        end = {"kind": "thread_end", "thread": THREAD, "text": "T41 的任务 #41 完成：改完了", "at": NOW}
+        with project_loop.remembered():
+            self.assertTrue(project_loop.open_turns(self.state, topics))
+            self.assertTrue(project_loop.running_turns(self.state, topics))
+            self.assertFalse(project_loop.lead_busy(self.state, LEAD))
+            self.assertFalse(project_loop.movable(self.state, topics, []))
+            self.assertTrue(project_loop.others_running(self.state, record, set()))
+            self.assertEqual(project_loop.receipt_status(self.state, end), "running")
+            self.assertGreaterEqual(project_loop.last_activity(self.state, record, []), NOW)
+            self.assertEqual(project_loop.limit_wait(self.state, record, [], NOW + 5)[0], "retry")
+        self.assertFalse(project_loop.lead_free(self.state, record, NOW + 5))  # Outside a look: the same, each read once.
+
+    def test_a_whole_look_changes_none_of_them(self):
+        self.autowake()
+        self.receipt("owner_said", "用户在 T41 里说：好")
+        self.receipt("thread_end", "T41 的任务 #41 完成：改完了")
+        for now in (NOW + 5, NOW + 200, NOW + 9 * DAY):
+            self.loop.tick(now)
+        self.assertTrue(self.queued)  # It got as far as waking the lead.
+        self.assertFalse([line for line in self.logs if line.startswith(("project loop failed", "project_loop step failed"))], self.logs)
+
+    def test_the_look_copies_only_the_projects_that_are_on(self):
+        done = []
+        for name in ("做完的一个", "做完的另一个"):
+            record = projects.new_record(chat_id=CHAT, name=name, goal="做完了", project_id=projects.new_id(), now=NOW)
+            record["state"] = projects.DONE
+            done.append(projects.create(self.state, record)[0]["id"])
+        copied, real = [], copy.deepcopy
+
+        def spy(value, memo=None):
+            if isinstance(value, dict) and "lead_topic_id" in value:
+                copied.append(value.get("id"))
+            return real(value, memo)
+        with mock.patch.object(projects.copy, "deepcopy", side_effect=spy):
+            found = projects.records(self.state, states=(projects.ACTIVE, projects.PAUSED))
+        self.assertEqual([record["id"] for record in found], [PID])
+        self.assertFalse(set(copied) & set(done), copied)
+        found[0]["name"] = "改了也只改了副本"
+        self.assertEqual(self.reload()["name"], "迁移账单")
+        self.assertEqual(len(projects.records(self.state)), 3)  # Without ``states``: every one, copies, as before.
 
 
 class WiringTest(UnifiedCase):

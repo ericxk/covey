@@ -25,7 +25,7 @@ from covey.app.project import project_lead, project_loop
 from covey.app.proxy import owner_send
 from covey.cards.owner_send import PICKS as DRAFT_PICKS
 from covey.app.project.project_facts import checkpoint_next, progress_line, rebound
-from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, waiting, web_sync
+from covey.core import agent_command, bg, board_read, butler_tracks, collab, collab_records, failure, file_cache, look, memory_words, notes, project_actions, project_checklist, project_library, project_memory, projects, revisits, store, topic_first, turn_source, turn_words, waiting, web_sync
 from covey.core import owner_send as owner_send_records
 from covey.core import topic_pins
 from covey.core import memory as core_memory
@@ -706,8 +706,9 @@ def compute_feed_scopes(
 
 def wake_entry(woke, said, at, started) -> dict:
     """The folded event line of a lead's wake-up turn that told the owner nothing (data contract v68): ``body`` one line (负责人调度：
-    the first words of its 调度记录, or the topics it started), ``wake`` why it woke (the words after WAKE_HEAD up to the first stop)
-    and the record itself, cut to WAKE_TEXT_CHARS with an ellipsis. A page older than v68 shows the body alone, one short line."""
+    the first words of its 调度记录, or the topics it started), ``wake`` why it woke (the words after WAKE_HEAD up to the first stop,
+    with none the words a card gives such a turn, core/turn_words.py BRIDGE_DEFAULTS: 收件箱有新回执) and the record itself, cut
+    to WAKE_TEXT_CHARS with an ellipsis. A page older than v68 shows the body alone, one short line."""
     why = re.split(r"[，。,.:：；;\n]", woke.replace(WAKE_HEAD, "", 1).strip(), maxsplit=1)[0].strip() if woke else ""
     text = WAKE_RECORD_HEAD.sub("", said.strip(), count=1).strip()
     first = next((line for line in (re.sub(r"^[#>*\-\s]+|[*`]", "", each).strip() for each in text.splitlines()) if line), "")
@@ -716,7 +717,7 @@ def wake_entry(woke, said, at, started) -> dict:
     line = first if len(first) <= WAKE_LINE_CHARS else first[:WAKE_LINE_CHARS - 1] + "…"
     data = {"role": "event", "event": "wake", "body": "负责人调度：" + (line or "看了一眼收件箱，没有动作"), "status": "done", "job_id": "",
             "started_at": at, "ended_at": at, "artifacts": [],
-            "wake": {"why": why or "Bridge 唤醒", "text": text if len(text) <= WAKE_TEXT_CHARS else text[:WAKE_TEXT_CHARS] + "…"}}
+            "wake": {"why": why or turn_words.BRIDGE_DEFAULTS["唤醒"], "text": text if len(text) <= WAKE_TEXT_CHARS else text[:WAKE_TEXT_CHARS] + "…"}}
     if started:
         data["started_topics"] = started
     return data

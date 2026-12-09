@@ -3,6 +3,7 @@ disk once a file was read, this process's writes show at once, a look stuck behi
 from __future__ import annotations
 
 import builtins
+import collections
 import json
 import os
 import shutil
@@ -387,7 +388,7 @@ class DropTest(CacheCase):
         cache = file_cache.Cache(clock=lambda: now[0])
         calls = [0]
 
-        def broken_round():
+        def broken_round(whole=True):
             calls[0] += 1
             if calls[0] == 3:
                 now[0] += file_cache.ERROR_LOG_INTERVAL + 1
@@ -415,6 +416,169 @@ class DropTest(CacheCase):
             self.assertTrue(all("file cache wrote hook failed" in line for line in wrote_logs.output))
         finally:
             file_cache._cache = None
+
+
+class LockTest(CacheCase):
+    """The thread holds the lock the page's readers take only for a step on one entry or to take the list: going over every
+    entry, as each round and each relisted folder did under it, kept them waiting (12-09: 268 of a day's stuck web pushes)."""
+
+    def many(self, count, folder):
+        where = self.root / folder
+        where.mkdir(exist_ok=True)
+        for n in range(count):
+            (where / f"f{n}.json").write_text(json.dumps({"n": n}))
+        return where
+
+    def test_a_round_going_over_the_entries_holds_up_no_reader(self):
+        now = [100.0]
+        cache = file_cache.Cache(clock=lambda: now[0])
+        where = self.many(20, "history")
+        for n in range(20):
+            cache.read_bytes(where / f"f{n}.json")
+        target = self.folder / "a.json"
+        cache.read_bytes(target)
+        entered, release = threading.Event(), threading.Event()
+        self.addCleanup(release.set)
+        real = file_cache._Entry.hot
+
+        def slow(entry, at):
+            if not entered.is_set():
+                entered.set()
+                release.wait(10)
+            return real(entry, at)
+        with mock.patch.object(file_cache._Entry, "hot", slow):
+            looking = threading.Thread(target=cache.round, daemon=True)
+            looking.start()
+            self.assertTrue(entered.wait(5))
+            read = []
+            reader = threading.Thread(target=lambda: read.append(cache.read_bytes(target)), daemon=True)
+            reader.start()
+            reader.join(2)
+            self.assertEqual(read, [target.read_bytes()])  # Not waiting for the round to go over the rest.
+            release.set()
+            looking.join(5)
+        self.assertFalse(looking.is_alive())
+
+    def test_a_relisted_folder_goes_over_its_own_entries_alone(self):
+        cache = file_cache.Cache()
+        other = self.many(30, "history")
+        for n in range(30):
+            cache.read_bytes(other / f"f{n}.json")
+        mine = self.many(5, "topics")
+        cache.listing(mine)
+        for n in range(5):
+            cache.read_bytes(mine / f"f{n}.json")
+        (mine / "new.tmp").write_text(json.dumps({"n": "changed"}))  # Another process's write, renamed in: a new inode.
+        os.replace(mine / "new.tmp", mine / "f1.json")
+        (mine / "f2.json").unlink()
+
+        class Walked(collections.OrderedDict):
+            armed = False
+
+            def walked(self):
+                if Walked.armed:
+                    raise AssertionError("went over every entry")
+
+            def items(self):
+                self.walked()
+                return super().items()
+
+            def values(self):
+                self.walked()
+                return super().values()
+
+            def __iter__(self):
+                self.walked()
+                return super().__iter__()
+        cache.entries = Walked(cache.entries)
+        Walked.armed = True
+        try:
+            with cache.lock:
+                cache._reload(str(mine), file_cache._list(str(mine)))
+        finally:
+            Walked.armed = False
+        self.assertEqual(json.loads(cache.read_bytes(mine / "f1.json")), {"n": "changed"})
+        self.assertNotIn(str(mine / "f2.json"), cache.entries)
+        self.assertEqual((cache.gone, cache.evicted), (1, 0))
+        self.assertTrue(all(str(other / f"f{n}.json") in cache.entries for n in range(30)))
+        self.assert_indexed(cache)
+
+    def test_rounds_between_whole_ones_look_at_the_hot_entries_alone(self):
+        now = [100.0]
+        cache = file_cache.Cache(clock=lambda: now[0])
+        hot, cold = self.folder / "a.json", self.root / "cold.json"
+        cold.write_text("{}")
+        cache.stamp(cold)
+        cache.stamp(hot)
+        now[0] += 1
+        cache.stamp(hot)  # Read look after look: hot.
+        self.assertEqual(cache.hot_keys, {str(hot)})
+        with cache.lock:
+            cache.entries[str(cold)].checked_at = 0.0  # Due long since, but cold.
+        now[0] += 2
+        looked = []
+        real = file_cache._stamp_of
+        with mock.patch.object(file_cache, "_stamp_of", side_effect=lambda path: looked.append(path) or real(path)):
+            cache.round(whole=False)
+            self.assertEqual(looked, [str(hot)])
+            looked.clear()
+            now[0] += 2
+            cache.round()
+            self.assertEqual(sorted(looked), sorted([str(hot), str(cold)]))
+            looked.clear()
+            now[0] += file_cache.HOT_FOR + 1  # Cooled: it leaves the hot ones, and is due only COLD_EVERY after its look.
+            cache.round(whole=False)
+            self.assertEqual(looked, [])
+        self.assertEqual(cache.hot_keys, set())
+        now[0] += 1
+        cache.stamp(hot)
+        now[0] += 1
+        cache.stamp(hot)
+        self.assertEqual(cache.hot_keys, {str(hot)})  # Hot again by its reads.
+
+    def test_the_thread_goes_over_every_entry_every_whole_every(self):
+        now = [100.0]
+        cache = file_cache.Cache(clock=lambda: now[0])
+        rounds = []
+
+        def wait(_):
+            now[0] += file_cache.TICK
+            return len(rounds) >= 25
+        cache.round = lambda whole=True: rounds.append(whole)
+        with mock.patch.object(cache.stopped, "wait", side_effect=wait):
+            cache.run()
+        every = round(file_cache.WHOLE_EVERY / file_cache.TICK)
+        self.assertEqual([n for n, whole in enumerate(rounds) if whole], list(range(0, 25, every)))
+
+    def test_the_indexes_follow_the_entries_as_they_come_and_go(self):
+        now = [100.0]
+        cache = file_cache.Cache(clock=lambda: now[0])
+        first, second = self.many(12, "history"), self.many(12, "topics")
+        with mock.patch.object(file_cache, "MAX_ENTRIES", 15):
+            for n in range(12):
+                for where in (first, second):
+                    cache.read_bytes(where / f"f{n}.json")
+                    now[0] += 1
+                    cache.stamp(where / f"f{n}.json")
+            cache.listing(first)
+            cache.drop(second / "f11.json")
+            self.assert_indexed(cache)
+            self.assertLessEqual(len(cache.entries), 15)
+            with cache.lock:
+                for entry in cache.entries.values():
+                    entry.used_at -= file_cache.EVICT + 1
+            cache.round()
+        self.assertEqual((len(cache.entries), cache.children, cache.hot_keys), (0, {}, set()))
+
+    def assert_indexed(self, cache):
+        with cache.lock:
+            kept = set(cache.entries)
+            indexed = {key for siblings in cache.children.values() for key in siblings}
+            self.assertEqual(indexed, kept)
+            for parent, siblings in cache.children.items():
+                self.assertTrue(siblings)
+                self.assertTrue(all(os.path.dirname(key) == parent for key in siblings))
+            self.assertLessEqual(cache.hot_keys, kept)
 
 
 if __name__ == "__main__":

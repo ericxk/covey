@@ -180,9 +180,13 @@ def _records_iter(state_dir, chat_id=None, copy_result: bool = True) -> list:
     return sorted(found, key=lambda record: (record.get("created_at") or 0, record["id"]))
 
 
-def records(state_dir, chat_id=None) -> list:
-    """Every record (of ``chat_id`` alone, when given), the oldest first. One that cannot be read is left out."""
-    return _records_iter(state_dir, chat_id=chat_id, copy_result=True)
+def records(state_dir, chat_id=None, states=None) -> list:
+    """Every record (of ``chat_id`` alone, when given), the oldest first. One that cannot be read is left out. ``states``: only
+    those whose ``state`` is one of them (as written: one that names none is left out), and only they are copied, so a look
+    every few seconds at the few that are on does not copy the dozens done (12-09: 24 done, 1.4 MB, every 10 s)."""
+    if states is None:
+        return _records_iter(state_dir, chat_id=chat_id, copy_result=True)
+    return [copy.deepcopy(record) for record in _records_iter(state_dir, chat_id, copy_result=False) if record.get("state") in states]
 
 
 class Unreadable(cstate.Unreadable, KeyError):
