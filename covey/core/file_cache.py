@@ -89,11 +89,11 @@ _json_bytes = 0
 
 class _Entry:
     __slots__ = ("parent", "name", "stamp", "data", "has_data", "want_data", "names", "listed_at", "checked_at", "used_at", "gap",
-                 "pinned")
+                 "pinned", "write_seq")
 
     def __init__(self, key, now):
         self.parent, self.name = os.path.split(key)  # Its folder's key and its name there, worked out once.
-        self.stamp = None  # (inode, mtime_ns, size) as last seen; None: not there; a negative inode: this process wrote it since.
+        self.stamp = None  # (inode, mtime_ns, size) as last seen; None: not there; a negative inode: fallback sentinel stamp.
         self.data = None  # Its bytes, when kept (has_data).
         self.has_data = False
         self.want_data = False
@@ -103,6 +103,7 @@ class _Entry:
         self.used_at = now
         self.gap = None  # Between its last two looks' reads; None: read once so far.
         self.pinned = False  # Never let go (the web page's config, ``read_bytes(always=True)``).
+        self.write_seq = 0  # Monotonic generation bumped on local writes/relists to guard concurrent updates.
 
     def hot(self, now):
         return self.gap is not None and self.gap < HOT_FOR and now - self.used_at < HOT_FOR
@@ -380,22 +381,67 @@ class Cache:
     # This process's writes -------------------------------------------------------------------------------------------
 
     def wrote(self, path, data):
-        """``path`` was just written whole with ``data`` (renamed in place): its content and its folder's listing as they are
-        now. A new stamp of its own (a negative inode, which no file has, the time now, its size), so a reader that compares
-        stamps reads it again (from here)."""
+        """``path`` was just written whole with ``data`` (renamed in place): update its kept entry and its folder's
+        listing with real disk ``os.stat`` stamps (falling back to negative sentinel stamps when stat fails or a
+        concurrent write altered the file) so subsequent refresh rounds do not trigger redundant directory rescans."""
         key, folder = str(path), os.path.dirname(str(path))
-        stamp = _written(len(data))
         with self.lock:
             entry = self.entries.get(key)
-            if entry is not None:
-                entry.stamp = stamp
-                self._keep(entry, bytes(data))
             parent = self.entries.get(folder)
-            if parent is not None and parent.names is not None:
-                names = dict(parent.names)
-                names[os.path.basename(key)] = (stamp, False, False)
-                parent.names = names
-                parent.stamp = _written(0)
+            has_entry = entry is not None
+            has_parent = parent is not None and parent.names is not None
+            if not has_entry and not has_parent:
+                return
+            entry_seq = entry.write_seq if has_entry else None
+            parent_seq = parent.write_seq if has_parent else None
+        payload = bytes(data)
+        file_stamp = _stamp_of(key)
+        real_file = file_stamp is not None and file_stamp[2] == len(payload)
+        if not real_file:
+            file_stamp = _written(len(payload))
+        parent_stamp = _stamp_of(folder) if has_parent else None
+        real_parent = parent_stamp is not None
+        now = self.clock()
+        with self.lock:
+            cur_entry = self.entries.get(key)
+            entry_stale = False
+            if cur_entry is not None:
+                if has_entry and cur_entry is entry and cur_entry.write_seq != entry_seq:
+                    # A newer local write updated this entry while we stated outside the lock; keep the newer one.
+                    entry_stale = True
+                else:
+                    if real_file and cur_entry.stamp == file_stamp and (not cur_entry.has_data or cur_entry.data != payload):
+                        # Same disk stamp with different bytes (e.g. coarse-mtime in-place write or racing writer):
+                        # mark with a sentinel stamp so stamp comparators and the next refresh reconcile from disk.
+                        file_stamp = _written(len(payload))
+                        real_file = False
+                    cur_entry.stamp = file_stamp
+                    cur_entry.write_seq += 1
+                    if real_file:
+                        cur_entry.checked_at = now
+                    self._keep(cur_entry, payload)
+            cur_parent = self.entries.get(folder)
+            if cur_parent is not None and cur_parent.names is not None and not entry_stale:
+                basename = os.path.basename(key)
+                prev_row = cur_parent.names.get(basename)
+                if real_file and prev_row is not None and prev_row[0] == file_stamp:
+                    file_stamp = _written(len(payload))
+                    real_file = False
+                    if cur_entry is not None and self.entries.get(key) is cur_entry:
+                        cur_entry.stamp = file_stamp
+                names = dict(cur_parent.names)
+                names[basename] = (file_stamp, False, False)
+                cur_parent.names = names
+                concurrent_dir = has_parent and cur_parent is parent and cur_parent.write_seq != parent_seq
+                cur_parent.write_seq += 1
+                if concurrent_dir:
+                    if not real_parent:
+                        cur_parent.stamp = _written(0)
+                elif real_parent:
+                    cur_parent.stamp = parent_stamp
+                    cur_parent.checked_at = now
+                else:
+                    cur_parent.stamp = _written(0)
             self._evict()
 
     # The thread behind them ------------------------------------------------------------------------------------------
@@ -477,8 +523,14 @@ class Cache:
             self.round_ms = round((self.clock() - begun) * 1000)
 
     def _look(self, key, entry):
+        with self.lock:
+            if self.entries.get(key) is not entry:
+                return
+            seen_seq = entry.write_seq
         stamp = _stamp_of(key)
         with self.lock:
+            if self.entries.get(key) is not entry or entry.write_seq != seen_seq:
+                return
             moved = stamp != entry.stamp
             want_data, listed, listed_at = entry.want_data, entry.names is not None, entry.listed_at
         data = names = None
@@ -494,7 +546,7 @@ class Cache:
             if names is None:
                 return
         with self.lock:
-            if self.entries.get(key) is not entry:
+            if self.entries.get(key) is not entry or entry.write_seq != seen_seq:
                 return
             entry.checked_at = self.clock()
             entry.stamp = stamp
@@ -506,8 +558,10 @@ class Cache:
             if listed:
                 if stamp is None:
                     entry.names, entry.listed_at = {}, entry.checked_at
+                    entry.write_seq += 1
                 elif names is not None:
                     entry.names, entry.listed_at = names, entry.checked_at
+                    entry.write_seq += 1
                     self._reload(key, names)
 
     def _reload(self, folder, names):
@@ -523,9 +577,9 @@ class Cache:
             if row is None:
                 gone.append(key)
             elif not _same_file(row[0], entry.stamp):
-                stale.append((key, entry))
+                stale.append((key, entry, entry.write_seq))
             else:
-                same_ino.append((key, entry, entry.stamp))
+                same_ino.append((key, entry, entry.stamp, entry.write_seq))
         for key in gone:
             self._drop(key, evicted=False)
         probe = []
@@ -538,21 +592,21 @@ class Cache:
             return
         self.lock.release()
         try:
-            for key, entry, kept_stamp in probe:
+            for key, entry, kept_stamp, seen_seq in probe:
                 disk_stamp = _stamp_retry_enoent(key)
                 if disk_stamp is not None and disk_stamp != kept_stamp:
-                    stale.append((key, entry))
+                    stale.append((key, entry, seen_seq))
             found = []
-            for key, entry in stale[:RELOAD_MOST]:
+            for key, entry, seen_seq in stale[:RELOAD_MOST]:
                 try:
                     data, disk_stamp = _read_with_stamp(key, retry_enoent=True)
-                    found.append((key, entry, disk_stamp, data))
+                    found.append((key, entry, seen_seq, disk_stamp, data))
                 except OSError:
                     continue
         finally:
             self.lock.acquire()
-        for key, entry, stamp, data in found:
-            if self.entries.get(key) is entry:
+        for key, entry, seen_seq, stamp, data in found:
+            if self.entries.get(key) is entry and entry.write_seq == seen_seq:
                 entry.stamp = stamp
                 self._keep(entry, data)
         self._evict()
@@ -771,11 +825,14 @@ def read_object_cached(path, copy_result: bool = True) -> dict:
             _json_cache_evict(key)
             return {}
         if stamp is not None:
+            hit = None
             with _json_lock:
                 kept = _json_cache.get(key)
                 if kept is not None and kept[0] == stamp:
                     _json_cache.move_to_end(key)
-                    return copy.deepcopy(kept[2]) if copy_result else kept[2]
+                    hit = kept[2]
+            if hit is not None:
+                return copy.deepcopy(hit) if copy_result else hit
         try:
             parsed = json.loads(raw)
         except ValueError:
@@ -797,11 +854,14 @@ def read_object_cached(path, copy_result: bool = True) -> dict:
             _json_cache_evict(key)
         return {}
     if kept is not None and kept[0] == stamp:
+        hit = None
         with _json_lock:
             cur = _json_cache.get(key)
             if cur is not None and cur[0] == stamp:
                 _json_cache.move_to_end(key)
-                return copy.deepcopy(cur[2]) if copy_result else cur[2]
+                hit = cur[2]
+        if hit is not None:
+            return copy.deepcopy(hit) if copy_result else hit
     try:
         raw, disk_stamp = _read_with_stamp(key, retry_enoent=True)
         parsed = json.loads(raw)

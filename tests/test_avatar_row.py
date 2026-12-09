@@ -648,6 +648,88 @@ class AvatarsTest(unittest.TestCase):
         projects.update(self.state, "psecnd02", project_loop.owner_spoke)
         self.assertEqual("G-9", avatars.lead_name(self.state, "oc_1", "psecnd02"))
 
+    def test_lead_name_and_reopen_lead_use_lock_free_readonly_cache_when_already_mapped_without_collision(self):
+        from covey.core import file_cache, projects
+
+        self.addCleanup(file_cache.reset)
+        self._seed_project("pcache01", state=projects.ACTIVE, created_at=1000.0)
+        first = avatars.lead_name(self.state, "oc_1", "pcache01")
+        self.assertIn(first, avatars.POOL)
+
+        # Steady-state reads outside reading() must neither acquire shared_file_lock nor call read_for_write.
+        with mock.patch.object(avatars, "shared_file_lock", side_effect=AssertionError("unexpected lock on cached read")), \
+                mock.patch.object(avatars, "read_for_write", side_effect=AssertionError("unexpected read_for_write")):
+            self.assertEqual(first, avatars.lead_name(self.state, "oc_1", "pcache01"))
+            self.assertEqual(first, avatars.reopen_lead(self.state, "oc_1", "pcache01"))
+            self.assertEqual("", avatars.reopen_lead(self.state, "oc_1", "punknown"))
+
+        # Steady-state reads inside file_cache.reading() also stay lock-free.
+        file_cache.enable()
+        with file_cache.reading():
+            with mock.patch.object(avatars, "shared_file_lock", side_effect=AssertionError("unexpected lock inside reading")):
+                self.assertEqual(first, avatars.lead_name(self.state, "oc_1", "pcache01"))
+                self.assertEqual(first, avatars.lead_name(self.state, "oc_1", "pcache01"))
+
+    def test_lead_name_sees_cross_process_update_without_locking_and_serializes_concurrent_first_alloc(self):
+        import os
+        import threading
+        from covey.core import file_cache, projects
+
+        self.addCleanup(file_cache.reset)
+        self._seed_project("pconc001", state=projects.ACTIVE, created_at=1000.0)
+        self._seed_project("pconc002", state=projects.ACTIVE, created_at=1001.0)
+
+        # Concurrent first allocation for the same project must return the same avatar and write the ledger once.
+        write_count = [0]
+        real_write = avatars._write_ledger
+
+        def counting_write(*args, **kwargs):
+            write_count[0] += 1
+            return real_write(*args, **kwargs)
+
+        barrier = threading.Barrier(6)
+        chosen = []
+        errors = []
+
+        def worker(pid):
+            try:
+                barrier.wait(5)
+                chosen.append((pid, avatars.lead_name(self.state, "oc_1", pid)))
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        with mock.patch.object(avatars, "_write_ledger", side_effect=counting_write):
+            threads = [
+                threading.Thread(target=worker, args=("pconc001" if i < 4 else "pconc002",))
+                for i in range(6)
+            ]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(10)
+
+        self.assertEqual(errors, [])
+        p1_pics = {pic for pid, pic in chosen if pid == "pconc001"}
+        p2_pics = {pic for pid, pic in chosen if pid == "pconc002"}
+        self.assertEqual(len(p1_pics), 1)
+        self.assertEqual(len(p2_pics), 1)
+        self.assertNotEqual(p1_pics, p2_pics)
+        # Double-check under the lock prevents redundant writes for duplicate first-alloc racers.
+        self.assertEqual(write_count[0], 2)
+
+        # External process replacing avatars.json is picked up immediately on the next lock-free read.
+        ledger_path = self.state / avatars.FILE
+        updated = json.loads(ledger_path.read_text(encoding="utf-8"))
+        alt = next(name for name in avatars.POOL if name not in p1_pics | p2_pics)
+        updated["leads"]["oc_1"]["pconc001"] = alt
+        updated.setdefault("manual", {})["oc_1"] = ["pconc001"]
+        ext_tmp = self.state / ".avatars.json.ext"
+        ext_tmp.write_text(json.dumps(updated, ensure_ascii=False), encoding="utf-8")
+        os.replace(ext_tmp, ledger_path)
+
+        with mock.patch.object(avatars, "shared_file_lock", side_effect=AssertionError("unexpected lock after external update")):
+            self.assertEqual(alt, avatars.lead_name(self.state, "oc_1", "pconc001"))
+
 
 class UploadTest(unittest.TestCase):
     def setUp(self):

@@ -581,5 +581,209 @@ class LockTest(CacheCase):
             self.assertLessEqual(cache.hot_keys, kept)
 
 
+class WroteStatAndJsonLockTest(CacheCase):
+    def test_wrote_uses_real_stat_stamps_and_avoids_relist_and_reread_on_next_round(self):
+        cache = file_cache.enable()
+        self.everything()
+        target = self.folder / "a.json"
+        added = self.folder / "c.json"
+        write_json(target, {"id": "a", "n": 11})
+        write_json(added, {"id": "c", "n": 22})
+
+        disk_target = target.stat()
+        disk_added = added.stat()
+        disk_folder = self.folder.stat()
+        expected_target = (disk_target.st_ino, disk_target.st_mtime_ns, disk_target.st_size)
+        expected_added = (disk_added.st_ino, disk_added.st_mtime_ns, disk_added.st_size)
+        expected_folder = (disk_folder.st_ino, disk_folder.st_mtime_ns, disk_folder.st_size)
+
+        with cache.lock:
+            file_entry = cache.entries[str(target)]
+            dir_entry = cache.entries[str(self.folder)]
+            self.assertEqual(file_entry.stamp, expected_target)
+            self.assertGreater(file_entry.stamp[0], 0)
+            self.assertEqual(dir_entry.stamp, expected_folder)
+            self.assertGreater(dir_entry.stamp[0], 0)
+            self.assertEqual(dir_entry.names["a.json"][0], expected_target)
+            self.assertEqual(dir_entry.names["c.json"][0], expected_added)
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+
+        with mock.patch.object(file_cache, "_list", side_effect=AssertionError("unexpected relist after own write")), \
+                mock.patch.object(file_cache, "_read_with_stamp", side_effect=AssertionError("unexpected reread after own write")):
+            cache.round()
+
+        with file_cache.reading():
+            self.assertEqual(read_object(target), {"id": "a", "n": 11})
+            self.assertIn("c.json", file_cache.names(self.folder, dots=False))
+
+    def test_wrote_falls_back_to_sentinel_when_stat_fails_and_recovers_on_refresh(self):
+        cache = file_cache.enable()
+        self.everything()
+        target = self.folder / "a.json"
+        with mock.patch.object(file_cache, "_stamp_of", return_value=None):
+            write_json(target, {"id": "a", "n": 33})
+
+        with cache.lock:
+            file_entry = cache.entries[str(target)]
+            dir_entry = cache.entries[str(self.folder)]
+            self.assertLess(file_entry.stamp[0], 0)
+            self.assertLess(dir_entry.stamp[0], 0)
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+
+        with file_cache.reading():
+            self.assertEqual(read_object(target)["n"], 33)
+
+        cache.round()
+        with cache.lock:
+            self.assertGreater(cache.entries[str(target)].stamp[0], 0)
+            self.assertGreater(cache.entries[str(self.folder)].stamp[0], 0)
+
+    def test_wrote_skips_disk_stat_for_uncached_file_and_folder(self):
+        file_cache.enable()
+        other_dir = self.root / "uncached"
+        other_dir.mkdir()
+        target = other_dir / "u.json"
+        with mock.patch.object(file_cache, "_stamp_of", side_effect=AssertionError("unexpected stat for uncached write")):
+            write_json(target, {"ok": True})
+        self.assertEqual(json.loads(target.read_text()), {"ok": True})
+
+    def test_cross_process_write_after_own_write_remains_visible_on_next_round(self):
+        cache = file_cache.enable()
+        self.everything()
+        write_json(self.folder / "a.json", {"id": "a", "n": 12})
+
+        # Simulate another process replacing a.json and adding ext.json after our own write.
+        for name, payload in (("a.json", {"id": "a", "n": 99}), ("ext.json", {"id": "ext"})):
+            tmp = self.folder / f".{name}.ext"
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(tmp, self.folder / name)
+        future = time.time_ns() + 2 * 10**9
+        os.utime(self.folder, ns=(future, future))
+
+        with cache.lock:
+            for entry in cache.entries.values():
+                entry.checked_at = 0.0
+        cache.round()
+
+        with file_cache.reading():
+            self.assertEqual(read_object(self.folder / "a.json")["n"], 99)
+            self.assertIn("ext.json", file_cache.names(self.folder, dots=False))
+
+    def test_concurrent_wrote_and_look_never_clobbers_newer_content_or_loses_siblings(self):
+        cache = file_cache.enable()
+        self.everything()
+        target = self.folder / "a.json"
+        sibling = self.folder / "b.json"
+
+        # Case 1: _look started reading old disk content before write_json finished; it must not overwrite the newer copy.
+        entered, resume = threading.Event(), threading.Event()
+        self.addCleanup(resume.set)
+        real_list = file_cache._list
+
+        def slow_list(path):
+            found = real_list(path)
+            if str(path) == str(self.folder) and not entered.is_set():
+                entered.set()
+                resume.wait(5)
+            return found
+
+        with cache.lock:
+            dir_entry = cache.entries[str(self.folder)]
+            dir_entry.checked_at = 0.0
+            dir_entry.listed_at = 0.0
+        with mock.patch.object(file_cache, "_list", side_effect=slow_list):
+            look_thread = threading.Thread(target=cache.round, daemon=True)
+            look_thread.start()
+            self.assertTrue(entered.wait(5))
+            write_json(target, {"id": "a", "n": 77})
+            write_json(sibling, {"id": "b", "n": 88})
+            resume.set()
+            look_thread.join(5)
+        self.assertFalse(look_thread.is_alive())
+        with file_cache.reading():
+            self.assertEqual(read_object(target)["n"], 77)
+            self.assertIn("b.json", file_cache.names(self.folder, dots=False))
+
+        # Case 2: two threads write sibling files concurrently into the same listed folder.
+        errors = []
+
+        def writer(idx):
+            try:
+                for step in range(8):
+                    write_json(self.folder / f"w{idx}_{step}.json", {"w": idx, "s": step})
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(10)
+        self.assertEqual(errors, [])
+        with file_cache.reading():
+            listed = set(file_cache.names(self.folder, dots=False))
+        for i in range(4):
+            for step in range(8):
+                self.assertIn(f"w{i}_{step}.json", listed)
+
+    def test_read_object_cached_runs_deepcopy_outside_json_lock_in_and_out_of_reading(self):
+        target = self.folder / "a.json"
+        other = self.folder / "other.json"
+        write_json(other, {"id": "other", "ok": True})
+        file_cache.enable()
+
+        # Warm both outside and inside reading() so cache hits take the fast path.
+        self.assertEqual(file_cache.read_object_cached(target), {"id": "a", "n": 1})
+        self.assertEqual(file_cache.read_object_cached(other), {"id": "other", "ok": True})
+        with file_cache.reading():
+            self.assertEqual(file_cache.read_object_cached(target), {"id": "a", "n": 1})
+            self.assertEqual(file_cache.read_object_cached(other), {"id": "other", "ok": True})
+
+        real_deepcopy = file_cache.copy.deepcopy
+
+        for inside_reading in (False, True):
+            with self.subTest(inside_reading=inside_reading):
+                lock_states = []
+                entered, release = threading.Event(), threading.Event()
+                self.addCleanup(release.set)
+
+                def checked_deepcopy(obj):
+                    if isinstance(obj, dict) and obj.get("id") == "a":
+                        lock_states.append(file_cache._json_lock.locked())
+                        entered.set()
+                        release.wait(5)
+                    return real_deepcopy(obj)
+
+                def read_target():
+                    if inside_reading:
+                        with file_cache.reading():
+                            return file_cache.read_object_cached(target, copy_result=True)
+                    return file_cache.read_object_cached(target, copy_result=True)
+
+                def read_other():
+                    if inside_reading:
+                        with file_cache.reading():
+                            return file_cache.read_object_cached(other, copy_result=False)
+                    return file_cache.read_object_cached(other, copy_result=False)
+
+                results = []
+                with mock.patch.object(file_cache.copy, "deepcopy", side_effect=checked_deepcopy):
+                    slow_reader = threading.Thread(target=lambda: results.append(read_target()), daemon=True)
+                    slow_reader.start()
+                    self.assertTrue(entered.wait(5))
+                    # Another thread must not be blocked on _json_lock while slow_reader is deep-copying.
+                    fast_results = []
+                    fast_reader = threading.Thread(target=lambda: fast_results.append(read_other()), daemon=True)
+                    fast_reader.start()
+                    fast_reader.join(2)
+                    self.assertEqual(fast_results, [{"id": "other", "ok": True}])
+                    release.set()
+                    slow_reader.join(5)
+                self.assertEqual(lock_states, [False])
+                self.assertEqual(results, [{"id": "a", "n": 1}])
+
+
 if __name__ == "__main__":
     unittest.main()

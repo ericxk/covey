@@ -12,7 +12,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 
-from covey.core import projects
+from covey.core import file_cache, projects
 from covey.core.locks import shared_file_lock
 from covey.core.state import read_for_write, read_object, write_json
 
@@ -180,10 +180,25 @@ def _resolve_lead(state_dir, chat_id, project_id, *, create: bool, prefer_yield:
     if not state_dir or not chat_id or not project_id:
         return ""
     path = Path(state_dir) / FILE
-    if not create and not path.is_file():
+    # Fast lock-free read path: avoid cross-process avatars.json.lock on steady-state lookups.
+    cached = file_cache.read_object_cached(path, copy_result=False)
+    if cached:
+        chats = cached.get("leads") if isinstance(cached.get("leads"), dict) else {}
+        leads = chats.get(chat_id) if isinstance(chats.get(chat_id), dict) else {}
+        current = leads.get(project_id)
+        if current in POOL:
+            manual_raw = cached.get("manual")
+            chat_manual = manual_raw.get(chat_id) if isinstance(manual_raw, dict) else None
+            is_manual = isinstance(chat_manual, list) and project_id in chat_manual
+            if is_manual or not _needs_rebalance(state_dir, leads, project_id, current, prefer_yield):
+                return current
+        elif not create and file_cache.active() is None:
+            return ""
+    elif not create and not path.is_file():
         return ""
     try:
         with shared_file_lock(path):
+            # Re-read from disk under lock (bypassing file_cache) and double-check to prevent concurrent races.
             data = read_for_write(path)
             chats = data["leads"] if isinstance(data.get("leads"), dict) else {}
             leads = chats.get(chat_id) if isinstance(chats.get(chat_id), dict) else {}
