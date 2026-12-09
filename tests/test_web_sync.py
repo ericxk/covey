@@ -277,7 +277,7 @@ class ContractTest(WebCase):
         from covey.app.web import web_plugins
         from covey.app.web.web_settings import page_ops
 
-        self.assertEqual(web_sync.CONTRACT_VERSION, 84)
+        self.assertEqual(web_sync.CONTRACT_VERSION, 85)
         self.assertEqual(web_sync.PLUGINS_FROM, 80)
         self.assertEqual(web_sync.NOTES_FROM, 82)
         self.assertIn("plugin_op", web_sync.KINDS)
@@ -286,7 +286,8 @@ class ContractTest(WebCase):
         self.assertIn("note_op", web_sync.LEFT_GROUP_OPS)
         self.assertIn("note_op", page_ops(self.state))
         for action in web_plugins.READ_ACTIONS:
-            self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), "plugin-read")
+            lane = "plugin-media" if action == "im_media" else "plugin-read"  # 聊天图片单走一条道，不挡点击类读
+            self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), lane)
         for action in web_plugins.WRITE_ACTIONS:
             self.assertEqual(WebSync.lane_of({"kind": "plugin_op", "payload": {"action": action}}), "plugins")
         self.assertEqual([web_sync.contract_of(answer) for answer in (
@@ -299,13 +300,13 @@ class ContractTest(WebCase):
         self.web.contract = 58
         self.sync.inbox_once()
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v84)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v85)"])
         self.web.contract = 59
         self.sync.inbox_once()
         self.web.contract = None  # A page without it again (an older one behind the same address): the last one heard is kept.
         self.sync.inbox_once()
-        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v84)",
-                                                 "web contract: page reports v59 (this Bridge v84)"])
+        self.assertEqual(self.contract_lines(), ["web contract: page reports v58 (this Bridge v85)",
+                                                 "web contract: page reports v59 (this Bridge v85)"])
         self.assertEqual(self.sync.page_contract, 59)
 
 

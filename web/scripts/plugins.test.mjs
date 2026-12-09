@@ -2,6 +2,10 @@
 // 跑：npm run test:plugins
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import zlib from 'node:zlib';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import * as API from '../shared/api.interface.ts';
 import * as SP from '../server/modules/workbench/workbench.plugins.ts';
 import * as P from '../client/src/cv/plugins.ts';
@@ -140,9 +144,34 @@ test('前端插件纯逻辑：角标去重、排序、市场 5 态、验签锁�
 });
 
 test('二维码单路径 SVG、脱敏 *** 切分、表单校验与 SetConfigClearing 联动', () => {
-  const qr = P.qrPathFromRows(['110', '010', '101'], 2);
-  assert.equal(qr.viewBox, 7);
-  assert.equal(qr.d, 'M2 2h2v1h-2zM3 3h1v1h-1zM2 4h1v1h-1zM4 4h1v1h-1z');
+  // 二维码 PNG：签名、尺寸、每块 CRC 都对，解压后像素和点阵一致（1 黑 0 白，四周白边）
+  const png = P.qrPngBytes(['110', '010', '101'], 3, 2);
+  assert.deepEqual([...png.subarray(0, 8)], [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const chunks = [];
+  for (let at = 8; at < png.length;) {
+    const len = new DataView(png.buffer, png.byteOffset + at).getUint32(0);
+    const type = String.fromCharCode(...png.subarray(at + 4, at + 8));
+    const crc = new DataView(png.buffer, png.byteOffset + at + 8 + len).getUint32(0);
+    assert.equal(crc, zlib.crc32(png.subarray(at + 4, at + 8 + len)), `${type} 块 CRC`);
+    chunks.push({ type, data: png.subarray(at + 8, at + 8 + len) });
+    at += 12 + len;
+  }
+  assert.deepEqual(chunks.map((c) => c.type), ['IHDR', 'IDAT', 'IEND']);
+  const ihdr = new DataView(chunks[0].data.buffer, chunks[0].data.byteOffset);
+  assert.equal(ihdr.getUint32(0), 21);
+  assert.equal(ihdr.getUint32(4), 21);
+  assert.deepEqual([...chunks[0].data.subarray(8)], [1, 0, 0, 0, 0]);
+  const raw = zlib.inflateSync(chunks[1].data);
+  const stride = Math.ceil(21 / 8) + 1;
+  assert.equal(raw.length, stride * 21);
+  const black = (x, y) => ((raw[y * stride + 1 + (x >> 3)] >> (7 - (x & 7))) & 1) === 0;
+  assert.equal(black(0, 0), false);
+  assert.equal(black(6, 6), true); // 第 0 行第 0 格
+  assert.equal(black(9, 6), true); // 第 0 行第 1 格
+  assert.equal(black(12, 6), false); // 第 0 行第 2 格
+  assert.equal(black(6, 9), false); // 第 1 行第 0 格
+  assert.equal(black(20, 20), false);
+  assert.match(P.qrPngDataUrl(['1']), /^data:image\/png;base64,iVBORw0KGgo/u);
 
   assert.deepEqual(P.splitRedactedText('token=*** and cookie=**** ok'), [
     { text: 'token=', redacted: false },
@@ -944,4 +973,67 @@ test('详情页：长文字枚举改下拉、行内配置摘要、列表行写�
   assert.deepEqual(SP.pluginOpShape({ action: 'auth_cancel', plugin_id: 'demo', session_id: 'auth-1' }, '', ''), { action: 'auth_cancel', plugin_id: 'demo', session_id: 'auth-1' });
   assert.deepEqual(SP.pluginOpShape({ action: 'auth_cancel', plugin_id: 'demo', track_id: 'web' }, '', ''), { action: 'auth_cancel', plugin_id: 'demo', track_id: 'web' });
   assert.ok('error' in SP.pluginOpShape({ action: 'auth_cancel', plugin_id: 'demo', session_id: 'bad id' }, '', ''));
+});
+
+// 把源码里每个 useEffect(...) 拆成 { body, deps }：按括号配对找到整段，依赖取最后一个 [...]
+function effectsOf(src) {
+  const out = [];
+  let at = src.indexOf('useEffect(');
+  while (at !== -1) {
+    let depth = 0;
+    let end = at + 'useEffect'.length;
+    for (; end < src.length; end += 1) {
+      const ch = src[end];
+      if (ch === '(') depth += 1;
+      else if (ch === ')') {
+        depth -= 1;
+        if (depth === 0) break;
+      }
+    }
+    const block = src.slice(at, end + 1);
+    const m = /,\s*\[([^\]]*)\]\s*\)$/u.exec(block);
+    out.push({ body: block, deps: m ? m[1].split(',').map((d) => d.trim()).filter(Boolean) : null });
+    at = src.indexOf('useEffect(', end);
+  }
+  return out;
+}
+
+test('插件弹窗：父页轮询重渲染和点“确认安装”都不重新预检，Esc 监听不带回调依赖', () => {
+  const dir = join(dirname(fileURLToPath(import.meta.url)), '..', 'client', 'src', 'cv', 'settings');
+  const read = (name) => readFileSync(join(dir, name), 'utf8');
+  const modals = read('PluginModals.tsx');
+
+  // 触发预检的 effect 只跟着“打开”和预检函数本身（目标插件、版本、来源变了它才变）
+  const previewEffects = effectsOf(modals).filter((e) => e.body.includes('runPreview()'));
+  assert.equal(previewEffects.length, 1);
+  assert.deepEqual(previewEffects[0].deps, ['open', 'runPreview']);
+  const runPreviewDeps = /const runPreview = useCallback\([\s\S]*?\n {2}\}, \[([^\]]*)\]\);/u.exec(modals);
+  assert.ok(runPreviewDeps);
+  for (const bad of ['submitting', 'onClose', 'activeOp', 'stage']) {
+    assert.equal(runPreviewDeps[1].includes(bad), false, `runPreview 不能依赖 ${bad}`);
+  }
+  // 晚到的旧预检回执丢掉，不覆盖新一轮
+  assert.match(modals, /if \(seq !== previewSeqRef\.current\) return;/u);
+
+  // 插件设置页各弹窗、抽屉：带初始化或拉数据的 effect 不把内联回调和“提交中”当依赖
+  for (const name of ['PluginModals.tsx', 'PluginLogsDrawer.tsx', 'PluginDetail.tsx', 'PluginsTab.tsx', 'PluginSettingsPage.tsx']) {
+    for (const e of effectsOf(read(name))) {
+      if (!e.deps) continue;
+      for (const bad of ['onClose', 'submitting', 'busy']) {
+        assert.equal(e.deps.includes(bad), false, `${name} 有 effect 依赖 ${bad}：${e.body.slice(0, 80)}`);
+      }
+    }
+  }
+  assert.ok(read('PluginModals.tsx').includes('useEscapeClose(open, onClose, submitting)'));
+  assert.ok(read('PluginLogsDrawer.tsx').includes('useEscapeClose(open, onClose)'));
+});
+
+test('im_media（v85）：网页服务端只放行 chat_id、msg_id、resource_key 齐全且 kind 为 image/sticker 的请求', () => {
+  assert.ok(API.CONTRACT_VERSION >= 85);
+  assert.ok(API.PLUGIN_READ_ACTIONS.includes('im_media'));
+  const ok = SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'img_k1' }, '', '');
+  assert.deepEqual(ok, { action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'img_k1', kind: 'image' });
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1' }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', kind: 'file' }, '', ''));
+  assert.ok('error' in SP.pluginOpShape({ action: 'im_media', plugin_id: 'demo', chat_id: 'c1', msg_id: 'm1', resource_key: 'k', file_path: '/etc/passwd' }, '', ''));
 });

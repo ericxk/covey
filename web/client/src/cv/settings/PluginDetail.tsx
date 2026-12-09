@@ -2,9 +2,9 @@
  * 插件 5 段式详情页（宿主垄断生命周期：data-plugin-section="enabled|config|info|updates|danger"）：
  * - 第 1 段：运行与启停（持久化 enabled 开关，切换不覆盖第 2 段未保存草稿；熔断态提供恢复启动）；
  * - 第 2 段：配置与登录（一行账号：几份凭证合成一句状态和一个登录入口；行内配置；渠道边界提示、受限 JSON Schema 表单、写后不回显密钥列表、条件保存栏）；
- * - 第 3 段：信息与权限（来源/发布者/运行方式/能力槽/安全边界声明/完整权限清单/https 主页）；
- * - 第 4 段：更新与回滚（版本检查/查看升级/无新增权限自动升级开关/单步回滚）；
- * - 第 5 段：危险区（卸载弹窗，内置插件置灰说明原因）。
+ * - 第 3–5 段默认收进一条「权限与详细信息」折叠栏，主画面只留开关、账号和设置：
+ *   信息与权限（插件 ID/来源/运行方式/能力/安全边界/权限清单/主页，加脱敏日志和重启）、更新与回滚、卸载；
+ *   有新版本时主画面另留一条提醒带「查看并升级」。
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -12,6 +12,7 @@ import { useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
   ArrowLeft,
+  ChevronDown,
   ChevronRight,
   ExternalLink,
   FileText,
@@ -803,14 +804,10 @@ export const PluginDetail: React.FC<{
   const toggleSubText: string = !detail.can_toggle && detail.toggle_disabled_reason
     ? detail.toggle_disabled_reason
     : detail.enabled
-      ? (isChannel
-        ? statusMeta.sub || '停用后不再收发该渠道消息，已保存的配置和密钥会保留。'
-        : isBuiltin
-          ? '停用后将关闭该扩展提供的能力，切换后需平滑重启生效。'
-          : statusMeta.sub || '停用后不再提供对应工具或服务能力，已保存的配置和密钥会保留。')
+      ? (isBuiltin ? '切换后平滑重启生效' : statusMeta.sub || '停用后配置和登录都会保留')
       : isBuiltin
-        ? '已停用；开启后需平滑重启生效。'
-        : '已停用，配置与密钥保留在本地；需要时再打开即可。';
+        ? '已停用，开启后平滑重启生效'
+        : '已停用，配置和登录还在';
   const boundaryNote: string = isEnvAdapter
     ? '运行边界：该环境守护模块随当前运行环境托管与加载，负责服务自启与保活；为避免误关导致服务断连，不支持在网页在线停用。'
     : detail.meta.runtime_kind === 'builtin'
@@ -821,6 +818,13 @@ export const PluginDetail: React.FC<{
           detail.meta.unofficial_protocol && detail.meta.risk_summary ? ` ${detail.meta.risk_summary}` : ''
         }`;
   const providesList = detail.meta.provides ?? [];
+  const upgradeWaiting: boolean = Boolean(detail.updates.available_version && detail.updates.can_update);
+  const moreHint: string = [
+    detail.meta.permissions.length ? `${detail.meta.permissions.length} 项权限` : '',
+    showUpdatesSection ? '更新' : '',
+    showDangerSection ? '卸载' : '',
+    !isBuiltin ? '日志' : '',
+  ].filter(Boolean).join(' · ');
   // 登录不管底下要几份凭证，对外都只是一行账号：一句状态、一个登录或重新登录、一个退出
   const authTracks = detail.auth_tracks ?? [];
   const account = accountSummaryOf(authTracks);
@@ -875,29 +879,6 @@ export const PluginDetail: React.FC<{
             {pluginSummary ? <p className="plg-det-sum">{pluginSummary}</p> : null}
           </div>
         </div>
-        <div className="plg-det-actions">
-          {!isBuiltin ? (
-            <button
-              type="button"
-              className="btn sm"
-              data-testid="plugin-open-logs"
-              onClick={() => setLogsOpen(true)}
-            >
-              <FileText aria-hidden="true" />
-              <span>脱敏日志</span>
-            </button>
-          ) : null}
-          <button
-            type="button"
-            className="btn sm"
-            disabled={restartBusy || offline || !detail.enabled}
-            data-testid="plugin-restart-btn"
-            onClick={() => void onRestart()}
-          >
-            <RefreshCw className={restartBusy ? 'plg-spin' : undefined} aria-hidden="true" />
-            <span>重启</span>
-          </button>
-        </div>
       </header>
 
       {activeOp && activeOp.state === 'running' ? (
@@ -913,7 +894,7 @@ export const PluginDetail: React.FC<{
 
       {/* 第 1 段 · 运行与启停 */}
       <section className="st-sec" data-plugin-section="enabled">
-        <h3 className="st-h">运行与启停</h3>
+        <h3 className="st-h">启用</h3>
         <div className="st-list st-card">
           <div className="st-item plg-item-inline">
             <div className="st-item-t">
@@ -1227,18 +1208,32 @@ export const PluginDetail: React.FC<{
       </section>
       ) : null}
 
-      {/* 第 3 段 · 信息与权限 */}
+      {upgradeWaiting ? (
+        <div className="plg-notice info plg-upgrade-strip" data-testid="plugin-upgrade-strip">
+          <span>
+            {detail.updates.upgrade_state === 'needs_permission'
+              ? `新版本 ${formatPluginVersion(detail.updates.available_version ?? '')} 多要了权限，核对后再升级`
+              : `有新版本 ${formatPluginVersion(detail.updates.available_version ?? '')}`}
+          </span>
+          <button type="button" className="btn sm pri" disabled={offline} onClick={() => setUpgradeModalOpen(true)}>
+            查看并升级
+          </button>
+        </div>
+      ) : null}
+
+      {/* 第 3–5 段 · 权限、技术信息、更新和卸载：平时用不上，默认收起 */}
+      <details className="plg-more" data-testid="plugin-more">
+        <summary className="plg-more-sum">
+          <span className="plg-more-t">权限与详细信息</span>
+          <span className="plg-more-d">{moreHint}</span>
+          <ChevronDown className="plg-more-chev" aria-hidden="true" />
+        </summary>
       <section className="st-sec" data-plugin-section="info">
-        <h3 className="st-h">信息与权限</h3>
         <div className="st-list st-card plg-block-gap">
           <div className="plg-info-grid">
             <div className="plg-info-row">
               <span className="plg-info-k">插件 ID</span>
               <span className="plg-info-v mono">{detail.id}</span>
-            </div>
-            <div className="plg-info-row">
-              <span className="plg-info-k">版本</span>
-              <span className="plg-info-v mono" data-testid="plugin-info-version">{versionText}</span>
             </div>
             <div className="plg-info-row">
               <span className="plg-info-k">来源与发布者</span>
@@ -1251,7 +1246,7 @@ export const PluginDetail: React.FC<{
               <span className="plg-info-v">{runtimeWord}</span>
             </div>
             <div className="plg-info-row">
-              <span className="plg-info-k">能力槽</span>
+              <span className="plg-info-k">能力</span>
               <span className="plg-info-v plg-caps-inline">
                 {detail.meta.capabilities.map((c) => (
                   <span key={c} className="plg-chip short">{PLUGIN_CAP_LABEL[c] ?? c}</span>
@@ -1313,12 +1308,30 @@ export const PluginDetail: React.FC<{
             </div>
           </div>
         ) : null}
+        <div className="plg-more-acts">
+          {!isBuiltin ? (
+            <button type="button" className="btn sm" data-testid="plugin-open-logs" onClick={() => setLogsOpen(true)}>
+              <FileText aria-hidden="true" />
+              <span>脱敏日志</span>
+            </button>
+          ) : null}
+          <button
+            type="button"
+            className="btn sm"
+            disabled={restartBusy || offline || !detail.enabled}
+            data-testid="plugin-restart-btn"
+            onClick={() => void onRestart()}
+          >
+            <RefreshCw className={restartBusy ? 'plg-spin' : undefined} aria-hidden="true" />
+            <span>重启插件</span>
+          </button>
+        </div>
       </section>
 
       {/* 第 4 段 · 更新与回滚（内置不可单独更新/回滚模块隐藏空灰大段） */}
       {showUpdatesSection ? (
       <section className="st-sec" data-plugin-section="updates">
-        <h3 className="st-h">更新与回滚</h3>
+        <h4 className="plg-subh">更新与回滚</h4>
         <div className="st-list st-card">
           <div className="st-item plg-item-ctrl">
             <div className="st-item-t">
@@ -1336,7 +1349,7 @@ export const PluginDetail: React.FC<{
                     ? '新版本申请了额外权限，需你核对后手动升级。'
                     : detail.updates.last_note
                       ? `${detail.updates.last_note.text}（${shortWhen(detail.updates.last_note.at)}）`
-                      : '已是最新兼容版本'}
+                      : '已是最新版本'}
               </div>
             </div>
             <div className="plg-ctrl-slot">
@@ -1416,14 +1429,14 @@ export const PluginDetail: React.FC<{
       {/* 第 5 段 · 危险区（内置不可卸载模块隐藏） */}
       {showDangerSection ? (
       <section className="st-sec" data-plugin-section="danger">
-        <h3 className="st-h">危险区</h3>
+        <h4 className="plg-subh">卸载</h4>
         <div className="st-list st-card">
           <div className="st-item plg-item-ctrl">
             <div className="st-item-t">
               <div className="st-item-l">卸载此插件</div>
               <div className="st-item-d">
                 {detail.danger.can_uninstall
-                  ? '卸载会彻底清除已保存的密钥和登录态；可在确认弹窗里选择是否保留本地数据目录。'
+                  ? '会删掉保存的密钥和登录，本地数据可以在确认时选择保留'
                   : detail.danger.uninstall_disabled_reason || '内置插件不能卸载，不需要时请在上方停用。'}
               </div>
             </div>
@@ -1441,6 +1454,7 @@ export const PluginDetail: React.FC<{
         </div>
       </section>
       ) : null}
+      </details>
 
       <PluginLogsDrawer
         open={logsOpen}

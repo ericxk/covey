@@ -48,6 +48,8 @@ EXTEND_SLACK = 86400  # Seconds: a later message's expiry this much past the pag
 UPLOADS_PER_STEP = 8  # Images sent in one push step, and at most UPLOAD_SECONDS of it: a step must keep moving (web_sync STUCK_SECONDS).
 UPLOAD_SECONDS = 20.0
 TOUCH_UPLOAD_SECONDS = 8.0  # The touch's upload of what the page just sent (web_sync.WebSync.touch_once): its step is stuck after 15 s.
+PUT_WAIT = 5.0  # Seconds a plugin's chat picture waits for another upload to let go of the images (WebImages.put_bytes).
+PLUGIN_KEEP_DAYS = 7  # A plugin's chat picture is asked for again after this: the plugin still has it.
 FILES_KEPT = 20000
 BAD_KEPT = 2000
 MEDIA = "incoming_media"
@@ -191,9 +193,24 @@ def encode(path, max_part=MAX_PART) -> tuple:
             raise BadImage("no Pillow")
         data = path.read_bytes()
         return 0, 0, data, data, mime
+    return _encoded(path, max_part)
+
+
+def encode_bytes(data: bytes, mime: str, max_part=MAX_PART) -> tuple:
+    """``encode`` for a picture already read into memory (a plugin's chat picture), of the type ``mime`` its bytes say."""
+    if not 0 < len(data) <= MAX_SOURCE:
+        raise BadImage("size")
+    if Image is None:
+        if mime not in RAW_TYPES.values() or len(data) > max_part:
+            raise BadImage("no Pillow")
+        return 0, 0, data, data, mime
+    return _encoded(io.BytesIO(data), max_part)
+
+
+def _encoded(source_file, max_part) -> tuple:
     Image.MAX_IMAGE_PIXELS = MAX_PIXELS
     try:
-        with Image.open(path) as source:
+        with Image.open(source_file) as source:
             source.seek(0)
             image = ImageOps.exif_transpose(source)
             image.load()
@@ -433,14 +450,17 @@ class WebImages:
 
     # -- sending --------------------------------------------------------------------------------------------------------
 
-    def send(self, client, raw, ident, expires, moved) -> None:
+    def send(self, client, raw, ident, expires, moved, encoded=None) -> None:
         """Both sizes of the image at ``raw`` to the page, as large as it takes (``client.image_bytes``; MAX_PART for a client without
-        it). BadImage: not an image to send, or one the page refused (400, 413)."""
-        most = getattr(client, "image_bytes", None)
-        try:
-            width, height, thumb, full, mime = encode(raw, most() if callable(most) else MAX_PART)
-        except OSError as exc:
-            raise BadImage(type(exc).__name__) from None
+        it), or of ``encoded`` (``encode``'s answer) when the caller encoded it already. BadImage: not an image to send, or one the
+        page refused (400, 413)."""
+        if encoded is None:
+            most = getattr(client, "image_bytes", None)
+            try:
+                encoded = encode(raw, most() if callable(most) else MAX_PART)
+            except OSError as exc:
+                raise BadImage(type(exc).__name__) from None
+        width, height, thumb, full, mime = encoded
         for part, data in (("thumb", thumb), ("full", full)):
             try:
                 client.request("POST", "/sync/image", {"id": ident, "v": part, "mime": mime, "w": width, "h": height,
@@ -454,6 +474,37 @@ class WebImages:
         before = self.ids.get(ident)
         self.ids[ident] = [width, height, int(max(expires, before[2] if before else 0))]  # The page keeps the later expiry too.
         self.changed = True
+
+    def put_bytes(self, client, data: bytes, mime: str, now=None) -> dict:
+        """A picture held in memory (a plugin's chat picture, app/web/web_plugins.py im_media) on the page now, kept there
+        PLUGIN_KEEP_DAYS: {"id", "w", "h", "mime"}. Its id is its bytes' digest, so the same picture goes up once. TimeoutError when
+        another upload holds the images longer than PUT_WAIT; BadImage for one the page will not take."""
+        ident = hashlib.sha256(data).hexdigest()[:ID_CHARS]
+        now = time.time() if now is None else now
+        expires = now + PLUGIN_KEEP_DAYS * 86400
+        if not self.lock.acquire(timeout=PUT_WAIT):
+            raise TimeoutError("images busy")
+        try:
+            if ident in self.bad:
+                raise BadImage(self.bad[ident])
+            if not self.lasts(ident, expires, now):
+                answer = client.request("POST", "/sync/images/have", {"ids": [ident]})
+                if ident in {str(each) for each in answer.get("have") or []} and ident not in self.ids:
+                    self.ids[ident] = [0, 0, int(expires)]
+                    self.changed = True
+                if not self.lasts(ident, expires, now):
+                    most = getattr(client, "image_bytes", None)
+                    try:
+                        self.send(client, None, ident, expires, None, encode_bytes(data, mime, most() if callable(most) else MAX_PART))
+                    except BadImage as exc:
+                        self.bad[ident] = str(exc)  # BadImage says a short reason ("size", "refused 413")
+                        self.changed = True
+                        raise
+            self.save(now)
+            width, height, _ = self.ids[ident]
+            return {"id": ident, "w": width, "h": height, "mime": mime}
+        finally:
+            self.lock.release()
 
     def upload(self, client, now=None, moved=None, only=None) -> set:
         """Send up to UPLOADS_PER_STEP pending images (UPLOAD_SECONDS at most); the topics whose turns now have more of their

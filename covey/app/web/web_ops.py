@@ -219,6 +219,7 @@ class Ops:
         self.checked = None
         self.quota_pushed = None  # 刷新's push of the page's item as a side of its reading ends (app/web/web_sync.py sets it).
         self.plugins_changed = None  # Async plugin op finished: app/web/web_sync.py pushes updated plugin:* snapshots.
+        self.image_put = None  # A plugin's chat picture to the page (bytes, mime) -> {"id", "w", "h", "mime"}: app/web/web_sync.py.
         # The groups whose topics the page shows now (app/web/web_sync.py group_scope, data contract v61): chat_id -> its view. {}: none,
         # and an operation reads nothing more than it did before.
         self.shown = lambda: {}
@@ -285,8 +286,14 @@ class Ops:
             self._web_plugins = web_plugins.WebPlugins(
                 self.env,
                 on_changed=lambda: (self.plugins_changed or (lambda: 0))(),
+                put_image=self.put_image,
             )
         return self._web_plugins
+
+    def put_image(self, data: bytes, mime: str) -> dict:
+        if self.image_put is None:
+            raise ValueError("网页图片通道还没准备好")
+        return self.image_put(data, mime)
 
     @property
     def runtime(self):

@@ -3,7 +3,8 @@
  * - 桌面端双栏融合（292px 会话/搜索栏 + 消息流与输入卡），分屏窄格与手机端自动切单栏钻取全屏（无底栏）；
  * - 支持全部/私聊/群聊筛选、脏圆点、只读浏览不标已读轻标识；
  * - 搜联系人（区分已聊/未聊，点未聊走 im_open_dm 进空白草稿绝不发空消息）与搜群（500ms 防抖/回车 + 索引延迟轻提示）；
- * - 消息流支持上拉翻页、引用块、附件摘要卡、@ 高亮、以及「引用回复」「转给管家」「开新话题」（仅预填草稿不自动发）；
+ * - 消息流支持上拉翻页、引用块、图片缩略图（插件声明 media_read 时经 im_media 换成网页图片，点开放大）与附件卡、@ 高亮、
+ *   以及「引用回复」「转给管家」「开新话题」（仅预填草稿不自动发）；
  * - 输入框向上浮出 @ 群成员选择器（5 分钟缓存、大群截断提示、↑↓ Enter、附带结构化 mentions[]）；
  * - 四层幂等三态发信（发送中 / ✓ 已发出 / 发送状态不确定请勿盲目重发）与 -32008 缺权限/登录引导横幅。
  */
@@ -35,6 +36,7 @@ import { useSnapshot } from '@client/src/hooks/use-workbench';
 import { getDraft, setDraft } from '@client/src/lib/conv-store';
 import { shortWhen } from './format';
 import { withQuote } from './progressData';
+import { SentImages } from './TurnImages';
 import type { WorkbenchAppItem } from './workbenchApps';
 import {
   applyMentionPick,
@@ -44,11 +46,13 @@ import {
   formatAttachmentSize,
   formatDuration,
   formatImMessageDraft,
+  isAttachmentPlaceholder,
   splitMentionSegments,
   type ImAttachment,
   type ImChatFilter,
   type ImChatSummary,
   type ImContact,
+  type ImMediaImage,
   type ImMember,
   type ImMessage,
 } from './imChat';
@@ -75,22 +79,95 @@ function formatImClock(ts: number | string): string {
   return '';
 }
 
-const AttachmentCard: React.FC<{ att: ImAttachment }> = ({ att }) => {
-  const sizeStr: string = formatAttachmentSize(att.sizeBytes);
-  const durStr: string = formatDuration(att.durationSec);
-  const meta: string = [att.kind.toUpperCase(), sizeStr, durStr, '摘要占位（原应用查看完整内容）']
-    .filter(Boolean)
-    .join(' · ');
-  const isImage: boolean = att.kind === 'image' || att.kind === 'sticker';
+const ATTACHMENT_WORDS: Readonly<Record<string, string>> = {
+  image: '图片',
+  sticker: '表情',
+  file: '文件',
+  audio: '语音',
+  media: '视频',
+  video: '视频',
+  folder: '文件夹',
+  merge_forward: '聊天记录',
+  interactive: '卡片消息',
+};
+
+const isImageKind = (att: ImAttachment): boolean => att.kind === 'image' || att.kind === 'sticker';
+
+/** 附件卡：名字写真名，只有“[图片]”这类占位时写种类；下面一行写大小、时长，或者“在原应用里看” */
+const AttachmentCard: React.FC<{ att: ImAttachment; note?: string }> = ({ att, note }) => {
+  const word: string = ATTACHMENT_WORDS[att.kind] ?? '附件';
+  const rawName: string = att.name || att.summary;
+  const name: string = !rawName || /^\[[^\]]*\]$/u.test(rawName.trim()) ? word : rawName;
+  const meta: string = note || [formatAttachmentSize(att.sizeBytes), formatDuration(att.durationSec)].filter(Boolean).join(' · ') || '在原应用里看';
   return (
     <div className="im-att-card" data-testid="im-att-card">
       <span className="im-att-ico" aria-hidden="true">
-        {isImage ? <ImageIcon /> : att.kind === 'file' ? <FileText /> : <Paperclip />}
+        {isImageKind(att) ? <ImageIcon /> : att.kind === 'file' ? <FileText /> : <Paperclip />}
       </span>
       <div className="im-att-info">
-        <div className="im-att-name">{att.name || att.summary}</div>
+        <div className="im-att-name">{name}</div>
         <div className="im-att-sub">{meta}</div>
       </div>
+    </div>
+  );
+};
+
+/** 聊天里的一张图：滚到眼前才去换网页图片编号，拿到后画缩略图、点开放大；拿不到就退回附件卡写一句原因，点一下再试 */
+const ChatImage: React.FC<{
+  att: ImAttachment;
+  chatId: string;
+  msgId: string;
+  fetchMedia: (chatId: string, msgId: string, att: ImAttachment) => Promise<{ image?: ImMediaImage; reason?: string }>;
+}> = ({ att, chatId, msgId, fetchMedia }) => {
+  // 父页每次轮询都会重渲染、附件对象也会换新：取图只跟“哪张图”和“再试一次”走
+  const latest = useRef({ att, fetchMedia });
+  latest.current = { att, fetchMedia };
+  const resourceKey: string = att.resourceKey ?? '';
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [near, setNear] = useState<boolean>(false);
+  const [image, setImage] = useState<ImMediaImage | null>(null);
+  const [reason, setReason] = useState<string>('');
+  const [round, setRound] = useState<number>(0);
+  useEffect(() => {
+    const el: HTMLDivElement | null = boxRef.current;
+    if (!el || near) return undefined;
+    if (typeof IntersectionObserver === 'undefined') {
+      setNear(true);
+      return undefined;
+    }
+    const io = new IntersectionObserver((entries) => {
+      if (entries.some((e) => e.isIntersecting)) setNear(true);
+    }, { rootMargin: '240px 0px' });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [near]);
+  useEffect(() => {
+    if (!near) return undefined;
+    let live = true;
+    setReason('');
+    void latest.current.fetchMedia(chatId, msgId, latest.current.att).then((res) => {
+      if (!live) return;
+      if (res.image) setImage(res.image);
+      else setReason(res.reason || '图片没取到');
+    });
+    return () => {
+      live = false;
+    };
+  }, [near, chatId, msgId, resourceKey, round]);
+  if (image) {
+    return <SentImages images={[{ id: image.id, w: image.w || undefined, h: image.h || undefined, kind: 'sent' }]} />;
+  }
+  return (
+    <div ref={boxRef} className="im-att-img-wait" data-testid="im-att-image">
+      {reason ? (
+        <button type="button" className="im-att-retry" onClick={() => setRound((n: number) => n + 1)} title="点一下再试">
+          <AttachmentCard att={att} note={`${reason}，点一下再试`} />
+        </button>
+      ) : (
+        <div className="im-att-img-skeleton" role="status" aria-label="图片加载中">
+          <ImageIcon aria-hidden="true" />
+        </div>
+      )}
     </div>
   );
 };
@@ -124,6 +201,7 @@ export const ImChatApp: React.FC<{
   const canReplyInThread: boolean = Boolean(app.capabilities.reply_in_thread) && isGroupChat;
   const canMentions: boolean = app.capabilities.mentions !== false && isGroupChat;
   const allowMentionAll: boolean = Boolean(app.capabilities.mention_all) && isGroupChat;
+  const canSeeImages: boolean = Boolean(app.capabilities.media_read);
 
   // 桌面端首屏拉到会话列表后自动选中首条，手机端先停在会话列表由用户点进聊天流
   useEffect(() => {
@@ -308,12 +386,11 @@ export const ImChatApp: React.FC<{
 
   const activeChatTitle: string = im.draftDm?.title || im.selectedChat?.title || app.title;
   const activeChatSubtitle: string = im.draftDm
-    ? `${im.draftDm.subtitle ? `${im.draftDm.subtitle} · ` : ''}新私聊草稿（发出首条消息时建立私聊）`
+    ? [im.draftDm.subtitle, '新私聊'].filter(Boolean).join(' · ')
     : im.selectedChat
       ? [
           im.selectedChat.chatType === 'dm' ? '私聊' : im.selectedChat.chatType === 'topic' ? '话题群' : '群聊',
           im.selectedChat.subtitle,
-          im.pollModeLabel,
         ]
           .filter(Boolean)
           .join(' · ')
@@ -643,12 +720,6 @@ export const ImChatApp: React.FC<{
                   </div>
                 </div>
                 <div className="im-chat-hdr-r">
-                  {desktop && app.capabilities.dirty_hint_realtime ? (
-                    <span className="im-poll-pill short" title="已开启实时脏提示加速刷新">
-                      <i className="im-poll-dot" aria-hidden="true" />
-                      <span>已连脏提示</span>
-                    </span>
-                  ) : null}
                   {desktop && canMentions ? (
                     <button
                       type="button"
@@ -731,20 +802,17 @@ export const ImChatApp: React.FC<{
                       {Array.from(im.draftDm.title)[0] ?? '?'}
                     </span>
                     <h3>开始与 {im.draftDm.title} 私聊</h3>
-                    <p>
-                      {im.draftDm.subtitle ? `${im.draftDm.subtitle}。` : ''}
-                      当前尚未建立私聊会话，页面绝不发送空消息；发出第一条内容时由插件附带幂等键安全投递。
-                    </p>
+                    <p>还没聊过，发出第一条消息后就会建立私聊。</p>
                   </div>
                 ) : im.messagesError && !im.messages.length ? (
                   <div className="im-empty-box" role="alert">
                     <p>{im.messagesError}</p>
                     <button type="button" className="btn sm" onClick={() => void im.refreshActiveChat()}>
-                      重新拉取消息
+                      重新加载
                     </button>
                   </div>
                 ) : im.messagesLoading && !im.messages.length ? (
-                  <div className="im-empty-box" role="status">正在拉取消息流…</div>
+                  <div className="im-empty-box" role="status">正在加载消息…</div>
                 ) : (
                   <>
                     {im.messagesHasMore ? (
@@ -764,10 +832,6 @@ export const ImChatApp: React.FC<{
                         </button>
                       </div>
                     ) : null}
-
-                    <div className="im-day-div">
-                      <span>{im.readonlyNotice}</span>
-                    </div>
 
                     {im.messages.length === 0 ? (
                       <div className="im-empty-box">
@@ -807,7 +871,7 @@ export const ImChatApp: React.FC<{
                                 ) : null}
                                 {m.deleted ? (
                                   <p className="im-msg-text">（该消息已撤回或删除）</p>
-                                ) : (
+                                ) : isAttachmentPlaceholder(m.text, m.attachments) ? null : (
                                   <p className="im-msg-text">
                                     {segments.map((seg, idx: number) =>
                                       seg.isMention ? (
@@ -822,9 +886,19 @@ export const ImChatApp: React.FC<{
                                 )}
                                 {m.attachments.length > 0 ? (
                                   <div className="im-att-list">
-                                    {m.attachments.map((att: ImAttachment, aIdx: number) => (
-                                      <AttachmentCard key={aIdx} att={att} />
-                                    ))}
+                                    {m.attachments.map((att: ImAttachment, aIdx: number) =>
+                                      canSeeImages && att.resourceKey && isImageKind(att) && im.selectedChatId ? (
+                                        <ChatImage
+                                          key={`${att.resourceKey}-${aIdx}`}
+                                          att={att}
+                                          chatId={im.selectedChatId}
+                                          msgId={m.msgId}
+                                          fetchMedia={im.fetchMedia}
+                                        />
+                                      ) : (
+                                        <AttachmentCard key={aIdx} att={att} />
+                                      ),
+                                    )}
                                   </div>
                                 ) : null}
                               </div>

@@ -293,12 +293,50 @@ FAKE_IM_PLUGIN_SCRIPT = textwrap.dedent(
             })
             continue
 
+        if method == "im.media":
+            import os
+            import struct
+            import zlib
+
+            def png_bytes():
+                def chunk(kind, data):
+                    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+                raw = zlib.compress(b"\\x00\\xff\\x00\\x00")
+                return (b"\\x89PNG\\r\\n\\x1a\\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+                        + chunk(b"IDAT", raw) + chunk(b"IEND", b""))
+
+            root = os.environ["COVEY_PLUGIN_DATA_DIR"]
+            os.makedirs(os.path.join(root, "media"), exist_ok=True)
+            pic = os.path.join(root, "media", "pic.png")
+            with open(pic, "wb") as out:
+                out.write(png_bytes())
+            outside = os.path.join(os.path.dirname(root), "outside.png")
+            with open(outside, "wb") as out:
+                out.write(png_bytes())
+            key = params.get("resource_key")
+            path, size = pic, os.path.getsize(pic)
+            if key == "outside":
+                path = outside
+            elif key == "link":
+                path = os.path.join(root, "media", "link.png")
+                if not os.path.islink(path):
+                    os.symlink(outside, path)
+            elif key == "fake":
+                path = os.path.join(root, "media", "fake.png")
+                with open(path, "wb") as out:
+                    out.write(b"<svg onload=alert(1)>")
+                size = os.path.getsize(path)
+            elif key == "mismatch":
+                size += 7
+            send({"jsonrpc": "2.0", "id": rid, "result": {"file_path": path, "mime_type": "image/png", "size_bytes": size}})
+            continue
+
         send({"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": f"unknown method {method}"}})
     """
 )
 
 
-def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True) -> dict:
+def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True, media_read: bool = True) -> dict:
     return {
         "manifest_version": 1,
         "id": plugin_id,
@@ -340,6 +378,7 @@ def _im_manifest(plugin_id: str = "demo-im", send_text: bool = True) -> dict:
                         "send_text": send_text,
                         "read_never_marks_read": True,
                         "dirty_hint_realtime": True,
+                        "media_read": media_read,
                     },
                     "open_external_label": "在原应用打开",
                 },
@@ -415,7 +454,7 @@ class WebPluginImOpsTest(WebCase):
         super().tearDown()
 
     def _install_plugin(self, plugin_id: str, send_text: bool = True) -> None:
-        mf = _im_manifest(plugin_id, send_text=send_text)
+        mf = _im_manifest(plugin_id, send_text=send_text, media_read=send_text)
         tar_path = self.plugin_root / f"{plugin_id}-1.0.0.tar.gz"
         sha, size = _pack_plugin(tar_path, mf)
         idx_path = self.plugin_root / f"{plugin_id}-market.json"
@@ -466,6 +505,39 @@ class WebPluginImOpsTest(WebCase):
                 if it.get("type") == "settings" and it.get("key") == web_plugins.INDEX_KEY:
                     return it["data"]
         raise AssertionError("plugin:index not pushed")
+
+    def test_im_media_reads_only_inside_the_plugin_data_dir_and_sends_through_the_image_channel(self):
+        self.sync.inbox_once()
+        base = {"action": "im_media", "plugin_id": "demo-im", "chat_id": "c_group_1", "msg_id": "m1", "kind": "image"}
+        ok = self._run_op(**base, resource_key="ok")
+        self.assertEqual(ok["state"], "done")
+        self.assertRegex(ok["data"]["image_id"], r"^[0-9a-f]{32}$")
+        self.assertEqual((ok["data"]["w"], ok["data"]["h"]), (1, 1))
+        self.assertNotIn("file_path", ok["data"])
+        posted = [path for method, path, _ in self.web.seen if method == "POST" and path.startswith("/sync/image")]
+        self.assertEqual(len([p for p in posted if p == "/sync/image"]), 2)  # 缩略图和大图各一份
+        again = self._run_op(**base, resource_key="ok")
+        self.assertEqual(again["data"]["image_id"], ok["data"]["image_id"])
+        self.assertEqual(len([path for method, path, _ in self.web.seen if path == "/sync/image"]), 2)  # 同一张图只传一次
+
+        for key, words in (("outside", "不在插件自己的数据目录里"), ("link", "软链"), ("fake", "不是能显示的图片格式"),
+                           ("mismatch", "大小和插件说的不一致")):
+            with self.subTest(key=key):
+                bad = self._run_op(**base, resource_key=key)
+                self.assertEqual(bad["state"], "failed")
+                self.assertIn(words, bad["message"])
+
+        plain = self._run_op(**{**base, "plugin_id": "readonly-im"}, resource_key="ok")
+        self.assertEqual(plain["state"], "done")
+        self.assertEqual(plain["data"]["error_code"], "unsupported")
+        bad_kind = self._run_op(**{**base, "kind": "file"}, resource_key="ok")
+        self.assertEqual(bad_kind["state"], "failed")
+
+        lane = app_web.WebSync.lane_of
+        self.assertEqual(lane({"kind": "plugin_op", "payload": base}), "plugin-media")
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_messages", "after_msg_id": "m9"}}), "plugin-poll")
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_chats", "since_rev": "r1"}}), "plugin-poll")
+        self.assertEqual(lane({"kind": "plugin_op", "payload": {"action": "im_messages", "chat_id": "c1"}}), "plugin-read")
 
     def test_contract_v81_lanes_and_v80_compatibility(self):
         self.assertGreaterEqual(web_sync.CONTRACT_VERSION, 81)

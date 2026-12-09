@@ -288,6 +288,7 @@ class WebSync:
         self.ops.checked = lambda: self.push_upgrade(full=True, wait=SETTINGS_LOCK_WAIT)
         self.ops.quota_pushed = lambda: self.push_quota(full=True, wait=SETTINGS_LOCK_WAIT)  # 刷新: each side as it ends.
         self.ops.plugins_changed = lambda: self.push_plugins(force=True, wait=PLUGINS_LOCK_WAIT)  # Async plugin op update.
+        self.ops.image_put = self.put_plugin_image
         self.ops.shown = self.shown_groups  # 群里的话题 (v61): loaded on demand so early inbox ops do not race the first push.
         self.ops.groups_changed = lambda: setattr(self, "scope_read", None)  # A group's 不管了: its record is read again at once.
         self.ops.steps_max_bytes = lambda: min(web_turns.FULL_STEPS_BYTES, max(400_000, self.client.batch_bytes() - 100_000))
@@ -1398,6 +1399,13 @@ class WebSync:
         self.collector.images = self.passer.images = self.toucher.images = self.rereader.images = self.images
         self.passer.backfill = not self.images.backfilled
 
+    def put_plugin_image(self, data: bytes, mime: str) -> dict:
+        """A chat plugin's picture (app/web/web_plugins.py im_media) on the page now, through the turns' image channel."""
+        self.images_ready()
+        if self.images is None:
+            raise ValueError("网页图片通道还没准备好")
+        return self.images.put_bytes(self.client, data, mime)
+
     def expect_images(self, row, topics) -> None:
         """The images a say or a launch of the page (``row``) brought, now in the incoming_media of ``topics`` (app/web/web_files.py fetch:
         ``web-<id's first 16>-<name>``), wait to go up (web_images.WebImages.refs) before any build has asked for them: the touch
@@ -2346,8 +2354,12 @@ class WebSync:
         if row.get("kind") == "share_doc":
             return "share_doc"
         if row.get("kind") == "plugin_op":
-            payload = row.get("payload")
-            action = str(payload.get("action") or "").strip() if isinstance(payload, dict) else ""
+            payload = row.get("payload") if isinstance(row.get("payload"), dict) else {}
+            action = str(payload.get("action") or "").strip()
+            if action == "im_media":  # A picture takes seconds to fetch and send up: not in front of the chat's reads.
+                return "plugin-media"
+            if (action == "im_chats" and payload.get("since_rev")) or (action == "im_messages" and payload.get("after_msg_id")):
+                return "plugin-poll"  # The chat page's quiet refreshes: what the owner just clicked does not wait behind them.
             return "plugin-read" if action in web_plugins.READ_ACTIONS else "plugins"
         if row.get("kind") == "note_op":
             payload = row.get("payload")

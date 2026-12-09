@@ -670,50 +670,137 @@ export function safeHttpsUrl(raw: string | undefined | null): string | null {
 export const isValidPluginId = (id: string | undefined): id is string =>
   typeof id === 'string' && PLUGIN_ID_RE.test(id);
 
-/** 将 0/1 字符串点阵拼成单条 SVG <path>（自动外包 2 模块白边静区） */
-export function qrPathFromRows(rows: readonly string[], quiet = 2): { viewBox: number; d: string } {
-  const n: number = rows.length;
-  if (!n) return { viewBox: 1, d: '' };
-  const parts: string[] = [];
-  for (let y = 0; y < n; y += 1) {
-    const row: string = rows[y] ?? '';
-    let x = 0;
-    while (x < row.length) {
-      if (row[x] === '1') {
-        let run = 1;
-        while (x + run < row.length && row[x + run] === '1') run += 1;
-        parts.push(`M${x + quiet} ${y + quiet}h${run}v1h-${run}z`);
-        x += run;
-      } else {
-        x += 1;
-      }
-    }
+const CRC_TABLE: Uint32Array = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n += 1) {
+    let c = n;
+    for (let k = 0; k < 8; k += 1) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
   }
-  return { viewBox: n + quiet * 2, d: parts.join('') };
+  return table;
+})();
+
+function crc32(bytes: Uint8Array): number {
+  let c = 0xffffffff;
+  for (const b of bytes) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
 }
 
-/** 离屏 Canvas 12 倍像素导出清晰 PNG（单手机外出保存相册用） */
-export function exportQrPngDataUrl(rows: readonly string[], scale = 12, quiet = 2): string | null {
-  if (typeof document === 'undefined' || !rows.length) return null;
+function pngChunk(type: string, data: Uint8Array): Uint8Array {
+  const out = new Uint8Array(12 + data.length);
+  const view = new DataView(out.buffer);
+  view.setUint32(0, data.length);
+  for (let i = 0; i < 4; i += 1) out[4 + i] = type.charCodeAt(i);
+  out.set(data, 8);
+  view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)));
+  return out;
+}
+
+/** zlib 包一层不压缩的 deflate 块：二维码图只有几十 KB，不值得为压缩引依赖 */
+function zlibStored(raw: Uint8Array): Uint8Array {
+  const blocks: number = Math.max(1, Math.ceil(raw.length / 65535));
+  const out = new Uint8Array(2 + raw.length + blocks * 5 + 4);
+  out[0] = 0x78;
+  out[1] = 0x01;
+  let at = 2;
+  for (let i = 0; i < blocks; i += 1) {
+    const part: Uint8Array = raw.subarray(i * 65535, Math.min(raw.length, (i + 1) * 65535));
+    out[at] = i === blocks - 1 ? 1 : 0;
+    out[at + 1] = part.length & 0xff;
+    out[at + 2] = part.length >>> 8;
+    out[at + 3] = ~part.length & 0xff;
+    out[at + 4] = (~part.length >>> 8) & 0xff;
+    out.set(part, at + 5);
+    at += 5 + part.length;
+  }
+  let a = 1;
+  let b = 0;
+  for (const byte of raw) {
+    a = (a + byte) % 65521;
+    b = (b + a) % 65521;
+  }
+  new DataView(out.buffer).setUint32(at, ((b << 16) | a) >>> 0);
+  return out;
+}
+
+/**
+ * 把 0/1 字符串点阵画成黑白 PNG 字节（每模块 scale 像素，四周 quiet 模块白边）。
+ * 纯代码编码、不靠 canvas：手机上长按能存图、能识别，单测里也能核对是合法 PNG。
+ */
+export function qrPngBytes(rows: readonly string[], scale = 12, quiet = 2): Uint8Array<ArrayBuffer> {
   const n: number = rows.length;
-  const total: number = (n + quiet * 2) * scale;
-  const canvas: HTMLCanvasElement = document.createElement('canvas');
-  canvas.width = total;
-  canvas.height = total;
-  const ctx: CanvasRenderingContext2D | null = canvas.getContext('2d');
-  if (!ctx) return null;
-  ctx.fillStyle = '#FFFFFF';
-  ctx.fillRect(0, 0, total, total);
-  ctx.fillStyle = '#111111';
-  for (let y = 0; y < n; y += 1) {
-    const row: string = rows[y] ?? '';
-    for (let x = 0; x < row.length; x += 1) {
-      if (row[x] === '1') {
-        ctx.fillRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
-      }
+  const size: number = Math.max(1, (n + quiet * 2) * scale);
+  const stride: number = Math.ceil(size / 8);
+  const raw = new Uint8Array((stride + 1) * size).fill(0xff);
+  for (let y = 0; y < size; y += 1) {
+    const line: number = y * (stride + 1);
+    raw[line] = 0; // 每行开头的过滤方式：不过滤
+    const row: string = rows[Math.floor(y / scale) - quiet] ?? '';
+    for (let x = 0; x < size; x += 1) {
+      if (row[Math.floor(x / scale) - quiet] !== '1') continue;
+      raw[line + 1 + (x >> 3)] &= ~(0x80 >> (x & 7));
     }
   }
-  return canvas.toDataURL('image/png');
+  const header = new Uint8Array(13);
+  const hv = new DataView(header.buffer);
+  hv.setUint32(0, size);
+  hv.setUint32(4, size);
+  header[8] = 1; // 1 位灰度：0 黑 1 白
+  header[9] = 0;
+  const parts: Uint8Array[] = [
+    new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk('IHDR', header),
+    pngChunk('IDAT', zlibStored(raw)),
+    pngChunk('IEND', new Uint8Array(0)),
+  ];
+  const out: Uint8Array<ArrayBuffer> = new Uint8Array(parts.reduce((sum: number, part: Uint8Array) => sum + part.length, 0));
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
+}
+
+/** 二维码 PNG 的 data URL，给 <img> 直接显示 */
+export function qrPngDataUrl(rows: readonly string[], scale = 12, quiet = 2): string {
+  const bytes: Uint8Array = qrPngBytes(rows, scale, quiet);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return `data:image/png;base64,${btoa(bin)}`;
+}
+
+export type SavePngOutcome = 'downloaded' | 'shared' | 'cancelled' | 'manual';
+
+/**
+ * 保存一张 PNG：电脑上用 blob 链接下载；手机上能分享文件的调系统分享（存进相册），
+ * 不能的（不少内嵌 WebView）返回 manual，让页面提示长按图片保存。
+ * 不对 data: 链接点 download：iOS Safari 和内嵌 WebView 会存成一个叫 data 的文件。
+ * 要在点击回调里同步调用：系统分享要求还在用户这次点击里。
+ */
+export function savePngFile(bytes: Uint8Array<ArrayBuffer>, filename: string, desktop: boolean): Promise<SavePngOutcome> {
+  const blob = new Blob([bytes], { type: 'image/png' });
+  if (!desktop) {
+    const file = new File([blob], filename, { type: 'image/png' });
+    if (typeof navigator.share !== 'function' || !navigator.canShare?.({ files: [file] })) {
+      return Promise.resolve('manual');
+    }
+    return navigator.share({ files: [file] }).then(
+      (): SavePngOutcome => 'shared',
+      (err: unknown): SavePngOutcome => (err instanceof Error && err.name === 'AbortError' ? 'cancelled' : 'manual'),
+    );
+  }
+  const href: string = URL.createObjectURL(blob);
+  const a: HTMLAnchorElement = document.createElement('a');
+  a.href = href;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(href), 30_000);
+  return Promise.resolve('downloaded');
 }
 
 /** 把含 *** 脱敏标记的日志行拆成纯 React 片段，绝不拼接 HTML */

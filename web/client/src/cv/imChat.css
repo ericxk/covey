@@ -741,25 +741,6 @@
     flex: none;
   }
 
-  .cv .im-poll-pill {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-    height: 24px;
-    padding: 0 var(--sp-2);
-    border-radius: var(--r-pill);
-    background: var(--bg-subtle);
-    color: var(--ink-3);
-    font-size: var(--fs-badge);
-  }
-
-  .cv .im-poll-dot {
-    width: 6px;
-    height: 6px;
-    border-radius: var(--r-pill);
-    background: var(--done);
-  }
-
   .cv .im-hdr-btn {
     min-height: 30px;
     padding: 0 10px;
@@ -902,22 +883,6 @@
     cursor: pointer;
   }
 
-  .cv .im-day-div {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    font-size: var(--fs-badge);
-    color: var(--t4);
-  }
-
-  .cv .im-day-div::before,
-  .cv .im-day-div::after {
-    content: "";
-    flex: 1 1 auto;
-    height: 1px;
-    background: var(--hairline);
-  }
-
   .cv .im-msg-item {
     display: flex;
     gap: 10px;
@@ -1052,6 +1017,34 @@
   .cv .im-att-sub {
     font-size: var(--fs-badge);
     color: var(--ink-3);
+  }
+
+  .cv .im-att-img-skeleton {
+    width: 160px;
+    height: 120px;
+    border-radius: var(--r-md);
+    border: 1px solid var(--hairline);
+    background: var(--bg-subtle);
+    color: var(--ink-3);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .cv .im-att-img-skeleton svg {
+    width: 20px;
+    height: 20px;
+  }
+
+  .cv .im-att-retry {
+    display: block;
+    width: 100%;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    font: inherit;
   }
 
   .cv .im-send-state {

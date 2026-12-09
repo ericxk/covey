@@ -50,13 +50,6 @@
     color: var(--ink);
   }
 
-  .cv .plg-sec-lead {
-    margin: 0 0 var(--sp-3);
-    font-size: var(--fs-xs);
-    line-height: var(--lh-note);
-    color: var(--ink-3);
-  }
-
   .cv .plg-installed-empty {
     display: flex;
     align-items: center;
@@ -116,6 +109,69 @@
     font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
     color: var(--ink-3);
+  }
+
+  /* 详情页「权限与详细信息」折叠栏：收起时一行标题 + 一句概括 */
+  .cv .plg-more {
+    margin-top: var(--sp-5);
+    border-top: 1px solid var(--hairline);
+  }
+
+  .cv .plg-more-sum {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: var(--hit);
+    padding: var(--sp-3) 0;
+    cursor: pointer;
+    list-style: none;
+  }
+
+  .cv .plg-more-sum::-webkit-details-marker {
+    display: none;
+  }
+
+  .cv .plg-more-t {
+    font-size: var(--fs-sm);
+    font-weight: var(--fw-semibold);
+    color: var(--ink-2);
+  }
+
+  .cv .plg-more-d {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: var(--fs-xs);
+    color: var(--ink-3);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .cv .plg-more-chev {
+    width: 16px;
+    height: 16px;
+    color: var(--ink-3);
+    transition: transform 160ms ease;
+  }
+
+  .cv .plg-more[open] > .plg-more-sum .plg-more-chev {
+    transform: rotate(180deg);
+  }
+
+  .cv .plg-more > .st-sec:first-of-type {
+    margin-top: 0;
+  }
+
+  .cv .plg-more-acts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-2);
+    margin-top: var(--sp-3);
+  }
+
+  .cv .plg-upgrade-strip {
+    margin-top: var(--sp-4);
+    justify-content: space-between;
   }
 
   .cv .plg-spin {
@@ -751,13 +807,6 @@
     margin-top: 4px;
     font-size: var(--fs-xs);
     color: var(--ink-3);
-  }
-
-  .cv .plg-det-actions {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-    flex-shrink: 0;
   }
 
   .cv .plg-title-inline {
@@ -1638,10 +1687,6 @@
     color: var(--ink-2);
   }
 
-  .cv .plg-risk-sub {
-    color: var(--ink-3);
-  }
-
   .cv .plg-check-row,
   .cv .plg-check-block {
     display: flex;
@@ -1672,6 +1717,10 @@
     font-size: var(--fs-xs);
     font-weight: var(--fw-semibold);
     color: var(--ink-3);
+  }
+
+  .cv .plg-perm-fold > summary {
+    cursor: pointer;
   }
 
   .cv .plg-op-head {
@@ -1795,10 +1844,13 @@
     box-shadow: var(--shadow-sm);
   }
 
-  .cv .plg-qr-box > svg {
+  .cv .plg-qr-box > img {
     display: block;
     width: 192px;
     height: 192px;
+    image-rendering: pixelated;
+    -webkit-touch-callout: default;
+    user-select: auto;
   }
 
   .cv .plg-auth-status {
@@ -2128,15 +2180,6 @@
     flex-direction: column;
     flex-wrap: nowrap;
     align-items: stretch;
-  }
-
-  .cv.m .plg-det-actions {
-    width: 100%;
-  }
-
-  .cv.m .plg-det-actions .btn {
-    flex: 1;
-    min-height: var(--hit);
   }
 
   .cv.m .plg-item-ctrl {

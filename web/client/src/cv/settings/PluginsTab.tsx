@@ -333,9 +333,6 @@ export const PluginsTab: React.FC<{
     );
   }
 
-  const runningInstalledCount: number = installedPlugins.filter(
-    (it: PluginIndexItem) => it.status === 'running' || it.status === 'stopped',
-  ).length;
   const installedAttnCount: number = installedPlugins.filter(pluginNeedsAttention).length;
   const builtinAttnCount: number = builtinExtensions.filter(pluginNeedsAttention).length;
 
@@ -498,11 +495,8 @@ export const PluginsTab: React.FC<{
                     <h3 className="plg-sec-title">
                       已安装插件{installedPlugins.length ? ` (${installedPlugins.length})` : ''}
                     </h3>
-                    {installedPlugins.length ? (
-                      <span className="plg-summary-txt">
-                        {runningInstalledCount} 个可用
-                        {installedAttnCount > 0 ? ` · ${installedAttnCount} 个待处理` : ''}
-                      </span>
+                    {installedAttnCount > 0 ? (
+                      <span className="plg-summary-txt">{installedAttnCount} 个待处理</span>
                     ) : null}
                   </div>
                   {installedPlugins.length ? (
@@ -553,9 +547,6 @@ export const PluginsTab: React.FC<{
                       ) : null}
                     </div>
                   </div>
-                  <p className="plg-sec-lead">
-                    随 Covey 版本一起升级，不需要去插件市场安装，可点进去启停或查看说明。
-                  </p>
                   <div className="st-list st-card" data-testid="plugins-builtin-list">
                     {builtinExtensions.map((item: PluginIndexItem) => renderPluginRow(item, true))}
                   </div>

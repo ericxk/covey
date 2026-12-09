@@ -11,6 +11,7 @@ import { Copy, Download, Maximize2, Minimize2, Pause, Play, RefreshCw, ShieldAle
 import type { PluginLogLine, PluginLogsResult } from '@shared/api.interface';
 import { getServerDegraded } from '@client/src/api/workbench';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { toast } from 'sonner';
 import { formatLogClock, splitRedactedText } from '../plugins';
@@ -103,16 +104,12 @@ export const PluginLogsDrawer: React.FC<{
 
   // 打开抽屉或切换筛选条件时重拉全量最近 200 行
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) return;
     nextSeqRef.current = 0;
     stickBottomRef.current = true;
     void fetchLogs(false);
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, pluginId, src, query, fetchLogs, onClose]);
+  }, [open, pluginId, src, query, fetchLogs]);
+  useEscapeClose(open, onClose);
 
   // 关闭时停止自动刷新
   useEffect(() => {

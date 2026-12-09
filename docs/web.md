@@ -894,6 +894,15 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
   - 写飞书关联信息（`update_feishu_meta`，`doc_bind`、`doc_create` 和追加结果不确定时都走它）遇到不是 UTF-8 的 `note.md` 一律拒绝，回“笔记文件编码异常”，原文件一个字节不动：改写 frontmatter 会把读不出来的正文换成空的。`doc_create` 读完笔记就先拒绝，不去飞书建文档，也不导出机器人副本，免得飞书上留下一份没关联的空文档。
   - 强制覆盖飞书文档要带 `overwrite_check` 回给的一次性 `confirm_token`（`NoteOpPayload.confirm_token`、`NoteOpConflict.confirm_token`），用一次即作废。
 
+### 数据约定 v85：聊天插件看图
+
+- **能力和附件**：`im_chat` 入口在 `capabilities` 里声明 `media_read: true`，消息附件（图片、表情）带上插件自己的 `resource_key`，网页才去换真实图片；没声明或没带的照旧画附件卡。
+- **`im_media`**：网页发 `plugin_op` `{action: "im_media", plugin_id, entry_id?, chat_id, msg_id, resource_key, kind: "image" | "sticker"}`。Bridge 调插件 RPC `im.media`（同样四个参数），插件把图片下载到自己的数据目录里，回 `{file_path, mime_type, size_bytes}`。
+- **路径核验**（`core/plugin_media.py`）：`file_path` 必须是规范的绝对路径、落在这个插件的数据目录里；数据目录以下每一级都用 `O_NOFOLLOW` 从上一级打开，中途有软链、不是普通文件、为空或超过 20 MB、开头字节不是 PNG / JPEG / GIF / WebP、大小和插件报的不一致，都拒绝，回执失败并写明原因。
+- **送到网页**：读出的字节走一轮回复里图片的同一条通道（`app/web/web_images.py` 的 `put_bytes`：按内容哈希当编号，网页已有就不再传，缩略图和大图各传一份，网页保留 7 天），回执 `data` 只有 `{image_id, w, h, mime}`，不带插件给的路径。页面按 `/api/images/:id` 取图，点开放大；拿不到时退回附件卡写一句原因，点一下再试。别的上传正占着图片通道超过 5 秒时回 `rate_limited` 带 `retry_after_seconds`，页面按它再试一次。
+- **车道**：`im_media` 单走 `plugin-media`；聊天页的静默轮询走 `plugin-poll`；点会话、搜索、翻页这些点击类读仍在 `plugin-read`，不用排在轮询和图片后面。
+- **兼容**：旧 Bridge 不认 `im_media`，回执失败，页面画附件卡；声明了 `media_read` 的插件装到旧 Covey 上会因为不认识的能力键装不上，插件用 `engines.covey` 卡最低版本。
+
 ### 数据约定 v83：纯管家与全部动态分房、跨端已读水位
 
 - **轮次的分房字段**（Covey 写，`web_collect.py` 的 `_stamp_room_meta`）：`home_room`（`butler`、`lead:<专项>` 或 `topic:<话题>`）、`turn_project_key`（这一轮落盘时属于哪个专项；新任务入队时冻结在任务记录里，旧轮次按专项的加入、移出、降级区间回填，每个话题只算一次区间）、`feed_scopes`（网页上哪些房间看得到它：`butler`、`lead:<专项>`、`activity`，和飞书上回没回带无关）、`room_at`（时间线排序的时刻，你说的话取开始，其余取结束）、`handoff_ref`（管家转交的持久引用，不依赖 7 天就清的 `opened/`）、`feishu_deduped`（负责人的汇报因飞书已回带而不另发卡，网页照常显示）、`source_op`（网页发出的那一句和答题行回带的操作号，前端据此把本地气泡换成正式轮次；续跑任务只给它所答那道题的那一行补操作号）。
@@ -991,5 +1000,6 @@ python3 -B -m covey.service.web_selfhost --restore-db /absolute/path/to/backups/
 | v82 | 旁栏精读笔记与飞书文档打通（[数据约定 v82](#数据约定-v82旁栏精读笔记与飞书文档打通)）：`topic` / `project` 新增可选轻量摘要 `note_meta`，发件箱新增单一动作 `note_op`（`fetch` / `save` / `doc_create` / `doc_bind` / `doc_sync`，瞬态 `_data` 10 分钟清理并经 K5 `AckBundle` 刷新），`LEFT_GROUP_OPS` 加入 `note_op`（退群仅允许只读 `fetch`），零新增环境变量开关 |
 | v83 | 纯管家与全部动态分房、跨端已读水位（[数据约定 v83](#数据约定-v83纯管家与全部动态分房跨端已读水位)）：轮次多可选 `home_room`、`turn_project_key`、`feed_scopes`、`room_at`、`handoff_ref`、`feishu_deduped`、`source_op`；`/api/room` 按 `scope`（`butler` / `lead` / `activity`）分三路，去掉 `butlerToLeadCte`；新表 `room_read_state` 与 `PUT /api/room/read`，快照带 `room_reads`、`room_unread`；`say` 可带 `target_room`、`from_activity` |
 | v84 | 账号与额度的提醒（[账号与额度](#账号与额度)）：`settings` 的 `quota` 条目每个来源多可选 `status`（`ok` / `degraded` / `error`）、`warning`、`stale`，页面在组名下一行灰字写来源附带的提醒、留下来的旧读数变灰；来源第一次读就降级时也留下控制台链接和提醒；旧 Covey 不推时服务端按 `failing` 补 `status` |
+| v85 | 聊天插件看图（[数据约定 v85](#数据约定-v85聊天插件看图)）：工作台入口能力多可选 `media_read`，消息附件多可选 `resource_key`，`plugin_op` 新增只读动作 `im_media`（单走 `plugin-media` 车道），回执只带网页图片编号和尺寸；聊天页的静默轮询（带 `since_rev` 的 `im_chats`、带 `after_msg_id` 的 `im_messages`）改走 `plugin-poll` 车道，不挡点击类读 |
 
 敏感词脱敏下线后版本不升：上表里 v14（`terms`）、v15（脱敏记录）、v36（负责人换配置的脱敏）提到的脱敏字段，以及 `config`、`ran_with`、`launch.models`、`switch`、`launch` 里的 `redaction`，新版 Covey 不再推、不再要求；网页两头都容忍旧数据里还带着它们，`settings` 的 `redaction`、`terms` 两种改动回“敏感词脱敏已下线”被拒。

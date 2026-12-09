@@ -572,6 +572,32 @@ export function pluginOpShape(
       };
     }
 
+    case 'im_media': {
+      const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'msg_id', 'resource_key', 'kind'], action);
+      if (bad) return { error: bad };
+      const id = reqPluginId(payload, action);
+      if (typeof id === 'object') return id;
+      const eid = optId(payload.entry_id, ENTRY_ID_RE, 'entry_id');
+      if (isErr(eid)) return eid;
+      const chatId = optText(payload.chat_id, 128, 'chat_id');
+      if (isErr(chatId)) return chatId;
+      const msgId = optText(payload.msg_id, 128, 'msg_id');
+      if (isErr(msgId)) return msgId;
+      const resourceKey = optText(payload.resource_key, 256, 'resource_key');
+      if (isErr(resourceKey)) return resourceKey;
+      if (!chatId || !msgId || !resourceKey) return { error: 'im_media 需要 chat_id、msg_id 和 resource_key' };
+      const kind = payload.kind === undefined ? 'image' : payload.kind;
+      if (kind !== 'image' && kind !== 'sticker') return { error: 'im_media 的 kind 只能是 image 或 sticker' };
+      return {
+        action,
+        plugin_id: id,
+        ...(eid ? { entry_id: eid } : {}),
+        chat_id: chatId,
+        msg_id: msgId,
+        resource_key: resourceKey,
+        kind,
+      };
+    }
     case 'im_members': {
       const bad = checkAllowedKeys(payload, ['action', 'plugin_id', 'entry_id', 'chat_id', 'query', 'cursor', 'limit'], action);
       if (bad) return { error: bad };

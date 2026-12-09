@@ -413,6 +413,96 @@ test('imChat：@ 触发检测、成员点选替换、过期 mention 清理、高
   assert.ok(draft.includes('二'));
 });
 
+test('imChat：本地临时气泡在服务端真消息回来时合并掉，不再出现“我”和本人姓名两条一样的气泡', () => {
+  const msg = (over) => ({
+    msgId: 'm0',
+    sender: { id: 'u_self', name: '林屿', kind: 'user', isSelf: true },
+    msgType: 'text',
+    text: 'test',
+    mentions: [],
+    threadId: '',
+    attachments: [],
+    createdAt: 1_700_000_100,
+    deleted: false,
+    openUrl: null,
+    ...over,
+  });
+  const older = msg({ msgId: 'm_old', sender: { id: 'u2', name: '乙', kind: 'user', isSelf: false }, text: '好拉胯', createdAt: 1_699_000_000 });
+  // 发信回执没带服务端 msg_id：临时气泡还挂着 local_ 编号
+  const local = msg({ msgId: 'local_cvm_1', sender: { id: 'self', name: '我', kind: 'user', isSelf: true }, localStatus: 'sent', clientMsgId: 'cvm_' + 'a'.repeat(24), statusNote: '已发出' });
+  const server = msg({ msgId: 'om_real_1', createdAt: 1_700_000_101 });
+  const appended = IM.mergeMessages([older, local], [server], 'append');
+  assert.deepEqual(appended.map((m) => m.msgId), ['m_old', 'om_real_1']);
+  assert.equal(appended[1].sender.name, '林屿');
+  assert.equal(appended[1].localStatus, undefined);
+
+  // 整页替换也一样；还没回流的临时气泡留着（含已发出的），没发出的不会被同字消息认领
+  const pending = msg({ msgId: 'local_cvm_2', text: '第二句', localStatus: 'sending', createdAt: 1_700_000_200 });
+  const failed = msg({ msgId: 'local_cvm_3', text: 'test', localStatus: 'not_sent', createdAt: 1_700_000_300 });
+  const replaced = IM.mergeMessages([older, local, pending, failed], [older, server], 'replace');
+  assert.deepEqual(replaced.map((m) => m.msgId), ['m_old', 'om_real_1', 'local_cvm_2', 'local_cvm_3']);
+
+  // 很久以前同样文字的旧消息不会认领刚发的气泡；别人发的同字消息也不会
+  const ancient = msg({ msgId: 'om_ancient', createdAt: 1_600_000_000 });
+  const other = msg({ msgId: 'om_other', sender: { id: 'u2', name: '乙', kind: 'user', isSelf: false } });
+  const kept = IM.mergeMessages([local], [ancient, other], 'append');
+  assert.deepEqual(kept.map((m) => m.msgId), ['om_ancient', 'om_other', 'local_cvm_1']);
+
+  // 服务端回显 client_msg_id 时按它认领；新消息插在没认领的临时气泡前面
+  const echoed = IM.parseImMessagesResult({ messages: [{ msg_id: 'om_echo', sender: { id: 'u_self', name: '林屿', is_self: true }, text: '改过的字', client_msg_id: local.clientMsgId }] });
+  assert.equal(echoed.messages[0].clientMsgId, local.clientMsgId);
+  assert.deepEqual(IM.mergeMessages([local, pending], echoed.messages, 'append').map((m) => m.msgId), ['om_echo', 'local_cvm_2']);
+});
+
+test('imChat：切回会话先显示缓存，后台最新一页和缓存接上就保留更早历史，断档就整页换新', () => {
+  const m = (id, ts) => ({ msgId: id, sender: { id: 'u', name: '甲', kind: 'user', isSelf: false }, msgType: 'text', text: id, mentions: [], threadId: '', attachments: [], createdAt: ts, deleted: false, openUrl: null });
+  const cached = [m('a', 1), m('b', 2), m('c', 3)];
+  const joined = IM.mergeRefresh(cached, [m('c', 3), m('d', 4)]);
+  assert.deepEqual(joined.messages.map((x) => x.msgId), ['a', 'b', 'c', 'd']);
+  assert.equal(joined.keptOlder, true);
+  const gap = IM.mergeRefresh(cached, [m('x', 9), m('y', 10)]);
+  assert.deepEqual(gap.messages.map((x) => x.msgId), ['x', 'y']);
+  assert.equal(gap.keptOlder, false);
+  assert.deepEqual(IM.mergeRefresh(cached, []).messages.map((x) => x.msgId), ['a', 'b', 'c']);
+
+  const mem = new IM.ImChatMemory();
+  mem.putList('app/one', 'all', { chats: [], nextCursor: '', hasMore: false, rev: 'r1' });
+  assert.equal(mem.list('app/one', 'all').rev, 'r1');
+  assert.equal(mem.list('app/one', 'dm'), undefined);
+  for (let i = 0; i < IM.IM_THREAD_CACHE_MAX + 5; i += 1) {
+    mem.putThread('app/one', `c${i}`, { messages: [], nextCursor: '', hasMore: false, latestMsgId: '' });
+  }
+  assert.equal(mem.thread('app/one', 'c0'), undefined);
+  assert.ok(mem.thread('app/one', `c${IM.IM_THREAD_CACHE_MAX + 4}`));
+  assert.equal(mem.thread('app/two', 'c1'), undefined);
+});
+
+test('imChat：图片附件带 resource_key、im_media 回执只认图片编号、占位正文不重复画、顶栏没有工程文案', () => {
+  const parsed = IM.parseImMessagesResult({
+    messages: [{ msg_id: 'm1', sender: { id: 'u', name: '甲' }, text: '[图片]', attachments: [{ kind: 'image', summary: '[图片]', resource_key: 'img_k1' }] }],
+  });
+  assert.equal(parsed.messages[0].attachments[0].resourceKey, 'img_k1');
+  assert.equal(IM.isAttachmentPlaceholder('[图片]', parsed.messages[0].attachments), true);
+  assert.equal(IM.isAttachmentPlaceholder('看这张 [图片]', parsed.messages[0].attachments), false);
+  assert.equal(IM.isAttachmentPlaceholder('[图片]', []), false);
+
+  assert.deepEqual(IM.parseImMediaResult({ image_id: 'ab'.repeat(16), w: 640, h: 480, mime: 'image/png' }).image, { id: 'ab'.repeat(16), w: 640, h: 480 });
+  assert.equal(IM.parseImMediaResult({ image_id: '../etc/passwd' }).image, null);
+  const limited = IM.parseImMediaResult({ ok: false, error_code: 'rate_limited', error_text: '图片正在排队上传，稍后再看', retry_after_seconds: 3 });
+  assert.equal(limited.error.errorCode, 'rate_limited');
+  assert.equal(limited.error.retryAfterSeconds, 3);
+  assert.notEqual(IM.mediaKey('a', 'c', 'm', 'k1'), IM.mediaKey('a', 'c', 'm', 'k2'));
+
+  const chat = readCv('ImChatApp.tsx');
+  const hook = readCv('useImChat.ts');
+  for (const gone of ['摘要占位', '脏提示加速', '已连脏提示', '幂等键', 'im-day-div']) {
+    assert.equal(chat.includes(gone) || hook.includes(gone), false, `不该再有：${gone}`);
+  }
+  assert.equal(hook.includes('shortKey'), false, '发出后不再显示 cvm_ 内部编号');
+  assert.ok(chat.includes('<SentImages images='));
+  assert.ok(hook.includes("action: 'im_media'"));
+});
+
 test('开源边界：样张 A 与通用聊天新增文件零品牌词、样式零裸 hex 与 var(--accent)', () => {
   for (const name of [
     'workbenchApps.ts',

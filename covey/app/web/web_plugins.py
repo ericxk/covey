@@ -28,6 +28,7 @@ from covey.core import (
     plugin_logs,
     plugin_manifest,
     plugin_market,
+    plugin_media,
     plugin_ops,
     plugin_rpc,
     plugin_schema,
@@ -56,6 +57,8 @@ IM_MESSAGES_MAX_BYTES = 96 * 1024
 IM_MEMBERS_MAX_BYTES = 64 * 1024
 IM_SEND_MAX_BYTES = 16 * 1024
 IM_TEXT_MAX_BYTES = 12 * 1024
+IM_MEDIA_MAX_BYTES = 2 * 1024
+IM_MEDIA_KINDS = ("image", "sticker")
 WORKBENCH_VIEW_MAX_BYTES = 32 * 1024
 WORKBENCH_ACTION_MAX_BYTES = 32 * 1024
 WORKBENCH_DIRTY_MAX_BYTES = 1024
@@ -73,6 +76,7 @@ IM_READ_ACTIONS = (
     "im_open_dm",
     "im_messages",
     "im_members",
+    "im_media",
 )
 WORKBENCH_READ_ACTIONS = (*IM_READ_ACTIONS, "workbench_view")
 IM_WRITE_ACTIONS = ("im_send", "im_reply")
@@ -127,6 +131,7 @@ WORKBENCH_RPC_SPEC: dict[str, tuple[str, float, int]] = {
     "im_open_dm": ("im.open_dm", 10.0, IM_OPEN_DM_MAX_BYTES),
     "im_messages": ("im.messages", 20.0, IM_MESSAGES_MAX_BYTES),
     "im_members": ("im.members", 15.0, IM_MEMBERS_MAX_BYTES),
+    "im_media": ("im.media", 30.0, IM_MEDIA_MAX_BYTES),
     "im_send": ("im.send", 20.0, IM_SEND_MAX_BYTES),
     "im_reply": ("im.reply", 20.0, IM_SEND_MAX_BYTES),
     "workbench_view": ("workbench.view", 15.0, WORKBENCH_VIEW_MAX_BYTES),
@@ -955,6 +960,24 @@ def _validate_workbench_payload(action: str, payload: dict[str, Any]) -> dict[st
             out["target"] = target
         return out
 
+    if action == "im_media":
+        _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "msg_id", "resource_key", "kind"), action)
+        fields = {name: _opt_str(payload, name, None, name, 256 if name == "resource_key" else 128)
+                  for name in ("chat_id", "msg_id", "resource_key")}
+        missing = [name for name, value in fields.items() if not value]
+        if missing:
+            raise ValueError(f"im_media 缺少 {'、'.join(missing)}")
+        kind = str(payload.get("kind") or "image").strip()
+        if kind not in IM_MEDIA_KINDS:
+            raise ValueError("im_media 的 kind 只能是 image 或 sticker")
+        return {
+            "action": action,
+            "plugin_id": pid,
+            "entry_id": _opt_str(payload, "entry_id", _ENTRY_ID_RE, "entry_id", 32),
+            **fields,
+            "kind": kind,
+        }
+
     if action == "im_members":
         _check_keys(payload, ("action", "plugin_id", "entry_id", "chat_id", "query", "cursor", "limit"), action)
         chat_id = _opt_str(payload, "chat_id", None, "chat_id", 128)
@@ -1302,9 +1325,13 @@ def _schedule_core_hook_restart(state_dir: Path, log) -> None:
 class WebPlugins:
     """Builds compact plugin center snapshots and executes all 32 ``plugin_op`` actions."""
 
-    def __init__(self, env, on_changed=None, upgrade_observe_seconds: float = UPGRADE_OBSERVE_SECONDS) -> None:
+    def __init__(self, env, on_changed=None, upgrade_observe_seconds: float = UPGRADE_OBSERVE_SECONDS, put_image=None) -> None:
         self.env = env
         self.on_changed = on_changed
+        # Puts a picture's bytes and type on the web page and says {"id", "w", "h", "mime"} (app/web/web_images.py put_bytes, filled by
+        # app/web/web_sync.py once its images are ready); TimeoutError while another upload holds the images, ValueError for a
+        # picture the page will not take.
+        self.put_image = put_image
         self.upgrade_observe_seconds = float(upgrade_observe_seconds)
         self._lock = threading.RLock()
         self._fallback_manager: PluginManager | None = None
@@ -2157,6 +2184,7 @@ class WebPlugins:
             "im_open_dm": self._act_im_read,
             "im_messages": self._act_im_read,
             "im_members": self._act_im_read,
+            "im_media": self._act_im_media,
             "im_send": self._act_im_write,
             "im_reply": self._act_im_write,
             "workbench_view": self._act_workbench_rpc,
@@ -2526,6 +2554,48 @@ class WebPlugins:
             sanitized["readonly_preserved"] = True
         bounded = self._enforce_workbench_result_budget(action, sanitized, max_bytes)
         return f"已拉取 {action}", bounded, False
+
+    def _act_im_media(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
+        """A chat picture on the web page: the plugin saves it in its own data directory (``im.media``), the Bridge reads it there
+        without trusting the path (core/plugin_media.py) and puts it through the page's image channel; the receipt carries only
+        the image's id and size, never the plugin's path."""
+        mgr = self.manager()
+        pid = clean["plugin_id"]
+        rpc_method, timeout, max_bytes = WORKBENCH_RPC_SPEC["im_media"]
+        _, entry = self._resolve_workbench_entry(mgr, pid, entry_id=clean.get("entry_id", ""), template="im_chat")
+        if not entry.capabilities_dict().get("media_read"):
+            data = {"ok": False, "error_code": "unsupported", "error_text": "这个聊天插件不支持在网页里看图"}
+            return data["error_text"], data, False
+        if self.put_image is None:
+            raise ValueError("网页图片通道还没准备好，稍后再试")
+        params = {name: clean[name] for name in ("chat_id", "msg_id", "resource_key", "kind")}
+        redactor = mgr.supervisor.log_ring(pid)
+        try:
+            resp = mgr.supervisor.call(pid, rpc_method, params, timeout=timeout, is_write=False)
+        except plugin_rpc.PluginRpcError as exc:
+            if exc.code in (plugin_rpc.ERR_PERMISSION_DENIED, plugin_rpc.ERR_AUTH_EXPIRED, plugin_rpc.ERR_RATE_LIMITED):
+                err_data = {"ok": False, **self._extract_error_fields(exc, redactor)}
+                return err_data["error_text"], err_data, False
+            raise ValueError(redactor.sanitize(str(exc)).replace(plugin_logs.REDACTED, "***")) from exc
+        if not isinstance(resp, dict) or _json_bytes(resp) > max_bytes:
+            raise ValueError(f"{rpc_method} 返回格式异常")
+        try:
+            picture, mime = plugin_media.read_picture(mgr.paths.plugin_data_dir(pid), resp.get("file_path"), plugin_media.MAX_BYTES)
+        except plugin_media.MediaRefused as exc:
+            self.runtime.log(f"plugin {pid} im.media refused: {exc}")
+            raise ValueError(f"图片没取到：{exc}") from None
+        claimed = resp.get("size_bytes")
+        if isinstance(claimed, int) and not isinstance(claimed, bool) and claimed != len(picture):
+            raise ValueError("图片大小和插件说的不一致")
+        try:
+            shown = self.put_image(picture, mime)
+        except TimeoutError:
+            data = {"ok": False, "error_code": "rate_limited", "error_text": "图片正在排队上传，稍后再看", "retry_after_seconds": 3}
+            return data["error_text"], data, False
+        except ValueError as exc:
+            self.runtime.log(f"plugin {pid} im.media picture not shown: {exc}")
+            raise ValueError("这张图网页上显示不了，到原应用里看") from None
+        return "已取到图片", {"image_id": shown["id"], "w": shown["w"], "h": shown["h"], "mime": shown["mime"] or mime}, False
 
     def _act_im_write(self, clean: dict[str, Any]) -> tuple[str, dict[str, Any], bool]:
         mgr = self.manager()

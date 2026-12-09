@@ -18,7 +18,6 @@ import {
   ExternalLink,
   Eye,
   EyeOff,
-  Info,
   KeyRound,
   Loader2,
   Lock,
@@ -37,14 +36,16 @@ import type {
   PluginSecretMeta,
 } from '@shared/api.interface';
 import { useIsDesktop } from '@client/src/hooks/use-breakpoint';
+import { useEscapeClose } from '@client/src/hooks/use-escape-close';
 import { newOpId } from '@client/src/hooks/use-workbench';
 import { toast } from 'sonner';
 import {
   PLUGIN_STEP_LABEL,
-  exportQrPngDataUrl,
   formatPluginPublisher,
   formatPluginVersion,
-  qrPathFromRows,
+  qrPngBytes,
+  qrPngDataUrl,
+  savePngFile,
   safeHttpsUrl,
 } from '../plugins';
 import { PluginAuthSession, type AuthProblem, type AuthSend, type AuthStep, type AuthView } from '../pluginAuth';
@@ -100,8 +101,11 @@ export const PluginPreviewModal: React.FC<{
   const [nowSec, setNowSec] = useState<number>(() => Math.floor(Date.now() / 1000));
   const previewRef = useRef<PluginPreviewResult | null>(null);
   const handledRunRef = useRef<string>('');
+  const previewSeqRef = useRef<number>(0);
 
   const runPreview = useCallback(async (): Promise<void> => {
+    previewSeqRef.current += 1;
+    const seq: number = previewSeqRef.current;
     setStage('loading');
     setErr('');
     setRiskChecked(false);
@@ -123,6 +127,8 @@ export const PluginPreviewModal: React.FC<{
       undefined,
       30_000,
     );
+    // 只认最后一次预检的回执：重新预检或关掉再开时，前一次晚到的结果不能覆盖当前画面
+    if (seq !== previewSeqRef.current) return;
     if (res.phase !== 'done' || !res.data) {
       setErr(res.message || '预检没通过，请稍后再试');
       setStage('error');
@@ -146,17 +152,14 @@ export const PluginPreviewModal: React.FC<{
     setStage('confirm');
   }, [pluginId, marketId, targetVersion, qc]);
 
+  // 只在弹窗打开或目标插件、版本、来源变化时预检一次；父页轮询重渲染和点“确认安装”都不重跑
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) return;
     setOpRunId('');
     handledRunRef.current = '';
     void runPreview();
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !submitting) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, runPreview, submitting, onClose]);
+  }, [open, runPreview]);
+  useEscapeClose(open, onClose, submitting);
 
   useEffect(() => {
     if (!open || stage !== 'confirm' || !preview?.expires_at) return undefined;
@@ -349,9 +352,6 @@ export const PluginPreviewModal: React.FC<{
                     <span>非官方协议与安全边界提醒</span>
                   </div>
                   <p>{preview.unofficial_risk}</p>
-                  <p className="plg-risk-sub">
-                    Covey 插件不启用系统强沙箱，以独立进程监管和本机 0600 加密存放凭据兜底。
-                  </p>
                   <label className="plg-check-row">
                     <input
                       type="checkbox"
@@ -361,22 +361,14 @@ export const PluginPreviewModal: React.FC<{
                     <span>我已了解上述风险，继续{mode === 'upgrade' ? '升级' : '安装'}</span>
                   </label>
                 </div>
-              ) : (
-                <div className="plg-notice neutral" data-testid="preview-runtime-boundary">
-                  {preview.runtime_kind === 'declarative' ? <Info aria-hidden="true" /> : <ShieldCheck aria-hidden="true" />}
-                  <span>
-                    {preview.runtime_kind === 'declarative'
-                      ? '运行边界：按需生效的轻量对话工具，不常驻后台进程；仅在对话需要时提供工具说明或受限本地能力。'
-                      : '安全边界：Covey 插件不启用系统强沙箱，以独立进程隔离监管，密钥与登录态使用本机 0600 加密存放。'}
-                  </span>
-                </div>
-              )}
+              ) : null}
 
-              <div className="plg-sec-mini">
-                <div className="plg-sec-mini-h">它可以做什么（权限清单）</div>
-                <div className="plg-card-box">
-                  {(Array.isArray(preview.permissions) ? preview.permissions : []).length ? (
-                    (preview.permissions ?? []).map((p) => (
+              {preview.permissions.length ? (
+                // 权限多时默认收起，只露一行“需要的权限（N 项）”；少的直接摊开
+                <details className="plg-sec-mini plg-perm-fold" open={preview.permissions.length <= 4} data-testid="preview-permissions">
+                  <summary className="plg-sec-mini-h">需要的权限（{preview.permissions.length} 项）</summary>
+                  <div className="plg-card-box">
+                    {preview.permissions.map((p) => (
                       <div key={p.key} className="plg-perm-row">
                         <ShieldCheck aria-hidden="true" />
                         <div>
@@ -384,15 +376,12 @@ export const PluginPreviewModal: React.FC<{
                           <div className="plg-perm-d">{p.detail}</div>
                         </div>
                       </div>
-                    ))
-                  ) : (
-                    <div className="plg-perm-row">
-                      <ShieldCheck aria-hidden="true" />
-                      <div className="plg-perm-d">未声明额外网络或系统权限</div>
-                    </div>
-                  )}
-                </div>
-              </div>
+                    ))}
+                  </div>
+                </details>
+              ) : (
+                <div className="plg-sec-mini-h" data-testid="preview-permissions">不需要额外的网络或系统权限</div>
+              )}
 
               {preview.warnings?.length ? (
                 <div className="plg-notice neutral">
@@ -613,18 +602,10 @@ export const PluginAuthDialog: React.FC<{
 
   const saveQrPng = (): void => {
     if (!challenge?.qr?.rows?.length) return;
-    const dataUrl: string | null = exportQrPngDataUrl(challenge.qr.rows, 12, 2);
-    if (!dataUrl) {
-      toast.error('当前浏览器不支持导出图片');
-      return;
-    }
-    const a: HTMLAnchorElement = document.createElement('a');
-    a.href = dataUrl;
-    a.download = `${pluginName}-登录二维码.png`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    toast.success('已保存二维码 PNG，可从相册识别扫码');
+    void savePngFile(qrPngBytes(challenge.qr.rows, 12, 2), `${pluginName}-登录二维码.png`, desktop).then((outcome) => {
+      if (outcome === 'downloaded') toast.success('二维码图片已下载');
+      else if (outcome === 'manual') toast('长按上方二维码即可保存图片或直接识别');
+    });
   };
 
   const copyText = (text: string, done: string): void => {
@@ -634,7 +615,7 @@ export const PluginAuthDialog: React.FC<{
     );
   };
 
-  const qrSvg = useMemo(() => (challenge?.qr?.rows?.length ? qrPathFromRows(challenge.qr.rows, 2) : null), [challenge?.qr?.rows]);
+  const qrSrc: string | null = useMemo(() => (challenge?.qr?.rows?.length ? qrPngDataUrl(challenge.qr.rows, 12, 2) : null), [challenge?.qr?.rows]);
 
   if (!open) return null;
 
@@ -728,20 +709,13 @@ export const PluginAuthDialog: React.FC<{
         {view?.inlineError ? <div className="plg-notice fail" role="alert"><span>{view.inlineError}</span></div> : null}
       </div>
     );
-  } else if ((isQr || challenge?.kind === 'device_code') && qrSvg) {
+  } else if ((isQr || challenge?.kind === 'device_code') && qrSrc) {
     const isDevice: boolean = challenge?.kind === 'device_code';
     body = (
       <div className="plg-qr-wrap" data-testid={isDevice ? 'auth-device-step' : 'auth-qr-step'}>
         <div className="plg-qr-box">
-          <svg
-            viewBox={`0 0 ${qrSvg.viewBox} ${qrSvg.viewBox}`}
-            shapeRendering="crispEdges"
-            role="img"
-            aria-label={isDevice ? '授权链接二维码' : '登录二维码'}
-          >
-            <rect width={qrSvg.viewBox} height={qrSvg.viewBox} fill="#FFFFFF" />
-            <path d={qrSvg.d} fill="#111111" />
-          </svg>
+          {/* 真 PNG 图片：手机上长按能存进相册或直接识别二维码 */}
+          <img src={qrSrc} alt={isDevice ? '授权链接二维码' : '登录二维码'} data-testid="auth-qr-img" />
         </div>
         {isDevice ? (
           <>
@@ -790,7 +764,7 @@ export const PluginAuthDialog: React.FC<{
             <div className="plg-qr-actions">
               <button type="button" className="btn sm" data-testid="auth-save-png" onClick={saveQrPng}>
                 <Download aria-hidden="true" />
-                <span>保存二维码（PNG）</span>
+                <span>保存二维码</span>
               </button>
               <button type="button" className="btn sm" onClick={restart}>
                 <RefreshCw aria-hidden="true" />
@@ -976,18 +950,15 @@ export const PluginSecretModal: React.FC<{
   const [busy, setBusy] = useState<boolean>(false);
   const [err, setErr] = useState<string>('');
 
+  // 打开或换一个密钥时清空输入；保存中和父页重渲染都不清
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) return;
     setVal('');
     setShow(false);
     setConfirmClear(false);
     setErr('');
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, secret?.name, busy, onClose]);
+  }, [open, secret?.name]);
+  useEscapeClose(open, onClose, busy);
 
   if (!open || !secret) return null;
 
@@ -1151,14 +1122,9 @@ export const PluginRollbackModal: React.FC<{
   const [err, setErr] = useState<string>('');
 
   useEffect(() => {
-    if (!open) return undefined;
-    setErr('');
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, busy, onClose]);
+    if (open) setErr('');
+  }, [open]);
+  useEscapeClose(open, onClose, busy);
 
   if (!open) return null;
 
@@ -1245,16 +1211,13 @@ export const PluginUninstallModal: React.FC<{
   const [busy, setBusy] = useState<boolean>(false);
   const [err, setErr] = useState<string>('');
 
+  // 打开时恢复默认“保留数据”；卸载中和父页重渲染都不改用户的选择
   useEffect(() => {
-    if (!open) return undefined;
+    if (!open) return;
     setKeepData(true);
     setErr('');
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape' && !busy) onClose();
-    };
-    document.addEventListener('keydown', onKey);
-    return () => document.removeEventListener('keydown', onKey);
-  }, [open, busy, onClose]);
+  }, [open]);
+  useEscapeClose(open, onClose, busy);
 
   if (!open) return null;
 

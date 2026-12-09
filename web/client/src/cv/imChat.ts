@@ -3,7 +3,8 @@
  * - 外边界一次校验并归一化 8 个 im_* RPC 回包与三态发信回执；
  * - 幂等 client_msg_id 生成（cvm_ + 24 位随机十六进制）；
  * - 5 分钟按群成员缓存判断、@ 触发解析/插词/高亮切分与未使用 mention 清理；
- * - 消息流去重合并与本地发送态对账；
+ * - 消息流去重合并与本地发送态对账（本页刚发的临时气泡在服务端真消息回来时合并掉）；
+ * - 按会话的内存缓存：切回会话先显示上次内容，后台静默拉最新一页再合并；
  * - 活跃 3 秒 / 脏提示 12 秒 / 列表 10 秒 / 切走或后台 0 QPS 轮询策略；
  * - 转给管家 / 开新话题草稿格式化（仅预填草稿，绝不自动发送）。
  */
@@ -21,7 +22,7 @@ export const IM_MSG_POLL_ACTIVE_MS = 3_000;
 export const IM_MSG_POLL_DIRTY_BACKOFF_MS = 12_000;
 export const IM_CHAT_LIST_POLL_MS = 10_000;
 export const IM_DIRTY_DEBOUNCE_MS = 250;
-export const IM_SEARCH_DEBOUNCE_MS = 500;
+export const IM_SEARCH_DEBOUNCE_MS = 300;
 export const IM_MEMBER_CACHE_TTL_MS = 5 * 60 * 1000;
 
 export const CLIENT_MSG_ID_RE = /^cvm_[0-9a-f]{24}$/u;
@@ -62,6 +63,8 @@ export interface ImAttachment {
   sizeBytes?: number;
   durationSec?: number;
   summary: string;
+  /** 插件给的资源键：插件声明了 media_read 时，拿它调 im_media 换真实图片 */
+  resourceKey?: string;
 }
 
 export interface ImReplyRef {
@@ -371,12 +374,14 @@ function normalizeAttachments(raw: unknown): ImAttachment[] {
     const summary: string = asStr(o.summary) || name || `[${kind}]`;
     const sizeBytes: number | undefined = asNum(o.size_bytes);
     const durationSec: number | undefined = asNum(o.duration_sec);
+    const resourceKey: string = asStr(o.resource_key);
     out.push({
       kind,
       name: name || summary,
       ...(sizeBytes !== undefined ? { sizeBytes } : {}),
       ...(durationSec !== undefined ? { durationSec } : {}),
       summary,
+      ...(resourceKey ? { resourceKey } : {}),
     });
   }
   return out;
@@ -394,6 +399,7 @@ function normalizeMessage(raw: unknown): ImMessage | null {
   const replyTo: ImReplyRef | undefined = replyMsgId
     ? { msgId: replyMsgId, senderName: asStr(r.sender_name), snippet: asStr(r.snippet) }
     : undefined;
+  const echoedClientId: string = asStr(o.client_msg_id);
   return {
     msgId,
     sender: {
@@ -412,6 +418,7 @@ function normalizeMessage(raw: unknown): ImMessage | null {
     ...(o.updated_at !== undefined ? { updatedAt: asTs(o.updated_at) } : {}),
     deleted: asBool(o.deleted),
     openUrl: safeHttpsUrl(asStr(o.open_url)),
+    ...(CLIENT_MSG_ID_RE.test(echoedClientId) ? { clientMsgId: echoedClientId } : {}),
   };
 }
 
@@ -522,7 +529,7 @@ export function parseImSendResult(
       retryable: false,
       error: {
         errorCode: phase === 'timeout' ? 'send_timeout' : 'send_uncertain',
-        errorText: fallbackMessage || '发送状态不确定，请勿盲目重发，建议先刷新消息流核实',
+        errorText: fallbackMessage || '不确定发出去没有，请勿盲目重发，等几秒看消息有没有出现',
         missingScopes: [],
         reauthHint: '',
         isPermissionOrAuth: false,
@@ -551,44 +558,107 @@ export function parseImSendResult(
   };
 }
 
-/** 合并消息列表（replace / prepend 更早历史 / append 增量新消息），按 msgId 去重并保留本地待确认/不确定回执 */
+function tsSeconds(v: number | string | undefined): number | null {
+  if (typeof v === 'number' && Number.isFinite(v) && v > 0) return v > 1e12 ? v / 1000 : v;
+  if (typeof v === 'string' && v.trim()) {
+    const n: number = Number(v);
+    if (Number.isFinite(n) && n > 0) return n > 1e12 ? n / 1000 : n;
+    const parsed: number = Date.parse(v);
+    if (Number.isFinite(parsed)) return parsed / 1000;
+  }
+  return null;
+}
+
+function sameWords(a: string, b: string): boolean {
+  const norm = (t: string): string => t.replace(/\s+/gu, ' ').trim();
+  if (norm(a) === norm(b)) return true;
+  // 有的平台回流时把 @ 改写成别的样子，去掉 @词 再比一次
+  const bare = (t: string): string => norm(t.replace(/@[^\s@]+/gu, ''));
+  return Boolean(bare(a)) && bare(a) === bare(b);
+}
+
+/** 本页刚发、还挂着本地发送态的临时气泡（未发出的不算：它确实没到服务端） */
+function isPendingLocal(m: ImMessage): boolean {
+  return m.localStatus === 'sending' || m.localStatus === 'sent' || m.localStatus === 'uncertain';
+}
+
+/**
+ * 找出被服务端真消息“认领”的本地临时气泡：同 msgId、服务端回显同一个 client_msg_id，
+ * 或者是自己发的、文字一样、时间不早于本地气泡两分钟以上。每条服务端消息只认领一条。
+ */
+function claimedLocals(existing: readonly ImMessage[], incoming: readonly ImMessage[]): Set<string> {
+  const claimed = new Set<string>();
+  const used = new Set<string>();
+  for (const local of existing) {
+    if (!isPendingLocal(local)) continue;
+    const localTs: number | null = tsSeconds(local.createdAt);
+    const hit: ImMessage | undefined = incoming.find((m: ImMessage) => {
+      if (used.has(m.msgId) || m.localStatus) return false;
+      if (m.msgId === local.msgId) return true;
+      if (m.clientMsgId && local.clientMsgId) return m.clientMsgId === local.clientMsgId;
+      if (!m.sender.isSelf || !sameWords(m.text, local.text)) return false;
+      const ts: number | null = tsSeconds(m.createdAt);
+      return localTs === null || ts === null || ts >= localTs - 120;
+    });
+    if (!hit) continue;
+    used.add(hit.msgId);
+    claimed.add(local.msgId);
+  }
+  return claimed;
+}
+
+/**
+ * 合并消息列表，按 msgId 去重：
+ * - replace：换成服务端这一页，本地还没被认领的临时气泡留在末尾；
+ * - prepend：上拉加载的更早历史放前面；
+ * - append：增量新消息追加到末尾，同 msgId 的就地更新；
+ * 三种都会先把服务端已经带回来的本地临时气泡删掉，避免“我”和本人姓名两条一样的气泡。
+ */
 export function mergeMessages(
   existing: readonly ImMessage[],
   incoming: readonly ImMessage[],
   mode: 'replace' | 'prepend' | 'append',
 ): ImMessage[] {
-  const incomingIds = new Set<string>(incoming.map((m: ImMessage) => m.msgId));
-  if (mode === 'replace') {
-    // 保留尚未在远端回流里出现的本地发送中/不确定/未发出卡片
-    const localKeep: ImMessage[] = existing.filter(
-      (m: ImMessage) => m.localStatus && m.localStatus !== 'sent' && !incomingIds.has(m.msgId),
-    );
-    return dedupeOrdered([...incoming, ...localKeep]);
-  }
   if (mode === 'prepend') {
     const existingIds = new Set<string>(existing.map((m: ImMessage) => m.msgId));
     const older: ImMessage[] = incoming.filter((m: ImMessage) => !existingIds.has(m.msgId));
     return [...older, ...existing];
   }
-  // append：更新已存在的同 msgId，把新消息追加在末尾
-  if (!incoming.length) return [...existing];
-  const incomingById = new Map<string, ImMessage>(incoming.map((m: ImMessage) => [m.msgId, m]));
-  const updated: ImMessage[] = existing.map((m: ImMessage) => {
-    const fresh = incomingById.get(m.msgId);
-    if (!fresh) return m;
-    // 若本地刚发出的消息已被远端增量带回，保留 ✓ 已发出轻标记
-    return m.localStatus === 'sent'
-      ? { ...fresh, localStatus: 'sent', clientMsgId: m.clientMsgId, statusNote: m.statusNote, replayed: m.replayed }
-      : fresh;
-  });
-  const seen = new Set<string>(updated.map((m: ImMessage) => m.msgId));
-  for (const m of incoming) {
-    if (!seen.has(m.msgId)) {
-      seen.add(m.msgId);
-      updated.push(m);
-    }
+  const claimed: Set<string> = claimedLocals(existing, incoming);
+  const kept: ImMessage[] = existing.filter((m: ImMessage) => !claimed.has(m.msgId));
+  if (mode === 'replace') {
+    const incomingIds = new Set<string>(incoming.map((m: ImMessage) => m.msgId));
+    const localKeep: ImMessage[] = kept.filter((m: ImMessage) => m.localStatus && !incomingIds.has(m.msgId));
+    return dedupeOrdered([...incoming, ...localKeep]);
   }
-  return updated;
+  if (!incoming.length) return kept;
+  const incomingById = new Map<string, ImMessage>(incoming.map((m: ImMessage) => [m.msgId, m]));
+  const updated: ImMessage[] = kept.map((m: ImMessage) => incomingById.get(m.msgId) ?? m);
+  const seen = new Set<string>(updated.map((m: ImMessage) => m.msgId));
+  const fresh: ImMessage[] = incoming.filter((m: ImMessage) => !seen.has(m.msgId));
+  // 新消息插到本地临时气泡前面：没认领的临时气泡始终贴在最下面
+  const firstLocal: number = updated.findIndex((m: ImMessage) => Boolean(m.localStatus));
+  if (firstLocal === -1) return [...updated, ...fresh];
+  return [...updated.slice(0, firstLocal), ...fresh, ...updated.slice(firstLocal)];
+}
+
+/**
+ * 切回有缓存的会话后，后台拉到的最新一页和缓存合并：
+ * 和缓存有重叠就保留缓存里更早的部分（已经翻过的历史不丢），没有重叠说明中间断了档，整页换新。
+ */
+export function mergeRefresh(
+  cached: readonly ImMessage[],
+  latest: readonly ImMessage[],
+): { messages: ImMessage[]; keptOlder: boolean } {
+  if (!latest.length) return { messages: [...cached], keptOlder: true };
+  const claimed: Set<string> = claimedLocals(cached, latest);
+  const kept: ImMessage[] = cached.filter((m: ImMessage) => !claimed.has(m.msgId));
+  const locals: ImMessage[] = kept.filter((m: ImMessage) => Boolean(m.localStatus));
+  const server: ImMessage[] = kept.filter((m: ImMessage) => !m.localStatus);
+  const latestIds = new Set<string>(latest.map((m: ImMessage) => m.msgId));
+  const overlapAt: number = server.findIndex((m: ImMessage) => latestIds.has(m.msgId));
+  if (overlapAt === -1) return { messages: dedupeOrdered([...latest, ...locals]), keptOlder: false };
+  return { messages: dedupeOrdered([...server.slice(0, overlapAt), ...latest, ...locals]), keptOlder: true };
 }
 
 function dedupeOrdered(list: readonly ImMessage[]): ImMessage[] {
@@ -601,6 +671,111 @@ function dedupeOrdered(list: readonly ImMessage[]): ImMessage[] {
   }
   return out;
 }
+
+export interface ImThreadCache {
+  messages: ImMessage[];
+  nextCursor: string;
+  hasMore: boolean;
+  latestMsgId: string;
+}
+
+export interface ImListCache {
+  chats: ImChatSummary[];
+  nextCursor: string;
+  hasMore: boolean;
+  rev: string;
+}
+
+/** 每个聊天应用最多记住多少个会话的消息 */
+export const IM_THREAD_CACHE_MAX = 30;
+/** 最多记住多少张已经换到网页图片编号的聊天图片 */
+export const IM_MEDIA_CACHE_MAX = 500;
+
+/** 聊天图片送上网页后的编号和尺寸（按 /api/images/:id 取） */
+export interface ImMediaImage {
+  id: string;
+  w: number;
+  h: number;
+}
+
+export function mediaKey(appKey: string, chatId: string, msgId: string, resourceKey: string): string {
+  return [appKey, chatId, msgId, resourceKey].join('\n');
+}
+
+/** im_media 回执：拿到图片编号，或者一句为什么没拿到（限流时带建议的重试秒数） */
+export function parseImMediaResult(raw: PluginWorkbenchRpcResult | undefined): {
+  image: ImMediaImage | null;
+  error: ImRpcErrorInfo | null;
+} {
+  const error = extractRpcError(raw);
+  if (error) return { image: null, error };
+  const id: string = asStr(raw?.image_id);
+  if (!/^[0-9a-f]{16,64}$/u.test(id)) {
+    return {
+      image: null,
+      error: { errorCode: 'bad_result', errorText: '图片没取到', missingScopes: [], reauthHint: '', isPermissionOrAuth: false },
+    };
+  }
+  return { image: { id, w: Math.max(0, asNum(raw?.w) ?? 0), h: Math.max(0, asNum(raw?.h) ?? 0) }, error: null };
+}
+
+/** 消息正文只是附件占位（如“[图片]”）时，图片或附件卡已经说明了，正文不再重复画 */
+export function isAttachmentPlaceholder(text: string, attachments: readonly ImAttachment[]): boolean {
+  return attachments.length > 0 && /^\[[^\]\n]{1,12}\]$/u.test(text.trim());
+}
+
+/**
+ * 页面内存里的聊天缓存（不落库、刷新页面就没了）：按应用记会话列表和最近看过的会话消息，
+ * 切走再切回、离开应用再回来时先把上次的内容摆出来，再在后台拉最新的。
+ */
+export class ImChatMemory {
+  private readonly lists = new Map<string, ImListCache>();
+  private readonly threads = new Map<string, Map<string, ImThreadCache>>();
+  private readonly media = new Map<string, ImMediaImage>();
+
+  list(appKey: string, filter: ImChatFilter): ImListCache | undefined {
+    return this.lists.get(`${appKey}\n${filter}`);
+  }
+
+  putList(appKey: string, filter: ImChatFilter, entry: ImListCache): void {
+    this.lists.set(`${appKey}\n${filter}`, entry);
+  }
+
+  thread(appKey: string, chatId: string): ImThreadCache | undefined {
+    return this.threads.get(appKey)?.get(chatId);
+  }
+
+  putThread(appKey: string, chatId: string, entry: ImThreadCache): void {
+    let byChat: Map<string, ImThreadCache> | undefined = this.threads.get(appKey);
+    if (!byChat) {
+      byChat = new Map();
+      this.threads.set(appKey, byChat);
+    }
+    byChat.delete(chatId);
+    byChat.set(chatId, entry);
+    while (byChat.size > IM_THREAD_CACHE_MAX) {
+      const oldest: string | undefined = byChat.keys().next().value;
+      if (oldest === undefined) break;
+      byChat.delete(oldest);
+    }
+  }
+
+  image(key: string): ImMediaImage | undefined {
+    return this.media.get(key);
+  }
+
+  putImage(key: string, image: ImMediaImage): void {
+    this.media.delete(key);
+    this.media.set(key, image);
+    while (this.media.size > IM_MEDIA_CACHE_MAX) {
+      const oldest: string | undefined = this.media.keys().next().value;
+      if (oldest === undefined) break;
+      this.media.delete(oldest);
+    }
+  }
+}
+
+export const imChatMemory = new ImChatMemory();
 
 /** 计算活跃轮询周期：切走或切后台立即停定时器（0 QPS）；开启脏提示静默退让至 12 秒 */
 export function computeImPollIntervals(opts: {

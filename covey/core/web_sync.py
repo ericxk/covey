@@ -36,7 +36,8 @@ from covey.core import env as cenv, file_cache
 from covey.core.locks import resource_lock
 from covey.core.state import read_for_write, read_object, write_json
 
-# The data contract this Covey speaks (docs/web.md 数据约定 v84: 「账号与额度」每个来源多可选 ``status``、``warning``、``stale``，
+# The data contract this Covey speaks (docs/web.md 数据约定 v85: 聊天插件看图，入口能力 ``media_read``、附件 ``resource_key``、只读动作
+# ``im_media`` 走 ``plugin-media`` 车道、聊天页静默轮询走 ``plugin-poll`` 车道；v84: 「账号与额度」每个来源多可选 ``status``、``warning``、``stale``，
 # 页面在组名下一行灰字写来源自己附带的提醒，降级或失败时留下的旧读数变灰；v83: 纯「管家」与独立「全部动态」拆分及跨端分房已读水位：
 # ``turns.data`` 新增可选 ``home_room``、轮次冻结 ``turn_project_key``、与飞书提醒解耦的 ``feed_scopes``、统一排序时间戳 ``room_at``、
 # 持久化 ``handoff_ref`` 与负责人语义汇报去重标记 ``feishu_deduped``，保留原 ``relayed_at``；发件箱 ``say`` 支持可选 ``target_room`` 与
@@ -72,7 +73,7 @@ from covey.core.state import read_for_write, read_object, write_json
 # pushed as ``contract`` in the ``settings`` item (app/web/web_settings.py);
 # a page's /sync answer may carry its own (``contract_of``), which app/web/web_sync.py logs when first heard and when it moves. The old
 # contracts' branches (``retire when`` in app/web_*.py and here) go once the pages in use say a new enough one (docs/compat.md 弃用预告).
-CONTRACT_VERSION = 84
+CONTRACT_VERSION = 85
 # 群里的话题 (docs/web.md 数据约定 v61): the topics of the groups the Bridge serves go to a page that says this contract or a
 # newer one (``contract_of``), never to an older page (it would list them as the private chat's and every operation on them would
 # fail), and only while the config does not say ``"groups": false``. The page does on such a topic all it does on one of the chat's
