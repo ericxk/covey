@@ -947,6 +947,69 @@ function paintPlainLine(
   }
 }
 
+/** 单行含脱敏胶囊的截断排版（用于回答头名字栏，超宽补省略号且绝不劈断 [[已脱敏]] 标记） */
+function fitSingleLineSegmented(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  maxWidth: number,
+  font: string,
+): WrappedRichLine {
+  ctx.font = font;
+  const flat: string = String(text || '').replace(/\s+/gu, ' ').trim();
+  const segs: SensitiveSegment[] = splitSensitiveSegments(flat, false);
+  const full: RichPiece[] = [];
+  let totalW = 0;
+  for (const seg of segs) {
+    if (seg.kind === 'masked') {
+      const mw: number = Math.min(INLINE_MASK_W, Math.max(28, maxWidth));
+      full.push({ kind: 'masked', text: '', bold: false, italic: false, width: mw });
+      totalW += mw;
+    } else if (seg.text) {
+      const tw: number = ctx.measureText(seg.text).width;
+      full.push({ kind: 'text', text: seg.text, bold: false, italic: false, width: tw });
+      totalW += tw;
+    }
+  }
+  if (totalW <= maxWidth) return { pieces: full, width: totalW };
+
+  const ellW: number = ctx.measureText('…').width;
+  const limit: number = Math.max(0, maxWidth - ellW);
+  const pieces: RichPiece[] = [];
+  let width = 0;
+  for (const p of full) {
+    if (width + p.width <= limit) {
+      pieces.push(p);
+      width += p.width;
+      continue;
+    }
+    if (p.kind === 'text') {
+      let cur = '';
+      for (const ch of Array.from(p.text)) {
+        const next: string = cur + ch;
+        if (width + ctx.measureText(next).width > limit) break;
+        cur = next;
+      }
+      if (cur) {
+        const cw: number = ctx.measureText(cur).width;
+        pieces.push({ kind: 'text', text: cur, bold: false, italic: false, width: cw });
+        width += cw;
+      }
+    }
+    break;
+  }
+  const last = pieces[pieces.length - 1];
+  if (last && last.kind === 'text') {
+    last.text += '…';
+    const nw: number = ctx.measureText(last.text).width;
+    width += nw - last.width;
+    last.width = nw;
+  } else {
+    pieces.push({ kind: 'text', text: '…', bold: false, italic: false, width: ellW });
+    width += ellW;
+  }
+  return { pieces, width };
+}
+
 function splitRawTableCells(line: string): string[] {
   return line.trim().replace(/^\|/u, '').replace(/\|$/u, '').split('|').map((c) => c.trim());
 }
@@ -1398,24 +1461,25 @@ export async function renderLongImageWithLayout(
               ctx.fillStyle = '#FFFFFF';
               ctx.textAlign = 'center';
               ctx.textBaseline = 'middle';
-              ctx.fillText(Array.from(who)[0] ?? 'C', headX + 11, badgeTop + 11);
+              const initial = Array.from(who.split(REDACT_INLINE_TOKEN).join('').trim())[0] ?? 'C';
+              ctx.fillText(initial, headX + 11, badgeTop + 11);
             }
-            ctx.textAlign = 'left';
-            ctx.textBaseline = 'middle';
-            ctx.font = `600 14px ${SANS}`;
-            ctx.fillStyle = pal.t1;
-            const nameMax = Math.max(40, padX + contentW - 10 - nameX - 72);
-            let name = who;
-            if (ctx.measureText(name).width > nameMax) {
-              while (name.length > 1 && ctx.measureText(`${name}…`).width > nameMax) name = name.slice(0, -1);
-              name = `${name}…`;
-            }
-            ctx.fillText(name, nameX, headCenterY + 0.5);
-            const whoW = ctx.measureText(name).width;
+            const whoFont = `600 14px ${SANS}`;
+            const timeFont = `400 12px ${SANS}`;
+            let timeReserve = 0;
             if (turn.time) {
-              ctx.font = `400 12px ${SANS}`;
+              ctx.font = timeFont;
+              timeReserve = Math.min(120, Math.ceil(ctx.measureText(turn.time).width) + 12);
+            }
+            const nameMax = Math.max(40, padX + contentW - 10 - nameX - Math.max(72, timeReserve));
+            const whoLine = fitSingleLineSegmented(ctx, who, nameMax, whoFont);
+            paintPlainLine(ctx, whoLine, nameX, y, headBarH, pal.t1, whoFont, pal);
+            if (turn.time) {
+              ctx.textAlign = 'left';
+              ctx.textBaseline = 'middle';
+              ctx.font = timeFont;
               ctx.fillStyle = pal.t4;
-              ctx.fillText(turn.time, nameX + 8 + whoW, headCenterY + 1);
+              ctx.fillText(turn.time, nameX + 8 + whoLine.width, headCenterY + 1);
             }
           }
           y += headBarH + 12;

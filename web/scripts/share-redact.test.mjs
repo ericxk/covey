@@ -17,13 +17,14 @@ import {
   redactMarkdownText,
   redactText,
   splitSensitiveSegments,
+  stripInlineMarks,
   toggleRedactedBlock,
   toggleRestoredHit,
 } from '../client/src/cv/shareRedact.ts';
 import { renderLongImageWithLayout } from '../client/src/cv/longImage.ts';
-import { roundsToShareTurns, shareDocMarkdown, shareTurnsOf } from '../client/src/cv/shareFormat.ts';
+import { roundsToShareTurns, shareDocMarkdown, shareTurnsOf, turnsToBodyMarkdown } from '../client/src/cv/shareFormat.ts';
 import { idsKey, idsOf } from '../client/src/cv/sharePreview.ts';
-import { renderShareDocument } from '../shared/shareHtml.ts';
+import { normalizeShareInput, renderShareDocument } from '../shared/shareHtml.ts';
 
 const readCv = (name) => readFileSync(new URL(`../client/src/cv/${name}`, import.meta.url), 'utf8');
 
@@ -897,4 +898,260 @@ test('下划线边界脱敏修复：紧贴前导/尾随下划线的常见密钥�
   assert.equal(findSensitiveRanges('_ghp_'.repeat(16_000)).length, 0);
   const dt = performance.now() - t0;
   assert.ok(dt < 200, `80k 下划线病态输入耗时 ${dt.toFixed(1)}ms 超过 200ms 预算`);
+});
+
+test('长串病态输入线性耗时：40KB 下 email/internal_domain/jwt、中文百分号链接与未闭合方括号均在毫秒级完成', () => {
+  const pctUrl = 'https://example.com/s?q=' + encodeURIComponent('分享脱敏的中文标题'.repeat(600)).slice(0, 40_960);
+  const perfCases = [
+    ['a- 40KB', () => findSensitiveRanges('a-'.repeat(20_000))],
+    ['a. 40KB', () => findSensitiveRanges('a.'.repeat(20_000))],
+    ['中文百分号 URL 40KB', () => findSensitiveRanges(pctUrl)],
+    ['eyJ_ 40KB', () => findSensitiveRanges('eyJ_'.repeat(10_000))],
+    ['eyJ- 40KB', () => findSensitiveRanges('eyJ-'.repeat(10_000))],
+    ['x@+a. 40KB', () => findSensitiveRanges('x@' + 'a.'.repeat(20_000))],
+    ['10. 40KB', () => findSensitiveRanges('10.'.repeat(13_500))],
+    ['t- 40KB', () => findSensitiveRanges('t-'.repeat(20_000))],
+    ['x-a_ 40KB', () => findSensitiveRanges('x-a_'.repeat(10_000))],
+    ['PEM 重复头无 END 40KB', () => findSensitiveRanges('-----BEGIN PRIVATE KEY-----\n'.repeat(1_500))],
+    ['未闭合 [ 40KB（stripInlineMarks）', () => stripInlineMarks('['.repeat(40_000))],
+    ['未闭合 [ 40KB（redactMarkdownText）', () => redactMarkdownText('['.repeat(40_000), true)],
+    ['未闭合 [ + 尾部链接 40KB', () => redactMarkdownText('['.repeat(40_000) + '](https://example.com/a)', true)],
+    ['未闭合 [a]( 40KB（stripInlineMarks）', () => stripInlineMarks('[a]('.repeat(10_000))],
+    ['未闭合 [a]( 40KB（redactMarkdownText）', () => redactMarkdownText('[a]('.repeat(10_000), true)],
+    [
+      '整份文档 40KB 中文百分号 URL + 未闭合 [',
+      () => applyShareRedaction(
+        { title: '长串性能', turns: [{ role: 'agent', who: 'Covey', body: `${pctUrl}\n\n${'['.repeat(40_000)}` }] },
+        { autoRedact: true, redactedBlockIds: new Set() },
+      ),
+    ],
+  ];
+
+  for (const [name, run] of perfCases) {
+    const t0 = performance.now();
+    run();
+    const dt = performance.now() - t0;
+    assert.ok(dt < 120, `${name} 耗时 ${dt.toFixed(1)}ms 超过 120ms 线性预算`);
+  }
+
+  // 左边界收紧后正常回归样本须继续命中
+  const jwt = ['eyJhbGciOiJIUzI1NiJ9', 'eyJzdWIiOiIxMjM0NTY3ODkwIn0', 'dozjgNryP4J3jVmNHl0w5N_XgL0n3I9PlFUP0THsR8U'].join('.');
+  assert.ok(!redactText('联系 first_last@example.com 与 _alice.wang@corp.example_', true).includes('alice.wang'));
+  assert.ok(!redactText('见 http://git.corp/x 和 api.svc.internal:8080 与 Domain=.api.corp.internal', true).includes('corp.internal'));
+  assert.ok(!redactText(`token _${jwt} 和 _${jwt}_`, true).includes('dozjgNryP4J3jVmNHl0w5N'));
+  assert.equal(stripInlineMarks('见 [Wiki](https://example.com/Foo_(bar)) 说明'), '见 Wiki 说明');
+});
+
+test('扩展键值规则与主流密钥前缀全拦截，同时消除私有字段与嵌入式代码标识符误伤', () => {
+  const F = 'FAKEFAKE1234567890FAKE';
+  const dyn = {
+    aiza: ['AIza', 'SyFAKEFAKEFAKEFAKEFAKEFAKEFAKE12345'].join(''),
+    hf: ['hf', `${F}abcdef`].join('_'),
+    npm: ['npm', `${F}abcdefghijkl`].join('_'),
+    pypi: ['pypi', `AgEIcHlwaS5vcmc${F}`].join('-'),
+    xapp: ['xapp', '1', 'A0FAKE', '1234', F].join('-'),
+    xoxe: ['xoxe.xoxp', '1', F].join('-'),
+    rkLive: ['rk', 'live', F].join('_'),
+    urTok: ['ur', `FAKEFAKE1234FAKEFAKE5678FAKE`].join('-'),
+    uDot: ['u', 'FAKEFAKE1234FAKEFAKE.FAKEtail5678'].join('-'),
+    oauth40: '0123456789abcdef0123456789abcdef01234567',
+    pgp: '-----BEGIN PGP PRIVATE KEY BLOCK-----\n\nlQOYBFAKEFAKEFAKEFAKEFAKEFAKEFAKE\n-----END PGP PRIVATE KEY BLOCK-----',
+    pemGap: '-----BEGIN PRIVATE KEY-----\nMIIEFAKEFAKEFAKEFAKEFAKEFAKEFAKE\n\nFAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE2',
+    mysqlIp: 'mysql://root:FAKEpass1234@' + ['10', '1', '2', '3'].join('.') + ':3306/db',
+    pgUrl: 'postgres://admin:FAKEpass1234@db.corp.example/x',
+  };
+
+  const mustRedact = [
+    ['export 双引号 TOKEN', `export FOO_TOKEN="${F}"`, F],
+    ['export 单引号 TOKEN', `export FOO_TOKEN='${F}'`, F],
+    ['export HF_TOKEN 双引号', `export HF_TOKEN="${dyn.hf}"`, F],
+    ['export 任意前缀 KEY', `export CUSTOM_KEY="${F}"`, F],
+    ['export 任意前缀 SECRET', `export MY_SECRET="${F}"`, F],
+    ['export 任意前缀 PASSWORD', `export SVC_PASSWORD="${F}"`, F],
+    ['YAML *_TOKEN', `GITHUB_TOKEN: ${F}`, F],
+    ['YAML *_KEY', `SERVICE_KEY: ${F}`, F],
+    ['JSON "api_token"', `{"api_token": "${F}"}`, F],
+    ['JSON "secret"', `{"secret": "${F}"}`, F],
+    ['JSON "bot_token"', `{"bot_token": "${F}"}`, F],
+    ['JSON "id_token"', `{"id_token": "${F}"}`, F],
+    ['JSON 任意前缀 *_key', `{"custom_key": "${F}"}`, F],
+    ['Python api_token =', `api_token = "${F}"`, F],
+    ['URL &key=', `https://api.example.com/v1?a=1&key=${F}&page=2`, F],
+    ['URL ?X-Amz-Signature=', `https://bucket.example.com/o?X-Amz-Signature=${F}abcdef&foo=bar`, F],
+    ['URL &sig=', `https://api.example.com/v1?a=1&sig=${F}`, F],
+    ['Authorization token 40hex', `Authorization: token ${dyn.oauth40}`, dyn.oauth40],
+    ['Google AIza', `key=${dyn.aiza}`, 'FAKEFAKEFAKE12345'],
+    ['HuggingFace hf_', `tok ${dyn.hf}`, F],
+    ['npm npm_', `tok ${dyn.npm}`, F],
+    ['PyPI pypi-', `tok ${dyn.pypi}`, F],
+    ['Slack xapp-', `tok ${dyn.xapp}`, F],
+    ['Slack xoxe.xoxp-', `tok ${dyn.xoxe}`, F],
+    ['Stripe rk_live_', `tok ${dyn.rkLive}`, F],
+    ['飞书 ur- 刷新令牌', `tok ${dyn.urTok}`, 'FAKEFAKE5678FAKE'],
+    ['飞书 u- 含点号', `tok ${dyn.uDot}`, 'FAKEtail5678'],
+    ['PGP 私钥块', dyn.pgp, 'lQOYBFAKEFAKE'],
+    ['PEM 无 END 且正文有空行', dyn.pemGap, 'FAKEFAKEFAKEFAKEFAKEFAKEFAKEFAKE2'],
+    ['MySQL URL 口令', dyn.mysqlIp, 'FAKEpass1234'],
+    ['Postgres URL 口令', dyn.pgUrl, 'FAKEpass1234'],
+    ['curl -u 口令', 'curl -u admin:FAKEpass1234 https://api.example.com', 'FAKEpass1234'],
+  ];
+
+  for (const [name, sample, secret] of mustRedact) {
+    const plainOut = redactText(sample, true);
+    assert.ok(!plainOut.includes(secret), `纯文本 ${name} 不得残留原文 ${secret}，实际：${plainOut}`);
+    assert.ok(plainOut.includes(REDACT_INLINE_TOKEN), `纯文本 ${name} 应命中脱敏标记，实际：${plainOut}`);
+    const mdOut = redactMarkdownText(sample, true);
+    assert.ok(!mdOut.includes(secret), `Markdown ${name} 不得残留原文 ${secret}，实际：${mdOut}`);
+    const docOut = applyShareRedaction(
+      { title: 't', turns: [{ role: 'agent', who: 'Covey', body: sample }] },
+      { autoRedact: true, redactedBlockIds: new Set() },
+    ).doc.turns[0].body;
+    assert.ok(!docOut.includes(secret), `文档脱敏 ${name} 不得残留原文 ${secret}，实际：${docOut}`);
+  }
+  // URL 查询参数脱敏不得误吞后续普通参数
+  assert.ok(redactText(`https://api.example.com/v1?a=1&key=${F}&page=2`, true).includes('&page=2'));
+  assert.ok(redactText(`https://bucket.example.com/o?X-Amz-Signature=${F}abcdef&foo=bar`, true).includes('&foo=bar'));
+
+  const mustNotFalsePositive = [
+    ['JS 私有 _token 属性赋值', 'this._token = options.accessToken;'],
+    ['Python 私有 _token 属性赋值', 'self._token = config.token'],
+    ['JS 双下划线 __token 属性赋值', 'this.__token = response.data;'],
+    ['Python 私有 _password 函数调用', 'self._password=getpass()'],
+    ['_TOKEN 环境变量引用', '_TOKEN=os.environ.get'],
+    ['token 函数调用', 'token = getAccessToken()'],
+    ['token 纯数字计数', 'token: 12345678 个'],
+    ['嵌入式 run_sk_test_suite_v2', 'run_sk_test_suite_v2 now'],
+    ['嵌入式 load_sk_live_credentials2()', 'load_sk_live_credentials2()'],
+    ['21 位大写常量 MAP_ASIAPACIFIC2024REGION', 'const z = MAP_ASIAPACIFIC2024REGION;'],
+    ['普通 JSON key 字段', '{"key": "topic_123", "primary_key": "user_id", "cache_key": "snap_v1", "topic_key": "t-gone"}'],
+    ['compat 非 pat 键名', 'compat: true'],
+    ['backcompat 非 pat 键名', 'backcompat = "legacy_v1"'],
+    ['docker -u uid:gid', 'docker run -u 1000:1000 alpine'],
+    ['URL 普通短 key 参数', 'https://example.com/page?key=overview'],
+    ['分页游标 next_token / page_token', '请求参数 next_token: cursor12345678 和 page_token: page12345678'],
+  ];
+
+  for (const [name, sample] of mustNotFalsePositive) {
+    assert.equal(findSensitiveRanges(sample).length, 0, `${name} 不应误伤：${sample}`);
+    assert.equal(redactText(sample, true), sample, `${name} 纯文本应保持原样`);
+    assert.equal(redactMarkdownText(sample, true), sample, `${name} Markdown 应保持原样`);
+  }
+});
+
+test('回答头 who（话题标题）在五个分享出口全部脱敏并计入命中明细、支持单条还原且长图/网页渲染干净', async () => {
+  const secretKey = ['sk', 'proj', 'FakeWhoSecret123456'].join('-');
+  const secretIp = ['10', '20', '30', '40'].join('.');
+  const secretMail = 'ops@corp.example';
+  const doc = {
+    title: '普通分享标题',
+    subtitle: 'T12',
+    theme: 'light',
+    turns: [
+      { key: 'o1', role: 'owner', who: '我', body: '帮我查一下 401 原因' },
+      {
+        key: 'a1',
+        role: 'agent',
+        who: `排查 ${secretKey} 连 ${secretIp} 与 ${secretMail} 为什么 401`,
+        badge: 'T12',
+        time: '10:30',
+        body: '已定位到上游鉴权配置问题。',
+      },
+      {
+        key: 'a2',
+        role: 'agent',
+        who: `${secretKey} 开头的超长无徽标话题标题测试用来验证六十字符截断不劈断标记而且首字头像不为方括号`,
+        body: '第二条正常结论。',
+      },
+    ],
+  };
+
+  // 1) applyShareRedaction 对 turn.who 按 plainOnly 脱敏并记入命中明细
+  const red = applyShareRedaction(doc, { autoRedact: true, redactedBlockIds: new Set() });
+  assert.ok(!red.doc.turns[1].who.includes(secretKey), '脱敏后 turn.who 不得残留密钥');
+  assert.ok(!red.doc.turns[1].who.includes(secretIp), '脱敏后 turn.who 不得残留内网 IP');
+  assert.ok(!red.doc.turns[1].who.includes(secretMail), '脱敏后 turn.who 不得残留邮箱');
+  assert.ok(red.doc.turns[1].who.includes(REDACT_INLINE_TOKEN));
+  const whoHits = red.hits.filter((h) => h.where === '第 2 条 · 回答人');
+  assert.equal(whoHits.length, 3, `第 2 条回答头应计入 3 条敏感命中，实际 ${whoHits.length}`);
+  assert.ok(whoHits.every((h) => h.id.startsWith('k:a1:who|')), 'who 命中 ID 须绑定稳定轮次键');
+
+  // 2) 飞书文档与复制 Markdown 出口：均脱敏且不裸露 [[已脱敏]]
+  const feishuMd = shareDocMarkdown(red.doc);
+  const copyMd = turnsToBodyMarkdown(red.doc.turns);
+  for (const out of [feishuMd, copyMd]) {
+    for (const leak of [secretKey, secretIp, secretMail]) {
+      assert.ok(!out.includes(leak), `Markdown 出口回答头不得泄露 ${leak}`);
+    }
+    assert.ok(out.includes('【已脱敏】'), 'Markdown 出口回答头应转为可读脱敏标记');
+    assert.ok(!out.includes(REDACT_INLINE_TOKEN), 'Markdown 出口不得裸露内部标记字面量');
+  }
+
+  // 3) 分享网页（normalizeShareInput + renderShareDocument）与离线 HTML 出口
+  const norm = normalizeShareInput({ title: red.doc.title, subtitle: red.doc.subtitle, turns: red.doc.turns, theme: 'light' });
+  assert.equal(norm.ok, true);
+  const onlineHtml = renderShareDocument({ ...norm.value, createdAt: 1_765_000_000 });
+  const offlineHtml = renderShareDocument(red.doc);
+  for (const html of [onlineHtml, offlineHtml]) {
+    for (const leak of [secretKey, secretIp, secretMail]) {
+      assert.ok(!html.includes(leak), `HTML 出口回答头不得泄露 ${leak}`);
+    }
+    assert.ok(!html.includes(REDACT_INLINE_TOKEN), 'HTML 出口回答头不得裸露 [[已脱敏]] 字面量');
+    assert.match(html, /class="sh-who"[\s\S]*?<span class="sh-redact"/u, 'HTML 回答头应渲染脱敏胶囊样式');
+    assert.doesNotMatch(html, /<span class="sh-av">\[<\/span>/u, '以脱敏项开头的回答头首字头像不得显示左方括号');
+  }
+
+  // 4) 单条还原：只放行回答头里的邮箱，密钥与 IP 继续脱敏
+  const mailHit = whoHits.find((h) => h.raw === secretMail);
+  assert.ok(mailHit, '应能在回答头命中明细里找到邮箱条目');
+  const partial = applyShareRedaction(doc, {
+    autoRedact: true,
+    redactedBlockIds: new Set(),
+    restoredHitIds: toggleRestoredHit(new Set(), mailHit.id),
+  });
+  assert.ok(partial.doc.turns[1].who.includes(secretMail), '单条还原后回答头应放行该邮箱');
+  assert.ok(!partial.doc.turns[1].who.includes(secretKey), '未还原的回答头密钥仍须脱敏');
+
+  // 5) 长图 Canvas 出口：回答头名字栏使用脱敏后的值并绘制斜纹胶囊，绝不进 fillText 或裸画 [[已脱敏]]
+  const prevDoc = globalThis.document;
+  const fillTexts = [];
+  let hatchStrokes = 0;
+  const makeCtx = (rec) => ({
+    fillStyle: '', strokeStyle: '', lineWidth: 0, globalAlpha: 1, font: '', textAlign: 'left', textBaseline: 'top',
+    scale: () => {}, save: () => {}, restore: () => {}, clip: () => {},
+    beginPath: () => {}, moveTo: () => {}, lineTo: () => { if (rec) hatchStrokes += 1; }, arcTo: () => {}, closePath: () => {},
+    fill: () => {}, stroke: () => {}, fillRect: () => {},
+    fillText: (t) => { if (rec) fillTexts.push(String(t)); },
+    drawImage: () => {},
+    measureText: (s) => ({ width: String(s).length * 8 }),
+  });
+  let cseq = 0;
+  globalThis.document = {
+    createElement: () => {
+      const idx = cseq++;
+      return {
+        width: 0,
+        height: 0,
+        getContext: () => makeCtx(idx > 0),
+        toBlob: (cb) => setTimeout(() => cb(new Blob(['png'], { type: 'image/png' })), 0),
+      };
+    },
+  };
+  try {
+    await renderLongImageWithLayout(doc, {
+      width: 480,
+      theme: 'light',
+      redact: { auto: true, redactedBlocks: new Set() },
+    });
+    const painted = fillTexts.join('\n');
+    for (const leak of [secretKey, secretIp, secretMail]) {
+      assert.ok(!painted.includes(leak), `长图回答头 Canvas 不得泄露 ${leak}，实际绘制：\n${painted}`);
+    }
+    assert.ok(!painted.includes('[[已脱敏]]'), `长图回答头不得原样绘制 [[已脱敏]] 字面量：\n${painted}`);
+    assert.ok(!painted.includes('[['), `长图回答头截断时不得残留半截标记 [[：\n${painted}`);
+    assert.ok(painted.includes('已脱敏'), '长图回答头应绘制脱敏胶囊');
+    assert.ok(hatchStrokes >= 4, '长图回答头应绘制斜纹遮挡');
+    assert.ok(!fillTexts.includes('['), '无徽标回答头首字头像不得绘制左方括号');
+  } finally {
+    globalThis.document = prevDoc;
+  }
 });

@@ -32,6 +32,39 @@ const NON_SECRET_ENV_SUFFIXES = new Set([
   'TTL', 'EXPIRES', 'TIMEOUT', 'MAX', 'MIN', 'STRATEGY', 'PROVIDER', 'HEADER', 'FIELD',
   'NAME', 'ALGO', 'FORMAT', 'LEVEL', 'DEBUG', 'FLAG', 'REQUIRED', 'OPTIONAL', 'STRICT',
 ]);
+const NON_SECRET_TOKEN_PREFIXES = new Set([
+  'NEXT', 'PREV', 'PREVIOUS', 'PAGE', 'CONTINUATION', 'CURSOR', 'SYNC', 'RESUME', 'SCROLL',
+  'MAX', 'MIN', 'NUM', 'TOTAL', 'INPUT', 'OUTPUT', 'PROMPT', 'COMPLETION', 'CACHED',
+  'REASONING', 'THINKING', 'USED', 'SPENT', 'LEFT', 'REMAINING', 'BUDGET', 'LIMIT', 'COUNT',
+  'CONTEXT', 'WINDOW',
+]);
+const NON_SECRET_KEY_PREFIXES = new Set([
+  'PRIMARY', 'FOREIGN', 'SORT', 'CACHE', 'SHARD', 'PARTITION', 'PUBLIC', 'PUB', 'TOPIC',
+  'ROW', 'HASH', 'INDEX', 'GROUP', 'JOIN', 'BUCKET', 'OBJECT', 'FILE', 'PATH', 'HOT',
+  'UNIQUE', 'COMPOSITE', 'LOOKUP', 'ORDER', 'METRIC', 'STATE', 'ROUTE', 'MENU', 'TAB',
+  'PROP', 'MAP', 'DATA', 'ITEM', 'NODE', 'REACT', 'VIEW', 'ENTER', 'ESCAPE', 'SHIFT',
+  'CTRL', 'ALT', 'META', 'ARROW', 'SHORTCUT', 'STORAGE', 'LOCAL', 'TRANSLATION', 'I18N',
+  'LANG', 'LOCALE', 'CONFIG', 'OPTION', 'SETTING', 'FIELD', 'COLUMN', 'TABLE', 'RECORD',
+  'ENTRY', 'EVENT', 'ACTION', 'MESSAGE', 'ERROR', 'STATUS', 'TYPE', 'KIND', 'NAME', 'ID',
+  'TEST', 'MOCK', 'DEFAULT', 'FALLBACK', 'PARENT', 'CHILD', 'ROOT', 'BASE', 'NEXT', 'PREV',
+  'CURRENT', 'ACTIVE', 'SELECTED', 'TARGET', 'SOURCE', 'FROM', 'TO', 'OLD', 'NEW',
+]);
+const HIGH_CONF_KEY_PREFIXES = new Set([
+  'API', 'ACCESS', 'PRIVATE', 'SIGNING', 'APP', 'SESSION', 'AUTH', 'SECRET', 'MASTER',
+  'ENCRYPT', 'ENCRYPTION', 'DECRYPT', 'LICENSE', 'CLIENT', 'SERVICE', 'WEBHOOK', 'OAUTH',
+  'SSH', 'TLS', 'SSL', 'HMAC', 'AES', 'RSA', 'JWT',
+]);
+const EXPLICIT_SECRET_COMPOUNDS = new Set([
+  'APIKEY', 'ACCESSKEY', 'PRIVATEKEY', 'SIGNINGKEY', 'APPKEY', 'SECRETKEY', 'SESSIONKEY',
+  'AUTHKEY', 'MASTERKEY', 'CLIENTKEY', 'PASSKEY', 'APITOKEN', 'ACCESSTOKEN', 'REFRESHTOKEN',
+  'AUTHTOKEN', 'SESSIONTOKEN', 'BOTTOKEN', 'IDTOKEN', 'PRIVATETOKEN', 'OAUTHTOKEN',
+  'CLIENTSECRET', 'APPSECRET', 'APISECRET', 'AUTHSECRET', 'SESSIONSECRET', 'SIGNINGSECRET',
+  'WEBHOOKSECRET', 'USERPASSWORD', 'DBPASSWORD', 'ROOTPASSWORD', 'ADMINPASSWORD', 'AUTHPASSWORD',
+]);
+const CODE_MEMBER_ACCESS_RE = /^[A-Za-z_$][A-Za-z0-9_$]*(?:\.[A-Za-z_$][A-Za-z0-9_$]*)+$/u;
+const CURL_NON_SECRET_GROUPS = new Set([
+  'root', 'wheel', 'staff', 'nobody', 'nogroup', 'www-data', 'daemon', 'users', 'admin',
+]);
 const SECRET_ENV_SINGLE_WORDS = new Set([
   'SECRET', 'PASSWD', 'PASSWORD', 'PASS', 'TOKEN', 'COOKIE', 'CREDENTIAL', 'CREDENTIALS',
   'WEBHOOK', 'APIKEY', 'ACCESSKEY', 'PRIVATEKEY', 'SIGNINGKEY', 'APPKEY',
@@ -53,7 +86,7 @@ const GIT_PREFIX_WORDS = new Set([
   'feat', 'fix', 'chore', 'hotfix', 'topic', 'docs', 'style', 'refactor', 'perf', 'test', 'build', 'ci', 'revert',
 ]);
 const PHONE_UNIT_AFTER_RE = /^[ \t]*(?:字节|bytes?|kb|mb|gb|tb|ms|ns|us|μs|tokens?\b)/iu;
-const API_TOKEN_PREFIX_RE = /^(?:sk-(?:proj-|live-|test-)?|sk_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|xox[baprs]-|AKIA|ASIA|ABIA|ACCA|t-|u-)/u;
+const API_TOKEN_PREFIX_RE = /^(?:sk-(?:proj-|live-|test-)?|[rs]k_(?:live|test)_|gh[pousr]_|github_pat_|glpat-|(?:xoxe\.)?xox[baprs]-|xapp-|AIza|hf_|npm_|pypi-|AKIA|ASIA|ABIA|ACCA|ur-|t-|u-)/u;
 const PUBLIC_NON_TABLE_WORDS = new Set([
   'static', 'void', 'class', 'final', 'const', 'function', 'method', 'field',
   'property', 'interface', 'enum', 'struct', 'type', 'default', 'export', 'import',
@@ -68,6 +101,7 @@ const PUBLIC_NON_TABLE_WORDS = new Set([
 
 function splitIdentWords(name: string): string[] {
   return name
+    .replace(/-/gu, '_')
     .replace(/([a-z0-9])([A-Z])/gu, '$1_$2')
     .replace(/([A-Z]+)([A-Z][a-z])/gu, '$1_$2')
     .split('_')
@@ -75,11 +109,56 @@ function splitIdentWords(name: string): string[] {
     .map((w: string) => w.toUpperCase());
 }
 
+function classifySecretKey(rawKey: string): { sensitive: boolean; minLen: number; needAlpha: boolean } {
+  const clean: string = stripOuterQuotes(rawKey).replace(/^[_-]+|[_-]+$/gu, '');
+  const words: string[] = splitIdentWords(clean);
+  if (!words.length) return { sensitive: false, minLen: 3, needAlpha: false };
+  const last: string = words[words.length - 1];
+  if (words.length >= 2 && NON_SECRET_ENV_SUFFIXES.has(last)) {
+    return { sensitive: false, minLen: 3, needAlpha: false };
+  }
+  if (last === 'PASSWORD' || last === 'PASSWD') {
+    return { sensitive: true, minLen: 3, needAlpha: false };
+  }
+  if (last === 'SECRET') {
+    return { sensitive: true, minLen: words.length === 1 ? 6 : 3, needAlpha: false };
+  }
+  if (last === 'TOKEN') {
+    if (words.length === 1) return { sensitive: true, minLen: 8, needAlpha: true };
+    const prev: string = words[words.length - 2];
+    if (NON_SECRET_TOKEN_PREFIXES.has(prev) || NON_SECRET_TOKEN_PREFIXES.has(words[0])) {
+      return { sensitive: false, minLen: 3, needAlpha: false };
+    }
+    return { sensitive: true, minLen: 3, needAlpha: false };
+  }
+  if (last === 'KEY') {
+    if (words.length < 2) return { sensitive: false, minLen: 3, needAlpha: false };
+    const prev: string = words[words.length - 2];
+    if (HIGH_CONF_KEY_PREFIXES.has(prev)) {
+      return { sensitive: true, minLen: 3, needAlpha: false };
+    }
+    if (NON_SECRET_KEY_PREFIXES.has(prev) || NON_SECRET_KEY_PREFIXES.has(words[0])) {
+      return { sensitive: false, minLen: 3, needAlpha: false };
+    }
+    return { sensitive: true, minLen: 6, needAlpha: false };
+  }
+  if (last === 'PAT' && words.length >= 2) {
+    return { sensitive: true, minLen: 8, needAlpha: false };
+  }
+  if (words.length === 1 && EXPLICIT_SECRET_COMPOUNDS.has(words[0])) {
+    return { sensitive: true, minLen: 3, needAlpha: false };
+  }
+  return { sensitive: false, minLen: 3, needAlpha: false };
+}
+
 function isSensitiveEnvName(name: string): boolean {
   const words: string[] = splitIdentWords(name);
   if (!words.length) return false;
   const last: string = words[words.length - 1];
   if (words.length >= 2 && NON_SECRET_ENV_SUFFIXES.has(last)) return false;
+  if (last === 'TOKEN' && words.length >= 2 && (NON_SECRET_TOKEN_PREFIXES.has(words[words.length - 2]) || NON_SECRET_TOKEN_PREFIXES.has(words[0]))) {
+    return false;
+  }
   for (let i = 0; i < words.length; i += 1) {
     const w: string = words[i];
     if (SECRET_ENV_SINGLE_WORDS.has(w)) return true;
@@ -90,6 +169,13 @@ function isSensitiveEnvName(name: string): boolean {
     if (w === 'AUTH' && (next === 'TOKEN' || next === 'KEY' || next === 'SECRET' || next === 'PASS' || next === 'PASSWD' || next === 'PASSWORD' || next === 'CODE')) return true;
   }
   return false;
+}
+
+function isCodeExprValue(rawVal: string, text: string, end: number): boolean {
+  const trimmed: string = rawVal.trim();
+  if (!trimmed || trimmed.startsWith('"') || trimmed.startsWith("'")) return false;
+  if (text[end] === '(') return true;
+  return CODE_MEMBER_ACCESS_RE.test(trimmed) && !trimmed.startsWith('eyJ');
 }
 
 function stripOuterQuotes(s: string): string {
@@ -113,15 +199,18 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'pem_key',
     label: 'PEM 私钥',
-    pattern: /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----(?:[\s\S]*?-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY-----|(?:[ \t]*\n(?:[A-Za-z0-9+/=]{16,}[ \t]*(?:\n|$))+))?/gu,
+    // 禁止跨越下一个 BEGIN 头回溯，同时覆盖 PGP 私钥块及无 END 且正文含空行的半截私钥
+    pattern: /-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----(?:(?:(?!-----BEGIN )[\s\S])*?-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----|(?:(?:[ \t]*\n)+[ \t]*[A-Za-z0-9+/=]{16,})+)?/gu,
   },
   {
     id: 'bearer',
     label: 'Bearer 令牌',
-    pattern: /(?<![A-Za-z0-9])Bearer(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9._~+/=-]{8,}/gu,
+    pattern: /(?<![A-Za-z0-9])(?:Bearer|(?:Authorization|authorization)[ \t]*:[ \t]*(?:token|Token))(?:[ \t]+|[ \t]*\n[ \t]*)[A-Za-z0-9._~+/=-]{8,}/gu,
     accept: (text: string, start: number, end: number): boolean => {
-      const val: string = text.slice(start, end).replace(/^Bearer\s+/u, '');
+      const raw: string = text.slice(start, end);
+      const val: string = raw.replace(/^(?:Bearer|authorization[ \t]*:[ \t]*token)\s+/iu, '');
       if (BEARER_DOC_WORDS.has(val.toLowerCase())) return false;
+      if (/^authorization/iu.test(raw)) return !/^[a-z]+$/u.test(val);
       const before: string = text.slice(Math.max(0, start - 32), start);
       if (AUTH_HEADER_PREFIX_RE.test(before)) return true;
       return !/^[a-z]+$/u.test(val);
@@ -146,7 +235,8 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'jwt',
     label: 'JWT 令牌',
-    pattern: /(?<![A-Za-z0-9])eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/gu,
+    // 左边界挡住自身可吞字符 _/-，避免在 eyJ_ / eyJ- 长串上出现平方级重扫，同时保留前导下划线包裹拦截
+    pattern: /(?<![A-Za-z0-9_-])_*eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?![A-Za-z0-9_-])/gu,
   },
   {
     id: 'slack_webhook',
@@ -157,12 +247,12 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
     id: 'api_token',
     label: '平台密钥令牌',
     // 前缀型密钥不用 \b（正则把 _ 视为单词字符，会放过紧贴下划线的令牌），改为非字母数字边界并在 accept 挡住普通标识符
-    pattern: /(?<![A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|sk_(?:live|test)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|xox[baprs]-[A-Za-z0-9-]{8,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{12,}|t-[A-Za-z0-9]{16,}|u-[A-Za-z0-9]{16,})(?![A-Za-z0-9])/gu,
+    pattern: /(?<![A-Za-z0-9])(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{8,}|[rs]k_(?:live|test)_[A-Za-z0-9_-]{8,}|gh[pousr]_[A-Za-z0-9]{10,}|github_pat_[A-Za-z0-9_]{16,}|glpat-[A-Za-z0-9_-]{12,}|(?:xoxe\.)?xox[baprs]-[A-Za-z0-9-]{8,}|xapp-[A-Za-z0-9-]{12,}|AIza[0-9A-Za-z_-]{30,48}|hf_[A-Za-z0-9]{20,}|npm_[A-Za-z0-9]{20,}|pypi-[A-Za-z0-9_-]{24,}|(?:AKIA|ASIA|ABIA|ACCA)[0-9A-Z]{12,}|(?:ur|t|u)-[A-Za-z0-9]{16,}(?:\.[A-Za-z0-9_-]{4,})?)(?![A-Za-z0-9])/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const raw: string = text.slice(start, end);
       const payload: string = raw.replace(API_TOKEN_PREFIX_RE, '');
       const prev: string = start > 0 ? text[start - 1] : '';
-      if (raw.startsWith('t-') || raw.startsWith('u-')) {
+      if (raw.startsWith('t-') || raw.startsWith('u-') || raw.startsWith('ur-')) {
         if (prev === '-') return false;
         return /[A-Za-z]/u.test(payload) && /\d/u.test(payload);
       }
@@ -172,9 +262,14 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
         while (p >= 0 && text[p] === '_') p -= 1;
         const embeddedInIdent: boolean = p >= 0 && /[A-Za-z0-9]/u.test(text[p]);
         if (/^(?:AKIA|ASIA|ABIA|ACCA)/u.test(raw)) {
+          if (payload.length !== 16) return false;
           return !embeddedInIdent || /\d/u.test(payload);
         }
-        if (embeddedInIdent || /^(?:sk_(?:live|test)_|github_pat_)/u.test(raw)) {
+        if (/^[rs]k_(?:live|test)_/u.test(raw)) {
+          if (embeddedInIdent) return payload.length >= 16 && /[A-Z]/u.test(payload) && /\d/u.test(payload);
+          return /[A-Z0-9]/u.test(payload);
+        }
+        if (embeddedInIdent || raw.startsWith('github_pat_')) {
           return /[A-Z0-9]/u.test(payload);
         }
       }
@@ -184,26 +279,65 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'secret_kv',
     label: '密钥或口令赋值',
-    pattern: /(?:"(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)"|'(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd)'|\b(?:[a-z0-9_-]{0,32}_)?(?:api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|session[_-]?token|secret[_-]?key|secret[_-]?access[_-]?key|client[_-]?secret|app[_-]?secret|private[_-]?token|private[_-]?key|signing[_-]?key|password|passwd))[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})|(?:"token"|'token'|\b_*token)[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[A-Za-z0-9._~+/=-]{8,}"|'[A-Za-z0-9._~+/=-]{8,}'|[A-Za-z0-9._~+/=-]{8,})|(?:密码|口令|密钥|私钥|令牌)[ \t]*[：:][ \t]*(?:\n[ \t]*)?(?=[A-Za-z0-9_!@#$%^&*.~+/=-]{4,})[^\s，。；：、（）！？【】《》,;'"`<>()&{}]+/giu,
+    // 左边界挡住自身可吞字符并限定键前缀长度，覆盖任意前缀 + TOKEN/SECRET/KEY/PASSWORD/PAT 及引号键名写法
+    pattern: /(?:"[a-z0-9_-]{0,64}(?:token|secret|key|password|passwd|pat)_*"|'[a-z0-9_-]{0,64}(?:token|secret|key|password|passwd|pat)_*'|(?<![A-Za-z0-9_-])[a-z0-9_-]{0,64}(?:token|secret|key|password|passwd|pat)_*(?![A-Za-z0-9_-]))[ \t]*[:：=][ \t]*(?:\n[ \t]*)?(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})|(?:密码|口令|密钥|私钥|令牌)[ \t]*[：:][ \t]*(?:\n[ \t]*)?(?=[A-Za-z0-9_!@#$%^&*.~+/=-]{4,})[^\s，。；：、（）！？【】《》,;'"`<>()&{}]+/giu,
     accept: (text: string, start: number, end: number): boolean => {
       const raw: string = text.slice(start, end);
       const sepMatch = /[:：=]/u.exec(raw);
       if (!sepMatch) return false;
+      const keyPart: string = raw.slice(0, sepMatch.index).trim();
       const valPart: string = raw.slice(sepMatch.index + 1).trim();
-      return isPlausibleSecretValue(valPart, 3);
+      if (/^(?:密码|口令|密钥|私钥|令牌)$/u.test(keyPart)) {
+        return isPlausibleSecretValue(valPart, 4);
+      }
+      const cls = classifySecretKey(keyPart);
+      if (!cls.sensitive) return false;
+      if (isCodeExprValue(valPart, text, end)) return false;
+      if (cls.needAlpha && !/[A-Za-z]/u.test(stripOuterQuotes(valPart))) return false;
+      return isPlausibleSecretValue(valPart, cls.minLen);
     },
+  },
+  {
+    id: 'url_secret_param',
+    label: 'URL 查询密钥参数',
+    pattern: /(?<=[?&])(?:key|sig|signature|x-amz-signature|x-amz-security-token|x-goog-signature|auth|secret|token|apikey|api[_-]?key|access[_-]?token)=[^&\s,;'"`<>()[\]{}，。；：、（）！？【】《》]{6,}/giu,
+    accept: (text: string, start: number, end: number): boolean => {
+      const raw: string = text.slice(start, end);
+      const eqIdx: number = raw.indexOf('=');
+      if (eqIdx <= 0) return false;
+      const param: string = raw.slice(0, eqIdx).toLowerCase();
+      const val: string = raw.slice(eqIdx + 1);
+      if (!isPlausibleSecretValue(val, 6)) return false;
+      if (param === 'key' || param === 'auth') {
+        return val.length >= 16 || (val.length >= 8 && (/\d/u.test(val) || (/[a-z]/u.test(val) && /[A-Z]/u.test(val))));
+      }
+      return true;
+    },
+  },
+  {
+    id: 'url_credentials',
+    label: '链接内嵌口令',
+    pattern: /(?<![A-Za-z0-9])(?:https?|postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?|ftp|ftps|sftp|smtp|smtps|ldap|ldaps|clickhouse|mssql|sqlserver|oracle):\/\/[^:/\s@"'`<>]{1,64}:[^@\s/"'`<>]{1,128}@/giu,
   },
   {
     id: 'cli_secret_flag',
     label: '命令行密钥参数',
-    pattern: /(?:^|(?<=[\s(]))--(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|session[-_]?token|secret[-_]?key|client[-_]?secret|app[-_]?secret|private[-_]?key|signing[-_]?key|password|passwd|secret|token)(?:[ \t]*=[ \t]*|[ \t]+)(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})/giu,
+    pattern: /(?:^|(?<=[\s(]))(?:--(?:api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|session[-_]?token|secret[-_]?key|client[-_]?secret|app[-_]?secret|private[-_]?key|signing[-_]?key|password|passwd|secret|token)(?:[ \t]*=[ \t]*|[ \t]+)(?:"[^"\n]{3,}"|'[^'\n]{3,}'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,})|(?:-u|--user)[ \t]+(?:"[^"\n:]+:[^"\n]{3,}"|'[^'\n:]+:[^'\n]{3,}'|[^\s:,'"<>`]+:[^\s,;'"`<>()&{}，。；：、（）！？【】《》]{3,}))/giu,
     accept: (text: string, start: number, end: number): boolean => {
       const raw: string = text.slice(start, end);
-      const m = /^(--[a-z0-9_-]+)(?:[ \t]*=[ \t]*|[ \t]+)([\s\S]+)$/iu.exec(raw);
+      const m = /^(--?[a-z0-9_-]+)(?:[ \t]*=[ \t]*|[ \t]+)([\s\S]+)$/iu.exec(raw);
       if (!m) return false;
       const flag: string = m[1].toLowerCase();
       const val: string = stripOuterQuotes(m[2]);
       if (!val || val.startsWith('-')) return false;
+      if (flag === '-u' || flag === '--user') {
+        const colonIdx: number = val.indexOf(':');
+        if (colonIdx <= 0) return false;
+        const user: string = val.slice(0, colonIdx);
+        const pass: string = val.slice(colonIdx + 1);
+        if (!pass || /^\d+$/u.test(pass) || pass === user || CURL_NON_SECRET_GROUPS.has(pass.toLowerCase())) return false;
+        return isPlausibleSecretValue(pass, 3);
+      }
       if ((flag === '--token' || flag === '--secret') && val.length < 8) return false;
       return isPlausibleSecretValue(val, 3);
     },
@@ -211,13 +345,19 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'env_assign',
     label: '敏感环境变量赋值',
-    pattern: /\b_*[A-Za-z][A-Za-z0-9_]{1,80}=[^\s,;'"`<>()&{}，。；：、（）！？【】《》]+/gu,
+    pattern: /(?<![A-Za-z0-9_])_*[A-Za-z][A-Za-z0-9_]{1,80}=(?:"[^"\n]+"|'[^'\n]+'|[^\s,;'"`<>()&{}，。；：、（）！？【】《》]+)/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const raw: string = text.slice(start, end);
       const eqIdx: number = raw.indexOf('=');
       if (eqIdx <= 0) return false;
       const name: string = raw.slice(0, eqIdx);
       const val: string = raw.slice(eqIdx + 1);
+      if (isCodeExprValue(val, text, end)) return false;
+      const cls = classifySecretKey(name);
+      if (cls.sensitive) {
+        if (cls.needAlpha && !/[A-Za-z]/u.test(stripOuterQuotes(val))) return false;
+        return isPlausibleSecretValue(val, cls.minLen);
+      }
       if (!isSensitiveEnvName(name)) return false;
       return isPlausibleSecretValue(val, 1);
     },
@@ -252,7 +392,8 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'internal_domain',
     label: '内网域名',
-    pattern: /(?<![a-z0-9-])(?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:internal|intranet|corp|local|lan|private)(?:\.[a-z0-9-]+)*(?::\d{1,5})?(?:\/[^\s"'`<>()\]），。；：、！？【】《》]*)?/giu,
+    // 左边界同时挡住前一段标签与紧贴点号，消除 a.a.a... 长串二次耗时且保留 Domain=.api.corp.internal 命中
+    pattern: /(?<![a-z0-9-]\.?)(?:https?:\/\/)?(?:[a-z0-9-]+\.)+(?:internal|intranet|corp|local|lan|private)(?:\.[a-z0-9-]+)*(?::\d{1,5})?(?:\/[^\s"'`<>()\]），。；：、！？【】《》]*)?/giu,
     accept: (text: string, start: number, end: number): boolean => {
       if (start > 0 && text[start - 1] === '@') return false;
       const raw: string = text.slice(start, end);
@@ -278,7 +419,8 @@ export const SENSITIVE_RULES: readonly SensitiveRule[] = [
   {
     id: 'email',
     label: '邮箱地址',
-    pattern: /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])/gu,
+    // 左边界挡住本地部分可吞字符 [._%+-]，根治中文百分号链接与 a-/a. 长串的平方复杂度
+    pattern: /(?<![A-Za-z0-9._%+-])[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}(?![A-Za-z0-9])/gu,
     accept: (text: string, start: number, end: number): boolean => {
       const lower: string = text.slice(start, end).toLowerCase();
       if (lower.startsWith('git@') && (text[end] === ':' || /@(?:github\.com|gitlab\.com|bitbucket\.org|gitee\.com)$/u.test(lower))) {
@@ -579,8 +721,47 @@ interface MarkdownLinkSpan {
   url: string;
 }
 
-/** 扫描非代码块文本中的 Markdown 链接 [label](url)（忽略图片 ![alt](url) 与行内代码内的字面量） */
+/** 扫描非代码块文本中的 Markdown 链接 [label](url)（忽略图片 ![alt](url) 与行内代码内的字面量，单遍栈配对保证线性耗时） */
 function findMarkdownLinks(src: string): MarkdownLinkSpan[] {
+  if (!src.includes('](')) return [];
+
+  const bracketClose = new Map<number, number>();
+  const bStack: number[] = [];
+  for (let k = 0; k < src.length; k += 1) {
+    const ch: string = src[k];
+    if (bStack.length === 0 && ch === '`') {
+      const close: number = findInlineClose(src, k + 1, '`');
+      if (close > k + 1) {
+        k = close;
+        continue;
+      }
+    }
+    if (bStack.length > 0 && ch === '\\' && k + 1 < src.length) {
+      k += 1;
+      continue;
+    }
+    if (ch === '\n') {
+      bStack.length = 0;
+    } else if (ch === '[') {
+      bStack.push(k);
+    } else if (ch === ']' && bStack.length > 0) {
+      bracketClose.set(bStack.pop() as number, k);
+    }
+  }
+
+  const parenClose = new Map<number, number>();
+  const pStack: number[] = [];
+  for (let k = 0; k < src.length; k += 1) {
+    const ch: string = src[k];
+    if (ch === '\n' || /\s/u.test(ch)) {
+      pStack.length = 0;
+    } else if (ch === '(') {
+      pStack.push(k);
+    } else if (ch === ')' && pStack.length > 0) {
+      parenClose.set(pStack.pop() as number, k);
+    }
+  }
+
   const out: MarkdownLinkSpan[] = [];
   let i = 0;
   while (i < src.length) {
@@ -592,40 +773,17 @@ function findMarkdownLinks(src: string): MarkdownLinkSpan[] {
       }
     }
     if (src[i] === '[' && (i === 0 || src[i - 1] !== '!')) {
-      let j: number = i + 1;
-      let depth = 1;
-      let ok = true;
-      while (j < src.length && depth > 0) {
-        if (src[j] === '\\' && j + 1 < src.length) {
-          j += 2;
-          continue;
-        }
-        if (src[j] === '\n') {
-          ok = false;
-          break;
-        }
-        if (src[j] === '[') depth += 1;
-        else if (src[j] === ']') depth -= 1;
-        j += 1;
-      }
-      if (ok && depth === 0 && src[j] === '(') {
-        const labelEnd: number = j - 1;
-        let k: number = j + 1;
-        let pDepth = 1;
-        while (k < src.length && pDepth > 0) {
-          if (src[k] === '\n' || /\s/u.test(src[k])) break;
-          if (src[k] === '(') pDepth += 1;
-          else if (src[k] === ')') pDepth -= 1;
-          k += 1;
-        }
-        if (pDepth === 0 && k > j + 2) {
+      const labelEnd: number | undefined = bracketClose.get(i);
+      if (labelEnd !== undefined && src[labelEnd + 1] === '(') {
+        const urlClose: number | undefined = parenClose.get(labelEnd + 1);
+        if (urlClose !== undefined && urlClose > labelEnd + 2) {
           out.push({
             start: i,
-            end: k,
+            end: urlClose + 1,
             label: src.slice(i + 1, labelEnd),
-            url: src.slice(j + 1, k - 1),
+            url: src.slice(labelEnd + 2, urlClose),
           });
-          i = k;
+          i = urlClose + 1;
           continue;
         }
       }
@@ -906,7 +1064,7 @@ const TABLE_SEP_RE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)+\|?\s*$/u;
 
 export function stripInlineMarks(s: string): string {
   return s
-    .replace(/\[([^\]]+)\]\(([^)]+)\)/gu, '$1')
+    .replace(/\[([^[\]\n]+)\]\(((?:[^()\s\n]|\([^()\s\n]*\))+)\)/gu, '$1')
     .replace(/\*\*([^*]+)\*\*/gu, '$1')
     .replace(/(?<![A-Za-z0-9_])__([^_]+)__(?![A-Za-z0-9_])/gu, '$1')
     .replace(/(?<![A-Za-z0-9_])_([^_\s][^_]*)_(?![A-Za-z0-9_])/gu, '$1')
@@ -989,6 +1147,45 @@ export function parseShareMarkdownBlocks(md: string): ParsedShareMdBlock[] {
         i += 1;
       }
       blocks.push({ kind: 'list', rawLines, lines: listLines });
+      continue;
+    }
+    if (/^-----BEGIN (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----$/u.test(trimmed)) {
+      const rawLines: string[] = [raw];
+      const p: string[] = [stripInlineMarks(raw)];
+      i += 1;
+      while (i < lines.length) {
+        const cur = lines[i];
+        const curTrim = cur.trim();
+        if (/^-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----$/u.test(curTrim)) {
+          rawLines.push(cur);
+          p.push(stripInlineMarks(cur));
+          i += 1;
+          break;
+        }
+        if (!curTrim) {
+          let peek = i + 1;
+          while (peek < lines.length && !lines[peek].trim()) peek += 1;
+          const nextTrim = peek < lines.length ? lines[peek].trim() : '';
+          if (
+            /^-----END (?:[A-Z0-9 ]{1,32} )?PRIVATE KEY(?: BLOCK)?-----$/u.test(nextTrim)
+            || /^[A-Za-z0-9+/=]{16,}$/u.test(nextTrim)
+          ) {
+            rawLines.push(cur);
+            p.push('');
+            i += 1;
+            continue;
+          }
+          break;
+        }
+        if (/^[A-Za-z0-9+/=]{16,}$/u.test(curTrim) || /^[A-Za-z0-9-]+:[ \t]+\S/u.test(curTrim)) {
+          rawLines.push(cur);
+          p.push(stripInlineMarks(cur));
+          i += 1;
+          continue;
+        }
+        break;
+      }
+      blocks.push({ kind: 'paragraph', rawLines, lines: p });
       continue;
     }
     const rawLines: string[] = [raw];
@@ -1226,6 +1423,17 @@ export function applyShareRedaction(
 
   const turns: ShareTurn[] = (doc.turns ?? []).map((turn, ti) => {
     const turnLabel = `第 ${ti + 1} 条`;
+    const whoRes = turn.who
+      ? collectMarkdownRedaction(turn.who, {
+          scope: `${shareTurnPrefix(turn, ti)}:who`,
+          where: `${turnLabel} · ${turn.role === 'owner' ? '提问人' : '回答人'}`,
+          autoRedact,
+          restoredHitIds,
+          plainOnly: true,
+          seqCounter,
+        })
+      : null;
+    if (whoRes) allHits.push(...whoRes.hits);
     let nextBody: string;
     if (turn.role === 'owner') {
       const bid = ownerBlockId(turn, ti);
@@ -1326,6 +1534,7 @@ export function applyShareRedaction(
 
     return {
       ...turn,
+      ...(whoRes ? { who: whoRes.text } : {}),
       body: nextBody,
       ...(keptImages.length ? { images: keptImages } : { images: undefined }),
     };

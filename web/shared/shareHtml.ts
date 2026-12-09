@@ -74,6 +74,15 @@ function renderRedactionTokens(escaped: string): string {
     .split(REDACT_INLINE_LITERAL).join(REDACT_INLINE_HTML);
 }
 
+function trimKeepRedactionToken(raw: string, maxLen: number, ellipsis = false): string {
+  if (raw.length <= maxLen) return raw;
+  let cut = ellipsis ? maxLen - 1 : maxLen;
+  const openIdx = raw.lastIndexOf('[[', cut);
+  if (openIdx >= 0 && raw.indexOf(']]', openIdx) + 2 > cut) cut = openIdx;
+  const head = raw.slice(0, cut).trimEnd();
+  return ellipsis ? `${head}…` : head;
+}
+
 export interface NormalizedShareInput {
   title: string;
   subtitle?: string;
@@ -109,7 +118,7 @@ export function normalizeShareInput(
   for (const item of d.turns) {
     const t = (item && typeof item === 'object' ? item : {}) as Record<string, unknown>;
     const role: 'owner' | 'agent' = t.role === 'owner' ? 'owner' : 'agent';
-    const who = asStr(t.who).slice(0, 60) || (role === 'owner' ? '我' : 'Covey');
+    const who = trimKeepRedactionToken(asStr(t.who).trim(), 60, true) || (role === 'owner' ? '我' : 'Covey');
     const time = asStr(t.time).slice(0, 40);
     const body = asStr(t.body);
     const rawImgs = Array.isArray(t.images) ? t.images.slice(0, MAX_SHARE_IMAGES_PER_TURN) : [];
@@ -118,14 +127,7 @@ export function normalizeShareInput(
       const im = (rawImg && typeof rawImg === 'object' ? rawImg : {}) as Record<string, unknown>;
       const dataUrl = asStr(im.dataUrl);
       if (isSafeShareImageUrl(dataUrl)) {
-        const rawAlt = asStr(im.alt).trim();
-        let alt = rawAlt;
-        if (rawAlt.length > 80) {
-          let cut = 79;
-          const openIdx = rawAlt.lastIndexOf('[[', cut);
-          if (openIdx >= 0 && rawAlt.indexOf(']]', openIdx) + 2 > cut) cut = openIdx;
-          alt = `${rawAlt.slice(0, cut).trimEnd()}…`;
-        }
+        const alt = trimKeepRedactionToken(asStr(im.alt).trim(), 80, true);
         images.push({ dataUrl, ...(alt ? { alt } : {}) });
       }
     }
@@ -478,7 +480,8 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
   const nonceAttr = opts?.scriptNonce && /^[A-Za-z0-9+/=_-]+$/u.test(opts.scriptNonce) ? ` nonce="${opts.scriptNonce}"` : '';
 
   const turnsHtml = (doc.turns ?? []).map((t) => {
-    const who = escapeHtml((t.who || (t.role === 'owner' ? '我' : 'Covey')).slice(0, 60));
+    const rawWho = trimKeepRedactionToken((t.who || (t.role === 'owner' ? '我' : 'Covey')).trim(), 60, true) || (t.role === 'owner' ? '我' : 'Covey');
+    const who = renderRedactionTokens(escapeHtml(rawWho));
     const when = t.time ? `<span class="sh-time">${escapeHtml(t.time.slice(0, 40))}</span>` : '';
     const safeImgs = (t.images ?? []).filter((img) => isSafeShareImageUrl(img.dataUrl));
     const imgsHtml = safeImgs.length
@@ -509,7 +512,7 @@ export function renderShareDocument(doc: ShareDocumentInput, opts?: { scriptNonc
       ? `<img class="sh-av sh-av-pic" src="${t.avatar}" alt="" />`
       : t.badge && BADGE_RE.test(t.badge)
         ? `<span class="sh-tag"${t.hue && HUE_RE.test(t.hue) ? ` style="background:${t.hue}"` : ''}>${escapeHtml(t.badge)}</span>`
-        : `<span class="sh-av">${escapeHtml(Array.from(t.who || 'Covey')[0] ?? 'C')}</span>`;
+        : `<span class="sh-av">${escapeHtml(Array.from(rawWho.split(REDACT_INLINE_LITERAL).join('').trim())[0] ?? 'C')}</span>`;
     return `<section class="sh-turn sh-agent"><div class="sh-who">${face}<b>${who}</b>${when}</div><div class="sh-md">${renderShareMarkdown(t.body)}</div>${imgsHtml}</section>`;
   }).join('\n');
 
